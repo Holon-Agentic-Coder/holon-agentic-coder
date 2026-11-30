@@ -1,11 +1,13 @@
+import ast
 import json
 import os
 import subprocess
 from datetime import UTC, datetime
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
-from sandbox_executor import preflight, preflight_cooldown
+from sandbox_executor import preflight, preflight_cooldown, preflight_result
 from sandbox_executor.cli.preflight import preflight_gate
 from sandbox_executor.preflight import PreflightStatus, run_preflight_probe
 from sandbox_executor.preflight_cooldown import (
@@ -232,3 +234,24 @@ def test_write_marker_atomic_closes_fd_and_unlinks_tmp_when_chmod_fails(isolated
     assert not os.path.exists(tmp_path)
     with pytest.raises(OSError):
         os.fstat(fd)
+
+
+@pytest.mark.parametrize("name", ["PreflightResult", "PreflightStatus", "redact_output"])
+def test_preflight_reexports_the_result_module_objects_by_identity(name):
+    assert getattr(preflight, name) is getattr(preflight_result, name)
+
+
+def _imported_dotted_names(module) -> set[str]:
+    imported: set[str] = set()
+    for node in ast.walk(ast.parse(Path(module.__file__).read_text(encoding="utf-8"))):
+        if isinstance(node, ast.Import):
+            imported.update(alias.name for alias in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            imported.add(node.module)
+            imported.update(f"{node.module}.{alias.name}" for alias in node.names)
+    return imported
+
+
+@pytest.mark.parametrize("module", [preflight_cooldown, preflight_result], ids=lambda module: module.__name__)
+def test_modules_below_preflight_never_import_preflight(module):
+    assert "sandbox_executor.preflight" not in _imported_dotted_names(module)

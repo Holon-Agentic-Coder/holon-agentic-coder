@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import contextlib
-import enum
 import functools
 import logging
 import os
@@ -11,13 +10,14 @@ import subprocess
 import time
 import uuid
 from collections.abc import Callable, Mapping
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 from typing import Any
 
 from sandbox_executor import claude_token_migration, local_llm, preflight_cooldown
 from sandbox_executor.agent_defaults import AGENT_IMAGE_MAPPING, normalise_agent_id
 from sandbox_executor.claude_credential import pin_claude_credential, resolve_claude_credential_with_lookup
 from sandbox_executor.preflight_model_error import is_model_error
+from sandbox_executor.preflight_result import PreflightResult, PreflightStatus, redact_output
 from sandbox_executor.preflight_secret_args import reference_secret_args
 
 logger = logging.getLogger(__name__)
@@ -33,29 +33,9 @@ SKIP_ENV_VAR = "HOLON_SKIP_PREFLIGHT"
 _EXCERPT_CHARS = 800
 _TRUTHY_ENV_VALUES = ("1", "true", "yes", "on")
 _OSS_MODE_TRUTHY_VALUES = ("true", "1")
-_MIN_REDACTED_SECRET_LENGTH = 4
-_REDACTION_PLACEHOLDER = "***REDACTED***"
 _DOCKER_RUN_ENV_FILE_INSERT_INDEX = 2
 _PROBE_CONTAINER_PREFIX = "holon-preflight-"
 _PROBE_CONTAINER_ID_LENGTH = 12
-_SENSITIVE_ENV_VARS = (
-    "HOLON_AGENT_KEY",
-    "HOLON_AGENT_SETTINGS",
-    "GITHUB_TOKEN",
-    "GH_TOKEN",
-    "CLAUDE_CODE_OAUTH_TOKEN",
-    "ANTHROPIC_API_KEY",
-    "HOLON_AGENT_OAUTH_TOKEN",
-)
-_ANTHROPIC_TOKEN_RE = re.compile(r"sk-ant-[A-Za-z0-9_\-]+")
-
-
-class PreflightStatus(enum.StrEnum):
-    OK = "ok"
-    QUOTA_EXHAUSTED = "quota_exhausted"
-    NOT_LOGGED_IN = "not_logged_in"
-    EXPIRED_KEY = "expired_key"
-    UNKNOWN = "unknown"
 
 
 _DECISIVE_TIMEOUT_STATUSES = (
@@ -63,40 +43,6 @@ _DECISIVE_TIMEOUT_STATUSES = (
     PreflightStatus.NOT_LOGGED_IN,
     PreflightStatus.EXPIRED_KEY,
 )
-
-
-@dataclass(frozen=True)
-class PreflightResult:
-    status: PreflightStatus
-    agent: str
-    model: str
-    image: str
-    exit_code: int | None
-    output_excerpt: str
-    hint: str
-    skipped: bool = False
-
-    @property
-    def ok(self) -> bool:
-        return self.status is PreflightStatus.OK
-
-    def to_dict(self) -> dict[str, Any]:
-        data = asdict(self)
-        data["status"] = self.status.value
-        return data
-
-    def format_report(self) -> str:
-        lines = [
-            f"Pre-flight {self.agent} ({self.model}) via {self.image}: {self.status.value.upper()}",
-        ]
-        if self.exit_code is not None:
-            lines.append(f"  exit code: {self.exit_code}")
-        if self.hint:
-            lines.append(f"  hint: {self.hint}")
-        if self.output_excerpt and not self.ok:
-            lines.append("  output (redacted):")
-            lines.extend(f"    {line}" for line in self.output_excerpt.splitlines())
-        return "\n".join(lines)
 
 
 _PATTERNS: tuple[tuple[PreflightStatus, re.Pattern[str]], ...] = (
@@ -184,18 +130,6 @@ def resolve_timeout(explicit: float | None = None, environ: Mapping[str, str] | 
     except ValueError:
         return DEFAULT_TIMEOUT_SECONDS
     return value if value > 0 else DEFAULT_TIMEOUT_SECONDS
-
-
-def redact_output(text: str) -> str:
-    from sandbox_executor.redaction import redact_agent_secrets
-
-    redacted = text or ""
-    for var in _SENSITIVE_ENV_VARS:
-        value = os.getenv(var)
-        if value and len(value) >= _MIN_REDACTED_SECRET_LENGTH:
-            redacted = redacted.replace(value, _REDACTION_PLACEHOLDER)
-    redacted = _ANTHROPIC_TOKEN_RE.sub(_REDACTION_PLACEHOLDER, redacted)
-    return redact_agent_secrets(redacted)
 
 
 def _import_legacy_claude_token(agent_id: str) -> None:

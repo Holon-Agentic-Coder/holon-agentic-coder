@@ -177,7 +177,7 @@ def test_an_open_pull_request_whose_branch_is_gone_from_origin_does_not_block(ow
     assert decision.admitted
 
 
-def test_an_older_waiter_is_logged_as_found_locally():
+def test_a_local_blocker_provenance_describes_its_ref_as_found_locally():
     provenance = BlockerProvenance(OTHER_PLAN, "local")
     assert provenance.describe() == f"ref {OTHER_PLAN} found locally; no pull request"
 

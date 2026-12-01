@@ -115,9 +115,9 @@ LAZY_EXPORTS: dict[str, str] = {
         "remote_error"
     ),
     "sandbox_executor.flow.in_flight": (
-        "AdmissionUnavailable BlockedWaiter InFlightFlow command_failure discover_in_flight_flows host_git "
-        "local_blocked_waiters local_in_flight_flows open_flow_pull_requests other_checkpoints read_plan_touch_set "
-        "root_intent PullRequestRef pull_request_of_branch"
+        "AdmissionUnavailable BlockedWaiter InFlightFlow PullRequestRef command_failure discover_in_flight_flows "
+        "host_git local_blocked_waiters local_in_flight_flows open_flow_pull_requests other_checkpoints "
+        "pull_request_of_branch read_plan_touch_set root_intent"
     ),
     "sandbox_executor.flow.in_flight_liveness": (
         "BlockerProvenance RunnerEvidence fetch_origin flows_in_flight host_process_commands names_worktree "

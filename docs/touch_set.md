@@ -48,9 +48,9 @@ Before Stage 3 snapshots branches or dispatches the executor (after the plan bud
 flow reads the active plan row's `touch_set` and compares it with every flow in flight:
 
 - **Remote view:** every admission check (a dry run too) first runs `git fetch --prune origin` in the target worktree
-  through the injected git runner, inside the admission lock. A failed or timed-out fetch refuses admission with its
-  reason (fail closed). After the fetch, the branches under `refs/remotes/origin/` are the remote view; a listing that
-  fails refuses too.
+  through the injected git runner, inside the admission lock except in a dry run, which takes no lock. A failed or
+  timed-out fetch refuses admission with its reason (fail closed). After the fetch, the branches under
+  `refs/remotes/origin/` are the remote view; a listing that fails refuses too.
 - **Candidates:** an open pull request whose head is a flow execution branch (`I-.../P-.../E-.../_`, one
   `gh pr list --state open` call; more than 50 open flow pull requests outside this lineage, or more than 1000 open pull
   requests in all, make discovery unavailable), and a checkpoint (`.holon/flow/checkpoint-*.json`) in another git

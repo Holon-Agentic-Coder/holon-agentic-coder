@@ -1,5 +1,3 @@
-"""The Stage 4 review-resolve loop: iterate the ensemble and the resolver to consensus."""
-
 from __future__ import annotations
 
 import dataclasses
@@ -46,6 +44,7 @@ from sandbox_executor.flow.review.ensemble import (
     _resolve_reviewed_target,
     _semantic_pr_text,
 )
+from sandbox_executor.flow.review.fixed_run_failures import fixed_run_handover, settle_fixed_run
 from sandbox_executor.flow.review.ids import build_review_id
 from sandbox_executor.flow.review.ledger_commit import _advance_past_ledger_commit, _commit_pending_ledger_rows
 from sandbox_executor.flow.review.local_test_finding import local_test_failure_finding
@@ -539,7 +538,7 @@ def run_review_loop(  # noqa: C901, PLR0912, PLR0913, PLR0915
             )
             break
 
-        iter_findings = list(adjudication.actionable)
+        iter_findings = [*adjudication.actionable, *fixed_run_handover(context, iteration, last_ci_status)]
         if ci_finding:
             failed_names = _extract_failed_ci_check_names(last_ci_status, tests_failed)
             ci_row = (
@@ -594,6 +593,7 @@ def run_review_loop(  # noqa: C901, PLR0912, PLR0913, PLR0915
                 findings=to_resolve,
                 action_ids=finding_action_ids,
                 rejected_findings=tuple(rejected_history.values()),  # Rejected nits only.
+                before_push=functools.partial(settle_fixed_run, context, ci_seams, last_ci_status),
             ),
             run_resolver_fn,
         )

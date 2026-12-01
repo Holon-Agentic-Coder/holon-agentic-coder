@@ -1,8 +1,3 @@
-"""The Stage 4 resolver pass: dispatch the resolver agent and record finding dispositions.
-
-Adjudication suppression lives in :mod:`sandbox_executor.flow.review.adjudication`.
-"""
-
 from __future__ import annotations
 
 import contextlib
@@ -67,6 +62,7 @@ class ResolverInput:
     findings: Sequence[FindingRow]
     action_ids: Mapping[str, str] = field(default_factory=dict)
     rejected_findings: Sequence[FindingDisposition] = ()
+    before_push: Callable[[str], None] | None = None
 
 
 def _resolver_touch_set_refusal(context: FlowContext, base_sha: str, head_sha: str) -> str | None:
@@ -155,6 +151,9 @@ def _dispatch_review_resolver(
 
         # Fails closed: a non-zero exit, or a file still holding the input payload, is a failed pass.
         parsed = read_container_resolver_result(data, exit_code, target.head_sha)
+        will_push = parsed.head_sha not in ("", target.head_sha) and not (parsed.error or context.skip_push)
+        if resolver_input.before_push and will_push and target.head_branch:
+            resolver_input.before_push(target.head_sha)
         pushed, push_error = _push_resolver_head(context, target, parsed.head_sha, parsed.error)
         err = parsed.error or push_error
         # A failed pass carries no dispositions at all: its findings stay open and no adjudication row is written.

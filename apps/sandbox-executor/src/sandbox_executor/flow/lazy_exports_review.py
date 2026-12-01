@@ -52,6 +52,7 @@ REVIEW_LAZY_EXPORTS: dict[str, str] = {
         "_ENGINE_PASSES_PER_DISPATCH _dispatch_review_ensemble _ensemble_iteration _resolve_reviewed_target "
         "_review_base_ref _semantic_pr_text"
     ),
+    "sandbox_executor.flow.review.fixed_run_failures": "fixed_run_handover settle_fixed_run",
     "sandbox_executor.flow.review.git_identity": "REVIEW_GIT_ENV",
     "sandbox_executor.flow.review.ids": "build_review_id",
     "sandbox_executor.flow.review.local_test_finding": "parked_record_from_ci_status",

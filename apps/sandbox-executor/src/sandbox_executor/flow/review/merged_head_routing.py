@@ -70,9 +70,17 @@ def refuse_calibration(context: FlowContext, start: str, record: dict[str, Any])
     return _stage_failure(context, FlowStage.CALIBRATE, start, reason, merged_head_ci=record)
 
 
-def _withdraw(context: FlowContext, start: str, record: dict[str, Any], seams: MergedHeadSeams, withdraw: Any) -> Any:
+def _withdraw(
+    context: FlowContext, start: str, record: dict[str, Any], seams: MergedHeadSeams, withdraw: Any
+) -> Decision:
     withdrawal = withdraw(context, record, seams.withdrawal, context.merged_head_restart_allowed)
-    return _skipped(start, {"review_restart": True, "merged_head_ci": record, "consensus_withdrawal": withdrawal})
+    if withdrawal.get("withdrawn") is False:
+        # why: a kept consensus restarts no review, so the stage stops as it does for a baseline block
+        kept = {**record, "blocked_on": withdrawal.get("reason"), "consensus_withdrawal": withdrawal}
+        kept["reason"] = record.get("reason") or f"the consensus was kept: {withdrawal.get('reason')}"
+        return refuse_calibration(context, start, kept), kept
+    restart = {"review_restart": True, "merged_head_ci": record, "consensus_withdrawal": withdrawal}
+    return _skipped(start, restart), record
 
 
 def _rerun(
@@ -148,20 +156,20 @@ def route_merged_head_failure(
 ) -> Decision:
     head = str(record.get("head_sha") or "")
     if record.get("withdrawal_reason") or not diff_gate_holds(context, context.target_worktree, head):
-        return _withdraw(context, start, record, seams, withdraw), record
+        return _withdraw(context, start, record, seams, withdraw)
     runs = failed_runs_from_record(record)
 
-    def restart_or_withdraw(failed: dict[str, Any]) -> Any:
+    def restart_or_withdraw(failed: dict[str, Any]) -> Decision:
         # why: at the restart cap Stage 5 must not stop on a standing approval, so the consensus is withdrawn.
         if not context.merged_head_restart_allowed:
             return _withdraw(context, start, failed, seams, withdraw)
-        return _scoped_restart(context, start, failed, cls, seams)
+        return _scoped_restart(context, start, failed, cls, seams), failed
 
     def resolve(failed: dict[str, Any]) -> Decision:
         blocked = _baseline_block(context, failed, seams)
         if blocked is not None:
             return refuse_calibration(context, start, blocked), blocked
-        return restart_or_withdraw(failed), failed
+        return restart_or_withdraw(failed)
 
     cls = classify_ci_failure(runs, seams.detail_lookup or gh_detail_lookup(context.target_worktree, seams.proxy_env))
     if route_failure(context, head, cls, runs) != RERUN:

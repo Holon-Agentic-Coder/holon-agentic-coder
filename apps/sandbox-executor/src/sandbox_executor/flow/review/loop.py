@@ -555,7 +555,7 @@ def run_review_loop(  # noqa: C901, PLR0912, PLR0913, PLR0915
                 finding_action_ids.setdefault(sig_key, act_id)
 
         to_resolve = merge_findings(iter_findings, carried_rows)
-        if not resolver_enabled or not to_resolve or is_dirty or not resolved_target:
+        if not resolver_enabled or not to_resolve or is_dirty or not resolved_target or blocked_on:
             context.log(
                 f"[Review Loop] Halting review loop at iteration {iteration}: verdict "
                 f"{ensemble_verdict} (no resolver pass applicable"

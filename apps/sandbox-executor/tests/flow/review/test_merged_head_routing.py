@@ -17,7 +17,7 @@ from sandbox_executor.flow.review.main_baseline_guard import BaselineSeams
 from sandbox_executor.flow.review.merged_head_gate import MergedHeadSeams
 from sandbox_executor.flow.review.merged_head_resume import pending_scoped_restart
 from sandbox_executor.flow.review.merged_head_routing import route_merged_head_failure
-from sandbox_executor.flow.review_restart import stage5_merged_head_gate
+from sandbox_executor.flow.review_restart import is_review_restart, stage5_merged_head_gate
 from sandbox_executor.ledger import read_merged_rows
 
 BRANCH = "I-1-x/P-1-A/E-1-A/_"
@@ -320,3 +320,35 @@ def test_a_diff_gate_that_does_not_hold_withdraws_without_reading_the_baseline(t
     stopped, _ = _route_under_baseline(ctx, fakes, NEVER_READ)
     assert stopped is not None and stopped.payload["consensus_withdrawal"]["merged_head"] == MERGED
     assert len(_rows(tmp_path, "consensus-withdrawn")) == 1 and _routings(tmp_path) == []
+
+
+def _kept(_context: FlowContext, record: dict[str, Any], *_args: Any, **_kwargs: Any) -> dict[str, Any]:
+    kept = {"merged_head": record["head_sha"], "approved_head": APPROVED, "review_restarted": False}
+    return {**kept, "withdrawn": False, "reason": "main-baseline-failing"}
+
+
+def _kept_consensus_refuses_calibration(ctx: FlowContext, stopped: Any, record: dict[str, Any]) -> None:
+    assert stopped is not None and stopped.status == StageStatus.FAILED and not is_review_restart(stopped)
+    assert "review_restart" not in stopped.payload and stopped.payload["merged_head_ci"] == record
+    assert record["blocked_on"] == "main-baseline-failing" and record["consensus_withdrawal"]["withdrawn"] is False
+    assert "the consensus was kept: main-baseline-failing" in stopped.error
+    assert "nothing was calibrated or pushed" in stopped.error
+    assert withdrawn_consensus_of(ctx) is None and pending_scoped_restart(ctx) is None
+    assert ctx.review_iterations_done == 4
+
+
+def test_a_consensus_the_withdrawal_keeps_at_the_restart_cap_refuses_calibration_without_a_restart(
+    tmp_path: Path,
+) -> None:
+    ctx, fakes = _ctx(tmp_path), Fakes([_check("failure")], steps=TEST_STEP)
+    ctx.merged_head_restart_allowed = False
+    stopped, record = _route_under_baseline(ctx, fakes, _baseline(pr_paths=PR_OWNED), withdraw=_kept)
+    _kept_consensus_refuses_calibration(ctx, stopped, record)
+
+
+def test_a_consensus_the_withdrawal_keeps_for_an_unheld_diff_gate_refuses_calibration_without_a_restart(
+    tmp_path: Path,
+) -> None:
+    ctx, fakes = _ctx(tmp_path, diff_gate=False), Fakes([_check("failure")], steps=TEST_STEP)
+    stopped, record = _route_under_baseline(ctx, fakes, NEVER_READ, withdraw=_kept)
+    _kept_consensus_refuses_calibration(ctx, stopped, record)

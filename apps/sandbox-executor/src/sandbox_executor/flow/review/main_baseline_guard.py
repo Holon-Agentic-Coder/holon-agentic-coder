@@ -30,6 +30,10 @@ BASELINE_STATE_KEY = "main_baseline"
 _PYTEST_SUMMARY_ENTRY = re.compile(r"\b(?:FAILED|ERROR) (\S+)")
 _LINE_AND_COLUMN_SUFFIX = re.compile(r"(?::\d+)*:?$")
 _TOKEN_WRAPPING = "\"'`()[]<>,;"
+_GH_LINE_PREFIX = re.compile(r"^(?:[^\t]*\t[^\t]*\t)?\ufeff?(?:\d{4}-\d{2}-\d{2}T[\d:.]+Z ?)?")
+_STEP_START = "##[group]Run "
+_STEP_HEADER_END = "##[endgroup]"
+_STEP_ERROR = "##[error]"
 _UNQUOTED_PATHS = ["-c", "core.quotePath=false"]
 
 FailingPathsReader = Callable[[str | None], "tuple[str, ...] | None"]
@@ -88,8 +92,28 @@ def _path_token(raw: str) -> str:
     return _LINE_AND_COLUMN_SUFFIX.sub("", raw.strip(_TOKEN_WRAPPING).split("::")[0])
 
 
+def _steps(log: str) -> list[list[str]]:
+    steps: list[list[str]] = [[]]
+    for raw in log.splitlines():
+        line = _GH_LINE_PREFIX.sub("", raw)
+        if line.startswith(_STEP_START):
+            steps.append([])
+        steps[-1].append(line)
+    return steps
+
+
+def _failed_output(step: Sequence[str]) -> Sequence[str]:
+    errors = [index for index, line in enumerate(step) if line.startswith(_STEP_ERROR)]
+    if not errors:
+        return []
+    header_end = next((index for index, line in enumerate(step) if line.startswith(_STEP_HEADER_END)), 0)
+    return step[header_end + 1 : errors[-1] + 1]
+
+
 def parse_failing_paths(log: str, tracked: Collection[str]) -> tuple[str, ...]:
-    for tokens in (_PYTEST_SUMMARY_ENTRY.findall(log), log.split()):
+    # why: gh can return the whole job log, where passing steps and echoed commands name paths that did not fail
+    failed = "\n".join(line for step in _steps(log) for line in _failed_output(step))
+    for tokens in (_PYTEST_SUMMARY_ENTRY.findall(failed), failed.split()):
         named = {path for token in tokens if (path := _tracked_suffix(_path_token(token), tracked))}
         if named:
             return tuple(sorted(named))
@@ -130,7 +154,7 @@ def _target_head(context: FlowContext, seams: BaselineSeams) -> str | None:
 def _pr_paths(repo_dir: str, seams: BaselineSeams, target_sha: str, head_sha: str) -> tuple[str, ...] | None:
     if seams.changed_paths is not None:
         return seams.changed_paths(target_sha, head_sha)
-    return _git_lines(repo_dir, [*_UNQUOTED_PATHS, "diff", "--name-only", f"{target_sha}...{head_sha}"])
+    return _git_lines(repo_dir, [*_UNQUOTED_PATHS, "diff", "--name-only", "--no-renames", f"{target_sha}...{head_sha}"])
 
 
 def _tracked_paths(repo_dir: str, tree_shas: Iterable[str]) -> frozenset[str] | None:

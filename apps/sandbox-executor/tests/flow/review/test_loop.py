@@ -794,7 +794,7 @@ _RED_UNIT_CI = {
 }
 
 
-def _loop_under_baseline(ctx, ci, target_conclusion):
+def _loop_under_baseline(ctx, ci, target_conclusion, ensemble=None, disposition=None):
     target_checks = [{"name": "unit", "status": "completed", "conclusion": target_conclusion, "run_id": "21"}]
     seams = BaselineSeams(
         target_head=lambda: "b" * 40,
@@ -807,7 +807,8 @@ def _loop_under_baseline(ctx, ci, target_conclusion):
 
     def resolver(target, iteration, findings, action_ids, rejected_findings):
         resolver_calls.append([finding.id for finding in findings])
-        return {"dispositions": [], "head_sha": target.head_sha, "pushed": False}
+        decided = [{**row, "disposition": disposition} for row in _applied(findings)] if disposition else []
+        return {"dispositions": decided, "head_sha": target.head_sha, "pushed": False}
 
     def sleep(seconds):
         now[0] += seconds
@@ -826,7 +827,7 @@ def _loop_under_baseline(ctx, ci, target_conclusion):
             target=EXEC_TARGET,
             max_iterations=3,
             ensemble_size=3,
-            run_ensemble_fn=FakeEnsemble(),
+            run_ensemble_fn=ensemble or FakeEnsemble(),
             run_resolver_fn=resolver,
             clock=lambda: now[0],
             sleep=sleep,
@@ -863,3 +864,29 @@ def test_the_same_red_check_on_a_green_target_goes_to_the_resolver_as_a_ci_findi
     assert res["blocked_on"] is None and res["consensus"]["approved"] is False
     assert resolver_calls and "FIND-CI-001" in resolver_calls[0]
     assert ("defect", "resolve") in _ci_routings(tmp_path)
+
+
+def _objecting_once():
+    def reviewers(size):
+        return with_clean_peers([] if ensemble.calls[1:] else [objecting_reviewer(1, "nit")], size)
+
+    ensemble = FakeEnsemble(reviewers)
+    return ensemble
+
+
+def test_an_inherited_red_check_is_no_ci_finding_under_an_objection_and_then_halts_the_loop(tmp_path):
+    ensemble = _objecting_once()
+    res, resolver_calls = _loop_under_baseline(_ensemble_ctx(tmp_path), _RED_UNIT_CI, "failure", ensemble, "open")
+
+    assert resolver_calls == [["R1-F1"]]
+    assert res["blocked_on"]["reason"] == "main-baseline-failing" and res["total_iterations"] == 2
+    assert _ci_routings(tmp_path) == [("main-baseline-failing", "block")]
+    assert [row["id"] for row in res["open_findings"]] == ["R1-F1"]
+
+
+def test_the_same_red_check_on_a_green_target_stays_a_ci_finding_while_a_reviewer_objects(tmp_path):
+    ensemble = _objecting_once()
+    res, resolver_calls = _loop_under_baseline(_ensemble_ctx(tmp_path), _RED_UNIT_CI, "success", ensemble, "open")
+
+    assert res["blocked_on"] is None
+    assert sorted(resolver_calls[0]) == ["FIND-CI-001", "R1-F1"]

@@ -40,11 +40,67 @@ UNFORMATTED = "pkg/bad_format.py"
 OVERSIZED = "pkg/big_module.py"
 OWN = "pkg/own_change.py"
 TRACKED = frozenset({BROKEN, UNFORMATTED, OVERSIZED, OWN})
-PYTEST_LOG = (
-    "unit\tRun tests\t2026-12-01T00:00:00Z rootdir: /home/runner/work/repo/repo/pkg/own_change.py\n"
-    "unit\tRun tests\t2026-12-01T00:00:01Z FAILED pkg/tests/test_sample.py::test_broken - assert 1 == 2\n"
-    "unit\tRun tests\t2026-12-01T00:00:02Z 1 failed, 3 passed in 0.12s\n"
+PYTEST_OUTPUT = (
+    "rootdir: /home/runner/work/repo/repo/pkg/own_change.py",
+    "FAILED pkg/tests/test_sample.py::test_broken - assert 1 == 2",
+    "1 failed, 3 passed in 0.12s",
 )
+STEP_FAILED = "##[error]Process completed with exit code 1."
+
+
+def _step_log(*output: str, command: str = "uv run task test", closing: str = STEP_FAILED) -> str:
+    header = (f"##[group]Run {command}", "shell: /usr/bin/bash -e {0}", "##[endgroup]")
+    lines = [*header, *output, closing]
+    return "".join(f"unit\tRun tests\t2026-12-01T00:00:{n:02d}.0000000Z {line}\n" for n, line in enumerate(lines))
+
+
+PYTEST_LOG = _step_log(*PYTEST_OUTPUT)
+REAL_JOB_PREFIX = "hygiene (ubuntu-latest)\tUNKNOWN STEP\t"
+REAL_AGENT_DEFAULTS = "apps/sandbox-executor/src/sandbox_executor/agent_defaults.py"
+REAL_UNFORMATTED = "executions/E-1795801956-ANA-G4N.md"
+REAL_TRACKED = frozenset(
+    {
+        "Makefile",
+        REAL_UNFORMATTED,
+        REAL_AGENT_DEFAULTS,
+        "scripts/check_module_budgets.py",
+        "scripts/check_self_explaining.py",
+        "holon-config/hygiene/module_budgets.json",
+    }
+)
+REAL_WHOLE_JOB_LINES = (
+    "\ufeff2026-11-27T20:59:59.0497145Z Current runner version: '2.338.2'",
+    '2026-11-27T21:00:13.1274679Z ##[group]Run if [ "$MODULE_BUDGET_CHANGE_LABEL" = "true" ]; then '
+    "export HOLON_ALLOW_MODULE_BUDGET_CHANGE=1; fi",
+    "2026-11-27T21:00:13.1275952Z \x1b[36;1muv run python scripts/check_module_budgets.py\x1b[0m",
+    "2026-11-27T21:00:13.1310000Z ##[endgroup]",
+    f"2026-11-27T21:00:13.2334246Z ##[notice]module budget: lower the override of {REAL_AGENT_DEFAULTS} "
+    "from 494 to 481",
+    "2026-11-27T21:00:13.2366805Z Module budgets passed: 426 modules (default 350, 24 overrides, 0 excluded)",
+    "2026-11-27T21:00:13.3561637Z holon-config/hygiene/module_budgets.json is unchanged; "
+    "no label authorisation is needed.",
+    "2026-11-27T21:00:13.3685895Z ##[group]Run uv run python scripts/check_self_explaining.py",
+    "2026-11-27T21:00:13.3720286Z ##[endgroup]",
+    "2026-11-27T21:00:13.8089952Z Self-explaining check passed (9 changed file(s)).",
+    "2026-11-27T21:00:17.6304372Z ##[group]Run make lint",
+    "2026-11-27T21:00:17.6304866Z \x1b[36;1mmake lint\x1b[0m",
+    "2026-11-27T21:00:17.6341270Z shell: /usr/bin/bash -e {0}",
+    "2026-11-27T21:00:17.6343340Z ##[endgroup]",
+    "2026-11-27T21:00:17.6476873Z Validating JSON and JSONL files with jq...",
+    "2026-11-27T21:00:21.9748314Z Checking formatting...",
+    f"2026-11-27T21:00:29.3725840Z [\x1b[33mwarn\x1b[39m] {REAL_UNFORMATTED}",
+    "2026-11-27T21:00:58.0147809Z [\x1b[33mwarn\x1b[39m] Code style issues found in the above file. "
+    "Run Prettier with --write to fix.",
+    "2026-11-27T21:00:58.0649186Z \u274c Markdown formatting check failed",
+    "2026-11-27T21:00:58.0651755Z make: *** [Makefile:477: lint-md] Error 1",
+    "2026-11-27T21:00:58.0658370Z ##[error]Process completed with exit code 2.",
+    "2026-11-27T21:00:58.0759268Z ##[group]Run ./.github/actions/ci-timing-gate",
+    "2026-11-27T21:00:58.0935630Z ##[endgroup]",
+    "2026-11-27T21:00:58.1371866Z CI runtime budget check passed: 50.1s <= 300.0s",
+    "2026-11-27T21:00:58.1559705Z Post job cleanup.",
+    "2026-11-27T21:00:58.2443794Z [command]/usr/bin/git version",
+)
+REAL_WHOLE_JOB_LOG = "".join(f"{REAL_JOB_PREFIX}{line}\n" for line in REAL_WHOLE_JOB_LINES)
 PROXY_URL = "http://proxy.invalid:3128"
 GH_STUB = """#!/bin/sh
 here="$(dirname "$0")"
@@ -155,9 +211,9 @@ def test_only_hygiene_and_unit_checks_are_guarded(name: str, guarded: bool) -> N
 
 
 @pytest.mark.parametrize(
-    ("log", "expected"),
+    ("output", "expected"),
     [
-        (PYTEST_LOG, (BROKEN,)),
+        ("\n".join(PYTEST_OUTPUT), (BROKEN,)),
         ("ERROR pkg/tests/test_sample.py - ImportError: cannot import name 'gone'", (BROKEN,)),
         ("F401 [*] `os` imported but unused\n --> pkg/tests/test_sample.py:1:8\n", (BROKEN,)),
         ("pkg/tests/test_sample.py:1:8: F401 [*] `os` imported but unused", (BROKEN,)),
@@ -190,8 +246,32 @@ def test_only_hygiene_and_unit_checks_are_guarded(name: str, guarded: bool) -> N
         "empty",
     ],
 )
-def test_failing_paths_are_read_from_a_failed_step_log(log: str, expected: tuple[str, ...]) -> None:
-    assert parse_failing_paths(log, TRACKED) == expected
+def test_failing_paths_are_read_from_a_failed_step_log(output: str, expected: tuple[str, ...]) -> None:
+    assert parse_failing_paths(_step_log(*output.splitlines()), TRACKED) == expected
+
+
+def test_a_whole_job_log_names_only_the_paths_its_failed_step_printed() -> None:
+    assert parse_failing_paths(REAL_WHOLE_JOB_LOG, REAL_TRACKED) == ("Makefile", REAL_UNFORMATTED)
+
+
+def test_a_path_printed_by_a_passing_step_or_after_the_failed_one_is_not_a_failing_path() -> None:
+    passing = _step_log(f"Would reformat: {UNFORMATTED}", closing="1 file checked")
+    cleanup = f"unit\tPost Run tests\t2026-12-01T00:01:00.0000000Z Cache saved for {OVERSIZED}\n"
+    assert parse_failing_paths(passing + PYTEST_LOG + passing + cleanup, TRACKED) == (BROKEN,)
+
+
+@pytest.mark.parametrize(
+    "log",
+    [
+        "\n".join(PYTEST_OUTPUT),
+        _step_log(*PYTEST_OUTPUT, closing="1 failed"),
+        _step_log("no tests ran", command=f"uv run pytest {BROKEN}"),
+        f"unit\tRun {BROKEN}\t2026-12-01T00:00:00.0000000Z ##[error]Process completed with exit code 1.\n",
+    ],
+    ids=["no-step-marker", "no-step-failed", "path-only-in-the-echoed-command", "path-only-in-the-step-name"],
+)
+def test_a_log_without_a_failed_step_that_printed_a_path_names_nothing(log: str) -> None:
+    assert parse_failing_paths(log, TRACKED) == ()
 
 
 def test_a_red_guarded_check_outside_the_pr_diff_is_a_baseline_verdict() -> None:
@@ -399,7 +479,7 @@ def test_a_failing_test_the_pr_added_is_seen_in_the_head_log_and_is_not_inherite
 ) -> None:
     added = "pkg/tests/test_added.py"
     ctx, target, head = _repo_with_red_target(tmp_path, {added: "def test_added():\n    assert False\n"})
-    head_log = PYTEST_LOG + f"unit\tRun tests\t2026-12-01T00:00:01Z FAILED {added}::test_added - assert False\n"
+    head_log = _step_log(*PYTEST_OUTPUT, f"FAILED {added}::test_added - assert False")
     monkeypatch.setattr(main_baseline_guard, "_run_gh", _gh_log({"21": PYTEST_LOG, "31": head_log}, []))
     seams = BaselineSeams(probe=lambda sha: RED_UNIT if sha == target else None)
     assert inherited_failure(ctx, head, [_run()], seams) is None
@@ -414,6 +494,17 @@ def test_a_pr_that_touches_the_failing_path_owns_the_failure_and_its_own_log_is_
     seams = BaselineSeams(probe=lambda sha: RED_UNIT if sha == target else None)
     assert inherited_failure(ctx, head, [_run()], seams) is None
     assert calls == [["gh", "run", "view", "21", "--log-failed"]]
+
+
+def test_a_pr_that_renames_the_failing_path_owns_the_failure(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    ctx, target, own_change = _repo_with_red_target(tmp_path, {OWN: "A = 2\n"})
+    _git(tmp_path, "mv", BROKEN, "pkg/tests/test_renamed.py")
+    head = _commit(tmp_path, {}, "rename the failing test")
+    renamed = _git(tmp_path, "diff", "--name-status", "-M", f"{own_change}...{head}")
+    assert renamed.split() == ["R100", BROKEN, "pkg/tests/test_renamed.py"]
+    monkeypatch.setattr(main_baseline_guard, "_run_gh", _gh_log({"21": PYTEST_LOG, "31": PYTEST_LOG}, []))
+    seams = BaselineSeams(probe=lambda sha: RED_UNIT if sha == target else None)
+    assert inherited_failure(ctx, head, [_run()], seams) is None
 
 
 @pytest.mark.parametrize(

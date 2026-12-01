@@ -25,7 +25,7 @@ RERUN_START_POLL_SECONDS = 5.0
 
 
 def _eligible(inputs: CiInspectionInputs, ci: CiInspection, head: str | None) -> bool:
-    flags = (inputs.reviewer_objected, inputs.is_dirty, inputs.missing_ref, inputs.effective_dry_run)
+    flags = (inputs.is_dirty, inputs.missing_ref, inputs.effective_dry_run)
     if any(flags) or inputs.infra_failed or not head:
         return False
     return ci.decides and ci.ci_green is False and not ci.tests_failed and not ci.ci_status.get("pending")
@@ -73,6 +73,20 @@ def _baseline_block(
     return ci._replace(ci_finding=False)
 
 
+def _without_inherited_finding(
+    context: FlowContext, ci: CiInspection, head: str, runs: Sequence[FailedRun], seams: BaselineSeams
+) -> CiInspection:
+    verdict = inherited_failure(context, head, runs, seams)
+    if verdict is None:
+        return ci
+    # why: the reviewer findings still need the resolver, so no block is recorded; only the CI finding is dropped
+    context.log(
+        f"[Review Loop] CI failure on {short_sha(head)} is inherited: {verdict.reason()}; "
+        "the reviewer findings go to the resolver without a CI finding."
+    )
+    return ci._replace(ci_finding=False)
+
+
 def rerun_noise_once(
     context: FlowContext,
     inputs: CiInspectionInputs,
@@ -86,6 +100,9 @@ def rerun_noise_once(
         retire_baseline_block(context)
         return ci
     baseline = baseline or BaselineSeams(proxy_env=inputs.proxy_env)
+    if inputs.reviewer_objected:
+        retire_baseline_block(context)
+        return _without_inherited_finding(context, ci, head, runs, baseline)
     cls = classify_ci_failure(runs, inputs.detail_lookup or gh_detail_lookup(inputs.repo_dir, inputs.proxy_env))
     decision, dispatched = route_failure(context, head, cls, runs), []
     if decision == RERUN:

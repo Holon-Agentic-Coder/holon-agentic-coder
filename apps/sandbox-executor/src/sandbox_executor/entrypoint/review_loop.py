@@ -45,6 +45,7 @@ from sandbox_executor.module_budget_guard import (
     refusal_message,
     with_module_budget_flag,
 )
+from sandbox_executor.plan_artifact_format import format_own_plan_artifacts
 from sandbox_executor.plan_paths import is_row_of_plan, plan_branch_of
 from sandbox_executor.redaction import redact_agent_secrets, redact_command
 from sandbox_executor.ref_names import INTENT_SUFFIX
@@ -571,6 +572,8 @@ def _commit_resolution(
         _log_stderr(f"Resolver: {touch_refusal}")
         return dispositions, initial_head, False, False, touch_refusal
 
+    # why: the flow wrote these files itself, so their fences are repaired here and never fail the lint that follows
+    format_own_plan_artifacts(repo_dir, head_branch)
     lint_ok, tests_ok, verify_err = _verify_before_push(repo_dir, iteration)
     # why: a verification failure, a missing verification tool included, never stages, commits or pushes anything
     if not lint_ok or not tests_ok:

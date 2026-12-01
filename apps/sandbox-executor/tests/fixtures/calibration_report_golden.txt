@@ -5,6 +5,7 @@
 - **Execution Branch:** `I-1795000000-golden/P-1795000001-CLA-CO5.5/E-1795000002-CLA-CO5.5/_`
 - **Intent Branch:** `I-1795000000-golden/_`
 - **Evaluating Agent:** `claude-agent/claude-opus-5-5`
+- **Plan Agent:** `codex-agent/gpt-5.5`
 - **Evaluation Timestamp:** `2026-11-26T05:30:00.000Z`
 - **Evaluated Commit SHA:** `0123456789abcdef0123456789abcdef01234567`
 - **Base SHA:** `1111111111111111111111111111111111111111`

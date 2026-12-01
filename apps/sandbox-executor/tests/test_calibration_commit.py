@@ -267,6 +267,10 @@ def test_run_calibrate_appends_and_commits_act_cal(calibrated_committed):
         "calibration_report_path",
         "created_at",
         "touch_set_accuracy",
+        "calibration_agent",
+        "calibration_model",
+        "plan_agent",
+        "plan_model",
     ]
     assert (row["entry_type"], row["action_origin"]) == ("action", "calibration")
     assert row["outcome"] == "success"

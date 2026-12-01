@@ -40,6 +40,7 @@ class CiInspectionInputs:
     ci_wait: CiWaitResult | None = None
     detail_lookup: DetailLookup | None = None
     rerun_failed: Callable[[str], bool] | None = None
+    log_lookup: Callable[[dict[str, Any]], str | None] | None = None
 
 
 class CiInspection(NamedTuple):

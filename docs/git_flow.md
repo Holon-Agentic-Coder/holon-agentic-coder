@@ -513,6 +513,24 @@ not drawn from the `review_iteration` budget, so a slow runner never costs an it
 the intervals are `15`, `30`, `60`, `120`, `120` s and so on. The wait ends as soon as no check is pending, or as soon
 as any check has failed (that is already a CI failure, so the remaining checks are not waited on).
 
+That first-failure rule applies to the review gate only. Before the host pushes a resolver fix, the loop waits for the
+pipeline run being fixed to settle, under the same `HOLON_REVIEW_CI_WAIT_SECONDS` budget and without stopping at the
+first failure, because a pull-request push cancels the run still in progress and the failures it would report later
+would be lost. The wait runs only when a push will follow (the pass succeeded, its head moved, `skip_push` is off and
+the target has a head branch) and only for GitHub CI. A spent budget logs the checks still pending and pushes; a probe
+or failure-lookup error is logged and never blocks the push.
+
+The settled run is recorded per fixed head in the checkpointed review state as `review_state.fixed_runs[<sha>]`:
+`checks` (each failed check with `name`, `run_id`, `conclusion`, `failed_steps` and its `classification` from the CI
+failure routing), `handed` (the failed checks the resolver pass already saw), `pending` (the checks still pending when
+the wait ended) and `recorded_at` (UTC, `YYYY-MM-DDTHH:MM:SSZ`), with `review_state.last_fixed_head` naming the latest.
+The next resolver pass receives one `FIND-CI-<iteration>-RUN` finding naming each recorded check, with its run id and
+failed steps, that is classified as a defect, was not handed over yet, and is neither passing nor already failing on the
+current head (a failing one is already in that iteration's `FIND-CI` finding), so it does not wait for the new head's
+run to report the failure again. Each check is handed over once. A timing-gate, runner or cancelled failure is recorded
+with its class but never handed over, and the row is added only after the approval checks, so an approved head is never
+blocked by it.
+
 The budget applies per wait, not per loop: each iteration that reaches the post-review CI gate gets a fresh wait, so a
 loop of N iterations whose checks each settle after a long wait can spend up to N times the budget. A wait that ends
 because the budget is spent is recorded in the loop result (and the posted consensus data) as `ci_wait`

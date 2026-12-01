@@ -176,8 +176,8 @@ def _rerun_noise_beside_defects(
         note_rerun(context, head, dispatched)
         context.log(f"[Review Loop] CI noise rerun on {short_sha(head)} could not be dispatched; resolving.")
         return False
-    _record_beside_defects(context, head, cls, runs)
     note_rerun(context, head, dispatched)
+    _record_beside_defects(context, head, cls, runs)
     _note_noise_rerun(context, head, runs)
     context.log(
         f"[Review Loop] CI noise ({_class_labels(noise)}) on {short_sha(head)}: rerunning run "

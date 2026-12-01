@@ -227,7 +227,7 @@ NEVER_READ = BaselineSeams(
 
 def _routing_rows(tmp_path: Path) -> list[dict[str, Any]]:
     rows = read_merged_rows(str(tmp_path / "holon-knowledge" / "ledger" / "executions.jsonl"))
-    return [row["ci_failure_routing"] for row in rows]
+    return [row["ci_failure_routing"] for row in rows if "ci_failure_routing" in row]
 
 
 def test_a_defect_inherited_from_the_target_is_blocked_and_not_sent_to_the_resolver(tmp_path: Path) -> None:
@@ -386,11 +386,6 @@ class _Pipeline:
     def judge(self, ctx: FlowContext) -> Any:
         inputs = self.inputs()
         return rerun_noise_once(ctx, inputs, inspect_ci(inputs, ctx), HEAD, baseline=NEVER_READ)
-
-
-def _routing_rows(tmp_path: Path) -> list[dict[str, Any]]:
-    rows = read_merged_rows(str(tmp_path / "holon-knowledge" / "ledger" / "executions.jsonl"))
-    return [row["ci_failure_routing"] for row in rows if "ci_failure_routing" in row]
 
 
 def test_a_cancelled_only_head_reruns_the_whole_run_once(tmp_path: Path) -> None:

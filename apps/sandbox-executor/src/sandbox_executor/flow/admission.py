@@ -13,6 +13,7 @@ from sandbox_executor.flow.dispatch import _stage_failure
 from sandbox_executor.flow.git_refs import _append_ledger_row
 from sandbox_executor.flow.github.merge import GhRunner
 from sandbox_executor.flow.in_flight import GitRunner
+from sandbox_executor.flow.in_flight_liveness import ProcessCommands
 
 
 def record_admission(context: FlowContext, decision: AdmissionDecision) -> AdmissionDecision:
@@ -31,13 +32,16 @@ def record_admission(context: FlowContext, decision: AdmissionDecision) -> Admis
 
 
 def check_admission(
-    context: FlowContext, run_gh: GhRunner | None = None, run_git: GitRunner | None = None
+    context: FlowContext,
+    run_gh: GhRunner | None = None,
+    run_git: GitRunner | None = None,
+    process_commands: ProcessCommands | None = None,
 ) -> AdmissionDecision:
     if context.dry_run:
-        return decide_admission(context, run_gh, run_git)
+        return decide_admission(context, run_gh, run_git, process_commands)
     try:
         with admission_lock(context.target_worktree, run_git):
-            return record_admission(context, decide_admission(context, run_gh, run_git))
+            return record_admission(context, decide_admission(context, run_gh, run_git, process_commands))
     # why: even under --allow-overlap an admission must be recorded under the lock, or discovery could miss it
     except AdmissionLockError as exc:
         return AdmissionDecision(False, reason=f"the admission lock could not be taken: {exc}")
@@ -60,6 +64,14 @@ def format_refusal(decision: AdmissionDecision) -> str:
             "or rerun with --allow-overlap."
         )
     return f"Stage 3 refused: {decision.reason}; or rerun with --allow-overlap to admit it anyway."
+
+
+def format_blocker_provenance(decision: AdmissionDecision) -> list[str]:
+    return [
+        f"Stage 3 admission: blocker {conflict.label}: {conflict.provenance.describe()}."
+        for conflict in decision.conflicts
+        if conflict.provenance is not None
+    ]
 
 
 def _record_admission_override(context: FlowContext, decision: AdmissionDecision) -> str | None:
@@ -87,6 +99,8 @@ def admission_stage_failure(context: FlowContext, start_time: str) -> StageResul
         context.log("Stage 3 admission: the touch set overlaps no flow in flight.")
         return None
     message = format_refusal(decision)
+    for line in format_blocker_provenance(decision):
+        context.log(line)
     if context.dry_run:
         context.log(f"Stage 3 (dry run) admission: {message}")
         return None

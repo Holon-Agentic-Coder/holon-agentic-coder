@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from sandbox_executor.flow.admission_lock import AdmissionLockError, _live_runner_worktrees
@@ -21,8 +21,21 @@ from sandbox_executor.flow.in_flight import (
     read_plan_touch_set,
     root_intent,
 )
+from sandbox_executor.flow.in_flight_liveness import (
+    FOUND_LOCALLY,
+    BlockerProvenance,
+    ProcessCommands,
+    RunnerEvidence,
+    fetch_origin,
+    flows_in_flight,
+    host_process_commands,
+    remote_branches,
+)
+from sandbox_executor.flow.worktree_checkpoints import WorktreeCheckpoint
 from sandbox_executor.touch_set import TouchSet
 from sandbox_executor.touch_set_overlap import TouchSetOnBase, changed_files_overlap, declared_overlap
+
+KeptFlow = tuple[InFlightFlow, BlockerProvenance]
 
 
 @dataclass(frozen=True)
@@ -30,6 +43,7 @@ class AdmissionConflict:
     label: str
     files: tuple[str, ...]
     paths: tuple[str, ...] = field(default=(), compare=False)
+    provenance: BlockerProvenance | None = field(default=None, compare=False)
 
     def to_dict(self) -> dict[str, Any]:
         return {"flow": self.label, "files": list(self.files)}
@@ -79,55 +93,90 @@ def _no_touch_set_reason(plan_branch: str) -> str:
     )
 
 
-def _filter_live_flows_and_waiters(
-    repo_dir: str,
-    flows: list[InFlightFlow],
-    waiters: list[BlockedWaiter],
-    run_git: GitRunner | None,
-) -> tuple[list[InFlightFlow], list[BlockedWaiter]] | AdmissionUnavailable:
-    if not waiters and all(flow.number is not None for flow in flows):
-        return flows, waiters
+def _live_runner_worktrees_if_needed(
+    repo_dir: str, candidates: list[InFlightFlow], waiters: list[BlockedWaiter], run_git: GitRunner | None
+) -> frozenset[str] | AdmissionUnavailable:
+    if not waiters and all(flow.number is not None for flow in candidates):
+        return frozenset()
     try:
-        live_worktrees = _live_runner_worktrees(repo_dir, run_git)
+        return _live_runner_worktrees(repo_dir, run_git)
     except AdmissionLockError as exc:
         return AdmissionUnavailable(str(exc))
-    # why: open pull requests always block, while parked local flows release their planned touch set
-    live_flows = [
-        flow
-        for flow in flows
-        if flow.number is not None or (flow.worktree is not None and os.path.realpath(flow.worktree) in live_worktrees)
-    ]
-    live_waiters = [waiter for waiter in waiters if os.path.realpath(waiter.worktree) in live_worktrees]
-    return live_flows, live_waiters
 
 
-def decide_admission(context: FlowContext, run_gh: GhRunner | None, run_git: GitRunner | None) -> AdmissionDecision:
+def _runner_evidence(
+    remote: frozenset[str],
+    checkpoints: list[WorktreeCheckpoint],
+    lock_holders: frozenset[str],
+    process_commands: ProcessCommands | None,
+) -> RunnerEvidence:
+    execution_branches = {c.plan_branch: c.execution_branch for c in checkpoints if c.execution_branch}
+    return RunnerEvidence(remote, execution_branches, lock_holders, process_commands or host_process_commands)
+
+
+def _flows_and_waiters_in_flight(
+    context: FlowContext,
+    own_branch: str,
+    run_gh: GhRunner | None,
+    run_git: GitRunner | None,
+    process_commands: ProcessCommands | None,
+) -> tuple[list[KeptFlow], list[BlockedWaiter]] | AdmissionUnavailable:
+    repo_dir = context.target_worktree
+    checkpoints = other_checkpoints(repo_dir, root_intent(own_branch), run_git)
+    if isinstance(checkpoints, AdmissionUnavailable):
+        return checkpoints
+    candidates = discover_in_flight_flows(repo_dir, own_branch, run_gh, checkpoints=checkpoints)
+    if isinstance(candidates, AdmissionUnavailable):
+        return candidates
+    waiters = local_blocked_waiters(repo_dir, checkpoints)
+    lock_holders = _live_runner_worktrees_if_needed(repo_dir, candidates, waiters, run_git)
+    if isinstance(lock_holders, AdmissionUnavailable):
+        return lock_holders
+    remote = remote_branches(repo_dir, run_git) if candidates else frozenset[str]()
+    if isinstance(remote, AdmissionUnavailable):
+        return remote
+    evidence = _runner_evidence(remote, checkpoints, lock_holders, process_commands)
+    kept = flows_in_flight(repo_dir, candidates, evidence, run_gh)
+    live_waiters = [waiter for waiter in waiters if os.path.realpath(waiter.worktree) in lock_holders]
+    return kept if isinstance(kept, AdmissionUnavailable) else (kept, live_waiters)
+
+
+def decide_admission(
+    context: FlowContext,
+    run_gh: GhRunner | None,
+    run_git: GitRunner | None,
+    process_commands: ProcessCommands | None = None,
+) -> AdmissionDecision:
+    fetched = fetch_origin(context.target_worktree, run_git)
+    if fetched is not None:
+        return refusal(context, reason=f"the remote could not be fetched: {fetched.reason}")
     plan_branch = str(context.plan_branch or "")
     own = read_plan_touch_set(context.target_worktree, plan_branch) if plan_branch else None
     if own is None:
         return refusal(context, reason=_no_touch_set_reason(plan_branch))
     own_branch = context.intent_branch or plan_branch
-    checkpoints = other_checkpoints(context.target_worktree, root_intent(own_branch), run_git)
-    if isinstance(checkpoints, AdmissionUnavailable):
-        return refusal(context, reason=f"the flows in flight could not be discovered: {checkpoints.reason}")
-    flows = discover_in_flight_flows(context.target_worktree, own_branch, run_gh, checkpoints=checkpoints)
-    if isinstance(flows, AdmissionUnavailable):
-        return refusal(context, reason=f"the flows in flight could not be discovered: {flows.reason}")
-    waiters = local_blocked_waiters(context.target_worktree, checkpoints)
-    filtered = _filter_live_flows_and_waiters(context.target_worktree, flows, waiters, run_git)
-    if isinstance(filtered, AdmissionUnavailable):
-        return refusal(context, reason=f"the flows in flight could not be discovered: {filtered.reason}")
-    live_flows, live_waiters = filtered
-    return _overlap_decision(context, own, live_flows, live_waiters, run_git)
+    discovered = _flows_and_waiters_in_flight(context, own_branch, run_gh, run_git, process_commands)
+    if isinstance(discovered, AdmissionUnavailable):
+        return refusal(context, reason=f"the flows in flight could not be discovered: {discovered.reason}")
+    kept, live_waiters = discovered
+    return _overlap_decision(context, own, kept, live_waiters, run_git)
+
+
+def _provenance_of(flow: InFlightFlow, kept: list[KeptFlow]) -> BlockerProvenance:
+    # why: a flow absent from the kept list is an older waiter, found only as a checkpoint in a local worktree
+    return next(
+        (provenance for known, provenance in kept if known is flow), BlockerProvenance(flow.plan_branch, FOUND_LOCALLY)
+    )
 
 
 def _overlap_decision(
     context: FlowContext,
     own: TouchSet,
-    flows: list[InFlightFlow],
+    kept: list[KeptFlow],
     waiters: list[BlockedWaiter],
     run_git: GitRunner | None,
 ) -> AdmissionDecision:
+    flows = [flow for flow, _provenance in kept]
     # why: a failed base listing refuses, so it is never attempted when nothing can overlap
     if not flows and not waiters:
         return AdmissionDecision(admitted=True)
@@ -141,6 +190,6 @@ def _overlap_decision(
         pairs = _conflict_pairs(own, older, base_files)
     if not pairs:
         return AdmissionDecision(admitted=True)
-    conflicts = tuple(conflict for _flow, conflict in pairs)
+    conflicts = tuple(replace(conflict, provenance=_provenance_of(flow, kept)) for flow, conflict in pairs)
     blocked_by = tuple(BlockedBy(f.kind, c.paths, f.number, f.head, f.plan_branch, f.worktree) for f, c in pairs)
     return refusal(context, conflicts=conflicts, blocked_by=blocked_by)

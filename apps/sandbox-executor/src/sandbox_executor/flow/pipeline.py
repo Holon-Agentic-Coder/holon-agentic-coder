@@ -288,9 +288,9 @@ class PipelineEngine:
             f"Pipeline run initiated from stage: {first_stage.value.upper()} "
             f"(dry_run={self.context.dry_run}, auto_calibrate={self.context.auto_calibrate})"
         )
-        guard_error = pre_run_guard_error(self.context, self.worktree_validator) or _resume_context_error(
-            self.context, self.from_stage, self.checkpoint_path
-        )
+        guard_error = pre_run_guard_error(
+            self.context, self.worktree_validator, self.from_stage
+        ) or _resume_context_error(self.context, self.from_stage, self.checkpoint_path)
         if guard_error is not None:
             _stage_failure(self.context, first_stage, datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"), guard_error)
             self.context.log(f"Pipeline halted due to failure in stage '{first_stage.value}'.")

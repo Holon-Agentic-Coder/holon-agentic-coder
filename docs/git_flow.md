@@ -521,15 +521,29 @@ the target has a head branch) and only for GitHub CI. A spent budget logs the ch
 or failure-lookup error is logged and never blocks the push.
 
 The settled run is recorded per fixed head in the checkpointed review state as `review_state.fixed_runs[<sha>]`:
-`checks` (each failed check with `name`, `run_id`, `conclusion`, `failed_steps` and its `classification` from the CI
-failure routing), `handed` (the failed checks the resolver pass already saw), `pending` (the checks still pending when
-the wait ended) and `recorded_at` (UTC, `YYYY-MM-DDTHH:MM:SSZ`), with `review_state.last_fixed_head` naming the latest.
-The next resolver pass receives one `FIND-CI-<iteration>-RUN` finding naming each recorded check, with its run id and
-failed steps, that is classified as a defect, was not handed over yet, and is neither passing nor already failing on the
-current head (a failing one is already in that iteration's `FIND-CI` finding), so it does not wait for the new head's
-run to report the failure again. Each check is handed over once. A timing-gate, runner or cancelled failure is recorded
-with its class but never handed over, and the row is added only after the approval checks, so an approved head is never
-blocked by it.
+`checks` (each failed check with `name`, `run_id`, `conclusion`, `failed_steps`, its `classification` from the CI
+failure routing, `failing_test_ids` and `log_tail`), `handed` (the failed checks the resolver pass already saw),
+`pending` (the checks still pending when the wait ended) and `recorded_at` (UTC, `YYYY-MM-DDTHH:MM:SSZ`), with
+`review_state.last_fixed_head` naming the latest. Both log fields come from `gh run view <run> --log-failed`, scoped
+with `--job <job>` when the check link names a job and falling back to the whole run otherwise: `failing_test_ids` lists
+the pytest node ids that failed, and `log_tail` keeps the last 25 non-empty log lines, redacted and then cut to at most
+1500 characters. An unreadable log leaves `[]` and `''` and never blocks the push or loses the rest of the record. The
+next resolver pass receives one `FIND-CI-<iteration>-RUN` finding naming each recorded check, with its run id, failed
+steps, failing test ids and log tail, that is classified as a defect, was not handed over yet, and is neither passing
+nor already failing on the current head (a failing one is already in that iteration's `FIND-CI` finding), so it does not
+wait for the new head's run to report the failure again. Each check is handed over once. A timing-gate, runner or
+cancelled failure is recorded with its class but never handed over, and the row is added only after the approval checks,
+so an approved head is never blocked by it.
+
+A `CANCELLED` or `STALE` check counts as failed, never as passed, while a `NEUTRAL` one still passes. After a clean
+review on the host, each failed run is classified on its own, and every noise run (a timing gate, a runner failure or a
+cancelled run) is rerun once: a cancelled run as a whole, any other noise run by its failed jobs. This holds when the
+noise classes are mixed and when the noise sits beside a defect, in which case the defect goes to the resolver at once
+without waiting for the rerun. A noise check that shares its run with a defect is not rerun, because rerunning the run's
+failed jobs would also rerun the defect. The names of the noise checks rerun on the head are kept in the checkpointed
+`review_state.ci_routing.noise_rerun`, and those checks are left out of the `FIND-CI-<iteration>` finding; when only
+such checks failed, no `FIND-CI` finding is handed over. A noise check still red after its one rerun is no longer left
+out and goes to the resolver as before.
 
 The budget applies per wait, not per loop: each iteration that reaches the post-review CI gate gets a fresh wait, so a
 loop of N iterations whose checks each settle after a long wait can spend up to N times the budget. A wait that ends

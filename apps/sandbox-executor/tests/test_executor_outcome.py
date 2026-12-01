@@ -5,11 +5,15 @@ import os
 import subprocess
 import tempfile
 import unittest
+from datetime import UTC, datetime
 from unittest.mock import MagicMock, patch
 
 import pytest
 from sandbox_executor.entrypoint import executor
+from sandbox_executor.entrypoint.executor.outcome import classify_execution_outcome
 from sandbox_executor.ledger import read_merged_rows, read_merged_rows_at_ref
+from sandbox_executor.quota_park import QuotaStop, read_quota_stop
+from sandbox_executor.turns import AuthoringOutcome, TurnResult
 
 from tests.executor_fixtures import (
     _agent_turns_use_run_cmd,  # noqa: F401  (autouse fixture)
@@ -409,3 +413,44 @@ def test_main_non_execute_row_summary_action_and_commit(tmp_path, monkeypatch, p
         for cmd in commands
     )
     assert ["git", "commit", "-m", commit] in commands
+
+
+QUOTA_WITH_RESET = "API Error: 429 rate limit reached; quota resets 2099-01-01T10:30:45Z"
+
+
+def _classified_failure(turn: TurnResult) -> tuple[str, str, object, str]:
+    return classify_execution_outcome(AuthoringOutcome(turns=[turn]))
+
+
+@pytest.mark.parametrize(
+    "turn",
+    [TurnResult(returncode=3, stderr=QUOTA_WITH_RESET), TurnResult(returncode=3, stdout=QUOTA_WITH_RESET)],
+)
+def test_quota_failure_summary_names_the_reset(turn):
+    status, summary, breach, reason = _classified_failure(turn)
+    assert summary == "Plan execution failed with exit code 3 (quota (resets 2099-01-01T10:30Z))"
+    assert (status, breach, reason) == ("failure", None, "")
+    assert read_quota_stop(summary) == QuotaStop(datetime(2099, 1, 1, 10, 30, tzinfo=UTC))
+
+
+def test_quota_failure_summary_without_reset_names_bare_quota():
+    status, summary, breach, reason = _classified_failure(
+        TurnResult(returncode=3, stderr="API Error: 429 rate limit reached")
+    )
+    assert summary == "Plan execution failed with exit code 3 (quota)"
+    assert (status, breach, reason) == ("failure", None, "")
+    assert read_quota_stop(summary) == QuotaStop(None)
+
+
+@pytest.mark.parametrize(
+    ("turn", "expected"),
+    [
+        (TurnResult(returncode=1, stderr="Invalid API key · Please run /login"), "exit code 1"),
+        (TurnResult(returncode=2, stderr="Traceback: something broke"), "exit code 2"),
+        (TurnResult(returncode=3), "exit code 3"),
+    ],
+)
+def test_non_quota_failure_summary_is_unchanged(turn, expected):
+    status, summary, breach, reason = _classified_failure(turn)
+    assert summary == f"Plan execution failed with {expected}"
+    assert (status, breach, reason) == ("failure", None, "")

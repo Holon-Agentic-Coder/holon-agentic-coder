@@ -442,6 +442,55 @@ def test_host_does_not_push_after_a_failed_pass(tmp_path: Path) -> None:
     assert outcome.pushed is False
 
 
+def _hooked_dispatch(
+    tmp_path: Path,
+    *,
+    exit_code: int = 0,
+    new_head: str = "b" * 40,
+    head_branch: str = "feature",
+    refusals: tuple[str | None, str | None] = (None, None),
+    **ctx_kwargs,
+) -> list[str]:
+    events: list[str] = []
+
+    def dispatcher(_role, _runner, _model, _positional_args, **kwargs):
+        payload = {"resolver": True, "dispositions": [], "head_sha": new_head, "error": None}
+        Path(kwargs["result_file"]).write_text(json.dumps(payload), encoding="utf-8")
+        return exit_code
+
+    ctx = _make_context(tmp_path, dispatcher=dispatcher, **ctx_kwargs)
+    target = ReviewTarget(raw="feature", head_branch=head_branch, head_sha="a" * 40)
+    resolver_input = ResolverInput(findings=[], before_push=lambda sha: events.append(f"settle:{sha}"))
+    resolver_module = "sandbox_executor.flow.review.resolver"
+    with (
+        patch(f"{resolver_module}.push_commit", side_effect=lambda *_a: events.append("push")),
+        patch(f"{resolver_module}._resolver_touch_set_refusal", return_value=refusals[0]),
+        patch(f"{resolver_module}.budget_push_refusal", return_value=refusals[1]),
+    ):
+        _dispatch_review_resolver(ctx, target, 1, resolver_input)
+    return events
+
+
+def test_before_push_runs_once_with_the_fixed_head_before_the_host_push(tmp_path: Path) -> None:
+    assert _hooked_dispatch(tmp_path) == ["settle:" + "a" * 40, "push"]
+
+
+@pytest.mark.parametrize(
+    "dispatch_kwargs",
+    [
+        {"exit_code": 2},
+        {"new_head": "a" * 40},
+        {"skip_push": True},
+        {"head_branch": ""},
+        {"refusals": ("out of touch set", None)},
+        {"refusals": (None, "module over budget")},
+    ],
+    ids=["failed-pass", "unchanged-head", "skip-push", "no-head-branch", "touch-set-refusal", "budget-refusal"],
+)
+def test_before_push_is_not_called_when_no_push_follows(tmp_path: Path, dispatch_kwargs: dict) -> None:
+    assert _hooked_dispatch(tmp_path, **dispatch_kwargs) == []
+
+
 def test_failed_host_push_names_the_operation_branch_and_remote_without_credentials(tmp_path: Path) -> None:
     secret_url = "https://x-access-token:SECRET@github.com/acme/widgets.git"
     stderr = f"fatal: unable to access '{secret_url}/': The requested URL returned error: 403"

@@ -154,22 +154,36 @@ def _without_inherited_finding(
     return ci._replace(ci_finding=False)
 
 
+def _record_beside_defects(context: FlowContext, head: str, cls: str, runs: Sequence[FailedRun]) -> None:
+    # why: the defect's routing stays the last one, so the gate and the resolver still judge the defect
+    state = _routing_state(context)
+    prior = state.get("last")
+    record_routing(context, head, cls, RERUN, runs)
+    if prior is None:
+        del state["last"]
+    else:
+        state["last"] = prior
+
+
 def _rerun_noise_beside_defects(
     context: FlowContext, inputs: CiInspectionInputs, head: str, noise: Sequence[ClassifiedRun]
-) -> None:
-    runs = [run for run, _cls in noise]
-    if route_failure(context, head, _noise_routing_class(noise), runs) != RERUN:
-        return
+) -> bool:
+    runs, cls = [run for run, _cls in noise], _noise_routing_class(noise)
+    if route_failure(context, head, cls, runs) != RERUN:
+        return False
     ok, dispatched = _dispatch_all(inputs, runs)
-    note_rerun(context, head, dispatched)
     if not ok:
+        note_rerun(context, head, dispatched)
         context.log(f"[Review Loop] CI noise rerun on {short_sha(head)} could not be dispatched; resolving.")
-        return
+        return False
+    _record_beside_defects(context, head, cls, runs)
+    note_rerun(context, head, dispatched)
     _note_noise_rerun(context, head, runs)
     context.log(
         f"[Review Loop] CI noise ({_class_labels(noise)}) on {short_sha(head)}: rerunning run "
         f"{', '.join(dispatched)} once; only the defect checks go to the resolver."
     )
+    return True
 
 
 def _inspect_rerun(context: FlowContext, inputs: CiInspectionInputs, routing: _Routing) -> CiInspection:
@@ -237,8 +251,7 @@ def rerun_noise_once(
         return _without_inherited_finding(context, ci, head, runs, baseline)
     classes = _classes_by_run(runs, inputs.detail_lookup or gh_detail_lookup(inputs.repo_dir, inputs.proxy_env))
     noise = _noise_runs(classes)
-    if noise and len(noise) < len(classes):
-        _rerun_noise_beside_defects(context, inputs, head, noise)
+    if noise and len(noise) < len(classes) and _rerun_noise_beside_defects(context, inputs, head, noise):
         classes = [entry for entry in classes if entry not in noise]
     cls = _noise_routing_class(classes)
     routing = _Routing(head, cls, [run for run, _cls in classes], _class_labels(classes), baseline)

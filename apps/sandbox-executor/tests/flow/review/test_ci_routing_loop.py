@@ -149,7 +149,11 @@ def test_a_timing_gate_beside_a_defect_is_rerun_and_only_the_defect_reaches_the_
     assert reruns == ["12"] and len(resolver_calls) == 1
     [ci_row] = [f for f in resolver_calls[0]["findings"] if f.id == "FIND-CI-001"]
     assert "unit" in ci_row.summary and "bench" not in ci_row.summary
-    assert [r["ci_failure_routing"]["classification"] for r in _rows(tmp_path, "ACT-CIROUTE")] == ["defect"]
+    rows = [r["ci_failure_routing"] for r in _rows(tmp_path, "ACT-CIROUTE")]
+    assert [(r["classification"], r["decision"], r["run_ids"]) for r in rows] == [
+        ("noise_timing", "rerun", ["12"]),
+        ("defect", "resolve", ["11"]),
+    ]
 
 
 def test_a_cancelled_only_head_is_rerun_without_a_ci_finding_for_the_resolver(tmp_path):

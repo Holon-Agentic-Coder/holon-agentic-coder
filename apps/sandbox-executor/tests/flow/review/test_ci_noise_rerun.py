@@ -9,7 +9,14 @@ from unittest.mock import MagicMock
 from sandbox_executor.flow import FlowContext
 from sandbox_executor.flow.github.ci_policy import summarise_ci_checks
 from sandbox_executor.flow.github.ci_wait import CiWaitPolicy
-from sandbox_executor.flow.review.ci_failure_routing import DEFECT, NOISE_TIMING, RESOLVE, _last_routing, _reruns_spent
+from sandbox_executor.flow.review.ci_failure_routing import (
+    DEFECT,
+    NOISE_TIMING,
+    RERUN,
+    RESOLVE,
+    _last_routing,
+    _reruns_spent,
+)
 from sandbox_executor.flow.review.ci_inspection import CiInspectionInputs, inspect_ci
 from sandbox_executor.flow.review.ci_noise_rerun import defect_check_names, rerun_noise_once
 from sandbox_executor.flow.review.ci_outcome import describe_ci_outcome
@@ -381,6 +388,11 @@ class _Pipeline:
         return rerun_noise_once(ctx, inputs, inspect_ci(inputs, ctx), HEAD, baseline=NEVER_READ)
 
 
+def _routing_rows(tmp_path: Path) -> list[dict[str, Any]]:
+    rows = read_merged_rows(str(tmp_path / "holon-knowledge" / "ledger" / "executions.jsonl"))
+    return [row["ci_failure_routing"] for row in rows if "ci_failure_routing" in row]
+
+
 def test_a_cancelled_only_head_reruns_the_whole_run_once(tmp_path: Path) -> None:
     ctx, pipeline = _ctx(tmp_path), _Pipeline([_cancelled("test", "11")], _passed("test"))
     after = pipeline.judge(ctx)
@@ -417,6 +429,22 @@ def test_noise_beside_a_defect_is_rerun_while_the_defect_goes_to_the_resolver(tm
     last = _last_routing(ctx) or {}
     assert (last.get("classification"), last.get("decision"), last.get("run_ids")) == (DEFECT, RESOLVE, ["11"])
     assert _reruns_spent(ctx, HEAD, "12") == 1
+    rows = _routing_rows(tmp_path)
+    assert [(r["classification"], r["decision"], r["run_ids"]) for r in rows] == [
+        (NOISE_TIMING, RERUN, ["12"]),
+        (DEFECT, RESOLVE, ["11"]),
+    ]
+
+
+def test_noise_beside_a_defect_that_cannot_be_rerun_stays_with_the_defect(tmp_path: Path) -> None:
+    ctx, pipeline = _ctx(tmp_path), _Pipeline([_failed("test", "11"), _failed("timing", "12")])
+    pipeline.github.rerun_failed.side_effect = lambda run_id: False
+    after = pipeline.judge(ctx)
+    assert after.ci_finding and defect_check_names(ctx, HEAD, ["test", "timing"]) == ["test", "timing"]
+    last = _last_routing(ctx) or {}
+    assert (last.get("classification"), last.get("decision"), last.get("run_ids")) == (DEFECT, RESOLVE, ["11", "12"])
+    rows = _routing_rows(tmp_path)
+    assert [r["decision"] for r in rows] == [RESOLVE]
 
 
 def test_noise_beside_a_defect_is_not_rerun_again_and_then_reaches_the_resolver(tmp_path: Path) -> None:

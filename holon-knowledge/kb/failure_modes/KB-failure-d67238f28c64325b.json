@@ -23,7 +23,8 @@
     ],
     "classification": "flaky",
     "stages": [
-      "stage_3"
+      "stage_3",
+      "stage_4"
     ],
     "symptoms": [
       "FAILED apps/sandbox-executor/tests/test_ledger_lock.py::test_concurrent_process_appends_do_not_interleave\n______________ test_concurrent_process_appends_do_not_interleave _______________\n[gw10] linux -- Python 3.13.14 /home/holon/.cache/holon-venv/bin/python\ntmp_path = PosixPath('/tmp/pytest-of-holon/pytest-6/popen-gw10/test_concurrent_process_append0')\n    def test_concurrent_process_appends_do_not_interleave(tmp_path: Path) -> None:\n        ledger_file = str(tmp_path / \"executions.jsonl\")\n        # why: fresh interpreters importing only sandbox_executor; forking a threaded xdist worker can h"

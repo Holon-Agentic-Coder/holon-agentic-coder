@@ -140,8 +140,13 @@ def run_calibrate(
     log_fn: Callable[[str], None] | None = None,
     **review: Unpack[CalibrateReview],
 ) -> CalibrationReport:
-    accounting = review.get("review_accounting")
-    report = generate_calibration(execution_branch, target_worktree=target_worktree, review_accounting=accounting)
+    report = generate_calibration(
+        execution_branch,
+        target_worktree=target_worktree,
+        review_accounting=review.get("review_accounting"),
+        evaluating_agent=review.get("evaluating_agent"),
+        evaluating_model=review.get("evaluating_model"),
+    )
     # why: the self-check fails closed before any branch, file or commit is touched
     enforce_report_self_check(report, target_worktree, review.get("approved_head"), log_fn)
     report.committed = not skip_commit

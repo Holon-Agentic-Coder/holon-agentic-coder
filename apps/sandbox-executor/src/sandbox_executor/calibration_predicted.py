@@ -20,6 +20,18 @@ EXECUTIONS_JSONL_REL = os.path.join("holon-knowledge", "ledger", "executions.jso
 _METRIC_ROW = re.compile(r"\|\s*([a-zA-Z_0-9]+)\s*\|\s*([0-9\.\-]+)\s*\|")
 
 
+class PlanEvMismatchError(RuntimeError):
+    def __init__(self, plan_file: str, ledger_ev: float, plan_file_ev: float) -> None:
+        self.plan_file = plan_file
+        self.ledger_ev = ledger_ev
+        self.plan_file_ev = plan_file_ev
+        super().__init__(
+            f"Predicted EV mismatch: plans.jsonl row ev={ledger_ev:g} vs plan file {plan_file} Overall Plan Metrics "
+            f"ev={plan_file_ev:g}; calibration refused; append a plans correction row (ledger_revision >= 2) or "
+            "correct the plan file so both carry one EV"
+        )
+
+
 class PredictedMismatch(NamedTuple):
     source: str
     field: str
@@ -111,7 +123,7 @@ def execution_predicted_metrics(executions_path: str, execution_id: str, plan_br
     return _float_fields(latest["predicted_metrics"]) if latest else {}
 
 
-# why: the warning is advisory; calibration still uses the selected plans row, and ledgers are only ever read here.
+# why: advisory, only the plan file EV fails closed; calibration uses the selected plans row and only reads ledgers
 def cross_check_predicted(
     selected: dict[str, Any], sources: list[tuple[str, dict[str, float]]]
 ) -> list[PredictedMismatch]:
@@ -140,20 +152,39 @@ def cross_check_predicted(
     return mismatches
 
 
+def plan_ev_mismatch(
+    selected: dict[str, Any], plan_file: str, plan_metrics: dict[str, float]
+) -> PlanEvMismatchError | None:
+    ledger_ev = metrics_from_row(selected).get("ev")
+    plan_file_ev = plan_metrics.get("ev")
+    if ledger_ev is None or plan_file_ev is None or abs(ledger_ev - plan_file_ev) <= MISMATCH_TOLERANCE:
+        return None
+    return PlanEvMismatchError(plan_file, ledger_ev, plan_file_ev)
+
+
 def cross_check_selected_row(
     selected: dict[str, Any], plan_branch: str, target_worktree: str, execution_id: str = ""
 ) -> list[PredictedMismatch]:
+    ev_mismatch: PlanEvMismatchError | None = None
+    mismatches: list[PredictedMismatch] = []
     try:
         plan_file, plan_metrics = plan_file_overall_metrics(selected, plan_branch, target_worktree)
+        ev_mismatch = plan_ev_mismatch(selected, plan_file, plan_metrics)
         executions_path = os.path.join(target_worktree, EXECUTIONS_JSONL_REL)
         sources = [
-            (f"plan file {plan_file} Overall Plan Metrics", plan_metrics),
+            (
+                f"plan file {plan_file} Overall Plan Metrics",
+                {field: value for field, value in plan_metrics.items() if field != "ev"},
+            ),
             (
                 f"execution {execution_id} predicted_metrics",
                 execution_predicted_metrics(executions_path, execution_id, plan_branch),
             ),
         ]
-        return cross_check_predicted(selected, [(label, metrics) for label, metrics in sources if metrics])
+        mismatches = cross_check_predicted(selected, [(label, metrics) for label, metrics in sources if metrics])
     except Exception as e:
         logger.debug("Predicted-metric cross-check skipped: %s", e)
-        return []
+    # why: raised outside the try so the broad except above cannot turn the fail-closed EV check back into a warning
+    if ev_mismatch is not None:
+        raise ev_mismatch
+    return mismatches

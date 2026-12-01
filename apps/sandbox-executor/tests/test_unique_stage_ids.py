@@ -121,6 +121,10 @@ class TestSameSecondIds(unittest.TestCase):
             "calibration_report_path",
             "created_at",
             "touch_set_accuracy",
+            "calibration_agent",
+            "calibration_model",
+            "plan_agent",
+            "plan_model",
         ]
         first_data = {
             "plan_id": plan_id,

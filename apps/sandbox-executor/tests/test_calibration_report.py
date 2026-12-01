@@ -95,6 +95,8 @@ def _golden_report_dict() -> dict[str, Any]:
         "agent_id": "claude-agent",
         "agent_version": "2.1.302",
         "model_name": "claude-opus-5-5",
+        "plan_agent": "codex-agent",
+        "plan_model": "gpt-5.5",
         "timestamp": "2026-11-26T05:30:00.000Z",
         "predicted": pred.to_dict(),
         "actual": act.to_dict(),
@@ -163,6 +165,8 @@ REPORT_DICT_KEYS = (
     "touch_set",
     "diff_base",
     "review_accounting",
+    "plan_agent",
+    "plan_model",
 )
 
 

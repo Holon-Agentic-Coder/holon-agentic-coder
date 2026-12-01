@@ -121,6 +121,17 @@ def _attribution(exec_meta: dict[str, Any], plan_meta: dict[str, Any]) -> tuple[
     return agent_id, agent_version, model_name
 
 
+def _evaluator(
+    attribution: tuple[str, str, str], evaluating_agent: str | None, evaluating_model: str | None
+) -> tuple[str, str]:
+    agent_id, _agent_version, model_name = attribution
+    return evaluating_agent or agent_id, evaluating_model or model_name
+
+
+def _plan_attribution(plan_meta: dict[str, Any]) -> tuple[str, str]:
+    return plan_meta.get("agent") or "N/A", plan_meta.get("model") or "N/A"
+
+
 def _entropy_factors(actual: ActualMetrics, exec_meta: dict[str, Any]) -> EntropyFactors:
     """Predicted versus observed entropy factors; the observed SSA is the measured one, else a file-count fallback."""
     ssa_fallback = 0.0 if actual.files_changed == 0 else max(0.2, actual.files_changed * 0.1)
@@ -132,6 +143,9 @@ def generate_calibration(
     execution_branch: str,
     target_worktree: str = ".",
     review_accounting: dict[str, Any] | None = None,
+    *,
+    evaluating_agent: str | None = None,
+    evaluating_model: str | None = None,
 ) -> CalibrationReport:
     """Run calibration calculation and return a complete CalibrationReport.
 
@@ -159,7 +173,10 @@ def generate_calibration(
         execution_id, resolved_plan_ref, predicted, execution_branch=resolved_exec_ref, target_worktree=target_worktree
     )
     deltas, ratings, biases = compute_calibration_deltas(predicted, actual)
-    agent_id, agent_version, model_name = _attribution(exec_meta, plan_meta)
+    attribution = _attribution(exec_meta, plan_meta)
+    _, agent_version, _ = attribution
+    agent_id, model_name = _evaluator(attribution, evaluating_agent, evaluating_model)
+    plan_agent, plan_model = _plan_attribution(plan_meta)
     timestamp_str = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%S.000Z")
     lambda_val, mu_val = load_metrics_physics(target_worktree)
     ef = _entropy_factors(actual, exec_meta)
@@ -174,6 +191,8 @@ def generate_calibration(
         "agent_id": agent_id,
         "agent_version": agent_version,
         "model_name": model_name,
+        "plan_agent": plan_agent,
+        "plan_model": plan_model,
         "timestamp": timestamp_str,
         "predicted": predicted.to_dict(),
         "actual": actual.to_dict(),

@@ -5,6 +5,7 @@
 - **Execution Branch:** `I-1795409225-regress/P-1795409242-REG/E-1795409573-REG/_`
 - **Intent Branch:** `I-1795409225-regress/_`
 - **Evaluating Agent:** `claude-agent/claude-opus-5-5`
+- **Plan Agent:** `claude-agent/claude-opus-5-5`
 - **Evaluation Timestamp:** `2026-11-23T05:45:26.000Z`
 - **Evaluated Commit SHA:** `<approved_head>`
 - **Base SHA:** `<main_head>`

@@ -6,6 +6,7 @@ from collections.abc import Iterable, Mapping
 
 from sandbox_executor import claude_credential, claude_token_migration
 
+# why: literal names: .env.example renders this table and a scan reads claude_credential constants' names as secrets
 SECRET_FILE_MAPPINGS: tuple[tuple[str, str, str], ...] = (
     ("HOLON_AGENT_OAUTH_TOKEN_FILE", "HOLON_AGENT_OAUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"),
 )

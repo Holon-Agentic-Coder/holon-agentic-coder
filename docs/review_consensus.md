@@ -331,3 +331,8 @@ still fails is named in the halt message (`Resolver pre-push markdown formatting
 Markdown starts no Prettier process, and unrelated Markdown files are never touched. The review-loop image bakes in
 Prettier; a missing `npx` is a failure that names it, never a silent skip. `lint-json`, `lint-yaml` and `lint-shell`
 need tools the image lacks and stay CI-only, which `tests/test_resolver_lint_parity.py` records.
+
+Before deciding whether to commit, the resolver formats the flow's own execution notes (`executions/E-<id>.md`, derived
+from the execution branch name; no other file under `executions/` is touched) with ruff for python fences and then the
+repository Prettier. When that is the only change it still commits it, after the same verification, with the iteration
+id in place of the finding list. A missing or failing formatter logs one warning naming the file and is never a halt.

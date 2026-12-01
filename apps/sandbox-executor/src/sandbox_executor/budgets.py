@@ -26,9 +26,10 @@ from sandbox_executor.budgets_timer import active_stage_timer as active_stage_ti
 from sandbox_executor.budgets_timer import current_stage_timer as current_stage_timer
 from sandbox_executor.budgets_timer import format_minutes as format_minutes
 from sandbox_executor.budgets_timer import format_stage_summary as format_stage_summary
-from sandbox_executor.budgets_timer import stage_budget_handdown_env as stage_budget_handdown_env
 
 # why: stage_budget_handdown_env hands nothing down for a non-finite code-built timer; load_budgets never yields one.
+from sandbox_executor.budgets_timer import stage_budget_handdown_env as stage_budget_handdown_env
+
 logger = logging.getLogger(__name__)
 
 _ORDERED_STAGE_NAMES = ("intent", "plan", "execute", "review_iteration", "calibration")

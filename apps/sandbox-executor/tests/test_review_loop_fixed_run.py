@@ -1,0 +1,207 @@
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+from unittest.mock import patch
+
+import pytest
+from sandbox_executor.flow import ReviewMode, run_review_loop
+from sandbox_executor.flow.github.ci_policy import summarise_ci_checks
+from sandbox_executor.flow.target_sync_result import SyncResult
+from sandbox_executor.review_ensemble import (
+    ConsensusVerdict,
+    ParsedTrailer,
+    ReviewCounts,
+    ReviewerResult,
+    ReviewerVerdict,
+    ReviewFinding,
+    serialize_review_outcome,
+)
+
+from tests.test_review_dispatch import EXEC_TARGET, _host_loop_patches, _make_context
+
+FIXED_HEAD, PUSHED_HEAD = "a" * 40, "b" * 40
+HYGIENE, UNIT, LINT = "Test - Hygiene", "Test - Unit", "Lint"
+FAILED_STEPS = {HYGIENE: ["Run hygiene checks"], UNIT: ["Run unit tests"]}
+
+
+def _check(name: str, bucket: str, run_id: str = "") -> dict[str, Any]:
+    link = f"https://github.com/o/r/actions/runs/{run_id}/job/1" if run_id else ""
+    return {"name": name, "bucket": bucket, "state": bucket.upper(), "link": link}
+
+
+def _status(*checks: dict[str, Any]) -> dict[str, Any]:
+    return summarise_ci_checks(list(checks))
+
+
+FIXED_RUN_POLLS = [
+    _status(_check(HYGIENE, "fail", "101"), _check(UNIT, "pending"), _check(LINT, "pending")),
+    _status(_check(HYGIENE, "fail", "101"), _check(UNIT, "pending"), _check(LINT, "pass")),
+    _status(_check(HYGIENE, "fail", "101"), _check(UNIT, "fail", "102"), _check(LINT, "pass")),
+]
+PUSHED_RUN_POLLS = [
+    _status(_check(HYGIENE, "pass"), _check(UNIT, "pending"), _check(LINT, "pass")),
+    _status(_check(HYGIENE, "pass"), _check(UNIT, "pass"), _check(LINT, "pass")),
+]
+GREEN = _status(_check(HYGIENE, "pass", "201"), _check(UNIT, "pass", "201"), _check(LINT, "pass", "201"))
+
+
+class Scenario:
+    def __init__(
+        self,
+        fixed_polls: list[dict[str, Any]],
+        pushed_polls: list[dict[str, Any]],
+        *,
+        objecting: bool,
+        ci_wait_budget: float = 600.0,
+    ):
+        self.fixed_polls, self.pushed_polls = fixed_polls, pushed_polls
+        self.objecting = objecting
+        self.events: list[tuple[str, Any]] = []
+        self.payloads: list[dict[str, Any]] = []
+        self.pushed = False
+        self.now = 0.0
+        self.ci_wait_budget = ci_wait_budget
+
+    def probe(self, *_args: Any, **_kwargs: Any) -> dict[str, Any]:
+        polls = self.pushed_polls if self.pushed else self.fixed_polls
+        index = sum(1 for kind, value in self.events if kind == "probe" and value[0] == self.pushed)
+        status = polls[min(index, len(polls) - 1)]
+        self.events.append(("probe", (self.pushed, index + 1, status)))
+        return status
+
+    def push(self, *_args: Any) -> None:
+        self.pushed = True
+        self.events.append(("push", None))
+
+    def sleep(self, seconds: float) -> None:
+        self.now += seconds
+
+    def detail_lookup(self, *_args: Any) -> Any:
+        return lambda check: {"name": check["name"], "failed_steps": FAILED_STEPS.get(check["name"], [])}
+
+    def dispatch(self, _role, _runner, _model, positional_args, **kwargs) -> int:
+        result_file = kwargs["result_file"]
+        if "--resolve" in positional_args:
+            return self._resolve(result_file)
+        if self.objecting:
+            finding = ReviewFinding("important", "src/app.py", 12, "important problem in the handler")
+            parsed = ParsedTrailer(ReviewerVerdict.CHANGES_REQUESTED, ReviewCounts(important=1), (finding,))
+            verdict = ConsensusVerdict.CHANGES_REQUESTED
+        else:
+            parsed, verdict = ParsedTrailer(ReviewerVerdict.APPROVED, ReviewCounts(), ()), ConsensusVerdict.APPROVED
+        reviewers = [ReviewerResult.completed(i, "test-agent", "test-model", f"r{i}.md", "", parsed) for i in (1, 2, 3)]
+        Path(result_file).write_text(json.dumps(serialize_review_outcome(reviewers, verdict)), encoding="utf-8")
+        return 0 if verdict is ConsensusVerdict.APPROVED else 1
+
+    def _resolve(self, result_file: str) -> int:
+        payload = json.loads(Path(result_file).read_text(encoding="utf-8"))
+        self.payloads.append(payload)
+        self.events.append(("resolve", len(self.payloads)))
+        dispositions = [{**item, "disposition": "applied", "rejection_reason": None} for item in payload["findings"]]
+        outcome = {"resolver": True, "dispositions": dispositions, "head_sha": PUSHED_HEAD, "error": None}
+        Path(result_file).write_text(json.dumps(outcome), encoding="utf-8")
+        return 0
+
+
+def _run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, scenario: Scenario, ctx=None) -> dict[str, Any]:
+    monkeypatch.delenv("HOLON_IN_SANDBOX", raising=False)
+    monkeypatch.delenv("HOLON_ROLE", raising=False)
+    ctx = ctx or _make_context(tmp_path, dispatcher=scenario.dispatch)
+    patches = _host_loop_patches()
+    for p in patches:
+        p.start()
+    try:
+        with (
+            patch("subprocess.run", side_effect=AssertionError("the loop ran a subprocess")),
+            patch("sandbox_executor.flow.review.loop.probe_ci_checks", side_effect=scenario.probe),
+            patch("sandbox_executor.flow.review.resolver.push_commit", side_effect=scenario.push),
+            patch("sandbox_executor.flow.review.fixed_run_failures.gh_detail_lookup", scenario.detail_lookup),
+            patch("sandbox_executor.flow.review.loop._commit_pending_ledger_rows", return_value=None),
+            patch(
+                "sandbox_executor.flow.review.sync_points.sync_review_head",
+                return_value=SyncResult("unchanged", "", "", ""),
+            ),
+            patch("sandbox_executor.flow.review.loop.approval_fingerprint_of", return_value=None),
+            patch(
+                "sandbox_executor.flow.review.delta_review._decide_from_git",
+                return_value=ReviewMode("full", "delta check stubbed"),
+            ),
+        ):
+            return run_review_loop(
+                ctx,
+                target=EXEC_TARGET,
+                max_iterations=2,
+                ensemble_size=3,
+                auto_pr=False,
+                ci_wait_budget=scenario.ci_wait_budget,
+                clock=lambda: scenario.now,
+                sleep=scenario.sleep,
+            )
+    finally:
+        for p in reversed(patches):
+            p.stop()
+
+
+def _finding(payload: dict[str, Any], finding_id: str) -> dict[str, Any] | None:
+    return next((item for item in payload["findings"] if item["id"] == finding_id), None)
+
+
+def test_the_push_waits_for_the_fixed_run_and_hands_its_later_failure_to_the_next_pass(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    scenario = Scenario(FIXED_RUN_POLLS, PUSHED_RUN_POLLS, objecting=True)
+    ctx = _make_context(tmp_path, dispatcher=scenario.dispatch)
+
+    _run(tmp_path, monkeypatch, scenario, ctx)
+
+    kinds = [kind if kind != "probe" else f"probe:{value[0]}:{value[1]}" for kind, value in scenario.events]
+    first_resolve, first_push = kinds.index("resolve"), kinds.index("push")
+    assert kinds[:first_resolve] == ["probe:False:1"]
+    assert kinds[first_resolve:first_push] == ["resolve", "probe:False:2", "probe:False:3"]
+    assert len(scenario.payloads) == 2
+    assert HYGIENE in str(_finding(scenario.payloads[0], "FIND-CI-001"))
+    assert UNIT not in json.dumps(scenario.payloads[0])
+    handover = _finding(scenario.payloads[1], "FIND-CI-002-RUN")
+    assert handover is not None
+    assert "Test - Unit (run 102; failed steps: Run unit tests)" in handover["summary"]
+    assert HYGIENE not in handover["summary"]
+    second_resolve = kinds.index("resolve", first_push)
+    pushed_head_statuses = [
+        value[2] for kind, value in scenario.events[:second_resolve] if kind == "probe" and value[0]
+    ]
+    assert all(check["bucket"] != "fail" for status in pushed_head_statuses for check in status["checks"])
+    record = ctx.review_state["fixed_runs"][FIXED_HEAD]
+    assert [entry["name"] for entry in record["checks"]] == [HYGIENE, UNIT]
+    assert record["handed"] == [HYGIENE, UNIT]
+
+
+def test_an_approved_head_is_never_blocked_by_a_recorded_fixed_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    scenario = Scenario([GREEN], [GREEN], objecting=False)
+    ctx = _make_context(tmp_path, dispatcher=scenario.dispatch)
+    unseen = {"name": UNIT, "run_id": "102", "conclusion": "fail", "failed_steps": [], "classification": "defect"}
+    record = {"checks": [unseen], "handed": [], "pending": [], "recorded_at": "2026-12-01T00:00:00Z"}
+    ctx.review_state.update({"fixed_runs": {"c" * 40: record}, "last_fixed_head": "c" * 40})
+
+    res = _run(tmp_path, monkeypatch, scenario, ctx)
+
+    assert res["consensus"]["approved"] is True
+    assert scenario.payloads == []
+    assert ctx.review_state["fixed_runs"]["c" * 40]["handed"] == []
+
+
+def test_a_spent_wait_budget_logs_the_pending_checks_and_still_pushes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    stuck = [_status(_check(HYGIENE, "fail", "101"), _check(UNIT, "pending"))]
+    scenario = Scenario(stuck, PUSHED_RUN_POLLS, objecting=True, ci_wait_budget=30.0)
+    ctx = _make_context(tmp_path, dispatcher=scenario.dispatch)
+
+    _run(tmp_path, monkeypatch, scenario, ctx)
+
+    assert ("push", None) in scenario.events
+    assert any("before the resolver push; still pending: Test - Unit" in line for line in ctx.logs)
+    assert ctx.review_state["fixed_runs"][FIXED_HEAD]["pending"] == [UNIT]

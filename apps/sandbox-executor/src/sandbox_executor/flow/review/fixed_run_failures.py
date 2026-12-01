@@ -25,6 +25,7 @@ GITHUB_CLI_SOURCE = "github_cli"
 RECORDED_AT_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
 _FAILED_BUCKETS = ("fail", "cancel")
 _SETTLED_BUCKETS = ("pass", *_FAILED_BUCKETS)
+_OFFERED_KEY = "offered_handover"
 # why: the broad-except ratchet allows none here; these are what a gh probe, run lookup or bad payload raise
 _SETTLE_ERRORS = (OSError, LookupError, ValueError, TypeError, AttributeError, RuntimeError, subprocess.SubprocessError)
 
@@ -164,12 +165,25 @@ def _handover_finding(iteration: int, unseen: list[dict[str, Any]]) -> dict[str,
 
 
 def fixed_run_handover(context: FlowContext, iteration: int, ci_status: Mapping[str, Any]) -> list[FindingRow]:
+    context.review_state.pop(_OFFERED_KEY, None)
     record = _last_fixed_record(context)
     if record is None:
         return []
     unseen = _unseen_defects(record, ci_status)
     if not unseen:
         return []
-    record["handed"] = [*_handed_names(record), *(str(entry["name"]) for entry in unseen)]
+    names = [str(entry["name"]) for entry in unseen]
+    context.review_state[_OFFERED_KEY] = {"head": context.review_state["last_fixed_head"], "names": names}
     rows, _action_ids = deserialize_carried([_handover_finding(iteration, unseen)])
     return rows
+
+
+def mark_handed_over(context: FlowContext) -> None:
+    # why: a halt or failed pass before this leaves them unseen, so a resumed loop still hands them over
+    offered = context.review_state.pop(_OFFERED_KEY, None)
+    fixed_runs = context.review_state.get("fixed_runs")
+    if not isinstance(offered, dict) or not isinstance(fixed_runs, dict):
+        return
+    record = fixed_runs.get(offered.get("head"))
+    if isinstance(record, dict):
+        record["handed"] = [*_handed_names(record), *offered.get("names", [])]

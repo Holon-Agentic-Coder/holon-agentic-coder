@@ -10,7 +10,7 @@ from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.github.ci_wait import CiWaitPolicy
 from sandbox_executor.flow.review.ci_failure_routing import DEFECT, NOISE_CANCELLED, NOISE_INFRA, NOISE_TIMING
 from sandbox_executor.flow.review.ci_inspection import CiInspectionInputs
-from sandbox_executor.flow.review.fixed_run_failures import fixed_run_handover, settle_fixed_run
+from sandbox_executor.flow.review.fixed_run_failures import fixed_run_handover, mark_handed_over, settle_fixed_run
 
 FIXED_HEAD = "f" * 40
 RECORDED_AT = datetime(2026, 12, 1, 4, 50, 7, tzinfo=UTC)
@@ -248,7 +248,29 @@ def test_a_handed_over_check_is_not_handed_again(context: FlowContext) -> None:
     _settle(context, _two_failure_fakes())
 
     assert len(fixed_run_handover(context, 2, _status(_check(UNIT, "pending")))) == 1
+    mark_handed_over(context)
     assert fixed_run_handover(context, 3, _status(_check(UNIT, "pending"))) == []
+    assert context.review_state["fixed_runs"][FIXED_HEAD]["handed"] == [HYGIENE, UNIT]
+
+
+def test_a_hand_over_no_pass_took_is_handed_again(context: FlowContext) -> None:
+    _settle(context, _two_failure_fakes())
+
+    assert len(fixed_run_handover(context, 2, _status())) == 1
+
+    assert context.review_state["fixed_runs"][FIXED_HEAD]["handed"] == [HYGIENE]
+    assert len(fixed_run_handover(context, 3, _status())) == 1
+
+
+def test_the_mark_keeps_the_record_the_hand_over_was_built_from(context: FlowContext) -> None:
+    _settle(context, _two_failure_fakes())
+    fixed_run_handover(context, 2, _status())
+    context.review_state["last_fixed_head"] = "c" * 40
+
+    mark_handed_over(context)
+
+    assert context.review_state["fixed_runs"][FIXED_HEAD]["handed"] == [HYGIENE, UNIT]
+    mark_handed_over(context)
     assert context.review_state["fixed_runs"][FIXED_HEAD]["handed"] == [HYGIENE, UNIT]
 
 

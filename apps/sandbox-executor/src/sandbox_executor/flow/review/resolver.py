@@ -38,6 +38,8 @@ from sandbox_executor.review_report import (
 )
 from sandbox_executor.review_target import ReviewTarget
 
+PushHook = Callable[[str], None]
+
 
 @dataclass(frozen=True)
 class ResolverOutcome:
@@ -62,7 +64,7 @@ class ResolverInput:
     findings: Sequence[FindingRow]
     action_ids: Mapping[str, str] = field(default_factory=dict)
     rejected_findings: Sequence[FindingDisposition] = ()
-    before_push: Callable[[str], None] | None = None
+    before_push: PushHook | None = None
 
 
 def _resolver_touch_set_refusal(context: FlowContext, base_sha: str, head_sha: str) -> str | None:
@@ -73,7 +75,7 @@ def _resolver_touch_set_refusal(context: FlowContext, base_sha: str, head_sha: s
 
 
 def _push_resolver_head(
-    context: FlowContext, target: ReviewTarget, head_sha: str, container_error: str | None
+    context: FlowContext, target: ReviewTarget, head_sha: str, container_error: str | None, hook: PushHook | None = None
 ) -> tuple[bool, str | None]:
     """Fast-forward push the resolver's moved head from the host; return ``(pushed, error)``.
 
@@ -86,6 +88,8 @@ def _push_resolver_head(
     if context.skip_push or not target.head_branch:
         return False, None
     refusal = budget_push_refusal(context.target_worktree, target.head_sha, head_sha, context.intent_data)
+    if hook and not refusal:
+        hook(target.head_sha)
     error = refusal or remote_error(push_commit, context.target_worktree, head_sha, target.head_branch)
     return error is None, None if error is None else f"Resolver push failed: {error}"
 
@@ -104,7 +108,7 @@ def _dispatch_review_resolver(
         os.fchmod(fd, 0o666)
     finally:
         os.close(fd)
-    findings, lookup = resolver_input.findings, dict(resolver_input.action_ids or {})
+    findings, lookup, hook = resolver_input.findings, dict(resolver_input.action_ids or {}), resolver_input.before_push
     input_payload: dict[str, Any] = {
         "iteration": iteration,
         "target": target.raw,
@@ -151,10 +155,7 @@ def _dispatch_review_resolver(
 
         # Fails closed: a non-zero exit, or a file still holding the input payload, is a failed pass.
         parsed = read_container_resolver_result(data, exit_code, target.head_sha)
-        will_push = parsed.head_sha not in ("", target.head_sha) and not (parsed.error or context.skip_push)
-        if resolver_input.before_push and will_push and target.head_branch:
-            resolver_input.before_push(target.head_sha)
-        pushed, push_error = _push_resolver_head(context, target, parsed.head_sha, parsed.error)
+        pushed, push_error = _push_resolver_head(context, target, parsed.head_sha, parsed.error, hook)
         err = parsed.error or push_error
         # A failed pass carries no dispositions at all: its findings stay open and no adjudication row is written.
         dispositions = () if err else deserialize_finding_dispositions(parsed.raw_dispositions, findings, lookup)

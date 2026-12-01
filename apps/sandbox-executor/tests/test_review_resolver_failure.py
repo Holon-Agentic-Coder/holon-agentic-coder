@@ -443,7 +443,13 @@ def test_host_does_not_push_after_a_failed_pass(tmp_path: Path) -> None:
 
 
 def _hooked_dispatch(
-    tmp_path: Path, *, exit_code: int = 0, new_head: str = "b" * 40, head_branch: str = "feature", **ctx_kwargs
+    tmp_path: Path,
+    *,
+    exit_code: int = 0,
+    new_head: str = "b" * 40,
+    head_branch: str = "feature",
+    refusals: tuple[str | None, str | None] = (None, None),
+    **ctx_kwargs,
 ) -> list[str]:
     events: list[str] = []
 
@@ -458,8 +464,8 @@ def _hooked_dispatch(
     resolver_module = "sandbox_executor.flow.review.resolver"
     with (
         patch(f"{resolver_module}.push_commit", side_effect=lambda *_a: events.append("push")),
-        patch(f"{resolver_module}._resolver_touch_set_refusal", return_value=None),
-        patch(f"{resolver_module}.budget_push_refusal", return_value=None),
+        patch(f"{resolver_module}._resolver_touch_set_refusal", return_value=refusals[0]),
+        patch(f"{resolver_module}.budget_push_refusal", return_value=refusals[1]),
     ):
         _dispatch_review_resolver(ctx, target, 1, resolver_input)
     return events
@@ -471,8 +477,15 @@ def test_before_push_runs_once_with_the_fixed_head_before_the_host_push(tmp_path
 
 @pytest.mark.parametrize(
     "dispatch_kwargs",
-    [{"exit_code": 2}, {"new_head": "a" * 40}, {"skip_push": True}, {"head_branch": ""}],
-    ids=["failed-pass", "unchanged-head", "skip-push", "no-head-branch"],
+    [
+        {"exit_code": 2},
+        {"new_head": "a" * 40},
+        {"skip_push": True},
+        {"head_branch": ""},
+        {"refusals": ("out of touch set", None)},
+        {"refusals": (None, "module over budget")},
+    ],
+    ids=["failed-pass", "unchanged-head", "skip-push", "no-head-branch", "touch-set-refusal", "budget-refusal"],
 )
 def test_before_push_is_not_called_when_no_push_follows(tmp_path: Path, dispatch_kwargs: dict) -> None:
     assert _hooked_dispatch(tmp_path, **dispatch_kwargs) == []

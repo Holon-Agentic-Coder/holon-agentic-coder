@@ -37,6 +37,9 @@ from sandbox_executor.ledger import build_plan_id
 from sandbox_executor.naming import MissingTickerError, model_code, ticker_for
 from sandbox_executor.plan_attempt import settle_failed_plan_attempt, snapshot_plan_attempt
 from sandbox_executor.plan_paths import is_row_of_plan, recorded_plan_file
+from sandbox_executor.quota_park import RECORD_TIME_FORMAT, ExhaustedRunner, park_plan, read_quota_stop
+from sandbox_executor.quota_step_down import PAYLOAD_KEY as STEP_DOWNS_KEY
+from sandbox_executor.quota_step_down import step_down_for_quota
 
 logger = logging.getLogger(__name__)
 
@@ -53,6 +56,7 @@ class PlanStage:
     plan_row: dict[str, Any] = field(default_factory=dict)
     plan_file: str = ""
     plan_content: str = ""
+    model_step_downs: list[dict[str, Any]] = field(default_factory=list)
 
     @property
     def no_plan_error(self) -> str:
@@ -81,7 +85,7 @@ class PlanStage:
     def produce(self) -> StageResult | None:
         if (failure := self.prepare() or self.adopt_existing()) is not None:
             return failure
-        steps = () if self.plan_branch else (self.dispatch_planner, self.adopt_plan_branch)
+        steps = () if self.plan_branch else (self.dispatch_with_step_down, self.adopt_plan_branch)
         for step in (*steps, self.read_plan):
             if (failure := step()) is not None:
                 return failure
@@ -92,6 +96,9 @@ class PlanStage:
             return self.fail(SKIP_PUSH_DISPATCH_ERROR)
         if (failure := at_stage_boundary(self.context, FlowStage.PLAN, SyncBoundary.STAGE_START)) is not None:
             return failure
+        return self.snapshot_existing_plans()
+
+    def snapshot_existing_plans(self) -> StageResult | None:
         existing_plans = _snapshot_child_branches(self.repo_dir, self.intent_prefix, "P")
         if existing_plans is None:
             return self.fail(
@@ -100,6 +107,23 @@ class PlanStage:
             )
         local = new_local_child_branches(self.repo_dir, self.intent_prefix, "P", set())
         self.existing_plans = existing_plans | set(local)
+        return None
+
+    def dispatch_with_step_down(self) -> StageResult | None:
+        while (failure := self.dispatch_planner()) is not None:
+            stop = read_quota_stop(failure.error)
+            if stop is None:
+                return failure
+            exhausted = ExhaustedRunner(self.context.agent, self.context.model)
+            record = step_down_for_quota(self.context, exhausted, stop)
+            if record is None:
+                recorded_at = datetime.now(UTC).strftime(RECORD_TIME_FORMAT)
+                park_plan(failure.payload, exhausted, stop, recorded_at, self.context.log)
+                return failure
+            self.model_step_downs.append(record)
+            # why: the refreshed snapshot holds the failed attempt's salvage branch, so it is never adopted.
+            if (retry_failure := self.resolve_suffix() or self.snapshot_existing_plans()) is not None:
+                return retry_failure
         return None
 
     def dispatch_planner(self) -> StageResult | None:
@@ -182,6 +206,8 @@ def run_plan_stage(context: FlowContext) -> StageResult:
         return dry_run_plan_result(context, start_time, f"{intent_prefix}/{plan_id}/_", consulted_ids)
     failure = stage.produce()
     if failure is not None:
+        if stage.model_step_downs:
+            failure.payload[STEP_DOWNS_KEY] = stage.model_step_downs
         return failure
 
     metrics = plan_metrics(stage.repo_dir, stage.plan_content, stage.plan_row)
@@ -190,6 +216,8 @@ def run_plan_stage(context: FlowContext) -> StageResult:
     if (end_failure := at_stage_boundary(context, FlowStage.PLAN, SyncBoundary.STAGE_END)) is not None:
         return end_failure
     payload = plan_stage_payload(context, stage.plan_branch, stage.plan_file, metrics, consulted_ids)
+    if stage.model_step_downs:
+        payload[STEP_DOWNS_KEY] = stage.model_step_downs
     return stage_success(context, FlowStage.PLAN, "plan", start_time, payload)
 
 

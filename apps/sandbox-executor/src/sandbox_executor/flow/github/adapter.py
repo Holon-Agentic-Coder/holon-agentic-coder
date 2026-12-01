@@ -21,6 +21,7 @@ MERGE_TIMEOUT_SECONDS = 120
 RERUN_RUN_TIMEOUT_SECONDS = 30.0
 CI_CHECK_FIELDS = "bucket,name,state,event,workflow,link"
 MERGEABILITY_FIELDS = "number,mergeable,mergeStateStatus,statusCheckRollup"
+# why: the only gh pr merge method flags allowed; never --rebase, --auto or --admin.
 ALLOWED_MERGE_FLAGS = ("--merge", "--squash")
 
 _PR_VIEW_FIELDS = "number,title"

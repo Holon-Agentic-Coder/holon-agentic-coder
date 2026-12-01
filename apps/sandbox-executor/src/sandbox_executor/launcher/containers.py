@@ -44,6 +44,7 @@ class ContainerLaunch:
     intent_file: str | None = None
     token_reduce: bool = False
     mitm_web: bool = False
+    # why: proxy attach reuses a proxy the user already runs (port-probe hit) and never spawns a sidecar.
     proxy_attach: bool = False
     target_worktree: str | None = None
     result_file: str | None = None
@@ -65,6 +66,7 @@ class ContainerLaunch:
             self.workspace()
         except _LaunchAborted as aborted:
             return aborted.exit_code
+        # why: env-file, sidecar and agent dir exist once credentials start; every exit path must run teardown.
         try:
             self.credentials()
             self.docker_cmd.extend(proxy_paths._gateway_host_args())
@@ -100,6 +102,7 @@ class ContainerLaunch:
             self.role, self.agent_id, pin_workspace=bool(self.workspace_mounts)
         )
         self._stage_replan_feedback()
+        # why: a forwarded HOLON_* value may hold a non-UTF-8 byte (surrogateescape); it must not crash the run.
         for key, value in sorted(self.forwarded_env.items()):
             self._add_env(key, value)
 
@@ -164,6 +167,7 @@ class ContainerLaunch:
         except ValueError as exc:
             print(f"Error: {messages.redact_cli_error(exc)}.", file=sys.stderr)
             raise _LaunchAborted(1) from exc
+        # why: an env-file write failure ends in a clean error, never a traceback or credentials on the argv.
         except OSError as exc:
             print(f"Error: could not write the credential env-file: {messages.redact_cli_error(exc)}.", file=sys.stderr)
             raise _LaunchAborted(1) from exc

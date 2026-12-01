@@ -28,6 +28,7 @@ from sandbox_executor.budgets_timer import format_minutes as format_minutes
 from sandbox_executor.budgets_timer import format_stage_summary as format_stage_summary
 from sandbox_executor.budgets_timer import stage_budget_handdown_env as stage_budget_handdown_env
 
+# why: stage_budget_handdown_env hands nothing down for a non-finite code-built timer; load_budgets never yields one.
 logger = logging.getLogger(__name__)
 
 _ORDERED_STAGE_NAMES = ("intent", "plan", "execute", "review_iteration", "calibration")
@@ -44,6 +45,7 @@ ENV_STAGE_BUDGET_MINUTES = {
 
 ENV_REVIEW_CI_WAIT = "HOLON_REVIEW_CI_WAIT_SECONDS"
 
+# why: CI wait sits outside the review iteration budget so a slow CI runner never consumes reviewer time.
 DEFAULT_REVIEW_CI_WAIT_SECONDS = 1800.0
 DEFAULT_TURN_SECONDS = 3600.0
 DEFAULT_STALL_SECONDS = 90.0
@@ -214,6 +216,7 @@ def describe_budgets(budgets: Budgets) -> list[str]:
 
 DEFAULT_ENTROPY_BUDGET = 15.0
 MAX_REPLAN_ATTEMPTS = 2
+# why: replan feedback is transient and is never written to a ledger.
 ENV_REPLAN_FEEDBACK = "HOLON_REPLAN_FEEDBACK"
 ENV_REPLAN_FEEDBACK_FILE = "HOLON_REPLAN_FEEDBACK_FILE"
 REPLAN_FEEDBACK_INLINE_MAX_BYTES = 32 * 1024

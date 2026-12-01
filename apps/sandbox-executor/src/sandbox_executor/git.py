@@ -352,7 +352,7 @@ EMPTY_DIFF_STATUS: str = "failed"
 EMPTY_DIFF_FAILURE_REASON: str = "empty_diff"
 
 METADATA_PATH_PREFIXES: tuple[str, ...] = (
-    *EMPTY_DIFF_EXCLUDES,
+    *EMPTY_DIFF_EXCLUDES,  # why: metadata never counts as code in the guard, review diff summary or calibration
     "holon-knowledge/",
     ".holon/",
 )

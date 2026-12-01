@@ -1,12 +1,14 @@
 from __future__ import annotations
 
+import os
 import re
 from dataclasses import dataclass
 
 from sandbox_executor.calibration_predicted import MISMATCH_TOLERANCE, OVERALL_HEADING, overall_plan_metrics
 from sandbox_executor.ledger import read_merged_rows
+from sandbox_executor.ledger.fragments import iter_fragment_files
 
-EV_ROW = re.compile(r"^(\|\s*ev_pred\s*\|)([^|]*)(\|.*)$")
+EV_ROW = re.compile(r"^(\|\s*ev(?:_pred)?\s*\|)([^|]*)(\|.*)$")
 
 
 class PlanEvSyncError(RuntimeError):
@@ -105,3 +107,28 @@ def check_plan_ev(plan_md_path: str, plans_ledger_path: str, plan_id: str, inten
             f"Plan {plan_id}: predicted EV differs between plans.jsonl (ev={ledger_ev}) and {plan_md_path} "
             f"Overall Plan Metrics (ev_pred={markdown_ev}); the plan attempt is refused"
         )
+
+
+def plans_ledger_files(plans_ledger_path: str) -> list[str]:
+    return [plans_ledger_path, *iter_fragment_files(plans_ledger_path)]
+
+
+def snapshot_files(paths: list[str]) -> dict[str, bytes | None]:
+    snapshot: dict[str, bytes | None] = {}
+    for path in paths:
+        try:
+            with open(path, "rb") as f:
+                snapshot[path] = f.read()
+        except FileNotFoundError:
+            snapshot[path] = None
+    return snapshot
+
+
+def restore_files(snapshot: dict[str, bytes | None], current_paths: list[str]) -> None:
+    for path in current_paths:
+        if snapshot.get(path) is None and os.path.exists(path):
+            os.remove(path)
+    for path, data in snapshot.items():
+        if data is not None:
+            with open(path, "wb") as f:
+                f.write(data)

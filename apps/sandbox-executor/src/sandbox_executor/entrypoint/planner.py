@@ -36,7 +36,16 @@ from sandbox_executor.ledger.fragments import ledger_commit_paths
 from sandbox_executor.module_budget_guard import module_budget_change_authorised, refusal_message, without_budget_config
 from sandbox_executor.plan_artifact_format import format_plan_artifact
 from sandbox_executor.plan_attempt import clear_failure_detail, discard_untracked_plan_file, write_failure_detail
-from sandbox_executor.plan_ev_sync import PlanEvSyncError, PlanMetrics, check_plan_ev, rounded_plan_ev, write_plan_ev
+from sandbox_executor.plan_ev_sync import (
+    PlanEvSyncError,
+    PlanMetrics,
+    check_plan_ev,
+    plans_ledger_files,
+    restore_files,
+    rounded_plan_ev,
+    snapshot_files,
+    write_plan_ev,
+)
 from sandbox_executor.plan_paths import plan_file_rel
 from sandbox_executor.redaction import redact_agent_secrets, redact_command, redact_command_args
 from sandbox_executor.touch_set import parse_touch_set_section
@@ -547,12 +556,15 @@ Include metrics in this format:
     plans_ledger_dir = os.path.join(repo_dir, "holon-knowledge/ledger")
     os.makedirs(plans_ledger_dir, exist_ok=True)
     plans_ledger_path = os.path.join(plans_ledger_dir, "plans.jsonl")
+    ledger_before = snapshot_files(plans_ledger_files(plans_ledger_path))
     with atomic_ledger_append(plans_ledger_path) as lf:
         lf.write(json.dumps(plan_entry) + "\n")
     validate_ledger_file_unique_ids(plans_ledger_path, id_key="plan_id", parent_key="intent_branch")
     try:
         check_plan_ev(plan_md_path, plans_ledger_path, plan_id, intent_branch)
     except PlanEvSyncError as e:
+        # why: a refused attempt must not leave its plans row for the next attempt's ledger add to commit
+        restore_files(ledger_before, plans_ledger_files(plans_ledger_path))
         _fail_plan_attempt(repo_dir, plan_md_rel, str(e))
 
     # why: no push here, the host pushes the branch after this container returns

@@ -106,7 +106,7 @@ def _header_lines(report_data: dict[str, Any]) -> list[str]:
         f"- **Evaluating Agent:** `{report_data['agent_id']}/{report_data['model_name']}`",
     ]
     if "plan_agent" in report_data:
-        lines.append(f"- **Plan Agent:** `{report_data['plan_agent']}/{report_data.get('plan_model')}`")
+        lines.append(f"- **Plan Agent:** `{report_data['plan_agent']}/{report_data.get('plan_model') or 'N/A'}`")
     lines += [
         f"- **Evaluation Timestamp:** `{report_data['timestamp']}`",
         f"- **Evaluated Commit SHA:** {sha_display}",

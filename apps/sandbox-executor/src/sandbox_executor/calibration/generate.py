@@ -174,6 +174,7 @@ def generate_calibration(
     )
     deltas, ratings, biases = compute_calibration_deltas(predicted, actual)
     attribution = _attribution(exec_meta, plan_meta)
+    _, agent_version, _ = attribution
     agent_id, model_name = _evaluator(attribution, evaluating_agent, evaluating_model)
     plan_agent, plan_model = _plan_attribution(plan_meta)
     timestamp_str = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%S.000Z")
@@ -188,7 +189,7 @@ def generate_calibration(
         "execution_branch": execution_branch,
         "calibrated_branch": calibrated_branch,
         "agent_id": agent_id,
-        "agent_version": attribution[1],
+        "agent_version": agent_version,
         "model_name": model_name,
         "plan_agent": plan_agent,
         "plan_model": plan_model,

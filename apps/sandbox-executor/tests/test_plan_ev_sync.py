@@ -81,6 +81,18 @@ def test_a_plan_without_an_ev_row_gets_one_in_the_overall_table(tmp_path: pathli
     assert content.count("ev_pred") == 1
 
 
+def test_an_agent_written_bare_ev_row_is_rewritten_in_place(tmp_path: pathlib.Path) -> None:
+    bare_ev_plan = VALID_PLAN.replace("| ev_pred             | 6.0   |", "| ev                  | 6.0   |", 1)
+    plan = write_plan(tmp_path, bare_ev_plan)
+
+    assert write_plan_ev(str(plan), COMPUTED_EV) is True
+
+    content = plan.read_text(encoding="utf-8")
+    assert overall_ev(plan) == COMPUTED_EV
+    assert "| ev                  | 7.0   |" in content
+    assert "ev_pred" not in content.split("### Strategy Rationale")[0]
+
+
 def test_a_plan_whose_ev_already_matches_is_unchanged_byte_for_byte(tmp_path: pathlib.Path) -> None:
     plan = write_plan(tmp_path, PLAN_WITH_MATCHING_EV)
     before = plan.read_bytes()
@@ -148,5 +160,6 @@ def test_stage2_fails_the_attempt_when_the_reread_values_differ(planner_run: _Pl
 
     assert planner_run.exit_code == 1
     assert not planner_run.committed()
+    assert planner_run.ledger_lines("plans.jsonl") == []
     detail = pathlib.Path(planner_run.repo_dir) / PLAN_FAILURE_DETAIL_REL
     assert "ev=7.0" in detail.read_text(encoding="utf-8")

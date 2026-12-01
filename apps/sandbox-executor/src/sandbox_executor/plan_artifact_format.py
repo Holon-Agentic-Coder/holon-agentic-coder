@@ -5,7 +5,6 @@ import os
 import re
 import shutil
 import subprocess
-import sys
 from dataclasses import dataclass
 from enum import StrEnum
 
@@ -107,7 +106,6 @@ def _skipped_with_warning(artifact_rel: str, reason: str) -> FenceFormatOutcome:
     bounded_reason = redact_then_truncate(reason, WARNING_ERROR_TEXT_LIMIT) or ""
     message = f"Warning: python fence formatting skipped for {artifact_rel}: {bounded_reason}"
     logger.warning(message)
-    print(message, file=sys.stderr)
     return FenceFormatOutcome(artifact_rel, FenceFormatStatus.SKIPPED, bounded_reason)
 
 
@@ -128,30 +126,23 @@ def format_plan_artifact(artifact_rel: str, repo_dir: str) -> FenceFormatOutcome
     return FenceFormatOutcome(artifact_rel, FenceFormatStatus.FORMATTED)
 
 
-def _own_plan_file(flow_branch: str) -> str:
-    plan_file = plan_file_for_branch(flow_branch)
-    return plan_file if re.fullmatch(PLAN_FILE_PATTERN, plan_file) else ""
-
-
-def _own_calibration_report(flow_branch: str) -> str:
-    report = calibration_report_for_branch(flow_branch)
-    return report if is_calibration_report_path(report) else ""
-
-
-def _own_plan_artifacts(flow_branch: str) -> tuple[str, ...]:
-    own_artifacts = (_own_plan_file(flow_branch), _own_calibration_report(flow_branch))
-    return tuple(artifact for artifact in own_artifacts if artifact)
+def _plan_artifacts_derived_from(flow_branch: str) -> tuple[str, str]:
+    return plan_file_for_branch(flow_branch), calibration_report_for_branch(flow_branch)
 
 
 def is_own_plan_artifact(path: str, flow_branch: str) -> bool:
-    return path.strip().removeprefix("./") in _own_plan_artifacts(flow_branch)
+    plan_file, calibration_report = _plan_artifacts_derived_from(flow_branch)
+    candidate = path.strip().removeprefix("./")
+    if candidate == plan_file:
+        return re.fullmatch(PLAN_FILE_PATTERN, candidate) is not None
+    return candidate == calibration_report and is_calibration_report_path(candidate)
 
 
 def format_own_plan_artifacts(repo_dir: str, flow_branch: str) -> tuple[FenceFormatOutcome, ...]:
     outcomes = tuple(
         format_plan_artifact(artifact, repo_dir)
-        for artifact in _own_plan_artifacts(flow_branch)
-        if _is_markdown_file_inside(artifact, repo_dir)
+        for artifact in _plan_artifacts_derived_from(flow_branch)
+        if is_own_plan_artifact(artifact, flow_branch) and _is_markdown_file_inside(artifact, repo_dir)
     )
     formatted = [outcome.artifact for outcome in outcomes if outcome.status is FenceFormatStatus.FORMATTED]
     if formatted:

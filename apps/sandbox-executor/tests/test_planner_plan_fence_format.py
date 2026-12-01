@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import logging
 import pathlib
 import unittest
 from collections.abc import Iterator
 
 import pytest
+from sandbox_executor import plan_artifact_format
 from sandbox_executor.decomposition_rule import (
     DECISION_DECOMPOSED,
     DecompositionDecision,
@@ -109,6 +111,17 @@ def test_fence_formatter_runs_after_prettier_and_before_the_ledger_append(
     assert harness.committed()
 
 
+@pytest.fixture
+def logging_as_in_the_planner_container(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    # why: the planner entrypoint configures no logging, so a warning reaches standard error through logging.lastResort
+    fence_logger = logging.getLogger(plan_artifact_format.__name__)
+    monkeypatch.setattr(fence_logger, "propagate", False)
+    fence_logger.addHandler(logging.lastResort)
+    yield
+    fence_logger.removeHandler(logging.lastResort)
+
+
+@pytest.mark.usefixtures("logging_as_in_the_planner_container")
 def test_missing_ruff_does_not_abort_the_planner(tmp_path: pathlib.Path) -> None:
     empty_bin = tmp_path / "empty-bin"
     empty_bin.mkdir()
@@ -120,7 +133,7 @@ def test_missing_ruff_does_not_abort_the_planner(tmp_path: pathlib.Path) -> None
     try:
         assert harness.exit_code == 0, harness.stderr
         assert harness.committed()
-        assert RUFF_NOT_FOUND_REASON in harness.stderr
+        assert harness.stderr.count(RUFF_NOT_FOUND_REASON) == 1
         assert harness.committed_plan() == PLAN_WITH_OVERLONG_FENCE
         assert harness.plan_row()["decomposition_decision"] == DECISION_DECOMPOSED
     finally:

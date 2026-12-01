@@ -122,7 +122,7 @@ def test_fence_with_a_syntax_error_is_left_alone_without_raising(repo: Path) -> 
 
 
 def test_missing_ruff_executable_is_reported_without_raising(
-    repo: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, capsys: pytest.CaptureFixture[str]
+    repo: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     artifact = write_artifact(repo, OWN_PLAN)
     empty_bin = repo / "empty-bin"
@@ -134,7 +134,6 @@ def test_missing_ruff_executable_is_reported_without_raising(
 
     assert (outcome.status, outcome.reason) == (FenceFormatStatus.SKIPPED, RUFF_NOT_FOUND_REASON)
     assert [RUFF_NOT_FOUND_REASON in record.getMessage() for record in caplog.records] == [True]
-    assert RUFF_NOT_FOUND_REASON in capsys.readouterr().err
     assert artifact.read_text(encoding="utf-8") == UNFORMATTED_ARTIFACT
 
 
@@ -381,6 +380,17 @@ def test_only_the_existing_own_artifact_is_formatted(repo: Path) -> None:
     outcomes = format_own_plan_artifacts(str(repo), FLOW_BRANCH)
 
     assert [(outcome.artifact, outcome.status) for outcome in outcomes] == [(OWN_PLAN, FenceFormatStatus.FORMATTED)]
+
+
+@pytest.mark.usefixtures("no_ruff_process")
+def test_derived_paths_that_are_not_own_artifacts_are_not_formatted(repo: Path) -> None:
+    branch_that_is_not_a_flow_branch = "feature/P-1/E-1/_"
+    derived_plan = write_artifact(repo, "plans/feature/P-1.md")
+    derived_report = write_artifact(repo, "plans/feature/P-1_calibration.md")
+
+    assert format_own_plan_artifacts(str(repo), branch_that_is_not_a_flow_branch) == ()
+    assert derived_plan.read_text(encoding="utf-8") == UNFORMATTED_ARTIFACT
+    assert derived_report.read_text(encoding="utf-8") == UNFORMATTED_ARTIFACT
 
 
 @pytest.mark.usefixtures("no_ruff_process")

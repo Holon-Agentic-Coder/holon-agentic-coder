@@ -24,6 +24,7 @@ from sandbox_executor.calibration import (
 from sandbox_executor.calibration_format import LINT_DOCS_PRETTIER, PRETTIER_PASSES
 from sandbox_executor.cli import main as cli_main
 from sandbox_executor.ledger import merged_jsonl_text, read_merged_rows_at_ref, read_merged_text
+from sandbox_executor.plan_artifact_format import FenceFormatOutcome, FenceFormatStatus
 
 from tests.calibrate_scenarios import build_calibration_commit_repo, own_path_copy, run_guarded_template
 from tests.repo_templates import shared_template
@@ -537,17 +538,23 @@ class _FakePrettier:
         return subprocess.CompletedProcess(argv, 0, stdout=f"{report.name} 5ms\n", stderr="")
 
 
+def _fence_format_without_a_process(report_rel: str, _repo_dir: str) -> FenceFormatOutcome:
+    return FenceFormatOutcome(report_rel, FenceFormatStatus.UNCHANGED)
+
+
 @pytest.fixture
 def no_real_npx(monkeypatch):
     real_run = subprocess.run
 
     def guarded_run(cmd, *args, **kwargs):
-        if isinstance(cmd, (list, tuple)) and cmd and cmd[0] == "npx":
+        if isinstance(cmd, (list, tuple)) and cmd and os.path.basename(str(cmd[0])) == "npx":
             raise AssertionError(f"real npx invoked: {cmd}")
         return real_run(cmd, *args, **kwargs)
 
     monkeypatch.setattr(subprocess, "run", guarded_run)
     monkeypatch.setattr("sandbox_executor.calibration_format.shutil.which", lambda name: f"/usr/bin/{name}")
+    # why: shutil.which is stubbed process-wide here, so the real fence formatter would spawn the stubbed path
+    monkeypatch.setattr("sandbox_executor.calibration_format.format_plan_artifact", _fence_format_without_a_process)
 
 
 @pytest.mark.usefixtures("no_real_npx")

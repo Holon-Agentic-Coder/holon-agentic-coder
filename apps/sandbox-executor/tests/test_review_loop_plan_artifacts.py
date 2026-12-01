@@ -10,7 +10,7 @@ import pytest
 from sandbox_executor import plan_artifact_format
 from sandbox_executor.entrypoint import review_loop
 from sandbox_executor.entrypoint.review_loop import CommitOptions, _commit_resolution, _touch_set_commit_refusal
-from sandbox_executor.entrypoint.review_markdown_gate import MarkdownGateOutcome
+from sandbox_executor.entrypoint.review_markdown_gate import PRETTIER_COMMAND, MarkdownGateOutcome
 from sandbox_executor.review_report import FindingDisposition
 
 from tests.flow.review.test_resolver_touch_set import (
@@ -96,6 +96,38 @@ def test_lint_stand_in_fails_without_the_formatting_step(flow_repo: tuple[Path, 
     assert "lint failed" in err
     assert OWN_PLAN in err
     assert head_sha == _git(repo, "rev-parse", "HEAD") == initial_head
+
+
+def test_markdown_gate_checks_the_formatted_own_artifacts_and_they_are_committed(flow_repo: tuple[Path, str]) -> None:
+    repo, initial_head = flow_repo
+    real_run_cmd = review_loop.run_cmd
+    prettier_commands: list[list[str]] = []
+    fences_were_formatted_at_the_gate: list[bool] = []
+
+    def run_cmd_with_prettier_stand_in(cmd: list[str], *args: Any, **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        is_prettier = cmd[: len(PRETTIER_COMMAND)] == PRETTIER_COMMAND
+        if is_prettier:
+            prettier_commands.append(cmd)
+            fences_were_formatted_at_the_gate.extend(
+                passes_ruff_format_check(artifact, repo) for artifact in (OWN_PLAN, OWN_REPORT)
+            )
+        if is_prettier or cmd in (LINT_COMMAND, TEST_COMMAND):
+            return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+        return real_run_cmd(cmd, *args, **kwargs)
+
+    with (
+        patch.object(review_loop, "check_lockfile", return_value=None),
+        patch.object(review_loop, "run_cmd", side_effect=run_cmd_with_prettier_stand_in),
+    ):
+        _, head_sha, lint_ok, tests_ok, err = _commit_applied_resolution(repo, initial_head)
+
+    assert err is None
+    assert (lint_ok, tests_ok) == (True, True)
+    assert prettier_commands == [[*PRETTIER_COMMAND, "--check", "--", OWN_PLAN, OWN_REPORT]]
+    assert fences_were_formatted_at_the_gate == [True, True]
+    assert head_sha == _git(repo, "rev-parse", "HEAD") != initial_head
+    assert _paths_of_head_commit(repo) == {"allowed.py", OWN_PLAN, OWN_REPORT}
+    assert _git(repo, "status", "--porcelain") == ""
 
 
 def test_formatting_only_change_to_own_artifacts_is_not_refused(flow_repo: tuple[Path, str]) -> None:

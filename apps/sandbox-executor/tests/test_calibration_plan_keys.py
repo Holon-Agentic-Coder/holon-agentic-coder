@@ -8,7 +8,11 @@ import pytest
 from sandbox_executor.calibration import PredictedMetrics, extract_branch_components, parse_predicted_metrics
 from sandbox_executor.calibration_ev import is_matching_record
 from sandbox_executor.calibration_execution_owner import unique_plan_branch_of_execution
-from sandbox_executor.calibration_predicted import cross_check_selected_row, overall_plan_metrics
+from sandbox_executor.calibration_predicted import (
+    PredictedEvMismatchError,
+    cross_check_selected_row,
+    overall_plan_metrics,
+)
 
 PREDICTED_LOGGER = "sandbox_executor.calibration_predicted"
 INTENT = "I-1795184210-fix"
@@ -127,10 +131,7 @@ def test_a_revision_tie_goes_to_the_later_created_at_and_an_unparseable_one_lose
     assert parse_predicted_metrics(PLAN_BRANCH, str(tmp_path))[0].ev == 2.0
 
 
-def test_a_plans_row_disagreeing_with_the_overall_table_logs_both_values(
-    tmp_path: Path, caplog: pytest.LogCaptureFixture
-) -> None:
-    caplog.set_level(logging.WARNING, logger=PREDICTED_LOGGER)
+def test_a_plans_row_ev_disagreeing_with_the_overall_table_stops_calibration(tmp_path: Path) -> None:
     _write_ledger(tmp_path, "plans.jsonl", [_plans_row(7.38)])
     plan = tmp_path / PLAN_FILE
     plan.parent.mkdir(parents=True)
@@ -139,11 +140,12 @@ def test_a_plans_row_disagreeing_with_the_overall_table_logs_both_values(
         "## Overall Plan Metrics\n\n| metric | value |\n| cost_pred | 10.0 |\n| ev_pred | 52.26 |\n\n## Notes\n",
         encoding="utf-8",
     )
-    predicted, _ = parse_predicted_metrics(PLAN_BRANCH, str(tmp_path))
-    assert predicted.ev == 7.38
-    warnings = [r.getMessage() for r in caplog.records if r.name == PREDICTED_LOGGER]
-    assert len(warnings) == 1
-    assert all(text in warnings[0] for text in ("7.38", "52.26", "Overall", PLAN_FILE))
+    with pytest.raises(PredictedEvMismatchError) as stopped:
+        parse_predicted_metrics(PLAN_BRANCH, str(tmp_path))
+    assert all(text in str(stopped.value) for text in ("ev=7.38", "ev=52.26", "Overall", PLAN_FILE))
+    mismatch = stopped.value
+    assert (mismatch.plan_file, mismatch.plans_row_ev, mismatch.plan_file_ev) == (PLAN_FILE, 7.38, 52.26)
+    assert mismatch.ledger_revision == 1
 
 
 def test_float_noise_within_tolerance_logs_no_warning(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:

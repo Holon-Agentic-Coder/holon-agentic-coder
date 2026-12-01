@@ -92,11 +92,15 @@ def _plans_row_ev(plans_ledger_path: str, plan_id: str) -> float | None:
     return ev if isinstance(ev, int | float) and not isinstance(ev, bool) else None
 
 
+def _plan_file_ev(plan_md_path: str) -> float | None:
+    with open(plan_md_path, encoding="utf-8") as plan_file:
+        return overall_plan_metrics(plan_file.read()).get("ev")
+
+
 def ev_disagreement(
     plan_md_path: str, expected_ev: float, plans_ledger_path: str | None = None, plan_id: str | None = None
 ) -> str | None:
-    with open(plan_md_path, encoding="utf-8") as plan_file:
-        reread = {f"plan file {EV_ROW_NAME}": overall_plan_metrics(plan_file.read()).get("ev")}
+    reread = {f"plan file {EV_ROW_NAME}": _plan_file_ev(plan_md_path)}
     if plans_ledger_path and plan_id:
         reread["plans row ev"] = _plans_row_ev(plans_ledger_path, plan_id)
     if all(value is not None and value == expected_ev for value in reread.values()):

@@ -27,6 +27,21 @@ class PredictedMismatch(NamedTuple):
     other: float
 
 
+class PredictedEvMismatchError(Exception):
+    def __init__(self, plan_file: str, plans_row_ev: float, plan_file_ev: float, ledger_revision: int) -> None:
+        self.plan_file = plan_file
+        self.plans_row_ev = plans_row_ev
+        self.plan_file_ev = plan_file_ev
+        self.ledger_revision = ledger_revision
+        super().__init__(
+            f"Predicted EV mismatch: the selected plans.jsonl row (ledger_revision {ledger_revision}) has "
+            f"ev={plans_row_ev!r} but plan file {plan_file} has ev={plan_file_ev!r} in its Overall Plan Metrics; "
+            "no calibration report was written. Append a plans correction row (ledger_revision "
+            f"{max(ledger_revision, 1) + 1} or higher) carrying the plan file's Overall Plan Metrics values, as "
+            "docs/ledger_schema.md describes, then run Stage 5 again."
+        )
+
+
 def plans_row_revision(row: dict[str, Any]) -> int:
     try:
         return int(row.get("ledger_revision") or 1)
@@ -111,7 +126,7 @@ def execution_predicted_metrics(executions_path: str, execution_id: str, plan_br
     return _float_fields(latest["predicted_metrics"]) if latest else {}
 
 
-# why: the warning is advisory; calibration still uses the selected plans row, and ledgers are only ever read here.
+# why: warnings here are advisory and ledgers are only ever read; the caller enforces the plan file EV on its own
 def cross_check_predicted(
     selected: dict[str, Any], sources: list[tuple[str, dict[str, float]]]
 ) -> list[PredictedMismatch]:
@@ -130,7 +145,8 @@ def cross_check_predicted(
             details = ", ".join(f"{m.field}={m.selected:g} vs {m.field}={m.other:g}" for m in found)
             logger.warning(
                 "Plan %s: plans.jsonl row (ledger_revision %d) disagrees with %s: %s; calibration uses the plans.jsonl "
-                "row; append a plans correction row (ledger_revision >= 2) to fix it",
+                "row, except that a differing plan file ev stops Stage 5; append a plans correction row "
+                "(ledger_revision >= 2) to fix it",
                 selected.get("plan_id", "?"),
                 revision,
                 label,
@@ -140,6 +156,10 @@ def cross_check_predicted(
     return mismatches
 
 
+def _plan_file_source(plan_file: str) -> str:
+    return f"plan file {plan_file} Overall Plan Metrics"
+
+
 def cross_check_selected_row(
     selected: dict[str, Any], plan_branch: str, target_worktree: str, execution_id: str = ""
 ) -> list[PredictedMismatch]:
@@ -147,13 +167,17 @@ def cross_check_selected_row(
         plan_file, plan_metrics = plan_file_overall_metrics(selected, plan_branch, target_worktree)
         executions_path = os.path.join(target_worktree, EXECUTIONS_JSONL_REL)
         sources = [
-            (f"plan file {plan_file} Overall Plan Metrics", plan_metrics),
+            (_plan_file_source(plan_file), plan_metrics),
             (
                 f"execution {execution_id} predicted_metrics",
                 execution_predicted_metrics(executions_path, execution_id, plan_branch),
             ),
         ]
-        return cross_check_predicted(selected, [(label, metrics) for label, metrics in sources if metrics])
+        mismatches = cross_check_predicted(selected, [(label, metrics) for label, metrics in sources if metrics])
     except Exception as e:
         logger.debug("Predicted-metric cross-check skipped: %s", e)
         return []
+    for mismatch in mismatches:
+        if mismatch.field == "ev" and mismatch.source == _plan_file_source(plan_file):
+            raise PredictedEvMismatchError(plan_file, mismatch.selected, mismatch.other, plans_row_revision(selected))
+    return mismatches

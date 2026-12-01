@@ -251,7 +251,21 @@ def test_failing_paths_are_read_from_a_failed_step_log(output: str, expected: tu
 
 
 def test_a_whole_job_log_names_only_the_paths_its_failed_step_printed() -> None:
-    assert parse_failing_paths(REAL_WHOLE_JOB_LOG, REAL_TRACKED) == ("Makefile", REAL_UNFORMATTED)
+    assert parse_failing_paths(REAL_WHOLE_JOB_LOG, REAL_TRACKED) == (REAL_UNFORMATTED,)
+
+
+@pytest.mark.parametrize(
+    ("output", "expected"),
+    [
+        ("make: *** [Makefile:477: lint-md] Error 1", ()),
+        ("make[1]: *** [Makefile:12: lint] Error 2\nmake: *** [Makefile:477: lint-md] Error 2", ()),
+        ("Makefile:12: *** missing separator.  Stop.", ("Makefile",)),
+    ],
+    ids=["make", "recursive-make", "a-broken-makefile-is-still-named"],
+)
+def test_the_error_line_of_make_itself_names_no_failing_path(output: str, expected: tuple[str, ...]) -> None:
+    log = _step_log(*output.splitlines(), command="make lint", closing="##[error]Process completed with exit code 2.")
+    assert parse_failing_paths(log, REAL_TRACKED) == expected
 
 
 def test_a_path_printed_by_a_passing_step_or_after_the_failed_one_is_not_a_failing_path() -> None:

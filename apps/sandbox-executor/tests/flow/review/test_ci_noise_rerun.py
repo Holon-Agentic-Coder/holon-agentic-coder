@@ -304,10 +304,33 @@ def test_a_failure_the_pr_may_own_keeps_its_ci_finding_under_a_reviewer_objectio
     assert _last_routing(ctx) is None and _routing_rows(tmp_path) == []
 
 
-def test_an_objection_on_a_dirty_or_still_running_head_never_reads_the_baseline(tmp_path: Path) -> None:
+def test_an_objection_on_a_dirty_head_or_a_failed_local_test_never_reads_the_baseline(tmp_path: Path) -> None:
     ctx, ci = _ctx(tmp_path), _Ci(GREEN)
-    running = {**RED_UNIT, "pending": 1}
-    for flags in ({"is_dirty": True}, {"probe_ci": lambda: dict(running)}, {"test_gate": _TestGate(True)}):
+    for flags in ({"is_dirty": True}, {"test_gate": _TestGate(True)}):
         inputs = _objected(ci, **flags)
         first = inspect_ci(inputs, ctx)
         assert rerun_noise_once(ctx, inputs, first, HEAD, baseline=NEVER_READ) is first
+
+
+def _still_running(ci: _Ci, **kwargs: Any) -> CiInspectionInputs:
+    return _inputs(ci, ["Run tests"], probe_ci=lambda: {**RED_UNIT, "pending": 1, "total": 2}, **kwargs)
+
+
+def test_an_objection_drops_an_inherited_ci_finding_while_another_check_is_still_running(tmp_path: Path) -> None:
+    ctx, ci = _ctx(tmp_path), _Ci(GREEN)
+    inputs = _still_running(ci, reviewer_objected=True)
+    first = inspect_ci(inputs, ctx)
+    after = rerun_noise_once(ctx, inputs, first, HEAD, baseline=_baseline())
+    assert first.ci_finding and after == first._replace(ci_finding=False)
+    assert after.ci_status["pending"] == 1 and ci.reruns == []
+    assert _last_routing(ctx) is None and _routing_rows(tmp_path) == []
+    assert rerun_noise_once(ctx, inputs, first, HEAD, baseline=_baseline("success")) is first
+
+
+def test_a_still_running_head_is_neither_rerun_nor_blocked_without_an_objection(tmp_path: Path) -> None:
+    ctx, ci = _ctx(tmp_path), _Ci(GREEN)
+    inputs = _still_running(ci)
+    first = inspect_ci(inputs, ctx)
+    assert first.ci_green is False and first.ci_status["pending"] == 1
+    assert rerun_noise_once(ctx, inputs, first, HEAD, baseline=NEVER_READ) is first
+    assert ci.reruns == [] and _last_routing(ctx) is None

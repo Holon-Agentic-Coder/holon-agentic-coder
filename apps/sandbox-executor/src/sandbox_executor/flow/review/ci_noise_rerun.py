@@ -28,7 +28,10 @@ def _eligible(inputs: CiInspectionInputs, ci: CiInspection, head: str | None) ->
     flags = (inputs.is_dirty, inputs.missing_ref, inputs.effective_dry_run)
     if any(flags) or inputs.infra_failed or not head:
         return False
-    return ci.decides and ci.ci_green is False and not ci.tests_failed and not ci.ci_status.get("pending")
+    if not (ci.decides and ci.ci_green is False and not ci.tests_failed):
+        return False
+    # why: an objection neither reruns nor blocks, so it judges the runs that already failed while others still run
+    return inputs.reviewer_objected or not ci.ci_status.get("pending")
 
 
 def _dispatch(inputs: CiInspectionInputs, run_id: str, whole_run: bool) -> bool:

@@ -34,6 +34,7 @@ _GH_LINE_PREFIX = re.compile(r"^(?:[^\t]*\t[^\t]*\t)?\ufeff?(?:\d{4}-\d{2}-\d{2}
 _STEP_START = "##[group]Run "
 _STEP_HEADER_END = "##[endgroup]"
 _STEP_ERROR = "##[error]"
+_MAKE_OWN_ERROR = re.compile(r"^make(?:\[\d+\])?: \*\*\* ")
 _UNQUOTED_PATHS = ["-c", "core.quotePath=false"]
 
 FailingPathsReader = Callable[[str | None], "tuple[str, ...] | None"]
@@ -107,7 +108,8 @@ def _failed_output(step: Sequence[str]) -> Sequence[str]:
     if not errors:
         return []
     header_end = next((index for index, line in enumerate(step) if line.startswith(_STEP_HEADER_END)), 0)
-    return step[header_end + 1 : errors[-1] + 1]
+    # why: make closes every failed recipe with a line naming its Makefile, which is not what failed
+    return [line for line in step[header_end + 1 : errors[-1] + 1] if not _MAKE_OWN_ERROR.match(line)]
 
 
 def parse_failing_paths(log: str, tracked: Collection[str]) -> tuple[str, ...]:

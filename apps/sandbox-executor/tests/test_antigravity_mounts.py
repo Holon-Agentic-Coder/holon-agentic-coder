@@ -9,6 +9,8 @@ from sandbox_executor.cli.antigravity_mounts import (
     ANTIGRAVITY_WRITABLE_TMPFS,
     antigravity_session_mounts,
 )
+from sandbox_executor.runners import RUNNER_SPECS
+from sandbox_executor.runners import antigravity as antigravity_runner
 
 
 class TestAntigravityMounts(unittest.TestCase):
@@ -100,3 +102,13 @@ class TestAntigravityMounts(unittest.TestCase):
         self.assertIn(f"{host_cli}:/home/holon/.gemini/antigravity-cli:ro", mounts)
         for spec in ANTIGRAVITY_WRITABLE_TMPFS:
             self.assertIn(spec, mounts)
+
+    @patch("sys.platform", "linux")
+    @patch("os.path.exists", return_value=True)
+    def test_antigravity_session_mounts_are_built_by_the_runner_spec(self, mock_exists):
+        self.assertIs(antigravity_session_mounts, antigravity_runner.antigravity_session_mounts)
+        self.assertIs(ANTIGRAVITY_WRITABLE_TMPFS, antigravity_runner.ANTIGRAVITY_WRITABLE_TMPFS)
+        self.assertEqual(
+            get_agent_session_mounts("antigravity"),
+            RUNNER_SPECS["antigravity"].build_session_mounts(os.path.expanduser("~")),
+        )

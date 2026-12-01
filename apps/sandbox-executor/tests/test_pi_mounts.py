@@ -4,7 +4,10 @@ from pathlib import Path
 
 import pytest
 from sandbox_executor.cli import get_agent_session_mounts
+from sandbox_executor.cli import pi_mounts as cli_pi_mounts
 from sandbox_executor.preflight import build_probe_docker_cmd
+from sandbox_executor.runners import RUNNER_SPECS
+from sandbox_executor.runners import pi as pi_runner
 
 OWNED = "uid=1000,gid=1000"
 PI_DIR = "/home/holon/.pi"
@@ -140,3 +143,9 @@ def test_antigravity_mounts_keep_credentials_read_only(tmp_path: Path, monkeypat
         "--tmpfs",
         "/home/holon/.gemini/antigravity-cli/conversations:uid=1000,gid=1000",
     ]
+
+
+def test_pi_session_mounts_are_built_by_the_runner_spec(fake_home: Path) -> None:
+    assert cli_pi_mounts.get_pi_mounts is pi_runner.get_pi_mounts
+    assert get_agent_session_mounts("pi") == RUNNER_SPECS["pi"].build_session_mounts(str(fake_home))
+    assert get_agent_session_mounts("pi-agent") == pi_runner.get_pi_mounts(str(fake_home))

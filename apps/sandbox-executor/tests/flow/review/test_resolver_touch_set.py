@@ -17,9 +17,20 @@ from sandbox_executor.entrypoint.review_loop import (
 )
 from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.review.resolver import ResolverInput, _dispatch_review_resolver
+from sandbox_executor.plan_artifact_format import format_own_plan_artifacts
 from sandbox_executor.resolver_result import RESOLVER_RESULT_MARKER
 from sandbox_executor.review_report import FindingDisposition, FindingRow, deserialize_finding_dispositions
 from sandbox_executor.review_target import ReviewTarget
+
+from tests.test_plan_artifact_format import (
+    FLOW_BRANCH,
+    OTHER_INTENT_PLAN,
+    OWN_PLAN,
+    OWN_REPORT,
+    RUFF_PYPROJECT,
+    UNFORMATTED_ARTIFACT,
+    passes_ruff_format_check,
+)
 
 
 def _git(repo: Path, *args: str) -> str:
@@ -384,6 +395,72 @@ def test_commit_resolution_fails_closed_when_git_status_fails_for_touch_set(tmp_
 
     assert err is not None
     assert "touch_set_violation" in err
+    assert head_sha == initial_head
+    assert (lint_ok, tests_ok) == (False, False)
+    assert _git(repo, "rev-parse", "HEAD") == initial_head
+    verify_mock.assert_not_called()
+
+
+def _init_repo_with_unformatted_plan_artifacts(tmp_path: Path) -> tuple[Path, str]:
+    repo, _ = _init_repo(tmp_path, branch=FLOW_BRANCH)
+    (repo / "pyproject.toml").write_text(RUFF_PYPROJECT, encoding="utf-8")
+    for artifact_rel in (OWN_PLAN, OWN_REPORT, OTHER_INTENT_PLAN):
+        (repo / artifact_rel).parent.mkdir(parents=True, exist_ok=True)
+        (repo / artifact_rel).write_text(UNFORMATTED_ARTIFACT, encoding="utf-8")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", "add plan artifacts with unformatted python fences")
+    return repo, _git(repo, "rev-parse", "HEAD")
+
+
+def _paths_of_head_commit(repo: Path) -> set[str]:
+    return set(_git(repo, "show", "--name-only", "--format=", "HEAD").splitlines())
+
+
+def test_commit_resolution_allows_formatting_change_to_own_plan_and_calibration_report(tmp_path: Path) -> None:
+    repo, initial_head = _init_repo_with_unformatted_plan_artifacts(tmp_path)
+    (repo / "allowed.py").write_text("VALUE = 2\n", encoding="utf-8")
+    format_own_plan_artifacts(str(repo), FLOW_BRANCH)
+    assert set(_worktree_changed_paths(str(repo)) or []) == {"allowed.py", OWN_PLAN, OWN_REPORT}
+    assert review_loop_mod._touch_set_commit_refusal(str(repo), ("allowed.py",)) is None
+
+    with patch("sandbox_executor.entrypoint.review_loop._verify_before_push", return_value=(True, True, None)):
+        updated, head_sha, lint_ok, tests_ok, err = _commit_resolution(
+            str(repo),
+            FLOW_BRANCH,
+            1,
+            _applied_disposition(),
+            CommitOptions(pre_resolver_head=initial_head, touch_set=("allowed.py",)),
+        )
+
+    assert err is None
+    assert (lint_ok, tests_ok) == (True, True)
+    assert head_sha != initial_head
+    assert updated[0].commit_sha == head_sha
+    assert _paths_of_head_commit(repo) == {"allowed.py", OWN_PLAN, OWN_REPORT}
+    assert passes_ruff_format_check(OWN_PLAN, repo)
+    assert passes_ruff_format_check(OWN_REPORT, repo)
+
+
+def test_commit_resolution_still_refuses_code_outside_touch_set_when_own_plan_changed(tmp_path: Path) -> None:
+    repo, initial_head = _init_repo_with_unformatted_plan_artifacts(tmp_path)
+    (repo / "allowed.py").write_text("VALUE = 2\n", encoding="utf-8")
+    (repo / "outside.py").write_text("OTHER = 2\n", encoding="utf-8")
+    format_own_plan_artifacts(str(repo), FLOW_BRANCH)
+    refusal = review_loop_mod._touch_set_commit_refusal(str(repo), ("allowed.py",))
+    assert refusal is not None
+    assert refusal.endswith("resolver modified 1 file(s) outside the plan's touch set: outside.py")
+
+    with patch("sandbox_executor.entrypoint.review_loop._verify_before_push") as verify_mock:
+        _, head_sha, lint_ok, tests_ok, err = _commit_resolution(
+            str(repo),
+            FLOW_BRANCH,
+            1,
+            _applied_disposition(),
+            CommitOptions(pre_resolver_head=initial_head, touch_set=("allowed.py",)),
+        )
+
+    assert err == refusal
+    assert "plans/" not in err
     assert head_sha == initial_head
     assert (lint_ok, tests_ok) == (False, False)
     assert _git(repo, "rev-parse", "HEAD") == initial_head

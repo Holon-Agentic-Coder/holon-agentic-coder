@@ -15,12 +15,19 @@ from sandbox_executor.preflight_cooldown import (
     DEFAULT_COOLDOWN_SECONDS,
     MAX_COOLDOWN_SECONDS,
     MIN_COOLDOWN_SECONDS,
+    active_cooldown_result,
     clear_cooldown,
+    clear_model_cooldown,
     marker_path,
+    model_marker_path,
     parse_cooldown_ttl,
     read_active_cooldown,
+    read_active_model_cooldown,
     record_cooldown,
+    record_model_cooldown,
+    sync_cooldown_for_result,
 )
+from sandbox_executor.preflight_result import PreflightResult
 
 
 @pytest.fixture
@@ -255,3 +262,64 @@ def _imported_dotted_names(module) -> set[str]:
 @pytest.mark.parametrize("module", [preflight_cooldown, preflight_result], ids=lambda module: module.__name__)
 def test_modules_below_preflight_never_import_preflight(module):
     assert "sandbox_executor.preflight" not in _imported_dotted_names(module)
+
+
+def test_model_marker_path_shares_one_file_for_alias_and_canonical_name(isolated_cooldown_home):
+    expected = os.path.join(str(isolated_cooldown_home), ".holon", "preflight-cooldown", "claude--claude-opus-5-5.json")
+    assert model_marker_path("claude-agent", "claude-opus-5-5") == expected
+    assert model_marker_path("claude", "opus") == expected
+    assert marker_path("claude-agent") == os.path.join(os.path.dirname(expected), "claude.json")
+
+
+def test_model_cooldown_blocks_only_its_own_model(isolated_cooldown_home):
+    marker = record_model_cooldown("claude-agent", "opus", "quota (resets later)", ttl_seconds=300.0)
+    assert marker is not None and marker.model == "claude-opus-5-5"
+    assert read_active_model_cooldown("claude-agent", "claude-opus-5-5") is not None
+    assert read_active_model_cooldown("claude-agent", "claude-sonnet-4-6") is None
+    assert read_active_cooldown("claude-agent") is None
+    assert not os.path.exists(marker_path("claude-agent"))
+    clear_model_cooldown("claude-agent", "claude-opus-5-5")
+    assert read_active_model_cooldown("claude-agent", "opus") is None
+
+
+def test_provider_cooldown_still_blocks_every_model(isolated_cooldown_home):
+    record_cooldown("claude-agent", "claude-opus-5-5", "org spend limit reached", ttl_seconds=300.0)
+    for model in ("claude-opus-5-5", "claude-sonnet-4-6", "claude-haiku-4-5"):
+        assert active_cooldown_result("claude-agent", model) is not None
+    assert not os.path.exists(model_marker_path("claude-agent", "claude-opus-5-5"))
+
+
+def test_model_cooldown_expires_and_corrupt_markers_are_unlinked(isolated_cooldown_home):
+    now = 1_700_000_000.0
+    record_model_cooldown("claude-agent", "claude-opus-5-5", "quota", now=now, ttl_seconds=120.0)
+    path = model_marker_path("claude-agent", "claude-opus-5-5")
+    assert read_active_model_cooldown("claude-agent", "claude-opus-5-5", now=now + 60.0) is not None
+    assert read_active_model_cooldown("claude-agent", "claude-opus-5-5", now=now + 121.0) is None
+    assert not os.path.exists(path)
+    Path(path).write_text("{not json", encoding="utf-8")
+    assert read_active_model_cooldown("claude-agent", "claude-opus-5-5") is None
+    assert not os.path.exists(path)
+
+
+def test_active_cooldown_result_reports_a_model_cooldown(isolated_cooldown_home):
+    record_model_cooldown("claude-agent", "claude-opus-5-5", "quota", ttl_seconds=300.0)
+    blocked = active_cooldown_result("claude-agent", "opus")
+    assert blocked is not None
+    assert blocked.status is PreflightStatus.QUOTA_EXHAUSTED
+    assert blocked.hint.startswith(COOLDOWN_HINT_PREFIX)
+    assert active_cooldown_result("claude-agent", "claude-sonnet-4-6") is None
+
+
+def test_ok_preflight_clears_the_model_cooldown(isolated_cooldown_home):
+    record_model_cooldown("claude-agent", "claude-opus-5-5", "quota", ttl_seconds=300.0)
+    ok = PreflightResult(
+        status=PreflightStatus.OK,
+        agent="claude-agent",
+        model="claude-opus-5-5",
+        image="holon/agent-claude",
+        exit_code=0,
+        output_excerpt="OK",
+        hint="",
+    )
+    sync_cooldown_for_result(ok)
+    assert not os.path.exists(model_marker_path("claude-agent", "claude-opus-5-5"))

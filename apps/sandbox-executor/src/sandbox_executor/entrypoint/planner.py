@@ -36,6 +36,7 @@ from sandbox_executor.ledger.fragments import ledger_commit_paths
 from sandbox_executor.module_budget_guard import module_budget_change_authorised, refusal_message, without_budget_config
 from sandbox_executor.plan_artifact_format import format_plan_artifact
 from sandbox_executor.plan_attempt import clear_failure_detail, discard_untracked_plan_file, write_failure_detail
+from sandbox_executor.plan_ev_sync import PlanEvSyncError, PlanMetrics, check_plan_ev, rounded_plan_ev, write_plan_ev
 from sandbox_executor.plan_paths import plan_file_rel
 from sandbox_executor.redaction import redact_agent_secrets, redact_command, redact_command_args
 from sandbox_executor.touch_set import parse_touch_set_section
@@ -511,7 +512,7 @@ Include metrics in this format:
     impact = metrics["impact"]
     cost = metrics["cost"]
     learning_value = metrics["learning_value"]
-    ev = p_success * impact + ev_mu * learning_value - ev_lambda * entropy - cost
+    ev = rounded_plan_ev(PlanMetrics(p_success, impact, learning_value, entropy, cost), ev_lambda, ev_mu)
     metrics["ev"] = ev
 
     timestamp_str = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
@@ -533,6 +534,7 @@ Include metrics in this format:
         "entropy_budget": entropy_budget,
     }
 
+    write_plan_ev(plan_md_path, ev)
     # why: format before the ledger append so the recorded decision is parsed from the committed file
     try:
         converge_prettier([plan_md_rel], repo_dir=repo_dir)
@@ -548,6 +550,10 @@ Include metrics in this format:
     with atomic_ledger_append(plans_ledger_path) as lf:
         lf.write(json.dumps(plan_entry) + "\n")
     validate_ledger_file_unique_ids(plans_ledger_path, id_key="plan_id", parent_key="intent_branch")
+    try:
+        check_plan_ev(plan_md_path, plans_ledger_path, plan_id, intent_branch)
+    except PlanEvSyncError as e:
+        _fail_plan_attempt(repo_dir, plan_md_rel, str(e))
 
     # why: no push here, the host pushes the branch after this container returns
     run_cmd(["git", "add", plan_md_rel, *ledger_commit_paths(repo_dir, "plans.jsonl")], cwd=repo_dir)

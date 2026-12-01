@@ -36,6 +36,9 @@ def counts(checks: list[dict[str, str]]) -> tuple[int, int, int, int, int, bool]
         ({"state": "SKIPPED"}, (1, 0, 0, 0, 1, True)),
         ({"state": "SUCCESS", "bucket": "fail"}, (1, 0, 1, 0, 0, False)),
         ({"state": "NEUTRAL", "bucket": "cancel"}, (1, 0, 0, 0, 0, True)),
+        ({"state": "CANCELLED", "bucket": "cancel"}, (1, 0, 1, 0, 0, False)),
+        ({"state": "cancelled"}, (1, 0, 1, 0, 0, False)),
+        ({"state": "STALE"}, (1, 0, 1, 0, 0, False)),
     ],
 )
 def test_summarise_ci_checks_classifies_each_bucket_and_state(check, expected):
@@ -115,3 +118,14 @@ def test_extract_failed_ci_check_names_appends_local_tests_once():
     ci_status = {"checks": [{"name": "local_tests", "bucket": "fail"}]}
     assert _extract_failed_ci_check_names(ci_status, tests_failed=True) == ["local_tests"]
     assert _extract_failed_ci_check_names({"checks": "x"}) == []
+
+
+def test_extract_failed_ci_check_names_names_cancelled_and_stale_checks_but_not_neutral():
+    ci_status = {
+        "checks": [
+            {"name": "unit", "state": "CANCELLED", "bucket": "cancel"},
+            {"name": "lint", "state": "STALE"},
+            {"name": "docs", "state": "NEUTRAL", "bucket": "cancel"},
+        ]
+    }
+    assert _extract_failed_ci_check_names(ci_status) == ["unit", "lint"]

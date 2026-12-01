@@ -240,16 +240,24 @@ Stage 4 and Stage 5 action rows keep their historical field order and identifier
   the superseding row. Readers take the matching plans row with the highest `ledger_revision`, ties going to the later
   `created_at` instant and a full tie to the last line; this also selects the flow's `decision_recorded_by: "flow"` row.
   Stage 5 calibration (`sandbox_executor/calibration_predicted.py`) cross-checks the selected row against the plan
-  file's `## Overall Plan Metrics` table and the execution summary's `predicted_metrics` and logs a warning naming both
-  values on any difference above `0.01`; it still uses the selected row. Historic plans rows were written from a
+  file's `## Overall Plan Metrics` table and the execution summary's `predicted_metrics`. An `ev` difference above
+  `0.01` between the selected row and the plan file fails Stage 5 closed with `PlanEvMismatchError`, naming both values
+  and the plan file, and writes no report. Every other field, and the execution summary, stays advisory: a difference
+  above `0.01` logs a warning naming both values and calibration still uses the selected row. Stage 2
+  (`sandbox_executor/plan_ev_sync.py`) computes the EV once, rounds it once to 4 decimals and writes that one value to
+  both the plans row `ev` and the plan file's `ev_pred` row (replacing the planner agent's number or inserting the row);
+  it re-reads both after the append and fails the plan attempt when they differ. Historic plans rows were written from a
   per-step metrics table by an old parser bug (for example `ev` `7.38` instead of `52.26`), which motivates this row.
 - `ACT-CAL` uses `execution_id` `CAL-{plan_id}-{ts}`, `category: "doc"` and labels
   `["calibration", "stage-5", plan_id]`. Beyond the common action fields it carries `plan_branch`, `execution_branch`,
   `evaluated_commit_sha`, `predicted_metrics`, `actual_metrics`, `calibration_deltas` and `calibration_report_path` (new
-  rows add `touch_set_accuracy`, see [touch_set.md](touch_set.md)). Each committed run appends a new `ACT-CAL` row. A
-  failed Stage 5 run (after its bounded retries) appends one uncommitted `failure` row, writes no report and commits and
-  pushes nothing; a `--from-stage calibrate` resume commits the row with its next reconciliation commit. The failure
-  row's `calibration_report_path` is the path the report would have had.
+  rows add `touch_set_accuracy`, see [touch_set.md](touch_set.md), then `calibration_agent` and `calibration_model`, the
+  runner and model that ran Stage 5 (after a checkpoint resume with a changed `--agent` or `--model`, the resumed ones;
+  for a standalone `holon calibrate`, the execution row's attribution), and `plan_agent` and `plan_model`, from the
+  selected plans row; the report shows them as `Evaluating Agent` and `Plan Agent`). Each committed run appends a new
+  `ACT-CAL` row. A failed Stage 5 run (after its bounded retries) appends one uncommitted `failure` row, writes no
+  report and commits and pushes nothing; a `--from-stage calibrate` resume commits the row with its next reconciliation
+  commit. The failure row's `calibration_report_path` is the path the report would have had.
 - Failure `error_context` values that can carry external output (the `ACT-POST` posting error and the failure `ACT-CAL`
   calibration error) are redacted, then truncated to 2000 characters.
 

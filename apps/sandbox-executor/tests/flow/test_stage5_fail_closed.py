@@ -8,6 +8,7 @@ import pytest
 from sandbox_executor.flow import FlowContext, FlowStage, PipelineEngine, StageResult, StageStatus
 from sandbox_executor.flow.end_of_flow_sync import EndOfFlowSyncResult
 from sandbox_executor.flow.github.ci_reverify import approved_head_of
+from sandbox_executor.flow.review.merged_head_resume import resumed_restart
 from sandbox_executor.flow_guard import SKIP_PUSH_DISPATCH_ERROR, calibrate_prerequisite_error, pre_run_guard_error
 
 APPROVED_COMMIT = "a" * 40
@@ -150,13 +151,17 @@ def test_a_pending_stage4_rerun_still_needs_a_successful_execute_stage(tmp_path:
 
 
 @pytest.mark.parametrize("marker", PENDING_RERUN_MARKERS)
-def test_a_rerun_marker_that_is_not_a_record_does_not_open_the_calibrate_start(tmp_path: Path, marker: str) -> None:
+@pytest.mark.parametrize("value", [True, {}, [], "withdrawn"], ids=["flag", "empty record", "empty list", "text"])
+def test_a_rerun_marker_that_is_not_a_record_does_not_open_the_calibrate_start(
+    tmp_path: Path, marker: str, value: object
+) -> None:
     context = _reviewed_context(tmp_path)
-    context.stage_results["review"] = _review(approved=False, **{marker: True})
+    context.stage_results["review"] = _review(approved=False, **{marker: value})
 
     error = calibrate_prerequisite_error(context, "calibrate")
 
     assert error is not None and REVIEW_CLAUSE in error
+    assert resumed_restart(context, "calibrate") is None
 
 
 def test_the_pre_run_guard_checks_calibrate_prerequisites_after_its_other_checks(tmp_path: Path) -> None:

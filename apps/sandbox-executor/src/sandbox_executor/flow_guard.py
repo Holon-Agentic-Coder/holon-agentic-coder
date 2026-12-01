@@ -35,8 +35,9 @@ def _recorded_status(context: FlowContext, stage_name: str) -> str:
 def _unmet_review_prerequisite(context: FlowContext) -> str | None:
     review = context.stage_results.get(_REVIEW_STAGE)
     consensus = (review.payload.get("consensus") if review is not None else None) or {}
-    # why: a withdrawn approval or a routed CI defect makes Stage 5 rerun Stage 4 before anything is calibrated.
-    if any(isinstance(consensus.get(marker), dict) for marker in _STAGE4_RERUN_MARKERS):
+    records = [consensus.get(marker) for marker in _STAGE4_RERUN_MARKERS]
+    # why: Stage 5 reruns Stage 4 before calibrating only for a non-empty withdrawal or CI defect record.
+    if any(isinstance(record, dict) and record for record in records):
         return None
     status = _recorded_status(context, _REVIEW_STAGE)
     if status != _APPROVED_STATUS or not consensus.get("approved"):

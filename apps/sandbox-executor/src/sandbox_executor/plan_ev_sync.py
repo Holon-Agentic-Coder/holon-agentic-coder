@@ -23,8 +23,8 @@ class PlanMetrics:
 
 
 def rounded_plan_ev(metrics: PlanMetrics, ev_lambda: float, ev_mu: float) -> float:
-    ev = metrics.p_success * metrics.impact + ev_mu * metrics.learning_value - ev_lambda * metrics.entropy - metrics.cost
-    return round(ev, 4)
+    reward = metrics.p_success * metrics.impact + ev_mu * metrics.learning_value
+    return round(reward - ev_lambda * metrics.entropy - metrics.cost, 4)
 
 
 def ev_cell_text(ev: float) -> str:
@@ -92,9 +92,13 @@ def _plans_row_ev(plans_ledger_path: str, plan_id: str, intent_branch: str) -> f
         return None
 
 
-def check_plan_ev(plan_md_path: str, plans_ledger_path: str, plan_id: str, intent_branch: str) -> None:
+def _plan_file_ev(plan_md_path: str) -> float | None:
     with open(plan_md_path, encoding="utf-8") as f:
-        markdown_ev = overall_plan_metrics(f.read()).get("ev")
+        return overall_plan_metrics(f.read()).get("ev")
+
+
+def check_plan_ev(plan_md_path: str, plans_ledger_path: str, plan_id: str, intent_branch: str) -> None:
+    markdown_ev = _plan_file_ev(plan_md_path)
     ledger_ev = _plans_row_ev(plans_ledger_path, plan_id, intent_branch)
     if markdown_ev is None or ledger_ev is None or abs(markdown_ev - ledger_ev) > MISMATCH_TOLERANCE:
         raise PlanEvSyncError(

@@ -123,8 +123,7 @@ def execution_predicted_metrics(executions_path: str, execution_id: str, plan_br
     return _float_fields(latest["predicted_metrics"]) if latest else {}
 
 
-# why: these warnings are advisory (only the plan file EV fails closed, in cross_check_selected_row); calibration still
-# uses the selected plans row, and ledgers are only ever read here.
+# why: advisory, only the plan file EV fails closed; calibration uses the selected plans row and only reads ledgers
 def cross_check_predicted(
     selected: dict[str, Any], sources: list[tuple[str, dict[str, float]]]
 ) -> list[PredictedMismatch]:

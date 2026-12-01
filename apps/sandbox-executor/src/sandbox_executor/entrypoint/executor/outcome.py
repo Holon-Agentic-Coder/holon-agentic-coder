@@ -1,6 +1,7 @@
 import json
 import os
 import sys
+from datetime import UTC, datetime
 from typing import Any
 
 import sandbox_executor.entrypoint.executor as executor_facade
@@ -20,6 +21,7 @@ from sandbox_executor.ledger import (
     suppress_ledger_failures,
 )
 from sandbox_executor.ledger.fragments import PENDING_EXCLUDE_PATHSPEC
+from sandbox_executor.quota_park import rendered_quota_cause
 from sandbox_executor.redaction import redact_agent_secrets
 from sandbox_executor.turns import AuthoringOutcome
 
@@ -53,7 +55,9 @@ def classify_execution_outcome(outcome: AuthoringOutcome) -> tuple[str, str, Bud
             "complete execution notes; treating the exit status as informational."
         )
         return "success", "Plan executed successfully", None, ""
-    return "failure", f"Plan execution failed with exit code {first.returncode}", None, ""
+    quota_cause = rendered_quota_cause(first, datetime.now(UTC))
+    cause_suffix = f" ({quota_cause})" if quota_cause else ""
+    return "failure", f"Plan execution failed with exit code {first.returncode}{cause_suffix}", None, ""
 
 
 def finalise_execution_notes(notes_path: str, report: ArtefactReport | None) -> bool:

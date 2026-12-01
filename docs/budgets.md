@@ -184,6 +184,37 @@ When a reviewer fails on a quota whose message names a reset time, the review en
 ensemble if the wait is within `HOLON_REVIEW_QUOTA_WAIT_SECONDS` (default `900`; `0` disables the wait). The wait is
 credited to the review stage timer, so it never counts against the stage ceiling.
 
+## Quota stop record
+
+When an agent runner is out of quota and the stage fails, the engine records a machine-readable quota stop so an outside
+driver can resume the flow at the reset time or pick another model without reading the log. The record is written when:
+
+- Stage 3 fails after reading an execution summary row whose summary carries the rendered quota cause: a recorded
+  non-success status, the empty-diff guard, or a non-zero executor exit after the execution branch was adopted. The
+  executor's summary then reads `Plan execution failed with exit code <n> (quota (resets <time>))` or
+  `Plan execution failed with exit code <n> (quota)`; every other failure keeps
+  `Plan execution failed with exit code <n>`.
+- Stage 4 fails and at least one final reviewer verdict failed on a quota. The reviewer with the latest named reset is
+  recorded; when no quota-failed reviewer names a reset, the first one is recorded.
+
+The record is stored under the key `quota_park` in the payload of the failed stage result, which is saved in the flow
+checkpoint. The stage also logs one line containing `parked_quota`, the exhausted runner and model and the resume time.
+
+| field             | value                                                                  |
+| ----------------- | ---------------------------------------------------------------------- |
+| `status`          | always `parked_quota`                                                  |
+| `stage`           | the stopped stage, `execute` or `review`                               |
+| `exhausted_agent` | the agent runner that ran out of quota                                 |
+| `exhausted_model` | the model of that runner                                               |
+| `reset_at`        | the named reset time, known to the minute; null when no reset is named |
+| `resume_after`    | `reset_at` plus 60 seconds; null when no reset is named                |
+| `recorded_at`     | when the stage recorded the stop                                       |
+
+Every time is a UTC string in the form `YYYY-MM-DDTHH:MM:SSZ`. A null `reset_at` tells a named reset apart from true
+exhaustion. The stage status stays failed, the engine neither waits nor changes the model, and a resume re-runs the
+stopped stage. Only the cause the engine itself rendered is read, so a provider message the classifier does not
+recognise records nothing.
+
 ## Salvage, resume and the ACT-BUDGET record
 
 1. After a breached turn, whatever the agent already wrote to its artefact is kept on disk (salvage).

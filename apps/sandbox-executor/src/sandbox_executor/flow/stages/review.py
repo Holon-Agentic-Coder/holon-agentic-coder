@@ -27,6 +27,7 @@ from sandbox_executor.flow.test_evidence import _test_results_package
 from sandbox_executor.git import parse_numstat, run_git
 from sandbox_executor.git_revisions import qualify_branch_revision, revision_args
 from sandbox_executor.knowledge import ConsultEngine
+from sandbox_executor.quota_park import park_review
 from sandbox_executor.redaction import redact_agent_secrets
 from sandbox_executor.review_accounting import accounting_of, render_accounting_lines
 from sandbox_executor.review_ensemble import ConsensusVerdict
@@ -277,6 +278,7 @@ def _run_review_stage_body(context: FlowContext, on_branch: list[str]) -> StageR
             },
             error=err_msg,
         )
+        park_review(result.payload, reviewers, end_time, context.log)
         context.stage_results["review"] = result
         return result
 

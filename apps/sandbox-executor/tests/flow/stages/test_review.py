@@ -213,3 +213,108 @@ def test_a_legacy_loop_result_renders_review_churn_not_recorded(tmp_path):
     assert res.payload["review_accounting"] is None
     assert "  Review churn   : not recorded" in review_summary_lines({"consensus": {"approved": False}})
     assert any("Review churn   : not recorded" in log for log in ctx.logs)
+
+
+REVIEW_PAYLOAD_KEYS = {
+    "review_package",
+    "consensus",
+    "halted_for_human",
+    "human_merge_gate_enforced",
+    "mergeability",
+    "posting",
+    "pr",
+    "review_accounting",
+}
+
+
+def _quota_reviewer(index: int, agent: str, cause: str) -> dict[str, Any]:
+    return {
+        "index": index,
+        "agent": agent,
+        "model": f"{agent}-model",
+        "status": "FAILED",
+        "verdict": None,
+        "failure_reason": f"the reviewer exited with code 3 ({cause}: error: quota reached",
+    }
+
+
+def _failed_review(tmp_path: Path, reviewers: list[dict[str, Any]], **loop: Any) -> tuple[FlowContext, StageResult]:
+    from sandbox_executor.review_ensemble import ConsensusVerdict
+
+    ctx = FlowContext(repo_dir=str(tmp_path), execution_branch="I-1-x/P-2-a-b/E-3-a-b/_", token_reduce=False)
+    loop_res = {
+        "consensus": {"approved": False, "status": "failed"},
+        "mergeability": {"is_dirty": False},
+        "reviewers": reviewers,
+        "ensemble_verdict": str(ConsensusVerdict.FAILED),
+        **loop,
+    }
+    return ctx, _approved_stage(ctx, loop_res)
+
+
+def _parked_lines(ctx: FlowContext) -> list[str]:
+    return [line for line in ctx.logs if "parked_quota" in line]
+
+
+def test_a_quota_failed_reviewer_parks_the_review_stage(tmp_path):
+    ctx, res = _failed_review(tmp_path, [_quota_reviewer(0, "codex-agent", "quota (resets 2026-11-27T10:30Z)")])
+
+    record = res.payload["quota_park"]
+    assert res.status == StageStatus.FAILED
+    assert (record["status"], record["stage"]) == ("parked_quota", "review")
+    assert (record["exhausted_agent"], record["exhausted_model"]) == ("codex-agent", "codex-agent-model")
+    assert (record["reset_at"], record["resume_after"]) == ("2026-11-27T10:30:00Z", "2026-11-27T10:31:00Z")
+    assert set(res.payload) >= REVIEW_PAYLOAD_KEYS
+    assert res.error is not None and res.error.startswith("Autonomous review failed: the reviewer ensemble")
+    assert "parked_quota" not in res.error and "Final verdicts:" in res.error
+    assert ctx.stage_results["review"].payload["quota_park"] is record
+    assert len(_parked_lines(ctx)) == 1
+    assert all(part in _parked_lines(ctx)[0] for part in ("codex-agent", "codex-agent-model", "2026-11-27T10:31:00Z"))
+
+
+def test_the_latest_named_reset_among_quota_failed_reviewers_is_recorded(tmp_path):
+    reviewers = [
+        _quota_reviewer(0, "early-agent", "quota (resets 2026-11-27T10:30Z)"),
+        _quota_reviewer(1, "late-agent", "quota (resets 2026-11-27T13:15Z)"),
+    ]
+    _, res = _failed_review(tmp_path, reviewers)
+
+    record = res.payload["quota_park"]
+    assert (record["exhausted_agent"], record["exhausted_model"]) == ("late-agent", "late-agent-model")
+    assert (record["reset_at"], record["resume_after"]) == ("2026-11-27T13:15:00Z", "2026-11-27T13:16:00Z")
+
+
+def test_a_bare_quota_reason_records_null_times(tmp_path):
+    reviewer = {
+        **_quota_reviewer(0, "codex-agent", "quota"),
+        "failure_reason": "the reviewer exited with code 3 (quota)",
+    }
+    _, res = _failed_review(tmp_path, [reviewer])
+
+    assert (res.payload["quota_park"]["reset_at"], res.payload["quota_park"]["resume_after"]) == (None, None)
+
+
+def test_a_review_failure_without_a_quota_failed_reviewer_has_no_park(tmp_path):
+    reviewers = [
+        {**_quota_reviewer(0, "a", "other"), "failure_reason": "the reviewer exited with code 1 (other: boom"},
+        {"index": 1, "agent": "b", "model": "m", "status": "COMPLETED", "verdict": "CHANGES_REQUESTED"},
+    ]
+    ctx, res = _failed_review(tmp_path, reviewers)
+
+    assert res.status == StageStatus.FAILED
+    assert "quota_park" not in res.payload
+    assert _parked_lines(ctx) == []
+
+
+def test_an_approved_review_has_no_park(tmp_path):
+    ctx = FlowContext(repo_dir=str(tmp_path), execution_branch="I-1-x/P-2-a-b/E-3-a-b/_", token_reduce=False)
+    loop_res = {
+        "consensus": {"approved": True, "status": "approved"},
+        "mergeability": {"is_dirty": False},
+        "reviewers": [{"status": "COMPLETED", "verdict": "APPROVED"}],
+    }
+
+    res = _approved_stage(ctx, loop_res)
+
+    assert res.status == StageStatus.APPROVED
+    assert "quota_park" not in res.payload

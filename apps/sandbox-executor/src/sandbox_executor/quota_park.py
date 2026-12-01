@@ -1,0 +1,123 @@
+from __future__ import annotations
+
+import re
+from collections.abc import Callable, Mapping, MutableMapping, Sequence
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+from sandbox_executor.review_failure import FailureCause, classify_failure, describe
+from sandbox_executor.turns import TurnResult
+
+PAYLOAD_KEY = "quota_park"
+PARKED_QUOTA = "parked_quota"
+EXECUTE_STAGE = "execute"
+REVIEW_STAGE = "review"
+# why: the rendered reset drops the seconds, so the margin keeps the resume time after the real reset
+RESUME_MARGIN = timedelta(seconds=60)
+RECORD_TIME_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
+RENDERED_RESET_FORMAT = "%Y-%m-%dT%H:%MZ"
+_RENDERED_QUOTA_CAUSE = re.compile(r"code -?\d+ \(quota(?: \(resets (\d{4}-\d{2}-\d{2}T\d{2}:\d{2}Z)\))?[):]")
+
+
+@dataclass(frozen=True)
+class QuotaStop:
+    reset_at: datetime | None = None
+
+
+@dataclass(frozen=True)
+class ExhaustedRunner:
+    agent: str
+    model: str
+
+
+def rendered_quota_cause(turn: TurnResult, now: datetime) -> str | None:
+    failure = classify_failure(turn, now)
+    return describe(failure) if failure.cause is FailureCause.QUOTA else None
+
+
+def read_quota_stop(engine_text: object) -> QuotaStop | None:
+    if not isinstance(engine_text, str) or not engine_text:
+        return None
+    match = _RENDERED_QUOTA_CAUSE.search(engine_text)
+    if match is None:
+        return None
+    return QuotaStop(_parsed_reset(match.group(1)))
+
+
+def _parsed_reset(stamp: str | None) -> datetime | None:
+    if stamp is None:
+        return None
+    try:
+        return datetime.strptime(stamp, RENDERED_RESET_FORMAT).replace(tzinfo=UTC)
+    except ValueError:
+        return None
+
+
+def _record_time(moment: datetime | None) -> str | None:
+    return moment.strftime(RECORD_TIME_FORMAT) if moment is not None else None
+
+
+def build_record(stage: str, runner: ExhaustedRunner, stop: QuotaStop, recorded_at: str) -> dict[str, Any]:
+    resume_after = stop.reset_at + RESUME_MARGIN if stop.reset_at is not None else None
+    return {
+        "status": PARKED_QUOTA,
+        "stage": stage,
+        "exhausted_agent": runner.agent,
+        "exhausted_model": runner.model,
+        "reset_at": _record_time(stop.reset_at),
+        "resume_after": _record_time(resume_after),
+        "recorded_at": recorded_at,
+    }
+
+
+def park_execution(
+    payload: MutableMapping[str, Any],
+    summary_row: Mapping[str, Any] | None,
+    fallback: ExhaustedRunner,
+    recorded_at: str,
+    log: Callable[[str], None],
+) -> None:
+    if summary_row is None:
+        return
+    stop = read_quota_stop(summary_row.get("summary"))
+    if stop is None:
+        return
+    runner = ExhaustedRunner(
+        str(summary_row.get("agent") or fallback.agent), str(summary_row.get("model") or fallback.model)
+    )
+    _attach(payload, build_record(EXECUTE_STAGE, runner, stop, recorded_at), log)
+
+
+def park_review(
+    payload: MutableMapping[str, Any],
+    reviewers: Sequence[Mapping[str, Any]],
+    recorded_at: str,
+    log: Callable[[str], None],
+) -> None:
+    quota_failed = [
+        (reviewer, stop) for reviewer in reviewers if (stop := read_quota_stop(reviewer.get("failure_reason")))
+    ]
+    if not quota_failed:
+        return
+    reviewer, stop = _latest_reset(quota_failed)
+    runner = ExhaustedRunner(str(reviewer.get("agent") or ""), str(reviewer.get("model") or ""))
+    _attach(payload, build_record(REVIEW_STAGE, runner, stop, recorded_at), log)
+
+
+def _latest_reset(
+    quota_failed: list[tuple[Mapping[str, Any], QuotaStop]],
+) -> tuple[Mapping[str, Any], QuotaStop]:
+    named = [entry for entry in quota_failed if entry[1].reset_at is not None]
+    if not named:
+        return quota_failed[0]
+    return max(named, key=lambda entry: entry[1].reset_at or datetime.min.replace(tzinfo=UTC))
+
+
+def _attach(payload: MutableMapping[str, Any], record: dict[str, Any], log: Callable[[str], None]) -> None:
+    payload[PAYLOAD_KEY] = record
+    resume = f"resume after {record['resume_after']}" if record["resume_after"] else "no reset time was named"
+    log(
+        f"Stage {record['stage']} {PARKED_QUOTA}: {record['exhausted_agent']} / {record['exhausted_model']} "
+        f"is out of quota; {resume}."
+    )

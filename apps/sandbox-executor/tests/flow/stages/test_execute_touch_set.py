@@ -17,6 +17,7 @@ from tests.flow.helpers import (
     FakeGh,
     FakeRoleAgents,
     _dispatch_context,
+    _git,
     _ledger_rows,
     no_worktrees,
     stage4_halts_at_consensus,
@@ -60,14 +61,15 @@ def fake_gh(monkeypatch: pytest.MonkeyPatch):
     return gh
 
 
-def open_overlapping_pr(gh: FakeGh) -> None:
+def open_overlapping_pr(gh: FakeGh, host: Path) -> None:
+    _git(host, "push", "-q", "origin", f"main:refs/heads/{OTHER_HEAD}")
     gh.prs.append({"number": 7, "headRefName": OTHER_HEAD, "baseRefName": "main"})
     gh.diffs[7] = ["src/app.py"]
 
 
 def test_refusal_happens_before_the_executor_is_dispatched(flow_repos, tmp_path, fake_gh):
     host, origin = flow_repos
-    open_overlapping_pr(fake_gh)
+    open_overlapping_pr(fake_gh, host)
     agents = TouchSetRoleAgents(tmp_path, origin, [["src/"]])
     results = PipelineEngine(_dispatch_context(host, agents)).run()
 
@@ -81,7 +83,7 @@ def test_refusal_happens_before_the_executor_is_dispatched(flow_repos, tmp_path,
 
 def test_allow_overlap_dispatches_once_and_records_one_override(flow_repos, tmp_path, fake_gh):
     host, origin = flow_repos
-    open_overlapping_pr(fake_gh)
+    open_overlapping_pr(fake_gh, host)
     agents = TouchSetRoleAgents(tmp_path, origin, [["src/"]])
     ctx = _dispatch_context(host, agents, allow_overlap=True)
     with stage4_halts_at_consensus():

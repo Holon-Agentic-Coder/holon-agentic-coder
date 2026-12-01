@@ -26,7 +26,7 @@ FOUND_LOCALLY = "local"
 PS_TIMEOUT_SECONDS = 5.0
 _REMOTE_PREFIX = "refs/remotes/origin/"
 _FETCH_COMMAND = "git fetch --prune origin"
-_PATH_NAME_CHARS = r"\w.+@~-"
+_PATH_NAME_CHARS = r"\w.+@~\-"
 
 ProcessCommands = Callable[[], list[str] | None]
 

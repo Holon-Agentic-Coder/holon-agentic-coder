@@ -1,14 +1,19 @@
 from __future__ import annotations
 
 import logging
-import os
 import shutil
 import subprocess
 import sys
 
 # why: CI's lint-docs runs the unpinned repository Prettier, which wraps differently from the pinned prettier@3.8.4
 from sandbox_executor.calibration_format import LINT_DOCS_PRETTIER, PRETTIER_PASSES, PRETTIER_TIMEOUT_SECONDS
-from sandbox_executor.plan_artifact_format import MARKDOWN_SUFFIX, WARNING_ERROR_TEXT_LIMIT, format_plan_artifact
+from sandbox_executor.plan_artifact_format import (
+    MARKDOWN_SUFFIX,
+    WARNING_ERROR_TEXT_LIMIT,
+    artifact_bytes,
+    format_plan_artifact,
+    is_markdown_file_inside,
+)
 from sandbox_executor.redaction import redact_then_truncate
 from sandbox_executor.ref_names import INTENT_SUFFIX
 
@@ -84,31 +89,14 @@ def _warn_prettier_skipped(notes_rel: str, reason: str) -> None:
     print(message, file=sys.stderr)
 
 
-def _is_markdown_file_inside(notes_rel: str, repo_dir: str) -> bool:
-    if os.path.isabs(notes_rel) or os.pardir in notes_rel.replace("\\", "/").split("/"):
-        return False
-    notes_path = os.path.join(repo_dir, notes_rel)
-    if not notes_rel.endswith(MARKDOWN_SUFFIX) or os.path.islink(notes_path) or not os.path.isfile(notes_path):
-        return False
-    return os.path.realpath(notes_path).startswith(os.path.realpath(repo_dir) + os.sep)
-
-
-def _notes_bytes(notes_rel: str, repo_dir: str) -> bytes | None:
-    try:
-        with open(os.path.join(repo_dir, notes_rel), "rb") as notes_file:
-            return notes_file.read()
-    except OSError:
-        return None
-
-
 def format_execution_notes(notes_rel: str, repo_dir: str) -> bool:
-    if not _is_markdown_file_inside(notes_rel, repo_dir):
+    if not is_markdown_file_inside(notes_rel, repo_dir):
         return False
-    bytes_before = _notes_bytes(notes_rel, repo_dir)
+    bytes_before = artifact_bytes(notes_rel, repo_dir)
     format_plan_artifact(notes_rel, repo_dir)
     if reason := _prettier_failure(notes_rel, repo_dir):
         _warn_prettier_skipped(notes_rel, reason)
-    return _notes_bytes(notes_rel, repo_dir) != bytes_before
+    return artifact_bytes(notes_rel, repo_dir) != bytes_before
 
 
 def format_own_execution_notes(repo_dir: str, flow_branch: str) -> bool:

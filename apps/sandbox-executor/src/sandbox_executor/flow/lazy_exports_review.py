@@ -38,8 +38,8 @@ REVIEW_LAZY_EXPORTS: dict[str, str] = {
         "CarriedPass carried_blocker deserialize_carried merge_findings resolve_carried_first serialize_open undisposed"
     ),
     "sandbox_executor.flow.review.ci_failure_routing": (
-        "FailedRun apply_last_classification classify_ci_failure failed_runs_from_record note_rerun record_routing "
-        "route_failure"
+        "FailedRun apply_last_classification baseline_block_of classify_ci_failure failed_runs_from_record note_rerun "
+        "record_routing retire_baseline_block route_failure"
     ),
     "sandbox_executor.flow.review.ci_inspection": "CiInspection CiInspectionInputs inspect_ci",
     "sandbox_executor.flow.review.ci_noise_rerun": "rerun_noise_once",
@@ -57,6 +57,10 @@ REVIEW_LAZY_EXPORTS: dict[str, str] = {
     "sandbox_executor.flow.review.local_test_finding": "parked_record_from_ci_status",
     "sandbox_executor.flow.review.loop": (
         "_loop_status _review_window _reviewers_objected _run_engine_review_loop run_review_loop"
+    ),
+    "sandbox_executor.flow.review.main_baseline_guard": (
+        "BaselineSeams BaselineVerdict baseline_sync_refusal gh_failing_paths_reader inherited_failure "
+        "inspect_main_baseline is_guarded_check parse_failing_paths record_baseline_block"
     ),
     "sandbox_executor.flow.review.merged_head_gate": (
         "MergedHeadSeams format_merged_head_ci gate_merged_head_ci gate_record skipped_record stage4_ci_record"

@@ -9,7 +9,9 @@ import pytest
 from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.review.approval_gates import RED, PipelineGate, pipeline_gate_of, record_pipeline_gate
 from sandbox_executor.flow.review.ci_failure_routing import (
+    BLOCK,
     DEFECT,
+    MAIN_BASELINE,
     NOISE_CANCELLED,
     NOISE_INFRA,
     NOISE_TIMING,
@@ -19,10 +21,12 @@ from sandbox_executor.flow.review.ci_failure_routing import (
     _failed_runs_from_status,
     _last_routing,
     _reruns_spent,
+    baseline_block_of,
     classify_ci_failure,
     failed_runs_from_record,
     note_rerun,
     record_routing,
+    retire_baseline_block,
     route_failure,
 )
 from sandbox_executor.ledger import read_merged_rows
@@ -152,3 +156,52 @@ def test_a_defect_routing_counts_no_churn(tmp_path: Path) -> None:
     ctx = _ctx(tmp_path)
     record_routing(ctx, HEAD, DEFECT, RESOLVE, [_run()])
     assert accounting_of(ctx) is None
+
+
+def test_a_main_baseline_failure_is_blocked_never_rerun_or_resolved(tmp_path: Path) -> None:
+    ctx = _ctx(tmp_path)
+    assert route_failure(ctx, HEAD, MAIN_BASELINE, [_run()]) == BLOCK
+    assert route_failure(ctx, HEAD, MAIN_BASELINE, [_run(run_id=None)]) == BLOCK
+    assert route_failure(ctx, HEAD, DEFECT, [_run()]) == RESOLVE
+
+
+def test_a_baseline_block_holds_only_for_the_routed_head_while_its_gate_is_red(tmp_path: Path) -> None:
+    ctx = _ctx(tmp_path)
+    assert baseline_block_of(ctx, HEAD) is None
+    record_pipeline_gate(ctx, PipelineGate(HEAD, RED, ("11",)))
+    record_routing(ctx, HEAD, MAIN_BASELINE, BLOCK, [_run()])
+    gate = pipeline_gate_of(ctx)
+    assert gate is not None and gate.classification == MAIN_BASELINE
+    assert baseline_block_of(ctx, HEAD) == {"head_sha": HEAD, "finding_ids": [], "reason": MAIN_BASELINE}
+    assert baseline_block_of(FlowContext.from_dict(ctx.to_dict()), HEAD) == baseline_block_of(ctx, HEAD)
+    assert baseline_block_of(ctx, "b" * 40) is None
+    assert baseline_block_of(ctx, None) is None
+    record_pipeline_gate(ctx, PipelineGate(HEAD, "green"))
+    assert baseline_block_of(ctx, HEAD) is None
+
+
+def test_a_later_routing_of_the_head_ends_its_baseline_block(tmp_path: Path) -> None:
+    ctx = _ctx(tmp_path)
+    record_pipeline_gate(ctx, PipelineGate(HEAD, RED, ("11",)))
+    record_routing(ctx, HEAD, MAIN_BASELINE, BLOCK, [_run()])
+    record_routing(ctx, HEAD, DEFECT, RESOLVE, [_run()])
+    assert baseline_block_of(ctx, HEAD) is None
+
+
+def test_a_baseline_block_counts_no_rerun_and_no_churn(tmp_path: Path) -> None:
+    ctx = _ctx(tmp_path)
+    record_routing(ctx, HEAD, MAIN_BASELINE, BLOCK, [_run()])
+    assert accounting_of(ctx) is None
+    assert _reruns_spent(ctx, HEAD, "11") == 0
+
+
+def test_a_retired_baseline_block_halts_nothing_and_every_other_routing_is_kept(tmp_path: Path) -> None:
+    ctx = _ctx(tmp_path)
+    record_pipeline_gate(ctx, PipelineGate(HEAD, RED, ("11",)))
+    retire_baseline_block(ctx)
+    record_routing(ctx, HEAD, MAIN_BASELINE, BLOCK, [_run()])
+    retire_baseline_block(ctx)
+    assert _last_routing(ctx) is None and baseline_block_of(ctx, HEAD) is None
+    last = record_routing(ctx, HEAD, DEFECT, RESOLVE, [_run()])
+    retire_baseline_block(ctx)
+    assert _last_routing(ctx) == last

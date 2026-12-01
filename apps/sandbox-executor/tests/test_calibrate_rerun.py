@@ -847,15 +847,14 @@ def test_the_gate_defers_to_the_stage5_still_ahead_in_this_run_and_posts_nothing
     assert (thread.posted, thread.edits, len(calls)) == ([], [], 1)
 
 
-def test_the_review_gate_posts_the_refreshed_comment_without_an_approved_consensus(
-    calibrated_moved: SimpleNamespace,
-) -> None:
+def test_the_review_gate_refuses_the_rerun_without_an_approved_consensus(calibrated_moved: SimpleNamespace) -> None:
     ctx, _, calls, run = calibrated_flow(calibrated_moved)
     seams, posted = recording_seams()
     record = review_calibration_freshness(ctx, "7", run_stage=run, seams=seams)
-    assert (record["moved"], record["rerun"]) == (True, True)
+    assert (record["moved"], record["rerun"], record["rerun_status"]) == (True, True, "failed")
+    assert "no Stage 4 approval recorded" in record["rerun_error"]
     assert len(calls) == 2
-    assert (len(stale_warnings(posted)), len(refreshed_notes(posted))) == (0, 1)
+    assert (len(stale_warnings(posted)), len(refreshed_notes(posted))) == (1, 0)
 
 
 def test_posting_gate_reports_calibration_freshness(tmp_path: Path) -> None:

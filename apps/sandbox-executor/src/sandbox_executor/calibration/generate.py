@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
-from sandbox_executor.agent_defaults import LEGACY_DEFAULT_AGENT, LEGACY_DEFAULT_MODEL
+from sandbox_executor.agent_defaults import LEGACY_DEFAULT_AGENT, LEGACY_DEFAULT_MODEL, canonical_agent_name
 from sandbox_executor.calibration.actual import ActualMetrics, parse_actual_metrics
 from sandbox_executor.calibration.branches import extract_branch_components
 from sandbox_executor.calibration.deltas import compute_calibration_deltas
@@ -121,6 +121,17 @@ def _attribution(exec_meta: dict[str, Any], plan_meta: dict[str, Any]) -> tuple[
     return agent_id, agent_version, model_name
 
 
+def _evaluating_attribution(
+    evaluating_agent: str | None, evaluating_model: str | None, recorded_attribution: tuple[str, str]
+) -> tuple[str, str]:
+    evaluator_agent = (evaluating_agent or "").strip()
+    evaluator_model = (evaluating_model or "").strip()
+    # why: a resumed agent paired with the recorded model would name a combination that never ran
+    if evaluator_agent and evaluator_model:
+        return canonical_agent_name(evaluator_agent), evaluator_model
+    return recorded_attribution
+
+
 def _entropy_factors(actual: ActualMetrics, exec_meta: dict[str, Any]) -> EntropyFactors:
     """Predicted versus observed entropy factors; the observed SSA is the measured one, else a file-count fallback."""
     ssa_fallback = 0.0 if actual.files_changed == 0 else max(0.2, actual.files_changed * 0.1)
@@ -132,6 +143,8 @@ def generate_calibration(
     execution_branch: str,
     target_worktree: str = ".",
     review_accounting: dict[str, Any] | None = None,
+    evaluating_agent: str | None = None,
+    evaluating_model: str | None = None,
 ) -> CalibrationReport:
     """Run calibration calculation and return a complete CalibrationReport.
 
@@ -159,7 +172,8 @@ def generate_calibration(
         execution_id, resolved_plan_ref, predicted, execution_branch=resolved_exec_ref, target_worktree=target_worktree
     )
     deltas, ratings, biases = compute_calibration_deltas(predicted, actual)
-    agent_id, agent_version, model_name = _attribution(exec_meta, plan_meta)
+    recorded_agent, agent_version, recorded_model = _attribution(exec_meta, plan_meta)
+    agent_id, model_name = _evaluating_attribution(evaluating_agent, evaluating_model, (recorded_agent, recorded_model))
     timestamp_str = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%S.000Z")
     lambda_val, mu_val = load_metrics_physics(target_worktree)
     ef = _entropy_factors(actual, exec_meta)
@@ -174,6 +188,8 @@ def generate_calibration(
         "agent_id": agent_id,
         "agent_version": agent_version,
         "model_name": model_name,
+        "plan_agent": plan_meta.get("agent") or None,
+        "plan_model": plan_meta.get("model") or None,
         "timestamp": timestamp_str,
         "predicted": predicted.to_dict(),
         "actual": actual.to_dict(),

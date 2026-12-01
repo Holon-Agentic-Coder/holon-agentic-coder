@@ -64,6 +64,7 @@ def _run_stage5(args: argparse.Namespace) -> Stage5Outcome:
     report_only = bool(getattr(args, "report_only", False))
     verdict = None if report_only else resolve_execution_verdict(args.target_worktree, args.execution_branch)
 
+    # why: no flow runner ran this command, so the evaluator inputs are dropped and the execution row is credited
     def invoke_cli_calibrate_without_json(**kwargs: Any) -> CalibrationReport:
         return cli.run_calibrate(
             execution_branch=kwargs["execution_branch"],

@@ -78,6 +78,9 @@ class CalibrationReport:
     changed_paths: list[str] | None = None
     summary_records: list[dict[str, Any]] = dataclasses.field(default_factory=list)
 
+    plan_agent: str | None = None
+    plan_model: str | None = None
+
     def to_dict(self) -> dict[str, Any]:
         """Every field in declaration order, metric models as dicts, without the rendering and self-check inputs."""
         data: dict[str, Any] = {}
@@ -86,6 +89,13 @@ class CalibrationReport:
                 value = getattr(self, field.name)
                 data[field.name] = value.to_dict() if field.name in _MODEL_FIELDS else value
         return data
+
+
+def _plan_agent_lines(report_data: dict[str, Any]) -> list[str]:
+    plan_agent, plan_model = report_data.get("plan_agent"), report_data.get("plan_model")
+    if not plan_agent and not plan_model:
+        return []
+    return [f"- **Plan Agent:** `{plan_agent or 'unknown'}/{plan_model or 'unknown'}`"]
 
 
 def _header_lines(report_data: dict[str, Any]) -> list[str]:
@@ -102,6 +112,7 @@ def _header_lines(report_data: dict[str, Any]) -> list[str]:
         f"- **Execution Branch:** `{report_data.get('execution_branch') or 'N/A'}`",
         f"- **Intent Branch:** `{report_data['intent_branch']}`",
         f"- **Evaluating Agent:** `{report_data['agent_id']}/{report_data['model_name']}`",
+        *_plan_agent_lines(report_data),
         f"- **Evaluation Timestamp:** `{report_data['timestamp']}`",
         f"- **Evaluated Commit SHA:** {sha_display}",
     ]

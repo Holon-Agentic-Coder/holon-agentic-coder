@@ -3,7 +3,23 @@ from __future__ import annotations
 import os
 
 from sandbox_executor import local_llm
-from sandbox_executor.runners.spec import RunnerSpec, any_path_exists, generic_missing_message, has_api_key
+from sandbox_executor.runners.spec import (
+    ModelCapability,
+    RunnerSpec,
+    any_path_exists,
+    generic_missing_message,
+    has_api_key,
+)
+
+CONTAINER_HOME = "/home/holon"
+OWNED_TMPFS_OPTIONS = "uid=1000,gid=1000,mode=0700"
+_MODELS_JSON_FILENAME = "models.json"
+
+_MODELS_JSON_CANDIDATES = (
+    (os.path.join(".pi", "agent"), f"{CONTAINER_HOME}/.pi/agent"),
+    (os.path.join(".config", "pi"), f"{CONTAINER_HOME}/.config/pi"),
+)
+_ALWAYS_WRITABLE_DIRS = (f"{CONTAINER_HOME}/.pi", f"{CONTAINER_HOME}/.pi/agent")
 
 # why: the launcher mounts only models.json, not its directory holding auth.json and transcripts, so it is the session.
 _MODELS_JSON_PATHS = (
@@ -37,6 +53,45 @@ def _check_credentials(spec: RunnerSpec) -> str | None:
     return generic_missing_message(spec.agent_id)
 
 
+def _owned_tmpfs(container_dir: str) -> list[str]:
+    return ["--tmpfs", f"{container_dir}:{OWNED_TMPFS_OPTIONS}"]
+
+
+def _owned_parent_tmpfs(container_dir: str) -> list[str]:
+    return [
+        *_owned_tmpfs(os.path.dirname(container_dir)),
+        *_owned_tmpfs(container_dir),
+    ]
+
+
+def get_pi_mounts(home: str) -> list[str]:
+    args: list[str] = []
+    for container_dir in _ALWAYS_WRITABLE_DIRS:
+        args.extend(_owned_tmpfs(container_dir))
+    for host_dir, container_dir in _MODELS_JSON_CANDIDATES:
+        host_file = os.path.join(home, host_dir, _MODELS_JSON_FILENAME)
+        if not os.path.exists(host_file):
+            continue
+        if container_dir not in _ALWAYS_WRITABLE_DIRS:
+            args.extend(_owned_parent_tmpfs(container_dir))
+        args.extend(["-v", f"{host_file}:{container_dir}/{_MODELS_JSON_FILENAME}:ro"])
+    return args
+
+
+def _session_mounts(home: str) -> list[str]:
+    return [] if local_llm.local_llm_requested() else get_pi_mounts(home)
+
+
+def _pi_capability(canonical_model: str, alias: str) -> ModelCapability:
+    return ModelCapability(
+        runner="pi-agent",
+        canonical_model=canonical_model,
+        aliases=[alias],
+        effort_levels=[],
+        fallback_tier="Secondary (Cloud/CLI)",
+    )
+
+
 SPEC = RunnerSpec(
     agent_id="pi",
     image="holon/agent-pi",
@@ -44,4 +99,14 @@ SPEC = RunnerSpec(
     ticker="PIA",
     api_key_env_vars=("HOLON_AGENT_KEY",),
     credential_check=_check_credentials,
+    model_capabilities=(
+        _pi_capability("claude-opus-5-5", "pi-default"),
+        _pi_capability("gpt-5-codex", "codex"),
+    ),
+    provider_api_key_env_vars=("PI_API_KEY",),
+    session_detection_paths=_MODELS_JSON_PATHS,
+    supports_local_gateway=True,
+    harness_markers=(("PI_CODING_AGENT", "exact"),),
+    harness_marker_priority=10,
+    session_mounts_builder=_session_mounts,
 )

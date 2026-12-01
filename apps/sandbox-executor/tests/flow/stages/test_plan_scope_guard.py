@@ -12,6 +12,7 @@ from sandbox_executor.flow.stages.plan_scope_guard import (
     _out_of_scope_touch_set_paths,
     _plan_scope_failure_message,
 )
+from sandbox_executor.intent_assumption_rules import default_assumptions_fields
 
 from tests.flow.helpers import FakeRoleAgents, _dispatch_context
 
@@ -153,6 +154,7 @@ def test_pipeline_fails_at_stage2_before_stage3_admission_on_unrecorded_out_of_s
         host,
         agents,
         intent_data={
+            **default_assumptions_fields(),
             "slug": "scope-guard-fail",
             "goal": "Update app only",
             "scope": ["src/app.py"],
@@ -194,6 +196,7 @@ def test_run_plan_stage_passes_with_in_scope_provenance_and_recorded_expansion(f
         host,
         agents,
         intent_data={
+            **default_assumptions_fields(),
             "slug": "scope-guard-pass",
             "goal": "Update app and helper",
             "scope": ["src/app.py", "new: src/new_helper.py"],
@@ -218,6 +221,7 @@ def test_run_plan_stage_fails_when_plan_row_touch_set_exceeds_intent_scope(flow_
         host,
         agents,
         intent_data={
+            **default_assumptions_fields(),
             "slug": "scope-guard-row-fail",
             "goal": "Update app only",
             "scope": ["src/app.py"],

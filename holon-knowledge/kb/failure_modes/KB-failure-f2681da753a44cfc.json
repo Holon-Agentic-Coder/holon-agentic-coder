@@ -1,0 +1,34 @@
+{
+  "kb_id": "KB-failure-f2681da753a44cfc",
+  "kb_type": "failure_mode",
+  "version": "1.0",
+  "created_ts": "1970-01-01T00:00:00+00:00",
+  "updated_ts": "1970-01-01T00:00:00+00:00",
+  "created_by": "holon-promotion-engine",
+  "status": "active",
+  "evidence": {},
+  "tags": [
+    "test",
+    "failure_signature",
+    "environment"
+  ],
+  "human_approved": false,
+  "payload": {
+    "name": "Repeated test failure f2681da753a44cfc",
+    "description": "Reproduced failure across executions with identical context. Execution counts live in the action index and ledgers.",
+    "action": "test_failure",
+    "failure_signature": "f2681da753a44cfc",
+    "failing_test_ids": [
+      "apps/sandbox-executor/tests/test_ledger_lock.py::test_concurrent_process_appends_do_not_interleave",
+      "apps/sandbox-executor/tests/test_ledger_lock.py::test_concurrent_thread_appends_do_not_interleave"
+    ],
+    "classification": "environment",
+    "stages": [
+      "stage_3",
+      "stage_4"
+    ],
+    "symptoms": [
+      "FAILED apps/sandbox-executor/tests/test_ledger_lock.py::test_concurrent_process_appends_do_not_interleave\n______________ test_concurrent_process_appends_do_not_interleave _______________\n[gw10] linux -- Python 3.13.14 /home/holon/.cache/holon-venv/bin/python\ntmp_path = PosixPath('/tmp/pytest-of-holon/pytest-12/popen-gw10/test_concurrent_process_append0')\n    def test_concurrent_process_appends_do_not_interleave(tmp_path: Path) -> None:\n        ledger_file = str(tmp_path / \"executions.jsonl\")\n        # why: fresh interpreters importing only sandbox_executor; forking a threaded xdist worker can "
+    ]
+  }
+}

@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tomllib
@@ -26,6 +27,12 @@ from sandbox_executor.ledger import merged_jsonl_text, read_merged_rows_at_ref, 
 
 from tests.calibrate_scenarios import build_calibration_commit_repo, own_path_copy, run_guarded_template
 from tests.repo_templates import shared_template
+from tests.test_plan_artifact_format import (
+    OVERLONG_STATEMENT,
+    RUFF_PYPROJECT,
+    passes_ruff_format_check,
+    python_fence,
+)
 
 _REAL_EXECUTIONS_LEDGER = Path(__file__).resolve().parents[3] / "holon-knowledge" / "ledger" / "executions.jsonl"
 _EXEC_BRANCH = "I-1-cal/P-2/E-3/_"
@@ -700,3 +707,60 @@ class TestFormatCalibrationReport:
             run_calibrate(_EXEC_BRANCH, target_worktree=str(repo), skip_commit=False)
 
         assert git("show", f"HEAD:{_REPORT_REL}") == _REPOSITORY_STYLE
+
+
+_REPORT_WITH_OVERLONG_FENCE = "# Calibration Report\n\nThe measured call was:\n\n" + python_fence(OVERLONG_STATEMENT)
+
+
+class _PassingPrettierRecordingCheckedBytes:
+    def __init__(self) -> None:
+        self.bytes_seen_at_check: list[bytes] = []
+
+    def __call__(self, mode: str, report_rel: str, repo_dir: str) -> subprocess.CompletedProcess[str]:
+        if mode == "--check":
+            self.bytes_seen_at_check.append(Path(repo_dir, report_rel).read_bytes())
+        return subprocess.CompletedProcess([*LINT_DOCS_PRETTIER, mode, report_rel], 0, stdout="", stderr="")
+
+
+def _write_report_with_overlong_fence(repo: Path) -> Path:
+    (repo / "pyproject.toml").write_text(RUFF_PYPROJECT, encoding="utf-8")
+    report = repo / _REPORT_REL
+    report.parent.mkdir(parents=True, exist_ok=True)
+    report.write_text(_REPORT_WITH_OVERLONG_FENCE, encoding="utf-8")
+    return report
+
+
+def test_report_with_an_overlong_python_fence_passes_ruff_format_check(tmp_path, monkeypatch):
+    report = _write_report_with_overlong_fence(tmp_path)
+    assert not passes_ruff_format_check(_REPORT_REL, tmp_path)
+    real_which = shutil.which
+    monkeypatch.setattr(
+        "sandbox_executor.calibration_format.shutil.which",
+        lambda name: "/usr/bin/npx" if name == "npx" else real_which(name),
+    )
+    prettier = _PassingPrettierRecordingCheckedBytes()
+
+    with patch("sandbox_executor.calibration_format._run_prettier", side_effect=prettier):
+        format_calibration_report(_REPORT_REL, str(tmp_path))
+
+    assert passes_ruff_format_check(_REPORT_REL, tmp_path)
+    assert OVERLONG_STATEMENT not in report.read_text(encoding="utf-8")
+    assert prettier.bytes_seen_at_check == [report.read_bytes()]
+
+
+def test_missing_ruff_does_not_fail_the_calibration_format(tmp_path, monkeypatch, caplog):
+    report = _write_report_with_overlong_fence(tmp_path)
+    monkeypatch.setattr(
+        "sandbox_executor.calibration_format.shutil.which", lambda name: "/usr/bin/npx" if name == "npx" else None
+    )
+    prettier = _PassingPrettierRecordingCheckedBytes()
+
+    with (
+        caplog.at_level("WARNING", logger="sandbox_executor.plan_artifact_format"),
+        patch("sandbox_executor.calibration_format._run_prettier", side_effect=prettier),
+    ):
+        format_calibration_report(_REPORT_REL, str(tmp_path))
+
+    assert report.read_text(encoding="utf-8") == _REPORT_WITH_OVERLONG_FENCE
+    assert prettier.bytes_seen_at_check == [_REPORT_WITH_OVERLONG_FENCE.encode()]
+    assert ["ruff executable not found" in record.getMessage() for record in caplog.records] == [True]

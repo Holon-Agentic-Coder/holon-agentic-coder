@@ -7,9 +7,11 @@ from pathlib import Path
 
 import pytest
 from sandbox_executor import claude_keychain
+from sandbox_executor.agent_defaults import normalise_model_and_effort
 from sandbox_executor.launcher import antigravity_mounts as launcher_antigravity_mounts
 from sandbox_executor.launcher import pi_mounts as launcher_pi_mounts
 from sandbox_executor.launcher.mounts import get_agent_session_mounts
+from sandbox_executor.model_tiers import fallback_ladder, next_fallback_model
 from sandbox_executor.runners import RUNNER_SPECS, ModelCapability, SessionMountSpec, runner_spec_for
 from sandbox_executor.runners import antigravity as antigravity_runner
 from sandbox_executor.runners import pi as pi_runner
@@ -384,3 +386,52 @@ def test_launcher_mount_modules_reexport_the_runner_objects() -> None:
     assert launcher_pi_mounts.CONTAINER_HOME is pi_runner.CONTAINER_HOME
     assert launcher_pi_mounts.OWNED_TMPFS_OPTIONS is pi_runner.OWNED_TMPFS_OPTIONS
     assert launcher_pi_mounts.get_pi_mounts is pi_runner.get_pi_mounts
+
+
+CLAUDE_LADDER = ("claude-fable-5-2", "claude-opus-5-5", "claude-sonnet-4-6", "claude-haiku-4-5")
+ANTIGRAVITY_LADDER = ("gemini-4-neon", "gemini-4-argon", "gemini-4-hydrogen", "gemini-3.8-flash")
+
+
+def test_quota_fallback_ladders_are_declared_on_the_claude_and_antigravity_specs() -> None:
+    assert RUNNER_SPECS["claude"].quota_fallback_ladder == CLAUDE_LADDER
+    assert RUNNER_SPECS["antigravity"].quota_fallback_ladder == ANTIGRAVITY_LADDER
+    assert fallback_ladder("claude-agent") == CLAUDE_LADDER
+    assert fallback_ladder("antigravity-agent") == ANTIGRAVITY_LADDER
+    assert fallback_ladder("unknown-agent") == ()
+
+
+@pytest.mark.parametrize("agent_id", ["pi", "codex", "opencode"])
+def test_other_runners_declare_no_quota_fallback_ladder(agent_id: str) -> None:
+    assert RUNNER_SPECS[agent_id].quota_fallback_ladder == ()
+
+
+@pytest.mark.parametrize(
+    ("runner", "rung"),
+    [("claude-agent", rung) for rung in CLAUDE_LADDER] + [("antigravity-agent", rung) for rung in ANTIGRAVITY_LADDER],
+)
+def test_every_ladder_rung_normalises_to_itself(runner: str, rung: str) -> None:
+    assert normalise_model_and_effort(runner, rung)[0] == rung
+
+
+def test_every_claude_ladder_rung_is_a_canonical_capability() -> None:
+    canonical = {cap.canonical_model for cap in RUNNER_SPECS["claude"].model_capabilities}
+    assert set(CLAUDE_LADDER) <= canonical
+
+
+def test_next_fallback_model_walks_the_ladder() -> None:
+    assert next_fallback_model("claude-agent", "claude-fable-5-2") == "claude-opus-5-5"
+    assert next_fallback_model("claude-agent", "opus") == "claude-sonnet-4-6"
+    assert next_fallback_model("antigravity-agent", "gemini-4-argon") == "gemini-4-hydrogen"
+
+
+def test_next_fallback_model_skips_unavailable_rungs() -> None:
+    assert next_fallback_model("claude-agent", "claude-opus-5-5", is_available=lambda m: m != "claude-sonnet-4-6") == (
+        "claude-haiku-4-5"
+    )
+    assert next_fallback_model("claude-agent", "claude-opus-5-5", is_available=lambda m: False) is None
+
+
+def test_next_fallback_model_stops_at_the_last_rung_and_off_ladder() -> None:
+    assert next_fallback_model("claude-agent", "claude-haiku-4-5") is None
+    assert next_fallback_model("antigravity-agent", "gemini-3.8-flash-medium") is None
+    assert next_fallback_model("pi-agent", "local-model") is None

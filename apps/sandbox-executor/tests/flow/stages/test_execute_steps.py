@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any
 from unittest.mock import patch
 
@@ -347,3 +348,117 @@ class TestRecordExecution:
     def test_stops_on_a_missing_summary_row(self, ctx):
         result = prepared_stage(ctx, summary_row=None).record_execution()
         assert result.status == StageStatus.FAILED and "carries no executions.jsonl summary row" in str(result.error)
+
+
+QUOTA_SUMMARY = "Plan execution failed with exit code 3 (quota (resets 2026-11-27T10:30Z))"
+RECORDED_STATUS_ERROR = f"Execute stage failed: executor agent recorded status 'failure': {QUOTA_SUMMARY}"
+SECONDS_STAMP = r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z"
+
+
+def run_only(stage: ExecuteStage, *steps: str) -> StageResult:
+    stage.steps = lambda: tuple(getattr(stage, name) for name in steps)  # type: ignore[method-assign]
+    with (
+        patch(f"{EXECUTE}._resolve_branch_ref", return_value="plan-sha"),
+        patch(f"{EXECUTE}.changed_paths", return_value=[]),
+        patch(SUPERSEDING_WRITER, return_value=None),
+    ):
+        return stage.run()
+
+
+def parked_lines(ctx: FlowContext) -> list[str]:
+    return [line for line in ctx.logs if "parked_quota" in line]
+
+
+@pytest.mark.parametrize(
+    ("steps", "row_status", "exit_code"),
+    [
+        ((), "failure", 0),
+        (("guard_empty_diff",), "failure", 0),
+        (("check_container_outcome",), "failure", 3),
+        (("check_container_outcome",), "failure", 1),
+    ],
+)
+def test_failed_quota_run_records_the_park_on_each_path(ctx, steps, row_status, exit_code):
+    row = summary_row(row_status, summary=QUOTA_SUMMARY)
+    result = run_only(prepared_stage(ctx, summary_row=row, exit_code=exit_code), *steps)
+    record = result.payload["quota_park"]
+    assert result.status == StageStatus.FAILED
+    assert (record["status"], record["stage"]) == ("parked_quota", "execute")
+    assert (record["reset_at"], record["resume_after"]) == ("2026-11-27T10:30:00Z", "2026-11-27T10:31:00Z")
+    assert re.fullmatch(SECONDS_STAMP, record["recorded_at"])
+    assert ctx.stage_results["execute"].payload["quota_park"] is record
+    assert len(parked_lines(ctx)) == 1
+
+
+def test_recorded_status_error_text_is_unchanged_by_the_park(ctx):
+    result = run_only(prepared_stage(ctx, summary_row=summary_row("failure", summary=QUOTA_SUMMARY)))
+    assert result.error == RECORDED_STATUS_ERROR
+
+
+@pytest.mark.parametrize("exit_code", [3, 1])
+def test_exit_code_error_text_is_unchanged_by_the_park(ctx, exit_code):
+    row = summary_row("failure", summary=QUOTA_SUMMARY)
+    result = run_only(prepared_stage(ctx, summary_row=row, exit_code=exit_code), "check_container_outcome")
+    assert result.error == f"Execute stage failed: executor agent exited with code {exit_code}."
+
+
+def test_empty_diff_error_text_is_unchanged_by_the_park(tmp_path):
+    row = summary_row("failure", summary=QUOTA_SUMMARY)
+    parked = run_only(prepared_stage(stage3_context(tmp_path / "a"), summary_row=row), "guard_empty_diff")
+    unparked_stage = prepared_stage(stage3_context(tmp_path / "b"), summary_row=row)
+    with (
+        patch(f"{EXECUTE}._resolve_branch_ref", return_value="plan-sha"),
+        patch(f"{EXECUTE}.changed_paths", return_value=[]),
+        patch(SUPERSEDING_WRITER, return_value=None),
+    ):
+        unparked = unparked_stage.guard_empty_diff()
+    assert unparked is not None and "quota_park" not in unparked.payload
+    assert parked.error == unparked.error
+
+
+def test_bare_quota_summary_records_null_times(ctx):
+    row = summary_row("failure", summary="Plan execution failed with exit code 3 (quota)")
+    record = run_only(prepared_stage(ctx, summary_row=row)).payload["quota_park"]
+    assert (record["reset_at"], record["resume_after"]) == (None, None)
+    assert "no reset time was named" in parked_lines(ctx)[0]
+
+
+@pytest.mark.parametrize(
+    ("named", "expected"),
+    [
+        ({"agent": "codex-agent", "model": "gpt-9"}, ("codex-agent", "gpt-9")),
+        ({}, ("claude-agent", "claude-opus-5-5")),
+    ],
+)
+def test_exhausted_runner_comes_from_the_row_then_the_context(ctx, named, expected):
+    row = summary_row("failure", summary=QUOTA_SUMMARY, **named)
+    record = run_only(prepared_stage(ctx, summary_row=row)).payload["quota_park"]
+    assert (record["exhausted_agent"], record["exhausted_model"]) == expected
+    line = parked_lines(ctx)[0]
+    assert all(part in line for part in (*expected, "2026-11-27T10:31:00Z"))
+
+
+@pytest.mark.parametrize(
+    ("steps", "row", "exit_code"),
+    [
+        ((), summary_row("failure"), 0),
+        (("guard_empty_diff",), summary_row("failure"), 0),
+        (("check_container_outcome",), summary_row("failure"), 3),
+        ((), None, 0),
+    ],
+)
+def test_failure_without_quota_cause_has_no_park(ctx, steps, row, exit_code):
+    result = run_only(prepared_stage(ctx, summary_row=row, exit_code=exit_code), *steps)
+    assert result.status == StageStatus.FAILED
+    assert "quota_park" not in result.payload
+    assert parked_lines(ctx) == []
+
+
+def test_successful_run_has_no_park(ctx):
+    stage = prepared_stage(ctx, summary_row=summary_row(summary=QUOTA_SUMMARY))
+    stage.steps = lambda: ()  # type: ignore[method-assign]
+    with patch(f"{EXECUTE}.touch_set_violation_result", return_value=None):
+        result = stage.run()
+    assert result.status == StageStatus.SUCCESS
+    assert "quota_park" not in result.payload
+    assert parked_lines(ctx) == []

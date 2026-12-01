@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import subprocess
 from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 from sandbox_executor.flow.github.ci_failure_detail import DetailLookup, gh_detail_lookup
 from sandbox_executor.flow.github.ci_wait import pending_check_names, wait_for_pending_ci
+from sandbox_executor.flow.review.carried_findings import deserialize_carried
 from sandbox_executor.flow.review.ci_failure_routing import (
     DEFECT,
     FailedRun,
@@ -13,16 +15,18 @@ from sandbox_executor.flow.review.ci_failure_routing import (
     classify_ci_failure,
 )
 from sandbox_executor.redaction import redact_agent_secrets
-from sandbox_executor.review_report import FindingRow
 
 if TYPE_CHECKING:
     from sandbox_executor.flow.context import FlowContext
+    from sandbox_executor.flow.review.carried_findings import FindingRow
     from sandbox_executor.flow.review.ci_inspection import CiInspectionInputs
 
 GITHUB_CLI_SOURCE = "github_cli"
 RECORDED_AT_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
 _FAILED_BUCKETS = ("fail", "cancel")
 _SETTLED_BUCKETS = ("pass", *_FAILED_BUCKETS)
+# why: the broad-except ratchet allows none here; these are what a gh probe, run lookup or bad payload raise
+_SETTLE_ERRORS = (OSError, LookupError, ValueError, TypeError, AttributeError, RuntimeError, subprocess.SubprocessError)
 
 
 def _utc_now() -> datetime:
@@ -63,7 +67,7 @@ def _check_entry(run: FailedRun, lookup: DetailLookup) -> dict[str, Any]:
         failed_steps = [str(step) for step in (detail or {}).get("failed_steps") or []]
         classification = classify_ci_failure([run], lambda _check: detail)
     # why: one unreadable run must not lose the rest of the record, and an unread failure is never assumed noise
-    except Exception:
+    except _SETTLE_ERRORS:
         failed_steps, classification = [], DEFECT
     return {
         "name": run.name,
@@ -102,7 +106,7 @@ def settle_fixed_run(
 ) -> None:
     if ci_status.get("source") != GITHUB_CLI_SOURCE or not fixed_head_sha:
         return
-    # why: the settle only adds evidence for the next pass; any error must let the push go ahead as before
+    # why: the settle only adds evidence for the next pass; a probe or lookup error must let the push go ahead as before
     try:
         settled = _settled_status(context, inputs)
         if settled is None:
@@ -115,7 +119,7 @@ def settle_fixed_run(
         }
         _record_fixed_run(context, fixed_head_sha, record)
         _log_record(context, fixed_head_sha, record)
-    except Exception as exc:
+    except _SETTLE_ERRORS as exc:
         context.log(f"[Review Loop] Pre-push CI settle failed ({redact_agent_secrets(str(exc))}); pushing anyway.")
 
 
@@ -147,17 +151,16 @@ def _describe_check(entry: Mapping[str, Any]) -> str:
     return f"{entry.get('name')} (run {entry.get('run_id') or 'unknown'}; failed steps: {step_names})"
 
 
-def _handover_row(iteration: int, unseen: list[dict[str, Any]]) -> FindingRow:
+def _handover_finding(iteration: int, unseen: list[dict[str, Any]]) -> dict[str, Any]:
     described = "; ".join(_describe_check(entry) for entry in unseen)
-    return FindingRow(
-        id=f"FIND-CI-{iteration:03d}-RUN",
-        severity="important",
-        path="",
-        line=None,
-        reviewers=(),
-        summary=f"The CI run of the previously fixed head also failed these checks: {described}.",
-        recommendation=("Fix the code so each named check passes, without weakening, skipping or deleting any test."),
-    )
+    return {
+        "id": f"FIND-CI-{iteration:03d}-RUN",
+        "severity": "important",
+        "path": "",
+        "line": None,
+        "summary": f"The CI run of the previously fixed head also failed these checks: {described}.",
+        "recommendation": "Fix the code so each named check passes, without weakening, skipping or deleting any test.",
+    }
 
 
 def fixed_run_handover(context: FlowContext, iteration: int, ci_status: Mapping[str, Any]) -> list[FindingRow]:
@@ -168,4 +171,5 @@ def fixed_run_handover(context: FlowContext, iteration: int, ci_status: Mapping[
     if not unseen:
         return []
     record["handed"] = [*_handed_names(record), *(str(entry["name"]) for entry in unseen)]
-    return [_handover_row(iteration, unseen)]
+    rows, _action_ids = deserialize_carried([_handover_finding(iteration, unseen)])
+    return rows

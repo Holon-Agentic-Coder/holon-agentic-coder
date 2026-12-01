@@ -2,7 +2,10 @@ from __future__ import annotations
 
 import os
 
-from sandbox_executor.runners.spec import RunnerSpec, has_api_key
+from sandbox_executor.runners.spec import ModelCapability, RunnerSpec, SessionMountSpec, has_api_key
+
+_CONTAINER_SESSION_PATH = "/home/holon/.codex"
+_HOME_SESSION_PATH = "~/.codex"
 
 
 def _oss_mode_enabled() -> bool:
@@ -12,7 +15,7 @@ def _oss_mode_enabled() -> bool:
 def _check_credentials(spec: RunnerSpec) -> str | None:
     if _oss_mode_enabled():
         return None
-    has_session = os.path.exists("/home/holon/.codex") or os.path.exists(os.path.expanduser("~/.codex"))
+    has_session = os.path.exists(_CONTAINER_SESSION_PATH) or os.path.exists(os.path.expanduser(_HOME_SESSION_PATH))
     if has_api_key(spec) or has_session:
         return None
     return (
@@ -29,4 +32,19 @@ SPEC = RunnerSpec(
     ticker=None,
     api_key_env_vars=("HOLON_AGENT_KEY",),
     credential_check=_check_credentials,
+    model_capabilities=(
+        ModelCapability(
+            runner="codex-agent",
+            canonical_model="gpt-5-codex",
+            aliases=["codex"],
+            effort_levels=[],
+            fallback_tier="Secondary (Cloud/CLI)",
+        ),
+    ),
+    provider_api_key_env_vars=("OPENAI_API_KEY", "CODEX_API_KEY"),
+    session_detection_paths=(_HOME_SESSION_PATH, _CONTAINER_SESSION_PATH),
+    harness_markers=(("CODEX_", "prefix"),),
+    harness_marker_priority=30,
+    non_marker_env_vars=frozenset({"CODEX_API_KEY", "CODEX_HOME"}),
+    session_mount_specs=(SessionMountSpec(".codex", _CONTAINER_SESSION_PATH, writable_tmpfs_subdirs=("log", "cache")),),
 )

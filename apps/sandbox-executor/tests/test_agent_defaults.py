@@ -1,25 +1,34 @@
 """Tests for the shared agent runner and model resolver (sandbox_executor.agent_defaults)."""
 
+import dataclasses
 import logging
+import os
 
 import pytest
 from sandbox_executor import agent_defaults
 from sandbox_executor.agent_defaults import (
     AGENT_IMAGE_MAPPING,
     DEFAULT_MODELS,
+    HARNESS_MARKERS,
     LEGACY_DEFAULT_AGENT,
     LEGACY_DEFAULT_MODEL,
+    NON_MARKER_VARS,
+    RUNNER_CAPABILITIES,
     MissingAgentRunnerError,
     MissingModelError,
     UnmappedAgentRunnerError,
     canonical_agent_name,
     detect_harness_agent,
+    detect_runner_auth_status,
     image_for_agent,
     normalise_agent_id,
     normalise_model_and_effort,
     resolve_agent_runner,
     resolve_model,
 )
+from sandbox_executor.runners import RUNNER_SPECS
+
+NOT_DETECTED = "Missing / Not detected"
 
 
 @pytest.mark.parametrize(
@@ -273,3 +282,112 @@ def test_agent_tables_pinned_and_derived_from_runner_specs():
     assert {agent_id: spec.image for agent_id, spec in RUNNER_SPECS.items()} == AGENT_IMAGE_MAPPING
     assert {agent_id: spec.default_model for agent_id, spec in RUNNER_SPECS.items()} == DEFAULT_MODELS
     assert {agent_id: spec.ticker for agent_id, spec in RUNNER_SPECS.items() if spec.ticker} == AGENT_TICKERS
+
+
+def test_runner_capabilities_are_the_spec_discovered_models_plus_local_model():
+    discovered = [capability for spec in RUNNER_SPECS.values() for capability in spec.discovered_models()]
+    assert [capability for capability in RUNNER_CAPABILITIES if capability.runner != "local-model"] == discovered
+    assert agent_defaults.ModelCapability is type(discovered[0])
+    assert [capability.runner for capability in RUNNER_CAPABILITIES].count("local-model") == 1
+    assert RUNNER_CAPABILITIES[-1].canonical_model == "local-model"
+    assert "local-model" not in RUNNER_SPECS
+
+
+def test_harness_markers_follow_spec_marker_priority():
+    by_priority = sorted(RUNNER_SPECS.values(), key=lambda spec: spec.harness_marker_priority)
+    assert [spec.agent_id for spec in by_priority] == ["pi", "claude", "codex", "opencode", "antigravity"]
+    derived_markers = tuple(
+        (spec.agent_id, marker, match_kind) for spec in by_priority for marker, match_kind in spec.harness_markers
+    )
+    assert derived_markers == HARNESS_MARKERS
+    assert HARNESS_MARKERS == (
+        ("pi", "PI_CODING_AGENT", "exact"),
+        ("claude", "CLAUDECODE", "exact"),
+        ("claude", "CLAUDE_CODE_ENTRYPOINT", "exact"),
+        ("codex", "CODEX_", "prefix"),
+        ("opencode", "OPENCODE", "exact"),
+        ("opencode", "OPENCODE_", "prefix"),
+        ("antigravity", "AGY_", "prefix"),
+        ("antigravity", "ANTIGRAVITY_", "prefix"),
+    )
+
+
+def test_non_marker_vars_are_the_union_of_spec_non_marker_env_vars():
+    derived_non_markers = frozenset().union(*(spec.non_marker_env_vars for spec in RUNNER_SPECS.values()))
+    assert derived_non_markers == NON_MARKER_VARS
+    assert {
+        "AGY_USER_TOKEN",
+        "GOOGLE_API_KEY",
+        "CODEX_API_KEY",
+        "CODEX_HOME",
+        "OPENCODE_API_KEY",
+        "OPENCODE_CONFIG",
+        "OPENCODE_CONFIG_DIR",
+    } == NON_MARKER_VARS
+
+
+@pytest.mark.parametrize("agent_id", list(RUNNER_SPECS))
+def test_auth_status_reflects_runner_spec_metadata(agent_id, tmp_path, monkeypatch, fake_keychain):
+    spec = RUNNER_SPECS[agent_id]
+    runner = canonical_agent_name(agent_id)
+    existing_paths: set[str] = set()
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr(os.path, "exists", lambda p: p in existing_paths)
+    env = {"HOLON_SECRET_BUNDLE_PATH": str(tmp_path / "absent-bundle.json")}
+
+    assert detect_runner_auth_status(runner, env) == NOT_DETECTED
+    for variable in spec.provider_api_key_env_vars:
+        assert detect_runner_auth_status(runner, {**env, variable: "fake"}) == "Detected (API key)"
+    generic_key_status = "Detected (API key)" if spec.accepts_generic_agent_key else NOT_DETECTED
+    assert detect_runner_auth_status(runner, {**env, "HOLON_AGENT_KEY": "fake"}) == generic_key_status
+    local_gateway_status = "Detected (local gateway)" if spec.supports_local_gateway else NOT_DETECTED
+    assert detect_runner_auth_status(runner, {**env, "HOLON_LOCAL_LLM": "1"}) == local_gateway_status
+    for session_path in spec.session_detection_paths:
+        existing_paths.clear()
+        existing_paths.add(os.path.expanduser(session_path))
+        assert detect_runner_auth_status(runner, env) == "Detected (session directory)"
+
+
+def test_auth_status_follows_a_replaced_runner_spec(tmp_path, monkeypatch):
+    opencode = RUNNER_SPECS["opencode"]
+    env = {"HOLON_SECRET_BUNDLE_PATH": str(tmp_path / "absent-bundle.json"), "HOLON_LOCAL_LLM": "1"}
+    assert detect_runner_auth_status("opencode-agent", env) == NOT_DETECTED
+
+    monkeypatch.setitem(RUNNER_SPECS, "opencode", dataclasses.replace(opencode, supports_local_gateway=True))
+    assert detect_runner_auth_status("opencode-agent", env) == "Detected (local gateway)"
+
+    with_session = dataclasses.replace(opencode, session_detection_paths=(str(tmp_path),))
+    monkeypatch.setitem(RUNNER_SPECS, "opencode", with_session)
+    assert detect_runner_auth_status("opencode-agent", env) == "Detected (session directory)"
+
+    monkeypatch.setitem(RUNNER_SPECS, "opencode", dataclasses.replace(opencode, api_key_detector=lambda _env: True))
+    assert detect_runner_auth_status("opencode-agent", env) == "Detected (API key)"
+
+
+def test_generic_agent_key_flag_is_authoritative_over_the_api_key_detector(tmp_path, monkeypatch):
+    opencode = RUNNER_SPECS["opencode"]
+    env = {"HOLON_SECRET_BUNDLE_PATH": str(tmp_path / "absent-bundle.json"), "HOLON_AGENT_KEY": "fake"}
+    assert detect_runner_auth_status("opencode-agent", env) == "Detected (API key)"
+
+    monkeypatch.setitem(RUNNER_SPECS, "opencode", dataclasses.replace(opencode, accepts_generic_agent_key=False))
+    assert detect_runner_auth_status("opencode-agent", env) == NOT_DETECTED
+    assert detect_runner_auth_status("opencode-agent", {**env, "OPENCODE_API_KEY": "fake"}) == "Detected (API key)"
+
+    rejecting_detector = dataclasses.replace(opencode, api_key_detector=lambda _env: False)
+    monkeypatch.setitem(RUNNER_SPECS, "opencode", rejecting_detector)
+    assert detect_runner_auth_status("opencode-agent", env) == "Detected (API key)"
+
+    monkeypatch.setitem(
+        RUNNER_SPECS, "opencode", dataclasses.replace(rejecting_detector, accepts_generic_agent_key=False)
+    )
+    assert detect_runner_auth_status("opencode-agent", env) == NOT_DETECTED
+
+
+def test_model_normalisation_delegates_to_the_runner_spec_normalizer(monkeypatch):
+    assert normalise_model_and_effort("codex-agent", "codex", "high") == ("gpt-5-codex", None)
+    with_normalizer = dataclasses.replace(
+        RUNNER_SPECS["codex"], model_normalizer=lambda canonical, effort: (f"{canonical}@{effort}", effort)
+    )
+    monkeypatch.setitem(RUNNER_SPECS, "codex", with_normalizer)
+    assert normalise_model_and_effort("codex-agent", "codex", "high") == ("gpt-5-codex@high", "high")
+    assert normalise_model_and_effort("unregistered-agent", "some-model", "high") == ("some-model", None)

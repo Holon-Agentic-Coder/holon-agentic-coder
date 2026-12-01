@@ -47,6 +47,7 @@ from sandbox_executor.plan_ev_sync import (
     write_plan_ev,
 )
 from sandbox_executor.plan_paths import plan_file_rel
+from sandbox_executor.quota_park import rendered_quota_cause
 from sandbox_executor.redaction import redact_agent_secrets, redact_command, redact_command_args
 from sandbox_executor.touch_set import parse_touch_set_section
 from sandbox_executor.touch_set_overlap import broad_entries
@@ -264,6 +265,14 @@ def _api_error_of(outcome: AuthoringOutcome) -> str | None:
     return detect_api_error(*(text for turn in outcome.turns for text in (turn.stdout, turn.stderr)))
 
 
+def _quota_stop_of(outcome: AuthoringOutcome) -> str | None:
+    result = outcome.last
+    if result.returncode == 0 or (outcome.report is not None and outcome.report.usable):
+        return None
+    cause = rendered_quota_cause(result, datetime.now(UTC))
+    return f"the planner agent exited with code {result.returncode} ({cause})" if cause else None
+
+
 def main():  # noqa: C901, PLR0912, PLR0915
     if len(sys.argv) < 4:
         print("Usage: planner.py <intent_branch> <agent_name> <model_name>")
@@ -438,6 +447,10 @@ Include metrics in this format:
 
     if outcome is None:
         _fail_plan_attempt(repo_dir, plan_md_rel, agent_error)
+
+    quota_stop = _quota_stop_of(outcome)
+    if quota_stop is not None:
+        _fail_plan_attempt(repo_dir, plan_md_rel, quota_stop)
 
     result = outcome.last
     report = outcome.report

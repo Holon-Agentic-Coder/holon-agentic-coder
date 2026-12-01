@@ -42,7 +42,7 @@ REVIEW_LAZY_EXPORTS: dict[str, str] = {
         "record_routing retire_baseline_block route_failure"
     ),
     "sandbox_executor.flow.review.ci_inspection": "CiInspection CiInspectionInputs inspect_ci",
-    "sandbox_executor.flow.review.ci_noise_rerun": "rerun_noise_once",
+    "sandbox_executor.flow.review.ci_noise_rerun": "rerun_noise_once defect_check_names",
     "sandbox_executor.flow.review.ci_outcome": "describe_ci_outcome gate_ci_flags",
     "sandbox_executor.flow.review.cli": "run_review_loop_cli",
     "sandbox_executor.flow.review.consensus_withdrawal": (

@@ -10,13 +10,11 @@ import tempfile
 import time
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from sandbox_executor import local_llm
 from sandbox_executor.agent_defaults import AGENT_IMAGE_MAPPING, normalise_agent_id
-
-if TYPE_CHECKING:
-    from sandbox_executor.preflight import PreflightResult
+from sandbox_executor.preflight_result import PreflightResult, PreflightStatus, redact_output
 
 logger = logging.getLogger(__name__)
 
@@ -215,8 +213,6 @@ def record_cooldown(
     now: float | None = None,
     ttl_seconds: float | None = None,
 ) -> CooldownMarker | None:
-    from sandbox_executor.preflight import redact_output
-
     current_now = time.time() if now is None else now
     ttl = _clamp_ttl(ttl_seconds) if ttl_seconds is not None else parse_cooldown_ttl(output, current_now)
     excerpt = redact_output(output)[-_EXCERPT_CHARS:].strip()
@@ -249,8 +245,6 @@ def build_cooldown_result(
     *,
     now: float | None = None,
 ) -> PreflightResult:
-    from sandbox_executor.preflight import PreflightResult, PreflightStatus
-
     current_now = time.time() if now is None else now
     remaining = max(1, math.ceil(marker.expires_at - current_now))
     reset_utc = datetime.fromtimestamp(marker.expires_at, tz=UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -288,8 +282,6 @@ def active_cooldown_result(
 
 
 def sync_cooldown_for_result(result: PreflightResult, *, now: float | None = None) -> None:
-    from sandbox_executor.preflight import PreflightResult, PreflightStatus
-
     if not isinstance(result, PreflightResult):
         return
     if result.status is PreflightStatus.QUOTA_EXHAUSTED:

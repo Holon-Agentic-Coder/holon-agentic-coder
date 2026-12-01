@@ -9,7 +9,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 from sandbox_executor.flow import FlowContext, FlowStage, StageResult, StageStatus
 from sandbox_executor.flow.review.merged_head_gate import MergedHeadSeams
-from sandbox_executor.flow.review_restart import stage5_merged_head_gate
+from sandbox_executor.flow.review_restart import NO_APPROVAL, stage5_merged_head_gate
 from sandbox_executor.flow.stages.calibrate import run_calibrate_stage
 
 from tests.calibrate_scenarios import (
@@ -22,7 +22,7 @@ from tests.calibrate_scenarios import (
 )
 from tests.repo_templates import shared_template
 
-OLD_PASS_THROUGH = "Merged-head CI gate skipped: no Stage 4 approval recorded"
+OLD_PASS_THROUGH = f"Merged-head CI gate skipped: {NO_APPROVAL}"
 APPROVED = "a" * 40
 
 

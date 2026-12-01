@@ -51,6 +51,8 @@ from sandbox_executor.git import changed_paths, run_git
 from sandbox_executor.ledger import build_execution_id
 from sandbox_executor.naming import MissingTickerError, model_code, ticker_for
 from sandbox_executor.quota_park import ExhaustedRunner, park_execution
+from sandbox_executor.quota_step_down import PAYLOAD_KEY as STEP_DOWNS_KEY
+from sandbox_executor.quota_step_down import execution_step_down
 from sandbox_executor.redaction import redact_agent_secrets
 
 
@@ -110,6 +112,15 @@ class ExecuteStage:
         context = self.context
         context.log("Starting Stage 3: Plan Execution")
         result = self._run_steps()
+        step_downs: list[dict[str, Any]] = []
+        while result.status == StageStatus.FAILED and (step := execution_step_down(context, self.state.summary_row)):
+            step_downs.append(step)
+            # why: the retry continues the failed attempt's partial work on the next ladder model.
+            self.resume_partial = True
+            self.state = ExecuteState(start_time=self.state.start_time)
+            result = self._run_steps()
+        if step_downs:
+            result.payload[STEP_DOWNS_KEY] = step_downs
         if result.status == StageStatus.FAILED:
             runner = ExhaustedRunner(context.agent, context.model)
             park_execution(result.payload, self.state.summary_row, runner, _utc_now(), context.log)

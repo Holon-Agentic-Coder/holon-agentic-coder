@@ -22,6 +22,7 @@ from tests.flow.stages.test_execute import (
     SUB_INTENT,
     SUPERSEDING_WRITER,
     host_remote_failure,
+    run_stage3,
     stage3_context,
     summary_row,
 )
@@ -63,9 +64,22 @@ def prepared_stage(context: FlowContext, resume_partial: bool = False, **state: 
     return stage
 
 
+@pytest.fixture(autouse=True)
+def isolated_cooldown_home(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+
+
 @pytest.fixture
 def ctx(tmp_path) -> FlowContext:
     return stage3_context(tmp_path)
+
+
+LAST_RUNG = "claude-haiku-4-5"
+
+
+@pytest.fixture
+def last_rung_ctx(tmp_path) -> FlowContext:
+    return stage3_context(tmp_path, model=LAST_RUNG)
 
 
 def test_steps_run_in_the_documented_order(ctx):
@@ -378,34 +392,36 @@ def parked_lines(ctx: FlowContext) -> list[str]:
         (("check_container_outcome",), "failure", 1),
     ],
 )
-def test_failed_quota_run_records_the_park_on_each_path(ctx, steps, row_status, exit_code):
+def test_failed_quota_run_records_the_park_on_each_path(last_rung_ctx, steps, row_status, exit_code):
     row = summary_row(row_status, summary=QUOTA_SUMMARY)
-    result = run_only(prepared_stage(ctx, summary_row=row, exit_code=exit_code), *steps)
+    result = run_only(prepared_stage(last_rung_ctx, summary_row=row, exit_code=exit_code), *steps)
     record = result.payload["quota_park"]
     assert result.status == StageStatus.FAILED
     assert (record["status"], record["stage"]) == ("parked_quota", "execute")
     assert (record["reset_at"], record["resume_after"]) == ("2026-11-27T10:30:00Z", "2026-11-27T10:31:00Z")
     assert re.fullmatch(SECONDS_STAMP, record["recorded_at"])
-    assert ctx.stage_results["execute"].payload["quota_park"] is record
-    assert len(parked_lines(ctx)) == 1
+    assert last_rung_ctx.stage_results["execute"].payload["quota_park"] is record
+    assert len(parked_lines(last_rung_ctx)) == 1
 
 
-def test_recorded_status_error_text_is_unchanged_by_the_park(ctx):
-    result = run_only(prepared_stage(ctx, summary_row=summary_row("failure", summary=QUOTA_SUMMARY)))
+def test_recorded_status_error_text_is_unchanged_by_the_park(last_rung_ctx):
+    result = run_only(prepared_stage(last_rung_ctx, summary_row=summary_row("failure", summary=QUOTA_SUMMARY)))
     assert result.error == RECORDED_STATUS_ERROR
 
 
 @pytest.mark.parametrize("exit_code", [3, 1])
-def test_exit_code_error_text_is_unchanged_by_the_park(ctx, exit_code):
+def test_exit_code_error_text_is_unchanged_by_the_park(last_rung_ctx, exit_code):
     row = summary_row("failure", summary=QUOTA_SUMMARY)
-    result = run_only(prepared_stage(ctx, summary_row=row, exit_code=exit_code), "check_container_outcome")
+    result = run_only(prepared_stage(last_rung_ctx, summary_row=row, exit_code=exit_code), "check_container_outcome")
     assert result.error == f"Execute stage failed: executor agent exited with code {exit_code}."
 
 
 def test_empty_diff_error_text_is_unchanged_by_the_park(tmp_path):
     row = summary_row("failure", summary=QUOTA_SUMMARY)
-    parked = run_only(prepared_stage(stage3_context(tmp_path / "a"), summary_row=row), "guard_empty_diff")
-    unparked_stage = prepared_stage(stage3_context(tmp_path / "b"), summary_row=row)
+    parked = run_only(
+        prepared_stage(stage3_context(tmp_path / "a", model=LAST_RUNG), summary_row=row), "guard_empty_diff"
+    )
+    unparked_stage = prepared_stage(stage3_context(tmp_path / "b", model=LAST_RUNG), summary_row=row)
     with (
         patch(f"{EXECUTE}._resolve_branch_ref", return_value="plan-sha"),
         patch(f"{EXECUTE}.changed_paths", return_value=[]),
@@ -416,25 +432,25 @@ def test_empty_diff_error_text_is_unchanged_by_the_park(tmp_path):
     assert parked.error == unparked.error
 
 
-def test_bare_quota_summary_records_null_times(ctx):
+def test_bare_quota_summary_records_null_times(last_rung_ctx):
     row = summary_row("failure", summary="Plan execution failed with exit code 3 (quota)")
-    record = run_only(prepared_stage(ctx, summary_row=row)).payload["quota_park"]
+    record = run_only(prepared_stage(last_rung_ctx, summary_row=row)).payload["quota_park"]
     assert (record["reset_at"], record["resume_after"]) == (None, None)
-    assert "no reset time was named" in parked_lines(ctx)[0]
+    assert "no reset time was named" in parked_lines(last_rung_ctx)[0]
 
 
 @pytest.mark.parametrize(
     ("named", "expected"),
     [
         ({"agent": "codex-agent", "model": "gpt-9"}, ("codex-agent", "gpt-9")),
-        ({}, ("claude-agent", "claude-opus-5-5")),
+        ({}, ("claude-agent", LAST_RUNG)),
     ],
 )
-def test_exhausted_runner_comes_from_the_row_then_the_context(ctx, named, expected):
+def test_exhausted_runner_comes_from_the_row_then_the_context(last_rung_ctx, named, expected):
     row = summary_row("failure", summary=QUOTA_SUMMARY, **named)
-    record = run_only(prepared_stage(ctx, summary_row=row)).payload["quota_park"]
+    record = run_only(prepared_stage(last_rung_ctx, summary_row=row)).payload["quota_park"]
     assert (record["exhausted_agent"], record["exhausted_model"]) == expected
-    line = parked_lines(ctx)[0]
+    line = parked_lines(last_rung_ctx)[0]
     assert all(part in line for part in (*expected, "2026-11-27T10:31:00Z"))
 
 
@@ -462,3 +478,73 @@ def test_successful_run_has_no_park(ctx):
     assert result.status == StageStatus.SUCCESS
     assert "quota_park" not in result.payload
     assert parked_lines(ctx) == []
+
+
+def test_quota_failure_steps_down_and_retries_from_the_partial_work(ctx):
+    stage = prepared_stage(ctx, summary_row=summary_row("failure", summary=QUOTA_SUMMARY))
+    start_time = stage.state.start_time
+    attempts: list[tuple[str, bool, str, Any]] = []
+
+    def run_steps() -> StageResult:
+        attempts.append((ctx.model, stage.resume_partial, stage.state.start_time, stage.state.summary_row))
+        if len(attempts) == 1:
+            return stage._fail(RECORDED_STATUS_ERROR)
+        return StageResult(stage=FlowStage.EXECUTE, status=StageStatus.SUCCESS, payload={"status": "success"})
+
+    stage._run_steps = run_steps  # type: ignore[method-assign]
+    result = stage.run()
+
+    assert result.status == StageStatus.SUCCESS
+    assert [attempt[:3] for attempt in attempts] == [
+        ("claude-opus-5-5", False, start_time),
+        ("claude-sonnet-4-6", True, start_time),
+    ]
+    assert attempts[1][3] is None
+    [step_down] = result.payload["model_step_downs"]
+    assert (step_down["exhausted_model"], step_down["replacement_model"]) == ("claude-opus-5-5", "claude-sonnet-4-6")
+    assert "quota_park" not in result.payload
+    assert parked_lines(ctx) == []
+
+
+def test_step_down_redispatches_the_executor_on_the_next_rung_with_its_partial_head(ctx):
+    partial = f"{PLAN_PREFIX}/E-2-claude-agent-CO5.5/_"
+    rows = [[summary_row("failure", summary=QUOTA_SUMMARY)], [summary_row()]]
+    result, mocks = run_stage3(
+        ctx,
+        _read_ledger_rows={"side_effect": rows},
+        _republish_recorded_execution={"return_value": (None, None)},
+        _newest_partial_head={"return_value": (partial, "partial-sha")},
+    )
+
+    assert result.status == StageStatus.SUCCESS, result.error
+    dispatched = [call.args[2] for call in mocks["_dispatch_role"].call_args_list]
+    assert dispatched == [
+        [PLAN, "claude-agent", "claude-opus-5-5"],
+        [PLAN, "claude-agent", "claude-sonnet-4-6", partial],
+    ]
+    assert [record["replacement_model"] for record in result.payload["model_step_downs"]] == ["claude-sonnet-4-6"]
+
+
+def test_quota_failures_walk_the_ladder_then_park_on_the_last_rung(ctx):
+    quota_row = [summary_row("failure", summary=QUOTA_SUMMARY)]
+    result, mocks = run_stage3(ctx, _read_ledger_rows={"return_value": quota_row})
+
+    assert result.status == StageStatus.FAILED
+    assert [call.args[2][2] for call in mocks["_dispatch_role"].call_args_list] == [
+        "claude-opus-5-5",
+        "claude-sonnet-4-6",
+        LAST_RUNG,
+    ]
+    assert len(result.payload["model_step_downs"]) == 2
+    assert (result.payload["quota_park"]["stage"], result.payload["quota_park"]["exhausted_model"]) == (
+        "execute",
+        LAST_RUNG,
+    )
+
+
+def test_non_quota_failure_makes_exactly_one_attempt(ctx):
+    result, mocks = run_stage3(ctx, _read_ledger_rows={"return_value": [summary_row("failure")]})
+
+    assert result.status == StageStatus.FAILED
+    assert mocks["_dispatch_role"].call_count == 1
+    assert "model_step_downs" not in result.payload

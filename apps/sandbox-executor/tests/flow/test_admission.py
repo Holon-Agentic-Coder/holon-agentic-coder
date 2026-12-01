@@ -57,6 +57,7 @@ def own_plan_with(flow_repos, tmp_path, tmp_path_factory, _flow_repos_template) 
             make_plan_branch(host, OWN_PLAN, touch_set)
             # why: the plan branch is pushed so an override row can be appended.
             _git(host, "push", "-q", "origin", OWN_PLAN)
+            _git(host, "push", "-q", "origin", f"main:refs/heads/{OTHER_HEAD}")
             if after:
                 seed_base_files(host, list(after))
 
@@ -240,6 +241,7 @@ def _second_worktree_flow_at_execute(
     admission_data: dict | None = None,
 ) -> Path:
     make_plan_branch(host, THIRD_PLAN, touch_set or [{"path": "docs/"}])
+    _git(host, "push", "-q", "origin", THIRD_PLAN)
     second = tmp_path / "second"
     _git(host, "worktree", "add", "-q", "--detach", str(second), "main")
     context = FlowContext(

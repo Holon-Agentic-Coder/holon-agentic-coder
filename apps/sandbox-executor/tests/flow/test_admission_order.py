@@ -54,6 +54,7 @@ def two_waiters(flow_repos, tmp_path, monkeypatch):
     host, _origin = flow_repos
     make_plan_branch(host, OLDER_PLAN, [{"path": "src/app.py"}])
     make_plan_branch(host, NEWER_PLAN, [{"path": "src/"}])
+    _git(host, "push", "-q", "origin", OLDER_PLAN, NEWER_PLAN, f"main:refs/heads/{MERGING_HEAD}")
     second_worktree = tmp_path / "second"
     _git(host, "worktree", "add", "-q", "--detach", str(second_worktree), "main")
     readings = iter(f"2026-11-20T01:{minute:02d}:00.000Z" for minute in range(60))

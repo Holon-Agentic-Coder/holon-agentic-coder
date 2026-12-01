@@ -50,6 +50,7 @@ from sandbox_executor.flow_guard import SKIP_PUSH_DISPATCH_ERROR
 from sandbox_executor.git import changed_paths, run_git
 from sandbox_executor.ledger import build_execution_id
 from sandbox_executor.naming import MissingTickerError, model_code, ticker_for
+from sandbox_executor.quota_park import ExhaustedRunner, park_execution
 from sandbox_executor.redaction import redact_agent_secrets
 
 
@@ -106,7 +107,15 @@ class ExecuteStage:
         )
 
     def run(self) -> StageResult:
-        self.context.log("Starting Stage 3: Plan Execution")
+        context = self.context
+        context.log("Starting Stage 3: Plan Execution")
+        result = self._run_steps()
+        if result.status == StageStatus.FAILED:
+            runner = ExhaustedRunner(context.agent, context.model)
+            park_execution(result.payload, self.state.summary_row, runner, _utc_now(), context.log)
+        return result
+
+    def _run_steps(self) -> StageResult:
         for step in self.steps():
             result = step()
             if result is not None:

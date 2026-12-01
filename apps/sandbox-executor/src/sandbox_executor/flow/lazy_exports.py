@@ -11,7 +11,9 @@ from sandbox_executor.flow.lazy_exports_sync import SYNC_LAZY_EXPORTS
 
 LAZY_EXPORTS: dict[str, str] = {
     "sandbox_executor.entrypoint.planner": "parse_metrics",
-    "sandbox_executor.flow.admission": "admission_stage_failure check_admission format_refusal record_admission",
+    "sandbox_executor.flow.admission": (
+        "admission_stage_failure check_admission format_blocker_provenance format_refusal record_admission"
+    ),
     "sandbox_executor.flow.admission_decision": "AdmissionConflict AdmissionDecision decide_admission refusal",
     "sandbox_executor.flow.admission_lock": "AdmissionLockError admission_lock_path",
     "sandbox_executor.flow.admission_order": "blocker_is_clear older_ready_waiter older_waiter_flows waiter_key",
@@ -113,9 +115,13 @@ LAZY_EXPORTS: dict[str, str] = {
         "remote_error"
     ),
     "sandbox_executor.flow.in_flight": (
-        "AdmissionUnavailable BlockedWaiter InFlightFlow command_failure discover_in_flight_flows host_git "
-        "local_blocked_waiters local_in_flight_flows open_flow_pull_requests other_checkpoints read_plan_touch_set "
-        "root_intent"
+        "AdmissionUnavailable BlockedWaiter InFlightFlow PullRequestRef command_failure discover_in_flight_flows "
+        "host_git local_blocked_waiters local_in_flight_flows open_flow_pull_requests other_checkpoints "
+        "pull_request_of_branch read_plan_touch_set root_intent"
+    ),
+    "sandbox_executor.flow.in_flight_liveness": (
+        "BlockerProvenance RunnerEvidence fetch_origin flows_in_flight host_process_commands names_worktree "
+        "remote_branches"
     ),
     "sandbox_executor.flow.intent_questions": (
         "IntentQuestions QuestionKind answered_by_id answered_by_text has_inline_answer is_marked_open "

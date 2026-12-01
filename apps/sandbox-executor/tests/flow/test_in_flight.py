@@ -389,6 +389,7 @@ def test_stage3_admission_overlap_refusal_and_disjoint_admit_via_406_fallback(
     host, _origin = flow_repos
     seed_base_files(host, ["src/page2.py", "src/old_name.py", "src/disjoint.py"])
     make_plan_branch(host, plan_branch, [{"path": touch_path}])
+    _git(host, "push", "-q", "origin", f"main:refs/heads/{OTHER_HEAD}")
     gh = _FallbackGh(
         prs=[{"number": 7, "headRefName": OTHER_HEAD, "baseRefName": "main"}],
         diff_responses={7: (1, "", DIFF_TOO_LARGE_STDERR)},

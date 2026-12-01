@@ -16,7 +16,7 @@ from sandbox_executor.redaction import starts_with_url_authority, trusted_url_au
 
 logger = logging.getLogger(__name__)
 
-ENV_LOCAL_MODE = "HOLON_LOCAL_LLM"
+ENV_LOCAL_MODE = "HOLON_LOCAL_LLM"  # why: opt-in only; never inferred from a base URL in a config file
 ENV_LOCAL_BASE_URL = "HOLON_LOCAL_BASE_URL"
 ENV_LOCAL_PROVIDER = "HOLON_LOCAL_PROVIDER"
 ENV_LOCAL_MODELS = "HOLON_LOCAL_MODELS"
@@ -25,12 +25,12 @@ ENV_HOST_LOCAL_HOSTS = "HOLON_HOST_LOCAL_HOSTS"
 ENV_PI_AGENT_DIR = "PI_CODING_AGENT_DIR"
 ENV_REASONING_MODE = "HOLON_REASONING_MODE"
 ENV_CONTEXT_RESERVE_TOKENS = "HOLON_CONTEXT_RESERVE_TOKENS"
-ENV_LOCAL_CONTEXT_WINDOW = "HOLON_LOCAL_CONTEXT_WINDOW"
+ENV_LOCAL_CONTEXT_WINDOW = "HOLON_LOCAL_CONTEXT_WINDOW"  # why: synthesis never guesses a missing contextWindow
 DEFAULT_CONTEXT_RESERVE_TOKENS = 4096
 MAX_SYNTHESISED_OUTPUT_TOKENS = 16384
 REASONING_MODES = ("off", "minimal", "low", "medium", "high")
 DEFAULT_REASONING_MODE = "off"
-TEXT_SETTINGS = (
+TEXT_SETTINGS = (  # why: each setting must be encodable as UTF-8
     ENV_LOCAL_BASE_URL,
     ENV_LOCAL_PROVIDER,
     ENV_AGENT_PROVIDER,
@@ -76,7 +76,7 @@ def printable(text: str) -> str:
 
 
 def _not_text_error(name: str) -> LocalLLMConfigError:
-    return LocalLLMConfigError(
+    return LocalLLMConfigError(  # why: name the variable only, never the value
         f"{name} is not valid UTF-8 text (a lone surrogate or a non-UTF-8 byte); value withheld."
     )
 
@@ -118,7 +118,7 @@ def _is_local_host(host: str) -> bool:
     if host in _LOCAL_HOST_NAMES:
         return True
     try:
-        address = ipaddress.ip_address(host)
+        address = ipaddress.ip_address(host)  # why: all of 127.0.0.0/8 and ::1 count, not just 127.0.0.1
     except ValueError:
         return False
     return address.is_loopback or address.is_unspecified
@@ -207,7 +207,7 @@ def pi_agent_dirs() -> list[str]:
     return candidates
 
 
-MODELS_JSON_MAX_BYTES = 1 << 20
+MODELS_JSON_MAX_BYTES = 1 << 20  # why: a corrupt or hostile document is rejected cleanly, never uncaught
 MAX_JSON_DEPTH = 64
 MAX_JSON_INT_DIGITS = 19
 MAX_TOKEN_COUNT = 2**31 - 1
@@ -269,7 +269,7 @@ def parse_bounded_json(raw: bytes | str) -> Any:
         raise
     except UnicodeDecodeError:
         raise MalformedJSONError("not valid UTF-8") from None
-    except json.JSONDecodeError as exc:
+    except json.JSONDecodeError as exc:  # why: line and column only; the document is never quoted
         raise MalformedJSONError(f"invalid JSON at line {exc.lineno} column {exc.colno}") from None
     except RecursionError:
         raise MalformedJSONError(f"nested deeper than {MAX_JSON_DEPTH} levels") from None
@@ -405,7 +405,7 @@ def _synthesized_config(allow_list: Iterable[str]) -> dict:
     provider = os.getenv(ENV_LOCAL_PROVIDER, "").strip() or os.getenv(ENV_AGENT_PROVIDER, "").strip() or "local"
     rewritten = rewrite_authority(base_url, allow_list)
     auth = _authority(rewritten)
-    if auth is None:
+    if auth is None:  # why: an unparseable value has no userinfo boundary to mask, so never echo it
         raise LocalLLMConfigError(f"The configured {ENV_LOCAL_BASE_URL} is not a valid URL; ignoring it.")
     if auth[0] != GATEWAY_HOST:
         shown = shown_authority(base_url)
@@ -503,7 +503,7 @@ def _env_int(env: Mapping[str, str], name: str) -> int | None:
         raise LocalLLMConfigError(f"{name} must be a positive integer of at most {MAX_TOKEN_COUNT}.")
     try:
         value = int(raw)
-    except ValueError:
+    except ValueError:  # why: name the variable only so a misplaced credential reaches no message
         raise LocalLLMConfigError(f"{name} is not an integer; it must be a positive integer.") from None
     if not 0 < value <= MAX_TOKEN_COUNT:
         raise LocalLLMConfigError(f"{name} must be a positive integer of at most {MAX_TOKEN_COUNT}.")
@@ -517,7 +517,7 @@ def _resolve_reasoning(env: Mapping[str, str], entry: dict) -> tuple[str, str]:
             f"{ENV_REASONING_MODE} is not a supported reasoning mode; use one of {', '.join(REASONING_MODES)}."
         )
     host = entry.get("reasoning")
-    if host is False:
+    if host is False:  # why: a model that never thinks may not get a thinking level
         if raw_env and raw_env != "off":
             logger.warning(
                 "Ignoring %s=%s for model %r: its host entry declares reasoning: false; keeping reasoning off.",
@@ -690,7 +690,7 @@ class _RefuseRedirects(urllib.request.HTTPRedirectHandler):
         raise urllib.error.HTTPError(req.full_url, code, "redirect refused by health probe", headers, fp)
 
 
-def _default_fetch(url: str, timeout: float) -> bytes:
+def _default_fetch(url: str, timeout: float) -> bytes:  # why: no proxy or redirect may carry the probe off loopback
     if urlsplit(url).scheme.lower() not in HEALTH_SCHEMES:
         raise ValueError(f"health probe only supports http and https, not {redact_url(url)!r}")
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _RefuseRedirects())
@@ -704,7 +704,7 @@ def _default_fetch(url: str, timeout: float) -> bytes:
 def health_url(base_url: str, allow_list: Iterable[str] = ()) -> str | None:
     try:
         scheme = urlsplit(base_url).scheme.lower()
-    except ValueError:
+    except ValueError:  # why: unparseable is not probeable; the doctor names its source, never the value
         return None
     if scheme not in HEALTH_SCHEMES:
         return None
@@ -714,7 +714,7 @@ def health_url(base_url: str, allow_list: Iterable[str] = ()) -> str | None:
     if authority[0] == GATEWAY_HOST or rewrite_authority(base_url, allow_list) == base_url:
         return None
     parsed = urlsplit(base_url)
-    host, port = authority
+    host, port = authority  # why: rebuilt from host and port so userinfo never reaches the probe URL
     netloc = f"[{host}]" if ":" in host else host
     if port is not None:
         netloc = f"{netloc}:{port}"
@@ -780,7 +780,7 @@ def probe_gateway_health(
     except (OSError, ValueError, http.client.HTTPException) as exc:
         return GatewayHealth(url, "unknown", {}, None, f"health probe failed: {exc}")
     try:
-        payload = parse_bounded_json(text)
+        payload = parse_bounded_json(text)  # why: deep nesting or a huge number is "unknown", never an exception
     except MalformedJSONError as exc:
         return GatewayHealth(url, "unknown", {}, None, f"health probe failed: {exc}")
     return parse_gateway_health(url, payload)

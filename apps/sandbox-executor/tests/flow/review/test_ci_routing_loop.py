@@ -3,6 +3,7 @@
 from unittest.mock import patch
 
 import pytest
+from sandbox_executor.flow.github.ci_policy import summarise_ci_checks
 from sandbox_executor.flow.review.ci_outcome import describe_ci_outcome
 
 from tests.flow.github.fake_github import checks_for
@@ -34,9 +35,14 @@ def _one_check(bucket: str, state: str) -> dict:
 
 
 def _failed_steps(steps):
-    gate = all(s.startswith("CI Timing Gate") for s in steps)
-    detail = {"name": "unit", "failed_steps": steps, "duration_seconds": 400.0, "timing_gate": gate}
-    return lambda repo_dir, proxy_env: lambda check: dict(detail)
+    steps_by_name = steps if isinstance(steps, dict) else {"unit": steps}
+
+    def detail(check):
+        named = steps_by_name[check["name"]]
+        gate = all(s.startswith("CI Timing Gate") for s in named)
+        return {"name": check["name"], "failed_steps": named, "duration_seconds": 400.0, "timing_gate": gate}
+
+    return lambda repo_dir, proxy_env: detail
 
 
 def _routed_loop(tmp_path, statuses, steps, container=False):
@@ -76,7 +82,7 @@ def _routed_loop(tmp_path, statuses, steps, container=False):
             clock=lambda: now[0],
             sleep=sleep,
         )
-    reruns = [args[0] for name, args in stubs.github.calls if name == "rerun_failed"]
+    reruns = [args[0] for name, args in stubs.github.calls if name in ("rerun_failed", "rerun_run")]
     return res, resolver_calls, ensemble, reruns
 
 
@@ -124,3 +130,44 @@ def test_the_stop_message_names_a_noise_class_still_red_after_its_rerun():
     )
     assert describe_ci_outcome(red, None, False, routing={"classification": "defect", "reruns": 0}) == plain
     assert describe_ci_outcome(red, None, False, routing={"classification": "noise_timing", "reruns": 0}) == plain
+
+
+def _check(name: str, run_id: str, bucket: str, state: str) -> dict:
+    return {
+        "name": name,
+        "bucket": bucket,
+        "state": state,
+        "link": f"https://github.com/o/r/actions/runs/{run_id}/job/5",
+    }
+
+
+def test_a_timing_gate_beside_a_defect_is_rerun_and_only_the_defect_reaches_the_resolver(tmp_path):
+    red = summarise_ci_checks([_check("unit", "11", "fail", "FAILURE"), _check("bench", "12", "fail", "FAILURE")])
+    steps = {"unit": ["Run tests"], "bench": ["CI Timing Gate (bench)"]}
+    res, resolver_calls, _, reruns = _routed_loop(tmp_path, [red], steps)
+    assert res["consensus"]["approved"] is False
+    assert reruns == ["12"] and len(resolver_calls) == 1
+    [ci_row] = [f for f in resolver_calls[0]["findings"] if f.id == "FIND-CI-001"]
+    assert "unit" in ci_row.summary and "bench" not in ci_row.summary
+    assert [r["ci_failure_routing"]["classification"] for r in _rows(tmp_path, "ACT-CIROUTE")] == ["defect"]
+
+
+def test_a_cancelled_only_head_is_rerun_without_a_ci_finding_for_the_resolver(tmp_path):
+    cancelled = summarise_ci_checks([_check("unit", "11", "cancel", "CANCELLED")])
+    green = _one_check("pass", "SUCCESS")
+    res, resolver_calls, ensemble, reruns = _routed_loop(tmp_path, [cancelled, cancelled, green], [])
+    assert res["consensus"]["approved"] is True
+    assert reruns == ["11"] and resolver_calls == [] and len(ensemble.calls) == 1
+    routed = _rows(tmp_path, "ACT-CIROUTE")
+    assert [(r["ci_failure_routing"]["classification"], r["ci_failure_routing"]["decision"]) for r in routed] == [
+        ("noise_cancelled", "rerun")
+    ]
+
+
+def test_a_cancelled_check_still_cancelled_after_its_rerun_reaches_the_resolver(tmp_path):
+    cancelled = summarise_ci_checks([_check("unit", "11", "cancel", "CANCELLED")])
+    res, resolver_calls, _, reruns = _routed_loop(tmp_path, [cancelled], [])
+    assert res["consensus"]["approved"] is False
+    assert reruns == ["11"] and len(resolver_calls) == 1
+    [ci_row] = [f for f in resolver_calls[0]["findings"] if f.id == "FIND-CI-001"]
+    assert "unit" in ci_row.summary

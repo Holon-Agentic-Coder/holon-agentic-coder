@@ -36,7 +36,7 @@ from sandbox_executor.flow.review.approval_gates import IterationGates, gates_su
 from sandbox_executor.flow.review.carried_findings import CarriedPass, merge_findings, undisposed
 from sandbox_executor.flow.review.ci_failure_routing import apply_last_classification, baseline_block_of
 from sandbox_executor.flow.review.ci_inspection import CiInspectionInputs, inspect_ci
-from sandbox_executor.flow.review.ci_noise_rerun import rerun_noise_once
+from sandbox_executor.flow.review.ci_noise_rerun import defect_check_names, rerun_noise_once
 from sandbox_executor.flow.review.ci_timing_finding import gh_timing_seams, timing_gate_finding
 from sandbox_executor.flow.review.ensemble import (
     _dispatch_review_ensemble,
@@ -401,8 +401,9 @@ def run_review_loop(  # noqa: C901, PLR0912, PLR0913, PLR0915
             ci_wait=ci_wait,
         )
         ci = inspect_ci(ci_inputs, context)  # A noise failure is rerun once here, keeping the diff approval.
+        reviewed_head = resolved_target.head_sha if resolved_target else None
         if noise_rerun_enabled:  # The host reruns: a container's rerun budget and routing rows never reach it.
-            ci = rerun_noise_once(context, ci_inputs, ci, resolved_target.head_sha if resolved_target else None)
+            ci = rerun_noise_once(context, ci_inputs, ci, reviewed_head)
         last_ci_status, ci_wait, tests_failed, ci_finding = ci.ci_status, ci.ci_wait, ci.tests_failed, ci.ci_finding
         tests_not_measured |= ci.tests_not_measured
         mergeable = None if missing_ref else not is_dirty
@@ -539,8 +540,9 @@ def run_review_loop(  # noqa: C901, PLR0912, PLR0913, PLR0915
             break
 
         iter_findings = [*adjudication.actionable, *fixed_run_handover(context, iteration, last_ci_status)]
-        if ci_finding:
-            failed_names = _extract_failed_ci_check_names(last_ci_status, tests_failed)
+        all_failed_names = _extract_failed_ci_check_names(last_ci_status, tests_failed)
+        failed_names = defect_check_names(context, reviewed_head, all_failed_names)
+        if ci_finding and (failed_names or not all_failed_names):
             ci_row = (
                 timing_gate_finding(iteration, last_ci_status, failed_names, gh_timing_seams(repo_dir, proxy_env or {}))
                 or local_test_failure_finding(iteration, last_ci_status, failed_names)
@@ -902,7 +904,6 @@ def run_review_loop(  # noqa: C901, PLR0912, PLR0913, PLR0915
 
 
 def _reviewers_objected(loop_res: dict[str, Any]) -> bool:
-    """True when a completed reviewer did not approve cleanly in the deciding iteration."""
     return any(
         r.get("status") == str(ReviewerStatus.COMPLETED)
         and (r.get("verdict") != "APPROVED" or any((r.get("counts") or {}).values()))
@@ -911,7 +912,6 @@ def _reviewers_objected(loop_res: dict[str, Any]) -> bool:
 
 
 def _review_window(context: FlowContext) -> tuple[int, int]:
-    """Return the next Stage 4 pass label and the engine's remaining pass budget."""
     done = max(0, context.review_iterations_done)
     return done + 1, context.max_review_iterations - done
 

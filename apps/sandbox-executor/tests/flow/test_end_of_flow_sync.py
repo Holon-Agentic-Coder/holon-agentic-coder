@@ -296,7 +296,10 @@ def test_sync_row_records_reentry_round_for_flow_end_only(tmp_path):
 
 def test_resumed_calibrate_stage_also_runs_finish_flow(tmp_path):
     ctx = _make_context(tmp_path)
-    ctx.stage_results["review"] = _approved_review()
+    ctx.stage_results["execute"] = StageResult(stage=FlowStage.EXECUTE, status=StageStatus.SUCCESS)
+    review_of_approved_commit = _approved_review()
+    review_of_approved_commit.payload["consensus"]["target_commit"] = "a" * 40
+    ctx.stage_results["review"] = review_of_approved_commit
     cp_path = str(tmp_path / "checkpoint.json")
     blocked_sync = SyncResult(status="blocked", head_before="a", head_after="a", target_sha="t", error="conflict")
 
@@ -314,6 +317,7 @@ def test_resumed_calibrate_stage_also_runs_finish_flow(tmp_path):
 
     assert not any("completed successfully" in line for line in ctx.logs)
     assert ctx.stage_results["calibrate"].status == StageStatus.FAILED
+    assert ctx.stage_results["calibrate"].payload["end_of_flow_sync"]["blocked"] is True
 
 
 def test_cli_report_review_outcome_suppresses_approved_banner_on_failure(capsys):

@@ -22,6 +22,7 @@ from sandbox_executor.flow.review.approval_gates import (
 from sandbox_executor.flow.review.carried_findings import serialize_open
 from sandbox_executor.flow.review.ci_failure_routing import (
     CLASS_LABELS,
+    MAIN_BASELINE,
     NOISE_TIMING,
     RERUN,
     RESOLVE,
@@ -30,10 +31,17 @@ from sandbox_executor.flow.review.ci_failure_routing import (
     failed_runs_from_record,
     note_rerun,
     record_routing,
+    retire_baseline_block,
     route_failure,
 )
 from sandbox_executor.flow.review.ci_timing_finding import timing_gate_finding
 from sandbox_executor.flow.review.consensus_withdrawal import failed_runs_of, withdraw_consensus
+from sandbox_executor.flow.review.main_baseline_guard import (
+    BASELINE_STATE_KEY,
+    BaselineSeams,
+    inherited_failure,
+    record_baseline_block,
+)
 from sandbox_executor.flow.review.merged_head_gate import (
     MergedHeadSeams,
     _wait_for_rerun_start,
@@ -118,6 +126,18 @@ def _scoped_restart(context: FlowContext, start: str, record: dict[str, Any], cl
     return _skipped(start, {**payload, "approved_head": approved})
 
 
+def _baseline_block(context: FlowContext, failed: dict[str, Any], seams: MergedHeadSeams) -> dict[str, Any] | None:
+    head, runs = str(failed["head_sha"]), failed_runs_from_record(failed)
+    verdict = inherited_failure(context, head, runs, seams.baseline or BaselineSeams(proxy_env=seams.proxy_env))
+    if verdict is None:
+        retire_baseline_block(context)
+        return None
+    mark_pipeline_red(context, head, failed_runs_of(failed))
+    record_baseline_block(context, head, runs, verdict)
+    blocked = {"blocked_on": MAIN_BASELINE, BASELINE_STATE_KEY: verdict.as_record(), "reason": verdict.reason()}
+    return {**failed, **blocked}
+
+
 def route_merged_head_failure(
     context: FlowContext,
     start: str,
@@ -137,9 +157,15 @@ def route_merged_head_failure(
             return _withdraw(context, start, failed, seams, withdraw)
         return _scoped_restart(context, start, failed, cls, seams)
 
+    def resolve(failed: dict[str, Any]) -> Decision:
+        blocked = _baseline_block(context, failed, seams)
+        if blocked is not None:
+            return refuse_calibration(context, start, blocked), blocked
+        return restart_or_withdraw(failed), failed
+
     cls = classify_ci_failure(runs, seams.detail_lookup or gh_detail_lookup(context.target_worktree, seams.proxy_env))
     if route_failure(context, head, cls, runs) != RERUN:
-        return restart_or_withdraw(record), record
+        return resolve(record)
     context.log(
         f"CI noise ({CLASS_LABELS[cls]}) on merged head {short_sha(head)}: rerunning once; the diff approval stands."
     )
@@ -149,7 +175,7 @@ def route_merged_head_failure(
         record_pipeline_gate(context, PipelineGate(head, GREEN, source="merged_head"))
         return None, retried
     if retried["state"] == FAILED:
-        restart = restart_or_withdraw(retried)
+        restart, retried = resolve(retried)
         # why: partial reruns were never inspected, so they are counted after the resolve routing, as Stage 4 does.
         note_rerun(context, head, partial)
         return restart, retried

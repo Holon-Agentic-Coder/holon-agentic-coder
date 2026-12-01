@@ -10,6 +10,7 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 from sandbox_executor.flow import FlowContext, FlowStage, StageResult, StageStatus
+from sandbox_executor.flow.calibrate_target_sync import sync_before_calibration
 from sandbox_executor.flow.github import ci_final_head
 from sandbox_executor.flow.github.ci_failure_detail import gh_detail_lookup, parse_run_id
 from sandbox_executor.flow.github.ci_final_head import (
@@ -18,12 +19,17 @@ from sandbox_executor.flow.github.ci_final_head import (
     format_final_head_ci,
 )
 from sandbox_executor.flow.github.ci_wait import CiWaitPolicy
+from sandbox_executor.flow.review.approval_gates import DiffGate, record_diff_gate
 from sandbox_executor.flow.review.consensus_withdrawal import WithdrawalSeams
+from sandbox_executor.flow.review.main_baseline_guard import BaselineSeams, baseline_sync_refusal
 from sandbox_executor.flow.review.merged_head_gate import MergedHeadSeams
 from sandbox_executor.flow.review_restart import stage5_merged_head_gate
 from sandbox_executor.flow.stages.calibrate import run_calibrate_stage
 
 from tests.flow.github.fake_github import FakeGitHub
+from tests.flow.sync_boundary_repos import CLEAN_TARGET_MOVE, CODE_BASE, FLOW_CODE
+from tests.flow_repo_templates import flow_history_copy
+from tests.ledger_conflict_repos import FLOW_BRANCH
 
 BRANCH = "I-1-x/P-2-y/E-3-z/_"
 GATE = "CI Timing Gate (Check <= 5 min)"
@@ -455,3 +461,79 @@ def test_timing_gate_rerun_is_ineligible_while_sibling_checks_are_pending(tmp_pa
     assert out["state"] == "failed"
     assert "timing_rerun" not in out
     assert dispatched == []
+
+
+def _target_baseline(conclusion: str, pr_paths: tuple[str, ...] | None = None) -> BaselineSeams:
+    target = [{"name": "unit", "status": "completed", "conclusion": conclusion, "run_id": "21"}]
+    return BaselineSeams(
+        target_head=lambda: "c" * 40,
+        probe=lambda _sha: target,
+        failing_paths=lambda _run_id: ("docs/clean.md",),
+        changed_paths=None if pr_paths is None else lambda _target, _head: pr_paths,
+    )
+
+
+def _calibrate_sync_under_baseline(tmp_path: Path, tmp_path_factory: object, conclusion: str) -> tuple:
+    repos = flow_history_copy(tmp_path_factory, tmp_path, CODE_BASE, (CLEAN_TARGET_MOVE, FLOW_CODE))
+    head, seams, gated = repos.shas[1], _target_baseline(conclusion), []
+    ctx = FlowContext(
+        target_worktree=str(repos.work),
+        intent_data={"intent_id": "I-1", "slug": "x", "target_branch": "main"},
+        execution_branch=FLOW_BRANCH,
+        token_reduce=False,
+    )
+    record_diff_gate(ctx, DiffGate(True, head, None, "main"))
+
+    def merged_head_gate(_context: FlowContext) -> tuple[None, dict]:
+        gated.append(_rev_parse(repos.work, FLOW_BRANCH))
+        return None, {}
+
+    with (
+        patch(
+            "sandbox_executor.flow.calibrate_target_sync.baseline_sync_refusal",
+            lambda context, probe: baseline_sync_refusal(context, probe, seams),
+        ),
+        patch("sandbox_executor.flow.review_restart.stage5_merged_head_gate", merged_head_gate),
+    ):
+        stopped = sync_before_calibration(ctx, "2026-11-24T00:00:00Z")
+    return ctx, stopped, head, _rev_parse(repos.work, FLOW_BRANCH), gated
+
+
+def _rev_parse(work: Path, ref: str) -> str:
+    return subprocess.run(
+        ["git", "rev-parse", ref], cwd=work, check=True, capture_output=True, text=True
+    ).stdout.strip()
+
+
+def test_a_red_target_is_not_merged_before_calibration_and_calibration_goes_on(
+    tmp_path: Path, tmp_path_factory: object
+) -> None:
+    ctx, stopped, head, head_after, gated = _calibrate_sync_under_baseline(tmp_path, tmp_path_factory, "failure")
+    assert stopped is None and head_after == head and gated == []
+    assert _rev_parse(Path(ctx.target_worktree), f"origin/{FLOW_BRANCH}") == head
+    assert ctx.review_state["main_baseline"]["head_sha"] == head
+    assert ctx.review_state["main_baseline"]["failing_paths"] == ["docs/clean.md"]
+    assert any("refused" in line and "main-baseline-failing" in line for line in ctx.logs)
+
+
+def test_a_green_target_is_merged_before_calibration_as_before(tmp_path: Path, tmp_path_factory: object) -> None:
+    ctx, stopped, head, head_after, gated = _calibrate_sync_under_baseline(tmp_path, tmp_path_factory, "success")
+    assert stopped is None and head_after != head and gated == [head_after]
+    assert _rev_parse(Path(ctx.target_worktree), f"origin/{FLOW_BRANCH}") == head_after
+    assert "main_baseline" not in ctx.review_state
+
+
+def test_an_inherited_red_merged_head_stops_calibration_and_keeps_the_consensus(tmp_path: Path) -> None:
+    seams = _target_baseline("failure", pr_paths=("pkg/own_change.py",))
+    with (
+        patch("sandbox_executor.flow.review.merged_head_routing.diff_gate_holds", return_value=True),
+        patch("sandbox_executor.flow.review.merged_head_routing.BaselineSeams", return_value=seams),
+    ):
+        ctx, result, publish, probed = _run_gated_stage(tmp_path, MERGED, "failure")
+    assert result.status == StageStatus.FAILED and probed == [MERGED]
+    publish.assert_not_called()
+    assert result.payload["merged_head_ci"]["blocked_on"] == "main-baseline-failing"
+    assert result.payload["merged_head_ci"]["main_baseline"]["failing_paths"] == ["docs/clean.md"]
+    assert "review_restart" not in result.payload and "consensus_withdrawal" not in result.payload
+    assert "main-baseline-failing" in result.error and "nothing was calibrated or pushed" in result.error
+    assert ctx.stage_results["review"].payload["consensus"]["approved"] is True

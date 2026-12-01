@@ -13,12 +13,13 @@ from sandbox_executor.flow.dispatch import _stage_failure
 from sandbox_executor.flow.git_refs import _resolve_branch_ref, _track_local_branch
 from sandbox_executor.flow.review.approval_carry_over import record_stage5_carry_over
 from sandbox_executor.flow.review.ledger_commit import _commit_pending_ledger_rows
+from sandbox_executor.flow.review.main_baseline_guard import baseline_sync_refusal
 from sandbox_executor.flow.review.sync_points import (
     compute_rereview_scope,
     format_conflict_block_reason,
     is_mechanical_only,
 )
-from sandbox_executor.flow.target_probe import TargetProbeError
+from sandbox_executor.flow.target_probe import TargetProbeError, probe_target
 from sandbox_executor.flow.target_sync import sync_with_target
 from sandbox_executor.flow.target_sync_result import SyncBoundary, SyncRequest, SyncResult
 from sandbox_executor.git import run_git
@@ -80,6 +81,13 @@ def _finalize_calibrate_merge(context: FlowContext, branch: str, target_branch: 
     return result
 
 
+def _sync_probed_target(context: FlowContext, request: SyncRequest) -> SyncResult:
+    probe = probe_target(request.worktree, request.target_branch, request.last_probe)
+    if not probe.moved:
+        return SyncResult("unchanged", probe.head_sha, probe.head_sha, probe.target_sha, probe=probe)
+    return baseline_sync_refusal(context, probe) or sync_with_target(request, probe=probe)
+
+
 def _run_calibrate_sync(context: FlowContext) -> tuple[SyncResult, str]:
     target_branch = base_branch_name(context)
     noop = SyncResult("unchanged", "", "", "")
@@ -106,7 +114,7 @@ def _run_calibrate_sync(context: FlowContext) -> tuple[SyncResult, str]:
             last_probe=last_probe,
             code_resolver=conflict_code_resolver(context),
         )
-        result = sync_with_target(request)
+        result = _sync_probed_target(context, request)
         if result.status == "merged":
             result = _finalize_calibrate_merge(context, branch, target_branch, result)
     except TargetProbeError as exc:

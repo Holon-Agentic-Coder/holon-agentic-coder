@@ -187,8 +187,14 @@ credited to the review stage timer, so it never counts against the stage ceiling
 ## Quota stop record
 
 When an agent runner is out of quota and the stage fails, the engine records a machine-readable quota stop so an outside
-driver can resume the flow at the reset time or pick another model without reading the log. The record is written when:
+driver can resume the flow at the reset time or pick another model without reading the log. A quota stop first steps
+down the runner's fallback ladder (see "Quota step-down" below); the record is written only when no lower rung is
+available, or when the quota-failed runner is not the flow's own. The record is written when:
 
+- Stage 2 fails because the planner agent exited non-zero on a quota or a monthly spend limit without writing a usable
+  plan. The planner's failure detail then reads `the planner agent exited with code <n> (quota (resets <time>))` or
+  `the planner agent exited with code <n> (quota)`, ahead of the API-error and budget classifications; a usable plan
+  still succeeds whatever the exit code.
 - Stage 3 fails after reading an execution summary row whose summary carries the rendered quota cause: a recorded
   non-success status, the empty-diff guard, or a non-zero executor exit after the execution branch was adopted. The
   executor's summary then reads `Plan execution failed with exit code <n> (quota (resets <time>))` or
@@ -203,7 +209,7 @@ checkpoint. The stage also logs one line containing `parked_quota`, the exhauste
 | field             | value                                                                  |
 | ----------------- | ---------------------------------------------------------------------- |
 | `status`          | always `parked_quota`                                                  |
-| `stage`           | the stopped stage, `execute` or `review`                               |
+| `stage`           | the stopped stage, `plan`, `execute` or `review`                       |
 | `exhausted_agent` | the agent runner that ran out of quota                                 |
 | `exhausted_model` | the model of that runner                                               |
 | `reset_at`        | the named reset time, known to the minute; null when no reset is named |
@@ -211,9 +217,50 @@ checkpoint. The stage also logs one line containing `parked_quota`, the exhauste
 | `recorded_at`     | when the stage recorded the stop                                       |
 
 Every time is a UTC string in the form `YYYY-MM-DDTHH:MM:SSZ`. A null `reset_at` tells a named reset apart from true
-exhaustion. The stage status stays failed, the engine neither waits nor changes the model, and a resume re-runs the
-stopped stage. Only the cause the engine itself rendered is read, so a provider message the classifier does not
-recognise records nothing.
+exhaustion. The stage status stays failed, the engine does not wait, and a resume re-runs the stopped stage on the model
+the flow last stepped down to unless `--model` overrides it. Only the cause the engine itself rendered is read, so a
+provider message the classifier does not recognise records nothing.
+
+## Quota step-down
+
+A runner may declare an ordered quota fallback ladder. When a stage's own runner stops on a quota, the stage records a
+cooldown for the exhausted model, moves the flow to the next ladder model that has no active model cooldown and runs
+again in the same stage:
+
+| runner        | ladder, highest first                                                          |
+| ------------- | ------------------------------------------------------------------------------ |
+| `claude`      | `claude-fable-5-2`, `claude-opus-5-5`, `claude-sonnet-4-6`, `claude-haiku-4-5` |
+| `antigravity` | `gemini-4-neon`, `gemini-4-argon`, `gemini-4-hydrogen`, `gemini-3.8-flash`     |
+
+Other runners declare no ladder, and a model that is not on its runner's ladder (an alias resolves to its canonical name
+first) never steps down; both park at once.
+
+- Stage 2 re-dispatches the planner on the new model and adopts only a plan branch named with the new model code; a
+  salvage branch pushed by the failed attempt is excluded.
+- Stage 3 re-runs the stage as a resume, so the executor continues the failed attempt's partial work on the new model.
+  Each attempt writes its own `executions.jsonl` summary row.
+- Stage 4 re-runs the review loop only when the quota-failed reviewer is the flow's own runner, the PR is neither dirty
+  nor missing its ref, the loop reported no error and no budget breach, and review iterations remain. The second run
+  shares the remaining iteration budget.
+
+Each step-down logs one `Quota step-down:` line naming the exhausted runner and model, the resume time (or that no reset
+time was named) and the replacement model, and appends one record to `model_step_downs` in the stage payload, which the
+flow checkpoint keeps on success and on failure:
+
+| field               | value                                                   |
+| ------------------- | ------------------------------------------------------- |
+| `exhausted_agent`   | the agent runner that ran out of quota                  |
+| `exhausted_model`   | the model it ran out of quota on                        |
+| `reset_at`          | the named reset time; null when no reset is named       |
+| `resume_after`      | `reset_at` plus 60 seconds; null when no reset is named |
+| `replacement_model` | the ladder model the stage continues on                 |
+| `recorded_at`       | when the step-down happened                             |
+
+Model cooldowns live beside the provider cooldowns in `~/.holon/preflight-cooldown/<provider>--<model>.json`, with the
+model alias normalised so an alias and its canonical name share one file. The cooldown lasts until the named reset
+(`reset_at - now`), capped at 3600 seconds, or 300 seconds when no reset is named; a capped rung may be tried once more
+before its real reset and simply steps down again. A model cooldown blocks only that model's pre-flight probe, a passing
+pre-flight clears it, and provider-wide cooldowns are unchanged.
 
 ## Salvage, resume and the ACT-BUDGET record
 

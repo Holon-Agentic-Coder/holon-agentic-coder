@@ -49,7 +49,8 @@ class RunnerSpec:
     ticker: str | None
     api_key_env_vars: tuple[str, ...]
     credential_check: Callable[[RunnerSpec], str | None] = field(repr=False, compare=False)
-    model_capabilities: tuple[ModelCapability, ...] = ()
+    # why: ModelCapability carries list fields, so hashing it would make every spec unhashable.
+    model_capabilities: tuple[ModelCapability, ...] = field(default=(), hash=False)
     model_normalizer: Callable[[str, str | None], tuple[str, str | None]] | None = field(
         default=None, repr=False, compare=False
     )

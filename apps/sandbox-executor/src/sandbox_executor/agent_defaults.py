@@ -109,10 +109,10 @@ def _detect_api_key_present(norm: str, env: Mapping[str, str]) -> bool:
     spec = runner_spec_for(norm)
     if spec is None:
         return _generic_agent_key_present(env)
-    if spec.api_key_detector is not None:
-        return spec.api_key_detector(env)
     if spec.accepts_generic_agent_key and _generic_agent_key_present(env):
         return True
+    if spec.api_key_detector is not None:
+        return spec.api_key_detector(env)
     return any(_is_set(env.get(k)) for k in spec.provider_api_key_env_vars)
 
 

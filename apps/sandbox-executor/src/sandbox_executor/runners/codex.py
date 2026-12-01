@@ -4,6 +4,9 @@ import os
 
 from sandbox_executor.runners.spec import ModelCapability, RunnerSpec, SessionMountSpec, has_api_key
 
+_CONTAINER_SESSION_PATH = "/home/holon/.codex"
+_HOME_SESSION_PATH = "~/.codex"
+
 
 def _oss_mode_enabled() -> bool:
     return os.getenv("HOLON_AGENT_OSS_MODE") in ("true", "1")
@@ -12,7 +15,7 @@ def _oss_mode_enabled() -> bool:
 def _check_credentials(spec: RunnerSpec) -> str | None:
     if _oss_mode_enabled():
         return None
-    has_session = os.path.exists("/home/holon/.codex") or os.path.exists(os.path.expanduser("~/.codex"))
+    has_session = os.path.exists(_CONTAINER_SESSION_PATH) or os.path.exists(os.path.expanduser(_HOME_SESSION_PATH))
     if has_api_key(spec) or has_session:
         return None
     return (
@@ -39,9 +42,9 @@ SPEC = RunnerSpec(
         ),
     ),
     provider_api_key_env_vars=("OPENAI_API_KEY", "CODEX_API_KEY"),
-    session_detection_paths=("~/.codex", "/home/holon/.codex"),
+    session_detection_paths=(_HOME_SESSION_PATH, _CONTAINER_SESSION_PATH),
     harness_markers=(("CODEX_", "prefix"),),
     harness_marker_priority=30,
     non_marker_env_vars=frozenset({"CODEX_API_KEY", "CODEX_HOME"}),
-    session_mount_specs=(SessionMountSpec(".codex", "/home/holon/.codex", writable_tmpfs_subdirs=("log", "cache")),),
+    session_mount_specs=(SessionMountSpec(".codex", _CONTAINER_SESSION_PATH, writable_tmpfs_subdirs=("log", "cache")),),
 )

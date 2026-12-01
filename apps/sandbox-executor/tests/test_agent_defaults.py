@@ -364,6 +364,25 @@ def test_auth_status_follows_a_replaced_runner_spec(tmp_path, monkeypatch):
     assert detect_runner_auth_status("opencode-agent", env) == "Detected (API key)"
 
 
+def test_generic_agent_key_flag_is_authoritative_over_the_api_key_detector(tmp_path, monkeypatch):
+    opencode = RUNNER_SPECS["opencode"]
+    env = {"HOLON_SECRET_BUNDLE_PATH": str(tmp_path / "absent-bundle.json"), "HOLON_AGENT_KEY": "fake"}
+    assert detect_runner_auth_status("opencode-agent", env) == "Detected (API key)"
+
+    monkeypatch.setitem(RUNNER_SPECS, "opencode", dataclasses.replace(opencode, accepts_generic_agent_key=False))
+    assert detect_runner_auth_status("opencode-agent", env) == NOT_DETECTED
+    assert detect_runner_auth_status("opencode-agent", {**env, "OPENCODE_API_KEY": "fake"}) == "Detected (API key)"
+
+    rejecting_detector = dataclasses.replace(opencode, api_key_detector=lambda _env: False)
+    monkeypatch.setitem(RUNNER_SPECS, "opencode", rejecting_detector)
+    assert detect_runner_auth_status("opencode-agent", env) == "Detected (API key)"
+
+    monkeypatch.setitem(
+        RUNNER_SPECS, "opencode", dataclasses.replace(rejecting_detector, accepts_generic_agent_key=False)
+    )
+    assert detect_runner_auth_status("opencode-agent", env) == NOT_DETECTED
+
+
 def test_model_normalisation_delegates_to_the_runner_spec_normalizer(monkeypatch):
     assert normalise_model_and_effort("codex-agent", "codex", "high") == ("gpt-5-codex", None)
     with_normalizer = dataclasses.replace(

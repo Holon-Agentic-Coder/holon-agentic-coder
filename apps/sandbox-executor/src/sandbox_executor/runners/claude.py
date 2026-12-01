@@ -12,7 +12,9 @@ from sandbox_executor.runners.spec import (
     has_api_key,
 )
 
-_SESSION_PATHS = ("/home/holon/.config/claude", "~/.config/claude")
+_CONTAINER_SESSION_PATH = "/home/holon/.config/claude"
+_HOME_SESSION_PATH = "~/.config/claude"
+_SESSION_PATHS = (_CONTAINER_SESSION_PATH, _HOME_SESSION_PATH)
 
 
 def _check_credentials(spec: RunnerSpec) -> str | None:
@@ -55,8 +57,8 @@ SPEC = RunnerSpec(
     ),
     accepts_generic_agent_key=False,
     api_key_detector=_has_claude_api_key,
-    session_detection_paths=("~/.config/claude", "~/.claude", "/home/holon/.config/claude"),
+    session_detection_paths=(_HOME_SESSION_PATH, "~/.claude", _CONTAINER_SESSION_PATH),
     harness_markers=(("CLAUDECODE", "exact"), ("CLAUDE_CODE_ENTRYPOINT", "exact")),
     harness_marker_priority=20,
-    session_mount_specs=(SessionMountSpec(".config/claude", "/home/holon/.config/claude"),),
+    session_mount_specs=(SessionMountSpec(".config/claude", _CONTAINER_SESSION_PATH),),
 )

@@ -5,9 +5,14 @@ import sys
 
 from sandbox_executor.runners.spec import VALID_EFFORT_LEVELS, ModelCapability, RunnerSpec, has_api_key
 
-_SESSION_PATHS = ("/home/holon/.gemini/antigravity-cli", "/home/holon/.gemini", "/home/holon/.config/gcloud")
-_HOME_SESSION_PATHS = ("~/.gemini/antigravity-cli", "~/.gemini", "~/.config/gcloud", "~/.holon/sessions/antigravity")
 _ANTIGRAVITY_CLI_CONTAINER_DIR = "/home/holon/.gemini/antigravity-cli"
+_CONTAINER_GEMINI_PATHS = (_ANTIGRAVITY_CLI_CONTAINER_DIR, "/home/holon/.gemini")
+_HOME_GEMINI_PATHS = ("~/.gemini/antigravity-cli", "~/.gemini")
+_HOME_DEDICATED_SESSION_PATH = "~/.holon/sessions/antigravity"
+_SESSION_PATHS = (*_CONTAINER_GEMINI_PATHS, "/home/holon/.config/gcloud")
+_HOME_SESSION_PATHS = (*_HOME_GEMINI_PATHS, "~/.config/gcloud", _HOME_DEDICATED_SESSION_PATH)
+# why: auth status reporting never counted gcloud config as an antigravity session, unlike the credential check.
+_SESSION_DETECTION_PATHS = (*_HOME_GEMINI_PATHS, _HOME_DEDICATED_SESSION_PATH, *_CONTAINER_GEMINI_PATHS)
 
 ANTIGRAVITY_WRITABLE_TMPFS: tuple[str, ...] = (
     "/home/holon/.gemini/config:uid=1000,gid=1000",
@@ -114,13 +119,7 @@ SPEC = RunnerSpec(
     ),
     model_normalizer=_coordinate_gemini_effort,
     provider_api_key_env_vars=("AGY_USER_TOKEN", "GOOGLE_API_KEY", "GEMINI_API_KEY"),
-    session_detection_paths=(
-        "~/.gemini/antigravity-cli",
-        "~/.gemini",
-        "~/.holon/sessions/antigravity",
-        "/home/holon/.gemini/antigravity-cli",
-        "/home/holon/.gemini",
-    ),
+    session_detection_paths=_SESSION_DETECTION_PATHS,
     harness_markers=(("AGY_", "prefix"), ("ANTIGRAVITY_", "prefix")),
     harness_marker_priority=50,
     non_marker_env_vars=frozenset({"AGY_USER_TOKEN", "GOOGLE_API_KEY"}),

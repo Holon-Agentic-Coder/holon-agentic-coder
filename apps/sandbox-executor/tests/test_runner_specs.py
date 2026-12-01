@@ -88,6 +88,30 @@ def test_specs_are_frozen() -> None:
         RUNNER_SPECS["claude"].image = "other"  # type: ignore[misc]
 
 
+@pytest.mark.parametrize("agent_id", list(RUNNER_SPECS))
+def test_every_spec_is_hashable(agent_id: str) -> None:
+    spec = RUNNER_SPECS[agent_id]
+    assert spec.model_capabilities
+    assert hash(spec) == hash(dataclasses.replace(spec))
+    assert {spec: agent_id}[spec] == agent_id
+
+
+def test_session_detection_paths_keep_their_membership() -> None:
+    assert RUNNER_SPECS["antigravity"].session_detection_paths == (
+        "~/.gemini/antigravity-cli",
+        "~/.gemini",
+        "~/.holon/sessions/antigravity",
+        "/home/holon/.gemini/antigravity-cli",
+        "/home/holon/.gemini",
+    )
+    assert RUNNER_SPECS["claude"].session_detection_paths == (
+        "~/.config/claude",
+        "~/.claude",
+        "/home/holon/.config/claude",
+    )
+    assert RUNNER_SPECS["codex"].session_detection_paths == ("~/.codex", "/home/holon/.codex")
+
+
 def test_every_spec_image_is_built_by_docker_bake() -> None:
     bake = (APP_ROOT / "docker-bake.hcl").read_text()
     tags = set(re.findall(r'tags\s*=\s*\["([^"]+)"\]', bake))

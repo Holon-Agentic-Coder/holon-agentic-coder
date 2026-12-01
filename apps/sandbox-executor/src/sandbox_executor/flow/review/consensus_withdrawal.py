@@ -147,6 +147,26 @@ def _reset_review(context: FlowContext, withdrawn: dict[str, Any], halted: bool)
         restart_review_passes(context)
 
 
+def _kept_on_baseline_block(context: FlowContext, record: Mapping[str, Any]) -> dict[str, Any] | None:
+    from sandbox_executor.flow.review.approval_gates import diff_gate_holds
+    from sandbox_executor.flow.review.ci_failure_routing import MAIN_BASELINE, baseline_block_of
+
+    merged = str(record.get("head_sha") or "")
+    if record.get("withdrawal_reason") or baseline_block_of(context, merged) is None:
+        return None
+    if not diff_gate_holds(context, context.target_worktree, merged):
+        return None
+    approved = approved_head_of(context) or record.get("approved_head")
+    context.log(
+        f"Consensus kept: the approval of {short_sha(approved)} stands because the CI failure on {merged} is "
+        f"inherited from the target branch ({MAIN_BASELINE})."
+    )
+    kept = {"merged_head": merged, "approved_head": approved, "action_id": None, "review_restarted": False}
+    comment = {"posted": False, "reason": MAIN_BASELINE}
+    kept.update(comment_posted=False, comment=comment, failed_runs=failed_runs_of(record))
+    return {**kept, "withdrawn": False, "reason": MAIN_BASELINE}
+
+
 def withdraw_consensus(
     context: FlowContext,
     record: Mapping[str, Any],
@@ -158,6 +178,8 @@ def withdraw_consensus(
     from sandbox_executor.flow.review.approval_gates import mark_pipeline_red
     from sandbox_executor.flow.review.records import record_review_action
 
+    if kept := _kept_on_baseline_block(context, record):
+        return kept
     approved = approved_head_of(context) or record.get("approved_head")
     merged = str(record.get("head_sha") or "")
     restart = restart and not halted

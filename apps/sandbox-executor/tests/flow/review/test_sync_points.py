@@ -24,6 +24,8 @@ from sandbox_executor.flow import (
 from sandbox_executor.flow.calibrate_retry import call_with_retries
 from sandbox_executor.flow.calibrate_sync import CalibrationSyncError
 from sandbox_executor.flow.review import approval_carry_over, ensemble, sync_points
+from sandbox_executor.flow.review.approval_gates import DiffGate, record_diff_gate
+from sandbox_executor.flow.review.main_baseline_guard import BaselineSeams, baseline_sync_refusal
 from sandbox_executor.flow.review.posting import PostRequest, post_review_consensus
 from sandbox_executor.flow.review_restart import stage5_merged_head_gate
 from sandbox_executor.flow.target_sync_result import SyncResult
@@ -35,6 +37,7 @@ from tests.flow.helpers import _git
 from tests.flow.sync_boundary_repos import (
     APP,
     BASE,
+    CLEAN_TARGET_MOVE,
     CODE_BASE,
     FLOW_CODE,
     LEDGER,
@@ -778,3 +781,71 @@ def test_pre_iteration_sync_records_the_scope_before_reviewers_run(
 
     assert requested == ([] if blocked else [[APP, "tests/test_app.py"]])
     assert len(reviewers.calls) == (0 if blocked else 1)  # A blocked sync never dispatches reviewers.
+
+
+def _target_checks(conclusion: str) -> BaselineSeams:
+    checks = [{"name": "hygiene", "status": "completed", "conclusion": conclusion, "run_id": "21"}]
+    return BaselineSeams(probe=lambda _sha: checks, failing_paths=lambda _run_id: ("docs/clean.md",))
+
+
+def _baseline_never_read(*_args):
+    raise AssertionError("the baseline was read although no approved head was about to be merged into")
+
+
+@pytest.fixture
+def clean_target_move(tmp_path, tmp_path_factory):
+    return flow_history_copy(tmp_path_factory, tmp_path, CODE_BASE, (CLEAN_TARGET_MOVE, FLOW_CODE))
+
+
+def _sync_under_baseline(monkeypatch, repos, seams, *, approve, boundary="push"):
+    from sandbox_executor.flow.target_sync_result import SyncBoundary
+
+    ctx, head = _ctx(repos.work), repos.shas[1]
+    if approve:
+        record_diff_gate(ctx, DiffGate(True, head, None, "main"))
+    monkeypatch.setattr(
+        sync_points, "baseline_sync_refusal", lambda context, probe: baseline_sync_refusal(context, probe, seams)
+    )
+    result = sync_points.sync_review_head(ctx, FLOW_BRANCH, "main", SyncBoundary(boundary))
+    return ctx, head, result, _git(repos.work, "rev-parse", FLOW_BRANCH)
+
+
+def test_a_red_target_is_not_merged_into_an_approved_head(clean_target_move, monkeypatch) -> None:
+    monkeypatch.setattr(sync_points, "sync_with_target", _baseline_never_read)
+    ctx, head, result, head_after = _sync_under_baseline(
+        monkeypatch, clean_target_move, _target_checks("failure"), approve=True
+    )
+    assert (result.status, result.head_before, result.head_after, head_after) == ("deferred", head, head, head)
+    assert "is red on hygiene at docs/clean.md" in result.error and "main-baseline-failing" in result.error
+    assert ctx.review_state["main_baseline"]["head_sha"] == head
+    assert ctx.review_state["main_baseline"]["target_sha"] == result.target_sha
+
+
+def test_a_green_target_is_merged_into_an_approved_head_as_before(clean_target_move, monkeypatch) -> None:
+    ctx, head, result, head_after = _sync_under_baseline(
+        monkeypatch, clean_target_move, _target_checks("success"), approve=True
+    )
+    assert result.status == "merged" and result.head_before == head
+    assert head_after == result.head_after != head
+    assert "main_baseline" not in ctx.review_state
+
+
+def test_without_an_approval_the_target_is_merged_and_the_baseline_is_never_read(
+    clean_target_move, monkeypatch
+) -> None:
+    never_read = BaselineSeams(
+        probe=_baseline_never_read, failing_paths=_baseline_never_read, changed_paths=_baseline_never_read
+    )
+    _, head, result, head_after = _sync_under_baseline(monkeypatch, clean_target_move, never_read, approve=False)
+    assert result.status == "merged" and head_after == result.head_after != head
+
+
+def test_a_clean_target_move_at_a_turn_is_deferred_before_the_baseline_is_read(clean_target_move, monkeypatch) -> None:
+    never_read = BaselineSeams(
+        probe=_baseline_never_read, failing_paths=_baseline_never_read, changed_paths=_baseline_never_read
+    )
+    ctx, head, result, head_after = _sync_under_baseline(
+        monkeypatch, clean_target_move, never_read, approve=True, boundary="turn"
+    )
+    assert (result.status, result.error, head_after) == ("deferred", "", head)
+    assert "main_baseline" not in ctx.review_state

@@ -12,6 +12,8 @@ from sandbox_executor.flow.review.ci_failure_routing import DEFECT, NOISE_TIMING
 from sandbox_executor.flow.review.ci_inspection import CiInspectionInputs, inspect_ci
 from sandbox_executor.flow.review.ci_noise_rerun import rerun_noise_once
 from sandbox_executor.flow.review.ci_outcome import describe_ci_outcome
+from sandbox_executor.flow.review.main_baseline_guard import BaselineSeams
+from sandbox_executor.ledger import read_merged_rows
 
 HEAD = "a" * 40
 LINK = "https://github.com/o/r/actions/runs/11/job/5"
@@ -190,3 +192,145 @@ def test_the_rerun_start_wait_is_credited_to_the_iteration_timer(tmp_path: Path)
     late = _inputs(ci, probe_ci=lambda: dict(next(probes, GREEN)), iteration_timer=timer, rerun_failed=ci.rerun)
     assert rerun_noise_once(ctx, late, first, HEAD).ci_green is True
     timer.credit.assert_any_call(10.0)
+
+
+RED_UNIT = {**RED, "checks": [{**RED["checks"][0], "name": "unit"}]}
+BLOCKED = {"classification": "main-baseline-failing", "decision": "block"}
+
+
+def _baseline(target_conclusion: str = "failure") -> BaselineSeams:
+    target_checks = [{"name": "unit", "status": "completed", "conclusion": target_conclusion, "run_id": "21"}]
+    return BaselineSeams(
+        target_head=lambda: "b" * 40,
+        probe=lambda _sha: target_checks,
+        failing_paths=lambda _run_id: ("pkg/tests/test_sample.py",),
+        changed_paths=lambda _target, _head: ("pkg/own_change.py",),
+    )
+
+
+def _never_read(*_args: Any) -> Any:
+    raise AssertionError("the baseline was read for a failure the guard does not cover")
+
+
+NEVER_READ = BaselineSeams(
+    target_head=_never_read, probe=_never_read, failing_paths=_never_read, changed_paths=_never_read
+)
+
+
+def _routing_rows(tmp_path: Path) -> list[dict[str, Any]]:
+    rows = read_merged_rows(str(tmp_path / "holon-knowledge" / "ledger" / "executions.jsonl"))
+    return [row["ci_failure_routing"] for row in rows]
+
+
+def test_a_defect_inherited_from_the_target_is_blocked_and_not_sent_to_the_resolver(tmp_path: Path) -> None:
+    ctx, ci = _ctx(tmp_path), _Ci(GREEN)
+    inputs = _inputs(ci, ["Run tests"], probe_ci=lambda: dict(RED_UNIT))
+    first = inspect_ci(inputs, ctx)
+    after = rerun_noise_once(ctx, inputs, first, HEAD, baseline=_baseline())
+    assert first.ci_finding and after == first._replace(ci_finding=False)
+    assert after.ci_green is False and ci.reruns == []
+    assert _last_routing(ctx) == {**(_last_routing(ctx) or {}), **BLOCKED}
+    assert [(row["classification"], row["decision"]) for row in _routing_rows(tmp_path)] == [
+        ("main-baseline-failing", "block")
+    ]
+    assert any("the resolver is not dispatched" in line for line in ctx.logs)
+    assert not any("sent to the resolver" in line for line in ctx.logs)
+
+
+def test_the_same_defect_on_a_green_target_keeps_its_finding_for_the_resolver(tmp_path: Path) -> None:
+    ctx, ci = _ctx(tmp_path), _Ci(GREEN)
+    inputs = _inputs(ci, ["Run tests"], probe_ci=lambda: dict(RED_UNIT))
+    first = inspect_ci(inputs, ctx)
+    assert rerun_noise_once(ctx, inputs, first, HEAD, baseline=_baseline("success")) is first
+    assert first.ci_finding
+    assert _last_routing(ctx) == {**(_last_routing(ctx) or {}), "classification": DEFECT, "decision": RESOLVE}
+    assert any("sent to the resolver" in line for line in ctx.logs)
+
+
+def test_a_defect_on_an_unguarded_check_never_reads_the_baseline(tmp_path: Path) -> None:
+    ctx, ci = _ctx(tmp_path), _Ci(GREEN)
+    inputs = _inputs(ci, ["Run tests"])
+    first = inspect_ci(inputs, ctx)
+    assert rerun_noise_once(ctx, inputs, first, HEAD, baseline=NEVER_READ) is first
+    assert (_last_routing(ctx) or {}).get("decision") == RESOLVE
+
+
+def test_noise_still_red_after_its_rerun_is_blocked_when_the_target_has_the_same_failure(tmp_path: Path) -> None:
+    ctx, ci = _ctx(tmp_path), _Ci(RED)
+    inputs = _inputs(ci, probe_ci=lambda: dict(RED_UNIT))
+    after = rerun_noise_once(ctx, inputs, inspect_ci(inputs, ctx), HEAD, baseline=_baseline())
+    assert ci.reruns == ["11"] and _reruns_spent(ctx, HEAD, "11") == 1
+    assert after.ci_green is False and not after.ci_finding
+    assert [(row["classification"], row["decision"]) for row in _routing_rows(tmp_path)] == [
+        (NOISE_TIMING, "rerun"),
+        ("main-baseline-failing", "block"),
+    ]
+    assert not any("still red after its rerun" in line for line in ctx.logs)
+
+
+def test_a_pass_that_does_not_judge_the_baseline_retires_an_earlier_block(tmp_path: Path) -> None:
+    ctx, ci = _ctx(tmp_path), _Ci(GREEN)
+    inputs = _inputs(ci, ["Run tests"], probe_ci=lambda: dict(RED_UNIT))
+    rerun_noise_once(ctx, inputs, inspect_ci(inputs, ctx), HEAD, baseline=_baseline())
+    assert (_last_routing(ctx) or {}).get("decision") == "block"
+    dirty = _inputs(ci, ["Run tests"], probe_ci=lambda: dict(RED_UNIT), is_dirty=True)
+    first = inspect_ci(dirty, ctx)
+    assert rerun_noise_once(ctx, dirty, first, HEAD, baseline=NEVER_READ) is first
+    assert _last_routing(ctx) is None
+
+
+def _objected(ci: _Ci, **kwargs: Any) -> CiInspectionInputs:
+    return _inputs(ci, ["Run tests"], **{"probe_ci": lambda: dict(RED_UNIT), "reviewer_objected": True, **kwargs})
+
+
+def test_an_inherited_failure_under_a_reviewer_objection_loses_its_ci_finding_without_a_block(tmp_path: Path) -> None:
+    ctx, ci = _ctx(tmp_path), _Ci(GREEN)
+    clean = _inputs(ci, ["Run tests"], probe_ci=lambda: dict(RED_UNIT))
+    rerun_noise_once(ctx, clean, inspect_ci(clean, ctx), HEAD, baseline=_baseline())
+    assert (_last_routing(ctx) or {}).get("decision") == "block"
+    first = inspect_ci(_objected(ci), ctx)
+    after = rerun_noise_once(ctx, _objected(ci), first, HEAD, baseline=_baseline())
+    assert first.ci_finding and after == first._replace(ci_finding=False)
+    assert after.ci_green is False and ci.reruns == []
+    assert _last_routing(ctx) is None and len(_routing_rows(tmp_path)) == 1
+    assert any("the reviewer findings go to the resolver without a CI finding" in line for line in ctx.logs)
+
+
+def test_a_failure_the_pr_may_own_keeps_its_ci_finding_under_a_reviewer_objection(tmp_path: Path) -> None:
+    ctx, ci = _ctx(tmp_path), _Ci(GREEN)
+    first = inspect_ci(_objected(ci), ctx)
+    assert rerun_noise_once(ctx, _objected(ci), first, HEAD, baseline=_baseline("success")) is first
+    assert first.ci_finding and ci.reruns == []
+    assert _last_routing(ctx) is None and _routing_rows(tmp_path) == []
+
+
+def test_an_objection_on_a_dirty_head_or_a_failed_local_test_never_reads_the_baseline(tmp_path: Path) -> None:
+    ctx, ci = _ctx(tmp_path), _Ci(GREEN)
+    for flags in ({"is_dirty": True}, {"test_gate": _TestGate(True)}):
+        inputs = _objected(ci, **flags)
+        first = inspect_ci(inputs, ctx)
+        assert rerun_noise_once(ctx, inputs, first, HEAD, baseline=NEVER_READ) is first
+
+
+def _still_running(ci: _Ci, **kwargs: Any) -> CiInspectionInputs:
+    return _inputs(ci, ["Run tests"], probe_ci=lambda: {**RED_UNIT, "pending": 1, "total": 2}, **kwargs)
+
+
+def test_an_objection_drops_an_inherited_ci_finding_while_another_check_is_still_running(tmp_path: Path) -> None:
+    ctx, ci = _ctx(tmp_path), _Ci(GREEN)
+    inputs = _still_running(ci, reviewer_objected=True)
+    first = inspect_ci(inputs, ctx)
+    after = rerun_noise_once(ctx, inputs, first, HEAD, baseline=_baseline())
+    assert first.ci_finding and after == first._replace(ci_finding=False)
+    assert after.ci_status["pending"] == 1 and ci.reruns == []
+    assert _last_routing(ctx) is None and _routing_rows(tmp_path) == []
+    assert rerun_noise_once(ctx, inputs, first, HEAD, baseline=_baseline("success")) is first
+
+
+def test_a_still_running_head_is_neither_rerun_nor_blocked_without_an_objection(tmp_path: Path) -> None:
+    ctx, ci = _ctx(tmp_path), _Ci(GREEN)
+    inputs = _still_running(ci)
+    first = inspect_ci(inputs, ctx)
+    assert first.ci_green is False and first.ci_status["pending"] == 1
+    assert rerun_noise_once(ctx, inputs, first, HEAD, baseline=NEVER_READ) is first
+    assert ci.reruns == [] and _last_routing(ctx) is None

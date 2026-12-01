@@ -19,6 +19,7 @@ from sandbox_executor.flow.review.approval_gates import (
     record_diff_gate,
     record_pipeline_gate,
 )
+from sandbox_executor.flow.review.ci_failure_routing import FailedRun, record_routing
 from sandbox_executor.flow.review.consensus_withdrawal import (
     CAP_STEP,
     WithdrawalSeams,
@@ -235,3 +236,63 @@ def test_a_changed_pr_withdrawal_leaves_the_pipeline_gate(tmp_path: Path) -> Non
     record_pipeline_gate(ctx, PipelineGate(APPROVED, "green"))
     withdraw_consensus(ctx, {**_record(), "withdrawal_reason": "PR-own change changed"}, Comments().seams())
     assert pipeline_gate_of(ctx) == PipelineGate(APPROVED, "green")
+
+
+def _route_red_merged_head(ctx: FlowContext, decision: str, head: str = MERGED, diff_gate: bool = True) -> None:
+    if diff_gate:
+        record_diff_gate(ctx, DiffGate(True, MERGED, None, "main"))
+    record_pipeline_gate(ctx, PipelineGate(head, "red", ("12",), source="merged_head"))
+    cls = "main-baseline-failing" if decision == "block" else "defect"
+    record_routing(ctx, head, cls, decision, [FailedRun("lint", "12", "failure")])
+
+
+def test_a_head_blocked_on_the_main_baseline_is_not_withdrawn(tmp_path: Path) -> None:
+    ctx, comments = _ctx(tmp_path), Comments()
+    _seed_ledger(ctx, tmp_path)
+    _route_red_merged_head(ctx, "block")
+    before, gate = _unscoped_fragment(tmp_path).read_bytes(), pipeline_gate_of(ctx)
+
+    result = withdraw_consensus(ctx, _record(), comments.seams())
+
+    assert result["withdrawn"] is False and result["reason"] == "main-baseline-failing"
+    assert (result["merged_head"], result["approved_head"], result["action_id"]) == (MERGED, APPROVED, None)
+    assert result["review_restarted"] is False and result["comment_posted"] is False
+    assert result["comment"] == {"posted": False, "reason": "main-baseline-failing"}
+    assert [run["run_id"] for run in result["failed_runs"]] == ["12"]
+    assert _unscoped_fragment(tmp_path).read_bytes() == before
+    assert comments.bodies == [] and comments.targets == []
+    assert ctx.stage_results["review"].payload["consensus"] == {
+        "approved": True,
+        "target_commit": APPROVED,
+        "pr_number": 7,
+    }
+    assert withdrawn_consensus_of(ctx) is None and approved_head_of(ctx) == APPROVED
+    assert ctx.review_iterations_done == 4 and ctx.carried_review_findings == [{"id": "F-1"}]
+    assert pipeline_gate_of(ctx) == gate and diff_gate_of(ctx) == DiffGate(True, MERGED, None, "main")
+    assert any("Consensus kept" in line and "main-baseline-failing" in line for line in ctx.logs)
+
+
+def _withdrawn_as_before(tmp_path: Path, record: dict[str, Any], **routed: Any) -> None:
+    ctx, comments = _ctx(tmp_path), Comments()
+    _route_red_merged_head(ctx, **routed)
+    result = withdraw_consensus(ctx, record, comments.seams())
+    assert "withdrawn" not in result and result["action_id"] and result["comment_posted"] is True
+    assert len(comments.bodies) == 1 and withdrawn_consensus_of(ctx) is not None
+    assert ctx.stage_results["review"].payload["consensus"]["approved"] is False
+
+
+def test_a_failure_routed_to_the_resolver_is_withdrawn_as_before(tmp_path: Path) -> None:
+    _withdrawn_as_before(tmp_path, _record(), decision="resolve")
+
+
+def test_a_block_recorded_for_another_head_does_not_keep_the_consensus(tmp_path: Path) -> None:
+    _withdrawn_as_before(tmp_path, _record(), decision="block", head="c" * 40)
+
+
+def test_a_blocked_head_whose_diff_gate_does_not_hold_is_withdrawn(tmp_path: Path) -> None:
+    _withdrawn_as_before(tmp_path, _record(), decision="block", diff_gate=False)
+
+
+def test_a_blocked_head_with_a_changed_pr_diff_is_withdrawn(tmp_path: Path) -> None:
+    changed = {**_record(), "withdrawal_reason": "PR-own change changed since approval"}
+    _withdrawn_as_before(tmp_path, changed, decision="block")

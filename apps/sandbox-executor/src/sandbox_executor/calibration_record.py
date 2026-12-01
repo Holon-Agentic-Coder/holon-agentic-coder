@@ -50,4 +50,8 @@ def calibration_action_row(
         "calibration_report_path": report_rel,
         "created_at": utc_now_z(),
         "touch_set_accuracy": data.get("touch_set"),
+        "calibration_agent": data.get("agent_id"),
+        "calibration_model": data.get("model_name"),
+        "plan_agent": data.get("plan_agent"),
+        "plan_model": data.get("plan_model"),
     }

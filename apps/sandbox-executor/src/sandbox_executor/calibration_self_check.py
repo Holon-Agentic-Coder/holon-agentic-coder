@@ -24,6 +24,8 @@ FALLBACK_REPORT_MARKER = "Fallback calibration generated."
 class CalibrateReview(TypedDict, total=False):
     approved_head: str | None
     review_accounting: dict[str, Any] | None
+    evaluating_agent: str | None
+    evaluating_model: str | None
 
 
 class CalibrationSelfCheckError(RuntimeError):

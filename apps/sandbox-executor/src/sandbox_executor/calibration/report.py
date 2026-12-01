@@ -74,6 +74,8 @@ class CalibrationReport:
     touch_set: dict[str, Any] | None = None
     diff_base: str | None = None
     review_accounting: dict[str, Any] | None = None
+    plan_agent: str | None = None
+    plan_model: str | None = None
     # Self-check inputs, not serialised: the counted (non-metadata) paths and the ledger summary rows read.
     changed_paths: list[str] | None = None
     summary_records: list[dict[str, Any]] = dataclasses.field(default_factory=list)
@@ -102,6 +104,10 @@ def _header_lines(report_data: dict[str, Any]) -> list[str]:
         f"- **Execution Branch:** `{report_data.get('execution_branch') or 'N/A'}`",
         f"- **Intent Branch:** `{report_data['intent_branch']}`",
         f"- **Evaluating Agent:** `{report_data['agent_id']}/{report_data['model_name']}`",
+    ]
+    if "plan_agent" in report_data:
+        lines.append(f"- **Plan Agent:** `{report_data['plan_agent']}/{report_data.get('plan_model')}`")
+    lines += [
         f"- **Evaluation Timestamp:** `{report_data['timestamp']}`",
         f"- **Evaluated Commit SHA:** {sha_display}",
     ]

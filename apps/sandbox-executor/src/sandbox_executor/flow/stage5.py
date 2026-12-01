@@ -219,6 +219,8 @@ def run_stage5(
         log_fn=context.log,
         approved_head=approved_head_of(context),
         review_accounting=accounting_of(context),
+        evaluating_agent=context.agent,
+        evaluating_model=context.model,
     )
     context.calibrated_branch = report.calibrated_branch
     outcome.report_dict = report.to_dict()

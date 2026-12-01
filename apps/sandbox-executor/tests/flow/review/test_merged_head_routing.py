@@ -3,6 +3,7 @@ withdraws."""
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -12,10 +13,11 @@ from sandbox_executor.flow.review.approval_gates import GREEN, DiffGate, pipelin
 from sandbox_executor.flow.review.ci_failure_routing import _reruns_spent
 from sandbox_executor.flow.review.consensus_withdrawal import WithdrawalSeams, withdrawn_consensus_of
 from sandbox_executor.flow.review.delta_review import delta_state_of
+from sandbox_executor.flow.review.main_baseline_guard import BaselineSeams
 from sandbox_executor.flow.review.merged_head_gate import MergedHeadSeams
 from sandbox_executor.flow.review.merged_head_resume import pending_scoped_restart
 from sandbox_executor.flow.review.merged_head_routing import route_merged_head_failure
-from sandbox_executor.flow.review_restart import stage5_merged_head_gate
+from sandbox_executor.flow.review_restart import is_review_restart, stage5_merged_head_gate
 from sandbox_executor.ledger import read_merged_rows
 
 BRANCH = "I-1-x/P-1-A/E-1-A/_"
@@ -202,3 +204,151 @@ def test_a_resumed_stage5_restarts_the_pending_scoped_restart(tmp_path: Path) ->
     assert stopped is not None and stopped.payload["scoped_restart"] is True and record["head_sha"] == MERGED
     assert fakes.reruns == [] and fakes.comments == []
     assert stopped.payload["approved_head"] == APPROVED  # Named for a withdrawal if the resumed fix review rejects.
+
+
+def _baseline(conclusion: str = "failure", pr_paths: tuple[str, ...] = ("pkg/own_change.py",)) -> BaselineSeams:
+    target = [{"name": "unit", "status": "completed", "conclusion": conclusion, "run_id": "21"}]
+    return BaselineSeams(
+        target_head=lambda: "c" * 40,
+        probe=lambda _sha: target,
+        failing_paths=lambda _run_id: ("pkg/tests/test_sample.py",),
+        changed_paths=lambda _target, _head: pr_paths,
+    )
+
+
+def _baseline_never_read(*_args: Any) -> None:
+    raise AssertionError("the baseline was read although the failure was not about to reach the resolver")
+
+
+NEVER_READ = BaselineSeams(
+    target_head=_baseline_never_read,
+    probe=_baseline_never_read,
+    failing_paths=_baseline_never_read,
+    changed_paths=_baseline_never_read,
+)
+PR_OWNED = ("pkg/own_change.py", "pkg/tests/test_sample.py")
+
+
+def _never_withdrawn(*_args: Any, **_kwargs: Any) -> dict[str, Any]:
+    raise AssertionError("the consensus was withdrawn for a failure inherited from the target branch")
+
+
+def _route_under_baseline(ctx: FlowContext, fakes: Fakes, baseline: BaselineSeams, **withdraw: Any) -> Any:
+    return route_merged_head_failure(ctx, START, _red(), replace(fakes.seams(), baseline=baseline), **withdraw)
+
+
+def _routings(tmp_path: Path) -> list[tuple[str, str]]:
+    routings = [row["ci_failure_routing"] for row in _rows(tmp_path, "ci-failure-routing")]
+    return [(routing["classification"], routing["decision"]) for routing in routings]
+
+
+def _inherited_defect_at_the_restart_cap(tmp_path: Path, restart_allowed: bool) -> None:
+    ctx, fakes = _ctx(tmp_path), Fakes([_check("failure")], steps=TEST_STEP)
+    ctx.merged_head_restart_allowed = restart_allowed
+    stopped, record = _route_under_baseline(ctx, fakes, _baseline(), withdraw=_never_withdrawn)
+
+    assert stopped is not None and stopped.status == StageStatus.FAILED
+    assert stopped.payload["merged_head_ci"] == record and record["blocked_on"] == "main-baseline-failing"
+    assert record["main_baseline"]["failing_paths"] == ["pkg/tests/test_sample.py"]
+    assert record["main_baseline"]["target_sha"] == "c" * 40
+    assert record["reason"] == record["main_baseline"]["reason"] and record["reason"] in stopped.error
+    assert "nothing was calibrated or pushed" in stopped.error
+    assert _routings(tmp_path) == [("main-baseline-failing", "block")]
+    assert fakes.reruns == [] and fakes.comments == [] and _rows(tmp_path, "consensus-withdrawn") == []
+    assert withdrawn_consensus_of(ctx) is None and pending_scoped_restart(ctx) is None
+    assert ctx.review_iterations_done == 4 and not ctx.carried_review_findings
+    assert ctx.stage_results["review"].payload["consensus"]["approved"] is True
+    gate = pipeline_gate_of(ctx)
+    assert gate is not None and (gate.state, gate.head_sha) == ("red", MERGED)
+    assert gate.classification == "main-baseline-failing"
+
+
+def test_an_inherited_defect_refuses_calibration_and_keeps_the_consensus(tmp_path: Path) -> None:
+    _inherited_defect_at_the_restart_cap(tmp_path, restart_allowed=True)
+
+
+def test_an_inherited_defect_at_the_restart_cap_is_not_withdrawn(tmp_path: Path) -> None:
+    _inherited_defect_at_the_restart_cap(tmp_path, restart_allowed=False)
+
+
+def test_noise_still_red_after_its_rerun_is_blocked_when_the_target_has_the_same_failure(tmp_path: Path) -> None:
+    ctx, fakes = _ctx(tmp_path), Fakes([_check("failure")])
+    stopped, record = _route_under_baseline(ctx, fakes, _baseline(), withdraw=_never_withdrawn)
+    assert stopped is not None and stopped.status == StageStatus.FAILED
+    assert record["blocked_on"] == "main-baseline-failing" and record["state"] == "failed"
+    assert fakes.reruns == ["11"] and fakes.comments == [] and pending_scoped_restart(ctx) is None
+    assert [decision for _, decision in _routings(tmp_path)] == ["rerun", "block"]
+    assert _reruns_spent(ctx, MERGED, "11") == 1
+
+
+def test_a_noise_rerun_that_turns_green_never_reads_the_baseline(tmp_path: Path) -> None:
+    ctx, fakes = _ctx(tmp_path), Fakes([_check("success")])
+    stopped, record = _route_under_baseline(ctx, fakes, NEVER_READ)
+    assert stopped is None and record["state"] == "passed" and "blocked_on" not in record
+
+
+def test_a_failure_at_a_path_of_the_pr_diff_keeps_the_scoped_restart(tmp_path: Path) -> None:
+    ctx, fakes = _ctx(tmp_path), Fakes([_check("failure")], steps=TEST_STEP)
+    stopped, record = _route_under_baseline(ctx, fakes, _baseline(pr_paths=PR_OWNED))
+    assert stopped is not None and stopped.payload["scoped_restart"] is True and "blocked_on" not in record
+    assert _routings(tmp_path) == [("defect", "resolve")]
+    (finding,) = ctx.carried_review_findings
+    assert finding["id"] == "FIND-CI-000"
+
+
+def test_a_failure_on_a_green_target_keeps_the_scoped_restart(tmp_path: Path) -> None:
+    ctx, fakes = _ctx(tmp_path), Fakes([_check("failure")], steps=TEST_STEP)
+    stopped, record = _route_under_baseline(ctx, fakes, _baseline("success"))
+    assert stopped is not None and stopped.payload["scoped_restart"] is True and "blocked_on" not in record
+    assert _routings(tmp_path) == [("defect", "resolve")]
+
+
+def test_a_block_is_judged_anew_so_a_later_pr_owned_failure_at_the_cap_withdraws(tmp_path: Path) -> None:
+    ctx, fakes = _ctx(tmp_path), Fakes([_check("failure")], steps=TEST_STEP)
+    ctx.merged_head_restart_allowed = False
+    blocked, _ = _route_under_baseline(ctx, fakes, _baseline(), withdraw=_never_withdrawn)
+    assert blocked is not None and blocked.status == StageStatus.FAILED and withdrawn_consensus_of(ctx) is None
+
+    stopped, _ = _route_under_baseline(ctx, fakes, _baseline(pr_paths=PR_OWNED))
+    assert stopped is not None and stopped.payload["consensus_withdrawal"]["review_restarted"] is False
+    assert withdrawn_consensus_of(ctx) is not None and len(fakes.comments) == 1
+    assert len(_rows(tmp_path, "consensus-withdrawn")) == 1
+
+
+def test_a_diff_gate_that_does_not_hold_withdraws_without_reading_the_baseline(tmp_path: Path) -> None:
+    ctx, fakes = _ctx(tmp_path, diff_gate=False), Fakes([_check("failure")], steps=TEST_STEP)
+    stopped, _ = _route_under_baseline(ctx, fakes, NEVER_READ)
+    assert stopped is not None and stopped.payload["consensus_withdrawal"]["merged_head"] == MERGED
+    assert len(_rows(tmp_path, "consensus-withdrawn")) == 1 and _routings(tmp_path) == []
+
+
+def _kept(_context: FlowContext, record: dict[str, Any], *_args: Any, **_kwargs: Any) -> dict[str, Any]:
+    kept = {"merged_head": record["head_sha"], "approved_head": APPROVED, "review_restarted": False}
+    return {**kept, "withdrawn": False, "reason": "main-baseline-failing"}
+
+
+def _kept_consensus_refuses_calibration(ctx: FlowContext, stopped: Any, record: dict[str, Any]) -> None:
+    assert stopped is not None and stopped.status == StageStatus.FAILED and not is_review_restart(stopped)
+    assert "review_restart" not in stopped.payload and stopped.payload["merged_head_ci"] == record
+    assert record["blocked_on"] == "main-baseline-failing" and record["consensus_withdrawal"]["withdrawn"] is False
+    assert "the consensus was kept: main-baseline-failing" in stopped.error
+    assert "nothing was calibrated or pushed" in stopped.error
+    assert withdrawn_consensus_of(ctx) is None and pending_scoped_restart(ctx) is None
+    assert ctx.review_iterations_done == 4
+
+
+def test_a_consensus_the_withdrawal_keeps_at_the_restart_cap_refuses_calibration_without_a_restart(
+    tmp_path: Path,
+) -> None:
+    ctx, fakes = _ctx(tmp_path), Fakes([_check("failure")], steps=TEST_STEP)
+    ctx.merged_head_restart_allowed = False
+    stopped, record = _route_under_baseline(ctx, fakes, _baseline(pr_paths=PR_OWNED), withdraw=_kept)
+    _kept_consensus_refuses_calibration(ctx, stopped, record)
+
+
+def test_a_consensus_the_withdrawal_keeps_for_an_unheld_diff_gate_refuses_calibration_without_a_restart(
+    tmp_path: Path,
+) -> None:
+    ctx, fakes = _ctx(tmp_path, diff_gate=False), Fakes([_check("failure")], steps=TEST_STEP)
+    stopped, record = _route_under_baseline(ctx, fakes, NEVER_READ, withdraw=_kept)
+    _kept_consensus_refuses_calibration(ctx, stopped, record)

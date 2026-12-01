@@ -9,14 +9,16 @@ from typing import Any
 from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.github.ci_failure_detail import DetailLookup, parse_run_id
 from sandbox_executor.flow.github.ci_head_checks import CANCELLED_CONCLUSIONS, PASSING_CONCLUSIONS, PENDING_STATUSES
-from sandbox_executor.flow.review.approval_gates import RED, pipeline_gate_of, record_pipeline_gate
+from sandbox_executor.flow.review.approval_gates import RED, PipelineGate, pipeline_gate_of, record_pipeline_gate
 from sandbox_executor.flow.review.ci_timing_finding import MAX_JOBS_DESCRIBED
 from sandbox_executor.ledger import generate_action_id
 from sandbox_executor.review_accounting import count_accounting
 
 NOISE_TIMING, NOISE_INFRA, NOISE_CANCELLED, DEFECT = "noise_timing", "noise_infra", "noise_cancelled", "defect"
+MAIN_BASELINE = "main-baseline-failing"
 NOISE_CLASSES = frozenset({NOISE_TIMING, NOISE_INFRA, NOISE_CANCELLED})
 RERUN, RESOLVE = "rerun", "resolve"
+BLOCK = "block"
 INFRA_CONCLUSIONS = frozenset({"startup_failure", "timed_out"})
 INFRA_STEP_PREFIXES = ("Set up job", "Checkout", "Install uv", "Set up Python", "Post ", "Complete job")
 CI_NOISE_RERUNS = 1
@@ -104,6 +106,8 @@ def note_rerun(context: FlowContext, head: str, run_ids: Iterable[str]) -> None:
 
 
 def route_failure(context: FlowContext, head: str, cls: str, runs: Sequence[FailedRun]) -> str:
+    if cls == MAIN_BASELINE:
+        return BLOCK
     run_ids = _run_ids(runs)
     if cls not in NOISE_CLASSES or not run_ids or not head:
         return RESOLVE
@@ -115,10 +119,31 @@ def _last_routing(context: FlowContext) -> dict[str, Any] | None:
     return last if isinstance(last, dict) else None
 
 
-def apply_last_classification(context: FlowContext, head: str | None) -> None:
+def _routing_of_red_head(context: FlowContext, head: str | None) -> tuple[dict[str, Any], PipelineGate] | None:
     last, gate = _last_routing(context), pipeline_gate_of(context)
     if last and gate is not None and gate.state == RED and head and gate.head_sha == head == last.get("head_sha"):
+        return last, gate
+    return None
+
+
+def apply_last_classification(context: FlowContext, head: str | None) -> None:
+    if routed := _routing_of_red_head(context, head):
+        last, gate = routed
         record_pipeline_gate(context, replace(gate, classification=str(last.get("classification"))))
+
+
+def baseline_block_of(context: FlowContext, head: str | None) -> dict[str, Any] | None:
+    routed = _routing_of_red_head(context, head)
+    if routed is None or routed[0].get("decision") != BLOCK:
+        return None
+    return {"head_sha": head, "finding_ids": [], "reason": MAIN_BASELINE}
+
+
+def retire_baseline_block(context: FlowContext) -> None:
+    # why: a block is judged anew on every pass, so one that was not judged again must not halt a later pass
+    last = _last_routing(context)
+    if last and last.get("decision") == BLOCK:
+        del _routing_state(context)["last"]
 
 
 def _routing_row(context: FlowContext, last: Mapping[str, Any]) -> dict[str, Any]:

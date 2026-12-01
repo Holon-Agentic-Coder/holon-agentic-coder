@@ -35,8 +35,8 @@ _HOST_READ_ADMIN_DIRS: tuple[tuple[str, ...], ...] = (
     ("hooks",),
     ("modules",),
     ("worktrees",),
-    ("objects", "info"),
-    ("info",),
+    ("objects", "info"),  # why: host-read alternates and commit-graph; objects/ itself stays writable
+    ("info",),  # why: no in-container fetch, commit, push, gc or repack writes these
     ("refs", "replace"),
 )
 _PACKED_REFS_HEADER = "# pack-refs with: peeled fully-peeled sorted \n"
@@ -537,7 +537,7 @@ def sandbox_worktree_mounts(target_worktree: str | None, mountpoint: str, role: 
         common_dir = _read_pointer(os.path.join(git_dir, "commondir")) or git_dir
         args += ["-v", f"{common_dir}:{common_dir}"]
         if git_dir != common_dir:
-            args += ["-v", f"{git_dir}:{git_dir}"]
+            args += ["-v", f"{git_dir}:{git_dir}"]  # why: the worktree's own git writes HEAD, index and FETCH_HEAD
         read_only = [dot_git, os.path.join(git_dir, "commondir"), os.path.join(git_dir, "gitdir")]
     problem = _container_write_problem(role, toplevel, git_dir, common_dir)
     if problem:
@@ -546,7 +546,7 @@ def sandbox_worktree_mounts(target_worktree: str | None, mountpoint: str, role: 
     read_only.append(os.path.join(git_dir, "config.worktree"))
 
     for host_path in dict.fromkeys(read_only):
-        if not os.path.exists(host_path):
+        if not os.path.exists(host_path):  # why: an empty stand-in for a missing entry is not inert
             continue
         rel = os.path.relpath(host_path, toplevel)
         container_path = os.path.join(mountpoint, rel) if _within(host_path, toplevel) else host_path
@@ -578,7 +578,7 @@ def _ensure_rerere_cache_sentinel(common_dir: str) -> str:
             )
         os.makedirs(rr_cache, exist_ok=True)
     elif not os.path.isdir(rr_cache):
-        open(rr_cache, "a", encoding="utf-8").close()
+        open(rr_cache, "a", encoding="utf-8").close()  # why: an empty file is inert; enabling rerere later fails loudly
     return rr_cache
 
 
@@ -612,10 +612,10 @@ def _common_dir_read_only_overlays(common_dir: str, git_dir: str) -> list[str]:
         os.path.join(common_dir, "config"),
         os.path.join(common_dir, "config.worktree"),
         *(os.path.join(common_dir, *parts) for parts in _HOST_READ_ADMIN_DIRS),
-        packed_refs,
-        shallow,
+        packed_refs,  # why: only ref deletion and gc rewrite it; role containers run neither
+        shallow,  # why: shallowing this full clone later fails loudly, never silently
         rr_cache,
     ]
-    if git_dir != common_dir:
+    if git_dir != common_dir:  # why: the primary checkout's own state must stay writable
         overlays += [os.path.join(common_dir, name) for name in _PRIMARY_WORKTREE_STATE_ENTRIES]
     return overlays

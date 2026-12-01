@@ -36,7 +36,7 @@ from sandbox_executor.flow.review.adjudication import (
 from sandbox_executor.flow.review.approval_fingerprint import approval_fingerprint_of, approval_record
 from sandbox_executor.flow.review.approval_gates import IterationGates, gates_summary, record_iteration_gates
 from sandbox_executor.flow.review.carried_findings import CarriedPass, merge_findings, undisposed
-from sandbox_executor.flow.review.ci_failure_routing import apply_last_classification
+from sandbox_executor.flow.review.ci_failure_routing import apply_last_classification, baseline_block_of
 from sandbox_executor.flow.review.ci_inspection import CiInspectionInputs, inspect_ci
 from sandbox_executor.flow.review.ci_noise_rerun import rerun_noise_once
 from sandbox_executor.flow.review.ci_timing_finding import gh_timing_seams, timing_gate_finding
@@ -420,6 +420,7 @@ def run_review_loop(  # noqa: C901, PLR0912, PLR0913, PLR0915
             )
             record_iteration_gates(context, facts, ensemble_verdict)  # Both gates; the verdict stays the conjunction.
             apply_last_classification(context, resolved_target.head_sha)
+            blocked_on = baseline_block_of(context, resolved_target.head_sha)
             delta_review.end_review_pass(context, resolved_target.head_sha, reviewers, ensemble_size)
 
         # 4. Findings: mergeability and CI infrastructure ids, then every reviewer finding

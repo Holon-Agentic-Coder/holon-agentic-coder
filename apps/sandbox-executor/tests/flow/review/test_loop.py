@@ -22,6 +22,7 @@ from sandbox_executor.flow import (
     save_checkpoint,
 )
 from sandbox_executor.flow.github.pr_head import PR_HEAD_TIMEOUT_SECONDS
+from sandbox_executor.flow.review.main_baseline_guard import BaselineSeams
 from sandbox_executor.ledger import read_merged_rows
 from sandbox_executor.ledger.fragments import iter_fragment_files
 from sandbox_executor.review_target import ReviewTarget
@@ -774,3 +775,91 @@ def test_an_unavailable_adapter_attempts_no_pr(tmp_path):
 
     assert res["pr"] == {}
     assert "open_or_update" not in github.methods()
+
+
+_UNIT_RUN = {
+    "name": "unit",
+    "bucket": "fail",
+    "state": "FAILURE",
+    "link": "https://github.com/o/r/actions/runs/11/job/5",
+}
+_RED_UNIT_CI = {
+    "source": "github_cli",
+    "pending": 0,
+    "failed": 1,
+    "passed": 0,
+    "total": 1,
+    "all_passed": False,
+    "checks": [_UNIT_RUN],
+}
+
+
+def _loop_under_baseline(ctx, ci, target_conclusion):
+    target_checks = [{"name": "unit", "status": "completed", "conclusion": target_conclusion, "run_id": "21"}]
+    seams = BaselineSeams(
+        target_head=lambda: "b" * 40,
+        probe=lambda _sha: target_checks,
+        failing_paths=lambda _run_id: ("pkg/tests/test_sample.py",),
+        changed_paths=lambda _target, _head: ("pkg/own_change.py",),
+    )
+    detail = {"name": "unit", "failed_steps": ["Run tests"], "duration_seconds": 1.0, "timing_gate": False}
+    resolver_calls, now = [], [0.0]
+
+    def resolver(target, iteration, findings, action_ids, rejected_findings):
+        resolver_calls.append([finding.id for finding in findings])
+        return {"dispositions": [], "head_sha": target.head_sha, "pushed": False}
+
+    def sleep(seconds):
+        now[0] += seconds
+
+    with (
+        _LoopStubs(ci=ci),
+        patch("sandbox_executor.flow.review.ci_noise_rerun.gh_detail_lookup", lambda r, p: lambda check: dict(detail)),
+        patch(
+            "sandbox_executor.flow.review.loop.gh_timing_seams",
+            lambda r, p: (lambda check: dict(detail), lambda check: []),
+        ),
+        patch("sandbox_executor.flow.review.ci_noise_rerun.BaselineSeams", lambda proxy_env: seams),
+    ):
+        res = run_review_loop(
+            ctx,
+            target=EXEC_TARGET,
+            max_iterations=3,
+            ensemble_size=3,
+            run_ensemble_fn=FakeEnsemble(),
+            run_resolver_fn=resolver,
+            clock=lambda: now[0],
+            sleep=sleep,
+        )
+    return res, resolver_calls
+
+
+def _ci_routings(tmp_path):
+    rows = read_merged_rows(str(tmp_path / "holon-knowledge" / "ledger" / "executions.jsonl"))
+    routings = [row["ci_failure_routing"] for row in rows if str(row.get("action_id", "")).startswith("ACT-CIROUTE-")]
+    return [(routing["classification"], routing["decision"]) for routing in routings]
+
+
+def test_a_red_check_inherited_from_the_target_blocks_the_loop_without_a_ci_finding_or_a_resolver(tmp_path):
+    ctx = _ensemble_ctx(tmp_path)
+    res, resolver_calls = _loop_under_baseline(ctx, _RED_UNIT_CI, "failure")
+
+    assert res["blocked_on"]["reason"] == "main-baseline-failing" and res["blocked_on"]["finding_ids"] == []
+    assert res["error"] == "main-baseline-failing"
+    assert res["consensus"]["approved"] is False
+    assert res["findings"] == [] and resolver_calls == []
+    assert res["total_iterations"] == 1
+    assert _ci_routings(tmp_path) == [("main-baseline-failing", "block")]
+    assert res["consensus"]["gates"]["pipeline"]["classification"] == "main-baseline-failing"
+
+    again, resolver_calls = _loop_under_baseline(ctx, None, "failure")
+    assert again["blocked_on"] is None and again["consensus"]["approved"] is True
+    assert resolver_calls == [] and _ci_routings(tmp_path) == [("main-baseline-failing", "block")]
+
+
+def test_the_same_red_check_on_a_green_target_goes_to_the_resolver_as_a_ci_finding(tmp_path):
+    res, resolver_calls = _loop_under_baseline(_ensemble_ctx(tmp_path), _RED_UNIT_CI, "success")
+
+    assert res["blocked_on"] is None and res["consensus"]["approved"] is False
+    assert resolver_calls and "FIND-CI-001" in resolver_calls[0]
+    assert ("defect", "resolve") in _ci_routings(tmp_path)

@@ -15,6 +15,7 @@ from sandbox_executor.flow.context import FlowContext, FlowStage
 from sandbox_executor.flow.git_refs import _resolve_branch_ref, _track_local_branch
 from sandbox_executor.flow.github.merge import PROTECTED_BRANCHES, _bare_branch
 from sandbox_executor.flow.review.ledger_commit import _commit_pending_ledger_rows
+from sandbox_executor.flow.review.main_baseline_guard import baseline_sync_refusal
 from sandbox_executor.flow.review.sync_scope import compute_rereview_scope as compute_rereview_scope
 from sandbox_executor.flow.review.sync_scope import format_conflict_block_reason as format_conflict_block_reason
 from sandbox_executor.flow.review.sync_scope import is_mechanical_only as is_mechanical_only
@@ -78,6 +79,8 @@ def sync_review_head(
             result = SyncResult("unchanged", probe.head_sha, probe.head_sha, probe.target_sha, probe=probe)
         elif boundary is SyncBoundary.TURN and not probe.conflicted_paths:
             result = SyncResult("deferred", probe.head_sha, probe.head_sha, probe.target_sha, probe=probe)
+        elif refusal := baseline_sync_refusal(context, probe):
+            result = refusal
         else:
             if _commit_pending_ledger_rows(context, context.review_iterations_done, "before target sync"):
                 probe = None

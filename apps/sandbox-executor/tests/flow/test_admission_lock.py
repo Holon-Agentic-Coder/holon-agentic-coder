@@ -116,6 +116,7 @@ def test_racing_admission_checks_admit_exactly_one_overlapping_flow(flow_repos, 
     host, _origin = flow_repos
     make_plan_branch(host, OWN_PLAN, [{"path": "src/app.py"}])
     make_plan_branch(host, OTHER_PLAN, [{"path": "src/"}])
+    _git(host, "push", "-q", "origin", OWN_PLAN, OTHER_PLAN)
     second = tmp_path / "second"
     _git(host, "worktree", "add", "-q", "--detach", str(second), "main")
     contexts = {OWN_PLAN: _stage3_context(host, OWN_PLAN, "own"), OTHER_PLAN: _stage3_context(second, OTHER_PLAN, "b")}
@@ -195,6 +196,7 @@ def test_two_parked_flows_resuming_at_once_admit_exactly_one_with_named_live_blo
     host, _origin = flow_repos
     make_plan_branch(host, OWN_PLAN, [{"path": "src/app.py"}])
     make_plan_branch(host, OTHER_PLAN, [{"path": "src/"}])
+    _git(host, "push", "-q", "origin", OWN_PLAN, OTHER_PLAN, "main:refs/heads/I-300-third/P-301-e/E-302-f/_")
     second = tmp_path / "second"
     _git(host, "worktree", "add", "-q", "--detach", str(second), "main")
     readings = iter(f"2026-11-20T01:{minute:02d}:00.000Z" for minute in range(20))

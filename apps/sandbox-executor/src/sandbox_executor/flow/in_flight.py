@@ -24,6 +24,8 @@ GitRunner = Callable[[list[str], str], subprocess.CompletedProcess[str]]
 # why: more open flow pull requests than this make discovery fail closed rather than silently truncate
 MAX_OPEN_PULL_REQUESTS = 50
 MAX_LISTED_PULL_REQUESTS = 1000
+MAX_PULL_REQUESTS_OF_BRANCH = 20
+PULL_REQUEST_OPEN = "OPEN"
 _EXECUTION_HEAD_RE = re.compile(r"^(?P<plan>I-\d+-\S*/P-\d+-[^/]+)/E-\d+-[^/]+/_$")
 
 
@@ -53,6 +55,12 @@ class BlockedWaiter:
 @dataclass(frozen=True)
 class AdmissionUnavailable:
     reason: str
+
+
+@dataclass(frozen=True)
+class PullRequestRef:
+    number: int
+    state: str
 
 
 def host_git(args: list[str], cwd: str) -> subprocess.CompletedProcess[str]:
@@ -128,6 +136,25 @@ def open_flow_pull_requests(
         # why: a pull request is compared by the files it changes, never by its planned touch set
         flows.append(InFlightFlow(label, plan_branch, None, changed, number=number, head=head))
     return flows
+
+
+def _pull_request_ref(row: dict[str, Any]) -> PullRequestRef:
+    # why: a row without a state is read in the blocking direction
+    return PullRequestRef(int(row.get("number") or 0), str(row.get("state") or PULL_REQUEST_OPEN).upper())
+
+
+def pull_request_of_branch(
+    repo_dir: str, head: str, run_gh: merge.GhRunner | None = None
+) -> PullRequestRef | AdmissionUnavailable | None:
+    limit = str(MAX_PULL_REQUESTS_OF_BRANCH)
+    fields = ["--state", "all", "--head", head, "--limit", limit, "--json", "number,state,headRefName"]
+    listed = _gh_json(merge.gh_runner(run_gh), ["pr", "list", *fields], repo_dir)
+    if isinstance(listed, AdmissionUnavailable):
+        return listed
+    rows = [_pull_request_ref(row) for row in listed if row.get("headRefName") == head]
+    open_rows = [row for row in rows if row.state == PULL_REQUEST_OPEN]
+    newest_first = sorted(rows, key=lambda row: row.number, reverse=True)
+    return (open_rows or newest_first or [None])[0]
 
 
 def _other_worktrees(repo_dir: str, run_git: GitRunner) -> list[str] | AdmissionUnavailable:

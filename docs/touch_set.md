@@ -47,14 +47,27 @@ New `ACT-CAL` rows append `touch_set_accuracy` after `created_at`, the same obje
 Before Stage 3 snapshots branches or dispatches the executor (after the plan budget and sub-intent depth checks), the
 flow reads the active plan row's `touch_set` and compares it with every flow in flight:
 
-- **In flight:** an open pull request whose head is a flow execution branch (`I-.../P-.../E-.../_`, one
+- **Remote view:** every admission check (a dry run too) first runs `git fetch --prune origin` in the target worktree
+  through the injected git runner, inside the admission lock except in a dry run, which takes no lock. A failed or
+  timed-out fetch refuses admission with its reason (fail closed). After the fetch, the branches under
+  `refs/remotes/origin/` are the remote view; a listing that fails refuses too.
+- **Candidates:** an open pull request whose head is a flow execution branch (`I-.../P-.../E-.../_`, one
   `gh pr list --state open` call; more than 50 open flow pull requests outside this lineage, or more than 1000 open pull
   requests in all, make discovery unavailable), and a checkpoint (`.holon/flow/checkpoint-*.json`) in another git
   worktree of the repository whose current stage is execute or review, whose plan branch still exists and whose
   admission state is not `blocked` (see [Admission state](#admission-state)). Flows of the same root intent (this run's
-  own lineage) are excluded, and a local flow that also has a pull request is listed once, so a flow with an open pull
-  request stays in flight whatever its checkpoint says. Discovery runs host-side and only reads refs and checkpoint
-  files; it never fetches, checks out or writes another flow's branch.
+  own lineage) are excluded, and a local flow that also has a pull request is listed once. Discovery runs host-side; it
+  only fetches `origin` and reads refs and checkpoint files, and never checks out or writes another flow's branch.
+- **In flight:** a local branch or worktree alone never blocks. A candidate counts only when its flow ref is in the
+  remote view:
+  - an open pull request, when its head branch is still on origin;
+  - a local flow, when its flow ref (the execution branch its checkpoint records, otherwise its plan branch, since a
+    flow whose executor still runs has recorded no execution branch yet) is on origin, a live runner holds its worktree
+    (a running process whose command line names the worktree path, or a live holder of the worktree's flow run lock),
+    and the pull request of its recorded execution branch (`gh pr list --state all --head <branch>`), if any, is not
+    merged or closed. A merged flow whose execution branch was deleted on origin therefore stops blocking at the next
+    admission, even while its local branches, worktree and checkpoint remain. A process listing that cannot be read, or
+    a failed pull-request lookup, refuses (fail closed).
 - **Compared:** on concrete files, against the files of the base branch (the intent's `target_branch`, `main` by
   default, origin tracking ref first, listed once per admission with `git ls-tree -r --name-only`, metadata dropped). An
   open pull request is compared by its real changed files only (the paths of its `gh pr diff <n>` patch, a rename's
@@ -73,9 +86,14 @@ flow reads the active plan row's `touch_set` and compares it with every flow in 
   `dispatched: false` and `conflicts` (each with its full file list). A plan row without a touch set, and a `gh` or
   `git` failure during discovery or the base listing, are refused too (fail closed), with the reason in
   `admission_reason`. A dry run only logs the decision. Refusal never closes, merges or edits the other flow.
+- **Blocker provenance:** every overlap refusal (a dry run and an `--allow-overlap` admission too) logs one line per
+  blocker with the ref it was found by, where it was found and its pull request, for example
+  `Stage 3 admission: blocker pull request #7 (branch I-.../E-.../_): ref I-.../E-.../_ found on the remote (origin); pull request #7 OPEN.`
+  An older waiter is found only as a checkpoint in a local worktree and is logged as `found locally`. The payload, the
+  override row and the checkpoint `admission` object keep their shape.
 
-A checkpoint left at execute or review by an abandoned admitted run (or one older than the admission state) still counts
-as in flight while its plan branch exists; delete the checkpoint (or the branch) or use the override. A blocked
+A checkpoint left at execute or review by an abandoned admitted run counts as in flight only while its flow ref is on
+origin and a runner still holds its worktree; delete the remote branch, stop the runner or use the override. A blocked
 checkpoint never counts as in flight. Local flows are compared by their declared sets only, so a local flow without a
 pull request whose plan row records no touch set never conflicts, and the new files of a local flow are compared only
 when one set declares them literally (a known gap: its files are not known until it opens a pull request). A resumed

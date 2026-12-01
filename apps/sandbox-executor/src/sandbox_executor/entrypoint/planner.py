@@ -34,6 +34,7 @@ from sandbox_executor.ledger import (
 )
 from sandbox_executor.ledger.fragments import ledger_commit_paths
 from sandbox_executor.module_budget_guard import module_budget_change_authorised, refusal_message, without_budget_config
+from sandbox_executor.plan_artifact_format import format_plan_artifact
 from sandbox_executor.plan_attempt import clear_failure_detail, discard_untracked_plan_file, write_failure_detail
 from sandbox_executor.plan_paths import plan_file_rel
 from sandbox_executor.redaction import redact_agent_secrets, redact_command, redact_command_args
@@ -537,6 +538,7 @@ Include metrics in this format:
         converge_prettier([plan_md_rel], repo_dir=repo_dir)
     except Exception as e:
         print(f"Warning: Failed to converge prettier on {plan_md_rel}: {e}", file=sys.stderr)
+    format_plan_artifact(plan_md_rel, repo_dir)
     plan_entry.update(_plan_decision_fields(plan_entry, plan_md_path, intent_data))
     plan_entry.update(_touch_set_field(plan_md_path, intent_data))
 

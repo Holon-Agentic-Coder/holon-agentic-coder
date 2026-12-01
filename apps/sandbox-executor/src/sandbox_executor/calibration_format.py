@@ -4,6 +4,7 @@ import logging
 import shutil
 import subprocess
 
+from sandbox_executor.plan_artifact_format import format_plan_artifact
 from sandbox_executor.redaction import redact_agent_secrets
 
 logger = logging.getLogger(__name__)
@@ -66,6 +67,7 @@ def _prettier_failure(report_rel: str, target_worktree: str) -> str | None:
 
 
 def format_calibration_report(report_rel: str, target_worktree: str) -> None:
+    format_plan_artifact(report_rel, target_worktree)
     reason = _prettier_failure(report_rel, target_worktree)
     if reason is None:
         logger.info("Calibration report %s passes the repository Prettier check", report_rel)

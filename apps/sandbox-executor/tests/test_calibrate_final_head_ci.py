@@ -26,6 +26,7 @@ from sandbox_executor.flow.review.merged_head_gate import MergedHeadSeams
 from sandbox_executor.flow.review_restart import stage5_merged_head_gate
 from sandbox_executor.flow.stages.calibrate import run_calibrate_stage
 
+from tests.calibrate_scenarios import approved_at_execution_head
 from tests.flow.github.fake_github import FakeGitHub
 from tests.flow.sync_boundary_repos import CLEAN_TARGET_MOVE, CODE_BASE, FLOW_CODE
 from tests.flow_repo_templates import flow_history_copy
@@ -189,6 +190,7 @@ def _run_stage(tmp_path: Path, record: dict) -> object:
     report.to_dict.return_value = {}
     ok = SimpleNamespace(returncode=0, stdout="", stderr="")
     with (
+        approved_at_execution_head(ctx),
         patch("sandbox_executor.flow.stages.calibrate._checkout_execution_branch", return_value=None),
         patch("sandbox_executor.flow.stages.calibrate.sync_before_calibration", return_value=None),
         patch("sandbox_executor.flow.stages.calibrate.run_calibrate", return_value=report),

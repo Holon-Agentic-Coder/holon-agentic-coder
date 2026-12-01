@@ -16,6 +16,7 @@ from tests.calibrate_scenarios import (
     SYNC_CALIBRATED,
     SYNC_EXEC,
     SYNC_GIT_ENV,
+    approve_execution_head,
     build_sync_repos,
     build_sync_repos_ahead,
     clone_flow_pair,
@@ -106,6 +107,7 @@ def fake_calibrate(**kwargs: object) -> SimpleNamespace:
 
 def run_stage(repos: SimpleNamespace, **kwargs: bool):
     ctx = FlowContext(target_worktree=str(repos.host), execution_branch=EXEC, agent="a", model="m", **kwargs)
+    approve_execution_head(ctx, repos.host, EXEC)
     with (
         patch("sandbox_executor.flow.stages.calibrate.sync_before_calibration", return_value=None),
         patch("sandbox_executor.flow.stages.calibrate.run_calibrate", side_effect=fake_calibrate),

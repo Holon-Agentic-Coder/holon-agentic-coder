@@ -31,6 +31,7 @@ from sandbox_executor.ledger import reconcile as reconcile_module
 from sandbox_executor.ledger import route as route_module
 from sandbox_executor.ledger.merged import parse_jsonl_rows
 
+from tests.calibrate_scenarios import approved_at_execution_head
 from tests.flow.helpers import FakeRoleAgents, _dispatch_context, _git
 from tests.repo_templates import copy_template, shared_template
 
@@ -620,8 +621,9 @@ def test_calibration_rewrite_propagates_instead_of_writing_a_fallback(
     monkeypatch.setattr(
         "sandbox_executor.flow.stages.calibrate.record_calibration_action", lambda *a, **_k: fallback_calls.append(a)
     )
-    with pytest.raises(LedgerRewriteError):
-        flow.run_calibrate_stage(_flow_context(tmp_path))
+    ctx = _flow_context(tmp_path)
+    with approved_at_execution_head(ctx), pytest.raises(LedgerRewriteError):
+        flow.run_calibrate_stage(ctx)
     assert fallback_calls == []
     assert not (tmp_path / "plans").exists()
 
@@ -634,8 +636,9 @@ def test_stage5_reconciliation_rewrite_propagates_before_push(
     monkeypatch.setattr("sandbox_executor.flow.stages.calibrate._checkout_execution_branch", lambda _ctx: None)
     monkeypatch.setattr("sandbox_executor.flow.stages.calibrate.run_calibrate", lambda **_k: report)
     monkeypatch.setattr("sandbox_executor.flow.stages.calibrate.reconcile_records", _raise_rewrite)
-    with pytest.raises(LedgerRewriteError):
-        flow.run_calibrate_stage(_flow_context(tmp_path))
+    ctx = _flow_context(tmp_path)
+    with approved_at_execution_head(ctx), pytest.raises(LedgerRewriteError):
+        flow.run_calibrate_stage(ctx)
     assert not any(c[:1] in (["commit"], ["push"]) for c in fake_git.calls)
 
 

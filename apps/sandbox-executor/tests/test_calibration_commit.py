@@ -26,7 +26,12 @@ from sandbox_executor.cli import main as cli_main
 from sandbox_executor.ledger import merged_jsonl_text, read_merged_rows_at_ref, read_merged_text
 from sandbox_executor.plan_artifact_format import FenceFormatOutcome, FenceFormatStatus
 
-from tests.calibrate_scenarios import build_calibration_commit_repo, own_path_copy, run_guarded_template
+from tests.calibrate_scenarios import (
+    approved_at_execution_head,
+    build_calibration_commit_repo,
+    own_path_copy,
+    run_guarded_template,
+)
 from tests.repo_templates import shared_template
 from tests.test_plan_artifact_format import (
     OVERLONG_STATEMENT,
@@ -421,6 +426,7 @@ def test_stage5_rejected_report_commit_fails_closed_without_push_or_reconciliati
         return real_run_git(args, *a, **kw)
 
     with (
+        approved_at_execution_head(ctx, exec_head_before),
         patch("sandbox_executor.calibration.run.format_calibration_report"),
         patch("sandbox_executor.flow.stages.calibrate.sync_before_calibration", return_value=None),
         patch("sandbox_executor.flow.stages.review.run_git", side_effect=recording_run_git),

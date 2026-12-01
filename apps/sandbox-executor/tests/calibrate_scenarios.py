@@ -4,13 +4,15 @@ import copy
 import json
 import os
 import subprocess
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import patch
 
 import pytest
-from sandbox_executor.flow import FlowContext, StageResult
+from sandbox_executor.flow import FlowContext, FlowStage, StageResult, StageStatus
 from sandbox_executor.flow.calibrate_rerun import RerunSeams
 from sandbox_executor.flow.calibrate_stale_warning import STALE_MARKER_FAMILY
 from sandbox_executor.flow.github.approval_invalidation import CommentRecord
@@ -26,6 +28,7 @@ CAL_SUBJECT = f"chore(calibration): add calibration report for {PLAN_ID}"
 CAL_REPORT_REL = f"plans/I-1-x/{PLAN_ID}_calibration.md"
 LEDGER_REL = "holon-knowledge/ledger/executions.jsonl"
 TARGET_REF = "refs/remotes/origin/main"
+APPROVED_HEAD = "a" * 40
 SYNC_GIT_ENV = {
     "GIT_AUTHOR_NAME": "t",
     "GIT_AUTHOR_EMAIL": "t@example.com",
@@ -50,6 +53,40 @@ def commit_sync_file(repo: Path, name: str, text: str = "x") -> str:
     run_sync_git(repo, "add", name)
     run_sync_git(repo, "commit", "-qm", f"add {name}")
     return run_sync_git(repo, "rev-parse", "HEAD")
+
+
+def record_stage4_approval(ctx: FlowContext, target_commit: str, pr_number: str = "7") -> None:
+    ctx.stage_results["review"] = StageResult(
+        stage=FlowStage.REVIEW,
+        status=StageStatus.APPROVED,
+        payload={
+            "consensus": {"approved": True, "target_commit": target_commit, "pr_number": pr_number},
+            "posting": {"dual_posted": True},
+            "ci_checks": {"checks": [{"name": "unit", "bucket": "pass", "link": "https://x/actions/runs/5/job/1"}]},
+        },
+    )
+
+
+def approve_execution_head(ctx: FlowContext, repo: Path, branch: str, pr_number: str = "7") -> str:
+    refs = (f"refs/remotes/origin/{branch}", f"refs/heads/{branch}")
+    head = next(sha for ref in refs if (sha := _verified_ref(repo, ref)))
+    record_stage4_approval(ctx, head, pr_number)
+    return head
+
+
+# why: a repository with no origin execution ref would make the gate ask GitHub for the pull request head
+@contextmanager
+def approved_at_execution_head(ctx: FlowContext, head: str = APPROVED_HEAD) -> Iterator[str]:
+    record_stage4_approval(ctx, head)
+    with patch("sandbox_executor.flow.review_restart._execution_head", return_value=head):
+        yield head
+
+
+def _verified_ref(repo: Path, ref: str) -> str:
+    res = subprocess.run(
+        ["git", "rev-parse", "--verify", "-q", ref], cwd=repo, capture_output=True, text=True, check=False
+    )
+    return res.stdout.strip() if res.returncode == 0 else ""
 
 
 def own_copy(template: SimpleNamespace, target: Path) -> SimpleNamespace:

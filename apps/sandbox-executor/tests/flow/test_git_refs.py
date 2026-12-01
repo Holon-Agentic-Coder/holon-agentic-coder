@@ -22,6 +22,7 @@ from sandbox_executor.flow import (
 from sandbox_executor.flow.git_refs import _append_ledger_row
 from sandbox_executor.git import run_git as real_run_git
 
+from tests.calibrate_scenarios import approved_at_execution_head
 from tests.flow.github.fake_github import FakeGitHub, ci_checks_payload
 from tests.flow.helpers import (
     _REAL_RESOLVE_REVIEWED_TARGET,
@@ -250,7 +251,10 @@ class TestStageTargetsIgnoreOperatorHead:
         ctx.execution_branch = ctx.execution_branch.replace("/E-", "/E-missing-")
         status_before = _git(host, "status", "--porcelain")
 
-        with patch("sandbox_executor.flow.stages.calibrate.run_calibrate") as mock_calibrate:
+        with (
+            approved_at_execution_head(ctx),
+            patch("sandbox_executor.flow.stages.calibrate.run_calibrate") as mock_calibrate,
+        ):
             res = run_calibrate_stage(ctx)
 
         assert res.status == StageStatus.FAILED

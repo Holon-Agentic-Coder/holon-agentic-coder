@@ -102,6 +102,7 @@ class _Run:
         self.plan_tip = _git(seed, "rev-parse", "HEAD").strip()
         self.workspace = os.path.join(self.root, "workspace")
         _git(self.root, "clone", "-q", "--branch", PLAN, bare, self.workspace)
+        self.notes_formatter: Callable[[str, str], bool] = MagicMock(return_value=False)
 
     def main(
         self, first_turn: Callable[[str, str], None], *, breach: BudgetBreach | None = None, returncode: int = 0
@@ -132,6 +133,7 @@ class _Run:
             patch.object(executor, "workspace_mounted", return_value=True),
             patch.object(executor, "run_turn", side_effect=fake_run_turn),
             patch.object(executor, "get_runner", return_value=runner),
+            patch.object(executor, "format_execution_notes", self.notes_formatter),
             patch("sys.argv", ["executor.py", PLAN, "antigravity-agent", "gemini-3.5-flash"]),
             contextlib.redirect_stdout(stdout),
             contextlib.redirect_stderr(stderr),
@@ -326,6 +328,7 @@ SUCCESS_STDOUT = [
     "Running: git diff --name-only --no-renames -z <sha> --",
     "Running: git ls-files --others --exclude-standard -z",
     "Running: git status --porcelain",
+    "Running: git diff --name-only --diff-filter=d <sha> HEAD -- *.md",
     "Running: git add holon-knowledge/ledger/pending/executions",
     "Running: git add -A",
     "Running: git status --short",
@@ -351,6 +354,7 @@ SUCCESS_STDERR = [""]
 SALVAGE_STDOUT = [
     *_BRANCH_START_STDOUT,
     "Running: git status --porcelain",
+    "Running: git diff --name-only --diff-filter=d <sha> HEAD -- *.md",
     "Running: git add -A -- . :(exclude)holon-knowledge/ledger/executions.jsonl "
     ":(exclude)holon-knowledge/ledger/pending :(exclude)executions/E-<id>.md",
     "Running: git diff --cached --quiet",

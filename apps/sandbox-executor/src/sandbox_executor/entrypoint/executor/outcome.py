@@ -7,7 +7,6 @@ from typing import Any
 import sandbox_executor.entrypoint.executor as executor_facade
 from sandbox_executor.artefacts import ArtefactReport
 from sandbox_executor.budgets import BudgetBreach
-from sandbox_executor.entrypoint.changed_markdown import changed_markdown_files
 from sandbox_executor.entrypoint.empty_diff_excerpt import report_empty_diff_output
 from sandbox_executor.entrypoint.execution_workspace import format_skipped_scratch_message, unstage_sidecar_scratch
 from sandbox_executor.entrypoint.executor.commands import _entrypoint_git_runner, _get_repo, is_action_logging_enabled
@@ -159,30 +158,46 @@ class CheckWorkSteps:
             print(f"Error: {self.summary}", file=sys.stderr)
             report_empty_diff_output(self.failure_reason, self.agent_output_text, self.agent_output_bytes)
 
+    def _markdown_to_converge(self) -> list[str]:
+        md_files = executor_facade.markdown_to_format(self.repo, self.plan_tip)
+        return [md_file for md_file in md_files if md_file != self.notes_rel]
+
+    def _format_own_notes(self) -> list[str]:
+        if not self.notes_rel or not os.path.isfile(self.notes_path):
+            return []
+        return [self.notes_rel] if executor_facade.format_execution_notes(self.notes_rel, self.repo_dir) else []
+
+    def _record_markdown_formatting(self, md_files: list[str]) -> None:
+        if not md_files or not is_action_logging_enabled(self.intent_data):
+            return
+        with suppress_ledger_failures():
+            executor_facade.append_action_record(
+                self.executions_ledger,
+                ActionRecord(
+                    action_id=generate_action_id(),
+                    execution_id=self.exec_id,
+                    event_type="doc_update",
+                    action=f"Formatted {len(md_files)} markdown files with prettier",
+                    category="doc",
+                    labels=["formatting", "prettier"],
+                    target=", ".join(md_files[:_MAX_ACTION_TARGET_MD_FILES]),
+                    outcome="success",
+                    action_origin=self.action_origin,
+                ),
+            )
+
     def _converge_markdown(self) -> None:
+        formatted: list[str] = []
         try:
-            if md_files := changed_markdown_files(self.repo):
+            if md_files := self._markdown_to_converge():
                 executor_facade.converge_prettier(md_files, repo_dir=self.repo_dir)
-                if is_action_logging_enabled(self.intent_data):
-                    with suppress_ledger_failures():
-                        executor_facade.append_action_record(
-                            self.executions_ledger,
-                            ActionRecord(
-                                action_id=generate_action_id(),
-                                execution_id=self.exec_id,
-                                event_type="doc_update",
-                                action=f"Formatted {len(md_files)} markdown files with prettier",
-                                category="doc",
-                                labels=["formatting", "prettier"],
-                                target=", ".join(md_files[:_MAX_ACTION_TARGET_MD_FILES]),
-                                outcome="success",
-                                action_origin=self.action_origin,
-                            ),
-                        )
+                formatted.extend(md_files)
         except LedgerRewriteError:
             raise
         except Exception as e:
             print(f"Warning: Prettier formatting failed: {redact_agent_secrets(str(e))}", file=sys.stderr)
+        formatted.extend(self._format_own_notes())
+        self._record_markdown_formatting(formatted)
 
     def salvage(self) -> None:
         if self.exec_status != "success" and self.plan_tip:

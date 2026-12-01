@@ -39,6 +39,8 @@ from sandbox_executor.entrypoint.agent_output_block import get_agent_log_byte_bu
 from sandbox_executor.entrypoint.agent_output_block import prepare_agent_output_block as prepare_agent_output_block
 from sandbox_executor.entrypoint.agent_output_block import sanitize_agent_output as sanitize_agent_output
 from sandbox_executor.entrypoint.changed_markdown import changed_markdown_files as changed_markdown_files
+from sandbox_executor.entrypoint.changed_markdown import committed_markdown_files as committed_markdown_files
+from sandbox_executor.entrypoint.changed_markdown import markdown_to_format as markdown_to_format
 from sandbox_executor.entrypoint.empty_diff_excerpt import report_empty_diff_output as report_empty_diff_output
 from sandbox_executor.entrypoint.execution_args import ExecutionArgs as ExecutionArgs
 from sandbox_executor.entrypoint.execution_args import _parse_review_finding_ids as _parse_review_finding_ids
@@ -88,6 +90,7 @@ from sandbox_executor.entrypoint.sync_conflict import SyncConflictMessage as Syn
 from sandbox_executor.entrypoint.sync_conflict import record_sync_failure as record_sync_failure
 from sandbox_executor.entrypoint.sync_conflict import superseding_failure_row as superseding_failure_row
 from sandbox_executor.entrypoint.taken_ids import taken_child_ids as taken_child_ids
+from sandbox_executor.execution_notes_format import format_execution_notes as format_execution_notes
 from sandbox_executor.formatting import converge_prettier as converge_prettier
 from sandbox_executor.git import GitRepository as GitRepository
 from sandbox_executor.ledger import ActionRecord as ActionRecord

@@ -21,3 +21,16 @@ def changed_markdown_files(repo: Any) -> list[str]:
         if file_path.endswith(".md"):
             md_files.append(file_path)
     return md_files
+
+
+def committed_markdown_files(repo: Any, base: str | None) -> list[str]:
+    if not base:
+        return []
+    diff_res = repo.run(["diff", "--name-only", "--diff-filter=d", base, "HEAD", "--", "*.md"], check=False)
+    if diff_res.returncode != 0:
+        return []
+    return [line.strip() for line in diff_res.stdout.splitlines() if line.strip()]
+
+
+def markdown_to_format(repo: Any, base: str | None) -> list[str]:
+    return list(dict.fromkeys([*changed_markdown_files(repo), *committed_markdown_files(repo, base)]))

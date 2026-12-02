@@ -6,7 +6,7 @@ import unittest
 from collections.abc import Iterator
 
 import pytest
-from sandbox_executor import plan_artifact_format
+from sandbox_executor import formatting, plan_artifact_format
 from sandbox_executor.decomposition_rule import (
     DECISION_DECOMPOSED,
     DecompositionDecision,
@@ -24,7 +24,16 @@ from tests.test_plan_artifact_format import (
     python_fence,
     python_fence_body,
 )
-from tests.test_planner import INTENT, VALID_PLAN, _PlannerHarness, write_file
+from tests.test_planner import (
+    ALIGNED_STEP_TABLE,
+    INTENT,
+    MISALIGNED_STEP_TABLE,
+    VALID_PLAN,
+    _PlannerHarness,
+    align_step_table,
+    passes_repository_prettier_table_check,
+    write_file,
+)
 
 OVERALL_METRICS = {"p_success": 0.8, "entropy": 2.5, "impact": 10.0, "cost": 0.5, "learning_value": 0.5, "ev": 7.0}
 PLAN_WITH_OVERLONG_FENCE = (
@@ -33,6 +42,10 @@ PLAN_WITH_OVERLONG_FENCE = (
     + python_fence(OVERLONG_STATEMENT)
     + "\n## Touch Set\n\n- `src/validator.py` symbols: validate\n- `tests/test_validator.py`\n"
     + "\n## Sub-intent list\n\n- Add the validator module\n- Document the write protocol\n"
+)
+
+PLAN_WITH_OVERLONG_FENCE_AND_MISALIGNED_TABLE = PLAN_WITH_OVERLONG_FENCE.replace(
+    ALIGNED_STEP_TABLE, MISALIGNED_STEP_TABLE, 1
 )
 
 
@@ -84,14 +97,14 @@ def test_plan_row_fields_are_read_from_the_formatted_plan(harness: _RuffConfigur
     assert {metric: row[metric] for metric in OVERALL_METRICS} == pytest.approx(OVERALL_METRICS)
 
 
-def test_fence_formatter_runs_after_prettier_and_before_the_ledger_append(
+def test_fence_formatter_runs_before_prettier_and_before_the_ledger_append(
     harness: _RuffConfiguredHarness, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    real_format_plan_artifact = planner.format_plan_artifact
+    real_format_plan_artifact = formatting.format_plan_artifact
     stages_seen: list[str] = []
     state_at_format_call: dict[str, object] = {}
 
-    def prettier_stand_in(_files: list[str], repo_dir: str) -> None:
+    def prettier_stand_in(_plan_rel: str, repo_dir: str) -> None:
         stages_seen.append("prettier")
 
     def recording_format(artifact_rel: str, repo_dir: str) -> FenceFormatOutcome:
@@ -101,14 +114,34 @@ def test_fence_formatter_runs_after_prettier_and_before_the_ledger_append(
         return real_format_plan_artifact(artifact_rel, repo_dir)
 
     harness.converge_side_effect = prettier_stand_in
-    monkeypatch.setattr(planner, "format_plan_artifact", recording_format)
+    monkeypatch.setattr(formatting, "format_plan_artifact", recording_format)
     harness.run()
 
     assert harness.exit_code == 0, harness.stderr
-    assert stages_seen == ["prettier", "fence format"]
+    assert stages_seen == ["fence format", "prettier"]
+    assert harness.prettier_calls[-1][0] == "--check"
     assert state_at_format_call == {"plan_rows": [], "git_add_commands": []}
     assert len(harness.ledger_lines("plans.jsonl")) == 1
     assert harness.committed()
+
+
+def test_plan_with_an_overlong_fence_and_a_misaligned_table_is_committed_clean() -> None:
+    harness = _RuffConfiguredHarness(unittest.TestCase(), [write_file(PLAN_WITH_OVERLONG_FENCE_AND_MISALIGNED_TABLE)])
+    harness.converge_side_effect = align_step_table
+    harness.prettier_check = passes_repository_prettier_table_check
+    harness.run()
+
+    try:
+        assert harness.exit_code == 0, harness.stderr
+        assert harness.committed()
+        plan_rel = harness.plan_row()["plan_file"]
+        committed_plan = harness.committed_plan()
+        assert passes_ruff_format_check(plan_rel, pathlib.Path(harness.repo_dir))
+        assert OVERLONG_STATEMENT not in committed_plan
+        assert passes_repository_prettier_table_check(committed_plan)
+        assert harness.prettier_calls[-1] == ("--check", plan_rel, harness.repo_dir)
+    finally:
+        harness.cleanup()
 
 
 @pytest.fixture

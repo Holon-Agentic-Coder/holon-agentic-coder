@@ -3,6 +3,7 @@ import json
 import os
 import pathlib
 import re
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -11,7 +12,9 @@ from contextlib import redirect_stderr, redirect_stdout
 from unittest.mock import MagicMock, patch
 
 import pytest
+from sandbox_executor import formatting
 from sandbox_executor.budgets import DEFAULT_ENTROPY_BUDGET, BudgetBreach
+from sandbox_executor.calibration_format import LINT_DOCS_PRETTIER, PRETTIER_PASSES
 from sandbox_executor.decomposition_rule import (
     DECISION_DECOMPOSED,
     DECISION_EXECUTE,
@@ -204,6 +207,8 @@ PARTIAL_PLAN = VALID_PLAN.replace(
     "",
 )
 
+REAL_WHICH = shutil.which
+
 INTENT = {
     "branch": "I-12345",
     "intent_id": "I-12345",
@@ -228,6 +233,23 @@ class _PlannerHarness:
         self.stdout = ""
         self.stderr = ""
         self.converge_side_effect = None
+        self.prettier_check = lambda _text: True
+        self.prettier_write_returncode = 0
+        self.npx_path = "/usr/bin/npx"
+        self.prettier_calls = []
+
+    def _which(self, name):
+        return self.npx_path if name == "npx" else REAL_WHICH(name)
+
+    def _repository_prettier(self, mode, plan_rel, repo_dir):
+        argv = [*LINT_DOCS_PRETTIER, mode, plan_rel]
+        self.prettier_calls.append((mode, plan_rel, repo_dir))
+        if mode == "--write":
+            if self.prettier_write_returncode == 0 and self.converge_side_effect is not None:
+                self.converge_side_effect(plan_rel, repo_dir)
+            return subprocess.CompletedProcess(argv, self.prettier_write_returncode, stdout="", stderr="[error] boom\n")
+        passes = self.prettier_check(pathlib.Path(repo_dir, plan_rel).read_text(encoding="utf-8"))
+        return subprocess.CompletedProcess(argv, 0 if passes else 1, stdout="" if passes else f"[warn] {plan_rel}\n")
 
     def _fake_run_cmd(self, args, cwd=None, env=None, check=True):
         self.git_cmds.append(list(args))
@@ -272,7 +294,8 @@ class _PlannerHarness:
             patch.object(planner, "get_runner", return_value=runner),
             patch.object(planner, "run_cmd", side_effect=self._fake_run_cmd),
             patch.object(planner, "run_turn", side_effect=self._fake_run_turn),
-            patch.object(planner, "converge_prettier", side_effect=self.converge_side_effect) as self.mock_converge,
+            patch.object(formatting, "_repository_prettier", side_effect=self._repository_prettier),
+            patch.object(formatting.shutil, "which", side_effect=self._which),
             patch("sandbox_executor.flow.stage_conflicts.check_and_resolve_stage_conflicts"),
             redirect_stdout(out),
             redirect_stderr(err),
@@ -298,6 +321,23 @@ class _PlannerHarness:
         self.tmp.cleanup()
 
 
+ALIGNED_STEP_TABLE = (
+    "| metric         | value |\n| -------------- | ----- |\n| p_success_pred | 0.9   |\n| entropy_pred   | 1.0   |\n"
+)
+MISALIGNED_STEP_TABLE = "| metric | value |\n|---|---|\n| p_success_pred | 0.9 |\n| entropy_pred | 1.0 |\n"
+MISALIGNED_TABLE_PLAN = VALID_PLAN.replace(ALIGNED_STEP_TABLE, MISALIGNED_STEP_TABLE, 1)
+
+
+def align_step_table(plan_rel, repo_dir):
+    path = pathlib.Path(repo_dir) / plan_rel
+    aligned = path.read_text(encoding="utf-8").replace(MISALIGNED_STEP_TABLE, ALIGNED_STEP_TABLE)
+    path.write_text(aligned, encoding="utf-8")
+
+
+def passes_repository_prettier_table_check(text):
+    return MISALIGNED_STEP_TABLE not in text and ALIGNED_STEP_TABLE in text
+
+
 REMOTE_GIT_VERBS = {"clone", "fetch", "pull", "push", "ls-remote"}
 
 
@@ -311,6 +351,14 @@ def write_file(content, returncode=0, stdout="", breach=None):
             with open(watch_path, "w", encoding="utf-8") as f:
                 f.write(content)
         return TurnResult(returncode=returncode, stdout=stdout, breach=breach, stop_reason=None)
+
+    return turn
+
+
+def write_file_in_git_repo(content):
+    def turn(cmd, watch_path):
+        subprocess.run(["git", "init", "-q", str(pathlib.Path(watch_path).parents[2])], check=True)
+        return write_file(content)(cmd, watch_path)
 
     return turn
 
@@ -645,11 +693,52 @@ class TestPlannerMain(unittest.TestCase):
 
     def test_converges_prettier_on_plan_file(self):
         h = self.harness([write_file(VALID_PLAN)])
-        h.mock_converge.assert_called_once()
-        call_files = h.mock_converge.call_args[0][0]
-        self.assertEqual(len(call_files), 1)
-        self.assertTrue(call_files[0].startswith("plans/I-12345/P-") and call_files[0].endswith(".md"))
-        self.assertEqual(h.mock_converge.call_args[1].get("repo_dir"), h.repo_dir)
+        self.assertEqual([mode for mode, _, _ in h.prettier_calls], ["--write", "--check"])
+        self.assertEqual(len({plan_rel for _, plan_rel, _ in h.prettier_calls}), 1)
+        plan_rel = h.prettier_calls[0][1]
+        self.assertTrue(plan_rel.startswith("plans/I-12345/P-") and plan_rel.endswith(".md"))
+        self.assertEqual({repo_dir for _, _, repo_dir in h.prettier_calls}, {h.repo_dir})
+
+    def test_misaligned_table_is_committed_prettier_clean(self):
+        h = _PlannerHarness(self, [write_file(MISALIGNED_TABLE_PLAN)])
+        h.converge_side_effect = align_step_table
+        h.prettier_check = passes_repository_prettier_table_check
+        h.run()
+        self.addCleanup(h.cleanup)
+        self.assertEqual(h.exit_code, 0, h.stderr)
+        self.assertTrue(h.committed())
+        row, plan_content = self.committed_plan(h)
+        self.assertTrue(passes_repository_prettier_table_check(plan_content))
+        self.assertEqual(h.prettier_calls[-1], ("--check", row["plan_file"], h.repo_dir))
+
+    def test_prettier_failure_stops_stage_2_with_a_named_cause(self):
+        failures = {
+            "npx missing": ("npx_path", None, "npx is not on PATH"),
+            "write fails": ("prettier_write_returncode", 2, "write exited 2"),
+            "check never passes": ("prettier_check", lambda _text: False, "check exited 1"),
+        }
+        for label, (attribute, value, reason) in failures.items():
+            with self.subTest(label):
+                h = _PlannerHarness(self, [write_file_in_git_repo(VALID_PLAN)])
+                setattr(h, attribute, value)
+                h.run()
+                self.addCleanup(h.cleanup)
+                self.assertEqual(h.exit_code, 1)
+                self.assertIn("failed the repository Prettier check", h.stderr)
+                self.assertIn(reason, h.stderr)
+                detail = (pathlib.Path(h.repo_dir) / PLAN_FAILURE_DETAIL_REL).read_text()
+                self.assertIn("failed the repository Prettier check", detail)
+                self.assertEqual(h.ledger_lines("plans.jsonl"), [])
+                self.assertFalse(h.committed())
+                self.assertEqual(list((pathlib.Path(h.repo_dir) / "plans").rglob("P-*.md")), [])
+
+    def test_prettier_check_retries_up_to_the_bounded_passes(self):
+        h = _PlannerHarness(self, [write_file(VALID_PLAN)])
+        h.prettier_check = lambda _text: False
+        h.run()
+        self.addCleanup(h.cleanup)
+        self.assertEqual(h.exit_code, 1)
+        self.assertEqual(len(h.prettier_calls), 2 * PRETTIER_PASSES)
 
     def committed_plan(self, h):
         row = h.ledger_lines("plans.jsonl")[0]
@@ -679,8 +768,8 @@ class TestPlannerMain(unittest.TestCase):
         # why: Prettier runs before the ledger append, so the recorded list is parsed from the committed file
         listed = VALID_PLAN + "\n## Sub-intent list\n\n- Add the validator module\n"
 
-        def rewrap(files, repo_dir):
-            path = pathlib.Path(repo_dir) / files[0]
+        def rewrap(plan_rel, repo_dir):
+            path = pathlib.Path(repo_dir) / plan_rel
             path.write_text(path.read_text().replace("- Add the validator module", "- Add the validator\n  module"))
 
         h = _PlannerHarness(self, [write_file(listed)])

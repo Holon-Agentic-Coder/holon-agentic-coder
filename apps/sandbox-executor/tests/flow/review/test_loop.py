@@ -890,3 +890,63 @@ def test_the_same_red_check_on_a_green_target_stays_a_ci_finding_while_a_reviewe
 
     assert res["blocked_on"] is None
     assert sorted(resolver_calls[0]) == ["FIND-CI-001", "R1-F1"]
+
+
+_PENDING_CI = {"all_passed": False, "passed": 0, "failed": 0, "pending": 1, "total": 1, "source": "github_cli"}
+
+
+def _loop_over_pending_ci(tmp_path, **kwargs):
+    from sandbox_executor.flow.review import ci_inspection
+
+    pending = {**_PENDING_CI, "checks": ci_checks_payload(pending=1)}
+    with (
+        _LoopStubs(ci=_PENDING_CI),
+        patch.object(ci_inspection, "settle_pending_ci", return_value=(pending, None)) as settle,
+    ):
+        res = run_review_loop(
+            _ensemble_ctx(tmp_path),
+            target=EXEC_TARGET,
+            max_iterations=1,
+            run_ensemble_fn=FakeEnsemble(),
+            skip_post=True,
+            clock=lambda: 0.0,
+            sleep=lambda _s: None,
+            **kwargs,
+        )
+    return res, settle
+
+
+def test_a_skip_post_container_deferring_ci_never_settles_pending_ci(tmp_path):
+    res, settle = _loop_over_pending_ci(tmp_path, defer_ci_settle=True)
+
+    settle.assert_not_called()
+    assert res["ci_checks"]["pending"] == 1
+    assert res["consensus"]["approved"] is False
+
+
+def test_a_loop_without_deferral_still_settles_pending_ci(tmp_path):
+    _res, settle = _loop_over_pending_ci(tmp_path)
+
+    settle.assert_called_once()
+
+
+@pytest.mark.parametrize(("flags", "deferred"), [(["--skip-post"], True), ([], False)])
+def test_the_container_entrypoint_defers_ci_settling_only_under_skip_post(tmp_path, flags, deferred):
+    import sys
+
+    from sandbox_executor.entrypoint.review_loop import main as review_loop_main
+
+    (tmp_path / ".git").mkdir()
+    argv = ["review_loop", EXEC_TARGET, f"--target-worktree={tmp_path}", "--dry-run", *flags]
+    prepared = ReviewTarget(raw=EXEC_TARGET, head_branch=EXEC_TARGET, head_sha="a" * 40)
+    with (
+        patch.object(sys, "argv", argv),
+        patch("sandbox_executor.entrypoint.review_loop.check_and_resolve_stage_conflicts"),
+        patch("sandbox_executor.entrypoint.review_loop._prepare_workspace", return_value=prepared),
+        patch("sandbox_executor.entrypoint.review_loop.run_review_loop", return_value={"consensus": {}}) as loop,
+        pytest.raises(SystemExit),
+    ):
+        review_loop_main()
+
+    assert loop.call_args.kwargs["defer_ci_settle"] is deferred
+    assert loop.call_args.kwargs["skip_post"] is deferred

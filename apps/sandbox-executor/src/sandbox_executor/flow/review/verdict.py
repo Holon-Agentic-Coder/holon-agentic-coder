@@ -68,8 +68,7 @@ def _container_verdict_blockers(
 ) -> list[str]:
     if container_verdict is None or container_verdict is ConsensusVerdict.APPROVED:
         return []
-    # why: a --skip-post container defers pending CI to the host gate, so its CHANGES_REQUESTED over a clean
-    # ensemble means CI was still pending, not that a reviewer objected
+    # why: a --skip-post container leaves pending CI to the host, so CHANGES_REQUESTED here is no objection
     clean_ensemble = bool(reviewers) and not objections and not not_approved_verdicts(reviewers)
     if container_verdict is ConsensusVerdict.CHANGES_REQUESTED and clean_ensemble:
         return []

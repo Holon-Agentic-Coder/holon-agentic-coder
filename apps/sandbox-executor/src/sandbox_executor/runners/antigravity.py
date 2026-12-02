@@ -1,10 +1,17 @@
 from __future__ import annotations
 
+import functools
 import os
+import re
+import shutil
+import subprocess
 import sys
 
 from sandbox_executor.runners.spec import VALID_EFFORT_LEVELS, ModelCapability, RunnerSpec, has_api_key
 
+# why: discovery runs while agent_defaults is imported, so every CLI start pays this bound when agy is slow.
+_AGY_MODELS_TIMEOUT_SECONDS = 5
+_GEMINI_MODEL_ID = re.compile(r"gemini-[a-z0-9][a-z0-9.\-]*", re.IGNORECASE)
 _ANTIGRAVITY_CLI_CONTAINER_DIR = "/home/holon/.gemini/antigravity-cli"
 _CONTAINER_GEMINI_PATHS = (_ANTIGRAVITY_CLI_CONTAINER_DIR, "/home/holon/.gemini")
 _HOME_GEMINI_PATHS = ("~/.gemini/antigravity-cli", "~/.gemini")
@@ -76,33 +83,74 @@ def _session_mounts(home: str) -> list[str]:
     return []
 
 
-def _coordinate_gemini_effort(canonical: str, effort: str | None) -> tuple[str, str | None]:
-    eff = effort.strip().lower() if effort and effort.strip() else None
+def _requested_effort(effort: str | None) -> str | None:
+    requested = (effort or "").strip().lower()
+    return requested if requested in VALID_EFFORT_LEVELS else None
 
-    inferred_effort = None
-    base = canonical
+
+def _split_effort_suffix(model: str) -> tuple[str, str | None]:
     for level in VALID_EFFORT_LEVELS:
         suffix = f"-{level}"
-        if canonical.endswith(suffix):
-            inferred_effort = level
-            base = canonical[: -len(suffix)]
-            break
-
-    if eff in VALID_EFFORT_LEVELS:
-        return f"{base}-{eff}", eff
-    if inferred_effort:
-        return canonical, inferred_effort
-    return canonical, None
+        if model.endswith(suffix):
+            return model[: -len(suffix)], level
+    return model, None
 
 
-def _gemini_capability(canonical_model: str, alias: str) -> ModelCapability:
+def _coordinate_gemini_effort(canonical: str, effort: str | None) -> tuple[str, str | None]:
+    base, suffix_level = _split_effort_suffix(canonical)
+    requested = _requested_effort(effort)
+    if requested is not None:
+        return f"{base}-{requested}", requested
+    return canonical, suffix_level
+
+
+def _gemini_capability(canonical_model: str, *aliases: str) -> ModelCapability:
     return ModelCapability(
         runner="antigravity-agent",
         canonical_model=canonical_model,
-        aliases=[alias],
+        aliases=list(aliases),
         effort_levels=list(VALID_EFFORT_LEVELS),
         fallback_tier="Primary (Cloud/CLI)",
     )
+
+
+def _listed_gemini_model_ids(listing: str) -> tuple[str, ...]:
+    first_tokens = (line.split()[0].lower() for line in listing.splitlines() if line.split())
+    return tuple(dict.fromkeys(token for token in first_tokens if _GEMINI_MODEL_ID.fullmatch(token)))
+
+
+@functools.cache
+def _agy_listed_models() -> tuple[str, ...]:
+    if shutil.which("agy") is None:
+        return ()
+    try:
+        completed = subprocess.run(
+            ["agy", "models"],
+            capture_output=True,
+            text=True,
+            timeout=_AGY_MODELS_TIMEOUT_SECONDS,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return ()
+    if completed.returncode != 0:
+        return ()
+    return _listed_gemini_model_ids(completed.stdout)
+
+
+def _known_model_ids(capabilities: tuple[ModelCapability, ...]) -> set[str]:
+    known: set[str] = set()
+    for capability in capabilities:
+        canonical = capability.canonical_model.lower()
+        known.add(canonical)
+        known.update(f"{canonical}-{level}" for level in capability.effort_levels)
+    return known
+
+
+def _discover_antigravity_models(spec: RunnerSpec) -> tuple[ModelCapability, ...]:
+    known = _known_model_ids(spec.model_capabilities)
+    unseen = (model_id for model_id in _agy_listed_models() if model_id not in known)
+    return (*spec.model_capabilities, *(_gemini_capability(model_id) for model_id in unseen))
 
 
 # why: historical records and default_model still name the gemini-3.8-flash family, so it stays valid next to gemini-4.
@@ -125,6 +173,7 @@ SPEC = RunnerSpec(
     credential_check=_check_credentials,
     model_capabilities=ANTIGRAVITY_FALLBACK_CAPABILITIES,
     model_normalizer=_coordinate_gemini_effort,
+    model_discovery_hook=_discover_antigravity_models,
     provider_api_key_env_vars=("AGY_USER_TOKEN", "GOOGLE_API_KEY", "GEMINI_API_KEY"),
     session_detection_paths=_SESSION_DETECTION_PATHS,
     harness_markers=(("AGY_", "prefix"), ("ANTIGRAVITY_", "prefix")),

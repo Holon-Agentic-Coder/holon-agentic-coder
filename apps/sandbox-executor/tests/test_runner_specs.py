@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 from sandbox_executor import claude_keychain
-from sandbox_executor.agent_defaults import normalise_model_and_effort
+from sandbox_executor.agent_defaults import is_valid_model_for_runner, normalise_model_and_effort
 from sandbox_executor.launcher import antigravity_mounts as launcher_antigravity_mounts
 from sandbox_executor.launcher import pi_mounts as launcher_pi_mounts
 from sandbox_executor.launcher.mounts import get_agent_session_mounts
@@ -222,7 +222,21 @@ def test_pi_accepts_models_json_in_pi_coding_agent_dir(
     assert RUNNER_SPECS["pi"].check_credentials() is None
 
 
+@pytest.fixture
+def no_agy(monkeypatch: pytest.MonkeyPatch):
+    antigravity_runner._agy_listed_models.cache_clear()
+    monkeypatch.setattr(antigravity_runner.shutil, "which", lambda name: None)
+    yield
+    antigravity_runner._agy_listed_models.cache_clear()
+
+
+def _stub_agy_models(monkeypatch: pytest.MonkeyPatch, run) -> None:
+    monkeypatch.setattr(antigravity_runner.shutil, "which", lambda name: "/usr/bin/agy")
+    monkeypatch.setattr(antigravity_runner.subprocess, "run", run)
+
+
 @pytest.mark.parametrize("agent_id", list(RUNNER_SPECS))
+@pytest.mark.usefixtures("no_agy")
 def test_every_spec_discovers_its_declared_models(agent_id: str) -> None:
     spec = RUNNER_SPECS[agent_id]
     discovered = spec.discovered_models()
@@ -254,6 +268,11 @@ def test_model_discovery_hook_replaces_declared_capabilities() -> None:
         ("gemini-3.8-flash-medium", None, ("gemini-3.8-flash-medium", "medium")),
         ("gemini-3.8-flash-medium", " LOW ", ("gemini-3.8-flash-low", "low")),
         ("gemini-3.8-flash-high", "unknown", ("gemini-3.8-flash-high", "high")),
+        ("gemini-4-neon", None, ("gemini-4-neon", None)),
+        ("gemini-4-neon-high", "LOW ", ("gemini-4-neon-low", "low")),
+        ("gemini-4-neon", "max", ("gemini-4-neon", None)),
+        ("gemini-4-neon-medium", None, ("gemini-4-neon-medium", "medium")),
+        ("gemini-4-carbon", "high", ("gemini-4-carbon-high", "high")),
     ],
 )
 def test_antigravity_spec_coordinates_model_and_effort(
@@ -435,3 +454,80 @@ def test_next_fallback_model_stops_at_the_last_rung_and_off_ladder() -> None:
     assert next_fallback_model("claude-agent", "claude-haiku-4-5") is None
     assert next_fallback_model("antigravity-agent", "gemini-3.8-flash-medium") is None
     assert next_fallback_model("pi-agent", "local-model") is None
+
+
+@pytest.mark.usefixtures("no_agy")
+def test_antigravity_fallback_covers_gemini_4_and_legacy_flash_models() -> None:
+    canonical = {cap.canonical_model for cap in RUNNER_SPECS["antigravity"].discovered_models()}
+    assert {
+        "gemini-3.8-flash",
+        "gemini-3.8-flash-medium",
+        "gemini-3.8-flash-high",
+        "gemini-4-neon",
+        "gemini-4-argon",
+        "gemini-4-carbon",
+        "gemini-4-hydrogen",
+    } <= canonical
+    assert set(ANTIGRAVITY_LADDER) <= canonical
+
+
+@pytest.mark.parametrize(
+    ("model", "expected"),
+    [
+        ("neon", ("gemini-4-neon", None)),
+        ("carbon", ("gemini-4-carbon", None)),
+        ("hydrogen", ("gemini-4-hydrogen", None)),
+        ("gemini-4-neon-high", ("gemini-4-neon-high", "high")),
+    ],
+)
+def test_antigravity_resolves_gemini_4_aliases_without_inventing_effort(
+    model: str, expected: tuple[str, str | None]
+) -> None:
+    assert normalise_model_and_effort("antigravity", model) == expected
+
+
+@pytest.mark.parametrize(
+    "model", ["gemini-4-neon", "gemini-4-neon-high", "gemini-4-carbon-low", "gemini-4-hydrogen", "neon"]
+)
+def test_antigravity_accepts_gemini_4_models(model: str) -> None:
+    assert is_valid_model_for_runner("antigravity-agent", model)
+
+
+@pytest.mark.usefixtures("no_agy")
+def test_antigravity_discovery_adds_listed_gemini_models(monkeypatch: pytest.MonkeyPatch) -> None:
+    listing = "MODEL  DESCRIPTION\ngemini-4-neon  default\ngemini-4-neon-pro  new\nwarning: gemini-x is slow\n\n"
+    calls: list[list[str]] = []
+
+    def run(cmd: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        calls.append(cmd)
+        return subprocess.CompletedProcess(cmd, 0, stdout=listing, stderr="")
+
+    _stub_agy_models(monkeypatch, run)
+    spec = RUNNER_SPECS["antigravity"]
+    discovered = spec.discovered_models()
+    assert discovered[: len(spec.model_capabilities)] == spec.model_capabilities
+    assert [cap.canonical_model for cap in discovered[len(spec.model_capabilities) :]] == ["gemini-4-neon-pro"]
+    spec.discovered_models()
+    assert calls == [["agy", "models"]]
+
+
+@pytest.mark.parametrize(
+    "outcome",
+    [
+        subprocess.TimeoutExpired(["agy", "models"], 5),
+        OSError("agy vanished"),
+        subprocess.CompletedProcess(["agy", "models"], 1, stdout="gemini-4-neon-pro\n", stderr="auth required"),
+    ],
+)
+@pytest.mark.usefixtures("no_agy")
+def test_antigravity_discovery_falls_back_when_agy_fails(
+    monkeypatch: pytest.MonkeyPatch, outcome: BaseException | subprocess.CompletedProcess[str]
+) -> None:
+    def run(cmd: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        if isinstance(outcome, BaseException):
+            raise outcome
+        return outcome
+
+    _stub_agy_models(monkeypatch, run)
+    spec = RUNNER_SPECS["antigravity"]
+    assert spec.discovered_models() == spec.model_capabilities

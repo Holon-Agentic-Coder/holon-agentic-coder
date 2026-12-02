@@ -74,7 +74,9 @@ def test_antigravity_gemini_models_and_effort_levels_preserved() -> None:
 
     # Test capabilities count and effort levels
     caps = get_model_capabilities("antigravity-agent")
-    assert len(caps) == 3
+    assert {"gemini-3.8-flash", "gemini-3.8-flash-medium", "gemini-3.8-flash-high"} <= {
+        cap.canonical_model for cap in caps
+    }
     for cap in caps:
         assert cap.effort_levels == ["low", "medium", "high"]
 

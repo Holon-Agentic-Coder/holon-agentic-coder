@@ -16,6 +16,15 @@ from sandbox_executor.agent_defaults import (
 )
 from sandbox_executor.preflight import PreflightResult, PreflightStatus
 
+ANTIGRAVITY_EXPECTED_MODELS = {
+    "gemini-3.8-flash",
+    "gemini-3.8-flash-medium",
+    "gemini-3.8-flash-high",
+    "gemini-4-neon",
+    "gemini-4-carbon",
+    "gemini-4-hydrogen",
+}
+
 
 def test_models_command_table_display(capsys: pytest.CaptureFixture[str]) -> None:
     """Verify that holon models executes real CLI dispatch and prints a formatted table."""
@@ -72,6 +81,7 @@ def test_models_agent_filtering_antigravity(capsys: pytest.CaptureFixture[str]) 
     assert "gemini-3.8-flash" in out
     assert "gemini-3.8-flash-medium" in out
     assert "gemini-3.8-flash-high" in out
+    assert "gemini-4-neon" in out
     assert "low, medium, high" in out
 
     assert "claude-agent" not in out
@@ -169,7 +179,7 @@ def test_models_json_filtered_agent(capsys: pytest.CaptureFixture[str]) -> None:
     captured = capsys.readouterr()
     data = json.loads(captured.out)
 
-    assert len(data) == 3
+    assert {entry["canonical_model"] for entry in data} >= ANTIGRAVITY_EXPECTED_MODELS
     for entry in data:
         assert entry["runner"] == "antigravity-agent"
         assert entry["effort_levels"] == ["low", "medium", "high"]
@@ -327,6 +337,25 @@ def test_doctor_shows_canonical_model_and_alias_in_text_and_json(capsys: pytest.
     assert "fable" in payload["model"]["reason"]
 
 
+@pytest.mark.parametrize("model_flag", ["gemini-4-neon", "neon"])
+def test_doctor_accepts_gemini_4_neon_for_antigravity(capsys: pytest.CaptureFixture[str], model_flag: str) -> None:
+    ok_probe = PreflightResult(
+        status=PreflightStatus.OK,
+        agent="antigravity-agent",
+        model="gemini-4-neon",
+        image="holon/agent-antigravity",
+        exit_code=0,
+        output_excerpt="OK",
+        hint="",
+    )
+    with patch("sandbox_executor.cli.doctor.run_preflight_probe", return_value=ok_probe) as probe:
+        with pytest.raises(SystemExit) as exc_info:
+            cli.main(["doctor", "--agent", "antigravity-agent", "--model", model_flag])
+        assert exc_info.value.code == 0
+    assert probe.call_args[0][:2] == ("antigravity-agent", "gemini-4-neon")
+    assert "Model resolved to gemini-4-neon" in capsys.readouterr().out
+
+
 def test_detect_runner_auth_status_safe_and_opaque() -> None:
     """Verify detect_runner_auth_status produces only known opaque status strings."""
     valid_statuses = {
@@ -339,4 +368,4 @@ def test_detect_runner_auth_status_safe_and_opaque() -> None:
     for cap in get_model_capabilities():
         status = detect_runner_auth_status(cap.runner)
         assert status in valid_statuses
-    assert len(get_available_models_for_runner("antigravity")) == 3
+    assert set(get_available_models_for_runner("antigravity")) >= ANTIGRAVITY_EXPECTED_MODELS

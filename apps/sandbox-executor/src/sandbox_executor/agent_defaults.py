@@ -11,10 +11,12 @@ logger = logging.getLogger(__name__)
 
 FALLBACK_AGENT = "antigravity-agent"
 
+# why: legacy defaults describe what produced historical records, so never follow runtime detection.
 LEGACY_DEFAULT_AGENT = "antigravity-agent"
 
 AGENT_IMAGE_MAPPING: dict[str, str] = {agent_id: spec.image for agent_id, spec in RUNNER_SPECS.items()}
 
+# why: a ticker is never reassigned or reused and has no fallback; a runner without one is omitted.
 AGENT_TICKERS: dict[str, str] = {
     agent_id: spec.ticker for agent_id, spec in RUNNER_SPECS.items() if spec.ticker is not None
 }
@@ -161,6 +163,7 @@ HARNESS_MARKERS: tuple[tuple[str, str, str], ...] = tuple(
     for marker, match_kind in spec.harness_markers
 )
 
+# why: these are credentials or user settings, never harness markers even when they match a prefix.
 NON_MARKER_VARS: frozenset[str] = frozenset().union(*(spec.non_marker_env_vars for spec in RUNNER_SPECS.values()))
 _CREDENTIAL_SUFFIXES: tuple[str, ...] = ("_KEY", "_TOKEN", "_SECRET", "_PASSWORD")
 _FALSY_VALUES = frozenset({"", "0", "false", "no", "off"})

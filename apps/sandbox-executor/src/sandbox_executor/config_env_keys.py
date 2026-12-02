@@ -89,6 +89,7 @@ DOCUMENTED_KEYS: tuple[tuple[str, str, str], ...] = (
     ),
 )
 
+# why: the host sets these per role container or a maintainer per run; a layer file never needs them.
 HOST_SET_KEYS: tuple[str, ...] = (
     "HOLON_ROLE",
     "HOLON_CONFIG_RESOLVED",

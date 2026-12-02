@@ -108,6 +108,7 @@ def _unresolved_ref_result(repo_dir: str, role: str, ref: str, candidates: list[
 def _local_mergeability(repo_dir: str, clean_branch: str, target_branch: str) -> dict[str, Any]:
     try:
         resolved_commits: dict[str, str] = {}
+        # why: merge-tree exits 1 for a conflict and for a bad ref alike, so both refs must resolve to commits first.
         for role, ref, candidates in _local_candidate_refs(repo_dir, clean_branch, target_branch):
             sha, rp_stderr = _resolve_commit_ref(repo_dir, ref)
             if sha is None:

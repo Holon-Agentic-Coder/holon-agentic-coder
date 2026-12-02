@@ -82,7 +82,7 @@ def _run_ruff_format_on_markdown(command_prefix: tuple[str, ...], artifact_rel: 
     return _run_ruff_format(command_prefix, artifact_rel, repo_dir, preview=True)
 
 
-def _is_markdown_file_inside(artifact_rel: str, repo_dir: str) -> bool:
+def is_markdown_file_inside(artifact_rel: str, repo_dir: str) -> bool:
     if os.path.isabs(artifact_rel) or os.pardir in artifact_rel.replace("\\", "/").split("/"):
         return False
     if not artifact_rel.endswith(MARKDOWN_SUFFIX):
@@ -94,7 +94,7 @@ def _is_markdown_file_inside(artifact_rel: str, repo_dir: str) -> bool:
     return os.path.realpath(artifact_path).startswith(resolved_repo_dir + os.sep)
 
 
-def _artifact_bytes(artifact_rel: str, repo_dir: str) -> bytes | None:
+def artifact_bytes(artifact_rel: str, repo_dir: str) -> bytes | None:
     try:
         with open(os.path.join(repo_dir, artifact_rel), "rb") as artifact_file:
             return artifact_file.read()
@@ -110,18 +110,18 @@ def _skipped_with_warning(artifact_rel: str, reason: str) -> FenceFormatOutcome:
 
 
 def format_plan_artifact(artifact_rel: str, repo_dir: str) -> FenceFormatOutcome:
-    if not _is_markdown_file_inside(artifact_rel, repo_dir):
+    if not is_markdown_file_inside(artifact_rel, repo_dir):
         return FenceFormatOutcome(artifact_rel, FenceFormatStatus.SKIPPED, "not a Markdown file inside the repository")
     command_prefix = _ruff_command_prefix()
     if not command_prefix:
         return _skipped_with_warning(artifact_rel, RUFF_NOT_FOUND_REASON)
-    bytes_before = _artifact_bytes(artifact_rel, repo_dir)
+    bytes_before = artifact_bytes(artifact_rel, repo_dir)
     if bytes_before is None:
         return _skipped_with_warning(artifact_rel, "the file could not be read")
     ruff_run = _run_ruff_format_on_markdown(command_prefix, artifact_rel, repo_dir)
     if not ruff_run.succeeded:
         return _skipped_with_warning(artifact_rel, ruff_run.error_text)
-    if _artifact_bytes(artifact_rel, repo_dir) == bytes_before:
+    if artifact_bytes(artifact_rel, repo_dir) == bytes_before:
         return FenceFormatOutcome(artifact_rel, FenceFormatStatus.UNCHANGED)
     return FenceFormatOutcome(artifact_rel, FenceFormatStatus.FORMATTED)
 
@@ -142,7 +142,7 @@ def format_own_plan_artifacts(repo_dir: str, flow_branch: str) -> tuple[FenceFor
     outcomes = tuple(
         format_plan_artifact(artifact, repo_dir)
         for artifact in _plan_artifacts_derived_from(flow_branch)
-        if is_own_plan_artifact(artifact, flow_branch) and _is_markdown_file_inside(artifact, repo_dir)
+        if is_own_plan_artifact(artifact, flow_branch) and is_markdown_file_inside(artifact, repo_dir)
     )
     formatted = [outcome.artifact for outcome in outcomes if outcome.status is FenceFormatStatus.FORMATTED]
     if formatted:

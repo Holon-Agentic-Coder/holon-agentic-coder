@@ -30,6 +30,7 @@ from sandbox_executor.entrypoint.review_verification import (
     verification_error,
 )
 from sandbox_executor.entrypoint.uv_lock import LockfileMismatchError, check_lockfile, frozen_env
+from sandbox_executor.execution_notes_format import format_own_execution_notes, resolver_stage_pathspec
 from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.review.delta_review_forwarding import load_forwarded_decision
 from sandbox_executor.flow.review.git_identity import _review_git_env
@@ -557,11 +558,13 @@ def _commit_resolution(
         run_cmd(reset_cmd, cwd=repo_dir, check=True)
     initial_head = pre_resolver_head or current_head
     budget_refusal = None if opts.dry_run else _restore_budget_config(repo_dir, opts.intent_data)
+    # why: the flow wrote its execution notes itself, so a hygiene failure on them is repaired here instead of looping
+    own_notes_formatted = not opts.dry_run and format_own_execution_notes(repo_dir, head_branch)
     status_proc = run_cmd(["git", "status", "--porcelain", *_RESOLVER_PATHSPEC], cwd=repo_dir, check=False)
     has_worktree_changes = bool((status_proc.stdout or "").strip())
     applied_items = [d for d in dispositions if d.disposition == "applied"]
 
-    if not applied_items or not has_worktree_changes:
+    if (not applied_items and not own_notes_formatted) or not has_worktree_changes:
         return dispositions, initial_head, False, False, budget_refusal
 
     if opts.dry_run:
@@ -579,7 +582,8 @@ def _commit_resolution(
     if not lint_ok or not tests_ok:
         return dispositions, initial_head, lint_ok, tests_ok, verify_err
 
-    run_cmd(["git", "add", "-A", *_RESOLVER_PATHSPEC], cwd=repo_dir, check=True)
+    stage_pathspec = resolver_stage_pathspec(head_branch, bool(applied_items), _RESOLVER_PATHSPEC)
+    run_cmd(["git", "add", "-A", *stage_pathspec], cwd=repo_dir, check=True)
     commit_cmd = ["git", "commit", "-m", _resolver_commit_message(iteration, applied_items)]
     _assert_safe_git_args(commit_cmd)
     # why: the review git identity reaches only the resolver commit, never the process environment

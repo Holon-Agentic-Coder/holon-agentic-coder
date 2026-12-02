@@ -29,6 +29,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from scripts.ci_bookkeeping_context import GateContext, _text, context_from, load_event
+from scripts.ci_bookkeeping_gate_job import with_gate_job_skips
 from scripts.ci_timing_gate import API_ROOT, build_request, default_opener
 
 COMPARE_FILE_CAP = 300  # the compare API lists at most 300 changed files, whatever the size of the diff
@@ -183,7 +184,7 @@ def list_jobs(client: GateClient, run_id: int) -> list[dict[str, object]]:
     jobs = answer.get("jobs")
     if not isinstance(jobs, list) or not all(isinstance(job, dict) for job in jobs):
         raise ValueError("the jobs answer has no job list")
-    return jobs
+    return with_gate_job_skips(jobs)
 
 
 @dataclass(frozen=True)

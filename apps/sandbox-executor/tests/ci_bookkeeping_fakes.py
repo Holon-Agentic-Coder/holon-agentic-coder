@@ -9,6 +9,7 @@ import urllib.request
 from collections.abc import Mapping
 
 from scripts.ci_bookkeeping_chain import FULL_RUN_STEP
+from scripts.ci_bookkeeping_gate_job import GATE_SKIP_STEP
 
 REPO = "acme/widgets"
 API = f"https://api.github.com/repos/{REPO}/"
@@ -17,6 +18,8 @@ BRANCH = "I-1-intent/P-1-plan/E-1-execution/_"
 WORKFLOW = "test-unit.yml"
 UNIT_JOB = "unit (ubuntu-latest)"
 MACOS_JOB = "unit (macos-latest)"
+MACOS_SHARD_1_JOB = "unit (macos-latest, shard 1 of 2)"
+GATE_JOB = "macOS gate"
 
 _COMPARE = re.compile(r"^compare/([^/?]+)\.\.\.([^/?]+)$")
 _RUNS = re.compile(r"^actions/workflows/([^/?]+)/runs\?(.+)$")
@@ -114,6 +117,19 @@ def cancelled_job(name: str = UNIT_JOB) -> dict[str, object]:
 
 def legacy_success_job(name: str = UNIT_JOB) -> dict[str, object]:
     return job(name)
+
+
+def job_skipped_at_job_level(name: str = MACOS_SHARD_1_JOB) -> dict[str, object]:
+    return {"name": name, "status": "completed", "conclusion": "skipped", "steps": []}
+
+
+def gate_job(skipped: bool) -> dict[str, object]:
+    steps = [
+        {"name": "Checkout repository", "conclusion": "success"},
+        {"name": "Bookkeeping gate (shard 1 of 2)", "conclusion": "success"},
+        {"name": GATE_SKIP_STEP, "conclusion": "success" if skipped else "skipped"},
+    ]
+    return {"name": GATE_JOB, "status": "completed", "conclusion": "success", "steps": steps}
 
 
 def comparison(*files: str | tuple[str, str], status: str = "ahead") -> dict[str, object]:

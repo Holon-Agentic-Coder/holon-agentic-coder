@@ -6,12 +6,13 @@ from scripts.ci_bookkeeping_chain import FULL_RUN_STEP
 from scripts.macos_relevance import FORCE_LABEL, RUN_RULES, SKIP_RULES
 from scripts.macos_relevance_rules import CONTENT_PATTERNS
 from tests.test_ci_bookkeeping_wiring import (
+    GATE_JOB_KEY,
     GATE_STEP,
-    GUARD,
+    MACOS_GATE_GUARD,
+    NOT_CANCELLED,
     README,
-    RELEVANCE_GATE_STEP,
-    RELEVANCE_GUARD,
     REPO_ROOT,
+    job_lines,
     steps_of,
     workflow_text,
 )
@@ -20,47 +21,50 @@ WORKFLOW = "test-unit.yml"
 ACTION_PATH = "./.github/actions/macos-relevance-gate"
 ACTION_FILE = REPO_ROOT / ".github" / "actions" / "macos-relevance-gate" / "action.yml"
 WORKFLOWS_DIR = REPO_ROOT / ".github" / "workflows"
-GATE_CONDITION = f"matrix.os == 'macos-latest' && {GUARD}"
+RELEVANCE_GATE_STEP = "macOS relevance gate"
+GATE_CONDITION = "steps.bookkeeping_shard_1.outputs.skip != 'true' || steps.bookkeeping_shard_2.outputs.skip != 'true'"
 EXPENSIVE_STEPS = ("Install uv", "Run unit tests", "CI Timing Gate (compare with main)", FULL_RUN_STEP)
 
 
-def test_job_has_no_condition_and_keeps_both_runners() -> None:
+def test_unit_job_keeps_both_runners_and_runs_unless_cancelled() -> None:
     job = workflow_text(WORKFLOW).partition("\njobs:\n")[2].partition("\n    steps:\n")[0]
 
-    assert not re.search(r"^    if:", job, flags=re.MULTILINE)
+    assert re.findall(r"^    if: .+$", job, flags=re.MULTILINE) == [NOT_CANCELLED]
     assert "        os: [ubuntu-latest, macos-latest]\n" in job
-
-
-def test_both_macos_shards_run_the_relevance_gate() -> None:
-    job = workflow_text(WORKFLOW).partition("\njobs:\n")[2].partition("\n    steps:\n")[0]
-    gate = steps_of(WORKFLOW)[[step.name for step in steps_of(WORKFLOW)].index(RELEVANCE_GATE_STEP)]
-
     assert re.findall(r"^        shard: (.+)$", job, flags=re.MULTILINE) == ["[1, 2]"]
     assert "        exclude:\n          - os: ubuntu-latest\n            shard: 2\n" in job
-    assert gate.condition == GATE_CONDITION
-    assert "matrix.shard" not in gate.condition
 
 
-def test_relevance_gate_follows_the_bookkeeping_gate_on_the_macos_leg_only() -> None:
-    steps = steps_of(WORKFLOW)
+def test_relevance_gate_runs_once_on_ubuntu_in_the_gate_job_after_both_bookkeeping_steps() -> None:
+    steps = steps_of(WORKFLOW, GATE_JOB_KEY)
     names = [step.name for step in steps]
     gate = steps[names.index(RELEVANCE_GATE_STEP)]
 
-    assert names.index(RELEVANCE_GATE_STEP) == names.index(GATE_STEP) + 1
+    assert "    runs-on: ubuntu-latest" in job_lines(workflow_text(WORKFLOW), GATE_JOB_KEY)
+    assert names.index(RELEVANCE_GATE_STEP) == names.index(f"{GATE_STEP} (shard 2 of 2)") + 1
+    assert names.index(RELEVANCE_GATE_STEP) == names.index(f"{GATE_STEP} (shard 1 of 2)") + 2
     assert gate.condition == GATE_CONDITION
+    assert "matrix." not in gate.text
     assert "        id: macos_relevance\n" in gate.text
     assert f"        uses: {ACTION_PATH}\n" in gate.text
-    assert [step.name for step in steps if ACTION_PATH in step.text] == [RELEVANCE_GATE_STEP]
+    assert workflow_text(WORKFLOW).count(ACTION_PATH) == 1
+    assert [step.name for step in steps_of(WORKFLOW) if ACTION_PATH in step.text] == []
+
+
+def test_a_relevance_skip_feeds_the_gate_job_output() -> None:
+    marker = steps_of(WORKFLOW, GATE_JOB_KEY)[-1]
+
+    assert marker.condition.endswith(" || steps.macos_relevance.outputs.skip == 'true'")
 
 
 def test_expensive_steps_carry_the_combined_guard() -> None:
     by_name = {step.name: step for step in steps_of(WORKFLOW)}
 
-    assert [by_name[name].condition for name in EXPENSIVE_STEPS] == [RELEVANCE_GUARD] * len(EXPENSIVE_STEPS)
+    assert [by_name[name].condition for name in EXPENSIVE_STEPS] == [MACOS_GATE_GUARD] * len(EXPENSIVE_STEPS)
 
 
 def test_no_guard_compares_with_false() -> None:
-    # On ubuntu the relevance gate never runs and its output is empty, so only "!= 'true'" leaves that leg unchanged.
+    # why: an output is empty when its step did not run, so only "!= 'true'" lets a missing decision run the step.
     assert "== 'false'" not in workflow_text(WORKFLOW)
 
 
@@ -119,6 +123,7 @@ def test_readme_documents_the_gate_and_every_rule_it_prints() -> None:
     assert f"`{FORCE_LABEL}`" in section
     assert f"`{FULL_RUN_STEP}`" in section
     assert "### Forcing the macOS leg" in section
+    assert "`macOS gate`" in section
     assert set(re.findall(r"^- `([a-z-]+)`: ", section, flags=re.MULTILINE)) == set(RUN_RULES + SKIP_RULES)
     assert "- `.github/actions/macos-relevance-gate/action.yml`: " in text.partition("\n## Composite Actions\n")[2]
 

@@ -1,0 +1,103 @@
+from __future__ import annotations
+
+import json
+import logging
+import re
+import subprocess
+from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path
+
+logger = logging.getLogger(__name__)
+
+IMAGE_SOURCE_COMMIT_LABEL = "org.holon.source-commit"
+FULL_COMMIT_SHA_RE = re.compile(r"^[0-9a-f]{40}$")
+ENGINE_SOURCE_DIR = Path(__file__).resolve().parents[2]
+IMAGE_BUILD_INPUTS = ("src", "entrypoint", "Dockerfile")
+GIT_TIMEOUT_SECONDS = 10.0
+INSPECT_TIMEOUT_SECONDS = 10.0
+
+CommandRunner = Callable[..., subprocess.CompletedProcess[str]]
+
+
+@dataclass(frozen=True)
+class ImageCommitCheck:
+    image: str
+    image_commit: str
+    host_commit: str | None
+    build_inputs_changed: bool
+
+    @property
+    def stale(self) -> bool:
+        return self.build_inputs_changed
+
+    def describe(self) -> str:
+        inputs = ", ".join(IMAGE_BUILD_INPUTS)
+        verdict = "differ" if self.build_inputs_changed else "match"
+        return (
+            f"image {self.image} built from {self.image_commit}; "
+            f"host engine at {self.host_commit or 'unresolved'}; build inputs ({inputs}) {verdict}"
+        )
+
+
+def _run_quietly(run: CommandRunner, cmd: list[str], timeout: float) -> subprocess.CompletedProcess[str] | None:
+    try:
+        return run(cmd, capture_output=True, text=True, timeout=timeout, check=False)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+
+
+def _full_sha_or_none(value: object) -> str | None:
+    if isinstance(value, str) and FULL_COMMIT_SHA_RE.match(value.strip()):
+        return value.strip()
+    return None
+
+
+def read_image_source_commit(image: str, run: CommandRunner) -> str | None:
+    cmd = ["docker", "image", "inspect", "--format", "{{json .Config.Labels}}", image]
+    completed = _run_quietly(run, cmd, INSPECT_TIMEOUT_SECONDS)
+    if completed is None or completed.returncode != 0:
+        return None
+    try:
+        labels = json.loads(completed.stdout or "")
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(labels, dict):
+        return None
+    return _full_sha_or_none(labels.get(IMAGE_SOURCE_COMMIT_LABEL))
+
+
+def host_source_commit(run: CommandRunner, source_dir: Path) -> str | None:
+    completed = _run_quietly(run, ["git", "-C", str(source_dir), "rev-parse", "HEAD"], GIT_TIMEOUT_SECONDS)
+    if completed is None or completed.returncode != 0:
+        return None
+    return _full_sha_or_none(completed.stdout)
+
+
+def build_inputs_changed_since(run: CommandRunner, source_dir: Path, image_commit: str) -> bool:
+    # why: diffing against the working tree, not HEAD, also catches uncommitted engine edits the image cannot contain
+    cmd = ["git", "-C", str(source_dir), "diff", "--quiet", image_commit, "--", *IMAGE_BUILD_INPUTS]
+    completed = _run_quietly(run, cmd, GIT_TIMEOUT_SECONDS)
+    return completed is None or completed.returncode != 0
+
+
+def check_image_source_commit(
+    image: str, run: CommandRunner = subprocess.run, source_dir: Path = ENGINE_SOURCE_DIR
+) -> ImageCommitCheck | None:
+    image_commit = read_image_source_commit(image, run)
+    if image_commit is None:
+        logger.warning("Image %s has no readable %s label; skipping the commit check", image, IMAGE_SOURCE_COMMIT_LABEL)
+        return None
+    host_commit = host_source_commit(run, source_dir)
+    if host_commit is None:
+        logger.warning("Host engine at %s is not a git checkout; skipping the image commit check.", source_dir)
+        return None
+    check = ImageCommitCheck(
+        image=image,
+        image_commit=image_commit,
+        host_commit=host_commit,
+        build_inputs_changed=build_inputs_changed_since(run, source_dir, image_commit),
+    )
+    if image_commit != host_commit and not check.stale:
+        logger.info("Image %s is from an older commit but its build inputs are unchanged: %s", image, check.describe())
+    return check

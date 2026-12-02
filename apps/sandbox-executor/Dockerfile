@@ -62,35 +62,49 @@ ENV PATH="/home/holon/.local/bin:/home/holon/.local/node_modules/.bin:${PATH}"
 RUN mkdir -p /home/holon/.cache
 # Build-time smoke check as the holon user: an image without a working uv fails to build
 RUN uv --version
+ARG SOURCE_COMMIT=unknown
+LABEL org.holon.source-commit="${SOURCE_COMMIT}"
 
 # --- Claude Agent Layer ---
 FROM holon-base AS agent-claude
 RUN --mount=type=cache,id=npm-claude,uid=1000,gid=1000,target=/home/holon/.npm \
     echo "allow-scripts=@anthropic-ai/claude-code" > /home/holon/.npmrc && \
     npm install --prefix /home/holon/.local --prefer-offline --no-audit --no-fund @anthropic-ai/claude-code@2.1.302
+ARG SOURCE_COMMIT=unknown
+LABEL org.holon.source-commit="${SOURCE_COMMIT}"
 
 # --- OpenCode Agent Layer (opencode) ---
 FROM holon-base AS agent-opencode
 RUN --mount=type=cache,id=npm-opencode,uid=1000,gid=1000,target=/home/holon/.npm \
     echo "allow-scripts=opencode-ai" > /home/holon/.npmrc && \
     npm install --prefix /home/holon/.local --prefer-offline --no-audit --no-fund opencode-ai@1.19.3
+ARG SOURCE_COMMIT=unknown
+LABEL org.holon.source-commit="${SOURCE_COMMIT}"
 
 # --- Pi Agent Layer ---
 FROM holon-base AS agent-pi
 RUN --mount=type=cache,id=npm-pi,uid=1000,gid=1000,target=/home/holon/.npm \
     echo "allow-scripts=@google/genai,protobufjs" > /home/holon/.npmrc && \
     npm install --prefix /home/holon/.local --prefer-offline --no-audit --no-fund @earendil-works/pi-coding-agent@1.3.0
+ARG SOURCE_COMMIT=unknown
+LABEL org.holon.source-commit="${SOURCE_COMMIT}"
 
 # --- Codex Agent Layer ---
 FROM holon-base AS agent-codex
 RUN --mount=type=cache,id=npm-codex,uid=1000,gid=1000,target=/home/holon/.npm \
     npm install --prefix /home/holon/.local --prefer-offline --no-audit --no-fund @openai/codex@0.163.0
+ARG SOURCE_COMMIT=unknown
+LABEL org.holon.source-commit="${SOURCE_COMMIT}"
 
 # --- Antigravity Agent Layer ---
 FROM holon-base AS agent-antigravity
 RUN --mount=type=cache,id=uv-antigravity,uid=1000,gid=1000,target=/home/holon/.cache/uv \
     --mount=type=cache,id=npm-antigravity,uid=1000,gid=1000,target=/home/holon/.npm \
     curl --proto '=https' --tlsv1.2 -fsSL --compressed https://antigravity.google/cli/install.sh -o /tmp/install.sh && bash /tmp/install.sh && rm -f /tmp/install.sh
+ARG SOURCE_COMMIT=unknown
+LABEL org.holon.source-commit="${SOURCE_COMMIT}"
 
 # --- Final Orchestrator Image ---
 FROM holon-base AS holon-orchestrator
+ARG SOURCE_COMMIT=unknown
+LABEL org.holon.source-commit="${SOURCE_COMMIT}"

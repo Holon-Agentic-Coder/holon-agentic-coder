@@ -6,11 +6,21 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
+# why: CI's lint-docs runs the unpinned repository Prettier, which wraps differently from the pinned PRETTIER_SPEC
+from sandbox_executor.calibration_format import LINT_DOCS_PRETTIER, PRETTIER_PASSES, PRETTIER_TIMEOUT_SECONDS
+from sandbox_executor.plan_artifact_format import format_plan_artifact
+from sandbox_executor.redaction import redact_agent_secrets
+
 logger = logging.getLogger(__name__)
 
 PRETTIER_SPEC: str = "prettier@3.8.4"
 DEFAULT_MAX_PASSES: int = 3
 DEFAULT_TIMEOUT_SECONDS: int = 30
+PLAN_PRETTIER_OUTPUT_LINES: int = 5
+
+
+class PlanPrettierError(RuntimeError):
+    pass
 
 
 def is_prettier_available() -> bool:
@@ -120,3 +130,53 @@ def converge_prettier(
     except Exception as exc:
         _warn_and_print(_format_exception_message(exc, timeout_seconds))
         return False
+
+
+def _repository_prettier(mode: str, plan_rel: str, repo_dir: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [*LINT_DOCS_PRETTIER, mode, plan_rel],
+        cwd=repo_dir,
+        capture_output=True,
+        text=True,
+        timeout=PRETTIER_TIMEOUT_SECONDS,
+        check=False,
+    )
+
+
+def _prettier_summary(label: str, proc: subprocess.CompletedProcess[str]) -> str:
+    output = f"{proc.stdout or ''}{proc.stderr or ''}".strip().splitlines()[:PLAN_PRETTIER_OUTPUT_LINES]
+    return f"{label} exited {proc.returncode}: " + " | ".join(output)
+
+
+def _converge_plan(plan_rel: str, repo_dir: str) -> str | None:
+    reason = None
+    for _ in range(PRETTIER_PASSES):
+        write = _repository_prettier("--write", plan_rel, repo_dir)
+        if write.returncode != 0:
+            return _prettier_summary("write", write)
+        check = _repository_prettier("--check", plan_rel, repo_dir)
+        if check.returncode == 0:
+            return None
+        reason = _prettier_summary("check", check)
+    return reason
+
+
+def _plan_prettier_failure(plan_rel: str, repo_dir: str) -> str | None:
+    if shutil.which("npx") is None:
+        return "npx is not on PATH"
+    try:
+        return _converge_plan(plan_rel, repo_dir)
+    except (OSError, subprocess.TimeoutExpired) as could_not_run:
+        return f"Prettier could not run: {could_not_run}"
+
+
+def format_plan_markdown(plan_rel: str, repo_dir: str) -> None:
+    format_plan_artifact(plan_rel, repo_dir)
+    reason = _plan_prettier_failure(plan_rel, repo_dir)
+    if reason is None:
+        logger.info("Plan %s passes the repository Prettier check", plan_rel)
+        return
+    raise PlanPrettierError(
+        f"Plan {plan_rel} failed the repository Prettier check ({redact_agent_secrets(reason)}); "
+        f"reproduce with: npx prettier --check {plan_rel}"
+    )

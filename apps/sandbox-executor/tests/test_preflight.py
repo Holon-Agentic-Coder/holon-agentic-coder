@@ -1,13 +1,16 @@
 import json
 import logging
 import os
+import pathlib
+import re
 import subprocess
 import sys
 from unittest.mock import MagicMock, patch
 
 import pytest
-from sandbox_executor import claude_keychain, preflight
+from sandbox_executor import claude_keychain, preflight, preflight_image_commit, preflight_outage
 from sandbox_executor.cli import PACKAGE_LOGGER_NAME, _CurrentStderrHandler, configure_cli_logging, main
+from sandbox_executor.cli.preflight import preflight_gate
 from sandbox_executor.flow import get_default_checkpoint_path
 from sandbox_executor.launcher.coherence import FlowProxyChoice
 from sandbox_executor.preflight import (
@@ -868,3 +871,330 @@ def test_probe_remaps_a_mis_named_explicit_token_and_drops_the_wrong_variable(
 
     assert f"CLAUDE_CODE_OAUTH_TOKEN={value}" in seen["lines"]
     assert not any(line.startswith("ANTHROPIC_API_KEY=") for line in seen["lines"])
+
+
+APP_ROOT = pathlib.Path(__file__).resolve().parents[1]
+IMAGE_BUILD_TARGETS = (
+    "holon-base",
+    "agent-claude",
+    "agent-opencode",
+    "agent-pi",
+    "agent-codex",
+    "agent-antigravity",
+    "holon-orchestrator",
+)
+_REAL_RUN = subprocess.run
+_OLD_SHA = "a" * 40
+_NEW_SHA = "b" * 40
+
+
+def _dockerfile_stages() -> dict[str, str]:
+    text = (APP_ROOT / "Dockerfile").read_text(encoding="utf-8")
+    parts = re.split(r"^FROM \S+ AS (\S+)$", text, flags=re.MULTILINE)
+    return dict(zip(parts[1::2], parts[2::2], strict=True))
+
+
+@pytest.mark.parametrize("stage_name", IMAGE_BUILD_TARGETS)
+def test_every_image_stage_stamps_the_source_commit_label(stage_name):
+    stage = _dockerfile_stages()[stage_name]
+    assert re.search(r"^ARG SOURCE_COMMIT=unknown$", stage, flags=re.MULTILINE)
+    label = re.search(r'^LABEL org\.holon\.source-commit="\$\{SOURCE_COMMIT\}"$', stage, flags=re.MULTILINE)
+    assert label, f"{stage_name} must label the image with SOURCE_COMMIT"
+    assert not re.search(r"^RUN ", stage[label.end() :], flags=re.MULTILINE), "no RUN may depend on the commit"
+
+
+def test_bake_passes_the_source_commit_as_arg_and_label_to_every_target():
+    bake = (APP_ROOT / "docker-bake.hcl").read_text(encoding="utf-8")
+    assert re.search(r'variable "SOURCE_COMMIT" \{\s*default = "unknown"\s*\}', bake)
+    common = re.search(r'target "common" \{(.*?)\n\}', bake, flags=re.DOTALL)
+    assert common
+    assert re.search(r"args = \{\s*SOURCE_COMMIT = SOURCE_COMMIT\s*\}", common.group(1))
+    assert re.search(r'labels = \{\s*"org\.holon\.source-commit" = SOURCE_COMMIT\s*\}', common.group(1))
+    targets = re.findall(r'^target "([^"]+)"', bake, flags=re.MULTILINE)
+    assert len(targets) - 1 == bake.count('inherits = ["common"]') == len(IMAGE_BUILD_TARGETS)
+
+
+def _repo_head_or_unknown() -> str:
+    completed = _REAL_RUN(
+        ["git", "-C", str(APP_ROOT.parents[1]), "rev-parse", "--verify", "--quiet", "HEAD"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    return completed.stdout.strip() if completed.returncode == 0 else "unknown"
+
+
+def _fake_docker_bin(tmp_path: pathlib.Path) -> tuple[pathlib.Path, pathlib.Path]:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    capture = tmp_path / "docker-capture.txt"
+    fake = bin_dir / "docker"
+    fake.write_text(
+        f'#!/usr/bin/env bash\nprintf "SOURCE_COMMIT=%s\\n%s\\n" "$SOURCE_COMMIT" "$*" >> "{capture}"\n',
+        encoding="utf-8",
+    )
+    fake.chmod(0o755)
+    return bin_dir, capture
+
+
+@pytest.mark.parametrize("preset", [None, "c" * 40])
+def test_build_all_images_hands_the_source_commit_to_bake(tmp_path, preset):
+    bin_dir, capture = _fake_docker_bin(tmp_path)
+    env = {key: value for key, value in os.environ.items() if key != "SOURCE_COMMIT"}
+    env["PATH"] = f"{bin_dir}{os.pathsep}{env.get('PATH', '')}"
+    if preset:
+        env["SOURCE_COMMIT"] = preset
+
+    completed = _REAL_RUN(
+        ["bash", str(APP_ROOT / "build_all_images.sh")], env=env, capture_output=True, text=True, check=False
+    )
+
+    assert completed.returncode == 0, completed.stdout + completed.stderr
+    commit_line, args_line = capture.read_text(encoding="utf-8").splitlines()
+    expected = preset or _repo_head_or_unknown()
+    assert commit_line == f"SOURCE_COMMIT={expected}"
+    assert args_line.startswith("buildx bake")
+    assert str(APP_ROOT / "docker-bake.hcl") in args_line
+    assert f"org.holon.source-commit={expected}" in completed.stdout
+
+
+def test_resolve_source_commit_falls_back_to_unknown_outside_git(tmp_path):
+    outside = tmp_path / "not-a-repo"
+    outside.mkdir()
+    script = APP_ROOT / "build_all_images.sh"
+    env = {**os.environ, "GIT_CEILING_DIRECTORIES": str(tmp_path), "OUTSIDE": str(outside), "SCRIPT": str(script)}
+    completed = _REAL_RUN(
+        ["bash", "-c", 'source "$SCRIPT"; REPO_ROOT="$OUTSIDE"; resolve_source_commit'],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert completed.returncode == 0, completed.stderr
+    assert completed.stdout == "unknown\n"
+
+
+def _inspect_reply(stdout: str, returncode: int = 0):
+    def run(cmd, **_kwargs):
+        run.calls.append(cmd)
+        return subprocess.CompletedProcess(cmd, returncode, stdout=stdout, stderr="")
+
+    run.calls = []
+    return run
+
+
+def _raising(exc: BaseException):
+    def run(cmd, **_kwargs):
+        raise exc
+
+    return run
+
+
+def test_read_image_source_commit_reads_the_label_back():
+    run = _inspect_reply(json.dumps({preflight_image_commit.IMAGE_SOURCE_COMMIT_LABEL: _NEW_SHA}))
+    assert preflight_image_commit.read_image_source_commit("holon/agent-claude", run) == _NEW_SHA
+    assert run.calls == [["docker", "image", "inspect", "--format", "{{json .Config.Labels}}", "holon/agent-claude"]]
+
+
+@pytest.mark.parametrize(
+    "run",
+    [
+        _inspect_reply(json.dumps({"org.holon.source-commit": "unknown"})),
+        _inspect_reply("null"),
+        _inspect_reply(json.dumps({"other": _NEW_SHA})),
+        _inspect_reply(json.dumps({"org.holon.source-commit": _NEW_SHA}), returncode=1),
+        _inspect_reply("{not json"),
+        _raising(OSError("docker missing")),
+        _raising(subprocess.TimeoutExpired(["docker"], 10)),
+    ],
+    ids=["unknown-label", "no-labels", "missing-key", "nonzero-exit", "invalid-json", "os-error", "timeout"],
+)
+def test_read_image_source_commit_is_none_when_unreadable(run):
+    assert preflight_image_commit.read_image_source_commit("holon/agent-claude", run) is None
+
+
+def _git(repo: pathlib.Path, *args: str) -> str:
+    identity = ["-c", "user.email=test@example.invalid", "-c", "user.name=Test"]
+    completed = _REAL_RUN(["git", *identity, "-C", str(repo), *args], capture_output=True, text=True, check=True)
+    return completed.stdout.strip()
+
+
+def _commit_all(repo: pathlib.Path, message: str) -> str:
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", message)
+    return _git(repo, "rev-parse", "HEAD")
+
+
+def _git_repo_with_image_inputs(tmp_path: pathlib.Path) -> tuple[pathlib.Path, str]:
+    repo = tmp_path / "engine"
+    (repo / "src").mkdir(parents=True)
+    (repo / "entrypoint").mkdir()
+    (repo / "src" / "x.py").write_text("x = 1\n", encoding="utf-8")
+    (repo / "entrypoint" / "e.sh").write_text("echo e\n", encoding="utf-8")
+    (repo / "Dockerfile").write_text("FROM scratch\n", encoding="utf-8")
+    (repo / "README.md").write_text("engine\n", encoding="utf-8")
+    _git(repo, "init", "-q")
+    return repo, _commit_all(repo, "image inputs")
+
+
+def test_host_source_commit_reads_a_real_git_head(tmp_path):
+    repo, commit = _git_repo_with_image_inputs(tmp_path)
+    assert preflight_image_commit.host_source_commit(subprocess.run, repo) == commit
+    assert preflight_image_commit.host_source_commit(subprocess.run, tmp_path / "missing") is None
+
+
+def test_build_inputs_changed_since_detects_a_src_edit(tmp_path):
+    repo, commit = _git_repo_with_image_inputs(tmp_path)
+    changed_since = preflight_image_commit.build_inputs_changed_since
+    assert changed_since(subprocess.run, repo, commit) is False
+
+    (repo / "src" / "x.py").write_text("x = 2\n", encoding="utf-8")
+    assert changed_since(subprocess.run, repo, commit) is True
+
+    _git(repo, "checkout", "--", "src/x.py")
+    (repo / "README.md").write_text("engine docs\n", encoding="utf-8")
+    _commit_all(repo, "docs only")
+    assert changed_since(subprocess.run, repo, commit) is False
+    assert changed_since(subprocess.run, repo, "f" * 40) is True
+
+
+def _docker_labels_then_real_git(image_commit: str):
+    def run(cmd, **kwargs):
+        if cmd[0] == "docker":
+            labels = {preflight_image_commit.IMAGE_SOURCE_COMMIT_LABEL: image_commit}
+            return subprocess.CompletedProcess(cmd, 0, stdout=json.dumps(labels), stderr="")
+        return _REAL_RUN(cmd, **kwargs)
+
+    return run
+
+
+def test_check_image_source_commit_matches_an_image_built_at_head(tmp_path):
+    repo, commit = _git_repo_with_image_inputs(tmp_path)
+    check = preflight_image_commit.check_image_source_commit(
+        "holon/agent-claude", _docker_labels_then_real_git(commit), repo
+    )
+    assert check is not None
+    assert not check.stale
+    assert (check.image_commit, check.host_commit) == (commit, commit)
+    assert check.describe().endswith("match")
+
+
+def test_check_image_source_commit_accepts_an_older_image_with_unchanged_inputs(tmp_path, caplog):
+    repo, image_commit = _git_repo_with_image_inputs(tmp_path)
+    (repo / "README.md").write_text("ledger bookkeeping\n", encoding="utf-8")
+    host_commit = _commit_all(repo, "bookkeeping")
+
+    with caplog.at_level(logging.INFO, logger=preflight_image_commit.__name__):
+        check = preflight_image_commit.check_image_source_commit(
+            "holon/agent-claude", _docker_labels_then_real_git(image_commit), repo
+        )
+
+    assert check is not None
+    assert not check.stale
+    assert image_commit in caplog.text and host_commit in caplog.text
+
+
+def test_check_image_source_commit_flags_an_image_whose_src_changed_since(tmp_path):
+    repo, image_commit = _git_repo_with_image_inputs(tmp_path)
+    (repo / "src" / "x.py").write_text("x = 3\n", encoding="utf-8")
+    host_commit = _commit_all(repo, "engine fix")
+
+    check = preflight_image_commit.check_image_source_commit(
+        "holon/agent-claude", _docker_labels_then_real_git(image_commit), repo
+    )
+
+    assert check is not None
+    assert check.stale
+    assert image_commit in check.describe() and host_commit in check.describe()
+    assert "differ" in check.describe()
+
+
+def test_check_image_source_commit_skips_an_unknown_label(tmp_path, caplog):
+    repo, _commit = _git_repo_with_image_inputs(tmp_path)
+    with caplog.at_level(logging.WARNING, logger=preflight_image_commit.__name__):
+        check = preflight_image_commit.check_image_source_commit(
+            "holon/agent-claude", _docker_labels_then_real_git("unknown"), repo
+        )
+    assert check is None
+    assert "holon/agent-claude" in caplog.text
+
+
+def test_check_image_source_commit_skips_an_engine_outside_git(tmp_path):
+    outside = tmp_path / "installed"
+    outside.mkdir()
+    run = _docker_labels_then_real_git(_OLD_SHA)
+    with patch.dict(os.environ, {"GIT_CEILING_DIRECTORIES": str(tmp_path)}):
+        assert preflight_image_commit.check_image_source_commit("holon/agent-claude", run, outside) is None
+
+
+_STALE_CHECK = preflight_image_commit.ImageCommitCheck(
+    image="holon/agent-claude", image_commit=_OLD_SHA, host_commit=_NEW_SHA, build_inputs_changed=True
+)
+_CHECK_PATCH = "sandbox_executor.preflight_image_commit.check_image_source_commit"
+
+
+def _fail_if_called(*_args, **_kwargs):
+    pytest.fail("the runner container must not start for a stale image")
+
+
+def test_probe_refuses_a_stale_image_before_running_the_runner(probe_env):
+    with (
+        patch("sandbox_executor.preflight.shutil.which", return_value="/usr/bin/docker"),
+        patch(_CHECK_PATCH, return_value=_STALE_CHECK),
+        patch("sandbox_executor.preflight.subprocess.run", side_effect=_fail_if_called),
+    ):
+        result = run_preflight_probe("claude-agent", "claude-opus-5-5")
+
+    assert not result.ok
+    assert _OLD_SHA in result.output_excerpt and _NEW_SHA in result.output_excerpt
+    assert "--skip-preflight" in result.hint
+    assert preflight_outage.connectivity_reason(result) is None
+    assert not preflight.matching_statuses(result.output_excerpt + result.hint)
+
+
+def test_flow_preflight_gate_aborts_and_reports_a_stale_image(probe_env, capsys):
+    run = MagicMock(side_effect=_fail_if_called)
+    with (
+        patch("sandbox_executor.preflight.shutil.which", return_value="/usr/bin/docker"),
+        patch(_CHECK_PATCH, return_value=_STALE_CHECK),
+        patch("sandbox_executor.preflight.subprocess.run", run),
+    ):
+        result = preflight_gate("claude-agent", "claude-opus-5-5", sleep=lambda _seconds: None)
+
+    assert result is not None and not result.ok
+    stderr = capsys.readouterr().err
+    assert _OLD_SHA in stderr and _NEW_SHA in stderr
+    assert "Aborting before any branch" in stderr
+    run.assert_not_called()
+
+
+@pytest.mark.parametrize("override", ["flag", "env"])
+def test_skip_preflight_is_the_explicit_override_for_a_stale_image(probe_env, monkeypatch, override):
+    if override == "env":
+        monkeypatch.setenv("HOLON_SKIP_PREFLIGHT", "1")
+    with patch(_CHECK_PATCH, return_value=_STALE_CHECK) as check:
+        assert preflight_gate("claude-agent", "claude-opus-5-5", skip=override == "flag") is None
+    check.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "check",
+    [
+        preflight_image_commit.ImageCommitCheck(
+            image="holon/agent-claude", image_commit=_OLD_SHA, host_commit=_NEW_SHA, build_inputs_changed=False
+        ),
+        None,
+    ],
+    ids=["matching-inputs", "unverifiable"],
+)
+def test_probe_with_matching_or_unverifiable_image_runs_the_runner(probe_env, isolated_env_file_dir, check):
+    run = MagicMock(side_effect=lambda cmd, **_kwargs: subprocess.CompletedProcess(cmd, 0, stdout="OK", stderr=""))
+    with (
+        patch("sandbox_executor.preflight.shutil.which", return_value="/usr/bin/docker"),
+        patch(_CHECK_PATCH, return_value=check),
+        patch("sandbox_executor.preflight.subprocess.run", run),
+    ):
+        result = run_preflight_probe("claude-agent", "claude-opus-5-5")
+
+    assert result.ok
+    assert run.call_args.args[0][:2] == ["docker", "run"]

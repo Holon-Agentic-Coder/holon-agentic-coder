@@ -33,6 +33,7 @@ from sandbox_executor.git_flow import (
 from sandbox_executor.intent_assumption_rules import default_assumptions_fields
 from sandbox_executor.ledger import read_merged_rows, read_merged_text
 
+from tests.calibrate_scenarios import approved_at_execution_head
 from tests.flow.helpers import SteppingClock, _dispatch_context, _prefix, _review_loop_gh_stubs, seed_empty_ledger
 from tests.flow.hermetic_repos import hermetic_repos_copy
 from tests.flow.lookup_patch import patch_lookup_sites
@@ -210,6 +211,7 @@ class TestFlowStages:
         mock_report.to_dict.return_value = {"calibrated_branch": mock_report.calibrated_branch, "accuracy_score": 0.95}
 
         with (
+            approved_at_execution_head(ctx),
             patch("sandbox_executor.flow.stages.calibrate._checkout_execution_branch", return_value=None),
             patch("sandbox_executor.flow.stages.calibrate.run_calibrate", return_value=mock_report) as mock_run,
         ):
@@ -228,6 +230,7 @@ class TestFlowStages:
         )
 
         with (
+            approved_at_execution_head(ctx),
             patch("sandbox_executor.flow.stages.calibrate._checkout_execution_branch", return_value=None),
             patch(
                 "sandbox_executor.flow.stages.calibrate.run_calibrate", side_effect=RuntimeError("calibration failed")
@@ -426,6 +429,7 @@ class TestFlowStages:
             "(check exited 1); reproduce with: npx prettier --check plans/I-100-intent/P-200-plan_calibration.md"
         )
         with (
+            approved_at_execution_head(ctx),
             patch("sandbox_executor.flow.stages.calibrate._checkout_execution_branch", return_value=None),
             patch("sandbox_executor.flow.stages.calibrate.sync_before_calibration", return_value=None),
             patch("sandbox_executor.flow.stages.calibrate.run_calibrate", side_effect=error),
@@ -457,6 +461,7 @@ class TestFlowStages:
         mock_report.calibrated_branch = "I-100-intent/P-200-plan/E-300-exec/calibrated"
         mock_report.to_dict.return_value = {"calibrated_branch": mock_report.calibrated_branch}
         with (
+            approved_at_execution_head(ctx),
             patch("sandbox_executor.flow.stages.calibrate._checkout_execution_branch", return_value=None),
             patch("sandbox_executor.flow.stages.calibrate.sync_before_calibration", return_value=None),
             patch("sandbox_executor.flow.stages.calibrate.run_calibrate", return_value=mock_report),

@@ -328,10 +328,12 @@ def test_dry_run_and_skip_push_keep_todays_path(tmp_path: Path, flags: dict[str,
     assert fakes.probed == []
 
 
-def test_no_recorded_approval_keeps_todays_path(tmp_path: Path) -> None:
+def test_no_recorded_approval_refuses_calibration(tmp_path: Path) -> None:
     fakes = Fakes([check("unit", "failure")])
     stopped, record = stage5_merged_head_gate(_ctx(tmp_path), _seams(fakes))
-    assert stopped is None and record["reason"] == "no Stage 4 approval recorded"
+    assert stopped.status is StageStatus.FAILED and stopped.stage is FlowStage.CALIBRATE
+    assert "no Stage 4 approval recorded" in stopped.error
+    assert record["reason"] == "no Stage 4 approval recorded" and record["state"] != "skipped"
     assert fakes.probed == []
 
 

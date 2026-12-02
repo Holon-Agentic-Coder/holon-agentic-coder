@@ -21,6 +21,7 @@ from sandbox_executor.flow.target_sync_result import SyncBoundary, SyncResult
 from sandbox_executor.ledger import read_merged_rows, read_merged_rows_at_ref
 from sandbox_executor.review_report import _mergeability_word
 
+from tests.calibrate_scenarios import approved_at_execution_head
 from tests.flow.github.fake_github import view_for
 from tests.flow.helpers import _git
 from tests.ledger_conflict_repos import BRANCH, LEDGER, build_conflicting_repos, refuse_test_runs
@@ -231,8 +232,10 @@ def test_stage5_proceeds_on_a_clean_or_freshly_merged_head(tmp_path, monkeypatch
     monkeypatch.setattr(sync_points, "sync_review_head", _RecordingSync(outcome))
     monkeypatch.setattr(conflict_gate.stage_conflicts, "check_pr_mergeability", lambda *a, **k: dict(probe))
     monkeypatch.setattr(calibrate, "_calibrate_execution_branch", MagicMock(return_value=expected))
+    ctx = _stage5_context(tmp_path)
 
-    assert calibrate.run_calibrate_stage(_stage5_context(tmp_path)) is expected
+    with approved_at_execution_head(ctx):
+        assert calibrate.run_calibrate_stage(ctx) is expected
 
 
 def test_ledger_only_conflict_is_merged_and_pushed_but_the_approval_is_not_posted(conflicting_repos, monkeypatch):

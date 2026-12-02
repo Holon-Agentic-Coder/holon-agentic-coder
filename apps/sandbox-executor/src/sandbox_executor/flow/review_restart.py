@@ -5,6 +5,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from sandbox_executor.flow.context import FlowContext, FlowStage, StageResult, StageStatus
+from sandbox_executor.flow.dispatch import _stage_failure
 from sandbox_executor.flow.github.ci_final_head import _bookkeeping_only, _git_changed_paths
 from sandbox_executor.flow.github.ci_head_checks import FAILED, PASSED
 from sandbox_executor.flow.github.ci_reverify import _same_commit, approved_head_of
@@ -29,6 +30,7 @@ from sandbox_executor.flow.review.merged_head_routing import refuse_calibration,
 from sandbox_executor.git import run_git
 
 MAX_MERGED_HEAD_REVIEW_RESTARTS = 3
+NO_APPROVAL = "no Stage 4 approval recorded"
 
 
 def _execution_head(context: FlowContext, seams: MergedHeadSeams) -> str | None:
@@ -54,7 +56,29 @@ def _git_bookkeeping_move(repo_dir: str) -> Callable[[str, str], bool]:
 def _skip_reason(context: FlowContext) -> str | None:
     if context.dry_run or context.skip_push or not context.execution_branch:
         return "dry run" if context.dry_run else "push skipped" if context.skip_push else "no execution branch"
-    return None if approved_head_of(context) else "no Stage 4 approval recorded"
+    return None
+
+
+def _refuse_unapproved(context: FlowContext, start: str) -> tuple[StageResult, dict[str, Any]]:
+    record = gate_record("refused", "", [], [], NO_APPROVAL)
+    error = (
+        f"Calibrate stage refused: {NO_APPROVAL} for execution branch {context.execution_branch}; "
+        "nothing was calibrated or pushed. Run the review stage first (resume from review) to record an approval."
+    )
+    return _stage_failure(context, FlowStage.CALIBRATE, start, error, merged_head_ci=record), record
+
+
+def _settled_before_head_check(context: FlowContext, start: str) -> tuple[StageResult | None, dict[str, Any]] | None:
+    resumed = resumed_restart(context, start)
+    # why: a resume after a withdrawal or a scoped restart runs Stage 4 again first.
+    if resumed is not None:
+        return resumed
+    skip = _skip_reason(context)
+    if skip:
+        context.log(f"Merged-head CI gate skipped: {skip}.")
+        return None, skipped_record(None, skip)
+    # why: dry run and skip_push publish nothing, so only a publishing run needs a recorded approval.
+    return None if approved_head_of(context) else _refuse_unapproved(context, start)
 
 
 def _decide(
@@ -71,14 +95,9 @@ def stage5_merged_head_gate(
     context: FlowContext, seams: MergedHeadSeams | None = None
 ) -> tuple[StageResult | None, dict[str, Any]]:
     seams, start = seams or MergedHeadSeams(), datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
-    resumed = resumed_restart(context, start)
-    # why: a resume after a withdrawal or a scoped restart runs Stage 4 again first.
-    if resumed is not None:
-        return resumed
-    skip = _skip_reason(context)
-    if skip:
-        context.log(f"Merged-head CI gate skipped: {skip}.")
-        return None, skipped_record(None, skip)
+    settled = _settled_before_head_check(context, start)
+    if settled is not None:
+        return settled
     approved, head = str(approved_head_of(context)), _execution_head(context, seams)
     if not head:
         record = gate_record("unknown", "", [], [], "the execution head could not be read")

@@ -33,6 +33,7 @@ from sandbox_executor.ledger import read_merged_rows_at_ref
 from sandbox_executor.review_ensemble import build_review_request
 from sandbox_executor.review_target import ReviewTarget
 
+from tests.calibrate_scenarios import approved_at_execution_head
 from tests.flow.helpers import _git
 from tests.flow.sync_boundary_repos import (
     APP,
@@ -301,7 +302,8 @@ def test_stage5_entry_and_retry_sync_resolve_conflicts_and_block_cleanly(
     ctx = _ctx(work)
 
     # Stage 5 entry sync resolves mechanical ledger conflict.
-    assert sync_before_calibration(ctx, "2026-11-24T00:00:00Z") is None
+    with approved_at_execution_head(ctx):
+        assert sync_before_calibration(ctx, "2026-11-24T00:00:00Z") is None
     rows = read_merged_rows_at_ref(str(work), f"origin/{FLOW_BRANCH}", "executions.jsonl")
     assert any(r.get("action") == "target_sync" and r.get("boundary") == "calibrate" for r in rows)
 
@@ -324,7 +326,7 @@ def test_stage5_entry_and_retry_sync_resolve_conflicts_and_block_cleanly(
     )
     from tests.flow.sleep_patch import scoped_sleep_patch
 
-    with scoped_sleep_patch("sandbox_executor.flow.calibrate_retry"):
+    with approved_at_execution_head(ctx), scoped_sleep_patch("sandbox_executor.flow.calibrate_retry"):
         assert wrapped() == {"ok": True}
     assert calls == 2
 
@@ -416,7 +418,8 @@ def test_prepare_execution_branch_syncs_before_calibrated_and_retry_reanchors(
     # Mechanical sync_before_calibration runs before prepare_calibrated_branch so /calibrated starts at merged SHA.
     work2 = sync_work(tmp_path_factory, tmp_path / "r2", ledger_conflict(2), base=CODE_BASE)
     ctx_ok = _ctx(work2)
-    failure2, start_sha, created2 = cal_stage._prepare_execution_branch(ctx_ok, "2026-11-24T00:00:00Z")
+    with approved_at_execution_head(ctx_ok):
+        failure2, start_sha, created2 = cal_stage._prepare_execution_branch(ctx_ok, "2026-11-24T00:00:00Z")
     assert failure2 is None and created2 is True and start_sha is not None
     assert _git(work2, "rev-parse", f"refs/heads/{calibrated}") == start_sha
     assert _git(work2, "rev-parse", f"refs/heads/{FLOW_BRANCH}") == start_sha
@@ -424,7 +427,8 @@ def test_prepare_execution_branch_syncs_before_calibrated_and_retry_reanchors(
     # Mechanical retry sync re-anchors /calibrated and updates start_sha so publish_calibration --ff-only succeeds.
     _inject_ledger_conflict(work2, FLOW_BRANCH, 3)
     updated_shas: list[str] = []
-    make_calibrate_retry_sync(ctx_ok, on_head_updated=updated_shas.append)(1)
+    with approved_at_execution_head(ctx_ok):
+        make_calibrate_retry_sync(ctx_ok, on_head_updated=updated_shas.append)(1)
     assert len(updated_shas) == 1 and updated_shas[0] != start_sha
     assert _git(work2, "rev-parse", f"refs/heads/{calibrated}") == updated_shas[0]
     _git(work2, "checkout", calibrated)

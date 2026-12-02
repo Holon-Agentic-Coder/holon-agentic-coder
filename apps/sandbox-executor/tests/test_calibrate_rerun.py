@@ -37,6 +37,7 @@ from tests.calibrate_scenarios import (
     TARGET_REF,
     FakeThread,
     advance_main,
+    approve_execution_head,
     clone_flow_pair,
     commit_calibration,
     ledger_row,
@@ -66,7 +67,10 @@ def repos(rerun_repos_template: SimpleNamespace, tmp_path: Path) -> SimpleNamesp
 def calibrate_a_copy(template: SimpleNamespace, root: Path, blocked: Sequence[list[str]]) -> SimpleNamespace:
     built = own_copy(template, root)
     ctx = FlowContext(target_worktree=str(built.host), execution_branch=EXEC, agent="a", model="m")
+    approve_execution_head(ctx, built.host, EXEC, pr_number="")
     result = stage_runner([])(ctx)
+    # why: each test records the review it needs, so the cached first run keeps no approval of its own
+    ctx.stage_results.pop("review")
     assert result.status == StageStatus.SUCCESS
     assert not any(blocked), f"the Stage 5 run of the calibrated template made calls a guard blocked: {blocked}"
     return SimpleNamespace(repos=built, first_run=(ctx, result))
@@ -299,10 +303,12 @@ def move_head(repos: SimpleNamespace, name: str = "resolver-fix.txt") -> str:
 
 
 def approve_pr(ctx: FlowContext, number: str = "7") -> None:
+    origin_head = git(Path(ctx.target_worktree), "ls-remote", "origin", f"refs/heads/{EXEC}").split()[0]
+    consensus = {"approved": True, "pr_number": number, "target_commit": origin_head}
     ctx.stage_results["review"] = StageResult(
         stage=FlowStage.REVIEW,
         status=StageStatus.HALTED_FOR_HUMAN,
-        payload={"consensus": {"approved": True, "pr_number": number}, "posting": {"dual_posted": True}},
+        payload={"consensus": consensus, "posting": {"dual_posted": True}},
     )
 
 
@@ -499,6 +505,7 @@ def test_a_rerun_adds_the_refreshed_note_only_when_no_warning_was_superseded(cal
     assert "Calibration refreshed" in note and calibrated_rerun.new_head[:7] in note
 
     second_head = move_head(calibrated_rerun, "second-fix.txt")
+    approve_pr(ctx)
     post_stale_signal(ctx, report_staleness(ctx), thread.seams(), pr_number="7")
     second = rerun_calibration(ctx, first, run, seams=thread.seams())
     assert (len(calls), second.payload["calibrated_head"]) == (3, second_head)
@@ -840,15 +847,14 @@ def test_the_gate_defers_to_the_stage5_still_ahead_in_this_run_and_posts_nothing
     assert (thread.posted, thread.edits, len(calls)) == ([], [], 1)
 
 
-def test_the_review_gate_posts_the_refreshed_comment_without_an_approved_consensus(
-    calibrated_moved: SimpleNamespace,
-) -> None:
+def test_the_review_gate_refuses_the_rerun_without_an_approved_consensus(calibrated_moved: SimpleNamespace) -> None:
     ctx, _, calls, run = calibrated_flow(calibrated_moved)
     seams, posted = recording_seams()
     record = review_calibration_freshness(ctx, "7", run_stage=run, seams=seams)
-    assert (record["moved"], record["rerun"]) == (True, True)
+    assert (record["moved"], record["rerun"], record["rerun_status"]) == (True, True, "failed")
+    assert "no Stage 4 approval recorded" in record["rerun_error"]
     assert len(calls) == 2
-    assert (len(stale_warnings(posted)), len(refreshed_notes(posted))) == (0, 1)
+    assert (len(stale_warnings(posted)), len(refreshed_notes(posted))) == (1, 0)
 
 
 def test_posting_gate_reports_calibration_freshness(tmp_path: Path) -> None:

@@ -124,4 +124,5 @@ SPEC = RunnerSpec(
     harness_marker_priority=50,
     non_marker_env_vars=frozenset({"AGY_USER_TOKEN", "GOOGLE_API_KEY"}),
     session_mounts_builder=_session_mounts,
+    quota_fallback_ladder=("gemini-4-neon", "gemini-4-argon", "gemini-4-hydrogen", "gemini-3.8-flash"),
 )

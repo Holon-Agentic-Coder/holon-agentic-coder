@@ -7,6 +7,7 @@ from __future__ import annotations
 import logging
 import os
 from datetime import UTC, datetime
+from typing import Any
 
 from sandbox_executor.budgets import format_minutes
 from sandbox_executor.calibration import is_metadata_path
@@ -27,7 +28,9 @@ from sandbox_executor.flow.test_evidence import _test_results_package
 from sandbox_executor.git import parse_numstat, run_git
 from sandbox_executor.git_revisions import qualify_branch_revision, revision_args
 from sandbox_executor.knowledge import ConsultEngine
-from sandbox_executor.quota_park import park_review
+from sandbox_executor.quota_park import ExhaustedRunner, park_review, review_quota_stop
+from sandbox_executor.quota_step_down import PAYLOAD_KEY as STEP_DOWNS_KEY
+from sandbox_executor.quota_step_down import step_down_for_quota
 from sandbox_executor.redaction import redact_agent_secrets
 from sandbox_executor.review_accounting import accounting_of, render_accounting_lines
 from sandbox_executor.review_ensemble import ConsensusVerdict
@@ -156,7 +159,7 @@ def _run_review_stage_body(context: FlowContext, on_branch: list[str]) -> StageR
 
     # One adapter for the whole stage: every PR, CI, mergeability and posting call of the loop goes through it.
     github = GitHubAdapter(context.target_worktree, review_proxy_env(context))
-    loop_res = _run_engine_review_loop(context, github=github)
+    loop_res, step_downs = _review_loop_with_step_down(context, github)
     for line in render_accounting_lines(accounting_of(loop_res)):
         context.log(f"[Review Loop]{line}")
     # The payload reports the engine's configured budget, not the remaining passes of this run.
@@ -278,11 +281,13 @@ def _run_review_stage_body(context: FlowContext, on_branch: list[str]) -> StageR
             },
             error=err_msg,
         )
+        if step_downs:
+            result.payload[STEP_DOWNS_KEY] = step_downs
         park_review(result.payload, reviewers, end_time, context.log)
         context.stage_results["review"] = result
         return result
 
-    return build_review_stage_outcome(
+    outcome = build_review_stage_outcome(
         context,
         ReviewOutcomeContext(
             start_time=start_time,
@@ -295,3 +300,38 @@ def _run_review_stage_body(context: FlowContext, on_branch: list[str]) -> StageR
             dry_run_simulation=dry_run_simulation,
         ),
     )
+    if step_downs:
+        outcome.payload[STEP_DOWNS_KEY] = step_downs
+    return outcome
+
+
+def _review_loop_with_step_down(
+    context: FlowContext, github: GitHubAdapter
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    loop_res = _run_engine_review_loop(context, github=github)
+    step_downs: list[dict[str, Any]] = []
+    while _quota_retry_allowed(context, loop_res) and (step_down := _review_step_down(context, loop_res)):
+        step_downs.append(step_down)
+        loop_res = _run_engine_review_loop(context, github=github)
+    return loop_res, step_downs
+
+
+def _quota_retry_allowed(context: FlowContext, loop_res: dict[str, Any]) -> bool:
+    mergeability = loop_res.get("mergeability") or {}
+    return not (
+        (loop_res.get("consensus") or {}).get("approved")
+        or mergeability.get("is_dirty")
+        or mergeability.get("merge_state_status") == "MISSING_REF"
+        or loop_res.get("error")
+        or loop_res.get("budget_breach")
+        or context.review_iterations_done >= context.max_review_iterations
+    )
+
+
+def _review_step_down(context: FlowContext, loop_res: dict[str, Any]) -> dict[str, Any] | None:
+    found = review_quota_stop(loop_res.get("reviewers") or [])
+    if found is None:
+        return None
+    reviewer, stop = found
+    runner = ExhaustedRunner(str(reviewer.get("agent") or ""), str(reviewer.get("model") or context.model))
+    return step_down_for_quota(context, runner, stop)

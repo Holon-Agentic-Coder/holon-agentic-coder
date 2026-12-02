@@ -13,7 +13,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from sandbox_executor import local_llm
-from sandbox_executor.agent_defaults import AGENT_IMAGE_MAPPING, normalise_agent_id
+from sandbox_executor.agent_defaults import AGENT_IMAGE_MAPPING, normalise_agent_id, normalise_model_and_effort
 from sandbox_executor.preflight_result import PreflightResult, PreflightStatus, redact_output
 
 logger = logging.getLogger(__name__)
@@ -74,10 +74,21 @@ def cooldown_dir() -> str:
     return os.path.join(home, *_COOLDOWN_DIR_PARTS)
 
 
+def _safe_filename(name: str) -> str:
+    return _SAFE_FILENAME_RE.sub("_", name).strip("._") or "unknown"
+
+
 def marker_path(agent: str) -> str:
-    provider = normalise_agent_id(agent)
-    safe_name = _SAFE_FILENAME_RE.sub("_", provider).strip("._") or "unknown"
-    return os.path.join(cooldown_dir(), f"{safe_name}.json")
+    return os.path.join(cooldown_dir(), f"{_safe_filename(normalise_agent_id(agent))}.json")
+
+
+def _canonical_model(agent: str, model: str) -> str:
+    return normalise_model_and_effort(normalise_agent_id(agent), model)[0]
+
+
+def model_marker_path(agent: str, model: str) -> str:
+    provider = _safe_filename(normalise_agent_id(agent))
+    return os.path.join(cooldown_dir(), f"{provider}--{_safe_filename(_canonical_model(agent, model))}.json")
 
 
 def _clamp_ttl(seconds: float) -> float:
@@ -173,7 +184,14 @@ def _unlink_best_effort(path: str) -> None:
 
 
 def read_active_cooldown(agent: str, *, now: float | None = None) -> CooldownMarker | None:
-    path = marker_path(agent)
+    return _read_marker_at(marker_path(agent), now=now)
+
+
+def read_active_model_cooldown(agent: str, model: str, *, now: float | None = None) -> CooldownMarker | None:
+    return _read_marker_at(model_marker_path(agent, model), now=now)
+
+
+def _read_marker_at(path: str, *, now: float | None) -> CooldownMarker | None:
     try:
         with open(path, encoding="utf-8") as fh:
             payload = json.load(fh)
@@ -213,18 +231,35 @@ def record_cooldown(
     now: float | None = None,
     ttl_seconds: float | None = None,
 ) -> CooldownMarker | None:
+    return _write_marker(marker_path(agent), _build_marker(agent, model, output, now, ttl_seconds))
+
+
+def record_model_cooldown(
+    agent: str,
+    model: str,
+    output: str,
+    *,
+    now: float | None = None,
+    ttl_seconds: float | None = None,
+) -> CooldownMarker | None:
+    marker = _build_marker(agent, _canonical_model(agent, model), output, now, ttl_seconds)
+    return _write_marker(model_marker_path(agent, model), marker)
+
+
+def _build_marker(agent: str, model: str, output: str, now: float | None, ttl_seconds: float | None) -> CooldownMarker:
     current_now = time.time() if now is None else now
     ttl = _clamp_ttl(ttl_seconds) if ttl_seconds is not None else parse_cooldown_ttl(output, current_now)
-    excerpt = redact_output(output)[-_EXCERPT_CHARS:].strip()
-    marker = CooldownMarker(
+    return CooldownMarker(
         provider=normalise_agent_id(agent),
         model=model,
         recorded_at=current_now,
         expires_at=current_now + ttl,
         reason="quota_exhausted",
-        output_excerpt=excerpt,
+        output_excerpt=redact_output(output)[-_EXCERPT_CHARS:].strip(),
     )
-    path = marker_path(agent)
+
+
+def _write_marker(path: str, marker: CooldownMarker) -> CooldownMarker | None:
     try:
         _write_marker_atomic(path, marker)
     except OSError as exc:
@@ -235,6 +270,10 @@ def record_cooldown(
 
 def clear_cooldown(agent: str) -> None:
     _unlink_best_effort(marker_path(agent))
+
+
+def clear_model_cooldown(agent: str, model: str) -> None:
+    _unlink_best_effort(model_marker_path(agent, model))
 
 
 def build_cooldown_result(
@@ -274,7 +313,7 @@ def active_cooldown_result(
     # why: host-local pi mode has no cloud provider quota to enforce; keep parity with preflight._early_probe_result.
     if agent_id == "pi" and local_llm.local_llm_requested():
         return None
-    marker = read_active_cooldown(agent, now=now)
+    marker = read_active_cooldown(agent, now=now) or read_active_model_cooldown(agent, model, now=now)
     if marker is None:
         return None
     resolved_image = image or AGENT_IMAGE_MAPPING.get(agent_id, f"holon/agent-{agent_id}")
@@ -290,3 +329,4 @@ def sync_cooldown_for_result(result: PreflightResult, *, now: float | None = Non
         record_cooldown(result.agent, result.model, result.output_excerpt, now=now)
     elif result.ok and not result.skipped:
         clear_cooldown(result.agent)
+        clear_model_cooldown(result.agent, result.model)

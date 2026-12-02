@@ -1,6 +1,9 @@
 from __future__ import annotations
 
-from sandbox_executor.agent_defaults import get_model_capabilities, normalise_model_and_effort
+from collections.abc import Callable
+
+from sandbox_executor.agent_defaults import get_model_capabilities, normalise_agent_id, normalise_model_and_effort
+from sandbox_executor.runners import runner_spec_for
 
 # why: canonical model names embed the family, so a substring match ranks every version of a family together.
 _FAMILY_RANKS = ("haiku", "sonnet", "opus")
@@ -35,3 +38,23 @@ def next_tier(ladder: tuple[str, ...], current: str | None) -> str | None:
 def start_tier(runner: str, configured_model: str, ladder: tuple[str, ...]) -> str | None:
     configured = normalise_model_and_effort(runner, configured_model)[0]
     return configured if configured in ladder else (ladder[0] if ladder else None)
+
+
+def fallback_ladder(runner: str) -> tuple[str, ...]:
+    spec = runner_spec_for(runner)
+    return spec.quota_fallback_ladder if spec is not None else ()
+
+
+def is_same_runner(runner: str, other: str) -> bool:
+    return normalise_agent_id(runner) == normalise_agent_id(other)
+
+
+def next_fallback_model(
+    runner: str, current_model: str, *, is_available: Callable[[str], bool] | None = None
+) -> str | None:
+    ladder = fallback_ladder(runner)
+    current = normalise_model_and_effort(runner, current_model)[0]
+    if current not in ladder:
+        return None
+    lower_rungs = ladder[ladder.index(current) + 1 :]
+    return next((rung for rung in lower_rungs if is_available is None or is_available(rung)), None)

@@ -61,4 +61,5 @@ SPEC = RunnerSpec(
     harness_markers=(("CLAUDECODE", "exact"), ("CLAUDE_CODE_ENTRYPOINT", "exact")),
     harness_marker_priority=20,
     session_mount_specs=(SessionMountSpec(".config/claude", _CONTAINER_SESSION_PATH),),
+    quota_fallback_ladder=("claude-fable-5-2", "claude-opus-5-5", "claude-sonnet-4-6", "claude-haiku-4-5"),
 )

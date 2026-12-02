@@ -11,6 +11,11 @@ from tests.flow.github.fake_github import FakeGitHub, merge_view
 from tests.flow.helpers import _verified_diff
 
 
+@pytest.fixture(autouse=True)
+def isolated_cooldown_home(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+
+
 class TestStage4TestEvidence:
     """Stage 4 never records or approves a test pass that Stage 3 did not measure."""
 
@@ -318,3 +323,93 @@ def test_an_approved_review_has_no_park(tmp_path):
 
     assert res.status == StageStatus.APPROVED
     assert "quota_park" not in res.payload
+
+
+CLAUDE_QUOTA = "quota (resets 2026-11-27T10:30Z)"
+
+
+def _claude_quota_loop(model: str = "claude-opus-5-5", **loop: Any) -> dict[str, Any]:
+    from sandbox_executor.review_ensemble import ConsensusVerdict
+
+    reviewer = {**_quota_reviewer(0, "claude-agent", CLAUDE_QUOTA), "model": model}
+    return {
+        "consensus": {"approved": False, "status": "failed"},
+        "mergeability": {"is_dirty": False},
+        "reviewers": [reviewer],
+        "ensemble_verdict": str(ConsensusVerdict.FAILED),
+        **loop,
+    }
+
+
+def _claude_review(
+    tmp_path: Path, loop_results: list[dict[str, Any]], iterations_per_loop: int = 1, **fields: Any
+) -> tuple[FlowContext, Any, Any]:
+    params: dict[str, Any] = {"agent": "claude-agent", "model": "claude-opus-5-5", **fields}
+    ctx = FlowContext(repo_dir=str(tmp_path), execution_branch="I-1-x/P-2-a-b/E-3-a-b/_", token_reduce=False, **params)
+
+    def review_loop(*_args: Any, **_kwargs: Any) -> dict[str, Any]:
+        ctx.review_iterations_done += iterations_per_loop
+        return loop_results.pop(0)
+
+    with (
+        patch("sandbox_executor.flow.stages.review.run_git", return_value=MagicMock(returncode=0, stdout="")),
+        patch("sandbox_executor.flow.stages.review.at_stage_boundary", return_value=None),
+        patch("sandbox_executor.flow.stages.review._checkout_execution_branch", return_value=None),
+        patch("sandbox_executor.flow.review.loop.run_review_loop", side_effect=review_loop) as loop,
+    ):
+        res = run_review_stage(ctx)
+    return ctx, res, loop
+
+
+def test_a_quota_failed_reviewer_of_the_flow_runner_steps_down_and_reruns_the_loop(tmp_path):
+    approved = {
+        "consensus": {"approved": True, "status": "approved"},
+        "mergeability": {"is_dirty": False},
+        "reviewers": [{"status": "COMPLETED", "verdict": "APPROVED"}],
+    }
+    ctx, res, loop = _claude_review(tmp_path, [_claude_quota_loop(), approved])
+
+    assert loop.call_count == 2
+    assert res.status == StageStatus.APPROVED
+    assert ctx.model == "claude-sonnet-4-6"
+    [step_down] = res.payload["model_step_downs"]
+    assert (step_down["exhausted_model"], step_down["replacement_model"]) == ("claude-opus-5-5", "claude-sonnet-4-6")
+    assert step_down["resume_after"] == "2026-11-27T10:31:00Z"
+    assert "quota_park" not in res.payload
+    assert any("Quota step-down" in line for line in ctx.logs)
+
+
+def test_an_exhausted_ladder_parks_the_review_with_its_step_downs(tmp_path):
+    loops = [_claude_quota_loop("claude-sonnet-4-6"), _claude_quota_loop("claude-haiku-4-5")]
+    ctx, res, loop = _claude_review(tmp_path, loops, model="claude-sonnet-4-6")
+
+    assert loop.call_count == 2
+    assert res.status == StageStatus.FAILED
+    assert [record["replacement_model"] for record in res.payload["model_step_downs"]] == ["claude-haiku-4-5"]
+    record = res.payload["quota_park"]
+    assert (record["stage"], record["exhausted_agent"], record["exhausted_model"]) == (
+        "review",
+        "claude-agent",
+        "claude-haiku-4-5",
+    )
+    assert len(_parked_lines(ctx)) == 1
+
+
+@pytest.mark.parametrize(
+    ("loop_fields", "context_fields"),
+    [
+        ({"budget_breach": {"iteration": 1, "budget_seconds": 60}}, {}),
+        ({"mergeability": {"is_dirty": True}}, {}),
+        ({"mergeability": {"is_dirty": False, "merge_state_status": "MISSING_REF"}}, {}),
+        ({"error": "empty_diff"}, {}),
+        ({}, {"max_review_iterations": 3, "iterations_per_loop": 3}),
+    ],
+    ids=["budget-breach", "dirty", "missing-ref", "loop-error", "no-iterations-left"],
+)
+def test_no_step_down_when_the_review_cannot_be_retried(tmp_path, loop_fields, context_fields):
+    ctx, res, loop = _claude_review(tmp_path, [_claude_quota_loop(**loop_fields)], **context_fields)
+
+    assert loop.call_count == 1
+    assert ctx.model == "claude-opus-5-5"
+    assert "model_step_downs" not in res.payload
+    assert res.payload["quota_park"]["exhausted_model"] == "claude-opus-5-5"

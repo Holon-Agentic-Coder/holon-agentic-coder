@@ -11,6 +11,7 @@ from sandbox_executor.turns import TurnResult
 
 PAYLOAD_KEY = "quota_park"
 PARKED_QUOTA = "parked_quota"
+PLAN_STAGE = "plan"
 EXECUTE_STAGE = "execute"
 REVIEW_STAGE = "review"
 # why: the rendered reset drops the seconds, so the margin keeps the resume time after the real reset
@@ -89,18 +90,33 @@ def park_execution(
     _attach(payload, build_record(EXECUTE_STAGE, runner, stop, recorded_at), log)
 
 
+def park_plan(
+    payload: MutableMapping[str, Any],
+    runner: ExhaustedRunner,
+    stop: QuotaStop,
+    recorded_at: str,
+    log: Callable[[str], None],
+) -> None:
+    _attach(payload, build_record(PLAN_STAGE, runner, stop, recorded_at), log)
+
+
+def review_quota_stop(reviewers: Sequence[Mapping[str, Any]]) -> tuple[Mapping[str, Any], QuotaStop] | None:
+    quota_failed = [
+        (reviewer, stop) for reviewer in reviewers if (stop := read_quota_stop(reviewer.get("failure_reason")))
+    ]
+    return _latest_reset(quota_failed) if quota_failed else None
+
+
 def park_review(
     payload: MutableMapping[str, Any],
     reviewers: Sequence[Mapping[str, Any]],
     recorded_at: str,
     log: Callable[[str], None],
 ) -> None:
-    quota_failed = [
-        (reviewer, stop) for reviewer in reviewers if (stop := read_quota_stop(reviewer.get("failure_reason")))
-    ]
-    if not quota_failed:
+    found = review_quota_stop(reviewers)
+    if found is None:
         return
-    reviewer, stop = _latest_reset(quota_failed)
+    reviewer, stop = found
     runner = ExhaustedRunner(str(reviewer.get("agent") or ""), str(reviewer.get("model") or ""))
     _attach(payload, build_record(REVIEW_STAGE, runner, stop, recorded_at), log)
 

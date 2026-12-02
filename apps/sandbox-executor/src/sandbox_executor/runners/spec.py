@@ -67,6 +67,7 @@ class RunnerSpec:
     non_marker_env_vars: frozenset[str] = frozenset()
     session_mount_specs: tuple[SessionMountSpec, ...] = ()
     session_mounts_builder: Callable[[str], list[str]] | None = field(default=None, repr=False, compare=False)
+    quota_fallback_ladder: tuple[str, ...] = ()
 
     def check_credentials(self) -> str | None:
         return self.credential_check(self)

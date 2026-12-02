@@ -17,9 +17,11 @@ from sandbox_executor.quota_park import (
     QuotaStop,
     build_record,
     park_execution,
+    park_plan,
     park_review,
     read_quota_stop,
     rendered_quota_cause,
+    review_quota_stop,
 )
 from sandbox_executor.turns import TurnResult
 
@@ -126,6 +128,31 @@ def test_record_without_reset_has_null_times() -> None:
 def test_stage_names_match_the_flow_stages() -> None:
     assert FlowStage.EXECUTE.value == quota_park.EXECUTE_STAGE
     assert FlowStage.REVIEW.value == quota_park.REVIEW_STAGE
+    assert FlowStage.PLAN.value == quota_park.PLAN_STAGE
+
+
+def test_park_plan_records_the_planner_runner_and_logs_once() -> None:
+    payload: dict[str, Any] = {"plan_id": None}
+    logs: list[str] = []
+    park_plan(payload, RUNNER, QuotaStop(datetime(2026, 11, 27, 10, 30, tzinfo=UTC)), RECORDED_AT, logs.append)
+    assert payload[PAYLOAD_KEY] == {
+        "status": PARKED_QUOTA,
+        "stage": "plan",
+        "exhausted_agent": "claude-agent",
+        "exhausted_model": "claude-fable-5-2",
+        "reset_at": "2026-11-27T10:30:00Z",
+        "resume_after": "2026-11-27T10:31:00Z",
+        "recorded_at": RECORDED_AT,
+    }
+    assert len(logs) == 1
+    assert PARKED_QUOTA in logs[0]
+
+
+def test_park_plan_with_bare_quota_records_null_times() -> None:
+    payload: dict[str, Any] = {}
+    park_plan(payload, RUNNER, QuotaStop(), RECORDED_AT, lambda _line: None)
+    assert payload[PAYLOAD_KEY]["reset_at"] is None
+    assert payload[PAYLOAD_KEY]["resume_after"] is None
 
 
 def _quota_row(**fields: Any) -> dict[str, Any]:
@@ -205,6 +232,23 @@ def test_park_review_ignores_reviewers_without_quota_reason() -> None:
     reviewers = [_reviewer("a", "the reviewer exited with code 1 (timeout)"), {"agent": "b", "status": "changes"}]
     park_review(payload, reviewers, RECORDED_AT, lambda _line: None)
     assert payload == {"pr": None}
+
+
+def test_review_quota_stop_finds_nothing_without_a_quota_reviewer() -> None:
+    assert review_quota_stop([_reviewer("a", "the reviewer exited with code 1 (timeout)")]) is None
+    assert review_quota_stop([]) is None
+
+
+def test_review_quota_stop_picks_the_latest_named_reset() -> None:
+    reviewers = [
+        _reviewer("early", _quota_reason("2026-11-27T10:30Z")),
+        _reviewer("late", _quota_reason("2026-11-27T12:05Z")),
+    ]
+    found = review_quota_stop(reviewers)
+    assert found is not None
+    reviewer, stop = found
+    assert reviewer["agent"] == "late"
+    assert stop.reset_at == datetime(2026, 11, 27, 12, 5, tzinfo=UTC)
 
 
 def test_record_survives_a_checkpoint_round_trip(tmp_path: Path) -> None:

@@ -4,7 +4,7 @@ from typing import Any
 
 # why: this verdict stays I/O-free (no subprocess, no environment); ci.py owns the gh call
 
-_FAILED_STATES = ("FAILURE", "TIMED_OUT", "ACTION_REQUIRED")
+_FAILED_STATES = ("FAILURE", "TIMED_OUT", "ACTION_REQUIRED", "CANCELLED", "STALE")
 _PENDING_STATES = ("IN_PROGRESS", "QUEUED", "PENDING")
 
 

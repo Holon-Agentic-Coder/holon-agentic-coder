@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import subprocess
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -8,13 +9,21 @@ from typing import Any
 import pytest
 from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.github.ci_wait import CiWaitPolicy
+from sandbox_executor.flow.review import fixed_run_failures
 from sandbox_executor.flow.review.ci_failure_routing import DEFECT, NOISE_CANCELLED, NOISE_INFRA, NOISE_TIMING
 from sandbox_executor.flow.review.ci_inspection import CiInspectionInputs
-from sandbox_executor.flow.review.fixed_run_failures import fixed_run_handover, mark_handed_over, settle_fixed_run
+from sandbox_executor.flow.review.fixed_run_failures import (
+    fixed_run_handover,
+    gh_failed_log_lookup,
+    mark_handed_over,
+    settle_fixed_run,
+)
 
 FIXED_HEAD = "f" * 40
 RECORDED_AT = datetime(2026, 12, 1, 4, 50, 7, tzinfo=UTC)
 HYGIENE, UNIT, LINT = "Test - Hygiene", "Test - Unit", "Lint"
+UNIT_TEST_ID = "tests/x.py::test_y"
+UNIT_LOG = f"Unit\tRun unit tests\t2026-12-01T04:50:07.1234567Z FAILED {UNIT_TEST_ID} - assert 1 == 2\n"
 
 
 def _check(name: str, bucket: str, run_id: str = "") -> dict[str, Any]:
@@ -77,6 +86,7 @@ class Fakes:
             "clock": lambda: self.now,
             "sleep": self.sleep,
             "detail_lookup": self.lookup,
+            "log_lookup": lambda check: UNIT_LOG if check.get("name") == UNIT else None,
         }
         return CiInspectionInputs(**{**fields, **overrides})
 
@@ -118,6 +128,8 @@ def test_settle_waits_past_the_first_failure_and_records_every_failed_check(cont
                 "conclusion": "fail",
                 "failed_steps": ["Run hygiene"],
                 "classification": DEFECT,
+                "failing_test_ids": [],
+                "log_tail": "",
             },
             {
                 "name": UNIT,
@@ -125,6 +137,8 @@ def test_settle_waits_past_the_first_failure_and_records_every_failed_check(cont
                 "conclusion": "fail",
                 "failed_steps": ["Run unit tests"],
                 "classification": DEFECT,
+                "failing_test_ids": [UNIT_TEST_ID],
+                "log_tail": f"FAILED {UNIT_TEST_ID} - assert 1 == 2",
             },
         ],
         "handed": [HYGIENE],
@@ -222,7 +236,8 @@ def test_handover_names_each_unseen_defect_with_run_and_failed_steps(context: Fl
     [row] = fixed_run_handover(context, 2, _status(_check(HYGIENE, "pass"), _check(UNIT, "pending")))
 
     assert (row.id, row.severity, row.path, row.line, row.reviewers) == ("FIND-CI-002-RUN", "important", "", None, ())
-    assert "Test - Unit (run 102; failed steps: Run unit tests)" in row.summary
+    assert f"Test - Unit (run 102; failed steps: Run unit tests; failing tests: {UNIT_TEST_ID})" in row.summary
+    assert f"log tail:\nFAILED {UNIT_TEST_ID} - assert 1 == 2" in row.summary
     assert HYGIENE not in row.summary
     assert "without weakening, skipping or deleting" in row.recommendation
 
@@ -282,4 +297,104 @@ def test_the_record_survives_a_checkpoint_round_trip(context: FlowContext) -> No
     assert restored.review_state["fixed_runs"] == context.review_state["fixed_runs"]
     assert restored.review_state["last_fixed_head"] == FIXED_HEAD
     [row] = fixed_run_handover(restored, 2, _status())
-    assert "Test - Unit (run 102; failed steps: Run unit tests)" in row.summary
+    assert f"Test - Unit (run 102; failed steps: Run unit tests; failing tests: {UNIT_TEST_ID})" in row.summary
+    assert f"log tail:\nFAILED {UNIT_TEST_ID} - assert 1 == 2" in row.summary
+
+
+def _unit_entry(context: FlowContext) -> dict[str, Any]:
+    checks = context.review_state["fixed_runs"][FIXED_HEAD]["checks"]
+    return next(entry for entry in checks if entry["name"] == UNIT)
+
+
+def test_a_long_log_keeps_a_bounded_tail_of_its_last_lines(context: FlowContext) -> None:
+    lines = [f"line {index:03d} " + "x" * 80 for index in range(40)]
+    log = "\n\n".join(lines) + "\n"
+
+    _settle(context, _two_failure_fakes(), log_lookup=lambda _check: log)
+
+    tail = _unit_entry(context)["log_tail"]
+    assert len(tail) == fixed_run_failures._LOG_TAIL_CHARS
+    assert tail.endswith(lines[-1])
+    assert "line 014" not in tail
+    assert "\n\n" not in tail
+
+
+def test_a_secret_in_the_log_never_reaches_the_tail(context: FlowContext) -> None:
+    token = "ghp_" + "A1b2C3d4" * 5
+    log = f"FAILED {UNIT_TEST_ID} - auth\nAuthorization: token {token}\n"
+
+    _settle(context, _two_failure_fakes(), log_lookup=lambda _check: log)
+
+    entry = _unit_entry(context)
+    assert entry["failing_test_ids"] == [UNIT_TEST_ID]
+    assert token not in entry["log_tail"]
+    assert token not in json.dumps(context.review_state)
+
+
+def _raising_log_lookup(_check: dict[str, Any]) -> str | None:
+    raise subprocess.TimeoutExpired(["gh"], 30.0)
+
+
+@pytest.mark.parametrize("log_lookup", [_raising_log_lookup, lambda _check: None])
+def test_an_unreadable_log_keeps_the_rest_of_the_record(context: FlowContext, log_lookup: Any) -> None:
+    _settle(context, _two_failure_fakes(), log_lookup=log_lookup)
+
+    entry = _unit_entry(context)
+    assert (entry["failing_test_ids"], entry["log_tail"]) == ([], "")
+    assert (entry["failed_steps"], entry["classification"]) == (["Run unit tests"], DEFECT)
+    assert not any("settle failed" in line for line in context.logs)
+
+
+class GhRuns:
+    def __init__(self, *results: tuple[int, str]):
+        self.results = list(results)
+        self.argvs: list[list[str]] = []
+
+    def __call__(self, argv: list[str], repo_dir: str, proxy_env: Any) -> subprocess.CompletedProcess[str]:
+        self.argvs.append(argv)
+        returncode, stdout = self.results.pop(0)
+        return subprocess.CompletedProcess(argv, returncode, stdout, "")
+
+
+def test_the_default_log_lookup_reads_the_job_log_named_in_the_link(monkeypatch: pytest.MonkeyPatch) -> None:
+    runs = GhRuns((0, UNIT_LOG))
+    monkeypatch.setattr(fixed_run_failures, "_run_gh", runs)
+
+    log = gh_failed_log_lookup("/repo", {})({"name": UNIT, "link": "https://g/o/r/actions/runs/102/job/77"})
+
+    assert log == UNIT_LOG
+    assert runs.argvs == [["gh", "run", "view", "102", "--job", "77", "--log-failed"]]
+
+
+@pytest.mark.parametrize("job_result", [(1, ""), (0, "  \n")])
+def test_the_default_log_lookup_falls_back_to_the_run_log(
+    monkeypatch: pytest.MonkeyPatch, job_result: tuple[int, str]
+) -> None:
+    runs = GhRuns(job_result, (0, UNIT_LOG))
+    monkeypatch.setattr(fixed_run_failures, "_run_gh", runs)
+
+    log = gh_failed_log_lookup("/repo", {})({"name": UNIT, "link": "https://g/o/r/actions/runs/102/job/77"})
+
+    assert log == UNIT_LOG
+    assert runs.argvs[1] == ["gh", "run", "view", "102", "--log-failed"]
+
+
+def test_the_default_log_lookup_without_a_job_or_run_id(monkeypatch: pytest.MonkeyPatch) -> None:
+    runs = GhRuns((1, ""))
+    monkeypatch.setattr(fixed_run_failures, "_run_gh", runs)
+    lookup = gh_failed_log_lookup("/repo", {})
+
+    assert lookup({"name": UNIT, "link": ""}) is None
+    assert lookup({"name": UNIT, "link": "https://g/o/r/actions/runs/102"}) is None
+    assert runs.argvs == [["gh", "run", "view", "102", "--log-failed"]]
+
+
+def test_an_older_record_without_log_evidence_still_hands_over(context: FlowContext) -> None:
+    entry = {"name": UNIT, "run_id": "102", "conclusion": "fail", "failed_steps": ["Run"], "classification": DEFECT}
+    record = {"checks": [entry], "handed": [], "pending": [], "recorded_at": "2026-12-01T00:00:00Z"}
+    context.review_state.update({"fixed_runs": {FIXED_HEAD: record}, "last_fixed_head": FIXED_HEAD})
+
+    [row] = fixed_run_handover(context, 2, _status())
+
+    assert "Test - Unit (run 102; failed steps: Run)." in row.summary
+    assert "log tail" not in row.summary

@@ -42,7 +42,7 @@ REVIEW_LAZY_EXPORTS: dict[str, str] = {
         "record_routing retire_baseline_block route_failure"
     ),
     "sandbox_executor.flow.review.ci_inspection": "CiInspection CiInspectionInputs inspect_ci",
-    "sandbox_executor.flow.review.ci_noise_rerun": "rerun_noise_once",
+    "sandbox_executor.flow.review.ci_noise_rerun": "rerun_noise_once defect_check_names",
     "sandbox_executor.flow.review.ci_outcome": "describe_ci_outcome gate_ci_flags",
     "sandbox_executor.flow.review.cli": "run_review_loop_cli",
     "sandbox_executor.flow.review.consensus_withdrawal": (
@@ -52,7 +52,9 @@ REVIEW_LAZY_EXPORTS: dict[str, str] = {
         "_ENGINE_PASSES_PER_DISPATCH _dispatch_review_ensemble _ensemble_iteration _resolve_reviewed_target "
         "_review_base_ref _semantic_pr_text"
     ),
-    "sandbox_executor.flow.review.fixed_run_failures": "fixed_run_handover mark_handed_over settle_fixed_run",
+    "sandbox_executor.flow.review.fixed_run_failures": (
+        "fixed_run_handover gh_failed_log_lookup mark_handed_over settle_fixed_run"
+    ),
     "sandbox_executor.flow.review.git_identity": "REVIEW_GIT_ENV",
     "sandbox_executor.flow.review.ids": "build_review_id",
     "sandbox_executor.flow.review.local_test_finding": "parked_record_from_ci_status",

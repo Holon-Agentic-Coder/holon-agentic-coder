@@ -7,7 +7,9 @@ from unittest.mock import patch
 
 import pytest
 from sandbox_executor.flow import ReviewMode, run_review_loop
+from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.github.ci_policy import summarise_ci_checks
+from sandbox_executor.flow.review.fixed_run_failures import fixed_run_handover
 from sandbox_executor.flow.target_sync_result import SyncResult
 from sandbox_executor.review_ensemble import (
     ConsensusVerdict,
@@ -24,6 +26,8 @@ from tests.test_review_dispatch import EXEC_TARGET, _host_loop_patches, _make_co
 FIXED_HEAD, PUSHED_HEAD = "a" * 40, "b" * 40
 HYGIENE, UNIT, LINT = "Test - Hygiene", "Test - Unit", "Lint"
 FAILED_STEPS = {HYGIENE: ["Run hygiene checks"], UNIT: ["Run unit tests"]}
+UNIT_TEST_ID = "tests/test_app.py::test_handler"
+FAILED_LOGS = {UNIT: f"Unit\tRun unit tests\t2026-12-01T04:50:07.1Z FAILED {UNIT_TEST_ID} - assert 1 == 2\n"}
 
 
 def _check(name: str, bucket: str, run_id: str = "") -> dict[str, Any]:
@@ -81,6 +85,9 @@ class Scenario:
     def detail_lookup(self, *_args: Any) -> Any:
         return lambda check: {"name": check["name"], "failed_steps": FAILED_STEPS.get(check["name"], [])}
 
+    def log_lookup(self, *_args: Any) -> Any:
+        return lambda check: FAILED_LOGS.get(check["name"])
+
     def dispatch(self, _role, _runner, _model, positional_args, **kwargs) -> int:
         result_file = kwargs["result_file"]
         if "--resolve" in positional_args:
@@ -118,6 +125,7 @@ def _run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, scenario: Scenario, ct
             patch("sandbox_executor.flow.review.loop.probe_ci_checks", side_effect=scenario.probe),
             patch("sandbox_executor.flow.review.resolver.push_commit", side_effect=scenario.push),
             patch("sandbox_executor.flow.review.fixed_run_failures.gh_detail_lookup", scenario.detail_lookup),
+            patch("sandbox_executor.flow.review.fixed_run_failures.gh_failed_log_lookup", scenario.log_lookup),
             patch("sandbox_executor.flow.review.loop._commit_pending_ledger_rows", return_value=None),
             patch(
                 "sandbox_executor.flow.review.sync_points.sync_review_head",
@@ -165,7 +173,8 @@ def test_the_push_waits_for_the_fixed_run_and_hands_its_later_failure_to_the_nex
     assert UNIT not in json.dumps(scenario.payloads[0])
     handover = _finding(scenario.payloads[1], "FIND-CI-002-RUN")
     assert handover is not None
-    assert "Test - Unit (run 102; failed steps: Run unit tests)" in handover["summary"]
+    assert f"Test - Unit (run 102; failed steps: Run unit tests; failing tests: {UNIT_TEST_ID})" in handover["summary"]
+    assert f"log tail:\nFAILED {UNIT_TEST_ID} - assert 1 == 2" in handover["summary"]
     assert HYGIENE not in handover["summary"]
     second_resolve = kinds.index("resolve", first_push)
     pushed_head_statuses = [
@@ -205,3 +214,21 @@ def test_a_spent_wait_budget_logs_the_pending_checks_and_still_pushes(
     assert ("push", None) in scenario.events
     assert any("before the resolver push; still pending: Test - Unit" in line for line in ctx.logs)
     assert ctx.review_state["fixed_runs"][FIXED_HEAD]["pending"] == [UNIT]
+
+
+def test_the_recorded_log_evidence_survives_a_checkpoint_into_the_next_handover(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    scenario = Scenario(FIXED_RUN_POLLS, PUSHED_RUN_POLLS, objecting=True)
+    ctx = _make_context(tmp_path, dispatcher=scenario.dispatch)
+    _run(tmp_path, monkeypatch, scenario, ctx)
+    ctx.review_state["fixed_runs"][FIXED_HEAD]["handed"] = [HYGIENE]
+
+    restored = FlowContext.from_dict(json.loads(json.dumps(ctx.to_dict())))
+
+    [unit] = [entry for entry in restored.review_state["fixed_runs"][FIXED_HEAD]["checks"] if entry["name"] == UNIT]
+    assert unit["failing_test_ids"] == [UNIT_TEST_ID]
+    assert unit["log_tail"] == f"FAILED {UNIT_TEST_ID} - assert 1 == 2"
+    [row] = fixed_run_handover(restored, 3, _status())
+    assert row.id == "FIND-CI-003-RUN"
+    assert UNIT_TEST_ID in row.summary

@@ -7,10 +7,18 @@ from typing import Any
 from unittest.mock import MagicMock
 
 from sandbox_executor.flow import FlowContext
+from sandbox_executor.flow.github.ci_policy import summarise_ci_checks
 from sandbox_executor.flow.github.ci_wait import CiWaitPolicy
-from sandbox_executor.flow.review.ci_failure_routing import DEFECT, NOISE_TIMING, RESOLVE, _last_routing, _reruns_spent
+from sandbox_executor.flow.review.ci_failure_routing import (
+    DEFECT,
+    NOISE_TIMING,
+    RERUN,
+    RESOLVE,
+    _last_routing,
+    _reruns_spent,
+)
 from sandbox_executor.flow.review.ci_inspection import CiInspectionInputs, inspect_ci
-from sandbox_executor.flow.review.ci_noise_rerun import rerun_noise_once
+from sandbox_executor.flow.review.ci_noise_rerun import defect_check_names, rerun_noise_once
 from sandbox_executor.flow.review.ci_outcome import describe_ci_outcome
 from sandbox_executor.flow.review.main_baseline_guard import BaselineSeams
 from sandbox_executor.ledger import read_merged_rows
@@ -219,7 +227,7 @@ NEVER_READ = BaselineSeams(
 
 def _routing_rows(tmp_path: Path) -> list[dict[str, Any]]:
     rows = read_merged_rows(str(tmp_path / "holon-knowledge" / "ledger" / "executions.jsonl"))
-    return [row["ci_failure_routing"] for row in rows]
+    return [row["ci_failure_routing"] for row in rows if "ci_failure_routing" in row]
 
 
 def test_a_defect_inherited_from_the_target_is_blocked_and_not_sent_to_the_resolver(tmp_path: Path) -> None:
@@ -334,3 +342,134 @@ def test_a_still_running_head_is_neither_rerun_nor_blocked_without_an_objection(
     assert first.ci_green is False and first.ci_status["pending"] == 1
     assert rerun_noise_once(ctx, inputs, first, HEAD, baseline=NEVER_READ) is first
     assert ci.reruns == [] and _last_routing(ctx) is None
+
+
+STEPS = {"test": ["Run tests"], "timing": ["CI Timing Gate (fast suite)"], "runner": ["Set up job"]}
+
+
+def _by_name(check: dict[str, Any]) -> dict[str, Any]:
+    return _detail(STEPS[check["name"]])(check)
+
+
+def _failed(name: str, run_id: str | None, bucket: str = "fail", state: str = "FAILURE") -> dict[str, Any]:
+    link = f"https://github.com/o/r/actions/runs/{run_id}/job/{run_id}0" if run_id else ""
+    return {"name": name, "bucket": bucket, "state": state, "link": link}
+
+
+def _cancelled(name: str, run_id: str) -> dict[str, Any]:
+    return _failed(name, run_id, "cancel", "CANCELLED")
+
+
+def _passed(*names: str) -> dict[str, Any]:
+    return summarise_ci_checks([{"name": name, "bucket": "pass", "state": "SUCCESS", "link": LINK} for name in names])
+
+
+class _Pipeline:
+    def __init__(self, before: list[dict[str, Any]], after: dict[str, Any] | None = None) -> None:
+        self.before = summarise_ci_checks(before)
+        self.after = self.before if after is None else after
+        self.dispatches: list[tuple[str, str]] = []
+        self.github = MagicMock(available=True)
+        self.github.rerun_run.side_effect = lambda run_id: self._dispatched("run", run_id)
+        self.github.rerun_failed.side_effect = lambda run_id: self._dispatched("failed", run_id)
+
+    def _dispatched(self, kind: str, run_id: str) -> bool:
+        self.dispatches.append((kind, run_id))
+        return True
+
+    def probe(self) -> dict[str, Any]:
+        return dict(self.after if self.dispatches else self.before)
+
+    def inputs(self) -> CiInspectionInputs:
+        return _inputs(_Ci(GREEN), probe_ci=self.probe, github=self.github, rerun_failed=None, detail_lookup=_by_name)
+
+    def judge(self, ctx: FlowContext) -> Any:
+        inputs = self.inputs()
+        return rerun_noise_once(ctx, inputs, inspect_ci(inputs, ctx), HEAD, baseline=NEVER_READ)
+
+
+def test_a_cancelled_only_head_reruns_the_whole_run_once(tmp_path: Path) -> None:
+    ctx, pipeline = _ctx(tmp_path), _Pipeline([_cancelled("test", "11")], _passed("test"))
+    after = pipeline.judge(ctx)
+    assert pipeline.dispatches == [("run", "11")]
+    assert after.ci_green is True and not after.ci_finding
+    assert any("CI noise (cancelled run)" in line for line in ctx.logs)
+
+
+def test_mixed_noise_classes_on_separate_runs_are_each_rerun_once(tmp_path: Path) -> None:
+    ctx, pipeline = _ctx(tmp_path), _Pipeline([_failed("timing", "11"), _failed("runner", "12")])
+    after = pipeline.judge(ctx)
+    assert pipeline.dispatches == [("failed", "11"), ("failed", "12")]
+    assert any("CI noise (runner failure, timing gate)" in line for line in ctx.logs)
+    assert after.ci_finding and defect_check_names(ctx, HEAD, ["timing", "runner"]) == ["timing", "runner"]
+    again = _Pipeline([_failed("timing", "11"), _failed("runner", "12")])
+    again.judge(ctx)
+    assert again.dispatches == []
+
+
+def test_a_cancelled_run_beside_a_timing_run_reruns_each_its_own_way(tmp_path: Path) -> None:
+    ctx = _ctx(tmp_path)
+    pipeline = _Pipeline([_cancelled("test", "11"), _failed("timing", "12")], _passed("test", "timing"))
+    assert pipeline.judge(ctx).ci_green is True
+    assert pipeline.dispatches == [("run", "11"), ("failed", "12")]
+
+
+def test_noise_beside_a_defect_is_rerun_while_the_defect_goes_to_the_resolver(tmp_path: Path) -> None:
+    ctx, pipeline = _ctx(tmp_path), _Pipeline([_failed("test", "11"), _failed("timing", "12")])
+    after = pipeline.judge(ctx)
+    assert pipeline.dispatches == [("failed", "12")]
+    assert after.ci_finding and after.ci_green is False
+    assert defect_check_names(ctx, HEAD, ["test", "timing"]) == ["test"]
+    assert defect_check_names(ctx, "b" * 40, ["test", "timing"]) == ["test", "timing"]
+    last = _last_routing(ctx) or {}
+    assert (last.get("classification"), last.get("decision"), last.get("run_ids")) == (DEFECT, RESOLVE, ["11"])
+    assert _reruns_spent(ctx, HEAD, "12") == 1
+    rows = _routing_rows(tmp_path)
+    assert [(r["classification"], r["decision"], r["run_ids"]) for r in rows] == [
+        (NOISE_TIMING, RERUN, ["12"]),
+        (DEFECT, RESOLVE, ["11"]),
+    ]
+
+
+def test_noise_beside_a_defect_that_cannot_be_rerun_stays_with_the_defect(tmp_path: Path) -> None:
+    ctx, pipeline = _ctx(tmp_path), _Pipeline([_failed("test", "11"), _failed("timing", "12")])
+    pipeline.github.rerun_failed.side_effect = lambda run_id: False
+    after = pipeline.judge(ctx)
+    assert after.ci_finding and defect_check_names(ctx, HEAD, ["test", "timing"]) == ["test", "timing"]
+    last = _last_routing(ctx) or {}
+    assert (last.get("classification"), last.get("decision"), last.get("run_ids")) == (DEFECT, RESOLVE, ["11", "12"])
+    rows = _routing_rows(tmp_path)
+    assert [r["decision"] for r in rows] == [RESOLVE]
+
+
+def test_noise_beside_a_defect_is_not_rerun_again_and_then_reaches_the_resolver(tmp_path: Path) -> None:
+    ctx = _ctx(tmp_path)
+    _Pipeline([_failed("test", "11"), _failed("timing", "12")]).judge(ctx)
+    again = _Pipeline([_failed("test", "11"), _failed("timing", "12")])
+    again.judge(ctx)
+    assert again.dispatches == []
+    assert defect_check_names(ctx, HEAD, ["test", "timing"]) == ["test", "timing"]
+
+
+def test_noise_sharing_a_run_with_a_defect_is_never_rerun(tmp_path: Path) -> None:
+    ctx, pipeline = _ctx(tmp_path), _Pipeline([_failed("test", "11"), _failed("timing", "11")])
+    assert pipeline.judge(ctx).ci_finding
+    assert pipeline.dispatches == []
+    assert defect_check_names(ctx, HEAD, ["test", "timing"]) == ["test", "timing"]
+    assert (_last_routing(ctx) or {}).get("classification") == DEFECT
+
+
+def test_noise_still_red_after_its_rerun_is_no_longer_left_out(tmp_path: Path) -> None:
+    ctx, pipeline = _ctx(tmp_path), _Pipeline([_failed("timing", "11")])
+    after = pipeline.judge(ctx)
+    assert pipeline.dispatches == [("failed", "11")] and after.ci_finding
+    assert defect_check_names(ctx, HEAD, ["timing"]) == ["timing"]
+    assert (_last_routing(ctx) or {}).get("decision") == RESOLVE
+
+
+def test_a_run_without_an_id_keeps_every_failure_a_defect(tmp_path: Path) -> None:
+    ctx, pipeline = _ctx(tmp_path), _Pipeline([_failed("timing", None), _failed("runner", "12")])
+    assert pipeline.judge(ctx).ci_finding
+    assert pipeline.dispatches == []
+    assert (_last_routing(ctx) or {}).get("classification") == DEFECT
+    assert defect_check_names(ctx, HEAD, ["timing", "runner"]) == ["timing", "runner"]

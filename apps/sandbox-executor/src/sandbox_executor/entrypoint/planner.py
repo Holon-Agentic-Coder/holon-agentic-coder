@@ -24,7 +24,7 @@ from sandbox_executor.budgets import (
 from sandbox_executor.decomposition_rule import should_decompose
 from sandbox_executor.entrypoint.execution_workspace import start_branch_from_host_fetch
 from sandbox_executor.entrypoint.plan_id_unique import mint_plan_id
-from sandbox_executor.formatting import converge_prettier
+from sandbox_executor.formatting import PlanPrettierError, format_plan_markdown
 from sandbox_executor.git import GitRepository
 from sandbox_executor.ledger import (
     _sanitize_model_name,
@@ -34,7 +34,6 @@ from sandbox_executor.ledger import (
 )
 from sandbox_executor.ledger.fragments import ledger_commit_paths
 from sandbox_executor.module_budget_guard import module_budget_change_authorised, refusal_message, without_budget_config
-from sandbox_executor.plan_artifact_format import format_plan_artifact
 from sandbox_executor.plan_attempt import clear_failure_detail, discard_untracked_plan_file, write_failure_detail
 from sandbox_executor.plan_ev_sync import (
     PlanEvSyncError,
@@ -559,10 +558,9 @@ Include metrics in this format:
     write_plan_ev(plan_md_path, ev)
     # why: format before the ledger append so the recorded decision is parsed from the committed file
     try:
-        converge_prettier([plan_md_rel], repo_dir=repo_dir)
-    except Exception as e:
-        print(f"Warning: Failed to converge prettier on {plan_md_rel}: {e}", file=sys.stderr)
-    format_plan_artifact(plan_md_rel, repo_dir)
+        format_plan_markdown(plan_md_rel, repo_dir)
+    except PlanPrettierError as e:
+        _fail_plan_attempt(repo_dir, plan_md_rel, str(e))
     plan_entry.update(_plan_decision_fields(plan_entry, plan_md_path, intent_data))
     plan_entry.update(_touch_set_field(plan_md_path, intent_data))
 

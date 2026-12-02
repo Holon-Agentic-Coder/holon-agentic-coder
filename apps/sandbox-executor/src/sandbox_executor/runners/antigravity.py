@@ -105,6 +105,17 @@ def _gemini_capability(canonical_model: str, alias: str) -> ModelCapability:
     )
 
 
+# why: historical records and default_model still name the gemini-3.8-flash family, so it stays valid next to gemini-4.
+ANTIGRAVITY_FALLBACK_CAPABILITIES: tuple[ModelCapability, ...] = (
+    _gemini_capability("gemini-3.8-flash", "flash"),
+    _gemini_capability("gemini-3.8-flash-medium", "flash-medium"),
+    _gemini_capability("gemini-3.8-flash-high", "flash-high"),
+    _gemini_capability("gemini-4-neon", "neon"),
+    _gemini_capability("gemini-4-argon", "argon"),
+    _gemini_capability("gemini-4-carbon", "carbon"),
+    _gemini_capability("gemini-4-hydrogen", "hydrogen"),
+)
+
 SPEC = RunnerSpec(
     agent_id="antigravity",
     image="holon/agent-antigravity",
@@ -112,11 +123,7 @@ SPEC = RunnerSpec(
     ticker="ANA",
     api_key_env_vars=("HOLON_AGENT_KEY",),
     credential_check=_check_credentials,
-    model_capabilities=(
-        _gemini_capability("gemini-3.8-flash", "flash"),
-        _gemini_capability("gemini-3.8-flash-medium", "flash-medium"),
-        _gemini_capability("gemini-3.8-flash-high", "flash-high"),
-    ),
+    model_capabilities=ANTIGRAVITY_FALLBACK_CAPABILITIES,
     model_normalizer=_coordinate_gemini_effort,
     provider_api_key_env_vars=("AGY_USER_TOKEN", "GOOGLE_API_KEY", "GEMINI_API_KEY"),
     session_detection_paths=_SESSION_DETECTION_PATHS,

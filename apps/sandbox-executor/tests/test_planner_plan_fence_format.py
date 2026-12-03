@@ -2,11 +2,13 @@ from __future__ import annotations
 
 import logging
 import pathlib
+import subprocess
 import unittest
 from collections.abc import Iterator
 
 import pytest
 from sandbox_executor import formatting, plan_artifact_format
+from sandbox_executor.calibration_format import PRETTIER_PASSES
 from sandbox_executor.decomposition_rule import (
     DECISION_DECOMPOSED,
     DecompositionDecision,
@@ -15,6 +17,7 @@ from sandbox_executor.decomposition_rule import (
 )
 from sandbox_executor.entrypoint import planner
 from sandbox_executor.plan_artifact_format import RUFF_NOT_FOUND_REASON, FenceFormatOutcome
+from sandbox_executor.plan_attempt import PLAN_FAILURE_DETAIL_REL
 from sandbox_executor.touch_set import parse_touch_set_section
 
 from tests.test_plan_artifact_format import (
@@ -24,16 +27,13 @@ from tests.test_plan_artifact_format import (
     python_fence,
     python_fence_body,
 )
-from tests.test_planner import (
-    ALIGNED_STEP_TABLE,
-    INTENT,
-    MISALIGNED_STEP_TABLE,
-    VALID_PLAN,
-    _PlannerHarness,
-    align_step_table,
-    passes_repository_prettier_table_check,
-    write_file,
+from tests.test_planner import INTENT, VALID_PLAN, _PlannerHarness, write_file
+
+ALIGNED_STEP_TABLE = (
+    "| metric         | value |\n| -------------- | ----- |\n| p_success_pred | 0.9   |\n| entropy_pred   | 1.0   |\n"
 )
+MISALIGNED_STEP_TABLE = "| metric | value |\n|---|---|\n| p_success_pred | 0.9 |\n| entropy_pred | 1.0 |\n"
+MISALIGNED_TABLE_PLAN = VALID_PLAN.replace(ALIGNED_STEP_TABLE, MISALIGNED_STEP_TABLE, 1)
 
 OVERALL_METRICS = {"p_success": 0.8, "entropy": 2.5, "impact": 10.0, "cost": 0.5, "learning_value": 0.5, "ev": 7.0}
 PLAN_WITH_OVERLONG_FENCE = (
@@ -47,6 +47,24 @@ PLAN_WITH_OVERLONG_FENCE = (
 PLAN_WITH_OVERLONG_FENCE_AND_MISALIGNED_TABLE = PLAN_WITH_OVERLONG_FENCE.replace(
     ALIGNED_STEP_TABLE, MISALIGNED_STEP_TABLE, 1
 )
+
+
+def align_step_table(plan_rel: str, repo_dir: str) -> None:
+    path = pathlib.Path(repo_dir) / plan_rel
+    aligned = path.read_text(encoding="utf-8").replace(MISALIGNED_STEP_TABLE, ALIGNED_STEP_TABLE)
+    path.write_text(aligned, encoding="utf-8")
+
+
+def passes_repository_prettier_table_check(text: str) -> bool:
+    return MISALIGNED_STEP_TABLE not in text and ALIGNED_STEP_TABLE in text
+
+
+def write_file_in_git_repo(content: str):
+    def turn(cmd, watch_path):
+        subprocess.run(["git", "init", "-q", str(pathlib.Path(watch_path).parents[2])], check=True)
+        return write_file(content)(cmd, watch_path)
+
+    return turn
 
 
 class _RuffConfiguredHarness(_PlannerHarness):
@@ -140,6 +158,61 @@ def test_plan_with_an_overlong_fence_and_a_misaligned_table_is_committed_clean()
         assert OVERLONG_STATEMENT not in committed_plan
         assert passes_repository_prettier_table_check(committed_plan)
         assert harness.prettier_calls[-1] == ("--check", plan_rel, harness.repo_dir)
+    finally:
+        harness.cleanup()
+
+
+def test_misaligned_table_is_committed_prettier_clean() -> None:
+    harness = _PlannerHarness(unittest.TestCase(), [write_file(MISALIGNED_TABLE_PLAN)])
+    harness.converge_side_effect = align_step_table
+    harness.prettier_check = passes_repository_prettier_table_check
+    harness.run()
+
+    try:
+        assert harness.exit_code == 0, harness.stderr
+        assert harness.committed()
+        plan_rel = harness.ledger_lines("plans.jsonl")[0]["plan_file"]
+        plan_content = (pathlib.Path(harness.repo_dir) / plan_rel).read_text(encoding="utf-8")
+        assert passes_repository_prettier_table_check(plan_content)
+        assert harness.prettier_calls[-1] == ("--check", plan_rel, harness.repo_dir)
+    finally:
+        harness.cleanup()
+
+
+@pytest.mark.parametrize(
+    ("attribute", "value", "reason"),
+    [
+        pytest.param("npx_path", None, "npx is not on PATH", id="npx missing"),
+        pytest.param("prettier_write_returncode", 2, "write exited 2", id="write fails"),
+        pytest.param("prettier_check", lambda _text: False, "check exited 1", id="check never passes"),
+    ],
+)
+def test_prettier_failure_stops_stage_2_with_a_named_cause(attribute: str, value: object, reason: str) -> None:
+    harness = _PlannerHarness(unittest.TestCase(), [write_file_in_git_repo(VALID_PLAN)])
+    setattr(harness, attribute, value)
+    harness.run()
+
+    try:
+        assert harness.exit_code == 1
+        assert "failed the repository Prettier check" in harness.stderr
+        assert reason in harness.stderr
+        detail = (pathlib.Path(harness.repo_dir) / PLAN_FAILURE_DETAIL_REL).read_text()
+        assert "failed the repository Prettier check" in detail
+        assert harness.ledger_lines("plans.jsonl") == []
+        assert not harness.committed()
+        assert list((pathlib.Path(harness.repo_dir) / "plans").rglob("P-*.md")) == []
+    finally:
+        harness.cleanup()
+
+
+def test_prettier_check_retries_up_to_the_bounded_passes() -> None:
+    harness = _PlannerHarness(unittest.TestCase(), [write_file(VALID_PLAN)])
+    harness.prettier_check = lambda _text: False
+    harness.run()
+
+    try:
+        assert harness.exit_code == 1
+        assert len(harness.prettier_calls) == 2 * PRETTIER_PASSES
     finally:
         harness.cleanup()
 

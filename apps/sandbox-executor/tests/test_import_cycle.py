@@ -8,6 +8,7 @@ inside a function body cannot hide an edge. `sandbox_executor.flow.review.cli` i
 from __future__ import annotations
 
 import ast
+import importlib
 from pathlib import Path
 
 import pytest
@@ -209,3 +210,34 @@ def test_walker_does_not_mistake_the_flow_review_cli_module_for_the_cli_package(
     targets = imported_modules(source, "sandbox_executor.flow.review", is_package=True)
     assert [target for _, target in targets if is_within(target, CLI)] == []
     assert (2, "sandbox_executor.flow.review.cli") in targets
+
+
+@pytest.mark.parametrize(
+    ("relative_path", "forbidden_module"),
+    [
+        ("flow/review/conflict_gate.py", "sandbox_executor.flow.review.posting"),
+        ("flow/stage_conflict_resolution.py", "sandbox_executor.flow.stage_conflicts"),
+        ("ledger/query.py", "sandbox_executor.ledger.rows"),
+    ],
+)
+def test_broken_module_pairs_have_no_reverse_import(relative_path: str, forbidden_module: str) -> None:
+    path = PACKAGE_DIR / relative_path
+    source = path.read_text(encoding="utf-8")
+    targets = imported_modules(source, module_name(path), path.name == "__init__.py")
+    hits = [f"{relative_path}:{line} -> {target}" for line, target in targets if is_within(target, forbidden_module)]
+    assert hits == [], f"{relative_path} imports {forbidden_module}:\n" + "\n".join(hits)
+
+
+@pytest.mark.parametrize(
+    ("module_path", "symbol_name"),
+    [
+        ("sandbox_executor.flow.review.posting", "PostRequest"),
+        ("sandbox_executor.flow.stage_conflicts", "ConflictDetection"),
+        ("sandbox_executor.ledger.rows", "append_summary_record"),
+        ("sandbox_executor.ledger.rows", "_REPEAT_CHECKED_ID_KEYS"),
+        ("sandbox_executor.ledger.query", "validate_ledger_file_unique_ids"),
+    ],
+)
+def test_broken_cycle_public_symbols_remain_importable(module_path: str, symbol_name: str) -> None:
+    module = importlib.import_module(module_path)
+    assert hasattr(module, symbol_name)

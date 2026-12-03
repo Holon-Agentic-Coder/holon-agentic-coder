@@ -2,13 +2,15 @@
 
 import io
 import os
-import unittest
-from unittest.mock import patch
+import shutil
+import subprocess
 
+import pytest
 from sandbox_executor import cli, local_llm
 from sandbox_executor.agent_runner import SANDBOX_WORKSPACE_MOUNT
 from sandbox_executor.budgets import StageTimer, active_stage_timer
 from sandbox_executor.cli import run_docker_container
+from sandbox_executor.launcher import mounts
 
 from tests.env_file_capture import DockerEnvFileRecorder
 from tests.test_local_llm import HEALTH_WARM, _fetcher
@@ -17,54 +19,59 @@ from tests.test_local_llm import HEALTH_WARM, _fetcher
 _WORKTREE_MOUNTS = ["-v", f"/work/flow-x:{SANDBOX_WORKSPACE_MOUNT}"]
 
 
-class TestUnlimitedDockerHandDown(unittest.TestCase):
-    @patch("sandbox_executor.cli.git_flow.sandbox_worktree_mounts", return_value=list(_WORKTREE_MOUNTS))
-    @patch("sandbox_executor.launcher.mounts.get_agent_session_mounts", return_value=["-v", "/mock:/mock"])
-    @patch("subprocess.run")
-    @patch("shutil.which", return_value="/usr/bin/docker")
-    def test_run_docker_container_hands_down_an_unlimited_stage(
-        self, mock_which, mock_run, mock_mounts, mock_worktree_mounts
-    ):
-        # An unlimited host stage replaces any forwarded host value with the sentinel the container honours.
-        # Every HOLON_* item travels in the env-file, which is removed when the run returns.
-        docker = mock_run.side_effect = DockerEnvFileRecorder()
-        timer = StageTimer("execute", None, clock=lambda: 1000.0)
-        with patch.dict(os.environ, {"HOLON_STAGE_BUDGET_SECONDS": "9999"}, clear=True):
-            with active_stage_timer(timer):
-                run_docker_container("planner", "holon/agent-pi", ["branch"], agent_id="pi")
-            self.assertEqual(docker.env_files[-1]["HOLON_STAGE_BUDGET_SECONDS"], "unlimited")
-            self.assertFalse(any("HOLON_STAGE_BUDGET_SECONDS" in a for a in mock_run.call_args[0][0]))
+def _replace_env(monkeypatch: pytest.MonkeyPatch, values: dict[str, str]) -> None:
+    for key in list(os.environ):
+        monkeypatch.delenv(key, raising=False)
+    for key, value in values.items():
+        monkeypatch.setenv(key, value)
 
 
-class TestUnlimitedDoctor(unittest.TestCase):
-    def run_doctor(self, env):
-        out = io.StringIO()
-        with patch.dict(os.environ, env, clear=True), patch.object(local_llm, "host_models_json", return_value=None):
-            cli.report_budgets_and_envelope(fetch=_fetcher(HEALTH_WARM), out=out)
-        return out.getvalue()
+def test_run_docker_container_hands_down_an_unlimited_stage(monkeypatch: pytest.MonkeyPatch) -> None:
+    docker = DockerEnvFileRecorder()
+    monkeypatch.setattr(cli.git_flow, "sandbox_worktree_mounts", lambda *args, **kwargs: list(_WORKTREE_MOUNTS))
+    monkeypatch.setattr(mounts, "get_agent_session_mounts", lambda *args, **kwargs: ["-v", "/mock:/mock"])
+    monkeypatch.setattr(shutil, "which", lambda *args, **kwargs: "/usr/bin/docker")
+    monkeypatch.setattr(subprocess, "run", docker)
+    timer = StageTimer("execute", None, clock=lambda: 1000.0)
+    _replace_env(monkeypatch, {"HOLON_STAGE_BUDGET_SECONDS": "9999"})
+    with active_stage_timer(timer):
+        run_docker_container("planner", "holon/agent-pi", ["branch"], agent_id="pi")
+    assert docker.env_files[-1]["HOLON_STAGE_BUDGET_SECONDS"] == "unlimited"
+    assert not any("HOLON_STAGE_BUDGET_SECONDS" in arg for arg in docker.argvs[-1])
 
-    def test_doctor_shows_unlimited_budgets(self):
-        env = {"HOLON_STAGE_BUDGET_EXECUTE_MINUTES": "unlimited", "HOLON_TURN_TIMEOUT_SECONDS": " Unlimited "}
-        output = self.run_doctor(env)
-        self.assertIn("budgets turn=unlimited stall=90s", output)
-        self.assertIn("execute=unlimited", output)
-        self.assertIn("plan=35min", output)
-        self.assertNotIn("stage_override", output)
-        self.assertNotIn("hung agent", output)
 
-    def test_doctor_shows_an_unlimited_stage_override(self):
-        output = self.run_doctor({"HOLON_STAGE_BUDGET_SECONDS": "UNLIMITED"})
-        self.assertIn("intent=unlimited plan=unlimited execute=unlimited", output)
-        self.assertIn("stage_override=unlimited", output)
+def _run_doctor(monkeypatch: pytest.MonkeyPatch, env: dict[str, str]) -> str:
+    out = io.StringIO()
+    _replace_env(monkeypatch, env)
+    monkeypatch.setattr(local_llm, "host_models_json", lambda: None)
+    cli.report_budgets_and_envelope(fetch=_fetcher(HEALTH_WARM), out=out)
+    return out.getvalue()
 
-    def test_doctor_warns_when_every_limit_is_disabled(self):
-        env = {
-            "HOLON_STAGE_BUDGET_EXECUTE_MINUTES": "unlimited",
-            "HOLON_TURN_TIMEOUT_SECONDS": "unlimited",
-            "HOLON_TURN_STALL_SECONDS": "0",
-        }
-        output = self.run_doctor(env)
-        warnings = [line for line in output.splitlines() if line.startswith("WARNING: Unbounded agent supervision")]
-        self.assertEqual(len(warnings), 1)
-        self.assertIn("execute", warnings[0])
-        self.assertIn("nothing will stop a hung agent", warnings[0])
+
+def test_doctor_shows_unlimited_budgets(monkeypatch: pytest.MonkeyPatch) -> None:
+    env = {"HOLON_STAGE_BUDGET_EXECUTE_MINUTES": "unlimited", "HOLON_TURN_TIMEOUT_SECONDS": " Unlimited "}
+    output = _run_doctor(monkeypatch, env)
+    assert "budgets turn=unlimited stall=90s" in output
+    assert "execute=unlimited" in output
+    assert "plan=35min" in output
+    assert "stage_override" not in output
+    assert "hung agent" not in output
+
+
+def test_doctor_shows_an_unlimited_stage_override(monkeypatch: pytest.MonkeyPatch) -> None:
+    output = _run_doctor(monkeypatch, {"HOLON_STAGE_BUDGET_SECONDS": "UNLIMITED"})
+    assert "intent=unlimited plan=unlimited execute=unlimited" in output
+    assert "stage_override=unlimited" in output
+
+
+def test_doctor_warns_when_every_limit_is_disabled(monkeypatch: pytest.MonkeyPatch) -> None:
+    env = {
+        "HOLON_STAGE_BUDGET_EXECUTE_MINUTES": "unlimited",
+        "HOLON_TURN_TIMEOUT_SECONDS": "unlimited",
+        "HOLON_TURN_STALL_SECONDS": "0",
+    }
+    output = _run_doctor(monkeypatch, env)
+    warnings = [line for line in output.splitlines() if line.startswith("WARNING: Unbounded agent supervision")]
+    assert len(warnings) == 1
+    assert "execute" in warnings[0]
+    assert "nothing will stop a hung agent" in warnings[0]

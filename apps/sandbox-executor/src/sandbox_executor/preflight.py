@@ -13,7 +13,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
-from sandbox_executor import claude_token_migration, local_llm, preflight_cooldown
+from sandbox_executor import claude_token_migration, local_llm, preflight_cooldown, preflight_image_commit
 from sandbox_executor.agent_defaults import AGENT_IMAGE_MAPPING, normalise_agent_id
 from sandbox_executor.claude_credential import pin_claude_credential, resolve_claude_credential_with_lookup
 from sandbox_executor.preflight_model_error import is_model_error
@@ -36,6 +36,11 @@ _OSS_MODE_TRUTHY_VALUES = ("true", "1")
 _DOCKER_RUN_ENV_FILE_INSERT_INDEX = 2
 _PROBE_CONTAINER_PREFIX = "holon-preflight-"
 _PROBE_CONTAINER_ID_LENGTH = 12
+_STALE_IMAGE_HINT = (
+    "Commit any edits under src, entrypoint or the Dockerfile, then rebuild the Holon images from this checkout "
+    "(make build-images) so the runner image matches the host engine, "
+    "or pass --skip-preflight (HOLON_SKIP_PREFLIGHT=1) to launch anyway."
+)
 
 
 _DECISIVE_TIMEOUT_STATUSES = (
@@ -251,6 +256,31 @@ def _early_probe_result(agent: str, agent_id: str, model: str, image: str) -> Pr
     return preflight_cooldown.active_cooldown_result(agent, model, image)
 
 
+def _real_docker_blocker(agent: str, model: str, image: str) -> PreflightResult | None:
+    if not shutil.which("docker"):
+        return _result(
+            PreflightStatus.UNKNOWN, agent, model, image, hint="'docker' CLI command not found. Please install Docker."
+        )
+    return _stale_image_blocker(agent, model, image)
+
+
+def _stale_image_blocker(agent: str, model: str, image: str) -> PreflightResult | None:
+    check = preflight_image_commit.check_image_source_commit(image)
+    if check is not None and check.stale:
+        return _result(PreflightStatus.UNKNOWN, agent, model, image, output=check.describe(), hint=_STALE_IMAGE_HINT)
+    return None
+
+
+def _pre_runner_result(agent: str, agent_id: str, model: str, image: str, real_docker: bool) -> PreflightResult | None:
+    early = _early_probe_result(agent, agent_id, model, image)
+    if early is None and real_docker:
+        return _real_docker_blocker(agent, model, image)
+    # why: host-local pi mode skips the quota probe yet still launches the image, so a stale image must still block
+    if early is not None and early.skipped and real_docker and shutil.which("docker"):
+        return _stale_image_blocker(agent, model, image) or early
+    return early
+
+
 def run_preflight_probe(
     agent: str,
     model: str,
@@ -263,13 +293,9 @@ def run_preflight_probe(
     image = AGENT_IMAGE_MAPPING.get(agent_id, f"holon/agent-{agent_id}")
     limit = resolve_timeout(timeout)
 
-    if early := _early_probe_result(agent, agent_id, model, image):
-        return early
-
-    if runner_fn is None and not shutil.which("docker"):
-        return _result(
-            PreflightStatus.UNKNOWN, agent, model, image, hint="'docker' CLI command not found. Please install Docker."
-        )
+    # why: an injected runner has no real image to inspect, so the image commit check runs only against real docker
+    if pre_runner := _pre_runner_result(agent, agent_id, model, image, real_docker=runner_fn is None):
+        return pre_runner
 
     from sandbox_executor.launcher import env_files, mounts
 

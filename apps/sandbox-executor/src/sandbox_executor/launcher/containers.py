@@ -18,9 +18,11 @@ _INTENT_CONTAINER_PATH = "/tmp/intent.json"
 _REPLAN_FEEDBACK_CONTAINER_PATH = "/tmp/replan_feedback.txt"
 _RESULT_CONTAINER_PATH = "/tmp/review_result.json"
 _LOCAL_LLM_WARNING_ROLES = ("planner", "executor")
-DEFAULT_MEMORY_LIMIT = "4g"
+# why: multi-turn antigravity-agent and pytest-xdist workers exceed 4 GiB and get OOM-killed (exit code -9).
+DEFAULT_MEMORY_LIMIT = "12g"
 DEFAULT_CPU_LIMIT = "2"
-DEFAULT_PIDS_LIMIT = 512
+# why: multi-turn antigravity-agent and pytest-xdist exceed 512 threads (RuntimeError: can't start new thread).
+DEFAULT_PIDS_LIMIT = 4096
 
 
 class ContainerLaunchOptions(TypedDict, total=False):

@@ -2,15 +2,20 @@
 
 from __future__ import annotations
 
+import ast
 import logging
 import subprocess
+import sys
+from pathlib import Path
 from urllib.error import URLError
 
 import pytest
+from sandbox_executor import github_token
 from sandbox_executor.flow.github.token_scopes import (
     LOGIN_COMMAND,
     REFRESH_COMMAND,
     USER_API_URL,
+    CommandRunner,
     TokenScopeReport,
     resolve_github_token,
     scope_report,
@@ -184,6 +189,8 @@ def test_the_scope_report_checks_the_token_the_sandbox_is_handed(monkeypatch):
     monkeypatch.delenv("GITHUB_TOKEN", raising=False)
 
     assert resolve_github_token is mounts.resolve_github_token
+    assert resolve_github_token is github_token.resolve_github_token
+    assert CommandRunner is mounts.CommandRunner
     assert mounts.find_github_token() == resolve_github_token()[0] == SENTINEL
 
 
@@ -208,3 +215,76 @@ def test_an_empty_scopes_header_from_a_classic_token_means_no_scopes():
     report, _ = _report(headers={"X-OAuth-Scopes": ""})
     assert report.scopes == ()
     assert REFRESH_COMMAND in (workflow_scope_error(report, WORKFLOW_PATHS) or "")
+
+
+_SRC_ROOT = Path(__file__).resolve().parents[3] / "src"
+_FLOW_GITHUB_DIR = _SRC_ROOT / "sandbox_executor" / "flow" / "github"
+_GITHUB_TOKEN_FILE = _SRC_ROOT / "sandbox_executor" / "github_token.py"
+_FLOW_GITHUB_PACKAGE = ("sandbox_executor", "flow", "github")
+
+
+def _resolve_import_from(node: ast.ImportFrom, package_parts: tuple[str, ...]) -> list[str]:
+    if node.level > 0:
+        drop = node.level - 1
+        base = package_parts[: len(package_parts) - drop] if drop < len(package_parts) else ()
+        parts = (*base, *([node.module] if node.module else ()))
+    else:
+        parts = (node.module,) if node.module else ()
+    prefix = ".".join(parts)
+    targets = [prefix] if prefix else []
+    targets.extend(f"{prefix}.{alias.name}" if prefix else alias.name for alias in node.names if alias.name != "*")
+    return targets
+
+
+def _imported_targets(source: str, package_parts: tuple[str, ...]) -> list[str]:
+    targets: list[str] = []
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Import):
+            targets.extend(alias.name for alias in node.names)
+        elif isinstance(node, ast.ImportFrom):
+            targets.extend(_resolve_import_from(node, package_parts))
+    return targets
+
+
+def _launcher_imports(source: str, package_parts: tuple[str, ...]) -> list[str]:
+    return [
+        target
+        for target in _imported_targets(source, package_parts)
+        if target == "sandbox_executor.launcher" or target.startswith("sandbox_executor.launcher.")
+    ]
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        "import sandbox_executor.launcher.mounts",
+        "from sandbox_executor.launcher.mounts import resolve_github_token",
+        "from sandbox_executor import launcher",
+        "from ... import launcher",
+        "from ...launcher import mounts",
+        "from ...launcher.mounts import resolve_github_token",
+        "def load():\n    from sandbox_executor.launcher.mounts import resolve_github_token\n",
+        "def load():\n    from ...launcher.mounts import resolve_github_token\n",
+    ],
+)
+def test_launcher_import_detector_catches_absolute_relative_and_deferred_imports(snippet):
+    assert _launcher_imports(snippet, _FLOW_GITHUB_PACKAGE)
+
+
+def test_flow_github_package_has_zero_launcher_imports():
+    py_files = sorted(_FLOW_GITHUB_DIR.rglob("*.py"))
+    assert py_files
+    violations: list[str] = []
+    for py_file in py_files:
+        package_parts = py_file.relative_to(_SRC_ROOT).parent.parts
+        found = _launcher_imports(py_file.read_text(encoding="utf-8"), package_parts)
+        if found:
+            violations.append(f"{py_file.relative_to(_SRC_ROOT)}: {found}")
+    assert violations == []
+
+
+def test_github_token_is_acyclic_stdlib_leaf_module():
+    allowed = sys.stdlib_module_names | {"__future__"}
+    targets = _imported_targets(_GITHUB_TOKEN_FILE.read_text(encoding="utf-8"), ("sandbox_executor",))
+    non_stdlib = sorted({target.split(".")[0] for target in targets if target.split(".")[0] not in allowed})
+    assert non_stdlib == []

@@ -1,6 +1,5 @@
 import subprocess
 from pathlib import Path
-from unittest.mock import patch
 
 from sandbox_executor.entrypoint import resolver_test_failure, review_loop
 from sandbox_executor.entrypoint.test_failure_classify import RerunResult
@@ -40,8 +39,8 @@ def test_failing_pre_push_tests_are_recorded_and_classified(tmp_path: Path, monk
     recorded: list[TestFailureEvidence] = []
     _install_loop(monkeypatch, recorded)
 
-    with patch.object(review_loop, "run_cmd", _fake_run):
-        lint_ok, tests_ok, message = review_loop._verify_before_push(str(tmp_path))
+    monkeypatch.setattr(review_loop, "run_cmd", _fake_run)
+    lint_ok, tests_ok, message = review_loop._verify_before_push(str(tmp_path))
 
     assert lint_ok and not tests_ok and message is not None
     assert message.startswith("Resolver pre-push test failed (exit code 1)")
@@ -55,8 +54,8 @@ def test_a_broken_diagnosis_keeps_the_verification_error(tmp_path: Path, monkeyp
 
     monkeypatch.setattr(resolver_test_failure, "resolver_failure_loop", broken)
 
-    with patch.object(review_loop, "run_cmd", _fake_run):
-        _, tests_ok, message = review_loop._verify_before_push(str(tmp_path))
+    monkeypatch.setattr(review_loop, "run_cmd", _fake_run)
+    _, tests_ok, message = review_loop._verify_before_push(str(tmp_path))
 
     assert not tests_ok and message is not None
     assert "Test failure classification" not in message

@@ -2,10 +2,10 @@ from __future__ import annotations
 
 import logging
 from pathlib import Path
-from unittest.mock import patch
 
 import pytest
 from sandbox_executor.calibration import generate_calibration, run_calibrate
+from sandbox_executor.calibration import run as calibration_run
 from sandbox_executor.calibration_predicted import PlanEvMismatchError
 from sandbox_executor.flow import FlowContext, StageStatus
 from sandbox_executor.flow.stages.calibrate import _calibrate_execution_branch
@@ -36,23 +36,25 @@ def test_generate_calibration_raises_naming_both_values_and_the_plan_file(mismat
     assert all(text in str(raised.value) for text in ("7.38", "52.26", PLAN_FILE))
 
 
-def test_run_calibrate_writes_no_report_and_no_act_cal_row_on_a_mismatch(mismatched_repo: Path) -> None:
-    with (
-        patch("sandbox_executor.calibration.run.format_calibration_report"),
-        pytest.raises(PlanEvMismatchError),
-    ):
+def test_run_calibrate_writes_no_report_and_no_act_cal_row_on_a_mismatch(
+    mismatched_repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(calibration_run, "format_calibration_report", lambda *args, **kwargs: "")
+    with pytest.raises(PlanEvMismatchError):
         run_calibrate(EXEC_BRANCH, target_worktree=str(mismatched_repo), skip_commit=False)
 
     assert not (mismatched_repo / REPORT_REL).exists()
     assert calibration_success_rows(mismatched_repo) == []
 
 
-def test_the_calibrate_stage_fails_closed_with_both_values_and_no_report(mismatched_repo: Path) -> None:
+def test_the_calibrate_stage_fails_closed_with_both_values_and_no_report(
+    mismatched_repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     context = FlowContext(
         target_worktree=str(mismatched_repo), execution_branch=EXEC_BRANCH, dry_run=True, token_reduce=False
     )
-    with patch("sandbox_executor.calibration.run.format_calibration_report"):
-        result = _calibrate_execution_branch(context)
+    monkeypatch.setattr(calibration_run, "format_calibration_report", lambda *args, **kwargs: "")
+    result = _calibrate_execution_branch(context)
 
     assert result.status == StageStatus.FAILED
     assert all(text in str(result.error) for text in ("7.38", "52.26", PLAN_FILE))

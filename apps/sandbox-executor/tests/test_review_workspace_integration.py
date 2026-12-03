@@ -3,9 +3,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
-import unittest
 from pathlib import Path
-from unittest.mock import patch
 
 import pytest
 from sandbox_executor import git_flow
@@ -78,13 +76,13 @@ def _chown(root: Path, owner: str, *names: str) -> None:
 
 
 @pytest.mark.integration_test
-class TestHostWorktreeBindMountIntegration(unittest.TestCase):
-    def test_container_works_in_place_and_its_edits_survive_a_crash(self):
-        if not _is_docker_available():
-            self.skipTest("Docker daemon is not available in test environment.")
+def test_container_works_in_place_and_its_edits_survive_a_crash(monkeypatch: pytest.MonkeyPatch) -> None:
+    if not _is_docker_available():
+        pytest.skip("Docker daemon is not available in test environment.")
 
-        # why: Docker can bind-mount paths under the system temp root on every platform
-        root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="holon-it-worktree-")))
+    # why: Docker can bind-mount paths under the system temp root on every platform
+    with tempfile.TemporaryDirectory(prefix="holon-it-worktree-") as tmp_dir:
+        root = Path(tmp_dir)
         main = root / "repo"
         main.mkdir()
         _git(main, "init", "-q", "-b", "main")
@@ -99,49 +97,49 @@ class TestHostWorktreeBindMountIntegration(unittest.TestCase):
 
         hand_over = sys.platform.startswith("linux") and f"{os.getuid()}:{os.getgid()}" != IMAGE_UID
         # why: host builds mounts before chown to image uid, so let write preflight check as the host user
-        with (
-            patch.object(git_flow, "SANDBOX_CONTAINER_UID", os.getuid()),
-            patch.object(git_flow, "SANDBOX_CONTAINER_GID", os.getgid()),
-        ):
+        with monkeypatch.context() as mp:
+            mp.setattr(git_flow, "SANDBOX_CONTAINER_UID", os.getuid())
+            mp.setattr(git_flow, "SANDBOX_CONTAINER_GID", os.getgid())
             mounts = sandbox_worktree_mounts(str(worktree), SANDBOX_WORKSPACE_MOUNT)
-        if hand_over:
-            # why: Linux bind mounts keep host ownership and the image requires uid 1000; restore before cleanup
-            _chown(root, IMAGE_UID, "repo", "flow-demo")
-            self.addCleanup(_chown, root, f"{os.getuid()}:{os.getgid()}", "repo", "flow-demo")
-        result = subprocess.run(
-            [
-                "docker",
-                "run",
-                "--rm",
-                "--network",
-                "none",
-                "-e",
-                f"HOLON_TARGET_WORKTREE={SANDBOX_WORKSPACE_MOUNT}",
-                *mounts,
-                "--entrypoint",
-                "python3",
-                DEFAULT_FIXTURE_IMAGE,
-                "-c",
-                _PREPARE_THEN_CRASH_SNIPPET,
-            ],
-            capture_output=True,
-            text=True,
-            timeout=180,
-            check=False,
-        )
-        output = f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
+        chowned = False
+        try:
+            if hand_over:
+                # why: Linux bind mounts keep host ownership and the image requires uid 1000; restore before cleanup
+                _chown(root, IMAGE_UID, "repo", "flow-demo")
+                chowned = True
+            result = subprocess.run(
+                [
+                    "docker",
+                    "run",
+                    "--rm",
+                    "--network",
+                    "none",
+                    "-e",
+                    f"HOLON_TARGET_WORKTREE={SANDBOX_WORKSPACE_MOUNT}",
+                    *mounts,
+                    "--entrypoint",
+                    "python3",
+                    DEFAULT_FIXTURE_IMAGE,
+                    "-c",
+                    _PREPARE_THEN_CRASH_SNIPPET,
+                ],
+                capture_output=True,
+                text=True,
+                timeout=180,
+                check=False,
+            )
+            output = f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
 
-        self.assertEqual(result.returncode, 137, output)
-        self.assertIn(f"HEAD {head}", result.stdout, output)
-        self.assertIn("STATUS 0", result.stdout, output)
-        self.assertIn("HOOK refused", result.stdout, output)
-        self.assertEqual((worktree / "crash-note.txt").read_text(encoding="utf-8"), "written in the container")
-        self.assertIn("?? crash-note.txt", _git(worktree, "status", "--porcelain"))
-        self.assertEqual(_git(worktree, "rev-parse", "HEAD"), head)
-        self.assertFalse((main / ".git" / "hooks" / "post-checkout").exists())
-        sources = [mounts[i + 1].split(":", 1)[0] for i in range(0, len(mounts), 2)]
-        self.assertTrue(all(os.path.isabs(source) for source in sources), mounts)
-
-
-if __name__ == "__main__":
-    unittest.main()
+            assert result.returncode == 137, output
+            assert f"HEAD {head}" in result.stdout, output
+            assert "STATUS 0" in result.stdout, output
+            assert "HOOK refused" in result.stdout, output
+            assert (worktree / "crash-note.txt").read_text(encoding="utf-8") == "written in the container"
+            assert "?? crash-note.txt" in _git(worktree, "status", "--porcelain")
+            assert _git(worktree, "rev-parse", "HEAD") == head
+            assert not (main / ".git" / "hooks" / "post-checkout").exists()
+            sources = [mounts[i + 1].split(":", 1)[0] for i in range(0, len(mounts), 2)]
+            assert all(os.path.isabs(source) for source in sources), mounts
+        finally:
+            if chowned:
+                _chown(root, f"{os.getuid()}:{os.getgid()}", "repo", "flow-demo")

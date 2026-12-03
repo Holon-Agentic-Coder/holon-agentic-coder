@@ -512,3 +512,16 @@ def test_staged_mode_rejects_head(repo):
     completed = run_check_script(repo, {}, "--staged", "--head", "main")
     assert completed.returncode == 2
     assert "cannot be combined with --head" in completed.stderr
+
+
+def test_staged_removed_files_reports_staged_deletions_only(repo):
+    module = repo / "module.py"
+    module.write_text(module.read_text(encoding="utf-8").replace("# Existing comment.\n", ""), "utf-8")
+    git(repo, "add", "module.py")
+    shell = repo / "deploy.sh"
+    shell.write_text(shell.read_text(encoding="utf-8").replace("# Existing shell comment.\n", ""), "utf-8")
+    removed = self_explaining_diff.staged_removed_files(repo)
+    assert len(removed) == 1
+    assert removed[0].path == "module.py"
+    assert removed[0].removed_lines == frozenset({3})
+    assert "# Existing comment." in removed[0].text

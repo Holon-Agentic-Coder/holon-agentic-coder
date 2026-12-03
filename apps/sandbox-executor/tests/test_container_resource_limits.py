@@ -90,7 +90,7 @@ def test_role_containers_emit_default_resource_limits(
     assert f"--pids-limit={containers.DEFAULT_PIDS_LIMIT}" in docker_flags
     assert "--memory=4g" in docker_flags
     assert "--cpus=2" in docker_flags
-    assert "--pids-limit=512" in docker_flags
+    assert "--pids-limit=4096" in docker_flags
 
     if role == "intent-creator":
         assert any(mount.endswith(":/tmp/intent.json:ro") for mount in _volume_mounts(docker_argv))
@@ -117,7 +117,7 @@ def test_run_docker_container_honours_custom_resource_limit_overrides(recorded_d
     assert "--pids-limit=1024" in docker_flags
     assert "--memory=4g" not in docker_flags
     assert "--cpus=2" not in docker_flags
-    assert "--pids-limit=512" not in docker_flags
+    assert "--pids-limit=4096" not in docker_flags
 
 
 def test_container_launch_dataclass_honours_custom_resource_limit_overrides(
@@ -164,4 +164,4 @@ def test_secret_env_stays_in_env_file_at_index_two_with_resource_limits(
     assert f"GITHUB_TOKEN={_SYNTHETIC_GITHUB_TOKEN}" in recorded_docker_runs["env_file_lines"]
     assert "--memory=4g" in docker_argv
     assert "--cpus=2" in docker_argv
-    assert "--pids-limit=512" in docker_argv
+    assert "--pids-limit=4096" in docker_argv

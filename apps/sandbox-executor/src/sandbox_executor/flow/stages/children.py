@@ -3,6 +3,7 @@ from __future__ import annotations
 import copy
 import os
 import re
+from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
 
@@ -30,6 +31,19 @@ from sandbox_executor.intent_assumption_rules import default_assumptions_fields
 from sandbox_executor.redaction import redact_agent_secrets
 
 _PR_URL_RE = re.compile(r"https?://\S+/pull/\d+")
+ChildPipelineRunner = Callable[[FlowContext, FlowStage | None], dict[str, StageResult]]
+_default_child_pipeline_runner: ChildPipelineRunner | None = None
+
+
+def _register_child_pipeline_runner(runner: ChildPipelineRunner) -> None:
+    global _default_child_pipeline_runner
+    _default_child_pipeline_runner = runner
+
+
+def _resolve_child_pipeline_runner(run_child: ChildPipelineRunner | None) -> ChildPipelineRunner:
+    if runner := run_child or _default_child_pipeline_runner:
+        return runner
+    raise RuntimeError("No ChildPipelineRunner configured; pass run_child or import sandbox_executor.flow.pipeline.")
 
 
 def _child_review_pr(results: dict[str, StageResult]) -> tuple[Any, Any]:
@@ -169,7 +183,14 @@ def _merge_readiness_error(results: dict[str, StageResult]) -> str | None:
     return None
 
 
-def _run_one_child(context: FlowContext, payload: dict[str, Any], entry: dict[str, Any], resume: bool) -> str | None:
+def _run_one_child(
+    context: FlowContext,
+    payload: dict[str, Any],
+    entry: dict[str, Any],
+    resume: bool,
+    *,
+    run_child: ChildPipelineRunner | None = None,
+) -> str | None:
     child = _child_context(context, _build_child_intent(context, payload, entry))
     from_stage, error = _load_child_checkpoint(context, child, entry) if resume else (None, None)
     if error:
@@ -181,13 +202,11 @@ def _run_one_child(context: FlowContext, payload: dict[str, Any], entry: dict[st
         return f"could not refresh plan branch '{plan_branch}' before cutting it: {fetch_error}"
     context.log(f"Stage 3: {'resuming' if resume else 'running'} sub-intent {entry['index']} '{entry['slug']}'.")
     try:
-        if from_stage == FlowStage.COMPLETED:
-            results = child.stage_results
-        else:
-            # why: pipeline imports this module, so importing it at module load would be circular
-            from sandbox_executor.flow.pipeline import PipelineEngine
-
-            results = PipelineEngine(child, from_stage=from_stage).run()
+        results = (
+            child.stage_results
+            if from_stage == FlowStage.COMPLETED
+            else _resolve_child_pipeline_runner(run_child)(child, from_stage)
+        )
     finally:
         context.logs.extend(f"[sub-intent {entry['slug']}] {line}" for line in child.logs)
     pr_url, pr_number = _child_review_pr(results)
@@ -229,7 +248,14 @@ def _sync_sub_intent_plan_branch(context: FlowContext, payload: dict[str, Any], 
         context.plan_branch, context.execution_branch = prev_plan, prev_exec
 
 
-def _advance_child(context: FlowContext, start_time: str, payload: dict[str, Any], entry: dict[str, Any]) -> str | None:
+def _advance_child(
+    context: FlowContext,
+    start_time: str,
+    payload: dict[str, Any],
+    entry: dict[str, Any],
+    *,
+    run_child: ChildPipelineRunner | None = None,
+) -> str | None:
     action = next_child_action(entry, checkpoint_exists(context, entry))
     if action == "skip":
         # why: a child promoted to merged by origin reconciliation has no merged summary yet.
@@ -241,7 +267,7 @@ def _advance_child(context: FlowContext, start_time: str, payload: dict[str, Any
     if action in ("dispatch", "resume"):
         entry["status"] = IN_PROGRESS
         _save_progress(context, start_time, payload)
-        error = _run_one_child(context, payload, entry, resume=action == "resume")
+        error = _run_one_child(context, payload, entry, resume=action == "resume", run_child=run_child)
         if error:
             return error
         entry["status"] = REVIEW_DONE
@@ -251,31 +277,30 @@ def _advance_child(context: FlowContext, start_time: str, payload: dict[str, Any
     return error
 
 
-def _drive_children(context: FlowContext, start_time: str, payload: dict[str, Any]) -> StageResult:
+def _drive_children(
+    context: FlowContext, start_time: str, payload: dict[str, Any], *, run_child: ChildPipelineRunner | None = None
+) -> StageResult:
     progress = payload[PROGRESS_KEY]
     total = len(progress)
     for entry in progress:
-        error = _advance_child(context, start_time, payload, entry)
+        error = _advance_child(context, start_time, payload, entry, run_child=run_child)
         if error:
             if entry.get("status") != REVIEW_DONE:
                 entry["status"] = FAILED
             _save_progress(context, start_time, payload)
-            return _stage_failure(
-                context,
-                FlowStage.EXECUTE,
-                start_time,
-                f"Execute stage failed: sub-intent {entry['index']}/{total} '{entry['slug']}' {error}",
-                **payload,
-            )
+            msg = f"Execute stage failed: sub-intent {entry['index']}/{total} '{entry['slug']}' {error}"
+            return _stage_failure(context, FlowStage.EXECUTE, start_time, msg, **payload)
     context.log(f"Stage 3: all {total} sub-intent(s) merged into '{payload['plan_branch']}'.")
     return integrate_children(context, start_time, payload)
 
 
-def run_children(context: FlowContext, start_time: str, payload: dict[str, Any]) -> StageResult:
+def run_children(
+    context: FlowContext, start_time: str, payload: dict[str, Any], *, run_child: ChildPipelineRunner | None = None
+) -> StageResult:
     try:
         for note in reconcile_with_origin(context.target_worktree, payload[PROGRESS_KEY], str(payload["plan_branch"])):
             context.log(f"Stage 3: {note} (origin wins).")
-        return _drive_children(context, start_time, payload)
+        return _drive_children(context, start_time, payload, run_child=run_child)
     # why: an exception reaching the pipeline would store a payload-less failure over the checkpointed progress
     except Exception as exc:
         error = f"Execute stage failed: the sub-intent loop raised {type(exc).__name__}: {exc}"
@@ -288,11 +313,13 @@ def run_children(context: FlowContext, start_time: str, payload: dict[str, Any])
         return _stage_failure(context, FlowStage.EXECUTE, start_time, error, **payload)
 
 
-def resume_children(context: FlowContext, previous: StageResult) -> StageResult:
+def resume_children(
+    context: FlowContext, previous: StageResult, *, run_child: ChildPipelineRunner | None = None
+) -> StageResult:
     start_time = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
     payload = {**previous.payload, PROGRESS_KEY: [dict(e) for e in previous.payload[PROGRESS_KEY]]}
     payload["children"] = [dict(c) for c in payload.get("children") or [] if isinstance(c, dict)]
     context.log("Stage 3 resume: the plan was already decomposed; continuing its children, not the parent executor.")
     if payload.get("execution_branch"):
         context.execution_branch = str(payload["execution_branch"])
-    return run_children(context, start_time, payload)
+    return run_children(context, start_time, payload, run_child=run_child)

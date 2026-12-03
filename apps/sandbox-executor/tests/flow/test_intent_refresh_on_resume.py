@@ -3,7 +3,6 @@ import copy
 import json
 import logging
 from pathlib import Path
-from unittest.mock import patch
 
 import pytest
 from sandbox_executor import intent_refresh
@@ -152,14 +151,18 @@ def test_a_resume_without_an_intent_file_keeps_the_stored_intent(worktree, check
 
 
 @pytest.mark.parametrize("explicit_checkpoint", [False, True])
-def test_both_resume_paths_hand_the_refreshed_goal_to_the_stages(tmp_path, worktree, checkpoint, explicit_checkpoint):
+def test_both_resume_paths_hand_the_refreshed_goal_to_the_stages(
+    tmp_path, worktree, checkpoint, explicit_checkpoint, monkeypatch
+):
     path = _intent_file(tmp_path, {**IDENTITY, **CURRENT_TEXT})
     args = _args(path, worktree, checkpoint if explicit_checkpoint else None)
 
     context, intent_data, agent, model = _resolve_checkpoint_and_intent(args)
     assert args.checkpoint == str(checkpoint)
-    with patch("sandbox_executor.launcher.coherence.resolve_flow_proxy_choice", return_value=_NO_PROXY):
-        context = _build_flow_context(args, context, intent_data, agent, model)
+    monkeypatch.setattr(
+        "sandbox_executor.launcher.coherence.resolve_flow_proxy_choice", lambda *_args, **_kwargs: _NO_PROXY
+    )
+    context = _build_flow_context(args, context, intent_data, agent, model)
     assert context.intent_data["goal"] == CURRENT_TEXT["goal"]
 
     seen: list[str] = []
@@ -169,11 +172,9 @@ def test_both_resume_paths_hand_the_refreshed_goal_to_the_stages(tmp_path, workt
         return StageResult(stage=FlowStage.REVIEW, status=StageStatus.SUCCESS)
 
     calibrate = StageResult(stage=FlowStage.CALIBRATE, status=StageStatus.SUCCESS)
-    with (
-        patch("sandbox_executor.flow.pipeline.run_review_stage", side_effect=review),
-        patch("sandbox_executor.flow.pipeline.run_calibrate_stage", return_value=calibrate),
-    ):
-        PipelineEngine(context, from_stage=args.from_stage, checkpoint_path=args.checkpoint).run()
+    monkeypatch.setattr("sandbox_executor.flow.pipeline.run_review_stage", review)
+    monkeypatch.setattr("sandbox_executor.flow.pipeline.run_calibrate_stage", lambda *_args, **_kwargs: calibrate)
+    PipelineEngine(context, from_stage=args.from_stage, checkpoint_path=args.checkpoint).run()
 
     assert seen == [CURRENT_TEXT["goal"]]
 

@@ -1,12 +1,3 @@
-"""Inline SVG charts for the CI duration report: duration over time and the queue-versus-run strip.
-
-The charts are plain SVG strings with no script and no external reference. Every API-derived string is escaped, and
-every point is an ``<a href>`` to its run with a ``<title>`` tooltip. ``main`` points are circles, pull-request
-points squares and other runs (dispatch, schedule, branch pushes) triangles, so the ref is never told by colour alone;
-failures are hollow, cancelled jobs grey and re-runs carry an outer ring. Colours come from CSS classes defined by
-``scripts.ci_durations_html``.
-"""
-
 from __future__ import annotations
 
 import math
@@ -24,8 +15,6 @@ Y_TICKS = 4
 
 @dataclass(frozen=True)
 class Scale:
-    """A linear map from a data domain onto a pixel range."""
-
     lo: float
     hi: float
     start: float
@@ -37,12 +26,10 @@ class Scale:
 
 
 def fmt_seconds(seconds: float | None) -> str:
-    """Return a duration as whole seconds, or "n/a" when there is none."""
     return "n/a" if seconds is None else f"{seconds:.0f} s"
 
 
 def nice_max(value: float) -> float:
-    """Return ``value`` rounded up to a multiple of half its power of ten (630 becomes 650), for the axis top."""
     if value <= 0:
         return 10.0
     step = 10 ** math.floor(math.log10(value)) / 2
@@ -50,7 +37,6 @@ def nice_max(value: float) -> float:
 
 
 def point_classes(row: JobDuration) -> str:
-    """Return the CSS classes that encode a point's ref, outcome and attempt."""
     classes = ["pt", row.ref_class if row.ref_class in ("main", "pr") else "other"]
     if row.conclusion in FAILED:
         classes.append("fail")
@@ -62,7 +48,6 @@ def point_classes(row: JobDuration) -> str:
 
 
 def tooltip(row: JobDuration, median: float | None) -> str:
-    """Return the escaped tooltip text of a point."""
     ref = f"PR #{row.pr_number}" if row.pr_number is not None else row.ref_class
     text = (
         f"{row.job} on {row.runner_os}: {fmt_seconds(row.duration_seconds)} (queued {fmt_seconds(row.queue_seconds)},"
@@ -73,8 +58,7 @@ def tooltip(row: JobDuration, median: float | None) -> str:
 
 
 def marker(row: JobDuration, x: float, y: float, median: float | None) -> str:
-    """Return a linked point: a circle for ``main``, a square for a pull request, a triangle otherwise, with a ring
-    for a re-run."""
+    # why: distinct shapes ensure ref class is never conveyed by colour alone
     if row.ref_class == "main":
         shape = f'<circle class="mark" cx="{x}" cy="{y}" r="4.5"/>'
     elif row.ref_class == "pr":
@@ -135,7 +119,6 @@ def _ceiling_line(ceiling: int | None, y: Scale) -> str:
 
 
 def duration_chart(rows: list[JobDuration], medians: dict[JobDuration, float | None], ceiling: int | None) -> str:
-    """Return the duration-over-time chart of one series (rows ordered by start time)."""
     top = max([row.duration_seconds for row in rows] + [m for row in rows if (m := medians.get(row))] + [ceiling or 0])
     x, y = _x_scale(rows), Scale(0.0, nice_max(top * 1.05), HEIGHT - BOTTOM, TOP)
     points = "".join(
@@ -149,7 +132,6 @@ def duration_chart(rows: list[JobDuration], medians: dict[JobDuration, float | N
 
 
 def queue_strip(rows: list[JobDuration], medians: dict[JobDuration, float | None]) -> str:
-    """Return a strip of stacked bars, one per point in start order: queue time below, run time above."""
     total = nice_max(max(row.queue_seconds + row.duration_seconds for row in rows))
     y = Scale(0.0, total, STRIP_HEIGHT - 4, 4)
     step = (WIDTH - LEFT - RIGHT) / len(rows)

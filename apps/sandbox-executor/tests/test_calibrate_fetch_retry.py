@@ -4,10 +4,9 @@ from __future__ import annotations
 
 import time
 from pathlib import Path
-from unittest.mock import patch
 
 import pytest
-from sandbox_executor.flow import FlowContext
+from sandbox_executor.flow import FlowContext, calibrate_fetch_retry
 from sandbox_executor.flow.calibrate_fetch_retry import (
     FETCH_ATTEMPTS,
     FETCH_BACKOFF_SECONDS,
@@ -54,20 +53,22 @@ def warning_lines(context: FlowContext) -> list[str]:
     return [line for line in context.logs if "Warning: could not fetch origin/" in line]
 
 
-def run_sync(context: FlowContext, fetch: ScriptedFetch, sleeps: list[float]) -> str | None:
-    with (
-        patch("sandbox_executor.flow.calibrate_fetch_retry.fetch_base", fetch),
-        scoped_sleep_patch("sandbox_executor.flow.calibrate_fetch_retry", sleeps.append),
-    ):
+def run_sync(
+    monkeypatch: pytest.MonkeyPatch, context: FlowContext, fetch: ScriptedFetch, sleeps: list[float]
+) -> str | None:
+    monkeypatch.setattr(calibrate_fetch_retry, "fetch_base", fetch)
+    with scoped_sleep_patch("sandbox_executor.flow.calibrate_fetch_retry", sleeps.append):
         return sync_execution_ref(context)
 
 
-def test_a_transient_fetch_failure_then_success_lets_sync_complete(tmp_path: Path) -> None:
+def test_a_transient_fetch_failure_then_success_lets_sync_complete(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     repos = make_repos(tmp_path)
     context = make_context(repos.host)
     fetch, sleeps = ScriptedFetch([transient_error(), None]), []
     started = time.monotonic()
-    start_sha = run_sync(context, fetch, sleeps)
+    start_sha = run_sync(monkeypatch, context, fetch, sleeps)
     assert start_sha == git(repos.origin, "rev-parse", EXEC)
     assert fetch.calls == 2
     assert sleeps == [4.0]
@@ -78,11 +79,11 @@ def test_a_transient_fetch_failure_then_success_lets_sync_complete(tmp_path: Pat
     assert time.monotonic() - started < 4.0
 
 
-def test_success_on_the_third_attempt_logs_two_retries(tmp_path: Path) -> None:
+def test_success_on_the_third_attempt_logs_two_retries(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     repos = make_repos(tmp_path)
     context = make_context(repos.host)
     fetch, sleeps = ScriptedFetch([transient_error(), transient_error(), None]), []
-    assert run_sync(context, fetch, sleeps) == git(repos.origin, "rev-parse", EXEC)
+    assert run_sync(monkeypatch, context, fetch, sleeps) == git(repos.origin, "rev-parse", EXEC)
     assert fetch.calls == 3
     assert sleeps == [4.0, 8.0]
     lines = retry_lines(context)
@@ -91,34 +92,36 @@ def test_success_on_the_third_attempt_logs_two_retries(tmp_path: Path) -> None:
     assert "attempt 2/3" in lines[1]
 
 
-def test_exhausted_attempts_with_an_origin_ref_and_push_enabled_raise(tmp_path: Path) -> None:
+def test_exhausted_attempts_with_an_origin_ref_and_push_enabled_raise(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     repos = make_repos(tmp_path)
     context = make_context(repos.host)
     fetch, sleeps = ScriptedFetch([transient_error()] * 3), []
     with pytest.raises(CalibrationSyncError, match="could not fetch origin/"):
-        run_sync(context, fetch, sleeps)
+        run_sync(monkeypatch, context, fetch, sleeps)
     assert fetch.calls == FETCH_ATTEMPTS
     assert sleeps == list(FETCH_BACKOFF_SECONDS)
     assert len(retry_lines(context)) == 2
 
 
-def test_exhausted_attempts_without_push_only_warn(tmp_path: Path) -> None:
+def test_exhausted_attempts_without_push_only_warn(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     repos = make_repos(tmp_path)
     context = make_context(repos.host, skip_push=True)
     fetch, sleeps = ScriptedFetch([transient_error()] * 3), []
-    run_sync(context, fetch, sleeps)
+    run_sync(monkeypatch, context, fetch, sleeps)
     assert fetch.calls == FETCH_ATTEMPTS
     [line] = warning_lines(context)
     assert "sync not confirmed" in line
     assert sum(sleeps) <= 15
 
 
-def test_exhausted_attempts_without_an_origin_ref_only_warn(tmp_path: Path) -> None:
+def test_exhausted_attempts_without_an_origin_ref_only_warn(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     repos = make_repos(tmp_path)
     git(repos.host, "update-ref", "-d", f"refs/remotes/origin/{EXEC}")
     context = make_context(repos.host)
     fetch, sleeps = ScriptedFetch([transient_error()] * 3), []
-    assert run_sync(context, fetch, sleeps) == git(repos.host, "rev-parse", f"refs/heads/{EXEC}")
+    assert run_sync(monkeypatch, context, fetch, sleeps) == git(repos.host, "rev-parse", f"refs/heads/{EXEC}")
     assert fetch.calls == FETCH_ATTEMPTS
     assert len(warning_lines(context)) == 1
     assert sum(sleeps) <= 15

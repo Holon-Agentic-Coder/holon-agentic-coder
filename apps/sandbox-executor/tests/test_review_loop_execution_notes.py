@@ -4,7 +4,6 @@ import logging
 import subprocess
 from pathlib import Path
 from typing import Any
-from unittest.mock import patch
 
 import pytest
 from sandbox_executor import execution_notes_format
@@ -92,23 +91,28 @@ def _open_dispositions() -> tuple[FindingDisposition, ...]:
 
 
 def _commit(
-    repo: Path, initial_head: str, branch: str = FLOW_BRANCH, **commit_options: Any
+    monkeypatch: pytest.MonkeyPatch,
+    repo: Path,
+    initial_head: str,
+    branch: str = FLOW_BRANCH,
+    **commit_options: Any,
 ) -> tuple[CommitResult, _VerificationStandIns]:
     verification = _VerificationStandIns(repo)
     options = CommitOptions(pre_resolver_head=initial_head, touch_set=TOUCH_SET, **commit_options)
-    with (
-        patch.object(review_loop, "check_lockfile", return_value=None),
-        patch.object(review_loop, "run_cmd", side_effect=verification),
-    ):
+    with monkeypatch.context() as patcher:
+        patcher.setattr(review_loop, "check_lockfile", lambda *_args, **_kwargs: None)
+        patcher.setattr(review_loop, "run_cmd", verification)
         result = _commit_resolution(str(repo), branch, ITERATION, _open_dispositions(), options)
     return result, verification
 
 
 @pytest.mark.usefixtures("repository_prettier")
-def test_unformatted_own_notes_alone_get_a_formatting_only_resolver_commit(flow_repo: tuple[Path, str]) -> None:
+def test_unformatted_own_notes_alone_get_a_formatting_only_resolver_commit(
+    flow_repo: tuple[Path, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
     repo, initial_head = flow_repo
 
-    (updated, head_sha, lint_ok, tests_ok, err), verification = _commit(repo, initial_head)
+    (updated, head_sha, lint_ok, tests_ok, err), verification = _commit(monkeypatch, repo, initial_head)
 
     assert err is None
     assert (lint_ok, tests_ok) == (True, True)
@@ -121,10 +125,12 @@ def test_unformatted_own_notes_alone_get_a_formatting_only_resolver_commit(flow_
 
 
 @pytest.mark.usefixtures("repository_prettier")
-def test_another_flows_notes_are_never_formatted_or_committed(flow_repo: tuple[Path, str]) -> None:
+def test_another_flows_notes_are_never_formatted_or_committed(
+    flow_repo: tuple[Path, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
     repo, initial_head = flow_repo
 
-    (_, _, _, _, err), _ = _commit(repo, initial_head)
+    (_, _, _, _, err), _ = _commit(monkeypatch, repo, initial_head)
 
     assert err is None
     assert (repo / FOREIGN_NOTES).read_text(encoding="utf-8") == MISALIGNED_NOTES
@@ -133,28 +139,31 @@ def test_another_flows_notes_are_never_formatted_or_committed(flow_repo: tuple[P
 
 
 @pytest.mark.usefixtures("repository_prettier")
-def test_out_of_set_code_next_to_an_own_notes_change_is_still_refused(flow_repo: tuple[Path, str]) -> None:
+def test_out_of_set_code_next_to_an_own_notes_change_is_still_refused(
+    flow_repo: tuple[Path, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
     repo, initial_head = flow_repo
     (repo / "outside.py").write_text("OTHER = 2\n", encoding="utf-8")
 
-    with patch.object(review_loop, "_verify_before_push") as verify_mock:
-        (_, head_sha, lint_ok, tests_ok, err), _ = _commit(repo, initial_head)
+    verify_calls: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
+    monkeypatch.setattr(review_loop, "_verify_before_push", lambda *a, **kw: verify_calls.append((a, kw)))
+    (_, head_sha, lint_ok, tests_ok, err), _ = _commit(monkeypatch, repo, initial_head)
 
     assert err is not None
     assert err.startswith("touch_set_violation")
     assert "outside.py" in err
     assert OWN_NOTES not in err
-    verify_mock.assert_not_called()
+    assert verify_calls == []
     assert (lint_ok, tests_ok) == (False, False)
     assert head_sha == _git(repo, "rev-parse", "HEAD") == initial_head
 
 
 def test_plan_branch_formats_no_notes_and_returns_early(
-    tmp_path: Path, repository_prettier: RepositoryPrettierStandIn
+    tmp_path: Path, repository_prettier: RepositoryPrettierStandIn, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     repo, initial_head = _init_flow_repo(tmp_path, PLAN_BRANCH)
 
-    (_, head_sha, _, _, err), _ = _commit(repo, initial_head, branch=PLAN_BRANCH)
+    (_, head_sha, _, _, err), _ = _commit(monkeypatch, repo, initial_head, branch=PLAN_BRANCH)
 
     assert err is None
     assert repository_prettier.calls == []
@@ -162,10 +171,12 @@ def test_plan_branch_formats_no_notes_and_returns_early(
     assert (repo / OWN_NOTES).read_text(encoding="utf-8") == MISALIGNED_NOTES
 
 
-def test_dry_run_formats_nothing(flow_repo: tuple[Path, str], repository_prettier: RepositoryPrettierStandIn) -> None:
+def test_dry_run_formats_nothing(
+    flow_repo: tuple[Path, str], repository_prettier: RepositoryPrettierStandIn, monkeypatch: pytest.MonkeyPatch
+) -> None:
     repo, initial_head = flow_repo
 
-    (_, head_sha, _, _, err), _ = _commit(repo, initial_head, dry_run=True)
+    (_, head_sha, _, _, err), _ = _commit(monkeypatch, repo, initial_head, dry_run=True)
 
     assert err is None
     assert repository_prettier.calls == []
@@ -181,7 +192,7 @@ def test_missing_npx_warns_once_and_is_not_a_halt(
     monkeypatch.setattr(execution_notes_format.shutil, "which", lambda _name: None)
 
     with caplog.at_level(logging.WARNING, logger=execution_notes_format.logger.name):
-        (_, head_sha, _, _, err), _ = _commit(repo, initial_head)
+        (_, head_sha, _, _, err), _ = _commit(monkeypatch, repo, initial_head)
 
     assert err is None
     assert head_sha == _git(repo, "rev-parse", "HEAD") == initial_head

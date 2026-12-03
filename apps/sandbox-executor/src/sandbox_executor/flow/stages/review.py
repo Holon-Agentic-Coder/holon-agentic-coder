@@ -7,7 +7,6 @@ from typing import Any
 
 from sandbox_executor.budgets import format_minutes
 from sandbox_executor.calibration import is_metadata_path
-from sandbox_executor.flow.calibrate_sync import record_starting_branch
 from sandbox_executor.flow.context import FlowContext, FlowStage, StageResult, StageStatus
 from sandbox_executor.flow.dispatch import _stage_failure, _test_evidence
 from sandbox_executor.flow.github.adapter import GitHubAdapter
@@ -17,6 +16,7 @@ from sandbox_executor.flow.review.loop import _reviewers_objected, _run_engine_r
 from sandbox_executor.flow.review.proxy_env import review_proxy_env
 from sandbox_executor.flow.review.records import render_reviewer_summary_line
 from sandbox_executor.flow.review.verdict import not_approved_verdicts, render_final_verdicts
+from sandbox_executor.flow.stages.branch_checkout import _checkout_execution_branch
 from sandbox_executor.flow.stages.review_outcome import ReviewOutcomeContext, build_review_stage_outcome
 from sandbox_executor.flow.target_sync_hooks import at_stage_boundary
 from sandbox_executor.flow.target_sync_result import SyncBoundary
@@ -27,13 +27,12 @@ from sandbox_executor.knowledge import ConsultEngine
 from sandbox_executor.quota_park import ExhaustedRunner, park_review, review_quota_stop
 from sandbox_executor.quota_step_down import PAYLOAD_KEY as STEP_DOWNS_KEY
 from sandbox_executor.quota_step_down import step_down_for_quota
-from sandbox_executor.redaction import redact_agent_secrets
 from sandbox_executor.review_accounting import accounting_of, render_accounting_lines
 from sandbox_executor.review_ensemble import ConsensusVerdict
-from sandbox_executor.submodule_gitfile import repair_submodule_gitfiles
-from sandbox_executor.worktree_head import ReattachStatus, reattach_branch, restore_branch
+from sandbox_executor.worktree_head import restore_branch
 
 logger = logging.getLogger(__name__)
+_DEFAULT_CHECKOUT_EXECUTION_BRANCH = _checkout_execution_branch
 
 
 TESTS_NOT_MEASURED_ERROR = (
@@ -41,41 +40,11 @@ TESTS_NOT_MEASURED_ERROR = (
 )
 
 
-def _checkout_execution_branch(context: FlowContext) -> str | None:
-    """Check out the execution branch in the host checkout before a stage that writes to the working tree.
-
-    Stages 1-3 only fetch and track the branches their containers push, so the operator's checkout is still
-    wherever 'holon flow' started. Stage 4 appends its review ledger rows to the checkout and Stage 5 writes the
-    calibration report and reconciles 'executions.jsonl' in it, as 'holon review-loop' and 'holon calibrate' do
-    when run on the branch. Both stages call this so that a resume entering at Stage 5 never writes into the
-    operator's branch. A HEAD detached at the branch tip is re-attached in place; otherwise a plain 'git checkout'
-    carries non-conflicting local changes over and refuses conflicting ones, so nothing is ever discarded.
-
-    Returns:
-        None when HEAD is (now) on the execution branch, otherwise the redacted reason the checkout failed.
-    """
-    record_starting_branch(context, run_git)
-    repo_dir = context.target_worktree
-    repair = repair_submodule_gitfiles(repo_dir, run=run_git)
-    if repair.error is not None:
-        return redact_agent_secrets(repair.error)
-    if repair.repaired:
-        context.log(f"Repaired submodule gitfile(s) before checkout: {', '.join(repair.repaired)}")
-    if reattach_branch(repo_dir, context.execution_branch, run_git).status is not ReattachStatus.REFUSED:
-        return None
-    co_res = run_git(["checkout", context.execution_branch], cwd=repo_dir, check=False)
-    if co_res.returncode == 0:
-        return None
-    stderr = co_res.stderr.strip() if isinstance(co_res.stderr, str) else ""
-    return redact_agent_secrets(stderr) or f"exit code {co_res.returncode}"
-
-
 def run_review_stage(context: FlowContext) -> StageResult:
-    """Execute Stage 4; every exit, a raise included, commits pending ledger rows and hands the worktree back."""
-    on_branch: list[str] = []  # armed by the body after its checkout, so a failed one is not blamed on the loop
+    on_branch: list[str] = []
     try:
         return _run_review_stage_body(context, on_branch)
-    finally:  # Rows still pending are committed on the execution branch before the worktree is handed back.
+    finally:
         _close_review_stage(context, on_branch, restore_branch)
 
 
@@ -259,7 +228,12 @@ def _build_failed_review_result(
 def _prepare_review_worktree(context: FlowContext, start_time: str, on_branch: list[str]) -> StageResult | None:
     if context.dry_run:
         return None
-    checkout_err = _checkout_execution_branch(context)
+    # why: passes review.run_git when unpatched so tests patching review.run_git still intercept checkout.
+    checkout_err = (
+        _checkout_execution_branch(context, run=run_git)
+        if _checkout_execution_branch is _DEFAULT_CHECKOUT_EXECUTION_BRANCH
+        else _checkout_execution_branch(context)
+    )
     if checkout_err:
         return _stage_failure(
             context,

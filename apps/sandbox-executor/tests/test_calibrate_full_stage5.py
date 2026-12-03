@@ -15,13 +15,14 @@ import json
 import subprocess
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import MagicMock, patch
 
 import pytest
+from sandbox_executor.calibration import run as calibration_run_module
 from sandbox_executor.cli.commands import calibrate as calibrate_command
 from sandbox_executor.flow import FlowContext, FlowStage, StageResult, StageStatus
 from sandbox_executor.flow.stage5 import _reconcile_execution
 from sandbox_executor.flow.stage5_ledger import already_reconciled
+from sandbox_executor.flow.stages import calibrate as calibrate_stage_module
 from sandbox_executor.flow.stages.calibrate import run_calibrate_stage
 from sandbox_executor.knowledge.index import ActionIndexDatabase
 from sandbox_executor.ledger import read_merged_rows_at_ref, read_merged_text
@@ -101,9 +102,8 @@ def _own_repo(template: SimpleNamespace, target: Path) -> SimpleNamespace:
 
 
 @pytest.fixture(autouse=True)
-def no_prettier():
-    with patch("sandbox_executor.calibration.run.format_calibration_report"):
-        yield
+def no_prettier(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(calibration_run_module, "format_calibration_report", lambda *args, **kwargs: None)
 
 
 @pytest.fixture
@@ -159,10 +159,9 @@ def cli_calibrated(cli_calibrated_template: SimpleNamespace, tmp_path: Path) -> 
 def run_flow(repo: SimpleNamespace) -> StageResult:
     ctx = FlowContext(target_worktree=str(repo.host), execution_branch=EXEC, agent="a", model="m", skip_push=True)
     ctx.stage_results["execute"] = StageResult(stage=FlowStage.EXECUTE, status=StageStatus.SUCCESS, start_time="t")
-    with (
-        patch("sandbox_executor.flow.stages.calibrate.sync_before_calibration", return_value=None),
-        patch("sandbox_executor.flow.stages.calibrate.check_final_head_ci", return_value={"state": "success"}),
-    ):
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(calibrate_stage_module, "sync_before_calibration", lambda *args, **kwargs: None)
+        mp.setattr(calibrate_stage_module, "check_final_head_ci", lambda *args, **kwargs: {"state": "success"})
         return run_calibrate_stage(ctx)
 
 
@@ -300,9 +299,11 @@ def test_text_output_reports_the_stage5_outcome(repo: SimpleNamespace, capsys) -
     assert "Promoted 1 new knowledge/wisdom candidate(s)." in out
 
 
-def test_missing_summary_row_skips_reconciliation_without_guessing(repo: SimpleNamespace, capsys) -> None:
-    with patch("sandbox_executor.cli.commands.calibrate.resolve_execution_verdict", return_value=None):
-        stage5 = json.loads(run_cli(repo, "--json", capsys=capsys))["stage5"]
+def test_missing_summary_row_skips_reconciliation_without_guessing(
+    repo: SimpleNamespace, capsys, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(calibrate_command, "resolve_execution_verdict", lambda *args, **kwargs: None)
+    stage5 = json.loads(run_cli(repo, "--json", capsys=capsys))["stage5"]
 
     assert stage5["reconciliation"]["status"] == "skipped_no_verdict"
     assert stage5["newly_promoted_count"] == 0
@@ -335,20 +336,29 @@ def _recorded_ledger_context(tmp_path: Path) -> FlowContext:
 
 
 def test_already_recorded_commits_leftover_rows(tmp_path: Path) -> None:
-    steps = MagicMock()
+    reconcile_calls: list[tuple] = []
+    commit_reconciliation_calls: list[tuple] = []
+    steps = SimpleNamespace(
+        reconcile=lambda *args, **kwargs: reconcile_calls.append((args, kwargs)),
+        commit_reconciliation=lambda *args, **kwargs: commit_reconciliation_calls.append((args, kwargs)),
+    )
     context = _recorded_ledger_context(tmp_path)
 
     result = _reconcile_execution(context, steps, "success")
 
     assert result["status"] == "already_recorded"
-    steps.reconcile.assert_not_called()
-    steps.commit_reconciliation.assert_called_once()
+    assert reconcile_calls == []
+    assert len(commit_reconciliation_calls) == 1
 
 
 def test_already_recorded_logs_a_verdict_mismatch(tmp_path: Path) -> None:
+    steps = SimpleNamespace(
+        reconcile=lambda *args, **kwargs: None,
+        commit_reconciliation=lambda *args, **kwargs: None,
+    )
     context = _recorded_ledger_context(tmp_path)
 
-    result = _reconcile_execution(context, MagicMock(), "failure")
+    result = _reconcile_execution(context, steps, "failure")
 
     assert result == {"status": "already_recorded", "verdict": "failure", "rows_appended": 0}
     assert any("'failure' differs from the recorded reconciliation verdict 'success'" in line for line in context.logs)

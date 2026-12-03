@@ -2,9 +2,7 @@ from __future__ import annotations
 
 import json
 import pathlib
-import unittest
 from collections.abc import Iterator
-from unittest.mock import patch
 
 import pytest
 from sandbox_executor.calibration_predicted import overall_plan_metrics
@@ -135,9 +133,14 @@ def test_check_plan_ev_raises_on_a_tampered_or_missing_value(
         check_plan_ev(str(plan), str(write_plans_row(tmp_path, row_ev)), PLAN_ID, INTENT_BRANCH)
 
 
+class _AssertHarness:
+    def assertTrue(self, expr: object, msg: str = "") -> None:
+        assert expr, msg
+
+
 @pytest.fixture
 def planner_run() -> Iterator[_PlannerHarness]:
-    harness = _PlannerHarness(unittest.TestCase(), [write_file(VALID_PLAN)])
+    harness = _PlannerHarness(_AssertHarness(), [write_file(VALID_PLAN)])
     yield harness
     harness.cleanup()
 
@@ -153,10 +156,16 @@ def test_stage2_writes_the_same_ev_to_the_plans_row_and_the_plan_markdown(planne
     assert f"| ev_pred             | {json.dumps(row['ev'])}   |" in plan.read_text(encoding="utf-8")
 
 
-def test_stage2_fails_the_attempt_when_the_reread_values_differ(planner_run: _PlannerHarness) -> None:
+def test_stage2_fails_the_attempt_when_the_reread_values_differ(
+    planner_run: _PlannerHarness, monkeypatch: pytest.MonkeyPatch
+) -> None:
     refusal = PlanEvSyncError("predicted EV differs between plans.jsonl (ev=7.0) and the plan (ev_pred=6.0)")
-    with patch.object(planner, "check_plan_ev", side_effect=refusal):
-        planner_run.run()
+
+    def _raise_refusal(*_args: object, **_kwargs: object) -> None:
+        raise refusal
+
+    monkeypatch.setattr(planner, "check_plan_ev", _raise_refusal)
+    planner_run.run()
 
     assert planner_run.exit_code == 1
     assert not planner_run.committed()

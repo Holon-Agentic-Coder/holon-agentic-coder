@@ -2,7 +2,6 @@ import dataclasses
 import os
 from pathlib import Path
 from typing import Any
-from unittest.mock import MagicMock, patch
 
 import pytest
 from sandbox_executor import flow as flow_module
@@ -36,6 +35,16 @@ _OVER_BUDGET_ERROR = (
 )
 
 
+class _CallRecorder:
+    def __init__(self, return_value: object = None) -> None:
+        self.return_value = return_value
+        self.calls: list[tuple[tuple[object, ...], dict[str, object]]] = []
+
+    def __call__(self, *args: object, **kwargs: object) -> object:
+        self.calls.append((args, kwargs))
+        return self.return_value
+
+
 @pytest.mark.usefixtures("no_origin_reconcile")
 class TestEntropyBudgetHandoffInFlow:
     @pytest.mark.parametrize(
@@ -43,7 +52,9 @@ class TestEntropyBudgetHandoffInFlow:
         [(2.0, StageStatus.SUCCESS), (12.6, StageStatus.FAILED)],
         ids=["normal", "over-budget"],
     )
-    def test_stage3_never_halts_for_a_human_when_the_executor_row_decides(self, stage_start, entropy, expected_status):
+    def test_stage3_never_halts_for_a_human_when_the_executor_row_decides(
+        self, stage_start, monkeypatch, entropy, expected_status
+    ):
         start = stage_start("plan", AgentsSpec(plans=((12.6, ""),), budget=5.0))
         ctx = start.ctx
         if expected_status == StageStatus.SUCCESS:
@@ -52,8 +63,8 @@ class TestEntropyBudgetHandoffInFlow:
             )
 
         # why: an unreadable plan row before dispatch leaves the decision to the executor's own row.
-        with patch("sandbox_executor.flow.stages.execute._plan_budget_decision", return_value=None):
-            res = run_execute_stage(ctx)
+        monkeypatch.setattr("sandbox_executor.flow.stages.execute._plan_budget_decision", lambda *a, **k: None)
+        res = run_execute_stage(ctx)
 
         assert res.status != StageStatus.HALTED_FOR_HUMAN
         assert res.status == expected_status
@@ -201,17 +212,15 @@ class TestEntropyBudgetHandoffInFlow:
         assert flow_module._child_intent_branch(parent, index, slug).name == expected
 
     def test_child_that_itself_decomposes_in_the_same_second_gets_its_own_branches_and_lists_its_children(
-        self, flow_repos, tmp_path
+        self, flow_repos, tmp_path, monkeypatch
     ):
         host, origin = flow_repos
         # why: a shared slug and a frozen clock force every intent into the same second, where branch names collide.
         agents = BudgetRoleAgents(tmp_path, origin, plans=[(9.0, SUB_INTENT_LIST), (9.0, SUB_INTENT_LIST), (2.0, "")])
         ctx = _budget_context(host, agents, 5.0)
 
-        with (
-            patch("sandbox_executor.flow.stages.intent.time.time", return_value=1793098938.0),
-            decomposed_flow(origin, tmp_path) as reviews,
-        ):
+        monkeypatch.setattr("sandbox_executor.flow.stages.intent.time.time", lambda: 1793098938.0)
+        with decomposed_flow(origin, tmp_path) as reviews:
             results = PipelineEngine(ctx).run()
 
         branches = [p["branch"] for p in agents.intent_payloads]
@@ -232,13 +241,13 @@ class TestEntropyBudgetHandoffInFlow:
         self._assert_child_records_and_prs(host, ctx, agents, reviews, results)
         self._assert_decomposed_child_nests_its_own_children(ctx, agents, reviews, results["execute"])
 
-    def test_replan_whose_stage_2_fails_ends_the_run_in_stage_2(self, stage_start):
+    def test_replan_whose_stage_2_fails_ends_the_run_in_stage_2(self, stage_start, monkeypatch):
         start = stage_start("plan", AgentsSpec(plans=((12.6, ""),), budget=5.0))
         agents, ctx = start.agents, start.ctx
         failed_plan = StageResult(stage=FlowStage.PLAN, status=StageStatus.FAILED, error="Plan stage failed: no plan")
 
-        with patch("sandbox_executor.flow.pipeline.run_plan_stage", return_value=failed_plan):
-            results = PipelineEngine(ctx, from_stage=FlowStage.EXECUTE).run()
+        monkeypatch.setattr("sandbox_executor.flow.pipeline.run_plan_stage", lambda *a, **k: failed_plan)
+        results = PipelineEngine(ctx, from_stage=FlowStage.EXECUTE).run()
 
         assert ctx.replan_attempts == 1
         assert results["plan"].status == StageStatus.FAILED
@@ -360,18 +369,19 @@ class TestEntropyBudgetHandoffInFlow:
             ctx.stage_results["execute"] = StageResult(
                 stage=FlowStage.EXECUTE, status=StageStatus.FAILED, payload=payload
             )
-            with (
-                patch("sandbox_executor.flow.pipeline.resume_children", return_value=resumed) as resume,
-                patch("sandbox_executor.flow.pipeline.run_execute_stage", return_value=fresh) as dispatch,
-            ):
+            resume = _CallRecorder(return_value=resumed)
+            dispatch = _CallRecorder(return_value=fresh)
+            with pytest.MonkeyPatch.context() as mp:
+                mp.setattr("sandbox_executor.flow.pipeline.resume_children", resume)
+                mp.setattr("sandbox_executor.flow.pipeline.run_execute_stage", dispatch)
                 assert PipelineEngine(ctx).execute_stage(FlowStage.EXECUTE) is expected
-            assert (resume.called, dispatch.called) == (expected is resumed, expected is fresh)
+            assert (bool(resume.calls), bool(dispatch.calls)) == (expected is resumed, expected is fresh)
 
     @pytest.mark.parametrize(("recorded", "expected"), [(-3, 0), ("-1", 0), (None, 0), ("deep", 0), ("2", 2)], ids=str)
     def test_sub_intent_depth_is_never_negative(self, recorded, expected):
         assert flow_module._sub_intent_depth({"sub_intent_depth": recorded}) == expected
 
-    def test_child_pipeline_that_runs_no_stage_fails_the_parent(self, tmp_path):
+    def test_child_pipeline_that_runs_no_stage_fails_the_parent(self, tmp_path, monkeypatch):
         ctx = parent_ctx(tmp_path)
         ctx.intent_branch = "I-1-parent/_"
         row = {
@@ -380,18 +390,17 @@ class TestEntropyBudgetHandoffInFlow:
             "sub_intents": [{"slug": "first", "goal": "Add the parser"}, {"slug": "second", "goal": "Add the flag"}],
         }
 
-        with (
-            patch.object(PipelineEngine, "run", return_value={}) as run,
-            patch("sandbox_executor.flow.stages.children._fetch_refspecs_error", return_value=None),
-        ):
-            res = flow_module._run_decomposed_plan(ctx, "2026-10-26T00:00:00Z", row, {"execution_id": "E-1"})
+        run = _CallRecorder(return_value={})
+        monkeypatch.setattr(PipelineEngine, "run", run)
+        monkeypatch.setattr("sandbox_executor.flow.stages.children._fetch_refspecs_error", lambda *a, **k: None)
+        res = flow_module._run_decomposed_plan(ctx, "2026-10-26T00:00:00Z", row, {"execution_id": "E-1"})
 
         assert res.status == StageStatus.FAILED
         assert res.error == "Execute stage failed: sub-intent 1/2 'first' failed at stage 'none': no stage ran"
         assert [c["slug"] for c in res.payload["children"]] == ["first"]
-        assert run.call_count == 1
+        assert len(run.calls) == 1
 
-    def test_plan_branch_refresh_failure_fails_the_child_before_it_is_cut(self, tmp_path):
+    def test_plan_branch_refresh_failure_fails_the_child_before_it_is_cut(self, tmp_path, monkeypatch):
         ctx = parent_ctx(tmp_path)
         ctx.intent_branch = "I-1-parent/_"
         row = {
@@ -400,20 +409,21 @@ class TestEntropyBudgetHandoffInFlow:
             "sub_intents": [{"slug": "first", "goal": "Add the parser"}],
         }
 
-        with (
-            patch.object(PipelineEngine, "run", return_value={}) as run,
-            patch("sandbox_executor.flow.stages.children._fetch_refspecs_error", return_value="fetch timed out"),
-        ):
-            res = flow_module._run_decomposed_plan(ctx, "2026-10-26T00:00:00Z", row, {"execution_id": "E-1"})
+        run = _CallRecorder(return_value={})
+        monkeypatch.setattr(PipelineEngine, "run", run)
+        monkeypatch.setattr(
+            "sandbox_executor.flow.stages.children._fetch_refspecs_error", lambda *a, **k: "fetch timed out"
+        )
+        res = flow_module._run_decomposed_plan(ctx, "2026-10-26T00:00:00Z", row, {"execution_id": "E-1"})
 
         assert res.status == StageStatus.FAILED
         assert "could not refresh plan branch 'I-1-parent/P-2-agent-model/_' before cutting it: fetch timed out" in (
             res.error or ""
         )
-        assert run.call_count == 0
+        assert len(run.calls) == 0
 
-    def test_child_context_inherits_or_resets_every_field(self):
-        dispatcher = MagicMock()
+    def test_child_context_inherits_or_resets_every_field(self, monkeypatch):
+        dispatcher = _CallRecorder()
         parent_values: dict[str, Any] = {
             "target_worktree": "/srv/parent-repo",
             "agent": "codex",
@@ -476,8 +486,8 @@ class TestEntropyBudgetHandoffInFlow:
             assert getattr(defaults, name) != value, f"{name}: parent value must differ from the default"
 
         # why: detection opposite to the parent's proxy flags stops a dropped copy from passing by detection.
-        with patch("sandbox_executor.launcher.coherence.resolve_flow_proxy_choice", return_value=_NO_PROXY):
-            child = flow_module._child_context(parent, child_intent)
+        monkeypatch.setattr("sandbox_executor.launcher.coherence.resolve_flow_proxy_choice", lambda *a, **k: _NO_PROXY)
+        child = flow_module._child_context(parent, child_intent)
 
         assert set(expected) == {f.name for f in dataclasses.fields(FlowContext)}, "classify every new field"
         for name, value in expected.items():

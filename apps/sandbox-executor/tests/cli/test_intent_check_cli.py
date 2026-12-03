@@ -165,3 +165,50 @@ def test_harness_reference_in_goal_exits_two_without_echoing_it(
     assert "intent field 'goal' names a control-plane agent-instruction directory" in out
     if as_json:
         assert len(json.loads(out)["violations"]) == 1
+
+
+@pytest.mark.parametrize("as_json", [False, True])
+def test_cli_reports_flow_lazy_exports_companion_and_exits_one(
+    repo: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str], as_json: bool
+) -> None:
+    companion = "apps/sandbox-executor/src/sandbox_executor/flow/lazy_exports.py"
+    (repo / companion).parent.mkdir(parents=True, exist_ok=True)
+    (repo / companion).write_text("EXPORTS = {}\n", encoding="utf-8")
+    intent = _intent_file(tmp_path, ["apps/sandbox-executor/src/sandbox_executor/flow/new_stage.py (new)"])
+    argv = ["intent-check", intent, "--target-worktree", str(repo), *(["--json"] if as_json else [])]
+    assert _run(argv) == 1
+    out = capsys.readouterr().out
+    if as_json:
+        payload = json.loads(out)
+        assert payload["proposed"] == [
+            {
+                "path": companion,
+                "reason": "flow package lazy-export map",
+                "source": "apps/sandbox-executor/src/sandbox_executor/flow/new_stage.py",
+            }
+        ]
+    else:
+        assert f"{companion} (flow package lazy-export map;" in out
+
+
+@pytest.mark.parametrize("as_json", [False, True])
+def test_cli_headroom_warnings_keep_exit_code_zero(
+    repo: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str], as_json: bool
+) -> None:
+    budget_path = repo / "holon-config/hygiene/module_budgets.json"
+    budget_path.parent.mkdir(parents=True, exist_ok=True)
+    budget_path.write_text(json.dumps({"default_max_lines": 350, "overrides": {}}), encoding="utf-8")
+    (repo / "src/pkg/lonely.py").write_text("".join(f"V_{i} = {i}\n" for i in range(320)), encoding="utf-8")
+    (repo / "tests/test_big.py").write_text("".join(f"T_{i} = {i}\n" for i in range(905)), encoding="utf-8")
+    intent = _intent_file(tmp_path, ["src/pkg/lonely.py", "tests/test_big.py"])
+    argv = ["intent-check", intent, "--target-worktree", str(repo), *(["--json"] if as_json else [])]
+    assert _run(argv) == 0
+    out = capsys.readouterr().out
+    if as_json:
+        warnings = json.loads(out)["warnings"]
+        assert any("src/pkg/lonely.py: 320/350 lines" in line for line in warnings)
+        assert any("tests/test_big.py: 905 lines" in line for line in warnings)
+    else:
+        assert "src/pkg/lonely.py: 320/350 lines" in out
+        assert "tests/test_big.py: 905 lines" in out
+        assert "0 proposal(s)." in out

@@ -4,10 +4,11 @@ import ast
 import json
 import os
 import re
+import shutil
 import subprocess
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
-from unittest.mock import MagicMock, patch
 
 import pytest
 from sandbox_executor import git_flow
@@ -17,6 +18,8 @@ from sandbox_executor.flow import PipelineEngine, StageStatus
 from sandbox_executor.flow.review.resolver import _push_resolver_head
 from sandbox_executor.flow.stages.intent import run_intent_stage
 from sandbox_executor.intent_assumption_rules import default_assumptions_fields
+from sandbox_executor.launcher import env_files as env_files_module
+from sandbox_executor.launcher import mounts as mounts_module
 from sandbox_executor.review_target import ReviewTarget
 
 from tests.flow.helpers import FakeRoleAgents, _dispatch_context, _git, stage4_halts_at_consensus
@@ -58,19 +61,22 @@ def _docker_run(role: str, worktree: Path, tmp_path: Path, env: dict[str, str] |
         if cmd[:1] != ["docker"]:
             return real_run(cmd, *args, **kwargs)
         argvs.append(list(cmd))
-        return MagicMock(returncode=0)
+        return SimpleNamespace(returncode=0)
 
     def record_env(values: dict[str, str]) -> str:
         secrets.update(values)
         return str(tmp_path / "env-file")
 
-    with (
-        patch("sandbox_executor.launcher.mounts.get_agent_session_mounts", return_value=[]),
-        patch("sandbox_executor.launcher.env_files.write_env_file", side_effect=record_env),
-        patch("subprocess.run", side_effect=record),
-        patch("shutil.which", return_value="/usr/bin/docker"),
-        patch.dict(os.environ, {"HOME": str(tmp_path), "PATH": os.environ["PATH"], **(env or {})}, clear=True),
-    ):
+    base_env = {"HOME": str(tmp_path), "PATH": os.environ["PATH"], **(env or {})}
+    with pytest.MonkeyPatch.context() as mp:
+        for key in list(os.environ):
+            mp.delenv(key, raising=False)
+        for key, value in base_env.items():
+            mp.setenv(key, value)
+        mp.setattr(mounts_module, "get_agent_session_mounts", lambda *args, **kwargs: [])
+        mp.setattr(env_files_module, "write_env_file", record_env)
+        mp.setattr(subprocess, "run", record)
+        mp.setattr(shutil, "which", lambda *args, **kwargs: "/usr/bin/docker")
         code = run_docker_container(
             role,
             "holon/agent-claude",
@@ -317,15 +323,17 @@ def test_a_stale_repository_url_leaves_the_intent_stage_outcome_unchanged(flow_r
     assert stale.payload["dispatched"] is True
 
 
-def test_a_failed_host_push_fails_the_intent_stage_with_the_named_error(flow_repos, tmp_path):
+def test_a_failed_host_push_fails_the_intent_stage_with_the_named_error(
+    flow_repos, tmp_path, monkeypatch: pytest.MonkeyPatch
+):
     host, origin = flow_repos
     secret = "s3cretTOKENvalue99"
     _git(host, "config", "remote.origin.pushurl", f"https://ci-user:{secret}@127.0.0.1:9/acme/widgets.git")
     agents = FakeRoleAgents(tmp_path, origin)
     ctx = _dispatch_context(host, agents)
 
-    with patch.dict(os.environ, {"GIT_TERMINAL_PROMPT": "0"}):
-        result = run_intent_stage(ctx)
+    monkeypatch.setenv("GIT_TERMINAL_PROMPT", "0")
+    result = run_intent_stage(ctx)
 
     assert result.status == StageStatus.FAILED
     assert f"host push of '{ctx.intent_branch}' through remote 'origin' failed" in (result.error or "")

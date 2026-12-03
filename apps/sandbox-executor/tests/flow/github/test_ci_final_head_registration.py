@@ -5,8 +5,8 @@ from __future__ import annotations
 import json
 import subprocess
 from pathlib import Path
-from unittest.mock import patch
 
+import pytest
 from sandbox_executor.flow import FlowContext
 from sandbox_executor.flow.constants import CI_REGISTRATION_POLL_SECONDS
 from sandbox_executor.flow.github import ci_final_head
@@ -171,7 +171,9 @@ def test_lagging_head_that_caught_up_on_the_fresh_read_takes_the_branch_path(tmp
     assert scenario.branch_probes == 1
 
 
-def test_matching_heads_without_registered_checks_report_no_checks(tmp_path: Path) -> None:
+def test_matching_heads_without_registered_checks_report_no_checks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     scenario = Scenario(pr_heads=[PUSHED])
     unregistered = {"source": "local_tests", "total": 1, "pending": 0, "all_passed": True, "checks": []}
     probes: list[dict] = []
@@ -180,9 +182,10 @@ def test_matching_heads_without_registered_checks_report_no_checks(tmp_path: Pat
         probes.append(unregistered)
         return unregistered
 
-    with patch.object(ci_final_head, "_wait_for_ci_registration") as registration_wait:
-        record = _check(tmp_path, scenario, probe=probe)
-    assert registration_wait.call_count == 1
+    wait_calls: list[tuple[tuple, dict]] = []
+    monkeypatch.setattr(ci_final_head, "_wait_for_ci_registration", lambda *a, **kw: wait_calls.append((a, kw)))
+    record = _check(tmp_path, scenario, probe=probe)
+    assert len(wait_calls) == 1
     assert record["state"] == "unknown"
     assert NO_CHECKS in record["reason"]
     assert "lagged" not in record["reason"]

@@ -10,8 +10,6 @@ from typing import Any
 
 from sandbox_executor.approval_stamp import approval_stamp
 from sandbox_executor.git import run_git
-from sandbox_executor.redaction import redact_agent_secrets
-from sandbox_executor.resolver_evidence import OPEN, UNSPECIFIED_REASON, default_disposition, settle_rejection
 from sandbox_executor.review_ensemble import (
     MAX_REASON_CHARS,
     SEVERITIES,
@@ -20,6 +18,29 @@ from sandbox_executor.review_ensemble import (
     ReviewerResult,
     ReviewerStatus,
     ReviewerVerdict,
+)
+from sandbox_executor.review_report_dispositions import (
+    DISPOSITIONS,
+    MAX_BLOCK_ENTRIES,
+    MAX_PATH_CHARS,
+    MAX_SUMMARY_CHARS,
+    NOT_SUPPLIED,
+    VALID_REJECTION_REASONS,
+    FindingDisposition,
+    FindingRow,
+    _cell,
+    _inline,
+    deserialize_finding_dispositions,
+    finding_signature,
+    render_dispositions_section,
+    serialize_finding_disposition,
+    serialize_finding_for_resolver,
+)
+from sandbox_executor.review_report_dispositions import (
+    _disposition_from_mapping as _disposition_from_mapping,
+)
+from sandbox_executor.review_report_dispositions import (
+    _positive_line_number as _positive_line_number,
 )
 from sandbox_executor.review_target import ReviewTarget
 
@@ -55,24 +76,12 @@ __all__ = [
     "with_reviewer_detail",
 ]
 
-MAX_SUMMARY_CHARS = 300
-MAX_PATH_CHARS = 200
 MAX_ROLE_CHARS = 60
 MAX_REVIEW_WORDS = 25
 MAX_BLOCK_CHARS = 20_000
-MAX_BLOCK_ENTRIES = 50
 ROLES_OPEN = "<!-- holon-review-roles -->"
 ROLES_CLOSE = "<!-- /holon-review-roles -->"
 ROLE_VERDICTS = ("PASS", "CHANGES")
-DISPOSITIONS = ("applied", "rejected", OPEN)
-VALID_REJECTION_REASONS = (
-    "not diff-grounded",
-    "inaccurate",
-    "out of scope",
-    "conflicting with a higher-severity finding",
-    "no-convergence",
-)
-NOT_SUPPLIED = "not supplied"
 CLOSING_NOTICE = "Stage 5 calibration will be added to this PR before merge. Merging remains with the human maintainer."
 _ID_TOKEN = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,23}")
 _EVIDENCE = re.compile(r"[\w./-]+(?:::[\w.\[\]-]+)?")
@@ -81,13 +90,9 @@ _PR_URL_NUMBER = re.compile(r"/pull/(\d+)")
 _HEX_SHA = re.compile(r"[0-9a-fA-F]+")
 _MARKDOWN_LINK = re.compile(r"\[(?P<text>[^\]]*)\]\((?P<url>[^)]*)\)")
 _SHORT_SHA_CHARS = 8
-_MAX_DISPOSITION_ID_CHARS = 40
-_MAX_COMMIT_SHA_CHARS = 40
-_MAX_ACTION_ID_CHARS = 64
 _MAX_SOURCE_CHARS = 40
 _MAX_VERDICT_CHARS = 40
 _MAX_AGENT_MODEL_CHARS = 80
-_DEFAULT_FINDING_ID = "FIND-1"
 
 
 @dataclass(frozen=True)
@@ -95,17 +100,6 @@ class RoleReview:
     role: str
     verdict: str
     review: str
-
-
-@dataclass(frozen=True)
-class FindingRow:
-    id: str
-    severity: str
-    path: str
-    line: int | None
-    reviewers: tuple[int, ...]
-    summary: str
-    recommendation: str
 
 
 def ci_failure_finding(iteration: int, failing_names: Sequence[str]) -> FindingRow:
@@ -136,21 +130,6 @@ class ReviewerDetail:
 
 
 @dataclass(frozen=True)
-class FindingDisposition:
-    id: str
-    severity: str
-    path: str
-    line: int | None
-    summary: str
-    recommendation: str = NOT_SUPPLIED
-    disposition: str = "rejected"
-    rejection_reason: str | None = None
-    commit_sha: str | None = None
-    introduced_by_action_id: str | None = None
-    evidence: str | None = None
-
-
-@dataclass(frozen=True)
 class ReviewData:
     roles: tuple[RoleReview, ...] = ()
     findings: tuple[FindingRow, ...] = ()
@@ -158,23 +137,9 @@ class ReviewData:
     dispositions: tuple[FindingDisposition, ...] = ()
 
 
-def _inline(text: Any, limit: int) -> str:
-    clean = " ".join(redact_agent_secrets(str(text or "")).split())
-    clean = clean.replace("`", "'").replace("<", "&lt;").replace(">", "&gt;")
-    return clean if len(clean) <= limit else clean[: limit - 3] + "..."
-
-
 def _words(text: str, limit: int = MAX_REVIEW_WORDS) -> str:
     words = text.split()
     return text if len(words) <= limit else " ".join(words[:limit]) + "..."
-
-
-def _cell(text: str) -> str:
-    return text.replace("|", "\\|")
-
-
-def _positive_line_number(raw_line: Any) -> int | None:
-    return raw_line if isinstance(raw_line, int) and not isinstance(raw_line, bool) and raw_line >= 1 else None
 
 
 def _is_verified_evidence_path(evidence: str) -> bool:
@@ -325,159 +290,6 @@ def with_reviewer_detail(result: ReviewerResult, payload: Any) -> ReviewerResult
     except (TypeError, ValueError):
         return result
     return dataclasses.replace(result, report_text=f"{ROLES_OPEN}\n{block}\n{ROLES_CLOSE}")
-
-
-def finding_signature(severity: Any, path: Any, line: Any, summary: Any) -> tuple[str, str, int | None, str]:
-    sev = str(severity or "nit").strip().lower()
-    norm_sev = sev if sev in SEVERITIES else "nit"
-    norm_path = _inline(path, MAX_PATH_CHARS)
-    norm_line = _positive_line_number(line)
-    norm_summary = _inline(summary, MAX_SUMMARY_CHARS)
-    return (norm_sev, norm_path, norm_line, norm_summary)
-
-
-def serialize_finding_for_resolver(
-    row: FindingRow,
-    *,
-    introduced_by_action_id: str | None = None,
-) -> dict[str, Any]:
-    payload: dict[str, Any] = {
-        "id": row.id,
-        "severity": row.severity,
-        "path": row.path,
-        "line": row.line,
-        "file_line": row.path if row.line is None else f"{row.path}:{row.line}",
-        "reviewers": list(row.reviewers),
-        "summary": row.summary,
-        "recommendation": row.recommendation,
-    }
-    if introduced_by_action_id:
-        payload["introduced_by_action_id"] = introduced_by_action_id
-    return payload
-
-
-def serialize_finding_disposition(item: FindingDisposition) -> dict[str, Any]:
-    data: dict[str, Any] = {
-        "id": item.id,
-        "severity": item.severity,
-        "path": item.path,
-        "line": item.line,
-        "summary": item.summary,
-        "recommendation": item.recommendation,
-        "disposition": item.disposition,
-        "rejection_reason": item.rejection_reason,
-    }
-    if item.commit_sha:
-        data["commit_sha"] = item.commit_sha
-    if item.introduced_by_action_id:
-        data["introduced_by_action_id"] = item.introduced_by_action_id
-    if item.evidence:
-        data["evidence"] = item.evidence
-    return data
-
-
-def _normalise_rejection_reason(raw_reason: Any) -> str:
-    clean = _inline(raw_reason, MAX_REASON_CHARS)
-    low = clean.lower()
-    for allowed in VALID_REJECTION_REASONS:
-        if low == allowed or low.startswith(allowed):
-            return allowed
-    return UNSPECIFIED_REASON
-
-
-def _authoritative_finding_severity(entry: Mapping[str, Any], fallback: FindingRow | None) -> str:
-    raw_severity = str((fallback.severity if fallback else None) or entry.get("severity") or "nit").strip().lower()
-    return raw_severity if raw_severity in SEVERITIES else (fallback.severity if fallback else "nit")
-
-
-def deserialize_finding_dispositions(
-    raw: Any,
-    expected_findings: Sequence[FindingRow] = (),
-    action_ids: Mapping[str, str] | None = None,
-) -> tuple[FindingDisposition, ...]:
-    lookup = dict(action_ids or {})
-    by_id: dict[str, Mapping[str, Any]] = {}
-    ordered_raw: list[Mapping[str, Any]] = []
-    if isinstance(raw, list):
-        for entry in raw[:MAX_BLOCK_ENTRIES]:
-            if isinstance(entry, Mapping):
-                ordered_raw.append(entry)
-                ident = str(entry.get("id") or "").strip()
-                if ident and ident not in by_id:
-                    by_id[ident] = entry
-
-    if not expected_findings:
-        return tuple(_disposition_from_mapping(entry, None, lookup) for entry in ordered_raw)
-
-    results: list[FindingDisposition] = []
-    for idx, row in enumerate(expected_findings):
-        matched = by_id.get(row.id)
-        if matched is None and idx < len(ordered_raw) and not str(ordered_raw[idx].get("id") or "").strip():
-            matched = ordered_raw[idx]
-        results.append(_disposition_from_mapping(matched or {}, row, lookup))
-    return tuple(results)
-
-
-def _disposition_from_mapping(
-    entry: Mapping[str, Any],
-    fallback: FindingRow | None,
-    action_ids: Mapping[str, str],
-) -> FindingDisposition:
-    ident = (
-        _inline(entry.get("id") or (fallback.id if fallback else _DEFAULT_FINDING_ID), _MAX_DISPOSITION_ID_CHARS)
-        or _DEFAULT_FINDING_ID
-    )
-    severity = _authoritative_finding_severity(entry, fallback)
-    path = _inline(entry.get("path") or entry.get("file") or (fallback.path if fallback else ""), MAX_PATH_CHARS)
-    line = _positive_line_number(entry.get("line", fallback.line if fallback else None))
-    summary = _inline(entry.get("summary") or (fallback.summary if fallback else ""), MAX_SUMMARY_CHARS)
-    recommendation = (
-        _inline(entry.get("recommendation") or (fallback.recommendation if fallback else ""), MAX_SUMMARY_CHARS)
-        or NOT_SUPPLIED
-    )
-    raw_disp = str(entry.get("disposition") or entry.get("review_disposition") or "").strip().lower()
-    disposition = raw_disp if raw_disp in DISPOSITIONS else default_disposition(severity)
-    reason: str | None = None
-    evidence = _inline(entry.get("evidence") or "", MAX_REASON_CHARS) or None
-    if disposition == "rejected":
-        reason = _normalise_rejection_reason(entry.get("rejection_reason") or entry.get("reason"))
-        disposition, reason, evidence = settle_rejection(severity, reason, evidence)
-    commit_sha = _inline(entry.get("commit_sha") or "", _MAX_COMMIT_SHA_CHARS) or None
-    intro_id = (
-        _inline(entry.get("introduced_by_action_id") or action_ids.get(ident) or "", _MAX_ACTION_ID_CHARS) or None
-    )
-    return FindingDisposition(
-        id=ident,
-        severity=severity,
-        path=path,
-        line=line,
-        summary=summary,
-        recommendation=recommendation,
-        disposition=disposition,
-        rejection_reason=reason,
-        commit_sha=commit_sha,
-        introduced_by_action_id=intro_id,
-        evidence=evidence,
-    )
-
-
-def render_dispositions_section(dispositions: Sequence[FindingDisposition]) -> list[str]:
-    if not dispositions:
-        return []
-    lines = [
-        "**Adjudicated dispositions:**",
-        "",
-        "| ID | Severity | File:Line | Disposition | Detail |",
-        "| --- | --- | --- | --- | --- |",
-    ]
-    for item in dispositions:
-        location = item.path if item.line is None else f"{item.path}:{item.line}"
-        unapplied = item.rejection_reason or item.evidence or ""
-        detail = item.commit_sha or "committed" if item.disposition == "applied" else unapplied
-        lines.append(
-            f"| {_cell(item.id)} | {item.severity} | {_cell(location)} | {item.disposition} | {_cell(detail)} |"
-        )
-    return lines
 
 
 def review_data_summary(

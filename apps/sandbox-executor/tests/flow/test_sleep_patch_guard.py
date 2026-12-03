@@ -62,7 +62,7 @@ def test_no_test_patches_time_sleep_process_wide():
 
 def test_guard_flags_dotted_and_object_patches():
     source = (
-        "from unittest.mock import patch\n"
+        "import time\n"
         "patch('pkg.mod.time.sleep', s)\n"
         "patch.object(time, 'sleep')\n"
         "monkeypatch.setattr(time, 'sleep', f)\n"

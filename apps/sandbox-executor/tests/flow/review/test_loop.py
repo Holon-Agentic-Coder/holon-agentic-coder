@@ -108,9 +108,7 @@ class TestReviewLoopStage:
         assert "Review-Finding-Ids: none" in clean_trailers
         assert "Review-Severity: clean" in clean_trailers
 
-    def test_review_loop_consensus_approval_halts_without_merge(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ):
+    def test_review_loop_consensus_approval_halts_without_merge(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         ctx = FlowContext(
             repo_dir=str(tmp_path),
             execution_branch="I-100-intent/P-200-plan/E-300-exec/_",

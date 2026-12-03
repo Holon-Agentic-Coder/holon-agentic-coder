@@ -226,7 +226,9 @@ class TestFlowStages:
             run_kwargs.append(kwargs)
             return report
 
-        monkeypatch.setattr("sandbox_executor.flow.stages.calibrate._checkout_execution_branch", lambda *_a, **_kw: None)
+        monkeypatch.setattr(
+            "sandbox_executor.flow.stages.calibrate._checkout_execution_branch", lambda *_a, **_kw: None
+        )
         monkeypatch.setattr("sandbox_executor.flow.stages.calibrate.run_calibrate", fake_run_calibrate)
         with approved_at_execution_head(ctx):
             res = run_calibrate_stage(ctx)
@@ -243,7 +245,9 @@ class TestFlowStages:
             dry_run=False,
         )
 
-        monkeypatch.setattr("sandbox_executor.flow.stages.calibrate._checkout_execution_branch", lambda *_a, **_kw: None)
+        monkeypatch.setattr(
+            "sandbox_executor.flow.stages.calibrate._checkout_execution_branch", lambda *_a, **_kw: None
+        )
         monkeypatch.setattr(
             "sandbox_executor.flow.stages.calibrate.run_calibrate", _raise(RuntimeError("calibration failed"))
         )
@@ -374,7 +378,9 @@ class TestFlowStages:
             dry_run=False,
             skip_push=True,
         )
-        monkeypatch.setattr("sandbox_executor.flow.stages.calibrate._checkout_execution_branch", lambda *_a, **_kw: None)
+        monkeypatch.setattr(
+            "sandbox_executor.flow.stages.calibrate._checkout_execution_branch", lambda *_a, **_kw: None
+        )
         monkeypatch.setattr(
             "sandbox_executor.flow.stages.calibrate.run_calibrate", _raise(RuntimeError(f"fetch failed {sample_value}"))
         )
@@ -409,7 +415,9 @@ class TestFlowStages:
             dry_run=False,
             skip_push=True,
         )
-        monkeypatch.setattr("sandbox_executor.flow.stages.calibrate._checkout_execution_branch", lambda *_a, **_kw: None)
+        monkeypatch.setattr(
+            "sandbox_executor.flow.stages.calibrate._checkout_execution_branch", lambda *_a, **_kw: None
+        )
         monkeypatch.setattr("sandbox_executor.flow.stages.calibrate.run_calibrate", _raise(RuntimeError(hook_output)))
         run_calibrate_stage(ctx)
 
@@ -448,7 +456,9 @@ class TestFlowStages:
             git_calls.append(list(args))
             return _git_result("")
 
-        monkeypatch.setattr("sandbox_executor.flow.stages.calibrate._checkout_execution_branch", lambda *_a, **_kw: None)
+        monkeypatch.setattr(
+            "sandbox_executor.flow.stages.calibrate._checkout_execution_branch", lambda *_a, **_kw: None
+        )
         monkeypatch.setattr("sandbox_executor.flow.stages.calibrate.sync_before_calibration", lambda *_a, **_kw: None)
         monkeypatch.setattr("sandbox_executor.flow.stages.calibrate.run_calibrate", _raise(error))
         monkeypatch.setattr(
@@ -488,7 +498,9 @@ class TestFlowStages:
             git_calls.append(list(args))
             return _git_result("")
 
-        monkeypatch.setattr("sandbox_executor.flow.stages.calibrate._checkout_execution_branch", lambda *_a, **_kw: None)
+        monkeypatch.setattr(
+            "sandbox_executor.flow.stages.calibrate._checkout_execution_branch", lambda *_a, **_kw: None
+        )
         monkeypatch.setattr("sandbox_executor.flow.stages.calibrate.sync_before_calibration", lambda *_a, **_kw: None)
         monkeypatch.setattr("sandbox_executor.flow.stages.calibrate.run_calibrate", lambda **_kw: report)
         monkeypatch.setattr(

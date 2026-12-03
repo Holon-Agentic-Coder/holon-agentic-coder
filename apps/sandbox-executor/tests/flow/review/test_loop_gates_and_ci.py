@@ -340,7 +340,9 @@ def _install_baseline_seams(monkeypatch: pytest.MonkeyPatch, target_conclusion: 
         changed_paths=lambda _target, _head: ("pkg/own_change.py",),
     )
     detail = {"name": "unit", "failed_steps": ["Run tests"], "duration_seconds": 1.0, "timing_gate": False}
-    monkeypatch.setattr("sandbox_executor.flow.review.ci_noise_rerun.gh_detail_lookup", lambda r, p: lambda c: dict(detail))
+    monkeypatch.setattr(
+        "sandbox_executor.flow.review.ci_noise_rerun.gh_detail_lookup", lambda r, p: lambda c: dict(detail)
+    )
     monkeypatch.setattr(
         "sandbox_executor.flow.review.loop.gh_timing_seams",
         lambda r, p: (lambda check: dict(detail), lambda check: []),
@@ -491,7 +493,9 @@ def test_the_container_entrypoint_defers_ci_settling_only_under_skip_post(tmp_pa
         return {"consensus": {}}
 
     monkeypatch.setattr(sys, "argv", argv)
-    monkeypatch.setattr("sandbox_executor.entrypoint.review_loop.check_and_resolve_stage_conflicts", lambda *_a, **_kw: None)
+    monkeypatch.setattr(
+        "sandbox_executor.entrypoint.review_loop.check_and_resolve_stage_conflicts", lambda *_a, **_kw: None
+    )
     monkeypatch.setattr("sandbox_executor.entrypoint.review_loop._prepare_workspace", lambda *_a, **_kw: prepared)
     monkeypatch.setattr("sandbox_executor.entrypoint.review_loop.run_review_loop", fake_loop)
     with pytest.raises(SystemExit):

@@ -1,5 +1,6 @@
 import logging
 import sys
+from typing import TextIO
 
 PACKAGE_LOGGER_NAME = "sandbox_executor"
 
@@ -7,7 +8,7 @@ PACKAGE_LOGGER_NAME = "sandbox_executor"
 class _CurrentStderrHandler(logging.StreamHandler):
     # why: pytest capsys and redirect_stderr swap sys.stderr after logging is configured.
     @property
-    def stream(self):  # type: ignore[override]
+    def stream(self) -> TextIO:  # type: ignore[override]
         return sys.stderr
 
     @stream.setter

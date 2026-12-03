@@ -73,21 +73,16 @@ def is_scratch_file(path: str) -> tuple[bool, str]:
 
 
 def get_git_files(mode: str) -> list[str]:
-    """Retrieve list of files to check from git.
-
-    Args:
-        mode: Either 'staged' or 'all'.
-
-    Returns:
-        List of relative file paths.
-    """
     cmd = ["git", "diff", "--cached", "--name-only", "--diff-filter=ACM"] if mode == "staged" else ["git", "ls-files"]
     try:
         res = subprocess.run(cmd, capture_output=True, text=True, check=False)
         if res.returncode == 0:
             return [line.strip() for line in res.stdout.splitlines() if line.strip()]
-    except Exception:
-        pass
+    except (OSError, subprocess.SubprocessError) as exc:
+        print(
+            f"Warning: failed to list git files for mode '{mode}' ({type(exc).__name__}): {exc}",
+            file=sys.stderr,
+        )
     return []
 
 

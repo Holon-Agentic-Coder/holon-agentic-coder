@@ -28,9 +28,7 @@ WORKFLOWS_DIR = REPO_ROOT / ".github" / "workflows"
 RELEVANCE_GATE_STEP = "macOS relevance gate"
 GATE_CONDITION = "steps.bookkeeping_shard_1.outputs.skip != 'true' || steps.bookkeeping_shard_2.outputs.skip != 'true'"
 MAKE_GATE_CONDITION = "steps.bookkeeping_macos.outputs.skip != 'true'"
-MAKE_SKIP_CONDITION = (
-    "steps.bookkeeping_macos.outputs.skip == 'true' || steps.macos_relevance.outputs.skip == 'true'"
-)
+MAKE_SKIP_CONDITION = "steps.bookkeeping_macos.outputs.skip == 'true' || steps.macos_relevance.outputs.skip == 'true'"
 EXPENSIVE_STEPS = ("Install uv", "Run unit tests", "CI Timing Gate (compare with main)", FULL_RUN_STEP)
 
 

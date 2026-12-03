@@ -300,7 +300,7 @@ def test_default_scan_roots_cover_non_test_trees_and_skip_absent_optional_roots(
         repo_root / "scripts",
         repo_root / "integration_test",
     )
-    assert check_shallow_wrappers.DEFAULT_SCAN_ROOTS == expected_default_roots
+    assert expected_default_roots == check_shallow_wrappers.DEFAULT_SCAN_ROOTS
 
     present_src = tmp_path / "src"
     present_scripts = tmp_path / "scripts"

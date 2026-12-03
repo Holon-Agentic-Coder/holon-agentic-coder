@@ -1,0 +1,249 @@
+#!/usr/bin/env python3
+from __future__ import annotations
+
+import argparse
+import ast
+import json
+import sys
+from dataclasses import dataclass
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+DEFAULT_SCAN_ROOT = REPO_ROOT / "apps" / "sandbox-executor" / "src" / "sandbox_executor"
+MAX_WRAPPER_LINES = 5
+DEFAULT_MAX_WRAPPER_COUNT = 298
+DEFAULT_MAX_WRAPPER_RATIO = 0.0884
+
+_EXCLUDED_DECORATORS = frozenset(
+    {
+        "property",
+        "overload",
+        "typing.overload",
+        "abstractmethod",
+        "abc.abstractmethod",
+    }
+)
+
+
+@dataclass(frozen=True)
+class WrapperFinding:
+    path: str
+    lineno: int
+    end_lineno: int
+    name: str
+    line_count: int
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "path": self.path,
+            "lineno": self.lineno,
+            "end_lineno": self.end_lineno,
+            "name": self.name,
+            "line_count": self.line_count,
+        }
+
+
+@dataclass(frozen=True)
+class RatchetReport:
+    files_scanned: int
+    total_functions: int
+    wrappers: tuple[WrapperFinding, ...]
+    max_count: int
+    max_ratio: float
+
+    @property
+    def wrapper_count(self) -> int:
+        return len(self.wrappers)
+
+    @property
+    def wrapper_ratio(self) -> float:
+        if self.total_functions == 0:
+            return 0.0
+        return self.wrapper_count / self.total_functions
+
+    @property
+    def count_exceeded(self) -> bool:
+        return self.wrapper_count > self.max_count
+
+    @property
+    def ratio_exceeded(self) -> bool:
+        return self.wrapper_ratio > self.max_ratio
+
+    @property
+    def passed(self) -> bool:
+        return not self.count_exceeded and not self.ratio_exceeded
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "files_scanned": self.files_scanned,
+            "total_functions": self.total_functions,
+            "wrapper_count": self.wrapper_count,
+            "wrapper_ratio": round(self.wrapper_ratio, 6),
+            "max_count": self.max_count,
+            "max_ratio": self.max_ratio,
+            "passed": self.passed,
+            "wrappers": [finding.to_dict() for finding in self.wrappers],
+        }
+
+
+def _dotted_name(expr: ast.expr) -> str:
+    if isinstance(expr, ast.Name):
+        return expr.id
+    if isinstance(expr, ast.Attribute):
+        prefix = _dotted_name(expr.value)
+        return f"{prefix}.{expr.attr}" if prefix else expr.attr
+    if isinstance(expr, ast.Call):
+        return _dotted_name(expr.func)
+    return ""
+
+
+def _has_excluded_decorator(node: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
+    return any(_dotted_name(decorator) in _EXCLUDED_DECORATORS for decorator in node.decorator_list)
+
+
+def _strip_docstring(body: list[ast.stmt]) -> list[ast.stmt]:
+    if (
+        body
+        and isinstance(body[0], ast.Expr)
+        and isinstance(body[0].value, ast.Constant)
+        and isinstance(body[0].value.value, str)
+    ):
+        return body[1:]
+    return body
+
+
+def _is_stub_statement(stmt: ast.stmt) -> bool:
+    if isinstance(stmt, ast.Pass):
+        return True
+    return isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Constant) and stmt.value.value is Ellipsis
+
+
+def _is_forwarding_expr(expr: ast.expr) -> bool:
+    if isinstance(expr, ast.Call):
+        return True
+    if isinstance(expr, (ast.Await, ast.Subscript, ast.Attribute)):
+        return _is_forwarding_expr(expr.value)
+    if isinstance(expr, ast.BoolOp):
+        return any(_is_forwarding_expr(value) for value in expr.values)
+    return False
+
+
+def _is_expr_call_statement(stmt: ast.Expr) -> bool:
+    value = stmt.value
+    if isinstance(value, ast.Call):
+        return True
+    return isinstance(value, ast.Await) and isinstance(value.value, ast.Call)
+
+
+def _is_shallow_wrapper(node: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
+    if node.end_lineno is None or _has_excluded_decorator(node):
+        return False
+    line_count = node.end_lineno - node.lineno + 1
+    if not 1 <= line_count <= MAX_WRAPPER_LINES:
+        return False
+    statements = _strip_docstring(node.body)
+    if len(statements) != 1 or _is_stub_statement(statements[0]):
+        return False
+    stmt = statements[0]
+    if isinstance(stmt, ast.Return):
+        return stmt.value is not None and _is_forwarding_expr(stmt.value)
+    if isinstance(stmt, ast.Expr):
+        return _is_expr_call_statement(stmt)
+    return False
+
+
+def scan_file(path: Path, root: Path) -> tuple[int, list[WrapperFinding]]:
+    try:
+        source = path.read_text(encoding="utf-8")
+        tree = ast.parse(source, filename=str(path))
+    except (OSError, UnicodeDecodeError, SyntaxError):
+        return 0, []
+    rel_path = path.relative_to(root).as_posix()
+    total_functions = 0
+    findings: list[WrapperFinding] = []
+    for node in ast.walk(tree):
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        total_functions += 1
+        if _is_shallow_wrapper(node) and node.end_lineno is not None:
+            findings.append(
+                WrapperFinding(
+                    path=rel_path,
+                    lineno=node.lineno,
+                    end_lineno=node.end_lineno,
+                    name=node.name,
+                    line_count=node.end_lineno - node.lineno + 1,
+                )
+            )
+    findings.sort(key=lambda item: (item.lineno, item.name))
+    return total_functions, findings
+
+
+def scan_directory(root: Path) -> tuple[int, int, tuple[WrapperFinding, ...]]:
+    files = sorted(path for path in root.rglob("*.py") if path.is_file())
+    total_functions = 0
+    all_findings: list[WrapperFinding] = []
+    for path in files:
+        file_functions, file_findings = scan_file(path, root)
+        total_functions += file_functions
+        all_findings.extend(file_findings)
+    return len(files), total_functions, tuple(all_findings)
+
+
+def evaluate_ratchet(
+    root: Path,
+    max_count: int = DEFAULT_MAX_WRAPPER_COUNT,
+    max_ratio: float = DEFAULT_MAX_WRAPPER_RATIO,
+) -> RatchetReport:
+    files_scanned, total_functions, wrappers = scan_directory(root)
+    return RatchetReport(
+        files_scanned=files_scanned,
+        total_functions=total_functions,
+        wrappers=wrappers,
+        max_count=max_count,
+        max_ratio=max_ratio,
+    )
+
+
+def _parse_args(argv: list[str] | None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Enforce the shallow pass-through wrapper ratchet.")
+    parser.add_argument("--root", type=Path, default=DEFAULT_SCAN_ROOT)
+    parser.add_argument("--max-count", type=int, default=DEFAULT_MAX_WRAPPER_COUNT)
+    parser.add_argument("--max-ratio", type=float, default=DEFAULT_MAX_WRAPPER_RATIO)
+    parser.add_argument("--json", action="store_true", dest="as_json")
+    return parser.parse_args(argv)
+
+
+def _emit_failure(report: RatchetReport) -> None:
+    breaches: list[str] = []
+    if report.count_exceeded:
+        breaches.append(f"count {report.wrapper_count} > max {report.max_count}")
+    if report.ratio_exceeded:
+        breaches.append(f"ratio {report.wrapper_ratio:.4f} > max {report.max_ratio:.4f}")
+    print(f"Shallow wrapper ratchet failed ({', '.join(breaches)}):", file=sys.stderr)
+    for finding in report.wrappers:
+        print(
+            f"  {finding.path}:{finding.lineno} {finding.name} ({finding.line_count} lines)",
+            file=sys.stderr,
+        )
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = _parse_args(argv)
+    report = evaluate_ratchet(args.root, max_count=args.max_count, max_ratio=args.max_ratio)
+    if args.as_json:
+        print(json.dumps(report.to_dict(), indent=2))
+        return 0 if report.passed else 1
+    if report.passed:
+        print(
+            f"Shallow wrapper ratchet passed: {report.wrapper_count}/{report.max_count} wrappers "
+            f"across {report.total_functions} functions in {report.files_scanned} files "
+            f"(ratio {report.wrapper_ratio:.4f} <= {report.max_ratio:.4f})"
+        )
+        return 0
+    _emit_failure(report)
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

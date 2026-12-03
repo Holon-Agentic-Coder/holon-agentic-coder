@@ -57,7 +57,7 @@ def _converge_report(report_rel: str, target_worktree: str) -> str | None:
     return reason
 
 
-def _prettier_failure(report_rel: str, target_worktree: str) -> str | None:
+def repository_prettier_failure(report_rel: str, target_worktree: str) -> str | None:
     if shutil.which("npx") is None:
         return "npx is not on PATH"
     try:
@@ -68,7 +68,7 @@ def _prettier_failure(report_rel: str, target_worktree: str) -> str | None:
 
 def format_calibration_report(report_rel: str, target_worktree: str) -> None:
     format_plan_artifact(report_rel, target_worktree)
-    reason = _prettier_failure(report_rel, target_worktree)
+    reason = repository_prettier_failure(report_rel, target_worktree)
     if reason is None:
         logger.info("Calibration report %s passes the repository Prettier check", report_rel)
         return

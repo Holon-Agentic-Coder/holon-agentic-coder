@@ -1,13 +1,11 @@
-from unittest.mock import patch
-
-from sandbox_executor.flow import FlowContext, FlowStage, PipelineEngine, StageResult, StageStatus
+from sandbox_executor.flow import FlowContext, FlowStage, PipelineEngine, StageResult, StageStatus, pipeline
 
 from tests.flow.helpers import SteppingClock
 from tests.flow.timed_dispatch import dispatch_timed_execute
 
 
 class TestUnlimitedStageBudgets:
-    def test_unlimited_execute_stage_never_breaches_and_records_the_sentinel(self, tmp_path):
+    def test_unlimited_execute_stage_never_breaches_and_records_the_sentinel(self, tmp_path, monkeypatch):
         from sandbox_executor.budgets import load_budgets, stage_budget_handdown_env
 
         ctx = FlowContext(repo_dir=str(tmp_path), intent_data={"slug": "u", "goal": "U"}, dry_run=True)
@@ -19,8 +17,8 @@ class TestUnlimitedStageBudgets:
             return StageResult(stage=FlowStage.EXECUTE, status=StageStatus.SUCCESS, payload={})
 
         engine = PipelineEngine(ctx, budgets=budgets, clock=SteppingClock(step=73.2 * 60))
-        with patch("sandbox_executor.flow.pipeline.run_execute_stage", side_effect=run_execute):
-            result = engine.timed_execute_stage(FlowStage.EXECUTE)
+        monkeypatch.setattr(pipeline, "run_execute_stage", run_execute)
+        result = engine.timed_execute_stage(FlowStage.EXECUTE)
         engine.after_stage(FlowStage.EXECUTE, result)
         assert result.status == StageStatus.SUCCESS
         assert result.budget_seconds is None

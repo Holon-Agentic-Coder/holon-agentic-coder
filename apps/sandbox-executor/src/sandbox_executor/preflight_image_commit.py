@@ -89,7 +89,12 @@ def build_inputs_changed_since(run: CommandRunner, source_dir: Path, image_commi
     # why: diffing against the working tree, not HEAD, also catches uncommitted engine edits the image cannot contain
     cmd = ["git", "-C", str(source_dir), "diff", "--quiet", image_commit, "--", *IMAGE_BUILD_INPUTS]
     completed = _run_quietly(run, cmd, GIT_TIMEOUT_SECONDS)
-    return completed is None or completed.returncode != 0
+    if completed is None or completed.returncode != 0:
+        return True
+    # why: git diff ignores untracked files, yet a new uncommitted module under src/ is still absent from the image
+    cmd = ["git", "-C", str(source_dir), "ls-files", "--others", "--exclude-standard", "--", *IMAGE_BUILD_INPUTS]
+    untracked = _run_quietly(run, cmd, GIT_TIMEOUT_SECONDS)
+    return untracked is None or untracked.returncode != 0 or bool(untracked.stdout.strip())
 
 
 def check_image_source_commit(

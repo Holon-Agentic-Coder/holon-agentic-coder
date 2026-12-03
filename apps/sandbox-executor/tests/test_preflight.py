@@ -1052,6 +1052,10 @@ def test_build_inputs_changed_since_detects_a_src_edit(tmp_path):
     assert changed_since(subprocess.run, repo, commit) is True
 
     _git(repo, "checkout", "--", "src/x.py")
+    (repo / "src" / "new_module.py").write_text("y = 1\n", encoding="utf-8")
+    assert changed_since(subprocess.run, repo, commit) is True
+
+    (repo / "src" / "new_module.py").unlink()
     (repo / "README.md").write_text("engine docs\n", encoding="utf-8")
     _commit_all(repo, "docs only")
     assert changed_since(subprocess.run, repo, commit) is False

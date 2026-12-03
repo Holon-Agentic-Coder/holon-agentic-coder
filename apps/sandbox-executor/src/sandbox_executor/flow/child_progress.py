@@ -139,7 +139,9 @@ def _reconcile_entry(repo_dir: str, entry: dict[str, Any], plan: str, runner: Gh
     _apply_fact(entry, "status", MERGED, notes)
 
 
-def reconcile_with_origin(repo_dir: str, progress: list[dict[str, Any]], plan: str, runner: GhRunner | None = None):
+def reconcile_with_origin(
+    repo_dir: str, progress: list[dict[str, Any]], plan: str, runner: GhRunner | None = None
+) -> list[str]:
     gh = gh_runner(runner)
     notes: list[str] = []
     for entry in progress:

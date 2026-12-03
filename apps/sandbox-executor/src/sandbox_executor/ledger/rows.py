@@ -274,6 +274,7 @@ def append_action_record(
     record: ActionRecord | dict[str, Any],
     *,
     preserve_shape: bool = False,
+    timeout: float | None = None,
 ) -> dict[str, Any]:
     if isinstance(record, ActionRecord):
         data = record.to_dict()
@@ -292,9 +293,9 @@ def append_action_record(
         data = ActionRecord.from_dict(copy_rec).to_dict()
 
     line = json.dumps(data) + "\n"
-    with atomic_ledger_append(ledger_path) as f:
+    lock_kwargs = {"timeout": timeout} if timeout is not None else {}
+    with atomic_ledger_append(ledger_path, **lock_kwargs) as f:
         f.write(line)
-
     return data
 
 

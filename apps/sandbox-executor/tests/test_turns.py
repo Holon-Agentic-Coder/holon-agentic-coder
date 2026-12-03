@@ -641,7 +641,8 @@ class TestTurnTokenAndTimingTelemetry(unittest.TestCase):
                 self.assertIsNone(parse_token_usage(sample))
 
     def test_run_turn_populates_token_usage_and_monotonic_elapsed(self) -> None:
-        clock = FakeClock(start=100.0)
+        clock = FakeClock()
+        clock.now = 100.0
         stdout = (
             b'{"type":"assistant","text":"done"}\n'
             b'{"usage":{"input_tokens":300,"output_tokens":75,"cached_tokens":100,"total_tokens":375}}\n'
@@ -649,14 +650,14 @@ class TestTurnTokenAndTimingTelemetry(unittest.TestCase):
         proc = self._mock_proc(stdout=stdout)
 
         def fake_popen(_cmd: list[str], **_kwargs: object) -> MagicMock:
-            clock.advance(12.25)
+            clock.now += 12.25
             return proc
 
         result = run_turn(
             ["agent"],
             popen_factory=fake_popen,
             clock=clock,
-            sleeper=clock.advance,
+            sleeper=lambda _: None,
             tool_sampler=None,
             child_lister=None,
         )
@@ -669,18 +670,19 @@ class TestTurnTokenAndTimingTelemetry(unittest.TestCase):
         self.assertAlmostEqual(result.elapsed_seconds, 12.25)
 
     def test_run_turn_absent_or_malformed_tokens_still_records_elapsed(self) -> None:
-        clock = FakeClock(start=50.0)
+        clock = FakeClock()
+        clock.now = 50.0
         proc = self._mock_proc(stdout=b'{"usage":{"input_tokens":true}}\n', stderr=b"plain log\n")
 
         def fake_popen(_cmd: list[str], **_kwargs: object) -> MagicMock:
-            clock.advance(3.5)
+            clock.now += 3.5
             return proc
 
         result = run_turn(
             ["agent"],
             popen_factory=fake_popen,
             clock=clock,
-            sleeper=clock.advance,
+            sleeper=lambda _: None,
             tool_sampler=None,
             child_lister=None,
         )
@@ -692,24 +694,25 @@ class TestTurnTokenAndTimingTelemetry(unittest.TestCase):
     def test_run_turn_records_elapsed_on_budget_breach_and_spawn_oserror(self) -> None:
         stream = TickStream()
         h = Harness(exit_at=None, stdout=stream)
-        h.on_tick = lambda now: stream.feed(b'{"usage":{"input_tokens":50,"output_tokens":10}}\n') if now == 0 else None
+        h.on_tick = lambda now: stream.feed(b'{"usage":{"input_tokens":50,"output_tokens":10}}\n') if now == 1 else None
         result = h.run(turn=60, stall=30)
         self.assertIsNotNone(result.breach)
         self.assertGreaterEqual(result.elapsed_seconds, 30.0)
         self.assertAlmostEqual(result.elapsed_seconds, h.clock.now)
         self.assertEqual(result.token_usage, TokenUsage(input_tokens=50, output_tokens=10))
 
-        clock = FakeClock(start=20.0)
+        clock = FakeClock()
+        clock.now = 20.0
 
         def failing_popen(_cmd: list[str], **_kwargs: object) -> MagicMock:
-            clock.advance(2.75)
+            clock.now += 2.75
             raise OSError("missing binary")
 
         spawn_failed = run_turn(
             ["missing-agent"],
             popen_factory=failing_popen,
             clock=clock,
-            sleeper=clock.advance,
+            sleeper=lambda _: None,
             tool_sampler=None,
             child_lister=None,
         )

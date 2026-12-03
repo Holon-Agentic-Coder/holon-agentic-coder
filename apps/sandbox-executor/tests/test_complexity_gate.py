@@ -10,8 +10,8 @@ import pytest
 COMPLEXITY_RULES: frozenset[str] = frozenset({"C901", "PLR0911", "PLR0912", "PLR0913", "PLR0915"})
 
 # why: baseline frozen by intent I-1793334797-hac-ruff-complexity-gate-with-inline-baseline
-BASELINE_COMPLEXITY_NOQA_COUNT: int = 139
-BASELINE_ANNOTATED_FUNCTIONS_COUNT: int = 73
+BASELINE_COMPLEXITY_NOQA_COUNT: int = 135
+BASELINE_ANNOTATED_FUNCTIONS_COUNT: int = 71
 
 NOQA_DIRECTIVE_PATTERN = re.compile(r"#\s*noqa(?::\s*([A-Za-z0-9_,\s]+))?", re.IGNORECASE)
 DEF_LINE_PATTERN = re.compile(r"^\s*(?:async\s+)?def\b")
@@ -39,8 +39,6 @@ BASELINE_SNAPSHOT: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("sandbox_executor/entrypoint/executor.py", ("PLR0911",)),
     ("sandbox_executor/entrypoint/executor.py", ("PLR0913",)),
     ("sandbox_executor/entrypoint/intent_creator.py", ("PLR0915",)),
-    ("sandbox_executor/entrypoint/planner.py", ("C901", "PLR0912", "PLR0915")),
-    ("sandbox_executor/entrypoint/planner.py", ("PLR0913",)),
     ("sandbox_executor/entrypoint/review_loop.py", ("C901", "PLR0915")),
     ("sandbox_executor/flow/github/ci.py", ("PLR0913",)),
     ("sandbox_executor/flow/github/ci.py", ("PLR0913",)),

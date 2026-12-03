@@ -2,8 +2,8 @@
 
 import json
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, ClassVar
-from unittest.mock import MagicMock, patch
 
 import pytest
 from sandbox_executor.flow import (
@@ -75,7 +75,7 @@ class TestUnmeasuredTestsStopEarly:
         *,
         gh: str | None = "/usr/bin/gh",
         **kwargs: Any,
-    ) -> tuple[dict[str, Any], FakeGitHub, MagicMock]:
+    ) -> tuple[dict[str, Any], FakeGitHub, list[float]]:
         """Run the loop over a ``FakeGitHub`` answering each CI probe with the next of ``statuses``.
 
         ``statuses`` is a list of CI status dicts (the last one repeating) or one dict for every probe; ``gh=None`` is
@@ -89,30 +89,30 @@ class TestUnmeasuredTestsStopEarly:
             checks_sequence=[checks_for(s) for s in sequence],
             head_sha="stage3-head" if gh else None,
         )
-        sleep = MagicMock()
+        sleeps: list[float] = []
         with (
-            patch("shutil.which", return_value=gh),
-            patch("sandbox_executor.flow.review.loop._resolve_review_commit", return_value="abc123"),
-            scoped_sleep_patch("sandbox_executor.flow.github.ci", sleep),
-            scoped_sleep_patch("sandbox_executor.flow.review.loop", sleep),
-            # No real ``git rev-parse``: keep the test hermetic and fast.
-            patch("sandbox_executor.flow.review.local_tests._ReviewLocalTests._head", lambda _self: "stage3-head"),
+            pytest.MonkeyPatch.context() as mp,
+            scoped_sleep_patch("sandbox_executor.flow.github.ci", sleeps.append),
+            scoped_sleep_patch("sandbox_executor.flow.review.loop", sleeps.append),
             _verified_diff(),
         ):
+            mp.setattr("shutil.which", lambda *_a, **_k: gh)
+            mp.setattr("sandbox_executor.flow.review.loop._resolve_review_commit", lambda *_a, **_k: "abc123")
+            mp.setattr("sandbox_executor.flow.review.local_tests._ReviewLocalTests._head", lambda _self: "stage3-head")
             res = run_review_loop(ctx, auto_pr=False, max_iterations=25, github=github, **kwargs)
-        return res, github, sleep
+        return res, github, sleeps
 
     def test_checks_registering_after_a_delay_burn_no_review_iterations(self, tmp_path):
         ctx = self._ctx(tmp_path, {"exit_code": 0, "test_pass_rate": None})
         probes = [dict(self.LOCAL), dict(self.LOCAL), dict(self.GITHUB_PASS), dict(self.GITHUB_PASS)]
 
-        res, github, sleep = self._loop(ctx, probes, ci_registration_timeout=600.0, ci_poll_interval=5.0)
+        res, github, sleeps = self._loop(ctx, probes, ci_registration_timeout=600.0, ci_poll_interval=5.0)
 
         assert res["consensus"]["approved"] is True
         assert res["total_iterations"] == 1
         assert res["ci_checks"]["source"] == "github_cli"
         assert github.methods().count("ci_checks") == 4
-        assert [c.args[0] for c in sleep.call_args_list] == [5.0, 5.0]
+        assert sleeps == [5.0, 5.0]
         rows = self._ledger_rows(tmp_path)
         assert not [r for r in rows if str(r.get("action_id", "")).startswith("ACT-RES")]
         rev_rows = [r for r in rows if str(r.get("action_id", "")).startswith("ACT-REV")]
@@ -120,19 +120,19 @@ class TestUnmeasuredTestsStopEarly:
         assert len([r for r in rev_rows if "evaluation for" in r["action"]]) == 1
         assert len([r for r in rev_rows if "review_reviewer_index" in r]) == 3
 
-    def test_checks_never_registering_stop_once_with_not_measured(self, tmp_path):
+    def test_checks_never_registering_stop_once_with_not_measured(self, tmp_path, monkeypatch: pytest.MonkeyPatch):
         ctx = self._ctx(tmp_path, {"exit_code": 0, "test_pass_rate": None})
         clock = iter(float(t) for t in range(0, 1000, 5))
 
-        with patch("sandbox_executor.flow.github.ci.time.monotonic", side_effect=lambda: next(clock)):
-            res, _github, sleep = self._loop(ctx, dict(self.LOCAL), ci_registration_timeout=20.0, ci_poll_interval=5.0)
+        monkeypatch.setattr("sandbox_executor.flow.github.ci.time.monotonic", lambda: next(clock))
+        res, _github, sleeps = self._loop(ctx, dict(self.LOCAL), ci_registration_timeout=20.0, ci_poll_interval=5.0)
 
         assert res["consensus"]["approved"] is False
         assert res["consensus"]["status"] == "not_measured"
         assert res["total_iterations"] == 1
         assert res["ci_checks"]["measured"] is False
         assert res["findings"] == ["FIND-CI-001"]
-        assert 1 <= sleep.call_count <= 4
+        assert 1 <= len(sleeps) <= 4
         rows = self._ledger_rows(tmp_path)
         assert not [r for r in rows if str(r.get("action_id", "")).startswith("ACT-RES")]
         rev_rows = [r for r in rows if str(r.get("action_id", "")).startswith("ACT-REV")]
@@ -145,31 +145,31 @@ class TestUnmeasuredTestsStopEarly:
     def test_recorded_result_skips_the_registration_wait(self, tmp_path):
         ctx = self._ctx(tmp_path, {"head_sha": "stage3-head", "exit_code": 0, "test_pass_rate": 1.0})
 
-        res, github, sleep = self._loop(ctx, dict(self.LOCAL), ci_registration_timeout=600.0)
+        res, github, sleeps = self._loop(ctx, dict(self.LOCAL), ci_registration_timeout=600.0)
 
         assert res["consensus"]["approved"] is True
         assert github.methods().count("ci_checks") == 1
-        sleep.assert_not_called()
+        assert sleeps == []
 
     def test_without_gh_unmeasured_tests_stop_after_one_iteration_without_waiting(self, tmp_path):
         ctx = self._ctx(tmp_path, {"exit_code": 0, "test_pass_rate": None})
 
-        res, _github, sleep = self._loop(ctx, dict(self.LOCAL), gh=None)
+        res, _github, sleeps = self._loop(ctx, dict(self.LOCAL), gh=None)
 
         assert res["consensus"]["status"] == "not_measured"
         assert res["total_iterations"] == 1
-        sleep.assert_not_called()
+        assert sleeps == []
 
     def test_dry_run_keeps_its_simulated_consensus_without_waiting(self, tmp_path):
         ctx = self._ctx(tmp_path, {"exit_code": 0}, dry_run=True)
 
-        res, _github, sleep = self._loop(ctx, dict(self.LOCAL), ci_registration_timeout=600.0)
+        res, _github, sleeps = self._loop(ctx, dict(self.LOCAL), ci_registration_timeout=600.0)
 
         # A simulated approval is never an approval: the dry run reports not_measured.
         assert res["consensus"]["approved"] is False
         assert res["consensus"]["status"] == "not_measured"
         assert res["ci_checks"]["measured"] is False
-        sleep.assert_not_called()
+        assert sleeps == []
         assert self._ledger_rows(tmp_path) == []
 
     def test_reviewer_findings_bypass_ci_registration_wait_even_when_tests_unmeasured(self, tmp_path):
@@ -177,7 +177,7 @@ class TestUnmeasuredTestsStopEarly:
 
         ctx = self._ctx(tmp_path, {"exit_code": 0, "test_pass_rate": None})
 
-        res, github, sleep = self._loop(
+        res, github, sleeps = self._loop(
             ctx,
             dict(self.LOCAL),
             ci_registration_timeout=600.0,
@@ -185,7 +185,7 @@ class TestUnmeasuredTestsStopEarly:
         )
 
         assert res["consensus"]["approved"] is False
-        sleep.assert_not_called()
+        assert sleeps == []
         assert github.methods().count("ci_checks") == 1
         assert not any("FIND-CI" in fid for fid in res["findings"])
 
@@ -203,25 +203,30 @@ class TestUnmeasuredTestsStopEarly:
     def test_registration_timeout_resolution(self, explicit, env, expected):
         assert resolve_ci_registration_timeout(explicit, environ=env) == expected
 
-    def test_stage4_reports_unmeasured_tests_distinctly_from_failures(self, tmp_path):
+    def test_stage4_reports_unmeasured_tests_distinctly_from_failures(
+        self, tmp_path, monkeypatch: pytest.MonkeyPatch
+    ):
         ctx = self._ctx(tmp_path, {"exit_code": 0, "test_pass_rate": None})
         loop_res = {
             "consensus": {"approved": False, "status": "not_measured"},
             "mergeability": {"is_dirty": False},
             "ci_checks": {"source": "local_tests", "measured": False, "all_passed": False},
         }
-        with (
-            patch("sandbox_executor.flow.stages.review.run_git", return_value=MagicMock(returncode=0, stdout="")),
-            patch("sandbox_executor.flow.stages.review.at_stage_boundary", return_value=None),
-            patch("sandbox_executor.flow.review.loop.run_review_loop", return_value=loop_res),
-        ):
-            res = run_review_stage(ctx)
+        monkeypatch.setattr(
+            "sandbox_executor.flow.stages.review.run_git",
+            lambda *_a, **_k: SimpleNamespace(returncode=0, stdout=""),
+        )
+        monkeypatch.setattr("sandbox_executor.flow.stages.review.at_stage_boundary", lambda *_a, **_k: None)
+        monkeypatch.setattr("sandbox_executor.flow.review.loop.run_review_loop", lambda *_a, **_k: loop_res)
+        res = run_review_stage(ctx)
 
         assert res.status == StageStatus.FAILED
         assert res.error == TESTS_NOT_MEASURED_ERROR
         assert "reported failures" not in res.error
 
-    def test_stage4_keeps_the_failure_message_for_measured_failures(self, tmp_path):
+    def test_stage4_keeps_the_failure_message_for_measured_failures(
+        self, tmp_path, monkeypatch: pytest.MonkeyPatch
+    ):
         ctx = self._ctx(tmp_path, {"head_sha": "stage3-head", "exit_code": 0, "test_pass_rate": 0.5})
         loop_res = {
             "consensus": {"approved": False, "status": "rejected"},
@@ -229,12 +234,13 @@ class TestUnmeasuredTestsStopEarly:
             "ci_checks": {"source": "local_tests", "all_passed": False},
             "tests_failed": True,
         }
-        with (
-            patch("sandbox_executor.flow.stages.review.run_git", return_value=MagicMock(returncode=0, stdout="")),
-            patch("sandbox_executor.flow.stages.review.at_stage_boundary", return_value=None),
-            patch("sandbox_executor.flow.review.loop.run_review_loop", return_value=loop_res),
-        ):
-            res = run_review_stage(ctx)
+        monkeypatch.setattr(
+            "sandbox_executor.flow.stages.review.run_git",
+            lambda *_a, **_k: SimpleNamespace(returncode=0, stdout=""),
+        )
+        monkeypatch.setattr("sandbox_executor.flow.stages.review.at_stage_boundary", lambda *_a, **_k: None)
+        monkeypatch.setattr("sandbox_executor.flow.review.loop.run_review_loop", lambda *_a, **_k: loop_res)
+        res = run_review_stage(ctx)
 
         assert res.error == "Autonomous review consensus failed: test suite reported failures."
 
@@ -246,31 +252,40 @@ class TestUnmeasuredTestsStopEarly:
         ],
     )
     def test_guard_refusal_is_reported_as_its_own_reason_without_a_ci_wait(
-        self, tmp_path, has_diff, detail, reason, expected
+        self, tmp_path, monkeypatch: pytest.MonkeyPatch, has_diff, detail, reason, expected
     ):
         """A refused PR runs no tests and triggers no CI, so Stage 4 neither waits nor blames the tests."""
         from sandbox_executor import flow as flow_module
 
         ctx = self._ctx(tmp_path, {"exit_code": 0, "test_pass_rate": None})
         github = FakeGitHub(standing_view=merge_view())
-        sleep = MagicMock()
-        wait = MagicMock(wraps=flow_module._wait_for_ci_registration)
-        with (
-            patch("shutil.which", return_value="/usr/bin/gh"),
-            patch("sandbox_executor.flow.stages.review.run_git", return_value=MagicMock(returncode=0, stdout="")),
-            patch("sandbox_executor.flow.stages.review.at_stage_boundary", return_value=None),
-            patch("sandbox_executor.flow._execution_effective_diff", return_value=(has_diff, detail)),
-            patch("sandbox_executor.flow.stages.review.GitHubAdapter", return_value=github),
-            patch("sandbox_executor.flow.stage_conflicts.check_pr_mergeability", return_value={"is_dirty": False}),
-            patch("sandbox_executor.flow.review.loop._resolve_review_commit", return_value="abc123"),
-            scoped_sleep_patch("sandbox_executor.flow.review.loop", sleep),
-            patch("sandbox_executor.flow.review.loop._wait_for_ci_registration", wait),
-        ):
+        sleeps: list[float] = []
+        wait_calls: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
+        real_wait = flow_module._wait_for_ci_registration
+
+        def record_wait(*args: Any, **kwargs: Any) -> Any:
+            wait_calls.append((args, kwargs))
+            return real_wait(*args, **kwargs)
+
+        monkeypatch.setattr("shutil.which", lambda *_a, **_k: "/usr/bin/gh")
+        monkeypatch.setattr(
+            "sandbox_executor.flow.stages.review.run_git",
+            lambda *_a, **_k: SimpleNamespace(returncode=0, stdout=""),
+        )
+        monkeypatch.setattr("sandbox_executor.flow.stages.review.at_stage_boundary", lambda *_a, **_k: None)
+        monkeypatch.setattr("sandbox_executor.flow._execution_effective_diff", lambda *_a, **_k: (has_diff, detail))
+        monkeypatch.setattr("sandbox_executor.flow.stages.review.GitHubAdapter", lambda *_a, **_k: github)
+        monkeypatch.setattr(
+            "sandbox_executor.flow.stage_conflicts.check_pr_mergeability", lambda *_a, **_k: {"is_dirty": False}
+        )
+        monkeypatch.setattr("sandbox_executor.flow.review.loop._resolve_review_commit", lambda *_a, **_k: "abc123")
+        monkeypatch.setattr("sandbox_executor.flow.review.loop._wait_for_ci_registration", record_wait)
+        with scoped_sleep_patch("sandbox_executor.flow.review.loop", sleeps.append):
             res = run_review_stage(ctx)
 
         assert "open_or_update" not in github.methods()
-        sleep.assert_not_called()
-        wait.assert_not_called()
+        assert sleeps == []
+        assert wait_calls == []
         assert res.status == StageStatus.FAILED
         assert res.error.startswith("Autonomous review halted: Refusing to create or update a PR for ")
         assert expected in res.error
@@ -303,18 +318,21 @@ class TestUnmeasuredTestsStopEarly:
     def _refused_with_green_evidence(self, tmp_path, payload, ci, call):
         ctx = self._ctx(tmp_path, payload)
         github = FakeGitHub(standing_view=merge_view(), checks=checks_for(ci or self.LOCAL))
-        with (
-            patch("shutil.which", return_value="/usr/bin/gh"),
-            patch("sandbox_executor.flow.stages.review.run_git", return_value=MagicMock(returncode=0, stdout="")),
-            patch("sandbox_executor.flow.stages.review.at_stage_boundary", return_value=None),
-            patch("sandbox_executor.flow._execution_effective_diff", return_value=(None, "fetch failed")),
-            patch("sandbox_executor.flow.stages.review.GitHubAdapter", return_value=github),
-            patch("sandbox_executor.flow.review.loop.GitHubAdapter", return_value=github),
-            patch("sandbox_executor.flow.stage_conflicts.check_pr_mergeability", return_value={"is_dirty": False}),
-            patch("sandbox_executor.flow.review.loop._resolve_review_commit", return_value="abc123"),
-            scoped_sleep_patch("sandbox_executor.flow.review.loop"),
-            patch("sandbox_executor.flow.review.loop._wait_for_ci_registration"),
-        ):
+        with pytest.MonkeyPatch.context() as mp, scoped_sleep_patch("sandbox_executor.flow.review.loop"):
+            mp.setattr("shutil.which", lambda *_a, **_k: "/usr/bin/gh")
+            mp.setattr(
+                "sandbox_executor.flow.stages.review.run_git",
+                lambda *_a, **_k: SimpleNamespace(returncode=0, stdout=""),
+            )
+            mp.setattr("sandbox_executor.flow.stages.review.at_stage_boundary", lambda *_a, **_k: None)
+            mp.setattr("sandbox_executor.flow._execution_effective_diff", lambda *_a, **_k: (None, "fetch failed"))
+            mp.setattr("sandbox_executor.flow.stages.review.GitHubAdapter", lambda *_a, **_k: github)
+            mp.setattr("sandbox_executor.flow.review.loop.GitHubAdapter", lambda *_a, **_k: github)
+            mp.setattr(
+                "sandbox_executor.flow.stage_conflicts.check_pr_mergeability", lambda *_a, **_k: {"is_dirty": False}
+            )
+            mp.setattr("sandbox_executor.flow.review.loop._resolve_review_commit", lambda *_a, **_k: "abc123")
+            mp.setattr("sandbox_executor.flow.review.loop._wait_for_ci_registration", lambda *_a, **_k: None)
             res = call(ctx)
         assert "open_or_update" not in github.methods()
         assert "post_review" not in github.methods()

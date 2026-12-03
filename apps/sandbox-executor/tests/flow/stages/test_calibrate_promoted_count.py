@@ -3,9 +3,10 @@
 import json
 import subprocess
 from pathlib import Path
-from unittest.mock import MagicMock, patch
 
+import pytest
 from sandbox_executor.flow import FlowContext, StageStatus, run_calibrate_stage
+from sandbox_executor.flow.stages import calibrate
 from sandbox_executor.knowledge import ActionIndexDatabase
 
 from tests.flow.helpers import _append_jsonl, _configure_identity
@@ -60,7 +61,15 @@ def _commit_failure_modes(repo: Path, fingerprints: list[str]) -> None:
     _git(repo, "commit", "-q", "-m", "earlier promotions")
 
 
-def _run_stage(repo: Path, run_number: int = 1) -> tuple[FlowContext, object]:
+class _FakeCalibrationReport:
+    def __init__(self, calibrated_branch: str) -> None:
+        self.calibrated_branch = calibrated_branch
+
+    def to_dict(self) -> dict[str, str]:
+        return {"calibrated_branch": self.calibrated_branch}
+
+
+def _run_stage(monkeypatch: pytest.MonkeyPatch, repo: Path, run_number: int = 1) -> tuple[FlowContext, object]:
     """Run Stage 5 with a fake calibration engine and reconciliation, and the real promotion."""
 
     def fake_run_calibrate(**_kwargs):
@@ -69,10 +78,7 @@ def _run_stage(repo: Path, run_number: int = 1) -> tuple[FlowContext, object]:
         (repo / "plans" / "P-200-plan_calibration.md").write_text(f"# Calibration {run_number}\n", encoding="utf-8")
         _git(repo, "add", "plans")
         _git(repo, "commit", "-q", "-m", "calibration report")
-        report = MagicMock()
-        report.calibrated_branch = CALIBRATED_BRANCH
-        report.to_dict.return_value = {"calibrated_branch": CALIBRATED_BRANCH}
-        return report
+        return _FakeCalibrationReport(CALIBRATED_BRANCH)
 
     def fake_reconcile(**kwargs):
         _append_jsonl(Path(kwargs["ledger_path"]), {"entry_type": "action", "action_id": f"ACT-RECON-{run_number}"})
@@ -84,11 +90,9 @@ def _run_stage(repo: Path, run_number: int = 1) -> tuple[FlowContext, object]:
         dry_run=False,
         skip_push=True,
     )
-    with (
-        patch("sandbox_executor.flow.stages.calibrate.run_calibrate", side_effect=fake_run_calibrate),
-        patch("sandbox_executor.flow.stages.calibrate.reconcile_records", side_effect=fake_reconcile),
-    ):
-        res = run_calibrate_stage(ctx)
+    monkeypatch.setattr(calibrate, "run_calibrate", fake_run_calibrate)
+    monkeypatch.setattr(calibrate, "reconcile_records", fake_reconcile)
+    res = run_calibrate_stage(ctx)
     return ctx, res
 
 
@@ -101,13 +105,13 @@ def _promoted_commit_files(repo: Path) -> list[str]:
     return _git(repo, "show", "--name-only", "--format=", CALIBRATED_BRANCH).split()
 
 
-def test_stage5_logs_only_the_candidates_this_run_promoted(tmp_path: Path) -> None:
+def test_stage5_logs_only_the_candidates_this_run_promoted(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """With N candidates already promoted and M new qualifying ones, Stage 5 logs and commits M."""
     _setup_repo(tmp_path)
     _seed_index(tmp_path, OLD_FINGERPRINTS + NEW_FINGERPRINTS)
     _commit_failure_modes(tmp_path, OLD_FINGERPRINTS)
 
-    ctx, res = _run_stage(tmp_path)
+    ctx, res = _run_stage(monkeypatch, tmp_path)
 
     assert res.status == StageStatus.SUCCESS
     m, total = len(NEW_FINGERPRINTS), len(OLD_FINGERPRINTS) + len(NEW_FINGERPRINTS)
@@ -120,14 +124,14 @@ def test_stage5_logs_only_the_candidates_this_run_promoted(tmp_path: Path) -> No
     )
 
 
-def test_stage5_second_run_promotes_and_commits_nothing(tmp_path: Path) -> None:
+def test_stage5_second_run_promotes_and_commits_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A second Stage 5 against the same index logs no new candidates and adds no promoted-artefacts commit."""
     _setup_repo(tmp_path)
     _seed_index(tmp_path, NEW_FINGERPRINTS)
-    _run_stage(tmp_path, run_number=1)
+    _run_stage(monkeypatch, tmp_path, run_number=1)
     assert _git(tmp_path, "log", "--format=%s", CALIBRATED_BRANCH).count(PROMOTED_COMMIT) == 1
 
-    ctx, res = _run_stage(tmp_path, run_number=2)
+    ctx, res = _run_stage(monkeypatch, tmp_path, run_number=2)
 
     assert res.status == StageStatus.SUCCESS
     assert _logged(ctx, "Stage 5 promoted no new knowledge/wisdom candidates this run.")
@@ -136,7 +140,9 @@ def test_stage5_second_run_promotes_and_commits_nothing(tmp_path: Path) -> None:
     assert not any("zero modifications to commit" in msg for msg in ctx.logs)
 
 
-def test_stage5_commits_straggler_artifacts_when_nothing_is_new(tmp_path: Path) -> None:
+def test_stage5_commits_straggler_artifacts_when_nothing_is_new(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Artefacts an earlier failed calibration left uncommitted are committed even when this run promotes none."""
     _setup_repo(tmp_path)
     straggler = tmp_path / "holon-knowledge" / "kb" / "failure_modes" / "KB-failure-straggle.json"
@@ -145,8 +151,8 @@ def test_stage5_commits_straggler_artifacts_when_nothing_is_new(tmp_path: Path) 
     (tmp_path / "holon-knowledge" / ".index").mkdir(parents=True)
     (tmp_path / "holon-knowledge" / ".index" / "action_index.db").touch()
 
-    with patch("sandbox_executor.flow.stages.calibrate.promote_pending_candidates", return_value=[]):
-        ctx, res = _run_stage(tmp_path)
+    monkeypatch.setattr(calibrate, "promote_pending_candidates", lambda *_args, **_kwargs: [])
+    ctx, res = _run_stage(monkeypatch, tmp_path)
 
     assert res.status == StageStatus.SUCCESS
     assert _logged(ctx, "Stage 5 promoted no new knowledge/wisdom candidates this run.")

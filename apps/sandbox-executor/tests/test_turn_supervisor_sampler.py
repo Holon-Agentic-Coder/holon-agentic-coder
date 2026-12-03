@@ -18,6 +18,8 @@ from tests.test_turn_supervisor import (
     VALID_PLAN,
     FakeProcFs,
     Harness,
+)
+from tests.test_turn_supervisor import (
     TestSuperviseAuthoringTurn as _AuthoringHarness,
 )
 

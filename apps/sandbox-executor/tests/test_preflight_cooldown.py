@@ -347,6 +347,7 @@ def _quota_exhausted(model: str, output: str) -> PreflightResult:
     [
         (FABLE_MONTHLY_SPEND_LIMIT, QuotaScope.MODEL),
         ("Rate limit for this model exceeded", QuotaScope.MODEL),
+        ("Your account has reached the spend limit for this model", QuotaScope.MODEL),
         (ORG_SPEND_LIMITS[0], QuotaScope.PROVIDER),
         (ORG_SPEND_LIMITS[1], QuotaScope.PROVIDER),
         ("org's monthly spend limit. Switch to another model to continue.", QuotaScope.PROVIDER),

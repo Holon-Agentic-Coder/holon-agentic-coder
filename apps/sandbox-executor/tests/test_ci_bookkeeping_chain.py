@@ -649,3 +649,82 @@ def test_with_gate_job_skips_never_marks_a_job_that_was_not_skipped(conclusion: 
 )
 def test_gate_job_skipped_needs_a_successful_marker_step(steps, expected) -> None:
     assert gate_job_skipped([{"name": "macOS gate", "steps": steps}]) is expected
+
+
+def test_find_real_success_walks_past_single_and_interleaved_cancelled_runs_when_enabled() -> None:
+    single = FakeGitHub().add_run(48, SHA_A, real_success_job()).add_run(49, SHA_B, cancelled_job())
+    result = find_real_success(client_for(single), query(SHA_B), walk_cancelled=True)
+    assert (result.real_sha, result.rule) == (SHA_A, RULE_PREVIOUS_RUN_SUCCEEDED)
+
+    interleaved = FakeGitHub()
+    interleaved.add_run(46, SHA_A, real_success_job())
+    interleaved.add_run(47, SHA_C, cancelled_job())
+    interleaved.add_run(48, SHA_C, gate_skipped_job())
+    interleaved.add_run(49, SHA_B, cancelled_job())
+    result = find_real_success(client_for(interleaved), query(SHA_B), walk_cancelled=True)
+    assert (result.real_sha, result.rule) == (SHA_A, RULE_PREVIOUS_RUN_SUCCEEDED)
+
+
+@pytest.mark.parametrize(
+    ("older_job", "overrides", "expected_rule"),
+    [
+        pytest.param(job(conclusion="failure"), {}, RULE_PREVIOUS_RUN_NOT_SUCCESSFUL, id="failure"),
+        pytest.param(job(conclusion="timed_out"), {}, RULE_PREVIOUS_RUN_NOT_SUCCESSFUL, id="timed_out"),
+        pytest.param(job(conclusion="action_required"), {}, RULE_PREVIOUS_RUN_NOT_SUCCESSFUL, id="action_required"),
+        pytest.param(job(conclusion="skipped"), {}, RULE_PREVIOUS_RUN_NOT_SUCCESSFUL, id="skipped"),
+        pytest.param(
+            job(status="in_progress", conclusion=None), {}, RULE_PREVIOUS_RUN_NOT_SUCCESSFUL, id="in_progress_job"
+        ),
+        pytest.param(real_success_job(), {"status": "in_progress"}, RULE_PREVIOUS_RUN_NOT_FINISHED, id="in_progress"),
+        pytest.param(
+            real_success_job(),
+            {"pull_requests": [{"number": 7}, {"number": 8}]},
+            RULE_SHARED_HEAD_BRANCH,
+            id="shared_head_branch",
+        ),
+        pytest.param(legacy_success_job(), {}, RULE_PREVIOUS_RUN_UNVERIFIED, id="unverified"),
+        pytest.param(real_success_job(MACOS_JOB), {}, RULE_PREVIOUS_RUN_MISSING, id="missing_job"),
+    ],
+)
+def test_find_real_success_with_walk_cancelled_stops_on_non_cancelled_failures_and_untrusted_runs(
+    older_job: dict[str, object], overrides: dict[str, object], expected_rule: str
+) -> None:
+    fake = FakeGitHub().add_run(48, SHA_A, older_job, **overrides).add_run(49, SHA_B, cancelled_job())
+
+    result = find_real_success(client_for(fake), query(SHA_B), walk_cancelled=True)
+
+    assert (result.real_sha, result.rule) == (None, expected_rule)
+
+
+def test_find_real_success_with_walk_cancelled_respects_max_chain_hops() -> None:
+    at_limit = FakeGitHub().add_run(1, SHA_A, real_success_job())
+    for number in range(2, 2 + MAX_CHAIN_HOPS - 1):
+        at_limit.add_run(number, SHA_B, cancelled_job())
+    found = find_real_success(client_for(at_limit), query(SHA_B), walk_cancelled=True)
+    assert (found.real_sha, found.rule) == (SHA_A, RULE_PREVIOUS_RUN_SUCCEEDED)
+    assert len(at_limit.calls("/jobs")) == MAX_CHAIN_HOPS
+
+    too_long = FakeGitHub().add_run(1, SHA_A, real_success_job())
+    for number in range(2, 2 + MAX_CHAIN_HOPS + 1):
+        too_long.add_run(number, SHA_B, cancelled_job())
+    stopped = find_real_success(client_for(too_long), query(SHA_B), walk_cancelled=True)
+    assert (stopped.real_sha, stopped.rule) == (None, RULE_CHAIN_TOO_LONG)
+    assert len(too_long.calls("/jobs")) == MAX_CHAIN_HOPS
+
+
+@pytest.mark.parametrize(
+    "older_job",
+    [pytest.param(cancelled_job(), id="all_cancelled"), pytest.param(gate_skipped_job(), id="cancelled_and_skipped")],
+)
+def test_find_real_success_with_walk_cancelled_returns_first_cancelled_when_no_real_success(
+    older_job: dict[str, object],
+) -> None:
+    fake = FakeGitHub().add_run(48, SHA_A, older_job).add_run(49, SHA_B, cancelled_job())
+
+    result = find_real_success(client_for(fake), query(SHA_B), walk_cancelled=True)
+
+    assert (result.real_sha, result.rule, result.detail) == (
+        None,
+        RULE_PREVIOUS_RUN_NOT_SUCCESSFUL,
+        "cancelled in run 49",
+    )

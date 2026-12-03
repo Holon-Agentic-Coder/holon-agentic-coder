@@ -13,7 +13,6 @@ import subprocess
 from collections.abc import Iterator
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import MagicMock
 
 import pytest
 from sandbox_executor.cli.commands.flow import _build_flow_context
@@ -170,18 +169,28 @@ def test_a_running_user_owned_proxy_is_attached_to_and_never_spawned(monkeypatch
 
     assert _flow_routing() == [(False, True)] * 3
 
-    dispatcher = MagicMock(return_value=0)
+    dispatched: list[dict[str, Any]] = []
+
+    def dispatcher(*_args: Any, **kwargs: Any) -> int:
+        dispatched.append(kwargs)
+        return 0
+
     context = FlowContext(intent_data=_INTENT, dispatcher=dispatcher)
     _dispatch_role(context, "planner", ["I-1-x/_"])
-    assert dispatcher.call_args.kwargs["proxy_attach"] is True
-    assert dispatcher.call_args.kwargs["token_reduce"] is False
+    assert dispatched[-1]["proxy_attach"] is True
+    assert dispatched[-1]["token_reduce"] is False
 
     attached = (["-v", "ca:/ca:ro"], {"HTTP_PROXY": "http://host.docker.internal:18080"})
-    attach = MagicMock(return_value=attached)
+    attach_calls: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
+
+    def attach(*args: Any, **kwargs: Any) -> tuple[list[str], dict[str, str]]:
+        attach_calls.append((args, kwargs))
+        return attached
+
     monkeypatch.setattr(proxy_attach, "_attach_external_proxy", attach)
     monkeypatch.setattr(sidecar, "setup_token_reduction_proxy", _must_not_run("setup_token_reduction_proxy"))
     assert sidecar.get_token_reduction_mounts_and_envs(proxy_attach=True) == attached
-    attach.assert_called_once_with()
+    assert attach_calls == [((), {})]
     assert recorder.calls == []
 
 
@@ -193,13 +202,18 @@ def test_without_proxy_attach_and_opt_in_the_launcher_stays_on_direct_egress(mon
 
 
 def test_role_dispatch_forwards_proxy_attach_only_when_set(monkeypatch):
-    launched = MagicMock(return_value=0)
+    launched_kwargs: list[dict[str, Any]] = []
+
+    def launched(*_args: Any, **kwargs: Any) -> int:
+        launched_kwargs.append(kwargs)
+        return 0
+
     monkeypatch.setattr(role_dispatch.containers, "run_docker_container", launched)
 
     role_dispatch.dispatch_role_agent("planner", "codex", "gpt", ["I-1-x/_"], target_worktree=".")
-    assert "proxy_attach" not in launched.call_args.kwargs
+    assert "proxy_attach" not in launched_kwargs[-1]
     role_dispatch.dispatch_role_agent("planner", "codex", "gpt", ["I-1-x/_"], target_worktree=".", proxy_attach=True)
-    assert launched.call_args.kwargs["proxy_attach"] is True
+    assert launched_kwargs[-1]["proxy_attach"] is True
 
 
 @pytest.mark.parametrize(

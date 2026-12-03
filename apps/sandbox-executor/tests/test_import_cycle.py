@@ -218,6 +218,7 @@ def test_walker_does_not_mistake_the_flow_review_cli_module_for_the_cli_package(
         ("flow/review/conflict_gate.py", "sandbox_executor.flow.review.posting"),
         ("flow/stage_conflict_resolution.py", "sandbox_executor.flow.stage_conflicts"),
         ("ledger/query.py", "sandbox_executor.ledger.rows"),
+        ("calibration_self_check.py", "sandbox_executor.calibration"),
     ],
 )
 def test_broken_module_pairs_have_no_reverse_import(relative_path: str, forbidden_module: str) -> None:
@@ -236,8 +237,49 @@ def test_broken_module_pairs_have_no_reverse_import(relative_path: str, forbidde
         ("sandbox_executor.ledger.rows", "append_summary_record"),
         ("sandbox_executor.ledger.rows", "_REPEAT_CHECKED_ID_KEYS"),
         ("sandbox_executor.ledger.query", "validate_ledger_file_unique_ids"),
+        ("sandbox_executor.calibration", "CalibrationReport"),
+        ("sandbox_executor.calibration", "CalibrationSelfCheckError"),
+        ("sandbox_executor.calibration", "run_calibrate"),
+        ("sandbox_executor.calibration_self_check", "CalibrateReview"),
+        ("sandbox_executor.calibration_self_check", "CalibrationSelfCheckError"),
+        ("sandbox_executor.calibration_self_check", "SelfCheckInputs"),
+        ("sandbox_executor.calibration_self_check", "enforce_report_self_check"),
+        ("sandbox_executor.calibration_self_check", "report_self_check_inputs"),
+        ("sandbox_executor.calibration_self_check", "self_check_report"),
     ],
 )
 def test_broken_cycle_public_symbols_remain_importable(module_path: str, symbol_name: str) -> None:
     module = importlib.import_module(module_path)
     assert hasattr(module, symbol_name)
+
+
+def _has_cycle_from(start: str, adjacency: dict[str, set[str]]) -> bool:
+    pending = list(adjacency[start])
+    visited: set[str] = set()
+    while pending:
+        current = pending.pop()
+        if current == start:
+            return True
+        if current not in visited:
+            visited.add(current)
+            pending.extend(adjacency[current])
+    return False
+
+
+def test_calibration_three_module_graph_is_acyclic() -> None:
+    module_paths = {
+        "sandbox_executor.calibration": PACKAGE_DIR / "calibration" / "__init__.py",
+        "sandbox_executor.calibration.run": PACKAGE_DIR / "calibration" / "run.py",
+        "sandbox_executor.calibration_self_check": PACKAGE_DIR / "calibration_self_check.py",
+    }
+    nodes = set(module_paths)
+    adjacency = {
+        name: {
+            target
+            for _, target in imported_modules(path.read_text(encoding="utf-8"), name, path.name == "__init__.py")
+            if target in nodes and target != name
+        }
+        for name, path in module_paths.items()
+    }
+    cycles = [node for node in sorted(nodes) if _has_cycle_from(node, adjacency)]
+    assert cycles == [], f"circular dependency among calibration modules: {adjacency}"

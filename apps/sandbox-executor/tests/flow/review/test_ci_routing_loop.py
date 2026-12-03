@@ -1,9 +1,8 @@
 """Stage 4 routing of a red pipeline after a clean review: noise is rerun once, a defect goes to the resolver."""
 
-from unittest.mock import patch
-
 import pytest
 from sandbox_executor.flow.github.ci_policy import summarise_ci_checks
+from sandbox_executor.flow.review import ci_noise_rerun, loop
 from sandbox_executor.flow.review.ci_outcome import describe_ci_outcome
 
 from tests.flow.github.fake_github import checks_for
@@ -45,7 +44,7 @@ def _failed_steps(steps):
     return lambda repo_dir, proxy_env: detail
 
 
-def _routed_loop(tmp_path, statuses, steps, container=False):
+def _routed_loop(monkeypatch, tmp_path, statuses, steps, container=False):
     """Run one clean-review iteration on a red pipeline; return the result, the resolver calls and the fake.
 
     ``container`` runs the loop as the sandboxed review-loop container does: no injected ensemble seam.
@@ -65,12 +64,10 @@ def _routed_loop(tmp_path, statuses, steps, container=False):
 
     ensemble = FakeEnsemble()
     detail, slowest = _failed_steps(steps), lambda check: [("tests/test_slow.py::test_x", 90.0)]
-    with (
-        _LoopStubs() as stubs,
-        patch("sandbox_executor.flow.review.ci_noise_rerun.gh_detail_lookup", detail),
-        patch("sandbox_executor.flow.review.loop.gh_timing_seams", lambda r, p: (detail(r, p), slowest)),
-        patch("sandbox_executor.flow.review.loop.run_ensemble", ensemble),
-    ):
+    monkeypatch.setattr(ci_noise_rerun, "gh_detail_lookup", detail)
+    monkeypatch.setattr(loop, "gh_timing_seams", lambda r, p: (detail(r, p), slowest))
+    monkeypatch.setattr(loop, "run_ensemble", ensemble)
+    with _LoopStubs() as stubs:
         stubs.github.checks_sequence = [checks_for(status) for status in statuses]
         res = run_review_loop(
             _ensemble_ctx(tmp_path),
@@ -86,35 +83,37 @@ def _routed_loop(tmp_path, statuses, steps, container=False):
     return res, resolver_calls, ensemble, reruns
 
 
-def test_a_red_timing_gate_after_a_clean_review_is_rerun_once_without_another_ensemble(tmp_path):
+def test_a_red_timing_gate_after_a_clean_review_is_rerun_once_without_another_ensemble(tmp_path, monkeypatch):
     red, green = _one_check("fail", "FAILURE"), _one_check("pass", "SUCCESS")
-    res, resolver_calls, ensemble, reruns = _routed_loop(tmp_path, [red, red, green], ["CI Timing Gate (fast)"])
+    res, resolver_calls, ensemble, reruns = _routed_loop(
+        monkeypatch, tmp_path, [red, red, green], ["CI Timing Gate (fast)"]
+    )
     assert res["consensus"]["approved"] is True
     assert reruns == ["11"] and len(ensemble.calls) == 1 and resolver_calls == []
     routed = _rows(tmp_path, "ACT-CIROUTE")
     assert [r["ci_failure_routing"]["decision"] for r in routed] == ["rerun"]
 
 
-def test_a_timing_gate_still_red_after_its_rerun_goes_to_the_resolver_with_the_timing_finding(tmp_path):
+def test_a_timing_gate_still_red_after_its_rerun_goes_to_the_resolver_with_the_timing_finding(tmp_path, monkeypatch):
     red = _one_check("fail", "FAILURE")
-    res, resolver_calls, ensemble, reruns = _routed_loop(tmp_path, [red], ["CI Timing Gate (fast)"])
+    res, resolver_calls, ensemble, reruns = _routed_loop(monkeypatch, tmp_path, [red], ["CI Timing Gate (fast)"])
     assert res["consensus"]["approved"] is False
     assert reruns == ["11"] and len(ensemble.calls) == 1
     ci_rows = [f for f in resolver_calls[0]["findings"] if f.id == "FIND-CI-001"]
     assert ci_rows and "timing gate" in ci_rows[0].summary and "tests/test_slow.py::test_x" in ci_rows[0].summary
 
 
-def test_the_review_loop_container_leaves_the_noise_rerun_to_the_host(tmp_path):
+def test_the_review_loop_container_leaves_the_noise_rerun_to_the_host(tmp_path, monkeypatch):
     red = _one_check("fail", "FAILURE")
-    res, _, ensemble, reruns = _routed_loop(tmp_path, [red], ["CI Timing Gate (fast)"], container=True)
+    res, _, ensemble, reruns = _routed_loop(monkeypatch, tmp_path, [red], ["CI Timing Gate (fast)"], container=True)
     assert res["consensus"]["approved"] is False
     assert reruns == [] and len(ensemble.calls) == 1
     assert _rows(tmp_path, "ACT-CIROUTE") == []
 
 
-def test_a_failed_test_step_goes_straight_to_the_resolver_without_a_rerun(tmp_path):
+def test_a_failed_test_step_goes_straight_to_the_resolver_without_a_rerun(tmp_path, monkeypatch):
     red = _one_check("fail", "FAILURE")
-    res, resolver_calls, _, reruns = _routed_loop(tmp_path, [red], ["Run tests"])
+    res, resolver_calls, _, reruns = _routed_loop(monkeypatch, tmp_path, [red], ["Run tests"])
     assert reruns == [] and len(resolver_calls) == 1
     assert [r["ci_failure_routing"]["classification"] for r in _rows(tmp_path, "ACT-CIROUTE")] == ["defect"]
     assert res["consensus"]["approved"] is False
@@ -141,10 +140,10 @@ def _check(name: str, run_id: str, bucket: str, state: str) -> dict:
     }
 
 
-def test_a_timing_gate_beside_a_defect_is_rerun_and_only_the_defect_reaches_the_resolver(tmp_path):
+def test_a_timing_gate_beside_a_defect_is_rerun_and_only_the_defect_reaches_the_resolver(tmp_path, monkeypatch):
     red = summarise_ci_checks([_check("unit", "11", "fail", "FAILURE"), _check("bench", "12", "fail", "FAILURE")])
     steps = {"unit": ["Run tests"], "bench": ["CI Timing Gate (bench)"]}
-    res, resolver_calls, _, reruns = _routed_loop(tmp_path, [red], steps)
+    res, resolver_calls, _, reruns = _routed_loop(monkeypatch, tmp_path, [red], steps)
     assert res["consensus"]["approved"] is False
     assert reruns == ["12"] and len(resolver_calls) == 1
     [ci_row] = [f for f in resolver_calls[0]["findings"] if f.id == "FIND-CI-001"]
@@ -156,10 +155,10 @@ def test_a_timing_gate_beside_a_defect_is_rerun_and_only_the_defect_reaches_the_
     ]
 
 
-def test_a_cancelled_only_head_is_rerun_without_a_ci_finding_for_the_resolver(tmp_path):
+def test_a_cancelled_only_head_is_rerun_without_a_ci_finding_for_the_resolver(tmp_path, monkeypatch):
     cancelled = summarise_ci_checks([_check("unit", "11", "cancel", "CANCELLED")])
     green = _one_check("pass", "SUCCESS")
-    res, resolver_calls, ensemble, reruns = _routed_loop(tmp_path, [cancelled, cancelled, green], [])
+    res, resolver_calls, ensemble, reruns = _routed_loop(monkeypatch, tmp_path, [cancelled, cancelled, green], [])
     assert res["consensus"]["approved"] is True
     assert reruns == ["11"] and resolver_calls == [] and len(ensemble.calls) == 1
     routed = _rows(tmp_path, "ACT-CIROUTE")
@@ -168,9 +167,9 @@ def test_a_cancelled_only_head_is_rerun_without_a_ci_finding_for_the_resolver(tm
     ]
 
 
-def test_a_cancelled_check_still_cancelled_after_its_rerun_reaches_the_resolver(tmp_path):
+def test_a_cancelled_check_still_cancelled_after_its_rerun_reaches_the_resolver(tmp_path, monkeypatch):
     cancelled = summarise_ci_checks([_check("unit", "11", "cancel", "CANCELLED")])
-    res, resolver_calls, _, reruns = _routed_loop(tmp_path, [cancelled], [])
+    res, resolver_calls, _, reruns = _routed_loop(monkeypatch, tmp_path, [cancelled], [])
     assert res["consensus"]["approved"] is False
     assert reruns == ["11"] and len(resolver_calls) == 1
     [ci_row] = [f for f in resolver_calls[0]["findings"] if f.id == "FIND-CI-001"]

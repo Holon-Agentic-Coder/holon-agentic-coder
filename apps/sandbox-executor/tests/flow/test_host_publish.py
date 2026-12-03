@@ -1,8 +1,6 @@
 from __future__ import annotations
 
-import os
 from pathlib import Path
-from unittest.mock import patch
 
 import pytest
 from sandbox_executor.cli.commands._host_publish import (
@@ -79,12 +77,13 @@ def test_push_checked_out_branch_never_forces_a_non_fast_forward(flow_repos):
     assert _git(origin, "rev-parse", "refs/heads/I-1-demo/_") == tip
 
 
-def test_push_checked_out_branch_error_carries_no_credentials(flow_repos):
+def test_push_checked_out_branch_error_carries_no_credentials(flow_repos, monkeypatch):
     host, _origin = flow_repos
     _commit_on(host, "I-1-demo/_", "work")
     _git(host, "config", "remote.origin.pushurl", TOKENISED_URL)
+    monkeypatch.setenv("GIT_TERMINAL_PROMPT", "0")
 
-    with patch.dict(os.environ, {"GIT_TERMINAL_PROMPT": "0"}), pytest.raises(RuntimeError) as raised:
+    with pytest.raises(RuntimeError) as raised:
         push_checked_out_branch(str(host))
 
     assert "host push of 'I-1-demo/_' through remote 'origin' failed" in str(raised.value)
@@ -133,28 +132,29 @@ def test_a_failed_planner_exit_still_publishes_the_branch_it_committed(flow_repo
     assert "/P-" in _git(origin, "for-each-ref", "refs/heads")
 
 
-def test_a_failed_host_push_fails_the_plan_stage_with_the_named_error(flow_repos, tmp_path):
+def test_a_failed_host_push_fails_the_plan_stage_with_the_named_error(flow_repos, tmp_path, monkeypatch):
     host, origin = flow_repos
     ctx = _dispatch_context(host, FakeRoleAgents(tmp_path, origin))
     assert run_intent_stage(ctx).status == StageStatus.SUCCESS
     _git(host, "config", "remote.origin.pushurl", TOKENISED_URL)
+    monkeypatch.setenv("GIT_TERMINAL_PROMPT", "0")
 
-    with patch.dict(os.environ, {"GIT_TERMINAL_PROMPT": "0"}):
-        result = run_plan_stage(ctx)
+    result = run_plan_stage(ctx)
 
     assert result.status == StageStatus.FAILED
     assert "host push of" in (result.error or "")
     assert SECRET not in (result.error or "")
 
 
-def test_a_failed_host_push_fails_the_execute_stage_with_the_named_error(flow_repos, tmp_path):
+def test_a_failed_host_push_fails_the_execute_stage_with_the_named_error(flow_repos, tmp_path, monkeypatch):
     host, origin = flow_repos
     ctx = _dispatch_context(host, FakeRoleAgents(tmp_path, origin))
     assert run_intent_stage(ctx).status == StageStatus.SUCCESS
     assert run_plan_stage(ctx).status == StageStatus.SUCCESS
     _git(host, "config", "remote.origin.pushurl", TOKENISED_URL)
-    with patch.dict(os.environ, {"GIT_TERMINAL_PROMPT": "0"}):
-        result = run_execute_stage(ctx)
+    monkeypatch.setenv("GIT_TERMINAL_PROMPT", "0")
+
+    result = run_execute_stage(ctx)
 
     assert result.status == StageStatus.FAILED
     assert "host push of" in (result.error or "")

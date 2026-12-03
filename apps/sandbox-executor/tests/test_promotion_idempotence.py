@@ -4,8 +4,9 @@ import json
 import os
 import re
 from pathlib import Path
-from unittest.mock import patch
+from typing import Any
 
+import pytest
 from sandbox_executor.knowledge import wisdom
 from sandbox_executor.knowledge.index import ActionIndexDatabase
 from sandbox_executor.knowledge.wisdom import promote_pending_candidates
@@ -65,6 +66,18 @@ def _ids(items: list[dict]) -> list[str]:
     return sorted(str(item.get("kb_id") or item.get("wb_id")) for item in items)
 
 
+def _spy_evaluate_action_promotion(monkeypatch: pytest.MonkeyPatch) -> list[tuple[Any, ...]]:
+    real_evaluate = wisdom.evaluate_action_promotion
+    calls: list[tuple[Any, ...]] = []
+
+    def spy(*args: Any, **kwargs: Any) -> Any:
+        calls.append((args, kwargs))
+        return real_evaluate(*args, **kwargs)
+
+    monkeypatch.setattr(wisdom, "evaluate_action_promotion", spy)
+    return calls
+
+
 def test_second_call_returns_only_the_new_candidates(tmp_path: Path) -> None:
     ws = _Workspace(tmp_path)
     old = [f"oldfail{i}_fp" for i in range(3)]
@@ -93,16 +106,15 @@ def test_promoting_twice_promotes_nothing_and_leaves_files_untouched(tmp_path: P
     assert ws.snapshot() == before
 
 
-def test_terminal_candidates_are_not_re_evaluated(tmp_path: Path) -> None:
+def test_terminal_candidates_are_not_re_evaluated(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     ws = _Workspace(tmp_path)
     ws.seed("succ0002_fp", "success", PROVEN_SUCCESS_TRIALS)
     ws.seed("fail0002_fp", "failure", 3)
     ws.promote()
 
-    real_evaluate = wisdom.evaluate_action_promotion
-    with patch("sandbox_executor.knowledge.wisdom.evaluate_action_promotion", wraps=real_evaluate) as spy:
-        assert ws.promote() == []
-    assert spy.call_count == 0
+    calls = _spy_evaluate_action_promotion(monkeypatch)
+    assert ws.promote() == []
+    assert len(calls) == 0
 
 
 def test_pattern_only_candidate_still_ascends_to_a_heuristic(tmp_path: Path) -> None:
@@ -120,16 +132,17 @@ def test_pattern_only_candidate_still_ascends_to_a_heuristic(tmp_path: Path) -> 
     assert ws.promote() == []
 
 
-def test_failure_mode_with_a_later_success_is_re_evaluated_and_its_veto_lifts(tmp_path: Path) -> None:
+def test_failure_mode_with_a_later_success_is_re_evaluated_and_its_veto_lifts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     ws = _Workspace(tmp_path)
     ws.seed("contest1_fp", "failure", 3)
     assert _ids(ws.promote()) == ["KB-failure-contest1"]
 
     ws.seed("contest1_fp", "success", 1)
-    real_evaluate = wisdom.evaluate_action_promotion
-    with patch("sandbox_executor.knowledge.wisdom.evaluate_action_promotion", wraps=real_evaluate) as spy:
-        assert ws.promote() == []
-    assert spy.call_count == 1
+    calls = _spy_evaluate_action_promotion(monkeypatch)
+    assert ws.promote() == []
+    assert len(calls) == 1
     vetoes = {row["context_fingerprint"]: row["state"] for row in wisdom.list_vetoes(index_db=ws.db)}
     assert vetoes["contest1_fp"] == "lifted"
 
@@ -186,17 +199,16 @@ def test_proven_fail_veto_records_later_reproductions(tmp_path: Path) -> None:
     assert vetoes["reprod01_fp"]["reproduction_count"] == 5
 
 
-def test_sibling_signatures_of_one_fingerprint_settle(tmp_path: Path) -> None:
+def test_sibling_signatures_of_one_fingerprint_settle(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     ws = _Workspace(tmp_path)
     ws.seed("sibling1_fp", "failure", 3)
     ws.seed("sibling1_fp", "failure", 4, action_origin="review_fix")
     assert _ids(ws.promote()) == ["KB-failure-sibling1"]
     ws.promote()
 
-    real_evaluate = wisdom.evaluate_action_promotion
-    with patch("sandbox_executor.knowledge.wisdom.evaluate_action_promotion", wraps=real_evaluate) as spy:
-        assert ws.promote() == []
-    assert spy.call_count == 0
+    calls = _spy_evaluate_action_promotion(monkeypatch)
+    assert ws.promote() == []
+    assert len(calls) == 0
     vetoes = {row["context_fingerprint"]: row for row in wisdom.list_vetoes(index_db=ws.db)}
     assert vetoes["sibling1_fp"]["reproduction_count"] == 4
 

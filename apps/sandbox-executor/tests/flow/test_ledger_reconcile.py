@@ -3,8 +3,16 @@ import json
 from collections import Counter
 
 import pytest
-from sandbox_executor.flow import extract_valid_ledger_rows, reconcile_jsonl_ledger_conflict, reconcile_ledger_file
+from sandbox_executor.flow import (
+    extract_valid_ledger_rows,
+    reconcile_jsonl_ledger_conflict,
+    reconcile_ledger_file,
+)
+from sandbox_executor.flow import (
+    ledger_reconcile as flow_ledger_reconcile,
+)
 from sandbox_executor.flow.ledger_reconcile import insert_incoming_lines
+from sandbox_executor.ledger import reconcile as ledger_reconcile_impl
 from sandbox_executor.ledger.order import parse_created_at
 
 _SORTED_BASE = [
@@ -149,3 +157,24 @@ def test_reconcile_ledger_file_with_theirs_as_prefix_inserts_branch_rows_on_disk
     merged = ledger_path.read_text(encoding="utf-8").splitlines()
     assert _ids(merged) == ["I-early", "B1", "B2", "I-mid", "B3", "B4", "B5"]
     assert _only_additions(_SORTED_BASE, merged)
+
+
+def test_flow_ledger_reconcile_reexports_bound_callables_directly() -> None:
+    reexported_callables = (
+        "_has_conflict_marker_lines",
+        "_ledgers_with_conflict_markers",
+        "_resolve_conflicting_ledger",
+        "_resolve_ledger_under_lock",
+        "_split_conflict_sides",
+        "_write_resolved_ledger",
+        "extract_valid_ledger_rows",
+        "reconcile_jsonl_ledger_conflict",
+        "reconcile_ledger_file",
+        "resolve_append_only_conflict",
+    )
+    for name in flow_ledger_reconcile.__all__:
+        assert hasattr(flow_ledger_reconcile, name)
+    for name in reexported_callables:
+        exported = getattr(flow_ledger_reconcile, name)
+        assert callable(exported)
+        assert exported == getattr(ledger_reconcile_impl, name)

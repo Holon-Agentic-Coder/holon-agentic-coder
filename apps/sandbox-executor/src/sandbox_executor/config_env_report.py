@@ -56,7 +56,7 @@ def _plain_value(key: str, value: str) -> bool:
         if not math.isfinite(float(value)):
             return False
     except ValueError:
-        pass
+        return _plain_value_redaction_safe(key, value)
     return _plain_value_redaction_safe(key, value)
 
 

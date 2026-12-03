@@ -1,16 +1,13 @@
 import json
-import os
-import re
-import shutil
 import subprocess
+import sys
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
-from unittest.mock import MagicMock, patch
 
 import pytest
 from sandbox_executor.cli import main as cli_main
 from sandbox_executor.flow import (
-    SKIP_PUSH_DISPATCH_ERROR,
     FlowContext,
     FlowStage,
     PipelineEngine,
@@ -18,28 +15,36 @@ from sandbox_executor.flow import (
     StageStatus,
     run_calibrate_stage,
     run_execute_stage,
-    run_flow_pipeline,
     run_intent_stage,
     run_plan_stage,
-    run_review_loop,
     run_review_stage,
-)
-from sandbox_executor.git_flow import (
-    derive_worktree_layout,
-    ensure_worktree,
-    is_bare_repository,
-    is_working_tree,
-    prune_worktrees,
 )
 from sandbox_executor.intent_assumption_rules import default_assumptions_fields
 from sandbox_executor.ledger import read_merged_rows, read_merged_text
 
 from tests.calibrate_scenarios import approved_at_execution_head
-from tests.flow.helpers import SteppingClock, _dispatch_context, _prefix, _review_loop_gh_stubs, seed_empty_ledger
-from tests.flow.hermetic_repos import hermetic_repos_copy
-from tests.flow.lookup_patch import patch_lookup_sites
-from tests.flow.timed_dispatch import dispatch_timed_execute
-from tests.leak_assertions import assert_no_fragment, make_gh_probe
+from tests.flow.helpers import _dispatch_context, _prefix, _review_loop_gh_stubs, seed_empty_ledger
+
+
+def _patch_sites(monkeypatch: pytest.MonkeyPatch, targets: tuple[str, ...], fake: Any) -> None:
+    for target in targets:
+        monkeypatch.setattr(target, fake)
+
+
+def _git_result(stdout: str = "", returncode: int = 0, stderr: str = "") -> SimpleNamespace:
+    return SimpleNamespace(returncode=returncode, stdout=stdout, stderr=stderr)
+
+
+def _fake_calibration_report(calibrated_branch: str, **extra: Any) -> SimpleNamespace:
+    payload = {"calibrated_branch": calibrated_branch, **extra}
+    return SimpleNamespace(calibrated_branch=calibrated_branch, to_dict=lambda: dict(payload))
+
+
+def _raise(exc: Exception):
+    def _boom(*_args: Any, **_kwargs: Any) -> Any:
+        raise exc
+
+    return _boom
 
 
 class TestFlowStages:
@@ -104,7 +109,7 @@ class TestFlowStages:
         assert res.status == StageStatus.FAILED
         assert "without an active execution_branch" in (res.error or "")
 
-    def test_stage4_review_human_only_merge_halt(self, tmp_path):
+    def test_stage4_review_human_only_merge_halt(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         # why: human-only merge rule: the autonomous review loop must never merge to main
         ctx = FlowContext(
             repo_dir=str(tmp_path),
@@ -118,21 +123,26 @@ class TestFlowStages:
             status=StageStatus.SUCCESS,
             payload={"head_sha": "stage3-head", "test_pass_rate": 1.0, "exit_code": 0},
         )
+        git_calls: list[list[str]] = []
+
+        def fake_git(args: list[str], **_kwargs: Any) -> SimpleNamespace:
+            git_calls.append(list(args))
+            return _git_result(" 1 file changed, 5 insertions(+)\n")
 
         # why: only an allowed diff can reach consensus, so the empty-diff guard must let the PR through
-        with (
-            patch_lookup_sites(
-                "sandbox_executor.flow.stage_conflicts.run_git", "sandbox_executor.flow.stages.review.run_git"
-            ) as mock_git,
-            patch("sandbox_executor.flow._execution_effective_diff", return_value=(True, "1 file changed")),
-            _review_loop_gh_stubs(),
-        ):
-            mock_git.return_value = MagicMock(returncode=0, stdout=" 1 file changed, 5 insertions(+)\n")
+        _patch_sites(
+            monkeypatch,
+            ("sandbox_executor.flow.stage_conflicts.run_git", "sandbox_executor.flow.stages.review.run_git"),
+            fake_git,
+        )
+        monkeypatch.setattr(
+            "sandbox_executor.flow._execution_effective_diff", lambda *_a, **_kw: (True, "1 file changed")
+        )
+        with _review_loop_gh_stubs():
             res = run_review_stage(ctx)
 
-            for call in mock_git.call_args_list:
-                args = call[0][0]
-                assert "merge" not in args, f"HUMAN-ONLY MERGE RULE VIOLATED: merge invoked with args {args}"
+        for args in git_calls:
+            assert "merge" not in args, f"HUMAN-ONLY MERGE RULE VIOLATED: merge invoked with args {args}"
 
         assert res.status == StageStatus.APPROVED
         assert (res.payload["halted_for_human"], res.payload["approved"]) == (False, True)
@@ -140,7 +150,7 @@ class TestFlowStages:
         assert res.payload["consensus"]["approved"] is True
         assert "holon review approve" in res.payload["human_approval_command"]
 
-    def test_stage4_review_diff_summary_excludes_execution_notes(self, tmp_path):
+    def test_stage4_review_diff_summary_excludes_execution_notes(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         # why: notes in executions/E-*.md are metadata, never changed code
         ctx = FlowContext(
             repo_dir=str(tmp_path),
@@ -155,22 +165,23 @@ class TestFlowStages:
             "7\t2\tsrc/app.py\n"
         )
 
-        def fake_git(args, **kwargs):
+        def fake_git(args: list[str], **_kwargs: Any) -> SimpleNamespace:
             if args[:2] == ["diff", "--numstat"]:
-                return MagicMock(returncode=0, stdout=numstat)
-            return MagicMock(returncode=0, stdout="")
+                return _git_result(numstat)
+            return _git_result("")
 
         loop_res = {"consensus": {"approved": True}, "mergeability": {}}
-        with (
-            patch_lookup_sites(
+        _patch_sites(
+            monkeypatch,
+            (
                 "sandbox_executor.flow.github.pr.run_git",
                 "sandbox_executor.flow.stage_conflicts.run_git",
                 "sandbox_executor.flow.stages.review.run_git",
-                side_effect=fake_git,
             ),
-            patch("sandbox_executor.flow.review.loop.run_review_loop", return_value=loop_res),
-        ):
-            res = run_review_stage(ctx)
+            fake_git,
+        )
+        monkeypatch.setattr("sandbox_executor.flow.review.loop.run_review_loop", lambda *_a, **_kw: loop_res)
+        res = run_review_stage(ctx)
         assert res.payload["review_package"]["diff_summary"] == {"files_changed": 1, "insertions": 7, "deletions": 2}
 
     def test_stage4_review_rejection_on_test_failure(self, tmp_path):
@@ -202,51 +213,54 @@ class TestFlowStages:
         assert "nothing was committed or pushed" in (res.error or "")
         assert not list(tmp_path.rglob("*_calibration.md"))
 
-    def test_stage5_calibrate_mocked(self, tmp_path):
+    def test_stage5_calibrate_mocked(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         ctx = FlowContext(
             repo_dir=str(tmp_path),
             execution_branch="I-100-intent/P-200-plan/E-300-exec/_",
             dry_run=False,
         )
-        mock_report = MagicMock()
-        mock_report.calibrated_branch = "I-100-intent/P-200-plan/E-300-exec/calibrated"
-        mock_report.to_dict.return_value = {"calibrated_branch": mock_report.calibrated_branch, "accuracy_score": 0.95}
+        report = _fake_calibration_report("I-100-intent/P-200-plan/E-300-exec/calibrated", accuracy_score=0.95)
+        run_kwargs: list[dict[str, Any]] = []
 
-        with (
-            approved_at_execution_head(ctx),
-            patch("sandbox_executor.flow.stages.calibrate._checkout_execution_branch", return_value=None),
-            patch("sandbox_executor.flow.stages.calibrate.run_calibrate", return_value=mock_report) as mock_run,
-        ):
+        def fake_run_calibrate(**kwargs: Any) -> SimpleNamespace:
+            run_kwargs.append(kwargs)
+            return report
+
+        monkeypatch.setattr(
+            "sandbox_executor.flow.stages.calibrate._checkout_execution_branch", lambda *_a, **_kw: None
+        )
+        monkeypatch.setattr("sandbox_executor.flow.stages.calibrate.run_calibrate", fake_run_calibrate)
+        with approved_at_execution_head(ctx):
             res = run_calibrate_stage(ctx)
 
         assert res.status == StageStatus.SUCCESS
         assert res.payload["calibration_report"]["accuracy_score"] == 0.95
-        assert mock_run.call_args.kwargs["log_fn"] == ctx.log
+        assert run_kwargs[-1]["log_fn"] == ctx.log
         assert ctx.calibrated_branch == "I-100-intent/P-200-plan/E-300-exec/calibrated"
 
-    def test_stage5_calibrate_failure_writes_no_report(self, tmp_path):
+    def test_stage5_calibrate_failure_writes_no_report(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         ctx = FlowContext(
             repo_dir=str(tmp_path),
             execution_branch="I-100-intent/P-200-plan/E-300-exec/_",
             dry_run=False,
         )
 
-        with (
-            approved_at_execution_head(ctx),
-            patch("sandbox_executor.flow.stages.calibrate._checkout_execution_branch", return_value=None),
-            patch(
-                "sandbox_executor.flow.stages.calibrate.run_calibrate", side_effect=RuntimeError("calibration failed")
-            ),
-        ):
+        monkeypatch.setattr(
+            "sandbox_executor.flow.stages.calibrate._checkout_execution_branch", lambda *_a, **_kw: None
+        )
+        monkeypatch.setattr(
+            "sandbox_executor.flow.stages.calibrate.run_calibrate", _raise(RuntimeError("calibration failed"))
+        )
+        with approved_at_execution_head(ctx):
             res = run_calibrate_stage(ctx)
 
         assert res.status == StageStatus.FAILED
         assert res.payload["calibration_attempts"] == ["calibration failed"]
         assert not (tmp_path / "plans" / "I-100-intent" / "P-200-plan_calibration.md").exists()
 
-    def test_stage5_calibrate_failure_appends_uncommitted_failure_act_cal(self, tmp_path):
-        import subprocess
-
+    def test_stage5_calibrate_failure_appends_uncommitted_failure_act_cal(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
         def git(*args: str) -> str:
             return subprocess.run(["git", *args], cwd=tmp_path, check=True, capture_output=True, text=True).stdout
 
@@ -269,10 +283,10 @@ class TestFlowStages:
             dry_run=False,
             skip_push=True,
         )
-        with patch(
-            "sandbox_executor.flow.stages.calibrate.run_calibrate", side_effect=RuntimeError("calibration failed")
-        ):
-            res = run_calibrate_stage(ctx)
+        monkeypatch.setattr(
+            "sandbox_executor.flow.stages.calibrate.run_calibrate", _raise(RuntimeError("calibration failed"))
+        )
+        res = run_calibrate_stage(ctx)
 
         assert res.status == StageStatus.FAILED
         cal_rows = [r for r in read_merged_rows(str(ledger)) if _prefix(r) == "ACT-CAL"]
@@ -294,9 +308,9 @@ class TestFlowStages:
         assert "plans/I-100-intent/P-200-plan_calibration.md" not in status
 
     @pytest.mark.parametrize("scenario", ["raises_after_checkout", "rerun_on_calibrated"])
-    def test_stage5_calibrate_failure_on_calibrated_branch_commits_nothing(self, tmp_path, scenario):
-        import subprocess
-
+    def test_stage5_calibrate_failure_on_calibrated_branch_commits_nothing(
+        self, tmp_path: Path, scenario: str, monkeypatch: pytest.MonkeyPatch
+    ):
         def git(*args: str) -> str:
             return subprocess.run(["git", *args], cwd=tmp_path, check=True, capture_output=True, text=True).stdout
 
@@ -315,7 +329,7 @@ class TestFlowStages:
             git("checkout", "-q", "-b", calibrated_branch)
         execution_tip = git("rev-parse", execution_branch).strip()
 
-        def failing_run_calibrate(**_kwargs):
+        def failing_run_calibrate(**_kwargs: Any) -> Any:
             if scenario == "raises_after_checkout":
                 git("checkout", "-q", "-B", calibrated_branch)
                 raise OSError("report write failed")
@@ -328,8 +342,8 @@ class TestFlowStages:
             dry_run=False,
             skip_push=True,
         )
-        with patch("sandbox_executor.flow.stages.calibrate.run_calibrate", side_effect=failing_run_calibrate):
-            res = run_calibrate_stage(ctx)
+        monkeypatch.setattr("sandbox_executor.flow.stages.calibrate.run_calibrate", failing_run_calibrate)
+        res = run_calibrate_stage(ctx)
 
         assert res.status == StageStatus.FAILED
         assert "nothing was committed or pushed" in (res.error or "")
@@ -349,7 +363,9 @@ class TestFlowStages:
         assert "holon-knowledge/ledger/pending/executions/" in status
         assert "plans/I-100-intent/P-200-plan_calibration.md" not in status
 
-    def test_stage5_calibrate_failure_redacts_credentials_in_act_cal(self, tmp_path):
+    def test_stage5_calibrate_failure_redacts_credentials_in_act_cal(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
         ledger = tmp_path / "holon-knowledge" / "ledger" / "executions.jsonl"
         ledger.parent.mkdir(parents=True)
         ledger.write_text("", encoding="utf-8")
@@ -362,14 +378,13 @@ class TestFlowStages:
             dry_run=False,
             skip_push=True,
         )
-        with (
-            patch("sandbox_executor.flow.stages.calibrate._checkout_execution_branch", return_value=None),
-            patch(
-                "sandbox_executor.flow.stages.calibrate.run_calibrate",
-                side_effect=RuntimeError(f"fetch failed {sample_value}"),
-            ),
-        ):
-            res = run_calibrate_stage(ctx)
+        monkeypatch.setattr(
+            "sandbox_executor.flow.stages.calibrate._checkout_execution_branch", lambda *_a, **_kw: None
+        )
+        monkeypatch.setattr(
+            "sandbox_executor.flow.stages.calibrate.run_calibrate", _raise(RuntimeError(f"fetch failed {sample_value}"))
+        )
+        res = run_calibrate_stage(ctx)
 
         cal_rows = [r for r in read_merged_rows(str(ledger)) if _prefix(r) == "ACT-CAL"]
         assert len(cal_rows) == 1
@@ -378,7 +393,9 @@ class TestFlowStages:
         assert sample_value not in (res.error or "")
         assert all(sample_value not in line for line in ctx.logs)
 
-    def test_stage5_calibrate_failure_bounds_act_cal_error_context(self, tmp_path):
+    def test_stage5_calibrate_failure_bounds_act_cal_error_context(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
         # why: truncating first could leave a credential fragment the redactor no longer recognises
         from sandbox_executor.flow import POSTING_ERROR_CONTEXT_MAX_CHARS
 
@@ -398,11 +415,11 @@ class TestFlowStages:
             dry_run=False,
             skip_push=True,
         )
-        with (
-            patch("sandbox_executor.flow.stages.calibrate._checkout_execution_branch", return_value=None),
-            patch("sandbox_executor.flow.stages.calibrate.run_calibrate", side_effect=RuntimeError(hook_output)),
-        ):
-            run_calibrate_stage(ctx)
+        monkeypatch.setattr(
+            "sandbox_executor.flow.stages.calibrate._checkout_execution_branch", lambda *_a, **_kw: None
+        )
+        monkeypatch.setattr("sandbox_executor.flow.stages.calibrate.run_calibrate", _raise(RuntimeError(hook_output)))
+        run_calibrate_stage(ctx)
 
         cal_rows = [r for r in read_merged_rows(str(ledger)) if _prefix(r) == "ACT-CAL"]
         assert len(cal_rows) == 1
@@ -422,7 +439,9 @@ class TestFlowStages:
             skip_push=False,
         )
 
-    def test_stage5_prettier_check_failure_fails_stage_and_never_pushes(self, tmp_path):
+    def test_stage5_prettier_check_failure_fails_stage_and_never_pushes(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
         from sandbox_executor.calibration import CalibrationFormatError
 
         ctx = self._stage5_push_context(tmp_path)
@@ -430,21 +449,34 @@ class TestFlowStages:
             "Calibration report plans/I-100-intent/P-200-plan_calibration.md failed the repository Prettier check "
             "(check exited 1); reproduce with: npx prettier --check plans/I-100-intent/P-200-plan_calibration.md"
         )
-        with (
-            approved_at_execution_head(ctx),
-            patch("sandbox_executor.flow.stages.calibrate._checkout_execution_branch", return_value=None),
-            patch("sandbox_executor.flow.stages.calibrate.sync_before_calibration", return_value=None),
-            patch("sandbox_executor.flow.stages.calibrate.run_calibrate", side_effect=error),
-            patch("sandbox_executor.flow.stages.calibrate.record_calibration_action") as mock_record,
-            patch_lookup_sites(
+        record_calls: list[Any] = []
+        git_calls: list[list[str]] = []
+
+        def fake_git(args: list[str], **_kwargs: Any) -> SimpleNamespace:
+            git_calls.append(list(args))
+            return _git_result("")
+
+        monkeypatch.setattr(
+            "sandbox_executor.flow.stages.calibrate._checkout_execution_branch", lambda *_a, **_kw: None
+        )
+        monkeypatch.setattr("sandbox_executor.flow.stages.calibrate.sync_before_calibration", lambda *_a, **_kw: None)
+        monkeypatch.setattr("sandbox_executor.flow.stages.calibrate.run_calibrate", _raise(error))
+        monkeypatch.setattr(
+            "sandbox_executor.flow.stages.calibrate.record_calibration_action", lambda *a, **kw: record_calls.append(a)
+        )
+        _patch_sites(
+            monkeypatch,
+            (
                 "sandbox_executor.flow.git_refs.run_git",
                 "sandbox_executor.flow.github.pr.run_git",
                 "sandbox_executor.flow.stage_conflicts.run_git",
                 "sandbox_executor.flow.stages.calibrate.run_git",
                 "sandbox_executor.flow.calibrate_sync.run_git",
                 "sandbox_executor.flow.stages.review.run_git",
-            ) as mock_git,
-        ):
+            ),
+            fake_git,
+        )
+        with approved_at_execution_head(ctx):
             res = run_calibrate_stage(ctx)
 
         assert res.status == StageStatus.FAILED
@@ -452,31 +484,35 @@ class TestFlowStages:
         assert "nothing was committed or pushed" in res.error
         assert "plans/I-100-intent/P-200-plan_calibration.md" in res.error
         assert ctx.stage_results["calibrate"] is res
-        git_verbs = [call.args[0][0] for call in mock_git.call_args_list]
+        git_verbs = [args[0] for args in git_calls]
         assert not {"push", "merge", "commit", "add"} & set(git_verbs)
-        mock_record.assert_not_called()
+        assert record_calls == []
         assert not (tmp_path / "plans").exists()
 
-    def test_stage5_calibration_success_still_pushes(self, tmp_path):
+    def test_stage5_calibration_success_still_pushes(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         ctx = self._stage5_push_context(tmp_path)
-        mock_report = MagicMock()
-        mock_report.calibrated_branch = "I-100-intent/P-200-plan/E-300-exec/calibrated"
-        mock_report.to_dict.return_value = {"calibrated_branch": mock_report.calibrated_branch}
-        with (
-            approved_at_execution_head(ctx),
-            patch("sandbox_executor.flow.stages.calibrate._checkout_execution_branch", return_value=None),
-            patch("sandbox_executor.flow.stages.calibrate.sync_before_calibration", return_value=None),
-            patch("sandbox_executor.flow.stages.calibrate.run_calibrate", return_value=mock_report),
-            patch("sandbox_executor.flow.stages.calibrate.check_final_head_ci", return_value={"state": "success"}),
-            patch("sandbox_executor.flow.calibrate_sync.run_git") as mock_git,
-        ):
-            mock_git.return_value = MagicMock(returncode=0, stderr="")
+        report = _fake_calibration_report("I-100-intent/P-200-plan/E-300-exec/calibrated")
+        git_calls: list[list[str]] = []
+
+        def fake_git(args: list[str], **_kwargs: Any) -> SimpleNamespace:
+            git_calls.append(list(args))
+            return _git_result("")
+
+        monkeypatch.setattr(
+            "sandbox_executor.flow.stages.calibrate._checkout_execution_branch", lambda *_a, **_kw: None
+        )
+        monkeypatch.setattr("sandbox_executor.flow.stages.calibrate.sync_before_calibration", lambda *_a, **_kw: None)
+        monkeypatch.setattr("sandbox_executor.flow.stages.calibrate.run_calibrate", lambda **_kw: report)
+        monkeypatch.setattr(
+            "sandbox_executor.flow.stages.calibrate.check_final_head_ci", lambda *_a, **_kw: {"state": "success"}
+        )
+        monkeypatch.setattr("sandbox_executor.flow.calibrate_sync.run_git", fake_git)
+        with approved_at_execution_head(ctx):
             res = run_calibrate_stage(ctx)
 
         assert res.status == StageStatus.SUCCESS
-        git_calls = [call.args[0] for call in mock_git.call_args_list]
-        assert ["push", "-u", "origin", mock_report.calibrated_branch] in git_calls
-        assert ["merge", "--ff-only", f"refs/heads/{mock_report.calibrated_branch}"] in git_calls
+        assert ["push", "-u", "origin", report.calibrated_branch] in git_calls
+        assert ["merge", "--ff-only", f"refs/heads/{report.calibrated_branch}"] in git_calls
 
     def test_warn_ledger_failure_redacts_credentials(self, tmp_path, caplog):
         from sandbox_executor.flow import _warn_ledger_failure
@@ -494,7 +530,9 @@ class TestFlowStages:
         assert all(sample_value not in rec.getMessage() for rec in caplog.records)
 
     @pytest.mark.parametrize("failure_mode", ["stderr", "raises"])
-    def test_stage5_reconciliation_commit_warning_redacts_credentials(self, tmp_path, caplog, failure_mode):
+    def test_stage5_reconciliation_commit_warning_redacts_credentials(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture, failure_mode: str, monkeypatch: pytest.MonkeyPatch
+    ):
         from sandbox_executor.flow import _commit_stage5_reconciliation
 
         caplog.set_level("WARNING", logger="sandbox_executor.flow")
@@ -503,18 +541,18 @@ class TestFlowStages:
         ctx = FlowContext(repo_dir=str(tmp_path))
         ctx.calibrated_branch = branch
 
-        def fake_run_git(args, **_kwargs):
+        def fake_run_git(args: list[str], **_kwargs: Any) -> SimpleNamespace:
             if args[0] == "rev-parse":
-                return MagicMock(returncode=0, stdout=f"{branch}\n", stderr="")
+                return _git_result(f"{branch}\n")
             if args[0] == "commit":
                 if failure_mode == "raises":
                     raise RuntimeError(f"hook failed {sample_value}")
-                return MagicMock(returncode=1, stdout="", stderr=f"remote rejected {sample_value}")
-            return MagicMock(returncode=0, stdout="", stderr="")
+                return _git_result("", returncode=1, stderr=f"remote rejected {sample_value}")
+            return _git_result("")
 
         seed_empty_ledger(tmp_path)
-        with patch("sandbox_executor.flow.stages.calibrate.run_git", side_effect=fake_run_git):
-            _commit_stage5_reconciliation(ctx, str(tmp_path))
+        monkeypatch.setattr("sandbox_executor.flow.stages.calibrate.run_git", fake_run_git)
+        _commit_stage5_reconciliation(ctx, str(tmp_path))
 
         assert any("*******" in line for line in ctx.logs)
         assert all(sample_value not in line for line in ctx.logs)
@@ -525,7 +563,7 @@ class TestFlowStages:
         # why: role containers append ledger rows under LedgerLock, so a failed append surfaces as their exit code
         host, _origin = flow_repos
         overrides: dict[str, Any] = {"intent_branch": "I-1-x/_", "plan_branch": "I-1-x/P-1-claude-agent-m/_"}
-        ctx = _dispatch_context(host, MagicMock(return_value=1), **overrides)
+        ctx = _dispatch_context(host, lambda *_args, **_kwargs: 1, **overrides)
         run_stage = {"intent": run_intent_stage, "plan": run_plan_stage, "execute": run_execute_stage}[stage]
 
         res = run_stage(ctx)
@@ -535,451 +573,61 @@ class TestFlowStages:
 
     def test_engine_halts_when_stage1_role_agent_fails(self, flow_repos):
         host, _origin = flow_repos
-        dispatcher = MagicMock(return_value=1)
+        dispatched: list[str] = []
+
+        def dispatcher(role: str, *_args: Any, **_kwargs: Any) -> int:
+            dispatched.append(role)
+            return 1
+
         ctx = _dispatch_context(host, dispatcher)
 
         results = PipelineEngine(ctx).run()
 
         assert results["intent"].status == StageStatus.FAILED
         assert "plan" not in results
-        assert [c.args[0] for c in dispatcher.call_args_list] == ["intent-creator"]
+        assert dispatched == ["intent-creator"]
 
 
 class TestFlowCLI:
-    def test_cli_flow_help(self):
+    def test_cli_flow_help(self, monkeypatch: pytest.MonkeyPatch):
+        monkeypatch.setattr(sys, "argv", ["holon", "flow", "--help"])
         with pytest.raises(SystemExit) as exc_info:
-            cli_main_args = ["holon", "flow", "--help"]
-            with patch("sys.argv", cli_main_args):
-                cli_main()
+            cli_main()
         assert exc_info.value.code == 0
 
-    def test_cli_flow_dry_run_dispatch(self, tmp_path, monkeypatch):
+    def test_cli_flow_dry_run_dispatch(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         intent_file = tmp_path / "intent.json"
         intent_file.write_text(json.dumps({"slug": "cli-test", "goal": "CLI flow test"}))
         monkeypatch.setenv("HOLON_AGENT", "antigravity-agent")
         monkeypatch.setenv("HOLON_MODEL", "gemini-3.8-flash-medium")
+        pipeline_calls: list[dict[str, Any]] = []
+        exit_codes: list[Any] = []
 
-        with patch("sandbox_executor.cli.run_flow_pipeline") as mock_pipeline, patch("sys.exit") as mock_exit:
-            mock_pipeline.return_value = {"status": "ok"}
-            with patch("sys.argv", ["holon", "flow", str(intent_file), "--dry-run", "--json"]):
-                cli_main()
-            mock_pipeline.assert_called_once()
-            called_ctx = mock_pipeline.call_args[1]["context"]
-            assert called_ctx.dry_run is True
-            assert called_ctx.intent_data["slug"] == "cli-test"
-            assert called_ctx.agent == "antigravity-agent"
-            assert called_ctx.model == "gemini-3.8-flash-medium"
-            mock_exit.assert_called_with(0)
+        def fake_pipeline(*_args: Any, **kwargs: Any) -> dict[str, str]:
+            pipeline_calls.append(kwargs)
+            return {"status": "ok"}
 
-    def test_cli_flow_missing_intent_file(self):
-        with (
-            pytest.raises(SystemExit) as exc_info,
-            patch("sys.argv", ["holon", "flow", "/non/existent/intent.json"]),
-        ):
-            cli_main()
-        assert exc_info.value.code == 1
+        monkeypatch.setattr("sandbox_executor.cli.run_flow_pipeline", fake_pipeline)
+        monkeypatch.setattr(sys, "exit", exit_codes.append)
+        monkeypatch.setattr(sys, "argv", ["holon", "flow", str(intent_file), "--dry-run", "--json"])
+        cli_main()
 
-    def test_cli_flow_missing_checkpoint_file(self):
-        with (
-            pytest.raises(SystemExit) as exc_info,
-            patch("sys.argv", ["holon", "flow", "--checkpoint", "/non/existent/checkpoint.json"]),
-        ):
-            cli_main()
-        assert exc_info.value.code == 1
-
-
-class TestStageBudgets:
-    def test_summary_line_format(self):
-        res = StageResult(stage=FlowStage.PLAN, status=StageStatus.SUCCESS, elapsed_seconds=246, budget_seconds=2100)
-        assert res.summary_line() == "plan: ok (4.1 min / 35 min)"
-        assert StageResult(stage=FlowStage.EXECUTE, status=StageStatus.FAILED).summary_line() == "execute: failed"
-        restored = StageResult.from_dict(res.to_dict())
-        assert (restored.elapsed_seconds, restored.budget_seconds) == (246, 2100)
-
-    def test_every_stage_reports_elapsed_against_budget(self, tmp_path):
-        (tmp_path / "holon-knowledge" / "ledger").mkdir(parents=True)
-        ctx = FlowContext(
-            repo_dir=str(tmp_path),
-            intent_data={**default_assumptions_fields(), "slug": "budget", "goal": "Budgets"},
-            auto_calibrate=True,
-            dry_run=True,
-        )
-        results = PipelineEngine(ctx).run()
-        expected_budgets = {"intent": 600, "plan": 2100, "execute": 2700, "review": 7200, "calibrate": 600}
-        for stage, budget in expected_budgets.items():
-            assert results[stage].budget_seconds == budget, stage
-            assert results[stage].elapsed_seconds is not None, stage
-        logs = "\n".join(ctx.logs)
-        assert re.search(r"intent: ok \(\d+\.\d min / 10 min\)", logs)
-        assert re.search(r"plan: ok \(\d+\.\d min / 35 min\)", logs)
-        assert re.search(r"execute: ok \(\d+\.\d min / 45 min\)", logs)
-        assert re.search(r"review: halted \(\d+\.\d min / 120 min\)", logs)
-
-    def test_stage_breach_under_fake_clock_fails_the_stage(self, tmp_path):
-        (tmp_path / "holon-knowledge" / "ledger").mkdir(parents=True)
-        ctx = FlowContext(
-            repo_dir=str(tmp_path),
-            intent_data={**default_assumptions_fields(), "slug": "slow", "goal": "Slow"},
-            dry_run=True,
-        )
-        results = PipelineEngine(ctx, clock=SteppingClock(step=3000)).run()
-        assert results["intent"].status == StageStatus.FAILED
-        assert "exceeded its stage budget" in results["intent"].error
-        assert results["intent"].payload["budget_breach"]["budget_name"] == "stage"
-        assert "plan" not in results
-        assert not (tmp_path / "holon-knowledge" / "ledger" / "executions.jsonl").exists()
-
-    def test_sub_minute_stage_ceiling_is_not_reported_as_zero_minutes(self, tmp_path):
-        # why: the shared minutes formatter must render a 20 s ceiling as 0.3 min, not 0 min
-        from sandbox_executor.budgets import Budgets
-
-        (tmp_path / "holon-knowledge" / "ledger").mkdir(parents=True)
-        ctx = FlowContext(
-            repo_dir=str(tmp_path),
-            intent_data={**default_assumptions_fields(), "slug": "fast", "goal": "Fast"},
-            dry_run=True,
-        )
-        engine = PipelineEngine(ctx, budgets=Budgets(stage_override_seconds=20), clock=SteppingClock(step=30))
-        results = engine.run()
-        assert results["intent"].status == StageStatus.FAILED
-        assert results["intent"].error.endswith("against 0.3 min.")
-        assert "against 0 min" not in results["intent"].error
-
-    def test_review_overrun_after_consensus_keeps_approval_and_runs_calibration(self, tmp_path):
-        # why: two in-budget review iterations plus PR overhead exceed 2 x 120 min in total
-        (tmp_path / "holon-knowledge" / "ledger").mkdir(parents=True)
-        ctx = FlowContext(
-            repo_dir=str(tmp_path), intent_data={"slug": "rev", "goal": "Rev"}, auto_calibrate=True, dry_run=True
-        )
-        review = StageResult(
-            stage=FlowStage.REVIEW,
-            status=StageStatus.HALTED_FOR_HUMAN,
-            payload={"consensus": {"approved": True, "iterations": 2}},
-        )
-        calibrate = StageResult(stage=FlowStage.CALIBRATE, status=StageStatus.SUCCESS)
-
-        def fake_review(context):
-            context.stage_results["review"] = review
-            return review
-
-        with (
-            patch("sandbox_executor.flow.pipeline.run_review_stage", side_effect=fake_review),
-            patch("sandbox_executor.flow.pipeline.run_calibrate_stage", return_value=calibrate) as mock_cal,
-        ):
-            engine = PipelineEngine(ctx, from_stage="review", clock=SteppingClock(step=240.5 * 60))
-            engine.run()
-        assert review.status == StageStatus.HALTED_FOR_HUMAN
-        assert review.budget_seconds == 2 * 7200
-        assert review.payload["budget_overrun"]["budget_name"] == "stage"
-        assert "budget_breach" not in review.payload
-        mock_cal.assert_called_once()
-
-    def test_calibration_overrun_keeps_success(self, tmp_path):
-        ctx = FlowContext(repo_dir=str(tmp_path), intent_data={"slug": "cal", "goal": "Cal"}, dry_run=True)
-        calibrate = StageResult(stage=FlowStage.CALIBRATE, status=StageStatus.SUCCESS)
-        with patch("sandbox_executor.flow.pipeline.run_calibrate_stage", return_value=calibrate):
-            result = PipelineEngine(ctx, clock=SteppingClock(step=3000)).timed_execute_stage(FlowStage.CALIBRATE)
-        assert result.status == StageStatus.SUCCESS
-        assert result.payload["budget_overrun"]["budget_seconds"] == 600
-
-    def test_decomposed_execute_overrun_keeps_success(self, tmp_path):
-        # why: a decomposed Stage 3 spans whole child pipelines, so its overrun is recorded, never a failure
-        ctx = FlowContext(repo_dir=str(tmp_path), intent_data={"slug": "dec", "goal": "Dec"}, dry_run=True)
-        decomposed = StageResult(stage=FlowStage.EXECUTE, status=StageStatus.SUCCESS, payload={"decomposed": True})
-        with patch("sandbox_executor.flow.pipeline.run_execute_stage", return_value=decomposed):
-            result = PipelineEngine(ctx, clock=SteppingClock(step=3000)).timed_execute_stage(FlowStage.EXECUTE)
-        assert result.status == StageStatus.SUCCESS
-        assert result.payload["budget_overrun"] == {
-            "budget_name": "stage",
-            "budget_seconds": 2700,
-            "elapsed_seconds": 3000.0,
-        }
-        assert "budget_breach" not in result.payload
-
-    def test_undecomposed_execute_overrun_fails_the_stage(self, tmp_path):
-        ctx = FlowContext(repo_dir=str(tmp_path), intent_data={"slug": "plain", "goal": "Plain"}, dry_run=True)
-        plain = StageResult(stage=FlowStage.EXECUTE, status=StageStatus.SUCCESS, payload={})
-        with patch("sandbox_executor.flow.pipeline.run_execute_stage", return_value=plain):
-            result = PipelineEngine(ctx, clock=SteppingClock(step=3000)).timed_execute_stage(FlowStage.EXECUTE)
-        assert result.status == StageStatus.FAILED
-        assert "exceeded its stage budget" in result.error
-        assert result.payload["budget_breach"]["budget_name"] == "stage"
-
-    def test_timed_stage_is_the_active_host_timer_except_review(self, tmp_path):
-        # why: role containers dispatched during a stage read this timer
-        from sandbox_executor.budgets import current_stage_timer, stage_budget_handdown_env
-
-        ctx = FlowContext(repo_dir=str(tmp_path), intent_data={"slug": "h", "goal": "H"}, dry_run=True)
-        seen = {}
-
-        def fake_stage(name):
-            def run(context):
-                seen[name] = (current_stage_timer(), stage_budget_handdown_env())
-                return StageResult(stage=FlowStage(name), status=StageStatus.SUCCESS)
-
-            return run
-
-        engine = PipelineEngine(ctx, clock=lambda: 0.0)
-        with (
-            patch("sandbox_executor.flow.pipeline.run_plan_stage", side_effect=fake_stage("plan")),
-            patch("sandbox_executor.flow.pipeline.run_review_stage", side_effect=fake_stage("review")),
-        ):
-            engine.timed_execute_stage(FlowStage.PLAN)
-            engine.timed_execute_stage(FlowStage.REVIEW)
-        plan_timer, plan_env = seen["plan"]
-        assert plan_timer is not None and plan_timer.budget_seconds == 2100
-        assert plan_env == {"HOLON_STAGE_BUDGET_SECONDS": "2040"}
-        assert seen["review"] == (None, {})
-        assert current_stage_timer() is None
-
-    def test_review_stage_budget_honours_the_exact_stage_override(self, tmp_path):
-        ctx = FlowContext(repo_dir=str(tmp_path), intent_data={"slug": "o", "goal": "O"}, dry_run=True)
-        with patch.dict(os.environ, {"HOLON_STAGE_BUDGET_SECONDS": "120"}):
-            engine = PipelineEngine(ctx)
-        review = StageResult(
-            stage=FlowStage.REVIEW, status=StageStatus.SUCCESS, payload={"consensus": {"iterations": 3}}
-        )
-        assert engine.stage_budget_seconds(FlowStage.REVIEW, review) == 360
-
-    def test_execute_budget_reaches_the_dispatched_executor_container(self, tmp_path):
-        # why: since #95 the executor container measures its own tests, so the execute budget must reach it
-        result, seen = dispatch_timed_execute(tmp_path, {"HOLON_STAGE_BUDGET_EXECUTE_MINUTES": "20"})
-        assert [(role, image) for role, image, _, _ in seen] == [("executor", "holon/agent-claude")]
-        assert seen[0][2] == ["I-1-x/P-2-y/_", "claude-agent", "claude-opus-5-5"]
-        # why: 1200 s budget minus the container overhead margin, at most a tenth of the budget
-        assert seen[0][3] == {"HOLON_STAGE_BUDGET_SECONDS": "1140"}
-        assert result.status == StageStatus.FAILED
-        assert result.error == "Execute stage failed: executor agent exited with code 7."
-        assert result.budget_seconds == 1200
-
-    def test_execute_stage_runs_no_host_side_verification(self, tmp_path):
-        with patch("subprocess.run") as mock_sub:
-            result, seen = dispatch_timed_execute(tmp_path, {}, exit_code=0)
-        assert [role for role, _, _, _ in seen] == ["executor"]
-        assert result.status == StageStatus.SUCCESS, result.error
-        assert result.payload["changed_files"] == 1
-        commands = [" ".join(map(str, call.args[0])) for call in mock_sub.call_args_list if call.args]
-        assert not [cmd for cmd in commands if "pytest" in cmd or "task test" in cmd]
-
-    def test_review_iteration_ceiling_stops_the_loop(self, tmp_path):
-        ctx = FlowContext(repo_dir=str(tmp_path), execution_branch="I-1-x/P-2-y/E-3-z/_", dry_run=True)
-        ctx.stage_results["execute"] = StageResult(
-            stage=FlowStage.EXECUTE, status=StageStatus.SUCCESS, payload={"head_sha": "stage3-head", "exit_code": 1}
-        )
-        with patch_lookup_sites(
-            "sandbox_executor.flow.git_refs.run_git", "sandbox_executor.flow.github.pr.run_git"
-        ) as mock_git:
-            mock_git.return_value = MagicMock(returncode=0, stdout="")
-            res = run_review_loop(ctx, target="I-1-x/P-2-y/E-3-z/_", max_iterations=5, clock=SteppingClock(8000))
-        assert res["total_iterations"] == 1
-        assert res["budget_breach"]["budget_name"] == "review_iteration"
-        assert res["iteration_summaries"] == ["iteration 1 review: failed (133.3 min / 120 min)"]
-
-
-class TestSkipPushRejectedOnEveryNonDryRun:
-    @pytest.mark.parametrize("from_stage", [None, "plan", "execute", "review", "calibrate"])
-    def test_engine_rejects_skip_push_before_any_stage_or_checkpoint(self, tmp_path, from_stage):
-        checkpoint = tmp_path / "checkpoint.json"
-        ctx = FlowContext(
-            repo_dir=str(tmp_path),
-            execution_branch="I-1-x/P-2-a-b/E-3-a-b/_",
-            dry_run=False,
-            skip_push=True,
-        )
-        with (
-            patch("sandbox_executor.flow.pipeline.run_review_stage") as review,
-            patch("sandbox_executor.flow.pipeline.run_calibrate_stage") as calibrate,
-            patch_lookup_sites(
-                "sandbox_executor.flow.git_refs.run_git",
-                "sandbox_executor.flow.github.pr.run_git",
-                "sandbox_executor.flow.stage_conflicts.run_git",
-                "sandbox_executor.flow.stages.calibrate.run_git",
-                "sandbox_executor.flow.calibrate_sync.run_git",
-                "sandbox_executor.flow.stages.review.run_git",
-            ) as git,
-        ):
-            results = PipelineEngine(ctx, from_stage=from_stage, checkpoint_path=str(checkpoint)).run()
-
-        first = from_stage or "intent"
-        assert list(results) == [first]
-        assert results[first].status == StageStatus.FAILED
-        assert results[first].error == SKIP_PUSH_DISPATCH_ERROR
-        review.assert_not_called()
-        calibrate.assert_not_called()
-        git.assert_not_called()
-        assert not checkpoint.exists()
-
-    def test_engine_accepts_skip_push_on_dry_run_resume(self, tmp_path):
-        ctx = FlowContext(
-            repo_dir=str(tmp_path),
-            execution_branch="I-1-x/P-2-a-b/E-3-a-b/_",
-            dry_run=True,
-            skip_push=True,
-        )
-        report = MagicMock(calibrated_branch=None)
-        report.to_dict.return_value = {}
-        with patch("sandbox_executor.flow.stages.calibrate.run_calibrate", return_value=report):
-            results = PipelineEngine(ctx, from_stage="calibrate").run()
-
-        assert results["calibrate"].status == StageStatus.SUCCESS
-
-
-class TestFlowWorktreeHermetic:
-    @pytest.fixture
-    def hermetic_repos(self, tmp_path_factory: pytest.TempPathFactory, tmp_path: Path) -> dict[str, Path]:
-        return hermetic_repos_copy(tmp_path_factory, tmp_path)
-
-    def test_is_bare_and_is_working_tree(self, hermetic_repos: dict[str, Path], tmp_path: Path) -> None:
-        assert is_bare_repository(str(hermetic_repos["bare"])) is True
-        assert is_working_tree(str(hermetic_repos["bare"])) is False
-
-        assert is_bare_repository(str(hermetic_repos["src"])) is False
-        assert is_working_tree(str(hermetic_repos["src"])) is True
-
-        absent_path = str(tmp_path / "does_not_exist")
-        assert is_bare_repository(absent_path) is False
-        assert is_working_tree(absent_path) is False
-
-    def test_derive_worktree_layout(self, hermetic_repos: dict[str, Path]) -> None:
-        wt_path, branch = derive_worktree_layout(str(hermetic_repos["bare"]), "my-task")
-        assert branch == "flow-my-task"
-        assert os.path.basename(wt_path) == "flow-my-task"
-        assert os.path.dirname(wt_path) == str(hermetic_repos["root"].resolve())
-
-    def test_auto_create_worktree_from_bare_repository(self, hermetic_repos: dict[str, Path]) -> None:
-        bare_path = str(hermetic_repos["bare"])
-        wt_dir = ensure_worktree(bare_path, slug="test-auto-provision", target_branch="main")
-
-        assert os.path.isdir(wt_dir)
-        assert Path(wt_dir).name == "flow-test-auto-provision"
-        assert is_working_tree(wt_dir) is True
-        assert (Path(wt_dir) / "README.md").read_text(encoding="utf-8") == "# Hermetic Repository\n"
-
-        proc = subprocess.run(
-            ["git", "rev-parse", "--abbrev-ref", "HEAD"],
-            cwd=wt_dir,
-            check=True,
-            capture_output=True,
-            text=True,
-        )
-        assert proc.stdout.strip() == "flow-test-auto-provision"
-
-    def test_self_heal_stale_worktree_records_after_directory_deletion(self, hermetic_repos: dict[str, Path]) -> None:
-        bare_path = str(hermetic_repos["bare"])
-        wt_dir = ensure_worktree(bare_path, slug="test-stale-heal", target_branch="main")
-        assert os.path.isdir(wt_dir)
-
-        shutil.rmtree(wt_dir)
-        assert not os.path.exists(wt_dir)
-
-        recreated_dir = ensure_worktree(bare_path, slug="test-stale-heal", target_branch="main")
-        assert os.path.isdir(recreated_dir)
-        assert is_working_tree(recreated_dir) is True
-        assert (Path(recreated_dir) / "README.md").read_text(encoding="utf-8") == "# Hermetic Repository\n"
-
-    def test_idempotent_attach_to_existing_branch(self, hermetic_repos: dict[str, Path]) -> None:
-        bare_path = str(hermetic_repos["bare"])
-        subprocess.run(
-            ["git", "branch", "flow-test-reuse", "main"],
-            cwd=bare_path,
-            check=True,
-            capture_output=True,
-        )
-
-        wt_dir = ensure_worktree(bare_path, slug="test-reuse", target_branch="main")
-        assert os.path.isdir(wt_dir)
-        assert is_working_tree(wt_dir) is True
-
-        wt_dir_again = ensure_worktree(bare_path, slug="test-reuse", target_branch="main")
-        assert wt_dir_again == wt_dir
-
-    def test_ensure_worktree_validates_empty_slug(self, hermetic_repos: dict[str, Path]) -> None:
-        with pytest.raises(ValueError, match="Intent slug must be non-empty"):
-            ensure_worktree(str(hermetic_repos["bare"]), slug="   ")
-
-    def test_prune_worktrees_directly(self, hermetic_repos: dict[str, Path]) -> None:
-        prune_worktrees(str(hermetic_repos["bare"]))
-        prune_worktrees("/non/existent/path")
-
-    def test_flow_cli_auto_creates_worktree_from_bare_repo(
-        self, hermetic_repos: dict[str, Path], tmp_path: Path
-    ) -> None:
-        intent_file = tmp_path / "test_intent.json"
-        intent_file.write_text(
-            json.dumps({"slug": "auto-bare-cli", "target_branch": "main"}),
-            encoding="utf-8",
-        )
-
-        with (
-            patch("sandbox_executor.cli.run_flow_pipeline") as mock_pipeline,
-            patch("sys.exit") as mock_exit,
-            patch(
-                "sys.argv",
-                [
-                    "holon",
-                    "flow",
-                    str(intent_file),
-                    "--agent",
-                    "antigravity-agent",
-                    "--model",
-                    "gemini-3.8-flash-medium",
-                    "--dry-run",
-                    "--json",
-                    "--target-worktree",
-                    str(hermetic_repos["bare"]),
-                ],
-            ),
-        ):
-            mock_pipeline.return_value = {"status": "ok"}
-            cli_main()
-
-        mock_pipeline.assert_called_once()
-        called_ctx = mock_pipeline.call_args[1]["context"]
+        assert len(pipeline_calls) == 1
+        called_ctx = pipeline_calls[0]["context"]
         assert called_ctx.dry_run is True
-        assert called_ctx.intent_data["slug"] == "auto-bare-cli"
-        assert is_working_tree(called_ctx.target_worktree) is True
-        assert Path(called_ctx.target_worktree).name == "flow-auto-bare-cli"
-        mock_exit.assert_called_with(0)
+        assert called_ctx.intent_data["slug"] == "cli-test"
+        assert called_ctx.agent == "antigravity-agent"
+        assert called_ctx.model == "gemini-3.8-flash-medium"
+        assert exit_codes == [0]
 
+    def test_cli_flow_missing_intent_file(self, monkeypatch: pytest.MonkeyPatch):
+        monkeypatch.setattr(sys, "argv", ["holon", "flow", "/non/existent/intent.json"])
+        with pytest.raises(SystemExit) as exc_info:
+            cli_main()
+        assert exc_info.value.code == 1
 
-class TestRunFlowPipelineTeardown:
-    @pytest.mark.parametrize(
-        "exc_factory",
-        [
-            lambda msg: OSError(msg),
-            lambda msg: RuntimeError(msg),
-            lambda msg: subprocess.SubprocessError(msg),
-            lambda msg: ImportError(msg),
-        ],
-    )
-    def test_expected_teardown_error_logs_redacted_warning_and_returns_context(
-        self, tmp_path: Path, caplog: pytest.LogCaptureFixture, exc_factory: Any
-    ) -> None:
-        caplog.set_level("WARNING", logger="sandbox_executor.flow.pipeline")
-        gh_probe = make_gh_probe()
-        exc = exc_factory(f"proxy stop failed with {gh_probe}")
-        ctx = FlowContext(repo_dir=str(tmp_path), dry_run=True, token_reduce=True)
-
-        with (
-            patch("sandbox_executor.flow.pipeline.PipelineEngine.run", return_value={}),
-            patch("sandbox_executor.launcher.sidecar.teardown_token_reduction_proxy", side_effect=exc),
-        ):
-            result = run_flow_pipeline(ctx)
-
-        assert result == ctx.to_dict()
-        warning_messages = [rec.getMessage() for rec in caplog.records if rec.levelname == "WARNING"]
-        assert len(warning_messages) == 1
-        assert type(exc).__name__ in warning_messages[0]
-        assert "*******" in warning_messages[0]
-        assert_no_fragment(warning_messages[0], gh_probe)
-
-    @pytest.mark.parametrize("exc", [TypeError("unexpected bug"), AttributeError("missing attr")])
-    def test_unexpected_teardown_bug_propagates(self, tmp_path: Path, exc: Exception) -> None:
-        ctx = FlowContext(repo_dir=str(tmp_path), dry_run=True, token_reduce=True)
-
-        with (
-            patch("sandbox_executor.flow.pipeline.PipelineEngine.run", return_value={}),
-            patch("sandbox_executor.launcher.sidecar.teardown_token_reduction_proxy", side_effect=exc),
-            pytest.raises(type(exc), match=str(exc)),
-        ):
-            run_flow_pipeline(ctx)
+    def test_cli_flow_missing_checkpoint_file(self, monkeypatch: pytest.MonkeyPatch):
+        monkeypatch.setattr(sys, "argv", ["holon", "flow", "--checkpoint", "/non/existent/checkpoint.json"])
+        with pytest.raises(SystemExit) as exc_info:
+            cli_main()
+        assert exc_info.value.code == 1

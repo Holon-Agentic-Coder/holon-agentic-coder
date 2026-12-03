@@ -3,12 +3,12 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 from pathlib import Path
-from unittest.mock import MagicMock, patch
 
 import pytest
-from sandbox_executor.calibration import PredictedMetrics, generate_calibration, parse_actual_metrics
+from sandbox_executor.calibration import PredictedMetrics, actual_evidence, generate_calibration, parse_actual_metrics
 from sandbox_executor.calibration_touch_set import touch_set_metrics, touch_set_report_lines
 
 _EXEC_BRANCH = "I-1-ts/P-2/E-3/_"
@@ -40,18 +40,16 @@ def test_unmeasured_diff_scores_none():
     assert touch_set_metrics(plan_row, None, ".") == _NONE
 
 
-def test_shortstat_diff_leaves_changed_paths_unmeasured():
+def test_shortstat_diff_leaves_changed_paths_unmeasured(monkeypatch):
     def fake_run(cmd, **kwargs):
         if "diff" in cmd:
-            return MagicMock(returncode=0, stdout=" 1 file changed, 2 insertions(+)", stderr="")
-        return MagicMock(returncode=1, stdout="", stderr="")
+            return subprocess.CompletedProcess(cmd, returncode=0, stdout=" 1 file changed, 2 insertions(+)", stderr="")
+        return subprocess.CompletedProcess(cmd, returncode=1, stdout="", stderr="")
 
-    with (
-        patch("os.path.exists", return_value=False),
-        patch("sandbox_executor.calibration.actual_evidence.read_git_file", return_value=None),
-        patch("subprocess.run", side_effect=fake_run),
-    ):
-        actual, meta = parse_actual_metrics("E-3", "", PredictedMetrics())
+    monkeypatch.setattr(os.path, "exists", lambda _path: False)
+    monkeypatch.setattr(actual_evidence, "read_git_file", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    actual, meta = parse_actual_metrics("E-3", "", PredictedMetrics())
     assert actual.files_changed == 1
     assert meta["changed_paths"] is None
 
@@ -92,20 +90,18 @@ def test_report_lines_without_a_touch_set_show_na():
     assert touch_set_report_lines({}) == lines
 
 
-def test_changed_paths_exclude_metadata():
+def test_changed_paths_exclude_metadata(monkeypatch):
     numstat = "3\t0\tholon-knowledge/ledger/executions.jsonl\n42\t0\texecutions/E-3.md\n20\t2\tsrc/a.py\n"
 
     def fake_run(cmd, **kwargs):
         if "diff" in cmd:
-            return MagicMock(returncode=0, stdout=numstat, stderr="")
-        return MagicMock(returncode=1, stdout="", stderr="")
+            return subprocess.CompletedProcess(cmd, returncode=0, stdout=numstat, stderr="")
+        return subprocess.CompletedProcess(cmd, returncode=1, stdout="", stderr="")
 
-    with (
-        patch("os.path.exists", return_value=False),
-        patch("sandbox_executor.calibration.actual_evidence.read_git_file", return_value=None),
-        patch("subprocess.run", side_effect=fake_run),
-    ):
-        _, meta = parse_actual_metrics("E-3", "", PredictedMetrics())
+    monkeypatch.setattr(os.path, "exists", lambda _path: False)
+    monkeypatch.setattr(actual_evidence, "read_git_file", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    _, meta = parse_actual_metrics("E-3", "", PredictedMetrics())
     assert meta["changed_paths"] == ["src/a.py"]
 
 

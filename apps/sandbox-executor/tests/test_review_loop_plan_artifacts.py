@@ -4,7 +4,6 @@ import logging
 import subprocess
 from pathlib import Path
 from typing import Any
-from unittest.mock import patch
 
 import pytest
 from sandbox_executor import plan_artifact_format
@@ -48,7 +47,11 @@ def _commit_applied_resolution(repo: Path, initial_head: str, **commit_options: 
     return _commit_resolution(str(repo), FLOW_BRANCH, 1, _applied_disposition(), options)
 
 
-def _commit_with_lint_that_checks_own_plan_fences(repo: Path, initial_head: str) -> CommitResult:
+def _commit_with_lint_that_checks_own_plan_fences(
+    repo: Path,
+    initial_head: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> CommitResult:
     real_run_cmd = review_loop.run_cmd
 
     def run_cmd_with_fence_lint(cmd: list[str], *args: Any, **kwargs: Any) -> subprocess.CompletedProcess[str]:
@@ -62,18 +65,21 @@ def _commit_with_lint_that_checks_own_plan_fences(repo: Path, initial_head: str)
             return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
         return real_run_cmd(cmd, *args, **kwargs)
 
-    with (
-        patch.object(review_loop, "check_lockfile", return_value=None),
-        patch.object(review_loop, "run_markdown_gate", return_value=MarkdownGateOutcome()),
-        patch.object(review_loop, "run_cmd", side_effect=run_cmd_with_fence_lint),
-    ):
-        return _commit_applied_resolution(repo, initial_head)
+    monkeypatch.setattr(review_loop, "check_lockfile", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(review_loop, "run_markdown_gate", lambda *_args, **_kwargs: MarkdownGateOutcome())
+    monkeypatch.setattr(review_loop, "run_cmd", run_cmd_with_fence_lint)
+    return _commit_applied_resolution(repo, initial_head)
 
 
-def test_own_plan_fence_is_formatted_before_the_pre_push_lint(flow_repo: tuple[Path, str]) -> None:
+def test_own_plan_fence_is_formatted_before_the_pre_push_lint(
+    flow_repo: tuple[Path, str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     repo, initial_head = flow_repo
 
-    updated, head_sha, lint_ok, tests_ok, err = _commit_with_lint_that_checks_own_plan_fences(repo, initial_head)
+    updated, head_sha, lint_ok, tests_ok, err = _commit_with_lint_that_checks_own_plan_fences(
+        repo, initial_head, monkeypatch
+    )
 
     assert err is None
     assert (lint_ok, tests_ok) == (True, True)
@@ -85,11 +91,14 @@ def test_own_plan_fence_is_formatted_before_the_pre_push_lint(flow_repo: tuple[P
     assert passes_ruff_format_check(OWN_REPORT, repo)
 
 
-def test_lint_stand_in_fails_without_the_formatting_step(flow_repo: tuple[Path, str]) -> None:
+def test_lint_stand_in_fails_without_the_formatting_step(
+    flow_repo: tuple[Path, str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     repo, initial_head = flow_repo
 
-    with patch.object(review_loop, "format_own_plan_artifacts", return_value=()):
-        _, head_sha, lint_ok, tests_ok, err = _commit_with_lint_that_checks_own_plan_fences(repo, initial_head)
+    monkeypatch.setattr(review_loop, "format_own_plan_artifacts", lambda *_args, **_kwargs: ())
+    _, head_sha, lint_ok, tests_ok, err = _commit_with_lint_that_checks_own_plan_fences(repo, initial_head, monkeypatch)
 
     assert (lint_ok, tests_ok) == (False, False)
     assert err is not None
@@ -98,7 +107,10 @@ def test_lint_stand_in_fails_without_the_formatting_step(flow_repo: tuple[Path, 
     assert head_sha == _git(repo, "rev-parse", "HEAD") == initial_head
 
 
-def test_markdown_gate_checks_the_formatted_own_artifacts_and_they_are_committed(flow_repo: tuple[Path, str]) -> None:
+def test_markdown_gate_checks_the_formatted_own_artifacts_and_they_are_committed(
+    flow_repo: tuple[Path, str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     repo, initial_head = flow_repo
     real_run_cmd = review_loop.run_cmd
     prettier_commands: list[list[str]] = []
@@ -115,11 +127,9 @@ def test_markdown_gate_checks_the_formatted_own_artifacts_and_they_are_committed
             return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
         return real_run_cmd(cmd, *args, **kwargs)
 
-    with (
-        patch.object(review_loop, "check_lockfile", return_value=None),
-        patch.object(review_loop, "run_cmd", side_effect=run_cmd_with_prettier_stand_in),
-    ):
-        _, head_sha, lint_ok, tests_ok, err = _commit_applied_resolution(repo, initial_head)
+    monkeypatch.setattr(review_loop, "check_lockfile", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(review_loop, "run_cmd", run_cmd_with_prettier_stand_in)
+    _, head_sha, lint_ok, tests_ok, err = _commit_applied_resolution(repo, initial_head)
 
     assert err is None
     assert (lint_ok, tests_ok) == (True, True)
@@ -130,35 +140,46 @@ def test_markdown_gate_checks_the_formatted_own_artifacts_and_they_are_committed
     assert _git(repo, "status", "--porcelain") == ""
 
 
-def test_formatting_only_change_to_own_artifacts_is_not_refused(flow_repo: tuple[Path, str]) -> None:
+def test_formatting_only_change_to_own_artifacts_is_not_refused(
+    flow_repo: tuple[Path, str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     repo, initial_head = flow_repo
     plan_artifact_format.format_own_plan_artifacts(str(repo), FLOW_BRANCH)
     assert OVERLONG_STATEMENT not in (repo / OWN_PLAN).read_text(encoding="utf-8")
     assert OVERLONG_STATEMENT not in (repo / OWN_REPORT).read_text(encoding="utf-8")
 
     assert _touch_set_commit_refusal(str(repo), TOUCH_SET) is None
-    with patch.object(review_loop, "_verify_before_push", return_value=PASSING_VERIFICATION):
-        _, head_sha, _, _, err = _commit_applied_resolution(repo, initial_head)
+    monkeypatch.setattr(review_loop, "_verify_before_push", lambda *_args, **_kwargs: PASSING_VERIFICATION)
+    _, head_sha, _, _, err = _commit_applied_resolution(repo, initial_head)
 
     assert err is None
     assert head_sha != initial_head
     assert _paths_of_head_commit(repo) == {"allowed.py", OWN_PLAN, OWN_REPORT}
 
 
-def test_other_out_of_set_path_is_still_refused_next_to_an_own_plan_change(flow_repo: tuple[Path, str]) -> None:
+def test_other_out_of_set_path_is_still_refused_next_to_an_own_plan_change(
+    flow_repo: tuple[Path, str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     repo, initial_head = flow_repo
     (repo / "outside.py").write_text("OTHER = 2\n", encoding="utf-8")
     edited_unformatted_plan = UNFORMATTED_ARTIFACT + "\nA note the resolver added.\n"
     (repo / OWN_PLAN).write_text(edited_unformatted_plan, encoding="utf-8")
+    verify_calls: list[tuple[object, ...]] = []
 
-    with patch.object(review_loop, "_verify_before_push") as verify_mock:
-        _, head_sha, lint_ok, tests_ok, err = _commit_applied_resolution(repo, initial_head)
+    def record_verify(*args: Any, **_kwargs: Any):
+        verify_calls.append(args)
+        return PASSING_VERIFICATION
+
+    monkeypatch.setattr(review_loop, "_verify_before_push", record_verify)
+    _, head_sha, lint_ok, tests_ok, err = _commit_applied_resolution(repo, initial_head)
 
     assert err is not None
     assert err.startswith("touch_set_violation")
     assert "outside.py" in err
     assert OWN_PLAN not in err
-    verify_mock.assert_not_called()
+    assert verify_calls == []
     assert (lint_ok, tests_ok) == (False, False)
     assert head_sha == _git(repo, "rev-parse", "HEAD") == initial_head
     assert (repo / OWN_PLAN).read_text(encoding="utf-8") == edited_unformatted_plan
@@ -180,16 +201,19 @@ def test_ruff_failure_on_own_artifacts_is_not_a_halt(
 ) -> None:
     repo, initial_head = flow_repo
     break_ruff(monkeypatch)
+    verify_calls: list[tuple[object, ...]] = []
 
-    with (
-        caplog.at_level(logging.WARNING, logger=plan_artifact_format.__name__),
-        patch.object(review_loop, "_verify_before_push", return_value=PASSING_VERIFICATION) as verify_mock,
-    ):
+    def record_verify(*args: Any, **_kwargs: Any):
+        verify_calls.append(args)
+        return PASSING_VERIFICATION
+
+    monkeypatch.setattr(review_loop, "_verify_before_push", record_verify)
+    with caplog.at_level(logging.WARNING, logger=plan_artifact_format.__name__):
         updated, head_sha, lint_ok, tests_ok, err = _commit_applied_resolution(repo, initial_head)
 
     assert err is None
     assert (lint_ok, tests_ok) == (True, True)
-    verify_mock.assert_called_once()
+    assert len(verify_calls) == 1
     assert head_sha == _git(repo, "rev-parse", "HEAD") != initial_head
     assert updated[0].commit_sha == head_sha
     assert _paths_of_head_commit(repo) == {"allowed.py"}
@@ -199,11 +223,14 @@ def test_ruff_failure_on_own_artifacts_is_not_a_halt(
     assert f"skipped for {OWN_REPORT}:" in warnings[1]
 
 
-def test_other_plan_files_are_left_alone_by_the_resolver(flow_repo: tuple[Path, str]) -> None:
+def test_other_plan_files_are_left_alone_by_the_resolver(
+    flow_repo: tuple[Path, str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     repo, initial_head = flow_repo
 
-    with patch.object(review_loop, "_verify_before_push", return_value=PASSING_VERIFICATION):
-        _, head_sha, _, _, err = _commit_applied_resolution(repo, initial_head)
+    monkeypatch.setattr(review_loop, "_verify_before_push", lambda *_args, **_kwargs: PASSING_VERIFICATION)
+    _, head_sha, _, _, err = _commit_applied_resolution(repo, initial_head)
 
     assert err is None
     assert head_sha != initial_head
@@ -229,15 +256,22 @@ def _no_applied_disposition(repo: Path, initial_head: str) -> CommitResult:
 
 @pytest.mark.parametrize("commit_without_effect", [_dry_run, _no_applied_disposition])
 def test_nothing_is_formatted_when_no_commit_will_be_made(
-    flow_repo: tuple[Path, str], commit_without_effect: Any
+    flow_repo: tuple[Path, str],
+    commit_without_effect: Any,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     repo, initial_head = flow_repo
+    verify_calls: list[tuple[object, ...]] = []
 
-    with patch.object(review_loop, "_verify_before_push") as verify_mock:
-        _, head_sha, _, _, err = commit_without_effect(repo, initial_head)
+    def record_verify(*args: Any, **_kwargs: Any):
+        verify_calls.append(args)
+        return PASSING_VERIFICATION
+
+    monkeypatch.setattr(review_loop, "_verify_before_push", record_verify)
+    _, head_sha, _, _, err = commit_without_effect(repo, initial_head)
 
     assert err is None
-    verify_mock.assert_not_called()
+    assert verify_calls == []
     assert head_sha == _git(repo, "rev-parse", "HEAD") == initial_head
     assert (repo / OWN_PLAN).read_text(encoding="utf-8") == UNFORMATTED_ARTIFACT
     assert (repo / OWN_REPORT).read_text(encoding="utf-8") == UNFORMATTED_ARTIFACT

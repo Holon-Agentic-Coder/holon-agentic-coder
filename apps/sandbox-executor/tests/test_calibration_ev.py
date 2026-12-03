@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import json
-import unittest
+import subprocess
+from types import SimpleNamespace
 from typing import Any
-from unittest.mock import MagicMock, patch
 
+import pytest
 from sandbox_executor.calibration import PredictedMetrics, parse_actual_metrics
 from sandbox_executor.calibration_ev import evaluate_dual_ev_outcomes
 from sandbox_executor.calibration_outcome import (
@@ -45,30 +46,29 @@ def _evaluate(rows: list[dict[str, Any]]) -> Any:
     return evaluate_dual_ev_outcomes(rows, "E-1", PLAN, IMPACT, COST)
 
 
-class TestResolvedSyncConflict(unittest.TestCase):
-    def test_resolved_conflict_converges_with_full_impact(self) -> None:
-        for resolved_status in ("halted_for_human", "approved"):
-            with self.subTest(resolved_status=resolved_status):
-                metrics = _evaluate(_conflict_flow(resolved_status=resolved_status))
-                self.assertEqual(metrics.p_success_clean, 1.0)
-                self.assertEqual(metrics.impact_clean, IMPACT)
-                self.assertEqual(metrics.p_success_with_bugs, 1.0)
-                self.assertEqual(metrics.impact_with_bugs, IMPACT)
-                self.assertEqual(metrics.ev_with_bugs, metrics.ev_clean)
-                self.assertEqual(metrics.bug_ev_drag, 0.0)
+class TestResolvedSyncConflict:
+    @pytest.mark.parametrize("resolved_status", ("halted_for_human", "approved"))
+    def test_resolved_conflict_converges_with_full_impact(self, resolved_status: str) -> None:
+        metrics = _evaluate(_conflict_flow(resolved_status=resolved_status))
+        assert metrics.p_success_clean == 1.0
+        assert metrics.impact_clean == IMPACT
+        assert metrics.p_success_with_bugs == 1.0
+        assert metrics.impact_with_bugs == IMPACT
+        assert metrics.ev_with_bugs == metrics.ev_clean
+        assert metrics.bug_ev_drag == 0.0
 
     def test_resolved_conflict_with_nonzero_exit_is_not_a_bug(self) -> None:
         metrics = _evaluate(_conflict_flow(conflict_exit_code=1))
-        self.assertEqual(metrics.p_success_with_bugs, 1.0)
-        self.assertEqual(metrics.bug_ev_drag, 0.0)
+        assert metrics.p_success_with_bugs == 1.0
+        assert metrics.bug_ev_drag == 0.0
 
 
-class TestUnresolvedSyncConflict(unittest.TestCase):
+class TestUnresolvedSyncConflict:
     def _assert_failed(self, metrics: Any) -> None:
-        self.assertEqual(metrics.p_success_clean, 0.0)
-        self.assertEqual(metrics.impact_clean, 0.0)
-        self.assertEqual(metrics.p_success_with_bugs, 0.0)
-        self.assertEqual(metrics.ev_with_bugs, -COST)
+        assert metrics.p_success_clean == 0.0
+        assert metrics.impact_clean == 0.0
+        assert metrics.p_success_with_bugs == 0.0
+        assert metrics.ev_with_bugs == -COST
 
     def test_final_conflict_with_copied_zero_exit_scores_failed(self) -> None:
         self._assert_failed(_evaluate(_conflict_flow(resolved=False)))
@@ -77,47 +77,46 @@ class TestUnresolvedSyncConflict(unittest.TestCase):
         self._assert_failed(_evaluate(_conflict_flow(conflict_exit_code=1, resolved=False)))
 
 
-class TestOrderingByInstant(unittest.TestCase):
+class TestOrderingByInstant:
     def test_offset_and_z_formats_order_by_instant_not_string(self) -> None:
         failed = _row("failed", "2026-11-20T09:00:00+00:00", execution_id="E-1", exit_code=1)
         middle = _row("failed", "2026-11-20T10:30:00+01:00", execution_id="E-1", exit_code=1)
         success = _row("success", "2026-11-20T10:00:00Z", execution_id="E-1", exit_code=0)
         rows = [success, middle, failed]
-        self.assertEqual(max(r["created_at"] for r in rows), middle["created_at"])
-        self.assertIs(latest_summary_row(rows), success)
-        self.assertEqual(_evaluate(rows).p_success_clean, 1.0)
+        assert max(r["created_at"] for r in rows) == middle["created_at"]
+        assert latest_summary_row(rows) is success
+        assert _evaluate(rows).p_success_clean == 1.0
 
     def test_revision_breaks_a_tie_at_the_same_instant(self) -> None:
         later = _row("success", "2026-11-20T10:00:00Z", exit_code=0, ledger_revision=2)
         earlier = _row("failed", "2026-11-20T10:00:00+00:00", exit_code=1, ledger_revision=1)
-        self.assertIs(latest_summary_row([later, earlier]), later)
+        assert latest_summary_row([later, earlier]) is later
 
     def test_full_tie_keeps_ledger_line_order(self) -> None:
         first = _row("failed", "2026-11-20T10:00:00Z", exit_code=1)
         second = _row("success", "2026-11-20T10:00:00Z", exit_code=0)
-        self.assertIs(latest_summary_row([first, second]), second)
+        assert latest_summary_row([first, second]) is second
 
     def test_missing_or_malformed_timestamp_sorts_earliest(self) -> None:
         dated = _row("success", "2026-11-20T10:00:00", exit_code=0)
-        self.assertLess(summary_row_order_key({"created_at": "not-a-date"}), summary_row_order_key(dated))
-        self.assertLess(summary_row_order_key({}), summary_row_order_key(dated))
-        self.assertEqual(summary_row_order_key({"ledger_revision": "x"})[1], 1)
-        self.assertIsNone(latest_summary_row([]))
+        assert summary_row_order_key({"created_at": "not-a-date"}) < summary_row_order_key(dated)
+        assert summary_row_order_key({}) < summary_row_order_key(dated)
+        assert summary_row_order_key({"ledger_revision": "x"})[1] == 1
+        assert latest_summary_row([]) is None
 
 
-class TestRealFailureStillCounts(unittest.TestCase):
-    def test_review_approval_does_not_turn_a_failed_execution_into_a_delivery(self) -> None:
-        for resolved_status in ("halted_for_human", "approved"):
-            with self.subTest(resolved_status=resolved_status):
-                rows = [
-                    _row("failed", "2026-11-20T01:00:00Z", execution_id="E-1", exit_code=1),
-                    _row(resolved_status, "2026-11-20T02:00:00Z", execution_id="REV-1"),
-                ]
-                metrics = _evaluate(rows)
-                self.assertEqual(metrics.p_success_clean, 0.0)
-                self.assertEqual(metrics.p_success_with_bugs, 0.0)
-                self.assertEqual(metrics.ev_with_bugs, -COST)
-                self.assertEqual(metrics.bug_ev_drag, 0.0)
+class TestRealFailureStillCounts:
+    @pytest.mark.parametrize("resolved_status", ("halted_for_human", "approved"))
+    def test_review_approval_does_not_turn_a_failed_execution_into_a_delivery(self, resolved_status: str) -> None:
+        rows = [
+            _row("failed", "2026-11-20T01:00:00Z", execution_id="E-1", exit_code=1),
+            _row(resolved_status, "2026-11-20T02:00:00Z", execution_id="REV-1"),
+        ]
+        metrics = _evaluate(rows)
+        assert metrics.p_success_clean == 0.0
+        assert metrics.p_success_with_bugs == 0.0
+        assert metrics.ev_with_bugs == -COST
+        assert metrics.bug_ev_drag == 0.0
 
     def test_failed_execution_attempt_after_delivery_is_a_bug(self) -> None:
         rows = [
@@ -125,9 +124,9 @@ class TestRealFailureStillCounts(unittest.TestCase):
             _row("failed", "2026-11-20T02:00:00Z", execution_id="E-2", exit_code=1, summary="3 tests failed"),
         ]
         metrics = _evaluate(rows)
-        self.assertEqual(metrics.p_success_clean, 1.0)
-        self.assertEqual(metrics.p_success_with_bugs, 0.0)
-        self.assertEqual(metrics.bug_ev_drag, IMPACT)
+        assert metrics.p_success_clean == 1.0
+        assert metrics.p_success_with_bugs == 0.0
+        assert metrics.bug_ev_drag == IMPACT
 
     def test_failed_execution_resolved_by_a_later_delivery_is_not_a_bug(self) -> None:
         rows = [
@@ -135,50 +134,50 @@ class TestRealFailureStillCounts(unittest.TestCase):
             _row("success", "2026-11-20T02:00:00Z", execution_id="E-2", exit_code=0),
         ]
         metrics = _evaluate(rows)
-        self.assertEqual(metrics.p_success_with_bugs, 1.0)
-        self.assertEqual(metrics.bug_ev_drag, 0.0)
+        assert metrics.p_success_with_bugs == 1.0
+        assert metrics.bug_ev_drag == 0.0
 
 
-class TestSupersedingRevision(unittest.TestCase):
+class TestSupersedingRevision:
     def test_later_revision_of_the_same_execution_replaces_its_success(self) -> None:
         rows = [
             _row("success", "2026-11-20T01:00:00Z", execution_id="E-1", exit_code=0, ledger_revision=1),
             _row("failed", "2026-11-20T02:00:00Z", execution_id="E-1", exit_code=1, ledger_revision=2),
         ]
         metrics = _evaluate(rows)
-        self.assertEqual(metrics.p_success_clean, 0.0)
-        self.assertEqual(metrics.bug_ev_drag, 0.0)
+        assert metrics.p_success_clean == 0.0
+        assert metrics.bug_ev_drag == 0.0
 
 
-class TestParseActualMetricsFinalRow(unittest.TestCase):
-    def test_resolved_conflict_flow_reports_success(self) -> None:
+class TestParseActualMetricsFinalRow:
+    @pytest.mark.parametrize("resolved_status", ("halted_for_human", "approved"))
+    def test_resolved_conflict_flow_reports_success(
+        self, monkeypatch: pytest.MonkeyPatch, resolved_status: str
+    ) -> None:
         predicted = PredictedMetrics(p_success=0.95, entropy=1.0, impact=IMPACT, cost=COST, learning_value=2.0, ev=46.0)
 
-        def mock_subp(cmd: list[str], **kwargs: object) -> MagicMock:
+        def fake_subprocess_run(cmd: list[str], **_kwargs: object) -> SimpleNamespace:
             if "diff" in cmd:
-                return MagicMock(returncode=0, stdout="1 file changed, 10 insertions(+), 2 deletions(-)\n")
-            return MagicMock(returncode=0, stdout="")
+                return SimpleNamespace(returncode=0, stdout="1 file changed, 10 insertions(+), 2 deletions(-)\n")
+            return SimpleNamespace(returncode=0, stdout="")
 
-        for resolved_status in ("halted_for_human", "approved"):
-            with self.subTest(resolved_status=resolved_status):
-                jsonl = "".join(json.dumps(row) + "\n" for row in _conflict_flow(resolved_status=resolved_status))
-                with (
-                    patch("sandbox_executor.calibration.actual_evidence.read_git_file", return_value=jsonl),
-                    patch("subprocess.run", side_effect=mock_subp),
-                ):
-                    actual, _meta = parse_actual_metrics("E-1", PLAN, predicted)
-                self.assertEqual(actual.p_success, 1.0)
-                self.assertEqual(actual.exit_code, 0)
-                self.assertEqual(actual.p_success_with_bugs, 1.0)
-                self.assertEqual(actual.bug_ev_drag, 0.0)
+        jsonl = "".join(json.dumps(row) + "\n" for row in _conflict_flow(resolved_status=resolved_status))
+        monkeypatch.setattr(
+            "sandbox_executor.calibration.actual_evidence.read_git_file", lambda *_args, **_kwargs: jsonl
+        )
+        monkeypatch.setattr(subprocess, "run", fake_subprocess_run)
+        actual, _meta = parse_actual_metrics("E-1", PLAN, predicted)
+        assert actual.p_success == 1.0
+        assert actual.exit_code == 0
+        assert actual.p_success_with_bugs == 1.0
+        assert actual.bug_ev_drag == 0.0
 
 
-class TestConvergedRecords(unittest.TestCase):
+class TestConvergedRecords:
     def test_converged_record_statuses(self) -> None:
-        # Both fresh 'approved' and legacy 'halted_for_human' converge
-        self.assertTrue(is_converged_record({"status": "approved"}))
-        self.assertTrue(is_converged_record({"status": "halted_for_human"}))
-        self.assertTrue(is_converged_record({"status": "success"}))
-        self.assertTrue(is_converged_record({"status": "decomposed", "integrated": True}))
-        self.assertFalse(is_converged_record({"status": "failed"}))
-        self.assertFalse(is_converged_record({"status": "sync_conflict"}))
+        assert is_converged_record({"status": "approved"})
+        assert is_converged_record({"status": "halted_for_human"})
+        assert is_converged_record({"status": "success"})
+        assert is_converged_record({"status": "decomposed", "integrated": True})
+        assert not is_converged_record({"status": "failed"})
+        assert not is_converged_record({"status": "sync_conflict"})

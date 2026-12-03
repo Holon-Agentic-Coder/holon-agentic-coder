@@ -6,7 +6,6 @@ import json
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any, ClassVar
-from unittest.mock import patch
 
 import pytest
 from sandbox_executor import flow as flow_module
@@ -61,14 +60,19 @@ class TestRecordedPlanDecision:
         assert [item["slug"] for item in decision.sub_intents] == ["add-the-parser", "add-the-cli-flag"]
         assert _origin_tip(host, str(ctx.plan_branch)) == tip
 
-    def test_recorded_decision_is_never_re_decided_from_the_plan_file(self, stage_start):
+    def test_recorded_decision_is_never_re_decided_from_the_plan_file(self, stage_start, monkeypatch):
         """A row recording ``execute`` is executed even though its plan file lists sub-intents."""
         start = _planned(stage_start, (2.0, ""), records=True)
         agents_ctx = start.ctx
-        with patch.object(plan_decision, "_git_show_text", return_value="# Plan\n" + SUB_INTENT_LIST) as show:
-            decision = plan_decision._plan_budget_decision(agents_ctx)
+        show_calls: list[tuple] = []
+        monkeypatch.setattr(
+            plan_decision,
+            "_git_show_text",
+            lambda *a, **kw: show_calls.append((a, kw)) or ("# Plan\n" + SUB_INTENT_LIST),
+        )
+        decision = plan_decision._plan_budget_decision(agents_ctx)
         assert decision is not None and decision.decision == "execute"
-        show.assert_not_called()
+        assert show_calls == []
 
     def test_corrupt_recorded_decision_raises_and_writes_nothing(self, flow_repos, tmp_path):
         host, origin = flow_repos
@@ -127,7 +131,7 @@ class TestPlanDecisionBackfill:
         assert _git(host, "rev-parse", f"refs/heads/{ctx.plan_branch}") == tip
         assert len(_git(host, "worktree", "list").splitlines()) == 1
 
-    def test_failed_back_fill_is_logged_and_the_decision_still_applies(self, stage_start):
+    def test_failed_back_fill_is_logged_and_the_decision_still_applies(self, stage_start, monkeypatch):
         start = _planned(stage_start, (12.6, ""), records=False)
         host, ctx = start.host, start.ctx
         tip = _origin_tip(host, str(ctx.plan_branch))
@@ -137,8 +141,8 @@ class TestPlanDecisionBackfill:
                 raise RuntimeError("push refused by the fixture")
             return run_git(args, **kwargs)
 
-        with patch("sandbox_executor.flow.git_refs.run_git", side_effect=refuse_push):
-            decision = plan_decision._plan_budget_decision(ctx)
+        monkeypatch.setattr("sandbox_executor.flow.git_refs.run_git", refuse_push)
+        decision = plan_decision._plan_budget_decision(ctx)
 
         assert decision is not None and decision.decision == "over_budget"
         assert (decision.entropy, decision.entropy_budget) == (12.6, 5.0)
@@ -221,7 +225,9 @@ class TestStage3ExecutesThePlanRowsDecision:
         assert agents.roles() == ["executor"]
         assert agents.intent_payloads == []
 
-    def test_decomposed_report_without_a_readable_plan_row_runs_no_child_at_the_depth_limit(self, stage_start):
+    def test_decomposed_report_without_a_readable_plan_row_runs_no_child_at_the_depth_limit(
+        self, stage_start, monkeypatch
+    ):
         # The code does not branch on the depth here, so the top-level case (identical line and branch coverage) is
         # covered by this edge case.
         spec = AgentsSpec(plans=((2.0, SUB_INTENT_LIST),), intent_extra=(("sub_intent_depth", MAX_SUB_INTENT_DEPTH),))
@@ -230,8 +236,8 @@ class TestStage3ExecutesThePlanRowsDecision:
 
         # With no pre-dispatch decision the executor's decomposed row carries no list (the plan row is the only
         # record), so the stage fails without running any child: the depth bound holds trivially.
-        with patch("sandbox_executor.flow.stages.execute._plan_budget_decision", return_value=None):
-            res = run_execute_stage(ctx)
+        monkeypatch.setattr("sandbox_executor.flow.stages.execute._plan_budget_decision", lambda *_, **__: None)
+        res = run_execute_stage(ctx)
 
         assert res.status == StageStatus.FAILED
         assert "the plan row records 'no readable decision'" in (res.error or "")
@@ -270,7 +276,6 @@ class TestStage3ExecutesThePlanRowsDecision:
 class TestPlanBudget:
     """PlanBudget owns locating the plan row, reading its decision and the one-time back-fill."""
 
-    SITE = "sandbox_executor.flow.stages.plan_decision"
     PLAN_BRANCH = "I-1-parent/P-2-agent-model/_"
 
     def _context(self) -> FlowContext:
@@ -281,18 +286,19 @@ class TestPlanBudget:
     def _row(self, **fields: Any) -> dict[str, Any]:
         return {"plan_id": "P-2-agent-model", "intent_branch": "I-1-parent/_", **fields}
 
-    def test_locate_needs_a_plan_branch(self):
-        with patch(f"{self.SITE}._resolve_branch_ref") as resolve:
-            assert plan_decision.PlanBudget.locate(FlowContext(token_reduce=False)) is None
-        resolve.assert_not_called()
+    def test_locate_needs_a_plan_branch(self, monkeypatch):
+        calls: list[tuple] = []
+        monkeypatch.setattr(plan_decision, "_resolve_branch_ref", lambda *a, **kw: calls.append((a, kw)))
+        assert plan_decision.PlanBudget.locate(FlowContext(token_reduce=False)) is None
+        assert calls == []
 
-    def test_locate_needs_a_resolvable_plan_ref(self):
-        with patch(f"{self.SITE}._resolve_branch_ref", return_value=None):
-            assert plan_decision.PlanBudget.locate(self._context()) is None
+    def test_locate_needs_a_resolvable_plan_ref(self, monkeypatch):
+        monkeypatch.setattr(plan_decision, "_resolve_branch_ref", lambda *_, **__: None)
+        assert plan_decision.PlanBudget.locate(self._context()) is None
 
-    def test_locate_names_the_plan_and_its_ref(self):
-        with patch(f"{self.SITE}._resolve_branch_ref", return_value="refs/remotes/origin/plan"):
-            budget = plan_decision.PlanBudget.locate(self._context())
+    def test_locate_names_the_plan_and_its_ref(self, monkeypatch):
+        monkeypatch.setattr(plan_decision, "_resolve_branch_ref", lambda *_, **__: "refs/remotes/origin/plan")
+        budget = plan_decision.PlanBudget.locate(self._context())
         assert budget is not None
         assert (budget.plan_branch, budget.plan_ref, budget.plan_id) == (
             self.PLAN_BRANCH,
@@ -300,33 +306,34 @@ class TestPlanBudget:
             "P-2-agent-model",
         )
 
-    def test_latest_row_is_the_newest_row_of_this_plan(self):
+    def test_latest_row_is_the_newest_row_of_this_plan(self, monkeypatch):
         budget = plan_decision.PlanBudget(self._context(), self.PLAN_BRANCH, "refs/remotes/origin/plan")
         rows = [self._row(entropy=1.0), self._row(entropy=2.0), {**self._row(entropy=3.0), "plan_id": "P-9-other"}]
-        with patch(f"{self.SITE}._read_ledger_rows", return_value=rows) as read:
-            assert budget.latest_row() == self._row(entropy=2.0)
-        read.assert_called_once_with(budget.context.target_worktree, "refs/remotes/origin/plan", "plans.jsonl")
-        with patch(f"{self.SITE}._read_ledger_rows", return_value=[]):
-            assert budget.latest_row() is None
+        reads: list[tuple] = []
+        monkeypatch.setattr(plan_decision, "_read_ledger_rows", lambda *a: reads.append(a) or rows)
+        assert budget.latest_row() == self._row(entropy=2.0)
+        assert reads == [(budget.context.target_worktree, "refs/remotes/origin/plan", "plans.jsonl")]
+        monkeypatch.setattr(plan_decision, "_read_ledger_rows", lambda *_, **__: [])
+        assert budget.latest_row() is None
 
-    def test_a_recorded_decision_is_returned_without_a_back_fill(self):
+    def test_a_recorded_decision_is_returned_without_a_back_fill(self, monkeypatch):
         recorded = should_decompose(self._row(entropy=2.0), "# Plan\n", {"entropy_budget": 5.0})
         budget = plan_decision.PlanBudget(self._context(), self.PLAN_BRANCH, "refs/remotes/origin/plan")
-        with (
-            patch(f"{self.SITE}._read_ledger_rows", return_value=[self._row(**recorded.to_plan_fields())]),
-            patch(f"{self.SITE}._backfill_plan_row") as backfill,
-        ):
-            assert budget.decision() == recorded
-        backfill.assert_not_called()
+        backfills: list[tuple] = []
+        monkeypatch.setattr(
+            plan_decision, "_read_ledger_rows", lambda *_, **__: [self._row(**recorded.to_plan_fields())]
+        )
+        monkeypatch.setattr(plan_decision, "_backfill_plan_row", lambda *a, **kw: backfills.append((a, kw)))
+        assert budget.decision() == recorded
+        assert backfills == []
 
-    def test_an_undecided_row_is_decided_and_back_filled_once(self):
+    def test_an_undecided_row_is_decided_and_back_filled_once(self, monkeypatch):
         budget = plan_decision.PlanBudget(self._context(), self.PLAN_BRANCH, "refs/remotes/origin/plan")
         row = self._row(entropy=2.0, plan_file="plans/P-2-agent-model.md")
-        with (
-            patch(f"{self.SITE}._read_ledger_rows", return_value=[row]),
-            patch(f"{self.SITE}._git_show_text", return_value="# Plan\n"),
-            patch(f"{self.SITE}._backfill_plan_row", return_value=None) as backfill,
-        ):
-            decision = budget.decision()
+        backfills: list[tuple] = []
+        monkeypatch.setattr(plan_decision, "_read_ledger_rows", lambda *_, **__: [row])
+        monkeypatch.setattr(plan_decision, "_git_show_text", lambda *_, **__: "# Plan\n")
+        monkeypatch.setattr(plan_decision, "_backfill_plan_row", lambda *a: backfills.append(a))
+        decision = budget.decision()
         assert decision is not None and decision.decision == "execute"
-        backfill.assert_called_once_with(budget.context, row, decision)
+        assert backfills == [(budget.context, row, decision)]

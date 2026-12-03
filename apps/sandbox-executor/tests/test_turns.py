@@ -16,7 +16,16 @@ from sandbox_executor import turns
 from sandbox_executor.budgets import DEFAULT_TURN_SECONDS, BudgetBreach, StageTimer, TurnBudgets
 from sandbox_executor.cli import _run_docker, run_docker_container
 from sandbox_executor.flow import probe_ci_checks
-from sandbox_executor.turns import TurnConfig, TurnRequest, build_turn_env, run_turn, silence_window
+from sandbox_executor.turns import (
+    TokenUsage,
+    TurnConfig,
+    TurnRequest,
+    TurnResult,
+    build_turn_env,
+    parse_token_usage,
+    run_turn,
+    silence_window,
+)
 
 from tests import test_turn_supervisor
 from tests.test_turn_supervisor import CHILD_PID, MINUTE, FakeClock, Harness, TickStream
@@ -519,6 +528,209 @@ class TestDecomposedTurnHelpers(unittest.TestCase):
         turns._spawn_turn_process(without_stdin)
         self.assertNotIn("stdin", captured[-1])
         self.assertTrue(captured[-1]["start_new_session"])
+
+
+class TestTurnTokenAndTimingTelemetry(unittest.TestCase):
+    def _mock_proc(self, stdout: bytes = b"", stderr: bytes = b"", returncode: int = 0) -> MagicMock:
+        proc = MagicMock()
+        proc.stdout = io.BytesIO(stdout)
+        proc.stderr = io.BytesIO(stderr)
+        proc.returncode = returncode
+        proc.poll.return_value = returncode
+        proc.wait.return_value = returncode
+        proc.pid = CHILD_PID
+        return proc
+
+    def test_turn_result_backward_compatibility_and_frozen_token_usage(self) -> None:
+        minimal = TurnResult(returncode=0)
+        self.assertIsNone(minimal.token_usage)
+        self.assertEqual(minimal.elapsed_seconds, 0.0)
+        self.assertFalse(minimal.truncated)
+
+        positional = TurnResult(0, "out", "err", None, 4.5, "max_tokens", ("sleep 5",))
+        self.assertIsNone(positional.token_usage)
+        self.assertEqual(positional.elapsed_seconds, 4.5)
+        self.assertTrue(positional.truncated)
+        self.assertEqual(positional.background_commands, ("sleep 5",))
+
+        usage = TokenUsage(input_tokens=10, output_tokens=5)
+        with self.assertRaises(FrozenInstanceError):
+            usage.input_tokens = 20  # type: ignore[misc]
+
+    def test_parse_token_usage_jsonl_nested_usage(self) -> None:
+        stdout = (
+            '{"type":"assistant","message":"working"}\n'
+            '{"type":"result","usage":{"input_tokens":1200,"output_tokens":350,'
+            '"cache_read_input_tokens":800,"total_tokens":2350}}\n'
+        )
+        self.assertEqual(
+            parse_token_usage(stdout),
+            TokenUsage(input_tokens=1200, output_tokens=350, cached_tokens=800, total_tokens=2350),
+        )
+
+    def test_parse_token_usage_alternative_schemas_and_summary_lines(self) -> None:
+        openai_line = (
+            '{"token_usage":{"prompt_tokens":400,"completion_tokens":120,"cached_tokens":50,"total_tokens":520}}'
+        )
+        self.assertEqual(
+            parse_token_usage(openai_line),
+            TokenUsage(input_tokens=400, output_tokens=120, cached_tokens=50, total_tokens=520),
+        )
+
+        gemini_line = (
+            '{"usageMetadata":{"promptTokenCount":900,"candidatesTokenCount":210,'
+            '"cachedContentTokenCount":300,"totalTokenCount":1110}}'
+        )
+        self.assertEqual(
+            parse_token_usage(gemini_line),
+            TokenUsage(input_tokens=900, output_tokens=210, cached_tokens=300, total_tokens=1110),
+        )
+
+        embedded_line = 'INFO runner: {"usage_metadata":{"prompt_token_count":70,"candidates_token_count":30}}'
+        self.assertEqual(
+            parse_token_usage(embedded_line),
+            TokenUsage(input_tokens=70, output_tokens=30, cached_tokens=None, total_tokens=None),
+        )
+
+        kv_summary = "tokens input_tokens=120 output_tokens=45 cached_tokens=30 total_tokens=165"
+        self.assertEqual(
+            parse_token_usage("", kv_summary),
+            TokenUsage(input_tokens=120, output_tokens=45, cached_tokens=30, total_tokens=165),
+        )
+
+        colon_summary = "summary: prompt_tokens: 80, completion_tokens: 20"
+        self.assertEqual(
+            parse_token_usage(colon_summary),
+            TokenUsage(input_tokens=80, output_tokens=20, cached_tokens=None, total_tokens=None),
+        )
+
+    def test_parse_token_usage_partial_fields_and_zero_preserved(self) -> None:
+        partial = '{"usage":{"input_tokens":50,"output_tokens":0}}'
+        self.assertEqual(
+            parse_token_usage(partial),
+            TokenUsage(input_tokens=50, output_tokens=0, cached_tokens=None, total_tokens=None),
+        )
+
+    def test_parse_token_usage_latest_record_wins_across_streams(self) -> None:
+        stdout = '{"usage":{"input_tokens":10,"output_tokens":5}}\n{"usage":{"input_tokens":25,"output_tokens":15}}\n'
+        stderr = "input_tokens=40 output_tokens=20 total_tokens=60\n"
+        self.assertEqual(
+            parse_token_usage(stdout, stderr),
+            TokenUsage(input_tokens=40, output_tokens=20, cached_tokens=None, total_tokens=60),
+        )
+        self.assertEqual(
+            parse_token_usage(stdout, "non-usage warning line\n"),
+            TokenUsage(input_tokens=25, output_tokens=15, cached_tokens=None, total_tokens=None),
+        )
+
+    def test_parse_token_usage_absent_and_malformed_returns_none(self) -> None:
+        malformed_samples = [
+            "",
+            "plain prose mentioning input_tokens and total_tokens without counts",
+            '{"usage":{"input_tokens":120',
+            '{"usage":{}}',
+            '{"usage":{"input_tokens":-5,"output_tokens":-1}}',
+            '{"usage":{"input_tokens":true,"output_tokens":false}}',
+            '{"usage":{"input_tokens":"120","output_tokens":"45"}}',
+            '{"usage":{"input_tokens":12.5}}',
+            "input_tokens=-10 output_tokens=true total_tokens=12.5",
+            'input_tokens="120" output_tokens=abc',
+        ]
+        for sample in malformed_samples:
+            with self.subTest(sample=sample):
+                self.assertIsNone(parse_token_usage(sample))
+
+    def test_run_turn_populates_token_usage_and_monotonic_elapsed(self) -> None:
+        clock = FakeClock(start=100.0)
+        stdout = (
+            b'{"type":"assistant","text":"done"}\n'
+            b'{"usage":{"input_tokens":300,"output_tokens":75,"cached_tokens":100,"total_tokens":375}}\n'
+        )
+        proc = self._mock_proc(stdout=stdout)
+
+        def fake_popen(_cmd: list[str], **_kwargs: object) -> MagicMock:
+            clock.advance(12.25)
+            return proc
+
+        result = run_turn(
+            ["agent"],
+            popen_factory=fake_popen,
+            clock=clock,
+            sleeper=clock.advance,
+            tool_sampler=None,
+            child_lister=None,
+        )
+
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(
+            result.token_usage,
+            TokenUsage(input_tokens=300, output_tokens=75, cached_tokens=100, total_tokens=375),
+        )
+        self.assertAlmostEqual(result.elapsed_seconds, 12.25)
+
+    def test_run_turn_absent_or_malformed_tokens_still_records_elapsed(self) -> None:
+        clock = FakeClock(start=50.0)
+        proc = self._mock_proc(stdout=b'{"usage":{"input_tokens":true}}\n', stderr=b"plain log\n")
+
+        def fake_popen(_cmd: list[str], **_kwargs: object) -> MagicMock:
+            clock.advance(3.5)
+            return proc
+
+        result = run_turn(
+            ["agent"],
+            popen_factory=fake_popen,
+            clock=clock,
+            sleeper=clock.advance,
+            tool_sampler=None,
+            child_lister=None,
+        )
+
+        self.assertEqual(result.returncode, 0)
+        self.assertIsNone(result.token_usage)
+        self.assertAlmostEqual(result.elapsed_seconds, 3.5)
+
+    def test_run_turn_records_elapsed_on_budget_breach_and_spawn_oserror(self) -> None:
+        stream = TickStream()
+        h = Harness(exit_at=None, stdout=stream)
+        h.on_tick = lambda now: stream.feed(b'{"usage":{"input_tokens":50,"output_tokens":10}}\n') if now == 0 else None
+        result = h.run(turn=60, stall=30)
+        self.assertIsNotNone(result.breach)
+        self.assertGreaterEqual(result.elapsed_seconds, 30.0)
+        self.assertAlmostEqual(result.elapsed_seconds, h.clock.now)
+        self.assertEqual(result.token_usage, TokenUsage(input_tokens=50, output_tokens=10))
+
+        clock = FakeClock(start=20.0)
+
+        def failing_popen(_cmd: list[str], **_kwargs: object) -> MagicMock:
+            clock.advance(2.75)
+            raise OSError("missing binary")
+
+        spawn_failed = run_turn(
+            ["missing-agent"],
+            popen_factory=failing_popen,
+            clock=clock,
+            sleeper=clock.advance,
+            tool_sampler=None,
+            child_lister=None,
+        )
+        self.assertEqual(spawn_failed.returncode, 127)
+        self.assertIsNone(spawn_failed.token_usage)
+        self.assertAlmostEqual(spawn_failed.elapsed_seconds, 2.75)
+
+        times = iter([10.0, 8.0])
+
+        def backward_popen(_cmd: list[str], **_kwargs: object) -> MagicMock:
+            raise OSError("boom")
+
+        clamped = run_turn(
+            ["missing-agent"],
+            popen_factory=backward_popen,
+            clock=lambda: next(times),
+            sleeper=lambda _: None,
+            tool_sampler=None,
+            child_lister=None,
+        )
+        self.assertEqual(clamped.elapsed_seconds, 0.0)
 
 
 if __name__ == "__main__":

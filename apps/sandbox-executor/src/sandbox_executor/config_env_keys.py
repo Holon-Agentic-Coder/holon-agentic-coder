@@ -1,5 +1,9 @@
 from __future__ import annotations
 
+PREFLIGHT_DEFAULT_TIMEOUT_SECONDS: float = 60.0
+PREFLIGHT_TIMEOUT_ENV_VAR: str = "HOLON_PREFLIGHT_TIMEOUT"
+PREFLIGHT_SKIP_ENV_VAR: str = "HOLON_SKIP_PREFLIGHT"
+
 DOCUMENTED_KEYS: tuple[tuple[str, str, str], ...] = (
     (
         "HOLON_AGENT",

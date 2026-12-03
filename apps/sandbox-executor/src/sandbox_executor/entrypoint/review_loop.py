@@ -286,14 +286,46 @@ def _verify_before_push(repo_dir: str, iteration: int | None = None) -> tuple[bo
     return True, True, None
 
 
-def _load_resolver_findings(findings_file: str | None) -> tuple[list[FindingRow], dict[str, str]]:
-    if not findings_file or not os.path.exists(findings_file):
-        return [], {}
+def _read_json_payload(path: str | None) -> Any:
+    if not path or not os.path.exists(path):
+        return None
     try:
-        with open(findings_file, encoding="utf-8") as f:
-            payload = json.load(f)
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
     except (OSError, ValueError):
-        return [], {}
+        return None
+
+
+def _parse_positive_int(raw: Any) -> int | None:
+    if isinstance(raw, int) and not isinstance(raw, bool) and raw >= 1:
+        return raw
+    return None
+
+
+def _parse_reviewers(raw: Any) -> tuple[int, ...]:
+    if not isinstance(raw, list):
+        return (1,)
+    revs = tuple(int(r) for r in raw if isinstance(r, int))
+    return revs or (1,)
+
+
+def _parse_finding_row(item: dict[str, Any], index: int) -> tuple[FindingRow, str]:
+    ident = str(item.get("id") or f"R1-F{index}").strip()
+    row = FindingRow(
+        id=ident,
+        severity=str(item.get("severity") or "nit").strip().lower(),
+        path=str(item.get("path") or item.get("file") or "").strip(),
+        line=_parse_positive_int(item.get("line")),
+        reviewers=_parse_reviewers(item.get("reviewers")),
+        summary=str(item.get("summary") or "").strip(),
+        recommendation=str(item.get("recommendation") or "not supplied").strip(),
+    )
+    intro_id = str(item.get("introduced_by_action_id") or "").strip()
+    return row, intro_id
+
+
+def _load_resolver_findings(findings_file: str | None) -> tuple[list[FindingRow], dict[str, str]]:
+    payload = _read_json_payload(findings_file)
     raw_items = payload.get("findings", []) if isinstance(payload, dict) else payload
     if not isinstance(raw_items, list):
         return [], {}
@@ -302,25 +334,10 @@ def _load_resolver_findings(findings_file: str | None) -> tuple[list[FindingRow]
     for idx, item in enumerate(raw_items, start=1):
         if not isinstance(item, dict):
             continue
-        ident = str(item.get("id") or f"R1-F{idx}").strip()
-        raw_line = item.get("line")
-        line = raw_line if isinstance(raw_line, int) and not isinstance(raw_line, bool) and raw_line >= 1 else None
-        raw_revs = item.get("reviewers")
-        revs = tuple(int(r) for r in raw_revs if isinstance(r, int)) if isinstance(raw_revs, list) else (1,)
-        rows.append(
-            FindingRow(
-                id=ident,
-                severity=str(item.get("severity") or "nit").strip().lower(),
-                path=str(item.get("path") or item.get("file") or "").strip(),
-                line=line,
-                reviewers=revs or (1,),
-                summary=str(item.get("summary") or "").strip(),
-                recommendation=str(item.get("recommendation") or "not supplied").strip(),
-            )
-        )
-        intro_id = str(item.get("introduced_by_action_id") or "").strip()
+        row, intro_id = _parse_finding_row(item, idx)
+        rows.append(row)
         if intro_id:
-            action_ids[ident] = intro_id
+            action_ids[row.id] = intro_id
     return rows, action_ids
 
 
@@ -338,13 +355,7 @@ def _parse_touch_set(raw: Any) -> TouchSet | None:
 
 
 def _load_resolver_touch_set(findings_file: str | None) -> tuple[str, ...]:
-    if not findings_file or not os.path.exists(findings_file):
-        return ()
-    try:
-        with open(findings_file, encoding="utf-8") as f:
-            payload = json.load(f)
-    except (OSError, ValueError):
-        return ()
+    payload = _read_json_payload(findings_file)
     if not isinstance(payload, dict):
         return ()
     parsed = _parse_touch_set(payload.get("touch_set"))
@@ -540,6 +551,38 @@ def _resolver_commit_message(iteration: int, applied_items: list[FindingDisposit
     )
 
 
+def _reset_to_pre_resolver_head(repo_dir: str, pre_resolver_head: str | None) -> str:
+    current_head = (_checked(["git", "rev-parse", "HEAD"], repo_dir, "resolve").stdout or "").strip()
+    if pre_resolver_head and current_head != pre_resolver_head:
+        reset_cmd = ["git", "reset", "--soft", pre_resolver_head]
+        _assert_safe_git_args(reset_cmd)
+        run_cmd(reset_cmd, cwd=repo_dir, check=True)
+    return pre_resolver_head or current_head
+
+
+def _stage_and_commit_resolution(
+    repo_dir: str,
+    head_branch: str,
+    iteration: int,
+    dispositions: tuple[FindingDisposition, ...],
+    applied_items: list[FindingDisposition],
+) -> tuple[tuple[FindingDisposition, ...], str | None, str | None]:
+    stage_pathspec = resolver_stage_pathspec(head_branch, bool(applied_items), _RESOLVER_PATHSPEC)
+    run_cmd(["git", "add", "-A", *stage_pathspec], cwd=repo_dir, check=True)
+    commit_cmd = ["git", "commit", "-m", _resolver_commit_message(iteration, applied_items)]
+    _assert_safe_git_args(commit_cmd)
+    # why: the review git identity reaches only the resolver commit, never the process environment
+    commit_res = run_cmd(commit_cmd, cwd=repo_dir, env=_review_git_env(os.environ), check=False)
+    if commit_res.returncode != 0:
+        raw_err = (commit_res.stderr or commit_res.stdout or "").strip() or "git commit failed"
+        return dispositions, None, f"Resolver commit failed: {_bounded_error_context(raw_err)}"
+    new_head = (_checked(["git", "rev-parse", "HEAD"], repo_dir, "resolve").stdout or "").strip()
+    updated = tuple(
+        dataclasses.replace(d, commit_sha=new_head) if d.disposition == "applied" else d for d in dispositions
+    )
+    return updated, new_head, None
+
+
 def _commit_resolution(
     repo_dir: str,
     head_branch: str,
@@ -551,24 +594,19 @@ def _commit_resolution(
     opts = options or CommitOptions()
     pre_resolver_head: str | None = kwargs.get("pre_resolver_head", opts.pre_resolver_head)
     touch_set = kwargs.get("touch_set", opts.touch_set)
-    current_head = (_checked(["git", "rev-parse", "HEAD"], repo_dir, "resolve").stdout or "").strip()
-    if pre_resolver_head and current_head != pre_resolver_head:
-        reset_cmd = ["git", "reset", "--soft", pre_resolver_head]
-        _assert_safe_git_args(reset_cmd)
-        run_cmd(reset_cmd, cwd=repo_dir, check=True)
-    initial_head = pre_resolver_head or current_head
-    budget_refusal = None if opts.dry_run else _restore_budget_config(repo_dir, opts.intent_data)
+    initial_head = _reset_to_pre_resolver_head(repo_dir, pre_resolver_head)
+    if opts.dry_run:
+        return dispositions, initial_head, False, False, None
+
+    budget_refusal = _restore_budget_config(repo_dir, opts.intent_data)
     # why: the flow wrote its execution notes itself, so a hygiene failure on them is repaired here instead of looping
-    own_notes_formatted = not opts.dry_run and format_own_execution_notes(repo_dir, head_branch)
+    own_notes_formatted = format_own_execution_notes(repo_dir, head_branch)
     status_proc = run_cmd(["git", "status", "--porcelain", *_RESOLVER_PATHSPEC], cwd=repo_dir, check=False)
     has_worktree_changes = bool((status_proc.stdout or "").strip())
     applied_items = [d for d in dispositions if d.disposition == "applied"]
 
     if (not applied_items and not own_notes_formatted) or not has_worktree_changes:
         return dispositions, initial_head, False, False, budget_refusal
-
-    if opts.dry_run:
-        return dispositions, initial_head, False, False, None
 
     touch_refusal = _touch_set_commit_refusal(repo_dir, touch_set)
     if touch_refusal:
@@ -582,22 +620,10 @@ def _commit_resolution(
     if not lint_ok or not tests_ok:
         return dispositions, initial_head, lint_ok, tests_ok, verify_err
 
-    stage_pathspec = resolver_stage_pathspec(head_branch, bool(applied_items), _RESOLVER_PATHSPEC)
-    run_cmd(["git", "add", "-A", *stage_pathspec], cwd=repo_dir, check=True)
-    commit_cmd = ["git", "commit", "-m", _resolver_commit_message(iteration, applied_items)]
-    _assert_safe_git_args(commit_cmd)
-    # why: the review git identity reaches only the resolver commit, never the process environment
-    commit_res = run_cmd(commit_cmd, cwd=repo_dir, env=_review_git_env(os.environ), check=False)
-    if commit_res.returncode != 0:
-        err = _bounded_error_context((commit_res.stderr or commit_res.stdout or "").strip() or "git commit failed")
-        return dispositions, initial_head, True, True, f"Resolver commit failed: {err}"
-
-    new_head = (_checked(["git", "rev-parse", "HEAD"], repo_dir, "resolve").stdout or "").strip()
-    updated = tuple(
-        dataclasses.replace(d, commit_sha=new_head) if d.disposition == "applied" else d for d in dispositions
+    updated, new_head, commit_err = _stage_and_commit_resolution(
+        repo_dir, head_branch, iteration, dispositions, applied_items
     )
-
-    return updated, new_head, True, True, None
+    return updated, new_head or initial_head, True, True, commit_err
 
 
 def _intent_row(repo_dir: str, head_branch: str) -> dict[str, Any]:

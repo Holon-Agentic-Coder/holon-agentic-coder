@@ -18,6 +18,23 @@ BLOCKED_ADVICE = (
 )
 
 
+def _blocked_summary_note(evidence: Mapping[str, Any]) -> str:
+    blocked = evidence.get("blocked_evidence")
+    if not blocked:
+        return ""
+    blocked_on = str(evidence.get("blocked_on") or "").strip()
+    blocker_suffix = f" (blocked_on: {blocked_on})" if blocked_on else ""
+    return f" Blocked, not fixable in code: {str(blocked)[:MAX_EXCERPT_CHARS]}{blocker_suffix}."
+
+
+def _format_failure_excerpts(evidence: Mapping[str, Any]) -> str:
+    excerpts = [
+        f"`{test_id}`: {str(text)[:MAX_EXCERPT_CHARS]}"
+        for test_id, text in list((evidence.get("excerpts") or {}).items())[:MAX_EXCERPTS_QUOTED]
+    ]
+    return " | ".join(excerpts) or "none captured"
+
+
 def local_test_failure_finding(
     iteration: int, ci_status: Mapping[str, Any], failed_names: Sequence[str] = ()
 ) -> FindingRow | None:
@@ -26,18 +43,10 @@ def local_test_failure_finding(
         return None
     ids = [str(test_id) for test_id in evidence["failing_ids"]]
     more = f" (+{len(ids) - MAX_IDS_NAMED} more)" if len(ids) > MAX_IDS_NAMED else ""
-    excerpts = [
-        f"`{test_id}`: {str(text)[:MAX_EXCERPT_CHARS]}"
-        for test_id, text in list((evidence.get("excerpts") or {}).items())[:MAX_EXCERPTS_QUOTED]
-    ]
     checks = [name for name in failed_names if name != "local_tests"]
     also = f" Failed CI checks: {', '.join(checks)}." if checks else ""
-    blocked = evidence.get("blocked_evidence")
-    blocked_on = str(evidence.get("blocked_on") or "").strip()
-    blocker_suffix = f" (blocked_on: {blocked_on})" if blocked_on else ""
-    blocked_note = (
-        f" Blocked, not fixable in code: {str(blocked)[:MAX_EXCERPT_CHARS]}{blocker_suffix}." if blocked else ""
-    )
+    blocked_note = _blocked_summary_note(evidence)
+    advice = BLOCKED_ADVICE if blocked_note else FIX_ADVICE
     return FindingRow(
         id=f"FIND-CI-{iteration:03d}",
         severity="important",
@@ -46,9 +55,7 @@ def local_test_failure_finding(
         reviewers=(),
         summary=f"Local tests failed in iteration {iteration} ({evidence.get('classification') or 'unclassified'}): "
         f"{', '.join(ids[:MAX_IDS_NAMED])}{more}.{also}{blocked_note}",
-        recommendation=(BLOCKED_ADVICE if blocked else FIX_ADVICE)
-        + " Failure excerpts: "
-        + (" | ".join(excerpts) or "none captured"),
+        recommendation=f"{advice} Failure excerpts: {_format_failure_excerpts(evidence)}",
     )
 
 
@@ -61,6 +68,23 @@ def _is_parked_evidence(evidence: Mapping[str, Any], embedded: Any, status: str)
     )
 
 
+def _parked_field(
+    source: Mapping[str, Any], evidence: Mapping[str, Any], key: str, fallback_key: str | None = None
+) -> Any:
+    return source.get(key) or evidence.get(fallback_key or key)
+
+
+def _parked_blocker(source: Mapping[str, Any], evidence: Mapping[str, Any]) -> str:
+    raw_blocker = _parked_field(source, evidence, "blocked_on")
+    cleaned = str(raw_blocker).strip() if raw_blocker else ""
+    return cleaned or UNATTRIBUTED_BLOCKER
+
+
+def _normalise_parked_rows(source: Mapping[str, Any], evidence: Mapping[str, Any]) -> list[Any]:
+    raw_rows = source.get("rows") if source.get("rows") is not None else evidence.get("rows")
+    return [dict(row) if isinstance(row, Mapping) else row for row in (raw_rows or ())]
+
+
 def parked_record_from_ci_status(
     ci_status: Mapping[str, Any], *, checkpoint_path: str | None = None
 ) -> dict[str, Any] | None:
@@ -69,23 +93,20 @@ def parked_record_from_ci_status(
         return None
     embedded = evidence.get("parked_record")
     source: Mapping[str, Any] = embedded if isinstance(embedded, Mapping) else evidence
-    status = str(source.get("status") or evidence.get("status") or "")
+    status = str(_parked_field(source, evidence, "status") or "")
     if not _is_parked_evidence(evidence, embedded, status):
         return None
-    raw_blocker = source.get("blocked_on") or evidence.get("blocked_on")
-    blocked_on = str(raw_blocker).strip() if raw_blocker else UNATTRIBUTED_BLOCKER
-    raw_rows = source.get("rows") if source.get("rows") is not None else evidence.get("rows")
-    rows = [dict(row) if isinstance(row, Mapping) else row for row in (raw_rows or ())]
-    resolved_checkpoint = checkpoint_path or source.get("checkpoint_path") or evidence.get("checkpoint_path")
+    resolved_checkpoint = checkpoint_path or _parked_field(source, evidence, "checkpoint_path")
+    failing_ids = _parked_field(source, evidence, "failing_ids") or ()
     return {
-        "blocked_on": blocked_on or UNATTRIBUTED_BLOCKER,
+        "blocked_on": _parked_blocker(source, evidence),
         "status": status or "blocked",
-        "classification": source.get("classification") or evidence.get("classification"),
-        "failing_ids": [str(test_id) for test_id in (source.get("failing_ids") or evidence.get("failing_ids") or ())],
-        "signature": str(source.get("signature") or evidence.get("signature") or ""),
-        "evidence": str(source.get("evidence") or evidence.get("blocked_evidence") or ""),
-        "rows": rows,
+        "classification": _parked_field(source, evidence, "classification"),
+        "failing_ids": [str(test_id) for test_id in failing_ids],
+        "signature": str(_parked_field(source, evidence, "signature") or ""),
+        "evidence": str(_parked_field(source, evidence, "evidence", "blocked_evidence") or ""),
+        "rows": _normalise_parked_rows(source, evidence),
         "checkpoint_path": str(resolved_checkpoint) if resolved_checkpoint else None,
-        "blocked_reason": source.get("blocked_reason") or evidence.get("blocked_reason"),
-        "final_tier": source.get("final_tier") or evidence.get("final_tier"),
+        "blocked_reason": _parked_field(source, evidence, "blocked_reason"),
+        "final_tier": _parked_field(source, evidence, "final_tier"),
     }

@@ -241,3 +241,30 @@ def test_dispatcher_maps_the_layered_token_from_a_real_planner_env_file(token_la
     dispatched = _dispatch(tmp_path, **{key: value for key, value in env_file.items() if key != "HOLON_ROLE"})
     assert f"CLAUDE_CODE_OAUTH_TOKEN={token_layers}" in dispatched.stdout.splitlines()
     assert_no_fragment(dispatched.stderr, token_layers)
+
+
+def test_preflight_timeout_defaults_inheritance_and_skip_key_rejection(tmp_path, monkeypatch):
+    user = write(tmp_path / "home" / ".holon" / ".env", "")
+    project = write(tmp_path / "repo" / ".env", "")
+    monkeypatch.setattr(config_env, "user_env_path", lambda: user)
+    monkeypatch.setattr(config_env, "project_env_path", lambda start: project)
+
+    default_cfg = config_env.load_effective_config(environ={})
+    default_timeout = default_cfg.settings["HOLON_PREFLIGHT_TIMEOUT"]
+    assert (default_timeout.value, default_timeout.source) == ("60", "default")
+
+    write(user, "HOLON_PREFLIGHT_TIMEOUT=90\nHOLON_SKIP_PREFLIGHT=1\n")
+    write(project, "HOLON_PREFLIGHT_TIMEOUT=120\nHOLON_SKIP_PREFLIGHT=1\n")
+    layered_cfg = config_env.load_effective_config(environ={})
+    layered_timeout = layered_cfg.settings["HOLON_PREFLIGHT_TIMEOUT"]
+    assert (layered_timeout.value, layered_timeout.source) == ("120", "project")
+    assert "HOLON_SKIP_PREFLIGHT" not in layered_cfg.settings
+    skip_warnings = [w for w in layered_cfg.warnings if "HOLON_SKIP_PREFLIGHT" in w and "the host owns this key" in w]
+    assert len(skip_warnings) == 2
+
+    nested_cfg = config_env.load_effective_config(
+        environ={"HOLON_CONFIG_RESOLVED": "1", "HOLON_PREFLIGHT_TIMEOUT": "120"}
+    )
+    assert nested_cfg.inherited
+    nested_timeout = nested_cfg.settings["HOLON_PREFLIGHT_TIMEOUT"]
+    assert (nested_timeout.value, nested_timeout.source) == ("120", "process")

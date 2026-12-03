@@ -1,5 +1,4 @@
 import math
-import unittest
 
 import pytest
 from sandbox_executor.budgets import (
@@ -31,18 +30,18 @@ class FakeClock:
         return self.now
 
 
-class TestBudgets(unittest.TestCase):
+class TestBudgets:
     def test_defaults(self):
         budgets = load_budgets({})
-        self.assertEqual(DEFAULT_TURN_SECONDS, 3600.0)
-        self.assertEqual(budgets.turn.turn_seconds, 3600)
-        self.assertEqual(budgets.turn.stall_seconds, 90)
-        self.assertEqual(budgets.stage_seconds("intent"), 600)
-        self.assertEqual(budgets.stage_seconds("plan"), 2100)
-        self.assertEqual(budgets.stage_seconds("execute"), 2700)
-        self.assertEqual(budgets.stage_seconds("review"), 7200)
-        self.assertEqual(budgets.stage_seconds("review_iteration"), 7200)
-        self.assertEqual(budgets.stage_seconds("calibrate"), 600)
+        assert DEFAULT_TURN_SECONDS == 3600.0
+        assert budgets.turn.turn_seconds == 3600
+        assert budgets.turn.stall_seconds == 90
+        assert budgets.stage_seconds("intent") == 600
+        assert budgets.stage_seconds("plan") == 2100
+        assert budgets.stage_seconds("execute") == 2700
+        assert budgets.stage_seconds("review") == 7200
+        assert budgets.stage_seconds("review_iteration") == 7200
+        assert budgets.stage_seconds("calibrate") == 600
 
     def test_env_overrides(self):
         env = {
@@ -52,130 +51,132 @@ class TestBudgets(unittest.TestCase):
             ENV_STAGE_BUDGET_MINUTES["review_iteration"]: "7.5",
         }
         budgets = load_budgets(env)
-        self.assertEqual(budgets.turn.turn_seconds, 120)
-        self.assertEqual(budgets.turn.stall_seconds, 30)
-        self.assertEqual(budgets.stage_seconds("plan"), 1200)
-        self.assertEqual(budgets.stage_seconds("review_iteration"), 450)
-        self.assertEqual(budgets.stage_seconds("execute"), 2700)
+        assert budgets.turn.turn_seconds == 120
+        assert budgets.turn.stall_seconds == 30
+        assert budgets.stage_seconds("plan") == 1200
+        assert budgets.stage_seconds("review_iteration") == 450
+        assert budgets.stage_seconds("execute") == 2700
 
     def test_stage_seconds_override_wins(self):
         budgets = load_budgets({ENV_STAGE_BUDGET_SECONDS: "45", ENV_STAGE_BUDGET_MINUTES["plan"]: "20"})
-        self.assertEqual(budgets.stage_seconds("plan"), 45)
+        assert budgets.stage_seconds("plan") == 45
 
-    def test_invalid_values_keep_defaults(self):
-        for raw in ("abc", "-5", "0", "nan", "inf", ""):
-            with self.subTest(raw=raw), self.assertNoLogs("sandbox_executor.budgets", level="ERROR"):
-                budgets = load_budgets({ENV_TURN_TIMEOUT: raw, ENV_STAGE_BUDGET_MINUTES["execute"]: raw})
-                self.assertEqual(budgets.turn.turn_seconds, 3600)
-                self.assertEqual(budgets.stage_seconds("execute"), 2700)
+    @pytest.mark.parametrize("raw", ("abc", "-5", "0", "nan", "inf", ""))
+    def test_invalid_values_keep_defaults(self, raw, caplog):
+        with caplog.at_level("ERROR", logger="sandbox_executor.budgets"):
+            budgets = load_budgets({ENV_TURN_TIMEOUT: raw, ENV_STAGE_BUDGET_MINUTES["execute"]: raw})
+        assert caplog.records == []
+        assert budgets.turn.turn_seconds == 3600
+        assert budgets.stage_seconds("execute") == 2700
 
-    def test_values_above_the_bound_keep_defaults_after_conversion(self):
-        # 1e308 minutes is finite but overflows to inf seconds after * 60; any value above
-        # MAX_BUDGET_SECONDS once converted is ignored with a variable-named warning, so no inf reaches arithmetic.
-        plan = ENV_STAGE_BUDGET_MINUTES["plan"]
-        too_many_minutes = str(MAX_BUDGET_SECONDS / 60 + 1)
-        for env in (
-            {plan: "1e308"},
-            {plan: too_many_minutes},
+    @pytest.mark.parametrize(
+        "env",
+        [
+            {ENV_STAGE_BUDGET_MINUTES["plan"]: "1e308"},
+            {ENV_STAGE_BUDGET_MINUTES["plan"]: str(MAX_BUDGET_SECONDS / 60 + 1)},
             {ENV_TURN_TIMEOUT: "1e308"},
             {ENV_STAGE_BUDGET_SECONDS: str(MAX_BUDGET_SECONDS + 1)},
-        ):
-            with self.subTest(env=env), self.assertLogs("sandbox_executor.budgets", level="WARNING") as logs:
-                budgets = load_budgets(env)
-            self.assertIn(next(iter(env)), logs.output[0])
-            self.assertNotIn(next(iter(env.values())), logs.output[0])
-            self.assertEqual(budgets.stage_seconds("plan"), 2100)
-            self.assertEqual(budgets.turn.turn_seconds, 3600)
-            timer = StageTimer("plan", budgets.stage_seconds("plan"), clock=FakeClock())
-            self.assertEqual(stage_budget_handdown_env(timer), {ENV_STAGE_BUDGET_SECONDS: "2040"})
-        self.assertEqual(load_budgets({plan: str(MAX_BUDGET_SECONDS / 60)}).stage_seconds("plan"), MAX_BUDGET_SECONDS)
+        ],
+    )
+    def test_values_above_the_bound_keep_defaults_after_conversion(self, env, caplog):
+        with caplog.at_level("WARNING", logger="sandbox_executor.budgets"):
+            budgets = load_budgets(env)
+        assert caplog.records
+        message = caplog.records[0].getMessage()
+        assert next(iter(env)) in message
+        assert next(iter(env.values())) not in message
+        assert budgets.stage_seconds("plan") == 2100
+        assert budgets.turn.turn_seconds == 3600
+        timer = StageTimer("plan", budgets.stage_seconds("plan"), clock=FakeClock())
+        assert stage_budget_handdown_env(timer) == {ENV_STAGE_BUDGET_SECONDS: "2040"}
 
-    def test_invalid_value_logs_a_warning(self):
-        with self.assertLogs("sandbox_executor.budgets", level="WARNING") as logs:
+    def test_max_budget_seconds_boundary_is_accepted(self):
+        plan = ENV_STAGE_BUDGET_MINUTES["plan"]
+        assert load_budgets({plan: str(MAX_BUDGET_SECONDS / 60)}).stage_seconds("plan") == MAX_BUDGET_SECONDS
+
+    def test_invalid_value_logs_a_warning(self, caplog):
+        with caplog.at_level("WARNING", logger="sandbox_executor.budgets"):
             load_budgets({ENV_TURN_TIMEOUT: "soon"})
-        self.assertIn(ENV_TURN_TIMEOUT, logs.output[0])
+        assert caplog.records
+        assert ENV_TURN_TIMEOUT in caplog.records[0].getMessage()
 
-    def test_invalid_stage_override_warning_names_the_real_fallback(self):
-        # An invalid HOLON_STAGE_BUDGET_SECONDS leaves the per-stage budgets in force; no fake -1.0 default.
-        for raw in ("abc", "0", "-3", "inf"):
-            with self.subTest(raw=raw), self.assertLogs("sandbox_executor.budgets", level="WARNING") as logs:
-                budgets = load_budgets({ENV_STAGE_BUDGET_SECONDS: raw})
-            self.assertIsNone(budgets.stage_override_seconds)
-            self.assertEqual(budgets.stage_seconds("execute"), 2700)
-            self.assertNotIn("-1.0", logs.output[0])
-            self.assertIn("per-stage budgets apply", logs.output[0])
+    @pytest.mark.parametrize("raw", ("abc", "0", "-3", "inf"))
+    def test_invalid_stage_override_warning_names_the_real_fallback(self, raw, caplog):
+        with caplog.at_level("WARNING", logger="sandbox_executor.budgets"):
+            budgets = load_budgets({ENV_STAGE_BUDGET_SECONDS: raw})
+        assert caplog.records
+        message = caplog.records[0].getMessage()
+        assert budgets.stage_override_seconds is None
+        assert budgets.stage_seconds("execute") == 2700
+        assert "-1.0" not in message
+        assert "per-stage budgets apply" in message
 
     def test_zero_stall_disables_stall_detection(self):
-        self.assertEqual(load_budgets({ENV_TURN_STALL: "0"}).turn.stall_seconds, 0)
+        assert load_budgets({ENV_TURN_STALL: "0"}).turn.stall_seconds == 0
 
     def test_unknown_stage(self):
-        with self.assertRaises(KeyError):
+        with pytest.raises(KeyError):
             StageBudgets().for_stage("deploy")
 
     def test_summary_format_matches_the_documented_example(self):
-        self.assertEqual(format_stage_summary("plan", "ok", 246, 2100), "plan: ok (4.1 min / 35 min)")
-        self.assertEqual(format_stage_summary("review", "failed", 0, 450), "review: failed (0.0 min / 7.5 min)")
+        assert format_stage_summary("plan", "ok", 246, 2100) == "plan: ok (4.1 min / 35 min)"
+        assert format_stage_summary("review", "failed", 0, 450) == "review: failed (0.0 min / 7.5 min)"
 
     def test_format_minutes_never_rounds_a_sub_minute_budget_to_zero(self):
-        # A 20 s ceiling must not print as "0 min".
-        self.assertEqual(format_minutes(2100), "35")
-        self.assertEqual(format_minutes(450), "7.5")
-        self.assertEqual(format_minutes(20), "0.3")
+        assert format_minutes(2100) == "35"
+        assert format_minutes(450) == "7.5"
+        assert format_minutes(20) == "0.3"
 
     def test_stage_timer_arithmetic(self):
         clock = FakeClock()
         timer = StageTimer("execute", 60, clock=clock)
         clock.now += 15
-        self.assertEqual(timer.elapsed(), 15)
-        self.assertEqual(timer.remaining(), 45)
-        self.assertFalse(timer.breached())
+        assert timer.elapsed() == 15
+        assert timer.remaining() == 45
+        assert not timer.breached()
         clock.now += 50
-        self.assertTrue(timer.breached())
-        self.assertEqual(timer.remaining(), 0)
+        assert timer.breached()
+        assert timer.remaining() == 0
         breach = timer.breach()
-        self.assertIsInstance(breach, BudgetBreach)
-        self.assertEqual((breach.stage, breach.budget_name, breach.budget_seconds), ("execute", "stage", 60))
-        self.assertEqual(timer.stop(), 65)
+        assert isinstance(breach, BudgetBreach)
+        assert (breach.stage, breach.budget_name, breach.budget_seconds) == ("execute", "stage", 60)
+        assert timer.stop() == 65
         clock.now += 100
-        self.assertEqual(timer.elapsed(), 65)
-        self.assertEqual(timer.summary("failed"), "execute: failed (1.1 min / 1 min)")
+        assert timer.elapsed() == 65
+        assert timer.summary("failed") == "execute: failed (1.1 min / 1 min)"
 
 
-class TestStageBudgetHanddown(unittest.TestCase):
-    """The host hands the container the remaining stage time as HOLON_STAGE_BUDGET_SECONDS."""
-
+class TestStageBudgetHanddown:
     def test_no_active_timer_hands_down_nothing(self):
-        self.assertIsNone(current_stage_timer())
-        self.assertEqual(stage_budget_handdown_env(), {})
+        assert current_stage_timer() is None
+        assert stage_budget_handdown_env() == {}
 
-    def test_non_finite_timer_hands_down_nothing(self):
-        # A timer built in code with an infinite budget must not raise OverflowError from floor(inf).
-        with self.assertLogs("sandbox_executor.budgets", level="WARNING"):
-            self.assertEqual(stage_budget_handdown_env(StageTimer("plan", float("inf"), clock=FakeClock())), {})
+    def test_non_finite_timer_hands_down_nothing(self, caplog):
+        with caplog.at_level("WARNING", logger="sandbox_executor.budgets"):
+            assert stage_budget_handdown_env(StageTimer("plan", float("inf"), clock=FakeClock())) == {}
+        assert caplog.records
 
     def test_active_timer_hands_down_remaining_minus_margin_floored(self):
         clock = FakeClock()
         timer = StageTimer("execute", 2700, clock=clock)
         with active_stage_timer(timer):
-            self.assertIs(current_stage_timer(), timer)
+            assert current_stage_timer() is timer
             clock.now += 600.4
-            self.assertEqual(stage_budget_handdown_env(), {ENV_STAGE_BUDGET_SECONDS: "2039"})
+            assert stage_budget_handdown_env() == {ENV_STAGE_BUDGET_SECONDS: "2039"}
             inner = StageTimer("plan", 100, clock=clock)
             with active_stage_timer(inner):
-                # Short budgets keep at most a tenth of themselves back.
-                self.assertEqual(stage_budget_handdown_env(), {ENV_STAGE_BUDGET_SECONDS: "90"})
-            self.assertIs(current_stage_timer(), timer)
+                assert stage_budget_handdown_env() == {ENV_STAGE_BUDGET_SECONDS: "90"}
+            assert current_stage_timer() is timer
             clock.now += 5000
-            # Never 0, which the container would ignore in favour of the full per-stage budget.
-            self.assertEqual(stage_budget_handdown_env(), {ENV_STAGE_BUDGET_SECONDS: "1"})
-        self.assertIsNone(current_stage_timer())
+            assert stage_budget_handdown_env() == {ENV_STAGE_BUDGET_SECONDS: "1"}
+        assert current_stage_timer() is None
 
     def test_handed_down_value_is_the_container_ceiling(self):
         clock = FakeClock()
         timer = StageTimer("plan", 2100, clock=clock)
         clock.now += 100
         env = stage_budget_handdown_env(timer)
-        self.assertEqual(load_budgets(env).stage_seconds("plan"), 1940)
+        assert load_budgets(env).stage_seconds("plan") == 1940
 
 
 # --- Entropy budget resolution --------------------------------------------------------------------------------------

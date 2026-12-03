@@ -902,7 +902,9 @@ class TestTurnTokenAndTimingTelemetry(unittest.TestCase):
             ToolCallStats(tool_call_count=None, tool_call_failure_count=0),
         )
 
-        stdout = '{"tool_call_count":2,"tool_call_failure_count":1}\n{"tool_call_count":5,"tool_call_failure_count":2}\n'
+        stdout = (
+            '{"tool_call_count":2,"tool_call_failure_count":1}\n{"tool_call_count":5,"tool_call_failure_count":2}\n'
+        )
         stderr = "tool_call_count=9 tool_call_failure_count=3\n"
         self.assertEqual(
             parse_tool_call_stats(stdout, stderr),
@@ -924,7 +926,7 @@ class TestTurnTokenAndTimingTelemetry(unittest.TestCase):
             '{"tool_call_count":"4","tool_call_failure_count":"1"}',
             '{"tool_call_count":3.5}',
             '{"tool_calls":[{"name":"bash","args":{"cmd":"ls"}}]}',
-            "tool_calls=[{\"name\":\"bash\"}]",
+            'tool_calls=[{"name":"bash"}]',
             "tool_call_count=-3 tool_call_failure_count=true",
             'tool_call_count="5" tool_errors=abc',
         ]
@@ -959,7 +961,8 @@ class TestTurnTokenAndTimingTelemetry(unittest.TestCase):
 
         stream = TickStream()
         h = Harness(exit_at=None, stdout=stream)
-        h.on_tick = lambda now: stream.feed(b'{"tool_call_count":4,"tool_call_failure_count":1}\n') if now == 1 else None
+        payload = b'{"tool_call_count":4,"tool_call_failure_count":1}\n'
+        h.on_tick = lambda now: stream.feed(payload) if now == 1 else None
         breached = h.run(turn=60, stall=30)
         self.assertIsNotNone(breached.breach)
         self.assertEqual(breached.tool_call_stats, ToolCallStats(tool_call_count=4, tool_call_failure_count=1))
@@ -992,9 +995,15 @@ class TestTurnTokenAndTimingTelemetry(unittest.TestCase):
 
         mixed = AuthoringOutcome(
             turns=[
-                TurnResult(returncode=0, tool_call_stats=ToolCallStats(tool_call_count=0, tool_call_failure_count=None)),
+                TurnResult(
+                    returncode=0,
+                    tool_call_stats=ToolCallStats(tool_call_count=0, tool_call_failure_count=None),
+                ),
                 TurnResult(returncode=0, tool_call_stats=None),
-                TurnResult(returncode=0, tool_call_stats=ToolCallStats(tool_call_count=0, tool_call_failure_count=None)),
+                TurnResult(
+                    returncode=0,
+                    tool_call_stats=ToolCallStats(tool_call_count=0, tool_call_failure_count=None),
+                ),
             ]
         )
         self.assertEqual(mixed.tool_call_stats, ToolCallStats(tool_call_count=0, tool_call_failure_count=None))

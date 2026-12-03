@@ -4,7 +4,6 @@ import os
 import subprocess
 from datetime import UTC, datetime
 from pathlib import Path
-from unittest.mock import MagicMock, patch
 
 import pytest
 from sandbox_executor import preflight, preflight_cooldown, preflight_image_commit, preflight_result
@@ -29,6 +28,16 @@ from sandbox_executor.preflight_cooldown import (
 )
 from sandbox_executor.preflight_quota_scope import QuotaScope, classify_quota_scope
 from sandbox_executor.preflight_result import PreflightResult
+
+
+class _CallRecorder:
+    def __init__(self, return_value=None):
+        self._return_value = return_value
+        self.call_count = 0
+
+    def __call__(self, *args, **kwargs):
+        self.call_count += 1
+        return self._return_value
 
 
 @pytest.fixture
@@ -146,15 +155,13 @@ def test_run_preflight_probe_records_short_circuits_resumes_and_clears(isolated_
     clock = [1_700_000_000.0]
     monkeypatch.setattr(preflight_cooldown.time, "time", lambda: clock[0])
 
-    failing_runner = MagicMock(
-        return_value=subprocess.CompletedProcess(args=[], returncode=1, stdout="", stderr=error_text)
-    )
+    failing_runner = _CallRecorder(subprocess.CompletedProcess(args=[], returncode=1, stdout="", stderr=error_text))
     first = run_preflight_probe("claude-agent", "claude-opus-5-5", timeout=5, runner_fn=failing_runner)
     assert first.status is PreflightStatus.QUOTA_EXHAUSTED
     assert failing_runner.call_count == 1
     assert os.path.exists(marker_path("claude-agent"))
 
-    second_runner = MagicMock(return_value=subprocess.CompletedProcess(args=[], returncode=0, stdout="OK\n", stderr=""))
+    second_runner = _CallRecorder(subprocess.CompletedProcess(args=[], returncode=0, stdout="OK\n", stderr=""))
     second = run_preflight_probe("claude-agent", "claude-sonnet-5", timeout=5, runner_fn=second_runner)
     assert second.status is PreflightStatus.QUOTA_EXHAUSTED
     assert second.exit_code is None
@@ -170,7 +177,7 @@ def test_run_preflight_probe_records_short_circuits_resumes_and_clears(isolated_
 
 def test_cooldown_is_isolated_per_provider(isolated_cooldown_home):
     record_cooldown("claude-agent", "claude-opus-5-5", "org spend limit reached", ttl_seconds=300.0)
-    ok_runner = MagicMock(return_value=subprocess.CompletedProcess(args=[], returncode=0, stdout="OK\n", stderr=""))
+    ok_runner = _CallRecorder(subprocess.CompletedProcess(args=[], returncode=0, stdout="OK\n", stderr=""))
 
     codex_result = run_preflight_probe("codex-agent", "gpt-5.4", timeout=5, runner_fn=ok_runner)
     assert codex_result.ok
@@ -185,10 +192,11 @@ def test_preflight_gate_skip_bypasses_active_cooldown(isolated_cooldown_home, mo
     record_cooldown("claude-agent", "claude-opus-5-5", "org spend limit reached", ttl_seconds=300.0)
     if bypass == "env":
         monkeypatch.setenv("HOLON_SKIP_PREFLIGHT", "1")
-    with patch("sandbox_executor.cli.preflight.run_preflight_probe") as probe:
-        result = preflight_gate("claude-agent", "claude-opus-5-5", skip=bypass == "flag")
+    probe = _CallRecorder()
+    monkeypatch.setattr("sandbox_executor.cli.preflight.run_preflight_probe", probe)
+    result = preflight_gate("claude-agent", "claude-opus-5-5", skip=bypass == "flag")
     assert result is None
-    probe.assert_not_called()
+    assert probe.call_count == 0
 
 
 def test_preflight_gate_exempts_host_local_pi_from_active_cooldown(isolated_cooldown_home, monkeypatch):
@@ -196,14 +204,15 @@ def test_preflight_gate_exempts_host_local_pi_from_active_cooldown(isolated_cool
     record_cooldown("claude-agent", "claude-opus-5-5", "org spend limit reached", ttl_seconds=300.0)
     monkeypatch.setenv("HOLON_LOCAL_LLM", "1")
 
-    with patch("sandbox_executor.preflight.subprocess.run") as mock_run:
-        pi_result = preflight_gate("pi-agent", "local-model")
-        claude_result = preflight_gate("claude-agent", "claude-opus-5-5")
+    run_stub = _CallRecorder()
+    monkeypatch.setattr(preflight.subprocess, "run", run_stub)
+    pi_result = preflight_gate("pi-agent", "local-model")
+    claude_result = preflight_gate("claude-agent", "claude-opus-5-5")
 
     assert pi_result is not None
     assert pi_result.ok
     assert pi_result.skipped
-    mock_run.assert_not_called()
+    assert run_stub.call_count == 0
     assert read_active_cooldown("pi-agent") is not None
 
     assert claude_result is not None
@@ -380,19 +389,19 @@ def test_org_spend_limit_blocks_every_model_of_the_provider(isolated_cooldown_ho
 
 def test_run_preflight_probe_model_spend_limit_leaves_fallback_model_probeable(isolated_cooldown_home, monkeypatch):
     monkeypatch.setattr(preflight_cooldown.time, "time", lambda: 1_700_000_000.0)
-    failing_runner = MagicMock(
-        return_value=subprocess.CompletedProcess(args=[], returncode=1, stdout="", stderr=FABLE_MONTHLY_SPEND_LIMIT)
+    failing_runner = _CallRecorder(
+        subprocess.CompletedProcess(args=[], returncode=1, stdout="", stderr=FABLE_MONTHLY_SPEND_LIMIT)
     )
     first = run_preflight_probe("claude-agent", "claude-fable-5-2", timeout=5, runner_fn=failing_runner)
     assert first.status is PreflightStatus.QUOTA_EXHAUSTED
     assert not os.path.exists(marker_path("claude-agent"))
 
-    ok_runner = MagicMock(return_value=subprocess.CompletedProcess(args=[], returncode=0, stdout="OK\n", stderr=""))
+    ok_runner = _CallRecorder(subprocess.CompletedProcess(args=[], returncode=0, stdout="OK\n", stderr=""))
     fallback = run_preflight_probe("claude-agent", "claude-opus-5-5", timeout=5, runner_fn=ok_runner)
     assert fallback.ok
     assert ok_runner.call_count == 1
 
-    blocked_runner = MagicMock()
+    blocked_runner = _CallRecorder()
     retry = run_preflight_probe("claude-agent", "claude-fable-5-2", timeout=5, runner_fn=blocked_runner)
     assert retry.status is PreflightStatus.QUOTA_EXHAUSTED
     assert retry.hint.startswith(COOLDOWN_HINT_PREFIX)

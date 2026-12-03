@@ -1,12 +1,14 @@
 from __future__ import annotations
 
+import json
 import logging
 import pathlib
+import subprocess
 import unittest
 from collections.abc import Iterator
 
 import pytest
-from sandbox_executor import formatting, plan_artifact_format
+from sandbox_executor import calibration_format, formatting, plan_artifact_format
 from sandbox_executor.decomposition_rule import (
     DECISION_DECOMPOSED,
     DecompositionDecision,
@@ -15,6 +17,7 @@ from sandbox_executor.decomposition_rule import (
 )
 from sandbox_executor.entrypoint import planner
 from sandbox_executor.plan_artifact_format import RUFF_NOT_FOUND_REASON, FenceFormatOutcome
+from sandbox_executor.plan_attempt import PLAN_FAILURE_DETAIL_REL
 from sandbox_executor.touch_set import parse_touch_set_section
 
 from tests.test_plan_artifact_format import (
@@ -148,3 +151,83 @@ def test_missing_ruff_does_not_abort_the_planner(tmp_path: pathlib.Path) -> None
         assert harness.plan_row()["decomposition_decision"] == DECISION_DECOMPOSED
     finally:
         harness.cleanup()
+
+
+def test_misaligned_table_and_list_is_formatted_and_committed_prettier_clean(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    misaligned_table = "| metric | value |\n|---|---|\n| p_success_pred | 0.8 |\n"
+    aligned_table = "| metric         | value |\n| -------------- | ----- |\n| p_success_pred | 0.8   |\n"
+    misaligned_list = "-  Add the validator module\n  -   Verify formatting\n"
+    aligned_list = "- Add the validator module\n  - Verify formatting\n"
+    messy_plan = VALID_PLAN + "\n## Extra Table\n\n" + misaligned_table + "\n## Notes\n\n" + misaligned_list
+
+    def normalize(text: str) -> str:
+        return text.replace(misaligned_table, aligned_table).replace(misaligned_list, aligned_list)
+
+    def fake_prettier(mode: str, plan_rel: str, repo_dir: str) -> subprocess.CompletedProcess[str]:
+        target = pathlib.Path(repo_dir) / plan_rel
+        text = target.read_text(encoding="utf-8")
+        formatted = normalize(text)
+        argv = [*calibration_format.LINT_DOCS_PRETTIER, mode, plan_rel]
+        if mode == "--write":
+            target.write_text(formatted, encoding="utf-8")
+            return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
+        if text != formatted:
+            return subprocess.CompletedProcess(argv, 1, stdout="", stderr="[warn] Code style issues found")
+        return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
+
+    real_prettier_failure = calibration_format.repository_prettier_failure
+    planner_harness = _PlannerHarness(unittest.TestCase(), [write_file(messy_plan)])
+    planner_harness.prettier_side_effect = real_prettier_failure
+    monkeypatch.setattr(calibration_format.shutil, "which", lambda _name: "/usr/bin/npx")
+    monkeypatch.setattr(calibration_format, "_run_prettier", fake_prettier)
+    planner_harness.run()
+
+    try:
+        assert planner_harness.exit_code == 0, planner_harness.stderr
+        assert planner_harness.committed()
+        row = planner_harness.ledger_lines("plans.jsonl")[0]
+        plan_content = (pathlib.Path(planner_harness.repo_dir) / row["plan_file"]).read_text(encoding="utf-8")
+        assert aligned_table in plan_content
+        assert aligned_list in plan_content
+        assert fake_prettier("--check", row["plan_file"], planner_harness.repo_dir).returncode == 0
+    finally:
+        planner_harness.cleanup()
+
+
+def test_prettier_failure_fails_closed_restores_ledger_and_redacts_secret() -> None:
+    secret = "ghp_" + "P" * 36
+    prior_row = json.dumps({"plan_id": "P-prior", "intent_branch": "I-12345/_"}) + "\n"
+
+    planner_harness = _PlannerHarness(unittest.TestCase(), [write_file(VALID_PLAN)])
+    seed_workspace = planner_harness._seed_workspace
+
+    def seed_with_prior_plan_row() -> None:
+        seed_workspace()
+        subprocess.run(["git", "init", "-q", planner_harness.repo_dir], check=True)
+        plans_ledger = pathlib.Path(planner_harness.repo_dir) / "holon-knowledge" / "ledger" / "plans.jsonl"
+        plans_ledger.write_text(prior_row, encoding="utf-8")
+
+    def fail_and_dirty_ledger(plan_rel: str, repo_dir: str) -> str:
+        plans_ledger = pathlib.Path(repo_dir) / "holon-knowledge" / "ledger" / "plans.jsonl"
+        with plans_ledger.open("a", encoding="utf-8") as lf:
+            lf.write(json.dumps({"plan_id": "P-partial", "intent_branch": "I-12345/_"}) + "\n")
+        return f"check exited 1: style mismatch token={secret}"
+
+    planner_harness._seed_workspace = seed_with_prior_plan_row
+    planner_harness.prettier_side_effect = fail_and_dirty_ledger
+    planner_harness.run()
+
+    try:
+        assert planner_harness.exit_code == 1
+        assert not planner_harness.committed()
+        assert list((pathlib.Path(planner_harness.repo_dir) / "plans").rglob("P-*.md")) == []
+        plans_ledger = pathlib.Path(planner_harness.repo_dir) / "holon-knowledge" / "ledger" / "plans.jsonl"
+        assert plans_ledger.read_text(encoding="utf-8") == prior_row
+        detail = (pathlib.Path(planner_harness.repo_dir) / PLAN_FAILURE_DETAIL_REL).read_text(encoding="utf-8")
+        assert "failed the repository Prettier check" in detail
+        assert "*******" in detail
+        assert secret not in detail + planner_harness.stderr
+    finally:
+        planner_harness.cleanup()

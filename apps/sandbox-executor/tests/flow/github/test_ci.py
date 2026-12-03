@@ -203,9 +203,7 @@ class TestUnmeasuredTestsStopEarly:
     def test_registration_timeout_resolution(self, explicit, env, expected):
         assert resolve_ci_registration_timeout(explicit, environ=env) == expected
 
-    def test_stage4_reports_unmeasured_tests_distinctly_from_failures(
-        self, tmp_path, monkeypatch: pytest.MonkeyPatch
-    ):
+    def test_stage4_reports_unmeasured_tests_distinctly_from_failures(self, tmp_path, monkeypatch: pytest.MonkeyPatch):
         ctx = self._ctx(tmp_path, {"exit_code": 0, "test_pass_rate": None})
         loop_res = {
             "consensus": {"approved": False, "status": "not_measured"},
@@ -224,9 +222,7 @@ class TestUnmeasuredTestsStopEarly:
         assert res.error == TESTS_NOT_MEASURED_ERROR
         assert "reported failures" not in res.error
 
-    def test_stage4_keeps_the_failure_message_for_measured_failures(
-        self, tmp_path, monkeypatch: pytest.MonkeyPatch
-    ):
+    def test_stage4_keeps_the_failure_message_for_measured_failures(self, tmp_path, monkeypatch: pytest.MonkeyPatch):
         ctx = self._ctx(tmp_path, {"head_sha": "stage3-head", "exit_code": 0, "test_pass_rate": 0.5})
         loop_res = {
             "consensus": {"approved": False, "status": "rejected"},
@@ -252,7 +248,7 @@ class TestUnmeasuredTestsStopEarly:
         ],
     )
     def test_guard_refusal_is_reported_as_its_own_reason_without_a_ci_wait(
-        self, tmp_path, monkeypatch: pytest.MonkeyPatch, has_diff, detail, reason, expected
+        self, tmp_path, has_diff, detail, reason, expected
     ):
         """A refused PR runs no tests and triggers no CI, so Stage 4 neither waits nor blames the tests."""
         from sandbox_executor import flow as flow_module
@@ -267,20 +263,23 @@ class TestUnmeasuredTestsStopEarly:
             wait_calls.append((args, kwargs))
             return real_wait(*args, **kwargs)
 
-        monkeypatch.setattr("shutil.which", lambda *_a, **_k: "/usr/bin/gh")
-        monkeypatch.setattr(
-            "sandbox_executor.flow.stages.review.run_git",
-            lambda *_a, **_k: SimpleNamespace(returncode=0, stdout=""),
-        )
-        monkeypatch.setattr("sandbox_executor.flow.stages.review.at_stage_boundary", lambda *_a, **_k: None)
-        monkeypatch.setattr("sandbox_executor.flow._execution_effective_diff", lambda *_a, **_k: (has_diff, detail))
-        monkeypatch.setattr("sandbox_executor.flow.stages.review.GitHubAdapter", lambda *_a, **_k: github)
-        monkeypatch.setattr(
-            "sandbox_executor.flow.stage_conflicts.check_pr_mergeability", lambda *_a, **_k: {"is_dirty": False}
-        )
-        monkeypatch.setattr("sandbox_executor.flow.review.loop._resolve_review_commit", lambda *_a, **_k: "abc123")
-        monkeypatch.setattr("sandbox_executor.flow.review.loop._wait_for_ci_registration", record_wait)
-        with scoped_sleep_patch("sandbox_executor.flow.review.loop", sleeps.append):
+        with (
+            pytest.MonkeyPatch.context() as mp,
+            scoped_sleep_patch("sandbox_executor.flow.review.loop", sleeps.append),
+        ):
+            mp.setattr("shutil.which", lambda *_a, **_k: "/usr/bin/gh")
+            mp.setattr(
+                "sandbox_executor.flow.stages.review.run_git",
+                lambda *_a, **_k: SimpleNamespace(returncode=0, stdout=""),
+            )
+            mp.setattr("sandbox_executor.flow.stages.review.at_stage_boundary", lambda *_a, **_k: None)
+            mp.setattr("sandbox_executor.flow._execution_effective_diff", lambda *_a, **_k: (has_diff, detail))
+            mp.setattr("sandbox_executor.flow.stages.review.GitHubAdapter", lambda *_a, **_k: github)
+            mp.setattr(
+                "sandbox_executor.flow.stage_conflicts.check_pr_mergeability", lambda *_a, **_k: {"is_dirty": False}
+            )
+            mp.setattr("sandbox_executor.flow.review.loop._resolve_review_commit", lambda *_a, **_k: "abc123")
+            mp.setattr("sandbox_executor.flow.review.loop._wait_for_ci_registration", record_wait)
             res = run_review_stage(ctx)
 
         assert "open_or_update" not in github.methods()

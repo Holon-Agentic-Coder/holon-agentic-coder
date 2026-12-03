@@ -1,13 +1,13 @@
 import subprocess
-from unittest.mock import patch
 
 import pytest
+from sandbox_executor import git as git_module
 from sandbox_executor.git import GitCommandError, run_git
 
 from tests.leak_assertions import assert_no_fragment, make_gh_probe, make_probe
 
 
-def test_git_command_error_inherits_from_runtime_error() -> None:
+def test_git_command_error_inherits_from_runtime_error(monkeypatch: pytest.MonkeyPatch) -> None:
     assert issubclass(GitCommandError, RuntimeError)
     completed = subprocess.CompletedProcess(
         args=["git", "status"],
@@ -15,10 +15,8 @@ def test_git_command_error_inherits_from_runtime_error() -> None:
         stdout="",
         stderr="fatal: not a git repository",
     )
-    with (
-        patch("sandbox_executor.git.subprocess.run", return_value=completed),
-        pytest.raises(RuntimeError) as exc_info,
-    ):
+    monkeypatch.setattr(git_module.subprocess, "run", lambda *_args, **_kwargs: completed)
+    with pytest.raises(RuntimeError) as exc_info:
         run_git(["status"], check=True)
 
     err = exc_info.value
@@ -29,7 +27,7 @@ def test_git_command_error_inherits_from_runtime_error() -> None:
     assert str(err) == "Git command failed with exit code 128: git status\nfatal: not a git repository"
 
 
-def test_git_command_error_redacts_secrets_in_cmd_stderr_and_message() -> None:
+def test_git_command_error_redacts_secrets_in_cmd_stderr_and_message(monkeypatch: pytest.MonkeyPatch) -> None:
     # why: neutral names and runtime probes keep CodeQL from tracing test values into git.py's log sink.
     gh_probe = make_gh_probe()
     flag_probe = make_probe("f")
@@ -44,10 +42,8 @@ def test_git_command_error_redacts_secrets_in_cmd_stderr_and_message() -> None:
         stderr=raw_stderr,
     )
 
-    with (
-        patch("sandbox_executor.git.subprocess.run", return_value=completed),
-        pytest.raises(GitCommandError) as exc_info,
-    ):
+    monkeypatch.setattr(git_module.subprocess, "run", lambda *_args, **_kwargs: completed)
+    with pytest.raises(GitCommandError) as exc_info:
         run_git(args, check=True)
 
     err = exc_info.value
@@ -61,7 +57,7 @@ def test_git_command_error_redacts_secrets_in_cmd_stderr_and_message() -> None:
     assert str(err) == f"Git command failed with exit code 1: git {err.cmd}\n{err.stderr}"
 
 
-def test_git_command_error_falls_back_to_redacted_stdout_when_stderr_empty() -> None:
+def test_git_command_error_falls_back_to_redacted_stdout_when_stderr_empty(monkeypatch: pytest.MonkeyPatch) -> None:
     gh_probe = make_gh_probe()
     completed = subprocess.CompletedProcess(
         args=["git", "fetch", "origin"],
@@ -70,10 +66,8 @@ def test_git_command_error_falls_back_to_redacted_stdout_when_stderr_empty() -> 
         stderr="   ",
     )
 
-    with (
-        patch("sandbox_executor.git.subprocess.run", return_value=completed),
-        pytest.raises(GitCommandError) as exc_info,
-    ):
+    monkeypatch.setattr(git_module.subprocess, "run", lambda *_args, **_kwargs: completed)
+    with pytest.raises(GitCommandError) as exc_info:
         run_git(["fetch", "origin"], check=True)
 
     err = exc_info.value
@@ -84,7 +78,7 @@ def test_git_command_error_falls_back_to_redacted_stdout_when_stderr_empty() -> 
     assert_no_fragment(str(err), gh_probe)
 
 
-def test_run_git_check_false_returns_completed_process_without_raising() -> None:
+def test_run_git_check_false_returns_completed_process_without_raising(monkeypatch: pytest.MonkeyPatch) -> None:
     completed = subprocess.CompletedProcess(
         args=["git", "rev-parse", "--verify", "missing"],
         returncode=128,
@@ -92,8 +86,8 @@ def test_run_git_check_false_returns_completed_process_without_raising() -> None
         stderr="fatal: Needed a single revision",
     )
 
-    with patch("sandbox_executor.git.subprocess.run", return_value=completed):
-        res = run_git(["rev-parse", "--verify", "missing"], check=False)
+    monkeypatch.setattr(git_module.subprocess, "run", lambda *_args, **_kwargs: completed)
+    res = run_git(["rev-parse", "--verify", "missing"], check=False)
 
     assert res is completed
     assert res.returncode == 128

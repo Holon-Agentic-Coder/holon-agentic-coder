@@ -8,13 +8,13 @@ run is test_decomposition_approved.py's only test.
 from __future__ import annotations
 
 import json
-from unittest.mock import patch
 
 from sandbox_executor.flow import FlowContext, StageStatus
+from sandbox_executor.flow.stages import integration
 from sandbox_executor.flow.stages.integration import integrate_children
 
 
-def test_a_failed_integration_merge_fails_stage_3_with_the_reason(tmp_path):
+def test_a_failed_integration_merge_fails_stage_3_with_the_reason(tmp_path, monkeypatch):
     ctx = FlowContext(repo_dir=str(tmp_path), token_reduce=False, intent_data={"slug": "parent"})
     payload = {
         "decomposed": True,
@@ -22,11 +22,12 @@ def test_a_failed_integration_merge_fails_stage_3_with_the_reason(tmp_path):
         "execution_branch": "I-1-p/P-2-a-m/E-3-a-m/_",
         "children_progress": [{"slug": "a"}],
     }
-    with patch(
-        "sandbox_executor.flow.stages.integration.merge_into_branch",
-        return_value=(None, "merging conflicts outside holon-knowledge/ledger/*.jsonl"),
-    ):
-        res = integrate_children(ctx, "2026-11-09T00:00:00Z", payload)
+    monkeypatch.setattr(
+        integration,
+        "merge_into_branch",
+        lambda *_args, **_kwargs: (None, "merging conflicts outside holon-knowledge/ledger/*.jsonl"),
+    )
+    res = integrate_children(ctx, "2026-11-09T00:00:00Z", payload)
 
     assert res.status == StageStatus.FAILED
     assert res.error == (

@@ -1,23 +1,32 @@
 from __future__ import annotations
 
 import json
+import os
+import subprocess
+import sys
 from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
+import sandbox_executor.benchmark as benchmark_pkg
+import sandbox_executor.benchmark.__main__ as benchmark_cli
 from sandbox_executor.benchmark import (
+    HELD_OUT_TASKS,
     METRIC_NAME,
     REPORT_SCHEMA_VERSION,
     BenchmarkTask,
     Evaluator,
+    evaluate_held_out_task,
     report_from_json,
     report_to_json,
+    run_held_out_suite,
     run_pass_at_1,
     score_task,
     write_report,
 )
 
 COMMIT_SHA = "0123456789abcdef0123456789abcdef01234567"
+SRC_DIR = Path(__file__).resolve().parents[1] / "src"
 
 TASKS = (
     BenchmarkTask(task_id="task-a", prompt="1 + 1", expected="2"),
@@ -148,3 +157,99 @@ def test_write_report_creates_parent_dirs(tmp_path: Path) -> None:
 
     assert written_path == report_path
     assert report_path.read_text(encoding="utf-8") == report_to_json(report)
+
+
+def test_held_out_tasks_are_non_empty_unique_and_cover_core_domains() -> None:
+    task_ids = [task.task_id for task in HELD_OUT_TASKS]
+
+    assert task_ids
+    assert len(task_ids) == len(set(task_ids))
+    assert task_ids == sorted(task_ids)
+    for prefix in ("ev-", "redaction-", "review-consensus-", "touch-set-"):
+        assert any(task_id.startswith(prefix) for task_id in task_ids)
+
+
+def test_evaluate_held_out_task_accepts_suite_and_rejects_unknown_or_mismatched() -> None:
+    assert all(evaluate_held_out_task(task) for task in HELD_OUT_TASKS)
+    unknown = BenchmarkTask(task_id="unknown-task", prompt="none", expected="x")
+    mismatched = BenchmarkTask(task_id=HELD_OUT_TASKS[0].task_id, prompt="mismatch", expected="wrong-output")
+
+    assert evaluate_held_out_task(unknown) is False
+    assert evaluate_held_out_task(mismatched) is False
+
+
+def test_run_held_out_suite_is_deterministic_and_full_pass() -> None:
+    first = run_held_out_suite(COMMIT_SHA, clock=fixed_clock)
+    second = run_held_out_suite(COMMIT_SHA, clock=fixed_clock)
+
+    assert first.total == len(HELD_OUT_TASKS)
+    assert first.passed == len(HELD_OUT_TASKS)
+    assert first.pass_at_1 == 1.0
+    assert report_to_json(first) == report_to_json(second)
+
+
+def test_benchmark_package_reexports_held_out_suite_api() -> None:
+    assert benchmark_pkg.HELD_OUT_TASKS is HELD_OUT_TASKS
+    assert benchmark_pkg.evaluate_held_out_task is evaluate_held_out_task
+    assert benchmark_pkg.run_held_out_suite is run_held_out_suite
+
+
+def test_cli_main_writes_normalised_report_json(tmp_path: Path) -> None:
+    out_path = tmp_path / "reports" / "pass_at_1.json"
+
+    exit_code = benchmark_cli.main(
+        ["--commit-sha", COMMIT_SHA.upper(), "--out", str(out_path)],
+        clock=fixed_clock,
+    )
+
+    assert exit_code == 0
+    assert out_path.is_file()
+    report = report_from_json(out_path.read_text(encoding="utf-8"))
+    assert report.commit_sha == COMMIT_SHA
+    assert report.created_at == "2026-12-03T00:00:00+00:00"
+    assert report.metric == METRIC_NAME
+    assert report.passed == report.total == len(HELD_OUT_TASKS)
+    assert report.pass_at_1 == 1.0
+
+
+def test_cli_subprocess_writes_valid_pass_at_1_report(tmp_path: Path) -> None:
+    out_path = tmp_path / "cli_report.json"
+    # why: sandbox containers may set PYTHONPATH to an image-baked src tree ahead of the workspace editable package
+    env = {**os.environ, "PYTHONPATH": str(SRC_DIR)}
+
+    completed = subprocess.run(
+        [sys.executable, "-m", "sandbox_executor.benchmark", "--commit-sha", COMMIT_SHA, "--out", str(out_path)],
+        check=False,
+        capture_output=True,
+        text=True,
+        env=env,
+    )
+
+    assert completed.returncode == 0, completed.stderr
+    report = report_from_json(out_path.read_text(encoding="utf-8"))
+    assert report.commit_sha == COMMIT_SHA
+    assert report.metric == "held_out_pass_at_1"
+    assert report.pass_at_1 == 1.0
+    assert report.passed == report.total == len(HELD_OUT_TASKS)
+
+
+def test_cli_rejects_invalid_commit_sha_without_writing_output(tmp_path: Path) -> None:
+    out_path = tmp_path / "invalid_report.json"
+
+    with pytest.raises(SystemExit) as exc_info:
+        benchmark_cli.main(["--commit-sha", "not-a-sha", "--out", str(out_path)], clock=fixed_clock)
+
+    assert exc_info.value.code == 2
+    assert not out_path.exists()
+
+
+def test_cli_main_enforces_missing_handler_guard(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import sandbox_executor.benchmark.held_out_suite as held_out_suite_mod
+
+    out_path = tmp_path / "missing_handler_report.json"
+    monkeypatch.setattr(held_out_suite_mod, "_TASK_HANDLERS", {})
+
+    with pytest.raises(RuntimeError, match="missing handlers"):
+        benchmark_cli.main(["--commit-sha", COMMIT_SHA, "--out", str(out_path)], clock=fixed_clock)
+
+    assert not out_path.exists()

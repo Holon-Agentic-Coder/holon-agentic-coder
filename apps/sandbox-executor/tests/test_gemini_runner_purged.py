@@ -16,6 +16,7 @@ from sandbox_executor.agent_defaults import (
     normalise_model_and_effort,
 )
 from sandbox_executor.agent_runner import get_runner, runners
+from sandbox_executor.runners import antigravity as antigravity_runner
 
 
 def test_get_runner_rejects_gemini_via_generic_unsupported_path(capsys: pytest.CaptureFixture[str]) -> None:
@@ -53,17 +54,25 @@ def test_gemini_runner_absent_from_defaults_and_registry() -> None:
         assert cap.runner != "gemini-agent"
 
 
-def test_antigravity_gemini_models_and_effort_levels_preserved() -> None:
+def test_antigravity_gemini_models_and_effort_levels_preserved(monkeypatch: pytest.MonkeyPatch) -> None:
     """Verifies Gemini models under antigravity-agent remain valid with effort levels."""
+    monkeypatch.setattr(antigravity_runner, "_DISCOVERY_CACHE", [])
+    monkeypatch.setattr(antigravity_runner.shutil, "which", lambda _cmd: None)
     agy_models = get_available_models_for_runner("antigravity-agent")
-    expected_models = ["gemini-3.8-flash", "gemini-3.8-flash-medium", "gemini-3.8-flash-high"]
+    expected_models = [
+        "gemini-4-neon",
+        "gemini-4-carbon",
+        "gemini-4-hydrogen",
+        "gemini-3.8-flash",
+        "gemini-3.8-flash-medium",
+        "gemini-3.8-flash-high",
+    ]
     for model in expected_models:
         assert model in agy_models
         assert is_valid_model_for_runner("antigravity-agent", model)
         for effort in ("low", "medium", "high"):
             assert is_valid_model_for_runner("antigravity-agent", f"{model}-{effort}")
 
-    # Test model and effort normalization for antigravity
     canonical, effort = normalise_model_and_effort("antigravity", "gemini-3.8-flash-medium", "high")
     assert canonical == "gemini-3.8-flash-high"
     assert effort == "high"
@@ -72,11 +81,14 @@ def test_antigravity_gemini_models_and_effort_levels_preserved() -> None:
     assert canonical_default == "gemini-3.8-flash"
     assert effort_default is None
 
-    # Test capabilities count and effort levels
-    caps = get_model_capabilities("antigravity-agent")
-    assert len(caps) == 3
-    for cap in caps:
-        assert cap.effort_levels == ["low", "medium", "high"]
+    canonical_neon, effort_neon = normalise_model_and_effort("antigravity", "gemini-4-neon")
+    assert canonical_neon == "gemini-4-neon"
+    assert effort_neon is None
+
+    caps_by_model = {cap.canonical_model: cap for cap in get_model_capabilities("antigravity-agent")}
+    for model in expected_models:
+        assert model in caps_by_model
+        assert {"low", "medium", "high"}.issubset(caps_by_model[model].effort_levels)
 
 
 def test_local_model_preserved_in_runner_capabilities() -> None:

@@ -1109,6 +1109,21 @@ def test_check_image_source_commit_flags_an_image_whose_src_changed_since(tmp_pa
     assert "differ" in check.describe()
 
 
+def test_check_image_source_commit_blocks_an_image_commit_missing_from_host_history(tmp_path):
+    repo, host_commit = _git_repo_with_image_inputs(tmp_path)
+
+    check = preflight_image_commit.check_image_source_commit(
+        "holon/agent-claude", _docker_labels_then_real_git(_OLD_SHA), repo
+    )
+
+    assert check is not None
+    assert check.stale
+    assert not check.image_commit_found
+    assert _OLD_SHA in check.describe() and host_commit in check.describe()
+    assert "not in the host checkout's history" in check.describe()
+    assert "differ" not in check.describe()
+
+
 def test_check_image_source_commit_skips_an_unknown_label(tmp_path, caplog):
     repo, _commit = _git_repo_with_image_inputs(tmp_path)
     with caplog.at_level(logging.WARNING, logger=preflight_image_commit.__name__):

@@ -85,6 +85,7 @@ resolve_source_commit() {
 
 if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
   echo "Starting Docker Buildx Bake build for all Holon images..."
+  # why: the export overlays only the docker buildx bake child, whose SOURCE_COMMIT variable feeds each target's arg and label
   export SOURCE_COMMIT="${SOURCE_COMMIT:-$(resolve_source_commit)}"
   echo "Stamping org.holon.source-commit=${SOURCE_COMMIT} on every image"
 

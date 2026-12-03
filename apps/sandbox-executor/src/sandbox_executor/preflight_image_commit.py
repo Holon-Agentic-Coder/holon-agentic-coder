@@ -26,14 +26,19 @@ class ImageCommitCheck:
     image_commit: str
     host_commit: str | None
     build_inputs_changed: bool
+    image_commit_found: bool = True
 
     @property
     def stale(self) -> bool:
-        return self.build_inputs_changed
+        # why: inputs that cannot be compared are not known to match, so an unresolvable image commit still blocks
+        return self.build_inputs_changed or not self.image_commit_found
 
     def describe(self) -> str:
         inputs = ", ".join(IMAGE_BUILD_INPUTS)
-        verdict = "differ" if self.build_inputs_changed else "match"
+        if not self.image_commit_found:
+            verdict = "cannot be compared: the image commit is not in the host checkout's history"
+        else:
+            verdict = "differ" if self.build_inputs_changed else "match"
         return (
             f"image {self.image} built from {self.image_commit}; "
             f"host engine at {self.host_commit or 'unresolved'}; build inputs ({inputs}) {verdict}"
@@ -74,6 +79,12 @@ def host_source_commit(run: CommandRunner, source_dir: Path) -> str | None:
     return _full_sha_or_none(completed.stdout)
 
 
+def commit_exists(run: CommandRunner, source_dir: Path, commit: str) -> bool:
+    cmd = ["git", "-C", str(source_dir), "cat-file", "-e", f"{commit}^{{commit}}"]
+    completed = _run_quietly(run, cmd, GIT_TIMEOUT_SECONDS)
+    return completed is not None and completed.returncode == 0
+
+
 def build_inputs_changed_since(run: CommandRunner, source_dir: Path, image_commit: str) -> bool:
     # why: diffing against the working tree, not HEAD, also catches uncommitted engine edits the image cannot contain
     cmd = ["git", "-C", str(source_dir), "diff", "--quiet", image_commit, "--", *IMAGE_BUILD_INPUTS]
@@ -92,6 +103,14 @@ def check_image_source_commit(
     if host_commit is None:
         logger.warning("Host engine at %s is not a git checkout; skipping the image commit check.", source_dir)
         return None
+    if not commit_exists(run, source_dir, image_commit):
+        return ImageCommitCheck(
+            image=image,
+            image_commit=image_commit,
+            host_commit=host_commit,
+            build_inputs_changed=False,
+            image_commit_found=False,
+        )
     check = ImageCommitCheck(
         image=image,
         image_commit=image_commit,

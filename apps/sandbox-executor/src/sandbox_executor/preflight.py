@@ -37,7 +37,7 @@ _DOCKER_RUN_ENV_FILE_INSERT_INDEX = 2
 _PROBE_CONTAINER_PREFIX = "holon-preflight-"
 _PROBE_CONTAINER_ID_LENGTH = 12
 _STALE_IMAGE_HINT = (
-    "Rebuild the Holon images from this checkout (make build) so the runner image matches the host engine, "
+    "Rebuild the Holon images from this checkout (make build-images) so the runner image matches the host engine, "
     "or pass --skip-preflight (HOLON_SKIP_PREFLIGHT=1) to launch anyway."
 )
 

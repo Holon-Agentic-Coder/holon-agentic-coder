@@ -541,9 +541,7 @@ def test_doctor_reports_each_decision_once(probe_env, monkeypatch, capsys, cli_l
     monkeypatch.setenv("CLAUDECODE", "1")
     monkeypatch.setenv("HOLON_MODEL", "claude-opus-5-5")
     argv = ["holon", "doctor", "--json"] if as_json else ["holon", "doctor"]
-    monkeypatch.setattr(
-        "sandbox_executor.cli.doctor.run_preflight_probe", lambda *_, **__: _result(PreflightStatus.OK)
-    )
+    monkeypatch.setattr("sandbox_executor.cli.doctor.run_preflight_probe", lambda *_, **__: _result(PreflightStatus.OK))
     assert _run_main(monkeypatch, argv) == 0
     captured = capsys.readouterr()
     combined = captured.out + captured.err

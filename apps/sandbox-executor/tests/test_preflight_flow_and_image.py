@@ -214,7 +214,9 @@ _CLAUDE_RUNNER = ("claude-agent", "claude-opus-5-5")
 @pytest.mark.parametrize(
     "case",
     [
-        _ResumeCase(["--agent", "claude-agent", "--model", "claude-opus-5-5"], _CLAUDE_RUNNER, _AGENT_FLAG, _MODEL_FLAG),
+        _ResumeCase(
+            ["--agent", "claude-agent", "--model", "claude-opus-5-5"], _CLAUDE_RUNNER, _AGENT_FLAG, _MODEL_FLAG
+        ),
         _ResumeCase(["--agent", "claude-agent", "--model", "m-x"], ("claude-agent", "m-x"), _AGENT_FLAG, _MODEL_FLAG),
         _ResumeCase(["--agent", "antigravity"], _CHECKPOINT_RUNNER, _AGENT_FLAG, _CHECKPOINT_SOURCE),
         _ResumeCase([], _CHECKPOINT_RUNNER, _CHECKPOINT_SOURCE, _CHECKPOINT_SOURCE),
@@ -485,6 +487,8 @@ def test_skip_preflight_is_the_explicit_override_for_a_stale_image(probe_env, mo
 
 
 @pytest.mark.parametrize("check", [_MATCHING_CHECK, None], ids=["matching-inputs", "unverifiable"])
-def test_probe_with_matching_or_unverifiable_image_runs_the_runner(probe_env, monkeypatch, isolated_env_file_dir, check):
+def test_probe_with_matching_or_unverifiable_image_runs_the_runner(
+    probe_env, monkeypatch, isolated_env_file_dir, check
+):
     run = _reply("OK")
     assert _probe_with(monkeypatch, check, run).ok and run.calls[0][0][0][:2] == ["docker", "run"]

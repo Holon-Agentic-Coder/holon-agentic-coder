@@ -55,9 +55,7 @@ def test_suite_run_from_live_executor_workspace_preserves_workspace_and_history(
             text=True,
             timeout=600,
         )
-        assert clone.returncode == 0, (
-            f"Failed to clone the repository into the simulated workspace:\n{clone.stderr}"
-        )
+        assert clone.returncode == 0, f"Failed to clone the repository into the simulated workspace:\n{clone.stderr}"
 
         head_before = git_head(workspace)
         assert head_before.returncode == 0, f"Clone has no HEAD: {head_before.stderr}"

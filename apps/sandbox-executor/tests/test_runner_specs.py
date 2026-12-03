@@ -277,7 +277,8 @@ def test_every_spec_discovers_its_declared_models(agent_id: str, monkeypatch: py
 
 def test_antigravity_discovers_live_agy_models_with_spinner_frames(monkeypatch: pytest.MonkeyPatch) -> None:
     live_stdout = (
-        "\r\x1b[2K⠋ Fetching available models...\r\x1b[2Kgemini-4-neon-high             Gemini 4 Neon (High)\n"
+        "\r\x1b[2K⠋ Fetching available models...\r\x1b[2Kstale-spinner-token\r\x1b[2K"
+        "gemini-4-neon-high             Gemini 4 Neon (High)\r\n"
         "gemini-4-neon-xhigh            Gemini 4 Neon (XHigh)\n"
         "gemini-4-neon-medium           Gemini 4 Neon (Medium)\n"
         "gemini-4-neon-low              Gemini 4 Neon (Low)\n"
@@ -295,6 +296,8 @@ def test_antigravity_discovers_live_agy_models_with_spinner_frames(monkeypatch: 
 
     discovered = spec.discovered_models()
     by_model = {cap.canonical_model: cap for cap in discovered}
+
+    assert "stale-spinner-token" not in by_model
 
     assert by_model["gemini-4-neon"].effort_levels == ["low", "medium", "high", "xhigh"]
     assert by_model["gemini-4-neon"].aliases == ["neon"]

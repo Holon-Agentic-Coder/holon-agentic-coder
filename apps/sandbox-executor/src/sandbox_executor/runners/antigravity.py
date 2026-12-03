@@ -154,7 +154,7 @@ def _extract_model_token(line: str) -> str | None:
 
 def _parse_agy_models_output(output: str) -> tuple[ModelCapability, ...]:
     grouped_efforts: dict[str, list[str]] = {}
-    for line in output.splitlines():
+    for line in output.replace("\r\n", "\n").split("\n"):
         token = _extract_model_token(line)
         if token is None:
             continue

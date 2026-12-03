@@ -127,7 +127,9 @@ def test_approved_loop_never_merges(tmp_path, gh_write_guard, monkeypatch):
             return subprocess.CompletedProcess(argv, 0, stdout=_GH_GREEN_ANSWERS.get(tuple(argv[1:3]), ""), stderr="")
         return real_run(argv, *args, **kwargs)
 
-    monkeypatch.setattr("sandbox_executor.review_target.verify_review_diff", lambda *_a, **_kw: (DiffVerdict.VERIFIED, "ok"))
+    monkeypatch.setattr(
+        "sandbox_executor.review_target.verify_review_diff", lambda *_a, **_kw: (DiffVerdict.VERIFIED, "ok")
+    )
     monkeypatch.setattr("shutil.which", lambda _name: "/usr/bin/gh")
     monkeypatch.setattr("sandbox_executor.flow.review.loop._resolve_review_commit", lambda *_a, **_kw: "abc123")
     monkeypatch.setattr("sandbox_executor.flow.github.adapter.subprocess.run", _recording_run)
@@ -142,13 +144,17 @@ def test_approved_loop_never_merges(tmp_path, gh_write_guard, monkeypatch):
 
 
 @pytest.mark.parametrize(("mounted", "expected_fetch"), [(True, False), (False, True)])
-def test_reviewed_commit_lookup_fetches_only_outside_a_mounted_container(tmp_path, monkeypatch, mounted, expected_fetch):
+def test_reviewed_commit_lookup_fetches_only_outside_a_mounted_container(
+    tmp_path, monkeypatch, mounted, expected_fetch
+):
     # why: a mounted container has no ssh, so only the host fetches the reviewed commit
     from sandbox_executor.flow import run_review_loop
     from sandbox_executor.review_target import DiffVerdict
 
     resolve = _Recorder("abc123")
-    monkeypatch.setattr("sandbox_executor.review_target.verify_review_diff", lambda *_a, **_kw: (DiffVerdict.VERIFIED, "ok"))
+    monkeypatch.setattr(
+        "sandbox_executor.review_target.verify_review_diff", lambda *_a, **_kw: (DiffVerdict.VERIFIED, "ok")
+    )
     monkeypatch.setattr("shutil.which", lambda _name: "/usr/bin/gh")
     monkeypatch.setattr("sandbox_executor.flow.review.loop.workspace_mounted", lambda *_a, **_kw: mounted)
     monkeypatch.setattr("sandbox_executor.flow.review.loop._resolve_reviewed_target", lambda *_a, **_kw: (None, None))

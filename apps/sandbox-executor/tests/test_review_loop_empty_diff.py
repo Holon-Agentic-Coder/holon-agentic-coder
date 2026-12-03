@@ -161,9 +161,7 @@ class TestReviewLoopEmptyDiffGuardOrigin:
             res = run_review_loop(ctx, target=self.EXEC, max_iterations=1, dry_run=False, github=github)
         return res, github
 
-    def test_unfetched_host_with_non_empty_origin_branch_gets_pr(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ):
+    def test_unfetched_host_with_non_empty_origin_branch_gets_pr(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         _origin, container, host = self._setup(tmp_path)
         self._commit(container, "app.py", "x = 2\n", "implement")
         self._git(container, "push", "-q", "origin", self.EXEC)

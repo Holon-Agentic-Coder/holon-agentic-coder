@@ -229,9 +229,7 @@ class TestDispatchExecutor:
         publish = host_remote_failure if push_fails else (lambda *_a, **_kw: None)
         with monkeypatch.context() as mp:
             mp.setattr(f"{EXECUTE}._dispatch_role", dispatch)
-            mp.setattr(
-                f"{EXECUTE}.hold_unrecorded_executions", lambda _c, _p, before: before | (held or set())
-            )
+            mp.setattr(f"{EXECUTE}.hold_unrecorded_executions", lambda _c, _p, before: before | (held or set()))
             mp.setattr(f"{EXECUTE}.publish_new_child_branches", publish)
             stage = prepared_stage(ctx, exit_code=-1)
             result = stage.dispatch_executor()

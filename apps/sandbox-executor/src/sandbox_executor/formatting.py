@@ -6,6 +6,10 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
+from sandbox_executor import calibration_format
+from sandbox_executor.plan_artifact_format import format_plan_artifact
+from sandbox_executor.redaction import redact_agent_secrets
+
 logger = logging.getLogger(__name__)
 
 PRETTIER_SPEC: str = "prettier@3.8.4"
@@ -120,3 +124,20 @@ def converge_prettier(
     except Exception as exc:
         _warn_and_print(_format_exception_message(exc, timeout_seconds))
         return False
+
+
+class PlanFormatError(RuntimeError):
+    pass
+
+
+def format_plan_markdown(plan_rel: str, repo_dir: str) -> None:
+    format_plan_artifact(plan_rel, repo_dir)
+    reason = calibration_format.repository_prettier_failure(plan_rel, repo_dir)
+    if reason is None:
+        logger.info("Plan %s passes the repository Prettier check", plan_rel)
+        return
+    detail = redact_agent_secrets(reason)
+    raise PlanFormatError(
+        f"Plan {plan_rel} failed the repository Prettier check ({detail}); "
+        f"reproduce with: npx prettier --check {plan_rel}"
+    )

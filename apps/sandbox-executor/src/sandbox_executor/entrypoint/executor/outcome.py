@@ -22,7 +22,7 @@ from sandbox_executor.ledger import (
 from sandbox_executor.ledger.fragments import PENDING_EXCLUDE_PATHSPEC
 from sandbox_executor.quota_park import rendered_quota_cause
 from sandbox_executor.redaction import redact_agent_secrets
-from sandbox_executor.turns import AuthoringOutcome
+from sandbox_executor.turns import AuthoringOutcome, TokenUsage
 
 _DEFAULT_ACTION_ORIGIN = "initial_implementation"
 _FAILURE_REASON_DIFF_UNVERIFIED = "diff_unverified"
@@ -206,6 +206,18 @@ class CheckWorkSteps:
             )
 
 
+def _token_usage_fields(usage: TokenUsage | None) -> dict[str, int]:
+    if not isinstance(usage, TokenUsage):
+        return {}
+    pairs = (
+        ("input_tokens", usage.input_tokens),
+        ("output_tokens", usage.output_tokens),
+        ("cached_tokens", usage.cached_tokens),
+        ("tokens", usage.total_tokens),
+    )
+    return {key: value for key, value in pairs if value is not None}
+
+
 class OutcomeSteps:
     def record_ledger(self) -> None:
         self.exec_entry = self._summary_row()
@@ -242,6 +254,7 @@ class OutcomeSteps:
             **stage_timer.ledger_fields(),
         }
         exec_entry.update(self.test_fields)
+        exec_entry.update(_token_usage_fields(getattr(self, "token_usage", None)))
         if self.failure_reason:
             exec_entry["failure_reason"] = self.failure_reason
         if self.salvaged_head:

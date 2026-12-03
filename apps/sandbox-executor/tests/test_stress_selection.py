@@ -44,7 +44,7 @@ def test_rule_leaves_out_a_hermetic_module(tmp_path: Path) -> None:
         "from pkg.cleanup import wipe",
         "from pkg import cleanup",
         "import pkg.cleanup",
-        "from unittest import mock\nPATCH = mock.patch('pkg.cleanup.wipe')",
+        "monkeypatch.setattr('pkg.cleanup.wipe', lambda p: None)",
     ],
 )
 def test_rule_selects_a_module_that_reaches_a_hazard_module_directly(reference: str, tmp_path: Path) -> None:

@@ -34,6 +34,7 @@ from sandbox_executor.ledger.fragments import ledger_commit_paths
 from sandbox_executor.plan_paths import recorded_plan_file
 from sandbox_executor.redaction import redact_agent_secrets
 from sandbox_executor.ref_names import INTENT_SUFFIX
+from sandbox_executor.turns import TokenUsage
 
 
 @dataclass(frozen=True)
@@ -103,6 +104,7 @@ class ExecutionRun(SubIntentSteps, AgentOutputSteps, CheckWorkSteps, OutcomeStep
         self._stage_timer: StageTimer | None = None
         self.agent_result: Any = None
         self.notes_report: ArtefactReport | None = None
+        self.token_usage: TokenUsage | None = None
         self.exec_status = ""
         self.summary = ""
         self.budget_breach: BudgetBreach | None = None
@@ -281,6 +283,7 @@ class ExecutionRun(SubIntentSteps, AgentOutputSteps, CheckWorkSteps, OutcomeStep
             # why: follow-ups only touch the notes, so output size and error context describe the implementation turn
             self.agent_result = outcome.first
             self.notes_report = outcome.report
+            self.token_usage = outcome.token_usage if isinstance(outcome.token_usage, TokenUsage) else None
         finally:
             for tf in (prompt_file, intent_file):
                 if os.path.exists(tf):

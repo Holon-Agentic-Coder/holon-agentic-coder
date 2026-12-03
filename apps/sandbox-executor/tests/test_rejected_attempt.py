@@ -9,7 +9,6 @@ import json
 import subprocess
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
 
 import pytest
 from sandbox_executor.entrypoint import review_loop
@@ -18,6 +17,7 @@ from sandbox_executor.entrypoint.rejected_attempt import (
     capture_rejected_attempt,
     previous_failure_section,
 )
+from sandbox_executor.flow.review import rejected_attempt_record
 from sandbox_executor.flow.review.rejected_attempt_record import _record_rejected_attempt
 from sandbox_executor.flow.review.resolver import ResolverOutcome
 from sandbox_executor.resolver_result import read_container_resolver_result
@@ -96,17 +96,19 @@ def _fake_run(args, cwd=None, env=None, check=True):
     return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
 
 
-def test_failed_pre_push_run_saves_patch_and_next_prompt_carries_it(repo: Path) -> None:
-    with patch.object(review_loop, "run_cmd", _fake_run):
-        _, tests_ok, message = review_loop._verify_before_push(str(repo), 1)
+def test_failed_pre_push_run_saves_patch_and_next_prompt_carries_it(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(review_loop, "run_cmd", _fake_run)
+    _, tests_ok, message = review_loop._verify_before_push(str(repo), 1)
     assert not tests_ok and message is not None and SECRET not in message
     head = _git(repo, "rev-parse", "HEAD").strip()
     section = previous_failure_section(str(repo), head)
     assert "Previous attempt failed verification" in section and "`tests/x.py::test_a`" in section
     assert "x = 2" in section and SECRET not in section and COUNTS in section
     assert previous_failure_section(str(repo), "0" * 40) == ""
-    with patch.object(review_loop, "run_cmd", lambda *a, **k: subprocess.CompletedProcess(a[0], 0, "", "")):
-        assert review_loop._verify_before_push(str(repo), 2)[1] is True
+    monkeypatch.setattr(review_loop, "run_cmd", lambda *a, **k: subprocess.CompletedProcess(a[0], 0, "", ""))
+    assert review_loop._verify_before_push(str(repo), 2)[1] is True
     assert previous_failure_section(str(repo), head) == ""
 
 
@@ -114,7 +116,9 @@ def test_no_prior_failure_adds_nothing_to_the_prompt(tmp_path: Path) -> None:
     assert previous_failure_section(str(tmp_path), "abc") == ""
 
 
-def test_result_fields_are_optional_and_ledger_row_points_at_the_patch(tmp_path: Path) -> None:
+def test_result_fields_are_optional_and_ledger_row_points_at_the_patch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     older = read_container_resolver_result({"resolver": True, "dispositions": []}, 0, "h")
     assert older.rejected_patch is None and older.failed_tests == ()
     data = {
@@ -134,11 +138,9 @@ def test_result_fields_are_optional_and_ledger_row_points_at_the_patch(tmp_path:
         failed_tests=parsed.failed_tests,
         test_summary=parsed.test_summary,
     )
-    with patch(
-        "sandbox_executor.flow.review.rejected_attempt_record.record_review_action", lambda c, f, row: rows.append(row)
-    ):
-        _record_rejected_attempt(object(), "ledger", "PR#1", 1, outcome)  # type: ignore[arg-type]
-        _record_rejected_attempt(object(), "ledger", "PR#1", 1, ResolverOutcome())  # type: ignore[arg-type]
+    monkeypatch.setattr(rejected_attempt_record, "record_review_action", lambda _c, _f, row: rows.append(row))
+    _record_rejected_attempt(object(), "ledger", "PR#1", 1, outcome)  # type: ignore[arg-type]
+    _record_rejected_attempt(object(), "ledger", "PR#1", 1, ResolverOutcome())  # type: ignore[arg-type]
     assert len(rows) == 1
     assert rows[0]["rejected_patch"] == ".holon/review/rejected/iter-1.patch"
     assert rows[0]["failed_tests"] == ["tests/x.py::test_a"] and json.dumps(rows[0])

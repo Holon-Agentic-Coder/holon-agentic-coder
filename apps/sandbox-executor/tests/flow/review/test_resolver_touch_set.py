@@ -4,7 +4,6 @@ import json
 import subprocess
 from pathlib import Path
 from typing import Any
-from unittest.mock import patch
 
 import pytest
 import sandbox_executor.entrypoint.review_loop as review_loop_mod
@@ -81,7 +80,26 @@ def _applied_disposition(path: str = "allowed.py", finding_id: str = "R1-F1") ->
     )
 
 
-def test_dispatch_review_resolver_writes_touch_set_from_plans_ledger(tmp_path: Path) -> None:
+@pytest.fixture
+def verify_calls(monkeypatch: pytest.MonkeyPatch) -> list[tuple[tuple[object, ...], dict[str, object]]]:
+    calls: list[tuple[tuple[object, ...], dict[str, object]]] = []
+
+    def record_verify(*args: object, **kwargs: object) -> tuple[bool, bool, str | None]:
+        calls.append((args, dict(kwargs)))
+        return (True, True, None)
+
+    monkeypatch.setattr(review_loop_mod, "_verify_before_push", record_verify)
+    return calls
+
+
+@pytest.fixture
+def passing_verify(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(review_loop_mod, "_verify_before_push", lambda *_a, **_kw: (True, True, None))
+
+
+def test_dispatch_review_resolver_writes_touch_set_from_plans_ledger(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     exec_branch = "I-1-demo/P-1/E-1/_"
     plan_branch = "I-1-demo/P-1/_"
     repo, _ = _init_repo(tmp_path, branch=exec_branch)
@@ -116,14 +134,16 @@ def test_dispatch_review_resolver_writes_touch_set_from_plans_ledger(tmp_path: P
         skip_push=True,
     )
     target = ReviewTarget(raw=exec_branch, head_branch=exec_branch, head_sha=head_sha)
-    with patch("sandbox_executor.flow.review.resolver._dispatch_role", side_effect=fake_dispatch):
-        outcome = _dispatch_review_resolver(ctx, target, 1, ResolverInput(findings=[_sample_finding()]))
+    monkeypatch.setattr("sandbox_executor.flow.review.resolver._dispatch_role", fake_dispatch)
+    outcome = _dispatch_review_resolver(ctx, target, 1, ResolverInput(findings=[_sample_finding()]))
 
     assert outcome.error is None
     assert captured["touch_set"] == ["allowed.py", "tests/test_allowed.py"]
 
 
-def test_dispatch_review_resolver_falls_back_to_intent_scope_and_omits_when_empty(tmp_path: Path) -> None:
+def test_dispatch_review_resolver_falls_back_to_intent_scope_and_omits_when_empty(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     repo, head_sha = _init_repo(tmp_path)
     target = ReviewTarget(raw="feature", head_branch="feature", head_sha=head_sha)
     captured_payloads: list[dict[str, Any]] = []
@@ -143,9 +163,9 @@ def test_dispatch_review_resolver_falls_back_to_intent_scope_and_omits_when_empt
         skip_push=True,
     )
     unscoped_ctx = FlowContext(repo_dir=str(repo), target_worktree=str(repo), intent_data={}, skip_push=True)
-    with patch("sandbox_executor.flow.review.resolver._dispatch_role", side_effect=fake_dispatch):
-        _dispatch_review_resolver(scoped_ctx, target, 1, ResolverInput(findings=[_sample_finding()]))
-        _dispatch_review_resolver(unscoped_ctx, target, 1, ResolverInput(findings=[_sample_finding()]))
+    monkeypatch.setattr("sandbox_executor.flow.review.resolver._dispatch_role", fake_dispatch)
+    _dispatch_review_resolver(scoped_ctx, target, 1, ResolverInput(findings=[_sample_finding()]))
+    _dispatch_review_resolver(unscoped_ctx, target, 1, ResolverInput(findings=[_sample_finding()]))
 
     assert captured_payloads[0]["touch_set"] == ["allowed.py"]
     assert "touch_set" not in captured_payloads[1]
@@ -203,7 +223,9 @@ def test_build_resolver_prompt_renders_touch_set_and_preserves_default_shape() -
     assert "requires out-of-touch-set edit:" in scoped_prompt
 
 
-def test_external_path_open_disposition_survives_and_makes_no_commit(tmp_path: Path) -> None:
+def test_external_path_open_disposition_survives_and_makes_no_commit(
+    tmp_path: Path, verify_calls: list[object]
+) -> None:
     repo, initial_head = _init_repo(tmp_path)
     finding = _sample_finding(path="outside.py", finding_id="R1-F2")
     raw_dispositions = [
@@ -219,36 +241,36 @@ def test_external_path_open_disposition_survives_and_makes_no_commit(tmp_path: P
     assert dispositions[0].disposition == "open"
     assert dispositions[0].evidence == "requires out-of-touch-set edit: outside.py"
 
-    with patch("sandbox_executor.entrypoint.review_loop._verify_before_push") as verify_mock:
-        result_disps, head_sha, lint_ok, tests_ok, err = _commit_resolution(
-            str(repo),
-            "I-1-demo/P-1/E-1/_",
-            1,
-            dispositions,
-            CommitOptions(pre_resolver_head=initial_head, touch_set=("allowed.py",)),
-        )
+    result_disps, head_sha, lint_ok, tests_ok, err = _commit_resolution(
+        str(repo),
+        "I-1-demo/P-1/E-1/_",
+        1,
+        dispositions,
+        CommitOptions(pre_resolver_head=initial_head, touch_set=("allowed.py",)),
+    )
 
     assert err is None
     assert head_sha == initial_head
     assert (lint_ok, tests_ok) == (False, False)
     assert result_disps == dispositions
     assert _git(repo, "rev-parse", "HEAD") == initial_head
-    verify_mock.assert_not_called()
+    assert verify_calls == []
 
 
-def test_commit_resolution_refuses_out_of_set_worktree_edit_before_verify(tmp_path: Path) -> None:
+def test_commit_resolution_refuses_out_of_set_worktree_edit_before_verify(
+    tmp_path: Path, verify_calls: list[object]
+) -> None:
     repo, initial_head = _init_repo(tmp_path)
     (repo / "outside.py").write_text("OTHER = 2\n", encoding="utf-8")
     (repo / "new_unlisted.py").write_text("NEW = 1\n", encoding="utf-8")
 
-    with patch("sandbox_executor.entrypoint.review_loop._verify_before_push") as verify_mock:
-        _, head_sha, lint_ok, tests_ok, err = _commit_resolution(
-            str(repo),
-            "I-1-demo/P-1/E-1/_",
-            1,
-            _applied_disposition(),
-            CommitOptions(pre_resolver_head=initial_head, touch_set=("allowed.py",)),
-        )
+    _, head_sha, lint_ok, tests_ok, err = _commit_resolution(
+        str(repo),
+        "I-1-demo/P-1/E-1/_",
+        1,
+        _applied_disposition(),
+        CommitOptions(pre_resolver_head=initial_head, touch_set=("allowed.py",)),
+    )
 
     assert err is not None
     assert "touch_set_violation" in err
@@ -257,23 +279,24 @@ def test_commit_resolution_refuses_out_of_set_worktree_edit_before_verify(tmp_pa
     assert head_sha == initial_head
     assert (lint_ok, tests_ok) == (False, False)
     assert _git(repo, "rev-parse", "HEAD") == initial_head
-    verify_mock.assert_not_called()
+    assert verify_calls == []
 
 
-def test_commit_resolution_refuses_local_resolver_commit_outside_touch_set(tmp_path: Path) -> None:
+def test_commit_resolution_refuses_local_resolver_commit_outside_touch_set(
+    tmp_path: Path, verify_calls: list[object]
+) -> None:
     repo, initial_head = _init_repo(tmp_path)
     (repo / "outside.py").write_text("OTHER = 3\n", encoding="utf-8")
     _git(repo, "add", "outside.py")
     _git(repo, "commit", "-m", "rogue resolver commit")
 
-    with patch("sandbox_executor.entrypoint.review_loop._verify_before_push") as verify_mock:
-        _, head_sha, lint_ok, tests_ok, err = _commit_resolution(
-            str(repo),
-            "I-1-demo/P-1/E-1/_",
-            1,
-            _applied_disposition(),
-            CommitOptions(pre_resolver_head=initial_head, touch_set=("allowed.py",)),
-        )
+    _, head_sha, lint_ok, tests_ok, err = _commit_resolution(
+        str(repo),
+        "I-1-demo/P-1/E-1/_",
+        1,
+        _applied_disposition(),
+        CommitOptions(pre_resolver_head=initial_head, touch_set=("allowed.py",)),
+    )
 
     assert err is not None
     assert "touch_set_violation" in err
@@ -281,30 +304,30 @@ def test_commit_resolution_refuses_local_resolver_commit_outside_touch_set(tmp_p
     assert head_sha == initial_head
     assert (lint_ok, tests_ok) == (False, False)
     assert _git(repo, "rev-parse", "HEAD") == initial_head
-    verify_mock.assert_not_called()
+    assert verify_calls == []
 
 
-def test_commit_resolution_refuses_rename_outside_touch_set(tmp_path: Path) -> None:
+def test_commit_resolution_refuses_rename_outside_touch_set(tmp_path: Path, verify_calls: list[object]) -> None:
     repo, initial_head = _init_repo(tmp_path)
     _git(repo, "mv", "allowed.py", "moved_outside.py")
 
-    with patch("sandbox_executor.entrypoint.review_loop._verify_before_push") as verify_mock:
-        _, head_sha, lint_ok, tests_ok, err = _commit_resolution(
-            str(repo),
-            "I-1-demo/P-1/E-1/_",
-            1,
-            _applied_disposition(),
-            CommitOptions(pre_resolver_head=initial_head, touch_set=("allowed.py",)),
-        )
+    _, head_sha, lint_ok, tests_ok, err = _commit_resolution(
+        str(repo),
+        "I-1-demo/P-1/E-1/_",
+        1,
+        _applied_disposition(),
+        CommitOptions(pre_resolver_head=initial_head, touch_set=("allowed.py",)),
+    )
 
     assert err is not None
     assert "touch_set_violation" in err
     assert "moved_outside.py" in err
     assert head_sha == initial_head
     assert (lint_ok, tests_ok) == (False, False)
-    verify_mock.assert_not_called()
+    assert verify_calls == []
 
 
+@pytest.mark.usefixtures("passing_verify")
 def test_commit_resolution_allows_touch_set_and_provenance_files(tmp_path: Path) -> None:
     repo, initial_head = _init_repo(tmp_path)
     (repo / "allowed.py").write_text("VALUE = 2\n", encoding="utf-8")
@@ -315,14 +338,13 @@ def test_commit_resolution_allows_touch_set_and_provenance_files(tmp_path: Path)
     ledger_dir.mkdir(parents=True)
     (ledger_dir / "notes.jsonl").write_text("{}\n", encoding="utf-8")
 
-    with patch("sandbox_executor.entrypoint.review_loop._verify_before_push", return_value=(True, True, None)):
-        updated, head_sha, lint_ok, tests_ok, err = _commit_resolution(
-            str(repo),
-            "I-1-demo/P-1/E-1/_",
-            1,
-            _applied_disposition(),
-            CommitOptions(pre_resolver_head=initial_head, touch_set=("allowed.py",)),
-        )
+    updated, head_sha, lint_ok, tests_ok, err = _commit_resolution(
+        str(repo),
+        "I-1-demo/P-1/E-1/_",
+        1,
+        _applied_disposition(),
+        CommitOptions(pre_resolver_head=initial_head, touch_set=("allowed.py",)),
+    )
 
     assert err is None
     assert (lint_ok, tests_ok) == (True, True)
@@ -330,18 +352,18 @@ def test_commit_resolution_allows_touch_set_and_provenance_files(tmp_path: Path)
     assert updated[0].commit_sha == head_sha
 
 
+@pytest.mark.usefixtures("passing_verify")
 def test_commit_resolution_is_unrestricted_when_touch_set_is_omitted(tmp_path: Path) -> None:
     repo, initial_head = _init_repo(tmp_path)
     (repo / "outside.py").write_text("OTHER = 9\n", encoding="utf-8")
 
-    with patch("sandbox_executor.entrypoint.review_loop._verify_before_push", return_value=(True, True, None)):
-        updated, head_sha, lint_ok, tests_ok, err = _commit_resolution(
-            str(repo),
-            "I-1-demo/P-1/E-1/_",
-            1,
-            _applied_disposition(path="outside.py"),
-            CommitOptions(pre_resolver_head=initial_head),
-        )
+    updated, head_sha, lint_ok, tests_ok, err = _commit_resolution(
+        str(repo),
+        "I-1-demo/P-1/E-1/_",
+        1,
+        _applied_disposition(path="outside.py"),
+        CommitOptions(pre_resolver_head=initial_head),
+    )
 
     assert err is None
     assert (lint_ok, tests_ok) == (True, True)
@@ -349,20 +371,20 @@ def test_commit_resolution_is_unrestricted_when_touch_set_is_omitted(tmp_path: P
     assert updated[0].commit_sha == head_sha
 
 
+@pytest.mark.usefixtures("passing_verify")
 def test_commit_resolution_allows_new_in_set_file_in_new_untracked_directory(tmp_path: Path) -> None:
     repo, initial_head = _init_repo(tmp_path)
     new_file = repo / "new_pkg" / "sub" / "new_mod.py"
     new_file.parent.mkdir(parents=True)
     new_file.write_text("NEW = 1\n", encoding="utf-8")
 
-    with patch("sandbox_executor.entrypoint.review_loop._verify_before_push", return_value=(True, True, None)):
-        updated, head_sha, lint_ok, tests_ok, err = _commit_resolution(
-            str(repo),
-            "I-1-demo/P-1/E-1/_",
-            1,
-            _applied_disposition(path="new_pkg/sub/new_mod.py"),
-            CommitOptions(pre_resolver_head=initial_head, touch_set=("new_pkg/sub/new_mod.py",)),
-        )
+    updated, head_sha, lint_ok, tests_ok, err = _commit_resolution(
+        str(repo),
+        "I-1-demo/P-1/E-1/_",
+        1,
+        _applied_disposition(path="new_pkg/sub/new_mod.py"),
+        CommitOptions(pre_resolver_head=initial_head, touch_set=("new_pkg/sub/new_mod.py",)),
+    )
 
     assert err is None
     assert (lint_ok, tests_ok) == (True, True)
@@ -370,7 +392,9 @@ def test_commit_resolution_allows_new_in_set_file_in_new_untracked_directory(tmp
     assert updated[0].commit_sha == head_sha
 
 
-def test_commit_resolution_fails_closed_when_git_status_fails_for_touch_set(tmp_path: Path) -> None:
+def test_commit_resolution_fails_closed_when_git_status_fails_for_touch_set(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, verify_calls: list[object]
+) -> None:
     repo, initial_head = _init_repo(tmp_path)
     (repo / "allowed.py").write_text("VALUE = 2\n", encoding="utf-8")
     real_run_cmd = review_loop_mod.run_cmd
@@ -380,25 +404,22 @@ def test_commit_resolution_fails_closed_when_git_status_fails_for_touch_set(tmp_
             return subprocess.CompletedProcess(cmd, returncode=128, stdout="", stderr="fatal: status failed")
         return real_run_cmd(cmd, *args, **kwargs)
 
-    with (
-        patch("sandbox_executor.entrypoint.review_loop.run_cmd", side_effect=fake_run_cmd),
-        patch("sandbox_executor.entrypoint.review_loop._verify_before_push") as verify_mock,
-    ):
-        assert _worktree_changed_paths(str(repo)) is None
-        _, head_sha, lint_ok, tests_ok, err = _commit_resolution(
-            str(repo),
-            "I-1-demo/P-1/E-1/_",
-            1,
-            _applied_disposition(),
-            CommitOptions(pre_resolver_head=initial_head, touch_set=("allowed.py",)),
-        )
+    monkeypatch.setattr(review_loop_mod, "run_cmd", fake_run_cmd)
+    assert _worktree_changed_paths(str(repo)) is None
+    _, head_sha, lint_ok, tests_ok, err = _commit_resolution(
+        str(repo),
+        "I-1-demo/P-1/E-1/_",
+        1,
+        _applied_disposition(),
+        CommitOptions(pre_resolver_head=initial_head, touch_set=("allowed.py",)),
+    )
 
     assert err is not None
     assert "touch_set_violation" in err
     assert head_sha == initial_head
     assert (lint_ok, tests_ok) == (False, False)
     assert _git(repo, "rev-parse", "HEAD") == initial_head
-    verify_mock.assert_not_called()
+    assert verify_calls == []
 
 
 def _init_repo_with_unformatted_plan_artifacts(tmp_path: Path) -> tuple[Path, str]:
@@ -416,6 +437,7 @@ def _paths_of_head_commit(repo: Path) -> set[str]:
     return set(_git(repo, "show", "--name-only", "--format=", "HEAD").splitlines())
 
 
+@pytest.mark.usefixtures("passing_verify")
 def test_commit_resolution_allows_formatting_change_to_own_plan_and_calibration_report(tmp_path: Path) -> None:
     repo, initial_head = _init_repo_with_unformatted_plan_artifacts(tmp_path)
     (repo / "allowed.py").write_text("VALUE = 2\n", encoding="utf-8")
@@ -423,14 +445,13 @@ def test_commit_resolution_allows_formatting_change_to_own_plan_and_calibration_
     assert set(_worktree_changed_paths(str(repo)) or []) == {"allowed.py", OWN_PLAN, OWN_REPORT}
     assert review_loop_mod._touch_set_commit_refusal(str(repo), ("allowed.py",)) is None
 
-    with patch("sandbox_executor.entrypoint.review_loop._verify_before_push", return_value=(True, True, None)):
-        updated, head_sha, lint_ok, tests_ok, err = _commit_resolution(
-            str(repo),
-            FLOW_BRANCH,
-            1,
-            _applied_disposition(),
-            CommitOptions(pre_resolver_head=initial_head, touch_set=("allowed.py",)),
-        )
+    updated, head_sha, lint_ok, tests_ok, err = _commit_resolution(
+        str(repo),
+        FLOW_BRANCH,
+        1,
+        _applied_disposition(),
+        CommitOptions(pre_resolver_head=initial_head, touch_set=("allowed.py",)),
+    )
 
     assert err is None
     assert (lint_ok, tests_ok) == (True, True)
@@ -441,7 +462,9 @@ def test_commit_resolution_allows_formatting_change_to_own_plan_and_calibration_
     assert passes_ruff_format_check(OWN_REPORT, repo)
 
 
-def test_commit_resolution_still_refuses_code_outside_touch_set_when_own_plan_changed(tmp_path: Path) -> None:
+def test_commit_resolution_still_refuses_code_outside_touch_set_when_own_plan_changed(
+    tmp_path: Path, verify_calls: list[object]
+) -> None:
     repo, initial_head = _init_repo_with_unformatted_plan_artifacts(tmp_path)
     (repo / "allowed.py").write_text("VALUE = 2\n", encoding="utf-8")
     (repo / "outside.py").write_text("OTHER = 2\n", encoding="utf-8")
@@ -450,18 +473,17 @@ def test_commit_resolution_still_refuses_code_outside_touch_set_when_own_plan_ch
     assert refusal is not None
     assert refusal.endswith("resolver modified 1 file(s) outside the plan's touch set: outside.py")
 
-    with patch("sandbox_executor.entrypoint.review_loop._verify_before_push") as verify_mock:
-        _, head_sha, lint_ok, tests_ok, err = _commit_resolution(
-            str(repo),
-            FLOW_BRANCH,
-            1,
-            _applied_disposition(),
-            CommitOptions(pre_resolver_head=initial_head, touch_set=("allowed.py",)),
-        )
+    _, head_sha, lint_ok, tests_ok, err = _commit_resolution(
+        str(repo),
+        FLOW_BRANCH,
+        1,
+        _applied_disposition(),
+        CommitOptions(pre_resolver_head=initial_head, touch_set=("allowed.py",)),
+    )
 
     assert err == refusal
     assert "plans/" not in err
     assert head_sha == initial_head
     assert (lint_ok, tests_ok) == (False, False)
     assert _git(repo, "rev-parse", "HEAD") == initial_head
-    verify_mock.assert_not_called()
+    assert verify_calls == []

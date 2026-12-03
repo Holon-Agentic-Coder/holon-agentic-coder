@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import subprocess
 from pathlib import Path
-from unittest.mock import patch
 
 import pytest
 from sandbox_executor.entrypoint import review_loop
@@ -40,9 +39,11 @@ def _fake_run(test_output: str, lint_code: int = 0, seen: list | None = None):
     return fake
 
 
-def test_failed_names_survive_and_full_output_is_written_redacted(tmp_path: Path) -> None:
-    with patch.object(review_loop, "run_cmd", _fake_run(_long_output())):
-        _, tests_ok, message = review_loop._verify_before_push(str(tmp_path))
+def test_failed_names_survive_and_full_output_is_written_redacted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(review_loop, "run_cmd", _fake_run(_long_output()))
+    _, tests_ok, message = review_loop._verify_before_push(str(tmp_path))
     assert not tests_ok and message is not None
     assert len(message) <= MESSAGE_MAX_CHARS
     assert message.startswith("Resolver pre-push test failed (exit code 1); failed: tests/test_x.py::test_0")
@@ -61,9 +62,9 @@ def test_written_file_is_git_ignored(tmp_path: Path) -> None:
     assert proc.returncode == 0
 
 
-def test_lint_failure_and_missing_tool_keep_existing_messages(tmp_path: Path) -> None:
-    with patch.object(review_loop, "run_cmd", _fake_run("", lint_code=1)):
-        _, _, message = review_loop._verify_before_push(str(tmp_path))
+def test_lint_failure_and_missing_tool_keep_existing_messages(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(review_loop, "run_cmd", _fake_run("", lint_code=1))
+    _, _, message = review_loop._verify_before_push(str(tmp_path))
     assert message == "Resolver pre-push lint failed (exit code 1): lint broke"
     assert not (tmp_path / ".holon").exists()
     missing = subprocess.CompletedProcess(["uv"], 127, stdout="", stderr="required tool 'uv' was not found on PATH")
@@ -72,10 +73,10 @@ def test_lint_failure_and_missing_tool_keep_existing_messages(tmp_path: Path) ->
     )
 
 
-def test_unwritable_holon_degrades_gracefully(tmp_path: Path) -> None:
+def test_unwritable_holon_degrades_gracefully(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     (tmp_path / ".holon").write_text("a file, not a directory")
-    with patch.object(review_loop, "run_cmd", _fake_run(_long_output())):
-        _, _, message = review_loop._verify_before_push(str(tmp_path))
+    monkeypatch.setattr(review_loop, "run_cmd", _fake_run(_long_output()))
+    _, _, message = review_loop._verify_before_push(str(tmp_path))
     assert message is not None and "full output file could not be written" in message
     assert "failed: tests/test_x.py::test_0" in message
 
@@ -96,10 +97,10 @@ def test_pytest_addopts_gains_rf_unless_already_reporting() -> None:
     assert with_short_summary({"PYTEST_ADDOPTS": "-rA"})["PYTEST_ADDOPTS"] == "-rA"
 
 
-def test_gate_passes_the_summary_option_to_the_test_run(tmp_path: Path) -> None:
+def test_gate_passes_the_summary_option_to_the_test_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     seen: list = []
-    with patch.object(review_loop, "run_cmd", _fake_run(_long_output(), seen=seen)):
-        review_loop._verify_before_push(str(tmp_path))
+    monkeypatch.setattr(review_loop, "run_cmd", _fake_run(_long_output(), seen=seen))
+    review_loop._verify_before_push(str(tmp_path))
     assert "-rfE" in seen[-1]["PYTEST_ADDOPTS"]
 
 

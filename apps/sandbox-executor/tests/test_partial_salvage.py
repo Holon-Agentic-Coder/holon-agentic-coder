@@ -6,7 +6,6 @@ import os
 import subprocess
 from pathlib import Path
 from typing import Any
-from unittest.mock import patch
 
 import pytest
 from sandbox_executor.flow import (
@@ -179,13 +178,12 @@ def stage_args(work: Path) -> list[str]:
         dispatched.append(list(args))
         return 1
 
-    with (
-        patch("sandbox_executor.flow.stages.execute.at_stage_boundary", return_value=None),
-        patch("sandbox_executor.flow.stages.execute.fetch_base"),
-        patch("sandbox_executor.flow.stages.execute.publish_new_child_branches", return_value=[]),
-        patch("sandbox_executor.flow.stages.execute._plan_budget_decision", return_value=None),
-        patch("sandbox_executor.flow.stages.execute._dispatch_role", side_effect=dispatch),
-    ):
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr("sandbox_executor.flow.stages.execute.at_stage_boundary", lambda *_a, **_kw: None)
+        mp.setattr("sandbox_executor.flow.stages.execute.fetch_base", lambda *_a, **_kw: None)
+        mp.setattr("sandbox_executor.flow.stages.execute.publish_new_child_branches", lambda *_a, **_kw: [])
+        mp.setattr("sandbox_executor.flow.stages.execute._plan_budget_decision", lambda *_a, **_kw: None)
+        mp.setattr("sandbox_executor.flow.stages.execute._dispatch_role", dispatch)
         run_execute_stage(ctx, resume_partial=True)
     assert len(dispatched) == 1
     return dispatched[0]
@@ -252,7 +250,9 @@ def test_notes_stay_uncommitted_by_default(work: Path) -> None:
     assert "adopted_unrecorded" not in rows(work)[-1]
 
 
-def test_publish_partial_on_an_origin_only_branch_appends_the_row_without_a_push(work: Path) -> None:
+def test_publish_partial_on_an_origin_only_branch_appends_the_row_without_a_push(
+    work: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     (work / "a.py").write_text("work\n", encoding="utf-8")
     commit_all(work, "agent work")
     tip = git(work, "rev-parse", "HEAD")
@@ -260,9 +260,13 @@ def test_publish_partial_on_an_origin_only_branch_appends_the_row_without_a_push
     git(work, "checkout", "-q", PLAN)
     git(work, "branch", "-q", "-D", EXEC_BRANCH)
     ctx, target = context(work), (EXEC_BRANCH, EXEC_ID)
-    with patch("sandbox_executor.flow.partial_salvage.push_branch") as push:
-        _publish_partial(ctx, target, tip, prefix(), functools.partial(_salvage_row, ctx, target, tip, 0))
-    push.assert_not_called()
+    push_calls: list[tuple[tuple[object, ...], dict[str, object]]] = []
+    monkeypatch.setattr(
+        "sandbox_executor.flow.partial_salvage.push_branch",
+        lambda *args, **kwargs: push_calls.append((args, kwargs)),
+    )
+    _publish_partial(ctx, target, tip, prefix(), functools.partial(_salvage_row, ctx, target, tip, 0))
+    assert push_calls == []
     assert failed_partial_head(str(work), f"refs/remotes/origin/{EXEC_BRANCH}", EXEC_ID) == tip
 
 

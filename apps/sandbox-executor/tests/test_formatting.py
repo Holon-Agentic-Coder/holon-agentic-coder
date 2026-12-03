@@ -1,13 +1,10 @@
 """Hermetic unit tests for sandbox_executor.formatting (prettier convergence utility)."""
 
-import os
 import shutil
 import subprocess
-import tempfile
-import unittest
 from dataclasses import dataclass, field
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from types import SimpleNamespace
 
 import pytest
 from sandbox_executor import calibration_format, formatting
@@ -22,148 +19,121 @@ from sandbox_executor.formatting import (
 from sandbox_executor.plan_artifact_format import FenceFormatOutcome, FenceFormatStatus
 
 
-class TestFormattingConvergence(unittest.TestCase):
-    """Test suite for prettier convergence utility."""
+class _SubprocessStub:
+    def __init__(self, responses: list[object]) -> None:
+        self._responses = list(responses)
+        self.calls: list[list[str]] = []
 
-    def test_is_prettier_available_true(self):
-        with patch("shutil.which", return_value="/usr/bin/npx"):
-            self.assertTrue(is_prettier_available())
+    def __call__(self, cmd: list[str], *_args: object, **_kwargs: object) -> object:
+        self.calls.append(list(cmd))
+        item = self._responses.pop(0)
+        if isinstance(item, BaseException):
+            raise item
+        return item
 
-    def test_is_prettier_available_false(self):
-        with patch("shutil.which", return_value=None):
-            self.assertFalse(is_prettier_available())
 
-    def test_converge_prettier_empty_file_list(self):
-        with patch("subprocess.run") as mock_run:
-            self.assertTrue(converge_prettier([]))
-            mock_run.assert_not_called()
+class TestFormattingConvergence:
+    def test_is_prettier_available_true(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(shutil, "which", lambda _name: "/usr/bin/npx")
+        assert is_prettier_available()
 
-    def test_converge_prettier_nonexistent_files(self):
-        with tempfile.TemporaryDirectory() as tmp_dir, patch("subprocess.run") as mock_run:
-            self.assertTrue(converge_prettier(["nonexistent.md"], repo_dir=tmp_dir))
-            mock_run.assert_not_called()
+    def test_is_prettier_available_false(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(shutil, "which", lambda _name: None)
+        assert not is_prettier_available()
 
-    def test_converge_prettier_clean_file(self):
-        with tempfile.TemporaryDirectory() as tmp_dir:
-            file_path = os.path.join(tmp_dir, "test.md")
-            with open(file_path, "w") as f:
-                f.write("# Clean Markdown\n\nContent here.\n")
+    def test_converge_prettier_empty_file_list(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        stub = _SubprocessStub([])
+        monkeypatch.setattr(subprocess, "run", stub)
+        assert converge_prettier([])
+        assert stub.calls == []
 
-            with (
-                patch("sandbox_executor.formatting.is_prettier_available", return_value=True),
-                patch("subprocess.run") as mock_run,
-            ):
-                # Pass 1: write returns 0, check returns 0
-                mock_run.side_effect = [
-                    MagicMock(returncode=0, stdout="", stderr=""),
-                    MagicMock(returncode=0, stdout="", stderr=""),
-                ]
+    def test_converge_prettier_nonexistent_files(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        stub = _SubprocessStub([])
+        monkeypatch.setattr(subprocess, "run", stub)
+        assert converge_prettier(["nonexistent.md"], repo_dir=str(tmp_path))
+        assert stub.calls == []
 
-                result = converge_prettier(["test.md"], repo_dir=tmp_dir)
-                self.assertTrue(result)
-                self.assertEqual(mock_run.call_count, 2)
-                # First call was --write, second was --check
-                self.assertIn("--write", mock_run.call_args_list[0][0][0])
-                self.assertIn("--check", mock_run.call_args_list[1][0][0])
+    def test_converge_prettier_clean_file(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        (tmp_path / "test.md").write_text("# Clean Markdown\n\nContent here.\n")
+        stub = _SubprocessStub(
+            [
+                SimpleNamespace(returncode=0, stdout="", stderr=""),
+                SimpleNamespace(returncode=0, stdout="", stderr=""),
+            ]
+        )
+        monkeypatch.setattr(formatting, "is_prettier_available", lambda: True)
+        monkeypatch.setattr(subprocess, "run", stub)
 
-    def test_converge_prettier_oscillating_markdown(self):
-        with tempfile.TemporaryDirectory() as tmp_dir:
-            file_path = Path(tmp_dir) / "oscillating.md"
-            file_path.write_text("# Unformatted Markdown\n")
+        assert converge_prettier(["test.md"], repo_dir=str(tmp_path))
+        assert len(stub.calls) == 2
+        assert "--write" in stub.calls[0]
+        assert "--check" in stub.calls[1]
 
-            with (
-                patch("sandbox_executor.formatting.is_prettier_available", return_value=True),
-                patch("subprocess.run") as mock_run,
-            ):
-                # Pass 1: write -> 0, check -> 1 (not yet converged)
-                # Pass 2: write -> 0, check -> 0 (converged)
-                mock_run.side_effect = [
-                    MagicMock(returncode=0, stdout="", stderr=""),
-                    MagicMock(returncode=1, stdout="", stderr=""),
-                    MagicMock(returncode=0, stdout="", stderr=""),
-                    MagicMock(returncode=0, stdout="", stderr=""),
-                ]
+    def test_converge_prettier_oscillating_markdown(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        file_path = tmp_path / "oscillating.md"
+        file_path.write_text("# Unformatted Markdown\n")
+        stub = _SubprocessStub(
+            [
+                SimpleNamespace(returncode=0, stdout="", stderr=""),
+                SimpleNamespace(returncode=1, stdout="", stderr=""),
+                SimpleNamespace(returncode=0, stdout="", stderr=""),
+                SimpleNamespace(returncode=0, stdout="", stderr=""),
+            ]
+        )
+        monkeypatch.setattr(formatting, "is_prettier_available", lambda: True)
+        monkeypatch.setattr(subprocess, "run", stub)
 
-                result = converge_prettier([file_path], repo_dir=tmp_dir, max_passes=3)
-                self.assertTrue(result)
-                self.assertEqual(mock_run.call_count, 4)
+        assert converge_prettier([file_path], repo_dir=str(tmp_path), max_passes=3)
+        assert len(stub.calls) == 4
 
-    def test_converge_prettier_exceeds_max_passes(self):
-        with tempfile.TemporaryDirectory() as tmp_dir:
-            file_path = os.path.join(tmp_dir, "unstable.md")
-            with open(file_path, "w") as f:
-                f.write("# Unstable\n")
+    def test_converge_prettier_exceeds_max_passes(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        (tmp_path / "unstable.md").write_text("# Unstable\n")
+        stub = _SubprocessStub(
+            [
+                SimpleNamespace(returncode=0, stdout="", stderr=""),
+                SimpleNamespace(returncode=1, stdout="", stderr=""),
+            ]
+            * DEFAULT_MAX_PASSES
+        )
+        monkeypatch.setattr(formatting, "is_prettier_available", lambda: True)
+        monkeypatch.setattr(subprocess, "run", stub)
 
-            with (
-                patch("sandbox_executor.formatting.is_prettier_available", return_value=True),
-                patch("subprocess.run") as mock_run,
-            ):
-                # In each pass: write -> 0, check -> 1
-                mock_run.side_effect = [
-                    MagicMock(returncode=0, stdout="", stderr=""),
-                    MagicMock(returncode=1, stdout="", stderr=""),
-                ] * DEFAULT_MAX_PASSES
+        assert not converge_prettier(["unstable.md"], repo_dir=str(tmp_path), max_passes=DEFAULT_MAX_PASSES)
+        assert len(stub.calls) == 2 * DEFAULT_MAX_PASSES
 
-                result = converge_prettier(["unstable.md"], repo_dir=tmp_dir, max_passes=DEFAULT_MAX_PASSES)
-                self.assertFalse(result)
-                self.assertEqual(mock_run.call_count, 2 * DEFAULT_MAX_PASSES)
+    def test_converge_prettier_npx_unavailable(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        (tmp_path / "test.md").write_text("# Hello\n")
+        stub = _SubprocessStub([])
+        monkeypatch.setattr(formatting, "is_prettier_available", lambda: False)
+        monkeypatch.setattr(subprocess, "run", stub)
 
-    def test_converge_prettier_npx_unavailable(self):
-        with tempfile.TemporaryDirectory() as tmp_dir:
-            file_path = os.path.join(tmp_dir, "test.md")
-            with open(file_path, "w") as f:
-                f.write("# Hello\n")
+        assert not converge_prettier(["test.md"], repo_dir=str(tmp_path))
+        assert stub.calls == []
 
-            with (
-                patch("sandbox_executor.formatting.is_prettier_available", return_value=False),
-                patch("subprocess.run") as mock_run,
-            ):
-                result = converge_prettier(["test.md"], repo_dir=tmp_dir)
-                self.assertFalse(result)
-                mock_run.assert_not_called()
+    def test_converge_prettier_write_failure(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        (tmp_path / "syntax_error.md").write_text("# Invalid\n")
+        stub = _SubprocessStub([SimpleNamespace(returncode=2, stdout="", stderr="SyntaxError")])
+        monkeypatch.setattr(formatting, "is_prettier_available", lambda: True)
+        monkeypatch.setattr(subprocess, "run", stub)
 
-    def test_converge_prettier_write_failure(self):
-        with tempfile.TemporaryDirectory() as tmp_dir:
-            file_path = os.path.join(tmp_dir, "syntax_error.md")
-            with open(file_path, "w") as f:
-                f.write("# Invalid\n")
+        assert not converge_prettier(["syntax_error.md"], repo_dir=str(tmp_path))
+        assert len(stub.calls) == 1
 
-            with (
-                patch("sandbox_executor.formatting.is_prettier_available", return_value=True),
-                patch("subprocess.run") as mock_run,
-            ):
-                # Write command fails
-                mock_run.return_value = MagicMock(returncode=2, stdout="", stderr="SyntaxError")
+    def test_converge_prettier_timeout_handling(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        (tmp_path / "slow.md").write_text("# Slow\n")
+        stub = _SubprocessStub([subprocess.TimeoutExpired(cmd="npx", timeout=5)])
+        monkeypatch.setattr(formatting, "is_prettier_available", lambda: True)
+        monkeypatch.setattr(subprocess, "run", stub)
 
-                result = converge_prettier(["syntax_error.md"], repo_dir=tmp_dir)
-                self.assertFalse(result)
-                self.assertEqual(mock_run.call_count, 1)
+        assert not converge_prettier(["slow.md"], repo_dir=str(tmp_path), timeout_seconds=5)
 
-    def test_converge_prettier_timeout_handling(self):
-        with tempfile.TemporaryDirectory() as tmp_dir:
-            file_path = os.path.join(tmp_dir, "slow.md")
-            with open(file_path, "w") as f:
-                f.write("# Slow\n")
+    def test_converge_prettier_unexpected_exception(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        (tmp_path / "err.md").write_text("# Err\n")
+        stub = _SubprocessStub([OSError("Disk failure")])
+        monkeypatch.setattr(formatting, "is_prettier_available", lambda: True)
+        monkeypatch.setattr(subprocess, "run", stub)
 
-            with (
-                patch("sandbox_executor.formatting.is_prettier_available", return_value=True),
-                patch("subprocess.run", side_effect=subprocess.TimeoutExpired(cmd="npx", timeout=5)),
-            ):
-                result = converge_prettier(["slow.md"], repo_dir=tmp_dir, timeout_seconds=5)
-                self.assertFalse(result)
-
-    def test_converge_prettier_unexpected_exception(self):
-        with tempfile.TemporaryDirectory() as tmp_dir:
-            file_path = os.path.join(tmp_dir, "err.md")
-            with open(file_path, "w") as f:
-                f.write("# Err\n")
-
-            with (
-                patch("sandbox_executor.formatting.is_prettier_available", return_value=True),
-                patch("subprocess.run", side_effect=OSError("Disk failure")),
-            ):
-                result = converge_prettier(["err.md"], repo_dir=tmp_dir)
-                self.assertFalse(result)
+        assert not converge_prettier(["err.md"], repo_dir=str(tmp_path))
 
 
 _PLAN_REL = "plans/I-12345/P-1-test.md"
@@ -235,6 +205,10 @@ def no_real_npx(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.mark.usefixtures("no_real_npx")
 class TestFormatPlanMarkdown:
+    @pytest.fixture(autouse=True)
+    def _bind_monkeypatch(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self._monkeypatch = monkeypatch
+
     def _write_plan(self, repo: Path, content: str = _MISALIGNED_PLAN) -> Path:
         plan = repo / _PLAN_REL
         plan.parent.mkdir(parents=True, exist_ok=True)
@@ -255,12 +229,10 @@ class TestFormatPlanMarkdown:
             return real_prettier_failure(plan_rel, repo_dir)
 
         real_prettier_failure = calibration_format.repository_prettier_failure
-        with (
-            patch.object(formatting, "format_plan_artifact", side_effect=recording_fence),
-            patch.object(calibration_format, "repository_prettier_failure", side_effect=recording_prettier),
-            patch("sandbox_executor.calibration_format._run_prettier", side_effect=fake),
-        ):
-            format_plan_markdown(_PLAN_REL, str(tmp_path))
+        self._monkeypatch.setattr(formatting, "format_plan_artifact", recording_fence)
+        self._monkeypatch.setattr(calibration_format, "repository_prettier_failure", recording_prettier)
+        self._monkeypatch.setattr(calibration_format, "_run_prettier", fake)
+        format_plan_markdown(_PLAN_REL, str(tmp_path))
 
         assert events == ["fence", "prettier"]
         assert plan.read_text(encoding="utf-8") == _FORMATTED_PLAN
@@ -270,11 +242,9 @@ class TestFormatPlanMarkdown:
         self._write_plan(tmp_path)
         fake = _FakePlanPrettier(failing_checks=1)
         unchanged = FenceFormatOutcome(_PLAN_REL, FenceFormatStatus.UNCHANGED)
-        with (
-            patch.object(formatting, "format_plan_artifact", return_value=unchanged),
-            patch("sandbox_executor.calibration_format._run_prettier", side_effect=fake),
-        ):
-            format_plan_markdown(_PLAN_REL, str(tmp_path))
+        self._monkeypatch.setattr(formatting, "format_plan_artifact", lambda *_args, **_kwargs: unchanged)
+        self._monkeypatch.setattr(calibration_format, "_run_prettier", fake)
+        format_plan_markdown(_PLAN_REL, str(tmp_path))
 
         assert [argv[-2] for argv, _ in fake.calls] == ["--write", "--check", "--write", "--check"]
 
@@ -326,12 +296,10 @@ class TestFormatPlanMarkdown:
         secret = "ghp_" + "M" * 36
         fake = fake_factory(secret)
         unchanged = FenceFormatOutcome(_PLAN_REL, FenceFormatStatus.UNCHANGED)
-        with (
-            patch.object(formatting, "format_plan_artifact", return_value=unchanged),
-            patch("sandbox_executor.calibration_format.shutil.which", return_value=which_value),
-            patch("sandbox_executor.calibration_format._run_prettier", side_effect=fake),
-            pytest.raises(PlanFormatError) as excinfo,
-        ):
+        self._monkeypatch.setattr(formatting, "format_plan_artifact", lambda *_args, **_kwargs: unchanged)
+        self._monkeypatch.setattr("sandbox_executor.calibration_format.shutil.which", lambda _name: which_value)
+        self._monkeypatch.setattr(calibration_format, "_run_prettier", fake)
+        with pytest.raises(PlanFormatError) as excinfo:
             format_plan_markdown(_PLAN_REL, str(tmp_path))
 
         message = str(excinfo.value)
@@ -343,7 +311,3 @@ class TestFormatPlanMarkdown:
             assert "*******" in message
         if expected_reason == "check exited 1":
             assert len(fake.calls) == 2 * PRETTIER_PASSES
-
-
-if __name__ == "__main__":
-    unittest.main()

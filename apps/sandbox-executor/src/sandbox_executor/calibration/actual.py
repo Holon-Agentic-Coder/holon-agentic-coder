@@ -40,6 +40,7 @@ class ActualMetrics:
     impact_clean: float = 0.0
     impact_with_bugs: float = 0.0
     bug_ev_drag: float = 0.0
+    tool_call_failures: int | None = None
 
     def __post_init__(self) -> None:
         if self.ev != 0.0:
@@ -83,13 +84,16 @@ def _extract_run_outcome(actual: ActualMetrics, meta: dict[str, Any], evidence: 
 
 
 def _extract_duration(actual: ActualMetrics, _meta: dict[str, Any], evidence: ExecutionEvidence) -> None:
-    if evidence.best_record is not None and "duration" in evidence.best_record:
-        actual.duration_seconds = float(evidence.best_record["duration"])
+    if evidence.duration_seconds is not None:
+        actual.duration_seconds = round(evidence.duration_seconds, 1)
 
 
 def _extract_tokens(actual: ActualMetrics, _meta: dict[str, Any], evidence: ExecutionEvidence) -> None:
-    if evidence.best_record is not None and "tokens" in evidence.best_record:
-        actual.tokens = int(evidence.best_record["tokens"])
+    actual.tokens = evidence.tokens
+
+
+def _extract_tool_call_failures(actual: ActualMetrics, _meta: dict[str, Any], evidence: ExecutionEvidence) -> None:
+    actual.tool_call_failures = evidence.tool_call_failures
 
 
 def _extract_test_pass_rate(actual: ActualMetrics, _meta: dict[str, Any], evidence: ExecutionEvidence) -> None:
@@ -179,6 +183,7 @@ ACTUAL_METRIC_EXTRACTORS: tuple[tuple[str, MetricExtractor], ...] = (
     ("run_outcome", _extract_run_outcome),
     ("duration", _extract_duration),
     ("tokens", _extract_tokens),
+    ("tool_call_failures", _extract_tool_call_failures),
     ("test_pass_rate", _extract_test_pass_rate),
     ("patch_size", _extract_patch_size),
     ("value", _extract_value),

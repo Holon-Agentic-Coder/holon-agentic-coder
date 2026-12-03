@@ -16,6 +16,11 @@ _FAILURE_VERDICTS = ("failure", "failed")
 _SQLITE_CONNECT_TIMEOUT_SECONDS = 5.0
 _SQLITE_BUSY_TIMEOUT_MS = 5000
 _FINGERPRINT_HEX_LENGTH = 16
+_RECORD_ID_KEYS = ("record_id", "action_id", "execution_id", "branch", "plan_id")
+_ACTION_KEYS = ("action", "summary", "slug")
+_CATEGORY_KEYS = ("category", "event_type")
+_TARGET_KEYS = ("target", "plan_branch", "branch")
+_OUTCOME_KEYS = ("outcome", "status")
 
 
 def compute_signature_hash(context_fingerprint: str, action_origin: str = "initial_implementation") -> str:
@@ -116,26 +121,27 @@ class IndexedRow:
     delta_kind: str | None
 
 
+def _first_truthy(data: dict[str, Any], keys: tuple[str, ...], default: str = "") -> str:
+    for key in keys:
+        value = data.get(key)
+        if value:
+            return str(value)
+    return default
+
+
 def index_row(line_offset: int, line_str: str, data: dict[str, Any]) -> IndexedRow:
-    record_id = str(
-        data.get("record_id")
-        or data.get("action_id")
-        or data.get("execution_id")
-        or data.get("branch")
-        or data.get("plan_id")
-        or f"rec-{uuid.uuid4().hex[:12]}"
-    )
-    action_id = str(data.get("action_id") or "")
-    execution_id = str(data.get("execution_id") or "")
-    action = str(data.get("action") or data.get("summary") or data.get("slug") or "")
-    category = str(data.get("category") or data.get("event_type") or "general")
-    target = str(data.get("target") or data.get("plan_branch") or data.get("branch") or "")
-    outcome = str(data.get("outcome") or data.get("status") or "unknown").lower()
-    verdict = str(data.get("verdict") or outcome).lower()
-    error_context = str(data.get("error_context") or "")
-    created_at = str(data.get("created_at") or datetime.now(UTC).isoformat())
+    record_id = _first_truthy(data, _RECORD_ID_KEYS) or f"rec-{uuid.uuid4().hex[:12]}"
+    action_id = _first_truthy(data, ("action_id",))
+    execution_id = _first_truthy(data, ("execution_id",))
+    action = _first_truthy(data, _ACTION_KEYS)
+    category = _first_truthy(data, _CATEGORY_KEYS, "general")
+    target = _first_truthy(data, _TARGET_KEYS)
+    outcome = _first_truthy(data, _OUTCOME_KEYS, "unknown").lower()
+    verdict = _first_truthy(data, ("verdict",), outcome).lower()
+    error_context = _first_truthy(data, ("error_context",))
+    created_at = _first_truthy(data, ("created_at",)) or datetime.now(UTC).isoformat()
     context_fp = _derive_context_fingerprint(data)
-    action_origin = str(data.get("action_origin") or "initial_implementation")
+    action_origin = _first_truthy(data, ("action_origin",), "initial_implementation")
 
     return IndexedRow(
         record=(

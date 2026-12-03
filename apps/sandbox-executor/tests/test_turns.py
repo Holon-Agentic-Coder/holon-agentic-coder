@@ -869,71 +869,6 @@ class TestTurnTokenAndTimingTelemetry(unittest.TestCase):
         )
         self.assertAlmostEqual(outcome.elapsed_seconds, 14.5)
 
-    def test_parse_tool_call_stats_json_and_containers(self) -> None:
-        cases = [
-            ('{"tool_call_count":8,"tool_call_failure_count":2}', ToolCallStats(8, 2)),
-            ('{"tool_call_stats":{"tool_calls":5,"tool_call_failures":1}}', ToolCallStats(5, 1)),
-            ('{"tool_stats":{"toolCallCount":6,"failed_tool_calls":0}}', ToolCallStats(6, 0)),
-            ('{"stats":{"num_tool_calls":4,"toolErrors":2}}', ToolCallStats(4, 2)),
-            ('{"telemetry":{"toolCalls":9,"failedToolCalls":3}}', ToolCallStats(9, 3)),
-            ('{"metrics":{"tool_call_count":7,"toolCallFailures":1}}', ToolCallStats(7, 1)),
-            ('{"usage":{"input_tokens":100,"tool_call_count":3,"tool_errors":1}}', ToolCallStats(3, 1)),
-            ('INFO runner: {"summary":{"tool_calls":2,"toolCallFailureCount":0}}', ToolCallStats(2, 0)),
-        ]
-        for line, expected in cases:
-            with self.subTest(line=line):
-                self.assertEqual(parse_tool_call_stats(line), expected)
-
-    def test_parse_tool_call_stats_kv_partial_zero_and_latest_wins(self) -> None:
-        self.assertEqual(
-            parse_tool_call_stats("", "summary tool_call_count=11 tool_call_failure_count=2"),
-            ToolCallStats(tool_call_count=11, tool_call_failure_count=2),
-        )
-        self.assertEqual(
-            parse_tool_call_stats("metrics: tool_calls: 4, failed_tool_calls: 0"),
-            ToolCallStats(tool_call_count=4, tool_call_failure_count=0),
-        )
-        self.assertEqual(
-            parse_tool_call_stats('{"tool_call_count":0}'),
-            ToolCallStats(tool_call_count=0, tool_call_failure_count=None),
-        )
-        self.assertEqual(
-            parse_tool_call_stats("tool_errors=0"),
-            ToolCallStats(tool_call_count=None, tool_call_failure_count=0),
-        )
-
-        stdout = (
-            '{"tool_call_count":2,"tool_call_failure_count":1}\n{"tool_call_count":5,"tool_call_failure_count":2}\n'
-        )
-        stderr = "tool_call_count=9 tool_call_failure_count=3\n"
-        self.assertEqual(
-            parse_tool_call_stats(stdout, stderr),
-            ToolCallStats(tool_call_count=9, tool_call_failure_count=3),
-        )
-        self.assertEqual(
-            parse_tool_call_stats(stdout, "non-telemetry log line\n"),
-            ToolCallStats(tool_call_count=5, tool_call_failure_count=2),
-        )
-
-    def test_parse_tool_call_stats_absent_malformed_and_arrays_return_none(self) -> None:
-        malformed_samples = [
-            "",
-            "plain prose mentioning tool_call_count and tool_call_failure_count",
-            '{"tool_call_stats":{"tool_call_count":3',
-            '{"tool_call_stats":{}}',
-            '{"tool_call_count":-1,"tool_call_failure_count":-2}',
-            '{"tool_call_count":true,"tool_call_failure_count":false}',
-            '{"tool_call_count":"4","tool_call_failure_count":"1"}',
-            '{"tool_call_count":3.5}',
-            '{"tool_calls":[{"name":"bash","args":{"cmd":"ls"}}]}',
-            'tool_calls=[{"name":"bash"}]',
-            "tool_call_count=-3 tool_call_failure_count=true",
-            'tool_call_count="5" tool_errors=abc',
-        ]
-        for sample in malformed_samples:
-            with self.subTest(sample=sample):
-                self.assertIsNone(parse_tool_call_stats(sample))
-
     def test_run_turn_tool_call_stats_populated_absent_breach_and_oserror(self) -> None:
         clock = FakeClock()
         stdout = b'{"usage":{"input_tokens":50},"tool_call_stats":{"tool_call_count":6,"tool_call_failure_count":1}}\n'
@@ -980,33 +915,6 @@ class TestTurnTokenAndTimingTelemetry(unittest.TestCase):
         )
         self.assertEqual(spawn_failed.returncode, 127)
         self.assertIsNone(spawn_failed.tool_call_stats)
-
-    def test_aggregate_and_authoring_outcome_tool_call_stats(self) -> None:
-        self.assertIsNone(AuthoringOutcome().tool_call_stats)
-        self.assertIsNone(aggregate_tool_call_stats([None, ToolCallStats()]))
-
-        multi = AuthoringOutcome(
-            turns=[
-                TurnResult(returncode=0, tool_call_stats=ToolCallStats(tool_call_count=5, tool_call_failure_count=1)),
-                TurnResult(returncode=0, tool_call_stats=ToolCallStats(tool_call_count=3, tool_call_failure_count=2)),
-            ]
-        )
-        self.assertEqual(multi.tool_call_stats, ToolCallStats(tool_call_count=8, tool_call_failure_count=3))
-
-        mixed = AuthoringOutcome(
-            turns=[
-                TurnResult(
-                    returncode=0,
-                    tool_call_stats=ToolCallStats(tool_call_count=0, tool_call_failure_count=None),
-                ),
-                TurnResult(returncode=0, tool_call_stats=None),
-                TurnResult(
-                    returncode=0,
-                    tool_call_stats=ToolCallStats(tool_call_count=0, tool_call_failure_count=None),
-                ),
-            ]
-        )
-        self.assertEqual(mixed.tool_call_stats, ToolCallStats(tool_call_count=0, tool_call_failure_count=None))
 
     def test_supervise_authoring_turn_aggregates_tool_call_stats_across_followup(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_dir:

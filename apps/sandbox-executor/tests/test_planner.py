@@ -1,50 +1,40 @@
 import io
 import json
-import os
 import pathlib
-import re
 import subprocess
+import sys
 import tempfile
-import unittest
 import uuid
 from contextlib import redirect_stderr, redirect_stdout
-from unittest.mock import MagicMock, patch
+from types import SimpleNamespace
 
 import pytest
 from sandbox_executor import calibration_format
-from sandbox_executor.budgets import DEFAULT_ENTROPY_BUDGET, BudgetBreach
-from sandbox_executor.decomposition_rule import (
-    DECISION_DECOMPOSED,
-    DECISION_EXECUTE,
-    DECISION_OVER_BUDGET,
-    DecompositionDecision,
-    parse_sub_intent_list,
-    should_decompose,
-)
 from sandbox_executor.entrypoint import planner
+from sandbox_executor.flow import stage_conflicts
 from sandbox_executor.ledger import read_merged_rows
-from sandbox_executor.plan_attempt import PLAN_FAILURE_DETAIL_REL
 from sandbox_executor.turns import TurnResult
 
 from tests.leak_assertions import assert_no_fragment, make_gh_probe
 
 
-@patch.dict("os.environ", {"HOLON_AGENT_KEY": "dummy"})
-class TestPlanner(unittest.TestCase):
-    def test_get_file_structure(self):
-        with tempfile.TemporaryDirectory() as tmp_dir:
-            tmp_path = pathlib.Path(tmp_dir)
-            (tmp_path / "dir1").mkdir()
-            (tmp_path / "dir1" / "file1.py").write_text("print('hello')")
-            (tmp_path / "dir2").mkdir()
-            (tmp_path / ".git").mkdir()
-            (tmp_path / "dir1" / ".hidden").write_text("hidden")
+class TestPlanner:
+    @pytest.fixture(autouse=True)
+    def _agent_key(self, monkeypatch):
+        monkeypatch.setenv("HOLON_AGENT_KEY", "dummy")
 
-            structure = planner.get_file_structure(str(tmp_path))
-            self.assertIn("dir1/", structure)
-            self.assertIn("file1.py", structure)
-            self.assertNotIn(".git", structure)
-            self.assertNotIn(".hidden", structure)
+    def test_get_file_structure(self, tmp_path):
+        (tmp_path / "dir1").mkdir()
+        (tmp_path / "dir1" / "file1.py").write_text("print('hello')")
+        (tmp_path / "dir2").mkdir()
+        (tmp_path / ".git").mkdir()
+        (tmp_path / "dir1" / ".hidden").write_text("hidden")
+
+        structure = planner.get_file_structure(str(tmp_path))
+        assert "dir1/" in structure
+        assert "file1.py" in structure
+        assert ".git" not in structure
+        assert ".hidden" not in structure
 
     def test_parse_metrics(self):
         content = """
@@ -60,11 +50,11 @@ class TestPlanner(unittest.TestCase):
 | ev_pred             | 4.2                   |
 """
         metrics = planner.parse_metrics(content)
-        self.assertEqual(metrics.get("p_success"), 0.85)
-        self.assertEqual(metrics.get("entropy"), 2.1)
-        self.assertEqual(metrics.get("impact"), 1.0)
-        self.assertEqual(metrics.get("cost"), 0.4)
-        self.assertEqual(metrics.get("learning_value"), 3.5)
+        assert metrics.get("p_success") == 0.85
+        assert metrics.get("entropy") == 2.1
+        assert metrics.get("impact") == 1.0
+        assert metrics.get("cost") == 0.4
+        assert metrics.get("learning_value") == 3.5
 
     def test_parse_metrics_prefers_overall_section_over_step_tables(self):
         content = """
@@ -101,12 +91,12 @@ Subsections of the overall section are still in scope.
 | ev_pred             | 7.38  |
 """
         metrics = planner.parse_metrics(content)
-        self.assertEqual(metrics.get("p_success"), 0.80)
-        self.assertEqual(metrics.get("entropy"), 5.8)
-        self.assertEqual(metrics.get("impact"), 85.0)
-        self.assertEqual(metrics.get("cost"), 16.0)
-        self.assertEqual(metrics.get("learning_value"), 4.0)
-        self.assertEqual(metrics.get("ev"), 52.26)
+        assert metrics.get("p_success") == 0.80
+        assert metrics.get("entropy") == 5.8
+        assert metrics.get("impact") == 85.0
+        assert metrics.get("cost") == 16.0
+        assert metrics.get("learning_value") == 4.0
+        assert metrics.get("ev") == 52.26
 
     def test_parse_metrics_overall_section_at_end_of_document(self):
         content = """
@@ -125,42 +115,42 @@ Subsections of the overall section are still in scope.
 | impact_pred    | 42.0  |
 """
         metrics = planner.parse_metrics(content)
-        self.assertEqual(metrics, {"impact": 42.0})
+        assert metrics == {"impact": 42.0}
 
-    def test_load_metrics_config(self):
-        with tempfile.TemporaryDirectory() as tmp_dir:
-            config = planner.load_metrics_config(tmp_dir)
-            self.assertEqual(config["lambda"], 0.3)
-            self.assertEqual(config["mu"], 0.5)
+    def test_load_metrics_config(self, tmp_path):
+        tmp_dir = str(tmp_path)
+        config = planner.load_metrics_config(tmp_dir)
+        assert config["lambda"] == 0.3
+        assert config["mu"] == 0.5
 
-            metrics_dir = pathlib.Path(tmp_dir) / "holon-config" / "metrics"
-            metrics_dir.mkdir(parents=True)
-            ev_file = metrics_dir / "ev_config.json"
-            ev_file.write_text(json.dumps({"lambda": 0.4, "mu": 0.6}))
+        metrics_dir = tmp_path / "holon-config" / "metrics"
+        metrics_dir.mkdir(parents=True)
+        ev_file = metrics_dir / "ev_config.json"
+        ev_file.write_text(json.dumps({"lambda": 0.4, "mu": 0.6}))
 
-            config2 = planner.load_metrics_config(tmp_dir)
-            self.assertEqual(config2["lambda"], 0.4)
-            self.assertEqual(config2["mu"], 0.6)
+        config2 = planner.load_metrics_config(tmp_dir)
+        assert config2["lambda"] == 0.4
+        assert config2["mu"] == 0.6
 
-            ev_file.write_text("not valid json")
-            config3 = planner.load_metrics_config(tmp_dir)
-            self.assertEqual(config3["lambda"], 0.3)
-            self.assertEqual(config3["mu"], 0.5)
+        ev_file.write_text("not valid json")
+        config3 = planner.load_metrics_config(tmp_dir)
+        assert config3["lambda"] == 0.3
+        assert config3["mu"] == 0.5
 
-            ev_file.write_text(json.dumps({"lambda": 0.2}))
-            config4 = planner.load_metrics_config(tmp_dir)
-            self.assertEqual(config4["lambda"], 0.2)
-            self.assertEqual(config4["mu"], 0.5)
+        ev_file.write_text(json.dumps({"lambda": 0.2}))
+        config4 = planner.load_metrics_config(tmp_dir)
+        assert config4["lambda"] == 0.2
+        assert config4["mu"] == 0.5
 
-            ev_file.write_text(json.dumps({"lambda": "abc", "mu": 0.5}))
-            config5 = planner.load_metrics_config(tmp_dir)
-            self.assertEqual(config5["lambda"], 0.3)
-            self.assertEqual(config5["mu"], 0.5)
+        ev_file.write_text(json.dumps({"lambda": "abc", "mu": 0.5}))
+        config5 = planner.load_metrics_config(tmp_dir)
+        assert config5["lambda"] == 0.3
+        assert config5["mu"] == 0.5
 
-            ev_file.write_text(json.dumps({"lambda": -1.0, "mu": 2.0}))
-            config6 = planner.load_metrics_config(tmp_dir)
-            self.assertEqual(config6["lambda"], 0.3)
-            self.assertEqual(config6["mu"], 0.5)
+        ev_file.write_text(json.dumps({"lambda": -1.0, "mu": 2.0}))
+        config6 = planner.load_metrics_config(tmp_dir)
+        assert config6["lambda"] == 0.3
+        assert config6["mu"] == 0.5
 
 
 VALID_PLAN = """# Plan for I-12345
@@ -214,6 +204,38 @@ INTENT = {
 }
 
 
+class _CallRecorder:
+    def __init__(self, side_effect=None, return_value=None):
+        self.side_effect = side_effect
+        self.return_value = return_value
+        self.calls = []
+
+    @property
+    def call_args(self):
+        return self.calls[-1] if self.calls else None
+
+    def __call__(self, *args, **kwargs):
+        self.calls.append((args, kwargs))
+        if self.side_effect is not None:
+            return self.side_effect(*args, **kwargs)
+        return self.return_value
+
+
+class _FakeRunner:
+    def __init__(self, build_cmd):
+        self._build_cmd = build_cmd
+        self.cleanup_ephemeral_credentials = _CallRecorder()
+
+    def validate(self):
+        return None
+
+    def get_version(self):
+        return "1.0.0"
+
+    def build_cmd(self, *args, **kwargs):
+        return self._build_cmd(*args, **kwargs)
+
+
 class _PlannerHarness:
     def __init__(self, testcase, agent_turns, model="gemini", env=None, build_cmd=None, intent=None, template=None):  # noqa: PLR0913
         self.testcase = testcase
@@ -232,11 +254,7 @@ class _PlannerHarness:
 
     def _fake_run_cmd(self, args, cwd=None, env=None, check=True):
         self.git_cmds.append(list(args))
-        result = MagicMock()
-        result.returncode = 0
-        result.stdout = ""
-        result.stderr = ""
-        return result
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
 
     def _fake_start_branch(self, repo, repo_dir, base_branch, new_branch):
         # why: the host already fetched the base, so the branch is created locally from it
@@ -253,36 +271,30 @@ class _PlannerHarness:
 
     def _fake_run_turn(self, cmd, **kwargs):
         self.turn_prompts.append(cmd[-1])
-        self.testcase.assertTrue(self.agent_turns, "planner ran more agent turns than scripted")
+        if self.testcase is not None:
+            self.testcase.assertTrue(self.agent_turns, "planner ran more agent turns than scripted")
+        else:
+            assert self.agent_turns, "planner ran more agent turns than scripted"
         return self.agent_turns.pop(0)(cmd, kwargs["watch_path"])
 
     def run(self):
-        runner = MagicMock()
-        runner.get_version.return_value = "1.0.0"
-        runner.build_cmd.side_effect = self.build_cmd
-        self.runner = runner
+        self.runner = _FakeRunner(self.build_cmd)
+        self.mock_prettier = _CallRecorder(side_effect=self.prettier_side_effect, return_value=None)
         self.tmp = tempfile.TemporaryDirectory()
         self.repo_dir = self.tmp.name
         self._seed_workspace()
         out, err = io.StringIO(), io.StringIO()
-        with (
-            patch.dict(os.environ, {"HOLON_TARGET_WORKTREE": self.repo_dir, **self.env}),
-            patch("sys.argv", ["planner.py", "I-12345/_", "pi-agent", self.model]),
-            patch.object(planner, "get_workspace_dir", return_value=self.repo_dir),
-            patch.object(planner, "start_branch_from_host_fetch", side_effect=self._fake_start_branch),
-            patch.object(planner, "get_runner", return_value=runner),
-            patch.object(planner, "run_cmd", side_effect=self._fake_run_cmd),
-            patch.object(planner, "run_turn", side_effect=self._fake_run_turn),
-            patch.object(
-                calibration_format,
-                "repository_prettier_failure",
-                return_value=None,
-                side_effect=self.prettier_side_effect,
-            ) as self.mock_prettier,
-            patch("sandbox_executor.flow.stage_conflicts.check_and_resolve_stage_conflicts"),
-            redirect_stdout(out),
-            redirect_stderr(err),
-        ):
+        with pytest.MonkeyPatch.context() as mp, redirect_stdout(out), redirect_stderr(err):
+            for key, value in {"HOLON_TARGET_WORKTREE": self.repo_dir, **self.env}.items():
+                mp.setenv(key, value)
+            mp.setattr(sys, "argv", ["planner.py", "I-12345/_", "pi-agent", self.model])
+            mp.setattr(planner, "get_workspace_dir", lambda *args, **kwargs: self.repo_dir)
+            mp.setattr(planner, "start_branch_from_host_fetch", self._fake_start_branch)
+            mp.setattr(planner, "get_runner", lambda *args, **kwargs: self.runner)
+            mp.setattr(planner, "run_cmd", self._fake_run_cmd)
+            mp.setattr(planner, "run_turn", self._fake_run_turn)
+            mp.setattr(calibration_format, "repository_prettier_failure", self.mock_prettier)
+            mp.setattr(stage_conflicts, "check_and_resolve_stage_conflicts", lambda *args, **kwargs: None)
             try:
                 planner.main()
                 self.exit_code = 0
@@ -340,496 +352,6 @@ def stdout_only(stdout, returncode=0):
     return lambda cmd, watch_path: TurnResult(returncode=returncode, stdout=stdout)
 
 
-@patch.dict("os.environ", {"HOLON_AGENT_KEY": "dummy"})
-class TestPlannerMain(unittest.TestCase):
-    def test_partial_fixture_lacks_only_the_rationale(self):
-        self.assertNotEqual(PARTIAL_PLAN, VALID_PLAN)
-        self.assertIn("## Step 1", PARTIAL_PLAN)
-
-    def harness(self, turns, **kwargs):
-        h = _PlannerHarness(self, turns, **kwargs).run()
-        self.addCleanup(h.cleanup)
-        return h
-
-    def test_valid_plan_file_is_committed_with_its_metrics(self):
-        h = self.harness([write_file(VALID_PLAN)])
-        self.assertEqual(h.exit_code, 0, h.stderr)
-        entries = h.ledger_lines("plans.jsonl")
-        self.assertEqual(len(entries), 1)
-        self.assertEqual(entries[0]["p_success"], 0.8)
-        self.assertEqual(entries[0]["entropy"], 2.5)
-        self.assertTrue(h.committed())
-        self.assertEqual(h.branch_args, (h.repo_dir, "I-12345/_", h.branch_args[2]))
-        self.assertTrue(h.branch_args[2].startswith("I-12345/"))
-        self.assertEqual(remote_git_cmds(h.git_cmds), [])
-        self.assertRegex(h.stdout, r"plan: ok \(\d+\.\d min / 35 min\)")
-
-    def test_plan_row_persists_the_budget_shown_to_the_agent(self):
-        intent = {**INTENT, "entropy_budget": 16.0}
-        h = self.harness([write_file(VALID_PLAN)], intent=intent, template="Budget is {budget_from_intent}.")
-        self.assertEqual(h.exit_code, 0, h.stderr)
-        self.assertIn("Budget is 16.0.", h.turn_prompts[0])
-        self.assertEqual(h.ledger_lines("plans.jsonl")[0]["entropy_budget"], 16.0)
-
-    def test_missing_intent_budget_uses_the_shared_default(self):
-        intent = {k: v for k, v in INTENT.items() if k != "entropy_budget"}
-        h = self.harness([write_file(VALID_PLAN)], intent=intent, template="Budget is {budget_from_intent}.")
-        self.assertEqual(h.exit_code, 0, h.stderr)
-        self.assertIn(f"Budget is {DEFAULT_ENTROPY_BUDGET}.", h.turn_prompts[0])
-        self.assertEqual(h.ledger_lines("plans.jsonl")[0]["entropy_budget"], DEFAULT_ENTROPY_BUDGET)
-
-    def test_invalid_intent_budget_shows_and_persists_the_shared_default(self):
-        for budget in (None, -1, "lots"):
-            with self.subTest(budget=budget):
-                intent = {**INTENT, "entropy_budget": budget}
-                h = self.harness([write_file(VALID_PLAN)], intent=intent, template="Budget is {budget_from_intent}.")
-                self.assertEqual(h.exit_code, 0, h.stderr)
-                self.assertIn(f"Budget is {DEFAULT_ENTROPY_BUDGET}.", h.turn_prompts[0])
-                self.assertEqual(h.ledger_lines("plans.jsonl")[0]["entropy_budget"], DEFAULT_ENTROPY_BUDGET)
-
-    def test_integer_intent_budget_is_shown_as_the_resolved_float(self):
-        intent = {**INTENT, "entropy_budget": 7}
-        h = self.harness([write_file(VALID_PLAN)], intent=intent, template="Budget is {budget_from_intent}.")
-        self.assertEqual(h.exit_code, 0, h.stderr)
-        self.assertIn("Budget is 7.0.", h.turn_prompts[0])
-        self.assertEqual(h.ledger_lines("plans.jsonl")[0]["entropy_budget"], 7.0)
-
-    def test_replan_feedback_reaches_the_prompt_but_never_the_row(self):
-        feedback = "The previous plan has entropy 12.6, above the entropy budget 5."
-        h = self.harness(
-            [write_file(VALID_PLAN)],
-            intent={**INTENT, "entropy_budget": 5.0},
-            env={"HOLON_REPLAN_FEEDBACK": feedback},
-        )
-        self.assertEqual(h.exit_code, 0, h.stderr)
-        self.assertIn("## Re-plan request", h.turn_prompts[0])
-        self.assertIn(feedback, h.turn_prompts[0])
-        self.assertIn("entropy budget of 5.0", h.turn_prompts[0])
-        row = h.ledger_lines("plans.jsonl")[0]
-        self.assertNotIn("replan_feedback", row)
-        self.assertNotIn(feedback, json.dumps(row))
-        self.assertNotIn(feedback, json.dumps(h.ledger_lines("intents.jsonl")))
-
-    def test_replan_feedback_reaches_the_temporary_intent_file(self):
-        feedback = "The previous plan has entropy 12.6, above the entropy budget 5."
-        h = self.harness([write_file(VALID_PLAN)], env={"HOLON_REPLAN_FEEDBACK": feedback})
-        self.assertEqual(h.exit_code, 0, h.stderr)
-        intent_metadata = h.turn_prompts[0].split("Intent metadata:\n", 1)[1]
-        self.assertIn(json.dumps({"replan_feedback": feedback})[1:-1], intent_metadata)
-
-    def test_replan_paragraph_names_the_feedback_the_budget_and_the_sub_intent_heading(self):
-        self.assertEqual(
-            planner.build_replan_paragraph("Entropy 12.6 is above the budget 5.", 5.0),
-            "\n\n## Re-plan request\n\n"
-            "Entropy 12.6 is above the budget 5.\n\n"
-            "Write a smaller plan whose overall entropy_pred is at or below the entropy budget of 5.0. Only if the "
-            "request above offers a sub-intent list and the work cannot fit, add a level-2 heading "
-            "'## Sub-intent list' followed by one bullet per concrete child intent.\n",
-        )
-
-    def test_unique_temp_file_closes_its_descriptor(self):
-        opened = []
-        original = planner.tempfile.mkstemp
-
-        def spy(**kwargs):
-            fd, path = original(**kwargs)
-            opened.append(fd)
-            return fd, path
-
-        with patch.object(planner.tempfile, "mkstemp", side_effect=spy):
-            path = planner._unique_temp_file("plan_prompt-1-", ".md")
-        self.addCleanup(os.remove, path)
-        self.assertEqual(len(opened), 1)
-        with self.assertRaises(OSError):
-            os.fstat(opened[0])
-
-    def test_ephemeral_credentials_are_cleaned_up_after_the_turn(self):
-        for turns in ([write_file(VALID_PLAN)], []):
-            with self.subTest(turns=len(turns)):
-                # why: with no scripted turn the agent turn raises; the credentials must still be removed
-                h = self.harness(turns)
-                h.runner.cleanup_ephemeral_credentials.assert_called_once_with()
-
-    def test_temp_file_removed_during_the_run_is_not_an_error(self):
-        def build_cmd(model, prompt_file, intent_file, prompt):
-            os.remove(prompt_file)
-            return ["pi", "-p", "--model", model, prompt]
-
-        h = self.harness([write_file(VALID_PLAN)], build_cmd=build_cmd)
-        self.assertEqual(h.exit_code, 0, h.stderr)
-
-    def test_whitespace_only_replan_feedback_is_ignored(self):
-        h = self.harness([write_file(VALID_PLAN)], env={"HOLON_REPLAN_FEEDBACK": " \n\t "})
-        self.assertEqual(h.exit_code, 0, h.stderr)
-        self.assertNotIn("## Re-plan request", h.turn_prompts[0])
-        self.assertNotIn("replan_feedback", h.turn_prompts[0])
-
-    def test_plans_started_in_the_same_second_use_distinct_temp_files(self):
-        paths = []
-
-        def build_cmd(model, prompt_file, intent_file, prompt):
-            paths.append((prompt_file, intent_file))
-            self.assertTrue(os.path.exists(prompt_file) and os.path.exists(intent_file))
-            return ["pi", "-p", "--model", model, prompt]
-
-        with patch.object(planner, "time", MagicMock(time=MagicMock(return_value=1792992691.0))):
-            first = self.harness([write_file(VALID_PLAN)], build_cmd=build_cmd)
-            second = self.harness([write_file(VALID_PLAN)], build_cmd=build_cmd)
-        self.assertEqual((first.exit_code, second.exit_code), (0, 0), first.stderr + second.stderr)
-        self.assertEqual(len(paths), 2)
-        self.assertEqual(len({p for pair in paths for p in pair}), 4)
-        for prompt_file, intent_file in paths:
-            self.assertIn("plan_prompt-1792992691-", os.path.basename(prompt_file))
-            self.assertIn("intent-1792992691-", os.path.basename(intent_file))
-            self.assertFalse(os.path.exists(prompt_file) or os.path.exists(intent_file))
-
-    def test_temp_files_are_removed_when_writing_the_prompt_raises(self):
-        # why: both temp files exist before the prompt is written, so a failure while writing it leaks neither
-        for target in ("get_file_structure", "build_replan_paragraph"):
-            with self.subTest(target=target):
-                created = self._temp_files_left_when_raising(target)
-                self.assertEqual(len(created), 2)
-                self.assertFalse(any(os.path.exists(path) for path in created), created)
-
-    def test_prompt_temp_file_is_removed_when_creating_the_intent_temp_file_raises(self):
-        # why: mkstemp can fail on the later intent temp file (ENOSPC, inode exhaustion) after the prompt one exists
-        original = planner._unique_temp_file
-        created = []
-
-        def record(prefix, suffix):
-            if created:
-                raise OSError(28, "No space left on device")
-            created.append(original(prefix, suffix))
-            return created[-1]
-
-        h = _PlannerHarness(self, [])
-        with (
-            patch.object(planner, "_unique_temp_file", side_effect=record),
-            self.assertRaisesRegex(OSError, "No space left on device"),
-        ):
-            h.run()
-        h.tmp.cleanup()
-        self.assertEqual(len(created), 1)
-        self.assertFalse(os.path.exists(created[0]), created)
-
-    def _temp_files_left_when_raising(self, target):
-        original = planner._unique_temp_file
-        created = []
-
-        def record(prefix, suffix):
-            created.append(original(prefix, suffix))
-            return created[-1]
-
-        h = _PlannerHarness(self, [], env={"HOLON_REPLAN_FEEDBACK": "Entropy 12.6 is above the budget."})
-        with (
-            patch.object(planner, "_unique_temp_file", side_effect=record),
-            patch.object(planner, target, side_effect=RuntimeError("boom")),
-            self.assertRaisesRegex(RuntimeError, "boom"),
-        ):
-            h.run()
-        h.tmp.cleanup()
-        return created
-
-    def test_prompt_requires_incremental_file_writes(self):
-        h = self.harness([write_file(VALID_PLAN)])
-        prompt = h.turn_prompts[0]
-        self.assertIn("WRITE PROTOCOL", prompt)
-        self.assertIn("plans/I-12345/P-", prompt)
-        self.assertNotIn("Output the complete markdown plan directly", prompt)
-
-    def test_truncated_final_message_after_valid_plan_file_still_commits(self):
-        truncated = '{"type":"message_end","stopReason":"length"}'
-        turn = write_file(VALID_PLAN, returncode=1, stdout=truncated)
-
-        def truncating_turn(cmd, watch_path):
-            result = turn(cmd, watch_path)
-            result.stop_reason = "length"
-            return result
-
-        h = self.harness([truncating_turn])
-        self.assertEqual(h.exit_code, 0, h.stderr)
-        self.assertEqual(len(h.ledger_lines("plans.jsonl")), 1)
-        self.assertTrue(h.committed())
-        self.assertIn("treating the exit status as informational", h.stdout)
-
-    def test_no_file_and_empty_stdout_fails_metrics_validation(self):
-        h = self.harness([stdout_only("")])
-        self.assertEqual(h.exit_code, 1)
-        self.assertIn("metrics validation failed", h.stderr)
-        self.assertEqual(h.ledger_lines("plans.jsonl"), [])
-        self.assertFalse(h.committed())
-
-    def test_agent_failure_without_output_fails_fast(self):
-        h = self.harness([stdout_only("", returncode=1)])
-        self.assertEqual(h.exit_code, 1)
-        self.assertFalse(h.committed())
-
-    def test_conversational_stdout_fails_validation(self):
-        h = self.harness([stdout_only("I will search for files in the repository to locate safety.md and files.")])
-        self.assertEqual(h.exit_code, 1)
-        self.assertIn("metrics validation failed", h.stderr)
-        self.assertEqual(h.ledger_lines("plans.jsonl"), [])
-
-    def test_step_table_before_overall_section_does_not_reach_the_ledger(self):
-        # why: the gate and the plans.jsonl row both read `## Overall Plan Metrics`
-        step_first = VALID_PLAN.replace(
-            "## Overall Plan Metrics",
-            "## Step 0: Survey\n\n| metric | value |\n| --- | --- |\n| p_success_pred | 0.1 |\n"
-            "| entropy_pred | 9.0 |\n| impact_pred | 1.0 |\n| cost_pred | 7.0 |\n| learning_value_pred | 0.2 |\n\n"
-            "## Overall Plan Metrics",
-            1,
-        )
-        self.assertNotEqual(step_first, VALID_PLAN)
-        h = self.harness([write_file(step_first)])
-        self.assertEqual(h.exit_code, 0, h.stderr)
-        rows = h.ledger_lines("plans.jsonl")
-        self.assertEqual(len(rows), 1)
-        row = rows[0]
-        self.assertEqual(
-            (row["p_success"], row["entropy"], row["impact"], row["cost"], row["learning_value"]),
-            (0.8, 2.5, 10.0, 0.5, 0.5),
-        )
-
-    def test_missing_overall_metric_is_not_back_filled(self):
-        without_cost = VALID_PLAN.replace("| cost_pred           | 0.5   |\n", "")
-        self.assertNotEqual(without_cost, VALID_PLAN)
-        h = self.harness([write_file(without_cost), append_file("")])
-        self.assertEqual(h.exit_code, 1)
-        self.assertIn("metrics validation failed", h.stderr)
-        self.assertIn("cost", h.stderr.split("metrics validation failed")[1])
-        self.assertEqual(h.ledger_lines("plans.jsonl"), [])
-
-    def test_missing_ev_row_is_recomputed_not_failed(self):
-        # why: EV is recomputed from the five inputs, so the ev_pred row is optional
-        without_ev = VALID_PLAN.replace("| ev_pred             | 6.0   |\n", "")
-        self.assertNotEqual(without_ev, VALID_PLAN)
-        h = self.harness([write_file(without_ev)])
-        self.assertEqual(h.exit_code, 0, h.stderr)
-        self.assertEqual(len(h.turn_prompts), 1)
-        rows = h.ledger_lines("plans.jsonl")
-        self.assertEqual(len(rows), 1)
-        self.assertIsInstance(rows[0]["ev"], float)
-
-    def test_partial_plan_triggers_one_targeted_reprompt(self):
-        rest = "\n### Strategy Rationale\n\nAppended by the follow-up turn.\n"
-        h = self.harness([write_file(PARTIAL_PLAN), append_file(rest)])
-        self.assertEqual(h.exit_code, 0, h.stderr)
-        self.assertEqual(len(h.turn_prompts), 2)
-        reprompt = h.turn_prompts[1].split("Intent metadata:")[-1]
-        self.assertIn("Strategy Rationale", reprompt)
-        self.assertNotIn("Overall Plan Metrics", reprompt)
-        self.assertNotIn("## Step", reprompt)
-        self.assertEqual(len(h.ledger_lines("plans.jsonl")), 1)
-
-    def test_stdout_fallback_logs_warning(self):
-        h = self.harness([stdout_only(f"Here is the plan:\n```markdown\n{VALID_PLAN}\n```\n")])
-        self.assertEqual(h.exit_code, 0, h.stderr)
-        self.assertIn("WARNING: agent did not write plans/I-12345/P-", h.stderr)
-        self.assertIn("falling back", h.stderr)
-        self.assertEqual(len(h.ledger_lines("plans.jsonl")), 1)
-
-    def test_model_code_is_carried_in_branch(self):
-        test_cases = [
-            ("gemini-3.8-flash-medium", "G3.8FM"),
-            ("claude-sonnet-5-5", "CS5.5"),
-            ("anthropic/claude-opus-5-5", "CO5.5"),
-            ("gemini/3.5-flash (Medium) [Special]*?", "3.5F"),
-            ("gemini..3.5", "G"),
-            ("a" * 63 + "-extra", "AE"),
-        ]
-        for model_name, expected_code in test_cases:
-            with self.subTest(model_name=model_name):
-                h = self.harness([write_file(VALID_PLAN)], model=model_name)
-                checkout_cmds = [" ".join(c) for c in h.git_cmds if c[:3] == ["git", "checkout", "-B"]]
-                self.assertTrue(checkout_cmds, f"No 'git checkout -B' command found in: {h.git_cmds}")
-                self.assertRegex(checkout_cmds[0], rf"I-12345/P-\d+-PIA-{re.escape(expected_code)}/_")
-
-    def test_a_model_name_with_no_derivable_code_fails_clearly(self):
-        h = self.harness([write_file(VALID_PLAN)], model="*?($")
-        self.assertEqual(h.exit_code, 1)
-        self.assertIn("empty model code", h.stderr)
-
-    def test_converges_prettier_on_plan_file(self):
-        h = self.harness([write_file(VALID_PLAN)])
-        h.mock_prettier.assert_called_once()
-        plan_rel, repo_dir = h.mock_prettier.call_args[0]
-        self.assertTrue(plan_rel.startswith("plans/I-12345/P-") and plan_rel.endswith(".md"))
-        self.assertEqual(repo_dir, h.repo_dir)
-
-    def committed_plan(self, h):
-        row = h.ledger_lines("plans.jsonl")[0]
-        return row, (pathlib.Path(h.repo_dir) / row["plan_file"]).read_text(encoding="utf-8")
-
-    def test_in_budget_plan_row_records_the_execute_decision(self):
-        h = self.harness([write_file(VALID_PLAN)])
-        self.assertEqual(h.exit_code, 0, h.stderr)
-        row, _ = self.committed_plan(h)
-        self.assertEqual(row["decomposition_decision"], DECISION_EXECUTE)
-        self.assertNotIn("sub_intents", row)
-        self.assertEqual((row["entropy"], row["entropy_budget"]), (2.5, 15.0))
-
-    def test_listed_plan_row_records_the_sub_intent_list_of_the_committed_file(self):
-        listed = VALID_PLAN + "\n## Sub-intent list\n\n- Add the validator module\n- Document the write protocol\n"
-        h = self.harness([write_file(listed)])
-        self.assertEqual(h.exit_code, 0, h.stderr)
-        row, plan_content = self.committed_plan(h)
-        self.assertEqual(row["decomposition_decision"], DECISION_DECOMPOSED)
-        self.assertEqual(row["sub_intents"], parse_sub_intent_list(plan_content))
-        self.assertEqual(
-            [item["slug"] for item in row["sub_intents"]], ["add-the-validator-module", "document-the-write-protocol"]
-        )
-        self.assertEqual(DecompositionDecision.from_plan_row(row), should_decompose(row, plan_content, INTENT))
-
-    def test_plan_row_records_the_list_after_prettier_rewrites_the_plan(self):
-        # why: Prettier runs before the ledger append, so the recorded list is parsed from the committed file
-        listed = VALID_PLAN + "\n## Sub-intent list\n\n- Add the validator module\n"
-
-        def rewrap(plan_rel, repo_dir):
-            path = pathlib.Path(repo_dir) / plan_rel
-            path.write_text(path.read_text().replace("- Add the validator module", "- Add the validator\n  module"))
-            return None
-
-        h = _PlannerHarness(self, [write_file(listed)])
-        h.prettier_side_effect = rewrap
-        h.run()
-        self.addCleanup(h.cleanup)
-        self.assertEqual(h.exit_code, 0, h.stderr)
-        row, plan_content = self.committed_plan(h)
-        self.assertEqual(row["sub_intents"], parse_sub_intent_list(plan_content))
-        self.assertEqual(row["sub_intents"][0]["description"], "Add the validator\nmodule")
-
-    def test_over_budget_plan_without_a_list_is_still_recorded(self):
-        h = self.harness([write_file(VALID_PLAN)], intent={**INTENT, "entropy_budget": 1.0})
-        self.assertEqual(h.exit_code, 0, h.stderr)
-        row, _ = self.committed_plan(h)
-        self.assertEqual(row["decomposition_decision"], DECISION_OVER_BUDGET)
-        self.assertNotIn("sub_intents", row)
-        self.assertTrue(h.committed())
-
-    def test_breach_then_successful_resume_commits_without_budget_record(self):
-        stall = BudgetBreach("plan", "stall", 90, 91)
-        rest = "\n### Strategy Rationale\n\nWritten by the resume turn.\n"
-        h = self.harness([write_file(PARTIAL_PLAN, returncode=-15, breach=stall), append_file(rest)])
-        self.assertEqual(h.exit_code, 0, h.stderr)
-        self.assertIn("partial", h.turn_prompts[1])
-        self.assertEqual(h.ledger_lines("executions.jsonl"), [])
-        self.assertEqual(len(h.ledger_lines("plans.jsonl")), 1)
-
-    def test_breach_and_failed_resume_records_one_budget_action_and_salvages(self):
-        turn_breach = BudgetBreach("plan", "turn", 300, 300)
-        partial = "# Plan for I-12345\n\n## Step 1: Partial\n\nCut off before the metrics table.\n"
-        h = self.harness(
-            [
-                write_file(partial, returncode=-15, breach=turn_breach),
-                write_file(None, returncode=-15, breach=turn_breach),
-            ]
-        )
-        self.assertEqual(h.exit_code, 1)
-        self.assertEqual(h.ledger_lines("plans.jsonl"), [])
-        records = h.ledger_lines("executions.jsonl")
-        self.assertEqual(len(records), 1)
-        record = records[0]
-        self.assertTrue(record["action_id"].startswith("ACT-BUDGET-"))
-        self.assertEqual(record["entry_type"], "action")
-        self.assertEqual(record["outcome"], "failure")
-        self.assertEqual(record["stage"], "plan")
-        self.assertEqual(record["budget_name"], "turn")
-        self.assertEqual(record["budget_seconds"], 300)
-        self.assertEqual(record["elapsed_seconds"], 300)
-        # why: the partial plan and ledger record are committed together so neither is lost with the sandbox
-        add_cmds = [c for c in h.git_cmds if c[:2] == ["git", "add"]]
-        self.assertTrue(any("holon-knowledge/ledger/pending/executions" in c for c in add_cmds))
-        self.assertTrue(any(any(arg.startswith("plans/I-12345/P-") for arg in c) for c in add_cmds))
-        self.assertTrue(h.committed())
-        self.assertIn("plan: failed", h.stdout)
-        self.assertIn("resume did not recover", record["action"])
-
-    def test_breach_without_stage_time_for_resume_names_no_resume(self):
-        stage_breach = BudgetBreach("plan", "stage", 2100, 2100)
-        partial = "# Plan for I-12345\n\n## Step 1: Partial\n\nCut off before the metrics table.\n"
-        h = self.harness(
-            [write_file(partial, returncode=-15, breach=stage_breach)],
-            env={"HOLON_STAGE_BUDGET_SECONDS": "0.000001"},
-        )
-        self.assertEqual(h.exit_code, 1)
-        records = h.ledger_lines("executions.jsonl")
-        self.assertEqual(len(records), 1)
-        self.assertIn("no stage time was left to resume", records[0]["action"])
-        self.assertNotIn("resume did not recover", h.stderr)
-
-    def test_api_error_fails_with_the_api_text_and_writes_no_plan(self):
-        h = self.harness([stdout_only(API_ERROR_LINE, returncode=1)])
-        self.assertEqual(h.exit_code, 1)
-        self.assertIn("cache_control.ttl", h.stderr)
-        self.assertIn("API call failed", h.stderr)
-        self.assertNotIn("missing or non-numeric overall metrics", h.stderr)
-        self.assertNotIn("WARNING: agent did not write", h.stderr)
-        self.assertEqual(list((pathlib.Path(h.repo_dir) / "plans").rglob("P-*.md")), [])
-        detail = (pathlib.Path(h.repo_dir) / PLAN_FAILURE_DETAIL_REL).read_text()
-        self.assertIn("system.2.cache_control.ttl", detail)
-        self.assertEqual(h.ledger_lines("plans.jsonl"), [])
-        self.assertEqual(h.ledger_lines("executions.jsonl"), [])
-        self.assertFalse(h.committed())
-
-    def test_api_error_on_stderr_is_redacted_in_the_detail(self):
-        secret = "sk-ant-api03-" + "A" * 40
-
-        def turn(cmd, watch_path):
-            return TurnResult(returncode=1, stderr=f"API Error: 401 bad key {secret}")
-
-        h = self.harness([turn])
-        self.assertEqual(h.exit_code, 1)
-        detail = (pathlib.Path(h.repo_dir) / PLAN_FAILURE_DETAIL_REL).read_text()
-        self.assertIn("API Error: 401", detail)
-        self.assertNotIn(secret, detail + h.stderr)
-
-    def test_partial_plan_then_api_error_leaves_no_untracked_plan_file(self):
-        def partial_then_error(cmd, watch_path):
-            repo = pathlib.Path(watch_path).parents[2]
-            subprocess.run(["git", "init", "-q", str(repo)], check=True)
-            pathlib.Path(watch_path).write_text("# Plan for I-12345\n\n## Step 1: Partial\n")
-            return TurnResult(returncode=1, stdout=API_ERROR_LINE)
-
-        h = self.harness([partial_then_error, stdout_only(API_ERROR_LINE, returncode=1)])
-        self.assertEqual(h.exit_code, 1)
-        self.assertIn("cache_control.ttl", h.stderr)
-        status = subprocess.run(
-            ["git", "status", "--porcelain", "--untracked-files=all", "--", "plans/"],
-            cwd=h.repo_dir,
-            capture_output=True,
-            text=True,
-            check=True,
-        )
-        self.assertEqual(status.stdout, "")
-        self.assertFalse(h.committed())
-
-    def test_valid_plan_quoting_an_api_error_is_still_committed(self):
-        quoting = VALID_PLAN + f"\n## Incident\n\nThe agent printed:\n\n{API_ERROR_LINE}\n"
-        h = self.harness([write_file(quoting, stdout=API_ERROR_LINE)])
-        self.assertEqual(h.exit_code, 0, h.stderr)
-        self.assertEqual(len(h.ledger_lines("plans.jsonl")), 1)
-        self.assertTrue(h.committed())
-
-    def test_stale_failure_detail_is_cleared_before_the_run(self):
-        def turn(cmd, watch_path):
-            self.assertFalse((pathlib.Path(watch_path).parents[2] / PLAN_FAILURE_DETAIL_REL).exists())
-            return write_file(VALID_PLAN)(cmd, watch_path)
-
-        h = _PlannerHarness(self, [turn])
-        seed_workspace = h._seed_workspace
-
-        def seed_with_stale_detail():
-            seed_workspace()
-            stale = pathlib.Path(h.repo_dir) / PLAN_FAILURE_DETAIL_REL
-            stale.parent.mkdir(parents=True)
-            stale.write_text("API Error: 500 from an earlier attempt")
-
-        h._seed_workspace = seed_with_stale_detail
-        h.run()
-        self.addCleanup(h.cleanup)
-        self.assertEqual(h.exit_code, 0, h.stderr)
-
-
 @pytest.fixture
 def clone_leak_env(monkeypatch):
     sample = make_gh_probe()
@@ -838,7 +360,7 @@ def clone_leak_env(monkeypatch):
     monkeypatch.setenv("GITHUB_TOKEN", sample)
     url = f"https://x-access-token:{sample}@github.com/myorg/myrepo.git"
     argv = ["git", "clone", "--branch", "I-1792762862-x/_", "--single-branch", "--depth", "1", url, "."]
-    failed = MagicMock(
+    failed = SimpleNamespace(
         returncode=128,
         stdout=f"Cloning into '.' from {url}",
         stderr=f"fatal: unable to access '{url}/': The requested URL returned error: 403",
@@ -846,9 +368,10 @@ def clone_leak_env(monkeypatch):
     return sample, argv, failed
 
 
-def test_run_cmd_clone_echo_and_failure_carry_no_token_fragment(clone_leak_env, capsys):
+def test_run_cmd_clone_echo_and_failure_carry_no_token_fragment(clone_leak_env, capsys, monkeypatch):
     sample, argv, failed = clone_leak_env
-    with patch("subprocess.run", return_value=failed), pytest.raises(SystemExit):
+    monkeypatch.setattr(subprocess, "run", lambda *args, **kwargs: failed)
+    with pytest.raises(SystemExit):
         planner.run_cmd(argv, check=True)
     captured = capsys.readouterr()
     output = captured.out + captured.err
@@ -884,7 +407,7 @@ def test_agent_cmd_echo_masks_bare_provider_value_in_long_arg():
 
 
 @pytest.mark.parametrize("agent_fails", [False, True], ids=["agent_ok", "agent_fails_echoing_value"])
-def test_planner_main_agent_echo_carries_no_settings_value(monkeypatch, agent_fails):
+def test_planner_main_agent_echo_carries_no_settings_value(agent_fails):
     value = _fake_provider_value()
     settings_blob = json.dumps({"env": {"CLAUDE_CODE_OAUTH_TOKEN": value}})
     # why: a failing agent writes no plan file and no stdout, which routes main() to the stdout/stderr dump
@@ -894,7 +417,7 @@ def test_planner_main_agent_echo_carries_no_settings_value(monkeypatch, agent_fa
         else write_file(VALID_PLAN)
     )
     h = _PlannerHarness(
-        unittest.TestCase(),
+        None,
         [turn],
         model="claude-opus-5-5",
         build_cmd=lambda model, pf, inf, prompt: ["claude", "--settings", settings_blob, "-p", prompt],

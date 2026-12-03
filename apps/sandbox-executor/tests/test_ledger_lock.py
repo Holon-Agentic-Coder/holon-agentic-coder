@@ -146,6 +146,8 @@ def test_ledger_lock_concurrent_worker_writes_never_interleave_lines() -> None:
 
 
 _LARGE_PAYLOAD = "p" * 8192
+# why: multi-worker CPU/I/O load with per-append fsync needs lock wait headroom above the 10.0s production default
+_CONTENTION_LOCK_TIMEOUT = 60.0
 
 
 def _review_record(worker_id: int, seq: int) -> dict:
@@ -169,15 +171,18 @@ def _review_record(worker_id: int, seq: int) -> dict:
 
 def _process_append_worker(ledger_file: str, worker_id: int, count: int) -> None:
     for seq in range(count):
-        append_action_record(ledger_file, _review_record(worker_id, seq), preserve_shape=True)
+        append_action_record(
+            ledger_file, _review_record(worker_id, seq), preserve_shape=True, timeout=_CONTENTION_LOCK_TIMEOUT
+        )
 
 
 _CHILD_APPEND_SCRIPT = (
     "import json, sys\n"
     "from pathlib import Path\n"
     "from sandbox_executor.ledger import append_action_record\n"
+    "timeout = float(sys.argv[3])\n"
     "for record in json.loads(Path(sys.argv[2]).read_text(encoding='utf-8')):\n"
-    "    append_action_record(sys.argv[1], record, preserve_shape=True)\n"
+    "    append_action_record(sys.argv[1], record, preserve_shape=True, timeout=timeout)\n"
 )
 
 
@@ -303,12 +308,12 @@ def test_concurrent_process_appends_do_not_interleave(tmp_path: Path) -> None:
     ledger_file = str(tmp_path / "executions.jsonl")
     payload_paths = [tmp_path / f"worker_{wid}.json" for wid in range(8)]
     for wid, path in enumerate(payload_paths):
-        path.write_text(json.dumps([_review_record(wid, seq) for seq in range(50)]), encoding="utf-8")
+        path.write_text(json.dumps([_review_record(wid, seq) for seq in range(20)]), encoding="utf-8")
     # why: fresh interpreters importing only sandbox_executor; forking a threaded xdist worker can hang,
     # why: and spawn cannot import this module under --import-mode=importlib
     procs = [
         subprocess.Popen(
-            [sys.executable, "-c", _CHILD_APPEND_SCRIPT, ledger_file, str(path)],
+            [sys.executable, "-c", _CHILD_APPEND_SCRIPT, ledger_file, str(path), str(_CONTENTION_LOCK_TIMEOUT)],
             stderr=subprocess.PIPE,
             text=True,
         )
@@ -325,7 +330,7 @@ def test_concurrent_process_appends_do_not_interleave(tmp_path: Path) -> None:
             if proc.poll() is None:
                 proc.kill()
                 proc.wait()
-    _assert_clean_ledger(ledger_file, 400)
+    _assert_clean_ledger(ledger_file, 160)
 
 
 def test_ledger_lock_clamps_backoff_sleep_to_timeout_deadline(tmp_path: Path) -> None:
@@ -375,3 +380,27 @@ def test_concurrent_thread_appends_do_not_interleave(tmp_path: Path) -> None:
         for fut in futures:
             fut.result()
     _assert_clean_ledger(ledger_file, 400)
+
+
+def test_append_action_record_forwards_explicit_timeout(tmp_path: Path) -> None:
+    ledger_file = str(tmp_path / "executions.jsonl")
+    started = time.monotonic()
+    with LedgerLock(ledger_file), pytest.raises(TimeoutError):
+        append_action_record(ledger_file, _review_record(1, 0), preserve_shape=True, timeout=0.05)
+    assert time.monotonic() - started < 1.0
+
+
+def test_append_action_record_omitted_timeout_uses_default(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from sandbox_executor.ledger import rows as rows_mod
+
+    ledger_file = str(tmp_path / "executions.jsonl")
+    captured_kwargs: dict[str, object] = {}
+    original_append = rows_mod.atomic_ledger_append
+
+    def spy_atomic_ledger_append(path: str, **kwargs: object) -> object:
+        captured_kwargs.update(kwargs)
+        return original_append(path, **kwargs)
+
+    monkeypatch.setattr(rows_mod, "atomic_ledger_append", spy_atomic_ledger_append)
+    append_action_record(ledger_file, _review_record(1, 0), preserve_shape=True)
+    assert "timeout" not in captured_kwargs

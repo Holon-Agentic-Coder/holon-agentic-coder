@@ -1,6 +1,6 @@
+import shutil
 from pathlib import Path
 from typing import Any
-from unittest.mock import patch
 
 import pytest
 from sandbox_executor.flow import FlowContext, FlowStage, StageResult, StageStatus, run_review_loop
@@ -122,7 +122,8 @@ def _bodies_written_by_review_loop(ctx: FlowContext, github: FakeGitHub, monkeyp
     ctx.stage_results["execute"] = StageResult(
         stage=FlowStage.EXECUTE, status=StageStatus.SUCCESS, payload={"test_pass_rate": 1.0, "exit_code": 0}
     )
-    with patch("shutil.which", return_value=None), _verified_diff():
+    monkeypatch.setattr(shutil, "which", lambda _name: None)
+    with _verified_diff():
         run_review_loop(
             ctx,
             auto_pr=True,

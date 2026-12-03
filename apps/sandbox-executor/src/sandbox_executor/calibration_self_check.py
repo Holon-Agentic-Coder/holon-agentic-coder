@@ -3,7 +3,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, TypedDict
+from typing import Any, Protocol, TypedDict
 
 from sandbox_executor.calibration_diff import DIFF_BASE_TARGET_MERGE_BASE
 from sandbox_executor.calibration_ev import dual_ev_rows
@@ -11,9 +11,6 @@ from sandbox_executor.calibration_evaluated_sha import is_calibration_commit
 from sandbox_executor.calibration_outcome import has_unresolved_failure
 from sandbox_executor.git import is_metadata_path, run_git
 from sandbox_executor.git_revisions import qualify_branch_revision
-
-if TYPE_CHECKING:
-    from sandbox_executor.calibration import CalibrationReport
 
 logger = logging.getLogger(__name__)
 
@@ -107,7 +104,23 @@ def reaches_through_metadata(repo_dir: str, approved: str, evaluated: str) -> bo
     return True
 
 
-def report_self_check_inputs(report: CalibrationReport, repo_dir: str, approved_head: str | None) -> SelfCheckInputs:
+class _SelfCheckActualMetrics(Protocol):
+    bug_ev_drag: float
+
+
+class _SelfCheckReport(Protocol):
+    evaluated_commit_sha: str | None
+    plan_branch: str
+    diff_base: str | None
+    merge_base_sha: str | None
+    actual: _SelfCheckActualMetrics
+    summary_records: list[dict[str, Any]]
+    execution_id: str
+    markdown_content: str
+    changed_paths: list[str] | None
+
+
+def report_self_check_inputs(report: _SelfCheckReport, repo_dir: str, approved_head: str | None) -> SelfCheckInputs:
     evaluated = report.evaluated_commit_sha
     plan_rev = qualify_branch_revision(repo_dir, report.plan_branch) if report.plan_branch else None
     target_only: frozenset[str] = frozenset()
@@ -130,7 +143,7 @@ def report_self_check_inputs(report: CalibrationReport, repo_dir: str, approved_
 
 
 def enforce_report_self_check(
-    report: CalibrationReport, repo_dir: str, approved_head: str | None, log: Callable[[str], None] | None = None
+    report: _SelfCheckReport, repo_dir: str, approved_head: str | None, log: Callable[[str], None] | None = None
 ) -> None:
     violations = self_check_report(report_self_check_inputs(report, repo_dir, approved_head))
     for condition in violations:

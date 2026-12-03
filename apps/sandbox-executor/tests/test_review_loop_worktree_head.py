@@ -2,15 +2,13 @@ import argparse
 import json
 import subprocess
 from pathlib import Path
-from unittest.mock import patch
 
 import pytest
-from sandbox_executor.entrypoint.review_loop import _run_resolver_mode
+from sandbox_executor.entrypoint import review_loop
 
 from tests.review_fakes import install_fake_reviewers
 from tests.test_review_loop import (
     _DESTRUCTIVE_GIT_VERBS,
-    ENTRYPOINT,
     PR_HEAD_SHA,
     FakeGitCommands,
     _real_git,
@@ -72,7 +70,7 @@ def _two_commit_feature_repo_with_ledger(tmp_path: Path) -> Path:
     return repo
 
 
-def _run_detaching_resolver(tmp_path: Path, detach_at: str) -> tuple[Path, dict, str]:
+def _run_detaching_resolver(tmp_path: Path, detach_at: str, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, dict, str]:
     repo = _two_commit_feature_repo_with_ledger(tmp_path)
     tip = _real_git(repo, "rev-parse", "HEAD")
     result_file = tmp_path / "result.json"
@@ -92,17 +90,17 @@ def _run_detaching_resolver(tmp_path: Path, detach_at: str) -> tuple[Path, dict,
         Path(repo_dir, "app.py").write_text("print('fixed')\n", encoding="utf-8")
         return [{"id": "R1-F1", "disposition": "applied", "rejection_reason": None}]
 
-    with (
-        patch(f"{ENTRYPOINT}._run_resolver_agent", side_effect=detaching_agent),
-        patch(f"{ENTRYPOINT}._verify_before_push", return_value=(True, True, None)),
-        pytest.raises(SystemExit),
-    ):
-        _run_resolver_mode(args, str(repo), "feature/r", "fake-agent", "fake-model")
+    monkeypatch.setattr(review_loop, "_run_resolver_agent", detaching_agent)
+    monkeypatch.setattr(review_loop, "_verify_before_push", lambda *_a, **_kw: (True, True, None))
+    with pytest.raises(SystemExit):
+        review_loop._run_resolver_mode(args, str(repo), "feature/r", "fake-agent", "fake-model")
     return repo, json.loads(result_file.read_text(encoding="utf-8")), tip
 
 
-def test_resolver_reattaches_a_head_the_turn_detached_at_the_tip_and_commits_on_the_branch(tmp_path, capsys):
-    repo, outcome, tip = _run_detaching_resolver(tmp_path, "HEAD")
+def test_resolver_reattaches_a_head_the_turn_detached_at_the_tip_and_commits_on_the_branch(
+    tmp_path, capsys, monkeypatch
+):
+    repo, outcome, tip = _run_detaching_resolver(tmp_path, "HEAD", monkeypatch)
 
     assert outcome["error"] is None
     assert _real_git(repo, "symbolic-ref", "--short", "HEAD") == "feature/r"
@@ -112,8 +110,8 @@ def test_resolver_reattaches_a_head_the_turn_detached_at_the_tip_and_commits_on_
     assert "resolver turn (iteration 2) left the worktree HEAD detached at" in capsys.readouterr().err
 
 
-def test_resolver_refuses_to_commit_when_the_turn_detached_head_elsewhere(tmp_path, capsys):
-    repo, outcome, tip = _run_detaching_resolver(tmp_path, "HEAD~1")
+def test_resolver_refuses_to_commit_when_the_turn_detached_head_elsewhere(tmp_path, capsys, monkeypatch):
+    repo, outcome, tip = _run_detaching_resolver(tmp_path, "HEAD~1", monkeypatch)
 
     assert outcome["exit_code"] == 1
     assert "Resolver turn moved HEAD off 'feature/r'" in outcome["error"]

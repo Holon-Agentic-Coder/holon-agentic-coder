@@ -6,7 +6,6 @@ import contextlib
 import subprocess
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
 
 import pytest
 from sandbox_executor.flow import FlowContext, StageStatus
@@ -108,11 +107,12 @@ def fake_calibrate(**kwargs: object) -> SimpleNamespace:
 def run_stage(repos: SimpleNamespace, **kwargs: bool):
     ctx = FlowContext(target_worktree=str(repos.host), execution_branch=EXEC, agent="a", model="m", **kwargs)
     approve_execution_head(ctx, repos.host, EXEC)
-    with (
-        patch("sandbox_executor.flow.stages.calibrate.sync_before_calibration", return_value=None),
-        patch("sandbox_executor.flow.stages.calibrate.run_calibrate", side_effect=fake_calibrate),
-        patch("sandbox_executor.flow.stages.calibrate.check_final_head_ci", return_value={"state": "success"}),
-    ):
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr("sandbox_executor.flow.stages.calibrate.sync_before_calibration", lambda *_a, **_kw: None)
+        mp.setattr("sandbox_executor.flow.stages.calibrate.run_calibrate", fake_calibrate)
+        mp.setattr(
+            "sandbox_executor.flow.stages.calibrate.check_final_head_ci", lambda *_a, **_kw: {"state": "success"}
+        )
         return ctx, run_calibrate_stage(ctx)
 
 
@@ -162,28 +162,31 @@ def test_strict_ancestor_calibrated_branch_is_rebuilt_from_the_origin_head(repos
     assert git(repos_ahead.host, "symbolic-ref", "--short", "HEAD") == "operator-work"
 
 
-def test_flow_ending_at_a_failed_review_restores_the_starting_branch(repos: SimpleNamespace) -> None:
+def test_flow_ending_at_a_failed_review_restores_the_starting_branch(
+    repos: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
     from sandbox_executor.flow.pipeline import PipelineEngine
     from sandbox_executor.flow.stages.review import run_review_stage
 
     ctx = FlowContext(target_worktree=str(repos.host), execution_branch=EXEC, agent="a", model="m")
 
+    def raise_boom(*_args: object, **_kwargs: object) -> None:
+        raise RuntimeError("boom")
+
     def review_then_fail(context: FlowContext):
-        loop = patch("sandbox_executor.flow.stages.review._run_engine_review_loop", side_effect=RuntimeError("boom"))
-        with loop, contextlib.suppress(RuntimeError):
+        monkeypatch.setattr("sandbox_executor.flow.stages.review._run_engine_review_loop", raise_boom)
+        with contextlib.suppress(RuntimeError):
             run_review_stage(context)
         assert git(repos.host, "symbolic-ref", "--short", "HEAD") == EXEC
         raise RuntimeError("review failed")
 
     engine = PipelineEngine(ctx, from_stage="review")
-    with (
-        patch("sandbox_executor.flow.stages.review.at_stage_boundary", return_value=None),
-        patch.object(engine, "execute_stage", side_effect=lambda stage: review_then_fail(ctx)),
-        patch("sandbox_executor.flow.pipeline.pre_run_guard_error", return_value=None),
-        patch.object(engine, "save_checkpoint"),
-        patch("sandbox_executor.flow.pipeline.validate_stage_ledger"),
-    ):
-        engine.run()
+    monkeypatch.setattr("sandbox_executor.flow.stages.review.at_stage_boundary", lambda *_a, **_kw: None)
+    monkeypatch.setattr(engine, "execute_stage", lambda _stage: review_then_fail(ctx))
+    monkeypatch.setattr("sandbox_executor.flow.pipeline.pre_run_guard_error", lambda *_a, **_kw: None)
+    monkeypatch.setattr(engine, "save_checkpoint", lambda *_a, **_kw: None)
+    monkeypatch.setattr("sandbox_executor.flow.pipeline.validate_stage_ledger", lambda *_a, **_kw: None)
+    engine.run()
     assert git(repos.host, "symbolic-ref", "--short", "HEAD") == "operator-work"
 
 
@@ -208,30 +211,38 @@ def test_missing_origin_branch_proceeds_from_local_ref(repos: SimpleNamespace) -
     assert git(repos.host, "rev-parse", EXEC) == git(repos.host, "rev-parse", CALIBRATED)
 
 
-def test_dry_run_touches_no_ref(repos_ahead: SimpleNamespace) -> None:
+def test_dry_run_touches_no_ref(repos_ahead: SimpleNamespace, monkeypatch: pytest.MonkeyPatch) -> None:
     before = git(repos_ahead.host, "for-each-ref")
-    with patch("sandbox_executor.flow.stages.calibrate._checkout_execution_branch", return_value=None):
-        run_stage(repos_ahead, dry_run=True)
+    monkeypatch.setattr("sandbox_executor.flow.stages.calibrate._checkout_execution_branch", lambda *_a, **_kw: None)
+    run_stage(repos_ahead, dry_run=True)
     assert git(repos_ahead.host, "for-each-ref") == before
     assert git(repos_ahead.host, "symbolic-ref", "--short", "HEAD") == "operator-work"
 
 
-def test_recording_the_starting_branch_uses_the_callers_git_runner(tmp_path: Path) -> None:
-    from unittest.mock import MagicMock
-
+def test_recording_the_starting_branch_uses_the_callers_git_runner(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     from sandbox_executor.flow.calibrate_sync import record_starting_branch
 
-    fake = MagicMock(return_value=SimpleNamespace(returncode=0, stdout="operator-work\n"))
+    calls: list[tuple[tuple[object, ...], dict[str, object]]] = []
+
+    def fake(*args: object, **kwargs: object) -> SimpleNamespace:
+        calls.append((args, dict(kwargs)))
+        return SimpleNamespace(returncode=0, stdout="operator-work\n")
+
+    def forbid_real_git(*_args: object, **_kwargs: object) -> None:
+        raise AssertionError("spawned a real git")
+
     ctx = FlowContext(target_worktree=str(tmp_path), execution_branch=EXEC, agent="a", model="m")
-    with patch("sandbox_executor.flow.calibrate_sync.run_git", side_effect=AssertionError("spawned a real git")):
-        record_starting_branch(ctx, fake)
+    monkeypatch.setattr("sandbox_executor.flow.calibrate_sync.run_git", forbid_real_git)
+    record_starting_branch(ctx, fake)
     assert ctx.starting_branch == "operator-work"
-    fake.assert_called_once()
+    assert len(calls) == 1
 
 
-def test_a_detached_head_is_resolved_through_the_callers_git_runner_too(tmp_path: Path) -> None:
-    from unittest.mock import MagicMock
-
+def test_a_detached_head_is_resolved_through_the_callers_git_runner_too(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     from sandbox_executor.flow.calibrate_sync import record_starting_branch
 
     answers = [
@@ -239,10 +250,17 @@ def test_a_detached_head_is_resolved_through_the_callers_git_runner_too(tmp_path
         SimpleNamespace(returncode=0, stdout="abc123\n"),
         SimpleNamespace(returncode=0, stdout="def456\n"),  # the execution branch tip is elsewhere
     ]
-    fake = MagicMock(side_effect=answers)
+    answer_iter = iter(answers)
+
+    def fake(*_args: object, **_kwargs: object) -> SimpleNamespace:
+        return next(answer_iter)
+
+    def forbid_real_git(*_args: object, **_kwargs: object) -> None:
+        raise AssertionError("spawned a real git")
+
     ctx = FlowContext(target_worktree=str(tmp_path), execution_branch=EXEC, agent="a", model="m")
-    with patch("sandbox_executor.flow.calibrate_sync.run_git", side_effect=AssertionError("spawned a real git")):
-        record_starting_branch(ctx, fake)
+    monkeypatch.setattr("sandbox_executor.flow.calibrate_sync.run_git", forbid_real_git)
+    record_starting_branch(ctx, fake)
     assert (ctx.starting_branch, ctx.starting_detached) == ("abc123", True)
 
 

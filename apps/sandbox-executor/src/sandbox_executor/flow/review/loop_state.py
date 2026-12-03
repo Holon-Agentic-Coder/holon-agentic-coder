@@ -1,13 +1,16 @@
 from __future__ import annotations
 
 import dataclasses
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, NamedTuple
 
 from sandbox_executor.flow.github.ci_wait import CiWaitResult
 from sandbox_executor.flow.review import carried_findings, posting, records, verdict
-from sandbox_executor.resolver_evidence import OPEN, has_stated_reason
+from sandbox_executor.resolver_evidence import OPEN
+from sandbox_executor.review_finding_outcomes import rejected_as, undisposed_findings, with_commit
+
+__all__ = ["rejected_as", "undisposed_findings", "with_commit"]
 
 _FindingSig = tuple[str, str, int | None, str]
 
@@ -122,20 +125,6 @@ class _ResolverTransition(NamedTuple):
     rejected_now: list[carried_findings.FindingDisposition]
     to_record: tuple[carried_findings.FindingDisposition, ...]
     pushed_head: str | None
-
-
-def _undisposed_rows(
-    findings: Sequence[carried_findings.FindingRow],
-    dispositions: Iterable[carried_findings.FindingDisposition],
-) -> list[carried_findings.FindingRow]:
-    sig = carried_findings.finding_signature
-    disposed = {
-        sig(d.severity, d.path, d.line, d.summary)
-        for d in dispositions
-        if (d.disposition == "applied" and bool((d.commit_sha or "").strip()))
-        or (d.disposition == "rejected" and has_stated_reason(d.rejection_reason))
-    }
-    return [row for row in findings if sig(row.severity, row.path, row.line, row.summary) not in disposed]
 
 
 def _apply_diff_verdict(
@@ -276,16 +265,11 @@ def _apply_resolver_outcome(
     if applied_now or (head_changed and state.pending_dispositions):
         if head_changed or state.iteration >= state.last_label:
             commit_sha = resolver_outcome.head_sha if head_changed else None
-            to_record = tuple(
-                dataclasses.replace(d, commit_sha=d.commit_sha or commit_sha or None)
-                if d.disposition == "applied"
-                else d
-                for d in (*state.pending_dispositions, *applied_now)
-            )
+            to_record = with_commit((*state.pending_dispositions, *applied_now), commit_sha)
             state.pending_dispositions = ()
         else:
             state.pending_dispositions = (*state.pending_dispositions, *applied_now)
-    state.carried_rows = _undisposed_rows(to_resolve, (*state.all_dispositions, *rejected_now, *to_record))
+    state.carried_rows = undisposed_findings(to_resolve, (*state.all_dispositions, *rejected_now, *to_record))
     pushed_head: str | None = None
     if head_changed and state.resolved_target is not None:
         pushed_head = resolver_outcome.head_sha or f"{current_sha or '0' * 32}-iter{state.iteration}"

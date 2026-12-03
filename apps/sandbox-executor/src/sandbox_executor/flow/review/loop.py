@@ -52,7 +52,7 @@ from sandbox_executor.flow.review.ids import build_review_id
 from sandbox_executor.flow.review.ledger_commit import _advance_past_ledger_commit, _commit_pending_ledger_rows
 from sandbox_executor.flow.review.local_test_finding import local_test_failure_finding
 from sandbox_executor.flow.review.local_tests import _ReviewTestGate
-from sandbox_executor.flow.review.loop_state import _ReviewLoopState
+from sandbox_executor.flow.review.loop_state import _ReviewLoopState, rejected_as, undisposed_findings
 from sandbox_executor.flow.review.posting import PostRequest, decide_post, log_skipped_post, post_review_consensus
 from sandbox_executor.flow.review.proxy_env import review_proxy_env
 from sandbox_executor.flow.review.rejected_attempt_record import _record_rejected_attempt
@@ -86,7 +86,6 @@ from sandbox_executor.review_ensemble import (
     _any_reviewer_objects,
     run_ensemble,
 )
-from sandbox_executor.review_finding_outcomes import rejected_as, undisposed_findings
 from sandbox_executor.review_report import (
     FindingRow,
     ci_failure_finding,

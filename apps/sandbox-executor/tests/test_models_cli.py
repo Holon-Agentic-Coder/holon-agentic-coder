@@ -180,19 +180,22 @@ def test_models_json_filtered_agent(
     captured = capsys.readouterr()
     data = json.loads(captured.out)
 
-    assert len(data) == 6
+    assert len(data) == 7
     by_model = {entry["canonical_model"]: entry for entry in data}
     assert set(by_model) == {
         "gemini-4-neon",
+        "gemini-4-argon",
         "gemini-4-carbon",
         "gemini-4-hydrogen",
         "gemini-3.8-flash",
         "gemini-3.8-flash-medium",
         "gemini-3.8-flash-high",
     }
+    assert by_model["gemini-4-argon"]["effort_levels"] == []
     for entry in data:
         assert entry["runner"] == "antigravity-agent"
-        assert {"low", "medium", "high"}.issubset(entry["effort_levels"])
+        if entry["canonical_model"] != "gemini-4-argon":
+            assert {"low", "medium", "high"}.issubset(entry["effort_levels"])
 
 
 def test_leak_free_auth_status_detection(capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch) -> None:

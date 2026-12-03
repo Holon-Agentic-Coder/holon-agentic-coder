@@ -48,9 +48,9 @@ class TestExecutor:
                 severed_offsets.append(offset)
 
         assert truncated_cases > 0, "some offsets must actually exercise truncation"
-        assert (
-            severed_offsets
-        ), "bounding before redacting must demonstrably strand a fragment, or this test proves nothing"
+        assert severed_offsets, (
+            "bounding before redacting must demonstrably strand a fragment, or this test proves nothing"
+        )
 
     def test_agent_output_unalignable_cut_drops_the_severed_token(self, monkeypatch):
         # why: regression: an unalignable cut kept raw bytes and committed a credential whose key name it severed
@@ -102,9 +102,9 @@ class TestExecutor:
                     superseded_whole_secret_leaks.append(cut_at)
 
         assert truncated_cases == len(unit) - 1, "every offset must actually truncate"
-        assert (
-            superseded_leaks
-        ), "the superseded raw cut must demonstrably strand a fragment, or this test proves nothing"
+        assert superseded_leaks, (
+            "the superseded raw cut must demonstrably strand a fragment, or this test proves nothing"
+        )
         assert superseded_whole_secret_leaks, (
             "the superseded raw cut must demonstrably commit the whole credential once the key name "
             "is severed, or this test proves nothing about the reported witness"
@@ -267,9 +267,9 @@ class TestExecutor:
             assert window not in block, f"fragment {window!r} survived as the region's first line"
 
         superseded = _superseded_bound_then_redact(stream, budget)
-        assert any(
-            window in superseded for window in windows
-        ), "the superseded bound-then-redact ordering must commit this credential"
+        assert any(window in superseded for window in windows), (
+            "the superseded bound-then-redact ordering must commit this credential"
+        )
 
     def test_redact_agent_secrets_masks_unanchored_provider_tokens(self, monkeypatch):
         # why: regression: `redact_text` needs a key-name anchor, so a token reported as prose leaked verbatim
@@ -355,9 +355,9 @@ class TestExecutor:
             assert truncated
             block_len = len(bounded.encode("utf-8"))
             assert block_len <= budget, f"budget {budget}: the committed block must fit"
-            assert (
-                block_len > budget - _TRUNCATION_MARKER_RESERVE
-            ), f"budget {budget}: reserving for the marker must not gut the retained tail"
+            assert block_len > budget - _TRUNCATION_MARKER_RESERVE, (
+                f"budget {budget}: reserving for the marker must not gut the retained tail"
+            )
 
         # why: masking grows values shorter than the 7-character mask and a cross-line anchor widens the region
         from sandbox_executor.entrypoint.executor import _AGENT_LOG_BYTE_CEILING, prepare_agent_output_block
@@ -370,9 +370,9 @@ class TestExecutor:
             block_len = len(block.encode("utf-8"))
             ceiling = min(budget, _AGENT_LOG_BYTE_CEILING)
             assert block_len <= ceiling, f"budget {budget}: the committed block must fit"
-            assert (
-                block_len > ceiling - _TRUNCATION_MARKER_RESERVE
-            ), f"budget {budget}: reserving for the marker must not gut the retained tail"
+            assert block_len > ceiling - _TRUNCATION_MARKER_RESERVE, (
+                f"budget {budget}: reserving for the marker must not gut the retained tail"
+            )
             for start in range(len(secret) - 7):
                 assert secret[start : start + 8] not in block, f"budget {budget}: credential fragment leaked"
 
@@ -406,17 +406,17 @@ class TestExecutor:
         block, truncated, dropped = prepare_agent_output_block(probe, budget)
 
         assert opaque[:8] not in block, "a credential straddling the cap split was committed"
-        assert (
-            "... (truncated) ..." not in block
-        ), "redact_text cut its own input, so this block is not a faithful record of the output"
+        assert "... (truncated) ..." not in block, (
+            "redact_text cut its own input, so this block is not a faithful record of the output"
+        )
         assert len(block.encode("utf-8")) <= budget
         assert (truncated, dropped) == (False, 0), "the swept stream genuinely fits"
 
         # why: counter-example: redacting the pre-sweep original is what the shortcut used to do
         superseded = redact_agent_secrets(probe)
-        assert (
-            opaque[:8] in superseded or "... (truncated) ..." in superseded
-        ), "the superseded shortcut must still demonstrate the defect, or this test proves nothing"
+        assert opaque[:8] in superseded or "... (truncated) ..." in superseded, (
+            "the superseded shortcut must still demonstrate the defect, or this test proves nothing"
+        )
 
     def test_agent_output_block_stays_within_budget_when_redaction_grows_it(self, monkeypatch):
         # why: regression F-IT6-1: masking lengthens short values, so bounding before redacting overshot
@@ -439,9 +439,9 @@ class TestExecutor:
             assert dropped > 0
             encoded = block.encode("utf-8")
             assert len(encoded) <= budget, f"{unit!r}: the committed block must fit the budget"
-            assert (
-                len(encoded) > budget - 2 * _TRUNCATION_MARKER_RESERVE
-            ), f"{unit!r}: refitting must trim whole lines, not gut the retained tail"
+            assert len(encoded) > budget - 2 * _TRUNCATION_MARKER_RESERVE, (
+                f"{unit!r}: refitting must trim whole lines, not gut the retained tail"
+            )
             # why: a refit must drop whole lines, so the first retained line is a complete masked record
             expected_line = redact_agent_secrets(unit.rstrip("\n"))
             assert block.split("\n", 1)[1].split("\n")[0] == expected_line
@@ -449,9 +449,9 @@ class TestExecutor:
             # why: counter-example so this test cannot rot: bounding first without a refit overshot
             bounded, _trunc, _drop = sanitize_agent_output(redact_env_literals(stream), budget)
             superseded = redact_agent_secrets(bounded)
-            assert (
-                len(superseded.encode("utf-8")) > budget
-            ), f"{unit!r}: the superseded order must still demonstrate the overshoot"
+            assert len(superseded.encode("utf-8")) > budget, (
+                f"{unit!r}: the superseded order must still demonstrate the overshoot"
+            )
 
     def test_sanitize_agent_output_aligns_tail_to_line_boundary(self):
         from sandbox_executor.entrypoint.executor import sanitize_agent_output
@@ -505,9 +505,9 @@ class TestExecutor:
         kept = redact_agent_secrets(bounded)
 
         expected_tail = stream[-(budget - align_window) :]
-        assert kept.endswith(
-            expected_tail
-        ), "the byte budget must be filled with the newest output, not an input-capped fraction of it"
+        assert kept.endswith(expected_tail), (
+            "the byte budget must be filled with the newest output, not an input-capped fraction of it"
+        )
 
     def test_sanitize_agent_output_helper(self):
         from sandbox_executor.entrypoint.executor import sanitize_agent_output

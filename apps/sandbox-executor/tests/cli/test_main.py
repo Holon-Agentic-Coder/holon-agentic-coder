@@ -74,7 +74,9 @@ def _patch_docker_env(
     session_mounts: list[str],
     run_stub: Any,
 ) -> None:
-    monkeypatch.setattr("sandbox_executor.cli.git_flow.sandbox_worktree_mounts", lambda *_a, **_k: list(_WORKTREE_MOUNTS))
+    monkeypatch.setattr(
+        "sandbox_executor.cli.git_flow.sandbox_worktree_mounts", lambda *_a, **_k: list(_WORKTREE_MOUNTS)
+    )
     monkeypatch.setattr("sandbox_executor.launcher.mounts.get_agent_session_mounts", lambda *_a, **_k: session_mounts)
     monkeypatch.setattr(subprocess, "run", run_stub)
     monkeypatch.setattr(shutil, "which", lambda *_a, **_k: "/usr/bin/docker")
@@ -355,7 +357,9 @@ class TestHolonCLI:
     ) -> tuple[int, str]:
         self.host["execute_push"].side_effect = RuntimeError("no such branch")
         argv = ["holon", "execute", "plan_branch_name", "--agent", "antigravity-agent", "--model", "m"]
-        monkeypatch.setattr("sandbox_executor.launcher.containers.run_docker_container", lambda *_a, **_k: dispatch_exit)
+        monkeypatch.setattr(
+            "sandbox_executor.launcher.containers.run_docker_container", lambda *_a, **_k: dispatch_exit
+        )
         monkeypatch.setattr(sys, "argv", argv)
         with pytest.raises(SystemExit) as exc_info:
             main()

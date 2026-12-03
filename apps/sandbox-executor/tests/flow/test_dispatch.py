@@ -642,9 +642,7 @@ class TestFlowRoleDispatch:
         monkeypatch.setenv("HOLON_AGENT", "antigravity-agent")
         monkeypatch.setenv("HOLON_MODEL", "gemini-3.8-flash-medium")
         detected = FlowProxyChoice(spawn_sidecar=False, attach_running_proxy=True)
-        monkeypatch.setattr(
-            "sandbox_executor.launcher.coherence.resolve_flow_proxy_choice", lambda *_a, **_k: detected
-        )
+        monkeypatch.setattr("sandbox_executor.launcher.coherence.resolve_flow_proxy_choice", lambda *_a, **_k: detected)
         dispatcher = _CallRecorder(return_value=0)
         ctx = FlowContext(repo_dir=".", dispatcher=dispatcher)
         flow_module._dispatch_role(ctx, "planner", ["I-1-x/_"])
@@ -768,7 +766,9 @@ class TestFlowDispatchMergeInteractions:
 
         monkeypatch.setattr("sandbox_executor.cli.preflight.run_preflight_probe", fake_probe)
         monkeypatch.setattr("sandbox_executor.launcher.role_dispatch.dispatch_role_agent", fake_dispatch)
-        monkeypatch.setattr("sandbox_executor.launcher.coherence.resolve_flow_proxy_choice", lambda *_a, **_k: _NO_PROXY)
+        monkeypatch.setattr(
+            "sandbox_executor.launcher.coherence.resolve_flow_proxy_choice", lambda *_a, **_k: _NO_PROXY
+        )
         monkeypatch.setattr(sys, "argv", ["holon", "flow", str(intent_file), "--target-worktree", str(host)])
         with pytest.raises(SystemExit):
             cli_main()

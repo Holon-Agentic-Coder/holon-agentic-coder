@@ -523,7 +523,8 @@ def test_find_real_success_for_merge_chain_walks_cancelled_and_skipped_runs() ->
     ("older_job", "overrides", "expected_rule"),
     [
         (job(conclusion="failure"), {}, RULE_PREVIOUS_RUN_NOT_SUCCESSFUL),
-        (real_success_job(), {"status": "in_progress"}, RULE_PREVIOUS_RUN_NOT_FINISHED),
+        (real_success_job(), {"status": "in_progress"}, RULE_PREVIOUS_RUN_NOT_SUCCESSFUL),
+        (real_success_job(), {"status": "stale"}, RULE_PREVIOUS_RUN_NOT_FINISHED),
         (legacy_success_job(), {}, RULE_PREVIOUS_RUN_UNVERIFIED),
         (real_success_job(), {"pull_requests": [{"number": 7}, {"number": 8}]}, RULE_SHARED_HEAD_BRANCH),
     ],
@@ -675,7 +676,13 @@ def test_find_real_success_walks_past_single_and_interleaved_cancelled_runs_when
         pytest.param(
             job(status="in_progress", conclusion=None), {}, RULE_PREVIOUS_RUN_NOT_SUCCESSFUL, id="in_progress_job"
         ),
-        pytest.param(real_success_job(), {"status": "in_progress"}, RULE_PREVIOUS_RUN_NOT_FINISHED, id="in_progress"),
+        pytest.param(real_success_job(), {"status": "in_progress"}, RULE_PREVIOUS_RUN_NOT_SUCCESSFUL, id="in_progress"),
+        pytest.param(
+            real_success_job(),
+            {"status": "stale"},
+            RULE_PREVIOUS_RUN_NOT_FINISHED,
+            id="unknown_non_completed_status",
+        ),
         pytest.param(
             real_success_job(),
             {"pull_requests": [{"number": 7}, {"number": 8}]},
@@ -724,6 +731,130 @@ def test_find_real_success_with_walk_cancelled_returns_first_cancelled_when_no_r
     result = find_real_success(client_for(fake), query(SHA_B), walk_cancelled=True)
 
     assert (result.real_sha, result.rule, result.detail) == (
+        None,
+        RULE_PREVIOUS_RUN_NOT_SUCCESSFUL,
+        "cancelled in run 49",
+    )
+
+
+PRE_MATRIX_UNIT_JOB = "unit (${{ matrix.os }}, ${{ matrix.shard }})"
+
+
+@pytest.mark.parametrize("active_status", ["in_progress", "queued", "waiting", "pending", "requested"])
+def test_find_real_success_walks_past_active_runs_without_fetching_jobs(active_status: str) -> None:
+    fake = FakeGitHub()
+    fake.add_run(48, SHA_A, real_success_job())
+    fake.add_run(49, SHA_B, status=active_status)
+
+    result = find_real_success(client_for(fake), query(SHA_B), walk_cancelled=True)
+
+    assert (result.real_sha, result.rule) == (SHA_A, RULE_PREVIOUS_RUN_SUCCEEDED)
+    assert len(fake.calls("/jobs")) == 1
+
+
+def test_find_real_success_walks_past_interleaved_active_pre_matrix_and_skipped_runs() -> None:
+    fake = FakeGitHub()
+    fake.add_run(46, SHA_A, real_success_job())
+    fake.add_run(47, SHA_C, gate_skipped_job())
+    fake.add_run(48, SHA_C, cancelled_job(PRE_MATRIX_UNIT_JOB))
+    fake.add_run(49, SHA_B, status="in_progress")
+
+    result = find_real_success(client_for(fake), query(SHA_B), walk_cancelled=True)
+
+    assert (result.real_sha, result.rule) == (SHA_A, RULE_PREVIOUS_RUN_SUCCEEDED)
+
+
+@pytest.mark.parametrize(
+    ("real_job_name", "os_name"),
+    [
+        pytest.param(UNIT_JOB, "ubuntu-latest", id="ubuntu"),
+        pytest.param(MACOS_SHARD_1_JOB, "shard 1 of 2", id="macos_shard"),
+    ],
+)
+def test_find_real_success_walks_past_pre_matrix_cancelled_job(real_job_name: str, os_name: str) -> None:
+    fake = FakeGitHub()
+    fake.add_run(48, SHA_A, real_success_job(real_job_name))
+    fake.add_run(49, SHA_B, cancelled_job(PRE_MATRIX_UNIT_JOB))
+
+    result = find_real_success(client_for(fake), query(SHA_B, os_name=os_name), walk_cancelled=True)
+
+    assert (result.real_sha, result.rule) == (SHA_A, RULE_PREVIOUS_RUN_SUCCEEDED)
+
+
+@pytest.mark.parametrize(
+    "pre_matrix_job",
+    [
+        pytest.param(job(PRE_MATRIX_UNIT_JOB, conclusion="failure"), id="failed"),
+        pytest.param(job(PRE_MATRIX_UNIT_JOB, status="in_progress", conclusion=None), id="in_progress"),
+    ],
+)
+def test_find_real_success_fails_closed_on_non_cancelled_pre_matrix_job(pre_matrix_job: dict[str, object]) -> None:
+    fake = FakeGitHub()
+    fake.add_run(48, SHA_A, real_success_job())
+    fake.add_run(49, SHA_B, pre_matrix_job)
+
+    result = find_real_success(client_for(fake), query(SHA_B), walk_cancelled=True)
+
+    assert (result.real_sha, result.rule) == (None, RULE_PREVIOUS_RUN_MISSING)
+
+
+def test_find_real_success_fails_closed_on_active_shared_head_run() -> None:
+    fake = FakeGitHub()
+    fake.add_run(48, SHA_A, real_success_job())
+    fake.add_run(49, SHA_B, status="in_progress", pull_requests=[{"number": 7}, {"number": 8}])
+
+    result = find_real_success(client_for(fake), query(SHA_B), walk_cancelled=True)
+
+    assert (result.real_sha, result.rule) == (None, RULE_SHARED_HEAD_BRANCH)
+
+
+@pytest.mark.parametrize(
+    ("older_jobs", "older_overrides"),
+    [
+        pytest.param((), {"status": "queued"}, id="queued_parent"),
+        pytest.param((gate_skipped_job(),), {}, id="gate_skipped_parent"),
+    ],
+)
+def test_find_real_success_returns_not_finished_when_active_run_has_no_real_success(
+    older_jobs: tuple[dict[str, object], ...], older_overrides: dict[str, object]
+) -> None:
+    fake = FakeGitHub()
+    fake.add_run(48, SHA_A, *older_jobs, **older_overrides)
+    fake.add_run(49, SHA_B, status="in_progress")
+
+    result = find_real_success(client_for(fake), query(SHA_B), walk_cancelled=True)
+
+    assert (result.real_sha, result.rule, result.detail) == (None, RULE_PREVIOUS_RUN_NOT_FINISHED, "run 49")
+
+
+def test_find_real_success_returns_cancelled_detail_when_pre_matrix_run_has_no_real_success() -> None:
+    fake = FakeGitHub()
+    fake.add_run(48, SHA_A, gate_skipped_job())
+    fake.add_run(49, SHA_B, cancelled_job(PRE_MATRIX_UNIT_JOB))
+
+    result = find_real_success(client_for(fake), query(SHA_B), walk_cancelled=True)
+
+    assert (result.real_sha, result.rule, result.detail) == (
+        None,
+        RULE_PREVIOUS_RUN_NOT_SUCCESSFUL,
+        "cancelled in run 49",
+    )
+
+
+def test_find_real_success_with_walk_cancelled_false_fails_closed_on_active_and_pre_matrix_runs() -> None:
+    active = FakeGitHub().add_run(48, SHA_A, real_success_job()).add_run(49, SHA_B, status="in_progress")
+    active_result = find_real_success(client_for(active), query(SHA_B), walk_cancelled=False)
+    assert (active_result.real_sha, active_result.rule, active_result.detail) == (
+        None,
+        RULE_PREVIOUS_RUN_NOT_FINISHED,
+        "run 49",
+    )
+
+    pre_matrix = FakeGitHub()
+    pre_matrix.add_run(48, SHA_A, real_success_job())
+    pre_matrix.add_run(49, SHA_B, cancelled_job(PRE_MATRIX_UNIT_JOB))
+    pre_matrix_result = find_real_success(client_for(pre_matrix), query(SHA_B), walk_cancelled=False)
+    assert (pre_matrix_result.real_sha, pre_matrix_result.rule, pre_matrix_result.detail) == (
         None,
         RULE_PREVIOUS_RUN_NOT_SUCCESSFUL,
         "cancelled in run 49",

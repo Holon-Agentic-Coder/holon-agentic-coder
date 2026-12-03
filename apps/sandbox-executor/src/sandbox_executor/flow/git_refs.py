@@ -258,6 +258,7 @@ def _append_ledger_row(context: FlowContext, branch: str, ledger: str, row: dict
         raise
     except (RuntimeError, TimeoutError, OSError, ValueError) as exc:
         return redact_agent_secrets(str(exc))
+    # why: the row is already pushed to origin, so a failed local ref sync must never be reported as a failed write
     _best_effort_sync_local_refs(context, branch, pushed_sha)
     return None
 

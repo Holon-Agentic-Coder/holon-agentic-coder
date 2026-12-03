@@ -31,7 +31,9 @@ from scripts.ci_bookkeeping_gate import (
 from tests.ci_bookkeeping_fakes import (
     BRANCH,
     MACOS_JOB,
+    MACOS_SHARD_1_JOB,
     NEW_HEAD_SHA,
+    PREVIOUS_HEAD_SHA,
     REPO,
     TOKEN,
     TREE_IDS,
@@ -39,8 +41,10 @@ from tests.ci_bookkeeping_fakes import (
     FakeGitHub,
     cancelled_job,
     comparison,
+    gate_job,
     gate_skipped_job,
     job,
+    job_skipped_at_job_level,
     legacy_success_job,
     merge_scene,
     real_success_job,
@@ -818,6 +822,7 @@ def test_synchronize_bookkeeping_push_over_cancelled_clean_merge_skips() -> None
     fake = merge_scene(base, previous, merged_in, merged)
     fake.commits[post_sha] = (TREE_IDS["merged"], [NEW_HEAD_SHA])
     fake.compares[(NEW_HEAD_SHA, post_sha)] = comparison(REPORT_FILE)
+    fake.compares[(PREVIOUS_HEAD_SHA, post_sha)] = comparison("docs/b.md", REPORT_FILE)
     fake.add_run(50, NEW_HEAD_SHA, cancelled_job())
 
     decision = gate(fake, context(before=NEW_HEAD_SHA, head_sha=post_sha, run_number=51, base_ref="main"))
@@ -825,11 +830,119 @@ def test_synchronize_bookkeeping_push_over_cancelled_clean_merge_skips() -> None
     assert (decision.skip, decision.rule) == (True, "merge-push-clean-main-merge")
 
 
-def test_non_merge_bookkeeping_push_after_cancelled_run_stays_not_successful() -> None:
+def test_non_merge_bookkeeping_push_after_cancelled_bookkeeping_run_skips() -> None:
     fake = pushed(PLAN_FILE).add_run(48, SHA_A, real_success_job()).add_run(49, SHA_B, cancelled_job())
+    fake.commits[SHA_C] = (TREE_IDS["merged"], [SHA_B])
+    fake.commits[SHA_B] = (TREE_IDS["previous"], [SHA_A])
+    fake.commits[SHA_A] = (TREE_IDS["base"], [])
+    fake.compares[(SHA_A, SHA_B)] = comparison(REPORT_FILE)
+    fake.compares[(SHA_A, SHA_C)] = comparison(PLAN_FILE, REPORT_FILE)
+
+    assert gate(fake) == Decision(True, "bookkeeping-only", f"2 changed paths since the real success on {SHA_A[:12]}")
+
+
+def test_non_merge_bookkeeping_push_after_cancelled_non_bookkeeping_run_runs_in_full() -> None:
+    fake = pushed(PLAN_FILE).add_run(48, SHA_A, real_success_job()).add_run(49, SHA_B, cancelled_job())
+    fake.commits[SHA_C] = (TREE_IDS["merged"], [SHA_B])
+    fake.commits[SHA_B] = (TREE_IDS["previous"], [SHA_A])
+    fake.commits[SHA_A] = (TREE_IDS["base"], [])
+    fake.compares[(SHA_A, SHA_B)] = comparison(CODE_FILE)
+    fake.compares[(SHA_A, SHA_C)] = comparison(CODE_FILE, PLAN_FILE)
+
+    assert gate(fake) == Decision(False, "non-bookkeeping-change", CODE_FILE)
+
+
+@pytest.mark.parametrize(
+    ("older_job", "overrides", "expected_rule"),
+    [
+        pytest.param(job(conclusion="failure"), {}, "previous-run-not-successful", id="failure"),
+        pytest.param(job(conclusion="timed_out"), {}, "previous-run-not-successful", id="timed_out"),
+        pytest.param(job(conclusion="action_required"), {}, "previous-run-not-successful", id="action_required"),
+        pytest.param(job(conclusion="skipped"), {}, "previous-run-not-successful", id="skipped"),
+        pytest.param(
+            job(status="in_progress", conclusion=None), {}, "previous-run-not-successful", id="in_progress_job"
+        ),
+        pytest.param(real_success_job(), {"status": "in_progress"}, "previous-run-not-finished", id="in_progress_run"),
+        pytest.param(legacy_success_job(), {}, "previous-run-unverified", id="unverified"),
+        pytest.param(
+            real_success_job(),
+            {"pull_requests": [{"number": 7}, {"number": 8}]},
+            "shared-head-branch",
+            id="shared_head_branch",
+        ),
+    ],
+)
+def test_synchronize_push_after_cancelled_run_behind_failed_or_untrusted_parent_runs_in_full(
+    older_job: dict[str, object], overrides: dict[str, object], expected_rule: str
+) -> None:
+    fake = pushed(PLAN_FILE).add_run(48, SHA_A, older_job, **overrides).add_run(49, SHA_B, cancelled_job())
+
+    decision = gate(fake)
+
+    assert (decision.skip, decision.rule) == (False, expected_rule)
+
+
+def test_synchronize_push_after_all_cancelled_non_merge_history_runs_in_full() -> None:
+    fake = pushed(PLAN_FILE).add_run(48, SHA_A, cancelled_job()).add_run(49, SHA_B, cancelled_job())
     fake.commits[SHA_C] = (TREE_IDS["merged"], [SHA_B])
     fake.commits[SHA_B] = (TREE_IDS["previous"], [SHA_A])
     fake.commits[SHA_A] = (TREE_IDS["base"], [])
     fake.compares[(SHA_A, SHA_B)] = comparison(REPORT_FILE)
 
     assert gate(fake) == Decision(False, "previous-run-not-successful", "cancelled in run 49")
+
+
+def test_label_event_does_not_walk_past_cancelled_run() -> None:
+    fake = FakeGitHub().add_run(48, SHA_A, real_success_job()).add_run(49, SHA_C, cancelled_job())
+
+    assert gate(fake, label_context("documentation")) == Decision(
+        False, "previous-run-not-successful", "cancelled in run 49"
+    )
+
+
+MIXED_CODE_FILE = "scripts/ci_timing_gate.py"
+MACOS_SHARD_1 = context(job_name="unit", os_name="shard 1 of 2")
+MACOS_BUILD = context(workflow_file="make.yml", job_name="build", os_name="macos-latest")
+
+
+def macos_leg_after_a_job_level_skip(
+    real_job_name: str, gate_skipped: bool, *files: str, workflow: str = WORKFLOW
+) -> FakeGitHub:
+    fake = pushed(*files)
+    fake.compares[(SHA_A, SHA_C)] = comparison(*files)
+    fake.add_run(48, SHA_A, real_success_job(real_job_name), path=f".github/workflows/{workflow}")
+    skipped_leg = job_skipped_at_job_level(real_job_name)
+    fake.add_run(49, SHA_B, gate_job(gate_skipped), skipped_leg, path=f".github/workflows/{workflow}")
+    return fake
+
+
+def test_bookkeeping_only_push_after_a_proved_job_level_skip_skips_the_macos_shard() -> None:
+    fake = macos_leg_after_a_job_level_skip(MACOS_SHARD_1_JOB, True, PLAN_FILE, REPORT_FILE)
+
+    decision = gate(fake, MACOS_SHARD_1)
+
+    assert decision == Decision(True, "bookkeeping-only", f"2 changed paths since the real success on {SHA_A[:12]}")
+
+
+def test_mixed_commit_after_a_proved_job_level_skip_runs_the_macos_shard() -> None:
+    fake = macos_leg_after_a_job_level_skip(MACOS_SHARD_1_JOB, True, "plans/x.md", MIXED_CODE_FILE)
+
+    decision = gate(fake, MACOS_SHARD_1)
+
+    assert decision == Decision(False, "non-bookkeeping-change", MIXED_CODE_FILE)
+
+
+def test_bookkeeping_only_push_after_an_unproved_job_level_skip_runs_the_macos_shard() -> None:
+    fake = macos_leg_after_a_job_level_skip(MACOS_SHARD_1_JOB, False, PLAN_FILE, REPORT_FILE)
+
+    decision = gate(fake, MACOS_SHARD_1)
+
+    assert decision == Decision(False, "previous-run-not-successful", "skipped in run 49")
+
+
+def test_bookkeeping_only_push_after_a_proved_job_level_skip_skips_the_macos_build() -> None:
+    fake = macos_leg_after_a_job_level_skip("build (macos-latest)", True, PLAN_FILE, workflow="make.yml")
+
+    decision = gate(fake, MACOS_BUILD)
+
+    assert decision == Decision(True, "bookkeeping-only", f"1 changed paths since the real success on {SHA_A[:12]}")

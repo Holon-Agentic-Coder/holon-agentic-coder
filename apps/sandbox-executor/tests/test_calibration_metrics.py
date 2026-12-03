@@ -19,7 +19,13 @@ from sandbox_executor.calibration import (
     read_git_file,
 )
 from sandbox_executor.calibration.actual import ACTUAL_METRIC_EXTRACTORS
-from sandbox_executor.calibration.actual_evidence import parse_numstat, parse_shortstat
+from sandbox_executor.calibration.actual_evidence import (
+    measured_duration_seconds,
+    measured_tokens,
+    measured_tool_call_failures,
+    parse_numstat,
+    parse_shortstat,
+)
 from sandbox_executor.calibration.deltas import _absolute_errors, _accuracy_ratings, _rate
 
 
@@ -645,6 +651,7 @@ def test_actual_metric_extractors_run_in_the_reviewed_order():
         "run_outcome",
         "duration",
         "tokens",
+        "tool_call_failures",
         "test_pass_rate",
         "patch_size",
         "value",
@@ -652,6 +659,87 @@ def test_actual_metric_extractors_run_in_the_reviewed_order():
         "entropy",
         "dual_ev",
     ]
+
+
+_TELEMETRY_ROW = {"execution_id": "E-tel-1", "plan_branch": "I-tel/P-tel/_", "status": "success", "exit_code": 0}
+
+
+def _actual_from_ledger_rows(rows: list[dict]) -> ActualMetrics:
+    jsonl = "".join(json.dumps(row) + "\n" for row in rows)
+    with (
+        patch(
+            "sandbox_executor.calibration.actual_evidence.read_git_file",
+            side_effect=lambda _ref, rel, _repo=".": jsonl if "executions.jsonl" in rel else None,
+        ),
+        patch("subprocess.run", side_effect=_numstat_or_shortstat("1 file changed, 2 insertions(+)\n")),
+    ):
+        actual, _meta = parse_actual_metrics("E-tel-1", "I-tel/P-tel/_", PredictedMetrics(), "exec-sha")
+    return actual
+
+
+def test_duration_comes_from_the_stage_3_elapsed_seconds():
+    actual = _actual_from_ledger_rows([{**_TELEMETRY_ROW, "elapsed_seconds": 1029.1}])
+    assert actual.duration_seconds == 1029.1
+
+
+def test_duration_comes_from_the_latest_stage_3_row_that_records_it():
+    rows = [
+        {**_TELEMETRY_ROW, "exit_code": 1, "elapsed_seconds": 75.0, "created_at": "2026-01-01T00:00:00Z"},
+        {**_TELEMETRY_ROW, "created_at": "2026-01-01T22:00:00Z", "ledger_revision": 2},
+    ]
+    assert _actual_from_ledger_rows(rows).duration_seconds == 75.0
+
+
+def test_created_at_gaps_between_rows_are_not_a_duration():
+    rows = [
+        {**_TELEMETRY_ROW, "status": "failure", "exit_code": 1, "created_at": "2026-01-01T00:00:00Z"},
+        {**_TELEMETRY_ROW, "created_at": "2026-01-01T00:01:30Z", "ledger_revision": 2},
+    ]
+    assert _actual_from_ledger_rows(rows).duration_seconds is None
+
+
+def test_telemetry_stays_unmeasured_without_timing_or_usage():
+    actual = _actual_from_ledger_rows([{**_TELEMETRY_ROW, "created_at": "2026-01-01T00:00:00Z"}])
+    assert (actual.duration_seconds, actual.tokens, actual.tool_call_failures) == (None, None, None)
+
+
+def test_tokens_and_tool_call_failures_come_from_the_latest_measured_row():
+    rows = [
+        {**_TELEMETRY_ROW, "tokens": 100, "tool_call_failures": 1, "created_at": "2026-01-01T00:00:00Z"},
+        {**_TELEMETRY_ROW, "input_tokens": 20, "output_tokens": 5, "created_at": "2026-01-01T00:00:10Z"},
+        {
+            **_TELEMETRY_ROW,
+            "usage": {"input_tokens": 3, "output_tokens": 4, "cache_read_input_tokens": 2},
+            "elapsed_seconds": 60.0,
+            "created_at": "2026-01-01T00:00:20Z",
+        },
+    ]
+    actual = _actual_from_ledger_rows(rows)
+    assert (actual.tokens, actual.tool_call_failures, actual.duration_seconds) == (9, 1, 60.0)
+
+
+def test_revision_rows_restating_usage_do_not_double_count():
+    base = {**_TELEMETRY_ROW, "tokens": 500, "tool_call_failures": 2, "created_at": "2026-01-01T00:00:00Z"}
+    rows = [base, {**base, "status": "sync_conflict", "ledger_revision": 2}]
+    actual = _actual_from_ledger_rows(rows)
+    assert (actual.tokens, actual.tool_call_failures) == (500, 2)
+
+
+@pytest.mark.parametrize("invalid", [True, -5, float("nan"), "12", None])
+def test_invalid_telemetry_values_are_ignored(invalid):
+    row = {"tokens": invalid, "usage": {"input_tokens": invalid}, "tool_call_failures": invalid}
+    assert measured_tokens([row]) is None
+    assert measured_tool_call_failures([row]) is None
+    assert measured_duration_seconds([{"elapsed_seconds": invalid, "duration": invalid}]) is None
+
+
+def test_recorded_duration_prefers_elapsed_seconds_on_the_latest_row():
+    rows = [
+        {"duration": 12.0, "created_at": "2026-01-01T00:00:00Z"},
+        {"elapsed_seconds": 30.0, "duration": 99.0, "created_at": "2026-01-01T01:00:00"},
+    ]
+    assert measured_duration_seconds(rows) == 30.0
+    assert measured_duration_seconds([{"created_at": "2026-01-01T00:00:00Z"}]) is None
 
 
 @pytest.mark.parametrize(

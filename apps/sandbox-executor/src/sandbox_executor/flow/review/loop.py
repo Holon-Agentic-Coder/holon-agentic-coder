@@ -134,51 +134,11 @@ def run_review_loop(  # noqa: C901, PLR0912, PLR0913, PLR0915
     run_ensemble_fn: Callable[..., list[ReviewerResult]] | None = None,
     run_resolver_fn: Callable[..., Any] | None = None,
     skip_post: bool = False,
+    defer_ci_settle: bool = False,
     first_iteration: int = 1,
     ledger_file: str | None = None,
     github: GitForge | None = None,
 ) -> dict[str, Any]:
-    """Execute the native Stage 4 review loop with the real reviewer ensemble.
-
-    Each iteration inspects PR mergeability and launches ``ensemble_size`` independent reviewer agent turns in parallel
-    with GitHub CI. Reviewers evaluate the real diff between the base and the resolved head SHA. If any reviewer
-    requests changes or reports open findings, pending CI checks are bypassed and findings are immediately dispatched to
-    the resolver. Only when all reviewers approve cleanly with zero open findings and mergeability is clean does the
-    loop wait for CI checks to settle as a post-review safety gate before calling ``decide_consensus()``. Reviewers run
-    only inside a sandbox: on the host the loop refuses before any PR, iteration or post. It enforces the
-    human-only PR merge rule by completing with approved consensus without merging to main.
-
-    Args:
-        context: Active FlowContext carrying repository and pipeline state.
-        target: Target execution branch name, PR number, or PR URL.
-        max_iterations: Maximum iteration budget before forced termination.
-        ensemble_size: Number of independent reviewer agent turns per iteration.
-        auto_pr: Whether to create PR automatically if target is only a branch.
-        dry_run: If True, evaluate without applying git commits or mutations.
-        ci_registration_timeout: Seconds to wait for CI checks to register when Stage 3 recorded no test
-            result (default: ``HOLON_CI_REGISTRATION_TIMEOUT``, then 180; ``0`` disables the wait).
-        ci_poll_interval: First interval between CI probes; pending-CI polls double from it.
-        ci_wait_budget: Seconds to wait for pending CI, outside the iteration budget (default: env, then 1800).
-        clock: Monotonic clock for the per-iteration budget and the CI waits (default: time.monotonic).
-        sleep: Sleep function used by the CI waits (default: time.sleep); injectable for tests.
-        run_ensemble_fn: Reviewer ensemble seam (default: ``review_ensemble.run_ensemble``); tests inject a fake.
-        skip_post: If True, never post the consensus to GitHub (the engine's container dispatch posts on the host).
-        first_iteration: Label of the first pass (default 1). It is only a label: the ledger ``review_iteration``
-            fields, finding IDs, trailers and the posted ``Iteration {n}`` heading carry it, while ``max_iterations``
-            alone caps how many passes run. The engine passes its own continued count here.
-        ledger_file: Where this pass appends ledger rows (default: the worktree's holon-knowledge ledger).
-        github: The stage's GitHub adapter, used for every PR, CI, mergeability and posting call (default: one built
-            here over the worktree with the token-reduction proxy environment); tests inject a ``FakeGitHub``.
-
-    The empty-diff guard runs for every target whatever ``auto_pr`` is: an empty diff is rejected and an
-    unverifiable one fails, before any PR, iteration or post. A dry run never measures anything, so it reports
-    ``not_measured`` and is never approved; it never dispatches a reviewer. A consensus is posted only
-    on a terminal exit (approval, or the label budget exhausted) when at least one reviewer completed and no
-    infrastructure step failed (see ``decide_post``); one that cannot be posted is ``post_failed``, never approved.
-
-    Returns:
-        dict[str, Any]: Review loop outcome dictionary.
-    """
     ledger_commit._set_ledger_commit_suppressed(context, False)
     clock = clock or time.monotonic
     ensemble_fn = run_ensemble_fn or run_ensemble
@@ -288,6 +248,7 @@ def run_review_loop(  # noqa: C901, PLR0912, PLR0913, PLR0915
         ci_poll_interval,
         clock,
         sleep,
+        defer_ci_settle=defer_ci_settle,
     )
     iteration_summaries: list[str] = []
     budget_breach: dict[str, Any] | None = None

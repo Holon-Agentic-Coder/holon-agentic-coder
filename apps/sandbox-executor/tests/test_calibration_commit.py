@@ -299,6 +299,24 @@ def test_run_calibrate_appends_and_commits_act_cal(calibrated_committed):
     ]
 
 
+def test_run_calibrate_persists_measured_telemetry_in_act_cal_row(calibration_repo):
+    repo, git = calibration_repo
+    ledger = repo / "holon-knowledge" / "ledger" / "executions.jsonl"
+    summary = json.loads(ledger.read_text(encoding="utf-8").splitlines()[0])
+    summary.pop("duration")
+    summary.update(elapsed_seconds=314.2, usage={"input_tokens": 900, "output_tokens": 100}, tool_call_failures=2)
+    ledger.write_text(json.dumps(summary) + "\n", encoding="utf-8")
+    git("commit", "-qam", "record stage 3 telemetry")
+
+    with patch("sandbox_executor.calibration.run.format_calibration_report"):
+        report = run_calibrate(_EXEC_BRANCH, target_worktree=str(repo), skip_commit=False)
+
+    (row,) = _cal_rows(_merged_ledger_text(repo))
+    telemetry = {key: row["actual_metrics"][key] for key in ("duration_seconds", "tokens", "tool_call_failures")}
+    assert telemetry == {"duration_seconds": 314.2, "tokens": 1000, "tool_call_failures": 2}
+    assert row["actual_metrics"] == report.actual.to_dict()
+
+
 def test_run_calibrate_metrics_unaffected_by_act_cal_rows(calibrated_skip_commit, calibrated_committed):
     first = calibrated_skip_commit.report
     repo, _, second = calibrated_committed

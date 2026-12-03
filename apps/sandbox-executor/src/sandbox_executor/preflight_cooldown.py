@@ -14,6 +14,7 @@ from typing import Any
 
 from sandbox_executor import local_llm
 from sandbox_executor.agent_defaults import AGENT_IMAGE_MAPPING, normalise_agent_id, normalise_model_and_effort
+from sandbox_executor.preflight_quota_scope import QuotaScope, classify_quota_scope
 from sandbox_executor.preflight_result import PreflightResult, PreflightStatus, redact_output
 
 logger = logging.getLogger(__name__)
@@ -320,13 +321,20 @@ def active_cooldown_result(
     return build_cooldown_result(marker, agent, model, resolved_image, now=now)
 
 
+def _record_quota_cooldown(result: PreflightResult, now: float | None) -> None:
+    if result.model and classify_quota_scope(result.output_excerpt) is QuotaScope.MODEL:
+        record_model_cooldown(result.agent, result.model, result.output_excerpt, now=now)
+    else:
+        record_cooldown(result.agent, result.model, result.output_excerpt, now=now)
+
+
 def sync_cooldown_for_result(result: PreflightResult, *, now: float | None = None) -> None:
     if not isinstance(result, PreflightResult):
         return
     if result.status is PreflightStatus.QUOTA_EXHAUSTED:
         if result.hint.startswith(COOLDOWN_HINT_PREFIX):
             return
-        record_cooldown(result.agent, result.model, result.output_excerpt, now=now)
+        _record_quota_cooldown(result, now)
     elif result.ok and not result.skipped:
         clear_cooldown(result.agent)
         clear_model_cooldown(result.agent, result.model)

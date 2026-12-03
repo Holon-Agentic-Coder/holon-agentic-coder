@@ -25,7 +25,11 @@ jobs:
   unit:
     # why: without an explicit name GitHub appends the shard to every leg and renames the unit (ubuntu-latest) check.
     name: unit (${{ matrix.os }}${{ matrix.shards > 1 && format(', {0}', matrix.gate-leg) || '' }})
-    runs-on: ${{ matrix.os }}
+    needs: gate
+    # why: a failed gate job leaves its output empty, so every leg still runs in full on its own runner.
+    if: ${{ !cancelled() }}
+    # why: a skipped macOS leg keeps its matrix name and required check, but needs no macOS runner to skip its steps.
+    runs-on: ${{ matrix.os == 'macos-latest' && needs.gate.outputs.skip == 'true' && 'ubuntu-latest' || matrix.os }}
     permissions:
       contents: read
       actions: read
@@ -69,7 +73,7 @@ jobs:
         run: echo "CI_TIMING_START=$(date +%s)" >> "$GITHUB_ENV"
 
       - name: Checkout repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # why: v7
         with:
           submodules: true
 
@@ -82,22 +86,22 @@ jobs:
           job-name: unit
           os: ${{ matrix.gate-leg }}
 
-      # A pull request that changes no platform-sensitive path or content skips the macOS leg's steps below; see
-      # "macOS Relevance Gate" in .github/workflows/README.md.
-      - name: macOS relevance gate
-        id: macos_relevance
-        if: matrix.os == 'macos-latest' && steps.bookkeeping.outputs.skip != 'true'
-        uses: ./.github/actions/macos-relevance-gate
+      # why: the guards below must agree with runs-on, so both read the same gate job output.
+      - name: macOS gate decision
+        id: macos_gate
+        env:
+          MACOS_LEG_SKIPPED: ${{ matrix.os == 'macos-latest' && needs.gate.outputs.skip == 'true' }}
+        run: echo "skip=${MACOS_LEG_SKIPPED}" >> "$GITHUB_OUTPUT"
 
       - name: Install uv
-        if: steps.bookkeeping.outputs.skip != 'true' && steps.macos_relevance.outputs.skip != 'true'
-        uses: astral-sh/setup-uv@v8.3.0
+        if: steps.bookkeeping.outputs.skip != 'true' && steps.macos_gate.outputs.skip != 'true'
+        uses: astral-sh/setup-uv@d31148d669074a8d0a63714ba94f3201e7020bc3 # why: v8.3.0
         with:
           python-version: "3.13"
           enable-cache: true
 
       - name: Run unit tests
-        if: steps.bookkeeping.outputs.skip != 'true' && steps.macos_relevance.outputs.skip != 'true'
+        if: steps.bookkeeping.outputs.skip != 'true' && steps.macos_gate.outputs.skip != 'true'
         run: |
           uv sync --locked
           if [ "${{ matrix.shards }}" -gt 1 ]; then
@@ -109,7 +113,7 @@ jobs:
           fi
 
       - name: CI Timing Gate (compare with main)
-        if: steps.bookkeeping.outputs.skip != 'true' && steps.macos_relevance.outputs.skip != 'true'
+        if: steps.bookkeeping.outputs.skip != 'true' && steps.macos_gate.outputs.skip != 'true'
         env:
           GITHUB_TOKEN: ${{ github.token }}
           TIMING_MODE: ${{ github.event_name == 'pull_request' && 'compare' || 'record' }}
@@ -123,7 +127,7 @@ jobs:
 
       - name: Upload timing record
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # why: v4
         with:
           name: ci-timing-test-unit-${{ matrix.timing-job }}-${{ matrix.os }}
           path: ci-timing/record.json
@@ -132,5 +136,49 @@ jobs:
           if-no-files-found: ${{ steps.bookkeeping.outputs.skip != 'true' && 'error' || 'ignore' }}
 
       - name: Full run completed
-        if: steps.bookkeeping.outputs.skip != 'true' && steps.macos_relevance.outputs.skip != 'true'
+        if: steps.bookkeeping.outputs.skip != 'true' && steps.macos_gate.outputs.skip != 'true'
         run: echo "Every step of the full run passed."
+
+  # why: deciding the macOS legs on ubuntu-latest means a skipped leg never waits in the macos-latest runner queue.
+  gate:
+    name: macOS gate
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+    outputs:
+      skip: ${{ steps.legs_skipped.outcome == 'success' }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # why: v7
+        with:
+          submodules: true
+
+      - name: Bookkeeping gate (shard 1 of 2)
+        id: bookkeeping_shard_1
+        uses: ./.github/actions/bookkeeping-gate
+        with:
+          job-name: unit
+          os: shard 1 of 2
+
+      - name: Bookkeeping gate (shard 2 of 2)
+        id: bookkeeping_shard_2
+        uses: ./.github/actions/bookkeeping-gate
+        with:
+          job-name: unit
+          os: shard 2 of 2
+
+      - name: macOS relevance gate
+        id: macos_relevance
+        if: steps.bookkeeping_shard_1.outputs.skip != 'true' || steps.bookkeeping_shard_2.outputs.skip != 'true'
+        uses: ./.github/actions/macos-relevance-gate
+
+      # why: the chain reads this step of the run as the proof that the macOS legs skipped on the gate's decision.
+      - name: macOS legs skipped
+        id: legs_skipped
+        if:
+          (steps.bookkeeping_shard_1.outputs.skip == 'true' && steps.bookkeeping_shard_2.outputs.skip == 'true') ||
+          steps.macos_relevance.outputs.skip == 'true'
+        run: echo "The macOS gate skipped the macOS legs; they run on ubuntu-latest with their expensive steps skipped."

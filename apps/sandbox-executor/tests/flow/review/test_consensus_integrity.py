@@ -14,6 +14,7 @@ from typing import Any
 import pytest
 from sandbox_executor.flow import run_review_loop
 from sandbox_executor.flow.review.adjudication import (
+    Adjudication,
     _augment_pr_text_with_rejected,
     _filter_adjudicated_findings,
     record_nit_rejections,
@@ -38,7 +39,14 @@ from sandbox_executor.review_ensemble import (
 )
 from sandbox_executor.review_report import FindingDisposition, FindingRow, finding_signature, with_reviewer_detail
 
-from tests.review_fakes import FAKE_HEAD_SHA, FakeEnsemble, clean_reviewer, install_fake_reviewers
+from tests.review_fakes import (
+    FAKE_HEAD_SHA,
+    FakeEnsemble,
+    clean_reviewer,
+    install_fake_reviewers,
+    objecting_reviewer,
+    with_clean_peers,
+)
 from tests.test_review_dispatch import EXEC_TARGET
 from tests.test_review_loop import _ensemble_ctx, _LoopStubs
 
@@ -259,24 +267,67 @@ def test_a_passing_role_table_still_approves(tmp_path, monkeypatch):
     assert res["consensus"]["approved"] is True
 
 
-def test_a_container_verdict_other_than_approved_blocks_a_clean_host_view(tmp_path, monkeypatch):
+def _container_reporting(verdict: ConsensusVerdict):
+    def fake_dispatch(role, runner, model, args, **kwargs):
+        reviewers = [clean_reviewer(1), clean_reviewer(2), clean_reviewer(3)]
+        payload = serialize_review_outcome(reviewers, verdict)
+        Path(kwargs["result_file"]).write_text(json.dumps(payload), encoding="utf-8")
+        return 0 if verdict is ConsensusVerdict.APPROVED else 1
+
+    return fake_dispatch
+
+
+def _host_loop_over_container(tmp_path, monkeypatch, verdict: ConsensusVerdict):
     install_fake_reviewers(monkeypatch)
     monkeypatch.delenv("HOLON_IN_SANDBOX", raising=False)
     monkeypatch.delenv("HOLON_ROLE", raising=False)
-
-    def fake_dispatch(role, runner, model, args, **kwargs):
-        reviewers = [clean_reviewer(1), clean_reviewer(2), clean_reviewer(3)]
-        payload = serialize_review_outcome(reviewers, ConsensusVerdict.CHANGES_REQUESTED)
-        Path(kwargs["result_file"]).write_text(json.dumps(payload), encoding="utf-8")
-        return 0
-
-    ctx = _ensemble_ctx(tmp_path, dispatcher=fake_dispatch)
-    with _LoopStubs():
+    ctx = _ensemble_ctx(tmp_path, dispatcher=_container_reporting(verdict))
+    with _LoopStubs() as stubs:
         res = run_review_loop(ctx, target=EXEC_TARGET, max_iterations=1, ensemble_size=3)
+    return res, ctx, stubs
+
+
+def test_a_changes_requested_container_verdict_over_a_clean_ensemble_lets_the_host_gate_ci(tmp_path, monkeypatch):
+    res, ctx, stubs = _host_loop_over_container(tmp_path, monkeypatch, ConsensusVerdict.CHANGES_REQUESTED)
+
+    assert res["consensus"]["approved"] is True
+    assert res["ensemble_verdict"] == "APPROVED"
+    assert res["consensus_blockers"] == []
+    assert "ci_checks" in stubs.github.methods()
+    assert not any("reviewer container reported" in line for line in ctx.logs)
+
+
+def test_a_failed_container_verdict_still_blocks_a_clean_host_view(tmp_path, monkeypatch):
+    res, ctx, _stubs = _host_loop_over_container(tmp_path, monkeypatch, ConsensusVerdict.FAILED)
 
     assert res["consensus"]["approved"] is False
-    assert res["ensemble_verdict"] == "CHANGES_REQUESTED"
-    assert any("reviewer container reported ensemble verdict CHANGES_REQUESTED" in line for line in ctx.logs)
+    assert res["consensus_blockers"] == ["reviewer container reported ensemble verdict FAILED"]
+    assert any("reviewer container reported ensemble verdict FAILED" in line for line in ctx.logs)
+
+
+_CONTAINER_BLOCKER = "reviewer container reported ensemble verdict CHANGES_REQUESTED"
+
+
+def test_a_changes_requested_container_verdict_over_a_clean_ensemble_is_no_blocker():
+    clean = [clean_reviewer(1), clean_reviewer(2), clean_reviewer(3)]
+    assert consensus_blockers(clean, ConsensusVerdict.CHANGES_REQUESTED, Adjudication()) == []
+
+
+def test_a_role_objection_keeps_the_container_blocker():
+    reviewers = [clean_reviewer(1), clean_reviewer(2), _clean_with_security(3, "CHANGES")]
+    assert consensus_blockers(reviewers, ConsensusVerdict.CHANGES_REQUESTED, Adjudication()) == [
+        "reviewer 3 Security role CHANGES",
+        _CONTAINER_BLOCKER,
+    ]
+
+
+def test_a_reviewer_with_a_finding_keeps_the_container_blocker():
+    reviewers = with_clean_peers([objecting_reviewer(1, "nit", ReviewerVerdict.APPROVED)])
+    assert consensus_blockers(reviewers, ConsensusVerdict.CHANGES_REQUESTED, Adjudication()) == [_CONTAINER_BLOCKER]
+
+
+def test_no_returned_reviewer_keeps_the_container_blocker():
+    assert consensus_blockers([], ConsensusVerdict.CHANGES_REQUESTED, Adjudication()) == [_CONTAINER_BLOCKER]
 
 
 def test_a_reviewer_whose_findings_were_all_suppressed_is_logged_and_never_approved(tmp_path, monkeypatch):

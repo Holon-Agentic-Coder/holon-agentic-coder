@@ -795,6 +795,7 @@ def _run_main() -> None:  # noqa: C901, PLR0915
             auto_pr=args.auto_pr,
             dry_run=args.dry_run,
             skip_post=args.skip_post,
+            defer_ci_settle=args.skip_post,
             first_iteration=args.iteration,
             ledger_file=_SCRATCH_LEDGER if args.result_file else None,
         )

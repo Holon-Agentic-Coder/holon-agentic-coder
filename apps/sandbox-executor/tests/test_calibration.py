@@ -50,13 +50,19 @@ class TestCalibrationDataModels(unittest.TestCase):
             files_changed=2,
             insertions=50,
             deletions=5,
+            tool_call_failures=2,
         )
         d = am.to_dict()
         self.assertEqual(d["p_success"], 1.0)
         self.assertEqual(d["exit_code"], 0)
         self.assertEqual(d["duration_seconds"], 45.2)
         self.assertEqual(d["tokens"], 1250)
+        self.assertEqual(d["tool_call_failures"], 2)
         self.assertEqual(d["files_changed"], 2)
+
+    def test_actual_metrics_telemetry_defaults_to_unmeasured(self):
+        d = ActualMetrics().to_dict()
+        self.assertEqual((d["duration_seconds"], d["tokens"], d["tool_call_failures"]), (None, None, None))
 
     def test_entropy_factors_dict(self):
         ef = EntropyFactors(ssa=(0.6, 0.4), irr=(0.0, 0.0), cl=(0.1, 0.0), ser=(0.0, 0.0), nov=(0.4, 0.4))

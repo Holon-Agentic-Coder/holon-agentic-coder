@@ -27,6 +27,7 @@ from sandbox_executor.preflight_cooldown import (
     record_model_cooldown,
     sync_cooldown_for_result,
 )
+from sandbox_executor.preflight_quota_scope import QuotaScope, classify_quota_scope
 from sandbox_executor.preflight_result import PreflightResult
 
 
@@ -323,3 +324,75 @@ def test_ok_preflight_clears_the_model_cooldown(isolated_cooldown_home):
     )
     sync_cooldown_for_result(ok)
     assert not os.path.exists(model_marker_path("claude-agent", "claude-opus-5-5"))
+
+
+FABLE_MONTHLY_SPEND_LIMIT = "You've hit your monthly spend limit. Switch to another model to continue."
+ORG_SPEND_LIMITS = ["You've hit your org's monthly spend limit", "Organization spending limit reached"]
+
+
+def _quota_exhausted(model: str, output: str) -> PreflightResult:
+    return PreflightResult(
+        status=PreflightStatus.QUOTA_EXHAUSTED,
+        agent="claude-agent",
+        model=model,
+        image="holon/agent-claude",
+        exit_code=1,
+        output_excerpt=output,
+        hint="",
+    )
+
+
+@pytest.mark.parametrize(
+    ("output", "expected"),
+    [
+        (FABLE_MONTHLY_SPEND_LIMIT, QuotaScope.MODEL),
+        ("Rate limit for this model exceeded", QuotaScope.MODEL),
+        ("Your account has reached the spend limit for this model", QuotaScope.MODEL),
+        (ORG_SPEND_LIMITS[0], QuotaScope.PROVIDER),
+        (ORG_SPEND_LIMITS[1], QuotaScope.PROVIDER),
+        ("org's monthly spend limit. Switch to another model to continue.", QuotaScope.PROVIDER),
+        ("HTTP 429 Too Many Requests", QuotaScope.PROVIDER),
+        ("", QuotaScope.PROVIDER),
+    ],
+)
+def test_classify_quota_scope_separates_model_limits_from_account_limits(output, expected):
+    assert classify_quota_scope(output) is expected
+
+
+def test_model_spend_limit_blocks_only_that_model(isolated_cooldown_home):
+    sync_cooldown_for_result(_quota_exhausted("claude-fable-5-2", FABLE_MONTHLY_SPEND_LIMIT))
+
+    assert read_active_model_cooldown("claude-agent", "claude-fable-5-2") is not None
+    assert read_active_cooldown("claude-agent") is None
+    assert active_cooldown_result("claude-agent", "claude-fable-5-2") is not None
+    assert active_cooldown_result("claude-agent", "claude-opus-5-5") is None
+
+
+@pytest.mark.parametrize("output", ORG_SPEND_LIMITS)
+def test_org_spend_limit_blocks_every_model_of_the_provider(isolated_cooldown_home, output):
+    sync_cooldown_for_result(_quota_exhausted("claude-fable-5-2", output))
+
+    assert os.path.exists(marker_path("claude-agent"))
+    for model in ("claude-fable-5-2", "claude-opus-5-5", "claude-sonnet-4-6"):
+        assert active_cooldown_result("claude-agent", model) is not None
+
+
+def test_run_preflight_probe_model_spend_limit_leaves_fallback_model_probeable(isolated_cooldown_home, monkeypatch):
+    monkeypatch.setattr(preflight_cooldown.time, "time", lambda: 1_700_000_000.0)
+    failing_runner = MagicMock(
+        return_value=subprocess.CompletedProcess(args=[], returncode=1, stdout="", stderr=FABLE_MONTHLY_SPEND_LIMIT)
+    )
+    first = run_preflight_probe("claude-agent", "claude-fable-5-2", timeout=5, runner_fn=failing_runner)
+    assert first.status is PreflightStatus.QUOTA_EXHAUSTED
+    assert not os.path.exists(marker_path("claude-agent"))
+
+    ok_runner = MagicMock(return_value=subprocess.CompletedProcess(args=[], returncode=0, stdout="OK\n", stderr=""))
+    fallback = run_preflight_probe("claude-agent", "claude-opus-5-5", timeout=5, runner_fn=ok_runner)
+    assert fallback.ok
+    assert ok_runner.call_count == 1
+
+    blocked_runner = MagicMock()
+    retry = run_preflight_probe("claude-agent", "claude-fable-5-2", timeout=5, runner_fn=blocked_runner)
+    assert retry.status is PreflightStatus.QUOTA_EXHAUSTED
+    assert retry.hint.startswith(COOLDOWN_HINT_PREFIX)
+    assert blocked_runner.call_count == 0

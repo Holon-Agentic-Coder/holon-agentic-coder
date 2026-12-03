@@ -129,3 +129,26 @@ def test_extract_failed_ci_check_names_names_cancelled_and_stale_checks_but_not_
         ]
     }
     assert _extract_failed_ci_check_names(ci_status) == ["unit", "lint"]
+
+
+def macos_gate_checks(bucket: str, state: str) -> list[dict[str, str]]:
+    skipped = [{"name": f"unit (macos-latest, shard {n} of 2)", "bucket": bucket, "state": state} for n in (1, 2)]
+    passed = [{"name": name, "bucket": "pass", "state": "SUCCESS"} for name in ("unit (ubuntu-latest)", "macOS gate")]
+    return passed + skipped
+
+
+@pytest.mark.parametrize(
+    ("bucket", "state"),
+    [("skipping", "SKIPPED"), ("skipping", "skipped"), ("skip", "SKIPPED"), ("skip", "")],
+)
+def test_job_level_skipped_macos_checks_are_neither_failed_nor_pending(bucket, state):
+    summary = summarise_ci_checks(macos_gate_checks(bucket, state))
+
+    assert (summary["passed"], summary["skipped"], summary["failed"], summary["pending"]) == (2, 2, 0, 0)
+    assert summary["all_passed"] is True
+
+
+def test_extract_failed_ci_check_names_never_names_a_skipped_check():
+    ci_status = summarise_ci_checks(macos_gate_checks("skipping", "SKIPPED"))
+
+    assert _extract_failed_ci_check_names(ci_status) == []

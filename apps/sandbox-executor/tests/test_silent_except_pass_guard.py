@@ -23,9 +23,7 @@ _GUARDED_ROOTS = (
 
 
 def _guarded_python_files() -> list[Path]:
-    return sorted(
-        path for root in _GUARDED_ROOTS for path in root.rglob("*.py") if "__pycache__" not in path.parts
-    )
+    return sorted(path for root in _GUARDED_ROOTS for path in root.rglob("*.py") if "__pycache__" not in path.parts)
 
 
 def _is_silent_noop_handler(handler: ast.ExceptHandler) -> bool:

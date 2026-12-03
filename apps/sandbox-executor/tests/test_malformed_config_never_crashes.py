@@ -7,8 +7,8 @@ import os
 import subprocess
 import tempfile
 from collections.abc import Callable, Iterator
-from unittest.mock import patch
 
+import pytest
 from sandbox_executor import budget_limits, budgets, cli, local_llm
 from sandbox_executor.cli import doctor as cli_doctor
 from sandbox_executor.preflight import PreflightResult, PreflightStatus
@@ -197,7 +197,7 @@ def _numeric_values(credential: str) -> list[str]:
     ]
 
 
-# why: plain stand-ins built once, since building per-call MagicMocks was a large share of each case's cost
+# why: plain stand-ins built once, since building per-call mock objects was a large share of each case's cost
 _PROBE = PreflightResult(
     status=PreflightStatus.OK,
     agent="pi-agent",
@@ -286,16 +286,26 @@ def _text(stream: io.TextIOWrapper) -> str:
     return stream.buffer.getvalue().decode("utf-8")  # type: ignore[attr-defined]
 
 
+@contextlib.contextmanager
+def _isolated_env(env: dict[str, str]) -> Iterator[pytest.MonkeyPatch]:
+    with pytest.MonkeyPatch.context() as mp:
+        for key in list(os.environ):
+            mp.delenv(key, raising=False)
+        for key, value in env.items():
+            mp.setenv(key, value)
+        yield mp
+
+
 def _run_doctor(ws: _Workspace, as_json: bool, fetch: Callable[[str, float], bytes]) -> tuple[int, str]:
     out, err = _strict_stream(), _strict_stream()
     args = argparse.Namespace(agent="pi", model=None, json=as_json, timeout=None)
     with (
         _captured_logs() as logs,
-        patch.dict(os.environ, ws.env, clear=True),
-        patch.object(cli_doctor, "run_preflight_probe", _probe),
+        _isolated_env(ws.env) as mp,
         contextlib.redirect_stdout(out),
         contextlib.redirect_stderr(err),
     ):
+        mp.setattr(cli_doctor, "run_preflight_probe", _probe)
         code = cli.run_doctor(args, fetch=fetch)
     stdout = _text(out)
     if as_json:
@@ -311,16 +321,16 @@ def _run_path(ws: _Workspace) -> tuple[int, str, list[str]]:
     docker = _DockerRun()
     with (
         _captured_logs() as logs,
-        patch.dict(os.environ, ws.env, clear=True),
-        patch("shutil.which", _docker_only),
-        patch("subprocess.run", docker),
-        patch("sandbox_executor.launcher.mounts.get_agent_session_mounts", _no_mounts),
-        patch.object(cli.git_flow, "sandbox_worktree_mounts", _no_mounts),
-        patch("sandbox_executor.launcher.sidecar.get_token_reduction_mounts_and_envs", _no_token_reduction),
-        patch.object(tempfile, "mkdtemp", lambda *_args, **_kwargs: stage_dir),
+        _isolated_env(ws.env) as mp,
         contextlib.redirect_stdout(out),
         contextlib.redirect_stderr(err),
     ):
+        mp.setattr("shutil.which", _docker_only)
+        mp.setattr(subprocess, "run", docker)
+        mp.setattr("sandbox_executor.launcher.mounts.get_agent_session_mounts", _no_mounts)
+        mp.setattr(cli.git_flow, "sandbox_worktree_mounts", _no_mounts)
+        mp.setattr("sandbox_executor.launcher.sidecar.get_token_reduction_mounts_and_envs", _no_token_reduction)
+        mp.setattr(tempfile, "mkdtemp", lambda *_args, **_kwargs: stage_dir)
         timer = budgets.StageTimer("execute", budgets.load_budgets(os.environ).stage_seconds("execute"))
         with budgets.active_stage_timer(timer):
             code = cli.run_docker_container(

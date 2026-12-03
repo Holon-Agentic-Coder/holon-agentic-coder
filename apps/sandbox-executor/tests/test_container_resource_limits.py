@@ -88,7 +88,7 @@ def test_role_containers_emit_default_resource_limits(
     assert f"--memory={containers.DEFAULT_MEMORY_LIMIT}" in docker_flags
     assert f"--cpus={containers.DEFAULT_CPU_LIMIT}" in docker_flags
     assert f"--pids-limit={containers.DEFAULT_PIDS_LIMIT}" in docker_flags
-    assert "--memory=4g" in docker_flags
+    assert "--memory=12g" in docker_flags
     assert "--cpus=2" in docker_flags
     assert "--pids-limit=4096" in docker_flags
 
@@ -115,7 +115,7 @@ def test_run_docker_container_honours_custom_resource_limit_overrides(recorded_d
     assert "--memory=8g" in docker_flags
     assert "--cpus=4" in docker_flags
     assert "--pids-limit=1024" in docker_flags
-    assert "--memory=4g" not in docker_flags
+    assert "--memory=12g" not in docker_flags
     assert "--cpus=2" not in docker_flags
     assert "--pids-limit=4096" not in docker_flags
 
@@ -162,6 +162,6 @@ def test_secret_env_stays_in_env_file_at_index_two_with_resource_limits(
     assert docker_argv[2] == "--env-file"
     assert all(_SYNTHETIC_GITHUB_TOKEN not in arg for arg in docker_argv)
     assert f"GITHUB_TOKEN={_SYNTHETIC_GITHUB_TOKEN}" in recorded_docker_runs["env_file_lines"]
-    assert "--memory=4g" in docker_argv
+    assert "--memory=12g" in docker_argv
     assert "--cpus=2" in docker_argv
     assert "--pids-limit=4096" in docker_argv

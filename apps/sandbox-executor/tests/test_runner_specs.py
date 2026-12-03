@@ -1,4 +1,5 @@
 import dataclasses
+import functools
 import os
 import re
 import subprocess
@@ -223,11 +224,11 @@ def test_pi_accepts_models_json_in_pi_coding_agent_dir(
 
 
 @pytest.fixture
-def no_agy(monkeypatch: pytest.MonkeyPatch):
-    antigravity_runner._agy_listed_models.cache_clear()
+def no_agy(monkeypatch: pytest.MonkeyPatch) -> None:
+    # why: RUNNER_CAPABILITIES was built from the shared cache at import, so clearing it would let later tests diverge.
+    fresh_cache = functools.cache(antigravity_runner._agy_listed_models.__wrapped__)
+    monkeypatch.setattr(antigravity_runner, "_agy_listed_models", fresh_cache)
     monkeypatch.setattr(antigravity_runner.shutil, "which", lambda name: None)
-    yield
-    antigravity_runner._agy_listed_models.cache_clear()
 
 
 class _FakeAgyProcess:
@@ -590,3 +591,13 @@ def test_antigravity_discovery_never_spawns_agy_without_credentials(monkeypatch:
     monkeypatch.setattr(antigravity_runner, "_check_credentials", lambda spec: "Error: missing credentials")
     spec = RUNNER_SPECS["antigravity"]
     assert spec.discovered_models() == spec.model_capabilities
+
+
+@pytest.mark.usefixtures("no_agy")
+def test_antigravity_discovery_is_stable_when_credentials_vanish_later(monkeypatch: pytest.MonkeyPatch) -> None:
+    _stub_agy_models(monkeypatch, lambda cmd, **kwargs: _FakeAgyProcess((0, "gemini-4-neon-pro\n")))
+    spec = RUNNER_SPECS["antigravity"]
+    first = spec.discovered_models()
+    monkeypatch.setattr(antigravity_runner, "_check_credentials", lambda spec: "Error: missing credentials")
+    assert spec.discovered_models() == first
+    assert first[-1].canonical_model == "gemini-4-neon-pro"

@@ -150,9 +150,11 @@ def _agy_models_listing() -> str | None:
     return stdout if process.returncode == 0 else None
 
 
+# why: resolved once per process, so every capability lookup agrees with the catalogue agent_defaults built at import.
 @functools.cache
 def _agy_listed_models() -> tuple[str, ...]:
-    if shutil.which("agy") is None:
+    # why: agy cannot list models without a session or key, so skip forking it where it can only fail or hang.
+    if _check_credentials(SPEC) is not None or shutil.which("agy") is None:
         return ()
     listing = _agy_models_listing()
     return () if listing is None else _listed_gemini_model_ids(listing)
@@ -168,9 +170,6 @@ def _known_model_ids(capabilities: tuple[ModelCapability, ...]) -> set[str]:
 
 
 def _discover_antigravity_models(spec: RunnerSpec) -> tuple[ModelCapability, ...]:
-    # why: agy cannot list models without a session or key, so skip forking it where it can only fail or hang.
-    if _check_credentials(spec) is not None:
-        return spec.model_capabilities
     known = _known_model_ids(spec.model_capabilities)
     listed_bases = dict.fromkeys(_split_effort_suffix(model_id)[0] for model_id in _agy_listed_models())
     unseen = (model_id for model_id in listed_bases if model_id not in known)

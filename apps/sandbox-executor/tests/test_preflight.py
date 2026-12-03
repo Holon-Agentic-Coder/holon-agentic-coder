@@ -946,13 +946,38 @@ def test_check_image_source_commit_compares_build_inputs(engine_repo, caplog, ed
     assert (image_commit in caplog.text) is (edit == "README.md")
 
 
-def test_check_image_source_commit_skips_an_unknown_label_or_a_non_engine_dir(engine_repo, tmp_path, caplog):
+@pytest.mark.parametrize(
+    "stdout",
+    [json.dumps({_LABEL: "unknown"}), json.dumps({_LABEL: "abc123"}), json.dumps({"other": "1"}), "null"],
+    ids=["unknown-label", "short-sha", "missing-key", "null-labels"],
+)
+def test_check_image_source_commit_marks_unlabeled_local_image_stale_on_engine_checkout(engine_repo, stdout):
+    repo, host_commit = engine_repo
+
+    def run(cmd, **kwargs):
+        if cmd[0] == "docker":
+            return subprocess.CompletedProcess(cmd, 0, stdout=stdout, stderr="")
+        return _REAL_RUN(cmd, **kwargs)
+
+    check = preflight_image_commit.check_image_source_commit(_IMAGE, run, repo)
+    assert check is not None and check.stale and check.image_commit is None and not check.image_commit_found
+    assert check.host_commit == host_commit and host_commit in check.describe() and _LABEL in check.describe()
+    assert not preflight.matching_statuses(check.describe())
+
+
+def test_check_image_source_commit_skips_failed_inspect_or_a_non_engine_dir(engine_repo, tmp_path, caplog):
+    def fail_inspect(cmd, **kwargs):
+        if cmd[0] == "docker":
+            return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="No such image")
+        return _REAL_RUN(cmd, **kwargs)
+
     with caplog.at_level(logging.WARNING, logger=preflight_image_commit.__name__):
-        assert _check(engine_repo[0], "unknown") is None
+        assert preflight_image_commit.check_image_source_commit(_IMAGE, fail_inspect, engine_repo[0]) is None
     assert _IMAGE in caplog.text
     (tmp_path / "installed").mkdir()
     with patch.dict(os.environ, {"GIT_CEILING_DIRECTORIES": str(tmp_path)}):
         assert _check(tmp_path / "installed", _OLD_SHA) is None
+        assert _check(tmp_path / "installed", "unknown") is None
     assert _check(engine_repo[0] / "src", _OLD_SHA) is None, "a dir nested in another repo is not the engine"
 
 

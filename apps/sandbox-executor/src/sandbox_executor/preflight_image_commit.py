@@ -23,24 +23,26 @@ CommandRunner = Callable[..., subprocess.CompletedProcess[str]]
 @dataclass(frozen=True)
 class ImageCommitCheck:
     image: str
-    image_commit: str
+    image_commit: str | None
     host_commit: str | None
     build_inputs_changed: bool
     image_commit_found: bool = True
 
     @property
     def stale(self) -> bool:
-        # why: inputs that cannot be compared are not known to match, so an unresolvable image commit still blocks
-        return self.build_inputs_changed or not self.image_commit_found
+        # why: inputs that cannot be compared are not known to match, so an unresolvable or missing label still blocks
+        return self.build_inputs_changed or not self.image_commit_found or self.image_commit is None
 
     def describe(self) -> str:
         inputs = ", ".join(IMAGE_BUILD_INPUTS)
-        if not self.image_commit_found:
+        if self.image_commit is None:
+            verdict = f"cannot be compared: the image has no {IMAGE_SOURCE_COMMIT_LABEL} SHA label"
+        elif not self.image_commit_found:
             verdict = "cannot be compared: the image commit is not in the host checkout's history"
         else:
             verdict = "differ" if self.build_inputs_changed else "match"
         return (
-            f"image {self.image} built from {self.image_commit}; "
+            f"image {self.image} built from {self.image_commit or 'unlabeled'}; "
             f"host engine at {self.host_commit or 'unresolved'}; build inputs ({inputs}) {verdict}"
         )
 
@@ -58,16 +60,25 @@ def _full_sha_or_none(value: object) -> str | None:
     return None
 
 
-def read_image_source_commit(image: str, run: CommandRunner) -> str | None:
+def _inspect_image_labels(image: str, run: CommandRunner) -> tuple[bool, dict[str, object] | None]:
     cmd = ["docker", "image", "inspect", "--format", "{{json .Config.Labels}}", image]
     completed = _run_quietly(run, cmd, INSPECT_TIMEOUT_SECONDS)
     if completed is None or completed.returncode != 0:
-        return None
+        return False, None
     try:
         labels = json.loads(completed.stdout or "")
     except json.JSONDecodeError:
-        return None
+        return False, None
+    if labels is None:
+        return True, None
     if not isinstance(labels, dict):
+        return False, None
+    return True, labels
+
+
+def read_image_source_commit(image: str, run: CommandRunner) -> str | None:
+    inspected, labels = _inspect_image_labels(image, run)
+    if not inspected or labels is None:
         return None
     return _full_sha_or_none(labels.get(IMAGE_SOURCE_COMMIT_LABEL))
 
@@ -107,15 +118,16 @@ def build_inputs_changed_since(run: CommandRunner, source_dir: Path, image_commi
 def check_image_source_commit(
     image: str, run: CommandRunner = subprocess.run, source_dir: Path = ENGINE_SOURCE_DIR
 ) -> ImageCommitCheck | None:
-    image_commit = read_image_source_commit(image, run)
-    if image_commit is None:
-        logger.warning("Image %s has no readable %s label; skipping the commit check", image, IMAGE_SOURCE_COMMIT_LABEL)
+    inspected, labels = _inspect_image_labels(image, run)
+    if not inspected:
+        logger.warning("Image %s could not be inspected; skipping the commit check", image)
         return None
     host_commit = host_source_commit(run, source_dir) if tracks_engine_dockerfile(run, source_dir) else None
     if host_commit is None:
         logger.warning("Host engine at %s is not an engine git checkout; skipping the image commit check.", source_dir)
         return None
-    if not commit_exists(run, source_dir, image_commit):
+    image_commit = _full_sha_or_none(labels.get(IMAGE_SOURCE_COMMIT_LABEL)) if labels is not None else None
+    if image_commit is None or not commit_exists(run, source_dir, image_commit):
         return ImageCommitCheck(
             image=image,
             image_commit=image_commit,

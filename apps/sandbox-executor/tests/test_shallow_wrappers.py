@@ -293,6 +293,32 @@ def test_multi_root_evaluate_and_cli_aggregate_findings_with_distinct_paths(tmp_
     assert [item["path"] for item in payload["wrappers"]] == ["pkg_a/mod.py", "pkg_b/mod.py"]
 
 
+def test_relative_multi_root_preserves_root_prefixes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root_a = tmp_path / "pkg_a"
+    root_b = tmp_path / "pkg_b"
+    root_a.mkdir()
+    root_b.mkdir()
+    (root_a / "mod.py").write_text("def wrap_a(x):\n    return target(x)\n", encoding="utf-8")
+    (root_b / "mod.py").write_text("def wrap_b(x):\n    return target(x)\n", encoding="utf-8")
+
+    monkeypatch.chdir(tmp_path)
+
+    report = check_shallow_wrappers.evaluate_ratchet([Path("pkg_a"), Path("pkg_b")], max_count=5, max_ratio=1.0)
+    assert [(finding.path, finding.name) for finding in report.wrappers] == [
+        ("pkg_a/mod.py", "wrap_a"),
+        ("pkg_b/mod.py", "wrap_b"),
+    ]
+
+    exit_code = check_shallow_wrappers.main(
+        ["--root", "pkg_a", "--root", "pkg_b", "--max-count", "5", "--max-ratio", "1.0", "--json"]
+    )
+    payload = json.loads(capsys.readouterr().out)
+    assert exit_code == 0
+    assert [item["path"] for item in payload["wrappers"]] == ["pkg_a/mod.py", "pkg_b/mod.py"]
+
+
 def test_default_scan_roots_cover_non_test_trees_and_skip_absent_optional_roots(tmp_path: Path) -> None:
     repo_root = check_shallow_wrappers.REPO_ROOT
     expected_default_roots = (

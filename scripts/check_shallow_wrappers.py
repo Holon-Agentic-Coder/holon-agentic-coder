@@ -153,7 +153,7 @@ def _is_shallow_wrapper(node: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
 def _display_path(path: Path, root: Path, base_root: Path | None) -> str:
     if base_root is not None:
         try:
-            return path.relative_to(base_root).as_posix()
+            return path.resolve().relative_to(base_root.resolve()).as_posix()
         except ValueError:
             pass
     return path.relative_to(root).as_posix()

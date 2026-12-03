@@ -124,9 +124,7 @@ def hunk_line_numbers(
     return {path: frozenset(lines) for path, lines in lines_by_path.items()}
 
 
-added_line_numbers = partial(
-    hunk_line_numbers, file_header_prefix=NEW_FILE_HEADER_PREFIX, header_pattern=HUNK_HEADER
-)
+added_line_numbers = partial(hunk_line_numbers, file_header_prefix=NEW_FILE_HEADER_PREFIX, header_pattern=HUNK_HEADER)
 removed_line_numbers = partial(
     hunk_line_numbers, file_header_prefix=OLD_FILE_HEADER_PREFIX, header_pattern=REMOVED_HUNK_HEADER
 )

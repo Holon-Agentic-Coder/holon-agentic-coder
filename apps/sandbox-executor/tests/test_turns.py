@@ -13,18 +13,22 @@ from unittest import mock
 from unittest.mock import MagicMock, patch
 
 from sandbox_executor import turns
+from sandbox_executor.artefacts import EXECUTION_SPEC
 from sandbox_executor.budgets import DEFAULT_TURN_SECONDS, BudgetBreach, StageTimer, TurnBudgets
 from sandbox_executor.cli import _run_docker, run_docker_container
 from sandbox_executor.flow import probe_ci_checks
 from sandbox_executor.turns import (
+    AuthoringOutcome,
     TokenUsage,
     TurnConfig,
     TurnRequest,
     TurnResult,
+    aggregate_token_usage,
     build_turn_env,
     parse_token_usage,
     run_turn,
     silence_window,
+    supervise_authoring_turn,
 )
 
 from tests import test_turn_supervisor
@@ -734,6 +738,119 @@ class TestTurnTokenAndTimingTelemetry(unittest.TestCase):
             child_lister=None,
         )
         self.assertEqual(clamped.elapsed_seconds, 0.0)
+
+    def test_authoring_outcome_empty_and_tokenless_turns(self) -> None:
+        empty = AuthoringOutcome()
+        self.assertIsNone(empty.token_usage)
+        self.assertEqual(empty.elapsed_seconds, 0.0)
+
+        single = AuthoringOutcome(turns=[TurnResult(returncode=0, elapsed_seconds=4.5, token_usage=None)])
+        self.assertIsNone(single.token_usage)
+        self.assertAlmostEqual(single.elapsed_seconds, 4.5)
+
+        multi = AuthoringOutcome(
+            turns=[
+                TurnResult(returncode=0, elapsed_seconds=3.25, token_usage=None),
+                TurnResult(returncode=0, elapsed_seconds=-2.0, token_usage=TokenUsage()),
+                TurnResult(returncode=0, elapsed_seconds=1.75, token_usage=None),
+            ]
+        )
+        self.assertIsNone(multi.token_usage)
+        self.assertAlmostEqual(multi.elapsed_seconds, 5.0)
+
+    def test_authoring_outcome_aggregates_multi_turn_and_mixed_token_usage(self) -> None:
+        multi = AuthoringOutcome(
+            turns=[
+                TurnResult(
+                    returncode=0,
+                    elapsed_seconds=10.5,
+                    token_usage=TokenUsage(input_tokens=120, output_tokens=30, cached_tokens=40, total_tokens=150),
+                ),
+                TurnResult(
+                    returncode=0,
+                    elapsed_seconds=4.25,
+                    token_usage=TokenUsage(input_tokens=80, output_tokens=20, cached_tokens=10, total_tokens=100),
+                ),
+            ]
+        )
+        self.assertEqual(
+            multi.token_usage,
+            TokenUsage(input_tokens=200, output_tokens=50, cached_tokens=50, total_tokens=250),
+        )
+        self.assertAlmostEqual(multi.elapsed_seconds, 14.75)
+
+        mixed = AuthoringOutcome(
+            turns=[
+                TurnResult(
+                    returncode=0,
+                    elapsed_seconds=2.0,
+                    token_usage=TokenUsage(input_tokens=0, output_tokens=15, cached_tokens=None, total_tokens=None),
+                ),
+                TurnResult(returncode=0, elapsed_seconds=1.5, token_usage=None),
+                TurnResult(
+                    returncode=0,
+                    elapsed_seconds=0.5,
+                    token_usage=TokenUsage(input_tokens=0, output_tokens=None, cached_tokens=0, total_tokens=None),
+                ),
+            ]
+        )
+        self.assertEqual(
+            mixed.token_usage,
+            TokenUsage(input_tokens=0, output_tokens=15, cached_tokens=0, total_tokens=None),
+        )
+        self.assertAlmostEqual(mixed.elapsed_seconds, 4.0)
+        self.assertIsNone(aggregate_token_usage([None, TokenUsage()]))
+
+    def test_supervise_authoring_turn_aggregates_tokens_and_elapsed_across_followup(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            notes_rel = "executions/E-1.md"
+            notes_path = os.path.join(tmp_dir, notes_rel)
+            os.makedirs(os.path.dirname(notes_path), exist_ok=True)
+            calls = 0
+
+            def fake_run(_cmd: list[str], **_kwargs: object) -> TurnResult:
+                nonlocal calls
+                calls += 1
+                if calls == 1:
+                    with open(notes_path, "w", encoding="utf-8") as handle:
+                        handle.write("# Execution Record: E-1\n\n## Summary\nPartial\n")
+                    return TurnResult(
+                        returncode=0,
+                        elapsed_seconds=11.0,
+                        token_usage=TokenUsage(input_tokens=500, output_tokens=120, cached_tokens=50, total_tokens=620),
+                    )
+                with open(notes_path, "w", encoding="utf-8") as handle:
+                    handle.write(
+                        "# Execution Record: E-1\n\n## Summary\nDone\n\n## Actual Metrics\n"
+                        "| metric | value |\n| --- | --- |\n| success_actual | 1.0 |\n\n"
+                        "## Steps Executed\n- Step 1\n\n## Tests Run\n- pytest\n"
+                    )
+                return TurnResult(
+                    returncode=0,
+                    elapsed_seconds=3.5,
+                    token_usage=TokenUsage(input_tokens=100, output_tokens=40, cached_tokens=25, total_tokens=140),
+                )
+
+            clock = FakeClock()
+            outcome = supervise_authoring_turn(
+                lambda text: ["agent", text],
+                "initial prompt",
+                artefact_path=notes_path,
+                artefact_rel=notes_rel,
+                spec=EXECUTION_SPEC,
+                stage="execute",
+                turn_budgets=TurnBudgets(turn_seconds=60.0, stall_seconds=30.0),
+                stage_timer=StageTimer("execute", 300.0, clock=clock),
+                run=fake_run,
+            )
+
+        self.assertEqual(outcome.follow_up, "reprompt")
+        self.assertEqual(len(outcome.turns), 2)
+        self.assertEqual(
+            outcome.token_usage,
+            TokenUsage(input_tokens=600, output_tokens=160, cached_tokens=75, total_tokens=760),
+        )
+        self.assertAlmostEqual(outcome.elapsed_seconds, 14.5)
 
 
 if __name__ == "__main__":

@@ -1,13 +1,16 @@
 import json
 import logging
 import os
+import pathlib
+import re
 import subprocess
 import sys
 from unittest.mock import MagicMock, patch
 
 import pytest
-from sandbox_executor import claude_keychain, preflight
+from sandbox_executor import claude_keychain, preflight, preflight_image_commit, preflight_outage
 from sandbox_executor.cli import PACKAGE_LOGGER_NAME, _CurrentStderrHandler, configure_cli_logging, main
+from sandbox_executor.cli.preflight import preflight_gate
 from sandbox_executor.flow import get_default_checkpoint_path
 from sandbox_executor.launcher.coherence import FlowProxyChoice
 from sandbox_executor.preflight import (
@@ -24,6 +27,7 @@ from tests.flow.lookup_patch import patch_lookup_sites
 from tests.leak_assertions import CREDENTIAL_FREE_URLS, assert_no_leak, make_probe, make_url_probe, url_userinfo_cases
 
 _NO_PROXY = FlowProxyChoice(spawn_sidecar=False, attach_running_proxy=False)
+_CLI_PROBE = "sandbox_executor.cli.preflight.run_preflight_probe"
 
 
 @pytest.fixture
@@ -39,15 +43,8 @@ def probe_env(monkeypatch, tmp_path):
 
 
 def _result(status: PreflightStatus, agent: str = "antigravity-agent") -> PreflightResult:
-    return PreflightResult(
-        status=status,
-        agent=agent,
-        model="m",
-        image="holon/agent-antigravity",
-        exit_code=0 if status is PreflightStatus.OK else 1,
-        output_excerpt="",
-        hint="",
-    )
+    exit_code = 0 if status is PreflightStatus.OK else 1
+    return PreflightResult(status, agent, "m", "holon/agent-antigravity", exit_code, output_excerpt="", hint="")
 
 
 @pytest.mark.parametrize(
@@ -112,12 +109,10 @@ def test_probe_runs_runner_in_its_container_and_redacts(probe_env):
 
     runner_fn = MagicMock(side_effect=run)
     res = run_preflight_probe("antigravity-agent", "gemini-3.8-flash-medium", timeout=7, runner_fn=runner_fn)
-
     assert res.status is PreflightStatus.QUOTA_EXHAUSTED
     assert "sk-test-very-secret-value" not in res.output_excerpt
     assert "sk-test-very-secret-value" not in res.format_report()
     assert "sk-test-very-secret-value" not in json.dumps(res.to_dict())
-
     cmd = runner_fn.call_args[0][0]
     assert cmd[:2] == ["docker", "run"] and "--rm" in cmd
     assert "sk-test-very-secret-value" not in " ".join(cmd)
@@ -162,7 +157,6 @@ def test_probe_keeps_credentials_off_the_docker_argv(probe_env, monkeypatch, iso
         return subprocess.CompletedProcess(args=cmd, returncode=0, stdout="OK\n", stderr="")
 
     res = run_preflight_probe("claude-agent", "claude-opus-5-5", runner_fn=runner_fn)
-
     assert res.ok
     argv = " ".join(seen["cmd"])
     for sample in (agent_probe, settings):
@@ -194,7 +188,6 @@ def test_probe_drops_a_stale_retired_repo_url(probe_env, monkeypatch, isolated_e
     baseline = probe_once()
     monkeypatch.setenv("HOLON_REPO_URL", "https://ci-user:stale-secret@github.com/o/r.git")
     cmd, lines = probe_once()
-
     assert (cmd, lines) == baseline
     assert not any("HOLON_REPO_URL" in item or "stale-secret" in item for item in [*cmd, *lines])
 
@@ -221,9 +214,7 @@ def test_probe_keeps_url_userinfo_off_the_argv_in_every_shape(  # noqa: PLR0913
     value, parts = make_url_probe(form, separators)
     monkeypatch.setenv(name, value)
     seen = {}
-
     assert run_preflight_probe("claude-agent", "claude-opus-5-5", runner_fn=_record_probe(seen)).ok
-
     for part in parts:
         assert_no_leak(part, seen["cmd"])
     assert f"{name}={value}" in seen["lines"]
@@ -235,9 +226,7 @@ def test_probe_passes_a_credential_free_url_verbatim_in_the_env_file(
 ):
     monkeypatch.setenv("HOLON_PROXY_URL", value)
     seen = {}
-
     assert run_preflight_probe("claude-agent", "claude-opus-5-5", runner_fn=_record_probe(seen)).ok
-
     assert f"HOLON_PROXY_URL={value}" in seen["lines"]
     assert not any("HOLON_PROXY_URL" in item for item in seen["cmd"])
 
@@ -248,9 +237,7 @@ def test_probe_names_a_multiline_settings_json_bare_and_hands_its_value_to_docke
     settings = '{\n  "model": "m",\n  "apiKeyHelper": "' + sample + '"\n}'
     monkeypatch.setenv("HOLON_AGENT_SETTINGS", settings)
     seen = {}
-
     assert run_preflight_probe("claude-agent", "claude-opus-5-5", runner_fn=_record_probe(seen)).ok
-
     assert_no_leak(sample, seen["cmd"])
     assert seen["cmd"][seen["cmd"].index("HOLON_AGENT_SETTINGS") - 1] == "-e"
     assert seen["env"]["HOLON_AGENT_SETTINGS"] == settings
@@ -263,9 +250,7 @@ def test_probe_passes_a_credential_free_single_line_settings_json_in_the_env_fil
     settings = '{"model": "' + make_probe("model") + '"}'
     monkeypatch.setenv("HOLON_AGENT_SETTINGS", settings)
     seen = {}
-
     assert run_preflight_probe("claude-agent", "claude-opus-5-5", runner_fn=_record_probe(seen)).ok
-
     assert f"HOLON_AGENT_SETTINGS={settings}" in seen["lines"]
     assert settings not in " ".join(seen["cmd"])
     tail = seen["cmd"][seen["cmd"].index("holon/agent-claude") + 1 :]
@@ -278,9 +263,7 @@ def test_probe_passes_a_credential_free_single_line_settings_json_in_the_env_fil
 def test_probe_keeps_a_file_path_settings_value_as_a_variable_reference():
     # why: only inline JSON is materialised to a file; a path value already names the file claude should read
     path = "/run/secrets/" + make_probe("settings") + ".json"
-
     cmd = reference_secret_args(["claude", "--settings", path, "-p", "hi"], {"HOLON_AGENT_SETTINGS": path})
-
     assert cmd == ["sh", "-c", 'exec claude --settings "${HOLON_AGENT_SETTINGS}" -p hi']
 
 
@@ -290,9 +273,7 @@ def test_probe_passes_a_bare_credential_under_a_plain_holon_name_only_in_the_env
     sample = make_probe("bare")
     monkeypatch.setenv("HOLON_EXAMPLE_SETTING", sample)
     seen = {}
-
     assert run_preflight_probe("antigravity-agent", "gemini-3.8-flash-medium", runner_fn=_record_probe(seen)).ok
-
     assert_no_leak(sample, seen["cmd"])
     assert f"HOLON_EXAMPLE_SETTING={sample}" in seen["lines"]
 
@@ -301,9 +282,7 @@ def test_probe_keeps_the_runner_binary_literal_without_a_referenced_argument(
     probe_env, monkeypatch, isolated_env_file_dir
 ):
     seen = {}
-
     assert run_preflight_probe("claude-agent", "claude-opus-5-5", runner_fn=_record_probe(seen)).ok
-
     assert "HOLON_AGENT_ID=claude" in seen["lines"]
     tail = seen["cmd"][seen["cmd"].index("holon/agent-claude") + 1 :]
     assert tail[0] == "claude"
@@ -329,9 +308,8 @@ def test_probe_env_file_is_removed_when_the_probe_fails(probe_env, monkeypatch, 
         with pytest.raises(RuntimeError):
             run_preflight_probe("antigravity-agent", "m", timeout=1, runner_fn=runner_fn)
     else:
-        assert run_preflight_probe("antigravity-agent", "m", timeout=1, runner_fn=runner_fn).status is (
-            PreflightStatus.UNKNOWN
-        )
+        result = run_preflight_probe("antigravity-agent", "m", timeout=1, runner_fn=runner_fn)
+        assert result.status is PreflightStatus.UNKNOWN
     assert paths and not os.path.exists(paths[0])
     assert os.listdir(isolated_env_file_dir) == []
 
@@ -340,11 +318,7 @@ def test_probe_returns_unknown_when_the_env_file_dir_cannot_be_created(probe_env
     from sandbox_executor.launcher import env_files
 
     _set_probe_values(monkeypatch)
-
-    def failing_dir():
-        raise PermissionError("env-file dir not creatable")
-
-    monkeypatch.setattr(env_files, "env_file_dir", failing_dir)
+    monkeypatch.setattr(env_files, "env_file_dir", MagicMock(side_effect=PermissionError("env-file dir not creatable")))
     runner_fn = MagicMock()
     res = run_preflight_probe("claude-agent", "claude-opus-5-5", runner_fn=runner_fn)
     assert res.status is PreflightStatus.UNKNOWN
@@ -365,9 +339,7 @@ def test_redact_output_masks_agent_settings_and_bare_anthropic_tokens(probe_env,
     settings = '{"env":{"CLAUDE_CODE_OAUTH_TOKEN":"fake-settings-oauth-value"}}'
     monkeypatch.setenv("HOLON_AGENT_SETTINGS", settings)
     text = f"settings {settings} rejected; token sk-ant-oat01-fakeFAKE_value-123 expired"
-
     redacted = preflight.redact_output(text)
-
     assert settings not in redacted
     assert "fake-settings-oauth-value" not in redacted
     assert "sk-ant-" not in redacted
@@ -398,11 +370,8 @@ def test_probe_without_any_credential_reports_not_logged_in_without_calling(prob
         assert "claude setup-token" in text
         assert ".holon/secrets" not in text
     assert "HOLON_AGENT_KEY" not in res.hint
-    assert (
-        res.hint.index("claude setup-token")
-        < res.hint.index("CLAUDE_CODE_OAUTH_TOKEN")
-        < res.hint.index("ANTHROPIC_API_KEY")
-    )
+    index = res.hint.index
+    assert index("claude setup-token") < index("CLAUDE_CODE_OAUTH_TOKEN") < index("ANTHROPIC_API_KEY")
     runner_fn.assert_not_called()
 
 
@@ -416,7 +385,9 @@ def test_probe_without_docker(probe_env):
 def test_probe_skipped_in_pi_host_local_mode(probe_env, monkeypatch):
     with patch("sandbox_executor.preflight.local_llm.local_llm_requested", return_value=True):
         res = run_preflight_probe("pi-agent", "m", runner_fn=MagicMock())
+        stale = _probe_with(_STALE_CHECK, MagicMock(), lambda: run_preflight_probe("pi-agent", "m"))
     assert res.ok and res.skipped
+    assert not stale.ok and _OLD_SHA in stale.output_excerpt and "--skip-preflight" in stale.hint
 
 
 def _run_main(argv: list[str]) -> int:
@@ -428,22 +399,8 @@ def _run_main(argv: list[str]) -> int:
 @pytest.mark.parametrize(("status", "code"), [(PreflightStatus.OK, 0), (PreflightStatus.EXPIRED_KEY, 1)])
 def test_doctor_exit_codes_and_json(probe_env, capsys, status, code):
     with patch("sandbox_executor.cli.doctor.run_preflight_probe", return_value=_result(status)) as probe:
-        assert (
-            _run_main(
-                [
-                    "holon",
-                    "doctor",
-                    "--agent",
-                    "antigravity-agent",
-                    "--model",
-                    "gemini-3.8-flash-medium",
-                    "--json",
-                    "--timeout",
-                    "3",
-                ]
-            )
-            == code
-        )
+        argv = ["--agent", "antigravity-agent", "--model", "gemini-3.8-flash-medium", "--json", "--timeout", "3"]
+        assert _run_main(["holon", "doctor", *argv]) == code
     payload = json.loads(capsys.readouterr().out)
     assert payload["agent"]["value"] == "antigravity-agent"
     assert payload["agent"]["source"] == "flag"
@@ -483,9 +440,7 @@ def test_plan_and_execute_abort_before_container_on_failed_probe(probe_env, monk
     monkeypatch.setenv("HOLON_AGENT", "antigravity-agent")
     monkeypatch.setenv("HOLON_MODEL", "gemini-3.8-flash-medium")
     with (
-        patch(
-            "sandbox_executor.cli.preflight.run_preflight_probe", return_value=_result(PreflightStatus.QUOTA_EXHAUSTED)
-        ) as probe,
+        patch(_CLI_PROBE, return_value=_result(PreflightStatus.QUOTA_EXHAUSTED)) as probe,
         patch("sandbox_executor.launcher.containers.run_docker_container") as docker,
     ):
         assert _run_main(["holon", command, target]) == 1
@@ -683,11 +638,8 @@ def test_quota_exhausted_probe_aborts_flow_before_stage_one(flow_repo, monkeypat
     ledger_dir = repo / "holon-knowledge" / "ledger"
     before = {p.name: p.read_bytes() for p in ledger_dir.iterdir()}
     refs_before = _git(repo, "for-each-ref")
-
     with (
-        patch(
-            "sandbox_executor.cli.preflight.run_preflight_probe", return_value=_result(PreflightStatus.QUOTA_EXHAUSTED)
-        ) as probe,
+        patch(_CLI_PROBE, return_value=_result(PreflightStatus.QUOTA_EXHAUSTED)) as probe,
         patch("sandbox_executor.flow.pipeline.run_intent_stage") as intent_stage,
         patch("sandbox_executor.cli.run_flow_pipeline") as pipeline,
         patch("sandbox_executor.launcher.coherence.resolve_flow_proxy_choice", return_value=_NO_PROXY),
@@ -701,7 +653,6 @@ def test_quota_exhausted_probe_aborts_flow_before_stage_one(flow_repo, monkeypat
         ) as flow_git,
     ):
         code = _run_main(["holon", "flow", str(intent_file), "--target-worktree", str(repo)])
-
     assert code == 1
     probe.assert_called_once()
     intent_stage.assert_not_called()
@@ -747,12 +698,8 @@ def test_flow_explicit_runner_provenance_is_unchanged(flow_repo):
 def _write_checkpoint(repo, stage: str) -> str:
     from sandbox_executor.flow import FlowCheckpoint, FlowContext, FlowStage
 
-    ctx = FlowContext(
-        target_worktree=str(repo),
-        intent_data={"slug": "resume"},
-        agent="antigravity-agent",
-        model="gemini-3.8-flash-medium",
-    )
+    runner = {"agent": "antigravity-agent", "model": "gemini-3.8-flash-medium"}
+    ctx = FlowContext(target_worktree=str(repo), intent_data={"slug": "resume"}, **runner)
     path = repo / "resume_checkpoint.json"
     checkpoint = FlowCheckpoint(intent_slug="resume", current_stage=FlowStage(stage), context=ctx)
     path.write_text(json.dumps(checkpoint.to_dict()), encoding="utf-8")
@@ -760,30 +707,18 @@ def _write_checkpoint(repo, stage: str) -> str:
 
 
 _CHECKPOINT_SOURCE = "(source: checkpoint, recorded in "
+_AGENT_FLAG, _MODEL_FLAG = "(source: flag, --agent)", "(source: flag, --model)"
+_CHECKPOINT_RUNNER = ("antigravity-agent", "gemini-3.8-flash-medium")
+_CLAUDE_RUNNER = ("claude-agent", "claude-opus-5-5")
 
 
 @pytest.mark.parametrize(
     ("extra", "expected", "agent_source", "model_source"),
     [
-        (
-            ["--agent", "claude-agent", "--model", "claude-opus-5-5"],
-            ("claude-agent", "claude-opus-5-5"),
-            "(source: flag, --agent)",
-            "(source: flag, --model)",
-        ),
-        (
-            ["--agent", "claude-agent", "--model", "m-x"],
-            ("claude-agent", "m-x"),
-            "(source: flag, --agent)",
-            "(source: flag, --model)",
-        ),
-        (
-            ["--agent", "antigravity"],
-            ("antigravity-agent", "gemini-3.8-flash-medium"),
-            "(source: flag, --agent)",
-            _CHECKPOINT_SOURCE,
-        ),
-        ([], ("antigravity-agent", "gemini-3.8-flash-medium"), _CHECKPOINT_SOURCE, _CHECKPOINT_SOURCE),
+        (["--agent", "claude-agent", "--model", "claude-opus-5-5"], _CLAUDE_RUNNER, _AGENT_FLAG, _MODEL_FLAG),
+        (["--agent", "claude-agent", "--model", "m-x"], ("claude-agent", "m-x"), _AGENT_FLAG, _MODEL_FLAG),
+        (["--agent", "antigravity"], _CHECKPOINT_RUNNER, _AGENT_FLAG, _CHECKPOINT_SOURCE),
+        ([], _CHECKPOINT_RUNNER, _CHECKPOINT_SOURCE, _CHECKPOINT_SOURCE),
     ],
 )
 def test_resume_with_new_runner_resolves_its_default_model(  # noqa: PLR0913
@@ -817,9 +752,7 @@ def test_resume_probes_only_when_an_agent_stage_remains(flow_repo, stage, probed
     repo, _ = flow_repo
     checkpoint = _write_checkpoint(repo, stage)
     with (
-        patch(
-            "sandbox_executor.cli.preflight.run_preflight_probe", return_value=_result(PreflightStatus.QUOTA_EXHAUSTED)
-        ) as probe,
+        patch(_CLI_PROBE, return_value=_result(PreflightStatus.QUOTA_EXHAUSTED)) as probe,
         patch("sandbox_executor.cli.run_flow_pipeline", return_value={}) as pipeline,
         patch("sandbox_executor.launcher.coherence.resolve_flow_proxy_choice", return_value=_NO_PROXY),
     ):
@@ -849,9 +782,7 @@ def test_probe_discovers_the_keychain_and_drops_a_stale_holon_agent_key(
     value = "sk-ant-" + "oat" + make_probe("k")
     fake_keychain.entry = value
     seen = {}
-
     assert run_preflight_probe("claude-agent", "claude-opus-5-5", runner_fn=_record_probe(seen)).ok
-
     assert f"CLAUDE_CODE_OAUTH_TOKEN={value}" in seen["lines"]
     assert not any(line.startswith(("HOLON_AGENT_KEY=", "ANTHROPIC_API_KEY=")) for line in seen["lines"])
     assert value not in " ".join(seen["cmd"])
@@ -863,8 +794,206 @@ def test_probe_remaps_a_mis_named_explicit_token_and_drops_the_wrong_variable(
     value = "sk-ant-" + "oat" + make_probe("mis")
     monkeypatch.setenv("ANTHROPIC_API_KEY", value)
     seen = {}
-
     assert run_preflight_probe("claude-agent", "claude-opus-5-5", runner_fn=_record_probe(seen)).ok
-
     assert f"CLAUDE_CODE_OAUTH_TOKEN={value}" in seen["lines"]
     assert not any(line.startswith("ANTHROPIC_API_KEY=") for line in seen["lines"])
+
+
+APP_ROOT = pathlib.Path(__file__).resolve().parents[1]
+IMAGE_BUILD_TARGETS = ("holon-base", "agent-claude", "agent-opencode", "agent-pi", "agent-codex", "agent-antigravity")
+_REAL_RUN, _OLD_SHA, _NEW_SHA, _IMAGE = subprocess.run, "a" * 40, "b" * 40, "holon/agent-claude"
+_LABEL = preflight_image_commit.IMAGE_SOURCE_COMMIT_LABEL
+_CHECK_PATCH = "sandbox_executor.preflight_image_commit.check_image_source_commit"
+
+
+def _run(cmd: list[str], **kwargs) -> subprocess.CompletedProcess[str]:
+    return _REAL_RUN(cmd, capture_output=True, text=True, check=False, **kwargs)
+
+
+@pytest.mark.parametrize("stage_name", (*IMAGE_BUILD_TARGETS, "holon-orchestrator"))
+def test_every_image_stage_stamps_the_source_commit_label(stage_name):
+    parts = re.split(r"^FROM \S+ AS (\S+)$", (APP_ROOT / "Dockerfile").read_text(), flags=re.MULTILINE)
+    stage = dict(zip(parts[1::2], parts[2::2], strict=True))[stage_name]
+    assert re.search(r"^ARG SOURCE_COMMIT=unknown$", stage, flags=re.MULTILINE)
+    label = re.search(r'^LABEL org\.holon\.source-commit="\$\{SOURCE_COMMIT\}"$', stage, flags=re.MULTILINE)
+    assert label, f"{stage_name} must label the image with SOURCE_COMMIT"
+    assert not re.search(r"^RUN ", stage[label.end() :], flags=re.MULTILINE), "no RUN may depend on the commit"
+
+
+def test_bake_passes_the_source_commit_as_arg_and_label_to_every_target():
+    bake = (APP_ROOT / "docker-bake.hcl").read_text()
+    assert re.search(r'variable "SOURCE_COMMIT" \{\s*default = "unknown"\s*\}', bake)
+    common = re.search(r'target "common" \{(.*?)\n\}', bake, flags=re.DOTALL).group(1)
+    assert re.search(r"args = \{\s*SOURCE_COMMIT = SOURCE_COMMIT\s*\}", common)
+    assert re.search(r'labels = \{\s*"org\.holon\.source-commit" = SOURCE_COMMIT\s*\}', common)
+    targets = re.findall(r'^target "([^"]+)"', bake, flags=re.MULTILINE)
+    assert len(targets) - 1 == bake.count('inherits = ["common"]') == len(IMAGE_BUILD_TARGETS) + 1
+
+
+@pytest.mark.parametrize("preset", [None, "c" * 40])
+def test_build_all_images_hands_the_source_commit_to_bake(tmp_path, preset):
+    stub = tmp_path / "docker"
+    stub.write_text(f'#!/usr/bin/env bash\nprintf "%s\\n%s\\n" "$SOURCE_COMMIT" "$*" >> "{tmp_path}/c"\n')
+    stub.chmod(0o755)
+    env = {k: v for k, v in os.environ.items() if k != "SOURCE_COMMIT"} | {
+        "PATH": f"{tmp_path}{os.pathsep}{os.environ.get('PATH', '')}",
+        **({"SOURCE_COMMIT": preset} if preset else {}),
+    }
+    completed = _run(["bash", str(APP_ROOT / "build_all_images.sh")], env=env)
+    assert completed.returncode == 0, completed.stdout + completed.stderr
+    head = _run(["git", "-C", str(APP_ROOT.parents[1]), "rev-parse", "--verify", "--quiet", "HEAD"])
+    expected = preset or (head.stdout.strip() if head.returncode == 0 else "unknown")
+    commit_line, args_line = (tmp_path / "c").read_text().splitlines()
+    assert commit_line == expected and args_line.startswith("buildx bake")
+    assert str(APP_ROOT / "docker-bake.hcl") in args_line and f"org.holon.source-commit={expected}" in completed.stdout
+
+
+def test_resolve_source_commit_falls_back_to_unknown_outside_git(tmp_path):
+    (tmp_path / "out").mkdir()
+    env = {**os.environ, "GIT_CEILING_DIRECTORIES": str(tmp_path), "S": str(APP_ROOT / "build_all_images.sh")}
+    completed = _run(["bash", "-c", f'source "$S"; REPO_ROOT="{tmp_path}/out"; resolve_source_commit'], env=env)
+    assert (completed.returncode, completed.stdout) == (0, "unknown\n"), completed.stderr
+
+
+def _reply(stdout: str = "", returncode: int = 0, exc: BaseException | None = None) -> MagicMock:
+    return MagicMock(side_effect=exc or (lambda cmd, **_: subprocess.CompletedProcess(cmd, returncode, stdout, "")))
+
+
+@pytest.mark.parametrize(
+    ("run", "expected"),
+    [
+        (_reply(json.dumps({_LABEL: _NEW_SHA})), _NEW_SHA),
+        (_reply(json.dumps({_LABEL: "unknown"})), None),
+        (_reply("null"), None),
+        (_reply(json.dumps({"other": _NEW_SHA})), None),
+        (_reply(json.dumps({_LABEL: _NEW_SHA}), returncode=1), None),
+        (_reply("{not json"), None),
+        (_reply(exc=OSError("docker missing")), None),
+        (_reply(exc=subprocess.TimeoutExpired(["docker"], 10)), None),
+    ],
+    ids=["sha", "unknown-label", "no-labels", "missing-key", "nonzero-exit", "invalid-json", "os-error", "timeout"],
+)
+def test_read_image_source_commit_reads_only_a_full_sha_label(run, expected):
+    assert preflight_image_commit.read_image_source_commit(_IMAGE, run) == expected and run.call_count == 1
+    assert run.call_args.args[0] == ["docker", "image", "inspect", "--format", "{{json .Config.Labels}}", _IMAGE]
+
+
+def _commit_all(repo: pathlib.Path, message: str = "c") -> str:
+    for args in (["add", "-A"], ["-c", "user.email=t@e.invalid", "-c", "user.name=T", "commit", "-qm", message]):
+        _REAL_RUN(["git", "-C", str(repo), *args], check=True)
+    return _run(["git", "-C", str(repo), "rev-parse", "HEAD"]).stdout.strip()
+
+
+@pytest.fixture
+def engine_repo(tmp_path) -> tuple[pathlib.Path, str]:
+    repo = tmp_path / "engine"
+    files = {"src/x.py": "x = 1\n", "entrypoint/e.sh": "echo\n", "Dockerfile": "FROM x\n", "README.md": ""}
+    for name, text in files.items():
+        (repo / name).parent.mkdir(parents=True, exist_ok=True)
+        (repo / name).write_text(text)
+    _REAL_RUN(["git", "init", "-q", str(repo)], check=True)
+    return repo, _commit_all(repo)
+
+
+def test_host_source_commit_and_build_inputs_changed_since_read_real_git(engine_repo, tmp_path):
+    (repo, commit), changed = engine_repo, preflight_image_commit.build_inputs_changed_since
+    host = preflight_image_commit.host_source_commit
+    assert host(subprocess.run, repo) == commit and host(subprocess.run, tmp_path / "missing") is None
+    assert changed(subprocess.run, repo, commit) is False
+    (repo / "src" / "x.py").write_text("x = 2\n")
+    assert changed(subprocess.run, repo, commit) is True
+    _REAL_RUN(["git", "-C", str(repo), "checkout", "--", "src/x.py"], check=True)
+    (repo / "src" / "new_module.py").write_text("y = 1\n")
+    assert changed(subprocess.run, repo, commit) is True
+    (repo / "src" / "new_module.py").unlink()
+    (repo / "README.md").write_text("engine docs\n")
+    _commit_all(repo)
+    assert changed(subprocess.run, repo, commit) is False and changed(subprocess.run, repo, "f" * 40) is True
+
+
+def _check(repo: pathlib.Path, image_commit: str | None = None, *, stdout: str | None = None, returncode: int = 0):
+    out = json.dumps({_LABEL: image_commit}) if stdout is None else stdout
+    return preflight_image_commit.check_image_source_commit(
+        _IMAGE,
+        lambda c, **kw: subprocess.CompletedProcess(c, returncode, out, "") if c[0] == "docker" else _REAL_RUN(c, **kw),
+        repo,
+    )
+
+
+@pytest.mark.parametrize(
+    ("edit", "stale", "verdict"),
+    [(None, False, "match"), ("README.md", False, "match"), ("src/x.py", True, "differ"), ("old", True, "history")],
+)
+def test_check_image_source_commit_compares_build_inputs(engine_repo, caplog, edit, stale, verdict):
+    repo, image_commit = engine_repo
+    if edit in ("README.md", "src/x.py"):
+        (repo / edit).write_text("edited\n")
+    host_commit = _commit_all(repo) if edit and edit != "old" else image_commit
+    image_commit = _OLD_SHA if edit == "old" else image_commit
+    with caplog.at_level(logging.INFO, logger=preflight_image_commit.__name__):
+        check = _check(repo, image_commit)
+    assert (check.stale, check.image_commit_found, check.host_commit) == (stale, edit != "old", host_commit)
+    assert image_commit in check.describe() and host_commit in check.describe() and verdict in check.describe()
+    assert (image_commit in caplog.text) is (edit == "README.md")
+
+
+@pytest.mark.parametrize(
+    "stdout",
+    [json.dumps({_LABEL: "unknown"}), json.dumps({_LABEL: "abc123"}), json.dumps({"other": "1"}), "null"],
+    ids=["unknown-label", "short-sha", "missing-key", "null-labels"],
+)
+def test_check_image_source_commit_marks_unlabeled_local_image_stale_on_engine_checkout(engine_repo, stdout):
+    check = _check(engine_repo[0], stdout=stdout)
+    assert check is not None and check.stale and check.image_commit is None and not check.image_commit_found
+    assert check.host_commit == engine_repo[1] and engine_repo[1] in check.describe() and _LABEL in check.describe()
+    assert not preflight.matching_statuses(check.describe())
+
+
+def test_check_image_source_commit_skips_failed_inspect_or_a_non_engine_dir(engine_repo, tmp_path, caplog):
+    with caplog.at_level(logging.WARNING, logger=preflight_image_commit.__name__):
+        assert _check(engine_repo[0], stdout="", returncode=1) is None
+    assert _IMAGE in caplog.text
+    (tmp_path / "installed").mkdir()
+    with patch.dict(os.environ, {"GIT_CEILING_DIRECTORIES": str(tmp_path)}):
+        assert _check(tmp_path / "installed", _OLD_SHA) is None and _check(tmp_path / "installed", "unknown") is None
+    assert _check(engine_repo[0] / "src", _OLD_SHA) is None, "a dir nested in another repo is not the engine"
+
+
+_STALE_CHECK = preflight_image_commit.ImageCommitCheck(_IMAGE, _OLD_SHA, _NEW_SHA, build_inputs_changed=True)
+_MATCHING_CHECK = preflight_image_commit.ImageCommitCheck(_IMAGE, _OLD_SHA, _NEW_SHA, build_inputs_changed=False)
+
+
+def _probe_with(check, run, call=lambda: run_preflight_probe("claude-agent", "claude-opus-5-5")):
+    with (
+        patch("sandbox_executor.preflight.shutil.which", return_value="/usr/bin/docker"),
+        patch(_CHECK_PATCH, return_value=check),
+        patch("sandbox_executor.preflight.subprocess.run", run),
+    ):
+        return call()
+
+
+def test_probe_and_flow_gate_refuse_a_stale_image_before_running_the_runner(probe_env, capsys):
+    run = MagicMock()
+    result = _probe_with(_STALE_CHECK, run)
+    assert not result.ok and _OLD_SHA in result.output_excerpt and _NEW_SHA in result.output_excerpt
+    assert "--skip-preflight" in result.hint and preflight_outage.connectivity_reason(result) is None
+    assert not preflight.matching_statuses(result.output_excerpt + result.hint)
+    gate = _probe_with(_STALE_CHECK, run, lambda: preflight_gate("claude-agent", "claude-opus-5-5", sleep=lambda _: 0))
+    stderr = capsys.readouterr().err
+    assert gate is not None and not gate.ok and _OLD_SHA in stderr and _NEW_SHA in stderr
+    assert "Aborting before any branch" in stderr and not run.called
+
+
+@pytest.mark.parametrize("override", ["flag", "env"])
+def test_skip_preflight_is_the_explicit_override_for_a_stale_image(probe_env, monkeypatch, override):
+    if override == "env":
+        monkeypatch.setenv("HOLON_SKIP_PREFLIGHT", "1")
+    with patch(_CHECK_PATCH, return_value=_STALE_CHECK) as check:
+        assert preflight_gate("claude-agent", "claude-opus-5-5", skip=override == "flag") is None
+    check.assert_not_called()
+
+
+@pytest.mark.parametrize("check", [_MATCHING_CHECK, None], ids=["matching-inputs", "unverifiable"])
+def test_probe_with_matching_or_unverifiable_image_runs_the_runner(probe_env, isolated_env_file_dir, check):
+    run = _reply("OK")
+    assert _probe_with(check, run).ok and run.call_args.args[0][:2] == ["docker", "run"]

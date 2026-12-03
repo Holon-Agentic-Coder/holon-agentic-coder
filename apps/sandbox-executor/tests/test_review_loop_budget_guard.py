@@ -1,7 +1,6 @@
 import json
 import os
 import subprocess
-from unittest.mock import patch
 
 import pytest
 from sandbox_executor.review_report import FindingDisposition
@@ -24,21 +23,22 @@ def _seed_with_budget_config(tmp_path, monkeypatch):
     return seed, _real_git(seed, "rev-parse", "HEAD")
 
 
-def _commit_with_budget_edit(seed, head, intent_data, other_change=True):
+def _commit_with_budget_edit(seed, head, intent_data, monkeypatch, other_change=True):
+    from sandbox_executor.entrypoint import review_loop
     from sandbox_executor.entrypoint.review_loop import CommitOptions, _commit_resolution
 
     (seed / BUDGET_CONFIG).write_text('{"default_max_lines": 999}\n', encoding="utf-8")
     if other_change:
         (seed / "fix.py").write_text("fixed code\n", encoding="utf-8")
-    with patch("sandbox_executor.entrypoint.review_loop._verify_before_push", return_value=(True, True, None)):
-        return _commit_resolution(
-            str(seed), "main", 1, (BUDGET_FINDING,), CommitOptions(pre_resolver_head=head, intent_data=intent_data)
-        )
+    monkeypatch.setattr(review_loop, "_verify_before_push", lambda *args, **kwargs: (True, True, None))
+    return _commit_resolution(
+        str(seed), "main", 1, (BUDGET_FINDING,), CommitOptions(pre_resolver_head=head, intent_data=intent_data)
+    )
 
 
 def test_resolver_commit_restores_an_unauthorised_budget_config_change(tmp_path, monkeypatch, capsys):
     seed, head = _seed_with_budget_config(tmp_path, monkeypatch)
-    _updated, new_head, _lint, _tests, err = _commit_with_budget_edit(seed, head, {"branch": "I-1-x"})
+    _updated, new_head, _lint, _tests, err = _commit_with_budget_edit(seed, head, {"branch": "I-1-x"}, monkeypatch)
 
     assert err is None and new_head != head
     assert _real_git(seed, "diff", "--name-only", head, new_head) == "fix.py"
@@ -48,7 +48,7 @@ def test_resolver_commit_restores_an_unauthorised_budget_config_change(tmp_path,
 
 def test_resolver_commit_with_only_a_budget_config_change_reports_the_refusal(tmp_path, monkeypatch):
     seed, head = _seed_with_budget_config(tmp_path, monkeypatch)
-    _updated, new_head, _lint, _tests, err = _commit_with_budget_edit(seed, head, {}, other_change=False)
+    _updated, new_head, _lint, _tests, err = _commit_with_budget_edit(seed, head, {}, monkeypatch, other_change=False)
 
     assert new_head == head
     assert err is not None and "split the module" in err
@@ -58,7 +58,7 @@ def test_resolver_commit_with_only_a_budget_config_change_reports_the_refusal(tm
 def test_resolver_commit_keeps_an_authorised_budget_config_change(tmp_path, monkeypatch):
     seed, head = _seed_with_budget_config(tmp_path, monkeypatch)
     intent = {"module_budget_change": "Maintainer, 2026-11-20: raise the default."}
-    _updated, new_head, _lint, _tests, err = _commit_with_budget_edit(seed, head, intent)
+    _updated, new_head, _lint, _tests, err = _commit_with_budget_edit(seed, head, intent, monkeypatch)
 
     assert err is None
     assert set(_real_git(seed, "diff", "--name-only", head, new_head).splitlines()) == {BUDGET_CONFIG, "fix.py"}

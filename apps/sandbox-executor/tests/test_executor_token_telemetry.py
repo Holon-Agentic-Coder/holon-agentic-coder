@@ -10,11 +10,12 @@ from unittest.mock import MagicMock, patch
 from sandbox_executor.calibration.actual_evidence import measured_tokens
 from sandbox_executor.entrypoint import executor
 from sandbox_executor.ledger import read_merged_rows
-from sandbox_executor.turns import AuthoringOutcome, TokenUsage, TurnResult
+from sandbox_executor.turns import AuthoringOutcome, TokenUsage, ToolCallStats, TurnResult
 
 from tests.executor_fixtures import VALID_NOTES, _cuts_branch, _validate_stub
 
 _TOKEN_ROW_KEYS = ("input_tokens", "output_tokens", "cached_tokens", "tokens")
+_TOOL_CALL_ROW_KEYS = ("tool_call_count", "tool_call_failure_count")
 
 
 def _write_plan_ledger(repo_dir: str) -> None:
@@ -240,6 +241,151 @@ class TestExecutorTokenTelemetry(unittest.TestCase):
         self.assertEqual(merged[1]["input_tokens"], 30)
         self.assertEqual(merged[1]["output_tokens"], 12)
         self.assertEqual(merged[1]["cached_tokens"], 5)
+
+    def test_multi_turn_execution_records_aggregated_tool_call_stats(self) -> None:
+        calls = 0
+
+        def fake_turn(_cmd: list[str], **kwargs: Any) -> TurnResult:
+            nonlocal calls
+            calls += 1
+            notes_path = kwargs["watch_path"]
+            os.makedirs(os.path.dirname(notes_path), exist_ok=True)
+            if calls == 1:
+                with open(notes_path, "w", encoding="utf-8") as handle:
+                    handle.write("# Execution Record: E-1\n\n## Summary\nPartial\n")
+                return TurnResult(
+                    returncode=0,
+                    elapsed_seconds=6.0,
+                    token_usage=TokenUsage(input_tokens=200, output_tokens=50, total_tokens=250),
+                    tool_call_stats=ToolCallStats(tool_call_count=6, tool_call_failure_count=2),
+                )
+            with open(notes_path, "w", encoding="utf-8") as handle:
+                handle.write(VALID_NOTES)
+            return TurnResult(
+                returncode=0,
+                elapsed_seconds=2.0,
+                token_usage=TokenUsage(input_tokens=100, output_tokens=25, total_tokens=125),
+                tool_call_stats=ToolCallStats(tool_call_count=4, tool_call_failure_count=1),
+            )
+
+        with tempfile.TemporaryDirectory(prefix="sandbox_tool_call_test_") as tmp_dir:
+            rows = self._run_executor(tmp_dir, run_turn_side_effect=fake_turn)
+
+        self.assertEqual(calls, 2)
+        self.assertEqual(len(rows), 1)
+        row = rows[0]
+        self.assertEqual(row["tokens"], 375)
+        self.assertEqual(row["tool_call_count"], 10)
+        self.assertEqual(row["tool_call_failure_count"], 3)
+
+    def test_partial_tool_call_stats_omits_none_field(self) -> None:
+        def fake_turn(_cmd: list[str], **kwargs: Any) -> TurnResult:
+            notes_path = kwargs["watch_path"]
+            os.makedirs(os.path.dirname(notes_path), exist_ok=True)
+            with open(notes_path, "w", encoding="utf-8") as handle:
+                handle.write(VALID_NOTES)
+            return TurnResult(
+                returncode=0,
+                elapsed_seconds=2.0,
+                tool_call_stats=ToolCallStats(tool_call_count=4, tool_call_failure_count=None),
+            )
+
+        with tempfile.TemporaryDirectory(prefix="sandbox_tool_call_test_") as tmp_dir:
+            rows = self._run_executor(tmp_dir, run_turn_side_effect=fake_turn)
+
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["tool_call_count"], 4)
+        self.assertNotIn("tool_call_failure_count", rows[0])
+
+    def test_zero_tool_call_counts_are_recorded_as_zero(self) -> None:
+        def fake_turn(_cmd: list[str], **kwargs: Any) -> TurnResult:
+            notes_path = kwargs["watch_path"]
+            os.makedirs(os.path.dirname(notes_path), exist_ok=True)
+            with open(notes_path, "w", encoding="utf-8") as handle:
+                handle.write(VALID_NOTES)
+            return TurnResult(
+                returncode=0,
+                elapsed_seconds=1.0,
+                tool_call_stats=ToolCallStats(tool_call_count=0, tool_call_failure_count=0),
+            )
+
+        with tempfile.TemporaryDirectory(prefix="sandbox_tool_call_test_") as tmp_dir:
+            rows = self._run_executor(tmp_dir, run_turn_side_effect=fake_turn)
+
+        self.assertEqual(len(rows), 1)
+        for key in _TOOL_CALL_ROW_KEYS:
+            self.assertEqual(rows[0][key], 0)
+
+    def test_absent_tool_call_stats_omits_tool_call_keys(self) -> None:
+        def fake_turn(_cmd: list[str], **kwargs: Any) -> TurnResult:
+            notes_path = kwargs["watch_path"]
+            os.makedirs(os.path.dirname(notes_path), exist_ok=True)
+            with open(notes_path, "w", encoding="utf-8") as handle:
+                handle.write(VALID_NOTES)
+            return TurnResult(returncode=0, elapsed_seconds=1.5, tool_call_stats=None)
+
+        with tempfile.TemporaryDirectory(prefix="sandbox_tool_call_test_") as tmp_dir:
+            rows = self._run_executor(tmp_dir, run_turn_side_effect=fake_turn)
+
+        self.assertEqual(len(rows), 1)
+        for key in _TOOL_CALL_ROW_KEYS:
+            self.assertNotIn(key, rows[0])
+
+    def test_non_tool_call_stats_mock_attribute_is_ignored_safely(self) -> None:
+        mocked_outcome = MagicMock()
+        mocked_outcome.first = TurnResult(returncode=0, stdout="OK", stderr="")
+        mocked_outcome.report = None
+        mocked_outcome.breach = None
+        mocked_outcome.follow_up = None
+        mocked_outcome.budget_failure = None
+        mocked_outcome.token_usage = None
+        mocked_outcome.tool_call_stats = MagicMock()
+
+        with tempfile.TemporaryDirectory(prefix="sandbox_tool_call_test_") as tmp_dir:
+            rows = self._run_executor(tmp_dir, supervise_return=mocked_outcome)
+
+        self.assertEqual(len(rows), 1)
+        for key in _TOOL_CALL_ROW_KEYS:
+            self.assertNotIn(key, rows[0])
+
+    def test_recording_tool_call_telemetry_preserves_append_only_ledger_prefix(self) -> None:
+        historical_line = json.dumps(
+            {
+                "entry_type": "summary",
+                "execution_id": "E-000-HIST",
+                "plan_branch": "I-000/P-000/_",
+                "status": "success",
+            }
+        )
+        outcome = AuthoringOutcome(
+            turns=[
+                TurnResult(
+                    returncode=0,
+                    elapsed_seconds=2.0,
+                    tool_call_stats=ToolCallStats(tool_call_count=5, tool_call_failure_count=1),
+                )
+            ]
+        )
+
+        with tempfile.TemporaryDirectory(prefix="sandbox_tool_call_test_") as tmp_dir:
+            ledger_dir = os.path.join(tmp_dir, "holon-knowledge/ledger")
+            os.makedirs(ledger_dir, exist_ok=True)
+            ledger_path = os.path.join(ledger_dir, "executions.jsonl")
+            with open(ledger_path, "w", encoding="utf-8") as handle:
+                handle.write(historical_line + "\n")
+
+            self._run_executor(tmp_dir, supervise_return=outcome)
+
+            with open(ledger_path, encoding="utf-8") as handle:
+                lines = handle.read().splitlines()
+
+            merged = _summary_rows(tmp_dir)
+
+        self.assertEqual(lines[0], historical_line)
+        self.assertEqual(len(merged), 2)
+        self.assertEqual(merged[0]["execution_id"], "E-000-HIST")
+        self.assertEqual(merged[1]["tool_call_count"], 5)
+        self.assertEqual(merged[1]["tool_call_failure_count"], 1)
 
 
 if __name__ == "__main__":

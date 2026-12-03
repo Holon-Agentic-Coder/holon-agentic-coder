@@ -12,7 +12,7 @@ from dataclasses import FrozenInstanceError
 from unittest import mock
 from unittest.mock import MagicMock, patch
 
-from sandbox_executor import turns
+from sandbox_executor import turn_telemetry, turns
 from sandbox_executor.artefacts import EXECUTION_SPEC
 from sandbox_executor.budgets import DEFAULT_TURN_SECONDS, BudgetBreach, StageTimer, TurnBudgets
 from sandbox_executor.cli import _run_docker, run_docker_container
@@ -20,12 +20,15 @@ from sandbox_executor.flow import probe_ci_checks
 from sandbox_executor.turns import (
     AuthoringOutcome,
     TokenUsage,
+    ToolCallStats,
     TurnConfig,
     TurnRequest,
     TurnResult,
     aggregate_token_usage,
+    aggregate_tool_call_stats,
     build_turn_env,
     parse_token_usage,
+    parse_tool_call_stats,
     run_turn,
     silence_window,
     supervise_authoring_turn,
@@ -548,11 +551,13 @@ class TestTurnTokenAndTimingTelemetry(unittest.TestCase):
     def test_turn_result_backward_compatibility_and_frozen_token_usage(self) -> None:
         minimal = TurnResult(returncode=0)
         self.assertIsNone(minimal.token_usage)
+        self.assertIsNone(minimal.tool_call_stats)
         self.assertEqual(minimal.elapsed_seconds, 0.0)
         self.assertFalse(minimal.truncated)
 
         positional = TurnResult(0, "out", "err", None, 4.5, "max_tokens", ("sleep 5",))
         self.assertIsNone(positional.token_usage)
+        self.assertIsNone(positional.tool_call_stats)
         self.assertEqual(positional.elapsed_seconds, 4.5)
         self.assertTrue(positional.truncated)
         self.assertEqual(positional.background_commands, ("sleep 5",))
@@ -560,6 +565,18 @@ class TestTurnTokenAndTimingTelemetry(unittest.TestCase):
         usage = TokenUsage(input_tokens=10, output_tokens=5)
         with self.assertRaises(FrozenInstanceError):
             usage.input_tokens = 20  # type: ignore[misc]
+
+        stats = ToolCallStats(tool_call_count=3, tool_call_failure_count=1)
+        with self.assertRaises(FrozenInstanceError):
+            stats.tool_call_count = 4  # type: ignore[misc]
+
+    def test_turns_reexports_turn_telemetry_symbols(self) -> None:
+        self.assertIs(TokenUsage, turn_telemetry.TokenUsage)
+        self.assertIs(ToolCallStats, turn_telemetry.ToolCallStats)
+        self.assertIs(parse_token_usage, turn_telemetry.parse_token_usage)
+        self.assertIs(aggregate_token_usage, turn_telemetry.aggregate_token_usage)
+        self.assertIs(parse_tool_call_stats, turn_telemetry.parse_tool_call_stats)
+        self.assertIs(aggregate_tool_call_stats, turn_telemetry.aggregate_tool_call_stats)
 
     def test_parse_token_usage_jsonl_nested_usage(self) -> None:
         stdout = (
@@ -851,6 +868,181 @@ class TestTurnTokenAndTimingTelemetry(unittest.TestCase):
             TokenUsage(input_tokens=600, output_tokens=160, cached_tokens=75, total_tokens=760),
         )
         self.assertAlmostEqual(outcome.elapsed_seconds, 14.5)
+
+    def test_parse_tool_call_stats_json_and_containers(self) -> None:
+        cases = [
+            ('{"tool_call_count":8,"tool_call_failure_count":2}', ToolCallStats(8, 2)),
+            ('{"tool_call_stats":{"tool_calls":5,"tool_call_failures":1}}', ToolCallStats(5, 1)),
+            ('{"tool_stats":{"toolCallCount":6,"failed_tool_calls":0}}', ToolCallStats(6, 0)),
+            ('{"stats":{"num_tool_calls":4,"toolErrors":2}}', ToolCallStats(4, 2)),
+            ('{"telemetry":{"toolCalls":9,"failedToolCalls":3}}', ToolCallStats(9, 3)),
+            ('{"metrics":{"tool_call_count":7,"toolCallFailures":1}}', ToolCallStats(7, 1)),
+            ('{"usage":{"input_tokens":100,"tool_call_count":3,"tool_errors":1}}', ToolCallStats(3, 1)),
+            ('INFO runner: {"summary":{"tool_calls":2,"toolCallFailureCount":0}}', ToolCallStats(2, 0)),
+        ]
+        for line, expected in cases:
+            with self.subTest(line=line):
+                self.assertEqual(parse_tool_call_stats(line), expected)
+
+    def test_parse_tool_call_stats_kv_partial_zero_and_latest_wins(self) -> None:
+        self.assertEqual(
+            parse_tool_call_stats("", "summary tool_call_count=11 tool_call_failure_count=2"),
+            ToolCallStats(tool_call_count=11, tool_call_failure_count=2),
+        )
+        self.assertEqual(
+            parse_tool_call_stats("metrics: tool_calls: 4, failed_tool_calls: 0"),
+            ToolCallStats(tool_call_count=4, tool_call_failure_count=0),
+        )
+        self.assertEqual(
+            parse_tool_call_stats('{"tool_call_count":0}'),
+            ToolCallStats(tool_call_count=0, tool_call_failure_count=None),
+        )
+        self.assertEqual(
+            parse_tool_call_stats("tool_errors=0"),
+            ToolCallStats(tool_call_count=None, tool_call_failure_count=0),
+        )
+
+        stdout = '{"tool_call_count":2,"tool_call_failure_count":1}\n{"tool_call_count":5,"tool_call_failure_count":2}\n'
+        stderr = "tool_call_count=9 tool_call_failure_count=3\n"
+        self.assertEqual(
+            parse_tool_call_stats(stdout, stderr),
+            ToolCallStats(tool_call_count=9, tool_call_failure_count=3),
+        )
+        self.assertEqual(
+            parse_tool_call_stats(stdout, "non-telemetry log line\n"),
+            ToolCallStats(tool_call_count=5, tool_call_failure_count=2),
+        )
+
+    def test_parse_tool_call_stats_absent_malformed_and_arrays_return_none(self) -> None:
+        malformed_samples = [
+            "",
+            "plain prose mentioning tool_call_count and tool_call_failure_count",
+            '{"tool_call_stats":{"tool_call_count":3',
+            '{"tool_call_stats":{}}',
+            '{"tool_call_count":-1,"tool_call_failure_count":-2}',
+            '{"tool_call_count":true,"tool_call_failure_count":false}',
+            '{"tool_call_count":"4","tool_call_failure_count":"1"}',
+            '{"tool_call_count":3.5}',
+            '{"tool_calls":[{"name":"bash","args":{"cmd":"ls"}}]}',
+            "tool_calls=[{\"name\":\"bash\"}]",
+            "tool_call_count=-3 tool_call_failure_count=true",
+            'tool_call_count="5" tool_errors=abc',
+        ]
+        for sample in malformed_samples:
+            with self.subTest(sample=sample):
+                self.assertIsNone(parse_tool_call_stats(sample))
+
+    def test_run_turn_tool_call_stats_populated_absent_breach_and_oserror(self) -> None:
+        clock = FakeClock()
+        stdout = b'{"usage":{"input_tokens":50},"tool_call_stats":{"tool_call_count":6,"tool_call_failure_count":1}}\n'
+        proc = self._mock_proc(stdout=stdout)
+        result = run_turn(
+            ["agent"],
+            popen_factory=lambda _cmd, **_kw: proc,
+            clock=clock,
+            sleeper=lambda _: None,
+            tool_sampler=None,
+            child_lister=None,
+        )
+        self.assertEqual(result.tool_call_stats, ToolCallStats(tool_call_count=6, tool_call_failure_count=1))
+
+        absent_proc = self._mock_proc(stdout=b'{"tool_calls":[{"name":"read_file"}]}\n', stderr=b"plain\n")
+        absent = run_turn(
+            ["agent"],
+            popen_factory=lambda _cmd, **_kw: absent_proc,
+            clock=clock,
+            sleeper=lambda _: None,
+            tool_sampler=None,
+            child_lister=None,
+        )
+        self.assertIsNone(absent.tool_call_stats)
+
+        stream = TickStream()
+        h = Harness(exit_at=None, stdout=stream)
+        h.on_tick = lambda now: stream.feed(b'{"tool_call_count":4,"tool_call_failure_count":1}\n') if now == 1 else None
+        breached = h.run(turn=60, stall=30)
+        self.assertIsNotNone(breached.breach)
+        self.assertEqual(breached.tool_call_stats, ToolCallStats(tool_call_count=4, tool_call_failure_count=1))
+
+        def failing_popen(_cmd: list[str], **_kw: object) -> MagicMock:
+            raise OSError("missing binary")
+
+        spawn_failed = run_turn(
+            ["missing-agent"],
+            popen_factory=failing_popen,
+            clock=clock,
+            sleeper=lambda _: None,
+            tool_sampler=None,
+            child_lister=None,
+        )
+        self.assertEqual(spawn_failed.returncode, 127)
+        self.assertIsNone(spawn_failed.tool_call_stats)
+
+    def test_aggregate_and_authoring_outcome_tool_call_stats(self) -> None:
+        self.assertIsNone(AuthoringOutcome().tool_call_stats)
+        self.assertIsNone(aggregate_tool_call_stats([None, ToolCallStats()]))
+
+        multi = AuthoringOutcome(
+            turns=[
+                TurnResult(returncode=0, tool_call_stats=ToolCallStats(tool_call_count=5, tool_call_failure_count=1)),
+                TurnResult(returncode=0, tool_call_stats=ToolCallStats(tool_call_count=3, tool_call_failure_count=2)),
+            ]
+        )
+        self.assertEqual(multi.tool_call_stats, ToolCallStats(tool_call_count=8, tool_call_failure_count=3))
+
+        mixed = AuthoringOutcome(
+            turns=[
+                TurnResult(returncode=0, tool_call_stats=ToolCallStats(tool_call_count=0, tool_call_failure_count=None)),
+                TurnResult(returncode=0, tool_call_stats=None),
+                TurnResult(returncode=0, tool_call_stats=ToolCallStats(tool_call_count=0, tool_call_failure_count=None)),
+            ]
+        )
+        self.assertEqual(mixed.tool_call_stats, ToolCallStats(tool_call_count=0, tool_call_failure_count=None))
+
+    def test_supervise_authoring_turn_aggregates_tool_call_stats_across_followup(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            notes_rel = "executions/E-2.md"
+            notes_path = os.path.join(tmp_dir, notes_rel)
+            os.makedirs(os.path.dirname(notes_path), exist_ok=True)
+            calls = 0
+
+            def fake_run(_cmd: list[str], **_kwargs: object) -> TurnResult:
+                nonlocal calls
+                calls += 1
+                if calls == 1:
+                    with open(notes_path, "w", encoding="utf-8") as handle:
+                        handle.write("# Execution Record: E-2\n\n## Summary\nPartial\n")
+                    return TurnResult(
+                        returncode=0,
+                        elapsed_seconds=9.0,
+                        tool_call_stats=ToolCallStats(tool_call_count=7, tool_call_failure_count=2),
+                    )
+                with open(notes_path, "w", encoding="utf-8") as handle:
+                    handle.write(
+                        "# Execution Record: E-2\n\n## Summary\nDone\n\n## Actual Metrics\n"
+                        "| metric | value |\n| --- | --- |\n| success_actual | 1.0 |\n\n"
+                        "## Steps Executed\n- Step 1\n\n## Tests Run\n- pytest\n"
+                    )
+                return TurnResult(
+                    returncode=0,
+                    elapsed_seconds=2.0,
+                    tool_call_stats=ToolCallStats(tool_call_count=3, tool_call_failure_count=0),
+                )
+
+            outcome = supervise_authoring_turn(
+                lambda text: ["agent", text],
+                "initial prompt",
+                artefact_path=notes_path,
+                artefact_rel=notes_rel,
+                spec=EXECUTION_SPEC,
+                stage="execute",
+                turn_budgets=TurnBudgets(turn_seconds=60.0, stall_seconds=30.0),
+                stage_timer=StageTimer("execute", 300.0, clock=FakeClock()),
+                run=fake_run,
+            )
+
+        self.assertEqual(outcome.follow_up, "reprompt")
+        self.assertEqual(outcome.tool_call_stats, ToolCallStats(tool_call_count=10, tool_call_failure_count=2))
 
 
 if __name__ == "__main__":

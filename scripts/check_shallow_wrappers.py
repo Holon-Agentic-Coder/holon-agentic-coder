@@ -4,15 +4,22 @@ from __future__ import annotations
 import argparse
 import ast
 import json
+import os
 import sys
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-DEFAULT_SCAN_ROOT = REPO_ROOT / "apps" / "sandbox-executor" / "src" / "sandbox_executor"
+DEFAULT_SCAN_ROOT = REPO_ROOT / "apps" / "sandbox-executor" / "src"
+DEFAULT_SCAN_ROOTS: tuple[Path, ...] = (
+    REPO_ROOT / "apps" / "sandbox-executor" / "src",
+    REPO_ROOT / "scripts",
+    REPO_ROOT / "integration_test",
+)
 MAX_WRAPPER_LINES = 5
-DEFAULT_MAX_WRAPPER_COUNT = 298
-DEFAULT_MAX_WRAPPER_RATIO = 0.0884
+DEFAULT_MAX_WRAPPER_COUNT = 332
+DEFAULT_MAX_WRAPPER_RATIO = 0.0845
 
 _EXCLUDED_DECORATORS = frozenset(
     {
@@ -97,10 +104,6 @@ def _dotted_name(expr: ast.expr) -> str:
     return ""
 
 
-def _has_excluded_decorator(node: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
-    return any(_dotted_name(decorator) in _EXCLUDED_DECORATORS for decorator in node.decorator_list)
-
-
 def _strip_docstring(body: list[ast.stmt]) -> list[ast.stmt]:
     if (
         body
@@ -128,18 +131,12 @@ def _is_forwarding_expr(expr: ast.expr) -> bool:
     return False
 
 
-def _is_expr_call_statement(stmt: ast.Expr) -> bool:
-    value = stmt.value
-    if isinstance(value, ast.Call):
-        return True
-    return isinstance(value, ast.Await) and isinstance(value.value, ast.Call)
-
-
 def _is_shallow_wrapper(node: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
-    if node.end_lineno is None or _has_excluded_decorator(node):
+    if node.end_lineno is None or any(
+        _dotted_name(decorator) in _EXCLUDED_DECORATORS for decorator in node.decorator_list
+    ):
         return False
-    line_count = node.end_lineno - node.lineno + 1
-    if not 1 <= line_count <= MAX_WRAPPER_LINES:
+    if not 1 <= node.end_lineno - node.lineno + 1 <= MAX_WRAPPER_LINES:
         return False
     statements = _strip_docstring(node.body)
     if len(statements) != 1 or _is_stub_statement(statements[0]):
@@ -148,17 +145,46 @@ def _is_shallow_wrapper(node: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
     if isinstance(stmt, ast.Return):
         return stmt.value is not None and _is_forwarding_expr(stmt.value)
     if isinstance(stmt, ast.Expr):
-        return _is_expr_call_statement(stmt)
+        value = stmt.value
+        return isinstance(value, ast.Call) or (isinstance(value, ast.Await) and isinstance(value.value, ast.Call))
     return False
 
 
-def scan_file(path: Path, root: Path) -> tuple[int, list[WrapperFinding]]:
+def _display_path(path: Path, root: Path, base_root: Path | None) -> str:
+    if base_root is not None:
+        try:
+            return path.relative_to(base_root).as_posix()
+        except ValueError:
+            pass
+    return path.relative_to(root).as_posix()
+
+
+def _resolve_display_base(roots: Sequence[Path], base_root: Path | None) -> Path | None:
+    if base_root is not None:
+        return base_root
+    if len(roots) <= 1:
+        return roots[0] if roots else None
+    try:
+        return Path(os.path.commonpath([root.resolve() for root in roots]))
+    except ValueError:
+        return None
+
+
+def resolve_default_scan_roots(roots: Sequence[Path] = DEFAULT_SCAN_ROOTS) -> tuple[Path, ...]:
+    existing = tuple(root for root in roots if root.is_dir())
+    if not existing:
+        joined = ", ".join(str(root) for root in roots)
+        raise FileNotFoundError(f"No default scan roots exist as directories: {joined}")
+    return existing
+
+
+def scan_file(path: Path, root: Path, base_root: Path | None = None) -> tuple[int, list[WrapperFinding]]:
     try:
         source = path.read_text(encoding="utf-8")
         tree = ast.parse(source, filename=str(path))
     except (OSError, UnicodeDecodeError, SyntaxError):
         return 0, []
-    rel_path = path.relative_to(root).as_posix()
+    rel_path = _display_path(path, root, base_root)
     total_functions = 0
     findings: list[WrapperFinding] = []
     for node in ast.walk(tree):
@@ -179,27 +205,55 @@ def scan_file(path: Path, root: Path) -> tuple[int, list[WrapperFinding]]:
     return total_functions, findings
 
 
+def scan_directories(
+    roots: Sequence[Path], base_root: Path | None = None
+) -> tuple[int, int, tuple[WrapperFinding, ...]]:
+    for root in roots:
+        if not root.exists():
+            raise FileNotFoundError(f"Scan root does not exist: {root}")
+        if not root.is_dir():
+            raise NotADirectoryError(f"Scan root is not a directory: {root}")
+    display_base = _resolve_display_base(roots, base_root)
+    seen: set[Path] = set()
+    entries: list[tuple[str, Path, Path]] = []
+    for root in roots:
+        for path in root.rglob("*.py"):
+            if not path.is_file():
+                continue
+            resolved = path.resolve()
+            if resolved in seen:
+                continue
+            seen.add(resolved)
+            entries.append((_display_path(path, root, display_base), path, root))
+    entries.sort(key=lambda item: item[0])
+    total_functions = 0
+    all_findings: list[WrapperFinding] = []
+    for _, path, root in entries:
+        file_functions, file_findings = scan_file(path, root, display_base)
+        total_functions += file_functions
+        all_findings.extend(file_findings)
+    return len(entries), total_functions, tuple(all_findings)
+
+
 def scan_directory(root: Path) -> tuple[int, int, tuple[WrapperFinding, ...]]:
     if not root.exists():
         raise FileNotFoundError(f"Scan root does not exist: {root}")
     if not root.is_dir():
         raise NotADirectoryError(f"Scan root is not a directory: {root}")
-    files = sorted(path for path in root.rglob("*.py") if path.is_file())
-    total_functions = 0
-    all_findings: list[WrapperFinding] = []
-    for path in files:
-        file_functions, file_findings = scan_file(path, root)
-        total_functions += file_functions
-        all_findings.extend(file_findings)
-    return len(files), total_functions, tuple(all_findings)
+    return scan_directories((root,), base_root=root)
 
 
 def evaluate_ratchet(
-    root: Path,
+    root: Path | Sequence[Path],
     max_count: int = DEFAULT_MAX_WRAPPER_COUNT,
     max_ratio: float = DEFAULT_MAX_WRAPPER_RATIO,
+    *,
+    base_root: Path | None = None,
 ) -> RatchetReport:
-    files_scanned, total_functions, wrappers = scan_directory(root)
+    if isinstance(root, Path):
+        files_scanned, total_functions, wrappers = scan_directory(root)
+    else:
+        files_scanned, total_functions, wrappers = scan_directories(root, base_root=base_root)
     return RatchetReport(
         files_scanned=files_scanned,
         total_functions=total_functions,
@@ -211,7 +265,7 @@ def evaluate_ratchet(
 
 def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Enforce the shallow pass-through wrapper ratchet.")
-    parser.add_argument("--root", type=Path, default=DEFAULT_SCAN_ROOT)
+    parser.add_argument("--root", action="append", type=Path, dest="roots", default=None)
     parser.add_argument("--max-count", type=int, default=DEFAULT_MAX_WRAPPER_COUNT)
     parser.add_argument("--max-ratio", type=float, default=DEFAULT_MAX_WRAPPER_RATIO)
     parser.add_argument("--json", action="store_true", dest="as_json")
@@ -232,15 +286,32 @@ def _emit_failure(report: RatchetReport) -> None:
         )
 
 
+def _resolve_cli_roots(explicit_roots: list[Path] | None) -> tuple[Path | Sequence[Path], Path | None] | None:
+    if explicit_roots is None:
+        try:
+            return resolve_default_scan_roots(), REPO_ROOT
+        except FileNotFoundError as exc:
+            print(f"Shallow wrapper ratchet error: {exc}", file=sys.stderr)
+            return None
+    for root in explicit_roots:
+        if not root.is_dir():
+            print(
+                f"Shallow wrapper ratchet error: scan root does not exist or is not a directory: {root}",
+                file=sys.stderr,
+            )
+            return None
+    if len(explicit_roots) == 1:
+        return explicit_roots[0], None
+    return explicit_roots, None
+
+
 def main(argv: list[str] | None = None) -> int:
     args = _parse_args(argv)
-    if not args.root.is_dir():
-        print(
-            f"Shallow wrapper ratchet error: scan root does not exist or is not a directory: {args.root}",
-            file=sys.stderr,
-        )
+    resolved = _resolve_cli_roots(args.roots)
+    if resolved is None:
         return 1
-    report = evaluate_ratchet(args.root, max_count=args.max_count, max_ratio=args.max_ratio)
+    target, base_root = resolved
+    report = evaluate_ratchet(target, max_count=args.max_count, max_ratio=args.max_ratio, base_root=base_root)
     if args.as_json:
         print(json.dumps(report.to_dict(), indent=2))
         return 0 if report.passed else 1

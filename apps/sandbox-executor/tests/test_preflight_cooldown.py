@@ -7,7 +7,7 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
-from sandbox_executor import preflight, preflight_cooldown, preflight_result
+from sandbox_executor import preflight, preflight_cooldown, preflight_image_commit, preflight_result
 from sandbox_executor.cli.preflight import preflight_gate
 from sandbox_executor.preflight import PreflightStatus, run_preflight_probe
 from sandbox_executor.preflight_cooldown import (
@@ -40,6 +40,7 @@ def isolated_cooldown_home(monkeypatch, tmp_path):
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-cooldown-secret-token")
     monkeypatch.delenv("CLAUDE_CODE_OAUTH_TOKEN", raising=False)
     monkeypatch.setattr(preflight, "DEFAULT_RETRY_DELAY_SECONDS", 0.0)
+    monkeypatch.setattr(preflight_image_commit, "check_image_source_commit", lambda *_args, **_kwargs: None)
     return tmp_path
 
 

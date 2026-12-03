@@ -140,27 +140,7 @@ def _untrusted(run: RunRef) -> ChainResult | None:
     return None
 
 
-def _visit(client: GateClient, run: RunRef, query: JobQuery) -> ChainResult | None:
-    """Return the walk's result at ``run``, or ``None`` when the gate skipped the job there and the walk goes on."""
-    where = f"run {run.run_number}"
-    untrusted = _untrusted(run)
-    if untrusted is not None:
-        return untrusted
-    job = match_job(list_jobs(client, run.run_id), query.job_name, query.os_name)
-    if job is None:
-        return ChainResult(None, RULE_PREVIOUS_RUN_MISSING, f"no single matching job in {where}")
-    kind = classify_job(job)
-    if kind == REAL_SUCCESS:
-        return ChainResult(run.head_sha, RULE_PREVIOUS_RUN_SUCCEEDED, where)
-    if kind == UNVERIFIED:
-        return ChainResult(None, RULE_PREVIOUS_RUN_UNVERIFIED, f"no '{FULL_RUN_STEP}' step in {where}")
-    if kind == NOT_SUCCESSFUL:
-        outcome = job.get("conclusion") or job.get("status") or "unknown"
-        return ChainResult(None, RULE_PREVIOUS_RUN_NOT_SUCCESSFUL, f"{outcome} in {where}")
-    return None
-
-
-def find_real_success(client: GateClient, query: JobQuery) -> ChainResult:
+def find_real_success(client: GateClient, query: JobQuery, walk_cancelled: bool = False) -> ChainResult:
     """Walk from the newest earlier run back through gate-skipped jobs to the real success of the queried job.
 
     The newest earlier run must be on ``query.target_sha``. At most ``MAX_CHAIN_HOPS`` runs are visited. The result
@@ -172,13 +152,7 @@ def find_real_success(client: GateClient, query: JobQuery) -> ChainResult:
         return ChainResult(None, RULE_PREVIOUS_RUN_MISSING, "no earlier run of this workflow on the branch")
     if runs[0].head_sha != query.target_sha:
         return ChainResult(None, RULE_PREVIOUS_RUN_MISSING, f"run {runs[0].run_number} is on another commit")
-    for run in runs[:MAX_CHAIN_HOPS]:
-        result = _visit(client, run, query)
-        if result is not None:
-            return result
-    if len(runs) > MAX_CHAIN_HOPS:
-        return ChainResult(None, RULE_CHAIN_TOO_LONG, f"the newest {MAX_CHAIN_HOPS} runs were all skipped")
-    return ChainResult(None, RULE_PREVIOUS_RUN_MISSING, "only gate-skipped runs on the branch")
+    return _walk_runs(client, runs, query, walk_cancelled)[0]
 
 
 @dataclass(frozen=True)
@@ -260,19 +234,14 @@ def _visit_or_cancelled(client: GateClient, run: RunRef, query: JobQuery) -> tup
     return ChainResult(None, RULE_PREVIOUS_RUN_NOT_SUCCESSFUL, f"{outcome} in {where}"), _is_cancelled_job(job)
 
 
-def find_real_success_for_merge_chain(
-    client: GateClient, query: JobQuery, start_shas: Collection[str]
+def _walk_runs(
+    client: GateClient, runs: Sequence[RunRef], query: JobQuery, walk_cancelled: bool
 ) -> tuple[ChainResult, bool]:
-    runs = list_earlier_runs(client, query.workflow_file, query.branch, query.run_number)
-    if not runs:
-        return ChainResult(None, RULE_PREVIOUS_RUN_MISSING, "no earlier run of this workflow on the branch"), False
-    if runs[0].head_sha not in set(start_shas) | {query.target_sha}:
-        return ChainResult(None, RULE_PREVIOUS_RUN_MISSING, f"run {runs[0].run_number} is on another commit"), False
     walked_cancelled = False
     first_cancelled: ChainResult | None = None
     for run in runs[:MAX_CHAIN_HOPS]:
         result, cancelled = _visit_or_cancelled(client, run, query)
-        if cancelled:
+        if walk_cancelled and cancelled:
             walked_cancelled = True
             first_cancelled = first_cancelled or result
             continue
@@ -286,3 +255,14 @@ def find_real_success_for_merge_chain(
     if first_cancelled is not None:
         return first_cancelled, True
     return ChainResult(None, RULE_PREVIOUS_RUN_MISSING, "only gate-skipped runs on the branch"), False
+
+
+def find_real_success_for_merge_chain(
+    client: GateClient, query: JobQuery, start_shas: Collection[str]
+) -> tuple[ChainResult, bool]:
+    runs = list_earlier_runs(client, query.workflow_file, query.branch, query.run_number)
+    if not runs:
+        return ChainResult(None, RULE_PREVIOUS_RUN_MISSING, "no earlier run of this workflow on the branch"), False
+    if runs[0].head_sha not in set(start_shas) | {query.target_sha}:
+        return ChainResult(None, RULE_PREVIOUS_RUN_MISSING, f"run {runs[0].run_number} is on another commit"), False
+    return _walk_runs(client, runs, query, True)

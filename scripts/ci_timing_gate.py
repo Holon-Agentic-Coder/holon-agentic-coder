@@ -1,44 +1,4 @@
 #!/usr/bin/env python3
-"""CI timing regression gate for the GitHub Actions workflows.
-
-Every CI job takes a timestamp in its first step and calls this script in its last steps.
-
-- ``record`` mode (pushes to ``main`` and manual dispatches) writes the job's wall-clock duration, job name, runner OS
-  and, for test jobs, the test time and pytest's per-test durations from a JUnit XML report to a JSON record. The
-  workflow uploads that record as an artefact named ``ci-timing-<workflow>-<job>-<os>`` once the job has succeeded on
-  ``main``.
-- ``compare`` mode (pull requests) fetches the last N records for the same artefact name from successful ``main`` runs
-  and fails the job only when its duration exceeds the baseline median by more than the relative tolerance AND by more
-  than the minimum absolute delta. Test jobs also print the tests whose time grew the most (the per-test report of
-  ``scripts/ci_timing_noise.py``); that report never fails a job on its own.
-
-A job with a JUnit report is judged on its test time, not on wall clock, so runner start-up, checkout and dependency
-install do not count: the report's suite time ("suite test time"), or the sum of its test case times when it has none
-("summed test time"). The record stores it in the optional keys ``test_seconds`` and ``test_seconds_source`` (``suite``
-or ``sum``) next to the seven original keys; a record without them still loads. The two kinds differ by a factor of 2
-to 4 under ``pytest -n auto`` and are never compared with each other: when a baseline record lacks the run's kind of
-test time, the relative check falls back to wall clock for that run and the verdict line says so.
-
-Both modes fail above an absolute ceiling, which no label can override. While fewer than N baseline records exist (cold
-start) the relative check is skipped with a notice. The ``timing-regression-accepted`` pull-request label turns a
-relative failure into a visible warning.
-
-In ``compare`` mode a breached limit of a test job is judged again with the per-test times (``rejudge`` in
-``scripts/ci_timing_noise.py``). The breach is runner variance only when the slowdown is spread across the suite and
-the median per-test ratio accounts for it, that is the judged value divided by that ratio is back inside the limit:
-the job then passes with a warning that prints the evidence, also above the ceiling. A slowdown concentrated in
-specific tests fails and names them with their times before and after. A slowdown the ratio does not account for, or
-one without enough per-test data, leaves the breach standing and the line says why. A value above the ceiling is held
-to the relative check as well: when the ratio accounts for the ceiling breach only, the relative verdict is the outcome,
-a failure that the label can accept.
-
-Defaults (N = 5, tolerance 50 %, minimum delta 120 s, ceiling 600 s) were calibrated against real ``main`` runs; the
-workflows spell every threshold out as a flag, so any change is a committed edit to a workflow file.
-
-The script uses the standard library only and keeps Python 3.9 syntax, so runners need no set-up step. Network and
-artefact access sit behind injectable functions; a failed fetch degrades to cold start with a warning.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -59,7 +19,7 @@ from dataclasses import dataclass, field
 try:
     from scripts import ci_timing_noise as noise
     from scripts.ci_timing_noise import Breach, Verdict
-except ImportError:  # run as a script file: only scripts/ itself is on sys.path
+except ImportError:  # why: running as a script file puts only scripts/ on sys.path
     import ci_timing_noise as noise
     from ci_timing_noise import Breach, Verdict
 
@@ -72,8 +32,6 @@ BASELINE_BRANCH = "main"
 
 @dataclass(frozen=True)
 class TimingRecord:
-    """One job's measured duration, plus per-test durations and the test time (with its kind) for test jobs."""
-
     job: str
     os: str
     workflow: str
@@ -85,7 +43,6 @@ class TimingRecord:
     test_seconds_source: str = ""
 
     def to_json(self) -> dict[str, object]:
-        """Return the record as a JSON-serialisable mapping; the test time keys appear only when it was measured."""
         data: dict[str, object] = {
             "job": self.job,
             "os": self.os,
@@ -101,7 +58,6 @@ class TimingRecord:
 
     @classmethod
     def from_json(cls, data: dict[str, object]) -> TimingRecord:
-        """Build a record from its JSON mapping, raising ``KeyError`` or ``ValueError`` when it is malformed."""
         tests = data.get("tests") or {}
         if not isinstance(tests, dict):
             raise ValueError("record 'tests' is not a mapping")
@@ -119,7 +75,6 @@ class TimingRecord:
         )
 
     def judged(self) -> tuple[float, str]:
-        """Return the value the ceiling applies to and its kind: test time when measured, otherwise wall clock."""
         if self.test_seconds is None:
             return self.duration, ""
         return self.test_seconds, self.test_seconds_source
@@ -127,8 +82,6 @@ class TimingRecord:
 
 @dataclass(frozen=True)
 class Thresholds:
-    """The gate's configurable limits."""
-
     runs: int = 5
     tolerance: float = 0.5
     min_delta: float = 120.0
@@ -137,27 +90,17 @@ class Thresholds:
 
 @dataclass(frozen=True)
 class Judged:
-    """What a compare run is judged on; a kind is ``suite`` or ``sum`` for test time and empty for job wall clock."""
-
     ceiling_seconds: float
     ceiling_kind: str = ""
     relative_kind: str = ""
-    note: str = ""  # a clause for the verdict line when the relative check fell back to wall clock
+    note: str = ""
 
 
 def artefact_name(workflow: str, job: str, os_name: str) -> str:
-    """Return the artefact name that keys records by workflow, job and runner OS."""
     return f"ci-timing-{workflow}-{job}-{os_name}"
 
 
 def read_junit(path: str) -> tuple[dict[str, float], float | None, str]:
-    """Return the per-test times, the test time and its kind from one parse of a JUnit XML report.
-
-    Per-test times map ``classname::name`` to seconds for every ``testcase``: a missing or empty ``time`` attribute
-    counts as zero and repeated ids keep the largest time. Test time is the summed ``time`` of the top-level suites
-    (kind ``suite``; nested suites are ignored) when each has a plain decimal one above zero, otherwise the sum of the
-    per-test times (kind ``sum``); a report with neither has no test time.
-    """
     root = ET.parse(path).getroot()
     times: dict[str, float] = {}
     for case in root.iter("testcase"):
@@ -172,26 +115,22 @@ def read_junit(path: str) -> tuple[dict[str, float], float | None, str]:
 
 
 def parse_junit(path: str) -> dict[str, float]:
-    """Map ``classname::name`` to seconds for every ``testcase`` in a JUnit XML report (see ``read_junit``)."""
     return read_junit(path)[0]
 
 
 def rolling_median(values: Sequence[float]) -> float | None:
-    """Return the median of ``values``, or ``None`` when there are none."""
     if not values:
         return None
     return float(statistics.median(values))
 
 
 def exceeds_relative(duration: float, median: float, thresholds: Thresholds) -> bool:
-    """Return true only when ``duration`` exceeds ``median`` by both the tolerance and the minimum delta."""
     over_tolerance = duration > median * (1 + thresholds.tolerance)
     over_delta = duration - median > thresholds.min_delta
     return over_tolerance and over_delta
 
 
 def check_ceiling(duration: float, thresholds: Thresholds, kind: str = "") -> Verdict | None:
-    """Return a failing verdict when ``duration``, a value of measure ``kind``, is above the ceiling, else ``None``."""
     if duration <= thresholds.ceiling:
         return None
     words = noise.over_ceiling(noise.took(duration, kind), thresholds.ceiling)
@@ -205,15 +144,6 @@ def evaluate(
     override: bool,
     judged: Judged | None = None,
 ) -> Verdict:
-    """Apply the decision rules in order: ceiling, cold start, relative check, label override.
-
-    ``duration`` and ``baselines`` are job wall clock, and so is the ceiling value, unless ``judged`` says otherwise.
-    The ceiling is held against no baseline record, so its line never carries the wall-clock fallback note. A relative
-    breach records the value above which the check fails: the larger of its two thresholds over the median.
-
-    A ceiling breach decides the verdict whatever the relative check says. When the relative check is breached too,
-    its verdict is kept beneath the ceiling one, so that forgiving the ceiling as runner variance leaves it standing.
-    """
     judged = judged or Judged(duration)
     ceiling = check_ceiling(judged.ceiling_seconds, thresholds, judged.ceiling_kind)
     if len(baselines) < thresholds.runs:
@@ -235,32 +165,30 @@ def evaluate(
 
 
 def build_request(url: str, token: str) -> urllib.request.Request:
-    """Return a GitHub API request; the token is unredirected, so it never reaches the artefact storage host."""
     request = urllib.request.Request(url)
     request.add_header("Accept", "application/vnd.github+json")
     request.add_header("X-GitHub-Api-Version", "2022-11-28")
     if token:
+        # why: unredirected header keeps the GitHub token from leaking to the artefact storage host
         request.add_unredirected_header("Authorization", f"Bearer {token}")
     return request
 
 
 def default_opener(request: urllib.request.Request) -> bytes:
-    """Perform ``request`` with a bounded timeout and return the response body."""
     with urllib.request.urlopen(request, timeout=REQUEST_TIMEOUT_SECONDS) as response:
         return response.read()
 
 
 def read_record_zip(payload: bytes) -> TimingRecord:
-    """Read ``record.json`` from an artefact zip archive held in memory."""
     with zipfile.ZipFile(io.BytesIO(payload)) as archive:
         return TimingRecord.from_json(json.loads(archive.read(RECORD_FILE)))
 
 
 def is_main_artefact(item: dict[str, object]) -> bool:
-    """Return true for an unexpired artefact from a ``main`` run of this repository, never from a fork's ``main``."""
     run = item.get("workflow_run") or {}
     if item.get("expired") or not isinstance(run, dict) or run.get("head_branch") != BASELINE_BRANCH:
         return False
+    # why: matching head and base repository ids rejects artefacts from a fork's main branch
     return run.get("head_repository_id") is not None and run.get("head_repository_id") == run.get("repository_id")
 
 
@@ -271,7 +199,6 @@ def fetch_baseline(
     token: str,
     opener: Callable[[urllib.request.Request], bytes] = default_opener,
 ) -> list[TimingRecord]:
-    """Return up to ``runs`` records from unexpired ``main`` artefacts called ``name``, newest first."""
     url = f"{API_ROOT}/repos/{repo}/actions/artifacts?name={name}&per_page=100"
     listing = json.loads(opener(build_request(url, token)))
     candidates = [item for item in listing.get("artifacts", []) if is_main_artefact(item)]
@@ -279,9 +206,7 @@ def fetch_baseline(
     return [read_record_zip(opener(build_request(item["archive_download_url"], token))) for item in candidates[:runs]]
 
 
-# Every stdlib failure reachable from fetching and parsing the baseline: network and timeout (OSError),
-# truncated or malformed HTTP responses (HTTPException), broken or truncated archives (BadZipFile, zlib.error,
-# EOFError, RuntimeError for encrypted or unsupported members) and malformed JSON payloads (the rest).
+# why: stdlib fetch/parse errors (including RuntimeError on bad zip members) degrade cleanly to cold start
 FETCH_ERRORS: tuple[type[BaseException], ...] = (
     OSError,
     http.client.HTTPException,
@@ -297,7 +222,6 @@ FETCH_ERRORS: tuple[type[BaseException], ...] = (
 
 
 def safe_fetch(fetcher: Callable[[], list[TimingRecord]]) -> tuple[list[TimingRecord], list[str]]:
-    """Run ``fetcher``; on any fetch or parse error return no records and a warning (cold start)."""
     try:
         return fetcher(), []
     except FETCH_ERRORS as exc:
@@ -307,7 +231,6 @@ def safe_fetch(fetcher: Callable[[], list[TimingRecord]]) -> tuple[list[TimingRe
 
 
 def build_parser() -> argparse.ArgumentParser:
-    """Return the command-line parser."""
     parser = argparse.ArgumentParser(description="Record or compare CI job durations against main.")
     parser.add_argument("mode", choices=["record", "compare"], help="record on main, compare on pull requests")
     parser.add_argument("--workflow", required=True, help="workflow file stem, for example test-unit")
@@ -331,7 +254,6 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def load_tests(path: str) -> tuple[tuple[dict[str, float], float | None, str], list[str]]:
-    """Read the JUnit report at ``path``; a missing or broken report yields no tests, no test time and a warning."""
     if not path:
         return ({}, None, ""), []
     try:
@@ -342,7 +264,6 @@ def load_tests(path: str) -> tuple[tuple[dict[str, float], float | None, str], l
 
 
 def measure(args: argparse.Namespace, clock: Callable[[], float]) -> tuple[TimingRecord, list[str]]:
-    """Build the current job's record and any warnings raised while reading its JUnit report."""
     (tests, test_seconds, source), warnings = load_tests(args.junit)
     record = TimingRecord(
         job=args.job,
@@ -363,12 +284,10 @@ def measure(args: argparse.Namespace, clock: Callable[[], float]) -> tuple[Timin
 
 
 def thresholds_from(args: argparse.Namespace) -> Thresholds:
-    """Return the thresholds given on the command line."""
     return Thresholds(runs=args.runs, tolerance=args.tolerance, min_delta=args.min_delta, ceiling=args.ceiling)
 
 
 def run_record(args: argparse.Namespace, clock: Callable[[], float]) -> Verdict:
-    """Write the record for this job and enforce the ceiling on its test time, or on wall clock without one."""
     record, warnings = measure(args, clock)
     summary = (
         f"Recorded {artefact_name(record.workflow, record.job, record.os)}: {record.duration:.0f} s, "
@@ -382,12 +301,6 @@ def run_record(args: argparse.Namespace, clock: Callable[[], float]) -> Verdict:
 
 
 def judged_values(record: TimingRecord, window: Sequence[TimingRecord]) -> tuple[float, list[float], Judged]:
-    """Choose what a compare run is judged on: the relative value, its baseline values and the ``Judged`` words.
-
-    The ceiling takes the run's test time when it has one. The relative check takes test time only when every record of
-    the baseline ``window`` carries the same kind of it; otherwise it falls back to wall clock, with a note in the
-    verdict line when the run has test time.
-    """
     seconds, kind = record.judged()
     lacking = sum(1 for baseline in window if baseline.judged()[1] != kind)
     if not lacking:
@@ -397,7 +310,6 @@ def judged_values(record: TimingRecord, window: Sequence[TimingRecord]) -> tuple
 
 
 def write_step_summary(lines: Sequence[str]) -> None:
-    """Append ``lines`` to the job summary when ``GITHUB_STEP_SUMMARY`` is set."""
     path = os.environ.get("GITHUB_STEP_SUMMARY")
     if not path:
         return
@@ -410,7 +322,6 @@ def run_compare(
     clock: Callable[[], float],
     fetcher: Callable[[str, str, int], list[TimingRecord]],
 ) -> Verdict:
-    """Compare this job with ``main``; a test job has a breach judged again and gets the per-test report."""
     record, warnings = measure(args, clock)
     thresholds = thresholds_from(args)
     name = artefact_name(record.workflow, record.job, record.os)
@@ -429,7 +340,6 @@ def run_compare(
 
 
 def github_fetcher(repo: str, name: str, runs: int) -> list[TimingRecord]:
-    """Fetch baseline records from the GitHub API with the token in ``GITHUB_TOKEN``."""
     return fetch_baseline(repo, name, runs, os.environ.get("GITHUB_TOKEN", ""))
 
 
@@ -438,7 +348,6 @@ def main(
     clock: Callable[[], float] = time.time,
     fetcher: Callable[[str, str, int], list[TimingRecord]] = github_fetcher,
 ) -> int:
-    """Run the gate; return 0 on pass, 1 on gate failure and 2 on bad input."""
     try:
         args = build_parser().parse_args(argv)
     except SystemExit as exc:

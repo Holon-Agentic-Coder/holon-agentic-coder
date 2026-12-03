@@ -34,9 +34,11 @@ from scripts.ci_bookkeeping_chain import (
     verify_bookkeeping_chain,
 )
 from scripts.ci_bookkeeping_gate import diff_rule
+from scripts.ci_bookkeeping_gate_job import SKIPPED_BY_GATE_JOB, gate_job_skipped, with_gate_job_skips
 from tests.ci_bookkeeping_fakes import (
     BRANCH,
     MACOS_JOB,
+    MACOS_SHARD_1_JOB,
     REPO,
     TOKEN,
     UNIT_JOB,
@@ -44,8 +46,10 @@ from tests.ci_bookkeeping_fakes import (
     FakeGitHub,
     cancelled_job,
     comparison,
+    gate_job,
     gate_skipped_job,
     job,
+    job_skipped_at_job_level,
     legacy_success_job,
     real_success_job,
 )
@@ -549,3 +553,99 @@ def test_find_real_success_for_merge_chain_rejects_unrelated_head_or_cancelled_o
         "cancelled in run 49",
         True,
     )
+
+
+def macos_query(target_sha: str = SHA_B) -> JobQuery:
+    return query(target_sha, os_name="shard 1 of 2")
+
+
+def test_a_job_level_skip_beside_a_gate_job_that_skipped_is_walked_to_the_real_success() -> None:
+    fake = FakeGitHub()
+    fake.add_run(48, SHA_A, real_success_job(MACOS_SHARD_1_JOB))
+    fake.add_run(49, SHA_B, gate_job(skipped=True), job_skipped_at_job_level())
+
+    jobs = list_jobs(client_for(fake), 1049)
+    result = find_real_success(client_for(fake), macos_query())
+
+    assert classify_job(match_job(jobs, "unit", "shard 1 of 2") or {}) == GATE_SKIPPED
+    assert (result.real_sha, result.rule) == (SHA_A, RULE_PREVIOUS_RUN_SUCCEEDED)
+
+
+def test_a_job_level_skip_beside_a_gate_job_that_ran_is_not_successful() -> None:
+    fake = FakeGitHub()
+    fake.add_run(48, SHA_A, real_success_job(MACOS_SHARD_1_JOB))
+    fake.add_run(49, SHA_B, gate_job(skipped=False), job_skipped_at_job_level())
+
+    result = find_real_success(client_for(fake), macos_query())
+
+    assert (result.real_sha, result.rule, result.detail) == (
+        None,
+        RULE_PREVIOUS_RUN_NOT_SUCCESSFUL,
+        "skipped in run 49",
+    )
+
+
+def test_a_job_level_skip_in_a_cancelled_run_counts_as_gate_skipped_when_the_marker_succeeded() -> None:
+    fake = FakeGitHub()
+    fake.add_run(48, SHA_A, real_success_job(MACOS_SHARD_1_JOB))
+    fake.add_run(49, SHA_B, gate_job(skipped=True), job_skipped_at_job_level(), conclusion="cancelled")
+
+    result = find_real_success(client_for(fake), macos_query())
+
+    assert (result.real_sha, result.rule) == (SHA_A, RULE_PREVIOUS_RUN_SUCCEEDED)
+
+
+def test_a_job_level_skip_without_a_gate_job_is_not_successful() -> None:
+    fake = FakeGitHub()
+    fake.add_run(48, SHA_A, real_success_job(MACOS_SHARD_1_JOB))
+    fake.add_run(49, SHA_B, job_skipped_at_job_level())
+
+    jobs = list_jobs(client_for(fake), 1049)
+    result = find_real_success(client_for(fake), macos_query())
+
+    assert classify_job(jobs[0]) == NOT_SUCCESSFUL
+    assert (result.real_sha, result.rule) == (None, RULE_PREVIOUS_RUN_NOT_SUCCESSFUL)
+
+
+def test_the_gate_marker_proves_no_job_level_skip_of_an_ubuntu_job() -> None:
+    jobs = with_gate_job_skips([gate_job(skipped=True), job_skipped_at_job_level(UNIT_JOB)])
+
+    assert SKIPPED_BY_GATE_JOB not in jobs[1]
+    assert classify_job(jobs[1]) == NOT_SUCCESSFUL
+
+
+@pytest.mark.parametrize(
+    ("entry", "expected"),
+    [
+        pytest.param(real_success_job(MACOS_SHARD_1_JOB), REAL_SUCCESS, id="marker step succeeded"),
+        pytest.param(gate_skipped_job(MACOS_SHARD_1_JOB), GATE_SKIPPED, id="marker step skipped"),
+        pytest.param(legacy_success_job(MACOS_SHARD_1_JOB), UNVERIFIED, id="no marker step"),
+    ],
+)
+def test_in_job_marker_jobs_beside_a_gate_job_classify_as_before(entry, expected) -> None:
+    jobs = with_gate_job_skips([gate_job(skipped=True), entry])
+
+    assert jobs[1] is entry
+    assert classify_job(jobs[1]) == expected
+
+
+@pytest.mark.parametrize("conclusion", ["success", "failure", "cancelled"])
+def test_with_gate_job_skips_never_marks_a_job_that_was_not_skipped(conclusion: str) -> None:
+    entry = job_skipped_at_job_level() | {"conclusion": conclusion}
+
+    jobs = with_gate_job_skips([gate_job(skipped=True), entry])
+
+    assert SKIPPED_BY_GATE_JOB not in jobs[1]
+
+
+@pytest.mark.parametrize(
+    ("steps", "expected"),
+    [
+        pytest.param(gate_job(skipped=True)["steps"], True, id="marker succeeded"),
+        pytest.param(gate_job(skipped=False)["steps"], False, id="marker skipped"),
+        pytest.param(None, False, id="no step list"),
+        pytest.param(["macOS legs skipped"], False, id="a step that is not an object"),
+    ],
+)
+def test_gate_job_skipped_needs_a_successful_marker_step(steps, expected) -> None:
+    assert gate_job_skipped([{"name": "macOS gate", "steps": steps}]) is expected

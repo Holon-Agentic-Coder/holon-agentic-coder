@@ -12,7 +12,6 @@ import time
 from pathlib import Path
 
 import pytest
-
 from sandbox_executor.budgets import BudgetBreach
 from sandbox_executor.entrypoint import executor
 from sandbox_executor.flow import FlowContext
@@ -153,7 +152,9 @@ def test_completion_commit_excludes_untracked_sidecar_scratch_and_logs_skipped_p
     code, _stdout, stderr = scratch_harness.run_executor(turn, returncode=0)
     assert code == 0, stderr
     branch = scratch_harness.exec_branch()
-    committed_tree = set(scratch_harness.git(scratch_harness.workspace, "ls-tree", "-r", "--name-only", branch).splitlines())
+    committed_tree = set(
+        scratch_harness.git(scratch_harness.workspace, "ls-tree", "-r", "--name-only", branch).splitlines()
+    )
     assert "src/codebase.py" in committed_tree
     for scratch in scratch_paths:
         assert scratch not in committed_tree
@@ -179,7 +180,9 @@ def test_completion_commit_does_not_readd_scratch_after_agent_removed_earlier_co
     code, _stdout, stderr = scratch_harness.run_executor(turn, returncode=0)
     assert code == 0, stderr
     branch = scratch_harness.exec_branch()
-    committed_tree = set(scratch_harness.git(scratch_harness.workspace, "ls-tree", "-r", "--name-only", branch).splitlines())
+    committed_tree = set(
+        scratch_harness.git(scratch_harness.workspace, "ls-tree", "-r", "--name-only", branch).splitlines()
+    )
     for scratch in scratch_paths:
         assert scratch not in committed_tree
         assert scratch in stderr
@@ -204,9 +207,13 @@ def test_failed_run_partial_work_commit_excludes_sidecar_scratch_and_logs_skippe
     assert code == 1
     branch = scratch_harness.exec_branch()
     partial_commit = f"{branch}~1"
-    partial_files = set(scratch_harness.git(scratch_harness.workspace, "show", "--name-only", "--format=", partial_commit).splitlines())
+    partial_files = set(
+        scratch_harness.git(scratch_harness.workspace, "show", "--name-only", "--format=", partial_commit).splitlines()
+    )
     assert partial_files == {"src/codebase.py"}
-    committed_tree = set(scratch_harness.git(scratch_harness.workspace, "ls-tree", "-r", "--name-only", branch).splitlines())
+    committed_tree = set(
+        scratch_harness.git(scratch_harness.workspace, "ls-tree", "-r", "--name-only", branch).splitlines()
+    )
     for scratch in scratch_paths:
         assert scratch not in committed_tree
         assert scratch in stderr

@@ -3,7 +3,6 @@ import os
 import pathlib
 
 import pytest
-
 from sandbox_executor.artefacts import (
     EXECUTION_SPEC,
     PLAN_SPEC,
@@ -115,9 +114,7 @@ def test_overall_table_with_a_non_metric_header_is_still_the_source(tmp_path: pa
 
 
 def test_without_the_overall_heading_every_row_counts_and_the_last_wins() -> None:
-    content = (
-        "| metric | value |\n| --- | --- |\n| impact_pred | 3.0 |\n\n| metric | value |\n| impact_pred | 4.0 |\n"
-    )
+    content = "| metric | value |\n| --- | --- |\n| impact_pred | 3.0 |\n\n| metric | value |\n| impact_pred | 4.0 |\n"
     assert plan_metrics(content) == {"impact": 4.0}
 
 
@@ -143,9 +140,7 @@ def test_execution_notes_metrics_come_from_the_actual_metrics_section(tmp_path: 
 
 def test_section_check_and_metrics_parser_find_the_same_heading(tmp_path: pathlib.Path) -> None:
     step_first = "## Step 0\n\n| metric | value |\n| p_success_pred | 0.1 |\n\n"
-    content = step_first + PLAN.format(filler="z" * 900).replace(
-        "## Overall Plan Metrics", "  ## Overall Plan Metrics"
-    )
+    content = step_first + PLAN.format(filler="z" * 900).replace("## Overall Plan Metrics", "  ## Overall Plan Metrics")
     report = validate_artefact(_write_artefact(tmp_path, content), PLAN_SPEC)
     assert report.missing_sections == []
     assert report.metrics["p_success"] == 0.8

@@ -98,9 +98,7 @@ def test_lint_stand_in_fails_without_the_formatting_step(
     repo, initial_head = flow_repo
 
     monkeypatch.setattr(review_loop, "format_own_plan_artifacts", lambda *_args, **_kwargs: ())
-    _, head_sha, lint_ok, tests_ok, err = _commit_with_lint_that_checks_own_plan_fences(
-        repo, initial_head, monkeypatch
-    )
+    _, head_sha, lint_ok, tests_ok, err = _commit_with_lint_that_checks_own_plan_fences(repo, initial_head, monkeypatch)
 
     assert (lint_ok, tests_ok) == (False, False)
     assert err is not None

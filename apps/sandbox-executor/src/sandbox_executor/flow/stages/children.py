@@ -35,7 +35,7 @@ ChildPipelineRunner = Callable[[FlowContext, FlowStage | None], dict[str, StageR
 _default_child_pipeline_runner: ChildPipelineRunner | None = None
 
 
-def register_child_pipeline_runner(runner: ChildPipelineRunner) -> None:
+def _register_child_pipeline_runner(runner: ChildPipelineRunner) -> None:
     global _default_child_pipeline_runner
     _default_child_pipeline_runner = runner
 

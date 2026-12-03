@@ -9,6 +9,7 @@ import pytest
 from sandbox_executor.flow import FlowContext, FlowStage, PipelineEngine, StageResult, StageStatus
 from sandbox_executor.flow.child_progress import PENDING, PROGRESS_KEY
 from sandbox_executor.flow.github.merge import MergeResult
+from sandbox_executor.flow.stage_status import REVIEW_BOUNDARY_STATUSES
 from sandbox_executor.flow.stages import (
     branch_checkout,
     calibrate,
@@ -110,7 +111,7 @@ def _child_success_results(child: FlowContext) -> dict[str, StageResult]:
     return {
         FlowStage.REVIEW.value: StageResult(
             stage=FlowStage.REVIEW,
-            status=StageStatus.SUCCESS,
+            status=next(iter(REVIEW_BOUNDARY_STATUSES)),
             payload={"consensus": {"approved": True}, "pr": {"pr_number": 42, "pr_url": "https://example/pull/42"}},
         ),
         FlowStage.CALIBRATE.value: StageResult(stage=FlowStage.CALIBRATE, status=StageStatus.SUCCESS),

@@ -32,6 +32,7 @@ from sandbox_executor.review_ensemble import ConsensusVerdict
 from sandbox_executor.worktree_head import restore_branch
 
 logger = logging.getLogger(__name__)
+_DEFAULT_CHECKOUT_EXECUTION_BRANCH = _checkout_execution_branch
 
 
 TESTS_NOT_MEASURED_ERROR = (
@@ -227,7 +228,12 @@ def _build_failed_review_result(
 def _prepare_review_worktree(context: FlowContext, start_time: str, on_branch: list[str]) -> StageResult | None:
     if context.dry_run:
         return None
-    checkout_err = _checkout_execution_branch(context)
+    # why: passes review.run_git when unpatched so tests patching review.run_git still intercept checkout.
+    checkout_err = (
+        _checkout_execution_branch(context, run=run_git)
+        if _checkout_execution_branch is _DEFAULT_CHECKOUT_EXECUTION_BRANCH
+        else _checkout_execution_branch(context)
+    )
     if checkout_err:
         return _stage_failure(
             context,

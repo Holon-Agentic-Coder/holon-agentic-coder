@@ -138,7 +138,7 @@ def test_stale_ci_finding_cleared_when_ci_is_already_green(tmp_path: Path, monke
 
     res = _run_with_seams(ctx)
 
-    assert log == ["resolver:FIND-CI-001", "ensemble"]
+    assert log == ["ensemble"]
     assert res["resolver_error"] is None
     assert res["blocked_on"] is None
     assert res["consensus"]["approved"] is True
@@ -151,7 +151,7 @@ def test_stale_ci_finding_cleared_after_target_sync(tmp_path: Path, monkeypatch:
     log: list[str] = []
     ctx = _make_context(tmp_path, dispatcher=_dispatcher(log, CLEAN_TREE_ERROR), intent_data={"slug": "ci-sync"})
     ctx.carried_review_findings = serialize_open([CI_FINDING], {})
-    ci_statuses = [RED_CI, GREEN_CI, GREEN_CI]
+    ci_statuses = [RED_CI, RED_CI, GREEN_CI, GREEN_CI]
 
     def sync_advances(_ctx, tgt: ReviewTarget, _tb: str, _it: int) -> tuple[ReviewTarget, None]:
         return dataclasses.replace(tgt, head_sha=HEAD_B), None
@@ -204,10 +204,56 @@ def test_non_green_ci_finding_halts_once_with_blocked_on_and_resumes_without_loo
     resumed.dispatcher = _dispatcher(log3, CLEAN_TREE_ERROR)
     res3 = _run_with_seams(resumed, head_sha=HEAD_B)
 
-    assert log3 == ["resolver:FIND-CI-001", "ensemble"]
+    assert log3 == ["ensemble"]
     assert res3["blocked_on"] is None
     assert res3["consensus"]["approved"] is True
     assert resumed.carried_review_findings == []
+
+
+def test_blocked_on_sole_ci_finding_clears_and_skips_resolver_when_ci_turns_green(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.delenv("HOLON_IN_SANDBOX", raising=False)
+    monkeypatch.delenv("HOLON_ROLE", raising=False)
+    log1: list[str] = []
+    ctx = _make_context(tmp_path, dispatcher=_dispatcher(log1, CLEAN_TREE_ERROR), intent_data={"slug": "ci-unblock"})
+    ctx.carried_review_findings = serialize_open([CI_FINDING], {})
+
+    res1 = _run_with_seams(ctx, head_sha=HEAD_A, ci_statuses=[RED_CI])
+
+    assert log1 == ["resolver:FIND-CI-001"]
+    assert res1["blocked_on"]["head_sha"] == HEAD_A
+
+    ckpt = save_checkpoint(ctx)
+    resumed = load_checkpoint(ckpt).context
+    log2: list[str] = []
+    resumed.dispatcher = _dispatcher(log2, CLEAN_TREE_ERROR)
+
+    res2 = _run_with_seams(resumed, head_sha=HEAD_A, ci_statuses=[GREEN_CI])
+
+    assert log2 == ["ensemble"]
+    assert res2["blocked_on"] is None
+    assert "blocked_on" not in resumed.review_state
+    assert res2["consensus"]["approved"] is True
+    assert resumed.carried_review_findings == []
+
+
+def test_stale_ci_finding_cleared_after_error_free_resolver_when_ci_turns_green(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.delenv("HOLON_IN_SANDBOX", raising=False)
+    monkeypatch.delenv("HOLON_ROLE", raising=False)
+    log: list[str] = []
+    ctx = _make_context(tmp_path, dispatcher=_dispatcher(log, None), intent_data={"slug": "ci-post-resolver"})
+    ctx.carried_review_findings = serialize_open([CI_FINDING], {})
+
+    res = _run_with_seams(ctx, head_sha=HEAD_A, ci_statuses=[RED_CI, GREEN_CI, GREEN_CI])
+
+    assert log == ["resolver:FIND-CI-001", "ensemble"]
+    assert res["consensus"]["approved"] is True
+    assert res["no_convergence"] is False
+    assert res["blocked_on"] is None
+    assert ctx.carried_review_findings == []
 
 
 @pytest.mark.parametrize(

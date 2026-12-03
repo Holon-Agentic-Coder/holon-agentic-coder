@@ -21,6 +21,7 @@ from sandbox_executor.flow import (
     get_default_checkpoint_path,
     save_checkpoint,
 )
+from sandbox_executor.flow.review import cli as review_cli_module
 from sandbox_executor.git_flow import (
     checked_out_branch,
     default_branch_worktree_problem,
@@ -347,7 +348,7 @@ def _run_direct(argv: list[str]) -> tuple[int, str, list[list[tuple[tuple[Any, .
         mp.setenv("HOLON_MODEL", "gemini-3.8-flash-medium")
         mp.setattr(cli_module, "detect_holon_coherence", lambda *args, **kwargs: False)
         mp.setattr(coherence_module, "resolve_flow_proxy_choice", lambda *args, **kwargs: _NO_PROXY)
-        mp.setattr("sandbox_executor.flow.run_review_loop_cli", record_local_review)
+        mp.setattr(review_cli_module, "run_review_loop_cli", record_local_review)
         mp.setattr(cli_module, "run_docker_container", record_docker)
         mp.setattr(git_flow_module, "fetch_origin_branch", lambda *args, **kwargs: None)
         mp.setattr(cli_module, "run_calibrate", record_calibrate)

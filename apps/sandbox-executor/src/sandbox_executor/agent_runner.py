@@ -235,7 +235,7 @@ def claude_code_mode_enabled() -> bool:
 
 
 class EnvMapping:
-    def __init__(self, env_var: str, flag: str, is_boolean: bool = False):
+    def __init__(self, env_var: str, flag: str, is_boolean: bool = False) -> None:
         self.env_var = env_var
         self.flag = flag
         self.is_boolean = is_boolean
@@ -244,7 +244,7 @@ class EnvMapping:
 class AgentRunner:
     uses_stdin: bool = False
 
-    def __init__(self, agent_id: str, binary_name: str, model_flag: str):
+    def __init__(self, agent_id: str, binary_name: str, model_flag: str) -> None:
         self.agent_id = agent_id
         self.binary_name = binary_name
         self.model_flag = model_flag
@@ -314,7 +314,7 @@ class StandardAgentRunner(AgentRunner):
         suffix: list[str] | None = None,
         env_mappings: list[EnvMapping] | None = None,
         bypass_flags: list[str] | None = None,
-    ):
+    ) -> None:
         super().__init__(agent_id, binary_name, model_flag)
         self.prefix = prefix or []
         # why: emitted only while skip_permissions_enabled(); never routed through a settings value.
@@ -476,7 +476,7 @@ class AntigravityAgentRunner(StandardAgentRunner):
         binary_name: str = "agy",
         model_flag: str = "--model",
         **kwargs: Any,
-    ):
+    ) -> None:
         super().__init__(
             agent_id=agent_id,
             binary_name=binary_name,
@@ -524,7 +524,7 @@ class PiAgentRunner(StandardAgentRunner):
         binary_name: str = "pi",
         model_flag: str = "--model",
         **kwargs: Any,
-    ):
+    ) -> None:
         super().__init__(
             agent_id=agent_id,
             binary_name=binary_name,
@@ -546,7 +546,7 @@ class ClaudeAgentRunner(StandardAgentRunner):
         binary_name: str = "claude",
         model_flag: str = "--model",
         **kwargs: Any,
-    ):
+    ) -> None:
         super().__init__(
             agent_id=agent_id,
             binary_name=binary_name,
@@ -589,7 +589,7 @@ class OpenCodeAgentRunner(StandardAgentRunner):
         binary_name: str = "opencode",
         model_flag: str = "--model",
         **kwargs: Any,
-    ):
+    ) -> None:
         super().__init__(
             agent_id=agent_id,
             binary_name=binary_name,
@@ -611,7 +611,7 @@ class CodexAgentRunner(StandardAgentRunner):
         binary_name: str = "codex",
         model_flag: str = "-m",
         **kwargs: Any,
-    ):
+    ) -> None:
         super().__init__(
             agent_id=agent_id,
             binary_name=binary_name,

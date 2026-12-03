@@ -36,7 +36,7 @@ from sandbox_executor.flow.review.conflict_gate import _stage5_conflict_gate
 from sandbox_executor.flow.review.records import _bounded_error_context
 from sandbox_executor.flow.review_restart import stage5_merged_head_gate
 from sandbox_executor.flow.stage5 import Stage5Steps, run_stage5
-from sandbox_executor.flow.stages.review import _checkout_execution_branch
+from sandbox_executor.flow.stages.branch_checkout import _checkout_execution_branch
 from sandbox_executor.git import run_git
 from sandbox_executor.knowledge import promote_pending_candidates, reconcile_records
 from sandbox_executor.ledger import LedgerRewriteError

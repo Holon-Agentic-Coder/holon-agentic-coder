@@ -7,12 +7,13 @@
 - **Intent Branch:** `I-1796309933-hac-intent-check-lazy-budget/_`
 - **Evaluating Agent:** `antigravity-agent/gemini-4-neon`
 - **Plan Agent:** `antigravity-agent/gemini-4-neon`
-- **Evaluation Timestamp:** `2026-12-03T15:45:51.000Z`
-- **Evaluated Commit SHA:** `8ee2d2b95b1af71bef24c462b3d2f463bd0bbada`
-- **Base SHA:** `cef5c059444fab402f7a2f93378d0054a32b940b`
-- **Merge-Base SHA:** `cef5c059444fab402f7a2f93378d0054a32b940b`
-- **Merged Commits:** `0`
-- **Patch Size Base:** `plan`
+- **Evaluation Timestamp:** `2026-12-03T19:11:10.000Z`
+- **Evaluated Commit SHA:** `4d6f707b0fd39038aa5a858b5de8efb8a8083ef5`
+- **Base SHA:** `a2db73ae53cf9928acb3b4269197cc306173b45a`
+- **Merge-Base SHA:** `a2db73ae53cf9928acb3b4269197cc306173b45a`
+- **Merged Commits:** `1`
+- **Patch Size Base:** `target_merge_base` (merge-base `a2db73ae53cf9928acb3b4269197cc306173b45a` with the target
+  branch)
 
 ---
 
@@ -80,10 +81,10 @@ Declared entries the diff did not touch:
 
 ## 6. Review Churn
 
-- **Full reviews:** `1`
+- **Full reviews:** `2`
 - **Scoped reviews:** `0`
 - **Approval carry-overs:** `0`
-- **Pipeline runs:** `2`
+- **Pipeline runs:** `3`
 - **Pipeline reruns:** `1`
 - **Non-defect churn (target merge):** `0`
 - **Non-defect churn (bookkeeping):** `0`
@@ -94,9 +95,9 @@ Declared entries the diff did not touch:
 ## 7. Self-Explaining Code Counts
 
 Against the merge base with origin/main: added 0 docstring(s), added 0 comment(s), removed 0 docstring(s) and removed 0
-comment(s) across 9 changed file(s).
+comment(s) across 10 changed file(s).
 
-- Changed files checked: 9
+- Changed files checked: 10
 - Added docstrings: 0
 - Added comments (not '# why:'): 0
 - Removed docstrings: 0

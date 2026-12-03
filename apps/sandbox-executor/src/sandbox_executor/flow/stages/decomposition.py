@@ -8,7 +8,10 @@ from sandbox_executor.flow.child_progress import PROGRESS_KEY, _sub_intent_depth
 from sandbox_executor.flow.context import FlowContext, FlowStage, StageResult
 from sandbox_executor.flow.dispatch import _stage_failure
 from sandbox_executor.flow.stages.children import run_children
+from sandbox_executor.flow.stages.decomposition_summary import format_decomposition_summary
 from sandbox_executor.ref_names import RefTooLongError
+
+__all__ = ["PlanDecomposition", "format_decomposition_summary"]
 
 
 @dataclass(frozen=True)

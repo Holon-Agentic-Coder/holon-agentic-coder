@@ -1,4 +1,5 @@
 import contextlib
+import logging
 import os
 import shutil
 import sys
@@ -23,6 +24,8 @@ DEFAULT_MEMORY_LIMIT = "12g"
 DEFAULT_CPU_LIMIT = "2"
 # why: multi-turn antigravity-agent and pytest-xdist exceed 512 threads (RuntimeError: can't start new thread).
 DEFAULT_PIDS_LIMIT = 4096
+
+logger = logging.getLogger(__name__)
 
 
 class ContainerLaunchOptions(TypedDict, total=False):
@@ -281,8 +284,12 @@ class ContainerLaunch:
             runner = agent_runner.get_runner(self.agent_id)
             if hasattr(runner, "cleanup_ephemeral_credentials"):
                 runner.cleanup_ephemeral_credentials()
-        except Exception:
-            pass
+        except (OSError, ValueError, RuntimeError) as exc:
+            logger.warning(
+                "Failed to clean up ephemeral credentials for agent '%s': %s",
+                self.agent_id,
+                messages.redact_cli_error(exc),
+            )
 
 
 def run_docker_container(

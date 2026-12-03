@@ -98,7 +98,14 @@ class GitHubAdapter(GitForge):
         if view.error:
             return "error", None, view
         if view.ok and view.stdout.strip():
-            number = json.loads(view.stdout).get("number")
+            data = parse_gh_json(view.stdout)
+            if not isinstance(data, dict):
+                return (
+                    "error",
+                    None,
+                    GhResult(view.available, 1, view.stdout, view.stderr, error="invalid gh pr view JSON"),
+                )
+            number = data.get("number")
             return "edit", number, self._gh(_build_pr_edit_args(branch, title, body), PR_TIMEOUT_SECONDS)
         created = self._gh(_build_pr_create_args(branch, base, title, body), PR_TIMEOUT_SECONDS)
         return "create", _parse_created_pr_number(created), created
@@ -122,7 +129,7 @@ class GitHubAdapter(GitForge):
         return self._gh(["run", "rerun", run_id], timeout).ok
 
     def gh(self, args: list[str], cwd: str | None = None) -> subprocess.CompletedProcess[str]:
-        env = gh_env(None)
+        env = gh_env(self.proxy_env)
         result = spawn_gh(self._runner(), args, cwd or self.repo_dir, MERGE_TIMEOUT_SECONDS, env)
         return subprocess.CompletedProcess(["gh", *args], result.returncode, result.stdout, result.stderr)
 

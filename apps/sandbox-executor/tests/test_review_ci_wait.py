@@ -154,9 +154,7 @@ def test_back_off_grows_to_its_ceiling_and_no_further():
     assert CI_WAIT_POLL_CEILING_SECONDS == 15.0
     fake_small = FakeTime()
     policy_small = CiWaitPolicy(50.0, 3.0, CI_WAIT_POLL_CEILING_SECONDS, clock=fake_small.clock, sleep=fake_small.sleep)
-    status, result = wait_for_pending_ci(
-        RecordingContext(), CallRecorder(default=PENDING), dict(PENDING), policy_small
-    )
+    status, result = wait_for_pending_ci(RecordingContext(), CallRecorder(default=PENDING), dict(PENDING), policy_small)
 
     assert fake_small.sleeps == [3.0, 6.0, 12.0, 15.0, 14.0]
     assert result.exhausted is True

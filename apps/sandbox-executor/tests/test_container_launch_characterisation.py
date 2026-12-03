@@ -152,34 +152,34 @@ def _executing(command: str) -> str:
 
 
 _PLANNER_CLAUDE_ARGV = (
-    "docker run --env-file <ENV_FILE> --rm -i -e DOCKER_CLI_HINTS=false -e UV_FROZEN=1 -e "
-    "UV_PROJECT_ENVIRONMENT=/home/holon/.cache/holon-venv --add-host host.docker.internal:host-gateway -v "
-    "/work/flow-x:/home/holon/.holon-sandbox/workspace --cap-drop=ALL --security-opt=no-new-privileges "
-    "--add-host 169.254.169.254:127.0.0.1 --add-host metadata.google.internal:127.0.0.1 --add-host "
-    "instance-data:127.0.0.1 holon/agent-claude plan-branch claude-agent opus"
+    "docker run --env-file <ENV_FILE> --rm -i --memory=4g --cpus=2 --pids-limit=512 -e DOCKER_CLI_HINTS=false -e "
+    "UV_FROZEN=1 -e UV_PROJECT_ENVIRONMENT=/home/holon/.cache/holon-venv --add-host host.docker.internal:host-gateway "
+    "-v /work/flow-x:/home/holon/.holon-sandbox/workspace --cap-drop=ALL --security-opt=no-new-privileges --add-host "
+    "169.254.169.254:127.0.0.1 --add-host metadata.google.internal:127.0.0.1 --add-host instance-data:127.0.0.1 "
+    "holon/agent-claude plan-branch claude-agent opus"
 )
 
 _EXECUTOR_RESULT_FILE_ARGV = (
-    "docker run --env-file <ENV_FILE> --rm -i -e DOCKER_CLI_HINTS=false -e UV_FROZEN=1 -e "
-    "UV_PROJECT_ENVIRONMENT=/home/holon/.cache/holon-venv --add-host host.docker.internal:host-gateway -v "
-    "<TMP>/result.json:/tmp/review_result.json -v /work/flow-x:/home/holon/.holon-sandbox/workspace "
-    "--cap-drop=ALL --security-opt=no-new-privileges --add-host 169.254.169.254:127.0.0.1 --add-host "
+    "docker run --env-file <ENV_FILE> --rm -i --memory=4g --cpus=2 --pids-limit=512 -e DOCKER_CLI_HINTS=false -e "
+    "UV_FROZEN=1 -e UV_PROJECT_ENVIRONMENT=/home/holon/.cache/holon-venv --add-host host.docker.internal:host-gateway "
+    "-v <TMP>/result.json:/tmp/review_result.json -v /work/flow-x:/home/holon/.holon-sandbox/workspace --cap-drop=ALL "
+    "--security-opt=no-new-privileges --add-host 169.254.169.254:127.0.0.1 --add-host "
     "metadata.google.internal:127.0.0.1 --add-host instance-data:127.0.0.1 holon/agent-codex exec-branch "
     "codex-agent gpt"
 )
 
 _INTENT_CREATOR_ARGV = (
-    "docker run --env-file <ENV_FILE> --rm -i -e DOCKER_CLI_HINTS=false -e UV_FROZEN=1 -e "
-    "UV_PROJECT_ENVIRONMENT=/home/holon/.cache/holon-venv --add-host host.docker.internal:host-gateway -v "
-    "<TMP>/intent.json:/tmp/intent.json:ro -v /work/flow-x:/home/holon/.holon-sandbox/workspace "
-    "--cap-drop=ALL --security-opt=no-new-privileges --add-host 169.254.169.254:127.0.0.1 --add-host "
+    "docker run --env-file <ENV_FILE> --rm -i --memory=4g --cpus=2 --pids-limit=512 -e DOCKER_CLI_HINTS=false -e "
+    "UV_FROZEN=1 -e UV_PROJECT_ENVIRONMENT=/home/holon/.cache/holon-venv --add-host host.docker.internal:host-gateway "
+    "-v <TMP>/intent.json:/tmp/intent.json:ro -v /work/flow-x:/home/holon/.holon-sandbox/workspace --cap-drop=ALL "
+    "--security-opt=no-new-privileges --add-host 169.254.169.254:127.0.0.1 --add-host "
     "metadata.google.internal:127.0.0.1 --add-host instance-data:127.0.0.1 holon/orchestrator --slug x"
 )
 
 _PI_LOCAL_LLM_ARGV = (
-    "docker run --env-file <ENV_FILE> --rm -i -e DOCKER_CLI_HINTS=false -e UV_FROZEN=1 -e "
-    "UV_PROJECT_ENVIRONMENT=/home/holon/.cache/holon-venv --add-host host.docker.internal:host-gateway -v "
-    "<TMP>/home/.holon/tmp/holon-pi-agent-<ID>:/home/holon/.holon-pi-agent:rw -e "
+    "docker run --env-file <ENV_FILE> --rm -i --memory=4g --cpus=2 --pids-limit=512 -e DOCKER_CLI_HINTS=false -e "
+    "UV_FROZEN=1 -e UV_PROJECT_ENVIRONMENT=/home/holon/.cache/holon-venv --add-host host.docker.internal:host-gateway "
+    "-v <TMP>/home/.holon/tmp/holon-pi-agent-<ID>:/home/holon/.holon-pi-agent:rw -e "
     "PI_CODING_AGENT_DIR=/home/holon/.holon-pi-agent -v /work/flow-x:/home/holon/.holon-sandbox/workspace "
     "--cap-drop=ALL --security-opt=no-new-privileges --add-host 169.254.169.254:127.0.0.1 --add-host "
     "metadata.google.internal:127.0.0.1 --add-host instance-data:127.0.0.1 holon/agent-pi exec-branch "
@@ -187,9 +187,9 @@ _PI_LOCAL_LLM_ARGV = (
 )
 
 _TOKEN_REDUCE_ATTACH_ARGV = (
-    "docker run --env-file <ENV_FILE> --rm -i -e DOCKER_CLI_HINTS=false -e UV_FROZEN=1 -e "
-    "UV_PROJECT_ENVIRONMENT=/home/holon/.cache/holon-venv --add-host host.docker.internal:host-gateway -v "
-    "<TMP>/home/.holon/certs/ca.crt:/usr/local/share/ca-certificates/ca.crt:ro -e "
+    "docker run --env-file <ENV_FILE> --rm -i --memory=4g --cpus=2 --pids-limit=512 -e DOCKER_CLI_HINTS=false -e "
+    "UV_FROZEN=1 -e UV_PROJECT_ENVIRONMENT=/home/holon/.cache/holon-venv --add-host host.docker.internal:host-gateway "
+    "-v <TMP>/home/.holon/certs/ca.crt:/usr/local/share/ca-certificates/ca.crt:ro -e "
     "NO_PROXY=localhost,127.0.0.1,::1,169.254.169.254 -e no_proxy=localhost,127.0.0.1,::1,169.254.169.254 "
     "-e NODE_EXTRA_CA_CERTS=/usr/local/share/ca-certificates/ca.crt -e "
     "SSL_CERT_FILE=/home/holon/.holon-ca-bundle.crt -e "

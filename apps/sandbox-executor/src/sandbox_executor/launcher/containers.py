@@ -18,6 +18,9 @@ _INTENT_CONTAINER_PATH = "/tmp/intent.json"
 _REPLAN_FEEDBACK_CONTAINER_PATH = "/tmp/replan_feedback.txt"
 _RESULT_CONTAINER_PATH = "/tmp/review_result.json"
 _LOCAL_LLM_WARNING_ROLES = ("planner", "executor")
+DEFAULT_MEMORY_LIMIT = "4g"
+DEFAULT_CPU_LIMIT = "2"
+DEFAULT_PIDS_LIMIT = 512
 
 
 class ContainerLaunchOptions(TypedDict, total=False):
@@ -27,6 +30,9 @@ class ContainerLaunchOptions(TypedDict, total=False):
     proxy_attach: bool
     target_worktree: str | None
     result_file: str | None
+    memory_limit: str
+    cpu_limit: str
+    pids_limit: int
 
 
 class _LaunchAborted(Exception):
@@ -48,6 +54,9 @@ class ContainerLaunch:
     proxy_attach: bool = False
     target_worktree: str | None = None
     result_file: str | None = None
+    memory_limit: str = DEFAULT_MEMORY_LIMIT
+    cpu_limit: str = DEFAULT_CPU_LIMIT
+    pids_limit: int = DEFAULT_PIDS_LIMIT
     docker_cmd: list[str] = field(default_factory=list, init=False)
     secret_env: dict[str, str] = field(default_factory=dict, init=False)
     passthrough_env: dict[str, str] = field(default_factory=dict, init=False)
@@ -94,9 +103,23 @@ class ContainerLaunch:
                 print(f"Error: {messages.redact_cli_error(exc)}", file=sys.stderr)
                 raise _LaunchAborted(1) from exc
 
+    def _resource_limit_args(self) -> list[str]:
+        return [
+            f"--memory={self.memory_limit}",
+            f"--cpus={self.cpu_limit}",
+            f"--pids-limit={self.pids_limit}",
+        ]
+
     def credentials(self) -> None:
         tty_flag = ["-it"] if sys.stdin.isatty() else ["-i"]
-        self.docker_cmd = ["docker", "run", "--rm", *tty_flag, *run_tracking.container_identity_args(self.role)]
+        self.docker_cmd = [
+            "docker",
+            "run",
+            "--rm",
+            *tty_flag,
+            *run_tracking.container_identity_args(self.role),
+            *self._resource_limit_args(),
+        ]
         self.docker_cmd.extend(["-e", "DOCKER_CLI_HINTS=false"])
         self.forwarded_env = container_env.forwarded_env(
             self.role, self.agent_id, pin_workspace=bool(self.workspace_mounts)

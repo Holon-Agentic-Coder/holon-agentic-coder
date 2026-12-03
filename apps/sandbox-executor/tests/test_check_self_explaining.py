@@ -512,3 +512,22 @@ def test_staged_mode_rejects_head(repo):
     completed = run_check_script(repo, {}, "--staged", "--head", "main")
     assert completed.returncode == 2
     assert "cannot be combined with --head" in completed.stderr
+
+
+def test_self_explaining_diff_public_helpers_cover_staged_untracked_and_commit_ranges(tmp_path):
+    work = committed_repo(tmp_path / "diff_helpers", {"module.py": "ALPHA = 1\nBETA = 2\n"})
+    (work / "module.py").write_text("ALPHA = 1\nGAMMA = 3\n", encoding="utf-8")
+    git(work, "add", "module.py")
+
+    staged_changed = self_explaining_diff.staged_changed_files(work)
+    staged_removed = self_explaining_diff.staged_removed_files(work)
+    assert [(item.path, item.added_lines) for item in staged_changed] == [("module.py", frozenset({2}))]
+    assert [(item.path, item.removed_lines) for item in staged_removed] == [("module.py", frozenset({2}))]
+
+    git(work, "commit", "-q", "-m", "replace beta with gamma")
+    between = self_explaining_diff.changed_files_between(work, "HEAD~1", "HEAD")
+    assert [(item.path, item.added_lines) for item in between] == [("module.py", frozenset({2}))]
+
+    (work / "brand_new.py").write_text("ONE = 1\nTWO = 2\n", encoding="utf-8")
+    untracked = self_explaining_diff.untracked_changed_files(work)
+    assert [(item.path, item.added_lines) for item in untracked] == [("brand_new.py", frozenset({1, 2}))]

@@ -51,22 +51,15 @@ def test_declared_host_local_authority_is_rewritten() -> None:
 def test_undeclared_lan_authority_is_untouched() -> None:
     # why: safety invariant from the server-connect rewrite: never blanket-rewrite RFC1918 ranges
     assert local_llm.rewrite_authority("http://192.168.2.13:8081/v1") == "http://192.168.2.13:8081/v1"
-    assert (
-        local_llm.rewrite_authority("http://192.168.2.99:8081/v1", {"192.168.2.13"})
-        == "http://192.168.2.99:8081/v1"
-    )
+    assert local_llm.rewrite_authority("http://192.168.2.99:8081/v1", {"192.168.2.13"}) == "http://192.168.2.99:8081/v1"
 
 
 def test_public_authority_is_untouched() -> None:
-    assert (
-        local_llm.rewrite_authority("https://api.openai.com/v1", {"192.168.2.13"}) == "https://api.openai.com/v1"
-    )
+    assert local_llm.rewrite_authority("https://api.openai.com/v1", {"192.168.2.13"}) == "https://api.openai.com/v1"
 
 
 def test_gateway_authority_is_idempotent() -> None:
-    assert (
-        local_llm.rewrite_authority("http://host.docker.internal:8081/v1") == "http://host.docker.internal:8081/v1"
-    )
+    assert local_llm.rewrite_authority("http://host.docker.internal:8081/v1") == "http://host.docker.internal:8081/v1"
 
 
 def test_malformed_authority_is_untouched() -> None:
@@ -76,8 +69,7 @@ def test_malformed_authority_is_untouched() -> None:
 
 def test_allow_list_is_case_insensitive() -> None:
     assert (
-        local_llm.rewrite_authority("http://MyBox.lan:8081/v1", {"mybox.lan"})
-        == "http://host.docker.internal:8081/v1"
+        local_llm.rewrite_authority("http://MyBox.lan:8081/v1", {"mybox.lan"}) == "http://host.docker.internal:8081/v1"
     )
 
 
@@ -94,8 +86,7 @@ def test_port_qualified_authority_in_allow_list() -> None:
 
 def test_rewrite_authority_preserves_fragment() -> None:
     assert (
-        local_llm.rewrite_authority("http://127.0.0.1:8080/v1#section")
-        == "http://host.docker.internal:8080/v1#section"
+        local_llm.rewrite_authority("http://127.0.0.1:8080/v1#section") == "http://host.docker.internal:8080/v1#section"
     )
 
 

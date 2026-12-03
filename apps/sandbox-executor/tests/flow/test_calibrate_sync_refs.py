@@ -88,17 +88,13 @@ def _run_review_numstat(
     return [c for c in calls if c[:1] == ["diff"]], res.payload["review_package"]["diff_summary"]
 
 
-def test_review_numstat_uses_qualified_refs_and_a_separator(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_review_numstat_uses_qualified_refs_and_a_separator(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     diffs, summary = _run_review_numstat(tmp_path, verifies=True, monkeypatch=monkeypatch)
     assert diffs == [["diff", "--numstat", f"refs/heads/{PLAN}", f"refs/heads/{EXEC}", "--"]]
     assert summary == {"files_changed": 1, "insertions": 7, "deletions": 2}
 
 
-def test_review_numstat_is_skipped_for_an_unresolvable_branch(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_review_numstat_is_skipped_for_an_unresolvable_branch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     diffs, summary = _run_review_numstat(tmp_path, verifies=False, monkeypatch=monkeypatch)
     assert diffs == []
     assert summary == {"files_changed": 0, "insertions": 0, "deletions": 0}

@@ -62,9 +62,7 @@ def test_written_file_is_git_ignored(tmp_path: Path) -> None:
     assert proc.returncode == 0
 
 
-def test_lint_failure_and_missing_tool_keep_existing_messages(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_lint_failure_and_missing_tool_keep_existing_messages(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(review_loop, "run_cmd", _fake_run("", lint_code=1))
     _, _, message = review_loop._verify_before_push(str(tmp_path))
     assert message == "Resolver pre-push lint failed (exit code 1): lint broke"

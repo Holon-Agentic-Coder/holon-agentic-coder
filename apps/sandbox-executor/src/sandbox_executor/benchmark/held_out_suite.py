@@ -203,4 +203,7 @@ def evaluate_held_out_task(task: BenchmarkTask) -> bool:
 
 
 def run_held_out_suite(commit_sha: str, clock: Clock = utc_now) -> PassAtOneReport:
+    missing = [task.task_id for task in HELD_OUT_TASKS if task.task_id not in _TASK_HANDLERS]
+    if missing:
+        raise RuntimeError(f"held-out suite missing handlers for: {', '.join(missing)}")
     return run_pass_at_1(HELD_OUT_TASKS, evaluate_held_out_task, commit_sha, clock=clock)

@@ -18,7 +18,9 @@ def _git(cwd: Path | str, *args: str) -> str:
     return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
 
 
-def prepare_sandbox_repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory) -> Path:
+def prepare_sandbox_repo(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory
+) -> Path:
     # why: the host user plays the container user, so the write preflight holds whatever uid runs the tests
     monkeypatch.setattr(git_flow, "SANDBOX_CONTAINER_UID", os.getuid())
     monkeypatch.setattr(git_flow, "SANDBOX_CONTAINER_GID", os.getgid())

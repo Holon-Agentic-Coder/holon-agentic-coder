@@ -266,7 +266,9 @@ def test_worktree_roles_add_only_the_worktree_mounts_and_pin_the_workspace(
     from sandbox_executor.agent_runner import SANDBOX_UV_PROJECT_ENVIRONMENT, SANDBOX_WORKSPACE_MOUNT
 
     _code, (baseline,), (baseline_env,) = _docker_runs(monkeypatch, "unmounted-role", None, [], intent_file)
-    code, (review,), (review_env,) = _docker_runs(monkeypatch, role, "/work/flow-demo", _FAKE_WORKTREE_MOUNTS, intent_file)
+    code, (review,), (review_env,) = _docker_runs(
+        monkeypatch, role, "/work/flow-demo", _FAKE_WORKTREE_MOUNTS, intent_file
+    )
 
     assert code == 0
     reduced = review
@@ -304,7 +306,9 @@ def test_every_role_mounts_the_worktree_exactly_as_the_executor_does(
     def worktree_args(argv: list[str]) -> list[tuple[str, str]]:
         return [(argv[i], argv[i + 1]) for i in range(len(argv) - 1) if argv[i + 1] in wanted]
 
-    _code, (executor_argv,), (executor_env,) = _docker_runs(monkeypatch, "executor", "/work/flow-demo", _FAKE_WORKTREE_MOUNTS)
+    _code, (executor_argv,), (executor_env,) = _docker_runs(
+        monkeypatch, "executor", "/work/flow-demo", _FAKE_WORKTREE_MOUNTS
+    )
     code, (argv,), (env,) = _docker_runs(monkeypatch, role, "/work/flow-demo", _FAKE_WORKTREE_MOUNTS, intent_file)
 
     assert code == 0

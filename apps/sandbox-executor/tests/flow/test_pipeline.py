@@ -18,6 +18,7 @@ from sandbox_executor.flow import (
     StageStatus,
     run_calibrate_stage,
     run_execute_stage,
+    run_flow_pipeline,
     run_intent_stage,
     run_plan_stage,
     run_review_loop,
@@ -938,3 +939,46 @@ class TestFlowWorktreeHermetic:
         assert is_working_tree(called_ctx.target_worktree) is True
         assert Path(called_ctx.target_worktree).name == "flow-auto-bare-cli"
         mock_exit.assert_called_with(0)
+
+
+class TestRunFlowPipelineTeardown:
+    @pytest.mark.parametrize(
+        "exc_factory",
+        [
+            lambda msg: OSError(msg),
+            lambda msg: RuntimeError(msg),
+            lambda msg: subprocess.SubprocessError(msg),
+            lambda msg: ImportError(msg),
+        ],
+    )
+    def test_expected_teardown_error_logs_redacted_warning_and_returns_context(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture, exc_factory: Any
+    ) -> None:
+        caplog.set_level("WARNING", logger="sandbox_executor.flow.pipeline")
+        sample_secret = "ghp_" + "T" * 36
+        exc = exc_factory(f"proxy stop failed with {sample_secret}")
+        ctx = FlowContext(repo_dir=str(tmp_path), dry_run=True, token_reduce=True)
+
+        with (
+            patch("sandbox_executor.flow.pipeline.PipelineEngine.run", return_value={}),
+            patch("sandbox_executor.launcher.sidecar.teardown_token_reduction_proxy", side_effect=exc),
+        ):
+            result = run_flow_pipeline(ctx)
+
+        assert result == ctx.to_dict()
+        warning_messages = [rec.getMessage() for rec in caplog.records if rec.levelname == "WARNING"]
+        assert len(warning_messages) == 1
+        assert type(exc).__name__ in warning_messages[0]
+        assert "*******" in warning_messages[0]
+        assert sample_secret not in warning_messages[0]
+
+    @pytest.mark.parametrize("exc", [TypeError("unexpected bug"), AttributeError("missing attr")])
+    def test_unexpected_teardown_bug_propagates(self, tmp_path: Path, exc: Exception) -> None:
+        ctx = FlowContext(repo_dir=str(tmp_path), dry_run=True, token_reduce=True)
+
+        with (
+            patch("sandbox_executor.flow.pipeline.PipelineEngine.run", return_value={}),
+            patch("sandbox_executor.launcher.sidecar.teardown_token_reduction_proxy", side_effect=exc),
+            pytest.raises(type(exc), match=str(exc)),
+        ):
+            run_flow_pipeline(ctx)

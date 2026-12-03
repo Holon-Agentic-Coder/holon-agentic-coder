@@ -7,14 +7,32 @@ from pathlib import Path
 
 from sandbox_executor.git_paths import (
     _BINARY_DIFF_COUNT as _BINARY_DIFF_COUNT,
+)
+from sandbox_executor.git_paths import (
     EMPTY_DIFF_EXCLUDES as EMPTY_DIFF_EXCLUDES,
+)
+from sandbox_executor.git_paths import (
     EMPTY_DIFF_FAILURE_REASON as EMPTY_DIFF_FAILURE_REASON,
+)
+from sandbox_executor.git_paths import (
     EMPTY_DIFF_STATUS as EMPTY_DIFF_STATUS,
+)
+from sandbox_executor.git_paths import (
     METADATA_PATH_PREFIXES as METADATA_PATH_PREFIXES,
+)
+from sandbox_executor.git_paths import (
     _is_excluded as _is_excluded,
+)
+from sandbox_executor.git_paths import (
     _parse_numstat_counts as _parse_numstat_counts,
+)
+from sandbox_executor.git_paths import (
     empty_diff_summary as empty_diff_summary,
+)
+from sandbox_executor.git_paths import (
     is_metadata_path as is_metadata_path,
+)
+from sandbox_executor.git_paths import (
     parse_numstat as parse_numstat,
 )
 from sandbox_executor.redaction import redact_agent_secrets, redact_command

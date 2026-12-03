@@ -16,12 +16,19 @@ from sandbox_executor.flow import (
     carried_blocker,
     deserialize_carried,
     load_checkpoint,
+    local_tests_ci_status,
     merge_findings,
     save_checkpoint,
     serialize_open,
     undisposed,
 )
+from sandbox_executor.flow.review.carried_findings import (
+    CarriedPass,
+    _CarriedPrePassDeps,
+    _run_pre_iteration_carried_pass,
+)
 from sandbox_executor.flow.review.loop import _run_engine_review_loop
+from sandbox_executor.flow.review.resolver import DispositionRecorder, ResolverOutcome
 from sandbox_executor.ledger import read_merged_rows
 from sandbox_executor.review_ensemble import (
     ConsensusVerdict,
@@ -33,6 +40,7 @@ from sandbox_executor.review_ensemble import (
     serialize_review_outcome,
 )
 from sandbox_executor.review_report import FindingDisposition, FindingRow
+from sandbox_executor.review_target import ReviewTarget
 
 from tests.test_review_dispatch import _host_loop_patches, _make_context
 
@@ -285,3 +293,119 @@ def test_a_dry_run_keeps_the_carried_findings_unchanged(tmp_path: Path, halted_c
     assert "open_findings" not in res
     assert log == []
     assert [f["id"] for f in ctx.carried_review_findings] == ["R1-F1", "R1-F2"]
+
+
+CI_FINDING = FindingRow("FIND-CI-001", "important", "", None, (), "CI checks failed: pytest", "Fix CI.")
+GREEN_GITHUB_CI = {
+    "available": True,
+    "all_passed": True,
+    "failed": 0,
+    "pending": 0,
+    "passed": 1,
+    "total": 1,
+    "source": "github_cli",
+    "measured": True,
+}
+RED_GITHUB_CI = {
+    "available": True,
+    "all_passed": False,
+    "failed": 1,
+    "pending": 0,
+    "passed": 0,
+    "total": 1,
+    "source": "github_cli",
+    "measured": True,
+}
+
+
+def _carried_pass(tmp_path: Path, run_resolver_fn: Callable[..., object], head_sha: str = "a" * 40) -> CarriedPass:
+    ctx = _make_context(tmp_path, intent_data={"slug": "ci-carried"})
+    target = ReviewTarget(raw="feat/ci", head_branch="feat/ci", head_sha=head_sha)
+    recorder = DispositionRecorder(
+        context=ctx,
+        exec_file=str(tmp_path / "executions.jsonl"),
+        review_target=target.raw,
+        finding_action_ids={},
+        recorded_keys=set(),
+        all_dispositions=[],
+        effective_dry_run=True,
+    )
+    return CarriedPass(context=ctx, target=target, iteration=1, run_resolver_fn=run_resolver_fn, recorder=recorder)
+
+
+def test_pre_pass_clears_sole_ci_finding_before_dispatch_and_removes_blocked_on(tmp_path: Path):
+    calls: list[int] = []
+
+    def fail_if_called(*_args, **_kwargs):
+        calls.append(1)
+        return ResolverOutcome(head_sha="a" * 40, pushed=False)
+
+    run = _carried_pass(tmp_path, fail_if_called)
+    run.context.review_state["blocked_on"] = {
+        "head_sha": "a" * 40,
+        "finding_ids": ["FIND-CI-001"],
+        "reason": "clean tree",
+    }
+
+    pre = _run_pre_iteration_carried_pass(
+        [CI_FINDING], {}, run, _CarriedPrePassDeps(probe_ci=lambda: GREEN_GITHUB_CI)
+    )
+
+    assert calls == []
+    assert pre.outcome is None
+    assert pre.carried_rows == []
+    assert pre.pending_dispositions == ()
+    assert pre.blocked_on is None
+    assert pre.resolver_error is None
+    assert pre.head_sha == "a" * 40
+    assert pre.head_changed is False
+    assert "blocked_on" not in run.context.review_state
+
+
+def test_pre_pass_clears_sole_ci_finding_after_error_free_resolver_when_ci_is_green(tmp_path: Path):
+    statuses = iter([RED_GITHUB_CI, GREEN_GITHUB_CI])
+    calls: list[int] = []
+    unpushed_applied = FindingDisposition(
+        CI_FINDING.id, CI_FINDING.severity, CI_FINDING.path, CI_FINDING.line, CI_FINDING.summary, disposition="applied"
+    )
+
+    def resolver_returns_unpushed(*_args, **_kwargs):
+        calls.append(1)
+        return ResolverOutcome(dispositions=(unpushed_applied,), head_sha="a" * 40, pushed=False, error=None)
+
+    run = _carried_pass(tmp_path, resolver_returns_unpushed)
+    pre = _run_pre_iteration_carried_pass([CI_FINDING], {}, run, _CarriedPrePassDeps(probe_ci=lambda: next(statuses)))
+
+    assert calls == [1]
+    assert pre.outcome is not None
+    assert pre.carried_rows == []
+    assert pre.pending_dispositions == ()
+    assert pre.blocked_on is None
+    assert pre.resolver_error is None
+    assert pre.head_sha == "a" * 40
+    assert pre.head_changed is False
+
+
+@pytest.mark.parametrize(
+    ("carried", "ci_status"),
+    [
+        ([CI_FINDING], RED_GITHUB_CI),
+        ([CI_FINDING], local_tests_ci_status()),
+        ([NIT_A, CI_FINDING], GREEN_GITHUB_CI),
+    ],
+)
+def test_pre_pass_does_not_auto_clear_on_non_green_ci_or_mixed_findings(
+    tmp_path: Path, carried: list[FindingRow], ci_status: dict
+):
+    calls: list[int] = []
+
+    def resolver_leaves_open(*_args, **_kwargs):
+        calls.append(1)
+        return ResolverOutcome(dispositions=(), head_sha="a" * 40, pushed=False, error=None)
+
+    run = _carried_pass(tmp_path, resolver_leaves_open)
+    pre = _run_pre_iteration_carried_pass(carried, {}, run, _CarriedPrePassDeps(probe_ci=lambda: ci_status))
+
+    assert calls == [1]
+    assert [row.id for row in pre.carried_rows] == [row.id for row in carried]
+    assert pre.resolver_error is None

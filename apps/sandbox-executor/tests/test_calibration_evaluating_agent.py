@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from unittest.mock import patch
 
 import pytest
 from sandbox_executor.calibration import run_calibrate
@@ -77,7 +76,10 @@ def planned_repo(tmp_path: Path) -> Path:
     return build_planned_repo(tmp_path, PLAN_METRICS["ev"], PLAN_METRICS["ev"])
 
 
-def test_a_resumed_stage5_names_the_resumed_runner_and_shows_the_plan_agent_apart(planned_repo: Path) -> None:
+def test_a_resumed_stage5_names_the_resumed_runner_and_shows_the_plan_agent_apart(
+    planned_repo: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     context = FlowContext(
         target_worktree=str(planned_repo),
         execution_branch=EXEC_BRANCH,
@@ -86,8 +88,8 @@ def test_a_resumed_stage5_names_the_resumed_runner_and_shows_the_plan_agent_apar
         agent=RESUMED_AGENT,
         model=RESUMED_MODEL,
     )
-    with patch("sandbox_executor.calibration.run.format_calibration_report"):
-        outcome = run_stage5(context, stage5_steps(), None, report_only=True)
+    monkeypatch.setattr("sandbox_executor.calibration.run.format_calibration_report", lambda *_args, **_kwargs: None)
+    outcome = run_stage5(context, stage5_steps(), None, report_only=True)
 
     report = outcome.report_dict
     assert (report["agent_id"], report["model_name"]) == (RESUMED_AGENT, RESUMED_MODEL)
@@ -97,15 +99,20 @@ def test_a_resumed_stage5_names_the_resumed_runner_and_shows_the_plan_agent_apar
     assert header_value(written, "Plan Agent") == f"`{PLAN_AGENT}/{PLAN_MODEL}`"
 
 
-def test_standalone_calibrate_without_an_evaluator_keeps_the_execution_row_attribution(planned_repo: Path) -> None:
-    with patch("sandbox_executor.calibration.run.format_calibration_report"):
-        report = run_calibrate(EXEC_BRANCH, target_worktree=str(planned_repo), skip_commit=True)
+def test_standalone_calibrate_without_an_evaluator_keeps_the_execution_row_attribution(
+    planned_repo: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("sandbox_executor.calibration.run.format_calibration_report", lambda *_args, **_kwargs: None)
+    report = run_calibrate(EXEC_BRANCH, target_worktree=str(planned_repo), skip_commit=True)
 
     assert header_value(report.markdown_content, "Evaluating Agent") == f"`{PLAN_AGENT}/{PLAN_MODEL}`"
     assert header_value(report.markdown_content, "Plan Agent") == f"`{PLAN_AGENT}/{PLAN_MODEL}`"
 
 
-def test_act_cal_row_adds_the_evaluator_and_plan_keys_and_keeps_every_existing_value() -> None:
+def test_act_cal_row_adds_the_evaluator_and_plan_keys_and_keeps_every_existing_value(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     report = {
         "plan_id": "P-2",
         "plan_branch": PLAN_BRANCH,
@@ -122,9 +129,9 @@ def test_act_cal_row_adds_the_evaluator_and_plan_keys_and_keeps_every_existing_v
         "plan_agent": PLAN_AGENT,
         "plan_model": PLAN_MODEL,
     }
-    with patch("sandbox_executor.calibration_record.time.time", return_value=1794446836.0):
-        before = calibration_action_row(report, "plans/I-1-cal/P-2_calibration.md", "success", None)
-        after = calibration_action_row(evaluated, "plans/I-1-cal/P-2_calibration.md", "success", None)
+    monkeypatch.setattr("sandbox_executor.calibration_record.time.time", lambda: 1794446836.0)
+    before = calibration_action_row(report, "plans/I-1-cal/P-2_calibration.md", "success", None)
+    after = calibration_action_row(evaluated, "plans/I-1-cal/P-2_calibration.md", "success", None)
 
     added = {key: after.pop(key) for key in ("calibration_agent", "calibration_model", "plan_agent", "plan_model")}
     assert added == {

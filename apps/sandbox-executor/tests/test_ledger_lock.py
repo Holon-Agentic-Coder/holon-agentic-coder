@@ -174,8 +174,9 @@ def _process_append_worker(ledger_file: str, worker_id: int, count: int) -> None
 
 _CHILD_APPEND_SCRIPT = (
     "import json, sys\n"
+    "from pathlib import Path\n"
     "from sandbox_executor.ledger import append_action_record\n"
-    "for record in json.load(sys.stdin):\n"
+    "for record in json.loads(Path(sys.argv[2]).read_text(encoding='utf-8')):\n"
     "    append_action_record(sys.argv[1], record, preserve_shape=True)\n"
 )
 
@@ -300,29 +301,71 @@ def test_try_append_action_record_redacts_credentials_in_failure_warning(
 
 def test_concurrent_process_appends_do_not_interleave(tmp_path: Path) -> None:
     ledger_file = str(tmp_path / "executions.jsonl")
+    payload_paths = [tmp_path / f"worker_{wid}.json" for wid in range(8)]
+    for wid, path in enumerate(payload_paths):
+        path.write_text(json.dumps([_review_record(wid, seq) for seq in range(50)]), encoding="utf-8")
     # why: fresh interpreters importing only sandbox_executor; forking a threaded xdist worker can hang,
     # why: and spawn cannot import this module under --import-mode=importlib
     procs = [
         subprocess.Popen(
-            [sys.executable, "-c", _CHILD_APPEND_SCRIPT, ledger_file],
-            stdin=subprocess.PIPE,
+            [sys.executable, "-c", _CHILD_APPEND_SCRIPT, ledger_file, str(path)],
+            stderr=subprocess.PIPE,
             text=True,
         )
-        for _ in range(8)
+        for path in payload_paths
     ]
+    deadline = time.monotonic() + 120.0
     try:
         for wid, proc in enumerate(procs):
-            assert proc.stdin is not None
-            proc.stdin.write(json.dumps([_review_record(wid, seq) for seq in range(50)]))
-            proc.stdin.close()
-        for proc in procs:
-            assert proc.wait(timeout=60) == 0
+            returncode = proc.wait(timeout=max(1.0, deadline - time.monotonic()))
+            stderr = proc.stderr.read() if proc.stderr is not None else ""
+            assert returncode == 0, f"worker {wid} exited {returncode}: {stderr}"
     finally:
         for proc in procs:
             if proc.poll() is None:
                 proc.kill()
                 proc.wait()
     _assert_clean_ledger(ledger_file, 400)
+
+
+def test_ledger_lock_clamps_backoff_sleep_to_timeout_deadline(tmp_path: Path) -> None:
+    ledger_file = str(tmp_path / "test.jsonl")
+    started = time.monotonic()
+    with (
+        LedgerLock(ledger_file),
+        pytest.raises(TimeoutError),
+        LedgerLock(ledger_file, timeout=0.1, initial_delay=1.0, max_delay=2.0),
+    ):
+        pass
+    assert time.monotonic() - started < 0.5
+
+
+def test_ledger_lock_resets_backoff_when_file_progresses(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from sandbox_executor.ledger import lock as lock_mod
+
+    ledger_file = str(tmp_path / "test.jsonl")
+    attempts = 0
+    sizes = iter([0, 0, 0, 128])
+    observed_delays: list[float] = []
+
+    def fake_flock(_fd: int, op: int) -> None:
+        nonlocal attempts
+        if op == (lock_mod.fcntl.LOCK_EX | lock_mod.fcntl.LOCK_NB):
+            attempts += 1
+            if attempts <= 3:
+                raise BlockingIOError
+
+    def fake_sleep(self: LedgerLock, delay: float, _remaining: float) -> float:
+        observed_delays.append(delay)
+        return min(delay * 2, self.max_delay)
+
+    monkeypatch.setattr(lock_mod.fcntl, "flock", fake_flock)
+    monkeypatch.setattr(lock_mod, "_file_size", lambda _fd: next(sizes))
+    monkeypatch.setattr(LedgerLock, "_sleep_with_backoff", fake_sleep)
+
+    with LedgerLock(ledger_file, timeout=5.0, initial_delay=0.02, max_delay=0.5):
+        pass
+    assert observed_delays == [0.02, 0.04, 0.02]
 
 
 def test_concurrent_thread_appends_do_not_interleave(tmp_path: Path) -> None:

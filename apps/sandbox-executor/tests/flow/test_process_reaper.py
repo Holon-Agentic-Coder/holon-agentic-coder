@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import contextlib
 import json
 import os
+import select
 import signal
 import subprocess
 import sys
@@ -26,7 +28,8 @@ exit 0
 """
 
 _RUN_LOCK_HOLDER_WITH_TRACKED_AND_UNTRACKED_CHILDREN = """
-import json, subprocess, sys, threading, time
+import json, os, subprocess, sys, threading, time
+from pathlib import Path
 from sandbox_executor.flow import run_lock
 from sandbox_executor.launcher import run_tracking
 run_lock.hold_flow_run_lock(sys.argv[1], "alpha")
@@ -34,9 +37,16 @@ cmd = ["docker", "run", *run_tracking.container_identity_args("executor"), "img"
 # why: the docker thread is non-daemon in the signal cases, so interpreter shutdown would wait for it
 threading.Thread(target=run_tracking.run_tracked, args=(cmd,), daemon=sys.argv[2] == "exit").start()
 sleeper = subprocess.Popen(["sleep", "300"])
-deadline = time.monotonic() + 10
-while not run_tracking.active_run().clients and time.monotonic() < deadline:
+log_path = Path(os.environ["FAKE_DOCKER_LOG"])
+deadline = time.monotonic() + 30
+# why: wait for the fake docker run log so halt never beats /bin/sh logging its run command under CPU load
+while time.monotonic() < deadline:
+    run = run_tracking.active_run()
+    if run and run.clients and log_path.exists() and "run --name " in log_path.read_text(encoding="utf-8"):
+        break
     time.sleep(0.02)
+else:
+    raise RuntimeError("timed out waiting for tracked fake docker client to log run command")
 run = run_tracking.active_run()
 print(json.dumps({"client": next(iter(run.clients)), "sleep": sleeper.pid, "run_id": run.run_id}), flush=True)
 sys.stdin.readline()
@@ -60,7 +70,7 @@ def _pid_is_gone_or_zombie(pid: int) -> bool:
     return False
 
 
-def _wait_gone(pids: list[int], timeout: float = 15.0) -> list[int]:
+def _wait_gone(pids: list[int], timeout: float = 30.0) -> list[int]:
     deadline = time.monotonic() + timeout
     alive = list(pids)
     while alive and time.monotonic() < deadline:
@@ -90,24 +100,65 @@ def repo(tmp_path: Path) -> Path:
     return path
 
 
+def _force_kill_pids(pids: list[int | object]) -> None:
+    for pid in pids:
+        if isinstance(pid, int) and not _pid_is_gone_or_zombie(pid):
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(pid, signal.SIGKILL)
+
+
+def _read_available_stderr(proc: subprocess.Popen[str], timeout: float = 0.2) -> str:
+    if proc.stderr is None:
+        return ""
+    fd = proc.stderr.fileno()
+    chunks: list[bytes] = []
+    deadline = time.monotonic() + timeout
+    while True:
+        remaining = max(0.0, deadline - time.monotonic())
+        ready, _, _ = select.select([fd], [], [], remaining)
+        if not ready:
+            break
+        chunk = os.read(fd, 4096)
+        if not chunk:
+            break
+        chunks.append(chunk)
+    return b"".join(chunks).decode("utf-8", errors="replace")
+
+
 def _run_victim(repo: Path, mode: str, halt) -> tuple[int, dict[str, object]]:
     victim = subprocess.Popen(
         [sys.executable, "-c", _RUN_LOCK_HOLDER_WITH_TRACKED_AND_UNTRACKED_CHILDREN, str(repo), mode],
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
         text=True,
         env=child_python_env(),
     )
     pids: dict[str, object] = {}
+    failed = True
     try:
-        pids = json.loads(wait_for_line(victim))
+        line = wait_for_line(victim, timeout=30.0)
+        if not line:
+            stderr = _read_available_stderr(victim)
+            raise AssertionError(f"victim exited early without readiness line: {stderr}")
+        pids = json.loads(line)
         halt(victim)
-        return victim.wait(timeout=30), pids
+        code = victim.wait(timeout=60)
+        failed = False
+        return code, pids
+    except Exception as exc:
+        _force_kill_pids([victim.pid, pids.get("client"), pids.get("sleep")])
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            victim.wait(timeout=10)
+        stderr = _read_available_stderr(victim)
+        if stderr and stderr not in str(exc):
+            raise AssertionError(f"{exc}\nvictim stderr:\n{stderr}") from exc
+        raise
     finally:
-        for pid in (victim.pid, pids.get("client"), pids.get("sleep")):
-            if isinstance(pid, int) and not _pid_is_gone_or_zombie(pid):
-                os.kill(pid, signal.SIGKILL)
-        victim.wait(timeout=10)
+        if failed:
+            _force_kill_pids([victim.pid, pids.get("client"), pids.get("sleep")])
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                victim.wait(timeout=10)
 
 
 def _send(signum: int):
@@ -133,16 +184,19 @@ def test_a_halted_run_leaves_no_child_and_stops_its_container(
     repo, fake_docker_logging_argv, mode, halt, codes
 ) -> None:
     code, pids = _run_victim(repo, mode, halt)
-
-    assert code in codes
-    assert _wait_gone([int(pids["client"]), int(pids["sleep"])]) == []
-    log = fake_docker_logging_argv.read_text(encoding="utf-8").splitlines()
-    name = f"holon-alpha-executor-{pids['run_id']}-1"
-    assert f"run --name {name} --label holon.flow.run={pids['run_id']} img" in log
-    assert f"stop --time 10 {name}" in log
-    assert f"ps -aq --filter label=holon.flow.run={pids['run_id']}" in log
-    assert "rm -f c0ffee" in log
-    assert Path(str(run_lock.run_lock_path(str(repo), "alpha"))).read_text(encoding="utf-8") == ""
+    child_pids = [int(pids["client"]), int(pids["sleep"])]
+    try:
+        assert code in codes
+        assert _wait_gone(child_pids) == []
+        log = fake_docker_logging_argv.read_text(encoding="utf-8").splitlines()
+        name = f"holon-alpha-executor-{pids['run_id']}-1"
+        assert f"run --name {name} --label holon.flow.run={pids['run_id']} img" in log
+        assert f"stop --time 10 {name}" in log
+        assert f"ps -aq --filter label=holon.flow.run={pids['run_id']}" in log
+        assert "rm -f c0ffee" in log
+        assert Path(str(run_lock.run_lock_path(str(repo), "alpha"))).read_text(encoding="utf-8") == ""
+    finally:
+        _force_kill_pids(child_pids)
 
 
 def test_without_an_active_run_launches_are_plain_and_reaping_calls_nothing() -> None:

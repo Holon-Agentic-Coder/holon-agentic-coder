@@ -25,6 +25,21 @@ _JITTER_MIN = 0.5
 _JITTER_MAX = 1.5
 
 
+def _file_size(fd: int) -> int | None:
+    try:
+        return os.fstat(fd).st_size
+    except OSError:
+        return None
+
+
+def _is_unsupported_flock_error(exc: BaseException) -> bool:
+    return isinstance(exc, OSError) and exc.errno in _UNSUPPORTED_FLOCK_ERRNOS
+
+
+def _is_retryable_flock_error(exc: BaseException) -> bool:
+    return isinstance(exc, BlockingIOError) or (isinstance(exc, OSError) and exc.errno in _RETRYABLE_FLOCK_ERRNOS)
+
+
 class LedgerLock:
     def __init__(
         self,
@@ -45,14 +60,20 @@ class LedgerLock:
     def _supports_posix_flock() -> bool:
         return sys.platform != "win32" and fcntl is not None and hasattr(fcntl, "flock")
 
-    def _sleep_with_backoff(self, delay: float) -> float:
+    def _close_file(self) -> None:
+        if self._file is not None:
+            self._file.close()
+
+    def _sleep_with_backoff(self, delay: float, remaining: float) -> float:
         jitter = random.uniform(_JITTER_MIN, _JITTER_MAX)
-        sleep_time = min(delay * jitter, self.max_delay)
-        time.sleep(sleep_time)
+        sleep_time = max(0.0, min(delay * jitter, self.max_delay, remaining))
+        if sleep_time > 0.0:
+            time.sleep(sleep_time)
         return min(delay * _BACKOFF_MULTIPLIER, self.max_delay)
 
     def _acquire_exclusive_lock(self, fd: int) -> None:
-        start_time = time.monotonic()
+        deadline = time.monotonic() + self.timeout
+        last_size = _file_size(fd)
         delay = self.initial_delay
         while True:
             try:
@@ -60,26 +81,26 @@ class LedgerLock:
                 self._locked = True
                 return
             except (BlockingIOError, OSError) as exc:
-                if isinstance(exc, OSError) and exc.errno in _UNSUPPORTED_FLOCK_ERRNOS:
+                if _is_unsupported_flock_error(exc):
                     logger.warning(
                         "Advisory file locking not supported on filesystem for %s; "
                         "falling back to uncoordinated append",
                         self.filepath,
                     )
                     return
-                if (
-                    isinstance(exc, OSError)
-                    and exc.errno not in _RETRYABLE_FLOCK_ERRNOS
-                    and not isinstance(exc, BlockingIOError)
-                ):
-                    if self._file is not None:
-                        self._file.close()
+                if not _is_retryable_flock_error(exc):
+                    self._close_file()
                     raise
-                if (time.monotonic() - start_time) >= self.timeout:
-                    if self._file is not None:
-                        self._file.close()
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    self._close_file()
                     raise TimeoutError(f"Timed out waiting for exclusive lock on ledger file: {self.filepath}") from exc
-                delay = self._sleep_with_backoff(delay)
+                current_size = _file_size(fd)
+                if current_size is not None and current_size != last_size:
+                    # why: active appends mean the lock is turning over, so resetting backoff prevents starvation
+                    last_size = current_size
+                    delay = self.initial_delay
+                delay = self._sleep_with_backoff(delay, remaining)
 
     def __enter__(self) -> TextIO:
         dirname = os.path.dirname(os.path.abspath(self.filepath))

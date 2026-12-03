@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-from unittest.mock import patch
 
 import pytest
 from sandbox_executor import cli
@@ -318,7 +317,9 @@ def test_normalise_model_and_effort_coordination() -> None:
     assert effort is None
 
 
-def test_doctor_shows_canonical_model_and_alias_in_text_and_json(capsys: pytest.CaptureFixture[str]) -> None:
+def test_doctor_shows_canonical_model_and_alias_in_text_and_json(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Verify holon doctor shows canonical model id and alias when an alias is supplied."""
     ok_probe = PreflightResult(
         status=PreflightStatus.OK,
@@ -329,19 +330,24 @@ def test_doctor_shows_canonical_model_and_alias_in_text_and_json(capsys: pytest.
         output_excerpt="OK",
         hint="",
     )
-    with patch("sandbox_executor.cli.doctor.run_preflight_probe", return_value=ok_probe) as probe:
-        with pytest.raises(SystemExit) as exc_info:
-            cli.main(["doctor", "--agent", "claude", "--model", "fable"])
-        assert exc_info.value.code == 0
-    assert probe.call_args[0][:2] == ("claude-agent", "claude-fable-5-2")
+    probe_calls: list[tuple] = []
+
+    def _fake_probe(*args, **_kwargs):
+        probe_calls.append(args)
+        return ok_probe
+
+    monkeypatch.setattr("sandbox_executor.cli.doctor.run_preflight_probe", _fake_probe)
+    with pytest.raises(SystemExit) as exc_info:
+        cli.main(["doctor", "--agent", "claude", "--model", "fable"])
+    assert exc_info.value.code == 0
+    assert probe_calls[-1][:2] == ("claude-agent", "claude-fable-5-2")
     text_out = capsys.readouterr().out
     assert "Model resolved to claude-fable-5-2" in text_out
     assert "fable" in text_out
 
-    with patch("sandbox_executor.cli.doctor.run_preflight_probe", return_value=ok_probe) as probe:
-        with pytest.raises(SystemExit) as exc_info:
-            cli.main(["doctor", "--agent", "claude", "--model", "fable", "--json"])
-        assert exc_info.value.code == 0
+    with pytest.raises(SystemExit) as exc_info:
+        cli.main(["doctor", "--agent", "claude", "--model", "fable", "--json"])
+    assert exc_info.value.code == 0
     payload = json.loads(capsys.readouterr().out)
     assert payload["model"]["value"] == "claude-fable-5-2"
     assert payload["model"]["source"] == "flag"
@@ -416,11 +422,17 @@ def test_doctor_accepts_antigravity_gemini_4_neon(
         output_excerpt="OK",
         hint="",
     )
-    with patch("sandbox_executor.cli.doctor.run_preflight_probe", return_value=ok_probe) as probe:
-        with pytest.raises(SystemExit) as exc_info:
-            cli.main(["doctor", "--agent", "antigravity-agent", "--model", "gemini-4-neon"])
-        assert exc_info.value.code == 0
-    assert probe.call_args[0][:2] == ("antigravity-agent", "gemini-4-neon")
+    probe_calls: list[tuple] = []
+
+    def _fake_probe(*args, **_kwargs):
+        probe_calls.append(args)
+        return ok_probe
+
+    monkeypatch.setattr("sandbox_executor.cli.doctor.run_preflight_probe", _fake_probe)
+    with pytest.raises(SystemExit) as exc_info:
+        cli.main(["doctor", "--agent", "antigravity-agent", "--model", "gemini-4-neon"])
+    assert exc_info.value.code == 0
+    assert probe_calls[-1][:2] == ("antigravity-agent", "gemini-4-neon")
     assert "Model resolved to gemini-4-neon" in capsys.readouterr().out
 
 

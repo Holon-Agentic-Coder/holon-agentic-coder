@@ -2,7 +2,6 @@ import json
 import subprocess
 import sys
 from pathlib import Path
-from unittest.mock import patch
 
 import pytest
 from sandbox_executor.entrypoint.review_loop import (
@@ -56,12 +55,13 @@ class TestReviewLoopEmptyDiffGuard:
         git("commit", "-q", "-m", "exec")
         return repo
 
-    def _run(self, repo: Path, first_iteration: int = 1):
+    def _run(self, repo: Path, monkeypatch: pytest.MonkeyPatch, first_iteration: int = 1):
         from sandbox_executor.flow import FlowContext, run_review_loop
 
         ctx = FlowContext(repo_dir=str(repo), execution_branch=self.EXEC, token_reduce=False)
         github = _green_github(head_sha="stage3-head")
-        with patch("shutil.which", return_value="/usr/bin/gh"):
+        with monkeypatch.context() as mp:
+            mp.setattr("shutil.which", lambda _name: "/usr/bin/gh")
             res = run_review_loop(
                 ctx,
                 target=self.EXEC,
@@ -72,8 +72,8 @@ class TestReviewLoopEmptyDiffGuard:
             )
         return res, github
 
-    def test_empty_execution_branch_gets_no_pr(self, tmp_path: Path):
-        res, github = self._run(self._repo(tmp_path, change_source=False))
+    def test_empty_execution_branch_gets_no_pr(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+        res, github = self._run(self._repo(tmp_path, change_source=False), monkeypatch)
         assert _pr_opens(github) == []
         assert res["consensus"]["approved"] is False
         assert res["pr"]["reason"] == "empty_diff"
@@ -86,8 +86,10 @@ class TestReviewLoopEmptyDiffGuard:
         assert res["consensus"]["iterations"] == 0
         assert res["total_iterations"] == 0
 
-    def test_resumed_empty_diff_refusal_reports_the_checkpointed_label(self, tmp_path: Path):
-        res, github = self._run(self._repo(tmp_path, change_source=False), first_iteration=4)
+    def test_resumed_empty_diff_refusal_reports_the_checkpointed_label(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        res, github = self._run(self._repo(tmp_path, change_source=False), monkeypatch, first_iteration=4)
         assert _pr_opens(github) == []
         assert res["consensus"]["approved"] is False
         # why: first_iteration=4 means 3 passes already ran, so the refusal reports label 3, 0 passes, budget 4
@@ -96,15 +98,15 @@ class TestReviewLoopEmptyDiffGuard:
         assert res["consensus"]["passes"] == 0
         assert res["max_iterations"] == 4
 
-    def test_non_empty_execution_branch_still_gets_pr(self, tmp_path: Path):
-        res, github = self._run(self._repo(tmp_path, change_source=True))
+    def test_non_empty_execution_branch_still_gets_pr(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+        res, github = self._run(self._repo(tmp_path, change_source=True), monkeypatch)
         assert [args[0] for args in _pr_opens(github)] == [self.EXEC]
         assert res["consensus"]["approved"] is True
 
-    def test_unverifiable_diff_skips_pr(self, tmp_path: Path):
+    def test_unverifiable_diff_skips_pr(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         repo = tmp_path / "not-a-repo"
         repo.mkdir()
-        res, github = self._run(repo)
+        res, github = self._run(repo, monkeypatch)
         assert _pr_opens(github) == []
         assert res["pr"]["reason"] == "diff_unverified"
         # why: green CI cannot turn the refusal into approval; the loop fails closed with the refusal as its error
@@ -149,35 +151,38 @@ class TestReviewLoopEmptyDiffGuardOrigin:
         self._git(host, "remote", "add", "origin", str(origin))
         return origin, container, host
 
-    def _run(self, host: Path):
+    def _run(self, host: Path, monkeypatch: pytest.MonkeyPatch):
         from sandbox_executor.flow import FlowContext, run_review_loop
 
         ctx = FlowContext(repo_dir=str(host), execution_branch=self.EXEC, token_reduce=False)
         github = _green_github(head_sha="stage3-head")
-        with patch("shutil.which", return_value="/usr/bin/gh"):
+        with monkeypatch.context() as mp:
+            mp.setattr("shutil.which", lambda _name: "/usr/bin/gh")
             res = run_review_loop(ctx, target=self.EXEC, max_iterations=1, dry_run=False, github=github)
         return res, github
 
-    def test_unfetched_host_with_non_empty_origin_branch_gets_pr(self, tmp_path: Path):
+    def test_unfetched_host_with_non_empty_origin_branch_gets_pr(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         _origin, container, host = self._setup(tmp_path)
         self._commit(container, "app.py", "x = 2\n", "implement")
         self._git(container, "push", "-q", "origin", self.EXEC)
-        res, github = self._run(host)
+        res, github = self._run(host, monkeypatch)
         assert [args[0] for args in _pr_opens(github)] == [self.EXEC]
         assert res["pr"]["success"] is True
 
-    def test_stale_empty_local_branch_follows_non_empty_origin(self, tmp_path: Path):
+    def test_stale_empty_local_branch_follows_non_empty_origin(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         _origin, container, host = self._setup(tmp_path)
         self._commit(container, "holon-knowledge/ledger/executions.jsonl", '{"status": "running"}\n', "ledger")
         self._git(container, "push", "-q", "origin", self.EXEC)
         self._git(host, "fetch", "-q", "origin", f"+refs/heads/{self.EXEC}:refs/heads/{self.EXEC}")
         self._commit(container, "app.py", "x = 2\n", "implement")
         self._git(container, "push", "-q", "origin", self.EXEC)
-        res, github = self._run(host)
+        res, github = self._run(host, monkeypatch)
         assert len(_pr_opens(github)) == 1
         assert res["pr"]["success"] is True
 
-    def test_empty_origin_branch_is_refused_despite_unpushed_local_commit(self, tmp_path: Path):
+    def test_empty_origin_branch_is_refused_despite_unpushed_local_commit(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
         _origin, container, host = self._setup(tmp_path)
         self._commit(container, "holon-knowledge/ledger/executions.jsonl", '{"status": "success"}\n', "ledger")
         self._git(container, "push", "-q", "origin", self.EXEC)
@@ -185,17 +190,17 @@ class TestReviewLoopEmptyDiffGuardOrigin:
         self._git(host, "fetch", "-q", "origin", self.PLAN)
         self._git(host, "checkout", "-q", self.EXEC)
         self._commit(host, "app.py", "x = 3\n", "unpushed local change")
-        res, github = self._run(host)
+        res, github = self._run(host, monkeypatch)
         assert _pr_opens(github) == []
         assert res["pr"]["reason"] == "empty_diff"
         assert res["consensus"]["approved"] is False
 
-    def test_missing_origin_branch_skips_pr_with_fetch_error(self, tmp_path: Path):
+    def test_missing_origin_branch_skips_pr_with_fetch_error(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         _origin, _container, host = self._setup(tmp_path)
         self._git(host, "fetch", "-q", "origin", f"+refs/heads/{self.PLAN}:refs/heads/{self.EXEC}")
         self._git(host, "checkout", "-q", self.EXEC)
         self._commit(host, "app.py", "x = 4\n", "never pushed")
-        res, github = self._run(host)
+        res, github = self._run(host, monkeypatch)
         assert _pr_opens(github) == []
         assert res["pr"]["reason"] == "diff_unverified"
 
@@ -317,30 +322,33 @@ def test_unreadable_mounted_head_without_a_ledger_reports_on_stderr_only(tmp_pat
     assert "No ledger row was written" in err
 
 
-def test_failing_resolution_exits_one_before_any_git_command(tmp_path, capsys):
+def test_failing_resolution_exits_one_before_any_git_command(tmp_path, capsys, monkeypatch):
     fake_git = FakeGitCommands()
+    loop_calls: list[tuple[tuple, dict]] = []
 
     def _failing_gh(argv, cwd):
         return subprocess.CompletedProcess(argv, 1, stdout="", stderr="no pull requests found")
 
-    with (
-        patch.object(sys, "argv", ["review_loop", "90", f"--target-worktree={tmp_path}", "--json"]),
-        patch("sandbox_executor.review_target._default_run_gh", new=_failing_gh),
-        patch(f"{ENTRYPOINT}.run_cmd", side_effect=fake_git),
-        patch(f"{ENTRYPOINT}.run_review_loop") as mock_loop,
-        pytest.raises(SystemExit) as exit_info,
-    ):
+    def _record_loop(*args, **kwargs):
+        loop_calls.append((args, kwargs))
+
+    monkeypatch.setattr(sys, "argv", ["review_loop", "90", f"--target-worktree={tmp_path}", "--json"])
+    monkeypatch.setattr("sandbox_executor.review_target._default_run_gh", _failing_gh)
+    monkeypatch.setattr(f"{ENTRYPOINT}.run_cmd", fake_git)
+    monkeypatch.setattr(f"{ENTRYPOINT}.run_review_loop", _record_loop)
+
+    with pytest.raises(SystemExit) as exit_info:
         review_loop_main()
 
     assert exit_info.value.code == 1
     assert fake_git.calls == []
-    mock_loop.assert_not_called()
+    assert loop_calls == []
     data = json.loads(capsys.readouterr().out)
     assert data["consensus"] == {"approved": False, "status": "failed", "iterations": 0}
     assert "no pull requests found" in data["error"]
 
 
-def test_default_gh_runner_sets_no_repository_env(tmp_path):
+def test_default_gh_runner_sets_no_repository_env(tmp_path, monkeypatch):
     from sandbox_executor import review_target
 
     seen: dict = {}
@@ -349,8 +357,8 @@ def test_default_gh_runner_sets_no_repository_env(tmp_path):
         seen.update(kwargs)
         return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
 
-    with patch.object(review_target.subprocess, "run", side_effect=_fake_run):
-        review_target._default_run_gh(["gh", "pr", "view", "90"], str(tmp_path))
+    monkeypatch.setattr(review_target.subprocess, "run", _fake_run)
+    review_target._default_run_gh(["gh", "pr", "view", "90"], str(tmp_path))
 
     assert "env" not in seen
     assert seen["timeout"] == review_target.GH_TIMEOUT_SECONDS
@@ -371,30 +379,38 @@ def test_empty_diff_guard_runs_without_auto_pr_and_without_gh(tmp_path, which):
     assert _posts(github) == []
 
 
-def test_empty_diff_guard_runs_for_a_pr_number_target(tmp_path):
+def test_empty_diff_guard_runs_for_a_pr_number_target(tmp_path, monkeypatch):
     from sandbox_executor.flow import run_review_loop
     from sandbox_executor.review_target import DiffVerdict, ReviewTarget
 
     resolved = ReviewTarget(raw="90", head_branch="feature/x", head_sha=PR_HEAD_SHA, pr_number=90)
+    resolve_calls: list[tuple[tuple, dict]] = []
+
+    def _fake_resolve(*args, **kwargs):
+        resolve_calls.append((args, kwargs))
+        return resolved
+
     stack, verify, github = _green_patches(verdict=DiffVerdict.EMPTY)
-    with stack, patch("sandbox_executor.review_target.resolve_review_target", return_value=resolved) as resolve:
+    with stack, monkeypatch.context() as mp:
+        mp.setattr("sandbox_executor.review_target.resolve_review_target", _fake_resolve)
         res = run_review_loop(_loop_ctx(tmp_path, "90"), target="90", auto_pr=False, max_iterations=1)
 
-    resolve.assert_called_once_with(str(tmp_path), "90", run_gh=None)
+    assert resolve_calls == [((str(tmp_path), "90"), {"run_gh": None})]
     assert verify.call_args.args[1] == resolved
     assert res["consensus"]["approved"] is False
     assert _posts(github) == []
 
 
-def test_unresolvable_pr_target_fails_closed_without_posting(tmp_path):
+def test_unresolvable_pr_target_fails_closed_without_posting(tmp_path, monkeypatch):
     from sandbox_executor.flow import run_review_loop
     from sandbox_executor.review_target import ReviewTargetError
 
+    def _raise_target_error(*_args, **_kwargs):
+        raise ReviewTargetError("gh missing")
+
     stack, verify, github = _green_patches()
-    with (
-        stack,
-        patch("sandbox_executor.review_target.resolve_review_target", side_effect=ReviewTargetError("gh missing")),
-    ):
+    with stack, monkeypatch.context() as mp:
+        mp.setattr("sandbox_executor.review_target.resolve_review_target", _raise_target_error)
         res = run_review_loop(_loop_ctx(tmp_path, "90"), target="90", auto_pr=False, max_iterations=1)
 
     verify.assert_not_called()

@@ -17,6 +17,10 @@ from typing import Any, Literal
 from sandbox_executor.credential_redactor import CredentialRedactor
 from sandbox_executor.ledger.lock import LedgerRewriteError
 from sandbox_executor.ledger.order import utc_now_z
+from sandbox_executor.ledger.query import (
+    _REPEAT_CHECKED_ID_KEYS as _REPEAT_CHECKED_ID_KEYS,
+    validate_ledger_file_unique_ids,
+)
 from sandbox_executor.ledger.route import atomic_ledger_append
 from sandbox_executor.naming import distinct_stage_id, stage_id
 from sandbox_executor.ref_names import ensure_stage_segment_fits
@@ -29,7 +33,6 @@ VALID_ORIGINS: set[str] = {"initial_implementation", "pr_review", "ci_fix", "cal
 VALID_SEVERITIES: set[str] = {"critical", "important", "nit"}
 VALID_DISPOSITIONS: set[str] = {"applied", "rejected"}
 VALID_ENTRY_TYPES: set[str] = {"action", "summary"}
-_REPEAT_CHECKED_ID_KEYS: frozenset[str] = frozenset({"plan_id"})
 
 OPTIONAL_OMITTED_FIELDS: tuple[str, ...] = ("stage", "budget_name", "budget_seconds", "elapsed_seconds")
 
@@ -357,8 +360,6 @@ def try_append_ledger_line(
 
 
 def append_summary_record(ledger_path: str, record: SummaryRecord | dict[str, Any]) -> dict[str, Any]:
-    from sandbox_executor.ledger.query import validate_ledger_file_unique_ids
-
     if isinstance(record, SummaryRecord):
         data = record.to_dict()
     else:

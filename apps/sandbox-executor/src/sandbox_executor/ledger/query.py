@@ -7,7 +7,6 @@ from typing import Any
 
 from sandbox_executor.ledger.merged import read_merged_rows
 from sandbox_executor.ledger.query_filters import FILTER_PREDICATES, FilterPredicate, match_entry_type, parse_labels
-from sandbox_executor.ledger.rows import _REPEAT_CHECKED_ID_KEYS
 from sandbox_executor.plan_paths import bare_branch, plan_branch_of
 
 _TABLE_HEADERS: tuple[str, ...] = ("Timestamp", "Type", "Category", "Action/Summary", "Target", "Outcome", "Origin")
@@ -15,6 +14,8 @@ _TIMESTAMP_PREFIX_LEN = 19
 _MAX_ACTION_CELL_WIDTH = 40
 _MAX_TARGET_CELL_WIDTH = 30
 _TRUNCATION_SUFFIX = "..."
+
+_REPEAT_CHECKED_ID_KEYS: frozenset[str] = frozenset({"plan_id"})
 
 _STAGE_LEDGER_SPECS: dict[str, tuple[str, str, str]] = {
     "plan": ("plans.jsonl", "plan_id", "intent_branch"),

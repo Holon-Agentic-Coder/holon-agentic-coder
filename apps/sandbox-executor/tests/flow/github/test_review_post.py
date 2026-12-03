@@ -1,5 +1,4 @@
 import pytest
-from sandbox_executor import flow as flow_module
 from sandbox_executor.flow import (
     FlowContext,
     FlowStage,
@@ -7,6 +6,7 @@ from sandbox_executor.flow import (
     StageStatus,
     create_or_update_pr,
     generate_semantic_pr_metadata,
+    git_refs,
     post_pr_review_consensus,
     run_review_loop,
 )
@@ -291,7 +291,7 @@ class TestSemanticPRAndConsensusReview:
             checks=checks_for({"all_passed": True, "passed": 1, "total": 1, "source": "github_cli"}),
             head_sha="stage3-head",
         )
-        monkeypatch.setattr(flow_module, "_execution_effective_diff", lambda *args, **kwargs: (True, "1 file changed"))
+        monkeypatch.setattr(git_refs, "_execution_effective_diff", lambda *args, **kwargs: (True, "1 file changed"))
         res = run_review_loop(
             ctx,
             target="I-100-intent/P-200-plan/E-300-exec/_",

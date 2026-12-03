@@ -370,10 +370,11 @@ def test_parse_actual_metrics_reads_git_show_provenance(monkeypatch):
         "sandbox_executor.calibration.actual_evidence.read_git_file",
         lambda _ref, rel_path, _repo=".": jsonl_str if "executions.jsonl" in rel_path else None,
     )
+    diff_stdout = "3 files changed, 100 insertions(+), 10 deletions(-)\n"
     monkeypatch.setattr(
         subprocess,
         "run",
-        lambda *_args, **_kwargs: _completed(returncode=0, stdout="3 files changed, 100 insertions(+), 10 deletions(-)\n"),
+        lambda *_args, **_kwargs: _completed(returncode=0, stdout=diff_stdout),
     )
     actual, _meta = parse_actual_metrics("E-prov-1", "I-test/P-test/_", PredictedMetrics(), "exec-sha")
     assert actual.p_success == 1.0

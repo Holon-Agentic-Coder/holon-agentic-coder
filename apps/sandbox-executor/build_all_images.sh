@@ -79,8 +79,15 @@ print_log_with_timestamps() {
   done
 }
 
+resolve_source_commit() {
+  git -C "$REPO_ROOT" rev-parse --verify --quiet HEAD 2>/dev/null || echo "unknown"
+}
+
 if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
   echo "Starting Docker Buildx Bake build for all Holon images..."
+  # why: the export overlays only the docker buildx bake child, whose SOURCE_COMMIT variable feeds each target's arg and label
+  export SOURCE_COMMIT="${SOURCE_COMMIT:-$(resolve_source_commit)}"
+  echo "Stamping org.holon.source-commit=${SOURCE_COMMIT} on every image"
 
   # Build the bake arguments
   BAKE_ARGS=("-f" "$SCRIPT_DIR/docker-bake.hcl" "--load")

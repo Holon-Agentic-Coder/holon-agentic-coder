@@ -1,14 +1,18 @@
 from __future__ import annotations
 
+from dataclasses import dataclass
 from enum import Enum
-from typing import TYPE_CHECKING
 
 from sandbox_executor.flow.conflict_classes import ConflictClass, _is_ledger_path, classify_path
 from sandbox_executor.flow.conflict_classes_resolve import resolve_path
 from sandbox_executor.flow.ledger_reconcile import _resolve_conflicting_ledger
 
-if TYPE_CHECKING:
-    from sandbox_executor.flow.stage_conflicts import ConflictDetection
+
+@dataclass(frozen=True)
+class ConflictDetection:
+    conflicting_files: list[str]
+    probed_files: frozenset[str]
+    probe_branch: str
 
 
 # why: kept for the stage callers; the mechanical members mirror ConflictClass by value

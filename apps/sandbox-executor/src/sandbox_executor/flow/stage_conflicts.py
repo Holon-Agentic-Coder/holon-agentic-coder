@@ -1,13 +1,13 @@
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass
 from typing import Any
 
 from sandbox_executor.flow.git_refs import _resolve_branch_ref
 from sandbox_executor.flow.github.pr import check_pr_mergeability
 from sandbox_executor.flow.ledger_reconcile import ConflictResolutionError, _ledgers_with_conflict_markers
 from sandbox_executor.flow.stage_conflict_resolution import (
+    ConflictDetection,
     ConflictKind,
     classify_conflicts,
     resolve_classified_conflicts,
@@ -82,13 +82,6 @@ def _probe_upstream_conflicts(repo_dir: str, branch: str, target_branch: str) ->
     except Exception as exc:
         logger.debug("Non-fatal upstream mergeability probe in check_and_resolve_stage_conflicts: %s", exc)
         return []
-
-
-@dataclass(frozen=True)
-class ConflictDetection:
-    conflicting_files: list[str]
-    probed_files: frozenset[str]
-    probe_branch: str
 
 
 def detect_stage_conflicts(repo_dir: str, target_branch: str, branch: str | None) -> ConflictDetection:

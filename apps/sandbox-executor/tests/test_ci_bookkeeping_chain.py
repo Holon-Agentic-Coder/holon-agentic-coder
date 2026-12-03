@@ -585,6 +585,16 @@ def test_a_job_level_skip_beside_a_gate_job_that_ran_is_not_successful() -> None
     )
 
 
+def test_a_job_level_skip_in_a_cancelled_run_counts_as_gate_skipped_when_the_marker_succeeded() -> None:
+    fake = FakeGitHub()
+    fake.add_run(48, SHA_A, real_success_job(MACOS_SHARD_1_JOB))
+    fake.add_run(49, SHA_B, gate_job(skipped=True), job_skipped_at_job_level(), conclusion="cancelled")
+
+    result = find_real_success(client_for(fake), macos_query())
+
+    assert (result.real_sha, result.rule) == (SHA_A, RULE_PREVIOUS_RUN_SUCCEEDED)
+
+
 def test_a_job_level_skip_without_a_gate_job_is_not_successful() -> None:
     fake = FakeGitHub()
     fake.add_run(48, SHA_A, real_success_job(MACOS_SHARD_1_JOB))

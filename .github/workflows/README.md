@@ -242,8 +242,8 @@ part of a required check name, and the hygiene job must still run Prettier and j
 
 A macOS leg that GitHub reports as skipped at job level has no steps, so it cannot carry `Full run completed`.
 `scripts/ci_bookkeeping_gate_job.py` counts such a job as skipped by the gate only when the same run holds a successful
-`macOS legs skipped` step; any other job-level skip, such as one in a cancelled run, is not successful and the next push
-runs in full.
+`macOS legs skipped` step, even when that run was later cancelled; any other job-level skip, such as one in a run whose
+gate job never reached that step, is not successful and the next push runs in full.
 
 ### Verifying after merge
 

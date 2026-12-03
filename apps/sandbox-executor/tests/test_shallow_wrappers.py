@@ -4,6 +4,7 @@ import json
 import textwrap
 from pathlib import Path
 
+import pytest
 from sandbox_executor import preflight_cooldown
 
 from scripts import check_shallow_wrappers
@@ -223,6 +224,35 @@ def test_syntax_error_file_is_skipped_cleanly(tmp_path: Path) -> None:
     assert report.total_functions == 0
     assert report.wrapper_count == 0
     assert report.passed
+
+
+def test_missing_root_exits_nonzero_with_stderr_error(tmp_path: Path, capsys) -> None:
+    missing = tmp_path / "missing"
+
+    exit_code = check_shallow_wrappers.main(["--root", str(missing)])
+
+    captured = capsys.readouterr()
+    assert exit_code == 1
+    assert captured.out == ""
+    assert "does not exist or is not a directory" in captured.err
+    assert str(missing) in captured.err
+    with pytest.raises(FileNotFoundError):
+        check_shallow_wrappers.scan_directory(missing)
+
+
+def test_non_directory_root_exits_nonzero_with_stderr_error(tmp_path: Path, capsys) -> None:
+    file_path = tmp_path / "single.py"
+    file_path.write_text("def forward(x):\n    return helper(x)\n", encoding="utf-8")
+
+    exit_code = check_shallow_wrappers.main(["--root", str(file_path)])
+
+    captured = capsys.readouterr()
+    assert exit_code == 1
+    assert captured.out == ""
+    assert "does not exist or is not a directory" in captured.err
+    assert str(file_path) in captured.err
+    with pytest.raises(NotADirectoryError):
+        check_shallow_wrappers.scan_directory(file_path)
 
 
 def test_current_sandbox_executor_tree_passes_ratchet_and_private_cooldown_wrappers_removed() -> None:

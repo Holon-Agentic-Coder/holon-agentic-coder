@@ -180,6 +180,10 @@ def scan_file(path: Path, root: Path) -> tuple[int, list[WrapperFinding]]:
 
 
 def scan_directory(root: Path) -> tuple[int, int, tuple[WrapperFinding, ...]]:
+    if not root.exists():
+        raise FileNotFoundError(f"Scan root does not exist: {root}")
+    if not root.is_dir():
+        raise NotADirectoryError(f"Scan root is not a directory: {root}")
     files = sorted(path for path in root.rglob("*.py") if path.is_file())
     total_functions = 0
     all_findings: list[WrapperFinding] = []
@@ -230,6 +234,12 @@ def _emit_failure(report: RatchetReport) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     args = _parse_args(argv)
+    if not args.root.is_dir():
+        print(
+            f"Shallow wrapper ratchet error: scan root does not exist or is not a directory: {args.root}",
+            file=sys.stderr,
+        )
+        return 1
     report = evaluate_ratchet(args.root, max_count=args.max_count, max_ratio=args.max_ratio)
     if args.as_json:
         print(json.dumps(report.to_dict(), indent=2))

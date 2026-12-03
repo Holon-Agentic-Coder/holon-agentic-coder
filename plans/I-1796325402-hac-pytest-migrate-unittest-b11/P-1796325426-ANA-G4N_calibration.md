@@ -7,12 +7,13 @@
 - **Intent Branch:** `I-1796325402-hac-pytest-migrate-unittest-b11/_`
 - **Evaluating Agent:** `antigravity-agent/gemini-4-neon`
 - **Plan Agent:** `antigravity-agent/gemini-4-neon`
-- **Evaluation Timestamp:** `2026-12-03T20:27:30.000Z`
-- **Evaluated Commit SHA:** `ea0105626df80ee747bfe53c1d3adfa2def93b7e`
-- **Base SHA:** `f1af30b8c239ab1f1d94ee23b72d44e51b6d13b1`
-- **Merge-Base SHA:** `f1af30b8c239ab1f1d94ee23b72d44e51b6d13b1`
-- **Merged Commits:** `0`
-- **Patch Size Base:** `plan`
+- **Evaluation Timestamp:** `2026-12-03T22:24:12.000Z`
+- **Evaluated Commit SHA:** `df0ad1e3b8187c7953672646d9a415fdc9a14cc2`
+- **Base SHA:** `37380da37f6f26cf9a971ee4e8712f7029150d89`
+- **Merge-Base SHA:** `37380da37f6f26cf9a971ee4e8712f7029150d89`
+- **Merged Commits:** `1`
+- **Patch Size Base:** `target_merge_base` (merge-base `37380da37f6f26cf9a971ee4e8712f7029150d89` with the target
+  branch)
 
 ---
 
@@ -82,10 +83,10 @@ Declared entries the diff did not touch:
 
 - **Full reviews:** `2`
 - **Scoped reviews:** `0`
-- **Approval carry-overs:** `0`
+- **Approval carry-overs:** `1`
 - **Pipeline runs:** `0`
 - **Pipeline reruns:** `0`
-- **Non-defect churn (target merge):** `0`
+- **Non-defect churn (target merge):** `1`
 - **Non-defect churn (bookkeeping):** `0`
 - **Non-defect churn (CI noise):** `0`
 
@@ -94,9 +95,9 @@ Declared entries the diff did not touch:
 ## 7. Self-Explaining Code Counts
 
 Against the merge base with origin/main: added 0 docstring(s), added 0 comment(s), removed 0 docstring(s) and removed 0
-comment(s) across 15 changed file(s).
+comment(s) across 16 changed file(s).
 
-- Changed files checked: 15
+- Changed files checked: 16
 - Added docstrings: 0
 - Added comments (not '# why:'): 0
 - Removed docstrings: 0

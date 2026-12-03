@@ -9,7 +9,7 @@ import pytest
 from sandbox_executor.flow import ReviewMode, run_review_loop
 from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.github.ci_policy import summarise_ci_checks
-from sandbox_executor.flow.review.fixed_run_failures import fixed_run_handover
+from sandbox_executor.flow.review.fixed_run_failures import FIXED_RUN_SETTLE_BUDGET_SECONDS, fixed_run_handover
 from sandbox_executor.flow.target_sync_result import SyncResult
 from sandbox_executor.review_ensemble import (
     ConsensusVerdict,
@@ -66,6 +66,8 @@ class Scenario:
         self.payloads: list[dict[str, Any]] = []
         self.pushed = False
         self.now = 0.0
+        self.probe_times: list[float] = []
+        self.push_times: list[float] = []
         self.ci_wait_budget = ci_wait_budget
 
     def probe(self, *_args: Any, **_kwargs: Any) -> dict[str, Any]:
@@ -73,11 +75,13 @@ class Scenario:
         index = sum(1 for kind, value in self.events if kind == "probe" and value[0] == self.pushed)
         status = polls[min(index, len(polls) - 1)]
         self.events.append(("probe", (self.pushed, index + 1, status)))
+        self.probe_times.append(self.now)
         return status
 
     def push(self, *_args: Any) -> None:
         self.pushed = True
         self.events.append(("push", None))
+        self.push_times.append(self.now)
 
     def sleep(self, seconds: float) -> None:
         self.now += seconds
@@ -232,3 +236,29 @@ def test_the_recorded_log_evidence_survives_a_checkpoint_into_the_next_handover(
     [row] = fixed_run_handover(restored, 3, _status())
     assert row.id == "FIND-CI-003-RUN"
     assert UNIT_TEST_ID in row.summary
+
+
+def _first_pre_push_probe_time(scenario: Scenario) -> float:
+    first_resolve = next(index for index, (kind, _value) in enumerate(scenario.events) if kind == "resolve")
+    probes_before_resolve = sum(1 for kind, _value in scenario.events[:first_resolve] if kind == "probe")
+    return scenario.probe_times[probes_before_resolve]
+
+
+def test_a_queued_leg_on_the_fixed_head_holds_the_push_for_at_most_the_settle_cap(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    macos_unit = "Test - Unit (macos-latest)"
+    unit_pending = _status(_check(HYGIENE, "fail", "101"), _check(UNIT, "pending"), _check(macos_unit, "pending"))
+    unit_failed = _status(_check(HYGIENE, "fail", "101"), _check(UNIT, "fail", "102"), _check(macos_unit, "pending"))
+    scenario = Scenario([unit_pending, unit_pending, unit_failed], PUSHED_RUN_POLLS, objecting=True, ci_wait_budget=1800.0)
+    ctx = _make_context(tmp_path, dispatcher=scenario.dispatch)
+
+    _run(tmp_path, monkeypatch, scenario, ctx)
+
+    assert scenario.push_times[0] - _first_pre_push_probe_time(scenario) == FIXED_RUN_SETTLE_BUDGET_SECONDS
+    record = ctx.review_state["fixed_runs"][FIXED_HEAD]
+    assert [entry["name"] for entry in record["checks"]] == [HYGIENE, UNIT]
+    assert record["pending"] == [macos_unit]
+    handover = _finding(scenario.payloads[1], "FIND-CI-002-RUN")
+    assert handover is not None
+    assert "Test - Unit (run 102" in handover["summary"]

@@ -7,6 +7,8 @@ from scripts.macos_relevance import FORCE_LABEL, RUN_RULES, SKIP_RULES
 from scripts.macos_relevance_rules import CONTENT_PATTERNS
 from tests.test_ci_bookkeeping_wiring import (
     GATE_JOB_KEY,
+    GATE_OUTPUT,
+    GATE_SKIP_STEP,
     GATE_STEP,
     MACOS_GATE_GUARD,
     NOT_CANCELLED,
@@ -18,11 +20,17 @@ from tests.test_ci_bookkeeping_wiring import (
 )
 
 WORKFLOW = "test-unit.yml"
+MAKE_WORKFLOW = "make.yml"
+RELEVANCE_GATED_WORKFLOWS = frozenset({WORKFLOW, MAKE_WORKFLOW})
 ACTION_PATH = "./.github/actions/macos-relevance-gate"
 ACTION_FILE = REPO_ROOT / ".github" / "actions" / "macos-relevance-gate" / "action.yml"
 WORKFLOWS_DIR = REPO_ROOT / ".github" / "workflows"
 RELEVANCE_GATE_STEP = "macOS relevance gate"
 GATE_CONDITION = "steps.bookkeeping_shard_1.outputs.skip != 'true' || steps.bookkeeping_shard_2.outputs.skip != 'true'"
+MAKE_GATE_CONDITION = "steps.bookkeeping_macos.outputs.skip != 'true'"
+MAKE_SKIP_CONDITION = (
+    "steps.bookkeeping_macos.outputs.skip == 'true' || steps.macos_relevance.outputs.skip == 'true'"
+)
 EXPENSIVE_STEPS = ("Install uv", "Run unit tests", "CI Timing Gate (compare with main)", FULL_RUN_STEP)
 
 
@@ -63,9 +71,41 @@ def test_expensive_steps_carry_the_combined_guard() -> None:
     assert [by_name[name].condition for name in EXPENSIVE_STEPS] == [MACOS_GATE_GUARD] * len(EXPENSIVE_STEPS)
 
 
+def test_make_relevance_gate_runs_once_on_ubuntu_between_bookkeeping_and_marker() -> None:
+    steps = steps_of(MAKE_WORKFLOW, GATE_JOB_KEY)
+    names = [step.name for step in steps]
+    gate = steps[names.index(RELEVANCE_GATE_STEP)]
+
+    assert "    runs-on: ubuntu-latest" in job_lines(workflow_text(MAKE_WORKFLOW), GATE_JOB_KEY)
+    assert names.index(RELEVANCE_GATE_STEP) == names.index(f"{GATE_STEP} (macos-latest)") + 1
+    assert names.index(RELEVANCE_GATE_STEP) == names.index(GATE_SKIP_STEP) - 1
+    assert names[-1] == GATE_SKIP_STEP
+    assert gate.condition == MAKE_GATE_CONDITION
+    assert "matrix." not in gate.text
+    assert "        id: macos_relevance\n" in gate.text
+    assert f"        uses: {ACTION_PATH}\n" in gate.text
+    assert workflow_text(MAKE_WORKFLOW).count(ACTION_PATH) == 1
+    assert [step.name for step in steps_of(MAKE_WORKFLOW) if ACTION_PATH in step.text] == []
+
+
+def test_make_relevance_skip_feeds_gate_output_with_unchanged_permissions() -> None:
+    text = workflow_text(MAKE_WORKFLOW)
+    lines = job_lines(text, GATE_JOB_KEY)
+    marker = steps_of(MAKE_WORKFLOW, GATE_JOB_KEY)[-1]
+
+    assert lines[3:6] == ["    permissions:", "      contents: read", "      actions: read"]
+    assert "pull-requests: read" not in text
+    assert [line for line in lines if line.startswith("      skip: ")] == [f"      skip: {GATE_OUTPUT}"]
+    assert marker.name == GATE_SKIP_STEP
+    assert "        id: legs_skipped\n" in marker.text
+    assert marker.condition == MAKE_SKIP_CONDITION
+    assert "always()" not in marker.text and "!= 'true'" not in marker.condition
+
+
 def test_no_guard_compares_with_false() -> None:
     # why: an output is empty when its step did not run, so only "!= 'true'" lets a missing decision run the step.
     assert "== 'false'" not in workflow_text(WORKFLOW)
+    assert "== 'false'" not in workflow_text(MAKE_WORKFLOW)
 
 
 def test_timing_record_is_uploaded_on_pushes_to_main_only() -> None:
@@ -105,7 +145,7 @@ def test_action_deepens_the_merge_commit_on_pull_requests_only_and_tolerates_a_f
 
 
 def test_other_workflows_do_not_use_the_relevance_gate() -> None:
-    others = [path.name for path in WORKFLOWS_DIR.glob("*.yml") if path.name != WORKFLOW]
+    others = [path.name for path in WORKFLOWS_DIR.glob("*.yml") if path.name not in RELEVANCE_GATED_WORKFLOWS]
 
     assert "test-stress.yml" in others
     assert [name for name in others if "macos_relevance" in workflow_text(name)] == []

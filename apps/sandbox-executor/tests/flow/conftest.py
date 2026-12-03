@@ -43,7 +43,9 @@ def _no_real_prettier(monkeypatch):
     ``gh`` gives in a temporary repository (``tests/gh_probe_stub.py``), so the local git fallback decides as before
     and no ``gh`` process starts. A test's own fake ``gh`` on ``PATH`` or its own ``subprocess.run`` patch still wins.
     """
-    monkeypatch.setattr("sandbox_executor.calibration_format._prettier_failure", lambda report_rel, repo_dir: None)
+    monkeypatch.setattr(
+        "sandbox_executor.calibration_format.repository_prettier_failure", lambda report_rel, repo_dir: None
+    )
     real_run = subprocess.run
 
     def guarded_run(cmd, *args, **kwargs):

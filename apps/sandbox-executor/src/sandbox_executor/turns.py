@@ -9,7 +9,7 @@ import signal
 import subprocess
 import threading
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from typing import Any
 
@@ -715,6 +715,24 @@ def run_turn(
     )
 
 
+def _sum_optional_ints(values: Iterable[int | None]) -> int | None:
+    present = [value for value in values if value is not None]
+    return sum(present) if present else None
+
+
+def aggregate_token_usage(usages: Iterable[TokenUsage | None]) -> TokenUsage | None:
+    present = [usage for usage in usages if usage is not None]
+    if not present:
+        return None
+    fields = (
+        _sum_optional_ints(usage.input_tokens for usage in present),
+        _sum_optional_ints(usage.output_tokens for usage in present),
+        _sum_optional_ints(usage.cached_tokens for usage in present),
+        _sum_optional_ints(usage.total_tokens for usage in present),
+    )
+    return TokenUsage(*fields) if any(value is not None for value in fields) else None
+
+
 @dataclass
 class AuthoringOutcome:
     turns: list[TurnResult] = field(default_factory=list)
@@ -734,6 +752,14 @@ class AuthoringOutcome:
     def breach(self) -> BudgetBreach | None:
         breaches = [result.breach for result in self.turns if result.breach is not None]
         return breaches[-1] if breaches else None
+
+    @property
+    def token_usage(self) -> TokenUsage | None:
+        return aggregate_token_usage(result.token_usage for result in self.turns)
+
+    @property
+    def elapsed_seconds(self) -> float:
+        return sum(max(0.0, result.elapsed_seconds) for result in self.turns)
 
 
 TurnRunner = Callable[..., TurnResult]

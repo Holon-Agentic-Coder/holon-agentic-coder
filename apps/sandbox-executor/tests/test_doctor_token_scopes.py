@@ -5,10 +5,10 @@ from __future__ import annotations
 import argparse
 import io
 import json
-from unittest.mock import patch
 
 import pytest
 from sandbox_executor import cli
+from sandbox_executor.cli import doctor
 from sandbox_executor.flow.github import token_scopes
 from sandbox_executor.flow.github.token_scopes import REFRESH_COMMAND, TokenScopeReport
 
@@ -96,8 +96,8 @@ def test_json_doctor_lists_the_workflow_warning(monkeypatch, capsys):
         hint="",
     )
     args = argparse.Namespace(agent="antigravity-agent", model="gemini-3.8-flash-medium", json=True, timeout=None)
-    with patch("sandbox_executor.cli.doctor.run_preflight_probe", return_value=probe):
-        cli.run_doctor(args, fetch=lambda url, timeout: b"{}")
+    monkeypatch.setattr(doctor, "run_preflight_probe", lambda *_args, **_kwargs: probe)
+    cli.run_doctor(args, fetch=lambda url, timeout: b"{}")
     environment = json.loads(capsys.readouterr().out)["environment"]
     assert "github_token=oauth source=gh scopes=repo" in environment["lines"]
     assert any(line.startswith(WORKFLOW_WARNING) for line in environment["warnings"])

@@ -6,7 +6,6 @@ import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
-from unittest.mock import patch
 
 import pytest
 from sandbox_executor.flow import (
@@ -159,14 +158,13 @@ class PlanTipRecordingExecutor:
 @contextmanager
 def stage_seams(executor: PlanTipRecordingExecutor) -> Iterator[None]:
     admitted = AdmissionDecision(admitted=True)
-    with (
-        patch("sandbox_executor.flow.stages.execute.at_stage_boundary", return_value=None),
-        patch("sandbox_executor.flow.stages.execute._plan_budget_decision", return_value=None),
-        patch("sandbox_executor.flow.stages.execute.touch_set_violation_result", return_value=None),
-        patch("sandbox_executor.flow.stages.execute._dispatch_role", side_effect=executor),
-        patch("sandbox_executor.flow.admission.check_admission", REAL_CHECK),
-        patch("sandbox_executor.flow.admission.decide_admission", return_value=admitted),
-    ):
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr("sandbox_executor.flow.stages.execute.at_stage_boundary", lambda *_a, **_k: None)
+        mp.setattr("sandbox_executor.flow.stages.execute._plan_budget_decision", lambda *_a, **_k: None)
+        mp.setattr("sandbox_executor.flow.stages.execute.touch_set_violation_result", lambda *_a, **_k: None)
+        mp.setattr("sandbox_executor.flow.stages.execute._dispatch_role", executor)
+        mp.setattr("sandbox_executor.flow.admission.check_admission", REAL_CHECK)
+        mp.setattr("sandbox_executor.flow.admission.decide_admission", lambda *_a, **_k: admitted)
         yield
 
 

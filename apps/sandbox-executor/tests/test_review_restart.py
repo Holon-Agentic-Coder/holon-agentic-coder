@@ -3,8 +3,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 from typing import Any
-from unittest.mock import patch
 
+import pytest
 from sandbox_executor.flow import FlowContext, FlowStage, PipelineEngine, StageResult, StageStatus
 from sandbox_executor.flow.github.ci_wait import CiWaitPolicy
 from sandbox_executor.flow.review.approval_gates import DiffGate, record_diff_gate
@@ -173,18 +173,17 @@ class PipelineRunFakes:
 
     def run(self, ctx: FlowContext, checkpoint: Path, from_stage: str = "review") -> None:
         engine = PipelineEngine(ctx, from_stage=from_stage, checkpoint_path=str(checkpoint))
-        with (
-            patch("sandbox_executor.flow.pipeline.run_review_stage", side_effect=self.run_review),
-            patch("sandbox_executor.flow.pipeline.run_calibrate_stage", side_effect=self.run_calibrate),
-            patch("sandbox_executor.flow.pipeline.rerun_calibration", side_effect=lambda _c, result, _s: result),
-            patch("sandbox_executor.flow.pipeline.pre_run_guard_error", return_value=None),
-            patch("sandbox_executor.flow.pipeline._resume_context_error", return_value=None),
-            patch("sandbox_executor.flow.pipeline.validate_stage_ledger"),
-            patch(
+        with pytest.MonkeyPatch.context() as mp:
+            mp.setattr("sandbox_executor.flow.pipeline.run_review_stage", self.run_review)
+            mp.setattr("sandbox_executor.flow.pipeline.run_calibrate_stage", self.run_calibrate)
+            mp.setattr("sandbox_executor.flow.pipeline.rerun_calibration", lambda _c, result, _s: result)
+            mp.setattr("sandbox_executor.flow.pipeline.pre_run_guard_error", lambda *_a, **_k: None)
+            mp.setattr("sandbox_executor.flow.pipeline._resume_context_error", lambda *_a, **_k: None)
+            mp.setattr("sandbox_executor.flow.pipeline.validate_stage_ledger", lambda *_a, **_k: None)
+            mp.setattr(
                 "sandbox_executor.flow.review.approval_coverage.approval_fingerprint_of",
-                side_effect=lambda _repo, head, _base: self.pr_own_fingerprint_by_commit.get(str(head)),
-            ),
-        ):
+                lambda _repo, head, _base: self.pr_own_fingerprint_by_commit.get(str(head)),
+            )
             engine.run()
 
 
@@ -243,7 +242,9 @@ def test_a_resumed_stage5_with_a_withdrawn_consensus_restarts_stage4(tmp_path: P
     assert ctx.stage_results["calibrate"].status == StageStatus.SUCCESS
 
 
-def test_the_checkpoint_after_a_restart_carries_iteration_zero(tmp_path: Path) -> None:
+def test_the_checkpoint_after_a_restart_carries_iteration_zero(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     ctx = _ctx(tmp_path, auto_calibrate=True)
     ctx.review_iterations_done = 5
     flow = PipelineRunFakes({MERGED_RED: "failure"}, [MERGED_RED], [APPROVED])
@@ -256,8 +257,8 @@ def test_the_checkpoint_after_a_restart_carries_iteration_zero(tmp_path: Path) -
         saved.append(json.loads(checkpoint.read_text()))
         return path
 
-    with patch.object(PipelineEngine, "save_checkpoint", spy):
-        flow.run(ctx, checkpoint)
+    monkeypatch.setattr(PipelineEngine, "save_checkpoint", spy)
+    flow.run(ctx, checkpoint)
     after_withdrawal = next(
         snap for snap in saved if (snap.get("context") or snap).get("stage_results", {}).get("calibrate")
     )

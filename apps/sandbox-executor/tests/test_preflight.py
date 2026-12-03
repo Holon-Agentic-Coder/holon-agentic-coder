@@ -944,13 +944,14 @@ def test_check_image_source_commit_compares_build_inputs(engine_repo, caplog, ed
     assert (image_commit in caplog.text) is (edit == "README.md")
 
 
-def test_check_image_source_commit_skips_an_unknown_label_or_an_engine_outside_git(engine_repo, tmp_path, caplog):
+def test_check_image_source_commit_skips_an_unknown_label_or_a_non_engine_dir(engine_repo, tmp_path, caplog):
     with caplog.at_level(logging.WARNING, logger=preflight_image_commit.__name__):
         assert _check(engine_repo[0], "unknown") is None
     assert _IMAGE in caplog.text
     (tmp_path / "installed").mkdir()
     with patch.dict(os.environ, {"GIT_CEILING_DIRECTORIES": str(tmp_path)}):
         assert _check(tmp_path / "installed", _OLD_SHA) is None
+    assert _check(engine_repo[0] / "src", _OLD_SHA) is None, "a dir nested in another repo is not the engine"
 
 
 _STALE_CHECK = preflight_image_commit.ImageCommitCheck(_IMAGE, _OLD_SHA, _NEW_SHA, build_inputs_changed=True)

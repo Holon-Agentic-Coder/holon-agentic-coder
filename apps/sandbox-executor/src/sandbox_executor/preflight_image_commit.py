@@ -79,6 +79,13 @@ def host_source_commit(run: CommandRunner, source_dir: Path) -> str | None:
     return _full_sha_or_none(completed.stdout)
 
 
+def tracks_engine_dockerfile(run: CommandRunner, source_dir: Path) -> bool:
+    # why: an installed package can sit inside an unrelated git repo whose history never holds the image commit
+    cmd = ["git", "-C", str(source_dir), "ls-files", "--error-unmatch", "--", "Dockerfile"]
+    completed = _run_quietly(run, cmd, GIT_TIMEOUT_SECONDS)
+    return completed is not None and completed.returncode == 0
+
+
 def commit_exists(run: CommandRunner, source_dir: Path, commit: str) -> bool:
     cmd = ["git", "-C", str(source_dir), "cat-file", "-e", f"{commit}^{{commit}}"]
     completed = _run_quietly(run, cmd, GIT_TIMEOUT_SECONDS)
@@ -86,7 +93,7 @@ def commit_exists(run: CommandRunner, source_dir: Path, commit: str) -> bool:
 
 
 def build_inputs_changed_since(run: CommandRunner, source_dir: Path, image_commit: str) -> bool:
-    # why: diffing against the working tree, not HEAD, also catches uncommitted engine edits the image cannot contain
+    # why: the label records only HEAD, so uncommitted build-input edits cannot be shown in the image and count as stale
     cmd = ["git", "-C", str(source_dir), "diff", "--quiet", image_commit, "--", *IMAGE_BUILD_INPUTS]
     completed = _run_quietly(run, cmd, GIT_TIMEOUT_SECONDS)
     if completed is None or completed.returncode != 0:
@@ -104,9 +111,9 @@ def check_image_source_commit(
     if image_commit is None:
         logger.warning("Image %s has no readable %s label; skipping the commit check", image, IMAGE_SOURCE_COMMIT_LABEL)
         return None
-    host_commit = host_source_commit(run, source_dir)
+    host_commit = host_source_commit(run, source_dir) if tracks_engine_dockerfile(run, source_dir) else None
     if host_commit is None:
-        logger.warning("Host engine at %s is not a git checkout; skipping the image commit check.", source_dir)
+        logger.warning("Host engine at %s is not an engine git checkout; skipping the image commit check.", source_dir)
         return None
     if not commit_exists(run, source_dir, image_commit):
         return ImageCommitCheck(

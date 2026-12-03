@@ -71,9 +71,9 @@ def test_get_model_capabilities_local_known_unknown_and_none(monkeypatch: pytest
 
 def test_get_available_models_for_runner_preserves_order_and_deduplicates(monkeypatch: pytest.MonkeyPatch) -> None:
     caps = [
-        ModelCapability(runner="pi", canonical_model="model-b", aliases=[], effort_levels=[]),
-        ModelCapability(runner="pi", canonical_model="model-a", aliases=[], effort_levels=[]),
-        ModelCapability(runner="pi", canonical_model="model-b", aliases=[], effort_levels=[]),
+        ModelCapability(runner="pi", canonical_model="model-b", aliases=[], effort_levels=[], fallback_tier="Test"),
+        ModelCapability(runner="pi", canonical_model="model-a", aliases=[], effort_levels=[], fallback_tier="Test"),
+        ModelCapability(runner="pi", canonical_model="model-b", aliases=[], effort_levels=[], fallback_tier="Test"),
     ]
     monkeypatch.setattr(agent_capabilities, "get_model_capabilities", lambda _agent: caps)
 
@@ -88,6 +88,7 @@ def test_is_valid_model_for_runner_handles_canonical_alias_effort_invalid_and_un
         canonical_model="claude-fable-5-2",
         aliases=["claude-fable", "fable"],
         effort_levels=["low", "high"],
+        fallback_tier="Test",
     )
     monkeypatch.setattr(
         agent_capabilities,
@@ -129,7 +130,13 @@ def test_agent_defaults_direct_reexport_identity_and_lazy_runner_capabilities(
     assert agent_defaults.normalise_model_and_effort is agent_capabilities.normalise_model_and_effort
 
     sentinel = (
-        ModelCapability(runner="local-model", canonical_model="local-model", aliases=["local"], effort_levels=[]),
+        ModelCapability(
+            runner="local-model",
+            canonical_model="local-model",
+            aliases=["local"],
+            effort_levels=[],
+            fallback_tier="Local Fallback",
+        ),
     )
     monkeypatch.setattr(agent_defaults, "_all_runner_capabilities", lambda: sentinel)
     resolved_capabilities = agent_defaults.RUNNER_CAPABILITIES

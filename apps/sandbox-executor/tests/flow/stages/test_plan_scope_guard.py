@@ -2,9 +2,9 @@ from __future__ import annotations
 
 from pathlib import Path
 from typing import Any
-from unittest.mock import patch
 
 import pytest
+import sandbox_executor.flow.admission as admission
 from sandbox_executor.flow import PipelineEngine, StageStatus, run_intent_stage, run_plan_stage
 from sandbox_executor.flow.stages.plan_scope_guard import (
     PLAN_SCOPE_VIOLATION,
@@ -143,7 +143,11 @@ def test_plan_scope_failure_message_names_branch_and_paths():
     assert "scope expansion" in msg
 
 
-def test_pipeline_fails_at_stage2_before_stage3_admission_on_unrecorded_out_of_scope_touch_set(flow_repos, tmp_path):
+def test_pipeline_fails_at_stage2_before_stage3_admission_on_unrecorded_out_of_scope_touch_set(
+    flow_repos,
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+):
     host, origin = flow_repos
     agents = ScopedPlanRoleAgents(
         tmp_path,
@@ -161,8 +165,9 @@ def test_pipeline_fails_at_stage2_before_stage3_admission_on_unrecorded_out_of_s
             "labels": ["flow"],
         },
     )
-    with patch("sandbox_executor.flow.admission.check_admission") as admission_check:
-        results = PipelineEngine(ctx).run()
+    admission_calls: list[tuple[object, ...]] = []
+    monkeypatch.setattr(admission, "check_admission", lambda *args, **_kwargs: admission_calls.append(args))
+    results = PipelineEngine(ctx).run()
 
     plan_result = results["plan"]
     assert plan_result.status == StageStatus.FAILED
@@ -171,7 +176,7 @@ def test_pipeline_fails_at_stage2_before_stage3_admission_on_unrecorded_out_of_s
     assert ctx.plan_branch is None
     assert "execute" not in results
     assert agents.roles() == ["intent-creator", "planner"]
-    admission_check.assert_not_called()
+    assert admission_calls == []
 
 
 def test_run_plan_stage_passes_with_in_scope_provenance_and_recorded_expansion(flow_repos, tmp_path):

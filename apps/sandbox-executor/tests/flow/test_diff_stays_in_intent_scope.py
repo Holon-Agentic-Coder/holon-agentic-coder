@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from pathlib import Path
-from unittest.mock import MagicMock
+from types import SimpleNamespace
+from typing import Any
 
 import pytest
 from sandbox_executor.flow import FlowContext
@@ -95,14 +97,14 @@ def _init_flow_repo(tmp_path: Path, touch_paths: tuple[str, ...]) -> tuple[Path,
     return tmp_path, base_sha
 
 
-def _stage5_steps(calibrate_mock: MagicMock) -> Stage5Steps:
+def _stage5_steps(calibrate: Callable[..., Any]) -> Stage5Steps:
     return Stage5Steps(
-        calibrate=calibrate_mock,
-        reconcile=MagicMock(),
-        promote=MagicMock(),
-        commit_reconciliation=MagicMock(),
-        commit_promoted=MagicMock(),
-        warn_ledger_failure=MagicMock(),
+        calibrate=calibrate,
+        reconcile=lambda *args, **kwargs: {},
+        promote=lambda *args, **kwargs: [],
+        commit_reconciliation=lambda *args, **kwargs: None,
+        commit_promoted=lambda *args, **kwargs: None,
+        warn_ledger_failure=lambda *args, **kwargs: None,
     )
 
 
@@ -193,9 +195,14 @@ def test_recorded_replan_widening_touch_set_allows_resolver_and_stage5(tmp_path:
     assert readiness.ready is True
     assert readiness.out_of_scope_files == ()
 
-    calibrate_mock = MagicMock(return_value=MagicMock(calibrated_branch=None, to_dict=MagicMock(return_value={})))
-    outcome = run_stage5(ctx, _stage5_steps(calibrate_mock), verdict="success", report_only=True)
-    calibrate_mock.assert_called_once()
+    calibrate_calls: list[dict[str, Any]] = []
+
+    def record_calibrate(**kwargs: Any) -> SimpleNamespace:
+        calibrate_calls.append(kwargs)
+        return SimpleNamespace(calibrated_branch=None, to_dict=lambda: {})
+
+    outcome = run_stage5(ctx, _stage5_steps(record_calibrate), verdict="success", report_only=True)
+    assert len(calibrate_calls) == 1
     assert outcome.readiness["ready"] is True
 
 
@@ -212,11 +219,16 @@ def test_stage5_refuses_calibration_and_lists_out_of_scope_files(tmp_path: Path)
     assert TOUCH_SET_VIOLATION in formatted
     assert "src/extra_a.py" in formatted and "src/extra_b.py" in formatted
 
-    calibrate_mock = MagicMock()
+    calibrate_calls: list[dict[str, Any]] = []
     with pytest.raises(_Stage5TouchSetError) as exc_info:
-        run_stage5(ctx, _stage5_steps(calibrate_mock), verdict="success", report_only=True)
+        run_stage5(
+            ctx,
+            _stage5_steps(lambda **kwargs: calibrate_calls.append(kwargs)),
+            verdict="success",
+            report_only=True,
+        )
 
-    calibrate_mock.assert_not_called()
+    assert calibrate_calls == []
     assert exc_info.value.failure_reason == TOUCH_SET_VIOLATION
     assert set(exc_info.value.out_of_scope_files) == {"src/extra_a.py", "src/extra_b.py"}
     logged = "\n".join(ctx.logs)
@@ -257,10 +269,15 @@ def test_pr_360_sixteen_out_of_scope_files_refused_by_resolver_and_stage5(tmp_pa
     for path in PR_360_OUT_OF_SCOPE:
         assert path in formatted
 
-    calibrate_mock = MagicMock()
+    calibrate_calls: list[dict[str, Any]] = []
     with pytest.raises(_Stage5TouchSetError) as exc_info:
-        run_stage5(ctx, _stage5_steps(calibrate_mock), verdict="success", report_only=True)
-    calibrate_mock.assert_not_called()
+        run_stage5(
+            ctx,
+            _stage5_steps(lambda **kwargs: calibrate_calls.append(kwargs)),
+            verdict="success",
+            report_only=True,
+        )
+    assert calibrate_calls == []
     assert set(exc_info.value.out_of_scope_files) == set(PR_360_OUT_OF_SCOPE)
     logged = "\n".join(ctx.logs)
     for path in PR_360_OUT_OF_SCOPE:
@@ -363,7 +380,12 @@ def test_stage5_readiness_fails_closed_when_base_ref_unresolvable_with_declared_
     assert readiness.reason == TOUCH_SET_VIOLATION
     assert "base_ref" in "\n".join(readiness.format_lines())
 
-    calibrate_mock = MagicMock()
+    calibrate_calls: list[dict[str, Any]] = []
     with pytest.raises(_Stage5TouchSetError):
-        run_stage5(ctx, _stage5_steps(calibrate_mock), verdict="success", report_only=True)
-    calibrate_mock.assert_not_called()
+        run_stage5(
+            ctx,
+            _stage5_steps(lambda **kwargs: calibrate_calls.append(kwargs)),
+            verdict="success",
+            report_only=True,
+        )
+    assert calibrate_calls == []

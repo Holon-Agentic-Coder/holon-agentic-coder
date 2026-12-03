@@ -36,7 +36,7 @@ from sandbox_executor.flow.review.conflict_gate import _stage5_conflict_gate
 from sandbox_executor.flow.review.records import _bounded_error_context
 from sandbox_executor.flow.review_restart import stage5_merged_head_gate
 from sandbox_executor.flow.stage5 import Stage5Steps, run_stage5
-from sandbox_executor.flow.stages.review import _checkout_execution_branch
+from sandbox_executor.flow.stages.branch_checkout import _checkout_execution_branch
 from sandbox_executor.git import run_git
 from sandbox_executor.knowledge import promote_pending_candidates, reconcile_records
 from sandbox_executor.ledger import LedgerRewriteError
@@ -47,6 +47,7 @@ from sandbox_executor.ref_names import calibration_branch
 from sandbox_executor.submodule_gitfile import repair_submodule_gitfiles
 
 logger = logging.getLogger(__name__)
+_DEFAULT_CHECKOUT_EXECUTION_BRANCH = _checkout_execution_branch
 
 
 def _commit_stage5_reconciliation(context: FlowContext, repo_dir: str) -> None:
@@ -154,7 +155,12 @@ def _prepare_execution_branch(context: FlowContext, start_time: str) -> tuple[St
         return _stage_failure(context, FlowStage.CALIBRATE, start_time, failure), None, False
     if repair.repaired:
         context.log(f"Repaired submodule gitfile(s) before calibration checkout: {', '.join(repair.repaired)}")
-    checkout_err = _checkout_execution_branch(context)
+    # why: passes calibrate.run_git when unpatched so tests patching calibrate.run_git still intercept checkout.
+    checkout_err = (
+        _checkout_execution_branch(context, run=run_git)
+        if _checkout_execution_branch is _DEFAULT_CHECKOUT_EXECUTION_BRANCH
+        else _checkout_execution_branch(context)
+    )
     if checkout_err:
         failure = (
             f"Calibrate stage failed: could not check out execution branch '{context.execution_branch}' "

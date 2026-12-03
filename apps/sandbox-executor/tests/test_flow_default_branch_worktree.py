@@ -1,12 +1,16 @@
 import io
 import json
 import logging
-import os
 import subprocess
+import sys
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from types import SimpleNamespace
+from typing import Any
 
 import pytest
+from sandbox_executor import cli as cli_module
+from sandbox_executor import flow as flow_module
+from sandbox_executor import git_flow as git_flow_module
 from sandbox_executor.cli import main as cli_main
 from sandbox_executor.flow import (
     FlowContext,
@@ -17,6 +21,7 @@ from sandbox_executor.flow import (
     get_default_checkpoint_path,
     save_checkpoint,
 )
+from sandbox_executor.flow.review import cli as review_cli_module
 from sandbox_executor.git_flow import (
     checked_out_branch,
     default_branch_worktree_problem,
@@ -25,6 +30,7 @@ from sandbox_executor.git_flow import (
     normalise_base_branch,
     repository_default_branch,
 )
+from sandbox_executor.launcher import coherence as coherence_module
 from sandbox_executor.launcher.coherence import FlowProxyChoice
 
 from tests.worktree_repo_templates import build_checkout_behind_origin, copy_of
@@ -70,25 +76,33 @@ def main_repo(
     return {"root": tmp_path, "checkout": checkout, "intent": intent, "flow": tmp_path / f"flow-{_SLUG}"}
 
 
-def _run(argv: list[str]) -> tuple[MagicMock, MagicMock, str]:
-    with (
-        patch("sandbox_executor.cli.run_flow_pipeline", return_value={"status": "ok"}) as mock_pipeline,
-        patch("sys.exit") as mock_exit,
-        patch("sys.stderr", new_callable=io.StringIO) as mock_stderr,
-        patch("sys.argv", ["holon", "flow", *argv]),
-    ):
+def _run(argv: list[str]) -> tuple[list[tuple[tuple[Any, ...], dict[str, Any]]], list[Any], str]:
+    pipeline_calls: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
+    exit_codes: list[Any] = []
+    stderr = io.StringIO()
+
+    def record_pipeline(*args: Any, **kwargs: Any) -> dict[str, str]:
+        pipeline_calls.append((args, kwargs))
+        return {"status": "ok"}
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(cli_module, "run_flow_pipeline", record_pipeline)
+        mp.setattr(sys, "exit", lambda code=0: exit_codes.append(code))
+        mp.setattr(sys, "stderr", stderr)
+        mp.setattr(sys, "argv", ["holon", "flow", *argv])
         cli_main()
-    return mock_pipeline, mock_exit, mock_stderr.getvalue()
+    return pipeline_calls, exit_codes, stderr.getvalue()
 
 
-def _run_real_pipeline(argv: list[str]) -> tuple[MagicMock, str]:
-    with (
-        patch("sys.exit") as mock_exit,
-        patch("sys.stderr", new_callable=io.StringIO) as mock_stderr,
-        patch("sys.argv", ["holon", "flow", *argv]),
-    ):
+def _run_real_pipeline(argv: list[str]) -> tuple[list[Any], str]:
+    exit_codes: list[Any] = []
+    stderr = io.StringIO()
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(sys, "exit", lambda code=0: exit_codes.append(code))
+        mp.setattr(sys, "stderr", stderr)
+        mp.setattr(sys, "argv", ["holon", "flow", *argv])
         cli_main()
-    return mock_exit, mock_stderr.getvalue()
+    return exit_codes, stderr.getvalue()
 
 
 def _flow_siblings(root: Path) -> list[str]:
@@ -166,23 +180,25 @@ def test_flow_from_the_main_worktree_runs_in_flow_slug(
         argv += ["--target-worktree", str(checkout)]
 
     with caplog.at_level(logging.INFO):
-        pipeline, exit_mock, _ = _run(argv)
+        pipeline_calls, exit_codes, _ = _run(argv)
 
-    pipeline.assert_called_once()
-    context = pipeline.call_args[1]["context"]
+    assert len(pipeline_calls) == 1
+    context = pipeline_calls[0][1]["context"]
     assert context.target_worktree == str(flow)
     _assert_flow_worktree_off_origin_main(main_repo)
     assert Path(get_default_checkpoint_path(context.target_worktree, _SLUG)).is_relative_to(flow)
     assert f"Running the flow in '{flow}'" in caplog.text
     assert f"Target worktree '{checkout}' has the base branch 'main' checked out" in caplog.text
-    exit_mock.assert_called_with(0)
+    assert exit_codes[-1] == 0
     assert _snapshot(checkout) == before
     assert f"worktree {checkout}\nHEAD {before[0]}\nbranch refs/heads/main" in _git(
         checkout, "worktree", "list", "--porcelain"
     )
 
 
-def test_every_stage_and_the_checkpoint_use_the_flow_worktree(main_repo: dict[str, Path]) -> None:
+def test_every_stage_and_the_checkpoint_use_the_flow_worktree(
+    main_repo: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
     checkout, flow = main_repo["checkout"], main_repo["flow"]
     before = _snapshot(checkout)
     seen: list[tuple[str, str]] = []
@@ -191,16 +207,16 @@ def test_every_stage_and_the_checkpoint_use_the_flow_worktree(main_repo: dict[st
         seen.append((stage.value, engine.context.target_worktree))
         return StageResult(stage=stage, status=StageStatus.SUCCESS)
 
-    with patch.object(PipelineEngine, "execute_stage", autospec=True, side_effect=record):
-        exit_mock, stderr = _run_real_pipeline(
-            [str(main_repo["intent"]), *_FLOW_RUNNER_ARGS, "--target-worktree", str(checkout)]
-        )
+    monkeypatch.setattr(PipelineEngine, "execute_stage", record)
+    exit_codes, stderr = _run_real_pipeline(
+        [str(main_repo["intent"]), *_FLOW_RUNNER_ARGS, "--target-worktree", str(checkout)]
+    )
 
     assert [stage for stage, _ in seen] == ["intent", "plan", "execute", "review", "calibrate"], stderr
     assert {target for _, target in seen} == {str(flow)}
     assert Path(get_default_checkpoint_path(str(flow), _SLUG)).exists()
     assert not (checkout / ".holon").exists()
-    exit_mock.assert_called_with(0)
+    assert exit_codes[-1] == 0
     assert _snapshot(checkout) == before
 
 
@@ -209,9 +225,9 @@ def test_an_existing_flow_worktree_is_reused(main_repo: dict[str, Path]) -> None
     _git(checkout, "worktree", "add", "-q", "-b", f"flow-{_SLUG}", str(flow), "origin/main")
     marker = _commit(flow, "marker.txt")
 
-    pipeline, _, _ = _run([str(main_repo["intent"]), *_FLOW_RUNNER_ARGS, "--target-worktree", str(checkout)])
+    pipeline_calls, _, _ = _run([str(main_repo["intent"]), *_FLOW_RUNNER_ARGS, "--target-worktree", str(checkout)])
 
-    assert pipeline.call_args[1]["context"].target_worktree == str(flow)
+    assert pipeline_calls[0][1]["context"].target_worktree == str(flow)
     assert _git(flow, "rev-parse", "HEAD") == marker
     assert _flow_siblings(main_repo["root"]) == [f"flow-{_SLUG}"]
 
@@ -220,11 +236,13 @@ def test_a_target_on_another_branch_is_used_as_it_is(main_repo: dict[str, Path])
     feature = main_repo["root"] / "feature"
     _git(main_repo["checkout"], "worktree", "add", "-q", "-b", "feature-x", str(feature), "origin/main")
 
-    pipeline, exit_mock, _ = _run([str(main_repo["intent"]), *_FLOW_RUNNER_ARGS, "--target-worktree", str(feature)])
+    pipeline_calls, exit_codes, _ = _run(
+        [str(main_repo["intent"]), *_FLOW_RUNNER_ARGS, "--target-worktree", str(feature)]
+    )
 
-    assert pipeline.call_args[1]["context"].target_worktree == str(feature)
+    assert pipeline_calls[0][1]["context"].target_worktree == str(feature)
     assert _flow_siblings(main_repo["root"]) == []
-    exit_mock.assert_called_with(0)
+    assert exit_codes[-1] == 0
 
 
 def _checkpoint_on(main_repo: dict[str, Path], target: Path) -> Path:
@@ -240,10 +258,10 @@ def test_a_default_branch_checkpoint_is_refused(main_repo: dict[str, Path], extr
     checkpoint = _checkpoint_on(main_repo, checkout)
     before = _snapshot(checkout)
 
-    pipeline, exit_mock, stderr = _run(["--checkpoint", str(checkpoint), *_FLOW_RUNNER_ARGS, *extra])
+    pipeline_calls, exit_codes, stderr = _run(["--checkpoint", str(checkpoint), *_FLOW_RUNNER_ARGS, *extra])
 
-    exit_mock.assert_called_once_with(1)
-    pipeline.assert_not_called()
+    assert exit_codes == [1]
+    assert pipeline_calls == []
     assert f"Checkpoint '{checkpoint}' target_worktree '{checkout}' has the default branch 'main'" in stderr
     assert f"--target-worktree {flow}" in stderr
     assert f"--target-worktree {checkout} to provision it" in stderr
@@ -256,35 +274,36 @@ def test_a_default_branch_checkpoint_resumes_with_an_explicit_target(main_repo: 
     checkpoint = _checkpoint_on(main_repo, checkout)
     before = _snapshot(checkout)
 
-    pipeline, exit_mock, _ = _run(
+    pipeline_calls, exit_codes, _ = _run(
         ["--checkpoint", str(checkpoint), *_FLOW_RUNNER_ARGS, "--target-worktree", str(checkout)]
     )
 
-    assert pipeline.call_args[1]["context"].target_worktree == str(flow)
+    assert pipeline_calls[0][1]["context"].target_worktree == str(flow)
     _assert_flow_worktree_off_origin_main(main_repo)
-    exit_mock.assert_called_with(0)
+    assert exit_codes[-1] == 0
     assert _snapshot(checkout) == before
 
-    pipeline, exit_mock, _ = _run(["--checkpoint", str(checkpoint), *_FLOW_RUNNER_ARGS, "--target-worktree", str(flow)])
+    pipeline_calls, exit_codes, _ = _run(
+        ["--checkpoint", str(checkpoint), *_FLOW_RUNNER_ARGS, "--target-worktree", str(flow)]
+    )
 
-    assert pipeline.call_args[1]["context"].target_worktree == str(flow)
-    exit_mock.assert_called_with(0)
+    assert pipeline_calls[0][1]["context"].target_worktree == str(flow)
+    assert exit_codes[-1] == 0
 
 
 def test_run_flow_pipeline_refuses_a_default_branch_target_for_callers_bypassing_the_cli(
-    main_repo: dict[str, Path],
+    main_repo: dict[str, Path], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from sandbox_executor import flow as flow_module
-
     checkpoint = main_repo["root"] / "c.json"
     context = FlowContext(target_worktree=str(main_repo["checkout"]), intent_data={"slug": _SLUG}, dry_run=True)
+    called: list[FlowStage] = []
+    monkeypatch.setattr(PipelineEngine, "execute_stage", lambda self, stage: called.append(stage))
 
-    with patch.object(PipelineEngine, "execute_stage") as execute_stage:
-        flow_module.run_flow_pipeline(context, from_stage="review", checkpoint_path=str(checkpoint))
+    flow_module.run_flow_pipeline(context, from_stage="review", checkpoint_path=str(checkpoint))
 
     assert context.stage_results["review"].status == StageStatus.FAILED
     assert "has the default branch 'main' checked out" in (context.stage_results["review"].error or "")
-    execute_stage.assert_not_called()
+    assert called == []
     assert not checkpoint.exists()
 
 
@@ -297,24 +316,47 @@ _DIRECT_COMMANDS = [
 ]
 
 
-def _run_direct(argv: list[str]) -> tuple[int, str, list[MagicMock]]:
-    # why: outside a sandbox, as on CI, HOLON_ROLE or HOLON_IN_SANDBOX would turn the container dispatch local
-    env = {k: v for k, v in os.environ.items() if k not in ("HOLON_ROLE", "HOLON_IN_SANDBOX")}
-    env.update(HOLON_AGENT="antigravity-agent", HOLON_MODEL="gemini-3.8-flash-medium")
-    with (
-        patch.dict(os.environ, env, clear=True),
-        patch("sandbox_executor.cli.detect_holon_coherence", return_value=False),
-        patch("sandbox_executor.launcher.coherence.resolve_flow_proxy_choice", return_value=_NO_PROXY),
-        patch("sandbox_executor.flow.run_review_loop_cli", return_value=0) as local_review,
-        patch("sandbox_executor.cli.run_docker_container", return_value=0) as docker,
-        patch("sandbox_executor.git_flow.fetch_origin_branch"),
-        patch("sandbox_executor.cli.run_calibrate") as calibrate,
-        patch("sys.stderr", new_callable=io.StringIO) as stderr,
-        patch("sys.argv", ["holon", *argv]),
-        pytest.raises(SystemExit) as exit_info,
-    ):
-        cli_main()
-    return int(exit_info.value.code or 0), stderr.getvalue(), [local_review, docker, calibrate]
+def _run_direct(argv: list[str]) -> tuple[int, str, list[list[tuple[tuple[Any, ...], dict[str, Any]]]]]:
+    local_review_calls: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
+    docker_calls: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
+    calibrate_calls: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
+    stderr = io.StringIO()
+
+    def record_local_review(*args: Any, **kwargs: Any) -> int:
+        local_review_calls.append((args, kwargs))
+        return 0
+
+    def record_docker(*args: Any, **kwargs: Any) -> int:
+        docker_calls.append((args, kwargs))
+        return 0
+
+    def record_calibrate(*args: Any, **kwargs: Any) -> SimpleNamespace:
+        calibrate_calls.append((args, kwargs))
+        return SimpleNamespace(
+            calibrated_branch=None,
+            report_path="",
+            plan_id="",
+            overall_accuracy=0.0,
+            to_dict=lambda: {},
+        )
+
+    with pytest.MonkeyPatch.context() as mp:
+        # why: outside a sandbox, as on CI, HOLON_ROLE or HOLON_IN_SANDBOX would turn the container dispatch local
+        mp.delenv("HOLON_ROLE", raising=False)
+        mp.delenv("HOLON_IN_SANDBOX", raising=False)
+        mp.setenv("HOLON_AGENT", "antigravity-agent")
+        mp.setenv("HOLON_MODEL", "gemini-3.8-flash-medium")
+        mp.setattr(cli_module, "detect_holon_coherence", lambda *args, **kwargs: False)
+        mp.setattr(coherence_module, "resolve_flow_proxy_choice", lambda *args, **kwargs: _NO_PROXY)
+        mp.setattr(review_cli_module, "run_review_loop_cli", record_local_review)
+        mp.setattr(cli_module, "run_docker_container", record_docker)
+        mp.setattr(git_flow_module, "fetch_origin_branch", lambda *args, **kwargs: None)
+        mp.setattr(cli_module, "run_calibrate", record_calibrate)
+        mp.setattr(sys, "stderr", stderr)
+        mp.setattr(sys, "argv", ["holon", *argv])
+        with pytest.raises(SystemExit) as exit_info:
+            cli_main()
+    return int(exit_info.value.code or 0), stderr.getvalue(), [local_review_calls, docker_calls, calibrate_calls]
 
 
 @pytest.mark.parametrize("argv", _DIRECT_COMMANDS, ids=lambda argv: " ".join(argv[:1] + argv[2:]))
@@ -328,8 +370,8 @@ def test_direct_entry_points_refuse_a_default_branch_worktree(main_repo: dict[st
     assert f"Error: Target worktree '{checkout}' has the default branch 'main' checked out." in stderr
     assert f"holon {argv[0]} checks out branches" in stderr
     assert "--target-worktree <path>" in stderr
-    for callee in callees:
-        callee.assert_not_called()
+    for callee_calls in callees:
+        assert callee_calls == []
     assert _snapshot(checkout) == before
 
 
@@ -342,4 +384,4 @@ def test_direct_entry_points_run_on_another_branch(main_repo: dict[str, Path], a
     code, stderr, callees = _run_direct([*argv, "--target-worktree", str(feature)])
 
     assert code == 0, stderr
-    assert sum(callee.call_count for callee in callees) == 1
+    assert sum(len(calls) for calls in callees) == 1

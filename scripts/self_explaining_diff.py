@@ -6,6 +6,7 @@ import re
 import subprocess
 from collections.abc import Callable
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 
 try:
@@ -104,16 +105,8 @@ def hunk_line_range(hunk_header: str, header_pattern: re.Pattern[str]) -> range:
     return range(start, start + count)
 
 
-def hunk_added_lines(hunk_header: str) -> range:
-    return hunk_line_range(hunk_header, HUNK_HEADER)
-
-
-def hunk_removed_lines(hunk_header: str) -> range:
-    return hunk_line_range(hunk_header, REMOVED_HUNK_HEADER)
-
-
 def hunk_line_numbers(
-    diff_text: str, file_header_prefix: str, hunk_lines: Callable[[str], range]
+    diff_text: str, file_header_prefix: str, header_pattern: re.Pattern[str]
 ) -> dict[str, frozenset[int]]:
     lines_by_path: dict[str, set[int]] = {}
     current_path: str | None = None
@@ -127,16 +120,14 @@ def hunk_line_numbers(
         elif line.startswith("@@"):
             in_file_header = False
             if current_path is not None:
-                lines_by_path[current_path].update(hunk_lines(line))
+                lines_by_path[current_path].update(hunk_line_range(line, header_pattern))
     return {path: frozenset(lines) for path, lines in lines_by_path.items()}
 
 
-def added_line_numbers(diff_text: str) -> dict[str, frozenset[int]]:
-    return hunk_line_numbers(diff_text, NEW_FILE_HEADER_PREFIX, hunk_added_lines)
-
-
-def removed_line_numbers(diff_text: str) -> dict[str, frozenset[int]]:
-    return hunk_line_numbers(diff_text, OLD_FILE_HEADER_PREFIX, hunk_removed_lines)
+added_line_numbers = partial(hunk_line_numbers, file_header_prefix=NEW_FILE_HEADER_PREFIX, header_pattern=HUNK_HEADER)
+removed_line_numbers = partial(
+    hunk_line_numbers, file_header_prefix=OLD_FILE_HEADER_PREFIX, header_pattern=REMOVED_HUNK_HEADER
+)
 
 
 def decode_text(content: bytes | None) -> str | None:
@@ -158,18 +149,6 @@ def read_worktree_text(root: Path, path: str) -> str | None:
         return None
 
 
-def read_index_text(root: Path, path: str) -> str | None:
-    return decode_text(git_output_bytes(root, "show", f":{path}"))
-
-
-def read_commit_text(root: Path, commit: str, path: str) -> str | None:
-    return decode_text(git_output_bytes(root, "show", f"{commit}:{path}"))
-
-
-def every_line_number(text: str) -> frozenset[int]:
-    return frozenset(range(1, len(text.splitlines()) + 1))
-
-
 def untracked_changed_files(root: Path) -> list[ChangedFile]:
     completed = run_git(root, "-c", "core.quotePath=false", "ls-files", "--others", "--exclude-standard")
     if completed is None or completed.returncode != 0:
@@ -178,7 +157,7 @@ def untracked_changed_files(root: Path) -> list[ChangedFile]:
     for path in completed.stdout.splitlines():
         text = read_worktree_text(root, path)
         if text is not None:
-            changed.append(ChangedFile(path, every_line_number(text), text))
+            changed.append(ChangedFile(path, frozenset(range(1, len(text.splitlines()) + 1)), text))
     return changed
 
 
@@ -201,21 +180,23 @@ def changed_files_against_merge_base(root: Path, base: str) -> list[ChangedFile]
 
 def staged_changed_files(root: Path) -> list[ChangedFile]:
     diff_output = git_output_bytes(root, *DIFF_OPTIONS, "--cached", *CHANGED_FILE_FILTER)
-    return changed_files_from_diff(diff_output, lambda path: read_index_text(root, path))
+    return changed_files_from_diff(diff_output, lambda path: decode_text(git_output_bytes(root, "show", f":{path}")))
 
 
 def changed_files_between(root: Path, base: str, head: str) -> list[ChangedFile]:
     diff_output = git_output_bytes(root, *DIFF_OPTIONS, *CHANGED_FILE_FILTER, base, head)
-    return changed_files_from_diff(diff_output, lambda path: read_commit_text(root, head, path))
+    return changed_files_from_diff(
+        diff_output, lambda path: decode_text(git_output_bytes(root, "show", f"{head}:{path}"))
+    )
 
 
-def removed_files_from_diff(root: Path, base: str, *diff_target: str) -> list[RemovedFile]:
+def removed_files_from_diff(root: Path, *, base: str, diff_target: tuple[str, ...] = ()) -> list[RemovedFile]:
     diff_output = git_output_bytes(root, *DIFF_OPTIONS, *REMOVED_FILE_FILTER, base, *diff_target)
     if diff_output is None:
         return []
     removed = []
     for path, lines in removed_line_numbers(diff_output.decode("utf-8", errors="replace")).items():
-        text = read_commit_text(root, base, path)
+        text = decode_text(git_output_bytes(root, "show", f"{base}:{path}"))
         if lines and text is not None:
             removed.append(RemovedFile(path, lines, text))
     return removed
@@ -223,9 +204,8 @@ def removed_files_from_diff(root: Path, base: str, *diff_target: str) -> list[Re
 
 def removed_files_against_merge_base(root: Path, base: str, *, head: str = "HEAD") -> list[RemovedFile]:
     if head == "HEAD":
-        return removed_files_from_diff(root, base)
-    return removed_files_from_diff(root, base, head)
+        return removed_files_from_diff(root, base=base)
+    return removed_files_from_diff(root, base=base, diff_target=(head,))
 
 
-def staged_removed_files(root: Path) -> list[RemovedFile]:
-    return removed_files_from_diff(root, "HEAD", "--cached")
+staged_removed_files = partial(removed_files_from_diff, base="HEAD", diff_target=("--cached",))

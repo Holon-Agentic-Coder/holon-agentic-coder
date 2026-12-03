@@ -2,9 +2,11 @@ from __future__ import annotations
 
 from pathlib import Path
 from typing import Any
-from unittest.mock import patch
 
 import pytest
+import sandbox_executor.flow.pipeline as pipeline
+import sandbox_executor.flow.review_restart as review_restart
+import sandbox_executor.flow.stages.calibrate as calibrate_stage
 from sandbox_executor.flow import FlowContext, FlowStage, PipelineEngine, StageResult, StageStatus
 from sandbox_executor.flow.end_of_flow_sync import EndOfFlowSyncResult
 from sandbox_executor.flow.github.ci_reverify import approved_head_of
@@ -186,23 +188,22 @@ UNMET_STAGE_RESULTS = {
 
 @pytest.mark.parametrize("stage_results", UNMET_STAGE_RESULTS.values(), ids=UNMET_STAGE_RESULTS.keys())
 def test_the_engine_refuses_an_unqualified_calibrate_start_without_side_effects(
-    tmp_path: Path, stage_results: dict[str, StageResult]
+    tmp_path: Path,
+    stage_results: dict[str, StageResult],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     context = _context(tmp_path)
     context.stage_results.update(stage_results)
     checkpoint = tmp_path / "checkpoint.json"
     checkpoint.write_text(SENTINEL_CHECKPOINT)
+    calls: list[str] = []
 
-    with (
-        patch("sandbox_executor.flow.pipeline.run_calibrate_stage") as calibrate,
-        patch("sandbox_executor.flow.pipeline.run_review_stage") as review,
-        patch("sandbox_executor.flow.pipeline.finish_flow") as finish,
-    ):
-        PipelineEngine(context, from_stage="calibrate", checkpoint_path=str(checkpoint)).run()
+    monkeypatch.setattr(pipeline, "run_calibrate_stage", lambda *_args, **_kwargs: calls.append("calibrate"))
+    monkeypatch.setattr(pipeline, "run_review_stage", lambda *_args, **_kwargs: calls.append("review"))
+    monkeypatch.setattr(pipeline, "finish_flow", lambda *_args, **_kwargs: calls.append("finish"))
+    PipelineEngine(context, from_stage="calibrate", checkpoint_path=str(checkpoint)).run()
 
-    calibrate.assert_not_called()
-    review.assert_not_called()
-    finish.assert_not_called()
+    assert calls == []
     refused = context.stage_results["calibrate"]
     assert refused.status == StageStatus.FAILED
     assert REFUSAL_PREFIX in str(refused.error)
@@ -211,24 +212,41 @@ def test_the_engine_refuses_an_unqualified_calibrate_start_without_side_effects(
     assert not any("completed successfully" in line for line in context.logs)
 
 
-def test_the_engine_calibrates_a_reviewed_flow_started_at_calibrate(tmp_path: Path) -> None:
+def test_the_engine_calibrates_a_reviewed_flow_started_at_calibrate(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     context = _reviewed_context(tmp_path)
     calibrated = StageResult(stage=FlowStage.CALIBRATE, status=StageStatus.SUCCESS)
+    calibrate_calls = 0
+    review_calls = 0
 
-    with (
-        patch("sandbox_executor.flow.pipeline.run_calibrate_stage", return_value=calibrated) as calibrate,
-        patch("sandbox_executor.flow.pipeline.run_review_stage") as review,
-        patch("sandbox_executor.flow.pipeline.finish_flow", return_value=CLEAN_END_OF_FLOW),
-    ):
-        PipelineEngine(context, from_stage="calibrate", checkpoint_path=str(tmp_path / "checkpoint.json")).run()
+    def fake_calibrate(*_args: Any, **_kwargs: Any) -> StageResult:
+        nonlocal calibrate_calls
+        calibrate_calls += 1
+        return calibrated
 
-    calibrate.assert_called_once()
-    review.assert_not_called()
+    def fake_review(*_args: Any, **_kwargs: Any) -> StageResult:
+        nonlocal review_calls
+        review_calls += 1
+        return _review()
+
+    monkeypatch.setattr(pipeline, "run_calibrate_stage", fake_calibrate)
+    monkeypatch.setattr(pipeline, "run_review_stage", fake_review)
+    monkeypatch.setattr(pipeline, "finish_flow", lambda *_args, **_kwargs: CLEAN_END_OF_FLOW)
+    PipelineEngine(context, from_stage="calibrate", checkpoint_path=str(tmp_path / "checkpoint.json")).run()
+
+    assert calibrate_calls == 1
+    assert review_calls == 0
     assert context.stage_results["calibrate"].status == StageStatus.SUCCESS
 
 
 @pytest.mark.parametrize("marker", PENDING_RERUN_MARKERS)
-def test_the_engine_reruns_stage4_before_calibrating_a_pending_rerun(tmp_path: Path, marker: str) -> None:
+def test_the_engine_reruns_stage4_before_calibrating_a_pending_rerun(
+    tmp_path: Path,
+    marker: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     context = _pending_rerun_context(tmp_path, marker, StageStatus.SUCCESS)
     stages_run: list[str] = []
 
@@ -240,14 +258,12 @@ def test_the_engine_reruns_stage4_before_calibrating_a_pending_rerun(tmp_path: P
         stages_run.append("calibrate")
         return StageResult(stage=FlowStage.CALIBRATE, status=StageStatus.SUCCESS)
 
-    with (
-        patch("sandbox_executor.flow.pipeline.run_review_stage", side_effect=approve_again),
-        patch("sandbox_executor.flow.stages.calibrate._stage5_conflict_gate", return_value=None),
-        patch("sandbox_executor.flow.stages.calibrate._calibrate_execution_branch", side_effect=calibrate),
-        patch("sandbox_executor.flow.review_restart._execution_head", return_value=APPROVED_COMMIT),
-        patch("sandbox_executor.flow.pipeline.finish_flow", return_value=CLEAN_END_OF_FLOW),
-    ):
-        PipelineEngine(context, from_stage="calibrate", checkpoint_path=str(tmp_path / "checkpoint.json")).run()
+    monkeypatch.setattr(pipeline, "run_review_stage", approve_again)
+    monkeypatch.setattr(calibrate_stage, "_stage5_conflict_gate", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(calibrate_stage, "_calibrate_execution_branch", calibrate)
+    monkeypatch.setattr(review_restart, "_execution_head", lambda *_args, **_kwargs: APPROVED_COMMIT)
+    monkeypatch.setattr(pipeline, "finish_flow", lambda *_args, **_kwargs: CLEAN_END_OF_FLOW)
+    PipelineEngine(context, from_stage="calibrate", checkpoint_path=str(tmp_path / "checkpoint.json")).run()
 
     assert stages_run == ["review", "calibrate"]
     assert context.stage_results["calibrate"].status == StageStatus.SUCCESS

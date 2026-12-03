@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import dataclasses
 from pathlib import Path
-from unittest.mock import patch
 
 import pytest
 from sandbox_executor.flow import FlowContext
@@ -131,7 +130,9 @@ def _timing_failure(**kwargs: object) -> RerunFakes:
     return RerunFakes(_status([_check("macos-unit", "fail")]), steps={"macos-unit": [GATE]}, **kwargs)
 
 
-def test_passing_rerun_turns_the_record_green_and_keeps_the_approval(tmp_path: Path) -> None:
+def test_passing_rerun_turns_the_record_green_and_keeps_the_approval(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     fakes = RerunFakes(
         _status([_check("macos-unit", "fail")]),
         _status([_check("macos-unit", "pass")]),
@@ -149,17 +150,18 @@ def test_passing_rerun_turns_the_record_green_and_keeps_the_approval(tmp_path: P
     assert fakes.dispatched == ["42"]
     assert fakes.diff_calls == [(APPROVED, FINAL)]
     context = _ctx(tmp_path)
-    with (
-        patch.object(ci_reverify, "published_head_of", return_value=FINAL),
-        patch.object(ci_reverify, "invalidate_approval") as invalidate,
-    ):
-        reverified = reverify_and_report(context, str(tmp_path), record, pushed=True)
+    invalidated: list[tuple[tuple, dict]] = []
+    monkeypatch.setattr(ci_reverify, "published_head_of", lambda *_a, **_kw: FINAL)
+    monkeypatch.setattr(ci_reverify, "invalidate_approval", lambda *a, **kw: invalidated.append((a, kw)))
+    reverified = reverify_and_report(context, str(tmp_path), record, pushed=True)
     assert reverified["verdict"] == "green"
     assert "after one automatic rerun of the timing gate" in reverified["report"]
-    invalidate.assert_not_called()
+    assert invalidated == []
 
 
-def test_the_existing_withdrawal_applies_after_the_third_failed_rerun(tmp_path: Path) -> None:
+def test_the_existing_withdrawal_applies_after_the_third_failed_rerun(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     fakes = _timing_failure()
     record = _run(tmp_path, fakes)
     unretried = _run(tmp_path, _timing_failure(paths=[*BOOKKEEPING, CODE_PATHS[0]]))
@@ -176,13 +178,17 @@ def test_the_existing_withdrawal_applies_after_the_third_failed_rerun(tmp_path: 
     }
     assert fakes.dispatched == ["42", "42", "42"]  # No fourth dispatch.
     context = _ctx(tmp_path)
-    with (
-        patch.object(ci_reverify, "published_head_of", return_value=FINAL),
-        patch.object(ci_reverify, "invalidate_approval", return_value={"posted": True}) as invalidate,
-    ):
-        reverified = reverify_and_report(context, str(tmp_path), record, pushed=True)
+    invalidated: list[tuple[tuple, dict]] = []
+
+    def _invalidate(*args, **kwargs):
+        invalidated.append((args, kwargs))
+        return {"posted": True}
+
+    monkeypatch.setattr(ci_reverify, "published_head_of", lambda *_a, **_kw: FINAL)
+    monkeypatch.setattr(ci_reverify, "invalidate_approval", _invalidate)
+    reverified = reverify_and_report(context, str(tmp_path), record, pushed=True)
     assert reverified["verdict"] == "red"
-    assert invalidate.assert_called_once() is None
+    assert len(invalidated) == 1
 
 
 @pytest.mark.parametrize("paths", [*([path] for path in CODE_PATHS), [*BOOKKEEPING, CODE_PATHS[0]]])
@@ -396,13 +402,21 @@ def test_an_adapter_whose_rerun_raises_is_a_failed_dispatch_not_an_unknown_recor
     assert fakes.probes == 1
 
 
-def test_the_default_adapter_is_built_once_over_the_checkout_with_the_seam_proxy_environment(tmp_path: Path) -> None:
+def test_the_default_adapter_is_built_once_over_the_checkout_with_the_seam_proxy_environment(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     fakes = RerunFakes(_status([_check("unit", "pass")]))
     seams = dataclasses.replace(fakes.seams(), proxy_env={"HTTPS_PROXY": "p"})
-    with patch("sandbox_executor.flow.github.ci_final_head.GitHubAdapter") as adapter:
-        record = check_final_head_ci(_ctx(tmp_path), str(tmp_path), BRANCH, seams)
+    adapter_calls: list[tuple[tuple, dict]] = []
+
+    def _fake_adapter(*args, **kwargs):
+        adapter_calls.append((args, kwargs))
+        return FakeGitHub()
+
+    monkeypatch.setattr("sandbox_executor.flow.github.ci_final_head.GitHubAdapter", _fake_adapter)
+    record = check_final_head_ci(_ctx(tmp_path), str(tmp_path), BRANCH, seams)
     assert record["state"] == "success"
-    adapter.assert_called_once_with(str(tmp_path), {"HTTPS_PROXY": "p"})
+    assert adapter_calls == [((str(tmp_path), {"HTTPS_PROXY": "p"}), {})]
 
 
 def test_the_registration_wait_polls_the_injected_adapter(tmp_path: Path) -> None:

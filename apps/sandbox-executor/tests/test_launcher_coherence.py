@@ -7,7 +7,6 @@ import shutil
 import socket
 import subprocess
 from types import SimpleNamespace
-from unittest.mock import MagicMock
 
 import pytest
 from sandbox_executor import cli
@@ -30,6 +29,13 @@ from tests.sidecar_fixtures import (
     clean_sidecar_state,
     isolate_host_paths,
 )
+
+
+def _raising(exc: BaseException):
+    def _raise(*args, **kwargs):
+        raise exc
+
+    return _raise
 
 
 @pytest.fixture(autouse=True)
@@ -144,7 +150,7 @@ def test_detect_holon_coherence_docker_image(monkeypatch):
     """When TCP socket fails but docker image is present, returns True."""
     monkeypatch.delenv("HOLON_TOKEN_REDUCE", raising=False)
     monkeypatch.delenv("HOLON_PASSIVE_MONITORING", raising=False)
-    monkeypatch.setattr(socket, "create_connection", MagicMock(side_effect=OSError("connection refused")))
+    monkeypatch.setattr(socket, "create_connection", _raising(OSError("connection refused")))
     monkeypatch.setattr(shutil, "which", lambda cmd: "/usr/bin/docker" if cmd == "docker" else None)
 
     def mock_run(cmd, *args, **kwargs):
@@ -160,7 +166,7 @@ def test_detect_holon_coherence_cli_binary(monkeypatch):
     """When TCP and docker fail but CLI binary is found on PATH, returns True."""
     monkeypatch.delenv("HOLON_TOKEN_REDUCE", raising=False)
     monkeypatch.delenv("HOLON_PASSIVE_MONITORING", raising=False)
-    monkeypatch.setattr(socket, "create_connection", MagicMock(side_effect=OSError("connection refused")))
+    monkeypatch.setattr(socket, "create_connection", _raising(OSError("connection refused")))
     monkeypatch.setattr(
         shutil, "which", lambda cmd: "/usr/local/bin/holon-coherence" if cmd == "holon-coherence" else None
     )
@@ -171,7 +177,7 @@ def test_detect_holon_coherence_all_negative(monkeypatch):
     """When all tiers fail, returns False."""
     monkeypatch.delenv("HOLON_TOKEN_REDUCE", raising=False)
     monkeypatch.delenv("HOLON_PASSIVE_MONITORING", raising=False)
-    monkeypatch.setattr(socket, "create_connection", MagicMock(side_effect=OSError("connection refused")))
+    monkeypatch.setattr(socket, "create_connection", _raising(OSError("connection refused")))
     monkeypatch.setattr(shutil, "which", lambda cmd: None)
     assert cli.detect_holon_coherence(token_reduce=False) is False
 
@@ -282,7 +288,7 @@ def test_proxy_unreachable_fallback_direct_egress(host_paths, monkeypatch, caplo
     """When proxy TCP probe fails, get_token_reduction_mounts_and_envs returns empty mounts/envs and logs warning."""
     monkeypatch.setenv("HOLON_TOKEN_REDUCE", "1")
     monkeypatch.setenv("HOLON_PROXY_URL", "http://127.0.0.1:8080")
-    monkeypatch.setattr(proxy_readiness, "wait_for_proxy", MagicMock(side_effect=OSError("unreachable")))
+    monkeypatch.setattr(proxy_readiness, "wait_for_proxy", _raising(OSError("unreachable")))
 
     with caplog.at_level(logging.WARNING, logger="sandbox_executor.launcher"):
         mounts, envs = cli.get_token_reduction_mounts_and_envs(token_reduce=False)
@@ -357,7 +363,7 @@ def test_detect_holon_coherence_ignores_a_plain_mitmproxy_image(monkeypatch):
     """A plain mitmproxy image cannot serve the sidecar, so its presence must not auto-enable token reduction."""
     monkeypatch.delenv("HOLON_TOKEN_REDUCE", raising=False)
     monkeypatch.delenv("HOLON_PASSIVE_MONITORING", raising=False)
-    monkeypatch.setattr(socket, "create_connection", MagicMock(side_effect=OSError("connection refused")))
+    monkeypatch.setattr(socket, "create_connection", _raising(OSError("connection refused")))
     monkeypatch.setattr(shutil, "which", lambda cmd: "/usr/bin/docker" if cmd == "docker" else None)
     run = _inspect_finds("mitmproxy/mitmproxy:12.2.3")
     monkeypatch.setattr(proxy_image, "subprocess", SimpleNamespace(run=run, SubprocessError=subprocess.SubprocessError))

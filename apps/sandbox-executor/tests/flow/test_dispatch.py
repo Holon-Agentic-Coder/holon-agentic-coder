@@ -1,10 +1,12 @@
 import json
+import shutil
 import subprocess
+import sys
 import time
 from collections.abc import Callable
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
-from unittest.mock import MagicMock, patch
 
 import pytest
 from sandbox_executor.cli import main as cli_main
@@ -40,6 +42,19 @@ from tests.flow.lookup_patch import patch_lookup_sites
 _NO_PROXY = FlowProxyChoice(spawn_sidecar=False, attach_running_proxy=False)
 # why: a sentinel tells a summary row without the key apart from one that records None.
 _ABSENT = object()
+
+
+class _CallRecorder:
+    def __init__(self, return_value: Any = None, side_effect: Callable[..., Any] | None = None) -> None:
+        self.return_value = return_value
+        self.side_effect = side_effect
+        self.calls: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
+
+    def __call__(self, *args: Any, **kwargs: Any) -> Any:
+        self.calls.append((args, kwargs))
+        if self.side_effect is not None:
+            return self.side_effect(*args, **kwargs)
+        return self.return_value
 
 
 class TestFlowRoleDispatch:
@@ -196,16 +211,17 @@ class TestFlowRoleDispatch:
         assert not list(host.glob("plans/**/P-*.md"))
         assert (host / "holon-knowledge/ledger/plans.jsonl").read_text(encoding="utf-8") == ""
 
-    def test_stage2_adopts_planner_branch_and_metrics(self, stage_start):
+    def test_stage2_adopts_planner_branch_and_metrics(self, stage_start, monkeypatch):
         start = stage_start("intent")
         host, ctx = start.host, start.ctx
+        format_calls = _CallRecorder()
+        monkeypatch.setattr("sandbox_executor.calibration.run.format_calibration_report", format_calls)
 
-        with patch("sandbox_executor.calibration.run.format_calibration_report") as mock_format:
-            res = run_plan_stage(ctx)
+        res = run_plan_stage(ctx)
 
         assert res.status == StageStatus.SUCCESS
         # why: the planner container owns formatting
-        mock_format.assert_not_called()
+        assert format_calls.calls == []
         assert res.payload["plan_file"] == f"plans/{res.payload['plan_id']}.md"
         assert res.payload["plan_id"].endswith("-CLA-CO5.5")
         assert res.payload["metrics"]["ev"] == pytest.approx(35.4)
@@ -325,12 +341,12 @@ class TestFlowRoleDispatch:
         assert ctx.execution_branch != sibling
         assert ctx.execution_branch.endswith(f"/{res.payload['execution_id']}/_")
 
-    def test_stage2_fails_closed_when_origin_cannot_be_snapshotted(self, stage_start):
+    def test_stage2_fails_closed_when_origin_cannot_be_snapshotted(self, stage_start, monkeypatch):
         start = stage_start("intent")
         ctx = start.ctx
+        monkeypatch.setattr("sandbox_executor.flow.git_refs._fetch_branch_prefix", lambda *_a, **_k: False)
 
-        with patch("sandbox_executor.flow.git_refs._fetch_branch_prefix", return_value=False):
-            res = run_plan_stage(ctx)
+        res = run_plan_stage(ctx)
 
         assert res.status == StageStatus.FAILED
         assert "before dispatching the planner" in (res.error or "")
@@ -436,7 +452,7 @@ class TestFlowRoleDispatch:
         assert "ghp_supersecret123" not in (res.error or "")
         assert ctx.execution_branch is None
 
-    def test_empty_execution_fails_records_failed_and_never_opens_pr(self, flow_repos, tmp_path):
+    def test_empty_execution_fails_records_failed_and_never_opens_pr(self, flow_repos, tmp_path, monkeypatch):
         host, origin = flow_repos
         agents = FakeRoleAgents(tmp_path, origin, executor_mode="empty")
         ctx = _dispatch_context(host, agents)
@@ -447,15 +463,13 @@ class TestFlowRoleDispatch:
         def fake_run(cmd, *args, **kwargs):
             if isinstance(cmd, list) and cmd and cmd[0] == "gh":
                 gh_calls.append(list(cmd))
-                return MagicMock(returncode=1, stdout="", stderr="gh disabled in tests")
+                return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="gh disabled in tests")
             return real_run(cmd, *args, **kwargs)
 
-        with (
-            patch("shutil.which", return_value="/usr/bin/gh"),
-            patch("subprocess.run", side_effect=fake_run),
-            patch("sandbox_executor.flow.stages.review.GitHubAdapter", return_value=github),
-        ):
-            results = PipelineEngine(ctx).run()
+        monkeypatch.setattr(shutil, "which", lambda *_a, **_k: "/usr/bin/gh")
+        monkeypatch.setattr(subprocess, "run", fake_run)
+        monkeypatch.setattr("sandbox_executor.flow.stages.review.GitHubAdapter", lambda *_a, **_k: github)
+        results = PipelineEngine(ctx).run()
 
         assert results["execute"].status == StageStatus.FAILED
         assert "no changes outside holon-knowledge/ledger/, plans/ and executions/" in (results["execute"].error or "")
@@ -556,7 +570,7 @@ class TestFlowRoleDispatch:
         assert [r["status"] for r in rows] == ["success"]
         assert _ledger_rows(host, ctx.execution_branch, "executions.jsonl") == rows
 
-    def test_superseding_row_leaves_diverged_local_branch_untouched(self, stage_start):
+    def test_superseding_row_leaves_diverged_local_branch_untouched(self, stage_start, monkeypatch):
         start = stage_start("plan")
         host, ctx = start.host, start.ctx
         start.agents.executor_mode = "empty"
@@ -571,8 +585,8 @@ class TestFlowRoleDispatch:
                 commit = _git(host, "commit-tree", tree, "-p", branch, "-m", "local operator commit")
                 _git(host, "update-ref", f"refs/heads/{branch}", commit)
 
-        with patch("sandbox_executor.flow.stages.execute._track_local_branch", side_effect=diverge_local):
-            res = run_execute_stage(ctx)
+        monkeypatch.setattr("sandbox_executor.flow.stages.execute._track_local_branch", diverge_local)
+        res = run_execute_stage(ctx)
 
         assert res.status == StageStatus.FAILED
         assert res.payload["superseding_row_recorded"] is True
@@ -628,22 +642,23 @@ class TestFlowRoleDispatch:
         monkeypatch.setenv("HOLON_AGENT", "antigravity-agent")
         monkeypatch.setenv("HOLON_MODEL", "gemini-3.8-flash-medium")
         detected = FlowProxyChoice(spawn_sidecar=False, attach_running_proxy=True)
-        with patch("sandbox_executor.launcher.coherence.resolve_flow_proxy_choice", return_value=detected):
-            dispatcher = MagicMock(return_value=0)
-            ctx = FlowContext(repo_dir=".", dispatcher=dispatcher)
-            flow_module._dispatch_role(ctx, "planner", ["I-1-x/_"])
-            assert dispatcher.call_args.kwargs["token_reduce"] is False
-            assert dispatcher.call_args.kwargs["proxy_attach"] is True
+        monkeypatch.setattr(
+            "sandbox_executor.launcher.coherence.resolve_flow_proxy_choice", lambda *_a, **_k: detected
+        )
+        dispatcher = _CallRecorder(return_value=0)
+        ctx = FlowContext(repo_dir=".", dispatcher=dispatcher)
+        flow_module._dispatch_role(ctx, "planner", ["I-1-x/_"])
+        assert dispatcher.calls[-1][1]["token_reduce"] is False
+        assert dispatcher.calls[-1][1]["proxy_attach"] is True
 
-            with (
-                patch("sandbox_executor.cli.dispatch_role_agent", return_value=0) as mock_dispatch,
-                patch("sandbox_executor.cli.commands.plan.prepare_worktree", return_value="."),
-                patch("sandbox_executor.cli.commands.plan.push_checked_out_branch"),
-                patch("sys.argv", ["holon", "plan", "I-1-x/_"]),
-                pytest.raises(SystemExit),
-            ):
-                cli_main()
-            assert mock_dispatch.call_args.kwargs["token_reduce"] is False
+        cli_dispatch = _CallRecorder(return_value=0)
+        monkeypatch.setattr("sandbox_executor.cli.dispatch_role_agent", cli_dispatch)
+        monkeypatch.setattr("sandbox_executor.cli.commands.plan.prepare_worktree", lambda *_a, **_k: ".")
+        monkeypatch.setattr("sandbox_executor.cli.commands.plan.push_checked_out_branch", lambda *_a, **_k: None)
+        monkeypatch.setattr(sys, "argv", ["holon", "plan", "I-1-x/_"])
+        with pytest.raises(SystemExit):
+            cli_main()
+        assert cli_dispatch.calls[-1][1]["token_reduce"] is False
 
     def test_stage3_agent_failure_status_fails_stage(self, stage_start):
         start = stage_start("plan")
@@ -662,7 +677,7 @@ class TestFlowRoleDispatch:
     def test_stage3_nonzero_container_exit_fails_stage(self, flow_repos, code):
         host, _origin = flow_repos
         # why: only the executor's over-budget refusal code (read from its pushed row) is exempt from failing at once.
-        ctx = _dispatch_context(host, MagicMock(return_value=code), plan_branch="I-1-x/P-1-claude-agent-m/_")
+        ctx = _dispatch_context(host, lambda *_a, **_k: code, plan_branch="I-1-x/P-1-claude-agent-m/_")
 
         res = run_execute_stage(ctx)
 
@@ -672,14 +687,14 @@ class TestFlowRoleDispatch:
 
     def test_skip_push_is_rejected_before_dispatch(self, flow_repos):
         host, _origin = flow_repos
-        dispatcher = MagicMock(return_value=0)
+        dispatcher = _CallRecorder(return_value=0)
         ctx = _dispatch_context(host, dispatcher, skip_push=True)
 
         results = PipelineEngine(ctx).run()
 
         assert results["intent"].status == StageStatus.FAILED
         assert results["intent"].error == SKIP_PUSH_DISPATCH_ERROR
-        dispatcher.assert_not_called()
+        assert dispatcher.calls == []
 
         for stage_fn, extra in (
             (run_plan_stage, {"intent_branch": "I-1-x/_"}),
@@ -689,10 +704,10 @@ class TestFlowRoleDispatch:
             res = stage_fn(stage_ctx)
             assert res.status == StageStatus.FAILED
             assert res.error == SKIP_PUSH_DISPATCH_ERROR
-        dispatcher.assert_not_called()
+        assert dispatcher.calls == []
 
     def test_dry_run_never_dispatches(self, tmp_path):
-        dispatcher = MagicMock(return_value=0)
+        dispatcher = _CallRecorder(return_value=0)
         ctx = FlowContext(
             repo_dir=str(tmp_path),
             intent_data={**default_assumptions_fields(), "slug": "dry", "goal": "Dry run"},
@@ -702,23 +717,24 @@ class TestFlowRoleDispatch:
         )
         results = PipelineEngine(ctx).run()
         assert results["execute"].status == StageStatus.SUCCESS
-        dispatcher.assert_not_called()
+        assert dispatcher.calls == []
 
-    def test_default_dispatcher_is_launcher_dispatch_role_agent(self, flow_repos, tmp_path):
+    def test_default_dispatcher_is_launcher_dispatch_role_agent(self, flow_repos, tmp_path, monkeypatch):
         host, origin = flow_repos
         agents = FakeRoleAgents(tmp_path, origin)
         ctx = _dispatch_context(host, None)
-        with patch("sandbox_executor.launcher.role_dispatch.dispatch_role_agent", side_effect=agents) as mock_dispatch:
-            res = run_intent_stage(ctx)
+        recorded_dispatch = _CallRecorder(side_effect=agents)
+        monkeypatch.setattr("sandbox_executor.launcher.role_dispatch.dispatch_role_agent", recorded_dispatch)
+        res = run_intent_stage(ctx)
         assert res.status == StageStatus.SUCCESS
-        mock_dispatch.assert_called_once()
-        assert mock_dispatch.call_args.args[:3] == ("intent-creator", "claude-agent", "claude-opus-5-5")
+        assert len(recorded_dispatch.calls) == 1
+        assert recorded_dispatch.calls[0][0][:3] == ("intent-creator", "claude-agent", "claude-opus-5-5")
 
     def test_checkpoint_does_not_serialise_dispatcher(self, tmp_path):
         ctx = FlowContext(
             repo_dir=str(tmp_path),
             intent_data={"slug": "cp-dispatch", "goal": "Checkpoint"},
-            dispatcher=MagicMock(return_value=0),
+            dispatcher=lambda *_a, **_k: 0,
             token_reduce=False,
         )
         assert "dispatcher" not in ctx.to_dict()
@@ -740,26 +756,30 @@ class TestFlowDispatchMergeInteractions:
         monkeypatch.setenv("HOLON_AGENT", "claude-agent")
         monkeypatch.setenv("HOLON_MODEL", DEFAULT_MODELS["claude"])
         monkeypatch.delenv("HOLON_SKIP_PREFLIGHT", raising=False)
-        order = MagicMock()
-        order.probe.return_value = MagicMock(ok=True)
-        order.dispatch.return_value = 1  # why: stops the flow at Stage 1; only the dispatch arguments matter
+        events: list[tuple[str, tuple[Any, ...]]] = []
 
-        with (
-            patch("sandbox_executor.cli.preflight.run_preflight_probe", order.probe),
-            patch("sandbox_executor.launcher.role_dispatch.dispatch_role_agent", order.dispatch),
-            patch("sandbox_executor.launcher.coherence.resolve_flow_proxy_choice", return_value=_NO_PROXY),
-            patch("sys.argv", ["holon", "flow", str(intent_file), "--target-worktree", str(host)]),
-            pytest.raises(SystemExit),
-        ):
+        def fake_probe(*args, **_kwargs):
+            events.append(("probe", args))
+            return SimpleNamespace(ok=True, status="ok")
+
+        def fake_dispatch(*args, **_kwargs):
+            events.append(("dispatch", args))
+            return 1  # why: stops the flow at Stage 1; only the dispatch arguments matter
+
+        monkeypatch.setattr("sandbox_executor.cli.preflight.run_preflight_probe", fake_probe)
+        monkeypatch.setattr("sandbox_executor.launcher.role_dispatch.dispatch_role_agent", fake_dispatch)
+        monkeypatch.setattr("sandbox_executor.launcher.coherence.resolve_flow_proxy_choice", lambda *_a, **_k: _NO_PROXY)
+        monkeypatch.setattr(sys, "argv", ["holon", "flow", str(intent_file), "--target-worktree", str(host)])
+        with pytest.raises(SystemExit):
             cli_main()
 
         expected = ("claude-agent", DEFAULT_MODELS["claude"])
-        assert [c[0] for c in order.mock_calls] == ["probe", "dispatch"]
-        assert order.probe.call_args.args[:2] == expected
-        assert order.dispatch.call_args.args[0] == "intent-creator"
-        assert order.dispatch.call_args.args[1:3] == expected
+        assert [name for name, _args in events] == ["probe", "dispatch"]
+        assert events[0][1][:2] == expected
+        assert events[1][1][0] == "intent-creator"
+        assert events[1][1][1:3] == expected
 
-    def test_stage5_checks_out_execution_branch_then_commits_reconciliation_on_calibrated(self, tmp_path):
+    def test_stage5_checks_out_execution_branch_then_commits_reconciliation_on_calibrated(self, tmp_path, monkeypatch):
         def git(*args: str) -> str:
             return subprocess.run(["git", *args], cwd=tmp_path, check=True, capture_output=True, text=True).stdout
 
@@ -788,10 +808,10 @@ class TestFlowDispatchMergeInteractions:
             (tmp_path / "plans" / "P-200-plan_calibration.md").write_text("# Calibration\n", encoding="utf-8")
             git("add", "plans")
             git("commit", "-q", "-m", "calibration report")
-            report = MagicMock()
-            report.calibrated_branch = calibrated_branch
-            report.to_dict.return_value = {"calibrated_branch": calibrated_branch}
-            return report
+            return SimpleNamespace(
+                calibrated_branch=calibrated_branch,
+                to_dict=lambda: {"calibrated_branch": calibrated_branch},
+            )
 
         def fake_reconcile(**kwargs):
             _append_jsonl(Path(kwargs["ledger_path"]), {"entry_type": "action", "action_id": "ACT-RECON-1"})
@@ -803,11 +823,9 @@ class TestFlowDispatchMergeInteractions:
             dry_run=False,
             skip_push=True,
         )
-        with (
-            patch("sandbox_executor.flow.stages.calibrate.run_calibrate", side_effect=fake_run_calibrate),
-            patch("sandbox_executor.flow.stages.calibrate.reconcile_records", side_effect=fake_reconcile),
-        ):
-            res = run_calibrate_stage(ctx)
+        monkeypatch.setattr("sandbox_executor.flow.stages.calibrate.run_calibrate", fake_run_calibrate)
+        monkeypatch.setattr("sandbox_executor.flow.stages.calibrate.reconcile_records", fake_reconcile)
+        res = run_calibrate_stage(ctx)
 
         assert res.status == StageStatus.SUCCESS
         assert seen_head == [execution_branch]

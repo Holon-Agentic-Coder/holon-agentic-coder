@@ -30,7 +30,7 @@ jobs:
     steps:
       - name: Checkout pending ledger directory
         if: env.HOLON_LEDGER_BOT_TOKEN == ''
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # why: v7
         with:
           ref: main
           fetch-depth: 1
@@ -50,7 +50,7 @@ jobs:
 
       - name: Checkout repository
         if: env.HOLON_LEDGER_BOT_TOKEN != ''
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # why: v7
         with:
           ref: main
           fetch-depth: 0
@@ -64,7 +64,7 @@ jobs:
 
       - name: Install uv
         if: env.HOLON_LEDGER_BOT_TOKEN != ''
-        uses: astral-sh/setup-uv@v8.3.0
+        uses: astral-sh/setup-uv@d31148d669074a8d0a63714ba94f3201e7020bc3 # why: v8.3.0
         with:
           python-version: "3.13"
 

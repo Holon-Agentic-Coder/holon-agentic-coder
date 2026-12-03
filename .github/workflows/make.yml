@@ -35,7 +35,7 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # why: v7
 
       # A push that changes only plans/, executions/ and holon-knowledge/ skips the steps below; see
       # "Bookkeeping-Only Push Gate" in .github/workflows/README.md.
@@ -92,7 +92,7 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # why: v7
 
       - name: Bookkeeping gate (macos-latest)
         id: bookkeeping_macos

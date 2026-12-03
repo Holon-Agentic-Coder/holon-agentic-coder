@@ -7,7 +7,7 @@
 - **Intent Branch:** `I-1796318083-hac-pytest-migrate-unittest-b6/_`
 - **Evaluating Agent:** `antigravity-agent/gemini-4-neon`
 - **Plan Agent:** `antigravity-agent/gemini-4-neon`
-- **Evaluation Timestamp:** `2026-12-03T19:13:35.000Z`
+- **Evaluation Timestamp:** `2026-12-03T19:47:33.000Z`
 - **Evaluated Commit SHA:** `529dacf4edb93e31d8a95fc09eb87bd679b0b6e8`
 - **Base SHA:** `4f22567f0536c55afbbd75b306e35838bcd86aa2`
 - **Merge-Base SHA:** `4f22567f0536c55afbbd75b306e35838bcd86aa2`
@@ -94,9 +94,9 @@ Declared entries the diff did not touch:
 ## 7. Self-Explaining Code Counts
 
 Against the merge base with origin/main: added 0 docstring(s), added 0 comment(s), removed 17 docstring(s) and removed 2
-comment(s) across 15 changed file(s).
+comment(s) across 17 changed file(s).
 
-- Changed files checked: 15
+- Changed files checked: 17
 - Added docstrings: 0
 - Added comments (not '# why:'): 0
 - Removed docstrings: 17

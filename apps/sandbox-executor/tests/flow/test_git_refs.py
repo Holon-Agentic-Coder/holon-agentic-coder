@@ -1,11 +1,11 @@
 import json
 import os
+import shutil
 import subprocess
 import tempfile
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
-from unittest.mock import patch
 
 import pytest
 from sandbox_executor.flow import (
@@ -133,13 +133,12 @@ def stage3_on_main(
 # why: Stages 1-3 no longer move the operator's checkout, so later stages must name their branch explicitly
 class TestStageTargetsIgnoreOperatorHead:
     @pytest.fixture(autouse=True)
-    def _no_gh(self):
+    def _no_gh(self, monkeypatch):
         # why: forcing the local git path keeps every test off GitHub and the network
-        with patch("shutil.which", return_value=None) as which:
-            yield which
+        monkeypatch.setattr(shutil, "which", lambda *_, **__: None)
 
     @staticmethod
-    def _run_loop_capturing_consensus(ctx: FlowContext, target: str) -> dict[str, Any]:
+    def _run_loop_capturing_consensus(ctx: FlowContext, target: str, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         captured: dict[str, Any] = {}
 
         def _capture(**kwargs: Any) -> str:
@@ -149,15 +148,10 @@ class TestStageTargetsIgnoreOperatorHead:
         # why: the CI summary is scripted as the source-less green status the adapter cannot produce, because these
         # why: tests are about the reviewed commit, not CI evidence
         github = FakeGitHub(checks=ci_checks_payload(passed=1))
-        resolve_reviewed_target_with_real_git = patch(
-            "sandbox_executor.flow.review.loop._resolve_reviewed_target", _REAL_RESOLVE_REVIEWED_TARGET
-        )
-        with (
-            resolve_reviewed_target_with_real_git,
-            patch("sandbox_executor.flow.github.review_post.build_pr_review_consensus_report", side_effect=_capture),
-            patch("sandbox_executor.flow.github.ci.summarise_ci_checks", return_value={"all_passed": True}),
-            _verified_diff(),
-        ):
+        with monkeypatch.context() as mp, _verified_diff():
+            mp.setattr("sandbox_executor.flow.review.loop._resolve_reviewed_target", _REAL_RESOLVE_REVIEWED_TARGET)
+            mp.setattr("sandbox_executor.flow.github.review_post.build_pr_review_consensus_report", _capture)
+            mp.setattr("sandbox_executor.flow.github.ci.summarise_ci_checks", lambda *_, **__: {"all_passed": True})
             # why: the scripted summary never registers as GitHub CI, so waiting for registration would only stall
             run_review_loop(
                 ctx, target=target, max_iterations=1, auto_pr=False, ci_registration_timeout=0, github=github
@@ -165,65 +159,70 @@ class TestStageTargetsIgnoreOperatorHead:
         assert github.methods().count("post_review") == 1
         return captured
 
-    def test_review_target_commit_is_execution_tip_not_operator_head(self, stage3_on_main):
+    def test_review_target_commit_is_execution_tip_not_operator_head(self, stage3_on_main, monkeypatch):
         host, _origin, ctx = stage3_on_main
         exec_tip = _git(host, "rev-parse", f"refs/remotes/origin/{ctx.execution_branch}")
         assert exec_tip != _git(host, "rev-parse", "HEAD")
 
-        consensus = self._run_loop_capturing_consensus(ctx, ctx.execution_branch)
+        consensus = self._run_loop_capturing_consensus(ctx, ctx.execution_branch, monkeypatch)
 
         assert consensus["target_commit"] == exec_tip
 
-    def test_review_target_commit_follows_origin_when_local_refs_are_stale(self, stage3_on_main):
+    def test_review_target_commit_follows_origin_when_local_refs_are_stale(self, stage3_on_main, monkeypatch):
         host, origin, ctx = stage3_on_main
         stale = _git(host, "rev-parse", f"refs/remotes/origin/{ctx.execution_branch}")
         new_tip = _push_fix_directly_to_origin(origin, ctx.execution_branch)
         assert _git(host, "rev-parse", f"refs/remotes/origin/{ctx.execution_branch}") == stale
 
-        consensus = self._run_loop_capturing_consensus(ctx, ctx.execution_branch)
+        consensus = self._run_loop_capturing_consensus(ctx, ctx.execution_branch, monkeypatch)
 
         assert consensus["target_commit"] == new_tip
 
-    def test_head_target_still_reads_the_checkout(self, flow_repos):
+    def test_head_target_still_reads_the_checkout(self, flow_repos, monkeypatch):
         host, _origin = flow_repos
         ctx = FlowContext(repo_dir=str(host), dry_run=False)
 
-        consensus = self._run_loop_capturing_consensus(ctx, "HEAD")
+        consensus = self._run_loop_capturing_consensus(ctx, "HEAD", monkeypatch)
 
         assert consensus["target_commit"] == _git(host, "rev-parse", "HEAD")
 
-    def test_review_stage_checks_out_execution_branch_and_probes_it(self, stage3_on_main):
+    def test_review_stage_checks_out_execution_branch_and_probes_it(self, stage3_on_main, monkeypatch):
         host, _origin, ctx = stage3_on_main
         loop_res = {"consensus": {"approved": True}, "mergeability": {}, "halted_for_human": False, "approved": True}
 
         from sandbox_executor.flow.context import FlowStage
         from sandbox_executor.flow.target_sync_result import SyncBoundary
 
-        with (
-            patch("sandbox_executor.flow.stages.review.at_stage_boundary", return_value=None) as mock_probe,
-            patch("sandbox_executor.flow.review.loop.run_review_loop", return_value=loop_res) as mock_loop,
-        ):
-            res = run_review_stage(ctx)
+        probes: list[tuple] = []
+        loop_kwargs: list[dict[str, Any]] = []
+        monkeypatch.setattr("sandbox_executor.flow.stages.review.at_stage_boundary", lambda *a: probes.append(a))
+        monkeypatch.setattr(
+            "sandbox_executor.flow.review.loop.run_review_loop",
+            lambda *_, **kw: loop_kwargs.append(kw) or loop_res,
+        )
+        res = run_review_stage(ctx)
 
         assert res.status == StageStatus.APPROVED
         # why: Stage 4 ledger rows and Stage 5 calibration write to the execution branch's working tree
         assert _git(host, "rev-parse", "--abbrev-ref", "HEAD") == ctx.execution_branch
-        mock_probe.assert_called_once_with(ctx, FlowStage.REVIEW, SyncBoundary.STAGE_START)
-        assert mock_loop.call_args.kwargs["target"] == ctx.execution_branch
+        assert probes == [(ctx, FlowStage.REVIEW, SyncBoundary.STAGE_START)]
+        assert loop_kwargs[-1]["target"] == ctx.execution_branch
 
-    def test_review_stage_fails_when_execution_branch_cannot_be_checked_out(self, stage3_on_main):
+    def test_review_stage_fails_when_execution_branch_cannot_be_checked_out(self, stage3_on_main, monkeypatch):
         host, _origin, ctx = stage3_on_main
         ctx.execution_branch = ctx.execution_branch.replace("/E-", "/E-missing-")
-
-        with patch("sandbox_executor.flow.review.loop.run_review_loop") as mock_loop:
-            res = run_review_stage(ctx)
+        loop_calls: list[tuple] = []
+        monkeypatch.setattr(
+            "sandbox_executor.flow.review.loop.run_review_loop", lambda *a, **kw: loop_calls.append((a, kw))
+        )
+        res = run_review_stage(ctx)
 
         assert res.status == StageStatus.FAILED
         assert "could not check out" in (res.error or "")
-        mock_loop.assert_not_called()
+        assert loop_calls == []
         assert _git(host, "rev-parse", "--abbrev-ref", "HEAD") == "main"
 
-    def test_calibrate_stage_alone_checks_out_execution_branch_from_main(self, stage3_on_main):
+    def test_calibrate_stage_alone_checks_out_execution_branch_from_main(self, stage3_on_main, monkeypatch):
         host, _origin, ctx = stage3_on_main
         ctx.skip_push = True
         main_tip = _git(host, "rev-parse", "main")
@@ -236,8 +235,8 @@ class TestStageTargetsIgnoreOperatorHead:
             heads.append(_git(host, "rev-parse", "--abbrev-ref", "HEAD"))
             raise RuntimeError("boom")
 
-        with patch("sandbox_executor.flow.stages.calibrate.run_calibrate", side_effect=_boom):
-            res = run_calibrate_stage(ctx)
+        monkeypatch.setattr("sandbox_executor.flow.stages.calibrate.run_calibrate", _boom)
+        res = run_calibrate_stage(ctx)
 
         assert res.status == StageStatus.FAILED
         assert heads == [ctx.execution_branch]
@@ -246,20 +245,20 @@ class TestStageTargetsIgnoreOperatorHead:
         assert not list((host / "plans").rglob("P-*_calibration.md")), "a failed calibration must write no report"
         assert _git(host, "log", "-1", "--format=%H", "main") == main_tip
 
-    def test_calibrate_stage_fails_cleanly_when_execution_branch_cannot_be_checked_out(self, stage3_on_main):
+    def test_calibrate_stage_fails_cleanly_when_execution_branch_cannot_be_checked_out(self, stage3_on_main, monkeypatch):
         host, _origin, ctx = stage3_on_main
         ctx.execution_branch = ctx.execution_branch.replace("/E-", "/E-missing-")
         status_before = _git(host, "status", "--porcelain")
-
-        with (
-            approved_at_execution_head(ctx),
-            patch("sandbox_executor.flow.stages.calibrate.run_calibrate") as mock_calibrate,
-        ):
+        calibrate_calls: list[tuple] = []
+        monkeypatch.setattr(
+            "sandbox_executor.flow.stages.calibrate.run_calibrate", lambda *a, **kw: calibrate_calls.append((a, kw))
+        )
+        with approved_at_execution_head(ctx):
             res = run_calibrate_stage(ctx)
 
         assert res.status == StageStatus.FAILED
         assert "could not check out" in (res.error or "")
-        mock_calibrate.assert_not_called()
+        assert calibrate_calls == []
         assert _git(host, "rev-parse", "--abbrev-ref", "HEAD") == "main"
         assert _git(host, "status", "--porcelain") == status_before
 

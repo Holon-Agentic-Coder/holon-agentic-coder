@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import contextlib
+import logging
 import os
+import subprocess
 import time
 from collections.abc import Callable
 from datetime import UTC, datetime
@@ -44,6 +46,8 @@ from sandbox_executor.flow_guard import pre_run_guard_error
 from sandbox_executor.git_flow import target_worktree_problem
 from sandbox_executor.ledger import validate_stage_ledger
 from sandbox_executor.redaction import redact_agent_secrets
+
+logger = logging.getLogger(__name__)
 
 
 class PipelineEngine:
@@ -389,5 +393,9 @@ def run_flow_pipeline(
                 from sandbox_executor.launcher import sidecar
 
                 sidecar.teardown_token_reduction_proxy()
-            except Exception:
-                pass
+            except (ImportError, OSError, RuntimeError, subprocess.SubprocessError) as exc:
+                logger.warning(
+                    "Token reduction proxy teardown failed (%s: %s)",
+                    type(exc).__name__,
+                    redact_agent_secrets(str(exc)),
+                )

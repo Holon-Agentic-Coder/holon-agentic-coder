@@ -1,13 +1,13 @@
 from __future__ import annotations
 
 import ast
+import importlib
 from pathlib import Path
 
 import pytest
 import sandbox_executor.cli.commands as cli_commands
 import sandbox_executor.cli.commands.discovery as cli_discovery
 import sandbox_executor.entrypoint.executor as executor_pkg
-import sandbox_executor.entrypoint.executor.main as executor_main
 
 PACKAGE_DIR = Path(__file__).resolve().parent.parent / "src" / "sandbox_executor"
 
@@ -83,6 +83,7 @@ def test_cli_commands_reexport_identity() -> None:
 
 
 def test_executor_main_reexport_identity() -> None:
+    executor_main = importlib.import_module("sandbox_executor.entrypoint.executor.main")
     assert executor_pkg.main is executor_main.main
     assert executor_pkg.OVER_BUDGET_EXIT_CODE == executor_main.OVER_BUDGET_EXIT_CODE
     assert executor_pkg.EXECUTOR_GIT_EMAIL == executor_main.EXECUTOR_GIT_EMAIL

@@ -12,7 +12,6 @@ import subprocess
 import tempfile
 import urllib.error
 from collections.abc import Callable, Iterator
-from unittest.mock import patch
 from urllib.parse import urlsplit
 
 import pytest
@@ -88,6 +87,19 @@ class _Capture(logging.Handler):
 
 
 @contextlib.contextmanager
+def _patched_env(values: dict[str, str], *, clear: bool = False) -> Iterator[None]:
+    saved = dict(os.environ)
+    if clear:
+        os.environ.clear()
+    os.environ.update(values)
+    try:
+        yield
+    finally:
+        os.environ.clear()
+        os.environ.update(saved)
+
+
+@contextlib.contextmanager
 def _captured(env: dict[str, str]) -> Iterator[list[str]]:
     out: list[str] = []
     handler = _Capture()
@@ -98,7 +110,7 @@ def _captured(env: dict[str, str]) -> Iterator[list[str]]:
     stdout, stderr = io.StringIO(), io.StringIO()
     try:
         with (
-            patch.dict(os.environ, env, clear=True),
+            _patched_env(env, clear=True),
             contextlib.redirect_stdout(stdout),
             contextlib.redirect_stderr(stderr),
         ):
@@ -127,7 +139,8 @@ def _proxy_attach(value: str) -> list[str]:
                 raise outcome
             return outcome
 
-        with patch.object(proxy_readiness, "wait_for_proxy", wait), _captured({"HOLON_PROXY_URL": value}) as out:
+        with pytest.MonkeyPatch.context() as mp, _captured({"HOLON_PROXY_URL": value}) as out:
+            mp.setattr(proxy_readiness, "wait_for_proxy", wait)
             cli._attach_external_proxy()
         texts.extend(out)
     return texts
@@ -178,18 +191,20 @@ def _doctor(value: str) -> list[str]:
     # why: the configuration section ignores host config, fetcher and `--json` (test_doctor_replay.py), so it replays
     with (
         replayed_configuration_section(),
-        # why: plain stand-ins, not MagicMocks: building a mock per call dominated this matrix's runtime
-        patch.object(cli_doctor, "run_preflight_probe", probe_stand_in),
+        pytest.MonkeyPatch.context() as mp,
         _captured(env) as out,
     ):
+        # why: plain stand-ins, not MagicMocks: building a mock per call dominated this matrix's runtime
+        mp.setattr(cli_doctor, "run_preflight_probe", probe_stand_in)
         for host_config in (None, _host_config(value)):
             for fetch in _fetchers(texts):
                 with (
-                    patch.object(local_llm, "host_models_json", lambda *_a, host_config=host_config, **_k: host_config),
+                    pytest.MonkeyPatch.context() as inner,
                     # why: one block shares host config and fetcher, so its environment report runs once and replays
                     replayed_environment_report(),
                     replayed_direct_report(),
                 ):
+                    inner.setattr(local_llm, "host_models_json", lambda *_a, host_config=host_config, **_k: host_config)
                     cli_doctor.report_budgets_and_envelope(fetch=fetch)
                     for as_json in (False, True):
                         cli.run_doctor(doctor_args(as_json), fetch=fetch)
@@ -211,10 +226,8 @@ def _refusing_opener(*_handlers) -> _RefusingOpener:
 
 def _gateway_probe(value: str) -> list[str]:
     texts: list[str] = []
-    with (
-        patch.object(local_llm.urllib.request, "build_opener", _refusing_opener),
-        _captured({}) as out,
-    ):
+    with pytest.MonkeyPatch.context() as mp, _captured({}) as out:
+        mp.setattr(local_llm.urllib.request, "build_opener", _refusing_opener)
         for fetch in (*_fetchers(texts), None):
             health = local_llm.probe_gateway_health(value, fetch=fetch)
             if health is not None:
@@ -436,11 +449,12 @@ def _run_delimiter_case(value: str) -> tuple[int, _DockerRecorder, list[str], di
     env = {"HOLON_PROXY_URL": value}
     stdout = io.StringIO()
     with (
-        patch.dict(os.environ, env),
-        patch.object(subprocess, "run", docker),
+        _patched_env(env),
+        pytest.MonkeyPatch.context() as mp,
         contextlib.redirect_stdout(stdout),
         contextlib.redirect_stderr(io.StringIO()),
     ):
+        mp.setattr(subprocess, "run", docker)
         rc = cli.run_docker_container("planner", "img", [], agent_id="claude-agent")
         probe_argv, probe_secret = preflight.build_probe_docker_cmd(
             "claude-agent", "m", "img", "probe", session_mounts=[]
@@ -574,13 +588,11 @@ def _invalid_value_case(
     docker = _DockerRecorder()
     # why: each temp name first shares a run with the credential, so masking, not luck, keeps it from reading as a leak
     colliding = _colliding_temp_names(credential, seeded_secrets.generator(f"url-redaction:temp-names:{case_id}"))
-    with (
-        patch.object(tempfile, "_get_candidate_names", colliding),
-        patch.object(local_llm, "host_models_json", lambda *_a, **_k: host_config),
-        patch.object(cli_doctor, "run_preflight_probe", probe_stand_in),
-        patch.object(subprocess, "run", docker),
-        _captured({**env, "HOME": home}) as out,
-    ):
+    with pytest.MonkeyPatch.context() as mp, _captured({**env, "HOME": home}) as out:
+        mp.setattr(tempfile, "_get_candidate_names", colliding)
+        mp.setattr(local_llm, "host_models_json", lambda *_a, **_k: host_config)
+        mp.setattr(cli_doctor, "run_preflight_probe", probe_stand_in)
+        mp.setattr(subprocess, "run", docker)
         yield out, docker
 
 
@@ -651,11 +663,9 @@ def test_pi_agent_dir_sharing_a_credential_run_is_not_a_leak(monkeypatch, tmp_pa
     monkeypatch.setattr(tempfile, "_get_candidate_names", lambda: itertools.repeat(_COLLIDING_TEMP_NAME))
     env = {**_LOCAL_ENV, "HOLON_TURN_TIMEOUT_SECONDS": f"socks5://{_COLLIDING_CREDENTIAL}@127.0.0.1/v1"}
     docker = _DockerRecorder()
-    with (
-        patch.object(local_llm, "host_models_json", lambda *_a, **_k: None),
-        patch.object(subprocess, "run", docker),
-        _captured({**env, "HOME": str(tmp_path)}),
-    ):
+    monkeypatch.setattr(local_llm, "host_models_json", lambda *_a, **_k: None)
+    monkeypatch.setattr(subprocess, "run", docker)
+    with _captured({**env, "HOME": str(tmp_path)}):
         cli.run_docker_container("planner", "img", [], agent_id="pi")
     pi_dir = str(tmp_path / ".holon" / "tmp" / f"holon-pi-agent-{_COLLIDING_TEMP_NAME}")
     assert f"{pi_dir}{_PI_AGENT_MOUNT_SUFFIX}" in docker.argv, "the run must mount the forced pi-agent dir"
@@ -675,11 +685,9 @@ def test_home_path_sharing_a_credential_run_is_not_a_leak(monkeypatch, tmp_path)
     home.mkdir()
     env = {**_LOCAL_ENV, "HOLON_TURN_TIMEOUT_SECONDS": f"socks5://{_COLLIDING_CREDENTIAL}@127.0.0.1/v1"}
     docker = _DockerRecorder()
-    with (
-        patch.object(local_llm, "host_models_json", lambda *_a, **_k: None),
-        patch.object(subprocess, "run", docker),
-        _captured({**env, "HOME": str(home)}) as out,
-    ):
+    monkeypatch.setattr(local_llm, "host_models_json", lambda *_a, **_k: None)
+    monkeypatch.setattr(subprocess, "run", docker)
+    with _captured({**env, "HOME": str(home)}) as out:
         cli.run_docker_container("planner", "img", [], agent_id="pi")
     pi_dir = str(home / ".holon" / "tmp" / f"holon-pi-agent-{_NEUTRAL_TEMP_NAME}")
     assert f"{pi_dir}{_PI_AGENT_MOUNT_SUFFIX}" in docker.argv, "the run must mount the pi-agent dir under HOME"
@@ -728,11 +736,12 @@ def _run_forwarded_value(name: str, value: str) -> tuple[int, _DockerRecorder, l
     docker = _DockerRecorder()
     stdout = io.StringIO()
     with (
-        patch.dict(os.environ, {name: value, "HOME": os.environ["HOME"]}, clear=True),
-        patch.object(subprocess, "run", docker),
+        _patched_env({name: value, "HOME": os.environ["HOME"]}, clear=True),
+        pytest.MonkeyPatch.context() as mp,
         contextlib.redirect_stdout(stdout),
         contextlib.redirect_stderr(io.StringIO()),
     ):
+        mp.setattr(subprocess, "run", docker)
         rc = cli.run_docker_container("planner", "img", [], agent_id="claude-agent")
         probe_argv, probe_env = preflight.build_probe_docker_cmd("claude-agent", "m", "img", "probe", session_mounts=[])
     echo = [line for line in stdout.getvalue().splitlines() if line.startswith("Executing:")]
@@ -805,12 +814,10 @@ def test_doctor_survives_unparseable_base_url(slot, monkeypatch):  # noqa: C901
         host_config = {"providers": {"vmlx": {"baseUrl": host_url, "models": [{"id": "m", "contextWindow": 65536}]}}}
         probed: list[str] = []
         texts: list[str] = []
-        with (
+        with pytest.MonkeyPatch.context() as mp, _captured(env) as out:
             # why: plain stand-ins, not MagicMocks, as in `_doctor`
-            patch.object(local_llm, "host_models_json", lambda *_a, host_config=host_config, **_k: host_config),
-            patch.object(cli_doctor, "run_preflight_probe", probe_stand_in),
-            _captured(env) as out,
-        ):
+            mp.setattr(local_llm, "host_models_json", lambda *_a, host_config=host_config, **_k: host_config)
+            mp.setattr(cli_doctor, "run_preflight_probe", probe_stand_in)
             try:
                 assert local_llm.health_url(value) is None
 

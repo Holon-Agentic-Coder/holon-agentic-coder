@@ -4,7 +4,6 @@ import json
 import logging
 import pathlib
 import subprocess
-import unittest
 from collections.abc import Iterator
 
 import pytest
@@ -39,6 +38,11 @@ PLAN_WITH_OVERLONG_FENCE = (
 )
 
 
+class _AssertAdapter:
+    def assertTrue(self, expr: object, msg: str = "") -> None:
+        assert expr, msg
+
+
 class _RuffConfiguredHarness(_PlannerHarness):
     def _seed_workspace(self) -> None:
         super()._seed_workspace()
@@ -53,7 +57,7 @@ class _RuffConfiguredHarness(_PlannerHarness):
 
 @pytest.fixture
 def harness() -> Iterator[_RuffConfiguredHarness]:
-    planner_harness = _RuffConfiguredHarness(unittest.TestCase(), [write_file(PLAN_WITH_OVERLONG_FENCE)])
+    planner_harness = _RuffConfiguredHarness(_AssertAdapter(), [write_file(PLAN_WITH_OVERLONG_FENCE)])
     yield planner_harness
     planner_harness.cleanup()
 
@@ -139,7 +143,7 @@ def test_missing_ruff_does_not_abort_the_planner(tmp_path: pathlib.Path) -> None
     empty_bin = tmp_path / "empty-bin"
     empty_bin.mkdir()
     harness = _RuffConfiguredHarness(
-        unittest.TestCase(), [write_file(PLAN_WITH_OVERLONG_FENCE)], env={"PATH": str(empty_bin)}
+        _AssertAdapter(), [write_file(PLAN_WITH_OVERLONG_FENCE)], env={"PATH": str(empty_bin)}
     )
     harness.run()
 
@@ -178,7 +182,7 @@ def test_misaligned_table_and_list_is_formatted_and_committed_prettier_clean(
         return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
 
     real_prettier_failure = calibration_format.repository_prettier_failure
-    planner_harness = _PlannerHarness(unittest.TestCase(), [write_file(messy_plan)])
+    planner_harness = _PlannerHarness(_AssertAdapter(), [write_file(messy_plan)])
     planner_harness.prettier_side_effect = real_prettier_failure
     monkeypatch.setattr(calibration_format.shutil, "which", lambda _name: "/usr/bin/npx")
     monkeypatch.setattr(calibration_format, "_run_prettier", fake_prettier)
@@ -200,7 +204,7 @@ def test_prettier_failure_fails_closed_restores_ledger_and_redacts_secret() -> N
     secret = "ghp_" + "P" * 36
     prior_row = json.dumps({"plan_id": "P-prior", "intent_branch": "I-12345/_"}) + "\n"
 
-    planner_harness = _PlannerHarness(unittest.TestCase(), [write_file(VALID_PLAN)])
+    planner_harness = _PlannerHarness(_AssertAdapter(), [write_file(VALID_PLAN)])
     seed_workspace = planner_harness._seed_workspace
 
     def seed_with_prior_plan_row() -> None:

@@ -3,12 +3,17 @@ from __future__ import annotations
 import copy
 import json
 import logging
+import os
 import subprocess
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import MagicMock, patch
 
 import pytest
+import sandbox_executor.calibration.actual_evidence as actual_evidence
+import sandbox_executor.calibration.refs as calibration_refs
+import sandbox_executor.calibration_diff as calibration_diff
+import sandbox_executor.flow.stages.calibrate as calibrate_stage
+import sandbox_executor.git_revisions as git_revisions
 from sandbox_executor.calibration import PredictedMetrics, generate_calibration, parse_actual_metrics
 from sandbox_executor.flow import FlowContext, StageStatus, run_calibrate_stage
 from sandbox_executor.ref_names import calibration_branch
@@ -193,7 +198,11 @@ def test_absent_plan_ref_keeps_plan_branch_ledger_match_and_skips_a_ledger_only_
     ],
 )
 def test_parse_actual_metrics_diff_argv_ends_with_a_separator(
-    plan_ref: str, missing: str, diff_base: str, diff_range: str
+    plan_ref: str,
+    missing: str,
+    diff_base: str,
+    diff_range: str,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     calls: list[list[str]] = []
 
@@ -201,17 +210,15 @@ def test_parse_actual_metrics_diff_argv_ends_with_a_separator(
         calls.append(list(args))
         if args[:2] == ["rev-parse", "--verify"]:
             verifies = not any(word in args[-1] for word in missing.split("|"))
-            return MagicMock(returncode=0 if verifies else 1, stdout=f"{'c' * 40}\n", stderr="")
-        return MagicMock(returncode=0, stdout="1\n" if args[0] in ("rev-list", "merge-base") else "", stderr="")
+            return SimpleNamespace(returncode=0 if verifies else 1, stdout=f"{'c' * 40}\n", stderr="")
+        return SimpleNamespace(returncode=0, stdout="1\n" if args[0] in ("rev-list", "merge-base") else "", stderr="")
 
-    with (
-        patch("sandbox_executor.calibration.refs.run_git", side_effect=fake_git),
-        patch("sandbox_executor.calibration_diff.run_git", side_effect=fake_git),
-        patch("sandbox_executor.git_revisions.run_git", side_effect=fake_git),
-        patch("sandbox_executor.calibration.actual_evidence.read_git_file", return_value=None),
-        patch("os.path.exists", return_value=False),
-    ):
-        _actual, meta = parse_actual_metrics(EXEC_ID, plan_ref, PredictedMetrics(), execution_branch=EXEC)
+    monkeypatch.setattr(calibration_refs, "run_git", fake_git)
+    monkeypatch.setattr(calibration_diff, "run_git", fake_git)
+    monkeypatch.setattr(git_revisions, "run_git", fake_git)
+    monkeypatch.setattr(actual_evidence, "read_git_file", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(os.path, "exists", lambda _path: False)
+    _actual, meta = parse_actual_metrics(EXEC_ID, plan_ref, PredictedMetrics(), execution_branch=EXEC)
     diff = next(c for c in calls if c[0] == "diff")
     assert diff[2:] == [diff_range, "--"]
     assert meta["diff_base"] == diff_base
@@ -222,15 +229,17 @@ def test_parse_actual_metrics_diff_argv_ends_with_a_separator(
 
 
 @pytest.mark.parametrize("case", ["local", "absent"])
-def test_stage_5_commits_the_report_on_a_nested_layout(layout: SimpleNamespace, case: str) -> None:
+def test_stage_5_commits_the_report_on_a_nested_layout(
+    layout: SimpleNamespace,
+    case: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     drop_plan_ref(layout, case)
     git(layout.host, "checkout", "-qb", "operator-work", "main")
     ctx = FlowContext(target_worktree=str(layout.host), execution_branch=EXEC, agent="a", model="m", skip_push=True)
-    with (
-        patch("sandbox_executor.flow.stages.calibrate.sync_before_calibration", return_value=None),
-        patch("sandbox_executor.flow.stages.calibrate.check_final_head_ci", return_value={"state": "success"}),
-    ):
-        result = run_calibrate_stage(ctx)
+    monkeypatch.setattr(calibrate_stage, "sync_before_calibration", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(calibrate_stage, "check_final_head_ci", lambda *_args, **_kwargs: {"state": "success"})
+    result = run_calibrate_stage(ctx)
     assert result.status == StageStatus.SUCCESS, result.error
     calibrated = result.payload["calibrated_branch"]
     assert calibrated == calibration_branch(EXEC)

@@ -8,9 +8,9 @@ import shutil
 import subprocess
 from pathlib import Path
 from typing import Any
-from unittest.mock import patch
 
 import pytest
+import sandbox_executor.flow.stages.review as review_stage
 from sandbox_executor.flow import FlowContext, StageStatus, run_review_stage
 from sandbox_executor.git import run_git
 
@@ -18,7 +18,6 @@ from tests.review_fakes import clean_reviewer
 
 EXEC = "I-1-x/P-2-y/E-3-z/_"
 LEDGER = Path("holon-knowledge") / "ledger" / "executions.jsonl"
-STAGE = "sandbox_executor.flow.stages.review"
 PACKAGE = Path(__file__).resolve().parents[3] / "src" / "sandbox_executor"
 #: The modules that run during Stage 4, host and container side.
 REVIEW_STAGE_MODULES = [
@@ -71,7 +70,7 @@ def _crashing_loop(context: FlowContext, *, github: Any = None) -> dict[str, Any
     raise RuntimeError("container dispatch crashed")
 
 
-def _run_stage(worktree: Path, loop) -> tuple[FlowContext, Any, list[list[str]]]:
+def _run_stage(monkeypatch: pytest.MonkeyPatch, worktree: Path, loop) -> tuple[FlowContext, Any, list[list[str]]]:
     ctx = FlowContext(target_worktree=str(worktree), execution_branch=EXEC, agent="a", model="m")
     calls: list[list[str]] = []
 
@@ -80,15 +79,13 @@ def _run_stage(worktree: Path, loop) -> tuple[FlowContext, Any, list[list[str]]]
             calls.append(list(args))
         return run_git(args, cwd=cwd, **kwargs)
 
-    with (
-        patch(f"{STAGE}.run_git", side_effect=recording_git),
-        patch(f"{STAGE}.at_stage_boundary", return_value=None),
-        patch(f"{STAGE}._run_engine_review_loop", side_effect=loop),
-    ):
-        try:
-            return ctx, run_review_stage(ctx), calls
-        except RuntimeError as exc:
-            return ctx, exc, calls
+    monkeypatch.setattr(review_stage, "run_git", recording_git)
+    monkeypatch.setattr(review_stage, "at_stage_boundary", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(review_stage, "_run_engine_review_loop", loop)
+    try:
+        return ctx, run_review_stage(ctx), calls
+    except RuntimeError as exc:
+        return ctx, exc, calls
 
 
 def _assert_on_branch_with_the_row_committed(worktree: Path) -> None:
@@ -98,8 +95,11 @@ def _assert_on_branch_with_the_row_committed(worktree: Path) -> None:
     assert '"ACT-REV-1"' in _git(worktree, "show", f"HEAD:{LEDGER.as_posix()}")
 
 
-def test_after_a_review_iteration_the_worktree_is_on_the_execution_branch(flow_worktree: Path) -> None:
-    ctx, result, calls = _run_stage(flow_worktree, _approved_loop)
+def test_after_a_review_iteration_the_worktree_is_on_the_execution_branch(
+    flow_worktree: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ctx, result, calls = _run_stage(monkeypatch, flow_worktree, _approved_loop)
 
     assert result.status is StageStatus.APPROVED
     _assert_on_branch_with_the_row_committed(flow_worktree)
@@ -112,19 +112,25 @@ def test_after_a_review_iteration_the_worktree_is_on_the_execution_branch(flow_w
     assert bare == []
 
 
-def test_a_review_loop_that_raises_still_hands_back_the_execution_branch(flow_worktree: Path) -> None:
-    ctx, outcome, _calls = _run_stage(flow_worktree, _crashing_loop)
+def test_a_review_loop_that_raises_still_hands_back_the_execution_branch(
+    flow_worktree: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ctx, outcome, _calls = _run_stage(monkeypatch, flow_worktree, _crashing_loop)
 
     assert isinstance(outcome, RuntimeError) and "container dispatch crashed" in str(outcome)
     _assert_on_branch_with_the_row_committed(flow_worktree)
     assert any("Stage 4 review loop left the worktree HEAD detached at" in line for line in ctx.logs)
 
 
-def test_a_head_detached_at_the_tip_before_the_stage_is_reattached_not_checked_out(flow_worktree: Path) -> None:
+def test_a_head_detached_at_the_tip_before_the_stage_is_reattached_not_checked_out(
+    flow_worktree: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     _git(flow_worktree, "checkout", "-q", "--detach", "HEAD")
     loop = {"consensus": {"approved": True}, "ensemble_verdict": "APPROVED", "reviewers": [clean_reviewer(1)]}
 
-    ctx, result, calls = _run_stage(flow_worktree, lambda _ctx, **_kw: loop)
+    ctx, result, calls = _run_stage(monkeypatch, flow_worktree, lambda _ctx, **_kw: loop)
 
     assert result.status is StageStatus.APPROVED
     assert _git(flow_worktree, "symbolic-ref", "--short", "HEAD") == EXEC
@@ -132,13 +138,16 @@ def test_a_head_detached_at_the_tip_before_the_stage_is_reattached_not_checked_o
     assert (ctx.starting_branch, ctx.starting_detached) == (EXEC, False)
 
 
-def test_a_failed_pre_review_checkout_is_not_blamed_on_the_review_loop(flow_worktree: Path) -> None:
+def test_a_failed_pre_review_checkout_is_not_blamed_on_the_review_loop(
+    flow_worktree: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     _git(flow_worktree, "checkout", "-q", "-b", "operator")
     (flow_worktree / LEDGER).write_text('{"execution_id": "operator"}\n', encoding="utf-8")
     _git(flow_worktree, "commit", "-qam", "operator")
     (flow_worktree / LEDGER).write_text('{"execution_id": "uncommitted"}\n', encoding="utf-8")
 
-    ctx, result, calls = _run_stage(flow_worktree, _approved_loop)
+    ctx, result, calls = _run_stage(monkeypatch, flow_worktree, _approved_loop)
 
     assert result.status is StageStatus.FAILED
     assert "could not check out execution branch" in (result.error or "")
@@ -181,10 +190,14 @@ def _add_submodule_and_break_gitfile(worktree: Path, tmp_path: Path, *, switch_t
     return module_git_dir
 
 
-def test_stage4_repairs_broken_submodule_gitfile_before_branch_switch(flow_worktree: Path, tmp_path: Path) -> None:
+def test_stage4_repairs_broken_submodule_gitfile_before_branch_switch(
+    flow_worktree: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     _add_submodule_and_break_gitfile(flow_worktree, tmp_path, switch_to="operator")
 
-    ctx, result, _calls = _run_stage(flow_worktree, _approved_loop)
+    ctx, result, _calls = _run_stage(monkeypatch, flow_worktree, _approved_loop)
 
     assert result.status is StageStatus.APPROVED
     gitdir_line = (flow_worktree / "holon-coherence" / ".git").read_text(encoding="utf-8").strip()
@@ -197,10 +210,11 @@ def test_stage4_repairs_broken_submodule_gitfile_before_branch_switch(flow_workt
 def test_stage4_repairs_broken_submodule_gitfile_when_already_on_execution_branch(
     flow_worktree: Path,
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _add_submodule_and_break_gitfile(flow_worktree, tmp_path)
 
-    ctx, result, calls = _run_stage(flow_worktree, _approved_loop)
+    ctx, result, calls = _run_stage(monkeypatch, flow_worktree, _approved_loop)
 
     assert result.status is StageStatus.APPROVED
     assert ["checkout", EXEC] not in calls
@@ -211,11 +225,15 @@ def test_stage4_repairs_broken_submodule_gitfile_when_already_on_execution_branc
     assert any("holon-coherence/.git" in line for line in ctx.logs)
 
 
-def test_stage4_fails_closed_when_submodule_gitfile_cannot_be_repaired(flow_worktree: Path, tmp_path: Path) -> None:
+def test_stage4_fails_closed_when_submodule_gitfile_cannot_be_repaired(
+    flow_worktree: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     module_git_dir = _add_submodule_and_break_gitfile(flow_worktree, tmp_path, switch_to="operator")
     shutil.rmtree(module_git_dir)
 
-    _ctx, result, calls = _run_stage(flow_worktree, _approved_loop)
+    _ctx, result, calls = _run_stage(monkeypatch, flow_worktree, _approved_loop)
 
     assert result.status is StageStatus.FAILED
     assert "holon-coherence/.git" in (result.error or "")

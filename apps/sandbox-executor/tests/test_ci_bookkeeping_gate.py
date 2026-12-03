@@ -31,6 +31,7 @@ from scripts.ci_bookkeeping_gate import (
 from tests.ci_bookkeeping_fakes import (
     BRANCH,
     MACOS_JOB,
+    MACOS_SHARD_1_JOB,
     NEW_HEAD_SHA,
     REPO,
     TOKEN,
@@ -39,8 +40,10 @@ from tests.ci_bookkeeping_fakes import (
     FakeGitHub,
     cancelled_job,
     comparison,
+    gate_job,
     gate_skipped_job,
     job,
+    job_skipped_at_job_level,
     legacy_success_job,
     merge_scene,
     real_success_job,
@@ -833,3 +836,51 @@ def test_non_merge_bookkeeping_push_after_cancelled_run_stays_not_successful() -
     fake.compares[(SHA_A, SHA_B)] = comparison(REPORT_FILE)
 
     assert gate(fake) == Decision(False, "previous-run-not-successful", "cancelled in run 49")
+
+
+MIXED_CODE_FILE = "scripts/ci_timing_gate.py"
+MACOS_SHARD_1 = context(job_name="unit", os_name="shard 1 of 2")
+MACOS_BUILD = context(workflow_file="make.yml", job_name="build", os_name="macos-latest")
+
+
+def macos_leg_after_a_job_level_skip(
+    real_job_name: str, gate_skipped: bool, *files: str, workflow: str = WORKFLOW
+) -> FakeGitHub:
+    fake = pushed(*files)
+    fake.compares[(SHA_A, SHA_C)] = comparison(*files)
+    fake.add_run(48, SHA_A, real_success_job(real_job_name), path=f".github/workflows/{workflow}")
+    skipped_leg = job_skipped_at_job_level(real_job_name)
+    fake.add_run(49, SHA_B, gate_job(gate_skipped), skipped_leg, path=f".github/workflows/{workflow}")
+    return fake
+
+
+def test_bookkeeping_only_push_after_a_proved_job_level_skip_skips_the_macos_shard() -> None:
+    fake = macos_leg_after_a_job_level_skip(MACOS_SHARD_1_JOB, True, PLAN_FILE, REPORT_FILE)
+
+    decision = gate(fake, MACOS_SHARD_1)
+
+    assert decision == Decision(True, "bookkeeping-only", f"2 changed paths since the real success on {SHA_A[:12]}")
+
+
+def test_mixed_commit_after_a_proved_job_level_skip_runs_the_macos_shard() -> None:
+    fake = macos_leg_after_a_job_level_skip(MACOS_SHARD_1_JOB, True, "plans/x.md", MIXED_CODE_FILE)
+
+    decision = gate(fake, MACOS_SHARD_1)
+
+    assert decision == Decision(False, "non-bookkeeping-change", MIXED_CODE_FILE)
+
+
+def test_bookkeeping_only_push_after_an_unproved_job_level_skip_runs_the_macos_shard() -> None:
+    fake = macos_leg_after_a_job_level_skip(MACOS_SHARD_1_JOB, False, PLAN_FILE, REPORT_FILE)
+
+    decision = gate(fake, MACOS_SHARD_1)
+
+    assert decision == Decision(False, "previous-run-not-successful", "skipped in run 49")
+
+
+def test_bookkeeping_only_push_after_a_proved_job_level_skip_skips_the_macos_build() -> None:
+    fake = macos_leg_after_a_job_level_skip("build (macos-latest)", True, PLAN_FILE, workflow="make.yml")
+
+    decision = gate(fake, MACOS_BUILD)
+
+    assert decision == Decision(True, "bookkeeping-only", f"1 changed paths since the real success on {SHA_A[:12]}")

@@ -7,6 +7,7 @@ from sandbox_executor.flow.conflict_classes import ConflictClass, _is_ledger_pat
 from sandbox_executor.flow.conflict_classes_resolve import resolve_path
 from sandbox_executor.flow.ledger_reconcile import _resolve_conflicting_ledger
 
+
 @dataclass(frozen=True)
 class ConflictDetection:
     conflicting_files: list[str]

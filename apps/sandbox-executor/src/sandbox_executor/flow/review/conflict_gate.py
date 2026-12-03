@@ -23,10 +23,12 @@ from sandbox_executor.git import run_git
 from sandbox_executor.ledger import format_commit_trailers, generate_action_id
 from sandbox_executor.redaction import redact_agent_secrets
 
+
 class _PostRequestLike(Protocol):
     review_target: str
     consensus_data: dict[str, Any]
     iteration: int
+
 
 MergeabilityProbe = Callable[..., dict[str, Any]]
 MERGED_REASON = "target branch merged; approval must be re-earned on the new head unless its PR-own fingerprint matches"

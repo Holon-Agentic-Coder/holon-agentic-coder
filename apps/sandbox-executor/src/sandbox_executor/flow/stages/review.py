@@ -1,7 +1,3 @@
-"""Stage 4 (Review Loop): run the review loop on the execution branch and return APPROVED at consensus,
-preserving human-only merge boundaries without merging to main.
-"""
-
 from __future__ import annotations
 
 import logging
@@ -83,14 +79,7 @@ def run_review_stage(context: FlowContext) -> StageResult:
         _close_review_stage(context, on_branch, restore_branch)
 
 
-def _run_review_stage_body(context: FlowContext, on_branch: list[str]) -> StageResult:  # noqa: C901, PLR0912, PLR0915
-    """Execute Stage 4: Review Loop.
-
-    Evaluates diffs, test logs, and safety invariants. Enforces the human-only PR merge rule:
-    Upon consensus approval returns APPROVED: the PR is left ready for the maintainer to merge;
-    the flow never merges to main.
-    Operates unattended: never prompts for interactive review questions.
-    """
+def _run_review_stage_body(context: FlowContext, on_branch: list[str]) -> StageResult:
     start_time = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
     context.log("Starting Stage 4: Review Loop")
 
@@ -102,30 +91,50 @@ def _run_review_stage_body(context: FlowContext, on_branch: list[str]) -> StageR
     if prep_failure := _prepare_review_worktree(context, start_time, on_branch):
         return prep_failure
 
-    exec_result = context.stage_results.get("execute")
     review_consulted_ids = _consult_review_heuristics(context)
-    test_pass_rate, exit_code = _test_evidence(exec_result)
     diff_summary = _compute_diff_summary(context)
     loop_res, step_downs = _review_loop_with_step_down(context)
-    # The payload reports the engine's configured budget, not the remaining passes of this run.
     consensus_info = {**loop_res.get("consensus", {}), "max_review_iterations": context.max_review_iterations}
+    review_package = _build_review_package(context, diff_summary, loop_res, review_consulted_ids, consensus_info)
+    end_time = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    dry_run_simulation = bool(context.dry_run) and consensus_info.get("status") == "not_measured"
+    outcome_ctx = ReviewOutcomeContext(
+        start_time=start_time,
+        end_time=end_time,
+        review_package=review_package,
+        consensus_info=consensus_info,
+        mergeability=loop_res.get("mergeability", {}),
+        loop_res=loop_res,
+        reviewers=loop_res.get("reviewers") or [],
+        dry_run_simulation=dry_run_simulation,
+    )
+    err_msg = _resolve_review_failure_error(context, outcome_ctx)
+    if err_msg is not None:
+        return _build_failed_review_result(context, outcome_ctx, err_msg, step_downs)
 
-    consensus_reached = bool(consensus_info.get("approved"))
-    mergeability = loop_res.get("mergeability", {})
-    is_dirty = bool(mergeability.get("is_dirty"))
-    merge_status = str(mergeability.get("merge_state_status", "UNKNOWN"))
-    mergeable_state = str(mergeability.get("mergeable", "UNKNOWN"))
+    outcome = build_review_stage_outcome(context, outcome_ctx)
+    if step_downs:
+        outcome.payload[STEP_DOWNS_KEY] = step_downs
+    return outcome
 
-    # A spawned sidecar or an attached user-owned proxy both route host-side review traffic.
+
+def _build_review_package(
+    context: FlowContext,
+    diff_summary: dict[str, int],
+    loop_res: dict[str, Any],
+    review_consulted_ids: list[str],
+    consensus_info: dict[str, Any],
+) -> dict[str, Any]:
+    exec_result = context.stage_results.get("execute")
+    test_pass_rate, exit_code = _test_evidence(exec_result)
     proxy_env_active = bool(context.token_reduce or getattr(context, "proxy_attach", False))
-
-    review_package = {
+    return {
         "intent_branch": context.intent_branch,
         "plan_branch": context.plan_branch,
         "execution_branch": context.execution_branch,
         "diff_summary": diff_summary,
         "test_results": _test_results_package(exec_result.payload if exec_result else {}, test_pass_rate, exit_code),
-        "mergeability": mergeability,
+        "mergeability": loop_res.get("mergeability", {}),
         "token_reduce": context.token_reduce,
         "proxy_active": proxy_env_active,
         "consensus": consensus_info,
@@ -137,15 +146,62 @@ def _run_review_stage_body(context: FlowContext, on_branch: list[str]) -> StageR
         "review_accounting": loop_res.get("accounting"),
     }
 
-    end_time = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
-    # A dry run simulates the loop and is never approved; it still halts for a human like a real review would.
-    dry_run_simulation = bool(context.dry_run) and consensus_info.get("status") == "not_measured"
-    reviewers = loop_res.get("reviewers") or []
-    # Defence in depth: a consensus whose final verdicts are not all a clean APPROVED never halts as approved.
-    not_approved = not_approved_verdicts(reviewers)
+
+def _describe_ci_failure(context: FlowContext, outcome_ctx: ReviewOutcomeContext, summaries: str) -> str:
+    loop_res = outcome_ctx.loop_res
+    ci_checks = loop_res.get("ci_checks") or {}
+    routing = (context.review_state.get("ci_routing") or {}).get("last") or {}
+    routing = routing if routing.get("head_sha") == outcome_ctx.consensus_info.get("target_commit") else None
+    err_msg = describe_ci_outcome(
+        ci_checks, loop_res.get("ci_wait"), bool(loop_res.get("tests_failed")), routing=routing
+    )
+    if blockers := loop_res.get("consensus_blockers"):
+        # why: a red or pending CI outcome stays named next to the checks that withheld consensus.
+        withheld = f"consensus withheld by {'; '.join(blockers)} ({summaries})."
+        ci_text = "" if err_msg == NO_BLOCKER_RECORDED else f"{err_msg} "
+        err_msg = f"{ci_text}Autonomous review blocked: {withheld}"
+    return err_msg
+
+
+def _describe_consensus_failure(context: FlowContext, outcome_ctx: ReviewOutcomeContext) -> str:
+    loop_res = outcome_ctx.loop_res
+    ci_checks = loop_res.get("ci_checks") or {}
+    loop_breach = loop_res.get("budget_breach")
+    summaries = "; ".join(render_reviewer_summary_line(r) for r in outcome_ctx.reviewers)
+    if loop_res.get("error"):
+        err_msg = f"Autonomous review halted: {loop_res['error']}"
+    elif loop_breach:
+        err_msg = (
+            f"Autonomous review stopped: iteration {loop_breach.get('iteration')} exceeded the review iteration "
+            f"budget of {format_minutes(loop_breach.get('budget_seconds', 0))} min."
+        )
+    elif ci_checks.get("measured") is False and not context.dry_run:
+        err_msg = TESTS_NOT_MEASURED_ERROR
+    elif loop_res.get("ensemble_verdict") == str(ConsensusVerdict.FAILED):
+        err_msg = f"Autonomous review failed: the reviewer ensemble did not complete ({summaries})."
+    elif loop_res.get("no_convergence"):
+        err_msg = (
+            f"Autonomous review halted after {outcome_ctx.consensus_info.get('iterations')} iteration(s): "
+            f"finding set did not converge across 3 consecutive iterations ({summaries}; rejected: no-convergence)."
+        )
+    elif _reviewers_objected(loop_res):
+        err_msg = (
+            f"Autonomous review requested changes: reviewers reported findings or did not approve ({summaries}). "
+            "Findings and dispositions are recorded in executions.jsonl; no automatic resolver runs."
+        )
+    else:
+        err_msg = _describe_ci_failure(context, outcome_ctx, summaries)
+    return err_msg
+
+
+def _resolve_review_failure_error(context: FlowContext, outcome_ctx: ReviewOutcomeContext) -> str | None:
+    mergeability = outcome_ctx.mergeability
+    merge_status = str(mergeability.get("merge_state_status", "UNKNOWN"))
+    mergeable_state = str(mergeability.get("mergeable", "UNKNOWN"))
+    not_approved = not_approved_verdicts(outcome_ctx.reviewers)
     err_msg: str | None = None
 
-    if is_dirty:
+    if mergeability.get("is_dirty"):
         target_branch = context.intent_data.get("target_branch", "main")
         err_msg = (
             f"[CRITICAL: CI SIGNAL SUPPRESSED] Pull Request has merge conflicts against {target_branch} "
@@ -161,98 +217,46 @@ def _run_review_stage_body(context: FlowContext, on_branch: list[str]) -> StageR
             f"(mergeable={mergeable_state}, mergeStateStatus={merge_status}). "
             "Verify that the branch exists locally or on origin."
         )
-    elif (not consensus_reached or not_approved) and not dry_run_simulation:
-        ci_checks = loop_res.get("ci_checks") or {}
-        loop_breach = loop_res.get("budget_breach")
-        summaries = "; ".join(render_reviewer_summary_line(r) for r in reviewers)
-        if loop_res.get("error"):
-            # A guard refusal (empty_diff / diff_unverified) or an exhausted engine review budget:
-            # no tests decided this outcome.
-            err_msg = f"Autonomous review halted: {loop_res['error']}"
-        elif loop_breach:
-            # The per-iteration budget stopped the loop: that, not the test result, ended the review.
-            err_msg = (
-                f"Autonomous review stopped: iteration {loop_breach.get('iteration')} exceeded the review iteration "
-                f"budget of {format_minutes(loop_breach.get('budget_seconds', 0))} min."
-            )
-        elif ci_checks.get("measured") is False and not context.dry_run:
-            err_msg = TESTS_NOT_MEASURED_ERROR
-        elif loop_res.get("ensemble_verdict") == str(ConsensusVerdict.FAILED):
-            err_msg = f"Autonomous review failed: the reviewer ensemble did not complete ({summaries})."
-        elif loop_res.get("no_convergence"):
-            err_msg = (
-                f"Autonomous review halted after {consensus_info.get('iterations')} iteration(s): "
-                f"finding set did not converge across 3 consecutive iterations ({summaries}; rejected: no-convergence)."
-            )
-        elif _reviewers_objected(loop_res):
-            err_msg = (
-                f"Autonomous review requested changes: reviewers reported findings or did not approve ({summaries}). "
-                "Findings and dispositions are recorded in executions.jsonl; no automatic resolver runs."
-            )
-        else:
-            # The CI failure class, named only when it was routed on the head the reviewers saw.
-            routing = (context.review_state.get("ci_routing") or {}).get("last") or {}
-            routing = routing if routing.get("head_sha") == consensus_info.get("target_commit") else None
-            err_msg = describe_ci_outcome(
-                ci_checks, loop_res.get("ci_wait"), bool(loop_res.get("tests_failed")), routing=routing
-            )
-            if blockers := loop_res.get("consensus_blockers"):
-                # why: a red or pending CI outcome stays named next to the checks that withheld consensus.
-                withheld = f"consensus withheld by {'; '.join(blockers)} ({summaries})."
-                ci_text = "" if err_msg == NO_BLOCKER_RECORDED else f"{err_msg} "
-                err_msg = f"{ci_text}Autonomous review blocked: {withheld}"
+    elif (not outcome_ctx.consensus_info.get("approved") or not_approved) and not outcome_ctx.dry_run_simulation:
+        err_msg = _describe_consensus_failure(context, outcome_ctx)
 
-    if err_msg is not None:
-        # Every Stage 4 failure, mergeability halts included, reports the reviewers' final verdicts.
-        if reviewers:
-            err_msg += f" Final verdicts: {render_final_verdicts(reviewers)}" + (
-                f"; not approved: {', '.join(not_approved)}." if not_approved else "."
-            )
-        context.log(err_msg if is_dirty or merge_status == "MISSING_REF" else f"Stage 4 failed: {err_msg}")
-        result = StageResult(
-            stage=FlowStage.REVIEW,
-            status=StageStatus.FAILED,
-            start_time=start_time,
-            end_time=end_time,
-            payload={
-                "review_package": review_package,
-                "consensus": consensus_info,
-                "halted_for_human": False,
-                "human_merge_gate_enforced": False,
-                "mergeability": mergeability,
-                "posting": loop_res.get("posting"),
-                "pr": loop_res.get("pr"),
-                "review_accounting": loop_res.get("accounting"),
-            },
-            error=err_msg,
-        )
-        if step_downs:
-            result.payload[STEP_DOWNS_KEY] = step_downs
-        park_review(result.payload, reviewers, end_time, context.log)
-        context.stage_results["review"] = result
-        return result
+    if err_msg is not None and outcome_ctx.reviewers:
+        suffix = f"; not approved: {', '.join(not_approved)}." if not_approved else "."
+        err_msg += f" Final verdicts: {render_final_verdicts(outcome_ctx.reviewers)}{suffix}"
+    return err_msg
 
-    outcome = build_review_stage_outcome(
-        context,
-        ReviewOutcomeContext(
-            start_time=start_time,
-            end_time=end_time,
-            review_package=review_package,
-            consensus_info=consensus_info,
-            mergeability=mergeability,
-            loop_res=loop_res,
-            reviewers=reviewers,
-            dry_run_simulation=dry_run_simulation,
-        ),
+
+def _build_failed_review_result(
+    context: FlowContext, outcome_ctx: ReviewOutcomeContext, err_msg: str, step_downs: list[dict[str, Any]]
+) -> StageResult:
+    mergeability = outcome_ctx.mergeability
+    direct_log = bool(mergeability.get("is_dirty")) or mergeability.get("merge_state_status") == "MISSING_REF"
+    context.log(err_msg if direct_log else f"Stage 4 failed: {err_msg}")
+    result = StageResult(
+        stage=FlowStage.REVIEW,
+        status=StageStatus.FAILED,
+        start_time=outcome_ctx.start_time,
+        end_time=outcome_ctx.end_time,
+        payload={
+            "review_package": outcome_ctx.review_package,
+            "consensus": outcome_ctx.consensus_info,
+            "halted_for_human": False,
+            "human_merge_gate_enforced": False,
+            "mergeability": mergeability,
+            "posting": outcome_ctx.loop_res.get("posting"),
+            "pr": outcome_ctx.loop_res.get("pr"),
+            "review_accounting": outcome_ctx.loop_res.get("accounting"),
+        },
+        error=err_msg,
     )
     if step_downs:
-        outcome.payload[STEP_DOWNS_KEY] = step_downs
-    return outcome
+        result.payload[STEP_DOWNS_KEY] = step_downs
+    park_review(result.payload, outcome_ctx.reviewers, outcome_ctx.end_time, context.log)
+    context.stage_results["review"] = result
+    return result
 
 
-def _prepare_review_worktree(
-    context: FlowContext, start_time: str, on_branch: list[str]
-) -> StageResult | None:
+def _prepare_review_worktree(context: FlowContext, start_time: str, on_branch: list[str]) -> StageResult | None:
     if context.dry_run:
         return None
     checkout_err = _checkout_execution_branch(context)
@@ -300,16 +304,16 @@ def _compute_diff_summary(context: FlowContext) -> dict[str, int]:
         # why: an unresolvable branch keeps the zero summary instead of parsing a git error.
         return zero_summary
     stat_res = run_git(["diff", "--numstat", *revision_args(*revs)], cwd=repo_dir, check=False)
-    files_changed = 0
-    insertions = 0
-    deletions = 0
-    for ins, dels, file_path in parse_numstat(stat_res.stdout):
-        if is_metadata_path(file_path):
-            continue
-        files_changed += 1
-        insertions += max(ins, 0)
-        deletions += max(dels, 0)
-    return {"files_changed": files_changed, "insertions": insertions, "deletions": deletions}
+    changes = [
+        (max(ins, 0), max(dels, 0))
+        for ins, dels, file_path in parse_numstat(stat_res.stdout)
+        if not is_metadata_path(file_path)
+    ]
+    return {
+        "files_changed": len(changes),
+        "insertions": sum(ins for ins, _ in changes),
+        "deletions": sum(dels for _, dels in changes),
+    }
 
 
 def _review_loop_with_step_down(context: FlowContext) -> tuple[dict[str, Any], list[dict[str, Any]]]:

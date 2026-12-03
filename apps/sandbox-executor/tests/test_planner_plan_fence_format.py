@@ -131,7 +131,7 @@ def test_fence_formatter_runs_before_prettier_and_before_the_ledger_append(
         state_at_format_call["git_add_commands"] = [cmd for cmd in harness.git_cmds if cmd[:2] == ["git", "add"]]
         return real_format_plan_artifact(artifact_rel, repo_dir)
 
-    harness.converge_side_effect = prettier_stand_in
+    harness.prettier_write_side_effect = prettier_stand_in
     monkeypatch.setattr(formatting, "format_plan_artifact", recording_format)
     harness.run()
 
@@ -145,7 +145,7 @@ def test_fence_formatter_runs_before_prettier_and_before_the_ledger_append(
 
 def test_plan_with_an_overlong_fence_and_a_misaligned_table_is_committed_clean() -> None:
     harness = _RuffConfiguredHarness(unittest.TestCase(), [write_file(PLAN_WITH_OVERLONG_FENCE_AND_MISALIGNED_TABLE)])
-    harness.converge_side_effect = align_step_table
+    harness.prettier_write_side_effect = align_step_table
     harness.prettier_check = passes_repository_prettier_table_check
     harness.run()
 
@@ -164,7 +164,7 @@ def test_plan_with_an_overlong_fence_and_a_misaligned_table_is_committed_clean()
 
 def test_misaligned_table_is_committed_prettier_clean() -> None:
     harness = _PlannerHarness(unittest.TestCase(), [write_file(MISALIGNED_TABLE_PLAN)])
-    harness.converge_side_effect = align_step_table
+    harness.prettier_write_side_effect = align_step_table
     harness.prettier_check = passes_repository_prettier_table_check
     harness.run()
 

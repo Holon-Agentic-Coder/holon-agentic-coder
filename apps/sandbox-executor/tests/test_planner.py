@@ -232,7 +232,7 @@ class _PlannerHarness:
         self.exit_code = None
         self.stdout = ""
         self.stderr = ""
-        self.converge_side_effect = None
+        self.prettier_write_side_effect = None
         self.prettier_check = lambda _text: True
         self.prettier_write_returncode = 0
         self.npx_path = "/usr/bin/npx"
@@ -245,8 +245,8 @@ class _PlannerHarness:
         argv = [*LINT_DOCS_PRETTIER, mode, plan_rel]
         self.prettier_calls.append((mode, plan_rel, repo_dir))
         if mode == "--write":
-            if self.prettier_write_returncode == 0 and self.converge_side_effect is not None:
-                self.converge_side_effect(plan_rel, repo_dir)
+            if self.prettier_write_returncode == 0 and self.prettier_write_side_effect is not None:
+                self.prettier_write_side_effect(plan_rel, repo_dir)
             return subprocess.CompletedProcess(argv, self.prettier_write_returncode, stdout="", stderr="[error] boom\n")
         passes = self.prettier_check(pathlib.Path(repo_dir, plan_rel).read_text(encoding="utf-8"))
         return subprocess.CompletedProcess(
@@ -709,7 +709,7 @@ class TestPlannerMain(unittest.TestCase):
             path.write_text(path.read_text().replace("- Add the validator module", "- Add the validator\n  module"))
 
         h = _PlannerHarness(self, [write_file(listed)])
-        h.converge_side_effect = rewrap
+        h.prettier_write_side_effect = rewrap
         h.run()
         self.addCleanup(h.cleanup)
         self.assertEqual(h.exit_code, 0, h.stderr)

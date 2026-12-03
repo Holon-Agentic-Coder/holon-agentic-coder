@@ -6,7 +6,7 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
-from sandbox_executor.calibration_format import _prettier_failure as repository_prettier_failure
+from sandbox_executor import calibration_format
 from sandbox_executor.plan_artifact_format import format_plan_artifact
 from sandbox_executor.redaction import redact_agent_secrets
 
@@ -132,8 +132,9 @@ def converge_prettier(
 
 def format_plan_markdown(plan_rel: str, repo_dir: str) -> None:
     format_plan_artifact(plan_rel, repo_dir)
-    # why: CI's lint-docs runs the unpinned repository Prettier, which wraps differently from the pinned PRETTIER_SPEC
-    reason = repository_prettier_failure(plan_rel, repo_dir)
+    # why: CI's lint-docs runs the unpinned repository Prettier, which wraps differently from the pinned PRETTIER_SPEC;
+    # why: resolved through the module so the tests/flow/conftest.py seam on calibration_format also covers plans.
+    reason = calibration_format._prettier_failure(plan_rel, repo_dir)
     if reason is None:
         logger.info("Plan %s passes the repository Prettier check", plan_rel)
         return

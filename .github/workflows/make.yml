@@ -101,8 +101,13 @@ jobs:
           job-name: build
           os: macos-latest
 
+      - name: macOS relevance gate
+        id: macos_relevance
+        if: steps.bookkeeping_macos.outputs.skip != 'true'
+        uses: ./.github/actions/macos-relevance-gate
+
       # why: the chain reads this step of the run as the proof that the macOS leg skipped on the gate's decision.
       - name: macOS legs skipped
         id: legs_skipped
-        if: steps.bookkeeping_macos.outputs.skip == 'true'
+        if: steps.bookkeeping_macos.outputs.skip == 'true' || steps.macos_relevance.outputs.skip == 'true'
         run: echo "The macOS gate skipped the macOS leg; it runs on ubuntu-latest with its expensive steps skipped."

@@ -3,7 +3,7 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any
+from typing import Any, Protocol
 
 from sandbox_executor.flow import stage_conflicts
 from sandbox_executor.flow.context import FlowContext, FlowStage, StageResult
@@ -23,8 +23,12 @@ from sandbox_executor.git import run_git
 from sandbox_executor.ledger import format_commit_trailers, generate_action_id
 from sandbox_executor.redaction import redact_agent_secrets
 
-if TYPE_CHECKING:
-    from sandbox_executor.flow.review.posting import PostRequest
+
+class _PostRequestLike(Protocol):
+    review_target: str
+    consensus_data: dict[str, Any]
+    iteration: int
+
 
 MergeabilityProbe = Callable[..., dict[str, Any]]
 MERGED_REASON = "target branch merged; approval must be re-earned on the new head unless its PR-own fingerprint matches"
@@ -137,7 +141,7 @@ def _gate_record(review_target: str, gate: _ConflictGateResult) -> dict[str, Any
 
 
 def _approved_post_gate(
-    context: FlowContext, exec_file: str, request: PostRequest, probe: MergeabilityProbe
+    context: FlowContext, exec_file: str, request: _PostRequestLike, probe: MergeabilityProbe
 ) -> tuple[str, dict[str, Any]] | None:
     # why: imported lazily because records imports review_report, which would form an import cycle.
     from sandbox_executor.flow.review.records import record_review_action

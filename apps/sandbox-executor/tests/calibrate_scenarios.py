@@ -9,7 +9,6 @@ from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import patch
 
 import pytest
 from sandbox_executor.flow import FlowContext, FlowStage, StageResult, StageStatus
@@ -78,7 +77,8 @@ def approve_execution_head(ctx: FlowContext, repo: Path, branch: str, pr_number:
 @contextmanager
 def approved_at_execution_head(ctx: FlowContext, head: str = APPROVED_HEAD) -> Iterator[str]:
     record_stage4_approval(ctx, head)
-    with patch("sandbox_executor.flow.review_restart._execution_head", return_value=head):
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr("sandbox_executor.flow.review_restart._execution_head", lambda *_a, **_kw: head)
         yield head
 
 

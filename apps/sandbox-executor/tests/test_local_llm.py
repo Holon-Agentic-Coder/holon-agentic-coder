@@ -370,9 +370,7 @@ def test_loader_rejects_bad_encoding_huge_numbers_and_deep_nesting(tmp_path: Pat
         "float-overflow": b'{"x": 1e400}',
         "nan": b'{"x": NaN}',
         "deep": b"[" * 200_000,
-        "past-depth-bound": b'{"a":' * (local_llm.MAX_JSON_DEPTH + 1)
-        + b"1"
-        + b"}" * (local_llm.MAX_JSON_DEPTH + 1),
+        "past-depth-bound": b'{"a":' * (local_llm.MAX_JSON_DEPTH + 1) + b"1" + b"}" * (local_llm.MAX_JSON_DEPTH + 1),
     }
     for case, raw in cases.items():
         case_dir = tmp_path / case
@@ -478,7 +476,7 @@ def test_validator_rejects_non_text_fields() -> None:
         "id": {"providers": {"p": {"models": [{**model, "id": f"m{lone}"}]}}},
         "reasoning": {"providers": {"p": {"models": [{**model, "reasoning": f"off{lone}"}]}}},
     }
-    for case, config in cases.items():
+    for config in cases.values():
         with pytest.raises(local_llm.LocalLLMConfigError, match="not valid UTF-8 text") as ctx:
             local_llm.validate_models_config(config)
         str(ctx.value).encode("utf-8")

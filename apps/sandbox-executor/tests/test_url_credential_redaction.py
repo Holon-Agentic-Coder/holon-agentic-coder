@@ -795,6 +795,30 @@ def _unparseable_cases(rng: random.Random) -> Iterator[tuple[str, str, str, bool
             yield f"{f_id}/{c_id}", form.format(u=f"alice:{credential}@"), credential, plain
 
 
+def _run_unparseable_doctor(
+    value: str, env: dict[str, str], host_config: dict
+) -> tuple[dict[bool, tuple[int, str]], list[str]]:
+    probed: list[str] = []
+    with pytest.MonkeyPatch.context() as mp, _captured(env) as out:
+        # why: plain stand-ins, not MagicMocks, as in `_doctor`
+        mp.setattr(local_llm, "host_models_json", lambda *_a, host_config=host_config, **_k: host_config)
+        mp.setattr(cli_doctor, "run_preflight_probe", probe_stand_in)
+        assert local_llm.health_url(value) is None
+
+        def fetch(url: str, timeout: float, probed: list[str] = probed) -> bytes:
+            probed.append(url)
+            return b"{}"
+
+        results = {}
+        for as_json in (False, True):
+            stdout = io.StringIO()
+            with contextlib.redirect_stdout(stdout):
+                code = cli.run_doctor(doctor_args(as_json), fetch=fetch)
+            results[as_json] = (code, stdout.getvalue())
+            out.append(stdout.getvalue())
+    return results, [*out, *probed]
+
+
 @pytest.mark.parametrize("slot", ["HOLON_LOCAL_BASE_URL", "host-baseUrl"])
 def test_doctor_survives_unparseable_base_url(slot, monkeypatch):  # noqa: C901
     # why: the run path handles the same config, so the doctor must exit 0 and name only the source
@@ -812,31 +836,11 @@ def test_doctor_survives_unparseable_base_url(slot, monkeypatch):  # noqa: C901
             "HOLON_LOCAL_CONTEXT_WINDOW": "65536",
         }
         host_config = {"providers": {"vmlx": {"baseUrl": host_url, "models": [{"id": "m", "contextWindow": 65536}]}}}
-        probed: list[str] = []
-        texts: list[str] = []
-        with pytest.MonkeyPatch.context() as mp, _captured(env) as out:
-            # why: plain stand-ins, not MagicMocks, as in `_doctor`
-            mp.setattr(local_llm, "host_models_json", lambda *_a, host_config=host_config, **_k: host_config)
-            mp.setattr(cli_doctor, "run_preflight_probe", probe_stand_in)
-            try:
-                assert local_llm.health_url(value) is None
-
-                def fetch(url: str, timeout: float, probed: list[str] = probed) -> bytes:
-                    probed.append(url)
-                    return b"{}"
-
-                results = {}
-                for as_json in (False, True):
-                    stdout = io.StringIO()
-                    with contextlib.redirect_stdout(stdout):
-                        code = cli.run_doctor(doctor_args(as_json), fetch=fetch)
-                    results[as_json] = (code, stdout.getvalue())
-                    out.append(stdout.getvalue())
-            except Exception as exc:  # why: any escape is the doctor crash; report the case id only
-                failures.append(f"{case_id}:crash:{type(exc).__name__}")
-                continue
-        texts.extend(out)
-        texts.extend(probed)
+        try:
+            results, texts = _run_unparseable_doctor(value, env, host_config)
+        except Exception as exc:  # why: any escape is the doctor crash; report the case id only
+            failures.append(f"{case_id}:crash:{type(exc).__name__}")
+            continue
         text_code, text_out = results[False]
         json_code, json_out = results[True]
         try:

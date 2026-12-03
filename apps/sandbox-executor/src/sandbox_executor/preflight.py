@@ -261,10 +261,24 @@ def _real_docker_blocker(agent: str, model: str, image: str) -> PreflightResult 
         return _result(
             PreflightStatus.UNKNOWN, agent, model, image, hint="'docker' CLI command not found. Please install Docker."
         )
+    return _stale_image_blocker(agent, model, image)
+
+
+def _stale_image_blocker(agent: str, model: str, image: str) -> PreflightResult | None:
     check = preflight_image_commit.check_image_source_commit(image)
     if check is not None and check.stale:
         return _result(PreflightStatus.UNKNOWN, agent, model, image, output=check.describe(), hint=_STALE_IMAGE_HINT)
     return None
+
+
+def _pre_runner_result(agent: str, agent_id: str, model: str, image: str, real_docker: bool) -> PreflightResult | None:
+    early = _early_probe_result(agent, agent_id, model, image)
+    if early is None and real_docker:
+        return _real_docker_blocker(agent, model, image)
+    # why: host-local pi mode skips the quota probe yet still launches the image, so a stale image must still block
+    if early is not None and early.skipped and real_docker and shutil.which("docker"):
+        return _stale_image_blocker(agent, model, image) or early
+    return early
 
 
 def run_preflight_probe(
@@ -279,12 +293,9 @@ def run_preflight_probe(
     image = AGENT_IMAGE_MAPPING.get(agent_id, f"holon/agent-{agent_id}")
     limit = resolve_timeout(timeout)
 
-    if early := _early_probe_result(agent, agent_id, model, image):
-        return early
-
     # why: an injected runner has no real image to inspect, so the image commit check runs only against real docker
-    if runner_fn is None and (blocked := _real_docker_blocker(agent, model, image)):
-        return blocked
+    if pre_runner := _pre_runner_result(agent, agent_id, model, image, real_docker=runner_fn is None):
+        return pre_runner
 
     from sandbox_executor.launcher import env_files, mounts
 

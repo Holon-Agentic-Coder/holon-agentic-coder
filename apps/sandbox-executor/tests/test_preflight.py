@@ -385,7 +385,9 @@ def test_probe_without_docker(probe_env):
 def test_probe_skipped_in_pi_host_local_mode(probe_env, monkeypatch):
     with patch("sandbox_executor.preflight.local_llm.local_llm_requested", return_value=True):
         res = run_preflight_probe("pi-agent", "m", runner_fn=MagicMock())
+        stale = _probe_with(_STALE_CHECK, MagicMock(), lambda: run_preflight_probe("pi-agent", "m"))
     assert res.ok and res.skipped
+    assert not stale.ok and _OLD_SHA in stale.output_excerpt and "--skip-preflight" in stale.hint
 
 
 def _run_main(argv: list[str]) -> int:

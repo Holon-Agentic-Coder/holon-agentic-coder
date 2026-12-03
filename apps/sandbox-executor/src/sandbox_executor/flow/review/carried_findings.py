@@ -274,3 +274,19 @@ def _run_pre_iteration_carried_pass(
     if deps.record_rejected is not None:
         deps.record_rejected(run.iteration, outcome)
     return _CarriedPrePassResult(outcome, remaining, (), run.target.head_sha, False, outcome.error, None)
+
+
+def clear_stale_ci_in_loop(context: FlowContext, state: Any, ci_finding: bool) -> bool:
+    if ci_finding or not _is_sole_ci_finding(state.carried_rows) or not _ci_status_is_green(state.last_ci_status):
+        return False
+    finding_id = state.carried_rows[0].id
+    _clear_blocked_on(context)
+    state.carried_rows = []
+    state.pending_dispositions = tuple(d for d in state.pending_dispositions if d.id != finding_id)
+    state.iter_findings = [row for row in state.iter_findings if row.id != finding_id]
+    head_sha = state.reviewed_head_sha or ""
+    context.log(
+        f"[Review Loop] Cleared stale CI carried finding {finding_id} in loop "
+        f"(CI is green on {head_sha[:8] or 'current head'})."
+    )
+    return True

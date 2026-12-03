@@ -136,15 +136,17 @@ def test_flow_skip_push_rejected_outside_dry_run_for_any_resume(
         # why: a checkpoint that recorded a dry run must not stand in for --dry-run on resume
         ["holon", "flow", "--checkpoint", checkpoint_file, "--skip-push"],
     ]
+    pipeline_calls: list[object] = []
+    preflight_calls: list[object] = []
+    monkeypatch.setattr(
+        "sandbox_executor.cli.run_flow_pipeline", lambda *args, **kwargs: pipeline_calls.append((args, kwargs))
+    )
+    monkeypatch.setattr(
+        "sandbox_executor.cli.preflight_gate", lambda *args, **kwargs: preflight_calls.append((args, kwargs))
+    )
     for argv in argvs:
-        pipeline_calls: list[object] = []
-        preflight_calls: list[object] = []
-        monkeypatch.setattr(
-            "sandbox_executor.cli.run_flow_pipeline", lambda *args, **kwargs: pipeline_calls.append((args, kwargs))
-        )
-        monkeypatch.setattr(
-            "sandbox_executor.cli.preflight_gate", lambda *args, **kwargs: preflight_calls.append((args, kwargs))
-        )
+        pipeline_calls.clear()
+        preflight_calls.clear()
         monkeypatch.setattr(sys, "argv", argv)
         with pytest.raises(SystemExit) as exc_info:
             main()
@@ -448,11 +450,12 @@ def test_review_loop_cli_alias_invocations(monkeypatch: pytest.MonkeyPatch) -> N
 
 
 def test_review_loop_cli_validation(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    runner_calls: list[object] = []
+    monkeypatch.setattr(
+        "sandbox_executor.flow.run_review_loop_cli", lambda *args, **kwargs: runner_calls.append((args, kwargs))
+    )
     for invalid_arg in (["--max-iterations", "0"], ["--ensemble-size", "0"]):
-        runner_calls: list[object] = []
-        monkeypatch.setattr(
-            "sandbox_executor.flow.run_review_loop_cli", lambda *args, **kwargs: runner_calls.append((args, kwargs))
-        )
+        runner_calls.clear()
         monkeypatch.setattr(sys, "argv", ["holon", "review-loop", "target-branch", *invalid_arg])
         with pytest.raises(SystemExit) as exc_info:
             main()

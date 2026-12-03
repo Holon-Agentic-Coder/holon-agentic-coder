@@ -4,12 +4,13 @@ import functools
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 
 from sandbox_executor.runners.spec import VALID_EFFORT_LEVELS, ModelCapability, RunnerSpec, has_api_key
 
-# why: discovery runs while agent_defaults is imported, so every CLI start pays this bound when agy is slow.
+# why: discovery runs while agent_defaults is imported, so each credentialed CLI start pays this bound if agy is slow.
 _AGY_MODELS_TIMEOUT_SECONDS = 5
 _GEMINI_MODEL_ID = re.compile(r"gemini-[a-z0-9][a-z0-9.\-]*", re.IGNORECASE)
 _ANTIGRAVITY_CLI_CONTAINER_DIR = "/home/holon/.gemini/antigravity-cli"
@@ -119,24 +120,42 @@ def _listed_gemini_model_ids(listing: str) -> tuple[str, ...]:
     return tuple(dict.fromkeys(token for token in first_tokens if _GEMINI_MODEL_ID.fullmatch(token)))
 
 
+def _kill_process_group(process: subprocess.Popen[str]) -> None:
+    try:
+        os.killpg(process.pid, signal.SIGKILL)
+    except OSError:
+        process.kill()
+    process.wait()
+
+
+def _agy_models_listing() -> str | None:
+    try:
+        # why: agy forks helpers that inherit stdout, so a timeout must kill the whole group or the pipe never closes.
+        process = subprocess.Popen(
+            ["agy", "models"],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+            start_new_session=True,
+        )
+    except OSError:
+        return None
+    with process:
+        try:
+            stdout, _ = process.communicate(timeout=_AGY_MODELS_TIMEOUT_SECONDS)
+        except subprocess.TimeoutExpired:
+            _kill_process_group(process)
+            return None
+    return stdout if process.returncode == 0 else None
+
+
 @functools.cache
 def _agy_listed_models() -> tuple[str, ...]:
     if shutil.which("agy") is None:
         return ()
-    try:
-        completed = subprocess.run(
-            ["agy", "models"],
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            timeout=_AGY_MODELS_TIMEOUT_SECONDS,
-            check=False,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return ()
-    if completed.returncode != 0:
-        return ()
-    return _listed_gemini_model_ids(completed.stdout)
+    listing = _agy_models_listing()
+    return () if listing is None else _listed_gemini_model_ids(listing)
 
 
 def _known_model_ids(capabilities: tuple[ModelCapability, ...]) -> set[str]:
@@ -149,6 +168,9 @@ def _known_model_ids(capabilities: tuple[ModelCapability, ...]) -> set[str]:
 
 
 def _discover_antigravity_models(spec: RunnerSpec) -> tuple[ModelCapability, ...]:
+    # why: agy cannot list models without a session or key, so skip forking it where it can only fail or hang.
+    if _check_credentials(spec) is not None:
+        return spec.model_capabilities
     known = _known_model_ids(spec.model_capabilities)
     listed_bases = dict.fromkeys(_split_effort_suffix(model_id)[0] for model_id in _agy_listed_models())
     unseen = (model_id for model_id in listed_bases if model_id not in known)

@@ -230,9 +230,36 @@ def no_agy(monkeypatch: pytest.MonkeyPatch):
     antigravity_runner._agy_listed_models.cache_clear()
 
 
-def _stub_agy_models(monkeypatch: pytest.MonkeyPatch, run) -> None:
+class _FakeAgyProcess:
+    def __init__(self, outcome: BaseException | tuple[int, str]) -> None:
+        self.pid = -1
+        self.returncode: int | None = None
+        self.killed = False
+        self._outcome = outcome
+
+    def __enter__(self) -> "_FakeAgyProcess":
+        return self
+
+    def __exit__(self, *exc_info: object) -> None:
+        return None
+
+    def communicate(self, timeout: float | None = None) -> tuple[str, None]:
+        if isinstance(self._outcome, BaseException):
+            raise self._outcome
+        self.returncode, stdout = self._outcome
+        return stdout, None
+
+    def kill(self) -> None:
+        self.killed = True
+
+    def wait(self) -> int:
+        return -9
+
+
+def _stub_agy_models(monkeypatch: pytest.MonkeyPatch, popen) -> None:
     monkeypatch.setattr(antigravity_runner.shutil, "which", lambda name: "/usr/bin/agy")
-    monkeypatch.setattr(antigravity_runner.subprocess, "run", run)
+    monkeypatch.setattr(antigravity_runner, "_check_credentials", lambda spec: None)
+    monkeypatch.setattr(antigravity_runner.subprocess, "Popen", popen)
 
 
 @pytest.mark.parametrize("agent_id", list(RUNNER_SPECS))
@@ -501,12 +528,13 @@ def test_antigravity_discovery_adds_listed_gemini_models(monkeypatch: pytest.Mon
     )
     calls: list[list[str]] = []
 
-    def run(cmd: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+    def popen(cmd: list[str], **kwargs: object) -> _FakeAgyProcess:
         calls.append(cmd)
         assert kwargs["stdin"] is subprocess.DEVNULL
-        return subprocess.CompletedProcess(cmd, 0, stdout=listing, stderr="")
+        assert kwargs["start_new_session"] is True
+        return _FakeAgyProcess((0, listing))
 
-    _stub_agy_models(monkeypatch, run)
+    _stub_agy_models(monkeypatch, popen)
     spec = RUNNER_SPECS["antigravity"]
     discovered = spec.discovered_models()
     assert discovered[: len(spec.model_capabilities)] == spec.model_capabilities
@@ -519,19 +547,46 @@ def test_antigravity_discovery_adds_listed_gemini_models(monkeypatch: pytest.Mon
     "outcome",
     [
         subprocess.TimeoutExpired(["agy", "models"], 5),
-        OSError("agy vanished"),
-        subprocess.CompletedProcess(["agy", "models"], 1, stdout="gemini-4-neon-pro\n", stderr="auth required"),
+        (1, "gemini-4-neon-pro\n"),
     ],
 )
 @pytest.mark.usefixtures("no_agy")
 def test_antigravity_discovery_falls_back_when_agy_fails(
-    monkeypatch: pytest.MonkeyPatch, outcome: BaseException | subprocess.CompletedProcess[str]
+    monkeypatch: pytest.MonkeyPatch, outcome: BaseException | tuple[int, str]
 ) -> None:
-    def run(cmd: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
-        if isinstance(outcome, BaseException):
-            raise outcome
-        return outcome
+    _stub_agy_models(monkeypatch, lambda cmd, **kwargs: _FakeAgyProcess(outcome))
+    spec = RUNNER_SPECS["antigravity"]
+    assert spec.discovered_models() == spec.model_capabilities
 
-    _stub_agy_models(monkeypatch, run)
+
+@pytest.mark.usefixtures("no_agy")
+def test_antigravity_discovery_falls_back_when_agy_cannot_start(monkeypatch: pytest.MonkeyPatch) -> None:
+    def popen(cmd: list[str], **kwargs: object) -> _FakeAgyProcess:
+        raise OSError("agy vanished")
+
+    _stub_agy_models(monkeypatch, popen)
+    spec = RUNNER_SPECS["antigravity"]
+    assert spec.discovered_models() == spec.model_capabilities
+
+
+@pytest.mark.usefixtures("no_agy")
+def test_antigravity_discovery_kills_the_agy_process_group_on_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
+    process = _FakeAgyProcess(subprocess.TimeoutExpired(["agy", "models"], 5))
+    process.pid = 4242
+    killed_groups: list[tuple[int, int]] = []
+    _stub_agy_models(monkeypatch, lambda cmd, **kwargs: process)
+    monkeypatch.setattr(antigravity_runner.os, "killpg", lambda pgid, sig: killed_groups.append((pgid, sig)))
+    spec = RUNNER_SPECS["antigravity"]
+    assert spec.discovered_models() == spec.model_capabilities
+    assert killed_groups == [(4242, antigravity_runner.signal.SIGKILL)]
+
+
+@pytest.mark.usefixtures("no_agy")
+def test_antigravity_discovery_never_spawns_agy_without_credentials(monkeypatch: pytest.MonkeyPatch) -> None:
+    def popen(cmd: list[str], **kwargs: object) -> _FakeAgyProcess:
+        raise AssertionError("agy models must not run without antigravity credentials")
+
+    _stub_agy_models(monkeypatch, popen)
+    monkeypatch.setattr(antigravity_runner, "_check_credentials", lambda spec: "Error: missing credentials")
     spec = RUNNER_SPECS["antigravity"]
     assert spec.discovered_models() == spec.model_capabilities

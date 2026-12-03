@@ -7,7 +7,7 @@ import os
 import tempfile
 import time
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
@@ -15,56 +15,32 @@ from sandbox_executor.agent_defaults import FALLBACK_AGENT
 from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.dispatch import _dispatch_role
 from sandbox_executor.flow.host_remote import push_commit, remote_error
-from sandbox_executor.flow.review.adjudication import _lookup_introducing_action_id
+from sandbox_executor.flow.review.adjudication import (
+    _lookup_introducing_action_id as _lookup_introducing_action_id,
+)
 from sandbox_executor.flow.review.ensemble import _ENGINE_PASSES_PER_DISPATCH
 from sandbox_executor.flow.review.records import _bounded_error_context, record_review_action
+from sandbox_executor.flow.review.resolver_normalize import (
+    PushHook as PushHook,
+    ResolverInput as ResolverInput,
+    ResolverOutcome as ResolverOutcome,
+    build_action_id_lookup,
+    normalize_resolver_result,
+)
 from sandbox_executor.flow.review.sync_points import finalize_resolver_turn
 from sandbox_executor.ledger import generate_action_id
 from sandbox_executor.module_budget_guard import budget_push_refusal
 from sandbox_executor.redaction import redact_agent_secrets
 from sandbox_executor.resolver_evidence import OPEN, REJECTED, require_rejection_reason
-from sandbox_executor.resolver_result import (
-    read_container_resolver_result,
-    rejected_attempt_fields,
-    resolver_error_text,
-)
+from sandbox_executor.resolver_result import read_container_resolver_result
 from sandbox_executor.review_report import (
     FindingDisposition,
-    FindingRow,
     deserialize_finding_dispositions,
     finding_signature,
     serialize_finding_disposition,
     serialize_finding_for_resolver,
 )
 from sandbox_executor.review_target import ReviewTarget
-
-PushHook = Callable[[str], None]
-
-
-@dataclass(frozen=True)
-class ResolverOutcome:
-    """Structured result of one resolver pass on an iteration's findings."""
-
-    dispositions: tuple[FindingDisposition, ...] = ()
-    head_sha: str = ""
-    pushed: bool = False
-    lint_passed: bool = True
-    tests_passed: bool = True
-    error: str | None = None
-    rejected_patch: str | None = None
-    rejected_patch_text: str = ""
-    failed_tests: tuple[str, ...] = ()
-    test_summary: str | None = None
-
-
-@dataclass(frozen=True)
-class ResolverInput:
-    """Input payload for a resolver pass."""
-
-    findings: Sequence[FindingRow]
-    action_ids: Mapping[str, str] = field(default_factory=dict)
-    rejected_findings: Sequence[FindingDisposition] = ()
-    before_push: PushHook | None = None
 
 
 def _resolver_touch_set_refusal(context: FlowContext, base_sha: str, head_sha: str) -> str | None:
@@ -94,6 +70,40 @@ def _push_resolver_head(
     return error is None, None if error is None else f"Resolver push failed: {error}"
 
 
+def _build_resolver_container_payload(
+    context: FlowContext, target: ReviewTarget, iteration: int, resolver_input: ResolverInput
+) -> dict[str, Any]:
+    # why: lazy import keeps entrypoint.review_loop from loading flow.stages at import time.
+    from sandbox_executor.flow.stages.touch_set_guard import _resolve_effective_touch_set
+
+    lookup = dict(resolver_input.action_ids or {})
+    input_payload: dict[str, Any] = {
+        "iteration": iteration,
+        "target": target.raw,
+        "head_branch": target.head_branch,
+        "head_sha": target.head_sha,
+        "findings": [
+            serialize_finding_for_resolver(row, introduced_by_action_id=lookup.get(row.id))
+            for row in resolver_input.findings
+        ],
+        "rejected_findings": [serialize_finding_disposition(item) for item in resolver_input.rejected_findings],
+    }
+    touch_set = _resolve_effective_touch_set(context, head_ref=target.head_sha or None)
+    if touch_set and touch_set.entries:
+        input_payload["touch_set"] = [entry.path for entry in touch_set.entries]
+    return input_payload
+
+
+def _read_json_result_file(result_file: str) -> dict[str, Any]:
+    if not os.path.exists(result_file) or os.path.getsize(result_file) <= 0:
+        return {}
+    with contextlib.suppress(OSError, ValueError), open(result_file, encoding="utf-8") as f:
+        loaded = json.load(f)
+        if isinstance(loaded, dict):
+            return loaded
+    return {}
+
+
 def _dispatch_review_resolver(
     context: FlowContext,
     target: ReviewTarget,
@@ -109,21 +119,7 @@ def _dispatch_review_resolver(
     finally:
         os.close(fd)
     findings, lookup, hook = resolver_input.findings, dict(resolver_input.action_ids or {}), resolver_input.before_push
-    input_payload: dict[str, Any] = {
-        "iteration": iteration,
-        "target": target.raw,
-        "head_branch": target.head_branch,
-        "head_sha": target.head_sha,
-        "findings": [
-            serialize_finding_for_resolver(row, introduced_by_action_id=lookup.get(row.id)) for row in findings
-        ],
-        "rejected_findings": [serialize_finding_disposition(item) for item in resolver_input.rejected_findings],
-    }
-    from sandbox_executor.flow.stages.touch_set_guard import _resolve_effective_touch_set
-
-    touch_set = _resolve_effective_touch_set(context, head_ref=target.head_sha or None)
-    if touch_set and touch_set.entries:
-        input_payload["touch_set"] = [entry.path for entry in touch_set.entries]
+    input_payload = _build_resolver_container_payload(context, target, iteration, resolver_input)
     target_ref = target.raw or target.head_branch or "HEAD"
     container_args = [
         target_ref,
@@ -146,12 +142,7 @@ def _dispatch_review_resolver(
             json.dump(input_payload, f, indent=2)
 
         exit_code = _dispatch_role(context, "review-loop", container_args, result_file=result_file)
-        data: dict[str, Any] = {}
-        if os.path.exists(result_file) and os.path.getsize(result_file) > 0:
-            with contextlib.suppress(OSError, ValueError), open(result_file, encoding="utf-8") as f:
-                loaded = json.load(f)
-                if isinstance(loaded, dict):
-                    data = loaded
+        data = _read_json_result_file(result_file)
 
         # Fails closed: a non-zero exit, or a file still holding the input payload, is a failed pass.
         parsed = read_container_resolver_result(data, exit_code, target.head_sha)
@@ -196,6 +187,34 @@ def _has_ledger_reason(context: FlowContext, disp: FindingDisposition) -> bool:
     return True
 
 
+def _build_disposition_action_row(
+    review_target: str, iteration: int, final_disp: FindingDisposition, intro_id: str | None
+) -> dict[str, Any]:
+    left_open = final_disp.disposition == OPEN
+    outcome = "failure" if left_open or final_disp.rejection_reason == "no-convergence" else "success"
+    detail = final_disp.rejection_reason or (final_disp.evidence if left_open else None)
+    action_suffix = "left open (no evidenced adjudication)" if left_open else f"adjudicated: {final_disp.disposition}"
+    return {
+        "action_id": generate_action_id("ACT-RES"),
+        "execution_id": f"REV-RES-{iteration}-{int(time.time())}",
+        "action": f"Review Loop iteration {iteration} finding {final_disp.id} {action_suffix}",
+        "category": "code",
+        "target": review_target,
+        "outcome": outcome,
+        "entry_type": "action",
+        "action_origin": "pr_review",
+        "review_severity": (final_disp.severity if final_disp.severity in ("critical", "important", "nit") else None),
+        "review_iteration": iteration,
+        "review_finding_ids": [final_disp.id],
+        "review_disposition": None if left_open else final_disp.disposition,
+        "rejection_reason": final_disp.rejection_reason,
+        "introduced_by_action_id": intro_id,
+        "labels": ["review", "resolver", f"iteration-{iteration}"],
+        "error_context": _bounded_error_context(detail) if detail else None,
+        "created_at": datetime.now(UTC).isoformat(),
+    }
+
+
 @dataclass
 class DispositionRecorder:
     """Record finding dispositions into executions.jsonl."""
@@ -226,32 +245,7 @@ class DispositionRecorder:
             if self.effective_dry_run:
                 suppressed += 1
                 continue
-            # A finding left open has no ledger disposition value: the row records it with a null disposition.
-            left_open = final_disp.disposition == OPEN
-            outcome = "failure" if left_open or final_disp.rejection_reason == "no-convergence" else "success"
-            detail = final_disp.rejection_reason or (final_disp.evidence if left_open else None)
-            res_row: dict[str, Any] = {
-                "action_id": generate_action_id("ACT-RES"),
-                "execution_id": f"REV-RES-{iteration}-{int(time.time())}",
-                "action": f"Review Loop iteration {iteration} finding {final_disp.id} "
-                + ("left open (no evidenced adjudication)" if left_open else f"adjudicated: {final_disp.disposition}"),
-                "category": "code",
-                "target": self.review_target,
-                "outcome": outcome,
-                "entry_type": "action",
-                "action_origin": "pr_review",
-                "review_severity": (
-                    final_disp.severity if final_disp.severity in ("critical", "important", "nit") else None
-                ),
-                "review_iteration": iteration,
-                "review_finding_ids": [final_disp.id],
-                "review_disposition": None if left_open else final_disp.disposition,
-                "rejection_reason": final_disp.rejection_reason,
-                "introduced_by_action_id": intro_id,
-                "labels": ["review", "resolver", f"iteration-{iteration}"],
-                "error_context": _bounded_error_context(detail) if detail else None,
-                "created_at": datetime.now(UTC).isoformat(),
-            }
+            res_row = _build_disposition_action_row(self.review_target, iteration, final_disp, intro_id)
             record_review_action(self.context, self.exec_file, res_row)
         return suppressed
 
@@ -275,19 +269,7 @@ def _run_resolver_pass(
     run_resolver_fn: Callable[..., Any] | None,
 ) -> ResolverOutcome:
     """Execute one resolver pass (injected seam or container dispatch) without post-turn target sync."""
-    findings, action_ids, rejected_findings = (
-        resolver_input.findings,
-        resolver_input.action_ids,
-        resolver_input.rejected_findings,
-    )
-    lookup = {
-        k: v
-        for k, v in {
-            **action_ids,
-            **{r.id: _lookup_introducing_action_id(r, action_ids) or "" for r in findings},
-        }.items()
-        if v
-    }
+    lookup = build_action_id_lookup(resolver_input.findings, resolver_input.action_ids)
     resolved_input = dataclasses.replace(resolver_input, action_ids=lookup)
     if run_resolver_fn is None:
         return _dispatch_review_resolver(context, target, iteration, resolved_input)
@@ -295,51 +277,17 @@ def _run_resolver_pass(
         raw = run_resolver_fn(
             target=target,
             iteration=iteration,
-            findings=list(findings),
+            findings=list(resolved_input.findings),
             action_ids=lookup,
-            rejected_findings=list(rejected_findings),
+            rejected_findings=list(resolved_input.rejected_findings),
         )
     except TypeError:
-        raw = run_resolver_fn(list(findings), iteration)
+        raw = run_resolver_fn(list(resolved_input.findings), iteration)
     except Exception as exc:
         err = f"Resolver failed: {redact_agent_secrets(str(exc))}"
         return ResolverOutcome(head_sha=target.head_sha, pushed=False, error=err)
-    if isinstance(raw, ResolverOutcome):
-        decided = () if raw.error else raw.dispositions
-        dispositions = deserialize_finding_dispositions(
-            [serialize_finding_disposition(d) for d in decided], findings, lookup
-        )
-        outcome = dataclasses.replace(raw, dispositions=dispositions, head_sha=raw.head_sha or target.head_sha)
-        return _enforce_resolver_touch_set(context, target, outcome)
-    if isinstance(raw, Mapping):
-        raw_disps = raw.get("dispositions")
-        if isinstance(raw_disps, Sequence):
-            raw_disps = [
-                serialize_finding_disposition(d) if isinstance(d, FindingDisposition) else d for d in raw_disps
-            ]
-        head_sha = str(raw.get("head_sha") or target.head_sha or "").strip()
-        pushed = bool(raw.get("pushed", head_sha != target.head_sha))
-        err = resolver_error_text(raw.get("error"), raw.get("exit_code"), raw.get("output_tail"))
-        outcome = ResolverOutcome(
-            dispositions=() if err else deserialize_finding_dispositions(raw_disps, findings, lookup),
-            head_sha=head_sha,
-            pushed=pushed,
-            lint_passed=bool(raw.get("lint_passed", True)),
-            tests_passed=bool(raw.get("tests_passed", True)),
-            error=err,
-            **rejected_attempt_fields(raw),
-        )
-        return _enforce_resolver_touch_set(context, target, outcome)
-    if isinstance(raw, Sequence):
-        raw_list = [serialize_finding_disposition(d) if isinstance(d, FindingDisposition) else d for d in raw]
-        dispositions = deserialize_finding_dispositions(raw_list, findings, lookup)
-        pushed = any(d.disposition == "applied" for d in dispositions)
-        new_sha = f"{target.head_sha or '0' * 32}-r{iteration}" if pushed else target.head_sha
-        return _enforce_resolver_touch_set(
-            context, target, ResolverOutcome(dispositions=dispositions, head_sha=new_sha, pushed=pushed)
-        )
-    dispositions = deserialize_finding_dispositions([], findings, lookup)
-    return ResolverOutcome(dispositions=dispositions, head_sha=target.head_sha, pushed=False)
+    outcome = normalize_resolver_result(raw, target, iteration, resolved_input)
+    return _enforce_resolver_touch_set(context, target, outcome)
 
 
 def _invoke_resolver_pass(

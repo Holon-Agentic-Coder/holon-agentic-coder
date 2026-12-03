@@ -204,6 +204,7 @@ class TestExecutor(GitRemoteHarness, unittest.TestCase):
     def test_diagnostic_retention_invariants(self):
         from sandbox_executor.entrypoint.executor import redact_text
 
+        # why: non-secret *_key and look-alike names must stay unmasked so redaction never destroys diagnostic output
         benign_text = (
             "sort_key=asc cache_key=123 primary_key=id foreign_key=user_id "
             "compat=1.0.0 compact=true impact=high monkey=banana donkey=kong"

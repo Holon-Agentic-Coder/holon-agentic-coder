@@ -1,10 +1,3 @@
-"""The Stage 4 consensus verdict, decided from what the reviewers returned and cross-checked before any approval.
-
-``decide_consensus`` judges the returned reviewer verdicts and counts; the blockers here add the checks it cannot see:
-an activated role at ``CHANGES``, a reviewer whose verdict adjudication would have changed, and a container whose own
-ensemble verdict was not APPROVED. Any blocker turns an APPROVED verdict into CHANGES_REQUESTED, never the reverse.
-"""
-
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping, Sequence
@@ -64,11 +57,22 @@ def consensus_blockers(
     container_verdict: ConsensusVerdict | None,
     adjudication: Adjudication,
 ) -> list[str]:
-    """Every reason beyond the reviewer verdicts that forbids approval; a missing container verdict adds none."""
-    blockers = role_objections(reviewers) + adjudication_mismatches(reviewers, adjudication)
-    if container_verdict is not None and container_verdict is not ConsensusVerdict.APPROVED:
-        blockers.append(f"reviewer container reported ensemble verdict {container_verdict}")
-    return blockers
+    objections = role_objections(reviewers) + adjudication_mismatches(reviewers, adjudication)
+    return objections + _container_verdict_blockers(reviewers, container_verdict, objections)
+
+
+def _container_verdict_blockers(
+    reviewers: Sequence[ReviewerResult],
+    container_verdict: ConsensusVerdict | None,
+    objections: Sequence[str],
+) -> list[str]:
+    if container_verdict is None or container_verdict is ConsensusVerdict.APPROVED:
+        return []
+    # why: a --skip-post container leaves pending CI to the host, so CHANGES_REQUESTED here is no objection
+    clean_ensemble = bool(reviewers) and not objections and not not_approved_verdicts(reviewers)
+    if container_verdict is ConsensusVerdict.CHANGES_REQUESTED and clean_ensemble:
+        return []
+    return [f"reviewer container reported ensemble verdict {container_verdict}"]
 
 
 def _verdict_count_blocker(reviewers: Sequence[ReviewerResult]) -> list[str]:

@@ -41,6 +41,7 @@ class CiInspectionInputs:
     detail_lookup: DetailLookup | None = None
     rerun_failed: Callable[[str], bool] | None = None
     log_lookup: Callable[[dict[str, Any]], str | None] | None = None
+    defer_ci_settle: bool = False
 
 
 class CiInspection(NamedTuple):
@@ -95,30 +96,42 @@ def _fast_probe(inputs: CiInspectionInputs) -> CiInspection:
 
 
 def _post_review_gate(inputs: CiInspectionInputs, context: FlowContext) -> CiInspection:
-    if inputs.pr_allowed and inputs.test_gate.needs_ci_registration() and inputs.github.available:
-        timer = inputs.iteration_timer
-        timeout = resolve_ci_registration_timeout(inputs.ci_registration_timeout)
-        inputs.wait_registration(
-            context,
-            inputs.repo_dir,
-            inputs.review_target,
-            inputs.proxy_env,
-            timer.remaining_capped(timeout) if timer is not None else timeout,
-            inputs.ci_poll_interval,
-            clock=inputs.clock,
-            sleep=inputs.sleep,
-            probe=inputs.probe_ci,
-        )
+    ci_status, waited = _settled_ci_status(inputs, context)
+    ci_wait = waited if waited and waited.exhausted else _kept_wait(inputs.ci_wait, ci_status)
+    tests_failed, unmeasured = _apply_guarded_test_evidence(inputs.test_gate, ci_status, False, False, True)
+    ci_green, ci_finding = gate_ci_flags(ci_status, tests_failed)
+    return CiInspection(ci_status, ci_wait, tests_failed, unmeasured, ci_green, ci_finding, True)
 
+
+def _settled_ci_status(inputs: CiInspectionInputs, context: FlowContext) -> tuple[dict[str, Any], CiWaitResult | None]:
+    if inputs.defer_ci_settle:
+        # why: the host settles CI once after the --skip-post container returns, so the container must not wait too
+        return inputs.probe_ci(), None
+    _await_ci_registration(inputs, context)
     ci_status = inputs.probe_ci()
     ci_status, waited = settle_pending_ci(context, inputs.probe_ci, ci_status, inputs.ci_policy, bool(inputs.ci_wait))
     if inputs.iteration_timer is not None:
         # why: the CI wait has its own budget, so it is not charged to the iteration
         inputs.iteration_timer.credit(waited.waited_seconds if waited else 0.0)
-    ci_wait = waited if waited and waited.exhausted else _kept_wait(inputs.ci_wait, ci_status)
-    tests_failed, unmeasured = _apply_guarded_test_evidence(inputs.test_gate, ci_status, False, False, True)
-    ci_green, ci_finding = gate_ci_flags(ci_status, tests_failed)
-    return CiInspection(ci_status, ci_wait, tests_failed, unmeasured, ci_green, ci_finding, True)
+    return ci_status, waited
+
+
+def _await_ci_registration(inputs: CiInspectionInputs, context: FlowContext) -> None:
+    if not (inputs.pr_allowed and inputs.test_gate.needs_ci_registration() and inputs.github.available):
+        return
+    timer = inputs.iteration_timer
+    timeout = resolve_ci_registration_timeout(inputs.ci_registration_timeout)
+    inputs.wait_registration(
+        context,
+        inputs.repo_dir,
+        inputs.review_target,
+        inputs.proxy_env,
+        timer.remaining_capped(timeout) if timer is not None else timeout,
+        inputs.ci_poll_interval,
+        clock=inputs.clock,
+        sleep=inputs.sleep,
+        probe=inputs.probe_ci,
+    )
 
 
 def _fallback_probe(inputs: CiInspectionInputs) -> CiInspection:

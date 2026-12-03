@@ -78,7 +78,8 @@ PINNED_MODULES_BY_DIR: dict[str, str] = {
         "test_executor_agent_output_redaction.py test_executor_commands.py test_executor_outcome.py "
         "test_executor_sub_intents.py test_flow_default_branch_worktree.py test_flow_e2e_harness.py test_git.py "
         "test_host_worktree_sandbox.py test_init.py test_knowledge.py test_launcher_sidecar.py "
-        "test_ledger_append_only.py test_ledger_lock.py test_ledger_query.py test_local_llm.py test_makefile.py "
+        "test_ledger_append_only.py test_ledger_lock.py test_ledger_query.py test_local_llm.py "
+        "test_local_llm_config.py test_local_llm_health.py test_local_llm_rewrites.py test_makefile.py "
         "test_malformed_config_never_crashes.py test_planner.py test_preflight.py test_promotion_idempotence.py "
         "test_review_ensemble.py test_review_failure.py test_review_failure_detail.py "
         "test_review_loop_budget_guard.py test_review_loop_git_identity.py test_review_loop_worktree_head.py "
@@ -137,7 +138,7 @@ FORBIDDEN_SLICE_GLOBS: tuple[str, ...] = (
 
 
 def test_covered_modules_registry_is_unique_and_non_empty() -> None:
-    assert len(COVERED_MODULES) == 326
+    assert len(COVERED_MODULES) == 329
     assert len(set(COVERED_MODULES)) == len(COVERED_MODULES)
     assert f"{APP_PREFIX}/tests/test_self_doc_gate_coverage.py" in COVERED_MODULES
 

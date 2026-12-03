@@ -87,6 +87,43 @@ def test_post_review_gate_without_a_wait_credits_nothing_and_drops_a_stale_wait(
     assert (result.ci_green, result.ci_finding, result.ci_wait) == (False, True, None)
 
 
+def test_a_deferred_gate_probes_pending_ci_once_without_settling_it(tmp_path):
+    inputs = _inputs(PENDING, defer_ci_settle=True, ci_wait=MagicMock())
+    with patch.object(ci_inspection, "settle_pending_ci") as settle:
+        result = inspect_ci(inputs, _ctx(tmp_path))
+
+    settle.assert_not_called()
+    inputs.wait_registration.assert_not_called()
+    inputs.iteration_timer.credit.assert_not_called()
+    assert (result.ci_green, result.ci_finding, result.decides) == (None, False, True)
+    assert result.ci_status["pending"] == 1
+    assert result.ci_wait is inputs.ci_wait
+
+
+def test_a_deferred_gate_skips_the_registration_wait(tmp_path):
+    inputs = _inputs(PENDING, defer_ci_settle=True, test_gate=_TestGate(needs_registration=True))
+    with patch.object(ci_inspection, "settle_pending_ci") as settle:
+        result = inspect_ci(inputs, _ctx(tmp_path))
+
+    settle.assert_not_called()
+    inputs.wait_registration.assert_not_called()
+    assert result.ci_wait is None
+
+
+def test_an_undeferred_gate_still_settles_pending_ci(tmp_path):
+    inputs = _inputs(PENDING)
+    with patch.object(ci_inspection, "settle_pending_ci", return_value=(dict(GREEN), None)) as settle:
+        result = inspect_ci(inputs, _ctx(tmp_path))
+
+    settle.assert_called_once()
+    assert (result.ci_green, result.ci_finding) == (True, False)
+
+
+def test_a_deferred_gate_still_reports_red_ci_as_a_finding(tmp_path):
+    result = inspect_ci(_inputs(RED, defer_ci_settle=True), _ctx(tmp_path))
+    assert (result.ci_green, result.ci_finding, result.decides) == (False, True, True)
+
+
 def test_fallback_under_dry_run_decides_nothing(tmp_path):
     result = inspect_ci(_inputs(GREEN, effective_dry_run=True), _ctx(tmp_path))
     assert result.decides is False

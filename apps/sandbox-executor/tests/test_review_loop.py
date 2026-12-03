@@ -718,9 +718,6 @@ def test_standalone_review_command_forwards_its_own_limit_and_no_label():
     assert not [a for a in container_args if a.startswith("--iteration")]
 
 
-# --- Stage 4 resolver loop capabilities (FIND-R3-002-01) -------------------------------------------------------------
-
-
 def _real_git(cwd, *args) -> str:
     res = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, check=True)
     return (res.stdout or "").strip()

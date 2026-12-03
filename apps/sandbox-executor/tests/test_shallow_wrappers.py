@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import textwrap
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -259,3 +260,72 @@ def test_current_sandbox_executor_tree_passes_ratchet_and_private_cooldown_wrapp
     assert check_shallow_wrappers.main([]) == 0
     for removed_helper in ("_safe_filename", "_canonical_model", "_is_valid_timestamp"):
         assert not hasattr(preflight_cooldown, removed_helper)
+
+
+def test_multi_root_evaluate_and_cli_aggregate_findings_with_distinct_paths(tmp_path: Path, capsys) -> None:
+    root_a = tmp_path / "pkg_a"
+    root_b = tmp_path / "pkg_b"
+    root_a.mkdir()
+    root_b.mkdir()
+    (root_a / "mod.py").write_text("def wrap_a(x):\n    return target(x)\n", encoding="utf-8")
+    (root_b / "mod.py").write_text(
+        "def wrap_b(x):\n    return target(x)\n\ndef real_work(x):\n    y = x + 1\n    return y * 2\n",
+        encoding="utf-8",
+    )
+
+    report = check_shallow_wrappers.evaluate_ratchet([root_a, root_b], max_count=5, max_ratio=1.0)
+    assert report.files_scanned == 2
+    assert report.total_functions == 3
+    assert report.wrapper_count == 2
+    assert [(finding.path, finding.name) for finding in report.wrappers] == [
+        ("pkg_a/mod.py", "wrap_a"),
+        ("pkg_b/mod.py", "wrap_b"),
+    ]
+
+    exit_code = check_shallow_wrappers.main(
+        ["--root", str(root_a), "--root", str(root_b), "--max-count", "5", "--max-ratio", "1.0", "--json"]
+    )
+    payload = json.loads(capsys.readouterr().out)
+    assert exit_code == 0
+    assert payload["files_scanned"] == 2
+    assert payload["total_functions"] == 3
+    assert payload["wrapper_count"] == 2
+    assert [item["path"] for item in payload["wrappers"]] == ["pkg_a/mod.py", "pkg_b/mod.py"]
+
+
+def test_default_scan_roots_cover_non_test_trees_and_skip_absent_optional_roots(tmp_path: Path) -> None:
+    repo_root = check_shallow_wrappers.REPO_ROOT
+    expected_default_roots = (
+        repo_root / "apps" / "sandbox-executor" / "src",
+        repo_root / "scripts",
+        repo_root / "integration_test",
+    )
+    assert check_shallow_wrappers.DEFAULT_SCAN_ROOTS == expected_default_roots
+
+    present_src = tmp_path / "src"
+    present_scripts = tmp_path / "scripts"
+    absent_integration = tmp_path / "integration_test"
+    present_src.mkdir()
+    present_scripts.mkdir()
+    resolved = check_shallow_wrappers.resolve_default_scan_roots((present_src, present_scripts, absent_integration))
+    assert resolved == (present_src, present_scripts)
+
+    with pytest.raises(FileNotFoundError):
+        check_shallow_wrappers.resolve_default_scan_roots((absent_integration,))
+
+
+def test_pyproject_lint_task_runs_shallow_wrapper_check() -> None:
+    pyproject = tomllib.loads((check_shallow_wrappers.REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    assert "python scripts/check_shallow_wrappers.py" in pyproject["tool"]["taskipy"]["tasks"]["lint"]
+
+
+def test_refactored_modules_report_zero_shallow_wrappers() -> None:
+    repo_root = check_shallow_wrappers.REPO_ROOT
+    refactored_modules = (
+        repo_root / "scripts" / "check_shallow_wrappers.py",
+        repo_root / "scripts" / "self_explaining_diff.py",
+        repo_root / "apps" / "sandbox-executor" / "src" / "sandbox_executor" / "flow" / "ledger_reconcile.py",
+    )
+    for module_path in refactored_modules:
+        _, findings = check_shallow_wrappers.scan_file(module_path, repo_root, repo_root)
+        assert findings == []

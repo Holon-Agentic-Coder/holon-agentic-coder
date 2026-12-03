@@ -4,7 +4,7 @@ import urllib.request
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 
-from sandbox_executor.launcher.mounts import CommandRunner, resolve_github_token
+from sandbox_executor.github_token import CommandRunner, resolve_github_token
 from sandbox_executor.redaction import redact_agent_secrets
 from sandbox_executor.touch_set import TouchSetEntry, entry_matches, normalise_touch_path
 

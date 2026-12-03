@@ -4,9 +4,8 @@ import contextlib
 import math
 import os
 import re
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
-from datetime import UTC, datetime
 from typing import Any
 
 from sandbox_executor.calibration.branches import extract_branch_components
@@ -15,7 +14,7 @@ from sandbox_executor.calibration.refs import read_git_file
 from sandbox_executor.calibration_diff import execution_patch_numstat, parse_patch_numstat
 from sandbox_executor.calibration_ev import is_matching_record, parse_summary_records
 from sandbox_executor.calibration_evaluated_sha import LEDGER_EXECUTIONS_REL
-from sandbox_executor.calibration_outcome import latest_summary_row
+from sandbox_executor.calibration_outcome import latest_summary_row, summary_row_order_key
 from sandbox_executor.calibration_rows import is_execution_row
 from sandbox_executor.ledger import read_merged_text, with_ref_fragments
 
@@ -75,37 +74,28 @@ def _row_token_count(row: dict[str, Any]) -> int | None:
     return next((count for count in candidates if count is not None), None)
 
 
+def _row_duration_seconds(row: dict[str, Any]) -> float | None:
+    recorded = (_non_negative_number(row.get(key)) for key in _DURATION_KEYS)
+    return next((seconds for seconds in recorded if seconds is not None), None)
+
+
+def _latest_measurement[T](rows: list[dict[str, Any]], measure: Callable[[dict[str, Any]], T | None]) -> T | None:
+    # why: ledger_revision rows restate earlier fields, so summing them double-counts; the latest measured row wins
+    latest_first = sorted(rows, key=summary_row_order_key, reverse=True)
+    return next((value for row in latest_first if (value := measure(row)) is not None), None)
+
+
 def measured_tokens(rows: list[dict[str, Any]]) -> int | None:
-    return _summed_counts(_row_token_count(row) for row in rows)
+    return _latest_measurement(rows, _row_token_count)
 
 
 def measured_tool_call_failures(rows: list[dict[str, Any]]) -> int | None:
-    return _summed_counts(_non_negative_count(row.get("tool_call_failures")) for row in rows)
+    return _latest_measurement(rows, lambda row: _non_negative_count(row.get("tool_call_failures")))
 
 
-def _created_at(row: dict[str, Any]) -> datetime | None:
-    raw = str(row.get("created_at", "") or "").strip()
-    if raw.endswith("Z"):
-        raw = raw[:-1] + "+00:00"
-    try:
-        instant = datetime.fromisoformat(raw)
-    except ValueError:
-        return None
-    return instant if instant.tzinfo is not None else instant.replace(tzinfo=UTC)
-
-
-def _created_at_span_seconds(rows: list[dict[str, Any]]) -> float | None:
-    instants = {instant for row in rows if (instant := _created_at(row)) is not None}
-    if len(instants) < 2:
-        return None
-    return (max(instants) - min(instants)).total_seconds()
-
-
-def measured_duration_seconds(best_record: dict[str, Any] | None, execution_rows: list[dict[str, Any]]) -> float | None:
-    record = best_record or {}
-    recorded = (_non_negative_number(record.get(key)) for key in _DURATION_KEYS)
-    explicit = next((seconds for seconds in recorded if seconds is not None), None)
-    return explicit if explicit is not None else _created_at_span_seconds(execution_rows)
+def measured_duration_seconds(rows: list[dict[str, Any]]) -> float | None:
+    # why: created_at gaps between ledger rows span sync conflicts and resumes, so only a recorded duration counts
+    return _latest_measurement(rows, _row_duration_seconds)
 
 
 def _summary_records(
@@ -155,7 +145,7 @@ def gather_execution_evidence(
         best_record=best_record,
         numstat_stdout=numstat_stdout,
         patch_meta=patch_meta,
-        duration_seconds=measured_duration_seconds(best_record, execution_rows),
+        duration_seconds=measured_duration_seconds(execution_rows),
         tokens=measured_tokens(execution_rows),
         tool_call_failures=measured_tool_call_failures(execution_rows),
     )

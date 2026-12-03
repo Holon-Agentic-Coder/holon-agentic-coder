@@ -3,8 +3,7 @@ from __future__ import annotations
 import os
 import stat
 import subprocess
-import unittest
-from unittest.mock import MagicMock, patch
+from types import SimpleNamespace
 
 from sandbox_executor import cli
 from sandbox_executor.agent_runner import SANDBOX_WORKSPACE_MOUNT
@@ -17,25 +16,9 @@ _REAL_ENV_FILE_DIR = cli.env_file_dir
 _WORKTREE_MOUNTS = ["-v", f"/work/flow-x:{SANDBOX_WORKSPACE_MOUNT}"]
 
 
-def _stub_host_publish(testcase: unittest.TestCase) -> dict[str, MagicMock]:
-    mocks: dict[str, MagicMock] = {}
-    for name, target, kwargs in (
-        ("intent_prepare", "intent.prepare_worktree", {"return_value": "/work/flow-x"}),
-        ("intent_push", "intent.push_checked_out_branch", {"return_value": "I-1-x/_"}),
-        ("plan_prepare", "plan.prepare_worktree", {"return_value": "/work/flow-x"}),
-        ("plan_push", "plan.push_checked_out_branch", {"return_value": "I-1-x/P-1/_"}),
-        ("execute_worktree", "execute.execution_worktree", {"return_value": "/work/flow-x"}),
-        ("execute_push", "execute.push_checked_out_branch", {"return_value": "I-1-x/P-1/E-2/_"}),
-    ):
-        patcher = patch(f"sandbox_executor.cli.commands.{target}", **kwargs)
-        mocks[name] = patcher.start()
-        testcase.addCleanup(patcher.stop)
-    return mocks
-
-
 class _RecordingDocker:
     def __init__(self, outcome=None):
-        self.outcome = outcome if outcome is not None else MagicMock(returncode=0)
+        self.outcome = outcome if outcome is not None else SimpleNamespace(returncode=0)
         self.argv: list[str] = []
         self.env_file: str | None = None
         self.env_file_mode: int | None = None

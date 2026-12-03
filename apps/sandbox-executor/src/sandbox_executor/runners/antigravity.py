@@ -189,10 +189,6 @@ def _cached_discovered_models() -> tuple[ModelCapability, ...]:
     return _DISCOVERY_CACHE[0]
 
 
-def clear_model_discovery_cache() -> None:
-    _DISCOVERY_CACHE.clear()
-
-
 def _discover_antigravity_models(spec: RunnerSpec) -> tuple[ModelCapability, ...]:
     discovered = _cached_discovered_models()
     if not discovered:

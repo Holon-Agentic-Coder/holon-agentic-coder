@@ -17,10 +17,6 @@ from sandbox_executor.agent_defaults import (
 ORDER = 75
 
 
-def _supported_canonical_runners() -> list[str]:
-    return sorted([*(canonical_agent_name(agent_id) for agent_id in AGENT_IMAGE_MAPPING), "local-model"])
-
-
 def _valid_runner_ids() -> set[str]:
     valid: set[str] = {"local", "local-model"}
     for agent_id in AGENT_IMAGE_MAPPING:
@@ -82,7 +78,9 @@ def run(args: argparse.Namespace) -> int:
         norm_filter = normalise_agent_id(agent_filter)
         valid_ids = _valid_runner_ids()
         if norm_filter not in valid_ids and agent_filter not in valid_ids:
-            canonical_runners = _supported_canonical_runners()
+            canonical_runners = sorted(
+                [*(canonical_agent_name(agent_id) for agent_id in AGENT_IMAGE_MAPPING), "local-model"]
+            )
             print(
                 f"Error: Unknown agent runner '{agent_filter}'. Supported runners: {', '.join(canonical_runners)}.",
                 file=sys.stderr,

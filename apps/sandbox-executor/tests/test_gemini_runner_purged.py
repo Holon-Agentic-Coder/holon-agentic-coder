@@ -16,6 +16,7 @@ from sandbox_executor.agent_defaults import (
     normalise_model_and_effort,
 )
 from sandbox_executor.agent_runner import get_runner, runners
+from sandbox_executor.runners import antigravity as antigravity_runner
 
 
 def test_get_runner_rejects_gemini_via_generic_unsupported_path(capsys: pytest.CaptureFixture[str]) -> None:
@@ -53,8 +54,10 @@ def test_gemini_runner_absent_from_defaults_and_registry() -> None:
         assert cap.runner != "gemini-agent"
 
 
-def test_antigravity_gemini_models_and_effort_levels_preserved() -> None:
+def test_antigravity_gemini_models_and_effort_levels_preserved(monkeypatch: pytest.MonkeyPatch) -> None:
     """Verifies Gemini models under antigravity-agent remain valid with effort levels."""
+    monkeypatch.setattr(antigravity_runner, "_DISCOVERY_CACHE", [])
+    monkeypatch.setattr(antigravity_runner.shutil, "which", lambda _cmd: None)
     agy_models = get_available_models_for_runner("antigravity-agent")
     expected_models = [
         "gemini-4-neon",

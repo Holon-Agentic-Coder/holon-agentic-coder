@@ -224,10 +224,6 @@ def resolve_carried_first(
     return outcome, undisposed(carried, run.recorder.all_dispositions), pending
 
 
-def _ci_is_green(deps: _CarriedPrePassDeps) -> bool:
-    return deps.probe_ci is not None and _ci_status_is_green(deps.probe_ci())
-
-
 def _resolved_head(outcome: ResolverOutcome | None, fallback_sha: str) -> tuple[str, bool]:
     if outcome is not None and outcome.pushed and outcome.head_sha:
         return outcome.head_sha, True
@@ -257,7 +253,7 @@ def _run_pre_iteration_carried_pass(
     run: CarriedPass,
     deps: _CarriedPrePassDeps,
 ) -> _CarriedPrePassResult:
-    if _is_sole_ci_finding(carried) and _ci_is_green(deps):
+    if _is_sole_ci_finding(carried) and deps.probe_ci is not None and _ci_status_is_green(deps.probe_ci()):
         return _clear_sole_ci_result(run, carried[0].id, "before resolver pass")
     existing = _active_blocked_on(run.context, run.target.head_sha)
     if existing is not None:
@@ -268,7 +264,7 @@ def _run_pre_iteration_carried_pass(
     delta_review.record_addressed_findings(run.context, carried)
     outcome, remaining, pending = resolve_carried_first(carried, action_ids, run)
     if outcome.error is None:
-        if _is_sole_ci_finding(remaining) and _ci_is_green(deps):
+        if _is_sole_ci_finding(remaining) and deps.probe_ci is not None and _ci_status_is_green(deps.probe_ci()):
             return _clear_sole_ci_result(run, remaining[0].id, "after resolver pass", outcome, pending)
         _clear_blocked_on(run.context)
         updated_sha, head_changed = _resolved_head(outcome, run.target.head_sha)

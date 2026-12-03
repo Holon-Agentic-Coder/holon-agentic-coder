@@ -347,9 +347,7 @@ def test_pre_pass_clears_sole_ci_finding_before_dispatch_and_removes_blocked_on(
         "reason": "clean tree",
     }
 
-    pre = _run_pre_iteration_carried_pass(
-        [CI_FINDING], {}, run, _CarriedPrePassDeps(probe_ci=lambda: GREEN_GITHUB_CI)
-    )
+    pre = _run_pre_iteration_carried_pass([CI_FINDING], {}, run, _CarriedPrePassDeps(probe_ci=lambda: GREEN_GITHUB_CI))
 
     assert calls == []
     assert pre.outcome is None

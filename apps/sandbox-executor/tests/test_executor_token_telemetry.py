@@ -1,0 +1,246 @@
+from __future__ import annotations
+
+import json
+import os
+import tempfile
+import unittest
+from typing import Any
+from unittest.mock import MagicMock, patch
+
+from sandbox_executor.calibration.actual_evidence import measured_tokens
+from sandbox_executor.entrypoint import executor
+from sandbox_executor.ledger import read_merged_rows
+from sandbox_executor.turns import AuthoringOutcome, TokenUsage, TurnResult
+
+from tests.executor_fixtures import VALID_NOTES, _cuts_branch, _validate_stub
+
+_TOKEN_ROW_KEYS = ("input_tokens", "output_tokens", "cached_tokens", "tokens")
+
+
+def _write_plan_ledger(repo_dir: str) -> None:
+    ledger_dir = os.path.join(repo_dir, "holon-knowledge/ledger")
+    os.makedirs(ledger_dir, exist_ok=True)
+    plan_row = {
+        "plan_id": "P-123",
+        "intent_branch": "I-456/_",
+        "entropy": 2.0,
+        "entropy_budget": 5.0,
+    }
+    with open(os.path.join(ledger_dir, "plans.jsonl"), "w", encoding="utf-8") as handle:
+        handle.write(json.dumps(plan_row) + "\n")
+
+
+def _make_git_runner_side_effect():
+    ok = MagicMock(returncode=0, stdout="OK", stderr="")
+
+    def side_effect(args: list[str], cwd: str | None = None, **_kwargs: Any) -> MagicMock:
+        if cwd and _cuts_branch(args):
+            _write_plan_ledger(cwd)
+        return ok
+
+    return side_effect
+
+
+def _make_runner() -> MagicMock:
+    runner = MagicMock()
+    runner.get_version.return_value = "1.0.0"
+    runner.uses_stdin = False
+    runner.build_cmd.return_value = ["agy", "--model", "gemini-4-neon", "prompt"]
+    return runner
+
+
+def _summary_rows(repo_dir: str) -> list[dict[str, Any]]:
+    ledger_path = os.path.join(repo_dir, "holon-knowledge/ledger/executions.jsonl")
+    return [row for row in read_merged_rows(ledger_path) if row.get("entry_type") == "summary"]
+
+
+class TestExecutorTokenTelemetry(unittest.TestCase):
+    def _run_executor(
+        self,
+        tmp_dir: str,
+        *,
+        run_turn_side_effect: Any = None,
+        supervise_return: Any = None,
+    ) -> list[dict[str, Any]]:
+        runner = _make_runner()
+        with (
+            patch.dict(os.environ, {"HOLON_TARGET_WORKTREE": tmp_dir}),
+            patch("sandbox_executor.entrypoint.executor.workspace_mounted", return_value=True),
+            patch("sandbox_executor.entrypoint.executor.validate_mounted_workspace", new=_validate_stub),
+            patch("sandbox_executor.entrypoint.executor.get_runner", return_value=runner),
+            patch("sandbox_executor.entrypoint.executor.run_cmd", side_effect=_make_git_runner_side_effect()),
+            patch("sys.argv", ["executor.py", "I-456/P-123/_", "antigravity-agent", "gemini-4-neon"]),
+        ):
+            if supervise_return is not None:
+                with patch(
+                    "sandbox_executor.entrypoint.executor.supervise_authoring_turn",
+                    return_value=supervise_return,
+                ):
+                    executor.main()
+            else:
+                with patch(
+                    "sandbox_executor.entrypoint.executor.run_turn",
+                    side_effect=run_turn_side_effect,
+                ):
+                    executor.main()
+        return _summary_rows(tmp_dir)
+
+    def test_multi_turn_execution_records_aggregated_tokens_for_measured_tokens(self) -> None:
+        calls = 0
+
+        def fake_turn(_cmd: list[str], **kwargs: Any) -> TurnResult:
+            nonlocal calls
+            calls += 1
+            notes_path = kwargs["watch_path"]
+            os.makedirs(os.path.dirname(notes_path), exist_ok=True)
+            if calls == 1:
+                with open(notes_path, "w", encoding="utf-8") as handle:
+                    handle.write("# Execution Record: E-1\n\n## Summary\nPartial\n")
+                return TurnResult(
+                    returncode=0,
+                    elapsed_seconds=8.0,
+                    token_usage=TokenUsage(input_tokens=400, output_tokens=100, cached_tokens=60, total_tokens=500),
+                )
+            with open(notes_path, "w", encoding="utf-8") as handle:
+                handle.write(VALID_NOTES)
+            return TurnResult(
+                returncode=0,
+                elapsed_seconds=2.5,
+                token_usage=TokenUsage(input_tokens=150, output_tokens=50, cached_tokens=40, total_tokens=200),
+            )
+
+        with tempfile.TemporaryDirectory(prefix="sandbox_token_test_") as tmp_dir:
+            rows = self._run_executor(tmp_dir, run_turn_side_effect=fake_turn)
+
+        self.assertEqual(calls, 2)
+        self.assertEqual(len(rows), 1)
+        row = rows[0]
+        self.assertEqual(row["input_tokens"], 550)
+        self.assertEqual(row["output_tokens"], 150)
+        self.assertEqual(row["cached_tokens"], 100)
+        self.assertEqual(row["tokens"], 700)
+        self.assertEqual(measured_tokens([row]), 700)
+
+    def test_partial_token_usage_omits_none_fields_and_falls_back_in_measured_tokens(self) -> None:
+        def fake_turn(_cmd: list[str], **kwargs: Any) -> TurnResult:
+            notes_path = kwargs["watch_path"]
+            os.makedirs(os.path.dirname(notes_path), exist_ok=True)
+            with open(notes_path, "w", encoding="utf-8") as handle:
+                handle.write(VALID_NOTES)
+            return TurnResult(
+                returncode=0,
+                elapsed_seconds=3.0,
+                token_usage=TokenUsage(input_tokens=210, output_tokens=90, cached_tokens=None, total_tokens=None),
+            )
+
+        with tempfile.TemporaryDirectory(prefix="sandbox_token_test_") as tmp_dir:
+            rows = self._run_executor(tmp_dir, run_turn_side_effect=fake_turn)
+
+        self.assertEqual(len(rows), 1)
+        row = rows[0]
+        self.assertEqual(row["input_tokens"], 210)
+        self.assertEqual(row["output_tokens"], 90)
+        self.assertNotIn("cached_tokens", row)
+        self.assertNotIn("tokens", row)
+        self.assertEqual(measured_tokens([row]), 300)
+
+    def test_zero_token_counts_are_recorded_and_preserved_by_measured_tokens(self) -> None:
+        def fake_turn(_cmd: list[str], **kwargs: Any) -> TurnResult:
+            notes_path = kwargs["watch_path"]
+            os.makedirs(os.path.dirname(notes_path), exist_ok=True)
+            with open(notes_path, "w", encoding="utf-8") as handle:
+                handle.write(VALID_NOTES)
+            return TurnResult(
+                returncode=0,
+                elapsed_seconds=1.0,
+                token_usage=TokenUsage(input_tokens=0, output_tokens=0, cached_tokens=0, total_tokens=0),
+            )
+
+        with tempfile.TemporaryDirectory(prefix="sandbox_token_test_") as tmp_dir:
+            rows = self._run_executor(tmp_dir, run_turn_side_effect=fake_turn)
+
+        self.assertEqual(len(rows), 1)
+        row = rows[0]
+        for key in _TOKEN_ROW_KEYS:
+            self.assertEqual(row[key], 0)
+        self.assertEqual(measured_tokens([row]), 0)
+
+    def test_absent_token_usage_omits_all_token_keys(self) -> None:
+        def fake_turn(_cmd: list[str], **kwargs: Any) -> TurnResult:
+            notes_path = kwargs["watch_path"]
+            os.makedirs(os.path.dirname(notes_path), exist_ok=True)
+            with open(notes_path, "w", encoding="utf-8") as handle:
+                handle.write(VALID_NOTES)
+            return TurnResult(returncode=0, elapsed_seconds=1.5, token_usage=None)
+
+        with tempfile.TemporaryDirectory(prefix="sandbox_token_test_") as tmp_dir:
+            rows = self._run_executor(tmp_dir, run_turn_side_effect=fake_turn)
+
+        self.assertEqual(len(rows), 1)
+        row = rows[0]
+        for key in _TOKEN_ROW_KEYS:
+            self.assertNotIn(key, row)
+        self.assertIsNone(measured_tokens([row]))
+
+    def test_non_token_usage_mock_attribute_is_ignored_safely(self) -> None:
+        mocked_outcome = MagicMock()
+        mocked_outcome.first = TurnResult(returncode=0, stdout="OK", stderr="")
+        mocked_outcome.report = None
+        mocked_outcome.breach = None
+        mocked_outcome.follow_up = None
+        mocked_outcome.budget_failure = None
+        mocked_outcome.token_usage = MagicMock()
+
+        with tempfile.TemporaryDirectory(prefix="sandbox_token_test_") as tmp_dir:
+            rows = self._run_executor(tmp_dir, supervise_return=mocked_outcome)
+
+        self.assertEqual(len(rows), 1)
+        row = rows[0]
+        for key in _TOKEN_ROW_KEYS:
+            self.assertNotIn(key, row)
+        self.assertIsNone(measured_tokens([row]))
+
+    def test_recording_token_telemetry_preserves_append_only_ledger_prefix(self) -> None:
+        historical_line = json.dumps(
+            {
+                "entry_type": "summary",
+                "execution_id": "E-000-HIST",
+                "plan_branch": "I-000/P-000/_",
+                "status": "success",
+            }
+        )
+        outcome = AuthoringOutcome(
+            turns=[
+                TurnResult(
+                    returncode=0,
+                    elapsed_seconds=2.0,
+                    token_usage=TokenUsage(input_tokens=30, output_tokens=12, cached_tokens=5, total_tokens=42),
+                )
+            ]
+        )
+
+        with tempfile.TemporaryDirectory(prefix="sandbox_token_test_") as tmp_dir:
+            ledger_dir = os.path.join(tmp_dir, "holon-knowledge/ledger")
+            os.makedirs(ledger_dir, exist_ok=True)
+            ledger_path = os.path.join(ledger_dir, "executions.jsonl")
+            with open(ledger_path, "w", encoding="utf-8") as handle:
+                handle.write(historical_line + "\n")
+
+            self._run_executor(tmp_dir, supervise_return=outcome)
+
+            with open(ledger_path, encoding="utf-8") as handle:
+                lines = handle.read().splitlines()
+
+            merged = _summary_rows(tmp_dir)
+
+        self.assertEqual(lines[0], historical_line)
+        self.assertEqual(len(merged), 2)
+        self.assertEqual(merged[0]["execution_id"], "E-000-HIST")
+        self.assertEqual(merged[1]["tokens"], 42)
+        self.assertEqual(merged[1]["input_tokens"], 30)
+        self.assertEqual(merged[1]["output_tokens"], 12)
+        self.assertEqual(merged[1]["cached_tokens"], 5)
+
+
+if __name__ == "__main__":
+    unittest.main()

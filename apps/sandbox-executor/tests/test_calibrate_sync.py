@@ -110,7 +110,9 @@ def run_stage(repos: SimpleNamespace, **kwargs: bool):
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr("sandbox_executor.flow.stages.calibrate.sync_before_calibration", lambda *_a, **_kw: None)
         mp.setattr("sandbox_executor.flow.stages.calibrate.run_calibrate", fake_calibrate)
-        mp.setattr("sandbox_executor.flow.stages.calibrate.check_final_head_ci", lambda *_a, **_kw: {"state": "success"})
+        mp.setattr(
+            "sandbox_executor.flow.stages.calibrate.check_final_head_ci", lambda *_a, **_kw: {"state": "success"}
+        )
         return ctx, run_calibrate_stage(ctx)
 
 

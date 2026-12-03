@@ -236,7 +236,9 @@ def test_probe_clear_auth_quota_and_model_errors_fail_immediately_without_retry(
     probe_env, monkeypatch, stderr, expected
 ):
     monkeypatch.setattr(preflight, "DEFAULT_RETRY_DELAY_SECONDS", 2.0)
-    runner_fn, runner_calls = _constant_runner(subprocess.CompletedProcess(args=[], returncode=1, stdout="", stderr=stderr))
+    runner_fn, runner_calls = _constant_runner(
+        subprocess.CompletedProcess(args=[], returncode=1, stdout="", stderr=stderr)
+    )
     sleeps = _patch_preflight_sleep(monkeypatch)
 
     res = run_preflight_probe("antigravity-agent", "m", timeout=5, runner_fn=runner_fn)

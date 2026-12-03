@@ -146,9 +146,7 @@ def _run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, scenario: Scenario, ct
     monkeypatch.setattr("sandbox_executor.flow.review.resolver.push_commit", scenario.push)
     monkeypatch.setattr("sandbox_executor.flow.review.fixed_run_failures.gh_detail_lookup", scenario.detail_lookup)
     monkeypatch.setattr("sandbox_executor.flow.review.fixed_run_failures.gh_failed_log_lookup", scenario.log_lookup)
-    monkeypatch.setattr(
-        "sandbox_executor.flow.review.loop._commit_pending_ledger_rows", lambda *_args, **_kwargs: None
-    )
+    monkeypatch.setattr("sandbox_executor.flow.review.loop._commit_pending_ledger_rows", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(
         "sandbox_executor.flow.review.sync_points.sync_review_head",
         lambda *_args, **_kwargs: SyncResult("unchanged", "", "", ""),

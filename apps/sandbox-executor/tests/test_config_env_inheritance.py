@@ -87,7 +87,9 @@ def test_main_resolves_once_and_fills_the_process_environment(token_layers, caps
 
 
 @pytest.mark.parametrize("role", ROLES)
-def test_every_role_container_inherits_the_layers_through_the_env_file(token_layers, role, tmp_path, capsys, monkeypatch):
+def test_every_role_container_inherits_the_layers_through_the_env_file(
+    token_layers, role, tmp_path, capsys, monkeypatch
+):
     cli.resolve_layered_configuration()
     intent_file = write(tmp_path / "intent.json", "{}")
     options = {"intent_file": str(intent_file)} if role == "intent-creator" else {}

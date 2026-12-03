@@ -30,6 +30,9 @@ _TOOL_CALL_ROW_KEYS = ("tool_call_count", "tool_call_failure_count")
 class _FakeRunner:
     uses_stdin = False
 
+    def validate(self) -> None:
+        return None
+
     def get_version(self) -> str:
         return "1.0.0"
 
@@ -410,18 +413,16 @@ class TestTurnToolCallTelemetry:
         assert parse_tool_call_stats(line) == expected
 
     def test_parse_tool_call_stats_kv_partial_zero_and_latest_wins(self) -> None:
-        assert parse_tool_call_stats(
-            "", "summary tool_call_count=11 tool_call_failure_count=2"
-        ) == ToolCallStats(tool_call_count=11, tool_call_failure_count=2)
+        assert parse_tool_call_stats("", "summary tool_call_count=11 tool_call_failure_count=2") == ToolCallStats(
+            tool_call_count=11, tool_call_failure_count=2
+        )
         assert parse_tool_call_stats("metrics: tool_calls: 4, failed_tool_calls: 0") == ToolCallStats(
             tool_call_count=4, tool_call_failure_count=0
         )
         assert parse_tool_call_stats('{"tool_call_count":0}') == ToolCallStats(
             tool_call_count=0, tool_call_failure_count=None
         )
-        assert parse_tool_call_stats("tool_errors=0") == ToolCallStats(
-            tool_call_count=None, tool_call_failure_count=0
-        )
+        assert parse_tool_call_stats("tool_errors=0") == ToolCallStats(tool_call_count=None, tool_call_failure_count=0)
 
         stdout = (
             '{"tool_call_count":2,"tool_call_failure_count":1}\n{"tool_call_count":5,"tool_call_failure_count":2}\n'

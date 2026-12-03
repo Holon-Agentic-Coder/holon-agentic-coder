@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
-from unittest.mock import MagicMock, patch
 
+import pytest
 from sandbox_executor.flow import FlowContext
 from sandbox_executor.flow.github.ci_wait import CiWaitPolicy
 from sandbox_executor.flow.review import ci_inspection
@@ -32,22 +33,43 @@ class _TestGate:
         return self.needs_registration
 
 
+class _CallRecorder:
+    def __init__(self, return_value: Any = None) -> None:
+        self.return_value = return_value
+        self.calls: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
+
+    def __call__(self, *args: Any, **kwargs: Any) -> Any:
+        self.calls.append((args, kwargs))
+        return self.return_value
+
+
+class _FakeIterationTimer:
+    def __init__(self) -> None:
+        self.credits: list[float] = []
+
+    def remaining_capped(self, *_args: Any, **_kwargs: Any) -> float:
+        return 7.0
+
+    def credit(self, seconds: float) -> None:
+        self.credits.append(seconds)
+
+
 def _inputs(ci: dict[str, Any], **kwargs: Any) -> CiInspectionInputs:
     base: dict[str, Any] = {
         "repo_dir": "/repo",
         "review_target": "feature",
         "proxy_env": {},
-        "github": MagicMock(available=True),
+        "github": SimpleNamespace(available=True),
         "test_gate": _TestGate(),
         "ci_policy": CiWaitPolicy(60.0, 1.0, clock=lambda: 0.0, sleep=lambda _s: None),
         "probe_ci": lambda: dict(ci),
-        "wait_registration": MagicMock(),
+        "wait_registration": _CallRecorder(),
         "pr_allowed": True,
         "ci_registration_timeout": 30.0,
         "ci_poll_interval": 1.0,
         "clock": lambda: 0.0,
         "sleep": lambda _s: None,
-        "iteration_timer": MagicMock(remaining_capped=MagicMock(return_value=7.0)),
+        "iteration_timer": _FakeIterationTimer(),
     }
     return CiInspectionInputs(**{**base, **kwargs})
 
@@ -57,7 +79,7 @@ def _ctx(tmp_path: Path) -> FlowContext:
 
 
 def test_reviewer_objected_probes_once_and_reports_only_a_failure(tmp_path):
-    stale = MagicMock()
+    stale = object()
     pending = inspect_ci(_inputs(PENDING, reviewer_objected=True, ci_wait=stale), _ctx(tmp_path))
     assert (pending.ci_green, pending.ci_finding, pending.decides, pending.ci_wait) == (None, False, True, stale)
 
@@ -65,57 +87,61 @@ def test_reviewer_objected_probes_once_and_reports_only_a_failure(tmp_path):
     assert (red.ci_green, red.ci_finding, red.ci_wait, red.tests_not_measured) == (False, True, None, False)
 
 
-def test_post_review_gate_waits_for_registration_and_credits_the_settle_wait(tmp_path):
-    waited = MagicMock(waited_seconds=12.0, exhausted=True)
+def test_post_review_gate_waits_for_registration_and_credits_the_settle_wait(tmp_path, monkeypatch: pytest.MonkeyPatch):
+    waited = SimpleNamespace(waited_seconds=12.0, exhausted=True)
     inputs = _inputs(PENDING, test_gate=_TestGate(needs_registration=True))
-    with patch.object(ci_inspection, "settle_pending_ci", return_value=(dict(GREEN), waited)) as settle:
-        result = inspect_ci(inputs, _ctx(tmp_path))
+    settle = _CallRecorder((dict(GREEN), waited))
+    monkeypatch.setattr(ci_inspection, "settle_pending_ci", settle)
+    result = inspect_ci(inputs, _ctx(tmp_path))
 
-    inputs.wait_registration.assert_called_once()
-    assert inputs.wait_registration.call_args.args[4] == 7.0  # Capped by the iteration timer.
-    settle.assert_called_once()
-    inputs.iteration_timer.credit.assert_called_once_with(12.0)
+    assert len(inputs.wait_registration.calls) == 1
+    assert inputs.wait_registration.calls[0][0][4] == 7.0
+    assert len(settle.calls) == 1
+    assert inputs.iteration_timer.credits == [12.0]
     assert (result.ci_green, result.ci_finding, result.ci_wait, result.decides) == (True, False, waited, True)
 
 
 def test_post_review_gate_without_a_wait_credits_nothing_and_drops_a_stale_wait(tmp_path):
-    inputs = _inputs(RED, ci_wait=MagicMock())
+    inputs = _inputs(RED, ci_wait=object())
     result = inspect_ci(inputs, _ctx(tmp_path))
 
-    inputs.wait_registration.assert_not_called()
-    inputs.iteration_timer.credit.assert_called_once_with(0.0)
+    assert inputs.wait_registration.calls == []
+    assert inputs.iteration_timer.credits == [0.0]
     assert (result.ci_green, result.ci_finding, result.ci_wait) == (False, True, None)
 
 
-def test_a_deferred_gate_probes_pending_ci_once_without_settling_it(tmp_path):
-    inputs = _inputs(PENDING, defer_ci_settle=True, ci_wait=MagicMock())
-    with patch.object(ci_inspection, "settle_pending_ci") as settle:
-        result = inspect_ci(inputs, _ctx(tmp_path))
+def test_a_deferred_gate_probes_pending_ci_once_without_settling_it(tmp_path, monkeypatch: pytest.MonkeyPatch):
+    inputs = _inputs(PENDING, defer_ci_settle=True, ci_wait=object())
+    settle = _CallRecorder()
+    monkeypatch.setattr(ci_inspection, "settle_pending_ci", settle)
+    result = inspect_ci(inputs, _ctx(tmp_path))
 
-    settle.assert_not_called()
-    inputs.wait_registration.assert_not_called()
-    inputs.iteration_timer.credit.assert_not_called()
+    assert settle.calls == []
+    assert inputs.wait_registration.calls == []
+    assert inputs.iteration_timer.credits == []
     assert (result.ci_green, result.ci_finding, result.decides) == (None, False, True)
     assert result.ci_status["pending"] == 1
     assert result.ci_wait is inputs.ci_wait
 
 
-def test_a_deferred_gate_skips_the_registration_wait(tmp_path):
+def test_a_deferred_gate_skips_the_registration_wait(tmp_path, monkeypatch: pytest.MonkeyPatch):
     inputs = _inputs(PENDING, defer_ci_settle=True, test_gate=_TestGate(needs_registration=True))
-    with patch.object(ci_inspection, "settle_pending_ci") as settle:
-        result = inspect_ci(inputs, _ctx(tmp_path))
+    settle = _CallRecorder()
+    monkeypatch.setattr(ci_inspection, "settle_pending_ci", settle)
+    result = inspect_ci(inputs, _ctx(tmp_path))
 
-    settle.assert_not_called()
-    inputs.wait_registration.assert_not_called()
+    assert settle.calls == []
+    assert inputs.wait_registration.calls == []
     assert result.ci_wait is None
 
 
-def test_an_undeferred_gate_still_settles_pending_ci(tmp_path):
+def test_an_undeferred_gate_still_settles_pending_ci(tmp_path, monkeypatch: pytest.MonkeyPatch):
     inputs = _inputs(PENDING)
-    with patch.object(ci_inspection, "settle_pending_ci", return_value=(dict(GREEN), None)) as settle:
-        result = inspect_ci(inputs, _ctx(tmp_path))
+    settle = _CallRecorder((dict(GREEN), None))
+    monkeypatch.setattr(ci_inspection, "settle_pending_ci", settle)
+    result = inspect_ci(inputs, _ctx(tmp_path))
 
-    settle.assert_called_once()
+    assert len(settle.calls) == 1
     assert (result.ci_green, result.ci_finding) == (True, False)
 
 
@@ -134,7 +160,7 @@ def test_fallback_on_a_dirty_merge_still_reports_ci(tmp_path):
     inputs = _inputs(RED, is_dirty=True)
     result = inspect_ci(inputs, _ctx(tmp_path))
 
-    inputs.iteration_timer.credit.assert_not_called()
+    assert inputs.iteration_timer.credits == []
     assert (result.ci_green, result.ci_finding, result.decides) == (False, True, True)
 
 
@@ -146,10 +172,10 @@ def test_fallback_counts_failed_local_tests(tmp_path):
 def test_the_noise_rerun_seams_default_to_none_and_change_nothing(tmp_path):
     inputs = _inputs(RED)
     assert inputs.detail_lookup is None and inputs.rerun_failed is None
-    seamed = _inputs(RED, detail_lookup=MagicMock(), rerun_failed=MagicMock())
+    seamed = _inputs(RED, detail_lookup=_CallRecorder(), rerun_failed=_CallRecorder())
     assert inspect_ci(seamed, _ctx(tmp_path)) == inspect_ci(inputs, _ctx(tmp_path))
-    seamed.detail_lookup.assert_not_called()
-    seamed.rerun_failed.assert_not_called()
+    assert seamed.detail_lookup.calls == []
+    assert seamed.rerun_failed.calls == []
 
 
 def test_a_settled_pipeline_counts_one_run_per_head_and_run_id(tmp_path):

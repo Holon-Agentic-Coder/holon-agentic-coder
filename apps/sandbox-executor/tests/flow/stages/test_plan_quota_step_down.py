@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from pathlib import Path
 from typing import Any
-from unittest.mock import patch
 
 import pytest
 from sandbox_executor.flow import StageStatus, run_intent_stage, run_plan_stage
@@ -95,25 +94,28 @@ def _failure(stage: PlanStage, error: str):
     return _stage_failure(stage.context, FlowStage.PLAN, stage.start_time, error)
 
 
-def _dispatch_with(stage: PlanStage, outcomes: list[Any]):
+def _dispatch_with(stage: PlanStage, outcomes: list[Any], monkeypatch: pytest.MonkeyPatch):
     models: list[str] = []
+    snapshot_calls = 0
 
     def dispatch() -> Any:
         models.append(stage.context.model)
         outcome = outcomes.pop(0)
         return _failure(stage, outcome) if isinstance(outcome, str) else outcome
 
-    with (
-        patch.object(stage, "dispatch_planner", side_effect=dispatch),
-        patch.object(stage, "snapshot_existing_plans", return_value=None) as snapshot,
-    ):
-        result = stage.dispatch_with_step_down()
-    return result, models, snapshot.call_count
+    def record_snapshot() -> None:
+        nonlocal snapshot_calls
+        snapshot_calls += 1
+
+    monkeypatch.setattr(stage, "dispatch_planner", dispatch)
+    monkeypatch.setattr(stage, "snapshot_existing_plans", record_snapshot)
+    result = stage.dispatch_with_step_down()
+    return result, models, snapshot_calls
 
 
-def test_a_rung_in_model_cooldown_is_skipped(stage: PlanStage):
+def test_a_rung_in_model_cooldown_is_skipped(stage: PlanStage, monkeypatch: pytest.MonkeyPatch):
     record_model_cooldown("claude-agent", "claude-sonnet-4-6", "quota", ttl_seconds=600.0)
-    result, models, snapshots = _dispatch_with(stage, [QUOTA_ERROR, None])
+    result, models, snapshots = _dispatch_with(stage, [QUOTA_ERROR, None], monkeypatch)
 
     assert result is None
     assert models == ["claude-opus-5-5", "claude-haiku-4-5"]
@@ -121,8 +123,10 @@ def test_a_rung_in_model_cooldown_is_skipped(stage: PlanStage):
     assert snapshots == 1
 
 
-def test_a_non_quota_failure_neither_steps_down_nor_parks(stage: PlanStage):
-    result, models, snapshots = _dispatch_with(stage, ["Plan stage failed: boom (planner agent exited with code 1)"])
+def test_a_non_quota_failure_neither_steps_down_nor_parks(stage: PlanStage, monkeypatch: pytest.MonkeyPatch):
+    result, models, snapshots = _dispatch_with(
+        stage, ["Plan stage failed: boom (planner agent exited with code 1)"], monkeypatch
+    )
 
     assert result is not None
     assert models == ["claude-opus-5-5"]
@@ -131,9 +135,9 @@ def test_a_non_quota_failure_neither_steps_down_nor_parks(stage: PlanStage):
     assert snapshots == 0
 
 
-def test_the_last_rung_parks_without_a_retry(stage: PlanStage):
+def test_the_last_rung_parks_without_a_retry(stage: PlanStage, monkeypatch: pytest.MonkeyPatch):
     stage.context.model = "claude-haiku-4-5"
-    result, models, _snapshots = _dispatch_with(stage, [QUOTA_ERROR])
+    result, models, _snapshots = _dispatch_with(stage, [QUOTA_ERROR], monkeypatch)
 
     assert result is not None
     assert models == ["claude-haiku-4-5"]

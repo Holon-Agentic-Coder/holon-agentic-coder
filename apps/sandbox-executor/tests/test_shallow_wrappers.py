@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import textwrap
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -253,6 +254,78 @@ def test_non_directory_root_exits_nonzero_with_stderr_error(tmp_path: Path, caps
     assert str(file_path) in captured.err
     with pytest.raises(NotADirectoryError):
         check_shallow_wrappers.scan_directory(file_path)
+
+
+def test_scan_directories_aggregates_roots_skips_missing_and_deduplicates(tmp_path: Path) -> None:
+    src_root = tmp_path / "src"
+    scripts_root = tmp_path / "scripts"
+    nested_root = src_root / "nested"
+    nested_root.mkdir(parents=True)
+    scripts_root.mkdir(parents=True)
+    (nested_root / "a.py").write_text("def wrap_a(x):\n    return helper(x)\n", encoding="utf-8")
+    (scripts_root / "b.py").write_text("def wrap_b(x):\n    return helper(x)\n", encoding="utf-8")
+    absent_root = tmp_path / "integration_test"
+
+    report = check_shallow_wrappers.evaluate_ratchet(
+        (src_root, nested_root, scripts_root, absent_root),
+        max_count=5,
+        max_ratio=1.0,
+        base_root=tmp_path,
+        skip_missing=True,
+    )
+
+    assert report.files_scanned == 2
+    assert report.total_functions == 2
+    assert report.wrapper_count == 2
+    assert [(finding.path, finding.name) for finding in report.wrappers] == [
+        ("src/nested/a.py", "wrap_a"),
+        ("scripts/b.py", "wrap_b"),
+    ]
+
+
+def test_scan_directories_raises_on_missing_or_non_directory_root(tmp_path: Path) -> None:
+    missing = tmp_path / "missing"
+    file_root = tmp_path / "not_a_dir.py"
+    file_root.write_text("x = 1\n", encoding="utf-8")
+
+    with pytest.raises(FileNotFoundError):
+        check_shallow_wrappers.scan_directories((missing,), skip_missing=False)
+    with pytest.raises(NotADirectoryError):
+        check_shallow_wrappers.scan_directories((file_root,), skip_missing=True)
+
+
+def test_cli_accepts_repeatable_root_flags(tmp_path: Path, capsys) -> None:
+    first = tmp_path / "first"
+    second = tmp_path / "second"
+    first.mkdir()
+    second.mkdir()
+    (first / "one.py").write_text("def wrap_one(x):\n    return target(x)\n", encoding="utf-8")
+    (second / "two.py").write_text("def wrap_two(x):\n    return target(x)\n", encoding="utf-8")
+
+    exit_code = check_shallow_wrappers.main(
+        ["--root", str(first), "--root", str(second), "--max-count", "2", "--max-ratio", "1.0", "--json"]
+    )
+
+    payload = json.loads(capsys.readouterr().out)
+    assert exit_code == 0
+    assert payload["files_scanned"] == 2
+    assert payload["wrapper_count"] == 2
+    assert [entry["name"] for entry in payload["wrappers"]] == ["wrap_one", "wrap_two"]
+
+
+def test_default_roots_ceilings_and_pyproject_lint_wiring() -> None:
+    repo_root = check_shallow_wrappers.REPO_ROOT
+    assert (
+        repo_root / "apps" / "sandbox-executor" / "src",
+        repo_root / "scripts",
+        repo_root / "integration_test",
+    ) == check_shallow_wrappers.DEFAULT_SCAN_ROOTS
+    assert check_shallow_wrappers.DEFAULT_MAX_WRAPPER_COUNT <= 333
+    assert check_shallow_wrappers.DEFAULT_MAX_WRAPPER_RATIO <= 0.0850
+
+    pyproject = tomllib.loads((repo_root / "pyproject.toml").read_text(encoding="utf-8"))
+    lint_command = pyproject["tool"]["taskipy"]["tasks"]["lint"]
+    assert "python scripts/check_shallow_wrappers.py" in lint_command
 
 
 def test_current_sandbox_executor_tree_passes_ratchet_and_private_cooldown_wrappers_removed() -> None:

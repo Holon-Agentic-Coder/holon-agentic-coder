@@ -12,7 +12,6 @@ from collections.abc import Callable
 from functools import partial
 from pathlib import Path
 from typing import Any
-from unittest.mock import patch
 
 import pytest
 from sandbox_executor.entrypoint import executor
@@ -278,7 +277,7 @@ def stage_context(repo: Path) -> FlowContext:
     return ctx
 
 
-def run_stage_with(repo: Path, executor_commits: Any) -> FlowContext:
+def run_stage_with(repo: Path, executor_commits: Any, monkeypatch: pytest.MonkeyPatch) -> FlowContext:
     """Run Stage 3 with a fake executor that commits on a new execution branch and exits 1."""
     ctx = stage_context(repo)
 
@@ -286,13 +285,11 @@ def run_stage_with(repo: Path, executor_commits: Any) -> FlowContext:
         executor_commits(repo)
         return 1
 
-    with (
-        patch("sandbox_executor.flow.stages.execute.at_stage_boundary", return_value=None),
-        patch("sandbox_executor.flow.stages.execute.fetch_base"),
-        patch("sandbox_executor.flow.stages.execute._plan_budget_decision", return_value=None),
-        patch("sandbox_executor.flow.stages.execute._dispatch_role", side_effect=dispatch),
-    ):
-        result = run_execute_stage(ctx)
+    monkeypatch.setattr("sandbox_executor.flow.stages.execute.at_stage_boundary", lambda *_a, **_k: None)
+    monkeypatch.setattr("sandbox_executor.flow.stages.execute.fetch_base", lambda *_a, **_k: None)
+    monkeypatch.setattr("sandbox_executor.flow.stages.execute._plan_budget_decision", lambda *_a, **_k: None)
+    monkeypatch.setattr("sandbox_executor.flow.stages.execute._dispatch_role", dispatch)
+    result = run_execute_stage(ctx)
     assert result.status == StageStatus.FAILED
     git(repo, "checkout", "-q", "main")
     return ctx
@@ -308,15 +305,17 @@ def fail_with_row(repo: Path) -> None:
     commit_file(repo, LEDGER, failure_row("E-200-claude-agent-claude-opus-5-5", "0" * 40), "failure row")
 
 
-def test_an_attempt_that_fails_before_its_row_leaves_no_pushed_branch(host: Path) -> None:
-    ctx = run_stage_with(host, crash_before_row)
+def test_an_attempt_that_fails_before_its_row_leaves_no_pushed_branch(
+    host: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ctx = run_stage_with(host, crash_before_row, monkeypatch)
     assert git(host, "ls-remote", "origin", f"refs/heads/{NEW_EXEC}") == ""
-    assert git(host, "rev-parse", "--verify", f"refs/heads/{NEW_EXEC}")  # kept local for the human
+    assert git(host, "rev-parse", "--verify", f"refs/heads/{NEW_EXEC}")
     held = f"Stage 3: execution branch '{NEW_EXEC}' has no ledger row; kept local and not pushed."
     assert any(line.endswith(held) for line in ctx.logs)
 
 
-def test_an_attempt_that_records_its_row_is_pushed(host: Path) -> None:
-    ctx = run_stage_with(host, fail_with_row)
+def test_an_attempt_that_records_its_row_is_pushed(host: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    ctx = run_stage_with(host, fail_with_row, monkeypatch)
     assert git(host, "ls-remote", "origin", f"refs/heads/{NEW_EXEC}") != ""
     assert not any("has no ledger row" in line for line in ctx.logs)

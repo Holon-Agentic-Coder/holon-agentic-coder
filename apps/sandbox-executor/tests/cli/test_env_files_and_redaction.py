@@ -5,7 +5,6 @@ import shutil
 import stat
 import subprocess
 import time
-from unittest.mock import MagicMock
 
 import pytest
 from sandbox_executor import cli
@@ -212,7 +211,7 @@ def test_unwritable_env_file_fails_closed_with_a_clear_error(leak_env, monkeypat
 
 @pytest.mark.parametrize(
     "outcome",
-    [MagicMock(returncode=3), KeyboardInterrupt(), RuntimeError("docker exploded")],
+    [subprocess.CompletedProcess([], 3), KeyboardInterrupt(), RuntimeError("docker exploded")],
     ids=["non-zero-exit", "keyboard-interrupt", "exception"],
 )
 def test_env_file_is_removed_however_the_run_ends(leak_env, monkeypatch, outcome):

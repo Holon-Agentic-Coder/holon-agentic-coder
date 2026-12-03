@@ -22,7 +22,7 @@ from sandbox_executor.ledger import (
 from sandbox_executor.ledger.fragments import PENDING_EXCLUDE_PATHSPEC
 from sandbox_executor.quota_park import rendered_quota_cause
 from sandbox_executor.redaction import redact_agent_secrets
-from sandbox_executor.turns import AuthoringOutcome, TokenUsage
+from sandbox_executor.turns import AuthoringOutcome, TokenUsage, ToolCallStats
 
 _DEFAULT_ACTION_ORIGIN = "initial_implementation"
 _FAILURE_REASON_DIFF_UNVERIFIED = "diff_unverified"
@@ -218,6 +218,16 @@ def _token_usage_fields(usage: TokenUsage | None) -> dict[str, int]:
     return {key: value for key, value in pairs if value is not None}
 
 
+def _tool_call_stats_fields(stats: ToolCallStats | None) -> dict[str, int]:
+    if not isinstance(stats, ToolCallStats):
+        return {}
+    pairs = (
+        ("tool_call_count", stats.tool_call_count),
+        ("tool_call_failure_count", stats.tool_call_failure_count),
+    )
+    return {key: value for key, value in pairs if value is not None}
+
+
 class OutcomeSteps:
     def record_ledger(self) -> None:
         self.exec_entry = self._summary_row()
@@ -255,6 +265,7 @@ class OutcomeSteps:
         }
         exec_entry.update(self.test_fields)
         exec_entry.update(_token_usage_fields(getattr(self, "token_usage", None)))
+        exec_entry.update(_tool_call_stats_fields(getattr(self, "tool_call_stats", None)))
         if self.failure_reason:
             exec_entry["failure_reason"] = self.failure_reason
         if self.salvaged_head:

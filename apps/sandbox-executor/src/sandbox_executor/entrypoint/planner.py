@@ -88,7 +88,7 @@ def run_cmd(
     return result
 
 
-def get_file_structure(root_dir, max_depth=3):
+def get_file_structure(root_dir: str, max_depth: int = 3) -> str:
     lines = []
     root_dir = os.path.abspath(root_dir)
     prefix_len = len(root_dir) + 1
@@ -116,7 +116,7 @@ def get_file_structure(root_dir, max_depth=3):
 
 
 # why: the plan validator's parser, so plans.jsonl and holon flow never read different numbers from one plan
-def parse_metrics(content):
+def parse_metrics(content: str) -> dict[str, float]:
     return artefacts.plan_metrics(content)
 
 
@@ -272,7 +272,7 @@ def _quota_stop_of(outcome: AuthoringOutcome) -> str | None:
     return f"the planner agent exited with code {result.returncode} ({cause})" if cause else None
 
 
-def main():  # noqa: C901, PLR0912, PLR0915
+def main() -> None:  # noqa: C901, PLR0912, PLR0915
     if len(sys.argv) < 4:
         print("Usage: planner.py <intent_branch> <agent_name> <model_name>")
         sys.exit(1)

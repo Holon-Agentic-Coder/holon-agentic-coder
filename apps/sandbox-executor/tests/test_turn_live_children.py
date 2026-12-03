@@ -1,138 +1,142 @@
-import os
+import logging
 import signal
-import tempfile
-import unittest
+from pathlib import Path
 
+import pytest
 from sandbox_executor import turns
 from sandbox_executor.budgets import DEFAULT_TURN_SECONDS
 
 from tests.test_turn_supervisor import CHILD_PID, Harness, TickStream
 
+TEST_PID = CHILD_PID + 1
 
-class TestLiveChildGuard(unittest.TestCase):
-    TEST_PID = CHILD_PID + 1
 
-    def streamed_once(self, children):
-        # why: one streamed token arms the short stall window before waiting on a quiet, zero-CPU, non-exiting child
-        stream = TickStream()
-        h = Harness(exit_at=None, stdout=stream)
-        h.children = children
-        h.on_tick = lambda now: stream.feed(b"tok ") if now <= 1 else None
-        return h
+def _streamed_once(children: dict[int, str]) -> Harness:
+    # why: one streamed token arms the short stall window before waiting on a quiet, zero-CPU, non-exiting child
+    stream = TickStream()
+    h = Harness(exit_at=None, stdout=stream)
+    h.children = children
+    h.on_tick = lambda now: stream.feed(b"tok ") if now <= 1 else None
+    return h
 
-    def test_quiet_foreground_test_is_not_a_stall_but_is_bounded_by_the_turn_timeout(self):
-        h = self.streamed_once({self.TEST_PID: "uv run task test"})
+
+def test_quiet_foreground_test_is_not_a_stall_but_is_bounded_by_the_turn_timeout() -> None:
+    h = _streamed_once({TEST_PID: "uv run task test"})
+    result = h.run(turn=300, stall=90)
+    assert result.breach.budget_name == "stall"
+    assert result.breach.budget_seconds == 300
+    assert h.clock.now >= 300
+    assert h.clock.now < 330
+    assert h.signals == [(CHILD_PID, signal.SIGTERM)]
+
+
+def test_watched_turn_with_a_quiet_foreground_test_breaches_the_turn_budget(tmp_path: Path) -> None:
+    h = _streamed_once({TEST_PID: "uv run task test"})
+    result = h.run(turn=300, stall=90, watch_path=str(tmp_path / "notes.md"))
+    assert result.breach.budget_name == "turn"
+    assert h.clock.now >= 300
+    assert h.clock.now < 330
+
+
+def test_without_a_live_child_the_stall_still_fires_at_the_stall_window() -> None:
+    h = _streamed_once({})
+    result = h.run(turn=300, stall=90)
+    assert result.breach.budget_name == "stall"
+    assert result.breach.budget_seconds == 90
+    assert h.clock.now < 1 + 120
+
+
+def test_unlimited_turn_with_a_live_child_is_bounded_by_the_default_turn() -> None:
+    h = _streamed_once({TEST_PID: "uv run task test"})
+    result = h.run(turn=None, stall=90)
+    assert result.breach.budget_name == "stall"
+    assert result.breach.budget_seconds == DEFAULT_TURN_SECONDS
+    assert h.clock.now < DEFAULT_TURN_SECONDS + 30
+
+
+def test_breach_warning_names_the_live_command(caplog: pytest.LogCaptureFixture) -> None:
+    h = _streamed_once({TEST_PID: "uv run task test"})
+    with caplog.at_level(logging.WARNING, logger="sandbox_executor.turns"):
+        h.run(turn=300, stall=90)
+    messages = [record.getMessage() for record in caplog.records]
+    assert caplog.records
+    assert any("uv run task test" in line for line in messages), messages
+
+
+def test_failing_lister_does_not_fail_the_turn() -> None:
+    h = Harness(exit_at=5)
+
+    def broken(pid: int) -> dict[int, str]:
+        raise OSError("proc vanished")
+
+    h.child_lister = broken
+    result = h.run()
+    assert result.breach is None
+    assert result.background_commands == ()
+
+
+def test_command_left_running_after_exit_is_named_in_a_warning(caplog: pytest.LogCaptureFixture) -> None:
+    h = Harness(exit_at=5)
+    h.children = {CHILD_PID + 1: "uv run task test"}
+    with caplog.at_level(logging.WARNING, logger="sandbox_executor.turns"):
         result = h.run(turn=300, stall=90)
-        self.assertEqual(result.breach.budget_name, "stall")
-        self.assertEqual(result.breach.budget_seconds, 300)
-        self.assertGreaterEqual(h.clock.now, 300)
-        self.assertLess(h.clock.now, 330)
-        self.assertEqual(h.signals, [(CHILD_PID, signal.SIGTERM)])
-
-    def test_watched_turn_with_a_quiet_foreground_test_breaches_the_turn_budget(self):
-        h = self.streamed_once({self.TEST_PID: "uv run task test"})
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        result = h.run(turn=300, stall=90, watch_path=os.path.join(tmp.name, "notes.md"))
-        self.assertEqual(result.breach.budget_name, "turn")
-        self.assertGreaterEqual(h.clock.now, 300)
-        self.assertLess(h.clock.now, 330)
-
-    def test_without_a_live_child_the_stall_still_fires_at_the_stall_window(self):
-        h = self.streamed_once({})
-        result = h.run(turn=300, stall=90)
-        self.assertEqual(result.breach.budget_name, "stall")
-        self.assertEqual(result.breach.budget_seconds, 90)
-        self.assertLess(h.clock.now, 1 + 120)
-
-    def test_unlimited_turn_with_a_live_child_is_bounded_by_the_default_turn(self):
-        h = self.streamed_once({self.TEST_PID: "uv run task test"})
-        result = h.run(turn=None, stall=90)
-        self.assertEqual(result.breach.budget_name, "stall")
-        self.assertEqual(result.breach.budget_seconds, DEFAULT_TURN_SECONDS)
-        self.assertLess(h.clock.now, DEFAULT_TURN_SECONDS + 30)
-
-    def test_breach_warning_names_the_live_command(self):
-        h = self.streamed_once({self.TEST_PID: "uv run task test"})
-        with self.assertLogs("sandbox_executor.turns", "WARNING") as logs:
-            h.run(turn=300, stall=90)
-        self.assertTrue(any("uv run task test" in line for line in logs.output), logs.output)
-
-    def test_failing_lister_does_not_fail_the_turn(self):
-        h = Harness(exit_at=5)
-
-        def broken(pid):
-            raise OSError("proc vanished")
-
-        h.child_lister = broken
-        result = h.run()
-        self.assertIsNone(result.breach)
-        self.assertEqual(result.background_commands, ())
+    assert result.breach is None
+    assert result.returncode == 0
+    assert result.background_commands == ("uv run task test",)
+    assert caplog.records
+    messages = [record.getMessage() for record in caplog.records]
+    warnings = [line for line in messages if "uv run task test" in line]
+    assert warnings, messages
+    assert "background" in warnings[0]
+    assert "stall" not in warnings[0]
+    assert h.signals == []
 
 
-class TestBackgroundCommandWarning(unittest.TestCase):
-    def test_command_left_running_after_exit_is_named_in_a_warning(self):
-        h = Harness(exit_at=5)
-        h.children = {CHILD_PID + 1: "uv run task test"}
-        with self.assertLogs("sandbox_executor.turns", "WARNING") as logs:
-            result = h.run(turn=300, stall=90)
-        self.assertIsNone(result.breach)
-        self.assertEqual(result.returncode, 0)
-        self.assertEqual(result.background_commands, ("uv run task test",))
-        warnings = [line for line in logs.output if "uv run task test" in line]
-        self.assertTrue(warnings, logs.output)
-        self.assertIn("background", warnings[0])
-        self.assertNotIn("stall", warnings[0])
-        self.assertEqual(h.signals, [])
-
-    def test_clean_exit_without_leftovers_records_no_background_commands(self):
-        h = Harness(exit_at=5)
-        self.assertEqual(h.run().background_commands, ())
+def test_clean_exit_without_leftovers_records_no_background_commands() -> None:
+    h = Harness(exit_at=5)
+    assert h.run().background_commands == ()
 
 
-class TestDescendantCommands(unittest.TestCase):
-    def test_process_command_reads_proc_cmdline(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        os.makedirs(os.path.join(tmp.name, "77"))
-        with open(os.path.join(tmp.name, "77", "cmdline"), "wb") as f:
-            f.write(b"uv\0run\0task\0test\0")
-        os.makedirs(os.path.join(tmp.name, "79"))
-        with open(os.path.join(tmp.name, "79", "cmdline"), "wb") as f:
-            f.write(b"x" * 500 + b"\0")
-        self.assertEqual(turns.process_command(77, proc_root=tmp.name), "uv run task test")
-        self.assertIsNone(turns.process_command(78, proc_root=tmp.name))
-        self.assertEqual(len(turns.process_command(79, proc_root=tmp.name)), turns.COMMAND_DISPLAY_CHARS)
+def test_process_command_reads_proc_cmdline(tmp_path: Path) -> None:
+    (tmp_path / "77").mkdir()
+    (tmp_path / "77" / "cmdline").write_bytes(b"uv\0run\0task\0test\0")
+    (tmp_path / "79").mkdir()
+    (tmp_path / "79" / "cmdline").write_bytes(b"x" * 500 + b"\0")
+    assert turns.process_command(77, proc_root=str(tmp_path)) == "uv run task test"
+    assert turns.process_command(78, proc_root=str(tmp_path)) is None
+    assert len(turns.process_command(79, proc_root=str(tmp_path))) == turns.COMMAND_DISPLAY_CHARS
 
-    def test_descendant_commands_exclude_the_agent_and_unreadable_processes(self):
-        wrapper_pid = 100
-        agent_pid = 101
-        foreground_test_pid = 102
-        reparented_bg_pid = 103
-        exited_pid = 104
-        unrelated_pid = 200
-        table = {
-            wrapper_pid: (1, wrapper_pid, 1.0, 0.0),
-            agent_pid: (wrapper_pid, wrapper_pid, 1.0, 0.0),
-            foreground_test_pid: (agent_pid, wrapper_pid, 0.0, 0.0),
-            reparented_bg_pid: (1, wrapper_pid, 0.0, 0.0),
-            exited_pid: (agent_pid, wrapper_pid, 0.0, 0.0),
-            unrelated_pid: (1, unrelated_pid, 0.0, 0.0),
-        }
-        names = {wrapper_pid: "MainThread", agent_pid: "codex"}
-        commands = {
-            wrapper_pid: "node codex",
-            agent_pid: "codex",
-            foreground_test_pid: "uv run task test",
-            reparented_bg_pid: "sleep 30",
-            unrelated_pid: "other",
-        }
-        self.assertEqual(
-            turns.descendant_commands(wrapper_pid, lambda: table, name_of=names.get, command_of=commands.get),
-            {foreground_test_pid: "uv run task test", reparented_bg_pid: "sleep 30"},
-        )
-        self.assertIsNone(turns.descendant_commands(wrapper_pid, lambda: None))
 
-    def test_describe_commands_is_sorted_by_pid(self):
-        described = turns.describe_commands({9: "sleep 30", 3: "uv run task test"})
-        self.assertEqual(described, "uv run task test (pid 3); sleep 30 (pid 9)")
+def test_descendant_commands_exclude_the_agent_and_unreadable_processes() -> None:
+    wrapper_pid = 100
+    agent_pid = 101
+    foreground_test_pid = 102
+    reparented_bg_pid = 103
+    exited_pid = 104
+    unrelated_pid = 200
+    table = {
+        wrapper_pid: (1, wrapper_pid, 1.0, 0.0),
+        agent_pid: (wrapper_pid, wrapper_pid, 1.0, 0.0),
+        foreground_test_pid: (agent_pid, wrapper_pid, 0.0, 0.0),
+        reparented_bg_pid: (1, wrapper_pid, 0.0, 0.0),
+        exited_pid: (agent_pid, wrapper_pid, 0.0, 0.0),
+        unrelated_pid: (1, unrelated_pid, 0.0, 0.0),
+    }
+    names = {wrapper_pid: "MainThread", agent_pid: "codex"}
+    commands = {
+        wrapper_pid: "node codex",
+        agent_pid: "codex",
+        foreground_test_pid: "uv run task test",
+        reparented_bg_pid: "sleep 30",
+        unrelated_pid: "other",
+    }
+    assert turns.descendant_commands(wrapper_pid, lambda: table, name_of=names.get, command_of=commands.get) == {
+        foreground_test_pid: "uv run task test",
+        reparented_bg_pid: "sleep 30",
+    }
+    assert turns.descendant_commands(wrapper_pid, lambda: None) is None
+
+
+def test_describe_commands_is_sorted_by_pid() -> None:
+    described = turns.describe_commands({9: "sleep 30", 3: "uv run task test"})
+    assert described == "uv run task test (pid 3); sleep 30 (pid 9)"

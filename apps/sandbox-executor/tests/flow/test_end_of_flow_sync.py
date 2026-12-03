@@ -1,7 +1,6 @@
 from __future__ import annotations
 
-from unittest.mock import patch
-
+import pytest
 from sandbox_executor.cli.commands.flow import _report_review_outcome
 from sandbox_executor.flow import (
     EndOfFlowSeams,
@@ -25,6 +24,16 @@ _UNKNOWN = {"mergeable": "UNKNOWN", "merge_state_status": "UNKNOWN", "is_dirty":
 _MISSING = {"mergeable": "UNKNOWN", "merge_state_status": "MISSING_REF", "is_dirty": False}
 
 
+class _CallRecorder:
+    def __init__(self, return_value: object = None) -> None:
+        self.return_value = return_value
+        self.calls: list[tuple[tuple[object, ...], dict[str, object]]] = []
+
+    def __call__(self, *args: object, **kwargs: object) -> object:
+        self.calls.append((args, kwargs))
+        return self.return_value
+
+
 def _approved_review() -> StageResult:
     return StageResult(
         stage=FlowStage.REVIEW,
@@ -42,7 +51,7 @@ def _make_context(tmp_path) -> FlowContext:
     )
 
 
-def test_conflicting_pr_syncs_reenters_stages_4_and_5_and_completes(tmp_path):
+def test_conflicting_pr_syncs_reenters_stages_4_and_5_and_completes(tmp_path, monkeypatch):
     ctx = _make_context(tmp_path)
     cp_path = str(tmp_path / "checkpoint.json")
     verdicts = iter([_DIRTY, _CLEAN])
@@ -72,17 +81,13 @@ def test_conflicting_pr_syncs_reenters_stages_4_and_5_and_completes(tmp_path):
             resolver_tier="tier1",
         )
 
-    with (
-        patch("sandbox_executor.flow.pipeline.run_review_stage", side_effect=fake_review),
-        patch("sandbox_executor.flow.pipeline.run_calibrate_stage", side_effect=fake_calibrate),
-        patch(
-            "sandbox_executor.flow.end_of_flow_sync.check_pr_mergeability", side_effect=lambda *a, **k: next(verdicts)
-        ),
-        patch("sandbox_executor.flow.end_of_flow_sync._precheck_sync", return_value=None),
-        patch("sandbox_executor.flow.end_of_flow_sync.sync_with_target", side_effect=fake_sync),
-    ):
-        engine = PipelineEngine(ctx, from_stage="review", checkpoint_path=cp_path)
-        engine.run()
+    monkeypatch.setattr("sandbox_executor.flow.pipeline.run_review_stage", fake_review)
+    monkeypatch.setattr("sandbox_executor.flow.pipeline.run_calibrate_stage", fake_calibrate)
+    monkeypatch.setattr("sandbox_executor.flow.end_of_flow_sync.check_pr_mergeability", lambda *a, **k: next(verdicts))
+    monkeypatch.setattr("sandbox_executor.flow.end_of_flow_sync._precheck_sync", lambda *a, **k: None)
+    monkeypatch.setattr("sandbox_executor.flow.end_of_flow_sync.sync_with_target", fake_sync)
+    engine = PipelineEngine(ctx, from_stage="review", checkpoint_path=cp_path)
+    engine.run()
 
     assert review_calls == 2
     assert calibrate_calls == 2
@@ -94,7 +99,7 @@ def test_conflicting_pr_syncs_reenters_stages_4_and_5_and_completes(tmp_path):
     assert any("completed successfully" in line for line in ctx.logs)
 
 
-def test_conflicting_sync_blocked_never_logs_completed_successfully_and_saves_checkpoint(tmp_path):
+def test_conflicting_sync_blocked_never_logs_completed_successfully_and_saves_checkpoint(tmp_path, monkeypatch):
     ctx = _make_context(tmp_path)
     cp_path = str(tmp_path / "checkpoint.json")
     blocked_sync = SyncResult(
@@ -107,18 +112,16 @@ def test_conflicting_sync_blocked_never_logs_completed_successfully_and_saves_ch
         error="resolver could not resolve conflict",
     )
 
-    with (
-        patch("sandbox_executor.flow.pipeline.run_review_stage", return_value=_approved_review()),
-        patch(
-            "sandbox_executor.flow.pipeline.run_calibrate_stage",
-            return_value=StageResult(stage=FlowStage.CALIBRATE, status=StageStatus.SUCCESS),
-        ),
-        patch("sandbox_executor.flow.end_of_flow_sync.check_pr_mergeability", return_value=_DIRTY),
-        patch("sandbox_executor.flow.end_of_flow_sync._precheck_sync", return_value=None),
-        patch("sandbox_executor.flow.end_of_flow_sync.sync_with_target", return_value=blocked_sync),
-    ):
-        engine = PipelineEngine(ctx, from_stage="review", checkpoint_path=cp_path)
-        engine.run()
+    monkeypatch.setattr("sandbox_executor.flow.pipeline.run_review_stage", lambda *a, **k: _approved_review())
+    monkeypatch.setattr(
+        "sandbox_executor.flow.pipeline.run_calibrate_stage",
+        lambda *a, **k: StageResult(stage=FlowStage.CALIBRATE, status=StageStatus.SUCCESS),
+    )
+    monkeypatch.setattr("sandbox_executor.flow.end_of_flow_sync.check_pr_mergeability", lambda *a, **k: _DIRTY)
+    monkeypatch.setattr("sandbox_executor.flow.end_of_flow_sync._precheck_sync", lambda *a, **k: None)
+    monkeypatch.setattr("sandbox_executor.flow.end_of_flow_sync.sync_with_target", lambda *a, **k: blocked_sync)
+    engine = PipelineEngine(ctx, from_stage="review", checkpoint_path=cp_path)
+    engine.run()
 
     assert not any("completed successfully" in line for line in ctx.logs)
     assert any("Pipeline blocked at end-of-flow sync" in line for line in ctx.logs)
@@ -130,7 +133,7 @@ def test_conflicting_sync_blocked_never_logs_completed_successfully_and_saves_ch
     assert loaded.context.stage_results["calibrate"].status == StageStatus.FAILED
 
 
-def test_reentered_review_not_approved_blocks_without_completed_successfully(tmp_path):
+def test_reentered_review_not_approved_blocks_without_completed_successfully(tmp_path, monkeypatch):
     ctx = _make_context(tmp_path)
     cp_path = str(tmp_path / "checkpoint.json")
     reviews = iter(
@@ -141,25 +144,23 @@ def test_reentered_review_not_approved_blocks_without_completed_successfully(tmp
     )
     merged = SyncResult(status="merged", head_before="a", head_after="b", target_sha="t")
 
-    with (
-        patch("sandbox_executor.flow.pipeline.run_review_stage", side_effect=lambda _: next(reviews)),
-        patch(
-            "sandbox_executor.flow.pipeline.run_calibrate_stage",
-            return_value=StageResult(stage=FlowStage.CALIBRATE, status=StageStatus.SUCCESS),
-        ),
-        patch("sandbox_executor.flow.end_of_flow_sync.check_pr_mergeability", return_value=_DIRTY),
-        patch("sandbox_executor.flow.end_of_flow_sync._precheck_sync", return_value=None),
-        patch("sandbox_executor.flow.end_of_flow_sync.sync_with_target", return_value=merged),
-    ):
-        engine = PipelineEngine(ctx, from_stage="review", checkpoint_path=cp_path)
-        engine.run()
+    monkeypatch.setattr("sandbox_executor.flow.pipeline.run_review_stage", lambda _: next(reviews))
+    monkeypatch.setattr(
+        "sandbox_executor.flow.pipeline.run_calibrate_stage",
+        lambda *a, **k: StageResult(stage=FlowStage.CALIBRATE, status=StageStatus.SUCCESS),
+    )
+    monkeypatch.setattr("sandbox_executor.flow.end_of_flow_sync.check_pr_mergeability", lambda *a, **k: _DIRTY)
+    monkeypatch.setattr("sandbox_executor.flow.end_of_flow_sync._precheck_sync", lambda *a, **k: None)
+    monkeypatch.setattr("sandbox_executor.flow.end_of_flow_sync.sync_with_target", lambda *a, **k: merged)
+    engine = PipelineEngine(ctx, from_stage="review", checkpoint_path=cp_path)
+    engine.run()
 
     assert not any("completed successfully" in line for line in ctx.logs)
     assert ctx.stage_results["calibrate"].status == StageStatus.FAILED
     assert load_checkpoint(cp_path).context.stage_results["calibrate"].status == StageStatus.FAILED
 
 
-def test_reentry_cap_exhausted_blocks_after_three_rounds(tmp_path):
+def test_reentry_cap_exhausted_blocks_after_three_rounds(tmp_path, monkeypatch):
     ctx = _make_context(tmp_path)
     cp_path = str(tmp_path / "checkpoint.json")
     rounds_seen: list[int] = []
@@ -168,18 +169,16 @@ def test_reentry_cap_exhausted_blocks_after_three_rounds(tmp_path):
         rounds_seen.append(req.reentry_round)
         return SyncResult(status="merged", head_before="a", head_after="b", target_sha="t")
 
-    with (
-        patch("sandbox_executor.flow.pipeline.run_review_stage", return_value=_approved_review()),
-        patch(
-            "sandbox_executor.flow.pipeline.run_calibrate_stage",
-            return_value=StageResult(stage=FlowStage.CALIBRATE, status=StageStatus.SUCCESS),
-        ),
-        patch("sandbox_executor.flow.end_of_flow_sync.check_pr_mergeability", return_value=_DIRTY),
-        patch("sandbox_executor.flow.end_of_flow_sync._precheck_sync", return_value=None),
-        patch("sandbox_executor.flow.end_of_flow_sync.sync_with_target", side_effect=fake_sync),
-    ):
-        engine = PipelineEngine(ctx, from_stage="review", checkpoint_path=cp_path)
-        engine.run()
+    monkeypatch.setattr("sandbox_executor.flow.pipeline.run_review_stage", lambda *a, **k: _approved_review())
+    monkeypatch.setattr(
+        "sandbox_executor.flow.pipeline.run_calibrate_stage",
+        lambda *a, **k: StageResult(stage=FlowStage.CALIBRATE, status=StageStatus.SUCCESS),
+    )
+    monkeypatch.setattr("sandbox_executor.flow.end_of_flow_sync.check_pr_mergeability", lambda *a, **k: _DIRTY)
+    monkeypatch.setattr("sandbox_executor.flow.end_of_flow_sync._precheck_sync", lambda *a, **k: None)
+    monkeypatch.setattr("sandbox_executor.flow.end_of_flow_sync.sync_with_target", fake_sync)
+    engine = PipelineEngine(ctx, from_stage="review", checkpoint_path=cp_path)
+    engine.run()
 
     assert rounds_seen == [1, 2, 3]
     assert len(rounds_seen) == MAX_END_OF_FLOW_REENTRIES
@@ -294,7 +293,7 @@ def test_sync_row_records_reentry_round_for_flow_end_only(tmp_path):
     assert "reentry_round" not in sync_row(non_end_req, result, "")
 
 
-def test_resumed_calibrate_stage_also_runs_finish_flow(tmp_path):
+def test_resumed_calibrate_stage_also_runs_finish_flow(tmp_path, monkeypatch):
     ctx = _make_context(tmp_path)
     ctx.stage_results["execute"] = StageResult(stage=FlowStage.EXECUTE, status=StageStatus.SUCCESS)
     review_of_approved_commit = _approved_review()
@@ -303,17 +302,15 @@ def test_resumed_calibrate_stage_also_runs_finish_flow(tmp_path):
     cp_path = str(tmp_path / "checkpoint.json")
     blocked_sync = SyncResult(status="blocked", head_before="a", head_after="a", target_sha="t", error="conflict")
 
-    with (
-        patch(
-            "sandbox_executor.flow.pipeline.run_calibrate_stage",
-            return_value=StageResult(stage=FlowStage.CALIBRATE, status=StageStatus.SUCCESS),
-        ),
-        patch("sandbox_executor.flow.end_of_flow_sync.check_pr_mergeability", return_value=_DIRTY),
-        patch("sandbox_executor.flow.end_of_flow_sync._precheck_sync", return_value=None),
-        patch("sandbox_executor.flow.end_of_flow_sync.sync_with_target", return_value=blocked_sync),
-    ):
-        engine = PipelineEngine(ctx, from_stage="calibrate", checkpoint_path=cp_path)
-        engine.run()
+    monkeypatch.setattr(
+        "sandbox_executor.flow.pipeline.run_calibrate_stage",
+        lambda *a, **k: StageResult(stage=FlowStage.CALIBRATE, status=StageStatus.SUCCESS),
+    )
+    monkeypatch.setattr("sandbox_executor.flow.end_of_flow_sync.check_pr_mergeability", lambda *a, **k: _DIRTY)
+    monkeypatch.setattr("sandbox_executor.flow.end_of_flow_sync._precheck_sync", lambda *a, **k: None)
+    monkeypatch.setattr("sandbox_executor.flow.end_of_flow_sync.sync_with_target", lambda *a, **k: blocked_sync)
+    engine = PipelineEngine(ctx, from_stage="calibrate", checkpoint_path=cp_path)
+    engine.run()
 
     assert not any("completed successfully" in line for line in ctx.logs)
     assert ctx.stage_results["calibrate"].status == StageStatus.FAILED
@@ -360,29 +357,35 @@ def test_flow_end_sync_fails_closed_for_protected_or_unresolvable_branch(tmp_pat
     ]:
         ctx = _make_context(tmp_path)
         ctx.execution_branch = branch
-        with (
-            patch("sandbox_executor.flow.end_of_flow_sync._hooks._can_sync_worktree", return_value=can_sync),
-            patch("sandbox_executor.flow.end_of_flow_sync._resolve_branch_ref", return_value=resolved),
-            patch("sandbox_executor.flow.end_of_flow_sync._hooks._checkout_active_branch") as mock_checkout,
-            patch("sandbox_executor.flow.end_of_flow_sync.sync_with_target") as mock_sync,
-        ):
+        checkout_recorder = _CallRecorder()
+        sync_recorder = _CallRecorder()
+        with pytest.MonkeyPatch.context() as mp:
+            mp.setattr(
+                "sandbox_executor.flow.end_of_flow_sync._hooks._can_sync_worktree", _CallRecorder(return_value=can_sync)
+            )
+            mp.setattr(
+                "sandbox_executor.flow.end_of_flow_sync._resolve_branch_ref", _CallRecorder(return_value=resolved)
+            )
+            mp.setattr("sandbox_executor.flow.end_of_flow_sync._hooks._checkout_active_branch", checkout_recorder)
+            mp.setattr("sandbox_executor.flow.end_of_flow_sync.sync_with_target", sync_recorder)
             seams = EndOfFlowSeams(mergeability_probe=lambda *_: _DIRTY)
             res = finish_flow(ctx, lambda _: _approved_review(), lambda *_: None, seams=seams)
 
         assert res.blocked is True
         assert expected_err in res.reason
-        mock_checkout.assert_not_called()
-        mock_sync.assert_not_called()
+        assert checkout_recorder.calls == []
+        assert sync_recorder.calls == []
 
 
-def test_probe_mergeability_forwards_review_proxy_env(tmp_path):
+def test_probe_mergeability_forwards_review_proxy_env(tmp_path, monkeypatch):
     ctx = _make_context(tmp_path)
     expected_proxy = {"HTTP_PROXY": "http://127.0.0.1:8888"}
-    with (
-        patch("sandbox_executor.flow.end_of_flow_sync.review_proxy_env", return_value=expected_proxy),
-        patch("sandbox_executor.flow.end_of_flow_sync.check_pr_mergeability", return_value=_CLEAN) as mock_probe,
-    ):
-        res = finish_flow(ctx, lambda _: _approved_review(), lambda *_: None)
+    probe_recorder = _CallRecorder(return_value=_CLEAN)
+    monkeypatch.setattr("sandbox_executor.flow.end_of_flow_sync.review_proxy_env", lambda *a, **k: expected_proxy)
+    monkeypatch.setattr("sandbox_executor.flow.end_of_flow_sync.check_pr_mergeability", probe_recorder)
+    res = finish_flow(ctx, lambda _: _approved_review(), lambda *_: None)
 
     assert res.clean is True
-    mock_probe.assert_called_once_with(ctx.target_worktree, str(ctx.execution_branch), "main", proxy_env=expected_proxy)
+    assert probe_recorder.calls == [
+        ((ctx.target_worktree, str(ctx.execution_branch), "main"), {"proxy_env": expected_proxy})
+    ]

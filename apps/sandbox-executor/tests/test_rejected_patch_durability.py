@@ -9,7 +9,6 @@ import json
 import subprocess
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
 
 import pytest
 from sandbox_executor.entrypoint import rejected_attempt, review_loop
@@ -59,9 +58,11 @@ def _failing_run(args, cwd=None, env=None, check=True):
     return subprocess.CompletedProcess(args, code, stdout=out, stderr="")
 
 
-def test_failed_pre_push_run_in_a_linked_worktree_saves_the_whole_change(worktree: Path) -> None:
-    with patch.object(review_loop, "run_cmd", _failing_run):
-        review_loop._verify_before_push(str(worktree), 3)
+def test_failed_pre_push_run_in_a_linked_worktree_saves_the_whole_change(
+    worktree: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(review_loop, "run_cmd", _failing_run)
+    review_loop._verify_before_push(str(worktree), 3)
     text = (worktree / PATCH).read_text()
     assert "+a = 2" in text and "+b = 2" in text and "new_file.py" in text and SECRET not in text
     record = json.loads((worktree / ".holon/review/rejected/iter-3.json").read_text())

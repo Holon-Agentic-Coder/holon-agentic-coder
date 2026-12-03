@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
-from unittest.mock import patch
 
 import pytest
 from sandbox_executor.knowledge import ledger_sync
@@ -114,7 +113,7 @@ def test_consecutive_syncs_ingest_new_rows_then_nothing(tmp_path: Path) -> None:
     assert sync_ledger_incremental(db_path, str(ledger)) == 0
 
 
-def test_failed_batch_write_rolls_back_and_keeps_the_watermark(tmp_path: Path) -> None:
+def test_failed_batch_write_rolls_back_and_keeps_the_watermark(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     db_path = str(tmp_path / "index.db")
     ledger = tmp_path / "executions.jsonl"
     ActionIndexDatabase(db_path=db_path)
@@ -124,7 +123,8 @@ def test_failed_batch_write_rolls_back_and_keeps_the_watermark(tmp_path: Path) -
         conn.execute("INSERT INTO record_labels (record_id, label) VALUES ('a1', 'partial')")
         raise RuntimeError("disk full")
 
-    with patch.object(ledger_sync, "write_row_batch", write_then_fail), pytest.raises(RuntimeError):
+    with monkeypatch.context() as mp, pytest.raises(RuntimeError):
+        mp.setattr(ledger_sync, "write_row_batch", write_then_fail)
         sync_ledger_incremental(db_path, str(ledger))
 
     conn = ledger_sync.connect_wal(db_path)

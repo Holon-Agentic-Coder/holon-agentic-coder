@@ -311,9 +311,11 @@ def test_concurrent_process_appends_do_not_interleave(tmp_path: Path) -> None:
         path.write_text(json.dumps([_review_record(wid, seq) for seq in range(20)]), encoding="utf-8")
     # why: fresh interpreters importing only sandbox_executor; forking a threaded xdist worker can hang,
     # why: and spawn cannot import this module under --import-mode=importlib
+    child_env = {**os.environ, "PYTHONPATH": os.pathsep.join(p for p in sys.path if p)}
     procs = [
         subprocess.Popen(
             [sys.executable, "-c", _CHILD_APPEND_SCRIPT, ledger_file, str(path), str(_CONTENTION_LOCK_TIMEOUT)],
+            env=child_env,
             stderr=subprocess.PIPE,
             text=True,
         )

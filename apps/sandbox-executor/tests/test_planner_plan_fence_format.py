@@ -6,7 +6,7 @@ import unittest
 from collections.abc import Iterator
 
 import pytest
-from sandbox_executor import plan_artifact_format
+from sandbox_executor import formatting, plan_artifact_format
 from sandbox_executor.decomposition_rule import (
     DECISION_DECOMPOSED,
     DecompositionDecision,
@@ -84,15 +84,20 @@ def test_plan_row_fields_are_read_from_the_formatted_plan(harness: _RuffConfigur
     assert {metric: row[metric] for metric in OVERALL_METRICS} == pytest.approx(OVERALL_METRICS)
 
 
-def test_fence_formatter_runs_after_prettier_and_before_the_ledger_append(
+def test_fence_formatter_runs_before_prettier_and_both_before_the_ledger_append(
     harness: _RuffConfiguredHarness, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    real_format_plan_artifact = planner.format_plan_artifact
+    real_format_plan_artifact = formatting.format_plan_artifact
     stages_seen: list[str] = []
     state_at_format_call: dict[str, object] = {}
 
-    def prettier_stand_in(_files: list[str], repo_dir: str) -> None:
+    def prettier_stand_in(_plan_rel: str, _repo_dir: str) -> None:
         stages_seen.append("prettier")
+        state_at_format_call["prettier_plan_rows"] = harness.ledger_lines("plans.jsonl")
+        state_at_format_call["prettier_git_add_commands"] = [
+            cmd for cmd in harness.git_cmds if cmd[:2] == ["git", "add"]
+        ]
+        return None
 
     def recording_format(artifact_rel: str, repo_dir: str) -> FenceFormatOutcome:
         stages_seen.append("fence format")
@@ -100,13 +105,18 @@ def test_fence_formatter_runs_after_prettier_and_before_the_ledger_append(
         state_at_format_call["git_add_commands"] = [cmd for cmd in harness.git_cmds if cmd[:2] == ["git", "add"]]
         return real_format_plan_artifact(artifact_rel, repo_dir)
 
-    harness.converge_side_effect = prettier_stand_in
-    monkeypatch.setattr(planner, "format_plan_artifact", recording_format)
+    harness.prettier_side_effect = prettier_stand_in
+    monkeypatch.setattr(formatting, "format_plan_artifact", recording_format)
     harness.run()
 
     assert harness.exit_code == 0, harness.stderr
-    assert stages_seen == ["prettier", "fence format"]
-    assert state_at_format_call == {"plan_rows": [], "git_add_commands": []}
+    assert stages_seen == ["fence format", "prettier"]
+    assert state_at_format_call == {
+        "plan_rows": [],
+        "git_add_commands": [],
+        "prettier_plan_rows": [],
+        "prettier_git_add_commands": [],
+    }
     assert len(harness.ledger_lines("plans.jsonl")) == 1
     assert harness.committed()
 

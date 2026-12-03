@@ -11,6 +11,7 @@ from contextlib import redirect_stderr, redirect_stdout
 from unittest.mock import MagicMock, patch
 
 import pytest
+from sandbox_executor import calibration_format
 from sandbox_executor.budgets import DEFAULT_ENTROPY_BUDGET, BudgetBreach
 from sandbox_executor.decomposition_rule import (
     DECISION_DECOMPOSED,
@@ -227,7 +228,7 @@ class _PlannerHarness:
         self.exit_code = None
         self.stdout = ""
         self.stderr = ""
-        self.converge_side_effect = None
+        self.prettier_side_effect = None
 
     def _fake_run_cmd(self, args, cwd=None, env=None, check=True):
         self.git_cmds.append(list(args))
@@ -272,7 +273,12 @@ class _PlannerHarness:
             patch.object(planner, "get_runner", return_value=runner),
             patch.object(planner, "run_cmd", side_effect=self._fake_run_cmd),
             patch.object(planner, "run_turn", side_effect=self._fake_run_turn),
-            patch.object(planner, "converge_prettier", side_effect=self.converge_side_effect) as self.mock_converge,
+            patch.object(
+                calibration_format,
+                "repository_prettier_failure",
+                return_value=None,
+                side_effect=self.prettier_side_effect,
+            ) as self.mock_prettier,
             patch("sandbox_executor.flow.stage_conflicts.check_and_resolve_stage_conflicts"),
             redirect_stdout(out),
             redirect_stderr(err),
@@ -645,11 +651,10 @@ class TestPlannerMain(unittest.TestCase):
 
     def test_converges_prettier_on_plan_file(self):
         h = self.harness([write_file(VALID_PLAN)])
-        h.mock_converge.assert_called_once()
-        call_files = h.mock_converge.call_args[0][0]
-        self.assertEqual(len(call_files), 1)
-        self.assertTrue(call_files[0].startswith("plans/I-12345/P-") and call_files[0].endswith(".md"))
-        self.assertEqual(h.mock_converge.call_args[1].get("repo_dir"), h.repo_dir)
+        h.mock_prettier.assert_called_once()
+        plan_rel, repo_dir = h.mock_prettier.call_args[0]
+        self.assertTrue(plan_rel.startswith("plans/I-12345/P-") and plan_rel.endswith(".md"))
+        self.assertEqual(repo_dir, h.repo_dir)
 
     def committed_plan(self, h):
         row = h.ledger_lines("plans.jsonl")[0]
@@ -679,18 +684,92 @@ class TestPlannerMain(unittest.TestCase):
         # why: Prettier runs before the ledger append, so the recorded list is parsed from the committed file
         listed = VALID_PLAN + "\n## Sub-intent list\n\n- Add the validator module\n"
 
-        def rewrap(files, repo_dir):
-            path = pathlib.Path(repo_dir) / files[0]
+        def rewrap(plan_rel, repo_dir):
+            path = pathlib.Path(repo_dir) / plan_rel
             path.write_text(path.read_text().replace("- Add the validator module", "- Add the validator\n  module"))
+            return None
 
         h = _PlannerHarness(self, [write_file(listed)])
-        h.converge_side_effect = rewrap
+        h.prettier_side_effect = rewrap
         h.run()
         self.addCleanup(h.cleanup)
         self.assertEqual(h.exit_code, 0, h.stderr)
         row, plan_content = self.committed_plan(h)
         self.assertEqual(row["sub_intents"], parse_sub_intent_list(plan_content))
         self.assertEqual(row["sub_intents"][0]["description"], "Add the validator\nmodule")
+
+    def test_misaligned_table_and_list_is_formatted_and_committed_prettier_clean(self):
+        misaligned_table = "| metric | value |\n|---|---|\n| p_success_pred | 0.8 |\n"
+        aligned_table = "| metric         | value |\n| -------------- | ----- |\n| p_success_pred | 0.8   |\n"
+        misaligned_list = "-  Add the validator module\n  -   Verify formatting\n"
+        aligned_list = "- Add the validator module\n  - Verify formatting\n"
+        messy_plan = VALID_PLAN + "\n## Extra Table\n\n" + misaligned_table + "\n## Notes\n\n" + misaligned_list
+
+        def normalize(text: str) -> str:
+            return text.replace(misaligned_table, aligned_table).replace(misaligned_list, aligned_list)
+
+        def fake_prettier(mode: str, plan_rel: str, repo_dir: str) -> subprocess.CompletedProcess[str]:
+            target = pathlib.Path(repo_dir) / plan_rel
+            text = target.read_text(encoding="utf-8")
+            formatted = normalize(text)
+            argv = [*calibration_format.LINT_DOCS_PRETTIER, mode, plan_rel]
+            if mode == "--write":
+                target.write_text(formatted, encoding="utf-8")
+                return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
+            if text != formatted:
+                return subprocess.CompletedProcess(argv, 1, stdout="", stderr="[warn] Code style issues found")
+            return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
+
+        real_prettier_failure = calibration_format.repository_prettier_failure
+        h = _PlannerHarness(self, [write_file(messy_plan)])
+        h.prettier_side_effect = real_prettier_failure
+        with (
+            patch("sandbox_executor.calibration_format.shutil.which", return_value="/usr/bin/npx"),
+            patch("sandbox_executor.calibration_format._run_prettier", side_effect=fake_prettier),
+        ):
+            h.run()
+        self.addCleanup(h.cleanup)
+
+        self.assertEqual(h.exit_code, 0, h.stderr)
+        self.assertTrue(h.committed())
+        row, plan_content = self.committed_plan(h)
+        self.assertIn(aligned_table, plan_content)
+        self.assertIn(aligned_list, plan_content)
+        self.assertEqual(fake_prettier("--check", row["plan_file"], h.repo_dir).returncode, 0)
+
+    def test_prettier_failure_fails_closed_restores_ledger_and_redacts_secret(self):
+        secret = "ghp_" + "P" * 36
+        prior_row = json.dumps({"plan_id": "P-prior", "intent_branch": "I-12345/_"}) + "\n"
+
+        h = _PlannerHarness(self, [write_file(VALID_PLAN)])
+        seed_workspace = h._seed_workspace
+
+        def seed_with_prior_plan_row():
+            seed_workspace()
+            subprocess.run(["git", "init", "-q", h.repo_dir], check=True)
+            plans_ledger = pathlib.Path(h.repo_dir) / "holon-knowledge" / "ledger" / "plans.jsonl"
+            plans_ledger.write_text(prior_row, encoding="utf-8")
+
+        def fail_and_dirty_ledger(plan_rel: str, repo_dir: str) -> str:
+            plans_ledger = pathlib.Path(repo_dir) / "holon-knowledge" / "ledger" / "plans.jsonl"
+            with plans_ledger.open("a", encoding="utf-8") as lf:
+                lf.write(json.dumps({"plan_id": "P-partial", "intent_branch": "I-12345/_"}) + "\n")
+            return f"check exited 1: style mismatch token={secret}"
+
+        h._seed_workspace = seed_with_prior_plan_row
+        h.prettier_side_effect = fail_and_dirty_ledger
+        h.run()
+        self.addCleanup(h.cleanup)
+
+        self.assertEqual(h.exit_code, 1)
+        self.assertFalse(h.committed())
+        self.assertEqual(list((pathlib.Path(h.repo_dir) / "plans").rglob("P-*.md")), [])
+        plans_ledger = pathlib.Path(h.repo_dir) / "holon-knowledge" / "ledger" / "plans.jsonl"
+        self.assertEqual(plans_ledger.read_text(encoding="utf-8"), prior_row)
+        detail = (pathlib.Path(h.repo_dir) / PLAN_FAILURE_DETAIL_REL).read_text(encoding="utf-8")
+        self.assertIn("failed the repository Prettier check", detail)
+        self.assertIn("*******", detail)
+        self.assertNotIn(secret, detail + h.stderr)
 
     def test_over_budget_plan_without_a_list_is_still_recorded(self):
         h = self.harness([write_file(VALID_PLAN)], intent={**INTENT, "entropy_budget": 1.0})

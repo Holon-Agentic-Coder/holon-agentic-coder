@@ -276,7 +276,7 @@ def _run_pre_iteration_carried_pass(
     return _CarriedPrePassResult(outcome, remaining, (), run.target.head_sha, False, outcome.error, None)
 
 
-def clear_stale_ci_in_loop(context: FlowContext, state: Any, ci_finding: bool) -> bool:
+def _clear_stale_ci_in_loop(context: FlowContext, state: Any, ci_finding: bool) -> bool:
     if ci_finding or not _is_sole_ci_finding(state.carried_rows) or not _ci_status_is_green(state.last_ci_status):
         return False
     finding_id = state.carried_rows[0].id

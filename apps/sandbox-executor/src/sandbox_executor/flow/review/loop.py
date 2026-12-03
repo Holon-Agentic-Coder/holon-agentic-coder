@@ -422,7 +422,7 @@ def _inspect_ci_and_record_gates(
     state.last_ci_status, state.ci_wait, state.tests_failed = ci.ci_status, ci.ci_wait, ci.tests_failed
     state.tests_not_measured |= ci.tests_not_measured
     mergeable = None if state.missing_ref else not state.is_dirty
-    carried_findings.clear_stale_ci_in_loop(rt.context, state, ci.ci_finding)
+    carried_findings._clear_stale_ci_in_loop(rt.context, state, ci.ci_finding)
     # why: added after reviewer_objected and stale CI clearing so CI fast path, dry runs, and green CI never see them.
     recorded = (*state.all_dispositions, *state.pending_dispositions, *state.rejected_history.values())
     for blocker in _finding_outcome_blockers(

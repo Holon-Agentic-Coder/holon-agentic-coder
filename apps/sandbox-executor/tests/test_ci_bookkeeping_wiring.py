@@ -8,12 +8,14 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from itertools import takewhile
 from pathlib import Path
 
 import pytest
 
 from scripts.ci_bookkeeping_chain import FULL_RUN_STEP
 from scripts.ci_bookkeeping_gate import BOOKKEEPING_ROOTS, RESULT_AFFECTING_LABELS, RUN_RULES, SKIP_RULES
+from scripts.ci_bookkeeping_gate_job import GATE_SKIP_STEP
 from scripts.ci_main_push_gate import GATED_WORKFLOWS, MAIN_PUSH_RUN_RULES, MAIN_PUSH_SKIP_RULES
 from scripts.ci_merge_push_gate import MERGE_PUSH_RUN_RULES, MERGE_PUSH_SKIP_RULES
 from tests.test_workflow_triggers import parse_triggers
@@ -31,14 +33,20 @@ JSON_STEP = "Check JSON and JSONL files (bookkeeping-only push)"
 MARKDOWN_STEP = "Check markdown formatting (bookkeeping-only push)"
 BEFORE_THE_GATE = ("Record job start time", "Checkout repository")
 UNGUARDED = {"CI Timing Gate (Start)", "Upload timing record"}
-# The unit workflow's macOS leg also skips on the macOS relevance gate; see test_macos_relevance_wiring.py.
-RELEVANCE_GATE_STEP = "macOS relevance gate"
-RELEVANCE_GUARD = f"{GUARD} && steps.macos_relevance.outputs.skip != 'true'"
+MACOS_GATED = ("make.yml", "test-unit.yml")
+GATE_JOB_KEY = "gate"
+GATE_JOB_NAME = "macOS gate"
+GATE_OUTPUT = "${{ steps.legs_skipped.outcome == 'success' }}"
+MACOS_GATE_STEP = "macOS gate decision"
+MACOS_LEG_SKIPPED = "matrix.os == 'macos-latest' && needs.gate.outputs.skip == 'true'"
+REDIRECTED_RUNS_ON = f"    runs-on: ${{{{ {MACOS_LEG_SKIPPED} && 'ubuntu-latest' || matrix.os }}}}"
+NOT_CANCELLED = "    if: ${{ !cancelled() }}"
+MACOS_GATE_GUARD = f"{GUARD} && steps.macos_gate.outputs.skip != 'true'"
 UNGUARDED_IN = {
     "test-hygiene.yml": {"Set up Node.js", JSON_STEP, MARKDOWN_STEP},
-    "test-unit.yml": {RELEVANCE_GATE_STEP},
+    **{workflow: {MACOS_GATE_STEP} for workflow in MACOS_GATED},
 }
-GUARDS_IN = {"test-unit.yml": (GUARD, RELEVANCE_GUARD)}
+GUARDS_IN = dict.fromkeys(MACOS_GATED, (MACOS_GATE_GUARD,))
 
 
 def guards_of(workflow: str) -> tuple[str, ...]:
@@ -88,9 +96,21 @@ class Step:
     text: str
 
 
-def split_steps(workflow_text: str) -> list[Step]:
+def job_lines(workflow_text: str, job_key: str) -> list[str]:
+    lines = workflow_text.partition("\njobs:\n")[2].splitlines()
+    starts = [index for index, line in enumerate(lines) if line == f"  {job_key}:"]
+    assert len(starts) == 1, f"the workflow has no job {job_key!r}"
+    block = [lines[starts[0]]]
+    for line in lines[starts[0] + 1 :]:
+        if line and not line.startswith("   "):
+            break
+        block.append(line)
+    return block
+
+
+def split_steps(workflow_text: str, job_key: str = "") -> list[Step]:
     """Return the step blocks after the one ``steps:`` line of ``workflow_text``."""
-    lines = workflow_text.splitlines()
+    lines = job_lines(workflow_text, job_key) if job_key else workflow_text.splitlines()
     starts = [index for index, line in enumerate(lines) if line.strip() == "steps:"]
     assert len(starts) == 1, "the splitter reads workflows with exactly one job"
     item = " " * (len(lines[starts[0]]) - len(lines[starts[0]].lstrip()) + 2) + "- "
@@ -103,20 +123,27 @@ def split_steps(workflow_text: str) -> list[Step]:
     return [_step(block, item) for block in blocks]
 
 
+def _condition(block: list[str], item: str) -> str:
+    key = " " * len(item) + "if:"
+    starts = [index for index, line in enumerate(block) if line == key or line.startswith(f"{key} ")]
+    assert len(starts) <= 1, f"a step has several if lines: {block[0]!r}"
+    if not starts:
+        return ""
+    folded = takewhile(lambda line: line.startswith(" " * (len(item) + 2)), block[starts[0] + 1 :])
+    return " ".join([block[starts[0]][len(key) :].strip(), *(line.strip() for line in folded)]).strip()
+
+
 def _step(block: list[str], item: str) -> Step:
     assert block[0].startswith(f"{item}name: "), f"a step does not start with its name: {block[0]!r}"
-    key = " " * len(item) + "if: "
-    conditions = [line[len(key) :] for line in block if line.startswith(key)]
-    assert len(conditions) <= 1, f"a step has several if lines: {block[0]!r}"
-    return Step(block[0][len(f"{item}name: ") :], conditions[0] if conditions else "", "\n".join(block))
+    return Step(block[0][len(f"{item}name: ") :], _condition(block, item), "\n".join(block))
 
 
 def workflow_text(workflow: str) -> str:
     return (WORKFLOWS / workflow).read_text(encoding="utf-8")
 
 
-def steps_of(workflow: str) -> list[Step]:
-    return split_steps(workflow_text(workflow))
+def steps_of(workflow: str, job_key: str = "") -> list[Step]:
+    return split_steps(workflow_text(workflow), job_key or WIRING[workflow].job_key)
 
 
 def gate_index(steps: list[Step]) -> int:
@@ -148,6 +175,11 @@ jobs:
         # A comment between the name and the condition.
         if: steps.bookkeeping.outputs.skip == 'true'
         run: make lint-md
+      - name: Fourth
+        if:
+          steps.bookkeeping.outputs.skip == 'true' ||
+          steps.other.outputs.skip == 'true'
+        run: echo folded
 """
 
 
@@ -158,6 +190,7 @@ def test_split_steps_reads_names_and_conditions() -> None:
         ("First", ""),
         ("Second (with brackets)", f"always() && {GUARD}"),
         ("Third", SKIP_ONLY),
+        ("Fourth", f"{SKIP_ONLY} || steps.other.outputs.skip == 'true'"),
     ]
     assert "submodules: true" in steps[0].text
     assert "- name: not a step" in steps[1].text
@@ -166,7 +199,21 @@ def test_split_steps_reads_names_and_conditions() -> None:
 
 def test_split_steps_refuses_a_workflow_with_two_jobs() -> None:
     with pytest.raises(AssertionError, match="exactly one job"):
-        split_steps(SNIPPET + "  other:\n    steps:\n      - name: Fourth\n")
+        split_steps(SNIPPET + "  other:\n    steps:\n      - name: Fifth\n")
+
+
+def test_split_steps_reads_the_named_job_of_several() -> None:
+    text = SNIPPET + "\n  # why: a comment between two jobs.\n  other:\n    steps:\n      - name: Fifth\n"
+
+    assert [step.name for step in split_steps(text, "example")] == [
+        "First",
+        "Second (with brackets)",
+        "Third",
+        "Fourth",
+    ]
+    assert [step.name for step in split_steps(text, "other")] == ["Fifth"]
+    with pytest.raises(AssertionError, match="no job 'missing'"):
+        split_steps(text, "missing")
 
 
 def test_every_workflow_that_runs_on_a_pull_request_is_wired() -> None:
@@ -183,16 +230,22 @@ def expected_shown_names(wiring: Wiring) -> list[str]:
     return [] if wiring.job_name == wiring.job_key else [wiring.job_name]
 
 
+def gate_jobs_of(workflow: str) -> list[str]:
+    return [GATE_JOB_KEY] if workflow in MACOS_GATED else []
+
+
 @EACH_WORKFLOW
 def test_job_keeps_its_key_and_its_name(workflow: str) -> None:
     text = workflow_text(workflow)
     wiring = WIRING[workflow]
     jobs = text.partition("\njobs:\n")[2]
+    gated = workflow in MACOS_GATED
 
-    assert re.findall(r"^  ([\w-]+):$", jobs, flags=re.MULTILINE) == [wiring.job_key]
+    assert re.findall(r"^  ([\w-]+):$", jobs, flags=re.MULTILINE) == [wiring.job_key, *gate_jobs_of(workflow)]
     shown_names = re.findall(r"^    name: (.+)$", jobs, flags=re.MULTILINE)
-    assert shown_names == expected_shown_names(wiring)
-    assert ("runs-on: ${{ matrix.os }}" in jobs) is wiring.matrix
+    assert shown_names == expected_shown_names(wiring) + ([GATE_JOB_NAME] if gated else [])
+    assert ("runs-on: ${{ matrix.os }}" in jobs) is (wiring.matrix and not gated)
+    assert (REDIRECTED_RUNS_ON in job_lines(text, wiring.job_key)) is gated
 
 
 @EACH_WORKFLOW
@@ -390,3 +443,91 @@ def test_readme_documents_merge_pushes_and_every_merge_push_rule() -> None:
     )
     assert "`main-push-head-skip-unproven`" in section
     assert "transitive import" in limits
+
+
+MACOS_GATED_WORKFLOWS = pytest.mark.parametrize("workflow", MACOS_GATED)
+GATE_LEGS = {
+    "test-unit.yml": [("unit", "shard 1 of 2", "bookkeeping_shard_1"), ("unit", "shard 2 of 2", "bookkeeping_shard_2")],
+    "make.yml": [("build", "macos-latest", "bookkeeping_macos")],
+}
+
+
+def gate_job_lines(workflow: str) -> list[str]:
+    return job_lines(workflow_text(workflow), GATE_JOB_KEY)
+
+
+@MACOS_GATED_WORKFLOWS
+def test_macos_gate_job_runs_on_ubuntu_and_ends_with_the_marker_step(workflow: str) -> None:
+    lines = gate_job_lines(workflow)
+    steps = steps_of(workflow, GATE_JOB_KEY)
+
+    assert lines[1:4] == [f"    name: {GATE_JOB_NAME}", "    runs-on: ubuntu-latest", "    permissions:"]
+    assert lines[4:6] == ["      contents: read", "      actions: read"]
+    assert [line for line in lines if line.startswith("      skip: ")] == [f"      skip: {GATE_OUTPUT}"]
+    assert not [line for line in lines if line.startswith(("    if:", "    needs:", "    strategy:"))]
+    assert steps[0].name == "Checkout repository"
+    assert steps[-1].name == GATE_SKIP_STEP
+    assert "        id: legs_skipped\n" in steps[-1].text
+    assert [step.name for step in steps].count(GATE_SKIP_STEP) == 1
+
+
+@MACOS_GATED_WORKFLOWS
+def test_macos_gate_job_asks_the_bookkeeping_gate_once_per_macos_leg(workflow: str) -> None:
+    steps = steps_of(workflow, GATE_JOB_KEY)
+    gates = [step for step in steps if ACTION_PATH in step.text]
+    marker = steps[-1]
+
+    assert [step.name for step in gates] == [f"{GATE_STEP} ({leg})" for _, leg, _ in GATE_LEGS[workflow]]
+    for gate, (job_name, leg, step_id) in zip(gates, GATE_LEGS[workflow], strict=True):
+        assert gate.condition == ""
+        assert f"        id: {step_id}\n" in gate.text
+        assert f"          job-name: {job_name}\n          os: {leg}" in gate.text
+        assert f"steps.{step_id}.outputs.skip == 'true'" in marker.condition
+    assert "always()" not in marker.text and "!= 'true'" not in marker.condition
+
+
+@MACOS_GATED_WORKFLOWS
+def test_matrix_job_needs_the_gate_and_sends_a_skipped_macos_leg_to_ubuntu(workflow: str) -> None:
+    lines = job_lines(workflow_text(workflow), WIRING[workflow].job_key)
+    decision = {step.name: step for step in steps_of(workflow)}[MACOS_GATE_STEP]
+
+    assert "    needs: gate" in lines
+    assert [line for line in lines if line.startswith("    if:")] == [NOT_CANCELLED]
+    assert REDIRECTED_RUNS_ON in lines
+    assert "        os: [ubuntu-latest, macos-latest]" in lines
+    assert decision.condition == ""
+    assert "        id: macos_gate\n" in decision.text
+    assert f"          MACOS_LEG_SKIPPED: ${{{{ {MACOS_LEG_SKIPPED} }}}}\n" in decision.text
+    assert decision.text.rstrip().endswith('run: echo "skip=${MACOS_LEG_SKIPPED}" >> "$GITHUB_OUTPUT"')
+
+
+@MACOS_GATED_WORKFLOWS
+def test_the_macos_gate_decision_comes_right_after_the_bookkeeping_gate(workflow: str) -> None:
+    names = [step.name for step in steps_of(workflow)]
+
+    assert names.index(MACOS_GATE_STEP) == names.index(GATE_STEP) + 1
+
+
+def test_no_other_workflow_runs_on_macos() -> None:
+    others = [path for path in sorted(WORKFLOWS.glob("*.yml")) if path.name not in MACOS_GATED]
+    code_lines = [
+        f"{path.name}: {line.strip()}"
+        for path in others
+        for line in path.read_text(encoding="utf-8").splitlines()
+        if not line.lstrip().startswith("#")
+    ]
+
+    assert others
+    assert [line for line in code_lines if "macos" in line.lower()] == []
+
+
+def test_readme_documents_the_macos_gate_job() -> None:
+    section = README.read_text(encoding="utf-8").partition("\n## Bookkeeping-Only Push Gate\n")[2].partition("\n## ")[0]
+    gate_job = section.partition("\n### The macOS gate job\n")[2].partition("\n### ")[0]
+
+    assert gate_job, "the gate section has the subsection about the macOS gate job"
+    for text in (GATE_JOB_NAME, GATE_SKIP_STEP, MACOS_GATE_STEP, "ubuntu-latest", "needs: gate", "!cancelled()"):
+        assert f"`{text}`" in gate_job
+    for workflow in MACOS_GATED:
+        assert f"`{workflow}`" in gate_job
+    assert "### Verifying after merge" in section

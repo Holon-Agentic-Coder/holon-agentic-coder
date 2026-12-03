@@ -20,7 +20,11 @@ concurrency:
 
 jobs:
   build:
-    runs-on: ${{ matrix.os }}
+    needs: gate
+    # why: a failed gate job leaves its output empty, so every leg still runs in full on its own runner.
+    if: ${{ !cancelled() }}
+    # why: a skipped macOS leg keeps its matrix name and required check, but needs no macOS runner to skip its steps.
+    runs-on: ${{ matrix.os == 'macos-latest' && needs.gate.outputs.skip == 'true' && 'ubuntu-latest' || matrix.os }}
     permissions:
       contents: read
       actions: read
@@ -42,29 +46,63 @@ jobs:
           job-name: build
           os: ${{ matrix.os }}
 
+      # why: the guards below must agree with runs-on, so both read the same gate job output.
+      - name: macOS gate decision
+        id: macos_gate
+        env:
+          MACOS_LEG_SKIPPED: ${{ matrix.os == 'macos-latest' && needs.gate.outputs.skip == 'true' }}
+        run: echo "skip=${MACOS_LEG_SKIPPED}" >> "$GITHUB_OUTPUT"
+
       - name: CI Timing Gate (Start)
         uses: ./.github/actions/ci-timing-gate
         with:
           phase: start
 
       - name: Print uname -m
-        if: steps.bookkeeping.outputs.skip != 'true'
+        if: steps.bookkeeping.outputs.skip != 'true' && steps.macos_gate.outputs.skip != 'true'
         run: uname -m
 
       - name: Run make help
-        if: steps.bookkeeping.outputs.skip != 'true'
+        if: steps.bookkeeping.outputs.skip != 'true' && steps.macos_gate.outputs.skip != 'true'
         run: make help
 
       - name: Run make
-        if: steps.bookkeeping.outputs.skip != 'true'
+        if: steps.bookkeeping.outputs.skip != 'true' && steps.macos_gate.outputs.skip != 'true'
         run: make
 
       - name: CI Timing Gate (Check <= 5 min)
-        if: always() && steps.bookkeeping.outputs.skip != 'true'
+        if: always() && steps.bookkeeping.outputs.skip != 'true' && steps.macos_gate.outputs.skip != 'true'
         uses: ./.github/actions/ci-timing-gate
         with:
           phase: check
 
       - name: Full run completed
-        if: steps.bookkeeping.outputs.skip != 'true'
+        if: steps.bookkeeping.outputs.skip != 'true' && steps.macos_gate.outputs.skip != 'true'
         run: echo "Every step of the full run passed."
+
+  # why: deciding the macOS leg on ubuntu-latest means a skipped leg never waits in the macos-latest runner queue.
+  gate:
+    name: macOS gate
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      skip: ${{ steps.legs_skipped.outcome == 'success' }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Bookkeeping gate (macos-latest)
+        id: bookkeeping_macos
+        uses: ./.github/actions/bookkeeping-gate
+        with:
+          job-name: build
+          os: macos-latest
+
+      # why: the chain reads this step of the run as the proof that the macOS leg skipped on the gate's decision.
+      - name: macOS legs skipped
+        id: legs_skipped
+        if: steps.bookkeeping_macos.outputs.skip == 'true'
+        run: echo "The macOS gate skipped the macOS leg; it runs on ubuntu-latest with its expensive steps skipped."

@@ -6,6 +6,8 @@ import re
 import shutil
 import stat
 import subprocess
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -41,12 +43,18 @@ def _split_settings(cmd: list[str]) -> tuple[list[str], dict]:
     return [*cmd[:at], SETTINGS_FILE, *cmd[at + 1 :]], json.loads(Path(value).read_text(encoding="utf-8"))
 
 
-def _set_env(monkeypatch: pytest.MonkeyPatch, values: dict[str, str], *, clear: bool = False) -> None:
-    if clear:
-        for name in list(os.environ):
-            monkeypatch.delenv(name, raising=False)
-    for name, value in values.items():
-        monkeypatch.setenv(name, value)
+@contextmanager
+def _patched_env(values: dict[str, str], *, clear: bool = False) -> Iterator[None]:
+    # why: resolve_credentials() mutates os.environ directly, so snapshot/restore avoids leaking keys across tests.
+    snapshot = os.environ.copy()
+    try:
+        if clear:
+            os.environ.clear()
+        os.environ.update(values)
+        yield
+    finally:
+        os.environ.clear()
+        os.environ.update(snapshot)
 
 
 def test_runner_mappings():
@@ -59,7 +67,7 @@ def test_runner_mappings():
         get_runner("unsupported-agent-name")
 
 
-def test_standard_runner_cmd(monkeypatch: pytest.MonkeyPatch):
+def test_standard_runner_cmd():
     expected_commands = {
         "pi": ["pi", "-p", "--model", "gemini-3.5-flash"],
         "claude": [
@@ -90,48 +98,47 @@ def test_standard_runner_cmd(monkeypatch: pytest.MonkeyPatch):
         "HOLON_AGENT_KEY": "dummy",
         "ANTHROPIC_API_KEY": "dummy",
     }
-    _set_env(monkeypatch, dummy_env)
-    # why: the ambient sandbox or host env adds --settings/--effort flags to the commands
-    for var in (
-        "CLAUDE_CODE_OAUTH_TOKEN",
-        "HOLON_AGENT_SETTINGS",
-        "HOLON_AGENT_EFFORT",
-        "HOLON_AGENT_SKIP_PERMISSIONS",
-        "HOLON_CLAUDE_CODE_MODE",
-    ):
-        monkeypatch.delenv(var, raising=False)
+    with _patched_env(dummy_env):
+        # why: the ambient sandbox or host env adds --settings/--effort flags to the commands
+        for var in (
+            "CLAUDE_CODE_OAUTH_TOKEN",
+            "HOLON_AGENT_SETTINGS",
+            "HOLON_AGENT_EFFORT",
+            "HOLON_AGENT_SKIP_PERMISSIONS",
+            "HOLON_CLAUDE_CODE_MODE",
+        ):
+            os.environ.pop(var, None)
 
-    for agent_name, expected_cmd in expected_commands.items():
-        runner = get_runner(agent_name)
-        cmd = runner.build_cmd(
-            model_name="gemini-3.5-flash",
-            prompt_file="/tmp/prompt.md",
-            intent_file="/tmp/intent.json",
-            full_prompt="compiled prompt text",
-        )
-        if agent_name == "claude":
-            cmd, settings = _split_settings(cmd)
-            assert settings == CLAUDE_DEFAULT_SETTINGS
-        assert cmd == expected_cmd
+        for agent_name, expected_cmd in expected_commands.items():
+            runner = get_runner(agent_name)
+            cmd = runner.build_cmd(
+                model_name="gemini-3.5-flash",
+                prompt_file="/tmp/prompt.md",
+                intent_file="/tmp/intent.json",
+                full_prompt="compiled prompt text",
+            )
+            if agent_name == "claude":
+                cmd, settings = _split_settings(cmd)
+                assert settings == CLAUDE_DEFAULT_SETTINGS
+            assert cmd == expected_cmd
 
 
 def test_runner_validation_failures(monkeypatch: pytest.MonkeyPatch):
-    _set_env(monkeypatch, {}, clear=True)
     monkeypatch.setattr(os.path, "exists", lambda _p: False)
-    for agent_name in runners:
-        runner = get_runner(agent_name)
-        with pytest.raises(SystemExit):
-            runner.build_cmd("model", "/tmp/p", "/tmp/i", "prompt")
+    with _patched_env({}, clear=True):
+        for agent_name in runners:
+            runner = get_runner(agent_name)
+            with pytest.raises(SystemExit):
+                runner.build_cmd("model", "/tmp/p", "/tmp/i", "prompt")
 
 
-def test_runner_env_vars(monkeypatch: pytest.MonkeyPatch):
+def test_runner_env_vars():
     claude_env = {
         "HOLON_AGENT_SETTINGS": "/path/to/settings.json",
         "HOLON_AGENT_KEY": "dummy",
         "ANTHROPIC_API_KEY": "dummy",
     }
-    with monkeypatch.context() as mp:
-        _set_env(mp, claude_env)
+    with _patched_env(claude_env):
         runner = get_runner("claude")
         cmd = runner.build_cmd("claude-3", "/tmp/p", "/tmp/i", "prompt")
         assert "--settings" in cmd
@@ -143,8 +150,7 @@ def test_runner_env_vars(monkeypatch: pytest.MonkeyPatch):
         "HOLON_AGENT_LOCAL_PROVIDER": "ollama",
         "HOLON_AGENT_CONFIG": "temperature=0.2",
     }
-    with monkeypatch.context() as mp:
-        _set_env(mp, codex_env)
+    with _patched_env(codex_env):
         runner = get_runner("codex")
         cmd = runner.build_cmd("codex-m", "/tmp/p", "/tmp/i", "prompt")
         assert "--oss" in cmd
@@ -158,27 +164,25 @@ def test_runner_env_vars(monkeypatch: pytest.MonkeyPatch):
         "HOLON_AGENT_PROVIDER": "anthropic",
         "HOLON_AGENT_KEY": "sk-ant-123",
     }
-    with monkeypatch.context() as mp:
-        _set_env(mp, pi_env, clear=True)
+    with _patched_env(pi_env, clear=True):
         runner = get_runner("pi-agent")
         cmd = runner.build_cmd("claude-3", "/tmp/p", "/tmp/i", "prompt")
         assert "--provider" in cmd
         assert "anthropic" in cmd
 
-    with monkeypatch.context() as mp:
-        _set_env(mp, {"HOLON_AGENT_SKIP_PERMISSIONS": "true", "HOLON_AGENT_KEY": "dummy"})
+    with _patched_env({"HOLON_AGENT_SKIP_PERMISSIONS": "true", "HOLON_AGENT_KEY": "dummy"}):
         runner = get_runner("antigravity")
         cmd = runner.build_cmd("gemini-3.5-flash", "/tmp/p", "/tmp/i", "prompt")
         assert "--dangerously-skip-permissions" in cmd
         assert "--effort" in cmd
 
 
-def test_three_tier_fallback_contract(monkeypatch: pytest.MonkeyPatch):
+def test_three_tier_fallback_contract():
     tier_env = {"HOLON_AGENT_KEY": "universal-token-123", "ANTHROPIC_API_KEY": "universal-token-123"}
-    _set_env(monkeypatch, tier_env, clear=True)
-    for agent_name in runners:
-        runner = get_runner(agent_name)
-        runner.validate()
+    with _patched_env(tier_env, clear=True):
+        for agent_name in runners:
+            runner = get_runner(agent_name)
+            runner.validate()
 
 
 def test_secret_bundle_parsing_and_filtering(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
@@ -196,26 +200,22 @@ def test_secret_bundle_parsing_and_filtering(monkeypatch: pytest.MonkeyPatch, tm
     fake_home.mkdir()
     env = {"HOLON_SECRET_BUNDLE_PATH": str(bundle_path), "HOME": str(fake_home)}
 
-    with monkeypatch.context() as mp:
-        _set_env(mp, env, clear=True)
+    with _patched_env(env, clear=True):
         runner = get_runner("claude")
         runner.validate()
         # why: the claude runner never consults HOLON_AGENT_KEY, so the bundle key is not promoted to it
         assert os.getenv("HOLON_AGENT_KEY") is None
         assert (fake_home / ".config" / "claude" / "config.json").exists()
 
-    with monkeypatch.context() as mp:
-        _set_env(mp, env, clear=True)
-        mp.setattr(os.path, "exists", lambda p: p == str(bundle_path))
+    with _patched_env(env, clear=True):
+        monkeypatch.setattr(os.path, "exists", lambda p: p == str(bundle_path))
         runner = get_runner("opencode")
         with pytest.raises(SystemExit):
             runner.validate()
         assert os.getenv("HOLON_AGENT_KEY") is None
 
 
-def test_secret_bundle_path_traversal(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, caplog: pytest.LogCaptureFixture
-):
+def test_secret_bundle_path_traversal(tmp_path: Path, caplog: pytest.LogCaptureFixture):
     fake_home = tmp_path / "home"
     fake_home.mkdir()
     bundle_path = tmp_path / "holon_auth.json"
@@ -235,15 +235,13 @@ def test_secret_bundle_path_traversal(
 
         env = {"HOLON_SECRET_BUNDLE_PATH": str(bundle_path), "HOME": str(fake_home)}
         caplog.clear()
-        with monkeypatch.context() as mp:
-            _set_env(mp, env, clear=True)
-            with caplog.at_level(logging.WARNING):
-                runner = get_runner("claude")
-                runner.resolve_credentials()
+        with _patched_env(env, clear=True), caplog.at_level(logging.WARNING):
+            runner = get_runner("claude")
+            runner.resolve_credentials()
         assert any("Path traversal detected" in rec.getMessage() for rec in caplog.records)
 
 
-def test_secret_bundle_api_key_only(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+def test_secret_bundle_api_key_only(tmp_path: Path):
     bundle_path = tmp_path / "holon_auth.json"
     bundle_data = {
         "agent_id": "pi",
@@ -254,84 +252,78 @@ def test_secret_bundle_api_key_only(monkeypatch: pytest.MonkeyPatch, tmp_path: P
     fake_home = tmp_path / "home"
     fake_home.mkdir()
     env = {"HOLON_SECRET_BUNDLE_PATH": str(bundle_path), "HOME": str(fake_home)}
-    _set_env(monkeypatch, env, clear=True)
-    runner = get_runner("pi")
-    runner.validate()
-    assert os.getenv("HOLON_AGENT_KEY") == "bundle-pi-key"
+    with _patched_env(env, clear=True):
+        runner = get_runner("pi")
+        runner.validate()
+        assert os.getenv("HOLON_AGENT_KEY") == "bundle-pi-key"
+
+
+_AGENT_IMAGE_MAPPING = {
+    "pi": "holon/agent-pi",
+    "claude": "holon/agent-claude",
+    "opencode": "holon/agent-opencode",
+    "codex": "holon/agent-codex",
+    "antigravity": "holon/agent-antigravity",
+}
 
 
 @pytest.mark.integration_test
-def test_real_images_have_binaries():
+@pytest.mark.parametrize("agent_id", list(runners))
+def test_real_images_have_binaries(agent_id: str) -> None:
     if not shutil.which("docker"):
         pytest.skip("Docker is not available in test environment.")
 
-    agent_image_mapping = {
-        "pi": "holon/agent-pi",
-        "claude": "holon/agent-claude",
-        "opencode": "holon/agent-opencode",
-        "codex": "holon/agent-codex",
-        "antigravity": "holon/agent-antigravity",
-    }
+    runner = runners[agent_id]
+    image_name = _AGENT_IMAGE_MAPPING.get(agent_id)
+    assert image_name is not None, f"Missing image mapping for agent: {agent_id}"
 
-    for agent_id, runner in runners.items():
-        image_name = agent_image_mapping.get(agent_id)
-        assert image_name is not None, f"Missing image mapping for agent: {agent_id}"
+    if not _docker_image_available(image_name):
+        pytest.skip(f"Docker image '{image_name}' is not built in this environment.")
 
-        if not _docker_image_available(image_name):
-            pytest.skip(f"Docker image '{image_name}' is not built in this environment.")
-
-        cmd = ["docker", "run", "--rm", image_name, runner.binary_name, "--help"]
-        try:
-            result = subprocess.run(cmd, capture_output=True, text=True, timeout=15)
-            assert result.returncode != COMMAND_NOT_FOUND_EXIT, (
-                f"Binary '{runner.binary_name}' not found (exited 127) inside image '{image_name}'.\n"
-                f"Stderr:\n{result.stderr}"
-            )
-        except subprocess.TimeoutExpired:
-            # why: a timeout means the binary started and blocked waiting
-            pass
-        except Exception as e:
-            pytest.fail(f"Failed to run container for agent {agent_id}: {e}")
-
-
-@pytest.mark.integration_test
-def test_real_images_get_version():
-    if not shutil.which("docker"):
-        pytest.skip("Docker is not available in test environment.")
-
-    agent_image_mapping = {
-        "pi": "holon/agent-pi",
-        "claude": "holon/agent-claude",
-        "opencode": "holon/agent-opencode",
-        "codex": "holon/agent-codex",
-        "antigravity": "holon/agent-antigravity",
-    }
-
-    for agent_id in runners:
-        image_name = agent_image_mapping.get(agent_id)
-        assert image_name is not None, f"Missing image mapping for agent: {agent_id}"
-
-        if not _docker_image_available(image_name):
-            pytest.skip(f"Docker image '{image_name}' is not built in this environment.")
-
-        code = (
-            f"from sandbox_executor.agent_runner import get_runner; "
-            f"version = get_runner('{agent_id}').get_version(); "
-            f"print(version)"
+    cmd = ["docker", "run", "--rm", image_name, runner.binary_name, "--help"]
+    try:
+        result = subprocess.run(cmd, capture_output=True, text=True, timeout=15)
+        assert result.returncode != COMMAND_NOT_FOUND_EXIT, (
+            f"Binary '{runner.binary_name}' not found (exited 127) inside image '{image_name}'.\n"
+            f"Stderr:\n{result.stderr}"
         )
-        cmd = ["docker", "run", "--rm", image_name, "python3", "-c", code]
-        try:
-            result = subprocess.run(cmd, capture_output=True, text=True, timeout=15)
-            assert result.returncode == 0, (
-                f"Failed to run get_version() inside image '{image_name}'.\n"
-                f"Stdout: {result.stdout}\nStderr: {result.stderr}"
-            )
-            version_str = result.stdout.strip()
-            assert bool(re.search(r"\d+\.\d+\.\d+", version_str)), (
-                f"Resolved version '{version_str}' inside image '{image_name}' does not match semver format."
-            )
-        except Exception as e:
-            pytest.fail(f"Failed get_version integration test for container agent {agent_id}: {e}")
+    except subprocess.TimeoutExpired:
+        # why: a timeout means the binary started and blocked waiting
+        pass
+    except Exception as e:
+        pytest.fail(f"Failed to run container for agent {agent_id}: {e}")
+
+
+@pytest.mark.integration_test
+@pytest.mark.parametrize("agent_id", list(runners))
+def test_real_images_get_version(agent_id: str) -> None:
+    if not shutil.which("docker"):
+        pytest.skip("Docker is not available in test environment.")
+
+    image_name = _AGENT_IMAGE_MAPPING.get(agent_id)
+    assert image_name is not None, f"Missing image mapping for agent: {agent_id}"
+
+    if not _docker_image_available(image_name):
+        pytest.skip(f"Docker image '{image_name}' is not built in this environment.")
+
+    code = (
+        f"from sandbox_executor.agent_runner import get_runner; "
+        f"version = get_runner('{agent_id}').get_version(); "
+        f"print(version)"
+    )
+    cmd = ["docker", "run", "--rm", image_name, "python3", "-c", code]
+    try:
+        result = subprocess.run(cmd, capture_output=True, text=True, timeout=15)
+        assert result.returncode == 0, (
+            f"Failed to run get_version() inside image '{image_name}'.\n"
+            f"Stdout: {result.stdout}\nStderr: {result.stderr}"
+        )
+        version_str = result.stdout.strip()
+        assert bool(re.search(r"\d+\.\d+\.\d+", version_str)), (
+            f"Resolved version '{version_str}' inside image '{image_name}' does not match semver format."
+        )
+    except Exception as e:
+        pytest.fail(f"Failed get_version integration test for container agent {agent_id}: {e}")
 
 
 def test_get_version_success(monkeypatch: pytest.MonkeyPatch):
@@ -435,22 +427,22 @@ def test_guard_no_retired_reference_repo():
                 )
 
 
-def test_get_workspace_dir_override(monkeypatch: pytest.MonkeyPatch):
-    _set_env(monkeypatch, {"HOLON_TARGET_WORKTREE": "/custom/workspace/path"})
-    assert get_workspace_dir() == "/custom/workspace/path"
+def test_get_workspace_dir_override():
+    with _patched_env({"HOLON_TARGET_WORKTREE": "/custom/workspace/path"}):
+        assert get_workspace_dir() == "/custom/workspace/path"
 
 
 def test_get_workspace_dir_sandbox(monkeypatch: pytest.MonkeyPatch):
-    _set_env(monkeypatch, {"HOLON_IN_SANDBOX": "1"}, clear=True)
     monkeypatch.setattr(os.path, "expanduser", lambda p: p.replace("~", "/fake/home"))
-    assert get_workspace_dir() == "/fake/home/.holon-sandbox/workspace"
+    with _patched_env({"HOLON_IN_SANDBOX": "1"}, clear=True):
+        assert get_workspace_dir() == "/fake/home/.holon-sandbox/workspace"
 
 
 def test_get_workspace_dir_default(monkeypatch: pytest.MonkeyPatch):
-    _set_env(monkeypatch, {}, clear=True)
     monkeypatch.setattr(os.path, "exists", lambda _p: False)
     monkeypatch.setattr(os.path, "expanduser", lambda p: p.replace("~", "/fake/home"))
-    assert get_workspace_dir() == "/fake/home/.holon/repo"
+    with _patched_env({}, clear=True):
+        assert get_workspace_dir() == "/fake/home/.holon/repo"
 
 
 def test_cleanup_repo_dir_nonexistent(monkeypatch: pytest.MonkeyPatch):
@@ -497,15 +489,15 @@ def test_cleanup_ephemeral_credentials(monkeypatch: pytest.MonkeyPatch, tmp_path
     }
     Path(secret_file).write_text(json.dumps(bundle_data), encoding="utf-8")
 
-    _set_env(monkeypatch, {"HOLON_SECRET_BUNDLE_PATH": secret_file})
     monkeypatch.setattr(os.path, "expanduser", lambda p: p.replace("~", real_tmp_dir))
-    runner.resolve_credentials()
-    assert os.path.exists(target_config)
-    assert target_config in runner._ephemeral_files
+    with _patched_env({"HOLON_SECRET_BUNDLE_PATH": secret_file}):
+        runner.resolve_credentials()
+        assert os.path.exists(target_config)
+        assert target_config in runner._ephemeral_files
 
-    runner.cleanup_ephemeral_credentials()
-    assert not os.path.exists(target_config)
-    assert runner._ephemeral_files == []
+        runner.cleanup_ephemeral_credentials()
+        assert not os.path.exists(target_config)
+        assert runner._ephemeral_files == []
 
 
 CLAUDE_BYPASS = ["--allow-dangerously-skip-permissions", "--permission-mode", "bypassPermissions"]

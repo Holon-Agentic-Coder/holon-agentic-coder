@@ -245,7 +245,9 @@ class TestStageTargetsIgnoreOperatorHead:
         assert not list((host / "plans").rglob("P-*_calibration.md")), "a failed calibration must write no report"
         assert _git(host, "log", "-1", "--format=%H", "main") == main_tip
 
-    def test_calibrate_stage_fails_cleanly_when_execution_branch_cannot_be_checked_out(self, stage3_on_main, monkeypatch):
+    def test_calibrate_stage_fails_cleanly_when_execution_branch_cannot_be_checked_out(
+        self, stage3_on_main, monkeypatch
+    ):
         host, _origin, ctx = stage3_on_main
         ctx.execution_branch = ctx.execution_branch.replace("/E-", "/E-missing-")
         status_before = _git(host, "status", "--porcelain")

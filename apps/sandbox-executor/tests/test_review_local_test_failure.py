@@ -15,7 +15,9 @@ from tests.test_review_ci_wait import EXEC_TARGET, PENDING, FakeTime, _context, 
 
 def _stub_local_failure_env(monkeypatch, failing, outcome):
     monkeypatch.setattr(local_tests, "run_measurement", lambda *_, **__: failing)
-    monkeypatch.setattr(local_tests, "_review_failure_loop", lambda *_, **__: SimpleNamespace(run=lambda *_, **__: outcome))
+    monkeypatch.setattr(
+        local_tests, "_review_failure_loop", lambda *_, **__: SimpleNamespace(run=lambda *_, **__: outcome)
+    )
     monkeypatch.setattr(shutil, "which", lambda *_, **__: None)
     monkeypatch.setattr("sandbox_executor.flow.review.loop._resolve_review_commit", lambda *_, **__: "moved")
     monkeypatch.setattr(

@@ -5,8 +5,9 @@ A plain helper module (not a test module), so importing it never makes pytest co
 
 from contextlib import ExitStack
 from pathlib import Path
-from unittest.mock import patch
+from types import SimpleNamespace
 
+import pytest
 from sandbox_executor.flow.github.adapter_runner import GhResult
 from sandbox_executor.ledger import read_merged_rows
 
@@ -43,6 +44,37 @@ def _rows(tmp_path: Path, prefix: str) -> list[dict]:
     return [r for r in _ledger(tmp_path) if str(r.get("action_id", "")).startswith(prefix + "-")]
 
 
+class _CallSpy:
+    def __init__(self, return_value=None):
+        self._return_value = return_value
+        self.calls: list[tuple[tuple, dict]] = []
+
+    def __call__(self, *args, **kwargs):
+        self.calls.append((args, kwargs))
+        return self._return_value
+
+    @property
+    def call_count(self) -> int:
+        return len(self.calls)
+
+    @property
+    def called(self) -> bool:
+        return bool(self.calls)
+
+    @property
+    def call_args(self) -> SimpleNamespace | None:
+        if not self.calls:
+            return None
+        args, kwargs = self.calls[-1]
+        return SimpleNamespace(args=args, kwargs=kwargs)
+
+    def assert_called_once(self) -> None:
+        assert len(self.calls) == 1, f"Expected 1 call, got {len(self.calls)}"
+
+    def assert_not_called(self) -> None:
+        assert not self.calls, f"Expected 0 calls, got {len(self.calls)}"
+
+
 class _LoopStubs:
     """Inject a ``FakeGitHub`` as the loop's adapter and patch the empty-diff guard and the reviewed commit.
 
@@ -54,7 +86,7 @@ class _LoopStubs:
     def __init__(self, merge=None, ci=None):
         self.merge = dict(merge or _CLEAN_MERGE)
         self.ci = dict(ci or _GREEN_CI)
-        self._patches = []
+        self._stack: ExitStack | None = None
         self.github = FakeGitHub(standing_view=view_for(self.merge), checks=checks_for(self.ci), head_sha="stage3-head")
 
     def posts(self) -> list[tuple]:
@@ -64,19 +96,26 @@ class _LoopStubs:
     def __enter__(self):
         from sandbox_executor.review_target import DiffVerdict
 
-        self._patches = [
-            patch("shutil.which", return_value=None),
-            patch("sandbox_executor.flow.review.loop.GitHubAdapter", return_value=self.github),
-            patch("sandbox_executor.flow.review.loop._resolve_review_commit", return_value="abc1234"),
-            patch("sandbox_executor.review_target.verify_review_diff", return_value=(DiffVerdict.VERIFIED, "1 path")),
-        ]
-        for p in self._patches:
-            p.start()
+        stack = ExitStack()
+        try:
+            mp = stack.enter_context(pytest.MonkeyPatch.context())
+            mp.setattr("shutil.which", lambda *_a, **_kw: None)
+            mp.setattr("sandbox_executor.flow.review.loop.GitHubAdapter", lambda *_a, **_kw: self.github)
+            mp.setattr("sandbox_executor.flow.review.loop._resolve_review_commit", lambda *_a, **_kw: "abc1234")
+            mp.setattr(
+                "sandbox_executor.review_target.verify_review_diff",
+                lambda *_a, **_kw: (DiffVerdict.VERIFIED, "1 path"),
+            )
+        except Exception:
+            stack.close()
+            raise
+        self._stack = stack
         return self
 
     def __exit__(self, *exc):
-        for p in reversed(self._patches):
-            p.stop()
+        if self._stack is not None:
+            self._stack.close()
+            self._stack = None
 
 
 def _loop_ctx(tmp_path: Path, target: str = "feature/x", dry_run: bool = False):
@@ -101,22 +140,23 @@ def _green_loop_patches(verdict=None, post=None, which=None, ci=None):
     from sandbox_executor.review_target import DiffVerdict
 
     stack = ExitStack()
-    verify = stack.enter_context(
-        patch(
-            "sandbox_executor.review_target.verify_review_diff",
-            return_value=(verdict or DiffVerdict.VERIFIED, "guard detail"),
+    try:
+        mp = stack.enter_context(pytest.MonkeyPatch.context())
+        verify = _CallSpy((verdict or DiffVerdict.VERIFIED, "guard detail"))
+        github = FakeGitHub(
+            available=bool(which),
+            standing_view=merge_view(),
+            checks=checks_for(ci or {"all_passed": True, "source": "local_tests"}),
+            review_results=list(post or []),
+            head_sha="stage3-head",
         )
-    )
-    github = FakeGitHub(
-        available=bool(which),
-        standing_view=merge_view(),
-        checks=checks_for(ci or {"all_passed": True, "source": "local_tests"}),
-        review_results=list(post or []),
-        head_sha="stage3-head",
-    )
-    stack.enter_context(patch("shutil.which", return_value=which))
-    stack.enter_context(patch("sandbox_executor.flow.review.loop.GitHubAdapter", return_value=github))
-    stack.enter_context(patch("sandbox_executor.flow.review.loop._resolve_review_commit", return_value="abc123"))
+        mp.setattr("sandbox_executor.review_target.verify_review_diff", verify)
+        mp.setattr("shutil.which", lambda *_a, **_kw: which)
+        mp.setattr("sandbox_executor.flow.review.loop.GitHubAdapter", lambda *_a, **_kw: github)
+        mp.setattr("sandbox_executor.flow.review.loop._resolve_review_commit", lambda *_a, **_kw: "abc123")
+    except Exception:
+        stack.close()
+        raise
     return stack, verify, github
 
 

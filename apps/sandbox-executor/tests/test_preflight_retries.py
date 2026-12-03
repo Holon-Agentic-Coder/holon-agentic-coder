@@ -3,14 +3,41 @@
 import logging
 import os
 import subprocess
-from unittest.mock import MagicMock
+import time
 
 import pytest
 from sandbox_executor import preflight
 from sandbox_executor.preflight import PreflightStatus, run_preflight_probe
 from sandbox_executor.preflight_cooldown import COOLDOWN_HINT_PREFIX, read_active_cooldown
 
-from tests.flow.sleep_patch import scoped_sleep_patch
+
+class _ScopedTime:
+    # why: patching preflight.time instead of time.sleep avoids leaking into subprocess, threading, and ledger locks.
+    def __init__(self, sleep):
+        self.sleep = sleep
+
+    def __getattr__(self, name):
+        return getattr(time, name)
+
+
+def _patch_preflight_sleep(monkeypatch):
+    sleeps = []
+    monkeypatch.setattr(preflight, "time", _ScopedTime(sleeps.append))
+    return sleeps
+
+
+def _constant_runner(result):
+    calls = []
+
+    def run(*args, **kwargs):
+        calls.append((args, kwargs))
+        return result
+
+    return run, calls
+
+
+def _forbid_runner(*_args, **_kwargs):
+    raise AssertionError("runner_fn should not have been called")
 
 
 @pytest.fixture
@@ -161,15 +188,14 @@ def test_probe_retries_transient_unknown_and_succeeds_on_later_attempt(probe_env
             return subprocess.CompletedProcess(args=cmd, returncode=0, stdout="", stderr="")
         return subprocess.CompletedProcess(args=cmd, returncode=0, stdout="OK\n", stderr="")
 
-    with scoped_sleep_patch("sandbox_executor.preflight") as sleep_mock:
-        res = run_preflight_probe("antigravity-agent", "m", timeout=5, runner_fn=runner_fn)
+    sleeps = _patch_preflight_sleep(monkeypatch)
+    res = run_preflight_probe("antigravity-agent", "m", timeout=5, runner_fn=runner_fn)
 
     assert res.ok
     assert len(run_calls) == 3
     names = [cmd[cmd.index("--name") + 1] for cmd in run_calls]
     assert len(set(names)) == 3
-    assert sleep_mock.call_count == 2
-    assert all(call.args == (1.5,) for call in sleep_mock.call_args_list)
+    assert sleeps == [1.5, 1.5]
     assert not os.path.exists(env_file_paths[0])
     assert os.listdir(isolated_env_file_dir) == []
 
@@ -184,15 +210,14 @@ def test_probe_exhausted_transient_unknown_retries_fail_closed(probe_env, monkey
         env_file_paths.append(_env_file_of(cmd))
         return subprocess.CompletedProcess(args=cmd, returncode=0, stdout="", stderr="")
 
-    with scoped_sleep_patch("sandbox_executor.preflight") as sleep_mock:
-        res = run_preflight_probe("antigravity-agent", "m", timeout=5, runner_fn=runner_fn)
+    sleeps = _patch_preflight_sleep(monkeypatch)
+    res = run_preflight_probe("antigravity-agent", "m", timeout=5, runner_fn=runner_fn)
 
     assert res.status is PreflightStatus.UNKNOWN
     assert len(run_calls) == preflight.DEFAULT_MAX_ATTEMPTS == 3
     names = [cmd[cmd.index("--name") + 1] for cmd in run_calls]
     assert len(set(names)) == 3
-    assert sleep_mock.call_count == 2
-    assert all(call.args == (0.5,) for call in sleep_mock.call_args_list)
+    assert sleeps == [0.5, 0.5]
     assert not os.path.exists(env_file_paths[0])
     assert os.listdir(isolated_env_file_dir) == []
 
@@ -211,37 +236,33 @@ def test_probe_clear_auth_quota_and_model_errors_fail_immediately_without_retry(
     probe_env, monkeypatch, stderr, expected
 ):
     monkeypatch.setattr(preflight, "DEFAULT_RETRY_DELAY_SECONDS", 2.0)
-    runner_fn = MagicMock(return_value=subprocess.CompletedProcess(args=[], returncode=1, stdout="", stderr=stderr))
+    runner_fn, runner_calls = _constant_runner(subprocess.CompletedProcess(args=[], returncode=1, stdout="", stderr=stderr))
+    sleeps = _patch_preflight_sleep(monkeypatch)
 
-    with scoped_sleep_patch("sandbox_executor.preflight") as sleep_mock:
-        res = run_preflight_probe("antigravity-agent", "m", timeout=5, runner_fn=runner_fn)
+    res = run_preflight_probe("antigravity-agent", "m", timeout=5, runner_fn=runner_fn)
 
     assert res.status is expected
-    assert runner_fn.call_count == 1
-    sleep_mock.assert_not_called()
+    assert len(runner_calls) == 1
+    assert sleeps == []
 
 
 def test_probe_spend_limit_fails_immediately_records_cooldown_and_short_circuits(probe_env, monkeypatch):
     monkeypatch.setattr(preflight, "DEFAULT_RETRY_DELAY_SECONDS", 2.0)
-    runner_fn = MagicMock(
-        return_value=subprocess.CompletedProcess(
-            args=[], returncode=1, stdout="", stderr="Error: org spend limit reached"
-        )
+    runner_fn, runner_calls = _constant_runner(
+        subprocess.CompletedProcess(args=[], returncode=1, stdout="", stderr="Error: org spend limit reached")
     )
+    sleeps = _patch_preflight_sleep(monkeypatch)
 
-    with scoped_sleep_patch("sandbox_executor.preflight") as sleep_mock:
-        first = run_preflight_probe("antigravity-agent", "m", timeout=5, runner_fn=runner_fn)
+    first = run_preflight_probe("antigravity-agent", "m", timeout=5, runner_fn=runner_fn)
 
     assert first.status is PreflightStatus.QUOTA_EXHAUSTED
-    assert runner_fn.call_count == 1
-    sleep_mock.assert_not_called()
+    assert len(runner_calls) == 1
+    assert sleeps == []
     assert read_active_cooldown("antigravity-agent") is not None
 
-    followup_runner = MagicMock()
-    second = run_preflight_probe("antigravity-agent", "m", timeout=5, runner_fn=followup_runner)
+    second = run_preflight_probe("antigravity-agent", "m", timeout=5, runner_fn=_forbid_runner)
     assert second.status is PreflightStatus.QUOTA_EXHAUSTED
     assert second.hint.startswith(COOLDOWN_HINT_PREFIX)
-    followup_runner.assert_not_called()
 
 
 def test_probe_timeout_with_decisive_quota_output_records_cooldown_and_short_circuits(probe_env):
@@ -254,8 +275,6 @@ def test_probe_timeout_with_decisive_quota_output_records_cooldown_and_short_cir
     assert first.status is PreflightStatus.QUOTA_EXHAUSTED
     assert read_active_cooldown("antigravity-agent") is not None
 
-    followup_runner = MagicMock()
-    second = run_preflight_probe("antigravity-agent", "m", timeout=5, runner_fn=followup_runner)
+    second = run_preflight_probe("antigravity-agent", "m", timeout=5, runner_fn=_forbid_runner)
     assert second.status is PreflightStatus.QUOTA_EXHAUSTED
     assert second.hint.startswith(COOLDOWN_HINT_PREFIX)
-    followup_runner.assert_not_called()

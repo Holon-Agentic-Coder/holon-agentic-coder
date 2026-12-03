@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
-from unittest.mock import MagicMock
 
 from sandbox_executor.flow import FlowContext
 from sandbox_executor.flow.github.ci_policy import summarise_ci_checks
@@ -97,11 +97,11 @@ def _inputs(ci: _Ci, steps: list[str] | None = None, **kwargs: Any) -> CiInspect
         "repo_dir": "/repo",
         "review_target": "feature",
         "proxy_env": {},
-        "github": MagicMock(available=True),
+        "github": SimpleNamespace(available=True),
         "test_gate": _TestGate(),
         "ci_policy": CiWaitPolicy(60.0, 1.0, clock=clock, sleep=clock.sleep),
         "probe_ci": ci.probe,
-        "wait_registration": MagicMock(),
+        "wait_registration": lambda *_a, **_kw: None,
         "pr_allowed": True,
         "ci_registration_timeout": 30.0,
         "ci_poll_interval": 1.0,
@@ -193,13 +193,14 @@ def test_a_partial_dispatch_failure_records_no_inspected_rerun(tmp_path: Path) -
 
 
 def test_the_rerun_start_wait_is_credited_to_the_iteration_timer(tmp_path: Path) -> None:
-    ctx, ci, timer = _ctx(tmp_path), _Ci(GREEN), MagicMock()
+    credited: list[float] = []
+    ctx, ci, timer = _ctx(tmp_path), _Ci(GREEN), SimpleNamespace(credit=credited.append)
     probes = iter([RED, RED])  # Two polls still red: two 5 s sleeps before the rerun starts.
     inputs = _inputs(ci, iteration_timer=timer)
     first = inspect_ci(inputs, ctx)
     late = _inputs(ci, probe_ci=lambda: dict(next(probes, GREEN)), iteration_timer=timer, rerun_failed=ci.rerun)
     assert rerun_noise_once(ctx, late, first, HEAD).ci_green is True
-    timer.credit.assert_any_call(10.0)
+    assert 10.0 in credited
 
 
 RED_UNIT = {**RED, "checks": [{**RED["checks"][0], "name": "unit"}]}
@@ -369,9 +370,11 @@ class _Pipeline:
         self.before = summarise_ci_checks(before)
         self.after = self.before if after is None else after
         self.dispatches: list[tuple[str, str]] = []
-        self.github = MagicMock(available=True)
-        self.github.rerun_run.side_effect = lambda run_id: self._dispatched("run", run_id)
-        self.github.rerun_failed.side_effect = lambda run_id: self._dispatched("failed", run_id)
+        self.github = SimpleNamespace(
+            available=True,
+            rerun_run=lambda run_id: self._dispatched("run", run_id),
+            rerun_failed=lambda run_id: self._dispatched("failed", run_id),
+        )
 
     def _dispatched(self, kind: str, run_id: str) -> bool:
         self.dispatches.append((kind, run_id))
@@ -433,7 +436,7 @@ def test_noise_beside_a_defect_is_rerun_while_the_defect_goes_to_the_resolver(tm
 
 def test_noise_beside_a_defect_that_cannot_be_rerun_stays_with_the_defect(tmp_path: Path) -> None:
     ctx, pipeline = _ctx(tmp_path), _Pipeline([_failed("test", "11"), _failed("timing", "12")])
-    pipeline.github.rerun_failed.side_effect = lambda run_id: False
+    pipeline.github.rerun_failed = lambda run_id: False
     after = pipeline.judge(ctx)
     assert after.ci_finding and defect_check_names(ctx, HEAD, ["test", "timing"]) == ["test", "timing"]
     last = _last_routing(ctx) or {}

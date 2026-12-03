@@ -8,6 +8,7 @@ earlier resolver row had rejected a finding as "out of scope", and the host stil
 from __future__ import annotations
 
 import json
+import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -430,21 +431,23 @@ def test_final_verdicts_name_every_reviewer_and_role_objection():
 # --- Step 4: the post path follows the report's approval guard -------------------------------------------------------
 
 
-def test_an_approved_verdict_with_a_dissenting_reviewer_is_posted_as_a_comment_never_an_approval():
-    from unittest.mock import MagicMock, patch
-
+def test_an_approved_verdict_with_a_dissenting_reviewer_is_posted_as_a_comment_never_an_approval(monkeypatch):
     from sandbox_executor.flow import post_pr_review_consensus
 
     reviewers = [clean_reviewer(1), clean_reviewer(2), _reviewer("critical", "Escape.", security="CHANGES")]
     consensus_data = {"approved": True, "ensemble_verdict": "APPROVED", "status": "approved", "ensemble_size": 3}
-    with patch("shutil.which", return_value="/usr/bin/gh"), patch("subprocess.run") as mock_run:
-        mock_run.return_value = MagicMock(returncode=0, stdout="Success", stderr="")
-        res = post_pr_review_consensus(
-            repo_dir="/tmp", target="123", consensus_data=consensus_data, reviewers=reviewers
-        )
+    commands: list[list[str]] = []
+
+    def fake_run(cmd, *args, **kwargs):
+        commands.append(list(cmd))
+        return subprocess.CompletedProcess(args=cmd, returncode=0, stdout="Success", stderr="")
+
+    monkeypatch.setattr("shutil.which", lambda _name: "/usr/bin/gh")
+    monkeypatch.setattr("subprocess.run", fake_run)
+    res = post_pr_review_consensus(repo_dir="/tmp", target="123", consensus_data=consensus_data, reviewers=reviewers)
 
     assert res["official_review"]["flag"] == "--comment"
-    review_call = mock_run.call_args_list[0][0][0]
+    review_call = commands[0]
     assert "--approve" not in review_call
     body = review_call[review_call.index("--body") + 1]
     assert body.splitlines()[0].endswith("— 2/3 approved")
@@ -454,14 +457,13 @@ def test_an_approved_verdict_with_a_dissenting_reviewer_is_posted_as_a_comment_n
 
 
 def _stage4(tmp_path: Path, loop_res: dict[str, Any]):
-    from unittest.mock import patch
-
     from sandbox_executor.flow import FlowContext, run_review_stage
 
     ctx = FlowContext(
         repo_dir=str(tmp_path), execution_branch=EXEC_TARGET, dry_run=True, token_reduce=False, max_review_iterations=5
     )
-    with patch("sandbox_executor.flow.review.loop.run_review_loop", return_value=loop_res):
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr("sandbox_executor.flow.review.loop.run_review_loop", lambda *a, **k: loop_res)
         return run_review_stage(ctx), ctx
 
 

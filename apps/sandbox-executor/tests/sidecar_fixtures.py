@@ -4,7 +4,7 @@ import os
 import secrets
 from collections.abc import Iterator
 from pathlib import Path
-from unittest.mock import MagicMock
+from types import SimpleNamespace
 
 import pytest
 from sandbox_executor import cli
@@ -14,8 +14,8 @@ from sandbox_executor.launcher.root_ca import generate_root_ca
 from tests.leak_assertions import assert_no_fragment
 
 
-def _completed(returncode: int = 0, stdout: str = "", stderr: str = "") -> MagicMock:
-    return MagicMock(returncode=returncode, stdout=stdout, stderr=stderr)
+def _completed(returncode: int = 0, stdout: str = "", stderr: str = "") -> SimpleNamespace:
+    return SimpleNamespace(returncode=returncode, stdout=stdout, stderr=stderr)
 
 
 class FakeDocker:

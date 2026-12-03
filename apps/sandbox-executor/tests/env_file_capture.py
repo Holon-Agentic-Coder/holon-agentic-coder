@@ -5,7 +5,7 @@ The env-file is removed as soon as the run returns, so a fake `subprocess.run` h
 
 import os
 from itertools import pairwise
-from unittest.mock import MagicMock
+from types import SimpleNamespace
 
 ENV_FILE_PLACEHOLDER = "<env-file>"
 
@@ -31,12 +31,12 @@ class DockerEnvFileRecorder:
         self.env_files: list[dict[str, str]] = []
         self.passthrough: list[dict[str, str]] = []
 
-    def __call__(self, cmd: list[str], *args: object, **kwargs: object) -> MagicMock:
+    def __call__(self, cmd: list[str], *args: object, **kwargs: object) -> SimpleNamespace:
         path = cmd[cmd.index("--env-file") + 1] if "--env-file" in cmd else None
         self.env_files.append(read_env_file(cmd))
         self.argvs.append([ENV_FILE_PLACEHOLDER if arg == path else arg for arg in cmd])
         self.passthrough.append(bare_env_items(cmd, kwargs.get("env")))
-        return MagicMock(returncode=self.returncode)
+        return SimpleNamespace(returncode=self.returncode)
 
 
 def bare_env_items(docker_argv: list[str], client_env: object) -> dict[str, str]:

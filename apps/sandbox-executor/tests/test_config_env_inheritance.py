@@ -11,7 +11,6 @@ import os
 import pathlib
 import shutil
 import subprocess
-from unittest.mock import patch
 
 import pytest
 from sandbox_executor import cli, config_env
@@ -54,9 +53,29 @@ def _probe() -> PreflightResult:
 # --- cli.main and the role containers -------------------------------------------------------------------------------
 
 
-def test_main_resolves_once_and_fills_the_process_environment(token_layers, capsys):
+def _record_docker_run(
+    monkeypatch: pytest.MonkeyPatch, role: str, image: str, args: list[str], **kwargs
+) -> DockerEnvFileRecorder:
+    docker = DockerEnvFileRecorder()
+    with monkeypatch.context() as mp:
+        mp.setattr(
+            "sandbox_executor.cli.git_flow.sandbox_worktree_mounts", lambda *_a, **_kw: ["-v", "/work:/workspace"]
+        )
+        mp.setattr("sandbox_executor.launcher.mounts.get_agent_session_mounts", lambda *_a, **_kw: [])
+        mp.setattr(subprocess, "run", docker)
+        mp.setattr(shutil, "which", lambda *_a, **_kw: "/usr/bin/docker")
+        cli.run_docker_container(role, image, args, **kwargs)
+    return docker
+
+
+def test_main_resolves_once_and_fills_the_process_environment(token_layers, capsys, monkeypatch):
     cli_main_mod = importlib.import_module("sandbox_executor.cli.main")
-    with patch.object(cli_main_mod, "build_parser", side_effect=SystemExit(0)), pytest.raises(SystemExit):
+
+    def _raise_exit(*_a, **_kw):
+        raise SystemExit(0)
+
+    monkeypatch.setattr(cli_main_mod, "build_parser", _raise_exit)
+    with pytest.raises(SystemExit):
         cli.main(["doctor"])
     assert os.environ["HOLON_X"] == "3"
     assert os.environ["HOLON_AGENT_OAUTH_TOKEN"] == token_layers
@@ -68,18 +87,11 @@ def test_main_resolves_once_and_fills_the_process_environment(token_layers, caps
 
 
 @pytest.mark.parametrize("role", ROLES)
-def test_every_role_container_inherits_the_layers_through_the_env_file(token_layers, role, tmp_path, capsys):
+def test_every_role_container_inherits_the_layers_through_the_env_file(token_layers, role, tmp_path, capsys, monkeypatch):
     cli.resolve_layered_configuration()
     intent_file = write(tmp_path / "intent.json", "{}")
-    with (
-        patch("sandbox_executor.cli.git_flow.sandbox_worktree_mounts", return_value=["-v", "/work:/workspace"]),
-        patch("sandbox_executor.launcher.mounts.get_agent_session_mounts", return_value=[]),
-        patch("subprocess.run") as mock_run,
-        patch("shutil.which", return_value="/usr/bin/docker"),
-    ):
-        docker = mock_run.side_effect = DockerEnvFileRecorder()
-        options = {"intent_file": str(intent_file)} if role == "intent-creator" else {}
-        cli.run_docker_container(role, "holon/agent-claude", ["arg"], agent_id="claude", **options)
+    options = {"intent_file": str(intent_file)} if role == "intent-creator" else {}
+    docker = _record_docker_run(monkeypatch, role, "holon/agent-claude", ["arg"], agent_id="claude", **options)
     env_file = docker.env_files[-1]
     assert env_file["HOLON_X"] == "3"
     assert env_file["HOLON_LAYERED"] == "project-value"
@@ -95,14 +107,7 @@ def test_every_role_container_inherits_the_layers_through_the_env_file(token_lay
 
 def test_a_line_break_value_stays_off_the_argv_as_a_bare_name(tmp_path, monkeypatch):
     monkeypatch.setenv("HOLON_AGENT_OAUTH_TOKEN", "line\nbreak")
-    with (
-        patch("sandbox_executor.cli.git_flow.sandbox_worktree_mounts", return_value=["-v", "/work:/workspace"]),
-        patch("sandbox_executor.launcher.mounts.get_agent_session_mounts", return_value=[]),
-        patch("subprocess.run") as mock_run,
-        patch("shutil.which", return_value="/usr/bin/docker"),
-    ):
-        docker = mock_run.side_effect = DockerEnvFileRecorder()
-        cli.run_docker_container("planner", "holon/agent-claude", [], agent_id="claude")
+    docker = _record_docker_run(monkeypatch, "planner", "holon/agent-claude", [], agent_id="claude")
     assert "HOLON_AGENT_OAUTH_TOKEN" in docker.argvs[-1]
     assert not any("break" in arg for arg in docker.argvs[-1])
 
@@ -123,12 +128,12 @@ def test_nested_invocation_inherits_and_forwards_the_same_values(token_layers, m
         assert inner[key] == outer[key], key
 
 
-def test_probe_uses_the_same_env_file_route(token_layers):
+def test_probe_uses_the_same_env_file_route(token_layers, monkeypatch):
     from sandbox_executor import preflight
 
     cli.resolve_layered_configuration()
-    with patch("sandbox_executor.launcher.mounts.build_network_isolation_args", return_value=[]):
-        cmd, secret_env = preflight.build_probe_docker_cmd("claude", "m", "holon/agent-claude", "probe", [])
+    monkeypatch.setattr("sandbox_executor.launcher.mounts.build_network_isolation_args", lambda *_a, **_kw: [])
+    cmd, secret_env = preflight.build_probe_docker_cmd("claude", "m", "holon/agent-claude", "probe", [])
     assert secret_env["HOLON_AGENT_OAUTH_TOKEN"] == token_layers
     assert secret_env["HOLON_CONFIG_RESOLVED"] == "1"
     assert_no_fragment(" ".join(cmd), token_layers)
@@ -137,18 +142,18 @@ def test_probe_uses_the_same_env_file_route(token_layers):
 # --- holon doctor ---------------------------------------------------------------------------------------------------
 
 
-def _doctor(as_json: bool, capsys) -> tuple[int, str]:
+def _doctor(as_json: bool, capsys, monkeypatch: pytest.MonkeyPatch) -> tuple[int, str]:
     args = argparse.Namespace(agent="pi", model="claude-opus-5-5", json=as_json, timeout=None)
-    with patch.object(cli_doctor, "run_preflight_probe", return_value=_probe()):
-        code = cli.run_doctor(args)
+    monkeypatch.setattr(cli_doctor, "run_preflight_probe", lambda *_a, **_kw: _probe())
+    code = cli.run_doctor(args)
     captured = capsys.readouterr()
     return code, captured.out + captured.err
 
 
-def test_doctor_text_reports_sources_and_masks_the_secret(token_layers, capsys):
+def test_doctor_text_reports_sources_and_masks_the_secret(token_layers, capsys, monkeypatch):
     cli.resolve_layered_configuration()
     capsys.readouterr()
-    code, output = _doctor(False, capsys)
+    code, output = _doctor(False, capsys, monkeypatch)
     assert code == 0
     assert "Configuration (HOLON_* settings):" in output
     assert "HOLON_X = 3   [project; shadows user]" in output
@@ -158,10 +163,10 @@ def test_doctor_text_reports_sources_and_masks_the_secret(token_layers, capsys):
     assert_no_fragment(output, token_layers)
 
 
-def test_doctor_json_reports_rows_and_masks_the_secret(token_layers, capsys):
+def test_doctor_json_reports_rows_and_masks_the_secret(token_layers, capsys, monkeypatch):
     cli.resolve_layered_configuration()
     capsys.readouterr()
-    code, output = _doctor(True, capsys)
+    code, output = _doctor(True, capsys, monkeypatch)
     assert code == 0
     rows = {row["key"]: row for row in json.loads(output)["configuration"]["settings"]}
     assert (rows["HOLON_X"]["source"], rows["HOLON_X"]["shadowed"]) == ("project", ["user"])
@@ -170,8 +175,8 @@ def test_doctor_json_reports_rows_and_masks_the_secret(token_layers, capsys):
     assert_no_fragment(output, token_layers)
 
 
-def test_doctor_without_a_held_resolution_loads_one(token_layers, capsys):
-    code, output = _doctor(True, capsys)
+def test_doctor_without_a_held_resolution_loads_one(token_layers, capsys, monkeypatch):
+    code, output = _doctor(True, capsys, monkeypatch)
     assert code == 0
     assert json.loads(output)["configuration"]["settings"]
     assert_no_fragment(output, token_layers)
@@ -182,7 +187,7 @@ def test_doctor_masks_a_url_password_and_shows_warnings(tmp_path, monkeypatch, c
     monkeypatch.setattr(config_env, "user_env_path", lambda: user)
     cli.resolve_layered_configuration()
     capsys.readouterr()
-    _code, output = _doctor(False, capsys)
+    _code, output = _doctor(False, capsys, monkeypatch)
     assert "HOLON_PROXY_URL = set (user; value withheld)" in output and "pw-probe-value" not in output
     assert f"WARNING: {user} has mode 0644" in output
     assert f"WARNING: {user}: ignoring PATH" in output
@@ -225,16 +230,9 @@ def test_dispatcher_keeps_an_explicit_claude_credential(tmp_path):
 
 
 @pytest.mark.skipif(shutil.which("bash") is None, reason="bash is not available")
-def test_dispatcher_maps_the_layered_token_from_a_real_planner_env_file(token_layers, tmp_path):
+def test_dispatcher_maps_the_layered_token_from_a_real_planner_env_file(token_layers, tmp_path, monkeypatch):
     cli.resolve_layered_configuration()
-    with (
-        patch("sandbox_executor.cli.git_flow.sandbox_worktree_mounts", return_value=["-v", "/work:/workspace"]),
-        patch("sandbox_executor.launcher.mounts.get_agent_session_mounts", return_value=[]),
-        patch("subprocess.run") as mock_run,
-        patch("shutil.which", return_value="/usr/bin/docker"),
-    ):
-        docker = mock_run.side_effect = DockerEnvFileRecorder()
-        cli.run_docker_container("planner", "holon/agent-claude", [], agent_id="Claude-Agent")
+    docker = _record_docker_run(monkeypatch, "planner", "holon/agent-claude", [], agent_id="Claude-Agent")
     env_file = docker.env_files[-1]
     assert env_file["HOLON_AGENT_ID"] == "claude"
     # Without HOLON_ROLE the dispatcher runs its argv ('env') rather than the planner, after the same mappings.

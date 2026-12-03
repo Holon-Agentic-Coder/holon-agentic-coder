@@ -3,7 +3,12 @@ from __future__ import annotations
 from collections.abc import Mapping
 
 from sandbox_executor import local_llm
-from sandbox_executor.runners.antigravity import SPEC as ANTIGRAVITY
+from sandbox_executor.runners.antigravity import (
+    SPEC as ANTIGRAVITY,
+)
+from sandbox_executor.runners.antigravity import (
+    clear_model_discovery_cache as clear_antigravity_model_discovery_cache,
+)
 from sandbox_executor.runners.claude import SPEC as CLAUDE
 from sandbox_executor.runners.codex import SPEC as CODEX
 from sandbox_executor.runners.opencode import SPEC as OPENCODE
@@ -16,6 +21,7 @@ __all__ = [
     "ModelCapability",
     "RunnerSpec",
     "SessionMountSpec",
+    "clear_antigravity_model_discovery_cache",
     "runner_spec_for",
 ]
 

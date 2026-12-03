@@ -1,6 +1,11 @@
 from __future__ import annotations
 
+import functools
 import os
+import re
+import shutil
+import signal
+import subprocess
 import sys
 
 from sandbox_executor.runners.spec import VALID_EFFORT_LEVELS, ModelCapability, RunnerSpec, has_api_key
@@ -76,31 +81,138 @@ def _session_mounts(home: str) -> list[str]:
     return []
 
 
+_ANTIGRAVITY_EFFORT_LEVELS: tuple[str, ...] = (*VALID_EFFORT_LEVELS, "xhigh")
+_AGY_MODELS_TIMEOUT_SECONDS = 5.0
+_ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+_MODEL_ID_RE = re.compile(r"^[a-z][a-z0-9]*(?:[.-][a-z0-9]+)+$")
+_ANTIGRAVITY_FAMILY_ALIASES: dict[str, tuple[str, ...]] = {
+    "gemini-4-neon": ("neon",),
+    "gemini-4-carbon": ("carbon",),
+    "gemini-4-hydrogen": ("hydrogen",),
+}
+
+
+def _split_effort_suffix(model_id: str) -> tuple[str, str | None]:
+    for level in _ANTIGRAVITY_EFFORT_LEVELS:
+        suffix = f"-{level}"
+        if model_id.endswith(suffix):
+            return model_id[: -len(suffix)], level
+    return model_id, None
+
+
 def _coordinate_gemini_effort(canonical: str, effort: str | None) -> tuple[str, str | None]:
     eff = effort.strip().lower() if effort and effort.strip() else None
+    base, inferred_effort = _split_effort_suffix(canonical)
 
-    inferred_effort = None
-    base = canonical
-    for level in VALID_EFFORT_LEVELS:
-        suffix = f"-{level}"
-        if canonical.endswith(suffix):
-            inferred_effort = level
-            base = canonical[: -len(suffix)]
-            break
-
-    if eff in VALID_EFFORT_LEVELS:
+    if eff in _ANTIGRAVITY_EFFORT_LEVELS:
         return f"{base}-{eff}", eff
     if inferred_effort:
         return canonical, inferred_effort
     return canonical, None
 
 
-def _gemini_capability(canonical_model: str, alias: str) -> ModelCapability:
+def _kill_process_group(proc: subprocess.Popen[str]) -> None:
+    # why: a non-positive pid would signal the caller's own process group instead of the child.
+    if proc.pid > 0:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except (ProcessLookupError, OSError):
+            pass
+
+
+def _run_agy_models_output() -> str | None:
+    if not shutil.which("agy"):
+        return None
+    try:
+        proc = subprocess.Popen(
+            ["agy", "models"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            start_new_session=True,
+        )
+    except OSError:
+        return None
+    try:
+        stdout, _ = proc.communicate(timeout=_AGY_MODELS_TIMEOUT_SECONDS)
+    except subprocess.TimeoutExpired:
+        _kill_process_group(proc)
+        proc.communicate()
+        return None
+    if proc.returncode != 0:
+        return None
+    return stdout
+
+
+def _extract_model_token(line: str) -> str | None:
+    cleaned = _ANSI_ESCAPE_RE.sub("", line.rsplit("\r", 1)[-1]).strip()
+    if not cleaned:
+        return None
+    token = cleaned.split()[0]
+    if not _MODEL_ID_RE.match(token):
+        return None
+    return token
+
+
+def _parse_agy_models_output(output: str) -> tuple[ModelCapability, ...]:
+    grouped_efforts: dict[str, list[str]] = {}
+    for line in output.splitlines():
+        token = _extract_model_token(line)
+        if token is None:
+            continue
+        base, effort = _split_effort_suffix(token)
+        efforts = grouped_efforts.setdefault(base, [])
+        if effort is not None and effort not in efforts:
+            efforts.append(effort)
+
+    capabilities: list[ModelCapability] = []
+    for base, efforts in grouped_efforts.items():
+        ordered_efforts = [level for level in _ANTIGRAVITY_EFFORT_LEVELS if level in efforts]
+        aliases = list(_ANTIGRAVITY_FAMILY_ALIASES.get(base, ()))
+        capabilities.append(
+            ModelCapability(
+                runner="antigravity-agent",
+                canonical_model=base,
+                aliases=aliases,
+                effort_levels=ordered_efforts,
+                fallback_tier="Primary (Cloud/CLI)",
+            )
+        )
+    return tuple(capabilities)
+
+
+@functools.lru_cache(maxsize=1)
+def _cached_discovered_models() -> tuple[ModelCapability, ...]:
+    output = _run_agy_models_output()
+    if not output:
+        return ()
+    return _parse_agy_models_output(output)
+
+
+def clear_model_discovery_cache() -> None:
+    _cached_discovered_models.cache_clear()
+
+
+def _discover_antigravity_models(spec: RunnerSpec) -> tuple[ModelCapability, ...]:
+    discovered = _cached_discovered_models()
+    if not discovered:
+        return spec.model_capabilities
+    merged: dict[str, ModelCapability] = {cap.canonical_model: cap for cap in discovered}
+    for fallback in spec.model_capabilities:
+        merged.setdefault(fallback.canonical_model, fallback)
+    return tuple(merged.values())
+
+
+def _gemini_capability(
+    canonical_model: str,
+    alias: str,
+    effort_levels: tuple[str, ...] = VALID_EFFORT_LEVELS,
+) -> ModelCapability:
     return ModelCapability(
         runner="antigravity-agent",
         canonical_model=canonical_model,
         aliases=[alias],
-        effort_levels=list(VALID_EFFORT_LEVELS),
+        effort_levels=list(effort_levels),
         fallback_tier="Primary (Cloud/CLI)",
     )
 
@@ -113,11 +225,15 @@ SPEC = RunnerSpec(
     api_key_env_vars=("HOLON_AGENT_KEY",),
     credential_check=_check_credentials,
     model_capabilities=(
+        _gemini_capability("gemini-4-neon", "neon", _ANTIGRAVITY_EFFORT_LEVELS),
+        _gemini_capability("gemini-4-carbon", "carbon"),
+        _gemini_capability("gemini-4-hydrogen", "hydrogen", _ANTIGRAVITY_EFFORT_LEVELS),
         _gemini_capability("gemini-3.8-flash", "flash"),
         _gemini_capability("gemini-3.8-flash-medium", "flash-medium"),
         _gemini_capability("gemini-3.8-flash-high", "flash-high"),
     ),
     model_normalizer=_coordinate_gemini_effort,
+    model_discovery_hook=_discover_antigravity_models,
     provider_api_key_env_vars=("AGY_USER_TOKEN", "GOOGLE_API_KEY", "GEMINI_API_KEY"),
     session_detection_paths=_SESSION_DETECTION_PATHS,
     harness_markers=(("AGY_", "prefix"), ("ANTIGRAVITY_", "prefix")),

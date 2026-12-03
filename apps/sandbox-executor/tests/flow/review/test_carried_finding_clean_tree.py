@@ -4,7 +4,6 @@ import dataclasses
 import json
 from collections.abc import Callable
 from pathlib import Path
-from unittest.mock import patch
 
 import pytest
 from sandbox_executor.flow import (
@@ -96,6 +95,7 @@ RED_CI = {
 
 def _run_with_seams(
     ctx: FlowContext,
+    monkeypatch: pytest.MonkeyPatch,
     *,
     head_sha: str = HEAD_A,
     ci_statuses: list[dict] | None = None,
@@ -112,18 +112,20 @@ def _run_with_seams(
 
     target_obj = ReviewTarget(raw=EXEC_TARGET, head_branch=EXEC_TARGET, head_sha=head_sha)
     default_sync = sync_fn or (lambda _ctx, tgt, _tb, _it: (tgt, None))
-    patches = [
-        *_host_loop_patches(),
-        patch("sandbox_executor.flow.review.loop._resolve_reviewed_target", return_value=(target_obj, None)),
-        patch("sandbox_executor.flow.review.loop.probe_ci_checks", side_effect=fake_probe),
-        patch("sandbox_executor.flow.review.loop.sync_after_resolver_turn", side_effect=default_sync),
-        patch("sandbox_executor.flow.review.loop._commit_pending_ledger_rows", return_value=None),
-        patch("sandbox_executor.flow.review.resolver.push_commit"),
-    ]
+    patches = list(_host_loop_patches())
     for p in patches:
         p.start()
     try:
-        return _run_engine_review_loop(ctx)
+        with monkeypatch.context() as mp:
+            mp.setattr(
+                "sandbox_executor.flow.review.loop._resolve_reviewed_target",
+                lambda *_a, **_kw: (target_obj, None),
+            )
+            mp.setattr("sandbox_executor.flow.review.loop.probe_ci_checks", fake_probe)
+            mp.setattr("sandbox_executor.flow.review.loop.sync_after_resolver_turn", default_sync)
+            mp.setattr("sandbox_executor.flow.review.loop._commit_pending_ledger_rows", lambda *_a, **_kw: None)
+            mp.setattr("sandbox_executor.flow.review.resolver.push_commit", lambda *_a, **_kw: None)
+            return _run_engine_review_loop(ctx)
     finally:
         for p in reversed(patches):
             p.stop()
@@ -136,7 +138,7 @@ def test_stale_ci_finding_cleared_when_ci_is_already_green(tmp_path: Path, monke
     ctx = _make_context(tmp_path, dispatcher=_dispatcher(log, CLEAN_TREE_ERROR), intent_data={"slug": "ci-green"})
     ctx.carried_review_findings = serialize_open([CI_FINDING], {})
 
-    res = _run_with_seams(ctx)
+    res = _run_with_seams(ctx, monkeypatch)
 
     assert log == ["ensemble"]
     assert res["resolver_error"] is None
@@ -156,7 +158,7 @@ def test_stale_ci_finding_cleared_after_target_sync(tmp_path: Path, monkeypatch:
     def sync_advances(_ctx, tgt: ReviewTarget, _tb: str, _it: int) -> tuple[ReviewTarget, None]:
         return dataclasses.replace(tgt, head_sha=HEAD_B), None
 
-    res = _run_with_seams(ctx, head_sha=HEAD_A, ci_statuses=ci_statuses, sync_fn=sync_advances)
+    res = _run_with_seams(ctx, monkeypatch, head_sha=HEAD_A, ci_statuses=ci_statuses, sync_fn=sync_advances)
 
     assert log == ["resolver:FIND-CI-001", "ensemble"]
     assert res["resolver_error"] is None
@@ -176,7 +178,7 @@ def test_non_green_ci_finding_halts_once_with_blocked_on_and_resumes_without_loo
     ctx = _make_context(tmp_path, dispatcher=_dispatcher(log1, CLEAN_TREE_ERROR), intent_data={"slug": "ci-red"})
     ctx.carried_review_findings = serialize_open([CI_FINDING], {})
 
-    res1 = _run_with_seams(ctx, head_sha=HEAD_A, ci_statuses=red_ci)
+    res1 = _run_with_seams(ctx, monkeypatch, head_sha=HEAD_A, ci_statuses=red_ci)
 
     assert log1 == ["resolver:FIND-CI-001"]
     assert res1["resolver_error"] is None
@@ -192,7 +194,7 @@ def test_non_green_ci_finding_halts_once_with_blocked_on_and_resumes_without_loo
     log2: list[str] = []
     resumed.dispatcher = _dispatcher(log2, CLEAN_TREE_ERROR)
 
-    res2 = _run_with_seams(resumed, head_sha=HEAD_A, ci_statuses=red_ci)
+    res2 = _run_with_seams(resumed, monkeypatch, head_sha=HEAD_A, ci_statuses=red_ci)
 
     assert log2 == []
     assert res2["resolver_error"] is None
@@ -202,7 +204,7 @@ def test_non_green_ci_finding_halts_once_with_blocked_on_and_resumes_without_loo
 
     log3: list[str] = []
     resumed.dispatcher = _dispatcher(log3, CLEAN_TREE_ERROR)
-    res3 = _run_with_seams(resumed, head_sha=HEAD_B)
+    res3 = _run_with_seams(resumed, monkeypatch, head_sha=HEAD_B)
 
     assert log3 == ["ensemble"]
     assert res3["blocked_on"] is None
@@ -219,7 +221,7 @@ def test_blocked_on_sole_ci_finding_clears_and_skips_resolver_when_ci_turns_gree
     ctx = _make_context(tmp_path, dispatcher=_dispatcher(log1, CLEAN_TREE_ERROR), intent_data={"slug": "ci-unblock"})
     ctx.carried_review_findings = serialize_open([CI_FINDING], {})
 
-    res1 = _run_with_seams(ctx, head_sha=HEAD_A, ci_statuses=[RED_CI])
+    res1 = _run_with_seams(ctx, monkeypatch, head_sha=HEAD_A, ci_statuses=[RED_CI])
 
     assert log1 == ["resolver:FIND-CI-001"]
     assert res1["blocked_on"]["head_sha"] == HEAD_A
@@ -229,7 +231,7 @@ def test_blocked_on_sole_ci_finding_clears_and_skips_resolver_when_ci_turns_gree
     log2: list[str] = []
     resumed.dispatcher = _dispatcher(log2, CLEAN_TREE_ERROR)
 
-    res2 = _run_with_seams(resumed, head_sha=HEAD_A, ci_statuses=[GREEN_CI])
+    res2 = _run_with_seams(resumed, monkeypatch, head_sha=HEAD_A, ci_statuses=[GREEN_CI])
 
     assert log2 == ["ensemble"]
     assert res2["blocked_on"] is None
@@ -247,7 +249,7 @@ def test_stale_ci_finding_cleared_after_error_free_resolver_when_ci_turns_green(
     ctx = _make_context(tmp_path, dispatcher=_dispatcher(log, None), intent_data={"slug": "ci-post-resolver"})
     ctx.carried_review_findings = serialize_open([CI_FINDING], {})
 
-    res = _run_with_seams(ctx, head_sha=HEAD_A, ci_statuses=[RED_CI, GREEN_CI, GREEN_CI])
+    res = _run_with_seams(ctx, monkeypatch, head_sha=HEAD_A, ci_statuses=[RED_CI, GREEN_CI, GREEN_CI])
 
     assert log == ["resolver:FIND-CI-001", "ensemble"]
     assert res["consensus"]["approved"] is True
@@ -278,7 +280,7 @@ def test_local_tests_fallback_halts_with_blocked_on_instead_of_clearing_ci_findi
     ctx = _make_context(tmp_path, dispatcher=_dispatcher(log, CLEAN_TREE_ERROR), intent_data={"slug": "ci-fallback"})
     ctx.carried_review_findings = serialize_open([CI_FINDING], {})
 
-    res = _run_with_seams(ctx, head_sha=HEAD_A, ci_statuses=[local_tests_ci_status()])
+    res = _run_with_seams(ctx, monkeypatch, head_sha=HEAD_A, ci_statuses=[local_tests_ci_status()])
 
     assert log == ["resolver:FIND-CI-001"]
     assert res["resolver_error"] is None
@@ -297,7 +299,7 @@ def test_non_ci_carried_finding_clean_tree_halts_once_with_blocked_on(tmp_path: 
     ctx = _make_context(tmp_path, dispatcher=_dispatcher(log1, CLEAN_TREE_ERROR), intent_data={"slug": "code-clean"})
     ctx.carried_review_findings = serialize_open([CODE_FINDING], {})
 
-    res1 = _run_with_seams(ctx, head_sha=HEAD_A)
+    res1 = _run_with_seams(ctx, monkeypatch, head_sha=HEAD_A)
 
     assert log1 == ["resolver:R1-F1"]
     assert res1["resolver_error"] is None
@@ -310,7 +312,7 @@ def test_non_ci_carried_finding_clean_tree_halts_once_with_blocked_on(tmp_path: 
     log2: list[str] = []
     resumed.dispatcher = _dispatcher(log2, CLEAN_TREE_ERROR)
 
-    res2 = _run_with_seams(resumed, head_sha=HEAD_A)
+    res2 = _run_with_seams(resumed, monkeypatch, head_sha=HEAD_A)
 
     assert log2 == []
     assert res2["resolver_error"] is None
@@ -357,8 +359,11 @@ def test_zero_ledger_commits_or_pushes_on_pre_iteration_failure_or_blocked_on(
         dispatcher=_dispatcher(log, error_text),
     )
     target_obj = ReviewTarget(raw=EXEC_TARGET, head_branch=EXEC_TARGET, head_sha=head_before)
-    with patch("sandbox_executor.flow.review.loop._resolve_reviewed_target", return_value=(target_obj, None)):
-        res = run_review_loop(ctx, target=EXEC_TARGET, max_iterations=3, auto_pr=False, skip_post=True, github=github)
+    monkeypatch.setattr(
+        "sandbox_executor.flow.review.loop._resolve_reviewed_target",
+        lambda *_a, **_kw: (target_obj, None),
+    )
+    res = run_review_loop(ctx, target=EXEC_TARGET, max_iterations=3, auto_pr=False, skip_post=True, github=github)
     ledger_commit._close_review_stage(ctx, [EXEC_TARGET], restore_branch)
 
     assert log == [f"resolver:{finding.id}"]
@@ -386,8 +391,11 @@ def test_normal_iteration_ledger_commit_still_works_after_cleared_suppression(
         dispatcher=_dispatcher(log, CLEAN_TREE_ERROR),
     )
     target_obj = ReviewTarget(raw=EXEC_TARGET, head_branch=EXEC_TARGET, head_sha=head_before)
-    with patch("sandbox_executor.flow.review.loop._resolve_reviewed_target", return_value=(target_obj, None)):
-        run_review_loop(ctx, target=EXEC_TARGET, max_iterations=3, auto_pr=False, skip_post=True, github=github)
+    monkeypatch.setattr(
+        "sandbox_executor.flow.review.loop._resolve_reviewed_target",
+        lambda *_a, **_kw: (target_obj, None),
+    )
+    run_review_loop(ctx, target=EXEC_TARGET, max_iterations=3, auto_pr=False, skip_post=True, github=github)
     ledger_commit._close_review_stage(ctx, [EXEC_TARGET], restore_branch)
     assert ledger_commits(work) == []
 
@@ -397,11 +405,8 @@ def test_normal_iteration_ledger_commit_still_works_after_cleared_suppression(
         status=StageStatus.SUCCESS,
         payload={"head_sha": "stage3-head", "test_pass_rate": 1.0, "exit_code": 0},
     )
-    with (
-        patch("sandbox_executor.flow.review.loop._resolve_reviewed_target", return_value=(target_obj, None)),
-        patch("sandbox_executor.flow.review.loop.probe_ci_checks", return_value=GREEN_CI),
-    ):
-        res = run_review_loop(ctx, target=EXEC_TARGET, max_iterations=3, auto_pr=False, skip_post=True, github=github)
+    monkeypatch.setattr("sandbox_executor.flow.review.loop.probe_ci_checks", lambda *_a, **_kw: GREEN_CI)
+    res = run_review_loop(ctx, target=EXEC_TARGET, max_iterations=3, auto_pr=False, skip_post=True, github=github)
     ledger_commit._close_review_stage(ctx, [EXEC_TARGET], restore_branch)
 
     assert res["consensus"]["approved"] is True

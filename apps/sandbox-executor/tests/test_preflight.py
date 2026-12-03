@@ -832,22 +832,20 @@ def test_bake_passes_the_source_commit_as_arg_and_label_to_every_target():
 
 @pytest.mark.parametrize("preset", [None, "c" * 40])
 def test_build_all_images_hands_the_source_commit_to_bake(tmp_path, preset):
-    (tmp_path / "docker").write_text(
-        f'#!/usr/bin/env bash\nprintf "%s\\n%s\\n" "$SOURCE_COMMIT" "$*" >> "{tmp_path}/c"\n'
-    )
-    (tmp_path / "docker").chmod(0o755)
-    env = {key: value for key, value in os.environ.items() if key != "SOURCE_COMMIT"}
-    env.update(
-        {"PATH": f"{tmp_path}{os.pathsep}{env.get('PATH', '')}"}, **({"SOURCE_COMMIT": preset} if preset else {})
-    )
+    stub = tmp_path / "docker"
+    stub.write_text(f'#!/usr/bin/env bash\nprintf "%s\\n%s\\n" "$SOURCE_COMMIT" "$*" >> "{tmp_path}/c"\n')
+    stub.chmod(0o755)
+    env = {k: v for k, v in os.environ.items() if k != "SOURCE_COMMIT"} | {
+        "PATH": f"{tmp_path}{os.pathsep}{os.environ.get('PATH', '')}",
+        **({"SOURCE_COMMIT": preset} if preset else {}),
+    }
     completed = _run(["bash", str(APP_ROOT / "build_all_images.sh")], env=env)
     assert completed.returncode == 0, completed.stdout + completed.stderr
     head = _run(["git", "-C", str(APP_ROOT.parents[1]), "rev-parse", "--verify", "--quiet", "HEAD"])
     expected = preset or (head.stdout.strip() if head.returncode == 0 else "unknown")
     commit_line, args_line = (tmp_path / "c").read_text().splitlines()
     assert commit_line == expected and args_line.startswith("buildx bake")
-    assert str(APP_ROOT / "docker-bake.hcl") in args_line
-    assert f"org.holon.source-commit={expected}" in completed.stdout
+    assert str(APP_ROOT / "docker-bake.hcl") in args_line and f"org.holon.source-commit={expected}" in completed.stdout
 
 
 def test_resolve_source_commit_falls_back_to_unknown_outside_git(tmp_path):
@@ -876,9 +874,7 @@ def _reply(stdout: str = "", returncode: int = 0, exc: BaseException | None = No
     ids=["sha", "unknown-label", "no-labels", "missing-key", "nonzero-exit", "invalid-json", "os-error", "timeout"],
 )
 def test_read_image_source_commit_reads_only_a_full_sha_label(run, expected):
-    run.reset_mock()
-    assert preflight_image_commit.read_image_source_commit(_IMAGE, run) == expected
-    run.assert_called_once()
+    assert preflight_image_commit.read_image_source_commit(_IMAGE, run) == expected and run.call_count == 1
     assert run.call_args.args[0] == ["docker", "image", "inspect", "--format", "{{json .Config.Labels}}", _IMAGE]
 
 
@@ -891,12 +887,8 @@ def _commit_all(repo: pathlib.Path, message: str = "c") -> str:
 @pytest.fixture
 def engine_repo(tmp_path) -> tuple[pathlib.Path, str]:
     repo = tmp_path / "engine"
-    for name, text in {
-        "src/x.py": "x = 1\n",
-        "entrypoint/e.sh": "echo\n",
-        "Dockerfile": "FROM x\n",
-        "README.md": "",
-    }.items():
+    files = {"src/x.py": "x = 1\n", "entrypoint/e.sh": "echo\n", "Dockerfile": "FROM x\n", "README.md": ""}
+    for name, text in files.items():
         (repo / name).parent.mkdir(parents=True, exist_ok=True)
         (repo / name).write_text(text)
     _REAL_RUN(["git", "init", "-q", str(repo)], check=True)
@@ -904,29 +896,28 @@ def engine_repo(tmp_path) -> tuple[pathlib.Path, str]:
 
 
 def test_host_source_commit_and_build_inputs_changed_since_read_real_git(engine_repo, tmp_path):
-    (repo, commit), changed_since = engine_repo, preflight_image_commit.build_inputs_changed_since
-    assert preflight_image_commit.host_source_commit(subprocess.run, repo) == commit
-    assert preflight_image_commit.host_source_commit(subprocess.run, tmp_path / "missing") is None
-    assert changed_since(subprocess.run, repo, commit) is False
+    (repo, commit), changed = engine_repo, preflight_image_commit.build_inputs_changed_since
+    host = preflight_image_commit.host_source_commit
+    assert host(subprocess.run, repo) == commit and host(subprocess.run, tmp_path / "missing") is None
+    assert changed(subprocess.run, repo, commit) is False
     (repo / "src" / "x.py").write_text("x = 2\n")
-    assert changed_since(subprocess.run, repo, commit) is True
+    assert changed(subprocess.run, repo, commit) is True
     _REAL_RUN(["git", "-C", str(repo), "checkout", "--", "src/x.py"], check=True)
     (repo / "src" / "new_module.py").write_text("y = 1\n")
-    assert changed_since(subprocess.run, repo, commit) is True
+    assert changed(subprocess.run, repo, commit) is True
     (repo / "src" / "new_module.py").unlink()
     (repo / "README.md").write_text("engine docs\n")
     _commit_all(repo)
-    assert changed_since(subprocess.run, repo, commit) is False
-    assert changed_since(subprocess.run, repo, "f" * 40) is True
+    assert changed(subprocess.run, repo, commit) is False and changed(subprocess.run, repo, "f" * 40) is True
 
 
-def _check(repo: pathlib.Path, image_commit: str):
-    def run(cmd, **kwargs):
-        if cmd[0] == "docker":
-            return subprocess.CompletedProcess(cmd, 0, stdout=json.dumps({_LABEL: image_commit}), stderr="")
-        return _REAL_RUN(cmd, **kwargs)
-
-    return preflight_image_commit.check_image_source_commit(_IMAGE, run, repo)
+def _check(repo: pathlib.Path, image_commit: str | None = None, *, stdout: str | None = None, returncode: int = 0):
+    out = json.dumps({_LABEL: image_commit}) if stdout is None else stdout
+    return preflight_image_commit.check_image_source_commit(
+        _IMAGE,
+        lambda c, **kw: subprocess.CompletedProcess(c, returncode, out, "") if c[0] == "docker" else _REAL_RUN(c, **kw),
+        repo,
+    )
 
 
 @pytest.mark.parametrize(
@@ -952,32 +943,19 @@ def test_check_image_source_commit_compares_build_inputs(engine_repo, caplog, ed
     ids=["unknown-label", "short-sha", "missing-key", "null-labels"],
 )
 def test_check_image_source_commit_marks_unlabeled_local_image_stale_on_engine_checkout(engine_repo, stdout):
-    repo, host_commit = engine_repo
-
-    def run(cmd, **kwargs):
-        if cmd[0] == "docker":
-            return subprocess.CompletedProcess(cmd, 0, stdout=stdout, stderr="")
-        return _REAL_RUN(cmd, **kwargs)
-
-    check = preflight_image_commit.check_image_source_commit(_IMAGE, run, repo)
+    check = _check(engine_repo[0], stdout=stdout)
     assert check is not None and check.stale and check.image_commit is None and not check.image_commit_found
-    assert check.host_commit == host_commit and host_commit in check.describe() and _LABEL in check.describe()
+    assert check.host_commit == engine_repo[1] and engine_repo[1] in check.describe() and _LABEL in check.describe()
     assert not preflight.matching_statuses(check.describe())
 
 
 def test_check_image_source_commit_skips_failed_inspect_or_a_non_engine_dir(engine_repo, tmp_path, caplog):
-    def fail_inspect(cmd, **kwargs):
-        if cmd[0] == "docker":
-            return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="No such image")
-        return _REAL_RUN(cmd, **kwargs)
-
     with caplog.at_level(logging.WARNING, logger=preflight_image_commit.__name__):
-        assert preflight_image_commit.check_image_source_commit(_IMAGE, fail_inspect, engine_repo[0]) is None
+        assert _check(engine_repo[0], stdout="", returncode=1) is None
     assert _IMAGE in caplog.text
     (tmp_path / "installed").mkdir()
     with patch.dict(os.environ, {"GIT_CEILING_DIRECTORIES": str(tmp_path)}):
-        assert _check(tmp_path / "installed", _OLD_SHA) is None
-        assert _check(tmp_path / "installed", "unknown") is None
+        assert _check(tmp_path / "installed", _OLD_SHA) is None and _check(tmp_path / "installed", "unknown") is None
     assert _check(engine_repo[0] / "src", _OLD_SHA) is None, "a dir nested in another repo is not the engine"
 
 
@@ -998,14 +976,12 @@ def test_probe_and_flow_gate_refuse_a_stale_image_before_running_the_runner(prob
     run = MagicMock()
     result = _probe_with(_STALE_CHECK, run)
     assert not result.ok and _OLD_SHA in result.output_excerpt and _NEW_SHA in result.output_excerpt
-    assert "--skip-preflight" in result.hint
-    assert preflight_outage.connectivity_reason(result) is None
+    assert "--skip-preflight" in result.hint and preflight_outage.connectivity_reason(result) is None
     assert not preflight.matching_statuses(result.output_excerpt + result.hint)
     gate = _probe_with(_STALE_CHECK, run, lambda: preflight_gate("claude-agent", "claude-opus-5-5", sleep=lambda _: 0))
-    assert gate is not None and not gate.ok
     stderr = capsys.readouterr().err
-    assert _OLD_SHA in stderr and _NEW_SHA in stderr and "Aborting before any branch" in stderr
-    run.assert_not_called()
+    assert gate is not None and not gate.ok and _OLD_SHA in stderr and _NEW_SHA in stderr
+    assert "Aborting before any branch" in stderr and not run.called
 
 
 @pytest.mark.parametrize("override", ["flag", "env"])
@@ -1019,6 +995,5 @@ def test_skip_preflight_is_the_explicit_override_for_a_stale_image(probe_env, mo
 
 @pytest.mark.parametrize("check", [_MATCHING_CHECK, None], ids=["matching-inputs", "unverifiable"])
 def test_probe_with_matching_or_unverifiable_image_runs_the_runner(probe_env, isolated_env_file_dir, check):
-    run = MagicMock(side_effect=lambda cmd, **_kwargs: subprocess.CompletedProcess(cmd, 0, stdout="OK", stderr=""))
-    assert _probe_with(check, run).ok
-    assert run.call_args.args[0][:2] == ["docker", "run"]
+    run = _reply("OK")
+    assert _probe_with(check, run).ok and run.call_args.args[0][:2] == ["docker", "run"]

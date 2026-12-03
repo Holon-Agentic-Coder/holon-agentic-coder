@@ -4,7 +4,6 @@ import os
 import shutil
 import subprocess
 from pathlib import Path
-from unittest.mock import MagicMock, patch
 
 import pytest
 from sandbox_executor.flow import FlowContext, StageStatus, run_calibrate_stage
@@ -12,6 +11,24 @@ from sandbox_executor.ledger import read_merged_text
 
 from tests.flow.helpers import _append_jsonl, _configure_identity
 from tests.flow.sleep_patch import scoped_sleep_patch
+
+
+class _FakeReport:
+    def __init__(self, calibrated_branch: str | None = None) -> None:
+        self.calibrated_branch = calibrated_branch
+
+    def to_dict(self) -> dict[str, object]:
+        return {"calibrated_branch": self.calibrated_branch} if self.calibrated_branch is not None else {}
+
+
+class _CallRecorder:
+    def __init__(self, return_value: object = None) -> None:
+        self.return_value = return_value
+        self.calls: list[tuple[tuple[object, ...], dict[str, object]]] = []
+
+    def __call__(self, *args: object, **kwargs: object) -> object:
+        self.calls.append((args, kwargs))
+        return self.return_value
 
 
 class TestStage5PromotedArtifactsCommit:
@@ -37,7 +54,7 @@ class TestStage5PromotedArtifactsCommit:
         (tmp_path / "holon-knowledge" / ".index").mkdir(parents=True, exist_ok=True)
         (tmp_path / "holon-knowledge" / ".index" / "action_index.db").touch()
 
-    def test_stage5_commits_promoted_knowledge_and_wisdom_on_calibrated(self, tmp_path):
+    def test_stage5_commits_promoted_knowledge_and_wisdom_on_calibrated(self, tmp_path, monkeypatch):
         """When candidate artifacts are promoted on /calibrated, stage and commit them and ff execution_branch."""
 
         def git(*args: str) -> str:
@@ -53,10 +70,7 @@ class TestStage5PromotedArtifactsCommit:
             (tmp_path / "plans" / "P-200-plan_calibration.md").write_text("# Calibration\n", encoding="utf-8")
             git("add", "plans")
             git("commit", "-q", "-m", "calibration report")
-            report = MagicMock()
-            report.calibrated_branch = calibrated_branch
-            report.to_dict.return_value = {"calibrated_branch": calibrated_branch}
-            return report
+            return _FakeReport(calibrated_branch)
 
         def fake_reconcile(**kwargs):
             _append_jsonl(Path(kwargs["ledger_path"]), {"entry_type": "action", "action_id": "ACT-RECON-1"})
@@ -77,12 +91,10 @@ class TestStage5PromotedArtifactsCommit:
             dry_run=False,
             skip_push=True,
         )
-        with (
-            patch("sandbox_executor.flow.stages.calibrate.run_calibrate", side_effect=fake_run_calibrate),
-            patch("sandbox_executor.flow.stages.calibrate.reconcile_records", side_effect=fake_reconcile),
-            patch("sandbox_executor.flow.stages.calibrate.promote_pending_candidates", side_effect=fake_promote),
-        ):
-            res = run_calibrate_stage(ctx)
+        monkeypatch.setattr("sandbox_executor.flow.stages.calibrate.run_calibrate", fake_run_calibrate)
+        monkeypatch.setattr("sandbox_executor.flow.stages.calibrate.reconcile_records", fake_reconcile)
+        monkeypatch.setattr("sandbox_executor.flow.stages.calibrate.promote_pending_candidates", fake_promote)
+        res = run_calibrate_stage(ctx)
 
         assert res.status == StageStatus.SUCCESS
         log_messages = git("log", "-3", "--format=%s", calibrated_branch).strip().splitlines()
@@ -95,7 +107,7 @@ class TestStage5PromotedArtifactsCommit:
         assert '{"title": "test wisdom"}' in git("show", f"{calibrated_branch}:holon-knowledge/wisdom/WB-test.json")
         assert git("status", "--porcelain").strip() == ""
 
-    def test_stage5_promoted_candidates_noop_when_empty(self, tmp_path):
+    def test_stage5_promoted_candidates_noop_when_empty(self, tmp_path, monkeypatch):
         """When promote_pending_candidates returns empty, no promoted artifacts commit is created."""
 
         def git(*args: str) -> str:
@@ -111,10 +123,7 @@ class TestStage5PromotedArtifactsCommit:
             (tmp_path / "plans" / "P-200-plan_calibration.md").write_text("# Calibration\n", encoding="utf-8")
             git("add", "plans")
             git("commit", "-q", "-m", "calibration report")
-            report = MagicMock()
-            report.calibrated_branch = calibrated_branch
-            report.to_dict.return_value = {"calibrated_branch": calibrated_branch}
-            return report
+            return _FakeReport(calibrated_branch)
 
         def fake_reconcile(**kwargs):
             _append_jsonl(Path(kwargs["ledger_path"]), {"entry_type": "action", "action_id": "ACT-RECON-1"})
@@ -126,12 +135,10 @@ class TestStage5PromotedArtifactsCommit:
             dry_run=False,
             skip_push=True,
         )
-        with (
-            patch("sandbox_executor.flow.stages.calibrate.run_calibrate", side_effect=fake_run_calibrate),
-            patch("sandbox_executor.flow.stages.calibrate.reconcile_records", side_effect=fake_reconcile),
-            patch("sandbox_executor.flow.stages.calibrate.promote_pending_candidates", return_value=[]),
-        ):
-            res = run_calibrate_stage(ctx)
+        monkeypatch.setattr("sandbox_executor.flow.stages.calibrate.run_calibrate", fake_run_calibrate)
+        monkeypatch.setattr("sandbox_executor.flow.stages.calibrate.reconcile_records", fake_reconcile)
+        monkeypatch.setattr("sandbox_executor.flow.stages.calibrate.promote_pending_candidates", lambda *a, **k: [])
+        res = run_calibrate_stage(ctx)
 
         assert res.status == StageStatus.SUCCESS
         latest_msg = git("log", "-1", "--format=%s", calibrated_branch).strip()
@@ -140,7 +147,7 @@ class TestStage5PromotedArtifactsCommit:
         assert "record stage 5 promoted knowledge and wisdom" not in all_logs
         assert res.payload["promoted_candidates"] == []
 
-    def test_stage5_calibration_failure_skips_reconciliation_and_promotion(self, tmp_path):
+    def test_stage5_calibration_failure_skips_reconciliation_and_promotion(self, tmp_path, monkeypatch):
         """When calibration fails, Stage 5 fails closed: nothing is reconciled, promoted or committed."""
 
         def git(*args: str) -> str:
@@ -154,8 +161,8 @@ class TestStage5PromotedArtifactsCommit:
         def fake_run_calibrate(**_kwargs):
             raise RuntimeError("calibration failure")
 
-        fake_reconcile = MagicMock()
-        fake_promote = MagicMock(return_value=[{"id": "KB-fail", "type": "kb"}])
+        fake_reconcile = _CallRecorder()
+        fake_promote = _CallRecorder(return_value=[{"id": "KB-fail", "type": "kb"}])
 
         ctx = FlowContext(
             repo_dir=str(tmp_path),
@@ -164,17 +171,15 @@ class TestStage5PromotedArtifactsCommit:
             dry_run=False,
             skip_push=True,
         )
-        with (
-            scoped_sleep_patch("sandbox_executor.flow.calibrate_retry") as sleep,
-            patch("sandbox_executor.flow.stages.calibrate.run_calibrate", side_effect=fake_run_calibrate),
-            patch("sandbox_executor.flow.stages.calibrate.reconcile_records", fake_reconcile),
-            patch("sandbox_executor.flow.stages.calibrate.promote_pending_candidates", fake_promote),
-        ):
+        monkeypatch.setattr("sandbox_executor.flow.stages.calibrate.run_calibrate", fake_run_calibrate)
+        monkeypatch.setattr("sandbox_executor.flow.stages.calibrate.reconcile_records", fake_reconcile)
+        monkeypatch.setattr("sandbox_executor.flow.stages.calibrate.promote_pending_candidates", fake_promote)
+        with scoped_sleep_patch("sandbox_executor.flow.calibrate_retry") as sleep:
             res = run_calibrate_stage(ctx)
 
         assert res.status == StageStatus.FAILED
-        fake_reconcile.assert_not_called()
-        fake_promote.assert_not_called()
+        assert fake_reconcile.calls == []
+        assert fake_promote.calls == []
         sleep.assert_not_called()
         status = git("status", "--porcelain", "--untracked-files=all")
         assert "holon-knowledge/kb/KB-fail.json" not in status
@@ -185,7 +190,7 @@ class TestStage5PromotedArtifactsCommit:
         assert '"outcome": "failure"' in rows[0]
         assert "ACT-CAL-" in rows[0]
 
-    def test_stage5_promoted_candidates_dry_run_noop(self, tmp_path):
+    def test_stage5_promoted_candidates_dry_run_noop(self, tmp_path, monkeypatch):
         """When running in dry-run mode, promote_pending_candidates gets dry_run=True and commits are skipped."""
 
         def git(*args: str) -> str:
@@ -194,7 +199,7 @@ class TestStage5PromotedArtifactsCommit:
         execution_branch = "I-100-intent/P-200-plan/E-300-exec/_"
         self._setup_repo(tmp_path, execution_branch)
 
-        mock_promote = MagicMock(return_value=[{"id": "KB-dry"}])
+        mock_promote = _CallRecorder(return_value=[{"id": "KB-dry"}])
 
         ctx = FlowContext(
             repo_dir=str(tmp_path),
@@ -203,15 +208,15 @@ class TestStage5PromotedArtifactsCommit:
             dry_run=True,
             skip_push=True,
         )
-        with patch("sandbox_executor.flow.stages.calibrate.promote_pending_candidates", mock_promote):
-            res = run_calibrate_stage(ctx)
+        monkeypatch.setattr("sandbox_executor.flow.stages.calibrate.promote_pending_candidates", mock_promote)
+        res = run_calibrate_stage(ctx)
 
         assert res.status == StageStatus.SUCCESS
-        mock_promote.assert_called_once()
-        assert mock_promote.call_args.kwargs["dry_run"] is True
+        assert len(mock_promote.calls) == 1
+        assert mock_promote.calls[0][1]["dry_run"] is True
         assert git("log", "-1", "--format=%s", execution_branch).strip() == "execution change"
 
-    def test_stage5_promoted_candidates_zero_churn_when_facts_exist(self, tmp_path):
+    def test_stage5_promoted_candidates_zero_churn_when_facts_exist(self, tmp_path, monkeypatch):
         """When promoted candidates correspond to pre-existing unchanged facts, 0 commits are created."""
 
         def git(*args: str) -> str:
@@ -237,10 +242,7 @@ class TestStage5PromotedArtifactsCommit:
             (tmp_path / "plans" / "P-200-plan_calibration.md").write_text("# Calibration\n", encoding="utf-8")
             git("add", "plans")
             git("commit", "-q", "-m", "calibration report")
-            report = MagicMock()
-            report.calibrated_branch = calibrated_branch
-            report.to_dict.return_value = {"calibrated_branch": calibrated_branch}
-            return report
+            return _FakeReport(calibrated_branch)
 
         def fake_reconcile(**kwargs):
             _append_jsonl(Path(kwargs["ledger_path"]), {"entry_type": "action", "action_id": "ACT-RECON-1"})
@@ -258,12 +260,10 @@ class TestStage5PromotedArtifactsCommit:
             dry_run=False,
             skip_push=True,
         )
-        with (
-            patch("sandbox_executor.flow.stages.calibrate.run_calibrate", side_effect=fake_run_calibrate),
-            patch("sandbox_executor.flow.stages.calibrate.reconcile_records", side_effect=fake_reconcile),
-            patch("sandbox_executor.flow.stages.calibrate.promote_pending_candidates", side_effect=fake_promote),
-        ):
-            res = run_calibrate_stage(ctx)
+        monkeypatch.setattr("sandbox_executor.flow.stages.calibrate.run_calibrate", fake_run_calibrate)
+        monkeypatch.setattr("sandbox_executor.flow.stages.calibrate.reconcile_records", fake_reconcile)
+        monkeypatch.setattr("sandbox_executor.flow.stages.calibrate.promote_pending_candidates", fake_promote)
+        res = run_calibrate_stage(ctx)
 
         assert res.status == StageStatus.SUCCESS
         all_logs = git("log", "--format=%s", calibrated_branch)
@@ -274,7 +274,7 @@ class TestStage5PromotedArtifactsCommit:
             for msg in ctx.logs
         )
 
-    def test_stage5_self_check_failure_fails_stage_commits_and_pushes_nothing(self, tmp_path):
+    def test_stage5_self_check_failure_fails_stage_commits_and_pushes_nothing(self, tmp_path, monkeypatch):
         """A report the self-check rejects fails Stage 5: no commit, no push, the condition named in the log."""
         from sandbox_executor.flow import FlowStage, StageResult
 
@@ -299,13 +299,16 @@ class TestStage5PromotedArtifactsCommit:
         )
         # The merged-head CI gate passed for the moved head; the self-check must still reject the report.
         gate_passed = (None, {"state": "passed", "head": git("rev-parse", execution_branch).strip()})
-        with (
-            patch("sandbox_executor.flow.stages.calibrate.stage5_merged_head_gate", return_value=gate_passed),
-            patch("sandbox_executor.flow.stages.calibrate.publish_calibration") as mock_publish,
-            patch("sandbox_executor.flow.stages.calibrate.reconcile_records") as mock_reconcile,
-            patch("sandbox_executor.flow.stages.calibrate.record_calibration_action") as mock_record,
-        ):
-            res = run_calibrate_stage(ctx)
+        mock_publish = _CallRecorder()
+        mock_reconcile = _CallRecorder()
+        mock_record = _CallRecorder()
+        monkeypatch.setattr(
+            "sandbox_executor.flow.stages.calibrate.stage5_merged_head_gate", lambda *a, **k: gate_passed
+        )
+        monkeypatch.setattr("sandbox_executor.flow.stages.calibrate.publish_calibration", mock_publish)
+        monkeypatch.setattr("sandbox_executor.flow.stages.calibrate.reconcile_records", mock_reconcile)
+        monkeypatch.setattr("sandbox_executor.flow.stages.calibrate.record_calibration_action", mock_record)
+        res = run_calibrate_stage(ctx)
 
         assert res.status == StageStatus.FAILED
         assert "evaluated_not_approved" in res.error
@@ -313,9 +316,9 @@ class TestStage5PromotedArtifactsCommit:
         assert res.payload["self_check_conditions"] == ["evaluated_not_approved"]
         assert ctx.stage_results["calibrate"] is res
         assert any("self-check violated: evaluated_not_approved" in line for line in ctx.logs)
-        mock_publish.assert_not_called()
-        mock_reconcile.assert_not_called()
-        mock_record.assert_not_called()
+        assert mock_publish.calls == []
+        assert mock_reconcile.calls == []
+        assert mock_record.calls == []
         assert git("for-each-ref", "--format=%(refname) %(objectname)", "refs/heads") == heads_before
         assert not (tmp_path / "plans").exists()
 
@@ -329,9 +332,9 @@ def test_stage5_forwards_the_context_review_accounting_to_the_calibrate_step(tmp
 
     def calibrate(**kwargs):
         seen.append(kwargs)
-        return MagicMock(calibrated_branch=None, to_dict=MagicMock(return_value={}))
+        return _FakeReport()
 
-    steps = Stage5Steps(calibrate, MagicMock(), MagicMock(), MagicMock(), MagicMock(), MagicMock())
+    steps = Stage5Steps(calibrate, _CallRecorder(), _CallRecorder(), _CallRecorder(), _CallRecorder(), _CallRecorder())
     counted = FlowContext(repo_dir=str(tmp_path), execution_branch="I-1-x/P-2-a/E-3-a/_")
     count_accounting(counted, "scoped_reviews")
     run_stage5(counted, steps, None, report_only=True)
@@ -385,7 +388,9 @@ def _setup_repo_with_broken_submodule(
 
 
 @pytest.mark.parametrize("already_on_exec", [False, True])
-def test_stage5_repairs_broken_submodule_gitfile_before_checkout(tmp_path: Path, already_on_exec: bool) -> None:
+def test_stage5_repairs_broken_submodule_gitfile_before_checkout(
+    tmp_path: Path, already_on_exec: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
     execution_branch = "I-100-intent/P-200-plan/E-300-exec/_"
     calibrated_branch = "I-100-intent/P-200-plan/E-300-exec/calibrated"
     repo_dir, module_git_dir = _setup_repo_with_broken_submodule(
@@ -403,10 +408,7 @@ def test_stage5_repairs_broken_submodule_gitfile_before_checkout(tmp_path: Path,
         (repo_dir / "plans" / "P-200-plan_calibration.md").write_text("# Calibration\n", encoding="utf-8")
         git("add", "plans")
         git("commit", "-q", "-m", "calibration report")
-        report = MagicMock()
-        report.calibrated_branch = calibrated_branch
-        report.to_dict.return_value = {"calibrated_branch": calibrated_branch}
-        return report
+        return _FakeReport(calibrated_branch)
 
     ctx = FlowContext(
         repo_dir=str(repo_dir),
@@ -415,12 +417,10 @@ def test_stage5_repairs_broken_submodule_gitfile_before_checkout(tmp_path: Path,
         dry_run=False,
         skip_push=True,
     )
-    with (
-        patch("sandbox_executor.flow.stages.calibrate.run_calibrate", side_effect=fake_run_calibrate),
-        patch("sandbox_executor.flow.stages.calibrate.reconcile_records"),
-        patch("sandbox_executor.flow.stages.calibrate.promote_pending_candidates", return_value=[]),
-    ):
-        res = run_calibrate_stage(ctx)
+    monkeypatch.setattr("sandbox_executor.flow.stages.calibrate.run_calibrate", fake_run_calibrate)
+    monkeypatch.setattr("sandbox_executor.flow.stages.calibrate.reconcile_records", lambda *a, **k: None)
+    monkeypatch.setattr("sandbox_executor.flow.stages.calibrate.promote_pending_candidates", lambda *a, **k: [])
+    res = run_calibrate_stage(ctx)
 
     assert res.status == StageStatus.SUCCESS
     gitdir_line = (repo_dir / "holon-coherence" / ".git").read_text(encoding="utf-8").strip()
@@ -440,7 +440,9 @@ def test_stage5_repairs_broken_submodule_gitfile_before_checkout(tmp_path: Path,
     )
 
 
-def test_stage5_fails_closed_when_submodule_gitfile_cannot_be_repaired(tmp_path: Path) -> None:
+def test_stage5_fails_closed_when_submodule_gitfile_cannot_be_repaired(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     execution_branch = "I-100-intent/P-200-plan/E-300-exec/_"
     repo_dir, module_git_dir = _setup_repo_with_broken_submodule(
         tmp_path,
@@ -449,7 +451,7 @@ def test_stage5_fails_closed_when_submodule_gitfile_cannot_be_repaired(tmp_path:
     )
     shutil.rmtree(module_git_dir)
 
-    mock_calibrate = MagicMock()
+    mock_calibrate = _CallRecorder()
     ctx = FlowContext(
         repo_dir=str(repo_dir),
         execution_branch=execution_branch,
@@ -457,9 +459,9 @@ def test_stage5_fails_closed_when_submodule_gitfile_cannot_be_repaired(tmp_path:
         dry_run=False,
         skip_push=True,
     )
-    with patch("sandbox_executor.flow.stages.calibrate.run_calibrate", mock_calibrate):
-        res = run_calibrate_stage(ctx)
+    monkeypatch.setattr("sandbox_executor.flow.stages.calibrate.run_calibrate", mock_calibrate)
+    res = run_calibrate_stage(ctx)
 
     assert res.status == StageStatus.FAILED
     assert "holon-coherence/.git" in (res.error or "")
-    mock_calibrate.assert_not_called()
+    assert mock_calibrate.calls == []

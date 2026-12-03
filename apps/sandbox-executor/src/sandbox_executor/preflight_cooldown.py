@@ -75,21 +75,17 @@ def cooldown_dir() -> str:
     return os.path.join(home, *_COOLDOWN_DIR_PARTS)
 
 
-def _safe_filename(name: str) -> str:
-    return _SAFE_FILENAME_RE.sub("_", name).strip("._") or "unknown"
-
-
 def marker_path(agent: str) -> str:
-    return os.path.join(cooldown_dir(), f"{_safe_filename(normalise_agent_id(agent))}.json")
-
-
-def _canonical_model(agent: str, model: str) -> str:
-    return normalise_model_and_effort(normalise_agent_id(agent), model)[0]
+    provider = _SAFE_FILENAME_RE.sub("_", normalise_agent_id(agent)).strip("._") or "unknown"
+    return os.path.join(cooldown_dir(), f"{provider}.json")
 
 
 def model_marker_path(agent: str, model: str) -> str:
-    provider = _safe_filename(normalise_agent_id(agent))
-    return os.path.join(cooldown_dir(), f"{provider}--{_safe_filename(_canonical_model(agent, model))}.json")
+    agent_id = normalise_agent_id(agent)
+    provider = _SAFE_FILENAME_RE.sub("_", agent_id).strip("._") or "unknown"
+    canonical = normalise_model_and_effort(agent_id, model)[0]
+    safe_model = _SAFE_FILENAME_RE.sub("_", canonical).strip("._") or "unknown"
+    return os.path.join(cooldown_dir(), f"{provider}--{safe_model}.json")
 
 
 def _clamp_ttl(seconds: float) -> float:
@@ -143,10 +139,6 @@ def parse_cooldown_ttl(output: str, now: float | None = None) -> float:
     return DEFAULT_COOLDOWN_SECONDS
 
 
-def _is_valid_timestamp(value: Any) -> bool:
-    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(float(value))
-
-
 def _parse_marker_payload(payload: Any) -> CooldownMarker | None:
     if not isinstance(payload, dict):
         return None
@@ -163,7 +155,11 @@ def _parse_marker_payload(payload: Any) -> CooldownMarker | None:
         and isinstance(reason, str)
         and isinstance(output_excerpt, str)
     )
-    if not (has_strings and _is_valid_timestamp(recorded_at) and _is_valid_timestamp(expires_at)):
+    has_timestamps = all(
+        isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(float(value))
+        for value in (recorded_at, expires_at)
+    )
+    if not (has_strings and has_timestamps):
         return None
     rec = float(recorded_at)
     exp = float(expires_at)
@@ -243,7 +239,8 @@ def record_model_cooldown(
     now: float | None = None,
     ttl_seconds: float | None = None,
 ) -> CooldownMarker | None:
-    marker = _build_marker(agent, _canonical_model(agent, model), output, now, ttl_seconds)
+    canonical_model = normalise_model_and_effort(normalise_agent_id(agent), model)[0]
+    marker = _build_marker(agent, canonical_model, output, now, ttl_seconds)
     return _write_marker(model_marker_path(agent, model), marker)
 
 

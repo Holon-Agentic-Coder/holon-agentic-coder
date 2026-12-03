@@ -5,13 +5,49 @@ import subprocess
 from collections.abc import Callable
 from pathlib import Path
 
+from sandbox_executor.git_paths import (
+    _BINARY_DIFF_COUNT as _BINARY_DIFF_COUNT,
+)
+from sandbox_executor.git_paths import (
+    EMPTY_DIFF_EXCLUDES as EMPTY_DIFF_EXCLUDES,
+)
+from sandbox_executor.git_paths import (
+    EMPTY_DIFF_FAILURE_REASON as EMPTY_DIFF_FAILURE_REASON,
+)
+from sandbox_executor.git_paths import (
+    EMPTY_DIFF_STATUS as EMPTY_DIFF_STATUS,
+)
+from sandbox_executor.git_paths import (
+    METADATA_PATH_PREFIXES as METADATA_PATH_PREFIXES,
+)
+from sandbox_executor.git_paths import (
+    _is_excluded as _is_excluded,
+)
+from sandbox_executor.git_paths import (
+    _parse_numstat_counts as _parse_numstat_counts,
+)
+from sandbox_executor.git_paths import (
+    empty_diff_summary as empty_diff_summary,
+)
+from sandbox_executor.git_paths import (
+    is_metadata_path as is_metadata_path,
+)
+from sandbox_executor.git_paths import (
+    parse_numstat as parse_numstat,
+)
 from sandbox_executor.redaction import redact_agent_secrets, redact_command
 
 logger = logging.getLogger(__name__)
 
 GitRunnerCallable = Callable[..., subprocess.CompletedProcess[str]]
 
-_BINARY_DIFF_COUNT = -1
+
+class GitCommandError(RuntimeError):
+    def __init__(self, returncode: int, cmd: str, stderr: str) -> None:
+        self.returncode = returncode
+        self.cmd = cmd
+        self.stderr = stderr
+        super().__init__(f"Git command failed with exit code {returncode}: git {cmd}\n{stderr}")
 
 
 def run_git(
@@ -40,7 +76,7 @@ def run_git(
     if check and res.returncode != 0:
         err = redact_agent_secrets(res.stderr.strip() or res.stdout.strip())
         cmd_str = redact_command(args)
-        raise RuntimeError(f"Git command failed with exit code {res.returncode}: git {cmd_str}\n{err}")
+        raise GitCommandError(res.returncode, cmd_str, err)
 
     return res
 
@@ -281,28 +317,6 @@ class GitRepository:
         return self.run(cmd_args, check=check)
 
 
-def _parse_numstat_counts(raw_insertions: str, raw_deletions: str) -> tuple[int, int]:
-    try:
-        return int(raw_insertions), int(raw_deletions)
-    except ValueError:
-        return _BINARY_DIFF_COUNT, _BINARY_DIFF_COUNT
-
-
-def parse_numstat(text: str) -> list[tuple[int, int, str]]:
-    entries: list[tuple[int, int, str]] = []
-    for raw_line in text.splitlines():
-        line = raw_line.strip()
-        if not line:
-            continue
-        parts = line.split("\t", 2)
-        if len(parts) != 3:
-            continue
-        raw_ins, raw_del, file_path = parts
-        ins, dels = _parse_numstat_counts(raw_ins, raw_del)
-        entries.append((ins, dels, file_path.strip()))
-    return entries
-
-
 def get_diff_numstat(repo_dir: str, base_ref: str, head_ref: str) -> list[tuple[int, int, str]]:
     res = GitRepository(repo_dir).diff("--numstat", base_ref, head_ref, check=False)
     if res.returncode != 0:
@@ -345,38 +359,6 @@ def branch_exists(repo_dir: str, branch_name: str, check_remote: bool = True) ->
             return True
 
     return False
-
-
-EMPTY_DIFF_EXCLUDES: tuple[str, ...] = ("holon-knowledge/ledger/", "plans/", "executions/")
-EMPTY_DIFF_STATUS: str = "failed"
-EMPTY_DIFF_FAILURE_REASON: str = "empty_diff"
-
-METADATA_PATH_PREFIXES: tuple[str, ...] = (
-    *EMPTY_DIFF_EXCLUDES,  # why: metadata never counts as code in the guard, review diff summary or calibration
-    "holon-knowledge/",
-    ".holon/",
-)
-
-
-def is_metadata_path(path: str) -> bool:
-    clean = path.strip()
-    if clean.startswith("./"):
-        clean = clean[2:]
-    clean = clean.lstrip("/")
-    if " => " in clean:
-        clean = clean.split(" => ")[-1].strip().rstrip("}").strip()
-    return any(clean.startswith(prefix) for prefix in METADATA_PATH_PREFIXES)
-
-
-def empty_diff_summary(base: str) -> str:
-    *head, last = EMPTY_DIFF_EXCLUDES
-    excluded = f"{', '.join(head)} and {last}" if head else last
-    return f"Execution produced no changes outside {excluded} relative to {base}"
-
-
-def _is_excluded(path: str, exclude: tuple[str, ...]) -> bool:
-    clean = path.removeprefix("./")
-    return any(clean == prefix.rstrip("/") or clean.startswith(prefix) for prefix in exclude)
 
 
 GitRunner = Callable[[list[str]], str]

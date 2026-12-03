@@ -242,9 +242,7 @@ def test_a_resumed_stage5_with_a_withdrawn_consensus_restarts_stage4(tmp_path: P
     assert ctx.stage_results["calibrate"].status == StageStatus.SUCCESS
 
 
-def test_the_checkpoint_after_a_restart_carries_iteration_zero(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_the_checkpoint_after_a_restart_carries_iteration_zero(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     ctx = _ctx(tmp_path, auto_calibrate=True)
     ctx.review_iterations_done = 5
     flow = PipelineRunFakes({MERGED_RED: "failure"}, [MERGED_RED], [APPROVED])

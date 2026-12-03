@@ -302,7 +302,9 @@ class TestStage5PromotedArtifactsCommit:
         mock_publish = _CallRecorder()
         mock_reconcile = _CallRecorder()
         mock_record = _CallRecorder()
-        monkeypatch.setattr("sandbox_executor.flow.stages.calibrate.stage5_merged_head_gate", lambda *a, **k: gate_passed)
+        monkeypatch.setattr(
+            "sandbox_executor.flow.stages.calibrate.stage5_merged_head_gate", lambda *a, **k: gate_passed
+        )
         monkeypatch.setattr("sandbox_executor.flow.stages.calibrate.publish_calibration", mock_publish)
         monkeypatch.setattr("sandbox_executor.flow.stages.calibrate.reconcile_records", mock_reconcile)
         monkeypatch.setattr("sandbox_executor.flow.stages.calibrate.record_calibration_action", mock_record)

@@ -360,8 +360,12 @@ def test_flow_end_sync_fails_closed_for_protected_or_unresolvable_branch(tmp_pat
         checkout_recorder = _CallRecorder()
         sync_recorder = _CallRecorder()
         with pytest.MonkeyPatch.context() as mp:
-            mp.setattr("sandbox_executor.flow.end_of_flow_sync._hooks._can_sync_worktree", lambda *a, **k: can_sync)
-            mp.setattr("sandbox_executor.flow.end_of_flow_sync._resolve_branch_ref", lambda *a, **k: resolved)
+            mp.setattr(
+                "sandbox_executor.flow.end_of_flow_sync._hooks._can_sync_worktree", _CallRecorder(return_value=can_sync)
+            )
+            mp.setattr(
+                "sandbox_executor.flow.end_of_flow_sync._resolve_branch_ref", _CallRecorder(return_value=resolved)
+            )
             mp.setattr("sandbox_executor.flow.end_of_flow_sync._hooks._checkout_active_branch", checkout_recorder)
             mp.setattr("sandbox_executor.flow.end_of_flow_sync.sync_with_target", sync_recorder)
             seams = EndOfFlowSeams(mergeability_probe=lambda *_: _DIRTY)

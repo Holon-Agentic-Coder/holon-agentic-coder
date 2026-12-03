@@ -4,7 +4,6 @@ import re
 import signal
 import subprocess
 import sys
-from collections.abc import Iterator
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -225,13 +224,6 @@ def test_pi_accepts_models_json_in_pi_coding_agent_dir(
     assert RUNNER_SPECS["pi"].check_credentials() is None
 
 
-@pytest.fixture(autouse=True)
-def _reset_antigravity_discovery_cache() -> Iterator[None]:
-    antigravity_runner.clear_model_discovery_cache()
-    yield
-    antigravity_runner.clear_model_discovery_cache()
-
-
 def _stub_agy_models(
     monkeypatch: pytest.MonkeyPatch,
     *,
@@ -240,7 +232,7 @@ def _stub_agy_models(
     returncode: int = 0,
     timeout: bool = False,
 ) -> SimpleNamespace:
-    antigravity_runner.clear_model_discovery_cache()
+    monkeypatch.setattr(antigravity_runner, "_DISCOVERY_CACHE", [])
     popen_calls: list[list[str]] = []
     killpg_calls: list[tuple[int, int]] = []
     sentinel_pid = 99999

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-import functools
+import contextlib
 import os
 import re
 import shutil
@@ -82,7 +82,7 @@ def _session_mounts(home: str) -> list[str]:
 
 
 _ANTIGRAVITY_EFFORT_LEVELS: tuple[str, ...] = (*VALID_EFFORT_LEVELS, "xhigh")
-_AGY_MODELS_TIMEOUT_SECONDS = 5.0
+_AGY_MODELS_TIMEOUT_SECONDS = 15.0
 _ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 _MODEL_ID_RE = re.compile(r"^[a-z][a-z0-9]*(?:[.-][a-z0-9]+)+$")
 _ANTIGRAVITY_FAMILY_ALIASES: dict[str, tuple[str, ...]] = {
@@ -114,10 +114,8 @@ def _coordinate_gemini_effort(canonical: str, effort: str | None) -> tuple[str, 
 def _kill_process_group(proc: subprocess.Popen[str]) -> None:
     # why: a non-positive pid would signal the caller's own process group instead of the child.
     if proc.pid > 0:
-        try:
+        with contextlib.suppress(ProcessLookupError, OSError):
             os.killpg(proc.pid, signal.SIGKILL)
-        except (ProcessLookupError, OSError):
-            pass
 
 
 def _run_agy_models_output() -> str | None:
@@ -181,16 +179,18 @@ def _parse_agy_models_output(output: str) -> tuple[ModelCapability, ...]:
     return tuple(capabilities)
 
 
-@functools.lru_cache(maxsize=1)
+_DISCOVERY_CACHE: list[tuple[ModelCapability, ...]] = []
+
+
 def _cached_discovered_models() -> tuple[ModelCapability, ...]:
-    output = _run_agy_models_output()
-    if not output:
-        return ()
-    return _parse_agy_models_output(output)
+    if not _DISCOVERY_CACHE:
+        output = _run_agy_models_output()
+        _DISCOVERY_CACHE.append(_parse_agy_models_output(output) if output else ())
+    return _DISCOVERY_CACHE[0]
 
 
 def clear_model_discovery_cache() -> None:
-    _cached_discovered_models.cache_clear()
+    _DISCOVERY_CACHE.clear()
 
 
 def _discover_antigravity_models(spec: RunnerSpec) -> tuple[ModelCapability, ...]:

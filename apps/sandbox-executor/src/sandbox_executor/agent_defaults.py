@@ -41,6 +41,7 @@ _LOCAL_MODEL_CAPABILITY = ModelCapability(
     fallback_tier="Local Fallback",
 )
 
+
 def _all_runner_capabilities() -> tuple[ModelCapability, ...]:
     return (
         *(capability for spec in RUNNER_SPECS.values() for capability in spec.discovered_models()),

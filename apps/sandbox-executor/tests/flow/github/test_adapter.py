@@ -111,6 +111,15 @@ def test_open_or_update_reports_an_unrunnable_lookup_as_error_without_creating()
     assert len(run.calls) == 1
 
 
+@pytest.mark.parametrize("stdout", ["{bad json", "[]", '"str"', "42"])
+def test_open_or_update_reports_invalid_view_json_as_error_without_creating(stdout):
+    run = RecordingRun((0, stdout, ""))
+    action, number, result = _adapter(run).open_or_update("feat", "main", "t", "b")
+    assert (action, number, result.ok) == ("error", None, False)
+    assert bool(result.error) is True
+    assert len(run.calls) == 1
+
+
 def test_missing_gh_is_unavailable_and_never_spawns():
     run = RecordingRun()
     github = _adapter(run, which=lambda _: None)
@@ -141,17 +150,19 @@ def test_stderr_and_output_are_redacted_while_json_stdout_is_byte_identical():
     assert TOKEN not in result.output
 
 
-def test_merge_runner_has_no_proxy_env_the_merge_timeout_and_defaults_cwd(monkeypatch):
+def test_merge_runner_forwards_proxy_env_the_merge_timeout_and_defaults_cwd(monkeypatch):
     monkeypatch.delenv("HTTP_PROXY", raising=False)
-    run = RecordingRun((0, "out", "err"))
+    run = RecordingRun((0, "out", "err"), (0, "out2", ""), (0, "out3", ""))
     proc = _adapter(run, which=lambda _: None).gh(["repo", "view"])
     argv, kwargs = run.calls[0]
     assert argv == ["gh", "repo", "view"]
     assert (kwargs["cwd"], kwargs["timeout"]) == ("/repo", 120)
-    assert "HTTP_PROXY" not in kwargs["env"] and kwargs["env"]["DOCKER_CLI_HINTS"] == "false"
+    assert kwargs["env"]["HTTP_PROXY"] == PROXY["HTTP_PROXY"] and kwargs["env"]["DOCKER_CLI_HINTS"] == "false"
     assert (proc.args, proc.returncode, proc.stdout, proc.stderr) == (["gh", "repo", "view"], 0, "out", "err")
+    _adapter(run, proxy=None).gh(["repo", "view"])
+    assert "HTTP_PROXY" not in run.calls[1][1]["env"] and run.calls[1][1]["env"]["DOCKER_CLI_HINTS"] == "false"
     _adapter(run).gh(["pr", "list"], "/elsewhere")
-    assert run.calls[1][1]["cwd"] == "/elsewhere"
+    assert run.calls[2][1]["cwd"] == "/elsewhere"
 
 
 def test_merge_runner_turns_a_missing_binary_into_a_127_process():

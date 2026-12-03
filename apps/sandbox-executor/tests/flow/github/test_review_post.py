@@ -1,5 +1,5 @@
-from unittest.mock import patch
-
+import pytest
+from sandbox_executor import flow as flow_module
 from sandbox_executor.flow import (
     FlowContext,
     FlowStage,
@@ -265,7 +265,9 @@ class TestSemanticPRAndConsensusReview:
         assert (res["attempted"], res["success"], res["action"], res["pr_number"]) == (True, False, "error", None)
         assert res["output"] == "timed out"
 
-    def test_review_loop_ledger_records_evaluation_reviewers_findings_and_dual_post_without_resolver(self, tmp_path):
+    def test_review_loop_ledger_records_evaluation_reviewers_findings_and_dual_post_without_resolver(
+        self, tmp_path, monkeypatch: pytest.MonkeyPatch
+    ):
         ledger_dir = tmp_path / "holon-knowledge" / "ledger"
         ledger_dir.mkdir(parents=True)
         ctx = FlowContext(
@@ -289,21 +291,19 @@ class TestSemanticPRAndConsensusReview:
             checks=checks_for({"all_passed": True, "passed": 1, "total": 1, "source": "github_cli"}),
             head_sha="stage3-head",
         )
-        with (
-            patch("sandbox_executor.flow._execution_effective_diff", return_value=(True, "1 file changed")),
-        ):
-            res = run_review_loop(
-                ctx,
-                target="I-100-intent/P-200-plan/E-300-exec/_",
-                max_iterations=1,
-                dry_run=False,
-                github=github,
-            )
-            assert res["consensus"]["approved"] is False
-            assert res["consensus"]["status"] == "conflicted_dirty"
-            assert res["ensemble_verdict"] == "CHANGES_REQUESTED"
-            assert res["total_iterations"] == 1
-            assert github.methods()[0] == "open_or_update" and "post_review" in github.methods()
+        monkeypatch.setattr(flow_module, "_execution_effective_diff", lambda *args, **kwargs: (True, "1 file changed"))
+        res = run_review_loop(
+            ctx,
+            target="I-100-intent/P-200-plan/E-300-exec/_",
+            max_iterations=1,
+            dry_run=False,
+            github=github,
+        )
+        assert res["consensus"]["approved"] is False
+        assert res["consensus"]["status"] == "conflicted_dirty"
+        assert res["ensemble_verdict"] == "CHANGES_REQUESTED"
+        assert res["total_iterations"] == 1
+        assert github.methods()[0] == "open_or_update" and "post_review" in github.methods()
 
         exec_file = ledger_dir / "executions.jsonl"
         assert iter_fragment_files(str(exec_file))

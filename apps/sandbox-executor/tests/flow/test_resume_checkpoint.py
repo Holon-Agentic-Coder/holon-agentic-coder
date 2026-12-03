@@ -3,15 +3,16 @@ import json
 import logging
 from pathlib import Path
 from typing import Any
-from unittest.mock import patch
 
 import pytest
 from sandbox_executor.agent_defaults import LEGACY_DEFAULT_AGENT, LEGACY_DEFAULT_MODEL, default_model_for
 from sandbox_executor.cli.commands._flow_resume import RUN_SWITCHES, discover_resume_checkpoint
 from sandbox_executor.cli.commands.flow import _build_flow_context, _resolve_checkpoint_and_intent
 from sandbox_executor.flow import FlowContext, FlowStage, PipelineEngine, StageResult, StageStatus
+from sandbox_executor.flow import pipeline as pipeline_module
 from sandbox_executor.flow.checkpoint import load_checkpoint, save_checkpoint
 from sandbox_executor.intent_refresh import SELF_EXPLAINING_SENTENCE
+from sandbox_executor.launcher import coherence as coherence_module
 from sandbox_executor.launcher.coherence import FlowProxyChoice
 
 _NO_PROXY = FlowProxyChoice(spawn_sidecar=False, attach_running_proxy=False)
@@ -79,7 +80,7 @@ def _result(stage: FlowStage, status: StageStatus):
 
 
 def test_from_stage_without_checkpoint_loads_the_intent_checkpoint(
-    completed_checkpoint_at_default_path, intent_file, worktree
+    completed_checkpoint_at_default_path, intent_file, worktree, monkeypatch: pytest.MonkeyPatch
 ):
     args = _resume_args(intent_file, worktree)
     context, intent_data, _agent, _model = _resolve_checkpoint_and_intent(args)
@@ -96,14 +97,9 @@ def test_from_stage_without_checkpoint_loads_the_intent_checkpoint(
         seen.append(ctx.execution_branch)
         return StageResult(stage=FlowStage.REVIEW, status=StageStatus.SUCCESS)
 
-    with (
-        patch("sandbox_executor.flow.pipeline.run_review_stage", side_effect=fake_review),
-        patch(
-            "sandbox_executor.flow.pipeline.run_calibrate_stage",
-            side_effect=_result(FlowStage.CALIBRATE, StageStatus.SUCCESS),
-        ),
-    ):
-        PipelineEngine(context, from_stage=args.from_stage, checkpoint_path=args.checkpoint).run()
+    monkeypatch.setattr(pipeline_module, "run_review_stage", fake_review)
+    monkeypatch.setattr(pipeline_module, "run_calibrate_stage", _result(FlowStage.CALIBRATE, StageStatus.SUCCESS))
+    PipelineEngine(context, from_stage=args.from_stage, checkpoint_path=args.checkpoint).run()
 
     assert seen == [EXECUTION_BRANCH]
 
@@ -111,23 +107,23 @@ def test_from_stage_without_checkpoint_loads_the_intent_checkpoint(
 @pytest.mark.parametrize("from_stage", ["review", "calibrate"])
 @pytest.mark.parametrize("explicit_path", [False, True])
 def test_a_resume_that_cannot_start_leaves_the_checkpoint_byte_for_byte(
-    completed_checkpoint_at_default_path, worktree, from_stage, explicit_path
+    completed_checkpoint_at_default_path, worktree, from_stage, explicit_path, monkeypatch: pytest.MonkeyPatch
 ):
     before = completed_checkpoint_at_default_path.read_bytes()
     fresh = FlowContext(target_worktree=str(worktree), intent_data=_intent_data(), dry_run=True)
+    review_calls: list[FlowContext] = []
+    calibrate_calls: list[FlowContext] = []
+    monkeypatch.setattr(pipeline_module, "run_review_stage", lambda ctx: review_calls.append(ctx))
+    monkeypatch.setattr(pipeline_module, "run_calibrate_stage", lambda ctx: calibrate_calls.append(ctx))
 
-    with (
-        patch("sandbox_executor.flow.pipeline.run_review_stage") as review,
-        patch("sandbox_executor.flow.pipeline.run_calibrate_stage") as calibrate,
-    ):
-        results = PipelineEngine(
-            fresh,
-            from_stage=from_stage,
-            checkpoint_path=str(completed_checkpoint_at_default_path) if explicit_path else None,
-        ).run()
+    results = PipelineEngine(
+        fresh,
+        from_stage=from_stage,
+        checkpoint_path=str(completed_checkpoint_at_default_path) if explicit_path else None,
+    ).run()
 
-    review.assert_not_called()
-    calibrate.assert_not_called()
+    assert review_calls == []
+    assert calibrate_calls == []
     assert results[from_stage].status == StageStatus.FAILED
     assert "no execution_branch" in results[from_stage].error
     assert "The checkpoint was left unchanged." in results[from_stage].error
@@ -144,20 +140,15 @@ def test_a_resume_that_cannot_start_leaves_the_checkpoint_byte_for_byte(
     ],
 )
 def test_a_resume_from_review_keeps_earlier_stages_and_the_current_stage(
-    completed_checkpoint_at_default_path, intent_file, worktree, case
+    completed_checkpoint_at_default_path, intent_file, worktree, case, monkeypatch: pytest.MonkeyPatch
 ):
     review_status, calibrate_status, current_stage, completed = case
     args = _resume_args(intent_file, worktree)
     context, *_ = _resolve_checkpoint_and_intent(args)
 
-    with (
-        patch("sandbox_executor.flow.pipeline.run_review_stage", side_effect=_result(FlowStage.REVIEW, review_status)),
-        patch(
-            "sandbox_executor.flow.pipeline.run_calibrate_stage",
-            side_effect=_result(FlowStage.CALIBRATE, calibrate_status),
-        ),
-    ):
-        PipelineEngine(context, from_stage=args.from_stage, checkpoint_path=args.checkpoint).run()
+    monkeypatch.setattr(pipeline_module, "run_review_stage", _result(FlowStage.REVIEW, review_status))
+    monkeypatch.setattr(pipeline_module, "run_calibrate_stage", _result(FlowStage.CALIBRATE, calibrate_status))
+    PipelineEngine(context, from_stage=args.from_stage, checkpoint_path=args.checkpoint).run()
 
     saved = load_checkpoint(str(completed_checkpoint_at_default_path))
     assert saved.current_stage == FlowStage.from_str(current_stage)
@@ -230,8 +221,6 @@ def _dry_review_resume_args(intent_file: Path, worktree: Path, **flags: Any) -> 
 
 def _resume_with_recording_stages(args: argparse.Namespace) -> tuple[FlowContext, list[tuple[str, str, str]]]:
     context, intent_data, agent, model = _resolve_checkpoint_and_intent(args)
-    with patch("sandbox_executor.launcher.coherence.resolve_flow_proxy_choice", return_value=_NO_PROXY):
-        context = _build_flow_context(args, context, intent_data, agent, model)
     seen: list[tuple[str, str, str]] = []
 
     def stage(flow_stage: FlowStage):
@@ -241,10 +230,11 @@ def _resume_with_recording_stages(args: argparse.Namespace) -> tuple[FlowContext
 
         return run
 
-    with (
-        patch("sandbox_executor.flow.pipeline.run_review_stage", side_effect=stage(FlowStage.REVIEW)),
-        patch("sandbox_executor.flow.pipeline.run_calibrate_stage", side_effect=stage(FlowStage.CALIBRATE)),
-    ):
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(coherence_module, "resolve_flow_proxy_choice", lambda *args, **kwargs: _NO_PROXY)
+        context = _build_flow_context(args, context, intent_data, agent, model)
+        mp.setattr(pipeline_module, "run_review_stage", stage(FlowStage.REVIEW))
+        mp.setattr(pipeline_module, "run_calibrate_stage", stage(FlowStage.CALIBRATE))
         PipelineEngine(context, from_stage=args.from_stage, checkpoint_path=args.checkpoint).run()
     return context, seen
 

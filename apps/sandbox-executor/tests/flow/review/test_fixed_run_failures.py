@@ -13,6 +13,7 @@ from sandbox_executor.flow.review import fixed_run_failures
 from sandbox_executor.flow.review.ci_failure_routing import DEFECT, NOISE_CANCELLED, NOISE_INFRA, NOISE_TIMING
 from sandbox_executor.flow.review.ci_inspection import CiInspectionInputs
 from sandbox_executor.flow.review.fixed_run_failures import (
+    FIXED_RUN_SETTLE_BUDGET_SECONDS,
     fixed_run_handover,
     gh_failed_log_lookup,
     mark_handed_over,
@@ -156,6 +157,47 @@ def test_spent_budget_logs_the_pending_checks_and_returns(context: FlowContext) 
     assert record["pending"] == [UNIT]
     assert any("still pending: Test - Unit" in line for line in context.logs)
     assert sum(fakes.sleeps) == pytest.approx(20.0)
+
+
+MACOS_UNIT = "Test - Unit (macos-latest)"
+
+
+def test_a_long_loop_budget_is_capped_so_a_queued_leg_never_holds_the_push(context: FlowContext) -> None:
+    fakes = Fakes(_status(_check(HYGIENE, "fail", "101"), _check(MACOS_UNIT, "pending")), budget=1800.0)
+
+    _settle(context, fakes)
+
+    record = context.review_state["fixed_runs"][FIXED_HEAD]
+    assert sum(fakes.sleeps) == pytest.approx(FIXED_RUN_SETTLE_BUDGET_SECONDS)
+    assert [entry["name"] for entry in record["checks"]] == [HYGIENE]
+    assert record["pending"] == [MACOS_UNIT]
+    assert any("settle budget (180s) spent" in line for line in context.logs)
+
+
+def test_a_failure_completing_inside_the_window_is_recorded_beside_the_still_queued_leg(context: FlowContext) -> None:
+    fakes = Fakes(
+        _status(_check(HYGIENE, "fail", "101"), _check(UNIT, "pending"), _check(MACOS_UNIT, "pending")),
+        _status(_check(HYGIENE, "fail", "101"), _check(UNIT, "pending"), _check(MACOS_UNIT, "pending")),
+        _status(_check(HYGIENE, "fail", "101"), _check(UNIT, "fail", "102"), _check(MACOS_UNIT, "pending")),
+        budget=1800.0,
+    )
+
+    _settle(context, fakes)
+
+    record = context.review_state["fixed_runs"][FIXED_HEAD]
+    assert sum(fakes.sleeps) == pytest.approx(FIXED_RUN_SETTLE_BUDGET_SECONDS)
+    assert [entry["name"] for entry in record["checks"]] == [HYGIENE, UNIT]
+    assert record["pending"] == [MACOS_UNIT]
+
+
+@pytest.mark.parametrize("budget", [20.0, 0.0])
+def test_a_loop_budget_shorter_than_the_cap_is_kept(context: FlowContext, budget: float) -> None:
+    fakes = Fakes(_status(_check(HYGIENE, "fail", "101"), _check(MACOS_UNIT, "pending")), budget=budget)
+
+    _settle(context, fakes)
+
+    assert sum(fakes.sleeps) == pytest.approx(budget)
+    assert context.review_state["fixed_runs"][FIXED_HEAD]["pending"] == [MACOS_UNIT]
 
 
 def test_a_status_not_from_github_records_nothing_and_never_probes(context: FlowContext) -> None:

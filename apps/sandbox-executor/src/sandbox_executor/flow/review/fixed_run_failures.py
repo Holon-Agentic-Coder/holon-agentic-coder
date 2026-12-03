@@ -3,6 +3,7 @@ from __future__ import annotations
 import re
 import subprocess
 from collections.abc import Callable, Mapping
+from dataclasses import replace
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
@@ -20,6 +21,7 @@ from sandbox_executor.redaction import redact_agent_secrets
 
 if TYPE_CHECKING:
     from sandbox_executor.flow.context import FlowContext
+    from sandbox_executor.flow.github.ci_wait import CiWaitPolicy
     from sandbox_executor.flow.review.carried_findings import FindingRow
     from sandbox_executor.flow.review.ci_inspection import CiInspectionInputs
 
@@ -31,6 +33,8 @@ _OFFERED_KEY = "offered_handover"
 _JOB_ID_PATTERN = re.compile(r"/job/(\d+)")
 _LOG_TAIL_LINES = 25
 _LOG_TAIL_CHARS = 1500
+# why: queued macos-latest legs of a superseded head held the resolver push for 20-30 min; the next head's CI re-checks
+FIXED_RUN_SETTLE_BUDGET_SECONDS = 180.0
 # why: the broad-except ratchet allows none here; these are what a gh probe, run lookup or bad payload raise
 _SETTLE_ERRORS = (OSError, LookupError, ValueError, TypeError, AttributeError, RuntimeError, subprocess.SubprocessError)
 
@@ -96,6 +100,10 @@ def _names_in_buckets(ci_status: Mapping[str, Any], buckets: tuple[str, ...]) ->
     return list(dict.fromkeys(name for name in names if name))
 
 
+def _fixed_run_settle_policy(policy: CiWaitPolicy) -> CiWaitPolicy:
+    return replace(policy, budget_seconds=min(policy.budget_seconds, FIXED_RUN_SETTLE_BUDGET_SECONDS))
+
+
 def _settled_status(context: FlowContext, inputs: CiInspectionInputs) -> dict[str, Any] | None:
     probed = inputs.probe_ci()
     if probed.get("source") != GITHUB_CLI_SOURCE:
@@ -103,10 +111,14 @@ def _settled_status(context: FlowContext, inputs: CiInspectionInputs) -> dict[st
         return None
     if not probed.get("pending", 0):
         return probed
-    settled, wait = wait_for_pending_ci(context, inputs.probe_ci, probed, inputs.ci_policy, stop_on_failure=False)
+    policy = _fixed_run_settle_policy(inputs.ci_policy)
+    settled, wait = wait_for_pending_ci(context, inputs.probe_ci, probed, policy, stop_on_failure=False)
     if wait.exhausted:
         names = ", ".join(wait.pending_checks) or "unnamed"
-        context.log(f"[Review Loop] CI wait budget spent before the resolver push; still pending: {names}")
+        context.log(
+            f"[Review Loop] Fixed-run settle budget ({policy.budget_seconds:g}s) spent before the resolver push; "
+            f"still pending: {names}; left to the next head's CI."
+        )
     return settled
 
 

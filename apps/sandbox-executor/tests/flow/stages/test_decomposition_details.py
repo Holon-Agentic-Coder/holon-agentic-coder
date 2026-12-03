@@ -1,7 +1,8 @@
 """Tests for decomposition summaries, budget prechecks, and PlanDecomposition."""
 
+from collections.abc import Callable
+from types import ModuleType
 from typing import Any
-from unittest.mock import patch
 
 import pytest
 from sandbox_executor import flow as flow_module
@@ -11,10 +12,23 @@ from sandbox_executor.flow import (
     FlowStage,
     StageResult,
     StageStatus,
+    git_refs,
+    stage_conflicts,
 )
+from sandbox_executor.flow.review import ensemble
+from sandbox_executor.flow.stages import execute as execute_stage
+from sandbox_executor.flow.stages import intent as intent_stage
+from sandbox_executor.flow.stages import plan as plan_stage
+from sandbox_executor.flow.stages import plan_decision
 
 from tests.flow.helpers import SUB_INTENT_LIST
-from tests.flow.lookup_patch import patch_lookup_sites
+
+
+def _patch_sites(
+    monkeypatch: pytest.MonkeyPatch, modules: tuple[ModuleType, ...], attr: str, fn: Callable[..., Any]
+) -> None:
+    for module in modules:
+        monkeypatch.setattr(module, attr, fn)
 
 
 @pytest.mark.usefixtures("no_origin_reconcile")
@@ -24,13 +38,16 @@ class TestDecompositionDetails:
     @staticmethod
     def _decide(rows: list[dict[str, Any]], files: dict[str, str]) -> Any:
         ctx = FlowContext(token_reduce=False, intent_data={"slug": "parent", "entropy_budget": 5.0})
-        ctx.plan_branch, site = "I-1-parent/P-2-agent-model/_", "sandbox_executor.flow.stages.plan_decision"
-        with (
-            patch(f"{site}._resolve_branch_ref", return_value="refs/remotes/origin/plan"),
-            patch(f"{site}._read_ledger_rows", return_value=[{"intent_branch": "I-1-parent/_", **row} for row in rows]),
-            patch(f"{site}._git_show_text", side_effect=lambda _repo, _ref, path: files.get(path)),
-            patch(f"{site}._backfill_plan_row", return_value=None),  # The write is covered in test_plan_decision.py.
-        ):
+        ctx.plan_branch = "I-1-parent/P-2-agent-model/_"
+        with pytest.MonkeyPatch.context() as mp:
+            mp.setattr(plan_decision, "_resolve_branch_ref", lambda *args, **kwargs: "refs/remotes/origin/plan")
+            mp.setattr(
+                plan_decision,
+                "_read_ledger_rows",
+                lambda *args, **kwargs: [{"intent_branch": "I-1-parent/_", **row} for row in rows],
+            )
+            mp.setattr(plan_decision, "_git_show_text", lambda _repo, _ref, path: files.get(path))
+            mp.setattr(plan_decision, "_backfill_plan_row", lambda *args, **kwargs: None)
             return flow_module._plan_budget_decision(ctx)
 
     def test_budget_precheck_reads_the_newest_plan_row(self):
@@ -256,32 +273,31 @@ class TestDecompositionDetails:
 
     # --- Pre-dispatch budget decision -----------------------------------------------------------------------------
 
-    def test_budget_precheck_without_a_plan_branch_reads_nothing(self):
+    def test_budget_precheck_without_a_plan_branch_reads_nothing(self, monkeypatch: pytest.MonkeyPatch):
         ctx = FlowContext(token_reduce=False, intent_data={"slug": "parent"})
-        with patch_lookup_sites(
-            "sandbox_executor.flow.git_refs._resolve_branch_ref",
-            "sandbox_executor.flow.review.ensemble._resolve_branch_ref",
-            "sandbox_executor.flow.stage_conflicts._resolve_branch_ref",
-            "sandbox_executor.flow.stages.execute._resolve_branch_ref",
-            "sandbox_executor.flow.stages.plan_decision._resolve_branch_ref",
-        ) as resolve:
-            assert flow_module._plan_budget_decision(ctx) is None
-        resolve.assert_not_called()
+        resolve_calls: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
+        _patch_sites(
+            monkeypatch,
+            (git_refs, ensemble, stage_conflicts, execute_stage, plan_decision),
+            "_resolve_branch_ref",
+            lambda *args, **kwargs: resolve_calls.append((args, kwargs)),
+        )
+        assert flow_module._plan_budget_decision(ctx) is None
+        assert resolve_calls == []
 
-    def test_budget_precheck_with_an_unresolvable_plan_ref_reads_no_ledger(self):
+    def test_budget_precheck_with_an_unresolvable_plan_ref_reads_no_ledger(self, monkeypatch: pytest.MonkeyPatch):
         ctx = FlowContext(token_reduce=False, intent_data={"slug": "parent"})
         ctx.plan_branch = "I-1-parent/P-2-agent-model/_"
-        with (
-            patch("sandbox_executor.flow.stages.plan_decision._resolve_branch_ref", return_value=None),
-            patch_lookup_sites(
-                "sandbox_executor.flow.stages.execute._read_ledger_rows",
-                "sandbox_executor.flow.stages.intent._read_ledger_rows",
-                "sandbox_executor.flow.stages.plan._read_ledger_rows",
-                "sandbox_executor.flow.stages.plan_decision._read_ledger_rows",
-            ) as read_rows,
-        ):
-            assert flow_module._plan_budget_decision(ctx) is None
-        read_rows.assert_not_called()
+        read_calls: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
+        monkeypatch.setattr(plan_decision, "_resolve_branch_ref", lambda *args, **kwargs: None)
+        _patch_sites(
+            monkeypatch,
+            (execute_stage, intent_stage, plan_stage, plan_decision),
+            "_read_ledger_rows",
+            lambda *args, **kwargs: read_calls.append((args, kwargs)),
+        )
+        assert flow_module._plan_budget_decision(ctx) is None
+        assert read_calls == []
 
     def test_budget_precheck_ignores_rows_of_other_plans(self):
         rows = [

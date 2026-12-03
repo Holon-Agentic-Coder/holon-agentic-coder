@@ -2,9 +2,8 @@
 
 import json
 import os
-from contextlib import nullcontext
+import shutil
 from pathlib import Path
-from unittest.mock import patch
 
 import pytest
 from sandbox_executor.flow import FlowContext, FlowStage, StageResult, StageStatus, run_review_loop, run_review_stage
@@ -49,7 +48,9 @@ class TestStage4LedgerProvenance:
         yield
         assert _ledger_fingerprint(REAL_EXECUTIONS_LEDGER) == before, "Real executions.jsonl was modified"
 
-    def _run_dirty_then_clean_loop(self, tmp_path, posting_side_effect=None, review_results=(), comment_result=None):
+    def _run_dirty_then_clean_loop(
+        self, tmp_path, monkeypatch, posting_side_effect=None, review_results=(), comment_result=None
+    ):
         ctx = FlowContext(
             repo_dir=str(tmp_path),
             execution_branch="I-100-intent/P-200-plan/E-300-exec/_",
@@ -68,20 +69,24 @@ class TestStage4LedgerProvenance:
         )
         # A raising poster is unreachable through the adapter (the posting ladder catches every gh failure), so that
         # case raises from the report builder inside post_pr_review_consensus: a documented non-loop seam.
-        raising = (
-            patch(
-                "sandbox_executor.flow.github.review_post.build_pr_review_consensus_report",
-                side_effect=posting_side_effect,
-            )
-            if posting_side_effect
-            else nullcontext()
-        )
-        with patch("shutil.which", return_value=None), raising, _verified_diff():
+        with monkeypatch.context() as mp, _verified_diff():
+            mp.setattr(shutil, "which", lambda *_, **__: None)
+            if posting_side_effect is not None:
+
+                def fail_report(*args, **kwargs):
+                    if isinstance(posting_side_effect, BaseException):
+                        raise posting_side_effect
+                    return posting_side_effect(*args, **kwargs)
+
+                mp.setattr(
+                    "sandbox_executor.flow.github.review_post.build_pr_review_consensus_report",
+                    fail_report,
+                )
             result = run_review_loop(ctx, auto_pr=False, max_iterations=1, github=github)
         return ctx, result, tmp_path / "holon-knowledge" / "ledger" / "executions.jsonl"
 
-    def test_review_loop_appends_act_rows_to_target_repository(self, tmp_path):
-        _, result, ledger = self._run_dirty_then_clean_loop(tmp_path)
+    def test_review_loop_appends_act_rows_to_target_repository(self, tmp_path, monkeypatch):
+        _, result, ledger = self._run_dirty_then_clean_loop(tmp_path, monkeypatch)
 
         # The dirty first iteration stops the loop (no resolver); the review of it is still posted.
         assert result["consensus"]["approved"] is False
@@ -100,10 +105,10 @@ class TestStage4LedgerProvenance:
         assert not (ledger_dir / "actions.jsonl").exists()
         assert not (ledger_dir / "reviews.jsonl").exists()
 
-    def test_review_rows_are_byte_compatible_with_historical_shapes(self, tmp_path):
+    def test_review_rows_are_byte_compatible_with_historical_shapes(self, tmp_path, monkeypatch):
         import re
 
-        _, _, ledger = self._run_dirty_then_clean_loop(tmp_path)
+        _, _, ledger = self._run_dirty_then_clean_loop(tmp_path, monkeypatch)
 
         raw_lines = [line for line in _ledger_text(ledger).splitlines() if line.strip()]
         seen: set[str] = set()
@@ -124,9 +129,11 @@ class TestStage4LedgerProvenance:
         # New runs never write the per-iteration resolver row; historical ACT-RES rows stay valid.
         assert seen == set(HISTORICAL_KEYS_BY_PREFIX) - {"ACT-RES"}
 
-    def test_act_post_recorded_when_posting_raises(self, tmp_path, caplog):
+    def test_act_post_recorded_when_posting_raises(self, tmp_path, caplog, monkeypatch):
         caplog.set_level("WARNING", logger="sandbox_executor.flow")
-        ctx, result, ledger = self._run_dirty_then_clean_loop(tmp_path, posting_side_effect=RuntimeError("gh exploded"))
+        ctx, result, ledger = self._run_dirty_then_clean_loop(
+            tmp_path, monkeypatch, posting_side_effect=RuntimeError("gh exploded")
+        )
 
         post_rows = [r for r in _read_rows(ledger) if _prefix(r) == "ACT-POST"]
         assert len(post_rows) == 1
@@ -139,11 +146,11 @@ class TestStage4LedgerProvenance:
         assert any("gh exploded" in rec.getMessage() for rec in caplog.records if rec.levelname == "WARNING")
         assert any("gh exploded" in line for line in ctx.logs)
 
-    def test_act_post_redacts_credentials_when_posting_raises(self, tmp_path, caplog):
+    def test_act_post_redacts_credentials_when_posting_raises(self, tmp_path, caplog, monkeypatch):
         caplog.set_level("WARNING", logger="sandbox_executor.flow")
         sample_value = "ghp_" + "Q" * 36
         ctx, result, ledger = self._run_dirty_then_clean_loop(
-            tmp_path, posting_side_effect=RuntimeError(f"gh exploded using {sample_value}")
+            tmp_path, monkeypatch, posting_side_effect=RuntimeError(f"gh exploded using {sample_value}")
         )
 
         post_rows = [r for r in _read_rows(ledger) if _prefix(r) == "ACT-POST"]
@@ -154,10 +161,13 @@ class TestStage4LedgerProvenance:
         assert all(sample_value not in rec.getMessage() for rec in caplog.records)
         assert all(sample_value not in line for line in ctx.logs)
 
-    def test_act_post_records_returned_failure_diagnostics(self, tmp_path):
+    def test_act_post_records_returned_failure_diagnostics(self, tmp_path, monkeypatch):
         sample_value = "ghp_" + "Z" * 36
         _, _, ledger = self._run_dirty_then_clean_loop(
-            tmp_path, review_results=[(1, "", f"bad credentials {sample_value}")], comment_result=(1, "", "rejected")
+            tmp_path,
+            monkeypatch,
+            review_results=[(1, "", f"bad credentials {sample_value}")],
+            comment_result=(1, "", "rejected"),
         )
 
         post_rows = [r for r in _read_rows(ledger) if _prefix(r) == "ACT-POST"]
@@ -170,13 +180,16 @@ class TestStage4LedgerProvenance:
         assert "discussion_comment: gh pr comment failed (exit code 1): rejected" in error_context
         assert sample_value not in _ledger_text(ledger)
 
-    def test_act_post_error_context_redacts_before_truncating(self, tmp_path):
+    def test_act_post_error_context_redacts_before_truncating(self, tmp_path, monkeypatch):
         from sandbox_executor.flow import POSTING_ERROR_CONTEXT_MAX_CHARS
 
         sample_value = "ghp_" + "K" * 36
         padding = "x" * (POSTING_ERROR_CONTEXT_MAX_CHARS - 40)
         _, _, ledger = self._run_dirty_then_clean_loop(
-            tmp_path, review_results=[(1, "", f"{padding} {sample_value} trailing detail")], comment_result=(1, "", "")
+            tmp_path,
+            monkeypatch,
+            review_results=[(1, "", f"{padding} {sample_value} trailing detail")],
+            comment_result=(1, "", ""),
         )
 
         error_context = next(r for r in _read_rows(ledger) if _prefix(r) == "ACT-POST")["error_context"]
@@ -184,15 +197,15 @@ class TestStage4LedgerProvenance:
         assert "ghp_" not in error_context
         assert "ghp_" not in _ledger_text(ledger)
 
-    def test_dry_run_suppresses_appends_visibly(self, tmp_path):
+    def test_dry_run_suppresses_appends_visibly(self, tmp_path, monkeypatch):
         ctx = FlowContext(repo_dir=str(tmp_path), execution_branch="I-1/P-2/E-3/_", dry_run=True)
-        with patch("shutil.which", return_value=None):
-            run_review_loop(ctx, auto_pr=False, max_iterations=1, github=FakeGitHub(standing_view=merge_view()))
+        monkeypatch.setattr(shutil, "which", lambda *_, **__: None)
+        run_review_loop(ctx, auto_pr=False, max_iterations=1, github=FakeGitHub(standing_view=merge_view()))
 
         assert not (tmp_path / "holon-knowledge" / "ledger" / "executions.jsonl").exists()
         assert any("Dry run" in line and "ledger record(s) not appended" in line for line in ctx.logs)
 
-    def test_unwritable_ledger_warns_and_does_not_raise(self, tmp_path, caplog):
+    def test_unwritable_ledger_warns_and_does_not_raise(self, tmp_path, caplog, monkeypatch):
         caplog.set_level("WARNING")
         ctx = FlowContext(repo_dir=str(tmp_path), execution_branch="I-1/P-2/E-3/_", dry_run=False)
         ctx.stage_results["execute"] = StageResult(
@@ -202,12 +215,17 @@ class TestStage4LedgerProvenance:
         )
         ledger_path = str(tmp_path / "holon-knowledge" / "ledger" / "executions.jsonl")
         github = FakeGitHub(standing_view=merge_view())
-        with (
-            patch("shutil.which", return_value=None),
-            patch("sandbox_executor.ledger.LedgerLock.__enter__", side_effect=PermissionError("ledger denied")),
-            _verified_diff(),
-            patch("sandbox_executor.knowledge.records.atomic_ledger_append", side_effect=PermissionError("denied")),
-        ):
+
+        def deny_lock(_self):
+            raise PermissionError("ledger denied")
+
+        def deny_append(*_args, **_kwargs):
+            raise PermissionError("denied")
+
+        monkeypatch.setattr(shutil, "which", lambda *_, **__: None)
+        monkeypatch.setattr("sandbox_executor.ledger.LedgerLock.__enter__", deny_lock)
+        monkeypatch.setattr("sandbox_executor.knowledge.records.atomic_ledger_append", deny_append)
+        with _verified_diff():
             result = run_review_loop(ctx, auto_pr=False, max_iterations=1, github=github)
 
         assert result["consensus"]["approved"] is True
@@ -220,15 +238,15 @@ class TestStage4LedgerProvenance:
         assert not ledger_dir.exists() or not any(ledger_dir.iterdir())
 
     @pytest.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0, reason="root ignores file permissions")
-    def test_read_only_ledger_directory_warns_and_does_not_raise(self, tmp_path, caplog):
+    def test_read_only_ledger_directory_warns_and_does_not_raise(self, tmp_path, caplog, monkeypatch):
         caplog.set_level("WARNING")
         ledger_dir = tmp_path / "holon-knowledge" / "ledger"
         ledger_dir.mkdir(parents=True)
         ledger_dir.chmod(0o555)
         ctx = FlowContext(repo_dir=str(tmp_path), execution_branch="I-1/P-2/E-3/_", dry_run=False)
+        monkeypatch.setattr(shutil, "which", lambda *_, **__: None)
         try:
-            with patch("shutil.which", return_value=None):
-                run_review_loop(ctx, auto_pr=False, max_iterations=1, github=FakeGitHub(standing_view=merge_view()))
+            run_review_loop(ctx, auto_pr=False, max_iterations=1, github=FakeGitHub(standing_view=merge_view()))
         finally:
             ledger_dir.chmod(0o755)
 
@@ -255,7 +273,7 @@ class TestStage4LedgerProvenance:
         assert any("not-a-category" in rec.getMessage() for rec in caplog.records if rec.levelname == "WARNING")
 
 
-def test_a_stage_4_exit_by_raise_commits_the_rows_the_loop_recorded(tmp_path):
+def test_a_stage_4_exit_by_raise_commits_the_rows_the_loop_recorded(tmp_path, monkeypatch):
     """The Stage 4 backstop: a loop that recorded a row and then raised leaves no ledger file modified."""
     origin, work = build_flow_worktree(tmp_path)
     ctx = FlowContext(repo_dir=str(work), execution_branch=EXEC_TARGET, token_reduce=False)
@@ -274,11 +292,9 @@ def test_a_stage_4_exit_by_raise_commits_the_rows_the_loop_recorded(tmp_path):
         record_review_action(context, exec_file, row)
         raise RuntimeError("review loop crashed")
 
-    with (
-        patch("sandbox_executor.flow.stages.review._run_engine_review_loop", recording_then_raising),
-        patch("sandbox_executor.flow.stages.review.at_stage_boundary", return_value=None),
-        pytest.raises(RuntimeError, match="review loop crashed"),
-    ):
+    monkeypatch.setattr("sandbox_executor.flow.stages.review._run_engine_review_loop", recording_then_raising)
+    monkeypatch.setattr("sandbox_executor.flow.stages.review.at_stage_boundary", lambda *_, **__: None)
+    with pytest.raises(RuntimeError, match="review loop crashed"):
         run_review_stage(ctx)
 
     assert _git(work, "status", "--porcelain") == ""

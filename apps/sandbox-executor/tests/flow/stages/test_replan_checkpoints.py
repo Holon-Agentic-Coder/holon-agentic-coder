@@ -99,9 +99,7 @@ class TestReplanLoopCheckpoints:
         assert saved[-1]["stage_results"]["execute"]["payload"]["replan_attempts"] == MAX_REPLAN_ATTEMPTS
         assert any(line.endswith("] " + error) for line in ctx.logs)
 
-    def test_decomposed_parent_runs_review_and_calibration_like_an_executed_plan(
-        self, monkeypatch: pytest.MonkeyPatch
-    ):
+    def test_decomposed_parent_runs_review_and_calibration_like_an_executed_plan(self, monkeypatch: pytest.MonkeyPatch):
         ctx = FlowContext(token_reduce=False, intent_data={"slug": "parent"}, skip_calibrate=True)
         ok = StageResult(stage=FlowStage.PLAN, status=StageStatus.SUCCESS)
         decomposed = StageResult(

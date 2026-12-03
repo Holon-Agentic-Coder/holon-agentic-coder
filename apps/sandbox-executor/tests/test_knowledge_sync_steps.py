@@ -113,9 +113,7 @@ def test_consecutive_syncs_ingest_new_rows_then_nothing(tmp_path: Path) -> None:
     assert sync_ledger_incremental(db_path, str(ledger)) == 0
 
 
-def test_failed_batch_write_rolls_back_and_keeps_the_watermark(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_failed_batch_write_rolls_back_and_keeps_the_watermark(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     db_path = str(tmp_path / "index.db")
     ledger = tmp_path / "executions.jsonl"
     ActionIndexDatabase(db_path=db_path)

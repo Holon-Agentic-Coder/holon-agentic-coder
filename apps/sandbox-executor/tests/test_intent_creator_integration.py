@@ -47,7 +47,7 @@ def test_intent_creator_docker_execution(tmp_path: Path) -> None:
     if not _is_docker_available():
         pytest.skip("Docker daemon is not available in test environment.")
 
-    # why: a named volume owns its own uid, so the container can commit into the fixture without host/container uid negotiation
+    # why: a named volume owns its own uid, avoiding host/container uid negotiation on commits
     volume = create_seeded_remote()
     try:
         intent_json_path = tmp_path / "intent.json"
@@ -87,14 +87,12 @@ def test_intent_creator_docker_execution(tmp_path: Path) -> None:
             f"Docker run failed with code {result.returncode}.\nStdout:\n{result.stdout}\nStderr:\n{result.stderr}"
         )
 
-        match = re.search(
-            r"Intent branch '(I-\d+-test-intent-integration/_)' created and intent logged", result.stdout
-        )
+        match = re.search(r"Intent branch '(I-\d+-test-intent-integration/_)' created and intent logged", result.stdout)
         assert match, f"Could not find success message in output:\n{result.stdout}"
 
         intent_branch = match.group(1)
 
-        # why: the fixture never surfaces on the host and intents land in a pending fragment, so read it via the volume container
+        # why: the volume never surfaces on the host and intents land in pending fragments, so read via container
         fragment_rel = f"holon-knowledge/ledger/pending/intents/{intent_branch.split('/', 1)[0]}.jsonl"
         show_result = remote_show_file(intent_branch, fragment_rel, volume)
 

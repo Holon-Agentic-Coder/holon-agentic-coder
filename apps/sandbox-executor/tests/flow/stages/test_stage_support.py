@@ -7,13 +7,13 @@ import logging
 import os
 import stat
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from types import SimpleNamespace
 
 import pytest
 from sandbox_executor.flow.context import FlowContext, FlowStage, StageStatus
+from sandbox_executor.flow.stages import stage_support
 from sandbox_executor.flow.stages.stage_support import consult_knowledge, intent_payload_file, stage_success
 
-ENGINE = "sandbox_executor.flow.stages.stage_support.ConsultEngine"
 STAGE_LOG = logging.getLogger("sandbox_executor.flow.stages.intent")
 
 
@@ -25,21 +25,38 @@ STAGE_LOG = logging.getLogger("sandbox_executor.flow.stages.intent")
         ({}, "all", {"all_labels": []}),
     ],
 )
-def test_consult_matches_the_intent_labels_by_the_requested_keyword(tmp_path: Path, intent, match, expected):
+def test_consult_matches_the_intent_labels_by_the_requested_keyword(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, intent, match, expected
+):
     context = FlowContext(target_worktree=str(tmp_path))
-    with patch(ENGINE) as engine:
-        engine.return_value.consult_records.return_value = MagicMock(consulted_ids=["K-1"])
-        assert consult_knowledge(context, intent, match=match, purpose="plan", log=STAGE_LOG) == ["K-1"]
-    engine.assert_called_once_with(
-        project_db_path=os.path.join(str(tmp_path), "holon-knowledge/.index/action_index.db")
-    )
-    engine.return_value.consult_records.assert_called_once_with(**expected, top_k=6, max_tokens=1200)
+    init_calls: list[str] = []
+    consult_calls: list[dict[str, object]] = []
+
+    class FakeConsultEngine:
+        def __init__(self, *, project_db_path: str) -> None:
+            init_calls.append(project_db_path)
+
+        def consult_records(self, **kwargs: object) -> SimpleNamespace:
+            consult_calls.append(kwargs)
+            return SimpleNamespace(consulted_ids=["K-1"])
+
+    monkeypatch.setattr(stage_support, "ConsultEngine", FakeConsultEngine)
+    assert consult_knowledge(context, intent, match=match, purpose="plan", log=STAGE_LOG) == ["K-1"]
+    assert init_calls == [os.path.join(str(tmp_path), "holon-knowledge/.index/action_index.db")]
+    assert consult_calls == [{**expected, "top_k": 6, "max_tokens": 1200}]
     assert context.logs[-1].endswith("Consulted 1 knowledge records for plan: ['K-1']")
 
 
-def test_a_consult_failure_is_swallowed_and_logged_on_the_stage_logger(tmp_path: Path, caplog):
+def test_a_consult_failure_is_swallowed_and_logged_on_the_stage_logger(
+    tmp_path: Path, caplog, monkeypatch: pytest.MonkeyPatch
+):
     context = FlowContext(target_worktree=str(tmp_path))
-    with patch(ENGINE, side_effect=RuntimeError("no index")), caplog.at_level(logging.DEBUG, logger=STAGE_LOG.name):
+
+    def failing_engine(*_args: object, **_kwargs: object) -> object:
+        raise RuntimeError("no index")
+
+    monkeypatch.setattr(stage_support, "ConsultEngine", failing_engine)
+    with caplog.at_level(logging.DEBUG, logger=STAGE_LOG.name):
         assert consult_knowledge(context, {"labels": "db"}, match="all", purpose="intent", log=STAGE_LOG) == []
     assert [(r.name, r.getMessage()) for r in caplog.records] == [
         (STAGE_LOG.name, "Non-fatal consult failure during intent stage: no index")

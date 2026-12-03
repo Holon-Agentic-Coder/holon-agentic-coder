@@ -117,9 +117,7 @@ def test_main_empty_diff_stderr_excerpt_empty_output(run_main_and_capture_stderr
 
 
 def test_main_diff_unverified_no_stderr_excerpt(run_main_and_capture_stderr):
-    summaries, stderr = run_main_and_capture_stderr(
-        "src/app.py\0", tip_stdout="", agent_stdout="Some agent output\n"
-    )
+    summaries, stderr = run_main_and_capture_stderr("src/app.py\0", tip_stdout="", agent_stdout="Some agent output\n")
     assert len(summaries) == 1
     assert summaries[0]["status"] == "failed"
     assert summaries[0]["failure_reason"] == "diff_unverified"
@@ -128,9 +126,7 @@ def test_main_diff_unverified_no_stderr_excerpt(run_main_and_capture_stderr):
 
 
 def test_main_success_no_stderr_excerpt(run_main_and_capture_stderr):
-    summaries, stderr = run_main_and_capture_stderr(
-        "src/app.py\0", agent_stdout="Agent completed task successfully\n"
-    )
+    summaries, stderr = run_main_and_capture_stderr("src/app.py\0", agent_stdout="Agent completed task successfully\n")
     assert len(summaries) == 1
     assert summaries[0]["status"] == "success"
     assert "failure_reason" not in summaries[0]

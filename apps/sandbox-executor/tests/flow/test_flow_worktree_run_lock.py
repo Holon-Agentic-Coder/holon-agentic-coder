@@ -137,9 +137,7 @@ def test_a_second_run_from_the_holders_checkpoint_refuses_and_leaves_it_unchange
     _assert_refused(flow_setup, ["--checkpoint", checkpoint, *_RUNNER_ARGS], holder, capsys, monkeypatch)
 
 
-def test_another_slug_runs_while_the_first_is_held(
-    flow_setup, lock_holder, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_another_slug_runs_while_the_first_is_held(flow_setup, lock_holder, monkeypatch: pytest.MonkeyPatch) -> None:
     holder = lock_holder(flow_setup["host"], "alpha", mode="hold")
 
     code, calls = _run_flow_in_process(monkeypatch, _argv(flow_setup, "beta"))

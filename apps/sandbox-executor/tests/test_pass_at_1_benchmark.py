@@ -241,3 +241,15 @@ def test_cli_rejects_invalid_commit_sha_without_writing_output(tmp_path: Path) -
 
     assert exc_info.value.code == 2
     assert not out_path.exists()
+
+
+def test_cli_main_enforces_missing_handler_guard(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import sandbox_executor.benchmark.held_out_suite as held_out_suite_mod
+
+    out_path = tmp_path / "missing_handler_report.json"
+    monkeypatch.setattr(held_out_suite_mod, "_TASK_HANDLERS", {})
+
+    with pytest.raises(RuntimeError, match="missing handlers"):
+        benchmark_cli.main(["--commit-sha", COMMIT_SHA, "--out", str(out_path)], clock=fixed_clock)
+
+    assert not out_path.exists()

@@ -113,11 +113,13 @@ class _SelfCheckReport(Protocol):
     plan_branch: str
     diff_base: str | None
     merge_base_sha: str | None
-    actual: _SelfCheckActualMetrics
     summary_records: list[dict[str, Any]]
     execution_id: str
     markdown_content: str
     changed_paths: list[str] | None
+
+    @property
+    def actual(self) -> _SelfCheckActualMetrics: ...
 
 
 def report_self_check_inputs(report: _SelfCheckReport, repo_dir: str, approved_head: str | None) -> SelfCheckInputs:

@@ -126,6 +126,7 @@ def _agy_listed_models() -> tuple[str, ...]:
     try:
         completed = subprocess.run(
             ["agy", "models"],
+            stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
             timeout=_AGY_MODELS_TIMEOUT_SECONDS,
@@ -149,7 +150,8 @@ def _known_model_ids(capabilities: tuple[ModelCapability, ...]) -> set[str]:
 
 def _discover_antigravity_models(spec: RunnerSpec) -> tuple[ModelCapability, ...]:
     known = _known_model_ids(spec.model_capabilities)
-    unseen = (model_id for model_id in _agy_listed_models() if model_id not in known)
+    listed_bases = dict.fromkeys(_split_effort_suffix(model_id)[0] for model_id in _agy_listed_models())
+    unseen = (model_id for model_id in listed_bases if model_id not in known)
     return (*spec.model_capabilities, *(_gemini_capability(model_id) for model_id in unseen))
 
 

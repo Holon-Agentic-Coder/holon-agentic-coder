@@ -495,11 +495,15 @@ def test_antigravity_accepts_gemini_4_models(model: str) -> None:
 
 @pytest.mark.usefixtures("no_agy")
 def test_antigravity_discovery_adds_listed_gemini_models(monkeypatch: pytest.MonkeyPatch) -> None:
-    listing = "MODEL  DESCRIPTION\ngemini-4-neon  default\ngemini-4-neon-pro  new\nwarning: gemini-x is slow\n\n"
+    listing = (
+        "MODEL  DESCRIPTION\ngemini-4-neon  default\ngemini-4-neon-pro-high  new\ngemini-4-neon-pro  new\n"
+        "warning: gemini-x is slow\n\n"
+    )
     calls: list[list[str]] = []
 
     def run(cmd: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
         calls.append(cmd)
+        assert kwargs["stdin"] is subprocess.DEVNULL
         return subprocess.CompletedProcess(cmd, 0, stdout=listing, stderr="")
 
     _stub_agy_models(monkeypatch, run)

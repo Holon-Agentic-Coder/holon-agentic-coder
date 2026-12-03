@@ -97,36 +97,73 @@ def _settle(checks: list[HeadCheck], reruns: CancelledReruns) -> tuple[str, str]
     return ("failed_closed", error) if error else None
 
 
-def _poll_head(context: FlowContext, repo_dir: str, head_sha: str, seams: MergedHeadSeams) -> dict[str, Any]:
+@dataclass(frozen=True)
+class _PollState:
+    head_sha: str
+    policy: CiWaitPolicy
+    probe: HeadChecksProbe
+    reruns: CancelledReruns
+    registration: float
+    deadline: float
+
+
+def _build_poll_state(context: FlowContext, repo_dir: str, head_sha: str, seams: MergedHeadSeams) -> _PollState:
     policy = seams.policy or CiWaitPolicy(resolve_review_ci_wait_seconds(os.environ))
     probe = seams.probe or gh_head_checks_probe(repo_dir, seams.proxy_env)
     reruns = CancelledReruns(seams.rerun_dispatcher or gh_run_rerunner(repo_dir, seams.proxy_env), context.log)
     registration = policy.clock() + resolve_ci_registration_timeout(seams.registration_timeout)
     deadline = registration + max(0.0, policy.budget_seconds)
+    return _PollState(
+        head_sha=head_sha,
+        policy=policy,
+        probe=probe,
+        reruns=reruns,
+        registration=registration,
+        deadline=deadline,
+    )
+
+
+def _initial_poll_interval(policy: CiWaitPolicy) -> float:
     interval = policy.poll_interval if policy.poll_interval > 0 else CI_REGISTRATION_POLL_SECONDS
     if policy.ceiling > 0:
-        interval = min(interval, policy.ceiling)
+        return min(interval, policy.ceiling)
+    return interval
+
+
+def _unsettled_check_names(checks: list[HeadCheck]) -> str:
+    return ", ".join(str(c.get("name")) for c in checks if is_pending(c) or is_cancelled(c) or suite_pending(c))
+
+
+def _timeout_gate_record(state: _PollState, probed: list[HeadCheck] | None, now: float) -> dict[str, Any] | None:
+    if probed is None and now >= state.deadline:
+        return gate_record(
+            "unknown", state.head_sha, [], state.reruns.run_ids, "the checks on the head could not be read"
+        )
+    if probed is not None and not probed and now >= state.registration:
+        return gate_record("unknown", state.head_sha, [], state.reruns.run_ids, "no check run on the head could be read")
+    if probed is not None and now >= state.deadline:
+        reason = f"checks still unsettled when the CI wait budget ran out: {_unsettled_check_names(probed)}"
+        return gate_record("pending", state.head_sha, probed, state.reruns.run_ids, reason)
+    return None
+
+
+def _poll_head(context: FlowContext, repo_dir: str, head_sha: str, seams: MergedHeadSeams) -> dict[str, Any]:
+    state = _build_poll_state(context, repo_dir, head_sha, seams)
+    interval = _initial_poll_interval(state.policy)
     while True:
-        probed = probe(head_sha)
+        probed = state.probe(head_sha)
         checks = probed or []
-        settled = _settle(checks, reruns) if checks else None
+        settled = _settle(checks, state.reruns) if checks else None
         if settled is not None:
-            return gate_record(settled[0], head_sha, checks, reruns.run_ids, settled[1])
-        now = policy.clock()
-        if probed is None and now >= deadline:
-            return gate_record("unknown", head_sha, [], reruns.run_ids, "the checks on the head could not be read")
-        if probed is not None and not checks and now >= registration:
-            return gate_record("unknown", head_sha, [], reruns.run_ids, "no check run on the head could be read")
-        if probed is not None and now >= deadline:
-            names = ", ".join(
-                str(c.get("name")) for c in checks if is_pending(c) or is_cancelled(c) or suite_pending(c)
-            )
-            reason = f"checks still unsettled when the CI wait budget ran out: {names}"
-            return gate_record("pending", head_sha, checks, reruns.run_ids, reason)
+            return gate_record(settled[0], head_sha, checks, state.reruns.run_ids, settled[1])
+        now = state.policy.clock()
+        timed_out = _timeout_gate_record(state, probed, now)
+        if timed_out is not None:
+            return timed_out
         # why: a failed probe keeps polling until the CI wait deadline, not the registration timeout.
-        until = registration if probed is not None and not checks else deadline
-        policy.sleep(max(0.0, min(interval, until - now)))
-        interval = next_poll_interval(interval, policy.ceiling)
+        until = state.registration if probed is not None and not checks else state.deadline
+        state.policy.sleep(max(0.0, min(interval, until - now)))
+        interval = next_poll_interval(interval, state.policy.ceiling)
 
 
 # why: Stage 4's approval no longer covers a merged or moved head; an error is ``unknown`` and fails Stage 5 closed.

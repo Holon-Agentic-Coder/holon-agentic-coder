@@ -29,14 +29,18 @@ from sandbox_executor.review_report_dispositions import (
     FindingDisposition,
     FindingRow,
     _cell,
-    _disposition_from_mapping as _disposition_from_mapping,
     _inline,
-    _positive_line_number as _positive_line_number,
     deserialize_finding_dispositions,
     finding_signature,
     render_dispositions_section,
     serialize_finding_disposition,
     serialize_finding_for_resolver,
+)
+from sandbox_executor.review_report_dispositions import (
+    _disposition_from_mapping as _disposition_from_mapping,
+)
+from sandbox_executor.review_report_dispositions import (
+    _positive_line_number as _positive_line_number,
 )
 from sandbox_executor.review_target import ReviewTarget
 

@@ -6,7 +6,10 @@ from typing import Any
 
 from sandbox_executor.redaction import redact_agent_secrets
 from sandbox_executor.resolver_evidence import OPEN, UNSPECIFIED_REASON, default_disposition, settle_rejection
-from sandbox_executor.review_ensemble import MAX_REASON_CHARS, SEVERITIES
+
+# why: keep review_report_dispositions out of the review_ensemble -> review_target -> entrypoint -> review_report cycle.
+_MAX_REASON_CHARS = 500
+_SEVERITIES = ("critical", "important", "nit")
 
 MAX_SUMMARY_CHARS = 300
 MAX_PATH_CHARS = 200
@@ -68,7 +71,7 @@ def _positive_line_number(raw_line: Any) -> int | None:
 
 def finding_signature(severity: Any, path: Any, line: Any, summary: Any) -> tuple[str, str, int | None, str]:
     sev = str(severity or "nit").strip().lower()
-    norm_sev = sev if sev in SEVERITIES else "nit"
+    norm_sev = sev if sev in _SEVERITIES else "nit"
     norm_path = _inline(path, MAX_PATH_CHARS)
     norm_line = _positive_line_number(line)
     norm_summary = _inline(summary, MAX_SUMMARY_CHARS)
@@ -116,7 +119,7 @@ def serialize_finding_disposition(item: FindingDisposition) -> dict[str, Any]:
 
 
 def _normalise_rejection_reason(raw_reason: Any) -> str:
-    clean = _inline(raw_reason, MAX_REASON_CHARS)
+    clean = _inline(raw_reason, _MAX_REASON_CHARS)
     low = clean.lower()
     for allowed in VALID_REJECTION_REASONS:
         if low == allowed or low.startswith(allowed):
@@ -126,7 +129,7 @@ def _normalise_rejection_reason(raw_reason: Any) -> str:
 
 def _authoritative_finding_severity(entry: Mapping[str, Any], fallback: FindingRow | None) -> str:
     raw_severity = str((fallback.severity if fallback else None) or entry.get("severity") or "nit").strip().lower()
-    return raw_severity if raw_severity in SEVERITIES else (fallback.severity if fallback else "nit")
+    return raw_severity if raw_severity in _SEVERITIES else (fallback.severity if fallback else "nit")
 
 
 def _entry_text(entry: Mapping[str, Any], keys: tuple[str, ...], fallback_text: str, limit: int) -> str:
@@ -160,7 +163,7 @@ def _resolve_disposition_status(entry: Mapping[str, Any], severity: str) -> tupl
     raw_disp = str(entry.get("disposition") or entry.get("review_disposition") or "").strip().lower()
     disposition = raw_disp if raw_disp in DISPOSITIONS else default_disposition(severity)
     reason: str | None = None
-    evidence = _inline(entry.get("evidence") or "", MAX_REASON_CHARS) or None
+    evidence = _inline(entry.get("evidence") or "", _MAX_REASON_CHARS) or None
     if disposition == "rejected":
         reason = _normalise_rejection_reason(entry.get("rejection_reason") or entry.get("reason"))
         disposition, reason, evidence = settle_rejection(severity, reason, evidence)

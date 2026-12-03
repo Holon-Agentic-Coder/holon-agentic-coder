@@ -71,7 +71,10 @@ def _is_parked_evidence(evidence: Mapping[str, Any], embedded: Any, status: str)
 def _parked_field(
     source: Mapping[str, Any], evidence: Mapping[str, Any], key: str, fallback_key: str | None = None
 ) -> Any:
-    return source.get(key) or evidence.get(fallback_key or key)
+    primary = source.get(key)
+    if primary:
+        return primary
+    return evidence.get(fallback_key or key)
 
 
 def _parked_blocker(source: Mapping[str, Any], evidence: Mapping[str, Any]) -> str:

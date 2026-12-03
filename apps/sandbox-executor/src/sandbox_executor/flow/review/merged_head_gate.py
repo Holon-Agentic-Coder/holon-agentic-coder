@@ -131,7 +131,11 @@ def _initial_poll_interval(policy: CiWaitPolicy) -> float:
 
 
 def _unsettled_check_names(checks: list[HeadCheck]) -> str:
-    return ", ".join(str(c.get("name")) for c in checks if is_pending(c) or is_cancelled(c) or suite_pending(c))
+    names: list[str] = []
+    for check in checks:
+        if is_pending(check) or is_cancelled(check) or suite_pending(check):
+            names.append(str(check.get("name")))
+    return ", ".join(names)
 
 
 def _timeout_gate_record(state: _PollState, probed: list[HeadCheck] | None, now: float) -> dict[str, Any] | None:
@@ -140,7 +144,9 @@ def _timeout_gate_record(state: _PollState, probed: list[HeadCheck] | None, now:
             "unknown", state.head_sha, [], state.reruns.run_ids, "the checks on the head could not be read"
         )
     if probed is not None and not probed and now >= state.registration:
-        return gate_record("unknown", state.head_sha, [], state.reruns.run_ids, "no check run on the head could be read")
+        return gate_record(
+            "unknown", state.head_sha, [], state.reruns.run_ids, "no check run on the head could be read"
+        )
     if probed is not None and now >= state.deadline:
         reason = f"checks still unsettled when the CI wait budget ran out: {_unsettled_check_names(probed)}"
         return gate_record("pending", state.head_sha, probed, state.reruns.run_ids, reason)

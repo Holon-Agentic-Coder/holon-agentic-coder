@@ -22,10 +22,16 @@ from sandbox_executor.flow.review.ensemble import _ENGINE_PASSES_PER_DISPATCH
 from sandbox_executor.flow.review.records import _bounded_error_context, record_review_action
 from sandbox_executor.flow.review.resolver_normalize import (
     PushHook as PushHook,
+)
+from sandbox_executor.flow.review.resolver_normalize import (
     ResolverInput as ResolverInput,
+)
+from sandbox_executor.flow.review.resolver_normalize import (
     ResolverOutcome as ResolverOutcome,
-    build_action_id_lookup,
-    normalize_resolver_result,
+)
+from sandbox_executor.flow.review.resolver_normalize import (
+    _build_action_id_lookup,
+    _normalize_resolver_result,
 )
 from sandbox_executor.flow.review.sync_points import finalize_resolver_turn
 from sandbox_executor.ledger import generate_action_id
@@ -269,7 +275,7 @@ def _run_resolver_pass(
     run_resolver_fn: Callable[..., Any] | None,
 ) -> ResolverOutcome:
     """Execute one resolver pass (injected seam or container dispatch) without post-turn target sync."""
-    lookup = build_action_id_lookup(resolver_input.findings, resolver_input.action_ids)
+    lookup = _build_action_id_lookup(resolver_input.findings, resolver_input.action_ids)
     resolved_input = dataclasses.replace(resolver_input, action_ids=lookup)
     if run_resolver_fn is None:
         return _dispatch_review_resolver(context, target, iteration, resolved_input)
@@ -286,7 +292,7 @@ def _run_resolver_pass(
     except Exception as exc:
         err = f"Resolver failed: {redact_agent_secrets(str(exc))}"
         return ResolverOutcome(head_sha=target.head_sha, pushed=False, error=err)
-    outcome = normalize_resolver_result(raw, target, iteration, resolved_input)
+    outcome = _normalize_resolver_result(raw, target.head_sha, iteration, resolved_input)
     return _enforce_resolver_touch_set(context, target, outcome)
 
 

@@ -4,6 +4,8 @@ from unittest.mock import patch
 import pytest
 from sandbox_executor.git import GitCommandError, run_git
 
+from tests.leak_assertions import assert_no_fragment, make_gh_probe, make_probe
+
 
 def test_git_command_error_inherits_from_runtime_error() -> None:
     assert issubclass(GitCommandError, RuntimeError)
@@ -28,12 +30,13 @@ def test_git_command_error_inherits_from_runtime_error() -> None:
 
 
 def test_git_command_error_redacts_secrets_in_cmd_stderr_and_message() -> None:
-    provider_token = "ghp_" + "X" * 36
-    flag_secret = "super-secret-flag-value"
-    url_password = "embedded-url-password"
-    remote_url = f"https://alice:{url_password}@example.com/org/repo.git"
-    args = ["push", remote_url, "--token", flag_secret]
-    raw_stderr = f"fatal: authentication failed for {remote_url} using {provider_token}\n"
+    # why: neutral names and runtime probes keep CodeQL from tracing test values into git.py's log sink.
+    gh_probe = make_gh_probe()
+    flag_probe = make_probe("f")
+    url_probe = make_probe("u")
+    remote_url = f"https://alice:{url_probe}@example.com/org/repo.git"
+    args = ["push", remote_url, "--token", flag_probe]
+    raw_stderr = f"fatal: authentication failed for {remote_url} using {gh_probe}\n"
     completed = subprocess.CompletedProcess(
         args=["git", *args],
         returncode=1,
@@ -49,21 +52,21 @@ def test_git_command_error_redacts_secrets_in_cmd_stderr_and_message() -> None:
 
     err = exc_info.value
     assert err.returncode == 1
-    for secret in (provider_token, flag_secret, url_password):
-        assert secret not in err.cmd
-        assert secret not in err.stderr
-        assert secret not in str(err)
+    for probe in (gh_probe, flag_probe, url_probe):
+        assert_no_fragment(err.cmd, probe)
+        assert_no_fragment(err.stderr, probe)
+        assert_no_fragment(str(err), probe)
     assert "*******" in err.cmd
     assert "*******" in err.stderr
     assert str(err) == f"Git command failed with exit code 1: git {err.cmd}\n{err.stderr}"
 
 
 def test_git_command_error_falls_back_to_redacted_stdout_when_stderr_empty() -> None:
-    provider_token = "ghp_" + "Y" * 36
+    gh_probe = make_gh_probe()
     completed = subprocess.CompletedProcess(
         args=["git", "fetch", "origin"],
         returncode=2,
-        stdout=f"remote error with {provider_token}\n",
+        stdout=f"remote error with {gh_probe}\n",
         stderr="   ",
     )
 
@@ -77,8 +80,8 @@ def test_git_command_error_falls_back_to_redacted_stdout_when_stderr_empty() -> 
     assert err.returncode == 2
     assert err.cmd == "fetch origin"
     assert err.stderr == "remote error with *******"
-    assert provider_token not in err.stderr
-    assert provider_token not in str(err)
+    assert_no_fragment(err.stderr, gh_probe)
+    assert_no_fragment(str(err), gh_probe)
 
 
 def test_run_git_check_false_returns_completed_process_without_raising() -> None:

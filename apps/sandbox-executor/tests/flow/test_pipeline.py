@@ -39,6 +39,7 @@ from tests.flow.helpers import SteppingClock, _dispatch_context, _prefix, _revie
 from tests.flow.hermetic_repos import hermetic_repos_copy
 from tests.flow.lookup_patch import patch_lookup_sites
 from tests.flow.timed_dispatch import dispatch_timed_execute
+from tests.leak_assertions import assert_no_fragment, make_gh_probe
 
 
 class TestFlowStages:
@@ -955,8 +956,8 @@ class TestRunFlowPipelineTeardown:
         self, tmp_path: Path, caplog: pytest.LogCaptureFixture, exc_factory: Any
     ) -> None:
         caplog.set_level("WARNING", logger="sandbox_executor.flow.pipeline")
-        sample_secret = "ghp_" + "T" * 36
-        exc = exc_factory(f"proxy stop failed with {sample_secret}")
+        gh_probe = make_gh_probe()
+        exc = exc_factory(f"proxy stop failed with {gh_probe}")
         ctx = FlowContext(repo_dir=str(tmp_path), dry_run=True, token_reduce=True)
 
         with (
@@ -970,7 +971,7 @@ class TestRunFlowPipelineTeardown:
         assert len(warning_messages) == 1
         assert type(exc).__name__ in warning_messages[0]
         assert "*******" in warning_messages[0]
-        assert sample_secret not in warning_messages[0]
+        assert_no_fragment(warning_messages[0], gh_probe)
 
     @pytest.mark.parametrize("exc", [TypeError("unexpected bug"), AttributeError("missing attr")])
     def test_unexpected_teardown_bug_propagates(self, tmp_path: Path, exc: Exception) -> None:

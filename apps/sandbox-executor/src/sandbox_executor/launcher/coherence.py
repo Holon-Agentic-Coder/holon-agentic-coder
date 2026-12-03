@@ -81,7 +81,8 @@ def _proxy_port_reachable() -> bool:
                 sock.close()
             return True
         except (OSError, TimeoutError) as exc:
-            logger.debug("Proxy port probe failed for %s:%s: %s", host_port[0], host_port[1], exc)
+            # why: never echo parsed host or port because malformed HOLON_PROXY_URL userinfo can land there.
+            logger.debug("Proxy port probe failed (%s): %s", type(exc).__name__, exc)
             return False
     return False
 

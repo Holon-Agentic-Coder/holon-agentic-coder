@@ -8,11 +8,11 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-
 from sandbox_executor import config_env_report
 from sandbox_executor.entrypoint import agent_output_block
 from sandbox_executor.flow import partial_salvage
 from sandbox_executor.launcher import coherence
+
 from scripts import check_ci_runtime_budget
 
 _REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -31,7 +31,9 @@ def _is_silent_noop_handler(handler: ast.ExceptHandler) -> bool:
     only_stmt = handler.body[0]
     if isinstance(only_stmt, ast.Pass):
         return True
-    return isinstance(only_stmt, ast.Expr) and isinstance(only_stmt.value, ast.Constant) and only_stmt.value.value is ...
+    return (
+        isinstance(only_stmt, ast.Expr) and isinstance(only_stmt.value, ast.Constant) and only_stmt.value.value is ...
+    )
 
 
 @pytest.mark.parametrize("relative_path", _SCOPED_MODULES)
@@ -39,9 +41,7 @@ def test_scoped_modules_have_no_silent_except_pass(relative_path: str) -> None:
     source_path = _REPO_ROOT / relative_path
     tree = ast.parse(source_path.read_text(encoding="utf-8"), filename=relative_path)
     offending_lines = [
-        node.lineno
-        for node in ast.walk(tree)
-        if isinstance(node, ast.ExceptHandler) and _is_silent_noop_handler(node)
+        node.lineno for node in ast.walk(tree) if isinstance(node, ast.ExceptHandler) and _is_silent_noop_handler(node)
     ]
     assert offending_lines == []
 
@@ -136,7 +136,7 @@ def test_proxy_port_reachable_logs_debug_and_returns_false_on_probe_error(
 
     assert reachable is False
     assert any(
-        record.levelno == logging.DEBUG and "127.0.0.1" in record.message and "18080" in record.message
+        record.levelno == logging.DEBUG and error_cls.__name__ in record.message and "probe refused" in record.message
         for record in caplog.records
     )
 

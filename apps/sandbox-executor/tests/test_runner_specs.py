@@ -1,13 +1,16 @@
 import dataclasses
 import os
 import re
+import signal
 import subprocess
 import sys
+from collections.abc import Iterator
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
-from sandbox_executor import claude_keychain
-from sandbox_executor.agent_defaults import normalise_model_and_effort
+from sandbox_executor import agent_defaults, claude_keychain
+from sandbox_executor.agent_defaults import get_model_capabilities, normalise_model_and_effort
 from sandbox_executor.launcher import antigravity_mounts as launcher_antigravity_mounts
 from sandbox_executor.launcher import pi_mounts as launcher_pi_mounts
 from sandbox_executor.launcher.mounts import get_agent_session_mounts
@@ -222,14 +225,147 @@ def test_pi_accepts_models_json_in_pi_coding_agent_dir(
     assert RUNNER_SPECS["pi"].check_credentials() is None
 
 
+@pytest.fixture(autouse=True)
+def _reset_antigravity_discovery_cache() -> Iterator[None]:
+    antigravity_runner.clear_model_discovery_cache()
+    yield
+    antigravity_runner.clear_model_discovery_cache()
+
+
+def _stub_agy_models(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    binary: str | None = "/usr/bin/agy",
+    stdout: str = "",
+    returncode: int = 0,
+    timeout: bool = False,
+) -> SimpleNamespace:
+    antigravity_runner.clear_model_discovery_cache()
+    popen_calls: list[list[str]] = []
+    killpg_calls: list[tuple[int, int]] = []
+    sentinel_pid = 99999
+
+    class _FakeProcess:
+        def __init__(self) -> None:
+            self.pid = sentinel_pid
+            self.returncode = returncode
+            self._timed_out = False
+
+        def communicate(self, timeout: float | None = None) -> tuple[str, str]:
+            if timeout is not None and not self._timed_out and should_timeout:
+                self._timed_out = True
+                raise subprocess.TimeoutExpired(["agy", "models"], timeout)
+            return stdout, ""
+
+    should_timeout = timeout
+
+    def _fake_popen(cmd: list[str], **_kwargs: object) -> _FakeProcess:
+        popen_calls.append(list(cmd))
+        return _FakeProcess()
+
+    def _fake_killpg(pgid: int, sig: int) -> None:
+        killpg_calls.append((pgid, sig))
+
+    monkeypatch.setattr(antigravity_runner.shutil, "which", lambda _name: binary)
+    monkeypatch.setattr(antigravity_runner.subprocess, "Popen", _fake_popen)
+    monkeypatch.setattr(antigravity_runner.os, "killpg", _fake_killpg)
+    return SimpleNamespace(popen_calls=popen_calls, killpg_calls=killpg_calls, sentinel_pid=sentinel_pid)
+
+
 @pytest.mark.parametrize("agent_id", list(RUNNER_SPECS))
-def test_every_spec_discovers_its_declared_models(agent_id: str) -> None:
+def test_every_spec_discovers_its_declared_models(agent_id: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    _stub_agy_models(monkeypatch, binary=None)
     spec = RUNNER_SPECS[agent_id]
     discovered = spec.discovered_models()
     assert discovered
     assert discovered == spec.model_capabilities
     assert {capability.runner for capability in discovered} == {f"{agent_id}-agent"}
     assert spec.default_model in {capability.canonical_model for capability in discovered}
+
+
+def test_antigravity_discovers_live_agy_models_with_spinner_frames(monkeypatch: pytest.MonkeyPatch) -> None:
+    live_stdout = (
+        "\r\x1b[2K⠋ Fetching available models...\r\x1b[2Kgemini-4-neon-high             Gemini 4 Neon (High)\n"
+        "gemini-4-neon-xhigh            Gemini 4 Neon (XHigh)\n"
+        "gemini-4-neon-medium           Gemini 4 Neon (Medium)\n"
+        "gemini-4-neon-low              Gemini 4 Neon (Low)\n"
+        "gemini-4-carbon-medium         Gemini 4 Carbon (Medium)\n"
+        "gemini-4-carbon-high           Gemini 4 Carbon (High)\n"
+        "gemini-4-carbon-low            Gemini 4 Carbon (Low)\n"
+        "gemini-4-hydrogen-high         Gemini 4 Hydrogen (High)\n"
+        "gemini-4-hydrogen-xhigh        Gemini 4 Hydrogen (XHigh)\n"
+        "gemini-4-hydrogen-medium       Gemini 4 Hydrogen (Medium)\n"
+        "gemini-4-hydrogen-low          Gemini 4 Hydrogen (Low)\n"
+        "gemini-pro-orchestrator        Orchestrator (Carbon)\n"
+    )
+    stub = _stub_agy_models(monkeypatch, stdout=live_stdout)
+    spec = RUNNER_SPECS["antigravity"]
+
+    discovered = spec.discovered_models()
+    by_model = {cap.canonical_model: cap for cap in discovered}
+
+    assert by_model["gemini-4-neon"].effort_levels == ["low", "medium", "high", "xhigh"]
+    assert by_model["gemini-4-neon"].aliases == ["neon"]
+    assert by_model["gemini-4-carbon"].effort_levels == ["low", "medium", "high"]
+    assert by_model["gemini-4-carbon"].aliases == ["carbon"]
+    assert by_model["gemini-4-hydrogen"].effort_levels == ["low", "medium", "high", "xhigh"]
+    assert by_model["gemini-4-hydrogen"].aliases == ["hydrogen"]
+    assert by_model["gemini-pro-orchestrator"].effort_levels == []
+    assert spec.default_model == "gemini-3.8-flash-medium"
+    assert {"gemini-3.8-flash", "gemini-3.8-flash-medium", "gemini-3.8-flash-high"}.issubset(by_model)
+
+    assert spec.discovered_models() == discovered
+    assert stub.popen_calls == [["agy", "models"]]
+
+
+def test_antigravity_discovery_falls_back_on_missing_binary_and_nonzero_exit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    spec = RUNNER_SPECS["antigravity"]
+    missing_stub = _stub_agy_models(monkeypatch, binary=None)
+    assert spec.discovered_models() == spec.model_capabilities
+    assert missing_stub.popen_calls == []
+
+    failed_stub = _stub_agy_models(monkeypatch, stdout="error", returncode=1)
+    assert spec.discovered_models() == spec.model_capabilities
+    assert failed_stub.popen_calls == [["agy", "models"]]
+
+
+def test_antigravity_discovery_timeout_kills_process_group_and_falls_back(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    spec = RUNNER_SPECS["antigravity"]
+    stub = _stub_agy_models(monkeypatch, timeout=True)
+    assert spec.discovered_models() == spec.model_capabilities
+    assert stub.killpg_calls == [(stub.sentinel_pid, signal.SIGKILL)]
+
+
+def test_importing_agent_defaults_and_models_cli_does_not_invoke_agy() -> None:
+    code = (
+        "import subprocess\n"
+        "def _boom(*args, **kwargs):\n"
+        "    raise AssertionError(f'unexpected subprocess call: {args}')\n"
+        "subprocess.Popen = _boom\n"
+        "import sandbox_executor.agent_defaults\n"
+        "import sandbox_executor.cli.commands.models\n"
+    )
+    subprocess.run([sys.executable, "-c", code], check=True)
+
+
+def test_get_model_capabilities_is_lazy_and_preserves_runner_capabilities_getattr(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    stub = _stub_agy_models(monkeypatch, stdout="gemini-4-neon-high Gemini 4 Neon (High)\n")
+    assert get_model_capabilities("claude")
+    assert get_model_capabilities("local")
+    assert stub.popen_calls == []
+
+    all_caps = agent_defaults.RUNNER_CAPABILITIES
+    assert isinstance(all_caps, tuple)
+    assert all_caps[-1].canonical_model == "local-model"
+    assert stub.popen_calls == [["agy", "models"]]
+    with pytest.raises(AttributeError):
+        _ = agent_defaults.NON_EXISTENT_CAPABILITY_ATTR
 
 
 def test_model_discovery_hook_replaces_declared_capabilities() -> None:
@@ -254,6 +390,14 @@ def test_model_discovery_hook_replaces_declared_capabilities() -> None:
         ("gemini-3.8-flash-medium", None, ("gemini-3.8-flash-medium", "medium")),
         ("gemini-3.8-flash-medium", " LOW ", ("gemini-3.8-flash-low", "low")),
         ("gemini-3.8-flash-high", "unknown", ("gemini-3.8-flash-high", "high")),
+        ("gemini-4-neon", None, ("gemini-4-neon", None)),
+        ("gemini-4-neon", "   ", ("gemini-4-neon", None)),
+        ("gemini-4-neon", "xhigh", ("gemini-4-neon-xhigh", "xhigh")),
+        ("gemini-4-neon-high", None, ("gemini-4-neon-high", "high")),
+        ("gemini-4-neon-xhigh", None, ("gemini-4-neon-xhigh", "xhigh")),
+        ("gemini-4-neon-xhigh", "low", ("gemini-4-neon-low", "low")),
+        ("gemini-4-carbon", None, ("gemini-4-carbon", None)),
+        ("gemini-4-hydrogen", "high", ("gemini-4-hydrogen-high", "high")),
     ],
 )
 def test_antigravity_spec_coordinates_model_and_effort(

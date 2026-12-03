@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Iterator
 from unittest.mock import patch
 
 import pytest
@@ -15,6 +16,14 @@ from sandbox_executor.agent_defaults import (
     normalise_model_and_effort,
 )
 from sandbox_executor.preflight import PreflightResult, PreflightStatus
+from sandbox_executor.runners import antigravity as antigravity_runner
+
+
+@pytest.fixture(autouse=True)
+def _reset_antigravity_discovery_cache() -> Iterator[None]:
+    antigravity_runner.clear_model_discovery_cache()
+    yield
+    antigravity_runner.clear_model_discovery_cache()
 
 
 def test_models_command_table_display(capsys: pytest.CaptureFixture[str]) -> None:
@@ -160,8 +169,11 @@ def test_models_json_schema(capsys: pytest.CaptureFixture[str]) -> None:
     assert claude_entries[1]["aliases"] == ["opus", "claude-opus"]
 
 
-def test_models_json_filtered_agent(capsys: pytest.CaptureFixture[str]) -> None:
+def test_models_json_filtered_agent(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Verify that holon models --agent <name> --json returns filtered JSON."""
+    monkeypatch.setattr(antigravity_runner.shutil, "which", lambda _name: None)
     with pytest.raises(SystemExit) as exc_info:
         cli.main(["models", "--agent", "antigravity", "--json"])
     assert exc_info.value.code == 0
@@ -169,10 +181,19 @@ def test_models_json_filtered_agent(capsys: pytest.CaptureFixture[str]) -> None:
     captured = capsys.readouterr()
     data = json.loads(captured.out)
 
-    assert len(data) == 3
+    assert len(data) == 6
+    by_model = {entry["canonical_model"]: entry for entry in data}
+    assert set(by_model) == {
+        "gemini-4-neon",
+        "gemini-4-carbon",
+        "gemini-4-hydrogen",
+        "gemini-3.8-flash",
+        "gemini-3.8-flash-medium",
+        "gemini-3.8-flash-high",
+    }
     for entry in data:
         assert entry["runner"] == "antigravity-agent"
-        assert entry["effort_levels"] == ["low", "medium", "high"]
+        assert {"low", "medium", "high"}.issubset(entry["effort_levels"])
 
 
 def test_leak_free_auth_status_detection(capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch) -> None:
@@ -327,8 +348,9 @@ def test_doctor_shows_canonical_model_and_alias_in_text_and_json(capsys: pytest.
     assert "fable" in payload["model"]["reason"]
 
 
-def test_detect_runner_auth_status_safe_and_opaque() -> None:
+def test_detect_runner_auth_status_safe_and_opaque(monkeypatch: pytest.MonkeyPatch) -> None:
     """Verify detect_runner_auth_status produces only known opaque status strings."""
+    monkeypatch.setattr(antigravity_runner.shutil, "which", lambda _name: None)
     valid_statuses = {
         "Detected (session directory)",
         "Detected (API key)",
@@ -339,4 +361,70 @@ def test_detect_runner_auth_status_safe_and_opaque() -> None:
     for cap in get_model_capabilities():
         status = detect_runner_auth_status(cap.runner)
         assert status in valid_statuses
-    assert len(get_available_models_for_runner("antigravity")) == 3
+    assert len(get_available_models_for_runner("antigravity")) == 6
+
+
+def test_models_antigravity_exposes_gemini_4_and_legacy_models(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(antigravity_runner.shutil, "which", lambda _name: None)
+    with pytest.raises(SystemExit) as exc_info:
+        cli.main(["models", "--agent", "antigravity"])
+    assert exc_info.value.code == 0
+    text_out = capsys.readouterr().out
+    for model in (
+        "gemini-4-neon",
+        "gemini-4-carbon",
+        "gemini-4-hydrogen",
+        "gemini-3.8-flash",
+        "gemini-3.8-flash-medium",
+        "gemini-3.8-flash-high",
+    ):
+        assert model in text_out
+
+    with pytest.raises(SystemExit) as exc_info:
+        cli.main(["models", "--agent", "antigravity", "--json"])
+    assert exc_info.value.code == 0
+    json_models = {entry["canonical_model"] for entry in json.loads(capsys.readouterr().out)}
+    assert {
+        "gemini-4-neon",
+        "gemini-4-carbon",
+        "gemini-4-hydrogen",
+        "gemini-3.8-flash",
+        "gemini-3.8-flash-medium",
+        "gemini-3.8-flash-high",
+    }.issubset(json_models)
+
+
+def test_doctor_accepts_antigravity_gemini_4_neon(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(antigravity_runner.shutil, "which", lambda _name: None)
+    ok_probe = PreflightResult(
+        status=PreflightStatus.OK,
+        agent="antigravity-agent",
+        model="gemini-4-neon",
+        image="holon/agent-antigravity",
+        exit_code=0,
+        output_excerpt="OK",
+        hint="",
+    )
+    with patch("sandbox_executor.cli.doctor.run_preflight_probe", return_value=ok_probe) as probe:
+        with pytest.raises(SystemExit) as exc_info:
+            cli.main(["doctor", "--agent", "antigravity-agent", "--model", "gemini-4-neon"])
+        assert exc_info.value.code == 0
+    assert probe.call_args[0][:2] == ("antigravity-agent", "gemini-4-neon")
+    assert "Model resolved to gemini-4-neon" in capsys.readouterr().out
+
+
+def test_models_claude_does_not_invoke_antigravity_discovery(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def _fail_if_called() -> str | None:
+        raise AssertionError("antigravity discovery should not run for --agent claude")
+
+    monkeypatch.setattr(antigravity_runner, "_run_agy_models_output", _fail_if_called)
+    with pytest.raises(SystemExit) as exc_info:
+        cli.main(["models", "--agent", "claude"])
+    assert exc_info.value.code == 0
+    assert "claude-opus-5-5" in capsys.readouterr().out

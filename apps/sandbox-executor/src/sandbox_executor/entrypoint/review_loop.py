@@ -202,6 +202,16 @@ def _record_preparation_failure(
     return written is not None
 
 
+def _write_json_result_file(result_file: str | None, payload: dict[str, Any]) -> None:
+    if not result_file:
+        return
+    try:
+        with open(result_file, "w", encoding="utf-8") as f:
+            json.dump(payload, f, indent=2)
+    except OSError as exc:
+        print(f"Warning: could not write result file '{result_file}': {exc}", file=sys.stderr)
+
+
 def _fail_preparation(
     repo_dir: str,
     raw: str,
@@ -221,12 +231,7 @@ def _fail_preparation(
         "reviewers": [],
         "error": f"Review preparation failed ({error.stage}): {detail}",
     }
-    if result_file:
-        try:
-            with open(result_file, "w", encoding="utf-8") as f:
-                json.dump(result, f, indent=2)
-        except OSError as exc:
-            print(f"Warning: could not write result file '{result_file}': {exc}", file=sys.stderr)
+    _write_json_result_file(result_file, result)
     if json_output:
         print(json.dumps(result, indent=2))
     else:
@@ -659,6 +664,74 @@ def _restore_budget_config(repo_dir: str, intent_data: dict[str, Any]) -> str | 
     return refusal
 
 
+@dataclasses.dataclass(frozen=True)
+class _ResolverRunOutcome:
+    dispositions: tuple[FindingDisposition, ...]
+    head_sha: str
+    lint_ok: bool
+    tests_ok: bool
+    error: str | None
+    output_tail: str
+
+
+def _execute_resolver_turn(
+    repo_dir: str,
+    head_branch: str,
+    iteration: int,
+    prompt: str,
+    agent_model: tuple[str, str],
+) -> tuple[list[dict[str, Any]], str | None, str]:
+    dispositions_path = os.path.join(repo_dir, ".holon", "review", f"iter-{iteration}", "dispositions.json")
+    agent_name, model_name = agent_model
+    label = f"resolver turn (iteration {iteration})"
+    error: str | None = None
+    output_tail = ""
+    raw_dispositions: list[dict[str, Any]] = []
+    try:
+        with head_guard(repo_dir, head_branch, label, _log_stderr, run=_run_git_cmd) as guard:
+            raw_dispositions = _run_resolver_agent(repo_dir, agent_name, model_name, prompt, dispositions_path)
+    except Exception as exc:
+        error = f"Resolver turn failed: {_bounded_error_context(str(exc))}"
+        output_tail = getattr(exc, "output_tail", "")
+    finally:
+        if os.path.exists(dispositions_path):
+            with contextlib.suppress(OSError):
+                os.remove(dispositions_path)
+    if error is None and guard.refused and guard.outcome:  # why: a commit off the branch would never be pushed
+        error = f"Resolver turn moved HEAD off '{head_branch}': {guard.outcome.message}"
+    return raw_dispositions, error, output_tail
+
+
+def _build_resolver_outcome(
+    args: argparse.Namespace,
+    head_branch: str,
+    repo_dir: str,
+    findings: list[FindingRow],
+    result: _ResolverRunOutcome,
+) -> dict[str, Any]:
+    exit_code = 0 if result.error is None else 1
+    rejected = (
+        load_rejected_attempt(repo_dir, args.iteration) if findings and not result.tests_ok and result.lint_ok else None
+    )
+    return {
+        RESOLVER_RESULT_MARKER: True,
+        "target": args.target,
+        "head_branch": head_branch,
+        "iteration": args.iteration,
+        "dispositions": [serialize_finding_disposition(item) for item in result.dispositions],
+        "head_sha": result.head_sha,
+        "lint_passed": result.lint_ok,
+        "tests_passed": result.tests_ok,
+        "error": result.error,
+        "exit_code": exit_code,
+        "output_tail": bounded_output_tail(result.output_tail or result.error),
+        "rejected_patch": rejected.patch_path if rejected else None,
+        "rejected_patch_text": read_saved_patch(repo_dir, rejected) if rejected else "",
+        "failed_tests": list(rejected.failed_tests) if rejected else [],
+        "test_summary": rejected.summary if rejected else None,
+    }
+
+
 def _run_resolver_mode(
     args: argparse.Namespace,
     repo_dir: str,
@@ -670,89 +743,109 @@ def _run_resolver_mode(
     findings, action_ids = _load_resolver_findings(findings_source)
     touch_set = _load_resolver_touch_set(findings_source)
     dispositions_path = os.path.join(repo_dir, ".holon", "review", f"iter-{args.iteration}", "dispositions.json")
-    error: str | None = None
-    output_tail = ""
-    raw_dispositions: list[dict[str, Any]] = []
     pre_resolver_head = (_checked(["git", "rev-parse", "HEAD"], repo_dir, "resolve").stdout or "").strip()
     intent_data = _intent_row(repo_dir, head_branch)
     with_module_budget_flag(os.environ, intent_data)
+
+    raw_dispositions: list[dict[str, Any]] = []
+    error: str | None = None
+    output_tail = ""
     if findings and not args.dry_run:
         prompt = _build_resolver_prompt(
             repo_dir, head_branch, args.iteration, findings, dispositions_path, touch_set=touch_set
+        ) + previous_failure_section(repo_dir, pre_resolver_head)
+        raw_dispositions, error, output_tail = _execute_resolver_turn(
+            repo_dir, head_branch, args.iteration, prompt, (agent_name, model_name)
         )
-        prompt += previous_failure_section(repo_dir, pre_resolver_head)
-        label = f"resolver turn (iteration {args.iteration})"
-        try:
-            with head_guard(repo_dir, head_branch, label, _log_stderr, run=_run_git_cmd) as guard:
-                raw_dispositions = _run_resolver_agent(repo_dir, agent_name, model_name, prompt, dispositions_path)
-        except Exception as exc:
-            error = f"Resolver turn failed: {_bounded_error_context(str(exc))}"
-            output_tail = getattr(exc, "output_tail", "")
-        finally:
-            if os.path.exists(dispositions_path):
-                with contextlib.suppress(OSError):
-                    os.remove(dispositions_path)
-        if error is None and guard.refused and guard.outcome:  # why: a commit off the branch would never be pushed
-            error = f"Resolver turn moved HEAD off '{head_branch}': {guard.outcome.message}"
 
     dispositions = deserialize_finding_dispositions(raw_dispositions, findings, action_ids)
-    head_sha = pre_resolver_head
-    lint_ok = False
-    tests_ok = False
+    head_sha, lint_ok, tests_ok = pre_resolver_head, False, False
     try:
         if error is None and findings:
-            dispositions, head_sha, lint_ok, tests_ok, error = _commit_resolution(
-                repo_dir,
-                head_branch,
-                args.iteration,
-                dispositions,
-                CommitOptions(
-                    dry_run=args.dry_run,
-                    pre_resolver_head=pre_resolver_head,
-                    intent_data=intent_data,
-                    touch_set=touch_set,
-                ),
+            options = CommitOptions(
+                dry_run=args.dry_run,
                 pre_resolver_head=pre_resolver_head,
+                intent_data=intent_data,
+                touch_set=touch_set,
+            )
+            dispositions, head_sha, lint_ok, tests_ok, error = _commit_resolution(
+                repo_dir, head_branch, args.iteration, dispositions, options, pre_resolver_head=pre_resolver_head
             )
     except Exception as exc:
         # why: whatever escapes verification or commit, the host still gets a result with the error preserved
         error = f"Resolver verification or commit failed: {_bounded_error_context(str(exc))}"
-    exit_code = 0 if error is None else 1
-    rejected = load_rejected_attempt(repo_dir, args.iteration) if findings and not tests_ok and lint_ok else None
 
-    outcome = {
-        RESOLVER_RESULT_MARKER: True,
-        "target": args.target,
-        "head_branch": head_branch,
-        "iteration": args.iteration,
-        "dispositions": [serialize_finding_disposition(item) for item in dispositions],
-        "head_sha": head_sha,
-        "lint_passed": lint_ok,
-        "tests_passed": tests_ok,
-        "error": error,
-        "exit_code": exit_code,
-        "output_tail": bounded_output_tail(output_tail or error),
-        "rejected_patch": rejected.patch_path if rejected else None,
-        "rejected_patch_text": read_saved_patch(repo_dir, rejected) if rejected else "",
-        "failed_tests": list(rejected.failed_tests) if rejected else [],
-        "test_summary": rejected.summary if rejected else None,
-    }
-    if args.result_file:
-        try:
-            with open(args.result_file, "w", encoding="utf-8") as f:
-                json.dump(outcome, f, indent=2)
-        except OSError as exc:
-            print(f"Warning: could not write result file '{args.result_file}': {exc}", file=sys.stderr)
+    result = _ResolverRunOutcome(dispositions, head_sha, lint_ok, tests_ok, error, output_tail)
+    outcome = _build_resolver_outcome(args, head_branch, repo_dir, findings, result)
+    _write_json_result_file(args.result_file, outcome)
     if args.json:
         print(json.dumps(outcome, indent=2))
-    sys.exit(exit_code)
+    sys.exit(outcome["exit_code"])
+
+
+def _resolve_plan_branch(repo_dir: str, head_branch: str) -> str | None:
+    try:
+        # why: keyed on the intent and plan id together, never the plan id alone
+        if any(is_row_of_plan(d, head_branch) for d in read_merged_rows(os.path.join(repo_dir, _PLANS_LEDGER_REL))):
+            return plan_branch_of(head_branch) + INTENT_SUFFIX
+    except Exception as exc:
+        logger.debug("Non-fatal error reading plans ledger: %s", exc)
+    return None
+
+
+def _build_review_context(
+    args: argparse.Namespace, repo_dir: str, head_branch: str, agent_name: str, model_name: str
+) -> FlowContext:
+    intent_data = _intent_row(repo_dir, head_branch)
+    with_module_budget_flag(os.environ, intent_data)
+    review_scope_paths = [p.strip() for raw in (args.review_paths or []) for p in raw.split(",") if p.strip()]
+    context = FlowContext(
+        repo_dir=repo_dir,
+        intent_data=intent_data,
+        plan_branch=_resolve_plan_branch(repo_dir, head_branch),
+        execution_branch=head_branch,
+        agent=agent_name,
+        model=model_name,
+        dry_run=args.dry_run,
+        skip_push=args.skip_push,
+        max_review_iterations=args.max_iterations,
+        token_reduce=args.token_reduce or args.mitm_web,
+        mitm_web=args.mitm_web,
+        review_scope_paths=review_scope_paths,
+    )
+    _load_delta_request(context, repo_dir, args.delta_request)
+    return context
+
+
+def _print_review_summary(target: str, max_iterations: int, loop_res: dict[str, Any], approved: bool) -> None:
+    consensus = loop_res.get("consensus", {})
+    ci = loop_res.get("ci_checks", {})
+    print("\n================== Holon Review Loop Summary ==================")
+    print(f"  Target         : {target}")
+    print(f"  Iterations     : {consensus.get('iterations', 1)} / {loop_res.get('max_iterations', max_iterations)}")
+    print(
+        f"  CI Checks      : {ci.get('total', 0)} total, {ci.get('passed', 0)} passed, "
+        f"{ci.get('failed', 0)} failed, {ci.get('pending', 0)} pending ({ci.get('source', 'unknown')})"
+    )
+    for line in review_summary_lines(loop_res):
+        print(line)
+    print(f"  Consensus      : {consensus.get('status', 'unknown').upper()}")
+    if not approved and loop_res.get("error"):
+        print(f"  Reason         : {_bounded_error_context(str(loop_res['error']))}")
+    print("===============================================================\n")
+    if approved:
+        print(
+            "[REVIEW APPROVED] Review Loop reached consensus approval; "
+            "the PR is ready for the maintainer to merge (the flow never merges to main)."
+        )
+        print()
 
 
 def main() -> None:
     _run_main()
 
 
-def _run_main() -> None:  # noqa: C901, PLR0915
+def _run_main() -> None:
     parser = build_parser()
     args = parser.parse_args()
     if args.iteration < 1:
@@ -774,41 +867,12 @@ def _run_main() -> None:  # noqa: C901, PLR0915
     loop_target = review.raw if review.is_pr else review.head_branch
     head_branch = review.head_branch
 
-    target_branch = "main"
-    check_and_resolve_stage_conflicts(repo_dir=repo_dir, target_branch=target_branch, stage_name="review")
-
+    check_and_resolve_stage_conflicts(repo_dir=repo_dir, target_branch="main", stage_name="review")
     if args.resolve:
         _run_resolver_mode(args, repo_dir, head_branch, agent_name, model_name)
         return
 
-    intent_data = _intent_row(repo_dir, head_branch)
-    with_module_budget_flag(os.environ, intent_data)
-    plan_branch: str | None = None
-
-    try:
-        # why: keyed on the intent and plan id together, never the plan id alone
-        if any(is_row_of_plan(d, head_branch) for d in read_merged_rows(os.path.join(repo_dir, _PLANS_LEDGER_REL))):
-            plan_branch = plan_branch_of(head_branch) + INTENT_SUFFIX
-    except Exception as exc:
-        logger.debug("Non-fatal error reading plans ledger: %s", exc)
-
-    review_scope_paths = [p.strip() for raw in (args.review_paths or []) for p in raw.split(",") if p.strip()]
-    context = FlowContext(
-        repo_dir=repo_dir,
-        intent_data=intent_data,
-        plan_branch=plan_branch,
-        execution_branch=head_branch,
-        agent=agent_name,
-        model=model_name,
-        dry_run=args.dry_run,
-        skip_push=args.skip_push,
-        max_review_iterations=args.max_iterations,
-        token_reduce=args.token_reduce or args.mitm_web,
-        mitm_web=args.mitm_web,
-        review_scope_paths=review_scope_paths,
-    )
-    _load_delta_request(context, repo_dir, args.delta_request)
-
+    context = _build_review_context(args, repo_dir, head_branch, agent_name, model_name)
     # why: a reviewer turn runs in the mounted worktree and may leave HEAD off the branch
     with head_guard(
         repo_dir, head_branch, f"reviewer ensemble (iteration {args.iteration})", _log_stderr, _run_git_cmd
@@ -826,44 +890,13 @@ def _run_main() -> None:  # noqa: C901, PLR0915
             ledger_file=_SCRATCH_LEDGER if args.result_file else None,
         )
 
-    if args.result_file:
-        try:
-            with open(args.result_file, "w", encoding="utf-8") as f:
-                json.dump(loop_res, f, indent=2)
-        except OSError as exc:
-            print(f"Warning: could not write result file '{args.result_file}': {exc}", file=sys.stderr)
-
-    consensus = loop_res.get("consensus", {})
+    _write_json_result_file(args.result_file, loop_res)
     # why: exit 0 only for an APPROVED ensemble verdict whose consensus was approved and posted
     approved = review_loop_approved(loop_res)
-
     if args.json:
         print(json.dumps(loop_res, indent=2))
     else:
-        print("\n================== Holon Review Loop Summary ==================")
-        print(f"  Target         : {args.target}")
-        print(
-            f"  Iterations     : {consensus.get('iterations', 1)} / "
-            f"{loop_res.get('max_iterations', args.max_iterations)}"
-        )
-        ci = loop_res.get("ci_checks", {})
-        print(
-            f"  CI Checks      : {ci.get('total', 0)} total, {ci.get('passed', 0)} passed, "
-            f"{ci.get('failed', 0)} failed, {ci.get('pending', 0)} pending ({ci.get('source', 'unknown')})"
-        )
-        for line in review_summary_lines(loop_res):
-            print(line)
-        print(f"  Consensus      : {consensus.get('status', 'unknown').upper()}")
-        if not approved and loop_res.get("error"):
-            print(f"  Reason         : {_bounded_error_context(str(loop_res['error']))}")
-        print("===============================================================\n")
-        if approved:
-            print(
-                "[REVIEW APPROVED] Review Loop reached consensus approval; "
-                "the PR is ready for the maintainer to merge (the flow never merges to main)."
-            )
-            print()
-
+        _print_review_summary(args.target, args.max_iterations, loop_res, approved)
     sys.exit(0 if approved else 1)
 
 

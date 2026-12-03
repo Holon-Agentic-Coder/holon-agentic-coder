@@ -2,10 +2,12 @@
 
 import json
 import os
+import shutil
 import subprocess
 import sys
+from contextlib import contextmanager
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from types import SimpleNamespace
 
 import pytest
 from sandbox_executor.entrypoint.review_loop import (
@@ -48,14 +50,55 @@ def _sandboxed_clean_reviewers(monkeypatch):
     install_fake_reviewers(monkeypatch)
 
 
+def _raise_effect(effect):
+    raise effect() if isinstance(effect, type) else effect
+
+
+class _CallSpy:
+    def __init__(self, return_value=None, side_effect=None):
+        self.return_value = return_value
+        self.calls: list[SimpleNamespace] = []
+        if isinstance(side_effect, BaseException) or (
+            isinstance(side_effect, type) and issubclass(side_effect, BaseException)
+        ):
+            self._handler = lambda *_a, **_kw: _raise_effect(side_effect)
+        elif callable(side_effect):
+            self._handler = side_effect
+        elif side_effect is not None:
+            items = iter(side_effect)
+            self._handler = lambda *_a, **_kw: next(items)
+        else:
+            self._handler = None
+
+    def __call__(self, *args, **kwargs):
+        self.calls.append(SimpleNamespace(args=args, kwargs=kwargs))
+        if self._handler is not None:
+            return self._handler(*args, **kwargs)
+        return self.return_value
+
+    @property
+    def call_args(self) -> SimpleNamespace | None:
+        return self.calls[-1] if self.calls else None
+
+    @property
+    def call_count(self) -> int:
+        return len(self.calls)
+
+    def assert_called_once(self) -> None:
+        assert len(self.calls) == 1
+
+    def assert_not_called(self) -> None:
+        assert not self.calls
+
+
+@contextmanager
 def _prepared(branch: str):
-    """Skip the git preparation of the entrypoint, as if ``branch`` had been cloned and verified."""
     from sandbox_executor.review_target import ReviewTarget
 
-    return patch(
-        "sandbox_executor.entrypoint.review_loop._prepare_workspace",
-        return_value=ReviewTarget(raw=branch, head_branch=branch, head_sha="a" * 40),
-    )
+    target = ReviewTarget(raw=branch, head_branch=branch, head_sha="a" * 40)
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr("sandbox_executor.entrypoint.review_loop._prepare_workspace", lambda *_a, **_kw: target)
+        yield
 
 
 class TestReviewLoopEntrypoint:
@@ -559,7 +602,6 @@ def _ledger_rows(repo_dir: Path) -> list[dict]:
 
 
 def _run_entrypoint(repo_dir: Path, target: str, fake_git: FakeGitCommands, *extra: str):
-    """Run the entrypoint main() with fakes at the gh, run_cmd and loop seams; returns (exit, loop, github, gh)."""
     run_gh, gh_calls = _fake_gh()
     github = FakeGitHub()
     (repo_dir / ".git").mkdir(exist_ok=True)
@@ -568,17 +610,16 @@ def _run_entrypoint(repo_dir: Path, target: str, fake_git: FakeGitCommands, *ext
         "consensus": {"approved": True, "status": "approved", "iterations": 1},
         "ensemble_verdict": "APPROVED",
     }
-    with (
-        patch.object(sys, "argv", ["review_loop", target, f"--target-worktree={repo_dir}", *extra]),
-        patch("sandbox_executor.review_target._default_run_gh", new=run_gh),
-        patch(f"{ENTRYPOINT}.run_cmd", side_effect=fake_git),
-        patch(f"{ENTRYPOINT}.check_and_resolve_stage_conflicts"),
-        patch(f"{ENTRYPOINT}.run_review_loop", return_value=loop_result) as mock_loop,
-        patch("sandbox_executor.flow.review.loop.GitHubAdapter", return_value=github),
-        pytest.raises(SystemExit) as exit_info,
-    ):
+    loop_spy = _CallSpy(return_value=loop_result)
+    with pytest.MonkeyPatch.context() as mp, pytest.raises(SystemExit) as exit_info:
+        mp.setattr(sys, "argv", ["review_loop", target, f"--target-worktree={repo_dir}", *extra])
+        mp.setattr("sandbox_executor.review_target._default_run_gh", run_gh)
+        mp.setattr(f"{ENTRYPOINT}.run_cmd", fake_git)
+        mp.setattr(f"{ENTRYPOINT}.check_and_resolve_stage_conflicts", _CallSpy())
+        mp.setattr(f"{ENTRYPOINT}.run_review_loop", loop_spy)
+        mp.setattr("sandbox_executor.flow.review.loop.GitHubAdapter", lambda *_a, **_kw: github)
         review_loop_main()
-    return exit_info.value.code, mock_loop, github, gh_calls
+    return exit_info.value.code, loop_spy, github, gh_calls
 
 
 #: git verbs that would change, re-create or network-sync the mounted host worktree during preparation.
@@ -666,19 +707,14 @@ def _entrypoint_loop_kwargs(tmp_path: Path, *extra: str) -> dict:
         "--dry-run",
         *extra,
     ]
-    with (
-        patch.object(sys, "argv", argv),
-        patch("sandbox_executor.entrypoint.review_loop.check_and_resolve_stage_conflicts"),
-        patch("sandbox_executor.entrypoint.review_loop.run_cmd"),
-        patch(
-            "sandbox_executor.entrypoint.review_loop.run_review_loop",
-            return_value={"consensus": {"approved": False, "iterations": 1}},
-        ) as mock_loop,
-        _prepared(EXEC_TARGET),
-        pytest.raises(SystemExit),
-    ):
+    loop_spy = _CallSpy(return_value={"consensus": {"approved": False, "iterations": 1}})
+    with pytest.MonkeyPatch.context() as mp, _prepared(EXEC_TARGET), pytest.raises(SystemExit):
+        mp.setattr(sys, "argv", argv)
+        mp.setattr(f"{ENTRYPOINT}.check_and_resolve_stage_conflicts", _CallSpy())
+        mp.setattr(f"{ENTRYPOINT}.run_cmd", _CallSpy())
+        mp.setattr(f"{ENTRYPOINT}.run_review_loop", loop_spy)
         review_loop_main()
-    return mock_loop.call_args.kwargs
+    return loop_spy.call_args.kwargs
 
 
 def test_entrypoint_passes_the_iteration_label_separately_from_the_pass_limit(tmp_path):

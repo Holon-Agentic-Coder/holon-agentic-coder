@@ -30,7 +30,7 @@ from sandbox_executor.flow.resume_guard import _resume_context_error
 from sandbox_executor.flow.review_restart import approval_stands, calibrate_with_review_restart
 from sandbox_executor.flow.stage_status import REVIEW_BOUNDARY_STATUSES
 from sandbox_executor.flow.stages.calibrate import run_calibrate_stage
-from sandbox_executor.flow.stages.children import resume_children
+from sandbox_executor.flow.stages.children import register_child_pipeline_runner, resume_children
 from sandbox_executor.flow.stages.decomposition import _sub_intent_depth_error
 from sandbox_executor.flow.stages.execute import run_execute_stage
 from sandbox_executor.flow.stages.intent import run_intent_stage
@@ -370,6 +370,14 @@ class PipelineEngine:
 
 def _skipped_by_flag(stage: FlowStage) -> StageResult:
     return StageResult(stage=stage, status=StageStatus.SKIPPED, payload={"skipped_by_flag": True})
+
+
+def _run_child_pipeline(child: FlowContext, from_stage: FlowStage | None) -> dict[str, StageResult]:
+    return PipelineEngine(child, from_stage=from_stage).run()
+
+
+# why: avoids a children -> pipeline import cycle while preserving patch.object(PipelineEngine, "run", ...).
+register_child_pipeline_runner(_run_child_pipeline)
 
 
 def _replan_requested(result: StageResult) -> bool:

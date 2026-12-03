@@ -3,7 +3,6 @@ from __future__ import annotations
 import subprocess
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import MagicMock
 
 import pytest
 from sandbox_executor.git_revisions import qualify_branch_revision, revision_args
@@ -62,10 +61,14 @@ def test_branch_name_that_is_also_a_worktree_path_still_resolves_as_a_ref(repo: 
 
 
 def test_the_callers_git_runner_is_used() -> None:
-    run = MagicMock(return_value=MagicMock(returncode=0))
-    assert qualify_branch_revision("/nowhere", LOCAL, run=run) == f"refs/heads/{LOCAL}"
-    run.assert_called_once()
-    assert run.call_args.args[0] == ["rev-parse", "--verify", "--quiet", f"refs/heads/{LOCAL}^{{commit}}"]
+    calls: list[list[str]] = []
+
+    def fake_run(args: list[str], **_kwargs: object) -> SimpleNamespace:
+        calls.append(args)
+        return SimpleNamespace(returncode=0)
+
+    assert qualify_branch_revision("/nowhere", LOCAL, run=fake_run) == f"refs/heads/{LOCAL}"
+    assert calls == [["rev-parse", "--verify", "--quiet", f"refs/heads/{LOCAL}^{{commit}}"]]
 
 
 def test_revision_args_end_with_the_path_separator() -> None:

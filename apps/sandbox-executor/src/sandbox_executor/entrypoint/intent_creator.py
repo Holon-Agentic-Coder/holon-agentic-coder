@@ -42,7 +42,7 @@ INTENT_GIT_IDENTITY = (
 )
 
 
-def main():  # noqa: PLR0915
+def main() -> None:  # noqa: PLR0915
     intent_json_path = _INTENT_JSON_PATH
     if not os.path.exists(intent_json_path):
         print(f"Error: {intent_json_path} does not exist.")

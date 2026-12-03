@@ -746,3 +746,57 @@ def _seed_local_remote(tmp_path):
     _real_git(seed, "remote", "add", "origin", str(remote))
     _real_git(seed, "push", "-q", "origin", "main")
     return remote, seed
+
+
+def test_load_resolver_findings_normalizes_rows_and_ignores_invalid_inputs(tmp_path: Path):
+    from sandbox_executor.entrypoint.review_loop import _load_resolver_findings
+
+    assert _load_resolver_findings(None) == ([], {})
+    assert _load_resolver_findings(str(tmp_path / "missing.json")) == ([], {})
+
+    broken = tmp_path / "broken.json"
+    broken.write_text("{not-json", encoding="utf-8")
+    assert _load_resolver_findings(str(broken)) == ([], {})
+
+    findings_file = tmp_path / "findings.json"
+    findings_file.write_text(
+        json.dumps(
+            {
+                "findings": [
+                    "not-a-dict",
+                    {
+                        "id": "FIND-1",
+                        "severity": "IMPORTANT",
+                        "file": "a.py",
+                        "line": True,
+                        "reviewers": [2, "x"],
+                        "summary": "s",
+                        "recommendation": "r",
+                        "introduced_by_action_id": "ACT-42",
+                    },
+                    {"path": "b.py", "line": 12, "reviewers": []},
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    rows, action_ids = _load_resolver_findings(str(findings_file))
+    assert len(rows) == 2
+    assert rows[0].id == "FIND-1"
+    assert rows[0].severity == "important"
+    assert rows[0].path == "a.py"
+    assert rows[0].line is None
+    assert rows[0].reviewers == (2,)
+    assert rows[1].id == "R1-F3"
+    assert rows[1].line == 12
+    assert rows[1].reviewers == (1,)
+    assert action_ids == {"FIND-1": "ACT-42"}
+
+
+def test_write_json_result_file_warns_on_oserror(tmp_path: Path, capsys):
+    from sandbox_executor.entrypoint.review_loop import _write_json_result_file
+
+    target_dir = tmp_path / "dir_not_file"
+    target_dir.mkdir()
+    _write_json_result_file(str(target_dir), {"ok": True})
+    assert "Warning: could not write result file" in capsys.readouterr().err

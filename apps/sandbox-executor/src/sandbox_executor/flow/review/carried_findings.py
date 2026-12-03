@@ -224,12 +224,37 @@ def resolve_carried_first(
     return outcome, undisposed(carried, run.recorder.all_dispositions), pending
 
 
+def _resolved_head(outcome: ResolverOutcome | None, fallback_sha: str) -> tuple[str, bool]:
+    if outcome is not None and outcome.pushed and outcome.head_sha:
+        return outcome.head_sha, True
+    return fallback_sha, False
+
+
+def _clear_sole_ci_result(
+    run: CarriedPass,
+    finding_id: str,
+    phase: str,
+    outcome: ResolverOutcome | None = None,
+    pending: tuple[FindingDisposition, ...] = (),
+) -> _CarriedPrePassResult:
+    _clear_blocked_on(run.context)
+    updated_sha, head_changed = _resolved_head(outcome, run.target.head_sha)
+    remaining_pending = tuple(d for d in pending if d.id != finding_id)
+    run.context.log(
+        f"[Review Loop] Cleared stale CI carried finding {finding_id} {phase} "
+        f"(CI is green on {updated_sha[:8] or 'current head'})."
+    )
+    return _CarriedPrePassResult(outcome, [], remaining_pending, updated_sha, head_changed, None, None)
+
+
 def _run_pre_iteration_carried_pass(
     carried: Sequence[FindingRow],
     action_ids: Mapping[str, str],
     run: CarriedPass,
     deps: _CarriedPrePassDeps,
 ) -> _CarriedPrePassResult:
+    if _is_sole_ci_finding(carried) and deps.probe_ci is not None and _ci_status_is_green(deps.probe_ci()):
+        return _clear_sole_ci_result(run, carried[0].id, "before resolver pass")
     existing = _active_blocked_on(run.context, run.target.head_sha)
     if existing is not None:
         run.context.log(
@@ -239,9 +264,10 @@ def _run_pre_iteration_carried_pass(
     delta_review.record_addressed_findings(run.context, carried)
     outcome, remaining, pending = resolve_carried_first(carried, action_ids, run)
     if outcome.error is None:
+        if _is_sole_ci_finding(remaining) and deps.probe_ci is not None and _ci_status_is_green(deps.probe_ci()):
+            return _clear_sole_ci_result(run, remaining[0].id, "after resolver pass", outcome, pending)
         _clear_blocked_on(run.context)
-        head_changed = bool(outcome.pushed and outcome.head_sha)
-        updated_sha = outcome.head_sha if head_changed and outcome.head_sha else run.target.head_sha
+        updated_sha, head_changed = _resolved_head(outcome, run.target.head_sha)
         return _CarriedPrePassResult(outcome, remaining, pending, updated_sha, head_changed, None, None)
     if _is_clean_tree_resolver_error(outcome.error):
         return _handle_clean_tree_outcome(carried, run, outcome, deps)

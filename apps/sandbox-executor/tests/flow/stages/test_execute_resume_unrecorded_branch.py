@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 from collections.abc import Callable
 from pathlib import Path
-from unittest.mock import patch
 
 import pytest
 from sandbox_executor.flow import FlowContext, failed_partial_head
@@ -75,24 +74,26 @@ def executor(repo: Path, new_id: str, seen: list[list[str]]) -> Callable[..., in
     return dispatch
 
 
-def resume(ctx: FlowContext, dispatch: Callable[..., int], until_dispatch: bool = False) -> ExecuteStage:
-    """Run the Stage 3 steps of a resume up to the adoption of the executor's branch (or up to its dispatch)."""
+def resume(
+    monkeypatch: pytest.MonkeyPatch, ctx: FlowContext, dispatch: Callable[..., int], until_dispatch: bool = False
+) -> ExecuteStage:
     stage = ExecuteStage(ctx, resume_partial=True)
-    stage.state.target_branch = "main"  # what admit_and_refresh_plan sets
+    stage.state.target_branch = "main"
     steps = [stage.preflight, stage.resume_point, stage.salvage_partial]
     if not until_dispatch:
         steps += [stage.dispatch_executor, stage.adopt_execution_branch]
-    with patch(f"{EXECUTE}._dispatch_role", side_effect=dispatch):
+    with monkeypatch.context() as patcher:
+        patcher.setattr(f"{EXECUTE}._dispatch_role", dispatch)
         for step in steps:
             assert step() is None, ctx.logs
     return stage
 
 
-def test_unrecorded_branch_on_origin_is_adopted_and_continued(work: Path) -> None:
+def test_unrecorded_branch_on_origin_is_adopted_and_continued(work: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     tip = code_commit(work)
     git(work, "push", "-q", "origin", EXEC_BRANCH)
     ctx, seen = context(work), []
-    stage = resume(ctx, executor(work, "E-200-CLA-CO5.5", seen))
+    stage = resume(monkeypatch, ctx, executor(work, "E-200-CLA-CO5.5", seen))
     adopted = [row for row in rows(work) if row.get("execution_id") == EXEC_ID][-1]
     assert adopted["status"] == "failure" and adopted["partial_head"] == tip
     assert adopted["adopted_unrecorded"] is True and adopted["failure_reason"] == "interrupted"
@@ -103,13 +104,15 @@ def test_unrecorded_branch_on_origin_is_adopted_and_continued(work: Path) -> Non
     assert git(work, "merge-base", "--is-ancestor", tip, "HEAD") == ""
 
 
-def test_dirty_unrecorded_branch_is_committed_as_partial_work_first(work: Path) -> None:
+def test_dirty_unrecorded_branch_is_committed_as_partial_work_first(
+    work: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     code_commit(work)
     git(work, "push", "-q", "origin", EXEC_BRANCH)
     (work / "tests" / "conftest.py").write_text("# interrupted edit\n", encoding="utf-8")
     (work / NOTES).write_text("# notes, half written\n", encoding="utf-8")
     ctx, seen = context(work), []
-    resume(ctx, executor(work, "E-200-CLA-CO5.5", seen))
+    resume(monkeypatch, ctx, executor(work, "E-200-CLA-CO5.5", seen))
     salvage = git(work, "log", "-1", "--format=%H", f"--grep=execute: {EXEC_ID} partial work (interrupted)", "--all")
     assert sorted(git(work, "show", "--name-only", "--format=", salvage).splitlines()) == [NOTES, "tests/conftest.py"]
     assert seen[0][-1] == ""  # the worktree was clean when the executor started
@@ -117,7 +120,9 @@ def test_dirty_unrecorded_branch_is_committed_as_partial_work_first(work: Path) 
     assert rows(work)[-1]["adopted_unrecorded"] is True
 
 
-def test_second_resume_adopts_the_minted_branch_and_reads_the_executors_id(work: Path) -> None:
+def test_second_resume_adopts_the_minted_branch_and_reads_the_executors_id(
+    work: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     code_commit(work)
     git(work, "push", "-q", "origin", EXEC_BRANCH)
     ctx = context(work)
@@ -128,7 +133,7 @@ def test_second_resume_adopts_the_minted_branch_and_reads_the_executors_id(work:
     ctx = context(work)
     ctx.execution_branch = EXEC_BRANCH  # a stale checkpoint
     seen: list[list[str]] = []
-    stage = resume(ctx, executor(work, "E-300-CLA-CO5.5", seen))
+    stage = resume(monkeypatch, ctx, executor(work, "E-300-CLA-CO5.5", seen))
     assert failed_partial_head(str(work), f"refs/remotes/origin/{minted}", "E-200-CLA-CO5.5") == tip
     assert minted in stage.state.existing_executions and seen[0][3] == minted
     assert stage.state.exec_id == "E-300-CLA-CO5.5" and stage.state.summary_row is not None
@@ -160,13 +165,15 @@ def _record_failure(work: Path) -> None:
     ],
     ids=["success-row", "failure-row", "no-execution-branch", "only-metadata-commits"],
 )
-def test_recorded_or_workless_branches_behave_as_before(work: Path, setup: Callable[[Path], None], args: int) -> None:
+def test_recorded_or_workless_branches_behave_as_before(
+    work: Path, setup: Callable[[Path], None], args: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
     setup(work)
     if args == 4 or setup is _record_success:
         git(work, "push", "-q", "origin", EXEC_BRANCH)
     before = rows(work) if git(work, "ls-remote", "origin", EXEC_BRANCH) else None
     ctx = context(work)
-    stage = resume(ctx, executor(work, "E-200-CLA-CO5.5", []), until_dispatch=True)
+    stage = resume(monkeypatch, ctx, executor(work, "E-200-CLA-CO5.5", []), until_dispatch=True)
     assert len(stage.state.executor_args) == args
     assert not any("adopted unrecorded" in line for line in ctx.logs)
     if before is not None:
@@ -175,17 +182,18 @@ def test_recorded_or_workless_branches_behave_as_before(work: Path, setup: Calla
         assert any("no failed execution branch carries partial work" in line for line in ctx.logs)
 
 
-def test_a_blocked_checkout_names_the_files(work: Path) -> None:
+def test_a_blocked_checkout_names_the_files(work: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     _record_success(work)
     git(work, "push", "-q", "origin", EXEC_BRANCH)
     (work / NOTES).write_text("# notes edited after the run\n", encoding="utf-8")
     ctx = context(work)
     stage = ExecuteStage(ctx, resume_partial=True)
     stage.state.target_branch = "main"
-    with patch(f"{EXECUTE}._dispatch_role") as dispatch:
-        assert stage.preflight() is None and stage.resume_point() is None
-        result = stage.salvage_partial()
-    dispatch.assert_not_called()
+    dispatch_calls: list[tuple[tuple, dict]] = []
+    monkeypatch.setattr(f"{EXECUTE}._dispatch_role", lambda *a, **kw: dispatch_calls.append((a, kw)))
+    assert stage.preflight() is None and stage.resume_point() is None
+    result = stage.salvage_partial()
+    assert dispatch_calls == []
     assert result is not None and result.error is not None
     assert NOTES in result.error and "would be overwritten" in result.error and "exit 1" not in result.error
 

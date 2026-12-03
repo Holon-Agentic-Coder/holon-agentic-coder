@@ -2,8 +2,8 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
-from unittest.mock import patch
 
 import pytest
 from sandbox_executor.flow import ReviewMode, run_review_loop
@@ -20,8 +20,10 @@ from sandbox_executor.review_ensemble import (
     ReviewFinding,
     serialize_review_outcome,
 )
+from sandbox_executor.review_target import DiffVerdict, ReviewTarget
 
-from tests.test_review_dispatch import EXEC_TARGET, _host_loop_patches, _make_context
+from tests.flow.github.fake_github import FakeGitHub, ci_checks_payload, merge_view
+from tests.test_review_dispatch import EXEC_TARGET, _make_context
 
 FIXED_HEAD, PUSHED_HEAD = "a" * 40, "b" * 40
 HYGIENE, UNIT, LINT = "Test - Hygiene", "Test - Unit", "Lint"
@@ -116,44 +118,54 @@ class Scenario:
         return 0
 
 
+def _forbid_subprocess(*_args: Any, **_kwargs: Any) -> Any:
+    raise AssertionError("the loop ran a subprocess")
+
+
+def _patch_host_loop(monkeypatch: pytest.MonkeyPatch) -> None:
+    github = FakeGitHub(standing_view=merge_view(), checks=ci_checks_payload(passed=1), head_sha=FIXED_HEAD)
+    target = ReviewTarget(raw=EXEC_TARGET, head_branch=EXEC_TARGET, head_sha=FIXED_HEAD)
+    git_head = SimpleNamespace(returncode=0, stdout=f"{FIXED_HEAD}\n")
+    monkeypatch.setattr("shutil.which", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr("sandbox_executor.flow.review.loop.GitHubAdapter", lambda *_args, **_kwargs: github)
+    monkeypatch.setattr("sandbox_executor.flow.review.ensemble.resolve_review_target", lambda *_args, **_kwargs: target)
+    monkeypatch.setattr("sandbox_executor.flow.review.local_tests.run_git", lambda *_args, **_kwargs: git_head)
+    monkeypatch.setattr(
+        "sandbox_executor.review_target.verify_review_diff",
+        lambda *_args, **_kwargs: (DiffVerdict.VERIFIED, "1 path"),
+    )
+
+
 def _run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, scenario: Scenario, ctx=None) -> dict[str, Any]:
     monkeypatch.delenv("HOLON_IN_SANDBOX", raising=False)
     monkeypatch.delenv("HOLON_ROLE", raising=False)
     ctx = ctx or _make_context(tmp_path, dispatcher=scenario.dispatch)
-    patches = _host_loop_patches()
-    for p in patches:
-        p.start()
-    try:
-        with (
-            patch("subprocess.run", side_effect=AssertionError("the loop ran a subprocess")),
-            patch("sandbox_executor.flow.review.loop.probe_ci_checks", side_effect=scenario.probe),
-            patch("sandbox_executor.flow.review.resolver.push_commit", side_effect=scenario.push),
-            patch("sandbox_executor.flow.review.fixed_run_failures.gh_detail_lookup", scenario.detail_lookup),
-            patch("sandbox_executor.flow.review.fixed_run_failures.gh_failed_log_lookup", scenario.log_lookup),
-            patch("sandbox_executor.flow.review.loop._commit_pending_ledger_rows", return_value=None),
-            patch(
-                "sandbox_executor.flow.review.sync_points.sync_review_head",
-                return_value=SyncResult("unchanged", "", "", ""),
-            ),
-            patch("sandbox_executor.flow.review.loop.approval_fingerprint_of", return_value=None),
-            patch(
-                "sandbox_executor.flow.review.delta_review._decide_from_git",
-                return_value=ReviewMode("full", "delta check stubbed"),
-            ),
-        ):
-            return run_review_loop(
-                ctx,
-                target=EXEC_TARGET,
-                max_iterations=2,
-                ensemble_size=3,
-                auto_pr=False,
-                ci_wait_budget=scenario.ci_wait_budget,
-                clock=lambda: scenario.now,
-                sleep=scenario.sleep,
-            )
-    finally:
-        for p in reversed(patches):
-            p.stop()
+    _patch_host_loop(monkeypatch)
+    monkeypatch.setattr("subprocess.run", _forbid_subprocess)
+    monkeypatch.setattr("sandbox_executor.flow.review.loop.probe_ci_checks", scenario.probe)
+    monkeypatch.setattr("sandbox_executor.flow.review.resolver.push_commit", scenario.push)
+    monkeypatch.setattr("sandbox_executor.flow.review.fixed_run_failures.gh_detail_lookup", scenario.detail_lookup)
+    monkeypatch.setattr("sandbox_executor.flow.review.fixed_run_failures.gh_failed_log_lookup", scenario.log_lookup)
+    monkeypatch.setattr("sandbox_executor.flow.review.loop._commit_pending_ledger_rows", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(
+        "sandbox_executor.flow.review.sync_points.sync_review_head",
+        lambda *_args, **_kwargs: SyncResult("unchanged", "", "", ""),
+    )
+    monkeypatch.setattr("sandbox_executor.flow.review.loop.approval_fingerprint_of", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(
+        "sandbox_executor.flow.review.delta_review._decide_from_git",
+        lambda *_args, **_kwargs: ReviewMode("full", "delta check stubbed"),
+    )
+    return run_review_loop(
+        ctx,
+        target=EXEC_TARGET,
+        max_iterations=2,
+        ensemble_size=3,
+        auto_pr=False,
+        ci_wait_budget=scenario.ci_wait_budget,
+        clock=lambda: scenario.now,
+        sleep=scenario.sleep,
+    )
 
 
 def _finding(payload: dict[str, Any], finding_id: str) -> dict[str, Any] | None:

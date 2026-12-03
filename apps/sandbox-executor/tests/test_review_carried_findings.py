@@ -9,7 +9,6 @@ from __future__ import annotations
 import json
 from collections.abc import Callable
 from pathlib import Path
-from unittest.mock import patch
 
 import pytest
 from sandbox_executor.flow import (
@@ -141,12 +140,14 @@ def _resolved(dispositions: list[dict], head_sha: str) -> Callable[[list[dict]],
     return resolve
 
 
-def _engine_pass(ctx) -> dict:
-    patches = [*_host_loop_patches(), patch("sandbox_executor.flow.review.resolver.push_commit")]
+def _engine_pass(ctx, monkeypatch: pytest.MonkeyPatch) -> dict:
+    patches = list(_host_loop_patches())
     for p in patches:
         p.start()
     try:
-        return _run_engine_review_loop(ctx)
+        with monkeypatch.context() as mp:
+            mp.setattr("sandbox_executor.flow.review.resolver.push_commit", lambda *_a, **_kw: None)
+            return _run_engine_review_loop(ctx)
     finally:
         for p in reversed(patches):
             p.stop()
@@ -166,7 +167,7 @@ def halted_checkpoint(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> str:
     log: list[str] = []
     ctx = _make_context(tmp_path, dispatcher=_dispatcher(log, True, _session_limit), intent_data={"slug": "rescrash"})
 
-    res = _engine_pass(ctx)
+    res = _engine_pass(ctx, monkeypatch)
 
     assert log == ["ensemble", "resolver:R1-F1,R1-F2"]
     assert "session limit" in res["resolver_error"]
@@ -176,20 +177,27 @@ def halted_checkpoint(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> str:
     return save_checkpoint(ctx)
 
 
-def _resume(checkpoint: str, log: list[str], resolve: Callable[[list[dict]], tuple[int, dict]]):
+def _resume(
+    checkpoint: str,
+    log: list[str],
+    resolve: Callable[[list[dict]], tuple[int, dict]],
+    monkeypatch: pytest.MonkeyPatch,
+):
     ctx = load_checkpoint(checkpoint).context
     ctx.dispatcher = _dispatcher(log, False, resolve)
-    return ctx, _engine_pass(ctx)
+    return ctx, _engine_pass(ctx, monkeypatch)
 
 
-def test_resume_resolves_carried_findings_before_reviewing_and_then_approves(tmp_path: Path, halted_checkpoint: str):
+def test_resume_resolves_carried_findings_before_reviewing_and_then_approves(
+    tmp_path: Path, halted_checkpoint: str, monkeypatch: pytest.MonkeyPatch
+):
     log: list[str] = []
     dispositions = [
         {"id": "R1-F1", "disposition": "applied"},
         {"id": "R1-F2", "disposition": "rejected", "rejection_reason": "inaccurate"},
     ]
 
-    ctx, res = _resume(halted_checkpoint, log, _resolved(dispositions, "b" * 40))
+    ctx, res = _resume(halted_checkpoint, log, _resolved(dispositions, "b" * 40), monkeypatch)
 
     assert log == ["resolver:R1-F1,R1-F2", "ensemble"]
     assert res["consensus"]["approved"] is True
@@ -199,11 +207,13 @@ def test_resume_resolves_carried_findings_before_reviewing_and_then_approves(tmp
     assert ctx.carried_review_findings == []
 
 
-def test_resume_refuses_approval_while_a_carried_finding_has_no_disposition(tmp_path: Path, halted_checkpoint: str):
+def test_resume_refuses_approval_while_a_carried_finding_has_no_disposition(
+    tmp_path: Path, halted_checkpoint: str, monkeypatch: pytest.MonkeyPatch
+):
     log: list[str] = []
     dispositions = [{"id": "R1-F2", "disposition": "rejected", "rejection_reason": "inaccurate"}]
 
-    _ctx, res = _resume(halted_checkpoint, log, _resolved(dispositions, "a" * 40))
+    _ctx, res = _resume(halted_checkpoint, log, _resolved(dispositions, "a" * 40), monkeypatch)
 
     # why: a finding still without an outcome goes back to the resolver until the no-convergence guard trips.
     assert log == ["resolver:R1-F1,R1-F2", *["ensemble", "resolver:R1-F1"] * 2, "ensemble"]
@@ -213,12 +223,12 @@ def test_resume_refuses_approval_while_a_carried_finding_has_no_disposition(tmp_
 
 
 def test_a_carried_finding_left_open_on_an_unchanged_head_halts_as_no_convergence(
-    tmp_path: Path, halted_checkpoint: str
+    tmp_path: Path, halted_checkpoint: str, monkeypatch: pytest.MonkeyPatch
 ):
     log: list[str] = []
     dispositions = [{"id": "R1-F2", "disposition": "rejected", "rejection_reason": "inaccurate"}]
 
-    ctx, res = _resume(halted_checkpoint, log, _resolved(dispositions, "a" * 40))
+    ctx, res = _resume(halted_checkpoint, log, _resolved(dispositions, "a" * 40), monkeypatch)
 
     assert res["no_convergence"] is True
     assert log.count("ensemble") == 3
@@ -228,10 +238,12 @@ def test_a_carried_finding_left_open_on_an_unchanged_head_halts_as_no_convergenc
     assert rows["R1-F2"]["rejection_reason"] == "inaccurate"
 
 
-def test_resume_whose_resolver_fails_again_starts_no_review_iteration(tmp_path: Path, halted_checkpoint: str):
+def test_resume_whose_resolver_fails_again_starts_no_review_iteration(
+    tmp_path: Path, halted_checkpoint: str, monkeypatch: pytest.MonkeyPatch
+):
     log: list[str] = []
 
-    ctx, res = _resume(halted_checkpoint, log, _session_limit)
+    ctx, res = _resume(halted_checkpoint, log, _session_limit, monkeypatch)
 
     assert log == ["resolver:R1-F1,R1-F2"]
     assert res["consensus"]["approved"] is False
@@ -240,14 +252,16 @@ def test_resume_whose_resolver_fails_again_starts_no_review_iteration(tmp_path: 
     assert [f["id"] for f in ctx.carried_review_findings] == ["R1-F1", "R1-F2"]
 
 
-def test_resume_with_an_unpushed_applied_fix_records_it_and_blocks_approval(tmp_path: Path, halted_checkpoint: str):
+def test_resume_with_an_unpushed_applied_fix_records_it_and_blocks_approval(
+    tmp_path: Path, halted_checkpoint: str, monkeypatch: pytest.MonkeyPatch
+):
     log: list[str] = []
     dispositions = [
         {"id": "R1-F1", "disposition": "applied"},
         {"id": "R1-F2", "disposition": "rejected", "rejection_reason": "inaccurate"},
     ]
 
-    ctx, res = _resume(halted_checkpoint, log, _resolved(dispositions, ""))
+    ctx, res = _resume(halted_checkpoint, log, _resolved(dispositions, ""), monkeypatch)
 
     # why: a finding still without an outcome goes back to the resolver on every later iteration.
     assert log[:3] == ["resolver:R1-F1,R1-F2", "ensemble", "resolver:R1-F1"]
@@ -264,7 +278,9 @@ def test_resume_with_an_unpushed_applied_fix_records_it_and_blocks_approval(tmp_
     assert ctx.carried_review_findings == []
 
 
-def test_a_failed_carried_pass_records_its_rejected_attempt(tmp_path: Path, halted_checkpoint: str):
+def test_a_failed_carried_pass_records_its_rejected_attempt(
+    tmp_path: Path, halted_checkpoint: str, monkeypatch: pytest.MonkeyPatch
+):
     def tests_failed(_findings: list[dict]) -> tuple[int, dict]:
         return 1, {
             "resolver": True,
@@ -275,20 +291,27 @@ def test_a_failed_carried_pass_records_its_rejected_attempt(tmp_path: Path, halt
             "test_summary": "1 failed",
         }
 
-    with patch("sandbox_executor.flow.review.loop._record_rejected_attempt") as record:
-        _ctx, res = _resume(halted_checkpoint, [], tests_failed)
+    recorded: list[tuple[tuple, dict]] = []
+
+    def _record(*args, **kwargs):
+        recorded.append((args, kwargs))
+
+    monkeypatch.setattr("sandbox_executor.flow.review.loop._record_rejected_attempt", _record)
+    _ctx, res = _resume(halted_checkpoint, [], tests_failed, monkeypatch)
 
     assert res["resolver_error"]
-    record.assert_called_once()
+    assert len(recorded) == 1
 
 
-def test_a_dry_run_keeps_the_carried_findings_unchanged(tmp_path: Path, halted_checkpoint: str):
+def test_a_dry_run_keeps_the_carried_findings_unchanged(
+    tmp_path: Path, halted_checkpoint: str, monkeypatch: pytest.MonkeyPatch
+):
     ctx = load_checkpoint(halted_checkpoint).context
     ctx.dry_run = True
     log: list[str] = []
     ctx.dispatcher = _dispatcher(log, False, _session_limit)
 
-    res = _engine_pass(ctx)
+    res = _engine_pass(ctx, monkeypatch)
 
     assert "open_findings" not in res
     assert log == []

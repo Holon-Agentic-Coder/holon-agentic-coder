@@ -247,3 +247,162 @@ def test_loaded_payload_text_fields_are_checked(tmp_path: Path) -> None:
     assert len(report.violations) == 1
     assert "intent field 'goal' names a control-plane task id" in report.violations[0]
     assert find_references(render_text(report)) == []
+
+
+def _lines_text(count: int) -> str:
+    return "".join(f"X_{idx} = {idx}\n" for idx in range(count))
+
+
+@pytest.mark.parametrize(
+    ("scope_entry", "existing_files", "expected"),
+    [
+        (
+            "apps/sandbox-executor/src/sandbox_executor/flow/stage.py",
+            {
+                "apps/sandbox-executor/src/sandbox_executor/flow/stage.py": "VALUE = 1\n",
+                "apps/sandbox-executor/src/sandbox_executor/flow/lazy_exports.py": "EXPORTS = {}\n",
+            },
+            {"apps/sandbox-executor/src/sandbox_executor/flow/lazy_exports.py": "flow package lazy-export map"},
+        ),
+        (
+            "apps/sandbox-executor/src/sandbox_executor/flow/stage.py (new)",
+            {"apps/sandbox-executor/src/sandbox_executor/flow/lazy_exports.py": "EXPORTS = {}\n"},
+            {"apps/sandbox-executor/src/sandbox_executor/flow/lazy_exports.py": "flow package lazy-export map"},
+        ),
+        (
+            "apps/sandbox-executor/src/sandbox_executor/flow/review/check.py",
+            {
+                "apps/sandbox-executor/src/sandbox_executor/flow/review/check.py": "VALUE = 1\n",
+                "apps/sandbox-executor/src/sandbox_executor/flow/lazy_exports.py": "EXPORTS = {}\n",
+                "apps/sandbox-executor/src/sandbox_executor/flow/lazy_exports_review.py": "EXPORTS = {}\n",
+            },
+            {
+                "apps/sandbox-executor/src/sandbox_executor/flow/lazy_exports_review.py": (
+                    "flow.review package lazy-export map"
+                )
+            },
+        ),
+        (
+            "apps/sandbox-executor/src/sandbox_executor/flow/review/check.py (new)",
+            {
+                "apps/sandbox-executor/src/sandbox_executor/flow/lazy_exports.py": "EXPORTS = {}\n",
+                "apps/sandbox-executor/src/sandbox_executor/flow/lazy_exports_review.py": "EXPORTS = {}\n",
+            },
+            {
+                "apps/sandbox-executor/src/sandbox_executor/flow/lazy_exports_review.py": (
+                    "flow.review package lazy-export map"
+                )
+            },
+        ),
+        (
+            ".github/workflows/ci.yml",
+            {
+                ".github/workflows/ci.yml": "name: ci\n",
+                ".github/workflows/README.md": "# workflows\n",
+                "apps/sandbox-executor/tests/test_ci_bookkeeping_wiring.py": "assert True\n",
+            },
+            {
+                ".github/workflows/README.md": "GitHub workflow index README",
+                "apps/sandbox-executor/tests/test_ci_bookkeeping_wiring.py": "GitHub workflow wiring test",
+            },
+        ),
+        (
+            ".github/workflows/release.yaml (new)",
+            {
+                ".github/workflows/README.md": "# workflows\n",
+                "apps/sandbox-executor/tests/test_ci_bookkeeping_wiring.py": "assert True\n",
+            },
+            {
+                ".github/workflows/README.md": "GitHub workflow index README",
+                "apps/sandbox-executor/tests/test_ci_bookkeeping_wiring.py": "GitHub workflow wiring test",
+            },
+        ),
+    ],
+)
+def test_rule_companions_are_proposed_when_present(
+    tmp_path: Path,
+    scope_entry: str,
+    existing_files: dict[str, str],
+    expected: dict[str, str],
+) -> None:
+    repo = _make_repo(tmp_path, existing_files)
+    report = _check(repo, [scope_entry], [scope_entry])
+    assert _proposed(report) == expected
+
+
+def test_rule_companions_skip_absent_already_scoped_and_self(tmp_path: Path) -> None:
+    absent_dir = tmp_path / "absent"
+    absent_dir.mkdir()
+    absent_repo = _make_repo(
+        absent_dir,
+        {"apps/sandbox-executor/src/sandbox_executor/flow/stage.py": "VALUE = 1\n"},
+    )
+    assert _proposed(_check(absent_repo, ["apps/sandbox-executor/src/sandbox_executor/flow/stage.py"])) == {}
+
+    present_dir = tmp_path / "present"
+    present_dir.mkdir()
+    present_repo = _make_repo(
+        present_dir,
+        {
+            "apps/sandbox-executor/src/sandbox_executor/flow/stage.py": "VALUE = 1\n",
+            "apps/sandbox-executor/src/sandbox_executor/flow/lazy_exports.py": "EXPORTS = {}\n",
+        },
+    )
+    already_scoped = _check(
+        present_repo,
+        [
+            "apps/sandbox-executor/src/sandbox_executor/flow/stage.py",
+            "apps/sandbox-executor/src/sandbox_executor/flow/lazy_exports.py",
+        ],
+    )
+    assert _proposed(already_scoped) == {}
+    self_only = _check(present_repo, ["apps/sandbox-executor/src/sandbox_executor/flow/lazy_exports.py"])
+    assert _proposed(self_only) == {}
+
+
+def test_module_budget_headroom_warnings_respect_default_override_and_boundaries(tmp_path: Path) -> None:
+    budget_config = json.dumps({"default_max_lines": 350, "overrides": {"src/pkg/big.py": 500}})
+    repo = _make_repo(
+        tmp_path,
+        {
+            "holon-config/hygiene/module_budgets.json": budget_config,
+            "src/pkg/near_default.py": _lines_text(311),
+            "src/pkg/ok_default.py": _lines_text(310),
+            "src/pkg/big.py": _lines_text(461),
+        },
+    )
+    near_report = _check(repo, ["src/pkg/near_default.py"], ["near_default.py is updated"])
+    assert len(near_report.warnings) == 1
+    assert "311/350" in near_report.warnings[0]
+    assert "39 lines headroom" in near_report.warnings[0]
+    assert "(new) sibling helper modules" in near_report.warnings[0]
+    assert near_report.warnings[0] in render_text(near_report)
+    assert to_json(near_report)["warnings"] == near_report.warnings
+
+    assert _check(repo, ["src/pkg/ok_default.py"], ["ok_default.py is updated"]).warnings == []
+
+    override_near = _check(repo, ["src/pkg/big.py"], ["big.py is updated"])
+    assert len(override_near.warnings) == 1
+    assert "461/500" in override_near.warnings[0]
+    assert "39 lines headroom" in override_near.warnings[0]
+
+    (repo / "src/pkg/big.py").write_text(_lines_text(460), encoding="utf-8")
+    assert _check(repo, ["src/pkg/big.py"], ["big.py is updated"]).warnings == []
+    assert _check(repo, ["src/pkg/brand_new.py (new)"], ["brand_new.py is created"]).warnings == []
+
+
+def test_module_budget_headroom_warning_skipped_without_budget_file(tmp_path: Path) -> None:
+    repo = _make_repo(tmp_path, {"src/pkg/near_default.py": _lines_text(340)})
+    assert _check(repo, ["src/pkg/near_default.py"], ["near_default.py is updated"]).warnings == []
+
+
+@pytest.mark.parametrize(("line_total", "expects_warning"), [(900, True), (899, False)])
+def test_test_file_headroom_warning_boundary(tmp_path: Path, line_total: int, expects_warning: bool) -> None:
+    repo = _make_repo(tmp_path, {"tests/test_large.py": _lines_text(line_total)})
+    report = _check(repo, ["tests/test_large.py"], ["test_large.py is updated"])
+    if expects_warning:
+        assert len(report.warnings) == 1
+        assert "900 lines" in report.warnings[0]
+        assert "1,000-line test cap" in report.warnings[0]
+    else:
+        assert report.warnings == []

@@ -8,26 +8,28 @@ an empty /calibrated branch discarded, the checkpoint at CALIBRATE and one appen
 import dataclasses
 import json
 import subprocess
+import time
 from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import MagicMock, patch
 
 import pytest
 import sandbox_executor.calibration
 from sandbox_executor.budgets import BudgetBreach
 from sandbox_executor.flow import FlowContext, FlowStage, StageResult, StageStatus, run_calibrate_stage
+from sandbox_executor.flow import calibrate_retry as calibrate_retry_module
 from sandbox_executor.flow.calibrate_rebuild import CalibrationSyncError
 from sandbox_executor.flow.calibrate_retry import RetryKind, classify_calibrate_error
 from sandbox_executor.flow.checkpoint import load_checkpoint, save_checkpoint
 from sandbox_executor.flow.stage5 import Stage5Steps, run_stage5, standalone_context
+from sandbox_executor.flow.stages import calibrate as calibrate_stage_module
 from sandbox_executor.flow.stages.calibrate import stage5_steps
 from sandbox_executor.ledger import read_merged_rows, read_merged_text
 
 from tests.calibrate_scenarios import build_no_fallback_repo, clone_flow_pair, own_path_copy, run_guarded_template
-from tests.flow.sleep_patch import scoped_sleep_patch
 from tests.repo_templates import shared_template
 
 EXECUTION_BRANCH = "I-100-intent/P-200-plan/E-300-exec/_"
@@ -37,6 +39,25 @@ LEDGER_REL = "holon-knowledge/ledger/executions.jsonl"
 SEED_ROW = '{"action_id": "ACT-SEED-1", "entry_type": "action", "outcome": "success"}\n'
 TOKEN = "ghp_" + "Z" * 36
 PR_249_ERROR = "fatal: gitfile does not point to a valid repository"
+
+
+class _ScopedTime:
+    def __init__(self, sleeps: list[float]) -> None:
+        self._sleeps = sleeps
+
+    def sleep(self, seconds: float) -> None:
+        self._sleeps.append(seconds)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(time, name)
+
+
+@contextmanager
+def _scoped_sleep() -> Iterator[list[float]]:
+    sleeps: list[float] = []
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(calibrate_retry_module, "time", _ScopedTime(sleeps))
+        yield sleeps
 
 
 def _git(repo: Path, *args: str) -> str:
@@ -69,13 +90,15 @@ def permanent_failure_template(
         own = own_path_copy(no_fallback_repo_template, root)
         tip = _git(own, "rev-parse", EXECUTION_BRANCH).strip()
         ctx = _context(own)
-        with scoped_sleep_patch("sandbox_executor.flow.calibrate_retry") as mock_sleep:
-            res, calibrate, reconcile, promote = _run(ctx, _raising(RuntimeError(f"{PR_249_ERROR} {TOKEN}")))
-            sleep_calls = mock_sleep.call_count
+        with _scoped_sleep() as sleeps:
+            res, calibrate_calls, reconcile_calls, promote_calls = _run(
+                ctx, _raising(RuntimeError(f"{PR_249_ERROR} {TOKEN}"))
+            )
+            sleep_calls = len(sleeps)
         return SimpleNamespace(
             tip=tip,
             stage_run=(ctx, res),
-            counts=(calibrate.call_count, reconcile.call_count, promote.call_count, sleep_calls),
+            counts=(len(calibrate_calls), len(reconcile_calls), len(promote_calls), sleep_calls),
         )
 
     root, ran = run_guarded_template(
@@ -94,9 +117,9 @@ def permanent_failure(permanent_failure_template: SimpleNamespace, tmp_path: Pat
 
 
 @pytest.fixture
-def sleep() -> Iterator[MagicMock]:
-    with scoped_sleep_patch("sandbox_executor.flow.calibrate_retry") as mock:
-        yield mock
+def sleep() -> Iterator[list[float]]:
+    with _scoped_sleep() as sleeps:
+        yield sleeps
 
 
 def _context(repo: Path, *, dry_run: bool = False) -> FlowContext:
@@ -110,29 +133,48 @@ def _context(repo: Path, *, dry_run: bool = False) -> FlowContext:
 
 
 def _successful_calibration(repo: Path) -> Any:
-    """Do what a successful ``run_calibrate`` does: commit the report on /calibrated."""
     _git(repo, "checkout", "-q", "-B", CALIBRATED_BRANCH)
     report_path = repo / REPORT_REL
     report_path.parent.mkdir(parents=True, exist_ok=True)
     report_path.write_text("# Calibration Report\n", encoding="utf-8")
     _git(repo, "add", "plans")
     _git(repo, "commit", "-q", "-m", "calibration report")
-    report = MagicMock(calibrated_branch=CALIBRATED_BRANCH)
-    report.to_dict.return_value = {"calibrated_branch": CALIBRATED_BRANCH}
-    return report
+    return SimpleNamespace(
+        calibrated_branch=CALIBRATED_BRANCH,
+        to_dict=lambda: {"calibrated_branch": CALIBRATED_BRANCH},
+    )
 
 
-def _run(ctx: FlowContext, calibrate: Callable[..., Any]) -> tuple[StageResult, MagicMock, MagicMock, MagicMock]:
-    fake_calibrate = MagicMock(side_effect=calibrate)
-    reconcile = MagicMock(return_value={})
-    promote = MagicMock(return_value=[])
-    with (
-        patch("sandbox_executor.flow.stages.calibrate.run_calibrate", fake_calibrate),
-        patch("sandbox_executor.flow.stages.calibrate.reconcile_records", reconcile),
-        patch("sandbox_executor.flow.stages.calibrate.promote_pending_candidates", promote),
-    ):
+def _run(
+    ctx: FlowContext, calibrate: Callable[..., Any]
+) -> tuple[
+    StageResult,
+    list[dict[str, Any]],
+    list[tuple[tuple[Any, ...], dict[str, Any]]],
+    list[tuple[tuple[Any, ...], dict[str, Any]]],
+]:
+    calibrate_calls: list[dict[str, Any]] = []
+    reconcile_calls: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
+    promote_calls: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
+
+    def fake_calibrate(**kwargs: Any) -> Any:
+        calibrate_calls.append(kwargs)
+        return calibrate(**kwargs)
+
+    def fake_reconcile(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        reconcile_calls.append((args, kwargs))
+        return {}
+
+    def fake_promote(*args: Any, **kwargs: Any) -> list[Any]:
+        promote_calls.append((args, kwargs))
+        return []
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(calibrate_stage_module, "run_calibrate", fake_calibrate)
+        mp.setattr(calibrate_stage_module, "reconcile_records", fake_reconcile)
+        mp.setattr(calibrate_stage_module, "promote_pending_candidates", fake_promote)
         res = run_calibrate_stage(ctx)
-    return res, fake_calibrate, reconcile, promote
+    return res, calibrate_calls, reconcile_calls, promote_calls
 
 
 def _raising(*errors: BaseException, then: Callable[[], Any] | None = None) -> Callable[..., Any]:
@@ -196,12 +238,12 @@ def test_transient_error_retried_then_succeeds(repo, sleep):
         RuntimeError("API Error: 529 overloaded"),
         then=lambda: _successful_calibration(repo),
     )
-    res, fake_calibrate, *_ = _run(ctx, calibrate)
+    res, calibrate_calls, *_ = _run(ctx, calibrate)
 
     assert res.status == StageStatus.SUCCESS
-    assert fake_calibrate.call_count == 3
+    assert len(calibrate_calls) == 3
     assert (repo / REPORT_REL).exists()
-    assert [c.args[0] for c in sleep.call_args_list] == [10.0, 30.0]
+    assert sleep == [10.0, 30.0]
     joined = "\n".join(ctx.logs)
     assert "Calibration attempt 1/3 failed (transient)" in joined
     assert "Calibration attempt 2/3 failed (transient): API Error: 529 overloaded" in joined
@@ -211,9 +253,9 @@ def test_transient_error_retried_then_succeeds(repo, sleep):
 def test_transient_error_exhausted_fails(repo, sleep):
     ctx = _context(repo)
     timeouts = [subprocess.TimeoutExpired(["git", f"call-{i}"], 30) for i in range(3)]
-    res, calibrate, *_ = _run(ctx, _raising(*timeouts))
+    res, calibrate_calls, *_ = _run(ctx, _raising(*timeouts))
 
-    assert calibrate.call_count == 3
+    assert len(calibrate_calls) == 3
     assert res.status == StageStatus.FAILED
     assert "3 attempt(s)" in (res.error or "")
     assert len(res.payload["calibration_attempts"]) == 3
@@ -230,23 +272,23 @@ def test_quota_reset_is_waited_out_once(repo, sleep):
     calibrate = _raising(
         RuntimeError("usage limit reached, resets in 2 minutes"), then=lambda: _successful_calibration(repo)
     )
-    res, fake_calibrate, *_ = _run(ctx, calibrate)
+    res, calibrate_calls, *_ = _run(ctx, calibrate)
 
     assert res.status == StageStatus.SUCCESS
-    assert fake_calibrate.call_count == 2
-    assert sleep.call_count == 1
-    assert sleep.call_args.args[0] == pytest.approx(125.0, abs=1.0)
+    assert len(calibrate_calls) == 2
+    assert len(sleep) == 1
+    assert sleep[0] == pytest.approx(125.0, abs=1.0)
     assert any("failed (quota)" in line for line in ctx.logs)
 
 
 def test_quota_reset_beyond_the_ceiling_is_not_waited(repo, sleep, monkeypatch):
     monkeypatch.setenv("HOLON_REVIEW_QUOTA_WAIT_SECONDS", "60")
     calibrate = _raising(RuntimeError("usage limit reached, resets in 2 minutes"))
-    res, fake_calibrate, *_ = _run(_context(repo), calibrate)
+    res, calibrate_calls, *_ = _run(_context(repo), calibrate)
 
     assert res.status == StageStatus.FAILED
-    assert fake_calibrate.call_count == 1
-    sleep.assert_not_called()
+    assert len(calibrate_calls) == 1
+    assert sleep == []
 
 
 def test_no_retry_when_state_is_not_clean(repo, sleep):
@@ -256,11 +298,11 @@ def test_no_retry_when_state_is_not_clean(repo, sleep):
         raise subprocess.TimeoutExpired(["git"], 30)
 
     ctx = _context(repo)
-    res, calibrate, *_ = _run(ctx, partial)
+    res, calibrate_calls, *_ = _run(ctx, partial)
 
-    assert calibrate.call_count == 1
+    assert len(calibrate_calls) == 1
     assert res.status == StageStatus.FAILED
-    sleep.assert_not_called()
+    assert sleep == []
     assert any("not safe to retry" in line for line in ctx.logs)
     # The partial file is left for the operator; nothing deletes or commits it.
     assert (repo / REPORT_REL).read_text(encoding="utf-8") == "# partial\n"

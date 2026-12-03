@@ -5,9 +5,15 @@ import re
 from collections.abc import Mapping, MutableMapping
 from pathlib import Path
 
-from sandbox_executor import budgets, config_env_secrets, preflight
+from sandbox_executor import budgets, config_env_secrets
 from sandbox_executor.agent_runner import ENV_CLAUDE_CODE_MODE, RETIRED_ENV_VARS
-from sandbox_executor.config_env_keys import DOCUMENTED_KEYS, HOST_SET_KEYS
+from sandbox_executor.config_env_keys import (
+    DOCUMENTED_KEYS,
+    HOST_SET_KEYS,
+    PREFLIGHT_DEFAULT_TIMEOUT_SECONDS,
+    PREFLIGHT_SKIP_ENV_VAR,
+    PREFLIGHT_TIMEOUT_ENV_VAR,
+)
 from sandbox_executor.config_env_model import EffectiveConfig, ParsedLayer, ResolvedSetting
 from sandbox_executor.config_env_parse import parse_env_text
 
@@ -16,7 +22,7 @@ FILE_LAYERS = ("user", "project")
 _APPLIED_LAYERS = (*FILE_LAYERS, "process")
 RESOLVED_MARKER = "HOLON_CONFIG_RESOLVED"
 ALLOWED_NON_HOLON_KEYS = frozenset({"GITHUB_TOKEN"})
-RESERVED_KEYS = frozenset({"HOLON_ROLE", RESOLVED_MARKER, preflight.SKIP_ENV_VAR, *HOST_SET_KEYS}) | RETIRED_ENV_VARS
+RESERVED_KEYS = frozenset({"HOLON_ROLE", RESOLVED_MARKER, PREFLIGHT_SKIP_ENV_VAR, *HOST_SET_KEYS}) | RETIRED_ENV_VARS
 SECRET_KEYS = frozenset(
     {"HOLON_AGENT_OAUTH_TOKEN", "HOLON_AGENT_KEY", "GITHUB_TOKEN", "HOLON_AGENT_SETTINGS", "HOLON_MITM_WEB_PASSWORD"}
 )
@@ -26,7 +32,7 @@ DEFAULTS: Mapping[str, str] = {
     budgets.ENV_TURN_TIMEOUT: f"{budgets.DEFAULT_TURN_SECONDS:g}",
     budgets.ENV_TURN_STALL: f"{budgets.DEFAULT_STALL_SECONDS:g}",
     budgets.ENV_REVIEW_CI_WAIT: f"{budgets.DEFAULT_REVIEW_CI_WAIT_SECONDS:g}",
-    preflight.TIMEOUT_ENV_VAR: f"{preflight.DEFAULT_TIMEOUT_SECONDS:g}",
+    PREFLIGHT_TIMEOUT_ENV_VAR: f"{PREFLIGHT_DEFAULT_TIMEOUT_SECONDS:g}",
 }
 _HOLON_KEY_RE = re.compile(r"HOLON_[A-Z0-9_]+\Z")
 

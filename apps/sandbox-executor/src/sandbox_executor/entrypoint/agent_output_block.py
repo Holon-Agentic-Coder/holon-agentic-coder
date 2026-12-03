@@ -30,8 +30,13 @@ def get_agent_log_byte_budget() -> int:
                     )
                     return _AGENT_LOG_BYTE_CEILING
                 return parsed
-        except (ValueError, TypeError):
-            pass
+        except (ValueError, TypeError) as exc:
+            print(
+                f"Warning: HOLON_AGENT_LOG_BYTES is invalid ({type(exc).__name__}); "
+                f"falling back to {_DEFAULT_AGENT_LOG_BYTE_BUDGET} bytes.",
+                file=sys.stderr,
+            )
+            return _DEFAULT_AGENT_LOG_BYTE_BUDGET
     return _DEFAULT_AGENT_LOG_BYTE_BUDGET
 
 

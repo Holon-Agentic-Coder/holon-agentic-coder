@@ -1,8 +1,8 @@
 """Tests that Stage 4 never records or approves a test pass that Stage 3 did not measure."""
 
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
-from unittest.mock import MagicMock, patch
 
 import pytest
 from sandbox_executor.flow import FlowContext, FlowStage, StageResult, StageStatus, run_review_loop, run_review_stage
@@ -14,6 +14,27 @@ from tests.flow.helpers import _verified_diff
 @pytest.fixture(autouse=True)
 def isolated_cooldown_home(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
+
+
+def _git_ok(stdout: str = "") -> SimpleNamespace:
+    return SimpleNamespace(returncode=0, stdout=stdout, stderr="")
+
+
+class _CallRecorder:
+    def __init__(self, return_value: object = None, side_effect: Any = None) -> None:
+        self.return_value = return_value
+        self.side_effect = side_effect
+        self.calls: list[tuple[tuple[object, ...], dict[str, object]]] = []
+
+    def __call__(self, *args: object, **kwargs: object) -> Any:
+        self.calls.append((args, kwargs))
+        if self.side_effect is not None:
+            return self.side_effect(*args, **kwargs)
+        return self.return_value
+
+    @property
+    def call_count(self) -> int:
+        return len(self.calls)
 
 
 class TestStage4TestEvidence:
@@ -36,7 +57,8 @@ class TestStage4TestEvidence:
     def _loop(self, ctx: FlowContext) -> dict[str, Any]:
         # A clean PR with no CI checks reported (CI falls back to local tests); the post succeeds on the fake.
         github = FakeGitHub(standing_view=merge_view())
-        with patch("shutil.which", return_value=None), _verified_diff():
+        with pytest.MonkeyPatch.context() as mp, _verified_diff():
+            mp.setattr("shutil.which", lambda *_a, **_k: None)
             # No CI registration wait: these tests are about Stage 3 evidence, as when gh was absent.
             return run_review_loop(ctx, auto_pr=False, max_iterations=1, ci_registration_timeout=0, github=github)
 
@@ -93,34 +115,30 @@ class TestStage4TestEvidence:
             ({"exit_code": 2}, {"exit_code": 2, "pass_rate": None, "measured": False, "passed": False}),
         ],
     )
-    def test_review_package_test_results_reflect_recorded_evidence(self, tmp_path, payload, expected):
+    def test_review_package_test_results_reflect_recorded_evidence(self, tmp_path, monkeypatch, payload, expected):
         ctx = self._ctx(tmp_path, payload)
         loop_res = {"consensus": {"approved": False}, "mergeability": {"is_dirty": False}}
-        with (
-            patch("sandbox_executor.flow.stages.review.run_git", return_value=MagicMock(returncode=0, stdout="")),
-            patch("sandbox_executor.flow.stages.review.at_stage_boundary", return_value=None),
-            patch("sandbox_executor.flow.review.loop.run_review_loop", return_value=loop_res),
-        ):
-            res = run_review_stage(ctx)
+        monkeypatch.setattr("sandbox_executor.flow.stages.review.run_git", lambda *_a, **_k: _git_ok())
+        monkeypatch.setattr("sandbox_executor.flow.stages.review.at_stage_boundary", lambda *_a, **_k: None)
+        monkeypatch.setattr("sandbox_executor.flow.review.loop.run_review_loop", lambda *_a, **_k: loop_res)
+        res = run_review_stage(ctx)
 
         results = res.payload["review_package"]["test_results"]
         assert {key: results[key] for key in expected} == expected
         assert {results[key] for key in ("source", "run_error")} == {None}
 
-    def test_review_stage_approval_wording_and_status(self, tmp_path):
+    def test_review_stage_approval_wording_and_status(self, tmp_path, monkeypatch):
         ctx = self._ctx(tmp_path, {"head_sha": "stage3-head", "exit_code": 0, "test_pass_rate": 1.0})
         loop_res = {
             "consensus": {"approved": True, "status": "approved"},
             "mergeability": {"is_dirty": False},
             "reviewers": [{"status": "COMPLETED", "verdict": "APPROVED"}],
         }
-        with (
-            patch("sandbox_executor.flow.stages.review.run_git", return_value=MagicMock(returncode=0, stdout="")),
-            patch("sandbox_executor.flow.stages.review.at_stage_boundary", return_value=None),
-            patch("sandbox_executor.flow.stages.review._checkout_execution_branch", return_value=None),
-            patch("sandbox_executor.flow.review.loop.run_review_loop", return_value=loop_res),
-        ):
-            res = run_review_stage(ctx)
+        monkeypatch.setattr("sandbox_executor.flow.stages.review.run_git", lambda *_a, **_k: _git_ok())
+        monkeypatch.setattr("sandbox_executor.flow.stages.review.at_stage_boundary", lambda *_a, **_k: None)
+        monkeypatch.setattr("sandbox_executor.flow.stages.review._checkout_execution_branch", lambda *_a, **_k: None)
+        monkeypatch.setattr("sandbox_executor.flow.review.loop.run_review_loop", lambda *_a, **_k: loop_res)
+        res = run_review_stage(ctx)
 
         assert res.status == StageStatus.APPROVED
         assert res.summary_line() == "review: approved"
@@ -130,19 +148,17 @@ class TestStage4TestEvidence:
         assert any("Stage 4 approved: Review Loop reached consensus approval" in log for log in ctx.logs)
         assert not any("SAFETY HALT" in log for log in ctx.logs)
 
-    def test_review_stage_dry_run_wording_and_status(self, tmp_path):
+    def test_review_stage_dry_run_wording_and_status(self, tmp_path, monkeypatch):
         ctx = self._ctx(tmp_path, {"head_sha": "stage3-head", "exit_code": 0, "test_pass_rate": 1.0}, dry_run=True)
         loop_res = {
             "consensus": {"approved": False, "status": "not_measured"},
             "mergeability": {"is_dirty": False},
             "reviewers": [{"status": "COMPLETED", "verdict": "APPROVED"}],
         }
-        with (
-            patch("sandbox_executor.flow.stages.review.run_git", return_value=MagicMock(returncode=0, stdout="")),
-            patch("sandbox_executor.flow.stages.review.at_stage_boundary", return_value=None),
-            patch("sandbox_executor.flow.review.loop.run_review_loop", return_value=loop_res),
-        ):
-            res = run_review_stage(ctx)
+        monkeypatch.setattr("sandbox_executor.flow.stages.review.run_git", lambda *_a, **_k: _git_ok())
+        monkeypatch.setattr("sandbox_executor.flow.stages.review.at_stage_boundary", lambda *_a, **_k: None)
+        monkeypatch.setattr("sandbox_executor.flow.review.loop.run_review_loop", lambda *_a, **_k: loop_res)
+        res = run_review_stage(ctx)
 
         assert res.status == StageStatus.HALTED_FOR_HUMAN
         assert res.summary_line() == "review: halted"
@@ -151,31 +167,31 @@ class TestStage4TestEvidence:
         assert any("Dry-run review loop finished; consensus not measured and not approved." in log for log in ctx.logs)
 
 
-def test_the_review_stage_builds_one_adapter_and_hands_it_to_the_loop(tmp_path):
+def test_the_review_stage_builds_one_adapter_and_hands_it_to_the_loop(tmp_path, monkeypatch):
     """Stage 4 constructs exactly one ``GitHubAdapter`` over the worktree and passes that instance to the loop."""
     ctx = FlowContext(repo_dir=str(tmp_path), execution_branch="I-1-x/P-2-a-b/E-3-a-b/_", token_reduce=False)
     loop_res = {"consensus": {"approved": False, "status": "failed"}, "mergeability": {"is_dirty": False}}
     github = FakeGitHub()
-    with (
-        patch("sandbox_executor.flow.stages.review.run_git", return_value=MagicMock(returncode=0, stdout="")),
-        patch("sandbox_executor.flow.stages.review.at_stage_boundary", return_value=None),
-        patch("sandbox_executor.flow.stages.review._checkout_execution_branch", return_value=None),
-        patch("sandbox_executor.flow.stages.review.GitHubAdapter", return_value=github) as adapter,
-        patch("sandbox_executor.flow.review.loop.run_review_loop", return_value=loop_res) as loop,
-    ):
-        run_review_stage(ctx)
+    adapter = _CallRecorder(return_value=github)
+    loop = _CallRecorder(return_value=loop_res)
+    monkeypatch.setattr("sandbox_executor.flow.stages.review.run_git", lambda *_a, **_k: _git_ok())
+    monkeypatch.setattr("sandbox_executor.flow.stages.review.at_stage_boundary", lambda *_a, **_k: None)
+    monkeypatch.setattr("sandbox_executor.flow.stages.review._checkout_execution_branch", lambda *_a, **_k: None)
+    monkeypatch.setattr("sandbox_executor.flow.stages.review.GitHubAdapter", adapter)
+    monkeypatch.setattr("sandbox_executor.flow.review.loop.run_review_loop", loop)
+    run_review_stage(ctx)
 
-    adapter.assert_called_once_with(ctx.target_worktree, {})
-    assert loop.call_args.kwargs["github"] is github
+    assert adapter.calls == [((ctx.target_worktree, {}), {})]
+    assert len(loop.calls) == 1
+    assert loop.calls[0][1]["github"] is github
 
 
 def _approved_stage(ctx: FlowContext, loop_res: dict[str, Any]) -> StageResult:
-    with (
-        patch("sandbox_executor.flow.stages.review.run_git", return_value=MagicMock(returncode=0, stdout="")),
-        patch("sandbox_executor.flow.stages.review.at_stage_boundary", return_value=None),
-        patch("sandbox_executor.flow.stages.review._checkout_execution_branch", return_value=None),
-        patch("sandbox_executor.flow.review.loop.run_review_loop", return_value=loop_res),
-    ):
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr("sandbox_executor.flow.stages.review.run_git", lambda *_a, **_k: _git_ok())
+        mp.setattr("sandbox_executor.flow.stages.review.at_stage_boundary", lambda *_a, **_k: None)
+        mp.setattr("sandbox_executor.flow.stages.review._checkout_execution_branch", lambda *_a, **_k: None)
+        mp.setattr("sandbox_executor.flow.review.loop.run_review_loop", lambda *_a, **_k: loop_res)
         return run_review_stage(ctx)
 
 
@@ -351,12 +367,12 @@ def _claude_review(
         ctx.review_iterations_done += iterations_per_loop
         return loop_results.pop(0)
 
-    with (
-        patch("sandbox_executor.flow.stages.review.run_git", return_value=MagicMock(returncode=0, stdout="")),
-        patch("sandbox_executor.flow.stages.review.at_stage_boundary", return_value=None),
-        patch("sandbox_executor.flow.stages.review._checkout_execution_branch", return_value=None),
-        patch("sandbox_executor.flow.review.loop.run_review_loop", side_effect=review_loop) as loop,
-    ):
+    loop = _CallRecorder(side_effect=review_loop)
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr("sandbox_executor.flow.stages.review.run_git", lambda *_a, **_k: _git_ok())
+        mp.setattr("sandbox_executor.flow.stages.review.at_stage_boundary", lambda *_a, **_k: None)
+        mp.setattr("sandbox_executor.flow.stages.review._checkout_execution_branch", lambda *_a, **_k: None)
+        mp.setattr("sandbox_executor.flow.review.loop.run_review_loop", loop)
         res = run_review_stage(ctx)
     return ctx, res, loop
 
@@ -507,7 +523,7 @@ def test_consensus_blockers_with_routed_ci_failure_preserves_ci_and_blockers(tmp
     assert "Autonomous review blocked: consensus withheld by ci_gate: unit-tests" in res.error
 
 
-def test_diff_summary_sums_non_metadata_numstat_and_excludes_metadata_paths(tmp_path):
+def test_diff_summary_sums_non_metadata_numstat_and_excludes_metadata_paths(tmp_path, monkeypatch):
     ctx = FlowContext(
         repo_dir=str(tmp_path),
         plan_branch="I-1-x/P-2-a-b/_",
@@ -521,24 +537,22 @@ def test_diff_summary_sums_non_metadata_numstat_and_excludes_metadata_paths(tmp_
         "12\t0\tholon-knowledge/ledger/executions.jsonl\n"
     )
 
-    def fake_git(args: list[str], **_kwargs: Any) -> MagicMock:
+    def fake_git(args: list[str], **_kwargs: Any) -> SimpleNamespace:
         if args[:2] == ["diff", "--numstat"]:
-            return MagicMock(returncode=0, stdout=numstat)
-        return MagicMock(returncode=0, stdout="true\n")
+            return _git_ok(numstat)
+        return _git_ok("true\n")
 
     loop_res = {
         "consensus": {"approved": True, "status": "approved"},
         "mergeability": {"is_dirty": False},
         "reviewers": [{"status": "COMPLETED", "verdict": "APPROVED"}],
     }
-    with (
-        patch("sandbox_executor.flow.stages.review.run_git", side_effect=fake_git),
-        patch("sandbox_executor.flow.stages.review.qualify_branch_revision", side_effect=lambda _d, b, **_kw: b),
-        patch("sandbox_executor.flow.stages.review.at_stage_boundary", return_value=None),
-        patch("sandbox_executor.flow.stages.review._checkout_execution_branch", return_value=None),
-        patch("sandbox_executor.flow.review.loop.run_review_loop", return_value=loop_res),
-    ):
-        res = run_review_stage(ctx)
+    monkeypatch.setattr("sandbox_executor.flow.stages.review.run_git", fake_git)
+    monkeypatch.setattr("sandbox_executor.flow.stages.review.qualify_branch_revision", lambda _d, b, **_kw: b)
+    monkeypatch.setattr("sandbox_executor.flow.stages.review.at_stage_boundary", lambda *_a, **_k: None)
+    monkeypatch.setattr("sandbox_executor.flow.stages.review._checkout_execution_branch", lambda *_a, **_k: None)
+    monkeypatch.setattr("sandbox_executor.flow.review.loop.run_review_loop", lambda *_a, **_k: loop_res)
+    res = run_review_stage(ctx)
 
     assert res.payload["review_package"]["diff_summary"] == {
         "files_changed": 2,

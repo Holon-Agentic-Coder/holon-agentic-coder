@@ -7,12 +7,11 @@ import io
 import json
 import os
 import subprocess
-import tempfile
+import sys
 import time
-import unittest
 from pathlib import Path
-from unittest.mock import MagicMock, patch
 
+import pytest
 from sandbox_executor.budgets import BudgetBreach
 from sandbox_executor.entrypoint import executor
 from sandbox_executor.flow import FlowContext
@@ -50,15 +49,24 @@ def _write_scratch_tree(workspace: str | Path) -> list[str]:
     ]
 
 
-class TestExecutionCommitExcludesScratch(unittest.TestCase):
-    """Stage 3 partial-work and completion commits exclude wire logs, cache directories and cache databases."""
+PLAN_BRANCH = "I-456/P-123/_"
 
-    PLAN = "I-456/P-123/_"
 
-    def setUp(self) -> None:
-        tmp = tempfile.TemporaryDirectory(prefix="sandbox_scratch_exclude_")
-        self.addCleanup(tmp.cleanup)
-        self.root = tmp.name
+class _FakeRunner:
+    def validate(self) -> None:
+        return None
+
+    def get_version(self) -> str:
+        return "1.0.0"
+
+    def build_cmd(self, _model: str, _pf: object, _inf: object, prompt: str) -> list[str]:
+        return ["agy", prompt]
+
+
+class _ScratchHarness:
+    def __init__(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.monkeypatch = monkeypatch
+        self.root = str(tmp_path)
         self.bare = os.path.join(self.root, "origin.git")
         self.seed = os.path.join(self.root, "seed")
         subprocess.run(["git", "init", "-q", "--bare", "-b", "main", self.bare], check=True)
@@ -80,7 +88,7 @@ class TestExecutionCommitExcludesScratch(unittest.TestCase):
                 f.write(content)
         self.git(self.seed, "add", "-A")
         self.git(self.seed, "commit", "-q", "-m", "plan")
-        self.git(self.seed, "push", "-q", self.bare, f"HEAD:refs/heads/{self.PLAN}")
+        self.git(self.seed, "push", "-q", self.bare, f"HEAD:refs/heads/{PLAN_BRANCH}")
         self.plan_tip = self.git(self.seed, "rev-parse", "HEAD").strip()
         self.runs = 0
         self.workspace = ""
@@ -92,28 +100,24 @@ class TestExecutionCommitExcludesScratch(unittest.TestCase):
     def run_executor(self, first_turn, *, breach=None, returncode: int = 0) -> tuple[int, str, str]:
         self.runs += 1
         workspace = os.path.join(self.root, f"workspace-{self.runs}")
-        self.git(self.root, "clone", "-q", "--branch", self.PLAN, self.bare, workspace)
+        self.git(self.root, "clone", "-q", "--branch", PLAN_BRANCH, self.bare, workspace)
         self.workspace = workspace
 
         def fake_run_turn(_cmd, **kwargs):
             first_turn(workspace, kwargs["watch_path"])
             return TurnResult(returncode=returncode, breach=breach)
 
-        runner = MagicMock()
-        runner.get_version.return_value = "1.0.0"
-        runner.build_cmd.side_effect = lambda model, pf, inf, prompt: ["agy", prompt]
+        runner = _FakeRunner()
         real_time = time.time
         stdout, stderr = io.StringIO(), io.StringIO()
         code = 0
-        with (
-            patch.dict(os.environ, {"HOLON_TARGET_WORKTREE": workspace}),
-            patch.object(executor, "run_turn", side_effect=fake_run_turn),
-            patch.object(executor, "get_runner", return_value=runner),
-            patch("time.time", side_effect=lambda: real_time() + 1000 * self.runs),
-            patch("sys.argv", ["executor.py", self.PLAN, "antigravity-agent", "gemini-3.5-flash"]),
-            patch("sys.stderr", stderr),
-            contextlib.redirect_stdout(stdout),
-        ):
+        self.monkeypatch.setenv("HOLON_TARGET_WORKTREE", workspace)
+        self.monkeypatch.setattr(executor, "run_turn", fake_run_turn)
+        self.monkeypatch.setattr(executor, "get_runner", lambda *_args, **_kwargs: runner)
+        self.monkeypatch.setattr(time, "time", lambda: real_time() + 1000 * self.runs)
+        self.monkeypatch.setattr(sys, "argv", ["executor.py", PLAN_BRANCH, "antigravity-agent", "gemini-3.5-flash"])
+        self.monkeypatch.setattr(sys, "stderr", stderr)
+        with contextlib.redirect_stdout(stdout):
             try:
                 executor.main()
             except SystemExit as exc:
@@ -123,99 +127,123 @@ class TestExecutionCommitExcludesScratch(unittest.TestCase):
     def exec_branch(self) -> str:
         out = self.git(self.workspace, "for-each-ref", "--format=%(refname:short)", "refs/heads/I-456/P-123/")
         branches = sorted(b for b in out.split() if "/E-" in b)
-        self.assertEqual(len(branches), 1)
+        assert len(branches) == 1
         return branches[0]
 
-    def test_completion_commit_excludes_untracked_sidecar_scratch_and_logs_skipped_paths(self) -> None:
-        scratch_paths: list[str] = []
 
-        def turn(workspace: str, notes_path: str) -> None:
-            with open(os.path.join(workspace, "src/codebase.py"), "a", encoding="utf-8") as f:
-                f.write("def feature(): return 42\n")
-            scratch_paths.extend(_write_scratch_tree(workspace))
-            os.makedirs(os.path.dirname(notes_path), exist_ok=True)
-            with open(notes_path, "w", encoding="utf-8") as f:
-                f.write(VALID_NOTES)
+@pytest.fixture
+def scratch_harness(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> _ScratchHarness:
+    return _ScratchHarness(tmp_path, monkeypatch)
 
-        code, _stdout, stderr = self.run_executor(turn, returncode=0)
-        self.assertEqual(code, 0, stderr)
-        branch = self.exec_branch()
-        committed_tree = set(self.git(self.workspace, "ls-tree", "-r", "--name-only", branch).splitlines())
-        self.assertIn("src/codebase.py", committed_tree)
-        for scratch in scratch_paths:
-            self.assertNotIn(scratch, committed_tree)
-            self.assertIn(scratch, stderr)
-        self.assertIn("Skipping sidecar scratch path(s) from Stage 3 commit:", stderr)
 
-    def test_completion_commit_does_not_readd_scratch_after_agent_removed_earlier_commit(self) -> None:
-        """If the sidecar writes new untracked scratch files after an agent step commit, completion skips them."""
-        scratch_paths: list[str] = []
+def test_completion_commit_excludes_untracked_sidecar_scratch_and_logs_skipped_paths(
+    scratch_harness: _ScratchHarness,
+) -> None:
+    scratch_paths: list[str] = []
 
-        def turn(workspace: str, notes_path: str) -> None:
-            with open(os.path.join(workspace, "src/codebase.py"), "a", encoding="utf-8") as f:
-                f.write("def step_one(): return 1\n")
-            self.git(workspace, "add", "src/codebase.py")
-            self.git(workspace, "commit", "-q", "-m", "Step 1")
-            scratch_paths.extend(_write_scratch_tree(workspace))
-            os.makedirs(os.path.dirname(notes_path), exist_ok=True)
-            with open(notes_path, "w", encoding="utf-8") as f:
-                f.write(VALID_NOTES)
+    def turn(workspace: str, notes_path: str) -> None:
+        with open(os.path.join(workspace, "src/codebase.py"), "a", encoding="utf-8") as f:
+            f.write("def feature(): return 42\n")
+        scratch_paths.extend(_write_scratch_tree(workspace))
+        os.makedirs(os.path.dirname(notes_path), exist_ok=True)
+        with open(notes_path, "w", encoding="utf-8") as f:
+            f.write(VALID_NOTES)
 
-        code, _stdout, stderr = self.run_executor(turn, returncode=0)
-        self.assertEqual(code, 0, stderr)
-        branch = self.exec_branch()
-        committed_tree = set(self.git(self.workspace, "ls-tree", "-r", "--name-only", branch).splitlines())
-        for scratch in scratch_paths:
-            self.assertNotIn(scratch, committed_tree)
-            self.assertIn(scratch, stderr)
+    code, _stdout, stderr = scratch_harness.run_executor(turn, returncode=0)
+    assert code == 0, stderr
+    branch = scratch_harness.exec_branch()
+    committed_tree = set(
+        scratch_harness.git(scratch_harness.workspace, "ls-tree", "-r", "--name-only", branch).splitlines()
+    )
+    assert "src/codebase.py" in committed_tree
+    for scratch in scratch_paths:
+        assert scratch not in committed_tree
+        assert scratch in stderr
+    assert "Skipping sidecar scratch path(s) from Stage 3 commit:" in stderr
 
-    def test_failed_run_partial_work_commit_excludes_sidecar_scratch_and_logs_skipped_paths(self) -> None:
-        scratch_paths: list[str] = []
 
-        def turn(workspace: str, notes_path: str) -> None:
-            with open(os.path.join(workspace, "src/codebase.py"), "a", encoding="utf-8") as f:
-                f.write("def partial_feature(): return 0\n")
-            scratch_paths.extend(_write_scratch_tree(workspace))
-            os.makedirs(os.path.dirname(notes_path), exist_ok=True)
-            with open(notes_path, "w", encoding="utf-8") as f:
-                f.write(VALID_NOTES)
+def test_completion_commit_does_not_readd_scratch_after_agent_removed_earlier_commit(
+    scratch_harness: _ScratchHarness,
+) -> None:
+    scratch_paths: list[str] = []
 
-        code, _stdout, stderr = self.run_executor(
-            turn, breach=BudgetBreach("execute", "stage", 2700, 2700), returncode=-15
-        )
-        self.assertEqual(code, 1)
-        branch = self.exec_branch()
-        partial_commit = f"{branch}~1"
-        partial_files = set(self.git(self.workspace, "show", "--name-only", "--format=", partial_commit).splitlines())
-        self.assertEqual(partial_files, {"src/codebase.py"})
-        committed_tree = set(self.git(self.workspace, "ls-tree", "-r", "--name-only", branch).splitlines())
-        for scratch in scratch_paths:
-            self.assertNotIn(scratch, committed_tree)
-            self.assertIn(scratch, stderr)
-        self.assertIn("Skipping sidecar scratch path(s) from Stage 3 commit:", stderr)
+    def turn(workspace: str, notes_path: str) -> None:
+        with open(os.path.join(workspace, "src/codebase.py"), "a", encoding="utf-8") as f:
+            f.write("def step_one(): return 1\n")
+        scratch_harness.git(workspace, "add", "src/codebase.py")
+        scratch_harness.git(workspace, "commit", "-q", "-m", "Step 1")
+        scratch_paths.extend(_write_scratch_tree(workspace))
+        os.makedirs(os.path.dirname(notes_path), exist_ok=True)
+        with open(notes_path, "w", encoding="utf-8") as f:
+            f.write(VALID_NOTES)
 
-    def test_host_interrupted_salvage_with_only_scratch_files_makes_no_commit_and_logs_skipped(self) -> None:
-        workspace = os.path.join(self.root, "workspace-host-salvage")
-        self.git(self.root, "clone", "-q", "--branch", self.PLAN, self.bare, workspace)
-        for key, val in (("user.email", "t@holon.com"), ("user.name", "T"), ("commit.gpgsign", "false")):
-            self.git(workspace, "config", key, val)
-        exec_branch = "I-456/P-123/E-999-ANA-G4A/_"
-        self.git(workspace, "checkout", "-q", "-b", exec_branch)
-        head_before = self.git(workspace, "rev-parse", "HEAD").strip()
+    code, _stdout, stderr = scratch_harness.run_executor(turn, returncode=0)
+    assert code == 0, stderr
+    branch = scratch_harness.exec_branch()
+    committed_tree = set(
+        scratch_harness.git(scratch_harness.workspace, "ls-tree", "-r", "--name-only", branch).splitlines()
+    )
+    for scratch in scratch_paths:
+        assert scratch not in committed_tree
+        assert scratch in stderr
 
-        scratch_paths = _write_scratch_tree(workspace)
-        self.assertEqual(leftover_paths(workspace), [])
 
-        ctx = FlowContext(
-            repo_dir=workspace,
-            plan_branch=self.PLAN,
-            intent_data={"slug": "intent-456"},
-            agent="antigravity-agent",
-            model="gemini-4-argon",
-        )
-        result = salvage_leftovers(ctx, "I-456/P-123")
-        self.assertIsNone(result.sha)
-        self.assertEqual(self.git(workspace, "rev-parse", "HEAD").strip(), head_before)
-        joined_logs = "\n".join(ctx.logs)
-        for scratch in scratch_paths:
-            self.assertIn(scratch, joined_logs)
+def test_failed_run_partial_work_commit_excludes_sidecar_scratch_and_logs_skipped_paths(
+    scratch_harness: _ScratchHarness,
+) -> None:
+    scratch_paths: list[str] = []
+
+    def turn(workspace: str, notes_path: str) -> None:
+        with open(os.path.join(workspace, "src/codebase.py"), "a", encoding="utf-8") as f:
+            f.write("def partial_feature(): return 0\n")
+        scratch_paths.extend(_write_scratch_tree(workspace))
+        os.makedirs(os.path.dirname(notes_path), exist_ok=True)
+        with open(notes_path, "w", encoding="utf-8") as f:
+            f.write(VALID_NOTES)
+
+    code, _stdout, stderr = scratch_harness.run_executor(
+        turn, breach=BudgetBreach("execute", "stage", 2700, 2700), returncode=-15
+    )
+    assert code == 1
+    branch = scratch_harness.exec_branch()
+    partial_commit = f"{branch}~1"
+    partial_files = set(
+        scratch_harness.git(scratch_harness.workspace, "show", "--name-only", "--format=", partial_commit).splitlines()
+    )
+    assert partial_files == {"src/codebase.py"}
+    committed_tree = set(
+        scratch_harness.git(scratch_harness.workspace, "ls-tree", "-r", "--name-only", branch).splitlines()
+    )
+    for scratch in scratch_paths:
+        assert scratch not in committed_tree
+        assert scratch in stderr
+    assert "Skipping sidecar scratch path(s) from Stage 3 commit:" in stderr
+
+
+def test_host_interrupted_salvage_with_only_scratch_files_makes_no_commit_and_logs_skipped(
+    scratch_harness: _ScratchHarness,
+) -> None:
+    workspace = os.path.join(scratch_harness.root, "workspace-host-salvage")
+    scratch_harness.git(scratch_harness.root, "clone", "-q", "--branch", PLAN_BRANCH, scratch_harness.bare, workspace)
+    for key, val in (("user.email", "t@holon.com"), ("user.name", "T"), ("commit.gpgsign", "false")):
+        scratch_harness.git(workspace, "config", key, val)
+    exec_branch = "I-456/P-123/E-999-ANA-G4A/_"
+    scratch_harness.git(workspace, "checkout", "-q", "-b", exec_branch)
+    head_before = scratch_harness.git(workspace, "rev-parse", "HEAD").strip()
+
+    scratch_paths = _write_scratch_tree(workspace)
+    assert leftover_paths(workspace) == []
+
+    ctx = FlowContext(
+        repo_dir=workspace,
+        plan_branch=PLAN_BRANCH,
+        intent_data={"slug": "intent-456"},
+        agent="antigravity-agent",
+        model="gemini-4-argon",
+    )
+    result = salvage_leftovers(ctx, "I-456/P-123")
+    assert result.sha is None
+    assert scratch_harness.git(workspace, "rev-parse", "HEAD").strip() == head_before
+    joined_logs = "\n".join(ctx.logs)
+    for scratch in scratch_paths:
+        assert scratch in joined_logs

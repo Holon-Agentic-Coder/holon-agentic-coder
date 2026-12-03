@@ -99,69 +99,14 @@ def _run_review_stage_body(context: FlowContext, on_branch: list[str]) -> StageR
         context.log(err)
         return StageResult(stage=FlowStage.REVIEW, status=StageStatus.FAILED, start_time=start_time, error=err)
 
-    repo_dir = context.target_worktree
-    if not context.dry_run:
-        checkout_err = _checkout_execution_branch(context)
-        if checkout_err:
-            return _stage_failure(
-                context,
-                FlowStage.REVIEW,
-                start_time,
-                f"Review stage failed: could not check out execution branch '{context.execution_branch}' "
-                f"before the review loop: {checkout_err}",
-            )
-        on_branch.append(context.execution_branch)
-        if sync_failure := at_stage_boundary(context, FlowStage.REVIEW, SyncBoundary.STAGE_START):
-            return sync_failure
+    if prep_failure := _prepare_review_worktree(context, start_time, on_branch):
+        return prep_failure
 
     exec_result = context.stage_results.get("execute")
-
-    # Consult review heuristics
-    review_consulted_ids: list[str] = []
-    try:
-        db_path = os.path.join(repo_dir, "holon-knowledge/.index/action_index.db")
-        if os.path.exists(db_path):
-            consult_engine = ConsultEngine(project_db_path=db_path)
-            consult_res = consult_engine.consult_records(
-                any_labels=["review", "pr_review", "code_review"],
-                top_k=6,
-                max_tokens=1200,
-            )
-            review_consulted_ids = consult_res.consulted_ids
-            if review_consulted_ids:
-                context.log(f"Consulted {len(review_consulted_ids)} review heuristics: {review_consulted_ids}")
-    except Exception as e:
-        logger.debug("Non-fatal consult in review stage: %s", e)
-
+    review_consulted_ids = _consult_review_heuristics(context)
     test_pass_rate, exit_code = _test_evidence(exec_result)
-
-    diff_summary = {"files_changed": 0, "insertions": 0, "deletions": 0}
-    if not context.dry_run and context.plan_branch:
-        is_git = run_git(["rev-parse", "--is-inside-work-tree"], cwd=repo_dir, check=False).returncode == 0
-        branches = (context.plan_branch, context.execution_branch or "")
-        revs = [qualify_branch_revision(repo_dir, b, run=run_git) for b in branches] if is_git else [None]
-        if all(revs):  # an unresolvable branch keeps the zero summary instead of parsing a git error
-            stat_res = run_git(["diff", "--numstat", *revision_args(*revs)], cwd=repo_dir, check=False)
-            files_changed = 0
-            insertions = 0
-            deletions = 0
-            for ins, dels, file_path in parse_numstat(stat_res.stdout):
-                if is_metadata_path(file_path):
-                    continue
-                files_changed += 1
-                insertions += max(ins, 0)
-                deletions += max(dels, 0)
-            diff_summary = {
-                "files_changed": files_changed,
-                "insertions": insertions,
-                "deletions": deletions,
-            }
-
-    # One adapter for the whole stage: every PR, CI, mergeability and posting call of the loop goes through it.
-    github = GitHubAdapter(context.target_worktree, review_proxy_env(context))
-    loop_res, step_downs = _review_loop_with_step_down(context, github)
-    for line in render_accounting_lines(accounting_of(loop_res)):
-        context.log(f"[Review Loop]{line}")
+    diff_summary = _compute_diff_summary(context)
+    loop_res, step_downs = _review_loop_with_step_down(context)
     # The payload reports the engine's configured budget, not the remaining passes of this run.
     consensus_info = {**loop_res.get("consensus", {}), "max_review_iterations": context.max_review_iterations}
 
@@ -305,14 +250,77 @@ def _run_review_stage_body(context: FlowContext, on_branch: list[str]) -> StageR
     return outcome
 
 
-def _review_loop_with_step_down(
-    context: FlowContext, github: GitHubAdapter
-) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+def _prepare_review_worktree(
+    context: FlowContext, start_time: str, on_branch: list[str]
+) -> StageResult | None:
+    if context.dry_run:
+        return None
+    checkout_err = _checkout_execution_branch(context)
+    if checkout_err:
+        return _stage_failure(
+            context,
+            FlowStage.REVIEW,
+            start_time,
+            f"Review stage failed: could not check out execution branch '{context.execution_branch}' "
+            f"before the review loop: {checkout_err}",
+        )
+    on_branch.append(context.execution_branch)
+    return at_stage_boundary(context, FlowStage.REVIEW, SyncBoundary.STAGE_START)
+
+
+def _consult_review_heuristics(context: FlowContext) -> list[str]:
+    db_path = os.path.join(context.target_worktree, "holon-knowledge/.index/action_index.db")
+    if not os.path.exists(db_path):
+        return []
+    try:
+        consult_res = ConsultEngine(project_db_path=db_path).consult_records(
+            any_labels=["review", "pr_review", "code_review"],
+            top_k=6,
+            max_tokens=1200,
+        )
+        consulted_ids = consult_res.consulted_ids
+        if consulted_ids:
+            context.log(f"Consulted {len(consulted_ids)} review heuristics: {consulted_ids}")
+        return consulted_ids
+    except Exception as e:
+        logger.debug("Non-fatal consult in review stage: %s", e)
+        return []
+
+
+def _compute_diff_summary(context: FlowContext) -> dict[str, int]:
+    zero_summary = {"files_changed": 0, "insertions": 0, "deletions": 0}
+    if context.dry_run or not context.plan_branch:
+        return zero_summary
+    repo_dir = context.target_worktree
+    if run_git(["rev-parse", "--is-inside-work-tree"], cwd=repo_dir, check=False).returncode != 0:
+        return zero_summary
+    branches = (context.plan_branch, context.execution_branch or "")
+    revs = [qualify_branch_revision(repo_dir, branch, run=run_git) for branch in branches]
+    if not all(revs):
+        # why: an unresolvable branch keeps the zero summary instead of parsing a git error.
+        return zero_summary
+    stat_res = run_git(["diff", "--numstat", *revision_args(*revs)], cwd=repo_dir, check=False)
+    files_changed = 0
+    insertions = 0
+    deletions = 0
+    for ins, dels, file_path in parse_numstat(stat_res.stdout):
+        if is_metadata_path(file_path):
+            continue
+        files_changed += 1
+        insertions += max(ins, 0)
+        deletions += max(dels, 0)
+    return {"files_changed": files_changed, "insertions": insertions, "deletions": deletions}
+
+
+def _review_loop_with_step_down(context: FlowContext) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    github = GitHubAdapter(context.target_worktree, review_proxy_env(context))
     loop_res = _run_engine_review_loop(context, github=github)
     step_downs: list[dict[str, Any]] = []
     while _quota_retry_allowed(context, loop_res) and (step_down := _review_step_down(context, loop_res)):
         step_downs.append(step_down)
         loop_res = _run_engine_review_loop(context, github=github)
+    for line in render_accounting_lines(accounting_of(loop_res)):
+        context.log(f"[Review Loop]{line}")
     return loop_res, step_downs
 
 

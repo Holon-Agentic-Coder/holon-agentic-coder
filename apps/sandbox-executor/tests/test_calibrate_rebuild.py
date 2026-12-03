@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
 
 import pytest
 from sandbox_executor.cli.commands.flow import _report_flow_summary
@@ -227,9 +226,11 @@ def test_flow_summary_names_the_calibrated_head(
     )
 
 
-def test_failed_publish_does_not_report_a_calibrated_head(repos_ahead: SimpleNamespace) -> None:
-    with patch("sandbox_executor.flow.stages.calibrate.publish_calibration", return_value=False):
-        _, result = run_stage(repos_ahead)
+def test_failed_publish_does_not_report_a_calibrated_head(
+    repos_ahead: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("sandbox_executor.flow.stages.calibrate.publish_calibration", lambda *_args, **_kwargs: False)
+    _, result = run_stage(repos_ahead)
     assert result.payload["calibrated_head"] is None
 
 

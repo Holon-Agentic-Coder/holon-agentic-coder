@@ -4,7 +4,6 @@ import pathlib
 import re
 import shutil
 import subprocess
-from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -80,17 +79,19 @@ class TestContainerImageInspection:
     """Unit and mock tests verifying container image inspect properties for non-root execution."""
 
     @pytest.mark.parametrize("target", AGENT_TARGETS)
-    def test_image_inspect_configuration_user_and_binary_path(self, target: str):
-        """Verify container image configuration specifies non-root user holon and standard binary path."""
+    def test_image_inspect_configuration_user_and_binary_path(self, target: str, monkeypatch: pytest.MonkeyPatch):
         fake_inspect_output = '[{"Config": {"User": "holon", "Env": ["PATH=/home/holon/.local/bin:/usr/bin:/bin"]}}]'
-        with patch("subprocess.run") as mock_run:
-            mock_run.return_value = MagicMock(returncode=0, stdout=fake_inspect_output, stderr="")
+        monkeypatch.setattr(
+            subprocess,
+            "run",
+            lambda cmd, **_kwargs: subprocess.CompletedProcess(cmd, 0, stdout=fake_inspect_output, stderr=""),
+        )
 
-            cmd = ["docker", "image", "inspect", f"holon/{target}:latest"]
-            res = subprocess.run(cmd, capture_output=True, text=True, check=False)
-            assert res.returncode == 0
-            assert "holon" in res.stdout
-            assert "/usr/bin" in res.stdout
+        cmd = ["docker", "image", "inspect", f"holon/{target}:latest"]
+        res = subprocess.run(cmd, capture_output=True, text=True, check=False)
+        assert res.returncode == 0
+        assert "holon" in res.stdout
+        assert "/usr/bin" in res.stdout
 
 
 class TestContainerExecutionNonRoot:

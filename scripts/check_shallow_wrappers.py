@@ -5,14 +5,20 @@ import argparse
 import ast
 import json
 import sys
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_SCAN_ROOT = REPO_ROOT / "apps" / "sandbox-executor" / "src" / "sandbox_executor"
+DEFAULT_SCAN_ROOTS = (
+    REPO_ROOT / "apps" / "sandbox-executor" / "src",
+    REPO_ROOT / "scripts",
+    REPO_ROOT / "integration_test",
+)
 MAX_WRAPPER_LINES = 5
-DEFAULT_MAX_WRAPPER_COUNT = 298
-DEFAULT_MAX_WRAPPER_RATIO = 0.0884
+DEFAULT_MAX_WRAPPER_COUNT = 332
+DEFAULT_MAX_WRAPPER_RATIO = 0.0850
 
 _EXCLUDED_DECORATORS = frozenset(
     {
@@ -97,10 +103,6 @@ def _dotted_name(expr: ast.expr) -> str:
     return ""
 
 
-def _has_excluded_decorator(node: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
-    return any(_dotted_name(decorator) in _EXCLUDED_DECORATORS for decorator in node.decorator_list)
-
-
 def _strip_docstring(body: list[ast.stmt]) -> list[ast.stmt]:
     if (
         body
@@ -136,7 +138,9 @@ def _is_expr_call_statement(stmt: ast.Expr) -> bool:
 
 
 def _is_shallow_wrapper(node: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
-    if node.end_lineno is None or _has_excluded_decorator(node):
+    if node.end_lineno is None or any(
+        _dotted_name(decorator) in _EXCLUDED_DECORATORS for decorator in node.decorator_list
+    ):
         return False
     line_count = node.end_lineno - node.lineno + 1
     if not 1 <= line_count <= MAX_WRAPPER_LINES:
@@ -194,12 +198,56 @@ def scan_directory(root: Path) -> tuple[int, int, tuple[WrapperFinding, ...]]:
     return len(files), total_functions, tuple(all_findings)
 
 
+def _validate_root(root: Path, *, skip_missing: bool) -> bool:
+    if not root.exists():
+        if skip_missing:
+            return False
+        raise FileNotFoundError(f"Scan root does not exist: {root}")
+    if not root.is_dir():
+        raise NotADirectoryError(f"Scan root is not a directory: {root}")
+    return True
+
+
+def scan_directories(
+    roots: Sequence[Path],
+    *,
+    base_root: Path | None = None,
+    skip_missing: bool = False,
+) -> tuple[int, int, tuple[WrapperFinding, ...]]:
+    seen_files: set[Path] = set()
+    files_scanned = 0
+    total_functions = 0
+    all_findings: list[WrapperFinding] = []
+    for root in roots:
+        if not _validate_root(root, skip_missing=skip_missing):
+            continue
+        for path in sorted(candidate for candidate in root.rglob("*.py") if candidate.is_file()):
+            resolved = path.resolve()
+            if resolved in seen_files:
+                continue
+            seen_files.add(resolved)
+            rel_base = base_root if base_root is not None and path.is_relative_to(base_root) else root
+            file_functions, file_findings = scan_file(path, rel_base)
+            files_scanned += 1
+            total_functions += file_functions
+            all_findings.extend(file_findings)
+    return files_scanned, total_functions, tuple(all_findings)
+
+
 def evaluate_ratchet(
-    root: Path,
+    root: Path | Sequence[Path],
     max_count: int = DEFAULT_MAX_WRAPPER_COUNT,
     max_ratio: float = DEFAULT_MAX_WRAPPER_RATIO,
+    *,
+    base_root: Path | None = None,
+    skip_missing: bool = False,
 ) -> RatchetReport:
-    files_scanned, total_functions, wrappers = scan_directory(root)
+    if isinstance(root, Path):
+        files_scanned, total_functions, wrappers = scan_directory(root)
+    else:
+        files_scanned, total_functions, wrappers = scan_directories(
+            root, base_root=base_root, skip_missing=skip_missing
+        )
     return RatchetReport(
         files_scanned=files_scanned,
         total_functions=total_functions,
@@ -211,7 +259,7 @@ def evaluate_ratchet(
 
 def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Enforce the shallow pass-through wrapper ratchet.")
-    parser.add_argument("--root", type=Path, default=DEFAULT_SCAN_ROOT)
+    parser.add_argument("--root", action="append", type=Path, default=None)
     parser.add_argument("--max-count", type=int, default=DEFAULT_MAX_WRAPPER_COUNT)
     parser.add_argument("--max-ratio", type=float, default=DEFAULT_MAX_WRAPPER_RATIO)
     parser.add_argument("--json", action="store_true", dest="as_json")
@@ -232,15 +280,49 @@ def _emit_failure(report: RatchetReport) -> None:
         )
 
 
-def main(argv: list[str] | None = None) -> int:
-    args = _parse_args(argv)
-    if not args.root.is_dir():
+def _resolve_cli_target(
+    roots: list[Path] | None,
+) -> tuple[Path | Sequence[Path], Path | None, bool] | None:
+    if roots is not None:
+        invalid = next((root for root in roots if not root.is_dir()), None)
+        if invalid is not None:
+            print(
+                f"Shallow wrapper ratchet error: scan root does not exist or is not a directory: {invalid}",
+                file=sys.stderr,
+            )
+            return None
+        target: Path | Sequence[Path] = roots[0] if len(roots) == 1 else tuple(roots)
+        return target, None, False
+    existing = [root for root in DEFAULT_SCAN_ROOTS if root.exists()]
+    if not existing:
         print(
-            f"Shallow wrapper ratchet error: scan root does not exist or is not a directory: {args.root}",
+            f"Shallow wrapper ratchet error: no default scan roots exist: {DEFAULT_SCAN_ROOTS}",
             file=sys.stderr,
         )
+        return None
+    invalid = next((root for root in existing if not root.is_dir()), None)
+    if invalid is not None:
+        print(
+            f"Shallow wrapper ratchet error: scan root does not exist or is not a directory: {invalid}",
+            file=sys.stderr,
+        )
+        return None
+    return DEFAULT_SCAN_ROOTS, REPO_ROOT, True
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = _parse_args(argv)
+    resolved = _resolve_cli_target(args.root)
+    if resolved is None:
         return 1
-    report = evaluate_ratchet(args.root, max_count=args.max_count, max_ratio=args.max_ratio)
+    target, base_root, skip_missing = resolved
+    report = evaluate_ratchet(
+        target,
+        max_count=args.max_count,
+        max_ratio=args.max_ratio,
+        base_root=base_root,
+        skip_missing=skip_missing,
+    )
     if args.as_json:
         print(json.dumps(report.to_dict(), indent=2))
         return 0 if report.passed else 1

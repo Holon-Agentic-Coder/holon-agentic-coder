@@ -16,6 +16,9 @@ from typing import Any
 from sandbox_executor import claude_token_migration, local_llm, preflight_cooldown, preflight_image_commit
 from sandbox_executor.agent_defaults import AGENT_IMAGE_MAPPING, normalise_agent_id
 from sandbox_executor.claude_credential import pin_claude_credential, resolve_claude_credential_with_lookup
+from sandbox_executor.config_env_keys import PREFLIGHT_DEFAULT_TIMEOUT_SECONDS as DEFAULT_TIMEOUT_SECONDS
+from sandbox_executor.config_env_keys import PREFLIGHT_SKIP_ENV_VAR as SKIP_ENV_VAR
+from sandbox_executor.config_env_keys import PREFLIGHT_TIMEOUT_ENV_VAR as TIMEOUT_ENV_VAR
 from sandbox_executor.preflight_model_error import is_model_error
 from sandbox_executor.preflight_result import PreflightResult, PreflightStatus, redact_output
 from sandbox_executor.preflight_secret_args import reference_secret_args
@@ -24,12 +27,9 @@ logger = logging.getLogger(__name__)
 
 PROBE_PROMPT = "Reply with the single word OK."
 _EXPECTED_REPLY_RE = re.compile(r"^\s*OK[.!]?\s*$", re.MULTILINE | re.IGNORECASE)
-DEFAULT_TIMEOUT_SECONDS = 60.0
-TIMEOUT_ENV_VAR = "HOLON_PREFLIGHT_TIMEOUT"
 CLEANUP_TIMEOUT_SECONDS = 10.0
 DEFAULT_MAX_ATTEMPTS = 3
 DEFAULT_RETRY_DELAY_SECONDS = 2.0
-SKIP_ENV_VAR = "HOLON_SKIP_PREFLIGHT"
 _EXCERPT_CHARS = 800
 _TRUTHY_ENV_VALUES = ("1", "true", "yes", "on")
 _OSS_MODE_TRUTHY_VALUES = ("true", "1")
@@ -42,13 +42,11 @@ _STALE_IMAGE_HINT = (
     "or pass --skip-preflight (HOLON_SKIP_PREFLIGHT=1) to launch anyway."
 )
 
-
 _DECISIVE_TIMEOUT_STATUSES = (
     PreflightStatus.QUOTA_EXHAUSTED,
     PreflightStatus.NOT_LOGGED_IN,
     PreflightStatus.EXPIRED_KEY,
 )
-
 
 _PATTERNS: tuple[tuple[PreflightStatus, re.Pattern[str]], ...] = (
     (

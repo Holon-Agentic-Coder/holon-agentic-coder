@@ -46,8 +46,8 @@ def main(argv: list[str] | None = None) -> int:
             "timestamp": now,
         }
         record_file.write_text(json.dumps(record_data, indent=2), encoding="utf-8")
-    except OSError:
-        pass
+    except OSError as exc:
+        print(f"Warning: failed to write {record_file}: {exc}", file=sys.stderr)
 
     if not passed:
         print(f"::error::CI runtime budget exceeded: {elapsed:.1f}s > {args.max_seconds:.1f}s")

@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
+import shutil
 from pathlib import Path
-from unittest.mock import MagicMock, patch
 
 import pytest
 from sandbox_executor.ledger import read_merged_rows
@@ -123,11 +123,14 @@ def test_report_review_outcome_none_prints_nothing(capsys: pytest.CaptureFixture
     assert capsys.readouterr().out == ""
 
 
-def test_resolver_rejected_find_ci_survives_ledger_commit_on_next_iteration(tmp_path: Path, monkeypatch) -> None:
-    """Loop-authored executions.jsonl commits between iterations must not invalidate accept_resolver_evidence."""
+def test_resolver_rejected_find_ci_survives_ledger_commit_on_next_iteration(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from sandbox_executor import review_target
     from sandbox_executor.entrypoint.test_measurement import TestMeasurement
     from sandbox_executor.flow import FlowContext, FlowStage, StageResult, StageStatus, run_review_loop
     from sandbox_executor.flow.review import local_tests
+    from sandbox_executor.flow.review import loop as review_loop_mod
     from sandbox_executor.git import run_git as real_run_git
     from sandbox_executor.review_target import DiffVerdict, ReviewTarget
 
@@ -139,8 +142,13 @@ def test_resolver_rejected_find_ci_survives_ledger_commit_on_next_iteration(tmp_
     initial_sha = _git(work, "rev-parse", "HEAD")
 
     monkeypatch.setattr(local_tests, "run_git", real_run_git)
-    measure = MagicMock(return_value=TestMeasurement(1.0, 10, 0, 0, 0, None, ""))
-    monkeypatch.setattr(local_tests, "run_measurement", measure)
+    measure_calls: list[tuple] = []
+
+    def fake_measurement(*args, **kwargs):
+        measure_calls.append((args, kwargs))
+        return TestMeasurement(1.0, 10, 0, 0, 0, None, "")
+
+    monkeypatch.setattr(local_tests, "run_measurement", fake_measurement)
 
     ctx = FlowContext(repo_dir=str(work), execution_branch=EXEC_TARGET, token_reduce=False)
     ctx.stage_results["execute"] = StageResult(
@@ -164,26 +172,23 @@ def test_resolver_rejected_find_ci_survives_ledger_commit_on_next_iteration(tmp_
         }
 
     target_obj = ReviewTarget(raw=EXEC_TARGET, head_branch=EXEC_TARGET, head_sha=initial_sha)
-    with (
-        patch("sandbox_executor.flow.review.loop._resolve_reviewed_target", return_value=(target_obj, None)),
-        patch("sandbox_executor.review_target.verify_review_diff", return_value=(DiffVerdict.VERIFIED, "1 file")),
-        patch("shutil.which", return_value=None),
-    ):
-        # A clean PR with no GitHub checks reported, so CI falls back to local tests.
-        res = run_review_loop(
-            ctx,
-            target=EXEC_TARGET,
-            max_iterations=3,
-            ensemble_size=3,
-            auto_pr=False,
-            run_resolver_fn=fake_resolver,
-            github=FakeGitHub(standing_view=merge_view()),
-        )
+    monkeypatch.setattr(review_loop_mod, "_resolve_reviewed_target", lambda *_args, **_kwargs: (target_obj, None))
+    monkeypatch.setattr(review_target, "verify_review_diff", lambda *_args, **_kwargs: (DiffVerdict.VERIFIED, "1 file"))
+    monkeypatch.setattr(shutil, "which", lambda *_args, **_kwargs: None)
+    res = run_review_loop(
+        ctx,
+        target=EXEC_TARGET,
+        max_iterations=3,
+        ensemble_size=3,
+        auto_pr=False,
+        run_resolver_fn=fake_resolver,
+        github=FakeGitHub(standing_view=merge_view()),
+    )
 
     commits = ledger_commits(work)
     assert len(commits) == 2
     assert commits[1] != initial_sha
-    measure.assert_called_once()
+    assert len(measure_calls) == 1
     assert res["consensus"]["approved"] is True
     assert res["total_iterations"] == 2
     assert res["ci_checks"]["test_source"] == "resolver_evidence"

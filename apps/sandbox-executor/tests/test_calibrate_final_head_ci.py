@@ -7,8 +7,8 @@ import json
 import subprocess
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import MagicMock, patch
 
+import pytest
 from sandbox_executor.flow import FlowContext, FlowStage, StageResult, StageStatus
 from sandbox_executor.flow.calibrate_target_sync import sync_before_calibration
 from sandbox_executor.flow.github import ci_final_head
@@ -141,10 +141,10 @@ def test_pending_past_budget_is_unknown_not_success(tmp_path: Path) -> None:
     assert record["ci_wait"]["state"] == "pending"
 
 
-def test_local_tests_source_is_unknown(tmp_path: Path) -> None:
+def test_local_tests_source_is_unknown(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     fakes = Fakes(_status([_check("local_tests", "pass")], source="local_tests"))
-    with patch.object(ci_final_head, "_wait_for_ci_registration"):
-        assert _run(tmp_path, fakes)["state"] == "unknown"
+    monkeypatch.setattr(ci_final_head, "_wait_for_ci_registration", lambda *_a, **_kw: None)
+    assert _run(tmp_path, fakes)["state"] == "unknown"
 
 
 def test_dry_run_and_skip_push_do_not_probe_or_wait(tmp_path: Path) -> None:
@@ -156,8 +156,11 @@ def test_dry_run_and_skip_push_do_not_probe_or_wait(tmp_path: Path) -> None:
 
 
 def test_probe_exception_is_unknown(tmp_path: Path) -> None:
+    def _boom() -> dict:
+        raise RuntimeError("boom")
+
     fakes = Fakes(_status([]))
-    fakes.probe = MagicMock(side_effect=RuntimeError("boom"))  # type: ignore[method-assign]
+    fakes.probe = _boom  # type: ignore[method-assign]
     record = _run(tmp_path, fakes)
     assert record["state"] == "unknown"
     assert "boom" in record["reason"]
@@ -169,8 +172,14 @@ def test_parse_run_id_and_gh_step_lookup() -> None:
     steps = [{"name": "s", "conclusion": "success"}, {"name": "CI Timing Gate (x)", "conclusion": "failure"}]
     job = {"name": "u", "steps": steps, "startedAt": "2026-01-01T00:00:00Z", "completedAt": "2026-01-01T00:06:00Z"}
     jobs = json.dumps({"jobs": [job]})
-    run = MagicMock(return_value=SimpleNamespace(returncode=0, stdout=jobs))
-    lookup = gh_detail_lookup("/tmp", {}, run)
+    should_fail = False
+
+    def _run(*_args, **_kwargs):
+        if should_fail:
+            raise OSError("no gh")
+        return SimpleNamespace(returncode=0, stdout=jobs)
+
+    lookup = gh_detail_lookup("/tmp", {}, _run)
     detail = lookup({"name": "u", "link": "https://x/actions/runs/7/job/1"})
     assert detail == {
         "name": "u",
@@ -179,46 +188,49 @@ def test_parse_run_id_and_gh_step_lookup() -> None:
         "timing_gate": True,
     }
     assert lookup({"name": "u", "link": "nope"}) is None
-    run.side_effect = OSError("no gh")
+    should_fail = True
     assert lookup({"name": "u", "link": "https://x/actions/runs/7/job/1"}) is None
 
 
-def _run_stage(tmp_path: Path, record: dict) -> object:
+def _run_stage(tmp_path: Path, record: dict, monkeypatch: pytest.MonkeyPatch) -> object:
     ctx = _ctx(tmp_path)
     ctx.target_worktree = str(tmp_path)
-    report = MagicMock(calibrated_branch=BRANCH + "calibrated")
-    report.to_dict.return_value = {}
+    report = SimpleNamespace(calibrated_branch=BRANCH + "calibrated", to_dict=lambda: {})
     ok = SimpleNamespace(returncode=0, stdout="", stderr="")
-    with (
-        approved_at_execution_head(ctx),
-        patch("sandbox_executor.flow.stages.calibrate._checkout_execution_branch", return_value=None),
-        patch("sandbox_executor.flow.stages.calibrate.sync_before_calibration", return_value=None),
-        patch("sandbox_executor.flow.stages.calibrate.run_calibrate", return_value=report),
-        patch("sandbox_executor.flow.stages.calibrate.run_git", return_value=ok),
-        patch("sandbox_executor.flow.calibrate_sync.run_git", return_value=ok),
-        patch("sandbox_executor.flow.stages.calibrate.check_final_head_ci", return_value=record),
-    ):
+    with approved_at_execution_head(ctx), monkeypatch.context() as mp:
+        mp.setattr("sandbox_executor.flow.stages.calibrate._checkout_execution_branch", lambda *_a, **_kw: None)
+        mp.setattr("sandbox_executor.flow.stages.calibrate.sync_before_calibration", lambda *_a, **_kw: None)
+        mp.setattr("sandbox_executor.flow.stages.calibrate.run_calibrate", lambda *_a, **_kw: report)
+        mp.setattr("sandbox_executor.flow.stages.calibrate.run_git", lambda *_a, **_kw: ok)
+        mp.setattr("sandbox_executor.flow.calibrate_sync.run_git", lambda *_a, **_kw: ok)
+        mp.setattr("sandbox_executor.flow.stages.calibrate.check_final_head_ci", lambda *_a, **_kw: record)
         return run_calibrate_stage(ctx)
 
 
-def test_stage_is_blocked_by_a_red_final_head_and_names_the_checks(tmp_path: Path) -> None:
+def test_stage_is_blocked_by_a_red_final_head_and_names_the_checks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     detail = _detail("macos-unit", [GATE])
     failed = {"state": "failed", "failed_checks": ["macos-unit"], "failed_details": [detail], "ci_wait": None}
-    result = _run_stage(tmp_path, failed)
+    result = _run_stage(tmp_path, failed, monkeypatch)
     assert result.status == StageStatus.FAILED
     assert "macos-unit (CI Timing Gate, 6.0 min)" in result.error
     assert result.payload["final_head_ci"] == failed
     assert result.payload["ci_verdict"]["verdict"] == "red"
 
 
-def test_stage_succeeds_on_a_green_final_head_after_the_push(tmp_path: Path) -> None:
-    result = _run_stage(tmp_path, {"state": "success", "failed_checks": [], "ci_wait": None})
+def test_stage_succeeds_on_a_green_final_head_after_the_push(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    result = _run_stage(tmp_path, {"state": "success", "failed_checks": [], "ci_wait": None}, monkeypatch)
     assert result.status == StageStatus.SUCCESS
     assert result.payload["ci_verdict"]["verdict"] == "green"
 
 
-def test_stage_with_unverified_ci_is_never_reported_merge_ready(tmp_path: Path) -> None:
-    result = _run_stage(tmp_path, {"state": "unknown", "failed_checks": [], "reason": "pending", "ci_wait": None})
+def test_stage_with_unverified_ci_is_never_reported_merge_ready(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    result = _run_stage(
+        tmp_path, {"state": "unknown", "failed_checks": [], "reason": "pending", "ci_wait": None}, monkeypatch
+    )
     report = result.payload["ci_verdict"]["report"]
     assert result.payload["ci_verdict"]["verdict"] == "unverified"
     assert "not verified" in report
@@ -299,7 +311,9 @@ def _approved_ctx(tmp_path: Path) -> FlowContext:
     return ctx
 
 
-def _run_gated_stage(tmp_path: Path, head: str, conclusion: str) -> tuple[FlowContext, object, MagicMock, list[str]]:
+def _run_gated_stage(
+    tmp_path: Path, head: str, conclusion: str, monkeypatch: pytest.MonkeyPatch
+) -> tuple[FlowContext, object, list[tuple[tuple, dict]], list[str]]:
     ctx = _approved_ctx(tmp_path)
     probed: list[str] = []
     comments: list[str] = []
@@ -316,42 +330,51 @@ def _run_gated_stage(tmp_path: Path, head: str, conclusion: str) -> tuple[FlowCo
         bookkeeping_move=lambda _a, _h: False,
         withdrawal=WithdrawalSeams(lister=lambda _pr: list(comments), poster=lambda _t, b: comments.append(b) or True),
     )
-    report = MagicMock(calibrated_branch=BRANCH + "calibrated")
-    report.to_dict.return_value = {}
+    report = SimpleNamespace(calibrated_branch=BRANCH + "calibrated", to_dict=lambda: {})
     ok = SimpleNamespace(returncode=0, stdout="", stderr="")
     green = {"state": "success", "failed_checks": [], "ci_wait": None}
-    publish = MagicMock(return_value=True)
-    with (
-        patch("sandbox_executor.flow.stages.calibrate._stage5_conflict_gate", return_value=None),
-        patch(
+    publish_calls: list[tuple[tuple, dict]] = []
+
+    def publish(*args, **kwargs) -> bool:
+        publish_calls.append((args, kwargs))
+        return True
+
+    with monkeypatch.context() as mp:
+        mp.setattr("sandbox_executor.flow.stages.calibrate._stage5_conflict_gate", lambda *_a, **_kw: None)
+        mp.setattr(
             "sandbox_executor.flow.stages.calibrate.stage5_merged_head_gate",
             functools.partial(stage5_merged_head_gate, seams=seams),
-        ),
-        patch("sandbox_executor.flow.stages.calibrate._checkout_execution_branch", return_value=None),
-        patch("sandbox_executor.flow.stages.calibrate.sync_before_calibration", return_value=None),
-        patch("sandbox_executor.flow.stages.calibrate.run_calibrate", return_value=report),
-        patch("sandbox_executor.flow.stages.calibrate.run_git", return_value=ok),
-        patch("sandbox_executor.flow.calibrate_sync.run_git", return_value=ok),
-        patch("sandbox_executor.flow.stages.calibrate.publish_calibration", publish),
-        patch("sandbox_executor.flow.stages.calibrate.check_final_head_ci", return_value=green),
-        patch("sandbox_executor.flow.stages.calibrate.reverify_and_report", return_value={"verdict": "green"}),
-    ):
+        )
+        mp.setattr("sandbox_executor.flow.stages.calibrate._checkout_execution_branch", lambda *_a, **_kw: None)
+        mp.setattr("sandbox_executor.flow.stages.calibrate.sync_before_calibration", lambda *_a, **_kw: None)
+        mp.setattr("sandbox_executor.flow.stages.calibrate.run_calibrate", lambda *_a, **_kw: report)
+        mp.setattr("sandbox_executor.flow.stages.calibrate.run_git", lambda *_a, **_kw: ok)
+        mp.setattr("sandbox_executor.flow.calibrate_sync.run_git", lambda *_a, **_kw: ok)
+        mp.setattr("sandbox_executor.flow.stages.calibrate.publish_calibration", publish)
+        mp.setattr("sandbox_executor.flow.stages.calibrate.check_final_head_ci", lambda *_a, **_kw: green)
+        mp.setattr(
+            "sandbox_executor.flow.stages.calibrate.reverify_and_report", lambda *_a, **_kw: {"verdict": "green"}
+        )
         result = run_calibrate_stage(ctx)
-    return ctx, result, publish, probed
+    return ctx, result, publish_calls, probed
 
 
-def test_an_unmerged_green_head_calibrates_as_before_without_an_extra_probe(tmp_path: Path) -> None:
-    ctx, result, publish, probed = _run_gated_stage(tmp_path, APPROVED, "failure")
+def test_an_unmerged_green_head_calibrates_as_before_without_an_extra_probe(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ctx, result, publish_calls, probed = _run_gated_stage(tmp_path, APPROVED, "failure", monkeypatch)
     assert result.status == StageStatus.SUCCESS
-    publish.assert_called_once()
+    assert len(publish_calls) == 1
     assert probed == []
     assert result.payload["merged_head_ci"]["state"] == "stage4"
     assert any(f"Stage 5 relies on Stage 4 CI for head {APPROVED}" in line for line in ctx.logs)
 
 
-def test_a_red_merged_head_pushes_no_calibration_and_asks_for_a_review_restart(tmp_path: Path) -> None:
-    ctx, result, publish, probed = _run_gated_stage(tmp_path, MERGED, "failure")
-    publish.assert_not_called()
+def test_a_red_merged_head_pushes_no_calibration_and_asks_for_a_review_restart(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ctx, result, publish_calls, probed = _run_gated_stage(tmp_path, MERGED, "failure", monkeypatch)
+    assert publish_calls == []
     assert probed == [MERGED]
     assert result.status == StageStatus.SKIPPED
     assert result.payload["review_restart"] is True
@@ -360,9 +383,11 @@ def test_a_red_merged_head_pushes_no_calibration_and_asks_for_a_review_restart(t
     assert ctx.review_iterations_done == 0
 
 
-def test_a_green_merged_head_is_calibrated_and_the_record_names_its_runs(tmp_path: Path) -> None:
-    ctx, result, publish, probed = _run_gated_stage(tmp_path, MERGED, "success")
-    publish.assert_called_once()
+def test_a_green_merged_head_is_calibrated_and_the_record_names_its_runs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ctx, result, publish_calls, probed = _run_gated_stage(tmp_path, MERGED, "success", monkeypatch)
+    assert len(publish_calls) == 1
     assert probed == [MERGED]
     assert result.status == StageStatus.SUCCESS
     record = result.payload["merged_head_ci"]
@@ -475,7 +500,9 @@ def _target_baseline(conclusion: str, pr_paths: tuple[str, ...] | None = None) -
     )
 
 
-def _calibrate_sync_under_baseline(tmp_path: Path, tmp_path_factory: object, conclusion: str) -> tuple:
+def _calibrate_sync_under_baseline(
+    tmp_path: Path, tmp_path_factory: object, conclusion: str, monkeypatch: pytest.MonkeyPatch
+) -> tuple:
     repos = flow_history_copy(tmp_path_factory, tmp_path, CODE_BASE, (CLEAN_TARGET_MOVE, FLOW_CODE))
     head, seams, gated = repos.shas[1], _target_baseline(conclusion), []
     ctx = FlowContext(
@@ -490,13 +517,12 @@ def _calibrate_sync_under_baseline(tmp_path: Path, tmp_path_factory: object, con
         gated.append(_rev_parse(repos.work, FLOW_BRANCH))
         return None, {}
 
-    with (
-        patch(
+    with monkeypatch.context() as mp:
+        mp.setattr(
             "sandbox_executor.flow.calibrate_target_sync.baseline_sync_refusal",
             lambda context, probe: baseline_sync_refusal(context, probe, seams),
-        ),
-        patch("sandbox_executor.flow.review_restart.stage5_merged_head_gate", merged_head_gate),
-    ):
+        )
+        mp.setattr("sandbox_executor.flow.review_restart.stage5_merged_head_gate", merged_head_gate)
         stopped = sync_before_calibration(ctx, "2026-11-24T00:00:00Z")
     return ctx, stopped, head, _rev_parse(repos.work, FLOW_BRANCH), gated
 
@@ -508,9 +534,11 @@ def _rev_parse(work: Path, ref: str) -> str:
 
 
 def test_a_red_target_is_not_merged_before_calibration_and_calibration_goes_on(
-    tmp_path: Path, tmp_path_factory: object
+    tmp_path: Path, tmp_path_factory: object, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    ctx, stopped, head, head_after, gated = _calibrate_sync_under_baseline(tmp_path, tmp_path_factory, "failure")
+    ctx, stopped, head, head_after, gated = _calibrate_sync_under_baseline(
+        tmp_path, tmp_path_factory, "failure", monkeypatch
+    )
     assert stopped is None and head_after == head and gated == []
     assert _rev_parse(Path(ctx.target_worktree), f"origin/{FLOW_BRANCH}") == head
     assert ctx.review_state["main_baseline"]["head_sha"] == head
@@ -518,22 +546,26 @@ def test_a_red_target_is_not_merged_before_calibration_and_calibration_goes_on(
     assert any("refused" in line and "main-baseline-failing" in line for line in ctx.logs)
 
 
-def test_a_green_target_is_merged_before_calibration_as_before(tmp_path: Path, tmp_path_factory: object) -> None:
-    ctx, stopped, head, head_after, gated = _calibrate_sync_under_baseline(tmp_path, tmp_path_factory, "success")
+def test_a_green_target_is_merged_before_calibration_as_before(
+    tmp_path: Path, tmp_path_factory: object, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ctx, stopped, head, head_after, gated = _calibrate_sync_under_baseline(
+        tmp_path, tmp_path_factory, "success", monkeypatch
+    )
     assert stopped is None and head_after != head and gated == [head_after]
     assert _rev_parse(Path(ctx.target_worktree), f"origin/{FLOW_BRANCH}") == head_after
     assert "main_baseline" not in ctx.review_state
 
 
-def test_an_inherited_red_merged_head_stops_calibration_and_keeps_the_consensus(tmp_path: Path) -> None:
+def test_an_inherited_red_merged_head_stops_calibration_and_keeps_the_consensus(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     seams = _target_baseline("failure", pr_paths=("pkg/own_change.py",))
-    with (
-        patch("sandbox_executor.flow.review.merged_head_routing.diff_gate_holds", return_value=True),
-        patch("sandbox_executor.flow.review.merged_head_routing.BaselineSeams", return_value=seams),
-    ):
-        ctx, result, publish, probed = _run_gated_stage(tmp_path, MERGED, "failure")
+    monkeypatch.setattr("sandbox_executor.flow.review.merged_head_routing.diff_gate_holds", lambda *_a, **_kw: True)
+    monkeypatch.setattr("sandbox_executor.flow.review.merged_head_routing.BaselineSeams", lambda *_a, **_kw: seams)
+    ctx, result, publish_calls, probed = _run_gated_stage(tmp_path, MERGED, "failure", monkeypatch)
     assert result.status == StageStatus.FAILED and probed == [MERGED]
-    publish.assert_not_called()
+    assert publish_calls == []
     assert result.payload["merged_head_ci"]["blocked_on"] == "main-baseline-failing"
     assert result.payload["merged_head_ci"]["main_baseline"]["failing_paths"] == ["docs/clean.md"]
     assert "review_restart" not in result.payload and "consensus_withdrawal" not in result.payload

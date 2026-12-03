@@ -80,8 +80,9 @@ def _proxy_port_reachable() -> bool:
             if hasattr(sock, "close"):
                 sock.close()
             return True
-        except (OSError, TimeoutError):
-            pass
+        except (OSError, TimeoutError) as exc:
+            logger.debug("Proxy port probe failed for %s:%s: %s", host_port[0], host_port[1], exc)
+            return False
     return False
 
 

@@ -6,7 +6,6 @@ import ast
 import json
 import sqlite3
 from pathlib import Path
-from unittest.mock import MagicMock
 
 from sandbox_executor.entrypoint.sync_conflict import record_sync_failure
 from sandbox_executor.knowledge import ActionIndexDatabase, append_action_event, reconcile_records
@@ -54,6 +53,14 @@ def _action(action_id: str) -> ActionRecord:
     )
 
 
+class _NoopGitRepo:
+    def add(self, paths: object, *, check: bool = True) -> None:
+        return None
+
+    def commit(self, message: str, *, check: bool = True) -> None:
+        return None
+
+
 def _drive_every_append_api(root: Path) -> None:
     ledger_dir = root / LEDGER_REL
     executions, plans, intents = (
@@ -67,7 +74,7 @@ def _drive_every_append_api(root: Path) -> None:
     with atomic_ledger_append(intents) as f:
         f.write(json.dumps({"branch": f"{INTENT}/_", "intent_id": INTENT}) + "\n")
     exec_entry = {"execution_id": "E-1", "plan_branch": f"{INTENT}/P-1/_", "status": "failure"}
-    record_sync_failure(MagicMock(), exec_entry, "E-1", str(ledger_dir), "network down")
+    record_sync_failure(_NoopGitRepo(), exec_entry, "E-1", str(ledger_dir), "network down")
 
 
 def test_every_append_api_leaves_canonical_bytes_unchanged(tmp_path: Path) -> None:

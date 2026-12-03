@@ -1,8 +1,8 @@
 """The claude runner's credential: keychain discovery, type mapping and its wiring into the container env."""
 
+import os
 import pathlib
 import stat
-from unittest.mock import patch
 
 import pytest
 from sandbox_executor import claude_credential, claude_keychain
@@ -160,7 +160,8 @@ def test_claude_runner_no_longer_requires_holon_agent_key_but_others_do():
 def test_claude_validation_ignores_holon_agent_key_and_names_the_keychain(home, monkeypatch, capsys):
     monkeypatch.setenv("HOLON_AGENT_KEY", make_probe("generic"))
     monkeypatch.setenv("HOLON_SECRET_BUNDLE_PATH", str(home / "absent.json"))
-    with patch("os.path.exists", return_value=False), pytest.raises(SystemExit):
+    monkeypatch.setattr(os.path, "exists", lambda _path: False)
+    with pytest.raises(SystemExit):
         get_runner("claude").validate()
     err = capsys.readouterr().err
     for command in claude_keychain.STORE_COMMANDS.values():
@@ -172,8 +173,8 @@ def test_claude_validation_ignores_holon_agent_key_and_names_the_keychain(home, 
 def test_claude_validation_passes_with_a_claude_variable(home, monkeypatch):
     monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", OAUTH_PREFIX + make_probe("x"))
     monkeypatch.setenv("HOLON_SECRET_BUNDLE_PATH", str(home / "absent.json"))
-    with patch("os.path.exists", return_value=False):
-        get_runner("claude").validate()
+    monkeypatch.setattr(os.path, "exists", lambda _path: False)
+    get_runner("claude").validate()
 
 
 def test_dispatcher_claude_branch_no_longer_maps_holon_agent_key():

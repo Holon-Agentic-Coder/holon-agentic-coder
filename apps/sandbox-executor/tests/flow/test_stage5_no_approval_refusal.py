@@ -4,13 +4,12 @@ import logging
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import MagicMock, patch
 
 import pytest
 from sandbox_executor.flow import FlowContext, FlowStage, StageResult, StageStatus
 from sandbox_executor.flow.review.merged_head_gate import MergedHeadSeams
 from sandbox_executor.flow.review_restart import NO_APPROVAL, stage5_merged_head_gate
-from sandbox_executor.flow.stages.calibrate import run_calibrate_stage
+from sandbox_executor.flow.stages import calibrate as calibrate_stage
 
 from tests.calibrate_scenarios import (
     SYNC_CALIBRATED,
@@ -42,13 +41,17 @@ def _branch_heads(repos: SimpleNamespace) -> tuple[str, str]:
     return local, run_sync_git(repos.origin, "rev-parse", f"refs/heads/{SYNC_EXEC}")
 
 
-def _run_stage5(ctx: FlowContext) -> tuple[StageResult, MagicMock]:
+def _run_stage5(ctx: FlowContext, monkeypatch: pytest.MonkeyPatch) -> tuple[StageResult, list[tuple[Any, ...]]]:
     calibrated = StageResult(stage=FlowStage.CALIBRATE, status=StageStatus.SUCCESS)
-    with (
-        patch("sandbox_executor.flow.stages.calibrate._stage5_conflict_gate", return_value=None),
-        patch("sandbox_executor.flow.stages.calibrate._calibrate_execution_branch", return_value=calibrated) as spy,
-    ):
-        return run_calibrate_stage(ctx), spy
+    calls: list[tuple[Any, ...]] = []
+
+    def record_calibrate(*args: Any, **_kwargs: Any) -> StageResult:
+        calls.append(args)
+        return calibrated
+
+    monkeypatch.setattr(calibrate_stage, "_stage5_conflict_gate", lambda *_a, **_kw: None)
+    monkeypatch.setattr(calibrate_stage, "_calibrate_execution_branch", record_calibrate)
+    return calibrate_stage.run_calibrate_stage(ctx), calls
 
 
 def _execution_ctx(repos: SimpleNamespace) -> FlowContext:
@@ -60,32 +63,34 @@ def _review(**consensus: Any) -> StageResult:
 
 
 def test_stage5_without_an_approval_calibrates_commits_and_pushes_nothing(
-    repos: SimpleNamespace, caplog: pytest.LogCaptureFixture
+    repos: SimpleNamespace, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     caplog.set_level(logging.INFO)
     ctx, heads_before = _execution_ctx(repos), _branch_heads(repos)
 
-    result, calibration = _run_stage5(ctx)
+    result, calls = _run_stage5(ctx, monkeypatch)
 
     assert (result.status, result.stage) == (StageStatus.FAILED, FlowStage.CALIBRATE)
     assert "no Stage 4 approval recorded" in result.error and "nothing was calibrated or pushed" in result.error
     assert "Run the review stage first" in result.error
     assert result.payload["merged_head_ci"]["state"] != "skipped"
-    calibration.assert_not_called()
+    assert calls == []
     assert _branch_heads(repos) == heads_before
     assert run_sync_git(repos.host, "branch", "--list", SYNC_CALIBRATED) == ""
     assert OLD_PASS_THROUGH not in caplog.text and OLD_PASS_THROUGH not in "\n".join(ctx.logs)
 
 
-def test_stage5_with_an_approval_at_the_execution_head_still_calibrates(repos: SimpleNamespace) -> None:
+def test_stage5_with_an_approval_at_the_execution_head_still_calibrates(
+    repos: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
     ctx = _execution_ctx(repos)
     approve_execution_head(ctx, repos.host, SYNC_EXEC)
 
-    result, calibration = _run_stage5(ctx)
+    result, calls = _run_stage5(ctx, monkeypatch)
 
     assert result.status is StageStatus.SUCCESS
-    calibration.assert_called_once()
-    assert calibration.call_args.args[1]["state"] == "stage4"
+    assert len(calls) == 1
+    assert calls[0][1]["state"] == "stage4"
 
 
 @pytest.mark.parametrize(

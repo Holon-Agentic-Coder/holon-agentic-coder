@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from unittest.mock import MagicMock
+from typing import Any
 
 import pytest
 from sandbox_executor.agent_runner import CONFLICT_RESOLVER_ROLE
@@ -126,6 +126,16 @@ LEDGER_MERGED = SyncResult(
 )
 
 
+class _Recorder:
+    def __init__(self, return_value: Any = None) -> None:
+        self.return_value = return_value
+        self.calls: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
+
+    def __call__(self, *args: Any, **kwargs: Any) -> Any:
+        self.calls.append((args, kwargs))
+        return self.return_value
+
+
 class _RecordingSync:
     """Stands in for ``sync_points.sync_review_head``; records each call and returns a fixed ``SyncResult``."""
 
@@ -210,7 +220,7 @@ def _stage5_context(tmp_path: Path, **kwargs) -> FlowContext:
 @pytest.mark.parametrize("dry_run", [False, True])
 def test_stage5_refuses_a_dirty_head_without_calibrating(tmp_path, monkeypatch, dry_run):
     merge = _RecordingSync(CODE_CONFLICT)
-    calibrate_branch = MagicMock()
+    calibrate_branch = _Recorder()
     monkeypatch.setattr(sync_points, "sync_review_head", merge)
     monkeypatch.setattr(conflict_gate.stage_conflicts, "check_pr_mergeability", lambda *a, **k: dict(DIRTY))
     monkeypatch.setattr(calibrate, "_calibrate_execution_branch", calibrate_branch)
@@ -219,7 +229,7 @@ def test_stage5_refuses_a_dirty_head_without_calibrating(tmp_path, monkeypatch, 
 
     assert result.status is StageStatus.FAILED
     assert "Calibrate stage refused" in result.error
-    calibrate_branch.assert_not_called()
+    assert calibrate_branch.calls == []
     assert merge.calls == ([] if dry_run else [(str(tmp_path), EXEC_TARGET, "main")])
 
 
@@ -231,7 +241,7 @@ def test_stage5_proceeds_on_a_clean_or_freshly_merged_head(tmp_path, monkeypatch
     expected = StageResult(stage=calibrate.FlowStage.CALIBRATE, status=StageStatus.SUCCESS)
     monkeypatch.setattr(sync_points, "sync_review_head", _RecordingSync(outcome))
     monkeypatch.setattr(conflict_gate.stage_conflicts, "check_pr_mergeability", lambda *a, **k: dict(probe))
-    monkeypatch.setattr(calibrate, "_calibrate_execution_branch", MagicMock(return_value=expected))
+    monkeypatch.setattr(calibrate, "_calibrate_execution_branch", lambda *a, **k: expected)
     ctx = _stage5_context(tmp_path)
 
     with approved_at_execution_head(ctx):
@@ -242,7 +252,7 @@ def test_ledger_only_conflict_is_merged_and_pushed_but_the_approval_is_not_poste
     refuse_test_runs(monkeypatch)
     origin, work, before, _fingerprint = conflicting_repos
     exec_file = work / "review-ledger.jsonl"
-    post = MagicMock()
+    post = _Recorder()
     ctx = FlowContext(repo_dir=str(work), execution_branch=BRANCH, token_reduce=False)
     request = PostRequest(
         repo_dir=str(work),
@@ -257,7 +267,7 @@ def test_ledger_only_conflict_is_merged_and_pushed_but_the_approval_is_not_poste
 
     post_error, posting_res = post_review_consensus(post, ctx, str(exec_file), request)
 
-    post.assert_not_called()
+    assert post.calls == []
     assert post_error == f"conflict gate: {conflict_gate.MERGED_REASON}"
     assert posting_res["posted"] is False
     assert posting_res["conflict_gate"]["ledger_only"] is True
@@ -310,7 +320,7 @@ def _through_the_post_gate(work: Path, exec_file: Path) -> None:
         mergeability_probe=lambda *a, **k: dict(CONFLICTING),
     )
     ctx = FlowContext(repo_dir=str(work), execution_branch=BRANCH, token_reduce=False)
-    post_error, _ = post_review_consensus(MagicMock(), ctx, str(exec_file), request)
+    post_error, _ = post_review_consensus(_Recorder(), ctx, str(exec_file), request)
     assert post_error == f"conflict gate: {conflict_gate.MERGED_REASON}"
 
 
@@ -468,8 +478,8 @@ def _approved_at_head(head: str, fingerprint: str, *, fingerprinted: bool = True
     return data
 
 
-def _post_through_gate(work: Path, exec_file: Path, consensus_data: dict) -> tuple[str | None, dict, MagicMock]:
-    post = MagicMock(return_value={"dual_posted": True, "official_review": {"success": True}})
+def _post_through_gate(work: Path, exec_file: Path, consensus_data: dict) -> tuple[str | None, dict, _Recorder]:
+    post = _Recorder(return_value={"dual_posted": True, "official_review": {"success": True}})
     request = PostRequest(
         repo_dir=str(work),
         review_target=BRANCH,
@@ -505,8 +515,8 @@ def test_a_ledger_only_merge_with_the_same_fingerprint_carries_the_approval_over
     merged = _git(origin, "rev-parse", f"refs/heads/{BRANCH}")
     assert merged != approved
     assert post_error is None and posting_res["dual_posted"] is True
-    post.assert_called_once()
-    assert post.call_args.kwargs["consensus_data"] is consensus_data
+    assert len(post.calls) == 1
+    assert post.calls[0][1]["consensus_data"] is consensus_data
     assert consensus_data["target_commit"] == approved  # The SHA the reviewers saw is never rewritten.
     assert (consensus_data["carried_from"], consensus_data["carried_to"]) == (approved, merged)
     assert consensus_data["ci_checks"]["measured"] is False  # Never A's green CI for B.
@@ -546,7 +556,7 @@ def test_a_pr_own_change_after_approval_blocks_the_merged_head(branch_repos, tmp
 
     post_error, posting_res, post = _post_through_gate(work, exec_file, consensus_data)
 
-    post.assert_not_called()
+    assert post.calls == []
     assert post_error == f"conflict gate: {conflict_gate.MERGED_REASON}"
     assert posting_res["conflict_gate"]["merged"] is True
     assert "carried_to" not in consensus_data
@@ -565,15 +575,15 @@ def test_a_code_conflict_still_aborts_with_a_fingerprinted_approval(conflicting_
     _git(work, "push", "-q", "origin", "HEAD:refs/heads/main")
     exec_file = tmp_path / "gate-ledger.jsonl"
     # A failing exit code, never a raise: the resolver would record a raised assertion as agent_failed and hide it.
-    dispatch = MagicMock(return_value=1)
+    dispatch = _Recorder(return_value=1)
     monkeypatch.setattr("sandbox_executor.flow.conflict_resolver_role._dispatch_role", dispatch)
 
     post_error, _, post = _post_through_gate(work, exec_file, consensus_data)
 
-    post.assert_not_called()
-    assert dispatch.call_count >= 1  # The code-conflict path ran through the resolver.
-    assert {call.args[1] for call in dispatch.call_args_list} == {CONFLICT_RESOLVER_ROLE}
-    assert all(call.kwargs["target_worktree"] for call in dispatch.call_args_list)
+    assert post.calls == []
+    assert len(dispatch.calls) >= 1
+    assert {args[1] for args, _ in dispatch.calls} == {CONFLICT_RESOLVER_ROLE}
+    assert all(kwargs["target_worktree"] for _, kwargs in dispatch.calls)
     assert post_error is not None and "code conflicts with main in:" in post_error and "src/feature.py" in post_error
     assert _git(origin, "rev-parse", f"refs/heads/{BRANCH}") == before
     assert [row["action_id"].split("-")[1] for row in _gate_rows(exec_file)] == ["GATE"]
@@ -587,7 +597,7 @@ def test_a_legacy_approval_without_a_fingerprint_is_blocked_as_before(conflictin
 
     post_error, _, post = _post_through_gate(work, exec_file, consensus_data)
 
-    post.assert_not_called()
+    assert post.calls == []
     assert post_error == f"conflict gate: {conflict_gate.MERGED_REASON}"
     assert [row["action_id"].split("-")[1] for row in _gate_rows(exec_file)] == ["GATE"]
 
@@ -598,7 +608,10 @@ def test_a_carried_approval_ends_the_loop_approved_without_another_reviewer_disp
         SyncResult("merged", "a" * 40, merged_head, "c" * 40, resolutions=((LEDGER, "ledger", "mechanical"),))
     )
     monkeypatch.setattr(sync_points, "sync_review_head", merge)
-    same_change = MagicMock(return_value="pf2:" + "c" * 40)
+
+    def same_change(*_args, **_kwargs):
+        return "pf2:" + "c" * 40
+
     monkeypatch.setattr("sandbox_executor.flow.review.loop.approval_fingerprint_of", same_change)
     monkeypatch.setattr("sandbox_executor.flow.review.approval_carry_over.approval_fingerprint_of", same_change)
     ensemble = FakeEnsemble()

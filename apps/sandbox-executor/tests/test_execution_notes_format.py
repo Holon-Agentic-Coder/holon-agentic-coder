@@ -3,7 +3,6 @@ from __future__ import annotations
 import logging
 import subprocess
 from pathlib import Path
-from unittest.mock import patch
 
 import pytest
 from sandbox_executor import execution_notes_format
@@ -107,22 +106,28 @@ def test_only_the_flows_own_notes_count_as_own() -> None:
     assert not is_own_execution_notes(OWN_NOTES, "I-1-x/P-1-y/_")
 
 
-def test_repository_prettier_argv_writes_then_checks_in_the_repository(tmp_path: Path) -> None:
+def test_repository_prettier_argv_writes_then_checks_in_the_repository(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     write_notes(tmp_path)
     completed = subprocess.CompletedProcess([], 0, stdout="", stderr="")
-    with (
-        patch.object(execution_notes_format.shutil, "which", return_value="/usr/bin/npx"),
-        patch.object(execution_notes_format, "format_plan_artifact", unchanged_fences),
-        patch.object(execution_notes_format.subprocess, "run", return_value=completed) as run,
-    ):
-        format_execution_notes(OWN_NOTES, str(tmp_path))
-    argvs = [call.args[0] for call in run.call_args_list]
+    calls: list[tuple[list[str], dict[str, object]]] = []
+
+    def record_run(argv: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        calls.append((argv, dict(kwargs)))
+        return completed
+
+    monkeypatch.setattr(execution_notes_format.shutil, "which", lambda _name: "/usr/bin/npx")
+    monkeypatch.setattr(execution_notes_format, "format_plan_artifact", unchanged_fences)
+    monkeypatch.setattr(execution_notes_format.subprocess, "run", record_run)
+    format_execution_notes(OWN_NOTES, str(tmp_path))
+    argvs = [argv for argv, _ in calls]
     assert argvs == [
         ["npx", "--yes", "prettier", "--write", OWN_NOTES],
         ["npx", "--yes", "prettier", "--check", OWN_NOTES],
     ]
-    assert {call.kwargs["cwd"] for call in run.call_args_list} == {str(tmp_path)}
-    assert all("env" not in call.kwargs for call in run.call_args_list)
+    assert {kwargs["cwd"] for _, kwargs in calls} == {str(tmp_path)}
+    assert all("env" not in kwargs for _, kwargs in calls)
 
 
 def test_notes_are_formatted_to_the_repository_style(tmp_path: Path, prettier: RepositoryPrettierStandIn) -> None:
@@ -190,15 +195,24 @@ def test_prettier_that_cannot_start_is_a_warning(
     assert any(OWN_NOTES in record.message for record in caplog.records)
 
 
-def test_missing_notes_start_no_process(tmp_path: Path, prettier: RepositoryPrettierStandIn) -> None:
-    with patch.object(execution_notes_format, "format_plan_artifact") as fences:
-        assert not format_execution_notes(OWN_NOTES, str(tmp_path))
-        assert not format_execution_notes("../outside.md", str(tmp_path))
-    fences.assert_not_called()
+def test_missing_notes_start_no_process(
+    tmp_path: Path, prettier: RepositoryPrettierStandIn, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fences_calls: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        execution_notes_format,
+        "format_plan_artifact",
+        lambda notes_rel, repo_dir: fences_calls.append((notes_rel, repo_dir)),
+    )
+    assert not format_execution_notes(OWN_NOTES, str(tmp_path))
+    assert not format_execution_notes("../outside.md", str(tmp_path))
+    assert fences_calls == []
     assert prettier.calls == []
 
 
-def test_fences_are_formatted_before_prettier(tmp_path: Path, prettier: RepositoryPrettierStandIn) -> None:
+def test_fences_are_formatted_before_prettier(
+    tmp_path: Path, prettier: RepositoryPrettierStandIn, monkeypatch: pytest.MonkeyPatch
+) -> None:
     write_notes(tmp_path)
     order: list[str] = []
 
@@ -210,11 +224,9 @@ def test_fences_are_formatted_before_prettier(tmp_path: Path, prettier: Reposito
         order.append(mode)
         return prettier(mode, notes_rel, repo_dir)
 
-    with (
-        patch.object(execution_notes_format, "format_plan_artifact", record_fences),
-        patch.object(execution_notes_format, "_repository_prettier", record_prettier),
-    ):
-        format_execution_notes(OWN_NOTES, str(tmp_path))
+    monkeypatch.setattr(execution_notes_format, "format_plan_artifact", record_fences)
+    monkeypatch.setattr(execution_notes_format, "_repository_prettier", record_prettier)
+    format_execution_notes(OWN_NOTES, str(tmp_path))
     assert order == ["fences", "--write", "--check"]
 
 

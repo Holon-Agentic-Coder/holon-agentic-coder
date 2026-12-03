@@ -1,9 +1,11 @@
+import builtins
+import io
 import json
 import os
-import tempfile
-import unittest
-import unittest.mock
-from unittest.mock import MagicMock, patch
+import subprocess
+import sys
+from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from sandbox_executor.entrypoint import intent_creator
@@ -18,13 +20,77 @@ def remote_git_cmds(cmds):
     return [c for c in cmds if any(f"git {verb}" in c for verb in REMOTE_GIT_VERBS)]
 
 
-class TestIntentCreator(unittest.TestCase):
-    @patch("subprocess.run")
-    @patch("os.path.exists")
-    @patch("os.makedirs")
-    def test_intent_creator_main(self, mock_makedirs, mock_exists, mock_run):
-        mock_exists.return_value = True
+class _CapturedFile:
+    def __init__(self, read_data: str = "", *, binary: bool = False) -> None:
+        self._read_data = read_data
+        self._binary = binary
+        self.writes: list[str] = []
+        self.closed = False
 
+    def read(self) -> str | bytes:
+        if self._binary:
+            return self._read_data.encode("utf-8")
+        return self._read_data
+
+    def write(self, data: str) -> int:
+        self.writes.append(data)
+        return len(data)
+
+    def flush(self) -> None:
+        return None
+
+    def close(self) -> None:
+        self.closed = True
+
+    def __enter__(self) -> "_CapturedFile":
+        return self
+
+    def __exit__(self, *_exc: object) -> bool:
+        self.close()
+        return False
+
+
+def _run_intent_creator(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    intent_json_data: dict[str, object],
+) -> tuple[list[list[str]], list[tuple[object, ...]], dict[str, _CapturedFile]]:
+    file_contents: dict[str, _CapturedFile] = {}
+    run_calls: list[list[str]] = []
+    start_calls: list[tuple[object, ...]] = []
+
+    def fake_open(file, mode="r", *_args, **_kwargs):
+        file_str = str(file)
+        if "/tmp/intent.json" in file_str:
+            return _CapturedFile(json.dumps(intent_json_data), binary="b" in mode)
+        captured = _CapturedFile(binary="b" in mode)
+        # why: the ledger prefix guard re-opens the file in 'rb' mode, so keep only the write handle
+        if "r" not in mode:
+            file_contents[file_str] = captured
+        return captured
+
+    def fake_run(cmd, *_args, **_kwargs):
+        run_calls.append(list(cmd))
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    def fake_start(*args, **_kwargs):
+        start_calls.append(args)
+
+    worktree = str(tmp_path)
+    with monkeypatch.context() as mp:
+        mp.setenv("HOLON_TARGET_WORKTREE", worktree)
+        mp.setattr(os.path, "exists", lambda _path: True)
+        mp.setattr(os, "makedirs", lambda *_args, **_kwargs: None)
+        mp.setattr(subprocess, "run", fake_run)
+        mp.setattr(intent_creator, "get_workspace_dir", lambda: worktree)
+        mp.setattr(intent_creator, "start_branch_from_host_fetch", fake_start)
+        mp.setattr(builtins, "open", fake_open)
+        intent_creator.main()
+    return run_calls, start_calls, file_contents
+
+
+class TestIntentCreator:
+    def test_intent_creator_main(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         intent_json_data = {
             **default_assumptions_fields(),
             "branch": "I-12345",
@@ -32,117 +98,42 @@ class TestIntentCreator(unittest.TestCase):
             "goal": "Test goal",
             "slug": "test-slug",
         }
+        run_calls, start_calls, file_contents = _run_intent_creator(monkeypatch, tmp_path, intent_json_data)
 
-        file_contents = {}
-
-        def mock_open_impl(file, mode="r", *args, **kwargs):
-            file_str = str(file)
-            if "/tmp/intent.json" in file_str:
-                mock_file = MagicMock()
-                mock_file.read.return_value = json.dumps(intent_json_data)
-                mock_file.__enter__.return_value = mock_file
-                return mock_file
-            else:
-                mock_file = MagicMock()
-                mock_file.write = MagicMock()
-                mock_file.__enter__.return_value = mock_file
-                # Keep the handle opened for writing: the ledger prefix guard re-opens the file in 'rb' mode.
-                if "r" not in mode:
-                    file_contents[file_str] = mock_file
-                return mock_file
-
-        mock_run_result = MagicMock()
-        mock_run_result.returncode = 0
-        mock_run.return_value = mock_run_result
-
-        with tempfile.TemporaryDirectory() as tmp_dir:
-            with (
-                patch.dict(os.environ, {"HOLON_TARGET_WORKTREE": tmp_dir}),
-                patch("sandbox_executor.entrypoint.intent_creator.get_workspace_dir", return_value=tmp_dir),
-                patch("sandbox_executor.entrypoint.intent_creator.start_branch_from_host_fetch") as mock_start,
-                patch("builtins.open", side_effect=mock_open_impl),
-            ):
-                intent_creator.main()
-
-            mock_start.assert_called_once()
-
-        # Check that subprocess.run was called for git operations
-        self.assertTrue(mock_run.call_count >= 5)
-        called_cmds = [" ".join(call[0][0]) for call in mock_run.call_args_list]
-        self.assertEqual(remote_git_cmds(called_cmds), [])
+        assert len(start_calls) == 1
+        assert len(run_calls) >= 5
+        called_cmds = [" ".join(cmd) for cmd in run_calls]
+        assert remote_git_cmds(called_cmds) == []
         identity = "git -c user.email=intent-agent@holon-agentic-coder.com -c user.name=Holon Intent Agent commit -m "
-        self.assertTrue(any(cmd.startswith(identity) for cmd in called_cmds))
-        self.assertFalse(any(cmd.startswith("git config") for cmd in called_cmds))
+        assert any(cmd.startswith(identity) for cmd in called_cmds)
+        assert not any(cmd.startswith("git config") for cmd in called_cmds)
 
-        # Check that intents.jsonl was written to
         written_file_path = next(k for k in file_contents if "ledger/pending/intents/" in k)
-        written_mock = file_contents[written_file_path]
-        written_mock.write.assert_called()
-        written_data = json.loads(written_mock.write.call_args[0][0].strip())
-        self.assertEqual(written_data["branch"], "I-12345")
-        self.assertEqual(written_data["status"], "proposed")
+        written_file = file_contents[written_file_path]
+        assert written_file.writes
+        written_data = json.loads(written_file.writes[-1].strip())
+        assert written_data["branch"] == "I-12345"
+        assert written_data["status"] == "proposed"
 
-    @patch("subprocess.run")
-    @patch("os.path.exists")
-    @patch("os.makedirs")
-    def test_intent_creator_generate_branch_on_the_fly(self, mock_makedirs, mock_exists, mock_run):
-        mock_exists.return_value = True
-
+    def test_intent_creator_generate_branch_on_the_fly(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         intent_json_data = {
             **default_assumptions_fields(),
             "description": "Test description",
             "goal": "Test goal",
             "slug": "test-slug",
         }
+        _run_calls, start_calls, file_contents = _run_intent_creator(monkeypatch, tmp_path, intent_json_data)
 
-        file_contents = {}
-
-        def mock_open_impl(file, mode="r", *args, **kwargs):
-            file_str = str(file)
-            if "/tmp/intent.json" in file_str:
-                mock_file = MagicMock()
-                mock_file.read.return_value = json.dumps(intent_json_data)
-                mock_file.__enter__.return_value = mock_file
-                return mock_file
-            else:
-                mock_file = MagicMock()
-                mock_file.write = MagicMock()
-                mock_file.__enter__.return_value = mock_file
-                # Keep the handle opened for writing: the ledger prefix guard re-opens the file in 'rb' mode.
-                if "r" not in mode:
-                    file_contents[file_str] = mock_file
-                return mock_file
-
-        mock_run_result = MagicMock()
-        mock_run_result.returncode = 0
-        mock_run.return_value = mock_run_result
-
-        with tempfile.TemporaryDirectory() as tmp_dir:
-            with (
-                patch.dict(os.environ, {"HOLON_TARGET_WORKTREE": tmp_dir}),
-                patch("sandbox_executor.entrypoint.intent_creator.get_workspace_dir", return_value=tmp_dir),
-                patch("sandbox_executor.entrypoint.intent_creator.start_branch_from_host_fetch") as mock_start,
-                patch("builtins.open", side_effect=mock_open_impl),
-            ):
-                intent_creator.main()
-
-            mock_start.assert_called_once()
-
-        # Check that intents.jsonl was written to
+        assert len(start_calls) == 1
         written_file_path = next(k for k in file_contents if "ledger/pending/intents/" in k)
-        written_mock = file_contents[written_file_path]
-        written_mock.write.assert_called()
-        written_data = json.loads(written_mock.write.call_args[0][0].strip())
-        self.assertTrue(written_data["branch"].startswith("I-"))
-        self.assertTrue("test-slug" in written_data["branch"])
-        self.assertEqual(written_data["status"], "proposed")
+        written_file = file_contents[written_file_path]
+        assert written_file.writes
+        written_data = json.loads(written_file.writes[-1].strip())
+        assert written_data["branch"].startswith("I-")
+        assert "test-slug" in written_data["branch"]
+        assert written_data["status"] == "proposed"
 
-    @patch("subprocess.run")
-    @patch("os.path.exists")
-    @patch("os.makedirs")
-    def test_intent_creator_with_target_branch(self, mock_makedirs, mock_exists, mock_run):
-        mock_exists.return_value = True
-
+    def test_intent_creator_with_target_branch(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         intent_json_data = {
             **default_assumptions_fields(),
             "branch": "I-12345",
@@ -151,140 +142,79 @@ class TestIntentCreator(unittest.TestCase):
             "slug": "test-slug",
             "target_branch": "develop",
         }
+        run_calls, start_calls, _file_contents = _run_intent_creator(monkeypatch, tmp_path, intent_json_data)
 
-        file_contents = {}
+        assert len(start_calls) == 1
+        assert start_calls[0][2:] == ("develop", "I-12345/_")
+        called_cmds = [" ".join(cmd) for cmd in run_calls]
+        assert remote_git_cmds(called_cmds) == []
 
-        def mock_open_impl(file, mode="r", *args, **kwargs):
-            file_str = str(file)
-            if "/tmp/intent.json" in file_str:
-                mock_file = MagicMock()
-                mock_file.read.return_value = json.dumps(intent_json_data)
-                mock_file.__enter__.return_value = mock_file
-                return mock_file
-            else:
-                mock_file = MagicMock()
-                mock_file.write = MagicMock()
-                mock_file.__enter__.return_value = mock_file
-                # Keep the handle opened for writing: the ledger prefix guard re-opens the file in 'rb' mode.
-                if "r" not in mode:
-                    file_contents[file_str] = mock_file
-                return mock_file
-
-        mock_run_result = MagicMock()
-        mock_run_result.returncode = 0
-        mock_run.return_value = mock_run_result
-
-        with tempfile.TemporaryDirectory() as tmp_dir:
-            with (
-                patch.dict(os.environ, {"HOLON_TARGET_WORKTREE": tmp_dir}),
-                patch("sandbox_executor.entrypoint.intent_creator.get_workspace_dir", return_value=tmp_dir),
-                patch("sandbox_executor.entrypoint.intent_creator.start_branch_from_host_fetch") as mock_start,
-                patch("builtins.open", side_effect=mock_open_impl),
-            ):
-                intent_creator.main()
-
-            mock_start.assert_called_once()
-
-        # The branch starts locally from the host-fetched develop; no remote verb is issued.
-        self.assertEqual(mock_start.call_args[0][2:], ("develop", "I-12345/_"))
-        called_cmds = [" ".join(call[0][0]) for call in mock_run.call_args_list]
-        self.assertEqual(remote_git_cmds(called_cmds), [])
-
-    @patch("subprocess.run")
-    @patch("os.path.exists")
-    @patch("os.makedirs")
-    def test_intent_creator_sanitize_slug_spaces(self, mock_makedirs, mock_exists, mock_run):
-        mock_exists.return_value = True
-
+    def test_intent_creator_sanitize_slug_spaces(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         intent_json_data = {
             **default_assumptions_fields(),
             "description": "Test description",
             "goal": "Test goal",
             "slug": "bootstrap holon cli intent",
         }
+        _run_calls, start_calls, file_contents = _run_intent_creator(monkeypatch, tmp_path, intent_json_data)
 
-        file_contents = {}
-
-        def mock_open_impl(file, mode="r", *args, **kwargs):
-            file_str = str(file)
-            if "/tmp/intent.json" in file_str:
-                mock_file = MagicMock()
-                mock_file.read.return_value = json.dumps(intent_json_data)
-                mock_file.__enter__.return_value = mock_file
-                return mock_file
-            else:
-                mock_file = MagicMock()
-                mock_file.write = MagicMock()
-                mock_file.__enter__.return_value = mock_file
-                # Keep the handle opened for writing: the ledger prefix guard re-opens the file in 'rb' mode.
-                if "r" not in mode:
-                    file_contents[file_str] = mock_file
-                return mock_file
-
-        mock_run_result = MagicMock()
-        mock_run_result.returncode = 0
-        mock_run.return_value = mock_run_result
-
-        with tempfile.TemporaryDirectory() as tmp_dir:
-            with (
-                patch.dict(os.environ, {"HOLON_TARGET_WORKTREE": tmp_dir}),
-                patch("sandbox_executor.entrypoint.intent_creator.get_workspace_dir", return_value=tmp_dir),
-                patch("sandbox_executor.entrypoint.intent_creator.start_branch_from_host_fetch") as mock_start,
-                patch("builtins.open", side_effect=mock_open_impl),
-            ):
-                intent_creator.main()
-
-            mock_start.assert_called_once()
-
-        # Check that intents.jsonl was written to
+        assert len(start_calls) == 1
         written_file_path = next(k for k in file_contents if "ledger/pending/intents/" in k)
-        written_mock = file_contents[written_file_path]
-        written_mock.write.assert_called()
-        written_data = json.loads(written_mock.write.call_args[0][0].strip())
-        self.assertTrue(written_data["branch"].startswith("I-"))
-        self.assertTrue("bootstrap-holon-cli-intent" in written_data["branch"])
-        self.assertEqual(written_data["slug"], "bootstrap-holon-cli-intent")
-        self.assertEqual(written_data["status"], "proposed")
+        written_file = file_contents[written_file_path]
+        assert written_file.writes
+        written_data = json.loads(written_file.writes[-1].strip())
+        assert written_data["branch"].startswith("I-")
+        assert "bootstrap-holon-cli-intent" in written_data["branch"]
+        assert written_data["slug"] == "bootstrap-holon-cli-intent"
+        assert written_data["status"] == "proposed"
 
-    def test_unresolved_base_branch_exits_with_the_error(self):
+    def test_unresolved_base_branch_exits_with_the_error(self, monkeypatch: pytest.MonkeyPatch) -> None:
         data = json.dumps({**default_assumptions_fields(), "branch": "I-1", "description": "d", "goal": "g"})
         err = RuntimeError(
             "branch 'main' does not resolve in the mounted workspace; the host fetches it before dispatch"
         )
-        with (
-            patch("os.path.exists", return_value=True),
-            patch("builtins.open", unittest.mock.mock_open(read_data=data)),
-            patch.object(intent_creator, "get_workspace_dir", return_value="/ws"),
-            patch.object(intent_creator, "start_branch_from_host_fetch", side_effect=err),
-            patch("subprocess.run") as mock_run,
-            self.assertRaises(SystemExit) as cm,
-        ):
-            intent_creator.main()
-        self.assertEqual(cm.exception.code, 1)
-        mock_run.assert_not_called()
+        run_calls: list[object] = []
 
-    def test_a_supplied_slug_over_the_limit_is_rejected_before_any_branch_exists(self):
+        def fail_start(*_args, **_kwargs):
+            raise err
+
+        with monkeypatch.context() as mp:
+            mp.setattr(os.path, "exists", lambda _path: True)
+            mp.setattr(builtins, "open", lambda *_args, **_kwargs: io.StringIO(data))
+            mp.setattr(intent_creator, "get_workspace_dir", lambda: "/ws")
+            mp.setattr(intent_creator, "start_branch_from_host_fetch", fail_start)
+            mp.setattr(subprocess, "run", lambda *args, **_kwargs: run_calls.append(args))
+            with pytest.raises(SystemExit) as exc_info:
+                intent_creator.main()
+        assert exc_info.value.code == 1
+        assert run_calls == []
+
+    def test_a_supplied_slug_over_the_limit_is_rejected_before_any_branch_exists(
+        self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
         data = json.dumps({**default_assumptions_fields(), "slug": "s" * 33, "description": "d", "goal": "g"})
-        with (
-            patch("os.path.exists", return_value=True),
-            patch("builtins.open", unittest.mock.mock_open(read_data=data)),
-            patch.object(intent_creator, "get_workspace_dir", return_value="/ws"),
-            patch.object(intent_creator, "start_branch_from_host_fetch") as mock_start,
-            patch("builtins.print") as mock_print,
-            patch("subprocess.run") as mock_run,
-            self.assertRaises(SystemExit) as cm,
-        ):
-            intent_creator.main()
-        self.assertEqual(cm.exception.code, 1)
-        mock_start.assert_not_called()
-        mock_run.assert_not_called()
-        message = " ".join(str(c.args[0]) for c in mock_print.call_args_list)
-        self.assertIn("33 characters", message)
-        self.assertIn("at most 32 characters", message)
+        start_calls: list[object] = []
+        run_calls: list[object] = []
 
-    @patch("os.path.exists")
-    def test_intent_creator_fails_fast_on_unresolved_questions(self, mock_exists):
-        mock_exists.return_value = True
+        with monkeypatch.context() as mp:
+            mp.setattr(os.path, "exists", lambda _path: True)
+            mp.setattr(builtins, "open", lambda *_args, **_kwargs: io.StringIO(data))
+            mp.setattr(intent_creator, "get_workspace_dir", lambda: "/ws")
+            mp.setattr(
+                intent_creator, "start_branch_from_host_fetch", lambda *args, **_kwargs: start_calls.append(args)
+            )
+            mp.setattr(subprocess, "run", lambda *args, **_kwargs: run_calls.append(args))
+            with pytest.raises(SystemExit) as exc_info:
+                intent_creator.main()
+        assert exc_info.value.code == 1
+        assert start_calls == []
+        assert run_calls == []
+        captured = capsys.readouterr()
+        message = captured.out + captured.err
+        assert "33 characters" in message
+        assert "at most 32 characters" in message
+
+    def test_intent_creator_fails_fast_on_unresolved_questions(self, monkeypatch: pytest.MonkeyPatch) -> None:
         intent_json_data = {
             **default_assumptions_fields(),
             "branch": "I-12345",
@@ -292,26 +222,19 @@ class TestIntentCreator(unittest.TestCase):
             "goal": "Test goal",
             "open_questions": ["What database should we use?"],
         }
+        stderr = io.StringIO()
+        with monkeypatch.context() as mp:
+            mp.setattr(os.path, "exists", lambda _path: True)
+            mp.setattr(builtins, "open", lambda *_args, **_kwargs: io.StringIO(json.dumps(intent_json_data)))
+            mp.setattr(sys, "stderr", stderr)
+            with pytest.raises(SystemExit) as exc_info:
+                intent_creator.main()
+        assert exc_info.value.code == 1
+        assert stderr.getvalue()
 
-        mock_file = MagicMock()
-        mock_file.read.return_value = json.dumps(intent_json_data)
-        mock_file.__enter__.return_value = mock_file
-
-        with (
-            patch("builtins.open", return_value=mock_file),
-            patch("sys.stderr.write") as mock_stderr,
-            self.assertRaises(SystemExit) as cm,
-        ):
-            intent_creator.main()
-
-        self.assertEqual(cm.exception.code, 1)
-        mock_stderr.assert_called()
-
-    @patch("subprocess.run")
-    @patch("os.path.exists")
-    @patch("os.makedirs")
-    def test_intent_creator_succeeds_with_resolved_questions(self, mock_makedirs, mock_exists, mock_run):
-        mock_exists.return_value = True
+    def test_intent_creator_succeeds_with_resolved_questions(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         intent_json_data = {
             **default_assumptions_fields(),
             "branch": "I-12345",
@@ -321,68 +244,31 @@ class TestIntentCreator(unittest.TestCase):
             "questions": ["What database should we use?"],
             "answers": {"What database should we use?": "Postgres"},
         }
+        run_calls, _start_calls, file_contents = _run_intent_creator(monkeypatch, tmp_path, intent_json_data)
 
-        file_contents = {}
-
-        def mock_open_impl(file, mode="r", *args, **kwargs):
-            file_str = str(file)
-            if "/tmp/intent.json" in file_str:
-                mock_file = MagicMock()
-                mock_file.read.return_value = json.dumps(intent_json_data)
-                mock_file.__enter__.return_value = mock_file
-                return mock_file
-            else:
-                mock_file = MagicMock()
-                mock_file.write = MagicMock()
-                mock_file.__enter__.return_value = mock_file
-                # Keep the handle opened for writing: the ledger prefix guard re-opens the file in 'rb' mode.
-                if "r" not in mode:
-                    file_contents[file_str] = mock_file
-                return mock_file
-
-        mock_run_result = MagicMock()
-        mock_run_result.returncode = 0
-        mock_run.return_value = mock_run_result
-
-        with (
-            tempfile.TemporaryDirectory() as tmp_dir,
-            patch.dict(os.environ, {"HOLON_TARGET_WORKTREE": tmp_dir}),
-            patch("sandbox_executor.entrypoint.intent_creator.get_workspace_dir", return_value=tmp_dir),
-            patch("sandbox_executor.entrypoint.intent_creator.start_branch_from_host_fetch"),
-            patch("builtins.open", side_effect=mock_open_impl),
-        ):
-            intent_creator.main()
-
-        # Check that intents.jsonl contains resolved questions and answers
         written_file_path = next(k for k in file_contents if "ledger/pending/intents/" in k)
-        written_mock = file_contents[written_file_path]
-        written_mock.write.assert_called()
-        written_data = json.loads(written_mock.write.call_args[0][0].strip())
-        self.assertEqual(written_data["questions"], ["What database should we use?"])
-        self.assertEqual(written_data["answers"], {"What database should we use?": "Postgres"})
+        written_file = file_contents[written_file_path]
+        assert written_file.writes
+        written_data = json.loads(written_file.writes[-1].strip())
+        assert written_data["questions"] == ["What database should we use?"]
+        assert written_data["answers"] == {"What database should we use?": "Postgres"}
 
-        # Check commit message includes resolved questions summary
-        commit_calls = [call[0][0] for call in mock_run.call_args_list if "commit" in call[0][0]]
-        self.assertTrue(len(commit_calls) > 0)
+        commit_calls = [cmd for cmd in run_calls if "commit" in cmd]
+        assert len(commit_calls) > 0
         commit_msg = commit_calls[0][commit_calls[0].index("-m") + 1]
-        self.assertIn("Resolved Questions", commit_msg)
-        self.assertIn("Postgres", commit_msg)
-
-
-# --------------------------------------------------------------------------------------
-# Credential leaks in the echoed clone command and its failure diagnostics
-# --------------------------------------------------------------------------------------
+        assert "Resolved Questions" in commit_msg
+        assert "Postgres" in commit_msg
 
 
 @pytest.fixture
-def clone_leak_env(monkeypatch):
+def clone_leak_env(monkeypatch: pytest.MonkeyPatch):
     sample = make_gh_probe()
     for name in ("GH_TOKEN", "HOLON_AGENT_KEY", "HOLON_MITM_WEB_PASSWORD"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("GITHUB_TOKEN", sample)
     url = f"https://x-access-token:{sample}@github.com/myorg/myrepo.git"
     argv = ["git", "clone", "--branch", "I-1792762862-x/_", "--single-branch", "--depth", "1", url, "."]
-    failed = MagicMock(
+    failed = SimpleNamespace(
         returncode=128,
         stdout=f"Cloning into '.' from {url}",
         stderr=f"fatal: unable to access '{url}/': The requested URL returned error: 403",
@@ -390,9 +276,12 @@ def clone_leak_env(monkeypatch):
     return sample, argv, failed
 
 
-def test_run_cmd_clone_echo_and_failure_carry_no_token_fragment(clone_leak_env, capsys):
+def test_run_cmd_clone_echo_and_failure_carry_no_token_fragment(
+    clone_leak_env, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
     sample, argv, failed = clone_leak_env
-    with patch("subprocess.run", return_value=failed), pytest.raises(SystemExit):
+    monkeypatch.setattr(subprocess, "run", lambda *_args, **_kwargs: failed)
+    with pytest.raises(SystemExit):
         intent_creator.run_cmd(argv, check=True)
     captured = capsys.readouterr()
     output = captured.out + captured.err

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
+from types import SimpleNamespace
 from typing import Any
-from unittest.mock import MagicMock, patch
 
 import pytest
 from sandbox_executor.entrypoint.test_failure_loop import LoopOutcome
@@ -29,8 +29,31 @@ def _measurement(rate: float | None, exit_code: int = 0, error: str | None = Non
     return TestMeasurement(rate, passed, failed, 0 if rate is not None else None, exit_code, error, "")
 
 
+class _RecordingCallable:
+    def __init__(self, return_value: Any = None, side_effect: Any = None) -> None:
+        self.return_value = return_value
+        self._side_effect = iter(side_effect) if isinstance(side_effect, list) else side_effect
+        self.calls: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
+
+    def __call__(self, *args: Any, **kwargs: Any) -> Any:
+        self.calls.append((args, kwargs))
+        if callable(self._side_effect):
+            return self._side_effect(*args, **kwargs)
+        if self._side_effect is not None:
+            return next(self._side_effect)
+        return self.return_value
+
+
+def _patch_git_head(monkeypatch: pytest.MonkeyPatch, head: str) -> list[str]:
+    current = [head]
+    monkeypatch.setattr(
+        local_tests, "run_git", lambda *_a, **_k: SimpleNamespace(returncode=0, stdout=f"{current[0]}\n")
+    )
+    return current
+
+
 def _run_without_ci(tmp_path, monkeypatch, measurement: TestMeasurement, payload: dict[str, Any] | None = None):
-    calls = MagicMock(return_value=measurement)
+    calls = _RecordingCallable(return_value=measurement)
     monkeypatch.setattr(local_tests, "run_measurement", calls)
     ctx = HARNESS._ctx(tmp_path, payload if payload is not None else {"exit_code": 0, "test_pass_rate": None})
     res, _probe, _sleep = HARNESS._loop(ctx, dict(HARNESS.LOCAL), gh=None, gh_available=True, ci_registration_timeout=0)
@@ -40,7 +63,7 @@ def _run_without_ci(tmp_path, monkeypatch, measurement: TestMeasurement, payload
 def test_no_ci_and_no_stage_3_rate_measures_locally_and_approves(tmp_path, monkeypatch):
     res, calls = _run_without_ci(tmp_path, monkeypatch, _measurement(1.0))
 
-    calls.assert_called_once()
+    assert len(calls.calls) == 1
     assert res["consensus"]["approved"] is True
     assert res["ci_checks"]["test_source"] == "review_local"
     assert res["ci_checks"]["test_counts"] == {"passed": 10, "failed": 0, "errored": 0}
@@ -75,7 +98,7 @@ def test_a_stage_3_rate_skips_the_local_run_and_is_attributed(tmp_path, monkeypa
     }
     res, calls = _run_without_ci(tmp_path, monkeypatch, _measurement(0.0, 1), payload)
 
-    calls.assert_not_called()
+    assert calls.calls == []
     assert res["consensus"]["approved"] is True
     assert res["ci_checks"]["test_source"] == "stage_3"
     assert res["ci_checks"]["test_counts"]["passed"] == 4
@@ -88,16 +111,15 @@ def test_a_github_probe_is_attributed_to_ci():
 
 
 def test_local_result_is_cached_per_head_and_remeasured_after_a_push(monkeypatch):
-    run = MagicMock(return_value=_measurement(1.0))
+    run = _RecordingCallable(return_value=_measurement(1.0))
     monkeypatch.setattr(local_tests, "run_measurement", run)
     heads = iter(["aaa", "aaa", "bbb"])
-    git = MagicMock(side_effect=lambda *a, **k: MagicMock(returncode=0, stdout=next(heads)))
-    with patch.object(local_tests, "run_git", git):
-        tester = local_tests._ReviewLocalTests("/w")
-        tester.measure()
-        tester.measure()
-        tester.measure()
-    assert run.call_count == 2
+    monkeypatch.setattr(local_tests, "run_git", lambda *_a, **_k: SimpleNamespace(returncode=0, stdout=next(heads)))
+    tester = local_tests._ReviewLocalTests("/w")
+    tester.measure()
+    tester.measure()
+    tester.measure()
+    assert len(run.calls) == 2
 
 
 @pytest.mark.parametrize("rate", [0.01, 0.5, 0.99, 1.0])
@@ -127,16 +149,15 @@ def test_stage_3_evidence_matrix(payload, expected):
 
 
 def test_current_head_passes_after_stage_3_failed(tmp_path, monkeypatch):
-    run = MagicMock(return_value=_measurement(1.0, 0))
+    run = _RecordingCallable(return_value=_measurement(1.0, 0))
     monkeypatch.setattr(local_tests, "run_measurement", run)
     ctx = HARNESS._ctx(tmp_path, {"test_pass_rate": 0.5, "tests_failed": 1, "head_sha": "stage3sha"})
-    with patch("sandbox_executor.flow.review.local_tests.run_git") as mock_git:
-        mock_git.return_value = MagicMock(returncode=0, stdout="currentsha123\n")
-        gate = local_tests._ReviewTestGate(ctx, str(tmp_path))
-        probe = {"source": "local_tests"}
-        rate, failed = gate.evidence(probe)
+    _patch_git_head(monkeypatch, "currentsha123")
+    gate = local_tests._ReviewTestGate(ctx, str(tmp_path))
+    probe = {"source": "local_tests"}
+    rate, failed = gate.evidence(probe)
 
-    run.assert_called_once()
+    assert len(run.calls) == 1
     assert rate == 1.0
     assert failed is False
     assert probe["test_source"] == "review_local"
@@ -145,14 +166,13 @@ def test_current_head_passes_after_stage_3_failed(tmp_path, monkeypatch):
 
 
 def test_current_head_still_fails(tmp_path, monkeypatch):
-    run = MagicMock(return_value=_measurement(0.5, 1))
+    run = _RecordingCallable(return_value=_measurement(0.5, 1))
     monkeypatch.setattr(local_tests, "run_measurement", run)
     ctx = HARNESS._ctx(tmp_path, {"test_pass_rate": 0.5, "tests_failed": 1, "head_sha": "stage3sha"})
-    with patch("sandbox_executor.flow.review.local_tests.run_git") as mock_git:
-        mock_git.return_value = MagicMock(returncode=0, stdout="currentsha123\n")
-        gate = local_tests._ReviewTestGate(ctx, str(tmp_path))
-        probe = {"source": "local_tests"}
-        rate, failed = gate.evidence(probe)
+    _patch_git_head(monkeypatch, "currentsha123")
+    gate = local_tests._ReviewTestGate(ctx, str(tmp_path))
+    probe = {"source": "local_tests"}
+    rate, failed = gate.evidence(probe)
 
     assert rate == 0.5
     assert failed is True
@@ -160,16 +180,15 @@ def test_current_head_still_fails(tmp_path, monkeypatch):
 
 
 def test_green_ci_on_head(tmp_path, monkeypatch):
-    run = MagicMock()
+    run = _RecordingCallable()
     monkeypatch.setattr(local_tests, "run_measurement", run)
     ctx = HARNESS._ctx(tmp_path, {"test_pass_rate": 0.5, "tests_failed": 1, "head_sha": "stage3sha"})
-    with patch("sandbox_executor.flow.review.local_tests.run_git") as mock_git:
-        mock_git.return_value = MagicMock(returncode=0, stdout="headsha123456\n")
-        gate = local_tests._ReviewTestGate(ctx, str(tmp_path), pr_head=lambda _t: "headsha123456")
-        probe = {"source": "github_cli", "all_passed": True, "pending": 0}
-        rate, failed = gate.evidence(probe)
+    _patch_git_head(monkeypatch, "headsha123456")
+    gate = local_tests._ReviewTestGate(ctx, str(tmp_path), pr_head=lambda _t: "headsha123456")
+    probe = {"source": "github_cli", "all_passed": True, "pending": 0}
+    rate, failed = gate.evidence(probe)
 
-    run.assert_not_called()
+    assert run.calls == []
     assert rate == 1.0
     assert failed is False
     assert probe["test_source"] == "ci_head"
@@ -177,46 +196,43 @@ def test_green_ci_on_head(tmp_path, monkeypatch):
 
 
 def test_green_ci_on_older_head_falls_back_to_local_run(tmp_path, monkeypatch):
-    run = MagicMock(return_value=_measurement(1.0, 0))
+    run = _RecordingCallable(return_value=_measurement(1.0, 0))
     monkeypatch.setattr(local_tests, "run_measurement", run)
     ctx = HARNESS._ctx(tmp_path, {"test_pass_rate": 0.5, "tests_failed": 1, "head_sha": "stage3sha"})
-    with patch("sandbox_executor.flow.review.local_tests.run_git") as mock_git:
-        mock_git.return_value = MagicMock(returncode=0, stdout="currenthead999\n")
-        gate = local_tests._ReviewTestGate(ctx, str(tmp_path), pr_head=lambda _t: "olderhead111")
-        probe = {"source": "github_cli", "all_passed": True, "pending": 0}
-        rate, failed = gate.evidence(probe)
+    _patch_git_head(monkeypatch, "currenthead999")
+    gate = local_tests._ReviewTestGate(ctx, str(tmp_path), pr_head=lambda _t: "olderhead111")
+    probe = {"source": "github_cli", "all_passed": True, "pending": 0}
+    rate, failed = gate.evidence(probe)
 
-    run.assert_called_once()
+    assert len(run.calls) == 1
     assert rate == 1.0
     assert failed is False
     assert probe["test_source"] == "review_local"
 
 
 def test_resolver_evidence_accepted_and_cleared_on_head_change(tmp_path, monkeypatch):
-    run = MagicMock(return_value=_measurement(1.0, 0))
+    run = _RecordingCallable(return_value=_measurement(1.0, 0))
     monkeypatch.setattr(local_tests, "run_measurement", run)
     ctx = HARNESS._ctx(tmp_path, {"test_pass_rate": 0.5, "tests_failed": 1, "head_sha": "stage3sha"})
-    with patch("sandbox_executor.flow.review.local_tests.run_git") as mock_git:
-        mock_git.return_value = MagicMock(returncode=0, stdout="head1\n")
-        gate = local_tests._ReviewTestGate(ctx, str(tmp_path))
-        disp = [{"id": "FIND-CI-001", "disposition": "rejected", "evidence": "tests/test_app.py::test_ok passed"}]
-        gate.accept_resolver_evidence("head1", disp)
+    head = _patch_git_head(monkeypatch, "head1")
+    gate = local_tests._ReviewTestGate(ctx, str(tmp_path))
+    disp = [{"id": "FIND-CI-001", "disposition": "rejected", "evidence": "tests/test_app.py::test_ok passed"}]
+    gate.accept_resolver_evidence("head1", disp)
 
-        probe = {"source": "local_tests"}
-        rate, failed = gate.evidence(probe)
-        assert rate == 1.0
-        assert failed is False
-        assert probe["test_source"] == "resolver_evidence"
-        assert any("[Review Loop] Test evidence for head1: resolver_evidence" in log for log in ctx.logs)
+    probe = {"source": "local_tests"}
+    rate, failed = gate.evidence(probe)
+    assert rate == 1.0
+    assert failed is False
+    assert probe["test_source"] == "resolver_evidence"
+    assert any("[Review Loop] Test evidence for head1: resolver_evidence" in log for log in ctx.logs)
 
-        run.return_value = _measurement(0.5, 1)
-        failing_head = MagicMock(returncode=0, stdout="head2\n")
-        mock_git.return_value = failing_head
-        probe2 = {"source": "local_tests"}
-        rate2, failed2 = gate.evidence(probe2)
-        assert rate2 == 0.5
-        assert failed2 is True
-        assert probe2["test_source"] == "review_local"
+    run.return_value = _measurement(0.5, 1)
+    head[0] = "head2"
+    probe2 = {"source": "local_tests"}
+    rate2, failed2 = gate.evidence(probe2)
+    assert rate2 == 0.5
+    assert failed2 is True
+    assert probe2["test_source"] == "review_local"
 
 
 @pytest.mark.parametrize(
@@ -242,73 +258,70 @@ def test_pass_marker_reads_only_a_zero_failure_count(text, expected):
 
 
 def test_resolver_evidence_is_skipped_when_the_checkout_moved(tmp_path, monkeypatch):
-    run = MagicMock(return_value=_measurement(1.0, 0))
+    run = _RecordingCallable(return_value=_measurement(1.0, 0))
     monkeypatch.setattr(local_tests, "run_measurement", run)
     ctx = HARNESS._ctx(tmp_path, {"test_pass_rate": 0.5, "tests_failed": 1, "head_sha": "stage3sha"})
-    with patch("sandbox_executor.flow.review.local_tests.run_git") as mock_git:
-        mock_git.return_value = MagicMock(returncode=0, stdout="pushedhead\n")
-        gate = local_tests._ReviewTestGate(ctx, str(tmp_path))
-        disp = [{"id": "FIND-CI-001", "disposition": "rejected", "evidence": "tests/test_app.py::test_ok passed"}]
-        gate.accept_resolver_evidence("prepushhead", disp)
+    _patch_git_head(monkeypatch, "pushedhead")
+    gate = local_tests._ReviewTestGate(ctx, str(tmp_path))
+    disp = [{"id": "FIND-CI-001", "disposition": "rejected", "evidence": "tests/test_app.py::test_ok passed"}]
+    gate.accept_resolver_evidence("prepushhead", disp)
 
-    run.assert_not_called()
+    assert run.calls == []
     assert gate._resolver_heads == set()
 
 
 def test_missing_stage_3_head_measures_locally(tmp_path, monkeypatch):
-    run = MagicMock(return_value=_measurement(1.0, 0))
+    run = _RecordingCallable(return_value=_measurement(1.0, 0))
     monkeypatch.setattr(local_tests, "run_measurement", run)
     ctx = HARNESS._ctx(tmp_path, {"exit_code": 0, "test_pass_rate": 1.0})
     gate = local_tests._ReviewTestGate(ctx, str(tmp_path))
     probe = {"source": "local_tests"}
     gate.evidence(probe)
 
-    run.assert_called_once()
+    assert len(run.calls) == 1
     assert probe["test_source"] == "review_local"
 
 
 def test_pr_head_is_not_queried_for_non_github_or_resolver_covered_heads(tmp_path, monkeypatch):
-    run = MagicMock(return_value=_measurement(1.0, 0))
+    run = _RecordingCallable(return_value=_measurement(1.0, 0))
     monkeypatch.setattr(local_tests, "run_measurement", run)
-    pr_head = MagicMock(return_value="head1")
+    pr_head = _RecordingCallable(return_value="head1")
     ctx = HARNESS._ctx(tmp_path, {"test_pass_rate": 0.5, "tests_failed": 1, "head_sha": "stage3sha"})
-    with patch("sandbox_executor.flow.review.local_tests.run_git") as mock_git:
-        mock_git.return_value = MagicMock(returncode=0, stdout="head1\n")
-        gate = local_tests._ReviewTestGate(ctx, str(tmp_path), pr_head=pr_head)
+    _patch_git_head(monkeypatch, "head1")
+    gate = local_tests._ReviewTestGate(ctx, str(tmp_path), pr_head=pr_head)
 
-        non_github_probe = {"source": "local_tests"}
-        failing_github_probe = {"source": "github_cli", "all_passed": False, "pending": 0}
-        gate.evidence(non_github_probe)
-        gate.evidence(failing_github_probe)
-        pr_head.assert_not_called()
+    non_github_probe = {"source": "local_tests"}
+    failing_github_probe = {"source": "github_cli", "all_passed": False, "pending": 0}
+    gate.evidence(non_github_probe)
+    gate.evidence(failing_github_probe)
+    assert pr_head.calls == []
 
-        disp = [{"id": "FIND-CI-001", "disposition": "rejected", "evidence": "tests/test_app.py::test_ok passed"}]
-        gate.accept_resolver_evidence("head1", disp)
-        green_probe_on_resolver_covered_head = {"source": "github_cli", "all_passed": True, "pending": 0}
-        rate, failed = gate.evidence(green_probe_on_resolver_covered_head)
+    disp = [{"id": "FIND-CI-001", "disposition": "rejected", "evidence": "tests/test_app.py::test_ok passed"}]
+    gate.accept_resolver_evidence("head1", disp)
+    green_probe_on_resolver_covered_head = {"source": "github_cli", "all_passed": True, "pending": 0}
+    rate, failed = gate.evidence(green_probe_on_resolver_covered_head)
 
-    pr_head.assert_not_called()
+    assert pr_head.calls == []
     assert (rate, failed) == (1.0, False)
     assert green_probe_on_resolver_covered_head["test_source"] == "resolver_evidence"
     assert green_probe_on_resolver_covered_head["test_counts"] == {"passed": 10, "failed": 0, "errored": 0}
 
 
 def test_advance_ledger_head_preserves_resolver_evidence_and_test_counts(tmp_path, monkeypatch):
-    run = MagicMock(return_value=_measurement(1.0, 0))
+    run = _RecordingCallable(return_value=_measurement(1.0, 0))
     monkeypatch.setattr(local_tests, "run_measurement", run)
     ctx = HARNESS._ctx(tmp_path, {"test_pass_rate": 0.5, "tests_failed": 1, "head_sha": "stage3sha"})
-    with patch("sandbox_executor.flow.review.local_tests.run_git") as mock_git:
-        mock_git.return_value = MagicMock(returncode=0, stdout="code-sha\n")
-        gate = local_tests._ReviewTestGate(ctx, str(tmp_path))
-        disp = [{"id": "FIND-CI-001", "disposition": "rejected", "evidence": "tests/test_app.py::test_ok passed"}]
-        gate.accept_resolver_evidence("code-sha", disp)
+    head = _patch_git_head(monkeypatch, "code-sha")
+    gate = local_tests._ReviewTestGate(ctx, str(tmp_path))
+    disp = [{"id": "FIND-CI-001", "disposition": "rejected", "evidence": "tests/test_app.py::test_ok passed"}]
+    gate.accept_resolver_evidence("code-sha", disp)
 
-        gate.advance_ledger_head("code-sha", "ledger-sha")
-        mock_git.return_value = MagicMock(returncode=0, stdout="ledger-sha\n")
-        probe = {"source": "local_tests"}
-        rate, failed = gate.evidence(probe)
+    gate.advance_ledger_head("code-sha", "ledger-sha")
+    head[0] = "ledger-sha"
+    probe = {"source": "local_tests"}
+    rate, failed = gate.evidence(probe)
 
-    run.assert_called_once()
+    assert len(run.calls) == 1
     assert (rate, failed) == (1.0, False)
     assert probe["test_source"] == "resolver_evidence"
     assert probe["test_head_sha"] == "ledger-sha"
@@ -329,14 +342,13 @@ def _green_github_probe(total: int = 4) -> dict[str, Any]:
 
 
 def test_stale_github_pass_does_not_mask_unmeasured_review_local(tmp_path, monkeypatch):
-    run = MagicMock(return_value=_measurement(None, 127, "uv missing"))
+    run = _RecordingCallable(return_value=_measurement(None, 127, "uv missing"))
     monkeypatch.setattr(local_tests, "run_measurement", run)
     ctx = HARNESS._ctx(tmp_path, {"test_pass_rate": 1.0, "exit_code": 0, "head_sha": "stage3sha"})
-    with patch("sandbox_executor.flow.review.local_tests.run_git") as mock_git:
-        mock_git.return_value = MagicMock(returncode=0, stdout="currenthead999\n")
-        gate = local_tests._ReviewTestGate(ctx, str(tmp_path), pr_head=lambda _t: "olderhead111")
-        probe = _green_github_probe()
-        rate, failed = gate.evidence(probe)
+    _patch_git_head(monkeypatch, "currenthead999")
+    gate = local_tests._ReviewTestGate(ctx, str(tmp_path), pr_head=lambda _t: "olderhead111")
+    probe = _green_github_probe()
+    rate, failed = gate.evidence(probe)
 
     assert (rate, failed) == (None, False)
     assert probe["source"] == "local_tests"
@@ -367,14 +379,13 @@ def test_stale_github_pass_does_not_mask_unmeasured_review_local(tmp_path, monke
 def test_stale_github_pass_does_not_mask_local_or_stage3_failure(
     tmp_path, monkeypatch, stage_3_payload, local_outcome, expected_source
 ):
-    run = MagicMock(return_value=local_outcome)
+    run = _RecordingCallable(return_value=local_outcome)
     monkeypatch.setattr(local_tests, "run_measurement", run)
     ctx = HARNESS._ctx(tmp_path, stage_3_payload)
-    with patch("sandbox_executor.flow.review.local_tests.run_git") as mock_git:
-        mock_git.return_value = MagicMock(returncode=0, stdout="currenthead999\n")
-        gate = local_tests._ReviewTestGate(ctx, str(tmp_path), pr_head=lambda _t: "olderhead111")
-        probe = _green_github_probe()
-        rate, failed = gate.evidence(probe)
+    _patch_git_head(monkeypatch, "currenthead999")
+    gate = local_tests._ReviewTestGate(ctx, str(tmp_path), pr_head=lambda _t: "olderhead111")
+    probe = _green_github_probe()
+    rate, failed = gate.evidence(probe)
 
     assert rate == 0.5
     assert failed is True
@@ -388,7 +399,7 @@ def test_stale_github_pass_does_not_mask_local_or_stage3_failure(
 
 
 def test_non_passing_github_probe_is_preserved_when_review_local_runs(tmp_path, monkeypatch):
-    run = MagicMock(return_value=_measurement(1.0, 0))
+    run = _RecordingCallable(return_value=_measurement(1.0, 0))
     monkeypatch.setattr(local_tests, "run_measurement", run)
     ctx = HARNESS._ctx(tmp_path, {"test_pass_rate": None, "exit_code": 0, "head_sha": "stage3sha"})
     pending = {
@@ -411,11 +422,10 @@ def test_non_passing_github_probe_is_preserved_when_review_local_runs(tmp_path, 
         "all_passed": False,
         "checks": [{"name": "lint", "bucket": "fail", "state": "FAILURE"}],
     }
-    with patch("sandbox_executor.flow.review.local_tests.run_git") as mock_git:
-        mock_git.return_value = MagicMock(returncode=0, stdout="currenthead999\n")
-        gate = local_tests._ReviewTestGate(ctx, str(tmp_path), pr_head=lambda _t: "olderhead111")
-        gate.evidence(pending)
-        gate.evidence(failing)
+    _patch_git_head(monkeypatch, "currenthead999")
+    gate = local_tests._ReviewTestGate(ctx, str(tmp_path), pr_head=lambda _t: "olderhead111")
+    gate.evidence(pending)
+    gate.evidence(failing)
 
     assert pending["source"] == "github_cli"
     assert pending["pending"] == 1
@@ -426,16 +436,15 @@ def test_non_passing_github_probe_is_preserved_when_review_local_runs(tmp_path, 
 
 
 def test_resolver_evidence_preserves_green_github_all_passed(tmp_path, monkeypatch):
-    run = MagicMock(return_value=_measurement(1.0, 0))
+    run = _RecordingCallable(return_value=_measurement(1.0, 0))
     monkeypatch.setattr(local_tests, "run_measurement", run)
     ctx = HARNESS._ctx(tmp_path, {"test_pass_rate": 0.5, "tests_failed": 1, "head_sha": "stage3sha"})
-    with patch("sandbox_executor.flow.review.local_tests.run_git") as mock_git:
-        mock_git.return_value = MagicMock(returncode=0, stdout="head1\n")
-        gate = local_tests._ReviewTestGate(ctx, str(tmp_path), pr_head=lambda _t: "olderhead111")
-        disp = [{"id": "FIND-CI-001", "disposition": "rejected", "evidence": "tests/test_app.py::test_ok passed"}]
-        gate.accept_resolver_evidence("head1", disp)
-        probe = _green_github_probe(total=3)
-        rate, failed = gate.evidence(probe)
+    _patch_git_head(monkeypatch, "head1")
+    gate = local_tests._ReviewTestGate(ctx, str(tmp_path), pr_head=lambda _t: "olderhead111")
+    disp = [{"id": "FIND-CI-001", "disposition": "rejected", "evidence": "tests/test_app.py::test_ok passed"}]
+    gate.accept_resolver_evidence("head1", disp)
+    probe = _green_github_probe(total=3)
+    rate, failed = gate.evidence(probe)
 
     assert (rate, failed) == (1.0, False)
     assert probe["all_passed"] is True
@@ -446,30 +455,29 @@ def test_resolver_evidence_preserves_green_github_all_passed(tmp_path, monkeypat
 
 @pytest.mark.parametrize("first_remote", [None, "olderhead111"])
 def test_pr_head_retries_stale_or_missing_lookup_until_matched(tmp_path, monkeypatch, first_remote):
-    run = MagicMock(return_value=_measurement(0.5, 1))
+    run = _RecordingCallable(return_value=_measurement(0.5, 1))
     monkeypatch.setattr(local_tests, "run_measurement", run)
-    pr_head = MagicMock(side_effect=[first_remote, "head1", "unexpected-third-call"])
+    pr_head = _RecordingCallable(side_effect=[first_remote, "head1", "unexpected-third-call"])
     ctx = HARNESS._ctx(tmp_path, {"test_pass_rate": 0.5, "tests_failed": 1, "head_sha": "stage3sha"})
-    with patch("sandbox_executor.flow.review.local_tests.run_git") as mock_git:
-        mock_git.return_value = MagicMock(returncode=0, stdout="head1\n")
-        gate = local_tests._ReviewTestGate(ctx, str(tmp_path), pr_head=pr_head)
+    _patch_git_head(monkeypatch, "head1")
+    gate = local_tests._ReviewTestGate(ctx, str(tmp_path), pr_head=pr_head)
 
-        rate1, failed1 = gate.evidence(_green_github_probe())
-        assert (rate1, failed1) == (0.5, True)
-        assert pr_head.call_count == 1
-        run.assert_called_once()
+    rate1, failed1 = gate.evidence(_green_github_probe())
+    assert (rate1, failed1) == (0.5, True)
+    assert len(pr_head.calls) == 1
+    assert len(run.calls) == 1
 
-        probe_after_github_caught_up = _green_github_probe()
-        rate2, failed2 = gate.evidence(probe_after_github_caught_up)
-        assert (rate2, failed2) == (1.0, False)
-        assert probe_after_github_caught_up["test_source"] == "ci_head"
-        assert pr_head.call_count == 2
+    probe_after_github_caught_up = _green_github_probe()
+    rate2, failed2 = gate.evidence(probe_after_github_caught_up)
+    assert (rate2, failed2) == (1.0, False)
+    assert probe_after_github_caught_up["test_source"] == "ci_head"
+    assert len(pr_head.calls) == 2
 
-        probe_reusing_cached_pr_head = _green_github_probe()
-        rate3, failed3 = gate.evidence(probe_reusing_cached_pr_head)
-        assert (rate3, failed3) == (1.0, False)
-        assert probe_reusing_cached_pr_head["test_source"] == "ci_head"
-        assert pr_head.call_count == 2
+    probe_reusing_cached_pr_head = _green_github_probe()
+    rate3, failed3 = gate.evidence(probe_reusing_cached_pr_head)
+    assert (rate3, failed3) == (1.0, False)
+    assert probe_reusing_cached_pr_head["test_source"] == "ci_head"
+    assert len(pr_head.calls) == 2
 
 
 class _ScriptedLoop:
@@ -508,8 +516,12 @@ def test_an_environment_failure_ends_the_review_with_the_blocked_evidence(tmp_pa
 
 def test_a_crashing_failure_loop_keeps_the_failed_measurement(monkeypatch):
     failing = _measurement(0.8, exit_code=1)
-    monkeypatch.setattr(local_tests, "run_measurement", MagicMock(return_value=failing))
-    loop = MagicMock(run=MagicMock(side_effect=RuntimeError("diagnosis broke")))
+    monkeypatch.setattr(local_tests, "run_measurement", lambda *_a, **_k: failing)
+
+    def crash(*_args, **_kwargs):
+        raise RuntimeError("diagnosis broke")
+
+    loop = SimpleNamespace(run=crash)
 
     outcome = local_tests._ReviewLocalTests("/w", failure_loop=lambda: loop).measure()
 
@@ -529,7 +541,7 @@ def test_a_flaky_failure_that_passes_on_rerun_is_green(tmp_path, monkeypatch):
 
 def test_an_introduced_failure_reaches_the_resolver_with_ids_and_excerpts(monkeypatch):
     loop = _ScriptedLoop("blocked", "introduced")
-    monkeypatch.setattr(local_tests, "run_measurement", MagicMock(return_value=_measurement(0.8, exit_code=1)))
+    monkeypatch.setattr(local_tests, "run_measurement", lambda *_a, **_k: _measurement(0.8, exit_code=1))
     tester = local_tests._ReviewLocalTests("/w", failure_loop=lambda: loop)
     ci_status: dict[str, Any] = {}
 
@@ -545,7 +557,7 @@ def test_an_introduced_failure_reaches_the_resolver_with_ids_and_excerpts(monkey
 
 def test_an_unmeasured_head_run_starts_no_failure_loop(monkeypatch):
     loop = _ScriptedLoop("blocked", "environment")
-    monkeypatch.setattr(local_tests, "run_measurement", MagicMock(return_value=_measurement(None, 127, "uv missing")))
+    monkeypatch.setattr(local_tests, "run_measurement", lambda *_a, **_k: _measurement(None, 127, "uv missing"))
 
     local_tests._ReviewLocalTests("/w", failure_loop=lambda: loop).measure()
 
@@ -621,16 +633,15 @@ def test_attach_test_failure_records_parked_record_and_omits_for_flaky_passed():
 
 def test_review_test_gate_evidence_attaches_checkpoint_path_and_parked_record(tmp_path, monkeypatch):
     failing = _measurement(0.5, exit_code=1)
-    monkeypatch.setattr(local_tests, "run_measurement", MagicMock(return_value=failing))
+    monkeypatch.setattr(local_tests, "run_measurement", lambda *_a, **_k: failing)
     loop = _ScriptedLoop("exhausted", "introduced", failing)
     monkeypatch.setattr(local_tests, "_review_failure_loop", lambda *_: loop)
     ctx = HARNESS._ctx(tmp_path, {"test_pass_rate": 0.5, "tests_failed": 1, "head_sha": "stage3sha"})
     ctx.checkpoint_path = str(tmp_path / "checkpoint.json")
-    with patch("sandbox_executor.flow.review.local_tests.run_git") as mock_git:
-        mock_git.return_value = MagicMock(returncode=0, stdout="currentsha123\n")
-        gate = local_tests._ReviewTestGate(ctx, str(tmp_path))
-        probe: dict[str, Any] = {"source": "local_tests"}
-        gate.evidence(probe)
+    _patch_git_head(monkeypatch, "currentsha123")
+    gate = local_tests._ReviewTestGate(ctx, str(tmp_path))
+    probe: dict[str, Any] = {"source": "local_tests"}
+    gate.evidence(probe)
 
     assert probe["test_failure"]["blocked_on"] == "none"
     assert probe["test_failure"]["parked_record"]["checkpoint_path"] == ctx.checkpoint_path

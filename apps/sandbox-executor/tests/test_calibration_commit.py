@@ -11,7 +11,6 @@ import sys
 import tomllib
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
 
 import pytest
 from sandbox_executor.calibration import (
@@ -48,6 +47,18 @@ _GIT_IDENTITY = {
     "GIT_COMMITTER_NAME": "Calibration Test",
     "GIT_COMMITTER_EMAIL": "calibration-test@example.invalid",
 }
+
+
+def _noop(*_args: object, **_kwargs: object) -> None:
+    return None
+
+
+def _noop_report_format(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("sandbox_executor.calibration.run.format_calibration_report", _noop)
+
+
+def _raise_ledger_denied(*_args: object, **_kwargs: object) -> None:
+    raise PermissionError("ledger denied")
 
 
 def _fingerprint(path: Path) -> tuple[int, str]:
@@ -104,7 +115,8 @@ def calibrated_committed_template(
 ) -> SimpleNamespace:
     def build(root: Path) -> SimpleNamespace:
         repo = own_path_copy(calibration_commit_repo_template, root)
-        with patch("sandbox_executor.calibration.run.format_calibration_report"):
+        with pytest.MonkeyPatch.context() as mp:
+            _noop_report_format(mp)
             report = run_calibrate(_EXEC_BRANCH, target_worktree=str(repo), skip_commit=False)
         return SimpleNamespace(report=report)
 
@@ -135,7 +147,8 @@ def calibrated_skip_commit_template(
         repo = own_path_copy(calibration_commit_repo_template, root)
         ledger = repo / "holon-knowledge" / "ledger" / "executions.jsonl"
         before, merged_before = ledger.read_bytes(), _merged_ledger_text(repo)
-        with patch("sandbox_executor.calibration.run.format_calibration_report"):
+        with pytest.MonkeyPatch.context() as mp:
+            _noop_report_format(mp)
             report = run_calibrate(_EXEC_BRANCH, target_worktree=str(repo), skip_commit=True)
         return SimpleNamespace(report=report, before=before, merged_before=merged_before)
 
@@ -172,18 +185,17 @@ def _cal_rows(ledger_text: str) -> list[dict]:
     return [r for r in rows if str(r.get("action_id", "")).startswith("ACT-CAL-")]
 
 
-def test_run_calibrate_commit_failure_warning_redacts_credentials(calibration_repo, caplog):
+def test_run_calibrate_commit_failure_warning_redacts_credentials(calibration_repo, caplog, monkeypatch):
     repo, _ = calibration_repo
     caplog.set_level("WARNING", logger="sandbox_executor.calibration")
     sample_value = "ghp_" + "C" * 36
-    with (
-        patch("sandbox_executor.calibration.run.format_calibration_report"),
-        patch(
-            "sandbox_executor.calibration.run.calibration_commit_env",
-            side_effect=RuntimeError(f"credential helper {sample_value}"),
-        ),
-        pytest.raises(CalibrationCommitError) as excinfo,
-    ):
+
+    def raise_cred_error(*_args, **_kwargs):
+        raise RuntimeError(f"credential helper {sample_value}")
+
+    _noop_report_format(monkeypatch)
+    monkeypatch.setattr("sandbox_executor.calibration.run.calibration_commit_env", raise_cred_error)
+    with pytest.raises(CalibrationCommitError) as excinfo:
         run_calibrate(_EXEC_BRANCH, target_worktree=str(repo), skip_commit=False)
 
     messages = [rec.getMessage() for rec in caplog.records]
@@ -205,13 +217,11 @@ def _install_rejecting_pre_commit_hook(repo: Path, git) -> None:
     git("config", "core.hooksPath", str(hooks_dir))
 
 
-def test_run_calibrate_rejected_report_commit_raises_redacted_error(calibration_repo, capsys):
+def test_run_calibrate_rejected_report_commit_raises_redacted_error(calibration_repo, capsys, monkeypatch):
     repo, git = calibration_repo
     _install_rejecting_pre_commit_hook(repo, git)
-    with (
-        patch("sandbox_executor.calibration.run.format_calibration_report"),
-        pytest.raises(CalibrationCommitError) as excinfo,
-    ):
+    _noop_report_format(monkeypatch)
+    with pytest.raises(CalibrationCommitError) as excinfo:
         run_calibrate(_EXEC_BRANCH, target_worktree=str(repo), skip_commit=False)
 
     message = str(excinfo.value)
@@ -227,15 +237,13 @@ def test_run_calibrate_rejected_report_commit_raises_redacted_error(calibration_
     assert git("log", "--format=%s", "-1").strip() == "feature"
 
 
-def test_cli_calibrate_rejected_report_commit_exits_one_with_redacted_error(calibration_repo, capsys):
+def test_cli_calibrate_rejected_report_commit_exits_one_with_redacted_error(calibration_repo, capsys, monkeypatch):
     repo, git = calibration_repo
     _install_rejecting_pre_commit_hook(repo, git)
     test_args = ["holon", "calibrate", _EXEC_BRANCH, "--target-worktree", str(repo)]
-    with (
-        patch("sandbox_executor.calibration.run.format_calibration_report"),
-        patch.object(sys, "argv", test_args),
-        pytest.raises(SystemExit) as excinfo,
-    ):
+    _noop_report_format(monkeypatch)
+    monkeypatch.setattr(sys, "argv", test_args)
+    with pytest.raises(SystemExit) as excinfo:
         cli_main()
 
     assert excinfo.value.code == 1
@@ -299,7 +307,7 @@ def test_run_calibrate_appends_and_commits_act_cal(calibrated_committed):
     ]
 
 
-def test_run_calibrate_persists_measured_telemetry_in_act_cal_row(calibration_repo):
+def test_run_calibrate_persists_measured_telemetry_in_act_cal_row(calibration_repo, monkeypatch):
     repo, git = calibration_repo
     ledger = repo / "holon-knowledge" / "ledger" / "executions.jsonl"
     summary = json.loads(ledger.read_text(encoding="utf-8").splitlines()[0])
@@ -308,8 +316,8 @@ def test_run_calibrate_persists_measured_telemetry_in_act_cal_row(calibration_re
     ledger.write_text(json.dumps(summary) + "\n", encoding="utf-8")
     git("commit", "-qam", "record stage 3 telemetry")
 
-    with patch("sandbox_executor.calibration.run.format_calibration_report"):
-        report = run_calibrate(_EXEC_BRANCH, target_worktree=str(repo), skip_commit=False)
+    _noop_report_format(monkeypatch)
+    report = run_calibrate(_EXEC_BRANCH, target_worktree=str(repo), skip_commit=False)
 
     (row,) = _cal_rows(_merged_ledger_text(repo))
     telemetry = {key: row["actual_metrics"][key] for key in ("duration_seconds", "tokens", "tool_call_failures")}
@@ -317,11 +325,11 @@ def test_run_calibrate_persists_measured_telemetry_in_act_cal_row(calibration_re
     assert row["actual_metrics"] == report.actual.to_dict()
 
 
-def test_run_calibrate_metrics_unaffected_by_act_cal_rows(calibrated_skip_commit, calibrated_committed):
+def test_run_calibrate_metrics_unaffected_by_act_cal_rows(calibrated_skip_commit, calibrated_committed, monkeypatch):
     first = calibrated_skip_commit.report
     repo, _, second = calibrated_committed
-    with patch("sandbox_executor.calibration.run.format_calibration_report"):
-        third = run_calibrate(_EXEC_BRANCH, target_worktree=str(repo), skip_commit=True)
+    _noop_report_format(monkeypatch)
+    third = run_calibrate(_EXEC_BRANCH, target_worktree=str(repo), skip_commit=True)
     assert first.actual.to_dict() == second.actual.to_dict() == third.actual.to_dict()
     assert first.predicted.to_dict() == third.predicted.to_dict()
 
@@ -333,14 +341,12 @@ def test_run_calibrate_skip_commit_appends_nothing(calibrated_skip_commit):
     assert _merged_ledger_text(repo) == calibrated_skip_commit.merged_before
 
 
-def test_run_calibrate_ledger_failure_warns_and_still_commits_report(calibration_repo, caplog):
+def test_run_calibrate_ledger_failure_warns_and_still_commits_report(calibration_repo, caplog, monkeypatch):
     repo, git = calibration_repo
     caplog.set_level("WARNING")
-    with (
-        patch("sandbox_executor.calibration.run.format_calibration_report"),
-        patch("sandbox_executor.ledger.LedgerLock.__enter__", side_effect=PermissionError("ledger denied")),
-    ):
-        run_calibrate(_EXEC_BRANCH, target_worktree=str(repo), skip_commit=False)
+    _noop_report_format(monkeypatch)
+    monkeypatch.setattr("sandbox_executor.ledger.LedgerLock.__enter__", _raise_ledger_denied)
+    run_calibrate(_EXEC_BRANCH, target_worktree=str(repo), skip_commit=False)
 
     ledger_path = os.path.join(str(repo), "holon-knowledge", "ledger", "executions.jsonl")
     warnings = [rec.getMessage() for rec in caplog.records if rec.levelname == "WARNING"]
@@ -349,14 +355,12 @@ def test_run_calibrate_ledger_failure_warns_and_still_commits_report(calibration
     assert committed == ["plans/I-1-cal/P-2_calibration.md"]
 
 
-def test_run_calibrate_ledger_failure_reaches_operator_log_fn(calibration_repo):
+def test_run_calibrate_ledger_failure_reaches_operator_log_fn(calibration_repo, monkeypatch):
     repo, git = calibration_repo
     logs: list[str] = []
-    with (
-        patch("sandbox_executor.calibration.run.format_calibration_report"),
-        patch("sandbox_executor.ledger.LedgerLock.__enter__", side_effect=PermissionError("ledger denied")),
-    ):
-        run_calibrate(_EXEC_BRANCH, target_worktree=str(repo), skip_commit=False, log_fn=logs.append)
+    _noop_report_format(monkeypatch)
+    monkeypatch.setattr("sandbox_executor.ledger.LedgerLock.__enter__", _raise_ledger_denied)
+    run_calibrate(_EXEC_BRANCH, target_worktree=str(repo), skip_commit=False, log_fn=logs.append)
 
     ledger_path = os.path.join(str(repo), "holon-knowledge", "ledger", "executions.jsonl")
     assert any("ACT-CAL" in msg and ledger_path in msg and "ledger denied" in msg for msg in logs)
@@ -414,20 +418,20 @@ def _stage5_context(repo: Path, *, dry_run: bool):
     return ctx
 
 
-def test_stage5_dry_run_appends_no_ledger_row_or_reconciliation_event(calibration_repo):
+def test_stage5_dry_run_appends_no_ledger_row_or_reconciliation_event(calibration_repo, monkeypatch):
     from sandbox_executor.flow import StageStatus, run_calibrate_stage
 
     repo, _ = calibration_repo
     ledger = repo / "holon-knowledge" / "ledger" / "executions.jsonl"
     before, merged_before = ledger.read_bytes(), _merged_ledger_text(repo)
-    with patch("sandbox_executor.calibration.run.format_calibration_report"):
-        res = run_calibrate_stage(_stage5_context(repo, dry_run=True))
+    _noop_report_format(monkeypatch)
+    res = run_calibrate_stage(_stage5_context(repo, dry_run=True))
     assert res.status == StageStatus.SUCCESS
     assert ledger.read_bytes() == before
     assert _merged_ledger_text(repo) == merged_before
 
 
-def test_stage5_rejected_report_commit_fails_closed_without_push_or_reconciliation(calibration_repo):
+def test_stage5_rejected_report_commit_fails_closed_without_push_or_reconciliation(calibration_repo, monkeypatch):
     from sandbox_executor.flow import StageStatus, run_calibrate_stage
     from sandbox_executor.git import run_git as real_run_git
 
@@ -443,12 +447,10 @@ def test_stage5_rejected_report_commit_fails_closed_without_push_or_reconciliati
         git_calls.append(list(args))
         return real_run_git(args, *a, **kw)
 
-    with (
-        approved_at_execution_head(ctx, exec_head_before),
-        patch("sandbox_executor.calibration.run.format_calibration_report"),
-        patch("sandbox_executor.flow.stages.calibrate.sync_before_calibration", return_value=None),
-        patch("sandbox_executor.flow.stages.review.run_git", side_effect=recording_run_git),
-    ):
+    _noop_report_format(monkeypatch)
+    monkeypatch.setattr("sandbox_executor.flow.stages.calibrate.sync_before_calibration", _noop)
+    monkeypatch.setattr("sandbox_executor.flow.stages.review.run_git", recording_run_git)
+    with approved_at_execution_head(ctx, exec_head_before):
         res = run_calibrate_stage(ctx)
 
     assert res.status == StageStatus.FAILED
@@ -473,17 +475,17 @@ def test_stage5_rejected_report_commit_fails_closed_without_push_or_reconciliati
     assert "Calibration attempt 1/3 failed (permanent)" in joined
 
 
-def test_stage5_commits_reconciliation_row_on_calibrated_branch_and_reaches_execution_branch(calibration_repo):
+def test_stage5_commits_reconciliation_row_on_calibrated_branch_and_reaches_execution_branch(
+    calibration_repo, monkeypatch
+):
     from sandbox_executor.flow import StageStatus, run_calibrate_stage
 
     repo, git = calibration_repo
     ledger_rel = "holon-knowledge/ledger/executions.jsonl"
     ctx = _stage5_context(repo, dry_run=False)
-    with (
-        patch("sandbox_executor.calibration.run.format_calibration_report"),
-        patch("sandbox_executor.flow.stages.calibrate.sync_before_calibration", return_value=None),
-    ):
-        res = run_calibrate_stage(ctx)
+    _noop_report_format(monkeypatch)
+    monkeypatch.setattr("sandbox_executor.flow.stages.calibrate.sync_before_calibration", _noop)
+    res = run_calibrate_stage(ctx)
     assert res.status == StageStatus.SUCCESS
 
     calibrated = "I-1-cal/P-2/E-3/calibrated"
@@ -591,11 +593,11 @@ class TestFormatCalibrationReport:
         (repo / _REPORT_REL).parent.mkdir(parents=True, exist_ok=True)
         (repo / _REPORT_REL).write_text(_PINNED_WRAP, encoding="utf-8")
 
-    def test_report_needing_rewrap_is_formatted_to_repository_style(self, tmp_path):
+    def test_report_needing_rewrap_is_formatted_to_repository_style(self, tmp_path, monkeypatch):
         self._write_report(tmp_path)
         fake = _FakePrettier(expect_input=_PINNED_WRAP)
-        with patch("sandbox_executor.calibration_format._run_prettier", side_effect=fake):
-            format_calibration_report(_REPORT_REL, str(tmp_path))
+        monkeypatch.setattr("sandbox_executor.calibration_format._run_prettier", fake)
+        format_calibration_report(_REPORT_REL, str(tmp_path))
 
         assert fake.expect_input is None
         assert (tmp_path / _REPORT_REL).read_text(encoding="utf-8") == _REPOSITORY_STYLE
@@ -605,15 +607,16 @@ class TestFormatCalibrationReport:
             assert argv[-1] == _REPORT_REL
             assert cwd == str(tmp_path)
 
-    def test_run_prettier_uses_lint_docs_argv_and_repository_cwd(self, tmp_path):
-        with patch("sandbox_executor.calibration_format.subprocess.run") as mock_run:
-            from sandbox_executor.calibration_format import _run_prettier
+    def test_run_prettier_uses_lint_docs_argv_and_repository_cwd(self, tmp_path, monkeypatch):
+        from sandbox_executor.calibration_format import _run_prettier
 
-            _run_prettier("--check", _REPORT_REL, str(tmp_path))
+        calls: list[tuple[tuple, dict]] = []
+        monkeypatch.setattr("sandbox_executor.calibration_format.subprocess.run", lambda *a, **k: calls.append((a, k)))
+        _run_prettier("--check", _REPORT_REL, str(tmp_path))
 
-        assert mock_run.call_args.args[0] == ["npx", "--yes", "prettier", "--check", _REPORT_REL]
-        assert mock_run.call_args.kwargs["cwd"] == str(tmp_path)
-        assert mock_run.call_args.kwargs["timeout"] > 0
+        assert calls[0][0][0] == ["npx", "--yes", "prettier", "--check", _REPORT_REL]
+        assert calls[0][1]["cwd"] == str(tmp_path)
+        assert calls[0][1]["timeout"] > 0
 
     def test_invocation_matches_lint_docs_task_and_ci_lint_md(self):
         repo_root = Path(__file__).resolve().parents[3]
@@ -637,13 +640,11 @@ class TestFormatCalibrationReport:
         ],
         ids=["check-fails", "write-fails", "timeout", "npx-not-found", "npx-missing"],
     )
-    def test_guard_fails_closed(self, tmp_path, fake, which, reason):
+    def test_guard_fails_closed(self, tmp_path, monkeypatch, fake, which, reason):
         self._write_report(tmp_path)
-        with (
-            patch("sandbox_executor.calibration_format.shutil.which", return_value=which),
-            patch("sandbox_executor.calibration_format._run_prettier", side_effect=fake()),
-            pytest.raises(CalibrationFormatError) as excinfo,
-        ):
+        monkeypatch.setattr("sandbox_executor.calibration_format.shutil.which", lambda *_a, **_k: which)
+        monkeypatch.setattr("sandbox_executor.calibration_format._run_prettier", fake())
+        with pytest.raises(CalibrationFormatError) as excinfo:
             format_calibration_report(_REPORT_REL, str(tmp_path))
 
         message = str(excinfo.value)
@@ -652,94 +653,89 @@ class TestFormatCalibrationReport:
         assert f"npx prettier --check {_REPORT_REL}" in message
         assert isinstance(excinfo.value, CalibrationCommitError)
 
-    def test_failed_write_skips_the_check(self, tmp_path):
+    def test_failed_write_skips_the_check(self, tmp_path, monkeypatch):
         self._write_report(tmp_path)
         fake = _FakePrettier(write_returncode=2)
-        with (
-            patch("sandbox_executor.calibration_format._run_prettier", side_effect=fake),
-            pytest.raises(CalibrationFormatError),
-        ):
+        monkeypatch.setattr("sandbox_executor.calibration_format._run_prettier", fake)
+        with pytest.raises(CalibrationFormatError):
             format_calibration_report(_REPORT_REL, str(tmp_path))
         assert [argv[-2] for argv, _ in fake.calls] == ["--write"]
 
-    def test_check_converges_within_bounded_passes(self, tmp_path):
+    def test_check_converges_within_bounded_passes(self, tmp_path, monkeypatch):
         self._write_report(tmp_path)
         fake = _FakePrettier(failing_checks=PRETTIER_PASSES - 1)
-        with patch("sandbox_executor.calibration_format._run_prettier", side_effect=fake):
-            format_calibration_report(_REPORT_REL, str(tmp_path))
+        monkeypatch.setattr("sandbox_executor.calibration_format._run_prettier", fake)
+        format_calibration_report(_REPORT_REL, str(tmp_path))
         assert [argv[-2] for argv, _ in fake.calls] == ["--write", "--check"] * PRETTIER_PASSES
 
-    def test_check_still_failing_after_bounded_passes_fails_closed(self, tmp_path):
+    def test_check_still_failing_after_bounded_passes_fails_closed(self, tmp_path, monkeypatch):
         self._write_report(tmp_path)
         fake = _FakePrettier(check_returncode=1)
-        with (
-            patch("sandbox_executor.calibration_format._run_prettier", side_effect=fake),
-            pytest.raises(CalibrationFormatError, match="check exited 1"),
-        ):
+        monkeypatch.setattr("sandbox_executor.calibration_format._run_prettier", fake)
+        with pytest.raises(CalibrationFormatError, match="check exited 1"):
             format_calibration_report(_REPORT_REL, str(tmp_path))
         assert len(fake.calls) == 2 * PRETTIER_PASSES
 
-    def test_guard_message_redacts_credentials(self, tmp_path):
+    def test_guard_message_redacts_credentials(self, tmp_path, monkeypatch):
         sample_value = "ghp_" + "F" * 36
         fake = _FakePrettier(raises=OSError(f"npx auth {sample_value}"))
-        with (
-            patch("sandbox_executor.calibration_format._run_prettier", side_effect=fake),
-            pytest.raises(CalibrationFormatError) as excinfo,
-        ):
+        monkeypatch.setattr("sandbox_executor.calibration_format._run_prettier", fake)
+        with pytest.raises(CalibrationFormatError) as excinfo:
             format_calibration_report(_REPORT_REL, str(tmp_path))
         assert sample_value not in str(excinfo.value)
         assert "*******" in str(excinfo.value)
 
-    def test_run_calibrate_fails_closed_before_ledger_and_git(self, calibration_repo):
+    def test_run_calibrate_fails_closed_before_ledger_and_git(self, calibration_repo, monkeypatch):
         repo, git = calibration_repo
         ledger_rel = "holon-knowledge/ledger/executions.jsonl"
         ledger_before = (repo / ledger_rel).read_bytes()
         head_before = git("rev-parse", "HEAD").strip()
         git_calls: list[list[str]] = []
+        record_calls: list[tuple] = []
         from sandbox_executor.git import run_git as real_run_git
 
         def recording_run_git(args, *a, **kw):
             git_calls.append(list(args))
             return real_run_git(args, *a, **kw)
 
-        with (
-            patch("sandbox_executor.calibration_format._run_prettier", side_effect=_FakePrettier(check_returncode=1)),
-            patch("sandbox_executor.calibration.refs.run_git", side_effect=recording_run_git),
-            patch("sandbox_executor.calibration.run.run_git", side_effect=recording_run_git),
-            patch("sandbox_executor.calibration.checkout.run_git", side_effect=recording_run_git),
-            patch("sandbox_executor.calibration.run.record_calibration_action") as mock_record,
-            pytest.raises(CalibrationFormatError),
-        ):
+        monkeypatch.setattr("sandbox_executor.calibration_format._run_prettier", _FakePrettier(check_returncode=1))
+        monkeypatch.setattr("sandbox_executor.calibration.refs.run_git", recording_run_git)
+        monkeypatch.setattr("sandbox_executor.calibration.run.run_git", recording_run_git)
+        monkeypatch.setattr("sandbox_executor.calibration.checkout.run_git", recording_run_git)
+        monkeypatch.setattr(
+            "sandbox_executor.calibration.run.record_calibration_action", lambda *a, **k: record_calls.append((a, k))
+        )
+        with pytest.raises(CalibrationFormatError):
             run_calibrate(_EXEC_BRANCH, target_worktree=str(repo), skip_commit=False)
 
-        mock_record.assert_not_called()
+        assert record_calls == []
         assert not [c for c in git_calls if c[:1] in (["add"], ["commit"], ["push"])]
         assert (repo / ledger_rel).read_bytes() == ledger_before
         assert not (repo / "holon-knowledge" / "ledger" / "pending").exists()
         assert git("rev-parse", "HEAD").strip() == head_before
 
-    def test_run_calibrate_skip_commit_only_warns(self, calibration_repo, caplog):
+    def test_run_calibrate_skip_commit_only_warns(self, calibration_repo, caplog, monkeypatch):
         repo, _ = calibration_repo
         caplog.set_level("WARNING", logger="sandbox_executor.calibration")
-        with patch("sandbox_executor.calibration_format._run_prettier", side_effect=_FakePrettier(check_returncode=1)):
-            report = run_calibrate(_EXEC_BRANCH, target_worktree=str(repo), skip_commit=True)
+        monkeypatch.setattr("sandbox_executor.calibration_format._run_prettier", _FakePrettier(check_returncode=1))
+        report = run_calibrate(_EXEC_BRANCH, target_worktree=str(repo), skip_commit=True)
 
         assert report.committed is False
         assert (repo / _REPORT_REL).exists()
         assert any("failed the repository Prettier check" in rec.getMessage() for rec in caplog.records)
 
-    def test_run_calibrate_skip_commit_warning_reaches_log_fn(self, calibration_repo):
+    def test_run_calibrate_skip_commit_warning_reaches_log_fn(self, calibration_repo, monkeypatch):
         repo, _ = calibration_repo
         messages: list[str] = []
-        with patch("sandbox_executor.calibration_format._run_prettier", side_effect=_FakePrettier(check_returncode=1)):
-            run_calibrate(_EXEC_BRANCH, target_worktree=str(repo), skip_commit=True, log_fn=messages.append)
+        monkeypatch.setattr("sandbox_executor.calibration_format._run_prettier", _FakePrettier(check_returncode=1))
+        run_calibrate(_EXEC_BRANCH, target_worktree=str(repo), skip_commit=True, log_fn=messages.append)
 
         assert any("failed the repository Prettier check" in m for m in messages)
 
-    def test_run_calibrate_commits_report_that_passes_check(self, calibration_repo):
+    def test_run_calibrate_commits_report_that_passes_check(self, calibration_repo, monkeypatch):
         repo, git = calibration_repo
-        with patch("sandbox_executor.calibration_format._run_prettier", side_effect=_FakePrettier()):
-            run_calibrate(_EXEC_BRANCH, target_worktree=str(repo), skip_commit=False)
+        monkeypatch.setattr("sandbox_executor.calibration_format._run_prettier", _FakePrettier())
+        run_calibrate(_EXEC_BRANCH, target_worktree=str(repo), skip_commit=False)
 
         assert git("show", f"HEAD:{_REPORT_REL}") == _REPOSITORY_STYLE
 
@@ -775,8 +771,8 @@ def test_report_with_an_overlong_python_fence_passes_ruff_format_check(tmp_path,
     )
     prettier = _PassingPrettierRecordingCheckedBytes()
 
-    with patch("sandbox_executor.calibration_format._run_prettier", side_effect=prettier):
-        format_calibration_report(_REPORT_REL, str(tmp_path))
+    monkeypatch.setattr("sandbox_executor.calibration_format._run_prettier", prettier)
+    format_calibration_report(_REPORT_REL, str(tmp_path))
 
     assert passes_ruff_format_check(_REPORT_REL, tmp_path)
     assert OVERLONG_STATEMENT not in report.read_text(encoding="utf-8")
@@ -789,11 +785,9 @@ def test_missing_ruff_does_not_fail_the_calibration_format(tmp_path, monkeypatch
         "sandbox_executor.calibration_format.shutil.which", lambda name: "/usr/bin/npx" if name == "npx" else None
     )
     prettier = _PassingPrettierRecordingCheckedBytes()
+    monkeypatch.setattr("sandbox_executor.calibration_format._run_prettier", prettier)
 
-    with (
-        caplog.at_level("WARNING", logger="sandbox_executor.plan_artifact_format"),
-        patch("sandbox_executor.calibration_format._run_prettier", side_effect=prettier),
-    ):
+    with caplog.at_level("WARNING", logger="sandbox_executor.plan_artifact_format"):
         format_calibration_report(_REPORT_REL, str(tmp_path))
 
     assert report.read_text(encoding="utf-8") == _REPORT_WITH_OVERLONG_FENCE

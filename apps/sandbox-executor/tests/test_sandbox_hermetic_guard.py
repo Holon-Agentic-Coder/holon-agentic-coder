@@ -1,8 +1,6 @@
 import os
 import pathlib
 import subprocess
-import tempfile
-import unittest
 
 import pytest
 
@@ -33,29 +31,29 @@ CHILD_ENV_VAR = "HOLON_HERMETIC_GUARD_CHILD"
 CHILD_TIMEOUT_SECONDS = 1800
 
 
-class TestSandboxHermeticGuard(unittest.TestCase):
-    def setUp(self):
+class TestSandboxHermeticGuard:
+    @pytest.fixture(autouse=True)
+    def _guard_environment(self) -> None:
         if (
             os.environ.get(CHILD_ENV_VAR) == "1"
             or os.environ.get("HOLON_STRESS_CHILD") == "1"
             or os.environ.get(CHILD_SUITE_SENTINEL) == "1"
         ):
-            self.skipTest("running inside a child suite")
+            pytest.skip("running inside a child suite")
 
         if not uv_available():
-            self.skipTest(f"{UV} is not available; this suite runs only under '{UV} run pytest'.")
+            pytest.skip(f"{UV} is not available; this suite runs only under '{UV} run pytest'.")
 
         # why: pytest exits 5 on empty collection, which would mask a missing repo or test directory
-        self.assertTrue(os.path.isdir(REPO_ROOT), f"repo root does not exist: {REPO_ROOT}")
+        assert os.path.isdir(REPO_ROOT), f"repo root does not exist: {REPO_ROOT}"
         tests_path = os.path.join(REPO_ROOT, TESTS_DIR)
-        self.assertTrue(os.path.isdir(tests_path), f"test directory does not exist: {tests_path}")
-        self.assertTrue(
-            any(name.startswith("test_") for name in os.listdir(tests_path)),
-            f"no test modules found under {tests_path}",
+        assert os.path.isdir(tests_path), f"test directory does not exist: {tests_path}"
+        assert any(name.startswith("test_") for name in os.listdir(tests_path)), (
+            f"no test modules found under {tests_path}"
         )
 
     @pytest.mark.stress
-    def test_canary_workspace_survives_entrypoint_tests(self):
+    def test_canary_workspace_survives_entrypoint_tests(self) -> None:
         with child_context("canary") as context:
             seed = seed_canary_workspace(context)
             index_before = knowledge_index_snapshot(REPO_ROOT)
@@ -67,58 +65,51 @@ class TestSandboxHermeticGuard(unittest.TestCase):
                 env=child_env(context, CHILD_ENV_VAR),
                 timeout=CHILD_TIMEOUT_SECONDS,
             ).completed
-            self.assertEqual(
-                res.returncode,
-                0,
+            assert res.returncode == 0, (
                 f"The suite failed under simulated sandbox environment!\n"
                 f"Command: {' '.join(cmd)}\n"
-                f"Stdout:\n{res.stdout}\nStderr:\n{res.stderr}",
+                f"Stdout:\n{res.stdout}\nStderr:\n{res.stderr}"
             )
             # why: knowledge index, workspace, canary marker, dummy repo file, and dummy .git must all stay untouched
-            self.assertEqual(canary_violations(context, seed, REPO_ROOT, index_before), [])
+            assert canary_violations(context, seed, REPO_ROOT, index_before) == []
 
-    def test_negative_control_canary_is_actually_live(self):
-        with tempfile.TemporaryDirectory() as sim_home:
-            sim_sandbox_workspace = os.path.join(sim_home, ".holon-sandbox", "workspace")
-            os.makedirs(sim_sandbox_workspace, exist_ok=True)
-            canary_marker = os.path.join(sim_sandbox_workspace, "canary.txt")
-            with open(canary_marker, "w") as f:
-                f.write("canary-should-not-survive")
+    def test_negative_control_canary_is_actually_live(self, tmp_path: pathlib.Path) -> None:
+        sim_home = str(tmp_path)
+        sim_sandbox_workspace = os.path.join(sim_home, ".holon-sandbox", "workspace")
+        os.makedirs(sim_sandbox_workspace, exist_ok=True)
+        canary_marker = os.path.join(sim_sandbox_workspace, "canary.txt")
+        with open(canary_marker, "w") as f:
+            f.write("canary-should-not-survive")
 
-            env = simulated_container_env(sim_home, CHILD_ENV_VAR)
-            env["SIM_EXPECTED_WORKSPACE"] = sim_sandbox_workspace
+        env = simulated_container_env(sim_home, CHILD_ENV_VAR)
+        env["SIM_EXPECTED_WORKSPACE"] = sim_sandbox_workspace
 
-            script = (
-                "import os\n"
-                "from sandbox_executor.agent_runner import cleanup_repo_dir, get_workspace_dir\n"
-                "ws = get_workspace_dir()\n"
-                "expected = os.environ['SIM_EXPECTED_WORKSPACE']\n"
-                "assert ws == expected, f'workspace resolution drifted: {ws!r} != {expected!r}'\n"
-                "cleanup_repo_dir(ws, raise_on_error=True)\n"
-            )
-            res = subprocess.run(
-                [UV, "run", "--no-sync", "python", "-c", script],
-                cwd=REPO_ROOT,
-                env=env,
-                capture_output=True,
-                text=True,
-                timeout=CHILD_TIMEOUT_SECONDS,
-            )
-            self.assertEqual(
-                res.returncode,
-                0,
-                f"Negative control harness failed instead of cleaning up:\nStdout:\n{res.stdout}\n"
-                f"Stderr:\n{res.stderr}",
-            )
-            self.assertFalse(
-                os.path.exists(sim_sandbox_workspace),
-                "Negative control is not live: the unpatched cleanup did not delete the simulated "
-                "workspace, so the positive canary guard proves nothing.",
-            )
-            self.assertFalse(
-                os.path.exists(canary_marker),
-                "Negative control canary survived an unpatched cleanup_repo_dir() call.",
-            )
+        script = (
+            "import os\n"
+            "from sandbox_executor.agent_runner import cleanup_repo_dir, get_workspace_dir\n"
+            "ws = get_workspace_dir()\n"
+            "expected = os.environ['SIM_EXPECTED_WORKSPACE']\n"
+            "assert ws == expected, f'workspace resolution drifted: {ws!r} != {expected!r}'\n"
+            "cleanup_repo_dir(ws, raise_on_error=True)\n"
+        )
+        res = subprocess.run(
+            [UV, "run", "--no-sync", "python", "-c", script],
+            cwd=REPO_ROOT,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=CHILD_TIMEOUT_SECONDS,
+        )
+        assert res.returncode == 0, (
+            f"Negative control harness failed instead of cleaning up:\nStdout:\n{res.stdout}\nStderr:\n{res.stderr}"
+        )
+        assert not os.path.exists(sim_sandbox_workspace), (
+            "Negative control is not live: the unpatched cleanup did not delete the simulated "
+            "workspace, so the positive canary guard proves nothing."
+        )
+        assert not os.path.exists(canary_marker), (
+            "Negative control canary survived an unpatched cleanup_repo_dir() call."
+        )
 
 
 class TestKnowledgeIndexSnapshotHelpers:

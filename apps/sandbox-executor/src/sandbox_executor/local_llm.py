@@ -89,7 +89,7 @@ def check_text_settings(env: Mapping[str, str] | None = None) -> None:
 
 
 def normalize_agent_id(agent_id: str) -> str:
-    from sandbox_executor.agent_defaults import normalise_agent_id
+    from sandbox_executor.agent_id import normalise_agent_id
 
     return normalise_agent_id(agent_id)
 

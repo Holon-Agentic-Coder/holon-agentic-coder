@@ -37,6 +37,12 @@ from scripts.ci_merge_push_gate import (
     overlap,
 )
 from scripts.ci_merge_push_imports import MAX_BLOB_READS, imports_of, is_test_pair, module_names
+from scripts.ci_merge_push_relations import (
+    filter_related_paths,
+    find_unanalysable_path,
+    is_analysable_entry,
+    resolve_side_entries,
+)
 from tests.ci_bookkeeping_fakes import (
     BASE_HEAD_SHA,
     BASE_PUSH_RUN,
@@ -582,6 +588,7 @@ def test_main_prints_one_line_writes_skip_true_and_keeps_the_token_out_of_urls(
     [
         "ci_merge_push_gate",
         "ci_merge_push_imports",
+        "ci_merge_push_relations",
         "ci_bookkeeping_api",
         "ci_bookkeeping_chain",
         "ci_bookkeeping_gate",
@@ -804,3 +811,31 @@ def test_api_error_during_pre_merge_bookkeeping_chain_check_is_merge_push_api_er
     assert gate(fake, context(before=OLDER_SHA, head_sha=POST_SHA)) == Decision(
         False, "merge-push-api-error", "HTTPError 500"
     )
+
+
+def test_filter_related_paths_matches_roots_and_excludes_sibling_prefixes() -> None:
+    paths = ["scripts/a.py", "apps/x/b.py", "scripts_extra/c.py", "docs/a.md", "scripts"]
+    assert filter_related_paths(paths, ("apps", "scripts")) == ["scripts/a.py", "apps/x/b.py"]
+
+
+@pytest.mark.parametrize(
+    ("path", "entry", "expected"),
+    [
+        ("scripts/a.py", A, True),
+        ("scripts/a.py", ("120000", "blob", "a" * 40), False),
+        ("scripts/a.py", ("040000", "tree", "a" * 40), False),
+        ("scripts/a.txt", A, False),
+        ("apps/tests/conftest.py", A, False),
+        ("scripts/a.py", None, False),
+    ],
+)
+def test_analysable_entry_checks(path: str, entry: tuple[str, str, str] | None, expected: bool) -> None:
+    assert is_analysable_entry(path, entry) is expected
+    assert find_unanalysable_path({"scripts/ok.py": A, path: entry}) == (None if expected else path)
+
+
+def test_resolve_side_entries_precedence() -> None:
+    resolved = resolve_side_entries(
+        ["m.py", "s.py", "b.py", "none.py"], {"m.py": C}, {"m.py": B, "s.py": B}, {"m.py": A, "s.py": A, "b.py": A}
+    )
+    assert resolved == {"m.py": C, "s.py": B, "b.py": A, "none.py": None}

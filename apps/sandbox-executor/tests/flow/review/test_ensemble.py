@@ -1,8 +1,8 @@
 """Tests for the reviewer data blocks that travel from the ensemble into the posted review."""
 
 import json
+import shutil
 from pathlib import Path
-from unittest.mock import patch
 
 from sandbox_executor import flow as flow_module
 from sandbox_executor.flow import (
@@ -36,7 +36,8 @@ class TestReviewDataSeam:
             stage=FlowStage.EXECUTE, status=StageStatus.SUCCESS, payload={"test_pass_rate": 1.0, "exit_code": 0}
         )
         github = FakeGitHub(standing_view=merge_view())
-        with patch("shutil.which", return_value=None), _verified_diff():
+        monkeypatch.setattr(shutil, "which", lambda *_, **__: None)
+        with _verified_diff():
             res = run_review_loop(ctx, auto_pr=False, ensemble_size=1, max_iterations=1, github=github)
 
         posted = [
@@ -57,7 +58,7 @@ class TestReviewDataSeam:
             "findings": [{"id": "SEC-7", "severity": "important", "reviewers": [1]}],
         }
 
-    def test_container_transport_carries_the_data_block_to_the_host(self, tmp_path):
+    def test_container_transport_carries_the_data_block_to_the_host(self, tmp_path, monkeypatch):
         reviewer = _reviewer_with_data_block()
         ctx = FlowContext(repo_dir=str(tmp_path), execution_branch="I-1-x/P-1-x/E-1-x/_")
         target = ReviewTarget(raw="I-1-x/P-1-x/E-1-x/_", head_branch="I-1-x/P-1-x/E-1-x/_", head_sha="0" * 40)
@@ -67,8 +68,8 @@ class TestReviewDataSeam:
             Path(result_file).write_text(json.dumps(outcome), encoding="utf-8")
             return 1
 
-        with patch("sandbox_executor.flow.review.ensemble._dispatch_role", side_effect=dispatch):
-            reviewers, _verdict, error = flow_module._dispatch_review_ensemble(ctx, target, 1, 1)
+        monkeypatch.setattr("sandbox_executor.flow.review.ensemble._dispatch_role", dispatch)
+        reviewers, _verdict, error = flow_module._dispatch_review_ensemble(ctx, target, 1, 1)
 
         assert error is None
         assert collect_review_data(reviewers) == collect_review_data([reviewer])
@@ -110,21 +111,25 @@ class TestScopedDeltaRequest:
         assert begin_review_pass(ctx, str(repo), head, 2).scoped
         return ctx, ReviewTarget(raw="main", head_branch="main", head_sha=head)
 
-    def test_scoped_pass_reviews_the_delta_request(self, tmp_path):
+    def test_scoped_pass_reviews_the_delta_request(self, tmp_path, monkeypatch):
         from sandbox_executor.flow.review.ensemble import _ensemble_iteration
 
         ctx, target = self._scoped(tmp_path)
         ensemble = FakeEnsemble()
-        with patch("sandbox_executor.flow.review.ensemble.build_review_request") as full_request:
-            _reviewers, error = _ensemble_iteration(ctx, target, "main", 2, ("T", "B"), ensemble, 1)
+        full_calls = []
+        monkeypatch.setattr(
+            "sandbox_executor.flow.review.ensemble.build_review_request",
+            lambda *args, **kwargs: full_calls.append((args, kwargs)),
+        )
+        _reviewers, error = _ensemble_iteration(ctx, target, "main", 2, ("T", "B"), ensemble, 1)
 
         assert error is None
-        full_request.assert_not_called()
+        assert full_calls == []
         request = ensemble.calls[0]["request"]
         assert "## Scoped Delta Review" in request.pr_body
         assert "+x = 2" in request.diff_text
 
-    def test_failed_scoped_build_falls_back_to_the_full_request(self, tmp_path):
+    def test_failed_scoped_build_falls_back_to_the_full_request(self, tmp_path, monkeypatch):
         from sandbox_executor.flow.review.delta_review import current_decision
         from sandbox_executor.flow.review.ensemble import _ensemble_iteration
 
@@ -132,34 +137,35 @@ class TestScopedDeltaRequest:
 
         ctx, target = self._scoped(tmp_path)
         ensemble = FakeEnsemble()
-        with (
-            patch(
-                "sandbox_executor.flow.review.delta_review_request.build_delta_request",
-                side_effect=RuntimeError("boom"),
-            ),
-            patch("sandbox_executor.flow.review.ensemble.build_review_request", side_effect=fake_review_request),
-        ):
-            _reviewers, error = _ensemble_iteration(ctx, target, "main", 2, ("T", "B"), ensemble, 1)
+
+        def fail_delta(*_args, **_kwargs):
+            raise RuntimeError("boom")
+
+        monkeypatch.setattr("sandbox_executor.flow.review.delta_review_request.build_delta_request", fail_delta)
+        monkeypatch.setattr("sandbox_executor.flow.review.ensemble.build_review_request", fake_review_request)
+        _reviewers, error = _ensemble_iteration(ctx, target, "main", 2, ("T", "B"), ensemble, 1)
 
         assert error is None
         assert ensemble.calls[0]["request"].diff_text == "diff --git a/x b/x\n"
         assert (current_decision(ctx).mode, current_decision(ctx).reason) == ("full", "scoped request failed")
         assert any("scoped request failed; falling back to full" in line for line in ctx.logs)
 
-    def test_full_pass_builds_the_unchanged_full_request(self, tmp_path):
+    def test_full_pass_builds_the_unchanged_full_request(self, tmp_path, monkeypatch):
         from sandbox_executor.flow.review.ensemble import _ensemble_iteration
 
         ctx = FlowContext(repo_dir=str(tmp_path), execution_branch="b")
         target = ReviewTarget(raw="b", head_branch="b", head_sha="0" * 40)
-        with (
-            patch("sandbox_executor.flow.review.ensemble._review_base_ref", return_value="origin/main"),
-            patch("sandbox_executor.flow.review.ensemble.build_review_request") as full_request,
-        ):
-            _ensemble_iteration(ctx, target, "main", 1, ("T", "B"), FakeEnsemble(), 1)
+        full_calls = []
+        monkeypatch.setattr("sandbox_executor.flow.review.ensemble._review_base_ref", lambda *_, **__: "origin/main")
+        monkeypatch.setattr(
+            "sandbox_executor.flow.review.ensemble.build_review_request",
+            lambda *args: full_calls.append(args),
+        )
+        _ensemble_iteration(ctx, target, "main", 1, ("T", "B"), FakeEnsemble(), 1)
 
-        full_request.assert_called_once_with(target, "origin/main", 1, "T", "B", str(tmp_path))
+        assert full_calls == [(target, "origin/main", 1, "T", "B", str(tmp_path))]
 
-    def test_container_dispatch_forwards_and_removes_the_scoped_decision(self, tmp_path):
+    def test_container_dispatch_forwards_and_removes_the_scoped_decision(self, tmp_path, monkeypatch):
         from sandbox_executor.flow.review.delta_review_forwarding import FORWARDED_REL
 
         ctx, target = self._scoped(tmp_path)
@@ -171,8 +177,8 @@ class TestScopedDeltaRequest:
             Path(result_file).write_text(json.dumps({"ensemble_verdict": "APPROVED", "reviewers": []}), "utf-8")
             return 0
 
-        with patch("sandbox_executor.flow.review.ensemble._dispatch_role", side_effect=dispatch):
-            flow_module._dispatch_review_ensemble(ctx, target, 2, 1)
+        monkeypatch.setattr("sandbox_executor.flow.review.ensemble._dispatch_role", dispatch)
+        flow_module._dispatch_review_ensemble(ctx, target, 2, 1)
 
         assert f"--delta-request={FORWARDED_REL}" in seen["args"]
         assert seen["forwarded"]["mode"] == "scoped" and seen["forwarded"]["head"] == target.head_sha

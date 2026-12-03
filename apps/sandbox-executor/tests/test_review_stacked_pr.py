@@ -4,7 +4,6 @@ import subprocess
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
-from unittest.mock import patch
 
 import pytest
 from sandbox_executor.flow import FlowContext, check_pr_mergeability, probe_ci_checks, run_review_loop
@@ -100,18 +99,16 @@ def test_review_loop_awaits_reads_and_records_checks_of_a_pull_request_into_a_pa
         diff_bases.append(base_branch)
         return DiffVerdict.VERIFIED, "1 changed path(s)"
 
-    with (
-        patch("sandbox_executor.review_target.verify_review_diff", side_effect=verified_diff),
-        patch("sandbox_executor.flow.review.loop._resolve_review_commit", return_value="abc123"),
-    ):
-        res = run_review_loop(
-            _stacked_context(tmp_path),
-            max_iterations=3,
-            ci_registration_timeout=60.0,
-            ci_poll_interval=5.0,
-            clock=clock,
-            sleep=clock.sleep,
-        )
+    monkeypatch.setattr("sandbox_executor.review_target.verify_review_diff", verified_diff)
+    monkeypatch.setattr("sandbox_executor.flow.review.loop._resolve_review_commit", lambda *_args, **_kwargs: "abc123")
+    res = run_review_loop(
+        _stacked_context(tmp_path),
+        max_iterations=3,
+        ci_registration_timeout=60.0,
+        ci_poll_interval=5.0,
+        clock=clock,
+        sleep=clock.sleep,
+    )
 
     create = next(cmd for cmd in fake_gh.calls if cmd[1:3] == ["pr", "create"])
     assert create[create.index("--base") + 1] == PARENT_BRANCH

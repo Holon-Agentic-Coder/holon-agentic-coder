@@ -99,7 +99,7 @@ def test_planner_docker_execution_all_agents_fail_fast(tmp_path: Path) -> None:
     if not _is_docker_available():
         pytest.skip("Docker daemon is not available in test environment.")
 
-    # why: a named volume owns its own uid, so the container can commit into the fixture without host/container uid negotiation.
+    # why: a named volume owns its uid so the container commits without host/container uid negotiation.
     volume = create_seeded_remote()
     try:
         intent_json_path = tmp_path / "intent.json"

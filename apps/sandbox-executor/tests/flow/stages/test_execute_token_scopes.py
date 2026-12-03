@@ -47,23 +47,25 @@ def _touch_set(*paths: str) -> TouchSet:
     return TouchSet(tuple(TouchSetEntry(path) for path in paths))
 
 
-def _run(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path,
-    report: TokenScopeReport,
-    touch_set: TouchSet | None,
-    *,
-    scope: list[str] | None = None,
-    url: str = HTTPS_ORIGIN,
-):
-    intent = {"slug": "x", **({"scope": scope} if scope is not None else {})}
-    ctx = stage3_context(tmp_path, intent_data=intent)
-    report_fn = _CallStub(report)
-    monkeypatch.setattr(token_scope_guard, "read_plan_touch_set", lambda *_args, **_kwargs: touch_set)
-    monkeypatch.setattr(token_scopes, "scope_report", report_fn)
-    monkeypatch.setattr(token_scope_guard, "push_url", lambda *_args, **_kwargs: url)
-    result, mocks = run_stage3(ctx)
-    return ctx, result, mocks, report_fn
+@pytest.fixture
+def run_stage(tmp_path, monkeypatch: pytest.MonkeyPatch):
+    def _run(
+        report: TokenScopeReport,
+        touch_set: TouchSet | None,
+        *,
+        scope: list[str] | None = None,
+        url: str = HTTPS_ORIGIN,
+    ):
+        intent = {"slug": "x", **({"scope": scope} if scope is not None else {})}
+        ctx = stage3_context(tmp_path, intent_data=intent)
+        report_fn = _CallStub(report)
+        monkeypatch.setattr(token_scope_guard, "read_plan_touch_set", lambda *_args, **_kwargs: touch_set)
+        monkeypatch.setattr(token_scopes, "scope_report", report_fn)
+        monkeypatch.setattr(token_scope_guard, "push_url", lambda *_args, **_kwargs: url)
+        result, mocks = run_stage3(ctx)
+        return ctx, result, mocks, report_fn
+
+    return _run
 
 
 @pytest.fixture(autouse=True)
@@ -71,9 +73,9 @@ def _sentinel_token(monkeypatch):
     monkeypatch.setenv("GITHUB_TOKEN", SENTINEL)
 
 
-def test_a_token_lacking_workflow_fails_a_workflow_touch_set_before_any_container_starts(tmp_path, monkeypatch):
+def test_a_token_lacking_workflow_fails_a_workflow_touch_set_before_any_container_starts(run_stage):
     report = TokenScopeReport("classic", "GITHUB_TOKEN", ("repo",))
-    ctx, result, mocks, _ = _run(monkeypatch, tmp_path, report, _touch_set(WORKFLOW, "src/app.py"))
+    ctx, result, mocks, _ = run_stage(report, _touch_set(WORKFLOW, "src/app.py"))
     assert result.status == StageStatus.FAILED
     assert result.error is not None and REFRESH_COMMAND in result.error and WORKFLOW in result.error
     assert result.payload == {"dispatched": False, "token_scope": "missing", "workflow_paths": [WORKFLOW]}
@@ -83,33 +85,33 @@ def test_a_token_lacking_workflow_fails_a_workflow_touch_set_before_any_containe
     assert all(SENTINEL not in line for line in ctx.logs) and SENTINEL not in result.error
 
 
-def test_the_intent_scope_alone_triggers_the_pre_flight(tmp_path, monkeypatch):
+def test_the_intent_scope_alone_triggers_the_pre_flight(run_stage):
     report = TokenScopeReport("oauth", "gh", ("repo", "read:org"))
-    _, result, mocks, _ = _run(monkeypatch, tmp_path, report, None, scope=["apps/x.py", WORKFLOW])
+    _, result, mocks, _ = run_stage(report, None, scope=["apps/x.py", WORKFLOW])
     assert result.status == StageStatus.FAILED and REFRESH_COMMAND in str(result.error)
     assert mocks["_dispatch_role"].call_count == 0
 
 
-def test_the_same_token_passes_a_touch_set_without_workflow_files_without_a_request(tmp_path, monkeypatch):
+def test_the_same_token_passes_a_touch_set_without_workflow_files_without_a_request(run_stage):
     report = TokenScopeReport("classic", "GITHUB_TOKEN", ("repo",))
-    _, result, mocks, report_fn = _run(monkeypatch, tmp_path, report, _touch_set("src/app.py", ".github/CODEOWNERS"))
+    _, result, mocks, report_fn = run_stage(report, _touch_set("src/app.py", ".github/CODEOWNERS"))
     assert result.status == StageStatus.SUCCESS
     assert len(report_fn.calls) == 0
     assert mocks["_dispatch_role"].call_count == 1
 
 
-def test_a_token_with_the_workflow_scope_passes_a_workflow_touch_set(tmp_path, monkeypatch):
+def test_a_token_with_the_workflow_scope_passes_a_workflow_touch_set(run_stage):
     report = TokenScopeReport("classic", "GITHUB_TOKEN", ("repo", "workflow"))
-    ctx, result, mocks, report_fn = _run(monkeypatch, tmp_path, report, _touch_set(WORKFLOW))
+    ctx, result, mocks, report_fn = run_stage(report, _touch_set(WORKFLOW))
     assert result.status == StageStatus.SUCCESS
     assert len(report_fn.calls) == 1
     assert mocks["_dispatch_role"].call_count == 1
     assert any("scopes=repo,workflow" in line for line in ctx.logs)
 
 
-def test_an_unverifiable_fine_grained_token_passes_with_a_note(tmp_path, monkeypatch):
+def test_an_unverifiable_fine_grained_token_passes_with_a_note(run_stage):
     report = TokenScopeReport("fine-grained", "GITHUB_TOKEN", None, "fine-grained tokens carry no scopes header")
-    ctx, result, mocks, _ = _run(monkeypatch, tmp_path, report, _touch_set(".github/**"))
+    ctx, result, mocks, _ = run_stage(report, _touch_set(".github/**"))
     assert result.status == StageStatus.SUCCESS
     assert mocks["_dispatch_role"].call_count == 1
     assert any("could not be verified" in line for line in ctx.logs)
@@ -132,9 +134,9 @@ def test_the_real_report_over_a_failed_request_leaks_no_token(tmp_path, caplog, 
 
 
 @pytest.mark.parametrize("url", ["git@github.com:o/r.git", "ssh://git@github.com/o/r.git", ""])
-def test_a_remote_not_pushing_over_https_github_skips_the_pre_flight(tmp_path, url, monkeypatch):
+def test_a_remote_not_pushing_over_https_github_skips_the_pre_flight(run_stage, url):
     report = TokenScopeReport("classic", "GITHUB_TOKEN", ("repo",))
-    ctx, result, mocks, report_fn = _run(monkeypatch, tmp_path, report, _touch_set(WORKFLOW), url=url)
+    ctx, result, mocks, report_fn = run_stage(report, _touch_set(WORKFLOW), url=url)
     assert result.status == StageStatus.SUCCESS
     assert len(report_fn.calls) == 0
     assert mocks["_dispatch_role"].call_count == 1

@@ -517,9 +517,7 @@ def test_breach_with_complete_notes_is_not_success(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
 ) -> None:
     stage = BudgetBreach("execute", "stage", 2700, 2700)
-    run = _run_incremental_notes(
-        monkeypatch, capsys, tmp_path, [_NotesTurn(VALID_NOTES, returncode=-15, breach=stage)]
-    )
+    run = _run_incremental_notes(monkeypatch, capsys, tmp_path, [_NotesTurn(VALID_NOTES, returncode=-15, breach=stage)])
     assert len(run["prompts"]) == 1
     assert _summary(run)["status"] == "failure"
     assert run["exit_code"] == 1

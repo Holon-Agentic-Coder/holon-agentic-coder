@@ -148,7 +148,9 @@ def test_resolve_commit_sha_empty_or_failure(monkeypatch: pytest.MonkeyPatch) ->
     with pytest.raises(RuntimeError):
         resolve_commit_sha("")
 
-    monkeypatch.setattr("subprocess.run", lambda *_args, **_kwargs: _completed_process(128, stderr="fatal: bad revision"))
+    monkeypatch.setattr(
+        "subprocess.run", lambda *_args, **_kwargs: _completed_process(128, stderr="fatal: bad revision")
+    )
     with pytest.raises(RuntimeError, match="Cannot resolve commit SHA"):
         resolve_commit_sha("bad-ref")
 

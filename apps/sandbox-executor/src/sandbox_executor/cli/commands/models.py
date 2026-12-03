@@ -7,7 +7,8 @@ from collections.abc import Sequence
 from typing import Any
 
 from sandbox_executor.agent_defaults import (
-    RUNNER_CAPABILITIES,
+    AGENT_IMAGE_MAPPING,
+    canonical_agent_name,
     detect_runner_auth_status,
     get_model_capabilities,
     normalise_agent_id,
@@ -17,11 +18,10 @@ ORDER = 75
 
 
 def _valid_runner_ids() -> set[str]:
-    valid: set[str] = set()
-    for cap in RUNNER_CAPABILITIES:
-        valid.add(normalise_agent_id(cap.runner))
-        valid.add(cap.runner)
-    valid.add("local")
+    valid: set[str] = {"local", "local-model"}
+    for agent_id in AGENT_IMAGE_MAPPING:
+        valid.add(agent_id)
+        valid.add(canonical_agent_name(agent_id))
     return valid
 
 
@@ -78,7 +78,9 @@ def run(args: argparse.Namespace) -> int:
         norm_filter = normalise_agent_id(agent_filter)
         valid_ids = _valid_runner_ids()
         if norm_filter not in valid_ids and agent_filter not in valid_ids:
-            canonical_runners = sorted({cap.runner for cap in RUNNER_CAPABILITIES})
+            canonical_runners = sorted(
+                [*(canonical_agent_name(agent_id) for agent_id in AGENT_IMAGE_MAPPING), "local-model"]
+            )
             print(
                 f"Error: Unknown agent runner '{agent_filter}'. Supported runners: {', '.join(canonical_runners)}.",
                 file=sys.stderr,

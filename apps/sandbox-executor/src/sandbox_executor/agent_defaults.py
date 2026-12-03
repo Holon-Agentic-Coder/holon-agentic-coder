@@ -41,10 +41,18 @@ _LOCAL_MODEL_CAPABILITY = ModelCapability(
     fallback_tier="Local Fallback",
 )
 
-RUNNER_CAPABILITIES: tuple[ModelCapability, ...] = (
-    *(capability for spec in RUNNER_SPECS.values() for capability in spec.discovered_models()),
-    _LOCAL_MODEL_CAPABILITY,
-)
+
+def _all_runner_capabilities() -> tuple[ModelCapability, ...]:
+    return (
+        *(capability for spec in RUNNER_SPECS.values() for capability in spec.discovered_models()),
+        _LOCAL_MODEL_CAPABILITY,
+    )
+
+
+def __getattr__(name: str) -> object:
+    if name == "RUNNER_CAPABILITIES":
+        return _all_runner_capabilities()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def _capability_matches_model(capability: ModelCapability, model_lower: str) -> bool:
@@ -55,13 +63,14 @@ def _capability_matches_model(capability: ModelCapability, model_lower: str) -> 
 
 def get_model_capabilities(agent: str | None = None) -> list[ModelCapability]:
     if agent is None:
-        return list(RUNNER_CAPABILITIES)
+        return list(_all_runner_capabilities())
     norm = normalise_agent_id(agent)
-    return [
-        cap
-        for cap in RUNNER_CAPABILITIES
-        if normalise_agent_id(cap.runner) == norm or (norm in ("local", "local-model") and cap.runner == "local-model")
-    ]
+    if norm in ("local", "local-model"):
+        return [_LOCAL_MODEL_CAPABILITY]
+    spec = runner_spec_for(norm)
+    if spec is None:
+        return []
+    return list(spec.discovered_models())
 
 
 def get_available_models_for_runner(agent: str) -> list[str]:

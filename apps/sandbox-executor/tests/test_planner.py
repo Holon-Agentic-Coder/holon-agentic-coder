@@ -11,6 +11,7 @@ from contextlib import redirect_stderr, redirect_stdout
 from unittest.mock import MagicMock, patch
 
 import pytest
+from sandbox_executor import calibration_format
 from sandbox_executor.budgets import DEFAULT_ENTROPY_BUDGET, BudgetBreach
 from sandbox_executor.decomposition_rule import (
     DECISION_DECOMPOSED,
@@ -227,7 +228,7 @@ class _PlannerHarness:
         self.exit_code = None
         self.stdout = ""
         self.stderr = ""
-        self.converge_side_effect = None
+        self.prettier_side_effect = None
 
     def _fake_run_cmd(self, args, cwd=None, env=None, check=True):
         self.git_cmds.append(list(args))
@@ -272,7 +273,12 @@ class _PlannerHarness:
             patch.object(planner, "get_runner", return_value=runner),
             patch.object(planner, "run_cmd", side_effect=self._fake_run_cmd),
             patch.object(planner, "run_turn", side_effect=self._fake_run_turn),
-            patch.object(planner, "converge_prettier", side_effect=self.converge_side_effect) as self.mock_converge,
+            patch.object(
+                calibration_format,
+                "repository_prettier_failure",
+                return_value=None,
+                side_effect=self.prettier_side_effect,
+            ) as self.mock_prettier,
             patch("sandbox_executor.flow.stage_conflicts.check_and_resolve_stage_conflicts"),
             redirect_stdout(out),
             redirect_stderr(err),
@@ -645,11 +651,10 @@ class TestPlannerMain(unittest.TestCase):
 
     def test_converges_prettier_on_plan_file(self):
         h = self.harness([write_file(VALID_PLAN)])
-        h.mock_converge.assert_called_once()
-        call_files = h.mock_converge.call_args[0][0]
-        self.assertEqual(len(call_files), 1)
-        self.assertTrue(call_files[0].startswith("plans/I-12345/P-") and call_files[0].endswith(".md"))
-        self.assertEqual(h.mock_converge.call_args[1].get("repo_dir"), h.repo_dir)
+        h.mock_prettier.assert_called_once()
+        plan_rel, repo_dir = h.mock_prettier.call_args[0]
+        self.assertTrue(plan_rel.startswith("plans/I-12345/P-") and plan_rel.endswith(".md"))
+        self.assertEqual(repo_dir, h.repo_dir)
 
     def committed_plan(self, h):
         row = h.ledger_lines("plans.jsonl")[0]
@@ -679,12 +684,13 @@ class TestPlannerMain(unittest.TestCase):
         # why: Prettier runs before the ledger append, so the recorded list is parsed from the committed file
         listed = VALID_PLAN + "\n## Sub-intent list\n\n- Add the validator module\n"
 
-        def rewrap(files, repo_dir):
-            path = pathlib.Path(repo_dir) / files[0]
+        def rewrap(plan_rel, repo_dir):
+            path = pathlib.Path(repo_dir) / plan_rel
             path.write_text(path.read_text().replace("- Add the validator module", "- Add the validator\n  module"))
+            return None
 
         h = _PlannerHarness(self, [write_file(listed)])
-        h.converge_side_effect = rewrap
+        h.prettier_side_effect = rewrap
         h.run()
         self.addCleanup(h.cleanup)
         self.assertEqual(h.exit_code, 0, h.stderr)

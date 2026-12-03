@@ -2,7 +2,8 @@
 
 import json
 from pathlib import Path
-from unittest.mock import patch
+from types import SimpleNamespace
+from typing import Any
 
 import pytest
 from sandbox_executor.flow import (
@@ -131,6 +132,17 @@ def test_dispatch_review_ensemble_catches_dispatcher_exception(tmp_path: Path) -
     assert "Docker daemon socket closed" in (err or "")
 
 
+def _patch_host_stage4(mp: pytest.MonkeyPatch, github: FakeGitHub) -> None:
+    mp.setattr("sandbox_executor.flow.stages.review._checkout_execution_branch", lambda *_a, **_kw: None)
+    mp.setattr("sandbox_executor.flow.stages.review.at_stage_boundary", lambda *_a, **_kw: None)
+    mp.setattr("sandbox_executor.flow.stages.review.GitHubAdapter", lambda *_a, **_kw: github)
+    mp.setattr(
+        "sandbox_executor.flow.review.ensemble.resolve_review_target",
+        lambda *_a, **_kw: ReviewTarget(raw=EXEC_TARGET, head_branch=EXEC_TARGET, head_sha="abc1234"),
+    )
+    mp.setattr("sandbox_executor.review_target.verify_review_diff", lambda *_a, **_kw: (DiffVerdict.VERIFIED, "1 path"))
+
+
 def test_stage4_host_integrity_dirty_merge_blocks_approval(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.delenv("HOLON_IN_SANDBOX", raising=False)
     monkeypatch.delenv("HOLON_ROLE", raising=False)
@@ -144,16 +156,8 @@ def test_stage4_host_integrity_dirty_merge_blocks_approval(tmp_path: Path, monke
     ctx = _make_context(tmp_path, dispatcher=fake_dispatcher)
     github = FakeGitHub(standing_view=merge_view("CONFLICTING", "DIRTY"), checks=ci_checks_payload(passed=1))
 
-    with (
-        patch("sandbox_executor.flow.stages.review._checkout_execution_branch", return_value=None),
-        patch("sandbox_executor.flow.stages.review.at_stage_boundary", return_value=None),
-        patch("sandbox_executor.flow.stages.review.GitHubAdapter", return_value=github),
-        patch(
-            "sandbox_executor.flow.review.ensemble.resolve_review_target",
-            return_value=ReviewTarget(raw=EXEC_TARGET, head_branch=EXEC_TARGET, head_sha="abc1234"),
-        ),
-        patch("sandbox_executor.review_target.verify_review_diff", return_value=(DiffVerdict.VERIFIED, "1 path")),
-    ):
+    with monkeypatch.context() as mp:
+        _patch_host_stage4(mp, github)
         result = run_review_stage(ctx)
 
     assert result.status is StageStatus.FAILED
@@ -182,16 +186,8 @@ def test_stage4_host_integrity_failed_ci_blocks_approval(tmp_path: Path, monkeyp
     ]
     github = FakeGitHub(standing_view=merge_view(), checks=failing_checks)
 
-    with (
-        patch("sandbox_executor.flow.stages.review._checkout_execution_branch", return_value=None),
-        patch("sandbox_executor.flow.stages.review.at_stage_boundary", return_value=None),
-        patch("sandbox_executor.flow.stages.review.GitHubAdapter", return_value=github),
-        patch(
-            "sandbox_executor.flow.review.ensemble.resolve_review_target",
-            return_value=ReviewTarget(raw=EXEC_TARGET, head_branch=EXEC_TARGET, head_sha="abc1234"),
-        ),
-        patch("sandbox_executor.review_target.verify_review_diff", return_value=(DiffVerdict.VERIFIED, "1 path")),
-    ):
+    with monkeypatch.context() as mp:
+        _patch_host_stage4(mp, github)
         result = run_review_stage(ctx)
 
     assert result.status is StageStatus.FAILED
@@ -216,16 +212,8 @@ def test_stage4_canonical_ledger_records_verified_results(tmp_path: Path, monkey
     ctx = _make_context(tmp_path, dispatcher=fake_dispatcher)
     github = FakeGitHub(standing_view=merge_view(), checks=ci_checks_payload(passed=1), head_sha="stage3-head")
 
-    with (
-        patch("sandbox_executor.flow.stages.review._checkout_execution_branch", return_value=None),
-        patch("sandbox_executor.flow.stages.review.at_stage_boundary", return_value=None),
-        patch("sandbox_executor.flow.stages.review.GitHubAdapter", return_value=github),
-        patch(
-            "sandbox_executor.flow.review.ensemble.resolve_review_target",
-            return_value=ReviewTarget(raw=EXEC_TARGET, head_branch=EXEC_TARGET, head_sha="abc1234"),
-        ),
-        patch("sandbox_executor.review_target.verify_review_diff", return_value=(DiffVerdict.VERIFIED, "1 path")),
-    ):
+    with monkeypatch.context() as mp:
+        _patch_host_stage4(mp, github)
         result = run_review_stage(ctx)
 
     assert result.status is StageStatus.APPROVED
@@ -247,24 +235,40 @@ def test_stage4_canonical_ledger_records_verified_results(tmp_path: Path, monkey
 # --------------------------------------------------------------------------------------
 
 
+class _AttrPatch:
+    def __init__(self, target: str, value: Any) -> None:
+        self._target = target
+        self._value = value
+        self._mp = pytest.MonkeyPatch()
+
+    def start(self) -> Any:
+        self._mp.setattr(self._target, self._value)
+        return self._value
+
+    def stop(self) -> None:
+        self._mp.undo()
+
+    def __enter__(self) -> Any:
+        return self.start()
+
+    def __exit__(self, *exc: object) -> None:
+        self.stop()
+
+
 def _host_loop_patches():
-    from unittest.mock import MagicMock
-
-    from sandbox_executor.review_target import DiffVerdict
-
     github = FakeGitHub(standing_view=merge_view(), checks=ci_checks_payload(passed=1), head_sha="a" * 40)
     return (
-        patch("shutil.which", return_value=None),
-        patch("sandbox_executor.flow.review.loop.GitHubAdapter", return_value=github),
-        patch(
+        _AttrPatch("shutil.which", lambda *_a, **_kw: None),
+        _AttrPatch("sandbox_executor.flow.review.loop.GitHubAdapter", lambda *_a, **_kw: github),
+        _AttrPatch(
             "sandbox_executor.flow.review.ensemble.resolve_review_target",
-            return_value=ReviewTarget(raw=EXEC_TARGET, head_branch=EXEC_TARGET, head_sha="a" * 40),
+            lambda *_a, **_kw: ReviewTarget(raw=EXEC_TARGET, head_branch=EXEC_TARGET, head_sha="a" * 40),
         ),
-        patch(
+        _AttrPatch(
             "sandbox_executor.flow.review.local_tests.run_git",
-            return_value=MagicMock(returncode=0, stdout="a" * 40 + "\n"),
+            lambda *_a, **_kw: SimpleNamespace(returncode=0, stdout="a" * 40 + "\n"),
         ),
-        patch("sandbox_executor.review_target.verify_review_diff", return_value=(DiffVerdict.VERIFIED, "1 path")),
+        _AttrPatch("sandbox_executor.review_target.verify_review_diff", lambda *_a, **_kw: (DiffVerdict.VERIFIED, "1 path")),
     )
 
 
@@ -322,29 +326,30 @@ def test_every_stage4_dispatch_reviews_the_flow_worktree_in_place(tmp_path: Path
     calls: list[dict] = []
     ctx = _make_context(tmp_path, dispatcher=_objecting_then_approving_dispatcher(calls))
 
+    subprocess_calls: list[tuple[tuple, dict]] = []
+
+    def _forbid_subprocess(*args: Any, **kwargs: Any) -> None:
+        subprocess_calls.append((args, kwargs))
+        raise AssertionError("the loop ran a subprocess")
+
+    push_calls: list[tuple[Any, ...]] = []
     patches = _host_loop_patches()
     for p in patches:
         p.start()
     try:
-        with (
-            patch("subprocess.run", side_effect=AssertionError("the loop ran a subprocess")) as no_subprocess,
-            patch("sandbox_executor.flow.review.resolver.push_commit") as host_push,
-            # The ledger commits run git by design; tests/flow/review/test_ledger_commit.py covers them with real git.
-            patch("sandbox_executor.flow.review.loop._commit_pending_ledger_rows", return_value=None),
-            # So does target sync; tests/flow/review/test_sync_points.py covers it with real git.
-            patch(
+        with monkeypatch.context() as mp:
+            mp.setattr("subprocess.run", _forbid_subprocess)
+            mp.setattr("sandbox_executor.flow.review.resolver.push_commit", lambda *args: push_calls.append(args))
+            mp.setattr("sandbox_executor.flow.review.loop._commit_pending_ledger_rows", lambda *_a, **_kw: None)
+            mp.setattr(
                 "sandbox_executor.flow.review.sync_points.sync_review_head",
-                return_value=SyncResult("unchanged", "", "", ""),
-            ),
-            # So does the approval fingerprint; tests/test_approval_fingerprint.py covers it with real git.
-            patch("sandbox_executor.flow.review.loop.approval_fingerprint_of", return_value=None),
-            # So does the scoped-review decision; tests/flow/review/test_delta_review.py covers it with real git.
-            patch(
+                lambda *_a, **_kw: SyncResult("unchanged", "", "", ""),
+            )
+            mp.setattr("sandbox_executor.flow.review.loop.approval_fingerprint_of", lambda *_a, **_kw: None)
+            mp.setattr(
                 "sandbox_executor.flow.review.delta_review._decide_from_git",
-                return_value=ReviewMode("full", "delta check stubbed"),
-            ),
-        ):
-            # The old stubs had no gh but GitHub-sourced CI; without auto_pr the fake opens no PR, as before.
+                lambda *_a, **_kw: ReviewMode("full", "delta check stubbed"),
+            )
             res = run_review_loop(ctx, target=EXEC_TARGET, max_iterations=5, auto_pr=False)
     finally:
         for p in reversed(patches):
@@ -356,9 +361,9 @@ def test_every_stage4_dispatch_reviews_the_flow_worktree_in_place(tmp_path: Path
     assert ["--resolve" in c["args"] for c in calls] == [False, True, False]
     assert [c["target_worktree"] for c in calls] == [ctx.target_worktree] * 3
     assert all("review_workspace_volume" not in c for c in calls)
-    no_subprocess.assert_not_called()
+    assert subprocess_calls == []
     # The host, not the container, pushes the committed head after the resolver pass.
-    host_push.assert_called_once_with(ctx.target_worktree, "b" * 40, EXEC_TARGET)
+    assert push_calls == [(ctx.target_worktree, "b" * 40, EXEC_TARGET)]
 
     # Canonical Stage 4 provenance stays host-written: per-iteration ACT-REV rows and one summary row.
     records = read_merged_rows(str(tmp_path / "holon-knowledge" / "ledger" / "executions.jsonl"))

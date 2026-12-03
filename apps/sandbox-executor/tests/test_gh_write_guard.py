@@ -95,11 +95,13 @@ def test_guard_lets_read_commands_through(fake_gh: Path, gh_write_guard: list[st
     assert gh_write_guard == []
 
 
-def test_mocked_subprocess_run_bypasses_the_guard(gh_write_guard: list[str]):
-    from unittest.mock import patch
+def test_mocked_subprocess_run_bypasses_the_guard(
+    monkeypatch: pytest.MonkeyPatch, gh_write_guard: list[str]
+) -> None:
+    calls: list[tuple[tuple[object, ...], dict[str, object]]] = []
+    monkeypatch.setattr(subprocess, "run", lambda *args, **kwargs: calls.append((args, kwargs)))
 
-    with patch("subprocess.run") as mock_run:
-        subprocess.run(["gh", "pr", "comment", "95", "--body", "x"])
+    subprocess.run(["gh", "pr", "comment", "95", "--body", "x"])
 
-    mock_run.assert_called_once()
+    assert len(calls) == 1
     assert gh_write_guard == []

@@ -1,10 +1,10 @@
 from __future__ import annotations
 
 import json
-import unittest
+import re
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
-from unittest.mock import MagicMock, patch
 
 import pytest
 from sandbox_executor.calibration import (
@@ -19,320 +19,314 @@ from sandbox_executor.calibration_ev import evaluate_dual_ev_outcomes
 from sandbox_executor.calibration_rows import is_infrastructure_failure, row_stage
 
 
-class TestCalibrationDualEV(unittest.TestCase):
-    def test_clean_run_single_success_row_has_zero_drag_and_equal_evs(self) -> None:
-        records = [
-            {
-                "entry_type": "summary",
-                "execution_id": "E-clean-1",
-                "plan_branch": "I-test/P-test/_",
-                "status": "success",
-                "exit_code": 0,
-                "ledger_revision": 1,
-            }
-        ]
-        metrics = evaluate_dual_ev_outcomes(
-            records=records,
-            execution_id="E-clean-1",
-            plan_branch="I-test/P-test/_",
-            predicted_impact=50.0,
-            cost_effort=4.0,
-        )
-        self.assertEqual(metrics.p_success_clean, 1.0)
-        self.assertEqual(metrics.p_success_with_bugs, 1.0)
-        self.assertEqual(metrics.impact_clean, 50.0)
-        self.assertEqual(metrics.impact_with_bugs, 50.0)
-        self.assertEqual(metrics.ev_clean, 46.0)
-        self.assertEqual(metrics.ev_with_bugs, 46.0)
-        self.assertEqual(metrics.bug_ev_drag, 0.0)
+def _completed_process(returncode: int = 0, stdout: str = "", stderr: str = "") -> SimpleNamespace:
+    return SimpleNamespace(returncode=returncode, stdout=stdout, stderr=stderr)
 
-    def test_clean_run_halted_for_human_merge_with_exit_zero_is_converged_success(self) -> None:
-        records = [
-            {
-                "entry_type": "summary",
-                "execution_id": "REV-halt-1",
-                "plan_branch": "I-test/P-test/_",
-                "status": "halted_for_human",
-                "exit_code": 0,
-                "ledger_revision": 1,
-            }
-        ]
-        metrics = evaluate_dual_ev_outcomes(
-            records=records,
-            execution_id="E-halt-1",
-            plan_branch="I-test/P-test/_",
-            predicted_impact=35.0,
-            cost_effort=3.5,
-        )
-        self.assertEqual(metrics.p_success_clean, 1.0)
-        self.assertEqual(metrics.p_success_with_bugs, 1.0)
-        self.assertEqual(metrics.ev_clean, 31.5)
-        self.assertEqual(metrics.ev_with_bugs, 31.5)
-        self.assertEqual(metrics.bug_ev_drag, 0.0)
 
-    def test_clean_run_ending_approved_without_exit_code_converges_with_zero_drag(self) -> None:
-        records = [
-            {
-                "entry_type": "summary",
-                "execution_id": "REV-approved-1",
-                "plan_branch": "I-test/P-test/_",
-                "status": "approved",
-                "ledger_revision": 1,
-            }
-        ]
-        metrics = evaluate_dual_ev_outcomes(
-            records=records,
-            execution_id="E-approved-1",
-            plan_branch="I-test/P-test/_",
-            predicted_impact=35.0,
-            cost_effort=3.5,
-        )
-        self.assertEqual(metrics.p_success_clean, 1.0)
-        self.assertEqual(metrics.p_success_with_bugs, 1.0)
-        self.assertEqual(metrics.ev_clean, 31.5)
-        self.assertEqual(metrics.ev_with_bugs, 31.5)
-        self.assertEqual(metrics.bug_ev_drag, 0.0)
+def _fake_diff_subprocess(cmd: list[str], **_kwargs: object) -> SimpleNamespace:
+    if "diff" in cmd:
+        return _completed_process(0, "1 file changed, 10 insertions(+), 2 deletions(-)\n")
+    return _completed_process(0)
 
-    def test_integrated_decomposed_parent_is_scored_as_success(self) -> None:
-        predicted = PredictedMetrics(p_success=0.95, entropy=1.0, impact=50.0, cost=4.0, learning_value=2.0, ev=46.0)
-        jsonl = (
-            '{"entry_type": "summary", "execution_id": "E-dec-1", "plan_branch": "I-t/P-t/_", '
-            '"status": "decomposed", "ledger_revision": 1, "created_at": "2026-11-09T01:00:00Z"}\n'
-            '{"entry_type": "summary", "execution_id": "E-dec-1", "plan_branch": "I-t/P-t/_", '
-            '"status": "decomposed", "integrated": true, "ledger_revision": 2, "created_at": "2026-11-09T02:00:00Z"}\n'
-        )
 
-        def mock_subp(cmd: list[str], **kwargs: object) -> MagicMock:
-            if "diff" in cmd:
-                return MagicMock(returncode=0, stdout="1 file changed, 10 insertions(+), 2 deletions(-)\n")
-            return MagicMock(returncode=0, stdout="")
-
-        with (
-            patch("sandbox_executor.calibration.actual_evidence.read_git_file", return_value=jsonl),
-            patch("subprocess.run", side_effect=mock_subp),
-        ):
-            actual, _meta = parse_actual_metrics("E-dec-1", "I-t/P-t/_", predicted)
-        self.assertEqual(actual.exit_code, 0)
-        self.assertEqual(actual.p_success, 1.0)
-        self.assertEqual(actual.p_success_clean, 1.0)
-        self.assertEqual(actual.p_success_with_bugs, 1.0)
-        self.assertEqual(actual.bug_ev_drag, 0.0)
-
-    def test_non_integrated_final_decomposed_row_is_not_a_converged_success(self) -> None:
-        predicted = PredictedMetrics(p_success=0.95, entropy=1.0, impact=50.0, cost=4.0, learning_value=2.0, ev=46.0)
-        for marker in ("", '"integrated": false, '):
-            jsonl = (
-                '{"entry_type": "summary", "execution_id": "E-dec-2", "plan_branch": "I-t/P-t/_", '
-                f'"status": "decomposed", {marker}"ledger_revision": 1, "created_at": "2026-11-09T01:00:00Z"}}\n'
-            )
-
-            def mock_subp(cmd: list[str], **kwargs: object) -> MagicMock:
-                if "diff" in cmd:
-                    return MagicMock(returncode=0, stdout="1 file changed, 10 insertions(+), 2 deletions(-)\n")
-                return MagicMock(returncode=0, stdout="")
-
-            with (
-                patch("sandbox_executor.calibration.actual_evidence.read_git_file", return_value=jsonl),
-                patch("subprocess.run", side_effect=mock_subp),
-            ):
-                actual, _meta = parse_actual_metrics("E-dec-2", "I-t/P-t/_", predicted)
-            self.assertEqual(actual.p_success, 0.0, marker)
-            self.assertEqual(actual.p_success_clean, 0.0, marker)
-
-    def test_recovered_review_failure_adds_no_drag(self) -> None:
-        records = [
-            {
-                "entry_type": "summary",
-                "execution_id": "E-test-1",
-                "plan_branch": "I-test/P-test/_",
-                "status": "success",
-                "exit_code": 0,
-                "ledger_revision": 1,
-                "created_at": "2026-11-09T01:00:00Z",
-            },
-            {
-                "entry_type": "summary",
-                "execution_id": "REV-test-1",
-                "plan_branch": "I-test/P-test/_",
-                "status": "failed",
-                "exit_code": 1,
-                "ledger_revision": 2,
-                "created_at": "2026-11-09T02:00:00Z",
-            },
-            {
-                "entry_type": "summary",
-                "execution_id": "REV-test-2",
-                "plan_branch": "I-test/P-test/_",
-                "status": "success",
-                "exit_code": 0,
-                "ledger_revision": 3,
-                "created_at": "2026-11-09T03:00:00Z",
-            },
-        ]
-        metrics = evaluate_dual_ev_outcomes(
-            records=records,
-            execution_id="E-test-1",
-            plan_branch="I-test/P-test/_",
-            predicted_impact=50.0,
-            cost_effort=5.0,
-        )
-        self.assertEqual(metrics.p_success_clean, 1.0)
-        self.assertEqual(metrics.impact_clean, 50.0)
-        self.assertEqual(metrics.ev_clean, 45.0)
-        self.assertGreater(metrics.ev_clean, 0.0)
-
-        self.assertEqual(metrics.p_success_with_bugs, 1.0)
-        self.assertEqual(metrics.impact_with_bugs, 50.0)
-        self.assertEqual(metrics.ev_with_bugs, metrics.ev_clean)
-        self.assertEqual(metrics.bug_ev_drag, 0.0)
-
-    def test_unrecovered_failure_sets_clean_and_observed_ev_to_drag_penalty(self) -> None:
-        records = [
-            {
-                "entry_type": "summary",
-                "execution_id": "E-fail-1",
-                "plan_branch": "I-test/P-test/_",
-                "status": "failed",
-                "exit_code": 1,
-                "ledger_revision": 1,
-            }
-        ]
-        metrics = evaluate_dual_ev_outcomes(
-            records=records,
-            execution_id="E-fail-1",
-            plan_branch="I-test/P-test/_",
-            predicted_impact=50.0,
-            cost_effort=4.5,
-        )
-        self.assertEqual(metrics.p_success_clean, 0.0)
-        self.assertEqual(metrics.p_success_with_bugs, 0.0)
-        self.assertEqual(metrics.ev_clean, -4.5)
-        self.assertEqual(metrics.ev_with_bugs, -4.5)
-        self.assertEqual(metrics.bug_ev_drag, 0.0)
-
-    def test_format_markdown_report_renders_dual_ev_and_bug_drag(self) -> None:
-        pred = PredictedMetrics(p_success=0.95, entropy=1.0, impact=40.0, cost=4.0, learning_value=3.0, ev=37.2)
-        act = ActualMetrics(
-            p_success=1.0,
-            entropy=0.5,
-            impact=40.0,
-            cost=3.5,
-            learning_value=3.0,
-            ev=37.85,
-            ev_clean=37.85,
-            ev_with_bugs=-3.5,
-            p_success_clean=1.0,
-            p_success_with_bugs=0.0,
-            impact_clean=40.0,
-            impact_with_bugs=0.0,
-            bug_ev_drag=41.35,
-        )
-        deltas, ratings, biases = compute_calibration_deltas(pred, act)
-        report_data = {
-            "plan_id": "P-dual-ev-test",
-            "execution_id": "E-dual-ev-test",
-            "intent_branch": "I-dual-ev-test/_",
-            "agent_id": "antigravity-agent",
-            "model_name": "gemini-3.8-flash-medium",
-            "timestamp": "2026-11-09T04:00:00.000Z",
-            "evaluated_commit_sha": "abc1234567890abcdef1234567890abcdef1234",
-            "predicted": pred.to_dict(),
-            "actual": act.to_dict(),
-            "deltas": deltas.to_dict(),
-            "entropy_factors": EntropyFactors().to_dict(),
-            "accuracy_ratings": ratings,
-            "bias_directions": biases,
+def test_clean_run_single_success_row_has_zero_drag_and_equal_evs() -> None:
+    records = [
+        {
+            "entry_type": "summary",
+            "execution_id": "E-clean-1",
+            "plan_branch": "I-test/P-test/_",
+            "status": "success",
+            "exit_code": 0,
+            "ledger_revision": 1,
         }
-        report = format_markdown_report(report_data)
+    ]
+    metrics = evaluate_dual_ev_outcomes(
+        records=records,
+        execution_id="E-clean-1",
+        plan_branch="I-test/P-test/_",
+        predicted_impact=50.0,
+        cost_effort=4.0,
+    )
+    assert metrics.p_success_clean == 1.0
+    assert metrics.p_success_with_bugs == 1.0
+    assert metrics.impact_clean == 50.0
+    assert metrics.impact_with_bugs == 50.0
+    assert metrics.ev_clean == 46.0
+    assert metrics.ev_with_bugs == 46.0
+    assert metrics.bug_ev_drag == 0.0
 
-        self.assertIn("Expected Value — Clean (without bugs)", report)
-        self.assertIn("Expected Value — Observed (with bugs included)", report)
-        self.assertIn("Bug EV Drag", report)
-        self.assertIn("EV_{\\text{actual}}", report)
-        self.assertIn("EV_{\\text{clean}}", report)
-        self.assertIn("EV_{\\text{with\\_bugs}}", report)
-        self.assertIn("\\text{Bug EV Drag}", report)
 
-    def test_parse_actual_metrics_ignores_intermediate_stage4_failure(self) -> None:
-        predicted = PredictedMetrics(p_success=0.95, entropy=1.0, impact=50.0, cost=4.0, learning_value=2.0, ev=46.0)
+def test_clean_run_halted_for_human_merge_with_exit_zero_is_converged_success() -> None:
+    records = [
+        {
+            "entry_type": "summary",
+            "execution_id": "REV-halt-1",
+            "plan_branch": "I-test/P-test/_",
+            "status": "halted_for_human",
+            "exit_code": 0,
+            "ledger_revision": 1,
+        }
+    ]
+    metrics = evaluate_dual_ev_outcomes(
+        records=records,
+        execution_id="E-halt-1",
+        plan_branch="I-test/P-test/_",
+        predicted_impact=35.0,
+        cost_effort=3.5,
+    )
+    assert metrics.p_success_clean == 1.0
+    assert metrics.p_success_with_bugs == 1.0
+    assert metrics.ev_clean == 31.5
+    assert metrics.ev_with_bugs == 31.5
+    assert metrics.bug_ev_drag == 0.0
+
+
+def test_clean_run_ending_approved_without_exit_code_converges_with_zero_drag() -> None:
+    records = [
+        {
+            "entry_type": "summary",
+            "execution_id": "REV-approved-1",
+            "plan_branch": "I-test/P-test/_",
+            "status": "approved",
+            "ledger_revision": 1,
+        }
+    ]
+    metrics = evaluate_dual_ev_outcomes(
+        records=records,
+        execution_id="E-approved-1",
+        plan_branch="I-test/P-test/_",
+        predicted_impact=35.0,
+        cost_effort=3.5,
+    )
+    assert metrics.p_success_clean == 1.0
+    assert metrics.p_success_with_bugs == 1.0
+    assert metrics.ev_clean == 31.5
+    assert metrics.ev_with_bugs == 31.5
+    assert metrics.bug_ev_drag == 0.0
+
+
+def test_integrated_decomposed_parent_is_scored_as_success(monkeypatch: pytest.MonkeyPatch) -> None:
+    predicted = PredictedMetrics(p_success=0.95, entropy=1.0, impact=50.0, cost=4.0, learning_value=2.0, ev=46.0)
+    jsonl = (
+        '{"entry_type": "summary", "execution_id": "E-dec-1", "plan_branch": "I-t/P-t/_", '
+        '"status": "decomposed", "ledger_revision": 1, "created_at": "2026-11-09T01:00:00Z"}\n'
+        '{"entry_type": "summary", "execution_id": "E-dec-1", "plan_branch": "I-t/P-t/_", '
+        '"status": "decomposed", "integrated": true, "ledger_revision": 2, "created_at": "2026-11-09T02:00:00Z"}\n'
+    )
+    monkeypatch.setattr("sandbox_executor.calibration.actual_evidence.read_git_file", lambda *_args, **_kwargs: jsonl)
+    monkeypatch.setattr("subprocess.run", _fake_diff_subprocess)
+
+    actual, _meta = parse_actual_metrics("E-dec-1", "I-t/P-t/_", predicted)
+    assert actual.exit_code == 0
+    assert actual.p_success == 1.0
+    assert actual.p_success_clean == 1.0
+    assert actual.p_success_with_bugs == 1.0
+    assert actual.bug_ev_drag == 0.0
+
+
+def test_non_integrated_final_decomposed_row_is_not_a_converged_success(monkeypatch: pytest.MonkeyPatch) -> None:
+    predicted = PredictedMetrics(p_success=0.95, entropy=1.0, impact=50.0, cost=4.0, learning_value=2.0, ev=46.0)
+    monkeypatch.setattr("subprocess.run", _fake_diff_subprocess)
+
+    for marker in ("", '"integrated": false, '):
         jsonl = (
-            '{"entry_type": "summary", "execution_id": "E-int-1", "plan_branch": "I-t/P-t/_", '
-            '"status": "success", "exit_code": 0, "ledger_revision": 1, "created_at": "2026-11-09T01:00:00Z"}\n'
-            '{"entry_type": "summary", "execution_id": "REV-int-1", "plan_branch": "I-t/P-t/_", '
-            '"status": "failed", "exit_code": 1, "ledger_revision": 2, "created_at": "2026-11-09T02:00:00Z"}\n'
-            '{"entry_type": "summary", "execution_id": "REV-int-2", "plan_branch": "I-t/P-t/_", '
-            '"status": "halted_for_human", "exit_code": 0, "ledger_revision": 3, '
-            '"created_at": "2026-11-09T03:00:00Z"}\n'
+            '{"entry_type": "summary", "execution_id": "E-dec-2", "plan_branch": "I-t/P-t/_", '
+            f'"status": "decomposed", {marker}"ledger_revision": 1, "created_at": "2026-11-09T01:00:00Z"}}\n'
         )
-
-        def mock_subp(cmd: list[str], **kwargs: object) -> MagicMock:
-            if "diff" in cmd:
-                return MagicMock(returncode=0, stdout="1 file changed, 10 insertions(+), 2 deletions(-)\n")
-            return MagicMock(returncode=0, stdout="")
-
-        with (
-            patch("sandbox_executor.calibration.actual_evidence.read_git_file", return_value=jsonl),
-            patch("subprocess.run", side_effect=mock_subp),
-        ):
-            actual, _meta = parse_actual_metrics("E-int-1", "I-t/P-t/_", predicted)
-            self.assertEqual(actual.exit_code, 0)
-            self.assertEqual(actual.p_success_clean, 1.0)
-            self.assertEqual(actual.p_success_with_bugs, 1.0)
-            self.assertEqual(actual.impact_clean, 50.0)
-            self.assertEqual(actual.impact_with_bugs, 50.0)
-            self.assertGreater(actual.ev_clean, 0.0)
-            self.assertEqual(actual.ev_with_bugs, actual.ev_clean)
-            self.assertEqual(actual.bug_ev_drag, 0.0)
-            self.assertEqual(actual.p_success, actual.p_success_clean)
-            self.assertEqual(actual.ev, actual.ev_clean)
-            self.assertEqual(actual.impact, actual.impact_clean)
-
-    def test_parse_actual_metrics_dual_ev_with_approved_recovery(self) -> None:
-        predicted = PredictedMetrics(p_success=0.95, entropy=1.0, impact=50.0, cost=4.0, learning_value=2.0, ev=46.0)
-        jsonl = (
-            '{"entry_type": "summary", "execution_id": "E-int-2", "plan_branch": "I-t/P-t/_", '
-            '"status": "success", "exit_code": 0, "ledger_revision": 1, "created_at": "2026-11-09T01:00:00Z"}\n'
-            '{"entry_type": "summary", "execution_id": "REV-int-3", "plan_branch": "I-t/P-t/_", '
-            '"status": "failed", "exit_code": 1, "ledger_revision": 2, "created_at": "2026-11-09T02:00:00Z"}\n'
-            '{"entry_type": "summary", "execution_id": "REV-int-4", "plan_branch": "I-t/P-t/_", '
-            '"status": "approved", "ledger_revision": 3, "created_at": "2026-11-09T03:00:00Z"}\n'
+        monkeypatch.setattr(
+            "sandbox_executor.calibration.actual_evidence.read_git_file",
+            lambda *_args, _jsonl=jsonl, **_kwargs: _jsonl,
         )
+        actual, _meta = parse_actual_metrics("E-dec-2", "I-t/P-t/_", predicted)
+        assert actual.p_success == 0.0, marker
+        assert actual.p_success_clean == 0.0, marker
 
-        def mock_subp(cmd: list[str], **kwargs: object) -> MagicMock:
-            if "diff" in cmd:
-                return MagicMock(returncode=0, stdout="1 file changed, 10 insertions(+), 2 deletions(-)\n")
-            return MagicMock(returncode=0, stdout="")
 
-        with (
-            patch("sandbox_executor.calibration.actual_evidence.read_git_file", return_value=jsonl),
-            patch("subprocess.run", side_effect=mock_subp),
-        ):
-            actual, _meta = parse_actual_metrics("E-int-2", "I-t/P-t/_", predicted)
-        self.assertEqual(actual.exit_code, 0)
-        self.assertEqual(actual.p_success_clean, 1.0)
-        self.assertEqual(actual.p_success_with_bugs, 1.0)
-        self.assertEqual(actual.bug_ev_drag, 0.0)
+def test_recovered_review_failure_adds_no_drag() -> None:
+    records = [
+        {
+            "entry_type": "summary",
+            "execution_id": "E-test-1",
+            "plan_branch": "I-test/P-test/_",
+            "status": "success",
+            "exit_code": 0,
+            "ledger_revision": 1,
+            "created_at": "2026-11-09T01:00:00Z",
+        },
+        {
+            "entry_type": "summary",
+            "execution_id": "REV-test-1",
+            "plan_branch": "I-test/P-test/_",
+            "status": "failed",
+            "exit_code": 1,
+            "ledger_revision": 2,
+            "created_at": "2026-11-09T02:00:00Z",
+        },
+        {
+            "entry_type": "summary",
+            "execution_id": "REV-test-2",
+            "plan_branch": "I-test/P-test/_",
+            "status": "success",
+            "exit_code": 0,
+            "ledger_revision": 3,
+            "created_at": "2026-11-09T03:00:00Z",
+        },
+    ]
+    metrics = evaluate_dual_ev_outcomes(
+        records=records,
+        execution_id="E-test-1",
+        plan_branch="I-test/P-test/_",
+        predicted_impact=50.0,
+        cost_effort=5.0,
+    )
+    assert metrics.p_success_clean == 1.0
+    assert metrics.impact_clean == 50.0
+    assert metrics.ev_clean == 45.0
+    assert metrics.ev_clean > 0.0
 
-    def test_calibration_modules_respect_size_budgets_and_complexity_limits(self) -> None:
-        repo_root = Path(__file__).resolve().parents[3]
-        helper_file = repo_root / "apps/sandbox-executor/src/sandbox_executor/calibration_ev.py"
-        calibration_package = repo_root / "apps/sandbox-executor/src/sandbox_executor/calibration"
-        calibration_modules = sorted(calibration_package.glob("*.py"))
+    assert metrics.p_success_with_bugs == 1.0
+    assert metrics.impact_with_bugs == 50.0
+    assert metrics.ev_with_bugs == metrics.ev_clean
+    assert metrics.bug_ev_drag == 0.0
 
-        helper_lines = len(helper_file.read_text(encoding="utf-8").splitlines())
-        budgets = json.loads((repo_root / "holon-config/hygiene/module_budgets.json").read_text(encoding="utf-8"))
 
-        self.assertLess(helper_lines, 200, f"calibration_ev.py has {helper_lines} lines (budget < 200)")
-        # why: split from a 1684-line calibration.py, each module keeps the default budget and no complexity exemption.
-        self.assertGreater(len(calibration_modules), 1)
-        for path in calibration_modules:
-            text = path.read_text(encoding="utf-8")
-            lines = len(text.splitlines())
-            self.assertLessEqual(lines, budgets["default_max_lines"], f"{path.name} has {lines} lines")
-            self.assertNotRegex(text, r"#\s*noqa:[^\n]*(C901|PLR09)", f"{path.name} carries a complexity exemption")
+def test_unrecovered_failure_sets_clean_and_observed_ev_to_drag_penalty() -> None:
+    records = [
+        {
+            "entry_type": "summary",
+            "execution_id": "E-fail-1",
+            "plan_branch": "I-test/P-test/_",
+            "status": "failed",
+            "exit_code": 1,
+            "ledger_revision": 1,
+        }
+    ]
+    metrics = evaluate_dual_ev_outcomes(
+        records=records,
+        execution_id="E-fail-1",
+        plan_branch="I-test/P-test/_",
+        predicted_impact=50.0,
+        cost_effort=4.5,
+    )
+    assert metrics.p_success_clean == 0.0
+    assert metrics.p_success_with_bugs == 0.0
+    assert metrics.ev_clean == -4.5
+    assert metrics.ev_with_bugs == -4.5
+    assert metrics.bug_ev_drag == 0.0
 
-        helper_content = helper_file.read_text(encoding="utf-8")
-        self.assertNotIn("# no" + "qa", helper_content, "calibration_ev.py must not contain any '# noqa' annotations")
+
+def test_format_markdown_report_renders_dual_ev_and_bug_drag() -> None:
+    pred = PredictedMetrics(p_success=0.95, entropy=1.0, impact=40.0, cost=4.0, learning_value=3.0, ev=37.2)
+    act = ActualMetrics(
+        p_success=1.0,
+        entropy=0.5,
+        impact=40.0,
+        cost=3.5,
+        learning_value=3.0,
+        ev=37.85,
+        ev_clean=37.85,
+        ev_with_bugs=-3.5,
+        p_success_clean=1.0,
+        p_success_with_bugs=0.0,
+        impact_clean=40.0,
+        impact_with_bugs=0.0,
+        bug_ev_drag=41.35,
+    )
+    deltas, ratings, biases = compute_calibration_deltas(pred, act)
+    report_data = {
+        "plan_id": "P-dual-ev-test",
+        "execution_id": "E-dual-ev-test",
+        "intent_branch": "I-dual-ev-test/_",
+        "agent_id": "antigravity-agent",
+        "model_name": "gemini-3.8-flash-medium",
+        "timestamp": "2026-11-09T04:00:00.000Z",
+        "evaluated_commit_sha": "abc1234567890abcdef1234567890abcdef1234",
+        "predicted": pred.to_dict(),
+        "actual": act.to_dict(),
+        "deltas": deltas.to_dict(),
+        "entropy_factors": EntropyFactors().to_dict(),
+        "accuracy_ratings": ratings,
+        "bias_directions": biases,
+    }
+    report = format_markdown_report(report_data)
+
+    assert "Expected Value — Clean (without bugs)" in report
+    assert "Expected Value — Observed (with bugs included)" in report
+    assert "Bug EV Drag" in report
+    assert "EV_{\\text{actual}}" in report
+    assert "EV_{\\text{clean}}" in report
+    assert "EV_{\\text{with\\_bugs}}" in report
+    assert "\\text{Bug EV Drag}" in report
+
+
+def test_parse_actual_metrics_ignores_intermediate_stage4_failure(monkeypatch: pytest.MonkeyPatch) -> None:
+    predicted = PredictedMetrics(p_success=0.95, entropy=1.0, impact=50.0, cost=4.0, learning_value=2.0, ev=46.0)
+    jsonl = (
+        '{"entry_type": "summary", "execution_id": "E-int-1", "plan_branch": "I-t/P-t/_", '
+        '"status": "success", "exit_code": 0, "ledger_revision": 1, "created_at": "2026-11-09T01:00:00Z"}\n'
+        '{"entry_type": "summary", "execution_id": "REV-int-1", "plan_branch": "I-t/P-t/_", '
+        '"status": "failed", "exit_code": 1, "ledger_revision": 2, "created_at": "2026-11-09T02:00:00Z"}\n'
+        '{"entry_type": "summary", "execution_id": "REV-int-2", "plan_branch": "I-t/P-t/_", '
+        '"status": "halted_for_human", "exit_code": 0, "ledger_revision": 3, '
+        '"created_at": "2026-11-09T03:00:00Z"}\n'
+    )
+    monkeypatch.setattr("sandbox_executor.calibration.actual_evidence.read_git_file", lambda *_args, **_kwargs: jsonl)
+    monkeypatch.setattr("subprocess.run", _fake_diff_subprocess)
+
+    actual, _meta = parse_actual_metrics("E-int-1", "I-t/P-t/_", predicted)
+    assert actual.exit_code == 0
+    assert actual.p_success_clean == 1.0
+    assert actual.p_success_with_bugs == 1.0
+    assert actual.impact_clean == 50.0
+    assert actual.impact_with_bugs == 50.0
+    assert actual.ev_clean > 0.0
+    assert actual.ev_with_bugs == actual.ev_clean
+    assert actual.bug_ev_drag == 0.0
+    assert actual.p_success == actual.p_success_clean
+    assert actual.ev == actual.ev_clean
+    assert actual.impact == actual.impact_clean
+
+
+def test_parse_actual_metrics_dual_ev_with_approved_recovery(monkeypatch: pytest.MonkeyPatch) -> None:
+    predicted = PredictedMetrics(p_success=0.95, entropy=1.0, impact=50.0, cost=4.0, learning_value=2.0, ev=46.0)
+    jsonl = (
+        '{"entry_type": "summary", "execution_id": "E-int-2", "plan_branch": "I-t/P-t/_", '
+        '"status": "success", "exit_code": 0, "ledger_revision": 1, "created_at": "2026-11-09T01:00:00Z"}\n'
+        '{"entry_type": "summary", "execution_id": "REV-int-3", "plan_branch": "I-t/P-t/_", '
+        '"status": "failed", "exit_code": 1, "ledger_revision": 2, "created_at": "2026-11-09T02:00:00Z"}\n'
+        '{"entry_type": "summary", "execution_id": "REV-int-4", "plan_branch": "I-t/P-t/_", '
+        '"status": "approved", "ledger_revision": 3, "created_at": "2026-11-09T03:00:00Z"}\n'
+    )
+    monkeypatch.setattr("sandbox_executor.calibration.actual_evidence.read_git_file", lambda *_args, **_kwargs: jsonl)
+    monkeypatch.setattr("subprocess.run", _fake_diff_subprocess)
+
+    actual, _meta = parse_actual_metrics("E-int-2", "I-t/P-t/_", predicted)
+    assert actual.exit_code == 0
+    assert actual.p_success_clean == 1.0
+    assert actual.p_success_with_bugs == 1.0
+    assert actual.bug_ev_drag == 0.0
+
+
+def test_calibration_modules_respect_size_budgets_and_complexity_limits() -> None:
+    repo_root = Path(__file__).resolve().parents[3]
+    helper_file = repo_root / "apps/sandbox-executor/src/sandbox_executor/calibration_ev.py"
+    calibration_package = repo_root / "apps/sandbox-executor/src/sandbox_executor/calibration"
+    calibration_modules = sorted(calibration_package.glob("*.py"))
+
+    helper_lines = len(helper_file.read_text(encoding="utf-8").splitlines())
+    budgets = json.loads((repo_root / "holon-config/hygiene/module_budgets.json").read_text(encoding="utf-8"))
+
+    assert helper_lines < 200, f"calibration_ev.py has {helper_lines} lines (budget < 200)"
+    # why: split from a 1684-line calibration.py, each module keeps the default budget and no complexity exemption.
+    assert len(calibration_modules) > 1
+    for path in calibration_modules:
+        text = path.read_text(encoding="utf-8")
+        lines = len(text.splitlines())
+        assert lines <= budgets["default_max_lines"], f"{path.name} has {lines} lines"
+        assert not re.search(r"#\s*noqa:[^\n]*(C901|PLR09)", text), f"{path.name} carries a complexity exemption"
+
+    helper_content = helper_file.read_text(encoding="utf-8")
+    assert "# no" + "qa" not in helper_content, "calibration_ev.py must not contain any '# noqa' annotations"
 
 
 MATRIX_PLAN = "I-m/P-m/_"

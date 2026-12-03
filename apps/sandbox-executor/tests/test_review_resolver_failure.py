@@ -6,7 +6,7 @@ import os
 import shutil
 import subprocess
 from pathlib import Path
-from unittest.mock import patch
+from types import SimpleNamespace
 
 import pytest
 from sandbox_executor.entrypoint.review_loop import _run_resolver_mode, _verify_before_push, run_cmd
@@ -22,10 +22,11 @@ from sandbox_executor.resolver_result import (
 )
 from sandbox_executor.review_ensemble import ConsensusVerdict, ReviewerResult, ReviewerVerdict, serialize_review_outcome
 from sandbox_executor.review_report import FindingRow
-from sandbox_executor.review_target import ReviewTarget
+from sandbox_executor.review_target import DiffVerdict, ReviewTarget
 
+from tests.flow.github.fake_github import FakeGitHub, ci_checks_payload, merge_view
 from tests.review_fakes import FakeEnsemble, clean_reviewer, install_fake_reviewers, objecting_reviewer
-from tests.test_review_dispatch import EXEC_TARGET, _host_loop_patches, _make_context
+from tests.test_review_dispatch import EXEC_TARGET, _make_context
 from tests.test_review_loop import _ensemble_ctx, _LoopStubs, _rows
 
 UV_MISSING_ERROR = verification_error(
@@ -72,11 +73,12 @@ def test_verify_before_push_without_uv_returns_a_failure_naming_uv(tmp_path: Pat
     assert "not found" in error
 
 
-def test_verify_before_push_reports_a_tool_that_cannot_be_started(tmp_path: Path) -> None:
-    with patch(
-        "sandbox_executor.entrypoint.review_loop.subprocess.run", side_effect=PermissionError(13, "Permission denied")
-    ):
-        lint_ok, tests_ok, error = _verify_before_push(str(tmp_path))
+def test_verify_before_push_reports_a_tool_that_cannot_be_started(tmp_path: Path, monkeypatch) -> None:
+    def raise_permission_error(*_args, **_kwargs):
+        raise PermissionError(13, "Permission denied")
+
+    monkeypatch.setattr("sandbox_executor.entrypoint.review_loop.subprocess.run", raise_permission_error)
+    lint_ok, tests_ok, error = _verify_before_push(str(tmp_path))
 
     assert (lint_ok, tests_ok) == (False, False)
     assert error is not None
@@ -109,7 +111,7 @@ def resolver_checkout(tmp_path: Path) -> Path:
 
 
 def test_resolver_mode_without_uv_records_the_failure_without_commit_or_push(
-    resolver_checkout: Path, tmp_path: Path, path_without_uv: Path
+    resolver_checkout: Path, tmp_path: Path, path_without_uv: Path, monkeypatch
 ) -> None:
     repo = resolver_checkout
     origin = tmp_path / "origin.git"
@@ -134,10 +136,8 @@ def test_resolver_mode_without_uv_records_the_failure_without_commit_or_push(
         json=False,
     )
 
-    with (
-        patch("sandbox_executor.entrypoint.review_loop._run_resolver_agent", side_effect=fake_agent),
-        pytest.raises(SystemExit) as exc_info,
-    ):
+    monkeypatch.setattr("sandbox_executor.entrypoint.review_loop._run_resolver_agent", fake_agent)
+    with pytest.raises(SystemExit) as exc_info:
         _run_resolver_mode(args, str(repo), "feature", "fake-agent", "fake-model")
 
     assert exc_info.value.code == 1
@@ -154,7 +154,7 @@ def test_resolver_mode_without_uv_records_the_failure_without_commit_or_push(
     assert _git(origin, "rev-parse", "refs/heads/feature") == origin_before
 
 
-def test_resolver_mode_writes_a_result_when_commit_raises(resolver_checkout: Path, tmp_path: Path) -> None:
+def test_resolver_mode_writes_a_result_when_commit_raises(resolver_checkout: Path, tmp_path: Path, monkeypatch) -> None:
     result_file = tmp_path / "review_result.json"
     findings = [{"id": "R1-F1", "severity": "nit", "path": "app.py", "line": 1, "summary": "prints bug"}]
     result_file.write_text(json.dumps({"findings": findings}), encoding="utf-8")
@@ -167,14 +167,12 @@ def test_resolver_mode_writes_a_result_when_commit_raises(resolver_checkout: Pat
         json=False,
     )
 
-    with (
-        patch("sandbox_executor.entrypoint.review_loop._run_resolver_agent", return_value=[]),
-        patch(
-            "sandbox_executor.entrypoint.review_loop._commit_resolution",
-            side_effect=RuntimeError("disk full"),
-        ),
-        pytest.raises(SystemExit) as exc_info,
-    ):
+    def raise_disk_full(*_args, **_kwargs):
+        raise RuntimeError("disk full")
+
+    monkeypatch.setattr("sandbox_executor.entrypoint.review_loop._run_resolver_agent", lambda *_a, **_k: [])
+    monkeypatch.setattr("sandbox_executor.entrypoint.review_loop._commit_resolution", raise_disk_full)
+    with pytest.raises(SystemExit) as exc_info:
         _run_resolver_mode(args, str(resolver_checkout), "feature", "fake-agent", "fake-model")
 
     assert exc_info.value.code == 1
@@ -287,14 +285,23 @@ def _run_host_loop(tmp_path: Path, monkeypatch, dispatcher) -> dict:
     monkeypatch.delenv("HOLON_IN_SANDBOX", raising=False)
     monkeypatch.delenv("HOLON_ROLE", raising=False)
     ctx = _make_context(tmp_path, dispatcher=dispatcher)
-    patches = _host_loop_patches()
-    for p in patches:
-        p.start()
-    try:
+    github = FakeGitHub(standing_view=merge_view(), checks=ci_checks_payload(passed=1), head_sha="a" * 40)
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr("shutil.which", lambda *_a, **_k: None)
+        mp.setattr("sandbox_executor.flow.review.loop.GitHubAdapter", lambda *_a, **_k: github)
+        mp.setattr(
+            "sandbox_executor.flow.review.ensemble.resolve_review_target",
+            lambda *_a, **_k: ReviewTarget(raw=EXEC_TARGET, head_branch=EXEC_TARGET, head_sha="a" * 40),
+        )
+        mp.setattr(
+            "sandbox_executor.flow.review.local_tests.run_git",
+            lambda *_a, **_k: SimpleNamespace(returncode=0, stdout="a" * 40 + "\n"),
+        )
+        mp.setattr(
+            "sandbox_executor.review_target.verify_review_diff",
+            lambda *_a, **_k: (DiffVerdict.VERIFIED, "1 path"),
+        )
         return run_review_loop(ctx, target=EXEC_TARGET, max_iterations=3, ensemble_size=1)
-    finally:
-        for p in reversed(patches):
-            p.stop()
 
 
 def test_resolver_container_exiting_non_zero_without_a_result_halts_the_loop(tmp_path: Path, monkeypatch) -> None:
@@ -431,14 +438,15 @@ def test_host_does_not_push_under_skip_push(tmp_path: Path) -> None:
     assert _git(origin, "rev-parse", "refs/heads/feature") == base
 
 
-def test_host_does_not_push_after_a_failed_pass(tmp_path: Path) -> None:
+def test_host_does_not_push_after_a_failed_pass(tmp_path: Path, monkeypatch) -> None:
     ctx = _make_context(tmp_path, dispatcher=lambda *_a, **_k: 2)
     target = ReviewTarget(raw="feature", head_branch="feature", head_sha="a" * 40)
+    push_calls: list[tuple] = []
 
-    with patch("sandbox_executor.flow.review.resolver.push_commit") as host_push:
-        outcome = _dispatch_review_resolver(ctx, target, 1, ResolverInput(findings=[]))
+    monkeypatch.setattr("sandbox_executor.flow.review.resolver.push_commit", lambda *a, **k: push_calls.append((a, k)))
+    outcome = _dispatch_review_resolver(ctx, target, 1, ResolverInput(findings=[]))
 
-    host_push.assert_not_called()
+    assert not push_calls
     assert outcome.pushed is False
 
 
@@ -462,11 +470,10 @@ def _hooked_dispatch(
     target = ReviewTarget(raw="feature", head_branch=head_branch, head_sha="a" * 40)
     resolver_input = ResolverInput(findings=[], before_push=lambda sha: events.append(f"settle:{sha}"))
     resolver_module = "sandbox_executor.flow.review.resolver"
-    with (
-        patch(f"{resolver_module}.push_commit", side_effect=lambda *_a: events.append("push")),
-        patch(f"{resolver_module}._resolver_touch_set_refusal", return_value=refusals[0]),
-        patch(f"{resolver_module}.budget_push_refusal", return_value=refusals[1]),
-    ):
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(f"{resolver_module}.push_commit", lambda *_a: events.append("push"))
+        mp.setattr(f"{resolver_module}._resolver_touch_set_refusal", lambda *_a, **_k: refusals[0])
+        mp.setattr(f"{resolver_module}.budget_push_refusal", lambda *_a, **_k: refusals[1])
         _dispatch_review_resolver(ctx, target, 1, resolver_input)
     return events
 
@@ -491,7 +498,9 @@ def test_before_push_is_not_called_when_no_push_follows(tmp_path: Path, dispatch
     assert _hooked_dispatch(tmp_path, **dispatch_kwargs) == []
 
 
-def test_failed_host_push_names_the_operation_branch_and_remote_without_credentials(tmp_path: Path) -> None:
+def test_failed_host_push_names_the_operation_branch_and_remote_without_credentials(
+    tmp_path: Path, monkeypatch
+) -> None:
     secret_url = "https://x-access-token:SECRET@github.com/acme/widgets.git"
     stderr = f"fatal: unable to access '{secret_url}/': The requested URL returned error: 403"
 
@@ -503,11 +512,11 @@ def test_failed_host_push_names_the_operation_branch_and_remote_without_credenti
     ctx = _make_context(tmp_path, dispatcher=dispatcher)
     target = ReviewTarget(raw="feature", head_branch="feature", head_sha="a" * 40)
 
-    with patch(
+    monkeypatch.setattr(
         "sandbox_executor.flow.host_remote.run_git",
-        return_value=subprocess.CompletedProcess([], 1, stdout="", stderr=stderr),
-    ):
-        outcome = _dispatch_review_resolver(ctx, target, 1, ResolverInput(findings=[]))
+        lambda *_a, **_k: subprocess.CompletedProcess([], 1, stdout="", stderr=stderr),
+    )
+    outcome = _dispatch_review_resolver(ctx, target, 1, ResolverInput(findings=[]))
 
     assert outcome.pushed is False
     assert outcome.error is not None
@@ -548,10 +557,9 @@ def _resolver_turn(
             dispositions_path.write_text(json.dumps(file_payload), encoding="utf-8")
         return TurnResult(returncode=returncode, stdout=stdout, breach=breach)
 
-    with (
-        patch("sandbox_executor.entrypoint.review_loop.get_runner", return_value=_Runner()),
-        patch("sandbox_executor.entrypoint.review_loop.run_turn", side_effect=fake_run_turn),
-    ):
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr("sandbox_executor.entrypoint.review_loop.get_runner", lambda *_a, **_k: _Runner())
+        mp.setattr("sandbox_executor.entrypoint.review_loop.run_turn", fake_run_turn)
         return _run_resolver_agent(str(tmp_path), "fake-agent", "m", "prompt", str(dispositions_path))
 
 

@@ -1,10 +1,8 @@
 import json
 import re
-import tempfile
-import unittest
 from pathlib import Path
-from unittest.mock import patch
 
+import pytest
 from sandbox_executor.calibration.run import record_calibration_action
 from sandbox_executor.calibration_record import calibration_action_row
 from sandbox_executor.calibration_rows import row_stage
@@ -24,82 +22,85 @@ from sandbox_executor.plan_paths import PLAN_FILE_PATTERN, plan_file_rel
 from sandbox_executor.ref_names import ensure_stage_segment_fits
 
 
-class TestSameSecondIds(unittest.TestCase):
-    def test_plan_ids_and_file_names_differ_within_one_second(self):
+class TestSameSecondIds:
+    def test_plan_ids_and_file_names_differ_within_one_second(self) -> None:
         first = build_plan_id(1794446836, "I-1/ids", "claude-agent", "claude-sonnet-5-5")
         second = build_plan_id(1794446836, "I-1/ids", "claude-agent", "claude-sonnet-5-5", taken={first})
-        self.assertNotEqual(first, second)
-        self.assertEqual(second, f"{first}-2")
-        self.assertNotEqual(plan_file_rel("I-1/ids", first), plan_file_rel("I-1/ids", second))
-        self.assertEqual(plan_file_rel("I-1/ids", first), f"plans/I-1/ids/{first}.md")
-        self.assertRegex(plan_file_rel("I-1-ids", first), PLAN_FILE_PATTERN)
-        self.assertRegex(plan_file_rel("I-1-ids", second), PLAN_FILE_PATTERN)
+        assert first != second
+        assert second == f"{first}-2"
+        assert plan_file_rel("I-1/ids", first) != plan_file_rel("I-1/ids", second)
+        assert plan_file_rel("I-1/ids", first) == f"plans/I-1/ids/{first}.md"
+        assert re.search(PLAN_FILE_PATTERN, plan_file_rel("I-1-ids", first))
+        assert re.search(PLAN_FILE_PATTERN, plan_file_rel("I-1-ids", second))
 
-    def test_same_second_twin_intents_get_distinct_plan_files(self):
+    def test_same_second_twin_intents_get_distinct_plan_files(self) -> None:
         first = build_plan_id(1794446836, "I-1-alpha", "claude-agent", "claude-sonnet-5-5")
         twin = build_plan_id(1794446836, "I-1-beta", "claude-agent", "claude-sonnet-5-5")
-        self.assertEqual(first, twin)
-        self.assertNotEqual(plan_file_rel("I-1-alpha", first), plan_file_rel("I-1-beta", twin))
+        assert first == twin
+        assert plan_file_rel("I-1-alpha", first) != plan_file_rel("I-1-beta", twin)
 
-    def test_execution_ids_differ_within_one_second(self):
+    def test_execution_ids_differ_within_one_second(self) -> None:
         first = build_execution_id(1794446836, "I-1/ids/P-1-CLA-CS5.5", "claude-agent", "claude-sonnet-5-5")
         second = build_execution_id(
             1794446836, "I-1/ids/P-1-CLA-CS5.5", "claude-agent", "claude-sonnet-5-5", taken={first}
         )
-        self.assertEqual(first, "E-1794446836-CLA-CS5.5")
-        self.assertEqual(second, f"{first}-2")
+        assert first == "E-1794446836-CLA-CS5.5"
+        assert second == f"{first}-2"
 
-    def test_hexless_plan_file_name_still_matches_plan_pattern(self):
-        self.assertRegex("plans/P-1794446836-claude-agent-sonnet.md", PLAN_FILE_PATTERN)
+    def test_hexless_plan_file_name_still_matches_plan_pattern(self) -> None:
+        assert re.search(PLAN_FILE_PATTERN, "plans/P-1794446836-claude-agent-sonnet.md")
 
-    def test_review_loop_records_its_summary_under_the_hex_qualified_review_id(self):
+    def test_review_loop_records_its_summary_under_the_hex_qualified_review_id(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from tests.review_fakes import FakeEnsemble
         from tests.test_review_loop import _ledger, _loop
 
-        with tempfile.TemporaryDirectory() as tmp_dir:
-            from tests.review_fakes import FakeEnsemble
+        calls: list[str] = []
 
-            with patch(
-                "sandbox_executor.flow.review.loop.build_review_id", return_value="REV-1-deadbeef-fake-agent"
-            ) as build:
-                _loop(Path(tmp_dir), FakeEnsemble())
-            build.assert_called_once_with("fake-agent")
-            self.assertIn("REV-1-deadbeef-fake-agent", [r.get("execution_id") for r in _ledger(Path(tmp_dir))])
+        def fake_build_review_id(agent: str) -> str:
+            calls.append(agent)
+            return "REV-1-deadbeef-fake-agent"
 
-    def test_describe_id_owner_fallbacks(self):
-        self.assertEqual(
-            _describe_id_owner("I-1", {"agent_name": "gamma", "timestamp": "t9"}),
-            "'I-1' (agent gamma, created_at t9)",
+        monkeypatch.setattr("sandbox_executor.flow.review.loop.build_review_id", fake_build_review_id)
+        _loop(tmp_path, FakeEnsemble())
+        assert calls == ["fake-agent"]
+        assert "REV-1-deadbeef-fake-agent" in [r.get("execution_id") for r in _ledger(tmp_path)]
+
+    def test_describe_id_owner_fallbacks(self) -> None:
+        assert (
+            _describe_id_owner("I-1", {"agent_name": "gamma", "timestamp": "t9"})
+            == "'I-1' (agent gamma, created_at t9)"
         )
-        self.assertEqual(
-            _describe_id_owner("I-2", {}),
-            "'I-2' (agent unknown-agent, created_at unknown-time)",
-        )
+        assert _describe_id_owner("I-2", {}) == "'I-2' (agent unknown-agent, created_at unknown-time)"
 
-    def test_review_ids_differ_within_one_second(self):
-        with patch("sandbox_executor.flow.review.ids.time.time", return_value=1794446836.0):
-            first, second = build_review_id("claude-agent"), build_review_id("claude-agent")
-        self.assertNotEqual(first, second)
-        self.assertRegex(first, r"REV-1794446836-[0-9a-f]{8}-claude-agent")
+    def test_review_ids_differ_within_one_second(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr("sandbox_executor.flow.review.ids.time.time", lambda: 1794446836.0)
+        first, second = build_review_id("claude-agent"), build_review_id("claude-agent")
+        assert first != second
+        assert re.search(r"REV-1794446836-[0-9a-f]{8}-claude-agent", first)
 
-    def test_old_and_new_review_ids_validate_together(self):
+    def test_old_and_new_review_ids_validate_together(self) -> None:
         records = [
             {"execution_id": "REV-1794446836-claude-agent", "plan_branch": "I-1/P-1/_"},
             {"execution_id": build_review_id("claude-agent"), "plan_branch": "I-2/P-2/_"},
         ]
         validate_ledger_unique_ids(records, id_key="execution_id", parent_key="plan_branch")
 
-    def test_duplicate_error_names_both_owners(self):
+    def test_duplicate_error_names_both_owners(self) -> None:
         records = [
             {"plan_id": "P-x", "intent_branch": "I-100/_", "agent": "alpha", "created_at": "t1"},
             {"plan_id": "P-x", "intent_branch": "I-100/_", "agent": "beta", "created_at": "t2"},
         ]
-        with self.assertRaises(ValueError) as ctx:
+        with pytest.raises(ValueError) as ctx:
             validate_ledger_unique_ids(records)
-        message = str(ctx.exception)
+        message = str(ctx.value)
         for expected in ("I-100", "alpha", "t1", "beta", "t2"):
-            self.assertIn(expected, message)
+            assert expected in message
 
-    def test_calibration_action_row_ids_differ_within_one_second_across_flows(self):
+    def test_calibration_action_row_ids_differ_within_one_second_across_flows(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         plan_id = "P-1794446836-CLA-CS5.5"
         expected_keys = [
             "action_id",
@@ -140,19 +141,21 @@ class TestSameSecondIds(unittest.TestCase):
             "execution_branch": f"I-200-beta/{plan_id}/E-1794446836-CLA-CS5.5/_",
             "calibrated_branch": f"I-200-beta/{plan_id}/E-1794446836-CLA-CS5.5/calibrated",
         }
-        with patch("sandbox_executor.calibration_record.time.time", return_value=1794446836.0):
-            first = calibration_action_row(first_data, f"plans/I-100-alpha/{plan_id}_calibration.md", "success", None)
-            second = calibration_action_row(second_data, f"plans/I-200-beta/{plan_id}_calibration.md", "success", None)
+        monkeypatch.setattr("sandbox_executor.calibration_record.time.time", lambda: 1794446836.0)
+        first = calibration_action_row(first_data, f"plans/I-100-alpha/{plan_id}_calibration.md", "success", None)
+        second = calibration_action_row(second_data, f"plans/I-200-beta/{plan_id}_calibration.md", "success", None)
 
         pattern = rf"^CAL-{re.escape(plan_id)}-1794446836-[0-9a-f]{{8}}$"
-        self.assertNotEqual(first["execution_id"], second["execution_id"])
+        assert first["execution_id"] != second["execution_id"]
         for row in (first, second):
-            self.assertRegex(row["execution_id"], pattern)
-            self.assertEqual(list(row.keys()), expected_keys)
-            self.assertEqual(row_stage(row), "calibrate")
+            assert re.search(pattern, row["execution_id"])
+            assert list(row.keys()) == expected_keys
+            assert row_stage(row) == "calibrate"
         validate_ledger_unique_ids([first, second], id_key="execution_id", parent_key="plan_branch")
 
-    def test_record_calibration_action_appends_distinct_same_second_ids(self):
+    def test_record_calibration_action_appends_distinct_same_second_ids(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         plan_id = "P-1794446836-CLA-CS5.5"
         first_report = {
             "plan_id": plan_id,
@@ -166,28 +169,26 @@ class TestSameSecondIds(unittest.TestCase):
             "execution_branch": f"I-200-beta/{plan_id}/E-1794446836-CLA-CS5.5/_",
             "calibrated_branch": f"I-200-beta/{plan_id}/E-1794446836-CLA-CS5.5/calibrated",
         }
-        with tempfile.TemporaryDirectory() as tmp_dir:
-            with patch("sandbox_executor.calibration_record.time.time", return_value=1794446836.0):
-                first = record_calibration_action(first_report, tmp_dir, f"plans/I-100-alpha/{plan_id}_calibration.md")
-                second = record_calibration_action(second_report, tmp_dir, f"plans/I-200-beta/{plan_id}_calibration.md")
+        monkeypatch.setattr("sandbox_executor.calibration_record.time.time", lambda: 1794446836.0)
+        first = record_calibration_action(first_report, str(tmp_path), f"plans/I-100-alpha/{plan_id}_calibration.md")
+        second = record_calibration_action(second_report, str(tmp_path), f"plans/I-200-beta/{plan_id}_calibration.md")
 
-            self.assertIsNotNone(first)
-            self.assertIsNotNone(second)
-            assert first is not None and second is not None
-            self.assertNotEqual(first["execution_id"], second["execution_id"])
-            pattern = rf"^CAL-{re.escape(plan_id)}-1794446836-[0-9a-f]{{8}}$"
-            self.assertRegex(first["execution_id"], pattern)
-            self.assertRegex(second["execution_id"], pattern)
-            self.assertEqual(first["target"], first_report["calibrated_branch"])
-            self.assertEqual(second["target"], second_report["calibrated_branch"])
+        assert first is not None
+        assert second is not None
+        assert first["execution_id"] != second["execution_id"]
+        pattern = rf"^CAL-{re.escape(plan_id)}-1794446836-[0-9a-f]{{8}}$"
+        assert re.search(pattern, first["execution_id"])
+        assert re.search(pattern, second["execution_id"])
+        assert first["target"] == first_report["calibrated_branch"]
+        assert second["target"] == second_report["calibrated_branch"]
 
-            ledger_path = Path(tmp_dir) / "holon-knowledge" / "ledger" / "executions.jsonl"
-            rows = read_merged_rows(str(ledger_path))
-            self.assertEqual(len(rows), 2)
-            self.assertEqual({r["execution_id"] for r in rows}, {first["execution_id"], second["execution_id"]})
-            validate_ledger_unique_ids(rows, id_key="execution_id", parent_key="plan_branch")
+        ledger_path = tmp_path / "holon-knowledge" / "ledger" / "executions.jsonl"
+        rows = read_merged_rows(str(ledger_path))
+        assert len(rows) == 2
+        assert {r["execution_id"] for r in rows} == {first["execution_id"], second["execution_id"]}
+        validate_ledger_unique_ids(rows, id_key="execution_id", parent_key="plan_branch")
 
-    def test_calibration_disambiguator_preserves_ensure_stage_segment_fits(self):
+    def test_calibration_disambiguator_preserves_ensure_stage_segment_fits(self) -> None:
         intent_branch = "I-1795816829-hac-unique-calibrate-id/_"
         plan_id = build_plan_id(1794446836, intent_branch, "antigravity-agent", "gemini-4-neon")
         plan_branch = f"I-1795816829-hac-unique-calibrate-id/{plan_id}/_"
@@ -208,33 +209,33 @@ class TestSameSecondIds(unittest.TestCase):
             "success",
             None,
         )
-        self.assertRegex(row["execution_id"], rf"^CAL-{re.escape(plan_id)}-\d+-[0-9a-f]{{8}}$")
-        self.assertEqual(row["target"], cal_branch)
+        assert re.search(rf"^CAL-{re.escape(plan_id)}-\d+-[0-9a-f]{{8}}$", row["execution_id"])
+        assert row["target"] == cal_branch
 
 
-class TestUniqueStageIDs(unittest.TestCase):
-    def test_disambiguator_uniqueness_across_rapid_invocations(self):
+class TestUniqueStageIDs:
+    def test_disambiguator_uniqueness_across_rapid_invocations(self) -> None:
         parent_branch = "I-1794182541-unique-plan-and-execution-ids/_"
         count = 100
         disambiguators = [build_stage_disambiguator(parent_branch) for _ in range(count)]
 
-        self.assertEqual(len(set(disambiguators)), count)
+        assert len(set(disambiguators)) == count
         for dis in disambiguators:
-            self.assertTrue(re.fullmatch(r"^[0-9a-f]{8}$", dis), f"Invalid disambiguator format: {dis}")
+            assert re.fullmatch(r"^[0-9a-f]{8}$", dis), f"Invalid disambiguator format: {dis}"
 
-    def test_disambiguator_uniqueness_across_different_branches(self):
+    def test_disambiguator_uniqueness_across_different_branches(self) -> None:
         dis1 = build_stage_disambiguator("I-100-alpha/_")
         dis2 = build_stage_disambiguator("I-200-beta/_")
-        self.assertNotEqual(dis1, dis2)
+        assert dis1 != dis2
 
-    def test_stage_id_builders_structure(self):
+    def test_stage_id_builders_structure(self) -> None:
         plan_id = build_plan_id(
             1794182557,
             "I-1794182541-unique-plan-and-execution-ids/_",
             "antigravity-agent",
             "gemini-3.8-flash-medium",
         )
-        self.assertEqual(plan_id, "P-1794182557-ANA-G3.8FM")
+        assert plan_id == "P-1794182557-ANA-G3.8FM"
 
         exec_id = build_execution_id(
             1794182857,
@@ -242,27 +243,27 @@ class TestUniqueStageIDs(unittest.TestCase):
             "antigravity-agent",
             "gemini-3.8-flash-medium",
         )
-        self.assertEqual(exec_id, "E-1794182857-ANA-G3.8FM")
+        assert exec_id == "E-1794182857-ANA-G3.8FM"
 
-    def test_flow_branch_discovery_suffix_matching(self):
+    def test_flow_branch_discovery_suffix_matching(self) -> None:
         agent = "antigravity-agent"
         model = "gemini-3.8-flash-medium"
         preferred_suffix = "-ANA-G3.8FM"
 
         plan_id = build_plan_id(1234567890, "I-123/_", agent, model)
         branch = f"I-123/{plan_id}/_"
-        self.assertTrue(branch.removesuffix("/_").endswith(preferred_suffix))
+        assert branch.removesuffix("/_").endswith(preferred_suffix)
 
         other_branch = "I-123/P-1234567890-CLA-CO5.5/_"
-        self.assertFalse(other_branch.removesuffix("/_").endswith(preferred_suffix))
+        assert not other_branch.removesuffix("/_").endswith(preferred_suffix)
 
-    def test_partial_branch_regex_matching(self):
+    def test_partial_branch_regex_matching(self) -> None:
         branch = "I-123/P-456-dis1-agent-model/E-1794182857-12345678-antigravity-agent-gemini-3.8-flash-medium/_"
         match = re.search(r"/E-(\d+)-[^/]+/_$", branch)
-        self.assertIsNotNone(match)
-        self.assertEqual(match.group(1), "1794182857")
+        assert match is not None
+        assert match.group(1) == "1794182857"
 
-    def test_ledger_unique_ids_validation_success(self):
+    def test_ledger_unique_ids_validation_success(self) -> None:
         records = [
             {"plan_id": "P-1", "intent_branch": "I-100/_"},
             {"plan_id": "P-2", "intent_branch": "I-200/_"},
@@ -270,16 +271,16 @@ class TestUniqueStageIDs(unittest.TestCase):
         ]
         validate_ledger_unique_ids(records, id_key="plan_id", parent_key="intent_branch")
 
-    def test_ledger_unique_ids_validation_repeated_intent_and_plan_pair_rejected(self):
+    def test_ledger_unique_ids_validation_repeated_intent_and_plan_pair_rejected(self) -> None:
         records = [
             {"plan_id": "P-duplicate", "intent_branch": "I-100/_", "status": "proposed"},
             {"plan_id": "P-duplicate", "intent_branch": "I-100/_", "status": "approved"},
         ]
-        with self.assertRaises(ValueError) as ctx:
+        with pytest.raises(ValueError) as ctx:
             validate_ledger_unique_ids(records, id_key="plan_id", parent_key="intent_branch")
-        self.assertIn("Duplicate plan_id 'P-duplicate' recorded twice for the same intent", str(ctx.exception))
+        assert "Duplicate plan_id 'P-duplicate' recorded twice for the same intent" in str(ctx.value)
 
-    def test_ledger_unique_ids_same_plan_id_under_two_intents_permitted(self):
+    def test_ledger_unique_ids_same_plan_id_under_two_intents_permitted(self) -> None:
         records = [
             {"plan_id": "P-1794567531-CLA-CS5.5", "intent_branch": "I-1794567515-alpha/_"},
             {"plan_id": "P-1794567531-CLA-CS5.5", "intent_branch": "I-1794567515-beta/_"},
@@ -287,14 +288,14 @@ class TestUniqueStageIDs(unittest.TestCase):
         ]
         validate_ledger_unique_ids(records, id_key="plan_id", parent_key="intent_branch")
 
-    def test_ledger_unique_ids_validation_superseding_row_permitted(self):
+    def test_ledger_unique_ids_validation_superseding_row_permitted(self) -> None:
         records = [
             {"plan_id": "P-1", "intent_branch": "I-100/_", "status": "proposed"},
             {"plan_id": "P-1", "intent_branch": "I-100/_", "status": "approved", "ledger_revision": 2},
         ]
         validate_ledger_unique_ids(records, id_key="plan_id", parent_key="intent_branch")
 
-    def test_extract_parent_ref_plan_branch_collision_detection(self):
+    def test_extract_parent_ref_plan_branch_collision_detection(self) -> None:
         rec1 = {
             "execution_id": "E-colliding",
             "plan_branch": "I-100/P-plan-1/_",
@@ -306,80 +307,74 @@ class TestUniqueStageIDs(unittest.TestCase):
 
         ref1 = _extract_parent_ref(rec1, "plan_branch")
         ref2 = _extract_parent_ref(rec2, "plan_branch")
-        self.assertNotEqual(ref1, ref2)
-        self.assertEqual(ref1, "I-100/P-plan-1")
-        self.assertEqual(ref2, "I-100/P-plan-2")
-        self.assertEqual(_extract_parent_ref({"plan_branch": "I-100/P-plan-1/E-colliding/_"}, "plan_branch"), ref1)
-        self.assertEqual(
-            _extract_parent_ref({"intent_branch": "I-1-a/P-2-b--1-child/_"}, "intent_branch"), "I-1-a/P-2-b--1-child"
+        assert ref1 != ref2
+        assert ref1 == "I-100/P-plan-1"
+        assert ref2 == "I-100/P-plan-2"
+        assert _extract_parent_ref({"plan_branch": "I-100/P-plan-1/E-colliding/_"}, "plan_branch") == ref1
+        assert _extract_parent_ref({"intent_branch": "I-1-a/P-2-b--1-child/_"}, "intent_branch") == (
+            "I-1-a/P-2-b--1-child"
         )
 
         validate_ledger_unique_ids([rec1, rec2], id_key="execution_id", parent_key="plan_branch")
 
-    def test_extract_parent_ref_falls_back_to_plan_id_and_intent_id(self):
+    def test_extract_parent_ref_falls_back_to_plan_id_and_intent_id(self) -> None:
         rec_plan = {"plan_id": "P-12345"}
-        self.assertEqual(_extract_parent_ref(rec_plan, "plan_branch"), "P-12345")
+        assert _extract_parent_ref(rec_plan, "plan_branch") == "P-12345"
 
         rec_intent = {"intent_id": "I-67890"}
-        self.assertEqual(_extract_parent_ref(rec_intent, "intent_branch"), "I-67890")
+        assert _extract_parent_ref(rec_intent, "intent_branch") == "I-67890"
 
-    def test_validate_ledger_file_unique_ids_checks_contents_and_ignores_missing_files(self):
+    def test_validate_ledger_file_unique_ids_checks_contents_and_ignores_missing_files(self, tmp_path: Path) -> None:
         validate_ledger_file_unique_ids("/non/existent/path/ledger.jsonl")
 
-        with tempfile.TemporaryDirectory() as tmp_dir:
-            ledger_file = Path(tmp_dir) / "test_ledger.jsonl"
-            ledger_file.write_text(
-                json.dumps({"plan_id": "P-1", "intent_branch": "I-100/_"})
-                + "\n"
-                + json.dumps({"plan_id": "P-1", "intent_branch": "I-100/_"})
-                + "\n"
-            )
-            with self.assertRaises(ValueError):
-                validate_ledger_file_unique_ids(str(ledger_file), id_key="plan_id", parent_key="intent_branch")
+        ledger_file = tmp_path / "test_ledger.jsonl"
+        ledger_file.write_text(
+            json.dumps({"plan_id": "P-1", "intent_branch": "I-100/_"})
+            + "\n"
+            + json.dumps({"plan_id": "P-1", "intent_branch": "I-100/_"})
+            + "\n"
+        )
+        with pytest.raises(ValueError):
+            validate_ledger_file_unique_ids(str(ledger_file), id_key="plan_id", parent_key="intent_branch")
 
-    def test_validate_stage_ledger_success_and_collision(self):
+    def test_validate_stage_ledger_success_and_collision(self, tmp_path: Path) -> None:
         validate_stage_ledger("/non/existent/path", "plan")
         validate_stage_ledger("/non/existent/path", "execute")
 
-        with tempfile.TemporaryDirectory() as tmp_dir:
-            ledger_dir = Path(tmp_dir) / "holon-knowledge" / "ledger"
-            ledger_dir.mkdir(parents=True, exist_ok=True)
+        ledger_dir = tmp_path / "holon-knowledge" / "ledger"
+        ledger_dir.mkdir(parents=True, exist_ok=True)
 
-            plans_file = ledger_dir / "plans.jsonl"
-            plans_file.write_text(
-                json.dumps({"plan_id": "P-1", "intent_branch": "I-100/_"})
-                + "\n"
-                + json.dumps({"plan_id": "P-2", "intent_branch": "I-200/_"})
-                + "\n"
-            )
-            validate_stage_ledger(tmp_dir, "plan")
+        plans_file = ledger_dir / "plans.jsonl"
+        plans_file.write_text(
+            json.dumps({"plan_id": "P-1", "intent_branch": "I-100/_"})
+            + "\n"
+            + json.dumps({"plan_id": "P-2", "intent_branch": "I-200/_"})
+            + "\n"
+        )
+        validate_stage_ledger(str(tmp_path), "plan")
 
-            plans_file.write_text(
-                json.dumps({"plan_id": "P-dup", "intent_branch": "I-100/_"})
-                + "\n"
-                + json.dumps({"plan_id": "P-dup", "intent_branch": "I-100/_"})
-                + "\n"
-            )
-            with self.assertRaises(ValueError):
-                validate_stage_ledger(tmp_dir, "plan")
+        plans_file.write_text(
+            json.dumps({"plan_id": "P-dup", "intent_branch": "I-100/_"})
+            + "\n"
+            + json.dumps({"plan_id": "P-dup", "intent_branch": "I-100/_"})
+            + "\n"
+        )
+        with pytest.raises(ValueError):
+            validate_stage_ledger(str(tmp_path), "plan")
 
-            execs_file = ledger_dir / "executions.jsonl"
-            execs_file.write_text(
-                json.dumps({"execution_id": "E-1", "plan_branch": "I-100/P-1/_"})
-                + "\n"
-                + json.dumps({"execution_id": "E-2", "plan_branch": "I-100/P-2/_"})
-                + "\n"
-            )
-            validate_stage_ledger(tmp_dir, "execute")
+        execs_file = ledger_dir / "executions.jsonl"
+        execs_file.write_text(
+            json.dumps({"execution_id": "E-1", "plan_branch": "I-100/P-1/_"})
+            + "\n"
+            + json.dumps({"execution_id": "E-2", "plan_branch": "I-100/P-2/_"})
+            + "\n"
+        )
+        validate_stage_ledger(str(tmp_path), "execute")
 
-            execs_file.write_text(
-                json.dumps({"execution_id": "E-dup", "plan_branch": "I-100/P-1/_"})
-                + "\n"
-                + json.dumps({"execution_id": "E-dup", "plan_branch": "I-100/P-2/_"})
-                + "\n"
-            )
-            validate_stage_ledger(tmp_dir, "execute")
-
-
-if __name__ == "__main__":
-    unittest.main()
+        execs_file.write_text(
+            json.dumps({"execution_id": "E-dup", "plan_branch": "I-100/P-1/_"})
+            + "\n"
+            + json.dumps({"execution_id": "E-dup", "plan_branch": "I-100/P-2/_"})
+            + "\n"
+        )
+        validate_stage_ledger(str(tmp_path), "execute")

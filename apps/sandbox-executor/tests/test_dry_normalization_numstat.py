@@ -5,7 +5,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from sandbox_executor import agent_defaults, calibration_diff, local_llm
+from sandbox_executor import agent_defaults, agent_id, calibration_diff, local_llm
 from sandbox_executor.calibration import actual_evidence
 from sandbox_executor.flow.context import FlowStage, StageResult, StageStatus
 from sandbox_executor.flow.review import delta_review_git
@@ -31,18 +31,20 @@ from sandbox_executor.git import parse_numstat
     ],
 )
 def test_agent_id_normalization_parity(raw: str, expected: str) -> None:
+    assert agent_id.normalise_agent_id(raw) == expected
     assert agent_defaults.normalise_agent_id(raw) == expected
     assert local_llm.normalize_agent_id(raw) == expected
 
 
-def test_local_llm_normalize_agent_id_delegates_to_agent_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_local_llm_normalize_agent_id_delegates_to_agent_id(monkeypatch: pytest.MonkeyPatch) -> None:
     seen: list[str] = []
 
     def fake_normalise(name: str) -> str:
         seen.append(name)
         return "delegated"
 
-    monkeypatch.setattr(agent_defaults, "normalise_agent_id", fake_normalise)
+    assert agent_defaults.normalise_agent_id is agent_id.normalise_agent_id
+    monkeypatch.setattr(agent_id, "normalise_agent_id", fake_normalise)
     assert local_llm.normalize_agent_id("  Claude-Agent  ") == "delegated"
     assert seen == ["  Claude-Agent  "]
 

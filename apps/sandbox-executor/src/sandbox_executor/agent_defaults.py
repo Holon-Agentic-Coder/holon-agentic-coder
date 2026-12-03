@@ -5,11 +5,35 @@ import os
 from collections.abc import Mapping
 from dataclasses import dataclass
 
-from sandbox_executor.runners import RUNNER_SPECS, ModelCapability, runner_spec_for
+from sandbox_executor.agent_capabilities import (
+    DEFAULT_MODELS as DEFAULT_MODELS,
+)
+from sandbox_executor.agent_capabilities import (
+    FALLBACK_AGENT as FALLBACK_AGENT,
+)
+from sandbox_executor.agent_capabilities import (
+    _all_runner_capabilities,
+)
+from sandbox_executor.agent_capabilities import (
+    default_model_for as default_model_for,
+)
+from sandbox_executor.agent_capabilities import (
+    get_available_models_for_runner as get_available_models_for_runner,
+)
+from sandbox_executor.agent_capabilities import (
+    get_model_capabilities as get_model_capabilities,
+)
+from sandbox_executor.agent_capabilities import (
+    is_valid_model_for_runner as is_valid_model_for_runner,
+)
+from sandbox_executor.agent_capabilities import (
+    normalise_model_and_effort as normalise_model_and_effort,
+)
+from sandbox_executor.agent_id import normalise_agent_id as normalise_agent_id
+from sandbox_executor.runners import RUNNER_SPECS, runner_spec_for
+from sandbox_executor.runners import ModelCapability as ModelCapability
 
 logger = logging.getLogger(__name__)
-
-FALLBACK_AGENT = "antigravity-agent"
 
 # why: legacy defaults describe what produced historical records, so never follow runtime detection.
 LEGACY_DEFAULT_AGENT = "antigravity-agent"
@@ -21,94 +45,16 @@ AGENT_TICKERS: dict[str, str] = {
     agent_id: spec.ticker for agent_id, spec in RUNNER_SPECS.items() if spec.ticker is not None
 }
 
-DEFAULT_MODELS: dict[str, str] = {agent_id: spec.default_model for agent_id, spec in RUNNER_SPECS.items()}
-
 _DEFAULT_SECRET_BUNDLE_PATH = "/run/secrets/holon_auth.json"
 _LOCAL_LLM_TRUTHY_VALUES = frozenset({"1", "true", "yes", "on"})
 
-
-def normalise_agent_id(name: str) -> str:
-    return name.strip().lower().replace("-agent", "").replace("agent-", "")
-
-
 LEGACY_DEFAULT_MODEL = DEFAULT_MODELS[normalise_agent_id(LEGACY_DEFAULT_AGENT)]
-
-_LOCAL_MODEL_CAPABILITY = ModelCapability(
-    runner="local-model",
-    canonical_model="local-model",
-    aliases=["local"],
-    effort_levels=[],
-    fallback_tier="Local Fallback",
-)
-
-
-def _all_runner_capabilities() -> tuple[ModelCapability, ...]:
-    return (
-        *(capability for spec in RUNNER_SPECS.values() for capability in spec.discovered_models()),
-        _LOCAL_MODEL_CAPABILITY,
-    )
 
 
 def __getattr__(name: str) -> object:
     if name == "RUNNER_CAPABILITIES":
         return _all_runner_capabilities()
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-
-
-def _capability_matches_model(capability: ModelCapability, model_lower: str) -> bool:
-    return model_lower == capability.canonical_model.lower() or model_lower in (
-        alias.lower() for alias in capability.aliases
-    )
-
-
-def get_model_capabilities(agent: str | None = None) -> list[ModelCapability]:
-    if agent is None:
-        return list(_all_runner_capabilities())
-    norm = normalise_agent_id(agent)
-    if norm in ("local", "local-model"):
-        return [_LOCAL_MODEL_CAPABILITY]
-    spec = runner_spec_for(norm)
-    if spec is None:
-        return []
-    return list(spec.discovered_models())
-
-
-def get_available_models_for_runner(agent: str) -> list[str]:
-    seen: set[str] = set()
-    models: list[str] = []
-    for cap in get_model_capabilities(agent):
-        if cap.canonical_model not in seen:
-            seen.add(cap.canonical_model)
-            models.append(cap.canonical_model)
-    return models
-
-
-def is_valid_model_for_runner(agent: str, model: str) -> bool:
-    matching_caps = get_model_capabilities(agent)
-    if not matching_caps:
-        return True
-    m_lower = model.strip().lower()
-    for cap in matching_caps:
-        if _capability_matches_model(cap, m_lower):
-            return True
-        if any(m_lower == f"{cap.canonical_model.lower()}-{eff}" for eff in cap.effort_levels):
-            return True
-    return False
-
-
-def normalise_model_and_effort(agent: str, model: str | None, effort: str | None = None) -> tuple[str, str | None]:
-    raw_model = (model or "").strip() or default_model_for(agent)
-    raw_lower = raw_model.lower()
-    canonical = raw_model
-    for cap in get_model_capabilities(agent):
-        if _capability_matches_model(cap, raw_lower):
-            canonical = cap.canonical_model
-            break
-
-    spec = runner_spec_for(agent)
-    if spec is None:
-        return canonical, None
-    return spec.normalize_model(canonical, effort)
 
 
 def _generic_agent_key_present(env: Mapping[str, str]) -> bool:
@@ -289,10 +235,6 @@ def resolve_agent_runner(
     if log:
         logger.info(resolution.describe("Agent runner"))
     return resolution
-
-
-def default_model_for(agent: str) -> str:
-    return DEFAULT_MODELS.get(normalise_agent_id(agent), DEFAULT_MODELS[normalise_agent_id(FALLBACK_AGENT)])
 
 
 def _format_available_models_hint(agent: str) -> str:

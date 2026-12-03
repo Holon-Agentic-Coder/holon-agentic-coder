@@ -2,13 +2,30 @@
 
 import json
 import os
-from unittest.mock import MagicMock, patch
+import sys
+from types import SimpleNamespace
+from typing import Any
 
 import pytest
 from sandbox_executor.entrypoint import executor
 from sandbox_executor.ledger import read_merged_rows
 
 from tests.executor_fixtures import _cuts_branch, _run_executor_main, _validate_stub
+
+
+class _FakeRunner:
+    def __init__(self) -> None:
+        self.build_cmd_calls: list[tuple[Any, ...]] = []
+
+    def validate(self) -> None:
+        return None
+
+    def get_version(self) -> str:
+        return "1.0.0"
+
+    def build_cmd(self, *args: Any, **kwargs: Any) -> list[str]:
+        self.build_cmd_calls.append(args)
+        return []
 
 
 def test_main_decomposed_reads_the_list_the_plan_row_records(tmp_path):
@@ -72,8 +89,7 @@ def test_main_recorded_over_budget_wins_over_a_list_in_the_plan_file(tmp_path):
     assert [r["status"] for r in rows if r.get("entry_type") == "summary"] == ["over_budget"]
 
 
-def test_main_reads_the_newest_matching_plan_row(tmp_path):
-    """A superseding plan row the flow back-filled is the one the executor reads."""
+def test_main_reads_the_newest_matching_plan_row(tmp_path, monkeypatch: pytest.MonkeyPatch):
     planner_row = {"plan_id": "P-123", "intent_branch": "I-456/_", "entropy": 12.6, "plan_file": "plans/P-123.md"}
     superseding = {
         **planner_row,
@@ -84,11 +100,10 @@ def test_main_reads_the_newest_matching_plan_row(tmp_path):
         "decision_recorded_by": "flow",
     }
     commands: list = []
-    runner = MagicMock()
-    runner.get_version.return_value = "1.0.0"
+    runner = _FakeRunner()
 
     def side_effect(args, cwd=None, **kwargs):
-        res = MagicMock(returncode=0, stdout="", stderr="")
+        res = SimpleNamespace(returncode=0, stdout="", stderr="")
         commands.append(list(args))
         if args[:4] == ["git", "diff", "--cached", "--quiet"]:
             res.returncode = 1
@@ -100,25 +115,22 @@ def test_main_reads_the_newest_matching_plan_row(tmp_path):
         return res
 
     repo = str(tmp_path / "repo")
-    with (
-        patch.dict(os.environ, {"HOLON_TARGET_WORKTREE": repo}),
-        patch("sandbox_executor.entrypoint.executor.workspace_mounted", return_value=True),
-        patch("sandbox_executor.entrypoint.executor.run_cmd", side_effect=side_effect),
-        patch("sandbox_executor.entrypoint.executor.get_runner", return_value=runner),
-        patch("sandbox_executor.entrypoint.executor.validate_mounted_workspace", new=_validate_stub),
-        patch("sys.argv", ["executor.py", "I-456/P-123/_", "claude-agent", "claude-opus-5-5"]),
-    ):
-        executor.main()
+    monkeypatch.setenv("HOLON_TARGET_WORKTREE", repo)
+    monkeypatch.setattr(executor, "workspace_mounted", lambda *_a, **_kw: True)
+    monkeypatch.setattr(executor, "run_cmd", side_effect)
+    monkeypatch.setattr(executor, "get_runner", lambda *_a, **_kw: runner)
+    monkeypatch.setattr(executor, "validate_mounted_workspace", _validate_stub)
+    monkeypatch.setattr(sys, "argv", ["executor.py", "I-456/P-123/_", "claude-agent", "claude-opus-5-5"])
+    executor.main()
     rows = read_merged_rows(os.path.join(repo, "holon-knowledge/ledger/executions.jsonl"))
     (summary,) = [r for r in rows if r.get("entry_type") == "summary"]
     assert (summary["status"], summary["plan_decision"]["sub_intent_count"]) == ("decomposed", 1)
     assert ["git", "commit", "-m", "execute: the plan I-456/P-123/_ records 1 sub-intent(s)"] in commands
 
 
-def test_main_corrupt_recorded_decision_exits_without_a_row(tmp_path, capsys):
-    """A corrupt record is never silently re-decided: the container exits 1 and writes no execution row."""
+def test_main_corrupt_recorded_decision_exits_without_a_row(tmp_path, capsys, monkeypatch: pytest.MonkeyPatch):
     plan_row = {"plan_id": "P-123", "intent_branch": "I-456/_", "entropy": 2.0, "decomposition_decision": "split"}
-    runner = MagicMock()
+    runner = _FakeRunner()
 
     def side_effect(args, cwd=None, **kwargs):
         if _cuts_branch(args):
@@ -126,20 +138,18 @@ def test_main_corrupt_recorded_decision_exits_without_a_row(tmp_path, capsys):
             os.makedirs(ledger, exist_ok=True)
             with open(os.path.join(ledger, "plans.jsonl"), "w") as f:
                 f.write(json.dumps(plan_row) + "\n")
-        return MagicMock(returncode=0, stdout="", stderr="")
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
 
     repo = str(tmp_path / "repo")
-    with (
-        patch.dict(os.environ, {"HOLON_TARGET_WORKTREE": repo}),
-        patch("sandbox_executor.entrypoint.executor.workspace_mounted", return_value=True),
-        patch("sandbox_executor.entrypoint.executor.run_cmd", side_effect=side_effect),
-        patch("sandbox_executor.entrypoint.executor.get_runner", return_value=runner),
-        patch("sandbox_executor.entrypoint.executor.validate_mounted_workspace", new=_validate_stub),
-        patch("sys.argv", ["executor.py", "I-456/P-123/_", "claude-agent", "claude-opus-5-5"]),
-        pytest.raises(SystemExit) as exc_info,
-    ):
+    monkeypatch.setenv("HOLON_TARGET_WORKTREE", repo)
+    monkeypatch.setattr(executor, "workspace_mounted", lambda *_a, **_kw: True)
+    monkeypatch.setattr(executor, "run_cmd", side_effect)
+    monkeypatch.setattr(executor, "get_runner", lambda *_a, **_kw: runner)
+    monkeypatch.setattr(executor, "validate_mounted_workspace", _validate_stub)
+    monkeypatch.setattr(sys, "argv", ["executor.py", "I-456/P-123/_", "claude-agent", "claude-opus-5-5"])
+    with pytest.raises(SystemExit) as exc_info:
         executor.main()
     assert exc_info.value.code == 1
     assert "records an invalid decomposition decision" in capsys.readouterr().err
     assert read_merged_rows(os.path.join(repo, "holon-knowledge/ledger/executions.jsonl")) == []
-    runner.build_cmd.assert_not_called()
+    assert runner.build_cmd_calls == []

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from unittest.mock import MagicMock
+from types import SimpleNamespace
 
 import pytest
 from sandbox_executor.flow import (
@@ -205,7 +205,7 @@ def test_agent_resolved_merge_never_carries_approval_and_preserves_scope_across_
     monkeypatch.setattr(approval_carry_over, "approval_fingerprint_of", lambda *a, **k: "pf2:" + "e" * 40)
     ctx = FlowContext(target_worktree=str(tmp_path), execution_branch=FLOW_BRANCH, token_reduce=False)
     exec_file = tmp_path / "gate.jsonl"
-    post = MagicMock()
+    post_calls: list[tuple[tuple, dict]] = []
     request = PostRequest(
         repo_dir=str(tmp_path),
         review_target=FLOW_BRANCH,
@@ -226,9 +226,11 @@ def test_agent_resolved_merge_never_carries_approval_and_preserves_scope_across_
         },
     )
 
-    post_error, posting_res = post_review_consensus(post, ctx, str(exec_file), request)
+    post_error, posting_res = post_review_consensus(
+        lambda *a, **k: post_calls.append((a, k)), ctx, str(exec_file), request
+    )
 
-    post.assert_not_called()
+    assert post_calls == []
     assert post_error is not None and posting_res["conflict_gate"]["mechanical_only"] is False
     assert ctx.review_scope_paths == [APP, "tests/test_app.py"]
 
@@ -374,7 +376,7 @@ def test_conflict_gate_blocks_dry_run_head_and_deferred_or_unprobed_unchanged(
 
     # _approved_post_gate blocks a conflicting head in dry_run without merging or posting.
     ctx_dry = FlowContext(target_worktree=str(tmp_path), execution_branch=FLOW_BRANCH, dry_run=True, token_reduce=False)
-    post = MagicMock()
+    post_calls: list[tuple[tuple, dict]] = []
     dirty = {"mergeable": "CONFLICTING", "merge_state_status": "DIRTY", "is_dirty": True}
     req = PostRequest(
         repo_dir=str(tmp_path),
@@ -386,8 +388,10 @@ def test_conflict_gate_blocks_dry_run_head_and_deferred_or_unprobed_unchanged(
         iteration=1,
         mergeability_probe=lambda *a, **k: dict(dirty),
     )
-    post_err, _ = post_review_consensus(post, ctx_dry, str(tmp_path / "gate.jsonl"), req)
-    post.assert_not_called()
+    post_err, _ = post_review_consensus(
+        lambda *a, **k: post_calls.append((a, k)), ctx_dry, str(tmp_path / "gate.jsonl"), req
+    )
+    assert post_calls == []
     assert post_err is not None and "dry run" in post_err
 
     # _gate_conflicting_head blocks on deferred or unprobed unchanged SyncResult.
@@ -510,7 +514,7 @@ def test_containerised_run_review_loop_skips_target_sync_and_dispatches_reviewer
         max_iterations=1,
         ensemble_size=3,
         run_ensemble_fn=fake_ensemble,
-        github=MagicMock(available=False),
+        github=SimpleNamespace(available=False, proxy_env=None, pr_head_sha=lambda *a, **k: None),
     )
     assert len(fake_ensemble.calls) == 1
     assert res["consensus"]["approved"] is True
@@ -780,7 +784,7 @@ def test_pre_iteration_sync_records_the_scope_before_reviewers_run(
         max_iterations=1,
         ensemble_size=1,
         run_ensemble_fn=reviewers,
-        github=MagicMock(available=False),
+        github=SimpleNamespace(available=False, proxy_env=None, pr_head_sha=lambda *a, **k: None),
     )
 
     assert requested == ([] if blocked else [[APP, "tests/test_app.py"]])

@@ -3,7 +3,6 @@
 import os
 from pathlib import Path
 from typing import Any
-from unittest.mock import patch
 
 import pytest
 from sandbox_executor import flow as flow_module
@@ -45,12 +44,10 @@ class TestReplanRequestInFlow:
             seen.append(os.environ.get("HOLON_REPLAN_FEEDBACK"))
             return 1
 
-        with (
-            patch("sandbox_executor.flow.stages.plan.at_stage_boundary", return_value=None),
-            patch("sandbox_executor.flow.stages.plan._snapshot_child_branches", return_value=set()),
-            patch("sandbox_executor.flow.stages.plan._dispatch_role", side_effect=dispatch),
-        ):
-            res = run_plan_stage(ctx)
+        monkeypatch.setattr("sandbox_executor.flow.stages.plan.at_stage_boundary", lambda *_, **__: None)
+        monkeypatch.setattr("sandbox_executor.flow.stages.plan._snapshot_child_branches", lambda *_, **__: set())
+        monkeypatch.setattr("sandbox_executor.flow.stages.plan._dispatch_role", dispatch)
+        res = run_plan_stage(ctx)
 
         assert res.status == StageStatus.FAILED
         assert seen == [expected]
@@ -129,13 +126,14 @@ class TestReplanRequestInFlow:
             seen.append(os.environ.get("HOLON_REPLAN_FEEDBACK"))
             raise RuntimeError("docker crashed")
 
-        with patch("sandbox_executor.flow.stages.plan._dispatch_role", side_effect=crash), pytest.raises(RuntimeError):
+        monkeypatch.setattr("sandbox_executor.flow.stages.plan._dispatch_role", crash)
+        with pytest.raises(RuntimeError):
             run_plan_stage(ctx)
 
         assert seen == ["smaller please"]
         assert "HOLON_REPLAN_FEEDBACK" not in os.environ
 
-    def test_refused_plan_exit_code_with_another_row_fails_the_stage(self, stage_start):
+    def test_refused_plan_exit_code_with_another_row_fails_the_stage(self, stage_start, monkeypatch):
         # Stages 1 and 2 come from their stage-start template; this test is about Stage 3's exit-code reading.
         start = stage_start("plan", AgentsSpec(plans=((2.0, ""),)))
         agents, ctx = start.agents, start.ctx
@@ -146,8 +144,8 @@ class TestReplanRequestInFlow:
             return OVER_BUDGET_EXIT_CODE
 
         # Only an over_budget row explains the refusal exit code; any other row is an executor failure.
-        with patch.object(agents, "_execute", side_effect=execute_then_exit_refused):
-            res = run_execute_stage(ctx)
+        monkeypatch.setattr(agents, "_execute", execute_then_exit_refused)
+        res = run_execute_stage(ctx)
 
         assert res.status == StageStatus.FAILED
         assert res.error == f"Execute stage failed: executor agent exited with code {OVER_BUDGET_EXIT_CODE}."
@@ -155,7 +153,7 @@ class TestReplanRequestInFlow:
         assert res.payload["execution_branch"] == ctx.execution_branch is not None
         assert "over_budget" not in res.payload
 
-    def test_refused_plan_exit_code_names_itself_when_the_fetch_fails(self, stage_start):
+    def test_refused_plan_exit_code_names_itself_when_the_fetch_fails(self, stage_start, monkeypatch):
         # Stages 1 and 2 come from their stage-start template; this test is about Stage 3's exit-code reading.
         start = stage_start("plan", AgentsSpec(plans=((12.6, ""),)))
         agents, ctx = start.agents, start.ctx
@@ -165,13 +163,11 @@ class TestReplanRequestInFlow:
         def fetch_fails_after_dispatch(repo_dir: str, prefix: str) -> str | None:
             return "network down" if "executor" in agents.roles() else real_fetch(repo_dir, prefix)
 
-        with (
-            patch("sandbox_executor.flow.stages.execute._plan_budget_decision", return_value=None),
-            patch_lookup_sites(
-                "sandbox_executor.flow.git_refs._fetch_branch_prefix_error",
-                "sandbox_executor.flow.stages.execute._fetch_branch_prefix_error",
-                side_effect=fetch_fails_after_dispatch,
-            ),
+        monkeypatch.setattr("sandbox_executor.flow.stages.execute._plan_budget_decision", lambda *_, **__: None)
+        with patch_lookup_sites(
+            "sandbox_executor.flow.git_refs._fetch_branch_prefix_error",
+            "sandbox_executor.flow.stages.execute._fetch_branch_prefix_error",
+            side_effect=fetch_fails_after_dispatch,
         ):
             res = run_execute_stage(ctx)
 

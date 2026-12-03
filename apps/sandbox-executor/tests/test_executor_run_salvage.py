@@ -4,13 +4,13 @@ import contextlib
 import io
 import json
 import os
+import re
 import subprocess
-import tempfile
+import sys
 import time
-import unittest
 from pathlib import Path
-from unittest.mock import MagicMock, patch
 
+import pytest
 from sandbox_executor.budgets import BudgetBreach
 from sandbox_executor.entrypoint import executor
 from sandbox_executor.ledger import read_merged_rows_at_ref
@@ -23,60 +23,79 @@ from tests.executor_fixtures import (
 )
 from tests.repo_templates import copy_template, finish_template
 
+_PLAN = "I-456/P-123/_"
 
-class TestExecutorPartialWorkSalvage(unittest.TestCase):
-    """An execution's code is never lost: salvage on failure, identity before dispatch, no push, resume."""
 
-    PLAN = "I-456/P-123/_"
+def _git(cwd: str, *args: str) -> str:
+    return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True).stdout
 
-    @classmethod
-    def setUpClass(cls):
-        """Build the bare origin and the seed with the pushed plan commit once; ``setUp`` copies them per test."""
-        tmp = tempfile.TemporaryDirectory(prefix="sandbox_salvage_template_")
-        cls.addClassCleanup(tmp.cleanup)
-        cls.template = tmp.name
-        bare = os.path.join(cls.template, "origin.git")
-        seed = os.path.join(cls.template, "seed")
-        subprocess.run(["git", "init", "-q", "--bare", "-b", "main", bare], check=True)
-        cls.git(bare, "config", "core.hooksPath", os.path.join(bare, "hooks"))
-        subprocess.run(["git", "init", "-q", "-b", "main", seed], check=True)
-        files = {
-            ".gitignore": "*.ignored\n",
-            "src/codebase.py": "def app(): pass\n",
-            "src/obsolete.py": "OLD = 1\n",
-            "holon-knowledge/ledger/plans.jsonl": json.dumps(
-                {"plan_id": "P-123", "intent_branch": "I-456/_", "entropy": 2.0, "entropy_budget": 5.0}
-            )
-            + "\n",
-            "holon-knowledge/ledger/intents.jsonl": json.dumps({"branch": "I-456/_", "slug": "intent-456"}) + "\n",
-        }
-        for rel, content in files.items():
-            os.makedirs(os.path.dirname(os.path.join(seed, rel)) or seed, exist_ok=True)
-            with open(os.path.join(seed, rel), "w") as f:
-                f.write(content)
-        cls.git(seed, "add", "-A")
-        cls.git(seed, "commit", "-q", "-m", "plan")
-        cls.git(seed, "push", "-q", bare, f"HEAD:refs/heads/{cls.PLAN}")
-        cls.plan_tip = cls.git(seed, "rev-parse", "HEAD").strip()
-        finish_template(Path(cls.template))
 
-    def setUp(self):
-        tmp = tempfile.TemporaryDirectory(prefix="sandbox_salvage_test_")
-        self.addCleanup(tmp.cleanup)
-        self.root = tmp.name
-        copy_template(Path(self.template), Path(self.root))
+class _FakeRunner:
+    def validate(self) -> None:
+        return None
+
+    def get_version(self) -> str:
+        return "1.0.0"
+
+    def build_cmd(self, _model: str, _pf: object, _inf: object, prompt: str) -> list[str]:
+        return ["agy", prompt]
+
+
+@pytest.fixture(scope="module")
+def _salvage_template(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, str]:
+    template = tmp_path_factory.mktemp("sandbox_salvage_template")
+    bare = os.path.join(str(template), "origin.git")
+    seed = os.path.join(str(template), "seed")
+    subprocess.run(["git", "init", "-q", "--bare", "-b", "main", bare], check=True)
+    _git(bare, "config", "core.hooksPath", os.path.join(bare, "hooks"))
+    subprocess.run(["git", "init", "-q", "-b", "main", seed], check=True)
+    files = {
+        ".gitignore": "*.ignored\n",
+        "src/codebase.py": "def app(): pass\n",
+        "src/obsolete.py": "OLD = 1\n",
+        "holon-knowledge/ledger/plans.jsonl": json.dumps(
+            {"plan_id": "P-123", "intent_branch": "I-456/_", "entropy": 2.0, "entropy_budget": 5.0}
+        )
+        + "\n",
+        "holon-knowledge/ledger/intents.jsonl": json.dumps({"branch": "I-456/_", "slug": "intent-456"}) + "\n",
+    }
+    for rel, content in files.items():
+        os.makedirs(os.path.dirname(os.path.join(seed, rel)) or seed, exist_ok=True)
+        with open(os.path.join(seed, rel), "w") as f:
+            f.write(content)
+    _git(seed, "add", "-A")
+    _git(seed, "commit", "-q", "-m", "plan")
+    _git(seed, "push", "-q", bare, f"HEAD:refs/heads/{_PLAN}")
+    plan_tip = _git(seed, "rev-parse", "HEAD").strip()
+    finish_template(template)
+    return template, plan_tip
+
+
+class TestExecutorPartialWorkSalvage:
+    PLAN = _PLAN
+
+    @pytest.fixture(autouse=True)
+    def _setup_salvage(
+        self,
+        _salvage_template: tuple[Path, str],
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        template_path, self.plan_tip = _salvage_template
+        self.root = str(tmp_path)
+        copy_template(template_path, tmp_path)
         self.bare = os.path.join(self.root, "origin.git")
         self.seed = os.path.join(self.root, "seed")
         self.workspace = ""
         self.runs = 0
+        self._monkeypatch = monkeypatch
 
     @staticmethod
-    def git(cwd, *args):
-        return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True).stdout
+    def git(cwd: str, *args: str) -> str:
+        return _git(cwd, *args)
 
     @staticmethod
-    def dirty_turn(workspace, path):
-        """Edit a tracked file, delete another, create an untracked and an ignored file, and write the notes."""
+    def dirty_turn(workspace: str, path: str) -> None:
         with open(os.path.join(workspace, "src/codebase.py"), "a") as f:
             f.write("def added(): pass\n")
         os.remove(os.path.join(workspace, "src/obsolete.py"))
@@ -89,10 +108,8 @@ class TestExecutorPartialWorkSalvage(unittest.TestCase):
             f.write(VALID_NOTES)
 
     def run_main(self, first_turn, *, extra_args=(), breach=None, returncode=0):
-        """Run executor.main() in a worktree the host cloned from the bare origin; returns (code, stderr, prompts)."""
         self.runs += 1
         workspace = os.path.join(self.root, f"workspace-{self.runs}")
-        # The host fetched every branch of the origin into the worktree before the container started.
         self.git(self.root, "clone", "-q", "--branch", self.PLAN, self.bare, workspace)
         self.workspace = workspace
         prompts = []
@@ -104,22 +121,17 @@ class TestExecutorPartialWorkSalvage(unittest.TestCase):
                 return TurnResult(returncode=returncode, breach=breach)
             return TurnResult(returncode=0)
 
-        runner = MagicMock()
-        runner.get_version.return_value = "1.0.0"
-        runner.build_cmd.side_effect = lambda model, pf, inf, prompt: ["agy", prompt]
+        runner = _FakeRunner()
         real_time = time.time
         stderr = io.StringIO()
         code = 0
-        with (
-            patch.dict(os.environ, {"HOLON_TARGET_WORKTREE": workspace}),
-            patch.object(executor, "run_turn", side_effect=fake_run_turn),
-            patch.object(executor, "get_runner", return_value=runner),
-            # Distinct execution ids for several runs in one test.
-            patch("time.time", side_effect=lambda: real_time() + 1000 * self.runs),
-            patch("sys.argv", ["executor.py", self.PLAN, "antigravity-agent", "gemini-3.5-flash", *extra_args]),
-            patch("sys.stderr", stderr),
-            contextlib.redirect_stdout(io.StringIO()),
-        ):
+        with self._monkeypatch.context() as mp, contextlib.redirect_stdout(io.StringIO()):
+            mp.setenv("HOLON_TARGET_WORKTREE", workspace)
+            mp.setattr(executor, "run_turn", fake_run_turn)
+            mp.setattr(executor, "get_runner", lambda *_args, **_kwargs: runner)
+            mp.setattr(time, "time", lambda: real_time() + 1000 * self.runs)
+            mp.setattr(sys, "argv", ["executor.py", self.PLAN, "antigravity-agent", "gemini-3.5-flash", *extra_args])
+            mp.setattr(sys, "stderr", stderr)
             try:
                 executor.main()
             except SystemExit as exc:
@@ -127,7 +139,6 @@ class TestExecutorPartialWorkSalvage(unittest.TestCase):
         return code, stderr.getvalue(), prompts
 
     def exec_branches(self):
-        """The execution branches the last run committed in its worktree."""
         out = self.git(self.workspace, "for-each-ref", "--format=%(refname:short)", "refs/heads/I-456/P-123/")
         return sorted(b for b in out.split() if "/E-" in b)
 
@@ -136,7 +147,6 @@ class TestExecutorPartialWorkSalvage(unittest.TestCase):
         return sorted(b for b in out.split() if "/E-" in b)
 
     def host_push(self, branch):
-        """What the host does after a container: push the branch the container committed."""
         self.git(self.workspace, "push", "-q", self.bare, f"{branch}:refs/heads/{branch}")
 
     def summary(self, branch):
@@ -150,24 +160,24 @@ class TestExecutorPartialWorkSalvage(unittest.TestCase):
         return self.git(self.workspace, "log", "-1", "--format=%s", commit).strip()
 
     def assert_salvaged(self, branch):
-        self.assertIn("failed for plan", self.subject(branch))
-        self.assertIn("partial work (failed) for plan", self.subject(f"{branch}~1"))
-        self.assertEqual(self.git(self.workspace, "rev-parse", f"{branch}~2").strip(), self.plan_tip)
+        assert "failed for plan" in self.subject(branch)
+        assert "partial work (failed) for plan" in self.subject(f"{branch}~1")
+        assert self.git(self.workspace, "rev-parse", f"{branch}~2").strip() == self.plan_tip
         partial = self.files_in(f"{branch}~1")
-        self.assertEqual(partial, {"src/codebase.py", "src/obsolete.py", "src/new_module.py"})
+        assert partial == {"src/codebase.py", "src/obsolete.py", "src/new_module.py"}
         failure = self.files_in(branch)
-        self.assertIn("holon-knowledge/ledger/pending/executions/I-456.jsonl", failure)
-        self.assertTrue(all(f.startswith(("executions/", "holon-knowledge/ledger/")) for f in failure))
+        assert "holon-knowledge/ledger/pending/executions/I-456.jsonl" in failure
+        assert all(f.startswith(("executions/", "holon-knowledge/ledger/")) for f in failure)
         tree = self.git(self.workspace, "ls-tree", "-r", "--name-only", branch).split()
-        self.assertNotIn("scratch.ignored", tree)
-        self.assertNotIn("src/obsolete.py", tree)
+        assert "scratch.ignored" not in tree
+        assert "src/obsolete.py" not in tree
         row = self.summary(branch)
-        self.assertEqual(row["status"], "failure")
-        self.assertEqual(row["partial_head"], self.git(self.workspace, "rev-parse", f"{branch}~1").strip())
+        assert row["status"] == "failure"
+        assert row["partial_head"] == self.git(self.workspace, "rev-parse", f"{branch}~1").strip()
 
     def test_agent_exit_one_salvages_dirty_tree_into_partial_work_commit(self):
         code, _stderr, _ = self.run_main(self.dirty_turn, returncode=1)
-        self.assertEqual(code, 0)
+        assert code == 0
         [branch] = self.exec_branches()
         self.assert_salvaged(branch)
 
@@ -180,18 +190,15 @@ class TestExecutorPartialWorkSalvage(unittest.TestCase):
 
         self.run_main(committing_agent, breach=BudgetBreach("execute", "stage", 2700, 2700))
         [branch] = self.exec_branches()
-        self.assertEqual(self.subject(f"{branch}~1"), "step 1")
+        assert self.subject(f"{branch}~1") == "step 1"
         author = self.git(self.workspace, "log", "-1", "--format=%ae", f"{branch}~1").strip()
-        self.assertEqual(author, executor.EXECUTOR_GIT_EMAIL)
-        self.assertEqual(
-            self.summary(branch)["partial_head"], self.git(self.workspace, "rev-parse", f"{branch}~1").strip()
-        )
+        assert author == executor.EXECUTOR_GIT_EMAIL
+        assert self.summary(branch)["partial_head"] == self.git(self.workspace, "rev-parse", f"{branch}~1").strip()
 
     def test_success_path_configures_the_identity_before_the_agent_and_has_one_completed_commit(self):
         seen = {}
 
         def probe(workspace, path):
-            # The mounted worktree's own config is the host's, so the identity goes in the container's global config.
             seen["email"] = self.git(workspace, "config", "--global", "user.email").strip()
             seen["name"] = self.git(workspace, "config", "--global", "user.name").strip()
             seen["local"] = subprocess.run(
@@ -201,19 +208,17 @@ class TestExecutorPartialWorkSalvage(unittest.TestCase):
             self.dirty_turn(workspace, path)
 
         code, _stderr, _ = self.run_main(probe)
-        # The identity was configured on the execution branch before the agent ran.
-        self.assertEqual(seen["email"], executor.EXECUTOR_GIT_EMAIL)
-        self.assertEqual(seen["name"], executor.EXECUTOR_GIT_NAME)
-        self.assertEqual(seen["local"], "")
-        self.assertRegex(seen["branch"], r"^I-456/P-123/E-\d+-ANA-G3\.5F/_$")
-        # The success path has one completed commit and no partial head.
-        self.assertEqual(code, 0)
+        assert seen["email"] == executor.EXECUTOR_GIT_EMAIL
+        assert seen["name"] == executor.EXECUTOR_GIT_NAME
+        assert seen["local"] == ""
+        assert re.search(r"^I-456/P-123/E-\d+-ANA-G3\.5F/_$", seen["branch"])
+        assert code == 0
         [branch] = self.exec_branches()
         log = self.git(self.workspace, "log", "--format=%s", f"{self.plan_tip}..{branch}").splitlines()
-        self.assertEqual(len(log), 1)
-        self.assertIn("completed for plan", log[0])
-        self.assertNotIn("partial_head", self.summary(branch))
-        self.assertNotIn("scratch.ignored", self.git(self.workspace, "ls-tree", "-r", "--name-only", branch).split())
+        assert len(log) == 1
+        assert "completed for plan" in log[0]
+        assert "partial_head" not in self.summary(branch)
+        assert "scratch.ignored" not in self.git(self.workspace, "ls-tree", "-r", "--name-only", branch).split()
 
     def _reject_pushes(self):
         hook = os.path.join(self.bare, "hooks", "pre-receive")
@@ -224,15 +229,14 @@ class TestExecutorPartialWorkSalvage(unittest.TestCase):
     def test_failed_run_commits_locally_and_never_pushes(self):
         self._reject_pushes()
         code, stderr, _ = self.run_main(self.dirty_turn, breach=BudgetBreach("execute", "stage", 2700, 2700))
-        # The budget breach alone sets the exit status: a rejecting origin is never consulted.
-        self.assertEqual(code, 1)
+        assert code == 1
         [branch] = self.exec_branches()
         self.assert_salvaged(branch)
-        self.assertEqual(self.origin_exec_branches(), [])
-        self.assertNotIn("push refused by test hook", stderr)
-        self.assertNotIn("was refused", stderr)
+        assert self.origin_exec_branches() == []
+        assert "push refused by test hook" not in stderr
+        assert "was refused" not in stderr
 
-    def test_salvaged_commit_is_kept_when_the_failure_commit_has_nothing_staged(self):
+    def test_salvaged_commit_is_kept_when_the_failure_commit_has_nothing_staged(self, monkeypatch: pytest.MonkeyPatch):
         def code_only(workspace, _path):
             with open(os.path.join(workspace, "src/codebase.py"), "a") as f:
                 f.write("def added(): pass\n")
@@ -240,17 +244,16 @@ class TestExecutorPartialWorkSalvage(unittest.TestCase):
         def failing_append(_path):
             raise OSError("ledger unavailable")
 
-        with patch.object(executor, "atomic_ledger_append", side_effect=failing_append):
-            _code, _stderr, _ = self.run_main(code_only, returncode=1)
+        monkeypatch.setattr(executor, "atomic_ledger_append", failing_append)
+        _code, _stderr, _ = self.run_main(code_only, returncode=1)
         [branch] = self.exec_branches()
-        self.assertIn("partial work (failed) for plan", self.subject(branch))
-        self.assertEqual(self.git(self.workspace, "rev-parse", f"{branch}~1").strip(), self.plan_tip)
-        self.assertEqual(self.files_in(branch), {"src/codebase.py"})
+        assert "partial work (failed) for plan" in self.subject(branch)
+        assert self.git(self.workspace, "rev-parse", f"{branch}~1").strip() == self.plan_tip
+        assert self.files_in(branch) == {"src/codebase.py"}
 
     def _failed_branch_with_partial_head(self):
         self.run_main(self.dirty_turn, breach=BudgetBreach("execute", "stage", 2700, 2700))
         [branch] = self.exec_branches()
-        # The host pushes it, and fetches it into the worktree of the resuming run.
         self.host_push(branch)
         return branch, self.summary(branch)["partial_head"]
 
@@ -259,7 +262,6 @@ class TestExecutorPartialWorkSalvage(unittest.TestCase):
         seen = {}
 
         def continue_turn(workspace, path):
-            # The partial work is already in the tree: the edit and the deletion survive.
             seen["deleted"] = not os.path.exists(os.path.join(workspace, "src/obsolete.py"))
             with open(os.path.join(workspace, "src/new_module.py"), "a") as f:
                 f.write("MORE = 2\n")
@@ -268,21 +270,24 @@ class TestExecutorPartialWorkSalvage(unittest.TestCase):
                 f.write(VALID_NOTES)
 
         code, stderr, prompts = self.run_main(continue_turn, extra_args=(failed,))
-        self.assertEqual(seen, {"deleted": True})
-        self.assertEqual(code, 0, stderr)
+        assert seen == {"deleted": True}
+        assert code == 0, stderr
         [new] = [b for b in self.exec_branches() if b != failed]
-        self.assertEqual(self.git(self.workspace, "rev-parse", f"{new}~1").strip(), partial_head)
-        self.assertIn(executor.continuation_note(failed, partial_head), prompts[0])
-        self.assertEqual(self.summary(new)["status"], "success")
+        assert self.git(self.workspace, "rev-parse", f"{new}~1").strip() == partial_head
+        assert executor.continuation_note(failed, partial_head) in prompts[0]
+        assert self.summary(new)["status"] == "success"
 
-    def test_resume_continues_from_an_unverified_diff_failed_row(self):
-        """A row recorded as failed (unverified diff) with a partial_head is resumed like a failure row."""
-        with patch("sandbox_executor.git.has_effective_diff", side_effect=RuntimeError("diff unavailable")):
+    def test_resume_continues_from_an_unverified_diff_failed_row(self, monkeypatch: pytest.MonkeyPatch):
+        def fail_diff(*_args, **_kwargs):
+            raise RuntimeError("diff unavailable")
+
+        with monkeypatch.context() as mp:
+            mp.setattr("sandbox_executor.git.has_effective_diff", fail_diff)
             self.run_main(self.dirty_turn, returncode=0)
         [failed] = self.exec_branches()
         self.host_push(failed)
         row = self.summary(failed)
-        self.assertEqual((row["status"], row["failure_reason"]), ("failed", "diff_unverified"))
+        assert (row["status"], row["failure_reason"]) == ("failed", "diff_unverified")
         partial_head = row["partial_head"]
 
         def continue_turn(workspace, path):
@@ -293,10 +298,10 @@ class TestExecutorPartialWorkSalvage(unittest.TestCase):
                 f.write(VALID_NOTES)
 
         code, stderr, prompts = self.run_main(continue_turn, extra_args=(failed,))
-        self.assertEqual(code, 0, stderr)
+        assert code == 0, stderr
         [new] = [b for b in self.exec_branches() if b != failed]
-        self.assertEqual(self.git(self.workspace, "rev-parse", f"{new}~1").strip(), partial_head)
-        self.assertIn(executor.continuation_note(failed, partial_head), prompts[0])
+        assert self.git(self.workspace, "rev-parse", f"{new}~1").strip() == partial_head
+        assert executor.continuation_note(failed, partial_head) in prompts[0]
 
     def test_nothing_to_salvage_records_no_partial_head_and_its_resume_starts_from_the_plan_tip(self):
         def notes_only(_workspace, path):
@@ -306,31 +311,29 @@ class TestExecutorPartialWorkSalvage(unittest.TestCase):
 
         self.run_main(notes_only, returncode=1)
         [failed] = self.exec_branches()
-        # Nothing to salvage: the failure commit sits on the plan tip and records no partial head.
-        self.assertNotIn("partial_head", self.summary(failed))
-        self.assertEqual(self.git(self.workspace, "rev-parse", f"{failed}~1").strip(), self.plan_tip)
+        assert "partial_head" not in self.summary(failed)
+        assert self.git(self.workspace, "rev-parse", f"{failed}~1").strip() == self.plan_tip
         log = self.git(self.workspace, "log", "--format=%s", f"{self.plan_tip}..{failed}")
-        self.assertNotIn("partial work", log)
+        assert "partial work" not in log
         self.host_push(failed)
         _code, stderr, prompts = self.run_main(self.dirty_turn, extra_args=(failed,))
-        self.assertIn(f"Starting from the plan tip of {self.PLAN}: no partial_head", stderr)
+        assert f"Starting from the plan tip of {self.PLAN}: no partial_head" in stderr
         [new] = [b for b in self.exec_branches() if b != failed]
-        self.assertEqual(self.git(self.workspace, "rev-parse", f"{new}~1").strip(), self.plan_tip)
-        self.assertNotIn("Continuation:", prompts[0])
+        assert self.git(self.workspace, "rev-parse", f"{new}~1").strip() == self.plan_tip
+        assert "Continuation:" not in prompts[0]
 
     def test_resume_from_a_partial_head_off_the_plan_tip_starts_from_the_plan_tip(self):
         failed, _partial_head = self._failed_branch_with_partial_head()
-        # The plan branch moved on, so the old partial head no longer descends from the plan tip.
         with open(os.path.join(self.seed, "src/codebase.py"), "a") as f:
             f.write("# plan revision\n")
         self.git(self.seed, "commit", "-q", "-am", "plan revision")
         self.git(self.seed, "push", "-q", self.bare, f"HEAD:refs/heads/{self.PLAN}")
         new_tip = self.git(self.seed, "rev-parse", "HEAD").strip()
         _code, stderr, _ = self.run_main(self.dirty_turn, extra_args=(failed,))
-        self.assertIn(f"Starting from the plan tip of {self.PLAN}: not a descendant of the plan tip", stderr)
+        assert f"Starting from the plan tip of {self.PLAN}: not a descendant of the plan tip" in stderr
         [new] = [b for b in self.exec_branches() if b != failed]
-        self.assertEqual(self.git(self.workspace, "rev-parse", f"{new}~1").strip(), new_tip)
+        assert self.git(self.workspace, "rev-parse", f"{new}~1").strip() == new_tip
 
     def test_resume_refuses_a_branch_outside_the_plan(self):
         _code, stderr, _ = self.run_main(self.dirty_turn, extra_args=("I-9/P-9/E-1-x-y/_",))
-        self.assertIn("is not an execution branch of this plan", stderr)
+        assert "is not an execution branch of this plan" in stderr

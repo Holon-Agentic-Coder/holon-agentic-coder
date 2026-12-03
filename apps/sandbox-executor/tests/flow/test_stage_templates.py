@@ -13,7 +13,6 @@ import re
 import subprocess
 from pathlib import Path
 from typing import Any
-from unittest.mock import patch
 
 from sandbox_executor.flow import FlowContext, StageResult, StageStatus, run_review_stage
 from sandbox_executor.flow.stages import plan_decision
@@ -86,25 +85,30 @@ def _outcome(result: StageResult, calls: list[dict[str, Any]]) -> dict[str, Any]
     }
 
 
-def _review(ctx: FlowContext) -> StageResult:
+def _review(ctx: FlowContext, monkeypatch) -> StageResult:
     """Stage 4 with its loop and boundary sync stubbed: what it checks out and reports from the copied state."""
-    with (
-        patch("sandbox_executor.flow.stages.review.at_stage_boundary", return_value=None),
-        patch("sandbox_executor.flow.review.loop.run_review_loop", return_value=LOOP_RESULT),
-    ):
+    with monkeypatch.context() as mp:
+        mp.setattr("sandbox_executor.flow.stages.review.at_stage_boundary", lambda *_, **__: None)
+        mp.setattr("sandbox_executor.flow.review.loop.run_review_loop", lambda *_, **__: LOOP_RESULT)
         return run_review_stage(ctx)
 
 
-def _next_stage(ctx: FlowContext, through: str, agents: FakeRoleAgents) -> dict[str, Any]:
+def _next_stage(ctx: FlowContext, through: str, agents: FakeRoleAgents, monkeypatch) -> dict[str, Any]:
     """Run the stage after ``through`` from ``ctx`` and return what it decided."""
-    following = dict(zip([name for name, _run in STAGES], [run for _name, run in STAGES[1:]] + [_review], strict=True))
+    following = dict(
+        zip(
+            [name for name, _run in STAGES],
+            [run for _name, run in STAGES[1:]] + [lambda current: _review(current, monkeypatch)],
+            strict=True,
+        )
+    )
     before = len(agents.calls)
     result = following[through](ctx)
     return _outcome(result, agents.calls[before:])
 
 
 def test_each_template_copy_equals_the_fresh_run_at_its_stage_and_runs_the_next_stage_alike(
-    flow_repos, stage_start, tmp_path
+    flow_repos, stage_start, tmp_path, monkeypatch
 ):
     host, origin = flow_repos
     agents = DEFAULT_SPEC.agents(tmp_path, origin)
@@ -118,7 +122,7 @@ def test_each_template_copy_equals_the_fresh_run_at_its_stage_and_runs_the_next_
         if states:
             outcomes[list(states)[-1]] = _outcome(result, agents.calls[before:])
         states[name] = _snapshot(host, origin, fresh, tmp_path)
-    outcomes["execute"] = _outcome(_review(fresh), [])
+    outcomes["execute"] = _outcome(_review(fresh, monkeypatch), [])
 
     for index, (name, _run) in enumerate(STAGES):
         # Not a vacuous comparison: main plus one branch per stage that ran, each with that stage's results.
@@ -129,7 +133,7 @@ def test_each_template_copy_equals_the_fresh_run_at_its_stage_and_runs_the_next_
 
         assert _snapshot(start.host, start.origin, start.ctx, templated) == states[name]
         assert start.agents.calls == []
-        assert _next_stage(start.ctx, name, start.agents) == outcomes[name]
+        assert _next_stage(start.ctx, name, start.agents, monkeypatch) == outcomes[name]
         # The copy never names the template: its checkpoints point at the copy only.
         for path in (start.host / ".holon").rglob("*"):
             if path.is_file():

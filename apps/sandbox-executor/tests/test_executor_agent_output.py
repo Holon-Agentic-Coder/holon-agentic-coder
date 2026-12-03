@@ -1,12 +1,12 @@
-"""Tests for ``entrypoint/executor/agent_output.py``: capturing agent output into the record and the ledger."""
+from __future__ import annotations
 
-import io
 import json
 import os
-import tempfile
-import unittest
-from unittest.mock import MagicMock, patch
+import sys
+from pathlib import Path
+from types import SimpleNamespace
 
+import pytest
 from sandbox_executor.entrypoint import executor
 from sandbox_executor.ledger import read_merged_rows, read_merged_text
 
@@ -20,538 +20,249 @@ from tests.executor_fixtures import (
 from tests.leak_assertions import make_gh_probe
 
 
-class TestExecutor(unittest.TestCase):
-    @patch("sandbox_executor.entrypoint.executor.run_cmd")
-    @patch("sandbox_executor.entrypoint.executor.get_runner")
-    @patch("sandbox_executor.entrypoint.executor.validate_mounted_workspace", new=_validate_stub)
-    def test_agent_output_captured_on_failure(self, mock_get_runner, mock_run_cmd):
-        """Test that failing agent runs capture bounded diagnostic output into execution record."""
-        mock_runner = MagicMock()
-        mock_runner.get_version.return_value = "1.1.22"
-        mock_runner.build_cmd.return_value = ["agy", "run"]
-        mock_get_runner.return_value = mock_runner
+class _FakeRunner:
+    def get_version(self) -> str:
+        return "1.1.22"
 
-        diagnostic_line = "printmode.go:521] Print mode: timed out after 1488 polls"
+    def validate(self) -> None:
+        return None
 
-        def side_effect(args, cwd=None, **kwargs):
-            mock_res = MagicMock()
-            if _cuts_branch(args):
-                ledger_dir = os.path.join(cwd, "holon-knowledge/ledger")
-                os.makedirs(ledger_dir, exist_ok=True)
-                with open(os.path.join(ledger_dir, "plans.jsonl"), "w") as f:
-                    f.write(
-                        json.dumps(
-                            {
-                                "plan_id": "P-123",
-                                "intent_branch": "I-456/_",
-                                "entropy": 2.0,
-                                "entropy_budget": 5.0,
-                            }
-                        )
-                        + "\n"
+    def build_cmd(self, *_args: object, **_kwargs: object) -> list[str]:
+        return ["agy", "run"]
+
+
+def _completed_process(returncode: int = 0, stdout: str = "", stderr: str = "") -> SimpleNamespace:
+    return SimpleNamespace(returncode=returncode, stdout=stdout, stderr=stderr)
+
+
+def _agent_capture_side_effect(agent_stdout: str, agent_stderr: str = "", *, returncode: int = 1) -> object:
+    def fake_run_cmd(args: list[str], cwd: str | None = None, **_kwargs: object) -> SimpleNamespace:
+        if _cuts_branch(args) and cwd is not None:
+            ledger_dir = os.path.join(cwd, "holon-knowledge/ledger")
+            os.makedirs(ledger_dir, exist_ok=True)
+            with open(os.path.join(ledger_dir, "plans.jsonl"), "w", encoding="utf-8") as f:
+                f.write(
+                    json.dumps(
+                        {
+                            "plan_id": "P-123",
+                            "intent_branch": "I-456/_",
+                            "entropy": 2.0,
+                            "entropy_budget": 5.0,
+                        }
                     )
-            if "agy" in args:
-                mock_res.returncode = 1
-                mock_res.stdout = "Starting agent execution...\n"
-                mock_res.stderr = f"CRITICAL: {diagnostic_line}\n"
-            else:
-                mock_res.returncode = 0
-                mock_res.stdout = ""
-                mock_res.stderr = ""
-            return mock_res
+                    + "\n"
+                )
+        if "agy" in args:
+            return _completed_process(returncode, agent_stdout, agent_stderr)
+        return _completed_process(0)
 
-        mock_run_cmd.side_effect = side_effect
+    return fake_run_cmd
 
-        with (
-            tempfile.TemporaryDirectory() as tmp_dir,
-            patch.dict(os.environ, {"HOLON_TARGET_WORKTREE": tmp_dir}),
-            patch("sandbox_executor.entrypoint.executor.get_workspace_dir", return_value=tmp_dir),
-            patch("sys.argv", ["executor.py", "I-456/P-123/_", "antigravity-agent", "gemini-3.8-flash"]),
-        ):
-            executor.main()
 
-            self.assertFalse(os.path.exists(os.path.join(tmp_dir, "executions")))
-            entry = read_merged_rows(os.path.join(tmp_dir, "holon-knowledge/ledger/executions.jsonl"))[0]
-            self.assertEqual(entry["status"], "failure")
-            self.assertEqual(entry["summary"], "Plan execution failed with exit code 1")
+def _run_executor(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    run_cmd: object,
+    env: dict[str, str] | None = None,
+) -> None:
+    runner = _FakeRunner()
+    monkeypatch.setattr("sandbox_executor.entrypoint.executor.run_cmd", run_cmd)
+    monkeypatch.setattr("sandbox_executor.entrypoint.executor.get_runner", lambda *_args, **_kwargs: runner)
+    monkeypatch.setattr("sandbox_executor.entrypoint.executor.validate_mounted_workspace", _validate_stub)
+    monkeypatch.setattr(
+        "sandbox_executor.entrypoint.executor.get_workspace_dir", lambda *_args, **_kwargs: str(tmp_path)
+    )
+    monkeypatch.setenv("HOLON_TARGET_WORKTREE", str(tmp_path))
+    for key, value in (env or {}).items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.setattr(sys, "argv", ["executor.py", "I-456/P-123/_", "antigravity-agent", "gemini-3.8-flash"])
+    executor.main()
 
-    @patch("sandbox_executor.entrypoint.executor.run_cmd")
-    @patch("sandbox_executor.entrypoint.executor.get_runner")
-    @patch("sandbox_executor.entrypoint.executor.validate_mounted_workspace", new=_validate_stub)
-    def test_agent_output_truncation_marker_and_byte_budget(self, mock_get_runner, mock_run_cmd):
-        """Test that agent output exceeding HOLON_AGENT_LOG_BYTES is truncated with explicit marker."""
-        mock_runner = MagicMock()
-        mock_runner.get_version.return_value = "1.1.22"
-        mock_runner.build_cmd.return_value = ["agy", "run"]
-        mock_get_runner.return_value = mock_runner
 
-        head_marker = "EARLY_OUTPUT_HEAD_MARKER_" * 20
-        tail_marker = "LATE_OUTPUT_TAIL_DIAGNOSTIC_MARKER"
-        large_output = head_marker + ("\n" + "x" * 100) * 30 + "\n" + tail_marker + "\n"
+def test_agent_output_captured_on_failure(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    diagnostic_line = "printmode.go:521] Print mode: timed out after 1488 polls"
+    _run_executor(
+        monkeypatch,
+        tmp_path,
+        _agent_capture_side_effect("Starting agent execution...\n", f"CRITICAL: {diagnostic_line}\n"),
+    )
 
-        def side_effect(args, cwd=None, **kwargs):
-            mock_res = MagicMock()
-            if _cuts_branch(args):
-                ledger_dir = os.path.join(cwd, "holon-knowledge/ledger")
-                os.makedirs(ledger_dir, exist_ok=True)
-                with open(os.path.join(ledger_dir, "plans.jsonl"), "w") as f:
-                    f.write(
-                        json.dumps(
-                            {
-                                "plan_id": "P-123",
-                                "intent_branch": "I-456/_",
-                                "entropy": 2.0,
-                                "entropy_budget": 5.0,
-                            }
-                        )
-                        + "\n"
-                    )
-            if "agy" in args:
-                mock_res.returncode = 1
-                mock_res.stdout = large_output
-                mock_res.stderr = ""
-            else:
-                mock_res.returncode = 0
-                mock_res.stdout = ""
-                mock_res.stderr = ""
-            return mock_res
+    assert not (tmp_path / "executions").exists()
+    entry = read_merged_rows(str(tmp_path / "holon-knowledge/ledger/executions.jsonl"))[0]
+    assert entry["status"] == "failure"
+    assert entry["summary"] == "Plan execution failed with exit code 1"
 
-        mock_run_cmd.side_effect = side_effect
 
-        with (
-            tempfile.TemporaryDirectory() as tmp_dir,
-            patch.dict(
-                os.environ,
-                {"HOLON_TARGET_WORKTREE": tmp_dir, "HOLON_AGENT_LOG_BYTES": "1024"},
-            ),
-            patch("sandbox_executor.entrypoint.executor.get_workspace_dir", return_value=tmp_dir),
-            patch("sys.argv", ["executor.py", "I-456/P-123/_", "antigravity-agent", "gemini-3.8-flash"]),
-        ):
-            executor.main()
+def test_agent_output_truncation_marker_and_byte_budget(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    head_marker = "EARLY_OUTPUT_HEAD_MARKER_" * 20
+    tail_marker = "LATE_OUTPUT_TAIL_DIAGNOSTIC_MARKER"
+    large_output = head_marker + ("\n" + "x" * 100) * 30 + "\n" + tail_marker + "\n"
+    _run_executor(
+        monkeypatch,
+        tmp_path,
+        _agent_capture_side_effect(large_output),
+        env={"HOLON_AGENT_LOG_BYTES": "1024"},
+    )
 
-            self.assertFalse(os.path.exists(os.path.join(tmp_dir, "executions")))
-            entry = read_merged_rows(os.path.join(tmp_dir, "holon-knowledge/ledger/executions.jsonl"))[0]
-            self.assertTrue(entry["agent_output_truncated"])
-            self.assertLessEqual(entry["agent_output_bytes"], 1024)
-            self.assertGreater(entry["agent_output_bytes"], 0)
+    assert not (tmp_path / "executions").exists()
+    entry = read_merged_rows(str(tmp_path / "holon-knowledge/ledger/executions.jsonl"))[0]
+    assert entry["agent_output_truncated"] is True
+    assert entry["agent_output_bytes"] <= 1024
+    assert entry["agent_output_bytes"] > 0
 
-    @patch("sandbox_executor.entrypoint.executor.run_cmd")
-    @patch("sandbox_executor.entrypoint.executor.get_runner")
-    @patch("sandbox_executor.entrypoint.executor.validate_mounted_workspace", new=_validate_stub)
-    def test_agent_output_secret_redaction(self, mock_get_runner, mock_run_cmd):
-        """Test that literal token values from GITHUB_TOKEN, GH_TOKEN, and HOLON_AGENT_KEY are stripped."""
-        mock_runner = MagicMock()
-        mock_runner.get_version.return_value = "1.1.22"
-        mock_runner.build_cmd.return_value = ["agy", "run"]
-        mock_get_runner.return_value = mock_runner
 
-        secret_gh = "ghp_secretTokenVal12345"
-        secret_gh_tok = "gho_otherTokenVal67890"
-        secret_key = "ak_superSecretAgentKey"
+def test_agent_output_secret_redaction(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    secret_gh = "ghp_secretTokenVal12345"
+    secret_gh_tok = "gho_otherTokenVal67890"
+    secret_key = "ak_superSecretAgentKey"
+    agent_stdout = f"Agent started with token {secret_gh} and GH_TOKEN={secret_gh_tok}\n"
+    agent_stderr = f"Agent failed authentication: key={secret_key}\n"
 
-        agent_stdout = f"Agent started with token {secret_gh} and GH_TOKEN={secret_gh_tok}\n"
-        agent_stderr = f"Agent failed authentication: key={secret_key}\n"
+    _run_executor(
+        monkeypatch,
+        tmp_path,
+        _agent_capture_side_effect(agent_stdout, agent_stderr),
+        env={"GITHUB_TOKEN": secret_gh, "GH_TOKEN": secret_gh_tok, "HOLON_AGENT_KEY": secret_key},
+    )
 
-        def side_effect(args, cwd=None, **kwargs):
-            mock_res = MagicMock()
-            if _cuts_branch(args):
-                ledger_dir = os.path.join(cwd, "holon-knowledge/ledger")
-                os.makedirs(ledger_dir, exist_ok=True)
-                with open(os.path.join(ledger_dir, "plans.jsonl"), "w") as f:
-                    f.write(
-                        json.dumps(
-                            {
-                                "plan_id": "P-123",
-                                "intent_branch": "I-456/_",
-                                "entropy": 2.0,
-                                "entropy_budget": 5.0,
-                            }
-                        )
-                        + "\n"
-                    )
-            if "agy" in args:
-                mock_res.returncode = 1
-                mock_res.stdout = agent_stdout
-                mock_res.stderr = agent_stderr
-            else:
-                mock_res.returncode = 0
-                mock_res.stdout = ""
-                mock_res.stderr = ""
-            return mock_res
+    assert not (tmp_path / "executions").exists()
+    ledger_content = read_merged_text(str(tmp_path / "holon-knowledge/ledger/executions.jsonl"))
+    for secret in (secret_gh, secret_gh_tok, secret_key):
+        assert secret not in ledger_content, f"Secret {secret} leaked into executions.jsonl!"
 
-        mock_run_cmd.side_effect = side_effect
 
-        with (
-            tempfile.TemporaryDirectory() as tmp_dir,
-            patch.dict(
-                os.environ,
-                {
-                    "HOLON_TARGET_WORKTREE": tmp_dir,
-                    "GITHUB_TOKEN": secret_gh,
-                    "GH_TOKEN": secret_gh_tok,
-                    "HOLON_AGENT_KEY": secret_key,
-                },
-            ),
-            patch("sandbox_executor.entrypoint.executor.get_workspace_dir", return_value=tmp_dir),
-            patch("sys.argv", ["executor.py", "I-456/P-123/_", "antigravity-agent", "gemini-3.8-flash"]),
-        ):
-            executor.main()
+def test_agent_output_truncation_never_severs_secret(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    budget = 1024
+    tail_budget = budget - executor._TRUNCATION_MARKER_RESERVE
+    straddle_value = make_gh_probe()
+    straddle = 5
+    prefix = "noise line\n" * 400
+    suffix = "y" * (tail_budget + straddle - len(straddle_value) - 1)
+    agent_stdout = f"{prefix}GH_TOKEN={straddle_value}\n{suffix}"
+    assert len(agent_stdout) - tail_budget == len(prefix) + len("GH_TOKEN=") + straddle, (
+        "Test geometry must put the truncation boundary inside the value."
+    )
 
-            self.assertFalse(os.path.exists(os.path.join(tmp_dir, "executions")))
-            ledger_content = read_merged_text(os.path.join(tmp_dir, "holon-knowledge/ledger/executions.jsonl"))
+    _run_executor(
+        monkeypatch,
+        tmp_path,
+        _agent_capture_side_effect(agent_stdout),
+        env={
+            "HOLON_AGENT_LOG_BYTES": str(budget),
+            "GITHUB_TOKEN": straddle_value,
+            "GH_TOKEN": straddle_value,
+            "HOLON_AGENT_KEY": straddle_value,
+        },
+    )
 
-            for secret in (secret_gh, secret_gh_tok, secret_key):
-                self.assertNotIn(secret, ledger_content, f"Secret {secret} leaked into executions.jsonl!")
+    assert not (tmp_path / "executions").exists()
+    ledger_content = read_merged_text(str(tmp_path / "holon-knowledge/ledger/executions.jsonl"))
+    assert straddle_value not in ledger_content
+    for start in range(len(straddle_value) - 7):
+        window = straddle_value[start : start + 8]
+        assert window not in ledger_content, f"Secret fragment {window!r} leaked into the ledger row."
 
-    @patch("sandbox_executor.entrypoint.executor.run_cmd")
-    @patch("sandbox_executor.entrypoint.executor.get_runner")
-    @patch("sandbox_executor.entrypoint.executor.validate_mounted_workspace", new=_validate_stub)
-    def test_agent_output_truncation_never_severs_secret(self, mock_get_runner, mock_run_cmd):
-        """Test that the byte-tail cut cannot strand a credential fragment in the committed record.
 
-        Regression: bounding the tail before redacting severed a secret straddling the boundary,
-        and neither the literal sweep (which matches whole values only) nor the key-name regex
-        (whose anchor the same cut also breaks) could remove what survived on the kept side.
-        """
-        mock_runner = MagicMock()
-        mock_runner.get_version.return_value = "1.1.22"
-        mock_runner.build_cmd.return_value = ["agy", "run"]
-        mock_get_runner.return_value = mock_runner
+def test_agent_output_budget_above_redaction_cap_is_clamped(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    from sandbox_executor.entrypoint.executor import _MAX_REDACT_INPUT_LEN, _TRUNCATION_MARKER_RESERVE
 
-        budget = 1024
-        # The budget is shared with the truncation marker, so the byte cut happens this far in.
-        tail_budget = budget - executor._TRUNCATION_MARKER_RESERVE
-        straddle_value = make_gh_probe()
-        straddle = 5
-        # boundary = len(output) - tail_budget must land `straddle` bytes into the value, which
-        # starts after the "GH_TOKEN=" anchor: suffix_len = tail_budget + straddle - len(straddle_value) - 1.
-        prefix = "noise line\n" * 400
-        suffix = "y" * (tail_budget + straddle - len(straddle_value) - 1)
-        agent_stdout = f"{prefix}GH_TOKEN={straddle_value}\n{suffix}"
-        self.assertEqual(
-            len(agent_stdout) - tail_budget,
-            len(prefix) + len("GH_TOKEN=") + straddle,
-            "Test geometry must put the truncation boundary inside the value.",
-        )
+    secret = _fake_token("sk_live_")
+    unit = f"api_key={secret}"
+    tail_budget = _MAX_REDACT_INPUT_LEN - _TRUNCATION_MARKER_RESERVE
+    agent_stdout = ("noise line 000000\n" * 20000) + unit + "y" * (tail_budget - (len(unit) - 5))
+    assert len(agent_stdout) > 200_000, "the stream must exceed the configured budget"
 
-        def side_effect(args, cwd=None, **kwargs):
-            mock_res = MagicMock()
-            if _cuts_branch(args):
-                ledger_dir = os.path.join(cwd, "holon-knowledge/ledger")
-                os.makedirs(ledger_dir, exist_ok=True)
-                with open(os.path.join(ledger_dir, "plans.jsonl"), "w") as f:
-                    f.write(
-                        json.dumps(
-                            {
-                                "plan_id": "P-123",
-                                "intent_branch": "I-456/_",
-                                "entropy": 2.0,
-                                "entropy_budget": 5.0,
-                            }
-                        )
-                        + "\n"
-                    )
-            if "agy" in args:
-                mock_res.returncode = 1
-                mock_res.stdout = agent_stdout
-                mock_res.stderr = ""
-            else:
-                mock_res.returncode = 0
-                mock_res.stdout = ""
-                mock_res.stderr = ""
-            return mock_res
+    configured = 200_000
+    _run_executor(
+        monkeypatch,
+        tmp_path,
+        _agent_capture_side_effect(agent_stdout),
+        env={
+            "HOLON_AGENT_LOG_BYTES": str(configured),
+            "GITHUB_TOKEN": "",
+            "GH_TOKEN": "",
+            "HOLON_AGENT_KEY": "",
+        },
+    )
 
-        mock_run_cmd.side_effect = side_effect
+    warning = capsys.readouterr().err
+    assert str(configured) in warning, "the clamp must name the configured value"
+    assert str(_MAX_REDACT_INPUT_LEN) in warning, "the clamp must name the limit it applied"
 
-        with (
-            tempfile.TemporaryDirectory() as tmp_dir,
-            patch.dict(
-                os.environ,
-                {
-                    "HOLON_TARGET_WORKTREE": tmp_dir,
-                    "HOLON_AGENT_LOG_BYTES": str(budget),
-                    "GITHUB_TOKEN": straddle_value,
-                    "GH_TOKEN": straddle_value,
-                    "HOLON_AGENT_KEY": straddle_value,
-                },
-            ),
-            patch("sandbox_executor.entrypoint.executor.get_workspace_dir", return_value=tmp_dir),
-            patch("sys.argv", ["executor.py", "I-456/P-123/_", "antigravity-agent", "gemini-3.8-flash"]),
-        ):
-            executor.main()
+    assert not (tmp_path / "executions").exists()
+    entry = read_merged_rows(str(tmp_path / "holon-knowledge/ledger/executions.jsonl"))[0]
+    assert entry["agent_output_truncated"] is True
+    assert entry["agent_output_bytes"] <= _MAX_REDACT_INPUT_LEN
+    for start in range(len(secret) - 7):
+        window = secret[start : start + 8]
+        assert window not in json.dumps(entry), f"Secret fragment {window!r} leaked at a 200 KB budget."
 
-            self.assertFalse(os.path.exists(os.path.join(tmp_dir, "executions")))
-            ledger_content = read_merged_text(os.path.join(tmp_dir, "holon-knowledge/ledger/executions.jsonl"))
 
-            self.assertNotIn(straddle_value, ledger_content)
-            for start in range(len(straddle_value) - 7):
-                window = straddle_value[start : start + 8]
-                self.assertNotIn(window, ledger_content, f"Secret fragment {window!r} leaked into the ledger row.")
+def test_agent_output_ledger_byte_count_matches_the_budget_field(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    budget = 1024
+    agent_stdout = "noise line 000000\n" * 20000
+    _run_executor(
+        monkeypatch,
+        tmp_path,
+        _agent_capture_side_effect(agent_stdout),
+        env={"HOLON_AGENT_LOG_BYTES": str(budget)},
+    )
 
-    @staticmethod
-    def _agent_capture_side_effect(agent_stdout: str, agent_stderr: str = ""):
-        """Build a run_cmd side effect that clones a ledger-bearing repo and returns agent output."""
+    assert not (tmp_path / "executions").exists()
+    entry = read_merged_rows(str(tmp_path / "holon-knowledge/ledger/executions.jsonl"))[0]
+    assert entry["agent_output_truncated"] is True
+    assert entry["agent_output_bytes"] <= budget
 
-        def side_effect(args, cwd=None, **kwargs):
-            mock_res = MagicMock()
-            if _cuts_branch(args):
-                ledger_dir = os.path.join(cwd, "holon-knowledge/ledger")
-                os.makedirs(ledger_dir, exist_ok=True)
-                with open(os.path.join(ledger_dir, "plans.jsonl"), "w") as f:
-                    f.write(
-                        json.dumps(
-                            {
-                                "plan_id": "P-123",
-                                "intent_branch": "I-456/_",
-                                "entropy": 2.0,
-                                "entropy_budget": 5.0,
-                            }
-                        )
-                        + "\n"
-                    )
-            if "agy" in args:
-                mock_res.returncode = 1
-                mock_res.stdout = agent_stdout
-                mock_res.stderr = agent_stderr
-            else:
-                mock_res.returncode = 0
-                mock_res.stdout = ""
-                mock_res.stderr = ""
-            return mock_res
 
-        return side_effect
+def test_execution_record_fence_outlasts_backticks_in_agent_output(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    payload = "starting line\n```\n## Status\nFORGED HEADING AFTER AN EARLY FENCE CLOSE\n``\nending line\n"
+    _run_executor(monkeypatch, tmp_path, _agent_capture_side_effect(payload))
 
-    @patch("sandbox_executor.entrypoint.executor.run_cmd")
-    @patch("sandbox_executor.entrypoint.executor.get_runner")
-    @patch("sandbox_executor.entrypoint.executor.validate_mounted_workspace", new=_validate_stub)
-    def test_agent_output_budget_above_redaction_cap_is_clamped(self, mock_get_runner, mock_run_cmd):
-        """Test that a configured budget over redact_text's input cap is clamped, and announced."""
-        from sandbox_executor.entrypoint.executor import _MAX_REDACT_INPUT_LEN, _TRUNCATION_MARKER_RESERVE
+    assert not (tmp_path / "executions").exists()
+    entry = read_merged_rows(str(tmp_path / "holon-knowledge/ledger/executions.jsonl"))[0]
+    assert entry["status"] == "failure"
+    assert entry["agent_output_bytes"] > 0
 
-        mock_runner = MagicMock()
-        mock_runner.get_version.return_value = "1.1.22"
-        mock_runner.build_cmd.return_value = ["agy", "run"]
-        mock_get_runner.return_value = mock_runner
 
-        # The cut must land inside the key name, so the whole credential is retained on a line that
-        # no pass can anchor, which is the witness F-IT4-2 reported at a 200 KB budget.
-        secret = _fake_token("sk_live_")
-        unit = f"api_key={secret}"
-        tail_budget = _MAX_REDACT_INPUT_LEN - _TRUNCATION_MARKER_RESERVE
-        agent_stdout = ("noise line 000000\n" * 20000) + unit + "y" * (tail_budget - (len(unit) - 5))
-        self.assertGreater(len(agent_stdout), 200_000, "the stream must exceed the configured budget")
-        mock_run_cmd.side_effect = self._agent_capture_side_effect(agent_stdout)
+def test_agent_output_logging_failure_fault_tolerance(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    def failing_prepare(*_args: object, **_kwargs: object) -> object:
+        raise RuntimeError("Disk failure")
 
-        configured = 200_000
-        with (
-            tempfile.TemporaryDirectory() as tmp_dir,
-            patch.dict(
-                os.environ,
-                {
-                    "HOLON_TARGET_WORKTREE": tmp_dir,
-                    "HOLON_AGENT_LOG_BYTES": str(configured),
-                    "GITHUB_TOKEN": "",
-                    "GH_TOKEN": "",
-                    "HOLON_AGENT_KEY": "",
-                },
-            ),
-            patch("sandbox_executor.entrypoint.executor.get_workspace_dir", return_value=tmp_dir),
-            patch("sys.stderr", new_callable=io.StringIO) as mock_stderr,
-            patch("sys.argv", ["executor.py", "I-456/P-123/_", "antigravity-agent", "gemini-3.8-flash"]),
-        ):
-            executor.main()
+    monkeypatch.setattr("sandbox_executor.entrypoint.executor.prepare_agent_output_block", failing_prepare)
+    _run_executor(monkeypatch, tmp_path, _agent_capture_side_effect("Failure output", "Error details"))
 
-            warning = mock_stderr.getvalue()
-            self.assertIn(str(configured), warning, "the clamp must name the configured value")
-            self.assertIn(str(_MAX_REDACT_INPUT_LEN), warning, "the clamp must name the limit it applied")
+    entry = read_merged_rows(str(tmp_path / "holon-knowledge/ledger/executions.jsonl"))[0]
+    assert entry["status"] == "failure"
+    assert entry["summary"] == "Plan execution failed with exit code 1"
+    assert entry["agent_output_truncated"] is False
+    assert entry["agent_output_bytes"] == 0
 
-            self.assertFalse(os.path.exists(os.path.join(tmp_dir, "executions")))
-            entry = read_merged_rows(os.path.join(tmp_dir, "holon-knowledge/ledger/executions.jsonl"))[0]
 
-            self.assertTrue(entry["agent_output_truncated"])
-            self.assertLessEqual(entry["agent_output_bytes"], _MAX_REDACT_INPUT_LEN)
-            for start in range(len(secret) - 7):
-                window = secret[start : start + 8]
-                self.assertNotIn(window, json.dumps(entry), f"Secret fragment {window!r} leaked at a 200 KB budget.")
+def test_executions_ledger_optional_keys(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    _run_executor(monkeypatch, tmp_path, _agent_capture_side_effect("Task complete.\n", returncode=0))
 
-    @patch("sandbox_executor.entrypoint.executor.run_cmd")
-    @patch("sandbox_executor.entrypoint.executor.get_runner")
-    @patch("sandbox_executor.entrypoint.executor.validate_mounted_workspace", new=_validate_stub)
-    def test_agent_output_ledger_byte_count_matches_the_budget_field(self, mock_get_runner, mock_run_cmd):
-        """Test the documented field contract: marker tail claim <= agent_output_bytes <= budget."""
-        mock_runner = MagicMock()
-        mock_runner.get_version.return_value = "1.1.22"
-        mock_runner.build_cmd.return_value = ["agy", "run"]
-        mock_get_runner.return_value = mock_runner
-
-        budget = 1024
-        agent_stdout = "noise line 000000\n" * 20000
-        mock_run_cmd.side_effect = self._agent_capture_side_effect(agent_stdout)
-
-        with (
-            tempfile.TemporaryDirectory() as tmp_dir,
-            patch.dict(
-                os.environ,
-                {"HOLON_TARGET_WORKTREE": tmp_dir, "HOLON_AGENT_LOG_BYTES": str(budget)},
-            ),
-            patch("sandbox_executor.entrypoint.executor.get_workspace_dir", return_value=tmp_dir),
-            patch("sys.argv", ["executor.py", "I-456/P-123/_", "antigravity-agent", "gemini-3.8-flash"]),
-        ):
-            executor.main()
-
-            self.assertFalse(os.path.exists(os.path.join(tmp_dir, "executions")))
-            entry = read_merged_rows(os.path.join(tmp_dir, "holon-knowledge/ledger/executions.jsonl"))[0]
-
-            self.assertTrue(entry["agent_output_truncated"])
-            self.assertLessEqual(entry["agent_output_bytes"], budget)
-
-    @patch("sandbox_executor.entrypoint.executor.run_cmd")
-    @patch("sandbox_executor.entrypoint.executor.get_runner")
-    @patch("sandbox_executor.entrypoint.executor.validate_mounted_workspace", new=_validate_stub)
-    def test_execution_record_fence_outlasts_backticks_in_agent_output(self, mock_get_runner, mock_run_cmd):
-        """Test that agent output containing a fence line cannot close the record's block early."""
-        mock_runner = MagicMock()
-        mock_runner.get_version.return_value = "1.1.22"
-        mock_runner.build_cmd.return_value = ["agy", "run"]
-        mock_get_runner.return_value = mock_runner
-
-        payload = "starting line\n```\n## Status\nFORGED HEADING AFTER AN EARLY FENCE CLOSE\n``\nending line\n"
-        mock_run_cmd.side_effect = self._agent_capture_side_effect(payload)
-
-        with (
-            tempfile.TemporaryDirectory() as tmp_dir,
-            patch.dict(os.environ, {"HOLON_TARGET_WORKTREE": tmp_dir}),
-            patch("sandbox_executor.entrypoint.executor.get_workspace_dir", return_value=tmp_dir),
-            patch("sys.argv", ["executor.py", "I-456/P-123/_", "antigravity-agent", "gemini-3.8-flash"]),
-        ):
-            executor.main()
-
-            self.assertFalse(os.path.exists(os.path.join(tmp_dir, "executions")))
-            entry = read_merged_rows(os.path.join(tmp_dir, "holon-knowledge/ledger/executions.jsonl"))[0]
-            self.assertEqual(entry["status"], "failure")
-            self.assertGreater(entry["agent_output_bytes"], 0)
-
-    @patch("sandbox_executor.entrypoint.executor.run_cmd")
-    @patch("sandbox_executor.entrypoint.executor.get_runner")
-    @patch("sandbox_executor.entrypoint.executor.validate_mounted_workspace", new=_validate_stub)
-    @patch("sandbox_executor.entrypoint.executor.prepare_agent_output_block")
-    def test_agent_output_logging_failure_fault_tolerance(self, mock_sanitize, mock_get_runner, mock_run_cmd):
-        """Test that logging/sanitizing failure does not alter execution status or raise out of main."""
-        mock_runner = MagicMock()
-        mock_runner.get_version.return_value = "1.1.22"
-        mock_runner.build_cmd.return_value = ["agy", "run"]
-        mock_get_runner.return_value = mock_runner
-
-        mock_sanitize.side_effect = RuntimeError("Disk failure")
-
-        def side_effect(args, cwd=None, **kwargs):
-            mock_res = MagicMock()
-            if _cuts_branch(args):
-                ledger_dir = os.path.join(cwd, "holon-knowledge/ledger")
-                os.makedirs(ledger_dir, exist_ok=True)
-                with open(os.path.join(ledger_dir, "plans.jsonl"), "w") as f:
-                    f.write(
-                        json.dumps(
-                            {
-                                "plan_id": "P-123",
-                                "intent_branch": "I-456/_",
-                                "entropy": 2.0,
-                                "entropy_budget": 5.0,
-                            }
-                        )
-                        + "\n"
-                    )
-            if "agy" in args:
-                mock_res.returncode = 1
-                mock_res.stdout = "Failure output"
-                mock_res.stderr = "Error details"
-            else:
-                mock_res.returncode = 0
-                mock_res.stdout = ""
-                mock_res.stderr = ""
-            return mock_res
-
-        mock_run_cmd.side_effect = side_effect
-
-        with (
-            tempfile.TemporaryDirectory() as tmp_dir,
-            patch.dict(os.environ, {"HOLON_TARGET_WORKTREE": tmp_dir}),
-            patch("sandbox_executor.entrypoint.executor.get_workspace_dir", return_value=tmp_dir),
-            patch("sys.argv", ["executor.py", "I-456/P-123/_", "antigravity-agent", "gemini-3.8-flash"]),
-        ):
-            # Assert executor.main() does not raise
-            executor.main()
-
-            entry = read_merged_rows(os.path.join(tmp_dir, "holon-knowledge/ledger/executions.jsonl"))[0]
-            self.assertEqual(entry["status"], "failure")
-            self.assertEqual(entry["summary"], "Plan execution failed with exit code 1")
-            self.assertFalse(entry["agent_output_truncated"])
-            self.assertEqual(entry["agent_output_bytes"], 0)
-
-    @patch("sandbox_executor.entrypoint.executor.run_cmd")
-    @patch("sandbox_executor.entrypoint.executor.get_runner")
-    @patch("sandbox_executor.entrypoint.executor.validate_mounted_workspace", new=_validate_stub)
-    def test_executions_ledger_optional_keys(self, mock_get_runner, mock_run_cmd):
-        """Test that executions.jsonl records optional keys without breaking schema invariants."""
-        mock_runner = MagicMock()
-        mock_runner.get_version.return_value = "1.1.22"
-        mock_runner.build_cmd.return_value = ["agy", "run"]
-        mock_get_runner.return_value = mock_runner
-
-        def side_effect(args, cwd=None, **kwargs):
-            mock_res = MagicMock()
-            if _cuts_branch(args):
-                ledger_dir = os.path.join(cwd, "holon-knowledge/ledger")
-                os.makedirs(ledger_dir, exist_ok=True)
-                with open(os.path.join(ledger_dir, "plans.jsonl"), "w") as f:
-                    f.write(
-                        json.dumps(
-                            {
-                                "plan_id": "P-123",
-                                "intent_branch": "I-456/_",
-                                "entropy": 2.0,
-                                "entropy_budget": 5.0,
-                            }
-                        )
-                        + "\n"
-                    )
-            if "agy" in args:
-                mock_res.returncode = 0
-                mock_res.stdout = "Task complete.\n"
-                mock_res.stderr = ""
-            else:
-                mock_res.returncode = 0
-                mock_res.stdout = ""
-                mock_res.stderr = ""
-            return mock_res
-
-        mock_run_cmd.side_effect = side_effect
-
-        with (
-            tempfile.TemporaryDirectory() as tmp_dir,
-            patch.dict(os.environ, {"HOLON_TARGET_WORKTREE": tmp_dir}),
-            patch("sandbox_executor.entrypoint.executor.get_workspace_dir", return_value=tmp_dir),
-            patch("sys.argv", ["executor.py", "I-456/P-123/_", "antigravity-agent", "gemini-3.8-flash"]),
-        ):
-            executor.main()
-
-            entry = read_merged_rows(os.path.join(tmp_dir, "holon-knowledge/ledger/executions.jsonl"))[0]
-
-            required_keys = {
-                "execution_id",
-                "plan_branch",
-                "agent",
-                "agent_version",
-                "model",
-                "status",
-                "summary",
-                "created_at",
-            }
-            self.assertTrue(required_keys.issubset(entry.keys()))
-            self.assertNotIn("execution_file", entry)
-            self.assertIn("agent_output_truncated", entry)
-            self.assertIn("agent_output_bytes", entry)
-            self.assertIsInstance(entry["agent_output_truncated"], bool)
-            self.assertIsInstance(entry["agent_output_bytes"], int)
-            self.assertFalse(entry["agent_output_truncated"])
-            self.assertGreater(entry["agent_output_bytes"], 0)
+    entry = read_merged_rows(str(tmp_path / "holon-knowledge/ledger/executions.jsonl"))[0]
+    required_keys = {
+        "execution_id",
+        "plan_branch",
+        "agent",
+        "agent_version",
+        "model",
+        "status",
+        "summary",
+        "created_at",
+    }
+    assert required_keys.issubset(entry.keys())
+    assert "execution_file" not in entry
+    assert "agent_output_truncated" in entry
+    assert "agent_output_bytes" in entry
+    assert isinstance(entry["agent_output_truncated"], bool)
+    assert isinstance(entry["agent_output_bytes"], int)
+    assert entry["agent_output_truncated"] is False
+    assert entry["agent_output_bytes"] > 0

@@ -7,7 +7,7 @@ from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
-from sandbox_executor import config_env
+from sandbox_executor import config_env, github_token
 from sandbox_executor.agent_defaults import detected_harness_markers
 from sandbox_executor.entrypoint import resolver_test_failure
 from sandbox_executor.flow import process_reaper, run_lock
@@ -161,6 +161,7 @@ def no_ambient_credentials(monkeypatch):
         if name in _AMBIENT_CREDENTIAL_NAMES or name.startswith(_AMBIENT_PREFIX):
             monkeypatch.delenv(name, raising=False)
     # The token scope report (holon doctor, the Stage 3 pre-flight) never runs the real `gh` nor calls the GitHub API.
+    monkeypatch.setattr(github_token, "_run_gh", lambda argv: subprocess.CompletedProcess(argv, 1, "", "gh disabled"))
     monkeypatch.setattr(mounts, "_run_gh", lambda argv: subprocess.CompletedProcess(argv, 1, "", "gh disabled"))
     monkeypatch.setattr(token_scopes, "_urllib_fetch", _no_github_api)
 

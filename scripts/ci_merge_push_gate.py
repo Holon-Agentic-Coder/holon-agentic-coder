@@ -66,7 +66,13 @@ from scripts.ci_bookkeeping_chain import (
     match_job,
     verify_bookkeeping_chain,
 )
-from scripts.ci_merge_push_imports import MAX_BLOB_READS, BlobReader, imports_of, related_pair
+from scripts.ci_merge_push_imports import related_pair
+from scripts.ci_merge_push_relations import (
+    filter_related_paths,
+    find_unanalysable_path,
+    load_imports_for_entries,
+    resolve_side_entries,
+)
 
 HYGIENE_JOB = "hygiene"
 HYGIENE_WORKFLOW = "test-hygiene.yml"
@@ -189,37 +195,21 @@ def config_coupling(pr_paths: Sequence[str], base_paths: Sequence[str]) -> str |
     return None
 
 
-def _is_analysable(path: str, entry: Entry | None) -> bool:
-    """Return true for a regular ``.py`` blob other than ``conftest.py`` (fixtures are used by name, not imported)."""
-    regular = entry is not None and entry[1] == "blob" and entry[0] != SYMLINK_MODE
-    return regular and path.endswith(".py") and posixpath.basename(path) != "conftest.py"
-
-
 def _relation_check(trees: MergeTrees, pr: list[str], base: list[str], client: GateClient) -> Decision | None:
-    """Judge the changed files under ``RELATED_ROOTS`` when both sides changed one; ``None`` when none relates.
-
-    The roots form one pool: a test under ``apps/`` imports ``scripts.*``, so a file is paired across roots too.
-    """
-    prefixes = tuple(f"{root}/" for root in RELATED_ROOTS)
-    pr_paths = [path for path in pr if path.startswith(prefixes)]
-    base_paths = [path for path in base if path.startswith(prefixes)]
+    pr_paths = filter_related_paths(pr, RELATED_ROOTS)
+    base_paths = filter_related_paths(base, RELATED_ROOTS)
     if not pr_paths or not base_paths:
         return None
-    sides = ((pr_paths, trees.previous), (base_paths, trees.merged_in))
-    entries = {p: trees.merged.get(p) or side.get(p) or trees.base.get(p) for paths, side in sides for p in paths}
-    odd = next((path for path, entry in entries.items() if not _is_analysable(path, entry)), None)
+    entries = {
+        **resolve_side_entries(pr_paths, trees.merged, trees.previous, trees.base),
+        **resolve_side_entries(base_paths, trees.merged, trees.merged_in, trees.base),
+    }
+    odd = find_unanalysable_path(entries)
     if odd is not None:
         return Decision(False, RULE_UNANALYSABLE_CHANGE, odd)
-    reader = BlobReader(client)
-    imports: dict[str, frozenset[str]] = {}
-    for path, entry in entries.items():
-        source = reader.source(path, entry[2]) if entry else None
-        if source is None:
-            return Decision(False, RULE_SCAN_TOO_LARGE, f"more than {MAX_BLOB_READS} blob reads")
-        found = imports_of(path, source)
-        if found is None:
-            return Decision(False, RULE_UNANALYSABLE_CHANGE, f"{path} does not parse")
-        imports[path] = found
+    imports = load_imports_for_entries(entries, client, RULE_SCAN_TOO_LARGE, RULE_UNANALYSABLE_CHANGE)
+    if isinstance(imports, Decision):
+        return imports
     pair = related_pair(pr_paths, base_paths, imports)
     return Decision(False, RULE_RELATED_CHANGE, f"{pair[0]} and {pair[1]}") if pair else None
 

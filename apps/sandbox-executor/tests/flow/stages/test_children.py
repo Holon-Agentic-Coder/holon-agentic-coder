@@ -1,9 +1,9 @@
 from __future__ import annotations
 
 import subprocess
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any, ClassVar
-from unittest.mock import Mock, patch
 
 import pytest
 from sandbox_executor import flow as flow_module
@@ -18,6 +18,19 @@ from sandbox_executor.flow.stages.integration import integrate_children
 
 from tests.flow.decomposition_fakes import ChildReviews, decomposed_flow, halted_review
 from tests.flow.helpers import SUB_INTENT_LIST, BudgetRoleAgents, _budget_context, _git, _ledger_rows
+
+
+class _Recorder:
+    def __init__(self, return_value: Any = None, side_effect: Callable[..., Any] | None = None) -> None:
+        self.return_value = return_value
+        self.side_effect = side_effect
+        self.calls: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
+
+    def __call__(self, *args: Any, **kwargs: Any) -> Any:
+        self.calls.append((args, kwargs))
+        if self.side_effect is not None:
+            return self.side_effect(*args, **kwargs)
+        return self.return_value
 
 
 def _decomposed_context(host: Path, origin: Path, tmp_path: Path) -> tuple[FlowContext, BudgetRoleAgents]:
@@ -235,7 +248,8 @@ def test_children_nest_under_the_plan_branch_in_order_and_a_resume_after_a_crash
         return run_decomposed(context, start_time, record, base_payload)
 
     with decomposed_flow(origin, tmp_path) as reviews:
-        with patch("sandbox_executor.flow.stages.execute._run_decomposed_plan", side_effect=spy):
+        with pytest.MonkeyPatch.context() as mp:
+            mp.setattr("sandbox_executor.flow.stages.execute._run_decomposed_plan", spy)
             results = PipelineEngine(ctx).run()
         finished = results["execute"]
         assert finished.status == StageStatus.SUCCESS, finished.error
@@ -272,7 +286,7 @@ class TestChildLoopWithStubbedPipelines:
         intent_data: dict[str, Any],
         row: dict[str, Any],
         child_results: dict[str, StageResult] | None = None,
-        reconcile: Mock | None = None,
+        reconcile: Callable[..., Any] | None = None,
         **ctx_kw,
     ) -> tuple[StageResult, FlowContext, list[FlowContext]]:
         ctx = FlowContext(token_reduce=False, intent_data=intent_data, **ctx_kw)
@@ -289,15 +303,16 @@ class TestChildLoopWithStubbedPipelines:
             return result
 
         base = {"execution_id": "E-1", "execution_branch": "I-1-parent/P-2-agent-model/E-3-agent-model/_"}
-        with (
-            patch.object(PipelineEngine, "run", autospec=True, side_effect=fake_run),
-            patch("sandbox_executor.flow.stages.children.merge_child_pr", return_value=MergeResult(True, "m1")),
-            patch("sandbox_executor.flow.stages.children.integrate_children", side_effect=integrated),
-            patch("sandbox_executor.flow.stages.children.save_checkpoint"),
-            patch("sandbox_executor.flow.stages.children._fetch_refspecs_error", return_value=None),
+        with pytest.MonkeyPatch.context() as mp:
+            mp.setattr(PipelineEngine, "run", fake_run)
+            mp.setattr("sandbox_executor.flow.stages.children.merge_child_pr", lambda *_a, **_k: MergeResult(True, "m1"))
+            mp.setattr("sandbox_executor.flow.stages.children.integrate_children", integrated)
+            mp.setattr("sandbox_executor.flow.stages.children.save_checkpoint", lambda *_a, **_k: None)
+            mp.setattr("sandbox_executor.flow.stages.children._fetch_refspecs_error", lambda *_a, **_k: None)
             # why: reconciliation fetches from the real origin, which is unreachable in the review-loop container
-            patch("sandbox_executor.flow.stages.children.reconcile_with_origin", reconcile or Mock(return_value=[])),
-        ):
+            mp.setattr(
+                "sandbox_executor.flow.stages.children.reconcile_with_origin", reconcile or (lambda *_a, **_k: [])
+            )
             res = flow_module._run_decomposed_plan(ctx, "2026-10-26T00:00:00Z", row, base)
         return res, ctx, children
 
@@ -339,8 +354,7 @@ class TestChildLoopWithStubbedPipelines:
             "plan_branch": "I-1-parent/P-2-agent-model/_",
             "sub_intents": [{"goal": "Add the parser"}, {"description": "Add the flag\n- detail"}, "not-an-item"],
         }
-        with patch("sandbox_executor.flow.stages.children.reconcile_with_origin", return_value=[]):
-            res, ctx, children = self._run_children({"slug": "parent", "labels": labels}, row)
+        res, ctx, children = self._run_children({"slug": "parent", "labels": labels}, row)
 
         assert res.status == StageStatus.SUCCESS
         plan = "I-1-parent/P-2-agent-model/_"
@@ -412,17 +426,17 @@ class TestChildLoopWithStubbedPipelines:
         assert res.payload["children_progress"][0]["status"] == "failed"
 
         refused = MergeResult(False, reason="the PR base 'main' is main, master or the repository default branch")
-        with patch("sandbox_executor.flow.stages.children.merge_child_pr", return_value=refused) as merge:
-            ctx = FlowContext(token_reduce=False, intent_data={"slug": "parent"}, plan_branch=self._ROW["plan_branch"])
-            with (
-                patch.object(PipelineEngine, "run", return_value=self._READY),
-                patch("sandbox_executor.flow.stages.children.save_checkpoint"),
-                patch("sandbox_executor.flow.stages.children._fetch_refspecs_error", return_value=None),
-                patch("sandbox_executor.flow.stages.children.reconcile_with_origin", return_value=[]),
-            ):
-                res = flow_module._run_decomposed_plan(ctx, "2026-10-26T00:00:00Z", self._ROW, {"execution_id": "E-1"})
+        merge = _Recorder(return_value=refused)
+        ctx = FlowContext(token_reduce=False, intent_data={"slug": "parent"}, plan_branch=self._ROW["plan_branch"])
+        with pytest.MonkeyPatch.context() as mp:
+            mp.setattr("sandbox_executor.flow.stages.children.merge_child_pr", merge)
+            mp.setattr(PipelineEngine, "run", lambda _self, *_a, **_k: self._READY)
+            mp.setattr("sandbox_executor.flow.stages.children.save_checkpoint", lambda *_a, **_k: None)
+            mp.setattr("sandbox_executor.flow.stages.children._fetch_refspecs_error", lambda *_a, **_k: None)
+            mp.setattr("sandbox_executor.flow.stages.children.reconcile_with_origin", lambda *_a, **_k: [])
+            res = flow_module._run_decomposed_plan(ctx, "2026-10-26T00:00:00Z", self._ROW, {"execution_id": "E-1"})
         # why: the stubbed child records no execution branch, so the expected head is empty and fails closed
-        merge.assert_called_once_with(".", 7, "I-1-parent/P-2-agent-model/_", expected_head="")
+        assert merge.calls == [((".", 7, "I-1-parent/P-2-agent-model/_"), {"expected_head": ""})]
         assert res.payload["children_progress"][0]["status"] == "review_done"
         assert res.status == StageStatus.FAILED
         assert res.error == (
@@ -481,12 +495,12 @@ class TestChildLoopWithStubbedPipelines:
             engine.context.log("child progress before the crash")
             raise RuntimeError("child crashed")
 
-        with (
-            patch.object(PipelineEngine, "run", autospec=True, side_effect=boom),
-            patch("sandbox_executor.flow.stages.children._fetch_refspecs_error", return_value=None),
-            patch("sandbox_executor.flow.stages.children.reconcile_with_origin", return_value=[]),
-            patch("sandbox_executor.flow.stages.children.save_checkpoint") as save,
-        ):
+        save = _Recorder()
+        with pytest.MonkeyPatch.context() as mp:
+            mp.setattr(PipelineEngine, "run", boom)
+            mp.setattr("sandbox_executor.flow.stages.children._fetch_refspecs_error", lambda *_a, **_k: None)
+            mp.setattr("sandbox_executor.flow.stages.children.reconcile_with_origin", lambda *_a, **_k: [])
+            mp.setattr("sandbox_executor.flow.stages.children.save_checkpoint", save)
             res = flow_module._run_decomposed_plan(ctx, "2026-10-26T00:00:00Z", self._ROW, {"execution_id": "E-1"})
 
         assert any(
@@ -497,7 +511,7 @@ class TestChildLoopWithStubbedPipelines:
         assert "raised RuntimeError: child crashed" in (res.error or "")
         assert [e["status"] for e in res.payload["children_progress"]] == ["in_progress"]
         assert res.payload["decomposed"] is True
-        save.assert_called()
+        assert len(save.calls) >= 1
 
     def test_a_fresh_stage_3_reconciles_with_origin_so_a_child_with_a_merged_pr_is_not_dispatched(self):
         row = {**self._ROW, "sub_intents": [{"slug": "first", "goal": "One"}, {"slug": "second", "goal": "Two"}]}
@@ -506,23 +520,26 @@ class TestChildLoopWithStubbedPipelines:
             progress[0].update(status="merged", execution_branch="I-1/E-1/_", pr_number=5, merge_commit="m0")
             return []
 
-        reconcile = Mock(side_effect=origin_has_child_one)
+        reconcile = _Recorder(side_effect=origin_has_child_one)
         res, _ctx, children = self._run_children(
             {"slug": "parent"}, row, intent_branch="I-1-parent/_", reconcile=reconcile
         )
 
-        reconcile.assert_called_once()
+        assert len(reconcile.calls) == 1
         assert res.status == StageStatus.SUCCESS
         assert [c.intent_data["slug"] for c in children] == ["second"]
         assert [e["status"] for e in res.payload["children_progress"]] == ["merged", "merged"]
 
     def test_a_failing_checkpoint_save_in_the_exception_path_keeps_the_original_failure(self):
-        with (
-            patch(
-                "sandbox_executor.flow.stages.children.reconcile_with_origin", side_effect=RuntimeError("origin down")
-            ),
-            patch("sandbox_executor.flow.stages.children.save_checkpoint", side_effect=OSError("disk full")),
-        ):
+        def raise_origin_down(*_args, **_kwargs):
+            raise RuntimeError("origin down")
+
+        def raise_disk_full(*_args, **_kwargs):
+            raise OSError("disk full")
+
+        with pytest.MonkeyPatch.context() as mp:
+            mp.setattr("sandbox_executor.flow.stages.children.reconcile_with_origin", raise_origin_down)
+            mp.setattr("sandbox_executor.flow.stages.children.save_checkpoint", raise_disk_full)
             ctx = FlowContext(token_reduce=False, intent_data={"slug": "parent"}, intent_branch="I-1-parent/_")
             res = flow_module._run_decomposed_plan(ctx, "2026-10-26T00:00:00Z", self._ROW, {"execution_id": "E-1"})
 
@@ -567,18 +584,18 @@ def test_a_child_promoted_to_merged_on_resume_is_summarised_as_merged():
     def integrated(context: FlowContext, start_time: str, payload: dict[str, Any]) -> StageResult:
         return StageResult(stage=FlowStage.EXECUTE, status=StageStatus.SUCCESS, payload=payload)
 
+    merge = _Recorder()
     stages = "sandbox_executor.flow.stages.children"
-    with (
-        patch(f"{stages}.reconcile_with_origin", side_effect=promote),
-        patch(f"{stages}.integrate_children", side_effect=integrated),
-        patch(f"{stages}.merge_child_pr") as merge,
-    ):
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(f"{stages}.reconcile_with_origin", promote)
+        mp.setattr(f"{stages}.integrate_children", integrated)
+        mp.setattr(f"{stages}.merge_child_pr", merge)
         res = resume_children(
             FlowContext(token_reduce=False, intent_data={"slug": "parent"}),
             StageResult(stage=FlowStage.EXECUTE, status=StageStatus.RUNNING, payload=payload),
         )
 
-    merge.assert_not_called()
+    assert merge.calls == []
     assert res.payload["children"] == [
         {"index": 1, "slug": "first", "status": "halted_for_human", "merged": True, "merge_commit": "m9"}
     ]

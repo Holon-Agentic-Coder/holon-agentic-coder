@@ -3,6 +3,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import select
 import signal
 import subprocess
 import sys
@@ -106,6 +107,24 @@ def _force_kill_pids(pids: list[int | object]) -> None:
                 os.kill(pid, signal.SIGKILL)
 
 
+def _read_available_stderr(proc: subprocess.Popen[str], timeout: float = 0.2) -> str:
+    if proc.stderr is None:
+        return ""
+    fd = proc.stderr.fileno()
+    chunks: list[bytes] = []
+    deadline = time.monotonic() + timeout
+    while True:
+        remaining = max(0.0, deadline - time.monotonic())
+        ready, _, _ = select.select([fd], [], [], remaining)
+        if not ready:
+            break
+        chunk = os.read(fd, 4096)
+        if not chunk:
+            break
+        chunks.append(chunk)
+    return b"".join(chunks).decode("utf-8", errors="replace")
+
+
 def _run_victim(repo: Path, mode: str, halt) -> tuple[int, dict[str, object]]:
     victim = subprocess.Popen(
         [sys.executable, "-c", _RUN_LOCK_HOLDER_WITH_TRACKED_AND_UNTRACKED_CHILDREN, str(repo), mode],
@@ -120,7 +139,7 @@ def _run_victim(repo: Path, mode: str, halt) -> tuple[int, dict[str, object]]:
     try:
         line = wait_for_line(victim, timeout=30.0)
         if not line:
-            stderr = victim.stderr.read() if victim.stderr is not None else ""
+            stderr = _read_available_stderr(victim)
             raise AssertionError(f"victim exited early without readiness line: {stderr}")
         pids = json.loads(line)
         halt(victim)
@@ -128,7 +147,10 @@ def _run_victim(repo: Path, mode: str, halt) -> tuple[int, dict[str, object]]:
         failed = False
         return code, pids
     except Exception as exc:
-        stderr = victim.stderr.read() if victim.poll() is not None and victim.stderr is not None else ""
+        _force_kill_pids([victim.pid, pids.get("client"), pids.get("sleep")])
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            victim.wait(timeout=10)
+        stderr = _read_available_stderr(victim)
         if stderr and stderr not in str(exc):
             raise AssertionError(f"{exc}\nvictim stderr:\n{stderr}") from exc
         raise

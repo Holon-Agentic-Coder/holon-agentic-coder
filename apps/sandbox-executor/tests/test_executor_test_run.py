@@ -1,7 +1,7 @@
 """The executor's test-measurement helper and the summary-row fields it contributes."""
 
 import subprocess
-from unittest.mock import MagicMock
+from dataclasses import dataclass
 
 from sandbox_executor.entrypoint import executor_test_run
 from sandbox_executor.entrypoint.executor_test_run import measure_executor_tests, measurement_fields
@@ -9,10 +9,22 @@ from sandbox_executor.entrypoint.test_failure_loop import LoopOutcome
 from sandbox_executor.entrypoint.test_measurement import run_test_task
 
 
-def _repo() -> MagicMock:
-    repo = MagicMock()
-    repo.run.return_value = MagicMock(returncode=0, stdout="")
-    return repo
+@dataclass(frozen=True)
+class _RepoResult:
+    returncode: int = 0
+    stdout: str = ""
+
+
+class _FakeRepo:
+    def __init__(self, stdout: str = "") -> None:
+        self.stdout = stdout
+
+    def run(self, *_args: object, **_kwargs: object) -> _RepoResult:
+        return _RepoResult(stdout=self.stdout)
+
+
+def _repo(stdout: str = "") -> _FakeRepo:
+    return _FakeRepo(stdout=stdout)
 
 
 def _fake(monkeypatch, stdout: str, returncode: int, raises: BaseException | None = None) -> None:
@@ -114,8 +126,7 @@ def test_the_fix_runner_reaches_the_fix_turn_and_an_alias_starts_at_its_tier(mon
     monkeypatch.setattr(
         executor_test_run, "run_agent_turn", lambda _w, runner, model, _p: turns.append((runner, model))
     )
-    repo = MagicMock()
-    repo.run.return_value = MagicMock(returncode=0, stdout="E-1/branch")
+    repo = _repo("E-1/branch")
 
     loop = executor_test_run.default_failure_loop("/w", repo, executor_test_run.FixRunner("claude", "opus"))
     assert loop.ports.fix_turn is not None

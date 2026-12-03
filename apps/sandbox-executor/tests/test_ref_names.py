@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
-from unittest.mock import patch
 
 import pytest
 from sandbox_executor import ref_names
@@ -182,10 +181,14 @@ def test_calibration_branch_replaces_the_suffix_without_stripping_characters():
     assert calibration_branch("I-1-x/P-2-y/E-3-z_/_") == "I-1-x/P-2-y/E-3-z_/calibrated"
 
 
-def test_a_recorded_branch_is_kept_when_the_rule_changes():
+def _fail_recomputed(*_args, **_kwargs):
+    raise AssertionError("recomputed")
+
+
+def test_a_recorded_branch_is_kept_when_the_rule_changes(monkeypatch: pytest.MonkeyPatch):
     data = {"branch": f"I-1-{SLUG_32}/_"}
-    with patch("sandbox_executor.ref_names.fit_root_intent_branch", side_effect=AssertionError("recomputed")):
-        assert resolve_root_intent_branch(data, SLUG_32, 99, AGENT, MODEL) == f"I-1-{SLUG_32}"
+    monkeypatch.setattr("sandbox_executor.ref_names.fit_root_intent_branch", _fail_recomputed)
+    assert resolve_root_intent_branch(data, SLUG_32, 99, AGENT, MODEL) == f"I-1-{SLUG_32}"
     assert "original_slug" not in data
 
 

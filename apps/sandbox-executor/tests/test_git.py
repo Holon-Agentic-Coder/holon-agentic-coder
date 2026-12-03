@@ -1,7 +1,6 @@
 import ast
 import subprocess
 from pathlib import Path
-from unittest.mock import MagicMock, patch
 
 import pytest
 from sandbox_executor.git import (
@@ -36,11 +35,14 @@ def test_run_git_failure_no_check() -> None:
     assert res.returncode != 0
 
 
-def test_run_git_timeout() -> None:
-    with patch("subprocess.run", side_effect=subprocess.TimeoutExpired(cmd=["git", "status"], timeout=0.1)):
-        with pytest.raises(TimeoutError) as exc_info:
-            run_git(["status"], timeout=1)
-        assert "Git command timed out" in str(exc_info.value)
+def test_run_git_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
+    def raise_timeout(*_args: object, **_kwargs: object) -> subprocess.CompletedProcess[str]:
+        raise subprocess.TimeoutExpired(cmd=["git", "status"], timeout=0.1)
+
+    monkeypatch.setattr(subprocess, "run", raise_timeout)
+    with pytest.raises(TimeoutError) as exc_info:
+        run_git(["status"], timeout=1)
+    assert "Git command timed out" in str(exc_info.value)
 
 
 def test_resolve_ref_and_get_head_commit() -> None:
@@ -60,23 +62,27 @@ def test_branch_exists() -> None:
     assert has_main is True
 
 
-def test_get_diff_numstat_parsing() -> None:
+def test_get_diff_numstat_parsing(monkeypatch: pytest.MonkeyPatch) -> None:
     mock_stdout = "10\t5\tfile1.py\n-\t-\tbinary.png\n2\t0\tdocs/README.md\n"
-    with patch("sandbox_executor.git.run_git") as mock_run:
-        mock_run.return_value = MagicMock(returncode=0, stdout=mock_stdout)
-        numstats = get_diff_numstat(".", "base", "head")
+    monkeypatch.setattr(
+        "sandbox_executor.git.run_git",
+        lambda *_args, **_kwargs: subprocess.CompletedProcess(["git"], 0, stdout=mock_stdout, stderr=""),
+    )
+    numstats = get_diff_numstat(".", "base", "head")
 
-        assert len(numstats) == 3
-        assert numstats[0] == (10, 5, "file1.py")
-        assert numstats[1] == (-1, -1, "binary.png")
-        assert numstats[2] == (2, 0, "docs/README.md")
+    assert len(numstats) == 3
+    assert numstats[0] == (10, 5, "file1.py")
+    assert numstats[1] == (-1, -1, "binary.png")
+    assert numstats[2] == (2, 0, "docs/README.md")
 
 
-def test_get_diff_numstat_error() -> None:
-    with patch("sandbox_executor.git.run_git") as mock_run:
-        mock_run.return_value = MagicMock(returncode=1, stderr="fatal: bad revision")
-        numstats = get_diff_numstat(".", "bad_base", "bad_head")
-        assert numstats == []
+def test_get_diff_numstat_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        "sandbox_executor.git.run_git",
+        lambda *_args, **_kwargs: subprocess.CompletedProcess(["git"], 1, stdout="", stderr="fatal: bad revision"),
+    )
+    numstats = get_diff_numstat(".", "bad_base", "bad_head")
+    assert numstats == []
 
 
 def _git(repo: Path, *args: str) -> str:

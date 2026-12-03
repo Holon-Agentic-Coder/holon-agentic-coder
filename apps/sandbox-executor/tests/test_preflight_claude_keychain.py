@@ -6,7 +6,6 @@ Every probe passes a `runner_fn`, so no test starts Docker; the keychain is the 
 import json
 import os
 import subprocess
-from unittest.mock import MagicMock
 
 import pytest
 from sandbox_executor import claude_keychain, config_env, preflight
@@ -48,6 +47,20 @@ def _write_legacy_file(home, content):
     return path
 
 
+def _forbid_runner(*_args, **_kwargs):
+    raise AssertionError("runner_fn should not have been called")
+
+
+def _recording_runner(answer):
+    argvs: list[list[str]] = []
+
+    def run(cmd, **_kwargs):
+        argvs.append(list(cmd))
+        return answer
+
+    return run, argvs
+
+
 def _answering_runner():
     """A stand-in for the docker call that records the env-file lines and answers like a ready runner."""
     seen: dict[str, list[str]] = {}
@@ -58,7 +71,7 @@ def _answering_runner():
             seen["lines"] = fh.read().splitlines()
         return subprocess.CompletedProcess(args=cmd, returncode=0, stdout="OK\n", stderr="")
 
-    return MagicMock(side_effect=run), seen
+    return run, seen
 
 
 @pytest.mark.parametrize("platform", PLATFORMS)
@@ -66,12 +79,10 @@ def _answering_runner():
 def test_probe_fails_closed_with_the_platform_remedy(home, fake_keychain, platform, store_answers, cause):
     fake_keychain.platform = platform
     fake_keychain.available = store_answers
-    runner_fn = MagicMock()
 
-    res = run_preflight_probe("claude-agent", MODEL, runner_fn=runner_fn)
+    res = run_preflight_probe("claude-agent", MODEL, runner_fn=_forbid_runner)
 
     assert res.status is PreflightStatus.NOT_LOGGED_IN
-    runner_fn.assert_not_called()
     one_liner = claude_keychain.STORE_COMMANDS[platform]
     for text in (res.output_excerpt, res.hint, res.format_report()):
         assert one_liner in text
@@ -86,12 +97,10 @@ def test_probe_fails_closed_with_the_platform_remedy(home, fake_keychain, platfo
 
 def test_probe_on_an_unsupported_platform_shows_both_remedies_and_starts_no_tool(home, fake_keychain):
     fake_keychain.platform = "unsupported"
-    runner_fn = MagicMock()
 
-    res = run_preflight_probe("claude-agent", MODEL, runner_fn=runner_fn)
+    res = run_preflight_probe("claude-agent", MODEL, runner_fn=_forbid_runner)
 
     assert res.status is PreflightStatus.NOT_LOGGED_IN
-    runner_fn.assert_not_called()
     for text in (res.output_excerpt, res.hint, res.format_report()):
         for one_liner in claude_keychain.STORE_COMMANDS.values():
             assert one_liner in text
@@ -127,12 +136,10 @@ def test_a_failed_import_with_no_other_credential_fails_closed_and_keeps_the_fil
     setattr(fake_keychain, failure, True)
     path = _write_legacy_file(home, sample + "\n")
     before = path.read_bytes()
-    runner_fn = MagicMock()
 
-    res = run_preflight_probe("claude-agent", MODEL, runner_fn=runner_fn)
+    res = run_preflight_probe("claude-agent", MODEL, runner_fn=_forbid_runner)
 
     assert res.status is PreflightStatus.NOT_LOGGED_IN
-    runner_fn.assert_not_called()
     assert path.read_bytes() == before
     assert fake_keychain.entry is None
     for wording in ("was not imported", "was left untouched", "is no longer read"):
@@ -214,8 +221,9 @@ def test_another_runner_leaves_the_legacy_file_and_the_keychain_alone(home, fake
     before = path.read_bytes()
     # Whether the runner has a credential of its own does not matter here: a probe that starts is answered an error.
     answer = subprocess.CompletedProcess(args=[], returncode=1, stdout="", stderr="401 unauthorized")
+    runner_fn, _ = _recording_runner(answer)
 
-    run_preflight_probe(agent, "some-model", runner_fn=MagicMock(return_value=answer))
+    run_preflight_probe(agent, "some-model", runner_fn=runner_fn)
 
     assert path.read_bytes() == before
     assert fake_keychain.calls == []
@@ -259,7 +267,7 @@ def test_a_kept_legacy_file_is_not_read_through_a_token_file_reference(
     else:
         assert res.status is PreflightStatus.NOT_LOGGED_IN
         assert "is no longer read" in res.output_excerpt
-        runner_fn.assert_not_called()
+        assert "cmd" not in seen
     assert_no_leak(unique, err, res.output_excerpt, *config.warnings, *seen.get("lines", []))
 
 
@@ -293,13 +301,12 @@ def test_no_part_of_the_value_is_shown_whatever_the_import_did(home, fake_keycha
     _write_legacy_file(home, OAUTH_PREFIX + unique + "\n")
     # The runner answers with an error, so the report prints the output excerpt on every path.
     answer = subprocess.CompletedProcess(args=[], returncode=1, stdout="", stderr="401 unauthorized")
-    runner_fn = MagicMock(return_value=answer)
+    runner_fn, docker_argvs = _recording_runner(answer)
 
     res = run_preflight_probe("claude-agent", MODEL, runner_fn=runner_fn)
 
     captured = capsys.readouterr()
     shown = (res.output_excerpt, res.hint, res.format_report(), json.dumps(res.to_dict()), captured.out, captured.err)
-    docker_argvs = [call.args[0] for call in runner_fn.call_args_list]
     for value in (unique, kept_entry):
         assert_no_leak(value, *shown, caplog.text, *fake_keychain.argvs, *docker_argvs)
-    assert runner_fn.called == (outcome in ("imported", "different_entry"))
+    assert bool(docker_argvs) == (outcome in ("imported", "different_entry"))

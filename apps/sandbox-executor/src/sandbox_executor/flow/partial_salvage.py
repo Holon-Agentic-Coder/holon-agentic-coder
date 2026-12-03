@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import functools
+import logging
 import os
 import re
 from collections.abc import Callable
@@ -38,6 +39,8 @@ from sandbox_executor.flow.unrecorded_branch_adoption import (
 from sandbox_executor.git import run_git
 from sandbox_executor.ledger.order import utc_now_z
 from sandbox_executor.redaction import redact_agent_secrets
+
+logger = logging.getLogger(__name__)
 
 _EXECUTION_BRANCH = re.compile(r"/(E-\d+-[^/]+)/_$")
 
@@ -177,8 +180,8 @@ def _unrecorded_salvage_commit(repo_dir: str, branch: str, exec_id: str) -> tupl
     try:
         if recorded and datetime.fromisoformat(recorded["created_at"]) > datetime.fromisoformat(committed_at):
             return None
-    except (KeyError, TypeError, ValueError):
-        pass
+    except (KeyError, TypeError, ValueError) as exc:
+        logger.debug("Ignoring malformed salvage timestamp for %s on %s: %s", exec_id, branch, exc)
     listing = run_git(["diff-tree", "--no-commit-id", "--name-only", "-r", "--root", sha], cwd=repo_dir, check=False)
     return sha, [f for f in listing.stdout.splitlines() if f] if isinstance(listing.stdout, str) else []
 

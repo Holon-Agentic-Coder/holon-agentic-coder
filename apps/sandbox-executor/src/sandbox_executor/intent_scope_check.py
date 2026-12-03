@@ -9,15 +9,20 @@ from typing import Any
 
 from sandbox_executor.intent_payload_rules import check_intent_payload
 from sandbox_executor.intent_scope_graph import (
+    MIN_MODULE_HEADROOM,
+    TEST_FILE_WARN_LINES,
     build_module_index,
     co_changed,
     imported_modules,
     imported_sources,
     importing_tests,
     is_test_path,
+    line_count,
+    load_module_budgets,
     module_name,
     python_files,
     reexporting_init,
+    rule_companions,
 )
 
 _NEW_PREFIX_RE = re.compile(r"^new:\s*", re.IGNORECASE)
@@ -112,6 +117,15 @@ def _import_proposals(worktree: str, existing: list[str]) -> list[Proposal]:
     return proposals
 
 
+def _rule_proposals(worktree: str, listed: list[str]) -> list[Proposal]:
+    proposals: list[Proposal] = []
+    for path in listed:
+        for companion, reason in rule_companions(path):
+            if _exists(worktree, companion):
+                proposals.append(Proposal(companion, reason, path))
+    return proposals
+
+
 def _co_change_proposals(worktree: str, listed: list[str]) -> list[Proposal]:
     partners = co_changed(worktree, listed)
     return [Proposal(path, f"co-changed {count}x with {source}", source) for path, (count, source) in partners.items()]
@@ -140,17 +154,46 @@ def _criteria_warnings(intent: DraftIntent) -> list[str]:
     ]
 
 
+def _headroom_warnings(worktree: str, existing: list[str]) -> list[str]:
+    budgets = load_module_budgets(worktree)
+    warnings: list[str] = []
+    for path in sorted({entry for entry in existing if entry.endswith(".py")}):
+        lines = line_count(worktree, path)
+        if lines is None:
+            continue
+        if is_test_path(path):
+            if lines >= TEST_FILE_WARN_LINES:
+                warnings.append(
+                    f"{path}: {lines} lines (near the 1,000-line test cap); "
+                    "consider splitting cohesive test helpers or modules upfront"
+                )
+        elif budgets is not None:
+            default_max_lines, overrides = budgets
+            cap = overrides.get(path, default_max_lines)
+            headroom = cap - lines
+            if headroom < MIN_MODULE_HEADROOM:
+                warnings.append(
+                    f"{path}: {lines}/{cap} lines ({headroom} lines headroom, < {MIN_MODULE_HEADROOM}); "
+                    "consider declaring cohesive (new) sibling helper modules upfront"
+                )
+    return warnings
+
+
 def check_intent_scope(intent: DraftIntent, worktree: str) -> IntentScopeReport:
     listed = [entry.path for entry in intent.scope]
     existing = [path for path in listed if _exists(worktree, path)]
     missing = sorted({entry.path for entry in intent.scope if not entry.marked_new and entry.path not in existing})
-    candidates = [*_import_proposals(worktree, existing), *_co_change_proposals(worktree, listed)]
+    candidates = [
+        *_import_proposals(worktree, existing),
+        *_rule_proposals(worktree, listed),
+        *_co_change_proposals(worktree, listed),
+    ]
     payload = intent.payload or {"scope": listed, "acceptance_criteria": intent.acceptance_criteria}
     findings = check_intent_payload(payload, worktree)
     return IntentScopeReport(
         missing=missing,
         proposed=_merge(candidates, set(listed)),
-        warnings=[*_criteria_warnings(intent), *findings.warnings],
+        warnings=[*_criteria_warnings(intent), *findings.warnings, *_headroom_warnings(worktree, existing)],
         violations=findings.violations,
     )
 

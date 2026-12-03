@@ -6,7 +6,6 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
-from unittest.mock import patch
 
 import pytest
 from sandbox_executor.flow import (
@@ -59,9 +58,14 @@ def _after_stage_1(
 
 
 @contextmanager
-def _kill_stage2_at(attr: str) -> Iterator[None]:
+def _kill_stage2_at(attr: str, monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     """Simulate a kill inside Stage 2 by raising KeyboardInterrupt when ``stages.plan.<attr>`` is called."""
-    with patch(f"sandbox_executor.flow.stages.plan.{attr}", side_effect=KeyboardInterrupt("simulated kill")):
+
+    def _kill(*_args: Any, **_kwargs: Any) -> Any:
+        raise KeyboardInterrupt("simulated kill")
+
+    with monkeypatch.context() as mp:
+        mp.setattr(f"sandbox_executor.flow.stages.plan.{attr}", _kill)
         yield
 
 
@@ -103,7 +107,7 @@ class _KillInsidePlannerAgents(FakeRoleAgents):
 class TestKillWindowResume:
     """Acceptance criterion 1 & 2: each Stage 2 kill window resumes cleanly from plan without duplicate branches."""
 
-    def test_w3_kill_after_push_resumes_and_adopts_pushed_plan_branch(self, flow_repos, tmp_path):
+    def test_w3_kill_after_push_resumes_and_adopts_pushed_plan_branch(self, flow_repos, tmp_path, monkeypatch):
         host, origin = flow_repos
         cp_path = tmp_path / "checkpoint.json"
         first_agents = FakeRoleAgents(tmp_path, origin, clock_offset=0)
@@ -111,7 +115,7 @@ class TestKillWindowResume:
 
         with (
             stage4_halts_at_consensus(),
-            _kill_stage2_at("_fetch_branch_prefix_error"),
+            _kill_stage2_at("_fetch_branch_prefix_error", monkeypatch),
             pytest.raises(KeyboardInterrupt),
         ):
             PipelineEngine(first_ctx, checkpoint_path=str(cp_path)).run()
@@ -378,15 +382,18 @@ class TestRecordPlanBranchBeforePush:
         assert "plan" not in recorded_cp.completed_stages
         assert ctx.plan_branch is None
 
-    def test_save_error_fails_stage2_before_push_and_next_run_adopts_without_planner(self, stage_start, tmp_path):
+    def test_save_error_fails_stage2_before_push_and_next_run_adopts_without_planner(
+        self, stage_start, tmp_path, monkeypatch
+    ):
         cp_path = tmp_path / "checkpoint.json"
         host, origin, ctx = _after_stage_1(stage_start, checkpoint_path=cp_path)
         agents = ctx.dispatcher
 
-        with patch(
-            "sandbox_executor.flow.stages.plan_resume.save_checkpoint",
-            side_effect=OSError("disk full"),
-        ):
+        def _disk_full(*_args: Any, **_kwargs: Any) -> Any:
+            raise OSError("disk full")
+
+        with monkeypatch.context() as mp:
+            mp.setattr("sandbox_executor.flow.stages.plan_resume.save_checkpoint", _disk_full)
             res = run_plan_stage(ctx)
 
         assert res.status == StageStatus.FAILED

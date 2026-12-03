@@ -3,9 +3,7 @@
 from __future__ import annotations
 
 import argparse
-import io
 import re
-from unittest.mock import patch
 
 import pytest
 from sandbox_executor import cli, naming
@@ -182,18 +180,19 @@ def test_every_real_ledger_id_parses_and_old_ids_classify_as_legacy():
             assert parsed.generation in (GENERATION_LEGACY_HEX, GENERATION_LEGACY_LABELS), identifier
 
 
-def test_doctor_rejects_a_runner_without_a_ticker():
+def test_doctor_rejects_a_runner_without_a_ticker(monkeypatch, capsys):
     args = argparse.Namespace(agent="codex", model="gpt-5-codex", json=False, timeout=1, target_worktree=".")
-    err = io.StringIO()
-    with (
-        patch.object(cli_doctor, "report_budgets_and_envelope", return_value=0),
-        patch.object(cli_doctor, "run_preflight_probe", side_effect=AssertionError("probe must not run")),
-        patch("sys.stderr", err),
-    ):
-        code = cli.run_doctor(args)
+
+    def refuse_probe(*_args, **_kwargs):
+        raise AssertionError("probe must not run")
+
+    monkeypatch.setattr(cli_doctor, "report_budgets_and_envelope", lambda *_args, **_kwargs: 0)
+    monkeypatch.setattr(cli_doctor, "run_preflight_probe", refuse_probe)
+    code = cli.run_doctor(args)
+    err = capsys.readouterr().err
     assert code == 1
-    assert "codex-agent" in err.getvalue()
-    assert "ticker" in err.getvalue()
+    assert "codex-agent" in err
+    assert "ticker" in err
 
 
 def test_intent_open_rejects_a_runner_without_a_ticker_before_any_branch(tmp_path):

@@ -5,8 +5,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 from typing import Any
-from unittest.mock import MagicMock, patch
 
+import pytest
 from sandbox_executor.flow import FlowContext, FlowStage, StageResult, StageStatus
 from sandbox_executor.flow.github.ci_reverify import approved_head_of
 from sandbox_executor.flow.review.approval_gates import (
@@ -198,7 +198,9 @@ def test_only_failed_runs_are_named_never_pending_or_cancelled_ones() -> None:
     assert [run["name"] for run in failed_runs_of({"runs": runs})] == ["unit", "e2e"]
 
 
-def test_stage4_after_a_consensus_withdrawal_starts_at_iteration_one_with_the_full_budget(tmp_path: Path) -> None:
+def test_stage4_after_a_consensus_withdrawal_starts_at_iteration_one_with_the_full_budget(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     (tmp_path / "holon-knowledge" / "ledger").mkdir(parents=True)
     ctx = FlowContext(repo_dir=str(tmp_path), execution_branch=BRANCH, max_review_iterations=6, token_reduce=False)
     ctx.review_iterations_done = 4
@@ -208,16 +210,23 @@ def test_stage4_after_a_consensus_withdrawal_starts_at_iteration_one_with_the_fu
     record = {"head_sha": MERGED, "runs": [{"run_id": "9", "name": "unit", "conclusion": "failure"}]}
     withdraw_consensus(ctx, record, WithdrawalSeams(lister=lambda _pr: [], poster=lambda _t, _b: True))
 
-    loop = MagicMock(return_value={"consensus": {"approved": True}, "total_iterations": 1})
-    with patch("sandbox_executor.flow.review.loop.run_review_loop", loop):
-        _run_engine_review_loop(ctx)
+    recorded: dict[str, Any] = {}
 
-    assert loop.call_args.kwargs["first_iteration"] == 1
-    assert loop.call_args.kwargs["max_iterations"] == 6
+    def fake_loop(*_args: Any, **kwargs: Any) -> dict[str, Any]:
+        recorded.update(kwargs)
+        return {"consensus": {"approved": True}, "total_iterations": 1}
+
+    monkeypatch.setattr("sandbox_executor.flow.review.loop.run_review_loop", fake_loop)
+    _run_engine_review_loop(ctx)
+
+    assert recorded["first_iteration"] == 1
+    assert recorded["max_iterations"] == 6
     assert ctx.review_iterations_done == 1
 
 
-def test_a_merged_head_failure_marks_only_the_pipeline_gate_red(tmp_path: Path) -> None:
+def test_a_merged_head_failure_marks_only_the_pipeline_gate_red(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     ctx = _ctx(tmp_path)
     record_diff_gate(ctx, DiffGate(True, APPROVED, "pf2:x", "main"))
     record_pipeline_gate(ctx, PipelineGate(APPROVED, "green"))
@@ -226,9 +235,11 @@ def test_a_merged_head_failure_marks_only_the_pipeline_gate_red(tmp_path: Path) 
     assert ctx.stage_results["review"].payload["consensus"]["approved"] is False
     assert pipeline_gate_of(ctx) == PipelineGate(MERGED, "red", ("12",), source="merged_head")
     assert diff_gate_of(ctx) == DiffGate(True, APPROVED, "pf2:x", "main")
-    with patch("sandbox_executor.flow.review.approval_gates.approval_fingerprint_of", return_value="pf2:x"):
-        assert diff_gate_holds(ctx, str(tmp_path), MERGED) is True  # Same PR-own change on the merged head.
-        assert approved(ctx, str(tmp_path), MERGED) is False
+    monkeypatch.setattr(
+        "sandbox_executor.flow.review.approval_gates.approval_fingerprint_of", lambda *_args, **_kwargs: "pf2:x"
+    )
+    assert diff_gate_holds(ctx, str(tmp_path), MERGED) is True
+    assert approved(ctx, str(tmp_path), MERGED) is False
 
 
 def test_a_changed_pr_withdrawal_leaves_the_pipeline_gate(tmp_path: Path) -> None:

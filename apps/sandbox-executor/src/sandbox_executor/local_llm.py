@@ -9,7 +9,7 @@ import urllib.error
 import urllib.request
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
-from typing import Any, NotRequired, TypedDict
+from typing import Any, NoReturn, NotRequired, TypedDict
 from urllib.parse import urlsplit, urlunsplit
 
 from sandbox_executor.redaction import starts_with_url_authority, trusted_url_authority, url_userinfo_end
@@ -686,7 +686,7 @@ class GatewayHealth:
 
 
 class _RefuseRedirects(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: PLR0913
+    def redirect_request(self, req, fp, code, msg, headers, newurl) -> NoReturn:  # noqa: PLR0913
         raise urllib.error.HTTPError(req.full_url, code, "redirect refused by health probe", headers, fp)
 
 

@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+from sandbox_executor.benchmark.held_out_suite import HELD_OUT_TASKS as HELD_OUT_TASKS
+from sandbox_executor.benchmark.held_out_suite import evaluate_held_out_task as evaluate_held_out_task
+from sandbox_executor.benchmark.held_out_suite import run_held_out_suite as run_held_out_suite
 from sandbox_executor.benchmark.pass_at_1 import METRIC_NAME as METRIC_NAME
 from sandbox_executor.benchmark.pass_at_1 import REPORT_SCHEMA_VERSION as REPORT_SCHEMA_VERSION
 from sandbox_executor.benchmark.pass_at_1 import BenchmarkTask as BenchmarkTask
@@ -16,6 +19,7 @@ from sandbox_executor.benchmark.pass_at_1 import utc_now as utc_now
 from sandbox_executor.benchmark.pass_at_1 import write_report as write_report
 
 __all__ = [
+    "HELD_OUT_TASKS",
     "METRIC_NAME",
     "REPORT_SCHEMA_VERSION",
     "BenchmarkTask",
@@ -23,9 +27,11 @@ __all__ = [
     "Evaluator",
     "PassAtOneReport",
     "TaskResult",
+    "evaluate_held_out_task",
     "report_from_json",
     "report_to_dict",
     "report_to_json",
+    "run_held_out_suite",
     "run_pass_at_1",
     "score_task",
     "utc_now",

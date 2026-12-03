@@ -413,3 +413,135 @@ def test_no_step_down_when_the_review_cannot_be_retried(tmp_path, loop_fields, c
     assert ctx.model == "claude-opus-5-5"
     assert "model_step_downs" not in res.payload
     assert res.payload["quota_park"]["exhausted_model"] == "claude-opus-5-5"
+
+
+def test_dirty_mergeability_fails_closed_with_verdicts_and_direct_log(tmp_path):
+    ctx = FlowContext(
+        repo_dir=str(tmp_path),
+        execution_branch="I-1-x/P-2-a-b/E-3-a-b/_",
+        intent_data={"target_branch": "release"},
+        token_reduce=False,
+    )
+    loop_res = {
+        "consensus": {"approved": True, "status": "approved"},
+        "mergeability": {"is_dirty": True, "merge_state_status": "DIRTY", "mergeable": "CONFLICTING"},
+        "reviewers": [{"agent": "r1", "status": "COMPLETED", "verdict": "APPROVED"}],
+    }
+
+    res = _approved_stage(ctx, loop_res)
+
+    assert res.status == StageStatus.FAILED
+    assert res.error is not None
+    assert "[CRITICAL: CI SIGNAL SUPPRESSED]" in res.error
+    assert "against release" in res.error
+    assert "Final verdicts:" in res.error
+    assert any("[CRITICAL: CI SIGNAL SUPPRESSED]" in log for log in ctx.logs)
+    assert not any("Stage 4 failed:" in log for log in ctx.logs)
+
+
+def test_missing_ref_mergeability_fails_closed_with_unresolved_ref_and_target(tmp_path):
+    ctx = FlowContext(
+        repo_dir=str(tmp_path),
+        execution_branch="I-1-x/P-2-a-b/E-3-a-b/_",
+        intent_data={"target_branch": "main"},
+        token_reduce=False,
+    )
+    loop_res = {
+        "consensus": {"approved": False, "status": "failed"},
+        "mergeability": {
+            "is_dirty": False,
+            "merge_state_status": "MISSING_REF",
+            "mergeable": "UNKNOWN",
+            "diagnostics": {"missing_ref": "origin/missing-branch"},
+        },
+        "reviewers": [],
+    }
+
+    res = _approved_stage(ctx, loop_res)
+
+    assert res.status == StageStatus.FAILED
+    assert res.error is not None
+    assert "origin/missing-branch" in res.error
+    assert "against main" in res.error
+    assert "mergeStateStatus=MISSING_REF" in res.error
+    assert any("Review halted:" in log for log in ctx.logs)
+    assert not any("Stage 4 failed:" in log for log in ctx.logs)
+
+
+def test_no_convergence_fails_closed_with_iterations_and_rejection_reason(tmp_path):
+    ctx = FlowContext(repo_dir=str(tmp_path), execution_branch="I-1-x/P-2-a-b/E-3-a-b/_", token_reduce=False)
+    loop_res = {
+        "consensus": {"approved": False, "status": "rejected", "iterations": 3},
+        "mergeability": {"is_dirty": False},
+        "no_convergence": True,
+        "reviewers": [{"agent": "r1", "status": "COMPLETED", "verdict": "CHANGES_REQUESTED"}],
+    }
+
+    res = _approved_stage(ctx, loop_res)
+
+    assert res.status == StageStatus.FAILED
+    assert res.error is not None
+    assert "after 3 iteration(s)" in res.error
+    assert "rejected: no-convergence" in res.error
+    assert "Final verdicts:" in res.error
+
+
+def test_consensus_blockers_with_routed_ci_failure_preserves_ci_and_blockers(tmp_path):
+    ctx = FlowContext(repo_dir=str(tmp_path), execution_branch="I-1-x/P-2-a-b/E-3-a-b/_", token_reduce=False)
+    ctx.review_state["ci_routing"] = {
+        "last": {"head_sha": "abc123", "classification": "noise_infra", "reruns": 1},
+    }
+    loop_res = {
+        "consensus": {"approved": False, "status": "blocked", "target_commit": "abc123"},
+        "mergeability": {"is_dirty": False},
+        "ci_checks": {"all_passed": False, "checks": [{"name": "unit-tests", "bucket": "fail", "state": "FAILURE"}]},
+        "consensus_blockers": ["ci_gate: unit-tests"],
+        "reviewers": [{"agent": "r1", "status": "COMPLETED", "verdict": "APPROVED"}],
+    }
+
+    res = _approved_stage(ctx, loop_res)
+
+    assert res.status == StageStatus.FAILED
+    assert res.error is not None
+    assert "CI noise (runner failure) still red after 1 rerun: unit-tests." in res.error
+    assert "Autonomous review blocked: consensus withheld by ci_gate: unit-tests" in res.error
+
+
+def test_diff_summary_sums_non_metadata_numstat_and_excludes_metadata_paths(tmp_path):
+    ctx = FlowContext(
+        repo_dir=str(tmp_path),
+        plan_branch="I-1-x/P-2-a-b/_",
+        execution_branch="I-1-x/P-2-a-b/E-3-a-b/_",
+        token_reduce=False,
+    )
+    numstat = (
+        "10\t2\tapps/sandbox-executor/src/sandbox_executor/flow/stages/review.py\n"
+        "5\t1\tapps/sandbox-executor/tests/flow/stages/test_review.py\n"
+        "40\t3\texecutions/E-123.md\n"
+        "12\t0\tholon-knowledge/ledger/executions.jsonl\n"
+    )
+
+    def fake_git(args: list[str], **_kwargs: Any) -> MagicMock:
+        if args[:2] == ["diff", "--numstat"]:
+            return MagicMock(returncode=0, stdout=numstat)
+        return MagicMock(returncode=0, stdout="true\n")
+
+    loop_res = {
+        "consensus": {"approved": True, "status": "approved"},
+        "mergeability": {"is_dirty": False},
+        "reviewers": [{"status": "COMPLETED", "verdict": "APPROVED"}],
+    }
+    with (
+        patch("sandbox_executor.flow.stages.review.run_git", side_effect=fake_git),
+        patch("sandbox_executor.flow.stages.review.qualify_branch_revision", side_effect=lambda _d, b, **_kw: b),
+        patch("sandbox_executor.flow.stages.review.at_stage_boundary", return_value=None),
+        patch("sandbox_executor.flow.stages.review._checkout_execution_branch", return_value=None),
+        patch("sandbox_executor.flow.review.loop.run_review_loop", return_value=loop_res),
+    ):
+        res = run_review_stage(ctx)
+
+    assert res.payload["review_package"]["diff_summary"] == {
+        "files_changed": 2,
+        "insertions": 15,
+        "deletions": 3,
+    }

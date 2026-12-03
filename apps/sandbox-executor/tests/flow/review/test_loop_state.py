@@ -5,24 +5,24 @@ from typing import Any
 
 from sandbox_executor.flow.github.ci_wait import CiWaitResult
 from sandbox_executor.flow.review.loop import (
-    ConsensusMetadata,
-    LoopResultInputs,
-    build_consensus_data,
-    build_iteration_action_record,
-    build_loop_result,
+    _build_consensus_data,
+    _build_iteration_action_record,
+    _build_loop_result,
+    _ConsensusMetadata,
+    _LoopResultInputs,
 )
 from sandbox_executor.flow.review.loop_state import (
-    ReviewLoopState,
-    advance_convergence_streak,
-    apply_diff_verdict,
-    apply_mergeability,
-    apply_post_error,
-    apply_resolver_outcome,
-    build_halt_reasons,
-    build_post_facts,
-    collect_iteration_findings,
-    evaluate_iteration_exit,
-    format_missing_ref_note,
+    _advance_convergence_streak,
+    _apply_diff_verdict,
+    _apply_mergeability,
+    _apply_post_error,
+    _apply_resolver_outcome,
+    _build_halt_reasons,
+    _build_post_facts,
+    _collect_iteration_findings,
+    _evaluate_iteration_exit,
+    _format_missing_ref_note,
+    _ReviewLoopState,
 )
 from sandbox_executor.resolver_evidence import OPEN
 from sandbox_executor.review_ensemble import (
@@ -118,7 +118,7 @@ def _reviewer_result(
 
 
 def test_review_loop_state_create_and_properties():
-    state = ReviewLoopState.create(3, 5, tests_failed=True, review_target="feat/x", target_branch="develop")
+    state = _ReviewLoopState.create(3, 5, tests_failed=True, review_target="feat/x", target_branch="develop")
     assert state.first_label == 3
     assert state.last_label == 7
     assert state.budget == 5
@@ -140,21 +140,21 @@ def test_review_loop_state_create_and_properties():
 
 
 def test_apply_diff_verdict_empty_unverified_and_verified():
-    state_empty = ReviewLoopState.create(1, 3, False)
-    empty_out = apply_diff_verdict(state_empty, DiffVerdict.EMPTY, "0 files changed", "feat/empty")
+    state_empty = _ReviewLoopState.create(1, 3, False)
+    empty_out = _apply_diff_verdict(state_empty, DiffVerdict.EMPTY, "0 files changed", "feat/empty")
     assert empty_out.immediate_refusal is not None
     assert "feat/empty" in empty_out.immediate_refusal
     assert state_empty.consensus_reached is False
 
-    state_unverified = ReviewLoopState.create(1, 3, False)
-    unv_out = apply_diff_verdict(state_unverified, DiffVerdict.UNVERIFIED, "git error", "feat/unv")
+    state_unverified = _ReviewLoopState.create(1, 3, False)
+    unv_out = _apply_diff_verdict(state_unverified, DiffVerdict.UNVERIFIED, "git error", "feat/unv")
     assert unv_out.immediate_refusal is None
     assert state_unverified.pr_allowed is False
     assert state_unverified.pr_refusal_error is not None
     assert state_unverified.pr_res == {"success": False, "skipped": True, "reason": "diff_unverified"}
 
-    state_ok = ReviewLoopState.create(1, 3, False)
-    ok_out = apply_diff_verdict(state_ok, DiffVerdict.VERIFIED, "2 files changed", "feat/ok")
+    state_ok = _ReviewLoopState.create(1, 3, False)
+    ok_out = _apply_diff_verdict(state_ok, DiffVerdict.VERIFIED, "2 files changed", "feat/ok")
     assert ok_out.immediate_refusal is None
     assert state_ok.pr_allowed is True
     assert state_ok.pr_refusal_error is None
@@ -162,31 +162,31 @@ def test_apply_diff_verdict_empty_unverified_and_verified():
 
 def test_apply_mergeability_and_missing_ref_note():
     target = ReviewTarget(raw="feat/a", head_sha="aaa111", base_branch="main", head_branch="feat/a")
-    state = ReviewLoopState.create(1, 3, False, review_target="feat/a", target_branch="main")
+    state = _ReviewLoopState.create(1, 3, False, review_target="feat/a", target_branch="main")
 
-    apply_mergeability(state, target, {"merge_state_status": "CLEAN"}, is_dirty=False, sync_err=None)
+    _apply_mergeability(state, target, {"merge_state_status": "CLEAN"}, is_dirty=False, sync_err=None)
     assert state.resolved_target == target
     assert state.is_dirty is False
     assert state.missing_ref is False
     assert state.mergeability_note is None
     assert state.infra_error is None
 
-    apply_mergeability(state, target, {"merge_state_status": "DIRTY"}, is_dirty=True, sync_err="sync failed")
+    _apply_mergeability(state, target, {"merge_state_status": "DIRTY"}, is_dirty=True, sync_err="sync failed")
     assert state.is_dirty is True
     assert state.infra_error == "sync failed"
 
-    apply_mergeability(state, target, {"merge_state_status": "CLEAN"}, is_dirty=False, sync_err=None)
+    _apply_mergeability(state, target, {"merge_state_status": "CLEAN"}, is_dirty=False, sync_err=None)
     assert state.infra_error == "sync failed"
 
     missing = {"merge_state_status": "MISSING_REF", "diagnostics": {"missing_ref": "origin/ghost"}}
-    apply_mergeability(state, target, missing, is_dirty=False, sync_err=None)
+    _apply_mergeability(state, target, missing, is_dirty=False, sync_err=None)
     assert state.missing_ref is True
-    assert state.mergeability_note == format_missing_ref_note(missing, "feat/a", "main")
+    assert state.mergeability_note == _format_missing_ref_note(missing, "feat/a", "main")
     assert "origin/ghost" in (state.mergeability_note or "")
 
 
 def test_collect_iteration_findings_and_action_record():
-    state = ReviewLoopState.create(1, 3, False, review_target="feat/a")
+    state = _ReviewLoopState.create(1, 3, False, review_target="feat/a")
     state.iteration = 2
     state.is_dirty = True
     state.missing_ref = True
@@ -202,7 +202,7 @@ def test_collect_iteration_findings_and_action_record():
         )
     ]
 
-    collected = collect_iteration_findings(state, ci_finding=True)
+    collected = _collect_iteration_findings(state, ci_finding=True)
     assert collected.infra_ids == ["FIND-DIRTY-002", "FIND-REF-002", "FIND-CI-002"]
     assert collected.finding_ids[:3] == ["FIND-DIRTY-002", "FIND-REF-002", "FIND-CI-002"]
     assert len(collected.finding_ids) == 5
@@ -210,7 +210,7 @@ def test_collect_iteration_findings_and_action_record():
     assert "ref missing" in collected.findings_context
 
     state.ensemble_verdict = ConsensusVerdict.CHANGES_REQUESTED
-    record = build_iteration_action_record(state, "feat/a", collected.findings_context, "ACT-REV-1", "REV-ITR-2-1")
+    record = _build_iteration_action_record(state, "feat/a", collected.findings_context, "ACT-REV-1", "REV-ITR-2-1")
     assert record["action_id"] == "ACT-REV-1"
     assert record["execution_id"] == "REV-ITR-2-1"
     assert record["outcome"] == "failure"
@@ -219,12 +219,12 @@ def test_collect_iteration_findings_and_action_record():
     assert record["review_finding_ids"] == collected.finding_ids
     assert record["error_context"] is not None
 
-    clean_state = ReviewLoopState.create(1, 3, False, review_target="feat/clean")
+    clean_state = _ReviewLoopState.create(1, 3, False, review_target="feat/clean")
     clean_state.iteration = 1
     clean_state.ensemble_verdict = ConsensusVerdict.APPROVED
-    clean_collected = collect_iteration_findings(clean_state, ci_finding=False)
+    clean_collected = _collect_iteration_findings(clean_state, ci_finding=False)
     assert clean_collected.severity == "clean"
-    clean_record = build_iteration_action_record(
+    clean_record = _build_iteration_action_record(
         clean_state, "feat/clean", clean_collected.findings_context, "ACT-REV-2", "REV-ITR-1-2"
     )
     assert clean_record["outcome"] == "success"
@@ -236,37 +236,37 @@ def test_collect_iteration_findings_and_action_record():
 def test_evaluate_iteration_exit_fail_closed_and_approval():
     timer = _FakeTimer()
 
-    s_ref = ReviewLoopState.create(1, 3, False)
+    s_ref = _ReviewLoopState.create(1, 3, False)
     s_ref.iteration = 1
     s_ref.missing_ref = True
     s_ref.tests_not_measured = True
     s_ref.ensemble_verdict = ConsensusVerdict.APPROVED
-    out_ref = evaluate_iteration_exit(s_ref, True, timer, True)
+    out_ref = _evaluate_iteration_exit(s_ref, True, timer, True)
     assert out_ref.should_break is True
     assert "mergeability" in out_ref.log_message
 
-    s_unmeasured = ReviewLoopState.create(1, 3, False)
+    s_unmeasured = _ReviewLoopState.create(1, 3, False)
     s_unmeasured.iteration = 1
     s_unmeasured.tests_not_measured = True
     s_unmeasured.ensemble_verdict = ConsensusVerdict.APPROVED
-    out_unmeasured = evaluate_iteration_exit(s_unmeasured, False, timer, False)
+    out_unmeasured = _evaluate_iteration_exit(s_unmeasured, False, timer, False)
     assert out_unmeasured.should_break is True
     assert "test results not measured" in out_unmeasured.log_message
 
-    s_carried = ReviewLoopState.create(1, 3, False)
+    s_carried = _ReviewLoopState.create(1, 3, False)
     s_carried.iteration = 1
     s_carried.ensemble_verdict = ConsensusVerdict.APPROVED
     s_carried.carried_rows = [_finding_row("FIND-009")]
-    out_carried = evaluate_iteration_exit(s_carried, False, timer, False)
+    out_carried = _evaluate_iteration_exit(s_carried, False, timer, False)
     assert out_carried.should_break is True
     assert s_carried.ensemble_verdict is ConsensusVerdict.CHANGES_REQUESTED
     assert s_carried.carried_block in s_carried.blockers
     assert s_carried.consensus_reached is False
 
-    s_approved = ReviewLoopState.create(1, 3, False)
+    s_approved = _ReviewLoopState.create(1, 3, False)
     s_approved.iteration = 1
     s_approved.ensemble_verdict = ConsensusVerdict.APPROVED
-    out_approved = evaluate_iteration_exit(s_approved, False, timer, False)
+    out_approved = _evaluate_iteration_exit(s_approved, False, timer, False)
     assert out_approved.should_break is True
     assert out_approved.clear_scope_paths is True
     assert s_approved.consensus_reached is True
@@ -275,10 +275,10 @@ def test_evaluate_iteration_exit_fail_closed_and_approval():
 def test_evaluate_iteration_exit_budget_dry_run_and_verdict():
     timer = _FakeTimer()
 
-    s_breach = ReviewLoopState.create(1, 3, False)
+    s_breach = _ReviewLoopState.create(1, 3, False)
     s_breach.iteration = 2
     s_breach.ensemble_verdict = ConsensusVerdict.CHANGES_REQUESTED
-    out_breach = evaluate_iteration_exit(s_breach, True, timer, False)
+    out_breach = _evaluate_iteration_exit(s_breach, True, timer, False)
     assert out_breach.should_break is True
     assert s_breach.budget_breach == {
         "stage": "review",
@@ -288,48 +288,48 @@ def test_evaluate_iteration_exit_budget_dry_run_and_verdict():
         "iteration": 2,
     }
 
-    s_dry = ReviewLoopState.create(1, 3, False)
+    s_dry = _ReviewLoopState.create(1, 3, False)
     s_dry.iteration = 1
     s_dry.ensemble_verdict = ConsensusVerdict.CHANGES_REQUESTED
-    out_dry = evaluate_iteration_exit(s_dry, False, timer, True)
+    out_dry = _evaluate_iteration_exit(s_dry, False, timer, True)
     assert out_dry.should_break is True
     assert "Dry run" in out_dry.log_message
 
-    s_failed = ReviewLoopState.create(1, 3, False)
+    s_failed = _ReviewLoopState.create(1, 3, False)
     s_failed.iteration = 1
     s_failed.ensemble_verdict = ConsensusVerdict.FAILED
-    out_failed = evaluate_iteration_exit(s_failed, False, timer, False)
+    out_failed = _evaluate_iteration_exit(s_failed, False, timer, False)
     assert out_failed.should_break is True
     assert "FAILED" in out_failed.log_message
 
-    s_continue = ReviewLoopState.create(1, 3, False)
+    s_continue = _ReviewLoopState.create(1, 3, False)
     s_continue.iteration = 1
     s_continue.ensemble_verdict = ConsensusVerdict.CHANGES_REQUESTED
-    out_continue = evaluate_iteration_exit(s_continue, False, timer, False)
+    out_continue = _evaluate_iteration_exit(s_continue, False, timer, False)
     assert out_continue.should_break is False
 
 
 def test_advance_convergence_streak_triggers_and_resets():
     row_a = _finding_row("FIND-001", summary="Issue A")
     row_b = _finding_row("FIND-002", summary="Issue B")
-    state = ReviewLoopState.create(1, 5, False)
+    state = _ReviewLoopState.create(1, 5, False)
     state.resolved_target = ReviewTarget(raw="feat/a", head_sha="sha1", base_branch="main", head_branch="feat/a")
     state.pending_dispositions = (_disposition(row_a, "applied"),)
 
-    assert advance_convergence_streak(state, [row_a]) is False
+    assert _advance_convergence_streak(state, [row_a]) is False
     assert state.unchanged_streak == 1
-    assert advance_convergence_streak(state, [row_a]) is False
+    assert _advance_convergence_streak(state, [row_a]) is False
     assert state.unchanged_streak == 2
 
     state.resolved_target = ReviewTarget(raw="feat/a", head_sha="sha2", base_branch="main", head_branch="feat/a")
-    assert advance_convergence_streak(state, [row_a]) is False
+    assert _advance_convergence_streak(state, [row_a]) is False
     assert state.unchanged_streak == 1
 
-    assert advance_convergence_streak(state, [row_b]) is False
+    assert _advance_convergence_streak(state, [row_b]) is False
     assert state.unchanged_streak == 1
-    assert advance_convergence_streak(state, [row_b]) is False
+    assert _advance_convergence_streak(state, [row_b]) is False
     assert state.unchanged_streak == 2
-    assert advance_convergence_streak(state, [row_b]) is True
+    assert _advance_convergence_streak(state, [row_b]) is True
     assert state.no_convergence is True
     assert state.pending_dispositions == ()
 
@@ -337,7 +337,7 @@ def test_advance_convergence_streak_triggers_and_resets():
 def test_apply_resolver_outcome_buffers_flushes_and_advances_head():
     row_a = _finding_row("FIND-001", summary="Fix A")
     row_b = _finding_row("FIND-002", summary="Open B")
-    state = ReviewLoopState.create(1, 3, False)
+    state = _ReviewLoopState.create(1, 3, False)
     state.iteration = 1
     state.resolved_target = ReviewTarget(raw="feat/a", head_sha="sha1", base_branch="main", head_branch="feat/a")
     state.ci_wait = CiWaitResult(exhausted=True, waited_seconds=10.0, budget_seconds=60.0, pending_checks=("ci",))
@@ -347,7 +347,7 @@ def test_apply_resolver_outcome_buffers_flushes_and_advances_head():
         head_sha="sha1",
         pushed=False,
     )
-    t1 = apply_resolver_outcome(state, outcome_unpushed, [row_a, row_b], "sha1")
+    t1 = _apply_resolver_outcome(state, outcome_unpushed, [row_a, row_b], "sha1")
     assert t1.to_record == ()
     assert t1.pushed_head is None
     assert len(state.pending_dispositions) == 1
@@ -356,7 +356,7 @@ def test_apply_resolver_outcome_buffers_flushes_and_advances_head():
 
     state.iteration = 2
     outcome_pushed = _FakeResolverOutcome(dispositions=(), head_sha="sha2", pushed=True)
-    t2 = apply_resolver_outcome(state, outcome_pushed, [row_a, row_b], "sha1")
+    t2 = _apply_resolver_outcome(state, outcome_pushed, [row_a, row_b], "sha1")
     assert len(t2.to_record) == 1
     assert t2.to_record[0].commit_sha == "sha2"
     assert state.pending_dispositions == ()
@@ -365,40 +365,40 @@ def test_apply_resolver_outcome_buffers_flushes_and_advances_head():
     assert state.ci_wait is None
     assert [r.id for r in state.carried_rows] == ["FIND-002"]
 
-    state_last = ReviewLoopState.create(1, 2, False)
+    state_last = _ReviewLoopState.create(1, 2, False)
     state_last.iteration = 2
     outcome_last = _FakeResolverOutcome(dispositions=(_disposition(row_a, "applied"),), head_sha="", pushed=False)
-    t3 = apply_resolver_outcome(state_last, outcome_last, [row_a], "sha1")
+    t3 = _apply_resolver_outcome(state_last, outcome_last, [row_a], "sha1")
     assert len(t3.to_record) == 1
     assert t3.to_record[0].commit_sha is None
     assert state_last.pending_dispositions == ()
 
 
 def test_post_facts_post_error_halt_reasons_consensus_and_loop_result():
-    state = ReviewLoopState.create(1, 3, False, review_target="feat/x")
+    state = _ReviewLoopState.create(1, 3, False, review_target="feat/x")
     state.iteration = 2
     state.consensus_reached = True
     state.ensemble_verdict = ConsensusVerdict.APPROVED
     state.reviewers = [_reviewer_result(1, ReviewerVerdict.APPROVED)]
     state.pr_res = {"pr_url": "https://example/pr/1", "pr_number": 1}
 
-    facts = build_post_facts(state, effective_dry_run=False, skip_post=False)
+    facts = _build_post_facts(state, effective_dry_run=False, skip_post=False)
     assert facts.consensus_reached is True
     assert facts.reviewer_completed is True
     assert facts.halted_early is False
     assert facts.verdict_terminal is True
 
-    approved, status, score = apply_post_error(state, None, {}, "approved")
+    approved, status, score = _apply_post_error(state, None, {}, "approved")
     assert (approved, status, score) == (True, "approved", 1.0)
 
-    approved_cg, status_cg, score_cg = apply_post_error(
+    approved_cg, status_cg, score_cg = _apply_post_error(
         state, "conflict gate: dirty", {"conflict_gate": True}, "approved"
     )
     assert (approved_cg, status_cg, score_cg) == (False, "conflict_gate", 0.0)
     assert state.consensus_reached is False
 
     state.consensus_reached = True
-    approved_pf, status_pf, score_pf = apply_post_error(state, "network timeout", {}, "approved")
+    approved_pf, status_pf, score_pf = _apply_post_error(state, "network timeout", {}, "approved")
     assert (approved_pf, status_pf, score_pf) == (False, "post_failed", 0.0)
 
     state.pr_refusal_error = "empty diff"
@@ -407,7 +407,7 @@ def test_post_facts_post_error_halt_reasons_consensus_and_loop_result():
     state.carried_block = "1 finding open"
     state.tests_not_measured = True
     state.reviewers = [_reviewer_result(1, ReviewerVerdict.CHANGES_REQUESTED)]
-    reasons_cg = build_halt_reasons(state, "conflict gate: dirty", "conflict_gate")
+    reasons_cg = _build_halt_reasons(state, "conflict gate: dirty", "conflict_gate")
     assert any("empty diff" in r for r in reasons_cg)
     assert "resolver failed: crash" in reasons_cg
     assert "blocked on: baseline red" in reasons_cg
@@ -416,12 +416,12 @@ def test_post_facts_post_error_halt_reasons_consensus_and_loop_result():
     assert "test results not measured" in reasons_cg
     assert any(r.startswith("not approved:") for r in reasons_cg)
 
-    reasons_pf = build_halt_reasons(state, "network timeout", "post_failed")
+    reasons_pf = _build_halt_reasons(state, "network timeout", "post_failed")
     assert "consensus post failed" in reasons_pf
 
-    consensus_data = build_consensus_data(
+    consensus_data = _build_consensus_data(
         state,
-        ConsensusMetadata(
+        _ConsensusMetadata(
             agent="codex",
             model="m",
             ensemble_size=1,
@@ -436,9 +436,9 @@ def test_post_facts_post_error_halt_reasons_consensus_and_loop_result():
     assert consensus_data["pr_number"] == 1
 
     remaining = [_finding_row("FIND-010")]
-    dry_res = build_loop_result(
+    dry_res = _build_loop_result(
         state,
-        LoopResultInputs(
+        _LoopResultInputs(
             review_target="feat/x",
             consensus_status="post_failed",
             approval_score=0.0,
@@ -455,9 +455,9 @@ def test_post_facts_post_error_halt_reasons_consensus_and_loop_result():
     assert dry_res["error"] == "empty diff"
 
     state.pr_refusal_error = None
-    live_res: dict[str, Any] = build_loop_result(
+    live_res: dict[str, Any] = _build_loop_result(
         state,
-        LoopResultInputs(
+        _LoopResultInputs(
             review_target="feat/x",
             consensus_status="post_failed",
             approval_score=0.0,

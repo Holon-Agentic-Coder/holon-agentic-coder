@@ -1,23 +1,19 @@
 from __future__ import annotations
 
 import dataclasses
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, NamedTuple
 
 from sandbox_executor.flow.github.ci_wait import CiWaitResult
 from sandbox_executor.flow.review import carried_findings, posting, records, verdict
-from sandbox_executor.resolver_evidence import OPEN
-from sandbox_executor.review_ensemble import ConsensusVerdict, ReviewerResult, ReviewerStatus
-from sandbox_executor.review_finding_outcomes import undisposed_findings, with_commit
-from sandbox_executor.review_report import FindingDisposition, FindingRow, finding_signature
-from sandbox_executor.review_target import DiffVerdict, ReviewTarget
+from sandbox_executor.resolver_evidence import OPEN, has_stated_reason
 
-FindingSig = tuple[str, str, int | None, str]
+_FindingSig = tuple[str, str, int | None, str]
 
 
 @dataclass
-class ReviewLoopState:
+class _ReviewLoopState:
     first_label: int
     last_label: int
     budget: int
@@ -25,12 +21,12 @@ class ReviewLoopState:
     review_target: str = ""
     target_branch: str = "main"
     consensus_reached: bool = False
-    ensemble_verdict: ConsensusVerdict | None = None
+    ensemble_verdict: verdict.ConsensusVerdict | None = None
     blockers: list[str] = field(default_factory=list)
     finding_ids: list[str] = field(default_factory=list)
     severity: str = "clean"
-    reviewers: list[ReviewerResult] = field(default_factory=list)
-    resolved_target: ReviewTarget | None = None
+    reviewers: list[verdict.ReviewerResult] = field(default_factory=list)
+    resolved_target: carried_findings.ReviewTarget | None = None
     last_ci_status: dict[str, Any] = field(default_factory=dict)
     ci_wait: CiWaitResult | None = None
     tests_failed: bool = False
@@ -53,14 +49,14 @@ class ReviewLoopState:
     budget_breach: dict[str, Any] | None = None
     no_convergence: bool = False
     finding_action_ids: dict[str, str] = field(default_factory=dict)
-    recorded_disposition_keys: set[FindingSig] = field(default_factory=set)
-    rejected_history: dict[FindingSig, FindingDisposition] = field(default_factory=dict)
-    all_dispositions: list[FindingDisposition] = field(default_factory=list)
-    pending_dispositions: tuple[FindingDisposition, ...] = ()
-    open_dispositions: dict[FindingSig, FindingDisposition] = field(default_factory=dict)
-    carried_rows: list[FindingRow] = field(default_factory=list)
-    iter_findings: list[FindingRow] = field(default_factory=list)
-    prev_finding_sigs: frozenset[FindingSig] = frozenset()
+    recorded_disposition_keys: set[_FindingSig] = field(default_factory=set)
+    rejected_history: dict[_FindingSig, carried_findings.FindingDisposition] = field(default_factory=dict)
+    all_dispositions: list[carried_findings.FindingDisposition] = field(default_factory=list)
+    pending_dispositions: tuple[carried_findings.FindingDisposition, ...] = ()
+    open_dispositions: dict[_FindingSig, carried_findings.FindingDisposition] = field(default_factory=dict)
+    carried_rows: list[carried_findings.FindingRow] = field(default_factory=list)
+    iter_findings: list[carried_findings.FindingRow] = field(default_factory=list)
+    prev_finding_sigs: frozenset[_FindingSig] = frozenset()
     prev_head_sha: str = ""
     unchanged_streak: int = 0
     suppressed_ledger_records: int = 0
@@ -75,15 +71,15 @@ class ReviewLoopState:
         *,
         review_target: str = "",
         target_branch: str = "main",
-    ) -> ReviewLoopState:
+    ) -> _ReviewLoopState:
         first_label, budget = max(1, first_iteration), max(1, max_iterations)
         return cls(
-            first_label=first_label,
-            last_label=first_label + budget - 1,
-            budget=budget,
-            iteration=first_label - 1,
-            review_target=review_target,
-            target_branch=target_branch,
+            first_label,
+            first_label + budget - 1,
+            budget,
+            first_label - 1,
+            review_target,
+            target_branch,
             tests_failed=tests_failed,
         )
 
@@ -104,55 +100,69 @@ class ReviewLoopState:
         return (self.resolved_target.base_branch if self.resolved_target else None) or self.target_branch
 
 
-class DiffVerdictOutcome(NamedTuple):
+class _DiffVerdictOutcome(NamedTuple):
     immediate_refusal: str | None
     log_message: str
 
 
-class IterationFindings(NamedTuple):
+class _IterationFindings(NamedTuple):
     finding_ids: list[str]
     infra_ids: list[str]
     severity: str
     findings_context: str
 
 
-class IterationExit(NamedTuple):
+class _IterationExit(NamedTuple):
     should_break: bool
     log_message: str = ""
     clear_scope_paths: bool = False
 
 
-class ResolverTransition(NamedTuple):
-    rejected_now: list[FindingDisposition]
-    to_record: tuple[FindingDisposition, ...]
+class _ResolverTransition(NamedTuple):
+    rejected_now: list[carried_findings.FindingDisposition]
+    to_record: tuple[carried_findings.FindingDisposition, ...]
     pushed_head: str | None
 
 
-def apply_diff_verdict(
-    state: ReviewLoopState,
-    diff_verdict: DiffVerdict,
+def _undisposed_rows(
+    findings: Sequence[carried_findings.FindingRow],
+    dispositions: Iterable[carried_findings.FindingDisposition],
+) -> list[carried_findings.FindingRow]:
+    sig = carried_findings.finding_signature
+    disposed = {
+        sig(d.severity, d.path, d.line, d.summary)
+        for d in dispositions
+        if (d.disposition == "applied" and bool((d.commit_sha or "").strip()))
+        or (d.disposition == "rejected" and has_stated_reason(d.rejection_reason))
+    }
+    return [row for row in findings if sig(row.severity, row.path, row.line, row.summary) not in disposed]
+
+
+def _apply_diff_verdict(
+    state: _ReviewLoopState,
+    diff_verdict: str,
     diff_detail: str,
     review_target: str,
-) -> DiffVerdictOutcome:
-    if diff_verdict is DiffVerdict.EMPTY:
+) -> _DiffVerdictOutcome:
+    if str(diff_verdict) == "empty":
         err = f"Refusing to create or update a PR for '{review_target}': {diff_detail}."
-        return DiffVerdictOutcome(err, f"[Review Loop] {err}")
-    if diff_verdict is DiffVerdict.UNVERIFIED:
+        return _DiffVerdictOutcome(err, f"[Review Loop] {err}")
+    if str(diff_verdict) == "unverified":
         reason = f"could not verify the execution diff ({diff_detail})"
         state.pr_refusal_error = f"Refusing to create or update a PR for '{review_target}': {reason}."
         state.pr_res, state.pr_allowed = {"success": False, "skipped": True, "reason": "diff_unverified"}, False
-        return DiffVerdictOutcome(None, f"[Review Loop] Skipping PR creation: {reason}.")
-    return DiffVerdictOutcome(None, f"[Review Loop] Empty-diff guard passed for '{review_target}': {diff_detail}.")
+        return _DiffVerdictOutcome(None, f"[Review Loop] Skipping PR creation: {reason}.")
+    return _DiffVerdictOutcome(None, f"[Review Loop] Empty-diff guard passed for '{review_target}': {diff_detail}.")
 
 
-def format_missing_ref_note(mergeability: Mapping[str, Any], review_target: str, target_branch: str) -> str:
+def _format_missing_ref_note(mergeability: Mapping[str, Any], review_target: str, target_branch: str) -> str:
     ref = (mergeability.get("diagnostics") or {}).get("missing_ref") or review_target
     return f"cannot evaluate mergeability for ref {ref} against {target_branch}: ref could not be resolved to a commit."
 
 
-def apply_mergeability(
-    state: ReviewLoopState,
-    resolved_target: ReviewTarget | None,
+def _apply_mergeability(
+    state: _ReviewLoopState,
+    resolved_target: carried_findings.ReviewTarget | None,
     mergeability: dict[str, Any],
     is_dirty: bool,
     sync_err: str | None,
@@ -161,11 +171,11 @@ def apply_mergeability(
     state.infra_error = state.infra_error or sync_err
     state.missing_ref = mergeability.get("merge_state_status") == "MISSING_REF"
     state.mergeability_note = (
-        format_missing_ref_note(mergeability, state.review_target, state.target_branch) if state.missing_ref else None
+        _format_missing_ref_note(mergeability, state.review_target, state.target_branch) if state.missing_ref else None
     )
 
 
-def collect_iteration_findings(state: ReviewLoopState, ci_finding: bool) -> IterationFindings:
+def _collect_iteration_findings(state: _ReviewLoopState, ci_finding: bool) -> _IterationFindings:
     infra_flags = (
         (f"FIND-DIRTY-{state.iteration:03d}", state.is_dirty),
         (f"FIND-REF-{state.iteration:03d}", state.missing_ref),
@@ -182,22 +192,22 @@ def collect_iteration_findings(state: ReviewLoopState, ci_finding: bool) -> Iter
         finding_ids.extend(records._reviewer_finding_ids(result, state.iteration))
     parts = [p for p in (f"Findings detected: {finding_ids}", state.mergeability_note, state.infra_error) if p]
     state.finding_ids, state.severity = finding_ids, severity
-    return IterationFindings(finding_ids, infra_ids, severity, "; ".join(parts))
+    return _IterationFindings(finding_ids, infra_ids, severity, "; ".join(parts))
 
 
-def evaluate_iteration_exit(
-    state: ReviewLoopState,
+def _evaluate_iteration_exit(
+    state: _ReviewLoopState,
     iteration_breached: bool,
     iteration_timer: Any,
     effective_dry_run: bool,
-) -> IterationExit:
+) -> _IterationExit:
     if state.missing_ref:
-        result = IterationExit(
+        result = _IterationExit(
             True, "[Review Loop] Halting review loop without consensus: mergeability could not be evaluated."
         )
     elif state.tests_not_measured:
-        result = IterationExit(True, "[Review Loop] Halting review loop without consensus: test results not measured.")
-    elif state.ensemble_verdict is ConsensusVerdict.APPROVED:
+        result = _IterationExit(True, "[Review Loop] Halting review loop without consensus: test results not measured.")
+    elif state.ensemble_verdict is verdict.ConsensusVerdict.APPROVED:
         result = _evaluate_approved_exit(state)
     elif iteration_breached:
         breach = iteration_timer.breach()
@@ -208,34 +218,37 @@ def evaluate_iteration_exit(
             "elapsed_seconds": round(breach.elapsed_seconds, 3),
             "iteration": state.iteration,
         }
-        result = IterationExit(
+        result = _IterationExit(
             True, f"[Review Loop] Stopping: iteration {state.iteration} exceeded its {breach.describe()}."
         )
     elif effective_dry_run:
-        result = IterationExit(True, "[Review Loop] Dry run: no reviewer was dispatched; stopping after one iteration.")
-    elif state.ensemble_verdict is not ConsensusVerdict.CHANGES_REQUESTED:
-        v = state.ensemble_verdict or ConsensusVerdict.FAILED
-        result = IterationExit(True, f"[Review Loop] Halting review loop at iteration {state.iteration}: verdict {v}.")
+        result = _IterationExit(
+            True, "[Review Loop] Dry run: no reviewer was dispatched; stopping after one iteration."
+        )
+    elif state.ensemble_verdict is not verdict.ConsensusVerdict.CHANGES_REQUESTED:
+        v = state.ensemble_verdict or verdict.ConsensusVerdict.FAILED
+        result = _IterationExit(True, f"[Review Loop] Halting review loop at iteration {state.iteration}: verdict {v}.")
     else:
-        result = IterationExit(False)
+        result = _IterationExit(False)
     return result
 
 
-def _evaluate_approved_exit(state: ReviewLoopState) -> IterationExit:
+def _evaluate_approved_exit(state: _ReviewLoopState) -> _IterationExit:
     open_carried = carried_findings.undisposed(state.carried_rows, state.pending_dispositions)
     if open_carried:
         state.carried_block = carried_findings.carried_blocker(open_carried)
         state.blockers.append(state.carried_block)
-        state.ensemble_verdict = ConsensusVerdict.CHANGES_REQUESTED
-        return IterationExit(
+        state.ensemble_verdict = verdict.ConsensusVerdict.CHANGES_REQUESTED
+        return _IterationExit(
             True, f"[Review Loop] Consensus blocked at iteration {state.iteration}: {state.carried_block}."
         )
     state.consensus_reached = True
-    return IterationExit(True, f"[Review Loop] Consensus approval reached at iteration {state.iteration}.", True)
+    return _IterationExit(True, f"[Review Loop] Consensus approval reached at iteration {state.iteration}.", True)
 
 
-def advance_convergence_streak(state: ReviewLoopState, to_resolve: Sequence[FindingRow]) -> bool:
-    sigs = frozenset(finding_signature(f.severity, f.path, f.line, f.summary) for f in to_resolve)
+def _advance_convergence_streak(state: _ReviewLoopState, to_resolve: Sequence[carried_findings.FindingRow]) -> bool:
+    sig = carried_findings.finding_signature
+    sigs = frozenset(sig(f.severity, f.path, f.line, f.summary) for f in to_resolve)
     sha = state.reviewed_head_sha or ""
     if sigs and sigs == state.prev_finding_sigs and sha == state.prev_head_sha:
         state.unchanged_streak += 1
@@ -247,62 +260,64 @@ def advance_convergence_streak(state: ReviewLoopState, to_resolve: Sequence[Find
     return False
 
 
-def apply_resolver_outcome(
-    state: ReviewLoopState,
+def _apply_resolver_outcome(
+    state: _ReviewLoopState,
     resolver_outcome: Any,
-    to_resolve: Sequence[FindingRow],
+    to_resolve: Sequence[carried_findings.FindingRow],
     current_sha: str,
-) -> ResolverTransition:
+) -> _ResolverTransition:
+    sig = carried_findings.finding_signature
     rejected_now = [d for d in resolver_outcome.dispositions if d.disposition == "rejected"]
     applied_now = [d for d in resolver_outcome.dispositions if d.disposition == "applied"]
     state.open_dispositions.update(
-        (finding_signature(d.severity, d.path, d.line, d.summary), d)
-        for d in resolver_outcome.dispositions
-        if d.disposition == OPEN
+        (sig(d.severity, d.path, d.line, d.summary), d) for d in resolver_outcome.dispositions if d.disposition == OPEN
     )
     head_changed, to_record = bool(resolver_outcome.pushed), ()
     if applied_now or (head_changed and state.pending_dispositions):
         if head_changed or state.iteration >= state.last_label:
             commit_sha = resolver_outcome.head_sha if head_changed else None
-            to_record = tuple(with_commit((*state.pending_dispositions, *applied_now), commit_sha))
+            to_record = tuple(
+                dataclasses.replace(d, commit_sha=d.commit_sha or commit_sha or None)
+                if d.disposition == "applied"
+                else d
+                for d in (*state.pending_dispositions, *applied_now)
+            )
             state.pending_dispositions = ()
         else:
             state.pending_dispositions = (*state.pending_dispositions, *applied_now)
-    state.carried_rows = undisposed_findings(to_resolve, (*state.all_dispositions, *rejected_now, *to_record))
+    state.carried_rows = _undisposed_rows(to_resolve, (*state.all_dispositions, *rejected_now, *to_record))
     pushed_head: str | None = None
     if head_changed and state.resolved_target is not None:
         pushed_head = resolver_outcome.head_sha or f"{current_sha or '0' * 32}-iter{state.iteration}"
         state.resolved_target, state.ci_wait = dataclasses.replace(state.resolved_target, head_sha=pushed_head), None
-    return ResolverTransition(rejected_now, to_record, pushed_head)
+    return _ResolverTransition(rejected_now, to_record, pushed_head)
 
 
-def build_post_facts(state: ReviewLoopState, effective_dry_run: bool, skip_post: bool) -> posting.PostFacts:
-    halted_early = any(
-        (
-            state.resolver_error,
-            state.blocked_on,
-            state.no_convergence,
-            state.budget_breach,
-            state.missing_ref,
-            state.tests_not_measured,
-            state.carried_block,
-        )
+def _build_post_facts(state: _ReviewLoopState, effective_dry_run: bool, skip_post: bool) -> posting.PostFacts:
+    halted = (
+        state.resolver_error,
+        state.blocked_on,
+        state.no_convergence,
+        state.budget_breach,
+        state.missing_ref,
+        state.tests_not_measured,
+        state.carried_block,
     )
     return posting.PostFacts(
         dry_run=effective_dry_run,
         skip_post=skip_post,
         failed=bool(state.pr_refusal_error or state.infra_error),
-        reviewer_completed=any(r.status is ReviewerStatus.COMPLETED for r in state.reviewers),
+        reviewer_completed=any(r.status is verdict.ReviewerStatus.COMPLETED for r in state.reviewers),
         consensus_reached=state.consensus_reached,
-        halted_early=halted_early,
+        halted_early=any(halted),
         iteration=state.iteration,
         last_label=state.last_label,
         verdict_terminal=posting.is_terminal_verdict(state.ensemble_verdict, state.reviewers),
     )
 
 
-def apply_post_error(
-    state: ReviewLoopState,
+def _apply_post_error(
+    state: _ReviewLoopState,
     post_error: str | None,
     posting_res: Mapping[str, Any],
     consensus_status: str,
@@ -313,7 +328,7 @@ def apply_post_error(
     return state.consensus_reached, consensus_status, 1.0 if state.consensus_reached else 0.0
 
 
-def build_halt_reasons(state: ReviewLoopState, post_error: str | None, consensus_status: str) -> list[str]:
+def _build_halt_reasons(state: _ReviewLoopState, post_error: str | None, consensus_status: str) -> list[str]:
     reasons: list[str] = []
     if state.pr_refusal_error or state.infra_error:
         reasons.append(records._bounded_error_context(str(state.pr_refusal_error or state.infra_error)))

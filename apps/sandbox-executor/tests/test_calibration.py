@@ -366,6 +366,7 @@ def _fake_run_calibrate(calls: list[dict[str, object]]) -> object:
     return _record
 
 
+@pytest.mark.usefixtures("feature_worktree_cwd")
 def test_cli_calibrate_invocation(monkeypatch: pytest.MonkeyPatch) -> None:
     calls: list[dict[str, object]] = []
     monkeypatch.setattr("sandbox_executor.cli.run_calibrate", _fake_run_calibrate(calls))
@@ -384,6 +385,7 @@ def test_cli_calibrate_invocation(monkeypatch: pytest.MonkeyPatch) -> None:
     ]
 
 
+@pytest.mark.usefixtures("feature_worktree_cwd")
 def test_cli_calibrate_invocation_json(monkeypatch: pytest.MonkeyPatch) -> None:
     calls: list[dict[str, object]] = []
     monkeypatch.setattr("sandbox_executor.cli.run_calibrate", _fake_run_calibrate(calls))
@@ -402,6 +404,7 @@ def test_cli_calibrate_invocation_json(monkeypatch: pytest.MonkeyPatch) -> None:
     ]
 
 
+@pytest.mark.usefixtures("feature_worktree_cwd")
 def test_cli_calibrate_invocation_with_options(monkeypatch: pytest.MonkeyPatch) -> None:
     calls: list[dict[str, object]] = []
     monkeypatch.setattr("sandbox_executor.cli.run_calibrate", _fake_run_calibrate(calls))

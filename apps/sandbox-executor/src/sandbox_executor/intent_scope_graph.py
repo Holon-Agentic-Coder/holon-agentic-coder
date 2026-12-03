@@ -191,10 +191,6 @@ def rule_companions(path: str) -> list[tuple[str, str]]:
     ]
 
 
-def _is_int(value: object) -> bool:
-    return isinstance(value, int) and not isinstance(value, bool)
-
-
 def load_module_budgets(worktree: str) -> tuple[int, dict[str, int]] | None:
     budget_file = Path(worktree, MODULE_BUDGETS_PATH)
     if not budget_file.is_file():
@@ -207,9 +203,9 @@ def load_module_budgets(worktree: str) -> tuple[int, dict[str, int]] | None:
         return None
     default_max = payload.get("default_max_lines")
     raw_overrides = payload.get("overrides", {})
-    if not _is_int(default_max) or not isinstance(raw_overrides, dict):
+    if type(default_max) is not int or not isinstance(raw_overrides, dict):
         return None
-    if not all(isinstance(key, str) and _is_int(val) for key, val in raw_overrides.items()):
+    if not all(isinstance(key, str) and type(val) is int for key, val in raw_overrides.items()):
         return None
     return default_max, dict(raw_overrides)
 

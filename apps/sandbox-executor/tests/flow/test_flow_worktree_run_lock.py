@@ -8,7 +8,6 @@ import signal
 import subprocess
 import sys
 from pathlib import Path
-from unittest.mock import patch
 
 import pytest
 from sandbox_executor.cli import main as cli_main
@@ -22,8 +21,7 @@ _RUNNER_ARGS = ["--agent", "antigravity-agent", "--model", "gemini-3.8-flash-med
 
 _FLOW_CHILD_WITH_STUBBED_PIPELINE = """
 import sys, time
-from unittest.mock import patch
-from sandbox_executor.cli import main
+from sandbox_executor import cli
 from sandbox_executor.flow import FlowStage, StageResult, StageStatus
 MODE = sys.argv[1]
 
@@ -35,8 +33,9 @@ def pipeline(context, from_stage, checkpoint_path):
         time.sleep(60)
     return {"status": "ok"}
 
-with patch("sandbox_executor.cli.run_flow_pipeline", pipeline), patch("sys.argv", ["holon", "flow", *sys.argv[2:]]):
-    main()
+cli.run_flow_pipeline = pipeline
+sys.argv = ["holon", "flow", *sys.argv[2:]]
+cli.main()
 """
 
 
@@ -59,19 +58,18 @@ def _argv(setup: dict[str, Path], slug: str, *extra: str) -> list[str]:
     return [str(setup["root"] / f"{slug}.json"), "--target-worktree", str(setup["host"]), *_RUNNER_ARGS, *extra]
 
 
-def _run_flow_in_process(argv: list[str]) -> tuple[int | str | None, list[object]]:
+def _run_flow_in_process(monkeypatch: pytest.MonkeyPatch, argv: list[str]) -> tuple[int | str | None, list[object]]:
     calls: list[object] = []
 
     def pipeline(**kwargs: object) -> dict[str, str]:
         calls.append(kwargs)
         return {"status": "ok"}
 
-    with (
-        patch("sandbox_executor.cli.run_flow_pipeline", pipeline),
-        patch("sys.argv", ["holon", "flow", *argv]),
-        pytest.raises(SystemExit) as exited,
-    ):
-        cli_main()
+    with monkeypatch.context() as patcher:
+        patcher.setattr("sandbox_executor.cli.run_flow_pipeline", pipeline)
+        patcher.setattr(sys, "argv", ["holon", "flow", *argv])
+        with pytest.raises(SystemExit) as exited:
+            cli_main()
     return exited.value.code, calls
 
 
@@ -92,10 +90,12 @@ def _lock_record(setup: dict[str, Path], slug: str) -> dict[str, object]:
     return json.loads(Path(str(run_lock_path(str(setup["host"]), slug))).read_text(encoding="utf-8"))
 
 
-def _assert_refused(setup: dict[str, Path], argv: list[str], holder: subprocess.Popen[str], capsys) -> None:
+def _assert_refused(
+    setup: dict[str, Path], argv: list[str], holder: subprocess.Popen[str], capsys, monkeypatch: pytest.MonkeyPatch
+) -> None:
     before = _repository_state(setup)
 
-    code, calls = _run_flow_in_process(argv)
+    code, calls = _run_flow_in_process(monkeypatch, argv)
 
     assert code == 1
     assert calls == []
@@ -105,23 +105,27 @@ def _assert_refused(setup: dict[str, Path], argv: list[str], holder: subprocess.
     assert _repository_state(setup) == before
 
 
-def test_a_second_fresh_run_of_the_slug_refuses_before_writing_anything(flow_setup, lock_holder, capsys) -> None:
+def test_a_second_fresh_run_of_the_slug_refuses_before_writing_anything(
+    flow_setup, lock_holder, capsys, monkeypatch: pytest.MonkeyPatch
+) -> None:
     holder = lock_holder(flow_setup["host"], "alpha", mode="hold")
 
-    _assert_refused(flow_setup, _argv(flow_setup, "alpha"), holder, capsys)
+    _assert_refused(flow_setup, _argv(flow_setup, "alpha"), holder, capsys, monkeypatch)
 
     assert not (flow_setup["root"] / "flow-alpha").exists()
     assert "flow-alpha" not in _git(flow_setup["host"], "branch", "--list")
 
 
-def test_a_second_run_from_a_stage_refuses_too(flow_setup, lock_holder, capsys) -> None:
+def test_a_second_run_from_a_stage_refuses_too(
+    flow_setup, lock_holder, capsys, monkeypatch: pytest.MonkeyPatch
+) -> None:
     holder = lock_holder(flow_setup["host"], "alpha", mode="hold")
 
-    _assert_refused(flow_setup, _argv(flow_setup, "alpha", "--from-stage", "plan"), holder, capsys)
+    _assert_refused(flow_setup, _argv(flow_setup, "alpha", "--from-stage", "plan"), holder, capsys, monkeypatch)
 
 
 def test_a_second_run_from_the_holders_checkpoint_refuses_and_leaves_it_unchanged(
-    flow_setup, lock_holder, capsys
+    flow_setup, lock_holder, capsys, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     flow_worktree = flow_setup["root"] / "flow-alpha"
     _git(flow_setup["host"], "worktree", "add", "-q", "-b", "flow-alpha", str(flow_worktree), "main")
@@ -130,13 +134,15 @@ def test_a_second_run_from_the_holders_checkpoint_refuses_and_leaves_it_unchange
     checkpoint = save_checkpoint(context, get_default_checkpoint_path(str(flow_worktree), "alpha"))
     holder = lock_holder(flow_worktree, "alpha", mode="hold")
 
-    _assert_refused(flow_setup, ["--checkpoint", checkpoint, *_RUNNER_ARGS], holder, capsys)
+    _assert_refused(flow_setup, ["--checkpoint", checkpoint, *_RUNNER_ARGS], holder, capsys, monkeypatch)
 
 
-def test_another_slug_runs_while_the_first_is_held(flow_setup, lock_holder) -> None:
+def test_another_slug_runs_while_the_first_is_held(
+    flow_setup, lock_holder, monkeypatch: pytest.MonkeyPatch
+) -> None:
     holder = lock_holder(flow_setup["host"], "alpha", mode="hold")
 
-    code, calls = _run_flow_in_process(_argv(flow_setup, "beta"))
+    code, calls = _run_flow_in_process(monkeypatch, _argv(flow_setup, "beta"))
 
     assert code == 0
     assert len(calls) == 1
@@ -144,13 +150,15 @@ def test_another_slug_runs_while_the_first_is_held(flow_setup, lock_holder) -> N
     assert _lock_record(flow_setup, "beta")["pid"] == os.getpid()
 
 
-def test_the_lock_of_a_killed_holder_is_taken_over_and_its_containers_swept(flow_setup, lock_holder, caplog) -> None:
+def test_the_lock_of_a_killed_holder_is_taken_over_and_its_containers_swept(
+    flow_setup, lock_holder, caplog, monkeypatch: pytest.MonkeyPatch
+) -> None:
     holder = lock_holder(flow_setup["host"], "alpha")
     holder.kill()
     holder.wait(timeout=10)
 
     with caplog.at_level(logging.WARNING, logger="sandbox_executor.flow.run_lock"):
-        code, calls = _run_flow_in_process(_argv(flow_setup, "alpha"))
+        code, calls = _run_flow_in_process(monkeypatch, _argv(flow_setup, "alpha"))
 
     assert code == 0
     assert len(calls) == 1

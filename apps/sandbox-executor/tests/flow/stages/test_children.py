@@ -305,7 +305,9 @@ class TestChildLoopWithStubbedPipelines:
         base = {"execution_id": "E-1", "execution_branch": "I-1-parent/P-2-agent-model/E-3-agent-model/_"}
         with pytest.MonkeyPatch.context() as mp:
             mp.setattr(PipelineEngine, "run", fake_run)
-            mp.setattr("sandbox_executor.flow.stages.children.merge_child_pr", lambda *_a, **_k: MergeResult(True, "m1"))
+            mp.setattr(
+                "sandbox_executor.flow.stages.children.merge_child_pr", lambda *_a, **_k: MergeResult(True, "m1")
+            )
             mp.setattr("sandbox_executor.flow.stages.children.integrate_children", integrated)
             mp.setattr("sandbox_executor.flow.stages.children.save_checkpoint", lambda *_a, **_k: None)
             mp.setattr("sandbox_executor.flow.stages.children._fetch_refspecs_error", lambda *_a, **_k: None)

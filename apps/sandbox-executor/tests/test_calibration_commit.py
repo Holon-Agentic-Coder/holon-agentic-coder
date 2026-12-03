@@ -611,9 +611,7 @@ class TestFormatCalibrationReport:
         from sandbox_executor.calibration_format import _run_prettier
 
         calls: list[tuple[tuple, dict]] = []
-        monkeypatch.setattr(
-            "sandbox_executor.calibration_format.subprocess.run", lambda *a, **k: calls.append((a, k))
-        )
+        monkeypatch.setattr("sandbox_executor.calibration_format.subprocess.run", lambda *a, **k: calls.append((a, k)))
         _run_prettier("--check", _REPORT_REL, str(tmp_path))
 
         assert calls[0][0][0] == ["npx", "--yes", "prettier", "--check", _REPORT_REL]

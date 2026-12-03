@@ -10,7 +10,6 @@ from sandbox_executor.entrypoint.review_loop import (
 )
 
 from tests.leak_assertions import assert_no_fragment, make_gh_probe
-from tests.review_fakes import install_fake_reviewers
 from tests.review_loop_stubs import (
     _green_github,
     _green_patches,
@@ -18,20 +17,15 @@ from tests.review_loop_stubs import (
     _posts,
     _pr_opens,
 )
-from tests.test_review_loop import (
+from tests.test_review_loop import (  # noqa: F401 - _sandboxed_clean_reviewers is an autouse fixture
     _DESTRUCTIVE_GIT_VERBS,
     ENTRYPOINT,
     PR_HEAD_SHA,
     FakeGitCommands,
     _ledger_rows,
     _run_entrypoint,
+    _sandboxed_clean_reviewers,
 )
-
-
-# why: mirrors the sandbox setup in tests/test_review_loop.py so both suites exercise the same entry conditions
-@pytest.fixture(autouse=True)
-def _sandboxed_clean_reviewers(monkeypatch):
-    install_fake_reviewers(monkeypatch)
 
 
 class TestReviewLoopEmptyDiffGuard:
@@ -40,8 +34,6 @@ class TestReviewLoopEmptyDiffGuard:
 
     @staticmethod
     def _repo(tmp_path: Path, change_source: bool) -> Path:
-        import subprocess
-
         repo = tmp_path / "repo"
 
         def git(*args: str) -> None:
@@ -127,8 +119,6 @@ class TestReviewLoopEmptyDiffGuardOrigin:
 
     @staticmethod
     def _git(cwd: Path, *args: str) -> str:
-        import subprocess
-
         return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
 
     def _commit(self, repo: Path, path: str, content: str, message: str) -> None:

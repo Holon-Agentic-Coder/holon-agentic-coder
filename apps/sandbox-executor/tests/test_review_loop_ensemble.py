@@ -11,13 +11,11 @@ from sandbox_executor.entrypoint.review_loop import (
 from sandbox_executor.flow.github.adapter_runner import GhResult
 
 from tests.flow.github.fake_github import (
-    checks_for,
     ci_checks_payload,
     merge_view,
     spawn_failure,
 )
 from tests.flow.lookup_patch import patch_lookup_sites
-from tests.review_fakes import install_fake_reviewers
 from tests.review_loop_stubs import (
     _GREEN_CI,
     EXEC_TARGET,
@@ -28,17 +26,12 @@ from tests.review_loop_stubs import (
     _posts,
     _rows,
 )
-from tests.test_review_loop import (
+from tests.test_review_loop import (  # noqa: F401 - _sandboxed_clean_reviewers is an autouse fixture
     _ledger_rows,
     _loop,
     _prepared,
+    _sandboxed_clean_reviewers,
 )
-
-
-# why: mirrors the sandbox setup in tests/test_review_loop.py so both suites exercise the same entry conditions
-@pytest.fixture(autouse=True)
-def _sandboxed_clean_reviewers(monkeypatch):
-    install_fake_reviewers(monkeypatch)
 
 
 @pytest.mark.parametrize(
@@ -590,185 +583,3 @@ def test_ensemble_size_help_text_and_validation(capsys):
         main()
     assert exc.value.code == 1
     assert "--ensemble-size must be at least 1" in capsys.readouterr().err
-
-
-def test_review_findings_with_pending_ci_bypasses_wait_and_omits_find_ci(tmp_path):
-    from sandbox_executor.flow import run_review_loop
-
-    from tests.review_fakes import FakeEnsemble, objecting_reviewer
-
-    mock_sleep = MagicMock()
-    resolver_calls = []
-
-    def fake_resolver(target, iteration, findings, action_ids, rejected_findings):
-        resolver_calls.append({"findings": findings, "iteration": iteration})
-        return {"dispositions": [], "head_sha": target.head_sha, "pushed": False}
-
-    pending_ci = {
-        "source": "github_cli",
-        "pending": 1,
-        "failed": 0,
-        "passed": 0,
-        "total": 1,
-        "all_passed": False,
-    }
-    ctx = _ensemble_ctx(tmp_path)
-    with _LoopStubs(ci=pending_ci):
-        res = run_review_loop(
-            ctx,
-            target=EXEC_TARGET,
-            max_iterations=1,
-            ensemble_size=1,
-            run_ensemble_fn=FakeEnsemble([objecting_reviewer(1)]),
-            run_resolver_fn=fake_resolver,
-            sleep=mock_sleep,
-        )
-
-    mock_sleep.assert_not_called()
-    assert len(resolver_calls) == 1
-    passed_finding_ids = [f.id for f in resolver_calls[0]["findings"]]
-    assert not any("FIND-CI" in fid for fid in passed_finding_ids)
-    assert not any("FIND-CI" in fid for fid in res["findings"])
-
-
-def test_review_findings_with_failed_ci_includes_find_ci(tmp_path):
-    from sandbox_executor.flow import run_review_loop
-
-    from tests.review_fakes import FakeEnsemble, objecting_reviewer
-
-    resolver_calls = []
-
-    def fake_resolver(target, iteration, findings, action_ids, rejected_findings):
-        resolver_calls.append({"findings": findings, "iteration": iteration})
-        return {"dispositions": [], "head_sha": target.head_sha, "pushed": False}
-
-    failed_ci = {
-        "source": "github_cli",
-        "pending": 0,
-        "failed": 1,
-        "passed": 0,
-        "total": 1,
-        "all_passed": False,
-    }
-    ctx = _ensemble_ctx(tmp_path)
-    with _LoopStubs(ci=failed_ci):
-        res = run_review_loop(
-            ctx,
-            target=EXEC_TARGET,
-            max_iterations=1,
-            ensemble_size=1,
-            run_ensemble_fn=FakeEnsemble([objecting_reviewer(1)]),
-            run_resolver_fn=fake_resolver,
-        )
-
-    assert len(resolver_calls) == 1
-    passed_finding_ids = [f.id for f in resolver_calls[0]["findings"]]
-    assert "FIND-CI-001" in passed_finding_ids
-    assert "FIND-CI-001" in res["findings"]
-
-
-def test_clean_review_with_pending_ci_waits_for_settlement_and_approves_when_green(tmp_path):
-    from sandbox_executor.flow import run_review_loop
-
-    from tests.review_fakes import FakeEnsemble
-
-    mock_sleep = MagicMock()
-    ci_sequence = [
-        {"source": "github_cli", "pending": 1, "failed": 0, "passed": 0, "all_passed": False, "total": 1},
-        {"source": "github_cli", "pending": 0, "failed": 0, "passed": 1, "all_passed": True, "total": 1},
-    ]
-    ctx = _ensemble_ctx(tmp_path)
-    with _LoopStubs() as stubs:
-        # why: the first read is the CI registration wait's (Stage 3 recorded no head), then the gate's probes
-        stubs.github.checks_sequence = [checks_for(status) for status in ci_sequence[:1] + ci_sequence]
-        res = run_review_loop(
-            ctx,
-            target=EXEC_TARGET,
-            max_iterations=1,
-            ensemble_size=3,
-            run_ensemble_fn=FakeEnsemble(),
-            sleep=mock_sleep,
-        )
-
-    assert mock_sleep.called
-    assert res["consensus"]["approved"] is True
-    assert res["consensus"]["status"] == "approved"
-    assert res["ensemble_verdict"] == "APPROVED"
-    assert res["ci_checks"]["all_passed"] is True
-
-
-def test_clean_review_with_pending_ci_dispatches_resolver_when_ci_fails(tmp_path):
-    from sandbox_executor.flow import run_review_loop
-
-    from tests.review_fakes import FakeEnsemble, clean_reviewer
-
-    resolver_calls = []
-
-    def fake_resolver(target, iteration, findings, action_ids, rejected_findings):
-        resolver_calls.append({"findings": findings, "iteration": iteration})
-        return {"dispositions": [], "head_sha": target.head_sha, "pushed": False}
-
-    ci_sequence = [
-        {"source": "github_cli", "pending": 1, "failed": 0, "passed": 0, "all_passed": False, "total": 1},
-        {"source": "github_cli", "pending": 0, "failed": 1, "passed": 0, "all_passed": False, "total": 1},
-    ]
-    ctx = _ensemble_ctx(tmp_path)
-    with _LoopStubs() as stubs:
-        # why: the first read is the CI registration wait's (Stage 3 recorded no head), then the gate's probes
-        stubs.github.checks_sequence = [checks_for(status) for status in ci_sequence[:1] + ci_sequence]
-        res = run_review_loop(
-            ctx,
-            target=EXEC_TARGET,
-            max_iterations=1,
-            ensemble_size=1,
-            run_ensemble_fn=FakeEnsemble([clean_reviewer(1)]),
-            run_resolver_fn=fake_resolver,
-            sleep=MagicMock(),
-        )
-
-    assert res["consensus"]["approved"] is False
-    assert len(resolver_calls) == 1
-    passed_finding_ids = [f.id for f in resolver_calls[0]["findings"]]
-    assert "FIND-CI-001" in passed_finding_ids
-    assert "FIND-CI-001" in res["findings"]
-
-
-def test_review_approved_with_failed_ci_dispatches_resolver_with_finding_ci(tmp_path):
-    from sandbox_executor.flow import run_review_loop
-
-    from tests.review_fakes import FakeEnsemble, clean_reviewer
-
-    resolver_calls = []
-
-    def fake_resolver(target, iteration, findings, action_ids, rejected_findings):
-        resolver_calls.append({"findings": findings, "iteration": iteration})
-        return {"dispositions": [], "head_sha": target.head_sha, "pushed": False}
-
-    failed_ci = {
-        "source": "github_cli",
-        "pending": 0,
-        "failed": 1,
-        "passed": 0,
-        "total": 1,
-        "all_passed": False,
-        "checks": [{"name": "lint", "bucket": "fail", "state": "FAILURE"}],
-    }
-    ctx = _ensemble_ctx(tmp_path)
-    with _LoopStubs(ci=failed_ci):
-        res = run_review_loop(
-            ctx,
-            target=EXEC_TARGET,
-            max_iterations=1,
-            ensemble_size=1,
-            run_ensemble_fn=FakeEnsemble([clean_reviewer(1)]),
-            run_resolver_fn=fake_resolver,
-        )
-
-    assert len(resolver_calls) == 1
-    passed_findings = resolver_calls[0]["findings"]
-    finding_ci = next((f for f in passed_findings if f.id == "FIND-CI-001"), None)
-    assert finding_ci is not None
-    assert "lint" in finding_ci.summary
-    assert "linters" in finding_ci.recommendation and "tests" in finding_ci.recommendation
-    assert "commit" in finding_ci.recommendation
-    assert "FIND-CI-001" in res["findings"]

@@ -20,6 +20,7 @@ from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass
 
 from scripts.ci_bookkeeping_api import CommitRef, GateClient, RunRef, commit_ref, list_earlier_runs, list_jobs
+from scripts.ci_bookkeeping_gate_job import SKIPPED_BY_GATE_JOB
 
 FULL_RUN_STEP = "Full run completed"
 MAX_CHAIN_HOPS = 20
@@ -112,6 +113,9 @@ def match_job(jobs: Sequence[dict[str, object]], job_name: str, os_name: str) ->
 
 def classify_job(job: dict[str, object]) -> str:
     """Return ``REAL_SUCCESS``, ``GATE_SKIPPED``, ``UNVERIFIED`` or ``NOT_SUCCESSFUL`` for a job of an earlier run."""
+    # why: a job skipped at job level has no steps, so only the gate job's marker step can prove the skip.
+    if job.get(SKIPPED_BY_GATE_JOB) is True:
+        return GATE_SKIPPED
     if job.get("status") != "completed" or job.get("conclusion") != "success":
         return NOT_SUCCESSFUL
     steps = job.get("steps")

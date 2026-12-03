@@ -6,7 +6,6 @@ import json
 import os
 from collections.abc import Callable
 from pathlib import Path
-from unittest.mock import patch
 
 import pytest
 from sandbox_executor.entrypoint.sync_conflict import SYNC_CONFLICT_STATUS
@@ -278,7 +277,9 @@ def test_stage3_sync_conflict_row_fails_closed_when_host_sync_is_blocked(
     assert ctx.stage_results["execute"] is outcome
 
 
-def test_target_merge_notice_reaches_planner_and_executor_turn_prompts(tmp_path: Path) -> None:
+def test_target_merge_notice_reaches_planner_and_executor_turn_prompts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     from sandbox_executor.artefacts import PLAN_SPEC
     from sandbox_executor.budgets import ENV_REPLAN_FEEDBACK, StageTimer, TurnBudgets
     from sandbox_executor.turns import TurnResult, supervise_authoring_turn
@@ -301,19 +302,19 @@ def test_target_merge_notice_reaches_planner_and_executor_turn_prompts(tmp_path:
             )
         return TurnResult(returncode=0)
 
-    with patch.dict(os.environ, {ENV_REPLAN_FEEDBACK: notice}):
-        supervise_authoring_turn(
-            lambda text: ["agent", text],
-            "Initial prompt",
-            artefact_path=str(plan_file),
-            artefact_rel="plans/P-1.md",
-            spec=PLAN_SPEC,
-            stage="plan",
-            turn_budgets=TurnBudgets(),
-            stage_timer=StageTimer("plan", 600.0),
-            run=fake_run,
-            on_turn_boundary=lambda _idx: os.environ.pop(ENV_REPLAN_FEEDBACK, "").strip() or None,
-        )
+    monkeypatch.setenv(ENV_REPLAN_FEEDBACK, notice)
+    supervise_authoring_turn(
+        lambda text: ["agent", text],
+        "Initial prompt",
+        artefact_path=str(plan_file),
+        artefact_rel="plans/P-1.md",
+        spec=PLAN_SPEC,
+        stage="plan",
+        turn_budgets=TurnBudgets(),
+        stage_timer=StageTimer("plan", 600.0),
+        run=fake_run,
+        on_turn_boundary=lambda _idx: os.environ.pop(ENV_REPLAN_FEEDBACK, "").strip() or None,
+    )
 
     assert len(prompts) == 2
     assert "## Target branch merged" in prompts[1]

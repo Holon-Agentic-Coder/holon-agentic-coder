@@ -250,7 +250,8 @@ def test_a_queued_leg_on_the_fixed_head_holds_the_push_for_at_most_the_settle_ca
     macos_unit = "Test - Unit (macos-latest)"
     unit_pending = _status(_check(HYGIENE, "fail", "101"), _check(UNIT, "pending"), _check(macos_unit, "pending"))
     unit_failed = _status(_check(HYGIENE, "fail", "101"), _check(UNIT, "fail", "102"), _check(macos_unit, "pending"))
-    scenario = Scenario([unit_pending, unit_pending, unit_failed], PUSHED_RUN_POLLS, objecting=True, ci_wait_budget=1800.0)
+    fixed_polls = [unit_pending, unit_pending, unit_failed]
+    scenario = Scenario(fixed_polls, PUSHED_RUN_POLLS, objecting=True, ci_wait_budget=1800.0)
     ctx = _make_context(tmp_path, dispatcher=scenario.dispatch)
 
     _run(tmp_path, monkeypatch, scenario, ctx)

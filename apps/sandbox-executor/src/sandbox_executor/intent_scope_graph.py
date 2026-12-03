@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import ast
+import json
 from collections import Counter
 from collections.abc import Iterable, Mapping
 from pathlib import Path, PurePosixPath
@@ -11,6 +12,35 @@ from sandbox_executor.git import is_metadata_path, run_git
 CO_CHANGE_COMMIT_LIMIT = 200
 CO_CHANGE_THRESHOLD = 3
 _COMMIT_SEPARATOR = "\x1e"
+MODULE_BUDGETS_PATH = "holon-config/hygiene/module_budgets.json"
+MIN_MODULE_HEADROOM = 40
+TEST_FILE_WARN_LINES = 900
+_COMPANION_RULES: tuple[tuple[str, tuple[str, ...], str, str], ...] = (
+    (
+        "apps/sandbox-executor/src/sandbox_executor/flow",
+        (".py",),
+        "apps/sandbox-executor/src/sandbox_executor/flow/lazy_exports.py",
+        "flow package lazy-export map",
+    ),
+    (
+        "apps/sandbox-executor/src/sandbox_executor/flow/review",
+        (".py",),
+        "apps/sandbox-executor/src/sandbox_executor/flow/lazy_exports_review.py",
+        "flow.review package lazy-export map",
+    ),
+    (
+        ".github/workflows",
+        (".yml", ".yaml"),
+        ".github/workflows/README.md",
+        "GitHub workflow index README",
+    ),
+    (
+        ".github/workflows",
+        (".yml", ".yaml"),
+        "apps/sandbox-executor/tests/test_ci_bookkeeping_wiring.py",
+        "GitHub workflow wiring test",
+    ),
+)
 
 
 def module_name(path: str) -> str | None:
@@ -148,3 +178,47 @@ def co_changed(
         if count > best.get(partner, (0, ""))[0]:
             best[partner] = (count, source)
     return best
+
+
+def rule_companions(path: str) -> list[tuple[str, str]]:
+    pure = PurePosixPath(path)
+    parent_dir = pure.parent.as_posix()
+    suffix = pure.suffix.lower()
+    return [
+        (companion, reason)
+        for parent, suffixes, companion, reason in _COMPANION_RULES
+        if parent_dir == parent and suffix in suffixes and companion != path
+    ]
+
+
+def _is_int(value: object) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def load_module_budgets(worktree: str) -> tuple[int, dict[str, int]] | None:
+    budget_file = Path(worktree, MODULE_BUDGETS_PATH)
+    if not budget_file.is_file():
+        return None
+    try:
+        payload = json.loads(budget_file.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(payload, dict):
+        return None
+    default_max = payload.get("default_max_lines")
+    raw_overrides = payload.get("overrides", {})
+    if not _is_int(default_max) or not isinstance(raw_overrides, dict):
+        return None
+    if not all(isinstance(key, str) and _is_int(val) for key, val in raw_overrides.items()):
+        return None
+    return default_max, dict(raw_overrides)
+
+
+def line_count(worktree: str, path: str) -> int | None:
+    target = Path(worktree, path)
+    if not target.is_file():
+        return None
+    try:
+        return len(target.read_text(encoding="utf-8").splitlines())
+    except (OSError, UnicodeDecodeError):
+        return None

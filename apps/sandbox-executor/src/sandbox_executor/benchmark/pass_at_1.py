@@ -100,9 +100,7 @@ def run_pass_at_1(
 
 
 def report_to_dict(report: PassAtOneReport) -> dict[str, object]:
-    report_fields = asdict(report)
-    report_fields["results"] = [asdict(result) for result in report.results]
-    return report_fields
+    return asdict(report)
 
 
 def report_to_json(report: PassAtOneReport) -> str:

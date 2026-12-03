@@ -3,8 +3,8 @@ from __future__ import annotations
 import json
 import stat
 import subprocess
+import time
 from pathlib import Path
-from unittest.mock import patch
 
 import pytest
 from sandbox_executor.flow import FlowContext, StageStatus
@@ -19,7 +19,6 @@ from sandbox_executor.flow.stages.execute import ExecuteStage
 from sandbox_executor.git import run_git as real_run_git
 
 from tests.flow.helpers import _append_jsonl, _configure_identity, _git
-from tests.flow.sleep_patch import scoped_sleep_patch
 
 EXECUTE = "sandbox_executor.flow.stages.execute"
 HOST_REMOTE = "sandbox_executor.flow.host_remote"
@@ -94,17 +93,33 @@ def _make_context(host: Path, checkpoint_path: Path | None = None) -> FlowContex
     )
 
 
-def _run_stage3_real_git(context: FlowContext, dispatch, resume_partial: bool = False):
-    with (
-        patch(f"{EXECUTE}.token_scope_failure", return_value=None),
-        patch(f"{EXECUTE}.at_stage_boundary", return_value=None),
-        patch(f"{EXECUTE}._plan_budget_decision", return_value=None),
-        patch(f"{EXECUTE}.admission_stage_failure", return_value=None),
-        patch(f"{EXECUTE}.plan_refresh_stage_failure", return_value=None),
-        patch(f"{EXECUTE}.touch_set_violation_result", return_value=None),
-        patch(f"{EXECUTE}._dispatch_role", side_effect=dispatch),
+class _ScopedTime:
+    # why: patching host_remote.time instead of time.sleep avoids leaking into subprocess, threading, and ledger locks.
+    def __init__(self, sleep):
+        self.sleep = sleep
+
+    def __getattr__(self, name):
+        return getattr(time, name)
+
+
+def _patch_host_remote_sleep(monkeypatch: pytest.MonkeyPatch) -> list[float]:
+    sleeps: list[float] = []
+    monkeypatch.setattr(f"{HOST_REMOTE}.time", _ScopedTime(sleeps.append))
+    return sleeps
+
+
+def _run_stage3_real_git(context: FlowContext, dispatch, monkeypatch: pytest.MonkeyPatch, resume_partial: bool = False):
+    for name in (
+        "token_scope_failure",
+        "at_stage_boundary",
+        "_plan_budget_decision",
+        "admission_stage_failure",
+        "plan_refresh_stage_failure",
+        "touch_set_violation_result",
     ):
-        return ExecuteStage(context, resume_partial=resume_partial).run()
+        monkeypatch.setattr(f"{EXECUTE}.{name}", lambda *_a, **_k: None)
+    monkeypatch.setattr(f"{EXECUTE}._dispatch_role", dispatch)
+    return ExecuteStage(context, resume_partial=resume_partial).run()
 
 
 def _remote_execution_branches(origin: Path) -> list[str]:
@@ -130,17 +145,19 @@ def test_fake_remote_rejects_once_then_accepts_on_retry(flow_repos, monkeypatch)
 
     monkeypatch.setattr(f"{HOST_REMOTE}.run_git", flaky_run_git)
     logs: list[str] = []
-    with scoped_sleep_patch(HOST_REMOTE) as sleep_mock:
-        push_commit(str(host), f"refs/heads/{EXEC_BRANCH}", EXEC_BRANCH, log=logs.append)
+    sleeps = _patch_host_remote_sleep(monkeypatch)
+    push_commit(str(host), f"refs/heads/{EXEC_BRANCH}", EXEC_BRANCH, log=logs.append)
 
     assert push_calls == 2
     assert _git(origin, "rev-parse", f"refs/heads/{EXEC_BRANCH}") == tip
-    assert [call.args[0] for call in sleep_mock.call_args_list] == [1.0]
+    assert sleeps == [1.0]
     assert len(logs) == 1
     assert "attempt 1 of 3" in logs[0] and "(failed)" in logs[0]
 
 
-def test_always_refused_push_halts_with_branch_recorded_and_resume_republishes_without_dispatch(flow_repos, tmp_path):
+def test_always_refused_push_halts_with_branch_recorded_and_resume_republishes_without_dispatch(
+    flow_repos, tmp_path, monkeypatch
+):
     host, origin = flow_repos
     _seed_plan_branch(host)
     _install_hook(origin, "echo 'transient server error (failed)' >&2\nexit 1")
@@ -153,12 +170,12 @@ def test_always_refused_push_halts_with_branch_recorded_and_resume_republishes_w
         committed_tip = _commit_execution_branch(host)
         return 0
 
-    with scoped_sleep_patch(HOST_REMOTE) as sleep_mock:
-        failed_result = _run_stage3_real_git(context, fake_dispatch)
+    sleeps = _patch_host_remote_sleep(monkeypatch)
+    failed_result = _run_stage3_real_git(context, fake_dispatch, monkeypatch)
 
     assert failed_result.status == StageStatus.FAILED
     assert failed_result.payload["execution_branch"] == EXEC_BRANCH
-    assert [call.args[0] for call in sleep_mock.call_args_list] == [1.0, 2.0]
+    assert sleeps == [1.0, 2.0]
     assert _git(host, "rev-parse", f"{RECOVERY_REF_PREFIX}{EXEC_ID}") == committed_tip
     assert any("attempt 1 of 3" in line for line in context.logs)
     assert any("attempt 2 of 3" in line for line in context.logs)
@@ -176,17 +193,17 @@ def test_always_refused_push_halts_with_branch_recorded_and_resume_republishes_w
     def forbidden_dispatch(*_args, **_kwargs):
         raise AssertionError("resume after refused push must not dispatch the executor again")
 
-    with scoped_sleep_patch(HOST_REMOTE) as resume_sleep:
-        resumed_result = _run_stage3_real_git(resumed_context, forbidden_dispatch, resume_partial=True)
+    resume_sleeps = _patch_host_remote_sleep(monkeypatch)
+    resumed_result = _run_stage3_real_git(resumed_context, forbidden_dispatch, monkeypatch, resume_partial=True)
 
     assert resumed_result.status == StageStatus.SUCCESS
     assert resumed_result.payload["execution_branch"] == EXEC_BRANCH
-    assert resume_sleep.call_args_list == []
+    assert resume_sleeps == []
     assert _remote_execution_branches(origin) == [EXEC_BRANCH]
     assert _git(origin, "rev-parse", f"refs/heads/{EXEC_BRANCH}") == committed_tip
 
 
-def test_resume_republishes_from_recovery_ref_when_local_branch_is_gone(flow_repos, tmp_path):
+def test_resume_republishes_from_recovery_ref_when_local_branch_is_gone(flow_repos, tmp_path, monkeypatch):
     host, origin = flow_repos
     _seed_plan_branch(host)
     _install_hook(origin, "echo 'transient server error (failed)' >&2\nexit 1")
@@ -199,8 +216,8 @@ def test_resume_republishes_from_recovery_ref_when_local_branch_is_gone(flow_rep
         committed_tip = _commit_execution_branch(host)
         return 0
 
-    with scoped_sleep_patch(HOST_REMOTE):
-        failed_result = _run_stage3_real_git(context, fake_dispatch)
+    _patch_host_remote_sleep(monkeypatch)
+    failed_result = _run_stage3_real_git(context, fake_dispatch, monkeypatch)
     assert failed_result.status == StageStatus.FAILED
 
     _git(host, "branch", "-q", "-D", EXEC_BRANCH)
@@ -213,8 +230,8 @@ def test_resume_republishes_from_recovery_ref_when_local_branch_is_gone(flow_rep
     def forbidden_dispatch(*_args, **_kwargs):
         raise AssertionError("resume from recovery ref must not dispatch the executor again")
 
-    with scoped_sleep_patch(HOST_REMOTE):
-        resumed_result = _run_stage3_real_git(resumed_context, forbidden_dispatch, resume_partial=True)
+    _patch_host_remote_sleep(monkeypatch)
+    resumed_result = _run_stage3_real_git(resumed_context, forbidden_dispatch, monkeypatch, resume_partial=True)
 
     assert resumed_result.status == StageStatus.SUCCESS
     assert resumed_result.payload["execution_branch"] == EXEC_BRANCH
@@ -252,22 +269,23 @@ def test_reuse_never_pushes_recorded_branch_without_summary_row(flow_repos):
     assert _git(host, "branch", "--list", EXEC_BRANCH) == ""
 
 
-def test_workflow_scope_refusal_is_not_retried(flow_repos):
+def test_workflow_scope_refusal_is_not_retried(flow_repos, monkeypatch):
     host, origin = flow_repos
     _seed_plan_branch(host)
     _commit_execution_branch(host)
     _install_hook(origin, f"echo '{WORKFLOW_REFUSAL}' >&2\nexit 1")
     logs: list[str] = []
 
-    with scoped_sleep_patch(HOST_REMOTE) as sleep_mock, pytest.raises(HostRemoteError):
+    sleeps = _patch_host_remote_sleep(monkeypatch)
+    with pytest.raises(HostRemoteError):
         push_commit(str(host), f"refs/heads/{EXEC_BRANCH}", EXEC_BRANCH, log=logs.append)
 
-    assert sleep_mock.call_args_list == []
+    assert sleeps == []
     assert len(logs) == 1
     assert "attempt 1 of 3" in logs[0] and "workflow" in logs[0].lower()
 
 
-def test_real_bare_remote_rejects_first_push_and_accepts_the_retry(flow_repos):
+def test_real_bare_remote_rejects_first_push_and_accepts_the_retry(flow_repos, monkeypatch):
     host, origin = flow_repos
     _seed_plan_branch(host)
     marker = origin / "hooks" / "rejected-once"
@@ -284,11 +302,11 @@ def test_real_bare_remote_rejects_first_push_and_accepts_the_retry(flow_repos):
     first_branch = f"{PLAN_PREFIX}/E-10-CLA-CO5.5/_"
     first_tip = _commit_execution_branch(host, branch=first_branch)
     push_logs: list[str] = []
-    with scoped_sleep_patch(HOST_REMOTE) as sleep_mock:
-        push_commit(str(host), f"refs/heads/{first_branch}", first_branch, log=push_logs.append)
+    sleeps = _patch_host_remote_sleep(monkeypatch)
+    push_commit(str(host), f"refs/heads/{first_branch}", first_branch, log=push_logs.append)
 
     assert _git(origin, "rev-parse", f"refs/heads/{first_branch}") == first_tip
-    assert [call.args[0] for call in sleep_mock.call_args_list] == [1.0]
+    assert sleeps == [1.0]
     assert len(push_logs) == 1
     assert "attempt 1 of 3" in push_logs[0] and "transient ref-update failure" in push_logs[0]
 
@@ -296,10 +314,10 @@ def test_real_bare_remote_rejects_first_push_and_accepts_the_retry(flow_repos):
     second_tip = _commit_execution_branch(host, branch=EXEC_BRANCH)
     context = _make_context(host)
     context.execution_branch = EXEC_BRANCH
-    with scoped_sleep_patch(HOST_REMOTE) as republish_sleep:
-        branch, error = _republish_recorded_execution(context, PLAN_PREFIX, {first_branch})
+    republish_sleeps = _patch_host_remote_sleep(monkeypatch)
+    branch, error = _republish_recorded_execution(context, PLAN_PREFIX, {first_branch})
 
     assert (branch, error) == (EXEC_BRANCH, None)
     assert _git(origin, "rev-parse", f"refs/heads/{EXEC_BRANCH}") == second_tip
-    assert [call.args[0] for call in republish_sleep.call_args_list] == [1.0]
+    assert republish_sleeps == [1.0]
     assert any("attempt 1 of 3" in line and "transient ref-update failure" in line for line in context.logs)

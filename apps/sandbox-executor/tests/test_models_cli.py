@@ -373,7 +373,7 @@ def test_detect_runner_auth_status_safe_and_opaque(
     for cap in get_model_capabilities():
         status = detect_runner_auth_status(cap.runner)
         assert status in valid_statuses
-    assert len(get_available_models_for_runner("antigravity")) == 6
+    assert len(get_available_models_for_runner("antigravity")) == 7
 
 
 def test_models_antigravity_exposes_gemini_4_and_legacy_models(

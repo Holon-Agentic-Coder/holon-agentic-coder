@@ -13,7 +13,6 @@ from pathlib import Path
 import pytest
 from sandbox_executor import local_llm
 from sandbox_executor.agent_attribution import ATTRIBUTION_OFF
-from sandbox_executor.agent_capabilities import next_fallback_model
 from sandbox_executor.agent_runner import (
     AntigravityAgentRunner,
     StandardAgentRunner,
@@ -23,6 +22,7 @@ from sandbox_executor.agent_runner import (
     get_workspace_dir,
     runners,
 )
+from sandbox_executor.model_tiers import next_fallback_model
 from sandbox_executor.runners import antigravity as antigravity_runner
 from sandbox_executor.runners.spec import ModelCapability
 

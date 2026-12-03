@@ -179,7 +179,7 @@ def decide(context: GateContext, client: GateClient) -> Decision:
     query = JobQuery(
         context.workflow_file, context.branch, context.job_name, context.os_name, context.run_number, target
     )
-    chain = find_real_success(client, query)
+    chain = find_real_success(client, query, walk_cancelled=synchronize)
     if chain.real_sha is None:
         return _chain_failure_or_merge(synchronize, chain, context, client)
     if chain.real_sha not in (target, context.head_sha):

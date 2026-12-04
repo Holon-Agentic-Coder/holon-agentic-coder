@@ -1,8 +1,6 @@
 """Timed Stage 3 dispatch through the real cli.dispatch_role_agent, shared by the stage budget tests."""
 
-import os
-from unittest.mock import patch
-
+import pytest
 from sandbox_executor.flow import FlowContext, FlowStage, PipelineEngine
 
 from tests.flow.lookup_patch import patch_lookup_sites
@@ -33,15 +31,7 @@ def dispatch_timed_execute(tmp_path, env, exit_code=7):
 
     exec_branch = "I-1-x/P-2-y/E-3-claude-agent-claude-opus-5-5/_"
     with (
-        patch.dict(os.environ, env),
-        patch("sandbox_executor.flow.stages.execute.at_stage_boundary", return_value=None),
-        patch("sandbox_executor.flow.stages.execute.fetch_base"),
-        patch("sandbox_executor.flow.stages.execute.publish_new_child_branches", return_value=[]),
-        patch("sandbox_executor.flow.stages.execute._snapshot_child_branches", return_value=set()),
-        patch("sandbox_executor.launcher.containers.run_docker_container", side_effect=fake_container),
-        patch("sandbox_executor.flow.stages.execute._fetch_branch_prefix_error", return_value=None),
-        patch("sandbox_executor.flow.stages.execute._discover_child_branch", return_value=(exec_branch, None)),
-        patch("sandbox_executor.flow.stages.execute._track_local_branch"),
+        pytest.MonkeyPatch.context() as mp,
         patch_lookup_sites(
             "sandbox_executor.flow.stages.execute._read_ledger_rows",
             "sandbox_executor.flow.stages.plan_decision._read_ledger_rows",
@@ -54,8 +44,18 @@ def dispatch_timed_execute(tmp_path, env, exit_code=7):
             "sandbox_executor.flow.stages.plan_decision._resolve_branch_ref",
             return_value="refs/remotes/origin/I-1-x/P-2-y/_",
         ),
-        patch("sandbox_executor.flow.stages.execute.changed_paths", return_value=["src/app.py"]),
     ):
+        for key, value in env.items():
+            mp.setenv(key, value)
+        mp.setattr("sandbox_executor.flow.stages.execute.at_stage_boundary", lambda *_, **__: None)
+        mp.setattr("sandbox_executor.flow.stages.execute.fetch_base", lambda *_, **__: None)
+        mp.setattr("sandbox_executor.flow.stages.execute.publish_new_child_branches", lambda *_, **__: [])
+        mp.setattr("sandbox_executor.flow.stages.execute._snapshot_child_branches", lambda *_, **__: set())
+        mp.setattr("sandbox_executor.launcher.containers.run_docker_container", fake_container)
+        mp.setattr("sandbox_executor.flow.stages.execute._fetch_branch_prefix_error", lambda *_, **__: None)
+        mp.setattr("sandbox_executor.flow.stages.execute._discover_child_branch", lambda *_, **__: (exec_branch, None))
+        mp.setattr("sandbox_executor.flow.stages.execute._track_local_branch", lambda *_, **__: None)
+        mp.setattr("sandbox_executor.flow.stages.execute.changed_paths", lambda *_, **__: ["src/app.py"])
         now = [0.0]
         result = PipelineEngine(ctx, clock=lambda: now[0]).timed_execute_stage(FlowStage.EXECUTE)
     return result, seen

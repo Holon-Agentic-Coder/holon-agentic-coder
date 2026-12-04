@@ -18,6 +18,7 @@ from sandbox_executor.flow import (
 )
 from sandbox_executor.flow.review import carried_findings, ledger_commit
 from sandbox_executor.flow.review.loop import _run_engine_review_loop, run_review_loop
+from sandbox_executor.flow.review.loop_state import _ReviewLoopState
 from sandbox_executor.review_ensemble import (
     ConsensusVerdict,
     ParsedTrailer,
@@ -108,7 +109,7 @@ def _run_with_seams(
         nonlocal idx
         current = statuses[min(idx, len(statuses) - 1)]
         idx += 1
-        return current
+        return dict(current)
 
     target_obj = ReviewTarget(raw=EXEC_TARGET, head_branch=EXEC_TARGET, head_sha=head_sha)
     default_sync = sync_fn or (lambda _ctx, tgt, _tb, _it: (tgt, None))
@@ -405,10 +406,97 @@ def test_normal_iteration_ledger_commit_still_works_after_cleared_suppression(
         status=StageStatus.SUCCESS,
         payload={"head_sha": "stage3-head", "test_pass_rate": 1.0, "exit_code": 0},
     )
-    monkeypatch.setattr("sandbox_executor.flow.review.loop.probe_ci_checks", lambda *_a, **_kw: GREEN_CI)
+    monkeypatch.setattr("sandbox_executor.flow.review.loop.probe_ci_checks", lambda *_a, **_kw: dict(GREEN_CI))
     res = run_review_loop(ctx, target=EXEC_TARGET, max_iterations=3, auto_pr=False, skip_post=True, github=github)
     ledger_commit._close_review_stage(ctx, [EXEC_TARGET], restore_branch)
 
     assert res["consensus"]["approved"] is True
     assert len(ledger_commits(work)) >= 1
     assert _origin_tip(origin) == _git(work, "rev-parse", "HEAD")
+
+
+def test_in_loop_clears_sole_pure_ci_carried_finding_on_green_ci(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.delenv("HOLON_IN_SANDBOX", raising=False)
+    monkeypatch.delenv("HOLON_ROLE", raising=False)
+    log: list[str] = []
+    ctx = _make_context(tmp_path, dispatcher=_dispatcher(log, None), intent_data={"slug": "inloop-pure-ci"})
+
+    res = _run_with_seams(ctx, monkeypatch, head_sha=HEAD_A, ci_statuses=[RED_CI, RED_CI, GREEN_CI])
+
+    assert log == ["ensemble", "resolver:FIND-CI-001", "ensemble"]
+    assert res["consensus"]["approved"] is True
+    assert res["consensus"]["passes"] == 2
+    assert res["no_convergence"] is False
+    assert res["blocked_on"] is None
+    assert ctx.carried_review_findings == []
+    assert any("Cleared stale CI carried finding FIND-CI-001 in loop" in line for line in ctx.logs)
+
+
+def test_in_loop_clears_sole_mixed_local_test_and_ci_finding_on_green_ci(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.delenv("HOLON_IN_SANDBOX", raising=False)
+    monkeypatch.delenv("HOLON_ROLE", raising=False)
+    seen_summaries: list[str] = []
+
+    def dispatcher(_role, _runner, _model, positional_args, **kwargs):
+        result_file = Path(kwargs["result_file"])
+        if "--resolve" in positional_args:
+            findings = json.loads(result_file.read_text(encoding="utf-8")).get("findings", [])
+            seen_summaries.extend(str(f.get("summary") or "") for f in findings)
+            payload = {"resolver": True, "dispositions": [], "error": None, "exit_code": 0, "output_tail": ""}
+            result_file.write_text(json.dumps(payload), encoding="utf-8")
+            return 0
+        reviewers, verdict = _approving_reviewers()
+        result_file.write_text(json.dumps(serialize_review_outcome(reviewers, verdict)), encoding="utf-8")
+        return 0
+
+    mixed_red_ci = {
+        **RED_CI,
+        "checks": [{"name": "pytest", "state": "FAILURE", "bucket": "fail"}],
+        "test_failure": {
+            "classification": "regression",
+            "failing_ids": ["tests/test_sample.py::test_mixed"],
+            "excerpts": {"tests/test_sample.py::test_mixed": "AssertionError"},
+        },
+    }
+    ctx = _make_context(tmp_path, dispatcher=dispatcher, intent_data={"slug": "inloop-mixed-ci"})
+
+    res = _run_with_seams(ctx, monkeypatch, head_sha=HEAD_A, ci_statuses=[mixed_red_ci, mixed_red_ci, GREEN_CI])
+
+    assert any("Local tests failed" in s and "Failed CI checks: pytest" in s for s in seen_summaries)
+    assert res["consensus"]["approved"] is True
+    assert res["consensus"]["passes"] == 2
+    assert res["no_convergence"] is False
+    assert res["blocked_on"] is None
+    assert ctx.carried_review_findings == []
+    assert any("Cleared stale CI carried finding FIND-CI-001 in loop" in line for line in ctx.logs)
+
+
+@pytest.mark.parametrize(
+    ("carried_rows", "ci_status", "ci_finding"),
+    [
+        ([CI_FINDING, CODE_FINDING], GREEN_CI, False),
+        ([CI_FINDING], RED_CI, False),
+        ([CI_FINDING], local_tests_ci_status(), False),
+        ([CI_FINDING], {**GREEN_CI, "measured": False}, False),
+        ([CI_FINDING], GREEN_CI, True),
+    ],
+)
+def test_in_loop_preserves_carried_finding_when_mixed_or_ci_not_green(
+    tmp_path: Path,
+    carried_rows: list[FindingRow],
+    ci_status: dict,
+    ci_finding: bool,
+):
+    ctx = _make_context(tmp_path, intent_data={"slug": "inloop-preserve"})
+    state = _ReviewLoopState.create(1, 3, False)
+    state.carried_rows = list(carried_rows)
+    state.iter_findings = list(carried_rows)
+    state.last_ci_status = dict(ci_status)
+
+    cleared = carried_findings._clear_stale_ci_in_loop(ctx, state, ci_finding)
+
+    assert cleared is False
+    assert state.carried_rows == carried_rows
+    assert state.iter_findings == carried_rows

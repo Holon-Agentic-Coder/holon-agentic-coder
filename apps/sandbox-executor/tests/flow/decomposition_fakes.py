@@ -4,8 +4,8 @@ import contextlib
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
-from unittest.mock import patch
 
+import pytest
 from sandbox_executor.flow.context import FlowContext, FlowStage, StageResult, StageStatus
 
 from tests.flow.fake_gh import FakeGitHub
@@ -77,8 +77,7 @@ def decomposed_flow(origin: Path, tmp_path: Path, **review_options: Any) -> Iter
     scratch = tmp_path / "fake-gh"
     scratch.mkdir(exist_ok=True)
     reviews = ChildReviews(FakeGitHub(origin, scratch), **review_options)
-    with (
-        patch("sandbox_executor.flow.pipeline.run_review_stage", side_effect=reviews),
-        patch("sandbox_executor.flow.github.merge.run_gh", reviews.gh),
-    ):
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr("sandbox_executor.flow.pipeline.run_review_stage", reviews)
+        mp.setattr("sandbox_executor.flow.github.merge.run_gh", reviews.gh)
         yield reviews

@@ -24,6 +24,7 @@ from scripts.ci_bookkeeping_gate_job import SKIPPED_BY_GATE_JOB
 
 FULL_RUN_STEP = "Full run completed"
 MAX_CHAIN_HOPS = 20
+ACTIVE_RUN_STATUSES = frozenset({"in_progress", "queued", "waiting", "pending", "requested"})
 
 REAL_SUCCESS = "real-success"
 GATE_SKIPPED = "gate-skipped"
@@ -215,14 +216,31 @@ def _is_cancelled_job(job: dict[str, object]) -> bool:
     return job.get("status") == "completed" and job.get("conclusion") == "cancelled"
 
 
+def _has_pre_matrix_cancelled_job(jobs: Sequence[dict[str, object]], job_name: str) -> bool:
+    prefix = f"{job_name} ("
+    for job in jobs:
+        name = str(job.get("name", ""))
+        if _is_cancelled_job(job) and name.startswith(prefix) and "${{" in name:
+            return True
+    return False
+
+
+def _missing_job_result(jobs: Sequence[dict[str, object]], job_name: str, where: str) -> tuple[ChainResult, bool]:
+    if _has_pre_matrix_cancelled_job(jobs, job_name):
+        return ChainResult(None, RULE_PREVIOUS_RUN_NOT_SUCCESSFUL, f"cancelled in {where}"), True
+    return ChainResult(None, RULE_PREVIOUS_RUN_MISSING, f"no single matching job in {where}"), False
+
+
 def _visit_or_cancelled(client: GateClient, run: RunRef, query: JobQuery) -> tuple[ChainResult | None, bool]:
     untrusted = _untrusted(run)
     if untrusted is not None:
-        return untrusted, False
+        walkable = untrusted.rule == RULE_PREVIOUS_RUN_NOT_FINISHED and run.status in ACTIVE_RUN_STATUSES
+        return untrusted, walkable
     where = f"run {run.run_number}"
-    job = match_job(list_jobs(client, run.run_id), query.job_name, query.os_name)
+    jobs = list_jobs(client, run.run_id)
+    job = match_job(jobs, query.job_name, query.os_name)
     if job is None:
-        return ChainResult(None, RULE_PREVIOUS_RUN_MISSING, f"no single matching job in {where}"), False
+        return _missing_job_result(jobs, query.job_name, where)
     kind = classify_job(job)
     if kind == REAL_SUCCESS:
         return ChainResult(run.head_sha, RULE_PREVIOUS_RUN_SUCCEEDED, where), False

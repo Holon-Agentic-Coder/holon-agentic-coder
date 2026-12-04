@@ -332,7 +332,12 @@ def test_non_merge_bookkeeping_push_after_cancelled_non_bookkeeping_run_runs_in_
         pytest.param(
             job(status="in_progress", conclusion=None), {}, "previous-run-not-successful", id="in_progress_job"
         ),
-        pytest.param(real_success_job(), {"status": "in_progress"}, "previous-run-not-finished", id="in_progress_run"),
+        pytest.param(
+            real_success_job(), {"status": "in_progress"}, "previous-run-not-successful", id="in_progress_run"
+        ),
+        pytest.param(
+            real_success_job(), {"status": "stale"}, "previous-run-not-finished", id="unknown_non_completed_run"
+        ),
         pytest.param(legacy_success_job(), {}, "previous-run-unverified", id="unverified"),
         pytest.param(
             real_success_job(),
@@ -416,3 +421,57 @@ def test_bookkeeping_only_push_after_a_proved_job_level_skip_skips_the_macos_bui
     decision = gate(fake, MACOS_BUILD)
 
     assert decision == Decision(True, "bookkeeping-only", f"1 changed paths since the real success on {SHA_A[:12]}")
+
+
+PRE_MATRIX_UNIT_JOB = "unit (${{ matrix.os }}, ${{ matrix.shard }})"
+
+
+@pytest.mark.parametrize("active_status", ["in_progress", "queued"])
+def test_synchronize_bookkeeping_push_skips_when_previous_run_is_active(active_status: str) -> None:
+    fake = pushed(PLAN_FILE)
+    fake.compares[(SHA_A, SHA_C)] = comparison(PLAN_FILE, REPORT_FILE)
+    fake.add_run(48, SHA_A, real_success_job())
+    fake.add_run(49, SHA_B, status=active_status)
+
+    decision = gate(fake)
+
+    assert decision == Decision(True, "bookkeeping-only", f"2 changed paths since the real success on {SHA_A[:12]}")
+
+
+def test_synchronize_bookkeeping_push_skips_macos_shard_after_pre_matrix_cancelled_run() -> None:
+    fake = pushed(PLAN_FILE)
+    fake.compares[(SHA_A, SHA_C)] = comparison(PLAN_FILE, REPORT_FILE)
+    fake.add_run(48, SHA_A, real_success_job(MACOS_SHARD_1_JOB))
+    fake.add_run(49, SHA_B, cancelled_job(PRE_MATRIX_UNIT_JOB))
+
+    decision = gate(fake, MACOS_SHARD_1)
+
+    assert decision == Decision(True, "bookkeeping-only", f"2 changed paths since the real success on {SHA_A[:12]}")
+
+
+def test_synchronize_push_runs_in_full_when_active_run_has_no_earlier_real_success() -> None:
+    fake = pushed(PLAN_FILE).add_run(49, SHA_B, status="in_progress")
+
+    assert gate(fake) == Decision(False, "previous-run-not-finished", "run 49")
+
+
+def test_synchronize_push_runs_in_full_when_active_run_has_shared_head_branch() -> None:
+    fake = pushed(PLAN_FILE)
+    fake.add_run(48, SHA_A, real_success_job())
+    fake.add_run(49, SHA_B, status="in_progress", pull_requests=[{"number": 7}, {"number": 8}])
+
+    decision = gate(fake)
+
+    assert (decision.skip, decision.rule) == (False, "shared-head-branch")
+
+
+def test_label_event_runs_in_full_on_active_and_pre_matrix_cancelled_runs() -> None:
+    active = FakeGitHub().add_run(48, SHA_A, real_success_job()).add_run(49, SHA_C, status="in_progress")
+    assert gate(active, label_context("documentation")) == Decision(False, "previous-run-not-finished", "run 49")
+
+    pre_matrix = (
+        FakeGitHub().add_run(48, SHA_A, real_success_job()).add_run(49, SHA_C, cancelled_job(PRE_MATRIX_UNIT_JOB))
+    )
+    assert gate(pre_matrix, label_context("documentation")) == Decision(
+        False, "previous-run-not-successful", "cancelled in run 49"
+    )

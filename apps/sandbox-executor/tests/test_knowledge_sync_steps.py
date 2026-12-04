@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import ast
 import json
 import os
+from datetime import datetime
 from pathlib import Path
+from typing import Any
 
 import pytest
 from sandbox_executor.knowledge import ledger_sync
@@ -134,3 +137,184 @@ def test_failed_batch_write_rolls_back_and_keeps_the_watermark(tmp_path: Path, m
     finally:
         conn.close()
     assert sync_ledger_incremental(db_path, str(ledger)) == 1
+
+
+@pytest.mark.parametrize(
+    ("data", "expected_record_id"),
+    [
+        (
+            {
+                "record_id": "rec-1",
+                "action_id": "act-1",
+                "execution_id": "exec-1",
+                "branch": "br-1",
+                "plan_id": "plan-1",
+            },
+            "rec-1",
+        ),
+        (
+            {"record_id": "", "action_id": "act-1", "execution_id": "exec-1", "branch": "br-1", "plan_id": "plan-1"},
+            "act-1",
+        ),
+        (
+            {"record_id": None, "action_id": "", "execution_id": "exec-1", "branch": "br-1", "plan_id": "plan-1"},
+            "exec-1",
+        ),
+        ({"execution_id": "", "branch": "br-1", "plan_id": "plan-1"}, "br-1"),
+        ({"branch": None, "plan_id": "plan-1"}, "plan-1"),
+        ({"record_id": 42}, "42"),
+    ],
+)
+def test_index_row_record_id_fallback_precedence(data: dict[str, Any], expected_record_id: str) -> None:
+    row = index_row(0, json.dumps(data), {**data, "created_at": "2026-01-01T00:00:00+00:00"})
+
+    assert row.record[0] == expected_record_id
+    assert row.fts[0] == expected_record_id
+
+
+@pytest.mark.parametrize(
+    ("data", "expected_action", "expected_category", "expected_target"),
+    [
+        (
+            {
+                "action": "act",
+                "summary": "sum",
+                "slug": "slg",
+                "category": "cat",
+                "event_type": "evt",
+                "target": "tgt",
+                "plan_branch": "pbr",
+                "branch": "br",
+            },
+            "act",
+            "cat",
+            "tgt",
+        ),
+        (
+            {
+                "action": "",
+                "summary": "sum",
+                "slug": "slg",
+                "category": None,
+                "event_type": "evt",
+                "target": "",
+                "plan_branch": "pbr",
+                "branch": "br",
+            },
+            "sum",
+            "evt",
+            "pbr",
+        ),
+        (
+            {"action": None, "summary": "", "slug": "slg", "event_type": "", "plan_branch": None, "branch": "br"},
+            "slg",
+            "general",
+            "br",
+        ),
+        ({}, "", "general", ""),
+    ],
+)
+def test_index_row_action_category_target_fallback_precedence(
+    data: dict[str, Any],
+    expected_action: str,
+    expected_category: str,
+    expected_target: str,
+) -> None:
+    row = index_row(0, json.dumps(data), {**data, "created_at": "2026-01-01T00:00:00+00:00"})
+
+    assert row.record[3] == expected_action
+    assert row.record[4] == expected_category
+    assert row.record[5] == expected_target
+
+
+@pytest.mark.parametrize(
+    ("data", "expected_outcome", "expected_verdict", "expected_delta_kind"),
+    [
+        ({"outcome": "SUCCESS", "status": "failed"}, "success", "success", "success"),
+        ({"outcome": "", "status": "FAILED"}, "failed", "failed", "failure"),
+        ({"outcome": None, "status": "PASSED", "verdict": "FAILURE"}, "passed", "failure", "failure"),
+        ({"outcome": "FAILURE", "verdict": "SUCCESS"}, "failure", "success", "success"),
+        ({"status": None, "verdict": ""}, "unknown", "unknown", None),
+    ],
+)
+def test_index_row_outcome_verdict_and_delta_kind_precedence(
+    data: dict[str, Any],
+    expected_outcome: str,
+    expected_verdict: str,
+    expected_delta_kind: str | None,
+) -> None:
+    row = index_row(0, json.dumps(data), {**data, "created_at": "2026-01-01T00:00:00+00:00"})
+
+    assert row.record[6] == expected_outcome
+    assert row.record[7] == expected_verdict
+    assert row.delta_kind == expected_delta_kind
+
+
+def test_index_row_preserves_explicit_origin_and_timestamp_and_defaults_when_falsy() -> None:
+    explicit = index_row(
+        12,
+        "{}",
+        {"action_origin": "pr_review", "created_at": "2026-06-01T12:00:00+00:00", "error_context": "boom"},
+    )
+    fallback = index_row(0, "{}", {"action_origin": "", "created_at": ""})
+
+    assert explicit.action_origin == "pr_review"
+    assert explicit.created_at == "2026-06-01T12:00:00+00:00"
+    assert explicit.record[9] == "boom"
+    assert fallback.action_origin == "initial_implementation"
+    assert datetime.fromisoformat(fallback.created_at) is not None
+
+
+def test_ledger_sync_preserves_public_exports() -> None:
+    expected_exports = (
+        "compute_signature_hash",
+        "connect_wal",
+        "sync_ledger_incremental",
+        "read_new_rows",
+        "index_row",
+        "accumulate_signatures",
+        "build_row_batch",
+        "write_row_batch",
+        "IndexedRow",
+        "RowBatch",
+    )
+
+    for symbol in expected_exports:
+        assert hasattr(ledger_sync, symbol)
+
+
+_BRANCH_NODES = (ast.If, ast.For, ast.AsyncFor, ast.While, ast.ExceptHandler, ast.IfExp, ast.With, ast.AsyncWith)
+_NESTING_NODES = (ast.If, ast.For, ast.AsyncFor, ast.While, ast.Try, ast.With, ast.AsyncWith)
+
+
+def _function_complexity(func: ast.FunctionDef | ast.AsyncFunctionDef) -> int:
+    complexity = 1
+    for node in ast.walk(func):
+        if isinstance(node, _BRANCH_NODES):
+            complexity += 1
+        elif isinstance(node, ast.BoolOp):
+            complexity += len(node.values) - 1
+        elif isinstance(node, ast.comprehension):
+            complexity += 1 + len(node.ifs)
+    return complexity
+
+
+def _max_nesting_depth(node: ast.AST, depth: int = 0) -> int:
+    next_depth = depth + 1 if isinstance(node, _NESTING_NODES) else depth
+    children = list(ast.iter_child_nodes(node))
+    if not children:
+        return next_depth
+    return max(_max_nesting_depth(child, next_depth) for child in children)
+
+
+def test_ledger_sync_meets_complexity_nesting_and_line_bounds() -> None:
+    source_path = Path(ledger_sync.__file__)
+    source = source_path.read_text(encoding="utf-8")
+    tree = ast.parse(source)
+
+    assert len(source.splitlines()) <= 330
+    functions = [node for node in ast.walk(tree) if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))]
+    assert functions
+    for func in functions:
+        assert _function_complexity(func) <= 15, f"{func.name} exceeded CC <= 15"
+        assert _max_nesting_depth(func) <= 4, f"{func.name} exceeded nesting <= 4"

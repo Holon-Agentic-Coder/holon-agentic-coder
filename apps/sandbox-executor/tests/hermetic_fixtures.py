@@ -123,8 +123,8 @@ def remote_show_file(
 
 # why: one shared child-suite command; two hand-built command lines once drifted from the runner
 # why: and marker selection of .github/workflows/test-unit.yml.
-# why: uv is the only sanctioned runner (.agents/rules.md); unittest ignores pytest markers and
-# why: re-runs integration tests that need images the unit job never builds.
+# why: uv run pytest is the only sanctioned test runner; other runners ignore pytest markers and
+# why: would re-run integration tests that need images the unit job never builds.
 UV = "uv"
 
 # why: stress tests re-run the whole suite, so a child selecting them would spawn another child.
@@ -194,8 +194,8 @@ def project_environment() -> str:
     return os.path.join(REPO_ROOT, ".venv")
 
 
-# why: callers skip rather than fall back; silently switching to unittest made the original guard
-# why: measure the wrong artifact.
+# why: callers skip rather than fall back to another runner; silently switching runners made the
+# why: original guard measure the wrong artifact.
 def uv_available() -> bool:
     return bool(shutil.which(UV))
 

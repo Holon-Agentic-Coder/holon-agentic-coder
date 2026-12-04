@@ -2,10 +2,10 @@ import argparse
 import json
 import subprocess
 from pathlib import Path
-from unittest.mock import ANY, MagicMock, patch
 
 import pytest
 from sandbox_executor.agent_runner import get_runner
+from sandbox_executor.entrypoint import review_loop as review_loop_ep
 from sandbox_executor.entrypoint.review_loop import (
     _run_resolver_agent,
     _run_resolver_mode,
@@ -97,15 +97,19 @@ def test_review_with_findings_dispatches_role_resolver_when_unspecified(tmp_path
 
     monkeypatch.delenv("HOLON_IN_SANDBOX", raising=False)
     monkeypatch.delenv("HOLON_ROLE", raising=False)
-    mock_dispatch = MagicMock(
-        return_value=ResolverOutcome(
-            dispositions=(),
-            head_sha="sha_unmodified",
-            pushed=False,
-            error="Resolver container dispatch simulated exit",
-        )
+    dispatch_calls: list[tuple[object, ...]] = []
+    outcome = ResolverOutcome(
+        dispositions=(),
+        head_sha="sha_unmodified",
+        pushed=False,
+        error="Resolver container dispatch simulated exit",
     )
-    monkeypatch.setattr("sandbox_executor.flow.review.resolver._dispatch_review_resolver", mock_dispatch)
+
+    def fake_dispatch(*args: object, **_kwargs: object) -> ResolverOutcome:
+        dispatch_calls.append(args)
+        return outcome
+
+    monkeypatch.setattr("sandbox_executor.flow.review.resolver._dispatch_review_resolver", fake_dispatch)
 
     ensemble = FakeEnsemble([objecting_reviewer(1)])
     ctx = _ensemble_ctx(tmp_path)
@@ -119,11 +123,10 @@ def test_review_with_findings_dispatches_role_resolver_when_unspecified(tmp_path
             run_resolver_fn=None,
         )
 
-    mock_dispatch.assert_called_once()
-    call_args = mock_dispatch.call_args
-    assert call_args[0][1].raw == EXEC_TARGET
-    assert call_args[0][2] == 1
-    assert len(call_args[0][3].findings) == 1
+    assert len(dispatch_calls) == 1
+    assert dispatch_calls[0][1].raw == EXEC_TARGET
+    assert dispatch_calls[0][2] == 1
+    assert len(dispatch_calls[0][3].findings) == 1
     assert res["consensus"]["approved"] is False
 
 
@@ -261,7 +264,7 @@ def test_three_iteration_identical_finding_guard_terminates_no_convergence(tmp_p
     assert res_rows[0]["introduced_by_action_id"].startswith("ACT-")
 
 
-def test_post_pr_review_consensus_called_only_once_at_loop_exit(tmp_path):
+def test_post_pr_review_consensus_called_only_once_at_loop_exit(tmp_path, monkeypatch):
     from sandbox_executor.flow import run_review_loop
 
     from tests.review_fakes import FakeEnsemble, objecting_reviewer, with_clean_peers
@@ -295,8 +298,15 @@ def test_post_pr_review_consensus_called_only_once_at_loop_exit(tmp_path):
     from sandbox_executor.flow.github import review_post
 
     ctx = _ensemble_ctx(tmp_path)
-    report = MagicMock(wraps=review_post.build_pr_review_consensus_report)
-    with _LoopStubs() as stubs, patch.object(review_post, "build_pr_review_consensus_report", report):
+    report_kwargs: list[dict[str, object]] = []
+    orig_report = review_post.build_pr_review_consensus_report
+
+    def recording_report(*args, **kwargs):
+        report_kwargs.append(kwargs)
+        return orig_report(*args, **kwargs)
+
+    monkeypatch.setattr(review_post, "build_pr_review_consensus_report", recording_report)
+    with _LoopStubs() as stubs:
         res = run_review_loop(
             ctx,
             target=EXEC_TARGET,
@@ -309,7 +319,8 @@ def test_post_pr_review_consensus_called_only_once_at_loop_exit(tmp_path):
     assert res["consensus"]["iterations"] == 3
     assert res["consensus"]["approved"] is True
     assert len(stubs.posts()) == 1
-    assert report.call_args.kwargs["consensus_data"]["iterations"] == 3
+    assert len(report_kwargs) == 1
+    assert report_kwargs[0]["consensus_data"]["iterations"] == 3
 
 
 def test_review_resolver_adjudicates_ci_failure_and_converges_to_approval(tmp_path):
@@ -384,88 +395,104 @@ def test_review_resolver_adjudicates_ci_failure_and_converges_to_approval(tmp_pa
     )
 
 
+def _resolver_args(findings_file: Path, result_file: Path) -> argparse.Namespace:
+    return argparse.Namespace(
+        findings_file=str(findings_file),
+        result_file=str(result_file),
+        iteration=1,
+        dry_run=False,
+        target="my-branch",
+        json=False,
+    )
+
+
 class TestResolverAgentExecution:
-    def test_run_resolver_agent_builds_command_and_invokes_run_turn(self, tmp_path: Path) -> None:
+    def test_run_resolver_agent_builds_command_and_invokes_run_turn(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         repo_dir = str(tmp_path)
         dispositions_path = str(tmp_path / "dispositions.json")
         real_runner = get_runner("antigravity-agent")
         mock_turn_result = TurnResult(returncode=0)
         expected_dispositions = [{"id": "FIND-001", "disposition": "applied", "rejection_reason": None}]
         expected_cmd = real_runner.build_command("prompt", "test-model")
+        run_turn_calls: list[tuple[list[str], str | None, dict[str, object]]] = []
 
         def fake_run_turn(cmd: list[str], cwd: str | None = None, **kwargs: object) -> TurnResult:
+            run_turn_calls.append((cmd, cwd, kwargs))
             with open(dispositions_path, "w", encoding="utf-8") as f:
                 json.dump(expected_dispositions, f)
             return mock_turn_result
 
-        with (
-            patch("sandbox_executor.entrypoint.review_loop.get_runner", return_value=real_runner),
-            patch("sandbox_executor.entrypoint.review_loop.run_turn", side_effect=fake_run_turn) as mock_run_turn,
-        ):
-            res = _run_resolver_agent(repo_dir, "antigravity-agent", "test-model", "prompt", dispositions_path)
+        monkeypatch.setattr(review_loop_ep, "get_runner", lambda *_a, **_kw: real_runner)
+        monkeypatch.setattr(review_loop_ep, "run_turn", fake_run_turn)
+        res = _run_resolver_agent(repo_dir, "antigravity-agent", "test-model", "prompt", dispositions_path)
 
-        mock_run_turn.assert_called_once_with(expected_cmd, cwd=repo_dir, turn_budgets=ANY)
+        assert len(run_turn_calls) == 1
+        assert run_turn_calls[0][0] == expected_cmd
+        assert run_turn_calls[0][1] == repo_dir
+        assert set(run_turn_calls[0][2]) == {"turn_budgets"}
         assert res == expected_dispositions
 
-    def test_run_resolver_agent_raises_on_non_zero_exit_code(self, tmp_path: Path) -> None:
+    def test_run_resolver_agent_raises_on_non_zero_exit_code(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         repo_dir = str(tmp_path)
         dispositions_path = str(tmp_path / "dispositions.json")
         real_runner = get_runner("antigravity-agent")
         expected_cmd = real_runner.build_command("prompt", "test-model")
         mock_turn_result = TurnResult(returncode=42, stderr="agent failed")
+        run_turn_calls: list[tuple[list[str], str | None, dict[str, object]]] = []
 
-        with (
-            patch("sandbox_executor.entrypoint.review_loop.get_runner", return_value=real_runner),
-            patch("sandbox_executor.entrypoint.review_loop.run_turn", return_value=mock_turn_result) as mock_run_turn,
-            pytest.raises(RuntimeError, match="Resolver agent exited with code 42"),
-        ):
+        def fake_run_turn(cmd: list[str], cwd: str | None = None, **kwargs: object) -> TurnResult:
+            run_turn_calls.append((cmd, cwd, kwargs))
+            return mock_turn_result
+
+        monkeypatch.setattr(review_loop_ep, "get_runner", lambda *_a, **_kw: real_runner)
+        monkeypatch.setattr(review_loop_ep, "run_turn", fake_run_turn)
+        with pytest.raises(RuntimeError, match="Resolver agent exited with code 42"):
             _run_resolver_agent(repo_dir, "antigravity-agent", "test-model", "prompt", dispositions_path)
 
-        mock_run_turn.assert_called_once_with(expected_cmd, cwd=repo_dir, turn_budgets=ANY)
+        assert len(run_turn_calls) == 1
+        assert run_turn_calls[0][0] == expected_cmd
+        assert run_turn_calls[0][1] == repo_dir
+        assert set(run_turn_calls[0][2]) == {"turn_budgets"}
 
-    def test_run_resolver_agent_raises_attribute_error_when_contracts_missing(self, tmp_path: Path) -> None:
+    def test_run_resolver_agent_raises_attribute_error_when_contracts_missing(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         repo_dir = str(tmp_path)
         dispositions_path = str(tmp_path / "dispositions.json")
 
         class IncompleteRunner:
             pass
 
-        with (
-            patch("sandbox_executor.entrypoint.review_loop.get_runner", return_value=IncompleteRunner()),
-            pytest.raises(
-                AttributeError,
-                match="Runner for agent 'bad-agent' satisfies neither 'build_command' nor 'compose_cmd' contract",
-            ),
+        monkeypatch.setattr(review_loop_ep, "get_runner", lambda *_a, **_kw: IncompleteRunner())
+        with pytest.raises(
+            AttributeError,
+            match="Runner for agent 'bad-agent' satisfies neither 'build_command' nor 'compose_cmd' contract",
         ):
             _run_resolver_agent(repo_dir, "bad-agent", "test-model", "prompt", dispositions_path)
 
-    def test_run_resolver_mode_fail_closed_defaults_on_failure(self, tmp_path: Path) -> None:
+    def test_run_resolver_mode_fail_closed_defaults_on_failure(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         repo_dir = str(tmp_path)
         findings_file = tmp_path / "findings.json"
         result_file = tmp_path / "result.json"
         findings_data = [{"id": "FIND-001", "severity": "important", "path": "foo.py", "line": 10, "summary": "bug"}]
         findings_file.write_text(json.dumps(findings_data), encoding="utf-8")
 
-        args = argparse.Namespace(
-            findings_file=str(findings_file),
-            result_file=str(result_file),
-            iteration=1,
-            dry_run=False,
-            target="my-branch",
-            json=False,
-        )
+        args = _resolver_args(findings_file, result_file)
 
-        with (
-            patch(
-                "sandbox_executor.entrypoint.review_loop._run_resolver_agent",
-                side_effect=RuntimeError("Simulated agent turn failure"),
-            ),
-            patch(
-                "sandbox_executor.entrypoint.review_loop._checked",
-                return_value=subprocess.CompletedProcess([], 0, stdout="deadbeef"),
-            ),
-            pytest.raises(SystemExit) as exc_info,
-        ):
+        def fail_resolver(*_a: object, **_kw: object) -> list[dict[str, object]]:
+            raise RuntimeError("Simulated agent turn failure")
+
+        monkeypatch.setattr(review_loop_ep, "_run_resolver_agent", fail_resolver)
+        monkeypatch.setattr(
+            review_loop_ep, "_checked", lambda *_a, **_kw: subprocess.CompletedProcess([], 0, stdout="deadbeef")
+        )
+        with pytest.raises(SystemExit) as exc_info:
             _run_resolver_mode(args, repo_dir, "my-branch", "my-agent", "test-model")
 
         assert exc_info.value.code == 1
@@ -475,28 +502,20 @@ class TestResolverAgentExecution:
         assert result_json["tests_passed"] is False
         assert "Simulated agent turn failure" in (result_json["error"] or "")
 
-    def test_run_resolver_mode_fail_closed_defaults_on_skipped_execution(self, tmp_path: Path) -> None:
+    def test_run_resolver_mode_fail_closed_defaults_on_skipped_execution(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         repo_dir = str(tmp_path)
         findings_file = tmp_path / "findings.json"
         result_file = tmp_path / "result.json"
         findings_file.write_text(json.dumps([]), encoding="utf-8")
 
-        args = argparse.Namespace(
-            findings_file=str(findings_file),
-            result_file=str(result_file),
-            iteration=1,
-            dry_run=False,
-            target="my-branch",
-            json=False,
-        )
+        args = _resolver_args(findings_file, result_file)
 
-        with (
-            patch(
-                "sandbox_executor.entrypoint.review_loop._checked",
-                return_value=subprocess.CompletedProcess([], 0, stdout="deadbeef"),
-            ),
-            pytest.raises(SystemExit) as exc_info,
-        ):
+        monkeypatch.setattr(
+            review_loop_ep, "_checked", lambda *_a, **_kw: subprocess.CompletedProcess([], 0, stdout="deadbeef")
+        )
+        with pytest.raises(SystemExit) as exc_info:
             _run_resolver_mode(args, repo_dir, "my-branch", "my-agent", "test-model")
 
         assert exc_info.value.code == 0
@@ -506,21 +525,16 @@ class TestResolverAgentExecution:
         assert result_json["tests_passed"] is False
         assert result_json["error"] is None
 
-    def test_run_resolver_mode_passes_verification_when_verify_succeeds(self, tmp_path: Path) -> None:
+    def test_run_resolver_mode_passes_verification_when_verify_succeeds(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         repo_dir = str(tmp_path)
         findings_file = tmp_path / "findings.json"
         result_file = tmp_path / "result.json"
         findings_data = [{"id": "FIND-001", "severity": "important", "path": "foo.py", "line": 10, "summary": "bug"}]
         findings_file.write_text(json.dumps(findings_data), encoding="utf-8")
 
-        args = argparse.Namespace(
-            findings_file=str(findings_file),
-            result_file=str(result_file),
-            iteration=1,
-            dry_run=False,
-            target="my-branch",
-            json=False,
-        )
+        args = _resolver_args(findings_file, result_file)
 
         applied_disposition = [{"id": "FIND-001", "disposition": "applied", "rejection_reason": None}]
 
@@ -538,22 +552,19 @@ class TestResolverAgentExecution:
                 return subprocess.CompletedProcess(cmd, 0, stdout="[my-branch 1234567] commit")
             return subprocess.CompletedProcess(cmd, 0, stdout="")
 
-        heads = [
-            subprocess.CompletedProcess([], 0, stdout="1111111111111111111111111111111111111111"),
-            subprocess.CompletedProcess([], 0, stdout="1111111111111111111111111111111111111111"),
-            subprocess.CompletedProcess([], 0, stdout="2222222222222222222222222222222222222222"),
-        ]
+        heads_iter = iter(
+            [
+                subprocess.CompletedProcess([], 0, stdout="1111111111111111111111111111111111111111"),
+                subprocess.CompletedProcess([], 0, stdout="1111111111111111111111111111111111111111"),
+                subprocess.CompletedProcess([], 0, stdout="2222222222222222222222222222222222222222"),
+            ]
+        )
 
-        with (
-            patch("sandbox_executor.entrypoint.review_loop._run_resolver_agent", return_value=applied_disposition),
-            patch("sandbox_executor.entrypoint.review_loop._verify_before_push", return_value=(True, True, None)),
-            patch(
-                "sandbox_executor.entrypoint.review_loop._checked",
-                side_effect=heads,
-            ),
-            patch("sandbox_executor.entrypoint.review_loop.run_cmd", side_effect=fake_run_cmd),
-            pytest.raises(SystemExit) as exc_info,
-        ):
+        monkeypatch.setattr(review_loop_ep, "_run_resolver_agent", lambda *_a, **_kw: applied_disposition)
+        monkeypatch.setattr(review_loop_ep, "_verify_before_push", lambda *_a, **_kw: (True, True, None))
+        monkeypatch.setattr(review_loop_ep, "_checked", lambda *_a, **_kw: next(heads_iter))
+        monkeypatch.setattr(review_loop_ep, "run_cmd", fake_run_cmd)
+        with pytest.raises(SystemExit) as exc_info:
             _run_resolver_mode(args, repo_dir, "my-branch", "my-agent", "test-model")
 
         assert exc_info.value.code == 0
@@ -590,18 +601,22 @@ def test_resolver_mode_soft_resets_local_commit_and_commits_with_trailers(tmp_pa
         ),
     )
 
-    with patch(
-        "sandbox_executor.entrypoint.review_loop._verify_before_push", return_value=(True, True, None)
-    ) as mock_verify:
-        updated, new_head, lint_ok, tests_ok, err = _commit_resolution(
-            str(seed),
-            "main",
-            1,
-            dispositions,
-            CommitOptions(pre_resolver_head=pre_resolver_head),
-        )
+    verify_calls: list[tuple[str, int]] = []
 
-    mock_verify.assert_called_once_with(str(seed), 1)
+    def fake_verify(repo: str, iteration: int) -> tuple[bool, bool, str | None]:
+        verify_calls.append((repo, iteration))
+        return (True, True, None)
+
+    monkeypatch.setattr(review_loop_ep, "_verify_before_push", fake_verify)
+    updated, new_head, lint_ok, tests_ok, err = _commit_resolution(
+        str(seed),
+        "main",
+        1,
+        dispositions,
+        CommitOptions(pre_resolver_head=pre_resolver_head),
+    )
+
+    assert verify_calls == [(str(seed), 1)]
     assert lint_ok is True
     assert tests_ok is True
     assert err is None
@@ -694,7 +709,7 @@ def test_review_findings_with_pending_ci_bypasses_wait_and_omits_find_ci(tmp_pat
 
     from tests.review_fakes import FakeEnsemble, objecting_reviewer
 
-    mock_sleep = MagicMock()
+    sleep_calls: list[float] = []
     resolver_calls = []
 
     def fake_resolver(target, iteration, findings, action_ids, rejected_findings):
@@ -718,10 +733,10 @@ def test_review_findings_with_pending_ci_bypasses_wait_and_omits_find_ci(tmp_pat
             ensemble_size=1,
             run_ensemble_fn=FakeEnsemble([objecting_reviewer(1)]),
             run_resolver_fn=fake_resolver,
-            sleep=mock_sleep,
+            sleep=sleep_calls.append,
         )
 
-    mock_sleep.assert_not_called()
+    assert sleep_calls == []
     assert len(resolver_calls) == 1
     passed_finding_ids = [f.id for f in resolver_calls[0]["findings"]]
     assert not any("FIND-CI" in fid for fid in passed_finding_ids)
@@ -769,7 +784,7 @@ def test_clean_review_with_pending_ci_waits_for_settlement_and_approves_when_gre
 
     from tests.review_fakes import FakeEnsemble
 
-    mock_sleep = MagicMock()
+    sleep_calls: list[float] = []
     ci_sequence = [
         {"source": "github_cli", "pending": 1, "failed": 0, "passed": 0, "all_passed": False, "total": 1},
         {"source": "github_cli", "pending": 0, "failed": 0, "passed": 1, "all_passed": True, "total": 1},
@@ -784,10 +799,10 @@ def test_clean_review_with_pending_ci_waits_for_settlement_and_approves_when_gre
             max_iterations=1,
             ensemble_size=3,
             run_ensemble_fn=FakeEnsemble(),
-            sleep=mock_sleep,
+            sleep=sleep_calls.append,
         )
 
-    assert mock_sleep.called
+    assert sleep_calls
     assert res["consensus"]["approved"] is True
     assert res["consensus"]["status"] == "approved"
     assert res["ensemble_verdict"] == "APPROVED"
@@ -820,7 +835,7 @@ def test_clean_review_with_pending_ci_dispatches_resolver_when_ci_fails(tmp_path
             ensemble_size=1,
             run_ensemble_fn=FakeEnsemble([clean_reviewer(1)]),
             run_resolver_fn=fake_resolver,
-            sleep=MagicMock(),
+            sleep=lambda _s: None,
         )
 
     assert res["consensus"]["approved"] is False

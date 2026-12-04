@@ -2,8 +2,9 @@ import io
 import json
 import os
 import subprocess
+import sys
 import tempfile
-from unittest.mock import MagicMock, patch
+from types import SimpleNamespace
 
 import pytest
 from sandbox_executor.entrypoint import executor
@@ -24,15 +25,13 @@ def _turn_via_run_cmd(cmd, **kwargs):
 
 
 @pytest.fixture(autouse=True)
-def _agent_turns_use_run_cmd():
-    with patch("sandbox_executor.entrypoint.executor.run_turn", side_effect=_turn_via_run_cmd) as fake:
-        yield fake
+def _agent_turns_use_run_cmd(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(executor, "run_turn", _turn_via_run_cmd)
 
 
 @pytest.fixture(autouse=True)
-def _workspace_is_mounted():
-    with patch("sandbox_executor.entrypoint.executor.workspace_mounted", return_value=True):
-        yield
+def _workspace_is_mounted(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(executor, "workspace_mounted", lambda *args, **kwargs: True)
 
 
 def _validate_stub(repo, repo_dir, plan_branch):
@@ -152,6 +151,21 @@ Implemented the plan. {filler}
 """.format(filler="Details of the change. " * 10)
 
 
+class _FakeRunner:
+    def __init__(self):
+        self.build_cmd_calls = []
+
+    def get_version(self):
+        return "1.0.0"
+
+    def validate(self):
+        return None
+
+    def build_cmd(self, model, plan_file, intent_file, prompt):
+        self.build_cmd_calls.append((model, plan_file, intent_file, prompt))
+        return ["agy", prompt]
+
+
 def _run_executor_main(  # noqa: PLR0913
     tmp_path,
     plan_row: dict,
@@ -160,11 +174,10 @@ def _run_executor_main(  # noqa: PLR0913
     commands: list | None = None,
     plan_branch: str = "I-456/P-123/_",
 ) -> list[dict]:
-    runner = MagicMock()
-    runner.get_version.return_value = "1.0.0"
+    runner = _FakeRunner()
 
     def side_effect(args, cwd=None, **kwargs):
-        res = MagicMock(returncode=0, stdout="", stderr="")
+        res = SimpleNamespace(returncode=0, stdout="", stderr="")
         if commands is not None:
             commands.append(list(args))
         if args[:4] == ["git", "diff", "--cached", "--quiet"]:
@@ -183,20 +196,19 @@ def _run_executor_main(  # noqa: PLR0913
         return res
 
     repo = str(tmp_path / "repo")
-    with (
-        patch.dict(os.environ, {"HOLON_TARGET_WORKTREE": repo}),
-        patch("sandbox_executor.entrypoint.executor.workspace_mounted", return_value=True),
-        patch("sandbox_executor.entrypoint.executor.run_cmd", side_effect=side_effect),
-        patch("sandbox_executor.entrypoint.executor.get_runner", return_value=runner),
-        patch("sandbox_executor.entrypoint.executor.validate_mounted_workspace", new=_validate_stub),
-        patch("sys.argv", ["executor.py", plan_branch, "claude-agent", "claude-opus-5-5"]),
-    ):
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setenv("HOLON_TARGET_WORKTREE", repo)
+        mp.setattr(executor, "workspace_mounted", lambda *args, **kwargs: True)
+        mp.setattr(executor, "run_cmd", side_effect)
+        mp.setattr(executor, "get_runner", lambda *args, **kwargs: runner)
+        mp.setattr(executor, "validate_mounted_workspace", _validate_stub)
+        mp.setattr(sys, "argv", ["executor.py", plan_branch, "claude-agent", "claude-opus-5-5"])
         exit_code = 0
         try:
             executor.main()
         except SystemExit as exc:
             exit_code = exc.code
-    runner.build_cmd.assert_not_called()
+    assert not runner.build_cmd_calls
     ledger = os.path.join(repo, "holon-knowledge/ledger")
     assert read_merged_rows(os.path.join(ledger, "intents.jsonl")) == [intent_row]
     rows = read_merged_rows(os.path.join(ledger, "executions.jsonl"))
@@ -218,10 +230,7 @@ class IncrementalNotesHarness:
                 os.makedirs(ledger_dir, exist_ok=True)
                 with open(os.path.join(ledger_dir, "plans.jsonl"), "w") as f:
                     f.write(json.dumps({"plan_id": "P-123", "intent_branch": "I-456/_", "entropy": 2.0}) + "\n")
-            result = MagicMock()
-            result.returncode = 0
-            result.stdout = ""
-            result.stderr = ""
+            result = SimpleNamespace(returncode=0, stdout="", stderr="")
             # why: #95 empty-diff guard treats notes alone as an empty diff, so the agent also changes a source file
             if args[:3] == ["git", "rev-parse", "HEAD"]:
                 result.stdout = "plan-tip-sha\n"
@@ -231,31 +240,29 @@ class IncrementalNotesHarness:
 
         def fake_run_turn(cmd, **kwargs):
             prompts.append(cmd[-1])
-            self.assertTrue(scripted, "executor ran more agent turns than scripted")
+            assert scripted, "executor ran more agent turns than scripted"
             return scripted.pop(0)(kwargs["watch_path"])
 
-        runner = MagicMock()
-        runner.get_version.return_value = "1.0.0"
-        runner.build_cmd.side_effect = lambda model, pf, inf, prompt: ["agy", prompt]
-        tmp = tempfile.TemporaryDirectory(prefix="sandbox_executor_test_")
-        self.addCleanup(tmp.cleanup)
+        runner = _FakeRunner()
         exit_code = 0
         stdout, stderr = io.StringIO(), io.StringIO()
-        with (
-            patch.dict(os.environ, {"HOLON_TARGET_WORKTREE": tmp.name, **(env or {})}),
-            patch.object(executor, "run_cmd", side_effect=fake_run_cmd),
-            patch.object(executor, "run_turn", side_effect=fake_run_turn),
-            patch.object(executor, "get_runner", return_value=runner),
-            patch.object(executor, "validate_mounted_workspace", new=_validate_stub),
-            patch("sys.argv", ["executor.py", "I-456/P-123/_", "antigravity-agent", "gemini-3.5-flash"]),
-            patch("sys.stdout", stdout),
-            patch("sys.stderr", stderr),
-        ):
-            try:
-                executor.main()
-            except SystemExit as exc:
-                exit_code = exc.code
-        entries = read_merged_rows(os.path.join(tmp.name, "holon-knowledge/ledger/executions.jsonl"))
+        with tempfile.TemporaryDirectory(prefix="sandbox_executor_test_") as tmp_dir:
+            with pytest.MonkeyPatch.context() as mp:
+                mp.setenv("HOLON_TARGET_WORKTREE", tmp_dir)
+                for key, value in (env or {}).items():
+                    mp.setenv(key, value)
+                mp.setattr(executor, "run_cmd", fake_run_cmd)
+                mp.setattr(executor, "run_turn", fake_run_turn)
+                mp.setattr(executor, "get_runner", lambda *args, **kwargs: runner)
+                mp.setattr(executor, "validate_mounted_workspace", _validate_stub)
+                mp.setattr(sys, "argv", ["executor.py", "I-456/P-123/_", "antigravity-agent", "gemini-3.5-flash"])
+                mp.setattr(sys, "stdout", stdout)
+                mp.setattr(sys, "stderr", stderr)
+                try:
+                    executor.main()
+                except SystemExit as exc:
+                    exit_code = exc.code
+            entries = read_merged_rows(os.path.join(tmp_dir, "holon-knowledge/ledger/executions.jsonl"))
         return {
             "exit_code": exit_code,
             "entries": entries,

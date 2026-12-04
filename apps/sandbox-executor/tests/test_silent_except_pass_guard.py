@@ -8,21 +8,22 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from sandbox_executor import config_env_report
+from sandbox_executor import config_env_report, turns
 from sandbox_executor.entrypoint import agent_output_block
 from sandbox_executor.flow import partial_salvage
 from sandbox_executor.launcher import coherence
 
-from scripts import check_ci_runtime_budget
+from scripts import check_ci_runtime_budget, pre_commit_check
 
 _REPO_ROOT = Path(__file__).resolve().parents[3]
-_SCOPED_MODULES = (
-    "apps/sandbox-executor/src/sandbox_executor/config_env_report.py",
-    "apps/sandbox-executor/src/sandbox_executor/entrypoint/agent_output_block.py",
-    "apps/sandbox-executor/src/sandbox_executor/flow/partial_salvage.py",
-    "apps/sandbox-executor/src/sandbox_executor/launcher/coherence.py",
-    "scripts/check_ci_runtime_budget.py",
+_GUARDED_ROOTS = (
+    _REPO_ROOT / "apps/sandbox-executor/src",
+    _REPO_ROOT / "scripts",
 )
+
+
+def _guarded_python_files() -> list[Path]:
+    return sorted(path for root in _GUARDED_ROOTS for path in root.rglob("*.py") if "__pycache__" not in path.parts)
 
 
 def _is_silent_noop_handler(handler: ast.ExceptHandler) -> bool:
@@ -36,14 +37,22 @@ def _is_silent_noop_handler(handler: ast.ExceptHandler) -> bool:
     )
 
 
-@pytest.mark.parametrize("relative_path", _SCOPED_MODULES)
-def test_scoped_modules_have_no_silent_except_pass(relative_path: str) -> None:
-    source_path = _REPO_ROOT / relative_path
-    tree = ast.parse(source_path.read_text(encoding="utf-8"), filename=relative_path)
-    offending_lines = [
-        node.lineno for node in ast.walk(tree) if isinstance(node, ast.ExceptHandler) and _is_silent_noop_handler(node)
-    ]
-    assert offending_lines == []
+def test_src_and_scripts_have_no_silent_except_pass() -> None:
+    files = _guarded_python_files()
+    relative_paths = {path.relative_to(_REPO_ROOT).as_posix() for path in files}
+    assert "apps/sandbox-executor/src/sandbox_executor/turns.py" in relative_paths
+    assert "scripts/pre_commit_check.py" in relative_paths
+
+    offending: list[tuple[str, int]] = []
+    for source_path in files:
+        relative_path = source_path.relative_to(_REPO_ROOT).as_posix()
+        tree = ast.parse(source_path.read_text(encoding="utf-8"), filename=relative_path)
+        offending.extend(
+            (relative_path, node.lineno)
+            for node in ast.walk(tree)
+            if isinstance(node, ast.ExceptHandler) and _is_silent_noop_handler(node)
+        )
+    assert offending == []
 
 
 def test_plain_value_delegates_non_numeric_string_and_rejects_non_finite_floats(
@@ -164,3 +173,71 @@ def test_check_ci_runtime_budget_warns_on_record_write_oserror(
     assert exit_code == 0
     assert "ci-timing/record.json" in captured.err
     assert "disk full" in captured.err
+
+
+def test_process_name_logs_debug_and_returns_none_when_proc_exists(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    def fail_ps(*_args: Any, **_kwargs: Any) -> Any:
+        raise AssertionError("ps should not be invoked when proc_root exists")
+
+    monkeypatch.setattr(turns.subprocess, "run", fail_ps)
+
+    with caplog.at_level(logging.DEBUG, logger=turns.__name__):
+        name = turns.process_name(12345, proc_root=str(tmp_path))
+
+    assert name is None
+    assert any(
+        record.levelno == logging.DEBUG and "12345" in record.message and "FileNotFoundError" in record.message
+        for record in caplog.records
+    )
+
+
+def test_process_name_logs_debug_and_falls_back_to_ps_when_proc_missing(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    missing_proc = tmp_path / "no-proc"
+
+    def fake_ps(cmd: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(cmd, 0, stdout="/usr/local/bin/very-long-process-name\n", stderr="")
+
+    monkeypatch.setattr(turns.subprocess, "run", fake_ps)
+
+    with caplog.at_level(logging.DEBUG, logger=turns.__name__):
+        name = turns.process_name(12345, proc_root=str(missing_proc))
+
+    assert name == "very-long-proce"
+    assert any(
+        record.levelno == logging.DEBUG and "12345" in record.message and "FileNotFoundError" in record.message
+        for record in caplog.records
+    )
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        FileNotFoundError("git missing"),
+        subprocess.SubprocessError("git failed"),
+    ],
+)
+def test_get_git_files_warns_to_stderr_and_returns_empty_on_subprocess_error(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    error: Exception,
+) -> None:
+    def fail_git(*_args: Any, **_kwargs: Any) -> Any:
+        raise error
+
+    monkeypatch.setattr(pre_commit_check.subprocess, "run", fail_git)
+
+    files = pre_commit_check.get_git_files("staged")
+    captured = capsys.readouterr()
+
+    assert files == []
+    assert "staged" in captured.err
+    assert type(error).__name__ in captured.err
+    assert str(error) in captured.err

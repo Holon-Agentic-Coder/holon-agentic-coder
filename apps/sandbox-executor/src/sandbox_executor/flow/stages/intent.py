@@ -68,7 +68,10 @@ class IntentStage:
     def validation_error(self) -> str | None:
         if not self.intent_data.get("goal") and not self.intent_data.get("description"):
             return "Validation failed: Intent must have at least 'goal' or 'description'."
-        valid_questions, unresolved = validate_intent_questions(self.intent_data)
+        valid_questions, unresolved = validate_intent_questions(
+            self.intent_data,
+            worktree=self.context.repo_dir or None,
+        )
         if valid_questions:
             return None
         unresolved_list_str = "; ".join(unresolved)

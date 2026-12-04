@@ -574,3 +574,58 @@ def test_next_fallback_model_stops_at_the_last_rung_and_off_ladder() -> None:
     assert next_fallback_model("claude-agent", "claude-haiku-4-5") is None
     assert next_fallback_model("antigravity-agent", "gemini-3.8-flash-medium") is None
     assert next_fallback_model("pi-agent", "local-model") is None
+
+
+def test_antigravity_static_spec_declares_gemini_4_argon_without_effort() -> None:
+    by_model = {cap.canonical_model: cap for cap in antigravity_runner.SPEC.model_capabilities}
+    argon = by_model["gemini-4-argon"]
+    assert argon.aliases == ["argon"]
+    assert argon.effort_levels == []
+
+
+@pytest.mark.parametrize(
+    ("model", "effort", "expected"),
+    [
+        ("gemini-4-argon", "medium", False),
+        ("argon", "medium", False),
+        ("gemini-pro-orchestrator", "medium", False),
+        ("gemini-4-carbon", "xhigh", False),
+        ("gemini-4-carbon", "medium", True),
+        ("gemini-4-neon", "xhigh", True),
+        ("gemini-4-neon-high", "medium", True),
+        ("eval-model", "medium", True),
+        ("test-model", "medium", True),
+        ("eval-model", "", False),
+        ("test-model", None, False),
+    ],
+)
+def test_antigravity_supports_effort_checks_capabilities(
+    monkeypatch: pytest.MonkeyPatch,
+    model: str,
+    effort: str | None,
+    expected: bool,
+) -> None:
+    _stub_agy_models(
+        monkeypatch,
+        stdout="gemini-pro-orchestrator        Orchestrator (Carbon)\n",
+    )
+    assert antigravity_runner.supports_effort(model, effort) is expected
+
+
+@pytest.mark.parametrize(
+    ("canonical", "effort"),
+    [
+        ("gemini-4-argon", "medium"),
+        ("gemini-pro-orchestrator", "high"),
+    ],
+)
+def test_antigravity_normalizer_omits_effort_suffix_for_zero_effort_models(
+    monkeypatch: pytest.MonkeyPatch,
+    canonical: str,
+    effort: str,
+) -> None:
+    _stub_agy_models(
+        monkeypatch,
+        stdout="gemini-pro-orchestrator        Orchestrator (Carbon)\n",
+    )
+    assert RUNNER_SPECS["antigravity"].normalize_model(canonical, effort) == (canonical, None)

@@ -64,6 +64,11 @@ from sandbox_executor.entrypoint.executor.commands import _safe_float as _safe_f
 from sandbox_executor.entrypoint.executor.commands import _sanitize_string as _sanitize_string
 from sandbox_executor.entrypoint.executor.commands import is_action_logging_enabled as is_action_logging_enabled
 from sandbox_executor.entrypoint.executor.commands import run_cmd as run_cmd
+from sandbox_executor.entrypoint.executor.main import EXECUTIONS_LEDGER_REL as EXECUTIONS_LEDGER_REL
+from sandbox_executor.entrypoint.executor.main import EXECUTOR_GIT_EMAIL as EXECUTOR_GIT_EMAIL
+from sandbox_executor.entrypoint.executor.main import EXECUTOR_GIT_NAME as EXECUTOR_GIT_NAME
+from sandbox_executor.entrypoint.executor.main import OVER_BUDGET_EXIT_CODE as OVER_BUDGET_EXIT_CODE
+from sandbox_executor.entrypoint.executor.main import main as main
 from sandbox_executor.entrypoint.executor.outcome import _salvage_partial_work as _salvage_partial_work
 from sandbox_executor.entrypoint.executor.outcome import _salvage_pathspec as _salvage_pathspec
 from sandbox_executor.entrypoint.executor.outcome import classify_execution_outcome as classify_execution_outcome
@@ -117,17 +122,3 @@ from sandbox_executor.turns import AuthoringOutcome as AuthoringOutcome
 from sandbox_executor.turns import record_budget_failure as record_budget_failure
 from sandbox_executor.turns import run_turn as run_turn
 from sandbox_executor.turns import supervise_authoring_turn as supervise_authoring_turn
-
-# why: distinct from 1 so the flow can tell a committed over-budget refusal from a failed run and read its row
-OVER_BUDGET_EXIT_CODE = 3
-
-EXECUTOR_GIT_EMAIL = "executor-agent@holon-agentic-coder.com"
-EXECUTOR_GIT_NAME = "Holon Executor Agent"
-EXECUTIONS_LEDGER_REL = "holon-knowledge/ledger/executions.jsonl"
-
-
-def main() -> None:
-    if len(sys.argv) < 2:
-        print("Usage: executor.py <plan_branch> [agent_name] [model_name] [partial_execution_branch]")
-        sys.exit(1)
-    ExecutionRun(ExecutionArgs.from_argv(sys.argv)).run()

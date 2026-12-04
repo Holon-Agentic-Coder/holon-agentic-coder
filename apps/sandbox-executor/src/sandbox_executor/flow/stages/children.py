@@ -104,12 +104,10 @@ def _build_child_intent(context: FlowContext, payload: dict[str, Any], entry: di
     if entry.get("original_slug"):
         child_data["original_slug"] = entry["original_slug"]
     for field_name, default_value in default_assumptions_fields().items():
-        if field_name in item and item[field_name] is not None:
-            child_data[field_name] = copy.deepcopy(item[field_name])
-        elif field_name in context.intent_data and context.intent_data[field_name] is not None:
-            child_data[field_name] = copy.deepcopy(context.intent_data[field_name])
-        else:
-            child_data[field_name] = copy.deepcopy(default_value)
+        value = item.get(field_name)
+        if value is None:
+            value = context.intent_data.get(field_name)
+        child_data[field_name] = copy.deepcopy(default_value if value is None else value)
     return child_data
 
 
@@ -183,6 +181,27 @@ def _merge_readiness_error(results: dict[str, StageResult]) -> str | None:
     return None
 
 
+def _record_child_results(
+    payload: dict[str, Any], entry: dict[str, Any], child: FlowContext, results: dict[str, StageResult]
+) -> None:
+    pr_url, pr_number = _child_review_pr(results)
+    entry["execution_branch"] = child.execution_branch or entry.get("execution_branch")
+    entry["pr_url"], entry["pr_number"] = pr_url or entry.get("pr_url"), pr_number or entry.get("pr_number")
+    _set_child_summary(payload, _child_summary(entry, child, results))
+
+
+def _child_run_error(results: dict[str, StageResult], entry: dict[str, Any], plan_branch: str) -> str | None:
+    if not results:
+        return "failed at stage 'none': no stage ran"
+    for name, res in results.items():
+        if res.status == StageStatus.FAILED:
+            return f"failed at stage '{name}': {res.error or 'no stage ran'}"
+    error = _merge_readiness_error(results)
+    if error is None and not entry.get("pr_number"):
+        error = "its Stage 4 recorded no PR number"
+    return f"is not ready to merge into '{plan_branch}': {error}" if error else None
+
+
 def _run_one_child(
     context: FlowContext,
     payload: dict[str, Any],
@@ -209,18 +228,8 @@ def _run_one_child(
         )
     finally:
         context.logs.extend(f"[sub-intent {entry['slug']}] {line}" for line in child.logs)
-    pr_url, pr_number = _child_review_pr(results)
-    entry["execution_branch"] = child.execution_branch or entry.get("execution_branch")
-    entry["pr_url"], entry["pr_number"] = pr_url or entry.get("pr_url"), pr_number or entry.get("pr_number")
-    _set_child_summary(payload, _child_summary(entry, child, results))
-    failed = [name for name, res in results.items() if res.status == StageStatus.FAILED]
-    if failed or not results:
-        cause = (results[failed[0]].error if failed else None) or "no stage ran"
-        return f"failed at stage '{failed[0] if failed else 'none'}': {cause}"
-    error = _merge_readiness_error(results)
-    if error is None and not entry.get("pr_number"):
-        error = "its Stage 4 recorded no PR number"
-    return f"is not ready to merge into '{plan_branch}': {error}" if error else None
+    _record_child_results(payload, entry, child, results)
+    return _child_run_error(results, entry, plan_branch)
 
 
 def _merge_ready_child(context: FlowContext, payload: dict[str, Any], entry: dict[str, Any]) -> str | None:

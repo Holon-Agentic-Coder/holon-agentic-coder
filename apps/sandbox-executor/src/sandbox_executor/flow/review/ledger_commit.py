@@ -176,14 +176,14 @@ def _verified_rev(repo_dir: str, ref: str) -> str:
 
 
 def _push_ledger_commits_ahead(context: FlowContext, branch: str) -> bool:
-    error = _unpushed_ledger_commits_error(context, branch)
+    error = _push_ledger_only_tip_error(context, branch)
     if error:
         _warn(context, f"pushing deferred ledger commits to '{branch}' refused: {error}")
     return error is None
 
 
 # why: the single owner of the ledger-only push rule, shared by Stage 4 exit and the conflict gate.
-def _unpushed_ledger_commits_error(context: FlowContext, branch: str) -> str | None:
+def _push_ledger_only_tip_error(context: FlowContext, branch: str) -> str | None:
     repo_dir = context.target_worktree
     local = _verified_rev(repo_dir, f"refs/heads/{branch}")
     origin = _verified_rev(repo_dir, f"refs/remotes/origin/{branch}")

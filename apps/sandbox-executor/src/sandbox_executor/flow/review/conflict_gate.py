@@ -14,7 +14,7 @@ from sandbox_executor.flow.review.approval_carry_over import carry_approval_over
 from sandbox_executor.flow.review.conflict_merge import _is_ledger_path, _MergeOutcome
 from sandbox_executor.flow.review.ledger_commit import (
     _commit_pending_ledger_rows,
-    _unpushed_ledger_commits_error,
+    _push_ledger_only_tip_error,
 )
 from sandbox_executor.flow.target_sync_result import SyncBoundary
 from sandbox_executor.ledger import format_commit_trailers, generate_action_id
@@ -68,7 +68,7 @@ class _GateMerge:
 
 
 def _local_commits_unpushed(context: FlowContext, branch: str) -> bool:
-    error = _unpushed_ledger_commits_error(context, branch)
+    error = _push_ledger_only_tip_error(context, branch)
     if error:
         context.log(f"[Review Loop] Conflict gate: local '{branch}' is ahead of origin and unpushed: {error}")
     return error is not None

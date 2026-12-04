@@ -42,10 +42,17 @@ TESTS_NOT_MEASURED_ERROR = (
 
 def run_review_stage(context: FlowContext) -> StageResult:
     on_branch: list[str] = []
+    result: StageResult | None = None
     try:
-        return _run_review_stage_body(context, on_branch)
+        result = _run_review_stage_body(context, on_branch)
+        return result
     finally:
-        _close_review_stage(context, on_branch, restore_branch)
+        _close_review_stage(context, on_branch, restore_branch, stage5_follows=_stage5_follows(context, result))
+
+
+def _stage5_follows(context: FlowContext, result: StageResult | None) -> bool:
+    approved = result is not None and result.status == StageStatus.APPROVED
+    return approved and context.auto_calibrate and not context.skip_calibrate
 
 
 def _run_review_stage_body(context: FlowContext, on_branch: list[str]) -> StageResult:

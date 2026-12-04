@@ -4,6 +4,7 @@ import json
 from typing import Any
 
 from sandbox_executor.flow.context import FlowContext
+from sandbox_executor.flow.review.ledger_commit import push_deferred_ledger_commits
 from sandbox_executor.flow.review.loop import run_review_loop
 from sandbox_executor.flow.review.records import _bounded_error_context
 from sandbox_executor.flow.review.verdict import review_loop_approved, review_summary_lines
@@ -42,6 +43,7 @@ def run_review_loop_cli(args: Any, token_reduce: bool = False) -> int:
         dry_run=dry_run,
         skip_post=getattr(args, "skip_post", False),
     )
+    push_deferred_ledger_commits(context)
 
     consensus = loop_res.get("consensus", {})
     approved = review_loop_approved(loop_res)

@@ -498,7 +498,7 @@ class AntigravityAgentRunner(StandardAgentRunner):
         effort = os.getenv("HOLON_AGENT_EFFORT", "medium")
         if antigravity_supports_effort(model_name, effort):
             suffix.extend(["--effort", effort])
-        suffix.append("-p")
+        suffix.extend(["--output-format", "stream-json", "-p"])
 
         cmd = [self.binary_name, *prefix, self.model_flag, model_name, *suffix]
         self._append_env_mappings(cmd)

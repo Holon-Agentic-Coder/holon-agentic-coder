@@ -454,15 +454,14 @@ def _within(path: str, root: str) -> bool:
 
 
 def _acl_user_write(path: str, uid: int) -> bool | None:
+    if sys.platform != "linux":
+        return None
     try:
         acl = os.getxattr(path, _POSIX_ACL_XATTR)
-    except (AttributeError, OSError):
+    except OSError:
         return None
-    entry_stop = len(acl) - _POSIX_ACL_ENTRY_BYTES + 1
-    entries = [
-        struct.unpack_from(_POSIX_ACL_ENTRY_FORMAT, acl, offset)
-        for offset in range(_POSIX_ACL_HEADER_BYTES, entry_stop, _POSIX_ACL_ENTRY_BYTES)
-    ]
+    offsets = range(_POSIX_ACL_HEADER_BYTES, len(acl) - _POSIX_ACL_ENTRY_BYTES + 1, _POSIX_ACL_ENTRY_BYTES)
+    entries = [struct.unpack_from(_POSIX_ACL_ENTRY_FORMAT, acl, offset) for offset in offsets]
     user_perms = [perm for tag, perm, entry_id in entries if tag == _ACL_USER and entry_id == uid]
     if not user_perms:
         return None

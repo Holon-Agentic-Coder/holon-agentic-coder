@@ -58,6 +58,19 @@ def resolve_ci_registration_timeout(explicit: float | None = None, environ: Any 
     return value if value >= 0 else CI_REGISTRATION_TIMEOUT_SECONDS
 
 
+def _core_ci_registered(status: dict[str, Any]) -> bool:
+    return status.get("source") == "github_cli" and status.get("core_checks_registered") is not False
+
+
+def _log_registration_timeout(context: FlowContext, status: dict[str, Any], timeout: float) -> None:
+    if status.get("source") == "github_cli":
+        context.log(
+            f"[Review Loop] Only code-scanning checks registered within {timeout:g}s; core PR workflows did not."
+        )
+        return
+    context.log(f"[Review Loop] No CI checks registered within {timeout:g}s.")
+
+
 def _wait_for_ci_registration(  # noqa: PLR0913
     context: FlowContext,
     repo_dir: str,
@@ -77,11 +90,11 @@ def _wait_for_ci_registration(  # noqa: PLR0913
     context.log(f"[Review Loop] No recorded test result: waiting up to {timeout:g}s for CI checks to register.")
     while True:
         status = probe() if probe is not None else probe_ci_checks(repo_dir, review_target, proxy_env=proxy_env)
-        if status.get("source") == "github_cli":
+        if _core_ci_registered(status):
             context.log("[Review Loop] CI checks registered.")
             return
         remaining = deadline - clock()
         if remaining <= 0:
-            context.log(f"[Review Loop] No CI checks registered within {timeout:g}s.")
+            _log_registration_timeout(context, status, timeout)
             return
         sleep(max(0.0, min(poll_interval, remaining)))

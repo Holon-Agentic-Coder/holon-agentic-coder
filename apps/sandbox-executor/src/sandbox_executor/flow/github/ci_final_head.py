@@ -11,6 +11,7 @@ from sandbox_executor.flow.constants import CI_REGISTRATION_POLL_SECONDS
 from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.github.adapter import GitHubAdapter
 from sandbox_executor.flow.github.ci import (
+    _core_ci_registered,
     _extract_failed_ci_check_names,
     _wait_for_ci_registration,
     resolve_ci_registration_timeout,
@@ -115,10 +116,6 @@ def _select_probe(check: _FinalHeadCheck) -> tuple[Probe, str | None]:
     return _commit_probe(check, pushed), f"{PR_HEAD_LAGGED_REASON} ({pr_head[:8]} vs {pushed[:8]})"
 
 
-def _registered(ci_status: dict[str, Any]) -> bool:
-    return ci_status.get("source") == "github_cli"
-
-
 def _record(state: str, reason: str = "", **extra: Any) -> dict[str, Any]:
     return {"state": state, "failed_checks": [], "failed_details": [], "ci_wait": None, "reason": reason, **extra}
 
@@ -136,7 +133,7 @@ def _failed_details(ci_status: dict[str, Any], names: list[str], detail_lookup: 
 def classify_final_head(
     ci_status: dict[str, Any], wait_record: dict[str, Any] | None, detail_lookup: DetailLookup
 ) -> dict[str, Any]:
-    if ci_status.get("source") != "github_cli":
+    if not _core_ci_registered(ci_status):
         reason = ci_status.get("unknown_reason") or "CI checks were not measured on GitHub."
         return _record("unknown", reason, ci_wait=wait_record)
     names = _extract_failed_ci_check_names(ci_status)
@@ -155,7 +152,7 @@ def classify_final_head(
 def _branch_status(check: _FinalHeadCheck, probe: Probe, policy: CiWaitPolicy) -> dict[str, Any]:
     seams = check.seams
     ci_status = probe()
-    if _registered(ci_status):
+    if _core_ci_registered(ci_status):
         return ci_status
     _wait_for_ci_registration(
         check.context,
@@ -169,19 +166,19 @@ def _branch_status(check: _FinalHeadCheck, probe: Probe, policy: CiWaitPolicy) -
         probe=check.default_probe(),
     )
     ci_status = probe()
-    return ci_status if _registered(ci_status) else {**ci_status, "unknown_reason": NO_CHECKS_REASON}
+    return ci_status if _core_ci_registered(ci_status) else {**ci_status, "unknown_reason": NO_CHECKS_REASON}
 
 
 def _lagged_status(check: _FinalHeadCheck, probe: Probe, policy: CiWaitPolicy) -> tuple[Probe, dict[str, Any]]:
     ci_status = probe()
-    if _registered(ci_status):
+    if _core_ci_registered(ci_status):
         return probe, ci_status
     policy.sleep(CI_REGISTRATION_POLL_SECONDS)
     probe, still_lagged = _select_probe(check)
     if still_lagged is None:
         return probe, _branch_status(check, probe, policy)
     ci_status = probe()
-    if _registered(ci_status):
+    if _core_ci_registered(ci_status):
         return probe, ci_status
     cause = ci_status.get("unknown_reason") or NO_CHECKS_REASON
     return probe, {**ci_status, "unknown_reason": f"{still_lagged}; {cause}"}
@@ -194,7 +191,7 @@ def _settled_status(check: _FinalHeadCheck) -> tuple[dict[str, Any], dict[str, A
         ci_status = _branch_status(check, probe, policy)
     else:
         probe, ci_status = _lagged_status(check, probe, policy)
-    if not _registered(ci_status) or ci_status.get("pending", 0) <= 0:
+    if not _core_ci_registered(ci_status) or ci_status.get("pending", 0) <= 0:
         return ci_status, None
     ci_status, waited = wait_for_pending_ci(check.context, probe, ci_status, policy, stop_on_failure=True)
     return ci_status, waited.as_record()

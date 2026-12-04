@@ -11,6 +11,7 @@ from sandbox_executor.flow import FlowContext
 from sandbox_executor.flow.constants import CI_REGISTRATION_POLL_SECONDS
 from sandbox_executor.flow.github import ci_final_head
 from sandbox_executor.flow.github.ci_final_head import FinalHeadSeams, check_final_head_ci, format_final_head_ci
+from sandbox_executor.flow.github.ci_policy import summarise_ci_checks
 from sandbox_executor.flow.github.ci_wait import CiWaitPolicy
 
 from tests.flow.github.fake_github import FakeGitHub
@@ -193,3 +194,37 @@ def test_matching_heads_without_registered_checks_report_no_checks(
     assert scenario.api_calls == []
     assert scenario.reruns == []
     assert "success" not in format_final_head_ci(record)
+
+
+def _codeql_only_status() -> dict:
+    return summarise_ci_checks(
+        [{"name": "Analyze (python)", "workflow": "CodeQL", "bucket": "pass", "state": "SUCCESS"}]
+    )
+
+
+def test_matching_heads_with_only_codeql_checks_wait_and_report_unknown(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    scenario = Scenario(pr_heads=[PUSHED])
+    wait_calls: list[tuple[tuple, dict]] = []
+    monkeypatch.setattr(ci_final_head, "_wait_for_ci_registration", lambda *a, **kw: wait_calls.append((a, kw)))
+    record = _check(tmp_path, scenario, probe=_codeql_only_status)
+    assert len(wait_calls) == 1
+    assert record["state"] == "unknown"
+    assert NO_CHECKS in record["reason"]
+    assert "success" not in format_final_head_ci(record)
+
+
+def test_codeql_only_first_probe_settles_to_success_once_core_checks_pass(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    scenario = Scenario(pr_heads=[PUSHED])
+    core = {"name": "unit", "workflow": "Test - Unit", "bucket": "pass", "state": "SUCCESS"}
+    statuses = [_codeql_only_status(), summarise_ci_checks([core])]
+
+    def probe() -> dict:
+        return statuses.pop(0) if len(statuses) > 1 else statuses[0]
+
+    monkeypatch.setattr(ci_final_head, "_wait_for_ci_registration", lambda *a, **kw: None)
+    record = _check(tmp_path, scenario, probe=probe)
+    assert record["state"] == "success"

@@ -92,10 +92,20 @@ def _resolve_from(own: str, is_package: bool, module: str | None, level: int) ->
     return ".".join([*anchor, *(module.split(".") if module else [])]) or None
 
 
-def imported_modules(worktree: str, path: str) -> set[str]:
+def _parse_tree(worktree: str, path: str) -> ast.Module | None:
     try:
-        tree = ast.parse(Path(worktree, path).read_bytes(), filename=path)
+        return ast.parse(Path(worktree, path).read_bytes(), filename=path)
     except (OSError, SyntaxError, ValueError):
+        return None
+
+
+def parse_python_trees(worktree: str, paths: Iterable[str]) -> dict[str, ast.Module]:
+    return {path: tree for path in paths if (tree := _parse_tree(worktree, path)) is not None}
+
+
+def imported_modules(worktree: str, path: str) -> set[str]:
+    tree = _parse_tree(worktree, path)
+    if tree is None:
         return set()
     own = module_name(path) or ""
     is_package = PurePosixPath(path).name == "__init__.py"
@@ -145,6 +155,113 @@ def reexporting_init(worktree: str, path: str) -> str | None:
     if not Path(worktree, init).is_file():
         return None
     return init if module in imported_modules(worktree, init) else None
+
+
+def _is_type_checking_guard(test: ast.expr) -> bool:
+    if isinstance(test, ast.Name):
+        return test.id == "TYPE_CHECKING"
+    return isinstance(test, ast.Attribute) and test.attr == "TYPE_CHECKING"
+
+
+def _walk_runtime_expr(node: ast.AST) -> Iterable[ast.AST]:
+    yield node
+    if not isinstance(node, ast.Lambda):
+        for child in ast.iter_child_nodes(node):
+            yield from _walk_runtime_expr(child)
+
+
+def _walk_runtime_field(value: object) -> Iterable[ast.AST]:
+    if isinstance(value, list):
+        for item in value:
+            yield from _walk_runtime_field(item)
+    elif isinstance(value, ast.stmt):
+        yield from _walk_runtime_stmts((value,))
+    elif isinstance(value, (ast.ExceptHandler, ast.match_case)):
+        header = value.type if isinstance(value, ast.ExceptHandler) else value.guard
+        yield from _walk_runtime_expr(header) if header is not None else ()
+        yield from _walk_runtime_stmts(value.body)
+    elif isinstance(value, ast.AST):
+        yield from _walk_runtime_expr(value)
+
+
+def _walk_runtime_stmts(stmts: Iterable[ast.stmt]) -> Iterable[ast.AST]:
+    for stmt in stmts:
+        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            continue
+        if isinstance(stmt, ast.If) and _is_type_checking_guard(stmt.test):
+            yield from _walk_runtime_stmts(stmt.orelse)
+            continue
+        yield stmt
+        for _, value in ast.iter_fields(stmt):
+            yield from _walk_runtime_field(value)
+
+
+def _dotted_name(node: ast.AST) -> str | None:
+    parts: list[str] = []
+    while isinstance(node, ast.Attribute):
+        parts.append(node.attr)
+        node = node.value
+    return ".".join(reversed([*parts, node.id])) if isinstance(node, ast.Name) else None
+
+
+def _runtime_bindings(tree: ast.Module, path: str, target: str) -> tuple[set[str], set[str]]:
+    own, is_pkg = module_name(path) or "", PurePosixPath(path).name == "__init__.py"
+    symbols: set[str] = set()
+    modules: set[str] = set()
+    for node in _walk_runtime_stmts(tree.body):
+        if isinstance(node, ast.Import):
+            modules.update(a.asname or a.name for a in node.names if a.name == target)
+        elif isinstance(node, ast.ImportFrom) and (base := _resolve_from(own, is_pkg, node.module, node.level)):
+            entries = [(a.name, a.asname or a.name) for a in node.names if a.name != "*"]
+            symbols.update(bound for _, bound in entries if base == target)
+            modules.update(bound for name, bound in entries if f"{base}.{name}" == target)
+    return symbols, modules
+
+
+def _references_binding(node: ast.AST, symbols: set[str], modules: set[str]) -> bool:
+    name = _dotted_name(node)
+    return name is not None and (name in symbols or any(name.startswith(f"{p}.") for p in symbols | modules))
+
+
+def _has_import_time_call(tree: ast.Module, symbols: set[str], modules: set[str]) -> bool:
+    return any(
+        _references_binding(node.func if isinstance(node, ast.Call) else node.value, symbols, modules)
+        for node in _walk_runtime_stmts(tree.body)
+        if isinstance(node, (ast.Call, ast.Subscript))
+    )
+
+
+def import_time_callers(trees: Mapping[str, ast.Module], module: str, listed_path: str) -> list[str]:
+    return sorted(
+        path
+        for path, tree in trees.items()
+        if path != listed_path
+        and not is_test_path(path)
+        and any(bindings := _runtime_bindings(tree, path, module))
+        and _has_import_time_call(tree, *bindings)
+    )
+
+
+def _imports_private_symbol(tree: ast.Module, path: str, module: str) -> bool:
+    own, is_pkg = module_name(path) or "", PurePosixPath(path).name == "__init__.py"
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.ImportFrom):
+            continue
+        if _resolve_from(own, is_pkg, node.module, node.level) != module:
+            continue
+        for alias in node.names:
+            name = alias.name
+            if name != "*" and name.startswith("_") and not (name.startswith("__") and name.endswith("__")):
+                return True
+    return False
+
+
+def private_symbol_importers(trees: Mapping[str, ast.Module], module: str, listed_path: str) -> list[str]:
+    return sorted(
+        path
+        for path, tree in trees.items()
+        if path != listed_path and not is_test_path(path) and _imports_private_symbol(tree, path, module)
+    )
 
 
 def _commit_file_sets(log_output: str) -> list[set[str]]:

@@ -406,3 +406,138 @@ def test_test_file_headroom_warning_boundary(tmp_path: Path, line_total: int, ex
         assert "1,000-line test cap" in report.warnings[0]
     else:
         assert report.warnings == []
+
+
+def test_import_time_callers_detect_module_level_calls_and_subscripts_only(tmp_path: Path) -> None:
+    repo = _make_repo(
+        tmp_path,
+        {
+            "src/pkg/core.py": 'TABLE = {"a": 1}\n\ndef thing():\n    return 1\n',
+            "src/pkg/direct_call.py": "from pkg.core import thing\n\nRESULT = thing()\n",
+            "src/pkg/subscript_use.py": 'from pkg.core import TABLE\n\nENTRY = TABLE["a"]\n',
+            "src/pkg/aliased_call.py": "import pkg.core as core_mod\n\nX = core_mod.thing()\n",
+            "src/pkg/inside_def.py": "from pkg.core import thing\n\ndef run():\n    return thing()\n",
+            "src/pkg/inside_class.py": "from pkg.core import thing\n\nclass Box:\n    value = thing()\n",
+            "src/pkg/inside_lambda.py": "from pkg.core import thing\n\nFACTORY = lambda: thing()\n",
+            "src/pkg/inside_type_checking.py": (
+                "from typing import TYPE_CHECKING\n\n"
+                "if TYPE_CHECKING:\n"
+                "    from pkg.core import thing\n"
+                "    X = thing()\n"
+            ),
+        },
+    )
+    report = _check(repo, ["src/pkg/core.py"], ["core.py is updated"])
+    assert _proposed(report) == {
+        "src/pkg/aliased_call.py": "module-level import-time caller of listed module",
+        "src/pkg/direct_call.py": "module-level import-time caller of listed module",
+        "src/pkg/subscript_use.py": "module-level import-time caller of listed module",
+        "tests/test_core.py": "test imports listed module",
+    }
+
+
+def test_private_symbol_importers_flag_underscore_imports_and_ignore_public_or_dunder(tmp_path: Path) -> None:
+    repo = _make_repo(
+        tmp_path,
+        {
+            "src/pkg/core.py": (
+                '__version__ = "1.0"\n\n'
+                "def thing():\n    return 1\n\n"
+                "def _secret():\n    return 2\n\n"
+                "def _helper():\n    return 3\n"
+            ),
+            "src/pkg/abs_private.py": "from pkg.core import _secret\n",
+            "src/pkg/rel_private.py": "from .core import _helper\n",
+            "src/pkg/public_only.py": "from pkg.core import thing\n",
+            "src/pkg/dunder_only.py": "from pkg.core import __version__\n",
+        },
+    )
+    report = _check(repo, ["src/pkg/core.py"], ["core.py is updated"])
+    assert _proposed(report) == {
+        "src/pkg/abs_private.py": "imports private symbol from listed module",
+        "src/pkg/rel_private.py": "imports private symbol from listed module",
+        "tests/test_core.py": "test imports listed module",
+    }
+
+
+def test_proposals_are_ranked_by_evidence_tier_and_path(tmp_path: Path) -> None:
+    repo = _make_repo(
+        tmp_path,
+        {
+            "apps/sandbox-executor/src/sandbox_executor/flow/stage.py": "VALUE = 1\n",
+            "apps/sandbox-executor/src/sandbox_executor/flow/lazy_exports.py": "EXPORTS = {}\n",
+            "src/z_pkg/__init__.py": "from .core import thing\n",
+            "src/z_pkg/core.py": "def thing():\n    return 1\n\ndef _helper():\n    return 2\n",
+            "src/m_private.py": "from z_pkg.core import _helper\n",
+            "src/n_caller.py": "from z_pkg.core import thing\n\nVAL = thing()\n",
+            "src/c_imported_mod.py": "CONST = 1\n",
+            "tests/test_listed.py": "from c_imported_mod import CONST\n",
+            "a_core_test.py": "from z_pkg.core import thing\n",
+            "b_partner.md": "# partner\n",
+        },
+    )
+    _touch_together(repo, ["src/z_pkg/core.py", "b_partner.md"], times=3)
+    report = _check(
+        repo,
+        [
+            "apps/sandbox-executor/src/sandbox_executor/flow/stage.py",
+            "src/z_pkg/core.py",
+            "tests/test_listed.py",
+        ],
+        ["stage.py, z_pkg.core, and test_listed.py are updated"],
+    )
+    assert [item.path for item in report.proposed] == [
+        "apps/sandbox-executor/src/sandbox_executor/flow/lazy_exports.py",
+        "src/z_pkg/__init__.py",
+        "src/m_private.py",
+        "src/n_caller.py",
+        "b_partner.md",
+        "src/c_imported_mod.py",
+        "a_core_test.py",
+    ]
+
+
+def _make_fanout_repo(tmp_path: Path, name: str, test_count: int) -> Path:
+    repo = tmp_path / name
+    repo.mkdir()
+    _git(repo, "init", "-b", "main", "-q")
+    for rel, text in {
+        "src/pkg/core.py": "def thing():\n    return 1\n",
+        "src/pkg/__init__.py": "from .core import thing\n",
+        "src/pkg/caller.py": "from pkg.core import thing\n\nVAL = thing()\n",
+    }.items():
+        (repo / rel).parent.mkdir(parents=True, exist_ok=True)
+        (repo / rel).write_text(text, encoding="utf-8")
+        _commit(repo, f"add {rel}")
+    for idx in range(test_count):
+        target = repo / f"tests/test_{idx:02d}.py"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text("from pkg.core import thing\n", encoding="utf-8")
+    _commit(repo, "add fanout tests")
+    return repo
+
+
+def test_low_signal_importing_test_proposals_are_capped_with_warning(tmp_path: Path) -> None:
+    capped_repo = _make_fanout_repo(tmp_path, "capped", 13)
+    report = _check(capped_repo, ["src/pkg/core.py"], ["core.py is updated"])
+    assert [item.path for item in report.proposed] == [
+        "src/pkg/__init__.py",
+        "src/pkg/caller.py",
+        *(f"tests/test_{idx:02d}.py" for idx in range(10)),
+    ]
+    assert report.warnings == [
+        "truncated 3 additional 'test imports listed module' proposal(s) beyond cap of 10 (showing 10 of 13)"
+    ]
+    assert set(to_json(report)) == {"missing", "proposed", "warnings"}
+    rendered = render_text(report)
+    assert report.warnings[0] in rendered
+    assert rendered.endswith("12 proposal(s).")
+
+    boundary_repo = _make_fanout_repo(tmp_path, "boundary", 10)
+    boundary = _check(boundary_repo, ["src/pkg/core.py"], ["core.py is updated"])
+    assert [item.path for item in boundary.proposed] == [
+        "src/pkg/__init__.py",
+        "src/pkg/caller.py",
+        *(f"tests/test_{idx:02d}.py" for idx in range(10)),
+    ]
+    assert boundary.warnings == []

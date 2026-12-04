@@ -92,7 +92,6 @@ def _add_move(moves: dict[str, str], source: str, target: str) -> None:
 def _row_sources(row: dict) -> tuple[list[str], list[str]]:
     plan_id, recorded = str(row["plan_id"]), str(row.get("plan_file") or "")
     plan_sources = [recorded, legacy_plan_file_rel(plan_id)] if recorded.count("/") == 1 else []
-    # why: the row's own recorded path is tried before the derived legacy name
     plan_sources = plan_sources or [legacy_plan_file_rel(plan_id)]
     stems = [p.removesuffix(PLAN_FILE_SUFFIX) for p in plan_sources]
     report_sources = [legacy_calibration_report_rel(plan_id), *(f"{stem}{CALIBRATION_REPORT_SUFFIX}" for stem in stems)]

@@ -39,7 +39,6 @@ SCRATCH_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
 
 
 def is_scratch_file(path: str) -> tuple[bool, str]:
-    # why: normalise_path uses removeprefix("./"), not lstrip("./"), so .index/ and .agents/ keep their dot
     normalised = normalise_path(path)
 
     # why: the test-file whitelist wins over the scratch patterns, so whitelisted test files are never flagged

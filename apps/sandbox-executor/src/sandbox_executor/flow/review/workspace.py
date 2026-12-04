@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-from collections.abc import Mapping
-
 from sandbox_executor.agent_defaults import harness_detection_disabled
 
 # why: role containers review the bind-mounted host worktree in place, so no review workspace lifecycle lives here.
@@ -12,9 +10,5 @@ HOST_REVIEW_REFUSAL = (
 )
 
 
-def reviewers_sandboxed(
-    environ: Mapping[str, str] | None = None,
-) -> bool:
-    # why: the review loop names this guard in Stage 4 terms while reusing agent_defaults.SANDBOX_GUARD_VARS.
-    # why: only explicit sandbox signals count; the USER=holon heuristic is deliberately not trusted.
-    return harness_detection_disabled(environ)
+# why: only explicit sandbox signals (agent_defaults.SANDBOX_GUARD_VARS) count; the USER=holon heuristic is not trusted.
+reviewers_sandboxed = harness_detection_disabled

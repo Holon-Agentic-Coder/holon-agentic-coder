@@ -141,7 +141,29 @@ def _untrusted(run: RunRef) -> ChainResult | None:
     return None
 
 
-def find_real_success(client: GateClient, query: JobQuery, walk_cancelled: bool = False) -> ChainResult:
+def _missing_run_result(
+    client: GateClient,
+    run: RunRef,
+    target_sha: str,
+    walk_cancelled: bool,
+    diff_rule: Callable[[GateClient, str, str], tuple[Decision | None, int]] | None,
+) -> ChainResult | None:
+    where = f"run {run.run_number} is on another commit"
+    if not walk_cancelled or diff_rule is None:
+        return ChainResult(None, RULE_PREVIOUS_RUN_MISSING, where)
+    blocked = verify_bookkeeping_chain(client, run.head_sha, target_sha, diff_rule)
+    if blocked is not None:
+        return ChainResult(None, RULE_PREVIOUS_RUN_MISSING, f"{where} ({blocked.rule})")
+    return None
+
+
+def find_real_success(
+    client: GateClient,
+    query: JobQuery,
+    walk_cancelled: bool = False,
+    *,
+    diff_rule: Callable[[GateClient, str, str], tuple[Decision | None, int]] | None = None,
+) -> ChainResult:
     """Walk from the newest earlier run back through gate-skipped jobs to the real success of the queried job.
 
     The newest earlier run must be on ``query.target_sha``. At most ``MAX_CHAIN_HOPS`` runs are visited. The result
@@ -152,7 +174,9 @@ def find_real_success(client: GateClient, query: JobQuery, walk_cancelled: bool 
     if not runs:
         return ChainResult(None, RULE_PREVIOUS_RUN_MISSING, "no earlier run of this workflow on the branch")
     if runs[0].head_sha != query.target_sha:
-        return ChainResult(None, RULE_PREVIOUS_RUN_MISSING, f"run {runs[0].run_number} is on another commit")
+        missing = _missing_run_result(client, runs[0], query.target_sha, walk_cancelled, diff_rule)
+        if missing is not None:
+            return missing
     return _walk_runs(client, runs, query, walk_cancelled)[0]
 
 

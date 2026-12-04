@@ -5,6 +5,7 @@ import socket
 import subprocess
 from collections.abc import Iterator
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from sandbox_executor import config_env, github_token
@@ -145,16 +146,9 @@ def _no_github_api(url, headers, timeout):
     raise OSError("the GitHub API is not reachable from the test suite")
 
 
+# why: strip ambient credentials and HOLON_* vars so tests never hit real tokens; set explicitly via monkeypatch.setenv.
 @pytest.fixture(autouse=True)
 def no_ambient_credentials(monkeypatch):
-    """Run every test without the developer's or the sandbox's own credentials.
-
-    Clears `GITHUB_TOKEN`, `GH_TOKEN`, every name in `tests.credential_env.CREDENTIAL_ENV_NAMES` (the Claude
-    and other runner credentials) and every `HOLON_*` variable except the harness's own, and
-    limits `find_github_token` to the (now cleared) environment so no test can reach the real
-    `gh auth token`. A test that needs a token sets one explicitly, through `monkeypatch.setenv` or
-    `patch.dict`.
-    """
     for name in list(os.environ):
         if name in _HARNESS_NAMES:
             continue
@@ -469,9 +463,7 @@ def stub_review_workspace_head(monkeypatch: pytest.MonkeyPatch) -> None:
 
     A test that moves the head patches ``sandbox_executor.flow.review.local_tests.run_git`` itself.
     """
-    from unittest.mock import MagicMock
-
-    head = MagicMock(returncode=0, stdout="stage3-head\n")
+    head = SimpleNamespace(returncode=0, stdout="stage3-head\n")
     monkeypatch.setattr("sandbox_executor.flow.review.local_tests.run_git", lambda *_a, **_k: head)
 
 

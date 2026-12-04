@@ -54,10 +54,6 @@ def _stdout_text(proc: Any) -> str:
     return raw if isinstance(raw, str) else ""
 
 
-def _upstream_conflicting(merge_diag: dict[str, Any]) -> bool:
-    return bool(merge_diag.get("is_dirty")) or merge_diag.get("mergeable") == "CONFLICTING"
-
-
 def _probe_target_ref(repo_dir: str, target_branch: str) -> str:
     target_ref = f"origin/{target_branch}"
     ref_chk = run_git(["rev-parse", "--verify", target_ref], cwd=repo_dir, check=False)
@@ -74,7 +70,8 @@ def _probe_upstream_conflicts(repo_dir: str, branch: str, target_branch: str) ->
     # why: the container never fetches, so the probe is non-fatal and any failure yields no paths
     try:
         merge_diag = check_pr_mergeability(repo_dir, branch=branch, target_branch=target_branch)
-        if not _upstream_conflicting(merge_diag):
+        upstream_conflicting = bool(merge_diag.get("is_dirty")) or merge_diag.get("mergeable") == "CONFLICTING"
+        if not upstream_conflicting:
             return []
         target_ref = _probe_target_ref(repo_dir, target_branch)
         branch_ref = _probe_branch_ref(repo_dir, branch)

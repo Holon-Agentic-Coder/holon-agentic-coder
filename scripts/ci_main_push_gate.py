@@ -1,37 +1,4 @@
-"""The push-to-``main`` route of the bookkeeping gate: skip a job whose tree was already tested on the merged head.
-
-After a merge, ``main`` holds the same tree that the pull request's head commit held, and that head already ran the same
-jobs. ``scripts.ci_bookkeeping_gate`` hands a push to ``refs/heads/main`` in one of ``GATED_WORKFLOWS`` to
-``decide_main_push``; every other event keeps the gate's own rules. Only positive evidence skips. The rules are checked
-in this order, and the first one that fails decides for a full run:
-
-1. ``main-push-rerun-attempt``, ``main-push-incomplete-event``: the run is a first attempt and names the pushed commit,
-   the workflow file, the job and its run number.
-
-   Then ``scripts.ci_main_push_superseded`` may skip with ``main-push-superseded``: the pushed commit is a strict
-   ancestor of the current tip of ``main``, whose own push run tests a superset tree. Any doubt there leaves the
-   decision to the rules below; the pushed commit being the tip reads only the tip.
-
-2. ``main-push-no-pull-request``, ``main-push-several-pull-requests``: exactly one pull request is associated with the
-   pushed commit.
-3. ``main-push-pull-request-not-merged``: that pull request was merged into ``main`` and its merge commit is the pushed
-   commit (for a rebase merge that is the rebased tip, so it skips only when rule 4 also holds).
-4. ``main-push-tree-mismatch``: the pushed commit's tree is the tree of the pull request's head commit.
-5. ``main-push-head-job-missing``, ``main-push-head-job-not-finished``, ``main-push-head-job-not-successful``,
-   ``main-push-head-job-unverified``: the newest pull-request run of this workflow on the head commit that holds this
-   job (same name and runner label) and names no pull request but the merged one into ``main`` shows it completed with
-   success and a ``Full run completed`` marker that succeeded (a real success) or was skipped (the job's own gates
-   proved it on an ancestor).
-6. ``main-push-head-skip-unproven``: when that job was skipped and the head commit is a merge commit, the walk of
-   ``scripts.ci_bookkeeping_chain`` from that run on the head branch reaches a real success, and every path changed
-   since it is a bookkeeping path. A merge-push skip (``merge-push-clean-main-merge``) proves the two parents, not the
-   merged tree, so it is never evidence here and the push to ``main`` runs in full.
-
-The two rules that skip are ``main-push-superseded`` and ``main-push-tested-tree``. No exception of the evidence chain
-is caught here: the gate turns every exception into ``api-error`` and a full run. Standard library only and Python 3.9
-syntax, so it runs on the runner's own ``python3``.
-"""
-
+# why: standard library only and Python 3.9 syntax, so the gate runs on the runner's own python3.
 from __future__ import annotations
 
 from scripts.ci_bookkeeping_api import (
@@ -60,8 +27,8 @@ from scripts.ci_merge_push_gate import GateRules
 
 MAIN_REF = "refs/heads/main"
 MAIN_BRANCH = "main"
-# Only these two workflows hold ``pull-requests: read``, which the commit-to-pull-request read needs; any other workflow
-# keeps the gate's ``event-not-pull-request`` on a push.
+# why: only these two workflows hold pull-requests: read, which the commit-to-pull-request read needs.
+# why: any other workflow keeps the gate's event-not-pull-request on a push.
 GATED_WORKFLOWS = ("test-unit.yml", "test-stress.yml")
 MAX_HEAD_RUNS = 5
 
@@ -90,17 +57,15 @@ MAIN_PUSH_RUN_RULES = (
     RULE_HEAD_JOB_UNVERIFIED,
     RULE_HEAD_SKIP_UNPROVEN,
 )
-# ``main-push-superseded`` lives in ``scripts.ci_main_push_superseded.SUPERSEDED_SKIP_RULES``.
+# why: main-push-superseded skips too, but it lives in scripts.ci_main_push_superseded.SUPERSEDED_SKIP_RULES.
 MAIN_PUSH_SKIP_RULES = (RULE_TESTED_TREE,)
 
 
 def is_main_push(context: GateContext) -> bool:
-    """Return true only for a push to ``main`` in one of ``GATED_WORKFLOWS``."""
     return context.event_name == "push" and context.ref == MAIN_REF and context.workflow_file in GATED_WORKFLOWS
 
 
 def _event_check(context: GateContext) -> Decision | None:
-    """Return the "run" decision for a re-run or an incomplete event, or ``None`` when the event is usable."""
     if context.run_attempt > 1:
         return Decision(False, RULE_RERUN_ATTEMPT, f"attempt {context.run_attempt}")
     named = (context.sha, context.workflow_file, context.job_name)
@@ -110,7 +75,6 @@ def _event_check(context: GateContext) -> Decision | None:
 
 
 def _merged_pull_request(context: GateContext, client: GateClient) -> Decision | PullRef:
-    """Return the one pull request merged into ``main`` as the pushed commit, or the "run" decision."""
     pulls = pulls_for_commit(client, context.sha)
     if not pulls:
         return Decision(False, RULE_NO_PULL_REQUEST, context.sha[:12])
@@ -122,13 +86,14 @@ def _merged_pull_request(context: GateContext, client: GateClient) -> Decision |
         return Decision(False, RULE_PULL_REQUEST_NOT_MERGED, f"{where} not merged")
     if pull.base_ref != MAIN_BRANCH:
         return Decision(False, RULE_PULL_REQUEST_NOT_MERGED, f"{where} base {pull.base_ref}")
+    # why: a rebase merge's merge commit is the rebased tip, which skips only when its tree also matches the head's.
     if pull.merge_commit_sha != context.sha:
         return Decision(False, RULE_PULL_REQUEST_NOT_MERGED, f"{where} merge commit {pull.merge_commit_sha[:12]}")
     return pull
 
 
 def _tree_check(context: GateContext, client: GateClient, pull: PullRef) -> Decision | None:
-    """Return the "run" decision when the pushed tree differs from the head's tree, else ``None``."""
+    # why: after a merge, main holds the tree the pull request's head held, and that head already ran the same jobs.
     pushed, head = commit_tree(client, context.sha), commit_tree(client, pull.head_sha)
     if pushed != head:
         return Decision(False, RULE_TREE_MISMATCH, f"pushed tree {pushed[:12]}, head tree {head[:12]}")
@@ -136,18 +101,13 @@ def _tree_check(context: GateContext, client: GateClient, pull: PullRef) -> Deci
 
 
 def _ran_for(run: RunRef, pull: PullRef) -> bool:
-    """Return false when the run names pull requests and none of them is ``pull`` against ``main``.
-
-    The API may answer an empty list for a merged pull request's run, so an empty list does not exclude the run; a base
-    left out of an entry is not held against it either.
-    """
+    # why: the API may answer an empty list for a merged pull request's run, and may leave out an entry's base.
     if not run.pull_requests:
         return True
     return any(number == pull.number and base in ("", MAIN_BRANCH) for number, base in run.pull_requests)
 
 
 def _head_job(context: GateContext, client: GateClient, pull: PullRef) -> tuple[int, dict[str, object] | None]:
-    """Return the run number and the job of the newest head run of ``pull`` that holds exactly one matching job."""
     for run in list_head_runs(client, context.workflow_file, pull.head_sha)[:MAX_HEAD_RUNS]:
         if not _ran_for(run, pull):
             continue
@@ -158,13 +118,10 @@ def _head_job(context: GateContext, client: GateClient, pull: PullRef) -> tuple[
 
 
 def _skip_check(context: GateContext, client: GateClient, pull: PullRef, run_number: int, rules: GateRules) -> str:
-    """Return why a gate-skipped job on a merge head is not proven, or empty text when its tree is.
-
-    A merge-push skip leaves a gate-skipped job on a tree no job ran, so a merge head needs the walk to a real success
-    and bookkeeping-only changes since; the head run itself is the first run of the walk.
-    """
+    # why: a merge-push skip leaves a gate-skipped job on a tree no job ran, so the walk must reach a real success.
     if not pull.head_ref:
         return f"#{pull.number} names no head branch"
+    # why: the head run itself is the first run of the walk.
     query = JobQuery(
         context.workflow_file, pull.head_ref, context.job_name, context.os_name, run_number + 1, pull.head_sha
     )
@@ -176,7 +133,6 @@ def _skip_check(context: GateContext, client: GateClient, pull: PullRef, run_num
 
 
 def _head_job_check(context: GateContext, client: GateClient, pull: PullRef, rules: GateRules) -> Decision:
-    """Judge the job on the head commit; the decision skips only for a real success or a proven gate-skipped one."""
     run_number, job = _head_job(context, client, pull)
     if job is None:
         return Decision(False, RULE_HEAD_JOB_MISSING, f"no single matching job on {pull.head_sha[:12]}")
@@ -190,18 +146,14 @@ def _head_job_check(context: GateContext, client: GateClient, pull: PullRef, rul
         return Decision(False, RULE_HEAD_JOB_NOT_SUCCESSFUL, f"{job.get('conclusion') or 'unknown'} in {where}")
     unproven = _skip_check(context, client, pull, run_number, rules) if kind == GATE_SKIPPED else ""
     if unproven:
+        # why: a merge-push skip proves the two parents, not the merged tree, so it never proves a push to main.
         return Decision(False, RULE_HEAD_SKIP_UNPROVEN, f"gate-skipped head in {where}: {unproven}")
     proof = "real success" if kind == REAL_SUCCESS else "gate-skipped"
     return Decision(True, RULE_TESTED_TREE, f"#{pull.number} head {pull.head_sha[:12]} {where} {proof}")
 
 
 def decide_main_push(context: GateContext, client: GateClient, rules: GateRules) -> Decision:
-    """Apply the main-push rules in order; the superseded and head-job checks can return "skip".
-
-    Exceptions of the evidence chain reach the caller; the superseded check catches its own.
-
-    ``rules`` carries the gate's diff rule, which judges the changes since a real success behind a gate-skipped head.
-    """
+    # why: no exception of the evidence chain is caught here; the gate turns it into api-error and a full run.
     blocked = _event_check(context)
     if blocked is not None:
         return blocked

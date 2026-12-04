@@ -268,7 +268,10 @@ def _host_loop_patches():
             "sandbox_executor.flow.review.local_tests.run_git",
             lambda *_a, **_kw: SimpleNamespace(returncode=0, stdout="a" * 40 + "\n"),
         ),
-        _AttrPatch("sandbox_executor.review_target.verify_review_diff", lambda *_a, **_kw: (DiffVerdict.VERIFIED, "1 path")),
+        _AttrPatch(
+            "sandbox_executor.review_target.verify_review_diff",
+            lambda *_a, **_kw: (DiffVerdict.VERIFIED, "1 path"),
+        ),
     )
 
 

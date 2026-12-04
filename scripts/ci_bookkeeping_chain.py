@@ -5,13 +5,6 @@ a step named ``FULL_RUN_STEP`` that runs only when the gate said "run" and every
 earlier run is therefore one of four things: a real success (job ``success``, marker step ``success``), skipped by the
 gate (job ``success``, marker step ``skipped``), unverified (job ``success`` without a marker step: a run from before
 the gate existed) or not successful (everything else).
-
-``find_real_success`` starts at the newest earlier run of the same workflow on the same branch, which must be on the
-commit the caller names, and follows gate-skipped jobs to older runs until it meets a real success. Anything else on
-the way ends the walk without one, under a rule name the gate prints as its ``Decision`` for a full run. Runs are found
-by branch, not by pull request, so a run that names several pull requests proves nothing about this one and ends the
-walk too. No exception is caught here: the gate turns every exception into a full run. Standard library only and
-Python 3.9 syntax.
 """
 
 from __future__ import annotations

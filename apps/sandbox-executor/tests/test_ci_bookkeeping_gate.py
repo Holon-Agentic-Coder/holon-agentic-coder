@@ -250,9 +250,13 @@ def test_no_previous_run_runs() -> None:
 
 
 def test_previous_run_on_another_commit_runs() -> None:
-    decision = gate(pushed(PLAN_FILE).add_run(49, SHA_A, real_success_job()))
+    fake = pushed(PLAN_FILE).add_run(49, SHA_A, real_success_job())
+    fake.commits[SHA_B] = ("9" * 40, [SHA_A])
+    fake.compares[(SHA_A, SHA_B)] = comparison(PLAN_FILE, CODE_FILE)
 
-    assert decision == Decision(False, "previous-run-missing", "run 49 is on another commit")
+    decision = gate(fake)
+
+    assert decision == Decision(False, "previous-run-missing", "run 49 is on another commit (non-bookkeeping-change)")
 
 
 def test_previous_run_still_in_progress_runs() -> None:

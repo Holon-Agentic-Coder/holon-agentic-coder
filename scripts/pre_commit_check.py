@@ -1,14 +1,4 @@
 #!/usr/bin/env python3
-"""Pre-commit security guard and scratch file detector.
-
-Validates git staged files or explicit file paths to prevent accidental commits of:
-1. Hardcoded API keys, tokens, private keys, and sensitive credentials.
-2. Temporary scratch files, unmerged diffs, or stray artifacts in forbidden directories.
-
-Strictly preserves leading directory dots (e.g. .index/, .agents/) by using
-`.removeprefix('./')` instead of `.lstrip('./')`.
-"""
-
 import argparse
 import os
 import re
@@ -39,7 +29,7 @@ except ImportError:
     from pre_commit_spelling import US_SPELLING_VARIANTS as US_SPELLING_VARIANTS
     from pre_commit_spelling import check_spelling_orthography
 
-# Forbidden scratch file patterns (relative to repo root)
+# why: the ^tmp/ and ^scratch/ anchors assume paths relative to the repository root
 SCRATCH_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("Temporary directory file", re.compile(r"^tmp/.*")),
     ("Scratch directory file", re.compile(r"^scratch/.*")),
@@ -49,22 +39,14 @@ SCRATCH_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
 
 
 def is_scratch_file(path: str) -> tuple[bool, str]:
-    """Check if file matches any forbidden scratch pattern unless whitelisted.
-
-    Args:
-        path: Normalised file path.
-
-    Returns:
-        Tuple of (is_scratch: bool, reason: str).
-    """
+    # why: normalise_path uses removeprefix("./"), not lstrip("./"), so .index/ and .agents/ keep their dot
     normalised = normalise_path(path)
 
-    # Check whitelist first
+    # why: the test-file whitelist wins over the scratch patterns, so whitelisted test files are never flagged
     for whitelist_pat in TEST_FILE_WHITELIST:
         if whitelist_pat.match(normalised):
             return False, ""
 
-    # Check forbidden scratch patterns
     for name, pattern in SCRATCH_PATTERNS:
         if pattern.match(normalised):
             return True, f"Matches forbidden pattern: {name} ('{pattern.pattern}')"
@@ -87,14 +69,6 @@ def get_git_files(mode: str) -> list[str]:
 
 
 def run_checks(files: Sequence[str]) -> int:
-    """Run scratch and credential checks on the given list of files.
-
-    Args:
-        files: Sequence of file path strings.
-
-    Returns:
-        int: 0 if all clean, 1 if violations found.
-    """
     total_violations = 0
 
     for raw_path in files:
@@ -102,21 +76,18 @@ def run_checks(files: Sequence[str]) -> int:
         if not path:
             continue
 
-        # 1. Scratch file check
         scratch, reason = is_scratch_file(path)
         if scratch:
             print(f"❌ [SCRATCH FILE] {path}: {reason}", file=sys.stderr)
             total_violations += 1
             continue
 
-        # 2. Credential content check
         if os.path.exists(path):
             cred_violations = check_file_credentials(path)
             for v in cred_violations:
                 print(f"❌ [CREDENTIAL] {path}: {v}", file=sys.stderr)
                 total_violations += 1
 
-        # 3. Australian English orthography check
         if os.path.exists(path):
             spelling_violations = check_spelling_orthography(path)
             for v in spelling_violations:
@@ -136,7 +107,6 @@ def run_checks(files: Sequence[str]) -> int:
 
 
 def main() -> None:
-    """CLI entrypoint."""
     parser = argparse.ArgumentParser(description="Holon Pre-Commit Security Guard and Scratch File Detector.")
     parser.add_argument(
         "files",

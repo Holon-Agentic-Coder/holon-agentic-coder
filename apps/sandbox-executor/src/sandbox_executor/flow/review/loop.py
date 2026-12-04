@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import functools
-import logging
 import os
 import time
 from collections.abc import Callable
@@ -34,8 +33,6 @@ from sandbox_executor.flow.review.verdict import _loop_status as _loop_status
 from sandbox_executor.flow.review.workspace import reviewers_sandboxed
 from sandbox_executor.review_accounting import accounting_of
 from sandbox_executor.review_ensemble import ReviewerResult, ReviewerStatus
-
-logger = logging.getLogger(__name__)
 
 
 def run_review_loop(  # noqa: PLR0913

@@ -77,6 +77,10 @@ jobs:
         if: steps.bookkeeping.outputs.skip != 'true'
         run: uv sync --locked
 
+      - name: Type check with mypy
+        if: steps.bookkeeping.outputs.skip != 'true'
+        run: uv run mypy
+
       - name: Lint with Ruff
         if: steps.bookkeeping.outputs.skip != 'true'
         run: uv run ruff check .

@@ -798,7 +798,7 @@ def _finalize_loop(rt: _LoopRuntime, state: _ReviewLoopState) -> dict[str, Any]:
         rt.context, state.passes, state.carried_head_changed, bool(state.carried_failed or state.blocked_on)
     )
     if not rt.effective_dry_run:
-        _commit_pending_ledger_rows(rt.context, state.iteration)
+        _commit_pending_ledger_rows(rt.context, state.iteration, push=False)
     return _build_loop_result(
         state,
         _LoopResultInputs(

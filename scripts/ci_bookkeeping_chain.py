@@ -5,13 +5,6 @@ a step named ``FULL_RUN_STEP`` that runs only when the gate said "run" and every
 earlier run is therefore one of four things: a real success (job ``success``, marker step ``success``), skipped by the
 gate (job ``success``, marker step ``skipped``), unverified (job ``success`` without a marker step: a run from before
 the gate existed) or not successful (everything else).
-
-``find_real_success`` starts at the newest earlier run of the same workflow on the same branch, which must be on the
-commit the caller names, and follows gate-skipped jobs to older runs until it meets a real success. Anything else on
-the way ends the walk without one, under a rule name the gate prints as its ``Decision`` for a full run. Runs are found
-by branch, not by pull request, so a run that names several pull requests proves nothing about this one and ends the
-walk too. No exception is caught here: the gate turns every exception into a full run. Standard library only and
-Python 3.9 syntax.
 """
 
 from __future__ import annotations
@@ -141,18 +134,36 @@ def _untrusted(run: RunRef) -> ChainResult | None:
     return None
 
 
-def find_real_success(client: GateClient, query: JobQuery, walk_cancelled: bool = False) -> ChainResult:
-    """Walk from the newest earlier run back through gate-skipped jobs to the real success of the queried job.
+def _missing_run_result(
+    client: GateClient,
+    run: RunRef,
+    target_sha: str,
+    walk_cancelled: bool,
+    diff_rule: Callable[[GateClient, str, str], tuple[Decision | None, int]] | None,
+) -> ChainResult | None:
+    where = f"run {run.run_number} is on another commit"
+    if not walk_cancelled or diff_rule is None:
+        return ChainResult(None, RULE_PREVIOUS_RUN_MISSING, where)
+    blocked = verify_bookkeeping_chain(client, run.head_sha, target_sha, diff_rule)
+    if blocked is not None:
+        return ChainResult(None, RULE_PREVIOUS_RUN_MISSING, f"{where} ({blocked.rule})")
+    return None
 
-    The newest earlier run must be on ``query.target_sha``. At most ``MAX_CHAIN_HOPS`` runs are visited. The result
-    carries ``real_sha`` only under ``RULE_PREVIOUS_RUN_SUCCEEDED``; the caller still has to compare that commit with
-    the new head.
-    """
+
+def find_real_success(
+    client: GateClient,
+    query: JobQuery,
+    walk_cancelled: bool = False,
+    *,
+    diff_rule: Callable[[GateClient, str, str], tuple[Decision | None, int]] | None = None,
+) -> ChainResult:
     runs = list_earlier_runs(client, query.workflow_file, query.branch, query.run_number)
     if not runs:
         return ChainResult(None, RULE_PREVIOUS_RUN_MISSING, "no earlier run of this workflow on the branch")
     if runs[0].head_sha != query.target_sha:
-        return ChainResult(None, RULE_PREVIOUS_RUN_MISSING, f"run {runs[0].run_number} is on another commit")
+        missing = _missing_run_result(client, runs[0], query.target_sha, walk_cancelled, diff_rule)
+        if missing is not None:
+            return missing
     return _walk_runs(client, runs, query, walk_cancelled)[0]
 
 

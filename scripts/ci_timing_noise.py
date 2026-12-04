@@ -175,15 +175,12 @@ def describe_evidence(evidence: NoiseEvidence) -> str:
     )
 
 
-def printable_test_id(test_id: str) -> str:
-    return "".join(char if char.isprintable() else " " for char in test_id).replace("`", "'")
-
-
 def describe_offenders(offenders: Sequence[Offender]) -> str:
     parts: list[str] = []
     for offender in offenders:
         before = "new" if offender.is_new else f"{offender.baseline:.1f} s"
-        parts.append(f"`{printable_test_id(offender.test_id)}` {before} -> {offender.current:.1f} s")
+        printable_id = "".join(char if char.isprintable() else " " for char in offender.test_id).replace("`", "'")
+        parts.append(f"`{printable_id}` {before} -> {offender.current:.1f} s")
     return ", ".join(parts)
 
 

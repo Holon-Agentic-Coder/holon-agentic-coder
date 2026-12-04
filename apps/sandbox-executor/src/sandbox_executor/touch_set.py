@@ -5,7 +5,7 @@ import re
 from dataclasses import dataclass
 from typing import Any
 
-from sandbox_executor.git import is_metadata_path
+from sandbox_executor.git import is_generated_path, is_metadata_path
 
 _HEADING_RE = re.compile(r"^##\s+touch\s+set\s*$", re.IGNORECASE)
 _NEXT_SECTION_RE = re.compile(r"^#{1,2}\s")
@@ -225,7 +225,11 @@ class TouchSetScore:
 
 
 def code_paths(paths: list[str]) -> list[str]:
-    return list(dict.fromkeys(p for p in map(normalise_touch_path, paths) if p and not is_metadata_path(p)))
+    return list(
+        dict.fromkeys(
+            p for p in map(normalise_touch_path, paths) if p and not is_metadata_path(p) and not is_generated_path(p)
+        )
+    )
 
 
 def score_touch_set(touch_set: TouchSet, changed_paths: list[str]) -> TouchSetScore:

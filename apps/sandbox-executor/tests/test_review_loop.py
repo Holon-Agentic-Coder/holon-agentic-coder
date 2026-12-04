@@ -113,7 +113,7 @@ class TestReviewLoopEntrypoint:
         with pytest.raises(SystemExit):
             run_cmd(["false"], check=True)
 
-    def test_review_loop_main_consensus_approval_halts(self, tmp_path: Path):
+    def test_review_loop_main_consensus_approval_halts(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         ledger_dir = tmp_path / "holon-knowledge" / "ledger"
         ledger_dir.mkdir(parents=True, exist_ok=True)
         (tmp_path / ".git").mkdir()
@@ -135,14 +135,9 @@ class TestReviewLoopEntrypoint:
             f"--target-worktree={tmp_path}",
             "--dry-run",
         ]
-
-        with (
-            patch.object(sys, "argv", test_args),
-            patch("sandbox_executor.entrypoint.review_loop.check_and_resolve_stage_conflicts") as mock_conflicts,
-            patch("sandbox_executor.entrypoint.review_loop.run_review_loop") as mock_loop,
-            _prepared("I-100-test/P-200-test/E-300-exec/_"),
-        ):
-            mock_loop.return_value = {
+        conflicts = _CallSpy()
+        loop_spy = _CallSpy(
+            return_value={
                 "target": "I-100-test/P-200-test/E-300-exec/_",
                 "consensus": {
                     "approved": True,
@@ -156,20 +151,30 @@ class TestReviewLoopEntrypoint:
                 "ci_checks": {"total": 1, "passed": 1, "failed": 0, "pending": 0, "source": "local_tests"},
                 "max_iterations": 5,
             }
+        )
+        monkeypatch.setattr(sys, "argv", test_args)
+        monkeypatch.setattr(f"{ENTRYPOINT}.check_and_resolve_stage_conflicts", conflicts)
+        monkeypatch.setattr(f"{ENTRYPOINT}.run_review_loop", loop_spy)
 
-            with pytest.raises(SystemExit) as exc_info:
-                review_loop_main()
+        with _prepared("I-100-test/P-200-test/E-300-exec/_"), pytest.raises(SystemExit) as exc_info:
+            review_loop_main()
 
-            assert exc_info.value.code == 0
-            mock_conflicts.assert_called_once_with(repo_dir=str(tmp_path), target_branch="main", stage_name="review")
-            mock_loop.assert_called_once()
-            ctx = mock_loop.call_args[1]["context"]
-            assert ctx.execution_branch == "I-100-test/P-200-test/E-300-exec/_"
-            assert ctx.agent == "antigravity-agent"
-            assert ctx.model == "gemini-3.8-flash-medium"
-            assert ctx.dry_run is True
+        assert exc_info.value.code == 0
+        conflicts.assert_called_once()
+        assert conflicts.call_args.args == ()
+        assert conflicts.call_args.kwargs == {
+            "repo_dir": str(tmp_path),
+            "target_branch": "main",
+            "stage_name": "review",
+        }
+        loop_spy.assert_called_once()
+        ctx = loop_spy.call_args.kwargs["context"]
+        assert ctx.execution_branch == "I-100-test/P-200-test/E-300-exec/_"
+        assert ctx.agent == "antigravity-agent"
+        assert ctx.model == "gemini-3.8-flash-medium"
+        assert ctx.dry_run is True
 
-    def test_review_loop_main_consensus_failure_exits_one(self, tmp_path: Path):
+    def test_review_loop_main_consensus_failure_exits_one(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         (tmp_path / ".git").mkdir()
         test_args = [
             "review_loop",
@@ -179,14 +184,8 @@ class TestReviewLoopEntrypoint:
             f"--target-worktree={tmp_path}",
             "--dry-run",
         ]
-
-        with (
-            patch.object(sys, "argv", test_args),
-            patch("sandbox_executor.entrypoint.review_loop.check_and_resolve_stage_conflicts"),
-            patch("sandbox_executor.entrypoint.review_loop.run_review_loop") as mock_loop,
-            _prepared("I-100-test/P-200-test/E-300-exec/_"),
-        ):
-            mock_loop.return_value = {
+        loop_spy = _CallSpy(
+            return_value={
                 "target": "I-100-test/P-200-test/E-300-exec/_",
                 "consensus": {
                     "approved": False,
@@ -198,13 +197,17 @@ class TestReviewLoopEntrypoint:
                 "ci_checks": {"total": 1, "passed": 0, "failed": 1, "pending": 0, "source": "local_tests"},
                 "max_iterations": 25,
             }
+        )
+        monkeypatch.setattr(sys, "argv", test_args)
+        monkeypatch.setattr(f"{ENTRYPOINT}.check_and_resolve_stage_conflicts", _CallSpy())
+        monkeypatch.setattr(f"{ENTRYPOINT}.run_review_loop", loop_spy)
 
-            with pytest.raises(SystemExit) as exc_info:
-                review_loop_main()
+        with _prepared("I-100-test/P-200-test/E-300-exec/_"), pytest.raises(SystemExit) as exc_info:
+            review_loop_main()
 
-            assert exc_info.value.code == 1
+        assert exc_info.value.code == 1
 
-    def test_review_loop_main_json_output(self, tmp_path: Path, capsys):
+    def test_review_loop_main_json_output(self, tmp_path: Path, capsys, monkeypatch: pytest.MonkeyPatch):
         (tmp_path / ".git").mkdir()
         test_args = [
             "review_loop",
@@ -213,29 +216,27 @@ class TestReviewLoopEntrypoint:
             "--json",
             "--dry-run",
         ]
-
-        with (
-            patch.object(sys, "argv", test_args),
-            patch("sandbox_executor.entrypoint.review_loop.check_and_resolve_stage_conflicts"),
-            patch("sandbox_executor.entrypoint.review_loop.run_review_loop") as mock_loop,
-            _prepared("I-100-test"),
-        ):
-            mock_loop.return_value = {
+        loop_spy = _CallSpy(
+            return_value={
                 "target": "I-100-test",
                 "consensus": {"approved": True, "iterations": 1},
                 "ensemble_verdict": "APPROVED",
                 "max_iterations": 25,
             }
+        )
+        monkeypatch.setattr(sys, "argv", test_args)
+        monkeypatch.setattr(f"{ENTRYPOINT}.check_and_resolve_stage_conflicts", _CallSpy())
+        monkeypatch.setattr(f"{ENTRYPOINT}.run_review_loop", loop_spy)
 
-            with pytest.raises(SystemExit) as exc_info:
-                review_loop_main()
+        with _prepared("I-100-test"), pytest.raises(SystemExit) as exc_info:
+            review_loop_main()
 
-            assert exc_info.value.code == 0
-            captured = capsys.readouterr()
-            data = json.loads(captured.out)
-            assert data["consensus"]["approved"] is True
+        assert exc_info.value.code == 0
+        captured = capsys.readouterr()
+        data = json.loads(captured.out)
+        assert data["consensus"]["approved"] is True
 
-    def test_review_loop_main_writes_result_file(self, tmp_path: Path):
+    def test_review_loop_main_writes_result_file(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         (tmp_path / ".git").mkdir()
         result_file = tmp_path / "result.json"
         test_args = [
@@ -246,29 +247,29 @@ class TestReviewLoopEntrypoint:
             "--skip-post",
             "--dry-run",
         ]
-
-        with (
-            patch.object(sys, "argv", test_args),
-            patch("sandbox_executor.entrypoint.review_loop.check_and_resolve_stage_conflicts"),
-            patch("sandbox_executor.entrypoint.review_loop.run_review_loop") as mock_loop,
-            _prepared("I-100-test"),
-        ):
-            mock_loop.return_value = {
+        loop_spy = _CallSpy(
+            return_value={
                 "target": "I-100-test",
                 "consensus": {"approved": True, "iterations": 1},
                 "ensemble_verdict": "APPROVED",
                 "max_iterations": 25,
             }
+        )
+        monkeypatch.setattr(sys, "argv", test_args)
+        monkeypatch.setattr(f"{ENTRYPOINT}.check_and_resolve_stage_conflicts", _CallSpy())
+        monkeypatch.setattr(f"{ENTRYPOINT}.run_review_loop", loop_spy)
 
-            with pytest.raises(SystemExit) as exc_info:
-                review_loop_main()
+        with _prepared("I-100-test"), pytest.raises(SystemExit) as exc_info:
+            review_loop_main()
 
-            assert exc_info.value.code == 0
-            assert result_file.exists()
-            data = json.loads(result_file.read_text())
-            assert data["consensus"]["approved"] is True
+        assert exc_info.value.code == 0
+        assert result_file.exists()
+        data = json.loads(result_file.read_text())
+        assert data["consensus"]["approved"] is True
 
-    def test_review_loop_main_writes_result_file_on_prep_failure(self, tmp_path: Path):
+    def test_review_loop_main_writes_result_file_on_prep_failure(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
         from sandbox_executor.entrypoint.review_loop import ReviewPreparationError
 
         (tmp_path / ".git").mkdir()
@@ -279,25 +280,25 @@ class TestReviewLoopEntrypoint:
             f"--target-worktree={tmp_path}",
             f"--result-file={result_file}",
         ]
+        monkeypatch.setattr(sys, "argv", test_args)
+        monkeypatch.setattr(
+            f"{ENTRYPOINT}._prepare_workspace",
+            _CallSpy(side_effect=ReviewPreparationError("fetch", "Preparation failed: remote branch missing")),
+        )
+        monkeypatch.setattr(f"{ENTRYPOINT}._SCRATCH_LEDGER", str(tmp_path / "scratch.jsonl"))
 
-        with (
-            patch.object(sys, "argv", test_args),
-            patch(
-                "sandbox_executor.entrypoint.review_loop._prepare_workspace",
-                side_effect=ReviewPreparationError("fetch", "Preparation failed: remote branch missing"),
-            ),
-            patch("sandbox_executor.entrypoint.review_loop._SCRATCH_LEDGER", str(tmp_path / "scratch.jsonl")),
-        ):
-            with pytest.raises(SystemExit) as exc_info:
-                review_loop_main()
+        with pytest.raises(SystemExit) as exc_info:
+            review_loop_main()
 
-            assert exc_info.value.code == 1
-            assert result_file.exists()
-            data = json.loads(result_file.read_text())
-            assert "Preparation failed" in data["error"]
-            assert data["ensemble_verdict"] == "FAILED"
+        assert exc_info.value.code == 1
+        assert result_file.exists()
+        data = json.loads(result_file.read_text())
+        assert "Preparation failed" in data["error"]
+        assert data["ensemble_verdict"] == "FAILED"
 
-    def test_host_dispatched_prep_failure_goes_to_scratch_not_the_mounted_ledger(self, tmp_path: Path):
+    def test_host_dispatched_prep_failure_goes_to_scratch_not_the_mounted_ledger(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
         from sandbox_executor.entrypoint.review_loop import ReviewPreparationError
 
         (tmp_path / ".git").mkdir()
@@ -310,16 +311,14 @@ class TestReviewLoopEntrypoint:
             f"--target-worktree={tmp_path}",
             f"--result-file={tmp_path / 'result.json'}",
         ]
+        monkeypatch.setattr(sys, "argv", test_args)
+        monkeypatch.setattr(
+            f"{ENTRYPOINT}._prepare_workspace",
+            _CallSpy(side_effect=ReviewPreparationError("validate", "stale HEAD")),
+        )
+        monkeypatch.setattr(f"{ENTRYPOINT}._SCRATCH_LEDGER", str(scratch))
 
-        with (
-            patch.object(sys, "argv", test_args),
-            patch(
-                "sandbox_executor.entrypoint.review_loop._prepare_workspace",
-                side_effect=ReviewPreparationError("validate", "stale HEAD"),
-            ),
-            patch("sandbox_executor.entrypoint.review_loop._SCRATCH_LEDGER", str(scratch)),
-            pytest.raises(SystemExit) as exc_info,
-        ):
+        with pytest.raises(SystemExit) as exc_info:
             review_loop_main()
 
         assert exc_info.value.code == 1
@@ -331,7 +330,7 @@ class TestReviewLoopEntrypoint:
 class TestCLIDispatchReviewLoop:
     """Test CLI dispatch of review-loop."""
 
-    def test_cli_dispatches_docker_container_by_default(self):
+    def test_cli_dispatches_docker_container_by_default(self, monkeypatch: pytest.MonkeyPatch):
         from sandbox_executor.cli import main as cli_main
 
         test_args = [
@@ -341,29 +340,28 @@ class TestCLIDispatchReviewLoop:
             "--agent=antigravity-agent",
             "--model=gemini-3.8-flash-medium",
         ]
+        for key in list(os.environ):
+            monkeypatch.delenv(key, raising=False)
+        docker_spy = _CallSpy(return_value=0)
+        worktree_spy = _CallSpy(return_value="/work/flow-demo")
+        monkeypatch.setattr(sys, "argv", test_args)
+        monkeypatch.setattr("sandbox_executor.cli.run_docker_container", docker_spy)
+        monkeypatch.setattr("sandbox_executor.cli.detect_holon_coherence", lambda *_a, **_kw: False)
+        monkeypatch.setattr("sandbox_executor.git_flow.resolve_review_worktree", worktree_spy)
 
-        with (
-            patch.object(sys, "argv", test_args),
-            patch.dict(os.environ, {}, clear=True),
-            patch("sandbox_executor.cli.run_docker_container") as mock_docker,
-            patch("sandbox_executor.cli.detect_holon_coherence", return_value=False),
-            patch("sandbox_executor.git_flow.resolve_review_worktree", return_value="/work/flow-demo") as mock_worktree,
-        ):
-            mock_docker.return_value = 0
-            with pytest.raises(SystemExit) as exc_info:
-                cli_main()
+        with pytest.raises(SystemExit) as exc_info:
+            cli_main()
 
-            assert exc_info.value.code == 0
-            mock_docker.assert_called_once()
-            role, image, container_args = mock_docker.call_args[0]
-            assert role == "review-loop"
-            assert "holon/agent-antigravity" in image
-            assert "I-100/P-200/E-300/_" in container_args
-            # The container reviews the host worktree that has the branch checked out, resolved on the host.
-            assert mock_worktree.call_args[0] == (os.path.abspath("."), "I-100/P-200/E-300/_")
-            assert mock_docker.call_args.kwargs["target_worktree"] == "/work/flow-demo"
+        assert exc_info.value.code == 0
+        docker_spy.assert_called_once()
+        role, image, container_args = docker_spy.call_args.args
+        assert role == "review-loop"
+        assert "holon/agent-antigravity" in image
+        assert "I-100/P-200/E-300/_" in container_args
+        assert worktree_spy.call_args.args == (os.path.abspath("."), "I-100/P-200/E-300/_")
+        assert docker_spy.call_args.kwargs["target_worktree"] == "/work/flow-demo"
 
-    def test_cli_local_flag_dispatches_local_runner(self):
+    def test_cli_local_flag_dispatches_local_runner(self, monkeypatch: pytest.MonkeyPatch):
         from sandbox_executor.cli import main as cli_main
 
         test_args = [
@@ -372,131 +370,141 @@ class TestCLIDispatchReviewLoop:
             "I-100/P-200/E-300/_",
             "--local",
         ]
+        local_spy = _CallSpy(return_value=0)
+        monkeypatch.setattr(sys, "argv", test_args)
+        monkeypatch.setenv("HOLON_AGENT", "antigravity-agent")
+        monkeypatch.setenv("HOLON_MODEL", "gemini-3.8-flash-medium")
+        monkeypatch.setattr("sandbox_executor.flow.run_review_loop_cli", local_spy)
+        monkeypatch.setattr("sandbox_executor.cli.detect_holon_coherence", lambda *_a, **_kw: False)
 
-        with (
-            patch.object(sys, "argv", test_args),
-            patch.dict(os.environ, {"HOLON_AGENT": "antigravity-agent", "HOLON_MODEL": "gemini-3.8-flash-medium"}),
-            patch("sandbox_executor.flow.run_review_loop_cli", return_value=0) as mock_local,
-            patch("sandbox_executor.cli.detect_holon_coherence", return_value=False),
-        ):
-            with pytest.raises(SystemExit) as exc_info:
-                cli_main()
+        with pytest.raises(SystemExit) as exc_info:
+            cli_main()
 
-            assert exc_info.value.code == 0
-            mock_local.assert_called_once()
+        assert exc_info.value.code == 0
+        local_spy.assert_called_once()
 
 
 class TestReviewLoopGitHubCLIDiagnostics:
     """Test suite verifying GitHub CLI (gh) detection and diagnostics in review loop."""
 
-    def test_post_pr_review_consensus_detects_gh_and_executes_commands(self):
+    def test_post_pr_review_consensus_detects_gh_and_executes_commands(self, monkeypatch: pytest.MonkeyPatch):
         from sandbox_executor.flow import post_pr_review_consensus
 
         from tests.review_fakes import clean_reviewer
 
-        with patch("shutil.which", return_value="/usr/bin/gh"), patch("subprocess.run") as mock_run:
-            mock_run.return_value = MagicMock(returncode=0, stdout="Success", stderr="")
-            consensus_data = {
-                "approved": True,
-                "ensemble_verdict": "APPROVED",
-                "status": "approved",
-                "iterations": 1,
-                "max_review_iterations": 25,
-            }
-            res = post_pr_review_consensus(
-                repo_dir="/tmp", target="123", consensus_data=consensus_data, reviewers=[clean_reviewer(1)]
-            )
+        run_spy = _CallSpy(return_value=SimpleNamespace(returncode=0, stdout="Success", stderr=""))
+        monkeypatch.setattr(shutil, "which", lambda *_a, **_kw: "/usr/bin/gh")
+        monkeypatch.setattr(subprocess, "run", run_spy)
+        consensus_data = {
+            "approved": True,
+            "ensemble_verdict": "APPROVED",
+            "status": "approved",
+            "iterations": 1,
+            "max_review_iterations": 25,
+        }
+        res = post_pr_review_consensus(
+            repo_dir="/tmp", target="123", consensus_data=consensus_data, reviewers=[clean_reviewer(1)]
+        )
 
-            assert res["gh_available"] is True
-            assert res["dual_posted"] is True
-            assert res["discussion_comment"]["attempted"] is False
-            assert res["discussion_comment"]["success"] is False
-            assert res["official_review"]["success"] is True
-            # Exactly one visible post: the official review submission, never gh pr comment.
-            assert mock_run.call_count == 1
-            review_call = mock_run.call_args_list[0][0][0]
-            assert review_call[:5] == ["gh", "pr", "review", "123", "--approve"]
+        assert res["gh_available"] is True
+        assert res["dual_posted"] is True
+        assert res["discussion_comment"]["attempted"] is False
+        assert res["discussion_comment"]["success"] is False
+        assert res["official_review"]["success"] is True
+        assert run_spy.call_count == 1
+        review_call = run_spy.calls[0].args[0]
+        assert review_call[:5] == ["gh", "pr", "review", "123", "--approve"]
 
     @pytest.mark.parametrize(
         ("verdict", "reviewers"),
         [("APPROVED", []), (None, [1]), ("FAILED", [1])],
         ids=["zero-reviewers", "no-ensemble-verdict", "failed-ensemble"],
     )
-    def test_post_pr_review_consensus_never_approves_without_a_completed_approving_ensemble(self, verdict, reviewers):
+    def test_post_pr_review_consensus_never_approves_without_a_completed_approving_ensemble(
+        self, verdict, reviewers, monkeypatch: pytest.MonkeyPatch
+    ):
         from sandbox_executor.flow import post_pr_review_consensus
 
         from tests.review_fakes import clean_reviewer
 
         consensus_data = {"approved": True, "ensemble_verdict": verdict, "status": "approved", "iterations": 1}
-        with patch("shutil.which", return_value="/usr/bin/gh"), patch("subprocess.run") as mock_run:
-            mock_run.return_value = MagicMock(returncode=0, stdout="Success", stderr="")
-            res = post_pr_review_consensus(
-                repo_dir="/tmp",
-                target="123",
-                consensus_data=consensus_data,
-                reviewers=[clean_reviewer(i) for i in reviewers],
-            )
+        run_spy = _CallSpy(return_value=SimpleNamespace(returncode=0, stdout="Success", stderr=""))
+        monkeypatch.setattr(shutil, "which", lambda *_a, **_kw: "/usr/bin/gh")
+        monkeypatch.setattr(subprocess, "run", run_spy)
+        res = post_pr_review_consensus(
+            repo_dir="/tmp",
+            target="123",
+            consensus_data=consensus_data,
+            reviewers=[clean_reviewer(i) for i in reviewers],
+        )
 
         assert res["official_review"]["flag"] == "--comment"
-        review_call = mock_run.call_args_list[0][0][0]
+        review_call = run_spy.calls[0].args[0]
         assert review_call[:5] == ["gh", "pr", "review", "123", "--comment"]
         assert "--approve" not in review_call
 
     @pytest.mark.parametrize("verdict", ["CHANGES_REQUESTED", None])
-    def test_post_pr_review_consensus_approved_flag_alone_never_approves(self, verdict):
+    def test_post_pr_review_consensus_approved_flag_alone_never_approves(
+        self, verdict, monkeypatch: pytest.MonkeyPatch
+    ):
         from sandbox_executor.flow import post_pr_review_consensus
 
         from tests.review_fakes import clean_reviewer
 
         consensus_data = {"approved": True, "ensemble_verdict": verdict, "status": "approved", "ensemble_size": 1}
-        with patch("shutil.which", return_value="/usr/bin/gh"), patch("subprocess.run") as mock_run:
-            mock_run.return_value = MagicMock(returncode=0, stdout="Success", stderr="")
-            post_pr_review_consensus(
-                repo_dir="/tmp", target="123", consensus_data=consensus_data, reviewers=[clean_reviewer(1)]
-            )
+        run_spy = _CallSpy(return_value=SimpleNamespace(returncode=0, stdout="Success", stderr=""))
+        monkeypatch.setattr(shutil, "which", lambda *_a, **_kw: "/usr/bin/gh")
+        monkeypatch.setattr(subprocess, "run", run_spy)
+        post_pr_review_consensus(
+            repo_dir="/tmp", target="123", consensus_data=consensus_data, reviewers=[clean_reviewer(1)]
+        )
 
-        review_call = mock_run.call_args_list[0][0][0]
+        review_call = run_spy.calls[0].args[0]
         assert review_call[:5] == ["gh", "pr", "review", "123", "--comment"]
         body = review_call[review_call.index("--body") + 1]
         assert body.startswith("## ❌ Ensemble Consensus Review — CHANGES REQUESTED")
         assert "APPROVED (" not in body
 
-    def test_post_pr_review_consensus_diagnostics_when_gh_missing(self):
+    def test_post_pr_review_consensus_diagnostics_when_gh_missing(self, monkeypatch: pytest.MonkeyPatch):
         from sandbox_executor.flow import post_pr_review_consensus
 
-        with patch("shutil.which", return_value=None):
-            consensus_data = {"approved": True, "status": "approved", "iterations": 1}
-            res = post_pr_review_consensus(repo_dir="/tmp", target="123", consensus_data=consensus_data)
+        monkeypatch.setattr(shutil, "which", lambda *_a, **_kw: None)
+        consensus_data = {"approved": True, "status": "approved", "iterations": 1}
+        res = post_pr_review_consensus(repo_dir="/tmp", target="123", consensus_data=consensus_data)
 
-            assert res["gh_available"] is False
-            assert res["dual_posted"] is False
-            assert res["discussion_comment"]["attempted"] is False
-            assert "not available in PATH" in res["diagnostics"]
-            assert "not available in PATH" in res["discussion_comment"]["output"]
-            assert res["official_review"]["attempted"] is False
-            assert "not available in PATH" in res["official_review"]["output"]
+        assert res["gh_available"] is False
+        assert res["dual_posted"] is False
+        assert res["discussion_comment"]["attempted"] is False
+        assert "not available in PATH" in res["diagnostics"]
+        assert "not available in PATH" in res["discussion_comment"]["output"]
+        assert res["official_review"]["attempted"] is False
+        assert "not available in PATH" in res["official_review"]["output"]
 
-    def test_post_pr_review_consensus_diagnostics_when_gh_fails_nonzero(self):
+    def test_post_pr_review_consensus_diagnostics_when_gh_fails_nonzero(self, monkeypatch: pytest.MonkeyPatch):
         from sandbox_executor.flow import post_pr_review_consensus
 
-        with patch("shutil.which", return_value="/usr/bin/gh"), patch("subprocess.run") as mock_run:
-            mock_review = MagicMock(returncode=1, stdout="", stderr="HTTP 502 Bad Gateway")
-            mock_comment = MagicMock(returncode=1, stdout="", stderr="HTTP 502 Bad Gateway")
-            mock_run.side_effect = [mock_review, mock_comment]
+        run_spy = _CallSpy(
+            side_effect=[
+                SimpleNamespace(returncode=1, stdout="", stderr="HTTP 502 Bad Gateway"),
+                SimpleNamespace(returncode=1, stdout="", stderr="HTTP 502 Bad Gateway"),
+            ]
+        )
+        monkeypatch.setattr(shutil, "which", lambda *_a, **_kw: "/usr/bin/gh")
+        monkeypatch.setattr(subprocess, "run", run_spy)
 
-            consensus_data = {"approved": True}
-            res = post_pr_review_consensus(repo_dir="/tmp", target="123", consensus_data=consensus_data)
+        consensus_data = {"approved": True}
+        res = post_pr_review_consensus(repo_dir="/tmp", target="123", consensus_data=consensus_data)
 
-            assert res["gh_available"] is True
-            assert res["dual_posted"] is False
-            assert res["official_review"]["success"] is False
-            assert "exit code 1" in res["official_review"]["output"]
-            assert "HTTP 502 Bad Gateway" in res["official_review"]["output"]
-            assert res["discussion_comment"]["attempted"] is True
-            assert res["discussion_comment"]["success"] is False
-            assert "exit code 1" in res["discussion_comment"]["output"]
-            assert "HTTP 502 Bad Gateway" in res["discussion_comment"]["output"]
-            assert "Review posting failed" in res["diagnostics"]
+        assert res["gh_available"] is True
+        assert res["dual_posted"] is False
+        assert res["official_review"]["success"] is False
+        assert "exit code 1" in res["official_review"]["output"]
+        assert "HTTP 502 Bad Gateway" in res["official_review"]["output"]
+        assert res["discussion_comment"]["attempted"] is True
+        assert res["discussion_comment"]["success"] is False
+        assert "exit code 1" in res["discussion_comment"]["output"]
+        assert "HTTP 502 Bad Gateway" in res["discussion_comment"]["output"]
+        assert "Review posting failed" in res["diagnostics"]
 
 
 @pytest.fixture
@@ -507,7 +515,7 @@ def clone_leak_env(monkeypatch):
     monkeypatch.setenv("GITHUB_TOKEN", sample)
     url = f"https://x-access-token:{sample}@github.com/myorg/myrepo.git"
     argv = ["git", "clone", "--branch", "I-1792762862-x/_", "--single-branch", "--depth", "1", url, "."]
-    failed = MagicMock(
+    failed = SimpleNamespace(
         returncode=128,
         stdout=f"Cloning into '.' from {url}",
         stderr=f"fatal: unable to access '{url}/': The requested URL returned error: 403",
@@ -515,9 +523,10 @@ def clone_leak_env(monkeypatch):
     return sample, argv, failed
 
 
-def test_run_cmd_clone_echo_and_failure_carry_no_token_fragment(clone_leak_env, capsys):
+def test_run_cmd_clone_echo_and_failure_carry_no_token_fragment(clone_leak_env, capsys, monkeypatch):
     sample, argv, failed = clone_leak_env
-    with patch("subprocess.run", return_value=failed), pytest.raises(SystemExit):
+    monkeypatch.setattr(subprocess, "run", lambda *_args, **_kwargs: failed)
+    with pytest.raises(SystemExit):
         run_cmd(argv, check=True)
     captured = capsys.readouterr()
     output = captured.out + captured.err
@@ -731,9 +740,10 @@ def test_entrypoint_defaults_keep_the_standalone_loop(tmp_path):
     assert kwargs["max_iterations"] == 25
 
 
-def test_entrypoint_rejects_an_iteration_label_below_one(tmp_path, capsys):
+def test_entrypoint_rejects_an_iteration_label_below_one(tmp_path, capsys, monkeypatch):
     argv = ["review_loop", EXEC_TARGET, f"--target-worktree={tmp_path}", "--iteration=0"]
-    with patch.object(sys, "argv", argv), pytest.raises(SystemExit) as exc:
+    monkeypatch.setattr(sys, "argv", argv)
+    with pytest.raises(SystemExit) as exc:
         review_loop_main()
 
     assert exc.value.code != 0

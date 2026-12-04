@@ -110,6 +110,7 @@ GOVERNED_MODULES_BY_PACKAGE: dict[str, tuple[str, ...]] = {
         "outcome.py",
         "pre_push.py",
         "repair.py",
+        "seams.py",
         "sub_intents.py",
     ),
     "flow": ("git_refs.py",),
@@ -199,8 +200,8 @@ def _under_ceiling(source: str, ceiling: int) -> bool:
     return count_lines(source) < ceiling
 
 
-def test_registry_has_147_unique_modules() -> None:
-    assert len(GOVERNED_MODULES) == 147
+def test_registry_has_148_unique_modules() -> None:
+    assert len(GOVERNED_MODULES) == 148
     assert len(set(GOVERNED_MODULES)) == len(GOVERNED_MODULES)
     assert set(BASELINE_LINE_CEILINGS) <= set(GOVERNED_MODULES)
 

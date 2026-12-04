@@ -283,3 +283,99 @@ def test_calibration_three_module_graph_is_acyclic() -> None:
     }
     cycles = [node for node in sorted(nodes) if _has_cycle_from(node, adjacency)]
     assert cycles == [], f"circular dependency among calibration modules: {adjacency}"
+
+
+MAX_MODULE_IMPORT_CYCLES = 1
+CYCLE_FREE_PACKAGES = ("sandbox_executor.launcher", "sandbox_executor.entrypoint.executor")
+
+
+def module_import_graph(package_dir: Path) -> dict[str, set[str]]:
+    paths = {module_name(path): path for path in sorted(package_dir.rglob("*.py"))}
+    return {
+        name: {
+            target
+            for _, target in imported_modules(path.read_text(encoding="utf-8"), name, path.name == "__init__.py")
+            if target in paths and target != name
+        }
+        for name, path in paths.items()
+    }
+
+
+def finishing_order(graph: dict[str, set[str]]) -> list[str]:
+    order: list[str] = []
+    visited: set[str] = set()
+    for root in sorted(graph):
+        if root in visited:
+            continue
+        visited.add(root)
+        stack = [(root, iter(sorted(graph[root])))]
+        while stack:
+            node, successors = stack[-1]
+            unvisited = next((successor for successor in successors if successor not in visited), None)
+            if unvisited is None:
+                stack.pop()
+                order.append(node)
+            else:
+                visited.add(unvisited)
+                stack.append((unvisited, iter(sorted(graph[unvisited]))))
+    return order
+
+
+def reversed_graph(graph: dict[str, set[str]]) -> dict[str, set[str]]:
+    importers: dict[str, set[str]] = {node: set() for node in graph}
+    for node, targets in graph.items():
+        for target in targets:
+            importers[target].add(node)
+    return importers
+
+
+def unclaimed_reach(start: str, graph: dict[str, set[str]], claimed: set[str]) -> set[str]:
+    reached = {start}
+    pending = [start]
+    while pending:
+        for successor in graph[pending.pop()] - claimed - reached:
+            reached.add(successor)
+            pending.append(successor)
+    return reached
+
+
+def import_cycle_components(graph: dict[str, set[str]]) -> list[list[str]]:
+    importers = reversed_graph(graph)
+    claimed: set[str] = set()
+    components: list[list[str]] = []
+    for node in reversed(finishing_order(graph)):
+        if node in claimed:
+            continue
+        component = unclaimed_reach(node, importers, claimed)
+        claimed |= component
+        if len(component) >= 2:
+            components.append(sorted(component))
+    return sorted(components)
+
+
+def test_cycle_counter_finds_exactly_the_strongly_connected_components() -> None:
+    graph = {
+        "a": {"b"},
+        "b": {"c"},
+        "c": {"a", "d"},
+        "d": {"e"},
+        "e": {"d", "f"},
+        "f": {"g"},
+        "g": {"h"},
+        "h": set(),
+        "isolated": set(),
+    }
+    assert import_cycle_components(graph) == [["a", "b", "c"], ["d", "e"]]
+
+
+def test_module_import_cycles_are_ratcheted() -> None:
+    components = import_cycle_components(module_import_graph(PACKAGE_DIR))
+    listing = "\n".join(", ".join(component) for component in components)
+    tangled = [
+        module
+        for component in components
+        for module in component
+        if any(is_within(module, package) for package in CYCLE_FREE_PACKAGES)
+    ]
+    assert tangled == [], f"launcher or executor modules sit in an import cycle:\n{listing}"
+    assert len(components) <= MAX_MODULE_IMPORT_CYCLES, f"module-level import cycles:\n{listing}"

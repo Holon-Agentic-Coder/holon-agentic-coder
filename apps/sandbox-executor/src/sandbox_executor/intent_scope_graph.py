@@ -242,18 +242,18 @@ def import_time_callers(trees: Mapping[str, ast.Module], module: str, listed_pat
     )
 
 
-def _is_private_symbol(name: str) -> bool:
-    return name.startswith("_") and not (name.startswith("__") and name.endswith("__"))
-
-
 def _imports_private_symbol(tree: ast.Module, path: str, module: str) -> bool:
     own, is_pkg = module_name(path) or "", PurePosixPath(path).name == "__init__.py"
-    return any(
-        isinstance(node, ast.ImportFrom)
-        and _resolve_from(own, is_pkg, node.module, node.level) == module
-        and any(alias.name != "*" and _is_private_symbol(alias.name) for alias in node.names)
-        for node in ast.walk(tree)
-    )
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.ImportFrom):
+            continue
+        if _resolve_from(own, is_pkg, node.module, node.level) != module:
+            continue
+        for alias in node.names:
+            name = alias.name
+            if name != "*" and name.startswith("_") and not (name.startswith("__") and name.endswith("__")):
+                return True
+    return False
 
 
 def private_symbol_importers(trees: Mapping[str, ast.Module], module: str, listed_path: str) -> list[str]:

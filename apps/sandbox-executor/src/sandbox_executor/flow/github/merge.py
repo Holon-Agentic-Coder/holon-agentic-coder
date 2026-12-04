@@ -23,11 +23,13 @@ from sandbox_executor.redaction import redact_agent_secrets
 GhRunner = Callable[[list[str], str], subprocess.CompletedProcess[str]]
 
 PR_VIEW_FIELDS = "number,state,baseRefName,headRefName,headRefOid,mergeable,mergeCommit,url"
+# why: GitHub recomputes mergeability and CI asynchronously after the head moves, so a merge waits this long for both
 MERGE_SETTLE_SECONDS = 900.0
 MERGE_POLL_SECONDS = 15.0
 
 _CI_FAIL_BUCKETS = frozenset({"fail", "cancel"})
 _CI_PASS_BUCKETS = frozenset({"pass", "skipping"})
+# why: checks on a freshly pushed head may not be registered yet, so "unmeasured" is waited on like "pending"
 _RETRYABLE_CI_STATES = frozenset({"pending", "unmeasured"})
 
 
@@ -230,6 +232,7 @@ def _verified_head(
     if head_sha is None:
         return None, f"bringing '{plan_branch}' into the child failed: {merge_error}"
     reason = _await_ready(repo_dir, number, head_sha, gh)
+    # why: the PR base can be edited while the merge waits, so the guard runs again on a fresh read right before merging
     reason = reason or _reread_and_guard(repo_dir, number, plan_branch, expected_head, gh)
     return (None, reason) if reason else (head_sha, "")
 

@@ -6,6 +6,7 @@ from sandbox_executor.git import EMPTY_DIFF_FAILURE_REASON
 from sandbox_executor.redaction import redact_agent_secrets, redact_credential_shapes
 
 EMPTY_DIFF_EXCERPT_CHARS: int = 500
+# why: kept below redact_text's input cap (_MAX_REDACT_INPUT_LEN) so the key-name rules see the whole window untruncated
 EMPTY_DIFF_REDACT_WINDOW_CHARS: int = 50_000
 
 

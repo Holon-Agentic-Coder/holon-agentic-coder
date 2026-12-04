@@ -10,6 +10,8 @@ from sandbox_executor import claude_keychain, local_llm
 OAUTH_TOKEN_ENV = "CLAUDE_CODE_OAUTH_TOKEN"
 API_KEY_ENV = "ANTHROPIC_API_KEY"
 CLAUDE_CREDENTIAL_ENV_NAMES: tuple[str, ...] = (OAUTH_TOKEN_ENV, API_KEY_ENV)
+# why: the host forwards the token under this name in the 0600 env-file and the image's role dispatcher maps it to
+# why: CLAUDE_CODE_OAUTH_TOKEN, so exactly one copy of the credential is forwarded
 HOLON_OAUTH_TOKEN_ENV = "HOLON_AGENT_OAUTH_TOKEN"
 OAUTH_TOKEN_PREFIX = "sk-ant-oat"
 

@@ -9,9 +9,11 @@ import urllib.error
 import urllib.request
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
+from functools import partial
 from typing import Any, NoReturn, NotRequired, TypedDict
 from urllib.parse import urlsplit, urlunsplit
 
+from sandbox_executor.env_resolve import env_flag, env_value
 from sandbox_executor.redaction import starts_with_url_authority, trusted_url_authority, url_userinfo_end
 
 logger = logging.getLogger(__name__)
@@ -44,7 +46,6 @@ TEXT_SETTINGS = (  # why: each setting must be encodable as UTF-8
 GATEWAY_HOST = "host.docker.internal"
 CONTAINER_AGENT_DIR = "/home/holon/.holon-pi-agent"
 
-_TRUTHY_ENV_VALUES = ("1", "true", "yes", "on")
 _LOCAL_HOST_NAMES = frozenset({"localhost", "localhost.", "localhost.localdomain"})
 _PI_AGENT_DIR_CANDIDATES = (".pi/agent", ".config/pi")
 _SYNTHESISED_API_PROTOCOL = "openai-completions"
@@ -94,12 +95,11 @@ def normalize_agent_id(agent_id: str) -> str:
     return normalise_agent_id(agent_id)
 
 
-def local_llm_requested() -> bool:
-    return os.getenv(ENV_LOCAL_MODE, "").strip().lower() in _TRUTHY_ENV_VALUES
+local_llm_requested = partial(env_flag, ENV_LOCAL_MODE)
 
 
 def host_local_allow_list() -> set[str]:
-    raw = os.getenv(ENV_HOST_LOCAL_HOSTS, "")
+    raw = env_value(ENV_HOST_LOCAL_HOSTS, "")
     if not is_utf8_text(raw):
         raise _not_text_error(ENV_HOST_LOCAL_HOSTS)
     allow = set()
@@ -196,7 +196,7 @@ def rewrite_authority(url: str, allow_list: Iterable[str] = ()) -> str:
 
 def pi_agent_dirs() -> list[str]:
     candidates = []
-    env_dir = os.getenv(ENV_PI_AGENT_DIR, "").strip()
+    env_dir = env_value(ENV_PI_AGENT_DIR, "").strip()
     if env_dir:
         candidates.append(os.path.expanduser(env_dir))
     home = os.path.expanduser("~")
@@ -389,20 +389,20 @@ def _providers(config: Mapping[str, Any] | None, source: str = "models.json") ->
 
 
 def _synthesized_config(allow_list: Iterable[str]) -> dict:
-    base_url = os.getenv(ENV_LOCAL_BASE_URL, "").strip()
+    base_url = env_value(ENV_LOCAL_BASE_URL, "").strip()
     if not base_url:
         raise LocalLLMConfigError(
             f"{ENV_LOCAL_MODE} is enabled but no endpoint is known. Either keep a models.json in the host pi agent "
             f"directory (~/.pi/agent/models.json), or set {ENV_LOCAL_BASE_URL} (for example "
             f"http://localhost:11434/v1) together with {ENV_LOCAL_MODELS} (comma-separated model ids)."
         )
-    model_ids = [entry.strip() for entry in os.getenv(ENV_LOCAL_MODELS, "").split(",") if entry.strip()]
+    model_ids = [entry.strip() for entry in env_value(ENV_LOCAL_MODELS, "").split(",") if entry.strip()]
     if not model_ids:
         raise LocalLLMConfigError(
             f"{ENV_LOCAL_BASE_URL} is set but no model ids were declared; set {ENV_LOCAL_MODELS} with at least one "
             "model id served by that endpoint."
         )
-    provider = os.getenv(ENV_LOCAL_PROVIDER, "").strip() or os.getenv(ENV_AGENT_PROVIDER, "").strip() or "local"
+    provider = env_value(ENV_LOCAL_PROVIDER, "").strip() or env_value(ENV_AGENT_PROVIDER, "").strip() or "local"
     rewritten = rewrite_authority(base_url, allow_list)
     auth = _authority(rewritten)
     if auth is None:  # why: an unparseable value has no userinfo boundary to mask, so never echo it

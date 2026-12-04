@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from sandbox_executor.entrypoint.execution_workspace import ENGINE_OWNED_LEDGER_PATHS, workspace_mounted
 from sandbox_executor.flow.context import FlowContext, StageResult, StageStatus
 from sandbox_executor.flow.github.merge import PROTECTED_BRANCHES, _bare_branch
-from sandbox_executor.flow.host_remote import HostRemoteError, push_commit
+from sandbox_executor.flow.host_remote import HostRemoteError, push_commit, remote_error
 from sandbox_executor.flow.review.git_identity import REVIEW_GIT_ENV
 from sandbox_executor.git import run_git
 from sandbox_executor.ledger.fragments import PENDING_DIR_REL, is_ledger_commit_path
@@ -176,17 +176,29 @@ def _verified_rev(repo_dir: str, ref: str) -> str:
 
 
 def _push_ledger_commits_ahead(context: FlowContext, branch: str) -> bool:
+    error = _unpushed_ledger_commits_error(context, branch)
+    if error:
+        _warn(context, f"pushing deferred ledger commits to '{branch}' refused: {error}")
+    return error is None
+
+
+# why: the single owner of the ledger-only push rule, shared by Stage 4 exit and the conflict gate.
+def _unpushed_ledger_commits_error(context: FlowContext, branch: str) -> str | None:
     repo_dir = context.target_worktree
     local = _verified_rev(repo_dir, f"refs/heads/{branch}")
     origin = _verified_rev(repo_dir, f"refs/remotes/origin/{branch}")
-    if not local or not origin:
-        return False
-    if run_git(["merge-base", "--is-ancestor", local, origin], cwd=repo_dir, check=False).returncode == 0:
-        return True
-    if not _push_ledger_commit(context, _LedgerCommit(sha=local, parent=origin), branch).pushed:
-        return False
-    context.log(f"[Review Loop] Pushed deferred ledger commits up to {local[:8]} to '{branch}'.")
-    return True
+    if not local:
+        return None
+    if origin and run_git(["merge-base", "--is-ancestor", local, origin], cwd=repo_dir, check=False).returncode == 0:
+        return None
+    if context.skip_push:
+        return "pushing is skipped"
+    if not origin or not _only_ledger_commits_ahead(repo_dir, local, branch):
+        return "it holds commits beyond the ledger rows, which are never pushed"
+    error = remote_error(push_commit, repo_dir, local, branch)
+    if error is None:
+        context.log(f"[Review Loop] Pushed deferred ledger commits up to {local[:8]} to '{branch}'.")
+    return error
 
 
 # why: a ledger-only move is no diff change for convergence.

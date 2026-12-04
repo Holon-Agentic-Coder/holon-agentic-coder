@@ -9,16 +9,14 @@ from sandbox_executor.flow import stage_conflicts
 from sandbox_executor.flow.context import FlowContext, FlowStage, StageResult
 from sandbox_executor.flow.dispatch import _stage_failure
 from sandbox_executor.flow.github.pr import format_review_git_trailers
-from sandbox_executor.flow.host_remote import push_commit, remote_error
 from sandbox_executor.flow.review import sync_points as _sp
 from sandbox_executor.flow.review.approval_carry_over import carry_approval_over, record_stage5_carry_over
 from sandbox_executor.flow.review.conflict_merge import _is_ledger_path, _MergeOutcome
 from sandbox_executor.flow.review.ledger_commit import (
     _commit_pending_ledger_rows,
-    _only_ledger_commits_ahead,
+    _unpushed_ledger_commits_error,
 )
 from sandbox_executor.flow.target_sync_result import SyncBoundary
-from sandbox_executor.git import run_git
 from sandbox_executor.ledger import format_commit_trailers, generate_action_id
 from sandbox_executor.redaction import redact_agent_secrets
 
@@ -70,18 +68,7 @@ class _GateMerge:
 
 
 def _local_commits_unpushed(context: FlowContext, branch: str) -> bool:
-    repo_dir, local = context.target_worktree, f"refs/heads/{branch}"
-    if run_git(["rev-parse", "--verify", "-q", local], cwd=repo_dir, check=False).returncode != 0:
-        return False
-    ancestor = ["merge-base", "--is-ancestor", local, f"refs/remotes/origin/{branch}"]
-    if run_git(ancestor, cwd=repo_dir, check=False).returncode == 0:
-        return False
-    if context.skip_push:
-        error: str | None = "pushing is skipped"
-    elif not _only_ledger_commits_ahead(repo_dir, local, branch):
-        error = "it holds commits beyond the ledger rows, which the gate never pushes"
-    else:
-        error = remote_error(push_commit, repo_dir, local, branch)
+    error = _unpushed_ledger_commits_error(context, branch)
     if error:
         context.log(f"[Review Loop] Conflict gate: local '{branch}' is ahead of origin and unpushed: {error}")
     return error is not None

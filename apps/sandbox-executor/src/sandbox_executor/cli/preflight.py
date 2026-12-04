@@ -40,10 +40,6 @@ def flow_dispatches_agent(from_stage: str | None) -> bool:
     return str(from_stage).strip().lower() in _AGENT_FLOW_STAGES
 
 
-def _utc_now() -> datetime:
-    return datetime.now(UTC)
-
-
 def _quota_line(agent: str, model: str, reset_at: datetime | None) -> str:
     runner = f"Quota exhausted: agent {agent} model {model}"
     if reset_at is None:
@@ -64,10 +60,6 @@ def _named_reset_from_cooldown(agent: str, model: str) -> datetime | None:
     if marker is None:
         return None
     return parse_reset_time(marker.output_excerpt, datetime.fromtimestamp(marker.recorded_at, UTC))
-
-
-def _named_reset_from_probe(result: PreflightResult) -> datetime | None:
-    return parse_reset_time(result.output_excerpt, _utc_now())
 
 
 def _print_preflight_failure(
@@ -113,7 +105,11 @@ def preflight_gate(
     result = outcome.result
     preflight_cooldown.sync_cooldown_for_result(result)
     if not result.ok:
-        quota_reset = _named_reset_from_probe(result) if result.status is PreflightStatus.QUOTA_EXHAUSTED else None
+        quota_reset = (
+            parse_reset_time(result.output_excerpt, datetime.now(UTC))
+            if result.status is PreflightStatus.QUOTA_EXHAUSTED
+            else None
+        )
         _print_preflight_failure(
             result, gave_up=outcome.gave_up, outage_seconds=outcome.outage_seconds, quota_reset=quota_reset
         )

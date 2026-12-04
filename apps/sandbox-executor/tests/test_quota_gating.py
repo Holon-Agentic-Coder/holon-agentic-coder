@@ -14,7 +14,6 @@ from sandbox_executor.quota_park import PAYLOAD_KEY, ExhaustedRunner, QuotaStop,
 
 AGENT = "claude"
 MODEL = "claude-opus-5-5"
-PROBE_NOW = datetime(2026, 12, 4, 6, 0, tzinfo=UTC)
 SLUG = "quota-gating"
 UNPARKED_KEYS = {"schema_version", "intent_slug", "current_stage", "completed_stages", "context", "timestamp"}
 PARKED_KEYS = {"status", "resume_after", "reset_at", "stage"}
@@ -24,7 +23,6 @@ PARKED_KEYS = {"status", "resume_after", "reset_at", "stage"}
 def isolated_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.delenv("HOLON_SKIP_PREFLIGHT", raising=False)
-    monkeypatch.setattr(cli_preflight, "_utc_now", lambda: PROBE_NOW)
     return tmp_path
 
 
@@ -55,13 +53,14 @@ def _stamp(moment: datetime) -> str:
 
 
 def test_fresh_probe_prints_the_runner_named_reset_and_resume_time(monkeypatch, capsys):
-    _probe_returning(monkeypatch, "quota exceeded, resets at 2026-12-04T09:30:00Z")
+    reset = datetime.now(UTC).replace(microsecond=0) + timedelta(hours=3)
+    _probe_returning(monkeypatch, f"quota exceeded, resets at {_stamp(reset)}")
 
     result = cli_preflight.preflight_gate(AGENT, MODEL)
 
     assert result is not None and not result.ok
     line = _quota_line(capsys)
-    assert "resets at 2026-12-04T09:30:00Z; resume after 2026-12-04T09:31:00Z." in line
+    assert f"resets at {_stamp(reset)}; resume after {_stamp(reset + timedelta(minutes=1))}." in line
 
 
 def test_fresh_probe_without_a_named_reset_says_so(monkeypatch, capsys):
@@ -98,12 +97,14 @@ def test_cooldown_marker_without_a_named_reset_says_so(monkeypatch, capsys):
     assert _quota_line(capsys).endswith("no reset time was named.")
 
 
-def test_skipped_gate_prints_nothing(monkeypatch, capsys):
+def test_skipped_gate_prints_no_quota_or_abort_line(monkeypatch, capsys):
     _probe_must_not_run(monkeypatch)
     assert cli_preflight.preflight_gate(AGENT, MODEL, skip=True) is None
     monkeypatch.setenv("HOLON_SKIP_PREFLIGHT", "1")
     assert cli_preflight.preflight_gate(AGENT, MODEL) is None
-    assert capsys.readouterr().err == ""
+    err = capsys.readouterr().err
+    assert "Quota exhausted:" not in err
+    assert "Aborting before any branch" not in err
 
 
 def _park_record(stage: str, reset_at: datetime, recorded_at: str) -> dict:

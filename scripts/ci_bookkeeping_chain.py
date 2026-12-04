@@ -164,12 +164,6 @@ def find_real_success(
     *,
     diff_rule: Callable[[GateClient, str, str], tuple[Decision | None, int]] | None = None,
 ) -> ChainResult:
-    """Walk from the newest earlier run back through gate-skipped jobs to the real success of the queried job.
-
-    The newest earlier run must be on ``query.target_sha``. At most ``MAX_CHAIN_HOPS`` runs are visited. The result
-    carries ``real_sha`` only under ``RULE_PREVIOUS_RUN_SUCCEEDED``; the caller still has to compare that commit with
-    the new head.
-    """
     runs = list_earlier_runs(client, query.workflow_file, query.branch, query.run_number)
     if not runs:
         return ChainResult(None, RULE_PREVIOUS_RUN_MISSING, "no earlier run of this workflow on the branch")

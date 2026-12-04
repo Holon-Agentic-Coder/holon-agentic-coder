@@ -276,6 +276,7 @@ def _evidence(context: GateContext, client: GateClient, found: MergeChain, rules
 
 
 def decide_merge_push(context: GateContext, client: GateClient, rules: GateRules) -> Decision | None:
+    # why: answered before any request, so a non-merge hygiene push also reports merge-push-hygiene-never-skipped.
     if context.job_name == HYGIENE_JOB or context.workflow_file == HYGIENE_WORKFLOW:
         return Decision(False, RULE_HYGIENE_NEVER_SKIPPED, context.job_name)
     found = find_merge_chain(client, context.head_sha, rules.diff_rule)

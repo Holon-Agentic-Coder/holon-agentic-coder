@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 # why: standard library only and Python 3.9 syntax, so the gate runs on the runner's own python3.
+# why: the macOS leg is the slowest job, and most changes cannot behave differently on macOS than on Linux.
 from __future__ import annotations
 
 import argparse
@@ -56,7 +57,6 @@ __all__ = [
 PULL_REQUEST_NUMBER = re.compile(r"\(#(\d+)\)\s*$")
 
 
-# why: the macOS leg is the slowest job, and most changes cannot behave differently on macOS than on Linux.
 @dataclass(frozen=True)
 class RelevanceFacts:
     event_name: str

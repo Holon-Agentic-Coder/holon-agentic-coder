@@ -14,7 +14,7 @@ from scripts.ci_bookkeeping_api import GateClient, blob_bytes
 MAX_BLOB_READS = 40
 
 
-# why: code under src imports a file by its name after src, scripts by its scripts. path, and tests by its bare name.
+# why: src, scripts and tests files are imported by different paths, so a change matches every name it is importable by.
 def module_names(path: str) -> tuple[str, ...]:
     parts = path[: -len(".py")].split("/") if path.endswith(".py") else path.split("/")
     if parts[-1:] == ["__init__"]:

@@ -14,6 +14,7 @@ dev = [
     "taskipy==1.14.1",
     "ruff==0.15.20",
     "hypothesis==6.170.17",
+    "mypy==1.19.1",
 ]
 
 [workspace]
@@ -26,7 +27,8 @@ holon = { path = "apps/sandbox-executor", editable = true }
 
 [tool.taskipy.tasks]
 clean = 'find . -name ".git" -prune -o -path "./.venv" -prune -o -type d \( -name "__pycache__" -o -name ".pytest_cache" -o -name ".ruff_cache" -o -name "*.egg-info" -o -name "build" -o -name "dist" -o -name ".mypy_cache" \) -exec rm -rf {} + && rm -rf .coverage coverage.xml htmlcov apps/sandbox-executor/build_all_images.log build_all_images.log'
-lint = "uv lock --check && git diff --exit-code uv.lock && ruff check . && ruff format --check . && python scripts/check_module_budgets.py && python scripts/check_self_explaining.py && python scripts/check_shallow_wrappers.py"
+lint = "uv lock --check && git diff --exit-code uv.lock && ruff check . && ruff format --check . && python scripts/check_module_budgets.py && python scripts/check_self_explaining.py && python scripts/check_shallow_wrappers.py && mypy"
+typecheck = "mypy"
 lint-docs = 'npx prettier --check "**/*.md"'
 check = "task lint && task lint-docs"
 format-code = "ruff check --fix . && ruff format ."
@@ -49,6 +51,71 @@ markers = [
     "stress: marks long-running checks that re-run the unit suite in a child process (workspace survival, hermetic canary)",
     "e2e: marks opt-in end-to-end flow tests against a host-local model endpoint",
 ]
+
+[tool.mypy]
+python_version = "3.13"
+mypy_path = "apps/sandbox-executor/src"
+packages = ["sandbox_executor"]
+
+[[tool.mypy.overrides]]
+module = [
+    "sandbox_executor.agent_runner",
+    "sandbox_executor.calibration.checkout",
+    "sandbox_executor.calibration_evaluated_sha",
+    "sandbox_executor.cli.doctor_env",
+    "sandbox_executor.config_env",
+    "sandbox_executor.e2e_guards",
+    "sandbox_executor.e2e_harness",
+    "sandbox_executor.entrypoint.executor.agent_output",
+    "sandbox_executor.entrypoint.executor.outcome",
+    "sandbox_executor.entrypoint.executor.pre_push",
+    "sandbox_executor.entrypoint.executor.run",
+    "sandbox_executor.entrypoint.executor.sub_intents",
+    "sandbox_executor.entrypoint.planner",
+    "sandbox_executor.entrypoint.review_loop",
+    "sandbox_executor.flow.admission_state",
+    "sandbox_executor.flow.calibrate_rerun",
+    "sandbox_executor.flow.calibrate_sync",
+    "sandbox_executor.flow.child_progress",
+    "sandbox_executor.flow.conflict_classes_lists",
+    "sandbox_executor.flow.conflict_classes_tokens",
+    "sandbox_executor.flow.context",
+    "sandbox_executor.flow.github.ci_final_head",
+    "sandbox_executor.flow.github.ci_final_head_rerun",
+    "sandbox_executor.flow.github.merge",
+    "sandbox_executor.flow.in_flight",
+    "sandbox_executor.flow.in_flight_liveness",
+    "sandbox_executor.flow.intent_questions",
+    "sandbox_executor.flow.pipeline",
+    "sandbox_executor.flow.review.ci_noise_rerun",
+    "sandbox_executor.flow.review.cli",
+    "sandbox_executor.flow.review.consensus_withdrawal",
+    "sandbox_executor.flow.review.local_tests",
+    "sandbox_executor.flow.review.loop",
+    "sandbox_executor.flow.review.loop_state",
+    "sandbox_executor.flow.review.merged_head_resume",
+    "sandbox_executor.flow.review.posting",
+    "sandbox_executor.flow.review.sync_points",
+    "sandbox_executor.flow.stages.branch_checkout",
+    "sandbox_executor.flow.stages.children",
+    "sandbox_executor.flow.stages.empty_diff_outcome",
+    "sandbox_executor.flow.stages.execute",
+    "sandbox_executor.flow.stages.plan",
+    "sandbox_executor.flow.stages.review",
+    "sandbox_executor.intent_assumption_rules",
+    "sandbox_executor.knowledge.ledger_fragment_sync",
+    "sandbox_executor.launcher.containers",
+    "sandbox_executor.ledger.merged",
+    "sandbox_executor.ledger.route",
+    "sandbox_executor.local_llm",
+    "sandbox_executor.pr_patch_paths",
+    "sandbox_executor.preflight_cooldown",
+    "sandbox_executor.redaction",
+    "sandbox_executor.review_accounting",
+    "sandbox_executor.review_ensemble",
+    "sandbox_executor.review_target",
+]
+ignore_errors = true
 
 [tool.ruff]
 line-length = 120

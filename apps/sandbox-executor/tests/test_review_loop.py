@@ -267,9 +267,7 @@ class TestReviewLoopEntrypoint:
         data = json.loads(result_file.read_text())
         assert data["consensus"]["approved"] is True
 
-    def test_review_loop_main_writes_result_file_on_prep_failure(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ):
+    def test_review_loop_main_writes_result_file_on_prep_failure(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         from sandbox_executor.entrypoint.review_loop import ReviewPreparationError
 
         (tmp_path / ".git").mkdir()
@@ -720,7 +718,7 @@ def _entrypoint_loop_kwargs(tmp_path: Path, *extra: str) -> dict:
     with pytest.MonkeyPatch.context() as mp, _prepared(EXEC_TARGET), pytest.raises(SystemExit):
         mp.setattr(sys, "argv", argv)
         mp.setattr(f"{ENTRYPOINT}.check_and_resolve_stage_conflicts", _CallSpy())
-        mp.setattr(f"{ENTRYPOINT}.run_cmd", _CallSpy())
+        mp.setattr(f"{ENTRYPOINT}.run_cmd", _CallSpy(return_value=SimpleNamespace(returncode=1, stdout="", stderr="")))
         mp.setattr(f"{ENTRYPOINT}.run_review_loop", loop_spy)
         review_loop_main()
     return loop_spy.call_args.kwargs

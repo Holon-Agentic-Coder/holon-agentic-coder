@@ -14,6 +14,7 @@ from sandbox_executor import local_llm
 from sandbox_executor.agent_attribution import attribution_off_settings, place_settings_arg
 from sandbox_executor.redaction import redact_agent_secrets
 from sandbox_executor.runners import runner_spec_for
+from sandbox_executor.runners.antigravity import supports_effort as antigravity_supports_effort
 
 logger = logging.getLogger(__name__)
 
@@ -494,7 +495,10 @@ class AntigravityAgentRunner(StandardAgentRunner):
         suffix = list(self.suffix)
         if skip_permissions_enabled():
             prefix.append("--dangerously-skip-permissions")
-        suffix.extend(["--effort", os.getenv("HOLON_AGENT_EFFORT", "medium"), "-p"])
+        effort = os.getenv("HOLON_AGENT_EFFORT", "medium")
+        if antigravity_supports_effort(model_name, effort):
+            suffix.extend(["--effort", effort])
+        suffix.append("-p")
 
         cmd = [self.binary_name, *prefix, self.model_flag, model_name, *suffix]
         self._append_env_mappings(cmd)

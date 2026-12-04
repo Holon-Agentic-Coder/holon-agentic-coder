@@ -22,6 +22,9 @@ from sandbox_executor.agent_runner import (
     get_workspace_dir,
     runners,
 )
+from sandbox_executor.model_tiers import next_fallback_model
+from sandbox_executor.runners import antigravity as antigravity_runner
+from sandbox_executor.runners.spec import ModelCapability
 
 
 def _docker_image_available(image_name: str) -> bool:
@@ -796,3 +799,62 @@ def test_pi_local_models_json_unexpected_exception_propagates(
     monkeypatch.setattr(json, "load", raise_unexpected)
     with pytest.raises(RuntimeError, match="unexpected bug"):
         get_runner("pi").build_cmd("local-model", None, None, "prompt")
+
+
+@pytest.mark.parametrize(
+    ("model_name", "effort", "expect_effort"),
+    [
+        ("gemini-4-argon", "medium", False),
+        ("argon", "medium", False),
+        ("gemini-pro-orchestrator", "medium", False),
+        ("gemini-4-carbon", "xhigh", False),
+        ("gemini-4-neon", "xhigh", True),
+        ("gemini-4-hydrogen", "medium", True),
+        ("gemini-3.8-flash", "medium", True),
+        ("eval-model", "medium", True),
+        ("test-model", "high", True),
+    ],
+)
+def test_antigravity_compose_cmd_gates_effort_by_capability(
+    monkeypatch: pytest.MonkeyPatch,
+    model_name: str,
+    effort: str,
+    expect_effort: bool,
+) -> None:
+    discovered = (
+        ModelCapability(
+            runner="antigravity-agent",
+            canonical_model="gemini-pro-orchestrator",
+            aliases=[],
+            effort_levels=[],
+            fallback_tier="Primary (Cloud/CLI)",
+        ),
+    )
+    monkeypatch.setattr(antigravity_runner, "_DISCOVERY_CACHE", [discovered])
+    monkeypatch.setenv("HOLON_AGENT_EFFORT", effort)
+    cmd = AntigravityAgentRunner().compose_cmd(model_name, "hello")
+    assert "-p" in cmd
+    if expect_effort:
+        idx = cmd.index("--effort")
+        assert cmd[idx : idx + 3] == ["--effort", effort, "-p"]
+    else:
+        assert "--effort" not in cmd
+
+
+def test_antigravity_quota_ladder_step_down_toggles_effort(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(antigravity_runner, "_DISCOVERY_CACHE", [])
+    monkeypatch.setattr(antigravity_runner.shutil, "which", lambda _name: None)
+    monkeypatch.setenv("HOLON_AGENT_EFFORT", "medium")
+    runner = AntigravityAgentRunner()
+
+    first = "gemini-4-neon"
+    second = next_fallback_model("antigravity-agent", first)
+    assert second == "gemini-4-argon"
+    third = next_fallback_model("antigravity-agent", second)
+    assert third == "gemini-4-hydrogen"
+
+    assert "--effort" in runner.compose_cmd(first, "prompt")
+    second_cmd = runner.compose_cmd(second, "prompt")
+    assert "--effort" not in second_cmd
+    assert "-p" in second_cmd
+    assert "--effort" in runner.compose_cmd(third, "prompt")

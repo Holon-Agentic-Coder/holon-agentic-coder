@@ -521,6 +521,10 @@ class AntigravityAgentRunner(StandardAgentRunner):
             return self.compose_cmd(model_name, f"@{prompt_file}", stream_json=True)
         return self.compose_cmd(model_name, full_prompt, stream_json=True)
 
+    # why: resolver turns run through run_turn, which decodes stream-json into plain text and token usage.
+    def build_command(self, prompt: str, model_name: str) -> list[str]:
+        return self.compose_cmd(model_name, prompt, stream_json=True)
+
 
 class PiAgentRunner(StandardAgentRunner):
     uses_stdin: bool = True

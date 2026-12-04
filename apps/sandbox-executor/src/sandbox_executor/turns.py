@@ -452,12 +452,6 @@ def _live_children(child_lister: ChildLister | None, pid: int) -> dict[int, str]
         return {}
 
 
-# why: a live child (a quiet foreground tool or a persistent helper) disables the short streaming stall window, leaving
-# why: the turn timeout to bound the turn.
-def _stall_window(budgets: TurnBudgets, streaming: bool, has_live_child: bool) -> float:
-    return silence_window(budgets, streaming and not has_live_child)
-
-
 # why: a command backgrounded with `&` stays in the runner's process group and cannot report back after the turn.
 def _report_background_commands(child_lister: ChildLister | None, pid: int) -> tuple[str, ...]:
     leftovers = _live_children(child_lister, pid)
@@ -566,7 +560,9 @@ def _poll_progress(
 
 
 def _evaluate_breach(state: _SupervisionState, config: TurnConfig, now: float) -> BudgetBreach | None:
-    stall_window = _stall_window(state.budgets, state.streaming, bool(state.live_children))
+    # why: a live child (a quiet foreground tool or a persistent helper) disables the short streaming stall window,
+    # why: leaving the turn timeout to bound the turn.
+    stall_window = silence_window(state.budgets, state.streaming and not state.live_children)
     breach = _turn_breach(state.budgets, state.turn_observable, now, state.last_progress, config.stage)
     if breach is not None:
         return breach

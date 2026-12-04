@@ -8,6 +8,8 @@ CALIBRATION_REPORT_SUFFIX = "_calibration.md"
 PLAN_FILE_SUFFIX = ".md"
 
 REFRESH_MERGE_PREFIX = "execute: refresh plan "
+# why: every merge the sync starts carries this message, so a resume adopts only merges the flow itself started
+SYNC_MERGE_PREFIX = "sync: merge target "
 PLAN_FILE_PATTERN = r"plans/(?:(?:legacy|[IP]-[^/]+)/)*P-[^/]+\.md"
 
 _CHILD_INTENT_MARKER = re.compile(r"--\d+-")

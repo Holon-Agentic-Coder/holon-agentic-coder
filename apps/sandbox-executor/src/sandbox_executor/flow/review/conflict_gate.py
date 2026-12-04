@@ -9,17 +9,14 @@ from sandbox_executor.flow import stage_conflicts
 from sandbox_executor.flow.context import FlowContext, FlowStage, StageResult
 from sandbox_executor.flow.dispatch import _stage_failure
 from sandbox_executor.flow.github.pr import format_review_git_trailers
-from sandbox_executor.flow.host_remote import push_commit, remote_error
 from sandbox_executor.flow.review import sync_points as _sp
 from sandbox_executor.flow.review.approval_carry_over import carry_approval_over, record_stage5_carry_over
 from sandbox_executor.flow.review.conflict_merge import _is_ledger_path, _MergeOutcome
 from sandbox_executor.flow.review.ledger_commit import (
     _commit_pending_ledger_rows,
-    _LedgerCommit,
-    _only_ledger_commits_ahead,
+    _push_ledger_only_tip_error,
 )
 from sandbox_executor.flow.target_sync_result import SyncBoundary
-from sandbox_executor.git import run_git
 from sandbox_executor.ledger import format_commit_trailers, generate_action_id
 from sandbox_executor.redaction import redact_agent_secrets
 
@@ -67,23 +64,11 @@ def _blocked_reason(outcome: _MergeOutcome, target_branch: str) -> str:
 class _GateMerge:
     trailers: str
     iteration: int = 0
-    committed: _LedgerCommit | None = None
     boundary: SyncBoundary = SyncBoundary.PUSH
 
 
 def _local_commits_unpushed(context: FlowContext, branch: str) -> bool:
-    repo_dir, local = context.target_worktree, f"refs/heads/{branch}"
-    if run_git(["rev-parse", "--verify", "-q", local], cwd=repo_dir, check=False).returncode != 0:
-        return False
-    ancestor = ["merge-base", "--is-ancestor", local, f"refs/remotes/origin/{branch}"]
-    if run_git(ancestor, cwd=repo_dir, check=False).returncode == 0:
-        return False
-    if context.skip_push:
-        error: str | None = "pushing is skipped"
-    elif not _only_ledger_commits_ahead(repo_dir, local, branch):
-        error = "it holds commits beyond the ledger rows, which the gate never pushes"
-    else:
-        error = remote_error(push_commit, repo_dir, local, branch)
+    error = _push_ledger_only_tip_error(context, branch)
     if error:
         context.log(f"[Review Loop] Conflict gate: local '{branch}' is ahead of origin and unpushed: {error}")
     return error is not None
@@ -103,7 +88,8 @@ def _gate_conflicting_head(
         reason = f"the head conflicts with {target_branch} ({why})"
         context.log(f"[Review Loop] Conflict gate: {reason}.")
         return _ConflictGateResult(conflicting=True, blocked_reason=reason)
-    pending = _commit_pending_ledger_rows(context, merge.iteration, "before conflict merge") or merge.committed
+    pending = _commit_pending_ledger_rows(context, merge.iteration, "before conflict merge")
+    # why: deferred ledger-only commits are pushed here, before the merge, so only a failed push blocks the gate.
     if (pending is not None and not pending.pushed) or _local_commits_unpushed(context, branch):
         context.log(f"[Review Loop] Conflict gate on '{branch}': {UNPUSHED_ROWS_REASON}; nothing merged.")
         return _ConflictGateResult(conflicting=True, blocked_reason=UNPUSHED_ROWS_REASON)
@@ -172,12 +158,12 @@ def _stage5_conflict_gate(context: FlowContext) -> StageResult | None:
         return None
     target_branch = str(context.intent_data.get("target_branch") or "main")
     start_time, iteration = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"), context.review_iterations_done
-    committed = _commit_pending_ledger_rows(context, iteration, "before Stage 5")
+    _commit_pending_ledger_rows(context, iteration, "before Stage 5", push=False)
     mergeability = stage_conflicts.check_pr_mergeability(
         context.target_worktree, branch=context.execution_branch, target_branch=target_branch
     )
     trailers = format_commit_trailers("calibration")
-    merge = None if context.dry_run else _GateMerge(trailers, iteration, committed, SyncBoundary.CALIBRATE)
+    merge = None if context.dry_run else _GateMerge(trailers, iteration, SyncBoundary.CALIBRATE)
     gate = _gate_conflicting_head(context, context.execution_branch, target_branch, mergeability, merge)
     if gate.merged:
         record_stage5_carry_over(

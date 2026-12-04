@@ -148,11 +148,7 @@ def _checked(args: list[str], repo_dir: str, stage: str) -> subprocess.Completed
     return result
 
 
-# why: the host worktree is used in place, never cloned, fetched, reset or cleaned, so a crash loses no edit
-def _validate_mounted_workspace(repo_dir: str, target: ReviewTarget) -> ReviewTarget:
-    if not os.path.exists(repo_dir) or not os.path.isdir(repo_dir):
-        raise ReviewPreparationError("validate", f"workspace directory '{repo_dir}' does not exist")
-
+def _resolve_mounted_head_sha(repo_dir: str) -> str:
     run_cmd(["git", "config", "--global", "--add", "safe.directory", repo_dir], check=False)
     proc = run_cmd(["git", "rev-parse", "--verify", "HEAD^{commit}"], cwd=repo_dir, check=False)
     sha = (proc.stdout or "").strip()
@@ -162,22 +158,33 @@ def _validate_mounted_workspace(repo_dir: str, target: ReviewTarget) -> ReviewTa
         if stderr:
             msg += f": {stderr}"
         raise ReviewPreparationError("validate", msg)
+    return sha
 
-    if target.head_branch:
-        branch_proc = run_cmd(["git", "symbolic-ref", "--short", "-q", "HEAD"], cwd=repo_dir, check=False)
-        current_branch = branch_proc.stdout.strip() if branch_proc.returncode == 0 else ""
-        if not current_branch and not target.is_pr:
-            outcome = reattach_branch(repo_dir, target.head_branch, run=_run_git_cmd)
-            if outcome.status is not ReattachStatus.REATTACHED:
-                raise ReviewPreparationError("validate", f"mounted workspace is on a detached HEAD: {outcome.message}")
-            print(outcome.message, file=sys.stderr)
-            current_branch = target.head_branch
-        if current_branch and current_branch != target.head_branch:
-            raise ReviewPreparationError(
-                "validate",
-                f"checked-out branch '{current_branch}' does not match target '{target.head_branch}'",
-            )
 
+def _validate_checked_out_branch(repo_dir: str, target: ReviewTarget) -> None:
+    if not target.head_branch:
+        return
+    branch_proc = run_cmd(["git", "symbolic-ref", "--short", "-q", "HEAD"], cwd=repo_dir, check=False)
+    current_branch = branch_proc.stdout.strip() if branch_proc.returncode == 0 else ""
+    if not current_branch and not target.is_pr:
+        outcome = reattach_branch(repo_dir, target.head_branch, run=_run_git_cmd)
+        if outcome.status is not ReattachStatus.REATTACHED:
+            raise ReviewPreparationError("validate", f"mounted workspace is on a detached HEAD: {outcome.message}")
+        print(outcome.message, file=sys.stderr)
+        current_branch = target.head_branch
+    if current_branch and current_branch != target.head_branch:
+        raise ReviewPreparationError(
+            "validate",
+            f"checked-out branch '{current_branch}' does not match target '{target.head_branch}'",
+        )
+
+
+# why: the host worktree is used in place, never cloned, fetched, reset or cleaned, so a crash loses no edit
+def _validate_mounted_workspace(repo_dir: str, target: ReviewTarget) -> ReviewTarget:
+    if not os.path.exists(repo_dir) or not os.path.isdir(repo_dir):
+        raise ReviewPreparationError("validate", f"workspace directory '{repo_dir}' does not exist")
+    sha = _resolve_mounted_head_sha(repo_dir)
+    _validate_checked_out_branch(repo_dir, target)
     if target.head_sha and target.head_sha != sha:
         raise ReviewPreparationError(
             "validate",

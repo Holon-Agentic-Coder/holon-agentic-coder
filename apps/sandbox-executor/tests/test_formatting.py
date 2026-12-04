@@ -18,6 +18,29 @@ from sandbox_executor.formatting import (
 )
 from sandbox_executor.plan_artifact_format import FenceFormatOutcome, FenceFormatStatus
 
+# why: lines 109-120 of the PR #586 plan, verbatim; CI's Prettier reflowed them while the role image's 3.8.4 passed.
+PR_586_NESTED_BACKTICK_PARAGRAPH = (
+    "   `## Scope Expansion`, placed directly after `## Touch Set` and outside any code fence, one backticked\n"
+    "   repository-relative file path per top-level bullet followed by a short reason; omit the section w"
+    "hen every touch-set\n"
+    "   path is in scope; a prose note in step text or elsewhere does not count, and without the section S"
+    "tage 2 refuses the\n"
+    "   plan as `plan_touch_set_out_of_scope`.\n"
+    "2. In the same file's fenced plan format example, right after the `## Touch Set` block\n"
+    "   (`- `{repository_relative_path_or_glob}``) and before the `---` separator, add a blank line, the l"
+    "ine `## Scope Expansion`, a blank line, and the bullet ``-\n"
+    "   `{repository_relative_path}` —\n"
+    "   {reason}``(em dash, as the intent specifies). Both placeholders are complete single-line`{name}`g"
+    "roups, so the brace lint stays green and`render_placeholders`\n"
+    "   leaves them literal.\n"
+    "3. In `apps/sandbox-executor/src/sandbox_executor/scaffold.py` `PLANNER_TEMPLATE`, add the same rule t"
+    "ext after the\n"
+    "   twin's touch-set bullet (compact wording, at most 5 lines), and extend the twin's \"touch set sect"
+    'ion format" fenced\n'
+    "   example with a blank line, `## Scope Expansion`, a blank line and ``- `{repository_relative_path}"
+    "` — {reason}``.\n"
+)
+
 
 class _SubprocessStub:
     def __init__(self, responses: list[object]) -> None:
@@ -311,3 +334,33 @@ class TestFormatPlanMarkdown:
             assert "*******" in message
         if expected_reason == "check exited 1":
             assert len(fake.calls) == 2 * PRETTIER_PASSES
+
+
+_REGISTRY_UNREACHABLE_MARKERS = ("ENOTFOUND", "EAI_AGAIN", "ECONNREFUSED", "ETIMEDOUT", "network", "could not run")
+
+
+def test_pr_586_paragraph_reaches_a_fixed_point_under_the_resolved_prettier(tmp_path: Path) -> None:
+    repo_root = Path(__file__).resolve().parents[3]
+    shutil.copy(repo_root / ".prettierrc.json", tmp_path / ".prettierrc.json")
+    plan_rel = "plans/I-1-regression/P-2-AB.md"
+    plan = tmp_path / plan_rel
+    plan.parent.mkdir(parents=True)
+    plan.write_text(PR_586_NESTED_BACKTICK_PARAGRAPH, encoding="utf-8")
+    prettier_cmd = calibration_format._resolve_prettier_cmd(str(tmp_path))
+    if prettier_cmd is None:
+        pytest.skip("neither a local or cached Prettier nor npx is available")
+    try:
+        format_plan_markdown(plan_rel, str(tmp_path))
+    except PlanFormatError as exc:
+        if any(marker in str(exc) for marker in _REGISTRY_UNREACHABLE_MARKERS):
+            pytest.skip(f"the npm registry is unreachable: {exc}")
+        raise
+
+    check = subprocess.run(
+        [*prettier_cmd, "--check", plan_rel], cwd=tmp_path, capture_output=True, text=True, timeout=120, check=False
+    )
+    formatted = plan.read_bytes()
+    format_plan_markdown(plan_rel, str(tmp_path))
+
+    assert check.returncode == 0, check.stdout + check.stderr
+    assert plan.read_bytes() == formatted

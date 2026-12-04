@@ -6,8 +6,8 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
-from unittest.mock import MagicMock, patch
 
+import pytest
 from sandbox_executor import flow as flow_module
 from sandbox_executor.budgets import resolve_entropy_budget
 from sandbox_executor.decomposition_rule import DecompositionDecision, should_decompose
@@ -32,34 +32,42 @@ from tests.flow.github.fake_github import FakeGitHub, merge_view
 _REAL_RESOLVE_REVIEWED_TARGET = flow_module._resolve_reviewed_target
 
 
-def _verified_diff():
+@contextmanager
+def _verified_diff() -> Iterator[None]:
     # why: review-loop test repositories are not real git checkouts, so the empty-diff guard would refuse them
-    return patch(
-        "sandbox_executor.review_target.verify_review_diff", return_value=(DiffVerdict.VERIFIED, "1 changed path(s)")
-    )
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(
+            "sandbox_executor.review_target.verify_review_diff",
+            lambda *_a, **_kw: (DiffVerdict.VERIFIED, "1 changed path(s)"),
+        )
+        yield
 
 
 @contextmanager
-def stage4_halts_at_consensus() -> Iterator[MagicMock]:
+def stage4_halts_at_consensus() -> Iterator[Callable[..., StageResult]]:
     halted = StageResult(
         stage=FlowStage.REVIEW, status=StageStatus.HALTED_FOR_HUMAN, payload={"halted_for_human": True}
     )
-    with patch("sandbox_executor.flow.pipeline.run_review_stage", return_value=halted) as review:
-        yield review
+
+    def _run_review_stage(*_a: Any, **_kw: Any) -> StageResult:
+        return halted
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr("sandbox_executor.flow.pipeline.run_review_stage", _run_review_stage)
+        yield _run_review_stage
 
 
 @contextmanager
 def _review_loop_gh_stubs() -> Iterator[FakeGitHub]:
     clean_merge = {"is_dirty": False, "merge_state_status": "CLEAN", "mergeable": "MERGEABLE", "source": "github_cli"}
     github = FakeGitHub(standing_view=merge_view())
-    with (
-        patch(
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(
             "sandbox_executor.flow.stage_conflicts.check_pr_mergeability",
-            side_effect=lambda *a, **k: dict(clean_merge),
-        ),
-        patch("sandbox_executor.flow.stages.review.GitHubAdapter", return_value=github),
-        patch("sandbox_executor.flow.review.loop.GitHubAdapter", return_value=github),
-    ):
+            lambda *_a, **_kw: dict(clean_merge),
+        )
+        mp.setattr("sandbox_executor.flow.stages.review.GitHubAdapter", lambda *_a, **_kw: github)
+        mp.setattr("sandbox_executor.flow.review.loop.GitHubAdapter", lambda *_a, **_kw: github)
         yield github
     assert github.methods().count("post_review") == 1
 

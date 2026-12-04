@@ -53,7 +53,7 @@ def main() -> None:  # noqa: PLR0915
 
     from sandbox_executor.flow.intent_questions import validate_intent_questions
 
-    valid_questions, unresolved = validate_intent_questions(intent_data)
+    valid_questions, unresolved = validate_intent_questions(intent_data, worktree=get_workspace_dir())
     if not valid_questions:
         unresolved_list_str = "; ".join(unresolved)
         print(

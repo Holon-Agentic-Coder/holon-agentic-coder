@@ -19,7 +19,7 @@ def _stub_local_failure_env(monkeypatch, failing, outcome):
         local_tests, "_review_failure_loop", lambda *_, **__: SimpleNamespace(run=lambda *_, **__: outcome)
     )
     monkeypatch.setattr(shutil, "which", lambda *_, **__: None)
-    monkeypatch.setattr("sandbox_executor.flow.review.loop._resolve_review_commit", lambda *_, **__: "moved")
+    monkeypatch.setattr("sandbox_executor.flow.review.loop_finalize._resolve_review_commit", lambda *_, **__: "moved")
     monkeypatch.setattr(
         "sandbox_executor.review_target.verify_review_diff",
         lambda *_, **__: (DiffVerdict.VERIFIED, "1 path"),

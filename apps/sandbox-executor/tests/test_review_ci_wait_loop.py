@@ -9,7 +9,7 @@ from sandbox_executor.entrypoint.test_measurement import TestMeasurement
 from sandbox_executor.flow import run_review_loop
 from sandbox_executor.flow.github.ci_wait import CiWaitPolicy, settle_pending_ci
 from sandbox_executor.flow.review import ensemble as ensemble_module
-from sandbox_executor.flow.review import local_tests
+from sandbox_executor.flow.review import local_tests, loop_finalize, loop_iteration, loop_runtime
 from sandbox_executor.flow.review import loop as loop_module
 from sandbox_executor.review_target import DiffVerdict
 
@@ -38,7 +38,7 @@ def _patch_loop_env(
     git_stdout: str | None = None,
 ) -> None:
     monkeypatch.setattr(shutil, "which", lambda _cmd: None)
-    monkeypatch.setattr(loop_module, "_resolve_review_commit", lambda *_args, **_kwargs: commit)
+    monkeypatch.setattr(loop_finalize, "_resolve_review_commit", lambda *_args, **_kwargs: commit)
     monkeypatch.setattr(review_target, "verify_review_diff", lambda *_args, **_kwargs: (DiffVerdict.VERIFIED, "1 path"))
     if git_stdout is not None:
         monkeypatch.setattr(local_tests, "run_git", lambda *_args, **_kwargs: git_result(0, git_stdout))
@@ -245,7 +245,7 @@ def test_ci_registration_runs_on_new_head_after_prior_iteration_local_failure(tm
     monkeypatch.setattr(local_tests, "run_measurement", CallRecorder(default=failing_local))
     _patch_loop_env(monkeypatch, commit="head-2")
     monkeypatch.setattr(local_tests._ReviewLocalTests, "_head", lambda _self: current_head["sha"])
-    monkeypatch.setattr(loop_module, "_wait_for_ci_registration", reg)
+    monkeypatch.setattr(loop_runtime, "_wait_for_ci_registration", reg)
     res = run_review_loop(
         _context(tmp_path, {"head_sha": "head-1", "test_pass_rate": None, "exit_code": 0}),
         target=EXEC_TARGET,
@@ -345,7 +345,7 @@ def test_objecting_fast_path_with_pending_ci_and_failing_review_local_raises_fin
     fake = FakeTime()
     resolver_calls = []
     consensus_calls: list[tuple[object, ...]] = []
-    real_decide = loop_module.decide_returned_consensus
+    real_decide = loop_iteration.decide_returned_consensus
 
     def fake_resolver(target, iteration, findings, action_ids, rejected_findings):
         del action_ids, rejected_findings
@@ -357,7 +357,7 @@ def test_objecting_fast_path_with_pending_ci_and_failing_review_local_raises_fin
         return real_decide(*args, **kwargs)
 
     _patch_loop_env(monkeypatch, commit="moved", git_stdout="moved\n")
-    monkeypatch.setattr(loop_module, "decide_returned_consensus", spy_consensus)
+    monkeypatch.setattr(loop_iteration, "decide_returned_consensus", spy_consensus)
     res = run_review_loop(
         _context(tmp_path, {"head_sha": "stage3-head", "test_pass_rate": 1.0, "exit_code": 0}),
         target=EXEC_TARGET,
@@ -452,8 +452,9 @@ def test_objecting_fast_path_skips_local_tests_on_infra_error(tmp_path, monkeypa
 
     _patch_loop_env(monkeypatch, commit="moved", git_stdout="moved\n")
     monkeypatch.setattr(loop_module, "reviewers_sandboxed", lambda *_args, **_kwargs: False)
+    monkeypatch.setattr(loop_iteration, "reviewers_sandboxed", lambda *_args, **_kwargs: False)
     monkeypatch.setattr(
-        loop_module,
+        loop_iteration,
         "_dispatch_review_ensemble",
         lambda *_args, **_kwargs: ([objecting_reviewer(1), failed_reviewer(2)], None, "partial ensemble error"),
     )

@@ -432,7 +432,7 @@ class TestReviewLoopCommitsItsLedgerRows:
         def real_head(repo_dir: str, review_target: str):
             return ReviewTarget(review_target, review_target, _git(work, "rev-parse", "HEAD")), None
 
-        monkeypatch.setattr("sandbox_executor.flow.review.loop._resolve_reviewed_target", real_head)
+        monkeypatch.setattr("sandbox_executor.flow.review.loop_iteration._resolve_reviewed_target", real_head)
         with _LoopStubs():
             return run_review_loop(
                 _ensemble_ctx(work),

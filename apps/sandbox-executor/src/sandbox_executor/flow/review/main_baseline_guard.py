@@ -89,10 +89,6 @@ def _tracked_suffix(token: str, tracked: Collection[str]) -> str | None:
     return None
 
 
-def _path_token(raw: str) -> str:
-    return _LINE_AND_COLUMN_SUFFIX.sub("", raw.strip(_TOKEN_WRAPPING).split("::")[0])
-
-
 def _steps(log: str) -> list[list[str]]:
     steps: list[list[str]] = [[]]
     for raw in log.splitlines():
@@ -116,7 +112,15 @@ def parse_failing_paths(log: str, tracked: Collection[str]) -> tuple[str, ...]:
     # why: gh can return the whole job log, where passing steps and echoed commands name paths that did not fail
     failed = "\n".join(line for step in _steps(log) for line in _failed_output(step))
     for tokens in (_PYTEST_SUMMARY_ENTRY.findall(failed), failed.split()):
-        named = {path for token in tokens if (path := _tracked_suffix(_path_token(token), tracked))}
+        named = {
+            path
+            for token in tokens
+            if (
+                path := _tracked_suffix(
+                    _LINE_AND_COLUMN_SUFFIX.sub("", token.strip(_TOKEN_WRAPPING).split("::")[0]), tracked
+                )
+            )
+        }
         if named:
             return tuple(sorted(named))
     return ()

@@ -138,11 +138,6 @@ def open_flow_pull_requests(
     return flows
 
 
-def _pull_request_ref(row: dict[str, Any]) -> PullRequestRef:
-    # why: a row without a state is read in the blocking direction
-    return PullRequestRef(int(row.get("number") or 0), str(row.get("state") or PULL_REQUEST_OPEN).upper())
-
-
 def pull_request_of_branch(
     repo_dir: str, head: str, run_gh: merge.GhRunner | None = None
 ) -> PullRequestRef | AdmissionUnavailable | None:
@@ -151,7 +146,12 @@ def pull_request_of_branch(
     listed = _gh_json(merge.gh_runner(run_gh), ["pr", "list", *fields], repo_dir)
     if isinstance(listed, AdmissionUnavailable):
         return listed
-    rows = [_pull_request_ref(row) for row in listed if row.get("headRefName") == head]
+    # why: a row without a state is read in the blocking direction
+    rows = [
+        PullRequestRef(int(row.get("number") or 0), str(row.get("state") or PULL_REQUEST_OPEN).upper())
+        for row in listed
+        if row.get("headRefName") == head
+    ]
     open_rows = [row for row in rows if row.state == PULL_REQUEST_OPEN]
     newest_first = sorted(rows, key=lambda row: row.number, reverse=True)
     return (open_rows or newest_first or [None])[0]

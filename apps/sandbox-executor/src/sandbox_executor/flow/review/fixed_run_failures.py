@@ -46,14 +46,6 @@ def _utc_now() -> datetime:
     return datetime.now(UTC)
 
 
-def _detail_lookup(inputs: CiInspectionInputs) -> DetailLookup:
-    return inputs.detail_lookup or gh_detail_lookup(inputs.repo_dir, inputs.proxy_env)
-
-
-def _log_lookup(inputs: CiInspectionInputs) -> LogLookup:
-    return inputs.log_lookup or gh_failed_log_lookup(inputs.repo_dir, inputs.proxy_env)
-
-
 def _failed_log(argv: list[str], repo_dir: str, proxy_env: Mapping[str, str]) -> str | None:
     proc = _run_gh(argv, repo_dir, proxy_env)
     return proc.stdout if proc.returncode == 0 and proc.stdout.strip() else None
@@ -145,7 +137,8 @@ def _check_entry(check: dict[str, Any], lookup: DetailLookup, log_lookup: LogLoo
 
 def _check_entries(settled: Mapping[str, Any], inputs: CiInspectionInputs) -> list[dict[str, Any]]:
     failed = [check for check in settled.get("checks") or [] if _bucket_of(check) in _FAILED_BUCKETS]
-    detail_lookup, log_lookup = _detail_lookup(inputs), _log_lookup(inputs)
+    detail_lookup = inputs.detail_lookup or gh_detail_lookup(inputs.repo_dir, inputs.proxy_env)
+    log_lookup = inputs.log_lookup or gh_failed_log_lookup(inputs.repo_dir, inputs.proxy_env)
     return [_check_entry(check, detail_lookup, log_lookup) for check in failed]
 
 

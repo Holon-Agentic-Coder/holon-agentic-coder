@@ -33,10 +33,6 @@ def _seconds_between(started: Any, completed: Any) -> float | None:
     return max(0.0, (end - start).total_seconds())
 
 
-def _is_timing_gate_step(step: str) -> bool:
-    return step.startswith(TIMING_GATE_STEP_PREFIX) or step in TIMING_GATE_STEP_NAMES
-
-
 def failure_detail(name: str, job: Mapping[str, Any] | None) -> dict[str, Any]:
     steps = (job or {}).get("steps") or []
     failed_steps = [str(s.get("name")) for s in steps if str(s.get("conclusion")).lower() == "failure"]
@@ -44,7 +40,8 @@ def failure_detail(name: str, job: Mapping[str, Any] | None) -> dict[str, Any]:
         "name": name,
         "failed_steps": failed_steps,
         "duration_seconds": _seconds_between((job or {}).get("startedAt"), (job or {}).get("completedAt")),
-        "timing_gate": bool(failed_steps) and all(_is_timing_gate_step(s) for s in failed_steps),
+        "timing_gate": bool(failed_steps)
+        and all(s.startswith(TIMING_GATE_STEP_PREFIX) or s in TIMING_GATE_STEP_NAMES for s in failed_steps),
     }
 
 

@@ -42,10 +42,12 @@ TESTS_NOT_MEASURED_ERROR = (
 
 def run_review_stage(context: FlowContext) -> StageResult:
     on_branch: list[str] = []
+    result: StageResult | None = None
     try:
-        return _run_review_stage_body(context, on_branch)
+        result = _run_review_stage_body(context, on_branch)
+        return result
     finally:
-        _close_review_stage(context, on_branch, restore_branch)
+        _close_review_stage(context, on_branch, restore_branch, review_result=result)
 
 
 def _run_review_stage_body(context: FlowContext, on_branch: list[str]) -> StageResult:

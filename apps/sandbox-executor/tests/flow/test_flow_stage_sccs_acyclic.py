@@ -3,7 +3,6 @@ from __future__ import annotations
 import ast
 from pathlib import Path
 from typing import Any
-from unittest.mock import patch
 
 import pytest
 from sandbox_executor.flow import FlowContext, FlowStage, PipelineEngine, StageResult, StageStatus
@@ -182,18 +181,22 @@ def test_run_children_and_resume_children_use_injected_runner(tmp_path: Path, mo
         calls.append((child, from_stage))
         return _child_success_results(child)
 
-    context = FlowContext(repo_dir=str(tmp_path), intent_data={"slug": "parent", "target_branch": "main"})
-    with patch.object(PipelineEngine, "run", side_effect=AssertionError("PipelineEngine must not run")):
-        result = children.run_children(context, "2026-12-03T00:00:00Z", _make_parent_payload(), run_child=fake_runner)
-        assert result is integrated
-        assert len(calls) == 1
-        assert calls[0][1] is None
+    def _fail_pipeline_run(_self: PipelineEngine) -> dict[str, StageResult]:
+        raise AssertionError("PipelineEngine must not run")
 
-        previous = StageResult(stage=FlowStage.EXECUTE, status=StageStatus.FAILED, payload=_make_parent_payload())
-        resumed = children.resume_children(context, previous, run_child=fake_runner)
-        assert resumed is integrated
-        assert len(calls) == 2
-        assert calls[1][1] is None
+    monkeypatch.setattr(PipelineEngine, "run", _fail_pipeline_run)
+
+    context = FlowContext(repo_dir=str(tmp_path), intent_data={"slug": "parent", "target_branch": "main"})
+    result = children.run_children(context, "2026-12-03T00:00:00Z", _make_parent_payload(), run_child=fake_runner)
+    assert result is integrated
+    assert len(calls) == 1
+    assert calls[0][1] is None
+
+    previous = StageResult(stage=FlowStage.EXECUTE, status=StageStatus.FAILED, payload=_make_parent_payload())
+    resumed = children.resume_children(context, previous, run_child=fake_runner)
+    assert resumed is integrated
+    assert len(calls) == 2
+    assert calls[1][1] is None
 
 
 def test_resolve_child_pipeline_runner_raises_when_unregistered(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -202,11 +205,19 @@ def test_resolve_child_pipeline_runner_raises_when_unregistered(monkeypatch: pyt
         children._resolve_child_pipeline_runner(None)
 
 
-def test_pipeline_registers_default_runner_and_preserves_pipeline_engine_run_patch(tmp_path: Path) -> None:
+def test_pipeline_registers_default_runner_and_preserves_pipeline_engine_run_patch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     assert children._default_child_pipeline_runner is not None
     child = FlowContext(repo_dir=str(tmp_path), intent_data={"slug": "child", "target_branch": "main"})
     expected = {FlowStage.EXECUTE.value: StageResult(stage=FlowStage.EXECUTE, status=StageStatus.SUCCESS)}
-    with patch.object(PipelineEngine, "run", return_value=expected) as mock_run:
-        result = children._resolve_child_pipeline_runner(None)(child, FlowStage.EXECUTE)
+    run_calls: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
+
+    def _fake_run(_self: PipelineEngine, *args: Any, **kwargs: Any) -> dict[str, StageResult]:
+        run_calls.append((args, kwargs))
+        return expected
+
+    monkeypatch.setattr(PipelineEngine, "run", _fake_run)
+    result = children._resolve_child_pipeline_runner(None)(child, FlowStage.EXECUTE)
     assert result is expected
-    mock_run.assert_called_once_with()
+    assert run_calls == [((), {})]

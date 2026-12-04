@@ -10,6 +10,7 @@ _TOKEN_KEY_GROUPS = (
     (
         "cached_tokens",
         "cache_read_input_tokens",
+        "cache_read_tokens",
         "cached_input_tokens",
         "cachedContentTokenCount",
         "cached_content_token_count",
@@ -76,6 +77,10 @@ def _usage_from_mapping(mapping: Mapping[str, Any]) -> TokenUsage | None:
         for group in _TOKEN_KEY_GROUPS
     )
     return TokenUsage(*vals) if any(v is not None for v in vals) else None
+
+
+def token_usage_from_mapping(mapping: Mapping[str, Any]) -> TokenUsage | None:
+    return _usage_from_mapping(mapping)
 
 
 def _decode_json_usage(raw: str) -> TokenUsage | None:

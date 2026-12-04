@@ -228,3 +228,21 @@ def test_codeql_only_first_probe_settles_to_success_once_core_checks_pass(
     monkeypatch.setattr(ci_final_head, "_wait_for_ci_registration", lambda *a, **kw: None)
     record = _check(tmp_path, scenario, probe=probe)
     assert record["state"] == "success"
+
+
+def test_lagging_head_with_only_codeql_commit_check_runs_reports_unknown(tmp_path: Path) -> None:
+    scenario = Scenario([_run("Analyze (python)"), _run("Analyze (actions)")])
+    record = _check(tmp_path, scenario)
+    assert record["state"] == "unknown"
+    assert LAGGED in record["reason"]
+    assert len(scenario.api_calls) == 2
+    assert scenario.branch_probes == 0
+    assert "success" not in format_final_head_ci(record)
+
+
+def test_codeql_only_list_with_a_failed_analyze_check_reports_failed() -> None:
+    failed = {"name": "Analyze (python)", "workflow": "CodeQL", "bucket": "fail", "state": "FAILURE"}
+    status = summarise_ci_checks([failed])
+    record = ci_final_head.classify_final_head(status, None, lambda check: None)
+    assert record["state"] == "failed"
+    assert record["failed_checks"] == ["Analyze (python)"]

@@ -8,6 +8,8 @@ from sandbox_executor.flow.github.ci_policy import (
     _ci_green,
     _extract_failed_ci_check_names,
     _is_code_scanning_check,
+    code_scanning_workflow_for,
+    core_ci_registered,
     local_tests_ci_status,
     summarise_ci_checks,
 )
@@ -179,6 +181,27 @@ CORE_UNIT = {"name": "unit", "workflow": "Test - Unit", "bucket": "pass", "state
 )
 def test_is_code_scanning_check(check, expected):
     assert _is_code_scanning_check(check) is expected
+
+
+@pytest.mark.parametrize(
+    ("name", "expected"),
+    [("Analyze (python)", "CodeQL"), (" Analyze (actions)", "CodeQL"), ("unit", ""), ("Analyzer", "")],
+)
+def test_code_scanning_workflow_for_job_names(name, expected):
+    assert code_scanning_workflow_for(name) == expected
+
+
+@pytest.mark.parametrize(
+    ("status", "expected"),
+    [
+        ({"source": "github_cli"}, True),
+        ({"source": "github_cli", "core_checks_registered": True}, True),
+        ({"source": "github_cli", "core_checks_registered": False}, False),
+        ({"source": "local_tests"}, False),
+    ],
+)
+def test_core_ci_registered(status, expected):
+    assert core_ci_registered(status) is expected
 
 
 def test_codeql_only_green_list_is_pending_core_registration_not_passed():

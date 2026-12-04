@@ -8,6 +8,8 @@ _FAILED_STATES = ("FAILURE", "TIMED_OUT", "ACTION_REQUIRED", "CANCELLED", "STALE
 _PENDING_STATES = ("IN_PROGRESS", "QUEUED", "PENDING")
 CODE_SCANNING_WORKFLOW = "CodeQL"
 CORE_WORKFLOWS_PENDING_CHECK_NAME = "core PR workflows awaiting registration"
+# why: the commit check-runs API carries no workflow name, so CodeQL jobs are known there only by their job name
+CODE_SCANNING_JOB_PREFIX = "Analyze ("
 
 
 def _bucket(check: dict[str, Any]) -> str:
@@ -38,6 +40,14 @@ def _is_code_scanning_check(check: dict[str, Any]) -> bool:
     workflow = str(check.get("workflow") or "").strip()
     name = str(check.get("name") or "").strip()
     return workflow == CODE_SCANNING_WORKFLOW or (not workflow and name == CODE_SCANNING_WORKFLOW)
+
+
+def code_scanning_workflow_for(name: str) -> str:
+    return CODE_SCANNING_WORKFLOW if name.strip().startswith(CODE_SCANNING_JOB_PREFIX) else ""
+
+
+def core_ci_registered(status: dict[str, Any]) -> bool:
+    return status.get("source") == "github_cli" and status.get("core_checks_registered") is not False
 
 
 def _core_workflows_pending_check() -> dict[str, Any]:

@@ -15,7 +15,7 @@ SOURCE_ROOT = REPO_ROOT / "apps" / "sandbox-executor" / "src"
 TYPECHECK_STEP = "Type check with mypy"
 INSTALL_STEP = "Install dependencies"
 RUFF_STEP = "Lint with Ruff"
-BASELINE_CAP = 56
+BASELINE_CAP = 55
 
 
 def pyproject() -> dict[str, Any]:

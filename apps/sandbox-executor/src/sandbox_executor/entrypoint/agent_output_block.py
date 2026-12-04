@@ -1,6 +1,6 @@
-import os
 import sys
 
+from sandbox_executor.env_resolve import env_value
 from sandbox_executor.redaction import _MAX_REDACT_INPUT_LEN, redact_agent_secrets, redact_env_literals
 
 _DEFAULT_AGENT_LOG_BYTE_BUDGET: int = 65536
@@ -15,7 +15,7 @@ _ANCHOR_CONTEXT_DROPPED_CAUSE: str = "anchor context dropped"
 
 
 def get_agent_log_byte_budget() -> int:
-    raw_env_budget = os.getenv("HOLON_AGENT_LOG_BYTES")
+    raw_env_budget = env_value("HOLON_AGENT_LOG_BYTES")
     if raw_env_budget:
         try:
             parsed = int(raw_env_budget)

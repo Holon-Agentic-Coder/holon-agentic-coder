@@ -23,12 +23,12 @@ from sandbox_executor.review_report import FindingDisposition, FindingRow, findi
 
 
 def role_objections(reviewers: Sequence[ReviewerResult]) -> list[str]:
-    """One entry per activated role at ``CHANGES``; a role table that cannot be read counts as an objection."""
     objections: list[str] = []
     for result in reviewers:
         try:
             roles = parse_reviewer_detail(result).roles
         except Exception:
+            # why: fail closed: a role table that cannot be read counts as an objection.
             objections.append(f"reviewer {result.index} role table unreadable")
             continue
         objections.extend(
@@ -38,7 +38,6 @@ def role_objections(reviewers: Sequence[ReviewerResult]) -> list[str]:
 
 
 def adjudication_mismatches(reviewers: Sequence[ReviewerResult], adjudication: Adjudication) -> list[str]:
-    """Reviewers whose verdict would read APPROVED once suppressed findings were removed, with the finding ids."""
     suppressed = {finding_signature(r.severity, r.path, r.line, r.summary): r.id for r in adjudication.suppressed}
     mismatches = []
     for result in reviewers:
@@ -104,7 +103,6 @@ def decide_returned_consensus(
     ci_green: bool | None,
     blockers: Sequence[str],
 ) -> ConsensusVerdict:
-    """``decide_consensus`` on the returned reviewers, with APPROVED downgraded while any blocker stands."""
     verdict = decide_consensus(reviewers, ensemble_size, mergeable=mergeable, ci_green=ci_green)
     if verdict is ConsensusVerdict.APPROVED and blockers:
         return ConsensusVerdict.CHANGES_REQUESTED
@@ -125,7 +123,6 @@ def _roles_at_changes(data: Mapping[str, Any]) -> list[str]:
 
 
 def render_final_verdicts(reviewers: Sequence[ReviewerResult | Mapping[str, Any]]) -> str:
-    """``Reviewer 1 APPROVED (0/0/0); ... Reviewer 3 CHANGES_REQUESTED (1/0/0)`` (critical/important/nit) and roles."""
     parts: list[str] = []
     for data in _summaries(reviewers):
         counts = data.get("counts") or {}
@@ -136,8 +133,6 @@ def render_final_verdicts(reviewers: Sequence[ReviewerResult | Mapping[str, Any]
 
 
 def not_approved_verdicts(reviewers: Sequence[ReviewerResult | Mapping[str, Any]]) -> list[str]:
-    """``reviewer N final verdict X`` for each reviewer that did not approve cleanly with zero findings, and
-    ``reviewer N <role> role CHANGES`` for each activated role at ``CHANGES``."""
     not_approved: list[str] = []
     for data in _summaries(reviewers):
         if _final_verdict(data) != str(ReviewerVerdict.APPROVED) or any((data.get("counts") or {}).values()):
@@ -147,7 +142,6 @@ def not_approved_verdicts(reviewers: Sequence[ReviewerResult | Mapping[str, Any]
 
 
 def review_loop_approved(loop_res: dict[str, Any]) -> bool:
-    """True only for an APPROVED ensemble verdict, an approved consensus and every final verdict a clean APPROVED."""
     return (
         loop_res.get("ensemble_verdict") == str(ConsensusVerdict.APPROVED)
         and bool((loop_res.get("consensus") or {}).get("approved"))
@@ -156,17 +150,13 @@ def review_loop_approved(loop_res: dict[str, Any]) -> bool:
 
 
 def review_summary_lines(loop_res: dict[str, Any]) -> list[str]:
-    """Summary lines with the real per-reviewer verdicts of the deciding iteration, naming any that did not approve.
-
-    The review accounting (reviews, pipeline runs, non-defect churn) precedes the roles line; a loop result without
-    one (a legacy result, or the sandboxed review loop) shows "not recorded".
-    """
     reviewers = loop_res.get("reviewers") or []
     lines = [f"  Ensemble       : {loop_res.get('ensemble_verdict') or 'NOT RUN'}"]
     lines.extend(f"    {render_reviewer_summary_line(r)}" for r in reviewers)
     not_approved = not_approved_verdicts(reviewers)
     if not_approved:
         lines.append(f"  Not approved   : {'; '.join(not_approved)}")
+    # why: legacy results and the sandboxed review loop carry no accounting, which renders as not recorded.
     lines.extend(render_accounting_lines(accounting_of(loop_res)))
     review_data = loop_res.get("review_data") or {}
     roles = (
@@ -183,7 +173,6 @@ def _loop_status(
     is_dirty: bool,
     tests_not_measured: bool,
 ) -> str:
-    """Map the loop outcome to its consensus status."""
     if consensus_reached:
         return "approved"
     if failed or verdict is ConsensusVerdict.FAILED:

@@ -12,6 +12,9 @@ HOST_REVIEW_REFUSAL = (
 )
 
 
-def reviewers_sandboxed(environ: Mapping[str, str] | None = None) -> bool:
+def reviewers_sandboxed(
+    environ: Mapping[str, str] | None = None,
+) -> bool:
+    # why: the review loop names this guard in Stage 4 terms while reusing agent_defaults.SANDBOX_GUARD_VARS.
     # why: only explicit sandbox signals count; the USER=holon heuristic is deliberately not trusted.
     return harness_detection_disabled(environ)

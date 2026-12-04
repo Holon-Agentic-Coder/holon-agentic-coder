@@ -47,6 +47,6 @@ def is_truthy(raw: str | None) -> bool:
     return raw is not None and raw.strip().lower() in _TRUTHY_VALUES
 
 
-def env_flag(name: str, env: Mapping[str, str] | None = None) -> bool:
+def env_flag(name: str, *, env: Mapping[str, str] | None = None) -> bool:
     raw = env_value(name, env=env)
     return is_truthy(raw)

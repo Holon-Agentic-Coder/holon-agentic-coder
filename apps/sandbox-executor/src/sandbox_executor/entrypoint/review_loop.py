@@ -8,7 +8,6 @@ import os
 import re
 import subprocess
 import sys
-from collections.abc import Sequence
 from datetime import UTC, datetime
 from typing import Any
 
@@ -24,6 +23,33 @@ from sandbox_executor.entrypoint.rejected_attempt import (
 from sandbox_executor.entrypoint.resolver_test_failure import diagnose_resolver_failure
 from sandbox_executor.entrypoint.review_failure_detail import clear_full_output, with_short_summary
 from sandbox_executor.entrypoint.review_loop_args import build_parser
+from sandbox_executor.entrypoint.review_loop_prompt import (
+    _build_resolver_prompt as _build_resolver_prompt,
+)
+from sandbox_executor.entrypoint.review_loop_prompt import (
+    _load_resolver_findings as _load_resolver_findings,
+)
+from sandbox_executor.entrypoint.review_loop_prompt import (
+    _load_resolver_touch_set as _load_resolver_touch_set,
+)
+from sandbox_executor.entrypoint.review_loop_prompt import (
+    _parse_finding_row as _parse_finding_row,
+)
+from sandbox_executor.entrypoint.review_loop_prompt import (
+    _parse_positive_int as _parse_positive_int,
+)
+from sandbox_executor.entrypoint.review_loop_prompt import (
+    _parse_reviewers as _parse_reviewers,
+)
+from sandbox_executor.entrypoint.review_loop_prompt import (
+    _parse_touch_set as _parse_touch_set,
+)
+from sandbox_executor.entrypoint.review_loop_prompt import (
+    _read_json_payload as _read_json_payload,
+)
+from sandbox_executor.entrypoint.review_loop_prompt import (
+    _touch_set_prompt_section as _touch_set_prompt_section,
+)
 from sandbox_executor.entrypoint.review_markdown_gate import run_markdown_gate
 from sandbox_executor.entrypoint.review_verification import (
     missing_tool_result,
@@ -52,7 +78,6 @@ from sandbox_executor.redaction import redact_agent_secrets, redact_command
 from sandbox_executor.ref_names import INTENT_SUFFIX
 from sandbox_executor.resolver_result import RESOLVER_RESULT_MARKER, bounded_output_tail
 from sandbox_executor.review_report import (
-    VALID_REJECTION_REASONS,
     FindingDisposition,
     FindingRow,
     deserialize_finding_dispositions,
@@ -65,7 +90,7 @@ from sandbox_executor.review_target import (
     is_pr_reference,
     resolve_review_target,
 )
-from sandbox_executor.touch_set import TouchSet, out_of_set_files
+from sandbox_executor.touch_set import out_of_set_files
 from sandbox_executor.turns import run_turn
 from sandbox_executor.worktree_head import ReattachStatus, head_guard, reattach_branch
 
@@ -289,156 +314,6 @@ def _verify_before_push(repo_dir: str, iteration: int | None = None) -> tuple[bo
     clear_full_output(repo_dir, "test")
     clear_rejected_attempts(repo_dir)
     return True, True, None
-
-
-def _read_json_payload(path: str | None) -> Any:
-    if not path or not os.path.exists(path):
-        return None
-    try:
-        with open(path, encoding="utf-8") as f:
-            return json.load(f)
-    except (OSError, ValueError):
-        return None
-
-
-def _parse_positive_int(raw: Any) -> int | None:
-    if isinstance(raw, int) and not isinstance(raw, bool) and raw >= 1:
-        return raw
-    return None
-
-
-def _parse_reviewers(raw: Any) -> tuple[int, ...]:
-    if not isinstance(raw, list):
-        return (1,)
-    revs = tuple(int(r) for r in raw if isinstance(r, int))
-    return revs or (1,)
-
-
-def _parse_finding_row(item: dict[str, Any], index: int) -> tuple[FindingRow, str]:
-    ident = str(item.get("id") or f"R1-F{index}").strip()
-    row = FindingRow(
-        id=ident,
-        severity=str(item.get("severity") or "nit").strip().lower(),
-        path=str(item.get("path") or item.get("file") or "").strip(),
-        line=_parse_positive_int(item.get("line")),
-        reviewers=_parse_reviewers(item.get("reviewers")),
-        summary=str(item.get("summary") or "").strip(),
-        recommendation=str(item.get("recommendation") or "not supplied").strip(),
-    )
-    intro_id = str(item.get("introduced_by_action_id") or "").strip()
-    return row, intro_id
-
-
-def _load_resolver_findings(findings_file: str | None) -> tuple[list[FindingRow], dict[str, str]]:
-    payload = _read_json_payload(findings_file)
-    raw_items = payload.get("findings", []) if isinstance(payload, dict) else payload
-    if not isinstance(raw_items, list):
-        return [], {}
-    rows: list[FindingRow] = []
-    action_ids: dict[str, str] = {}
-    for idx, item in enumerate(raw_items, start=1):
-        if not isinstance(item, dict):
-            continue
-        row, intro_id = _parse_finding_row(item, idx)
-        rows.append(row)
-        if intro_id:
-            action_ids[row.id] = intro_id
-    return rows, action_ids
-
-
-def _parse_touch_set(raw: Any) -> TouchSet | None:
-    if isinstance(raw, TouchSet):
-        entries = tuple(entry for entry in raw.entries if entry.path)
-        return TouchSet(entries) if entries else None
-    if isinstance(raw, (str, bytes)) or not isinstance(raw, Sequence) or not raw:
-        return None
-    parsed = TouchSet.from_row(list(raw))
-    if parsed is None:
-        return None
-    entries = tuple(entry for entry in parsed.entries if entry.path)
-    return TouchSet(entries) if entries else None
-
-
-def _load_resolver_touch_set(findings_file: str | None) -> tuple[str, ...]:
-    payload = _read_json_payload(findings_file)
-    if not isinstance(payload, dict):
-        return ()
-    parsed = _parse_touch_set(payload.get("touch_set"))
-    return tuple(entry.path for entry in parsed.entries) if parsed else ()
-
-
-def _touch_set_prompt_section(touch_set: Any) -> str:
-    parsed = _parse_touch_set(touch_set)
-    if parsed is None:
-        return ""
-    allowed = "\n".join(f"- `{entry.path}`" for entry in parsed.entries)
-    return (
-        "\n## Allowed Touch Set\n"
-        "You may ONLY edit files matching the plan Touch Set below; never edit, add, or delete any file outside "
-        "this list (the pre-commit guard refuses out-of-set edits):\n"
-        f"{allowed}\n"
-        "If fixing a finding requires editing a file outside this Touch Set, do NOT edit the unlisted file; "
-        'instead record a structured disposition (`"disposition": "open"`, or `"rejected"` with '
-        '`"rejection_reason": "out of scope"` for nits) whose `"evidence"` explicitly names the required external '
-        "path (for example `requires out-of-touch-set edit: path/to/file.py`).\n"
-    )
-
-
-def _build_resolver_prompt(
-    repo_dir: str,
-    head_branch: str,
-    iteration: int,
-    findings: list[FindingRow],
-    dispositions_path: str,
-    **kwargs: Any,
-) -> str:
-    serialized = [
-        {
-            "id": row.id,
-            "severity": row.severity,
-            "path": row.path,
-            "line": row.line,
-            "summary": row.summary,
-            "recommendation": row.recommendation,
-        }
-        for row in findings
-    ]
-    reasons = ", ".join(f"`{r}`" for r in VALID_REJECTION_REASONS if r != "no-convergence")
-    has_ci = any(row.id.startswith("FIND-CI") for row in findings)
-    ci_instruction = (
-        "- For `FIND-CI` findings, inspect the failing linters or tests, fix the underlying errors, and verify "
-        "locally with `uv run task lint` and `uv run task test` before marking `applied`.\n"
-        if has_ci
-        else ""
-    )
-    touch_section = _touch_set_prompt_section(kwargs.get("touch_set"))
-    return (
-        f"# Holon Stage 4 Resolver Pass (Iteration {iteration})\n\n"
-        f"You are operating in `{repo_dir}` on branch `{head_branch}`.\n"
-        "Adjudicate EVERY finding below (critical, important, and nit) to exactly one disposition:\n"
-        "- `applied`: fix the code in the working tree so `uv run task lint` and `uv run task test` pass.\n"
-        f"- `rejected`: provide a one-line `rejection_reason` from: {reasons}. To reject a `critical` or "
-        "`important` finding you must also give an `evidence` value naming the code you checked "
-        "(`path/to/file.py:LINE` or a test such as `tests/test_x.py::test_name`); `out of scope` alone is not "
-        "accepted for them, and a rejection without both stays open.\n"
-        "- `open`: a finding you could neither fix nor reject with evidence; it goes to the next iteration.\n"
-        f"{ci_instruction}"
-        "A `uv.lock` change that no `pyproject.toml` dependency or `requires-python` change explains is a defect: "
-        "revert it with `git checkout <base> -- uv.lock`, run `uv` only with `UV_FROZEN=1`, and never "
-        "commit an incidental rewrite.\n"
-        "A module over its line limit is fixed by splitting it into smaller modules; never edit the frozen module "
-        f"budget configuration (`{MODULE_BUDGET_CONFIG}`): the harness reverts any unauthorised change to it.\n"
-        "The workspace is the shared flow worktree, so never move HEAD in it: no `git checkout <commit-or-branch>`, "
-        "`git switch`, `git reset --hard`, `git stash` or `gh pr checkout` (restoring one file with "
-        "`git checkout <rev> -- <path>` is fine); read other revisions with `git show <rev>:<path>`, `git diff` or "
-        "`git log`.\n"
-        "Never force-push or rewrite git history. Do not run git commit or git push yourself; leave your edits "
-        "in the working tree so the harness can verify, attach review trailers, commit, and push. "
-        f"Write the JSON list of dispositions to `{dispositions_path}` "
-        "with keys `id`, `disposition`, `rejection_reason` and `evidence`.\n"
-        f"{touch_section}\n"
-        f"```json\n{json.dumps(serialized, indent=2)}\n```\n"
-    )
 
 
 _USAGE_LIMIT = re.compile(r"session limit|usage limit|rate limit", re.IGNORECASE)

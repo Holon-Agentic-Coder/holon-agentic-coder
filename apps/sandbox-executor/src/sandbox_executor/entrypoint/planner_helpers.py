@@ -15,6 +15,7 @@ from sandbox_executor.agent_api_error import detect_api_error
 from sandbox_executor.decomposition_rule import should_decompose
 from sandbox_executor.module_budget_guard import module_budget_change_authorised, refusal_message, without_budget_config
 from sandbox_executor.plan_attempt import discard_untracked_plan_file, write_failure_detail
+from sandbox_executor.plan_ev_calibration import ev_bias_correction
 from sandbox_executor.plan_ev_sync import PlanMetrics, rounded_plan_ev
 from sandbox_executor.quota_park import rendered_quota_cause
 from sandbox_executor.redaction import redact_agent_secrets, redact_command, redact_command_args
@@ -276,11 +277,13 @@ def build_plan_entry(
     impact = metrics["impact"]
     cost = metrics["cost"]
     learning_value = metrics["learning_value"]
-    ev = rounded_plan_ev(
+    ev_uncorrected = rounded_plan_ev(
         PlanMetrics(p_success, impact, learning_value, entropy, cost),
         ev_config["lambda"],
         ev_config["mu"],
     )
+    bias = ev_bias_correction(ctx.repo_dir, ev_config["lambda"], ev_config["mu"])
+    ev = round(ev_uncorrected + bias.correction, 4)
     timestamp_str = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
     plan_entry: dict[str, object] = {
         "plan_id": ctx.plan_id,
@@ -294,6 +297,9 @@ def build_plan_entry(
         "cost": cost,
         "learning_value": learning_value,
         "ev": ev,
+        "ev_uncorrected": ev_uncorrected,
+        "ev_bias_correction": bias.correction,
+        "ev_bias_rows": bias.rows_used,
         "created_at": timestamp_str,
         "plan_file": ctx.plan_md_rel,
         "status": "proposed",

@@ -17,7 +17,7 @@ from sandbox_executor.calibration_outcome import (
     latest_summary_row,
     summary_row_order_key,
 )
-from sandbox_executor.plan_ev_calibration import ordered_calibration_residuals
+from sandbox_executor.plan_ev_calibration import CALIBRATION_WINDOW, ordered_calibration_residuals
 
 PLAN = "I-t/P-t/_"
 IMPACT, COST = 50.0, 4.0
@@ -199,7 +199,7 @@ def test_predicted_ev_line_without_correction_is_the_legacy_formula_line() -> No
 
 def test_predicted_ev_line_renders_the_calibration_correction_term() -> None:
     rows = _fixture_rows()
-    correction = round(statistics.median(ordered_calibration_residuals(rows, 0.3, 0.5)[-20:]), 4)
+    correction = round(statistics.median(ordered_calibration_residuals(rows, 0.3, 0.5)[-CALIBRATION_WINDOW:]), 4)
     pred = dict(rows[0]["predicted_metrics"])
     pred["ev"], pred["ev_bias_correction"] = round(45.61 + correction, 4), correction
     line = format_dual_ev_derivation_lines(pred, {}, {}, 0.3, 0.5)[0]

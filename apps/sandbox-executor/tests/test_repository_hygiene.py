@@ -30,6 +30,7 @@ HISTORICAL_PREFIXES = ("holon-knowledge/ledger/", "holon-knowledge/kb/", "plans/
 # Assembled from fragments so this module never matches its own rules.
 LOCAL_NOTES_DIR = "to" + "do"
 HIDDEN_STATE_DIR = "." + "sub" + "agent"
+STDLIB_TEST_RUNNER = "unit" + "test"
 FORBIDDEN_DIRS = (LOCAL_NOTES_DIR, HIDDEN_STATE_DIR)
 
 #: ``(path, exact line, reason)``: the only lines allowed to break a rule.
@@ -45,6 +46,7 @@ FORBIDDEN_TEXT_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\b[CR][0-9]+[A-Z]?-[NI][0-9]+\b"), "review-loop finding citation"),
     (re.compile(r"#[0-9]+ C[0-9]+\b"), "review-loop finding citation"),
     (re.compile(r"\breview finding N[0-9]+\b"), "review-loop finding citation"),
+    (re.compile(re.escape(STDLIB_TEST_RUNNER), re.IGNORECASE), "stdlib test runner; pytest is the only runner"),
 )
 
 
@@ -128,6 +130,11 @@ def test_tracked_tree_has_no_hygiene_violations() -> None:
         "# " + "R2" + "-I1 repro",
         "the doctor never crashes (" + "#94" + " C21)",
         "beyond http(s) (" + "review finding" + " N2)",
+        f"import {STDLIB_TEST_RUNNER}",
+        f"from {STDLIB_TEST_RUNNER}.mock import patch",
+        f"class ExampleTest({STDLIB_TEST_RUNNER}.TestCase):",
+        f"python -m {STDLIB_TEST_RUNNER} discover",
+        f"import {STDLIB_TEST_RUNNER.upper()}",
     ],
 )
 def test_detector_fires_on_forbidden_text(line: str) -> None:
@@ -143,6 +150,9 @@ def test_detector_fires_on_forbidden_text(line: str) -> None:
         "mytodo/ and /tmp/review are fine",
         "httpx and subagents are words, not paths",
         "write scratch under tmp/review/",
+        "unit" + " test",
+        "unit" + "_test_shard.py",
+        "test-" + "unit.yml",
     ],
 )
 def test_detector_ignores_legitimate_text(line: str) -> None:

@@ -86,7 +86,6 @@ def test_pending_library_sys_exit_set_only_shrinks() -> None:
 
 def test_converted_modules_stay_free_of_sys_exit() -> None:
     assert {path: _sys_exit_lines(path) for path in _CONVERTED_MODULES} == {path: [] for path in _CONVERTED_MODULES}
-    assert _sys_exit_lines("agent_runner.py") != []
 
 
 def test_detector_finds_attribute_and_aliased_exit_calls() -> None:

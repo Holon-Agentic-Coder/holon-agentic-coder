@@ -125,10 +125,10 @@ def _ensure_attached_worktree(
     args: argparse.Namespace,
     context: Any | None,
     intent_data: dict[str, Any],
-) -> bool:
+) -> None:
     target_worktree, from_checkpoint = _effective_flow_target(args, context)
     if is_working_tree(target_worktree):
-        return True
+        return
 
     resolved, provision_hint = target_worktree, ""
     if _should_provision(target_worktree, from_checkpoint, _extract_flow_slug(args, context, intent_data)):
@@ -146,7 +146,6 @@ def _ensure_attached_worktree(
         problem = target_worktree_problem(resolved, hint=provision_hint)
     if problem is not None:
         raise CliRefusal(f"Error: {problem}")
-    return True
 
 
 def _refuse_default_branch_checkpoint(
@@ -175,25 +174,25 @@ def ensure_flow_worktree(
     args: argparse.Namespace,
     context: Any | None,
     intent_data: dict[str, Any],
-) -> bool:
+) -> None:
     target_worktree, from_checkpoint = _effective_flow_target(args, context)
     hold_flow_run_lock(target_worktree, _extract_flow_slug(args, context, intent_data))
     if is_default_branch_worktree(target_worktree, _flow_target_branch(intent_data, context)):
         if from_checkpoint:
             _refuse_default_branch_checkpoint(args, context, intent_data, target_worktree)
-        return True
-    return _ensure_attached_worktree(args, context, intent_data)
+        return
+    _ensure_attached_worktree(args, context, intent_data)
 
 
 def redirect_default_branch_target(
     args: argparse.Namespace,
     context: Any | None,
     intent_data: dict[str, Any],
-) -> bool:
+) -> None:
     target_worktree, from_checkpoint = _effective_flow_target(args, context)
     base = normalise_base_branch(_flow_target_branch(intent_data, context))
     if from_checkpoint or not is_default_branch_worktree(target_worktree, base):
-        return True
+        return
     slug = _extract_flow_slug(args, context, intent_data)
     try:
         flow_worktree = ensure_flow_worktree_off_default(target_worktree, slug, base)
@@ -216,4 +215,3 @@ def redirect_default_branch_target(
     args.target_worktree = flow_worktree
     if context is not None:
         context.target_worktree = flow_worktree
-    return True

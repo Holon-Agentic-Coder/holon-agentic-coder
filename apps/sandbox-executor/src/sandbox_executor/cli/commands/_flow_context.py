@@ -23,7 +23,7 @@ logger = logging.getLogger(__name__)
 
 def _resolve_checkpoint_and_intent(
     args: argparse.Namespace,
-) -> tuple[Any | None, dict[str, Any], str, str] | None:
+) -> tuple[Any | None, dict[str, Any], str, str]:
     context = None
     discovered = discover_resume_checkpoint(args)
     if discovered is not None:
@@ -54,13 +54,12 @@ def _resolve_checkpoint_and_intent(
     return context, intent_data, flow_agent, flow_model
 
 
-def _check_skip_push(args: argparse.Namespace, context: Any | None) -> bool:
+def _check_skip_push(args: argparse.Namespace, context: Any | None) -> None:
     # why: a resumed context already carries this run's switches (a stored skip was dropped), so it decides
     effective_dry_run = bool(context.dry_run if context is not None else args.dry_run)
     effective_skip_push = bool(context.skip_push if context is not None else args.skip_push)
     if effective_skip_push and not effective_dry_run:
         raise CliRefusal(f"Error: {cli.SKIP_PUSH_DISPATCH_ERROR}")
-    return True
 
 
 def _check_dry_run_and_preflight(
@@ -68,7 +67,7 @@ def _check_dry_run_and_preflight(
     context: Any | None,
     flow_agent: str,
     flow_model: str,
-) -> bool:
+) -> None:
     effective_dry_run = bool(context.dry_run if context is not None else args.dry_run)
     if effective_dry_run:
         logger.info("Pre-flight probe skipped for a dry-run flow (no agent is called).")
@@ -81,7 +80,6 @@ def _check_dry_run_and_preflight(
         preflight = cli.preflight_gate(flow_agent, flow_model, skip=args.skip_preflight)
         if preflight is not None and not preflight.ok:
             raise CliRefusal()
-    return True
 
 
 def _update_flow_context(

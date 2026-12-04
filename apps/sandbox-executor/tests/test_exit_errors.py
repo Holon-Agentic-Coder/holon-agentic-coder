@@ -7,15 +7,16 @@ from pathlib import Path
 import pytest
 from sandbox_executor import preflight
 from sandbox_executor.cli.commands import flow as flow_command
+from sandbox_executor.cli.commands import review as review_command
 from sandbox_executor.exit_errors import (
     CliRefusal,
     FlowRunLockRefused,
     HolonExitError,
     MissingAntigravitySessionError,
 )
-from sandbox_executor.flow import conflict_resolver_role
+from sandbox_executor.flow import conflict_resolver_role, pipeline
 from sandbox_executor.flow.conflict_resolver_attempt import MergeSnapshot
-from sandbox_executor.flow.context import FlowContext
+from sandbox_executor.flow.context import FlowContext, FlowStage
 from sandbox_executor.flow.target_probe import TargetProbe
 from sandbox_executor.launcher import mounts
 from sandbox_executor.preflight_result import PreflightStatus
@@ -67,6 +68,40 @@ def test_the_flow_command_lets_a_refusal_through_its_broad_catch(monkeypatch, ca
     with pytest.raises(CliRefusal, match=r"gone\.json"):
         flow_command.run(args)
     assert "Error during flow execution" not in capsys.readouterr().err
+
+
+def test_a_refusal_is_not_an_exception_so_broad_handlers_let_it_through() -> None:
+    assert not issubclass(HolonExitError, Exception)
+
+
+def test_the_review_command_lets_a_missing_session_refusal_through_unprefixed(monkeypatch, capsys) -> None:
+    def refuse(*_args: object) -> None:
+        raise MissingAntigravitySessionError(_MISSING_SESSION)
+
+    monkeypatch.setattr(review_command, "_validate_review_args", lambda _args: True)
+    monkeypatch.setattr(review_command, "default_branch_worktree_allowed", lambda *_args: True)
+    monkeypatch.setattr(review_command.cli, "detect_holon_coherence", lambda value: value)
+    monkeypatch.setattr(review_command.cli, "resolve_runner_and_model", lambda *_args: (_Value("a"), _Value("m")))
+    monkeypatch.setattr(review_command, "_should_run_local_review", lambda _args: False)
+    monkeypatch.setattr(review_command, "_run_container_review", refuse)
+    with pytest.raises(MissingAntigravitySessionError):
+        review_command.run(argparse.Namespace(agent="antigravity-agent", model="m"))
+    assert capsys.readouterr().err == ""
+
+
+def test_a_pipeline_stage_lets_a_missing_session_refusal_abort_the_flow(monkeypatch, tmp_path: Path) -> None:
+    def refuse(_ctx: FlowContext) -> None:
+        raise MissingAntigravitySessionError(_MISSING_SESSION)
+
+    monkeypatch.setattr(pipeline, "run_intent_stage", refuse)
+    engine = pipeline.PipelineEngine(FlowContext(repo_dir=str(tmp_path), dry_run=True))
+    with pytest.raises(MissingAntigravitySessionError):
+        engine.timed_execute_stage(FlowStage.INTENT)
+
+
+class _Value:
+    def __init__(self, value: str) -> None:
+        self.value = value
 
 
 def test_preflight_reports_a_missing_antigravity_session_as_not_logged_in(monkeypatch) -> None:

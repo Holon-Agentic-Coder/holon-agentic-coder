@@ -191,8 +191,8 @@ def main(
         print(decision.line())
         write_step_summary([decision.line()])
         write_output(env, decision.skip)
-    # why: the gate must never fail its job; whatever goes wrong ends in api-error and skip=false.
     except (Exception, SystemExit) as error:
+        # why: the gate must never fail its job; whatever goes wrong ends in api-error and skip=false.
         print(Decision(False, RULE_API_ERROR, type(error).__name__).line())
         with contextlib.suppress(OSError):
             write_output(env, False)

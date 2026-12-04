@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 from pathlib import Path
@@ -27,8 +28,33 @@ def _write_stub(path: Path, *, executable: bool = True, mtime: int | None = None
     return path
 
 
-def _cached_prettier(home: Path, cache_hash: str) -> Path:
-    return home / ".npm" / "_npx" / cache_hash / "node_modules" / ".bin" / "prettier"
+def _cached_prettier(
+    home: Path,
+    cache_hash: str,
+    *,
+    manifest: dict | None = None,
+    executable: bool = True,
+    installed: int | None = None,
+) -> Path:
+    cache_dir = home / ".npm" / "_npx" / cache_hash
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    package_json = cache_dir / "package.json"
+    package_json.write_text(json.dumps(manifest or {"dependencies": {"prettier": "^3.6.2"}}), encoding="utf-8")
+    if installed is not None:
+        os.utime(package_json, (installed, installed))
+    return _write_stub(cache_dir / "node_modules" / ".bin" / "prettier", executable=executable)
+
+
+def _symlinked_cached_prettier(home: Path, cache_hash: str, *, manifest: dict, installed: int) -> Path:
+    cache_dir = home / ".npm" / "_npx" / cache_hash
+    target = _write_stub(cache_dir / "node_modules" / "prettier" / "bin" / "prettier.cjs", mtime=499_162_500)
+    link = cache_dir / "node_modules" / ".bin" / "prettier"
+    link.parent.mkdir(parents=True, exist_ok=True)
+    link.symlink_to(target)
+    package_json = cache_dir / "package.json"
+    package_json.write_text(json.dumps(manifest), encoding="utf-8")
+    os.utime(package_json, (installed, installed))
+    return link
 
 
 def _stub_which(monkeypatch: pytest.MonkeyPatch, binaries: dict[str, str]) -> None:
@@ -52,7 +78,7 @@ def worktree(tmp_path: Path) -> Path:
 
 def test_repo_local_prettier_wins_over_every_other_source(home, worktree, monkeypatch):
     local_bin = _write_stub(worktree / "node_modules" / ".bin" / "prettier")
-    _write_stub(_cached_prettier(home, "abc"))
+    _cached_prettier(home, "abc")
     _stub_which(monkeypatch, {"prettier": _PATH_PRETTIER, "npx": _NPX})
 
     assert _resolve_prettier_cmd(str(worktree)) == (str(local_bin),)
@@ -62,23 +88,64 @@ def test_non_executable_repo_local_prettier_is_skipped(home, worktree, monkeypat
     _write_stub(worktree / "node_modules" / ".bin" / "prettier", executable=False)
     _stub_which(monkeypatch, {"prettier": _PATH_PRETTIER, "npx": _NPX})
 
-    assert _resolve_prettier_cmd(str(worktree)) == (_PATH_PRETTIER,)
+    assert _resolve_prettier_cmd(str(worktree)) == LINT_DOCS_PRETTIER
 
 
-def test_path_prettier_wins_over_cached_npx_and_npx(home, worktree, monkeypatch):
-    _write_stub(_cached_prettier(home, "abc"))
+def test_path_prettier_is_never_trusted_over_npx(home, worktree, monkeypatch):
     _stub_which(monkeypatch, {"prettier": _PATH_PRETTIER, "npx": _NPX})
 
-    assert _resolve_prettier_cmd(str(worktree)) == (_PATH_PRETTIER,)
+    assert _resolve_prettier_cmd(str(worktree)) == LINT_DOCS_PRETTIER
+
+
+def test_cached_npx_prettier_wins_over_path_prettier(home, worktree, monkeypatch):
+    cached = _cached_prettier(home, "abc")
+    _stub_which(monkeypatch, {"prettier": _PATH_PRETTIER, "npx": _NPX})
+
+    assert _resolve_prettier_cmd(str(worktree)) == (str(cached),)
 
 
 def test_newest_executable_cached_npx_prettier_is_selected(home, worktree, monkeypatch):
-    _write_stub(_cached_prettier(home, "older"), mtime=1_700_000_100)
-    newest = _write_stub(_cached_prettier(home, "newer"), mtime=1_700_000_200)
-    _write_stub(_cached_prettier(home, "newest-not-executable"), executable=False, mtime=1_700_000_300)
+    _cached_prettier(home, "older", installed=1_700_000_100)
+    newest = _cached_prettier(home, "newer", installed=1_700_000_200)
+    _cached_prettier(home, "newest-not-executable", executable=False, installed=1_700_000_300)
     _stub_which(monkeypatch, {"npx": _NPX})
 
     assert _resolve_prettier_cmd(str(worktree)) == (str(newest),)
+
+
+@pytest.mark.parametrize(
+    "manifest",
+    [
+        {"dependencies": {"prettier": "3.8.4"}},
+        {"_npx": {"packages": ["prettier@3.8.4"]}, "dependencies": {"prettier": "^3.8.4"}},
+        {"dependencies": {"prettier-plugin-x": "^1.0.0", "prettier": "^3.6.2"}},
+        {"_npx": {"packages": ["markdownlint-cli2"]}, "dependencies": {"markdownlint-cli2": "^0.18.0"}},
+    ],
+    ids=["exact-pin", "npx-pinned-request", "extra-package", "transitive-copy"],
+)
+def test_newer_pinned_or_transitive_cache_entry_is_skipped(home, worktree, monkeypatch, manifest):
+    unpinned = _cached_prettier(home, "unpinned", installed=1_700_000_100)
+    _cached_prettier(home, "other", manifest=manifest, installed=1_700_000_900)
+    _stub_which(monkeypatch, {"npx": _NPX})
+
+    assert _resolve_prettier_cmd(str(worktree)) == (str(unpinned),)
+
+
+def test_cache_entries_are_ranked_by_install_time_not_symlink_target(home, worktree, monkeypatch):
+    unpinned = {"_npx": {"packages": ["prettier"]}, "dependencies": {"prettier": "^3.6.2"}}
+    _symlinked_cached_prettier(home, "ffff-older", manifest=unpinned, installed=1_700_000_100)
+    newer = _symlinked_cached_prettier(home, "0000-newer", manifest=unpinned, installed=1_700_000_200)
+    _stub_which(monkeypatch, {"npx": _NPX})
+
+    assert _resolve_prettier_cmd(str(worktree)) == (str(newer),)
+
+
+def test_cache_entry_without_package_json_is_skipped(home, worktree, monkeypatch):
+    cached = _cached_prettier(home, "abc")
+    (cached.parents[2] / "package.json").unlink()
+    _stub_which(monkeypatch, {"npx": _NPX})
+
+    assert _resolve_prettier_cmd(str(worktree)) == LINT_DOCS_PRETTIER
 
 
 def test_missing_npx_cache_falls_back_to_npx(home, worktree, monkeypatch):
@@ -95,7 +162,7 @@ def test_missing_prettier_and_npx_fails_closed_without_running_prettier(home, wo
     monkeypatch.setattr(calibration_format, "_run_prettier", unexpected_run)
 
     assert _resolve_prettier_cmd(str(worktree)) is None
-    assert repository_prettier_failure(_REPORT_REL, str(worktree)) == "npx is not on PATH"
+    assert repository_prettier_failure(_REPORT_REL, str(worktree)) == "no prettier binary found and npx is not on PATH"
 
 
 def _record_subprocess_runs(monkeypatch: pytest.MonkeyPatch) -> list[tuple[list[str], dict]]:
@@ -110,7 +177,7 @@ def _record_subprocess_runs(monkeypatch: pytest.MonkeyPatch) -> list[tuple[list[
 
 
 def test_run_prettier_executes_resolved_cached_binary(home, worktree, monkeypatch):
-    cached = _write_stub(_cached_prettier(home, "abc"))
+    cached = _cached_prettier(home, "abc")
     _stub_which(monkeypatch, {"npx": _NPX})
     calls = _record_subprocess_runs(monkeypatch)
 

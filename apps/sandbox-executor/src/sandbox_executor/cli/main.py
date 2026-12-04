@@ -4,7 +4,6 @@ import argparse
 import importlib.metadata
 import os
 import sys
-from typing import NoReturn
 
 from sandbox_executor import config_env
 from sandbox_executor.cli.logging import configure_cli_logging
@@ -41,7 +40,7 @@ def resolve_layered_configuration() -> config_env.EffectiveConfig:
     return config
 
 
-def _exit_on_refusal(refusal: HolonExitError) -> NoReturn:
+def _exit_on_refusal(refusal: HolonExitError) -> None:
     if refusal.message:
         print_encodable(redact_cli_error(refusal.message), file=sys.stderr)
     sys.exit(refusal.exit_code)
@@ -58,6 +57,7 @@ def main(argv: list[str] | None = None) -> None:
             ret = args._run(args)
         except HolonExitError as refusal:
             _exit_on_refusal(refusal)
+            return
         if ret is not None:
             sys.exit(ret)
         return

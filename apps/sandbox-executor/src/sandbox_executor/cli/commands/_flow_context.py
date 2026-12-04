@@ -4,7 +4,6 @@ import argparse
 import json
 import logging
 import os
-import sys
 from typing import Any
 
 from sandbox_executor import cli
@@ -14,6 +13,7 @@ from sandbox_executor.cli.commands._flow_resume import (
     discover_resume_checkpoint,
     resolve_resumed_runner,
 )
+from sandbox_executor.exit_errors import CliRefusal
 from sandbox_executor.flow import FlowContext, FlowStage
 from sandbox_executor.launcher import coherence
 from sandbox_executor.review_ensemble import DEFAULT_ENSEMBLE_SIZE
@@ -31,9 +31,7 @@ def _resolve_checkpoint_and_intent(
         args.checkpoint = discovered
     if args.checkpoint:
         if not os.path.exists(args.checkpoint):
-            print(f"Error: Checkpoint file '{args.checkpoint}' does not exist.", file=sys.stderr)
-            sys.exit(1)
-            return None
+            raise CliRefusal(f"Error: Checkpoint file '{args.checkpoint}' does not exist.")
         checkpoint = cli.load_checkpoint(args.checkpoint)
         context = checkpoint.context
         if not args.from_stage and checkpoint.current_stage != FlowStage.COMPLETED:
@@ -43,9 +41,7 @@ def _resolve_checkpoint_and_intent(
         intent_data = {}
         if args.intent_file:
             if not os.path.exists(args.intent_file):
-                print(f"Error: Intent file '{args.intent_file}' does not exist.", file=sys.stderr)
-                sys.exit(1)
-                return None
+                raise CliRefusal(f"Error: Intent file '{args.intent_file}' does not exist.")
             with open(args.intent_file, encoding="utf-8") as f:
                 intent_data = json.load(f)
         agent_res, model_res = cli.resolve_runner_and_model(args.agent, args.model)
@@ -63,9 +59,7 @@ def _check_skip_push(args: argparse.Namespace, context: Any | None) -> bool:
     effective_dry_run = bool(context.dry_run if context is not None else args.dry_run)
     effective_skip_push = bool(context.skip_push if context is not None else args.skip_push)
     if effective_skip_push and not effective_dry_run:
-        print(f"Error: {cli.SKIP_PUSH_DISPATCH_ERROR}", file=sys.stderr)
-        sys.exit(1)
-        return False
+        raise CliRefusal(f"Error: {cli.SKIP_PUSH_DISPATCH_ERROR}")
     return True
 
 
@@ -86,8 +80,7 @@ def _check_dry_run_and_preflight(
     else:
         preflight = cli.preflight_gate(flow_agent, flow_model, skip=args.skip_preflight)
         if preflight is not None and not preflight.ok:
-            sys.exit(1)
-            return False
+            raise CliRefusal()
     return True
 
 

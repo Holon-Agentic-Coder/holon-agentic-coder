@@ -4,16 +4,14 @@ import subprocess
 import uuid
 from dataclasses import dataclass
 
-from sandbox_executor.launcher import (
-    coherence,
-    messages,
-    proxy_attach,
-    proxy_image,
-    proxy_paths,
-    proxy_readiness,
-    root_ca,
-    sidecar_plan,
-)
+import sandbox_executor.launcher.coherence as coherence
+import sandbox_executor.launcher.messages as messages
+import sandbox_executor.launcher.proxy_attach as proxy_attach
+import sandbox_executor.launcher.proxy_image as proxy_image
+import sandbox_executor.launcher.proxy_paths as proxy_paths
+import sandbox_executor.launcher.proxy_readiness as proxy_readiness
+import sandbox_executor.launcher.root_ca as root_ca
+import sandbox_executor.launcher.sidecar_plan as sidecar_plan
 from sandbox_executor.launcher.coherence import _TRUTHY_ENV_VALUES
 from sandbox_executor.launcher.coherence import detect_holon_coherence as detect_holon_coherence
 from sandbox_executor.launcher.coherence import get_host_proxy_envs as get_host_proxy_envs

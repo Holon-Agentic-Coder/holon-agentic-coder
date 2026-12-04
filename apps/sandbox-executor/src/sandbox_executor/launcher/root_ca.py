@@ -3,7 +3,7 @@ from __future__ import annotations
 import logging
 import os
 
-from sandbox_executor.launcher import root_ca_openssl
+import sandbox_executor.launcher.root_ca_openssl as root_ca_openssl
 
 logger = logging.getLogger(__name__)
 

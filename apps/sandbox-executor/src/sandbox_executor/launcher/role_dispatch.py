@@ -1,8 +1,8 @@
 from typing import Any, TypedDict, Unpack
 
+import sandbox_executor.launcher.containers as containers
 from sandbox_executor.agent_defaults import FALLBACK_AGENT, image_for_agent, normalise_agent_id
 from sandbox_executor.agent_runner import INTENT_CREATOR_ROLE
-from sandbox_executor.launcher import containers
 
 INTENT_CREATOR_IMAGE: str = "holon/orchestrator"
 # why: intent-creator never invokes a runner, so its container keeps the historical antigravity mount profile.

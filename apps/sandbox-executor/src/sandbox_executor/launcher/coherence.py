@@ -4,7 +4,9 @@ import shutil
 import socket
 from typing import NamedTuple
 
-from sandbox_executor.launcher import proxy_image, proxy_paths, root_ca
+import sandbox_executor.launcher.proxy_image as proxy_image
+import sandbox_executor.launcher.proxy_paths as proxy_paths
+import sandbox_executor.launcher.root_ca as root_ca
 from sandbox_executor.launcher.proxy_paths import PROXY_LISTEN_PORT
 
 logger = logging.getLogger(__name__)

@@ -6,7 +6,7 @@ import logging
 import os
 import subprocess
 from collections.abc import Callable
-from typing import Any
+from typing import Any, NotRequired, Required, TypedDict, Unpack
 
 from sandbox_executor.entrypoint.review_loop_prompt import FindingDisposition, _parse_touch_set
 from sandbox_executor.execution_notes_format import format_own_execution_notes, resolver_stage_pathspec
@@ -48,6 +48,13 @@ class CommitCallbacks:
     restore_budget_config: Callable[[str, dict[str, Any]], str | None]
     log_stderr: Callable[[str], None]
     format_own_plan_artifacts: Callable[[str, str], Any] = format_own_plan_artifacts
+
+
+# why: a TypedDict keeps callbacks typed and required without exceeding the argument-count gate
+class CommitResolutionKwargs(TypedDict, total=False):
+    callbacks: Required[CommitCallbacks]
+    pre_resolver_head: NotRequired[str | None]
+    touch_set: NotRequired[Any]
 
 
 def _assert_safe_git_args(args: list[str]) -> None:
@@ -158,9 +165,11 @@ def _commit_resolution(
     iteration: int,
     dispositions: tuple[FindingDisposition, ...],
     options: CommitOptions | None = None,
-    **kwargs: Any,
+    **kwargs: Unpack[CommitResolutionKwargs],
 ) -> tuple[tuple[FindingDisposition, ...], str, bool, bool, str | None]:
-    cb: CommitCallbacks = kwargs["callbacks"]
+    if "callbacks" not in kwargs:
+        raise TypeError("_commit_resolution() missing required keyword-only argument: 'callbacks'")
+    cb = kwargs["callbacks"]
     opts = options or CommitOptions()
     pre_resolver_head: str | None = kwargs.get("pre_resolver_head", opts.pre_resolver_head)
     touch_set = kwargs.get("touch_set", opts.touch_set)

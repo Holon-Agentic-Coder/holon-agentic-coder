@@ -273,6 +273,9 @@ def test_commit_resolution_paths_with_injected_callbacks(tmp_path: Path) -> None
     assert (head, lint_ok, tests_ok, err) == ("sha2", True, True, None)
     assert updated[0].commit_sha == "sha2"
 
+    with pytest.raises(TypeError, match="callbacks"):
+        review_loop_commit._commit_resolution(str(tmp_path), "b", 1, disps, CommitOptions())  # type: ignore[call-arg]
+
 
 def test_intent_row_and_restore_budget_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     ledger_dir = tmp_path / "holon-knowledge" / "ledger"

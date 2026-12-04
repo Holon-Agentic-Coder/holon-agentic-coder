@@ -1,0 +1,247 @@
+from __future__ import annotations
+
+import stat
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+from sandbox_executor.flow import FlowContext
+from sandbox_executor.flow.calibrate_rebuild import CalibrationSyncError
+from sandbox_executor.flow.calibrate_sync import prepare_calibrated_branch, publish_calibration, sync_execution_ref
+from sandbox_executor.flow.context import FlowStage, StageResult, StageStatus
+from sandbox_executor.flow.review import ledger_commit
+from sandbox_executor.flow.review.cli import run_review_loop_cli
+from sandbox_executor.flow.review.conflict_gate import _stage5_conflict_gate
+from sandbox_executor.flow.review.merged_head_gate import MergedHeadSeams
+from sandbox_executor.flow.review_restart import _execution_head
+from sandbox_executor.flow.stages.calibrate import run_calibrate_stage
+from sandbox_executor.flow.stages.review import run_review_stage
+from sandbox_executor.ref_names import calibration_branch
+
+from tests.flow.helpers import _git
+from tests.review_flow_repo import append_row, flow_worktree_copy
+from tests.review_loop_stubs import EXEC_TARGET
+
+MERGEABLE = {"mergeable": "MERGEABLE", "merge_state_status": "CLEAN", "is_dirty": False}
+CONFLICTING = {"mergeable": "CONFLICTING", "merge_state_status": "DIRTY", "is_dirty": True}
+CALIBRATION_REPORT = "holon-knowledge/calibration/report.md"
+PUSH_COUNTER_HOOK = """#!/bin/sh
+while read old new ref; do
+  if [ "$ref" = "refs/heads/{branch}" ]; then echo "$new" >> "{log}"; fi
+done
+"""
+
+
+class _Flow(SimpleNamespace):
+    origin: Path
+    work: Path
+    push_log: Path
+    approved: str
+
+    def pushes(self) -> list[str]:
+        return self.push_log.read_text(encoding="utf-8").splitlines() if self.push_log.exists() else []
+
+    def origin_tip(self) -> str:
+        return _git(self.origin, "rev-parse", f"refs/heads/{EXEC_TARGET}")
+
+    def local_tip(self) -> str:
+        return _git(self.work, "rev-parse", f"refs/heads/{EXEC_TARGET}")
+
+    def context(self, **kwargs) -> FlowContext:
+        return FlowContext(repo_dir=str(self.work), execution_branch=EXEC_TARGET, **kwargs)
+
+    def defer_rows(self, reason: str) -> str:
+        append_row(self.work, {"execution_id": f"E-{reason}"})
+        commit = ledger_commit._commit_pending_ledger_rows(self.context(), 2, reason, push=False)
+        assert commit is not None and not commit.pushed
+        return commit.sha
+
+
+@pytest.fixture
+def flow(tmp_path, tmp_path_factory) -> _Flow:
+    origin, work = flow_worktree_copy(tmp_path_factory, tmp_path)
+    push_log = tmp_path / "pushes.log"
+    hook = origin / "hooks" / "post-receive"
+    hook.parent.mkdir(exist_ok=True)
+    hook.write_text(PUSH_COUNTER_HOOK.format(branch=EXEC_TARGET, log=push_log.as_posix()), encoding="utf-8")
+    hook.chmod(hook.stat().st_mode | stat.S_IXUSR)
+    _git(origin, "config", "core.hooksPath", str(hook.parent))
+    return _Flow(origin=origin, work=work, push_log=push_log, approved=_git(work, "rev-parse", "HEAD"))
+
+
+def _mergeability(monkeypatch: pytest.MonkeyPatch, probe: dict) -> None:
+    monkeypatch.setattr("sandbox_executor.flow.stage_conflicts.check_pr_mergeability", lambda *_a, **_kw: probe)
+
+
+def _review_stage_returning(monkeypatch: pytest.MonkeyPatch, outcome: StageResult | Exception) -> None:
+    def body(context, on_branch):
+        on_branch.append(EXEC_TARGET)
+        append_row(Path(context.target_worktree), {"execution_id": "E-stage-4-exit"})
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+
+    monkeypatch.setattr("sandbox_executor.flow.stages.review._run_review_stage_body", body)
+    monkeypatch.setattr("sandbox_executor.flow.stages.review.restore_branch", lambda *_a, **_kw: None)
+
+
+def _commit_calibration(flow: _Flow, context: FlowContext) -> None:
+    calibrated = calibration_branch(EXEC_TARGET)
+    _git(flow.work, "checkout", "-q", calibrated)
+    report = flow.work / CALIBRATION_REPORT
+    report.parent.mkdir(parents=True, exist_ok=True)
+    report.write_text("calibrated\n", encoding="utf-8")
+    _git(flow.work, "add", CALIBRATION_REPORT)
+    _git(flow.work, "commit", "-q", "-m", "chore(calibration): record calibration report")
+    context.calibrated_branch = calibrated
+
+
+def test_approved_stage4_then_stage5_pushes_the_execution_branch_once(flow, monkeypatch):
+    _mergeability(monkeypatch, MERGEABLE)
+    flow.defer_rows("terminal")
+    approved = StageResult(stage=FlowStage.REVIEW, status=StageStatus.APPROVED)
+    _review_stage_returning(monkeypatch, approved)
+    context = flow.context()
+
+    assert run_review_stage(context) is approved
+    append_row(flow.work, {"execution_id": "E-before-stage-5"})
+    assert _stage5_conflict_gate(context) is None
+
+    assert flow.pushes() == []
+    assert flow.origin_tip() == flow.approved
+    assert _execution_head(context, MergedHeadSeams()) == flow.approved
+    start = sync_execution_ref(context)
+    assert start == flow.local_tip()
+    assert prepare_calibrated_branch(context, start)
+    _commit_calibration(flow, context)
+    assert publish_calibration(context)
+
+    assert flow.pushes() == [flow.origin_tip()]
+    subjects = _git(flow.origin, "log", "--reverse", "--format=%s", f"{flow.approved}..refs/heads/{EXEC_TARGET}")
+    assert subjects.splitlines() == [
+        "chore(review): record review ledger rows (terminal)",
+        "chore(review): record review ledger rows (stage 4 exit)",
+        "chore(review): record review ledger rows (before Stage 5)",
+        "chore(calibration): record calibration report",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("outcome", "context_kwargs"),
+    [
+        (StageResult(stage=FlowStage.REVIEW, status=StageStatus.FAILED), {}),
+        (StageResult(stage=FlowStage.REVIEW, status=StageStatus.HALTED_FOR_HUMAN), {}),
+        (RuntimeError("review loop crashed"), {}),
+        (StageResult(stage=FlowStage.REVIEW, status=StageStatus.APPROVED), {"skip_calibrate": True}),
+        (StageResult(stage=FlowStage.REVIEW, status=StageStatus.APPROVED), {"auto_calibrate": False}),
+    ],
+    ids=["failed", "halted", "exception", "approved-skip-calibrate", "approved-no-auto-calibrate"],
+)
+def test_stage4_without_a_following_stage5_pushes_its_rows_at_exit(flow, monkeypatch, outcome, context_kwargs):
+    flow.defer_rows("terminal")
+    _review_stage_returning(monkeypatch, outcome)
+
+    if isinstance(outcome, Exception):
+        with pytest.raises(RuntimeError):
+            run_review_stage(flow.context(**context_kwargs))
+    else:
+        run_review_stage(flow.context(**context_kwargs))
+
+    assert flow.pushes() == [flow.local_tip()]
+    assert flow.origin_tip() == flow.local_tip() != flow.approved
+
+
+def _refused(monkeypatch):
+    refusal = StageResult(stage=FlowStage.CALIBRATE, status=StageStatus.FAILED, error="refused")
+    monkeypatch.setattr("sandbox_executor.flow.stages.calibrate._stage5_conflict_gate", lambda _ctx: refusal)
+
+
+def _gate_stopped(monkeypatch):
+    stop = StageResult(stage=FlowStage.CALIBRATE, status=StageStatus.FAILED, error="merged head red")
+    monkeypatch.setattr("sandbox_executor.flow.stages.calibrate.stage5_merged_head_gate", lambda _ctx: (stop, {}))
+
+
+def _review_restarted(monkeypatch):
+    restart = StageResult(stage=FlowStage.CALIBRATE, status=StageStatus.FAILED, payload={"review_restart": True})
+    monkeypatch.setattr("sandbox_executor.flow.stages.calibrate.stage5_merged_head_gate", lambda _ctx: (restart, {}))
+
+
+def _calibration_raises(monkeypatch):
+    monkeypatch.setattr("sandbox_executor.flow.stages.calibrate.stage5_merged_head_gate", lambda _ctx: (None, {}))
+
+    def crash(*_a, **_kw):
+        raise RuntimeError("calibration crashed")
+
+    monkeypatch.setattr("sandbox_executor.flow.stages.calibrate._calibrate_execution_branch", crash)
+
+
+@pytest.mark.parametrize("stage5_exit", [_refused, _gate_stopped, _review_restarted, _calibration_raises])
+def test_stage5_returning_without_publishing_pushes_the_deferred_rows(flow, monkeypatch, stage5_exit):
+    _mergeability(monkeypatch, MERGEABLE)
+    flow.defer_rows("stage 4 exit")
+    append_row(flow.work, {"execution_id": "E-before-stage-5"})
+    stage5_exit(monkeypatch)
+
+    try:
+        run_calibrate_stage(flow.context())
+    except RuntimeError:
+        pass
+
+    assert flow.pushes() == [flow.local_tip()]
+    assert flow.origin_tip() == flow.local_tip() != flow.approved
+
+
+def test_a_conflicting_stage5_head_pushes_the_deferred_rows_before_the_merge(flow, monkeypatch):
+    _mergeability(monkeypatch, CONFLICTING)
+    deferred = flow.defer_rows("stage 4 exit")
+    origin_at_merge: list[str] = []
+
+    def sync_review_head(*_a, **_kw):
+        origin_at_merge.append(flow.origin_tip())
+        return SimpleNamespace(status="unchanged", probe=None)
+
+    monkeypatch.setattr("sandbox_executor.flow.review.sync_points.sync_review_head", sync_review_head)
+
+    refused = _stage5_conflict_gate(flow.context())
+
+    assert refused is not None and refused.status == StageStatus.FAILED
+    assert origin_at_merge == [deferred]
+    assert flow.pushes() == [deferred]
+
+
+def test_a_non_ledger_commit_ahead_raises_and_is_never_pushed(flow):
+    (flow.work / "src" / "app.py").write_text("x = 2\n", encoding="utf-8")
+    _git(flow.work, "commit", "-q", "-am", "unreviewed change")
+    flow.defer_rows("stage 4 exit")
+    context = flow.context()
+
+    with pytest.raises(CalibrationSyncError):
+        sync_execution_ref(context)
+    assert ledger_commit.push_deferred_ledger_commits(context) is False
+
+    assert flow.pushes() == []
+    assert flow.origin_tip() == flow.approved
+
+
+@pytest.mark.parametrize("context_kwargs", [{"dry_run": True}, {"skip_push": True}], ids=["dry-run", "skip-push"])
+def test_dry_run_and_skip_push_push_nothing(flow, context_kwargs):
+    flow.defer_rows("stage 4 exit")
+
+    assert ledger_commit.push_deferred_ledger_commits(flow.context(**context_kwargs)) is False
+
+    assert flow.pushes() == []
+    assert flow.origin_tip() == flow.approved
+
+
+def test_the_standalone_review_command_pushes_the_deferred_rows(flow, monkeypatch):
+    def review_loop(context, **_kw):
+        append_row(flow.work, {"execution_id": "E-terminal"})
+        ledger_commit._commit_pending_ledger_rows(context, 1, push=False)
+        return {"consensus": {"status": "approved"}}
+
+    monkeypatch.setattr("sandbox_executor.flow.review.cli.run_review_loop", review_loop)
+
+    run_review_loop_cli(SimpleNamespace(target_worktree=str(flow.work), target=EXEC_TARGET, json=True))
+
+    assert flow.pushes() == [flow.local_tip()]
+    assert flow.origin_tip() == flow.local_tip() != flow.approved

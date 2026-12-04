@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 from collections.abc import Mapping
 from types import MappingProxyType
 
@@ -149,7 +150,15 @@ def _eval_budgets_describe_unlimited_and_zero(_task: BenchmarkTask) -> str:
         ENV_STAGE_BUDGET_MINUTES["plan"]: "0",
         ENV_TURN_STALL: "0",
     }
-    return describe_budgets(load_budgets(env))[0]
+    # why: the synthetic env deliberately trips load_budgets' warnings; keep them off benchmark output.
+    budgets_logger = logging.getLogger("sandbox_executor.budgets")
+    was_disabled = budgets_logger.disabled
+    budgets_logger.disabled = True
+    try:
+        budgets = load_budgets(env)
+    finally:
+        budgets_logger.disabled = was_disabled
+    return describe_budgets(budgets)[0]
 
 
 def _eval_intent_scope_shape_violations(_task: BenchmarkTask) -> str:

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import stat
 from pathlib import Path
 from types import SimpleNamespace
@@ -182,10 +183,8 @@ def test_stage5_returning_without_publishing_pushes_the_deferred_rows(flow, monk
     append_row(flow.work, {"execution_id": "E-before-stage-5"})
     stage5_exit(monkeypatch)
 
-    try:
+    with contextlib.suppress(RuntimeError):
         run_calibrate_stage(flow.context())
-    except RuntimeError:
-        pass
 
     assert flow.pushes() == [flow.local_tip()]
     assert flow.origin_tip() == flow.local_tip() != flow.approved

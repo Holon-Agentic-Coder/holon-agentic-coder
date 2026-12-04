@@ -8,6 +8,7 @@ from typing import Any
 
 import pytest
 from sandbox_executor.entrypoint import executor
+from sandbox_executor.entrypoint.executor import seams
 from sandbox_executor.ledger import read_merged_rows
 
 from tests.executor_fixtures import _cuts_branch, _run_executor_main, _validate_stub
@@ -116,10 +117,10 @@ def test_main_reads_the_newest_matching_plan_row(tmp_path, monkeypatch: pytest.M
 
     repo = str(tmp_path / "repo")
     monkeypatch.setenv("HOLON_TARGET_WORKTREE", repo)
-    monkeypatch.setattr(executor, "workspace_mounted", lambda *_a, **_kw: True)
-    monkeypatch.setattr(executor, "run_cmd", side_effect)
-    monkeypatch.setattr(executor, "get_runner", lambda *_a, **_kw: runner)
-    monkeypatch.setattr(executor, "validate_mounted_workspace", _validate_stub)
+    monkeypatch.setattr(seams, "workspace_mounted", lambda *_a, **_kw: True)
+    monkeypatch.setattr(seams, "run_cmd", side_effect)
+    monkeypatch.setattr(seams, "get_runner", lambda *_a, **_kw: runner)
+    monkeypatch.setattr(seams, "validate_mounted_workspace", _validate_stub)
     monkeypatch.setattr(sys, "argv", ["executor.py", "I-456/P-123/_", "claude-agent", "claude-opus-5-5"])
     executor.main()
     rows = read_merged_rows(os.path.join(repo, "holon-knowledge/ledger/executions.jsonl"))
@@ -142,10 +143,10 @@ def test_main_corrupt_recorded_decision_exits_without_a_row(tmp_path, capsys, mo
 
     repo = str(tmp_path / "repo")
     monkeypatch.setenv("HOLON_TARGET_WORKTREE", repo)
-    monkeypatch.setattr(executor, "workspace_mounted", lambda *_a, **_kw: True)
-    monkeypatch.setattr(executor, "run_cmd", side_effect)
-    monkeypatch.setattr(executor, "get_runner", lambda *_a, **_kw: runner)
-    monkeypatch.setattr(executor, "validate_mounted_workspace", _validate_stub)
+    monkeypatch.setattr(seams, "workspace_mounted", lambda *_a, **_kw: True)
+    monkeypatch.setattr(seams, "run_cmd", side_effect)
+    monkeypatch.setattr(seams, "get_runner", lambda *_a, **_kw: runner)
+    monkeypatch.setattr(seams, "validate_mounted_workspace", _validate_stub)
     monkeypatch.setattr(sys, "argv", ["executor.py", "I-456/P-123/_", "claude-agent", "claude-opus-5-5"])
     with pytest.raises(SystemExit) as exc_info:
         executor.main()

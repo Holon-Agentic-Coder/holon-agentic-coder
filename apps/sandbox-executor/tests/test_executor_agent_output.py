@@ -66,11 +66,11 @@ def _run_executor(
     env: dict[str, str] | None = None,
 ) -> None:
     runner = _FakeRunner()
-    monkeypatch.setattr("sandbox_executor.entrypoint.executor.run_cmd", run_cmd)
-    monkeypatch.setattr("sandbox_executor.entrypoint.executor.get_runner", lambda *_args, **_kwargs: runner)
-    monkeypatch.setattr("sandbox_executor.entrypoint.executor.validate_mounted_workspace", _validate_stub)
+    monkeypatch.setattr("sandbox_executor.entrypoint.executor.seams.run_cmd", run_cmd)
+    monkeypatch.setattr("sandbox_executor.entrypoint.executor.seams.get_runner", lambda *_args, **_kwargs: runner)
+    monkeypatch.setattr("sandbox_executor.entrypoint.executor.seams.validate_mounted_workspace", _validate_stub)
     monkeypatch.setattr(
-        "sandbox_executor.entrypoint.executor.get_workspace_dir", lambda *_args, **_kwargs: str(tmp_path)
+        "sandbox_executor.entrypoint.executor.seams.get_workspace_dir", lambda *_args, **_kwargs: str(tmp_path)
     )
     monkeypatch.setenv("HOLON_TARGET_WORKTREE", str(tmp_path))
     for key, value in (env or {}).items():
@@ -234,7 +234,7 @@ def test_agent_output_logging_failure_fault_tolerance(monkeypatch: pytest.Monkey
     def failing_prepare(*_args: object, **_kwargs: object) -> object:
         raise RuntimeError("Disk failure")
 
-    monkeypatch.setattr("sandbox_executor.entrypoint.executor.prepare_agent_output_block", failing_prepare)
+    monkeypatch.setattr("sandbox_executor.entrypoint.executor.seams.prepare_agent_output_block", failing_prepare)
     _run_executor(monkeypatch, tmp_path, _agent_capture_side_effect("Failure output", "Error details"))
 
     entry = read_merged_rows(str(tmp_path / "holon-knowledge/ledger/executions.jsonl"))[0]

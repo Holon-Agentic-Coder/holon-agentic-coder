@@ -590,6 +590,22 @@ def test_other_runners_never_emit_claude_bypass(claude_env: pytest.MonkeyPatch, 
     assert not set(CLAUDE_BYPASS) & set(cmd)
 
 
+def test_antigravity_probe_cmd_is_plain_text_and_turn_cmds_stream_json(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("HOLON_AGENT_EFFORT", "medium")
+    runner = AntigravityAgentRunner()
+    monkeypatch.setattr(runner, "validate", lambda: None)
+    assert "--output-format" not in runner.compose_cmd("m", "probe")
+    assert runner.build_cmd("m", None, None, "turn")[-4:] == ["--output-format", "stream-json", "-p", "turn"]
+
+
+def test_antigravity_preflight_probe_argv_requests_plain_text_reply() -> None:
+    from sandbox_executor.preflight import build_probe_docker_cmd
+
+    cmd, _ = build_probe_docker_cmd("antigravity-agent", "m", "image", "probe", [])
+    assert "agy" in cmd
+    assert "stream-json" not in cmd
+
+
 def test_real_registered_runners_build_command_contract(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("HOLON_AGENT_SETTINGS", raising=False)
     for runner in runners.values():
@@ -834,7 +850,7 @@ def test_antigravity_compose_cmd_gates_effort_by_capability(
     )
     monkeypatch.setattr(antigravity_runner, "_DISCOVERY_CACHE", [discovered])
     monkeypatch.setenv("HOLON_AGENT_EFFORT", effort)
-    cmd = AntigravityAgentRunner().compose_cmd(model_name, "hello")
+    cmd = AntigravityAgentRunner().compose_cmd(model_name, "hello", stream_json=True)
     assert cmd[-4:] == ["--output-format", "stream-json", "-p", "hello"]
     if expect_effort:
         idx = cmd.index("--effort")

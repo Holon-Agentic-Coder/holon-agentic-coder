@@ -489,7 +489,7 @@ class AntigravityAgentRunner(StandardAgentRunner):
             **kwargs,
         )
 
-    def compose_cmd(self, model_name: str, full_prompt: str) -> list[str]:
+    def compose_cmd(self, model_name: str, full_prompt: str, *, stream_json: bool = False) -> list[str]:
         # why: read at call time so a changed environment takes effect without re-import.
         prefix = list(self.prefix)
         suffix = list(self.suffix)
@@ -498,7 +498,10 @@ class AntigravityAgentRunner(StandardAgentRunner):
         effort = os.getenv("HOLON_AGENT_EFFORT", "medium")
         if antigravity_supports_effort(model_name, effort):
             suffix.extend(["--effort", effort])
-        suffix.extend(["--output-format", "stream-json", "-p"])
+        # why: the host pre-flight probe runs the default argv outside run_turn and expects a plain-text reply.
+        if stream_json:
+            suffix.extend(["--output-format", "stream-json"])
+        suffix.append("-p")
 
         cmd = [self.binary_name, *prefix, self.model_flag, model_name, *suffix]
         self._append_env_mappings(cmd)
@@ -515,8 +518,8 @@ class AntigravityAgentRunner(StandardAgentRunner):
         self.validate()
         if prompt_file:
             _sync_prompt_file(prompt_file, full_prompt)
-            return self.compose_cmd(model_name, f"@{prompt_file}")
-        return self.compose_cmd(model_name, full_prompt)
+            return self.compose_cmd(model_name, f"@{prompt_file}", stream_json=True)
+        return self.compose_cmd(model_name, full_prompt, stream_json=True)
 
 
 class PiAgentRunner(StandardAgentRunner):

@@ -611,6 +611,11 @@ class TestFormatCalibrationReport:
         from sandbox_executor.calibration_format import _run_prettier
 
         calls: list[tuple[tuple, dict]] = []
+        monkeypatch.setenv("HOME", str(tmp_path / "empty-home"))
+        monkeypatch.setattr(
+            "sandbox_executor.calibration_format.shutil.which",
+            lambda name: "/usr/bin/npx" if name == "npx" else None,
+        )
         monkeypatch.setattr("sandbox_executor.calibration_format.subprocess.run", lambda *a, **k: calls.append((a, k)))
         _run_prettier("--check", _REPORT_REL, str(tmp_path))
 
@@ -642,7 +647,11 @@ class TestFormatCalibrationReport:
     )
     def test_guard_fails_closed(self, tmp_path, monkeypatch, fake, which, reason):
         self._write_report(tmp_path)
-        monkeypatch.setattr("sandbox_executor.calibration_format.shutil.which", lambda *_a, **_k: which)
+        monkeypatch.setenv("HOME", str(tmp_path / "empty-home"))
+        monkeypatch.setattr(
+            "sandbox_executor.calibration_format.shutil.which",
+            lambda name: which if name == "npx" else None,
+        )
         monkeypatch.setattr("sandbox_executor.calibration_format._run_prettier", fake())
         with pytest.raises(CalibrationFormatError) as excinfo:
             format_calibration_report(_REPORT_REL, str(tmp_path))

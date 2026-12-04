@@ -5,7 +5,6 @@ import subprocess
 from pathlib import Path
 
 import pytest
-
 from sandbox_executor import calibration_format
 from sandbox_executor.calibration_format import (
     LINT_DOCS_PRETTIER,

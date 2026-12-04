@@ -174,11 +174,8 @@ def render_exports(mapping: Mapping[str, list[str]]) -> str:
 def build_export_map(
     package_dir: Path = FLOW_DIR, package_name: str = FLOW_PACKAGE, extras: Mapping[str, str] = EXTRA_EXPORTS
 ) -> str:
-    return render_exports(merge_exports(derive_exports(package_dir, package_name, extras), extras))
-
-
-def _artifact_is_current(artifact: Path, rendered: str) -> bool:
-    return artifact.is_file() and artifact.read_bytes() == rendered.encode("utf-8")
+    derived = derive_exports(package_dir, package_name, extras)
+    return render_exports(merge_exports(derived, extras))
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -192,7 +189,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.write:
         artifact.write_text(rendered, encoding="utf-8")
         return 0
-    if _artifact_is_current(artifact, rendered):
+    if artifact.is_file() and artifact.read_bytes() == rendered.encode("utf-8"):
         return 0
     print(f"{artifact} is out of date with the flow modules; run: {WRITE_COMMAND}", file=sys.stderr)
     return 1

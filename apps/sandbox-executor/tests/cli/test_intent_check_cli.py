@@ -168,13 +168,13 @@ def test_harness_reference_in_goal_exits_two_without_echoing_it(
 
 
 @pytest.mark.parametrize("as_json", [False, True])
-def test_cli_reports_flow_lazy_exports_companion_and_exits_one(
+def test_cli_reports_workflow_readme_companion_and_exits_one(
     repo: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str], as_json: bool
 ) -> None:
-    companion = "apps/sandbox-executor/src/sandbox_executor/flow/lazy_exports.py"
+    companion = ".github/workflows/README.md"
     (repo / companion).parent.mkdir(parents=True, exist_ok=True)
-    (repo / companion).write_text("EXPORTS = {}\n", encoding="utf-8")
-    intent = _intent_file(tmp_path, ["apps/sandbox-executor/src/sandbox_executor/flow/new_stage.py (new)"])
+    (repo / companion).write_text("# workflows\n", encoding="utf-8")
+    intent = _intent_file(tmp_path, [".github/workflows/release.yml (new)"])
     argv = ["intent-check", intent, "--target-worktree", str(repo), *(["--json"] if as_json else [])]
     assert _run(argv) == 1
     out = capsys.readouterr().out
@@ -183,12 +183,30 @@ def test_cli_reports_flow_lazy_exports_companion_and_exits_one(
         assert payload["proposed"] == [
             {
                 "path": companion,
-                "reason": "flow package lazy-export map",
-                "source": "apps/sandbox-executor/src/sandbox_executor/flow/new_stage.py",
+                "reason": "GitHub workflow index README",
+                "source": ".github/workflows/release.yml",
             }
         ]
     else:
-        assert f"{companion} (flow package lazy-export map;" in out
+        assert f"{companion} (GitHub workflow index README;" in out
+
+
+@pytest.mark.parametrize("as_json", [False, True])
+def test_cli_flow_module_scope_needs_no_lazy_export_companion(
+    repo: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str], as_json: bool
+) -> None:
+    loader = "apps/sandbox-executor/src/sandbox_executor/flow/lazy_exports.py"
+    (repo / loader).parent.mkdir(parents=True, exist_ok=True)
+    (repo / loader).write_text("EXPORTS = {}\n", encoding="utf-8")
+    (repo / loader).with_name("lazy_exports.json").write_text("{}\n", encoding="utf-8")
+    intent = _intent_file(tmp_path, ["apps/sandbox-executor/src/sandbox_executor/flow/new_stage.py (new)"])
+    argv = ["intent-check", intent, "--target-worktree", str(repo), *(["--json"] if as_json else [])]
+    assert _run(argv) == 0
+    out = capsys.readouterr().out
+    if as_json:
+        assert json.loads(out)["proposed"] == []
+    else:
+        assert "lazy_exports" not in out
 
 
 @pytest.mark.parametrize("as_json", [False, True])

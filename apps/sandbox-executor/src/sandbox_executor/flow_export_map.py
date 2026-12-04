@@ -13,8 +13,7 @@ ARTIFACT_NAME = "lazy_exports.json"
 LOADER_MODULE = "lazy_exports"
 WRITE_COMMAND = "uv run python -m sandbox_executor.flow_export_map --write"
 
-# why: these names cannot be derived (underscored, imported by their owner, or defined in two modules) yet callers
-# reach them through the package, so their owner is pinned here
+# why: underscored, owner-imported or twice-defined names cannot be derived yet callers reach them via the package
 EXTRA_EXPORTS: dict[str, str] = {
     "sandbox_executor.entrypoint.planner": "parse_metrics",
     "sandbox_executor.flow.calibrate_rebuild": "is_calibration_commit is_calibration_path",

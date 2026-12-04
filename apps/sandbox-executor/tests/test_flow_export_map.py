@@ -1,5 +1,23 @@
 from __future__ import annotations
 
+import importlib
+import json
+import shutil
+from pathlib import Path
+
+import pytest
+import sandbox_executor.flow as flow
+import sandbox_executor.flow_export_map as export_map
+from sandbox_executor.flow.lazy_exports import LAZY_EXPORTS
+from sandbox_executor.flow_export_map import (
+    ARTIFACT_NAME,
+    FLOW_DIR,
+    WRITE_COMMAND,
+    ExportMapError,
+    build_export_map,
+    main,
+)
+
 TABLE_BEFORE_DERIVATION: dict[str, str] = {
     "sandbox_executor.entrypoint.planner": "parse_metrics",
     "sandbox_executor.flow.admission": (
@@ -309,3 +327,94 @@ TABLE_BEFORE_DERIVATION: dict[str, str] = {
     "sandbox_executor.redaction": "redact_agent_secrets",
     "sandbox_executor.review_report": "build_pr_review_consensus_report",
 }
+
+
+def _write_fake_package(root: Path) -> Path:
+    package = root / "fakepkg"
+    (package / "sub").mkdir(parents=True)
+    (package / "__init__.py").write_text("", encoding="utf-8")
+    (package / "sub" / "__init__.py").write_text("", encoding="utf-8")
+    (package / "sub" / "leaf.py").write_text("def leaf_step():\n    pass\n", encoding="utf-8")
+    (package / "engine.py").write_text(
+        "from os import getcwd\n\nLIMIT = 3\n\n\ndef run():\n    pass\n\n\nclass Engine:\n    pass\n\n\n"
+        "def _private():\n    pass\n\n\ndef sub():\n    pass\n",
+        encoding="utf-8",
+    )
+    return package
+
+
+def test_the_committed_map_matches_the_flow_sources():
+    committed = (FLOW_DIR / ARTIFACT_NAME).read_bytes().decode("utf-8")
+    assert build_export_map() == committed, f"flow/{ARTIFACT_NAME} is stale; run: {WRITE_COMMAND}"
+
+
+def test_a_function_added_without_regenerating_is_drift(tmp_path):
+    package = _write_fake_package(tmp_path)
+    artifact = tmp_path / ARTIFACT_NAME
+    artifact.write_text(build_export_map(package, "fakepkg", extras={}), encoding="utf-8")
+    assert build_export_map(package, "fakepkg", extras={}) == artifact.read_text(encoding="utf-8")
+    assert json.loads(artifact.read_text(encoding="utf-8")) == {
+        "fakepkg.engine": ["Engine", "LIMIT", "run"],
+        "fakepkg.sub.leaf": ["leaf_step"],
+    }
+
+    engine = package / "engine.py"
+    engine.write_text(engine.read_text(encoding="utf-8") + "\n\ndef added():\n    pass\n", encoding="utf-8")
+    regenerated = build_export_map(package, "fakepkg", extras={})
+    assert regenerated != artifact.read_text(encoding="utf-8")
+    assert '"added"' in regenerated
+
+
+def test_check_passes_on_the_committed_map():
+    assert main(["--check"]) == 0
+
+
+def test_check_reports_a_stale_map_with_the_write_command(tmp_path, monkeypatch, capsys):
+    stale_flow = tmp_path / "flow"
+    shutil.copytree(FLOW_DIR, stale_flow, ignore=shutil.ignore_patterns("__pycache__"))
+    (stale_flow / ARTIFACT_NAME).write_text("{}\n", encoding="utf-8")
+    monkeypatch.setattr(export_map, "FLOW_DIR", stale_flow)
+    assert main(["--check"]) == 1
+    assert WRITE_COMMAND in capsys.readouterr().err
+
+
+def test_check_reports_a_missing_map(tmp_path, monkeypatch):
+    missing_flow = tmp_path / "flow"
+    shutil.copytree(FLOW_DIR, missing_flow, ignore=shutil.ignore_patterns("__pycache__", ARTIFACT_NAME))
+    monkeypatch.setattr(export_map, "FLOW_DIR", missing_flow)
+    assert main(["--check"]) == 1
+
+
+def test_a_name_defined_in_two_modules_fails_unless_pinned(tmp_path):
+    package = _write_fake_package(tmp_path)
+    (package / "other.py").write_text("def run():\n    pass\n", encoding="utf-8")
+    with pytest.raises(ExportMapError, match=r"run is defined in fakepkg\.engine and fakepkg\.other"):
+        build_export_map(package, "fakepkg", extras={})
+
+    pinned = json.loads(build_export_map(package, "fakepkg", extras={"fakepkg.other": "run"}))
+    assert pinned["fakepkg.other"] == ["run"]
+    assert "run" not in pinned["fakepkg.engine"]
+
+
+def test_rendering_is_deterministic(tmp_path):
+    package = _write_fake_package(tmp_path)
+    first = build_export_map(package, "fakepkg", extras={"fakepkg.engine": "_private"})
+    assert first == build_export_map(package, "fakepkg", extras={"fakepkg.engine": "_private"})
+    assert first.endswith("}\n") and not first.endswith("\n\n")
+    assert first.splitlines()[1] == '  "fakepkg.engine": ['
+    mapping = json.loads(first)
+    assert list(mapping) == sorted(mapping)
+    assert all(names == sorted(names) for names in mapping.values())
+
+
+@pytest.mark.parametrize("owner", sorted(TABLE_BEFORE_DERIVATION))
+def test_every_name_of_the_old_table_resolves_to_the_same_owner(owner):
+    owner_module = importlib.import_module(owner)
+    for name in TABLE_BEFORE_DERIVATION[owner].split():
+        assert name in LAZY_EXPORTS[owner]
+        assert getattr(flow, name) is getattr(owner_module, name)
+
+
+def test_the_package_exports_a_superset_of_the_old_table():
+    old_names = {name for names in TABLE_BEFORE_DERIVATION.values() for name in names.split()}
+    assert set(flow.__all__) >= old_names | {"admission_lock", "worktree_checkpoints"}

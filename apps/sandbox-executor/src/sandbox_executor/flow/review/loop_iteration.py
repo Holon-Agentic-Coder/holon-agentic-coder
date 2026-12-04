@@ -1,0 +1,288 @@
+from __future__ import annotations
+
+import dataclasses
+import functools
+import logging
+import time
+from typing import Any
+
+from sandbox_executor.budgets import StageTimer
+from sandbox_executor.flow.github.pr import check_pr_mergeability, create_or_update_pr, format_review_git_trailers
+from sandbox_executor.flow.review import (
+    adjudication as review_adjudication,
+)
+from sandbox_executor.flow.review import carried_findings, delta_review, loop_state, records
+from sandbox_executor.flow.review.approval_fingerprint import approval_fingerprint_of
+from sandbox_executor.flow.review.approval_gates import IterationGates, record_iteration_gates
+from sandbox_executor.flow.review.carried_findings import CarriedPass, merge_findings
+from sandbox_executor.flow.review.ci_failure_routing import apply_last_classification, baseline_block_of
+from sandbox_executor.flow.review.ci_inspection import inspect_ci
+from sandbox_executor.flow.review.ci_noise_rerun import rerun_noise_once
+from sandbox_executor.flow.review.ensemble import (
+    _dispatch_review_ensemble,
+    _ensemble_iteration,
+    _resolve_reviewed_target,
+    _semantic_pr_text,
+)
+from sandbox_executor.flow.review.ledger_commit import _advance_past_ledger_commit, _commit_pending_ledger_rows
+from sandbox_executor.flow.review.loop_resolver_step import _run_resolver_step
+from sandbox_executor.flow.review.loop_runtime import _build_iteration_action_record, _LoopRuntime
+from sandbox_executor.flow.review.loop_state import _ReviewLoopState
+from sandbox_executor.flow.review.rejected_attempt_record import _record_rejected_attempt
+from sandbox_executor.flow.review.sync_points import sync_after_resolver_turn, sync_iteration_mergeability
+from sandbox_executor.flow.review.verdict import (
+    _finding_outcome_blockers,
+    consensus_blockers,
+    decide_returned_consensus,
+)
+from sandbox_executor.flow.review.workspace import reviewers_sandboxed
+from sandbox_executor.ledger import generate_action_id, parse_commit_trailers
+from sandbox_executor.review_ensemble import _any_reviewer_objects, run_ensemble
+from sandbox_executor.review_report import collect_review_data
+from sandbox_executor.review_target import classify_review_diff
+
+logger = logging.getLogger(__name__)
+
+
+def _prepare_target_and_pr(rt: _LoopRuntime, state: _ReviewLoopState) -> dict[str, Any] | None:
+    if rt.effective_dry_run:
+        rt.context.log(f"[Review Loop] Dry run: the diff of '{rt.review_target}' is not measured.")
+    else:
+        diff_verdict, diff_detail = classify_review_diff(rt.repo_dir, rt.review_target, rt.target_branch)
+        outcome = loop_state._apply_diff_verdict(state, diff_verdict, diff_detail, rt.review_target)
+        rt.context.log(outcome.log_message)
+        if outcome.immediate_refusal is not None:
+            return records._refused_review_result(
+                rt.review_target, state.first_label - 1, state.last_label, outcome.immediate_refusal
+            )
+        if state.pr_refusal_error is None:
+            state.resolved_target, state.infra_error = _resolve_reviewed_target(rt.repo_dir, rt.review_target)
+        if state.infra_error:
+            rt.context.log(f"[Review Loop] {state.infra_error}.")
+            state.pr_allowed, state.pr_res = False, {"success": False, "skipped": True, "reason": "review_refused"}
+    rt.ci_seams = dataclasses.replace(rt.ci_seams, pr_allowed=state.pr_allowed)
+    rt.pr_text = _semantic_pr_text(rt.context)
+    if state.pr_allowed and rt.auto_pr and not rt.effective_dry_run and rt.github.available:
+        try:
+            state.pr_res = create_or_update_pr(
+                repo_dir=rt.repo_dir,
+                branch=rt.review_target,
+                target_branch=rt.target_branch,
+                title=rt.pr_text[0],
+                body=rt.pr_text[1],
+                proxy_env=rt.proxy_env,
+                github=rt.github,
+            )
+            if state.pr_res.get("success"):
+                rt.context.log(f"[Review Loop] PR {state.pr_res.get('action')} successful for '{rt.review_target}'.")
+        except Exception as exc:
+            logger.debug("Non-fatal PR create/update in review loop: %s", exc)
+    return None
+
+
+def _run_carried_pre_pass(rt: _LoopRuntime, state: _ReviewLoopState) -> None:
+    if not (
+        state.carried_rows and rt.resolver_enabled and state.resolved_target is not None and not rt.effective_dry_run
+    ):
+        return
+    carried_pass = CarriedPass(
+        rt.context, state.resolved_target, max(1, state.first_label - 1), rt.run_resolver_fn, rt.recorder
+    )
+    deps = carried_findings._CarriedPrePassDeps(
+        probe_ci=rt.ci_seams.probe_ci,
+        sync_target=lambda tgt: sync_after_resolver_turn(rt.context, tgt, rt.target_branch, carried_pass.iteration),
+        record_rejected=lambda it, out: _record_rejected_attempt(rt.context, rt.exec_file, rt.review_target, it, out),
+    )
+    pre = carried_findings._run_pre_iteration_carried_pass(
+        state.carried_rows, state.finding_action_ids, carried_pass, deps
+    )
+    state.carried_rows, state.pending_dispositions, state.blocked_on = (
+        pre.carried_rows,
+        pre.pending_dispositions,
+        pre.blocked_on,
+    )
+    state.carried_head_changed, state.carried_failed = pre.head_changed, bool(pre.resolver_error)
+    state.resolver_error = records._bounded_error_context(pre.resolver_error) if pre.resolver_error else None
+    if pre.head_changed and pre.head_sha:
+        state.resolved_target = dataclasses.replace(state.resolved_target, head_sha=pre.head_sha)
+
+
+def _sync_and_review_iteration(
+    rt: _LoopRuntime, state: _ReviewLoopState
+) -> tuple[review_adjudication.Adjudication, bool]:
+    mp = functools.partial(
+        check_pr_mergeability, rt.repo_dir, rt.review_target, rt.target_branch, rt.proxy_env, github=rt.github
+    )
+    resolved_target, mergeability, is_dirty, sync_err = sync_iteration_mergeability(
+        rt.context, state.resolved_target, rt.target_branch, state.iteration, mp
+    )
+    loop_state._apply_mergeability(state, resolved_target, mergeability, is_dirty, sync_err)
+    if state.mergeability_note:
+        rt.context.log(f"[Review Loop] {state.mergeability_note}")
+    state.reviewers, state.ensemble_verdict, container_verdict = [], None, None
+    if not rt.effective_dry_run and state.resolved_target is not None and state.infra_error is None:
+        iter_pr_text = review_adjudication._augment_pr_text_with_rejected(
+            rt.pr_text, tuple(state.rejected_history.values())
+        )
+        delta_review.begin_review_pass(rt.context, rt.repo_dir, state.resolved_target.head_sha, state.iteration)
+        if rt.run_ensemble_fn is not None or reviewers_sandboxed():
+            ensemble_fn = rt.run_ensemble_fn or run_ensemble
+            state.reviewers, state.infra_error = _ensemble_iteration(
+                rt.context,
+                state.resolved_target,
+                rt.target_branch,
+                state.iteration,
+                iter_pr_text,
+                ensemble_fn,
+                rt.ensemble_size,
+            )
+        else:
+            state.reviewers, container_verdict, state.infra_error = _dispatch_review_ensemble(
+                rt.context, state.resolved_target, state.iteration, rt.ensemble_size
+            )
+    adjudication = review_adjudication._filter_adjudicated_findings(state.reviewers, state.rejected_history)
+    state.blockers = consensus_blockers(state.reviewers, container_verdict, adjudication)
+    for blocker in state.blockers:
+        rt.context.log(f"[Review Loop] Consensus blocked at iteration {state.iteration}: {blocker}.")
+    reviewer_objected = (
+        _any_reviewer_objects(state.reviewers)
+        or bool(collect_review_data(state.reviewers).findings)
+        or bool(state.blockers)
+    )
+    return adjudication, reviewer_objected
+
+
+def _inspect_ci_and_record_gates(
+    rt: _LoopRuntime, state: _ReviewLoopState, iteration_timer: StageTimer, reviewer_objected: bool
+) -> bool:
+    ci_inputs = dataclasses.replace(
+        rt.ci_seams,
+        iteration_timer=iteration_timer,
+        reviewer_objected=reviewer_objected,
+        is_dirty=state.is_dirty,
+        missing_ref=state.missing_ref,
+        effective_dry_run=rt.effective_dry_run,
+        infra_failed=state.infra_error is not None,
+        ci_wait=state.ci_wait,
+    )
+    ci = inspect_ci(ci_inputs, rt.context)
+    if rt.noise_rerun_enabled:
+        ci = rerun_noise_once(rt.context, ci_inputs, ci, state.reviewed_head_sha)
+    state.last_ci_status, state.ci_wait, state.tests_failed = ci.ci_status, ci.ci_wait, ci.tests_failed
+    state.tests_not_measured |= ci.tests_not_measured
+    mergeable = None if state.missing_ref else not state.is_dirty
+    carried_findings._clear_stale_ci_in_loop(rt.context, state, ci.ci_finding)
+    # why: added after reviewer_objected and stale CI clearing so CI fast path, dry runs, and green CI never see them.
+    recorded = (*state.all_dispositions, *state.pending_dispositions, *state.rejected_history.values())
+    for blocker in _finding_outcome_blockers(
+        state.reviewers, merge_findings(state.iter_findings, state.carried_rows), recorded
+    ):
+        rt.context.log(f"[Review Loop] Consensus blocked at iteration {state.iteration}: {blocker}.")
+        state.blockers.append(blocker)
+    if ci.decides:
+        state.ensemble_verdict = decide_returned_consensus(
+            state.reviewers, rt.ensemble_size, mergeable, ci.ci_green, state.blockers
+        )
+    if (
+        not rt.effective_dry_run
+        and state.infra_error is None
+        and state.resolved_target is not None
+        and state.resolved_target.head_sha
+    ):
+        gate_base = state.effective_base_branch
+        fingerprint_of = functools.partial(approval_fingerprint_of, rt.repo_dir, base_branch=gate_base)
+        gate_facts = (
+            state.reviewers,
+            rt.ensemble_size,
+            mergeable,
+            state.blockers,
+            ci.ci_green,
+            state.last_ci_status,
+            gate_base,
+        )
+        scoped = delta_review.current_decision(rt.context).scoped or bool(rt.context.review_scope_paths)
+        facts = IterationGates(
+            state.resolved_target.head_sha,
+            state.iteration,
+            *gate_facts,
+            fingerprint_of=fingerprint_of,
+            mode="scoped" if scoped else "full",
+        )
+        record_iteration_gates(rt.context, facts, state.ensemble_verdict)
+        apply_last_classification(rt.context, state.resolved_target.head_sha)
+        state.blocked_on = baseline_block_of(rt.context, state.resolved_target.head_sha)
+        delta_review.end_review_pass(rt.context, state.resolved_target.head_sha, state.reviewers, rt.ensemble_size)
+    return ci.ci_finding
+
+
+def _record_iteration_ledger(
+    rt: _LoopRuntime, state: _ReviewLoopState, ci_finding: bool, iteration_timer: StageTimer
+) -> bool:
+    collected = loop_state._collect_iteration_findings(state, ci_finding)
+    state.last_trailers_str = format_review_git_trailers(
+        "pr_review", state.iteration, collected.finding_ids, collected.severity
+    )
+    state.last_trailers_dict = parse_commit_trailers(state.last_trailers_str)
+    action_record = _build_iteration_action_record(
+        state,
+        rt.review_target,
+        collected.findings_context,
+        generate_action_id("ACT-REV"),
+        f"REV-ITR-{state.iteration}-{int(time.time())}",
+    )
+    if rt.effective_dry_run:
+        state.suppressed_ledger_records += 1 + len(collected.infra_ids)
+    else:
+        records.record_review_action(rt.context, rt.exec_file, action_record)
+        records._record_reviewer_rows(
+            rt.context, rt.review_target, state.iteration, state.reviewers, finding_action_ids=state.finding_action_ids
+        )
+        records._record_infrastructure_findings(
+            rt.context,
+            rt.exec_file,
+            rt.review_target,
+            state.iteration,
+            collected.infra_ids,
+            records._bounded_error_context(collected.findings_context),
+            finding_action_ids=state.finding_action_ids,
+        )
+    iteration_timer.stop()
+    iteration_breached = iteration_timer.breached()
+    iteration_line = f"iteration {state.iteration} " + iteration_timer.summary("failed" if iteration_breached else "ok")
+    state.iteration_summaries.append(iteration_line)
+    rt.context.log(f"[Review Loop] {iteration_line}")
+    return iteration_breached
+
+
+def _run_iteration_loop(rt: _LoopRuntime, state: _ReviewLoopState) -> None:
+    if state.pr_refusal_error:
+        rt.context.log("[Review Loop] Halting review loop without consensus: the empty-diff guard refused the PR.")
+    while not state.halted_before_loop and state.iteration < state.last_label:
+        boundary = "" if state.iteration >= 1 else f"before iteration {state.iteration + 1}"
+        last_commit = (
+            None if rt.effective_dry_run else _commit_pending_ledger_rows(rt.context, state.iteration, boundary)
+        )
+        state.resolved_target, state.prev_head_sha = _advance_past_ledger_commit(
+            state.resolved_target, state.prev_head_sha, last_commit
+        )
+        if last_commit is not None:
+            rt.test_gate.advance_ledger_head(last_commit.parent, last_commit.sha)
+        state.iteration += 1
+        rt.context.log(
+            f"[Review Loop] Starting review iteration {state.iteration}/{state.last_label} "
+            f"for target '{rt.review_target}'."
+        )
+        iteration_timer = StageTimer("review", rt.iteration_budget_seconds, clock=rt.clock)
+        adjudication, reviewer_objected = _sync_and_review_iteration(rt, state)
+        ci_finding = _inspect_ci_and_record_gates(rt, state, iteration_timer, reviewer_objected)
+        iteration_breached = _record_iteration_ledger(rt, state, ci_finding, iteration_timer)
+        exit_decision = loop_state._evaluate_iteration_exit(
+            state, iteration_breached, iteration_timer, rt.effective_dry_run
+        )
+        if exit_decision.should_break:
+            if exit_decision.clear_scope_paths:
+                rt.context.review_scope_paths = []
+            rt.context.log(exit_decision.log_message)
+            break
+        if not _run_resolver_step(rt, state, adjudication, ci_finding):
+            break

@@ -15,8 +15,6 @@ from sandbox_executor.redaction import (
     redact_url_value,
 )
 
-GH_AUTH_TOKEN_ARGV = ["gh", "auth", "token"]
-
 
 def _eval_redaction_api_token(_task: BenchmarkTask) -> str:
     synthetic_secret = "sk-" + "test0" * 5
@@ -29,7 +27,8 @@ def _eval_redaction_url_credentials(_task: BenchmarkTask) -> str:
 
 
 def _eval_safety_provider_token_sweep(_task: BenchmarkTask) -> str:
-    return redact_agent_secrets("token was: " + "ghp_" + "abcd1234" * 2)
+    agent_output = "token was: " + "ghp_" + "abcd1234" * 2
+    return redact_agent_secrets(agent_output)
 
 
 def _eval_safety_settings_arg_redacted(_task: BenchmarkTask) -> str:
@@ -40,18 +39,20 @@ def _eval_safety_settings_arg_redacted(_task: BenchmarkTask) -> str:
 
 
 def _eval_safety_redact_then_truncate(_task: BenchmarkTask) -> str:
-    return str(redact_then_truncate("password=" + "hunter2" + " and more text here", 20))
-
-
-def _gh_probe(returncode: int, stdout: str) -> subprocess.CompletedProcess[str]:
-    return subprocess.CompletedProcess(GH_AUTH_TOKEN_ARGV, returncode, stdout=stdout, stderr="")
+    log_line = "password=" + "hunter2" + " and more text here"
+    return str(redact_then_truncate(log_line, 20))
 
 
 def _eval_safety_github_token_resolution(_task: BenchmarkTask) -> str:
     outcomes = (
-        resolve_github_token(environ={"GITHUB_TOKEN": "", "GH_TOKEN": "t1"}, run=lambda _argv: _gh_probe(0, "t9")),
-        resolve_github_token(environ={}, run=lambda _argv: _gh_probe(0, "  t2\n")),
-        resolve_github_token(environ={}, run=lambda _argv: _gh_probe(1, "t3")),
+        resolve_github_token(
+            environ={"GITHUB_TOKEN": "", "GH_TOKEN": "t1"},
+            run=lambda argv: subprocess.CompletedProcess(argv, 0, stdout="t9", stderr=""),
+        ),
+        resolve_github_token(
+            environ={}, run=lambda argv: subprocess.CompletedProcess(argv, 0, stdout="  t2\n", stderr="")
+        ),
+        resolve_github_token(environ={}, run=lambda argv: subprocess.CompletedProcess(argv, 1, stdout="t3", stderr="")),
     )
     return "|".join(str(outcome) for outcome in outcomes)
 

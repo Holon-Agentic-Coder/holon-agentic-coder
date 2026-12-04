@@ -19,19 +19,11 @@ from sandbox_executor.touch_set import TouchSet, TouchSetEntry, parse_touch_set_
 from sandbox_executor.touch_set_overlap import declared_overlap
 
 
-def _joined_flags(flags: list[bool]) -> str:
-    return ",".join(str(flag) for flag in flags)
-
-
 def _touch_set_paths(plan_markdown: str) -> str:
     parsed = parse_touch_set_section(plan_markdown)
     if parsed is None:
         return ""
     return ",".join(entry.path for entry in parsed.entries)
-
-
-def _touch_set_of(*paths: str) -> TouchSet:
-    return TouchSet(entries=tuple(TouchSetEntry(path=path) for path in paths))
 
 
 def _eval_ev_negative_high_cost(_task: BenchmarkTask) -> str:
@@ -83,14 +75,18 @@ def _eval_touch_set_ignores_prose_bullet(_task: BenchmarkTask) -> str:
 
 
 def _eval_touch_set_declared_overlap_globs(_task: BenchmarkTask) -> str:
-    own = _touch_set_of("src/pkg/", "src/app/[id]/page.tsx", "plans/P-1.md")
-    other = _touch_set_of("src/pkg/*.py", "src/app/[id]/page.tsx", "plans/P-1.md")
+    own_paths = ("src/pkg/", "src/app/[id]/page.tsx", "plans/P-1.md")
+    other_paths = ("src/pkg/*.py", "src/app/[id]/page.tsx", "plans/P-1.md")
+    own, other = (
+        TouchSet(entries=tuple(TouchSetEntry(path=path) for path in paths)) for paths in (own_paths, other_paths)
+    )
     base_files = frozenset({"src/pkg/a.py", "src/pkg/b.txt", "src/pkg/sub/c.py", "src/app/i/page.tsx"})
     return ",".join(declared_overlap(own, other, base_files))
 
 
 def _eval_plan_paths_child_intent_plan_file(_task: BenchmarkTask) -> str:
-    return plan_file_for_branch("I-1-a/P-2-CLA-CO4.5--1-child/P-3-CLA-CO4.5/E-4-CLA-CO4.5")
+    child_intent_execution_branch = "I-1-a/P-2-CLA-CO4.5--1-child/P-3-CLA-CO4.5/E-4-CLA-CO4.5"
+    return plan_file_for_branch(child_intent_execution_branch)
 
 
 def _eval_plan_paths_calibration_report_path_shapes(_task: BenchmarkTask) -> str:
@@ -100,7 +96,7 @@ def _eval_plan_paths_calibration_report_path_shapes(_task: BenchmarkTask) -> str
         "plans/docs/P-2-b_calibration.md",
         "plans/P-2-b_calibration.md",
     )
-    return _joined_flags([is_calibration_report_path(path) for path in paths])
+    return ",".join(str(is_calibration_report_path(path)) for path in paths)
 
 
 def _eval_plan_paths_row_of_execution(_task: BenchmarkTask) -> str:
@@ -110,12 +106,12 @@ def _eval_plan_paths_row_of_execution(_task: BenchmarkTask) -> str:
         {"execution_id": "E-4"},
         {"execution_id": "E-5", "plan_branch": "I-1-a/P-2-b"},
     )
-    return _joined_flags([is_row_of_execution(row, "E-4", "I-1-a/P-2-b/E-4") for row in rows])
+    return ",".join(str(is_row_of_execution(row, "E-4", "I-1-a/P-2-b/E-4")) for row in rows)
 
 
 def _eval_plan_artifact_own_files(_task: BenchmarkTask) -> str:
     paths = ("./plans/I-1-a/P-2-b.md", "./plans/I-1-a/P-2-b_calibration.md", "./plans/I-1-a/P-9-b.md")
-    return _joined_flags([is_own_plan_artifact(path, "I-1-a/P-2-b/E-3-c") for path in paths])
+    return ",".join(str(is_own_plan_artifact(path, "I-1-a/P-2-b/E-3-c")) for path in paths)
 
 
 def _eval_decomposition_sub_intents_skip_placeholders(_task: BenchmarkTask) -> str:
@@ -166,7 +162,8 @@ def _eval_intent_scope_shape_violations(_task: BenchmarkTask) -> str:
 
 
 def _eval_intent_assumptions_required(_task: BenchmarkTask) -> str:
-    return "||".join(assumption_violations({"goal": "x"}))
+    intent_without_assumptions = {"goal": "x"}
+    return "||".join(assumption_violations(intent_without_assumptions))
 
 
 PLANNING_HANDLERS: Mapping[str, TaskHandler] = MappingProxyType(

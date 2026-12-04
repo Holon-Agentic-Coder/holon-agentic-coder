@@ -158,6 +158,9 @@ class _FakeRunner:
     def get_version(self):
         return "1.0.0"
 
+    def validate(self):
+        return None
+
     def build_cmd(self, model, plan_file, intent_file, prompt):
         self.build_cmd_calls.append((model, plan_file, intent_file, prompt))
         return ["agy", prompt]

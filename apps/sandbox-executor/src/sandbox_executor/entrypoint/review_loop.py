@@ -14,6 +14,8 @@ from typing import Any
 from sandbox_executor.agent_defaults import FALLBACK_AGENT, default_model_for
 from sandbox_executor.agent_runner import get_runner, get_workspace_dir
 from sandbox_executor.budgets import load_budgets
+from sandbox_executor.entrypoint import review_loop_commit as _commit
+from sandbox_executor.entrypoint import review_loop_prompt as _prompt
 from sandbox_executor.entrypoint.rejected_attempt import (
     clear_rejected_attempts,
     load_rejected_attempt,
@@ -23,32 +25,16 @@ from sandbox_executor.entrypoint.rejected_attempt import (
 from sandbox_executor.entrypoint.resolver_test_failure import diagnose_resolver_failure
 from sandbox_executor.entrypoint.review_failure_detail import clear_full_output, with_short_summary
 from sandbox_executor.entrypoint.review_loop_args import build_parser
-from sandbox_executor.entrypoint.review_loop_prompt import (
-    _build_resolver_prompt as _build_resolver_prompt,
+from sandbox_executor.entrypoint.review_loop_commit import (
+    _RESOLVER_PATHSPEC,
+    CommitCallbacks,
+    CommitOptions,
+    _intent_row,
 )
 from sandbox_executor.entrypoint.review_loop_prompt import (
-    _load_resolver_findings as _load_resolver_findings,
-)
-from sandbox_executor.entrypoint.review_loop_prompt import (
-    _load_resolver_touch_set as _load_resolver_touch_set,
-)
-from sandbox_executor.entrypoint.review_loop_prompt import (
-    _parse_finding_row as _parse_finding_row,
-)
-from sandbox_executor.entrypoint.review_loop_prompt import (
-    _parse_positive_int as _parse_positive_int,
-)
-from sandbox_executor.entrypoint.review_loop_prompt import (
-    _parse_reviewers as _parse_reviewers,
-)
-from sandbox_executor.entrypoint.review_loop_prompt import (
-    _parse_touch_set as _parse_touch_set,
-)
-from sandbox_executor.entrypoint.review_loop_prompt import (
-    _read_json_payload as _read_json_payload,
-)
-from sandbox_executor.entrypoint.review_loop_prompt import (
-    _touch_set_prompt_section as _touch_set_prompt_section,
+    _build_resolver_prompt,
+    _load_resolver_findings,
+    _load_resolver_touch_set,
 )
 from sandbox_executor.entrypoint.review_markdown_gate import run_markdown_gate
 from sandbox_executor.entrypoint.review_verification import (
@@ -56,22 +42,14 @@ from sandbox_executor.entrypoint.review_verification import (
     verification_error,
 )
 from sandbox_executor.entrypoint.uv_lock import LockfileMismatchError, check_lockfile, frozen_env
-from sandbox_executor.execution_notes_format import format_own_execution_notes, resolver_stage_pathspec
 from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.review.delta_review_forwarding import load_forwarded_decision
-from sandbox_executor.flow.review.git_identity import _review_git_env
 from sandbox_executor.flow.review.loop import run_review_loop
 from sandbox_executor.flow.review.records import _bounded_error_context
 from sandbox_executor.flow.review.verdict import review_loop_approved, review_summary_lines
 from sandbox_executor.flow.stage_conflicts import check_and_resolve_stage_conflicts
 from sandbox_executor.ledger import generate_action_id, read_merged_rows, try_append_action_record
-from sandbox_executor.ledger.fragments import PENDING_EXCLUDE_PATHSPEC
-from sandbox_executor.module_budget_guard import (
-    MODULE_BUDGET_CONFIG,
-    module_budget_change_authorised,
-    refusal_message,
-    with_module_budget_flag,
-)
+from sandbox_executor.module_budget_guard import with_module_budget_flag
 from sandbox_executor.plan_artifact_format import format_own_plan_artifacts
 from sandbox_executor.plan_paths import is_row_of_plan, plan_branch_of
 from sandbox_executor.redaction import redact_agent_secrets, redact_command
@@ -90,11 +68,21 @@ from sandbox_executor.review_target import (
     is_pr_reference,
     resolve_review_target,
 )
-from sandbox_executor.touch_set import out_of_set_files
 from sandbox_executor.turns import run_turn
 from sandbox_executor.worktree_head import ReattachStatus, head_guard, reattach_branch
 
 logger = logging.getLogger("holon.entrypoint.review_loop")
+
+_FORBIDDEN_GIT_FLAGS = _commit._FORBIDDEN_GIT_FLAGS
+_SEVERITY_ORDER = _commit._SEVERITY_ORDER
+_assert_safe_git_args = _commit._assert_safe_git_args
+_resolver_commit_message = _commit._resolver_commit_message
+_read_json_payload = _prompt._read_json_payload
+_parse_positive_int = _prompt._parse_positive_int
+_parse_reviewers = _prompt._parse_reviewers
+_parse_finding_row = _prompt._parse_finding_row
+_parse_touch_set = _prompt._parse_touch_set
+_touch_set_prompt_section = _prompt._touch_set_prompt_section
 
 
 # why: git's own error messages can carry the GitHub token when a remote URL embeds it
@@ -274,20 +262,9 @@ def _prepare_workspace(repo_dir: str, raw: str) -> ReviewTarget:
     return _validate_mounted_workspace(repo_dir, target)
 
 
-_FORBIDDEN_GIT_FLAGS = frozenset({"--force", "-f", "--force-with-lease", "--amend", "rebase"})
-_SEVERITY_ORDER = {"clean": 0, "nit": 1, "important": 2, "critical": 3}
-# why: the host loop's uncommitted ledger rows in the shared worktree stay out of the resolver commit
-_RESOLVER_PATHSPEC = ["--", ".", ":(exclude)holon-knowledge/ledger/executions.jsonl", PENDING_EXCLUDE_PATHSPEC]
 # why: the host owns the canonical ledger and records a --result-file pass from that file, so writing it would duplicate
 _SCRATCH_LEDGER = "/tmp/holon-review-executions.jsonl"
 _PLANS_LEDGER_REL = "holon-knowledge/ledger/plans.jsonl"
-
-
-def _assert_safe_git_args(args: list[str]) -> None:
-    for token in args:
-        clean = token.strip()
-        if clean in _FORBIDDEN_GIT_FLAGS or clean.startswith("--force"):
-            raise ValueError(f"Forbidden history-rewriting or force-push git argument: {clean}")
 
 
 def _verify_before_push(repo_dir: str, iteration: int | None = None) -> tuple[bool, bool, str | None]:
@@ -366,78 +343,27 @@ def _turn_failure_label(code: int, output: str) -> str:
     return f"{label}: usage limit reached" if _USAGE_LIMIT.search(output) else label
 
 
-@dataclasses.dataclass(frozen=True)
-class CommitOptions:
-    dry_run: bool = False
-    pre_resolver_head: str | None = None
-    intent_data: dict[str, Any] = dataclasses.field(default_factory=dict)
-    touch_set: tuple[str, ...] = ()
+def _commit_callbacks() -> CommitCallbacks:
+    return CommitCallbacks(
+        run_cmd=run_cmd,
+        verify_before_push=_verify_before_push,
+        checked=_checked,
+        format_own_plan_artifacts=format_own_plan_artifacts,
+        restore_budget_config=_restore_budget_config,
+        log_stderr=_log_stderr,
+    )
 
 
 def _worktree_changed_paths(repo_dir: str) -> list[str] | None:
-    status_proc = run_cmd(
-        ["git", "status", "--porcelain", "-z", "--untracked-files=all", *_RESOLVER_PATHSPEC],
-        cwd=repo_dir,
-        check=False,
-    )
-    if status_proc.returncode != 0:
-        return None
-    raw = status_proc.stdout or ""
-    if not raw:
-        return []
-    tokens = raw.split("\0")
-    paths: list[str] = []
-    idx = 0
-    while idx < len(tokens):
-        token = tokens[idx]
-        idx += 1
-        if len(token) <= 3:
-            continue
-        status = token[:2]
-        paths.append(token[3:])
-        if ("R" in status or "C" in status) and idx < len(tokens):
-            if tokens[idx]:
-                paths.append(tokens[idx])
-            idx += 1
-    return list(dict.fromkeys(paths))
+    return _commit._worktree_changed_paths(repo_dir, run_cmd)
 
 
 def _touch_set_commit_refusal(repo_dir: str, touch_set: Any) -> str | None:
-    declared = _parse_touch_set(touch_set)
-    if declared is None:
-        return None
-    changed = _worktree_changed_paths(repo_dir)
-    if changed is None:
-        return "touch_set_violation: failed to inspect worktree changes via git status"
-    violating = sorted(dict.fromkeys(out_of_set_files(declared, changed)))
-    if not violating:
-        return None
-    return (
-        f"touch_set_violation: resolver modified {len(violating)} file(s) outside the plan's touch set: "
-        f"{', '.join(violating)}"
-    )
-
-
-def _resolver_commit_message(iteration: int, applied_items: list[FindingDisposition]) -> str:
-    ids_csv = ", ".join(d.id for d in applied_items) or f"ITER-{iteration}"
-    severities = [d.severity for d in applied_items] or ["nit"]
-    worst = max(severities, key=lambda s: _SEVERITY_ORDER.get(s, 1))
-    return (
-        f"fix(review): resolve findings {ids_csv} (iteration {iteration})\n\n"
-        "Action-Origin: pr_review\n"
-        f"Review-Iteration: {iteration}\n"
-        f"Review-Finding-Ids: {ids_csv}\n"
-        f"Review-Severity: {worst}\n"
-    )
+    return _commit._touch_set_commit_refusal(repo_dir, touch_set, run_cmd)
 
 
 def _reset_to_pre_resolver_head(repo_dir: str, pre_resolver_head: str | None) -> str:
-    current_head = (_checked(["git", "rev-parse", "HEAD"], repo_dir, "resolve").stdout or "").strip()
-    if pre_resolver_head and current_head != pre_resolver_head:
-        reset_cmd = ["git", "reset", "--soft", pre_resolver_head]
-        _assert_safe_git_args(reset_cmd)
-        run_cmd(reset_cmd, cwd=repo_dir, check=True)
-    return pre_resolver_head or current_head
+    return _commit._reset_to_pre_resolver_head(repo_dir, pre_resolver_head, _commit_callbacks())
 
 
 def _stage_and_commit_resolution(
@@ -447,20 +373,9 @@ def _stage_and_commit_resolution(
     dispositions: tuple[FindingDisposition, ...],
     applied_items: list[FindingDisposition],
 ) -> tuple[tuple[FindingDisposition, ...], str | None, str | None]:
-    stage_pathspec = resolver_stage_pathspec(head_branch, bool(applied_items), _RESOLVER_PATHSPEC)
-    run_cmd(["git", "add", "-A", *stage_pathspec], cwd=repo_dir, check=True)
-    commit_cmd = ["git", "commit", "-m", _resolver_commit_message(iteration, applied_items)]
-    _assert_safe_git_args(commit_cmd)
-    # why: the review git identity reaches only the resolver commit, never the process environment
-    commit_res = run_cmd(commit_cmd, cwd=repo_dir, env=_review_git_env(os.environ), check=False)
-    if commit_res.returncode != 0:
-        raw_err = (commit_res.stderr or commit_res.stdout or "").strip() or "git commit failed"
-        return dispositions, None, f"Resolver commit failed: {_bounded_error_context(raw_err)}"
-    new_head = (_checked(["git", "rev-parse", "HEAD"], repo_dir, "resolve").stdout or "").strip()
-    updated = tuple(
-        dataclasses.replace(d, commit_sha=new_head) if d.disposition == "applied" else d for d in dispositions
+    return _commit._stage_and_commit_resolution(
+        repo_dir, head_branch, iteration, dispositions, _commit_callbacks(), applied_items=applied_items
     )
-    return updated, new_head, None
 
 
 def _commit_resolution(
@@ -471,72 +386,12 @@ def _commit_resolution(
     options: CommitOptions | None = None,
     **kwargs: Any,
 ) -> tuple[tuple[FindingDisposition, ...], str, bool, bool, str | None]:
-    opts = options or CommitOptions()
-    pre_resolver_head: str | None = kwargs.get("pre_resolver_head", opts.pre_resolver_head)
-    touch_set = kwargs.get("touch_set", opts.touch_set)
-    initial_head = _reset_to_pre_resolver_head(repo_dir, pre_resolver_head)
-    if opts.dry_run:
-        return dispositions, initial_head, False, False, None
-
-    budget_refusal = _restore_budget_config(repo_dir, opts.intent_data)
-    # why: the flow wrote its execution notes itself, so a hygiene failure on them is repaired here instead of looping
-    own_notes_formatted = format_own_execution_notes(repo_dir, head_branch)
-    status_proc = run_cmd(["git", "status", "--porcelain", *_RESOLVER_PATHSPEC], cwd=repo_dir, check=False)
-    has_worktree_changes = bool((status_proc.stdout or "").strip())
-    applied_items = [d for d in dispositions if d.disposition == "applied"]
-
-    if (not applied_items and not own_notes_formatted) or not has_worktree_changes:
-        return dispositions, initial_head, False, False, budget_refusal
-
-    touch_refusal = _touch_set_commit_refusal(repo_dir, touch_set)
-    if touch_refusal:
-        _log_stderr(f"Resolver: {touch_refusal}")
-        return dispositions, initial_head, False, False, touch_refusal
-
-    # why: the flow wrote these files itself, so their fences are repaired here and never fail the lint that follows
-    format_own_plan_artifacts(repo_dir, head_branch)
-    lint_ok, tests_ok, verify_err = _verify_before_push(repo_dir, iteration)
-    # why: a verification failure, a missing verification tool included, never stages, commits or pushes anything
-    if not lint_ok or not tests_ok:
-        return dispositions, initial_head, lint_ok, tests_ok, verify_err
-
-    updated, new_head, commit_err = _stage_and_commit_resolution(
-        repo_dir, head_branch, iteration, dispositions, applied_items
-    )
-    return updated, new_head or initial_head, True, True, commit_err
-
-
-def _intent_row(repo_dir: str, head_branch: str) -> dict[str, Any]:
-    intent_data: dict[str, Any] = {}
-    try:
-        for d in read_merged_rows(os.path.join(repo_dir, "holon-knowledge/ledger/intents.jsonl")):
-            b = d.get("branch", "")
-            if b and (head_branch == b or head_branch.startswith(f"{b}/")):
-                intent_data = d
-    except Exception as exc:
-        logger.debug("Non-fatal error reading intents ledger: %s", exc)
-    return intent_data
+    kwargs.setdefault("callbacks", _commit_callbacks())
+    return _commit._commit_resolution(repo_dir, head_branch, iteration, dispositions, options, **kwargs)
 
 
 def _restore_budget_config(repo_dir: str, intent_data: dict[str, Any]) -> str | None:
-    if module_budget_change_authorised(intent_data):
-        return None
-    status = run_cmd(["git", "status", "--porcelain", "--", MODULE_BUDGET_CONFIG], cwd=repo_dir, check=False)
-    if not (status.stdout or "").strip():
-        return None
-    tracked = run_cmd(["git", "cat-file", "-e", f"HEAD:{MODULE_BUDGET_CONFIG}"], cwd=repo_dir, check=False)
-    if tracked.returncode == 0:
-        restore = ["git", "restore", "--source=HEAD", "--staged", "--worktree", "--", MODULE_BUDGET_CONFIG]
-        run_cmd(restore, cwd=repo_dir, check=True)
-    else:
-        run_cmd(
-            ["git", "rm", "-q", "--cached", "--ignore-unmatch", "--", MODULE_BUDGET_CONFIG], cwd=repo_dir, check=True
-        )
-        with contextlib.suppress(FileNotFoundError):
-            os.remove(os.path.join(repo_dir, MODULE_BUDGET_CONFIG))
-    refusal = refusal_message()
-    _log_stderr(f"Resolver: {refusal}")
-    return refusal
+    return _commit._restore_budget_config(repo_dir, intent_data, run_cmd, _log_stderr)
 
 
 @dataclasses.dataclass(frozen=True)

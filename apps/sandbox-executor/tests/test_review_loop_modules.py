@@ -20,6 +20,16 @@ def _proc(returncode: int = 0, stdout: str = "", stderr: str = "") -> subprocess
     return subprocess.CompletedProcess(args=["git"], returncode=returncode, stdout=stdout, stderr=stderr)
 
 
+def _callbacks(run: Any, log: Any = None) -> CommitCallbacks:
+    return CommitCallbacks(
+        run_cmd=run,
+        verify_before_push=lambda _r, _i: (True, True, None),
+        checked=lambda _a, _r, _s: _proc(0),
+        restore_budget_config=lambda _r, _i: None,
+        log_stderr=log or (lambda _m: None),
+    )
+
+
 def _applied(finding_id: str = "F1", severity: str = "important") -> FindingDisposition:
     return FindingDisposition(
         id=finding_id, severity=severity, path="a.py", line=1, summary="fix", disposition="applied"
@@ -110,21 +120,33 @@ def test_assert_safe_git_args_rejects_forbidden_flags(bad_flag: str) -> None:
 
 def test_worktree_changed_paths_and_touch_set_refusal() -> None:
     normal = _proc(0, " M a.py\0?? b.py\0")
-    assert review_loop_commit._worktree_changed_paths("/repo", lambda *a, **k: normal) == ["a.py", "b.py"]
+    assert review_loop_commit._worktree_changed_paths("/repo", callbacks=_callbacks(lambda *a, **k: normal)) == [
+        "a.py",
+        "b.py",
+    ]
     renamed = _proc(0, "R  new.py\0old.py\0C  copy.py\0src.py\0")
-    assert review_loop_commit._worktree_changed_paths("/repo", lambda *a, **k: renamed) == [
+    assert review_loop_commit._worktree_changed_paths("/repo", callbacks=_callbacks(lambda *a, **k: renamed)) == [
         "new.py",
         "old.py",
         "copy.py",
         "src.py",
     ]
     failed = _proc(1, "", "fatal")
-    assert review_loop_commit._worktree_changed_paths("/repo", lambda *a, **k: failed) is None
+    assert review_loop_commit._worktree_changed_paths("/repo", callbacks=_callbacks(lambda *a, **k: failed)) is None
 
-    assert review_loop_commit._touch_set_commit_refusal("/repo", ("a.py", "b.py"), lambda *a, **k: normal) is None
-    refusal = review_loop_commit._touch_set_commit_refusal("/repo", ("a.py",), lambda *a, **k: normal)
+    assert (
+        review_loop_commit._touch_set_commit_refusal(
+            "/repo", ("a.py", "b.py"), callbacks=_callbacks(lambda *a, **k: normal)
+        )
+        is None
+    )
+    refusal = review_loop_commit._touch_set_commit_refusal(
+        "/repo", ("a.py",), callbacks=_callbacks(lambda *a, **k: normal)
+    )
     assert refusal is not None and "b.py" in refusal
-    err_refusal = review_loop_commit._touch_set_commit_refusal("/repo", ("a.py",), lambda *a, **k: failed)
+    err_refusal = review_loop_commit._touch_set_commit_refusal(
+        "/repo", ("a.py",), callbacks=_callbacks(lambda *a, **k: failed)
+    )
     assert err_refusal is not None and "failed to inspect" in err_refusal
 
 
@@ -148,10 +170,12 @@ def test_resolver_commit_message_and_head_reset() -> None:
         run_cmd=fake_run,
         verify_before_push=lambda _r, _i: (True, True, None),
         checked=lambda _a, _r, _s: _proc(0, "abc123\n"),
+        restore_budget_config=lambda _r, _i: None,
+        log_stderr=lambda _m: None,
     )
-    assert review_loop_commit._reset_to_pre_resolver_head("/repo", "abc123", cb) == "abc123"
+    assert review_loop_commit._reset_to_pre_resolver_head("/repo", "abc123", callbacks=cb) == "abc123"
     assert calls == []
-    assert review_loop_commit._reset_to_pre_resolver_head("/repo", "def456", cb) == "def456"
+    assert review_loop_commit._reset_to_pre_resolver_head("/repo", "def456", callbacks=cb) == "def456"
     assert calls == [["git", "reset", "--soft", "def456"]]
 
 
@@ -163,9 +187,11 @@ def test_stage_and_commit_resolution_success_and_failure() -> None:
         run_cmd=run_ok,
         verify_before_push=lambda _r, _i: (True, True, None),
         checked=lambda _a, _r, _s: _proc(0, "deadbeef\n"),
+        restore_budget_config=lambda _r, _i: None,
+        log_stderr=lambda _m: None,
     )
     updated, new_head, err = review_loop_commit._stage_and_commit_resolution(
-        "/repo", "branch-1", 1, (_applied("F1"),), cb_ok
+        "/repo", "branch-1", 1, (_applied("F1"),), callbacks=cb_ok
     )
     assert err is None
     assert new_head == "deadbeef"
@@ -178,9 +204,11 @@ def test_stage_and_commit_resolution_success_and_failure() -> None:
         run_cmd=run_fail,
         verify_before_push=lambda _r, _i: (True, True, None),
         checked=lambda _a, _r, _s: _proc(0, "deadbeef\n"),
+        restore_budget_config=lambda _r, _i: None,
+        log_stderr=lambda _m: None,
     )
     _, failed_head, fail_err = review_loop_commit._stage_and_commit_resolution(
-        "/repo", "branch-1", 1, (_applied("F1"),), cb_fail
+        "/repo", "branch-1", 1, (_applied("F1"),), callbacks=cb_fail
     )
     assert failed_head is None
     assert fail_err is not None and "hook rejected" in fail_err
@@ -259,14 +287,23 @@ def test_intent_row_and_restore_budget_config(tmp_path: Path, monkeypatch: pytes
 
     monkeypatch.setattr(review_loop_commit, "read_merged_rows", lambda _p: (_ for _ in ()).throw(OSError("boom")))
     assert review_loop_commit._intent_row(str(tmp_path), "I-1") == {}
+    monkeypatch.setattr(review_loop_commit, "read_merged_rows", lambda _p: (_ for _ in ()).throw(ValueError("bad")))
+    assert review_loop_commit._intent_row(str(tmp_path), "I-1") == {}
+    # why: the narrowed catch lets an unexpected ledger bug surface instead of silently dropping the intent row
+    monkeypatch.setattr(review_loop_commit, "read_merged_rows", lambda _p: (_ for _ in ()).throw(KeyError("bug")))
+    with pytest.raises(KeyError):
+        review_loop_commit._intent_row(str(tmp_path), "I-1")
 
     assert (
         review_loop_commit._restore_budget_config(
-            str(tmp_path), {"module_budget_change": "maintainer"}, lambda *a, **k: _proc(0)
+            str(tmp_path), {"module_budget_change": "maintainer"}, callbacks=_callbacks(lambda *a, **k: _proc(0))
         )
         is None
     )
-    assert review_loop_commit._restore_budget_config(str(tmp_path), {}, lambda *a, **k: _proc(0, "")) is None
+    assert (
+        review_loop_commit._restore_budget_config(str(tmp_path), {}, callbacks=_callbacks(lambda *a, **k: _proc(0, "")))
+        is None
+    )
 
     tracked_calls: list[list[str]] = []
 
@@ -276,7 +313,7 @@ def test_intent_row_and_restore_budget_config(tmp_path: Path, monkeypatch: pytes
             return _proc(0, f" M {MODULE_BUDGET_CONFIG}\n")
         return _proc(0)
 
-    assert review_loop_commit._restore_budget_config(str(tmp_path), {}, run_tracked, lambda _m: None) is not None
+    assert review_loop_commit._restore_budget_config(str(tmp_path), {}, callbacks=_callbacks(run_tracked)) is not None
     assert any(call[:2] == ["git", "restore"] for call in tracked_calls)
 
     cfg_path = tmp_path / MODULE_BUDGET_CONFIG
@@ -290,7 +327,7 @@ def test_intent_row_and_restore_budget_config(tmp_path: Path, monkeypatch: pytes
             return _proc(1)
         return _proc(0)
 
-    assert review_loop_commit._restore_budget_config(str(tmp_path), {}, run_untracked, lambda _m: None) is not None
+    assert review_loop_commit._restore_budget_config(str(tmp_path), {}, callbacks=_callbacks(run_untracked)) is not None
     assert not cfg_path.exists()
 
 

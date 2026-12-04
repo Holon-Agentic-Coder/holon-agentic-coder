@@ -2,12 +2,14 @@
 import argparse
 import contextlib
 import dataclasses
+import functools
 import json
 import logging
 import os
 import re
 import subprocess
 import sys
+from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
 
@@ -30,7 +32,6 @@ from sandbox_executor.entrypoint.review_loop_commit import (
     CommitCallbacks,
     CommitOptions,
     _bounded_error_context,
-    _commit_resolution,
     _intent_row,
 )
 from sandbox_executor.entrypoint.review_loop_prompt import (
@@ -76,11 +77,6 @@ _FORBIDDEN_GIT_FLAGS = _commit._FORBIDDEN_GIT_FLAGS
 _SEVERITY_ORDER = _commit._SEVERITY_ORDER
 _assert_safe_git_args = _commit._assert_safe_git_args
 _resolver_commit_message = _commit._resolver_commit_message
-_worktree_changed_paths = _commit._worktree_changed_paths
-_touch_set_commit_refusal = _commit._touch_set_commit_refusal
-_reset_to_pre_resolver_head = _commit._reset_to_pre_resolver_head
-_stage_and_commit_resolution = _commit._stage_and_commit_resolution
-_restore_budget_config = _commit._restore_budget_config
 _read_json_payload = _prompt._read_json_payload
 _parse_positive_int = _prompt._parse_positive_int
 _parse_reviewers = _prompt._parse_reviewers
@@ -354,18 +350,29 @@ def _turn_failure_label(code: int, output: str) -> str:
     return f"{label}: usage limit reached" if _USAGE_LIMIT.search(output) else label
 
 
-def _commit_callbacks() -> CommitCallbacks:
-    return CommitCallbacks(
-        run_cmd=run_cmd,
-        verify_before_push=_verify_before_push,
-        checked=_checked,
-        format_own_plan_artifacts=format_own_plan_artifacts,
-        restore_budget_config=_restore_budget_config,
-        log_stderr=_log_stderr,
-    )
+def _with_commit_callbacks[T](fn: Callable[..., T]) -> Callable[..., T]:
+    # why: the callbacks resolve this module's globals per call, so a monkeypatched run_cmd or hook still applies
+    @functools.wraps(fn)
+    def bound(*args: Any, **kwargs: Any) -> T:
+        callbacks = CommitCallbacks(
+            run_cmd=run_cmd,
+            verify_before_push=_verify_before_push,
+            checked=_checked,
+            format_own_plan_artifacts=format_own_plan_artifacts,
+            restore_budget_config=_restore_budget_config,
+            log_stderr=_log_stderr,
+        )
+        return fn(*args, callbacks=callbacks, **kwargs)
+
+    return bound
 
 
-_commit._default_callbacks_provider = _commit_callbacks
+_worktree_changed_paths = _with_commit_callbacks(_commit._worktree_changed_paths)
+_touch_set_commit_refusal = _with_commit_callbacks(_commit._touch_set_commit_refusal)
+_reset_to_pre_resolver_head = _with_commit_callbacks(_commit._reset_to_pre_resolver_head)
+_stage_and_commit_resolution = _with_commit_callbacks(_commit._stage_and_commit_resolution)
+_restore_budget_config = _with_commit_callbacks(_commit._restore_budget_config)
+_commit_resolution = _with_commit_callbacks(_commit._commit_resolution)
 
 
 @dataclasses.dataclass(frozen=True)

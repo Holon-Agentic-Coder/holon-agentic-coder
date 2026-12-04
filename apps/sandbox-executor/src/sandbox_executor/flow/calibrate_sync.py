@@ -11,6 +11,7 @@ from sandbox_executor.flow.calibrate_rebuild import (
 from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.git_refs import fast_forward_local_branch
 from sandbox_executor.flow.host_remote import DEFAULT_REMOTE, HostRemoteError
+from sandbox_executor.flow.review.ledger_commit import _only_ledger_commits_ahead
 from sandbox_executor.git import run_git
 from sandbox_executor.ref_names import calibration_branch
 
@@ -30,6 +31,10 @@ def _divergence_message(repo_dir: str, branch: str, local_sha: str, origin_sha: 
         f"Recover by pushing the local commits (`git push origin {branch}`) or by resetting the local branch "
         f"deliberately (`git branch -f {branch} origin/{branch}`), then resume Stage 5."
     )
+
+
+def _ahead_only_by_ledger_commits(repo_dir: str, branch: str, local_sha: str, origin_sha: str) -> bool:
+    return is_ancestor(repo_dir, origin_sha, local_sha) and _only_ledger_commits_ahead(repo_dir, local_sha, branch)
 
 
 def _fetch_execution_branch(context: FlowContext, branch: str) -> None:
@@ -55,7 +60,12 @@ def sync_execution_ref(context: FlowContext) -> str | None:
     if local_sha == origin_sha:
         return origin_sha
     if local_sha and not is_ancestor(repo_dir, local_sha, origin_sha):
-        raise CalibrationSyncError(_divergence_message(repo_dir, branch, local_sha, origin_sha))
+        if not _ahead_only_by_ledger_commits(repo_dir, branch, local_sha, origin_sha):
+            raise CalibrationSyncError(_divergence_message(repo_dir, branch, local_sha, origin_sha))
+        context.log(
+            f"Stage 5 sync: '{branch}' is ahead of origin only by ledger commits; they ride with the calibration push."
+        )
+        return local_sha
     if fast_forward_local_branch(context, branch, origin_sha):
         context.log(f"Stage 5 sync: fast-forwarded '{branch}' to origin head {origin_sha[:12]}.")
     else:

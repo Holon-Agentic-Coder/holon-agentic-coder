@@ -1,0 +1,213 @@
+from __future__ import annotations
+
+from sandbox_executor.env_registry_model import (
+    AGENTS_DOC,
+    BOOLEAN,
+    CREDENTIALS_DOC,
+    OTHER_IS_OFF,
+    PASSED_THROUGH,
+    Area,
+    EnvironmentVariable,
+)
+
+AGENT_ENVIRONMENT_VARIABLES: tuple[EnvironmentVariable, ...] = (
+    EnvironmentVariable(
+        name="HOLON_AGENT",
+        area=Area.RUNNER_AND_AGENT,
+        purpose="Agent runner used when `--agent` is not given.",
+        value_type="runner name: `claude`, `pi`, `codex`, `opencode`, `antigravity`",
+        default="the harness agent detected from the runtime",
+        when_unset="harness detection (off inside a sandbox), else the run fails asking for `--agent`",
+        when_invalid="an unknown runner name fails the run",
+        read_side="host",
+        since=AGENTS_DOC,
+    ),
+    EnvironmentVariable(
+        name="HOLON_AGENT_CONFIG",
+        area=Area.RUNNER_AND_AGENT,
+        purpose="`-c` value of the codex runner; refused in a project `.env`.",
+        value_type="string",
+        default="unset",
+        when_unset="no `-c` flag",
+        when_invalid=PASSED_THROUGH,
+        read_side="container",
+        since=AGENTS_DOC,
+    ),
+    EnvironmentVariable(
+        name="HOLON_AGENT_EFFORT",
+        area=Area.RUNNER_AND_AGENT,
+        purpose="Reasoning effort passed to the claude runner as `--effort`.",
+        value_type="string, for example `low`, `medium`, `high`",
+        default="`medium`",
+        when_unset="`medium`",
+        when_invalid=PASSED_THROUGH,
+        read_side="container",
+        since=AGENTS_DOC,
+    ),
+    EnvironmentVariable(
+        name="HOLON_AGENT_ID",
+        area=Area.RUNNER_AND_AGENT,
+        purpose="Runner id of the role container; the role dispatcher keys its credential mapping on it.",
+        value_type="normalised runner id",
+        default="set by the host for every role container and probe",
+        when_unset="the role dispatcher maps no credential",
+        when_invalid="an unknown id maps no credential",
+        read_side="container",
+        since=CREDENTIALS_DOC,
+        internal=True,
+    ),
+    EnvironmentVariable(
+        name="HOLON_AGENT_KEY",
+        area=Area.RUNNER_AND_AGENT,
+        purpose=(
+            "API key of a runner other than claude; the role dispatcher exports it as the vendor variable. "
+            "Never used by claude and dropped from its container; refused in a project `.env`."
+        ),
+        value_type="string (credential)",
+        default="unset",
+        when_unset="the runner needs session credentials or the secret bundle",
+        when_invalid="the provider rejects it and the pre-flight probe reports an invalid credential",
+        read_side="both",
+        since=CREDENTIALS_DOC,
+        secret=True,
+    ),
+    EnvironmentVariable(
+        name="HOLON_AGENT_LOCAL_PROVIDER",
+        area=Area.RUNNER_AND_AGENT,
+        purpose="`--local-provider` value of the codex runner.",
+        value_type="string",
+        default="unset",
+        when_unset="no `--local-provider` flag",
+        when_invalid=PASSED_THROUGH,
+        read_side="container",
+        since=AGENTS_DOC,
+    ),
+    EnvironmentVariable(
+        name="HOLON_AGENT_MODE",
+        area=Area.RUNNER_AND_AGENT,
+        purpose="`--agent` value of the opencode runner.",
+        value_type="string",
+        default="unset",
+        when_unset="no `--agent` flag",
+        when_invalid=PASSED_THROUGH,
+        read_side="container",
+        since=AGENTS_DOC,
+    ),
+    EnvironmentVariable(
+        name="HOLON_AGENT_OAUTH_TOKEN",
+        area=Area.RUNNER_AND_AGENT,
+        purpose=(
+            "Claude subscription token; the role dispatcher exports it as `CLAUDE_CODE_OAUTH_TOKEN`. "
+            "Prefer the OS keychain, or `HOLON_AGENT_OAUTH_TOKEN_FILE`; refused in a project `.env`."
+        ),
+        value_type="string (credential)",
+        default="unset",
+        when_unset="claude uses `CLAUDE_CODE_OAUTH_TOKEN`, `ANTHROPIC_API_KEY` or the OS keychain",
+        when_invalid="a value not shaped like a subscription token warns once and is forwarded all the same",
+        read_side="both",
+        since=CREDENTIALS_DOC,
+        secret=True,
+    ),
+    EnvironmentVariable(
+        name="HOLON_AGENT_OAUTH_TOKEN_FILE",
+        area=Area.RUNNER_AND_AGENT,
+        purpose=(
+            "File holding the claude subscription token; read on the host into `HOLON_AGENT_OAUTH_TOKEN`. An explicit "
+            "override of the OS keychain entry, which is the recommended store."
+        ),
+        value_type="file path (`~` expanded)",
+        default="unset",
+        when_unset="no token file is read",
+        when_invalid=(
+            "a missing, unreadable or empty file, or the retired `~/.holon/secrets/claude-oauth-token`, warns and sets "
+            "no token; loose permissions warn"
+        ),
+        read_side="host",
+        since=CREDENTIALS_DOC,
+    ),
+    EnvironmentVariable(
+        name="HOLON_AGENT_OSS_MODE",
+        area=Area.RUNNER_AND_AGENT,
+        purpose="Pass `--oss` to the codex runner, which then needs no `HOLON_AGENT_KEY`.",
+        value_type="`1` or `true`",
+        default="unset",
+        when_unset="no `--oss` flag",
+        when_invalid=OTHER_IS_OFF,
+        read_side="both",
+        since=AGENTS_DOC,
+    ),
+    EnvironmentVariable(
+        name="HOLON_AGENT_PROVIDER",
+        area=Area.RUNNER_AND_AGENT,
+        purpose="`--provider` value of the pi runner.",
+        value_type="string",
+        default="unset; in host-local mode `HOLON_LOCAL_PROVIDER`, else `local`",
+        when_unset="no `--provider` flag, except the host-local default",
+        when_invalid=PASSED_THROUGH,
+        read_side="both",
+        since=AGENTS_DOC,
+    ),
+    EnvironmentVariable(
+        name="HOLON_AGENT_SETTINGS",
+        area=Area.RUNNER_AND_AGENT,
+        purpose=(
+            "Extra claude `--settings` (attribution), merged with attribution-off settings; "
+            "no longer needed for the token; refused in a project `.env`."
+        ),
+        value_type="JSON object or path of a JSON settings file",
+        default="unset",
+        when_unset="attribution-off settings only",
+        when_invalid="warning; attribution-off settings only",
+        read_side="both",
+        since=CREDENTIALS_DOC,
+        secret=True,
+    ),
+    EnvironmentVariable(
+        name="HOLON_AGENT_SKIP_PERMISSIONS",
+        area=Area.RUNNER_AND_AGENT,
+        purpose="Run the agent with its permission prompts bypassed.",
+        value_type=BOOLEAN,
+        default="`true`",
+        when_unset="prompts are bypassed",
+        when_invalid="any other value keeps the prompts on",
+        read_side="container",
+        since=AGENTS_DOC,
+    ),
+    EnvironmentVariable(
+        name="HOLON_ANTIGRAVITY_SESSION_DIR",
+        area=Area.RUNNER_AND_AGENT,
+        purpose="Host session directory mounted for the antigravity runner; refused in a project `.env`.",
+        value_type="directory path",
+        default="`~/.holon/sessions/antigravity`",
+        when_unset="the default directory, else `~/.gemini/antigravity-cli`",
+        when_invalid="a missing directory without `HOLON_AGENT_KEY` fails the run on macOS",
+        read_side="host",
+        since=AGENTS_DOC,
+    ),
+    EnvironmentVariable(
+        name="HOLON_CLAUDE_CODE_MODE",
+        area=Area.RUNNER_AND_AGENT,
+        purpose=(
+            "Enable Claude Code experimental code mode (`CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1`) in the claude "
+            "runner's `--settings` `env` block."
+        ),
+        value_type="`1`, `true`, `yes`, `on` enable; `0`, `false`, `no`, `off` disable (any case)",
+        default="`1`",
+        when_unset="code mode is enabled (`CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1`)",
+        when_invalid="any value other than `0`, `false`, `no` or `off` keeps code mode enabled",
+        read_side="both",
+        since=AGENTS_DOC,
+    ),
+    EnvironmentVariable(
+        name="HOLON_CONFIG_RESOLVED",
+        area=Area.RUNNER_AND_AGENT,
+        purpose="Marks a role container whose configuration the host resolved; a nested holon reads no layer file.",
+        value_type="`1`",
+        default="set to `1` by the host for role containers",
+        when_unset="layer files are read",
+        when_invalid="any value other than `1` reads layer files",
+        read_side="container",
+        since="layered configuration (`config_env.py`)",
+        internal=True,
+    ),
+)

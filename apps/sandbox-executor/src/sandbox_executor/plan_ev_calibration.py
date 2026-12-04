@@ -46,7 +46,8 @@ def _actual_clean_ev(row: Mapping[str, Any]) -> float | None:
     actual = row.get("actual_metrics")
     if not isinstance(actual, Mapping):
         return None
-    return _number_or_none(actual.get("ev_clean", actual.get("ev")))
+    clean = _number_or_none(actual.get("ev_clean"))
+    return clean if clean is not None else _number_or_none(actual.get("ev"))
 
 
 def calibration_residual(row: Mapping[str, Any], ev_lambda: float, ev_mu: float) -> float | None:

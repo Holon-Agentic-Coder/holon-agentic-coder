@@ -133,6 +133,19 @@ def format_dual_ev_table_rows(
     ]
 
 
+# why: Stage 2 stores ev as formula plus a calibration bias correction; without the term the equation is false
+def _predicted_ev_line(pred: dict[str, Any], lambda_val: float, mu_val: float) -> str:
+    terms = (
+        f"{pred['p_success']:.2f} \\times {pred['impact']:.1f} + {mu_val:.1f} \\times {pred['learning_value']:.1f} - "
+        f"{lambda_val:.1f} \\times {pred['entropy']:.2f} - {pred['cost']:.2f}"
+    )
+    correction = pred.get("ev_bias_correction")
+    if isinstance(correction, int | float) and not isinstance(correction, bool) and round(correction, 2) != 0:
+        sign = "+" if correction > 0 else "-"
+        terms += f" {sign} {abs(correction):.2f}_{{\\text{{calibration}}}}"
+    return f"  $$EV_{{\\text{{pred}}}} = {terms} = {pred['ev']:.2f}$$"
+
+
 def format_dual_ev_derivation_lines(
     pred: dict[str, Any],
     act: dict[str, Any],
@@ -152,11 +165,7 @@ def format_dual_ev_derivation_lines(
     sign = "+" if d_c >= 0 else ""
 
     return [
-        (
-            f"  $$EV_{{\\text{{pred}}}} = {pred['p_success']:.2f} \\times {pred['impact']:.1f} + "
-            f"{mu_val:.1f} \\times {pred['learning_value']:.1f} - {lambda_val:.1f} \\times "
-            f"{pred['entropy']:.2f} - {pred['cost']:.2f} = {pred['ev']:.2f}$$"
-        ),
+        _predicted_ev_line(pred, lambda_val, mu_val),
         (
             f"  $$EV_{{\\text{{actual}}}} = EV_{{\\text{{clean}}}} = {p_c:.2f} \\times {imp_c:.1f} + "
             f"{mu_val:.1f} \\times {lv:.1f} - {lambda_val:.1f} \\times {ent:.2f} - {cost:.2f} = {ev_c:.2f}$$"

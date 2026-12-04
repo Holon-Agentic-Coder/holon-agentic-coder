@@ -78,7 +78,8 @@ LAZY_EXPORTS: dict[str, str] = {
         "resolve_ci_registration_timeout"
     ),
     "sandbox_executor.flow.github.ci_policy": (
-        "_ci_green _extract_failed_ci_check_names local_tests_ci_status summarise_ci_checks"
+        "_ci_green _extract_failed_ci_check_names code_scanning_workflow_for core_ci_registered local_tests_ci_status"
+        " summarise_ci_checks"
     ),
     "sandbox_executor.flow.github.ci_final_head": "format_final_head_ci",
     "sandbox_executor.flow.github.ci_head_checks": (

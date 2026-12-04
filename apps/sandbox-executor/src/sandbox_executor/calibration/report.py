@@ -1,5 +1,3 @@
-"""The calibration report model and its markdown rendering."""
-
 from __future__ import annotations
 
 import dataclasses
@@ -15,8 +13,7 @@ from sandbox_executor.calibration_review_churn import review_churn_report_lines
 from sandbox_executor.calibration_touch_set import touch_set_report_lines
 from sandbox_executor.plan_paths import plan_file_for_branch
 
-# CalibrationReport.to_dict(): the fields left out (the rendered markdown and the self-check inputs), and the metric
-# model fields serialised through their own to_dict().
+# why: to_dict() leaves out the rendered markdown and the self-check inputs, and serialises metric models by to_dict().
 _NOT_SERIALISED = frozenset({"markdown_content", "changed_paths", "summary_records"})
 _MODEL_FIELDS = frozenset({"predicted", "actual", "deltas", "entropy_factors"})
 _COUNT_LABELS = (
@@ -30,8 +27,6 @@ _COUNT_LABELS = (
 
 @dataclass
 class EntropyFactors:
-    """Constituent entropy factors (predicted vs observed)."""
-
     ssa: tuple[float, float] = (0.5, 0.4)
     irr: tuple[float, float] = (0.0, 0.0)
     cl: tuple[float, float] = (0.1, 0.0)
@@ -47,8 +42,6 @@ class EntropyFactors:
 
 @dataclass
 class CalibrationReport:
-    """Full calibration report with metrics, errors, and markdown report."""
-
     plan_id: str
     execution_id: str
     intent_branch: str
@@ -76,12 +69,11 @@ class CalibrationReport:
     review_accounting: dict[str, Any] | None = None
     plan_agent: str | None = None
     plan_model: str | None = None
-    # Self-check inputs, not serialised: the counted (non-metadata) paths and the ledger summary rows read.
+    # why: self-check inputs (counted non-metadata paths, ledger summary rows read) stay out of the serialised report.
     changed_paths: list[str] | None = None
     summary_records: list[dict[str, Any]] = dataclasses.field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
-        """Every field in declaration order, metric models as dicts, without the rendering and self-check inputs."""
         data: dict[str, Any] = {}
         for field in dataclasses.fields(self):
             if field.name not in _NOT_SERIALISED:
@@ -91,7 +83,6 @@ class CalibrationReport:
 
 
 def _header_lines(report_data: dict[str, Any]) -> list[str]:
-    """The title and the identity bullets: plan, execution, branches, agent, timestamp, SHAs and patch-size base."""
     plan_id = report_data["plan_id"]
     plan_file = plan_file_for_branch(report_data.get("plan_branch") or "") or f"plans/{plan_id}.md"
     evaluated_sha = report_data.get("evaluated_commit_sha")
@@ -125,12 +116,10 @@ def _header_lines(report_data: dict[str, Any]) -> list[str]:
 
 
 def _section(title: str, body: list[str]) -> list[str]:
-    """A rule-separated ``##`` section: blank line, rule, blank line, title, blank line, body."""
     return ["", "---", "", title, "", *body]
 
 
 def _summary_table_lines(report_data: dict[str, Any]) -> list[str]:
-    """Section 1: the predicted versus actual table, one row per metric, then the dual-EV rows."""
     pred, act, deltas = report_data["predicted"], report_data["actual"], report_data["deltas"]
     ratings, biases = report_data["accuracy_ratings"], report_data["bias_directions"]
     return _section(
@@ -175,7 +164,6 @@ def _summary_table_lines(report_data: dict[str, Any]) -> list[str]:
 
 
 def _derivation_lines(report_data: dict[str, Any]) -> list[str]:
-    """Section 2: each absolute error worked out, then the EV realisation derivations."""
     pred, act, deltas = report_data["predicted"], report_data["actual"], report_data["deltas"]
     lambda_val = report_data.get("lambda", 0.3)
     mu_val = report_data.get("mu", 0.5)
@@ -200,7 +188,6 @@ def _derivation_lines(report_data: dict[str, Any]) -> list[str]:
 
 
 def _entropy_factor_lines(report_data: dict[str, Any]) -> list[str]:
-    """Section 3: predicted versus observed value of each entropy factor."""
     ef = report_data["entropy_factors"]
     files_changed = report_data["actual"].get("files_changed", 0)
     return _section(
@@ -231,7 +218,6 @@ def _entropy_factor_lines(report_data: dict[str, Any]) -> list[str]:
 
 
 def _assessment_lines(report_data: dict[str, Any]) -> list[str]:
-    """Section 4: the one-paragraph calibration assessment."""
     deltas = report_data["deltas"]
     return _section(
         "## 4. Calibration Assessment",
@@ -267,7 +253,6 @@ def _optional_section(lines: list[str]) -> list[str]:
 
 
 def format_markdown_report(report_data: dict[str, Any]) -> str:
-    """Format structured markdown report conforming to reference calibration schema."""
     lines = [
         *_header_lines(report_data),
         *_summary_table_lines(report_data),

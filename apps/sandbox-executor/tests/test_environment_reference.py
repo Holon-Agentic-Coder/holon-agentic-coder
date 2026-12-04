@@ -1,10 +1,3 @@
-"""Two-way drift guard between the ``HOLON_*`` names the code reads, the typed registry and the reference document.
-
-The source side is scanned from Python string constants (``ast``, so identifiers such as ``HOLON_OAUTH_TOKEN_ENV`` and
-comment fragments do not count) and from the raw text of the entrypoint scripts, the image build files, the CI
-workflows, the ``Makefile`` and the ``holon`` launcher. Read-only: files are only written under ``tmp_path``.
-"""
-
 from __future__ import annotations
 
 import ast
@@ -20,21 +13,16 @@ REPO = PACKAGE.parents[1]
 DOC = REPO / "docs" / "environment_variables.md"
 REGISTRY = PACKAGE / "src" / "sandbox_executor" / "env_registry.py"
 
-# A HOLON_* name not glued to an identifier on either side, nor a glob (`HOLON_TURN_*`) or a brace template.
 NAME_PATTERN = re.compile(r"(?<![A-Za-z0-9_])HOLON_[A-Z0-9_]*[A-Z0-9](?![A-Za-z0-9_*{])")
-# Matches of the pattern that are not environment variables, each with the reason.
 NOT_ENVIRONMENT_NAMES = frozenset(
     {
-        # A bash array local to apps/sandbox-executor/entrypoint/role_dispatcher.sh (the CA files to merge); never
-        # exported.
+        # why: local bash array in entrypoint/role_dispatcher.sh (CA files to merge); never exported.
         "HOLON_CA_SOURCES",
     }
 )
-# Non-Python files scanned as raw text, relative to the repository and to the package; absent ones are skipped.
 TEXT_FILES = ("Dockerfile", "docker-bake.hcl", "build_all_images.sh", "Makefile", "holon")
 DOC_ROW = re.compile(r"^\|\s*`(HOLON_[A-Z0-9_]+)`\s*\|")
 TOKEN_PREFIXES = ("sk-" + "ant-", "gh" + "p_", "github" + "_pat_", "gh" + "o_")
-# How each registry ``read_side`` value is written in the document's "read by" column.
 READ_SIDE_CELLS = {
     "host": "host",
     "container": "container",
@@ -45,7 +33,6 @@ READ_SIDE_CELLS = {
 
 
 def python_names(path: Path) -> set[str]:
-    """``HOLON_*`` names inside the string constants of one Python file."""
     tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
     names: set[str] = set()
     for node in ast.walk(tree):
@@ -55,19 +42,20 @@ def python_names(path: Path) -> set[str]:
 
 
 def text_names(path: Path) -> set[str]:
-    """``HOLON_*`` names anywhere in the raw text of one file."""
     return set(NAME_PATTERN.findall(path.read_text(encoding="utf-8", errors="replace")))
 
 
 def _python_sources(repo: Path) -> Iterable[Path]:
-    """The executor package sources (the registry itself excluded) and the repository scripts."""
     package_src = repo / "apps" / "sandbox-executor" / "src"
-    yield from (path for path in package_src.rglob("*.py") if path.name != REGISTRY.name)
+    registry_dir = package_src / "sandbox_executor"
+    for path in package_src.rglob("*.py"):
+        if path.parent == registry_dir and (path.name == REGISTRY.name or path.name.startswith("env_registry_")):
+            continue
+        yield path
     yield from (repo / "scripts").glob("*.py")
 
 
 def _text_sources(repo: Path) -> Iterable[Path]:
-    """Entrypoint scripts, image build files, CI workflows, the Makefile and the launcher that exist in ``repo``."""
     package = repo / "apps" / "sandbox-executor"
     yield from (path for path in (package / "entrypoint").rglob("*") if path.is_file())
     for name in TEXT_FILES:
@@ -77,7 +65,6 @@ def _text_sources(repo: Path) -> Iterable[Path]:
 
 
 def source_names(repo: Path) -> set[str]:
-    """Every ``HOLON_*`` environment variable name the code under ``repo`` reads or sets."""
     names: set[str] = set()
     for path in _python_sources(repo):
         names |= python_names(path)
@@ -87,7 +74,6 @@ def source_names(repo: Path) -> set[str]:
 
 
 def doc_rows(text: str) -> list[list[str]]:
-    """The cells of every table row whose first cell is a backticked ``HOLON_*`` name."""
     return [
         [cell.strip() for cell in line.strip().strip("|").split("|")]
         for line in text.splitlines()
@@ -96,12 +82,10 @@ def doc_rows(text: str) -> list[list[str]]:
 
 
 def doc_names(text: str) -> list[str]:
-    """The variable names of the reference rows, in document order (duplicates kept)."""
     return [row[0].strip("`") for row in doc_rows(text)]
 
 
 def doc_sections(text: str) -> dict[str, str]:
-    """Each documented variable name mapped to the ``##`` heading it is listed under, lower-cased."""
     sections: dict[str, str] = {}
     heading = ""
     for line in text.splitlines():
@@ -113,12 +97,10 @@ def doc_sections(text: str) -> dict[str, str]:
 
 
 def drift(expected: set[str], actual: set[str]) -> tuple[set[str], set[str]]:
-    """``(missing, stale)``: names in ``expected`` absent from ``actual``, and names in ``actual`` not expected."""
     return expected - actual, actual - expected
 
 
 def _drift_message(where: Path, missing: set[str], stale: set[str]) -> str:
-    """Assertion message naming the drifted names and the file to update."""
     return (
         f"{where.relative_to(REPO)} is out of step with the source: read in code but not listed {sorted(missing)}; "
         f"listed but no longer read in code {sorted(stale)}."
@@ -134,6 +116,19 @@ def test_source_scan_is_rooted():
     names = source_names(REPO)
     assert len(names) > 50
     assert "HOLON_TOKEN_REDUCE" in names
+
+
+def test_python_sources_excludes_env_registry_modules():
+    sources = set(_python_sources(REPO))
+    excluded = {
+        REGISTRY,
+        REGISTRY.parent / "env_registry_agent.py",
+        REGISTRY.parent / "env_registry_runtime.py",
+        REGISTRY.parent / "env_registry_budget_proxy.py",
+        REGISTRY.parent / "env_registry_workflow.py",
+    }
+    assert sources.isdisjoint(excluded)
+    assert REGISTRY.parent / "config_env.py" in sources
 
 
 def test_registry_matches_source():
@@ -188,7 +183,6 @@ def test_doc_marks_internal_variables():
 
 
 def expected_row(variable: env_registry.EnvironmentVariable) -> list[str]:
-    """The document row the registry entry renders to, cell by cell."""
     return [
         f"`{variable.name}`",
         f"(internal) {variable.purpose}" if variable.internal else variable.purpose,

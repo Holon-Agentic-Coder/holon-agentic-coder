@@ -9,6 +9,7 @@ from typing import Any
 logger = logging.getLogger(__name__)
 
 REFRESHED_INTENT_FIELDS = ("goal", "description", "rationale", "scope", "acceptance_criteria")
+REFRESHED_SCOPE_EXPANSION_FIELDS = ("scope_expansion", "scope_expansions")
 SELF_EXPLAINING_SENTENCE = (
     "Code is self-explaining: no docstrings and no comments except '# why:' comments that record a reason the code "
     "cannot show."
@@ -54,11 +55,10 @@ def align_stage_intent_with_intent_data(context: Any) -> None:
         stage_intent[field] = context.intent_data[field]
 
 
-def refresh_intent_text(context: Any, intent_path: str) -> list[str]:
-    intent_file = read_intent_file(intent_path)
+def _refresh_fields(context: Any, intent_file: dict[str, Any], fields: tuple[str, ...], intent_path: str) -> list[str]:
     changed: list[str] = []
     # why: a field absent from the intent file keeps its stored text, so an older intent file never erases a field.
-    for field in (name for name in REFRESHED_INTENT_FIELDS if name in intent_file):
+    for field in (name for name in fields if name in intent_file):
         if intent_file[field] == context.intent_data.get(field):
             continue
         # why: stages write keys such as replan_feedback into this dict, so it is updated in place, never replaced.
@@ -67,6 +67,13 @@ def refresh_intent_text(context: Any, intent_path: str) -> list[str]:
         message = f"Resume refreshed intent {field} from {intent_path}: the checkpoint held an older text."
         logger.info(message)
         context.log(message)
+    return changed
+
+
+def refresh_intent_text(context: Any, intent_path: str) -> list[str]:
+    intent_file = read_intent_file(intent_path)
+    changed = _refresh_fields(context, intent_file, REFRESHED_INTENT_FIELDS, intent_path)
+    changed += _refresh_fields(context, intent_file, REFRESHED_SCOPE_EXPANSION_FIELDS, intent_path)
     # why: a loaded checkpoint holds the Stage 1 intent as a separate copy, so the in-place refresh never reaches it.
     align_stage_intent_with_intent_data(context)
     if not goal_states_self_explaining_code(context.intent_data.get("goal")):

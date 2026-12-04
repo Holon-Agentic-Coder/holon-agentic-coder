@@ -25,6 +25,8 @@ from sandbox_executor.git import run_git
 
 WATCHDOG_STATE_NAME = "holon-flow-watchdog.json"
 DEFAULT_MAX_RESUMES = 3
+# why: a running resume holds the run lock, so its pid only explains an orphaned slug while it is still starting up
+RESUME_GRACE_SECONDS = 600
 RESUME_CAP_FAILURE_CLASS = "driver_lost_resume_cap"
 ALL_STAGES = frozenset(stage.value for stage in FlowStage if stage is not FlowStage.COMPLETED)
 _LOCK_SUFFIX = ".lock"
@@ -112,11 +114,6 @@ def common_git_dir(start: str) -> str | None:
 def pid_alive(pid: int) -> bool:
     if pid <= 1:
         return False
-    # why: under --interval a resumed driver is our child, and its unreaped zombie still answers kill(pid, 0)
-    with contextlib.suppress(ChildProcessError):
-        reaped, _ = os.waitpid(pid, os.WNOHANG)
-        if reaped == pid:
-            return False
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
@@ -154,37 +151,44 @@ class WatchdogDeps:
     pid_alive: Callable[[int], bool] = pid_alive
 
 
-def _lock_is_free(descriptor: int) -> bool:
-    # why: a shared non-blocking probe released at once never blocks or disturbs the resumed run's exclusive takeover
-    try:
-        fcntl.flock(descriptor, fcntl.LOCK_SH | fcntl.LOCK_NB)
-    except BlockingIOError:
-        return False
-    fcntl.flock(descriptor, fcntl.LOCK_UN)
-    return True
+def _read_text(descriptor: int) -> str:
+    os.lseek(descriptor, 0, os.SEEK_SET)
+    chunks = []
+    while chunk := os.read(descriptor, 4096):
+        chunks.append(chunk)
+    return b"".join(chunks).decode("utf-8", errors="replace")
 
 
 def observe_lock(path: str) -> LockObservation:
     descriptor = os.open(path, os.O_RDONLY)
     try:
-        held_by_other = not _lock_is_free(descriptor)
-        chunks = []
-        while chunk := os.read(descriptor, 4096):
-            chunks.append(chunk)
+        text = _read_text(descriptor)
+        holder = RunLockHolder.from_text(text)
+        # why: only a local holder whose pid answers needs the flock to tell live from orphaned, and every probe can
+        # why: briefly fail a concurrent run's non-blocking exclusive acquisition, so nothing else is probed
+        if holder is None or holder.host != socket.gethostname() or holder.is_dead_here():
+            return LockObservation(path, False, text)
+        try:
+            fcntl.flock(descriptor, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return LockObservation(path, True, text)
+        try:
+            # why: no run can rewrite the record while the shared lock is held, so this read matches the free lock
+            return LockObservation(path, False, _read_text(descriptor))
+        finally:
+            fcntl.flock(descriptor, fcntl.LOCK_UN)
     finally:
         os.close(descriptor)
-    return LockObservation(path, held_by_other, b"".join(chunks).decode("utf-8", errors="replace"))
 
 
 def _classify_holder(observation: LockObservation, holder: RunLockHolder) -> FlowFinding:
     found = FlowFinding(holder.slug, FlowState.ORPHANED, observation.path, holder=holder, worktree=holder.worktree)
     if holder.host != socket.gethostname():
         return replace(found, state=FlowState.UNKNOWN, reason=f"remote host {holder.host}")
-    if holder.is_dead_here():
-        return found
-    if observation.held_by_other:
+    # why: a clean release empties the file, so a record under a free lock is orphaned even if its pid was reused
+    if observation.held_by_other and not holder.is_dead_here():
         return replace(found, state=FlowState.LIVE)
-    return replace(found, state=FlowState.UNKNOWN, reason="holder pid alive but lock free")
+    return found
 
 
 def classify_lock(observation: LockObservation) -> FlowFinding:
@@ -235,12 +239,21 @@ def save_state(directory: str, state: dict[str, ResumeRecord]) -> None:
     os.replace(staged, path)
 
 
+def _resume_starting(record: ResumeRecord, deps: WatchdogDeps) -> bool:
+    try:
+        resumed_at = datetime.strptime(record.last_resumed_at, UTC_STAMP_FORMAT).replace(tzinfo=UTC)
+    except ValueError:
+        return False
+    age = (deps.now() - resumed_at).total_seconds()
+    return record.last_pid is not None and 0 <= age < RESUME_GRACE_SECONDS and deps.pid_alive(record.last_pid)
+
+
 def apply_budget(
-    finding: FlowFinding, record: ResumeRecord, max_resumes: int, is_alive: Callable[[int], bool]
+    finding: FlowFinding, record: ResumeRecord, max_resumes: int, deps: WatchdogDeps
 ) -> tuple[FlowFinding, ResumeRecord]:
     if record.completed_stages != finding.completed_stages:
         record = replace(record, attempts=0, completed_stages=finding.completed_stages)
-    if record.last_pid is not None and is_alive(record.last_pid):
+    if _resume_starting(record, deps):
         return replace(finding, state=FlowState.RESUMING, reason=f"resume pid {record.last_pid} still running"), record
     if record.attempts >= max_resumes:
         return replace(finding, state=FlowState.CAPPED, reason=f"{record.attempts} resumes without progress"), record
@@ -286,18 +299,19 @@ def _observe_existing(paths: Iterable[str]) -> list[LockObservation]:
     return observations
 
 
-def _reap_exited_resumes(state: dict[str, ResumeRecord], is_alive: Callable[[int], bool]) -> None:
-    # why: an exited resume left unreaped still looks like a live lock holder to the classification
+def _reap_exited_resumes(state: dict[str, ResumeRecord]) -> None:
+    # why: under --interval a resumed driver is our child, and its unreaped zombie still answers kill(pid, 0)
     for record in state.values():
-        if record.last_pid is not None:
-            is_alive(record.last_pid)
+        if record.last_pid is not None and record.last_pid > 1:
+            with contextlib.suppress(ChildProcessError):
+                os.waitpid(record.last_pid, os.WNOHANG)
 
 
 def _settle_orphan(
     finding: FlowFinding, record: ResumeRecord, deps: WatchdogDeps, budget: tuple[int, bool]
 ) -> tuple[FlowFinding, ResumeRecord]:
     max_resumes, dry_run = budget
-    budgeted, record = apply_budget(finding, record, max_resumes, deps.pid_alive)
+    budgeted, record = apply_budget(finding, record, max_resumes, deps)
     if budgeted.state is FlowState.ORPHANED and not dry_run:
         return _resume(budgeted, record, deps)
     return budgeted, record
@@ -305,7 +319,7 @@ def _settle_orphan(
 
 def scan_once(directory: str, deps: WatchdogDeps, max_resumes: int, dry_run: bool) -> ScanResult:
     state = load_state(directory)
-    _reap_exited_resumes(state, deps.pid_alive)
+    _reap_exited_resumes(state)
     updated = dict(state)
     findings: list[FlowFinding] = []
     diagnostics: list[dict[str, Any]] = []

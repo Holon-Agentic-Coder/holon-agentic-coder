@@ -199,7 +199,6 @@ def test_empty_lock_is_finished(common_dir, spawner):
         pytest.param("remote", "remote host build-box.example", id="remote-host"),
         pytest.param("{not json", "unparsable record", id="unparsable"),
         pytest.param("no-checkpoint", "no checkpoint", id="missing-checkpoint"),
-        pytest.param("live-pid-free-lock", "holder pid alive but lock free", id="live-pid-free-lock"),
     ],
 )
 def test_unknown_flows_are_reported_and_never_touched(common_dir, worktree, spawner, record, reason):
@@ -207,8 +206,6 @@ def test_unknown_flows_are_reported_and_never_touched(common_dir, worktree, spaw
         path = write_lock_record(common_dir, worktree, exited_pid(), host="build-box.example")
     elif record == "no-checkpoint":
         path = write_lock_record(common_dir, worktree, exited_pid())
-    elif record == "live-pid-free-lock":
-        path = write_lock_record(common_dir, worktree, os.getpid())
     else:
         path = lock_file(common_dir)
         path.write_text(record, encoding="utf-8")
@@ -284,6 +281,31 @@ def test_recent_resume_still_running_is_not_respawned(common_dir, worktree, spaw
     deps = fake_deps(common_dir, spawner, alive_pids=frozenset({FAKE_PID}))
     assert single_state(common_dir, deps) is FlowState.RESUMING
     assert spawner.calls == []
+
+
+def test_unreleased_record_under_free_lock_is_orphaned_even_if_pid_alive(common_dir, worktree, spawner):
+    path = write_lock_record(common_dir, worktree, os.getpid())
+    write_checkpoint(worktree, FlowStage.EXECUTE, ["intent", "plan"])
+    before = lock_snapshot(path)
+
+    assert single_state(common_dir, fake_deps(common_dir, spawner)) is FlowState.RESUMED
+    assert len(spawner.calls) == 1
+    assert lock_snapshot(path) == before
+
+
+def test_resume_pid_past_grace_window_is_not_trusted(common_dir, worktree, spawner):
+    write_lock_record(common_dir, worktree, exited_pid())
+    write_checkpoint(worktree, FlowStage.EXECUTE, ["intent", "plan"])
+    deps = fake_deps(common_dir, spawner, alive_pids=frozenset({FAKE_PID}))
+    save_state(str(common_dir), {SLUG: ResumeRecord(1, ("intent", "plan"), FAKE_PID, "2026-12-04T05:30:00Z")})
+
+    assert single_state(common_dir, deps) is FlowState.RESUMED
+
+    save_state(str(common_dir), {SLUG: ResumeRecord(3, ("intent", "plan"), FAKE_PID, "2026-12-04T05:30:00Z")})
+    result = scan_once(str(common_dir), deps, 3, False)
+    assert result.findings[0].state is FlowState.CAPPED
+    assert [d["failure_class"] for d in result.diagnostics] == [RESUME_CAP_FAILURE_CLASS]
+    assert len(spawner.calls) == 1
 
 
 def test_dry_run_spawns_nothing_and_writes_no_state(common_dir, worktree, spawner, capsys):

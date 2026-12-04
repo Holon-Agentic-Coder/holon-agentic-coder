@@ -286,23 +286,26 @@ line per slug, stamped in UTC (`YYYY-MM-DDTHH:MM:SSZ`):
 | `completed` | the checkpoint's `current_stage` is `completed`, or all five stages are in `completed_stages` |
 | `orphaned`  | a dead driver with an incomplete checkpoint; `--dry-run` prints it without resuming           |
 | `resumed`   | the scan spawned a resume and printed its log path                                            |
-| `resuming`  | the resume spawned by an earlier scan is still running                                        |
+| `resuming`  | the resume spawned by an earlier scan is still starting, within 10 minutes of its spawn       |
 | `capped`    | the slug reached `--max-resumes` without progress; nothing is spawned                         |
 | `unknown`   | another host, an unparsable record, no checkpoint or an unreadable one; reported, not touched |
 
-A flow is orphaned only when its lock file holds an unreleased record whose host is this host and whose pid is dead, and
-its checkpoint at `<worktree>/.holon/flow/checkpoint-<slug>.json` is not completed. A sub-intent whose checkpoint is
-keyed on its branch has no checkpoint at that path, so it is reported as `unknown` and left alone. An orphaned flow is
-resumed with exactly this command, run in the flow worktree as a detached process:
+A flow is orphaned only when its lock file holds an unreleased record whose host is this host and whose pid is dead or
+whose lock is free (a clean release empties the file, so a reused pid does not hide an orphan), and its checkpoint at
+`<worktree>/.holon/flow/checkpoint-<slug>.json` is not completed. A sub-intent whose checkpoint is keyed on its branch
+has no checkpoint at that path, so it is reported as `unknown` and left alone. An orphaned flow is resumed with exactly
+this command, run in the flow worktree as a detached process:
 
 ```bash
 <python> -m sandbox_executor.cli flow --checkpoint <worktree>/.holon/flow/checkpoint-<slug>.json --target-worktree <worktree>
 ```
 
 The resumed run keeps the checkpoint's recorded agent and model and takes the run lock over itself. The watchdog never
-writes, truncates or removes a lock file; it only reads it and probes it with a shared, non-blocking flock that it
-releases at once. It never adds `--skip-review`, `--allow-overlap`, `--skip-preflight`, `--agent` or `--model`. The
-resume's output is appended to `<worktree>/.holon/flow/flow-watchdog-<slug>.log`, beside the checkpoint.
+writes, truncates or removes a lock file; it only reads it, and only when the record names a live local pid does it
+probe it with a shared, non-blocking flock that it releases at once; that brief probe can make a concurrent run's
+non-blocking acquisition of the same lock fail. It never adds `--skip-review`, `--allow-overlap`, `--skip-preflight`,
+`--agent` or `--model`. The resume's output is appended to `<worktree>/.holon/flow/flow-watchdog-<slug>.log`, beside the
+checkpoint.
 
 Resume attempts per slug are stored in `holon-flow-watchdog.json` in the common git directory. The count resets when the
 checkpoint's `completed_stages` advance. Once a slug reaches `--max-resumes` (default 3) without progress, the watchdog

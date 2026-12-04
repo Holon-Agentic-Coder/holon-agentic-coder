@@ -29,12 +29,18 @@ from sandbox_executor.entrypoint.review_loop_commit import (
     _RESOLVER_PATHSPEC,
     CommitCallbacks,
     CommitOptions,
+    _bounded_error_context,
+    _commit_resolution,
     _intent_row,
 )
 from sandbox_executor.entrypoint.review_loop_prompt import (
+    FindingDisposition,
+    FindingRow,
     _build_resolver_prompt,
     _load_resolver_findings,
     _load_resolver_touch_set,
+    deserialize_finding_dispositions,
+    serialize_finding_disposition,
 )
 from sandbox_executor.entrypoint.review_markdown_gate import run_markdown_gate
 from sandbox_executor.entrypoint.review_verification import (
@@ -45,7 +51,6 @@ from sandbox_executor.entrypoint.uv_lock import LockfileMismatchError, check_loc
 from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.review.delta_review_forwarding import load_forwarded_decision
 from sandbox_executor.flow.review.loop import run_review_loop
-from sandbox_executor.flow.review.records import _bounded_error_context
 from sandbox_executor.flow.review.verdict import review_loop_approved, review_summary_lines
 from sandbox_executor.flow.stage_conflicts import check_and_resolve_stage_conflicts
 from sandbox_executor.ledger import generate_action_id, read_merged_rows, try_append_action_record
@@ -55,12 +60,6 @@ from sandbox_executor.plan_paths import is_row_of_plan, plan_branch_of
 from sandbox_executor.redaction import redact_agent_secrets, redact_command
 from sandbox_executor.ref_names import INTENT_SUFFIX
 from sandbox_executor.resolver_result import RESOLVER_RESULT_MARKER, bounded_output_tail
-from sandbox_executor.review_report import (
-    FindingDisposition,
-    FindingRow,
-    deserialize_finding_dispositions,
-    serialize_finding_disposition,
-)
 from sandbox_executor.review_target import (
     ReviewTarget,
     ReviewTargetError,
@@ -77,6 +76,11 @@ _FORBIDDEN_GIT_FLAGS = _commit._FORBIDDEN_GIT_FLAGS
 _SEVERITY_ORDER = _commit._SEVERITY_ORDER
 _assert_safe_git_args = _commit._assert_safe_git_args
 _resolver_commit_message = _commit._resolver_commit_message
+_worktree_changed_paths = _commit._worktree_changed_paths
+_touch_set_commit_refusal = _commit._touch_set_commit_refusal
+_reset_to_pre_resolver_head = _commit._reset_to_pre_resolver_head
+_stage_and_commit_resolution = _commit._stage_and_commit_resolution
+_restore_budget_config = _commit._restore_budget_config
 _read_json_payload = _prompt._read_json_payload
 _parse_positive_int = _prompt._parse_positive_int
 _parse_reviewers = _prompt._parse_reviewers
@@ -361,44 +365,7 @@ def _commit_callbacks() -> CommitCallbacks:
     )
 
 
-def _worktree_changed_paths(repo_dir: str) -> list[str] | None:
-    return _commit._worktree_changed_paths(repo_dir, run_cmd)
-
-
-def _touch_set_commit_refusal(repo_dir: str, touch_set: Any) -> str | None:
-    return _commit._touch_set_commit_refusal(repo_dir, touch_set, run_cmd)
-
-
-def _reset_to_pre_resolver_head(repo_dir: str, pre_resolver_head: str | None) -> str:
-    return _commit._reset_to_pre_resolver_head(repo_dir, pre_resolver_head, _commit_callbacks())
-
-
-def _stage_and_commit_resolution(
-    repo_dir: str,
-    head_branch: str,
-    iteration: int,
-    dispositions: tuple[FindingDisposition, ...],
-    applied_items: list[FindingDisposition],
-) -> tuple[tuple[FindingDisposition, ...], str | None, str | None]:
-    return _commit._stage_and_commit_resolution(
-        repo_dir, head_branch, iteration, dispositions, _commit_callbacks(), applied_items=applied_items
-    )
-
-
-def _commit_resolution(
-    repo_dir: str,
-    head_branch: str,
-    iteration: int,
-    dispositions: tuple[FindingDisposition, ...],
-    options: CommitOptions | None = None,
-    **kwargs: Any,
-) -> tuple[tuple[FindingDisposition, ...], str, bool, bool, str | None]:
-    kwargs.setdefault("callbacks", _commit_callbacks())
-    return _commit._commit_resolution(repo_dir, head_branch, iteration, dispositions, options, **kwargs)
-
-
-def _restore_budget_config(repo_dir: str, intent_data: dict[str, Any]) -> str | None:
-    return _commit._restore_budget_config(repo_dir, intent_data, run_cmd, _log_stderr)
+_commit._default_callbacks_provider = _commit_callbacks
 
 
 @dataclasses.dataclass(frozen=True)

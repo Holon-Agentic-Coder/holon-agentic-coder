@@ -6,8 +6,21 @@ from collections.abc import Sequence
 from typing import Any
 
 from sandbox_executor.module_budget_guard import MODULE_BUDGET_CONFIG
-from sandbox_executor.review_report import VALID_REJECTION_REASONS, FindingRow
+from sandbox_executor.review_report import (
+    VALID_REJECTION_REASONS,
+    FindingDisposition,
+    FindingRow,
+    deserialize_finding_dispositions,
+    serialize_finding_disposition,
+)
 from sandbox_executor.touch_set import TouchSet
+
+__all__ = [
+    "FindingDisposition",
+    "FindingRow",
+    "deserialize_finding_dispositions",
+    "serialize_finding_disposition",
+]
 
 
 def _read_json_payload(path: str | None) -> Any:

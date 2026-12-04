@@ -1,6 +1,10 @@
 from __future__ import annotations
 
+import json
+
 import pytest
+from sandbox_executor.entrypoint import intent_creator
+from sandbox_executor.flow.context import FlowContext, StageStatus
 from sandbox_executor.flow.intent_questions import (
     QUESTION_KINDS,
     IntentQuestions,
@@ -10,6 +14,7 @@ from sandbox_executor.flow.intent_questions import (
     is_marked_open,
     validate_intent_questions,
 )
+from sandbox_executor.flow.stages.intent import IntentStage, run_intent_stage
 from sandbox_executor.harness_reference_patterns import find_references, sample_reference
 from sandbox_executor.intent_assumption_rules import default_assumptions_fields
 from sandbox_executor.intent_payload_rules import check_intent_payload
@@ -198,8 +203,95 @@ def test_hub_file_warnings_do_not_make_an_intent_unresolved():
     assert validate_intent_questions({**_clean_intent(), "scope": ["tests/conftest.py"]}) == (True, [])
 
 
-def test_stage_one_leaves_a_bare_existing_directory_to_intent_check(tmp_path):
+def test_validate_intent_questions_without_worktree_leaves_bare_directory_to_intent_check(tmp_path):
     (tmp_path / "src" / "pkg").mkdir(parents=True)
     intent = {**_clean_intent(), "scope": ["src/pkg"]}
     assert check_intent_payload(intent, str(tmp_path)).violations
     assert validate_intent_questions(intent) == (True, [])
+
+
+def test_validate_intent_questions_with_worktree_refuses_bare_directory_and_accepts_regular_file(tmp_path):
+    pkg_dir = tmp_path / "src" / "pkg"
+    pkg_dir.mkdir(parents=True)
+    (pkg_dir / "core.py").write_text("value = 1\n", encoding="utf-8")
+
+    valid, items = validate_intent_questions({**_clean_intent(), "scope": ["src/pkg"]}, worktree=tmp_path)
+    assert not valid
+    assert len(items) == 1
+    assert "is an existing directory" in items[0]
+    assert items[0].endswith(" (unresolved intent rule)")
+
+    assert validate_intent_questions({**_clean_intent(), "scope": ["src/pkg/core.py"]}, worktree=tmp_path) == (True, [])
+
+
+def test_intent_stage_refuses_bare_directory_before_resolving_branch_and_accepts_regular_file(tmp_path):
+    pkg_dir = tmp_path / "src" / "pkg"
+    pkg_dir.mkdir(parents=True)
+    (pkg_dir / "core.py").write_text("value = 1\n", encoding="utf-8")
+
+    bad_ctx = FlowContext(repo_dir=str(tmp_path), intent_data={**_clean_intent(), "scope": ["src/pkg"]}, dry_run=True)
+    bad_stage = IntentStage(bad_ctx, "2026-01-01T00:00:00Z", dict(bad_ctx.intent_data))
+    bad_error = bad_stage.validation_error()
+    assert bad_error is not None
+    assert "is an existing directory" in bad_error
+
+    bad_result = run_intent_stage(bad_ctx)
+    assert bad_result.status == StageStatus.FAILED
+    assert "is an existing directory" in (bad_result.error or "")
+    assert bad_ctx.intent_branch is None
+
+    good_ctx = FlowContext(
+        repo_dir=str(tmp_path),
+        intent_data={**_clean_intent(), "scope": ["src/pkg/core.py"]},
+        dry_run=True,
+    )
+    good_stage = IntentStage(good_ctx, "2026-01-01T00:00:00Z", dict(good_ctx.intent_data))
+    assert good_stage.validation_error() is None
+
+    good_result = run_intent_stage(good_ctx)
+    assert good_result.status == StageStatus.SUCCESS
+    assert good_ctx.intent_branch is not None
+
+
+class _ReachedBranchStartError(Exception):
+    pass
+
+
+def test_intent_creator_main_refuses_bare_directory_and_accepts_regular_file(tmp_path, monkeypatch, capsys):
+    pkg_dir = tmp_path / "src" / "pkg"
+    pkg_dir.mkdir(parents=True)
+    (pkg_dir / "core.py").write_text("value = 1\n", encoding="utf-8")
+
+    bad_intent_path = tmp_path / "bad_intent.json"
+    bad_intent_path.write_text(
+        json.dumps({**_clean_intent(), "branch": "I-1-refuse-dir", "scope": ["src/pkg"]}),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(intent_creator, "_INTENT_JSON_PATH", str(bad_intent_path))
+    monkeypatch.setattr(intent_creator, "get_workspace_dir", lambda: str(tmp_path))
+
+    def _fail_if_called(*_args, **_kwargs):
+        raise AssertionError("start_branch_from_host_fetch should not run after validation failure")
+
+    monkeypatch.setattr(intent_creator, "start_branch_from_host_fetch", _fail_if_called)
+
+    with pytest.raises(SystemExit) as exc_info:
+        intent_creator.main()
+    assert exc_info.value.code == 1
+    assert "is an existing directory" in capsys.readouterr().err
+
+    good_intent_path = tmp_path / "good_intent.json"
+    good_intent_path.write_text(
+        json.dumps({**_clean_intent(), "branch": "I-1-accept-file", "scope": ["src/pkg/core.py"]}),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(intent_creator, "_INTENT_JSON_PATH", str(good_intent_path))
+
+    def _stop_at_branch_start(*_args, **_kwargs):
+        raise _ReachedBranchStartError
+
+    monkeypatch.setattr(intent_creator, "start_branch_from_host_fetch", _stop_at_branch_start)
+
+    with pytest.raises(_ReachedBranchStartError):
+        intent_creator.main()
+    assert capsys.readouterr().err == ""

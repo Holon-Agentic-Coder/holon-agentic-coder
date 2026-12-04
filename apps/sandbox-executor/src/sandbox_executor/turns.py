@@ -12,6 +12,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from typing import Any
 
+from sandbox_executor.agy_stream_output import decode_agy_output, stderr_with_agy_error
 from sandbox_executor.artefacts import ArtefactReport, ArtefactSpec, build_reprompt, validate_artefact
 from sandbox_executor.budgets import DEFAULT_TURN_SECONDS, BudgetBreach, Clock, Sleeper, StageTimer, TurnBudgets
 from sandbox_executor.ledger import ActionRecord, append_action_record, generate_action_id
@@ -646,7 +647,10 @@ def run_turn(
     breach = _supervise_process(proc, readers, cfg, state)
     # why: observed before the pipe-holder path below may stop the leftovers.
     background_commands = _report_background_commands(cfg.child_lister, proc.pid) if breach is None else ()
-    stdout, stderr = _drain_readers(proc, readers, cfg)
+    raw_stdout, raw_stderr = _drain_readers(proc, readers, cfg)
+    decoded = decode_agy_output(raw_stdout)
+    stdout = decoded.text
+    stderr = stderr_with_agy_error(raw_stderr, decoded.error)
     returncode = proc.returncode if proc.returncode is not None else -1
     return TurnResult(
         returncode=returncode,
@@ -656,7 +660,7 @@ def run_turn(
         elapsed_seconds=max(0.0, cfg.clock() - start),
         stop_reason=parse_stop_reason(stdout, stderr),
         background_commands=background_commands,
-        token_usage=parse_token_usage(stdout, stderr),
+        token_usage=decoded.usage if decoded.usage is not None else parse_token_usage(stdout, stderr),
         tool_call_stats=parse_tool_call_stats(stdout, stderr),
     )
 

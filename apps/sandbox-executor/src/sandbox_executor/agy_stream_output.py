@@ -102,3 +102,10 @@ def decode_agy_output(stdout: str) -> DecodedAgyOutput:
     if (events := _parse_agy_ndjson_lines(stdout)) is not None:
         return _decode_agy_events(events)
     return DecodedAgyOutput(text=stdout)
+
+
+def stderr_with_agy_error(stderr: str, error: str | None) -> str:
+    if not error or error in stderr:
+        return stderr
+    separator = "\n" if stderr and not stderr.endswith("\n") else ""
+    return f"{stderr}{separator}{error}"

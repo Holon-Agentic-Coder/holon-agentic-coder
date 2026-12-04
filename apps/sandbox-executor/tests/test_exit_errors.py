@@ -5,7 +5,7 @@ import importlib
 from pathlib import Path
 
 import pytest
-from sandbox_executor import preflight
+from sandbox_executor import preflight, review_ensemble
 from sandbox_executor.cli.commands import flow as flow_command
 from sandbox_executor.cli.commands import review as review_command
 from sandbox_executor.exit_errors import (
@@ -72,6 +72,24 @@ def test_the_flow_command_lets_a_refusal_through_its_broad_catch(monkeypatch, ca
 
 def test_a_refusal_is_not_an_exception_so_broad_handlers_let_it_through() -> None:
     assert not issubclass(HolonExitError, Exception)
+
+
+def test_a_refusal_keeps_the_sys_exit_code_it_replaces() -> None:
+    refusal = CliRefusal("Error: x", exit_code=2)
+    assert isinstance(refusal, SystemExit)
+    assert (refusal.code, str(refusal)) == (2, "Error: x")
+
+
+def test_a_missing_session_refusal_fails_only_that_reviewer(tmp_path: Path) -> None:
+    def refuse(_agent: str) -> None:
+        raise MissingAntigravitySessionError(_MISSING_SESSION)
+
+    request = review_ensemble.ReviewRequest(str(tmp_path), "abc1234", "main", "t", "b", "diff", 1)
+    result = review_ensemble.run_reviewer(
+        request, 1, "antigravity-agent", "m", template_text="Review.", runner_factory=refuse
+    )
+    assert result.status == review_ensemble.ReviewerStatus.FAILED
+    assert "MissingAntigravitySessionError" in (result.reason or "")
 
 
 def test_the_review_command_lets_a_missing_session_refusal_through_unprefixed(monkeypatch, capsys) -> None:

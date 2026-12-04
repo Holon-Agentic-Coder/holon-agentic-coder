@@ -29,6 +29,7 @@ from sandbox_executor.cli.options import (
     _TOKEN_REDUCE_HELP,
     add_target_worktree_option,
 )
+from sandbox_executor.exit_errors import HolonExitError
 from sandbox_executor.flow import FlowStage
 from sandbox_executor.review_ensemble import ENSEMBLE_SIZE_HELP
 
@@ -192,6 +193,8 @@ def run(args: argparse.Namespace) -> int | None:
 
         has_failure = any(res.status.value == "failed" for res in context.stage_results.values())
         sys.exit(1 if has_failure else 0)
+    except HolonExitError:
+        raise
     except Exception as e:
         print(f"Error during flow execution: {cli.redact_cli_error(e)}", file=sys.stderr)
         sys.exit(1)

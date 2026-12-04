@@ -40,8 +40,8 @@ import pickle
 import sys
 from collections.abc import Iterator
 from typing import Any, TextIO
-from unittest.mock import patch
 
+import pytest
 from sandbox_executor import config_env, local_llm
 from sandbox_executor.cli import doctor as cli_doctor
 
@@ -66,7 +66,8 @@ def replayed_configuration_section() -> Iterator[None]:
         # Unpickling the stored bytes builds new objects for every caller, as a deep copy does, in less time.
         return pickle.loads(store[key])
 
-    with patch.object(cli_doctor, "_configuration_section", replaying):
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(cli_doctor, "_configuration_section", replaying)
         yield
 
 
@@ -95,7 +96,8 @@ def replayed_environment_report() -> Iterator[None]:
         out.write(text)
         return code
 
-    with patch.object(cli_doctor, "report_budgets_and_envelope", replaying):
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(cli_doctor, "report_budgets_and_envelope", replaying)
         yield
 
 
@@ -118,5 +120,6 @@ def replayed_direct_report() -> Iterator[None]:
         sys.stdout.write(written.getvalue())
         return code
 
-    with patch.object(cli_doctor, "report_budgets_and_envelope", on_a_stream):
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(cli_doctor, "report_budgets_and_envelope", on_a_stream)
         yield

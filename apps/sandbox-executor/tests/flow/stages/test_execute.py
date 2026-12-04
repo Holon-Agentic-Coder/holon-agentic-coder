@@ -1,10 +1,8 @@
 """Tests for Stage 3 resumption from a failed partial execution branch."""
 
 import subprocess
-from contextlib import ExitStack
 from pathlib import Path
 from typing import Any
-from unittest.mock import patch
 
 import pytest
 from sandbox_executor import flow as flow_module
@@ -20,6 +18,8 @@ from sandbox_executor.flow.host_remote import HostRemoteError
 from sandbox_executor.flow_guard import SKIP_PUSH_DISPATCH_ERROR
 from sandbox_executor.git import EMPTY_DIFF_FAILURE_REASON, EMPTY_DIFF_STATUS
 from sandbox_executor.knowledge import ActionIndexDatabase, compute_context_fingerprint
+
+from tests.flow.lookup_patch import _CallSpy
 
 
 class TestStage3PartialResumeDispatch:
@@ -55,21 +55,21 @@ class TestStage3PartialResumeDispatch:
             dispatched.append(list(args))
             return 1  # ends the stage before any new branch must be adopted
 
-        with (
-            patch("sandbox_executor.flow.stages.execute.at_stage_boundary", return_value=None),
-            patch("sandbox_executor.flow.stages.execute.fetch_base"),
-            patch(
+        with pytest.MonkeyPatch.context() as mp:
+            mp.setattr("sandbox_executor.flow.stages.execute.at_stage_boundary", lambda *_, **__: None)
+            mp.setattr("sandbox_executor.flow.stages.execute.fetch_base", lambda *_, **__: None)
+            mp.setattr(
                 "sandbox_executor.flow.stages.execute.salvage_for_resume",
-                side_effect=lambda _ctx, _prefix, existing: (existing, None),
-            ),
-            patch("sandbox_executor.flow.stages.execute.publish_new_child_branches", return_value=[]),
-            patch("sandbox_executor.flow.stages.execute._plan_budget_decision", return_value=None),
-            patch(
-                "sandbox_executor.flow.stages.execute._snapshot_child_branches", return_value={self.FAILED, self.OLDER}
-            ),
-            patch("sandbox_executor.flow.partial_head._read_ledger_rows", side_effect=self._rows(with_partial_head)),
-            patch("sandbox_executor.flow.stages.execute._dispatch_role", side_effect=dispatch),
-        ):
+                lambda _ctx, _prefix, existing: (existing, None),
+            )
+            mp.setattr("sandbox_executor.flow.stages.execute.publish_new_child_branches", lambda *_, **__: [])
+            mp.setattr("sandbox_executor.flow.stages.execute._plan_budget_decision", lambda *_, **__: None)
+            mp.setattr(
+                "sandbox_executor.flow.stages.execute._snapshot_child_branches",
+                lambda *_, **__: {self.FAILED, self.OLDER},
+            )
+            mp.setattr("sandbox_executor.flow.partial_head._read_ledger_rows", self._rows(with_partial_head))
+            mp.setattr("sandbox_executor.flow.stages.execute._dispatch_role", dispatch)
             if from_stage is None:
                 run_execute_stage(ctx)
             else:
@@ -89,23 +89,23 @@ class TestStage3PartialResumeDispatch:
         args = self._dispatched_args(tmp_path, with_partial_head=True, from_stage=None)
         assert args == [self.PLAN, "claude-agent", "claude-opus-5-5"]
 
-    def test_resumable_partial_branch_skips_non_failure_rows(self, tmp_path):
+    def test_resumable_partial_branch_skips_non_failure_rows(self, tmp_path, monkeypatch):
         def read_rows(_repo_dir, ref, _ledger):
             exec_id = ref.removesuffix("/_").rsplit("/", 1)[-1]
             status = "success" if exec_id.startswith("E-100") else "failure"
             return [{"entry_type": "summary", "execution_id": exec_id, "status": status, "partial_head": "b" * 40}]
 
-        with patch("sandbox_executor.flow.partial_head._read_ledger_rows", side_effect=read_rows):
-            branch = flow_module._resumable_partial_branch(str(tmp_path), {self.FAILED, self.OLDER})
+        monkeypatch.setattr("sandbox_executor.flow.partial_head._read_ledger_rows", read_rows)
+        branch = flow_module._resumable_partial_branch(str(tmp_path), {self.FAILED, self.OLDER})
         assert branch == self.OLDER
 
     @pytest.mark.parametrize("status", ["failure", EMPTY_DIFF_STATUS])
-    def test_failed_partial_head_accepts_both_failure_statuses(self, tmp_path, status):
+    def test_failed_partial_head_accepts_both_failure_statuses(self, tmp_path, monkeypatch, status):
         row = {"entry_type": "summary", "execution_id": "E-100", "status": status, "partial_head": "c" * 40}
-        with patch("sandbox_executor.flow.partial_head._read_ledger_rows", return_value=[row]):
-            assert flow_module.failed_partial_head(str(tmp_path), "refs/remotes/origin/x", "E-100") == "c" * 40
+        monkeypatch.setattr("sandbox_executor.flow.partial_head._read_ledger_rows", lambda *_, **__: [row])
+        assert flow_module.failed_partial_head(str(tmp_path), "refs/remotes/origin/x", "E-100") == "c" * 40
 
-    def test_resumable_partial_branch_resumes_an_empty_diff_failed_row(self, tmp_path):
+    def test_resumable_partial_branch_resumes_an_empty_diff_failed_row(self, tmp_path, monkeypatch):
         def read_rows(_repo_dir, ref, _ledger):
             exec_id = ref.removesuffix("/_").rsplit("/", 1)[-1]
             return [
@@ -117,8 +117,8 @@ class TestStage3PartialResumeDispatch:
                 }
             ]
 
-        with patch("sandbox_executor.flow.partial_head._read_ledger_rows", side_effect=read_rows):
-            branch = flow_module._resumable_partial_branch(str(tmp_path), {self.FAILED, self.OLDER})
+        monkeypatch.setattr("sandbox_executor.flow.partial_head._read_ledger_rows", read_rows)
+        branch = flow_module._resumable_partial_branch(str(tmp_path), {self.FAILED, self.OLDER})
         assert branch == self.FAILED
 
 
@@ -186,12 +186,14 @@ def run_stage3(
 
     Returns the result and the mocks by name.
     """
-    with ExitStack() as stack:
-        mocks = {
-            name: stack.enter_context(patch(f"{EXECUTE}.{name}", **kw))
-            for name, kw in stage3_stubs(**overrides).items()
-        }
-        writer = stack.enter_context(patch(SUPERSEDING_WRITER, return_value=write_error))
+    with pytest.MonkeyPatch.context() as mp:
+        mocks: dict[str, _CallSpy] = {}
+        for name, kw in stage3_stubs(**overrides).items():
+            spy = _CallSpy(**kw)
+            mp.setattr(f"{EXECUTE}.{name}", spy)
+            mocks[name] = spy
+        writer = _CallSpy(return_value=write_error)
+        mp.setattr(SUPERSEDING_WRITER, writer)
         mocks["_append_superseding_execution_row"] = writer
         result = run_execute_stage(context, resume_partial=resume_partial)
     return result, mocks
@@ -285,10 +287,10 @@ class TestStage3ExitsBeforeDispatch:
         assert result.payload["over_budget"] is True and result.payload["dispatched"] is False
         mocks["_dispatch_role"].assert_not_called()
 
-    def test_an_over_deep_sub_intent_list_fails_undispatched(self, tmp_path):
+    def test_an_over_deep_sub_intent_list_fails_undispatched(self, tmp_path, monkeypatch):
         decision = DecompositionDecision(DECISION_DECOMPOSED, sub_intents=[SUB_INTENT])
-        with patch(f"{EXECUTE}._sub_intent_depth_error", return_value="Execute stage failed: too deep."):
-            result, mocks = run_stage3(stage3_context(tmp_path), _plan_budget_decision={"return_value": decision})
+        monkeypatch.setattr(f"{EXECUTE}._sub_intent_depth_error", lambda *_, **__: "Execute stage failed: too deep.")
+        result, mocks = run_stage3(stage3_context(tmp_path), _plan_budget_decision={"return_value": decision})
         assert result.error == "Execute stage failed: too deep." and result.payload == {"dispatched": False}
         mocks["_dispatch_role"].assert_not_called()
 
@@ -319,10 +321,10 @@ class TestStage3ExitsBeforeDispatch:
         assert result.error == "Execute stage failed: salvage broke." and result.payload == {"dispatched": False}
         mocks["_dispatch_role"].assert_not_called()
 
-    def test_a_resume_without_partial_work_logs_and_dispatches_three_arguments(self, tmp_path):
+    def test_a_resume_without_partial_work_logs_and_dispatches_three_arguments(self, tmp_path, monkeypatch):
         ctx = stage3_context(tmp_path)
-        with patch(f"{EXECUTE}._resumable_partial_branch", return_value=None):
-            result, mocks = run_stage3(ctx, resume_partial=True)
+        monkeypatch.setattr(f"{EXECUTE}._resumable_partial_branch", lambda *_, **__: None)
+        result, mocks = run_stage3(ctx, resume_partial=True)
         assert result.status == StageStatus.SUCCESS
         assert mocks["_dispatch_role"].call_args.args[2] == [PLAN, "claude-agent", "claude-opus-5-5"]
         assert any("no failed execution branch carries partial work" in line for line in ctx.logs)
@@ -399,16 +401,16 @@ class TestStage3ExitsAfterDispatch:
         assert result.payload["execution_branch"] == EXEC_BRANCH
         mocks["_run_decomposed_plan"].assert_not_called()
 
-    def test_a_decomposed_report_runs_the_sub_intent_list(self, tmp_path):
+    def test_a_decomposed_report_runs_the_sub_intent_list(self, tmp_path, monkeypatch):
         decision = DecompositionDecision(DECISION_DECOMPOSED, sub_intents=[SUB_INTENT])
         done = StageResult(stage=FlowStage.EXECUTE, status=StageStatus.SUCCESS)
-        with patch(f"{EXECUTE}._sub_intent_depth_error", return_value=None):
-            result, mocks = run_stage3(
-                stage3_context(tmp_path),
-                _plan_budget_decision={"return_value": decision},
-                _read_ledger_rows={"return_value": [summary_row(DECISION_DECOMPOSED)]},
-                _run_decomposed_plan={"return_value": done},
-            )
+        monkeypatch.setattr(f"{EXECUTE}._sub_intent_depth_error", lambda *_, **__: None)
+        result, mocks = run_stage3(
+            stage3_context(tmp_path),
+            _plan_budget_decision={"return_value": decision},
+            _read_ledger_rows={"return_value": [summary_row(DECISION_DECOMPOSED)]},
+            _run_decomposed_plan={"return_value": done},
+        )
         assert result is done
         record = mocks["_run_decomposed_plan"].call_args.args[2]
         assert record["plan_branch"] == PLAN and record["decomposition_decision"] == DECISION_DECOMPOSED
@@ -421,11 +423,11 @@ class TestStage3ExitsAfterDispatch:
         assert result.payload["conflicted_paths"] == ["src/app.py"]
         mocks["changed_paths"].assert_called_once()
 
-    def test_a_blocked_sync_conflict_row_fails_closed(self, tmp_path):
+    def test_a_blocked_sync_conflict_row_fails_closed(self, tmp_path, monkeypatch):
         row = summary_row("sync_conflict", conflicted_paths=["src/app.py"])
         blocked = StageResult(stage=FlowStage.EXECUTE, status=StageStatus.FAILED, error="Execute stage failed: blocked")
-        with patch("sandbox_executor.flow.stages.sync_conflict.at_stage_boundary", return_value=blocked):
-            result, mocks = run_stage3(stage3_context(tmp_path), _read_ledger_rows={"return_value": [row]})
+        monkeypatch.setattr("sandbox_executor.flow.stages.sync_conflict.at_stage_boundary", lambda *_, **__: blocked)
+        result, mocks = run_stage3(stage3_context(tmp_path), _read_ledger_rows={"return_value": [row]})
         assert result.status == StageStatus.FAILED
         assert result.payload["sync_conflict"] is True
         assert result.payload["conflicted_paths"] == ["src/app.py"]
@@ -571,7 +573,9 @@ def _stage3_engine_context(repo: Path, prior_execution_branch: str | None = None
 
 class TestStage3FromStagePlanRefresh:
     @pytest.mark.parametrize("with_prior_execution", [False, True])
-    def test_from_stage_execute_refreshes_plan_branch_before_dispatch(self, tmp_path: Path, with_prior_execution: bool):
+    def test_from_stage_execute_refreshes_plan_branch_before_dispatch(
+        self, tmp_path: Path, monkeypatch, with_prior_execution: bool
+    ):
         repo, main_sha = _make_stage3_refresh_repo(tmp_path)
         prior_branch: str | None = None
         if with_prior_execution:
@@ -585,13 +589,11 @@ class TestStage3FromStagePlanRefresh:
             seen_tips.append(_git(repo, "rev-parse", f"origin/{PLAN}"))
             return 1
 
-        with (
-            patch(f"{EXECUTE}._plan_budget_decision", return_value=None),
-            patch(f"{EXECUTE}.salvage_for_resume", side_effect=lambda _c, _p, existing: (existing, None)),
-            patch(f"{EXECUTE}.publish_new_child_branches", return_value=[]),
-            patch(f"{EXECUTE}._dispatch_role", side_effect=dispatch),
-        ):
-            PipelineEngine(ctx, from_stage=FlowStage.EXECUTE).run()
+        monkeypatch.setattr(f"{EXECUTE}._plan_budget_decision", lambda *_, **__: None)
+        monkeypatch.setattr(f"{EXECUTE}.salvage_for_resume", lambda _c, _p, existing: (existing, None))
+        monkeypatch.setattr(f"{EXECUTE}.publish_new_child_branches", lambda *_, **__: [])
+        monkeypatch.setattr(f"{EXECUTE}._dispatch_role", dispatch)
+        PipelineEngine(ctx, from_stage=FlowStage.EXECUTE).run()
 
         assert len(seen_tips) == 1
         assert subprocess.run(["git", "merge-base", "--is-ancestor", main_sha, seen_tips[0]], cwd=repo).returncode == 0
@@ -599,7 +601,7 @@ class TestStage3FromStagePlanRefresh:
             prior_tip = _git(repo, "rev-parse", f"origin/{prior_branch}")
             assert subprocess.run(["git", "merge-base", "--is-ancestor", main_sha, prior_tip], cwd=repo).returncode != 0
 
-    def test_from_stage_execute_conflict_halts_fail_closed_before_dispatch(self, tmp_path: Path):
+    def test_from_stage_execute_conflict_halts_fail_closed_before_dispatch(self, tmp_path: Path, monkeypatch):
         repo, _ = _make_stage3_refresh_repo(
             tmp_path,
             plan_files={"src/app.py": "APP = 2\n"},
@@ -609,11 +611,9 @@ class TestStage3FromStagePlanRefresh:
         ctx = _stage3_engine_context(repo)
         dispatched: list[list[str]] = []
 
-        with (
-            patch(f"{EXECUTE}._plan_budget_decision", return_value=None),
-            patch(f"{EXECUTE}._dispatch_role", side_effect=lambda _c, _r, args: dispatched.append(args) or 0),
-        ):
-            PipelineEngine(ctx, from_stage=FlowStage.EXECUTE).run()
+        monkeypatch.setattr(f"{EXECUTE}._plan_budget_decision", lambda *_, **__: None)
+        monkeypatch.setattr(f"{EXECUTE}._dispatch_role", lambda _c, _r, args: dispatched.append(args) or 0)
+        PipelineEngine(ctx, from_stage=FlowStage.EXECUTE).run()
 
         assert dispatched == []
         assert ctx.stage_results["execute"].status == StageStatus.FAILED

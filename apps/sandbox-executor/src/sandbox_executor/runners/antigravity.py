@@ -87,6 +87,7 @@ _ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 _MODEL_ID_RE = re.compile(r"^[a-z][a-z0-9]*(?:[.-][a-z0-9]+)+$")
 _ANTIGRAVITY_FAMILY_ALIASES: dict[str, tuple[str, ...]] = {
     "gemini-4-neon": ("neon",),
+    "gemini-4-argon": ("argon",),
     "gemini-4-carbon": ("carbon",),
     "gemini-4-hydrogen": ("hydrogen",),
 }
@@ -100,7 +101,35 @@ def _split_effort_suffix(model_id: str) -> tuple[str, str | None]:
     return model_id, None
 
 
+def _find_model_capability(model_name: str) -> ModelCapability | None:
+    normalized = model_name.strip().lower()
+    if not normalized:
+        return None
+    base, _ = _split_effort_suffix(normalized)
+    candidates = {normalized, base}
+    for capability in SPEC.discovered_models():
+        if capability.canonical_model.lower() in candidates or any(
+            alias.lower() in candidates for alias in capability.aliases
+        ):
+            return capability
+    return None
+
+
+def supports_effort(model_name: str, effort: str | None) -> bool:
+    normalized_effort = effort.strip().lower() if effort else ""
+    if not normalized_effort:
+        return False
+    capability = _find_model_capability(model_name)
+    if capability is None:
+        return True
+    return bool(capability.effort_levels) and normalized_effort in capability.effort_levels
+
+
 def _coordinate_gemini_effort(canonical: str, effort: str | None) -> tuple[str, str | None]:
+    capability = _find_model_capability(canonical)
+    if capability is not None and not capability.effort_levels:
+        return canonical, None
+
     eff = effort.strip().lower() if effort and effort.strip() else None
     base, inferred_effort = _split_effort_suffix(canonical)
 
@@ -222,6 +251,7 @@ SPEC = RunnerSpec(
     credential_check=_check_credentials,
     model_capabilities=(
         _gemini_capability("gemini-4-neon", "neon", _ANTIGRAVITY_EFFORT_LEVELS),
+        _gemini_capability("gemini-4-argon", "argon", ()),
         _gemini_capability("gemini-4-carbon", "carbon"),
         _gemini_capability("gemini-4-hydrogen", "hydrogen", _ANTIGRAVITY_EFFORT_LEVELS),
         _gemini_capability("gemini-3.8-flash", "flash"),

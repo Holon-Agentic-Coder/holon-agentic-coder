@@ -193,11 +193,12 @@ WRAPPED_AGENT_PROCESS_NAMES = frozenset({"codex"})
 
 
 def process_name(pid: int, proc_root: str = "/proc") -> str | None:
+    comm_path = os.path.join(proc_root, str(pid), "comm")
     try:
-        with open(os.path.join(proc_root, str(pid), "comm"), encoding="utf-8", errors="replace") as handle:
+        with open(comm_path, encoding="utf-8", errors="replace") as handle:
             return handle.read().strip() or None
-    except OSError:
-        pass
+    except OSError as exc:
+        logger.debug("Unable to read %s for pid %s (%s): %s", comm_path, pid, type(exc).__name__, exc)
     if os.path.isdir(proc_root):
         return None
     try:

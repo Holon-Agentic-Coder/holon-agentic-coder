@@ -2,11 +2,13 @@ from __future__ import annotations
 
 import json
 import os
-import tempfile
-import unittest
+import subprocess
+import sys
+from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
-from unittest.mock import MagicMock, patch
 
+import pytest
 from sandbox_executor.calibration.actual_evidence import measured_tokens
 from sandbox_executor.entrypoint import executor
 from sandbox_executor.ledger import read_merged_rows
@@ -25,6 +27,19 @@ _TOKEN_ROW_KEYS = ("input_tokens", "output_tokens", "cached_tokens", "tokens")
 _TOOL_CALL_ROW_KEYS = ("tool_call_count", "tool_call_failure_count")
 
 
+class _FakeRunner:
+    uses_stdin = False
+
+    def validate(self) -> None:
+        return None
+
+    def get_version(self) -> str:
+        return "1.0.0"
+
+    def build_cmd(self, *_args: Any, **_kwargs: Any) -> list[str]:
+        return ["agy", "--model", "gemini-4-neon", "prompt"]
+
+
 def _write_plan_ledger(repo_dir: str) -> None:
     ledger_dir = os.path.join(repo_dir, "holon-knowledge/ledger")
     os.makedirs(ledger_dir, exist_ok=True)
@@ -39,9 +54,9 @@ def _write_plan_ledger(repo_dir: str) -> None:
 
 
 def _make_git_runner_side_effect():
-    ok = MagicMock(returncode=0, stdout="OK", stderr="")
+    ok = subprocess.CompletedProcess(args=[], returncode=0, stdout="OK", stderr="")
 
-    def side_effect(args: list[str], cwd: str | None = None, **_kwargs: Any) -> MagicMock:
+    def side_effect(args: list[str], cwd: str | None = None, **_kwargs: Any) -> subprocess.CompletedProcess[str]:
         if cwd and _cuts_branch(args):
             _write_plan_ledger(cwd)
         return ok
@@ -49,51 +64,37 @@ def _make_git_runner_side_effect():
     return side_effect
 
 
-def _make_runner() -> MagicMock:
-    runner = MagicMock()
-    runner.get_version.return_value = "1.0.0"
-    runner.uses_stdin = False
-    runner.build_cmd.return_value = ["agy", "--model", "gemini-4-neon", "prompt"]
-    return runner
-
-
-def _summary_rows(repo_dir: str) -> list[dict[str, Any]]:
-    ledger_path = os.path.join(repo_dir, "holon-knowledge/ledger/executions.jsonl")
+def _summary_rows(repo_dir: Path) -> list[dict[str, Any]]:
+    ledger_path = str(repo_dir / "holon-knowledge/ledger/executions.jsonl")
     return [row for row in read_merged_rows(ledger_path) if row.get("entry_type") == "summary"]
 
 
-class TestExecutorTokenTelemetry(unittest.TestCase):
-    def _run_executor(
-        self,
-        tmp_dir: str,
-        *,
-        run_turn_side_effect: Any = None,
-        supervise_return: Any = None,
-    ) -> list[dict[str, Any]]:
-        runner = _make_runner()
-        with (
-            patch.dict(os.environ, {"HOLON_TARGET_WORKTREE": tmp_dir}),
-            patch("sandbox_executor.entrypoint.executor.workspace_mounted", return_value=True),
-            patch("sandbox_executor.entrypoint.executor.validate_mounted_workspace", new=_validate_stub),
-            patch("sandbox_executor.entrypoint.executor.get_runner", return_value=runner),
-            patch("sandbox_executor.entrypoint.executor.run_cmd", side_effect=_make_git_runner_side_effect()),
-            patch("sys.argv", ["executor.py", "I-456/P-123/_", "antigravity-agent", "gemini-4-neon"]),
-        ):
-            if supervise_return is not None:
-                with patch(
-                    "sandbox_executor.entrypoint.executor.supervise_authoring_turn",
-                    return_value=supervise_return,
-                ):
-                    executor.main()
-            else:
-                with patch(
-                    "sandbox_executor.entrypoint.executor.run_turn",
-                    side_effect=run_turn_side_effect,
-                ):
-                    executor.main()
-        return _summary_rows(tmp_dir)
+def _run_executor(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    run_turn_side_effect: Any = None,
+    supervise_return: Any = None,
+) -> list[dict[str, Any]]:
+    runner = _FakeRunner()
+    monkeypatch.setenv("HOLON_TARGET_WORKTREE", str(tmp_path))
+    monkeypatch.setattr(sys, "argv", ["executor.py", "I-456/P-123/_", "antigravity-agent", "gemini-4-neon"])
+    monkeypatch.setattr(executor, "workspace_mounted", lambda *_a, **_kw: True)
+    monkeypatch.setattr(executor, "validate_mounted_workspace", _validate_stub)
+    monkeypatch.setattr(executor, "get_runner", lambda *_a, **_kw: runner)
+    monkeypatch.setattr(executor, "run_cmd", _make_git_runner_side_effect())
+    if supervise_return is not None:
+        monkeypatch.setattr(executor, "supervise_authoring_turn", lambda *_a, **_kw: supervise_return)
+    else:
+        monkeypatch.setattr(executor, "run_turn", run_turn_side_effect)
+    executor.main()
+    return _summary_rows(tmp_path)
 
-    def test_multi_turn_execution_records_aggregated_tokens_for_measured_tokens(self) -> None:
+
+class TestExecutorTokenTelemetry:
+    def test_multi_turn_execution_records_aggregated_tokens_for_measured_tokens(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         calls = 0
 
         def fake_turn(_cmd: list[str], **kwargs: Any) -> TurnResult:
@@ -117,19 +118,20 @@ class TestExecutorTokenTelemetry(unittest.TestCase):
                 token_usage=TokenUsage(input_tokens=150, output_tokens=50, cached_tokens=40, total_tokens=200),
             )
 
-        with tempfile.TemporaryDirectory(prefix="sandbox_token_test_") as tmp_dir:
-            rows = self._run_executor(tmp_dir, run_turn_side_effect=fake_turn)
+        rows = _run_executor(tmp_path, monkeypatch, run_turn_side_effect=fake_turn)
 
-        self.assertEqual(calls, 2)
-        self.assertEqual(len(rows), 1)
+        assert calls == 2
+        assert len(rows) == 1
         row = rows[0]
-        self.assertEqual(row["input_tokens"], 550)
-        self.assertEqual(row["output_tokens"], 150)
-        self.assertEqual(row["cached_tokens"], 100)
-        self.assertEqual(row["tokens"], 700)
-        self.assertEqual(measured_tokens([row]), 700)
+        assert row["input_tokens"] == 550
+        assert row["output_tokens"] == 150
+        assert row["cached_tokens"] == 100
+        assert row["tokens"] == 700
+        assert measured_tokens([row]) == 700
 
-    def test_partial_token_usage_omits_none_fields_and_falls_back_in_measured_tokens(self) -> None:
+    def test_partial_token_usage_omits_none_fields_and_falls_back_in_measured_tokens(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         def fake_turn(_cmd: list[str], **kwargs: Any) -> TurnResult:
             notes_path = kwargs["watch_path"]
             os.makedirs(os.path.dirname(notes_path), exist_ok=True)
@@ -141,18 +143,19 @@ class TestExecutorTokenTelemetry(unittest.TestCase):
                 token_usage=TokenUsage(input_tokens=210, output_tokens=90, cached_tokens=None, total_tokens=None),
             )
 
-        with tempfile.TemporaryDirectory(prefix="sandbox_token_test_") as tmp_dir:
-            rows = self._run_executor(tmp_dir, run_turn_side_effect=fake_turn)
+        rows = _run_executor(tmp_path, monkeypatch, run_turn_side_effect=fake_turn)
 
-        self.assertEqual(len(rows), 1)
+        assert len(rows) == 1
         row = rows[0]
-        self.assertEqual(row["input_tokens"], 210)
-        self.assertEqual(row["output_tokens"], 90)
-        self.assertNotIn("cached_tokens", row)
-        self.assertNotIn("tokens", row)
-        self.assertEqual(measured_tokens([row]), 300)
+        assert row["input_tokens"] == 210
+        assert row["output_tokens"] == 90
+        assert "cached_tokens" not in row
+        assert "tokens" not in row
+        assert measured_tokens([row]) == 300
 
-    def test_zero_token_counts_are_recorded_and_preserved_by_measured_tokens(self) -> None:
+    def test_zero_token_counts_are_recorded_and_preserved_by_measured_tokens(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         def fake_turn(_cmd: list[str], **kwargs: Any) -> TurnResult:
             notes_path = kwargs["watch_path"]
             os.makedirs(os.path.dirname(notes_path), exist_ok=True)
@@ -164,16 +167,15 @@ class TestExecutorTokenTelemetry(unittest.TestCase):
                 token_usage=TokenUsage(input_tokens=0, output_tokens=0, cached_tokens=0, total_tokens=0),
             )
 
-        with tempfile.TemporaryDirectory(prefix="sandbox_token_test_") as tmp_dir:
-            rows = self._run_executor(tmp_dir, run_turn_side_effect=fake_turn)
+        rows = _run_executor(tmp_path, monkeypatch, run_turn_side_effect=fake_turn)
 
-        self.assertEqual(len(rows), 1)
+        assert len(rows) == 1
         row = rows[0]
         for key in _TOKEN_ROW_KEYS:
-            self.assertEqual(row[key], 0)
-        self.assertEqual(measured_tokens([row]), 0)
+            assert row[key] == 0
+        assert measured_tokens([row]) == 0
 
-    def test_absent_token_usage_omits_all_token_keys(self) -> None:
+    def test_absent_token_usage_omits_all_token_keys(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         def fake_turn(_cmd: list[str], **kwargs: Any) -> TurnResult:
             notes_path = kwargs["watch_path"]
             os.makedirs(os.path.dirname(notes_path), exist_ok=True)
@@ -181,34 +183,38 @@ class TestExecutorTokenTelemetry(unittest.TestCase):
                 handle.write(VALID_NOTES)
             return TurnResult(returncode=0, elapsed_seconds=1.5, token_usage=None)
 
-        with tempfile.TemporaryDirectory(prefix="sandbox_token_test_") as tmp_dir:
-            rows = self._run_executor(tmp_dir, run_turn_side_effect=fake_turn)
+        rows = _run_executor(tmp_path, monkeypatch, run_turn_side_effect=fake_turn)
 
-        self.assertEqual(len(rows), 1)
+        assert len(rows) == 1
         row = rows[0]
         for key in _TOKEN_ROW_KEYS:
-            self.assertNotIn(key, row)
-        self.assertIsNone(measured_tokens([row]))
+            assert key not in row
+        assert measured_tokens([row]) is None
 
-    def test_non_token_usage_mock_attribute_is_ignored_safely(self) -> None:
-        mocked_outcome = MagicMock()
-        mocked_outcome.first = TurnResult(returncode=0, stdout="OK", stderr="")
-        mocked_outcome.report = None
-        mocked_outcome.breach = None
-        mocked_outcome.follow_up = None
-        mocked_outcome.budget_failure = None
-        mocked_outcome.token_usage = MagicMock()
+    def test_non_token_usage_mock_attribute_is_ignored_safely(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        fake_outcome = SimpleNamespace(
+            first=TurnResult(returncode=0, stdout="OK", stderr=""),
+            report=None,
+            breach=None,
+            follow_up=None,
+            budget_failure=None,
+            token_usage=object(),
+            tool_call_stats=None,
+        )
 
-        with tempfile.TemporaryDirectory(prefix="sandbox_token_test_") as tmp_dir:
-            rows = self._run_executor(tmp_dir, supervise_return=mocked_outcome)
+        rows = _run_executor(tmp_path, monkeypatch, supervise_return=fake_outcome)
 
-        self.assertEqual(len(rows), 1)
+        assert len(rows) == 1
         row = rows[0]
         for key in _TOKEN_ROW_KEYS:
-            self.assertNotIn(key, row)
-        self.assertIsNone(measured_tokens([row]))
+            assert key not in row
+        assert measured_tokens([row]) is None
 
-    def test_recording_token_telemetry_preserves_append_only_ledger_prefix(self) -> None:
+    def test_recording_token_telemetry_preserves_append_only_ledger_prefix(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         historical_line = json.dumps(
             {
                 "entry_type": "summary",
@@ -227,29 +233,27 @@ class TestExecutorTokenTelemetry(unittest.TestCase):
             ]
         )
 
-        with tempfile.TemporaryDirectory(prefix="sandbox_token_test_") as tmp_dir:
-            ledger_dir = os.path.join(tmp_dir, "holon-knowledge/ledger")
-            os.makedirs(ledger_dir, exist_ok=True)
-            ledger_path = os.path.join(ledger_dir, "executions.jsonl")
-            with open(ledger_path, "w", encoding="utf-8") as handle:
-                handle.write(historical_line + "\n")
+        ledger_dir = tmp_path / "holon-knowledge/ledger"
+        ledger_dir.mkdir(parents=True, exist_ok=True)
+        ledger_path = ledger_dir / "executions.jsonl"
+        ledger_path.write_text(historical_line + "\n", encoding="utf-8")
 
-            self._run_executor(tmp_dir, supervise_return=outcome)
+        _run_executor(tmp_path, monkeypatch, supervise_return=outcome)
 
-            with open(ledger_path, encoding="utf-8") as handle:
-                lines = handle.read().splitlines()
+        lines = ledger_path.read_text(encoding="utf-8").splitlines()
+        merged = _summary_rows(tmp_path)
 
-            merged = _summary_rows(tmp_dir)
+        assert lines[0] == historical_line
+        assert len(merged) == 2
+        assert merged[0]["execution_id"] == "E-000-HIST"
+        assert merged[1]["tokens"] == 42
+        assert merged[1]["input_tokens"] == 30
+        assert merged[1]["output_tokens"] == 12
+        assert merged[1]["cached_tokens"] == 5
 
-        self.assertEqual(lines[0], historical_line)
-        self.assertEqual(len(merged), 2)
-        self.assertEqual(merged[0]["execution_id"], "E-000-HIST")
-        self.assertEqual(merged[1]["tokens"], 42)
-        self.assertEqual(merged[1]["input_tokens"], 30)
-        self.assertEqual(merged[1]["output_tokens"], 12)
-        self.assertEqual(merged[1]["cached_tokens"], 5)
-
-    def test_multi_turn_execution_records_aggregated_tool_call_stats(self) -> None:
+    def test_multi_turn_execution_records_aggregated_tool_call_stats(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         calls = 0
 
         def fake_turn(_cmd: list[str], **kwargs: Any) -> TurnResult:
@@ -275,17 +279,16 @@ class TestExecutorTokenTelemetry(unittest.TestCase):
                 tool_call_stats=ToolCallStats(tool_call_count=4, tool_call_failure_count=1),
             )
 
-        with tempfile.TemporaryDirectory(prefix="sandbox_tool_call_test_") as tmp_dir:
-            rows = self._run_executor(tmp_dir, run_turn_side_effect=fake_turn)
+        rows = _run_executor(tmp_path, monkeypatch, run_turn_side_effect=fake_turn)
 
-        self.assertEqual(calls, 2)
-        self.assertEqual(len(rows), 1)
+        assert calls == 2
+        assert len(rows) == 1
         row = rows[0]
-        self.assertEqual(row["tokens"], 375)
-        self.assertEqual(row["tool_call_count"], 10)
-        self.assertEqual(row["tool_call_failure_count"], 3)
+        assert row["tokens"] == 375
+        assert row["tool_call_count"] == 10
+        assert row["tool_call_failure_count"] == 3
 
-    def test_partial_tool_call_stats_omits_none_field(self) -> None:
+    def test_partial_tool_call_stats_omits_none_field(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         def fake_turn(_cmd: list[str], **kwargs: Any) -> TurnResult:
             notes_path = kwargs["watch_path"]
             os.makedirs(os.path.dirname(notes_path), exist_ok=True)
@@ -297,14 +300,13 @@ class TestExecutorTokenTelemetry(unittest.TestCase):
                 tool_call_stats=ToolCallStats(tool_call_count=4, tool_call_failure_count=None),
             )
 
-        with tempfile.TemporaryDirectory(prefix="sandbox_tool_call_test_") as tmp_dir:
-            rows = self._run_executor(tmp_dir, run_turn_side_effect=fake_turn)
+        rows = _run_executor(tmp_path, monkeypatch, run_turn_side_effect=fake_turn)
 
-        self.assertEqual(len(rows), 1)
-        self.assertEqual(rows[0]["tool_call_count"], 4)
-        self.assertNotIn("tool_call_failure_count", rows[0])
+        assert len(rows) == 1
+        assert rows[0]["tool_call_count"] == 4
+        assert "tool_call_failure_count" not in rows[0]
 
-    def test_zero_tool_call_counts_are_recorded_as_zero(self) -> None:
+    def test_zero_tool_call_counts_are_recorded_as_zero(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         def fake_turn(_cmd: list[str], **kwargs: Any) -> TurnResult:
             notes_path = kwargs["watch_path"]
             os.makedirs(os.path.dirname(notes_path), exist_ok=True)
@@ -316,14 +318,13 @@ class TestExecutorTokenTelemetry(unittest.TestCase):
                 tool_call_stats=ToolCallStats(tool_call_count=0, tool_call_failure_count=0),
             )
 
-        with tempfile.TemporaryDirectory(prefix="sandbox_tool_call_test_") as tmp_dir:
-            rows = self._run_executor(tmp_dir, run_turn_side_effect=fake_turn)
+        rows = _run_executor(tmp_path, monkeypatch, run_turn_side_effect=fake_turn)
 
-        self.assertEqual(len(rows), 1)
+        assert len(rows) == 1
         for key in _TOOL_CALL_ROW_KEYS:
-            self.assertEqual(rows[0][key], 0)
+            assert rows[0][key] == 0
 
-    def test_absent_tool_call_stats_omits_tool_call_keys(self) -> None:
+    def test_absent_tool_call_stats_omits_tool_call_keys(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         def fake_turn(_cmd: list[str], **kwargs: Any) -> TurnResult:
             notes_path = kwargs["watch_path"]
             os.makedirs(os.path.dirname(notes_path), exist_ok=True)
@@ -331,31 +332,34 @@ class TestExecutorTokenTelemetry(unittest.TestCase):
                 handle.write(VALID_NOTES)
             return TurnResult(returncode=0, elapsed_seconds=1.5, tool_call_stats=None)
 
-        with tempfile.TemporaryDirectory(prefix="sandbox_tool_call_test_") as tmp_dir:
-            rows = self._run_executor(tmp_dir, run_turn_side_effect=fake_turn)
+        rows = _run_executor(tmp_path, monkeypatch, run_turn_side_effect=fake_turn)
 
-        self.assertEqual(len(rows), 1)
+        assert len(rows) == 1
         for key in _TOOL_CALL_ROW_KEYS:
-            self.assertNotIn(key, rows[0])
+            assert key not in rows[0]
 
-    def test_non_tool_call_stats_mock_attribute_is_ignored_safely(self) -> None:
-        mocked_outcome = MagicMock()
-        mocked_outcome.first = TurnResult(returncode=0, stdout="OK", stderr="")
-        mocked_outcome.report = None
-        mocked_outcome.breach = None
-        mocked_outcome.follow_up = None
-        mocked_outcome.budget_failure = None
-        mocked_outcome.token_usage = None
-        mocked_outcome.tool_call_stats = MagicMock()
+    def test_non_tool_call_stats_mock_attribute_is_ignored_safely(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        fake_outcome = SimpleNamespace(
+            first=TurnResult(returncode=0, stdout="OK", stderr=""),
+            report=None,
+            breach=None,
+            follow_up=None,
+            budget_failure=None,
+            token_usage=None,
+            tool_call_stats=object(),
+        )
 
-        with tempfile.TemporaryDirectory(prefix="sandbox_tool_call_test_") as tmp_dir:
-            rows = self._run_executor(tmp_dir, supervise_return=mocked_outcome)
+        rows = _run_executor(tmp_path, monkeypatch, supervise_return=fake_outcome)
 
-        self.assertEqual(len(rows), 1)
+        assert len(rows) == 1
         for key in _TOOL_CALL_ROW_KEYS:
-            self.assertNotIn(key, rows[0])
+            assert key not in rows[0]
 
-    def test_recording_tool_call_telemetry_preserves_append_only_ledger_prefix(self) -> None:
+    def test_recording_tool_call_telemetry_preserves_append_only_ledger_prefix(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         historical_line = json.dumps(
             {
                 "entry_type": "summary",
@@ -374,30 +378,27 @@ class TestExecutorTokenTelemetry(unittest.TestCase):
             ]
         )
 
-        with tempfile.TemporaryDirectory(prefix="sandbox_tool_call_test_") as tmp_dir:
-            ledger_dir = os.path.join(tmp_dir, "holon-knowledge/ledger")
-            os.makedirs(ledger_dir, exist_ok=True)
-            ledger_path = os.path.join(ledger_dir, "executions.jsonl")
-            with open(ledger_path, "w", encoding="utf-8") as handle:
-                handle.write(historical_line + "\n")
+        ledger_dir = tmp_path / "holon-knowledge/ledger"
+        ledger_dir.mkdir(parents=True, exist_ok=True)
+        ledger_path = ledger_dir / "executions.jsonl"
+        ledger_path.write_text(historical_line + "\n", encoding="utf-8")
 
-            self._run_executor(tmp_dir, supervise_return=outcome)
+        _run_executor(tmp_path, monkeypatch, supervise_return=outcome)
 
-            with open(ledger_path, encoding="utf-8") as handle:
-                lines = handle.read().splitlines()
+        lines = ledger_path.read_text(encoding="utf-8").splitlines()
+        merged = _summary_rows(tmp_path)
 
-            merged = _summary_rows(tmp_dir)
-
-        self.assertEqual(lines[0], historical_line)
-        self.assertEqual(len(merged), 2)
-        self.assertEqual(merged[0]["execution_id"], "E-000-HIST")
-        self.assertEqual(merged[1]["tool_call_count"], 5)
-        self.assertEqual(merged[1]["tool_call_failure_count"], 1)
+        assert lines[0] == historical_line
+        assert len(merged) == 2
+        assert merged[0]["execution_id"] == "E-000-HIST"
+        assert merged[1]["tool_call_count"] == 5
+        assert merged[1]["tool_call_failure_count"] == 1
 
 
-class TestTurnToolCallTelemetry(unittest.TestCase):
-    def test_parse_tool_call_stats_json_and_containers(self) -> None:
-        cases = [
+class TestTurnToolCallTelemetry:
+    @pytest.mark.parametrize(
+        ("line", "expected"),
+        [
             ('{"tool_call_count":8,"tool_call_failure_count":2}', ToolCallStats(8, 2)),
             ('{"tool_call_stats":{"tool_calls":5,"tool_call_failures":1}}', ToolCallStats(5, 1)),
             ('{"tool_stats":{"toolCallCount":6,"failed_tool_calls":0}}', ToolCallStats(6, 0)),
@@ -406,44 +407,35 @@ class TestTurnToolCallTelemetry(unittest.TestCase):
             ('{"metrics":{"tool_call_count":7,"toolCallFailures":1}}', ToolCallStats(7, 1)),
             ('{"usage":{"input_tokens":100,"tool_call_count":3,"tool_errors":1}}', ToolCallStats(3, 1)),
             ('INFO runner: {"summary":{"tool_calls":2,"toolCallFailureCount":0}}', ToolCallStats(2, 0)),
-        ]
-        for line, expected in cases:
-            with self.subTest(line=line):
-                self.assertEqual(parse_tool_call_stats(line), expected)
+        ],
+    )
+    def test_parse_tool_call_stats_json_and_containers(self, line: str, expected: ToolCallStats) -> None:
+        assert parse_tool_call_stats(line) == expected
 
     def test_parse_tool_call_stats_kv_partial_zero_and_latest_wins(self) -> None:
-        self.assertEqual(
-            parse_tool_call_stats("", "summary tool_call_count=11 tool_call_failure_count=2"),
-            ToolCallStats(tool_call_count=11, tool_call_failure_count=2),
+        assert parse_tool_call_stats("", "summary tool_call_count=11 tool_call_failure_count=2") == ToolCallStats(
+            tool_call_count=11, tool_call_failure_count=2
         )
-        self.assertEqual(
-            parse_tool_call_stats("metrics: tool_calls: 4, failed_tool_calls: 0"),
-            ToolCallStats(tool_call_count=4, tool_call_failure_count=0),
+        assert parse_tool_call_stats("metrics: tool_calls: 4, failed_tool_calls: 0") == ToolCallStats(
+            tool_call_count=4, tool_call_failure_count=0
         )
-        self.assertEqual(
-            parse_tool_call_stats('{"tool_call_count":0}'),
-            ToolCallStats(tool_call_count=0, tool_call_failure_count=None),
+        assert parse_tool_call_stats('{"tool_call_count":0}') == ToolCallStats(
+            tool_call_count=0, tool_call_failure_count=None
         )
-        self.assertEqual(
-            parse_tool_call_stats("tool_errors=0"),
-            ToolCallStats(tool_call_count=None, tool_call_failure_count=0),
-        )
+        assert parse_tool_call_stats("tool_errors=0") == ToolCallStats(tool_call_count=None, tool_call_failure_count=0)
 
         stdout = (
             '{"tool_call_count":2,"tool_call_failure_count":1}\n{"tool_call_count":5,"tool_call_failure_count":2}\n'
         )
         stderr = "tool_call_count=9 tool_call_failure_count=3\n"
-        self.assertEqual(
-            parse_tool_call_stats(stdout, stderr),
-            ToolCallStats(tool_call_count=9, tool_call_failure_count=3),
-        )
-        self.assertEqual(
-            parse_tool_call_stats(stdout, "non-telemetry log line\n"),
-            ToolCallStats(tool_call_count=5, tool_call_failure_count=2),
+        assert parse_tool_call_stats(stdout, stderr) == ToolCallStats(tool_call_count=9, tool_call_failure_count=3)
+        assert parse_tool_call_stats(stdout, "non-telemetry log line\n") == ToolCallStats(
+            tool_call_count=5, tool_call_failure_count=2
         )
 
-    def test_parse_tool_call_stats_absent_malformed_and_arrays_return_none(self) -> None:
-        malformed_samples = [
+    @pytest.mark.parametrize(
+        "sample",
+        [
             "",
             "plain prose mentioning tool_call_count and tool_call_failure_count",
             '{"tool_call_stats":{"tool_call_count":3',
@@ -456,14 +448,14 @@ class TestTurnToolCallTelemetry(unittest.TestCase):
             'tool_calls=[{"name":"bash"}]',
             "tool_call_count=-3 tool_call_failure_count=true",
             'tool_call_count="5" tool_errors=abc',
-        ]
-        for sample in malformed_samples:
-            with self.subTest(sample=sample):
-                self.assertIsNone(parse_tool_call_stats(sample))
+        ],
+    )
+    def test_parse_tool_call_stats_absent_malformed_and_arrays_return_none(self, sample: str) -> None:
+        assert parse_tool_call_stats(sample) is None
 
     def test_aggregate_and_authoring_outcome_tool_call_stats(self) -> None:
-        self.assertIsNone(AuthoringOutcome().tool_call_stats)
-        self.assertIsNone(aggregate_tool_call_stats([None, ToolCallStats()]))
+        assert AuthoringOutcome().tool_call_stats is None
+        assert aggregate_tool_call_stats([None, ToolCallStats()]) is None
 
         multi = AuthoringOutcome(
             turns=[
@@ -471,7 +463,7 @@ class TestTurnToolCallTelemetry(unittest.TestCase):
                 TurnResult(returncode=0, tool_call_stats=ToolCallStats(tool_call_count=3, tool_call_failure_count=2)),
             ]
         )
-        self.assertEqual(multi.tool_call_stats, ToolCallStats(tool_call_count=8, tool_call_failure_count=3))
+        assert multi.tool_call_stats == ToolCallStats(tool_call_count=8, tool_call_failure_count=3)
 
         mixed = AuthoringOutcome(
             turns=[
@@ -486,8 +478,4 @@ class TestTurnToolCallTelemetry(unittest.TestCase):
                 ),
             ]
         )
-        self.assertEqual(mixed.tool_call_stats, ToolCallStats(tool_call_count=0, tool_call_failure_count=None))
-
-
-if __name__ == "__main__":
-    unittest.main()
+        assert mixed.tool_call_stats == ToolCallStats(tool_call_count=0, tool_call_failure_count=None)

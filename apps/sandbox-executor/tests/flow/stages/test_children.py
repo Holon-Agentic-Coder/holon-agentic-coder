@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import ast
+import inspect
 import subprocess
 from collections.abc import Callable
 from pathlib import Path
@@ -13,7 +15,7 @@ from sandbox_executor.flow.checkpoint import load_checkpoint
 from sandbox_executor.flow.checkpoint_discovery import get_default_checkpoint_path
 from sandbox_executor.flow.child_progress import child_checkpoint_path, next_child_action
 from sandbox_executor.flow.github.merge import MergeResult
-from sandbox_executor.flow.stages.children import _build_child_intent, resume_children
+from sandbox_executor.flow.stages.children import _build_child_intent, _child_run_error, resume_children
 from sandbox_executor.flow.stages.integration import integrate_children
 
 from tests.flow.decomposition_fakes import ChildReviews, decomposed_flow, halted_review
@@ -613,3 +615,35 @@ def test_child_intent_records_original_slug_only_when_shortened(original):
 
     assert child.get("original_slug") == original
     assert ("original_slug" in child) is (original is not None)
+
+
+_READY_NO_PR = {
+    "review": halted_review(7, "https://github.com/o/r/pull/7", status=StageStatus.APPROVED),
+    "calibrate": StageResult(FlowStage.CALIBRATE, StageStatus.SUCCESS),
+}
+
+
+@pytest.mark.parametrize(
+    ("results", "expected"),
+    [
+        ({}, "failed at stage 'none': no stage ran"),
+        ({"plan": StageResult(FlowStage.PLAN, StageStatus.FAILED)}, "failed at stage 'plan': no stage ran"),
+        (_READY_NO_PR, "is not ready to merge into 'P/_': its Stage 4 recorded no PR number"),
+    ],
+)
+def test_child_run_error_edge_cases(results, expected):
+    assert _child_run_error(results, {}, "P/_") == expected
+
+
+def _max_nesting(node: ast.AST, depth: int = 0) -> int:
+    next_depth = depth + int(isinstance(node, (ast.If, ast.For, ast.While, ast.With, ast.Try, ast.Match)))
+    return max((_max_nesting(child, next_depth) for child in ast.iter_child_nodes(node)), default=next_depth)
+
+
+def test_children_module_stays_within_line_and_complexity_budgets():
+    source = Path(inspect.getfile(_child_run_error)).read_text()
+    assert len(source.splitlines()) <= 345
+    branches = (ast.If, ast.IfExp, ast.For, ast.While, ast.ExceptHandler, ast.comprehension)
+    for fn in (n for n in ast.parse(source).body if isinstance(n, ast.FunctionDef)):
+        cc = 1 + sum(len(n.values) - 1 if isinstance(n, ast.BoolOp) else isinstance(n, branches) for n in ast.walk(fn))
+        assert cc <= 15 and _max_nesting(fn) <= 4

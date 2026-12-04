@@ -45,23 +45,28 @@ Under sandbox conditions (indicated by `HOLON_ROLE=executor`, `HOLON_IN_SANDBOX=
 
 Any unit test invoking `intent_creator.main()`, `planner.main()`, or `executor.main()` MUST:
 
-- Create an isolated temporary directory using `tempfile.TemporaryDirectory()`.
+- Use pytest's `tmp_path` fixture for an isolated temporary directory.
 - Pin the environment variable `HOLON_TARGET_WORKTREE` to that temporary directory using
-  `unittest.mock.patch.dict(os.environ, {"HOLON_TARGET_WORKTREE": tmp_dir})`.
-- Patch `get_workspace_dir` to return `tmp_dir`.
-- Patch or scope `cleanup_repo_dir` to ensure cleanup only operates within the fixture.
+  `monkeypatch.setenv("HOLON_TARGET_WORKTREE", str(tmp_path))`.
+- Patch `get_workspace_dir` with `monkeypatch.setattr` to return `str(tmp_path)`.
+- Patch or scope `cleanup_repo_dir` with `monkeypatch.setattr` to ensure cleanup only operates within the fixture.
 
 Example pattern:
 
 ```python
-with tempfile.TemporaryDirectory() as tmp_dir:
-    with (
-        patch.dict(os.environ, {"HOLON_TARGET_WORKTREE": tmp_dir}),
-        patch("sandbox_executor.entrypoint.intent_creator.get_workspace_dir", return_value=tmp_dir),
-        patch("sandbox_executor.entrypoint.intent_creator.cleanup_repo_dir") as mock_cleanup,
-    ):
-        intent_creator.main()
-        mock_cleanup.assert_called_once_with(tmp_dir, raise_on_error=True)
+def test_entrypoint_cleanup(tmp_path, monkeypatch):
+    tmp_dir = str(tmp_path)
+    cleanup_calls = []
+
+    def record_cleanup(repo_dir, *, raise_on_error=False):
+        cleanup_calls.append((repo_dir, raise_on_error))
+
+    monkeypatch.setenv("HOLON_TARGET_WORKTREE", tmp_dir)
+    monkeypatch.setattr("sandbox_executor.entrypoint.intent_creator.get_workspace_dir", lambda: tmp_dir)
+    monkeypatch.setattr("sandbox_executor.entrypoint.intent_creator.cleanup_repo_dir", record_cleanup)
+
+    intent_creator.main()
+    assert cleanup_calls == [(tmp_dir, True)]
 ```
 
 ### Rule 2: Decouple Integration Tests from External Network and SSH Mounts
@@ -145,8 +150,8 @@ Files that existed before the session, such as a live flow's own checkpoint, onl
 
 ## 3. Sandbox Safety Rail
 
-Tests are run with `uv run pytest` and nothing else -- never `python3 -m unittest`, never a bare `pytest`, never a
-`.venv` binary (see `.agents/rules.md`).
+Tests are run with `uv run pytest` and nothing else -- never a bare `pytest`, never a `.venv` binary, and never another
+Python test runner.
 
 When verifying tests in an active container environment:
 

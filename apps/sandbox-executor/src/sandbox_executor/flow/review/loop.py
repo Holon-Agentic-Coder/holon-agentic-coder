@@ -400,13 +400,6 @@ def _sync_and_review_iteration(
         or bool(collect_review_data(state.reviewers).findings)
         or bool(state.blockers)
     )
-    # why: added after reviewer_objected so the CI fast path and dry runs never see these blockers.
-    recorded = (*state.all_dispositions, *state.pending_dispositions, *state.rejected_history.values())
-    for blocker in _finding_outcome_blockers(
-        state.reviewers, merge_findings(state.iter_findings, state.carried_rows), recorded
-    ):
-        rt.context.log(f"[Review Loop] Consensus blocked at iteration {state.iteration}: {blocker}.")
-        state.blockers.append(blocker)
     return adjudication, reviewer_objected
 
 
@@ -429,6 +422,14 @@ def _inspect_ci_and_record_gates(
     state.last_ci_status, state.ci_wait, state.tests_failed = ci.ci_status, ci.ci_wait, ci.tests_failed
     state.tests_not_measured |= ci.tests_not_measured
     mergeable = None if state.missing_ref else not state.is_dirty
+    carried_findings._clear_stale_ci_in_loop(rt.context, state, ci.ci_finding)
+    # why: added after reviewer_objected and stale CI clearing so CI fast path, dry runs, and green CI never see them.
+    recorded = (*state.all_dispositions, *state.pending_dispositions, *state.rejected_history.values())
+    for blocker in _finding_outcome_blockers(
+        state.reviewers, merge_findings(state.iter_findings, state.carried_rows), recorded
+    ):
+        rt.context.log(f"[Review Loop] Consensus blocked at iteration {state.iteration}: {blocker}.")
+        state.blockers.append(blocker)
     if ci.decides:
         state.ensemble_verdict = decide_returned_consensus(
             state.reviewers, rt.ensemble_size, mergeable, ci.ci_green, state.blockers

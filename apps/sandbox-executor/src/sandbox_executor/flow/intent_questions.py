@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 from sandbox_executor.intent_payload_rules import check_intent_payload
@@ -152,9 +153,12 @@ class IntentQuestions:
         return kind.matches_id and answered_by_id(item, index, self.answers)
 
 
-def validate_intent_questions(intent_data: dict[str, Any]) -> tuple[bool, list[str]]:
-    # why: this check receives no worktree to probe, so a bare existing-directory entry is left to intent-check.
-    rule_violations = check_intent_payload(intent_data).violations
+def validate_intent_questions(
+    intent_data: dict[str, Any],
+    *,
+    worktree: Path | str | None = None,
+) -> tuple[bool, list[str]]:
+    rule_violations = check_intent_payload(intent_data, worktree=worktree).violations
     unresolved = [
         *IntentQuestions.from_intent(intent_data).unresolved(),
         *(f"{violation} (unresolved intent rule)" for violation in rule_violations),

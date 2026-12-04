@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import contextlib
 import fcntl
+import functools
 import glob
 import json
 import os
@@ -27,6 +28,7 @@ DEFAULT_MAX_RESUMES = 3
 RESUME_CAP_FAILURE_CLASS = "driver_lost_resume_cap"
 ALL_STAGES = frozenset(stage.value for stage in FlowStage if stage is not FlowStage.COMPLETED)
 _LOCK_SUFFIX = ".lock"
+UTC_STAMP_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
 _FLOW_CLI = ("-m", "sandbox_executor.cli", "flow")
 
 
@@ -96,14 +98,6 @@ class ScanResult:
     diagnostics: tuple[dict[str, Any], ...]
 
 
-def utc_now() -> datetime:
-    return datetime.now(UTC)
-
-
-def utc_stamp(moment: datetime) -> str:
-    return moment.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
-
-
 def common_git_dir(start: str) -> str | None:
     try:
         result = run_git(["rev-parse", "--git-common-dir"], cwd=start, check=False)
@@ -113,10 +107,6 @@ def common_git_dir(start: str) -> str | None:
     if result.returncode != 0 or not common:
         return None
     return os.path.realpath(os.path.join(start, common))
-
-
-def current_common_git_dir() -> str | None:
-    return common_git_dir(".")
 
 
 def pid_alive(pid: int) -> bool:
@@ -138,7 +128,7 @@ def pid_alive(pid: int) -> bool:
 
 def spawn_detached(argv: list[str], cwd: str, log_path: str) -> int:
     with open(log_path, "ab", buffering=0) as log:
-        log.write(f"{utc_stamp(utc_now())} flow-watchdog resume: {shlex.join(argv)}\n".encode())
+        log.write(f"{datetime.now(UTC).strftime(UTC_STAMP_FORMAT)} flow-watchdog resume: {shlex.join(argv)}\n".encode())
         # why: a new session keeps the resumed driver alive when the watchdog's terminal or scheduler job ends
         process = subprocess.Popen(
             argv,
@@ -152,20 +142,16 @@ def spawn_detached(argv: list[str], cwd: str, log_path: str) -> int:
     return process.pid
 
 
+_UTC_CLOCK = functools.partial(datetime.now, UTC)
+_CURRENT_COMMON_GIT_DIR = functools.partial(common_git_dir, ".")
+
+
 @dataclass(frozen=True)
 class WatchdogDeps:
     spawn: Callable[[list[str], str, str], int] = spawn_detached
-    now: Callable[[], datetime] = utc_now
-    lock_dir: Callable[[], str | None] = current_common_git_dir
+    now: Callable[[], datetime] = _UTC_CLOCK
+    lock_dir: Callable[[], str | None] = _CURRENT_COMMON_GIT_DIR
     pid_alive: Callable[[int], bool] = pid_alive
-
-
-def lock_paths(directory: str) -> list[str]:
-    return sorted(glob.glob(os.path.join(glob.escape(directory), f"{RUN_LOCK_PREFIX}*{_LOCK_SUFFIX}")))
-
-
-def slug_from_lock_path(path: str) -> str:
-    return os.path.basename(path).removeprefix(RUN_LOCK_PREFIX).removesuffix(_LOCK_SUFFIX)
 
 
 def _lock_is_free(descriptor: int) -> bool:
@@ -202,7 +188,7 @@ def _classify_holder(observation: LockObservation, holder: RunLockHolder) -> Flo
 
 
 def classify_lock(observation: LockObservation) -> FlowFinding:
-    slug = slug_from_lock_path(observation.path)
+    slug = os.path.basename(observation.path).removeprefix(RUN_LOCK_PREFIX).removesuffix(_LOCK_SUFFIX)
     if not observation.text.strip():
         return FlowFinding(slug, FlowState.FINISHED, observation.path)
     holder = RunLockHolder.from_text(observation.text)
@@ -279,14 +265,15 @@ def resume_cap_diagnostic(finding: FlowFinding, record: ResumeRecord, observed_a
         "completed_stages": list(finding.completed_stages),
         "attempts": record.attempts,
         "resume_command": shlex.join(resume_command(finding)),
-        "observed_at": utc_stamp(observed_at),
+        "observed_at": observed_at.astimezone(UTC).strftime(UTC_STAMP_FORMAT),
     }
 
 
 def _resume(finding: FlowFinding, record: ResumeRecord, deps: WatchdogDeps) -> tuple[FlowFinding, ResumeRecord]:
     log_path = resume_log_path(finding)
     pid = deps.spawn(resume_command(finding), finding.worktree, log_path)
-    resumed = ResumeRecord(record.attempts + 1, finding.completed_stages, pid, utc_stamp(deps.now()))
+    resumed_at = deps.now().astimezone(UTC).strftime(UTC_STAMP_FORMAT)
+    resumed = ResumeRecord(record.attempts + 1, finding.completed_stages, pid, resumed_at)
     return replace(finding, state=FlowState.RESUMED, log=log_path), resumed
 
 
@@ -322,7 +309,8 @@ def scan_once(directory: str, deps: WatchdogDeps, max_resumes: int, dry_run: boo
     updated = dict(state)
     findings: list[FlowFinding] = []
     diagnostics: list[dict[str, Any]] = []
-    for observation in _observe_existing(lock_paths(directory)):
+    lock_paths = glob.glob(os.path.join(glob.escape(directory), f"{RUN_LOCK_PREFIX}*{_LOCK_SUFFIX}"))
+    for observation in _observe_existing(sorted(lock_paths)):
         finding = attach_checkpoint(classify_lock(observation))
         if finding.state in (FlowState.FINISHED, FlowState.COMPLETED):
             updated.pop(finding.slug, None)
@@ -339,6 +327,7 @@ def scan_once(directory: str, deps: WatchdogDeps, max_resumes: int, dry_run: boo
 
 def format_finding_line(finding: FlowFinding, now: datetime) -> str:
     details = (("checkpoint", finding.checkpoint), ("log", finding.log), ("reason", finding.reason))
-    parts = [utc_stamp(now), "flow-watchdog", finding.state.value, f"slug={shlex.quote(finding.slug)}"]
+    stamp = now.astimezone(UTC).strftime(UTC_STAMP_FORMAT)
+    parts = [stamp, "flow-watchdog", finding.state.value, f"slug={shlex.quote(finding.slug)}"]
     parts.extend(f"{key}={shlex.quote(value)}" for key, value in details if value)
     return " ".join(parts)

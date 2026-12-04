@@ -380,6 +380,26 @@ MACOS_SHARD_1 = context(job_name="unit", os_name="shard 1 of 2")
 MACOS_BUILD = context(workflow_file="make.yml", job_name="build", os_name="macos-latest")
 
 
+def macos_shard_after_a_coalesced_commit(*intermediate_files: str) -> FakeGitHub:
+    fake = pushed(PLAN_FILE).add_run(49, SHA_A, real_success_job(MACOS_SHARD_1_JOB))
+    fake.commits[SHA_B] = ("9" * 40, [SHA_A])
+    fake.compares[(SHA_A, SHA_B)] = comparison(*intermediate_files)
+    fake.compares[(SHA_A, SHA_C)] = comparison(REPORT_FILE, PLAN_FILE)
+    return fake
+
+
+def test_calibration_push_after_a_coalesced_bookkeeping_commit_skips_the_macos_shard() -> None:
+    decision = gate(macos_shard_after_a_coalesced_commit(REPORT_FILE), MACOS_SHARD_1)
+
+    assert decision == Decision(True, "bookkeeping-only", f"2 changed paths since the real success on {SHA_A[:12]}")
+
+
+def test_calibration_push_after_a_coalesced_code_commit_runs_the_macos_shard() -> None:
+    decision = gate(macos_shard_after_a_coalesced_commit(REPORT_FILE, MIXED_CODE_FILE), MACOS_SHARD_1)
+
+    assert decision == Decision(False, "previous-run-missing", "run 49 is on another commit (non-bookkeeping-change)")
+
+
 def macos_leg_after_a_job_level_skip(
     real_job_name: str, gate_skipped: bool, *files: str, workflow: str = WORKFLOW
 ) -> FakeGitHub:

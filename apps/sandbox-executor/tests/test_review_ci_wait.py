@@ -14,6 +14,7 @@ from sandbox_executor.budgets import (
     resolve_review_ci_wait_seconds,
 )
 from sandbox_executor.flow import FlowContext, FlowStage, StageResult, StageStatus, run_review_loop, run_review_stage
+from sandbox_executor.flow.github.ci_policy import CORE_WORKFLOWS_PENDING_CHECK_NAME, summarise_ci_checks
 from sandbox_executor.flow.github.ci_wait import (
     CI_WAIT_POLL_CEILING_SECONDS,
     CiWaitPolicy,
@@ -21,7 +22,7 @@ from sandbox_executor.flow.github.ci_wait import (
     wait_for_pending_ci,
 )
 from sandbox_executor.flow.review import loop as loop_module
-from sandbox_executor.flow.review.ci_outcome import NO_BLOCKER_RECORDED, describe_ci_outcome
+from sandbox_executor.flow.review.ci_outcome import NO_BLOCKER_RECORDED, describe_ci_outcome, gate_ci_flags
 from sandbox_executor.flow.stages import review as review_stage
 from sandbox_executor.review_target import DiffVerdict
 
@@ -348,3 +349,58 @@ def test_wait_without_check_names_logs_the_pending_count_change():
         "[Review Loop] CI checks pending: 1 -> 0.",
         "[Review Loop] CI wait settled after 30s: 2 passed, 0 failed, 0 other.",
     ]
+
+
+CODEQL_CHECKS = [
+    {"name": "CodeQL", "workflow": "", "bucket": "pass", "state": "SUCCESS"},
+    {"name": "Analyze (actions)", "workflow": "CodeQL", "bucket": "pass", "state": "SUCCESS"},
+    {"name": "Analyze (python)", "workflow": "CodeQL", "bucket": "pass", "state": "SUCCESS"},
+]
+CORE_UNIT_CHECK = {"name": "unit", "workflow": "Test - Unit", "bucket": "pass", "state": "SUCCESS"}
+
+
+def _codeql_only_status() -> dict:
+    return summarise_ci_checks([dict(c) for c in CODEQL_CHECKS])
+
+
+def test_codeql_only_status_stays_pending_until_core_checks_arrive():
+    fake = FakeTime()
+    context = RecordingContext()
+    core_arrived = summarise_ci_checks([*(dict(c) for c in CODEQL_CHECKS), dict(CORE_UNIT_CHECK)])
+    probe = CallRecorder(_codeql_only_status(), _codeql_only_status(), core_arrived)
+    policy = CiWaitPolicy(1800.0, 15.0, clock=fake.clock, sleep=fake.sleep)
+    start = _codeql_only_status()
+    status, result = wait_for_pending_ci(context, probe, start, policy)
+
+    assert start["all_passed"] is False
+    assert probe.call_count == 3
+    assert status["all_passed"] is True
+    assert result.exhausted is False
+    assert any(CORE_WORKFLOWS_PENDING_CHECK_NAME in line for line in context.lines)
+
+
+def test_exhausted_wait_on_codeql_only_names_the_core_workflows_as_pending():
+    fake = FakeTime()
+    policy = CiWaitPolicy(60.0, 15.0, clock=fake.clock, sleep=fake.sleep)
+    status, result = wait_for_pending_ci(
+        RecordingContext(), CallRecorder(default=_codeql_only_status()), _codeql_only_status(), policy
+    )
+
+    assert result.exhausted is True
+    assert status["all_passed"] is False
+    assert result.as_record()["pending_checks"] == [CORE_WORKFLOWS_PENDING_CHECK_NAME]
+    assert gate_ci_flags(status, False) == (None, False)
+
+
+def test_review_loop_never_approves_on_codeql_only_checks(tmp_path, monkeypatch):
+    fake = FakeTime()
+    codeql_only = {"source": "github_cli", "checks": CODEQL_CHECKS}
+    res = _run_loop(tmp_path, monkeypatch, [codeql_only], fake, ci_wait_budget=100.0)
+
+    assert res["consensus"]["approved"] is False
+    assert res["ci_checks"]["all_passed"] is False
+    assert res["ci_checks"]["core_checks_registered"] is False
+    assert res["tests_failed"] is False
+    assert not any(finding.startswith("FIND-CI") for finding in res["findings"])
+    assert res["ci_wait"]["state"] == "pending"
+    assert res["ci_wait"]["pending_checks"] == [CORE_WORKFLOWS_PENDING_CHECK_NAME]

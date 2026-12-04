@@ -1,0 +1,143 @@
+from __future__ import annotations
+
+import json
+
+import pytest
+from sandbox_executor.agy_stream_output import DecodedAgyOutput, decode_agy_output, stderr_with_agy_error
+from sandbox_executor.turn_telemetry import TokenUsage
+
+RECORDED_USAGE = {
+    "input_tokens": 19195,
+    "output_tokens": 21,
+    "thinking_tokens": 19,
+    "cache_read_tokens": 0,
+    "total_tokens": 19216,
+}
+
+
+def _ndjson(*events: dict[str, object]) -> str:
+    return "".join(json.dumps(event) + "\n" for event in events)
+
+
+def _init_event() -> dict[str, object]:
+    return {"event": "init", "init": {"conversation_id": "c-1"}}
+
+
+def _step(state: str, step_type: str, text_delta: str = "", usage: dict[str, int] | None = None) -> dict[str, object]:
+    step: dict[str, object] = {"step_index": 0, "state": state, "step_type": step_type, "text_delta": text_delta}
+    if usage is not None:
+        step["usage"] = usage
+    return {"event": "step_update", "step_update": step}
+
+
+def _result(status: str, response: str, usage: dict[str, int], error: str | None = None) -> dict[str, object]:
+    result: dict[str, object] = {
+        "conversation_id": "c-1",
+        "status": status,
+        "response": response,
+        "duration_seconds": 3.29,
+        "num_turns": 1,
+        "usage": usage,
+    }
+    if error is not None:
+        result["error"] = error
+    return {"event": "result", "result": result}
+
+
+def test_success_stream_returns_result_response_and_usage() -> None:
+    stdout = _ndjson(
+        _init_event(),
+        _step("ACTIVE", "agent_response", "OK"),
+        _result("SUCCESS", "OK\n", RECORDED_USAGE),
+    )
+    assert decode_agy_output(stdout) == DecodedAgyOutput(
+        text="OK\n",
+        usage=TokenUsage(input_tokens=19195, output_tokens=21, cached_tokens=0, total_tokens=19216),
+    )
+
+
+def test_success_stream_maps_cache_read_tokens_to_cached_tokens() -> None:
+    stdout = _ndjson(_result("SUCCESS", "done", {**RECORDED_USAGE, "cache_read_tokens": 4096}))
+    decoded = decode_agy_output(stdout)
+    assert decoded.usage is not None
+    assert decoded.usage.cached_tokens == 4096
+    assert decoded.error is None
+
+
+def test_single_json_object_is_decoded() -> None:
+    payload = {"status": "SUCCESS", "response": "answer", "usage": {**RECORDED_USAGE, "cache_read_tokens": 12}}
+    decoded = decode_agy_output(json.dumps(payload, indent=2) + "\n")
+    assert decoded == DecodedAgyOutput(
+        text="answer",
+        usage=TokenUsage(input_tokens=19195, output_tokens=21, cached_tokens=12, total_tokens=19216),
+    )
+
+
+def test_stopped_stream_concatenates_deltas_and_sums_done_step_usage() -> None:
+    stdout = _ndjson(
+        _init_event(),
+        _step("ACTIVE", "agent_response", "Hello, "),
+        _step("ACTIVE", "tool_call", "ignored"),
+        _step("DONE", "agent_response", "world", {"input_tokens": 100, "output_tokens": 5, "cache_read_tokens": 10}),
+        _step("DONE", "tool_call", usage={"input_tokens": 50, "output_tokens": 3, "cache_read_tokens": 0}),
+        _step("ACTIVE", "agent_response", "!", {"input_tokens": 999}),
+    )
+    assert decode_agy_output(stdout) == DecodedAgyOutput(
+        text="Hello, world!",
+        usage=TokenUsage(input_tokens=150, output_tokens=8, cached_tokens=10),
+    )
+
+
+def test_error_result_returns_error_text() -> None:
+    stdout = _ndjson(_init_event(), _result("ERROR", "", RECORDED_USAGE, error=" error: invalid model selection \n"))
+    decoded = decode_agy_output(stdout)
+    assert decoded.text == ""
+    assert decoded.usage is not None
+    assert decoded.error == "error: invalid model selection"
+
+
+def test_single_json_error_object_returns_error_text() -> None:
+    payload = {"status": "error", "response": None, "usage": {}, "error": "quota exhausted"}
+    assert decode_agy_output(json.dumps(payload)) == DecodedAgyOutput(text="", error="quota exhausted")
+
+
+@pytest.mark.parametrize(
+    "stdout",
+    [
+        "plain assistant text\nsecond line\n",
+        '{"type":"result","result":"done","usage":{"input_tokens":3}}\n',
+        '{"type":"assistant","text":"hi"}\n{"type":"result","result":"hi"}\n',
+        '{"status":"SUCCESS","response":"x"}',
+        "",
+        "   \n\t",
+    ],
+)
+def test_non_agy_stdout_passes_through_unchanged(stdout: str) -> None:
+    assert decode_agy_output(stdout) == DecodedAgyOutput(text=stdout)
+
+
+@pytest.mark.parametrize(
+    "stdout",
+    [
+        '{"event":"init","init":{}}\n{"event":"step_update","step_update":{"text_del',
+        '{"event":"init","init":{}}\nnot json at all\n',
+        '{"event":"init","init":{}}\n{"event":"unknown"}\n',
+        '{"event":"step_update"}\n[1, 2]\n',
+    ],
+)
+def test_malformed_or_partial_lines_pass_through_unchanged(stdout: str) -> None:
+    assert decode_agy_output(stdout) == DecodedAgyOutput(text=stdout)
+
+
+@pytest.mark.parametrize(
+    ("stderr", "error", "expected"),
+    [
+        ("", "boom", "boom"),
+        ("log line", "boom", "log line\nboom"),
+        ("log line\n", "boom", "log line\nboom"),
+        ("error: boom\n", "boom", "error: boom\n"),
+        ("log line", None, "log line"),
+    ],
+)
+def test_stderr_with_agy_error_appends_only_missing_error(stderr: str, error: str | None, expected: str) -> None:
+    assert stderr_with_agy_error(stderr, error) == expected

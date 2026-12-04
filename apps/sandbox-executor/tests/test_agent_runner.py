@@ -93,6 +93,8 @@ def test_standard_runner_cmd():
             "gemini-3.5-flash",
             "--effort",
             "medium",
+            "--output-format",
+            "stream-json",
             "-p",
             "@/tmp/prompt.md",
         ],
@@ -833,10 +835,10 @@ def test_antigravity_compose_cmd_gates_effort_by_capability(
     monkeypatch.setattr(antigravity_runner, "_DISCOVERY_CACHE", [discovered])
     monkeypatch.setenv("HOLON_AGENT_EFFORT", effort)
     cmd = AntigravityAgentRunner().compose_cmd(model_name, "hello")
-    assert "-p" in cmd
+    assert cmd[-4:] == ["--output-format", "stream-json", "-p", "hello"]
     if expect_effort:
         idx = cmd.index("--effort")
-        assert cmd[idx : idx + 3] == ["--effort", effort, "-p"]
+        assert cmd[idx : idx + 5] == ["--effort", effort, "--output-format", "stream-json", "-p"]
     else:
         assert "--effort" not in cmd
 

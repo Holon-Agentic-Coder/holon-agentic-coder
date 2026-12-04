@@ -16,7 +16,7 @@ REGISTRY = PACKAGE / "src" / "sandbox_executor" / "env_registry.py"
 NAME_PATTERN = re.compile(r"(?<![A-Za-z0-9_])HOLON_[A-Z0-9_]*[A-Z0-9](?![A-Za-z0-9_*{])")
 NOT_ENVIRONMENT_NAMES = frozenset(
     {
-        # why: bash array local to apps/sandbox-executor/entrypoint/role_dispatcher.sh (CA files to merge), never exported.
+        # why: local bash array in entrypoint/role_dispatcher.sh (CA files to merge); never exported.
         "HOLON_CA_SOURCES",
     }
 )

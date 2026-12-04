@@ -7,7 +7,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 from sandbox_executor.entrypoint.execution_workspace import ENGINE_OWNED_LEDGER_PATHS, workspace_mounted
-from sandbox_executor.flow.context import FlowContext
+from sandbox_executor.flow.context import FlowContext, StageResult, StageStatus
 from sandbox_executor.flow.github.merge import PROTECTED_BRANCHES, _bare_branch
 from sandbox_executor.flow.host_remote import HostRemoteError, push_commit
 from sandbox_executor.flow.review.git_identity import REVIEW_GIT_ENV
@@ -160,7 +160,7 @@ def _commit_and_push_rows(
     return _push_ledger_commit(context, commit, branch)
 
 
-def push_deferred_ledger_commits(context: FlowContext) -> bool:
+def _push_deferred_ledger_commits(context: FlowContext) -> bool:
     branch = _ledger_branch(context)
     if branch is None or context.skip_push:
         return False
@@ -199,8 +199,16 @@ def _advance_past_ledger_commit(
     return dataclasses.replace(target, head_sha=commit.sha), carried
 
 
+def _stage5_follows(context: FlowContext, review_result: StageResult | None) -> bool:
+    approved = review_result is not None and review_result.status == StageStatus.APPROVED
+    return approved and context.auto_calibrate and not context.skip_calibrate
+
+
 def _close_review_stage(
-    context: FlowContext, on_branch: list[str], restore: Callable[..., object], *, stage5_follows: bool = False
+    context: FlowContext,
+    on_branch: list[str],
+    restore: Callable[..., object],
+    review_result: StageResult | None = None,
 ) -> None:
     closed = False
     try:
@@ -211,5 +219,5 @@ def _close_review_stage(
         closed = True
     finally:
         _set_ledger_commit_suppressed(context, False)
-        if not (closed and stage5_follows):
-            push_deferred_ledger_commits(context)
+        if not (closed and _stage5_follows(context, review_result)):
+            _push_deferred_ledger_commits(context)

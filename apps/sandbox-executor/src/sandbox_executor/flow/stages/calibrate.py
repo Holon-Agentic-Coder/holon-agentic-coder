@@ -33,7 +33,7 @@ from sandbox_executor.flow.github.ci_final_head import check_final_head_ci, form
 from sandbox_executor.flow.github.ci_reverify import RED, blocked_error, reverify_and_report
 from sandbox_executor.flow.ledger_warning import _warn_ledger_failure
 from sandbox_executor.flow.review.conflict_gate import _stage5_conflict_gate
-from sandbox_executor.flow.review.ledger_commit import push_deferred_ledger_commits
+from sandbox_executor.flow.review.ledger_commit import _push_deferred_ledger_commits
 from sandbox_executor.flow.review.records import _bounded_error_context
 from sandbox_executor.flow.review_restart import stage5_merged_head_gate
 from sandbox_executor.flow.stage5 import Stage5Steps, run_stage5
@@ -107,7 +107,7 @@ def run_calibrate_stage(context: FlowContext) -> StageResult:
         stopped, merged_head_ci = stage5_merged_head_gate(context)
         return stopped or _calibrate_execution_branch(context, merged_head_ci)
     finally:
-        push_deferred_ledger_commits(context)
+        _push_deferred_ledger_commits(context)
         restore_starting_branch(context)
 
 

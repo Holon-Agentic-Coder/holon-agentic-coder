@@ -216,7 +216,7 @@ def test_a_non_ledger_commit_ahead_raises_and_is_never_pushed(flow):
 
     with pytest.raises(CalibrationSyncError):
         sync_execution_ref(context)
-    assert ledger_commit.push_deferred_ledger_commits(context) is False
+    assert ledger_commit._push_deferred_ledger_commits(context) is False
 
     assert flow.pushes() == []
     assert flow.origin_tip() == flow.approved
@@ -226,7 +226,7 @@ def test_a_non_ledger_commit_ahead_raises_and_is_never_pushed(flow):
 def test_dry_run_and_skip_push_push_nothing(flow, context_kwargs):
     flow.defer_rows("stage 4 exit")
 
-    assert ledger_commit.push_deferred_ledger_commits(flow.context(**context_kwargs)) is False
+    assert ledger_commit._push_deferred_ledger_commits(flow.context(**context_kwargs)) is False
 
     assert flow.pushes() == []
     assert flow.origin_tip() == flow.approved

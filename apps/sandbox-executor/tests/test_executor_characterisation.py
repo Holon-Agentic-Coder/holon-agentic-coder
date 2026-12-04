@@ -14,9 +14,9 @@ import logging
 import os
 import re
 import subprocess
+import sys
 from collections.abc import Callable
 from pathlib import Path
-from unittest.mock import MagicMock, patch
 
 import pytest
 from sandbox_executor.budgets import BudgetBreach
@@ -73,6 +73,38 @@ def _git(cwd: str, *args: str) -> str:
     return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True).stdout
 
 
+class _NotesFormatterFake:
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, str]] = []
+
+    def __call__(self, notes_rel: str, workspace: str) -> bool:
+        self.calls.append((notes_rel, workspace))
+        return False
+
+    def assert_called_once_with(self, *args: object) -> None:
+        assert self.calls == [args]
+
+
+class _RunnerFake:
+    uses_stdin = False
+
+    def __init__(self) -> None:
+        self.validate_calls = 0
+        self.cleanup_calls = 0
+
+    def get_version(self) -> str:
+        return "1.0.0"
+
+    def build_cmd(self, model: object, pf: object, inf: object, prompt: str) -> list[str]:
+        return ["agy", prompt]
+
+    def validate(self) -> None:
+        self.validate_calls += 1
+
+    def cleanup_ephemeral_credentials(self) -> None:
+        self.cleanup_calls += 1
+
+
 class _Run:
     """One `executor.main()` run in a host worktree cloned from a temporary origin."""
 
@@ -102,7 +134,7 @@ class _Run:
         self.plan_tip = _git(seed, "rev-parse", "HEAD").strip()
         self.workspace = os.path.join(self.root, "workspace")
         _git(self.root, "clone", "-q", "--branch", PLAN, bare, self.workspace)
-        self.notes_formatter: Callable[[str, str], bool] = MagicMock(return_value=False)
+        self.notes_formatter = _NotesFormatterFake()
 
     def main(
         self, first_turn: Callable[[str, str], None], *, breach: BudgetBreach | None = None, returncode: int = 0
@@ -117,10 +149,7 @@ class _Run:
                 return TurnResult(returncode=returncode, stdout="agent says hi\n", breach=breach)
             return TurnResult(returncode=0)
 
-        runner = MagicMock()
-        runner.get_version.return_value = "1.0.0"
-        runner.uses_stdin = False
-        runner.build_cmd.side_effect = lambda model, pf, inf, prompt: ["agy", prompt]
+        runner = _RunnerFake()
         stdout, stderr = io.StringIO(), io.StringIO()
         code: int | str | None = None
         # An earlier test in the same process may have run `configure_cli_logging`, whose handler would put log records
@@ -128,16 +157,17 @@ class _Run:
         package_logger = logging.getLogger(PACKAGE_LOGGER_NAME)
         handlers = [h for h in package_logger.handlers if not isinstance(h, _CurrentStderrHandler)]
         with (
-            patch.object(package_logger, "handlers", handlers),
-            patch.dict(os.environ, {"HOLON_TARGET_WORKTREE": self.workspace}),
-            patch.object(executor, "workspace_mounted", return_value=True),
-            patch.object(executor, "run_turn", side_effect=fake_run_turn),
-            patch.object(executor, "get_runner", return_value=runner),
-            patch.object(executor, "format_execution_notes", self.notes_formatter),
-            patch("sys.argv", ["executor.py", PLAN, "antigravity-agent", "gemini-3.5-flash"]),
+            pytest.MonkeyPatch.context() as mp,
             contextlib.redirect_stdout(stdout),
             contextlib.redirect_stderr(stderr),
         ):
+            mp.setattr(package_logger, "handlers", handlers)
+            mp.setenv("HOLON_TARGET_WORKTREE", self.workspace)
+            mp.setattr(executor, "workspace_mounted", lambda *_args, **_kwargs: True)
+            mp.setattr(executor, "run_turn", fake_run_turn)
+            mp.setattr(executor, "get_runner", lambda *_args, **_kwargs: runner)
+            mp.setattr(executor, "format_execution_notes", self.notes_formatter)
+            mp.setattr(sys, "argv", ["executor.py", PLAN, "antigravity-agent", "gemini-3.5-flash"])
             try:
                 executor.main()
             except SystemExit as exc:
@@ -235,8 +265,12 @@ def test_budget_breach_salvages_partial_work_and_exits_1(tmp_path: Path) -> None
     assert err == SALVAGE_STDERR
 
 
-def test_no_arguments_prints_the_usage_line_and_exits_1(capsys: pytest.CaptureFixture[str]) -> None:
-    with patch("sys.argv", ["executor.py"]), pytest.raises(SystemExit) as exc:
+def test_no_arguments_prints_the_usage_line_and_exits_1(
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(sys, "argv", ["executor.py"])
+    with pytest.raises(SystemExit) as exc:
         executor.main()
 
     assert exc.value.code == 1
@@ -245,14 +279,15 @@ def test_no_arguments_prints_the_usage_line_and_exits_1(capsys: pytest.CaptureFi
     assert captured.err == ""
 
 
-def test_unmounted_workspace_is_an_error_and_exits_1(capsys: pytest.CaptureFixture[str]) -> None:
-    runner = MagicMock()
-    with (
-        patch("sys.argv", ["executor.py", PLAN]),
-        patch.object(executor, "get_runner", return_value=runner),
-        patch.object(executor, "workspace_mounted", return_value=False),
-        pytest.raises(SystemExit) as exc,
-    ):
+def test_unmounted_workspace_is_an_error_and_exits_1(
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    runner = _RunnerFake()
+    monkeypatch.setattr(sys, "argv", ["executor.py", PLAN])
+    monkeypatch.setattr(executor, "get_runner", lambda *_args, **_kwargs: runner)
+    monkeypatch.setattr(executor, "workspace_mounted", lambda *_args, **_kwargs: False)
+    with pytest.raises(SystemExit) as exc:
         executor.main()
 
     assert exc.value.code == 1
@@ -261,8 +296,8 @@ def test_unmounted_workspace_is_an_error_and_exits_1(capsys: pytest.CaptureFixtu
     assert captured.err == (
         "Error: the host worktree is not mounted at the sandbox workspace; the executor never clones or fetches.\n"
     )
-    runner.validate.assert_called_once_with()
-    runner.cleanup_ephemeral_credentials.assert_not_called()
+    assert runner.validate_calls == 1
+    assert runner.cleanup_calls == 0
 
 
 _COMMON_ROW = {

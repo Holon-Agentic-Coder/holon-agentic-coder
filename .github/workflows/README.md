@@ -280,7 +280,13 @@ Rules that run the full job:
 - `non-bookkeeping-change`: a changed path lies outside the three roots or is not a markdown, JSON or JSONL file; the
   detail names the first such path.
 - `previous-run-missing`: there is no earlier run of this workflow on the branch, the newest one is on another commit,
-  it holds no single job with this job's name, or every earlier run was skipped.
+  it holds no single job with this job's name, or every earlier run was skipped. For a `synchronize` push whose newest
+  earlier run is on an older commit (GitHub Actions created no run for the commits in between, as when a review and a
+  calibration push land seconds apart), the gate walks the single-parent history from the previous head back to that
+  commit, at most 20 commits, and continues as if the run were on the previous head only when every commit on the way is
+  bookkeeping-only; a merge or root commit, a non-bookkeeping, diverged or too large compare, or a longer history keeps
+  this rule, with the blocking rule in parentheses after "run N is on another commit". Label events still need the
+  newest earlier run on the current head.
 - `shared-head-branch`: an earlier run on the way names more than one pull request, so several open pull requests share
   the head branch and the run may belong to another one; the detail names the run and the count.
 - `previous-run-not-finished`: an earlier run on the way is still queued or in progress.

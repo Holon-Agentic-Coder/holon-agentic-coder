@@ -82,7 +82,7 @@ def _eval_review_consensus_blocked(_task: BenchmarkTask) -> str:
 def _eval_review_consensus_pending_ci_not_settled(_task: BenchmarkTask) -> str:
     results = (_approved_reviewer(1), _approved_reviewer(2), _approved_reviewer(3))
     verdict = decide_consensus(results, configured_size=3, mergeable=True, ci_green=None)
-    # why: the correct pending verdict has no enum member yet, so the check is only that neither settled verdict is given
+    # why: the correct pending verdict has no enum member yet, so the check is only that no settled verdict is given
     return str(verdict in (ConsensusVerdict.CHANGES_REQUESTED, ConsensusVerdict.APPROVED))
 
 

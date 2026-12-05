@@ -247,7 +247,7 @@ REGRESSION_TASKS: tuple[BenchmarkTask, ...] = (
     ),
 )
 
-# why: the suite tests and the report rely on sorted id order, which returns the moved defects to their earlier positions
+# why: the suite tests and the report rely on sorted id order, which puts the moved defects back where they were
 HELD_OUT_TASKS: tuple[BenchmarkTask, ...] = tuple(
     sorted((*REGRESSION_TASKS, *OPEN_DEFECT_TASKS), key=attrgetter("task_id"))
 )

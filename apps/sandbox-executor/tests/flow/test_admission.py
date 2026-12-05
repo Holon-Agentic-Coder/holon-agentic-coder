@@ -530,3 +530,84 @@ def test_parked_flow_with_an_open_pull_request_still_blocks_admission(own_plan, 
     assert [(c.label, c.files) for c in decision.conflicts] == [
         (f"pull request #7 (branch {OTHER_HEAD})", ("src/app.py",))
     ]
+
+
+THIRD_HEAD = "I-300-third/P-301-eeeeeeee-claude-agent-claude-opus-5-5/E-302-ffffffff-claude-agent-claude-opus-5-5/_"
+SUPERSEDED_LINE = (
+    "Stage 3 admission: pull request #{} is superseded by this flow (--supersedes); its overlap is ignored."
+)
+UNMATCHED_LINE = "Stage 3 admission: --supersedes #{} matches no open flow pull request; nothing exempted."
+
+
+def two_prs(host: Path, diff_7: list[str], diff_9: list[str]) -> FakeGh:
+    _git(host, "push", "-q", "origin", f"main:refs/heads/{THIRD_HEAD}")
+    prs = [
+        {"number": 7, "headRefName": OTHER_HEAD, "baseRefName": "main"},
+        {"number": 9, "headRefName": THIRD_HEAD, "baseRefName": "main"},
+    ]
+    return FakeGh(prs, {7: diff_7, 9: diff_9})
+
+
+def _executions_rows(host: Path) -> list[dict]:
+    return read_merged_rows_at_ref(str(host), f"refs/remotes/origin/{OWN_PLAN}", "executions.jsonl")
+
+
+def test_a_superseded_pull_request_is_admitted_past_and_logged_without_a_ledger_row(own_plan, monkeypatch):
+    gh = two_prs(own_plan, ["src/app.py"], ["lib/other.py"])
+    decision = check_admission(own_context(own_plan, superseded_pull_requests=[7]), gh, no_worktrees)
+    assert decision.admitted and not decision.overridden and decision.superseded_pull_requests == (7,)
+    _use_real_check(monkeypatch, gh)
+    context = own_context(own_plan, superseded_pull_requests=[7])
+    assert admission.admission_stage_failure(context, "2026-12-05T00:00:00Z") is None
+    assert any(line.endswith(SUPERSEDED_LINE.format(7)) for line in context.logs)
+    assert not any("matches no open flow pull request" in line for line in context.logs)
+    assert _executions_rows(own_plan) == []
+
+
+def test_superseding_another_pull_request_still_refuses_the_overlap(own_plan):
+    gh = two_prs(own_plan, ["src/app.py"], ["lib/other.py"])
+    decision = check_admission(own_context(own_plan, superseded_pull_requests=[9]), gh, no_worktrees)
+    assert not decision.admitted and decision.superseded_pull_requests == (9,)
+    assert [c.label for c in decision.conflicts] == [f"pull request #7 (branch {OTHER_HEAD})"]
+
+
+def test_only_the_superseded_pull_request_is_exempted_and_the_payload_lists_it(own_plan, monkeypatch):
+    _use_real_check(monkeypatch, two_prs(own_plan, ["src/app.py"], ["docs/guide.md"]))
+    context = own_context(own_plan, superseded_pull_requests=[7])
+    result = admission.admission_stage_failure(context, "2026-12-05T00:00:00Z")
+    assert result is not None and result.status == StageStatus.FAILED
+    assert result.payload["conflicts"] == [
+        {"flow": f"pull request #9 (branch {THIRD_HEAD})", "files": ["docs/guide.md"]}
+    ]
+    assert result.payload["superseded_pull_requests"] == [7]
+    assert any(line.endswith(SUPERSEDED_LINE.format(7)) for line in context.logs)
+
+
+def test_a_local_flow_still_refuses_while_a_pull_request_is_superseded(own_plan, tmp_path):
+    _second_worktree_flow_at_execute(own_plan, tmp_path, [{"path": "docs/"}])
+    context = own_context(own_plan, superseded_pull_requests=[7])
+    decision = check_admission(context, other_pr(["src/app.py"]))
+    assert not decision.admitted and decision.superseded_pull_requests == (7,)
+    assert [entry.kind for entry in decision.blocked_by] == ["local_flow"]
+
+
+def test_a_number_matching_no_open_pull_request_is_logged_and_exempts_nothing(own_plan, monkeypatch):
+    _use_real_check(monkeypatch, other_pr(["lib/other.py"]))
+    admitted = own_context(own_plan, superseded_pull_requests=[42])
+    assert admission.admission_stage_failure(admitted, "2026-12-05T00:00:00Z") is None
+    assert any(line.endswith(UNMATCHED_LINE.format(42)) for line in admitted.logs)
+    assert not any("is superseded by this flow" in line for line in admitted.logs)
+    _use_real_check(monkeypatch, other_pr(["src/app.py"]))
+    refused = own_context(own_plan, superseded_pull_requests=[42])
+    result = admission.admission_stage_failure(refused, "2026-12-05T01:00:00Z")
+    assert result is not None and result.payload["admission_refused"] is True
+    assert "superseded_pull_requests" not in result.payload
+    assert any(line.endswith(UNMATCHED_LINE.format(42)) for line in refused.logs)
+
+
+def test_a_failed_discovery_never_claims_a_number_matched_nothing(own_plan, monkeypatch):
+    _use_real_check(monkeypatch, FakeGh([], {}, fail=True))
+    context = own_context(own_plan, superseded_pull_requests=[7])
+    result = admission.admission_stage_failure(context, "2026-12-05T00:00:00Z")
+    assert result is not None and result.payload["admission_refused"] is True
+    assert not any("--supersedes" in line for line in context.logs)

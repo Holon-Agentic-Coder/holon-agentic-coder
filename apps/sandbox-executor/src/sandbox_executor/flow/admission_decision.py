@@ -56,9 +56,16 @@ class AdmissionDecision:
     reason: str | None = None
     overridden: bool = False
     blocked_by: tuple[BlockedBy, ...] = ()
+    superseded_pull_requests: tuple[int, ...] = ()
 
     def to_payload(self) -> dict[str, Any]:
-        return {"conflicts": [conflict.to_dict() for conflict in self.conflicts], "admission_reason": self.reason}
+        payload: dict[str, Any] = {
+            "conflicts": [conflict.to_dict() for conflict in self.conflicts],
+            "admission_reason": self.reason,
+        }
+        if self.superseded_pull_requests:
+            payload["superseded_pull_requests"] = list(self.superseded_pull_requests)
+        return payload
 
 
 def _conflict(own: TouchSet, flow: InFlightFlow, base_files: frozenset[str]) -> AdmissionConflict | None:
@@ -159,7 +166,16 @@ def decide_admission(
     if isinstance(discovered, AdmissionUnavailable):
         return refusal(context, reason=f"the flows in flight could not be discovered: {discovered.reason}")
     kept, live_waiters = discovered
-    return _overlap_decision(context, own, kept, live_waiters, run_git)
+    blockers, exempted = _without_superseded(context, kept)
+    decision = _overlap_decision(context, own, blockers, live_waiters, run_git)
+    return replace(decision, superseded_pull_requests=exempted)
+
+
+def _without_superseded(context: FlowContext, kept: list[KeptFlow]) -> tuple[list[KeptFlow], tuple[int, ...]]:
+    superseded = set(context.superseded_pull_requests)
+    blockers = [(flow, provenance) for flow, provenance in kept if flow.number not in superseded]
+    numbers = {flow.number for flow, _provenance in kept if flow.number is not None}
+    return blockers, tuple(sorted(numbers & superseded))
 
 
 def _overlap_decision(

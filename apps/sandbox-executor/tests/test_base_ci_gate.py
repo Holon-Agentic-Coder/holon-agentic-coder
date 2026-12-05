@@ -265,7 +265,9 @@ class GuardProbe:
         return "ran"
 
     def guarded(self) -> Any:
-        return guard_stage_runner(self.runner, self.gate, lambda context, verdict: f"refused {context}: {verdict.verdict}")
+        return guard_stage_runner(
+            self.runner, self.gate, lambda context, verdict: f"refused {context}: {verdict.verdict}"
+        )
 
 
 def test_guard_returns_the_refusal_without_running_the_stage() -> None:

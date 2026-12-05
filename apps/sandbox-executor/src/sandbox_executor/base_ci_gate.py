@@ -4,7 +4,7 @@ import re
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
-from typing import Any, Protocol, TypeVar
+from typing import Any, Protocol
 from urllib.parse import urlsplit
 
 from sandbox_executor.approval_stamp import SHORT_SHA_CHARS
@@ -40,8 +40,6 @@ HeadChecksProbe = Callable[[str], "list[HeadCheck] | None"]
 OriginUrlReader = Callable[[str], "str | None"]
 BaseFetcher = Callable[[str, str], bool]
 BaseHeadReader = Callable[[str, str], "str | None"]
-GatedContextT = TypeVar("GatedContextT")
-StageOutcomeT = TypeVar("StageOutcomeT")
 
 
 class HeadChecksAdapter(Protocol):
@@ -232,7 +230,7 @@ def check_base_ci(
     return replace(verdict, proceed=True) if context.dry_run else verdict
 
 
-def guard_stage_runner(
+def guard_stage_runner[GatedContextT, StageOutcomeT](
     runner: Callable[..., StageOutcomeT],
     gate: Callable[[GatedContextT], BaseCiVerdict],
     refuse: Callable[[GatedContextT, BaseCiVerdict], StageOutcomeT],

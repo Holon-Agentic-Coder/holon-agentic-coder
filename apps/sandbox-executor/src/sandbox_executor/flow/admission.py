@@ -95,7 +95,8 @@ def _record_admission_override(context: FlowContext, decision: AdmissionDecision
 def _log_superseded(context: FlowContext, decision: AdmissionDecision) -> None:
     for number in decision.superseded_pull_requests:
         context.log(
-            f"Stage 3 admission: pull request #{number} is superseded by this flow (--supersedes); its overlap is ignored."
+            f"Stage 3 admission: pull request #{number} is superseded by this flow (--supersedes); "
+            "its overlap is ignored."
         )
     # why: a refusal with a reason never saw the open pull requests, so it cannot say a number matched nothing
     if decision.reason is not None:

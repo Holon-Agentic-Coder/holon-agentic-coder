@@ -9,6 +9,7 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any, ClassVar
 
+from sandbox_executor.base_ci_gate import BaseCiVerdict, check_base_ci
 from sandbox_executor.budget_limits import UNLIMITED, unlimited_stage_warning
 from sandbox_executor.budgets import (
     MAX_REPLAN_ATTEMPTS,
@@ -79,6 +80,7 @@ class PipelineEngine:
         # why: deliberately not checkpointed; it holds only while the first stage of a Stage 3 resume is pending.
         self._resume_partial_pending = False
         self.worktree_validator: Callable[[str], str | None] | None = None
+        self.base_ci_gate: Callable[[FlowContext], BaseCiVerdict] = check_base_ci
 
     def stage_budget_seconds(self, stage: FlowStage, result: StageResult | None = None) -> float | None:
         if stage == FlowStage.REVIEW:
@@ -149,8 +151,19 @@ class PipelineEngine:
             return result
         return rerun_calibration(self.context, result, run_calibrate_stage)
 
+    def _base_ci_refusal(self, stage: FlowStage) -> StageResult | None:
+        if stage not in (FlowStage.PLAN, FlowStage.EXECUTE):
+            return None
+        verdict = self.base_ci_gate(self.context)
+        if verdict.proceed:
+            return None
+        started = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+        return _stage_failure(self.context, stage, started, verdict.message(), base_ci=verdict.as_record())
+
     def _run_stage_once(self, stage: FlowStage) -> StageResult:
         self.before_stage(stage)
+        if (refusal := self._base_ci_refusal(stage)) is not None:
+            return refusal
         # why: the Stage 5 rerun happens before the result is recorded, so the checkpoint holds the refreshed result.
         return self._rerun_if_calibrate(stage, self.timed_execute_stage(stage))
 

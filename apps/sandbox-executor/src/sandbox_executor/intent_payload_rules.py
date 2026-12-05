@@ -15,6 +15,7 @@ _NEW_SUFFIX_RE = re.compile(r"\s+\(new\)$", re.IGNORECASE)
 _GLOB_CHARACTERS = frozenset("*?[]{}")
 _TEXT_FIELDS = ("goal", "description", "rationale")
 _LIST_FIELDS = ("scope", "acceptance_criteria")
+_REPAIRS_BASE_FIELD = "repairs_base"
 _SCOPE_FIX = (
     "list each file on its own; a directory or glob widens the touch set "
     "and blocks every other flow at Stage 3 admission"
@@ -113,6 +114,15 @@ def harness_reference_violations(payload: dict[str, Any]) -> list[str]:
     ]
 
 
+def repairs_base_violations(payload: dict[str, Any]) -> list[str]:
+    if _REPAIRS_BASE_FIELD not in payload or isinstance(payload[_REPAIRS_BASE_FIELD], bool):
+        return []
+    return [
+        f"intent field '{_REPAIRS_BASE_FIELD}' must be the JSON boolean true or false; "
+        "it marks the intent that repairs its red base and holds no id, path or text"
+    ]
+
+
 def check_intent_payload(payload: dict[str, Any], worktree: str | None = None) -> PayloadFindings:
     entries = [entry for entry in _as_list(payload.get("scope")) if entry.strip()]
     return PayloadFindings(
@@ -120,6 +130,7 @@ def check_intent_payload(payload: dict[str, Any], worktree: str | None = None) -
             *scope_shape_violations(entries, worktree),
             *harness_reference_violations(payload),
             *assumption_violations(payload),
+            *repairs_base_violations(payload),
         ],
         warnings=hub_file_warnings(entries),
     )

@@ -242,8 +242,7 @@ def _record_final_ledger_rows(
         _warn_ledger_failure(rt.context, "Stage 4 review action event", rt.exec_file, exc)
 
 
-def _finalize_loop(rt: _LoopRuntime, state: _ReviewLoopState) -> dict[str, Any]:
-    remaining_findings = _flush_post_loop_dispositions(rt, state)
+def _log_exhausted_budget(rt: _LoopRuntime, state: _ReviewLoopState) -> None:
     if (
         not state.consensus_reached
         and state.pr_refusal_error is None
@@ -251,14 +250,20 @@ def _finalize_loop(rt: _LoopRuntime, state: _ReviewLoopState) -> dict[str, Any]:
         and state.iteration >= state.last_label
     ):
         rt.context.log(f"[Review Loop] Iteration budget ({state.budget}) exhausted without consensus.")
+
+
+def _terminal_consensus_status(rt: _LoopRuntime, state: _ReviewLoopState) -> str:
     not_measured = state.tests_not_measured or (rt.effective_dry_run and state.passes > 0 and not state.finding_ids)
-    consensus_status = _loop_status(
+    return _loop_status(
         state.consensus_reached,
         state.ensemble_verdict,
         state.halted_before_loop,
         state.is_dirty,
         not_measured,
     )
+
+
+def _reviewed_commit_sha(rt: _LoopRuntime, state: _ReviewLoopState) -> str:
     current_commit_sha = state.reviewed_head_sha or "HEAD"
     try:
         if current_commit_sha == "HEAD":
@@ -267,6 +272,14 @@ def _finalize_loop(rt: _LoopRuntime, state: _ReviewLoopState) -> dict[str, Any]:
             )
     except Exception as exc:
         logger.debug("Could not resolve the reviewed commit for %s: %s", rt.review_target, exc)
+    return current_commit_sha
+
+
+def _finalize_loop(rt: _LoopRuntime, state: _ReviewLoopState) -> dict[str, Any]:
+    remaining_findings = _flush_post_loop_dispositions(rt, state)
+    _log_exhausted_budget(rt, state)
+    consensus_status = _terminal_consensus_status(rt, state)
+    current_commit_sha = _reviewed_commit_sha(rt, state)
     base_branch = state.effective_base_branch
     fingerprint = (
         approval_fingerprint_of(rt.repo_dir, current_commit_sha, base_branch) if state.consensus_reached else None

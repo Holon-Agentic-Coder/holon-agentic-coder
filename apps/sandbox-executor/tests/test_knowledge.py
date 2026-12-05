@@ -657,3 +657,143 @@ def test_consult_records_propagates_unexpected_telemetry_error(temp_dir: str, mo
     engine = ConsultEngine(db=db, auto_sync_ledgers=[])
     with pytest.raises(RuntimeError, match="unexpected consult bug"):
         engine.consult_records(all_labels=["python"])
+
+
+def _ledger_rows(ledger_path: str) -> list[dict[str, Any]]:
+    with open(ledger_path, encoding="utf-8") as f:
+        return [json.loads(line) for line in f if line.strip()]
+
+
+def _write_ledger_lines(ledger_path: str, lines: list[str]) -> None:
+    with open(ledger_path, "a", encoding="utf-8") as f:
+        f.writelines(line + "\n" for line in lines)
+
+
+def test_reconcile_records_on_a_missing_ledger_scans_nothing(temp_dir: str) -> None:
+    stats = reconcile_records(
+        ledger_path=os.path.join(temp_dir, "absent.jsonl"), db_path=os.path.join(temp_dir, "a.db")
+    )
+
+    assert stats == {"reconciled": 0, "expired": 0, "total_scanned": 0}
+
+
+@pytest.mark.parametrize(
+    ("reason", "expected_reason"),
+    [("Deploy confirmed healthy", "Deploy confirmed healthy"), (None, "Reconciled verdict to success")],
+)
+def test_reconcile_records_appends_a_reconciliation_row_for_the_target(
+    temp_dir: str, reason: str | None, expected_reason: str
+) -> None:
+    ledger_path = os.path.join(temp_dir, "actions.jsonl")
+    db_path = os.path.join(temp_dir, "actions.db")
+    target = append_action_event({"action": "Deploy", "verdict": "attempted"}, ledger_path=ledger_path, db_path=db_path)
+
+    stats = reconcile_records(
+        ledger_path=ledger_path, target_action_id=target["action_id"], verdict="success", reason=reason, db_path=db_path
+    )
+
+    assert stats == {"reconciled": 1, "expired": 0, "total_scanned": 1}
+    rows = _ledger_rows(ledger_path)
+    assert len(rows) == 2
+    reconciliation = rows[1]
+    assert list(reconciliation) == [
+        "action_id",
+        "parent_action_id",
+        "event_type",
+        "verdict",
+        "outcome",
+        "reason",
+        "created_at",
+    ]
+    assert reconciliation["parent_action_id"] == target["action_id"]
+    assert reconciliation["event_type"] == "reconciliation"
+    assert reconciliation["verdict"] == reconciliation["outcome"] == "success"
+    assert reconciliation["reason"] == expected_reason
+
+
+def test_reconcile_records_rejects_an_illegal_transition_before_appending(temp_dir: str) -> None:
+    ledger_path = os.path.join(temp_dir, "actions.jsonl")
+    db_path = os.path.join(temp_dir, "actions.db")
+    target = append_action_event({"action": "Deploy", "verdict": "success"}, ledger_path=ledger_path, db_path=db_path)
+
+    with pytest.raises(ValueError, match="Illegal verdict transition"):
+        reconcile_records(
+            ledger_path=ledger_path, target_action_id=target["action_id"], verdict="failure", db_path=db_path
+        )
+
+    assert len(_ledger_rows(ledger_path)) == 1
+
+
+def test_reconcile_records_reconciles_an_unknown_target_id_without_validation(temp_dir: str) -> None:
+    ledger_path = os.path.join(temp_dir, "actions.jsonl")
+    db_path = os.path.join(temp_dir, "actions.db")
+    append_action_event({"action": "Deploy", "verdict": "success"}, ledger_path=ledger_path, db_path=db_path)
+
+    stats = reconcile_records(
+        ledger_path=ledger_path, target_action_id="act-not-in-ledger", verdict="failure", db_path=db_path
+    )
+
+    assert stats["reconciled"] == 1
+    assert _ledger_rows(ledger_path)[-1]["parent_action_id"] == "act-not-in-ledger"
+
+
+def test_reconcile_records_expires_old_unknown_rows_only(temp_dir: str) -> None:
+    ledger_path = os.path.join(temp_dir, "actions.jsonl")
+    db_path = os.path.join(temp_dir, "actions.db")
+    recent = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    _write_ledger_lines(
+        ledger_path,
+        [
+            json.dumps({"action_id": "act-naive", "verdict": "unknown", "created_at": "2020-01-01T00:00:00"}),
+            json.dumps({"action_id": "act-zulu", "verdict": "UNKNOWN", "created_at": "2020-01-01T00:00:00Z"}),
+            json.dumps({"action_id": "act-recent", "verdict": "unknown", "created_at": recent}),
+        ],
+    )
+
+    stats = reconcile_records(ledger_path=ledger_path, max_age_days=14, db_path=db_path)
+
+    assert stats == {"reconciled": 0, "expired": 2, "total_scanned": 3}
+    expirations = _ledger_rows(ledger_path)[3:]
+    assert [row["parent_action_id"] for row in expirations] == ["act-naive", "act-zulu"]
+    for row in expirations:
+        assert list(row) == [
+            "action_id",
+            "parent_action_id",
+            "event_type",
+            "verdict",
+            "outcome",
+            "reason",
+            "created_at",
+        ]
+        assert row["event_type"] == "ttl_expiration"
+        assert row["verdict"] == row["outcome"] == "unresolved"
+        assert row["reason"] == "TTL expired (14 days)"
+
+
+def test_reconcile_records_skips_malformed_and_non_unknown_rows(temp_dir: str) -> None:
+    ledger_path = os.path.join(temp_dir, "actions.jsonl")
+    db_path = os.path.join(temp_dir, "actions.db")
+    old = "2020-01-01T00:00:00Z"
+    _write_ledger_lines(
+        ledger_path,
+        [
+            "",
+            "not json at all",
+            json.dumps({"action_id": "act-failed", "verdict": "failure", "created_at": old}),
+            json.dumps({"verdict": "unknown", "created_at": old}),
+            json.dumps({"action_id": "act-no-time", "verdict": "unknown"}),
+            json.dumps({"action_id": "act-bad-time", "verdict": "unknown", "created_at": "yesterday"}),
+            json.dumps({"action_id": "act-int-time", "verdict": "unknown", "created_at": 1577836800}),
+            json.dumps({"action_id": "act-no-verdict", "created_at": old}),
+        ],
+    )
+
+    stats = reconcile_records(ledger_path=ledger_path, max_age_days=14, db_path=db_path)
+
+    assert stats == {"reconciled": 0, "expired": 0, "total_scanned": 6}
+    assert len(_ledger_rows_skipping_garbage(ledger_path)) == 6
+
+
+def _ledger_rows_skipping_garbage(ledger_path: str) -> list[str]:
+    with open(ledger_path, encoding="utf-8") as f:
+        return [line for line in f if line.strip().startswith("{")]

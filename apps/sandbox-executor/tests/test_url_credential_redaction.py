@@ -348,6 +348,48 @@ def test_ambiguous_or_invalid_host_is_withheld(form):
     )
 
 
+LONGEST_HOST = "a." * 126 + "a"
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("proxy.example", "proxy.example"),
+        ("proxy.example:3128", "proxy.example:3128"),
+        ("127.0.0.1:3128", "127.0.0.1:3128"),
+        ("http://PROXY.Example:8080", "proxy.example:8080"),
+        ("PROXY.EXAMPLE.", "proxy.example."),
+        ("http://proxy.example:8080/v1?q=1", "proxy.example:8080"),
+        ("http://proxy.example:65535", "proxy.example:65535"),
+        ("http://proxy.example:", "proxy.example:"),
+        ("[::1]", "[::1]"),
+        ("[::1]:3128", "[::1]:3128"),
+        ("http://[::1]:3128/x", "[::1]:3128"),
+        ("http://[::1]:", "[::1]:"),
+        ("http://user@proxy.example:3128", "proxy.example:3128"),
+        ("user@proxy.example", "proxy.example"),
+        ("http://a@b@proxy.example", "proxy.example"),
+        (f"http://{LONGEST_HOST}", LONGEST_HOST),
+        ("http://proxy.example/p@q", None),
+        ("http://user@proxy.example/p@q", None),
+        ("http://[::1", None),
+        ("http://[::1]x", None),
+        ("http://[::1]x:80", None),
+        ("http://[proxy.example]:80", None),
+        ("http://:80", None),
+        (f"http://{LONGEST_HOST}b", None),
+        ("http://prox_y.example", None),
+        ("http://proxy.example:0", None),
+        ("http://proxy.example:65536", None),
+        ("http://proxy.example:8o", None),
+    ],
+)
+def test_trusted_url_authority_characterisation(value, expected):
+    from sandbox_executor.redaction import trusted_url_authority
+
+    assert trusted_url_authority(value) == expected
+
+
 # why: `"` is not RFC-valid raw but occurs in real values; a raw `@` placed before the host is unambiguous
 URL_DELIMITERS = "!$&'()*+,;=:/?#[]@\""
 DELIMITER_FORMS = {

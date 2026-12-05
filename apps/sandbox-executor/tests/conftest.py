@@ -445,7 +445,7 @@ def stub_stage3_admission(monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.fixture(autouse=True)
 def stub_executor_test_measurement(monkeypatch: pytest.MonkeyPatch) -> None:
     """Keep executor tests from running the real ``uv run task test``; a test that needs a measurement patches it."""
-    monkeypatch.setattr("sandbox_executor.entrypoint.executor.measure_executor_tests", lambda *_args, **_kw: {})
+    monkeypatch.setattr("sandbox_executor.entrypoint.executor.seams.measure_executor_tests", lambda *_args, **_kw: {})
 
 
 @pytest.fixture(autouse=True)

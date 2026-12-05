@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 from sandbox_executor.budgets import BudgetBreach
 from sandbox_executor.entrypoint import executor
+from sandbox_executor.entrypoint.executor import seams
 from sandbox_executor.ledger import read_merged_rows_at_ref
 from sandbox_executor.turns import TurnResult
 
@@ -127,8 +128,8 @@ class TestExecutorPartialWorkSalvage:
         code = 0
         with self._monkeypatch.context() as mp, contextlib.redirect_stdout(io.StringIO()):
             mp.setenv("HOLON_TARGET_WORKTREE", workspace)
-            mp.setattr(executor, "run_turn", fake_run_turn)
-            mp.setattr(executor, "get_runner", lambda *_args, **_kwargs: runner)
+            mp.setattr(seams, "run_turn", fake_run_turn)
+            mp.setattr(seams, "get_runner", lambda *_args, **_kwargs: runner)
             mp.setattr(time, "time", lambda: real_time() + 1000 * self.runs)
             mp.setattr(sys, "argv", ["executor.py", self.PLAN, "antigravity-agent", "gemini-3.5-flash", *extra_args])
             mp.setattr(sys, "stderr", stderr)
@@ -244,7 +245,7 @@ class TestExecutorPartialWorkSalvage:
         def failing_append(_path):
             raise OSError("ledger unavailable")
 
-        monkeypatch.setattr(executor, "atomic_ledger_append", failing_append)
+        monkeypatch.setattr(seams, "atomic_ledger_append", failing_append)
         _code, _stderr, _ = self.run_main(code_only, returncode=1)
         [branch] = self.exec_branches()
         assert "partial work (failed) for plan" in self.subject(branch)

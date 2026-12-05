@@ -16,7 +16,8 @@ PINNED_MODULES_BY_DIR: dict[str, str] = {
         "calibration_execution_owner.py calibration_format.py calibration_outcome.py calibration_predicted.py "
         "calibration_record.py calibration_review_churn.py calibration_rows.py calibration_self_check.py "
         "calibration_touch_set.py config_env_report.py env_registry.py env_registry_model.py "
-        "intent_scope_check.py intent_scope_graph.py module_budget_guard.py preflight_outage.py redaction.py "
+        "flow_export_map.py intent_scope_check.py intent_scope_graph.py module_budget_guard.py preflight_outage.py "
+        "redaction.py "
         "resolver_evidence.py resolver_result.py review_accounting.py review_ensemble.py review_request.py "
         "scaffold.py turns.py"
     ),
@@ -41,7 +42,7 @@ PINNED_MODULES_BY_DIR: dict[str, str] = {
         "child_progress.py combined_base.py conflict_classes.py conflict_classes_lists.py "
         "conflict_classes_resolve.py conflict_classes_tokens.py conflict_resolver_attempt.py "
         "conflict_resolver_role.py constants.py context.py dispatch.py end_of_flow_sync.py execution_publish.py "
-        "execution_recovery.py host_remote.py in_flight.py intent_questions.py lazy_exports_sync.py "
+        "execution_recovery.py host_remote.py in_flight.py intent_questions.py lazy_exports.py "
         "ledger_interleave.py ledger_reconcile.py ledger_warning.py ledger_worktree.py merge_git.py "
         "partial_head.py partial_salvage.py pipeline.py plan_refresh.py pr_changed_files.py process_reaper.py "
         "resume_guard.py review_restart.py run_lock.py run_lock_record.py stage5.py stage5_ledger.py "
@@ -76,7 +77,8 @@ PINNED_MODULES_BY_DIR: dict[str, str] = {
         "test_calibrate_rerun.py test_calibration_commit.py test_calibration_dual_ev.py "
         "test_ci_timing_compare.py test_ci_timing_noise.py test_complexity_gate.py test_doctor_replay.py "
         "test_executor_agent_output_redaction.py test_executor_commands.py test_executor_outcome.py "
-        "test_executor_sub_intents.py test_flow_default_branch_worktree.py test_flow_e2e_harness.py test_git.py "
+        "test_executor_sub_intents.py test_flow_default_branch_worktree.py test_flow_e2e_harness.py "
+        "test_flow_export_map.py test_git.py "
         "test_host_worktree_sandbox.py test_init.py test_knowledge.py test_launcher_sidecar.py "
         "test_ledger_append_only.py test_ledger_lock.py test_ledger_query.py test_local_llm.py "
         "test_local_llm_config.py test_local_llm_health.py test_local_llm_rewrites.py test_makefile.py "
@@ -138,7 +140,7 @@ FORBIDDEN_SLICE_GLOBS: tuple[str, ...] = (
 
 
 def test_covered_modules_registry_is_unique_and_non_empty() -> None:
-    assert len(COVERED_MODULES) == 329
+    assert len(COVERED_MODULES) == 331
     assert len(set(COVERED_MODULES)) == len(COVERED_MODULES)
     assert f"{APP_PREFIX}/tests/test_self_doc_gate_coverage.py" in COVERED_MODULES
 

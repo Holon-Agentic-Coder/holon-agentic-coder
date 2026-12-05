@@ -221,10 +221,6 @@ def promote_repeated_failure_signatures(
     return promoted
 
 
-def _executions_ledger_of(kb_dir: str) -> str:
-    return os.path.join(os.path.dirname(os.path.normpath(kb_dir)), "ledger", EXECUTIONS_LEDGER_NAME)
-
-
 def promote_pending_candidates(
     index_db: ActionIndexDatabase | None = None,
     kb_dir: str = DEFAULT_KB_DIR,
@@ -271,7 +267,8 @@ def promote_pending_candidates(
                         seen_promoted_ids.add(item_id)
                         promoted_items.append(item)
 
-        signature_items = promote_repeated_failure_signatures(_executions_ledger_of(kb_dir), kb_dir, dry_run)
+        executions_ledger = os.path.join(os.path.dirname(os.path.normpath(kb_dir)), "ledger", EXECUTIONS_LEDGER_NAME)
+        signature_items = promote_repeated_failure_signatures(executions_ledger, kb_dir, dry_run)
         promoted_items.extend(item for item in signature_items if item["kb_id"] not in seen_promoted_ids)
         return promoted_items
     finally:

@@ -1,0 +1,104 @@
+import os
+import subprocess
+import sys
+
+from sandbox_executor.agent_runner import get_runner as get_runner
+from sandbox_executor.agent_runner import get_workspace_dir as get_workspace_dir
+from sandbox_executor.entrypoint.agent_output_block import prepare_agent_output_block as prepare_agent_output_block
+from sandbox_executor.entrypoint.changed_markdown import markdown_to_format as markdown_to_format
+from sandbox_executor.entrypoint.execution_args import ExecutionArgs as ExecutionArgs
+from sandbox_executor.entrypoint.execution_workspace import validate_mounted_workspace as validate_mounted_workspace
+from sandbox_executor.entrypoint.execution_workspace import workspace_mounted as workspace_mounted
+from sandbox_executor.entrypoint.executor_test_run import measure_executor_tests as measure_executor_tests
+from sandbox_executor.execution_notes_format import format_execution_notes as format_execution_notes
+from sandbox_executor.formatting import converge_prettier as converge_prettier
+from sandbox_executor.ledger import append_action_record as append_action_record
+from sandbox_executor.ledger import atomic_ledger_append as atomic_ledger_append
+from sandbox_executor.redaction import redact_agent_secrets, redact_command_args
+from sandbox_executor.turns import record_budget_failure as record_budget_failure
+from sandbox_executor.turns import run_turn as run_turn
+from sandbox_executor.turns import supervise_authoring_turn as supervise_authoring_turn
+
+# why: distinct from 1 so the flow can tell a committed over-budget refusal from a failed run and read its row
+OVER_BUDGET_EXIT_CODE = 3
+
+EXECUTOR_GIT_EMAIL = "executor-agent@holon-agentic-coder.com"
+EXECUTOR_GIT_NAME = "Holon Executor Agent"
+EXECUTIONS_LEDGER_REL = "holon-knowledge/ledger/executions.jsonl"
+
+_MAX_PRINT_LEN: int = 5000
+_MAX_PRINT_ARG_LEN: int = 250
+_CLEAN_GIT_ENV_VARS: tuple[str, ...] = (
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+)
+
+
+def _get_clean_git_env(base_env: dict[str, str] | None = None) -> dict[str, str]:
+    return {k: v for k, v in (os.environ if base_env is None else base_env).items() if k not in _CLEAN_GIT_ENV_VARS}
+
+
+_FALLBACK_SAFE_DIRECTORIES: set[str] = set()
+
+
+def _get_local_safe_directories(repo_dir: str) -> list[str]:
+    cmd = ["git", "-c", f"safe.directory={repo_dir}", "config", "--local", "--get-all", "safe.directory"]
+    res = subprocess.run(cmd, cwd=repo_dir, capture_output=True, text=True)
+    if res.returncode == 0:
+        return [line.strip() for line in res.stdout.splitlines() if line.strip()]
+    return []
+
+
+def _inject_safe_directory_if_needed(cmd_args: list[str], cwd: str | None) -> list[str]:
+    has_safe_dir = any(arg == "safe.directory" or arg.startswith("safe.directory=") for arg in cmd_args)
+    if cwd and _is_safe_directory(cwd) and not has_safe_dir and len(cmd_args) > 1:
+        return [cmd_args[0], "-c", f"safe.directory={cwd}", *cmd_args[1:]]
+    return cmd_args
+
+
+def run_cmd(
+    args: list[str],
+    cwd: str | None = None,
+    check: bool = True,
+    env: dict[str, str] | None = None,
+) -> subprocess.CompletedProcess[str]:
+    redacted_args = redact_command_args(args)
+    print_args = [arg[:_MAX_PRINT_ARG_LEN] + "..." if len(arg) > _MAX_PRINT_ARG_LEN else arg for arg in redacted_args]
+    cmd_str = " ".join(print_args)
+    if len(cmd_str) > _MAX_PRINT_LEN:
+        cmd_str = cmd_str[: _MAX_PRINT_LEN - 3] + "..."
+    print(f"Running: {cmd_str}")
+
+    cmd_env = env
+    cmd_args = list(args)
+    if cmd_args and cmd_args[0] == "git":
+        cmd_env = _get_clean_git_env(env)
+        cmd_args = _inject_safe_directory_if_needed(cmd_args, cwd)
+
+    result = subprocess.run(cmd_args, cwd=cwd, capture_output=True, text=True, env=cmd_env)
+    if result.returncode != 0 and check:
+        print(f"Command failed with code {result.returncode}", file=sys.stderr)
+        print(f"Command args: {cmd_str}", file=sys.stderr)
+        full_out = redact_agent_secrets(result.stdout)
+        full_err = redact_agent_secrets(result.stderr)
+        print(f"Stdout:\n{_clip_for_print(full_out)}", file=sys.stderr)
+        print(f"Stderr:\n{_clip_for_print(full_err)}", file=sys.stderr)
+        raise subprocess.CalledProcessError(result.returncode, redacted_args, output=full_out, stderr=full_err)
+    return result
+
+
+def _is_safe_directory(cwd: str) -> bool:
+    norm_cwd = os.path.realpath(cwd)
+    if norm_cwd in _FALLBACK_SAFE_DIRECTORIES:
+        return True
+    return any(sd == "*" or os.path.realpath(sd) == norm_cwd for sd in _get_local_safe_directories(cwd))
+
+
+def _clip_for_print(text: str) -> str:
+    if len(text) <= _MAX_PRINT_LEN:
+        return text
+    half_print = _MAX_PRINT_LEN // 2
+    return text[:half_print] + "\n... (truncated) ...\n" + text[-half_print:]

@@ -55,11 +55,6 @@ def format_conflict_block_reason(result: SyncResult, target_branch: str) -> str:
     return f"merging {target_branch} failed: {result.error or 'unknown error'}"
 
 
-def _approval_recorded(context: FlowContext) -> bool:
-    """True when the recorded Stage 4 consensus is approved (a withdrawal clears ``approved``)."""
-    return bool(approved_fingerprint_of(context) or approved_head_of(context))
-
-
 def record_rereview_scope(context: FlowContext, scope: tuple[str, ...], *, approved: bool | None = None) -> str:
     """Record ``scope`` for the next pass and return what was done (``SCOPE_*``).
 
@@ -72,7 +67,10 @@ def record_rereview_scope(context: FlowContext, scope: tuple[str, ...], *, appro
     if current:
         context.review_scope_paths = sorted(set(current) | set(scope))
         return SCOPE_UNIONED
-    if _approval_recorded(context) if approved is None else approved:
+    approval_stands = (
+        bool(approved_fingerprint_of(context) or approved_head_of(context)) if approved is None else approved
+    )
+    if approval_stands:
         context.review_scope_paths = sorted(set(scope))
         return SCOPE_RECORDED
     context.log(f"[Review Loop] Resolved paths {', '.join(scope)} are covered by the pending full review.")

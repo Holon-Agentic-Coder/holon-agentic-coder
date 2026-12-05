@@ -53,10 +53,6 @@ def failed_runs_from_record(record: Mapping[str, Any]) -> list[FailedRun]:
     ]
 
 
-def _infra_step(step: str) -> bool:
-    return step.startswith(INFRA_STEP_PREFIXES)
-
-
 def _run_class(run: FailedRun, lookup: DetailLookup) -> str:
     if run.conclusion in INFRA_CONCLUSIONS:
         return NOISE_INFRA
@@ -66,7 +62,7 @@ def _run_class(run: FailedRun, lookup: DetailLookup) -> str:
     steps = [str(step) for step in detail.get("failed_steps") or []]
     if detail.get("timing_gate"):
         return NOISE_TIMING
-    return NOISE_INFRA if steps and all(_infra_step(step) for step in steps) else DEFECT
+    return NOISE_INFRA if steps and all(step.startswith(INFRA_STEP_PREFIXES) for step in steps) else DEFECT
 
 
 def classify_ci_failure(runs: Sequence[FailedRun], lookup: DetailLookup) -> str:

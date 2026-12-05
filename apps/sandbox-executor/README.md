@@ -272,6 +272,70 @@ only accepted with `--dry-run`, which validates without dispatching. See
 ./holon flow intents/quick-task.json --skip-calibrate
 ```
 
+### `holon flow-watchdog`
+
+Finds flows whose driver process died (host reboot, killed terminal, Docker crash, ended session) and resumes each one
+from its own checkpoint, so no flow sits idle waiting for an operator. It scans the run lock files
+`holon-flow-run-<slug>.lock` in the repository's common git directory (`git rev-parse --git-common-dir`) and prints one
+line per slug, stamped in UTC (`YYYY-MM-DDTHH:MM:SSZ`):
+
+| state       | meaning                                                                                       |
+| ----------- | --------------------------------------------------------------------------------------------- |
+| `live`      | the lock is held and its recorded holder is alive                                             |
+| `finished`  | the lock file is empty, so the run released it on a clean exit                                |
+| `completed` | the checkpoint's `current_stage` is `completed`, or all five stages are in `completed_stages` |
+| `orphaned`  | a dead driver with an incomplete checkpoint; `--dry-run` prints it without resuming           |
+| `resumed`   | the scan spawned a resume and printed its log path                                            |
+| `resuming`  | the resume spawned by an earlier scan is still starting, within 10 minutes of its spawn       |
+| `capped`    | the slug reached `--max-resumes` without progress; nothing is spawned                         |
+| `unknown`   | another host, an unparsable record, no checkpoint or an unreadable one; reported, not touched |
+
+A flow is orphaned only when its lock file holds an unreleased record whose host is this host and whose pid is dead or
+whose lock is free (a clean release empties the file, so a reused pid does not hide an orphan), and its checkpoint at
+`<worktree>/.holon/flow/checkpoint-<slug>.json` is not completed. A sub-intent whose checkpoint is keyed on its branch
+has no checkpoint at that path, so it is reported as `unknown` and left alone. An orphaned flow is resumed with exactly
+this command, run in the flow worktree as a detached process:
+
+```bash
+<python> -m sandbox_executor.cli flow --checkpoint <worktree>/.holon/flow/checkpoint-<slug>.json --target-worktree <worktree>
+```
+
+The resumed run keeps the checkpoint's recorded agent and model and takes the run lock over itself. The watchdog never
+writes, truncates or removes a lock file; it only reads it, and only when the record names a live local pid does it
+probe it with a shared, non-blocking flock that it releases at once; that brief probe can make a concurrent run's
+non-blocking acquisition of the same lock fail. It never adds `--skip-review`, `--allow-overlap`, `--skip-preflight`,
+`--agent` or `--model`. The resume's output is appended to `<worktree>/.holon/flow/flow-watchdog-<slug>.log`, beside the
+checkpoint.
+
+Resume attempts per slug are stored in `holon-flow-watchdog.json` in the common git directory. The count resets when the
+checkpoint's `completed_stages` advance. Once a slug reaches `--max-resumes` (default 3) without progress, the watchdog
+spawns nothing for it, prints one JSON diagnostic line with `failure_class` `driver_lost_resume_cap`, `slug`,
+`checkpoint`, `completed_stages`, `attempts`, `resume_command` and `observed_at`, and exits 1.
+
+- `--dry-run`: classify and print every slug; spawn nothing and write no state file.
+- `--interval SECONDS`: repeat the scan every `SECONDS` until interrupted (default: one scan).
+- `--max-resumes N`: resumes per slug without stage progress before giving up (default 3).
+- `--target-worktree PATH`: any worktree of the repository to scan (default: the current directory).
+
+Exit codes: `0` when no slug is capped, `1` when a slug is capped, `2` when the target is not inside a git repository.
+
+Run it from a scheduler so every flow keeps a driver. A cron entry scanning every five minutes:
+
+```bash
+*/5 * * * * cd /path/to/repo && ./holon flow-watchdog >> ~/.holon/flow-watchdog.log 2>&1
+```
+
+Under launchd, run `./holon flow-watchdog` from a LaunchAgent with `StartInterval` set to `300`. In a long-lived
+terminal:
+
+```bash
+./holon flow-watchdog --interval 300
+```
+
+The scheduler must run the watchdog with the same environment as a hand-launched flow: `PATH`, Docker access and the
+credentials from the env file. A resume without them fails its own pre-flight, counts toward the cap and ends in the
+`driver_lost_resume_cap` diagnostic.
+
 ### `holon plan`
 
 Runs the Plan Generator inside a sandboxed container to produce a structured plan branch and markdown file:

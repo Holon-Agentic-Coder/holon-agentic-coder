@@ -44,6 +44,7 @@ class ArtefactSpec:
     sections: tuple[ArtefactSection, ...]
     size_floor: int
     required_metrics: tuple[str, ...] = ()
+    # why: plans write p_success_pred while the required metric is p_success, so the suffix is stripped before matching
     metric_suffixes: tuple[str, ...] = ("_pred",)
     metrics_section: str | None = None
 
@@ -159,6 +160,7 @@ def build_reprompt(missing: list[str], path: str, *, partial: bool = False, modi
 
 
 PLAN_METRICS = ("p_success", "entropy", "impact", "cost", "learning_value", "ev")
+# why: the planner recomputes EV from the five inputs with the config-driven formula, so an ev_pred row is optional
 PLAN_REQUIRED_METRICS = tuple(name for name in PLAN_METRICS if name != "ev")
 
 PLAN_METRICS_HEADING = r"^##\s+Overall Plan Metrics\b"

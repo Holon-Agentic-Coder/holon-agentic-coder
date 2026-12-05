@@ -70,78 +70,6 @@ def names_missing_from_all(definitions: dict[str, str], listed: set[str]) -> lis
     return sorted(set(definitions) - listed)
 
 
-# why: never re-exported when the guard was reworked; the guard fails both ways, so this set can only shrink
-KNOWN_UNEXPORTED = frozenset(
-    {
-        "Adjudication",
-        "FinalHeadSeams",
-        "MergeResult",
-        "PostDecision",
-        "PostFacts",
-        "PostRequest",
-        "adjudication_mismatches",
-        "apply_local_test_evidence",
-        "approval_pr_number",
-        "approved_head_of",
-        "bare_detail",
-        "blocked_error",
-        "check_final_head_ci",
-        "checkpoint_exists",
-        "child_checkpoint_path",
-        "classify_final_head",
-        "clean_test_name",
-        "consensus_blockers",
-        "decide_post",
-        "decide_returned_consensus",
-        "describe_failure",
-        "durations_from_log",
-        "durations_from_records",
-        "failure_detail",
-        "gh_comment_lister",
-        "gh_comment_poster",
-        "gh_detail_lookup",
-        "gh_runner",
-        "gh_slowest_lookup",
-        "gh_timing_seams",
-        "has_recorded_decomposition",
-        "initial_progress",
-        "integrate_children",
-        "interleave_ledger_rows",
-        "invalidate_approval",
-        "invalidation_marker",
-        "is_suppressible",
-        "local_test_failure_finding",
-        "log_skipped_post",
-        "lookup_default_branch",
-        "merge_child_pr",
-        "merge_into_branch",
-        "merge_refusal_reason",
-        "next_child_action",
-        "not_approved_verdicts",
-        "not_pushed_record",
-        "parse_run_id",
-        "post_review_consensus",
-        "published_head_of",
-        "reconcile_with_origin",
-        "record_nit_rejections",
-        "render_final_verdicts",
-        "render_invalidation",
-        "resolve_ledger_only_conflicts",
-        "resume_children",
-        "reverify_and_report",
-        "reverify_final_head",
-        "role_objections",
-        "run_children",
-        "run_gh",
-        "security_objectors",
-        "short_sha",
-        "timing_gate_details",
-        "timing_gate_finding",
-        "top_slowest",
-        "view_pr",
-    }
-)
-
 try:
     DEFINITIONS = public_definitions_by_owning_module(FLOW_PACKAGE_DIR, "sandbox_executor.flow")
     DEFINITIONS_ERROR = None
@@ -156,12 +84,10 @@ def test_public_definitions_are_unambiguous():
 
 def test_every_public_definition_is_listed_in_all():
     assert DEFINITIONS_ERROR is None, DEFINITIONS_ERROR
-    missing = set(names_missing_from_all(DEFINITIONS, set(flow.__all__)))
-    assert sorted(missing - KNOWN_UNEXPORTED) == []
-    assert sorted(KNOWN_UNEXPORTED - missing) == []
+    assert names_missing_from_all(DEFINITIONS, set(flow.__all__)) == []
 
 
-@pytest.mark.parametrize("name", sorted(set(DEFINITIONS) - KNOWN_UNEXPORTED))
+@pytest.mark.parametrize("name", sorted(DEFINITIONS))
 def test_package_reexports_each_definition_from_its_module(name):
     assert name in flow.__all__
     assert getattr(flow, name) is binding_in_defining_module(name)

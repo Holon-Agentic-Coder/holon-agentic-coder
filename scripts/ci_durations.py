@@ -1,19 +1,6 @@
 #!/usr/bin/env python3
-"""CI duration report: how long every CI job took over the last N days, against its baseline and ceiling.
-
-Run from the repository root as ``python3 -m scripts.ci_durations --repo OWNER/NAME --out-dir ci-durations`` with
-``GITHUB_TOKEN`` set (``actions: read`` is enough). It reads ``actions/runs`` and ``actions/runs/{id}/jobs`` from the
-GitHub REST API and writes:
-
-- ``ci-durations.json``: every completed job point with its timings, attribution, links, baseline median and ceiling;
-- ``ci-durations.html``: one self-contained page charting each job and runner OS over time;
-- a markdown summary of the jobs furthest above their baseline, appended to ``--summary`` (``GITHUB_STEP_SUMMARY``).
-
-Real data only: without a token it exits 2 and writes nothing. It is a report, not a gate, so a slow job never fails
-it; the CI timing gate keeps that role. The sibling ``scripts/ci_durations_*`` modules hold collection, statistics and
-rendering. Standard library only, so the workflow needs no ``uv sync``.
-"""
-
+# why: standard library only, so the workflow needs no uv sync.
+# why: a report, not a gate: a slow job never fails it, the CI timing gate keeps that role.
 from __future__ import annotations
 
 import argparse
@@ -44,7 +31,6 @@ SUMMARY_LIMIT = 10
 
 
 def positive_int(text: str) -> int:
-    """Parse a positive integer argument."""
     value = int(text)
     if value < 1:
         raise argparse.ArgumentTypeError(f"must be positive, got {value}")
@@ -52,7 +38,6 @@ def positive_int(text: str) -> int:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    """Return the command-line parser; repository, server and summary path default to the Actions environment."""
     parser = argparse.ArgumentParser(description="Report CI job durations over time from the GitHub Actions API.")
     parser.add_argument("--repo", default=os.environ.get("GITHUB_REPOSITORY", ""), help="owner/name")
     parser.add_argument("--server", default=os.environ.get("GITHUB_SERVER_URL", "https://github.com"))
@@ -70,7 +55,6 @@ def _cell(text: str) -> str:
 
 
 def format_summary(regressions: list[Regression], ceilings: Ceilings, meta: ReportMeta) -> list[str]:
-    """Return the markdown job summary: the window, then the jobs furthest above their baseline."""
     lines = [
         "### CI durations: slowest jobs against their baseline",
         "",
@@ -96,7 +80,6 @@ def format_summary(regressions: list[Regression], ceilings: Ceilings, meta: Repo
 
 
 def write_outputs(out_dir: Path, collection: Collection, ceilings: Ceilings, meta: ReportMeta) -> list[Regression]:
-    """Write the JSON data file and the HTML report; return the slowest-versus-baseline ranking."""
     medians = rolling_medians(collection.rows, meta.window)
     out_dir.mkdir(parents=True, exist_ok=True)
     data = {
@@ -112,13 +95,13 @@ def write_outputs(out_dir: Path, collection: Collection, ceilings: Ceilings, met
 
 
 def main(argv: Sequence[str] | None = None, opener: Opener = default_opener, now: datetime | None = None) -> int:
-    """Write the report; return 0 on success, 1 when the runs cannot be listed and 2 on bad input."""
     try:
         args = build_parser().parse_args(argv)
     except SystemExit as exc:
         return exc.code if isinstance(exc.code, int) else 2
     token = os.environ.get("GITHUB_TOKEN", "")
     if not token or not args.repo:
+        # why: real data only, so without a token nothing is written.
         print("::error::GITHUB_TOKEN and --repo (or GITHUB_REPOSITORY) are required; no report was written.")
         return 2
     now = now or datetime.now(UTC)

@@ -4,7 +4,6 @@ import subprocess
 import sys
 from typing import Any
 
-import sandbox_executor.entrypoint.executor as executor_facade
 from sandbox_executor.attribution_check import attribution_allows_publish
 from sandbox_executor.entrypoint.conflict_resolver import run_agent_turn
 from sandbox_executor.entrypoint.executor.commands import _entrypoint_git_runner, _get_repo
@@ -230,7 +229,7 @@ class PrePushSteps:
         return False
 
     def pre_push_sync(self) -> bool:
-        sync_ok, sync_msg = executor_facade.sync_and_reconcile_pre_push(self.repo_dir, target_branch=self.target_base())
+        sync_ok, sync_msg = sync_and_reconcile_pre_push(self.repo_dir, target_branch=self.target_base())
         if sync_ok:
             return True
         return record_sync_failure(self.repo, self.exec_entry, self.exec_id, self.ledger_dir, sync_msg)

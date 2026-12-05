@@ -72,10 +72,6 @@ def _redact_scope_request_error(exc: Exception, token: str) -> str:
     return reason.replace(token, "***")[:_MAX_REASON_CHARS]
 
 
-def _parse_oauth_scopes_header(header_value: str) -> tuple[str, ...]:
-    return tuple(scope.strip() for scope in header_value.split(",") if scope.strip())
-
-
 def fetch_scopes(
     token: str, fetch: ScopeFetcher | None = None, timeout: float = DEFAULT_TIMEOUT
 ) -> tuple[tuple[str, ...] | None, str]:
@@ -93,7 +89,8 @@ def fetch_scopes(
     lowered = {key.lower(): value for key, value in response_headers.items()}
     if _OAUTH_SCOPES_HEADER not in lowered:
         return None, "the response carries no X-OAuth-Scopes header"
-    return _parse_oauth_scopes_header(lowered[_OAUTH_SCOPES_HEADER]), ""
+    scopes_header = lowered[_OAUTH_SCOPES_HEADER]
+    return tuple(scope.strip() for scope in scopes_header.split(",") if scope.strip()), ""
 
 
 def scope_report(

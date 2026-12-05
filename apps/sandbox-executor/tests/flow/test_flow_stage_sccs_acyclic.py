@@ -23,6 +23,7 @@ SRC_ROOT = Path(__file__).resolve().parents[2] / "src" / "sandbox_executor"
 REVIEW_CALIBRATE_MODULES = {
     "sandbox_executor.flow.calibrate_rerun",
     "sandbox_executor.flow.review.loop",
+    "sandbox_executor.flow.review.loop_finalize",
     "sandbox_executor.flow.stages.calibrate",
     "sandbox_executor.flow.stages.review",
     "sandbox_executor.flow.stages.branch_checkout",

@@ -16,6 +16,10 @@ logger = logging.getLogger(__name__)
 # why: mirrors lint-docs and lint-md (unpinned npx prettier); --yes only suppresses the install prompt. Pinning
 # why: prettier@3.8.4 wrapped inline maths differently from CI's Prettier, so every calibrated head went red.
 LINT_DOCS_PRETTIER: tuple[str, ...] = ("npx", "--yes", "prettier")
+# why: the role images bake prettier@3.8.4 globally, so a bare ``npx prettier`` runs 3.8.4 there while CI's unpinned
+# why: npx fetches the registry's latest; PR #586 failed lint-md on that drift. @latest makes npx fetch CI's version.
+CI_MATCHING_PRETTIER: tuple[str, ...] = ("npx", "--yes", "prettier@latest")
+_UNPINNED_NPX_PRETTIER_PACKAGES: tuple[list[str], ...] = (["prettier"], ["prettier@latest"])
 PRETTIER_TIMEOUT_SECONDS = 120
 PRETTIER_OUTPUT_LINES = 5
 # why: Markdown output is not always a fixpoint after one Prettier write.
@@ -49,7 +53,7 @@ def _unpinned_prettier_spec(package_json: Path) -> bool:
         return False
     npx_meta = manifest.get("_npx")
     if isinstance(npx_meta, dict) and "packages" in npx_meta:
-        return npx_meta["packages"] == ["prettier"]
+        return npx_meta["packages"] in _UNPINNED_NPX_PRETTIER_PACKAGES
     dependencies = manifest.get("dependencies")
     if not isinstance(dependencies, dict) or set(dependencies) != {"prettier"}:
         return False
@@ -89,12 +93,12 @@ def _resolve_prettier_cmd(target_worktree: str) -> tuple[str, ...] | None:
     if cached_prettier is not None:
         return (str(cached_prettier),)
     if shutil.which("npx") is not None:
-        return LINT_DOCS_PRETTIER
+        return CI_MATCHING_PRETTIER
     return None
 
 
 def _run_prettier(mode: str, report_rel: str, target_worktree: str) -> subprocess.CompletedProcess[str]:
-    cmd = _resolve_prettier_cmd(target_worktree) or LINT_DOCS_PRETTIER
+    cmd = _resolve_prettier_cmd(target_worktree) or CI_MATCHING_PRETTIER
     return subprocess.run(
         [*cmd, mode, report_rel],
         cwd=target_worktree,

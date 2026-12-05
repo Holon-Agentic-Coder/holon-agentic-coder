@@ -6,6 +6,10 @@ from typing import Any
 
 _FAILED_STATES = ("FAILURE", "TIMED_OUT", "ACTION_REQUIRED", "CANCELLED", "STALE")
 _PENDING_STATES = ("IN_PROGRESS", "QUEUED", "PENDING")
+CODE_SCANNING_WORKFLOW = "CodeQL"
+CORE_WORKFLOWS_PENDING_CHECK_NAME = "core PR workflows awaiting registration"
+# why: the commit check-runs API carries no workflow name, so CodeQL jobs are known there only by their job name
+CODE_SCANNING_JOB_PREFIX = "Analyze ("
 
 
 def _bucket(check: dict[str, Any]) -> str:
@@ -32,12 +36,34 @@ def _is_skipped(check: dict[str, Any]) -> bool:
     return _bucket(check) in ("skipping", "skip") or _state(check) == "SKIPPED"
 
 
+def _is_code_scanning_check(check: dict[str, Any]) -> bool:
+    workflow = str(check.get("workflow") or "").strip()
+    name = str(check.get("name") or "").strip()
+    return workflow == CODE_SCANNING_WORKFLOW or (not workflow and name == CODE_SCANNING_WORKFLOW)
+
+
+def code_scanning_workflow_for(name: str) -> str:
+    return CODE_SCANNING_WORKFLOW if name.strip().startswith(CODE_SCANNING_JOB_PREFIX) else ""
+
+
+def core_ci_registered(status: dict[str, Any]) -> bool:
+    return status.get("source") == "github_cli" and status.get("core_checks_registered") is not False
+
+
+def _core_workflows_pending_check() -> dict[str, Any]:
+    return {"name": CORE_WORKFLOWS_PENDING_CHECK_NAME, "bucket": "pending", "state": "PENDING"}
+
+
 def summarise_ci_checks(raw_checks: list[dict[str, Any]]) -> dict[str, Any]:
-    total = len(raw_checks)
-    passed = sum(1 for c in raw_checks if _is_passed(c))
-    failed = sum(1 for c in raw_checks if _is_failed(c))
-    pending = sum(1 for c in raw_checks if _is_pending(c))
-    skipped = sum(1 for c in raw_checks if _is_skipped(c))
+    # why: during dispatch lag CodeQL registers within about 40 s while core PR workflows stay unqueued for minutes
+    only_code_scanning = all(isinstance(c, dict) and _is_code_scanning_check(c) for c in raw_checks)
+    core_checks_registered = not (raw_checks and only_code_scanning)
+    checks = raw_checks if core_checks_registered else [*raw_checks, _core_workflows_pending_check()]
+    total = len(checks)
+    passed = sum(1 for c in checks if _is_passed(c))
+    failed = sum(1 for c in checks if _is_failed(c))
+    pending = sum(1 for c in checks if _is_pending(c))
+    skipped = sum(1 for c in checks if _is_skipped(c))
     return {
         "source": "github_cli",
         "total": total,
@@ -46,7 +72,8 @@ def summarise_ci_checks(raw_checks: list[dict[str, Any]]) -> dict[str, Any]:
         "pending": pending,
         "skipped": skipped,
         "all_passed": (total > 0) and (failed == 0) and (pending == 0),
-        "checks": raw_checks,
+        "core_checks_registered": core_checks_registered,
+        "checks": checks,
     }
 
 

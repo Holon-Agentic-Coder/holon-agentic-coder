@@ -1,5 +1,3 @@
-"""Host-side copy of a rejected resolver patch carried in the container's result payload."""
-
 from __future__ import annotations
 
 import os
@@ -9,7 +7,6 @@ from sandbox_executor.review_paths import REJECTED_DIR
 
 
 def _within_rejected_dir(workspace: str, patch_path: str) -> bool:
-    """True when the container-supplied ``patch_path`` is relative and resolves inside the rejected directory."""
     try:
         base, real = (os.path.realpath(os.path.join(workspace, p)) for p in (REJECTED_DIR, patch_path))
         return not os.path.isabs(patch_path) and os.path.commonpath([base, real]) == base
@@ -18,11 +15,6 @@ def _within_rejected_dir(workspace: str, patch_path: str) -> bool:
 
 
 def _persist_rejected_patch(workspace: str, iteration: int, patch_path: str | None, patch_text: str) -> str | None:
-    """Return the workspace-relative path of the rejected patch, writing ``patch_text`` there if the file is absent.
-
-    The container's own file survives only on a bind mount; the payload text makes the evidence independent of it.
-    Best-effort: a failed write leaves the container's path (or None); a ``patch_path`` outside it is ignored.
-    """
     if not patch_text.strip():
         return patch_path
     relative = os.path.join(REJECTED_DIR, f"iter-{iteration}.patch")
@@ -31,6 +23,7 @@ def _persist_rejected_patch(workspace: str, iteration: int, patch_path: str | No
     target = os.path.join(workspace, relative)
     if os.path.isfile(target):
         return relative
+    # why: the container's own file survives only on a bind mount; the payload text keeps the evidence without it.
     try:
         os.makedirs(os.path.dirname(target), exist_ok=True)
         with open(target + ".tmp", "w", encoding="utf-8") as handle:

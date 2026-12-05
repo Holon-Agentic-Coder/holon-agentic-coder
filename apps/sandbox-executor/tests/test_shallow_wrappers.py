@@ -320,8 +320,8 @@ def test_default_roots_ceilings_and_pyproject_lint_wiring() -> None:
         repo_root / "scripts",
         repo_root / "integration_test",
     ) == check_shallow_wrappers.DEFAULT_SCAN_ROOTS
-    assert check_shallow_wrappers.DEFAULT_MAX_WRAPPER_COUNT <= 333
-    assert check_shallow_wrappers.DEFAULT_MAX_WRAPPER_RATIO <= 0.0850
+    assert check_shallow_wrappers.DEFAULT_MAX_WRAPPER_COUNT <= 310
+    assert check_shallow_wrappers.DEFAULT_MAX_WRAPPER_RATIO <= 0.0765
 
     pyproject = tomllib.loads((repo_root / "pyproject.toml").read_text(encoding="utf-8"))
     lint_command = pyproject["tool"]["taskipy"]["tasks"]["lint"]

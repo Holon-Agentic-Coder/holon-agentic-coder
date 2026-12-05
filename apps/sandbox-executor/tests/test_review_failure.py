@@ -74,6 +74,26 @@ def test_reset_time_absent_or_unknown_zone() -> None:
     assert parse_reset_time("resets at 5pm (Nowhere/Land)", NOW) == NOW + timedelta(hours=7)
 
 
+AGY_INDIVIDUAL_QUOTA = "error: Individual quota reached\nAGY_ERROR: RESOURCE_EXHAUSTED (code 429)\nResets in 1h45m23s."
+
+
+def test_individual_quota_is_an_account_wide_quota_with_its_reset() -> None:
+    failure = classify_failure(turn(AGY_INDIVIDUAL_QUOTA), NOW)
+    assert (failure.cause, failure.account_wide) == (FailureCause.QUOTA, True)
+    assert describe(failure) == "quota (resets 2026-11-12T11:45Z): account-wide"
+
+
+def test_individual_quota_without_a_reset_describes_bare_account_wide_quota() -> None:
+    failure = classify_failure(turn("error: Individual quota reached\nRESOURCE_EXHAUSTED"), NOW)
+    assert describe(failure) == "quota: account-wide"
+
+
+def test_a_rate_limit_is_not_account_wide() -> None:
+    failure = classify_failure(turn("API Error: 429 rate limit reached"), NOW)
+    assert (failure.cause, failure.account_wide) == (FailureCause.QUOTA, False)
+    assert describe(failure) == "quota"
+
+
 def test_describe_names_reset() -> None:
     failure = classify_failure(turn("usage limit reached, resets at 5pm"), NOW)
     assert describe(failure) == "quota (resets 2026-11-12T17:00Z)"

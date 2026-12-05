@@ -126,6 +126,27 @@ def test_antigravity_step_down_walks_the_static_ladder_when_agy_reports_nothing(
     assert context.model == "gemini-4-carbon"
 
 
+def test_an_account_wide_stop_never_steps_down_or_records_a_cooldown() -> None:
+    context = _Context("antigravity-agent", "gemini-4-neon")
+    assert _step_down(context, QuotaStop(RESET, account_wide=True)) is None
+    assert context.model == "gemini-4-neon"
+    assert context.lines == []
+    assert read_active_model_cooldown("antigravity-agent", "gemini-4-neon", now=NOW.timestamp()) is None
+
+
+def test_a_per_model_antigravity_stop_still_steps_down() -> None:
+    context = _Context("antigravity-agent", "gemini-4-neon")
+    assert _step_down(context, QuotaStop(RESET)) is not None
+    assert context.model == "gemini-4-carbon"
+
+
+def test_execution_step_down_ignores_an_account_wide_summary() -> None:
+    context = _Context("antigravity-agent", "gemini-4-neon")
+    row = {"summary": "Plan execution failed with exit code 1 (quota (resets 2026-12-01T05:58Z): account-wide)"}
+    assert execution_step_down(context, row) is None
+    assert context.model == "gemini-4-neon"
+
+
 def test_another_runner_never_changes_the_context_model() -> None:
     context = _Context("antigravity-agent", "gemini-4-neon")
     runner = ExhaustedRunner("claude-agent", "claude-opus-5-5")

@@ -143,3 +143,38 @@ def test_the_last_rung_parks_without_a_retry(stage: PlanStage, monkeypatch: pyte
     assert models == ["claude-haiku-4-5"]
     assert result.payload[QUOTA_PARK_KEY]["stage"] == "plan"
     assert stage.context.model == "claude-haiku-4-5"
+
+
+ACCOUNT_WIDE_ERROR = (
+    "Plan stage failed: the planner agent exited with code 3 (quota (resets 2099-12-01T05:58Z): account-wide) "
+    "(planner agent exited with code 1)"
+)
+
+
+def test_an_account_wide_quota_parks_on_the_same_model_without_a_step_down(
+    stage: PlanStage, monkeypatch: pytest.MonkeyPatch
+):
+    stage.context.agent, stage.context.model = "antigravity-agent", "gemini-4-neon"
+    result, models, snapshots = _dispatch_with(stage, [ACCOUNT_WIDE_ERROR], monkeypatch)
+
+    assert result is not None
+    assert models == ["gemini-4-neon"]
+    assert stage.model_step_downs == []
+    assert snapshots == 0
+    record = result.payload[QUOTA_PARK_KEY]
+    assert (record["stage"], record["exhausted_agent"], record["exhausted_model"]) == (
+        "plan",
+        "antigravity-agent",
+        "gemini-4-neon",
+    )
+    assert (record["reset_at"], record["resume_after"]) == ("2099-12-01T05:58:00Z", "2099-12-01T05:59:00Z")
+    assert stage.context.model == "gemini-4-neon"
+    assert not Path(model_marker_path("antigravity-agent", "gemini-4-neon")).exists()
+
+
+def test_a_per_model_quota_still_steps_down(stage: PlanStage, monkeypatch: pytest.MonkeyPatch):
+    result, models, _snapshots = _dispatch_with(stage, [QUOTA_ERROR, None], monkeypatch)
+
+    assert result is None
+    assert models == ["claude-opus-5-5", "claude-sonnet-4-6"]
+    assert [record["replacement_model"] for record in stage.model_step_downs] == ["claude-sonnet-4-6"]

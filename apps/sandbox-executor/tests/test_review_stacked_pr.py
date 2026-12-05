@@ -100,7 +100,9 @@ def test_review_loop_awaits_reads_and_records_checks_of_a_pull_request_into_a_pa
         return DiffVerdict.VERIFIED, "1 changed path(s)"
 
     monkeypatch.setattr("sandbox_executor.review_target.verify_review_diff", verified_diff)
-    monkeypatch.setattr("sandbox_executor.flow.review.loop._resolve_review_commit", lambda *_args, **_kwargs: "abc123")
+    monkeypatch.setattr(
+        "sandbox_executor.flow.review.loop_finalize._resolve_review_commit", lambda *_args, **_kwargs: "abc123"
+    )
     res = run_review_loop(
         _stacked_context(tmp_path),
         max_iterations=3,

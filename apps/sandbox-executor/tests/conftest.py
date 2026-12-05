@@ -401,6 +401,9 @@ _FEATURE_WORKTREE_CWD_TESTS = frozenset(
         ("test_review_loop.py", "TestCLIDispatchReviewLoop"),
         ("flow/test_pipeline.py", "TestFlowCLI.test_cli_flow_dry_run_dispatch"),
         ("flow/test_pipeline_touch_set.py", "TestAllowOverlapCLI"),
+        # why: the base-CI gate reads the target worktree's origin before Stage 2 and 3: the checkout's is GitHub.
+        ("flow/test_pipeline_touch_set.py", "TestTouchSetViolationReturnsToStage2SharingReplanCounter"),
+        ("flow/stages/test_replan_checkpoints.py", "TestReplanLoopCheckpoints"),
     }
 )
 

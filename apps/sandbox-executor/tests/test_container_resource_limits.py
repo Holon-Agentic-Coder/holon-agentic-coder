@@ -8,10 +8,18 @@ from typing import Any
 
 import pytest
 from sandbox_executor import git_flow
-from sandbox_executor.launcher import containers, run_tracking
+from sandbox_executor.launcher import container_env, containers, run_tracking
 
 _SYNTHETIC_GITHUB_TOKEN = "ghp_" + "A1b2C3d4" * 5
 _WORKTREE = "/work/flow-resource-limits"
+_ROLE_CONTAINERS = [
+    ("planner", "holon/agent-claude", "claude"),
+    ("executor", "holon/agent-codex", "codex"),
+    ("review-loop", "holon/agent-claude", "claude"),
+    ("conflict-resolver", "holon/agent-codex", "codex"),
+    ("intent-creator", "holon/orchestrator", "antigravity"),
+]
+_XDIST_IDENTITY_PREFIXES = ("PYTEST_XDIST_", "PYTEST_ADDOPTS", "PYTEST_CURRENT_TEST")
 
 
 @pytest.fixture
@@ -88,7 +96,7 @@ def test_role_containers_emit_default_resource_limits(
     assert f"--memory={containers.DEFAULT_MEMORY_LIMIT}" in docker_flags
     assert f"--cpus={containers.DEFAULT_CPU_LIMIT}" in docker_flags
     assert f"--pids-limit={containers.DEFAULT_PIDS_LIMIT}" in docker_flags
-    assert "--memory=12g" in docker_flags
+    assert "--memory=3584m" in docker_flags
     assert "--cpus=2" in docker_flags
     assert "--pids-limit=4096" in docker_flags
 
@@ -115,7 +123,7 @@ def test_run_docker_container_honours_custom_resource_limit_overrides(recorded_d
     assert "--memory=8g" in docker_flags
     assert "--cpus=4" in docker_flags
     assert "--pids-limit=1024" in docker_flags
-    assert "--memory=12g" not in docker_flags
+    assert "--memory=3584m" not in docker_flags
     assert "--cpus=2" not in docker_flags
     assert "--pids-limit=4096" not in docker_flags
 
@@ -162,6 +170,120 @@ def test_secret_env_stays_in_env_file_at_index_two_with_resource_limits(
     assert docker_argv[2] == "--env-file"
     assert all(_SYNTHETIC_GITHUB_TOKEN not in arg for arg in docker_argv)
     assert f"GITHUB_TOKEN={_SYNTHETIC_GITHUB_TOKEN}" in recorded_docker_runs["env_file_lines"]
-    assert "--memory=12g" in docker_argv
+    assert "--memory=3584m" in docker_argv
     assert "--cpus=2" in docker_argv
     assert "--pids-limit=4096" in docker_argv
+
+
+def _launch_executor(**options: Any) -> int:
+    return containers.run_docker_container(
+        "executor", "holon/agent-codex", ["exec-branch"], agent_id="codex", target_worktree=_WORKTREE, **options
+    )
+
+
+@pytest.mark.parametrize("configured", ["4g", "4G", "3584m"])
+def test_memory_limit_override_from_environment_is_used(
+    recorded_docker_runs: dict[str, Any], monkeypatch: pytest.MonkeyPatch, configured: str
+) -> None:
+    monkeypatch.setenv("HOLON_CONTAINER_MEMORY_LIMIT", configured)
+
+    assert _launch_executor() == 0
+    [docker_argv] = recorded_docker_runs["runs"]
+    assert f"--memory={configured}" in docker_argv
+
+
+def test_explicit_memory_limit_wins_over_environment(
+    recorded_docker_runs: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HOLON_CONTAINER_MEMORY_LIMIT", "4g")
+
+    assert _launch_executor(memory_limit="2g") == 0
+    [docker_argv] = recorded_docker_runs["runs"]
+    assert "--memory=2g" in docker_argv
+    assert "--memory=4g" not in docker_argv
+
+
+@pytest.mark.parametrize("configured", ["lots", "0", "-1g", "1.5g", "4t"])
+def test_invalid_memory_limit_refuses_launch_before_docker_run(
+    recorded_docker_runs: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    configured: str,
+) -> None:
+    monkeypatch.setenv("HOLON_CONTAINER_MEMORY_LIMIT", configured)
+
+    assert _launch_executor() == 1
+    assert recorded_docker_runs["runs"] == []
+    stderr = capsys.readouterr().err
+    assert "HOLON_CONTAINER_MEMORY_LIMIT" in stderr
+    assert repr(configured) in stderr
+
+
+@pytest.mark.parametrize(("role", "image_name", "agent_id"), _ROLE_CONTAINERS)
+def test_every_role_container_env_caps_xdist_workers(
+    recorded_docker_runs: dict[str, Any], tmp_path: Path, role: str, image_name: str, agent_id: str
+) -> None:
+    intent_path = tmp_path / "intent.json"
+    intent_path.write_text("{}", encoding="utf-8")
+
+    exit_code = containers.run_docker_container(
+        role, image_name, ["--example"], agent_id=agent_id, target_worktree=_WORKTREE, intent_file=str(intent_path)
+    )
+
+    assert exit_code == 0
+    [docker_argv] = recorded_docker_runs["runs"]
+    assert "PYTEST_XDIST_AUTO_NUM_WORKERS=4" in docker_argv
+    unpinned_env = container_env.forwarded_env(role, agent_id, pin_workspace=False)
+    assert unpinned_env["PYTEST_XDIST_AUTO_NUM_WORKERS"] == "4"
+    assert "UV_FROZEN" not in unpinned_env
+
+
+def test_xdist_workers_override_is_forwarded(
+    recorded_docker_runs: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HOLON_CONTAINER_XDIST_WORKERS", "2")
+
+    assert _launch_executor() == 0
+    [docker_argv] = recorded_docker_runs["runs"]
+    assert "PYTEST_XDIST_AUTO_NUM_WORKERS=2" in docker_argv
+    assert "PYTEST_XDIST_AUTO_NUM_WORKERS=4" not in docker_argv
+
+
+@pytest.mark.parametrize("configured", ["0", "-3", "two", "2.5"])
+def test_invalid_xdist_workers_refuses_launch_before_docker_run(
+    recorded_docker_runs: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    configured: str,
+) -> None:
+    monkeypatch.setenv("HOLON_CONTAINER_XDIST_WORKERS", configured)
+
+    assert _launch_executor() == 1
+    assert recorded_docker_runs["runs"] == []
+    stderr = capsys.readouterr().err
+    assert "HOLON_CONTAINER_XDIST_WORKERS" in stderr
+    assert repr(configured) in stderr
+
+
+def test_forwarded_xdist_cap_limits_a_real_pytest_auto_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("HOLON_CONTAINER_XDIST_WORKERS", "2")
+    monkeypatch.setattr(container_env.mounts, "find_github_token", lambda: None)
+    forwarded = container_env.forwarded_env("executor", "codex", pin_workspace=False)
+    test_module = tmp_path / "test_two.py"
+    test_module.write_text("def test_one():\n    pass\n\n\ndef test_two():\n    pass\n", encoding="utf-8")
+    child_env = {key: value for key, value in os.environ.items() if not key.startswith(_XDIST_IDENTITY_PREFIXES)}
+    child_env["PYTEST_XDIST_AUTO_NUM_WORKERS"] = forwarded["PYTEST_XDIST_AUTO_NUM_WORKERS"]
+
+    completed = subprocess.run(
+        [sys.executable, "-m", "pytest", "-n", "auto", "-p", "no:cacheprovider", "--rootdir", str(tmp_path)],
+        cwd=tmp_path,
+        env=child_env,
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+
+    assert completed.returncode == 0, completed.stdout + completed.stderr
+    assert "2 workers" in completed.stdout
+    assert "2 passed" in completed.stdout

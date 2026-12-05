@@ -9,16 +9,12 @@ def _dict_items(values: Any) -> list[dict[str, Any]]:
     return [value for value in values or [] if isinstance(value, dict)]
 
 
-def _child_location(child: dict[str, Any]) -> Any:
-    return child.get("pr_url") or child.get("execution_branch") or child.get("intent_branch") or "no branch"
-
-
 def _child_state(child: dict[str, Any], parent_branch: str) -> str:
     return f"merged into '{parent_branch}'" if child.get("merged") else str(child.get("status"))
 
 
 def _child_line(index: int, child: dict[str, Any], parent_branch: str, indent: str) -> list[str]:
-    where = _child_location(child)
+    where = child.get("pr_url") or child.get("execution_branch") or child.get("intent_branch") or "no branch"
     state = _child_state(child, parent_branch)
     if not child.get("decomposed"):
         return [f"{indent}{index}. {child.get('slug')}: {where} ({state})"]

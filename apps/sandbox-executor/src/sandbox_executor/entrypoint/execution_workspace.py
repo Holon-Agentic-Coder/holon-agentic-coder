@@ -10,6 +10,7 @@ from sandbox_executor.entrypoint.partial_resume import (
     plan_lineage_refusal,
     resume_from_branch_tip,
 )
+from sandbox_executor.env_resolve import env_value
 from sandbox_executor.git import GitRepository
 from sandbox_executor.ledger.fragments import PENDING_DIR_REL
 
@@ -19,7 +20,7 @@ _WALK_IGNORED_DIRS = (".git", ".venv", "node_modules")
 
 
 def workspace_mounted() -> bool:
-    return os.getenv("HOLON_TARGET_WORKTREE") == SANDBOX_WORKSPACE_MOUNT
+    return env_value("HOLON_TARGET_WORKTREE") == SANDBOX_WORKSPACE_MOUNT
 
 
 def start_branch_from_host_fetch(repo: GitRepository, repo_dir: str, base_branch: str, new_branch: str) -> None:

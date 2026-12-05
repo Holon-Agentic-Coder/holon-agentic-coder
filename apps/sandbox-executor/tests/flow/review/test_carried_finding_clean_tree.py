@@ -119,12 +119,17 @@ def _run_with_seams(
     try:
         with monkeypatch.context() as mp:
             mp.setattr(
-                "sandbox_executor.flow.review.loop._resolve_reviewed_target",
+                "sandbox_executor.flow.review.loop_iteration._resolve_reviewed_target",
                 lambda *_a, **_kw: (target_obj, None),
             )
-            mp.setattr("sandbox_executor.flow.review.loop.probe_ci_checks", fake_probe)
-            mp.setattr("sandbox_executor.flow.review.loop.sync_after_resolver_turn", default_sync)
-            mp.setattr("sandbox_executor.flow.review.loop._commit_pending_ledger_rows", lambda *_a, **_kw: None)
+            mp.setattr("sandbox_executor.flow.review.loop_runtime.probe_ci_checks", fake_probe)
+            mp.setattr("sandbox_executor.flow.review.loop_iteration.sync_after_resolver_turn", default_sync)
+            mp.setattr(
+                "sandbox_executor.flow.review.loop_iteration._commit_pending_ledger_rows", lambda *_a, **_kw: None
+            )
+            mp.setattr(
+                "sandbox_executor.flow.review.loop_finalize._commit_pending_ledger_rows", lambda *_a, **_kw: None
+            )
             mp.setattr("sandbox_executor.flow.review.resolver.push_commit", lambda *_a, **_kw: None)
             return _run_engine_review_loop(ctx)
     finally:
@@ -361,7 +366,7 @@ def test_zero_ledger_commits_or_pushes_on_pre_iteration_failure_or_blocked_on(
     )
     target_obj = ReviewTarget(raw=EXEC_TARGET, head_branch=EXEC_TARGET, head_sha=head_before)
     monkeypatch.setattr(
-        "sandbox_executor.flow.review.loop._resolve_reviewed_target",
+        "sandbox_executor.flow.review.loop_iteration._resolve_reviewed_target",
         lambda *_a, **_kw: (target_obj, None),
     )
     res = run_review_loop(ctx, target=EXEC_TARGET, max_iterations=3, auto_pr=False, skip_post=True, github=github)
@@ -393,7 +398,7 @@ def test_normal_iteration_ledger_commit_still_works_after_cleared_suppression(
     )
     target_obj = ReviewTarget(raw=EXEC_TARGET, head_branch=EXEC_TARGET, head_sha=head_before)
     monkeypatch.setattr(
-        "sandbox_executor.flow.review.loop._resolve_reviewed_target",
+        "sandbox_executor.flow.review.loop_iteration._resolve_reviewed_target",
         lambda *_a, **_kw: (target_obj, None),
     )
     run_review_loop(ctx, target=EXEC_TARGET, max_iterations=3, auto_pr=False, skip_post=True, github=github)
@@ -406,7 +411,7 @@ def test_normal_iteration_ledger_commit_still_works_after_cleared_suppression(
         status=StageStatus.SUCCESS,
         payload={"head_sha": "stage3-head", "test_pass_rate": 1.0, "exit_code": 0},
     )
-    monkeypatch.setattr("sandbox_executor.flow.review.loop.probe_ci_checks", lambda *_a, **_kw: dict(GREEN_CI))
+    monkeypatch.setattr("sandbox_executor.flow.review.loop_runtime.probe_ci_checks", lambda *_a, **_kw: dict(GREEN_CI))
     res = run_review_loop(ctx, target=EXEC_TARGET, max_iterations=3, auto_pr=False, skip_post=True, github=github)
     ledger_commit._close_review_stage(ctx, [EXEC_TARGET], restore_branch)
 

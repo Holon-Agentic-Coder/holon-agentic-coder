@@ -559,3 +559,72 @@ def test_diff_summary_sums_non_metadata_numstat_and_excludes_metadata_paths(tmp_
         "insertions": 15,
         "deletions": 3,
     }
+
+
+def _record_prepare_seams(monkeypatch, *, checkout_err=None, sync_result=None) -> list[tuple[str, tuple, dict]]:
+    calls: list[tuple[str, tuple, dict]] = []
+
+    def recorder(name: str, result: Any):
+        def record(*args: Any, **kwargs: Any) -> Any:
+            calls.append((name, args, kwargs))
+            return result
+
+        return record
+
+    monkeypatch.setattr(
+        "sandbox_executor.flow.stages.review._checkout_execution_branch", recorder("checkout", checkout_err)
+    )
+    monkeypatch.setattr("sandbox_executor.flow.stages.review.at_stage_boundary", recorder("sync", sync_result))
+    monkeypatch.setattr("sandbox_executor.flow.stages.review.repair_flow_markdown", recorder("repair", []))
+    monkeypatch.setattr("sandbox_executor.flow.stages.review.push_branch", recorder("push", None))
+    return calls
+
+
+def _prepare(tmp_path: Path) -> tuple[FlowContext, StageResult | None]:
+    from sandbox_executor.flow.stages.review import _prepare_review_worktree
+
+    ctx = FlowContext(target_worktree=str(tmp_path), execution_branch="I-1-x/P-2-AB/E-3-AB/_", agent="a", model="m")
+    return ctx, _prepare_review_worktree(ctx, "2026-01-01T00:00:00Z", [])
+
+
+def test_prepare_review_worktree_repairs_flow_markdown_after_checkout_and_sync(tmp_path, monkeypatch):
+    calls = _record_prepare_seams(monkeypatch)
+
+    ctx, result = _prepare(tmp_path)
+
+    assert result is None
+    assert [name for name, _, _ in calls] == ["checkout", "sync", "repair"]
+    _, repair_args, repair_kwargs = calls[-1]
+    assert repair_args == (ctx.target_worktree, ctx.execution_branch)
+    assert repair_kwargs["dry_run"] is False
+
+
+def test_repair_push_pushes_the_execution_branch_from_the_worktree(tmp_path, monkeypatch):
+    calls = _record_prepare_seams(monkeypatch)
+
+    ctx, _ = _prepare(tmp_path)
+    calls[-1][2]["push"]()
+
+    _, push_args, push_kwargs = calls[-1]
+    assert push_args == (ctx.target_worktree, ctx.execution_branch)
+    assert push_kwargs["log"] == ctx.log
+
+
+def test_failed_checkout_skips_the_markdown_repair(tmp_path, monkeypatch):
+    calls = _record_prepare_seams(monkeypatch, checkout_err="pathspec did not match")
+
+    _, result = _prepare(tmp_path)
+
+    assert result is not None
+    assert result.status == StageStatus.FAILED
+    assert [name for name, _, _ in calls] == ["checkout"]
+
+
+def test_failed_stage_start_sync_skips_the_markdown_repair(tmp_path, monkeypatch):
+    sync_failure = StageResult(stage=FlowStage.REVIEW, status=StageStatus.FAILED, start_time="t", error="sync")
+    calls = _record_prepare_seams(monkeypatch, sync_result=sync_failure)
+
+    _, result = _prepare(tmp_path)
+
+    assert result is sync_failure
+    assert [name for name, _, _ in calls] == ["checkout", "sync"]

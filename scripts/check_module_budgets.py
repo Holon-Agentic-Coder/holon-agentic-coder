@@ -1,18 +1,4 @@
 #!/usr/bin/env python3
-"""Module line budgets: fail any module over its line limit, and fail any change to the frozen budget configuration.
-
-Every tracked Python source module is measured, ``__init__.py`` included: every ``.py`` file ``git ls-files`` lists
-under ``apps/*/src/`` or ``scripts/`` (``SOURCE_ROOTS``), with no package allowlist, so a new package is budgeted from
-its first commit. Tests are not budgeted. Outside a git repository the source roots are walked on the filesystem.
-
-The configuration (default ``holon-config/hygiene/module_budgets.json``, parsed by ``module_budget_config``) holds
-``default_max_lines``, ``exclude`` (generated or vendored paths, each with its reason) and ``overrides`` (module path
-to its own limit). A module without an override is limited by the default, so a new module needs no entry. A module
-over its limit must be split into smaller modules: the budget is frozen and may not be changed. Overrides only ratchet
-down: a module below its override produces a notice to lower it. Stale or redundant entries are warnings only. The
-configuration itself is frozen against its merge-base copy (``module_budget_freeze``).
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -30,7 +16,7 @@ try:
         merge_base_copy,
         run_git,
     )
-except ImportError:  # run as a script file: only scripts/ itself is on sys.path
+except ImportError:  # why: run as a script file, only scripts/ itself is on sys.path
     from module_budget_config import BudgetConfig, ConfigError, parse_config
     from module_budget_freeze import (
         ALLOW_CHANGE_ENV,
@@ -45,12 +31,12 @@ __all__ = ["ALLOW_CHANGE_ENV", "DEFAULT_CONFIG", "ConfigError", "describe_change
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_CONFIG = REPO_ROOT / "holon-config" / "hygiene" / "module_budgets.json"
+# why: no package allowlist, so a new package is budgeted from its first commit; tests are not budgeted
 SOURCE_ROOTS = ("apps/*/src/**/*.py", "scripts/**/*.py")
 FILESYSTEM_NOTICE = "git ls-files failed; source modules were discovered by walking the filesystem"
 
 
 def is_source_module(path: str) -> bool:
-    """Whether a repository-relative POSIX path is a source module: a ``.py`` file matching ``SOURCE_ROOTS``."""
     parts = path.split("/")
     if not path.endswith(".py"):
         return False
@@ -58,7 +44,6 @@ def is_source_module(path: str) -> bool:
 
 
 def tracked_modules(root: Path) -> tuple[list[str], str | None]:
-    """Return ``(sorted source modules, notice)``: tracked files on disk, or a filesystem walk when git fails."""
     listed = run_git(root, "ls-files", "-z")
     if listed is not None and listed.returncode == 0:
         paths, notice = listed.stdout.split("\0"), None
@@ -69,7 +54,6 @@ def tracked_modules(root: Path) -> tuple[list[str], str | None]:
 
 
 def module_line_counts(root: Path, modules: Iterable[str]) -> tuple[dict[str, int], list[str]]:
-    """Return ``(line count per module, one error per unreadable module)``; lines are ``str.splitlines()`` items."""
     counts: dict[str, int] = {}
     errors = []
     for module in modules:
@@ -81,7 +65,6 @@ def module_line_counts(root: Path, modules: Iterable[str]) -> tuple[dict[str, in
 
 
 def limit_violations(counts: dict[str, int], config: BudgetConfig) -> list[str]:
-    """Return one message per module over its limit (its override, otherwise the default)."""
     return [
         f"{module}: {lines} lines exceeds its limit of {config.limit_for(module)}; split the module into smaller "
         "modules - the budget is frozen and may not be changed"
@@ -91,7 +74,7 @@ def limit_violations(counts: dict[str, int], config: BudgetConfig) -> list[str]:
 
 
 def ratchet_notices(counts: dict[str, int], config: BudgetConfig) -> list[str]:
-    """Return one notice per override above its module's line count: overrides only ratchet down."""
+    # why: overrides only ratchet down, so a module below its override is asked to lower it
     notices = []
     for module, limit in config.overrides.items():
         lines = counts.get(module)
@@ -118,7 +101,6 @@ def _override_warning(module: str, limit: int, counts: dict[str, int], config: B
 
 
 def override_warnings(counts: dict[str, int], config: BudgetConfig, discovered: list[str]) -> list[str]:
-    """Return one message per stale, misplaced or redundant override or exclude entry, and one for unsorted keys."""
     warnings = [
         w for module, limit in config.overrides.items() for w in _override_warning(module, limit, counts, config)
     ]
@@ -158,7 +140,6 @@ def _report(kind: str, messages: Iterable[str | None]) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Run the check; return 1 on any over-limit module, invalid configuration or unauthorised change, else 0."""
     args = _parse_args(argv)
     try:
         head_text = args.config.read_text(encoding="utf-8")

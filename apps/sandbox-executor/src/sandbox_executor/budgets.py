@@ -50,6 +50,8 @@ ENV_REVIEW_CI_WAIT = "HOLON_REVIEW_CI_WAIT_SECONDS"
 DEFAULT_REVIEW_CI_WAIT_SECONDS = 1800.0
 DEFAULT_TURN_SECONDS = 3600.0
 DEFAULT_STALL_SECONDS = 90.0
+# why: checked after the minute-to-second conversion and rejected like a non-finite value, so no budget reaches
+# why: arithmetic or a container env as inf and the floored hand-down value always fits an int
 MAX_BUDGET_SECONDS = 7 * 24 * 3600.0
 
 _STAGE_ALIASES = {"calibrate": "calibration", "review": "review_iteration"}

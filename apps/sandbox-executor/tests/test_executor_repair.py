@@ -102,9 +102,9 @@ def test_main_unusable_repo_after_the_agent_is_an_error_not_a_rebuild(
         return _completed_process(0, "OK")
 
     (tmp_path / ".git").mkdir(exist_ok=True)
-    monkeypatch.setattr("sandbox_executor.entrypoint.executor.run_cmd", fake_run_cmd)
-    monkeypatch.setattr("sandbox_executor.entrypoint.executor.get_runner", lambda *_args, **_kwargs: runner)
-    monkeypatch.setattr("sandbox_executor.entrypoint.executor.validate_mounted_workspace", _validate_stub)
+    monkeypatch.setattr("sandbox_executor.entrypoint.executor.seams.run_cmd", fake_run_cmd)
+    monkeypatch.setattr("sandbox_executor.entrypoint.executor.seams.get_runner", lambda *_args, **_kwargs: runner)
+    monkeypatch.setattr("sandbox_executor.entrypoint.executor.seams.validate_mounted_workspace", _validate_stub)
     monkeypatch.setenv("HOLON_TARGET_WORKTREE", str(tmp_path))
     monkeypatch.setattr(sys, "argv", ["executor.py", _PLAN_BRANCH, "antigravity-agent", "gemini-3.5-flash"])
 
@@ -135,7 +135,7 @@ def test_corrupted_git_after_the_agent_keeps_the_worktree_and_publishes_nothing(
         "shutil.rmtree('.git/objects')"
     )
     runner = _FakeRunner(cmd=["python3", "-c", agent_script])
-    monkeypatch.setattr("sandbox_executor.entrypoint.executor.get_runner", lambda *_args, **_kwargs: runner)
+    monkeypatch.setattr("sandbox_executor.entrypoint.executor.seams.get_runner", lambda *_args, **_kwargs: runner)
     monkeypatch.setenv("HOLON_TARGET_WORKTREE", workspace_dir)
     monkeypatch.setattr(sys, "argv", ["executor.py", _PLAN_BRANCH, "antigravity-agent", "gemini-3.5-flash"])
 
@@ -216,7 +216,7 @@ def test_safe_directory_fallback_on_unwritable_config(monkeypatch: pytest.Monkey
 
     try:
         with monkeypatch.context() as scoped:
-            scoped.setattr("sandbox_executor.entrypoint.executor.run_cmd", unwritable_run_cmd)
+            scoped.setattr("sandbox_executor.entrypoint.executor.seams.run_cmd", unwritable_run_cmd)
             executor._repair_git_repo(workspace_dir, "fatal: detected dubious ownership in repository", "main")
 
         assert canonical_path in executor._FALLBACK_SAFE_DIRECTORIES
@@ -240,7 +240,7 @@ def test_safe_directory_fallback_on_unwritable_config(monkeypatch: pytest.Monkey
         local_safe_calls: list[object] = []
         with monkeypatch.context() as scoped:
             scoped.setattr(
-                "sandbox_executor.entrypoint.executor._get_local_safe_directories",
+                "sandbox_executor.entrypoint.executor.seams._get_local_safe_directories",
                 lambda *args, **kwargs: local_safe_calls.append((args, kwargs)),
             )
             _capture_run_cmd_subprocess(scoped, ["git", "status"], workspace_dir)

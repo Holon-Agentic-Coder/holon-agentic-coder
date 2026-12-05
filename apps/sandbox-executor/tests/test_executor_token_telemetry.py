@@ -11,6 +11,7 @@ from typing import Any
 import pytest
 from sandbox_executor.calibration.actual_evidence import measured_tokens
 from sandbox_executor.entrypoint import executor
+from sandbox_executor.entrypoint.executor import seams
 from sandbox_executor.ledger import read_merged_rows
 from sandbox_executor.turns import (
     AuthoringOutcome,
@@ -79,14 +80,14 @@ def _run_executor(
     runner = _FakeRunner()
     monkeypatch.setenv("HOLON_TARGET_WORKTREE", str(tmp_path))
     monkeypatch.setattr(sys, "argv", ["executor.py", "I-456/P-123/_", "antigravity-agent", "gemini-4-neon"])
-    monkeypatch.setattr(executor, "workspace_mounted", lambda *_a, **_kw: True)
-    monkeypatch.setattr(executor, "validate_mounted_workspace", _validate_stub)
-    monkeypatch.setattr(executor, "get_runner", lambda *_a, **_kw: runner)
-    monkeypatch.setattr(executor, "run_cmd", _make_git_runner_side_effect())
+    monkeypatch.setattr(seams, "workspace_mounted", lambda *_a, **_kw: True)
+    monkeypatch.setattr(seams, "validate_mounted_workspace", _validate_stub)
+    monkeypatch.setattr(seams, "get_runner", lambda *_a, **_kw: runner)
+    monkeypatch.setattr(seams, "run_cmd", _make_git_runner_side_effect())
     if supervise_return is not None:
-        monkeypatch.setattr(executor, "supervise_authoring_turn", lambda *_a, **_kw: supervise_return)
+        monkeypatch.setattr(seams, "supervise_authoring_turn", lambda *_a, **_kw: supervise_return)
     else:
-        monkeypatch.setattr(executor, "run_turn", run_turn_side_effect)
+        monkeypatch.setattr(seams, "run_turn", run_turn_side_effect)
     executor.main()
     return _summary_rows(tmp_path)
 

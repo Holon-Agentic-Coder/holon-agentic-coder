@@ -612,7 +612,8 @@ def test_a_carried_approval_ends_the_loop_approved_without_another_reviewer_disp
     def same_change(*_args, **_kwargs):
         return "pf2:" + "c" * 40
 
-    monkeypatch.setattr("sandbox_executor.flow.review.loop.approval_fingerprint_of", same_change)
+    monkeypatch.setattr("sandbox_executor.flow.review.loop_iteration.approval_fingerprint_of", same_change)
+    monkeypatch.setattr("sandbox_executor.flow.review.loop_finalize.approval_fingerprint_of", same_change)
     monkeypatch.setattr("sandbox_executor.flow.review.approval_carry_over.approval_fingerprint_of", same_change)
     ensemble = FakeEnsemble()
     stubs = _LoopStubs()

@@ -41,6 +41,8 @@ def post_pr_review_consensus(  # noqa: PLR0913
     github: GitForge | None = None,
 ) -> dict[str, Any]:
     clean_target = str(target or "").strip()
+    # why: only the report's own guard decides approval (APPROVED verdict, every reviewer clean, no role at CHANGES),
+    # why: so no caller flag or status can promote a non-approving review to --approve
     approved = report_approves(consensus_data, reviewers or [])
 
     report_text = build_pr_review_consensus_report(
@@ -61,6 +63,8 @@ def post_pr_review_consensus(  # noqa: PLR0913
         review = _submit_review(call, review_flag(approved))
     else:
         review = ReviewAttempt(False, review_flag(approved), False, False, "")
+    # why: the plain discussion comment is the last resort after a failed review ladder, so the report always lands on
+    # why: the PR and is never posted twice
     return posting_outcome(clean_target, review, _post_discussion_comment(call, review))
 
 

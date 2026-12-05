@@ -89,3 +89,12 @@ def test_executor_main_reexport_identity() -> None:
     assert executor_pkg.EXECUTOR_GIT_EMAIL == executor_main.EXECUTOR_GIT_EMAIL
     assert executor_pkg.EXECUTOR_GIT_NAME == executor_main.EXECUTOR_GIT_NAME
     assert executor_pkg.EXECUTIONS_LEDGER_REL == executor_main.EXECUTIONS_LEDGER_REL
+
+
+def test_executor_seams_reexport_identity() -> None:
+    seams = importlib.import_module("sandbox_executor.entrypoint.executor.seams")
+    commands = importlib.import_module("sandbox_executor.entrypoint.executor.commands")
+    assert executor_pkg.OVER_BUDGET_EXIT_CODE is seams.OVER_BUDGET_EXIT_CODE
+    assert executor_pkg.run_cmd is seams.run_cmd is commands.run_cmd
+    assert executor_pkg._get_local_safe_directories is seams._get_local_safe_directories
+    assert commands._get_local_safe_directories is seams._get_local_safe_directories

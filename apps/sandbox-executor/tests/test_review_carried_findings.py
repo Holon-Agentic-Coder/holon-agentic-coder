@@ -296,7 +296,8 @@ def test_a_failed_carried_pass_records_its_rejected_attempt(
     def _record(*args, **kwargs):
         recorded.append((args, kwargs))
 
-    monkeypatch.setattr("sandbox_executor.flow.review.loop._record_rejected_attempt", _record)
+    monkeypatch.setattr("sandbox_executor.flow.review.loop_iteration._record_rejected_attempt", _record)
+    monkeypatch.setattr("sandbox_executor.flow.review.loop_resolver_step._record_rejected_attempt", _record)
     _ctx, res = _resume(halted_checkpoint, [], tests_failed, monkeypatch)
 
     assert res["resolver_error"]

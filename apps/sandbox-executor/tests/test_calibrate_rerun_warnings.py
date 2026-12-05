@@ -23,7 +23,7 @@ from sandbox_executor.flow.calibrate_stale_warning import (
     stale_body,
 )
 from sandbox_executor.flow.pipeline import PipelineEngine
-from sandbox_executor.flow.review import loop as loop_module
+from sandbox_executor.flow.review import loop_finalize
 from sandbox_executor.flow.stages import calibrate as calibrate_stage
 from sandbox_executor.flow.stages.calibrate import _supersede_stale_warning, run_calibrate_stage
 
@@ -428,7 +428,7 @@ def test_posting_gate_reports_calibration_freshness(tmp_path: Path, monkeypatch:
         return sentinel
 
     stack, _, _ = _green_loop_patches()
-    monkeypatch.setattr(loop_module, "review_calibration_freshness", fake_gate)
+    monkeypatch.setattr(loop_finalize, "review_calibration_freshness", fake_gate)
     with stack:
         res = run_review_loop(_loop_ctx(tmp_path, dry_run=True), target="feature/x", dry_run=True, max_iterations=1)
 

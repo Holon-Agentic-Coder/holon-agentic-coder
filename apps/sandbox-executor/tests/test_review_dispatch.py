@@ -343,12 +343,18 @@ def test_every_stage4_dispatch_reviews_the_flow_worktree_in_place(tmp_path: Path
         with monkeypatch.context() as mp:
             mp.setattr("subprocess.run", _forbid_subprocess)
             mp.setattr("sandbox_executor.flow.review.resolver.push_commit", lambda *args: push_calls.append(args))
-            mp.setattr("sandbox_executor.flow.review.loop._commit_pending_ledger_rows", lambda *_a, **_kw: None)
+            mp.setattr(
+                "sandbox_executor.flow.review.loop_iteration._commit_pending_ledger_rows", lambda *_a, **_kw: None
+            )
+            mp.setattr(
+                "sandbox_executor.flow.review.loop_finalize._commit_pending_ledger_rows", lambda *_a, **_kw: None
+            )
             mp.setattr(
                 "sandbox_executor.flow.review.sync_points.sync_review_head",
                 lambda *_a, **_kw: SyncResult("unchanged", "", "", ""),
             )
-            mp.setattr("sandbox_executor.flow.review.loop.approval_fingerprint_of", lambda *_a, **_kw: None)
+            mp.setattr("sandbox_executor.flow.review.loop_iteration.approval_fingerprint_of", lambda *_a, **_kw: None)
+            mp.setattr("sandbox_executor.flow.review.loop_finalize.approval_fingerprint_of", lambda *_a, **_kw: None)
             mp.setattr(
                 "sandbox_executor.flow.review.delta_review._decide_from_git",
                 lambda *_a, **_kw: ReviewMode("full", "delta check stubbed"),

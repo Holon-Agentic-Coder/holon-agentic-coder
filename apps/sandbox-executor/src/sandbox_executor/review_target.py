@@ -178,10 +178,6 @@ def _fetched_branch_ref(repo_dir: str, branch: str, role: str) -> tuple[str | No
     return ref, ""
 
 
-def _base_ref(repo_dir: str, base_branch: str) -> tuple[str | None, str]:
-    return _fetched_branch_ref(repo_dir, base_branch, "base branch")
-
-
 def _pr_head_ref(repo_dir: str, sha: str) -> str | None:
     from sandbox_executor.flow import _has_origin_remote
 
@@ -234,7 +230,7 @@ def _classify_target_diff(repo_dir: str, target: ReviewTarget | str, base_branch
     effective_base_branch = (
         target.base_branch if isinstance(target, ReviewTarget) and target.base_branch else base_branch
     )
-    base_ref, base_problem = _base_ref(repo_dir, effective_base_branch)
+    base_ref, base_problem = _fetched_branch_ref(repo_dir, effective_base_branch, "base branch")
     if base_ref is None:
         return DiffVerdict.UNVERIFIED, base_problem
     resolved_head_target: ReviewTarget | str = target if isinstance(target, ReviewTarget) else branch

@@ -5,6 +5,8 @@ import shutil
 import subprocess
 
 _OPENSSL_TIMEOUT_SECONDS = 60
+# why: bounded on purpose: with the renewal window in launcher.root_ca it guarantees a cached CA is rotated
+# why: instead of being silently reused forever
 _CA_VALIDITY_DAYS = 397
 _CHECKEND_VALID_EXIT_CODE = 0
 _CHECKEND_EXPIRING_EXIT_CODE = 1

@@ -25,14 +25,16 @@ PLAN_SEGMENT_PREFIX = "P-"
 PRETTIER_OUTPUT_LINES = 5
 
 
-def _is_safe_segment(segment: str) -> bool:
-    return bool(segment) and "/" not in segment and "\\" not in segment and ".." not in segment
-
-
 def own_execution_notes_for_branch(flow_branch: str) -> str | None:
     segments = flow_branch.strip().removesuffix(INTENT_SUFFIX).strip("/").split("/")
     execution_segment = segments[-1]
-    if not execution_segment.startswith(EXECUTION_SEGMENT_PREFIX) or not _is_safe_segment(execution_segment):
+    segment_is_safe = (
+        bool(execution_segment)
+        and "/" not in execution_segment
+        and "\\" not in execution_segment
+        and ".." not in execution_segment
+    )
+    if not execution_segment.startswith(EXECUTION_SEGMENT_PREFIX) or not segment_is_safe:
         return None
     if not any(segment.startswith(PLAN_SEGMENT_PREFIX) for segment in segments[:-1]):
         return None

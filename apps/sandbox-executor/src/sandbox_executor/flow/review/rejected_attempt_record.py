@@ -1,5 +1,3 @@
-"""Ledger row for a resolver change rejected because its pre-push tests failed."""
-
 from __future__ import annotations
 
 import time
@@ -16,15 +14,12 @@ from sandbox_executor.ledger import generate_action_id
 def _record_rejected_attempt(
     context: FlowContext, exec_file: str, review_target: str, iteration: int, outcome: ResolverOutcome
 ) -> None:
-    """Append one failed action row pointing at the rejected patch and test summary of a failed pre-push run.
-
-    Nothing is written when the pass kept no rejected attempt. The ledger writer redacts every string again.
-    """
     if not (outcome.rejected_patch or outcome.rejected_patch_text or outcome.failed_tests or outcome.test_summary):
         return
     patch_path = outcome.rejected_patch
     if outcome.rejected_patch_text:
         patch_path = _persist_rejected_patch(context.repo_dir, iteration, patch_path, outcome.rejected_patch_text)
+    # why: the ledger writer redacts every string again, so the row needs no local redaction.
     row: dict[str, Any] = {
         "action_id": generate_action_id("ACT-RES"),
         "execution_id": f"REV-RES-{iteration}-{int(time.time())}",

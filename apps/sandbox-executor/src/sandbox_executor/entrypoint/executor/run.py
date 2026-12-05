@@ -9,7 +9,8 @@ from datetime import UTC, datetime
 from functools import partial
 from typing import Any
 
-import sandbox_executor.entrypoint.executor as executor_facade
+import sandbox_executor.entrypoint.executor.outcome as execution_outcome
+import sandbox_executor.entrypoint.executor.seams as seams
 from sandbox_executor.artefacts import EXECUTION_SPEC, ArtefactReport, execution_write_protocol
 from sandbox_executor.budgets import BudgetBreach, StageTimer, load_budgets, read_replan_feedback
 from sandbox_executor.decomposition_rule import DECISION_OVER_BUDGET, DecompositionDecision
@@ -141,10 +142,10 @@ class ExecutionRun(SubIntentSteps, AgentOutputSteps, CheckWorkSteps, OutcomeStep
         return os.path.join(self.ledger_dir, "executions.jsonl")
 
     def run(self) -> None:
-        self.runner = executor_facade.get_runner(self.args.agent_name)
+        self.runner = seams.get_runner(self.args.agent_name)
         self.runner.validate()
-        self.repo_dir = executor_facade.get_workspace_dir()
-        if not executor_facade.workspace_mounted():
+        self.repo_dir = seams.get_workspace_dir()
+        if not seams.workspace_mounted():
             print(
                 "Error: the host worktree is not mounted at the sandbox workspace; the executor never clones or "
                 "fetches.",
@@ -177,7 +178,7 @@ class ExecutionRun(SubIntentSteps, AgentOutputSteps, CheckWorkSteps, OutcomeStep
     def prepare_workspace(self) -> None:
         self._repo = repo = _get_repo(self.repo_dir)
         # why: the host provisioned, fetched and mounted the worktree, so no clone, fetch, reset or clean here
-        mounted_plan_tip = executor_facade.validate_mounted_workspace(repo, self.repo_dir, self.plan_branch)
+        mounted_plan_tip = seams.validate_mounted_workspace(repo, self.repo_dir, self.plan_branch)
 
         prefix = self.plan_branch_prefix
         self.exec_seq = int(time.time())
@@ -261,7 +262,7 @@ class ExecutionRun(SubIntentSteps, AgentOutputSteps, CheckWorkSteps, OutcomeStep
             with open(intent_file, "w") as f:
                 json.dump(self.intent_data, f)
 
-            outcome = executor_facade.supervise_authoring_turn(
+            outcome = seams.supervise_authoring_turn(
                 lambda text: runner.build_cmd(model_name, prompt_file, intent_file, text),
                 full_prompt,
                 artefact_path=self.notes_path,
@@ -270,7 +271,7 @@ class ExecutionRun(SubIntentSteps, AgentOutputSteps, CheckWorkSteps, OutcomeStep
                 stage="execute",
                 turn_budgets=turn_budgets,
                 stage_timer=self.stage_timer,
-                run=executor_facade.run_turn,
+                run=seams.run_turn,
                 modify_code=False,
                 context=base_prompt,
                 watch_tree=self.repo_dir,
@@ -279,7 +280,7 @@ class ExecutionRun(SubIntentSteps, AgentOutputSteps, CheckWorkSteps, OutcomeStep
                 prompt_file=prompt_file,
             )
             self.exec_status, self.summary, self.budget_breach, self.budget_reason = (
-                executor_facade.classify_execution_outcome(outcome)
+                execution_outcome.classify_execution_outcome(outcome)
             )
             # why: follow-ups only touch the notes, so output size and error context describe the implementation turn
             self.agent_result = outcome.first
@@ -300,7 +301,7 @@ class ExecutionRun(SubIntentSteps, AgentOutputSteps, CheckWorkSteps, OutcomeStep
         # why: not gated on action logging, and the only write site, so each stage failure has exactly one audit record
         try:
             os.makedirs(self.ledger_dir, exist_ok=True)
-            executor_facade.record_budget_failure(
+            seams.record_budget_failure(
                 self.executions_ledger,
                 self.budget_breach,
                 record_id=self.exec_id,
@@ -360,4 +361,4 @@ class ExecutionRun(SubIntentSteps, AgentOutputSteps, CheckWorkSteps, OutcomeStep
             f"{refusal} Re-plan it within the budget, or add an explicit sub-intent list.",
             file=sys.stderr,
         )
-        sys.exit(executor_facade.OVER_BUDGET_EXIT_CODE)
+        sys.exit(seams.OVER_BUDGET_EXIT_CODE)

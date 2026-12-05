@@ -1,5 +1,5 @@
 # why: data only, kept in two-way agreement with docs/environment_variables.md by tests/test_environment_reference.py;
-# why: nothing in the product imports it, and config_env.is_secret_key stays the authority on secret names.
+# why: only env_resolve imports it at runtime, to check read names; config_env.is_secret_key owns secret names.
 from __future__ import annotations
 
 from sandbox_executor.env_registry_agent import AGENT_ENVIRONMENT_VARIABLES

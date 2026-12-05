@@ -62,8 +62,6 @@ def scope_shape_violations(entries: list[str], worktree: str | None = None) -> l
 
 def _hub_reason(path: str) -> str | None:
     pure = PurePosixPath(path)
-    if path.endswith("flow/lazy_exports.py"):
-        return "re-exports the flow package"
     if pure.name == "conftest.py":
         return "shares fixtures with every test below it"
     if pure.suffix == ".md" and pure.parent == PurePosixPath("docs"):

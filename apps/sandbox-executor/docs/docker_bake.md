@@ -115,8 +115,15 @@ the `holon` user. The Stage 4 resolver needs them for its pre-push verification 
 `uv run task test`). The version is pinned once, by the global `UV_VERSION` build argument at the top of the
 `Dockerfile`, and the binaries are copied from the official `ghcr.io/astral-sh/uv:${UV_VERSION}` image through the
 `uv-bin` source stage (not a build target). The base stage runs `uv --version` as the `holon` user, so an image without
-a working uv fails to build. To build with another release, override the argument:
-`docker buildx bake -f docker-bake.hcl --set '*.args.UV_VERSION=x.y.z'`.
+a working uv fails to build.
+
+Both external base images, `ghcr.io/astral-sh/uv:${UV_VERSION}` and `python:3.13-slim`, are pinned by their
+multi-architecture image index digest (`tag@sha256:...`), so a retagged upstream image cannot change the role
+containers. Docker resolves `tag@digest` by the digest alone, so changing `UV_VERSION` requires updating the uv image
+digest in the same edit of the `Dockerfile`; read it with `docker buildx imagetools inspect ghcr.io/astral-sh/uv:x.y.z`.
+A bake override such as `--set '*.args.UV_VERSION=x.y.z'` on its own no longer changes the uv binary. Bumping the python
+image follows the same rule: update the tag and its digest together. `tests/test_dockerfile_base_digests.py` fails when
+any external `FROM` image lacks a `@sha256:` digest.
 
 ---
 

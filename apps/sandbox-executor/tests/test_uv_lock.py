@@ -114,7 +114,8 @@ def test_lock_python_bound_agrees_with_project_and_dockerfile() -> None:
     minor = re.search(r"==(\d+\.\d+)\.\*", bound)
     assert minor, "requires-python must pin one minor version"
     dockerfile = (PACKAGE_DIR / "Dockerfile").read_text(encoding="utf-8")
-    assert f"FROM python:{minor.group(1)}-slim AS holon-base" in dockerfile
+    holon_base_from = rf"^FROM python:{re.escape(minor.group(1))}-slim@sha256:[0-9a-f]{{64}} AS holon-base$"
+    assert re.search(holon_base_from, dockerfile, flags=re.MULTILINE)
     assert re.search(r"^ARG UV_VERSION=\d+\.\d+\.\d+$", dockerfile, flags=re.MULTILINE)
 
 

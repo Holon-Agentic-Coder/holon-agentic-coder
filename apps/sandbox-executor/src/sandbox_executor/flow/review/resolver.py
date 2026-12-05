@@ -59,9 +59,6 @@ def _resolver_touch_set_refusal(context: FlowContext, base_sha: str, head_sha: s
 def _push_resolver_head(
     context: FlowContext, target: ReviewTarget, head_sha: str, container_error: str | None, hook: PushHook | None = None
 ) -> tuple[bool, str | None]:
-    """Fast-forward push the resolver's moved head from the host; return ``(pushed, error)``.
-
-    Not after a failed pass, under ``skip_push``, when the head did not move or on a budget refusal."""
     if container_error or not head_sha or head_sha == target.head_sha:
         return False, None
     touch_refusal = _resolver_touch_set_refusal(context, target.head_sha, head_sha)
@@ -116,7 +113,6 @@ def _dispatch_review_resolver(
     iteration: int,
     resolver_input: ResolverInput,
 ) -> ResolverOutcome:
-    """Dispatch one resolver pass into the review-loop role container via ``_dispatch_role``."""
     tmp_dir = os.path.expanduser("~/.holon/tmp")
     os.makedirs(tmp_dir, exist_ok=True)
     fd, result_file = tempfile.mkstemp(prefix="holon-resolve-result-", suffix=".json", dir=tmp_dir)
@@ -150,11 +146,11 @@ def _dispatch_review_resolver(
         exit_code = _dispatch_role(context, "review-loop", container_args, result_file=result_file)
         data = _read_json_result_file(result_file)
 
-        # Fails closed: a non-zero exit, or a file still holding the input payload, is a failed pass.
+        # why: fail closed: a non-zero exit, or a file still holding the input payload, is a failed pass.
         parsed = read_container_resolver_result(data, exit_code, target.head_sha)
         pushed, push_error = _push_resolver_head(context, target, parsed.head_sha, parsed.error, hook)
         err = parsed.error or push_error
-        # A failed pass carries no dispositions at all: its findings stay open and no adjudication row is written.
+        # why: a failed pass carries no dispositions, so its findings stay open and no adjudication row is written.
         dispositions = () if err else deserialize_finding_dispositions(parsed.raw_dispositions, findings, lookup)
         return ResolverOutcome(
             dispositions=dispositions,
@@ -182,9 +178,9 @@ def _dispatch_review_resolver(
 
 
 def _has_ledger_reason(context: FlowContext, disp: FindingDisposition) -> bool:
-    """False for a rejection without a stated reason: it is refused and never reaches the ledger (stays open)."""
     if disp.disposition != REJECTED:
         return True
+    # why: a rejection without a stated reason must never reach the ledger; the finding stays open instead.
     try:
         require_rejection_reason(disp.rejection_reason)
     except ValueError as exc:
@@ -223,8 +219,6 @@ def _build_disposition_action_row(
 
 @dataclass
 class DispositionRecorder:
-    """Record finding dispositions into executions.jsonl."""
-
     context: FlowContext
     exec_file: str
     review_target: str
@@ -234,7 +228,6 @@ class DispositionRecorder:
     effective_dry_run: bool = False
 
     def record(self, iteration: int, dispositions: Sequence[FindingDisposition]) -> int:
-        """Append one ACT-RES row per newly finalised finding disposition; return dry-run suppressed count."""
         suppressed = 0
         for disp in dispositions:
             sig = finding_signature(disp.severity, disp.path, disp.line, disp.summary)
@@ -274,7 +267,6 @@ def _run_resolver_pass(
     resolver_input: ResolverInput,
     run_resolver_fn: Callable[..., Any] | None,
 ) -> ResolverOutcome:
-    """Execute one resolver pass (injected seam or container dispatch) without post-turn target sync."""
     lookup = _build_action_id_lookup(resolver_input.findings, resolver_input.action_ids)
     resolved_input = dataclasses.replace(resolver_input, action_ids=lookup)
     if run_resolver_fn is None:
@@ -299,6 +291,5 @@ def _run_resolver_pass(
 def _invoke_resolver_pass(
     context: FlowContext, target: ReviewTarget, iteration: int, resolver_input: ResolverInput, run_resolver_fn: Any
 ) -> ResolverOutcome:
-    """Invoke the resolver pass and run post-turn target sync once the resolver completes."""
     outcome = _run_resolver_pass(context, target, iteration, resolver_input, run_resolver_fn)
     return finalize_resolver_turn(context, target, iteration, outcome)

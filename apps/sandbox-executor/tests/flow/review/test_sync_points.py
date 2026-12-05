@@ -477,20 +477,20 @@ def test_containerised_run_review_loop_skips_target_sync_and_dispatches_reviewer
 
     monkeypatch.setattr(sync_points, "workspace_mounted", lambda: True)
     monkeypatch.setattr(sync_points, "probe_target", _boom)
-    monkeypatch.setattr("sandbox_executor.flow.review.loop.workspace_mounted", lambda: True)
+    monkeypatch.setattr("sandbox_executor.flow.review.loop_finalize.workspace_mounted", lambda: True)
     monkeypatch.setattr(
         "sandbox_executor.review_target.verify_review_diff", lambda *a, **k: (DiffVerdict.VERIFIED, "ok")
     )
     monkeypatch.setattr(
-        "sandbox_executor.flow.review.loop._resolve_reviewed_target",
+        "sandbox_executor.flow.review.loop_iteration._resolve_reviewed_target",
         lambda *a, **k: (ReviewTarget(raw=FLOW_BRANCH, head_branch=FLOW_BRANCH, head_sha=head_sha), None),
     )
     monkeypatch.setattr(
-        "sandbox_executor.flow.review.loop.check_pr_mergeability",
+        "sandbox_executor.flow.review.loop_iteration.check_pr_mergeability",
         lambda *a, **k: {"mergeable": "MERGEABLE", "merge_state_status": "CLEAN", "is_dirty": False},
     )
     monkeypatch.setattr(
-        "sandbox_executor.flow.review.loop.probe_ci_checks",
+        "sandbox_executor.flow.review.loop_runtime.probe_ci_checks",
         lambda *a, **k: {
             "measured": True,
             "all_passed": True,
@@ -501,7 +501,7 @@ def test_containerised_run_review_loop_skips_target_sync_and_dispatches_reviewer
         },
     )
     monkeypatch.setattr(
-        "sandbox_executor.flow.review.loop.post_review_consensus", lambda *a, **k: (None, {"posted": True})
+        "sandbox_executor.flow.review.loop_finalize.post_review_consensus", lambda *a, **k: (None, {"posted": True})
     )
 
     # Strict boundary also returns unchanged inside a mounted container without touching origin.
@@ -744,16 +744,16 @@ def _stub_review_loop(monkeypatch: pytest.MonkeyPatch, head_sha: str) -> None:
     from sandbox_executor.review_target import DiffVerdict
 
     loop = "sandbox_executor.flow.review.loop"
-    monkeypatch.setattr(f"{loop}.workspace_mounted", lambda: True)
+    monkeypatch.setattr(f"{loop}_finalize.workspace_mounted", lambda: True)
     monkeypatch.setattr("sandbox_executor.review_target.verify_review_diff", lambda *a, **k: (DiffVerdict.VERIFIED, ""))
     target = ReviewTarget(raw=FLOW_BRANCH, head_branch=FLOW_BRANCH, head_sha=head_sha)
-    monkeypatch.setattr(f"{loop}._resolve_reviewed_target", lambda *a, **k: (target, None))
+    monkeypatch.setattr(f"{loop}_iteration._resolve_reviewed_target", lambda *a, **k: (target, None))
     clean = {"mergeable": "MERGEABLE", "merge_state_status": "CLEAN", "is_dirty": False}
-    monkeypatch.setattr(f"{loop}.check_pr_mergeability", lambda *a, **k: clean)
+    monkeypatch.setattr(f"{loop}_iteration.check_pr_mergeability", lambda *a, **k: clean)
     checks = [{"name": "ci", "bucket": "pass"}]
     ci = {"measured": True, "all_passed": True, "passed": 1, "failed": 0, "pending": 0, "checks": checks}
-    monkeypatch.setattr(f"{loop}.probe_ci_checks", lambda *a, **k: ci)
-    monkeypatch.setattr(f"{loop}.post_review_consensus", lambda *a, **k: (None, {"posted": True}))
+    monkeypatch.setattr(f"{loop}_runtime.probe_ci_checks", lambda *a, **k: ci)
+    monkeypatch.setattr(f"{loop}_finalize.post_review_consensus", lambda *a, **k: (None, {"posted": True}))
 
 
 @pytest.mark.parametrize("blocked", [False, True])

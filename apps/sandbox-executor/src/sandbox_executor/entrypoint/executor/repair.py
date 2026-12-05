@@ -3,7 +3,7 @@ import os
 import subprocess
 import sys
 
-import sandbox_executor.entrypoint.executor as executor_facade
+import sandbox_executor.entrypoint.executor.seams as seams
 from sandbox_executor.entrypoint.executor.commands import _CLEAN_GIT_ENV_VARS, _FALLBACK_SAFE_DIRECTORIES, _get_repo
 from sandbox_executor.entrypoint.git_locks import _remove_abandoned_locks, _resolve_local_ref
 from sandbox_executor.git import GitRunnerCallable
@@ -67,7 +67,7 @@ def _probe_git_repo(repo_dir: str) -> tuple[bool, str]:
                 check=False,
             )
             norm_repo = os.path.realpath(repo_dir)
-            configured_dirs = executor_facade._get_local_safe_directories(repo_dir)
+            configured_dirs = seams._get_local_safe_directories(repo_dir)
             already_configured = norm_repo in _FALLBACK_SAFE_DIRECTORIES or any(
                 sd == "*" or os.path.realpath(sd) == norm_repo for sd in configured_dirs
             )
@@ -184,7 +184,7 @@ def _restore_head(repo_dir: str, target_branch: str, plan_branch: str | None) ->
 
 
 def _configure_executor_identity(repo_dir: str) -> None:
-    scope = "--global" if executor_facade.workspace_mounted() else "--local"
+    scope = "--global" if seams.workspace_mounted() else "--local"
     repo = _get_repo(repo_dir)
-    repo.run(["config", scope, "user.email", executor_facade.EXECUTOR_GIT_EMAIL], check=False)
-    repo.run(["config", scope, "user.name", executor_facade.EXECUTOR_GIT_NAME], check=False)
+    repo.run(["config", scope, "user.email", seams.EXECUTOR_GIT_EMAIL], check=False)
+    repo.run(["config", scope, "user.name", seams.EXECUTOR_GIT_NAME], check=False)

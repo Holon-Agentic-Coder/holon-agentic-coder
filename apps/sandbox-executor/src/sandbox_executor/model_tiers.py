@@ -49,6 +49,11 @@ def is_same_runner(runner: str, other: str) -> bool:
     return normalise_agent_id(runner) == normalise_agent_id(other)
 
 
+def reported_model_bases(runner: str) -> frozenset[str]:
+    spec = runner_spec_for(runner)
+    return spec.reported_model_bases() if spec is not None else frozenset()
+
+
 def next_fallback_model(
     runner: str, current_model: str, *, is_available: Callable[[str], bool] | None = None
 ) -> str | None:
@@ -56,5 +61,12 @@ def next_fallback_model(
     current = normalise_model_and_effort(runner, current_model)[0]
     if current not in ladder:
         return None
+    reported = reported_model_bases(runner)
+
+    def _is_dispatchable(rung: str) -> bool:
+        # why: an empty report means discovery was unavailable, so the static ladder is the only evidence.
+        is_reported = not reported or rung in reported
+        return is_reported and (is_available is None or is_available(rung))
+
     lower_rungs = ladder[ladder.index(current) + 1 :]
-    return next((rung for rung in lower_rungs if is_available is None or is_available(rung)), None)
+    return next((rung for rung in lower_rungs if _is_dispatchable(rung)), None)

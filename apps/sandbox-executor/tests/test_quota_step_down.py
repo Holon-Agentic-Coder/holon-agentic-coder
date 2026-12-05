@@ -9,6 +9,8 @@ from sandbox_executor import quota_step_down
 from sandbox_executor.preflight_cooldown import model_marker_path, read_active_model_cooldown, record_model_cooldown
 from sandbox_executor.quota_park import ExhaustedRunner, QuotaStop
 from sandbox_executor.quota_step_down import execution_step_down, step_down_for_quota
+from sandbox_executor.runners import antigravity as antigravity_runner
+from sandbox_executor.runners.spec import ModelCapability
 
 NOW = datetime(2026, 12, 1, 4, 13, 0, tzinfo=UTC)
 RESET = datetime(2026, 12, 1, 5, 58, tzinfo=UTC)
@@ -29,6 +31,16 @@ class _Context:
 def isolated_home(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
     monkeypatch.setenv("HOME", str(tmp_path))
     return tmp_path
+
+
+@pytest.fixture(autouse=True)
+def agy_reports_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(antigravity_runner, "_DISCOVERY_CACHE", [()])
+
+
+def _agy_reports(monkeypatch: pytest.MonkeyPatch, *bases: str) -> None:
+    listed = tuple(ModelCapability("antigravity-agent", base, [], ["medium"], "Primary (Cloud/CLI)") for base in bases)
+    monkeypatch.setattr(antigravity_runner, "_DISCOVERY_CACHE", [listed])
 
 
 def _step_down(context: _Context, stop: QuotaStop = NAMED_STOP) -> dict | None:
@@ -95,7 +107,22 @@ def test_antigravity_ladder_is_walked_rung_by_rung() -> None:
     walked = [context.model]
     while _step_down(context) is not None:
         walked.append(context.model)
-    assert walked == ["gemini-4-neon", "gemini-4-argon", "gemini-4-hydrogen", "gemini-3.8-flash"]
+    assert walked == ["gemini-4-neon", "gemini-4-carbon", "gemini-4-hydrogen"]
+
+
+def test_antigravity_step_down_skips_a_rung_agy_did_not_report(monkeypatch: pytest.MonkeyPatch) -> None:
+    _agy_reports(monkeypatch, "gemini-4-neon", "gemini-4-hydrogen")
+    context = _Context("antigravity-agent", "gemini-4-neon")
+    record = _step_down(context)
+    assert record is not None
+    assert context.model == "gemini-4-hydrogen"
+
+
+def test_antigravity_step_down_returns_none_when_no_lower_rung_was_reported(monkeypatch: pytest.MonkeyPatch) -> None:
+    _agy_reports(monkeypatch, "gemini-4-neon")
+    context = _Context("antigravity-agent", "gemini-4-neon")
+    assert _step_down(context) is None
+    assert context.model == "gemini-4-neon"
 
 
 def test_another_runner_never_changes_the_context_model() -> None:
@@ -121,15 +148,76 @@ def test_execution_step_down_ignores_rows_without_a_quota_stop(row: dict | None)
     assert context.model == "claude-opus-5-5"
 
 
-def test_module_imports_only_the_standard_library_and_its_three_neighbours() -> None:
+def test_module_imports_only_the_standard_library_and_its_four_neighbours() -> None:
     tree = ast.parse(Path(quota_step_down.__file__).read_text())
     imported = {node.module or "" for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)}
     imported |= {alias.name for node in ast.walk(tree) if isinstance(node, ast.Import) for alias in node.names}
     allowed_internal = {
         "sandbox_executor.model_tiers",
         "sandbox_executor.preflight_cooldown",
+        "sandbox_executor.preflight_model_error",
         "sandbox_executor.quota_park",
     }
     internal = {name for name in imported if name.startswith("sandbox_executor")}
     assert internal == allowed_internal
     assert imported - internal <= {"__future__", "collections.abc", "datetime", "typing"}
+
+
+UNKNOWN_MODEL_SUMMARY = "Plan execution failed with exit code 1 (unknown model)"
+
+
+def _unknown_model_row(model: str, agent: str = "antigravity-agent") -> dict:
+    return {"summary": UNKNOWN_MODEL_SUMMARY, "agent": agent, "model": model}
+
+
+def test_unknown_model_summary_skips_to_the_next_rung_and_records_the_model() -> None:
+    context = _Context("antigravity-agent", "gemini-4-carbon")
+    record = execution_step_down(context, _unknown_model_row("gemini-4-carbon"))
+    assert record is not None
+    assert (record["exhausted_model"], record["replacement_model"]) == ("gemini-4-carbon", "gemini-4-hydrogen")
+    assert (record["reset_at"], record["resume_after"]) == (None, None)
+    assert context.model == "gemini-4-hydrogen"
+    assert context.lines == [
+        "Quota step-down: antigravity-agent / gemini-4-carbon is not recognised by the runner; "
+        "continuing on gemini-4-hydrogen."
+    ]
+    marker = read_active_model_cooldown("antigravity-agent", "gemini-4-carbon")
+    assert marker is not None
+
+
+def test_unknown_model_on_the_last_rung_returns_none() -> None:
+    context = _Context("antigravity-agent", "gemini-4-hydrogen")
+    assert execution_step_down(context, _unknown_model_row("gemini-4-hydrogen")) is None
+    assert context.model == "gemini-4-hydrogen"
+    assert context.lines == []
+
+
+def test_unknown_model_of_another_runner_never_changes_the_context_model() -> None:
+    context = _Context("claude-agent", "claude-opus-5-5")
+    assert execution_step_down(context, _unknown_model_row("gemini-4-carbon")) is None
+    assert context.model == "claude-opus-5-5"
+
+
+def test_account_wide_quota_does_not_step_down_or_record_a_cooldown() -> None:
+    context = _Context("antigravity-agent", "gemini-4-neon")
+    assert _step_down(context, QuotaStop(RESET, account_wide=True)) is None
+    assert context.model == "gemini-4-neon"
+    assert context.lines == []
+    assert read_active_model_cooldown("antigravity-agent", "gemini-4-neon", now=NOW.timestamp()) is None
+
+
+def test_account_wide_summary_row_is_left_to_the_quota_park() -> None:
+    context = _Context("antigravity-agent", "gemini-4-neon")
+    row = {
+        "summary": "Plan execution failed with exit code 1 (quota (resets 2026-12-01T05:58Z): account-wide)",
+        "agent": "antigravity-agent",
+        "model": "gemini-4-neon",
+    }
+    assert execution_step_down(context, row) is None
+    assert context.model == "gemini-4-neon"
+
+
+def test_per_model_antigravity_quota_still_steps_down() -> None:
+    context = _Context("antigravity-agent", "gemini-4-neon")
+    assert _step_down(context) is not None
+    assert context.model == "gemini-4-carbon"

@@ -75,6 +75,21 @@ def _eval_touch_set_ignores_prose_bullet(_task: BenchmarkTask) -> str:
     return _touch_set_paths(plan_markdown)
 
 
+def _eval_touch_set_path_trailing_colon(_task: BenchmarkTask) -> str:
+    return _touch_set_paths("## Touch Set\n- a/b.py: adds the guard\n")
+
+
+def _eval_touch_set_bold_path(_task: BenchmarkTask) -> str:
+    return _touch_set_paths("## Touch Set\n- **a/b.py** adds\n")
+
+
+def _eval_touch_set_symbols_strip_backticks(_task: BenchmarkTask) -> str:
+    parsed = parse_touch_set_section("## Touch Set\n- `a/b.py` (symbols: `f`, `g`)\n")
+    if parsed is None:
+        return ""
+    return ";".join(f"{entry.path}:{','.join(entry.symbols)}" for entry in parsed.entries)
+
+
 def _eval_touch_set_declared_overlap_globs(_task: BenchmarkTask) -> str:
     own_paths = ("src/pkg/", "src/app/[id]/page.tsx", "plans/P-1.md")
     other_paths = ("src/pkg/*.py", "src/app/[id]/page.tsx", "plans/P-1.md")
@@ -188,9 +203,12 @@ PLANNING_HANDLERS: Mapping[str, TaskHandler] = MappingProxyType(
         "plan-paths-calibration-report-path-shapes": _eval_plan_paths_calibration_report_path_shapes,
         "plan-paths-child-intent-plan-file": _eval_plan_paths_child_intent_plan_file,
         "plan-paths-row-of-execution": _eval_plan_paths_row_of_execution,
+        "touch-set-bold-path": _eval_touch_set_bold_path,
         "touch-set-declared-overlap-globs": _eval_touch_set_declared_overlap_globs,
         "touch-set-ignores-prose-bullet": _eval_touch_set_ignores_prose_bullet,
         "touch-set-parse-filters-metadata": _eval_touch_set_parse_filters_metadata,
+        "touch-set-path-trailing-colon": _eval_touch_set_path_trailing_colon,
         "touch-set-score-precision-recall": _eval_touch_set_score_precision_recall,
+        "touch-set-symbols-strip-backticks": _eval_touch_set_symbols_strip_backticks,
     }
 )

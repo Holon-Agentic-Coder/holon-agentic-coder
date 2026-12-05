@@ -112,7 +112,8 @@ def _touch_set_prompt_section(touch_set: Any) -> str:
         "If fixing a finding requires editing a file outside this Touch Set, do NOT edit the unlisted file; "
         'instead record a structured disposition (`"disposition": "open"`, or `"rejected"` with '
         '`"rejection_reason": "out of scope"` for nits) whose `"evidence"` explicitly names the required external '
-        "path (for example `requires out-of-touch-set edit: path/to/file.py`).\n"
+        "paths, listing every required repository-relative path, comma-separated, after the marker on one line "
+        "(for example `requires out-of-touch-set edit: path/to/file.py, path/to/other_test.py`).\n"
     )
 
 

@@ -26,7 +26,9 @@ from sandbox_executor.quota_park import (
 from sandbox_executor.turns import TurnResult
 
 NOW = datetime(2026, 11, 27, 8, 44, 37, tzinfo=UTC)
-NAMED_QUOTA = "error: Individual quota reached. 429 rate limit reached, try again in 1h45m23s."
+NAMED_QUOTA = "error: 429 rate limit reached, try again in 1h45m23s."
+ACCOUNT_WIDE_QUOTA = "error: Individual quota reached\nAGY_ERROR: RESOURCE_EXHAUSTED (code 429)\nResets in 1h45m23s."
+RESET = datetime(2026, 11, 27, 10, 30, tzinfo=UTC)
 BARE_QUOTA = "API Error: 429 rate limit reached"
 SECONDS_FORMAT = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z")
 RECORD_KEYS = ["status", "stage", "exhausted_agent", "exhausted_model", "reset_at", "resume_after", "recorded_at"]
@@ -40,6 +42,10 @@ def _turn(stderr: str = "", stdout: str = "", breach: BudgetBreach | None = None
 
 def test_quota_turn_with_named_reset_renders_the_reset() -> None:
     assert rendered_quota_cause(_turn(NAMED_QUOTA), NOW) == "quota (resets 2026-11-27T10:30Z)"
+
+
+def test_individual_quota_renders_the_account_wide_marker_after_the_reset() -> None:
+    assert rendered_quota_cause(_turn(ACCOUNT_WIDE_QUOTA), NOW) == "quota (resets 2026-11-27T10:30Z): account-wide"
 
 
 def test_quota_turn_without_reset_renders_bare_quota() -> None:
@@ -84,6 +90,27 @@ def test_rendered_cause_reads_back_to_the_classified_reset(template: str, messag
 )
 def test_engine_forms_are_read(text: str, reset_at: datetime | None) -> None:
     assert read_quota_stop(text) == QuotaStop(reset_at)
+
+
+@pytest.mark.parametrize(
+    ("text", "reset_at"),
+    [
+        ("exited with code 1 (quota (resets 2026-11-27T10:30Z): account-wide)", RESET),
+        ("the reviewer exited with code 1 (quota (resets 2026-11-27T10:30Z): account-wide: error: quota", RESET),
+        ("exited with code 1 (quota: account-wide)", None),
+    ],
+)
+def test_account_wide_forms_are_read_with_their_reset(text: str, reset_at: datetime | None) -> None:
+    assert read_quota_stop(text) == QuotaStop(reset_at, account_wide=True)
+
+
+@pytest.mark.parametrize(
+    "template",
+    ["Plan execution failed with exit code 3 ({cause})", "the reviewer exited with code 3 ({cause}: error: quota"],
+)
+def test_account_wide_cause_reads_back_as_account_wide(template: str) -> None:
+    cause = rendered_quota_cause(_turn(ACCOUNT_WIDE_QUOTA), NOW)
+    assert read_quota_stop(template.format(cause=cause)) == QuotaStop(RESET, account_wide=True)
 
 
 @pytest.mark.parametrize(
@@ -189,6 +216,23 @@ def test_park_execution_leaves_payload_without_quota_cause(row: dict[str, Any] |
     park_execution(payload, row, RUNNER, RECORDED_AT, logs.append)
     assert payload == {}
     assert logs == []
+
+
+def test_park_execution_on_an_account_wide_summary_records_the_reset() -> None:
+    payload: dict[str, Any] = {}
+    row = {
+        "summary": "Plan execution failed with exit code 1 (quota (resets 2026-11-27T10:30Z): account-wide)",
+        "agent": "antigravity-agent",
+        "model": "gemini-4-neon",
+    }
+    park_execution(payload, row, RUNNER, RECORDED_AT, lambda _line: None)
+    record = payload[PAYLOAD_KEY]
+    assert list(record) == RECORD_KEYS
+    assert (record["exhausted_model"], record["reset_at"], record["resume_after"]) == (
+        "gemini-4-neon",
+        "2026-11-27T10:30:00Z",
+        "2026-11-27T10:31:00Z",
+    )
 
 
 def _reviewer(agent: str, reason: str) -> dict[str, Any]:

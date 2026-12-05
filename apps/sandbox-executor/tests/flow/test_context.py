@@ -127,6 +127,7 @@ class TestFlowDataModels:
             mitm_web=True,
             token_reduce=True,
             allow_overlap=True,
+            superseded_pull_requests=[7, 9],
         )
         d = ctx.to_dict()
         assert d["skip_calibrate"] is True
@@ -140,6 +141,8 @@ class TestFlowDataModels:
         assert reconstructed.mitm_web is True
         assert reconstructed.token_reduce is True
         assert d["allow_overlap"] is True and reconstructed.allow_overlap is True
+        assert d["superseded_pull_requests"] == [7, 9]
+        assert reconstructed.superseded_pull_requests == [7, 9]
 
     def test_legacy_skip_review_key_is_ignored(self):
         ctx = FlowContext.from_dict({"repo_dir": ".", "skip_review": True, "skip_calibrate": True})
@@ -160,6 +163,7 @@ class TestFlowDataModels:
         assert ctx.token_reduce is False
         assert ctx.proxy_attach is False
         assert ctx.allow_overlap is False
+        assert ctx.superseded_pull_requests == []
 
     def test_proxy_attach_survives_the_checkpoint_round_trip(self):
         ctx = FlowContext(token_reduce=False, proxy_attach=True)

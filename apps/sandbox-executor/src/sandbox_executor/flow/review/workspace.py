@@ -11,4 +11,5 @@ HOST_REVIEW_REFUSAL = (
 
 
 # why: only explicit sandbox signals (agent_defaults.SANDBOX_GUARD_VARS) count; the USER=holon heuristic is not trusted.
-reviewers_sandboxed = harness_detection_disabled
+def reviewers_sandboxed() -> bool:
+    return harness_detection_disabled()

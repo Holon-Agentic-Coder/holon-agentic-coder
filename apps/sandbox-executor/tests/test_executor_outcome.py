@@ -535,3 +535,24 @@ def test_non_quota_failure_summary_is_unchanged(turn: TurnResult, expected: str)
     status, summary, breach, reason = _classified_failure(turn)
     assert summary == f"Plan execution failed with {expected}"
     assert (status, breach, reason) == ("failure", None, "")
+
+
+AGY_UNKNOWN_MODEL = (
+    'invalid model selection (--model "gemini-4-argon" --effort ""): '
+    "model gemini-4-argon is not recognized as a known model"
+)
+
+
+@pytest.mark.parametrize(
+    "turn", [TurnResult(returncode=1, stderr=AGY_UNKNOWN_MODEL), TurnResult(returncode=1, stdout=AGY_UNKNOWN_MODEL)]
+)
+def test_unknown_model_failure_summary_names_the_unknown_model_cause(turn: TurnResult) -> None:
+    status, summary, breach, reason = _classified_failure(turn)
+    assert summary == "Plan execution failed with exit code 1 (unknown model)"
+    assert (status, breach, reason) == ("failure", None, "")
+    assert read_quota_stop(summary) is None
+
+
+def test_quota_cause_wins_over_an_unknown_model_mention() -> None:
+    _, summary, _, _ = _classified_failure(TurnResult(returncode=3, stderr=f"{AGY_UNKNOWN_MODEL}\n{QUOTA_WITH_RESET}"))
+    assert summary == "Plan execution failed with exit code 3 (quota (resets 2099-01-01T10:30Z))"

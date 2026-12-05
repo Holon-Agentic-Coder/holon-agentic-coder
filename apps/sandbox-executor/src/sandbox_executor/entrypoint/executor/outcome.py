@@ -10,6 +10,7 @@ from sandbox_executor.budgets import BudgetBreach
 from sandbox_executor.entrypoint.empty_diff_excerpt import report_empty_diff_output
 from sandbox_executor.entrypoint.execution_workspace import format_skipped_scratch_message, unstage_sidecar_scratch
 from sandbox_executor.entrypoint.executor.commands import _entrypoint_git_runner, _get_repo, is_action_logging_enabled
+from sandbox_executor.entrypoint.executor.failure_cause import execution_failure_cause
 from sandbox_executor.entrypoint.executor.repair import _configure_executor_identity, _probe_git_repo, _repair_git_repo
 from sandbox_executor.entrypoint.executor_test_run import FixRunner
 from sandbox_executor.ledger import (
@@ -20,7 +21,6 @@ from sandbox_executor.ledger import (
     suppress_ledger_failures,
 )
 from sandbox_executor.ledger.fragments import PENDING_EXCLUDE_PATHSPEC
-from sandbox_executor.quota_park import rendered_quota_cause
 from sandbox_executor.redaction import redact_agent_secrets
 from sandbox_executor.turns import AuthoringOutcome, TokenUsage, ToolCallStats
 
@@ -54,8 +54,8 @@ def classify_execution_outcome(outcome: AuthoringOutcome) -> tuple[str, str, Bud
             "complete execution notes; treating the exit status as informational."
         )
         return "success", "Plan executed successfully", None, ""
-    quota_cause = rendered_quota_cause(first, datetime.now(UTC))
-    cause_suffix = f" ({quota_cause})" if quota_cause else ""
+    failure_cause = execution_failure_cause(first, datetime.now(UTC))
+    cause_suffix = f" ({failure_cause})" if failure_cause else ""
     return "failure", f"Plan execution failed with exit code {first.returncode}{cause_suffix}", None, ""
 
 

@@ -11,3 +11,11 @@ MODEL_ERROR_RE = re.compile(
 
 def is_model_error(text: str) -> bool:
     return MODEL_ERROR_RE.search(text) is not None
+
+
+UNKNOWN_MODEL_CAUSE = "unknown model"
+_UNKNOWN_MODEL_SUMMARY_RE = re.compile(r"code -?\d+ \(unknown model\)")
+
+
+def is_unknown_model_summary(text: object) -> bool:
+    return isinstance(text, str) and _UNKNOWN_MODEL_SUMMARY_RE.search(text) is not None

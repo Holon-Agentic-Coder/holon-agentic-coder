@@ -57,9 +57,7 @@ class RunnerSpec:
     model_discovery_hook: Callable[[RunnerSpec], tuple[ModelCapability, ...]] | None = field(
         default=None, repr=False, compare=False
     )
-    reported_models_hook: Callable[[RunnerSpec], frozenset[str]] | None = field(
-        default=None, repr=False, compare=False
-    )
+    reported_models_hook: Callable[[RunnerSpec], frozenset[str]] | None = field(default=None, repr=False, compare=False)
     provider_api_key_env_vars: tuple[str, ...] = ()
     accepts_generic_agent_key: bool = True
     api_key_detector: Callable[[Mapping[str, str]], bool] | None = field(default=None, repr=False, compare=False)

@@ -149,13 +149,48 @@ def test_execution_step_down_ignores_rows_without_a_quota_stop(row: dict | None)
     assert context.model == "claude-opus-5-5"
 
 
-def test_module_imports_only_the_standard_library_and_its_three_neighbours() -> None:
+UNKNOWN_MODEL_SUMMARY = "Plan execution failed with exit code 1 (unknown model)"
+
+
+def test_execution_step_down_skips_an_unknown_model_to_the_next_rung() -> None:
+    context = _Context("antigravity-agent", "gemini-4-carbon")
+    row = {"summary": UNKNOWN_MODEL_SUMMARY, "agent": "antigravity-agent", "model": "gemini-4-carbon"}
+    record = execution_step_down(context, row)
+    assert record is not None
+    assert (record["exhausted_model"], record["replacement_model"]) == ("gemini-4-carbon", "gemini-4-hydrogen")
+    assert (record["reset_at"], record["resume_after"]) == (None, None)
+    assert context.model == "gemini-4-hydrogen"
+    assert context.lines == [
+        "Quota step-down: antigravity-agent / gemini-4-carbon is not recognised by the runner; "
+        "continuing on gemini-4-hydrogen."
+    ]
+    assert read_active_model_cooldown("antigravity-agent", "gemini-4-carbon") is not None
+
+
+def test_execution_step_down_returns_none_for_an_unknown_model_on_the_last_rung() -> None:
+    context = _Context("antigravity-agent", "gemini-4-hydrogen")
+    row = {"summary": UNKNOWN_MODEL_SUMMARY, "agent": "antigravity-agent", "model": "gemini-4-hydrogen"}
+    assert execution_step_down(context, row) is None
+    assert context.model == "gemini-4-hydrogen"
+    assert read_active_model_cooldown("antigravity-agent", "gemini-4-hydrogen") is not None
+
+
+def test_execution_step_down_ignores_an_unknown_model_of_another_runner() -> None:
+    context = _Context("antigravity-agent", "gemini-4-carbon")
+    row = {"summary": UNKNOWN_MODEL_SUMMARY, "agent": "claude-agent", "model": "claude-opus-5-5"}
+    assert execution_step_down(context, row) is None
+    assert context.model == "gemini-4-carbon"
+    assert context.lines == []
+
+
+def test_module_imports_only_the_standard_library_and_its_four_neighbours() -> None:
     tree = ast.parse(Path(quota_step_down.__file__).read_text())
     imported = {node.module or "" for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)}
     imported |= {alias.name for node in ast.walk(tree) if isinstance(node, ast.Import) for alias in node.names}
     allowed_internal = {
         "sandbox_executor.model_tiers",
         "sandbox_executor.preflight_cooldown",
+        "sandbox_executor.preflight_model_error",
         "sandbox_executor.quota_park",
     }
     internal = {name for name in imported if name.startswith("sandbox_executor")}

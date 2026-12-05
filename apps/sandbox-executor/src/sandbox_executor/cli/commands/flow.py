@@ -41,6 +41,16 @@ _RUN_ONLY = "Applies to this run only; a resume does not inherit it from the che
 _FROM_STAGE_CHOICES = [s.value for s in FlowStage if s != FlowStage.COMPLETED]
 
 
+def _pull_request_number(value: str) -> int:
+    try:
+        number = int(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"expected a positive pull request number, got {value!r}") from None
+    if number < 1:
+        raise argparse.ArgumentTypeError(f"expected a positive pull request number, got {value!r}")
+    return number
+
+
 def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
     """Register the flow subcommand parser."""
     parser = subparsers.add_parser(
@@ -121,6 +131,18 @@ def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) ->
         help=(
             "Admit Stage 3 even when the plan's touch set overlaps a flow in flight (an open flow pull request or a "
             "local flow at execute or review); the override is recorded in executions.jsonl on the plan branch."
+        ),
+    )
+    parser.add_argument(
+        "--supersedes",
+        action="append",
+        type=_pull_request_number,
+        metavar="PR_NUMBER",
+        default=None,
+        help=(
+            "Name an open flow pull request this re-cut supersedes: Stage 3 admission ignores only that pull "
+            "request's overlap and logs the exemption. May be repeated; a resume adds the numbers to the "
+            "checkpointed ones. Nothing is written to the ledgers."
         ),
     )
     parser.add_argument(

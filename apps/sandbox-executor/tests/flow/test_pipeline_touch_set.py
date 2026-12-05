@@ -1,3 +1,4 @@
+import argparse
 import json
 import sys
 from typing import Any
@@ -6,7 +7,10 @@ import pytest
 from sandbox_executor import cli
 from sandbox_executor.budgets import MAX_REPLAN_ATTEMPTS
 from sandbox_executor.cli import main as cli_main
+from sandbox_executor.cli.commands._flow_context import _update_flow_context
+from sandbox_executor.cli.main import build_parser
 from sandbox_executor.flow import FlowContext, FlowStage, PipelineEngine, StageResult, StageStatus, pipeline
+from sandbox_executor.launcher.coherence import FlowProxyChoice
 
 
 class TestAllowOverlapCLI:
@@ -28,6 +32,56 @@ class TestAllowOverlapCLI:
             monkeypatch.setattr(sys, "argv", argv)
             cli_main()
         assert [ctx.allow_overlap for ctx in contexts] == [False, True]
+
+
+def _resume_args(**extra: Any) -> argparse.Namespace:
+    return argparse.Namespace(
+        intent_file=None,
+        dry_run=True,
+        skip_push=False,
+        skip_calibrate=False,
+        max_review_iterations=None,
+        ensemble_size=None,
+        token_reduce=False,
+        mitm_web=False,
+        **extra,
+    )
+
+
+class TestSupersedesCLI:
+    @pytest.mark.usefixtures("feature_worktree_cwd")
+    def test_cli_flow_supersedes_reaches_the_context_sorted_and_unique(self, tmp_path, monkeypatch):
+        intent_file = tmp_path / "intent.json"
+        intent_file.write_text(json.dumps({"slug": "cli-test", "goal": "CLI flow test"}))
+        monkeypatch.setenv("HOLON_AGENT", "antigravity-agent")
+        monkeypatch.setenv("HOLON_MODEL", "gemini-3.8-flash-medium")
+        contexts: list[FlowContext] = []
+
+        def fake_pipeline(*, context: FlowContext, **_kwargs: Any) -> dict[str, str]:
+            contexts.append(context)
+            return {"status": "ok"}
+
+        monkeypatch.setattr(cli, "run_flow_pipeline", fake_pipeline)
+        monkeypatch.setattr(sys, "exit", lambda _code=0: None)
+        for extra in ([], ["--supersedes", "9", "--supersedes", "7", "--supersedes", "7"]):
+            argv = ["holon", "flow", str(intent_file), "--dry-run", "--json", *extra]
+            monkeypatch.setattr(sys, "argv", argv)
+            cli_main()
+        assert [ctx.superseded_pull_requests for ctx in contexts] == [[], [7, 9]]
+
+    def test_resume_adds_command_line_numbers_and_never_removes_them(self):
+        context = FlowContext(token_reduce=False, dry_run=True, superseded_pull_requests=[3, 7])
+        proxy_choice = FlowProxyChoice(spawn_sidecar=False, attach_running_proxy=False)
+        _update_flow_context(context, _resume_args(supersedes=[5, 7]), "agent", "model", proxy_choice)
+        assert context.superseded_pull_requests == [3, 5, 7]
+        _update_flow_context(context, _resume_args(), "agent", "model", proxy_choice)
+        assert context.superseded_pull_requests == [3, 5, 7]
+
+    @pytest.mark.parametrize("value", ["0", "-4", "abc"])
+    def test_a_value_that_is_not_a_positive_number_is_rejected(self, value):
+        with pytest.raises(SystemExit) as raised:
+            build_parser().parse_args(["flow", "intent.md", "--supersedes", value])
+        assert raised.value.code == 2
 
 
 class TestTouchSetViolationReturnsToStage2SharingReplanCounter:

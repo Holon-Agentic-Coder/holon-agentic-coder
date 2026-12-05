@@ -250,6 +250,7 @@ def _halt_on_out_of_touch_set(
     )
     record["finding_ids"] = list(request.finding_ids)
     record["paths"] = [*request.paths, *request.rejected_tokens]
+    rt.context.review_state[carried_findings._BLOCKED_ON_KEY] = dict(record)
     state.blocked_on = record
     rt.context.log(f"[Review Loop] Halting review loop at iteration {state.iteration}: {record['reason']}.")
     return False

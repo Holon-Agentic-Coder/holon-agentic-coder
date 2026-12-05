@@ -143,6 +143,8 @@ def test_an_out_of_scope_request_halts_at_once_with_a_resumable_checkpoint(
     assert "tests/test_app.py" in blocked["reason"] and finding_id in blocked["reason"]
     assert "outside the intent scope" in blocked["reason"]
     assert ctx.review_state["blocked_on"]["reason"] == blocked["reason"]
+    assert ctx.review_state["blocked_on"]["paths"] == ["tests/test_app.py"]
+    assert ctx.review_state["blocked_on"]["finding_ids"] == [finding_id]
     assert _plan_rows_on_origin(work) == [PLAN_ROW]
 
 

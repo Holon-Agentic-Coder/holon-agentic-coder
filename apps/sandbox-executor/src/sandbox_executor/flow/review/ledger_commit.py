@@ -27,10 +27,6 @@ def _set_ledger_commit_suppressed(context: FlowContext, suppressed: bool) -> Non
     setattr(context, _SUPPRESS_COMMIT_ATTR, bool(suppressed))
 
 
-def _is_ledger_commit_suppressed(context: FlowContext) -> bool:
-    return bool(getattr(context, _SUPPRESS_COMMIT_ATTR, False))
-
-
 def _suppress_if_empty_pre_iter(context: FlowContext, passes: int, head_changed: bool, halted: bool) -> None:
     if passes == 0 and not head_changed and halted:
         _set_ledger_commit_suppressed(context, True)
@@ -139,7 +135,7 @@ def _never_raising[T](context: FlowContext, action: str, step: Callable[[], T]) 
 def _commit_pending_ledger_rows(
     context: FlowContext, iteration: int, reason: str = "", *, push: bool = True
 ) -> _LedgerCommit | None:
-    branch = None if _is_ledger_commit_suppressed(context) else _ledger_branch(context)
+    branch = None if getattr(context, _SUPPRESS_COMMIT_ATTR, False) else _ledger_branch(context)
     if branch is None:
         return None
     return _never_raising(

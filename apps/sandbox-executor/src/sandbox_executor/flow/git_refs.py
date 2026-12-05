@@ -230,10 +230,6 @@ def _append_superseding_execution_row(context: FlowContext, exec_branch: str, ro
     return _append_ledger_row(context, exec_branch, "executions.jsonl", row, message)
 
 
-def _best_effort_sync_local_refs(context: FlowContext, branch: str, pushed_sha: str) -> None:
-    _sync_local_execution_refs(context, branch, pushed_sha)
-
-
 def _append_ledger_row(context: FlowContext, branch: str, ledger: str, row: dict[str, Any], msg: str) -> str | None:
     repo_dir = context.target_worktree
     ledger_rel = f"{LEDGER_DIR_PREFIX}{ledger}"
@@ -259,7 +255,7 @@ def _append_ledger_row(context: FlowContext, branch: str, ledger: str, row: dict
     except (RuntimeError, TimeoutError, OSError, ValueError) as exc:
         return redact_agent_secrets(str(exc))
     # why: the row is already pushed to origin, so a failed local ref sync must never be reported as a failed write
-    _best_effort_sync_local_refs(context, branch, pushed_sha)
+    _sync_local_execution_refs(context, branch, pushed_sha)
     return None
 
 

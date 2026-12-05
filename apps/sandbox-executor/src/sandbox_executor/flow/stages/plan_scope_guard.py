@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterable, Mapping
+from dataclasses import dataclass, replace
 from typing import Any
 
 from sandbox_executor.git import is_generated_path, is_metadata_path
@@ -15,6 +16,9 @@ from sandbox_executor.touch_set import (
 )
 
 PLAN_SCOPE_VIOLATION = "plan_touch_set_out_of_scope"
+PLAN_TOUCH_SET_MALFORMED = "plan_touch_set_malformed"
+_TOUCH_SET_HEADING_RE = re.compile(r"^##\s+touch\s+set\s*$", re.IGNORECASE)
+_GLOB_CHARACTERS = "*?["
 _PROVENANCE_PREFIXES = ("plans/", "executions/", "holon-knowledge/", "intents/")
 _EXPANSION_KEYS = ("scope_expansion", "scope_expansions")
 _EXPANSION_HEADING_RE = re.compile(r"^##\s+scope\s+expansions?\s*$", re.IGNORECASE)
@@ -188,4 +192,105 @@ def _plan_scope_failure_message(plan_branch: str, out_of_scope: list[str]) -> st
         f"Plan stage failed: plan {plan_branch} lists ## Touch Set path(s) outside intent.scope without a recorded "
         f"scope expansion: {joined}. Remove them from ## Touch Set or record an explicit scope expansion on the plan "
         "or intent."
+    )
+
+
+@dataclass(frozen=True)
+class _TouchSetBullet:
+    line: int
+    text: str
+    body: str
+
+    def continued(self, continuation: str) -> _TouchSetBullet:
+        return replace(self, text=f"{self.text} {continuation}", body=f"{self.body} {continuation}")
+
+
+def _touch_set_heading_index(lines: list[str], fenced: set[int]) -> int | None:
+    return next(
+        (i for i, line in enumerate(lines) if i not in fenced and _TOUCH_SET_HEADING_RE.match(line.strip())),
+        None,
+    )
+
+
+def _touch_set_bullets(plan_content: str) -> list[_TouchSetBullet]:
+    lines = plan_content.splitlines()
+    fenced = _fenced_line_indices(lines)
+    start = _touch_set_heading_index(lines, fenced)
+    if start is None:
+        return []
+    bullets: list[_TouchSetBullet] = []
+    in_top_item = False
+    for index, line in enumerate(lines[start + 1 :], start + 1):
+        if index in fenced:
+            in_top_item = False
+            continue
+        if _NEXT_SECTION_RE.match(line):
+            break
+        match = _ITEM_RE.match(line)
+        if match:
+            bullets.append(_TouchSetBullet(index + 1, line.strip(), match.group("body").strip()))
+        in_top_item = bool(match) or (in_top_item and line.startswith("  ") and not _ITEM_RE.match(line.strip()))
+        if in_top_item and not match:
+            bullets[-1] = bullets[-1].continued(line.strip())
+    return bullets
+
+
+def _is_well_formed_bullet(body: str) -> bool:
+    if _is_placeholder(body) or _BACKTICK_RE.match(body):
+        return True
+    return len(body.split()) == 1 and "`" not in body
+
+
+def _malformed_touch_set_bullets(plan_content: str) -> list[tuple[int, str]]:
+    return [
+        (bullet.line, bullet.text)
+        for bullet in _touch_set_bullets(plan_content)
+        if not _is_well_formed_bullet(bullet.body)
+    ]
+
+
+def _bullet_path(body: str) -> str:
+    backticked = _BACKTICK_RE.search(body)
+    raw = backticked.group(1) if backticked else body.partition(" ")[0]
+    return normalise_touch_path(raw)
+
+
+def _abbreviated_base_files(path: str, base_files: frozenset[str]) -> list[str]:
+    # why: a glob or folder entry is never a repository file name, so it cannot abbreviate one
+    if path in base_files or path.endswith("/") or any(character in path for character in _GLOB_CHARACTERS):
+        return []
+    suffix = f"/{path}"
+    return sorted(base_file for base_file in base_files if base_file.endswith(suffix))
+
+
+def _short_touch_set_paths(
+    plan_content: str, out_of_scope: list[str], base_files: frozenset[str]
+) -> list[tuple[int | None, str, list[str]]]:
+    bullet_lines: dict[str, int] = {}
+    for bullet in _touch_set_bullets(plan_content):
+        bullet_lines.setdefault(_bullet_path(bullet.body), bullet.line)
+    short_paths: list[tuple[int | None, str, list[str]]] = []
+    for path in out_of_scope:
+        if full_paths := _abbreviated_base_files(path, base_files):
+            short_paths.append((bullet_lines.get(path), path, full_paths))
+    return short_paths
+
+
+def _short_path_entry(line: int | None, path: str, full_paths: list[str]) -> str:
+    location = f"line {line}" if line is not None else "plan row touch_set"
+    return f"{location}: {path} (full repository-relative path: {', '.join(full_paths)})"
+
+
+def _touch_set_format_failure_message(
+    plan_branch: str,
+    malformed: list[tuple[int, str]],
+    short_paths: list[tuple[int | None, str, list[str]]],
+) -> str:
+    entries = [f"line {line}: {text}" for line, text in malformed]
+    entries.extend(_short_path_entry(line, path, full_paths) for line, path, full_paths in short_paths)
+    return (
+        f"Plan stage failed: plan {plan_branch} has malformed ## Touch Set bullet(s): {'; '.join(entries)}. "
+        "## Touch Set holds only top-level bullets that start with a backticked full repository-relative path of a "
+        "file the plan changes; prose such as files checked but left unchanged belongs in step text; changed files "
+        "outside intent.scope are recorded under the ## Scope Expansion section."
     )

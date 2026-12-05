@@ -11,6 +11,8 @@ from sandbox_executor.entrypoint.empty_diff_excerpt import (
     format_empty_diff_excerpt,
 )
 from sandbox_executor.entrypoint.executor import seams
+from sandbox_executor.flow import FlowContext
+from sandbox_executor.flow.stages.empty_diff_outcome import empty_diff_failure
 from sandbox_executor.ledger import read_merged_rows
 from sandbox_executor.turns import TurnResult
 
@@ -176,3 +178,37 @@ def test_format_empty_diff_excerpt_redacts_key_value_straddling_cut():
     res = format_empty_diff_excerpt(full, len(full.encode("utf-8")))
     assert res is not None
     assert secret[-8:] not in res
+
+
+def _stage3_empty_diff_error(tmp_path: Path, summary: str) -> str:
+    context = FlowContext(
+        repo_dir=str(tmp_path),
+        plan_branch="I-1-x/P-2-antigravity-agent-G4H/_",
+        intent_data={"slug": "x"},
+        agent="antigravity-agent",
+        model="gemini-4-hydrogen",
+    )
+    row = {
+        "entry_type": "summary",
+        "execution_id": "E-3",
+        "status": "failure",
+        "summary": summary,
+        "agent": "antigravity-agent",
+        "model": "gemini-4-hydrogen",
+    }
+    base_payload = {"execution_id": "E-3", "status": "failure", "exit_code": 1}
+    result = empty_diff_failure(context, "2026-12-04T05:00:00Z", "I-1-x/P-2/E-3/_", row, base_payload)
+    return result.error or ""
+
+
+def test_stage3_failure_names_the_unknown_model(tmp_path: Path) -> None:
+    error = _stage3_empty_diff_error(tmp_path, "Plan execution failed with exit code 1 (unknown model)")
+    assert error.startswith(
+        "Execute stage failed: the runner did not recognise model 'gemini-4-hydrogen' (antigravity-agent);"
+    )
+    assert not error.startswith("Execute stage failed: Execution produced no changes")
+
+
+def test_stage3_failure_without_unknown_model_keeps_the_empty_diff_lead(tmp_path: Path) -> None:
+    error = _stage3_empty_diff_error(tmp_path, "Plan execution failed with exit code 1")
+    assert error.startswith("Execute stage failed: Execution produced no changes")

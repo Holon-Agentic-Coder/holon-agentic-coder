@@ -528,7 +528,21 @@ def test_launcher_mount_modules_reexport_the_runner_objects() -> None:
 
 
 CLAUDE_LADDER = ("claude-fable-5-2", "claude-opus-5-5", "claude-sonnet-4-6", "claude-haiku-4-5")
-ANTIGRAVITY_LADDER = ("gemini-4-neon", "gemini-4-argon", "gemini-4-hydrogen", "gemini-3.8-flash")
+ANTIGRAVITY_LADDER = ("gemini-4-neon", "gemini-4-carbon", "gemini-4-hydrogen")
+AGY_1_5_23_MODELS_LISTING = (
+    "\r\x1b[2K⠋ Fetching available models...\r\x1b[2K"
+    "gemini-4-neon-high             Gemini 4 Neon (High)\r\n"
+    "gemini-4-neon-xhigh            Gemini 4 Neon (XHigh)\n"
+    "gemini-4-neon-medium           Gemini 4 Neon (Medium)\n"
+    "gemini-4-neon-low              Gemini 4 Neon (Low)\n"
+    "gemini-4-carbon-medium         Gemini 4 Carbon (Medium)\n"
+    "gemini-4-carbon-high           Gemini 4 Carbon (High)\n"
+    "gemini-4-carbon-low            Gemini 4 Carbon (Low)\n"
+    "gemini-4-hydrogen-high         Gemini 4 Hydrogen (High)\n"
+    "gemini-4-hydrogen-xhigh        Gemini 4 Hydrogen (XHigh)\n"
+    "gemini-4-hydrogen-medium       Gemini 4 Hydrogen (Medium)\n"
+    "gemini-4-hydrogen-low          Gemini 4 Hydrogen (Low)\n"
+)
 
 
 def test_quota_fallback_ladders_are_declared_on_the_claude_and_antigravity_specs() -> None:
@@ -557,10 +571,33 @@ def test_every_claude_ladder_rung_is_a_canonical_capability() -> None:
     assert set(CLAUDE_LADDER) <= canonical
 
 
+@pytest.fixture
+def agy_reports_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(antigravity_runner, "_DISCOVERY_CACHE", [()])
+
+
+@pytest.mark.usefixtures("agy_reports_nothing")
 def test_next_fallback_model_walks_the_ladder() -> None:
     assert next_fallback_model("claude-agent", "claude-fable-5-2") == "claude-opus-5-5"
     assert next_fallback_model("claude-agent", "opus") == "claude-sonnet-4-6"
-    assert next_fallback_model("antigravity-agent", "gemini-4-argon") == "gemini-4-hydrogen"
+    assert next_fallback_model("antigravity-agent", "gemini-4-carbon") == "gemini-4-hydrogen"
+    assert next_fallback_model("antigravity-agent", "gemini-4-argon") is None
+
+
+def test_antigravity_reports_the_model_bases_agy_listed(monkeypatch: pytest.MonkeyPatch) -> None:
+    _stub_agy_models(monkeypatch, stdout=AGY_1_5_23_MODELS_LISTING)
+    assert RUNNER_SPECS["antigravity"].reported_model_bases() == frozenset(ANTIGRAVITY_LADDER)
+
+
+def test_antigravity_reports_no_model_bases_when_agy_is_unavailable(monkeypatch: pytest.MonkeyPatch) -> None:
+    _stub_agy_models(monkeypatch, binary=None)
+    monkeypatch.setattr(antigravity_runner, "_run_agy_models_output", lambda: None)
+    assert RUNNER_SPECS["antigravity"].reported_model_bases() == frozenset()
+
+
+@pytest.mark.parametrize("agent_id", ["claude", "pi", "codex", "opencode"])
+def test_runners_without_model_listing_report_no_model_bases(agent_id: str) -> None:
+    assert RUNNER_SPECS[agent_id].reported_model_bases() == frozenset()
 
 
 def test_next_fallback_model_skips_unavailable_rungs() -> None:
@@ -570,6 +607,7 @@ def test_next_fallback_model_skips_unavailable_rungs() -> None:
     assert next_fallback_model("claude-agent", "claude-opus-5-5", is_available=lambda m: False) is None
 
 
+@pytest.mark.usefixtures("agy_reports_nothing")
 def test_next_fallback_model_stops_at_the_last_rung_and_off_ladder() -> None:
     assert next_fallback_model("claude-agent", "claude-haiku-4-5") is None
     assert next_fallback_model("antigravity-agent", "gemini-3.8-flash-medium") is None

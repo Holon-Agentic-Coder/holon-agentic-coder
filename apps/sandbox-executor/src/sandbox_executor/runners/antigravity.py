@@ -228,6 +228,10 @@ def _discover_antigravity_models(spec: RunnerSpec) -> tuple[ModelCapability, ...
     return tuple(merged.values())
 
 
+def _reported_antigravity_model_bases(_spec: RunnerSpec) -> frozenset[str]:
+    return frozenset(capability.canonical_model for capability in _cached_discovered_models())
+
+
 def _gemini_capability(
     canonical_model: str,
     alias: str,
@@ -260,11 +264,12 @@ SPEC = RunnerSpec(
     ),
     model_normalizer=_coordinate_gemini_effort,
     model_discovery_hook=_discover_antigravity_models,
+    reported_models_hook=_reported_antigravity_model_bases,
     provider_api_key_env_vars=("AGY_USER_TOKEN", "GOOGLE_API_KEY", "GEMINI_API_KEY"),
     session_detection_paths=_SESSION_DETECTION_PATHS,
     harness_markers=(("AGY_", "prefix"), ("ANTIGRAVITY_", "prefix")),
     harness_marker_priority=50,
     non_marker_env_vars=frozenset({"AGY_USER_TOKEN", "GOOGLE_API_KEY"}),
     session_mounts_builder=_session_mounts,
-    quota_fallback_ladder=("gemini-4-neon", "gemini-4-argon", "gemini-4-hydrogen", "gemini-3.8-flash"),
+    quota_fallback_ladder=("gemini-4-neon", "gemini-4-carbon", "gemini-4-hydrogen"),
 )

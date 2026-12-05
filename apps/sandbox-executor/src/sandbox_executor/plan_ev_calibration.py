@@ -24,16 +24,17 @@ class EvBiasCorrection:
     rows_used: int
 
 
-def _is_number(value: object) -> bool:
-    return isinstance(value, int | float) and not isinstance(value, bool) and math.isfinite(value)
+def _finite_number(value: object) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, int | float) or not math.isfinite(value):
+        return None
+    return float(value)
 
 
 def _actual_clean_ev(row: dict[str, Any]) -> float | None:
     actual = row.get("actual_metrics")
     if not isinstance(actual, dict):
         return None
-    value = actual.get("ev_clean", actual.get("ev"))
-    return float(value) if _is_number(value) else None
+    return _finite_number(actual.get("ev_clean", actual.get("ev")))
 
 
 # why: the stored ev of an already corrected plan includes the correction, so residuals against it would decay to zero
@@ -41,14 +42,11 @@ def _uncorrected_ev(row: dict[str, Any], ev_lambda: float, ev_mu: float) -> floa
     predicted = row.get("predicted_metrics")
     if not isinstance(predicted, dict):
         return None
-    components = [predicted.get(name) for name in PREDICTED_COMPONENTS]
-    if not all(_is_number(value) for value in components):
+    numbers = (_finite_number(predicted.get(name)) for name in PREDICTED_COMPONENTS)
+    components = [number for number in numbers if number is not None]
+    if len(components) != len(PREDICTED_COMPONENTS):
         return None
-    return rounded_plan_ev(PlanMetrics(*(float(value) for value in components)), ev_lambda, ev_mu)
-
-
-def _calibration_order_key(row: dict[str, Any]) -> datetime:
-    return parse_created_at(row.get("created_at")) or _UNDATED
+    return rounded_plan_ev(PlanMetrics(*components), ev_lambda, ev_mu)
 
 
 def _residual(row: dict[str, Any], ev_lambda: float, ev_mu: float) -> float | None:
@@ -63,17 +61,13 @@ def _residual(row: dict[str, Any], ev_lambda: float, ev_mu: float) -> float | No
 
 def usable_calibration_residuals(repo_dir: str, ev_lambda: float, ev_mu: float) -> list[float]:
     rows = read_merged_rows(os.path.join(repo_dir, EXECUTIONS_LEDGER_REL))
-    ordered = sorted(rows, key=_calibration_order_key)
+    ordered = sorted(rows, key=lambda row: parse_created_at(row.get("created_at")) or _UNDATED)
     residuals = (_residual(row, ev_lambda, ev_mu) for row in ordered)
     return [residual for residual in residuals if residual is not None]
 
 
-def calibration_residuals(repo_dir: str, ev_lambda: float, ev_mu: float) -> list[float]:
-    return usable_calibration_residuals(repo_dir, ev_lambda, ev_mu)[-CALIBRATION_WINDOW:]
-
-
 def ev_bias_correction(repo_dir: str, ev_lambda: float, ev_mu: float) -> EvBiasCorrection:
-    residuals = calibration_residuals(repo_dir, ev_lambda, ev_mu)
+    residuals = usable_calibration_residuals(repo_dir, ev_lambda, ev_mu)[-CALIBRATION_WINDOW:]
     if len(residuals) < MINIMUM_CALIBRATION_ROWS:
         return EvBiasCorrection(0.0, len(residuals))
     return EvBiasCorrection(round(statistics.median(residuals), 4), len(residuals))

@@ -10,8 +10,8 @@ from sandbox_executor.plan_ev_calibration import (
     CALIBRATION_WINDOW,
     EXECUTIONS_LEDGER_REL,
     MINIMUM_CALIBRATION_ROWS,
+    PREDICTED_COMPONENTS,
     EvBiasCorrection,
-    calibration_residuals,
     ev_bias_correction,
     usable_calibration_residuals,
 )
@@ -38,9 +38,7 @@ def _install_ledger(repo_dir: Path, line_count: int | None = None) -> None:
 
 def _formula_residual(row: dict[str, Any]) -> float:
     predicted = row["predicted_metrics"]
-    metrics = PlanMetrics(
-        predicted["p_success"], predicted["impact"], predicted["learning_value"], predicted["entropy"], predicted["cost"]
-    )
+    metrics = PlanMetrics(*(predicted[name] for name in PREDICTED_COMPONENTS))
     return row["actual_metrics"]["ev_clean"] - rounded_plan_ev(metrics, LAMBDA, MU)
 
 
@@ -48,7 +46,7 @@ def test_residual_is_actual_clean_ev_minus_recomputed_formula(tmp_path: Path) ->
     _install_ledger(tmp_path, 1)
     row = _fixture_rows()[0]
 
-    residuals = calibration_residuals(str(tmp_path), LAMBDA, MU)
+    residuals = usable_calibration_residuals(str(tmp_path), LAMBDA, MU)
 
     assert residuals == [pytest.approx(_formula_residual(row))]
     assert residuals == [pytest.approx(-54.65)]
@@ -59,10 +57,11 @@ def test_window_keeps_last_twenty_rows_by_created_at(tmp_path: Path) -> None:
     _install_ledger(tmp_path)
     rows = sorted(_fixture_rows(), key=lambda row: row["created_at"])
 
-    residuals = calibration_residuals(str(tmp_path), LAMBDA, MU)
+    residuals = usable_calibration_residuals(str(tmp_path), LAMBDA, MU)
 
-    assert len(residuals) == CALIBRATION_WINDOW
-    assert residuals == pytest.approx([_formula_residual(row) for row in rows[-CALIBRATION_WINDOW:]])
+    assert len(residuals) == 30
+    assert residuals == pytest.approx([_formula_residual(row) for row in rows])
+    assert statistics.median(residuals[-CALIBRATION_WINDOW:]) == pytest.approx(14.685)
     assert ev_bias_correction(str(tmp_path), LAMBDA, MU) == EvBiasCorrection(14.685, 20)
 
 
@@ -80,7 +79,7 @@ def test_residual_ignores_the_stored_predicted_ev(tmp_path: Path) -> None:
     _install_ledger(tmp_path, 5)
     mismatched = _fixture_rows()[4]
 
-    residual = calibration_residuals(str(tmp_path), LAMBDA, MU)[4]
+    residual = usable_calibration_residuals(str(tmp_path), LAMBDA, MU)[4]
 
     assert mismatched["predicted_metrics"]["ev"] == 46.8
     assert residual == pytest.approx(_formula_residual(mismatched))
@@ -98,9 +97,7 @@ def test_missing_or_unreadable_ledger_gives_no_correction(tmp_path: Path) -> Non
 
 def _rolling_errors(residuals: list[float]) -> tuple[list[float], list[float]]:
     indexes = range(MINIMUM_CALIBRATION_ROWS, len(residuals))
-    corrected = [
-        abs(residuals[i] - statistics.median(residuals[max(0, i - CALIBRATION_WINDOW) : i])) for i in indexes
-    ]
+    corrected = [abs(residuals[i] - statistics.median(residuals[max(0, i - CALIBRATION_WINDOW) : i])) for i in indexes]
     uncorrected = [abs(residuals[i]) for i in indexes]
     return corrected, uncorrected
 

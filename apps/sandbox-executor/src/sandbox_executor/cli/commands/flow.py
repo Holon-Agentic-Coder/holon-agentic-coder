@@ -41,6 +41,16 @@ _RUN_ONLY = "Applies to this run only; a resume does not inherit it from the che
 _FROM_STAGE_CHOICES = [s.value for s in FlowStage if s != FlowStage.COMPLETED]
 
 
+def _pull_request_number(value: str) -> int:
+    try:
+        number = int(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"expected a positive pull request number, got {value!r}") from None
+    if number < 1:
+        raise argparse.ArgumentTypeError(f"expected a positive pull request number, got {value!r}")
+    return number
+
+
 def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
     """Register the flow subcommand parser."""
     parser = subparsers.add_parser(
@@ -124,6 +134,18 @@ def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) ->
         ),
     )
     parser.add_argument(
+        "--supersedes",
+        action="append",
+        type=_pull_request_number,
+        metavar="PR_NUMBER",
+        default=None,
+        help=(
+            "Name an open flow pull request this re-cut supersedes; Stage 3 admission ignores only that pull "
+            "request's overlap and logs the exemption. May be repeated; a resume adds the numbers to the "
+            "checkpointed ones. Nothing is written to the ledgers."
+        ),
+    )
+    parser.add_argument(
         "--max-review-iterations",
         type=int,
         default=25,
@@ -169,18 +191,11 @@ def run(args: argparse.Namespace) -> int | None:
         if not _validate_flow_args(args):
             return None
 
-        resolved = _resolve_checkpoint_and_intent(args)
-        if resolved is None:
-            return None
-        context, intent_data, flow_agent, flow_model = resolved
-
-        if not _check_skip_push(args, context) or not ensure_flow_worktree(args, context, intent_data):
-            return None
-
-        if not _check_dry_run_and_preflight(args, context, flow_agent, flow_model):
-            return None
-        if not redirect_default_branch_target(args, context, intent_data):
-            return None
+        context, intent_data, flow_agent, flow_model = _resolve_checkpoint_and_intent(args)
+        _check_skip_push(args, context)
+        ensure_flow_worktree(args, context, intent_data)
+        _check_dry_run_and_preflight(args, context, flow_agent, flow_model)
+        redirect_default_branch_target(args, context, intent_data)
 
         context = _build_flow_context(args, context, intent_data, flow_agent, flow_model)
         result_dict = cli.run_flow_pipeline(

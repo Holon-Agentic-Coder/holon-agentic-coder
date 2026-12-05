@@ -8,6 +8,7 @@ from dataclasses import dataclass, replace
 from typing import Any
 
 from sandbox_executor.agent_runner import CONFLICT_RESOLVER_ROLE
+from sandbox_executor.exit_errors import HolonExitError
 from sandbox_executor.flow.conflict_resolver_attempt import (
     MergeSnapshot,
     check_attempt,
@@ -116,9 +117,12 @@ class _ConflictCodeResolver:
                 tier_context, CONFLICT_RESOLVER_ROLE, args, result_file=path, target_worktree=attempt.worktree
             )
             return _read_verdict(path, code)
-        except SystemExit as exc:
+        except HolonExitError as exc:
             # why: a launcher abort is an environment failure, never the end of the flow.
-            return {"verdict": "agent_failed", "reason": f"dispatch failed: launcher aborted with exit code {exc.code}"}
+            return {
+                "verdict": "agent_failed",
+                "reason": f"dispatch failed: launcher aborted with exit code {exc.exit_code}",
+            }
         except Exception as exc:
             return {"verdict": "agent_failed", "reason": f"dispatch failed: {exc}"}
         finally:

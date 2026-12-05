@@ -10,6 +10,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from sandbox_executor.exit_errors import FlowRunLockRefused
 from sandbox_executor.flow import process_reaper, run_lock
 from sandbox_executor.flow.run_lock import FlowRunLockHeld, acquire_flow_run_lock, release_flow_run_lock, run_lock_path
 from sandbox_executor.flow.run_lock_record import RunLockHolder
@@ -197,16 +198,16 @@ def test_outside_a_repository_the_run_is_not_locked(tmp_path: Path, caplog) -> N
     assert "the flow run lock of 'alpha' is not taken" in caplog.text
 
 
-def test_hold_refuses_with_exit_1_naming_the_holder_and_the_lock_file(repo: Path, lock_holder, capsys) -> None:
+def test_hold_refuses_with_exit_1_naming_the_holder_and_the_lock_file(repo: Path, lock_holder) -> None:
     holder = lock_holder(repo, "alpha")
 
-    with pytest.raises(SystemExit) as exited:
+    with pytest.raises(FlowRunLockRefused) as refused:
         run_lock.hold_flow_run_lock(str(repo), "alpha")
 
-    assert exited.value.code == 1
-    err = capsys.readouterr().err
-    assert f"pid {holder.pid}" in err
-    assert str(run_lock_path(str(repo), "alpha")) in err
+    assert refused.value.exit_code == 1
+    assert refused.value.message.startswith("Error: ")
+    assert f"pid {holder.pid}" in refused.value.message
+    assert str(run_lock_path(str(repo), "alpha")) in refused.value.message
 
 
 def test_hold_starts_the_reaper_run_with_the_stale_run_id(repo: Path, monkeypatch) -> None:

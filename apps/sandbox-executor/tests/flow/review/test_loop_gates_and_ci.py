@@ -57,7 +57,7 @@ class TestScopedDeltaReviewInTheLoop:
         ctx = _ensemble_ctx(work)
         first_pass = with_clean_peers([objecting_reviewer(1, severity)])
         ensemble = FakeEnsemble(lambda size: first_pass if not ensemble.calls[1:] else with_clean_peers([]))
-        monkeypatch.setattr("sandbox_executor.flow.review.loop._resolve_reviewed_target", real_head)
+        monkeypatch.setattr("sandbox_executor.flow.review.loop_iteration._resolve_reviewed_target", real_head)
         with _LoopStubs():
             res = run_review_loop(
                 ctx,
@@ -122,7 +122,7 @@ class TestScopedDeltaReviewInTheLoop:
         ctx = _ensemble_ctx(work)
         ctx.review_scope_paths = ["src/app.py"]
         ensemble = FakeEnsemble()
-        monkeypatch.setattr("sandbox_executor.flow.review.loop._resolve_reviewed_target", real_head)
+        monkeypatch.setattr("sandbox_executor.flow.review.loop_iteration._resolve_reviewed_target", real_head)
         with _LoopStubs():
             res = run_review_loop(ctx, target=EXEC_TARGET, max_iterations=1, ensemble_size=3, run_ensemble_fn=ensemble)
 
@@ -226,7 +226,9 @@ class TestEveryFindingNeedsAResolverOutcome:
 
 
 def _stub_verified_diff(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("sandbox_executor.flow.review.loop._resolve_review_commit", lambda *_a, **_kw: "abc1234")
+    monkeypatch.setattr(
+        "sandbox_executor.flow.review.loop_finalize._resolve_review_commit", lambda *_a, **_kw: "abc1234"
+    )
     monkeypatch.setattr(
         "sandbox_executor.review_target.verify_review_diff", lambda *_a, **_kw: (DiffVerdict.VERIFIED, "1 path")
     )
@@ -344,7 +346,7 @@ def _install_baseline_seams(monkeypatch: pytest.MonkeyPatch, target_conclusion: 
         "sandbox_executor.flow.review.ci_noise_rerun.gh_detail_lookup", lambda r, p: lambda c: dict(detail)
     )
     monkeypatch.setattr(
-        "sandbox_executor.flow.review.loop.gh_timing_seams",
+        "sandbox_executor.flow.review.loop_resolver_step.gh_timing_seams",
         lambda r, p: (lambda check: dict(detail), lambda check: []),
     )
     monkeypatch.setattr("sandbox_executor.flow.review.ci_noise_rerun.BaselineSeams", lambda proxy_env: seams)

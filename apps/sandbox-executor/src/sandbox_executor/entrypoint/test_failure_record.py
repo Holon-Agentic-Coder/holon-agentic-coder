@@ -54,10 +54,6 @@ def failing_ids_from_output(output: str) -> tuple[str, ...]:
     return tuple(sorted(set(failed_test_ids(output))))[:MAX_RECORDED_IDS]
 
 
-def _summary_line(lines: list[str], test_id: str) -> str:
-    return next((line for line in lines if test_id in line and ("FAILED" in line or "ERROR" in line)), "")
-
-
 def _traceback_section(lines: list[str], test_id: str) -> list[str]:
     test_name = test_id.rsplit("::", 1)[-1]
     start = next(
@@ -78,7 +74,8 @@ def excerpts_by_test(output: str, ids: tuple[str, ...]) -> dict[str, str]:
     lines = _ANSI.sub("", output).splitlines()
     excerpts: dict[str, str] = {}
     for test_id in ids:
-        parts = [_summary_line(lines, test_id), *_traceback_section(lines, test_id)]
+        summary_line = next((line for line in lines if test_id in line and ("FAILED" in line or "ERROR" in line)), "")
+        parts = [summary_line, *_traceback_section(lines, test_id)]
         text = "\n".join(part for part in parts if part).strip()
         excerpts[test_id] = redact_agent_secrets(text)[:EXCERPT_CHARS_PER_TEST]
     return excerpts

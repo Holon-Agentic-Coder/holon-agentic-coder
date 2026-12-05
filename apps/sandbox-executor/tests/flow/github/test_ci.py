@@ -99,7 +99,7 @@ class TestUnmeasuredTestsStopEarly:
             _verified_diff(),
         ):
             mp.setattr("shutil.which", lambda *_a, **_k: gh)
-            mp.setattr("sandbox_executor.flow.review.loop._resolve_review_commit", lambda *_a, **_k: "abc123")
+            mp.setattr("sandbox_executor.flow.review.loop_finalize._resolve_review_commit", lambda *_a, **_k: "abc123")
             mp.setattr("sandbox_executor.flow.review.local_tests._ReviewLocalTests._head", lambda _self: "stage3-head")
             res = run_review_loop(ctx, auto_pr=False, max_iterations=25, github=github, **kwargs)
         return res, github, sleeps
@@ -280,8 +280,8 @@ class TestUnmeasuredTestsStopEarly:
             mp.setattr(
                 "sandbox_executor.flow.stage_conflicts.check_pr_mergeability", lambda *_a, **_k: {"is_dirty": False}
             )
-            mp.setattr("sandbox_executor.flow.review.loop._resolve_review_commit", lambda *_a, **_k: "abc123")
-            mp.setattr("sandbox_executor.flow.review.loop._wait_for_ci_registration", record_wait)
+            mp.setattr("sandbox_executor.flow.review.loop_finalize._resolve_review_commit", lambda *_a, **_k: "abc123")
+            mp.setattr("sandbox_executor.flow.review.loop_runtime._wait_for_ci_registration", record_wait)
             res = run_review_stage(ctx)
 
         assert "open_or_update" not in github.methods()
@@ -334,8 +334,8 @@ class TestUnmeasuredTestsStopEarly:
             mp.setattr(
                 "sandbox_executor.flow.stage_conflicts.check_pr_mergeability", lambda *_a, **_k: {"is_dirty": False}
             )
-            mp.setattr("sandbox_executor.flow.review.loop._resolve_review_commit", lambda *_a, **_k: "abc123")
-            mp.setattr("sandbox_executor.flow.review.loop._wait_for_ci_registration", lambda *_a, **_k: None)
+            mp.setattr("sandbox_executor.flow.review.loop_finalize._resolve_review_commit", lambda *_a, **_k: "abc123")
+            mp.setattr("sandbox_executor.flow.review.loop_runtime._wait_for_ci_registration", lambda *_a, **_k: None)
             res = call(ctx)
         assert "open_or_update" not in github.methods()
         assert "post_review" not in github.methods()

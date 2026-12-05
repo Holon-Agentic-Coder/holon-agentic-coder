@@ -244,6 +244,15 @@ def test_prompt_contract_forbids_writes_beyond_the_report(tmp_path: Path, rule: 
     assert rule in prompt
 
 
+def test_prompt_contract_leaves_ci_to_the_engine_gate(tmp_path: Path) -> None:
+    prompt = build_reviewer_prompt("Review {target}.", make_request(tmp_path), "R/report.md")
+    assert (
+        "Never run, watch or wait on `gh pr checks`, a CI run or the full test suite to decide your vote, never "
+        "activate a CI role, and raise no finding only because CI is pending, red or unmeasured; the flow engine "
+        "gates CI after the reviewers return."
+    ) in prompt
+
+
 def test_prompt_appends_diff_and_description_when_the_template_lacks_them(tmp_path: Path) -> None:
     prompt = build_reviewer_prompt("Review {target}.", make_request(tmp_path), "R/report.md")
     assert prompt.startswith("Review abc1234.")

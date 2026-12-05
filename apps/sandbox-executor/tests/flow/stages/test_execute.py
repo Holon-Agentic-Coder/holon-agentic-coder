@@ -619,3 +619,24 @@ class TestStage3FromStagePlanRefresh:
         assert ctx.stage_results["execute"].status == StageStatus.FAILED
         assert _git(repo, "rev-parse", f"origin/{PLAN}") == old_plan_tip
         assert subprocess.run(["git", "rev-parse", "-q", "--verify", "MERGE_HEAD"], cwd=repo).returncode != 0
+
+
+UNKNOWN_MODEL_SUMMARY = "Plan execution failed with exit code 1 (unknown model)"
+
+
+def test_unknown_model_failure_retries_stage3_on_the_next_rung(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr("sandbox_executor.runners.antigravity._DISCOVERY_CACHE", [()])
+    context = stage3_context(tmp_path, agent="antigravity-agent", model="gemini-4-carbon")
+    unknown_row = summary_row(
+        "failure", summary=UNKNOWN_MODEL_SUMMARY, agent="antigravity-agent", model="gemini-4-carbon"
+    )
+    result, mocks = run_stage3(context, _read_ledger_rows={"side_effect": [[unknown_row], [summary_row()]]})
+
+    assert result.status == StageStatus.SUCCESS, result.error
+    assert [call.args[2][2] for call in mocks["_dispatch_role"].call_args_list] == [
+        "gemini-4-carbon",
+        "gemini-4-hydrogen",
+    ]
+    [step_down] = result.payload["model_step_downs"]
+    assert (step_down["exhausted_model"], step_down["replacement_model"]) == ("gemini-4-carbon", "gemini-4-hydrogen")

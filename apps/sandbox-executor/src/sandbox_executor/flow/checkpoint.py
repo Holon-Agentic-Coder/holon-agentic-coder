@@ -10,10 +10,12 @@ from sandbox_executor.agent_defaults import LEGACY_DEFAULT_AGENT, LEGACY_DEFAULT
 from sandbox_executor.flow.checkpoint_discovery import _checkpoint_names
 from sandbox_executor.flow.checkpoint_store import CheckpointStore, FileCheckpointStore
 from sandbox_executor.flow.constants import CURRENT_CONTEXT_SCHEMA_VERSION
-from sandbox_executor.flow.context import FlowContext, FlowStage, StageStatus
+from sandbox_executor.flow.context import FlowContext, FlowStage, StageResult, StageStatus
 from sandbox_executor.flow.stage_status import REVIEW_BOUNDARY_STATUSES
+from sandbox_executor.quota_park import PARKED_QUOTA, PAYLOAD_KEY
 
 CURRENT_CHECKPOINT_SCHEMA_VERSION: int = 1
+_PARKED_FIELDS = ("status", "resume_after", "reset_at", "stage")
 
 
 MigrationTransform = Callable[[dict[str, Any]], dict[str, Any]]
@@ -84,6 +86,21 @@ def migrate_checkpoint_data(
     return current_data
 
 
+def _stage_resolved(result: StageResult) -> bool:
+    return result.status == StageStatus.SUCCESS or result.status in REVIEW_BOUNDARY_STATUSES
+
+
+def _unresolved_quota_park(stage_results: dict[str, StageResult]) -> dict[str, Any] | None:
+    records = [
+        record
+        for result in stage_results.values()
+        if not _stage_resolved(result)
+        and isinstance(record := (result.payload or {}).get(PAYLOAD_KEY), dict)
+        and record.get("status") == PARKED_QUOTA
+    ]
+    return max(records, key=lambda record: str(record.get("recorded_at") or ""), default=None)
+
+
 @dataclass
 class FlowCheckpoint:
     intent_slug: str
@@ -104,6 +121,9 @@ class FlowCheckpoint:
         }
         if self.context.admission is not None:
             data["admission"] = self.context.admission
+        # why: derived on every save and never read back, so a resumed stage that succeeds clears the parked fields
+        if parked := _unresolved_quota_park(self.context.stage_results):
+            data.update({key: parked.get(key) for key in _PARKED_FIELDS})
         return data
 
     @classmethod
@@ -160,11 +180,7 @@ class FlowCheckpoint:
 
 def save_checkpoint(context: FlowContext, filepath: str | None = None) -> str:
     slug, _ = _checkpoint_names(context.intent_data)
-    completed = [
-        stage_name
-        for stage_name, res in context.stage_results.items()
-        if res.status == StageStatus.SUCCESS or res.status in REVIEW_BOUNDARY_STATUSES
-    ]
+    completed = [stage_name for stage_name, res in context.stage_results.items() if _stage_resolved(res)]
     current = FlowStage.COMPLETED if len(completed) >= 5 else FlowStage.INTENT
     for candidate in [FlowStage.INTENT, FlowStage.PLAN, FlowStage.EXECUTE, FlowStage.REVIEW, FlowStage.CALIBRATE]:
         if candidate.value not in completed:

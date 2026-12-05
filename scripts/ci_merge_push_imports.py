@@ -1,11 +1,4 @@
-"""The import scan of the merge-push route: which modules a changed file imports, and which changed files relate.
-
-``scripts.ci_merge_push_gate`` pairs every pull-request file with every base-side file under its related roots; a pair
-relates when one file imports a module of the other (a dotted prefix counts) or is its ``test_<stem>.py``. Content comes
-from the local checkout when its blob id matches, else from at most ``MAX_BLOB_READS`` blob reads. Standard library
-only and Python 3.9 syntax, so it runs on the runner's own ``python3``.
-"""
-
+# why: standard library only and Python 3.9 syntax, so the gate runs on the runner's own python3.
 from __future__ import annotations
 
 import ast
@@ -17,11 +10,12 @@ from dataclasses import dataclass
 
 from scripts.ci_bookkeeping_api import GateClient, blob_bytes
 
+# why: a local file whose blob id matches saves an API read, so only the rest count against this budget.
 MAX_BLOB_READS = 40
 
 
+# why: src, scripts and tests files are imported by different paths, so a change matches every name it is importable by.
 def module_names(path: str) -> tuple[str, ...]:
-    """Return the names ``path`` imports as: after ``src``, from ``scripts`` or ``tests``, bare; ``__init__`` too."""
     parts = path[: -len(".py")].split("/") if path.endswith(".py") else path.split("/")
     if parts[-1:] == ["__init__"]:
         parts = parts[:-1]
@@ -35,7 +29,6 @@ def module_names(path: str) -> tuple[str, ...]:
 
 
 def _from_modules(node: ast.ImportFrom, packages: Sequence[str]) -> list[str]:
-    """Return the absolute module names of a ``from`` import; a relative one resolves against each package."""
     if node.level == 0:
         return [node.module or ""]
     resolved = []
@@ -48,7 +41,6 @@ def _from_modules(node: ast.ImportFrom, packages: Sequence[str]) -> list[str]:
 
 
 def imports_of(path: str, source: bytes) -> frozenset[str] | None:
-    """Return the dotted names a file imports (``from a import b`` gives ``a`` and ``a.b``); ``None`` if unparsable."""
     try:
         syntax = ast.parse(source)
     except (SyntaxError, ValueError):
@@ -67,12 +59,10 @@ def imports_of(path: str, source: bytes) -> frozenset[str] | None:
 
 
 def _imports_any(imports: Iterable[str], names: Sequence[str]) -> bool:
-    """Return true when an import equals a module name or one is a dotted prefix of the other."""
     return any(i == n or n.startswith(f"{i}.") or i.startswith(f"{n}.") for i in imports for n in names)
 
 
 def is_test_pair(first: str, second: str) -> bool:
-    """Return true when one file is ``test_<stem>.py`` and the other ``<stem>.py``."""
     first_name, second_name = posixpath.basename(first), posixpath.basename(second)
     return first_name == f"test_{second_name}" or second_name == f"test_{first_name}"
 
@@ -80,7 +70,6 @@ def is_test_pair(first: str, second: str) -> bool:
 def related_pair(
     pr: Sequence[str], base: Sequence[str], imports: Mapping[str, frozenset[str]]
 ) -> tuple[str, str] | None:
-    """Return the first pull-request and base-side file that import or test each other, in either direction."""
     for pr_path in pr:
         for base_path in base:
             if (
@@ -94,13 +83,10 @@ def related_pair(
 
 @dataclass
 class BlobReader:
-    """Read content from the local checkout when its blob id matches, else from at most ``MAX_BLOB_READS`` reads."""
-
     client: GateClient
     reads: int = 0
 
     def source(self, path: str, sha: str) -> bytes | None:
-        """Return the content of blob ``sha`` at ``path``; ``None`` once the blob-read budget is spent."""
         if os.path.isfile(path):
             with open(path, "rb") as handle:
                 data = handle.read()

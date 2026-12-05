@@ -101,7 +101,9 @@ class _LoopStubs:
             mp = stack.enter_context(pytest.MonkeyPatch.context())
             mp.setattr("shutil.which", lambda *_a, **_kw: None)
             mp.setattr("sandbox_executor.flow.review.loop.GitHubAdapter", lambda *_a, **_kw: self.github)
-            mp.setattr("sandbox_executor.flow.review.loop._resolve_review_commit", lambda *_a, **_kw: "abc1234")
+            mp.setattr(
+                "sandbox_executor.flow.review.loop_finalize._resolve_review_commit", lambda *_a, **_kw: "abc1234"
+            )
             mp.setattr(
                 "sandbox_executor.review_target.verify_review_diff",
                 lambda *_a, **_kw: (DiffVerdict.VERIFIED, "1 path"),
@@ -153,7 +155,7 @@ def _green_loop_patches(verdict=None, post=None, which=None, ci=None):
         mp.setattr("sandbox_executor.review_target.verify_review_diff", verify)
         mp.setattr("shutil.which", lambda *_a, **_kw: which)
         mp.setattr("sandbox_executor.flow.review.loop.GitHubAdapter", lambda *_a, **_kw: github)
-        mp.setattr("sandbox_executor.flow.review.loop._resolve_review_commit", lambda *_a, **_kw: "abc123")
+        mp.setattr("sandbox_executor.flow.review.loop_finalize._resolve_review_commit", lambda *_a, **_kw: "abc123")
     except Exception:
         stack.close()
         raise

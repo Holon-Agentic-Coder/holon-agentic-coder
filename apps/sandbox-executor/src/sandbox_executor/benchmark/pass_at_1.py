@@ -11,6 +11,10 @@ METRIC_NAME = "held_out_pass_at_1"
 REPORT_SCHEMA_VERSION = 1
 COMMIT_SHA_PATTERN = re.compile(r"^[0-9a-f]{7,40}$")
 PASS_AT_1_PRECISION = 6
+REGRESSION = "regression"
+OPEN_DEFECT = "open_defect"
+TASK_KINDS = (REGRESSION, OPEN_DEFECT)
+DIFFICULTY_TIERS = ("easy", "medium", "hard")
 
 
 @dataclass(frozen=True, slots=True)
@@ -18,6 +22,10 @@ class BenchmarkTask:
     task_id: str
     prompt: str
     expected: str
+    provenance: str = ""
+    difficulty: str = "easy"
+    domain: str = ""
+    kind: str = REGRESSION
 
 
 @dataclass(frozen=True, slots=True)
@@ -39,6 +47,7 @@ class PassAtOneReport:
 
 
 Evaluator = Callable[[BenchmarkTask], bool]
+TaskHandler = Callable[[BenchmarkTask], str]
 Clock = Callable[[], datetime]
 
 

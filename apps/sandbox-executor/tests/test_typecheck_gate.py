@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from mypy import api
 
 from tests.test_ci_bookkeeping_wiring import GUARD, Step, steps_of
 
@@ -16,6 +17,7 @@ TYPECHECK_STEP = "Type check with mypy"
 INSTALL_STEP = "Install dependencies"
 RUFF_STEP = "Lint with Ruff"
 BASELINE_CAP = 55
+ACL_PROBE_MODULE = "sandbox_executor.git_flow"
 
 
 def pyproject() -> dict[str, Any]:
@@ -101,3 +103,21 @@ def test_module_exists_resolves_packages_and_rejects_missing_names() -> None:
     assert module_exists("sandbox_executor.flow")
     assert module_exists("sandbox_executor.flow.pipeline")
     assert not module_exists("sandbox_executor.no_such_module")
+
+
+@pytest.mark.parametrize("platform", ["darwin", "linux"])
+def test_git_flow_type_checks_on_every_developer_platform(
+    platform: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # why: mypy_path in pyproject.toml resolves against the cwd, so mypy cannot find the module from elsewhere
+    monkeypatch.chdir(REPO_ROOT)
+    cache_dir = tmp_path / "mypy-cache"
+    report, _, exit_status = api.run(
+        ["--config-file", str(PYPROJECT), "--platform", platform, "--cache-dir", str(cache_dir), "-m", ACL_PROBE_MODULE]
+    )
+    assert exit_status == 0, report
+    assert not [line for line in report.splitlines() if "error:" in line]
+
+
+def test_git_flow_is_never_silenced_by_the_baseline() -> None:
+    assert ACL_PROBE_MODULE not in ignored_modules()

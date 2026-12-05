@@ -142,16 +142,26 @@ def _run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, scenario: Scenario, ct
     ctx = ctx or _make_context(tmp_path, dispatcher=scenario.dispatch)
     _patch_host_loop(monkeypatch)
     monkeypatch.setattr("subprocess.run", _forbid_subprocess)
-    monkeypatch.setattr("sandbox_executor.flow.review.loop.probe_ci_checks", scenario.probe)
+    monkeypatch.setattr("sandbox_executor.flow.review.loop_runtime.probe_ci_checks", scenario.probe)
     monkeypatch.setattr("sandbox_executor.flow.review.resolver.push_commit", scenario.push)
     monkeypatch.setattr("sandbox_executor.flow.review.fixed_run_failures.gh_detail_lookup", scenario.detail_lookup)
     monkeypatch.setattr("sandbox_executor.flow.review.fixed_run_failures.gh_failed_log_lookup", scenario.log_lookup)
-    monkeypatch.setattr("sandbox_executor.flow.review.loop._commit_pending_ledger_rows", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(
+        "sandbox_executor.flow.review.loop_iteration._commit_pending_ledger_rows", lambda *_args, **_kwargs: None
+    )
+    monkeypatch.setattr(
+        "sandbox_executor.flow.review.loop_finalize._commit_pending_ledger_rows", lambda *_args, **_kwargs: None
+    )
     monkeypatch.setattr(
         "sandbox_executor.flow.review.sync_points.sync_review_head",
         lambda *_args, **_kwargs: SyncResult("unchanged", "", "", ""),
     )
-    monkeypatch.setattr("sandbox_executor.flow.review.loop.approval_fingerprint_of", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(
+        "sandbox_executor.flow.review.loop_iteration.approval_fingerprint_of", lambda *_args, **_kwargs: None
+    )
+    monkeypatch.setattr(
+        "sandbox_executor.flow.review.loop_finalize.approval_fingerprint_of", lambda *_args, **_kwargs: None
+    )
     monkeypatch.setattr(
         "sandbox_executor.flow.review.delta_review._decide_from_git",
         lambda *_args, **_kwargs: ReviewMode("full", "delta check stubbed"),

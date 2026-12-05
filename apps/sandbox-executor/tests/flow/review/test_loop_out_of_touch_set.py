@@ -1,0 +1,191 @@
+from __future__ import annotations
+
+import json
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+import pytest
+from sandbox_executor.flow import FlowContext, run_review_loop
+from sandbox_executor.flow.git_refs import _read_ledger_rows
+from sandbox_executor.flow.review import loop_resolver_step
+from sandbox_executor.flow.stages.touch_set_guard import _resolve_effective_touch_set
+from sandbox_executor.review_target import ReviewTarget
+
+from tests.flow.helpers import _git
+from tests.review_fakes import FakeEnsemble, objecting_reviewer, with_clean_peers
+from tests.review_flow_repo import flow_worktree_copy
+from tests.review_loop_stubs import EXEC_TARGET, _ensemble_ctx, _LoopStubs
+
+PLANS = "holon-knowledge/ledger/plans.jsonl"
+PLAN_ROW = {
+    "plan_id": "P-200-plan",
+    "intent_branch": "I-100-intent",
+    "plan_branch": "I-100-intent/P-200-plan/_",
+    "ledger_revision": 1,
+    "touch_set": [{"path": "src/app.py"}],
+}
+NEEDS_TEST_FILE = "requires out-of-touch-set edit: `tests/test_app.py:12`, tests/test_app.py"
+IN_SCOPE = ["src/app.py", "tests/test_app.py (new)"]
+Resolver = Callable[..., dict[str, Any]]
+
+
+def _seed_plan_rows(work: Path, rows: list[dict[str, Any]]) -> None:
+    (work / PLANS).write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+    _git(work, "add", PLANS)
+    _git(work, "commit", "-q", "-m", "plan rows")
+    _git(work, "push", "-q", "origin", f"HEAD:refs/heads/{EXEC_TARGET}")
+    _git(work, "fetch", "-q", "origin")
+
+
+def _plan_rows_on_origin(work: Path) -> list[dict[str, Any]]:
+    return _read_ledger_rows(str(work), f"refs/remotes/origin/{EXEC_TARGET}", "plans.jsonl")
+
+
+def _disposition(finding: Any, disposition: str, evidence: str | None = None) -> dict[str, Any]:
+    return {
+        "id": finding.id,
+        "severity": finding.severity,
+        "path": finding.path,
+        "line": finding.line,
+        "summary": finding.summary,
+        "disposition": disposition,
+        "evidence": evidence,
+    }
+
+
+class _ScriptedResolver:
+    def __init__(self, ctx_box: list[FlowContext], work: Path, evidences: list[str | None]) -> None:
+        self.ctx_box, self.work, self.evidences = ctx_box, work, evidences
+        self.calls: list[dict[str, Any]] = []
+
+    def __call__(self, target, iteration, findings, action_ids, rejected_findings) -> dict[str, Any]:
+        touch_set = _resolve_effective_touch_set(self.ctx_box[0], head_ref=target.head_sha)
+        paths = [entry.path for entry in touch_set.entries] if touch_set else []
+        self.calls.append({"iteration": iteration, "ids": [f.id for f in findings], "touch_set": paths})
+        evidence = self.evidences[min(len(self.calls), len(self.evidences)) - 1]
+        if evidence is not None:
+            return {"dispositions": [_disposition(f, "open", evidence) for f in findings], "pushed": False}
+        (self.work / "tests").mkdir(exist_ok=True)
+        (self.work / "tests" / "test_app.py").write_text("def test_app():\n    assert True\n", encoding="utf-8")
+        _git(self.work, "add", "tests/test_app.py")
+        _git(self.work, "commit", "-q", "-m", "test the fix")
+        _git(self.work, "push", "-q", "origin", f"HEAD:refs/heads/{EXEC_TARGET}")
+        head = _git(self.work, "rev-parse", "HEAD")
+        return {"dispositions": [_disposition(f, "applied") for f in findings], "head_sha": head, "pushed": True}
+
+
+def _run_loop(
+    work: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    evidences: list[str | None],
+    scope: list[str],
+    max_iterations: int = 2,
+) -> tuple[dict[str, Any], FlowContext, _ScriptedResolver]:
+    def real_head(repo_dir: str, review_target: str) -> tuple[ReviewTarget, None]:
+        return ReviewTarget(review_target, review_target, _git(work, "rev-parse", "HEAD")), None
+
+    ctx = _ensemble_ctx(work, intent_data={"scope": scope})
+    resolver = _ScriptedResolver([ctx], work, evidences)
+    first_pass = with_clean_peers([objecting_reviewer(1)])
+    ensemble = FakeEnsemble(lambda size: first_pass if not ensemble.calls[1:] else with_clean_peers([]))
+    monkeypatch.setattr("sandbox_executor.flow.review.loop_iteration._resolve_reviewed_target", real_head)
+    with _LoopStubs():
+        res = run_review_loop(
+            ctx,
+            target=EXEC_TARGET,
+            max_iterations=max_iterations,
+            ensemble_size=3,
+            run_ensemble_fn=ensemble,
+            run_resolver_fn=resolver,
+        )
+    return res, ctx, resolver
+
+
+@pytest.fixture
+def work(tmp_path: Path, tmp_path_factory: pytest.TempPathFactory) -> Path:
+    _, worktree = flow_worktree_copy(tmp_path_factory, tmp_path)
+    _seed_plan_rows(worktree, [PLAN_ROW])
+    return worktree
+
+
+def _started_iterations(ctx: FlowContext) -> int:
+    return sum("Starting review iteration" in line for line in ctx.logs)
+
+
+def test_an_in_scope_out_of_touch_set_request_widens_and_re_dispatches_in_the_same_iteration(
+    work: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    res, ctx, resolver = _run_loop(work, monkeypatch, [NEEDS_TEST_FILE, None], IN_SCOPE, max_iterations=1)
+
+    assert [call["iteration"] for call in resolver.calls] == [1, 1]
+    assert resolver.calls[0]["touch_set"] == ["src/app.py"]
+    assert resolver.calls[1]["touch_set"] == ["src/app.py", "tests/test_app.py"]
+    correction = _plan_rows_on_origin(work)[-1]
+    assert correction["ledger_revision"] == 2 and correction["replan_for"] == "P-200-plan"
+    assert correction["touch_set"] == [{"path": "src/app.py"}, {"path": "tests/test_app.py"}]
+    assert [item["path"] for item in correction["scope_expansion"]] == ["tests/test_app.py"]
+    assert resolver.calls[0]["ids"][0] in correction["scope_expansion"][0]["reason"]
+    assert any("Widened the touch set with tests/test_app.py" in line for line in ctx.logs)
+    assert not res.get("blocked_on")
+    assert "tests/test_app.py" in _git(work, "show", "--name-only", "--format=", f"refs/remotes/origin/{EXEC_TARGET}")
+
+
+def test_an_out_of_scope_request_halts_at_once_with_a_resumable_checkpoint(
+    work: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    res, ctx, resolver = _run_loop(work, monkeypatch, [NEEDS_TEST_FILE], ["src/app.py"])
+
+    finding_id = resolver.calls[0]["ids"][0]
+    assert len(resolver.calls) == 1 and _started_iterations(ctx) == 1
+    blocked = res["blocked_on"]
+    assert blocked["paths"] == ["tests/test_app.py"] and blocked["finding_ids"] == [finding_id]
+    assert "tests/test_app.py" in blocked["reason"] and finding_id in blocked["reason"]
+    assert "outside the intent scope" in blocked["reason"]
+    assert ctx.review_state["blocked_on"]["reason"] == blocked["reason"]
+    assert ctx.review_state["blocked_on"]["paths"] == ["tests/test_app.py"]
+    assert ctx.review_state["blocked_on"]["finding_ids"] == [finding_id]
+    assert _plan_rows_on_origin(work) == [PLAN_ROW]
+
+
+def test_a_path_widened_before_halts_instead_of_widening_again(work: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    widened_before = {
+        **PLAN_ROW,
+        "ledger_revision": 2,
+        "scope_expansion": [{"path": "tests/test_app.py", "reason": "finding R0-F1"}],
+    }
+    _seed_plan_rows(work, [PLAN_ROW, widened_before])
+
+    res, ctx, resolver = _run_loop(work, monkeypatch, [NEEDS_TEST_FILE], IN_SCOPE)
+
+    assert len(resolver.calls) == 1 and _started_iterations(ctx) == 1
+    assert "widening already tried for tests/test_app.py" in res["blocked_on"]["reason"]
+    assert len(_plan_rows_on_origin(work)) == 2
+
+
+def test_a_second_request_after_widening_halts_with_one_correction_row(
+    work: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    res, ctx, resolver = _run_loop(work, monkeypatch, [NEEDS_TEST_FILE, NEEDS_TEST_FILE], IN_SCOPE)
+
+    assert [call["iteration"] for call in resolver.calls] == [1, 1] and _started_iterations(ctx) == 1
+    assert "already widened in this iteration" in res["blocked_on"]["reason"]
+    assert len(_plan_rows_on_origin(work)) == 2
+
+
+def test_a_failed_correction_row_write_halts_naming_the_paths(work: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(loop_resolver_step, "_append_ledger_row", lambda *_args: "push rejected")
+
+    res, ctx, resolver = _run_loop(work, monkeypatch, [NEEDS_TEST_FILE], IN_SCOPE)
+
+    assert len(resolver.calls) == 1 and _started_iterations(ctx) == 1
+    assert "tests/test_app.py" in res["blocked_on"]["reason"]
+    assert "push rejected" in res["blocked_on"]["reason"]
+
+
+def test_an_open_disposition_without_the_marker_keeps_re_reviewing(work: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    res, ctx, resolver = _run_loop(work, monkeypatch, ["could not reproduce the failure"], IN_SCOPE)
+
+    assert [call["iteration"] for call in resolver.calls] == [1, 2] and _started_iterations(ctx) == 2
+    assert not res.get("blocked_on") and "blocked_on" not in ctx.review_state
+    assert _plan_rows_on_origin(work) == [PLAN_ROW]

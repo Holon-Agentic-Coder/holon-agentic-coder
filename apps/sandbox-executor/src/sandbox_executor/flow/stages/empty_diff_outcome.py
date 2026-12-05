@@ -8,6 +8,7 @@ from sandbox_executor.flow.git_refs import _append_superseding_execution_row
 from sandbox_executor.flow.partial_head import FAILED_EXECUTION_STATUSES
 from sandbox_executor.flow.stages.touch_set_guard import superseding_failure_row
 from sandbox_executor.git import EMPTY_DIFF_FAILURE_REASON, EMPTY_DIFF_STATUS, empty_diff_summary
+from sandbox_executor.preflight_model_error import is_unknown_model_summary
 
 
 def empty_diff_failure(
@@ -30,9 +31,18 @@ def empty_diff_failure(
         context,
         FlowStage.EXECUTE,
         start_time,
-        f"Execute stage failed: {guard_summary}; {outcome}; no PR will be created or updated.",
+        f"Execute stage failed: {_failure_lead(context, summary_row, guard_summary)}; {outcome}; "
+        "no PR will be created or updated.",
         **guard_payload,
     )
+
+
+def _failure_lead(context: FlowContext, summary_row: dict[str, Any] | None, guard_summary: str) -> str:
+    if summary_row is None or not is_unknown_model_summary(summary_row.get("summary")):
+        return guard_summary
+    model = summary_row.get("model") or context.model
+    agent = summary_row.get("agent") or context.agent
+    return f"the runner did not recognise model '{model}' ({agent})"
 
 
 def _empty_diff_outcome(

@@ -124,13 +124,9 @@ def _settle_rerun(
         # why: a superseded warning already names the fresh report: one comment, not two
         if not superseded:
             post_refreshed(context, thread.pr_number, head, warning)
-    elif _found_current_report(check):
+    elif check.evaluated_sha and check.current_head:
         resolve_stale(context, thread.pr_number, check.evaluated_sha, warning)
     return result, None
-
-
-def _found_current_report(check: HeadMoveCheck) -> bool:
-    return bool(check.evaluated_sha and check.current_head)
 
 
 def _rerun_while_stale(

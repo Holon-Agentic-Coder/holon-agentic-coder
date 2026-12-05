@@ -13,7 +13,31 @@ from sandbox_executor.env_registry_model import (
     EnvironmentVariable,
 )
 
+CONTAINER_LAUNCH_REFUSED = "the launch fails before `docker run`, naming the variable and the value"
+
 RUNTIME_ENVIRONMENT_VARIABLES: tuple[EnvironmentVariable, ...] = (
+    EnvironmentVariable(
+        name="HOLON_CONTAINER_MEMORY_LIMIT",
+        area=Area.RUNNER_AND_AGENT,
+        purpose="Docker `--memory` limit of every role container.",
+        value_type="Docker memory size: a positive integer with an optional `b`, `k`, `m` or `g` suffix",
+        default="`3584m`",
+        when_unset="`3584m`",
+        when_invalid=CONTAINER_LAUNCH_REFUSED,
+        read_side="host",
+        since="`launcher/containers.py`",
+    ),
+    EnvironmentVariable(
+        name="HOLON_CONTAINER_XDIST_WORKERS",
+        area=Area.RUNNER_AND_AGENT,
+        purpose="pytest-xdist `-n auto` worker count of every role container, set as `PYTEST_XDIST_AUTO_NUM_WORKERS`.",
+        value_type="positive integer",
+        default="`4`",
+        when_unset="`4`",
+        when_invalid=CONTAINER_LAUNCH_REFUSED,
+        read_side="host",
+        since="`launcher/container_env.py`",
+    ),
     EnvironmentVariable(
         name="HOLON_CONTEXT_RESERVE_TOKENS",
         area=Area.RUNNER_AND_AGENT,

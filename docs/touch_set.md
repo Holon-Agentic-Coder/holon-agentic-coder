@@ -161,6 +161,25 @@ is refused, so every overlapping execution is on record (the execution branch in
 - `reason`: the refusal reason without a conflict (no touch set, discovery unavailable), otherwise `null`.
 - `recorded_by`: `"flow"`; `created_at`: an ISO 8601 UTC timestamp.
 
+## `--supersedes`
+
+A flow re-cut after a halted first attempt has a new root intent, so the first attempt's open pull request still counts
+as a flow in flight on the same files and Stage 3 refuses the re-cut. `holon flow --supersedes N` (repeatable) names the
+open flow pull requests the re-cut replaces. Stage 3 drops only those pull requests from the blockers; every other open
+pull request and every local flow (including a still-running local copy of the old attempt) is compared as before.
+Numbers are positive integers, stored in the checkpoint as `superseded_pull_requests`, added to on a resume (never
+removed) and inherited by child intents.
+
+Each admission check logs one line per exempted pull request:
+`Stage 3 admission: pull request #N is superseded by this flow (--supersedes); its overlap is ignored.` A named number
+that matches no open flow pull request is logged as
+`Stage 3 admission: --supersedes #N matches no open flow pull request; nothing exempted.` and neither admits nor refuses
+anything by itself; the line is not logged when discovery or the base listing failed. A refusal payload lists the
+exempted numbers under `superseded_pull_requests`.
+
+Unlike `--allow-overlap`, nothing is written to `executions.jsonl` or any other ledger. Closing the superseded pull
+request remains the operator's job.
+
 ## Enforcement after Stage 3
 
 When the executor succeeds with a non-empty diff, every changed non-metadata file must match some declared entry. Files

@@ -10,6 +10,7 @@ _TOKEN_KEY_GROUPS = (
     (
         "cached_tokens",
         "cache_read_input_tokens",
+        "cache_read_tokens",
         "cached_input_tokens",
         "cachedContentTokenCount",
         "cached_content_token_count",
@@ -70,7 +71,7 @@ def _sum_optional_ints(values: Iterable[int | None]) -> int | None:
     return sum(present) if present else None
 
 
-def _usage_from_mapping(mapping: Mapping[str, Any]) -> TokenUsage | None:
+def token_usage_from_mapping(mapping: Mapping[str, Any]) -> TokenUsage | None:
     vals = tuple(
         next((v for k in group if (v := _non_negative_int(mapping.get(k))) is not None), None)
         for group in _TOKEN_KEY_GROUPS
@@ -87,9 +88,9 @@ def _decode_json_usage(raw: str) -> TokenUsage | None:
         return None
     for key in _USAGE_CONTAINER_KEYS:
         nested = payload.get(key)
-        if isinstance(nested, Mapping) and (usage := _usage_from_mapping(nested)) is not None:
+        if isinstance(nested, Mapping) and (usage := token_usage_from_mapping(nested)) is not None:
             return usage
-    return _usage_from_mapping(payload)
+    return token_usage_from_mapping(payload)
 
 
 def _usage_from_line(line: str) -> TokenUsage | None:
@@ -106,7 +107,7 @@ def _usage_from_line(line: str) -> TokenUsage | None:
         for m in _TOKEN_KV_PATTERN.finditer(stripped)
         if m.group(2).isascii() and m.group(2).isdigit()
     }
-    return _usage_from_mapping(values) if values else None
+    return token_usage_from_mapping(values) if values else None
 
 
 def parse_token_usage(*texts: str) -> TokenUsage | None:

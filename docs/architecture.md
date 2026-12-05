@@ -510,7 +510,11 @@ split from the former single `flow.py` by moving code only. Three tests guard th
 | `flow/review/resolver.py`              | The resolver pass: filters adjudicated findings and records finding dispositions.                                |
 | `flow/review/head_test_evidence.py`    | Pure current-head test evidence selection (`resolver_evidence`, `ci_head`, `stage_3`, `review_local`).           |
 | `flow/review/proxy_env.py`             | `review_proxy_env`: the token-reduction proxy environment of Stage 4, resolved once for its adapter.             |
-| `flow/review/loop.py`                  | The review-resolve iteration loop and the engine's Stage 4 pass window.                                          |
+| `flow/review/loop.py`                  | The review loop's public entry points: `run_review_loop` and the engine's Stage 4 pass window.                   |
+| `flow/review/loop_runtime.py`          | The review loop's runtime types, consensus metadata and CI seam builders.                                        |
+| `flow/review/loop_iteration.py`        | Target and PR preparation and the per-iteration review, CI inspection and ledger steps.                          |
+| `flow/review/loop_resolver_step.py`    | The resolver findings of one iteration and the resolver turn.                                                    |
+| `flow/review/loop_finalize.py`         | Terminal consensus posting, the final ledger rows and the review loop result.                                    |
 | `flow/review/cli.py`                   | The `holon review-loop` CLI entry and the review loop summary helpers.                                           |
 | `flow/stages/intent.py`                | Stage 1 (`IntentStage`): dispatches the intent creator and verifies its branch.                                  |
 | `flow/stages/stage_support.py`         | Steps Stages 1 and 2 share: the knowledge consult, the success result and the intent payload file.               |

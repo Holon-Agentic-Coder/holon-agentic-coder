@@ -88,10 +88,10 @@ def _run_main_with_agent_diff(
         return _completed_process(0, "OK")
 
     work_dir.mkdir(parents=True, exist_ok=True)
-    monkeypatch.setattr("sandbox_executor.entrypoint.executor.run_cmd", fake_run_cmd)
-    monkeypatch.setattr("sandbox_executor.entrypoint.executor.get_runner", lambda *_args, **_kwargs: runner)
+    monkeypatch.setattr("sandbox_executor.entrypoint.executor.seams.run_cmd", fake_run_cmd)
+    monkeypatch.setattr("sandbox_executor.entrypoint.executor.seams.get_runner", lambda *_args, **_kwargs: runner)
     monkeypatch.setattr(
-        "sandbox_executor.entrypoint.executor.validate_mounted_workspace",
+        "sandbox_executor.entrypoint.executor.seams.validate_mounted_workspace",
         lambda *_args: tip_stdout.strip(),
     )
     monkeypatch.setenv("HOLON_TARGET_WORKTREE", str(work_dir))
@@ -137,7 +137,7 @@ def test_main_source_change_still_succeeds_and_stages_everything(
 def test_main_records_measured_test_fields_on_success_only(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     fields = {"test_pass_rate": 0.8, "tests_passed": 8, "tests_failed": 2, "tests_errored": 0, "test_exit_code": 1}
     monkeypatch.setattr(
-        "sandbox_executor.entrypoint.executor.measure_executor_tests",
+        "sandbox_executor.entrypoint.executor.seams.measure_executor_tests",
         lambda _dir, _repo, status, **_kw: fields if status == "success" else {},
     )
     ok, _ = _run_main_with_agent_diff(monkeypatch, tmp_path / "ok", "src/app.py\0")
@@ -184,11 +184,12 @@ def _run_over_budget_main(
         return result
 
     monkeypatch.setenv("HOLON_TARGET_WORKTREE", str(tmp_path))
-    monkeypatch.setattr("sandbox_executor.entrypoint.executor.run_cmd", fake_run_cmd)
-    monkeypatch.setattr("sandbox_executor.entrypoint.executor.get_runner", lambda *_args, **_kwargs: runner)
-    monkeypatch.setattr("sandbox_executor.entrypoint.executor.validate_mounted_workspace", _validate_stub)
+    monkeypatch.setattr("sandbox_executor.entrypoint.executor.seams.run_cmd", fake_run_cmd)
+    monkeypatch.setattr("sandbox_executor.entrypoint.executor.seams.get_runner", lambda *_args, **_kwargs: runner)
+    monkeypatch.setattr("sandbox_executor.entrypoint.executor.seams.validate_mounted_workspace", _validate_stub)
     monkeypatch.setattr(
-        "sandbox_executor.entrypoint.executor.sync_and_reconcile_pre_push", lambda *_args, **_kwargs: sync_result
+        "sandbox_executor.entrypoint.executor.pre_push.sync_and_reconcile_pre_push",
+        lambda *_args, **_kwargs: sync_result,
     )
     monkeypatch.setattr(sys, "argv", ["executor.py", "I-456/P-123/_", "antigravity-agent", "gemini-3.5-flash"])
 
@@ -320,9 +321,10 @@ def test_main_over_budget_commits_locally_exits_with_the_refusal_code_and_never_
     origin_refs = _git(origin, "for-each-ref", "--format=%(refname)").stdout
 
     monkeypatch.setenv("HOLON_TARGET_WORKTREE", str(workspace))
-    monkeypatch.setattr("sandbox_executor.entrypoint.executor.get_runner", lambda *_args, **_kwargs: runner)
+    monkeypatch.setattr("sandbox_executor.entrypoint.executor.seams.get_runner", lambda *_args, **_kwargs: runner)
     monkeypatch.setattr(
-        "sandbox_executor.entrypoint.executor.sync_and_reconcile_pre_push", lambda *_args, **_kwargs: (True, "ok")
+        "sandbox_executor.entrypoint.executor.pre_push.sync_and_reconcile_pre_push",
+        lambda *_args, **_kwargs: (True, "ok"),
     )
     monkeypatch.setattr(sys, "argv", ["executor.py", plan_branch, "antigravity-agent", "gemini-3.5-flash"])
 
@@ -527,9 +529,31 @@ def test_quota_failure_summary_without_reset_names_bare_quota() -> None:
         (TurnResult(returncode=1, stderr="Invalid API key · Please run /login"), "exit code 1"),
         (TurnResult(returncode=2, stderr="Traceback: something broke"), "exit code 2"),
         (TurnResult(returncode=3), "exit code 3"),
+        (TurnResult(returncode=1, stdout="fixed the invalid model check\ntests failed"), "exit code 1"),
+        (TurnResult(returncode=1, stderr="error: unknown model in config fixture"), "exit code 1"),
     ],
 )
 def test_non_quota_failure_summary_is_unchanged(turn: TurnResult, expected: str) -> None:
     status, summary, breach, reason = _classified_failure(turn)
     assert summary == f"Plan execution failed with {expected}"
     assert (status, breach, reason) == ("failure", None, "")
+
+
+AGY_UNKNOWN_MODEL = (
+    'invalid model selection (--model "gemini-4-argon" --effort ""): '
+    "model gemini-4-argon is not recognized as a known model"
+)
+
+
+@pytest.mark.parametrize(
+    "turn",
+    [
+        TurnResult(returncode=1, stderr=AGY_UNKNOWN_MODEL),
+        TurnResult(returncode=1, stdout=f"starting\n{AGY_UNKNOWN_MODEL}"),
+    ],
+)
+def test_unknown_model_failure_summary_names_the_unknown_model_cause(turn: TurnResult) -> None:
+    status, summary, breach, reason = _classified_failure(turn)
+    assert summary == "Plan execution failed with exit code 1 (unknown model)"
+    assert (status, breach, reason) == ("failure", None, "")
+    assert read_quota_stop(summary) is None

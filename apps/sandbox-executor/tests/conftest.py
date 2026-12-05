@@ -11,6 +11,7 @@ import pytest
 from sandbox_executor import config_env, github_token
 from sandbox_executor.agent_defaults import detected_harness_markers
 from sandbox_executor.entrypoint import resolver_test_failure
+from sandbox_executor.entrypoint.test_failure_classify import NOT_RUN
 from sandbox_executor.flow import process_reaper, run_lock
 from sandbox_executor.flow.admission import AdmissionDecision
 from sandbox_executor.flow.github import token_scopes
@@ -197,6 +198,7 @@ def fake_keychain(monkeypatch) -> fake_keychain_helper.FakeKeychain:
 @pytest.fixture(autouse=True)
 def no_resolver_failure_diagnosis(monkeypatch):
     monkeypatch.setattr(resolver_test_failure, "resolver_failure_loop", lambda _repo_dir: None)
+    monkeypatch.setattr(resolver_test_failure, "resolver_serial_rerun", lambda _repo_dir, _ids: NOT_RUN)
 
 
 @pytest.fixture(autouse=True)
@@ -445,7 +447,7 @@ def stub_stage3_admission(monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.fixture(autouse=True)
 def stub_executor_test_measurement(monkeypatch: pytest.MonkeyPatch) -> None:
     """Keep executor tests from running the real ``uv run task test``; a test that needs a measurement patches it."""
-    monkeypatch.setattr("sandbox_executor.entrypoint.executor.measure_executor_tests", lambda *_args, **_kw: {})
+    monkeypatch.setattr("sandbox_executor.entrypoint.executor.seams.measure_executor_tests", lambda *_args, **_kw: {})
 
 
 @pytest.fixture(autouse=True)

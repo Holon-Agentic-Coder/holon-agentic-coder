@@ -6,6 +6,7 @@ from dataclasses import dataclass
 
 from sandbox_executor.entrypoint.review_verification import MISSING_TOOL_EXIT_CODE, MISSING_TOOL_MARKER
 
+# why: the same unpinned spec as the lint-md and lint-docs tasks, so the gate and CI agree on the Prettier release
 PRETTIER_COMMAND = ["npx", "prettier"]
 MISSING_FORMATTER_HINT = (
     "Markdown checks need Node with npx and a reachable Prettier (network access, or Prettier baked into the "

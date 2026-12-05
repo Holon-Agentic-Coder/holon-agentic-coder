@@ -36,6 +36,9 @@ _RELATIVE_RE = re.compile(
     re.IGNORECASE,
 )
 _ISO_RE = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?(?:Z|[+-]\d{2}:\d{2})?")
+# why: agy's individual quota is shared by every model of the runner, so a lower rung would hit the same limit.
+_ACCOUNT_WIDE_QUOTA_RE = re.compile(r"individual\s+quota\s+reached", re.IGNORECASE)
+ACCOUNT_WIDE_MARKER = "account-wide"
 _CLOCK_RE = re.compile(r"resets?\s+(?:at\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)?(?:\s*\(([A-Za-z_/]+)\))?", re.IGNORECASE)
 
 
@@ -53,6 +56,7 @@ class ReviewerFailure:
     excerpt: str = ""
     reset_at: datetime | None = None
     wait_seconds: float | None = None
+    account_wide: bool = False
 
 
 def redacted_excerpt(stderr: str, stdout: str, limit: int = EXCERPT_CHARS) -> str:
@@ -75,7 +79,8 @@ def classify_failure(result: TurnResult, now: datetime) -> ReviewerFailure:
     if status in _QUOTA_STATUSES:
         reset_at = parse_reset_time(excerpt, now)
         wait_seconds = (reset_at - now).total_seconds() if reset_at else None
-        return ReviewerFailure(FailureCause.QUOTA, excerpt, reset_at, wait_seconds)
+        account_wide = _ACCOUNT_WIDE_QUOTA_RE.search(excerpt) is not None
+        return ReviewerFailure(FailureCause.QUOTA, excerpt, reset_at, wait_seconds, account_wide)
     return ReviewerFailure(FailureCause.OTHER, excerpt)
 
 
@@ -137,10 +142,13 @@ def _clock_reset(text: str, now: datetime) -> datetime | None:
 
 
 def describe(failure: ReviewerFailure) -> str:
-    if failure.cause is FailureCause.QUOTA and failure.reset_at is not None:
+    if failure.cause is not FailureCause.QUOTA:
+        return str(failure.cause)
+    quota = str(failure.cause)
+    if failure.reset_at is not None:
         reset_timestamp = failure.reset_at.astimezone(UTC).strftime(_UTC_RESET_TIMESTAMP_FORMAT)
-        return f"{failure.cause} (resets {reset_timestamp})"
-    return str(failure.cause)
+        quota = f"{quota} (resets {reset_timestamp})"
+    return f"{quota}: {ACCOUNT_WIDE_MARKER}" if failure.account_wide else quota
 
 
 def quota_wait_seconds(failure: ReviewerFailure, ceiling: float) -> float | None:

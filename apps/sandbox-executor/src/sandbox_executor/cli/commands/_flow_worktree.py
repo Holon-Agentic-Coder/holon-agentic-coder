@@ -4,10 +4,10 @@ import argparse
 import logging
 import os
 import re
-import sys
-from typing import Any
+from typing import Any, NoReturn
 
 from sandbox_executor import cli
+from sandbox_executor.exit_errors import CliRefusal
 from sandbox_executor.flow.run_lock import hold_flow_run_lock
 from sandbox_executor.git_flow import (
     checked_out_branch,
@@ -125,10 +125,10 @@ def _ensure_attached_worktree(
     args: argparse.Namespace,
     context: Any | None,
     intent_data: dict[str, Any],
-) -> bool:
+) -> None:
     target_worktree, from_checkpoint = _effective_flow_target(args, context)
     if is_working_tree(target_worktree):
-        return True
+        return
 
     resolved, provision_hint = target_worktree, ""
     if _should_provision(target_worktree, from_checkpoint, _extract_flow_slug(args, context, intent_data)):
@@ -145,10 +145,7 @@ def _ensure_attached_worktree(
     else:
         problem = target_worktree_problem(resolved, hint=provision_hint)
     if problem is not None:
-        print(f"Error: {problem}", file=sys.stderr)
-        sys.exit(1)
-        return False
-    return True
+        raise CliRefusal(f"Error: {problem}")
 
 
 def _refuse_default_branch_checkpoint(
@@ -156,7 +153,7 @@ def _refuse_default_branch_checkpoint(
     context: Any | None,
     intent_data: dict[str, Any],
     target_worktree: str,
-) -> bool:
+) -> NoReturn:
     base = normalise_base_branch(_flow_target_branch(intent_data, context))
     flow_worktree, _ = flow_worktree_layout(target_worktree, _extract_flow_slug(args, context, intent_data))
     problem = default_branch_worktree_problem(
@@ -170,47 +167,42 @@ def _refuse_default_branch_checkpoint(
             f"{problem} It does not exist yet: pass --target-worktree {os.path.abspath(target_worktree)} to "
             f"provision it from origin/{base} and resume there."
         )
-    print(f"Error: {problem}", file=sys.stderr)
-    sys.exit(1)
-    return False
+    raise CliRefusal(f"Error: {problem}")
 
 
 def ensure_flow_worktree(
     args: argparse.Namespace,
     context: Any | None,
     intent_data: dict[str, Any],
-) -> bool:
+) -> None:
     target_worktree, from_checkpoint = _effective_flow_target(args, context)
     hold_flow_run_lock(target_worktree, _extract_flow_slug(args, context, intent_data))
     if is_default_branch_worktree(target_worktree, _flow_target_branch(intent_data, context)):
         if from_checkpoint:
-            return _refuse_default_branch_checkpoint(args, context, intent_data, target_worktree)
-        return True
-    return _ensure_attached_worktree(args, context, intent_data)
+            _refuse_default_branch_checkpoint(args, context, intent_data, target_worktree)
+        return
+    _ensure_attached_worktree(args, context, intent_data)
 
 
 def redirect_default_branch_target(
     args: argparse.Namespace,
     context: Any | None,
     intent_data: dict[str, Any],
-) -> bool:
+) -> None:
     target_worktree, from_checkpoint = _effective_flow_target(args, context)
     base = normalise_base_branch(_flow_target_branch(intent_data, context))
     if from_checkpoint or not is_default_branch_worktree(target_worktree, base):
-        return True
+        return
     slug = _extract_flow_slug(args, context, intent_data)
     try:
         flow_worktree = ensure_flow_worktree_off_default(target_worktree, slug, base)
     except (RuntimeError, ValueError) as e:
-        print(
+        raise CliRefusal(
             f"Error: Target worktree '{os.path.abspath(target_worktree)}' has the base branch '{base}' checked out, "
             f"so the flow must run in a dedicated flow worktree, which could not be provisioned: "
             f"{cli.redact_cli_error(e)}. The flow never runs in the default-branch worktree; fix the flow worktree "
-            f"or pass --target-worktree <worktree on another branch>.",
-            file=sys.stderr,
-        )
-        sys.exit(1)
-        return False
+            f"or pass --target-worktree <worktree on another branch>."
+        ) from e
     logger.info(
         "Target worktree '%s' has the base branch '%s' checked out; it selects the repository and base branch only. "
         "Running the flow in '%s' (branch %s; a new flow branch starts from origin/%s).",
@@ -223,4 +215,3 @@ def redirect_default_branch_target(
     args.target_worktree = flow_worktree
     if context is not None:
         context.target_worktree = flow_worktree
-    return True

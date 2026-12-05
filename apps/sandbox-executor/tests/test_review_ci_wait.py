@@ -22,6 +22,7 @@ from sandbox_executor.flow.github.ci_wait import (
     wait_for_pending_ci,
 )
 from sandbox_executor.flow.review import loop as loop_module
+from sandbox_executor.flow.review import loop_finalize
 from sandbox_executor.flow.review.ci_outcome import NO_BLOCKER_RECORDED, describe_ci_outcome, gate_ci_flags
 from sandbox_executor.flow.stages import review as review_stage
 from sandbox_executor.review_target import DiffVerdict
@@ -135,7 +136,7 @@ def _run_loop(tmp_path: Path, monkeypatch, probes: list[dict], fake: FakeTime, p
     head_sha = kwargs.pop("head_sha", None)
     install_fake_reviewers(monkeypatch)
     monkeypatch.setattr(shutil, "which", lambda _cmd: None)
-    monkeypatch.setattr(loop_module, "_resolve_review_commit", lambda *_args, **_kwargs: "abc1234")
+    monkeypatch.setattr(loop_finalize, "_resolve_review_commit", lambda *_args, **_kwargs: "abc1234")
     monkeypatch.setattr(review_target, "verify_review_diff", lambda *_args, **_kwargs: (DiffVerdict.VERIFIED, "1 path"))
     return run_review_loop(
         _context(tmp_path, payload),

@@ -5,6 +5,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 import pytest
+from sandbox_executor.exit_errors import MissingAntigravitySessionError
 from sandbox_executor.flow import conflict_resolver_role, host_remote
 from sandbox_executor.flow.conflict_resolver_attempt import ARTEFACT_DIR
 from sandbox_executor.flow.conflict_resolver_role import conflict_code_resolver
@@ -240,7 +241,7 @@ class RaisingDispatcher(FakeDispatcher):
 @pytest.mark.parametrize(
     ("error", "reason"),
     [
-        (SystemExit(1), "dispatch failed: launcher aborted with exit code 1"),
+        (MissingAntigravitySessionError("Error: no session"), "dispatch failed: launcher aborted with exit code 1"),
         (RuntimeError("boom"), "dispatch failed: boom"),
     ],
 )

@@ -1,17 +1,24 @@
 import contextlib
 import logging
 import os
+import re
 import shutil
 import sys
 import tempfile
 from dataclasses import dataclass, field
 from typing import TypedDict, Unpack
 
+import sandbox_executor.launcher.container_env as container_env
+import sandbox_executor.launcher.env_files as env_files
+import sandbox_executor.launcher.messages as messages
+import sandbox_executor.launcher.mounts as mount_args
+import sandbox_executor.launcher.proxy_paths as proxy_paths
+import sandbox_executor.launcher.run_tracking as run_tracking
+import sandbox_executor.launcher.sidecar as sidecar
 from sandbox_executor import agent_runner, git_flow, local_llm
 from sandbox_executor.agent_runner import HOST_WORKTREE_ROLES, SANDBOX_WORKSPACE_MOUNT
 from sandbox_executor.budgets import ENV_REPLAN_FEEDBACK, ENV_REPLAN_FEEDBACK_FILE
-from sandbox_executor.launcher import container_env, env_files, messages, proxy_paths, run_tracking, sidecar
-from sandbox_executor.launcher import mounts as mount_args
+from sandbox_executor.env_resolve import env_value
 from sandbox_executor.redaction import redact_command
 
 _ENV_FILE_FLAG_INSERT_INDEX = 2
@@ -19,8 +26,11 @@ _INTENT_CONTAINER_PATH = "/tmp/intent.json"
 _REPLAN_FEEDBACK_CONTAINER_PATH = "/tmp/replan_feedback.txt"
 _RESULT_CONTAINER_PATH = "/tmp/review_result.json"
 _LOCAL_LLM_WARNING_ROLES = ("planner", "executor")
-# why: multi-turn antigravity-agent and pytest-xdist workers exceed 4 GiB and get OOM-killed (exit code -9).
-DEFAULT_MEMORY_LIMIT = "12g"
+# why: 12g per container over-committed the 31.4 GiB Docker VM and OOM-killed seven executors on 2026-12-05; 8 x 3.5 GiB
+# why: role containers + 8 x 256 MiB sidecars = 30 GiB fits only because pytest-xdist is capped at 4 workers (1.9 GiB).
+DEFAULT_MEMORY_LIMIT = "3584m"
+ENV_CONTAINER_MEMORY_LIMIT = "HOLON_CONTAINER_MEMORY_LIMIT"
+_DOCKER_MEMORY_SIZE = re.compile(r"[1-9][0-9]*[bkmg]?", re.IGNORECASE)
 DEFAULT_CPU_LIMIT = "2"
 # why: multi-turn antigravity-agent and pytest-xdist exceed 512 threads (RuntimeError: can't start new thread).
 DEFAULT_PIDS_LIMIT = 4096
@@ -38,6 +48,18 @@ class ContainerLaunchOptions(TypedDict, total=False):
     memory_limit: str
     cpu_limit: str
     pids_limit: int
+
+
+def container_memory_limit() -> str:
+    configured = (env_value(ENV_CONTAINER_MEMORY_LIMIT) or "").strip()
+    if not configured:
+        return DEFAULT_MEMORY_LIMIT
+    if not _DOCKER_MEMORY_SIZE.fullmatch(configured):
+        raise container_env.InvalidContainerSetting(
+            f"{ENV_CONTAINER_MEMORY_LIMIT}={configured!r} is not a Docker memory size "
+            "(a positive integer with an optional b, k, m or g suffix, for example 3584m or 4g)"
+        )
+    return configured
 
 
 class _LaunchAborted(Exception):
@@ -59,7 +81,7 @@ class ContainerLaunch:
     proxy_attach: bool = False
     target_worktree: str | None = None
     result_file: str | None = None
-    memory_limit: str = DEFAULT_MEMORY_LIMIT
+    memory_limit: str | None = None
     cpu_limit: str = DEFAULT_CPU_LIMIT
     pids_limit: int = DEFAULT_PIDS_LIMIT
     docker_cmd: list[str] = field(default_factory=list, init=False)
@@ -78,6 +100,7 @@ class ContainerLaunch:
             return 1
         try:
             self.workspace()
+            self.resource_limits()
         except _LaunchAborted as aborted:
             return aborted.exit_code
         # why: env-file, sidecar and agent dir exist once credentials start; every exit path must run teardown.
@@ -107,6 +130,14 @@ class ContainerLaunch:
             except RuntimeError as exc:
                 print(f"Error: {messages.redact_cli_error(exc)}", file=sys.stderr)
                 raise _LaunchAborted(1) from exc
+
+    def resource_limits(self) -> None:
+        try:
+            self.memory_limit = self.memory_limit or container_memory_limit()
+            container_env.xdist_auto_workers()
+        except container_env.InvalidContainerSetting as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            raise _LaunchAborted(1) from exc
 
     def _resource_limit_args(self) -> list[str]:
         return [

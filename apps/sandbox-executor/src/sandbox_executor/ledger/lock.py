@@ -56,10 +56,6 @@ class LedgerLock:
         self._fd: int | None = None
         self._locked: bool = False
 
-    @staticmethod
-    def _supports_posix_flock() -> bool:
-        return sys.platform != "win32" and fcntl is not None and hasattr(fcntl, "flock")
-
     def _close_file(self) -> None:
         if self._file is not None:
             self._file.close()
@@ -109,7 +105,7 @@ class LedgerLock:
 
         self._file = open(self.filepath, "a", encoding="utf-8")
 
-        if not self._supports_posix_flock():
+        if not (sys.platform != "win32" and fcntl is not None and hasattr(fcntl, "flock")):
             logger.warning(
                 "Advisory file locking (fcntl.flock) unavailable on platform %s; "
                 "falling back to uncoordinated append for %s",

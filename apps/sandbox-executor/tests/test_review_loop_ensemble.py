@@ -131,7 +131,9 @@ def test_approved_loop_never_merges(tmp_path, gh_write_guard, monkeypatch):
         "sandbox_executor.review_target.verify_review_diff", lambda *_a, **_kw: (DiffVerdict.VERIFIED, "ok")
     )
     monkeypatch.setattr("shutil.which", lambda _name: "/usr/bin/gh")
-    monkeypatch.setattr("sandbox_executor.flow.review.loop._resolve_review_commit", lambda *_a, **_kw: "abc123")
+    monkeypatch.setattr(
+        "sandbox_executor.flow.review.loop_finalize._resolve_review_commit", lambda *_a, **_kw: "abc123"
+    )
     monkeypatch.setattr("sandbox_executor.flow.github.adapter.subprocess.run", _recording_run)
     res = run_review_loop(_loop_ctx(tmp_path), target="feature/x", max_iterations=1)
 
@@ -156,9 +158,11 @@ def test_reviewed_commit_lookup_fetches_only_outside_a_mounted_container(
         "sandbox_executor.review_target.verify_review_diff", lambda *_a, **_kw: (DiffVerdict.VERIFIED, "ok")
     )
     monkeypatch.setattr("shutil.which", lambda _name: "/usr/bin/gh")
-    monkeypatch.setattr("sandbox_executor.flow.review.loop.workspace_mounted", lambda *_a, **_kw: mounted)
-    monkeypatch.setattr("sandbox_executor.flow.review.loop._resolve_reviewed_target", lambda *_a, **_kw: (None, None))
-    monkeypatch.setattr("sandbox_executor.flow.review.loop._resolve_review_commit", resolve)
+    monkeypatch.setattr("sandbox_executor.flow.review.loop_finalize.workspace_mounted", lambda *_a, **_kw: mounted)
+    monkeypatch.setattr(
+        "sandbox_executor.flow.review.loop_iteration._resolve_reviewed_target", lambda *_a, **_kw: (None, None)
+    )
+    monkeypatch.setattr("sandbox_executor.flow.review.loop_finalize._resolve_review_commit", resolve)
     monkeypatch.setattr(
         "sandbox_executor.flow.github.adapter.subprocess.run",
         lambda *_a, **_kw: SimpleNamespace(returncode=0, stdout=""),
@@ -214,7 +218,7 @@ def _cli(tmp_path: Path, ensemble, monkeypatch: pytest.MonkeyPatch, **stub_kwarg
         model="fake-model",
     )
     with _LoopStubs(**stub_kwargs), monkeypatch.context() as mp:
-        mp.setattr("sandbox_executor.flow.review.loop.run_ensemble", ensemble)
+        mp.setattr("sandbox_executor.flow.review.loop_iteration.run_ensemble", ensemble)
         return run_review_loop_cli(args)
 
 
@@ -252,10 +256,10 @@ def test_stage4_action_event_rewrite_propagates_instead_of_warning(tmp_path, mon
     def _raise_rewrite(*_args, **_kwargs):
         raise rewrite
 
-    monkeypatch.setattr("sandbox_executor.flow.review.loop.append_action_event", _raise_rewrite)
+    monkeypatch.setattr("sandbox_executor.flow.review.loop_finalize.append_action_event", _raise_rewrite)
     with (
         patch_lookup_sites(
-            "sandbox_executor.flow.review.loop._warn_ledger_failure",
+            "sandbox_executor.flow.review.loop_finalize._warn_ledger_failure",
             "sandbox_executor.flow.stages.calibrate._warn_ledger_failure",
         ) as warn,
         pytest.raises(LedgerRewriteError),
@@ -412,7 +416,7 @@ def test_host_run_dispatches_review_loop_container_when_unsandboxed(tmp_path, mo
 
     ctx = _ensemble_ctx(tmp_path, dispatcher=fake_dispatch)
     with _LoopStubs() as stubs, monkeypatch.context() as mp:
-        mp.setattr("sandbox_executor.flow.review.loop.run_ensemble", _forbid_host_reviewer)
+        mp.setattr("sandbox_executor.flow.review.loop_iteration.run_ensemble", _forbid_host_reviewer)
         res = run_review_loop(ctx, target=EXEC_TARGET, max_iterations=1)
 
     assert res["consensus"]["status"] == "approved"
@@ -432,7 +436,7 @@ def test_stage4_on_the_host_fails_closed_when_container_dispatch_fails(tmp_path,
     ctx = _ensemble_ctx(tmp_path, plan_branch="I-100-intent/P-200-plan/_", dispatcher=dispatcher)
     with _LoopStubs() as stubs, monkeypatch.context() as mp:
         mp.setattr("sandbox_executor.flow.stages.review.GitHubAdapter", lambda *_a, **_kw: stubs.github)
-        mp.setattr("sandbox_executor.flow.review.loop.run_ensemble", _forbid_host_reviewer)
+        mp.setattr("sandbox_executor.flow.review.loop_iteration.run_ensemble", _forbid_host_reviewer)
         mp.setattr("sandbox_executor.flow.stages.review._checkout_execution_branch", lambda *_a, **_kw: None)
         mp.setattr("sandbox_executor.flow.stages.review.at_stage_boundary", lambda *_a, **_kw: None)
         mp.setattr(
@@ -456,7 +460,7 @@ def test_stage4_threads_the_flow_ensemble_size_and_reports_reviewer_objections(t
     ensemble = FakeEnsemble(lambda size: [objecting_reviewer(i) for i in range(1, size + 1)])
     ctx = _ensemble_ctx(tmp_path, review_ensemble_size=2)
     with _LoopStubs(), monkeypatch.context() as mp:
-        mp.setattr("sandbox_executor.flow.review.loop.run_ensemble", ensemble)
+        mp.setattr("sandbox_executor.flow.review.loop_iteration.run_ensemble", ensemble)
         mp.setattr("sandbox_executor.flow.stages.review._checkout_execution_branch", lambda *_a, **_kw: None)
         mp.setattr("sandbox_executor.flow.stages.review.at_stage_boundary", lambda *_a, **_kw: None)
         result = run_review_stage(ctx)
@@ -475,7 +479,7 @@ def test_stage4_reports_an_incomplete_ensemble_rather_than_failed_tests(tmp_path
     ensemble = FakeEnsemble([clean_reviewer(1), failed_reviewer(2, "runner exited token=ghp_" + "a" * 36)])
     ctx = _ensemble_ctx(tmp_path, review_ensemble_size=2)
     with _LoopStubs(), monkeypatch.context() as mp:
-        mp.setattr("sandbox_executor.flow.review.loop.run_ensemble", ensemble)
+        mp.setattr("sandbox_executor.flow.review.loop_iteration.run_ensemble", ensemble)
         mp.setattr("sandbox_executor.flow.stages.review._checkout_execution_branch", lambda *_a, **_kw: None)
         mp.setattr("sandbox_executor.flow.stages.review.at_stage_boundary", lambda *_a, **_kw: None)
         result = run_review_stage(ctx)
@@ -491,7 +495,8 @@ def test_stage4_reports_an_incomplete_ensemble_rather_than_failed_tests(tmp_path
 
 def test_unresolvable_target_fails_closed_without_reviewers_or_post(tmp_path, monkeypatch):
     monkeypatch.setattr(
-        "sandbox_executor.flow.review.loop._resolve_reviewed_target", lambda repo, target: (None, "Could not resolve x")
+        "sandbox_executor.flow.review.loop_iteration._resolve_reviewed_target",
+        lambda repo, target: (None, "Could not resolve x"),
     )
     ensemble = _Recorder()
     res, post, _ = _loop(tmp_path, ensemble)

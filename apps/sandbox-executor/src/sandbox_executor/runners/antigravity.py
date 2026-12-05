@@ -7,7 +7,9 @@ import shutil
 import signal
 import subprocess
 import sys
+from typing import NoReturn
 
+from sandbox_executor.exit_errors import MissingAntigravitySessionError
 from sandbox_executor.runners.spec import VALID_EFFORT_LEVELS, ModelCapability, RunnerSpec, has_api_key
 
 _ANTIGRAVITY_CLI_CONTAINER_DIR = "/home/holon/.gemini/antigravity-cli"
@@ -47,18 +49,16 @@ def antigravity_session_mounts(source: str) -> list[str]:
     return mounts
 
 
-def _abort_missing_macos_antigravity_session(dedicated_session: str) -> None:
-    print(
+def _refuse_missing_macos_antigravity_session(dedicated_session: str) -> NoReturn:
+    raise MissingAntigravitySessionError(
         "Error: Missing Antigravity sandbox session directory on macOS.\n"
         f"The session directory '{dedicated_session}' does not exist.\n\n"
         "Please initialise the Antigravity session in an interactive TTY by running:\n\n"
         f"  mkdir -p {dedicated_session}\n"
         "  docker run -it "
         f"-v {dedicated_session}:/home/holon/.gemini/antigravity-cli:rw holon/agent-antigravity agy\n\n"
-        "After completing interactive authentication, rerun this command.",
-        file=sys.stderr,
+        "After completing interactive authentication, rerun this command."
     )
-    sys.exit(1)
 
 
 def _session_mounts(home: str) -> list[str]:
@@ -72,7 +72,7 @@ def _session_mounts(home: str) -> list[str]:
         return antigravity_session_mounts(dedicated_session)
 
     if sys.platform == "darwin" and not has_key:
-        _abort_missing_macos_antigravity_session(dedicated_session)
+        _refuse_missing_macos_antigravity_session(dedicated_session)
 
     host_agy_cli = os.path.join(home, ".gemini", "antigravity-cli")
     if os.path.exists(host_agy_cli):
@@ -228,6 +228,10 @@ def _discover_antigravity_models(spec: RunnerSpec) -> tuple[ModelCapability, ...
     return tuple(merged.values())
 
 
+def _reported_antigravity_model_bases(_spec: RunnerSpec) -> frozenset[str]:
+    return frozenset(capability.canonical_model for capability in _cached_discovered_models())
+
+
 def _gemini_capability(
     canonical_model: str,
     alias: str,
@@ -260,11 +264,12 @@ SPEC = RunnerSpec(
     ),
     model_normalizer=_coordinate_gemini_effort,
     model_discovery_hook=_discover_antigravity_models,
+    reported_models_hook=_reported_antigravity_model_bases,
     provider_api_key_env_vars=("AGY_USER_TOKEN", "GOOGLE_API_KEY", "GEMINI_API_KEY"),
     session_detection_paths=_SESSION_DETECTION_PATHS,
     harness_markers=(("AGY_", "prefix"), ("ANTIGRAVITY_", "prefix")),
     harness_marker_priority=50,
     non_marker_env_vars=frozenset({"AGY_USER_TOKEN", "GOOGLE_API_KEY"}),
     session_mounts_builder=_session_mounts,
-    quota_fallback_ladder=("gemini-4-neon", "gemini-4-argon", "gemini-4-hydrogen", "gemini-3.8-flash"),
+    quota_fallback_ladder=("gemini-4-neon", "gemini-4-carbon", "gemini-4-hydrogen"),
 )

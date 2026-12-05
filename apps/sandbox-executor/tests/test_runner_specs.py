@@ -571,6 +571,12 @@ def test_every_claude_ladder_rung_is_a_canonical_capability() -> None:
     assert set(CLAUDE_LADDER) <= canonical
 
 
+@pytest.fixture
+def agy_reports_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(antigravity_runner, "_DISCOVERY_CACHE", [()])
+
+
+@pytest.mark.usefixtures("agy_reports_nothing")
 def test_next_fallback_model_walks_the_ladder() -> None:
     assert next_fallback_model("claude-agent", "claude-fable-5-2") == "claude-opus-5-5"
     assert next_fallback_model("claude-agent", "opus") == "claude-sonnet-4-6"
@@ -601,6 +607,7 @@ def test_next_fallback_model_skips_unavailable_rungs() -> None:
     assert next_fallback_model("claude-agent", "claude-opus-5-5", is_available=lambda m: False) is None
 
 
+@pytest.mark.usefixtures("agy_reports_nothing")
 def test_next_fallback_model_stops_at_the_last_rung_and_off_ladder() -> None:
     assert next_fallback_model("claude-agent", "claude-haiku-4-5") is None
     assert next_fallback_model("antigravity-agent", "gemini-3.8-flash-medium") is None

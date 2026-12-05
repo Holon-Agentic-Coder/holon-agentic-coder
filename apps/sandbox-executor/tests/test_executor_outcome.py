@@ -529,6 +529,8 @@ def test_quota_failure_summary_without_reset_names_bare_quota() -> None:
         (TurnResult(returncode=1, stderr="Invalid API key · Please run /login"), "exit code 1"),
         (TurnResult(returncode=2, stderr="Traceback: something broke"), "exit code 2"),
         (TurnResult(returncode=3), "exit code 3"),
+        (TurnResult(returncode=1, stdout="fixed the invalid model check\ntests failed"), "exit code 1"),
+        (TurnResult(returncode=1, stderr="error: unknown model in config fixture"), "exit code 1"),
     ],
 )
 def test_non_quota_failure_summary_is_unchanged(turn: TurnResult, expected: str) -> None:

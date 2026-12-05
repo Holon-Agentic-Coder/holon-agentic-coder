@@ -64,9 +64,8 @@ def next_fallback_model(
     reported = reported_model_bases(runner)
 
     def _is_dispatchable(rung: str) -> bool:
-        # why: an empty set means discovery was unavailable, so the static ladder is trusted as-is.
-        is_reported = not reported or rung in reported
-        return is_reported and (is_available is None or is_available(rung))
+        discovery_unavailable = not reported
+        return (discovery_unavailable or rung in reported) and (is_available is None or is_available(rung))
 
     lower_rungs = ladder[ladder.index(current) + 1 :]
     return next((rung for rung in lower_rungs if _is_dispatchable(rung)), None)

@@ -16,6 +16,7 @@ from sandbox_executor.base_ci_gate import (
     is_github_origin,
 )
 from sandbox_executor.flow.context import FlowContext
+from sandbox_executor.flow.github import ci_head_checks
 
 GITHUB_ORIGIN = "https://github.com/holon-test/example.git"
 HEAD = "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"
@@ -72,7 +73,7 @@ def _context(tmp_path: Path, dry_run: bool = False, **intent: Any) -> FlowContex
 
 def _gate(tmp_path: Path, base: FakeBase, dry_run: bool = False, **intent: Any) -> tuple[BaseCiVerdict, list[str]]:
     context = _context(tmp_path, dry_run, **intent)
-    return check_base_ci(context, base.seams()), context.logs
+    return check_base_ci(context, ci_head_checks, base.seams()), context.logs
 
 
 @pytest.mark.parametrize(
@@ -223,7 +224,7 @@ def test_worktree_without_origin_remote_proceeds_without_fetch_or_probe(tmp_path
     subprocess.run(["git", "init", "--quiet", str(tmp_path)], check=True)
     base = FakeBase([FAILED_CHECKS])
     seams = BaseCiSeams(fetch=base.fetch, probe=base.probe, clock=lambda: base.now, sleep=base.sleep)
-    verdict = check_base_ci(_context(tmp_path), seams)
+    verdict = check_base_ci(_context(tmp_path), ci_head_checks, seams)
     assert (verdict.verdict, verdict.proceed) == ("not_github", True)
     assert (base.fetched, base.probed) == ([], [])
 

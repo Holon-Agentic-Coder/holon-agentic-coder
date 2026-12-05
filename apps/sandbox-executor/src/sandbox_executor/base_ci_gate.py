@@ -4,25 +4,11 @@ import re
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
-from typing import TYPE_CHECKING, Any
+from typing import Any, Protocol
 from urllib.parse import urlsplit
 
-from sandbox_executor.flow.github import ci_head_checks
-from sandbox_executor.flow.github.ci_failure_detail import short_sha
-from sandbox_executor.flow.github.ci_head_checks import (
-    HeadCheck,
-    HeadChecksProbe,
-    classify_head_checks,
-    gh_head_checks_probe,
-    is_cancelled,
-    is_failed,
-    is_pending,
-    suite_pending,
-)
+from sandbox_executor.approval_stamp import SHORT_SHA_CHARS
 from sandbox_executor.git import run_git
-
-if TYPE_CHECKING:
-    from sandbox_executor.flow.context import FlowContext
 
 BASE_CI_WAIT_SECONDS = 600
 BASE_CI_POLL_SECONDS = 30
@@ -41,11 +27,7 @@ NOT_GITHUB = "not_github"
 _GITHUB_HOST = "github.com"
 _GITHUB_URL_SCHEMES = frozenset({"https", "http", "ssh", "git"})
 _SCP_GITHUB_ORIGIN = re.compile(r"^(?:[^@/\s]+@)?github\.com:[^/\s]+/\S+$")
-_VERDICT_BY_CHECKS_CLASS = {
-    ci_head_checks.PASSED: GREEN,
-    ci_head_checks.FAILED: FAILED,
-    ci_head_checks.CANCELLED: CANCELLED,
-}
+_VERDICT_BY_CHECKS_CLASS = {"passed": GREEN, "failed": FAILED, "cancelled": CANCELLED}
 _ALWAYS_PROCEEDS = frozenset({GREEN, NOT_GITHUB, NO_CI_RECORDED})
 _REPAIR_EXEMPT = frozenset({FAILED, CANCELLED, PENDING})
 _PROCEED_REASONS = {
@@ -53,9 +35,37 @@ _PROCEED_REASONS = {
     NO_CI_RECORDED: "no CI recorded on base head",
 }
 
+HeadCheck = dict[str, Any]
+HeadChecksProbe = Callable[[str], "list[HeadCheck] | None"]
 OriginUrlReader = Callable[[str], "str | None"]
 BaseFetcher = Callable[[str, str], bool]
 BaseHeadReader = Callable[[str, str], "str | None"]
+
+
+class HeadChecksAdapter(Protocol):
+    def gh_head_checks_probe(self, repo_dir: str) -> HeadChecksProbe: ...
+
+    def classify_head_checks(self, checks: list[HeadCheck]) -> str: ...
+
+    def is_failed(self, check: Mapping[str, Any]) -> bool: ...
+
+    def is_cancelled(self, check: Mapping[str, Any]) -> bool: ...
+
+    def is_pending(self, check: Mapping[str, Any]) -> bool: ...
+
+    def suite_pending(self, check: Mapping[str, Any]) -> bool: ...
+
+
+class GatedContext(Protocol):
+    target_worktree: str
+    intent_data: dict[str, Any]
+    dry_run: bool
+
+    def log(self, message: str) -> None: ...
+
+
+def short_sha(sha: str | None) -> str:
+    return str(sha or "")[:SHORT_SHA_CHARS] or "unknown"
 
 
 def git_origin_url(repo_dir: str) -> str | None:
@@ -143,52 +153,57 @@ def repairs_base(intent_data: Mapping[str, Any]) -> bool:
     return intent_data.get(REPAIRS_BASE_FIELD) is True
 
 
-def _checks_verdict(branch: str, sha: str, checks: list[HeadCheck]) -> BaseCiVerdict:
-    checks_class = classify_head_checks(checks)
+def _checks_verdict(head_checks: HeadChecksAdapter, branch: str, sha: str, checks: list[HeadCheck]) -> BaseCiVerdict:
+    failing = (c for c in checks if head_checks.is_failed(c) or head_checks.is_cancelled(c))
+    pending = (c for c in checks if head_checks.is_pending(c) or head_checks.suite_pending(c))
     return BaseCiVerdict(
         branch=branch,
         head_sha=sha,
-        verdict=_VERDICT_BY_CHECKS_CLASS.get(checks_class, PENDING),
-        failing_checks=tuple(str(c.get("name")) for c in checks if is_failed(c) or is_cancelled(c)),
-        pending_checks=tuple(str(c.get("name")) for c in checks if is_pending(c) or suite_pending(c)),
+        verdict=_VERDICT_BY_CHECKS_CLASS.get(head_checks.classify_head_checks(checks), PENDING),
+        failing_checks=tuple(str(check.get("name")) for check in failing),
+        pending_checks=tuple(str(check.get("name")) for check in pending),
     )
 
 
-def _wait_while_pending(seams: BaseCiSeams, probe: HeadChecksProbe, first: BaseCiVerdict) -> BaseCiVerdict:
+def _wait_while_pending(
+    seams: BaseCiSeams, head_checks: HeadChecksAdapter, probe: HeadChecksProbe, first: BaseCiVerdict
+) -> BaseCiVerdict:
     verdict, deadline = first, seams.clock() + BASE_CI_WAIT_SECONDS
     while verdict.verdict == PENDING and (remaining := deadline - seams.clock()) > 0:
         seams.sleep(min(BASE_CI_POLL_SECONDS, remaining))
         checks = probe(str(verdict.head_sha))
         if checks is None:
             return replace(verdict, verdict=UNREADABLE, failing_checks=(), pending_checks=())
-        verdict = _checks_verdict(verdict.branch, str(verdict.head_sha), checks)
+        verdict = _checks_verdict(head_checks, verdict.branch, str(verdict.head_sha), checks)
     return verdict
 
 
-def _read_base_checks(repo_dir: str, branch: str, seams: BaseCiSeams) -> BaseCiVerdict:
+def _read_base_checks(repo_dir: str, branch: str, head_checks: HeadChecksAdapter, seams: BaseCiSeams) -> BaseCiVerdict:
     unreadable = BaseCiVerdict(branch=branch, head_sha=None, verdict=UNREADABLE)
     if not seams.fetch(repo_dir, branch):
         return unreadable
     sha = seams.head_sha(repo_dir, branch)
     if not sha:
         return unreadable
-    probe = seams.probe or gh_head_checks_probe(repo_dir)
+    probe = seams.probe or head_checks.gh_head_checks_probe(repo_dir)
     checks = probe(sha)
     if checks is None:
         return replace(unreadable, head_sha=sha)
     if not checks and branch != DEFAULT_BASE:
         return BaseCiVerdict(branch=branch, head_sha=sha, verdict=NO_CI_RECORDED)
-    return _wait_while_pending(seams, probe, _checks_verdict(branch, sha, checks))
+    return _wait_while_pending(seams, head_checks, probe, _checks_verdict(head_checks, branch, sha, checks))
 
 
 def _proceeds(verdict: str, exempt: bool) -> bool:
     return verdict in _ALWAYS_PROCEEDS or (exempt and verdict in _REPAIR_EXEMPT)
 
 
-def evaluate_base_ci(repo_dir: str, intent_data: Mapping[str, Any], seams: BaseCiSeams) -> BaseCiVerdict:
+def evaluate_base_ci(
+    repo_dir: str, intent_data: Mapping[str, Any], head_checks: HeadChecksAdapter, seams: BaseCiSeams
+) -> BaseCiVerdict:
     branch, exempt = base_branch(intent_data), repairs_base(intent_data)
     if is_github_origin(seams.origin_url(repo_dir)):
-        verdict = _read_base_checks(repo_dir, branch, seams)
+        verdict = _read_base_checks(repo_dir, branch, head_checks, seams)
     else:
         verdict = BaseCiVerdict(branch=branch, head_sha=None, verdict=NOT_GITHUB)
     return replace(verdict, repairs_base=exempt, proceed=_proceeds(verdict.verdict, exempt))
@@ -207,7 +222,9 @@ def _gate_log_line(verdict: BaseCiVerdict, dry_run: bool) -> str:
     return f"Base CI gate: {verdict.message()}; refusing"
 
 
-def check_base_ci(context: FlowContext, seams: BaseCiSeams | None = None) -> BaseCiVerdict:
-    verdict = evaluate_base_ci(context.target_worktree, context.intent_data, seams or BaseCiSeams())
+def check_base_ci(
+    context: GatedContext, head_checks: HeadChecksAdapter, seams: BaseCiSeams | None = None
+) -> BaseCiVerdict:
+    verdict = evaluate_base_ci(context.target_worktree, context.intent_data, head_checks, seams or BaseCiSeams())
     context.log(_gate_log_line(verdict, context.dry_run))
     return replace(verdict, proceed=True) if context.dry_run else verdict

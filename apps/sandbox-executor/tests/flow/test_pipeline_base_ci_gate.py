@@ -7,6 +7,7 @@ from typing import Any
 import pytest
 from sandbox_executor.base_ci_gate import BaseCiVerdict, check_base_ci
 from sandbox_executor.flow import FlowContext, FlowStage, PipelineEngine, StageResult, StageStatus, pipeline
+from sandbox_executor.flow.github import ci_head_checks
 
 from tests.test_base_ci_gate import FAILED_CHECKS, GREEN_CHECKS, HEAD, PLAN_BRANCH, FakeBase
 
@@ -63,7 +64,7 @@ def _engine(context: FlowContext, gate: Callable[[FlowContext], BaseCiVerdict]) 
 
 
 def _seamed_gate(base: FakeBase) -> Callable[[FlowContext], BaseCiVerdict]:
-    return lambda context: check_base_ci(context, base.seams())
+    return lambda context, **_adapter: check_base_ci(context, ci_head_checks, base.seams())
 
 
 def test_refused_plan_dispatches_no_planner_and_halts(tmp_path: Path, stages: StageRecorder) -> None:

@@ -7,6 +7,7 @@ import subprocess
 import time
 from collections.abc import Callable
 from datetime import UTC, datetime
+from functools import partial
 from typing import Any, ClassVar
 
 from sandbox_executor.base_ci_gate import BaseCiVerdict, check_base_ci
@@ -27,6 +28,7 @@ from sandbox_executor.flow.child_progress import has_recorded_decomposition
 from sandbox_executor.flow.context import FlowContext, FlowStage, StageResult, StageStatus
 from sandbox_executor.flow.dispatch import _stage_failure
 from sandbox_executor.flow.end_of_flow_sync import finish_flow
+from sandbox_executor.flow.github import ci_head_checks
 from sandbox_executor.flow.resume_guard import _resume_context_error
 from sandbox_executor.flow.review_restart import approval_stands, calibrate_with_review_restart
 from sandbox_executor.flow.stage_status import REVIEW_BOUNDARY_STATUSES
@@ -80,7 +82,7 @@ class PipelineEngine:
         # why: deliberately not checkpointed; it holds only while the first stage of a Stage 3 resume is pending.
         self._resume_partial_pending = False
         self.worktree_validator: Callable[[str], str | None] | None = None
-        self.base_ci_gate: Callable[[FlowContext], BaseCiVerdict] = check_base_ci
+        self.base_ci_gate: Callable[[FlowContext], BaseCiVerdict] = partial(check_base_ci, head_checks=ci_head_checks)
 
     def stage_budget_seconds(self, stage: FlowStage, result: StageResult | None = None) -> float | None:
         if stage == FlowStage.REVIEW:

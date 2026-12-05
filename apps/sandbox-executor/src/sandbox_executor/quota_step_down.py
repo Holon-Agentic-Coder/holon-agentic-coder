@@ -29,7 +29,7 @@ class StepDownTarget(Protocol):
 def step_down_for_quota(
     context: StepDownTarget, exhausted: ExhaustedRunner, stop: QuotaStop, *, now: datetime | None = None
 ) -> dict[str, Any] | None:
-    if not is_same_runner(exhausted.agent, context.agent):
+    if stop.account_wide or not is_same_runner(exhausted.agent, context.agent):
         return None
     moment = now or datetime.now(UTC)
     _record_exhausted_model(exhausted, stop, moment)

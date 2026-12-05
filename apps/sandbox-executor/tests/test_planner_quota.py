@@ -47,10 +47,11 @@ def test_antigravity_resource_exhausted_names_the_quota_reset(run_planner_harnes
     h = run_planner_harness([stderr_only(ANTIGRAVITY_QUOTA, returncode=3)])
     assert h.exit_code == 1
     detail = _failure_detail(h)
-    assert re.search(r"^the planner agent exited with code 3 \(quota \(resets \S+Z\)\)$", detail)
+    assert re.search(r"^the planner agent exited with code 3 \(quota \(resets \S+Z\): account-wide\)$", detail)
     stop = read_quota_stop(f"Plan stage failed: {detail} (planner agent exited with code 1)")
     assert stop is not None
     assert stop.reset_at is not None
+    assert stop.account_wide
     assert "empty or invalid plan" not in h.stderr
     assert list((pathlib.Path(h.repo_dir) / "plans").rglob("P-*.md")) == []
     assert h.ledger_lines("plans.jsonl") == []

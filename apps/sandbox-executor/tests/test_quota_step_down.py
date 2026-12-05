@@ -196,3 +196,28 @@ def test_unknown_model_of_another_runner_never_changes_the_context_model() -> No
     context = _Context("claude-agent", "claude-opus-5-5")
     assert execution_step_down(context, _unknown_model_row("gemini-4-carbon")) is None
     assert context.model == "claude-opus-5-5"
+
+
+def test_account_wide_quota_does_not_step_down_or_record_a_cooldown() -> None:
+    context = _Context("antigravity-agent", "gemini-4-neon")
+    assert _step_down(context, QuotaStop(RESET, account_wide=True)) is None
+    assert context.model == "gemini-4-neon"
+    assert context.lines == []
+    assert read_active_model_cooldown("antigravity-agent", "gemini-4-neon", now=NOW.timestamp()) is None
+
+
+def test_account_wide_summary_row_is_left_to_the_quota_park() -> None:
+    context = _Context("antigravity-agent", "gemini-4-neon")
+    row = {
+        "summary": "Plan execution failed with exit code 1 (quota (resets 2026-12-01T05:58Z): account-wide)",
+        "agent": "antigravity-agent",
+        "model": "gemini-4-neon",
+    }
+    assert execution_step_down(context, row) is None
+    assert context.model == "gemini-4-neon"
+
+
+def test_per_model_antigravity_quota_still_steps_down() -> None:
+    context = _Context("antigravity-agent", "gemini-4-neon")
+    assert _step_down(context) is not None
+    assert context.model == "gemini-4-carbon"

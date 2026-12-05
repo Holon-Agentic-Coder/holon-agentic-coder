@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Any
 
@@ -11,6 +12,7 @@ from sandbox_executor.intent_payload_rules import (
     harness_reference_violations,
     hub_file_warnings,
     intent_texts,
+    repairs_base_violations,
     scope_shape_violations,
 )
 
@@ -178,3 +180,30 @@ def test_directory_names_with_a_suffix_are_not_found(label: str) -> None:
 
 def test_only_top_level_docs_pages_are_hub_files() -> None:
     assert hub_file_warnings(["apps/x/docs/page.md"]) == []
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["true", "false", 1, 0, 1.0, None, ["true"], {"id": 1}, "TRACK-4711"],
+    ids=["str-true", "str-false", "one", "zero", "float", "null", "list", "dict", "tracker-id"],
+)
+def test_non_boolean_repairs_base_is_refused_without_echoing_it(value: Any) -> None:
+    findings = check_intent_payload({**_clean_intent(), "repairs_base": value})
+    assert len(findings.violations) == 1
+    assert "repairs_base" in findings.violations[0]
+    assert "TRACK-4711" not in findings.violations[0]
+    assert repr(value) not in findings.violations[0]
+
+
+@pytest.mark.parametrize("value", [True, False])
+def test_boolean_repairs_base_is_accepted_and_kept_unchanged(value: bool) -> None:
+    payload = {**_clean_intent(), "repairs_base": value}
+    findings = check_intent_payload(payload)
+    assert findings.violations == []
+    assert payload == {**_clean_intent(), "repairs_base": value}
+    assert json.loads(json.dumps(payload))["repairs_base"] is value
+
+
+def test_absent_repairs_base_gives_no_violation() -> None:
+    assert repairs_base_violations(_clean_intent()) == []
+    assert "repairs_base" not in _clean_intent()

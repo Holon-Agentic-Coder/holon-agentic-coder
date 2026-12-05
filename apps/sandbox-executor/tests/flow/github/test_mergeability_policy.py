@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import pytest
-from sandbox_executor.flow.github import pr as pr_module
 from sandbox_executor.flow.github.mergeability_policy import (
     gh_view_verdict,
     local_error_result,
@@ -16,6 +15,7 @@ from sandbox_executor.flow.github.mergeability_policy import (
 from sandbox_executor.flow.github.pr import check_pr_mergeability
 
 from tests.flow.github.fake_github import FakeGitHub
+from tests.flow.sleep_patch import scoped_sleep_patch
 
 PLAN = "I-1-root/P-2-agent-model/_"
 
@@ -92,15 +92,14 @@ def test_every_local_verdict_carries_an_empty_pr_state():
     assert [result["pr_state"] for result in local_results] == [""] * len(local_results)
 
 
-def test_check_pr_mergeability_returns_a_merged_view_without_retrying(monkeypatch):
-    sleeps: list[float] = []
-    monkeypatch.setattr(pr_module.time, "sleep", sleeps.append)
+def test_check_pr_mergeability_returns_a_merged_view_without_retrying():
     github = FakeGitHub(views=[MERGED_PR_598_VIEW, MERGED_PR_598_VIEW])
-    result = check_pr_mergeability("/fake/repo", "feature", github=github)
+    with scoped_sleep_patch("sandbox_executor.flow.github.pr") as sleep:
+        result = check_pr_mergeability("/fake/repo", "feature", github=github)
     assert result["pr_state"] == "MERGED"
     assert result["source"] == "github_cli"
     assert github.methods() == ["mergeability"]
-    assert sleeps == []
+    sleep.assert_not_called()
 
 
 def test_merge_tree_verdict_maps_exit_codes():

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import subprocess
 from typing import Any
 
 from sandbox_executor.flow.base_files import base_branch_name
@@ -173,7 +174,7 @@ def _read_pr_state(context: FlowContext) -> tuple[str, int | None]:
         verdict = check_pr_mergeability(
             context.target_worktree, branch, base_branch_name(context), proxy_env=review_proxy_env(context)
         )
-    except Exception as exc:
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
         context.log(
             f"Warning: could not read the PR state of '{branch}' before publishing ({exc}); publishing as open."
         )

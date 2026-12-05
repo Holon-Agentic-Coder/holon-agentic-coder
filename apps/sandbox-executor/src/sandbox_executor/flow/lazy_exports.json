@@ -949,8 +949,7 @@
     "role_objections"
   ],
   "sandbox_executor.flow.review.workspace": [
-    "HOST_REVIEW_REFUSAL",
-    "reviewers_sandboxed"
+    "HOST_REVIEW_REFUSAL"
   ],
   "sandbox_executor.flow.review_restart": [
     "MAX_MERGED_HEAD_REVIEW_RESTARTS",
@@ -1098,6 +1097,7 @@
     "token_scope_failure"
   ],
   "sandbox_executor.flow.stages.touch_set_guard": [
+    "SCOPE_EXPANSION_HEADING",
     "TOUCH_SET_VIOLATION",
     "superseding_failure_row",
     "touch_set_replan_exhausted",

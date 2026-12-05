@@ -1,5 +1,3 @@
-"""Stage 4 target-sync points: pre-iteration, pre-post, and post-resolver-turn ``sync_with_target`` helpers."""
-
 from __future__ import annotations
 
 import dataclasses
@@ -29,7 +27,6 @@ _STRICT_BOUNDARIES = frozenset({SyncBoundary.PUSH, SyncBoundary.CALIBRATE})
 
 
 def is_ledger_only_sync(result: SyncResult) -> bool:
-    """True when ``result`` merged and every resolved conflict was a JSONL ledger."""
     return (
         result.status == "merged"
         and bool(result.resolutions)
@@ -66,7 +63,6 @@ def sync_review_head(
     *,
     stage: FlowStage = FlowStage.REVIEW,
 ) -> SyncResult:
-    """Run ``sync_with_target`` on ``branch`` against ``target_branch`` using ``conflict_code_resolver``."""
     if early := _precheck_review_sync(context, branch, target_branch, boundary):
         return early
     worktree = context.target_worktree
@@ -127,7 +123,6 @@ def _apply_turn_sync(
 def sync_before_review_iteration(
     context: FlowContext, resolved_target: ReviewTarget | None, target_branch: str, iteration: int
 ) -> tuple[ReviewTarget | None, str | None]:
-    """Sync the reviewed branch before reviewer dispatch."""
     return _apply_turn_sync(context, resolved_target, target_branch, f"before iteration {iteration}")
 
 
@@ -138,7 +133,6 @@ def sync_iteration_mergeability(
     iteration: int,
     mergeability_probe: Callable[[], dict[str, Any]],
 ) -> tuple[ReviewTarget | None, dict[str, Any], bool, str | None]:
-    """Probe mergeability, run pre-iteration sync, and re-probe when a merge advanced the head."""
     mergeability = mergeability_probe()
     before_sha = resolved_target.head_sha if resolved_target is not None else ""
     updated, sync_error = sync_before_review_iteration(context, resolved_target, target_branch, iteration)
@@ -150,12 +144,10 @@ def sync_iteration_mergeability(
 def sync_after_resolver_turn(
     context: FlowContext, resolved_target: ReviewTarget | None, target_branch: str, iteration: int
 ) -> tuple[ReviewTarget | None, str | None]:
-    """Sync the reviewed branch after a resolver turn completes."""
     return _apply_turn_sync(context, resolved_target, target_branch, f"after resolver iteration {iteration}")
 
 
 def finalize_resolver_turn(context: FlowContext, target: ReviewTarget, iteration: int, outcome: Any) -> Any:
-    """Run post-turn target sync on a successful resolver outcome and update ``head_sha``/``pushed``."""
     if outcome.error or context.dry_run:
         return outcome
     if outcome.pushed and hasattr(context, "review_scope_paths"):

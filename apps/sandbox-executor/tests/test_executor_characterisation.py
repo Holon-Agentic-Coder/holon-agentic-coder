@@ -22,6 +22,7 @@ import pytest
 from sandbox_executor.budgets import BudgetBreach
 from sandbox_executor.cli import PACKAGE_LOGGER_NAME, _CurrentStderrHandler
 from sandbox_executor.entrypoint import executor
+from sandbox_executor.entrypoint.executor import seams
 from sandbox_executor.ledger import read_merged_rows_at_ref
 from sandbox_executor.turns import TurnResult
 
@@ -163,10 +164,10 @@ class _Run:
         ):
             mp.setattr(package_logger, "handlers", handlers)
             mp.setenv("HOLON_TARGET_WORKTREE", self.workspace)
-            mp.setattr(executor, "workspace_mounted", lambda *_args, **_kwargs: True)
-            mp.setattr(executor, "run_turn", fake_run_turn)
-            mp.setattr(executor, "get_runner", lambda *_args, **_kwargs: runner)
-            mp.setattr(executor, "format_execution_notes", self.notes_formatter)
+            mp.setattr(seams, "workspace_mounted", lambda *_args, **_kwargs: True)
+            mp.setattr(seams, "run_turn", fake_run_turn)
+            mp.setattr(seams, "get_runner", lambda *_args, **_kwargs: runner)
+            mp.setattr(seams, "format_execution_notes", self.notes_formatter)
             mp.setattr(sys, "argv", ["executor.py", PLAN, "antigravity-agent", "gemini-3.5-flash"])
             try:
                 executor.main()
@@ -285,8 +286,8 @@ def test_unmounted_workspace_is_an_error_and_exits_1(
 ) -> None:
     runner = _RunnerFake()
     monkeypatch.setattr(sys, "argv", ["executor.py", PLAN])
-    monkeypatch.setattr(executor, "get_runner", lambda *_args, **_kwargs: runner)
-    monkeypatch.setattr(executor, "workspace_mounted", lambda *_args, **_kwargs: False)
+    monkeypatch.setattr(seams, "get_runner", lambda *_args, **_kwargs: runner)
+    monkeypatch.setattr(seams, "workspace_mounted", lambda *_args, **_kwargs: False)
     with pytest.raises(SystemExit) as exc:
         executor.main()
 

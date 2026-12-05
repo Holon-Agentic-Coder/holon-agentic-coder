@@ -93,6 +93,8 @@ def test_standard_runner_cmd():
             "gemini-3.5-flash",
             "--effort",
             "medium",
+            "--output-format",
+            "stream-json",
             "-p",
             "@/tmp/prompt.md",
         ],
@@ -588,11 +590,32 @@ def test_other_runners_never_emit_claude_bypass(claude_env: pytest.MonkeyPatch, 
     assert not set(CLAUDE_BYPASS) & set(cmd)
 
 
+def test_antigravity_probe_cmd_is_plain_text_and_turn_cmds_stream_json(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("HOLON_AGENT_EFFORT", "medium")
+    runner = AntigravityAgentRunner()
+    monkeypatch.setattr(runner, "validate", lambda: None)
+    assert "--output-format" not in runner.compose_cmd("m", "probe")
+    assert runner.build_cmd("m", None, None, "turn")[-4:] == ["--output-format", "stream-json", "-p", "turn"]
+    assert runner.build_command("turn", "m")[-4:] == ["--output-format", "stream-json", "-p", "turn"]
+
+
+def test_antigravity_preflight_probe_argv_requests_plain_text_reply() -> None:
+    from sandbox_executor.preflight import build_probe_docker_cmd
+
+    cmd, _ = build_probe_docker_cmd("antigravity-agent", "m", "image", "probe", [])
+    assert "agy" in cmd
+    assert "stream-json" not in cmd
+
+
+def _turn_compose_kwargs(runner: object) -> dict[str, bool]:
+    return {"stream_json": True} if isinstance(runner, AntigravityAgentRunner) else {}
+
+
 def test_real_registered_runners_build_command_contract(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("HOLON_AGENT_SETTINGS", raising=False)
     for runner in runners.values():
         cmd_build = runner.build_command("test-prompt", "test-model")
-        cmd_compose = runner.compose_cmd("test-model", "test-prompt")
+        cmd_compose = runner.compose_cmd("test-model", "test-prompt", **_turn_compose_kwargs(runner))
 
         assert cmd_build == cmd_compose
 
@@ -608,7 +631,7 @@ def test_real_registered_runners_build_command_contract(monkeypatch: pytest.Monk
         runner = get_runner(alias)
         assert isinstance(runner, (StandardAgentRunner, AntigravityAgentRunner))
         cmd_build = runner.build_command("test-prompt", "test-model")
-        cmd_compose = runner.compose_cmd("test-model", "test-prompt")
+        cmd_compose = runner.compose_cmd("test-model", "test-prompt", **_turn_compose_kwargs(runner))
         assert cmd_build == cmd_compose
 
     antigravity_runner = get_runner("antigravity-agent")
@@ -618,7 +641,7 @@ def test_real_registered_runners_build_command_contract(monkeypatch: pytest.Monk
     monkeypatch.setenv("HOLON_AGENT_EFFORT", "high")
     monkeypatch.setenv("HOLON_AGENT_SKIP_PERMISSIONS", "true")
     cmd_build = antigravity_runner.build_command("eval-prompt", "eval-model")
-    cmd_compose = antigravity_runner.compose_cmd("eval-model", "eval-prompt")
+    cmd_compose = antigravity_runner.compose_cmd("eval-model", "eval-prompt", stream_json=True)
     assert cmd_build == cmd_compose
     assert "--effort" in cmd_build
     assert cmd_build[cmd_build.index("--effort") + 1] == "high"
@@ -627,7 +650,7 @@ def test_real_registered_runners_build_command_contract(monkeypatch: pytest.Monk
     monkeypatch.setenv("HOLON_AGENT_EFFORT", "low")
     monkeypatch.setenv("HOLON_AGENT_SKIP_PERMISSIONS", "false")
     cmd_build = antigravity_runner.build_command("eval-prompt", "eval-model")
-    cmd_compose = antigravity_runner.compose_cmd("eval-model", "eval-prompt")
+    cmd_compose = antigravity_runner.compose_cmd("eval-model", "eval-prompt", stream_json=True)
     assert cmd_build == cmd_compose
     assert "--effort" in cmd_build
     assert cmd_build[cmd_build.index("--effort") + 1] == "low"
@@ -832,11 +855,11 @@ def test_antigravity_compose_cmd_gates_effort_by_capability(
     )
     monkeypatch.setattr(antigravity_runner, "_DISCOVERY_CACHE", [discovered])
     monkeypatch.setenv("HOLON_AGENT_EFFORT", effort)
-    cmd = AntigravityAgentRunner().compose_cmd(model_name, "hello")
-    assert "-p" in cmd
+    cmd = AntigravityAgentRunner().compose_cmd(model_name, "hello", stream_json=True)
+    assert cmd[-4:] == ["--output-format", "stream-json", "-p", "hello"]
     if expect_effort:
         idx = cmd.index("--effort")
-        assert cmd[idx : idx + 3] == ["--effort", effort, "-p"]
+        assert cmd[idx : idx + 5] == ["--effort", effort, "--output-format", "stream-json", "-p"]
     else:
         assert "--effort" not in cmd
 

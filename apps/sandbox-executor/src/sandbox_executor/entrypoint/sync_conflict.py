@@ -54,6 +54,8 @@ def record_sync_failure(
 ) -> bool:
     print(f"Error: Pre-push sync failed: {sync_msg}", file=sys.stderr)
     conflicted_paths = sync_conflict_paths(sync_msg)
+    # why: also reached when the agent was skipped, whose exec_entry is the decomposed or over_budget row, so only a
+    # why: success row is resumable
     execution_succeeded = exec_entry.get("status") == "success"
     resumable = conflicted_paths is not None and execution_succeeded
     if resumable:

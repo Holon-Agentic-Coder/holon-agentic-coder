@@ -10,7 +10,9 @@ from sandbox_executor.calibration import is_metadata_path
 from sandbox_executor.flow.context import FlowContext, FlowStage, StageResult, StageStatus
 from sandbox_executor.flow.dispatch import _stage_failure, _test_evidence
 from sandbox_executor.flow.github.adapter import GitHubAdapter
+from sandbox_executor.flow.host_remote import push_branch
 from sandbox_executor.flow.review.ci_outcome import NO_BLOCKER_RECORDED, describe_ci_outcome
+from sandbox_executor.flow.review.git_identity import REVIEW_GIT_ENV
 from sandbox_executor.flow.review.ledger_commit import _close_review_stage
 from sandbox_executor.flow.review.loop import _reviewers_objected, _run_engine_review_loop
 from sandbox_executor.flow.review.proxy_env import review_proxy_env
@@ -21,6 +23,7 @@ from sandbox_executor.flow.stages.review_outcome import ReviewOutcomeContext, bu
 from sandbox_executor.flow.target_sync_hooks import at_stage_boundary
 from sandbox_executor.flow.target_sync_result import SyncBoundary
 from sandbox_executor.flow.test_evidence import _test_results_package
+from sandbox_executor.flow_markdown_repair import repair_flow_markdown
 from sandbox_executor.git import parse_numstat, run_git
 from sandbox_executor.git_revisions import qualify_branch_revision, revision_args
 from sandbox_executor.knowledge import ConsultEngine
@@ -245,7 +248,17 @@ def _prepare_review_worktree(context: FlowContext, start_time: str, on_branch: l
             f"before the review loop: {checkout_err}",
         )
     on_branch.append(context.execution_branch)
-    return at_stage_boundary(context, FlowStage.REVIEW, SyncBoundary.STAGE_START)
+    sync_failure = at_stage_boundary(context, FlowStage.REVIEW, SyncBoundary.STAGE_START)
+    if sync_failure:
+        return sync_failure
+    repair_flow_markdown(
+        context.target_worktree,
+        context.execution_branch,
+        dry_run=bool(context.dry_run),
+        push=lambda: push_branch(context.target_worktree, context.execution_branch, log=context.log),
+        git_env=REVIEW_GIT_ENV,
+    )
+    return None
 
 
 def _consult_review_heuristics(context: FlowContext) -> list[str]:

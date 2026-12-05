@@ -169,18 +169,11 @@ def run(args: argparse.Namespace) -> int | None:
         if not _validate_flow_args(args):
             return None
 
-        resolved = _resolve_checkpoint_and_intent(args)
-        if resolved is None:
-            return None
-        context, intent_data, flow_agent, flow_model = resolved
-
-        if not _check_skip_push(args, context) or not ensure_flow_worktree(args, context, intent_data):
-            return None
-
-        if not _check_dry_run_and_preflight(args, context, flow_agent, flow_model):
-            return None
-        if not redirect_default_branch_target(args, context, intent_data):
-            return None
+        context, intent_data, flow_agent, flow_model = _resolve_checkpoint_and_intent(args)
+        _check_skip_push(args, context)
+        ensure_flow_worktree(args, context, intent_data)
+        _check_dry_run_and_preflight(args, context, flow_agent, flow_model)
+        redirect_default_branch_target(args, context, intent_data)
 
         context = _build_flow_context(args, context, intent_data, flow_agent, flow_model)
         result_dict = cli.run_flow_pipeline(

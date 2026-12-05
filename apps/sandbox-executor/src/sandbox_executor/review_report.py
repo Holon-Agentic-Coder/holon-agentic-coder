@@ -589,18 +589,16 @@ def build_review_consensus_report(
 build_pr_review_consensus_report = build_review_consensus_report
 
 
-def _ci_word(ci_status: Mapping[str, Any]) -> str:
-    return {"passing": "PASS", "failing": "FAIL", "pending": "PENDING"}.get(_ci_state(ci_status), "SKIPPED")
-
-
 def render_on_disk_trailer(consensus_data: Mapping[str, Any], review_data: ReviewData, report_path: str) -> str:
     verdict = str(consensus_data.get("ensemble_verdict") or "")
     known = (str(ConsensusVerdict.APPROVED), str(ConsensusVerdict.CHANGES_REQUESTED))
     counts = {name: sum(1 for row in review_data.findings if row.severity == name) for name in SEVERITIES}
+    ci_state = _ci_state(consensus_data.get("ci_checks") or {})
+    ci_word = {"passing": "PASS", "failing": "FAIL", "pending": "PENDING"}.get(ci_state, "SKIPPED")
     return "\n".join(
         [
             f"VERDICT: {verdict if verdict in known else str(ConsensusVerdict.CHANGES_REQUESTED)}",
-            f"CI: {_ci_word(consensus_data.get('ci_checks') or {})}",
+            f"CI: {ci_word}",
             f"REPORT: {_inline(report_path, MAX_PATH_CHARS)}",
             *(f"{name.upper()}: {count}" for name, count in counts.items()),
             f"FINDINGS: {len(review_data.findings)}",

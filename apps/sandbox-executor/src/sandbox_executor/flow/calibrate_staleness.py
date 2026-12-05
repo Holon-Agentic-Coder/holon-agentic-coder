@@ -68,10 +68,6 @@ def _first_parent_commits(repo_dir: str, evaluated_sha: str, current_head: str) 
     return listed.stdout.split()
 
 
-def _is_bookkeeping_commit(repo_dir: str, sha: str) -> bool:
-    return is_calibration_commit(repo_dir, sha) or is_ledger_only_commit(repo_dir, sha)
-
-
 def _own_change_is_unchanged(
     repo_dir: str, evaluated_sha: str, current_head: str, target_branch: str | None
 ) -> bool | None:
@@ -111,7 +107,7 @@ def head_move_since_calibration(
     commits = _first_parent_commits(repo_dir, evaluated_sha, current_head)
     if commits is None:
         return verdict(True, "the commits past the evaluated commit are unreadable")
-    own = [sha for sha in commits if not _is_bookkeeping_commit(repo_dir, sha)]
+    own = [sha for sha in commits if not (is_calibration_commit(repo_dir, sha) or is_ledger_only_commit(repo_dir, sha))]
     if not own:
         return verdict(False, ONLY_BOOKKEEPING)
     unchanged = _own_change_is_unchanged(repo_dir, evaluated_sha, current_head, target_branch)

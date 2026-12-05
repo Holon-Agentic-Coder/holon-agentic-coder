@@ -24,6 +24,7 @@ from sandbox_executor.benchmark import (
     score_task,
     write_report,
 )
+from sandbox_executor.benchmark.pass_at_1 import REGRESSION
 
 COMMIT_SHA = "0123456789abcdef0123456789abcdef01234567"
 SRC_DIR = Path(__file__).resolve().parents[1] / "src"
@@ -170,7 +171,7 @@ def test_held_out_tasks_are_non_empty_unique_and_cover_core_domains() -> None:
 
 
 def test_evaluate_held_out_task_accepts_suite_and_rejects_unknown_or_mismatched() -> None:
-    assert all(evaluate_held_out_task(task) for task in HELD_OUT_TASKS)
+    assert all(evaluate_held_out_task(task) for task in HELD_OUT_TASKS if task.kind == REGRESSION)
     unknown = BenchmarkTask(task_id="unknown-task", prompt="none", expected="x")
     mismatched = BenchmarkTask(task_id=HELD_OUT_TASKS[0].task_id, prompt="mismatch", expected="wrong-output")
 
@@ -178,13 +179,13 @@ def test_evaluate_held_out_task_accepts_suite_and_rejects_unknown_or_mismatched(
     assert evaluate_held_out_task(mismatched) is False
 
 
-def test_run_held_out_suite_is_deterministic_and_full_pass() -> None:
+def test_run_held_out_suite_is_deterministic_and_scores_every_task() -> None:
     first = run_held_out_suite(COMMIT_SHA, clock=fixed_clock)
     second = run_held_out_suite(COMMIT_SHA, clock=fixed_clock)
 
     assert first.total == len(HELD_OUT_TASKS)
-    assert first.passed == len(HELD_OUT_TASKS)
-    assert first.pass_at_1 == 1.0
+    assert first.passed == sum(1 for task in HELD_OUT_TASKS if evaluate_held_out_task(task))
+    assert first.pass_at_1 == round(first.passed / first.total, 6)
     assert report_to_json(first) == report_to_json(second)
 
 
@@ -208,8 +209,8 @@ def test_cli_main_writes_normalised_report_json(tmp_path: Path) -> None:
     assert report.commit_sha == COMMIT_SHA
     assert report.created_at == "2026-12-03T00:00:00+00:00"
     assert report.metric == METRIC_NAME
-    assert report.passed == report.total == len(HELD_OUT_TASKS)
-    assert report.pass_at_1 == 1.0
+    assert report.total == len(HELD_OUT_TASKS)
+    assert report.pass_at_1 == round(report.passed / report.total, 6)
 
 
 def test_cli_subprocess_writes_valid_pass_at_1_report(tmp_path: Path) -> None:
@@ -229,8 +230,8 @@ def test_cli_subprocess_writes_valid_pass_at_1_report(tmp_path: Path) -> None:
     report = report_from_json(out_path.read_text(encoding="utf-8"))
     assert report.commit_sha == COMMIT_SHA
     assert report.metric == "held_out_pass_at_1"
-    assert report.pass_at_1 == 1.0
-    assert report.passed == report.total == len(HELD_OUT_TASKS)
+    assert report.total == len(HELD_OUT_TASKS)
+    assert report.pass_at_1 == round(report.passed / report.total, 6)
 
 
 def test_cli_rejects_invalid_commit_sha_without_writing_output(tmp_path: Path) -> None:

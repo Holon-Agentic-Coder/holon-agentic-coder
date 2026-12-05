@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 from sandbox_executor import calibration_format
 from sandbox_executor.calibration_format import (
-    LINT_DOCS_PRETTIER,
+    CI_MATCHING_PRETTIER,
     _resolve_prettier_cmd,
     _run_prettier,
     repository_prettier_failure,
@@ -88,13 +88,13 @@ def test_non_executable_repo_local_prettier_is_skipped(home, worktree, monkeypat
     _write_stub(worktree / "node_modules" / ".bin" / "prettier", executable=False)
     _stub_which(monkeypatch, {"prettier": _PATH_PRETTIER, "npx": _NPX})
 
-    assert _resolve_prettier_cmd(str(worktree)) == LINT_DOCS_PRETTIER
+    assert _resolve_prettier_cmd(str(worktree)) == CI_MATCHING_PRETTIER
 
 
 def test_path_prettier_is_never_trusted_over_npx(home, worktree, monkeypatch):
     _stub_which(monkeypatch, {"prettier": _PATH_PRETTIER, "npx": _NPX})
 
-    assert _resolve_prettier_cmd(str(worktree)) == LINT_DOCS_PRETTIER
+    assert _resolve_prettier_cmd(str(worktree)) == CI_MATCHING_PRETTIER
 
 
 def test_cached_npx_prettier_wins_over_path_prettier(home, worktree, monkeypatch):
@@ -131,6 +131,30 @@ def test_newer_pinned_or_transitive_cache_entry_is_skipped(home, worktree, monke
     assert _resolve_prettier_cmd(str(worktree)) == (str(unpinned),)
 
 
+def test_prettier_latest_npx_cache_entry_is_selected(home, worktree, monkeypatch):
+    cached = _cached_prettier(home, "latest", manifest={"_npx": {"packages": ["prettier@latest"]}})
+    _stub_which(monkeypatch, {"npx": _NPX})
+
+    assert _resolve_prettier_cmd(str(worktree)) == (str(cached),)
+
+
+def test_newer_prettier_latest_entry_wins_over_older_bare_prettier_entry(home, worktree, monkeypatch):
+    _cached_prettier(home, "bare", manifest={"_npx": {"packages": ["prettier"]}}, installed=1_700_000_100)
+    latest = _cached_prettier(
+        home, "latest", manifest={"_npx": {"packages": ["prettier@latest"]}}, installed=1_700_000_200
+    )
+    _stub_which(monkeypatch, {"npx": _NPX})
+
+    assert _resolve_prettier_cmd(str(worktree)) == (str(latest),)
+
+
+def test_only_pinned_npx_cache_entry_falls_back_to_ci_matching_npx(home, worktree, monkeypatch):
+    _cached_prettier(home, "pinned", manifest={"_npx": {"packages": ["prettier@3.8.4"]}})
+    _stub_which(monkeypatch, {"npx": _NPX})
+
+    assert _resolve_prettier_cmd(str(worktree)) == CI_MATCHING_PRETTIER
+
+
 def test_cache_entries_are_ranked_by_install_time_not_symlink_target(home, worktree, monkeypatch):
     unpinned = {"_npx": {"packages": ["prettier"]}, "dependencies": {"prettier": "^3.6.2"}}
     _symlinked_cached_prettier(home, "ffff-older", manifest=unpinned, installed=1_700_000_100)
@@ -145,13 +169,13 @@ def test_cache_entry_without_package_json_is_skipped(home, worktree, monkeypatch
     (cached.parents[2] / "package.json").unlink()
     _stub_which(monkeypatch, {"npx": _NPX})
 
-    assert _resolve_prettier_cmd(str(worktree)) == LINT_DOCS_PRETTIER
+    assert _resolve_prettier_cmd(str(worktree)) == CI_MATCHING_PRETTIER
 
 
 def test_missing_npx_cache_falls_back_to_npx(home, worktree, monkeypatch):
     _stub_which(monkeypatch, {"npx": _NPX})
 
-    assert _resolve_prettier_cmd(str(worktree)) == LINT_DOCS_PRETTIER
+    assert _resolve_prettier_cmd(str(worktree)) == CI_MATCHING_PRETTIER
 
 
 def test_missing_prettier_and_npx_fails_closed_without_running_prettier(home, worktree, monkeypatch):
@@ -198,11 +222,11 @@ def test_run_prettier_executes_repo_local_binary(home, worktree, monkeypatch):
     assert calls[0][1]["cwd"] == str(worktree)
 
 
-def test_run_prettier_falls_back_to_lint_docs_argv_when_nothing_resolves(home, worktree, monkeypatch):
+def test_run_prettier_falls_back_to_ci_matching_argv_when_nothing_resolves(home, worktree, monkeypatch):
     _stub_which(monkeypatch, {})
     calls = _record_subprocess_runs(monkeypatch)
 
     _run_prettier("--write", _REPORT_REL, str(worktree))
 
-    assert calls[0][0] == [*LINT_DOCS_PRETTIER, "--write", _REPORT_REL]
+    assert calls[0][0] == [*CI_MATCHING_PRETTIER, "--write", _REPORT_REL]
     assert calls[0][1]["cwd"] == str(worktree)

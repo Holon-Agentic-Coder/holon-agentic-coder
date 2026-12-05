@@ -149,7 +149,9 @@ class TestStageTargetsIgnoreOperatorHead:
         # why: tests are about the reviewed commit, not CI evidence
         github = FakeGitHub(checks=ci_checks_payload(passed=1))
         with monkeypatch.context() as mp, _verified_diff():
-            mp.setattr("sandbox_executor.flow.review.loop._resolve_reviewed_target", _REAL_RESOLVE_REVIEWED_TARGET)
+            mp.setattr(
+                "sandbox_executor.flow.review.loop_iteration._resolve_reviewed_target", _REAL_RESOLVE_REVIEWED_TARGET
+            )
             mp.setattr("sandbox_executor.flow.github.review_post.build_pr_review_consensus_report", _capture)
             mp.setattr("sandbox_executor.flow.github.ci.summarise_ci_checks", lambda *_, **__: {"all_passed": True})
             # why: the scripted summary never registers as GitHub CI, so waiting for registration would only stall

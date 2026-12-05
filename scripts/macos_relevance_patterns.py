@@ -1,16 +1,10 @@
-"""Content patterns of the macOS relevance gate: the lines of a Python file that can behave differently on macOS.
-
-``CONTENT_PATTERNS`` holds ``(reason, pattern)`` pairs that ``scripts.macos_relevance_rules`` matches against each
-line of a changed Python file, without its ``#`` comment. Standard library only and Python 3.9 syntax.
-"""
-
+# why: standard library only and Python 3.9 syntax, so the gate runs on the runner's own python3.
 from __future__ import annotations
 
 import re
 
 
 def _imports(modules: str) -> str:
-    """Return a pattern for ``import``/``from`` of ``modules``, also as a later name of ``import a, b``."""
     return rf"^\s*(import|from)\s+([\w.]+\s*,\s*)*({modules})\b"
 
 
@@ -22,13 +16,13 @@ _FS_OS = (
     r"chmod|chown|lchown|symlink|link|readlink|rename|replace|scandir|listdir|walk|stat|lstat|access|getcwd|chdir"
     r"|umask|statvfs|makedirs|mkdir|remove|unlink|rmdir|removedirs"
 )
-# ``Path.group`` and ``Path.replace`` are left out: ``.group(`` is mostly ``re.Match.group`` and ``.replace(`` mostly
-# ``str.replace`` or ``datetime.replace``; ``Path.replace(target)`` is matched by its single positional argument.
+# why: Path.group and Path.replace are left out, as .group( is mostly re.Match and .replace( mostly str or datetime.
+# why: Path.replace(target) is matched instead by its single positional argument.
 _FS_PATHLIB = (
     r"resolve|absolute|samefile|is_symlink|symlink_to|hardlink_to|readlink|chmod|lchmod|stat|lstat|owner"
     r"|iterdir|glob|rglob|walk|rename|expanduser|cwd|exists|is_file|is_dir|mkdir|unlink|rmdir|touch"
 )
-# (reason, pattern) pairs; the README's "macOS Relevance Gate" section lists the same table.
+# why: the README's "macOS Relevance Gate" section lists the same table, so the two change together.
 CONTENT_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
     (reason, re.compile(pattern, flags))
     for reason, pattern, flags in (

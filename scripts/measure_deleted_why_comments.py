@@ -118,10 +118,6 @@ def extract_hash_comment(line: str) -> str | None:
     return raw_comment
 
 
-def is_why_comment(comment: str) -> bool:
-    return comment_body(comment).lower().startswith("why:")
-
-
 def has_reason_indicator(comment: str) -> bool:
     return REASON_INDICATOR_PATTERN.search(comment_body(comment)) is not None
 
@@ -158,7 +154,7 @@ def process_hunk_line(hunk: HunkState, line: str) -> None:
         return
     if line.startswith("+"):
         comment = extract_hash_comment(line[1:])
-        if comment is not None and is_why_comment(comment):
+        if comment is not None and comment_body(comment).lower().startswith("why:"):
             hunk.added_why_count += 1
         return
     hunk.old_line += 1

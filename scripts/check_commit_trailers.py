@@ -23,10 +23,6 @@ FIELD_SEPARATOR = "\x1f"
 SCISSORS_LINE = "# ------------------------ >8 ------------------------"
 
 
-def is_comment_line(line: str) -> bool:
-    return line.startswith("#")
-
-
 def is_attribution_line(line: str) -> bool:
     text = line.lstrip()
     if text.startswith(ROBOT_EMOJI):
@@ -35,7 +31,7 @@ def is_attribution_line(line: str) -> bool:
 
 
 def find_attribution_lines(message: str) -> list[str]:
-    return [line for line in message.splitlines() if not is_comment_line(line) and is_attribution_line(line)]
+    return [line for line in message.splitlines() if not line.startswith("#") and is_attribution_line(line)]
 
 
 def commit_messages(revision_range: str) -> list[tuple[str, str]]:

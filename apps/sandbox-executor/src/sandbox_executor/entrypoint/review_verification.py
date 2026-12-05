@@ -23,10 +23,6 @@ def _is_missing_tool_result(result: subprocess.CompletedProcess[str]) -> bool:
     return result.returncode == MISSING_TOOL_EXIT_CODE and MISSING_TOOL_MARKER in (result.stderr or "")
 
 
-def _combine_stderr_before_stdout(result: subprocess.CompletedProcess[str], fallback: str) -> str:
-    return "\n".join(part for part in (result.stderr, result.stdout) if part).strip() or fallback
-
-
 def verification_error(
     step: str,
     result: subprocess.CompletedProcess[str],
@@ -36,7 +32,7 @@ def verification_error(
 ) -> str:
     is_missing_tool = _is_missing_tool_result(result)
     if step == "test" and workspace and not is_missing_tool:
-        raw = _combine_stderr_before_stdout(result, "test failed")
+        raw = "\n".join(part for part in (result.stderr, result.stdout) if part).strip() or "test failed"
         if iteration is not None:
             capture_rejected_attempt(workspace, iteration, raw)
         return build_test_failure_message(result.returncode, raw, workspace)

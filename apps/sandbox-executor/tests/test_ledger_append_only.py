@@ -9,7 +9,8 @@ from typing import Any
 import pytest
 from sandbox_executor import flow
 from sandbox_executor.entrypoint import executor as executor_module
-from sandbox_executor.entrypoint.executor import sync_and_reconcile_pre_push
+from sandbox_executor.entrypoint.executor import outcome as executor_outcome
+from sandbox_executor.entrypoint.executor import seams, sync_and_reconcile_pre_push
 from sandbox_executor.flow import (
     StageStatus,
     reconcile_jsonl_ledger_conflict,
@@ -518,11 +519,11 @@ def _run_executor_main(
         get_version=lambda: "1.0.0",
         build_cmd=lambda *_a, **_k: ["agent", "prompt"],
     )
-    monkeypatch.setattr(executor_module, "run_cmd", fake_run_cmd)
-    monkeypatch.setattr(executor_module, "run_turn", _turn_via_run_cmd)
-    monkeypatch.setattr(executor_module, "get_runner", lambda *_a, **_k: runner)
-    monkeypatch.setattr(executor_module, "validate_mounted_workspace", _validate_stub)
-    monkeypatch.setattr(executor_module, "workspace_mounted", lambda: True)
+    monkeypatch.setattr(seams, "run_cmd", fake_run_cmd)
+    monkeypatch.setattr(seams, "run_turn", _turn_via_run_cmd)
+    monkeypatch.setattr(seams, "get_runner", lambda *_a, **_k: runner)
+    monkeypatch.setattr(seams, "validate_mounted_workspace", _validate_stub)
+    monkeypatch.setattr(seams, "workspace_mounted", lambda: True)
     monkeypatch.setenv("HOLON_TARGET_WORKTREE", str(tmp_path))
     monkeypatch.setattr("sys.argv", ["executor.py", "I-456/P-123/_", "claude-agent", "model"])
     with pytest.raises(LedgerRewriteError):
@@ -552,11 +553,11 @@ def _rewrite_only(event_type: str, target: str | None = None) -> Any:
 
 
 def _budget_breach(monkeypatch: pytest.MonkeyPatch) -> None:
-    classify = executor_module.classify_execution_outcome
+    classify = executor_outcome.classify_execution_outcome
     monkeypatch.setattr(
-        executor_module, "classify_execution_outcome", lambda o: (*classify(o)[:2], object(), "over budget")
+        executor_outcome, "classify_execution_outcome", lambda o: (*classify(o)[:2], object(), "over budget")
     )
-    monkeypatch.setattr(executor_module, "record_budget_failure", _raise_rewrite)
+    monkeypatch.setattr(seams, "record_budget_failure", _raise_rewrite)
 
 
 def _over_budget_plan(_monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
@@ -564,7 +565,7 @@ def _over_budget_plan(_monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 
 
 def _markdown_changed(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
-    monkeypatch.setattr(executor_module, "converge_prettier", lambda *_a, **_k: None)
+    monkeypatch.setattr(seams, "converge_prettier", lambda *_a, **_k: None)
     return {"status": " M notes.md\n"}
 
 
@@ -584,7 +585,7 @@ def test_each_executor_write_site_fails_closed_on_its_own(
     event_type, target, arrange = _EXECUTOR_SITES[site]
     monkeypatch.setenv("HOLON_ACTION_LOGGING", "1")
     if event_type:
-        monkeypatch.setattr(executor_module, "append_action_record", _rewrite_only(event_type, target))
+        monkeypatch.setattr(seams, "append_action_record", _rewrite_only(event_type, target))
     extra = (arrange(monkeypatch) if arrange else None) or {}
     commands = _run_executor_main(tmp_path, monkeypatch, **extra)
     assert not any(c[:2] == ["git", "commit"] for c in commands)

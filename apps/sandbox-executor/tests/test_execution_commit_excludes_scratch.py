@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 from sandbox_executor.budgets import BudgetBreach
 from sandbox_executor.entrypoint import executor
+from sandbox_executor.entrypoint.executor import seams
 from sandbox_executor.flow import FlowContext
 from sandbox_executor.flow.partial_salvage import leftover_paths, salvage_leftovers
 from sandbox_executor.turns import TurnResult
@@ -112,8 +113,8 @@ class _ScratchHarness:
         stdout, stderr = io.StringIO(), io.StringIO()
         code = 0
         self.monkeypatch.setenv("HOLON_TARGET_WORKTREE", workspace)
-        self.monkeypatch.setattr(executor, "run_turn", fake_run_turn)
-        self.monkeypatch.setattr(executor, "get_runner", lambda *_args, **_kwargs: runner)
+        self.monkeypatch.setattr(seams, "run_turn", fake_run_turn)
+        self.monkeypatch.setattr(seams, "get_runner", lambda *_args, **_kwargs: runner)
         self.monkeypatch.setattr(time, "time", lambda: real_time() + 1000 * self.runs)
         self.monkeypatch.setattr(sys, "argv", ["executor.py", PLAN_BRANCH, "antigravity-agent", "gemini-3.5-flash"])
         self.monkeypatch.setattr(sys, "stderr", stderr)

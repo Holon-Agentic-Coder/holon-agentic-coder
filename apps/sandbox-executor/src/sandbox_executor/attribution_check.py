@@ -1,12 +1,13 @@
-import os
 import re
 import subprocess
 import sys
 from collections.abc import Callable
 from dataclasses import dataclass
+from functools import partial
+
+from sandbox_executor.env_resolve import env_flag
 
 STRICT_ENV = "HOLON_ATTRIBUTION_STRICT"
-_TRUTHY = ("1", "true", "yes", "on")
 _RECORD_SEP = "\x1e"
 _FIELD_SEP = "\x1f"
 ATTRIBUTION_PATTERN = re.compile(
@@ -46,8 +47,7 @@ def format_attribution_report(findings: list[AttributionFinding]) -> str:
     return "\n".join(lines)
 
 
-def attribution_is_strict() -> bool:
-    return os.getenv(STRICT_ENV, "").lower() in _TRUTHY
+attribution_is_strict = partial(env_flag, STRICT_ENV)
 
 
 def check_attribution(base_ref: str | None, git_runner: Callable[[list[str]], str]) -> tuple[bool, str]:

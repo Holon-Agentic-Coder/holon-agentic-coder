@@ -17,18 +17,6 @@ MIN_MODULE_HEADROOM = 40
 TEST_FILE_WARN_LINES = 900
 _COMPANION_RULES: tuple[tuple[str, tuple[str, ...], str, str], ...] = (
     (
-        "apps/sandbox-executor/src/sandbox_executor/flow",
-        (".py",),
-        "apps/sandbox-executor/src/sandbox_executor/flow/lazy_exports.py",
-        "flow package lazy-export map",
-    ),
-    (
-        "apps/sandbox-executor/src/sandbox_executor/flow/review",
-        (".py",),
-        "apps/sandbox-executor/src/sandbox_executor/flow/lazy_exports_review.py",
-        "flow.review package lazy-export map",
-    ),
-    (
         ".github/workflows",
         (".yml", ".yaml"),
         ".github/workflows/README.md",

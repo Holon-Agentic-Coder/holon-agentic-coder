@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 from sandbox_executor import intent_refresh
 from sandbox_executor.cli.commands.flow import _build_flow_context, _resolve_checkpoint_and_intent
+from sandbox_executor.exit_errors import CliRefusal
 from sandbox_executor.flow import FlowContext, FlowStage, PipelineEngine, StageResult, StageStatus
 from sandbox_executor.flow.checkpoint import load_checkpoint, save_checkpoint
 from sandbox_executor.intent_refresh import REFRESHED_INTENT_FIELDS, SELF_EXPLAINING_SENTENCE, refresh_intent_text
@@ -122,17 +123,16 @@ def test_the_sentence_check_tolerates_case_and_line_wrapping(goal):
     assert intent_refresh.goal_states_self_explaining_code(goal)
 
 
-def test_a_resume_whose_intent_goal_lacks_the_sentence_is_refused(tmp_path, worktree, checkpoint, capsys):
+def test_a_resume_whose_intent_goal_lacks_the_sentence_is_refused(tmp_path, worktree, checkpoint):
     before = checkpoint.read_bytes()
     path = _intent_file(tmp_path, {**IDENTITY, **STALE_TEXT})
 
-    with pytest.raises(SystemExit) as exit_info:
+    with pytest.raises(CliRefusal) as refused:
         _resolve_checkpoint_and_intent(_args(path, worktree, checkpoint))
 
-    assert exit_info.value.code == 1
-    stderr = capsys.readouterr().err
-    assert str(path) in stderr
-    assert SELF_EXPLAINING_SENTENCE in stderr
+    assert refused.value.exit_code == 1
+    assert str(path) in refused.value.message
+    assert SELF_EXPLAINING_SENTENCE in refused.value.message
     assert checkpoint.read_bytes() == before
 
 

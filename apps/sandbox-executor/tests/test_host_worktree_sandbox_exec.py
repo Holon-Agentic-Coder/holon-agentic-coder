@@ -11,6 +11,8 @@ import pytest
 from sandbox_executor import git_flow
 from sandbox_executor.agent_runner import SANDBOX_WORKSPACE_MOUNT
 from sandbox_executor.entrypoint.execution_workspace import validate_mounted_workspace
+from sandbox_executor.entrypoint.executor import pre_push as executor_pre_push
+from sandbox_executor.entrypoint.executor import seams
 from sandbox_executor.launcher import mounts as mounts_module
 
 from tests.env_file_capture import DockerEnvFileRecorder
@@ -363,7 +365,7 @@ def _install_executor_spy(monkeypatch: pytest.MonkeyPatch, calls: list[list[str]
         calls.append(list(args))
         return real_run_cmd(args, *a, **k)
 
-    monkeypatch.setattr(executor, "run_cmd", spy)
+    monkeypatch.setattr(seams, "run_cmd", spy)
 
 
 def test_b_executor_starts_from_the_host_fetched_plan_tip_without_cloning_or_fetching(
@@ -416,10 +418,10 @@ def _run_executor_on_mounted_worktree(
     from sandbox_executor.entrypoint import executor
 
     monkeypatch.setenv("HOLON_TARGET_WORKTREE", SANDBOX_WORKSPACE_MOUNT)
-    monkeypatch.setattr(executor, "get_workspace_dir", lambda: str(flow_worktree))
-    monkeypatch.setattr(executor, "sync_and_reconcile_pre_push", lambda *a, **k: (True, "ok"))
+    monkeypatch.setattr(seams, "get_workspace_dir", lambda: str(flow_worktree))
+    monkeypatch.setattr(executor_pre_push, "sync_and_reconcile_pre_push", lambda *a, **k: (True, "ok"))
     monkeypatch.setattr(
-        executor, "get_runner", lambda name: SimpleNamespace(validate=lambda: None, get_version=lambda: "1.0.0")
+        seams, "get_runner", lambda name: SimpleNamespace(validate=lambda: None, get_version=lambda: "1.0.0")
     )
     monkeypatch.setattr(sys, "argv", ["executor.py", _PLAN, "antigravity-agent", "gemini-3.5-flash"])
 

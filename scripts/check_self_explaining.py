@@ -66,10 +66,6 @@ def spans_any_line(finding: Finding, line_numbers: frozenset[int]) -> bool:
     return any(line in line_numbers for line in range(finding.first_line, finding.last_line + 1))
 
 
-def touches_added_line(finding: Finding, changed_file: ChangedFile) -> bool:
-    return spans_any_line(finding, changed_file.added_lines)
-
-
 def is_docstring(finding: Finding) -> bool:
     return finding.kind.endswith("docstring")
 
@@ -78,7 +74,7 @@ def added_findings(changed_file: ChangedFile) -> list[Finding]:
     return [
         finding
         for finding in find_comments_and_docstrings(changed_file.path, changed_file.text)
-        if touches_added_line(finding, changed_file)
+        if spans_any_line(finding, changed_file.added_lines)
     ]
 
 

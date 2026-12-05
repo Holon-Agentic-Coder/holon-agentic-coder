@@ -1,6 +1,4 @@
 #!/usr/bin/env python3
-"""Check CI runtime budget against maximum allowed seconds."""
-
 from __future__ import annotations
 
 import argparse
@@ -35,7 +33,6 @@ def main(argv: list[str] | None = None) -> int:
         with summary_path.open("a", encoding="utf-8") as f:
             f.write("\n".join(summary_lines) + "\n")
 
-    # Record compatibility record if ci-timing directory is used
     record_file = Path("ci-timing/record.json")
     try:
         record_file.parent.mkdir(parents=True, exist_ok=True)

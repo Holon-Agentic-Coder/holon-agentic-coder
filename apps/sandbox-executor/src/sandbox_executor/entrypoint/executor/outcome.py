@@ -4,7 +4,7 @@ import sys
 from datetime import UTC, datetime
 from typing import Any
 
-import sandbox_executor.entrypoint.executor as executor_facade
+import sandbox_executor.entrypoint.executor.seams as seams
 from sandbox_executor.artefacts import ArtefactReport
 from sandbox_executor.budgets import BudgetBreach
 from sandbox_executor.entrypoint.empty_diff_excerpt import report_empty_diff_output
@@ -73,7 +73,7 @@ def finalise_execution_notes(notes_path: str, report: ArtefactReport | None) -> 
 
 
 def _salvage_pathspec(notes_rel: str) -> list[str]:
-    ledger_exclude = f":(exclude){executor_facade.EXECUTIONS_LEDGER_REL}"
+    ledger_exclude = f":(exclude){seams.EXECUTIONS_LEDGER_REL}"
     return ["--", ".", ledger_exclude, PENDING_EXCLUDE_PATHSPEC, f":(exclude){notes_rel}"]
 
 
@@ -108,9 +108,7 @@ class CheckWorkSteps:
         self._require_healthy_repo()
         self._guard_empty_diff()
         fixer = FixRunner(self.args.agent_name, self.args.model_name, self._stage_timer)
-        self.test_fields = executor_facade.measure_executor_tests(
-            self.repo_dir, self.repo, self.exec_status, fixer=fixer
-        )
+        self.test_fields = seams.measure_executor_tests(self.repo_dir, self.repo, self.exec_status, fixer=fixer)
         self._converge_markdown()
 
     def _require_healthy_repo(self) -> None:
@@ -159,19 +157,19 @@ class CheckWorkSteps:
             report_empty_diff_output(self.failure_reason, self.agent_output_text, self.agent_output_bytes)
 
     def _markdown_to_converge(self) -> list[str]:
-        md_files = executor_facade.markdown_to_format(self.repo, self.plan_tip)
+        md_files = seams.markdown_to_format(self.repo, self.plan_tip)
         return [md_file for md_file in md_files if md_file != self.notes_rel]
 
     def _format_own_notes(self) -> list[str]:
         if not self.notes_rel or not os.path.isfile(self.notes_path):
             return []
-        return [self.notes_rel] if executor_facade.format_execution_notes(self.notes_rel, self.repo_dir) else []
+        return [self.notes_rel] if seams.format_execution_notes(self.notes_rel, self.repo_dir) else []
 
     def _record_markdown_formatting(self, md_files: list[str]) -> None:
         if not md_files or not is_action_logging_enabled(self.intent_data):
             return
         with suppress_ledger_failures():
-            executor_facade.append_action_record(
+            seams.append_action_record(
                 self.executions_ledger,
                 ActionRecord(
                     action_id=generate_action_id(),
@@ -190,7 +188,7 @@ class CheckWorkSteps:
         formatted: list[str] = []
         try:
             if md_files := self._markdown_to_converge():
-                executor_facade.converge_prettier(md_files, repo_dir=self.repo_dir)
+                seams.converge_prettier(md_files, repo_dir=self.repo_dir)
                 formatted.extend(md_files)
         except LedgerRewriteError:
             raise
@@ -233,7 +231,7 @@ class OutcomeSteps:
         self.exec_entry = self._summary_row()
         try:
             os.makedirs(self.ledger_dir, exist_ok=True)
-            with executor_facade.atomic_ledger_append(self.executions_ledger) as ef:
+            with seams.atomic_ledger_append(self.executions_ledger) as ef:
                 ef.write(json.dumps(self.exec_entry) + "\n")
         except LedgerRewriteError:
             raise
@@ -297,7 +295,7 @@ class OutcomeSteps:
         if not is_action_logging_enabled(self.intent_data):
             return
         with suppress_ledger_failures():
-            executor_facade.append_action_record(
+            seams.append_action_record(
                 self.executions_ledger,
                 ActionRecord(
                     action_id=generate_action_id(),

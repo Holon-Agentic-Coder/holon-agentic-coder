@@ -62,7 +62,7 @@ class TestSameSecondIds:
             calls.append(agent)
             return "REV-1-deadbeef-fake-agent"
 
-        monkeypatch.setattr("sandbox_executor.flow.review.loop.build_review_id", fake_build_review_id)
+        monkeypatch.setattr("sandbox_executor.flow.review.loop_finalize.build_review_id", fake_build_review_id)
         _loop(tmp_path, FakeEnsemble())
         assert calls == ["fake-agent"]
         assert "REV-1-deadbeef-fake-agent" in [r.get("execution_id") for r in _ledger(tmp_path)]

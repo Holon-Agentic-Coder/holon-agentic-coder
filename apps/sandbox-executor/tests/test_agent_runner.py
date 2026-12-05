@@ -15,6 +15,7 @@ from sandbox_executor import local_llm
 from sandbox_executor.agent_attribution import ATTRIBUTION_OFF
 from sandbox_executor.agent_runner import (
     AntigravityAgentRunner,
+    ClaudeAgentRunner,
     StandardAgentRunner,
     _rmtree,
     cleanup_repo_dir,
@@ -82,6 +83,8 @@ def test_standard_runner_cmd():
             "gemini-3.5-flash",
             "--settings",
             SETTINGS_FILE,
+            "--output-format",
+            "json",
             "-p",
         ],
         "opencode": ["opencode", "run", "--model", "gemini-3.5-flash"],
@@ -506,6 +509,7 @@ def test_cleanup_ephemeral_credentials(monkeypatch: pytest.MonkeyPatch, tmp_path
 
 
 CLAUDE_BYPASS = ["--allow-dangerously-skip-permissions", "--permission-mode", "bypassPermissions"]
+CLAUDE_JSON_OUTPUT = ["--output-format", "json"]
 CLAUDE_DEFAULT_SETTINGS = {**ATTRIBUTION_OFF, "env": {"CLAUDE_CODE_EXPERIMENTAL_CODE_MODE": "1"}}
 
 
@@ -521,7 +525,7 @@ def claude_env(monkeypatch: pytest.MonkeyPatch) -> pytest.MonkeyPatch:
 
 def test_claude_bypass_on_by_default(claude_env: pytest.MonkeyPatch) -> None:
     cmd, settings = _split_settings(get_runner("claude").build_cmd("m", "/tmp/p", "/tmp/i", "p"))
-    assert cmd == ["claude", *CLAUDE_BYPASS, "--model", "m", "--settings", SETTINGS_FILE, "-p"]
+    assert cmd == ["claude", *CLAUDE_BYPASS, "--model", "m", "--settings", SETTINGS_FILE, *CLAUDE_JSON_OUTPUT, "-p"]
     assert settings == CLAUDE_DEFAULT_SETTINGS
 
 
@@ -529,7 +533,7 @@ def test_claude_bypass_on_by_default(claude_env: pytest.MonkeyPatch) -> None:
 def test_claude_bypass_opt_out(claude_env: pytest.MonkeyPatch, value: str) -> None:
     claude_env.setenv("HOLON_AGENT_SKIP_PERMISSIONS", value)
     cmd, settings = _split_settings(get_runner("claude").build_cmd("m", "/tmp/p", "/tmp/i", "p"))
-    assert cmd == ["claude", "--model", "m", "--settings", SETTINGS_FILE, "-p"]
+    assert cmd == ["claude", "--model", "m", "--settings", SETTINGS_FILE, *CLAUDE_JSON_OUTPUT, "-p"]
     assert settings == CLAUDE_DEFAULT_SETTINGS
     assert not set(CLAUDE_BYPASS) & set(cmd)
 
@@ -572,7 +576,27 @@ def test_claude_inline_settings_token_stays_off_argv(claude_env: pytest.MonkeyPa
 
 def test_claude_build_command_without_settings_equals_compose_cmd(claude_env: pytest.MonkeyPatch) -> None:
     runner = get_runner("claude")
-    assert runner.build_command("p", "m") == runner.compose_cmd("m", "p")
+    probe = runner.compose_cmd("m", "p")
+    print_flag = probe.index("-p")
+    assert runner.build_command("p", "m") == [*probe[:print_flag], *CLAUDE_JSON_OUTPUT, *probe[print_flag:]]
+
+
+@pytest.mark.parametrize("settings", [None, '{"env": {"ANTHROPIC_API_KEY": "x"}}'])
+def test_claude_turn_argv_requests_json_output_before_print_flag(
+    claude_env: pytest.MonkeyPatch, settings: str | None
+) -> None:
+    if settings is not None:
+        claude_env.setenv("HOLON_AGENT_SETTINGS", settings)
+    runner = get_runner("claude")
+    for cmd in (runner.build_cmd("m", None, None, "p"), runner.build_command("p", "m")):
+        assert cmd.count("--output-format") == 1
+        assert cmd[cmd.index("--output-format") + 1] == "json"
+        assert cmd.index("--output-format") + 2 == cmd.index("-p")
+        assert cmd.index("--permission-mode") < cmd.index("--output-format")
+
+
+def test_claude_probe_argv_has_no_output_format(claude_env: pytest.MonkeyPatch) -> None:
+    assert "--output-format" not in ClaudeAgentRunner().compose_cmd("m", "probe")
 
 
 def test_claude_bypass_evaluated_at_build_time(claude_env: pytest.MonkeyPatch) -> None:
@@ -611,11 +635,19 @@ def _turn_compose_kwargs(runner: object) -> dict[str, bool]:
     return {"stream_json": True} if isinstance(runner, AntigravityAgentRunner) else {}
 
 
+def _expected_turn_cmd(runner: StandardAgentRunner, prompt: str, model: str) -> list[str]:
+    cmd = runner.compose_cmd(model, prompt, **_turn_compose_kwargs(runner))
+    if not isinstance(runner, ClaudeAgentRunner):
+        return cmd
+    print_flag = cmd.index("-p")
+    return [*cmd[:print_flag], *CLAUDE_JSON_OUTPUT, *cmd[print_flag:]]
+
+
 def test_real_registered_runners_build_command_contract(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("HOLON_AGENT_SETTINGS", raising=False)
     for runner in runners.values():
         cmd_build = runner.build_command("test-prompt", "test-model")
-        cmd_compose = runner.compose_cmd("test-model", "test-prompt", **_turn_compose_kwargs(runner))
+        cmd_compose = _expected_turn_cmd(runner, "test-prompt", "test-model")
 
         assert cmd_build == cmd_compose
 
@@ -631,7 +663,7 @@ def test_real_registered_runners_build_command_contract(monkeypatch: pytest.Monk
         runner = get_runner(alias)
         assert isinstance(runner, (StandardAgentRunner, AntigravityAgentRunner))
         cmd_build = runner.build_command("test-prompt", "test-model")
-        cmd_compose = runner.compose_cmd("test-model", "test-prompt", **_turn_compose_kwargs(runner))
+        cmd_compose = _expected_turn_cmd(runner, "test-prompt", "test-model")
         assert cmd_build == cmd_compose
 
     antigravity_runner = get_runner("antigravity-agent")

@@ -14,6 +14,8 @@ from sandbox_executor.flow.calibrate_retry import CalibrationRetriesExhausted, c
 from sandbox_executor.flow.calibrate_stale_warning import resolve_stale
 from sandbox_executor.flow.calibrate_sync import (
     CalibrationSyncError,
+    _calibration_report_rel,
+    _merged_follow_up,
     discard_empty_calibrated_branch,
     prepare_calibrated_branch,
     publish_calibration,
@@ -42,7 +44,7 @@ from sandbox_executor.git import run_git
 from sandbox_executor.knowledge import promote_pending_candidates, reconcile_records
 from sandbox_executor.ledger import LedgerRewriteError
 from sandbox_executor.ledger.fragments import ledger_commit_paths
-from sandbox_executor.plan_paths import calibration_report_for_branch, legacy_calibration_report_rel, split_plan_branch
+from sandbox_executor.plan_paths import split_plan_branch
 from sandbox_executor.redaction import redact_agent_secrets
 from sandbox_executor.ref_names import calibration_branch
 from sandbox_executor.submodule_gitfile import repair_submodule_gitfiles
@@ -107,14 +109,13 @@ def run_calibrate_stage(context: FlowContext) -> StageResult:
         stopped, merged_head_ci = stage5_merged_head_gate(context)
         return stopped or _calibrate_execution_branch(context, merged_head_ci)
     finally:
-        _push_deferred_ledger_commits(context)
+        if _merged_follow_up(context) is None:
+            _push_deferred_ledger_commits(context)
         restore_starting_branch(context)
 
 
 def _report_rel(context: FlowContext) -> str:
-    execution_branch = str(context.execution_branch)
-    plan_id = split_plan_branch(execution_branch)[1] or "P-unknown"
-    return calibration_report_for_branch(execution_branch) or legacy_calibration_report_rel(plan_id)
+    return _calibration_report_rel(str(context.execution_branch))
 
 
 def _fail_calibration(context: FlowContext, start_time: str, calibrated_created: bool, exc: Exception) -> StageResult:
@@ -238,6 +239,14 @@ def _log_calibration_complete(context: FlowContext, calibrated_head: str | None)
         context.log("Stage 5 completed: Calibration analysis generated in working tree (uncommitted).")
 
 
+def _final_head_ci(context: FlowContext, pushed: bool, follow_up: dict[str, Any] | None) -> dict[str, Any]:
+    if follow_up:
+        return {**not_pushed_record(), "reason": "PR already merged; the execution branch was not pushed"}
+    if not pushed:
+        return not_pushed_record()
+    return check_final_head_ci(context, context.target_worktree, context.execution_branch)
+
+
 def _calibrate_execution_branch(context: FlowContext, merged_head_ci: dict[str, Any] | None = None) -> StageResult:
     start_time = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
     context.log("Starting Stage 5: Post-Execution Calibration")
@@ -292,9 +301,10 @@ def _calibrate_execution_branch(context: FlowContext, merged_head_ci: dict[str, 
     if publish_attempted:
         pushed, stale_warning = _publish_and_supersede(context, report_dict, start_sha)
 
-    final_head_ci = check_final_head_ci(context, repo_dir, context.execution_branch) if pushed else not_pushed_record()
+    follow_up = _merged_follow_up(context)
+    final_head_ci = _final_head_ci(context, pushed, follow_up)
     context.log(format_final_head_ci(final_head_ci))
-    reverified = reverify_and_report(context, repo_dir, final_head_ci, pushed)
+    reverified = reverify_and_report(context, repo_dir, final_head_ci, pushed and not follow_up)
     # why: a report that never reached origin does not cover the head; claim it only when published or not due.
     published = pushed or context.skip_push or not publish_attempted
     calibrated_head = start_sha if published else None
@@ -317,6 +327,8 @@ def _calibrate_execution_branch(context: FlowContext, merged_head_ci: dict[str, 
             "final_head_ci": final_head_ci,
             "ci_verdict": reverified,
             "stale_warning": stale_warning,
+            "pr_merged": bool(follow_up),
+            "calibration_follow_up": follow_up,
         },
     )
     context.stage_results["calibrate"] = result

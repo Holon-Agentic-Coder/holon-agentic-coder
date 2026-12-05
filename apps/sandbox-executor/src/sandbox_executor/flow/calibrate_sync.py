@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+from typing import Any
+
+from sandbox_executor.flow.base_files import base_branch_name
 from sandbox_executor.flow.calibrate_fetch_retry import _fetch_execution_branch_with_retry
 from sandbox_executor.flow.calibrate_rebuild import (
     CalibrationSyncError,
@@ -10,10 +13,15 @@ from sandbox_executor.flow.calibrate_rebuild import (
 )
 from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.git_refs import fast_forward_local_branch
+from sandbox_executor.flow.github.pr import check_pr_mergeability
 from sandbox_executor.flow.host_remote import DEFAULT_REMOTE, HostRemoteError
 from sandbox_executor.flow.review.ledger_commit import _only_ledger_commits_ahead
+from sandbox_executor.flow.review.proxy_env import review_proxy_env
 from sandbox_executor.git import run_git
+from sandbox_executor.plan_paths import calibration_report_for_branch, legacy_calibration_report_rel, split_plan_branch
 from sandbox_executor.ref_names import calibration_branch
+
+_MERGED_FOLLOW_UP_ATTR = "_stage5_merged_follow_up"
 
 
 def _rev(repo_dir: str, ref: str, run=None) -> str:
@@ -152,12 +160,55 @@ def restore_starting_branch(context: FlowContext) -> None:
     context.log(f"Stage 5: restored the worktree to '{target[:12] if context.starting_detached else target}'.")
 
 
+def _calibration_report_rel(execution_branch: str) -> str:
+    plan_id = split_plan_branch(execution_branch)[1] or "P-unknown"
+    return calibration_report_for_branch(execution_branch) or legacy_calibration_report_rel(plan_id)
+
+
+def _read_pr_state(context: FlowContext) -> tuple[str, int | None]:
+    branch = context.execution_branch
+    if context.dry_run or context.skip_push or not branch:
+        return "", None
+    try:
+        verdict = check_pr_mergeability(
+            context.target_worktree, branch, base_branch_name(context), proxy_env=review_proxy_env(context)
+        )
+    except Exception as exc:
+        context.log(
+            f"Warning: could not read the PR state of '{branch}' before publishing ({exc}); publishing as open."
+        )
+        return "", None
+    return str(verdict.get("pr_state") or "").upper(), verdict.get("pr_number")
+
+
+def _merged_follow_up(context: FlowContext) -> dict[str, Any] | None:
+    return getattr(context, _MERGED_FOLLOW_UP_ATTR, None)
+
+
+def _publish_merged_calibration(context: FlowContext, calibrated: str, pr_number: int | None) -> bool:
+    pushed = run_git(["push", "-u", DEFAULT_REMOTE, calibrated], cwd=context.target_worktree, check=False)
+    context.log(
+        f"Stage 5: PR #{pr_number} was merged before calibration was published; the report is on '{calibrated}' "
+        "only and needs a calibration-only follow-up PR to reach main."
+    )
+    follow_up = {
+        "pr_number": pr_number,
+        "calibrated_branch": calibrated,
+        "report_path": _calibration_report_rel(str(context.execution_branch)),
+    }
+    setattr(context, _MERGED_FOLLOW_UP_ATTR, follow_up)
+    return pushed.returncode == 0
+
+
 def publish_calibration(context: FlowContext) -> bool:
     repo_dir = context.target_worktree
     calibrated = context.calibrated_branch
     branch = context.execution_branch
     if not calibrated:
         return False
+    pr_state, pr_number = _read_pr_state(context)
+    if pr_state == "MERGED":
+        return _publish_merged_calibration(context, calibrated, pr_number)
     if not context.skip_push:
         run_git(["push", "-u", DEFAULT_REMOTE, calibrated], cwd=repo_dir, check=False)
     if not branch:

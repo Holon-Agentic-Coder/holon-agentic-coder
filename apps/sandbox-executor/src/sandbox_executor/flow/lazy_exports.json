@@ -949,7 +949,8 @@
     "role_objections"
   ],
   "sandbox_executor.flow.review.workspace": [
-    "HOST_REVIEW_REFUSAL"
+    "HOST_REVIEW_REFUSAL",
+    "reviewers_sandboxed"
   ],
   "sandbox_executor.flow.review_restart": [
     "MAX_MERGED_HEAD_REVIEW_RESTARTS",

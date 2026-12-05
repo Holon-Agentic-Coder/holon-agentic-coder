@@ -230,10 +230,18 @@ again in the same stage:
 | runner        | ladder, highest first                                                          |
 | ------------- | ------------------------------------------------------------------------------ |
 | `claude`      | `claude-fable-5-2`, `claude-opus-5-5`, `claude-sonnet-4-6`, `claude-haiku-4-5` |
-| `antigravity` | `gemini-4-neon`, `gemini-4-argon`, `gemini-4-hydrogen`, `gemini-3.8-flash`     |
+| `antigravity` | `gemini-4-neon`, `gemini-4-carbon`, `gemini-4-hydrogen`                        |
 
 Other runners declare no ladder, and a model that is not on its runner's ladder (an alias resolves to its canonical name
 first) never steps down; both park at once.
+
+When the runner's CLI reported its models (antigravity reads `agy models`), a rung that listing did not report is
+skipped; without a listing the static ladder is walked. An executor exit that the runner rejected as an unknown model is
+rendered as `(unknown model)` in the execution summary and skipped like a quota stop: the model gets a cooldown, Stage 3
+continues on the next rung with a `Quota step-down: ... is not recognised by the runner` line, and when no rung is left
+the Stage 3 error names the unrecognised model. An account-wide quota (antigravity's "Individual quota reached") is
+rendered as `quota (resets ...): account-wide`; every model of the runner shares it, so the stage parks until the named
+reset instead of stepping down and resumes on the same model.
 
 - Stage 2 re-dispatches the planner on the new model and adopts only a plan branch named with the new model code; a
   salvage branch pushed by the failed attempt is excluded.

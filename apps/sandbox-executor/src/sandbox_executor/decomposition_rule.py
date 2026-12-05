@@ -100,10 +100,6 @@ class DecompositionDecision:
         return cls(decision, sub_intents, _as_float(row.get("entropy"), 0.0), resolve_entropy_budget(row, None))
 
 
-def _normalise_heading(text: str) -> str:
-    return _HEADING_SEPARATOR_RE.sub(" ", text.strip().lower()).strip()
-
-
 def _normalise_placeholder_item(text: str) -> str:
     normalised = re.sub(r"\s+", " ", text).strip()
     previous = None
@@ -226,7 +222,8 @@ class _SubIntentScan:
         return None if setext is None else (setext, " ".join(self.paragraph_lines), True)
 
     def _enter_heading(self, level: int, text: str, setext: bool) -> None:
-        self.in_section = level in _SUB_INTENT_HEADING_LEVELS and _normalise_heading(text) in _SUB_INTENT_HEADINGS
+        heading = _HEADING_SEPARATOR_RE.sub(" ", text.strip().lower()).strip()
+        self.in_section = level in _SUB_INTENT_HEADING_LEVELS and heading in _SUB_INTENT_HEADINGS
         self.base_indent = None
         self.paragraph, self.list_col = None, None
         self.skip_underline = setext

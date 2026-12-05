@@ -1,5 +1,3 @@
-"""Dispatch of the Stage 4 reviewer ensemble for one review iteration."""
-
 from __future__ import annotations
 
 import contextlib
@@ -25,10 +23,10 @@ logger = logging.getLogger(__name__)
 
 
 def _resolve_reviewed_target(repo_dir: str, review_target: str) -> tuple[ReviewTarget | None, str | None]:
-    """Resolve the target once before the loop; ``(None, error)`` fails the review closed."""
     try:
         return resolve_review_target(repo_dir, review_target), None
     except (ReviewTargetError, RuntimeError, TimeoutError, OSError) as exc:
+        # why: an unresolvable target fails the review closed instead of reviewing a guessed ref.
         return None, f"Could not resolve the review target '{review_target}': {redact_agent_secrets(str(exc))}"
 
 
@@ -38,7 +36,6 @@ def _planning_runner(context: FlowContext) -> dict[str, str]:
 
 
 def _semantic_pr_text(context: FlowContext) -> tuple[str, str]:
-    """The PR title and body generated from the intent and plan; empty strings if generation fails."""
     plan_res = context.stage_results.get("plan")
     plan_meta = plan_res.payload if plan_res and isinstance(plan_res.payload, dict) else None
     try:
@@ -53,7 +50,6 @@ def _semantic_pr_text(context: FlowContext) -> tuple[str, str]:
 
 
 def _review_base_ref(repo_dir: str, target: ReviewTarget, target_branch: str) -> str:
-    """The ref the reviewed diff starts from: the PR's base branch, else the intent's target branch (origin first)."""
     base = target.base_branch or target_branch
     return _resolve_branch_ref(repo_dir, base, prefer_remote=True) or base
 
@@ -67,10 +63,6 @@ def _ensemble_iteration(  # noqa: PLR0913
     ensemble_fn: Callable[..., list[ReviewerResult]],
     ensemble_size: int,
 ) -> tuple[list[ReviewerResult], str | None]:
-    """Build the request from the real diff and run the ensemble; ``([], error)`` on an infrastructure failure.
-
-    A scoped pass reviews the delta since the last reviewed head; a scoped request that cannot be built is full.
-    """
     request = scoped_review_request(context, target, iteration, pr_text)
     base_ref = _review_base_ref(context.target_worktree, target, target_branch)
     kwargs = {"review_paths": context.review_scope_paths} if context.review_scope_paths else {}
@@ -89,7 +81,7 @@ def _ensemble_iteration(  # noqa: PLR0913
     return list(results), None
 
 
-# The engine owns the Stage 4 loop: each dispatch asks the container for one ensemble pass, labelled by --iteration.
+# why: the engine owns the Stage 4 loop, so a dispatch runs one pass; --iteration is its label, never the loop limit.
 _ENGINE_PASSES_PER_DISPATCH = 1
 
 
@@ -99,10 +91,6 @@ def _dispatch_review_ensemble(
     iteration: int,
     ensemble_size: int,
 ) -> tuple[list[ReviewerResult], ConsensusVerdict | None, str | None]:
-    """Dispatch one reviewer ensemble pass into the review-loop role container via _dispatch_role.
-
-    ``iteration`` is the engine's pass label (``--iteration``), never the container's loop limit.
-    """
     from sandbox_executor.review_ensemble import deserialize_review_outcome
 
     tmp_dir = os.path.expanduser("~/.holon/tmp")
@@ -129,8 +117,7 @@ def _dispatch_review_ensemble(
         container_args.append("--skip-push")
     if context.review_scope_paths:
         container_args.append(f"--review-paths={','.join(context.review_scope_paths)}")
-    # The host records the requested mode: a container that falls back to full still counts as scoped, which only
-    # understates coverage (the gate reads scoped and the scoped chain advances) and never overstates it.
+    # why: the requested mode is recorded, so a container fallback to full only understates coverage, never overstates.
     delta_request = forward_scoped_decision(context)
     if delta_request:
         container_args.append(f"--delta-request={delta_request}")

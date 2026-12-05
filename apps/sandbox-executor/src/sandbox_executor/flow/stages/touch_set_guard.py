@@ -27,6 +27,7 @@ from sandbox_executor.plan_paths import bare_branch, is_row_of_plan, split_plan_
 from sandbox_executor.touch_set import TouchSet, out_of_set_files
 
 TOUCH_SET_VIOLATION = "touch_set_violation"
+SCOPE_EXPANSION_HEADING = "## Scope Expansion"
 _OBJECT_ID = re.compile(r"^(?:[0-9a-f]{40}|[0-9a-f]{64})\Z")
 
 
@@ -227,7 +228,9 @@ def touch_set_replan_feedback(plan_branch: str, files: list[str], attempt: int) 
     return (
         f"The execution of the previous plan '{plan_branch}' changed files outside its touch set: {', '.join(files)}. "
         f"Re-plan attempt {attempt} of {MAX_REPLAN_ATTEMPTS}: widen the '## Touch Set' section to include these "
-        "files, or decompose the plan."
+        "files, or decompose the plan. Any widened path outside the intent scope must also be listed under a "
+        f"level-2 '{SCOPE_EXPANSION_HEADING}' heading placed directly after '## Touch Set', one backticked path per "
+        "bullet with a short reason, or Stage 2 refuses the plan."
     )
 
 

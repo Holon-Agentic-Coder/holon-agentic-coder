@@ -7,9 +7,9 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 from sandbox_executor.entrypoint.execution_workspace import ENGINE_OWNED_LEDGER_PATHS, workspace_mounted
-from sandbox_executor.flow.context import FlowContext
+from sandbox_executor.flow.context import FlowContext, StageResult, StageStatus
 from sandbox_executor.flow.github.merge import PROTECTED_BRANCHES, _bare_branch
-from sandbox_executor.flow.host_remote import HostRemoteError, push_commit
+from sandbox_executor.flow.host_remote import HostRemoteError, push_commit, remote_error
 from sandbox_executor.flow.review.git_identity import REVIEW_GIT_ENV
 from sandbox_executor.git import run_git
 from sandbox_executor.ledger.fragments import PENDING_DIR_REL, is_ledger_commit_path
@@ -25,10 +25,6 @@ _SUPPRESS_COMMIT_ATTR = "_suppress_ledger_commit"
 
 def _set_ledger_commit_suppressed(context: FlowContext, suppressed: bool) -> None:
     setattr(context, _SUPPRESS_COMMIT_ATTR, bool(suppressed))
-
-
-def _is_ledger_commit_suppressed(context: FlowContext) -> bool:
-    return bool(getattr(context, _SUPPRESS_COMMIT_ATTR, False))
 
 
 def _suppress_if_empty_pre_iter(context: FlowContext, passes: int, head_changed: bool, halted: bool) -> None:
@@ -117,29 +113,88 @@ def _warn(context: FlowContext, detail: str) -> None:
     context.log(msg)
 
 
-# why: uncommitted rows are lost on a worktree reset and twice blocked a target-branch merge by hand.
-# why: this never raises: it runs at iteration boundaries, before conflict merges and as Stage 4's exit backstop.
-def _commit_pending_ledger_rows(context: FlowContext, iteration: int, reason: str = "") -> _LedgerCommit | None:
+def _ledger_branch(context: FlowContext) -> str | None:
     branch = context.execution_branch
     # why: inside a role container the host commits the mounted worktree.
-    if (
-        _is_ledger_commit_suppressed(context)
-        or context.dry_run
-        or workspace_mounted()
-        or not branch
-        or _bare_branch(branch) in PROTECTED_BRANCHES
-    ):
+    if context.dry_run or workspace_mounted() or not branch or _bare_branch(branch) in PROTECTED_BRANCHES:
         return None
+    return branch
+
+
+def _never_raising[T](context: FlowContext, action: str, step: Callable[[], T]) -> T | None:
     try:
-        message = _ledger_commit_message(iteration, reason)
-        commit = _commit_ledger_rows(context.target_worktree, branch, message, context.log)
-        if commit is None:
-            return None
-        context.log(f"[Review Loop] Committed ledger rows at {commit.sha[:8]} ({reason or f'iteration {iteration}'}).")
-        return commit if context.skip_push else _push_ledger_commit(context, commit, branch)
+        return step()
     except Exception as exc:
-        _warn(context, f"committing ledger rows failed: {exc}")
+        _warn(context, f"{action} failed: {exc}")
         return None
+
+
+# why: uncommitted rows are lost on a worktree reset and twice blocked a target-branch merge by hand.
+# why: this never raises: it runs at iteration boundaries, before conflict merges and as Stage 4's exit backstop.
+# why: push=False defers the push so Stage 5 publishes the rows with its calibration commits; two pushes cancelled CI.
+def _commit_pending_ledger_rows(
+    context: FlowContext, iteration: int, reason: str = "", *, push: bool = True
+) -> _LedgerCommit | None:
+    branch = None if getattr(context, _SUPPRESS_COMMIT_ATTR, False) else _ledger_branch(context)
+    if branch is None:
+        return None
+    return _never_raising(
+        context, "committing ledger rows", lambda: _commit_and_push_rows(context, branch, iteration, reason, push)
+    )
+
+
+def _commit_and_push_rows(
+    context: FlowContext, branch: str, iteration: int, reason: str, push: bool
+) -> _LedgerCommit | None:
+    message = _ledger_commit_message(iteration, reason)
+    commit = _commit_ledger_rows(context.target_worktree, branch, message, context.log)
+    if commit is None:
+        return None
+    context.log(f"[Review Loop] Committed ledger rows at {commit.sha[:8]} ({reason or f'iteration {iteration}'}).")
+    if context.skip_push or not push:
+        return commit
+    return _push_ledger_commit(context, commit, branch)
+
+
+def _push_deferred_ledger_commits(context: FlowContext) -> bool:
+    branch = _ledger_branch(context)
+    if branch is None or context.skip_push:
+        return False
+    pushed = _never_raising(
+        context, "pushing deferred ledger commits", lambda: _push_ledger_commits_ahead(context, branch)
+    )
+    return bool(pushed)
+
+
+def _verified_rev(repo_dir: str, ref: str) -> str:
+    res = run_git(["rev-parse", "--verify", "-q", f"{ref}^{{commit}}"], cwd=repo_dir, check=False)
+    return (res.stdout or "").strip() if res.returncode == 0 else ""
+
+
+def _push_ledger_commits_ahead(context: FlowContext, branch: str) -> bool:
+    error = _push_ledger_only_tip_error(context, branch)
+    if error:
+        _warn(context, f"pushing deferred ledger commits to '{branch}' refused: {error}")
+    return error is None
+
+
+# why: the single owner of the ledger-only push rule, shared by Stage 4 exit and the conflict gate.
+def _push_ledger_only_tip_error(context: FlowContext, branch: str) -> str | None:
+    repo_dir = context.target_worktree
+    local = _verified_rev(repo_dir, f"refs/heads/{branch}")
+    origin = _verified_rev(repo_dir, f"refs/remotes/origin/{branch}")
+    if not local:
+        return None
+    if origin and run_git(["merge-base", "--is-ancestor", local, origin], cwd=repo_dir, check=False).returncode == 0:
+        return None
+    if context.skip_push:
+        return "pushing is skipped"
+    if not origin or not _only_ledger_commits_ahead(repo_dir, local, branch):
+        return "it holds commits beyond the ledger rows, which are never pushed"
+    error = remote_error(push_commit, repo_dir, local, branch)
+    if error is None:
+        context.log(f"[Review Loop] Pushed deferred ledger commits up to {local[:8]} to '{branch}'.")
+    return error
 
 
 # why: a ledger-only move is no diff change for convergence.
@@ -152,11 +207,25 @@ def _advance_past_ledger_commit(
     return dataclasses.replace(target, head_sha=commit.sha), carried
 
 
-def _close_review_stage(context: FlowContext, on_branch: list[str], restore: Callable[..., object]) -> None:
+def _stage5_follows(context: FlowContext, review_result: StageResult | None) -> bool:
+    approved = review_result is not None and review_result.status == StageStatus.APPROVED
+    return approved and context.auto_calibrate and not context.skip_calibrate
+
+
+def _close_review_stage(
+    context: FlowContext,
+    on_branch: list[str],
+    restore: Callable[..., object],
+    review_result: StageResult | None = None,
+) -> None:
+    closed = False
     try:
         if on_branch:
             # why: restoring first re-attaches a HEAD left detached at the tip, so its rows are committed, not skipped.
             restore(context.target_worktree, on_branch[0], "Stage 4 review loop", context.log, run_git)
-            _commit_pending_ledger_rows(context, context.review_iterations_done, "stage 4 exit")
+            _commit_pending_ledger_rows(context, context.review_iterations_done, "stage 4 exit", push=False)
+        closed = True
     finally:
         _set_ledger_commit_suppressed(context, False)
+        if not (closed and _stage5_follows(context, review_result)):
+            _push_deferred_ledger_commits(context)

@@ -4,7 +4,7 @@ import re
 from collections.abc import Iterable, Mapping
 from typing import Any
 
-from sandbox_executor.git import is_metadata_path
+from sandbox_executor.git import is_generated_path, is_metadata_path
 from sandbox_executor.intent_payload_rules import scope_path
 from sandbox_executor.touch_set import (
     TouchSet,
@@ -31,7 +31,7 @@ def _is_provenance_path(path: str) -> bool:
     clean = normalise_touch_path(path)
     if not clean:
         return False
-    if is_metadata_path(clean):
+    if is_metadata_path(clean) or is_generated_path(clean):
         return True
     return any(clean == prefix.rstrip("/") or clean.startswith(prefix) for prefix in _PROVENANCE_PREFIXES)
 

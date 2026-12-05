@@ -1,7 +1,3 @@
-"""Stage 4 review records: refused-review results, bounded error context, review action rows in the ledger
-and the reviewer summary line.
-"""
-
 from __future__ import annotations
 
 import os
@@ -26,11 +22,7 @@ POSTING_ERROR_CONTEXT_MAX_CHARS = 2000
 
 
 def _refused_review_result(review_target: str, last_iteration: int, label_budget: int, error: str) -> dict[str, Any]:
-    """Build the non-approved result for a target whose diff is empty: no PR, no new passes, no post.
-
-    ``last_iteration`` is the label of the latest pass already run (``first_label - 1``; 0 on a fresh
-    run), so the refusal speaks the same label units as every other result.
-    """
+    # why: last_iteration is the latest pass label already run (0 on a fresh run), the units every result speaks.
     return {
         "target": review_target,
         "consensus": {
@@ -57,18 +49,7 @@ def _refused_review_result(review_target: str, last_iteration: int, label_budget
 
 
 def _bounded_error_context(detail: str) -> str:
-    """Redact ``detail`` with the canonical ``redact_agent_secrets``, then cap its length.
-
-    Redaction runs before truncation so a secret cut at the boundary cannot slip past the
-    redaction patterns. Used for every Stage 4 / Stage 5 ``error_context`` that can carry
-    unbounded external output (posting failures, calibration hook output).
-
-    Args:
-        detail: Raw failure detail.
-
-    Returns:
-        The redacted detail, at most ``POSTING_ERROR_CONTEXT_MAX_CHARS`` characters long.
-    """
+    # why: redact before truncating, so a secret cut at the boundary cannot slip past the redaction patterns.
     detail = redact_agent_secrets(detail)
     if len(detail) > POSTING_ERROR_CONTEXT_MAX_CHARS:
         detail = detail[: POSTING_ERROR_CONTEXT_MAX_CHARS - 3] + "..."
@@ -76,20 +57,7 @@ def _bounded_error_context(detail: str) -> str:
 
 
 def _posting_failure_context(posting_res: dict[str, Any]) -> str:
-    """Build the redacted ``error_context`` for a failed ACT-POST row.
-
-    ``post_pr_review_consensus()`` reports failures through its return value rather than by
-    raising, so the detail is collected from ``error``, ``diagnostics`` and the ``output`` of
-    each unsuccessful posting step. The text is redacted with the canonical
-    ``redact_agent_secrets`` before it is truncated, so a partially cut secret cannot slip past
-    the redaction patterns.
-
-    Args:
-        posting_res: Return value of ``post_pr_review_consensus()``, or ``{"error": ...}``.
-
-    Returns:
-        The redacted, length-bounded failure detail.
-    """
+    # why: post_pr_review_consensus() reports failures in its return value, never by raising.
     parts: list[str] = []
     for value in (posting_res.get("error"), posting_res.get("diagnostics")):
         if value:
@@ -108,26 +76,11 @@ def record_review_action(
     ledger_path: str,
     record: ActionRecord | dict[str, Any],
 ) -> dict[str, Any] | None:
-    """Append a Stage 4 review action record to ``executions.jsonl``.
-
-    This is the canonical writer for review provenance (ACT-REV, ACT-FIND, ACT-RES and
-    ACT-POST rows), whichever integration point drives the review. The record is
-    credential-redacted, validated against ``ActionRecord``, written verbatim (key order
-    unchanged) under LedgerLock, and any failure is logged at WARNING level and mirrored to ``context.log``
-    without raising.
-
-    Args:
-        context: Active FlowContext, used for operator-facing warnings.
-        ledger_path: Path to the target repository's ``holon-knowledge/ledger/executions.jsonl``.
-        record: Action record to append.
-
-    Returns:
-        The written record, or None if the append failed.
-    """
     if isinstance(record, ActionRecord):
         label = f"Stage 4 review action {record.action_id}"
     else:
         label = f"Stage 4 review action {str(record.get('action_id') or '?').rsplit('-', 2)[0]}"
+    # why: the canonical review provenance writer logs a failed append and never raises, so the review carries on.
     return try_append_action_record(ledger_path, record, label=label, preserve_shape=True, log_fn=context.log)
 
 
@@ -135,12 +88,11 @@ _SEVERITY_RANK = {"clean": 0, "nit": 1, "important": 2, "critical": 3}
 
 
 def _worst_severity(*severities: str) -> str:
-    """The most severe of ``severities`` (``clean`` when none is given)."""
     return max(severities, key=lambda value: _SEVERITY_RANK.get(value, 0), default="clean")
 
 
 def _reviewer_summary(result: ReviewerResult) -> dict[str, Any]:
-    """A JSON-safe per-reviewer summary; never the report text."""
+    # why: the summary is logged and stored, so it never carries the reviewer's report text.
     findings_list = [
         {"severity": f.severity, "file": f.path, "line": f.line, "summary": f.summary} for f in result.findings
     ]
@@ -160,13 +112,11 @@ def _reviewer_summary(result: ReviewerResult) -> dict[str, Any]:
 def _attach_transported_detail(
     reviewers: list[ReviewerResult], transported: Sequence[Any] | None
 ) -> list[ReviewerResult]:
-    """Re-attach each reviewer's sanitised data block, which the container transport carries beside the result."""
     payloads = {item.get("index"): item.get("review_data") for item in transported or [] if isinstance(item, Mapping)}
     return [with_reviewer_detail(result, payloads.get(result.index)) for result in reviewers]
 
 
 def _reviewer_finding_ids(result: ReviewerResult, iteration: int) -> list[str]:
-    """Stable ids for one reviewer's findings, numbered in report order."""
     return [f"FIND-R{result.index}-{iteration:03d}-{n:02d}" for n in range(1, len(result.findings) + 1)]
 
 
@@ -183,7 +133,6 @@ def _review_row(  # noqa: PLR0913
     error_context: str | None,
     **extra: Any,
 ) -> dict[str, Any]:
-    """A Stage 4 ACT-REV or ACT-FIND row in the historical key order; ``extra`` keys go before ``created_at``."""
     kind = "FIND" if prefix == "ACT-FIND" else "ITR"
     row: dict[str, Any] = {
         "action_id": generate_action_id(prefix),
@@ -201,6 +150,7 @@ def _review_row(  # noqa: PLR0913
         "error_context": error_context,
         **extra,
     }
+    # why: rows keep the historical key order, so extra keys go before created_at.
     row["created_at"] = datetime.now(UTC).isoformat()
     return row
 
@@ -212,7 +162,6 @@ def _record_reviewer_rows(
     results: list[ReviewerResult],
     finding_action_ids: dict[str, str] | None = None,
 ) -> None:
-    """Append one ACT-REV row per reviewer and one ACT-FIND row per reviewer finding."""
     exec_file = os.path.join(context.target_worktree, "holon-knowledge", "ledger", "executions.jsonl")
     for result in results:
         summary = _reviewer_summary(result)
@@ -284,7 +233,6 @@ def _record_infrastructure_findings(  # noqa: PLR0913
     note: str,
     finding_action_ids: dict[str, str] | None = None,
 ) -> None:
-    """Append one ACT-FIND row per mergeability or CI finding (``FIND-DIRTY``, ``FIND-REF``, ``FIND-CI``)."""
     for finding_id in finding_ids:
         row = _review_row(
             "ACT-FIND",
@@ -304,7 +252,6 @@ def _record_infrastructure_findings(  # noqa: PLR0913
 
 
 def render_reviewer_summary_line(result: ReviewerResult | Mapping[str, Any]) -> str:
-    """One plain-text summary line for a reviewer (a ``ReviewerResult`` or its serialised summary)."""
     data = _reviewer_summary(result) if isinstance(result, ReviewerResult) else result
     head = f"Reviewer {data.get('index')}: {data.get('agent')} / {data.get('model')}"
     if data.get("status") != str(ReviewerStatus.COMPLETED):

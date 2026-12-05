@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 from sandbox_executor.entrypoint import executor
-from sandbox_executor.entrypoint.executor import sync_and_reconcile_pre_push
+from sandbox_executor.entrypoint.executor import seams, sync_and_reconcile_pre_push
 
 from tests.executor_fixtures import (
     _agent_turns_use_run_cmd,  # noqa: F401
@@ -126,7 +126,7 @@ def test_pre_push_sync_never_contacts_the_remote(
         commands.append(list(args))
         return real_run_cmd(args, **kwargs)
 
-    monkeypatch.setattr(executor, "run_cmd", recording)
+    monkeypatch.setattr(seams, "run_cmd", recording)
     success, msg = sync_and_reconcile_pre_push(pre_push_repo.work_dir, target_branch="main")
     assert success, msg
     assert "up to date" in msg
@@ -199,7 +199,7 @@ def test_pre_push_sync_recognizes_expanded_unmerged_prefixes(
                 return SimpleNamespace(returncode=returncode, stdout=stdout)
         return SimpleNamespace(returncode=0, stdout="")
 
-    monkeypatch.setattr(executor, "run_cmd", fake_run_cmd)
+    monkeypatch.setattr(seams, "run_cmd", fake_run_cmd)
     success, msg = sync_and_reconcile_pre_push(pre_push_repo.work_dir, target_branch="main")
     assert not success
     assert "Non-ledger merge conflicts detected" in msg

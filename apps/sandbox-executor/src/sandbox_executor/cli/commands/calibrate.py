@@ -97,6 +97,8 @@ def run(args: argparse.Namespace) -> int:
         if not args.json:
             _print_outcome(_run_stage5(args))
             return 0
+        # why: stdout must carry exactly one JSON document for callers that parse it, so everything run_calibrate prints
+        # why: goes to stderr
         outcome = _run_stage5_redirecting_stdout_to_stderr(args)
         print(json.dumps({**outcome.report_dict, "stage5": outcome.to_json_dict()}, indent=2))
         return 0

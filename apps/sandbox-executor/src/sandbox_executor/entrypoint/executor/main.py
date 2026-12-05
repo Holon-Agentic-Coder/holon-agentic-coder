@@ -1,17 +1,15 @@
 import sys
 
-import sandbox_executor.entrypoint.executor as executor_facade
-
-# why: distinct from 1 so the flow can tell a committed over-budget refusal from a failed run and read its row
-OVER_BUDGET_EXIT_CODE = 3
-
-EXECUTOR_GIT_EMAIL = "executor-agent@holon-agentic-coder.com"
-EXECUTOR_GIT_NAME = "Holon Executor Agent"
-EXECUTIONS_LEDGER_REL = "holon-knowledge/ledger/executions.jsonl"
+import sandbox_executor.entrypoint.executor.run as execution_run
+import sandbox_executor.entrypoint.executor.seams as seams
+from sandbox_executor.entrypoint.executor.seams import EXECUTIONS_LEDGER_REL as EXECUTIONS_LEDGER_REL
+from sandbox_executor.entrypoint.executor.seams import EXECUTOR_GIT_EMAIL as EXECUTOR_GIT_EMAIL
+from sandbox_executor.entrypoint.executor.seams import EXECUTOR_GIT_NAME as EXECUTOR_GIT_NAME
+from sandbox_executor.entrypoint.executor.seams import OVER_BUDGET_EXIT_CODE as OVER_BUDGET_EXIT_CODE
 
 
 def main() -> None:
     if len(sys.argv) < 2:
         print("Usage: executor.py <plan_branch> [agent_name] [model_name] [partial_execution_branch]")
         sys.exit(1)
-    executor_facade.ExecutionRun(executor_facade.ExecutionArgs.from_argv(sys.argv)).run()
+    execution_run.ExecutionRun(seams.ExecutionArgs.from_argv(sys.argv)).run()

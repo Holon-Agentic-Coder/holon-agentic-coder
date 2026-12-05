@@ -20,7 +20,7 @@ from sandbox_executor.calibration import (
     record_calibration_action,
     run_calibrate,
 )
-from sandbox_executor.calibration_format import LINT_DOCS_PRETTIER, PRETTIER_PASSES
+from sandbox_executor.calibration_format import CI_MATCHING_PRETTIER, LINT_DOCS_PRETTIER, PRETTIER_PASSES
 from sandbox_executor.cli import main as cli_main
 from sandbox_executor.ledger import merged_jsonl_text, read_merged_rows_at_ref, read_merged_text
 from sandbox_executor.plan_artifact_format import FenceFormatOutcome, FenceFormatStatus
@@ -544,7 +544,7 @@ class _FakePrettier:
         self.calls: list[tuple[list[str], str]] = []
 
     def __call__(self, mode: str, report_rel: str, repo_dir: str) -> subprocess.CompletedProcess[str]:
-        argv = [*LINT_DOCS_PRETTIER, mode, report_rel]
+        argv = [*CI_MATCHING_PRETTIER, mode, report_rel]
         self.calls.append((argv, repo_dir))
         if self.raises is not None:
             raise self.raises
@@ -603,11 +603,11 @@ class TestFormatCalibrationReport:
         assert (tmp_path / _REPORT_REL).read_text(encoding="utf-8") == _REPOSITORY_STYLE
         assert [argv[-2] for argv, _ in fake.calls] == ["--write", "--check"]
         for argv, cwd in fake.calls:
-            assert argv[:3] == ["npx", "--yes", "prettier"]
+            assert argv[:3] == list(CI_MATCHING_PRETTIER)
             assert argv[-1] == _REPORT_REL
             assert cwd == str(tmp_path)
 
-    def test_run_prettier_uses_lint_docs_argv_and_repository_cwd(self, tmp_path, monkeypatch):
+    def test_run_prettier_uses_ci_matching_argv_and_repository_cwd(self, tmp_path, monkeypatch):
         from sandbox_executor.calibration_format import _run_prettier
 
         calls: list[tuple[tuple, dict]] = []
@@ -619,7 +619,7 @@ class TestFormatCalibrationReport:
         monkeypatch.setattr("sandbox_executor.calibration_format.subprocess.run", lambda *a, **k: calls.append((a, k)))
         _run_prettier("--check", _REPORT_REL, str(tmp_path))
 
-        assert calls[0][0][0] == ["npx", "--yes", "prettier", "--check", _REPORT_REL]
+        assert calls[0][0][0] == [*CI_MATCHING_PRETTIER, "--check", _REPORT_REL]
         assert calls[0][1]["cwd"] == str(tmp_path)
         assert calls[0][1]["timeout"] > 0
 
@@ -759,7 +759,7 @@ class _PassingPrettierRecordingCheckedBytes:
     def __call__(self, mode: str, report_rel: str, repo_dir: str) -> subprocess.CompletedProcess[str]:
         if mode == "--check":
             self.bytes_seen_at_check.append(Path(repo_dir, report_rel).read_bytes())
-        return subprocess.CompletedProcess([*LINT_DOCS_PRETTIER, mode, report_rel], 0, stdout="", stderr="")
+        return subprocess.CompletedProcess([*CI_MATCHING_PRETTIER, mode, report_rel], 0, stdout="", stderr="")
 
 
 def _write_report_with_overlong_fence(repo: Path) -> Path:

@@ -1,11 +1,3 @@
-"""Render the CI duration report as one self-contained static HTML file.
-
-The page has an inline stylesheet, inline SVG charts from ``scripts.ci_durations_svg`` and no script, font, image or
-other external asset, so it opens offline from a downloaded artefact. One section per workflow, job and runner OS
-holds the duration chart, the queue-versus-run strip and a table that links every point to its run, commit and pull
-request. Every API-derived string is escaped; links are only those built from the configured server.
-"""
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -18,8 +10,6 @@ from scripts.ci_durations_svg import duration_chart, fmt_seconds, queue_strip
 
 @dataclass(frozen=True)
 class ReportMeta:
-    """What the report covers: repository, window, baseline size, run count and collection warnings."""
-
     repo: str
     generated_at: str
     since: str
@@ -29,6 +19,7 @@ class ReportMeta:
     warnings: tuple[str, ...] = ()
 
 
+# why: no script, font, image or external asset, so the page opens offline from a downloaded artefact.
 STYLE = """
 :root{color-scheme:light;--surface:#fcfcfb;--ink:#0b0b0b;--ink-2:#52514e;--grid:#e4e3df;--main:#2a78d6;
 --pr:#eb6834;--critical:#d03b3b;--muted:#a3a29d;font-family:system-ui,-apple-system,"Segoe UI",sans-serif}
@@ -59,12 +50,12 @@ LEGEND = (
 )
 
 
+# why: every string here comes from an API answer, so it is escaped, and links come only from the configured server.
 def _link(url: str | None, text: str) -> str:
     return f'<a href="{escape(url, quote=True)}">{escape(text)}</a>' if url else ""
 
 
 def table_row(row: JobDuration, median: float | None) -> str:
-    """Return one table row with the point's figures and its run, commit and pull request links."""
     links = [
         _link(row.run_url, "run"),
         _link(row.commit_url, row.head_sha[:7]),
@@ -84,7 +75,6 @@ def table_row(row: JobDuration, median: float | None) -> str:
 
 
 def series_section(anchor: str, rows: list[JobDuration], medians: Medians, ceiling: int | None) -> str:
-    """Return the section of one series: heading, chart, queue strip and point table."""
     head = rows[-1]
     title = f"{head.workflow} / {head.job_key} / {head.runner_os}"
     header = "<tr><th>start (UTC)<th>ref<th>duration<th>queue<th>baseline<th>conclusion<th>attempt<th>links</tr>"
@@ -98,7 +88,6 @@ def series_section(anchor: str, rows: list[JobDuration], medians: Medians, ceili
 
 
 def render_report(rows: list[JobDuration], medians: Medians, ceilings: Ceilings, meta: ReportMeta) -> str:
-    """Return the whole report as one HTML document."""
     series = list(group_series(rows).items())
     toc = "".join(
         f'<li><a href="#s{index}">{escape(" / ".join(key))}</a> ({len(points)})</li>'

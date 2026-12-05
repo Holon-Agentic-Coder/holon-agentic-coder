@@ -1,10 +1,10 @@
 import os
 import sys
 
+import sandbox_executor.launcher.mounts as mounts
 from sandbox_executor import budgets, claude_credential, local_llm
 from sandbox_executor.agent_runner import RETIRED_ENV_VARS, SANDBOX_UV_ENV, SANDBOX_WORKSPACE_MOUNT
 from sandbox_executor.config_env import RESOLVED_MARKER
-from sandbox_executor.launcher import mounts
 
 
 def _apply_workspace_pin(env: dict[str, str], pin_workspace: bool) -> None:

@@ -30,6 +30,9 @@ from sandbox_executor.git_paths import (
     empty_diff_summary as empty_diff_summary,
 )
 from sandbox_executor.git_paths import (
+    is_generated_path as is_generated_path,
+)
+from sandbox_executor.git_paths import (
     is_metadata_path as is_metadata_path,
 )
 from sandbox_executor.git_paths import (

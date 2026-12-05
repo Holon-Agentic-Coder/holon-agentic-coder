@@ -129,8 +129,7 @@ def test_resolver_rejected_find_ci_survives_ledger_commit_on_next_iteration(
     from sandbox_executor import review_target
     from sandbox_executor.entrypoint.test_measurement import TestMeasurement
     from sandbox_executor.flow import FlowContext, FlowStage, StageResult, StageStatus, run_review_loop
-    from sandbox_executor.flow.review import local_tests
-    from sandbox_executor.flow.review import loop as review_loop_mod
+    from sandbox_executor.flow.review import local_tests, loop_iteration
     from sandbox_executor.git import run_git as real_run_git
     from sandbox_executor.review_target import DiffVerdict, ReviewTarget
 
@@ -172,7 +171,7 @@ def test_resolver_rejected_find_ci_survives_ledger_commit_on_next_iteration(
         }
 
     target_obj = ReviewTarget(raw=EXEC_TARGET, head_branch=EXEC_TARGET, head_sha=initial_sha)
-    monkeypatch.setattr(review_loop_mod, "_resolve_reviewed_target", lambda *_args, **_kwargs: (target_obj, None))
+    monkeypatch.setattr(loop_iteration, "_resolve_reviewed_target", lambda *_args, **_kwargs: (target_obj, None))
     monkeypatch.setattr(review_target, "verify_review_diff", lambda *_args, **_kwargs: (DiffVerdict.VERIFIED, "1 file"))
     monkeypatch.setattr(shutil, "which", lambda *_args, **_kwargs: None)
     res = run_review_loop(

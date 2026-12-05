@@ -14,6 +14,7 @@ _LEADING_INTENT_PREFIX_RE = re.compile(r"^I-\d+-")
 def prepare_worktree(base_branch: str, target_worktree: str | None, slug: str) -> str:
     shared_ref_worktree = target_worktree or os.getcwd()
     try:
+        # why: worktrees share remote-tracking refs, so this one fetch also serves the flow worktree provisioned below
         fetch_base(shared_ref_worktree, base_branch)
     except HostRemoteError as exc:
         raise RuntimeError(str(exc)) from exc

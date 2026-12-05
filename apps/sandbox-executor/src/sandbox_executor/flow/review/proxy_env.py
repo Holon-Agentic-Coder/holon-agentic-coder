@@ -1,12 +1,9 @@
-"""The token-reduction proxy environment of Stage 4, resolved once before the review stage builds its GitHub adapter."""
-
 from __future__ import annotations
 
 from sandbox_executor.flow.context import FlowContext
 
 
 def review_proxy_env(context: FlowContext) -> dict[str, str]:
-    """The host proxy environment when ``token_reduce`` or ``proxy_attach`` is set on the context, else empty."""
     if not (context.token_reduce or getattr(context, "proxy_attach", False)):
         return {}
     try:

@@ -1,5 +1,3 @@
-"""Calibration of one execution branch: identity, refs, metrics, deltas and the rendered report."""
-
 from __future__ import annotations
 
 import dataclasses
@@ -28,29 +26,26 @@ logger = logging.getLogger(__name__)
 
 @dataclass(frozen=True)
 class _Identity:
-    """The plan and execution an execution branch (or a short execution id) belongs to."""
-
     plan_id: str
     execution_id: str
     intent_branch: str
     plan_branch: str
 
 
-# Report fields that are not plain report-dict values: the metric objects, the rendering and the self-check inputs.
+# why: the report dict holds these fields serialised or not at all; the report takes the objects themselves.
 _DERIVED_REPORT_FIELDS = frozenset(
     {"predicted", "actual", "deltas", "entropy_factors", "markdown_content", "changed_paths", "summary_records"}
 )
 
 
 def _identify(execution_branch: str, target_worktree: str) -> _Identity:
-    """Branch components of ``execution_branch``; a short execution id is looked up in executions.jsonl."""
     components = extract_branch_components(execution_branch)
     plan_id = components["plan_id"] or "P-unknown"
     execution_id = components["execution_id"] or "E-unknown"
     identity = _Identity(
         plan_id, execution_id, components["intent_branch"] or components["execution_branch"], components["plan_branch"]
     )
-    # If plan_id is missing (e.g. short execution ID), look it up in executions.jsonl
+    # why: a short execution id carries no plan id, so its plan branch is looked up in executions.jsonl.
     if (not plan_id or plan_id == "P-unknown") and execution_id and execution_id != "E-unknown":
         resolved_pb = unique_plan_branch_of_execution(
             execution_id, os.path.join(target_worktree, LEDGER_EXECUTIONS_REL)
@@ -64,7 +59,6 @@ def _identify(execution_branch: str, target_worktree: str) -> _Identity:
 
 
 def _resolve_refs(execution_branch: str, plan_branch: str, target_worktree: str) -> tuple[str, str]:
-    """``(execution ref, plan ref)`` resolved with ``resolve_git_ref``; an unresolvable ref keeps its name."""
     try:
         resolved_exec_ref = resolve_git_ref(execution_branch, target_worktree=target_worktree)
     except Exception as e:
@@ -76,16 +70,16 @@ def _resolve_refs(execution_branch: str, plan_branch: str, target_worktree: str)
         try:
             resolved_plan_ref = resolve_git_ref(plan_branch, target_worktree=target_worktree)
         except Exception as e:
-            # Keep the name: ledger and dual-EV matching still need it; patch_diff_range degrades the diff base alone.
+            # why: ledger and dual-EV matching still need the name; patch_diff_range degrades only the diff base.
             logger.debug("Could not resolve plan_branch '%s': %s", plan_branch, e)
             resolved_plan_ref = plan_branch
     return resolved_exec_ref, resolved_plan_ref
 
 
 def _evaluated_commit(resolved_exec_ref: str, execution_branch: str, target_worktree: str) -> str | None:
-    """The execution head with Stage 5's own calibration commits discounted; a raw 40-hex branch is its own SHA."""
     try:
         head_sha = resolve_commit_sha(resolved_exec_ref, target_worktree=target_worktree)
+        # why: Stage 5's own calibration commits are not the execution's code and must not be evaluated.
         return evaluated_code_commit(head_sha, target_worktree) or head_sha
     except Exception as e:
         logger.debug("Could not resolve commit SHA for '%s': %s", resolved_exec_ref, e)
@@ -95,7 +89,6 @@ def _evaluated_commit(resolved_exec_ref: str, execution_branch: str, target_work
 
 
 def _warn_pr_head_divergence(evaluated_commit_sha: str | None) -> None:
-    """Warn if the PR head (``HOLON_PR_HEAD_SHA``) differs from the evaluated commit SHA."""
     pr_head_ref = os.environ.get("HOLON_PR_HEAD_SHA")
     if pr_head_ref and evaluated_commit_sha and pr_head_ref != evaluated_commit_sha:
         logger.warning(
@@ -104,7 +97,6 @@ def _warn_pr_head_divergence(evaluated_commit_sha: str | None) -> None:
 
 
 def _calibrated_branch_name(execution_branch: str) -> str:
-    """The ``/calibrated`` branch of an execution branch, without any ``origin/`` or ``refs/`` prefix."""
     raw_branch = execution_branch.removesuffix("/_").rstrip("/")
     for prefix in ("refs/remotes/origin/", "origin/", "refs/heads/"):
         if raw_branch.startswith(prefix):
@@ -114,7 +106,6 @@ def _calibrated_branch_name(execution_branch: str) -> str:
 
 
 def _attribution(exec_meta: dict[str, Any], plan_meta: dict[str, Any]) -> tuple[str, str, str]:
-    """``(agent id, agent version, model)``: the execution row's, else the plan's, else the legacy defaults."""
     agent_id = exec_meta.get("agent") or plan_meta.get("agent") or LEGACY_DEFAULT_AGENT
     agent_version = exec_meta.get("agent_version") or plan_meta.get("agent_version") or "1.1.22"
     model_name = exec_meta.get("model") or plan_meta.get("model") or LEGACY_DEFAULT_MODEL
@@ -133,7 +124,6 @@ def _plan_attribution(plan_meta: dict[str, Any]) -> tuple[str, str]:
 
 
 def _entropy_factors(actual: ActualMetrics, exec_meta: dict[str, Any]) -> EntropyFactors:
-    """Predicted versus observed entropy factors; the observed SSA is the measured one, else a file-count fallback."""
     ssa_fallback = 0.0 if actual.files_changed == 0 else max(0.2, actual.files_changed * 0.1)
     ssa_obs = exec_meta.get("ssa_obs", round(ssa_fallback, 1))
     return EntropyFactors(ssa=(0.6, round(ssa_obs, 1)), irr=(0.0, 0.0), cl=(0.1, 0.0), ser=(0.0, 0.0), nov=(0.4, 0.4))
@@ -147,16 +137,6 @@ def generate_calibration(
     evaluating_agent: str | None = None,
     evaluating_model: str | None = None,
 ) -> CalibrationReport:
-    """Run calibration calculation and return a complete CalibrationReport.
-
-    Args:
-        execution_branch: Execution branch, remote tracking ref, or commit SHA.
-        target_worktree: Path to the target git worktree directory.
-        review_accounting: The flow's review accounting for the "Review Churn" section; None renders "not recorded".
-
-    Returns:
-        CalibrationReport: Complete calibration report.
-    """
     identity = _identify(execution_branch, target_worktree)
     resolved_exec_ref, resolved_plan_ref = _resolve_refs(execution_branch, identity.plan_branch, target_worktree)
     evaluated_commit_sha = _evaluated_commit(resolved_exec_ref, execution_branch, target_worktree)

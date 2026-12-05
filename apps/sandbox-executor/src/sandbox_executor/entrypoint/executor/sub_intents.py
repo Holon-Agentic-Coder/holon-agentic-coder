@@ -4,7 +4,7 @@ import sys
 from datetime import UTC, datetime
 from typing import Any
 
-import sandbox_executor.entrypoint.executor as executor_facade
+import sandbox_executor.entrypoint.executor.seams as seams
 from sandbox_executor.decomposition_rule import (
     DECISION_DECOMPOSED,
     DECISION_EXECUTE,
@@ -60,12 +60,12 @@ class SubIntentSteps:
             "created_at": self.timestamp_str,
         }
         action_text = self._describe_non_execute_decision(decision)
-        with executor_facade.atomic_ledger_append(self.executions_ledger) as ef:
+        with seams.atomic_ledger_append(self.executions_ledger) as ef:
             ef.write(json.dumps(self.exec_entry) + "\n")
 
         if is_action_logging_enabled(self.intent_data):
             with suppress_ledger_failures():
-                executor_facade.append_action_record(
+                seams.append_action_record(
                     self.executions_ledger,
                     ActionRecord(
                         action_id=generate_action_id(),

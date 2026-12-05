@@ -12,6 +12,8 @@ METADATA_PATH_PREFIXES: tuple[str, ...] = (
     ".holon/",
 )
 
+GENERATED_PATHS: tuple[str, ...] = ("apps/sandbox-executor/src/sandbox_executor/flow/lazy_exports.json",)
+
 
 def _parse_numstat_counts(raw_insertions: str, raw_deletions: str) -> tuple[int, int]:
     try:
@@ -35,14 +37,23 @@ def parse_numstat(text: str) -> list[tuple[int, int, str]]:
     return entries
 
 
-def is_metadata_path(path: str) -> bool:
+def _clean_diff_path(path: str) -> str:
     clean = path.strip()
     if clean.startswith("./"):
         clean = clean[2:]
     clean = clean.lstrip("/")
     if " => " in clean:
         clean = clean.split(" => ")[-1].strip().rstrip("}").strip()
+    return clean
+
+
+def is_metadata_path(path: str) -> bool:
+    clean = _clean_diff_path(path)
     return any(clean.startswith(prefix) for prefix in METADATA_PATH_PREFIXES)
+
+
+def is_generated_path(path: str) -> bool:
+    return _clean_diff_path(path) in GENERATED_PATHS
 
 
 def empty_diff_summary(base: str) -> str:

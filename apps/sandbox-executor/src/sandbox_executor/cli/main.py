@@ -4,9 +4,11 @@ import argparse
 import importlib.metadata
 import os
 import sys
+from typing import NoReturn
 
 from sandbox_executor import config_env
 from sandbox_executor.cli.logging import configure_cli_logging
+from sandbox_executor.exit_errors import HolonExitError
 from sandbox_executor.launcher.messages import print_encodable, redact_cli_error
 
 __all__ = ["build_parser", "configure_cli_logging", "main", "resolve_layered_configuration"]
@@ -39,6 +41,12 @@ def resolve_layered_configuration() -> config_env.EffectiveConfig:
     return config
 
 
+def _exit_on_refusal(refusal: HolonExitError) -> NoReturn:
+    if refusal.message:
+        print_encodable(redact_cli_error(refusal.message), file=sys.stderr)
+    sys.exit(refusal.exit_code)
+
+
 def main(argv: list[str] | None = None) -> None:
     configure_cli_logging()
     # why: argparse defaults read the environment, so the layered configuration must be folded in before build_parser.
@@ -46,9 +54,13 @@ def main(argv: list[str] | None = None) -> None:
     parser = build_parser()
     args = parser.parse_args(argv)
     if hasattr(args, "_run"):
-        ret = args._run(args)
-        if ret is not None:
-            sys.exit(ret)
+        try:
+            ret = args._run(args)
+        except HolonExitError as refusal:
+            _exit_on_refusal(refusal)
+        else:
+            if ret is not None:
+                sys.exit(ret)
         return
     sys.exit(0)
 

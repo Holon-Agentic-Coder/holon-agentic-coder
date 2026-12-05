@@ -1,12 +1,3 @@
-"""The module budget freeze: compare the budget configuration with its merge-base copy.
-
-The configuration is compared byte for byte with the merge base's copy (``git merge-base HEAD origin/main``). Any
-difference, a reformat included, fails unless ``HOLON_ALLOW_MODULE_BUDGET_CHANGE=1``: the maintainer's explicit
-instruction (the ``module-budget-change`` pull request label in CI, or the intent's ``module_budget_change`` field in
-the flow). With no merge base the comparison is skipped quietly; with no copy at the merge base it is skipped with a
-notice.
-"""
-
 from __future__ import annotations
 
 import json
@@ -15,6 +6,7 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
+# why: set to 1 only on the maintainer's explicit instruction (PR label in CI, intent field in the flow)
 ALLOW_CHANGE_ENV = "HOLON_ALLOW_MODULE_BUDGET_CHANGE"
 NO_BASE = "none"
 FROZEN_RULE = (
@@ -25,7 +17,6 @@ FROZEN_RULE = (
 
 
 def run_git(root: Path, *args: str) -> subprocess.CompletedProcess[str] | None:
-    """Run ``git`` in ``root``; ``None`` when git cannot be started."""
     try:
         return subprocess.run(["git", *args], cwd=root, capture_output=True, text=True, check=False)
     except OSError:
@@ -33,12 +24,8 @@ def run_git(root: Path, *args: str) -> subprocess.CompletedProcess[str] | None:
 
 
 def merge_base_copy(root: Path, config_path: Path) -> tuple[str | None, str | None]:
-    """Return ``(base text, notice)`` for the configuration at ``git merge-base HEAD origin/main``.
-
-    Both are ``None`` when there is no merge base (no remote, a shallow clone or no common ancestor): the comparison
-    is skipped quietly. A notice is returned when the merge base has no copy of the configuration.
-    """
     base = run_git(root, "merge-base", "HEAD", "origin/main")
+    # why: no merge base (no remote, a shallow clone or no common ancestor) skips the comparison quietly
     if base is None or base.returncode != 0 or not base.stdout.strip():
         return None, None
     try:
@@ -76,7 +63,6 @@ def _key_change(key: str, base: dict[str, Any], head: dict[str, Any]) -> str | N
 
 
 def describe_change(base_text: str, head_text: str) -> list[str]:
-    """Name what changed between two configuration texts; ``reformatted`` when the parsed values are equal."""
     try:
         base, head = json.loads(base_text), json.loads(head_text)
     except ValueError:
@@ -94,7 +80,7 @@ def describe_change(base_text: str, head_text: str) -> list[str]:
 
 
 def freeze_messages(head_text: str, base_text: str | None, label: str) -> tuple[list[str], list[str]]:
-    """Return ``(errors, notices)`` from comparing the configuration with its base copy (``None``: no base)."""
+    # why: compared byte for byte, so a reformat with equal values still counts as a change
     if base_text is None or base_text == head_text:
         return [], []
     changes = "; ".join(describe_change(base_text, head_text))

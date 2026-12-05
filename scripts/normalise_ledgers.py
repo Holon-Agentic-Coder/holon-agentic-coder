@@ -1,17 +1,4 @@
 #!/usr/bin/env python3
-"""Sort the canonical ledgers by ``created_at`` and spell every ``created_at`` in the canonical UTC ``Z`` form.
-
-Write mode (the default) is the maintainer-authorised one-time reorder of intent
-``I-1795694671-ledgers-sorted-chronologically``, an explicit exception to the append-only ledger rule: rows are sorted
-by ``created_at`` parsed as a UTC instant (stable on the existing row order), and ``created_at`` is rewritten
-textually inside the raw line, so no other byte of a row changes. A row without ``created_at`` stays right after the
-row it followed. ``--check`` is the permanent guard: it exits 1 when a ledger is out of order or holds a
-non-canonical ``created_at``.
-
-Usage:
-    uv run python scripts/normalise_ledgers.py [--check] [LEDGER ...]
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -23,6 +10,10 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from sandbox_executor.ledger.order import parse_created_at as parse_instant
+
+CLI_DESCRIPTION = (
+    "Sort the canonical ledgers by ``created_at`` and spell every ``created_at`` in the canonical UTC ``Z`` form."
+)
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_LEDGERS = tuple(
@@ -36,7 +27,6 @@ _UTC_OFFSET = "+00:00"
 
 
 def canonical_created_at(value: object) -> str | None:
-    """Return the canonical ``...Z`` spelling of ``created_at`` keeping its fractional digits; None if unparseable."""
     instant = parse_instant(value)
     if instant is None or not isinstance(value, str):
         return None
@@ -58,11 +48,11 @@ def _created_at(line: str) -> object:
 
 
 def _respell(line: str) -> str:
-    """Return ``line`` with its ``created_at`` value replaced by the canonical spelling, every other byte unchanged."""
     value = _created_at(line)
     canonical = canonical_created_at(value)
     if canonical is None or canonical == value:
         return line
+    # why: created_at is rewritten textually inside the raw line, so no other byte of the row changes
     pattern = re.compile(r'("created_at"\s*:\s*")' + re.escape(json.dumps(value)[1:-1]) + '"')
     respelled, count = pattern.subn(lambda match: match.group(1) + canonical + '"', line)
     if count != 1:
@@ -71,24 +61,23 @@ def _respell(line: str) -> str:
 
 
 def _sort_keys(lines: list[str]) -> list[tuple[datetime, int]]:
-    """Return one ``(instant, index)`` key per line; an untimed line inherits the instant of the line before it."""
     keys: list[tuple[datetime, int]] = []
     previous = _EARLIEST
     for index, line in enumerate(lines):
+        # why: an untimed row inherits the previous row's instant, so it stays right after the row it followed
         previous = parse_instant(_created_at(line)) or previous
         keys.append((previous, index))
     return keys
 
 
 def normalise_lines(lines: list[str]) -> list[str]:
-    """Return the non-blank ledger lines (without newlines) respelled and sorted by UTC ``created_at``, stably."""
     respelled = [_respell(line) for line in lines if line.strip()]
     keys = _sort_keys(respelled)
+    # why: the index in each key keeps the sort stable on the existing row order
     return [respelled[index] for _instant, index in sorted(keys)]
 
 
 def ledger_violations(lines: list[str]) -> list[str]:
-    """Return one message per non-canonical ``created_at`` and per timed row earlier than a row before it."""
     violations: list[str] = []
     latest = _EARLIEST
     for number, line in enumerate(lines, start=1):
@@ -124,6 +113,7 @@ def _check(paths: list[Path]) -> int:
 
 
 def _normalise_file(path: Path) -> None:
+    # why: a one-time append-only exception (I-1795694671-ledgers-sorted-chronologically); --check is the guard
     lines = [line for line in _read_lines(path) if line.strip()]
     respelled = [_respell(line) for line in lines]
     normalised = normalise_lines(lines)
@@ -136,8 +126,7 @@ def _normalise_file(path: Path) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Normalise (default) or ``--check`` the given ledgers, defaulting to the three canonical ledgers."""
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser = argparse.ArgumentParser(description=CLI_DESCRIPTION)
     parser.add_argument("--check", action="store_true", help="report disorder and non-canonical created_at; exit 1")
     parser.add_argument("ledgers", nargs="*", type=Path, help="ledger files (default: the three canonical ledgers)")
     args = parser.parse_args(argv)

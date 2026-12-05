@@ -159,10 +159,6 @@ FENCE_LANGUAGE_FINDERS: dict[str, Callable[[str], list[Finding]]] = {
 }
 
 
-def is_checked_markdown(path: PurePosixPath) -> bool:
-    return path.suffix == ".md" and bool(path.parts) and path.parts[0] in MARKDOWN_CHECKED_ROOTS
-
-
 def parse_opening_fence(line: str) -> tuple[str, int, str] | None:
     match = FENCE_OPEN.match(line)
     if match is None:
@@ -231,7 +227,7 @@ def markdown_findings(text: str) -> list[Finding]:
 
 def language_finder(path: str, text: str) -> Callable[[str], list[Finding]] | None:
     pure_path = PurePosixPath(path)
-    if is_checked_markdown(pure_path):
+    if pure_path.suffix == ".md" and bool(pure_path.parts) and pure_path.parts[0] in MARKDOWN_CHECKED_ROOTS:
         return markdown_findings
     finder = SUFFIX_FINDERS.get(pure_path.suffix)
     if finder is not None:

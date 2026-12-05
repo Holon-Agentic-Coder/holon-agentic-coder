@@ -205,14 +205,23 @@ message to one short confirmation line.
   backticked repository-relative path or glob per top-level bullet (a trailing `/` means a whole directory, `*` stays
   within one path segment and `**` spans directories), with an optional `symbols: a, b` suffix for very large modules.
   Leave out `plans/`, `executions/` and `holon-knowledge/`; write `- none` when the plan changes no other file.
+- A `## Touch Set` path not covered by `intent.scope` must also be listed under a level-2 heading written exactly
+  `## Scope Expansion`, placed directly after `## Touch Set` and outside any code fence: one backticked
+  repository-relative file path per top-level bullet followed by a short reason. Omit the section when every touch-set
+  path is in scope. A prose note in step text or elsewhere does not count; without the section Stage 2 refuses the plan
+  as `plan_touch_set_out_of_scope`.
 
-The touch set section format is as below.
+The touch set and scope expansion section format is as below.
 
 ```markdown
 ## Touch Set
 
 - `src/package/module.py`
 - `tests/`
+
+## Scope Expansion
+
+- `{repository_relative_path}` — {reason}
 ```
 """
 

@@ -10,12 +10,13 @@ from sandbox_executor.entrypoint.empty_diff_excerpt import (
     EMPTY_DIFF_EXCERPT_CHARS,
     format_empty_diff_excerpt,
 )
+from sandbox_executor.entrypoint.executor import seams
 from sandbox_executor.ledger import read_merged_rows
 from sandbox_executor.turns import TurnResult
 
 
 def _turn_via_run_cmd(cmd, **kwargs):
-    res = executor.run_cmd(cmd, cwd=kwargs.get("cwd"), check=False)
+    res = seams.run_cmd(cmd, cwd=kwargs.get("cwd"), check=False)
     stdout = res.stdout if isinstance(getattr(res, "stdout", None), str) else ""
     stderr = res.stderr if isinstance(getattr(res, "stderr", None), str) else ""
     returncode = res.returncode if isinstance(getattr(res, "returncode", None), int) else 0
@@ -24,12 +25,12 @@ def _turn_via_run_cmd(cmd, **kwargs):
 
 @pytest.fixture(autouse=True)
 def _agent_turns_use_run_cmd(monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setattr(executor, "run_turn", _turn_via_run_cmd)
+    monkeypatch.setattr(seams, "run_turn", _turn_via_run_cmd)
 
 
 @pytest.fixture(autouse=True)
 def _workspace_is_mounted(monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setattr(executor, "workspace_mounted", lambda *_args, **_kwargs: True)
+    monkeypatch.setattr(seams, "workspace_mounted", lambda *_args, **_kwargs: True)
 
 
 def _cuts_branch(args) -> bool:
@@ -77,9 +78,9 @@ def run_main_and_capture_stderr(
             return subprocess.CompletedProcess(args, 0, stdout="OK", stderr="")
 
         with monkeypatch.context() as patcher:
-            patcher.setattr(executor, "run_cmd", fake_run_cmd)
-            patcher.setattr(executor, "get_runner", lambda *_args, **_kwargs: fake_runner)
-            patcher.setattr(executor, "validate_mounted_workspace", lambda *_args: tip_stdout.strip())
+            patcher.setattr(seams, "run_cmd", fake_run_cmd)
+            patcher.setattr(seams, "get_runner", lambda *_args, **_kwargs: fake_runner)
+            patcher.setattr(seams, "validate_mounted_workspace", lambda *_args: tip_stdout.strip())
             patcher.setenv("HOLON_TARGET_WORKTREE", str(tmp_path))
             patcher.setattr(sys, "argv", ["executor.py", "I-456/P-123/_", "antigravity-agent", "gemini-3.5-flash"])
             capsys.readouterr()

@@ -9,6 +9,12 @@ from pathlib import Path
 
 import pytest
 from sandbox_executor.entrypoint import planner
+from sandbox_executor.flow.stages.plan_scope_guard import _out_of_scope_touch_set_paths
+from sandbox_executor.git import is_generated_path, is_metadata_path
+from sandbox_executor.touch_set import TouchSet, TouchSetEntry, code_paths, out_of_set_files
+
+GENERATED_MAP = "apps/sandbox-executor/src/sandbox_executor/flow/lazy_exports.json"
+FLOW_LOADER = "apps/sandbox-executor/src/sandbox_executor/flow/lazy_exports.py"
 
 
 def test_touch_set_field_with_the_section(tmp_path):
@@ -105,3 +111,51 @@ def test_importing_first_in_a_fresh_interpreter_does_not_cycle(module):
         [sys.executable, "-c", code], capture_output=True, text=True, timeout=60, env=env, check=False
     )
     assert result.returncode == 0, result.stderr
+
+
+def test_the_touch_set_guard_never_counts_the_generated_map_as_out_of_set():
+    declared = TouchSet((TouchSetEntry("src/declared.py"),))
+    assert out_of_set_files(declared, [GENERATED_MAP, "src/real.py", "src/declared.py"]) == ["src/real.py"]
+
+
+def test_code_paths_drop_the_generated_map_but_keep_its_loader():
+    assert code_paths([GENERATED_MAP, FLOW_LOADER, f"./{GENERATED_MAP}"]) == [FLOW_LOADER]
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        GENERATED_MAP,
+        f"./{GENERATED_MAP}",
+        f"/{GENERATED_MAP}",
+        f"apps/sandbox-executor/src/sandbox_executor/flow/old.json => {GENERATED_MAP}",
+    ],
+)
+def test_the_generated_map_is_generated_in_every_diff_form(path):
+    assert is_generated_path(path)
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        FLOW_LOADER,
+        f"{GENERATED_MAP}x",
+        "apps/sandbox-executor/src/sandbox_executor/flow/",
+        "apps/sandbox-executor/src/sandbox_executor/flow",
+        f"other/{GENERATED_MAP}",
+    ],
+)
+def test_only_the_exact_generated_map_is_generated(path):
+    assert not is_generated_path(path)
+
+
+def test_the_generated_map_is_not_metadata():
+    assert not is_metadata_path(GENERATED_MAP)
+
+
+def test_the_plan_scope_guard_accepts_the_generated_map_without_a_scope_entry():
+    intent = {"scope": ["src/real.py"]}
+    plan = f"# Plan\n\n## Touch Set\n\n- `src/real.py`\n- `{GENERATED_MAP}`\n"
+    assert _out_of_scope_touch_set_paths(intent, plan) == []
+    unscoped_loader = f"# Plan\n\n## Touch Set\n\n- `src/real.py`\n- `{FLOW_LOADER}`\n"
+    assert _out_of_scope_touch_set_paths(intent, unscoped_loader) == [FLOW_LOADER]

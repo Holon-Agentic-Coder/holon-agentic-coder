@@ -5,7 +5,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 from sandbox_executor.git import GitRepository
-from sandbox_executor.plan_paths import REFRESH_MERGE_PREFIX, split_plan_branch
+from sandbox_executor.plan_paths import REFRESH_MERGE_PREFIX, SYNC_MERGE_PREFIX, split_plan_branch
 from sandbox_executor.redaction import redact_agent_secrets
 from sandbox_executor.ref_names import INTENT_SUFFIX
 
@@ -14,7 +14,8 @@ RESUMED = "resumed"
 _NOT_A_DESCENDANT = "not a descendant of the plan tip"
 _LEDGER_DIR_PREFIX = "holon-knowledge/ledger/"
 _LEDGER_FILE_SUFFIX = ".jsonl"
-_REFRESH_MERGE_PARENT_COUNT = 2
+_ENGINE_MERGE_PREFIXES = (REFRESH_MERGE_PREFIX, SYNC_MERGE_PREFIX)
+_ENGINE_MERGE_PARENT_COUNT = 2
 _MERGE_TREE_ALLOWED_EXIT_CODES = (0, 1)
 _SHORT_SHA_LEN = 12
 
@@ -68,9 +69,9 @@ def _only_ledgers_changed(repo: GitRepository, base: str, tip: str) -> bool:
     return changed is not None and all(_is_ledger_path(path) for path in changed.splitlines() if path)
 
 
-def _is_refresh_merge(repo: GitRepository, commit: str, parents: list[str]) -> bool:
+def _is_clean_engine_merge(repo: GitRepository, commit: str, parents: list[str]) -> bool:
     subject = _stdout(repo, ["log", "-1", "--format=%s", commit]) or ""
-    if len(parents) != _REFRESH_MERGE_PARENT_COUNT or not subject.startswith(REFRESH_MERGE_PREFIX):
+    if len(parents) != _ENGINE_MERGE_PARENT_COUNT or not subject.startswith(_ENGINE_MERGE_PREFIXES):
         return False
     merged = repo.run(["merge-tree", "--write-tree", *parents], check=False)
     merged_stdout = merged.stdout or ""
@@ -83,7 +84,7 @@ def _engine_owned_since(repo: GitRepository, fork: str, plan_tip: str) -> bool:
     for line in (history or "").splitlines():
         commit, *parents = line.split()
         if not parents or not (
-            _only_ledgers_changed(repo, parents[0], commit) or _is_refresh_merge(repo, commit, parents)
+            _only_ledgers_changed(repo, parents[0], commit) or _is_clean_engine_merge(repo, commit, parents)
         ):
             return False
     return history is not None

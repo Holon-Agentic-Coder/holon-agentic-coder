@@ -49,6 +49,7 @@ def summary_lines(result: FollowUpResult) -> list[str]:
     lines = [
         f"Calibration follow-up for merged PR #{merged.number if merged else '?'}",
         f"  merge commit: {merged.merge_sha if merged else '?'}",
+        f"  stage 5 merged head: {result.merged_head or '?'}",
         f"  calibrated branch: {result.calibrated_branch}",
         f"  follow-up branch: {result.follow_up_branch}",
         f"  report: {result.report_path}",

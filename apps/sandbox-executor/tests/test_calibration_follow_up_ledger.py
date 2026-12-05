@@ -140,7 +140,7 @@ def test_carry_over_appends_only_rows_missing_from_the_ledger_family_on_the_base
     assert carry_over.ledger_contents[CANONICAL] == lines(ROW_A, ROW_B, ROW_PROMOTED, ROW_C)
     assert carry_over.ledger_contents[PENDING] == lines(ROW_PENDING, ROW_PENDING_NEW)
     assert carry_over.ledger_contents[PENDING_PLANS] == lines(ROW_PLAN)
-    assert carry_over.report_changed
+    assert carry_over.report_missing
     assert not carry_over.is_empty
 
 
@@ -191,6 +191,23 @@ def test_rerun_on_the_follow_up_tip_appends_nothing_and_creates_no_commit(tmp_pa
     assert rerun.rows_appended == {}
     assert commit_carry_over(repo_git, rerun, tip, "land", FOLLOW_UP_BRANCH) == tip
     assert git(repo, "rev-list", "--count", f"origin/main..{FOLLOW_UP_BRANCH}") == "1"
+
+
+def test_rerun_with_a_regenerated_report_keeps_the_landed_report_and_creates_no_commit(tmp_path: Path) -> None:
+    repo = build_calibrated_topology(tmp_path)
+    repo_git = GitRepo(str(repo))
+    calibrated_ref = f"refs/heads/{CALIBRATED_BRANCH}"
+    first = plan_carry_over(repo_git, "refs/remotes/origin/main", calibrated_ref, REPORT_PATH)
+    tip = commit_carry_over(repo_git, first, git(repo, "rev-parse", "origin/main"), "land", FOLLOW_UP_BRANCH)
+    git(repo, "checkout", "-q", CALIBRATED_BRANCH)
+    commit_files(repo, {REPORT_PATH: b"# Calibration\nGenerated: later\n"}, "regenerated report")
+    git(repo, "checkout", "-q", "main")
+
+    rerun = plan_carry_over(repo_git, f"refs/heads/{FOLLOW_UP_BRANCH}", calibrated_ref, REPORT_PATH)
+
+    assert rerun.is_empty
+    assert commit_carry_over(repo_git, rerun, tip, "land", FOLLOW_UP_BRANCH) == tip
+    assert blob(repo, FOLLOW_UP_BRANCH, REPORT_PATH) == b"# Calibration\n"
 
 
 def test_carry_over_refuses_when_the_report_is_missing_on_the_calibrated_branch(tmp_path: Path) -> None:

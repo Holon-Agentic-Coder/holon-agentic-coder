@@ -24,6 +24,7 @@ def landed_result(**overrides: Any) -> FollowUpResult:
         "merged_pr": MergedPr(598, "a" * 40, "main"),
         "calibrated_branch": "I-1/P-2/E-3/calibrated",
         "report_path": "plans/I-1/P-2_calibration.md",
+        "merged_head": "a" * 40,
         "rows_appended": {"holon-knowledge/ledger/executions.jsonl": 2},
         "follow_up_sha": "b" * 40,
         "pr_number": 701,
@@ -98,7 +99,8 @@ def test_run_prints_the_summary_and_returns_the_follow_up_exit_code(
     out = capsys.readouterr().out
     for expected in (
         "merged PR #598",
-        "a" * 40,
+        f"merge commit: {'a' * 40}",
+        f"stage 5 merged head: {'a' * 40}",
         "calibrated branch: I-1/P-2/E-3/calibrated",
         f"follow-up branch: {FOLLOW_UP_BRANCH}",
         "report: plans/I-1/P-2_calibration.md",

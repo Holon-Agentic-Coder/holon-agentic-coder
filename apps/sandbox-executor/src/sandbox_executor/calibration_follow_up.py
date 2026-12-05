@@ -36,6 +36,9 @@ MERGED_PR_FIELDS = "number,state,mergeCommit,baseRefName"
 MERGED_STATE = "MERGED"
 MERGEABLE_STATE = "MERGEABLE"
 CI_READ_TIMEOUT_SECONDS = 60.0
+MERGED_HEAD_KEY = "merged_head"
+FOLLOW_UP_PR_FIELDS = "number,state"
+OPEN_STATE = "OPEN"
 _REF_PREFIXES = ("refs/remotes/origin/", "origin/", "refs/heads/")
 
 
@@ -58,27 +61,26 @@ class MergedPr:
     base_ref: str
 
 
-def _stderr_log(message: str) -> None:
-    print(message, file=sys.stderr)
-
-
-def run_standalone_stage5(execution_branch: str, target_worktree: str) -> Stage5Outcome:
+def run_standalone_stage5(execution_branch: str, target_worktree: str, merged_head: str) -> Stage5Outcome:
     context = standalone_context(execution_branch, target_worktree, no_commit=False)
     verdict = resolve_execution_verdict(target_worktree, execution_branch)
     # why: stdout carries only the follow-up summary, so everything Stage 5 prints goes to stderr
     with contextlib.redirect_stdout(sys.stderr):
-        return run_stage5(context, stage5_steps(), verdict)
+        context.log(f"Stage 5 calibrates {execution_branch}, merged at {merged_head}.")
+        outcome = run_stage5(context, stage5_steps(), verdict)
+    outcome.report_dict[MERGED_HEAD_KEY] = merged_head
+    return outcome
 
 
 @dataclass
 class FollowUpSeams:
     adapter: GitHubAdapter
     git: GitRepo
-    run_stage5: Callable[[str, str], Stage5Outcome] = run_standalone_stage5
+    run_stage5: Callable[[str, str, str], Stage5Outcome] = run_standalone_stage5
     clock: Callable[[], float] = time.monotonic
     sleep: Callable[[float], None] = time.sleep
     ci_wait_seconds: float = field(default_factory=lambda: resolve_review_ci_wait_seconds(os.environ))
-    log: Callable[[str], None] = _stderr_log
+    log: Callable[[str], None] = field(default=lambda message: print(message, file=sys.stderr))
 
 
 def default_seams(target_worktree: str) -> FollowUpSeams:
@@ -114,6 +116,7 @@ class FollowUpResult:
     merged_pr: MergedPr | None = None
     calibrated_branch: str = ""
     report_path: str = ""
+    merged_head: str = ""
     rows_appended: dict[str, int] = field(default_factory=dict)
     follow_up_sha: str = ""
     nothing_to_land: bool = False
@@ -185,9 +188,9 @@ def _follow_up_parent(git: GitRepo, base: str, follow_up: str) -> str:
     return remote_follow_up if git.lines(["rev-list", f"{base_ref}..{remote_follow_up}"]) else base_ref
 
 
-def _run_stage5(seams: FollowUpSeams, request: FollowUpRequest) -> Stage5Outcome:
+def _run_stage5(seams: FollowUpSeams, request: FollowUpRequest, merged: MergedPr) -> Stage5Outcome:
     try:
-        return seams.run_stage5(local_branch_name(request.execution_branch), request.target_worktree)
+        return seams.run_stage5(local_branch_name(request.execution_branch), request.target_worktree, merged.merge_sha)
     except (RuntimeError, OSError, ValueError) as error:
         raise FollowUpRefusal(f"Stage 5 failed: {redact_agent_secrets(str(error))}") from error
 
@@ -200,6 +203,7 @@ def _execution_ref(git: GitRepo, execution: str) -> str:
 def _record_calibration(git: GitRepo, request: FollowUpRequest, outcome: Stage5Outcome, result: FollowUpResult) -> None:
     report = outcome.report_dict
     execution = local_branch_name(request.execution_branch)
+    result.merged_head = str(report.get(MERGED_HEAD_KEY) or "")
     result.calibrated_branch = str(report.get("calibrated_branch") or f"{bare_branch(execution)}{CALIBRATED_SUFFIX}")
     fallback = calibration_report_for_branch(str(report.get("plan_branch") or ""))
     calibrated_ref = f"refs/heads/{result.calibrated_branch}"
@@ -222,8 +226,16 @@ def _follow_up_pr_body(request: FollowUpRequest, result: FollowUpResult, merged:
     )
 
 
-def _pr_url_of(created: GhResult) -> str:
-    return next((line.strip() for line in created.stdout.splitlines() if "/pull/" in line), "")
+def _submit_follow_up_pr(
+    adapter: GitHubAdapter, follow_up: str, base: str, title: str, body: str
+) -> tuple[str, int | None, GhResult]:
+    view = adapter.gh(["pr", "view", follow_up, "--json", FOLLOW_UP_PR_FIELDS])
+    data = parse_gh_json(view.stdout) if view.returncode == 0 else None
+    # why: gh pr view also finds a closed earlier follow-up PR, and editing that one would never land the calibration
+    if not isinstance(data, dict) or str(data.get("state") or OPEN_STATE).upper() == OPEN_STATE:
+        return adapter.open_or_update(follow_up, base, title, body)
+    created = adapter.gh(["pr", "create", "--base", base, "--head", follow_up, "--title", title, "--body", body])
+    return "create", None, GhResult(True, created.returncode, created.stdout, created.stderr)
 
 
 def _open_follow_up_pr(
@@ -231,10 +243,13 @@ def _open_follow_up_pr(
 ) -> None:
     title = f"chore(calibration): calibration for merged PR #{merged.number}"
     body = _follow_up_pr_body(request, result, merged)
-    action, number, gh = seams.adapter.open_or_update(result.follow_up_branch, request.base, title, body)
+    follow_up = result.follow_up_branch
+    action, number, gh = _submit_follow_up_pr(seams.adapter, follow_up, request.base, title, body)
     if action == "error" or not gh.ok:
-        raise FollowUpRefusal(f"could not open the follow-up PR for {result.follow_up_branch}: {gh.output}")
-    result.pr_number, result.pr_url = number, _pr_url_of(gh)
+        raise FollowUpRefusal(f"could not open the follow-up PR for {follow_up}: {gh.output}")
+    result.pr_url = next((line.strip() for line in gh.stdout.splitlines() if "/pull/" in line), "")
+    url_number = result.pr_url.rsplit("/", 1)[-1]
+    result.pr_number = number if number is not None or not url_number.isdigit() else int(url_number)
 
 
 def _read_ci_status(adapter: GitHubAdapter, follow_up: str) -> dict[str, Any]:
@@ -285,7 +300,7 @@ def _land_follow_up(seams: FollowUpSeams, request: FollowUpRequest, result: Foll
     )
     _require_refs(seams, request, merged)
     parent_ref = _follow_up_parent(seams.git, request.base, result.follow_up_branch)
-    _record_calibration(seams.git, request, _run_stage5(seams, request), result)
+    _record_calibration(seams.git, request, _run_stage5(seams, request, merged), result)
     carry_over = plan_carry_over(seams.git, parent_ref, f"refs/heads/{result.calibrated_branch}", result.report_path)
     result.rows_appended = carry_over.rows_appended
     if carry_over.is_empty and parent_ref == f"refs/remotes/origin/{request.base}":

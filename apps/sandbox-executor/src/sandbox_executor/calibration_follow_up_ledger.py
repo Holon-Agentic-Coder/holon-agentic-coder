@@ -60,13 +60,13 @@ class GitRepo:
 class CarryOver:
     report_path: str
     report_blob: str
-    report_changed: bool
+    report_missing: bool
     ledger_contents: dict[str, bytes] = field(default_factory=dict)
     rows_appended: dict[str, int] = field(default_factory=dict)
 
     @property
     def is_empty(self) -> bool:
-        return not self.report_changed and not self.ledger_contents
+        return not self.report_missing and not self.ledger_contents
 
 
 def ledger_family_of(path: str) -> str | None:
@@ -156,20 +156,21 @@ def plan_carry_over(git: GitRepo, parent_ref: str, calibrated_ref: str, report_p
             contents[path] = appended_content(blob_at(git, parent_ref, path), rows)
             counts[path] = len(rows)
             family_rows.update(rows)
-    report_changed = blob_id_at(git, parent_ref, report_path) != report_blob
-    return CarryOver(report_path, report_blob, report_changed, contents, counts)
-
-
-def _stage_blob(git: GitRepo, env: Mapping[str, str], path: str, blob: str) -> None:
-    git.output(["update-index", "--add", "--cacheinfo", f"{REGULAR_FILE_MODE},{blob},{path}"], env=env)
+    # why: Stage 5 restamps every report it regenerates, so a parent already holding one gets no timestamp-only commit
+    report_missing = blob_id_at(git, parent_ref, report_path) is None
+    return CarryOver(report_path, report_blob, report_missing, contents, counts)
 
 
 def _carry_over_tree(git: GitRepo, carry_over: CarryOver, parent_sha: str, env: Mapping[str, str]) -> str:
     git.output(["read-tree", parent_sha], env=env)
-    for path, content in carry_over.ledger_contents.items():
-        _stage_blob(git, env, path, git.output(["hash-object", "-w", "--stdin"], stdin=content, env=env))
-    if carry_over.report_changed:
-        _stage_blob(git, env, carry_over.report_path, carry_over.report_blob)
+    blobs = {
+        path: git.output(["hash-object", "-w", "--stdin"], stdin=content, env=env)
+        for path, content in carry_over.ledger_contents.items()
+    }
+    if carry_over.report_missing:
+        blobs[carry_over.report_path] = carry_over.report_blob
+    for path, blob in blobs.items():
+        git.output(["update-index", "--add", "--cacheinfo", f"{REGULAR_FILE_MODE},{blob},{path}"], env=env)
     return git.output(["write-tree"], env=env)
 
 

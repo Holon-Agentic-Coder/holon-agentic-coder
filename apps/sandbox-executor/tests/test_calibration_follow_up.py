@@ -65,6 +65,7 @@ class FakeGh:
         self.checks = checks or [[PASSED_CHECK]]
         self.mergeable = mergeable
         self.created = False
+        self.follow_up_state = "OPEN"
         self.calls: list[list[str]] = []
 
     def _answer(self, args: list[str]) -> tuple[int, str]:
@@ -77,7 +78,8 @@ class FakeGh:
         if command == ["pr", "view"] and "mergeable" in args[-1]:
             return 0, json.dumps({"number": FOLLOW_UP_PR, "mergeable": self.mergeable, "mergeStateStatus": "CLEAN"})
         if command == ["pr", "view"]:
-            return (0, json.dumps({"number": FOLLOW_UP_PR, "title": "t"})) if self.created else (1, "")
+            fields = {"number": FOLLOW_UP_PR, "state": self.follow_up_state, "title": "t"}
+            return (0, json.dumps(fields)) if self.created else (1, "")
         if command in (["pr", "create"], ["pr", "edit"]):
             self.created = True
             return 0, f"{FOLLOW_UP_URL}\n"
@@ -102,9 +104,9 @@ class FakeClock:
         self.now += max(seconds, 1.0)
 
 
-def stage5_creating_nothing(calls: list[str]) -> Callable[[str, str], Stage5Outcome]:
-    def run(execution_branch: str, target_worktree: str) -> Stage5Outcome:
-        calls.append(execution_branch)
+def stage5_creating_nothing(calls: list[str]) -> Callable[[str, str, str], Stage5Outcome]:
+    def run(execution_branch: str, target_worktree: str, merged_head: str) -> Stage5Outcome:
+        calls.append(f"{execution_branch}@{merged_head}")
         return Stage5Outcome(report_dict={"calibrated_branch": CALIBRATED_BRANCH, "plan_branch": "I-1/P-2/_"})
 
     return run
@@ -163,13 +165,14 @@ def test_refuses_unless_the_pr_is_merged_and_changes_nothing(
 
 
 def test_merged_pr_lands_report_and_missing_rows_through_a_gated_follow_up_pr(repo: Path) -> None:
-    gh, logged = FakeGh((0, json.dumps(merged_payload()))), []
-    seams = seams_for(repo, gh, [])
+    gh, logged, stage5_calls = FakeGh((0, json.dumps(merged_payload()))), [], []
+    seams = seams_for(repo, gh, stage5_calls)
     seams.log = logged.append
 
     result = calibrate_follow_up(FollowUpRequest(EXECUTION_BRANCH, str(repo)), seams)
 
     assert (result.exit_code, result.refusal) == (0, None)
+    assert stage5_calls == [f"{EXECUTION_BRANCH}@{MERGE_SHA}"]
     assert logged[0] == (
         f"PR #598 was merged before calibration at {MERGE_SHA}; landing the calibration through a follow-up PR."
     )
@@ -217,6 +220,31 @@ def test_rerun_appends_nothing_creates_no_commit_and_edits_the_pr(repo: Path) ->
     assert git(repo.parent / "origin.git", "rev-parse", FOLLOW_UP_BRANCH) == first.follow_up_sha
     assert any(call[:2] == ["pr", "edit"] for call in rerun_gh.calls)
     assert not any(call[:2] == ["pr", "create"] for call in rerun_gh.calls)
+
+
+def test_rerun_after_stage5_regenerates_the_report_stacks_no_commit(repo: Path) -> None:
+    first = run_follow_up(repo, FakeGh((0, json.dumps(merged_payload()))))
+    git(repo, "checkout", "-q", CALIBRATED_BRANCH)
+    commit_files(repo, {REPORT_PATH: b"# Calibration\nGenerated: later\n"}, "regenerated report")
+    git(repo, "checkout", "-q", "main")
+    rerun_gh = FakeGh((0, json.dumps(merged_payload())))
+    rerun_gh.created = True
+
+    rerun = run_follow_up(repo, rerun_gh)
+
+    assert (rerun.exit_code, rerun.follow_up_sha) == (0, first.follow_up_sha)
+    assert git(repo.parent / "origin.git", "rev-parse", FOLLOW_UP_BRANCH) == first.follow_up_sha
+
+
+def test_a_closed_follow_up_pr_is_replaced_by_a_new_pr_instead_of_edited(repo: Path) -> None:
+    gh = FakeGh((0, json.dumps(merged_payload())))
+    gh.created, gh.follow_up_state = True, "CLOSED"
+
+    result = run_follow_up(repo, gh)
+
+    assert (result.exit_code, result.pr_number, result.pr_url) == (0, FOLLOW_UP_PR, FOLLOW_UP_URL)
+    assert any(call[:2] == ["pr", "create"] for call in gh.calls)
+    assert not any(call[:2] == ["pr", "edit"] for call in gh.calls)
 
 
 def test_dry_run_builds_the_branch_locally_pushes_nothing_and_opens_no_pr(repo: Path) -> None:
@@ -350,9 +378,10 @@ def test_real_stage5_readiness_sees_only_the_executions_files_after_a_squash_mer
     calibrated: list[str] = []
     monkeypatch.setattr(calibration_follow_up, "stage5_steps", lambda: fake_stage5_steps(calibrated))
 
-    outcome = run_standalone_stage5(EXECUTION_BRANCH, str(repo))
+    outcome = run_standalone_stage5(EXECUTION_BRANCH, str(repo), MERGE_SHA)
 
     assert outcome.readiness["ready"] is True
+    assert outcome.report_dict["merged_head"] == MERGE_SHA
     assert calibrated == [EXECUTION_BRANCH]
 
 
@@ -364,12 +393,12 @@ def test_real_stage5_readiness_still_refuses_files_outside_the_touch_set(
     monkeypatch.setattr(calibration_follow_up, "stage5_steps", lambda: fake_stage5_steps(calibrated))
 
     with pytest.raises(RuntimeError, match=r"src/feature\.py"):
-        run_standalone_stage5(EXECUTION_BRANCH, str(repo))
+        run_standalone_stage5(EXECUTION_BRANCH, str(repo), MERGE_SHA)
     assert calibrated == []
 
 
 def test_stage5_failure_refuses_and_leaves_the_follow_up_untouched(repo: Path) -> None:
-    def failing_stage5(execution_branch: str, target_worktree: str) -> Stage5Outcome:
+    def failing_stage5(execution_branch: str, target_worktree: str, merged_head: str) -> Stage5Outcome:
         raise RuntimeError("Stage 5 readiness check failed")
 
     seams = seams_for(repo, FakeGh((0, json.dumps(merged_payload()))), [])

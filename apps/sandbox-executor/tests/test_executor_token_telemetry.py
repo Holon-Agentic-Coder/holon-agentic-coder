@@ -24,7 +24,7 @@ from sandbox_executor.turns import (
 
 from tests.executor_fixtures import VALID_NOTES, _cuts_branch, _validate_stub
 
-_TOKEN_ROW_KEYS = ("input_tokens", "output_tokens", "cached_tokens", "tokens")
+_TOKEN_ROW_KEYS = ("input_tokens", "output_tokens", "cached_tokens", "cache_write_tokens", "tokens")
 _TOOL_CALL_ROW_KEYS = ("tool_call_count", "tool_call_failure_count")
 
 
@@ -130,6 +130,39 @@ class TestExecutorTokenTelemetry:
         assert row["tokens"] == 700
         assert measured_tokens([row]) == 700
 
+    def test_claude_turns_record_summed_cache_write_tokens_for_measured_tokens(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        calls = 0
+
+        def fake_turn(_cmd: list[str], **kwargs: Any) -> TurnResult:
+            nonlocal calls
+            calls += 1
+            notes_path = kwargs["watch_path"]
+            os.makedirs(os.path.dirname(notes_path), exist_ok=True)
+            with open(notes_path, "w", encoding="utf-8") as handle:
+                handle.write("# Execution Record: E-1\n\n## Summary\nPartial\n" if calls == 1 else VALID_NOTES)
+            return TurnResult(
+                returncode=0,
+                elapsed_seconds=1.0,
+                token_usage=TokenUsage(
+                    input_tokens=2,
+                    output_tokens=4,
+                    cached_tokens=11950,
+                    total_tokens=22885,
+                    cache_write_tokens=10929,
+                ),
+            )
+
+        rows = _run_executor(tmp_path, monkeypatch, run_turn_side_effect=fake_turn)
+
+        assert calls == 2
+        row = rows[0]
+        assert row["cache_write_tokens"] == 21858
+        assert row["cached_tokens"] == 23900
+        assert row["tokens"] == 45770
+        assert measured_tokens([row]) == 45770
+
     def test_partial_token_usage_omits_none_fields_and_falls_back_in_measured_tokens(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -165,7 +198,9 @@ class TestExecutorTokenTelemetry:
             return TurnResult(
                 returncode=0,
                 elapsed_seconds=1.0,
-                token_usage=TokenUsage(input_tokens=0, output_tokens=0, cached_tokens=0, total_tokens=0),
+                token_usage=TokenUsage(
+                    input_tokens=0, output_tokens=0, cached_tokens=0, total_tokens=0, cache_write_tokens=0
+                ),
             )
 
         rows = _run_executor(tmp_path, monkeypatch, run_turn_side_effect=fake_turn)

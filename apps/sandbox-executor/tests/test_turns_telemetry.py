@@ -341,6 +341,23 @@ class TestTurnTokenAndTimingTelemetry:
         assert mixed.elapsed_seconds == pytest.approx(4.0)
         assert aggregate_token_usage([None, TokenUsage()]) is None
 
+    def test_parse_token_usage_maps_cache_creation_to_cache_write_tokens(self) -> None:
+        line = '{"type":"result","usage":{"input_tokens":2,"cache_creation_input_tokens":10929,"output_tokens":4}}'
+        assert parse_token_usage(line) == TokenUsage(input_tokens=2, output_tokens=4, cache_write_tokens=10929)
+
+    def test_aggregate_token_usage_sums_cache_write_tokens(self) -> None:
+        summed = aggregate_token_usage(
+            [TokenUsage(input_tokens=1, cache_write_tokens=5), None, TokenUsage(input_tokens=2, cache_write_tokens=7)]
+        )
+        assert summed == TokenUsage(input_tokens=3, cache_write_tokens=12)
+        without_writes = aggregate_token_usage([TokenUsage(input_tokens=1), TokenUsage(output_tokens=2)])
+        assert without_writes is not None
+        assert without_writes.cache_write_tokens is None
+
+    def test_token_usage_positional_construction_keeps_field_order(self) -> None:
+        assert TokenUsage(1, 2, 3, 6) == TokenUsage(input_tokens=1, output_tokens=2, cached_tokens=3, total_tokens=6)
+        assert TokenUsage(1, 2, 3, 6).cache_write_tokens is None
+
     def test_supervise_authoring_turn_aggregates_tokens_and_elapsed_across_followup(self, tmp_path: Path) -> None:
         notes_rel = "executions/E-1.md"
         notes_path = tmp_path / notes_rel

@@ -622,7 +622,6 @@ class TestStage3FromStagePlanRefresh:
 
 
 class TestStage3UnknownModelStepDown:
-
     def test_an_unknown_model_failure_retries_on_the_next_rung(self, tmp_path, monkeypatch):
         monkeypatch.setenv("HOME", str(tmp_path))
         monkeypatch.setattr("sandbox_executor.runners.antigravity._DISCOVERY_CACHE", [()])

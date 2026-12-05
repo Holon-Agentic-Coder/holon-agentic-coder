@@ -1098,6 +1098,7 @@
     "token_scope_failure"
   ],
   "sandbox_executor.flow.stages.touch_set_guard": [
+    "SCOPE_EXPANSION_HEADING",
     "TOUCH_SET_VIOLATION",
     "superseding_failure_row",
     "touch_set_replan_exhausted",

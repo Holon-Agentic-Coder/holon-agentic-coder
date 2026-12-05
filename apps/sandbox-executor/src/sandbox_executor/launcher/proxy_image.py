@@ -1,6 +1,7 @@
-import os
 import shutil
 import subprocess
+
+from sandbox_executor.env_resolve import env_value
 
 COHERENCE_IMAGE_ENV = "HOLON_COHERENCE_IMAGE"
 LOCAL_COHERENCE_IMAGE = "holon-coherence:latest"
@@ -29,7 +30,7 @@ def local_coherence_image() -> str | None:
 
 
 def coherence_proxy_image() -> str:
-    override = os.getenv(COHERENCE_IMAGE_ENV, "").strip()
+    override = env_value(COHERENCE_IMAGE_ENV, "").strip()
     if override:
         return override
     return local_coherence_image() or GHCR_COHERENCE_IMAGE

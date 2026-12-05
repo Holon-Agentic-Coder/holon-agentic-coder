@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
+from sandbox_executor.flow.base_files import base_branch_name, list_base_files
 from sandbox_executor.flow.context import FlowContext, FlowStage, StageResult, StageStatus
 from sandbox_executor.flow.dispatch import _dispatch_role, _stage_failure
 from sandbox_executor.flow.git_refs import (
@@ -17,6 +18,7 @@ from sandbox_executor.flow.git_refs import (
     _track_local_branch,
 )
 from sandbox_executor.flow.host_remote import new_local_child_branches, remote_error
+from sandbox_executor.flow.in_flight import AdmissionUnavailable
 from sandbox_executor.flow.stages import plan_scope_guard
 from sandbox_executor.flow.stages.plan_resume import (
     AMBIGUOUS_PLAN_BRANCHES_HINT,
@@ -173,17 +175,44 @@ class PlanStage:
         if plan_content is None:
             return self.fail(self.no_plan_error, plan_branch=self.plan_branch)
         self.plan_content = plan_content
-        if out_of_scope := plan_scope_guard._out_of_scope_touch_set_paths(
+        return self.check_touch_set()
+
+    def check_touch_set(self) -> StageResult | None:
+        if malformed := plan_scope_guard._malformed_touch_set_bullets(self.plan_content):
+            entries = [{"line": line, "text": text} for line, text in malformed]
+            return self.fail_touch_set_format(malformed, [], entries)
+        out_of_scope = plan_scope_guard._out_of_scope_touch_set_paths(
             self.context.intent_data, self.plan_content, self.plan_row
+        )
+        if not out_of_scope:
+            return None
+        base_files = list_base_files(self.repo_dir, base_branch_name(self.context))
+        if not isinstance(base_files, AdmissionUnavailable) and (
+            short_paths := plan_scope_guard._short_touch_set_paths(self.plan_content, out_of_scope, base_files)
         ):
-            return self.fail(
-                plan_scope_guard._plan_scope_failure_message(self.plan_branch, out_of_scope),
-                plan_branch=self.plan_branch,
-                plan_file=self.plan_file,
-                failure_reason=plan_scope_guard.PLAN_SCOPE_VIOLATION,
-                out_of_scope_touch_set=out_of_scope,
-            )
-        return None
+            entries = [{"line": line, "text": path, "full_paths": full} for line, path, full in short_paths]
+            return self.fail_touch_set_format([], short_paths, entries)
+        return self.fail(
+            plan_scope_guard._plan_scope_failure_message(self.plan_branch, out_of_scope),
+            plan_branch=self.plan_branch,
+            plan_file=self.plan_file,
+            failure_reason=plan_scope_guard.PLAN_SCOPE_VIOLATION,
+            out_of_scope_touch_set=out_of_scope,
+        )
+
+    def fail_touch_set_format(
+        self,
+        malformed: list[tuple[int, str]],
+        short_paths: list[tuple[int | None, str, list[str]]],
+        entries: list[dict[str, Any]],
+    ) -> StageResult:
+        return self.fail(
+            plan_scope_guard._touch_set_format_failure_message(self.plan_branch, malformed, short_paths),
+            plan_branch=self.plan_branch,
+            plan_file=self.plan_file,
+            failure_reason=plan_scope_guard.PLAN_TOUCH_SET_MALFORMED,
+            malformed_touch_set=entries,
+        )
 
 
 def run_plan_stage(context: FlowContext) -> StageResult:

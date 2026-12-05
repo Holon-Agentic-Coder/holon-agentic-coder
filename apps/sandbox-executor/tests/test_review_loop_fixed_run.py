@@ -285,3 +285,142 @@ def test_a_queued_leg_on_the_fixed_head_holds_the_push_for_at_most_the_settle_ca
     handover = _finding(scenario.payloads[1], "FIND-CI-002-RUN")
     assert handover is not None
     assert "Test - Unit (run 102" in handover["summary"]
+
+
+def _finalize_state(**overrides: Any) -> SimpleNamespace:
+    fields: dict[str, Any] = {
+        "consensus_reached": False,
+        "pr_refusal_error": None,
+        "infra_error": None,
+        "iteration": 2,
+        "last_label": 2,
+        "budget": 2,
+        "tests_not_measured": False,
+        "passes": 1,
+        "finding_ids": ["F1"],
+        "ensemble_verdict": None,
+        "halted_before_loop": False,
+        "is_dirty": False,
+        "reviewed_head_sha": None,
+        "effective_base_branch": "main",
+        "pr_res": {},
+        "carried_head_changed": False,
+        "carried_failed": False,
+        "blocked_on": None,
+    }
+    return SimpleNamespace(**{**fields, **overrides})
+
+
+def _finalize_runtime(logs: list[str], *, dry_run: bool = False) -> SimpleNamespace:
+    context = SimpleNamespace(log=logs.append, agent="test-agent", model="test-model", intent_data={})
+    return SimpleNamespace(
+        context=context, effective_dry_run=dry_run, repo_dir="/repo", review_target=EXEC_TARGET, ensemble_size=3
+    )
+
+
+def _stub_finalize_collaborators(monkeypatch: pytest.MonkeyPatch, resolve: Any, mounted: bool = False) -> list[Any]:
+    from sandbox_executor.flow.review import loop_finalize
+
+    consensus_metadata: list[Any] = []
+
+    def capture_consensus_data(_state: Any, metadata: Any) -> dict[str, Any]:
+        consensus_metadata.append(metadata)
+        return {}
+
+    def ignore(*_args: Any, **_kwargs: Any) -> None:
+        return None
+
+    monkeypatch.setattr(loop_finalize, "_flush_post_loop_dispositions", lambda *_args: [])
+    monkeypatch.setattr(loop_finalize, "_build_consensus_data", capture_consensus_data)
+    monkeypatch.setattr(
+        loop_finalize, "_post_terminal_consensus", lambda _rt, _state, _data, status: ({}, None, None, status, 0.0)
+    )
+    monkeypatch.setattr(loop_finalize, "review_calibration_freshness", ignore)
+    monkeypatch.setattr(loop_finalize.loop_state, "_build_halt_reasons", lambda *_args: [])
+    monkeypatch.setattr(loop_finalize, "_record_final_ledger_rows", ignore)
+    monkeypatch.setattr(loop_finalize.ledger_commit, "_suppress_if_empty_pre_iter", ignore)
+    monkeypatch.setattr(loop_finalize, "_commit_pending_ledger_rows", ignore)
+    monkeypatch.setattr(loop_finalize, "gates_summary", lambda _context: {})
+    monkeypatch.setattr(loop_finalize, "approval_fingerprint_of", ignore)
+    monkeypatch.setattr(loop_finalize, "_build_loop_result", lambda _state, inputs: {"inputs": inputs})
+    monkeypatch.setattr(loop_finalize, "_resolve_review_commit", resolve)
+    monkeypatch.setattr(loop_finalize, "workspace_mounted", lambda: mounted)
+    return consensus_metadata
+
+
+def _unexpected_resolve(*_args: Any, **_kwargs: Any) -> str:
+    raise AssertionError("the reviewed commit was resolved")
+
+
+EXHAUSTED_LINE = "[Review Loop] Iteration budget (2) exhausted without consensus."
+
+
+@pytest.mark.parametrize(
+    ("overrides", "logged"),
+    [
+        ({}, True),
+        ({"iteration": 3}, True),
+        ({"consensus_reached": True}, False),
+        ({"pr_refusal_error": "refused"}, False),
+        ({"infra_error": "docker down"}, False),
+        ({"iteration": 1}, False),
+    ],
+)
+def test_finalize_logs_an_exhausted_budget_only_without_consensus_or_errors(
+    monkeypatch: pytest.MonkeyPatch, overrides: dict[str, Any], logged: bool
+) -> None:
+    from sandbox_executor.flow.review.loop_finalize import _finalize_loop
+
+    _stub_finalize_collaborators(monkeypatch, lambda *_args, **_kwargs: FIXED_HEAD)
+    logs: list[str] = []
+
+    _finalize_loop(_finalize_runtime(logs), _finalize_state(reviewed_head_sha=FIXED_HEAD, **overrides))
+
+    assert (EXHAUSTED_LINE in logs) is logged
+
+
+def test_finalize_uses_the_recorded_reviewed_head_without_resolving(monkeypatch: pytest.MonkeyPatch) -> None:
+    from sandbox_executor.flow.review.loop_finalize import _finalize_loop
+
+    metadata = _stub_finalize_collaborators(monkeypatch, _unexpected_resolve)
+
+    _finalize_loop(_finalize_runtime([]), _finalize_state(reviewed_head_sha=FIXED_HEAD))
+
+    assert metadata[0].target_commit == FIXED_HEAD
+
+
+@pytest.mark.parametrize(
+    ("dry_run", "mounted", "fetch"),
+    [(False, False, True), (True, False, False), (False, True, False)],
+)
+def test_finalize_resolves_the_reviewed_commit_when_none_is_recorded(
+    monkeypatch: pytest.MonkeyPatch, dry_run: bool, mounted: bool, fetch: bool
+) -> None:
+    from sandbox_executor.flow.review.loop_finalize import _finalize_loop
+
+    calls: list[tuple[Any, ...]] = []
+
+    def resolve(repo_dir: str, target: str, *, fetch: bool) -> str:
+        calls.append((repo_dir, target, fetch))
+        return PUSHED_HEAD
+
+    metadata = _stub_finalize_collaborators(monkeypatch, resolve, mounted=mounted)
+
+    _finalize_loop(_finalize_runtime([], dry_run=dry_run), _finalize_state())
+
+    assert calls == [("/repo", EXEC_TARGET, fetch)]
+    assert metadata[0].target_commit == PUSHED_HEAD
+
+
+def test_finalize_keeps_head_when_the_reviewed_commit_cannot_be_resolved(monkeypatch: pytest.MonkeyPatch) -> None:
+    from sandbox_executor.flow.review.loop_finalize import _finalize_loop
+
+    def failing_resolve(*_args: Any, **_kwargs: Any) -> str:
+        raise RuntimeError("no remote")
+
+    metadata = _stub_finalize_collaborators(monkeypatch, failing_resolve)
+
+    result = _finalize_loop(_finalize_runtime([]), _finalize_state())
+
+    assert metadata[0].target_commit == "HEAD"
+    assert result["inputs"].review_target == EXEC_TARGET

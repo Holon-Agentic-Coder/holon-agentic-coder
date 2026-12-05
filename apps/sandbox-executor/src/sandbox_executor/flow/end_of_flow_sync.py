@@ -36,6 +36,7 @@ class EndOfFlowSyncResult:
     reason: str = ""
     blocked: bool = False
     skipped: bool = False
+    merged: bool = False
 
     def failure_result(self, context: FlowContext) -> StageResult:
         prev = context.stage_results.get(FlowStage.CALIBRATE.value)
@@ -69,6 +70,10 @@ def _is_not_a_repo(verdict: dict[str, Any]) -> bool:
     return isinstance(diag, dict) and str(diag.get("error") or "").startswith("not a git repository:")
 
 
+def _is_merged(verdict: dict[str, Any]) -> bool:
+    return str(verdict.get("pr_state") or "").upper() == "MERGED"
+
+
 def _probe_mergeability(context: FlowContext, branch: str, target_branch: str, seams: EndOfFlowSeams) -> dict[str, Any]:
     probe_fn = seams.mergeability_probe or (
         lambda worktree, br, tgt: check_pr_mergeability(worktree, br, tgt, proxy_env=review_proxy_env(context))
@@ -77,7 +82,7 @@ def _probe_mergeability(context: FlowContext, branch: str, target_branch: str, s
     for attempt in range(1, MAX_UNKNOWN_MERGEABILITY_PROBES + 1):
         verdict = probe_fn(context.target_worktree, branch, target_branch)
         mergeable, state, _ = _verdict_fields(verdict)
-        if mergeable != "UNKNOWN" or state == "MISSING_REF" or _is_not_a_repo(verdict):
+        if mergeable != "UNKNOWN" or state == "MISSING_REF" or _is_not_a_repo(verdict) or _is_merged(verdict):
             return verdict
         if attempt < MAX_UNKNOWN_MERGEABILITY_PROBES:
             context.log(f"End-of-flow sync: mergeability UNKNOWN ({attempt}/{MAX_UNKNOWN_MERGEABILITY_PROBES}).")
@@ -89,6 +94,8 @@ def _non_conflicting_outcome(rounds: int, verdict: dict[str, Any]) -> EndOfFlowS
     if _is_not_a_repo(verdict):
         return EndOfFlowSyncResult(clean=True, rounds=rounds, skipped=True, reason="not a git repository")
     mergeable, state, is_dirty = _verdict_fields(verdict)
+    if _is_merged(verdict):
+        return EndOfFlowSyncResult(True, rounds, mergeable, state, reason="PR already merged", merged=True)
     if mergeable == "UNKNOWN" or state == "MISSING_REF":
         suffix = "" if state == "MISSING_REF" else f" after {MAX_UNKNOWN_MERGEABILITY_PROBES} probes"
         return _blocked_result(rounds, mergeable, state, f"PR mergeability unresolved ({mergeable}/{state}){suffix}")

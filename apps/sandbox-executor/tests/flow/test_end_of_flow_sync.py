@@ -17,11 +17,13 @@ from sandbox_executor.flow import (
     sync_row,
 )
 from sandbox_executor.flow.end_of_flow_sync import MAX_END_OF_FLOW_REENTRIES, MAX_UNKNOWN_MERGEABILITY_PROBES
+from sandbox_executor.flow.github.mergeability_policy import gh_view_verdict
 
 _CLEAN = {"mergeable": "MERGEABLE", "merge_state_status": "CLEAN", "is_dirty": False}
 _DIRTY = {"mergeable": "CONFLICTING", "merge_state_status": "DIRTY", "is_dirty": True}
 _UNKNOWN = {"mergeable": "UNKNOWN", "merge_state_status": "UNKNOWN", "is_dirty": False}
 _MISSING = {"mergeable": "UNKNOWN", "merge_state_status": "MISSING_REF", "is_dirty": False}
+_PR_598_VIEW = {"number": 598, "state": "MERGED", "mergeable": "UNKNOWN", "mergeStateStatus": "UNKNOWN"}
 
 
 class _CallRecorder:
@@ -241,6 +243,52 @@ def test_persistent_unknown_mergeability_fails_closed(tmp_path):
     assert res.blocked is True
     assert "UNKNOWN" in res.reason
     assert f"after {MAX_UNKNOWN_MERGEABILITY_PROBES} probes" in res.reason
+
+
+def _counting_probe(view: dict) -> tuple[list[dict], object]:
+    probes: list[dict] = []
+
+    def probe(*_):
+        verdict, _computing = gh_view_verdict(view)
+        probes.append(verdict)
+        return verdict
+
+    return probes, probe
+
+
+def _failing_sync(_req: SyncRequest) -> SyncResult:
+    pytest.fail("a merged or closed PR must never run an end-of-flow sync round")
+
+
+def _failing_stage(*_args: object) -> StageResult:
+    pytest.fail("a merged or closed PR must never re-enter a stage")
+
+
+def test_merged_pr_finishes_clean_after_one_probe_without_sync(tmp_path):
+    ctx = _make_context(tmp_path)
+    probes, probe = _counting_probe(_PR_598_VIEW)
+    sleeps: list[float] = []
+    seams = EndOfFlowSeams(mergeability_probe=probe, sync_runner=_failing_sync, sleep=sleeps.append)
+
+    res = finish_flow(ctx, _failing_stage, _failing_stage, seams=seams)
+
+    assert (res.clean, res.merged, res.blocked) == (True, True, False)
+    assert res.reason == "PR already merged"
+    assert (res.mergeable, res.merge_state_status) == ("UNKNOWN", "UNKNOWN")
+    assert len(probes) == 1
+    assert sleeps == []
+
+
+def test_closed_unmerged_pr_stays_blocked_after_three_probes(tmp_path):
+    ctx = _make_context(tmp_path)
+    probes, probe = _counting_probe({**_PR_598_VIEW, "state": "CLOSED"})
+    seams = EndOfFlowSeams(mergeability_probe=probe, sync_runner=_failing_sync, sleep=lambda _: None)
+
+    res = finish_flow(ctx, _failing_stage, _failing_stage, seams=seams)
+
+    assert len(probes) == MAX_UNKNOWN_MERGEABILITY_PROBES
+    assert (res.clean, res.merged, res.blocked) == (False, False, True)
+    assert res.reason == "PR mergeability unresolved (UNKNOWN/UNKNOWN) after 3 probes"
 
 
 def test_missing_ref_fails_closed_immediately_without_reprobe(tmp_path):

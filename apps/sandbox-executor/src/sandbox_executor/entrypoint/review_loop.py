@@ -24,7 +24,7 @@ from sandbox_executor.entrypoint.rejected_attempt import (
     previous_failure_section,
     read_saved_patch,
 )
-from sandbox_executor.entrypoint.resolver_test_failure import diagnose_resolver_failure
+from sandbox_executor.entrypoint.resolver_test_failure import resolver_test_verdict
 from sandbox_executor.entrypoint.review_failure_detail import clear_full_output, with_short_summary
 from sandbox_executor.entrypoint.review_loop_args import build_parser
 from sandbox_executor.entrypoint.review_loop_commit import (
@@ -291,10 +291,12 @@ def _verify_before_push(repo_dir: str, iteration: int | None = None) -> tuple[bo
         logger.info("Resolver formatted Markdown files: %s", ", ".join(markdown.formatted))
     test_env = with_short_summary(frozen_env(cwd=repo_dir))
     test_res = run_cmd(["uv", "run", "task", "test"], cwd=repo_dir, env=test_env, check=False)
-    if test_res.returncode != 0:
+    verdict = resolver_test_verdict(repo_dir, test_res) if test_res.returncode != 0 else None
+    if verdict is not None and not verdict.cleared:
         error = verification_error("test", test_res, _bounded_error_context, workspace=repo_dir, iteration=iteration)
-        note = diagnose_resolver_failure(repo_dir, test_res)
-        return True, False, f"{error}\n{note}" if note else error
+        return True, False, f"{error}\n{verdict.note}" if verdict.note else error
+    if verdict is not None:
+        logger.info("Resolver pre-push test failure cleared: %s", verdict.note)
     clear_full_output(repo_dir, "test")
     clear_rejected_attempts(repo_dir)
     return True, True, None

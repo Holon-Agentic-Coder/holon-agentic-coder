@@ -10,8 +10,8 @@ import pytest
 COMPLEXITY_RULES: frozenset[str] = frozenset({"C901", "PLR0911", "PLR0912", "PLR0913", "PLR0915"})
 
 # why: baseline frozen by intent I-1793334797-hac-ruff-complexity-gate-with-inline-baseline
-BASELINE_COMPLEXITY_NOQA_COUNT: int = 135
-BASELINE_ANNOTATED_FUNCTIONS_COUNT: int = 71
+BASELINE_COMPLEXITY_NOQA_COUNT: int = 23
+BASELINE_ANNOTATED_FUNCTIONS_COUNT: int = 23
 
 NOQA_DIRECTIVE_PATTERN = re.compile(r"#\s*noqa(?::\s*([A-Za-z0-9_,\s]+))?", re.IGNORECASE)
 DEF_LINE_PATTERN = re.compile(r"^\s*(?:async\s+)?def\b")
@@ -21,68 +21,28 @@ SRC_DIR = Path(__file__).resolve().parent.parent / "src"
 # why: unlike the raw counts, the frozen (path, rule codes) multiset rejects one-in-one-out swaps
 BASELINE_SNAPSHOT: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("sandbox_executor/agent_runner.py", ("C901",)),
-    ("sandbox_executor/agent_runner.py", ("C901",)),
     ("sandbox_executor/agent_runner.py", ("PLR0913",)),
     ("sandbox_executor/budgets.py", ("PLR0913",)),
-    ("sandbox_executor/cli/__init__.py", ("C901",)),
-    ("sandbox_executor/cli/__init__.py", ("C901", "PLR0911", "PLR0912")),
-    ("sandbox_executor/cli/__init__.py", ("C901", "PLR0911", "PLR0912", "PLR0913", "PLR0915")),
-    ("sandbox_executor/cli/__init__.py", ("C901", "PLR0912", "PLR0915")),
-    ("sandbox_executor/cli/__init__.py", ("PLR0913",)),
-    ("sandbox_executor/cli/__init__.py", ("PLR0913",)),
-    ("sandbox_executor/entrypoint/executor.py", ("C901",)),
-    ("sandbox_executor/entrypoint/executor.py", ("C901",)),
-    ("sandbox_executor/entrypoint/executor.py", ("C901",)),
-    ("sandbox_executor/entrypoint/executor.py", ("C901", "PLR0911", "PLR0912", "PLR0915")),
-    ("sandbox_executor/entrypoint/executor.py", ("C901", "PLR0912", "PLR0915")),
-    ("sandbox_executor/entrypoint/executor.py", ("C901", "PLR0912", "PLR0915")),
-    ("sandbox_executor/entrypoint/executor.py", ("PLR0911",)),
-    ("sandbox_executor/entrypoint/executor.py", ("PLR0913",)),
     ("sandbox_executor/entrypoint/intent_creator.py", ("PLR0915",)),
-    ("sandbox_executor/entrypoint/review_loop.py", ("C901", "PLR0915")),
-    ("sandbox_executor/flow/github/ci.py", ("PLR0913",)),
     ("sandbox_executor/flow/github/ci.py", ("PLR0913",)),
     ("sandbox_executor/flow/github/pr.py", ("PLR0913",)),
     # why: narrowed from PLR0912/PLR0913/PLR0915; post_pr_review_consensus keeps its six-parameter signature
     ("sandbox_executor/flow/github/review_post.py", ("PLR0913",)),
-    ("sandbox_executor/flow/intent_questions.py", ("C901", "PLR0912", "PLR0915")),
-    ("sandbox_executor/flow/pipeline.py", ("C901", "PLR0915")),
-    ("sandbox_executor/flow/pipeline.py", ("PLR0911",)),
     ("sandbox_executor/flow/review/ensemble.py", ("PLR0913",)),
     # why: narrowed from C901/PLR0912/PLR0913/PLR0915; run_review_loop keeps its public 18-parameter signature
     ("sandbox_executor/flow/review/loop.py", ("PLR0913",)),
     ("sandbox_executor/flow/review/records.py", ("PLR0913",)),
     ("sandbox_executor/flow/review/records.py", ("PLR0913",)),
-    ("sandbox_executor/flow/stage_conflicts.py", ("C901", "PLR0912", "PLR0915")),
-    ("sandbox_executor/flow/stages/calibrate.py", ("C901", "PLR0912", "PLR0915")),
-    ("sandbox_executor/flow/stages/execute.py", ("C901", "PLR0911", "PLR0912", "PLR0915")),
-    ("sandbox_executor/flow/stages/intent.py", ("C901", "PLR0911", "PLR0912", "PLR0915")),
-    ("sandbox_executor/flow/stages/plan.py", ("C901", "PLR0911", "PLR0912", "PLR0915")),
-    ("sandbox_executor/flow/stages/review.py", ("C901", "PLR0912", "PLR0915")),
-    ("sandbox_executor/formatting.py", ("C901", "PLR0911")),
-    ("sandbox_executor/knowledge/consult.py", ("PLR0913", "PLR0915")),
-    ("sandbox_executor/knowledge/index.py", ("C901", "PLR0912", "PLR0915")),
-    ("sandbox_executor/knowledge/promotion.py", ("C901", "PLR0912", "PLR0915")),
-    ("sandbox_executor/knowledge/records.py", ("C901", "PLR0912", "PLR0913")),
+    ("sandbox_executor/knowledge/records.py", ("PLR0913",)),
     ("sandbox_executor/knowledge/stats.py", ("PLR0913",)),
-    ("sandbox_executor/ledger.py", ("C901",)),
-    ("sandbox_executor/ledger.py", ("C901", "PLR0912")),
-    ("sandbox_executor/ledger.py", ("C901", "PLR0912", "PLR0913", "PLR0915")),
-    ("sandbox_executor/ledger.py", ("PLR0913",)),
-    ("sandbox_executor/local_llm.py", ("C901", "PLR0912")),
     ("sandbox_executor/local_llm.py", ("PLR0913",)),
-    ("sandbox_executor/preflight.py", ("PLR0911",)),
     ("sandbox_executor/preflight.py", ("PLR0913",)),
-    ("sandbox_executor/preflight.py", ("PLR0913",)),
-    ("sandbox_executor/redaction.py", ("PLR0911",)),
     ("sandbox_executor/review_ensemble.py", ("PLR0913",)),
     ("sandbox_executor/review_ensemble.py", ("PLR0913",)),
     ("sandbox_executor/review_ensemble.py", ("PLR0913",)),
     ("sandbox_executor/review_ensemble.py", ("PLR0913",)),
     ("sandbox_executor/review_ensemble.py", ("PLR0913",)),
     ("sandbox_executor/review_ensemble.py", ("PLR0913",)),
-    ("sandbox_executor/turns.py", ("C901", "PLR0912", "PLR0913", "PLR0915")),
-    ("sandbox_executor/turns.py", ("PLR0913",)),
     ("sandbox_executor/turns.py", ("PLR0913",)),
     ("sandbox_executor/turns.py", ("PLR0913",)),
 )

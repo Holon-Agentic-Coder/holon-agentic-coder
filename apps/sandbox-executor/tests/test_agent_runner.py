@@ -864,7 +864,7 @@ def test_antigravity_compose_cmd_gates_effort_by_capability(
         assert "--effort" not in cmd
 
 
-def test_antigravity_quota_ladder_step_down_toggles_effort(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_antigravity_quota_ladder_step_down_keeps_effort(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(antigravity_runner, "_DISCOVERY_CACHE", [])
     monkeypatch.setattr(antigravity_runner.shutil, "which", lambda _name: None)
     monkeypatch.setenv("HOLON_AGENT_EFFORT", "medium")
@@ -872,12 +872,22 @@ def test_antigravity_quota_ladder_step_down_toggles_effort(monkeypatch: pytest.M
 
     first = "gemini-4-neon"
     second = next_fallback_model("antigravity-agent", first)
-    assert second == "gemini-4-argon"
+    assert second == "gemini-4-carbon"
     third = next_fallback_model("antigravity-agent", second)
     assert third == "gemini-4-hydrogen"
 
-    assert "--effort" in runner.compose_cmd(first, "prompt")
-    second_cmd = runner.compose_cmd(second, "prompt")
-    assert "--effort" not in second_cmd
-    assert "-p" in second_cmd
-    assert "--effort" in runner.compose_cmd(third, "prompt")
+    for rung in (first, second, third):
+        assert "--effort" in runner.compose_cmd(rung, "prompt")
+
+
+AGY_1_5_23_MODELS_LISTING = (
+    "gemini-4-neon-low              Gemini 4 Neon (Low)\n"
+    "gemini-4-neon-xhigh            Gemini 4 Neon (XHigh)\n"
+    "gemini-4-carbon-medium         Gemini 4 Carbon (Medium)\n"
+    "gemini-4-hydrogen-high         Gemini 4 Hydrogen (High)\n"
+)
+
+
+def test_antigravity_quota_ladder_lists_no_model_absent_from_the_agy_listing() -> None:
+    listed = {cap.canonical_model for cap in antigravity_runner._parse_agy_models_output(AGY_1_5_23_MODELS_LISTING)}
+    assert set(antigravity_runner.SPEC.quota_fallback_ladder) <= listed

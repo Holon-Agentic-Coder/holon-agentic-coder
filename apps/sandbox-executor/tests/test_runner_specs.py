@@ -313,6 +313,46 @@ def test_antigravity_discovers_live_agy_models_with_spinner_frames(monkeypatch: 
     assert stub.popen_calls == [["agy", "models"]]
 
 
+AGY_1_5_23_MODELS_LISTING = (
+    "\r\x1b[2K⠋ Fetching available models...\r\x1b[2K"
+    "gemini-4-neon-low              Gemini 4 Neon (Low)\n"
+    "gemini-4-neon-medium           Gemini 4 Neon (Medium)\n"
+    "gemini-4-neon-high             Gemini 4 Neon (High)\n"
+    "gemini-4-neon-xhigh            Gemini 4 Neon (XHigh)\n"
+    "\x1b[1mgemini-4-carbon-low\x1b[0m            Gemini 4 Carbon (Low)\n"
+    "gemini-4-carbon-medium         Gemini 4 Carbon (Medium)\n"
+    "gemini-4-carbon-high           Gemini 4 Carbon (High)\n"
+    "gemini-4-hydrogen-low          Gemini 4 Hydrogen (Low)\n"
+    "gemini-4-hydrogen-medium       Gemini 4 Hydrogen (Medium)\n"
+    "gemini-4-hydrogen-high         Gemini 4 Hydrogen (High)\n"
+    "gemini-4-hydrogen-xhigh        Gemini 4 Hydrogen (XHigh)\n"
+)
+AGY_1_5_23_MODEL_BASES = frozenset({"gemini-4-neon", "gemini-4-carbon", "gemini-4-hydrogen"})
+
+
+def test_antigravity_reports_exactly_the_model_bases_agy_listed(monkeypatch: pytest.MonkeyPatch) -> None:
+    _stub_agy_models(monkeypatch, stdout=AGY_1_5_23_MODELS_LISTING)
+    reported = RUNNER_SPECS["antigravity"].reported_model_bases()
+    assert reported == AGY_1_5_23_MODEL_BASES
+    assert "gemini-4-argon" not in reported
+    assert "gemini-4-argon" in {cap.canonical_model for cap in RUNNER_SPECS["antigravity"].model_capabilities}
+
+
+def test_antigravity_reports_no_model_bases_when_discovery_returns_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(antigravity_runner, "_DISCOVERY_CACHE", [])
+    monkeypatch.setattr(antigravity_runner, "_run_agy_models_output", lambda: None)
+    assert RUNNER_SPECS["antigravity"].reported_model_bases() == frozenset()
+
+
+@pytest.mark.parametrize("agent_id", [agent_id for agent_id in RUNNER_SPECS if agent_id != "antigravity"])
+def test_runners_without_discovery_report_no_model_bases(agent_id: str) -> None:
+    assert RUNNER_SPECS[agent_id].reported_model_bases() == frozenset()
+
+
+def test_antigravity_ladder_lists_only_models_agy_reported() -> None:
+    assert set(ANTIGRAVITY_LADDER) <= AGY_1_5_23_MODEL_BASES
+
+
 def test_antigravity_discovery_falls_back_on_missing_binary_and_nonzero_exit(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -528,7 +568,7 @@ def test_launcher_mount_modules_reexport_the_runner_objects() -> None:
 
 
 CLAUDE_LADDER = ("claude-fable-5-2", "claude-opus-5-5", "claude-sonnet-4-6", "claude-haiku-4-5")
-ANTIGRAVITY_LADDER = ("gemini-4-neon", "gemini-4-argon", "gemini-4-hydrogen", "gemini-3.8-flash")
+ANTIGRAVITY_LADDER = ("gemini-4-neon", "gemini-4-carbon", "gemini-4-hydrogen")
 
 
 def test_quota_fallback_ladders_are_declared_on_the_claude_and_antigravity_specs() -> None:
@@ -560,7 +600,8 @@ def test_every_claude_ladder_rung_is_a_canonical_capability() -> None:
 def test_next_fallback_model_walks_the_ladder() -> None:
     assert next_fallback_model("claude-agent", "claude-fable-5-2") == "claude-opus-5-5"
     assert next_fallback_model("claude-agent", "opus") == "claude-sonnet-4-6"
-    assert next_fallback_model("antigravity-agent", "gemini-4-argon") == "gemini-4-hydrogen"
+    assert next_fallback_model("antigravity-agent", "gemini-4-carbon") == "gemini-4-hydrogen"
+    assert next_fallback_model("antigravity-agent", "gemini-4-argon") is None
 
 
 def test_next_fallback_model_skips_unavailable_rungs() -> None:

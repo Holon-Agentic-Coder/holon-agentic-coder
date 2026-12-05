@@ -57,6 +57,9 @@ class RunnerSpec:
     model_discovery_hook: Callable[[RunnerSpec], tuple[ModelCapability, ...]] | None = field(
         default=None, repr=False, compare=False
     )
+    reported_models_hook: Callable[[RunnerSpec], frozenset[str]] | None = field(
+        default=None, repr=False, compare=False
+    )
     provider_api_key_env_vars: tuple[str, ...] = ()
     accepts_generic_agent_key: bool = True
     api_key_detector: Callable[[Mapping[str, str]], bool] | None = field(default=None, repr=False, compare=False)
@@ -81,6 +84,11 @@ class RunnerSpec:
         if self.model_discovery_hook is not None:
             return self.model_discovery_hook(self)
         return self.model_capabilities
+
+    def reported_model_bases(self) -> frozenset[str]:
+        if self.reported_models_hook is not None:
+            return self.reported_models_hook(self)
+        return frozenset()
 
     def normalize_model(self, canonical: str, effort: str | None = None) -> tuple[str, str | None]:
         if self.model_normalizer is not None:

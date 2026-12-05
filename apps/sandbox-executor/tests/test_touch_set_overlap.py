@@ -109,3 +109,26 @@ def test_expansion_against_a_large_base_is_fast():
     expanded = expand_touch_set(touch_set, base)
     assert time.perf_counter() - started < 1.0
     assert "pkg1/sub1/module_1.py" in expanded and "pkg3/sub1/module_3.py" in expanded
+
+
+GENERATED_MAP = "apps/sandbox-executor/src/sandbox_executor/flow/lazy_exports.json"
+FLOW_LOADER = "apps/sandbox-executor/src/sandbox_executor/flow/lazy_exports.py"
+BASE_WITH_GENERATED_MAP = frozenset({GENERATED_MAP, FLOW_LOADER})
+
+
+def test_two_plans_touching_only_the_generated_map_do_not_overlap():
+    assert declared_overlap(_set(GENERATED_MAP), _set(GENERATED_MAP), BASE_WITH_GENERATED_MAP) == []
+
+
+def test_a_flow_directory_entry_does_not_expand_to_the_generated_map():
+    entry = TouchSetEntry("apps/sandbox-executor/src/sandbox_executor/flow/")
+    assert expand_entry(entry, BASE_WITH_GENERATED_MAP) == frozenset({FLOW_LOADER})
+
+
+def test_an_open_pull_request_changing_only_the_generated_map_does_not_overlap():
+    assert changed_files_overlap(_set(GENERATED_MAP), [GENERATED_MAP], BASE_WITH_GENERATED_MAP) == []
+
+
+def test_the_flow_loader_next_to_the_generated_map_still_overlaps():
+    assert declared_overlap(_set(FLOW_LOADER), _set(FLOW_LOADER), BASE_WITH_GENERATED_MAP) == [FLOW_LOADER]
+    assert changed_files_overlap(_set(FLOW_LOADER), [FLOW_LOADER], BASE_WITH_GENERATED_MAP) == [FLOW_LOADER]

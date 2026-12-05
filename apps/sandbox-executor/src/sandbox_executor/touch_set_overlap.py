@@ -3,7 +3,7 @@ from __future__ import annotations
 from collections.abc import Iterable
 from dataclasses import dataclass
 
-from sandbox_executor.git import is_metadata_path
+from sandbox_executor.git import is_generated_path, is_metadata_path
 from sandbox_executor.touch_set import TouchSet, TouchSetEntry, code_paths, entry_matches, is_literal_entry
 
 
@@ -12,10 +12,12 @@ def expand_entry(entry: TouchSetEntry, base_files: frozenset[str]) -> frozenset[
         return frozenset()
     literal_paths = {entry.path} if is_literal_entry(entry) else set()
     has_bracket_glob_ambiguity = "[" in entry.path
-    if literal_paths and not has_bracket_glob_ambiguity:
-        return frozenset(literal_paths)
-    matching_base_paths = (path for path in base_files if entry_matches(entry, path))
-    return frozenset(literal_paths.union(matching_base_paths))
+    expanded = (
+        literal_paths
+        if literal_paths and not has_bracket_glob_ambiguity
+        else literal_paths.union(path for path in base_files if entry_matches(entry, path))
+    )
+    return frozenset(path for path in expanded if not is_generated_path(path))
 
 
 def expand_touch_set(touch_set: TouchSet, base_files: frozenset[str]) -> frozenset[str]:

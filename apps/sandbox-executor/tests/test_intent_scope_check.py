@@ -257,44 +257,6 @@ def _lines_text(count: int) -> str:
     ("scope_entry", "existing_files", "expected"),
     [
         (
-            "apps/sandbox-executor/src/sandbox_executor/flow/stage.py",
-            {
-                "apps/sandbox-executor/src/sandbox_executor/flow/stage.py": "VALUE = 1\n",
-                "apps/sandbox-executor/src/sandbox_executor/flow/lazy_exports.py": "EXPORTS = {}\n",
-            },
-            {"apps/sandbox-executor/src/sandbox_executor/flow/lazy_exports.py": "flow package lazy-export map"},
-        ),
-        (
-            "apps/sandbox-executor/src/sandbox_executor/flow/stage.py (new)",
-            {"apps/sandbox-executor/src/sandbox_executor/flow/lazy_exports.py": "EXPORTS = {}\n"},
-            {"apps/sandbox-executor/src/sandbox_executor/flow/lazy_exports.py": "flow package lazy-export map"},
-        ),
-        (
-            "apps/sandbox-executor/src/sandbox_executor/flow/review/check.py",
-            {
-                "apps/sandbox-executor/src/sandbox_executor/flow/review/check.py": "VALUE = 1\n",
-                "apps/sandbox-executor/src/sandbox_executor/flow/lazy_exports.py": "EXPORTS = {}\n",
-                "apps/sandbox-executor/src/sandbox_executor/flow/lazy_exports_review.py": "EXPORTS = {}\n",
-            },
-            {
-                "apps/sandbox-executor/src/sandbox_executor/flow/lazy_exports_review.py": (
-                    "flow.review package lazy-export map"
-                )
-            },
-        ),
-        (
-            "apps/sandbox-executor/src/sandbox_executor/flow/review/check.py (new)",
-            {
-                "apps/sandbox-executor/src/sandbox_executor/flow/lazy_exports.py": "EXPORTS = {}\n",
-                "apps/sandbox-executor/src/sandbox_executor/flow/lazy_exports_review.py": "EXPORTS = {}\n",
-            },
-            {
-                "apps/sandbox-executor/src/sandbox_executor/flow/lazy_exports_review.py": (
-                    "flow.review package lazy-export map"
-                )
-            },
-        ),
-        (
             ".github/workflows/ci.yml",
             {
                 ".github/workflows/ci.yml": "name: ci\n",
@@ -330,33 +292,46 @@ def test_rule_companions_are_proposed_when_present(
     assert _proposed(report) == expected
 
 
+@pytest.mark.parametrize(
+    "scope_entry",
+    [
+        "apps/sandbox-executor/src/sandbox_executor/flow/stage.py",
+        "apps/sandbox-executor/src/sandbox_executor/flow/stage.py (new)",
+        "apps/sandbox-executor/src/sandbox_executor/flow/review/check.py",
+        "apps/sandbox-executor/src/sandbox_executor/flow/review/check.py (new)",
+    ],
+)
+def test_flow_modules_no_longer_propose_the_derived_lazy_export_map(tmp_path: Path, scope_entry: str) -> None:
+    repo = _make_repo(
+        tmp_path,
+        {
+            "apps/sandbox-executor/src/sandbox_executor/flow/stage.py": "VALUE = 1\n",
+            "apps/sandbox-executor/src/sandbox_executor/flow/review/check.py": "VALUE = 1\n",
+            "apps/sandbox-executor/src/sandbox_executor/flow/lazy_exports.py": "EXPORTS = {}\n",
+            "apps/sandbox-executor/src/sandbox_executor/flow/lazy_exports.json": "{}\n",
+        },
+    )
+    assert _proposed(_check(repo, [scope_entry], [scope_entry])) == {}
+
+
 def test_rule_companions_skip_absent_already_scoped_and_self(tmp_path: Path) -> None:
+    workflow = ".github/workflows/ci.yml"
+    readme = ".github/workflows/README.md"
+    wiring_test = "apps/sandbox-executor/tests/test_ci_bookkeeping_wiring.py"
     absent_dir = tmp_path / "absent"
     absent_dir.mkdir()
-    absent_repo = _make_repo(
-        absent_dir,
-        {"apps/sandbox-executor/src/sandbox_executor/flow/stage.py": "VALUE = 1\n"},
-    )
-    assert _proposed(_check(absent_repo, ["apps/sandbox-executor/src/sandbox_executor/flow/stage.py"])) == {}
+    absent_repo = _make_repo(absent_dir, {workflow: "name: ci\n"})
+    assert _proposed(_check(absent_repo, [workflow])) == {}
 
     present_dir = tmp_path / "present"
     present_dir.mkdir()
     present_repo = _make_repo(
         present_dir,
-        {
-            "apps/sandbox-executor/src/sandbox_executor/flow/stage.py": "VALUE = 1\n",
-            "apps/sandbox-executor/src/sandbox_executor/flow/lazy_exports.py": "EXPORTS = {}\n",
-        },
+        {workflow: "name: ci\n", readme: "# workflows\n", wiring_test: "assert True\n"},
     )
-    already_scoped = _check(
-        present_repo,
-        [
-            "apps/sandbox-executor/src/sandbox_executor/flow/stage.py",
-            "apps/sandbox-executor/src/sandbox_executor/flow/lazy_exports.py",
-        ],
-    )
+    already_scoped = _check(present_repo, [workflow, readme, wiring_test])
     assert _proposed(already_scoped) == {}
-    self_only = _check(present_repo, ["apps/sandbox-executor/src/sandbox_executor/flow/lazy_exports.py"])
+    self_only = _check(present_repo, [readme])
     assert _proposed(self_only) == {}
 
 
@@ -464,8 +439,8 @@ def test_proposals_are_ranked_by_evidence_tier_and_path(tmp_path: Path) -> None:
     repo = _make_repo(
         tmp_path,
         {
-            "apps/sandbox-executor/src/sandbox_executor/flow/stage.py": "VALUE = 1\n",
-            "apps/sandbox-executor/src/sandbox_executor/flow/lazy_exports.py": "EXPORTS = {}\n",
+            ".github/workflows/ci.yml": "name: ci\n",
+            ".github/workflows/README.md": "# workflows\n",
             "src/z_pkg/__init__.py": "from .core import thing\n",
             "src/z_pkg/core.py": "def thing():\n    return 1\n\ndef _helper():\n    return 2\n",
             "src/m_private.py": "from z_pkg.core import _helper\n",
@@ -480,14 +455,14 @@ def test_proposals_are_ranked_by_evidence_tier_and_path(tmp_path: Path) -> None:
     report = _check(
         repo,
         [
-            "apps/sandbox-executor/src/sandbox_executor/flow/stage.py",
+            ".github/workflows/ci.yml",
             "src/z_pkg/core.py",
             "tests/test_listed.py",
         ],
-        ["stage.py, z_pkg.core, and test_listed.py are updated"],
+        ["ci.yml, z_pkg.core, and test_listed.py are updated"],
     )
     assert [item.path for item in report.proposed] == [
-        "apps/sandbox-executor/src/sandbox_executor/flow/lazy_exports.py",
+        ".github/workflows/README.md",
         "src/z_pkg/__init__.py",
         "src/m_private.py",
         "src/n_caller.py",

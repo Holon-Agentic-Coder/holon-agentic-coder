@@ -76,7 +76,6 @@ def test_new_marker_on_a_plain_file_passes() -> None:
 @pytest.mark.parametrize(
     "entry",
     [
-        "apps/sandbox-executor/src/sandbox_executor/flow/lazy_exports.py",
         "apps/sandbox-executor/tests/conftest.py",
         "docs/safety.md",
         "scripts/pre_commit_check.py",
@@ -92,6 +91,20 @@ def test_hub_files_give_warnings_only(entry: str) -> None:
 
 def test_non_hub_files_give_no_warning() -> None:
     assert hub_file_warnings(["docs/guide/page.md", "apps/x/docs_helper.py"]) == []
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [
+        "apps/sandbox-executor/src/sandbox_executor/flow/lazy_exports.py",
+        "apps/sandbox-executor/src/sandbox_executor/flow/lazy_exports.json",
+    ],
+)
+def test_the_derived_lazy_export_map_is_not_a_hub(entry: str) -> None:
+    findings = check_intent_payload({**_clean_intent(), "scope": [entry]})
+
+    assert not findings.refused
+    assert findings.warnings == []
 
 
 def test_reconstructed_intent_with_harness_reference_is_refused() -> None:

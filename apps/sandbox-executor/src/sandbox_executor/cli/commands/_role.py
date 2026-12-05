@@ -1,24 +1,21 @@
 from __future__ import annotations
 
 import argparse
-import sys
 from typing import Any
 
 from sandbox_executor import cli
+from sandbox_executor.exit_errors import CliRefusal
 
 
-def prepare_role_execution(args: argparse.Namespace) -> dict[str, Any] | None:
+def prepare_role_execution(args: argparse.Namespace) -> dict[str, Any]:
     try:
         agent_res, model_res = cli.resolve_runner_and_model(args.agent, args.model)
     except (cli.UnmappedAgentRunnerError, cli.MissingAgentRunnerError, cli.MissingModelError) as exc:
-        print(f"Error: {cli.redact_cli_error(exc)}", file=sys.stderr)
-        sys.exit(1)
-        return None
+        raise CliRefusal(f"Error: {cli.redact_cli_error(exc)}") from exc
     args.agent, args.model = agent_res.value, model_res.value
     preflight = cli.preflight_gate(args.agent, args.model, skip=args.skip_preflight)
     if preflight is not None and not preflight.ok:
-        sys.exit(1)
-        return None
+        raise CliRefusal()
     return {
         "target_worktree": getattr(args, "target_worktree", None),
         "token_reduce": bool(getattr(args, "token_reduce", False)),

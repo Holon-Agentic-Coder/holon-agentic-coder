@@ -4,12 +4,12 @@ import argparse
 import json
 import logging
 import os
-import sys
 from typing import Any
 
 from sandbox_executor import cli
 from sandbox_executor.agent_defaults import Resolution
 from sandbox_executor.cli.commands._flow_worktree import _extract_flow_slug
+from sandbox_executor.exit_errors import CliRefusal
 from sandbox_executor.flow.checkpoint_discovery import _find_intent_checkpoint
 from sandbox_executor.git_flow import flow_worktree_layout
 from sandbox_executor.intent_refresh import IntentContractError, refresh_intent_text
@@ -51,8 +51,7 @@ def _refresh_intent_from_file(context: Any, args: argparse.Namespace) -> None:
     except IntentContractError as error:
         logger.error(str(error))
         context.log(str(error))
-        print(f"Error: {error}", file=sys.stderr)
-        sys.exit(1)
+        raise CliRefusal(f"Error: {error}") from error
 
 
 def apply_run_switches(context: Any, args: argparse.Namespace) -> None:

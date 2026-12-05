@@ -245,6 +245,7 @@ REGRESSION_TASKS: tuple[BenchmarkTask, ...] = (
     ),
 )
 
+# why: the suite tests require task_id order, which the original catalogue already followed.
 HELD_OUT_TASKS: tuple[BenchmarkTask, ...] = tuple(
     sorted((*REGRESSION_TASKS, *OPEN_DEFECT_TASKS), key=attrgetter("task_id"))
 )

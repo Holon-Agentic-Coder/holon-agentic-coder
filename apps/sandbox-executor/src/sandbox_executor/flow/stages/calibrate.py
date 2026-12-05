@@ -226,6 +226,9 @@ def _publish_and_supersede(
 ) -> tuple[bool, dict[str, Any] | None]:
     if not publish_calibration(context):
         return False, None
+    if _merged_follow_up(context) is not None:
+        # why: the report only reached /calibrated, so the merged PR's stale-calibration warning still stands.
+        return True, None
     evaluated_sha = str((report_dict or {}).get("evaluated_commit_sha") or start_sha or "")
     return True, _supersede_stale_warning(context, evaluated_sha)
 

@@ -89,7 +89,12 @@ def test_a_failed_pr_state_read_keeps_the_existing_publish_sequence(tmp_path, mo
 
 
 def _run_stage(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, state: str) -> tuple[object, dict[str, list]]:
-    calls: dict[str, list] = {"final_head_ci": [], "deferred_ledger_push": [], "reverify_pushed": []}
+    calls: dict[str, list] = {
+        "final_head_ci": [],
+        "deferred_ledger_push": [],
+        "reverify_pushed": [],
+        "superseded": [],
+    }
     outcome = SimpleNamespace(report_dict={}, promoted_candidates=[], reconciliation=None)
     green = {"state": "success", "failed_checks": [], "ci_wait": None}
 
@@ -102,7 +107,9 @@ def _run_stage(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, state: str) -> t
     monkeypatch.setattr(calibrate_stage, "stage5_merged_head_gate", lambda _context: (None, None))
     monkeypatch.setattr(calibrate_stage, "_prepare_execution_branch", lambda *_args: (None, "a" * 40, False))
     monkeypatch.setattr(calibrate_stage, "run_stage5", lambda *_args: outcome)
-    monkeypatch.setattr(calibrate_stage, "_supersede_stale_warning", lambda *_args: {})
+    monkeypatch.setattr(
+        calibrate_stage, "_supersede_stale_warning", lambda *_args: calls["superseded"].append(_args) or {}
+    )
     monkeypatch.setattr(
         calibrate_stage, "check_final_head_ci", lambda *args: calls["final_head_ci"].append(args) or green
     )
@@ -125,7 +132,8 @@ def test_stage5_on_a_merged_pr_is_a_clean_finish_with_a_follow_up(tmp_path, monk
     }
     assert result.payload["final_head_ci"]["state"] == "skipped"
     assert result.payload["final_head_ci"]["reason"] == "PR already merged; the execution branch was not pushed"
-    assert calls == {"final_head_ci": [], "deferred_ledger_push": [], "reverify_pushed": [False]}
+    assert result.payload["stale_warning"] is None
+    assert calls == {"final_head_ci": [], "deferred_ledger_push": [], "reverify_pushed": [False], "superseded": []}
     assert git_calls == [["push", "-u", "origin", CALIBRATED]]
 
 
@@ -138,4 +146,5 @@ def test_stage5_on_an_open_pr_checks_final_head_ci_and_pushes_deferred_ledger_co
     assert len(calls["final_head_ci"]) == 1
     assert len(calls["deferred_ledger_push"]) == 1
     assert calls["reverify_pushed"] == [True]
+    assert len(calls["superseded"]) == 1
     assert git_calls == OPEN_PUBLISH_SEQUENCE

@@ -105,7 +105,77 @@ def append_action_event(
     return redacted_rec
 
 
-def reconcile_records(  # noqa: C901, PLR0912, PLR0913
+def _scan_ledger_records(ledger_text: str) -> list[dict[str, Any]]:
+    scanned_records: list[dict[str, Any]] = []
+    for line in ledger_text.splitlines():
+        line_str = line.strip()
+        if not line_str:
+            continue
+        try:
+            scanned_records.append(json.loads(line_str))
+        except Exception:
+            continue
+    return scanned_records
+
+
+def _find_record(records: list[dict[str, Any]], action_id: str) -> dict[str, Any] | None:
+    for r in records:
+        if r.get("action_id") == action_id:
+            return r
+    return None
+
+
+def _reconciliation_event(
+    target_action_id: str, target_verdict: Verdict, reason: str | None, now: datetime
+) -> dict[str, Any]:
+    return {
+        "action_id": generate_action_id(),
+        "parent_action_id": target_action_id,
+        "event_type": "reconciliation",
+        "verdict": target_verdict.value,
+        "outcome": target_verdict.value,
+        "reason": reason or f"Reconciled verdict to {target_verdict.value}",
+        "created_at": now.isoformat(),
+    }
+
+
+def _parse_created_at(created_at: Any) -> datetime | None:
+    try:
+        created_dt = datetime.fromisoformat(created_at)
+        if created_dt.tzinfo is None:
+            created_dt = created_dt.replace(tzinfo=UTC)
+    except Exception:
+        return None
+    return created_dt
+
+
+def _expired_unknown_action_id(record: dict[str, Any], cutoff: datetime) -> Any:
+    record_verdict = str(record.get("verdict") or "").lower()
+    if record_verdict != Verdict.UNKNOWN.value:
+        return None
+    record_action_id = record.get("action_id")
+    created_at_str = record.get("created_at")
+    if not record_action_id or not created_at_str:
+        return None
+    created_dt = _parse_created_at(created_at_str)
+    if created_dt is None or created_dt >= cutoff:
+        return None
+    return record_action_id
+
+
+def _ttl_expiration_event(parent_action_id: Any, max_age_days: int, now: datetime) -> dict[str, Any]:
+    return {
+        "action_id": generate_action_id(),
+        "parent_action_id": parent_action_id,
+        "event_type": "ttl_expiration",
+        "verdict": Verdict.UNRESOLVED.value,
+        "outcome": Verdict.UNRESOLVED.value,
+        "reason": f"TTL expired ({max_age_days} days)",
+        "created_at": now.isoformat(),
+    }
+
+
+def reconcile_records(  # noqa: PLR0913
     ledger_path: str = DEFAULT_ACTIONS_LEDGER,
     max_age_days: int = 14,
     target_action_id: str | None = None,
@@ -117,16 +187,7 @@ def reconcile_records(  # noqa: C901, PLR0912, PLR0913
     if ledger_text is None:
         return {"reconciled": 0, "expired": 0, "total_scanned": 0}
 
-    scanned_records: list[dict[str, Any]] = []
-    for line in ledger_text.splitlines():
-        line_str = line.strip()
-        if not line_str:
-            continue
-        try:
-            scanned_records.append(json.loads(line_str))
-        except Exception:
-            continue
-
+    scanned_records = _scan_ledger_records(ledger_text)
     reconciled_count = 0
     expired_count = 0
     now = datetime.now(UTC)
@@ -134,57 +195,21 @@ def reconcile_records(  # noqa: C901, PLR0912, PLR0913
 
     if target_action_id and verdict:
         target_verdict = Verdict.from_str(verdict)
-        matched_target = None
-        for r in scanned_records:
-            if r.get("action_id") == target_action_id:
-                matched_target = r
-                break
-
+        matched_target = _find_record(scanned_records, target_action_id)
         if matched_target:
             curr_verdict = Verdict.from_str(matched_target.get("verdict", Verdict.UNKNOWN.value))
             validate_verdict_transition(curr_verdict, target_verdict)
-
-        reconciliation_event = {
-            "action_id": generate_action_id(),
-            "parent_action_id": target_action_id,
-            "event_type": "reconciliation",
-            "verdict": target_verdict.value,
-            "outcome": target_verdict.value,
-            "reason": reason or f"Reconciled verdict to {target_verdict.value}",
-            "created_at": now.isoformat(),
-        }
+        reconciliation_event = _reconciliation_event(target_action_id, target_verdict, reason, now)
         append_action_event(reconciliation_event, ledger_path=ledger_path, db_path=db_path)
         reconciled_count += 1
 
     for r in scanned_records:
-        record_verdict = str(r.get("verdict") or "").lower()
-        if record_verdict != Verdict.UNKNOWN.value:
+        expired_action_id = _expired_unknown_action_id(r, cutoff)
+        if expired_action_id is None:
             continue
-
-        record_action_id = r.get("action_id")
-        created_at_str = r.get("created_at")
-        if not record_action_id or not created_at_str:
-            continue
-
-        try:
-            created_dt = datetime.fromisoformat(created_at_str)
-            if created_dt.tzinfo is None:
-                created_dt = created_dt.replace(tzinfo=UTC)
-        except Exception:
-            continue
-
-        if created_dt < cutoff:
-            expire_event = {
-                "action_id": generate_action_id(),
-                "parent_action_id": record_action_id,
-                "event_type": "ttl_expiration",
-                "verdict": Verdict.UNRESOLVED.value,
-                "outcome": Verdict.UNRESOLVED.value,
-                "reason": f"TTL expired ({max_age_days} days)",
-                "created_at": now.isoformat(),
-            }
-            append_action_event(expire_event, ledger_path=ledger_path, db_path=db_path)
-            expired_count += 1
+        expire_event = _ttl_expiration_event(expired_action_id, max_age_days, now)
+        append_action_event(expire_event, ledger_path=ledger_path, db_path=db_path)
+        expired_count += 1
 
     return {
         "reconciled": reconciled_count,

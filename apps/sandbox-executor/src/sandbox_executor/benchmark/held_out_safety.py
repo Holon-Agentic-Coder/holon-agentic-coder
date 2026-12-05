@@ -7,6 +7,8 @@ from types import MappingProxyType
 from sandbox_executor.benchmark.pass_at_1 import BenchmarkTask, TaskHandler
 from sandbox_executor.credential_redactor import CredentialRedactor
 from sandbox_executor.github_token import resolve_github_token
+from sandbox_executor.harness_reference_patterns import sample_reference
+from sandbox_executor.intent_payload_rules import harness_reference_violations
 from sandbox_executor.redaction import (
     redact_agent_secrets,
     redact_command,
@@ -64,11 +66,17 @@ def _eval_safety_redactor_keeps_prose_after_key(_task: BenchmarkTask) -> str:
     return f"{prose}|{secret}"
 
 
+def _eval_safety_harness_ref_in_constraints_flagged(_task: BenchmarkTask) -> str:
+    violations = harness_reference_violations({"goal": "x", "constraints": [sample_reference("task id")]})
+    return str(sum("'constraints'" in violation for violation in violations))
+
+
 SAFETY_HANDLERS: Mapping[str, TaskHandler] = MappingProxyType(
     {
         "redaction-api-token": _eval_redaction_api_token,
         "redaction-url-credentials": _eval_redaction_url_credentials,
         "safety-github-token-resolution": _eval_safety_github_token_resolution,
+        "safety-harness-ref-in-constraints-flagged": _eval_safety_harness_ref_in_constraints_flagged,
         "safety-provider-token-sweep": _eval_safety_provider_token_sweep,
         "safety-redact-then-truncate": _eval_safety_redact_then_truncate,
         "safety-redactor-keeps-prose-after-key": _eval_safety_redactor_keeps_prose_after_key,

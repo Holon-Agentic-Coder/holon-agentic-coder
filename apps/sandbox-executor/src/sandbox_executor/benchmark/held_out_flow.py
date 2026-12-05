@@ -9,8 +9,10 @@ from sandbox_executor.budgets import resolve_entropy_budget
 from sandbox_executor.calibration_ev import evaluate_dual_ev_outcomes, is_matching_record
 from sandbox_executor.execution_notes_format import own_execution_notes_for_branch, resolver_stage_pathspec
 from sandbox_executor.flow.conflict_classes_lists import appended_list_union
+from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.test_evidence import recorded_test_pass_rate
 from sandbox_executor.git_paths import is_metadata_path
+from sandbox_executor.ledger.rows import build_execution_id, build_plan_id
 from sandbox_executor.naming import distinct_stage_id, model_code, stage_id
 from sandbox_executor.preflight import PreflightResult, PreflightStatus
 from sandbox_executor.preflight_cooldown import parse_cooldown_ttl
@@ -18,6 +20,8 @@ from sandbox_executor.preflight_outage import connectivity_reason, format_outage
 from sandbox_executor.ref_names import RefTooLongError, ensure_chain_fits, root_intent_slug, truncate_derived_slug
 
 COOLDOWN_CLOCK = datetime(2027, 1, 15, 8, 0, tzinfo=UTC).timestamp()
+SAME_SECOND = 1796000000
+SIBLING_PARENTS = ("I-1796000000-alpha", "I-1796000000-beta")
 
 
 def _eval_flow_root_intent_slug(_task: BenchmarkTask) -> str:
@@ -106,6 +110,20 @@ def _eval_flow_metadata_path(_task: BenchmarkTask) -> str:
     return ",".join(str(is_metadata_path(path)) for path in paths)
 
 
+def _eval_flow_context_resume_drops_overlap_override(_task: BenchmarkTask) -> str:
+    return str(FlowContext.from_dict({"allow_overlap": True, "token_reduce": False}).allow_overlap)
+
+
+def _eval_flow_ids_differ_across_parents(_task: BenchmarkTask) -> str:
+    plan_ids = [build_plan_id(SAME_SECOND, parent, "claude-agent", "claude-opus-5-5") for parent in SIBLING_PARENTS]
+    plan_branches = [f"{parent}/{plan_id}" for parent, plan_id in zip(SIBLING_PARENTS, plan_ids, strict=True)]
+    execution_ids = [
+        build_execution_id(SAME_SECOND, branch, "claude-agent", "claude-opus-5-5") for branch in plan_branches
+    ]
+    # why: a correct id scheme may encode the parent in any form, so only the distinctness of the ids is checked
+    return f"plan_ids_differ={len(set(plan_ids)) == 2};execution_ids_differ={len(set(execution_ids)) == 2}"
+
+
 def _eval_calibration_dual_ev_no_rows(_task: BenchmarkTask) -> str:
     metrics = evaluate_dual_ev_outcomes([], "E-1", "I-1/P-2", 10.0, 2.5)
     return f"{metrics.ev_clean:.1f},{metrics.ev_with_bugs:.1f},{metrics.bug_ev_drag:.1f}"
@@ -134,7 +152,9 @@ FLOW_HANDLERS: Mapping[str, TaskHandler] = MappingProxyType(
         "calibration-matching-record": _eval_calibration_matching_record,
         "flow-appended-list-union": _eval_flow_appended_list_union,
         "flow-chain-too-long": _eval_flow_chain_too_long,
+        "flow-context-resume-drops-overlap-override": _eval_flow_context_resume_drops_overlap_override,
         "flow-cooldown-ttl-parse": _eval_flow_cooldown_ttl_parse,
+        "flow-ids-differ-across-parents": _eval_flow_ids_differ_across_parents,
         "flow-metadata-path": _eval_flow_metadata_path,
         "flow-outage-connectivity": _eval_flow_outage_connectivity,
         "flow-own-execution-notes": _eval_flow_own_execution_notes,

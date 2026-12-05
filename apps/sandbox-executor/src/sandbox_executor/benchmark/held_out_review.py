@@ -9,6 +9,7 @@ from sandbox_executor.flow.conflict_classes import ConflictSides, classify_sides
 from sandbox_executor.resolver_evidence import settle_rejection
 from sandbox_executor.review_accounting import accounting_of, render_accounting_lines
 from sandbox_executor.review_ensemble import (
+    ConsensusVerdict,
     ReviewCounts,
     ReviewerResult,
     ReviewerStatus,
@@ -76,6 +77,13 @@ def _eval_review_consensus_blocked(_task: BenchmarkTask) -> str:
         ci_green=True,
     )
     return f"{verdict_with_finding.value},{verdict_unknown_ci.value},{verdict_failed.value}"
+
+
+def _eval_review_consensus_pending_ci_not_settled(_task: BenchmarkTask) -> str:
+    results = (_approved_reviewer(1), _approved_reviewer(2), _approved_reviewer(3))
+    verdict = decide_consensus(results, configured_size=3, mergeable=True, ci_green=None)
+    # why: the correct pending verdict has no enum member yet, so the check is only that neither settled verdict is given
+    return str(verdict in (ConsensusVerdict.CHANGES_REQUESTED, ConsensusVerdict.APPROVED))
 
 
 def _eval_review_settle_rejection_evidence(_task: BenchmarkTask) -> str:
@@ -175,6 +183,7 @@ REVIEW_HANDLERS: Mapping[str, TaskHandler] = MappingProxyType(
         "review-conflict-classify": _eval_review_conflict_classify,
         "review-consensus-approved": _eval_review_consensus_approved,
         "review-consensus-blocked": _eval_review_consensus_blocked,
+        "review-consensus-pending-ci-not-settled": _eval_review_consensus_pending_ci_not_settled,
         "review-deserialize-dispositions": _eval_review_deserialize_dispositions,
         "review-settle-rejection-evidence": _eval_review_settle_rejection_evidence,
     }

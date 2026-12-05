@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from sandbox_executor.review_failure import FailureCause, classify_failure, describe
+from sandbox_executor.review_failure import ACCOUNT_WIDE_MARKER, FailureCause, classify_failure, describe
 from sandbox_executor.turns import TurnResult
 
 PAYLOAD_KEY = "quota_park"
@@ -24,6 +24,7 @@ _RENDERED_QUOTA_CAUSE = re.compile(r"code -?\d+ \(quota(?: \(resets (\d{4}-\d{2}
 @dataclass(frozen=True)
 class QuotaStop:
     reset_at: datetime | None = None
+    account_wide: bool = False
 
 
 @dataclass(frozen=True)
@@ -43,7 +44,8 @@ def read_quota_stop(engine_text: object) -> QuotaStop | None:
     match = _RENDERED_QUOTA_CAUSE.search(engine_text)
     if match is None:
         return None
-    return QuotaStop(_parsed_reset(match.group(1)))
+    cause_tail = engine_text[match.end() - 1 :]
+    return QuotaStop(_parsed_reset(match.group(1)), cause_tail.startswith(f": {ACCOUNT_WIDE_MARKER}"))
 
 
 def _parsed_reset(stamp: str | None) -> datetime | None:

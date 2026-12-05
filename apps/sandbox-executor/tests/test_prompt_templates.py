@@ -285,6 +285,35 @@ def test_review_templates_carry_file_growth_and_complexity_gates(name: str) -> N
     )
 
 
+def text_between(text: str, start: str, end: str) -> str:
+    return text.split(start, 1)[1].split(end, 1)[0]
+
+
+def unanimous_approval_invariant(template_text: str) -> str:
+    return text_between(template_text, "3. **Unanimous approval**", "4. **Nits are actioned**")
+
+
+def ci_gate_contract_rule(template_text: str) -> str:
+    return text_between(template_text, "**CI is the engine's gate**", "\n\n")
+
+
+@pytest.mark.parametrize("name", sorted(REVIEW_TEMPLATES))
+def test_review_templates_leave_ci_to_the_engine_gate(name: str) -> None:
+    contract = normalised(text_between(REVIEW_TEMPLATES[name], "## Reviewer turn contract", "### Reviewer data block"))
+    assert "never run, watch or wait on `gh pr checks`" in contract
+    assert "never activate a ci role" in contract
+    assert "pending, red or unmeasured" in contract
+    invariant = normalised(unanimous_approval_invariant(REVIEW_TEMPLATES[name]))
+    assert "post-review ci gate" in invariant
+    assert "every ci check passes" in invariant
+
+
+def test_review_template_twins_share_the_ci_gate_wording() -> None:
+    markdown, scaffold = REVIEW_TEMPLATES["markdown"], REVIEW_TEMPLATES["scaffold"]
+    assert unanimous_approval_invariant(markdown) == unanimous_approval_invariant(scaffold)
+    assert ci_gate_contract_rule(markdown) == ci_gate_contract_rule(scaffold)
+
+
 def test_scaffold_templates_carry_code_placement_rule() -> None:
     for template_name, template_text in [("planner", PLANNER_TEMPLATE), ("executor", EXECUTOR_TEMPLATE)]:
         text = normalised(template_text)

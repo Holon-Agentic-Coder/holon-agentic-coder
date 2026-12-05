@@ -1,8 +1,8 @@
 import subprocess
 from pathlib import Path
 
-from sandbox_executor.entrypoint import resolver_test_failure, review_loop
-from sandbox_executor.entrypoint.test_failure_classify import RerunResult
+from sandbox_executor.entrypoint import resolver_test_failure, review_loop, test_failure_classify
+from sandbox_executor.entrypoint.test_failure_classify import RERUN_COMMAND, RerunResult
 from sandbox_executor.entrypoint.test_failure_loop import LoopPorts, TestFailureLoop
 from sandbox_executor.entrypoint.test_failure_record import STAGE_4, TestFailureEvidence
 
@@ -67,3 +67,36 @@ def test_the_default_loop_records_stage_4_rows_without_a_fix_turn(tmp_path: Path
     assert loop.ports.stage == STAGE_4
     assert loop.ports.fix_turn is None
     assert loop.ports.record.args[0] == str(tmp_path / "holon-knowledge" / "ledger" / "executions.jsonl")
+
+
+def test_diagnose_resolver_failure_still_returns_the_classification_note(tmp_path: Path, monkeypatch) -> None:
+    _install_loop(monkeypatch, [])
+
+    note = resolver_test_failure.diagnose_resolver_failure(
+        str(tmp_path), subprocess.CompletedProcess(["uv"], 1, stdout=FAILING_OUTPUT, stderr="")
+    )
+
+    assert note == "Test failure classification: introduced; ledger rows: ACT-1."
+
+
+def test_the_default_serial_rerun_runs_serial_pytest_under_the_frozen_env(tmp_path: Path, monkeypatch) -> None:
+    (tmp_path / "uv.lock").write_text("")
+    launches: list[tuple[list[str], str, dict]] = []
+
+    def session(argv, cwd, _timeout, env):
+        launches.append((argv, cwd, dict(env)))
+        return subprocess.CompletedProcess(argv, 0, stdout="1 passed in 0.1s", stderr="")
+
+    def recorded_rerun(failing_ids, env, cwd):
+        return test_failure_classify.run_failing_ids(failing_ids, env, cwd, session)
+
+    monkeypatch.setattr(resolver_test_failure, "run_failing_ids", recorded_rerun)
+
+    result = resolver_test_failure._default_resolver_serial_rerun(str(tmp_path), (ALPHA,))
+
+    [(argv, cwd, env)] = launches
+    assert argv == [*RERUN_COMMAND, ALPHA]
+    assert "-n" not in argv
+    assert cwd == str(tmp_path)
+    assert env["UV_FROZEN"] == "1"
+    assert result.passed and result.ran

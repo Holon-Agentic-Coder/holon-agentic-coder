@@ -24,6 +24,7 @@ def mergeability_result(
         "is_dirty": (merge_state_status == "DIRTY") or (mergeable == "CONFLICTING"),
         "source": source,
         "pr_number": view.get("number"),
+        "pr_state": str(view.get("state") or "").upper(),
         "status_check_rollup": view.get("statusCheckRollup"),
         "diagnostics": {} if diagnostics is None else diagnostics,
     }
@@ -33,7 +34,7 @@ def gh_view_verdict(data: Mapping[str, Any]) -> tuple[dict[str, Any], bool]:
     mergeable = str(data.get("mergeable") or "UNKNOWN").upper()
     merge_state_status = str(data.get("mergeStateStatus") or "UNKNOWN").upper()
     result = mergeability_result(mergeable, merge_state_status, source="github_cli", gh_view=data)
-    return result, mergeable == "UNKNOWN"
+    return result, mergeable == "UNKNOWN" and result["pr_state"] != "MERGED"
 
 
 def merge_tree_verdict(returncode: int, stderr: object) -> dict[str, Any]:

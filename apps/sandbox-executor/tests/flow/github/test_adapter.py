@@ -60,7 +60,7 @@ def _assert_pr_call(call: tuple[list[str], dict[str, Any]], argv: list[str], tim
         ),
         (
             lambda a: a.mergeability("feat"),
-            ["gh", "pr", "view", "feat", "--json", "number,mergeable,mergeStateStatus,statusCheckRollup"],
+            ["gh", "pr", "view", "feat", "--json", "number,state,mergeable,mergeStateStatus,statusCheckRollup"],
             60,
         ),
         (lambda a: a.post_review("42", "--approve", "R"), ["gh", "pr", "review", "42", "--approve", "--body", "R"], 60),

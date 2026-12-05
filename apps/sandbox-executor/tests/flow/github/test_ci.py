@@ -19,6 +19,8 @@ from sandbox_executor.flow import (
     run_review_loop,
     run_review_stage,
 )
+from sandbox_executor.flow.github.ci import _wait_for_ci_registration
+from sandbox_executor.flow.github.ci_policy import summarise_ci_checks
 from sandbox_executor.ledger import read_merged_rows
 
 from tests.flow.github.fake_github import FakeGitHub, checks_for, merge_view, spawn_failure
@@ -97,7 +99,7 @@ class TestUnmeasuredTestsStopEarly:
             _verified_diff(),
         ):
             mp.setattr("shutil.which", lambda *_a, **_k: gh)
-            mp.setattr("sandbox_executor.flow.review.loop._resolve_review_commit", lambda *_a, **_k: "abc123")
+            mp.setattr("sandbox_executor.flow.review.loop_finalize._resolve_review_commit", lambda *_a, **_k: "abc123")
             mp.setattr("sandbox_executor.flow.review.local_tests._ReviewLocalTests._head", lambda _self: "stage3-head")
             res = run_review_loop(ctx, auto_pr=False, max_iterations=25, github=github, **kwargs)
         return res, github, sleeps
@@ -278,8 +280,8 @@ class TestUnmeasuredTestsStopEarly:
             mp.setattr(
                 "sandbox_executor.flow.stage_conflicts.check_pr_mergeability", lambda *_a, **_k: {"is_dirty": False}
             )
-            mp.setattr("sandbox_executor.flow.review.loop._resolve_review_commit", lambda *_a, **_k: "abc123")
-            mp.setattr("sandbox_executor.flow.review.loop._wait_for_ci_registration", record_wait)
+            mp.setattr("sandbox_executor.flow.review.loop_finalize._resolve_review_commit", lambda *_a, **_k: "abc123")
+            mp.setattr("sandbox_executor.flow.review.loop_runtime._wait_for_ci_registration", record_wait)
             res = run_review_stage(ctx)
 
         assert "open_or_update" not in github.methods()
@@ -332,8 +334,8 @@ class TestUnmeasuredTestsStopEarly:
             mp.setattr(
                 "sandbox_executor.flow.stage_conflicts.check_pr_mergeability", lambda *_a, **_k: {"is_dirty": False}
             )
-            mp.setattr("sandbox_executor.flow.review.loop._resolve_review_commit", lambda *_a, **_k: "abc123")
-            mp.setattr("sandbox_executor.flow.review.loop._wait_for_ci_registration", lambda *_a, **_k: None)
+            mp.setattr("sandbox_executor.flow.review.loop_finalize._resolve_review_commit", lambda *_a, **_k: "abc123")
+            mp.setattr("sandbox_executor.flow.review.loop_runtime._wait_for_ci_registration", lambda *_a, **_k: None)
             res = call(ctx)
         assert "open_or_update" not in github.methods()
         assert "post_review" not in github.methods()
@@ -407,3 +409,63 @@ class TestProbeCiChecks:
         github = FakeGitHub(available=available, checks=[{"name": "unit", "bucket": "pass"}])
         assert probe_ci_checks("/repo", target, github=github)["source"] == "local_tests"
         assert github.calls == []
+
+
+CODEQL_ONLY_CHECKS = [
+    {"name": "CodeQL", "workflow": "", "bucket": "pass", "state": "SUCCESS"},
+    {"name": "Analyze (python)", "workflow": "CodeQL", "bucket": "pass", "state": "SUCCESS"},
+]
+CORE_UNIT_CHECK = {"name": "unit", "workflow": "Test - Unit", "bucket": "pass", "state": "SUCCESS"}
+
+
+class RegistrationClock:
+    def __init__(self, *probes: list[dict[str, Any]]) -> None:
+        self.now = 0.0
+        self.probes = list(probes)
+        self.probe_count = 0
+        self.lines: list[str] = []
+
+    def log(self, message: str) -> None:
+        self.lines.append(message)
+
+    def sleep(self, seconds: float) -> None:
+        self.now += seconds
+
+    def probe(self) -> dict[str, Any]:
+        self.probe_count += 1
+        checks = self.probes.pop(0) if len(self.probes) > 1 else self.probes[0]
+        return summarise_ci_checks([dict(c) for c in checks])
+
+    def wait(self, timeout: float) -> None:
+        _wait_for_ci_registration(
+            self,  # type: ignore[arg-type]
+            "/repo",
+            "42",
+            {},
+            timeout,
+            10.0,
+            clock=lambda: self.now,
+            sleep=self.sleep,
+            probe=self.probe,
+        )
+
+
+def test_registration_wait_polls_past_codeql_only_checks_until_core_checks_register():
+    fake = RegistrationClock(CODEQL_ONLY_CHECKS, CODEQL_ONLY_CHECKS, [*CODEQL_ONLY_CHECKS, CORE_UNIT_CHECK])
+    fake.wait(180.0)
+
+    assert fake.probe_count == 3
+    assert fake.lines.count("[Review Loop] CI checks registered.") == 1
+    assert fake.lines[-1] == "[Review Loop] CI checks registered."
+    assert fake.now == 20.0
+
+
+def test_registration_wait_times_out_on_codeql_only_checks_without_reporting_registration():
+    fake = RegistrationClock(CODEQL_ONLY_CHECKS)
+    fake.wait(30.0)
+
+    assert "[Review Loop] CI checks registered." not in fake.lines
+    assert fake.lines[-1] == (
+        "[Review Loop] Only code-scanning checks registered within 30s; core PR workflows did not."
+    )
+    assert fake.now == 30.0

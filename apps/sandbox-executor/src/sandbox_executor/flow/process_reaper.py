@@ -151,10 +151,6 @@ def _zombie(pid: int) -> bool:
         return False
 
 
-def _alive(pid: int, own_group: bool, seams: ReapSeams) -> bool:
-    return _signal(pid, own_group, 0, seams) and (own_group or not _zombie(pid))
-
-
 def _end_processes(targets: dict[int, bool], owner_pid: int, seams: ReapSeams) -> int:
     owner_group = os.getpgid(owner_pid)
     targets = {pid: own for pid, own in targets.items() if pid > 1 and pid not in (owner_pid, owner_group)}
@@ -163,7 +159,9 @@ def _end_processes(targets: dict[int, bool], owner_pid: int, seams: ReapSeams) -
     remaining = dict(signalled)
     while remaining and time.monotonic() < deadline:
         time.sleep(_POLL_SECONDS)
-        remaining = {pid: own for pid, own in remaining.items() if _alive(pid, own, seams)}
+        remaining = {
+            pid: own for pid, own in remaining.items() if _signal(pid, own, 0, seams) and (own or not _zombie(pid))
+        }
     for pid, own in remaining.items():
         _signal(pid, own, signal.SIGKILL, seams)
     return len(signalled)

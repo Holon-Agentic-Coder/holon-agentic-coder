@@ -33,6 +33,8 @@ def run_cmd(
     return result
 
 
+# why: a mounted host worktree's repository config is shared with the host and mounted read-only, so the identity
+# why: goes on the command line because a git config write there fails
 INTENT_GIT_IDENTITY = (
     "git",
     "-c",
@@ -130,6 +132,7 @@ def main() -> None:  # noqa: PLR0915
     )
 
     run_cmd(["git", "add", *ledger_commit_paths(repo_dir, "intents.jsonl")], cwd=repo_dir)
+    # why: the container only commits; the host pushes the branch after this container returns
     run_cmd([*INTENT_GIT_IDENTITY, "commit", "-m", commit_msg], cwd=repo_dir)
 
     print(f"Intent branch '{intent_branch}' created and intent logged.")

@@ -18,6 +18,7 @@ from sandbox_executor.cli import (
     main,
     run_docker_container,
 )
+from sandbox_executor.exit_errors import MissingAntigravitySessionError
 from sandbox_executor.launcher import proxy_paths
 
 from tests.cli._helpers import _WORKTREE_MOUNTS, _RecordingDocker
@@ -95,9 +96,9 @@ class TestHolonCLI:
         monkeypatch.setattr(sys, "platform", "darwin")
         monkeypatch.setattr(os.path, "exists", lambda _p: False)
         _set_env(monkeypatch, {}, clear=True)
-        with pytest.raises(SystemExit) as exc_info:
+        with pytest.raises(MissingAntigravitySessionError) as exc_info:
             get_agent_session_mounts("antigravity")
-        assert exc_info.value.code == 1
+        assert exc_info.value.exit_code == 1
 
     def test_antigravity_macos_missing_session_with_holon_agent_key_allowed(self, monkeypatch):
         monkeypatch.setattr(sys, "platform", "darwin")
@@ -146,13 +147,13 @@ class TestHolonCLI:
         assert "169.254.169.254:127.0.0.1" in args
         assert "--network" not in args
 
-    def test_antigravity_darwin_missing_session_guidance_uses_rw(self, monkeypatch, capsys):
+    def test_antigravity_darwin_missing_session_guidance_uses_rw(self, monkeypatch):
         monkeypatch.setattr(sys, "platform", "darwin")
         monkeypatch.setattr(os.path, "exists", lambda _p: False)
         _set_env(monkeypatch, {}, clear=True)
-        with pytest.raises(SystemExit):
+        with pytest.raises(MissingAntigravitySessionError) as refused:
             get_agent_session_mounts("antigravity")
-        err_msg = capsys.readouterr().err
+        err_msg = refused.value.message
         assert ":rw" in err_msg
         assert ":ro" not in err_msg
 

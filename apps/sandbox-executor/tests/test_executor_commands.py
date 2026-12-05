@@ -13,6 +13,7 @@ from sandbox_executor.agent_runner import (
     cleanup_repo_dir,
 )
 from sandbox_executor.entrypoint import executor
+from sandbox_executor.entrypoint.executor import seams
 
 from tests.executor_fixtures import (
     GitRemoteHarness,
@@ -388,10 +389,10 @@ class TestExecutor(GitRemoteHarness):
         bare_dir, _ = self._create_bare_remote_with_plan(str(tmp_path), plan_branch)
         workspace_dir = self._clone_workspace(str(tmp_path), bare_dir, plan_branch)
 
-        monkeypatch.setattr(executor, "get_runner", lambda *_args, **_kwargs: _FakeRunner())
+        monkeypatch.setattr(seams, "get_runner", lambda *_args, **_kwargs: _FakeRunner())
         monkeypatch.setenv("HOLON_TARGET_WORKTREE", workspace_dir)
         monkeypatch.setenv("GIT_DIR", "/invalid/nonexistent/git/dir")
-        monkeypatch.setattr(executor, "get_workspace_dir", lambda: workspace_dir)
+        monkeypatch.setattr(seams, "get_workspace_dir", lambda: workspace_dir)
         monkeypatch.setattr(sys, "argv", ["executor.py", plan_branch, "antigravity-agent", "gemini-3.5-flash"])
 
         executor.main()

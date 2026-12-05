@@ -6,10 +6,10 @@ import fcntl
 import logging
 import os
 import re
-import sys
 import uuid
 from dataclasses import dataclass
 
+from sandbox_executor.exit_errors import FlowRunLockRefused
 from sandbox_executor.flow import process_reaper
 from sandbox_executor.flow.run_lock_record import RunLockHolder
 from sandbox_executor.git import run_git
@@ -187,9 +187,7 @@ def hold_flow_run_lock(target_worktree: str, slug: str) -> bool:
     try:
         held = acquire_flow_run_lock(target_worktree, slug, uuid.uuid4().hex[:12])
     except FlowRunLockHeld as exc:
-        print(f"Error: {exc}", file=sys.stderr)
-        sys.exit(1)
-        return False
+        raise FlowRunLockRefused(f"Error: {exc}") from exc
     if held is None:
         return True
     stale_run_ids = [held.stale.run_id] if held.stale is not None and held.stale.run_id else []

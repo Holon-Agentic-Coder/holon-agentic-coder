@@ -1,12 +1,7 @@
-"""The executor package's two conversion hazards: the ``python -m`` entry and the facade patch seam.
-
-``role_dispatcher.sh`` runs ``python3 -m sandbox_executor.entrypoint.executor``, which on a package runs its
-``__main__``. Tests patch collaborators on ``sandbox_executor.entrypoint.executor``; the step modules must look those
-names up on the package at call time, or the patch silently stops reaching the code under test.
-"""
-
 from __future__ import annotations
 
+import ast
+import importlib
 import os
 import subprocess
 import sys
@@ -25,38 +20,53 @@ from sandbox_executor.entrypoint.executor import (
     pre_push,
     repair,
     run,
+    seams,
     sub_intents,
 )
 
 SRC_DIR = Path(__file__).resolve().parent.parent / "src"
+executor_main = importlib.import_module("sandbox_executor.entrypoint.executor.main")
 USAGE_LINE = "Usage: executor.py <plan_branch> [agent_name] [model_name] [partial_execution_branch]"
+STEP_MODULES: tuple[ModuleType, ...] = (
+    executor_main,
+    run,
+    outcome,
+    agent_output,
+    commands,
+    sub_intents,
+    repair,
+    pre_push,
+)
+SEAM_REEXPORTERS: frozenset[ModuleType] = frozenset({executor_main, commands})
+PACKAGE_NAME = executor.__name__
+SEAM_BINDINGS_AT_IMPORT: dict[str, object] = dict(vars(seams))
+PACKAGE_SEAM_REEXPORTS: frozenset[str] = frozenset(
+    name for name in SEAM_BINDINGS_AT_IMPORT if not name.startswith("__") and hasattr(executor, name)
+)
 
-#: Every name a test patches on the package, per step module that calls it.
-SEAM_NAMES_BY_MODULE: dict[ModuleType, tuple[str, ...]] = {
-    commands: ("run_cmd", "_get_local_safe_directories"),
-    repair: ("run_cmd", "_get_local_safe_directories", "workspace_mounted"),
-    pre_push: ("run_cmd", "sync_and_reconcile_pre_push"),
-    sub_intents: ("run_cmd", "atomic_ledger_append", "append_action_record"),
-    agent_output: ("run_cmd", "append_action_record", "prepare_agent_output_block"),
-    outcome: (
-        "run_cmd",
-        "atomic_ledger_append",
-        "append_action_record",
-        "measure_executor_tests",
-        "converge_prettier",
-    ),
-    run: (
-        "run_cmd",
-        "get_runner",
-        "get_workspace_dir",
-        "workspace_mounted",
-        "validate_mounted_workspace",
-        "run_turn",
-        "supervise_authoring_turn",
-        "classify_execution_outcome",
-        "record_budget_failure",
-    ),
-}
+
+def seam_names_called_by(module: ModuleType) -> set[str]:
+    tree = ast.parse(Path(module.__file__ or "").read_text())
+    return {
+        node.attr
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id == "seams"
+    }
+
+
+def seam_calls() -> list[tuple[ModuleType, str]]:
+    return [(module, name) for module in STEP_MODULES for name in sorted(seam_names_called_by(module))]
+
+
+def imported_module_names(module: ModuleType) -> set[str]:
+    tree = ast.parse(Path(module.__file__ or "").read_text())
+    names: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            names |= {alias.name for alias in node.names}
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            names.add(node.module)
+    return names
 
 
 def _run_python(tmp_path: Path, *args: str) -> subprocess.CompletedProcess[str]:
@@ -97,24 +107,21 @@ def _recording_run_cmd(calls: list[list[str]], returncode: int = 0) -> Callable[
 
 
 def _drive_repair(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> list[list[str]]:
-    """``repair._persist_safe_directory`` shells out through the package's ``run_cmd``."""
     calls: list[list[str]] = []
-    monkeypatch.setattr("sandbox_executor.entrypoint.executor.run_cmd", _recording_run_cmd(calls))
+    monkeypatch.setattr("sandbox_executor.entrypoint.executor.seams.run_cmd", _recording_run_cmd(calls))
     repair._persist_safe_directory(str(tmp_path))
     return calls
 
 
 def _drive_pre_push(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> list[list[str]]:
-    """``pre_push.sync_and_reconcile_pre_push`` probes the target ref through the package's ``run_cmd``."""
     calls: list[list[str]] = []
-    monkeypatch.setattr("sandbox_executor.entrypoint.executor.run_cmd", _recording_run_cmd(calls, returncode=1))
+    monkeypatch.setattr("sandbox_executor.entrypoint.executor.seams.run_cmd", _recording_run_cmd(calls, returncode=1))
     ok, message = pre_push.sync_and_reconcile_pre_push(str(tmp_path), target_branch="main")
     assert (ok, message) == (True, "Remote branch origin/main not found")
     return calls
 
 
 def _drive_run(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> list[list[str]]:
-    """``ExecutionRun.run`` takes its runner and workspace from the package's ``get_runner`` and probes."""
     calls: list[list[str]] = []
 
     class FakeRunner:
@@ -125,9 +132,9 @@ def _drive_run(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> list[list[str
         calls.append(["get_runner", agent_name])
         return FakeRunner()
 
-    monkeypatch.setattr("sandbox_executor.entrypoint.executor.get_runner", fake_get_runner)
-    monkeypatch.setattr("sandbox_executor.entrypoint.executor.get_workspace_dir", lambda: str(tmp_path))
-    monkeypatch.setattr("sandbox_executor.entrypoint.executor.workspace_mounted", lambda: False)
+    monkeypatch.setattr("sandbox_executor.entrypoint.executor.seams.get_runner", fake_get_runner)
+    monkeypatch.setattr("sandbox_executor.entrypoint.executor.seams.get_workspace_dir", lambda: str(tmp_path))
+    monkeypatch.setattr("sandbox_executor.entrypoint.executor.seams.workspace_mounted", lambda: False)
     execution = run.ExecutionRun(ExecutionArgs.from_argv(["executor.py", "I-x/P-1/_", "fake-agent", "fake-model"]))
     with pytest.raises(SystemExit) as excinfo:
         execution.run()
@@ -137,7 +144,6 @@ def _drive_run(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> list[list[str
 
 
 def _drive_commands(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> list[list[str]]:
-    """``run_cmd`` consults the package's ``_get_local_safe_directories`` before injecting ``safe.directory``."""
     calls: list[list[str]] = []
 
     def fake_safe_directories(repo_dir: str) -> list[str]:
@@ -148,8 +154,8 @@ def _drive_commands(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> list[lis
         calls.append(list(args))
         return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
 
-    monkeypatch.setattr("sandbox_executor.entrypoint.executor._get_local_safe_directories", fake_safe_directories)
-    monkeypatch.setattr(commands.subprocess, "run", fake_subprocess_run)
+    monkeypatch.setattr("sandbox_executor.entrypoint.executor.seams._get_local_safe_directories", fake_safe_directories)
+    monkeypatch.setattr(seams.subprocess, "run", fake_subprocess_run)
     commands.run_cmd(["git", "status"], cwd=str(tmp_path))
     assert ["git", "-c", f"safe.directory={tmp_path}", "status"] in calls
     return calls
@@ -160,28 +166,52 @@ def _drive_commands(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> list[lis
     [_drive_repair, _drive_pre_push, _drive_run, _drive_commands],
     ids=["repair", "pre_push", "run", "commands"],
 )
-def test_patching_the_package_reaches_the_step_modules(
+def test_patching_seams_reaches_the_step_modules(
     drive: Callable[[pytest.MonkeyPatch, Path], list[list[str]]], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """A patch on ``sandbox_executor.entrypoint.executor.<name>`` changes what the step module actually calls."""
     calls = drive(monkeypatch, tmp_path)
 
-    assert calls, "the patched package attribute was never called: the step module bypasses the facade"
+    assert calls, "the patched seams attribute was never called: the step module bypasses the seam"
 
 
-@pytest.mark.parametrize(
-    ("module", "name"),
-    [(module, name) for module, names in SEAM_NAMES_BY_MODULE.items() for name in names],
-    ids=lambda value: value.__name__.rsplit(".", 1)[-1] if isinstance(value, ModuleType) else value,
-)
+def module_id(value: object) -> str:
+    return value.__name__.rsplit(".", 1)[-1] if isinstance(value, ModuleType) else str(value)
+
+
+@pytest.mark.parametrize(("module", "name"), seam_calls(), ids=module_id)
+def test_a_patch_on_seams_is_what_the_step_module_looks_up(
+    module: ModuleType, name: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sentinel = object()
+    monkeypatch.setattr(seams, name, sentinel)
+
+    assert module.seams is seams
+    assert getattr(module.seams, name) is sentinel
+
+
+@pytest.mark.parametrize(("module", "name"), seam_calls(), ids=module_id)
 def test_step_modules_bind_no_seam_name_of_their_own(module: ModuleType, name: str) -> None:
-    """Negative control: a ``from x import name`` of a seam name in a step module would bypass a package patch.
-
-    A module that defines the name (``commands`` defines ``run_cmd``) only has to be the one the facade re-exports; the
-    seam test above checks that it is still called through the facade.
-    """
-    defines_it = getattr(getattr(module, name, None), "__module__", None) == module.__name__
-    if defines_it:
-        assert getattr(executor, name) is getattr(module, name), f"the facade does not re-export {name}"
+    if module in SEAM_REEXPORTERS and hasattr(module, name):
+        assert getattr(module, name) is getattr(seams, name)
     else:
-        assert not hasattr(module, name), f"{module.__name__} binds {name} itself; read it as executor_facade.{name}"
+        assert not hasattr(module, name), f"{module.__name__} binds {name} itself; read it as seams.{name}"
+
+
+def test_every_step_module_calls_through_seams_or_its_own_package_siblings() -> None:
+    assert len(seam_calls()) > 0
+    for module in STEP_MODULES:
+        assert not hasattr(module, "executor_facade")
+        assert PACKAGE_NAME not in imported_module_names(module)
+
+
+def is_in_executor_package(module_name: str) -> bool:
+    return module_name == PACKAGE_NAME or module_name.startswith(f"{PACKAGE_NAME}.")
+
+
+def test_seams_imports_nothing_from_the_executor_package() -> None:
+    assert not any(is_in_executor_package(name) for name in imported_module_names(seams))
+
+
+@pytest.mark.parametrize("name", sorted(PACKAGE_SEAM_REEXPORTS), ids=str)
+def test_the_package_reexports_seam_names_as_the_identical_object(name: str) -> None:
+    assert getattr(executor, name) is SEAM_BINDINGS_AT_IMPORT[name]

@@ -2,7 +2,7 @@
 
 import pytest
 from sandbox_executor.flow.github.ci_policy import summarise_ci_checks
-from sandbox_executor.flow.review import ci_noise_rerun, loop
+from sandbox_executor.flow.review import ci_noise_rerun, loop_iteration, loop_resolver_step
 from sandbox_executor.flow.review.ci_outcome import describe_ci_outcome
 
 from tests.flow.github.fake_github import checks_for
@@ -65,8 +65,8 @@ def _routed_loop(monkeypatch, tmp_path, statuses, steps, container=False):
     ensemble = FakeEnsemble()
     detail, slowest = _failed_steps(steps), lambda check: [("tests/test_slow.py::test_x", 90.0)]
     monkeypatch.setattr(ci_noise_rerun, "gh_detail_lookup", detail)
-    monkeypatch.setattr(loop, "gh_timing_seams", lambda r, p: (detail(r, p), slowest))
-    monkeypatch.setattr(loop, "run_ensemble", ensemble)
+    monkeypatch.setattr(loop_resolver_step, "gh_timing_seams", lambda r, p: (detail(r, p), slowest))
+    monkeypatch.setattr(loop_iteration, "run_ensemble", ensemble)
     with _LoopStubs() as stubs:
         stubs.github.checks_sequence = [checks_for(status) for status in statuses]
         res = run_review_loop(

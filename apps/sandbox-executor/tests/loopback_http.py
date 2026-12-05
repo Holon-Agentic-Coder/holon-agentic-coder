@@ -2,8 +2,6 @@
 
 import http.server
 import socketserver
-import threading
-import unittest
 
 
 class LoopbackHTTPServer(http.server.ThreadingHTTPServer):
@@ -17,12 +15,3 @@ class LoopbackHTTPServer(http.server.ThreadingHTTPServer):
     def server_bind(self):
         socketserver.TCPServer.server_bind(self)
         self.server_name, self.server_port = self.server_address[:2]
-
-
-def serve_on_loopback(case: unittest.TestCase, handler: type) -> int:
-    """Serve ``handler`` on a free loopback port until ``case`` ends; return the port."""
-    server = LoopbackHTTPServer(("127.0.0.1", 0), handler)
-    threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
-    case.addCleanup(server.server_close)
-    case.addCleanup(server.shutdown)
-    return server.server_port

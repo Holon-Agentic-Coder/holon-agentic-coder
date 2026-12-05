@@ -89,7 +89,7 @@ def sync_calls(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 
     monkeypatch.setattr(pre_push, "attribution_allows_publish", lambda plan_tip, runner: True)
     monkeypatch.setattr(pre_push, "run_agent_turn", lambda repo_dir, runner, model, prompt: None)
-    monkeypatch.setattr(pre_push.executor_facade, "sync_and_reconcile_pre_push", recording_sync)
+    monkeypatch.setattr(pre_push, "sync_and_reconcile_pre_push", recording_sync)
     return calls
 
 

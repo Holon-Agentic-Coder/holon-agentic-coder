@@ -9,6 +9,7 @@ from dataclasses import dataclass
 
 from sandbox_executor.entrypoint.review_verification import MISSING_TOOL_EXIT_CODE, missing_tool_result
 from sandbox_executor.entrypoint.uv_lock import frozen_env
+from sandbox_executor.env_resolve import env_value
 from sandbox_executor.redaction import redact_agent_secrets
 
 TEST_COMMAND = ["uv", "run", "task", "test"]
@@ -72,7 +73,7 @@ def measure_from_result(result: subprocess.CompletedProcess[str]) -> TestMeasure
 
 def configured_timeout() -> float:
     try:
-        value = float(os.environ.get(TEST_TIMEOUT_ENV, ""))
+        value = float(env_value(TEST_TIMEOUT_ENV, ""))
     except ValueError:
         return DEFAULT_TEST_TIMEOUT_SECONDS
     return value if value > 0 else DEFAULT_TEST_TIMEOUT_SECONDS

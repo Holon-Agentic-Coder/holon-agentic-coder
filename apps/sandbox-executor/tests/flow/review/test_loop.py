@@ -432,7 +432,7 @@ class TestReviewLoopCommitsItsLedgerRows:
         def real_head(repo_dir: str, review_target: str):
             return ReviewTarget(review_target, review_target, _git(work, "rev-parse", "HEAD")), None
 
-        monkeypatch.setattr("sandbox_executor.flow.review.loop._resolve_reviewed_target", real_head)
+        monkeypatch.setattr("sandbox_executor.flow.review.loop_iteration._resolve_reviewed_target", real_head)
         with _LoopStubs():
             return run_review_loop(
                 _ensemble_ctx(work),
@@ -443,7 +443,7 @@ class TestReviewLoopCommitsItsLedgerRows:
                 run_resolver_fn=resolver,
             )
 
-    def test_each_iteration_leaves_a_clean_tree_with_its_rows_in_their_own_commit(
+    def test_each_iteration_commits_its_rows_and_defers_the_terminal_push(
         self, tmp_path, tmp_path_factory, monkeypatch
     ):
         origin, work = flow_worktree_copy(tmp_path_factory, tmp_path)
@@ -463,9 +463,9 @@ class TestReviewLoopCommitsItsLedgerRows:
 
         assert res["consensus"]["approved"] is True
         assert _git(work, "status", "--porcelain") == ""
-        assert _git(origin, "rev-parse", f"refs/heads/{EXEC_TARGET}") == _git(work, "rev-parse", "HEAD")
         final, first = ledger_commits(work)
         assert final == _git(work, "rev-parse", "HEAD")
+        assert _git(origin, "rev-parse", f"refs/heads/{EXEC_TARGET}") == first
         assert changed_paths(work, final) == changed_paths(work, first) == [EXEC_FRAGMENT]
         assert changed_paths(work, fixes[0]) == ["src/app.py"]
         assert _git(work, "rev-parse", f"{first}^") == fixes[0]

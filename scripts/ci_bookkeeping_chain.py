@@ -1,19 +1,3 @@
-"""The walk through earlier runs for the bookkeeping-only push gate: did this job really succeed before, and where.
-
-A job that the gate skipped also concludes ``success``, so the job conclusion alone proves nothing. Every job ends with
-a step named ``FULL_RUN_STEP`` that runs only when the gate said "run" and every earlier step passed. A job of an
-earlier run is therefore one of four things: a real success (job ``success``, marker step ``success``), skipped by the
-gate (job ``success``, marker step ``skipped``), unverified (job ``success`` without a marker step: a run from before
-the gate existed) or not successful (everything else).
-
-``find_real_success`` starts at the newest earlier run of the same workflow on the same branch, which must be on the
-commit the caller names, and follows gate-skipped jobs to older runs until it meets a real success. Anything else on
-the way ends the walk without one, under a rule name the gate prints as its ``Decision`` for a full run. Runs are found
-by branch, not by pull request, so a run that names several pull requests proves nothing about this one and ends the
-walk too. No exception is caught here: the gate turns every exception into a full run. Standard library only and
-Python 3.9 syntax.
-"""
-
 from __future__ import annotations
 
 from collections.abc import Callable, Collection, Sequence
@@ -22,6 +6,8 @@ from dataclasses import dataclass
 from scripts.ci_bookkeeping_api import CommitRef, GateClient, RunRef, commit_ref, list_earlier_runs, list_jobs
 from scripts.ci_bookkeeping_gate_job import SKIPPED_BY_GATE_JOB
 
+# why: a gate-skipped job also concludes success, so only this last step, run after every earlier one passed, proves it.
+# why: a job without this step ran before the gate existed.
 FULL_RUN_STEP = "Full run completed"
 MAX_CHAIN_HOPS = 20
 ACTIVE_RUN_STATUSES = frozenset({"in_progress", "queued", "waiting", "pending", "requested"})
@@ -51,8 +37,6 @@ CHAIN_RULES = (
 
 @dataclass(frozen=True)
 class JobQuery:
-    """Which job to look for: the workflow, the branch, the job's names, the current run and the expected commit."""
-
     workflow_file: str
     branch: str
     job_name: str
@@ -63,34 +47,30 @@ class JobQuery:
 
 @dataclass(frozen=True)
 class Decision:
-    """The gate's answer: skip or run, the rule that decided and a short detail."""
-
     skip: bool
     rule: str
     detail: str = ""
 
     def line(self) -> str:
-        """Render the one output line; characters that are not printable never reach the log."""
         text = f"bookkeeping-gate: decision={'SKIP' if self.skip else 'RUN'} rule={self.rule}"
+        # why: details quote API answers, so a non-printable character must never reach the log.
         detail = "".join(char if char.isprintable() else "?" for char in self.detail)
         return f"{text} detail={detail}" if detail else text
 
 
 @dataclass(frozen=True)
 class ChainResult:
-    """The walk's result: the commit of the real success (``None`` when there is none), the rule and a detail."""
-
     real_sha: str | None
     rule: str
     detail: str = ""
 
     def run_decision(self) -> Decision:
-        """Return the "run" decision for a walk that found no real success."""
         return Decision(False, self.rule, self.detail)
 
 
+# why: GitHub names a matrix job with its matrix values, as unit (ubuntu-latest) or unit (ubuntu-latest, 120).
+# why: a value that an include entry adds is left out of the name.
 def _is_match(name: str, job_name: str, os_name: str) -> bool:
-    """Return true for ``job_name`` itself and for ``job_name (values)`` that holds ``os_name`` when one is given."""
     if name == job_name:
         return True
     prefix = f"{job_name} ("
@@ -101,19 +81,11 @@ def _is_match(name: str, job_name: str, os_name: str) -> bool:
 
 
 def match_job(jobs: Sequence[dict[str, object]], job_name: str, os_name: str) -> dict[str, object] | None:
-    """Return the one job of ``jobs`` named ``job_name``, with or without matrix values; ``None`` for none or several.
-
-    A matrix job is shown with the values of its ``matrix`` keys, as ``unit (ubuntu-latest)``; a value that an
-    ``include`` entry adds to such a job is not part of the name. A name with several values, such as
-    ``unit (ubuntu-latest, 120)``, is accepted all the same: both names match ``unit`` with the runner label
-    ``ubuntu-latest``.
-    """
     matches = [job for job in jobs if _is_match(str(job.get("name", "")), job_name, os_name)]
     return matches[0] if len(matches) == 1 else None
 
 
 def classify_job(job: dict[str, object]) -> str:
-    """Return ``REAL_SUCCESS``, ``GATE_SKIPPED``, ``UNVERIFIED`` or ``NOT_SUCCESSFUL`` for a job of an earlier run."""
     # why: a job skipped at job level has no steps, so only the gate job's marker step can prove the skip.
     if job.get(SKIPPED_BY_GATE_JOB) is True:
         return GATE_SKIPPED
@@ -132,7 +104,6 @@ def classify_job(job: dict[str, object]) -> str:
 
 
 def _untrusted(run: RunRef) -> ChainResult | None:
-    """Return the result for a ``run`` that is not trusted whatever its jobs say, or ``None`` when its jobs count."""
     where = f"run {run.run_number}"
     if run.pull_request_count > 1:
         return ChainResult(None, RULE_SHARED_HEAD_BRANCH, f"{where} names {run.pull_request_count} pull requests")
@@ -141,18 +112,36 @@ def _untrusted(run: RunRef) -> ChainResult | None:
     return None
 
 
-def find_real_success(client: GateClient, query: JobQuery, walk_cancelled: bool = False) -> ChainResult:
-    """Walk from the newest earlier run back through gate-skipped jobs to the real success of the queried job.
+def _missing_run_result(
+    client: GateClient,
+    run: RunRef,
+    target_sha: str,
+    walk_cancelled: bool,
+    diff_rule: Callable[[GateClient, str, str], tuple[Decision | None, int]] | None,
+) -> ChainResult | None:
+    where = f"run {run.run_number} is on another commit"
+    if not walk_cancelled or diff_rule is None:
+        return ChainResult(None, RULE_PREVIOUS_RUN_MISSING, where)
+    blocked = verify_bookkeeping_chain(client, run.head_sha, target_sha, diff_rule)
+    if blocked is not None:
+        return ChainResult(None, RULE_PREVIOUS_RUN_MISSING, f"{where} ({blocked.rule})")
+    return None
 
-    The newest earlier run must be on ``query.target_sha``. At most ``MAX_CHAIN_HOPS`` runs are visited. The result
-    carries ``real_sha`` only under ``RULE_PREVIOUS_RUN_SUCCEEDED``; the caller still has to compare that commit with
-    the new head.
-    """
+
+def find_real_success(
+    client: GateClient,
+    query: JobQuery,
+    walk_cancelled: bool = False,
+    *,
+    diff_rule: Callable[[GateClient, str, str], tuple[Decision | None, int]] | None = None,
+) -> ChainResult:
     runs = list_earlier_runs(client, query.workflow_file, query.branch, query.run_number)
     if not runs:
         return ChainResult(None, RULE_PREVIOUS_RUN_MISSING, "no earlier run of this workflow on the branch")
     if runs[0].head_sha != query.target_sha:
-        return ChainResult(None, RULE_PREVIOUS_RUN_MISSING, f"run {runs[0].run_number} is on another commit")
+        missing = _missing_run_result(client, runs[0], query.target_sha, walk_cancelled, diff_rule)
+        if missing is not None:
+            return missing
     return _walk_runs(client, runs, query, walk_cancelled)[0]
 
 

@@ -37,9 +37,8 @@ def execution_worktree(plan_branch: str, target_worktree: str | None) -> str:
     if git_flow.is_default_branch_worktree(
         shared_ref_worktree, git_flow.repository_default_branch(shared_ref_worktree)
     ):
-        return git_flow.ensure_flow_worktree_off_default(
-            shared_ref_worktree, _intent_slug(shared_ref_worktree, plan_branch), None
-        )
+        intent_slug = str(_intent_row(shared_ref_worktree, plan_branch).get("slug") or slug_of_branch(plan_branch))
+        return git_flow.ensure_flow_worktree_off_default(shared_ref_worktree, intent_slug, None)
     return shared_ref_worktree
 
 
@@ -47,10 +46,6 @@ def _intent_row(worktree: str, plan_branch: str) -> dict:
     intent = plan_branch.split("/", 1)[0]
     rows = _read_ledger_rows(worktree, f"origin/{plan_branch}", "intents.jsonl")
     return next((row for row in reversed(rows) if str(row.get("branch") or "").removesuffix("/_") == intent), {})
-
-
-def _intent_slug(worktree: str, plan_branch: str) -> str:
-    return str(_intent_row(worktree, plan_branch).get("slug") or slug_of_branch(plan_branch))
 
 
 def target_branch(worktree: str, plan_branch: str) -> str:

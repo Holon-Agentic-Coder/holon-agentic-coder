@@ -9,7 +9,7 @@ from sandbox_executor.flow.admission_lock import admission_lock as admission_loc
 from sandbox_executor.flow.lazy_exports import LAZY_EXPORTS
 from sandbox_executor.flow.worktree_checkpoints import worktree_checkpoints as worktree_checkpoints
 
-_OWNER = {name: module for module, names in LAZY_EXPORTS.items() for name in names.split()}
+_OWNER = {name: module for module, names in LAZY_EXPORTS.items() for name in names}
 
 
 # why: names resolve on each access so a patch on the owner module is always seen

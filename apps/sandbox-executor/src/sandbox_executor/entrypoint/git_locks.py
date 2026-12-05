@@ -2,6 +2,8 @@ import contextlib
 import os
 import time
 
+from sandbox_executor.env_resolve import env_value
+
 _LOCK_AGE_ENV = "HOLON_GIT_LOCK_AGE_SECONDS"
 _DEFAULT_LOCK_AGE_SECONDS = 60.0
 # why: these lock files may belong to another live git process and must never be removed here
@@ -12,7 +14,7 @@ _PACKED_REF_SKIP_PREFIXES = ("#", "^")
 
 
 def _lock_age_limit() -> float:
-    raw = os.getenv(_LOCK_AGE_ENV)
+    raw = env_value(_LOCK_AGE_ENV)
     try:
         limit = float(raw) if raw else _DEFAULT_LOCK_AGE_SECONDS
     except (TypeError, ValueError):

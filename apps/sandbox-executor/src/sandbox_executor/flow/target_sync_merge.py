@@ -14,11 +14,10 @@ from sandbox_executor.flow.target_sync_record import append_sync_row
 from sandbox_executor.flow.target_sync_result import SyncRequest, SyncResult
 from sandbox_executor.git import run_git
 from sandbox_executor.ledger.fragments import ledger_commit_paths
+from sandbox_executor.plan_paths import SYNC_MERGE_PREFIX
 
 logger = logging.getLogger(__name__)
 
-# why: every merge the sync starts carries this message, so a resume adopts only merges the flow itself started
-SYNC_MERGE_PREFIX = "sync: merge target "
 _Step = Callable[[SyncRequest, TargetProbe, SyncResult], SyncResult]
 
 

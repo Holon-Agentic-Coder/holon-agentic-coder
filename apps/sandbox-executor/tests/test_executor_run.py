@@ -12,6 +12,7 @@ from types import SimpleNamespace
 import pytest
 from sandbox_executor.budgets import BudgetBreach
 from sandbox_executor.entrypoint import executor
+from sandbox_executor.entrypoint.executor import seams
 from sandbox_executor.ledger import read_merged_rows, read_merged_text
 from sandbox_executor.turns import TurnResult
 
@@ -112,10 +113,10 @@ def _run_incremental_notes(
     monkeypatch.setenv("HOLON_TARGET_WORKTREE", str(tmp_path))
     for key, value in (env or {}).items():
         monkeypatch.setenv(key, value)
-    monkeypatch.setattr(executor, "run_cmd", fake_run_cmd)
-    monkeypatch.setattr(executor, "run_turn", fake_run_turn)
-    monkeypatch.setattr(executor, "get_runner", lambda *_args, **_kwargs: runner)
-    monkeypatch.setattr(executor, "validate_mounted_workspace", _validate_stub)
+    monkeypatch.setattr(seams, "run_cmd", fake_run_cmd)
+    monkeypatch.setattr(seams, "run_turn", fake_run_turn)
+    monkeypatch.setattr(seams, "get_runner", lambda *_args, **_kwargs: runner)
+    monkeypatch.setattr(seams, "validate_mounted_workspace", _validate_stub)
     monkeypatch.setattr(sys, "argv", ["executor.py", "I-456/P-123/_", "antigravity-agent", "gemini-3.5-flash"])
 
     exit_code: object = 0
@@ -155,9 +156,9 @@ def test_main_execution_flow(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) ->
             )
         return _completed_process(0, "OK")
 
-    monkeypatch.setattr("sandbox_executor.entrypoint.executor.run_cmd", fake_run_cmd)
-    monkeypatch.setattr("sandbox_executor.entrypoint.executor.get_runner", lambda *_args, **_kwargs: runner)
-    monkeypatch.setattr("sandbox_executor.entrypoint.executor.validate_mounted_workspace", _validate_stub)
+    monkeypatch.setattr("sandbox_executor.entrypoint.executor.seams.run_cmd", fake_run_cmd)
+    monkeypatch.setattr("sandbox_executor.entrypoint.executor.seams.get_runner", lambda *_args, **_kwargs: runner)
+    monkeypatch.setattr("sandbox_executor.entrypoint.executor.seams.validate_mounted_workspace", _validate_stub)
     monkeypatch.setenv("HOLON_TARGET_WORKTREE", str(tmp_path))
     monkeypatch.setattr(sys, "argv", ["executor.py", "I-456/P-123/_", "antigravity-agent", "gemini-3.5-flash"])
 
@@ -188,10 +189,10 @@ def test_main_converges_prettier_on_markdown_artifacts(monkeypatch: pytest.Monke
     def fake_converge(files: list[str], **kwargs: object) -> None:
         converge_calls.append((list(files), kwargs))
 
-    monkeypatch.setattr("sandbox_executor.entrypoint.executor.converge_prettier", fake_converge)
-    monkeypatch.setattr("sandbox_executor.entrypoint.executor.run_cmd", fake_run_cmd)
-    monkeypatch.setattr("sandbox_executor.entrypoint.executor.get_runner", lambda *_args, **_kwargs: runner)
-    monkeypatch.setattr("sandbox_executor.entrypoint.executor.validate_mounted_workspace", _validate_stub)
+    monkeypatch.setattr("sandbox_executor.entrypoint.executor.seams.converge_prettier", fake_converge)
+    monkeypatch.setattr("sandbox_executor.entrypoint.executor.seams.run_cmd", fake_run_cmd)
+    monkeypatch.setattr("sandbox_executor.entrypoint.executor.seams.get_runner", lambda *_args, **_kwargs: runner)
+    monkeypatch.setattr("sandbox_executor.entrypoint.executor.seams.validate_mounted_workspace", _validate_stub)
     monkeypatch.setenv("HOLON_TARGET_WORKTREE", str(tmp_path))
     monkeypatch.setattr(sys, "argv", ["executor.py", "I-456/P-123/_", "antigravity-agent", "gemini-3.5-flash"])
 
@@ -211,9 +212,11 @@ def test_main_custom_holon_repo_dir_not_deleted(monkeypatch: pytest.MonkeyPatch,
     custom_dir = tmp_path / "custom_repo"
     custom_dir.mkdir()
 
-    monkeypatch.setattr("sandbox_executor.entrypoint.executor.run_cmd", lambda *_args, **_kwargs: _completed_process(0))
-    monkeypatch.setattr("sandbox_executor.entrypoint.executor.get_runner", lambda *_args, **_kwargs: runner)
-    monkeypatch.setattr("sandbox_executor.entrypoint.executor.validate_mounted_workspace", _validate_stub)
+    monkeypatch.setattr(
+        "sandbox_executor.entrypoint.executor.seams.run_cmd", lambda *_args, **_kwargs: _completed_process(0)
+    )
+    monkeypatch.setattr("sandbox_executor.entrypoint.executor.seams.get_runner", lambda *_args, **_kwargs: runner)
+    monkeypatch.setattr("sandbox_executor.entrypoint.executor.seams.validate_mounted_workspace", _validate_stub)
     monkeypatch.setenv("HOLON_TARGET_WORKTREE", str(custom_dir))
     monkeypatch.setattr(sys, "argv", ["executor.py", "I-456/P-123/_", "antigravity-agent", "gemini-3.5-flash"])
 
@@ -229,9 +232,9 @@ def test_main_raises_exception_on_failure(
     def failing_run_cmd(*_args: object, **_kwargs: object) -> SimpleNamespace:
         raise subprocess.CalledProcessError(1, ["git", "checkout"])
 
-    monkeypatch.setattr("sandbox_executor.entrypoint.executor.run_cmd", failing_run_cmd)
-    monkeypatch.setattr("sandbox_executor.entrypoint.executor.get_runner", lambda *_args, **_kwargs: runner)
-    monkeypatch.setattr("sandbox_executor.entrypoint.executor.validate_mounted_workspace", _validate_stub)
+    monkeypatch.setattr("sandbox_executor.entrypoint.executor.seams.run_cmd", failing_run_cmd)
+    monkeypatch.setattr("sandbox_executor.entrypoint.executor.seams.get_runner", lambda *_args, **_kwargs: runner)
+    monkeypatch.setattr("sandbox_executor.entrypoint.executor.seams.validate_mounted_workspace", _validate_stub)
     monkeypatch.setenv("HOLON_TARGET_WORKTREE", str(tmp_path))
     monkeypatch.setattr(sys, "argv", ["executor.py", "I-456/P-123/_", "antigravity-agent", "gemini-3.5-flash"])
 
@@ -255,9 +258,9 @@ def test_main_git_add_not_called_on_failure(monkeypatch: pytest.MonkeyPatch, tmp
             return _completed_process(1, "Failure stdout", "Failure stderr")
         return _completed_process(0)
 
-    monkeypatch.setattr("sandbox_executor.entrypoint.executor.run_cmd", fake_run_cmd)
-    monkeypatch.setattr("sandbox_executor.entrypoint.executor.get_runner", lambda *_args, **_kwargs: runner)
-    monkeypatch.setattr("sandbox_executor.entrypoint.executor.validate_mounted_workspace", _validate_stub)
+    monkeypatch.setattr("sandbox_executor.entrypoint.executor.seams.run_cmd", fake_run_cmd)
+    monkeypatch.setattr("sandbox_executor.entrypoint.executor.seams.get_runner", lambda *_args, **_kwargs: runner)
+    monkeypatch.setattr("sandbox_executor.entrypoint.executor.seams.validate_mounted_workspace", _validate_stub)
     monkeypatch.setenv("HOLON_TARGET_WORKTREE", str(tmp_path))
     monkeypatch.setattr(sys, "argv", ["executor.py", "I-456/P-123/_", "antigravity-agent", "gemini-3.5-flash"])
 
@@ -288,11 +291,11 @@ def test_execution_run_records_action_and_summary_records_with_entry_type(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     runner = _FakeRunner(cmd=["agy", "run"], version="1.3.3")
-    monkeypatch.setattr("sandbox_executor.entrypoint.executor.run_cmd", _action_logging_run_cmd)
-    monkeypatch.setattr("sandbox_executor.entrypoint.executor.get_runner", lambda *_args, **_kwargs: runner)
-    monkeypatch.setattr("sandbox_executor.entrypoint.executor.validate_mounted_workspace", _validate_stub)
+    monkeypatch.setattr("sandbox_executor.entrypoint.executor.seams.run_cmd", _action_logging_run_cmd)
+    monkeypatch.setattr("sandbox_executor.entrypoint.executor.seams.get_runner", lambda *_args, **_kwargs: runner)
+    monkeypatch.setattr("sandbox_executor.entrypoint.executor.seams.validate_mounted_workspace", _validate_stub)
     monkeypatch.setattr(
-        "sandbox_executor.entrypoint.executor.get_workspace_dir", lambda *_args, **_kwargs: str(tmp_path)
+        "sandbox_executor.entrypoint.executor.seams.get_workspace_dir", lambda *_args, **_kwargs: str(tmp_path)
     )
     for key, value in {
         "HOLON_TARGET_WORKTREE": str(tmp_path),

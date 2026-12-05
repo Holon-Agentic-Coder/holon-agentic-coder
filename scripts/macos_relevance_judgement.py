@@ -1,9 +1,4 @@
-"""Judging the changed files for the macOS relevance gate: the decision rules, the verdicts and the log lines.
-
-``scripts.macos_relevance`` applies the event rules first and then, like its offline replay, calls ``judge_commit``
-here to judge every changed file with ``scripts.macos_relevance_rules``. Standard library only and Python 3.9 syntax.
-"""
-
+# why: standard library only and Python 3.9 syntax, so the gate runs on the runner's own python3.
 from __future__ import annotations
 
 import subprocess
@@ -14,7 +9,7 @@ from scripts.ci_bookkeeping_chain import Decision
 from scripts.macos_relevance_git import GitRunner, blob_text, changed_files
 from scripts.macos_relevance_rules import BY_PATH, CONTENT_CAP, Verdict, judge_change
 
-# ``scripts.ci_bookkeeping_gate.RESULT_AFFECTING_LABELS`` carries the same literal; a test keeps the two equal.
+# why: scripts.ci_bookkeeping_gate.RESULT_AFFECTING_LABELS carries the same literal; a test keeps the two equal.
 FORCE_LABEL = "ci-macos"
 SKIP_SENTENCE = (
     "The macOS unit leg is skipped: no changed file is platform-sensitive; "
@@ -48,13 +43,10 @@ GIT_ERRORS = (subprocess.SubprocessError, OSError, ValueError)
 
 @dataclass(frozen=True)
 class Judgement:
-    """The gate's decision and the verdict on every changed file (none when an earlier rule decided)."""
-
     decision: Decision
     verdicts: tuple[Verdict, ...] = ()
 
     def lines(self) -> list[str]:
-        """Render the decision line, one line per judged path and, on a skip, the sentence that says how to force."""
         decision = self.decision
         head = f"macos-relevance-gate: {'skip' if decision.skip else 'run'} ({decision.rule}): {decision.detail}"
         judged = [verdict_line(verdict) for verdict in self.verdicts]
@@ -62,7 +54,6 @@ class Judgement:
 
 
 def verdict_line(verdict: Verdict) -> str:
-    """Render ``  <sensitive|neutral> <status> <path> [<- old path]  <side>:<reason>``, printable only."""
     change = verdict.change
     moved = f" <- {change.old_path}" if change.old_path and change.old_path != change.path else ""
     why = f"  {verdict.side}:{verdict.reason}" if verdict.sensitive else ""
@@ -71,12 +62,12 @@ def verdict_line(verdict: Verdict) -> str:
 
 
 def printable(text: str) -> str:
-    """Replace every character that is not printable, as ``Decision.line`` does, so no path injects a log command."""
+    # why: a changed path is untrusted, so a non-printable character must never inject a log command.
     return "".join(char if char.isprintable() else "?" for char in text)
 
 
 def verdicts_decision(verdicts: Sequence[Verdict]) -> Decision:
-    """Decide on the judged files: the first sensitive one runs the leg; only the last statement returns "skip"."""
+    # why: only positive evidence skips, so every early return runs the leg and only the last statement returns skip.
     if not verdicts:
         return Decision(False, RULE_NO_CHANGED_FILES, "")
     sensitive = next((verdict for verdict in verdicts if verdict.sensitive), None)
@@ -87,7 +78,6 @@ def verdicts_decision(verdicts: Sequence[Verdict]) -> Decision:
 
 
 def judge_commit(runner: GitRunner, base: str, head: str) -> Judgement:
-    """Judge every file that ``head`` changes against ``base``; a git failure listing them runs the leg."""
     try:
         changes = changed_files(runner, base, head)
     except GIT_ERRORS as error:

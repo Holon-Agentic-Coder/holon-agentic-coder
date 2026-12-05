@@ -19,6 +19,7 @@ from sandbox_executor.claude_credential import pin_claude_credential, resolve_cl
 from sandbox_executor.config_env_keys import PREFLIGHT_DEFAULT_TIMEOUT_SECONDS as DEFAULT_TIMEOUT_SECONDS
 from sandbox_executor.config_env_keys import PREFLIGHT_SKIP_ENV_VAR as SKIP_ENV_VAR
 from sandbox_executor.config_env_keys import PREFLIGHT_TIMEOUT_ENV_VAR as TIMEOUT_ENV_VAR
+from sandbox_executor.exit_errors import MissingAntigravitySessionError
 from sandbox_executor.preflight_model_error import is_model_error
 from sandbox_executor.preflight_result import PreflightResult, PreflightStatus, redact_output
 from sandbox_executor.preflight_secret_args import reference_secret_args
@@ -299,14 +300,8 @@ def run_preflight_probe(
 
     try:
         session_mounts = mounts.get_agent_session_mounts(agent)
-    except SystemExit:
-        return _result(
-            PreflightStatus.NOT_LOGGED_IN,
-            agent,
-            model,
-            image,
-            output="The runner's session directory is missing (see the message above).",
-        )
+    except MissingAntigravitySessionError as missing_session:
+        return _result(PreflightStatus.NOT_LOGGED_IN, agent, model, image, output=missing_session.message)
     _import_legacy_claude_token(agent_id)
     missing_credential = _missing_credential_output(agent, agent_id, session_mounts)
     if missing_credential is not None:

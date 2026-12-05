@@ -162,13 +162,6 @@ def decide_admission(
     return _overlap_decision(context, own, kept, live_waiters, run_git)
 
 
-def _provenance_of(flow: InFlightFlow, kept: list[KeptFlow]) -> BlockerProvenance:
-    # why: a flow absent from the kept list is an older waiter, found only as a checkpoint in a local worktree
-    return next(
-        (provenance for known, provenance in kept if known is flow), BlockerProvenance(flow.plan_branch, FOUND_LOCALLY)
-    )
-
-
 def _overlap_decision(
     context: FlowContext,
     own: TouchSet,
@@ -190,6 +183,16 @@ def _overlap_decision(
         pairs = _conflict_pairs(own, older, base_files)
     if not pairs:
         return AdmissionDecision(admitted=True)
-    conflicts = tuple(replace(conflict, provenance=_provenance_of(flow, kept)) for flow, conflict in pairs)
+    # why: a flow absent from the kept list is an older waiter, found only as a checkpoint in a local worktree
+    conflicts = tuple(
+        replace(
+            conflict,
+            provenance=next(
+                (provenance for known, provenance in kept if known is flow),
+                BlockerProvenance(flow.plan_branch, FOUND_LOCALLY),
+            ),
+        )
+        for flow, conflict in pairs
+    )
     blocked_by = tuple(BlockedBy(f.kind, c.paths, f.number, f.head, f.plan_branch, f.worktree) for f, c in pairs)
     return refusal(context, conflicts=conflicts, blocked_by=blocked_by)

@@ -135,6 +135,15 @@ class TestTurnTokenAndTimingTelemetry:
             total_tokens=None,
         )
 
+    def test_parse_token_usage_maps_agy_cache_read_tokens(self) -> None:
+        agy_usage = '{"usage":{"input_tokens":19195,"output_tokens":21,"cache_read_tokens":0,"total_tokens":19216}}'
+        assert parse_token_usage(agy_usage) == TokenUsage(
+            input_tokens=19195,
+            output_tokens=21,
+            cached_tokens=0,
+            total_tokens=19216,
+        )
+
     def test_parse_token_usage_latest_record_wins_across_streams(self) -> None:
         stdout = '{"usage":{"input_tokens":10,"output_tokens":5}}\n{"usage":{"input_tokens":25,"output_tokens":15}}\n'
         stderr = "input_tokens=40 output_tokens=20 total_tokens=60\n"
@@ -472,3 +481,60 @@ class TestTurnTokenAndTimingTelemetry:
 
         assert outcome.follow_up == "reprompt"
         assert outcome.tool_call_stats == ToolCallStats(tool_call_count=10, tool_call_failure_count=2)
+
+
+AGY_STREAM_STDOUT = (
+    b'{"event":"init","init":{"conversation_id":"c-1"}}\n'
+    b'{"event":"step_update","step_update":{"state":"ACTIVE","step_type":"agent_response","text_delta":"OK"}}\n'
+    b'{"event":"result","result":{"conversation_id":"c-1","status":"SUCCESS","response":"OK\\n",'
+    b'"duration_seconds":3.29,"num_turns":1,"usage":{"input_tokens":19195,"output_tokens":21,'
+    b'"thinking_tokens":19,"cache_read_tokens":7,"total_tokens":19216}}}\n'
+)
+AGY_ERROR_STDOUT = (
+    b'{"event":"result","result":{"status":"ERROR","response":"","usage":{},'
+    b'"error":"error: invalid model selection"}}\n'
+)
+
+
+def _run_turn_with_output(stdout: bytes, stderr: bytes = b"", returncode: int = 0) -> TurnResult:
+    proc = _fake_proc(stdout=stdout, stderr=stderr, returncode=returncode)
+    return run_turn(
+        ["agy"],
+        popen_factory=lambda _cmd, **_kwargs: proc,
+        clock=FakeClock(),
+        sleeper=lambda _: None,
+        tool_sampler=None,
+        child_lister=None,
+    )
+
+
+class TestRunTurnAgyStreamDecoding:
+    def test_agy_stream_json_yields_plain_text_and_token_usage(self) -> None:
+        result = _run_turn_with_output(AGY_STREAM_STDOUT)
+        assert result.stdout == "OK\n"
+        assert result.token_usage == TokenUsage(
+            input_tokens=19195,
+            output_tokens=21,
+            cached_tokens=7,
+            total_tokens=19216,
+        )
+
+    def test_agy_error_result_is_appended_to_stderr_once(self) -> None:
+        appended = _run_turn_with_output(AGY_ERROR_STDOUT, stderr=b"startup log", returncode=1)
+        assert appended.stdout == ""
+        assert appended.stderr == "startup log\nerror: invalid model selection"
+
+        already_present = _run_turn_with_output(
+            AGY_ERROR_STDOUT, stderr=b"error: invalid model selection\n", returncode=1
+        )
+        assert already_present.stderr == "error: invalid model selection\n"
+
+    def test_plain_text_stdout_passes_through_with_existing_token_parsing(self) -> None:
+        plain = _run_turn_with_output(b"plain answer\n  with spacing  \n")
+        assert plain.stdout == "plain answer\n  with spacing  \n"
+        assert plain.token_usage is None
+
+        jsonl = b'{"type":"result","usage":{"input_tokens":30,"output_tokens":4}}\n'
+        other_runner = _run_turn_with_output(jsonl)
+        assert other_runner.stdout == jsonl.decode()
+        assert other_runner.token_usage == TokenUsage(input_tokens=30, output_tokens=4)

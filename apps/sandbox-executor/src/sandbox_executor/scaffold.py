@@ -276,10 +276,13 @@ consensus model and post one short consensus review built only from what the rev
    `--iteration` label so ledger `review_iteration` values and posted `Iteration {iteration}` headings form one
    monotonic sequence across halts and resumes; `--iteration` is never a loop limit and is never set by operators.
 2. **Fresh context**: every review pass and resolution pass runs in a newly spawned subagent with fresh context.
-3. **Unanimous approval**: the verdict is `APPROVED` only when all `{ensemble_size}` independent reviewers approve with
-   zero Critical, zero Important and zero open Nit findings, and every CI check passes (`gh pr checks` or the local test
-   suite, exit code `0`). Any objection, failed reviewer or failing check means `CHANGES_REQUESTED`. A reviewer that
-   failed or left no parseable output is reported as failed, never counted as a vote.
+3. **Unanimous approval**: the ensemble approves only when all `{ensemble_size}` independent reviewers approve with zero
+   Critical, zero Important and zero open Nit findings; reviewers judge the diff, not CI. The verdict is `APPROVED` only
+   when, in addition, every CI check passes on the reviewed head (`gh pr checks` or the local test suite, exit code
+   `0`): the flow engine's post-review CI gate decides that after the reviewers return (registration wait, settling
+   pending checks, then every check on the reviewed head) and turns a failing check into `CHANGES_REQUESTED`. Any
+   objection or failed reviewer means `CHANGES_REQUESTED`. A reviewer that failed or left no parseable output is
+   reported as failed, never counted as a vote.
 4. **Nits are actioned**: every Nit is adjudicated like any other finding and ends `applied` (fixed, verified,
    committed) or `rejected` with a one-line reason (`not diff-grounded`, `inaccurate`, `out of scope`, or
    `conflicting with a higher-severity finding`). An unadjudicated Nit blocks approval. A finding set that survives 3
@@ -418,6 +421,9 @@ the loop instructions above:
     runs the ensemble posts the consensus and records the ledger rows itself.
 11. Flag growth of any file over 1,000 lines as Important, flag new inline complexity suppressions as Important, and
     check that new behaviour lives in the module that owns the data with no new entrypoint-to-engine imports.
+12. **CI is the engine's gate**: never run, watch or wait on `gh pr checks`, a CI run or the full test suite to decide
+    your vote, never activate a CI role, and never raise a finding only because CI is pending, red or unmeasured. The
+    flow engine gates CI on the reviewed head after the reviewers return.
 
 ### Reviewer data block
 

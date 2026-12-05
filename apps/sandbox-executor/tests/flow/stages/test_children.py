@@ -15,7 +15,12 @@ from sandbox_executor.flow.checkpoint import load_checkpoint
 from sandbox_executor.flow.checkpoint_discovery import get_default_checkpoint_path
 from sandbox_executor.flow.child_progress import child_checkpoint_path, next_child_action
 from sandbox_executor.flow.github.merge import MergeResult
-from sandbox_executor.flow.stages.children import _build_child_intent, _child_run_error, resume_children
+from sandbox_executor.flow.stages.children import (
+    _build_child_intent,
+    _child_context,
+    _child_run_error,
+    resume_children,
+)
 from sandbox_executor.flow.stages.integration import integrate_children
 
 from tests.flow.decomposition_fakes import ChildReviews, decomposed_flow, halted_review
@@ -326,6 +331,14 @@ class TestChildLoopWithStubbedPipelines:
         "entropy_budget": 5.0,
         "sub_intents": [{"slug": "first", "description": "Add the parser\n- with tests", "goal": "Add the parser"}],
     }
+
+    def test_child_context_carries_a_copy_of_the_superseded_pull_requests(self):
+        parent = FlowContext(token_reduce=False, superseded_pull_requests=[7])
+        child = _child_context(parent, {"slug": "child"})
+
+        assert child.superseded_pull_requests == [7]
+        child.superseded_pull_requests.append(9)
+        assert parent.superseded_pull_requests == [7]
 
     def test_child_at_exactly_the_depth_cap_runs(self):
         res, ctx, children = self._run_children(

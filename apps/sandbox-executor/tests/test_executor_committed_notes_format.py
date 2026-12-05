@@ -9,8 +9,8 @@ from typing import Any
 
 import pytest
 from sandbox_executor import execution_notes_format
-from sandbox_executor.entrypoint import executor
 from sandbox_executor.entrypoint.changed_markdown import committed_markdown_files, markdown_to_format
+from sandbox_executor.entrypoint.executor import seams
 from sandbox_executor.execution_notes_format import format_execution_notes
 from sandbox_executor.git import GitRepository
 
@@ -48,7 +48,7 @@ def repository_prettier(monkeypatch: pytest.MonkeyPatch) -> RepositoryPrettierSt
 @pytest.fixture
 def pinned_prettier(monkeypatch: pytest.MonkeyPatch) -> _ConvergeRecorder:
     recorder = _ConvergeRecorder()
-    monkeypatch.setattr(executor, "converge_prettier", recorder)
+    monkeypatch.setattr(seams, "converge_prettier", recorder)
     return recorder
 
 

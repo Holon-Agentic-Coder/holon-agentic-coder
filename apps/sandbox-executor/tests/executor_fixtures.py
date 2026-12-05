@@ -8,6 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 from sandbox_executor.entrypoint import executor
+from sandbox_executor.entrypoint.executor import seams
 from sandbox_executor.ledger import read_merged_rows
 from sandbox_executor.turns import TurnResult
 
@@ -17,7 +18,7 @@ from sandbox_executor.turns import TurnResult
 
 def _turn_via_run_cmd(cmd, **kwargs):
     # why: tests that fake run_cmd keep faking the agent; the real supervisor is covered in test_turn_supervisor.py
-    res = executor.run_cmd(cmd, cwd=kwargs.get("cwd"), check=False)
+    res = seams.run_cmd(cmd, cwd=kwargs.get("cwd"), check=False)
     stdout = res.stdout if isinstance(getattr(res, "stdout", None), str) else ""
     stderr = res.stderr if isinstance(getattr(res, "stderr", None), str) else ""
     returncode = res.returncode if isinstance(getattr(res, "returncode", None), int) else 0
@@ -26,12 +27,12 @@ def _turn_via_run_cmd(cmd, **kwargs):
 
 @pytest.fixture(autouse=True)
 def _agent_turns_use_run_cmd(monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setattr(executor, "run_turn", _turn_via_run_cmd)
+    monkeypatch.setattr(seams, "run_turn", _turn_via_run_cmd)
 
 
 @pytest.fixture(autouse=True)
 def _workspace_is_mounted(monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setattr(executor, "workspace_mounted", lambda *args, **kwargs: True)
+    monkeypatch.setattr(seams, "workspace_mounted", lambda *args, **kwargs: True)
 
 
 def _validate_stub(repo, repo_dir, plan_branch):
@@ -198,10 +199,10 @@ def _run_executor_main(  # noqa: PLR0913
     repo = str(tmp_path / "repo")
     with pytest.MonkeyPatch.context() as mp:
         mp.setenv("HOLON_TARGET_WORKTREE", repo)
-        mp.setattr(executor, "workspace_mounted", lambda *args, **kwargs: True)
-        mp.setattr(executor, "run_cmd", side_effect)
-        mp.setattr(executor, "get_runner", lambda *args, **kwargs: runner)
-        mp.setattr(executor, "validate_mounted_workspace", _validate_stub)
+        mp.setattr(seams, "workspace_mounted", lambda *args, **kwargs: True)
+        mp.setattr(seams, "run_cmd", side_effect)
+        mp.setattr(seams, "get_runner", lambda *args, **kwargs: runner)
+        mp.setattr(seams, "validate_mounted_workspace", _validate_stub)
         mp.setattr(sys, "argv", ["executor.py", plan_branch, "claude-agent", "claude-opus-5-5"])
         exit_code = 0
         try:
@@ -251,10 +252,10 @@ class IncrementalNotesHarness:
                 mp.setenv("HOLON_TARGET_WORKTREE", tmp_dir)
                 for key, value in (env or {}).items():
                     mp.setenv(key, value)
-                mp.setattr(executor, "run_cmd", fake_run_cmd)
-                mp.setattr(executor, "run_turn", fake_run_turn)
-                mp.setattr(executor, "get_runner", lambda *args, **kwargs: runner)
-                mp.setattr(executor, "validate_mounted_workspace", _validate_stub)
+                mp.setattr(seams, "run_cmd", fake_run_cmd)
+                mp.setattr(seams, "run_turn", fake_run_turn)
+                mp.setattr(seams, "get_runner", lambda *args, **kwargs: runner)
+                mp.setattr(seams, "validate_mounted_workspace", _validate_stub)
                 mp.setattr(sys, "argv", ["executor.py", "I-456/P-123/_", "antigravity-agent", "gemini-3.5-flash"])
                 mp.setattr(sys, "stdout", stdout)
                 mp.setattr(sys, "stderr", stderr)

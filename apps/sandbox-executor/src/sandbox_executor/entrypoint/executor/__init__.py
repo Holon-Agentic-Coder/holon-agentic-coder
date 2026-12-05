@@ -1,4 +1,4 @@
-# why: the step modules look up patched names on this package at call time, so a patch here reaches every submodule
+# why: step modules look shared collaborators up on executor.seams at call time; patch there, not on this package
 import contextlib as contextlib
 import json as json
 import os as os
@@ -51,23 +51,11 @@ from sandbox_executor.entrypoint.execution_workspace import continuation_note as
 from sandbox_executor.entrypoint.execution_workspace import resolve_partial_head as resolve_partial_head
 from sandbox_executor.entrypoint.execution_workspace import validate_mounted_workspace as validate_mounted_workspace
 from sandbox_executor.entrypoint.execution_workspace import workspace_mounted as workspace_mounted
-from sandbox_executor.entrypoint.executor.commands import _CLEAN_GIT_ENV_VARS as _CLEAN_GIT_ENV_VARS
-from sandbox_executor.entrypoint.executor.commands import _FALLBACK_SAFE_DIRECTORIES as _FALLBACK_SAFE_DIRECTORIES
-from sandbox_executor.entrypoint.executor.commands import _MAX_PRINT_LEN as _MAX_PRINT_LEN
-from sandbox_executor.entrypoint.executor.commands import _clip_for_print as _clip_for_print
 from sandbox_executor.entrypoint.executor.commands import _entrypoint_git_runner as _entrypoint_git_runner
-from sandbox_executor.entrypoint.executor.commands import _get_clean_git_env as _get_clean_git_env
-from sandbox_executor.entrypoint.executor.commands import _get_local_safe_directories as _get_local_safe_directories
 from sandbox_executor.entrypoint.executor.commands import _get_repo as _get_repo
-from sandbox_executor.entrypoint.executor.commands import _is_safe_directory as _is_safe_directory
 from sandbox_executor.entrypoint.executor.commands import _safe_float as _safe_float
 from sandbox_executor.entrypoint.executor.commands import _sanitize_string as _sanitize_string
 from sandbox_executor.entrypoint.executor.commands import is_action_logging_enabled as is_action_logging_enabled
-from sandbox_executor.entrypoint.executor.commands import run_cmd as run_cmd
-from sandbox_executor.entrypoint.executor.main import EXECUTIONS_LEDGER_REL as EXECUTIONS_LEDGER_REL
-from sandbox_executor.entrypoint.executor.main import EXECUTOR_GIT_EMAIL as EXECUTOR_GIT_EMAIL
-from sandbox_executor.entrypoint.executor.main import EXECUTOR_GIT_NAME as EXECUTOR_GIT_NAME
-from sandbox_executor.entrypoint.executor.main import OVER_BUDGET_EXIT_CODE as OVER_BUDGET_EXIT_CODE
 from sandbox_executor.entrypoint.executor.main import main as main
 from sandbox_executor.entrypoint.executor.outcome import _salvage_partial_work as _salvage_partial_work
 from sandbox_executor.entrypoint.executor.outcome import _salvage_pathspec as _salvage_pathspec
@@ -85,6 +73,18 @@ from sandbox_executor.entrypoint.executor.repair import _restore_head as _restor
 from sandbox_executor.entrypoint.executor.run import ExecutionPromptInputs as ExecutionPromptInputs
 from sandbox_executor.entrypoint.executor.run import ExecutionRun as ExecutionRun
 from sandbox_executor.entrypoint.executor.run import build_execution_prompt as build_execution_prompt
+from sandbox_executor.entrypoint.executor.seams import _CLEAN_GIT_ENV_VARS as _CLEAN_GIT_ENV_VARS
+from sandbox_executor.entrypoint.executor.seams import _FALLBACK_SAFE_DIRECTORIES as _FALLBACK_SAFE_DIRECTORIES
+from sandbox_executor.entrypoint.executor.seams import _MAX_PRINT_LEN as _MAX_PRINT_LEN
+from sandbox_executor.entrypoint.executor.seams import EXECUTIONS_LEDGER_REL as EXECUTIONS_LEDGER_REL
+from sandbox_executor.entrypoint.executor.seams import EXECUTOR_GIT_EMAIL as EXECUTOR_GIT_EMAIL
+from sandbox_executor.entrypoint.executor.seams import EXECUTOR_GIT_NAME as EXECUTOR_GIT_NAME
+from sandbox_executor.entrypoint.executor.seams import OVER_BUDGET_EXIT_CODE as OVER_BUDGET_EXIT_CODE
+from sandbox_executor.entrypoint.executor.seams import _clip_for_print as _clip_for_print
+from sandbox_executor.entrypoint.executor.seams import _get_clean_git_env as _get_clean_git_env
+from sandbox_executor.entrypoint.executor.seams import _get_local_safe_directories as _get_local_safe_directories
+from sandbox_executor.entrypoint.executor.seams import _is_safe_directory as _is_safe_directory
+from sandbox_executor.entrypoint.executor.seams import run_cmd as run_cmd
 from sandbox_executor.entrypoint.executor.sub_intents import _recorded_decision as _recorded_decision
 from sandbox_executor.entrypoint.executor_test_run import measure_executor_tests as measure_executor_tests
 from sandbox_executor.entrypoint.git_locks import _remove_abandoned_locks as _remove_abandoned_locks

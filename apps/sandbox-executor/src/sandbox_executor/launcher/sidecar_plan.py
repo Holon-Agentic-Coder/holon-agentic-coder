@@ -3,7 +3,7 @@ import os
 import socket
 from dataclasses import dataclass
 
-from sandbox_executor.launcher import proxy_paths
+import sandbox_executor.launcher.proxy_paths as proxy_paths
 from sandbox_executor.launcher.coherence import _TRUTHY_ENV_VALUES
 from sandbox_executor.launcher.proxy_paths import MITM_PROXY_CA_DIR, PROXY_CONNECT_TIMEOUT_SECONDS, PROXY_LISTEN_PORT
 

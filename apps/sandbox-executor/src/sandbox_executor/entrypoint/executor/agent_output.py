@@ -1,7 +1,7 @@
 import os
 import sys
 
-import sandbox_executor.entrypoint.executor as executor_facade
+import sandbox_executor.entrypoint.executor.seams as seams
 from sandbox_executor.entrypoint.agent_output_block import get_agent_log_byte_budget
 from sandbox_executor.entrypoint.execution_args import _parse_review_finding_ids, _parse_review_iteration
 from sandbox_executor.entrypoint.executor.commands import is_action_logging_enabled
@@ -58,7 +58,7 @@ class AgentOutputSteps:
         agent_name, model_name = self.args.agent_name, self.args.model_name
         with suppress_ledger_failures():
             os.makedirs(self.ledger_dir, exist_ok=True)
-            executor_facade.append_action_record(
+            seams.append_action_record(
                 self.executions_ledger,
                 ActionRecord(
                     action_id=generate_action_id(),
@@ -84,7 +84,7 @@ class AgentOutputSteps:
         try:
             combined = _combine_output_streams(res.stdout or "", res.stderr or "")
             max_bytes = get_agent_log_byte_budget()
-            self.agent_output_text, self.agent_output_truncated, _dropped = executor_facade.prepare_agent_output_block(
+            self.agent_output_text, self.agent_output_truncated, _dropped = seams.prepare_agent_output_block(
                 combined, max_bytes
             )
             self.agent_output_bytes = len(self.agent_output_text.encode("utf-8"))

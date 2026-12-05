@@ -142,6 +142,7 @@ class FlowContext:
     review_ensemble_size: int = DEFAULT_ENSEMBLE_SIZE
     mitm_web: bool = False
     allow_overlap: bool = False
+    superseded_pull_requests: list[int] = field(default_factory=list)
     admission: dict[str, Any] | None = None
     stage_results: dict[str, StageResult] = field(default_factory=dict)
     logs: list[str] = field(default_factory=list)
@@ -204,6 +205,7 @@ class FlowContext:
             "review_ensemble_size": self.review_ensemble_size,
             "mitm_web": self.mitm_web,
             "allow_overlap": self.allow_overlap,
+            "superseded_pull_requests": self.superseded_pull_requests,
             "admission": self.admission,
             "replan_attempts": self.replan_attempts,
             "review_iterations_done": self.review_iterations_done,
@@ -246,6 +248,7 @@ class FlowContext:
             review_ensemble_size=int(data.get("review_ensemble_size") or DEFAULT_ENSEMBLE_SIZE),
             mitm_web=data.get("mitm_web", False),
             allow_overlap=bool(data.get("allow_overlap", False)),
+            superseded_pull_requests=sorted({int(number) for number in data.get("superseded_pull_requests") or []}),
             admission=data.get("admission"),
             replan_attempts=int(data.get("replan_attempts") or 0),
             review_iterations_done=int(data.get("review_iterations_done") or 0),

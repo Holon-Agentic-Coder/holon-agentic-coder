@@ -5,14 +5,13 @@
 # TODO: if we choose the agent at runtime we can choose certain version or latest at runtime
 # Build targets: holon-base, agent-claude, agent-opencode, agent-codex, agent-pi, agent-antigravity, holon-orchestrator
 
-# The single uv pin for every image built from holon-base; override with --set *.args.UV_VERSION=<x.y.z>.
 ARG UV_VERSION=0.13.7
 
 # --- uv source (not a build target): the official distroless uv image, multi-arch and pinned ---
-FROM ghcr.io/astral-sh/uv:${UV_VERSION} AS uv-bin
+FROM ghcr.io/astral-sh/uv:${UV_VERSION}@sha256:96f40d3904aad8d0bd010539001d36c8e2188b981e1334471a90c4a1d93bb490 AS uv-bin
 
 # --- Base Layer ---
-FROM python:3.13-slim AS holon-base
+FROM python:3.13-slim@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7 AS holon-base
 RUN apt-get update && \
     apt-get install -y --no-install-recommends git curl jq build-essential ca-certificates vim shellcheck gpg && \
     mkdir -p -m 0755 /etc/apt/keyrings && \

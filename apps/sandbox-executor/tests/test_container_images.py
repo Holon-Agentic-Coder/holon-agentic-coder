@@ -45,7 +45,7 @@ class TestDockerfileGitHubCLIInstallation:
         content = DOCKERFILE_PATH.read_text(encoding="utf-8")
 
         # 1. Base stage definition
-        assert "FROM python:3.13-slim AS holon-base" in content
+        assert re.search(r"^FROM python:3\.13-slim@sha256:[0-9a-f]{64} AS holon-base$", content, flags=re.MULTILINE)
 
         # 2. Keyring directory creation with 0755 permissions
         assert "/etc/apt/keyrings" in content
@@ -147,7 +147,9 @@ class TestDockerfileUvInstallation:
 
     def test_uv_source_stage_uses_the_pinned_official_image(self):
         content = DOCKERFILE_PATH.read_text(encoding="utf-8")
-        assert re.search(r"^FROM ghcr\.io/astral-sh/uv:\$\{UV_VERSION\} AS uv-bin$", content, flags=re.MULTILINE)
+        assert re.search(
+            r"^FROM ghcr\.io/astral-sh/uv:\$\{UV_VERSION\}@sha256:[0-9a-f]{64} AS uv-bin$", content, flags=re.MULTILINE
+        )
 
     def test_holon_base_copies_uv_onto_the_path(self):
         stage = _holon_base_stage(DOCKERFILE_PATH.read_text(encoding="utf-8"))

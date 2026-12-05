@@ -1,8 +1,7 @@
 import subprocess
 from pathlib import Path
 
-from sandbox_executor.entrypoint import resolver_test_failure, review_loop
-from sandbox_executor.entrypoint import test_failure_classify
+from sandbox_executor.entrypoint import resolver_test_failure, review_loop, test_failure_classify
 from sandbox_executor.entrypoint.test_failure_classify import RERUN_COMMAND, RerunResult
 from sandbox_executor.entrypoint.test_failure_loop import LoopPorts, TestFailureLoop
 from sandbox_executor.entrypoint.test_failure_record import STAGE_4, TestFailureEvidence

@@ -194,4 +194,6 @@ def test_a_raising_serial_rerun_keeps_the_original_verification_error(tmp_path: 
     _, tests_ok, message = review_loop._verify_before_push(str(tmp_path))
 
     assert not tests_ok
-    assert message == verification_error("test", _failing(CRASH_OUTPUT), _bounded_error_context, workspace=str(tmp_path))
+    assert message == verification_error(
+        "test", _failing(CRASH_OUTPUT), _bounded_error_context, workspace=str(tmp_path)
+    )

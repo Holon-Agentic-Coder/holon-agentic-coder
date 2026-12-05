@@ -74,6 +74,7 @@ def _child_context(context: FlowContext, intent_data: dict[str, Any]) -> FlowCon
         review_ensemble_size=context.review_ensemble_size,
         mitm_web=context.mitm_web,
         allow_overlap=context.allow_overlap,
+        superseded_pull_requests=list(context.superseded_pull_requests),
         dispatcher=context.dispatcher,
     )
     if notice := consume_target_merge_notice(context):

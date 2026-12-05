@@ -438,6 +438,7 @@ class TestEntropyBudgetHandoffInFlow:
             "review_ensemble_size": 5,
             "mitm_web": True,
             "allow_overlap": True,
+            "superseded_pull_requests": [3, 8],
             "dispatcher": dispatcher,
         }
         parent = FlowContext(

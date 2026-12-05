@@ -3,6 +3,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 import pytest
@@ -11,6 +12,10 @@ from sandbox_executor.agent_runner import SANDBOX_WORKSPACE_MOUNT
 from sandbox_executor.git_flow import sandbox_worktree_mounts
 
 from tests.hermetic_fixtures import DEFAULT_FIXTURE_IMAGE, IMAGE_UID
+
+# why: Docker Desktop file sharing releases the read-only .git overlays a moment after `docker run --rm` exits
+_MOUNT_RELEASE_TIMEOUT_SECONDS = 5.0
+_MOUNT_RELEASE_POLL_SECONDS = 0.2
 
 _PREPARE_THEN_CRASH_SNIPPET = (
     "import os, subprocess\n"
@@ -75,14 +80,25 @@ def _chown(root: Path, owner: str, *names: str) -> None:
     )
 
 
+def _remove_tree_once_mounts_release(root: Path) -> None:
+    deadline = time.monotonic() + _MOUNT_RELEASE_TIMEOUT_SECONDS
+    while time.monotonic() < deadline:
+        try:
+            shutil.rmtree(root)
+            return
+        except OSError:
+            time.sleep(_MOUNT_RELEASE_POLL_SECONDS)
+    shutil.rmtree(root)
+
+
 @pytest.mark.integration_test
 def test_container_works_in_place_and_its_edits_survive_a_crash(monkeypatch: pytest.MonkeyPatch) -> None:
     if not _is_docker_available():
         pytest.skip("Docker daemon is not available in test environment.")
 
     # why: Docker can bind-mount paths under the system temp root on every platform
-    with tempfile.TemporaryDirectory(prefix="holon-it-worktree-") as tmp_dir:
-        root = Path(tmp_dir)
+    root = Path(tempfile.mkdtemp(prefix="holon-it-worktree-"))
+    try:
         main = root / "repo"
         main.mkdir()
         _git(main, "init", "-q", "-b", "main")
@@ -143,3 +159,5 @@ def test_container_works_in_place_and_its_edits_survive_a_crash(monkeypatch: pyt
         finally:
             if chowned:
                 _chown(root, f"{os.getuid()}:{os.getgid()}", "repo", "flow-demo")
+    finally:
+        _remove_tree_once_mounts_release(root)

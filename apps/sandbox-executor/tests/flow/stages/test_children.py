@@ -15,7 +15,7 @@ from sandbox_executor.flow.checkpoint import load_checkpoint
 from sandbox_executor.flow.checkpoint_discovery import get_default_checkpoint_path
 from sandbox_executor.flow.child_progress import child_checkpoint_path, next_child_action
 from sandbox_executor.flow.github.merge import MergeResult
-from sandbox_executor.flow.stages.children import _build_child_intent, _child_run_error, resume_children
+from sandbox_executor.flow.stages.children import _build_child_intent, _child_context, _child_run_error, resume_children
 from sandbox_executor.flow.stages.integration import integrate_children
 
 from tests.flow.decomposition_fakes import ChildReviews, decomposed_flow, halted_review
@@ -384,6 +384,14 @@ class TestChildLoopWithStubbedPipelines:
         assert ctx.stage_results["execute"] is res
         assert any(line.endswith("] Stage 3: running sub-intent 1 'sub-intent-1'.") for line in ctx.logs)
         assert [e["status"] for e in res.payload["children_progress"]] == ["merged", "merged"]
+
+    def test_child_context_inherits_a_copy_of_the_superseded_pull_requests(self):
+        parent = FlowContext(token_reduce=False, superseded_pull_requests=[7])
+        child = _child_context(parent, {"slug": "child"})
+
+        assert child.superseded_pull_requests == [7]
+        child.superseded_pull_requests.append(9)
+        assert parent.superseded_pull_requests == [7]
 
     def test_child_payload_prefers_the_context_plan_branch_and_hands_down_the_budget(self):
         row = {k: v for k, v in self._ROW.items() if k != "plan_branch"}

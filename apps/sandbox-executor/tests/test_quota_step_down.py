@@ -9,6 +9,8 @@ from sandbox_executor import quota_step_down
 from sandbox_executor.preflight_cooldown import model_marker_path, read_active_model_cooldown, record_model_cooldown
 from sandbox_executor.quota_park import ExhaustedRunner, QuotaStop
 from sandbox_executor.quota_step_down import execution_step_down, step_down_for_quota
+from sandbox_executor.runners import antigravity as antigravity_runner
+from sandbox_executor.runners.spec import ModelCapability
 
 NOW = datetime(2026, 12, 1, 4, 13, 0, tzinfo=UTC)
 RESET = datetime(2026, 12, 1, 5, 58, tzinfo=UTC)
@@ -29,6 +31,16 @@ class _Context:
 def isolated_home(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
     monkeypatch.setenv("HOME", str(tmp_path))
     return tmp_path
+
+
+@pytest.fixture(autouse=True)
+def agy_reports_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(antigravity_runner, "_DISCOVERY_CACHE", [()])
+
+
+def _agy_reports(monkeypatch: pytest.MonkeyPatch, *bases: str) -> None:
+    listed = tuple(ModelCapability("antigravity-agent", base, [], ["medium"], "Primary (Cloud/CLI)") for base in bases)
+    monkeypatch.setattr(antigravity_runner, "_DISCOVERY_CACHE", [listed])
 
 
 def _step_down(context: _Context, stop: QuotaStop = NAMED_STOP) -> dict | None:
@@ -95,7 +107,22 @@ def test_antigravity_ladder_is_walked_rung_by_rung() -> None:
     walked = [context.model]
     while _step_down(context) is not None:
         walked.append(context.model)
-    assert walked == ["gemini-4-neon", "gemini-4-argon", "gemini-4-hydrogen", "gemini-3.8-flash"]
+    assert walked == ["gemini-4-neon", "gemini-4-carbon", "gemini-4-hydrogen"]
+
+
+def test_antigravity_step_down_skips_a_rung_agy_did_not_report(monkeypatch: pytest.MonkeyPatch) -> None:
+    _agy_reports(monkeypatch, "gemini-4-neon", "gemini-4-hydrogen")
+    context = _Context("antigravity-agent", "gemini-4-neon")
+    record = _step_down(context)
+    assert record is not None
+    assert context.model == "gemini-4-hydrogen"
+
+
+def test_antigravity_step_down_returns_none_when_no_lower_rung_was_reported(monkeypatch: pytest.MonkeyPatch) -> None:
+    _agy_reports(monkeypatch, "gemini-4-neon")
+    context = _Context("antigravity-agent", "gemini-4-neon")
+    assert _step_down(context) is None
+    assert context.model == "gemini-4-neon"
 
 
 def test_another_runner_never_changes_the_context_model() -> None:

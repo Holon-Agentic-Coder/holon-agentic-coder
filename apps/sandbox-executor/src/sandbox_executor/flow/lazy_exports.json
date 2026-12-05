@@ -1065,7 +1065,8 @@
     "record_plan_branch"
   ],
   "sandbox_executor.flow.stages.plan_scope_guard": [
-    "PLAN_SCOPE_VIOLATION"
+    "PLAN_SCOPE_VIOLATION",
+    "PLAN_TOUCH_SET_MALFORMED"
   ],
   "sandbox_executor.flow.stages.plan_support": [
     "dry_run_plan_result",

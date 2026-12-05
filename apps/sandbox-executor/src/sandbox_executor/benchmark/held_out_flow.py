@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
 from types import MappingProxyType
 
@@ -9,8 +9,10 @@ from sandbox_executor.budgets import resolve_entropy_budget
 from sandbox_executor.calibration_ev import evaluate_dual_ev_outcomes, is_matching_record
 from sandbox_executor.execution_notes_format import own_execution_notes_for_branch, resolver_stage_pathspec
 from sandbox_executor.flow.conflict_classes_lists import appended_list_union
+from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.test_evidence import recorded_test_pass_rate
 from sandbox_executor.git_paths import is_metadata_path
+from sandbox_executor.ledger.rows import build_execution_id, build_plan_id
 from sandbox_executor.naming import distinct_stage_id, model_code, stage_id
 from sandbox_executor.preflight import PreflightResult, PreflightStatus
 from sandbox_executor.preflight_cooldown import parse_cooldown_ttl
@@ -18,6 +20,8 @@ from sandbox_executor.preflight_outage import connectivity_reason, format_outage
 from sandbox_executor.ref_names import RefTooLongError, ensure_chain_fits, root_intent_slug, truncate_derived_slug
 
 COOLDOWN_CLOCK = datetime(2027, 1, 15, 8, 0, tzinfo=UTC).timestamp()
+SAME_SECOND = 1796000000
+SIBLING_PARENTS = ("I-1796000000-alpha", "I-1796000000-beta")
 
 
 def _eval_flow_root_intent_slug(_task: BenchmarkTask) -> str:
@@ -39,6 +43,24 @@ def _eval_flow_stage_id_model_code(_task: BenchmarkTask) -> str:
     code = model_code("openrouter/openai/gpt-5.1-codex-mini")
     variant = distinct_stage_id("P-1-CLA-CO5.5", {"P-1-CLA-CO5.5", "P-1-CLA-CO5.5-2"})
     return f"{plan_stage_id},{code},{variant}"
+
+
+def _sibling_ids_distinct_or_shared(build_stage_id: Callable[[int, str, str, str], str]) -> str:
+    alpha_id, beta_id = (
+        build_stage_id(SAME_SECOND, parent, "claude-agent", "claude-opus-5-5") for parent in SIBLING_PARENTS
+    )
+    return "distinct" if alpha_id != beta_id else "shared"
+
+
+def _eval_flow_stage_ids_differ_per_parent(_task: BenchmarkTask) -> str:
+    plan = _sibling_ids_distinct_or_shared(build_plan_id)
+    execution = _sibling_ids_distinct_or_shared(build_execution_id)
+    return f"plan={plan};execution={execution}"
+
+
+def _eval_flow_context_resume_drops_overlap_flag(_task: BenchmarkTask) -> str:
+    resumed = FlowContext.from_dict({"allow_overlap": True, "token_reduce": False})
+    return str(resumed.allow_overlap)
 
 
 def _eval_flow_cooldown_ttl_parse(_task: BenchmarkTask) -> str:
@@ -134,12 +156,14 @@ FLOW_HANDLERS: Mapping[str, TaskHandler] = MappingProxyType(
         "calibration-matching-record": _eval_calibration_matching_record,
         "flow-appended-list-union": _eval_flow_appended_list_union,
         "flow-chain-too-long": _eval_flow_chain_too_long,
+        "flow-context-resume-drops-overlap-flag": _eval_flow_context_resume_drops_overlap_flag,
         "flow-cooldown-ttl-parse": _eval_flow_cooldown_ttl_parse,
         "flow-metadata-path": _eval_flow_metadata_path,
         "flow-outage-connectivity": _eval_flow_outage_connectivity,
         "flow-own-execution-notes": _eval_flow_own_execution_notes,
         "flow-root-intent-slug": _eval_flow_root_intent_slug,
         "flow-stage-id-model-code": _eval_flow_stage_id_model_code,
+        "flow-stage-ids-differ-per-parent": _eval_flow_stage_ids_differ_per_parent,
         "flow-test-pass-rate-validation": _eval_flow_test_pass_rate_validation,
     }
 )

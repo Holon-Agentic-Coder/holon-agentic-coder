@@ -3,8 +3,32 @@ import sys
 
 import sandbox_executor.launcher.mounts as mounts
 from sandbox_executor import budgets, claude_credential, local_llm
-from sandbox_executor.agent_runner import RETIRED_ENV_VARS, SANDBOX_UV_ENV, SANDBOX_WORKSPACE_MOUNT
+from sandbox_executor.agent_runner import (
+    RETIRED_ENV_VARS,
+    SANDBOX_UV_ENV,
+    SANDBOX_WORKSPACE_MOUNT,
+    SANDBOX_XDIST_AUTO_WORKERS,
+    SANDBOX_XDIST_AUTO_WORKERS_ENV,
+)
 from sandbox_executor.config_env import RESOLVED_MARKER
+from sandbox_executor.env_resolve import env_value
+
+ENV_CONTAINER_XDIST_WORKERS = "HOLON_CONTAINER_XDIST_WORKERS"
+
+
+class InvalidContainerSetting(ValueError):
+    pass
+
+
+def xdist_auto_workers() -> str:
+    configured = (env_value(ENV_CONTAINER_XDIST_WORKERS) or "").strip()
+    if not configured:
+        return SANDBOX_XDIST_AUTO_WORKERS
+    if not (configured.isascii() and configured.isdigit() and int(configured) >= 1):
+        raise InvalidContainerSetting(
+            f"{ENV_CONTAINER_XDIST_WORKERS}={configured!r} is not a positive integer worker count"
+        )
+    return str(int(configured))
 
 
 def _apply_workspace_pin(env: dict[str, str], pin_workspace: bool) -> None:
@@ -36,6 +60,7 @@ def forwarded_env(role: str, agent_id: str, pin_workspace: bool) -> dict[str, st
     claude_credential.pin_claude_credential(env_to_forward, agent_id)
     env_to_forward.update(budgets.stage_budget_handdown_env())
     _apply_workspace_pin(env_to_forward, pin_workspace)
+    env_to_forward[SANDBOX_XDIST_AUTO_WORKERS_ENV] = xdist_auto_workers()
 
     norm_agent_id = local_llm.normalize_agent_id(agent_id)
     # why: explicit role parameter must override any HOLON_ROLE forwarded from the host environment.

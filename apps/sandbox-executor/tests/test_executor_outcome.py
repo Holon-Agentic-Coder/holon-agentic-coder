@@ -529,9 +529,31 @@ def test_quota_failure_summary_without_reset_names_bare_quota() -> None:
         (TurnResult(returncode=1, stderr="Invalid API key · Please run /login"), "exit code 1"),
         (TurnResult(returncode=2, stderr="Traceback: something broke"), "exit code 2"),
         (TurnResult(returncode=3), "exit code 3"),
+        (TurnResult(returncode=1, stdout="fixed the invalid model check\ntests failed"), "exit code 1"),
+        (TurnResult(returncode=1, stderr="error: unknown model in config fixture"), "exit code 1"),
     ],
 )
 def test_non_quota_failure_summary_is_unchanged(turn: TurnResult, expected: str) -> None:
     status, summary, breach, reason = _classified_failure(turn)
     assert summary == f"Plan execution failed with {expected}"
     assert (status, breach, reason) == ("failure", None, "")
+
+
+AGY_UNKNOWN_MODEL = (
+    'invalid model selection (--model "gemini-4-argon" --effort ""): '
+    "model gemini-4-argon is not recognized as a known model"
+)
+
+
+@pytest.mark.parametrize(
+    "turn",
+    [
+        TurnResult(returncode=1, stderr=AGY_UNKNOWN_MODEL),
+        TurnResult(returncode=1, stdout=f"starting\n{AGY_UNKNOWN_MODEL}"),
+    ],
+)
+def test_unknown_model_failure_summary_names_the_unknown_model_cause(turn: TurnResult) -> None:
+    status, summary, breach, reason = _classified_failure(turn)
+    assert summary == "Plan execution failed with exit code 1 (unknown model)"
+    assert (status, breach, reason) == ("failure", None, "")
+    assert read_quota_stop(summary) is None

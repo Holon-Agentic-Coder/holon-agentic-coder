@@ -80,6 +80,26 @@ def test_describe_names_reset() -> None:
     assert describe(classify_failure(turn("401 unauthorized"), NOW)) == "authentication"
 
 
+AGY_INDIVIDUAL_QUOTA = "error: Individual quota reached\nAGY_ERROR: RESOURCE_EXHAUSTED (code 429)\nResets in 1h45m23s."
+
+
+def test_individual_quota_is_an_account_wide_quota() -> None:
+    failure = classify_failure(turn(AGY_INDIVIDUAL_QUOTA), NOW)
+    assert (failure.cause, failure.account_wide) == (FailureCause.QUOTA, True)
+    assert describe(failure) == "quota (resets 2026-11-12T11:45Z): account-wide"
+
+
+def test_individual_quota_without_a_reset_is_marked_account_wide() -> None:
+    failure = classify_failure(turn("error: Individual quota reached (code 429)"), NOW)
+    assert describe(failure) == "quota: account-wide"
+
+
+def test_rate_limit_quota_is_not_account_wide() -> None:
+    failure = classify_failure(turn("API Error: 429 rate limit reached"), NOW)
+    assert (failure.cause, failure.account_wide) == (FailureCause.QUOTA, False)
+    assert describe(failure) == "quota"
+
+
 def test_wait_is_bounded_by_ceiling() -> None:
     near = classify_failure(turn("rate limit, try again in 2m"), NOW)
     far = classify_failure(turn("rate limit, try again in 5h"), NOW)

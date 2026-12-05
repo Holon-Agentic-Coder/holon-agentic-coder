@@ -7,6 +7,8 @@ from types import MappingProxyType
 from sandbox_executor.benchmark.pass_at_1 import BenchmarkTask, TaskHandler
 from sandbox_executor.credential_redactor import CredentialRedactor
 from sandbox_executor.github_token import resolve_github_token
+from sandbox_executor.harness_reference_patterns import sample_reference
+from sandbox_executor.intent_payload_rules import harness_reference_violations
 from sandbox_executor.redaction import (
     redact_agent_secrets,
     redact_command,
@@ -14,6 +16,9 @@ from sandbox_executor.redaction import (
     redact_then_truncate,
     redact_url_value,
 )
+
+TASK_ID_LABEL = "task id"
+CONSTRAINTS_FIELD = "constraints"
 
 
 def _eval_redaction_api_token(_task: BenchmarkTask) -> str:
@@ -64,8 +69,23 @@ def _eval_safety_redactor_keeps_prose_after_key(_task: BenchmarkTask) -> str:
     return f"{prose}|{secret}"
 
 
+def _named_by_every_violation(violations: list[str], mention: str, name: str) -> str:
+    if violations and all(mention in violation for violation in violations):
+        return name
+    return "other"
+
+
+def _eval_intent_constraints_harness_reference(_task: BenchmarkTask) -> str:
+    payload = {"goal": "x", "constraints": [sample_reference(TASK_ID_LABEL)]}
+    violations = harness_reference_violations(payload)
+    field = _named_by_every_violation(violations, f"'{CONSTRAINTS_FIELD}'", CONSTRAINTS_FIELD)
+    label = _named_by_every_violation(violations, TASK_ID_LABEL, TASK_ID_LABEL)
+    return f"{len(violations)}:{field}:{label}"
+
+
 SAFETY_HANDLERS: Mapping[str, TaskHandler] = MappingProxyType(
     {
+        "intent-constraints-harness-reference": _eval_intent_constraints_harness_reference,
         "redaction-api-token": _eval_redaction_api_token,
         "redaction-url-credentials": _eval_redaction_url_credentials,
         "safety-github-token-resolution": _eval_safety_github_token_resolution,

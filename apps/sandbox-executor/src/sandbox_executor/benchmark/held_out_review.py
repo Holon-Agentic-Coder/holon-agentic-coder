@@ -9,6 +9,7 @@ from sandbox_executor.flow.conflict_classes import ConflictSides, classify_sides
 from sandbox_executor.resolver_evidence import settle_rejection
 from sandbox_executor.review_accounting import accounting_of, render_accounting_lines
 from sandbox_executor.review_ensemble import (
+    ConsensusVerdict,
     ReviewCounts,
     ReviewerResult,
     ReviewerStatus,
@@ -18,6 +19,7 @@ from sandbox_executor.review_ensemble import (
 from sandbox_executor.review_report_dispositions import FindingRow, deserialize_finding_dispositions
 
 PYTHON_LIST_BASE = "X = [\n    'a',\n]\n"
+DECIDED_VERDICTS = frozenset({ConsensusVerdict.APPROVED, ConsensusVerdict.CHANGES_REQUESTED})
 
 
 def _approved_reviewer(index: int) -> ReviewerResult:
@@ -76,6 +78,12 @@ def _eval_review_consensus_blocked(_task: BenchmarkTask) -> str:
         ci_green=True,
     )
     return f"{verdict_with_finding.value},{verdict_unknown_ci.value},{verdict_failed.value}"
+
+
+def _eval_review_consensus_pending_ci_undecided(_task: BenchmarkTask) -> str:
+    results = tuple(_approved_reviewer(index) for index in (1, 2, 3))
+    verdict = decide_consensus(results, configured_size=3, mergeable=True, ci_green=None)
+    return verdict.value if verdict in DECIDED_VERDICTS else "neither"
 
 
 def _eval_review_settle_rejection_evidence(_task: BenchmarkTask) -> str:
@@ -175,6 +183,7 @@ REVIEW_HANDLERS: Mapping[str, TaskHandler] = MappingProxyType(
         "review-conflict-classify": _eval_review_conflict_classify,
         "review-consensus-approved": _eval_review_consensus_approved,
         "review-consensus-blocked": _eval_review_consensus_blocked,
+        "review-consensus-pending-ci-undecided": _eval_review_consensus_pending_ci_undecided,
         "review-deserialize-dispositions": _eval_review_deserialize_dispositions,
         "review-settle-rejection-evidence": _eval_review_settle_rejection_evidence,
     }

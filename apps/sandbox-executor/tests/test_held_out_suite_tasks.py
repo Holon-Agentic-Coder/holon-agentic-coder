@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 from sandbox_executor.benchmark import evaluate_held_out_task, report_to_json, run_held_out_suite
+from sandbox_executor.benchmark.held_out_defect_tasks import OPEN_DEFECT_TASKS as DEFINED_OPEN_DEFECT_TASKS
 from sandbox_executor.benchmark.held_out_flow import FLOW_HANDLERS
 from sandbox_executor.benchmark.held_out_planning import PLANNING_HANDLERS
 from sandbox_executor.benchmark.held_out_review import REVIEW_HANDLERS
@@ -25,6 +26,7 @@ BENCHMARK_PACKAGE = "sandbox_executor.benchmark"
 BENCHMARK_DIR = SRC_DIR / "sandbox_executor" / "benchmark"
 REGRESSION_PROVENANCE = re.compile(r"^#\d+ [0-9a-f]{7,40}$")
 MINIMUM_TASKS = 30
+MINIMUM_OPEN_DEFECT_TASKS = 8
 DOMAIN_HANDLER_MAPS = (PLANNING_HANDLERS, REVIEW_HANDLERS, SAFETY_HANDLERS, FLOW_HANDLERS)
 
 REGRESSION_TASKS = tuple(task for task in HELD_OUT_TASKS if task.kind == REGRESSION)
@@ -94,8 +96,12 @@ def test_catalogue_spreads_over_three_tiers_and_five_domains() -> None:
     assert len({task.domain for task in HELD_OUT_TASKS}) >= len(DOMAINS)
 
 
-def test_catalogue_holds_open_defect_tasks() -> None:
-    assert OPEN_DEFECT_TASKS
+def test_catalogue_holds_at_least_eight_open_defect_tasks() -> None:
+    assert len(OPEN_DEFECT_TASKS) >= MINIMUM_OPEN_DEFECT_TASKS
+
+
+def test_catalogue_holds_every_defined_open_defect_task() -> None:
+    assert set(DEFINED_OPEN_DEFECT_TASKS) == set(OPEN_DEFECT_TASKS)
 
 
 @pytest.mark.parametrize("task", REGRESSION_TASKS, ids=lambda task: task.task_id)

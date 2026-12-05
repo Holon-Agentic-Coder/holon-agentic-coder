@@ -28,6 +28,7 @@ from sandbox_executor.entrypoint.planner_run import (
 )
 from sandbox_executor.formatting import PlanFormatError
 from sandbox_executor.ledger import read_merged_rows
+from sandbox_executor.plan_ev_calibration import CALIBRATION_WINDOW, EXECUTIONS_LEDGER_REL, ev_bias_correction
 from sandbox_executor.plan_ev_sync import PlanEvSyncError
 from sandbox_executor.turns import AuthoringOutcome, TurnResult
 
@@ -141,8 +142,29 @@ def test_build_template_values_and_build_plan_entry(tmp_path: Path) -> None:
     assert entry["plan_id"] == "P-1-test"
     assert entry["intent_branch"] == "I-123-demo/_"
     assert entry["ev"] == pytest.approx(37.0)
+    assert entry["ev_uncorrected"] == pytest.approx(37.0)
+    assert entry["ev_bias_correction"] == 0.0
+    assert entry["ev_bias_rows"] == 0
     assert entry["status"] == "proposed"
     assert entry["entropy_budget"] == 10.0
+
+
+def test_build_plan_entry_adds_the_recent_calibration_bias(tmp_path: Path) -> None:
+    fixture = Path(__file__).resolve().parent / "fixtures" / "plan_ev_calibration_rows.ndjson"
+    ledger_path = tmp_path / EXECUTIONS_LEDGER_REL
+    ledger_path.parent.mkdir(parents=True)
+    ledger_path.write_bytes(fixture.read_bytes())
+    ctx = _make_ctx(tmp_path)
+
+    metrics = {"p_success": 0.8, "entropy": 5.0, "impact": 50.0, "cost": 4.0, "learning_value": 5.0}
+    entry, ev = build_plan_entry(ctx, "2.1.0", metrics)
+    bias = ev_bias_correction(str(tmp_path), 0.3, 0.5)
+
+    assert bias.correction != 0.0
+    assert entry["ev_uncorrected"] == pytest.approx(37.0)
+    assert entry["ev_bias_correction"] == bias.correction
+    assert entry["ev_bias_rows"] == bias.rows_used == CALIBRATION_WINDOW
+    assert ev == entry["ev"] == round(37.0 + bias.correction, 4)
 
 
 def test_load_intent_data_matches_branch_and_id_and_warns_on_malformed(

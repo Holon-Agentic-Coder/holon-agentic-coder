@@ -3,18 +3,21 @@
 from __future__ import annotations
 
 import json
+import statistics
 import subprocess
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 from sandbox_executor.calibration import PredictedMetrics, parse_actual_metrics
-from sandbox_executor.calibration_ev import evaluate_dual_ev_outcomes
+from sandbox_executor.calibration_ev import evaluate_dual_ev_outcomes, format_dual_ev_derivation_lines
 from sandbox_executor.calibration_outcome import (
     is_converged_record,
     latest_summary_row,
     summary_row_order_key,
 )
+from sandbox_executor.plan_ev_calibration import CALIBRATION_WINDOW, ordered_calibration_residuals
 
 PLAN = "I-t/P-t/_"
 IMPACT, COST = 50.0, 4.0
@@ -181,3 +184,27 @@ class TestConvergedRecords:
         assert is_converged_record({"status": "decomposed", "integrated": True})
         assert not is_converged_record({"status": "failed"})
         assert not is_converged_record({"status": "sync_conflict"})
+
+
+def _fixture_rows() -> list[dict[str, Any]]:
+    fixture = Path(__file__).resolve().parent / "fixtures" / "plan_ev_calibration_rows.ndjson"
+    return [json.loads(line) for line in fixture.read_text(encoding="utf-8").splitlines()]
+
+
+def test_predicted_ev_line_without_correction_is_the_legacy_formula_line() -> None:
+    pred = dict(_fixture_rows()[0]["predicted_metrics"])
+    line = format_dual_ev_derivation_lines(pred, {}, {}, 0.3, 0.5)[0]
+    assert line == "  $$EV_{\\text{pred}} = 0.85 \\times 65.0 + 0.5 \\times 3.0 - 0.3 \\times 3.80 - 10.00 = 45.61$$"
+
+
+def test_predicted_ev_line_renders_the_calibration_correction_term() -> None:
+    rows = _fixture_rows()
+    correction = round(statistics.median(ordered_calibration_residuals(rows, 0.3, 0.5)[-CALIBRATION_WINDOW:]), 4)
+    pred = dict(rows[0]["predicted_metrics"])
+    pred["ev"], pred["ev_bias_correction"] = round(45.61 + correction, 4), correction
+    line = format_dual_ev_derivation_lines(pred, {}, {}, 0.3, 0.5)[0]
+    sign = "+" if correction > 0 else "-"
+    assert line == (
+        "  $$EV_{\\text{pred}} = 0.85 \\times 65.0 + 0.5 \\times 3.0 - 0.3 \\times 3.80 - 10.00 "
+        f"{sign} {abs(correction):.2f}_{{\\text{{calibration}}}} = {pred['ev']:.2f}$$"
+    )

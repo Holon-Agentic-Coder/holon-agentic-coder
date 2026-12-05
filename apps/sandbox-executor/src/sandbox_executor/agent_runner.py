@@ -183,6 +183,10 @@ SANDBOX_UV_PROJECT_ENVIRONMENT = "/home/holon/.cache/holon-venv"
 
 # why: UV_FROZEN stops a stage from rewriting uv.lock.
 SANDBOX_UV_ENV = {"UV_PROJECT_ENVIRONMENT": SANDBOX_UV_PROJECT_ENVIRONMENT, "UV_FROZEN": "1"}
+SANDBOX_XDIST_AUTO_WORKERS_ENV = "PYTEST_XDIST_AUTO_NUM_WORKERS"
+# why: `-n auto` sees the VM's 18 CPUs despite `--cpus=2` and starts 18 workers; 4 workers measured 160 s and 1.9 GiB
+# why: peak anon memory versus 361 s and 5.9 GiB on 2026-12-05.
+SANDBOX_XDIST_AUTO_WORKERS = "4"
 
 INTENT_CREATOR_ROLE = "intent-creator"
 PLANNER_ROLE = "planner"

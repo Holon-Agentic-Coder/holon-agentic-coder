@@ -38,7 +38,7 @@
 - **Cost Error:** $|6.00 - 5.10| = 0.90$
 - **Learning Value Error:** $|2.00 - 2.00| = 0.00$
 - **Expected Value Realization:**
-  $$EV_{\text{pred}} = 0.85 \times 40.0 + 0.5 \times 2.0 - 0.3 \times 2.40 - 6.00 = 29.28$$
+  $$EV_{\text{pred}} = 0.85 \times 40.0 + 0.5 \times 2.0 - 0.3 \times 2.40 - 6.00 + 1.00 = 29.28$$
   $$EV_{\text{actual}} = EV_{\text{clean}} = 1.00 \times 40.0 + 0.5 \times 2.0 - 0.3 \times 0.86 - 5.10 = 35.64$$
   $$EV_{\text{with\_bugs}} = 0.80 \times 32.0 + 0.5 \times 2.0 - 0.3 \times 0.86 - 5.10 = 27.64$$
   $$\text{Bug EV Drag} = round(EV_{\text{clean}} - EV_{\text{with\_bugs}}, 2) = 8.00$$

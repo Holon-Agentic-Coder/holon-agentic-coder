@@ -244,7 +244,7 @@ def _final_head_ci(context: FlowContext, pushed: bool, follow_up: dict[str, Any]
         return {**not_pushed_record(), "reason": "PR already merged; the execution branch was not pushed"}
     if not pushed:
         return not_pushed_record()
-    return check_final_head_ci(context, context.target_worktree, context.execution_branch)
+    return check_final_head_ci(context, context.target_worktree, str(context.execution_branch))
 
 
 def _calibrate_execution_branch(context: FlowContext, merged_head_ci: dict[str, Any] | None = None) -> StageResult:

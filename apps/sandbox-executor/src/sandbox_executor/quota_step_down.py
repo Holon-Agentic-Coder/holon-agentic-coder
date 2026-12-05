@@ -1,11 +1,12 @@
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
 from typing import Any, Protocol
 
 from sandbox_executor.model_tiers import is_same_runner, next_fallback_model
 from sandbox_executor.preflight_cooldown import read_active_model_cooldown, record_model_cooldown
+from sandbox_executor.preflight_model_error import UNKNOWN_MODEL_CAUSE, is_unknown_model_summary
 from sandbox_executor.quota_park import (
     RECORD_TIME_FORMAT,
     RENDERED_RESET_FORMAT,
@@ -32,11 +33,7 @@ def step_down_for_quota(
         return None
     moment = now or datetime.now(UTC)
     _record_exhausted_model(exhausted, stop, moment)
-    replacement = next_fallback_model(
-        context.agent,
-        exhausted.model,
-        is_available=lambda rung: read_active_model_cooldown(context.agent, rung, now=moment.timestamp()) is None,
-    )
+    replacement = next_fallback_model(context.agent, exhausted.model, is_available=_out_of_cooldown(context, moment))
     if replacement is None:
         return None
     record = _step_down_record(exhausted, stop, replacement, moment)
@@ -50,13 +47,35 @@ def step_down_for_quota(
 
 
 def execution_step_down(context: StepDownTarget, summary_row: Mapping[str, Any] | None) -> dict[str, Any] | None:
-    stop = read_quota_stop(summary_row.get("summary")) if summary_row is not None else None
-    if summary_row is None or stop is None:
+    if summary_row is None:
         return None
     runner = ExhaustedRunner(
         str(summary_row.get("agent") or context.agent), str(summary_row.get("model") or context.model)
     )
-    return step_down_for_quota(context, runner, stop)
+    summary = summary_row.get("summary")
+    if is_unknown_model_summary(summary):
+        return _skip_unknown_model(context, runner, datetime.now(UTC))
+    stop = read_quota_stop(summary)
+    return step_down_for_quota(context, runner, stop) if stop is not None else None
+
+
+def _skip_unknown_model(context: StepDownTarget, unknown: ExhaustedRunner, moment: datetime) -> dict[str, Any] | None:
+    if not is_same_runner(unknown.agent, context.agent):
+        return None
+    record_model_cooldown(unknown.agent, unknown.model, UNKNOWN_MODEL_CAUSE, now=moment.timestamp())
+    replacement = next_fallback_model(context.agent, unknown.model, is_available=_out_of_cooldown(context, moment))
+    if replacement is None:
+        return None
+    context.model = replacement
+    context.log(
+        f"Quota step-down: {unknown.agent} / {unknown.model} is not recognised by the runner; "
+        f"continuing on {replacement}."
+    )
+    return _step_down_record(unknown, QuotaStop(), replacement, moment)
+
+
+def _out_of_cooldown(context: StepDownTarget, moment: datetime) -> Callable[[str], bool]:
+    return lambda rung: read_active_model_cooldown(context.agent, rung, now=moment.timestamp()) is None
 
 
 def _record_exhausted_model(exhausted: ExhaustedRunner, stop: QuotaStop, moment: datetime) -> None:

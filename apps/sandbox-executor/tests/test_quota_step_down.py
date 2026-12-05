@@ -148,15 +148,51 @@ def test_execution_step_down_ignores_rows_without_a_quota_stop(row: dict | None)
     assert context.model == "claude-opus-5-5"
 
 
-def test_module_imports_only_the_standard_library_and_its_three_neighbours() -> None:
+def test_module_imports_only_the_standard_library_and_its_four_neighbours() -> None:
     tree = ast.parse(Path(quota_step_down.__file__).read_text())
     imported = {node.module or "" for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)}
     imported |= {alias.name for node in ast.walk(tree) if isinstance(node, ast.Import) for alias in node.names}
     allowed_internal = {
         "sandbox_executor.model_tiers",
         "sandbox_executor.preflight_cooldown",
+        "sandbox_executor.preflight_model_error",
         "sandbox_executor.quota_park",
     }
     internal = {name for name in imported if name.startswith("sandbox_executor")}
     assert internal == allowed_internal
     assert imported - internal <= {"__future__", "collections.abc", "datetime", "typing"}
+
+
+UNKNOWN_MODEL_SUMMARY = "Plan execution failed with exit code 1 (unknown model)"
+
+
+def _unknown_model_row(model: str, agent: str = "antigravity-agent") -> dict:
+    return {"summary": UNKNOWN_MODEL_SUMMARY, "agent": agent, "model": model}
+
+
+def test_unknown_model_summary_skips_to_the_next_rung_and_records_the_model() -> None:
+    context = _Context("antigravity-agent", "gemini-4-carbon")
+    record = execution_step_down(context, _unknown_model_row("gemini-4-carbon"))
+    assert record is not None
+    assert (record["exhausted_model"], record["replacement_model"]) == ("gemini-4-carbon", "gemini-4-hydrogen")
+    assert (record["reset_at"], record["resume_after"]) == (None, None)
+    assert context.model == "gemini-4-hydrogen"
+    assert context.lines == [
+        "Quota step-down: antigravity-agent / gemini-4-carbon is not recognised by the runner; "
+        "continuing on gemini-4-hydrogen."
+    ]
+    marker = read_active_model_cooldown("antigravity-agent", "gemini-4-carbon")
+    assert marker is not None
+
+
+def test_unknown_model_on_the_last_rung_returns_none() -> None:
+    context = _Context("antigravity-agent", "gemini-4-hydrogen")
+    assert execution_step_down(context, _unknown_model_row("gemini-4-hydrogen")) is None
+    assert context.model == "gemini-4-hydrogen"
+    assert context.lines == []
+
+
+def test_unknown_model_of_another_runner_never_changes_the_context_model() -> None:
+    context = _Context("claude-agent", "claude-opus-5-5")
+    assert execution_step_down(context, _unknown_model_row("gemini-4-carbon")) is None
+    assert context.model == "claude-opus-5-5"

@@ -1,41 +1,4 @@
-"""The merge-push route of the bookkeeping gate: skip a job when a push only merged the tested base branch in cleanly.
-
-A "Merge remote-tracking branch origin/main" push changes, against the previous head, every file ``main`` changed since
-the branch point, so the gate's diff rule blocks it and hands the ``synchronize`` push to ``decide_merge_push``. That
-answers ``None`` (keep the gate's decision) when the new head is not a merge commit or its parents cannot be read, else
-a ``Decision``; rule 1 answers before any request, so it decides a non-merge push of the hygiene job too. Only
-positive evidence skips; the rules run cheapest first, and the first that fails decides "run":
-
-1. ``-hygiene-never-skipped``: never for job ``hygiene`` or workflow ``test-hygiene.yml`` (no request).
-2. ``-not-two-parents``, ``-first-parent-not-previous-head``, ``-incomplete-event``: two parents, the first is the
-   previous head, and the event names the base branch.
-3. The chain rules and the gate's diff rule: the job really succeeded on the previous head.
-4. ``-base-run-missing``, ``-not-finished``, ``-not-successful``, ``-unverified``: the newest base-branch push run of
-   the workflow on the merged-in commit (second parent) holding this job shows a real success.
-5. ``-no-merge-base``, ``-tree-truncated``: a merge base, and complete recursive trees of it, both parents and the head.
-6. ``-conflict-resolution``: every path of the new head holds the file-level three-way merge; a path both sides changed
-   differently never counts as clean.
-7. ``-overlapping-change``: the two sides' changed paths since the merge base share no path and no parent directory.
-   Bookkeeping paths are left out of 7 to 9: every flow pull request adds siblings in the same ``executions/``,
-   ``plans/`` and ledger directories and they cannot change a test result; rule 6 and the hygiene job still cover them.
-8. ``-config-change``: neither side changed a configuration file (``CONFIG_FILES`` at the root, an app
-   ``pyproject.toml`` or a workflow file) while the other side changed any path, since no job ran one side's code
-   under the other side's dependencies, tool settings or steps.
-9. ``-unanalysable-change``, ``-scan-too-large``, ``-related-change``: when both sides changed a file under the roots
-   of ``RELATED_ROOTS`` (one pool, since tests under ``apps/`` import ``scripts.*``), every such file is a regular
-   ``.py`` file (not ``conftest.py``) that parses with the running grammar, and no file of one side imports a module of
-   the other (a dotted prefix counts) or is its ``test_<stem>.py``, in both directions. Content comes from the local
-   checkout when its blob id matches, else from ``MAX_BLOB_READS`` reads.
-
-Every rule name starts with ``merge-push``; the one that skips is ``merge-push-clean-main-merge`` (about 11 requests
-and the blob reads of rule 9). After the merge is confirmed, any exception is ``merge-push-api-error`` with its class
-name and HTTP status. No job ran the merged tree, so this skip is never evidence for a later ``main`` push:
-``scripts.ci_main_push_gate`` runs a gate-skipped merge head in full (``main-push-head-skip-unproven``) unless only
-bookkeeping changed since a real success. A coupling other than a direct import or a test name (a transitive import, a
-data file, a fixture) is not seen; the daily full runs and the flow's final-head CI check remain the backstop. Standard
-library only and Python 3.9 syntax, so it runs on the runner's own ``python3``.
-"""
-
+# why: standard library only and Python 3.9 syntax, so the gate runs on the runner's own python3.
 from __future__ import annotations
 
 import posixpath
@@ -76,8 +39,9 @@ from scripts.ci_merge_push_relations import (
 
 HYGIENE_JOB = "hygiene"
 HYGIENE_WORKFLOW = "test-hygiene.yml"
+# why: one pool, because tests under apps/ import scripts.*.
 RELATED_ROOTS = ("apps", "scripts")
-# Files that change how every job installs, configures or runs the code: a change to one couples with any other change.
+# why: these files change how every job installs, configures or runs the code, so one couples with any other change.
 CONFIG_FILES = ("pyproject.toml", "uv.lock", "Makefile", ".python-version")
 CONFIG_DIRECTORY = ".github/workflows"
 MAX_BASE_RUNS = 5
@@ -122,23 +86,20 @@ MERGE_PUSH_RUN_RULES = (
 )
 MERGE_PUSH_SKIP_RULES = (RULE_CLEAN_MAIN_MERGE,)
 
-# A tree entry is ``(mode, type, sha)``; an absent path is ``None``. ``CONFLICT`` never equals a real entry.
+# why: CONFLICT never equals a real (mode, type, sha) entry or an absent path, so a conflict never matches the head.
 Entry = tuple[str, str, str]
 CONFLICT = ("", "conflict", "")
 
 
+# why: the gate passes its own rules in, so this module never imports the gate.
 @dataclass(frozen=True)
 class GateRules:
-    """The gate's own rules this route reuses; passed in, so that this module never imports the gate."""
-
     diff_rule: Callable[[GateClient, str, str], tuple[Decision | None, int]]
     is_bookkeeping_path: Callable[[str], bool]
 
 
 @dataclass(frozen=True)
 class MergeTrees:
-    """The files of the merge base, the previous head, the merged-in base commit and the new head."""
-
     base: Mapping[str, Entry]
     previous: Mapping[str, Entry]
     merged_in: Mapping[str, Entry]
@@ -146,7 +107,6 @@ class MergeTrees:
 
 
 def expected_entry(base: Entry | None, previous: Entry | None, merged_in: Entry | None) -> Entry | None:
-    """Return the file-level three-way merge of one path, or ``CONFLICT`` when both sides changed it differently."""
     if previous == base:
         return merged_in
     if merged_in in (base, previous):
@@ -155,7 +115,6 @@ def expected_entry(base: Entry | None, previous: Entry | None, merged_in: Entry 
 
 
 def conflict_path(trees: MergeTrees) -> str | None:
-    """Return the first path whose merged entry is a conflict or differs from the new head's, else ``None``."""
     paths = set(trees.base) | set(trees.previous) | set(trees.merged_in) | set(trees.merged)
     for path in sorted(paths):
         expected = expected_entry(trees.base.get(path), trees.previous.get(path), trees.merged_in.get(path))
@@ -165,12 +124,10 @@ def conflict_path(trees: MergeTrees) -> str | None:
 
 
 def changed_paths(old: Mapping[str, object], new: Mapping[str, object]) -> list[str]:
-    """Return the sorted paths whose entry differs between ``old`` and ``new``, an added or removed path included."""
     return sorted(path for path in set(old) | set(new) if old.get(path) != new.get(path))
 
 
 def overlap(pr_paths: Iterable[str], base_paths: Iterable[str]) -> str | None:
-    """Return the first path both sides changed, else the first parent directory both share (``./`` for the root)."""
     pr_set, base_set = set(pr_paths), set(base_paths)
     shared = sorted(pr_set & base_set)
     if shared:
@@ -180,14 +137,12 @@ def overlap(pr_paths: Iterable[str], base_paths: Iterable[str]) -> str | None:
 
 
 def is_config_path(path: str) -> bool:
-    """Return true for a root build or tool file, an app ``pyproject.toml`` or a workflow file."""
     parts = path.split("/")
     app_project = len(parts) == 3 and parts[0] == "apps" and parts[2] == "pyproject.toml"
     return path in CONFIG_FILES or app_project or posixpath.dirname(path) == CONFIG_DIRECTORY
 
 
 def config_coupling(pr_paths: Sequence[str], base_paths: Sequence[str]) -> str | None:
-    """Return the first configuration path one side changed while the other side changed any path, else ``None``."""
     for own, other in ((pr_paths, base_paths), (base_paths, pr_paths)):
         found = next((path for path in own if is_config_path(path)), None)
         if found is not None and other:
@@ -195,6 +150,8 @@ def config_coupling(pr_paths: Sequence[str], base_paths: Sequence[str]) -> str |
     return None
 
 
+# why: a coupling other than a direct import or a test name goes unseen here.
+# why: the daily full runs and the flow's final-head CI check remain the backstop for it.
 def _relation_check(trees: MergeTrees, pr: list[str], base: list[str], client: GateClient) -> Decision | None:
     pr_paths = filter_related_paths(pr, RELATED_ROOTS)
     base_paths = filter_related_paths(base, RELATED_ROOTS)
@@ -215,10 +172,11 @@ def _relation_check(trees: MergeTrees, pr: list[str], base: list[str], client: G
 
 
 def _tree_rules(trees: MergeTrees, is_bookkeeping_path: Callable[[str], bool], client: GateClient) -> Decision | None:
-    """Apply the clean-merge, overlap, configuration and relation rules; ``None`` when every one holds."""
     conflict = conflict_path(trees)
     if conflict is not None:
         return Decision(False, RULE_CONFLICT_RESOLUTION, conflict)
+    # why: every flow pull request adds bookkeeping siblings in the same directories, which cannot change a test result.
+    # why: the conflict rule and the hygiene job still check bookkeeping paths.
     pr_paths = [path for path in changed_paths(trees.base, trees.previous) if not is_bookkeeping_path(path)]
     base_paths = [path for path in changed_paths(trees.base, trees.merged_in) if not is_bookkeeping_path(path)]
     shared = overlap(pr_paths, base_paths)
@@ -266,7 +224,6 @@ def _previous_head_check(
 
 
 def _base_run_check(context: GateContext, client: GateClient, sha: str) -> Decision | None:
-    """Return the "run" decision unless the newest base-branch push run on ``sha`` with this job really succeeded."""
     runs = list_push_runs(client, context.workflow_file, context.base_ref, sha)[:MAX_BASE_RUNS]
     jobs = (
         (run.run_number, match_job(list_jobs(client, run.run_id), context.job_name, context.os_name)) for run in runs
@@ -286,7 +243,6 @@ def _base_run_check(context: GateContext, client: GateClient, sha: str) -> Decis
 
 
 def _trees(client: GateClient, head: CommitRef) -> MergeTrees | Decision:
-    """Read the merge base of the two parents and the four recursive trees; a "run" decision when one is missing."""
     previous, merged_in = head.parents
     found = merge_base(client, previous, merged_in)
     if found is None:
@@ -320,7 +276,7 @@ def _evidence(context: GateContext, client: GateClient, found: MergeChain, rules
 
 
 def decide_merge_push(context: GateContext, client: GateClient, rules: GateRules) -> Decision | None:
-    """Decide a ``synchronize`` push that the diff rule blocked; ``None`` keeps that decision (not a merge commit)."""
+    # why: answered before any request, so a non-merge hygiene push also reports merge-push-hygiene-never-skipped.
     if context.job_name == HYGIENE_JOB or context.workflow_file == HYGIENE_WORKFLOW:
         return Decision(False, RULE_HYGIENE_NEVER_SKIPPED, context.job_name)
     found = find_merge_chain(client, context.head_sha, rules.diff_rule)
@@ -330,5 +286,6 @@ def decide_merge_push(context: GateContext, client: GateClient, rules: GateRules
         blocked = _merge_parents(context, client, found, rules)
         return _evidence(context, client, found, rules) if blocked is None else blocked
     except Exception as error:
+        # why: an error's text may quote an API answer, so only its class name and HTTP status reach the log.
         status = f" {error.code}" if isinstance(error, urllib.error.HTTPError) else ""
         return Decision(False, RULE_API_ERROR, f"{type(error).__name__}{status}")

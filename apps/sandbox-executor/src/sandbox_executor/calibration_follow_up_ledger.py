@@ -14,11 +14,16 @@ LEDGER_FILE_SUFFIX = ".jsonl"
 CALIBRATION_REPORT_SUFFIX = "_calibration.md"
 PLANS_DIR_PREFIX = "plans/"
 REGULAR_FILE_MODE = "100644"
+FOLLOW_UP_SUFFIX = "/follow-up"
 
 GitRunFn = Callable[..., subprocess.CompletedProcess[bytes]]
 
 
 class CarryOverError(RuntimeError):
+    pass
+
+
+class FollowUpPushError(CarryOverError):
     pass
 
 
@@ -191,3 +196,12 @@ def follow_up_reusable(git: GitRepo, base_ref: str, follow_up_ref: str) -> bool:
     calibration_email = calibration_commit_env()["GIT_COMMITTER_EMAIL"]
     commits = git.lines(["rev-list", f"{base_ref}..{follow_up_ref}"])
     return all(_commit_is_own_carry_over(git, commit, calibration_email) for commit in commits)
+
+
+def push_follow_up(git: GitRepo, follow_up: str, protected: tuple[str, ...]) -> None:
+    if not follow_up.endswith(FOLLOW_UP_SUFFIX) or follow_up in protected:
+        raise FollowUpPushError(f"refusing to push {follow_up}: it is not a follow-up branch")
+    pushed = git.call(["push", "origin", f"refs/heads/{follow_up}:refs/heads/{follow_up}"])
+    if pushed.returncode != 0:
+        detail = redact_agent_secrets(pushed.stderr.decode("utf-8", "replace").strip())
+        raise FollowUpPushError(f"git push of {follow_up} failed: {detail}")

@@ -34,10 +34,6 @@ def _git_stdout(repo_dir: str, args: list[str]) -> str | None:
     return res.stdout.strip() if res.returncode == 0 and isinstance(res.stdout, str) else None
 
 
-def _commit_sha(repo_dir: str, ref: str) -> str | None:
-    return _git_stdout(repo_dir, ["rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"]) or None
-
-
 def _newest_execution_branch(repo_dir: str, plan_prefix: str, existing: set[str]) -> str | None:
     candidates = set(existing) | set(new_local_child_branches(repo_dir, plan_prefix, "E", existing))
     candidates = {branch for branch in candidates if _execution_seq(branch) >= 0}
@@ -80,7 +76,9 @@ def _find_unrecorded_branch(
         return None
     exec_id = _execution_id(branch)
     refs = (f"{ORIGIN_REF_PREFIX}{branch}", f"{LOCAL_HEAD_REF_PREFIX}{branch}")
-    origin, local = (_commit_sha(repo_dir, ref) for ref in refs)
+    origin, local = (
+        _git_stdout(repo_dir, ["rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"]) or None for ref in refs
+    )
     if any(sha and _has_summary_row(repo_dir, ref, exec_id) for sha, ref in zip((origin, local), refs, strict=True)):
         return None
     tip = _branch_tip(repo_dir, local, origin)

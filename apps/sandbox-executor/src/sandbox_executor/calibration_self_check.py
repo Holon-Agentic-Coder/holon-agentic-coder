@@ -52,15 +52,13 @@ def same_commit(first: str | None, second: str | None) -> bool:
     return bool(a and b) and (a.startswith(b) or b.startswith(a))
 
 
-def _has_unresolved_execution_failure(inputs: SelfCheckInputs) -> bool:
-    # why: the same rows evaluate_dual_ev_outcomes scores, so every reported drag has its failure row here.
-    return has_unresolved_failure(*dual_ev_rows(inputs.records, inputs.execution_id, inputs.plan_branch))
-
-
 # why: a report that contradicts its own inputs would silently skew every later plan's EV, so it fails closed.
 def self_check_report(inputs: SelfCheckInputs) -> list[str]:
     violations: list[str] = []
-    if inputs.bug_ev_drag > 0 and not _has_unresolved_execution_failure(inputs):
+    # why: the same rows evaluate_dual_ev_outcomes scores, so every reported drag has its failure row here.
+    if inputs.bug_ev_drag > 0 and not has_unresolved_failure(
+        *dual_ev_rows(inputs.records, inputs.execution_id, inputs.plan_branch)
+    ):
         violations.append("drag_without_failure")
     if inputs.target_only_paths.intersection(inputs.counted_paths):
         violations.append("counted_target_only_file")

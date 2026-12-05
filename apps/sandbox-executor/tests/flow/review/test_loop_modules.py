@@ -5,7 +5,7 @@ import importlib
 from pathlib import Path
 
 import pytest
-from sandbox_executor.flow.lazy_exports_review import REVIEW_LAZY_EXPORTS
+from sandbox_executor.flow.lazy_exports import LAZY_EXPORTS
 
 REVIEW_PACKAGE = "sandbox_executor.flow.review"
 LOOP_MODULE = f"{REVIEW_PACKAGE}.loop"
@@ -41,7 +41,7 @@ SPLIT_MODULE_SURFACES = {
 }
 
 SPLIT_MODULE_SURFACE_CASES = [(module, name) for module, names in SPLIT_MODULE_SURFACES.items() for name in names]
-LOOP_LAZY_EXPORT_NAMES = REVIEW_LAZY_EXPORTS[LOOP_MODULE].split()
+LOOP_LAZY_EXPORT_NAMES = LAZY_EXPORTS[LOOP_MODULE]
 
 
 def _imported_modules(module: str) -> set[str]:

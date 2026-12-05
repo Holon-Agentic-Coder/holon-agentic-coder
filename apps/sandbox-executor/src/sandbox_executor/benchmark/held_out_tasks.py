@@ -1,17 +1,18 @@
 from __future__ import annotations
 
-from sandbox_executor.benchmark.pass_at_1 import OPEN_DEFECT, REGRESSION, BenchmarkTask
+from operator import attrgetter
 
-PLANNING = "planning"
-CALIBRATION = "calibration"
-REVIEW = "review"
-SAFETY = "safety"
-FLOW = "flow"
-DOMAINS = (PLANNING, CALIBRATION, REVIEW, SAFETY, FLOW)
-DEFECT_PROVENANCE_PREFIX = "defect: "
+from sandbox_executor.benchmark.held_out_defect_tasks import CALIBRATION as CALIBRATION
+from sandbox_executor.benchmark.held_out_defect_tasks import DEFECT_PROVENANCE_PREFIX as DEFECT_PROVENANCE_PREFIX
+from sandbox_executor.benchmark.held_out_defect_tasks import DOMAINS as DOMAINS
+from sandbox_executor.benchmark.held_out_defect_tasks import FLOW as FLOW
+from sandbox_executor.benchmark.held_out_defect_tasks import OPEN_DEFECT_TASKS as OPEN_DEFECT_TASKS
+from sandbox_executor.benchmark.held_out_defect_tasks import PLANNING as PLANNING
+from sandbox_executor.benchmark.held_out_defect_tasks import REVIEW as REVIEW
+from sandbox_executor.benchmark.held_out_defect_tasks import SAFETY as SAFETY
+from sandbox_executor.benchmark.pass_at_1 import REGRESSION, BenchmarkTask
 
 RegressionLabel = tuple[str, str, str, str]
-OpenDefectLabel = tuple[str, str, str]
 
 
 def regression(label: RegressionLabel, prompt: str, expected: str) -> BenchmarkTask:
@@ -19,12 +20,7 @@ def regression(label: RegressionLabel, prompt: str, expected: str) -> BenchmarkT
     return BenchmarkTask(task_id, prompt, expected, provenance, difficulty, domain, REGRESSION)
 
 
-def open_defect(label: OpenDefectLabel, defect: str, prompt: str, expected: str) -> BenchmarkTask:
-    task_id, domain, difficulty = label
-    return BenchmarkTask(task_id, prompt, expected, DEFECT_PROVENANCE_PREFIX + defect, difficulty, domain, OPEN_DEFECT)
-
-
-HELD_OUT_TASKS: tuple[BenchmarkTask, ...] = (
+REGRESSION_TASKS: tuple[BenchmarkTask, ...] = (
     regression(
         ("budgets-describe-unlimited-and-zero", PLANNING, "hard", "#225 481159979"),
         "Describe stage budgets when execute is unlimited, plan is zero and the stall timeout is zero.",
@@ -227,15 +223,6 @@ HELD_OUT_TASKS: tuple[BenchmarkTask, ...] = (
         "Redact a password before truncating the text to a short limit.",
         "password=******* ...",
     ),
-    open_defect(
-        ("safety-redactor-keeps-prose-after-key", SAFETY, "hard"),
-        (
-            "the flow log redactor masks the ordinary word after 'key:' in intent goal text ('key: init' "
-            "becomes 'key: *******'); observed in I-1796369710-hac-grow-heldout-benchmark"
-        ),
-        "Redact intent goal prose that mentions a cache key, and a real secret after 'key:'.",
-        "goal: hold the cache key: init until the review ends|key: *******",
-    ),
     regression(
         ("safety-settings-arg-redacted", SAFETY, "medium", "#170 0990f34f2"),
         "Echo an agent command whose settings argument is passed separately and joined with an equals sign.",
@@ -245,15 +232,6 @@ HELD_OUT_TASKS: tuple[BenchmarkTask, ...] = (
         ("touch-set-declared-overlap-globs", PLANNING, "hard", "#226 3ee9c4e29"),
         "Find the files two touch sets both declare when they use a folder, a glob and a bracketed path.",
         "src/app/[id]/page.tsx,src/app/i/page.tsx,src/pkg/a.py",
-    ),
-    open_defect(
-        ("touch-set-ignores-prose-bullet", PLANNING, "medium"),
-        (
-            "the plan touch-set parser reads a prose bullet under the Touch Set heading as a path; observed "
-            "in I-1796369710-hac-grow-heldout-benchmark"
-        ),
-        "Parse a Touch Set section that holds one path bullet and one prose bullet.",
-        "apps/sandbox-executor/src/a.py",
     ),
     regression(
         ("touch-set-parse-filters-metadata", PLANNING, "medium", "#202 38638c0c7"),
@@ -265,4 +243,9 @@ HELD_OUT_TASKS: tuple[BenchmarkTask, ...] = (
         "Score a touch set against changed files to compute precision, recall, and unpredicted paths.",
         "precision=0.50;recall=0.50;unpredicted=src/c.py",
     ),
+)
+
+# why: the suite tests require task_id order, which the original catalogue already followed.
+HELD_OUT_TASKS: tuple[BenchmarkTask, ...] = tuple(
+    sorted((*REGRESSION_TASKS, *OPEN_DEFECT_TASKS), key=attrgetter("task_id"))
 )

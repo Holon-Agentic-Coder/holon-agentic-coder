@@ -496,9 +496,7 @@ def test_build_resolver_prompt_lists_own_flow_markdown_for_flow_branch_only() ->
     feature_prompt = _build_resolver_prompt(
         "/repo", "feature", 1, findings, "/tmp/disp.json", touch_set=("allowed.py",)
     )
-    flow_prompt = _build_resolver_prompt(
-        "/repo", FLOW_BRANCH, 1, findings, "/tmp/disp.json", touch_set=("allowed.py",)
-    )
+    flow_prompt = _build_resolver_prompt("/repo", FLOW_BRANCH, 1, findings, "/tmp/disp.json", touch_set=("allowed.py",))
 
     assert "executions/" not in feature_prompt
     assert OWN_PLAN not in feature_prompt

@@ -293,16 +293,16 @@ def test_run_prettier_executes_workflow_pinned_version(home, worktree, monkeypat
 
 
 @pytest.mark.parametrize(
-    ("section", "spec", "expected"),
+    ("manifest", "expected"),
     [
-        ("devDependencies", "3.8.4", ("npx", "--yes", "prettier@3.8.4")),
-        ("dependencies", "=3.8.4", ("npx", "--yes", "prettier@3.8.4")),
-        ("devDependencies", "^3.8.4", CI_MATCHING_PRETTIER),
-        ("dependencies", "latest", CI_MATCHING_PRETTIER),
+        ({"devDependencies": {"prettier": "3.8.4"}}, ("npx", "--yes", "prettier@3.8.4")),
+        ({"dependencies": {"prettier": "=3.8.4"}}, ("npx", "--yes", "prettier@3.8.4")),
+        ({"devDependencies": {"prettier": "^3.8.4"}}, CI_MATCHING_PRETTIER),
+        ({"dependencies": {"prettier": "latest"}}, CI_MATCHING_PRETTIER),
     ],
 )
-def test_package_json_pin_vs_range(home, worktree, monkeypatch, section, spec, expected):
-    (worktree / "package.json").write_text(json.dumps({section: {"prettier": spec}}), encoding="utf-8")
+def test_package_json_pin_vs_range(home, worktree, monkeypatch, manifest, expected):
+    (worktree / "package.json").write_text(json.dumps(manifest), encoding="utf-8")
     _stub_which(monkeypatch, {"npx": _NPX})
 
     assert _resolve_prettier_cmd(str(worktree)) == expected

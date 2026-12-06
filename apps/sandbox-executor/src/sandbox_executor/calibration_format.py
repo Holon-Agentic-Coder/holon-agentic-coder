@@ -92,7 +92,10 @@ def _pinned_prettier_from_package_json(target_worktree: str) -> str | None:
 
 
 def detect_pinned_prettier_version(target_worktree: str) -> str | None:
-    return _pinned_prettier_from_workflows(target_worktree) or _pinned_prettier_from_package_json(target_worktree)
+    workflow_pin = _pinned_prettier_from_workflows(target_worktree)
+    if workflow_pin is not None:
+        return workflow_pin
+    return _pinned_prettier_from_package_json(target_worktree)
 
 
 def prettier_npx_command(pinned_version: str | None) -> tuple[str, ...]:

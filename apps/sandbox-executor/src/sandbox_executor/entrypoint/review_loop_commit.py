@@ -101,12 +101,12 @@ def _worktree_changed_paths(repo_dir: str, *, callbacks: CommitCallbacks) -> lis
     return list(dict.fromkeys(paths))
 
 
-def _is_flow_artifact_path(path: str) -> bool:
-    return normalise_touch_path(path).startswith(("plans/", "executions/"))
-
-
-def _is_own_flow_artifact(path: str, head_branch: str) -> bool:
-    return is_own_plan_or_legacy_artifact(path, head_branch) or is_own_execution_notes(path, head_branch)
+def _is_disallowed_flow_artifact(path: str, declared: Any, head_branch: str) -> bool:
+    if not normalise_touch_path(path).startswith(("plans/", "executions/")):
+        return False
+    if any(entry_matches(entry, path) for entry in declared.entries):
+        return False
+    return not (is_own_plan_or_legacy_artifact(path, head_branch) or is_own_execution_notes(path, head_branch))
 
 
 def _own_flow_markdown_paths(head_branch: str) -> tuple[str, ...]:
@@ -169,13 +169,7 @@ def _touch_set_commit_refusal(
         return "touch_set_violation: failed to inspect worktree changes via git status"
     violating_paths = list(out_of_set_files(declared, changed))
     if head_branch:
-        violating_paths.extend(
-            path
-            for path in changed
-            if _is_flow_artifact_path(path)
-            and not any(entry_matches(entry, path) for entry in declared.entries)
-            and not _is_own_flow_artifact(path, head_branch)
-        )
+        violating_paths.extend(path for path in changed if _is_disallowed_flow_artifact(path, declared, head_branch))
     violating = sorted(dict.fromkeys(violating_paths))
     if not violating:
         return None

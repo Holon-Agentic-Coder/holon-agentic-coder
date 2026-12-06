@@ -537,41 +537,40 @@ def _ensure_ledger_file(path: str) -> tuple[bool, str]:
     return True, f"Created ledger {rel_path}"
 
 
-def _update_gitignore(target_dir: str, template: str) -> tuple[bool, str]:
-    gitignore_path = os.path.join(target_dir, ".gitignore")
-    rel_path = _format_rel(gitignore_path)
-    patterns = PYTHON_GITIGNORE if template == "python" else GENERIC_GITIGNORE
+def _gitignore_needs_newline(gitignore_path: str) -> bool:
+    if not os.path.exists(gitignore_path):
+        return False
+    with open(gitignore_path, "rb") as f:
+        f.seek(0, os.SEEK_END)
+        if f.tell() <= 0:
+            return False
+        f.seek(-1, os.SEEK_END)
+        return f.read(1) != b"\n"
 
-    existing_lines = []
-    if os.path.exists(gitignore_path):
-        with open(gitignore_path, encoding="utf-8") as f:
-            existing_lines = [line.strip() for line in f.readlines()]
 
-    missing_patterns = [p for p in patterns if p.strip() not in existing_lines]
-    if not missing_patterns:
-        return False, f".gitignore already up to date ({rel_path})"
-
-    needs_newline = False
-    if os.path.exists(gitignore_path):
-        with open(gitignore_path, "rb") as f:
-            f.seek(0, os.SEEK_END)
-            size = f.tell()
-            if size > 0:
-                f.seek(-1, os.SEEK_END)
-                last_char = f.read(1)
-                needs_newline = last_char != b"\n"
-
+def _append_gitignore_patterns(gitignore_path: str, existing_lines: list[str], missing_patterns: list[str]) -> None:
+    needs_newline = _gitignore_needs_newline(gitignore_path)
     with open(gitignore_path, "a", encoding="utf-8") as f:
         if needs_newline:
             f.write("\n")
         if not any("# Holon" in line for line in existing_lines):
-            if existing_lines:
-                f.write("\n# Holon\n")
-            else:
-                f.write("# Holon\n")
+            f.write("\n# Holon\n" if existing_lines else "# Holon\n")
         for p in missing_patterns:
             f.write(f"{p}\n")
 
+
+def _update_gitignore(target_dir: str, template: str) -> tuple[bool, str]:
+    gitignore_path = os.path.join(target_dir, ".gitignore")
+    rel_path = _format_rel(gitignore_path)
+    patterns = PYTHON_GITIGNORE if template == "python" else GENERIC_GITIGNORE
+    existing_lines = []
+    if os.path.exists(gitignore_path):
+        with open(gitignore_path, encoding="utf-8") as f:
+            existing_lines = [line.strip() for line in f.readlines()]
+    missing_patterns = [p for p in patterns if p.strip() not in existing_lines]
+    if not missing_patterns:
+        return False, f".gitignore already up to date ({rel_path})"
+    _append_gitignore_patterns(gitignore_path, existing_lines, missing_patterns)
     action = "Updated" if os.path.exists(gitignore_path) and existing_lines else "Created"
     return True, f"{action} {rel_path} (added: {', '.join(missing_patterns)})"
 

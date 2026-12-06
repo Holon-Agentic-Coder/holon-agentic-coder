@@ -194,13 +194,20 @@ def _failing_paths_of_runs(run_ids: Iterable[str | None], reader: FailingPathsRe
     return tuple(sorted(named))
 
 
-def inspect_main_baseline(
-    repo_dir: str, target_sha: str, pr_paths: Collection[str], seams: BaselineSeams
-) -> BaselineVerdict | None:
+def _failed_guarded_checks(repo_dir: str, target_sha: str, seams: BaselineSeams) -> list[dict[str, Any]] | None:
     probe = seams.probe or (lambda sha: probe_head_checks(repo_dir, sha, seams.proxy_env))
     guarded = [check for check in probe(target_sha) or [] if is_guarded_check(str(check.get("name") or ""))]
     failed = [check for check in guarded if is_failed(check)]
     if not failed or any(is_pending(check) for check in guarded):
+        return None
+    return failed
+
+
+def inspect_main_baseline(
+    repo_dir: str, target_sha: str, pr_paths: Collection[str], seams: BaselineSeams
+) -> BaselineVerdict | None:
+    failed = _failed_guarded_checks(repo_dir, target_sha, seams)
+    if failed is None:
         return None
     reader = _log_reader(repo_dir, seams, [target_sha])
     paths = _failing_paths_of_runs([check.get("run_id") for check in failed], reader) if reader else None

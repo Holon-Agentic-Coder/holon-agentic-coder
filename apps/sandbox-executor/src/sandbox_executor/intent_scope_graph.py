@@ -192,6 +192,16 @@ def _dotted_name(node: ast.AST) -> str | None:
     return ".".join(reversed([*parts, node.id])) if isinstance(node, ast.Name) else None
 
 
+def _import_from_bindings(node: ast.ImportFrom, own: str, is_pkg: bool, target: str) -> tuple[list[str], list[str]]:
+    base = _resolve_from(own, is_pkg, node.module, node.level)
+    if not base:
+        return [], []
+    entries = [(a.name, a.asname or a.name) for a in node.names if a.name != "*"]
+    matched_symbols = [bound for _, bound in entries if base == target]
+    matched_modules = [bound for name, bound in entries if f"{base}.{name}" == target]
+    return matched_symbols, matched_modules
+
+
 def _runtime_bindings(tree: ast.Module, path: str, target: str) -> tuple[set[str], set[str]]:
     own, is_pkg = module_name(path) or "", PurePosixPath(path).name == "__init__.py"
     symbols: set[str] = set()
@@ -199,10 +209,10 @@ def _runtime_bindings(tree: ast.Module, path: str, target: str) -> tuple[set[str
     for node in _walk_runtime_stmts(tree.body):
         if isinstance(node, ast.Import):
             modules.update(a.asname or a.name for a in node.names if a.name == target)
-        elif isinstance(node, ast.ImportFrom) and (base := _resolve_from(own, is_pkg, node.module, node.level)):
-            entries = [(a.name, a.asname or a.name) for a in node.names if a.name != "*"]
-            symbols.update(bound for _, bound in entries if base == target)
-            modules.update(bound for name, bound in entries if f"{base}.{name}" == target)
+        elif isinstance(node, ast.ImportFrom):
+            matched_symbols, matched_modules = _import_from_bindings(node, own, is_pkg, target)
+            symbols.update(matched_symbols)
+            modules.update(matched_modules)
     return symbols, modules
 
 

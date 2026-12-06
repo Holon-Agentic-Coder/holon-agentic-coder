@@ -191,16 +191,21 @@ def _summary_block(bulk: list[_DiffSection], generated: list[_DiffSection], omit
     return "\n".join(lines) + "\n"
 
 
+def _partition_bulk_deletions(sections: list[_DiffSection]) -> tuple[list[_DiffSection], list[_DiffSection]]:
+    deletions = Counter(_parent(section.path) for section in sections if section.deleted)
+    bulk_dirs = {directory for directory, count in deletions.items() if count >= BULK_DELETION_MIN_FILES}
+    bulk: list[_DiffSection] = []
+    ordinary: list[_DiffSection] = []
+    for section in sections:
+        (bulk if section.deleted and _parent(section.path) in bulk_dirs else ordinary).append(section)
+    return bulk, ordinary
+
+
 def bound_review_diff(diff_text: str) -> str:
     preamble, sections = _split_sections(diff_text)
     generated = [section for section in sections if _is_generated(section.path)]
     rest = [section for section in sections if not _is_generated(section.path)]
-    deletions = Counter(_parent(section.path) for section in rest if section.deleted)
-    bulk_dirs = {directory for directory, count in deletions.items() if count >= BULK_DELETION_MIN_FILES}
-    bulk: list[_DiffSection] = []
-    ordinary: list[_DiffSection] = []
-    for section in rest:
-        (bulk if section.deleted and _parent(section.path) in bulk_dirs else ordinary).append(section)
+    bulk, ordinary = _partition_bulk_deletions(rest)
     inlined, omitted = _within_cap(ordinary)
     if not (generated or bulk or omitted):
         return diff_text

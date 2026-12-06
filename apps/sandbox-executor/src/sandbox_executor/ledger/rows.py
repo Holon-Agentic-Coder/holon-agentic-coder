@@ -382,17 +382,17 @@ def _handle_review_trailer(key: str, val: str, trailers: dict[str, Any]) -> None
         clean_val = val.lower()
         if clean_val in VALID_SEVERITIES:
             trailers["review_severity"] = clean_val
-    elif key == "review-iteration":
+    if key == "review-iteration":
         try:
             parsed_iter = int(val)
             if parsed_iter >= 1:
                 trailers["review_iteration"] = parsed_iter
         except ValueError:
             trailers["review_iteration"] = None
-    elif key == "review-finding-ids":
+    if key == "review-finding-ids":
         parts = [p.strip() for p in re.split(r"[,;\s]+", val) if p.strip()]
         trailers["review_finding_ids"] = parts if parts else None
-    elif key == "review-disposition":
+    if key == "review-disposition":
         clean_val = val.lower()
         if clean_val in VALID_DISPOSITIONS:
             trailers["review_disposition"] = clean_val

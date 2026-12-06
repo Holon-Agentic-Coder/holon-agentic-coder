@@ -137,35 +137,46 @@ def _describe_ci_failure(context: FlowContext, outcome_ctx: ReviewOutcomeContext
     return err_msg
 
 
+def _halted_review_message(
+    context: FlowContext,
+    loop_res: dict[str, Any],
+    loop_breach: Any,
+    ci_checks: dict[str, Any],
+    summaries: str,
+) -> str | None:
+    if loop_res.get("error"):
+        return f"Autonomous review halted: {loop_res['error']}"
+    if loop_breach:
+        return (
+            f"Autonomous review stopped: iteration {loop_breach.get('iteration')} exceeded the review iteration "
+            f"budget of {format_minutes(loop_breach.get('budget_seconds', 0))} min."
+        )
+    if ci_checks.get("measured") is False and not context.dry_run:
+        return TESTS_NOT_MEASURED_ERROR
+    if loop_res.get("ensemble_verdict") == str(ConsensusVerdict.FAILED):
+        return f"Autonomous review failed: the reviewer ensemble did not complete ({summaries})."
+    return None
+
+
 def _describe_consensus_failure(context: FlowContext, outcome_ctx: ReviewOutcomeContext) -> str:
     loop_res = outcome_ctx.loop_res
     ci_checks = loop_res.get("ci_checks") or {}
     loop_breach = loop_res.get("budget_breach")
     summaries = "; ".join(render_reviewer_summary_line(r) for r in outcome_ctx.reviewers)
-    if loop_res.get("error"):
-        err_msg = f"Autonomous review halted: {loop_res['error']}"
-    elif loop_breach:
-        err_msg = (
-            f"Autonomous review stopped: iteration {loop_breach.get('iteration')} exceeded the review iteration "
-            f"budget of {format_minutes(loop_breach.get('budget_seconds', 0))} min."
-        )
-    elif ci_checks.get("measured") is False and not context.dry_run:
-        err_msg = TESTS_NOT_MEASURED_ERROR
-    elif loop_res.get("ensemble_verdict") == str(ConsensusVerdict.FAILED):
-        err_msg = f"Autonomous review failed: the reviewer ensemble did not complete ({summaries})."
-    elif loop_res.get("no_convergence"):
-        err_msg = (
+    halted = _halted_review_message(context, loop_res, loop_breach, ci_checks, summaries)
+    if halted is not None:
+        return halted
+    if loop_res.get("no_convergence"):
+        return (
             f"Autonomous review halted after {outcome_ctx.consensus_info.get('iterations')} iteration(s): "
             f"finding set did not converge across 3 consecutive iterations ({summaries}; rejected: no-convergence)."
         )
-    elif _reviewers_objected(loop_res):
-        err_msg = (
+    if _reviewers_objected(loop_res):
+        return (
             f"Autonomous review requested changes: reviewers reported findings or did not approve ({summaries}). "
             "Findings and dispositions are recorded in executions.jsonl; no automatic resolver runs."
         )
-    else:
-        err_msg = _describe_ci_failure(context, outcome_ctx, summaries)
-    return err_msg
+    return _describe_ci_failure(context, outcome_ctx, summaries)
 
 
 def _resolve_review_failure_error(context: FlowContext, outcome_ctx: ReviewOutcomeContext) -> str | None:

@@ -55,6 +55,14 @@ def _precheck_review_sync(
     return None
 
 
+def _settled_sync_result(context: FlowContext, boundary: SyncBoundary, probe: Any) -> SyncResult | None:
+    if not probe.moved:
+        return SyncResult("unchanged", probe.head_sha, probe.head_sha, probe.target_sha, probe=probe)
+    if boundary is SyncBoundary.TURN and not probe.conflicted_paths:
+        return SyncResult("deferred", probe.head_sha, probe.head_sha, probe.target_sha, probe=probe)
+    return baseline_sync_refusal(context, probe)
+
+
 def sync_review_head(
     context: FlowContext,
     branch: str,
@@ -71,13 +79,8 @@ def sync_review_head(
         return SyncResult("blocked", "", "", "", error=checkout_err)
     try:
         probe = probe_target(worktree, target_branch, getattr(context, _hooks._PROBE_ATTR, None))
-        if not probe.moved:
-            result = SyncResult("unchanged", probe.head_sha, probe.head_sha, probe.target_sha, probe=probe)
-        elif boundary is SyncBoundary.TURN and not probe.conflicted_paths:
-            result = SyncResult("deferred", probe.head_sha, probe.head_sha, probe.target_sha, probe=probe)
-        elif refusal := baseline_sync_refusal(context, probe):
-            result = refusal
-        else:
+        result = _settled_sync_result(context, boundary, probe)
+        if result is None:
             if _commit_pending_ledger_rows(context, context.review_iterations_done, "before target sync"):
                 probe = None
             ledger, exec_id = (

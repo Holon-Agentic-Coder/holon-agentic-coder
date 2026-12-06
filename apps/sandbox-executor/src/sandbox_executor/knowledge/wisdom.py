@@ -221,6 +221,18 @@ def promote_repeated_failure_signatures(
     return promoted
 
 
+def _append_unseen_items(
+    items: list[dict[str, Any]],
+    seen_ids: set[str],
+    promoted_items: list[dict[str, Any]],
+) -> None:
+    for item in items:
+        item_id = str(item.get("kb_id") or item.get("wb_id"))
+        if item_id not in seen_ids:
+            seen_ids.add(item_id)
+            promoted_items.append(item)
+
+
 def promote_pending_candidates(
     index_db: ActionIndexDatabase | None = None,
     kb_dir: str = DEFAULT_KB_DIR,
@@ -261,11 +273,11 @@ def promote_pending_candidates(
                 seen_promoted_ids.add(failure_item["kb_id"])
                 promoted_items.append(failure_item)
             else:
-                for item in _promote_success_candidate(eval_res, records, kb_dir, wb_dir, dry_run):
-                    item_id = str(item.get("kb_id") or item.get("wb_id"))
-                    if item_id not in seen_promoted_ids:
-                        seen_promoted_ids.add(item_id)
-                        promoted_items.append(item)
+                _append_unseen_items(
+                    _promote_success_candidate(eval_res, records, kb_dir, wb_dir, dry_run),
+                    seen_promoted_ids,
+                    promoted_items,
+                )
 
         executions_ledger = os.path.join(os.path.dirname(os.path.normpath(kb_dir)), "ledger", EXECUTIONS_LEDGER_NAME)
         signature_items = promote_repeated_failure_signatures(executions_ledger, kb_dir, dry_run)

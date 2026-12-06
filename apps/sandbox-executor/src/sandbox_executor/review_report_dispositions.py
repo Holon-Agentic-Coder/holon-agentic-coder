@@ -196,21 +196,27 @@ def _disposition_from_mapping(
     )
 
 
+def _index_raw_dispositions(raw: Any) -> tuple[list[Mapping[str, Any]], dict[str, Mapping[str, Any]]]:
+    by_id: dict[str, Mapping[str, Any]] = {}
+    ordered_raw: list[Mapping[str, Any]] = []
+    if not isinstance(raw, list):
+        return ordered_raw, by_id
+    for entry in raw[:MAX_BLOCK_ENTRIES]:
+        if isinstance(entry, Mapping):
+            ordered_raw.append(entry)
+            ident = str(entry.get("id") or "").strip()
+            if ident and ident not in by_id:
+                by_id[ident] = entry
+    return ordered_raw, by_id
+
+
 def deserialize_finding_dispositions(
     raw: Any,
     expected_findings: Sequence[FindingRow] = (),
     action_ids: Mapping[str, str] | None = None,
 ) -> tuple[FindingDisposition, ...]:
     lookup = dict(action_ids or {})
-    by_id: dict[str, Mapping[str, Any]] = {}
-    ordered_raw: list[Mapping[str, Any]] = []
-    if isinstance(raw, list):
-        for entry in raw[:MAX_BLOCK_ENTRIES]:
-            if isinstance(entry, Mapping):
-                ordered_raw.append(entry)
-                ident = str(entry.get("id") or "").strip()
-                if ident and ident not in by_id:
-                    by_id[ident] = entry
+    ordered_raw, by_id = _index_raw_dispositions(raw)
 
     if not expected_findings:
         return tuple(_disposition_from_mapping(entry, None, lookup) for entry in ordered_raw)

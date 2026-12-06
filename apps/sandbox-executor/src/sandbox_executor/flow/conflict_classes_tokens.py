@@ -29,13 +29,16 @@ def python_lines(text: str) -> list[str] | None:
     for token in tokens:
         if token.type == tokenize.INDENT:
             indents.append(token.string)
-        elif token.type == tokenize.DEDENT:
+            continue
+        if token.type == tokenize.DEDENT:
             indents.pop()
-        elif token.type in (tokenize.NL, tokenize.NEWLINE):
+            continue
+        if token.type in (tokenize.NL, tokenize.NEWLINE):
             if current:
                 lines.append(indents[-1] + " ".join(current))
             current = []
-        elif token.type != tokenize.ENDMARKER:
+            continue
+        if token.type != tokenize.ENDMARKER:
             current.append(_text(token))
     return [*lines, indents[-1] + " ".join(current)] if current else lines
 

@@ -64,21 +64,22 @@ def _truncate_cell(text: str, max_width: int) -> str:
     return text[: max_width - len(_TRUNCATION_SUFFIX)] + _TRUNCATION_SUFFIX
 
 
+def _query_result_row(record: dict[str, Any]) -> list[str]:
+    timestamp = str(record.get("created_at") or "")[:_TIMESTAMP_PREFIX_LEN]
+    entry_type = str(record.get("entry_type", "summary"))
+    category = str(record.get("category") or "-")
+    action = _truncate_cell(str(record.get("action") or record.get("summary") or "-"), _MAX_ACTION_CELL_WIDTH)
+    target = _truncate_cell(str(record.get("target") or record.get("plan_branch") or "-"), _MAX_TARGET_CELL_WIDTH)
+    outcome = str(record.get("outcome") or record.get("status") or "-")
+    origin = str(record.get("action_origin") or "-")
+    return [timestamp, entry_type, category, action, target, outcome, origin]
+
+
 def format_query_results_table(records: list[dict[str, Any]]) -> str:
     if not records:
         return "No matching ledger records found."
 
-    rows: list[list[str]] = []
-    for record in records:
-        timestamp = str(record.get("created_at") or "")[:_TIMESTAMP_PREFIX_LEN]
-        entry_type = str(record.get("entry_type", "summary"))
-        category = str(record.get("category") or "-")
-        action = _truncate_cell(str(record.get("action") or record.get("summary") or "-"), _MAX_ACTION_CELL_WIDTH)
-        target = _truncate_cell(str(record.get("target") or record.get("plan_branch") or "-"), _MAX_TARGET_CELL_WIDTH)
-        outcome = str(record.get("outcome") or record.get("status") or "-")
-        origin = str(record.get("action_origin") or "-")
-        rows.append([timestamp, entry_type, category, action, target, outcome, origin])
-
+    rows = [_query_result_row(record) for record in records]
     col_widths = [len(header) for header in _TABLE_HEADERS]
     for row in rows:
         for i, cell in enumerate(row):

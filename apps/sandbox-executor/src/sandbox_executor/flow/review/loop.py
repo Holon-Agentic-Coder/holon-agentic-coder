@@ -35,6 +35,15 @@ from sandbox_executor.review_accounting import accounting_of
 from sandbox_executor.review_ensemble import ReviewerResult, ReviewerStatus
 
 
+def _resolve_loop_github_and_target(
+    context: FlowContext, target: str | None, github: GitForge | None
+) -> tuple[str, dict[str, str], GitForge]:
+    review_target = str(target or context.execution_branch or context.intent_branch or "HEAD").strip()
+    proxy_env = dict(github.proxy_env or {}) if github is not None else review_proxy_env(context)
+    resolved_github = github or GitHubAdapter(context.target_worktree, proxy_env)
+    return review_target, proxy_env, resolved_github
+
+
 def run_review_loop(  # noqa: PLR0913
     context: FlowContext,
     target: str | None = None,
@@ -58,11 +67,9 @@ def run_review_loop(  # noqa: PLR0913
 ) -> dict[str, Any]:
     ledger_commit._set_ledger_commit_suppressed(context, False)
     clock, sleep = clock or time.monotonic, sleep or time.sleep
-    review_target = str(target or context.execution_branch or context.intent_branch or "HEAD").strip()
     repo_dir, target_branch = context.target_worktree, context.intent_data.get("target_branch", "main")
     effective_dry_run = bool(dry_run or context.dry_run)
-    proxy_env = dict(github.proxy_env or {}) if github is not None else review_proxy_env(context)
-    github = github or GitHubAdapter(repo_dir, proxy_env)
+    review_target, proxy_env, github = _resolve_loop_github_and_target(context, target, github)
     pr_head = functools.partial(github.pr_head_sha, timeout=PR_HEAD_TIMEOUT_SECONDS)
     test_gate = _ReviewTestGate(context, repo_dir, target=review_target, pr_head=pr_head, proxy_env=proxy_env)
     _, tests_failed = test_gate.stage_3_evidence

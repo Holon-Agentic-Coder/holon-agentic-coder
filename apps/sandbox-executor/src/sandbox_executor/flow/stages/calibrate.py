@@ -250,6 +250,56 @@ def _final_head_ci(context: FlowContext, pushed: bool, follow_up: dict[str, Any]
     return check_final_head_ci(context, context.target_worktree, str(context.execution_branch))
 
 
+def _finish_calibration(
+    context: FlowContext,
+    start_time: str,
+    outcome: Any,
+    start_sha: str | None,
+    merged_head_ci: dict[str, Any] | None,
+) -> StageResult:
+    report_dict = outcome.report_dict
+    promoted_candidates = outcome.promoted_candidates
+    end_time = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    pushed, stale_warning = False, None
+    # why: run_stage5 raises on every calibration failure, so reaching here means the report was generated.
+    publish_attempted = not context.dry_run and bool(context.calibrated_branch)
+    if publish_attempted:
+        pushed, stale_warning = _publish_and_supersede(context, report_dict, start_sha)
+
+    follow_up = _merged_follow_up(context)
+    final_head_ci = _final_head_ci(context, pushed, follow_up)
+    context.log(format_final_head_ci(final_head_ci))
+    reverified = reverify_and_report(context, context.target_worktree, final_head_ci, pushed and not follow_up)
+    # why: a report that never reached origin does not cover the head; claim it only when published or not due.
+    published = pushed or context.skip_push or not publish_attempted
+    calibrated_head = start_sha if published else None
+    _log_calibration_complete(context, calibrated_head)
+    # why: deliberate: a pending or unmeasured verdict stays SUCCESS and is logged in ci_verdict
+    blocked = reverified["verdict"] == RED
+    result = StageResult(
+        stage=FlowStage.CALIBRATE,
+        status=StageStatus.FAILED if blocked else StageStatus.SUCCESS,
+        start_time=start_time,
+        end_time=end_time,
+        error=blocked_error(reverified) if blocked else None,
+        payload={
+            "calibrated_branch": context.calibrated_branch,
+            "calibrated_head": calibrated_head,
+            "calibration_report": report_dict,
+            "promoted_candidates": promoted_candidates,
+            "stage5_reconciliation": outcome.reconciliation,
+            "merged_head_ci": merged_head_ci,
+            "final_head_ci": final_head_ci,
+            "ci_verdict": reverified,
+            "stale_warning": stale_warning,
+            "pr_merged": bool(follow_up),
+            "calibration_follow_up": follow_up,
+        },
+    )
+    context.stage_results["calibrate"] = result
+    return result
+
+
 def _calibrate_execution_branch(context: FlowContext, merged_head_ci: dict[str, Any] | None = None) -> StageResult:
     start_time = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
     context.log("Starting Stage 5: Post-Execution Calibration")
@@ -259,7 +309,6 @@ def _calibrate_execution_branch(context: FlowContext, merged_head_ci: dict[str, 
         context.log(err)
         return StageResult(stage=FlowStage.CALIBRATE, status=StageStatus.FAILED, start_time=start_time, error=err)
 
-    repo_dir = context.target_worktree
     calibrated_created = False
     start_sha: str | None = None
     if not context.dry_run:
@@ -294,45 +343,4 @@ def _calibrate_execution_branch(context: FlowContext, merged_head_ci: dict[str, 
         return _fail_closed(context, start_time, calibrated_created, e)
     except Exception as e:
         return _fail_calibration(context, start_time, calibrated_created, e)
-    report_dict = outcome.report_dict
-    promoted_candidates = outcome.promoted_candidates
-
-    end_time = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
-    pushed, stale_warning = False, None
-    # why: run_stage5 raises on every calibration failure, so reaching here means the report was generated.
-    publish_attempted = not context.dry_run and bool(context.calibrated_branch)
-    if publish_attempted:
-        pushed, stale_warning = _publish_and_supersede(context, report_dict, start_sha)
-
-    follow_up = _merged_follow_up(context)
-    final_head_ci = _final_head_ci(context, pushed, follow_up)
-    context.log(format_final_head_ci(final_head_ci))
-    reverified = reverify_and_report(context, repo_dir, final_head_ci, pushed and not follow_up)
-    # why: a report that never reached origin does not cover the head; claim it only when published or not due.
-    published = pushed or context.skip_push or not publish_attempted
-    calibrated_head = start_sha if published else None
-    _log_calibration_complete(context, calibrated_head)
-    # why: deliberate: a pending or unmeasured verdict stays SUCCESS and is logged in ci_verdict
-    blocked = reverified["verdict"] == RED
-    result = StageResult(
-        stage=FlowStage.CALIBRATE,
-        status=StageStatus.FAILED if blocked else StageStatus.SUCCESS,
-        start_time=start_time,
-        end_time=end_time,
-        error=blocked_error(reverified) if blocked else None,
-        payload={
-            "calibrated_branch": context.calibrated_branch,
-            "calibrated_head": calibrated_head,
-            "calibration_report": report_dict,
-            "promoted_candidates": promoted_candidates,
-            "stage5_reconciliation": outcome.reconciliation,
-            "merged_head_ci": merged_head_ci,
-            "final_head_ci": final_head_ci,
-            "ci_verdict": reverified,
-            "stale_warning": stale_warning,
-            "pr_merged": bool(follow_up),
-            "calibration_follow_up": follow_up,
-        },
-    )
-    context.stage_results["calibrate"] = result
-    return result
+    return _finish_calibration(context, start_time, outcome, start_sha, merged_head_ci)

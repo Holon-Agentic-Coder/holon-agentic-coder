@@ -13,8 +13,10 @@ from sandbox_executor.flow.review import sync_points as _sp
 from sandbox_executor.flow.review.approval_carry_over import carry_approval_over, record_stage5_carry_over
 from sandbox_executor.flow.review.conflict_merge import _is_ledger_path, _MergeOutcome
 from sandbox_executor.flow.review.ledger_commit import (
+    _batch_push_enabled,
     _commit_pending_ledger_rows,
     _push_ledger_only_tip_error,
+    _unpushed_tip_refusal,
 )
 from sandbox_executor.flow.target_sync_result import SyncBoundary
 from sandbox_executor.ledger import format_commit_trailers, generate_action_id
@@ -74,6 +76,18 @@ def _local_commits_unpushed(context: FlowContext, branch: str) -> bool:
     return error is not None
 
 
+def _prepare_conflict_merge_head(context: FlowContext, branch: str, iteration: int) -> bool:
+    if _batch_push_enabled(context):
+        _commit_pending_ledger_rows(context, iteration, "before conflict merge", push=False)
+        error = _unpushed_tip_refusal(context, branch)
+        if error:
+            context.log(f"[Review Loop] Conflict gate: local '{branch}' is ahead of origin and unpushed: {error}")
+        return error is not None
+    pending = _commit_pending_ledger_rows(context, iteration, "before conflict merge")
+    # why: deferred ledger-only commits are pushed here, before the merge, so only a failed push blocks the gate.
+    return (pending is not None and not pending.pushed) or _local_commits_unpushed(context, branch)
+
+
 def _gate_conflicting_head(
     context: FlowContext,
     branch: str | None,
@@ -88,9 +102,7 @@ def _gate_conflicting_head(
         reason = f"the head conflicts with {target_branch} ({why})"
         context.log(f"[Review Loop] Conflict gate: {reason}.")
         return _ConflictGateResult(conflicting=True, blocked_reason=reason)
-    pending = _commit_pending_ledger_rows(context, merge.iteration, "before conflict merge")
-    # why: deferred ledger-only commits are pushed here, before the merge, so only a failed push blocks the gate.
-    if (pending is not None and not pending.pushed) or _local_commits_unpushed(context, branch):
+    if _prepare_conflict_merge_head(context, branch, merge.iteration):
         context.log(f"[Review Loop] Conflict gate on '{branch}': {UNPUSHED_ROWS_REASON}; nothing merged.")
         return _ConflictGateResult(conflicting=True, blocked_reason=UNPUSHED_ROWS_REASON)
     stage = FlowStage.CALIBRATE if merge.boundary is SyncBoundary.CALIBRATE else FlowStage.REVIEW

@@ -12,7 +12,10 @@ from sandbox_executor.flow.conflict_resolver_role import conflict_code_resolver
 from sandbox_executor.flow.context import FlowContext, FlowStage
 from sandbox_executor.flow.git_refs import _resolve_branch_ref, _track_local_branch
 from sandbox_executor.flow.github.merge import PROTECTED_BRANCHES, _bare_branch
-from sandbox_executor.flow.review.ledger_commit import _commit_pending_ledger_rows
+from sandbox_executor.flow.review.ledger_commit import (
+    _clear_approved_unpushed_head,
+    _commit_pending_ledger_rows,
+)
 from sandbox_executor.flow.review.main_baseline_guard import baseline_sync_refusal
 from sandbox_executor.flow.review.sync_scope import compute_rereview_scope as compute_rereview_scope
 from sandbox_executor.flow.review.sync_scope import format_conflict_block_reason as format_conflict_block_reason
@@ -81,7 +84,7 @@ def sync_review_head(
         probe = probe_target(worktree, target_branch, getattr(context, _hooks._PROBE_ATTR, None))
         result = _settled_sync_result(context, boundary, probe)
         if result is None:
-            if _commit_pending_ledger_rows(context, context.review_iterations_done, "before target sync"):
+            if _commit_pending_ledger_rows(context, context.review_iterations_done, "before target sync", push=False):
                 probe = None
             ledger, exec_id = (
                 os.path.join(worktree, _hooks._LEDGER_REL),
@@ -97,6 +100,7 @@ def sync_review_head(
     if result.probe is not None:
         setattr(context, _hooks._PROBE_ATTR, result.probe)
     if result.status == "merged":
+        _clear_approved_unpushed_head(context)
         _track_local_branch(context, branch)
         setattr(
             context, _hooks._NOTICE_ATTR, _hooks.format_target_merge_notice(result.target_sha, result.changed_paths)

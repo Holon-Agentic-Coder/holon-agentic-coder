@@ -1,11 +1,3 @@
-"""``holon calibrate`` runs the same Stage 5 as the flow: hermetic git repos with a bare origin, no network.
-
-The real ``run_calibrate``, ``reconcile_records`` and ``promote_pending_candidates`` run on both paths; only the
-Prettier formatting of the report and the flow-only collaborators (stage-conflict resolution, final-head CI) are
-stubbed. The ledger seeds an ``unknown`` action row for the execution, a ``success`` summary row and three failure rows
-of one fingerprint, so promotion really writes one ``KB-failure`` entry.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -13,6 +5,7 @@ import contextlib
 import io
 import json
 import subprocess
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -42,15 +35,21 @@ def git(cwd: Path, *args: str) -> str:
 
 
 def _seed_rows() -> list[dict]:
+    now = datetime.now(UTC).replace(microsecond=0)
     rows: list[dict] = [
-        {"action_id": EXEC, "event_type": "execution", "verdict": "unknown", "created_at": "2026-11-22T10:00:00+00:00"},
+        {
+            "action_id": EXEC,
+            "event_type": "execution",
+            "verdict": "unknown",
+            "created_at": (now - timedelta(hours=1)).isoformat(),
+        },
         {
             "entry_type": "summary",
             "execution_id": "E-3-z",
             "plan_branch": "I-1-x/P-2-y/_",
             "status": "success",
             "exit_code": 0,
-            "created_at": "2026-11-22T10:05:00+00:00",
+            "created_at": (now - timedelta(minutes=55)).isoformat(),
         },
     ]
     rows += [

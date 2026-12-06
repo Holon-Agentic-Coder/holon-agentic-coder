@@ -117,9 +117,35 @@ _HOST_LABEL = r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
 _HOST_NAME_RE = re.compile(rf"{_HOST_LABEL}(?:\.{_HOST_LABEL})*\.?")
 
 
+def _bracketed_host_port(authority: str) -> tuple[str, str] | None:
+    host, bracket, port = authority[1:].partition("]")
+    if not bracket or (port and not port.startswith(":")):
+        return None
+    try:
+        ipaddress.IPv6Address(host)
+    except ValueError:
+        return None
+    return host, port[1:]
+
+
+def _named_host_port(authority: str) -> tuple[str, str] | None:
+    host, _, port = authority.partition(":")
+    if not host or len(host) > 253 or not _HOST_NAME_RE.fullmatch(host):
+        return None
+    return host, port
+
+
+def _urlsplit_agrees(spliced_url: str, url: str, host: str, port: str) -> bool:
+    try:
+        readings = {(parts.hostname, parts.port) for parts in (urlsplit(spliced_url), urlsplit(url))}
+    except ValueError:
+        return False
+    return readings == {(host, int(port) if port else None)}
+
+
 # why: a message may show the authority only when no `@` is left and urlsplit agrees, so no credential boundary is
 # why: ambiguous; otherwise the caller names the variable only.
-def trusted_url_authority(value: str) -> str | None:  # noqa: PLR0911
+def trusted_url_authority(value: str) -> str | None:
     url = value.strip()
     url = url if starts_with_url_authority(url) else f"//{url}"
     head, sep, rest = url.partition("//")
@@ -128,26 +154,13 @@ def trusted_url_authority(value: str) -> str | None:  # noqa: PLR0911
     if "@" in tail:
         return None
     authority = tail[: _first_delimiter(tail)].lower()
-    if authority.startswith("["):
-        host, bracket, port = authority[1:].partition("]")
-        if not bracket or (port and not port.startswith(":")):
-            return None
-        port = port[1:]
-        try:
-            ipaddress.IPv6Address(host)
-        except ValueError:
-            return None
-    else:
-        host, _, port = authority.partition(":")
-        if not host or len(host) > 253 or not _HOST_NAME_RE.fullmatch(host):
-            return None
+    host_port = _bracketed_host_port(authority) if authority.startswith("[") else _named_host_port(authority)
+    if host_port is None:
+        return None
+    host, port = host_port
     if port and not (port.isdigit() and 0 < int(port) <= 65535):
         return None
-    try:
-        readings = {(parts.hostname, parts.port) for parts in (urlsplit(head + sep + tail), urlsplit(url))}
-    except ValueError:
-        return None
-    if readings != {(host, int(port) if port else None)}:
+    if not _urlsplit_agrees(head + sep + tail, url, host, port):
         return None
     return authority
 

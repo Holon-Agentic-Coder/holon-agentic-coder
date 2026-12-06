@@ -12,6 +12,10 @@ from sandbox_executor.flow.github.mergeability_policy import (
     missing_ref_result,
     not_a_repository_result,
 )
+from sandbox_executor.flow.github.pr import check_pr_mergeability
+
+from tests.flow.github.fake_github import FakeGitHub
+from tests.flow.sleep_patch import scoped_sleep_patch
 
 PLAN = "I-1-root/P-2-agent-model/_"
 
@@ -23,6 +27,7 @@ def local(mergeable: str, status: str, *, is_dirty: bool = False, diagnostics: d
         "is_dirty": is_dirty,
         "source": "git_local",
         "pr_number": None,
+        "pr_state": "",
         "status_check_rollup": None,
         "diagnostics": diagnostics or {},
     }
@@ -48,6 +53,7 @@ def test_gh_view_verdict(data, mergeable, status, is_dirty, still_computing):
         "is_dirty": is_dirty,
         "source": "github_cli",
         "pr_number": None,
+        "pr_state": "",
         "status_check_rollup": None,
         "diagnostics": {},
     }
@@ -57,6 +63,43 @@ def test_gh_view_verdict_carries_the_pr_number_and_rollup():
     data = {"number": 7, "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN", "statusCheckRollup": [{"x": 1}]}
     result, _ = gh_view_verdict(data)
     assert (result["pr_number"], result["status_check_rollup"]) == (7, [{"x": 1}])
+
+
+MERGED_PR_598_VIEW = {"number": 598, "state": "merged", "mergeable": "UNKNOWN", "mergeStateStatus": "UNKNOWN"}
+
+
+def test_gh_view_verdict_reports_a_merged_pr_as_settled_with_its_unknown_mergeability():
+    result, computing = gh_view_verdict(MERGED_PR_598_VIEW)
+    assert computing is False
+    assert (result["pr_state"], result["mergeable"], result["merge_state_status"]) == ("MERGED", "UNKNOWN", "UNKNOWN")
+    assert result["pr_number"] == 598
+
+
+def test_gh_view_verdict_keeps_an_open_pr_with_unknown_mergeability_computing():
+    result, computing = gh_view_verdict({**MERGED_PR_598_VIEW, "state": "OPEN"})
+    assert computing is True
+    assert result["pr_state"] == "OPEN"
+
+
+def test_every_local_verdict_carries_an_empty_pr_state():
+    local_results = [
+        merge_tree_verdict(0, ""),
+        missing_ref_result("origin/feature", "branch", [], ""),
+        not_a_repository_result("/repo", ""),
+        local_error_result("boom"),
+        mergeability_result("MERGEABLE", "CLEAN"),
+    ]
+    assert [result["pr_state"] for result in local_results] == [""] * len(local_results)
+
+
+def test_check_pr_mergeability_returns_a_merged_view_without_retrying():
+    github = FakeGitHub(views=[MERGED_PR_598_VIEW, MERGED_PR_598_VIEW])
+    with scoped_sleep_patch("sandbox_executor.flow.github.pr") as sleep:
+        result = check_pr_mergeability("/fake/repo", "feature", github=github)
+    assert result["pr_state"] == "MERGED"
+    assert result["source"] == "github_cli"
+    assert github.methods() == ["mergeability"]
+    sleep.assert_not_called()
 
 
 def test_merge_tree_verdict_maps_exit_codes():

@@ -16,7 +16,7 @@ FAKE_NPX = """#!/usr/bin/env python3
 import sys, os
 args = sys.argv[1:]
 open(os.environ["FAKE_NPX_LOG"], "a").write(" ".join(args) + "\\n")
-mode = args[1]
+mode = "--write" if "--write" in args else "--check"
 files = args[args.index("--") + 1:]
 if os.environ.get("FAKE_NPX_STUCK") and mode == "--write":
     sys.exit(0)
@@ -161,3 +161,46 @@ def test_git_status_failure_is_an_error_not_a_skip() -> None:
 
     outcome = run_markdown_gate("/tmp", run, [])
     assert outcome.error and "git status failed" in outcome.error
+
+
+def test_pinned_workflow_invokes_pinned_prettier_for_flow_markdown(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    fake_home = tmp_path / "home"
+    fake_home.mkdir()
+    monkeypatch.setenv("HOME", str(fake_home))
+    workflow = repo / ".github" / "workflows" / "ci.yml"
+    workflow.parent.mkdir(parents=True, exist_ok=True)
+    workflow.write_text('run: npx --yes prettier@3.8.4 --check "**/*.md"\n', encoding="utf-8")
+    plan_file = repo / "plans" / "I-1-demo" / "P-1.md"
+    plan_file.parent.mkdir(parents=True, exist_ok=True)
+    plan_file.write_text("# Plan   \n", encoding="utf-8")
+    exec_file = repo / "executions" / "E-1.md"
+    exec_file.parent.mkdir(parents=True, exist_ok=True)
+    exec_file.write_text("# Exec   \n", encoding="utf-8")
+
+    outcome = _run(repo)
+
+    assert outcome.error is None
+    assert set(outcome.formatted) == {"plans/I-1-demo/P-1.md", "executions/E-1.md"}
+    assert plan_file.read_text(encoding="utf-8") == "# Plan\n"
+    assert exec_file.read_text(encoding="utf-8") == "# Exec\n"
+    calls = _npx_calls(repo)
+    assert len(calls) == 3
+    assert all(call.startswith("--yes prettier@3.8.4 ") for call in calls)
+
+
+def test_unpinned_repo_continues_invoking_bare_npx_prettier(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    fake_home = tmp_path / "home"
+    fake_home.mkdir()
+    monkeypatch.setenv("HOME", str(fake_home))
+    (repo / "notes.md").write_text("changed   \n", encoding="utf-8")
+
+    outcome = _run(repo)
+
+    assert outcome.error is None
+    calls = _npx_calls(repo)
+    assert len(calls) == 3
+    assert all(call.startswith("prettier ") for call in calls)

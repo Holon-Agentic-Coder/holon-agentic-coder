@@ -8,8 +8,14 @@ import subprocess
 from collections.abc import Callable
 from typing import Any, NotRequired, Required, TypedDict, Unpack
 
+from sandbox_executor.calibration_format import repository_prettier_failure
 from sandbox_executor.entrypoint.review_loop_prompt import FindingDisposition, _parse_touch_set
-from sandbox_executor.execution_notes_format import format_own_execution_notes, resolver_stage_pathspec
+from sandbox_executor.execution_notes_format import (
+    format_own_execution_notes,
+    is_own_execution_notes,
+    own_execution_notes_for_branch,
+    resolver_stage_pathspec,
+)
 from sandbox_executor.flow.review.git_identity import _review_git_env
 from sandbox_executor.flow.review.records import _bounded_error_context
 from sandbox_executor.ledger import read_merged_rows
@@ -19,8 +25,15 @@ from sandbox_executor.module_budget_guard import (
     module_budget_change_authorised,
     refusal_message,
 )
-from sandbox_executor.plan_artifact_format import format_own_plan_artifacts
-from sandbox_executor.touch_set import out_of_set_files
+from sandbox_executor.plan_artifact_format import (
+    artifact_bytes,
+    format_own_plan_artifacts,
+    is_markdown_file_inside,
+    is_own_plan_or_legacy_artifact,
+    own_plan_artifacts_for_branch,
+)
+from sandbox_executor.redaction import redact_agent_secrets
+from sandbox_executor.touch_set import entry_matches, normalise_touch_path, out_of_set_files
 
 logger = logging.getLogger("holon.entrypoint.review_loop")
 
@@ -89,14 +102,78 @@ def _worktree_changed_paths(repo_dir: str, *, callbacks: CommitCallbacks) -> lis
     return list(dict.fromkeys(paths))
 
 
-def _touch_set_commit_refusal(repo_dir: str, touch_set: Any, *, callbacks: CommitCallbacks) -> str | None:
+def _is_disallowed_flow_artifact(path: str, declared: Any, head_branch: str) -> bool:
+    if not normalise_touch_path(path).startswith(("plans/", "executions/")):
+        return False
+    if any(entry_matches(entry, path) for entry in declared.entries):
+        return False
+    return not (is_own_plan_or_legacy_artifact(path, head_branch) or is_own_execution_notes(path, head_branch))
+
+
+def _own_flow_markdown_paths(head_branch: str) -> tuple[str, ...]:
+    paths = list(own_plan_artifacts_for_branch(head_branch))
+    own_notes = own_execution_notes_for_branch(head_branch)
+    if own_notes:
+        paths.append(own_notes)
+    return tuple(dict.fromkeys(paths))
+
+
+def _own_markdown_repair_targets(
+    head_branch: str,
+    dispositions: tuple[FindingDisposition, ...],
+) -> tuple[str, ...]:
+    own_paths = _own_flow_markdown_paths(head_branch)
+    if not own_paths:
+        return ()
+    targeted: list[str] = []
+    for item in dispositions:
+        item_path = normalise_touch_path(item.path)
+        summary_lower = item.summary.lower()
+        is_ci_md = item.id.startswith("FIND-CI") and any(
+            marker in summary_lower for marker in ("lint-md", "lint-docs", "prettier")
+        )
+        targeted.extend(
+            own_path for own_path in own_paths if item_path == own_path or own_path in item.summary or is_ci_md
+        )
+    return tuple(dict.fromkeys(targeted))
+
+
+def _prettier_format_own_flow_markdown(
+    repo_dir: str,
+    head_branch: str,
+    targets: tuple[str, ...] | None = None,
+) -> list[str]:
+    paths = _own_flow_markdown_paths(head_branch) if targets is None else targets
+    formatted: list[str] = []
+    for rel_path in paths:
+        if not is_markdown_file_inside(rel_path, repo_dir):
+            continue
+        before = artifact_bytes(rel_path, repo_dir)
+        failure = repository_prettier_failure(rel_path, repo_dir)
+        if failure is not None:
+            logger.warning("Prettier formatting failed for %s: %s", rel_path, redact_agent_secrets(failure))
+        if artifact_bytes(rel_path, repo_dir) != before:
+            formatted.append(rel_path)
+    return formatted
+
+
+def _touch_set_commit_refusal(
+    repo_dir: str,
+    touch_set: Any,
+    *,
+    callbacks: CommitCallbacks,
+    head_branch: str = "",
+) -> str | None:
     declared = _parse_touch_set(touch_set)
     if declared is None:
         return None
     changed = _worktree_changed_paths(repo_dir, callbacks=callbacks)
     if changed is None:
         return "touch_set_violation: failed to inspect worktree changes via git status"
-    violating = sorted(dict.fromkeys(out_of_set_files(declared, changed)))
+    violating_paths = list(out_of_set_files(declared, changed))
+    if head_branch:
+        violating_paths.extend(path for path in changed if _is_disallowed_flow_artifact(path, declared, head_branch))
+    violating = sorted(dict.fromkeys(violating_paths))
     if not violating:
         return None
     return (
@@ -133,6 +210,13 @@ def _reset_to_pre_resolver_head(
     return pre_resolver_head or current_head
 
 
+def _stage_pathspec(repo_dir: str, head_branch: str, applied_any: bool) -> list[str]:
+    if applied_any:
+        return _RESOLVER_PATHSPEC
+    existing_own = [p for p in _own_flow_markdown_paths(head_branch) if is_markdown_file_inside(p, repo_dir)]
+    return ["--", *existing_own] if existing_own else resolver_stage_pathspec(head_branch, False, _RESOLVER_PATHSPEC)
+
+
 def _stage_and_commit_resolution(
     repo_dir: str,
     head_branch: str,
@@ -143,7 +227,7 @@ def _stage_and_commit_resolution(
 ) -> tuple[tuple[FindingDisposition, ...], str | None, str | None]:
     cb = callbacks
     applied_items = [d for d in dispositions if d.disposition == "applied"]
-    stage_pathspec = resolver_stage_pathspec(head_branch, bool(applied_items), _RESOLVER_PATHSPEC)
+    stage_pathspec = _stage_pathspec(repo_dir, head_branch, bool(applied_items))
     cb.run_cmd(["git", "add", "-A", *stage_pathspec], cwd=repo_dir, check=True)
     commit_cmd = ["git", "commit", "-m", _resolver_commit_message(iteration, applied_items)]
     _assert_safe_git_args(commit_cmd)
@@ -180,14 +264,16 @@ def _commit_resolution(
     budget_refusal = cb.restore_budget_config(repo_dir, opts.intent_data)
     # why: the flow wrote its execution notes itself, so a hygiene failure on them is repaired here instead of looping
     own_notes_formatted = format_own_execution_notes(repo_dir, head_branch)
+    repair_targets = _own_markdown_repair_targets(head_branch, dispositions)
+    own_markdown_formatted = _prettier_format_own_flow_markdown(repo_dir, head_branch, repair_targets)
     status_proc = cb.run_cmd(["git", "status", "--porcelain", *_RESOLVER_PATHSPEC], cwd=repo_dir, check=False)
     has_worktree_changes = bool((status_proc.stdout or "").strip())
     applied_items = [d for d in dispositions if d.disposition == "applied"]
 
-    if (not applied_items and not own_notes_formatted) or not has_worktree_changes:
+    if (not applied_items and not own_notes_formatted and not own_markdown_formatted) or not has_worktree_changes:
         return dispositions, initial_head, False, False, budget_refusal
 
-    touch_refusal = _touch_set_commit_refusal(repo_dir, touch_set, callbacks=cb)
+    touch_refusal = _touch_set_commit_refusal(repo_dir, touch_set, callbacks=cb, head_branch=head_branch)
     if touch_refusal:
         cb.log_stderr(f"Resolver: {touch_refusal}")
         return dispositions, initial_head, False, False, touch_refusal

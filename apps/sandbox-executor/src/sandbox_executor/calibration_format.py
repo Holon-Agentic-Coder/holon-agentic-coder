@@ -24,7 +24,9 @@ PRETTIER_TIMEOUT_SECONDS = 120
 PRETTIER_OUTPUT_LINES = 5
 # why: Markdown output is not always a fixpoint after one Prettier write.
 PRETTIER_PASSES = 3
-_EXACT_VERSION = re.compile(r"=?v?\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.+-]*)?")
+_SEMVER_PATTERN = r"\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.+-]*)?"
+_EXACT_VERSION = re.compile(rf"=?v?({_SEMVER_PATTERN})")
+_WORKFLOW_PRETTIER_PIN = re.compile(rf"(?<![0-9A-Za-z._/-])prettier@({_SEMVER_PATTERN})")
 
 
 # why: the commit errors live here because the format error subclasses them; ``calibration`` re-exports both.
@@ -44,12 +46,75 @@ def _is_executable_file(path: Path) -> bool:
         return False
 
 
-def _unpinned_prettier_spec(package_json: Path) -> bool:
+def _load_json_dict(path: Path) -> dict[str, object] | None:
     try:
-        manifest = json.loads(package_json.read_text(encoding="utf-8"))
+        data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        return False
-    if not isinstance(manifest, dict):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _pinned_prettier_from_workflows(target_worktree: str) -> str | None:
+    workflows_dir = Path(target_worktree) / ".github" / "workflows"
+    if not workflows_dir.is_dir():
+        return None
+    try:
+        workflow_files = sorted(
+            path for path in workflows_dir.iterdir() if path.is_file() and path.suffix in {".yml", ".yaml"}
+        )
+    except OSError:
+        return None
+    for path in workflow_files:
+        try:
+            content = path.read_text(encoding="utf-8")
+        except OSError:
+            continue
+        match = _WORKFLOW_PRETTIER_PIN.search(content)
+        if match is not None:
+            return match.group(1)
+    return None
+
+
+def _pinned_prettier_from_package_json(target_worktree: str) -> str | None:
+    manifest = _load_json_dict(Path(target_worktree) / "package.json")
+    if manifest is None:
+        return None
+    for section_name in ("devDependencies", "dependencies"):
+        section = manifest.get(section_name)
+        if not isinstance(section, dict):
+            continue
+        spec = section.get("prettier")
+        if isinstance(spec, str):
+            match = _EXACT_VERSION.fullmatch(spec.strip())
+            if match is not None:
+                return match.group(1)
+    return None
+
+
+def detect_pinned_prettier_version(target_worktree: str) -> str | None:
+    workflow_pin = _pinned_prettier_from_workflows(target_worktree)
+    if workflow_pin is not None:
+        return workflow_pin
+    return _pinned_prettier_from_package_json(target_worktree)
+
+
+def prettier_npx_command(pinned_version: str | None) -> tuple[str, ...]:
+    if pinned_version:
+        return ("npx", "--yes", f"prettier@{pinned_version}")
+    return CI_MATCHING_PRETTIER
+
+
+def _installed_prettier_version(node_modules_dir: Path) -> str | None:
+    manifest = _load_json_dict(node_modules_dir / "prettier" / "package.json")
+    if manifest is None:
+        return None
+    version = manifest.get("version")
+    return version if isinstance(version, str) and version else None
+
+
+def _unpinned_prettier_spec(package_json: Path) -> bool:
+    manifest = _load_json_dict(package_json)
+    if manifest is None:
         return False
     npx_meta = manifest.get("_npx")
     if isinstance(npx_meta, dict) and "packages" in npx_meta:
@@ -61,6 +126,19 @@ def _unpinned_prettier_spec(package_json: Path) -> bool:
     return isinstance(spec, str) and _EXACT_VERSION.fullmatch(spec) is None
 
 
+def _pinned_prettier_spec(package_json: Path, node_modules_dir: Path, version: str) -> bool:
+    manifest = _load_json_dict(package_json)
+    if manifest is None:
+        return False
+    npx_meta = manifest.get("_npx")
+    if isinstance(npx_meta, dict) and "packages" in npx_meta:
+        return npx_meta["packages"] == [f"prettier@{version}"]
+    dependencies = manifest.get("dependencies")
+    if not isinstance(dependencies, dict) or set(dependencies) != {"prettier"}:
+        return False
+    return _installed_prettier_version(node_modules_dir) == version
+
+
 def _install_time(package_json: Path) -> float | None:
     try:
         return package_json.lstat().st_mtime
@@ -68,9 +146,16 @@ def _install_time(package_json: Path) -> float | None:
         return None
 
 
+def _cached_prettier_matches(path: Path, pinned_version: str | None) -> bool:
+    package_json = path.parents[2] / "package.json"
+    if pinned_version is not None:
+        return _pinned_prettier_spec(package_json, path.parents[1], pinned_version)
+    return _unpinned_prettier_spec(package_json)
+
+
 # why: only the entry an unpinned ``npx prettier`` created is the binary lint-docs would run; a pinned or transitive
 # why: copy reintroduces the prettier@3.8.4 drift. The package.json is ranked because npm normalises .bin target mtimes.
-def _newest_cached_npx_prettier() -> Path | None:
+def _newest_cached_npx_prettier(pinned_version: str | None = None) -> Path | None:
     npx_cache = Path.home() / ".npm" / "_npx"
     if not npx_cache.is_dir():
         return None
@@ -78,27 +163,43 @@ def _newest_cached_npx_prettier() -> Path | None:
         (installed, path)
         for path in npx_cache.glob("*/node_modules/.bin/prettier")
         if _is_executable_file(path)
-        and _unpinned_prettier_spec(package_json := path.parents[2] / "package.json")
-        and (installed := _install_time(package_json)) is not None
+        and _cached_prettier_matches(path, pinned_version)
+        and (installed := _install_time(path.parents[2] / "package.json")) is not None
     ]
     return max(candidates)[1] if candidates else None
 
 
+def _local_prettier_matches(target_worktree: str, pinned_version: str | None) -> Path | None:
+    local_bin = Path(target_worktree) / "node_modules" / ".bin" / "prettier"
+    if not _is_executable_file(local_bin):
+        return None
+    if pinned_version is None:
+        return local_bin
+    installed = _installed_prettier_version(Path(target_worktree) / "node_modules")
+    return local_bin if installed == pinned_version else None
+
+
 # why: a PATH-global prettier has an arbitrary version, so only the repo pin, the npx cache, or npx itself is trusted.
 def _resolve_prettier_cmd(target_worktree: str) -> tuple[str, ...] | None:
-    local_bin = Path(target_worktree) / "node_modules" / ".bin" / "prettier"
-    if _is_executable_file(local_bin):
+    pinned = detect_pinned_prettier_version(target_worktree)
+    local_bin = _local_prettier_matches(target_worktree, pinned)
+    if local_bin is not None:
         return (str(local_bin),)
-    cached_prettier = _newest_cached_npx_prettier()
+    cached_prettier = _newest_cached_npx_prettier(pinned)
     if cached_prettier is not None:
         return (str(cached_prettier),)
     if shutil.which("npx") is not None:
-        return CI_MATCHING_PRETTIER
+        return prettier_npx_command(pinned)
     return None
 
 
+resolve_prettier_command = _resolve_prettier_cmd
+
+
 def _run_prettier(mode: str, report_rel: str, target_worktree: str) -> subprocess.CompletedProcess[str]:
-    cmd = _resolve_prettier_cmd(target_worktree) or CI_MATCHING_PRETTIER
+    cmd = _resolve_prettier_cmd(target_worktree) or prettier_npx_command(
+        detect_pinned_prettier_version(target_worktree)
+    )
     return subprocess.run(
         [*cmd, mode, report_rel],
         cwd=target_worktree,
@@ -143,7 +244,9 @@ def format_calibration_report(report_rel: str, target_worktree: str) -> None:
         logger.info("Calibration report %s passes the repository Prettier check", report_rel)
         return
     detail = redact_agent_secrets(reason)
+    pinned = detect_pinned_prettier_version(target_worktree)
+    repro_cmd = f"npx --yes prettier@{pinned}" if pinned else "npx prettier"
     raise CalibrationFormatError(
         f"Calibration report {report_rel} failed the repository Prettier check ({detail}); "
-        f"reproduce with: npx prettier --check {report_rel}"
+        f"reproduce with: {repro_cmd} --check {report_rel}"
     )

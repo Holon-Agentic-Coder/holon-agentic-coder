@@ -5,10 +5,11 @@ import logging
 import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, tzinfo
 from zoneinfo import ZoneInfo
 
 from sandbox_executor.preflight import PreflightStatus, matching_statuses
+from sandbox_executor.preflight_quota_scope import is_account_wide_quota
 from sandbox_executor.redaction import redact_agent_secrets
 from sandbox_executor.turns import TurnResult
 
@@ -36,10 +37,31 @@ _RELATIVE_RE = re.compile(
     re.IGNORECASE,
 )
 _ISO_RE = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?(?:Z|[+-]\d{2}:\d{2})?")
-# why: agy's individual quota is shared by every model of the runner, so a lower rung would hit the same limit.
-_ACCOUNT_WIDE_QUOTA_RE = re.compile(r"individual\s+quota\s+reached", re.IGNORECASE)
 ACCOUNT_WIDE_MARKER = "account-wide"
-_CLOCK_RE = re.compile(r"resets?\s+(?:at\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)?(?:\s*\(([A-Za-z_/]+)\))?", re.IGNORECASE)
+_MONTH_NUMBERS = {
+    "jan": 1,
+    "feb": 2,
+    "mar": 3,
+    "apr": 4,
+    "may": 5,
+    "jun": 6,
+    "jul": 7,
+    "aug": 8,
+    "sep": 9,
+    "oct": 10,
+    "nov": 11,
+    "dec": 12,
+}
+_MONTH_NAMES_PATTERN = (
+    r"jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|"
+    r"jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?"
+)
+_CLOCK_RE = re.compile(
+    rf"resets?\s+(?:(?:on\s+)?(?P<month>{_MONTH_NAMES_PATTERN})\.?\s+(?P<day>\d{{1,2}})(?:,\s*|\s+))?"
+    r"(?:at\s+)?(?P<hour>\d{1,2})(?::(?P<minute>\d{2}))?\s*(?P<meridiem>am|pm)?"
+    r"(?:\s*\((?P<zone>[A-Za-z_/]+)\))?",
+    re.IGNORECASE,
+)
 
 
 class FailureCause(enum.StrEnum):
@@ -79,7 +101,7 @@ def classify_failure(result: TurnResult, now: datetime) -> ReviewerFailure:
     if status in _QUOTA_STATUSES:
         reset_at = parse_reset_time(excerpt, now)
         wait_seconds = (reset_at - now).total_seconds() if reset_at else None
-        account_wide = _ACCOUNT_WIDE_QUOTA_RE.search(excerpt) is not None
+        account_wide = is_account_wide_quota(excerpt)
         return ReviewerFailure(FailureCause.QUOTA, excerpt, reset_at, wait_seconds, account_wide)
     return ReviewerFailure(FailureCause.OTHER, excerpt)
 
@@ -122,20 +144,50 @@ def _iso_reset(text: str, now: datetime) -> datetime | None:
     return None
 
 
+def _zone_or_utc(zone: str | None) -> tzinfo:
+    if not zone:
+        return UTC
+    try:
+        return ZoneInfo(zone)
+    except (KeyError, ValueError, OSError):
+        return UTC
+
+
+def _dated_clock_target(
+    local_now: datetime, month_name: str, day_text: str, hour: int, minute: int
+) -> datetime | None:
+    month = _MONTH_NUMBERS.get(month_name[:3].lower())
+    if month is None:
+        return None
+    day = int(day_text)
+    try:
+        candidate = datetime(local_now.year, month, day, hour, minute, tzinfo=local_now.tzinfo)
+    except ValueError:
+        return None
+    if candidate > local_now:
+        return candidate
+    try:
+        return datetime(local_now.year + 1, month, day, hour, minute, tzinfo=local_now.tzinfo)
+    except ValueError:
+        return None
+
+
 def _clock_reset(text: str, now: datetime) -> datetime | None:
     match = _CLOCK_RE.search(text)
     if not match:
         return None
-    hour, minute, meridiem, zone = int(match.group(1)), int(match.group(2) or 0), match.group(3), match.group(4)
+    hour = int(match.group("hour"))
+    minute = int(match.group("minute") or 0)
+    meridiem = match.group("meridiem")
     if meridiem:
         hour = hour % 12 + (12 if meridiem.lower() == "pm" else 0)
     if hour > 23 or minute > 59:
         return None
-    try:
-        target_tz = ZoneInfo(zone) if zone else UTC
-    except (KeyError, ValueError, OSError):
-        target_tz = UTC
-    local_now = now.astimezone(target_tz)
+    local_now = now.astimezone(_zone_or_utc(match.group("zone")))
+    month_name, day_text = match.group("month"), match.group("day")
+    if month_name and day_text:
+        dated_reset = _dated_clock_target(local_now, month_name, day_text, hour, minute)
+        return dated_reset.astimezone(UTC) if dated_reset is not None else None
     same_day_reset = local_now.replace(hour=hour, minute=minute, second=0, microsecond=0)
     next_reset = same_day_reset if same_day_reset > local_now else same_day_reset + timedelta(days=1)
     return next_reset.astimezone(UTC)

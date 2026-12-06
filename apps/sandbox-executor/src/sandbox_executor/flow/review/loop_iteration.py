@@ -7,11 +7,12 @@ import time
 from typing import Any
 
 from sandbox_executor.budgets import StageTimer
+from sandbox_executor.flow import host_remote
 from sandbox_executor.flow.github.pr import check_pr_mergeability, create_or_update_pr, format_review_git_trailers
 from sandbox_executor.flow.review import (
     adjudication as review_adjudication,
 )
-from sandbox_executor.flow.review import carried_findings, delta_review, loop_state, records
+from sandbox_executor.flow.review import carried_findings, delta_review, ledger_commit, loop_state, records, resolver
 from sandbox_executor.flow.review.approval_fingerprint import approval_fingerprint_of
 from sandbox_executor.flow.review.approval_gates import IterationGates, record_iteration_gates
 from sandbox_executor.flow.review.carried_findings import CarriedPass, merge_findings
@@ -27,7 +28,6 @@ from sandbox_executor.flow.review.ensemble import (
 from sandbox_executor.flow.review.ledger_commit import (
     _advance_past_ledger_commit,
     _commit_pending_ledger_rows,
-    _set_batch_push_enabled,
 )
 from sandbox_executor.flow.review.loop_resolver_step import _run_resolver_step
 from sandbox_executor.flow.review.loop_runtime import _build_iteration_action_record, _LoopRuntime
@@ -84,12 +84,22 @@ def _prepare_target_and_pr(rt: _LoopRuntime, state: _ReviewLoopState) -> dict[st
     return None
 
 
+# why: batching relies on the real boundary ledger flusher and host push; when either is stubbed, keep immediate push.
+def _enable_batch_push_if_supported(rt: _LoopRuntime) -> None:
+    if (
+        not rt.effective_dry_run
+        and _commit_pending_ledger_rows is ledger_commit._commit_pending_ledger_rows
+        and resolver.push_commit is host_remote.push_commit
+    ):
+        ledger_commit._batch_state(rt.context).enabled = True
+
+
 def _run_carried_pre_pass(rt: _LoopRuntime, state: _ReviewLoopState) -> None:
     if not (
         state.carried_rows and rt.resolver_enabled and state.resolved_target is not None and not rt.effective_dry_run
     ):
         return
-    _set_batch_push_enabled(rt.context, True)
+    _enable_batch_push_if_supported(rt)
     carried_pass = CarriedPass(
         rt.context, state.resolved_target, max(1, state.first_label - 1), rt.run_resolver_fn, rt.recorder
     )
@@ -260,8 +270,7 @@ def _record_iteration_ledger(
 
 
 def _run_iteration_loop(rt: _LoopRuntime, state: _ReviewLoopState) -> None:
-    if not rt.effective_dry_run:
-        _set_batch_push_enabled(rt.context, True)
+    _enable_batch_push_if_supported(rt)
     if state.pr_refusal_error:
         rt.context.log("[Review Loop] Halting review loop without consensus: the empty-diff guard refused the PR.")
     while not state.halted_before_loop and state.iteration < state.last_label:

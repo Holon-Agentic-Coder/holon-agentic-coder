@@ -57,9 +57,7 @@ def _resolver_touch_set_refusal(context: FlowContext, base_sha: str, head_sha: s
     return _resolver_commit_touch_set_refusal(context, base_sha, head_sha)
 
 
-def _reject_resolver_push(
-    context: FlowContext, target: ReviewTarget, batched: bool, reason: str
-) -> tuple[bool, str]:
+def _reject_resolver_push(context: FlowContext, target: ReviewTarget, batched: bool, reason: str) -> tuple[bool, str]:
     if batched:
         ledger_commit._reset_rejected_resolver_head(context, target.head_branch, target.head_sha)
     return False, f"Resolver push failed: {reason}"
@@ -83,7 +81,7 @@ def _push_resolver_head(
 ) -> tuple[bool, str | None]:
     if container_error or not head_sha or head_sha == target.head_sha:
         return False, None
-    batched = ledger_commit._batch_push_enabled(context)
+    batched = ledger_commit._batch_state(context).enabled
     touch_refusal = _resolver_touch_set_refusal(context, target.head_sha, head_sha)
     if touch_refusal:
         return _reject_resolver_push(context, target, batched, touch_refusal)
@@ -175,7 +173,7 @@ def _dispatch_review_resolver(
 
         # why: fail closed: a non-zero exit, or a file still holding the input payload, is a failed pass.
         parsed = read_container_resolver_result(data, exit_code, target.head_sha)
-        if parsed.error and ledger_commit._batch_push_enabled(context):
+        if parsed.error and ledger_commit._batch_state(context).enabled:
             ledger_commit._reset_rejected_resolver_head(context, target.head_branch, target.head_sha)
         pushed, push_error = _push_resolver_head(context, target, parsed.head_sha, parsed.error, hook)
         err = parsed.error or push_error
@@ -286,7 +284,7 @@ def _enforce_resolver_touch_set(
     refusal = _resolver_touch_set_refusal(context, target.head_sha, outcome.head_sha)
     if not refusal:
         return outcome
-    if ledger_commit._batch_push_enabled(context):
+    if ledger_commit._batch_state(context).enabled:
         ledger_commit._reset_rejected_resolver_head(context, target.head_branch, target.head_sha)
     return dataclasses.replace(outcome, pushed=False, dispositions=(), error=f"Resolver push failed: {refusal}")
 

@@ -22,35 +22,39 @@ logger = logging.getLogger(__name__)
 # why: every row Stage 4 writes lands in one of these append-only ledgers; nothing else may enter the commit.
 LEDGER_RELS: tuple[str, ...] = ENGINE_OWNED_LEDGER_PATHS
 _SUPPRESS_COMMIT_ATTR = "_suppress_ledger_commit"
-_BATCH_PUSH_ATTR = "_batch_stage4_push"
-_APPROVED_UNPUSHED_HEAD_ATTR = "_approved_unpushed_head"
+_BATCH_STATE_ATTR = "_stage4_batch_push_state"
 
 
 def _set_ledger_commit_suppressed(context: FlowContext, suppressed: bool) -> None:
     setattr(context, _SUPPRESS_COMMIT_ATTR, bool(suppressed))
 
 
-def _set_batch_push_enabled(context: FlowContext, enabled: bool) -> None:
-    setattr(context, _BATCH_PUSH_ATTR, bool(enabled))
+@dataclass
+class _BatchPushState:
+    enabled: bool = False
+    approved_branch: str = ""
+    approved_sha: str = ""
 
 
-def _batch_push_enabled(context: FlowContext) -> bool:
-    return bool(getattr(context, _BATCH_PUSH_ATTR, False))
+def _batch_state(context: FlowContext) -> _BatchPushState:
+    state = getattr(context, _BATCH_STATE_ATTR, None)
+    if not isinstance(state, _BatchPushState):
+        state = _BatchPushState()
+        setattr(context, _BATCH_STATE_ATTR, state)
+    return state
 
 
 def _approve_unpushed_head(context: FlowContext, branch: str, sha: str) -> None:
-    setattr(context, _APPROVED_UNPUSHED_HEAD_ATTR, (branch, sha) if branch and sha else None)
+    state = _batch_state(context)
+    state.approved_branch = branch if branch and sha else ""
+    state.approved_sha = sha if branch and sha else ""
 
 
 def _approved_unpushed_head_for(context: FlowContext, branch: str) -> str:
-    approved = getattr(context, _APPROVED_UNPUSHED_HEAD_ATTR, None)
-    if isinstance(approved, tuple) and len(approved) == 2 and approved[0] == branch:
-        return str(approved[1] or "")
+    state = _batch_state(context)
+    if state.approved_branch == branch:
+        return state.approved_sha
     return ""
-
-
-def _clear_approved_unpushed_head(context: FlowContext) -> None:
-    setattr(context, _APPROVED_UNPUSHED_HEAD_ATTR, None)
 
 
 def _suppress_if_empty_pre_iter(context: FlowContext, passes: int, head_changed: bool, halted: bool) -> None:
@@ -111,7 +115,7 @@ def _is_ancestor(repo_dir: str, ancestor: str, descendant: str) -> bool:
 
 
 def _reset_rejected_resolver_head(context: FlowContext, branch: str | None, base_sha: str) -> None:
-    _clear_approved_unpushed_head(context)
+    _approve_unpushed_head(context, "", "")
     repo_dir = context.target_worktree
     if not branch or not base_sha or _checked_out_branch(repo_dir) != branch:
         return
@@ -180,7 +184,7 @@ def _push_ledger_commit(context: FlowContext, commit: _LedgerCommit, branch: str
     except HostRemoteError as exc:
         _warn(context, f"pushing ledger commit {commit.sha[:8]} failed: {exc}")
         return commit
-    _clear_approved_unpushed_head(context)
+    _approve_unpushed_head(context, "", "")
     return dataclasses.replace(commit, pushed=True)
 
 
@@ -287,7 +291,7 @@ def _push_ledger_only_tip_error(context: FlowContext, branch: str) -> str | None
         return refusal
     error = remote_error(push_commit, repo_dir, local, branch)
     if error is None:
-        _clear_approved_unpushed_head(context)
+        _approve_unpushed_head(context, "", "")
         context.log(f"[Review Loop] Pushed deferred ledger commits up to {local[:8]} to '{branch}'.")
     return error
 
@@ -324,5 +328,5 @@ def _close_review_stage(
         _set_ledger_commit_suppressed(context, False)
         if not (closed and _stage5_follows(context, review_result)):
             _push_deferred_ledger_commits(context)
-        _set_batch_push_enabled(context, False)
-        _clear_approved_unpushed_head(context)
+        _batch_state(context).enabled = False
+        _approve_unpushed_head(context, "", "")

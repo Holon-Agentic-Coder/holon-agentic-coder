@@ -13,7 +13,7 @@ from sandbox_executor.flow.context import FlowContext, FlowStage
 from sandbox_executor.flow.git_refs import _resolve_branch_ref, _track_local_branch
 from sandbox_executor.flow.github.merge import PROTECTED_BRANCHES, _bare_branch
 from sandbox_executor.flow.review.ledger_commit import (
-    _clear_approved_unpushed_head,
+    _approve_unpushed_head,
     _commit_pending_ledger_rows,
 )
 from sandbox_executor.flow.review.main_baseline_guard import baseline_sync_refusal
@@ -100,7 +100,7 @@ def sync_review_head(
     if result.probe is not None:
         setattr(context, _hooks._PROBE_ATTR, result.probe)
     if result.status == "merged":
-        _clear_approved_unpushed_head(context)
+        _approve_unpushed_head(context, "", "")
         _track_local_branch(context, branch)
         setattr(
             context, _hooks._NOTICE_ATTR, _hooks.format_target_merge_notice(result.target_sha, result.changed_paths)

@@ -250,7 +250,7 @@ def test_the_standalone_review_command_pushes_the_deferred_rows(flow, monkeypatc
 
 def test_batched_resolver_fix_and_iteration_ledger_rows_push_once(flow):
     context = flow.context()
-    ledger_commit._set_batch_push_enabled(context, True)
+    ledger_commit._batch_state(context).enabled = True
     target = ReviewTarget(raw=EXEC_TARGET, head_branch=EXEC_TARGET, head_sha=flow.approved)
     (flow.work / "src" / "app.py").write_text("x = 2\n", encoding="utf-8")
     _git(flow.work, "commit", "-q", "-am", "fix(review): address finding")
@@ -283,7 +283,7 @@ def test_batched_conflict_gate_merge_and_ledger_rows_push_once(flow):
     _git(flow.work, "push", "-q", "origin", "main")
     _git(flow.work, "checkout", "-q", EXEC_TARGET)
     context = flow.context()
-    ledger_commit._set_batch_push_enabled(context, True)
+    ledger_commit._batch_state(context).enabled = True
     append_row(flow.work, {"execution_id": "E-before-merge"})
 
     gate = _gate_conflicting_head(context, EXEC_TARGET, "main", CONFLICTING, _GateMerge("", iteration=1))
@@ -300,7 +300,7 @@ def test_batched_conflict_gate_merge_and_ledger_rows_push_once(flow):
 
 def test_rejected_resolver_commit_is_dropped_and_never_pushed_in_batch_mode(flow, monkeypatch):
     context = flow.context()
-    ledger_commit._set_batch_push_enabled(context, True)
+    ledger_commit._batch_state(context).enabled = True
     target = ReviewTarget(raw=EXEC_TARGET, head_branch=EXEC_TARGET, head_sha=flow.approved)
     append_row(flow.work, {"execution_id": "E-iter-uncommitted"})
     (flow.work / "src" / "app.py").write_text("x = 99\n", encoding="utf-8")

@@ -13,7 +13,7 @@ from sandbox_executor.flow.review import sync_points as _sp
 from sandbox_executor.flow.review.approval_carry_over import carry_approval_over, record_stage5_carry_over
 from sandbox_executor.flow.review.conflict_merge import _is_ledger_path, _MergeOutcome
 from sandbox_executor.flow.review.ledger_commit import (
-    _batch_push_enabled,
+    _batch_state,
     _commit_pending_ledger_rows,
     _push_ledger_only_tip_error,
     _unpushed_tip_refusal,
@@ -77,7 +77,7 @@ def _local_commits_unpushed(context: FlowContext, branch: str) -> bool:
 
 
 def _prepare_conflict_merge_head(context: FlowContext, branch: str, iteration: int) -> bool:
-    if _batch_push_enabled(context):
+    if _batch_state(context).enabled:
         _commit_pending_ledger_rows(context, iteration, "before conflict merge", push=False)
         error = _unpushed_tip_refusal(context, branch)
         if error:

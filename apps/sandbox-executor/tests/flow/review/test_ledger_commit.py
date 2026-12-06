@@ -204,3 +204,61 @@ def test_stage_4_exit_reattaches_a_detached_head_before_committing_the_rows(tmp_
     assert _git(work, "status", "--porcelain") == ""
     assert [row["execution_id"] for row in added_rows(work)] == ["E-row"]
     assert _origin_tip(origin) == _git(work, "rev-parse", "HEAD")
+
+
+def test_approved_unpushed_head_pushes_with_ledger_commit_and_clears_token(tmp_path, tmp_path_factory):
+    origin, work = flow_worktree_copy(tmp_path_factory, tmp_path)
+    (work / "src" / "app.py").write_text("x = 2\n", encoding="utf-8")
+    _git(work, "commit", "-q", "-am", "fix(review): approved fix")
+    fix_sha = _git(work, "rev-parse", "HEAD")
+    context = _context(work)
+    ledger_commit._approve_unpushed_head(context, EXEC_TARGET, fix_sha)
+    append_row(work, {"execution_id": "E-batch"})
+
+    first = ledger_commit._commit_pending_ledger_rows(context, 1)
+
+    assert first is not None and first.pushed
+    assert _origin_tip(origin) == first.sha
+    assert ledger_commit._approved_unpushed_head_for(context, EXEC_TARGET) == ""
+
+    (work / "src" / "app.py").write_text("x = 3\n", encoding="utf-8")
+    _git(work, "commit", "-q", "-am", "unapproved follow-up")
+    append_row(work, {"execution_id": "E-unapproved"})
+
+    second = ledger_commit._commit_pending_ledger_rows(context, 2)
+
+    assert second is not None and not second.pushed
+    assert _origin_tip(origin) == first.sha
+
+
+def test_unapproved_commit_stacked_on_approved_base_is_refused(tmp_path, tmp_path_factory):
+    origin, work = flow_worktree_copy(tmp_path_factory, tmp_path)
+    before = _origin_tip(origin)
+    (work / "src" / "app.py").write_text("x = 2\n", encoding="utf-8")
+    _git(work, "commit", "-q", "-am", "fix(review): approved base")
+    approved_sha = _git(work, "rev-parse", "HEAD")
+    (work / "src" / "app.py").write_text("x = 3\n", encoding="utf-8")
+    _git(work, "commit", "-q", "-am", "unapproved extra commit")
+    context = _context(work)
+    ledger_commit._approve_unpushed_head(context, EXEC_TARGET, approved_sha)
+    append_row(work, {"execution_id": "E-stacked"})
+
+    commit = ledger_commit._commit_pending_ledger_rows(context, 1)
+
+    assert commit is not None and not commit.pushed
+    assert _origin_tip(origin) == before
+
+
+def test_approved_unpushed_head_flushes_even_without_pending_ledger_rows(tmp_path, tmp_path_factory):
+    origin, work = flow_worktree_copy(tmp_path_factory, tmp_path)
+    (work / "src" / "app.py").write_text("x = 2\n", encoding="utf-8")
+    _git(work, "commit", "-q", "-am", "fix(review): approved without rows")
+    fix_sha = _git(work, "rev-parse", "HEAD")
+    context = _context(work)
+    ledger_commit._approve_unpushed_head(context, EXEC_TARGET, fix_sha)
+
+    result = ledger_commit._commit_pending_ledger_rows(context, 1, push=True)
+
+    assert result is None
+    assert _origin_tip(origin) == fix_sha
+    assert ledger_commit._approved_unpushed_head_for(context, EXEC_TARGET) == ""

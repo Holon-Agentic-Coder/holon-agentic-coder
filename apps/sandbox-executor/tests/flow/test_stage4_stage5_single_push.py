@@ -12,12 +12,14 @@ from sandbox_executor.flow.calibrate_sync import prepare_calibrated_branch, publ
 from sandbox_executor.flow.context import FlowStage, StageResult, StageStatus
 from sandbox_executor.flow.review import ledger_commit
 from sandbox_executor.flow.review.cli import run_review_loop_cli
-from sandbox_executor.flow.review.conflict_gate import _stage5_conflict_gate
+from sandbox_executor.flow.review.conflict_gate import _gate_conflicting_head, _GateMerge, _stage5_conflict_gate
 from sandbox_executor.flow.review.merged_head_gate import MergedHeadSeams
+from sandbox_executor.flow.review.resolver import _push_resolver_head
 from sandbox_executor.flow.review_restart import _execution_head
 from sandbox_executor.flow.stages.calibrate import run_calibrate_stage
 from sandbox_executor.flow.stages.review import run_review_stage
 from sandbox_executor.ref_names import calibration_branch
+from sandbox_executor.review_target import ReviewTarget
 
 from tests.flow.helpers import _git
 from tests.review_flow_repo import append_row, flow_worktree_copy
@@ -244,3 +246,84 @@ def test_the_standalone_review_command_pushes_the_deferred_rows(flow, monkeypatc
 
     assert flow.pushes() == [flow.local_tip()]
     assert flow.origin_tip() == flow.local_tip() != flow.approved
+
+
+def test_batched_resolver_fix_and_iteration_ledger_rows_push_once(flow):
+    context = flow.context()
+    ledger_commit._set_batch_push_enabled(context, True)
+    target = ReviewTarget(raw=EXEC_TARGET, head_branch=EXEC_TARGET, head_sha=flow.approved)
+    (flow.work / "src" / "app.py").write_text("x = 2\n", encoding="utf-8")
+    _git(flow.work, "commit", "-q", "-am", "fix(review): address finding")
+    fix_sha = flow.local_tip()
+
+    pushed, err = _push_resolver_head(context, target, fix_sha, None)
+
+    assert pushed is True and err is None
+    assert flow.pushes() == []
+    assert flow.origin_tip() == flow.approved
+
+    append_row(flow.work, {"execution_id": "E-iter-1"})
+    commit = ledger_commit._commit_pending_ledger_rows(context, 1)
+
+    assert commit is not None and commit.pushed
+    assert flow.pushes() == [flow.local_tip()]
+    assert flow.origin_tip() == flow.local_tip()
+    subjects = _git(flow.origin, "log", "--reverse", "--format=%s", f"{flow.approved}..refs/heads/{EXEC_TARGET}")
+    assert subjects.splitlines() == [
+        "fix(review): address finding",
+        "chore(review): record review ledger rows (iteration 1)",
+    ]
+
+
+def test_batched_conflict_gate_merge_and_ledger_rows_push_once(flow):
+    _git(flow.work, "checkout", "-q", "main")
+    (flow.work / "docs_note.md").write_text("target update\n", encoding="utf-8")
+    _git(flow.work, "add", "docs_note.md")
+    _git(flow.work, "commit", "-q", "-m", "docs: advance main")
+    _git(flow.work, "push", "-q", "origin", "main")
+    _git(flow.work, "checkout", "-q", EXEC_TARGET)
+    context = flow.context()
+    ledger_commit._set_batch_push_enabled(context, True)
+    append_row(flow.work, {"execution_id": "E-before-merge"})
+
+    gate = _gate_conflicting_head(context, EXEC_TARGET, "main", CONFLICTING, _GateMerge("", iteration=1))
+
+    assert gate.merged is True
+    assert flow.pushes() == [flow.local_tip()]
+    assert flow.origin_tip() == flow.local_tip()
+    subjects = _git(
+        flow.origin, "log", "--first-parent", "--reverse", "--format=%s", f"{flow.approved}..refs/heads/{EXEC_TARGET}"
+    ).splitlines()
+    assert subjects[0] == "chore(review): record review ledger rows (before conflict merge)"
+    assert len(subjects) == 2 and "merge" in subjects[1].lower()
+
+
+def test_rejected_resolver_commit_is_dropped_and_never_pushed_in_batch_mode(flow, monkeypatch):
+    context = flow.context()
+    ledger_commit._set_batch_push_enabled(context, True)
+    target = ReviewTarget(raw=EXEC_TARGET, head_branch=EXEC_TARGET, head_sha=flow.approved)
+    append_row(flow.work, {"execution_id": "E-iter-uncommitted"})
+    (flow.work / "src" / "app.py").write_text("x = 99\n", encoding="utf-8")
+    (flow.work / "src" / "out_of_scope.py").write_text("bad = True\n", encoding="utf-8")
+    _git(flow.work, "add", "src/app.py", "src/out_of_scope.py")
+    _git(flow.work, "commit", "-q", "-m", "fix(review): out of scope")
+    bad_sha = flow.local_tip()
+    monkeypatch.setattr(
+        "sandbox_executor.flow.review.resolver._resolver_touch_set_refusal",
+        lambda *_a, **_kw: "src/out_of_scope.py is outside touch set",
+    )
+
+    pushed, err = _push_resolver_head(context, target, bad_sha, None)
+
+    assert pushed is False and err is not None
+    assert flow.local_tip() == flow.approved
+    assert not (flow.work / "src" / "out_of_scope.py").exists()
+    assert flow.pushes() == []
+
+    commit = ledger_commit._commit_pending_ledger_rows(context, 1)
+
+    assert commit is not None and commit.pushed
+    assert flow.pushes() == [commit.sha]
+    assert flow.origin_tip() == commit.sha
+    changed = _git(flow.origin, "diff-tree", "--no-commit-id", "--name-only", "-r", commit.sha).splitlines()
+    assert changed == ["holon-knowledge/ledger/executions.jsonl"]

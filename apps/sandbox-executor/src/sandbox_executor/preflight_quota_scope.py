@@ -21,6 +21,10 @@ _EXPLICIT_MODEL_LIMIT_RE = re.compile(
     re.IGNORECASE,
 )
 _SWITCH_MODEL_HINT_RE = re.compile(r"switch\s+to\s+(?:another|a\s+different)\s+model", re.IGNORECASE)
+_EXPLICIT_ACCOUNT_QUOTA_RE = re.compile(
+    r"credit\s+balance\s+is\s+too\s+low|individual\s+quota\s+reached",
+    re.IGNORECASE,
+)
 
 
 def classify_quota_scope(output: str) -> QuotaScope:
@@ -34,3 +38,10 @@ def classify_quota_scope(output: str) -> QuotaScope:
     if _SWITCH_MODEL_HINT_RE.search(text):
         return QuotaScope.MODEL
     return QuotaScope.PROVIDER
+
+
+def is_account_wide_quota(output: str) -> bool:
+    text = output or ""
+    if _EXPLICIT_MODEL_LIMIT_RE.search(text):
+        return False
+    return bool(_ACCOUNT_WIDE_LIMIT_RE.search(text) or _EXPLICIT_ACCOUNT_QUOTA_RE.search(text))

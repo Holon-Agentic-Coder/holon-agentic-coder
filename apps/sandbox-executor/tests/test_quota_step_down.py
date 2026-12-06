@@ -7,10 +7,12 @@ from pathlib import Path
 import pytest
 from sandbox_executor import quota_step_down
 from sandbox_executor.preflight_cooldown import model_marker_path, read_active_model_cooldown, record_model_cooldown
-from sandbox_executor.quota_park import ExhaustedRunner, QuotaStop
+from sandbox_executor.quota_park import ExhaustedRunner, QuotaStop, read_quota_stop
 from sandbox_executor.quota_step_down import execution_step_down, step_down_for_quota
+from sandbox_executor.review_failure import classify_failure, describe
 from sandbox_executor.runners import antigravity as antigravity_runner
 from sandbox_executor.runners.spec import ModelCapability
+from sandbox_executor.turns import TurnResult
 
 NOW = datetime(2026, 12, 1, 4, 13, 0, tzinfo=UTC)
 RESET = datetime(2026, 12, 1, 5, 58, tzinfo=UTC)
@@ -221,3 +223,41 @@ def test_per_model_antigravity_quota_still_steps_down() -> None:
     context = _Context("antigravity-agent", "gemini-4-neon")
     assert _step_down(context) is not None
     assert context.model == "gemini-4-carbon"
+
+
+@pytest.mark.parametrize(
+    "stderr",
+    [
+        "You've hit your org's monthly spend limit. Resets Dec 7, 7pm (UTC)",
+        "Your credit balance is too low to access the Anthropic API",
+    ],
+)
+def test_classified_account_wide_quota_halts_without_stepping_down(stderr: str) -> None:
+    now = datetime(2026, 12, 6, 21, 0, tzinfo=UTC)
+    failure = classify_failure(TurnResult(returncode=1, stdout="", stderr=stderr), now)
+    summary = f"Plan execution failed with exit code 1 ({describe(failure)})"
+    row = {"summary": summary, "agent": "claude-agent", "model": "claude-opus-5-5"}
+    context = _Context("claude-agent", "claude-opus-5-5")
+
+    assert execution_step_down(context, row) is None
+    stop = read_quota_stop(summary)
+    assert stop is not None and stop.account_wide is True
+    assert step_down_for_quota(context, ExhaustedRunner("claude-agent", "claude-opus-5-5"), stop, now=now) is None
+    assert context.model == "claude-opus-5-5"
+    assert context.lines == []
+    assert read_active_model_cooldown("claude-agent", "claude-opus-5-5", now=now.timestamp()) is None
+
+
+def test_classified_generic_rate_limit_still_steps_down() -> None:
+    now = datetime(2026, 12, 6, 21, 0, tzinfo=UTC)
+    failure = classify_failure(TurnResult(returncode=1, stdout="", stderr="API Error: 429 rate limit reached"), now)
+    row = {
+        "summary": f"Plan execution failed with exit code 1 ({describe(failure)})",
+        "agent": "claude-agent",
+        "model": "claude-opus-5-5",
+    }
+    context = _Context("claude-agent", "claude-opus-5-5")
+
+    record = execution_step_down(context, row)
+    assert record is not None
+    assert context.model == "claude-sonnet-4-6"

@@ -256,18 +256,23 @@ def _advance_convergence_streak(state: _ReviewLoopState, to_resolve: Sequence[ca
     return False
 
 
-def _apply_resolver_outcome(
-    state: _ReviewLoopState,
-    resolver_outcome: Any,
-    to_resolve: Sequence[carried_findings.FindingRow],
-    current_sha: str,
-) -> _ResolverTransition:
+def _partition_dispositions(state: _ReviewLoopState, resolver_outcome: Any) -> tuple[list[Any], list[Any]]:
     sig = carried_findings.finding_signature
     rejected_now = [d for d in resolver_outcome.dispositions if d.disposition == "rejected"]
     applied_now = [d for d in resolver_outcome.dispositions if d.disposition == "applied"]
     state.open_dispositions.update(
         (sig(d.severity, d.path, d.line, d.summary), d) for d in resolver_outcome.dispositions if d.disposition == OPEN
     )
+    return rejected_now, applied_now
+
+
+def _apply_resolver_outcome(
+    state: _ReviewLoopState,
+    resolver_outcome: Any,
+    to_resolve: Sequence[carried_findings.FindingRow],
+    current_sha: str,
+) -> _ResolverTransition:
+    rejected_now, applied_now = _partition_dispositions(state, resolver_outcome)
     head_changed, to_record = bool(resolver_outcome.pushed), ()
     if applied_now or (head_changed and state.pending_dispositions):
         if head_changed or state.iteration >= state.last_label:

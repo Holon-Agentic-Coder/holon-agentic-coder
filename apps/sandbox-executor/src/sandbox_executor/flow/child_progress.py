@@ -184,6 +184,7 @@ def check_child_plan_base_ci(
         entry["status"] = HELD
         entry["hold_reason"] = verdict.message()
         return f"held on base CI: {verdict.message()}"
+    entry["status"] = FAILED
     entry.pop("hold_reason", None)
     return f"blocked on unreadable base CI: {verdict.message()}"
 

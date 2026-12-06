@@ -889,3 +889,26 @@ def test_repair_child_fails_closed_on_unreadable_plan_branch_ci(tmp_path: Path) 
     assert second["status"] == "failed"
     assert second["base_ci"]["verdict"] == "unreadable"
     assert "hold_reason" not in second
+
+
+def test_resumed_held_repair_child_transitions_from_held_to_failed_on_unreadable_ci(tmp_path: Path) -> None:
+    plan_branch = "I-1-parent/P-2-a-m/_"
+    payload = _two_child_resume_payload(plan_branch)
+    payload["children_progress"][1]["status"] = HELD
+    payload["children_progress"][1]["hold_reason"] = "base CI failed"
+    dispatched: list[FlowContext] = []
+
+    def stub_child(child_ctx: FlowContext, _from_stage: FlowStage | None) -> dict[str, StageResult]:
+        dispatched.append(child_ctx)
+        return TestChildLoopWithStubbedPipelines._READY
+
+    res = _resume_with_fake_base(
+        tmp_path, {"slug": "parent", "repairs_base": True}, payload, FakeBase([None]), stub_child
+    )
+
+    assert res.status == StageStatus.FAILED
+    assert dispatched == []
+    second = res.payload["children_progress"][1]
+    assert second["status"] == "failed"
+    assert second["base_ci"]["verdict"] == "unreadable"
+    assert "hold_reason" not in second

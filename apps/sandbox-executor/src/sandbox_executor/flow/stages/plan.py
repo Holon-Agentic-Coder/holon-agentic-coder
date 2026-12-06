@@ -178,6 +178,13 @@ class PlanStage:
         return self.check_touch_set()
 
     def check_touch_set(self) -> StageResult | None:
+        if missing_reason := plan_scope_guard._missing_touch_set_reason(self.plan_content, self.plan_row):
+            return self.fail(
+                plan_scope_guard._missing_touch_set_failure_message(self.plan_branch, missing_reason),
+                plan_branch=self.plan_branch,
+                plan_file=self.plan_file,
+                failure_reason=plan_scope_guard.PLAN_TOUCH_SET_MISSING,
+            )
         if malformed := plan_scope_guard._malformed_touch_set_bullets(self.plan_content):
             return self.fail_malformed_touch_set(malformed, [])
         out_of_scope = plan_scope_guard._out_of_scope_touch_set_paths(

@@ -8,11 +8,15 @@ import sandbox_executor.flow.admission as admission
 from sandbox_executor.flow import PipelineEngine, StageStatus, run_intent_stage, run_plan_stage
 from sandbox_executor.flow.stages.plan_scope_guard import (
     PLAN_SCOPE_VIOLATION,
+    PLAN_TOUCH_SET_MISSING,
     _is_provenance_path,
+    _missing_touch_set_failure_message,
+    _missing_touch_set_reason,
     _out_of_scope_touch_set_paths,
     _plan_scope_failure_message,
 )
 from sandbox_executor.intent_assumption_rules import default_assumptions_fields
+from sandbox_executor.touch_set import parse_touch_set_section
 
 from tests.flow.helpers import FakeRoleAgents, _dispatch_context
 
@@ -24,23 +28,38 @@ class ScopedPlanRoleAgents(FakeRoleAgents):
         origin: Path,
         plan_extra_markdown: str = "",
         plan_row_extra: dict[str, Any] | None = None,
+        omit_touch_set: bool = False,
     ):
         super().__init__(root, origin)
         self.plan_extra_markdown = plan_extra_markdown
         self.plan_row_extra = plan_row_extra or {}
+        self.omit_touch_set = omit_touch_set
+
+    def _plan_markdown(self, base_content: str) -> str:
+        content = base_content
+        if self.omit_touch_set or "## touch set" in self.plan_extra_markdown.lower():
+            content = content.replace("\n## Touch Set\n\n- `src/app.py`\n", "\n")
+        if self.plan_extra_markdown:
+            content = content + "\n" + self.plan_extra_markdown
+        return content
 
     def _plan(self, work: Path, args: list[str], kwargs: dict[str, Any]) -> int:
         exit_code = super()._plan(work, args, kwargs)
-        if not self.plan_extra_markdown:
+        if not self.plan_extra_markdown and not self.omit_touch_set:
             return exit_code
         plan_files = sorted((work / "plans").glob("P-*.md"))
         plan_path = plan_files[-1]
-        plan_path.write_text(plan_path.read_text(encoding="utf-8") + "\n" + self.plan_extra_markdown, encoding="utf-8")
-        self._commit(work, "plan: add touch set section")
+        plan_path.write_text(self._plan_markdown(plan_path.read_text(encoding="utf-8")), encoding="utf-8")
+        self._commit(work, "plan: update touch set section")
         return exit_code
 
     def _recorded(self, work: Path, row: dict[str, Any], plan_content: str) -> dict[str, Any]:
-        return {**super()._recorded(work, row, plan_content), **self.plan_row_extra}
+        final_content = self._plan_markdown(plan_content)
+        updated = super()._recorded(work, row, final_content)
+        if self.omit_touch_set or self.plan_extra_markdown:
+            parsed = parse_touch_set_section(final_content)
+            updated["touch_set"] = parsed.to_row() if parsed is not None else None
+        return {**updated, **self.plan_row_extra}
 
 
 def _plan_with_touch_set(*paths: str, extra_section: str = "") -> str:
@@ -240,3 +259,79 @@ def test_run_plan_stage_fails_when_plan_row_touch_set_exceeds_intent_scope(flow_
     assert result.payload["failure_reason"] == PLAN_SCOPE_VIOLATION
     assert result.payload["out_of_scope_touch_set"] == ["src/rogue.py"]
     assert ctx.plan_branch is None
+
+
+def test_missing_touch_set_reason_detects_missing_and_fenced_only_sections():
+    assert _missing_touch_set_reason("# Partial salvaged plan\n") is not None
+    fenced_only = "# Plan\n\n```markdown\n## Touch Set\n\n- `src/app.py`\n```\n"
+    assert _missing_touch_set_reason(fenced_only) is not None
+
+
+def test_missing_touch_set_reason_detects_null_plan_row_and_allows_empty_or_none_touch_set():
+    valid_plan = _plan_with_touch_set("src/app.py")
+    assert _missing_touch_set_reason(valid_plan, {"plan_id": "P-1", "touch_set": None}) is not None
+    assert _missing_touch_set_reason(valid_plan, {"plan_id": "P-1"}) is not None
+    assert _missing_touch_set_reason(valid_plan, {}) is None
+    none_plan = "# Plan\n\n## Touch Set\n\n- none\n"
+    assert _missing_touch_set_reason(none_plan, {"plan_id": "P-1", "touch_set": []}) is None
+
+
+def test_missing_touch_set_failure_message_names_branch_reason_and_none_guidance():
+    msg = _missing_touch_set_failure_message("I-1/P-1/_", "lacks a '## Touch Set' section in plan markdown")
+    assert "I-1/P-1/_" in msg
+    assert "## Touch Set" in msg
+    assert "- none" in msg
+
+
+def test_pipeline_fails_closed_at_stage2_before_stage3_on_missing_touch_set(
+    flow_repos,
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    host, origin = flow_repos
+    agents = ScopedPlanRoleAgents(tmp_path, origin, omit_touch_set=True)
+    ctx = _dispatch_context(
+        host,
+        agents,
+        intent_data={
+            **default_assumptions_fields(),
+            "slug": "missing-touch-set-fail",
+            "goal": "Update app only",
+            "scope": ["src/app.py"],
+            "labels": ["flow"],
+        },
+    )
+    admission_calls: list[tuple[object, ...]] = []
+    monkeypatch.setattr(admission, "check_admission", lambda *args, **_kwargs: admission_calls.append(args))
+    results = PipelineEngine(ctx).run()
+
+    plan_result = results["plan"]
+    assert plan_result.status == StageStatus.FAILED
+    assert plan_result.payload["failure_reason"] == PLAN_TOUCH_SET_MISSING
+    assert ctx.plan_branch is None
+    assert "execute" not in results
+    assert agents.roles() == ["intent-creator", "planner"]
+    assert admission_calls == []
+
+
+def test_run_plan_stage_fails_closed_when_plan_row_touch_set_is_null(flow_repos, tmp_path):
+    host, origin = flow_repos
+    agents = ScopedPlanRoleAgents(tmp_path, origin, plan_row_extra={"touch_set": None})
+    ctx = _dispatch_context(host, agents)
+    assert run_intent_stage(ctx).status == StageStatus.SUCCESS
+    result = run_plan_stage(ctx)
+
+    assert result.status == StageStatus.FAILED
+    assert result.payload["failure_reason"] == PLAN_TOUCH_SET_MISSING
+    assert ctx.plan_branch is None
+
+
+def test_run_plan_stage_passes_with_explicit_none_touch_set(flow_repos, tmp_path):
+    host, origin = flow_repos
+    agents = ScopedPlanRoleAgents(tmp_path, origin, plan_extra_markdown="## Touch Set\n\n- none\n")
+    ctx = _dispatch_context(host, agents)
+    assert run_intent_stage(ctx).status == StageStatus.SUCCESS
+    result = run_plan_stage(ctx)
+
+    assert result.status == StageStatus.SUCCESS, result.error
+    assert ctx.plan_branch is not None

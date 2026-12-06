@@ -16,6 +16,7 @@ _TOKEN_KEY_GROUPS = (
         "cached_content_token_count",
     ),
     ("total_tokens", "totalTokenCount", "total_token_count"),
+    ("cache_write_tokens", "cache_creation_input_tokens"),
 )
 _USAGE_CONTAINER_KEYS = ("usage", "token_usage", "usageMetadata", "usage_metadata")
 _TOKEN_KV_PATTERN = re.compile(r"\b(" + "|".join(k for g in _TOKEN_KEY_GROUPS for k in g) + r")\s*[:=]\s*([^\s,;}\]]+)")
@@ -54,6 +55,7 @@ class TokenUsage:
     output_tokens: int | None = None
     cached_tokens: int | None = None
     total_tokens: int | None = None
+    cache_write_tokens: int | None = None
 
 
 @dataclass(frozen=True)
@@ -128,6 +130,7 @@ def aggregate_token_usage(usages: Iterable[TokenUsage | None]) -> TokenUsage | N
         _sum_optional_ints(usage.output_tokens for usage in present),
         _sum_optional_ints(usage.cached_tokens for usage in present),
         _sum_optional_ints(usage.total_tokens for usage in present),
+        _sum_optional_ints(usage.cache_write_tokens for usage in present),
     )
     return TokenUsage(*fields) if any(value is not None for value in fields) else None
 

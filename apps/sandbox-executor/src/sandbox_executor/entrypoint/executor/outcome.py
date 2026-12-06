@@ -211,6 +211,7 @@ def _token_usage_fields(usage: TokenUsage | None) -> dict[str, int]:
         ("input_tokens", usage.input_tokens),
         ("output_tokens", usage.output_tokens),
         ("cached_tokens", usage.cached_tokens),
+        ("cache_write_tokens", usage.cache_write_tokens),
         ("tokens", usage.total_tokens),
     )
     return {key: value for key, value in pairs if value is not None}

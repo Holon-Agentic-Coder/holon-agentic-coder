@@ -552,6 +552,13 @@ class PiAgentRunner(StandardAgentRunner):
         )
 
 
+def _with_json_output(cmd: list[str]) -> list[str]:
+    if "-p" not in cmd or "--output-format" in cmd:
+        return cmd
+    print_flag = cmd.index("-p")
+    return [*cmd[:print_flag], "--output-format", "json", *cmd[print_flag:]]
+
+
 class ClaudeAgentRunner(StandardAgentRunner):
     uses_stdin: bool = True
 
@@ -583,11 +590,12 @@ class ClaudeAgentRunner(StandardAgentRunner):
         intent_file: str | None = None,
         full_prompt: str = "",
     ) -> list[str]:
-        return self._with_private_settings(super().build_cmd(model_name, prompt_file, intent_file, full_prompt))
+        cmd = super().build_cmd(model_name, prompt_file, intent_file, full_prompt)
+        return _with_json_output(self._with_private_settings(cmd))
 
     def build_command(self, prompt: str, model_name: str) -> list[str]:
         cmd = self.compose_cmd(model_name, prompt)
-        return self._with_private_settings(cmd) if os.getenv("HOLON_AGENT_SETTINGS") else cmd
+        return _with_json_output(self._with_private_settings(cmd) if os.getenv("HOLON_AGENT_SETTINGS") else cmd)
 
     def _with_private_settings(self, cmd: list[str]) -> list[str]:
         default_env = {CLAUDE_EXPERIMENTAL_CODE_MODE_ENV: "1"} if claude_code_mode_enabled() else None

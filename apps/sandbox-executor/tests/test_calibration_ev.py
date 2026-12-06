@@ -9,7 +9,7 @@ from typing import Any
 
 import pytest
 from sandbox_executor.calibration import PredictedMetrics, parse_actual_metrics
-from sandbox_executor.calibration_ev import evaluate_dual_ev_outcomes
+from sandbox_executor.calibration_ev import evaluate_dual_ev_outcomes, format_dual_ev_derivation_lines
 from sandbox_executor.calibration_outcome import (
     is_converged_record,
     latest_summary_row,
@@ -181,3 +181,20 @@ class TestConvergedRecords:
         assert is_converged_record({"status": "decomposed", "integrated": True})
         assert not is_converged_record({"status": "failed"})
         assert not is_converged_record({"status": "sync_conflict"})
+
+
+def _ev_pred_line(ev: float) -> str:
+    pred = PredictedMetrics(p_success=0.9, entropy=2.0, impact=40.0, cost=5.0, learning_value=2.0, ev=ev).to_dict()
+    assert "ev_bias_correction" not in pred
+    return format_dual_ev_derivation_lines(pred, {}, {}, 0.3, 0.5)[0]
+
+
+def test_ev_pred_line_matching_formula_keeps_the_plain_derivation() -> None:
+    assert _ev_pred_line(31.4) == (
+        "  $$EV_{\\text{pred}} = 0.90 \\times 40.0 + 0.5 \\times 2.0 - 0.3 \\times 2.00 - 5.00 = 31.40$$"
+    )
+
+
+def test_ev_pred_line_differing_from_formula_shows_signed_correction() -> None:
+    assert _ev_pred_line(30.9).endswith("- 5.00 - 0.50 = 30.90$$")
+    assert _ev_pred_line(32.4).endswith("- 5.00 + 1.00 = 32.40$$")

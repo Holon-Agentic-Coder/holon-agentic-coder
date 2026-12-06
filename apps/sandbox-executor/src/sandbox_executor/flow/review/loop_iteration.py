@@ -24,7 +24,11 @@ from sandbox_executor.flow.review.ensemble import (
     _resolve_reviewed_target,
     _semantic_pr_text,
 )
-from sandbox_executor.flow.review.ledger_commit import _advance_past_ledger_commit, _commit_pending_ledger_rows
+from sandbox_executor.flow.review.ledger_commit import (
+    _advance_past_ledger_commit,
+    _commit_pending_ledger_rows,
+    _set_batch_push_enabled,
+)
 from sandbox_executor.flow.review.loop_resolver_step import _run_resolver_step
 from sandbox_executor.flow.review.loop_runtime import _build_iteration_action_record, _LoopRuntime
 from sandbox_executor.flow.review.loop_state import _ReviewLoopState
@@ -85,6 +89,7 @@ def _run_carried_pre_pass(rt: _LoopRuntime, state: _ReviewLoopState) -> None:
         state.carried_rows and rt.resolver_enabled and state.resolved_target is not None and not rt.effective_dry_run
     ):
         return
+    _set_batch_push_enabled(rt.context, True)
     carried_pass = CarriedPass(
         rt.context, state.resolved_target, max(1, state.first_label - 1), rt.run_resolver_fn, rt.recorder
     )
@@ -255,6 +260,8 @@ def _record_iteration_ledger(
 
 
 def _run_iteration_loop(rt: _LoopRuntime, state: _ReviewLoopState) -> None:
+    if not rt.effective_dry_run:
+        _set_batch_push_enabled(rt.context, True)
     if state.pr_refusal_error:
         rt.context.log("[Review Loop] Halting review loop without consensus: the empty-diff guard refused the PR.")
     while not state.halted_before_loop and state.iteration < state.last_label:

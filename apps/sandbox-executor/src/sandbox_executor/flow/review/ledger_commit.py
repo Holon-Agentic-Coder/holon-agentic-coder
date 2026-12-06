@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import logging
 import os
@@ -107,6 +108,31 @@ def _commit_ledger_rows(
 
 def _is_ancestor(repo_dir: str, ancestor: str, descendant: str) -> bool:
     return run_git(["merge-base", "--is-ancestor", ancestor, descendant], cwd=repo_dir, check=False).returncode == 0
+
+
+def _reset_rejected_resolver_head(context: FlowContext, branch: str | None, base_sha: str) -> None:
+    _clear_approved_unpushed_head(context)
+    repo_dir = context.target_worktree
+    if not branch or not base_sha or _checked_out_branch(repo_dir) != branch:
+        return
+    verified_base = _verified_rev(repo_dir, base_sha)
+    current = _verified_rev(repo_dir, "HEAD")
+    if not verified_base or not current or current == verified_base:
+        return
+    diff = run_git(["diff", "--no-renames", "--name-status", f"{verified_base}..HEAD"], cwd=repo_dir, check=False)
+    run_git(["reset", "--mixed", "-q", verified_base], cwd=repo_dir, check=False)
+    restore_paths: list[str] = []
+    for line in (diff.stdout or "").splitlines():
+        parts = line.split("\t", 1)
+        if len(parts) != 2 or is_ledger_commit_path(parts[1]):
+            continue
+        if parts[0].startswith("A"):
+            with contextlib.suppress(OSError):
+                os.remove(os.path.join(repo_dir, parts[1]))
+        else:
+            restore_paths.append(parts[1])
+    if restore_paths:
+        run_git(["checkout", verified_base, "--", *restore_paths], cwd=repo_dir, check=False)
 
 
 def _validate_approved_head(repo_dir: str, branch: str, base_sha: str, head_sha: str) -> str | None:

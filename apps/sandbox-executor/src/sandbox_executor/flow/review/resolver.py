@@ -15,6 +15,7 @@ from sandbox_executor.agent_defaults import FALLBACK_AGENT
 from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.dispatch import _dispatch_role
 from sandbox_executor.flow.host_remote import push_commit, remote_error
+from sandbox_executor.flow.review import ledger_commit
 from sandbox_executor.flow.review.adjudication import (
     _lookup_introducing_action_id as _lookup_introducing_action_id,
 )
@@ -56,20 +57,46 @@ def _resolver_touch_set_refusal(context: FlowContext, base_sha: str, head_sha: s
     return _resolver_commit_touch_set_refusal(context, base_sha, head_sha)
 
 
+def _reject_resolver_push(
+    context: FlowContext, target: ReviewTarget, batched: bool, reason: str
+) -> tuple[bool, str]:
+    if batched:
+        ledger_commit._reset_rejected_resolver_head(context, target.head_branch, target.head_sha)
+    return False, f"Resolver push failed: {reason}"
+
+
+def _approve_batched_resolver_head(
+    context: FlowContext, target: ReviewTarget, head_sha: str, hook: PushHook | None
+) -> tuple[bool, str | None]:
+    branch = target.head_branch or ""
+    validation_error = ledger_commit._validate_approved_head(context.target_worktree, branch, target.head_sha, head_sha)
+    if validation_error:
+        return _reject_resolver_push(context, target, True, validation_error)
+    if hook:
+        hook(target.head_sha)
+    ledger_commit._approve_unpushed_head(context, branch, head_sha)
+    return True, None
+
+
 def _push_resolver_head(
     context: FlowContext, target: ReviewTarget, head_sha: str, container_error: str | None, hook: PushHook | None = None
 ) -> tuple[bool, str | None]:
     if container_error or not head_sha or head_sha == target.head_sha:
         return False, None
+    batched = ledger_commit._batch_push_enabled(context)
     touch_refusal = _resolver_touch_set_refusal(context, target.head_sha, head_sha)
     if touch_refusal:
-        return False, f"Resolver push failed: {touch_refusal}"
+        return _reject_resolver_push(context, target, batched, touch_refusal)
     if context.skip_push or not target.head_branch:
         return False, None
     refusal = budget_push_refusal(context.target_worktree, target.head_sha, head_sha, context.intent_data)
-    if hook and not refusal:
+    if refusal:
+        return _reject_resolver_push(context, target, batched, refusal)
+    if batched:
+        return _approve_batched_resolver_head(context, target, head_sha, hook)
+    if hook:
         hook(target.head_sha)
-    error = refusal or remote_error(push_commit, context.target_worktree, head_sha, target.head_branch)
+    error = remote_error(push_commit, context.target_worktree, head_sha, target.head_branch)
     return error is None, None if error is None else f"Resolver push failed: {error}"
 
 
@@ -148,6 +175,8 @@ def _dispatch_review_resolver(
 
         # why: fail closed: a non-zero exit, or a file still holding the input payload, is a failed pass.
         parsed = read_container_resolver_result(data, exit_code, target.head_sha)
+        if parsed.error and ledger_commit._batch_push_enabled(context):
+            ledger_commit._reset_rejected_resolver_head(context, target.head_branch, target.head_sha)
         pushed, push_error = _push_resolver_head(context, target, parsed.head_sha, parsed.error, hook)
         err = parsed.error or push_error
         # why: a failed pass carries no dispositions, so its findings stay open and no adjudication row is written.
@@ -257,6 +286,8 @@ def _enforce_resolver_touch_set(
     refusal = _resolver_touch_set_refusal(context, target.head_sha, outcome.head_sha)
     if not refusal:
         return outcome
+    if ledger_commit._batch_push_enabled(context):
+        ledger_commit._reset_rejected_resolver_head(context, target.head_branch, target.head_sha)
     return dataclasses.replace(outcome, pushed=False, dispositions=(), error=f"Resolver push failed: {refusal}")
 
 

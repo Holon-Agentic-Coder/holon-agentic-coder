@@ -153,9 +153,7 @@ def _zone_or_utc(zone: str | None) -> tzinfo:
         return UTC
 
 
-def _dated_clock_target(
-    local_now: datetime, month_name: str, day_text: str, hour: int, minute: int
-) -> datetime | None:
+def _dated_clock_target(local_now: datetime, month_name: str, day_text: str, hour: int, minute: int) -> datetime | None:
     month = _MONTH_NUMBERS.get(month_name[:3].lower())
     if month is None:
         return None

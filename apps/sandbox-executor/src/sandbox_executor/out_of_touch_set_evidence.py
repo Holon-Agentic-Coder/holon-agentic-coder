@@ -7,12 +7,15 @@ from typing import Any, Literal
 
 from sandbox_executor.intent_payload_rules import scope_path
 from sandbox_executor.resolver_evidence import OPEN
-from sandbox_executor.review_report_dispositions import FindingDisposition
+from sandbox_executor.review_report_dispositions import (
+    OUT_OF_TOUCH_SET_MARKER,
+    OUT_OF_TOUCH_SET_MARKER_RE,
+    FindingDisposition,
+)
 from sandbox_executor.touch_set import TouchSet, TouchSetEntry, entry_matches, normalise_touch_path
 
-OUT_OF_TOUCH_SET_MARKER = "requires out-of-touch-set edit:"
 CORRECTION_RECORDED_BY = "stage4-review-loop"
-_MARKER_LINE_RE = re.compile(re.escape(OUT_OF_TOUCH_SET_MARKER) + r"(?P<named>[^\n]*)", re.IGNORECASE)
+_MARKER_LINE_RE = OUT_OF_TOUCH_SET_MARKER_RE
 _TOKEN_SEPARATOR_RE = re.compile(r"[,;\s]+")
 _TOKEN_WRAPPERS = "`'\"()[]<>{}"
 _TOKEN_TRAILERS = ".,;:"

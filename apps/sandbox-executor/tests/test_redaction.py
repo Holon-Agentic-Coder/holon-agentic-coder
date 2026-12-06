@@ -535,7 +535,7 @@ def test_bare_key_single_quoted_prose_token_is_not_masked(line: str) -> None:
         ("key=sk-12345678", f"key={REDACTION_MARKER}"),
         ("key='init'", f"key='{REDACTION_MARKER}'"),
         ("key=val", f"key={REDACTION_MARKER}"),
-        ('"key": \'init\'', f'"key": \'{REDACTION_MARKER}\''),
+        ("\"key\": 'init'", f"\"key\": '{REDACTION_MARKER}'"),
         ("'key': 'init'", f"'key': '{REDACTION_MARKER}'"),
         ("KEY: 'init'", f"KEY: '{REDACTION_MARKER}'"),
         ('key: "init"', f'key: "{REDACTION_MARKER}"'),

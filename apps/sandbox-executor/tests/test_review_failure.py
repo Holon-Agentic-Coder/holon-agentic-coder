@@ -74,6 +74,24 @@ def test_reset_time_absent_or_unknown_zone() -> None:
     assert parse_reset_time("resets at 5pm (Nowhere/Land)", NOW) == NOW + timedelta(hours=7)
 
 
+DEC_NOW = datetime(2026, 12, 6, 21, 0, tzinfo=UTC)
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("resets Dec 7, 7pm (UTC)", datetime(2026, 12, 7, 19, 0, tzinfo=UTC)),
+        ("resets Dec 7 at 7:30pm (UTC)", datetime(2026, 12, 7, 19, 30, tzinfo=UTC)),
+        ("resets December 7, 19:00 (UTC)", datetime(2026, 12, 7, 19, 0, tzinfo=UTC)),
+        ("resets Jan 2, 7pm (UTC)", datetime(2027, 1, 2, 19, 0, tzinfo=UTC)),
+        ("resets Dec 7, 7pm (America/New_York)", datetime(2026, 12, 8, 0, 0, tzinfo=UTC)),
+        ("resets Feb 30, 7pm (UTC)", None),
+    ],
+)
+def test_dated_clock_reset_forms(text: str, expected: datetime | None) -> None:
+    assert parse_reset_time(text, DEC_NOW) == expected
+
+
 def test_describe_names_reset() -> None:
     failure = classify_failure(turn("usage limit reached, resets at 5pm"), NOW)
     assert describe(failure) == "quota (resets 2026-11-12T17:00Z)"
@@ -98,6 +116,29 @@ def test_rate_limit_quota_is_not_account_wide() -> None:
     failure = classify_failure(turn("API Error: 429 rate limit reached"), NOW)
     assert (failure.cause, failure.account_wide) == (FailureCause.QUOTA, False)
     assert describe(failure) == "quota"
+
+
+@pytest.mark.parametrize(
+    "stderr",
+    [
+        "You've hit your org's monthly spend limit",
+        "organization spending limit reached",
+        "credit balance is too low",
+        "individual quota reached (code 429)",
+    ],
+)
+def test_org_and_account_quota_messages_are_marked_account_wide(stderr: str) -> None:
+    failure = classify_failure(turn(stderr), DEC_NOW)
+    assert (failure.cause, failure.account_wide) == (FailureCause.QUOTA, True)
+    assert describe(failure).endswith(": account-wide")
+
+
+def test_org_spend_limit_with_dated_reset_describes_reset_and_account_wide() -> None:
+    failure = classify_failure(turn("You've hit your org's monthly spend limit. Resets Dec 7, 7pm (UTC)"), DEC_NOW)
+    assert failure.cause is FailureCause.QUOTA
+    assert failure.account_wide is True
+    assert failure.reset_at == datetime(2026, 12, 7, 19, 0, tzinfo=UTC)
+    assert describe(failure) == "quota (resets 2026-12-07T19:00Z): account-wide"
 
 
 def test_wait_is_bounded_by_ceiling() -> None:

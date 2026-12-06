@@ -26,7 +26,7 @@ from sandbox_executor.preflight_cooldown import (
     record_model_cooldown,
     sync_cooldown_for_result,
 )
-from sandbox_executor.preflight_quota_scope import QuotaScope, classify_quota_scope
+from sandbox_executor.preflight_quota_scope import QuotaScope, classify_quota_scope, is_account_wide_quota
 from sandbox_executor.preflight_result import PreflightResult
 
 
@@ -367,6 +367,24 @@ def _quota_exhausted(model: str, output: str) -> PreflightResult:
 )
 def test_classify_quota_scope_separates_model_limits_from_account_limits(output, expected):
     assert classify_quota_scope(output) is expected
+
+
+@pytest.mark.parametrize(
+    ("output", "expected"),
+    [
+        (ORG_SPEND_LIMITS[0], True),
+        (ORG_SPEND_LIMITS[1], True),
+        ("Your credit balance is too low to access the Anthropic API", True),
+        ("error: Individual quota reached", True),
+        ("Your account has reached the spend limit for this model", False),
+        ("Rate limit for this model exceeded", False),
+        (FABLE_MONTHLY_SPEND_LIMIT, False),
+        ("API Error: 429 rate limit reached", False),
+        ("", False),
+    ],
+)
+def test_is_account_wide_quota_separates_explicit_account_limits_from_model_and_generic_limits(output, expected):
+    assert is_account_wide_quota(output) is expected
 
 
 def test_model_spend_limit_blocks_only_that_model(isolated_cooldown_home):

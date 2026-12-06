@@ -12,7 +12,13 @@ from pathlib import Path
 
 import pytest
 
-from scripts.check_module_budgets import ALLOW_CHANGE_ENV, DEFAULT_CONFIG, describe_change, main
+from scripts.check_module_budgets import (
+    ALLOW_CHANGE_ENV,
+    DEFAULT_CONFIG,
+    TEST_MODULE_MAX_LINES,
+    describe_change,
+    main,
+)
 from tests.flow.helpers import _git
 
 PACKAGE = "apps/app/src/pkg"
@@ -263,3 +269,22 @@ def test_no_merge_base_skips_the_comparison_quietly(tmp_path: Path, capsys: pyte
     _track(tmp_path)
     assert main(["--root", str(tmp_path), "--config", str(config)]) == 0
     assert "::notice::" not in capsys.readouterr().out
+
+
+def test_a_test_module_at_the_limit_passes(tmp_path: Path, capsys: pytest.CaptureFixture[str]):
+    config = _repo(tmp_path)
+    _module(tmp_path, "apps/app/tests/test_ok.py", TEST_MODULE_MAX_LINES)
+    assert _run(tmp_path, config) == 0
+    assert "Module budgets passed: 2 modules (default 10, 1 overrides, 0 excluded)" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("module", ["apps/app/tests/test_big.py", "apps/app/tests/flow/test_big.py"])
+def test_a_test_module_over_the_limit_fails(tmp_path: Path, capsys: pytest.CaptureFixture[str], module: str):
+    config = _repo(tmp_path)
+    lines = TEST_MODULE_MAX_LINES + 1
+    _module(tmp_path, module, lines)
+    assert _run(tmp_path, config) == 1
+    errors = _lines(capsys, "::error::")
+    assert len(errors) == 1
+    assert f"{module}: {lines} lines" in errors[0]
+    assert str(TEST_MODULE_MAX_LINES) in errors[0]

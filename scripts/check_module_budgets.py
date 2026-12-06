@@ -27,12 +27,22 @@ except ImportError:  # why: run as a script file, only scripts/ itself is on sys
         run_git,
     )
 
-__all__ = ["ALLOW_CHANGE_ENV", "DEFAULT_CONFIG", "ConfigError", "describe_change", "main", "parse_config"]
+__all__ = [
+    "ALLOW_CHANGE_ENV",
+    "DEFAULT_CONFIG",
+    "TEST_MODULE_MAX_LINES",
+    "ConfigError",
+    "describe_change",
+    "main",
+    "parse_config",
+]
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_CONFIG = REPO_ROOT / "holon-config" / "hygiene" / "module_budgets.json"
-# why: no package allowlist, so a new package is budgeted from its first commit; tests are not budgeted
+# why: no package allowlist, so a new package is budgeted from its first commit; tests use TEST_MODULE_MAX_LINES
 SOURCE_ROOTS = ("apps/*/src/**/*.py", "scripts/**/*.py")
+TEST_ROOTS = ("apps/*/tests/**/*.py",)
+TEST_MODULE_MAX_LINES = 900
 FILESYSTEM_NOTICE = "git ls-files failed; source modules were discovered by walking the filesystem"
 
 
@@ -43,14 +53,29 @@ def is_source_module(path: str) -> bool:
     return (parts[0] == "scripts" and len(parts) >= 2) or (len(parts) >= 4 and parts[0] == "apps" and parts[2] == "src")
 
 
-def tracked_modules(root: Path) -> tuple[list[str], str | None]:
+def is_test_module(path: str) -> bool:
+    parts = path.split("/")
+    return path.endswith(".py") and len(parts) >= 4 and parts[0] == "apps" and parts[2] == "tests"
+
+
+def _discovered_paths(root: Path) -> tuple[list[str], str | None]:
     listed = run_git(root, "ls-files", "-z")
     if listed is not None and listed.returncode == 0:
-        paths, notice = listed.stdout.split("\0"), None
-    else:
-        paths = [path.relative_to(root).as_posix() for pattern in SOURCE_ROOTS for path in root.glob(pattern)]
-        notice = FILESYSTEM_NOTICE
-    return sorted({path for path in paths if is_source_module(path) and (root / path).is_file()}), notice
+        return listed.stdout.split("\0"), None
+    patterns = (*SOURCE_ROOTS, *TEST_ROOTS)
+    return [path.relative_to(root).as_posix() for pattern in patterns for path in root.glob(pattern)], FILESYSTEM_NOTICE
+
+
+def tracked_source_and_test_modules(root: Path) -> tuple[list[str], list[str], str | None]:
+    paths, notice = _discovered_paths(root)
+    sources = sorted({path for path in paths if is_source_module(path) and (root / path).is_file()})
+    tests = sorted({path for path in paths if is_test_module(path) and (root / path).is_file()})
+    return sources, tests, notice
+
+
+def tracked_modules(root: Path) -> tuple[list[str], str | None]:
+    sources, _, notice = tracked_source_and_test_modules(root)
+    return sources, notice
 
 
 def module_line_counts(root: Path, modules: Iterable[str]) -> tuple[dict[str, int], list[str]]:
@@ -70,6 +95,15 @@ def limit_violations(counts: dict[str, int], config: BudgetConfig) -> list[str]:
         "modules - the budget is frozen and may not be changed"
         for module, lines in counts.items()
         if lines > config.limit_for(module)
+    ]
+
+
+def test_limit_violations(counts: dict[str, int]) -> list[str]:
+    return [
+        f"{module}: {lines} lines exceeds the test module limit of {TEST_MODULE_MAX_LINES}; "
+        "split the test module into smaller modules"
+        for module, lines in counts.items()
+        if lines > TEST_MODULE_MAX_LINES
     ]
 
 
@@ -147,14 +181,21 @@ def main(argv: list[str] | None = None) -> int:
     except (OSError, ConfigError) as exc:
         print(f"::error::module budget configuration {args.config}: {exc}")
         return 1
-    discovered, discovery_notice = tracked_modules(args.root)
+    discovered, discovered_tests, discovery_notice = tracked_source_and_test_modules(args.root)
     excluded = [module for module in discovered if config.is_excluded(module)]
     counts, read_errors = module_line_counts(args.root, (m for m in discovered if not config.is_excluded(m)))
+    test_counts, test_read_errors = module_line_counts(args.root, discovered_tests)
     base_text, base_notice = _base_text(args, args.root, args.config)
     freeze_errors, freeze_notices = freeze_messages(head_text, base_text, str(args.config))
     _report("warning", override_warnings(counts, config, discovered))
     _report("notice", [discovery_notice, base_notice, *freeze_notices, *ratchet_notices(counts, config)])
-    errors = [*read_errors, *limit_violations(counts, config), *freeze_errors]
+    errors = [
+        *read_errors,
+        *test_read_errors,
+        *limit_violations(counts, config),
+        *test_limit_violations(test_counts),
+        *freeze_errors,
+    ]
     _report("error", errors)
     if errors:
         return 1

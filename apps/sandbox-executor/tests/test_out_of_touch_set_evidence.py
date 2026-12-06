@@ -15,6 +15,7 @@ from sandbox_executor.out_of_touch_set_evidence import (
     widened_plan_row,
 )
 from sandbox_executor.review_report import FindingDisposition
+from sandbox_executor.review_report_dispositions import deserialize_finding_dispositions
 from sandbox_executor.touch_set import TouchSet
 
 
@@ -177,3 +178,140 @@ def test_widened_plan_row_needs_a_plan_row() -> None:
 def test_halt_reason_names_paths_rejected_tokens_and_findings() -> None:
     reason = halt_reason(_request("tests/test_a.py", rejected=("../x.py",)), "outside the intent scope")
     assert "tests/test_a.py, ../x.py" in reason and "R1-F1" in reason and reason.endswith("outside the intent scope")
+
+
+def _raw_disposition(
+    finding_id: str,
+    evidence: str,
+    *,
+    disposition: str = "open",
+    severity: str = "important",
+    rejection_reason: str | None = None,
+) -> dict[str, Any]:
+    entry: dict[str, Any] = {
+        "id": finding_id,
+        "severity": severity,
+        "path": "allowed.py",
+        "line": 1,
+        "summary": "Fix edge case",
+        "disposition": disposition,
+        "evidence": evidence,
+    }
+    if rejection_reason is not None:
+        entry["rejection_reason"] = rejection_reason
+    return entry
+
+
+def test_long_evidence_preserves_out_of_touch_set_marker_past_truncation_limit() -> None:
+    leading_prose = "Resolver investigated the failure across the touch set. " * 11
+    marker = "requires out-of-touch-set edit: tests/test_shallow_wrapper_ratchet.py, scripts/ci_timing_record.py"
+    raw_evidence = f"{leading_prose}{marker}"
+    assert len(leading_prose) > 500
+
+    dispositions = deserialize_finding_dispositions([_raw_disposition("R1-F1", raw_evidence)])
+    assert len(dispositions) == 1
+    disp = dispositions[0]
+    assert disp.evidence is not None
+    assert len(disp.evidence) <= 500
+    assert marker in disp.evidence
+
+    request = collect_requests(dispositions)
+    assert request == OutOfTouchSetRequest(
+        paths=("tests/test_shallow_wrapper_ratchet.py", "scripts/ci_timing_record.py"),
+        finding_ids=("R1-F1",),
+        reasons=(
+            ("tests/test_shallow_wrapper_ratchet.py", "R1-F1"),
+            ("scripts/ci_timing_record.py", "R1-F1"),
+        ),
+        rejected_tokens=(),
+    )
+
+
+def test_long_multiline_evidence_keeps_trailing_line_paths_out_of_marker() -> None:
+    leading = "Detailed investigation context before the marker line. " * 10
+    raw_evidence = (
+        f"{leading}\n"
+        "requires out-of-touch-set edit: tests/test_target.py\n"
+        "Follow-up note referencing unrelated/trailing_file.py after the marker."
+    )
+    assert len(raw_evidence) > 500
+
+    dispositions = deserialize_finding_dispositions([_raw_disposition("R1-F2", raw_evidence)])
+    request = collect_requests(dispositions)
+    assert request is not None
+    assert request.paths == ("tests/test_target.py",)
+    assert request.finding_ids == ("R1-F2",)
+    assert request.rejected_tokens == ()
+
+
+def test_long_evidence_preserves_multiple_out_of_touch_set_marker_clauses() -> None:
+    filler = "Context explaining why the change spans multiple files. " * 6
+    raw_evidence = (
+        f"{filler}\n"
+        "requires out-of-touch-set edit: tests/test_first.py\n"
+        f"{filler}\n"
+        "requires out-of-touch-set edit: scripts/second_tool.py"
+    )
+    assert len(raw_evidence) > 500
+
+    dispositions = deserialize_finding_dispositions([_raw_disposition("R1-F3", raw_evidence)])
+    assert dispositions[0].evidence is not None
+    assert len(dispositions[0].evidence) <= 500
+    request = collect_requests(dispositions)
+    assert request is not None
+    assert request.paths == ("tests/test_first.py", "scripts/second_tool.py")
+    assert request.rejected_tokens == ()
+
+
+def test_overlong_marker_clause_drops_prose_and_never_clips_paths() -> None:
+    expected_paths = tuple(f"apps/sandbox-executor/tests/test_long_module_name_{idx:02d}.py" for idx in range(12))
+    marker = "requires out-of-touch-set edit: " + ", ".join(expected_paths)
+    assert len(marker) > 500
+    raw_evidence = f"Surrounding prose that should be dropped.\n{marker}"
+
+    dispositions = deserialize_finding_dispositions([_raw_disposition("R1-F4", raw_evidence)])
+    disp = dispositions[0]
+    assert disp.evidence == marker
+    request = collect_requests(dispositions)
+    assert request is not None
+    assert request.paths == expected_paths
+    assert request.rejected_tokens == ()
+
+
+def test_long_non_marker_evidence_still_truncates_at_five_hundred_chars() -> None:
+    raw_evidence = "Plain resolver evidence without any marker clause. " * 15
+    assert len(raw_evidence) > 500
+
+    dispositions = deserialize_finding_dispositions([_raw_disposition("R1-F5", raw_evidence)])
+    disp = dispositions[0]
+    assert disp.evidence is not None
+    assert len(disp.evidence) == 500
+    assert disp.evidence.endswith("...")
+    assert collect_requests(dispositions) is None
+
+
+def test_settled_out_of_scope_rejection_preserves_long_evidence_marker() -> None:
+    leading_prose = "Resolver could not edit outside the active touch set. " * 11
+    raw_evidence = f"{leading_prose}requires out-of-touch-set edit: tests/test_shallow_wrapper_ratchet.py"
+    assert len(leading_prose) > 500
+
+    dispositions = deserialize_finding_dispositions(
+        [
+            _raw_disposition(
+                "R1-F6",
+                raw_evidence,
+                disposition="rejected",
+                severity="important",
+                rejection_reason="out of scope",
+            )
+        ]
+    )
+    disp = dispositions[0]
+    assert disp.disposition == "open"
+    assert disp.evidence is not None
+    assert disp.evidence.startswith("unevidenced rejection (out of scope): ")
+    request = collect_requests(dispositions)
+    assert request is not None
+    assert request.paths == ("tests/test_shallow_wrapper_ratchet.py",)
+    assert request.finding_ids == ("R1-F6",)
+    assert request.rejected_tokens == ()

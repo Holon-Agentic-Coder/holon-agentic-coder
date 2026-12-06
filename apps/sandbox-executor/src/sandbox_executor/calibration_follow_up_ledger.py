@@ -39,15 +39,12 @@ class GitRepo:
             ["git", *args], cwd=self.path, input=stdin, env=None if env is None else dict(env), capture_output=True
         )
 
-    def blob_bytes(self, args: list[str], *, stdin: bytes | None = None, env: Mapping[str, str] | None = None) -> bytes:
+    def output(self, args: list[str], *, stdin: bytes | None = None, env: Mapping[str, str] | None = None) -> str:
         result = self.call(args, stdin=stdin, env=env)
         if result.returncode != 0:
             detail = redact_agent_secrets(result.stderr.decode("utf-8", "replace").strip())
             raise CarryOverError(f"git {' '.join(args[:2])} failed: {detail}")
-        return result.stdout
-
-    def output(self, args: list[str], *, stdin: bytes | None = None, env: Mapping[str, str] | None = None) -> str:
-        return self.blob_bytes(args, stdin=stdin, env=env).decode("utf-8").strip()
+        return result.stdout.decode("utf-8").strip()
 
     def resolves(self, ref: str) -> bool:
         return self.call(["rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"]).returncode == 0

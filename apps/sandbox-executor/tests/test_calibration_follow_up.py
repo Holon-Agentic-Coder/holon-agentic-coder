@@ -107,7 +107,8 @@ class FakeClock:
 def stage5_creating_nothing(calls: list[str]) -> Callable[[str, str, str], Stage5Outcome]:
     def run(execution_branch: str, target_worktree: str, merged_head: str) -> Stage5Outcome:
         calls.append(f"{execution_branch}@{merged_head}")
-        return Stage5Outcome(report_dict={"calibrated_branch": CALIBRATED_BRANCH, "plan_branch": "I-1/P-2/_"})
+        report = {"calibrated_branch": CALIBRATED_BRANCH, "plan_branch": "I-1/P-2/_", "merged_head": merged_head}
+        return Stage5Outcome(report_dict=report)
 
     return run
 
@@ -187,7 +188,11 @@ def test_merged_pr_lands_report_and_missing_rows_through_a_gated_follow_up_pr(re
     assert blob(repo, remote_tip, CANONICAL).endswith(f"{ROW_C}\n".encode())
     assert blob(repo, remote_tip, PENDING).endswith(f"{ROW_PENDING_NEW}\n".encode())
     assert result.rows_appended == {CANONICAL: 1, PENDING: 1, PENDING_PLANS: 1}
-    assert (result.report_path, result.calibrated_branch) == (REPORT_PATH, CALIBRATED_BRANCH)
+    assert (result.report_path, result.calibrated_branch, result.merged_head) == (
+        REPORT_PATH,
+        CALIBRATED_BRANCH,
+        MERGE_SHA,
+    )
     assert (result.pr_number, result.pr_url) == (FOLLOW_UP_PR, FOLLOW_UP_URL)
     create = next(call for call in gh.calls if call[:2] == ["pr", "create"])
     assert create[create.index("--base") + 1] == "main"

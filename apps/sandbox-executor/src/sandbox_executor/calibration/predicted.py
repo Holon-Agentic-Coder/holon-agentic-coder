@@ -39,19 +39,24 @@ class PredictedMetrics:
         )
 
 
+def _record_predicted_metric(predicted: PredictedMetrics, match: re.Match[str]) -> None:
+    name = match.group(1).replace("_pred", "").strip()
+    if hasattr(predicted, name):
+        with contextlib.suppress(ValueError):
+            setattr(predicted, name, float(match.group(2).strip()))
+
+
 def _parse_plan_markdown_content(content: str, predicted: PredictedMetrics) -> None:
     row_pat = re.compile(r"\|\s*([a-zA-Z_0-9]+)\s*\|\s*([0-9\.\-]+)\s*\|")
     in_overall = found_overall = False
     for line in content.splitlines():
         if "## Overall Plan Metrics" in line:
             in_overall = found_overall = True
-        elif in_overall and line.startswith("## "):
+            continue
+        if in_overall and line.startswith("## "):
             break
-        elif (in_overall or not found_overall) and (m := row_pat.search(line)):
-            name = m.group(1).replace("_pred", "").strip()
-            if hasattr(predicted, name):
-                with contextlib.suppress(ValueError):
-                    setattr(predicted, name, float(m.group(2).strip()))
+        if (in_overall or not found_overall) and (m := row_pat.search(line)):
+            _record_predicted_metric(predicted, m)
 
 
 def _parse_predicted_from_plans_ledger(

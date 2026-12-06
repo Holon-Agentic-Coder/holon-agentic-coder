@@ -85,22 +85,12 @@ def _ensemble_iteration(  # noqa: PLR0913
 _ENGINE_PASSES_PER_DISPATCH = 1
 
 
-def _dispatch_review_ensemble(
+def _build_review_container_args(
     context: FlowContext,
     target: ReviewTarget,
     iteration: int,
     ensemble_size: int,
-) -> tuple[list[ReviewerResult], ConsensusVerdict | None, str | None]:
-    from sandbox_executor.review_ensemble import deserialize_review_outcome
-
-    tmp_dir = os.path.expanduser("~/.holon/tmp")
-    os.makedirs(tmp_dir, exist_ok=True)
-    fd, result_file = tempfile.mkstemp(prefix="holon-review-result-", suffix=".json", dir=tmp_dir)
-    try:
-        os.fchmod(fd, 0o666)
-    finally:
-        os.close(fd)
-
+) -> list[str]:
     target_ref = target.raw or target.head_branch or "HEAD"
     container_args = [
         target_ref,
@@ -121,6 +111,26 @@ def _dispatch_review_ensemble(
     delta_request = forward_scoped_decision(context)
     if delta_request:
         container_args.append(f"--delta-request={delta_request}")
+    return container_args
+
+
+def _dispatch_review_ensemble(
+    context: FlowContext,
+    target: ReviewTarget,
+    iteration: int,
+    ensemble_size: int,
+) -> tuple[list[ReviewerResult], ConsensusVerdict | None, str | None]:
+    from sandbox_executor.review_ensemble import deserialize_review_outcome
+
+    tmp_dir = os.path.expanduser("~/.holon/tmp")
+    os.makedirs(tmp_dir, exist_ok=True)
+    fd, result_file = tempfile.mkstemp(prefix="holon-review-result-", suffix=".json", dir=tmp_dir)
+    try:
+        os.fchmod(fd, 0o666)
+    finally:
+        os.close(fd)
+
+    container_args = _build_review_container_args(context, target, iteration, ensemble_size)
 
     try:
         exit_code = _dispatch_role(context, "review-loop", container_args, result_file=result_file)

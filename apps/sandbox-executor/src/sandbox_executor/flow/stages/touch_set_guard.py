@@ -89,24 +89,30 @@ def _ranked_touch_set_at_ref(repo_dir: str, ref: str, plan_branch: str) -> tuple
     return best
 
 
+def _resolve_plan_touch_set(
+    context: FlowContext, repo_dir: str, plan_branch: str, head_ref: str | None
+) -> TouchSet | None:
+    preferred_ref = head_ref or (
+        _resolve_branch_ref(repo_dir, str(context.execution_branch)) if context.execution_branch else None
+    )
+    plan_ref = _resolve_branch_ref(repo_dir, plan_branch)
+    best: tuple[tuple[int, int], TouchSet] | None = None
+    for ref in dict.fromkeys(r for r in (preferred_ref, plan_ref) if r):
+        found = _ranked_touch_set_at_ref(repo_dir, ref, plan_branch)
+        if found is not None and (best is None or found[0] > best[0]):
+            best = found
+    if best is not None:
+        return best[1]
+    return read_plan_touch_set(repo_dir, plan_branch)
+
+
 def _resolve_effective_touch_set(context: FlowContext, *, head_ref: str | None = None) -> TouchSet | None:
     repo_dir = context.target_worktree
     plan_branch = _effective_plan_branch(context)
     if plan_branch and repo_dir and os.path.exists(os.path.join(repo_dir, ".git")):
-        preferred_ref = head_ref or (
-            _resolve_branch_ref(repo_dir, str(context.execution_branch)) if context.execution_branch else None
-        )
-        plan_ref = _resolve_branch_ref(repo_dir, plan_branch)
-        best: tuple[tuple[int, int], TouchSet] | None = None
-        for ref in dict.fromkeys(r for r in (preferred_ref, plan_ref) if r):
-            found = _ranked_touch_set_at_ref(repo_dir, ref, plan_branch)
-            if found is not None and (best is None or found[0] > best[0]):
-                best = found
-        if best is not None:
-            return best[1]
-        found_fallback = read_plan_touch_set(repo_dir, plan_branch)
-        if found_fallback is not None:
-            return found_fallback
+        resolved = _resolve_plan_touch_set(context, repo_dir, plan_branch, head_ref)
+        if resolved is not None:
+            return resolved
     scope = (context.intent_data or {}).get("scope")
     if isinstance(scope, list) and scope:
         return TouchSet.from_row(scope)

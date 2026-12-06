@@ -63,6 +63,25 @@ def _target_merge_base_ref(
     return None
 
 
+def _resolve_fallback_base(
+    base_ref: str, target_rev: str, target_worktree: str, fallback_refs: tuple[str, ...]
+) -> tuple[str, str, str]:
+    for ref in fallback_refs:
+        fallback_rev = qualify_branch_revision(target_worktree, ref) if ref else None
+        if fallback_rev and fallback_rev != target_rev:
+            logger.warning(
+                "plan branch '%s' could not be resolved; patch size measured from the merge-base with '%s'",
+                base_ref,
+                ref,
+            )
+            return fallback_rev, target_rev, DIFF_BASE_MERGE_BASE
+    logger.warning(
+        "plan branch '%s' could not be resolved; patch size measured against the execution head's first parent",
+        base_ref,
+    )
+    return "", target_rev, DIFF_BASE_FIRST_PARENT
+
+
 def patch_diff_range(
     base_ref: str,
     target_ref: str,
@@ -82,19 +101,7 @@ def patch_diff_range(
     if base_rev and base_rev != target_rev:
         return base_rev, target_rev, DIFF_BASE_PLAN
     if base_ref and not base_rev:
-        for ref in fallback_refs:
-            fallback_rev = qualify_branch_revision(target_worktree, ref) if ref else None
-            if fallback_rev and fallback_rev != target_rev:
-                logger.warning(
-                    "plan branch '%s' could not be resolved; patch size measured from the merge-base with '%s'",
-                    base_ref,
-                    ref,
-                )
-                return fallback_rev, target_rev, DIFF_BASE_MERGE_BASE
-        logger.warning(
-            "plan branch '%s' could not be resolved; patch size measured against the execution head's first parent",
-            base_ref,
-        )
+        return _resolve_fallback_base(base_ref, target_rev, target_worktree, fallback_refs)
     return "", target_rev, DIFF_BASE_FIRST_PARENT
 
 

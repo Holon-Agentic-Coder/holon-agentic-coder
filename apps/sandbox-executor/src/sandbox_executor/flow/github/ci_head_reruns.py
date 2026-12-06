@@ -29,17 +29,23 @@ class CancelledReruns:
     run_ids: list[str] = field(default_factory=list)
     seen_check_runs: set[int] = field(default_factory=set)
 
-    def retrigger(self, checks: list[HeadCheck]) -> str | None:
+    def _collect_retrigger_targets(self, checks: list[HeadCheck]) -> tuple[list[HeadCheck], list[str], str | None]:
         seen = self.seen_check_runs
         cancelled = [c for c in checks if is_cancelled(c) and int(c.get("check_run_id") or 0) not in seen]
         unrunnable = [str(c.get("name")) for c in cancelled if c.get("run_id") is None]
         if unrunnable:
-            return f"cancelled check {', '.join(unrunnable)} has no Actions run to re-trigger"
+            return cancelled, [], f"cancelled check {', '.join(unrunnable)} has no Actions run to re-trigger"
         run_ids = list(dict.fromkeys(str(check["run_id"]) for check in cancelled))
         again = [run_id for run_id in run_ids if run_id in self.run_ids]
         # why: a cancelled or stale run is never a pass, so a run cancelled again after its one re-trigger fails closed
         if again:
-            return f"run {', '.join(again)} was cancelled again after its re-trigger (cancelled twice)"
+            return cancelled, [], f"run {', '.join(again)} was cancelled again after its re-trigger (cancelled twice)"
+        return cancelled, run_ids, None
+
+    def retrigger(self, checks: list[HeadCheck]) -> str | None:
+        cancelled, run_ids, error = self._collect_retrigger_targets(checks)
+        if error is not None:
+            return error
         self.seen_check_runs.update(int(check.get("check_run_id") or 0) for check in cancelled)
         for run_id in run_ids:
             self.log(f"Merged-head CI: re-triggering cancelled run {run_id}.")

@@ -20,6 +20,17 @@ def _calibrated_head_line(calibrate_result: Any) -> str:
     return "calibration report not refreshed for the current head"
 
 
+def _print_stage_summary(st: str, res: Any) -> None:
+    print(f"  {res.summary_line()}" if res else f"  {st}: not run")
+    if res and res.status.value == "failed" and res.error:
+        print(f"    -> Error: {cli.redact_cli_error(res.error)}")
+    if st == "calibrate" and res:
+        print(f"    {_calibrated_head_line(res)}")
+    final_head_ci = res.payload.get("final_head_ci") if res else None
+    if st == "calibrate" and final_head_ci and final_head_ci.get("state") != "skipped":
+        print(f"    {format_final_head_ci(final_head_ci)}")
+
+
 def _report_flow_summary(context: Any, result_dict: dict[str, Any], json_output: bool) -> None:
     result_dict.setdefault("target_worktree", context.target_worktree)
     if json_output:
@@ -28,17 +39,8 @@ def _report_flow_summary(context: Any, result_dict: dict[str, Any], json_output:
 
     print("\n================== Holon Flow Summary ==================")
     print(f"  target worktree: {context.target_worktree}")
-    stage_order = ["intent", "plan", "execute", "review", "calibrate"]
-    for st in stage_order:
-        res = context.stage_results.get(st)
-        print(f"  {res.summary_line()}" if res else f"  {st}: not run")
-        if res and res.status.value == "failed" and res.error:
-            print(f"    -> Error: {cli.redact_cli_error(res.error)}")
-        if st == "calibrate" and res:
-            print(f"    {_calibrated_head_line(res)}")
-        final_head_ci = res.payload.get("final_head_ci") if res else None
-        if st == "calibrate" and final_head_ci and final_head_ci.get("state") != "skipped":
-            print(f"    {format_final_head_ci(final_head_ci)}")
+    for st in ("intent", "plan", "execute", "review", "calibrate"):
+        _print_stage_summary(st, context.stage_results.get(st))
     print("========================================================\n")
     decomposition_lines = cli.format_decomposition_summary(context.stage_results.get("execute"))
     for line in decomposition_lines:

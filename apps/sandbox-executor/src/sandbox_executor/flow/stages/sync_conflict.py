@@ -31,6 +31,12 @@ def _superseding_success_row(summary_row: dict[str, Any], exec_id: str, paths: l
     return row
 
 
+def _record_superseding_row(context: FlowContext, exec_branch: str, superseding: dict[str, Any]) -> str | None:
+    if context.dry_run or not exec_branch or not _origin_has_branch(context.target_worktree, exec_branch):
+        return None
+    return _append_superseding_execution_row(context, exec_branch, superseding)
+
+
 def sync_conflict_result(
     context: FlowContext, start_time: str, summary_row: dict[str, Any] | None, base_payload: dict[str, Any]
 ) -> StageResult | None:
@@ -48,19 +54,18 @@ def sync_conflict_result(
         return failure
     exec_id = str(summary_row.get("execution_id") or base_payload.get("execution_id") or "")
     superseding = _superseding_success_row(summary_row, exec_id, paths)
-    if not context.dry_run and exec_branch and _origin_has_branch(context.target_worktree, exec_branch):
-        write_error = _append_superseding_execution_row(context, exec_branch, superseding)
-        if write_error is not None:
-            return _stage_failure(
-                context,
-                FlowStage.EXECUTE,
-                start_time,
-                f"Execute stage failed: resolved sync conflict on '{exec_branch}' but could not record the "
-                f"superseding summary row: {write_error}",
-                **base_payload,
-                sync_conflict=True,
-                conflicted_paths=paths,
-            )
+    write_error = _record_superseding_row(context, exec_branch, superseding)
+    if write_error is not None:
+        return _stage_failure(
+            context,
+            FlowStage.EXECUTE,
+            start_time,
+            f"Execute stage failed: resolved sync conflict on '{exec_branch}' but could not record the "
+            f"superseding summary row: {write_error}",
+            **base_payload,
+            sync_conflict=True,
+            conflicted_paths=paths,
+        )
     summary_row.clear()
     summary_row.update(superseding)
     base_payload["status"] = "success"

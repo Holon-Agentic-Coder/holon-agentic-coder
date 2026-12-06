@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import ast
 import re
+import textwrap
 from collections import Counter
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -202,3 +205,251 @@ def test_no_complexity_noqa_outside_def_lines():
                         violations.append(f"{py_file}:{line_no} -> {found_rules}")
 
     assert not violations, f"Found complexity # noqa directives outside function definitions: {violations}"
+
+
+MAX_FUNCTION_COMPLEXITY: int = 15
+MAX_FUNCTION_NESTING: int = 4
+
+# why: these three nesting-5 functions belong to another change in flight; the allowlist may only shrink
+ORIGINAL_FROZEN_FUNCTION_LIMITS: dict[tuple[str, str], tuple[int, int]] = {
+    ("sandbox_executor/agent_runner.py", "_clear_dir_contents"): (MAX_FUNCTION_COMPLEXITY, 5),
+    ("sandbox_executor/agent_runner.py", "StandardAgentRunner.resolve_credentials"): (MAX_FUNCTION_COMPLEXITY, 5),
+    ("sandbox_executor/turns.py", "_drain_readers"): (MAX_FUNCTION_COMPLEXITY, 5),
+}
+FROZEN_FUNCTION_LIMITS: dict[tuple[str, str], tuple[int, int]] = dict(ORIGINAL_FROZEN_FUNCTION_LIMITS)
+
+_NESTED_SCOPE_NODES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)
+_NESTING_BLOCK_NODES = (
+    ast.If,
+    ast.For,
+    ast.AsyncFor,
+    ast.While,
+    ast.With,
+    ast.AsyncWith,
+    ast.Try,
+    ast.TryStar,
+    ast.Match,
+)
+_SINGLE_BRANCH_NODES = (ast.If, ast.IfExp, ast.With, ast.AsyncWith, ast.ExceptHandler, ast.match_case)
+_LOOP_NODES = (ast.For, ast.AsyncFor, ast.While)
+_TRY_NODES = (ast.Try, ast.TryStar)
+
+
+def _iter_function_body_nodes(func: ast.FunctionDef | ast.AsyncFunctionDef) -> Iterator[ast.AST]:
+    stack: list[ast.AST] = list(reversed(func.body))
+    while stack:
+        current = stack.pop()
+        if isinstance(current, _NESTED_SCOPE_NODES):
+            continue
+        yield current
+        stack.extend(reversed(list(ast.iter_child_nodes(current))))
+
+
+def function_complexity(node: ast.FunctionDef | ast.AsyncFunctionDef) -> int:
+    total = 1
+    for child in _iter_function_body_nodes(node):
+        if isinstance(child, _SINGLE_BRANCH_NODES):
+            total += 1
+        elif isinstance(child, _LOOP_NODES):
+            total += 1 + int(bool(child.orelse))
+        elif isinstance(child, _TRY_NODES):
+            total += int(bool(child.orelse))
+        elif isinstance(child, ast.comprehension):
+            total += 1 + len(child.ifs)
+        elif isinstance(child, ast.BoolOp):
+            total += len(child.values) - 1
+    return total
+
+
+def _max_nesting_depth(nodes: list[ast.AST], depth: int) -> int:
+    deepest = depth
+    for child in nodes:
+        if isinstance(child, _NESTED_SCOPE_NODES):
+            continue
+        next_depth = depth + 1 if isinstance(child, _NESTING_BLOCK_NODES) else depth
+        child_deepest = _max_nesting_depth(list(ast.iter_child_nodes(child)), next_depth)
+        deepest = max(deepest, child_deepest)
+    return deepest
+
+
+# why: AST-literal nesting counts elif as a nested If inside orelse, matching the intent's pre-launch scan
+def function_nesting_depth(node: ast.FunctionDef | ast.AsyncFunctionDef) -> int:
+    return _max_nesting_depth(list(node.body), 0)
+
+
+def iter_qualified_functions(
+    tree: ast.AST, prefix: str = ""
+) -> Iterator[tuple[str, ast.FunctionDef | ast.AsyncFunctionDef]]:
+    for child in ast.iter_child_nodes(tree):
+        if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            qualname = f"{prefix}{child.name}"
+            yield qualname, child
+            yield from iter_qualified_functions(child, f"{qualname}.")
+        elif isinstance(child, ast.ClassDef):
+            yield from iter_qualified_functions(child, f"{prefix}{child.name}.")
+        else:
+            yield from iter_qualified_functions(child, prefix)
+
+
+def scan_function_limits(src_dir: Path | str) -> list[tuple[str, str, int, int]]:
+    root = Path(src_dir)
+    records: list[tuple[str, str, int, int]] = []
+    for py_file in sorted(root.rglob("*.py")):
+        tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
+        rel = py_file.relative_to(root).as_posix()
+        for qualname, func in iter_qualified_functions(tree):
+            records.append((rel, qualname, function_complexity(func), function_nesting_depth(func)))
+    return records
+
+
+def test_function_complexity_and_nesting_ratchet():
+    assert SRC_DIR.is_dir(), f"Source directory not found: {SRC_DIR}"
+    offenders: list[str] = []
+    for rel, qualname, cc, depth in scan_function_limits(SRC_DIR):
+        max_cc, max_depth = FROZEN_FUNCTION_LIMITS.get((rel, qualname), (MAX_FUNCTION_COMPLEXITY, MAX_FUNCTION_NESTING))
+        if cc > max_cc or depth > max_depth:
+            offenders.append(f"{rel}::{qualname} cc={cc} depth={depth} (limit cc<={max_cc} depth<={max_depth})")
+    assert not offenders, "Functions exceeding complexity/nesting limits:\n" + "\n".join(offenders)
+
+
+def test_frozen_function_allowlist_only_shrinks():
+    extra_keys = set(FROZEN_FUNCTION_LIMITS) - set(ORIGINAL_FROZEN_FUNCTION_LIMITS)
+    assert not extra_keys, f"Frozen function allowlist grew with new keys: {sorted(extra_keys)}"
+    for key, (cc_limit, depth_limit) in FROZEN_FUNCTION_LIMITS.items():
+        orig_cc, orig_depth = ORIGINAL_FROZEN_FUNCTION_LIMITS[key]
+        assert cc_limit <= orig_cc and depth_limit <= orig_depth, (
+            f"Frozen allowlist entry {key} grew from {(orig_cc, orig_depth)} to {(cc_limit, depth_limit)}"
+        )
+    measured = {(rel, qualname): (cc, depth) for rel, qualname, cc, depth in scan_function_limits(SRC_DIR)}
+    for key in sorted(FROZEN_FUNCTION_LIMITS):
+        cc, depth = measured.get(key, (0, 0))
+        if cc <= MAX_FUNCTION_COMPLEXITY and depth <= MAX_FUNCTION_NESTING:
+            print(
+                f"Notice: Allowlisted function {key[0]}::{key[1]} now measures cc={cc} depth={depth}. "
+                "Remove it from FROZEN_FUNCTION_LIMITS to ratchet down."
+            )
+
+
+def _measure_single_function(source: str) -> tuple[int, int]:
+    tree = ast.parse(textwrap.dedent(source))
+    funcs = list(iter_qualified_functions(tree))
+    assert funcs, "Expected at least one function in snippet"
+    _, node = funcs[0]
+    return function_complexity(node), function_nesting_depth(node)
+
+
+def test_function_metrics_bare_and_conditionals():
+    assert _measure_single_function("def f():\n    return 1\n") == (1, 0)
+    assert _measure_single_function("def f(x):\n    if x:\n        return 1\n    return 0\n") == (2, 1)
+    assert _measure_single_function(
+        """
+        def f(x):
+            if x == 1:
+                return 1
+            elif x == 2:
+                return 2
+            else:
+                return 3
+        """
+    ) == (3, 2)
+    assert _measure_single_function("def f(x):\n    return 1 if x else 0\n") == (2, 0)
+
+
+def test_function_metrics_loops_with_try_and_match():
+    assert _measure_single_function("def f(xs):\n    for x in xs:\n        pass\n") == (2, 1)
+    assert _measure_single_function("def f(xs):\n    for x in xs:\n        pass\n    else:\n        pass\n") == (3, 1)
+    assert _measure_single_function("def f(x):\n    while x:\n        break\n") == (2, 1)
+    assert _measure_single_function("def f(x):\n    while x:\n        break\n    else:\n        pass\n") == (3, 1)
+    assert _measure_single_function("async def f(xs):\n    async for x in xs:\n        pass\n") == (2, 1)
+    assert _measure_single_function("def f(cm):\n    with cm:\n        pass\n") == (2, 1)
+    assert _measure_single_function("async def f(cm):\n    async with cm:\n        pass\n") == (2, 1)
+    assert _measure_single_function(
+        """
+        def f():
+            try:
+                pass
+            except ValueError:
+                pass
+            except TypeError:
+                pass
+        """
+    ) == (3, 1)
+    assert _measure_single_function(
+        """
+        def f():
+            try:
+                pass
+            except ValueError:
+                pass
+            else:
+                pass
+        """
+    ) == (3, 1)
+    assert _measure_single_function(
+        """
+        def f():
+            try:
+                pass
+            finally:
+                pass
+        """
+    ) == (1, 1)
+    assert _measure_single_function(
+        """
+        def f(x):
+            match x:
+                case 1:
+                    return 1
+                case 2:
+                    return 2
+                case _:
+                    return 0
+        """
+    ) == (4, 1)
+
+
+def test_function_metrics_comprehensions_boolops_and_nesting():
+    assert _measure_single_function("def f(xs):\n    return [x for x in xs if x > 0 if x < 10]\n") == (4, 0)
+    assert _measure_single_function("def f(xss):\n    return [x for xs in xss for x in xs]\n") == (3, 0)
+    assert _measure_single_function("def f(a, b, c):\n    return a and b and c\n") == (3, 0)
+    assert _measure_single_function("def f(a, b, c):\n    return a or (b and c)\n") == (3, 0)
+    assert _measure_single_function(
+        """
+        def f(cm, x):
+            try:
+                with cm:
+                    if x:
+                        return 1
+            except ValueError:
+                return 0
+        """
+    ) == (4, 3)
+
+
+def test_function_metrics_exclude_nested_scopes_and_qualify_names():
+    tree = ast.parse(
+        textwrap.dedent(
+            """
+            def outer(x):
+                def inner(y):
+                    if y:
+                        return 1
+                    return 0
+                fn = lambda z: 1 if z else 0
+                class Local:
+                    def method(self, v):
+                        if v:
+                            return 1
+                        return 0
+                return inner, fn, Local
+            """
+        )
+    )
+    found = {
+        name: (function_complexity(node), function_nesting_depth(node)) for name, node in iter_qualified_functions(tree)
+    }
+    assert found == {
+        "outer": (1, 0),
+        "outer.inner": (2, 1),
+        "outer.Local.method": (2, 1),
+    }

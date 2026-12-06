@@ -184,42 +184,49 @@ def _collect_iteration_findings(state: _ReviewLoopState, ci_finding: bool) -> _I
     return _IterationFindings(finding_ids, infra_ids, severity, "; ".join(parts))
 
 
+def _pre_verdict_exit(state: _ReviewLoopState) -> _IterationExit | None:
+    if state.missing_ref:
+        return _IterationExit(
+            True, "[Review Loop] Halting review loop without consensus: mergeability could not be evaluated."
+        )
+    if state.tests_not_measured:
+        return _IterationExit(True, "[Review Loop] Halting review loop without consensus: test results not measured.")
+    if state.ensemble_verdict is verdict.ConsensusVerdict.APPROVED:
+        return _evaluate_approved_exit(state)
+    return None
+
+
+def _budget_breach_exit(state: _ReviewLoopState, iteration_timer: Any) -> _IterationExit:
+    breach = iteration_timer.breach()
+    state.budget_breach = {
+        "stage": "review",
+        "budget_name": "review_iteration",
+        "budget_seconds": breach.budget_seconds,
+        "elapsed_seconds": round(breach.elapsed_seconds, 3),
+        "iteration": state.iteration,
+    }
+    return _IterationExit(
+        True, f"[Review Loop] Stopping: iteration {state.iteration} exceeded its {breach.describe()}."
+    )
+
+
 def _evaluate_iteration_exit(
     state: _ReviewLoopState,
     iteration_breached: bool,
     iteration_timer: Any,
     effective_dry_run: bool,
 ) -> _IterationExit:
-    if state.missing_ref:
-        result = _IterationExit(
-            True, "[Review Loop] Halting review loop without consensus: mergeability could not be evaluated."
-        )
-    elif state.tests_not_measured:
-        result = _IterationExit(True, "[Review Loop] Halting review loop without consensus: test results not measured.")
-    elif state.ensemble_verdict is verdict.ConsensusVerdict.APPROVED:
-        result = _evaluate_approved_exit(state)
-    elif iteration_breached:
-        breach = iteration_timer.breach()
-        state.budget_breach = {
-            "stage": "review",
-            "budget_name": "review_iteration",
-            "budget_seconds": breach.budget_seconds,
-            "elapsed_seconds": round(breach.elapsed_seconds, 3),
-            "iteration": state.iteration,
-        }
-        result = _IterationExit(
-            True, f"[Review Loop] Stopping: iteration {state.iteration} exceeded its {breach.describe()}."
-        )
-    elif effective_dry_run:
-        result = _IterationExit(
-            True, "[Review Loop] Dry run: no reviewer was dispatched; stopping after one iteration."
-        )
-    elif state.ensemble_verdict is not verdict.ConsensusVerdict.CHANGES_REQUESTED:
+    pre_exit = _pre_verdict_exit(state)
+    if pre_exit is not None:
+        return pre_exit
+    if iteration_breached:
+        return _budget_breach_exit(state, iteration_timer)
+    if effective_dry_run:
+        return _IterationExit(True, "[Review Loop] Dry run: no reviewer was dispatched; stopping after one iteration.")
+    if state.ensemble_verdict is not verdict.ConsensusVerdict.CHANGES_REQUESTED:
         v = state.ensemble_verdict or verdict.ConsensusVerdict.FAILED
-        result = _IterationExit(True, f"[Review Loop] Halting review loop at iteration {state.iteration}: verdict {v}.")
-    else:
-        result = _IterationExit(False)
-    return result
+        return _IterationExit(True, f"[Review Loop] Halting review loop at iteration {state.iteration}: verdict {v}.")
+    return _IterationExit(False)
 
 
 def _evaluate_approved_exit(state: _ReviewLoopState) -> _IterationExit:
@@ -249,18 +256,23 @@ def _advance_convergence_streak(state: _ReviewLoopState, to_resolve: Sequence[ca
     return False
 
 
-def _apply_resolver_outcome(
-    state: _ReviewLoopState,
-    resolver_outcome: Any,
-    to_resolve: Sequence[carried_findings.FindingRow],
-    current_sha: str,
-) -> _ResolverTransition:
+def _partition_dispositions(state: _ReviewLoopState, resolver_outcome: Any) -> tuple[list[Any], list[Any]]:
     sig = carried_findings.finding_signature
     rejected_now = [d for d in resolver_outcome.dispositions if d.disposition == "rejected"]
     applied_now = [d for d in resolver_outcome.dispositions if d.disposition == "applied"]
     state.open_dispositions.update(
         (sig(d.severity, d.path, d.line, d.summary), d) for d in resolver_outcome.dispositions if d.disposition == OPEN
     )
+    return rejected_now, applied_now
+
+
+def _apply_resolver_outcome(
+    state: _ReviewLoopState,
+    resolver_outcome: Any,
+    to_resolve: Sequence[carried_findings.FindingRow],
+    current_sha: str,
+) -> _ResolverTransition:
+    rejected_now, applied_now = _partition_dispositions(state, resolver_outcome)
     head_changed, to_record = bool(resolver_outcome.pushed), ()
     if applied_now or (head_changed and state.pending_dispositions):
         if head_changed or state.iteration >= state.last_label:

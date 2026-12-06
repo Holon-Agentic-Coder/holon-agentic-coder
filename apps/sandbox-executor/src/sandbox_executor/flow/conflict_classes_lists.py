@@ -98,6 +98,22 @@ def _line_end(data: bytes, pos: int) -> int:
     return len(data) if newline < 0 else newline
 
 
+def _multiline_insert(data: bytes, first: ast.expr, end: int, segments: list[bytes]) -> bytes:
+    line_start = _offset(data, first.lineno, 0)
+    start_line = data[line_start : _line_end(data, line_start)]
+    indent = start_line[: len(start_line) - len(start_line.lstrip())]
+    rest = data[end:]
+    comma = len(rest) - len(rest.lstrip(b" \t")) if rest.lstrip(b" \t").startswith(b",") else -1
+    insert_at = end + comma + 1 if comma >= 0 else end
+    line_rest = data[insert_at : _line_end(data, insert_at)]
+    # why: the last entry's trailing comment must stay on that entry's line.
+    if line_rest.strip().startswith(b"#"):
+        insert_at += len(line_rest)
+    prefix = data[:end] + (b"" if comma >= 0 else b",") + data[end:insert_at]
+    lines = b"".join(b"\n" + indent + segment + b"," for segment in segments)
+    return prefix + lines + data[insert_at:]
+
+
 def _insert(side: _ListSide, literal: _Literal, segments: list[bytes]) -> bytes | None:
     last = (literal.elts or [None])[-1] if isinstance(literal, ast.List) else (literal.values or [None])[-1]
     if last is None:
@@ -106,19 +122,7 @@ def _insert(side: _ListSide, literal: _Literal, segments: list[bytes]) -> bytes 
     if literal.lineno == literal.end_lineno:
         return side.data[:end] + b"".join(b", " + segment for segment in segments) + side.data[end:]
     first = last if isinstance(literal, ast.List) else (literal.keys[-1] or last)
-    line_start = _offset(side.data, first.lineno, 0)
-    start_line = side.data[line_start : _line_end(side.data, line_start)]
-    indent = start_line[: len(start_line) - len(start_line.lstrip())]
-    rest = side.data[end:]
-    comma = len(rest) - len(rest.lstrip(b" \t")) if rest.lstrip(b" \t").startswith(b",") else -1
-    insert_at = end + comma + 1 if comma >= 0 else end
-    line_rest = side.data[insert_at : _line_end(side.data, insert_at)]
-    # why: the last entry's trailing comment must stay on that entry's line.
-    if line_rest.strip().startswith(b"#"):
-        insert_at += len(line_rest)
-    prefix = side.data[:end] + (b"" if comma >= 0 else b",") + side.data[end:insert_at]
-    lines = b"".join(b"\n" + indent + segment + b"," for segment in segments)
-    return prefix + lines + side.data[insert_at:]
+    return _multiline_insert(side.data, first, end, segments)
 
 
 def _branch_only(start: int, ours_entries: list[str], theirs_entries: list[str]) -> list[int]:
@@ -152,17 +156,28 @@ def _verified(result: bytes, theirs: _ListSide, index: int, expected: list[str])
     return result.decode("utf-8") if literal is not None and _entries(literal) == expected else None
 
 
-def appended_list_union(base_text: str, ours_text: str, theirs_text: str) -> str | None:
+def _extract_differing_literals(
+    base_text: str, ours_text: str, theirs_text: str
+) -> tuple[_ListSide, _ListSide, int, _Literal, _Literal, _Literal] | None:
     base, ours, theirs = _parse(base_text), _parse(ours_text), _parse(theirs_text)
     if base is None or ours is None or theirs is None:
         return None
     index = _differing_index(base.tree, ours.tree, theirs.tree)
     if index is None:
         return None
-    literals = [_literal(side.tree.body[index]) for side in (base, ours, theirs)]
-    base_lit, ours_lit, theirs_lit = literals
+    base_lit = _literal(base.tree.body[index])
+    ours_lit = _literal(ours.tree.body[index])
+    theirs_lit = _literal(theirs.tree.body[index])
     if base_lit is None or ours_lit is None or theirs_lit is None:
         return None
+    return ours, theirs, index, base_lit, ours_lit, theirs_lit
+
+
+def appended_list_union(base_text: str, ours_text: str, theirs_text: str) -> str | None:
+    extracted = _extract_differing_literals(base_text, ours_text, theirs_text)
+    if extracted is None:
+        return None
+    ours, theirs, index, base_lit, ours_lit, theirs_lit = extracted
     base_entries, ours_entries, theirs_entries = (_entries(lit) for lit in (base_lit, ours_lit, theirs_lit))
     prefix = len(base_entries)
     branch_only = _branch_only(prefix, ours_entries, theirs_entries)

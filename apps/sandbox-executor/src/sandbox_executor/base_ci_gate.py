@@ -64,10 +64,6 @@ class GatedContext(Protocol):
     def log(self, message: str) -> None: ...
 
 
-def short_sha(sha: str | None) -> str:
-    return str(sha or "")[:SHORT_SHA_CHARS] or "unknown"
-
-
 def git_origin_url(repo_dir: str) -> str | None:
     try:
         result = run_git(["remote", "get-url", "origin"], cwd=repo_dir, check=False)
@@ -115,11 +111,12 @@ class BaseCiVerdict:
     repairs_base: bool = False
     proceed: bool = True
 
-    def message(self) -> str:
+    def message(self, *, waited: bool = True) -> str:
         names = self.pending_checks if self.verdict == PENDING else self.failing_checks
-        waited = f" after {BASE_CI_WAIT_SECONDS} s" if self.verdict == PENDING else ""
+        waited_note = f" after {BASE_CI_WAIT_SECONDS} s" if self.verdict == PENDING and waited else ""
         named = f": {', '.join(names)}" if names else ""
-        return f"base {self.branch} {short_sha(self.head_sha)} is {self.verdict}{waited}{named}"
+        sha = str(self.head_sha or "")[:SHORT_SHA_CHARS] or "unknown"
+        return f"base {self.branch} {sha} is {self.verdict}{waited_note}{named}"
 
     def as_record(self) -> dict[str, Any]:
         return {
@@ -178,7 +175,9 @@ def _wait_while_pending(
     return verdict
 
 
-def _read_base_checks(repo_dir: str, branch: str, head_checks: HeadChecksAdapter, seams: BaseCiSeams) -> BaseCiVerdict:
+def _read_base_checks(
+    repo_dir: str, branch: str, head_checks: HeadChecksAdapter, seams: BaseCiSeams, *, wait: bool = True
+) -> BaseCiVerdict:
     unreadable = BaseCiVerdict(branch=branch, head_sha=None, verdict=UNREADABLE)
     if not seams.fetch(repo_dir, branch):
         return unreadable
@@ -191,7 +190,8 @@ def _read_base_checks(repo_dir: str, branch: str, head_checks: HeadChecksAdapter
         return replace(unreadable, head_sha=sha)
     if not checks and branch != DEFAULT_BASE:
         return BaseCiVerdict(branch=branch, head_sha=sha, verdict=NO_CI_RECORDED)
-    return _wait_while_pending(seams, head_checks, probe, _checks_verdict(head_checks, branch, sha, checks))
+    first = _checks_verdict(head_checks, branch, sha, checks)
+    return _wait_while_pending(seams, head_checks, probe, first) if wait else first
 
 
 def _proceeds(verdict: str, exempt: bool) -> bool:
@@ -199,24 +199,30 @@ def _proceeds(verdict: str, exempt: bool) -> bool:
 
 
 def evaluate_base_ci(
-    repo_dir: str, intent_data: Mapping[str, Any], head_checks: HeadChecksAdapter, seams: BaseCiSeams
+    repo_dir: str,
+    intent_data: Mapping[str, Any],
+    head_checks: HeadChecksAdapter,
+    seams: BaseCiSeams,
+    *,
+    wait: bool = True,
 ) -> BaseCiVerdict:
     branch, exempt = base_branch(intent_data), repairs_base(intent_data)
     if is_github_origin(seams.origin_url(repo_dir)):
-        verdict = _read_base_checks(repo_dir, branch, head_checks, seams)
+        verdict = _read_base_checks(repo_dir, branch, head_checks, seams, wait=wait)
     else:
         verdict = BaseCiVerdict(branch=branch, head_sha=None, verdict=NOT_GITHUB)
     return replace(verdict, repairs_base=exempt, proceed=_proceeds(verdict.verdict, exempt))
 
 
 def _gate_log_line(verdict: BaseCiVerdict, dry_run: bool) -> str:
-    head = f"Base CI gate: {verdict.branch} {short_sha(verdict.head_sha)} {verdict.verdict}"
+    sha = str(verdict.head_sha or "")[:SHORT_SHA_CHARS] or "unknown"
+    head = f"Base CI gate: {verdict.branch} {sha} {verdict.verdict}"
     if verdict.verdict in _PROCEED_REASONS:
         return f"{head}; {_PROCEED_REASONS[verdict.verdict]}; proceeding"
     if verdict.verdict == GREEN:
         return f"{head}; proceeding"
     if dry_run:
-        return f"Base CI gate: {verdict.message()}; dry run; not refusing"
+        return f"Base CI gate: {verdict.message(waited=False)}; dry run; not refusing"
     if verdict.proceed:
         return f"Base CI gate: {verdict.message()}; proceeding because repairs_base is true"
     return f"Base CI gate: {verdict.message()}; refusing"
@@ -225,7 +231,13 @@ def _gate_log_line(verdict: BaseCiVerdict, dry_run: bool) -> str:
 def check_base_ci(
     context: GatedContext, head_checks: HeadChecksAdapter, seams: BaseCiSeams | None = None
 ) -> BaseCiVerdict:
-    verdict = evaluate_base_ci(context.target_worktree, context.intent_data, head_checks, seams or BaseCiSeams())
+    verdict = evaluate_base_ci(
+        context.target_worktree,
+        context.intent_data,
+        head_checks,
+        seams or BaseCiSeams(),
+        wait=not context.dry_run,
+    )
     context.log(_gate_log_line(verdict, context.dry_run))
     return replace(verdict, proceed=True) if context.dry_run else verdict
 

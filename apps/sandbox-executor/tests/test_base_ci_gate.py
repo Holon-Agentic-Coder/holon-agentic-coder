@@ -236,6 +236,15 @@ def test_dry_run_logs_a_failed_base_and_proceeds(tmp_path: Path) -> None:
     assert "base main a1b2c3d is failed: unit; dry run; not refusing" in logs[0]
 
 
+def test_dry_run_on_pending_checks_logs_the_first_reading_without_waiting(tmp_path: Path) -> None:
+    base = FakeBase([PENDING_CHECKS, GREEN_CHECKS])
+    verdict, logs = _gate(tmp_path, base, dry_run=True)
+    assert (verdict.verdict, verdict.proceed, verdict.pending_checks) == ("pending", True, ("unit",))
+    assert base.sleeps == []
+    assert base.probed == [HEAD]
+    assert "base main a1b2c3d is pending: unit; dry run; not refusing" in logs[0]
+
+
 def test_record_has_exactly_the_six_keys() -> None:
     verdict = BaseCiVerdict(
         branch="main", head_sha=HEAD, verdict="pending", pending_checks=("unit",), repairs_base=True, proceed=True

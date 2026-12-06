@@ -176,22 +176,22 @@ def _truncate_cell(value: str, max_width: int) -> str:
     return value
 
 
+def _consult_result_row(record: dict[str, Any]) -> list[str]:
+    record_id = str(record.get("record_id") or "")[:_RECORD_ID_DISPLAY_WIDTH]
+    verdict = str(record.get("verdict") or record.get("outcome") or "-")
+    action = _truncate_cell(str(record.get("action") or "-"), _ACTION_DISPLAY_MAX_WIDTH)
+    target = _truncate_cell(str(record.get("target") or "-"), _TARGET_DISPLAY_MAX_WIDTH)
+    fingerprint = str(record.get("context_fingerprint") or "-")[:_FINGERPRINT_DISPLAY_WIDTH]
+    created_at = str(record.get("created_at") or "")[:_CREATED_AT_DISPLAY_WIDTH]
+    return [record_id, verdict, action, target, fingerprint, created_at]
+
+
 def format_consult_results_table(result: ConsultResult) -> str:
     if not result.records:
         return f"No records found (matched: 0, latency: {result.latency_ms:.2f}ms)."
 
     headers = ["Record ID", "Verdict", "Action", "Target", "Fingerprint", "Created At"]
-    rows: list[list[str]] = []
-
-    for r in result.records:
-        record_id = str(r.get("record_id") or "")[:_RECORD_ID_DISPLAY_WIDTH]
-        verdict = str(r.get("verdict") or r.get("outcome") or "-")
-        action = _truncate_cell(str(r.get("action") or "-"), _ACTION_DISPLAY_MAX_WIDTH)
-        target = _truncate_cell(str(r.get("target") or "-"), _TARGET_DISPLAY_MAX_WIDTH)
-        fingerprint = str(r.get("context_fingerprint") or "-")[:_FINGERPRINT_DISPLAY_WIDTH]
-        created_at = str(r.get("created_at") or "")[:_CREATED_AT_DISPLAY_WIDTH]
-
-        rows.append([record_id, verdict, action, target, fingerprint, created_at])
+    rows = [_consult_result_row(r) for r in result.records]
 
     col_widths = [len(h) for h in headers]
     for row in rows:

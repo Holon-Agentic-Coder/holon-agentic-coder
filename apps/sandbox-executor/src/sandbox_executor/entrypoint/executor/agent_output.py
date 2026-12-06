@@ -24,6 +24,17 @@ def _combine_output_streams(stdout: str, stderr: str) -> str:
 
 
 class AgentOutputSteps:
+    def _merge_commit_provenance(self) -> None:
+        extracted_prov = extract_action_provenance_from_commit(repo_dir=self.repo_dir, commit_ref="HEAD")
+        if extracted_prov.get("action_origin") == _DEFAULT_ACTION_ORIGIN:
+            return
+        self.action_origin = extracted_prov["action_origin"]
+        self.review_severity = extracted_prov.get("review_severity") or self.review_severity
+        self.review_iteration = (
+            extracted_prov.get("review_iteration") if self.review_iteration is None else self.review_iteration
+        )
+        self.review_finding_ids = extracted_prov.get("review_finding_ids") or self.review_finding_ids
+
     def _resolve_action_provenance(self) -> None:
         intent_data = self.intent_data
         self.action_origin = (
@@ -40,16 +51,8 @@ class AgentOutputSteps:
         self.review_finding_ids = _parse_review_finding_ids(
             os.getenv("HOLON_REVIEW_FINDING_IDS") or (intent_data.get("review_finding_ids") if intent_data else None)
         )
-
         if self.action_origin == _DEFAULT_ACTION_ORIGIN:
-            extracted_prov = extract_action_provenance_from_commit(repo_dir=self.repo_dir, commit_ref="HEAD")
-            if extracted_prov.get("action_origin") != _DEFAULT_ACTION_ORIGIN:
-                self.action_origin = extracted_prov["action_origin"]
-                self.review_severity = extracted_prov.get("review_severity") or self.review_severity
-                self.review_iteration = (
-                    extracted_prov.get("review_iteration") if self.review_iteration is None else self.review_iteration
-                )
-                self.review_finding_ids = extracted_prov.get("review_finding_ids") or self.review_finding_ids
+            self._merge_commit_provenance()
 
     def _record_agent_action(self) -> None:
         if not is_action_logging_enabled(self.intent_data):

@@ -341,6 +341,23 @@ class TestTurnTokenAndTimingTelemetry:
         assert mixed.elapsed_seconds == pytest.approx(4.0)
         assert aggregate_token_usage([None, TokenUsage()]) is None
 
+    def test_parse_token_usage_maps_cache_creation_to_cache_write_tokens(self) -> None:
+        line = '{"type":"result","usage":{"input_tokens":2,"cache_creation_input_tokens":10929,"output_tokens":4}}'
+        assert parse_token_usage(line) == TokenUsage(input_tokens=2, output_tokens=4, cache_write_tokens=10929)
+
+    def test_aggregate_token_usage_sums_cache_write_tokens(self) -> None:
+        summed = aggregate_token_usage(
+            [TokenUsage(input_tokens=1, cache_write_tokens=5), None, TokenUsage(input_tokens=2, cache_write_tokens=7)]
+        )
+        assert summed == TokenUsage(input_tokens=3, cache_write_tokens=12)
+        without_writes = aggregate_token_usage([TokenUsage(input_tokens=1), TokenUsage(output_tokens=2)])
+        assert without_writes is not None
+        assert without_writes.cache_write_tokens is None
+
+    def test_token_usage_positional_construction_keeps_field_order(self) -> None:
+        assert TokenUsage(1, 2, 3, 6) == TokenUsage(input_tokens=1, output_tokens=2, cached_tokens=3, total_tokens=6)
+        assert TokenUsage(1, 2, 3, 6).cache_write_tokens is None
+
     def test_supervise_authoring_turn_aggregates_tokens_and_elapsed_across_followup(self, tmp_path: Path) -> None:
         notes_rel = "executions/E-1.md"
         notes_path = tmp_path / notes_rel
@@ -538,3 +555,50 @@ class TestRunTurnAgyStreamDecoding:
         other_runner = _run_turn_with_output(jsonl)
         assert other_runner.stdout == jsonl.decode()
         assert other_runner.token_usage == TokenUsage(input_tokens=30, output_tokens=4)
+
+
+CLAUDE_RESULT_STDOUT = (
+    b'{"type":"result","subtype":"success","is_error":false,"result":"OK","stop_reason":"end_turn",'
+    b'"num_turns":1,"usage":{"input_tokens":2,"cache_creation_input_tokens":10929,"cache_read_input_tokens":11950,'
+    b'"output_tokens":4},"modelUsage":{"claude-haiku-5-5":{"inputTokens":2,"outputTokens":4,'
+    b'"cacheReadInputTokens":11950,"cacheCreationInputTokens":10929}}}\n'
+)
+CLAUDE_LIMIT_STDOUT = (
+    b'{"type":"result","subtype":"success","is_error":true,"result":"Claude AI usage limit reached|1765000000"}\n'
+)
+
+
+class TestRunTurnClaudeJsonDecoding:
+    def test_claude_json_result_yields_plain_text_usage_and_stop_reason(self) -> None:
+        result = _run_turn_with_output(CLAUDE_RESULT_STDOUT)
+        assert result.stdout == "OK"
+        assert result.stop_reason == "end_turn"
+        assert result.token_usage == TokenUsage(
+            input_tokens=2,
+            output_tokens=4,
+            cached_tokens=11950,
+            total_tokens=22885,
+            cache_write_tokens=10929,
+        )
+
+    def test_claude_error_result_stays_in_stdout_and_is_appended_to_stderr_once(self) -> None:
+        appended = _run_turn_with_output(CLAUDE_LIMIT_STDOUT, stderr=b"startup log", returncode=1)
+        assert appended.returncode == 1
+        assert appended.stdout == "Claude AI usage limit reached|1765000000"
+        assert appended.stderr == "startup log\nClaude AI usage limit reached|1765000000"
+
+        already_present = _run_turn_with_output(
+            CLAUDE_LIMIT_STDOUT, stderr=b"Claude AI usage limit reached|1765000000\n", returncode=1
+        )
+        assert already_present.stderr == "Claude AI usage limit reached|1765000000\n"
+
+    def test_plain_text_and_agy_stream_keep_existing_decoding(self) -> None:
+        plain = _run_turn_with_output(b'plain answer\n{"stop_reason": "max_tokens"}\n')
+        assert plain.stdout == 'plain answer\n{"stop_reason": "max_tokens"}\n'
+        assert plain.token_usage is None
+        assert plain.stop_reason == "max_tokens"
+
+        agy = _run_turn_with_output(AGY_STREAM_STDOUT)
+        assert agy.stdout == "OK\n"
+        assert agy.token_usage == TokenUsage(input_tokens=19195, output_tokens=21, cached_tokens=7, total_tokens=19216)
+        assert agy.stop_reason is None

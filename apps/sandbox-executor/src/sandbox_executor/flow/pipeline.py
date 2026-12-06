@@ -9,6 +9,7 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any, ClassVar
 
+from sandbox_executor.base_ci_gate import BaseCiVerdict, check_base_ci, guard_stage_runner
 from sandbox_executor.budget_limits import UNLIMITED, unlimited_stage_warning
 from sandbox_executor.budgets import (
     MAX_REPLAN_ATTEMPTS,
@@ -26,15 +27,17 @@ from sandbox_executor.flow.child_progress import has_recorded_decomposition
 from sandbox_executor.flow.context import FlowContext, FlowStage, StageResult, StageStatus
 from sandbox_executor.flow.dispatch import _stage_failure
 from sandbox_executor.flow.end_of_flow_sync import finish_flow
+from sandbox_executor.flow.github import ci_head_checks
 from sandbox_executor.flow.resume_guard import _resume_context_error
 from sandbox_executor.flow.review_restart import approval_stands, calibrate_with_review_restart
 from sandbox_executor.flow.stage_status import REVIEW_BOUNDARY_STATUSES
 from sandbox_executor.flow.stages.calibrate import run_calibrate_stage
 from sandbox_executor.flow.stages.children import _register_child_pipeline_runner, resume_children
 from sandbox_executor.flow.stages.decomposition import _sub_intent_depth_error
-from sandbox_executor.flow.stages.execute import run_execute_stage
+from sandbox_executor.flow.stages.execute import run_execute_stage as _dispatch_execute_stage
 from sandbox_executor.flow.stages.intent import run_intent_stage
-from sandbox_executor.flow.stages.plan import _format_entropy, run_plan_stage
+from sandbox_executor.flow.stages.plan import _format_entropy
+from sandbox_executor.flow.stages.plan import run_plan_stage as _dispatch_plan_stage
 from sandbox_executor.flow.stages.review import run_review_stage
 from sandbox_executor.flow.stages.touch_set_guard import (
     TOUCH_SET_VIOLATION,
@@ -48,6 +51,24 @@ from sandbox_executor.ledger import validate_stage_ledger
 from sandbox_executor.redaction import redact_agent_secrets
 
 logger = logging.getLogger(__name__)
+
+
+def _refuse_on_base_ci(stage: FlowStage, context: FlowContext, verdict: BaseCiVerdict) -> StageResult:
+    started = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return _stage_failure(context, stage, started, verdict.message(), base_ci=verdict.as_record())
+
+
+# why: the gate guards agent dispatch, so a test that replaces a whole stage runner also replaces its gate.
+run_plan_stage = guard_stage_runner(
+    lambda context, **options: _dispatch_plan_stage(context, **options),
+    lambda context: check_base_ci(context, head_checks=ci_head_checks),
+    lambda context, verdict: _refuse_on_base_ci(FlowStage.PLAN, context, verdict),
+)
+run_execute_stage = guard_stage_runner(
+    lambda context, **options: _dispatch_execute_stage(context, **options),
+    lambda context: check_base_ci(context, head_checks=ci_head_checks),
+    lambda context, verdict: _refuse_on_base_ci(FlowStage.EXECUTE, context, verdict),
+)
 
 
 class PipelineEngine:

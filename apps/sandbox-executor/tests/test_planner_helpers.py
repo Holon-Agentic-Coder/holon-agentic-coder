@@ -28,6 +28,7 @@ from sandbox_executor.entrypoint.planner_run import (
 )
 from sandbox_executor.formatting import PlanFormatError
 from sandbox_executor.ledger import read_merged_rows
+from sandbox_executor.plan_ev_calibration import EXECUTIONS_LEDGER_REL, ev_bias_correction
 from sandbox_executor.plan_ev_sync import PlanEvSyncError
 from sandbox_executor.turns import AuthoringOutcome, TurnResult
 
@@ -141,8 +142,32 @@ def test_build_template_values_and_build_plan_entry(tmp_path: Path) -> None:
     assert entry["plan_id"] == "P-1-test"
     assert entry["intent_branch"] == "I-123-demo/_"
     assert entry["ev"] == pytest.approx(37.0)
+    assert entry["ev_uncorrected"] == pytest.approx(37.0)
+    assert entry["ev_bias_correction"] == 0.0
+    assert entry["ev_bias_rows"] == 0
     assert entry["status"] == "proposed"
     assert entry["entropy_budget"] == 10.0
+
+
+def test_build_plan_entry_adds_calibration_bias_from_fixture_ledger(tmp_path: Path) -> None:
+    ev_config_path = tmp_path / "holon-config" / "metrics" / "ev_config.json"
+    ev_config_path.parent.mkdir(parents=True)
+    ev_config_path.write_text(json.dumps({"lambda": 0.4, "mu": 0.6}), encoding="utf-8")
+    ledger_path = tmp_path / EXECUTIONS_LEDGER_REL
+    ledger_path.parent.mkdir(parents=True)
+    fixture = Path(__file__).parent / "fixtures" / "plan_ev_calibration_rows.ndjson"
+    ledger_path.write_text(fixture.read_text(encoding="utf-8"), encoding="utf-8")
+    metrics = {"p_success": 0.8, "entropy": 5.0, "impact": 50.0, "cost": 4.0, "learning_value": 5.0}
+
+    entry, ev = build_plan_entry(_make_ctx(tmp_path), "2.1.0", metrics)
+
+    correction = ev_bias_correction(str(tmp_path), 0.4, 0.6).correction
+    assert correction != 0.0
+    assert ev == round(37.0 + correction, 4)
+    assert entry["ev"] == ev
+    assert entry["ev_uncorrected"] == pytest.approx(37.0)
+    assert entry["ev_bias_correction"] == correction
+    assert entry["ev_bias_rows"] == 20
 
 
 def test_load_intent_data_matches_branch_and_id_and_warns_on_malformed(

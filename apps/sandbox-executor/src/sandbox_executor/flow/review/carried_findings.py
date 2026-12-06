@@ -14,6 +14,7 @@ from sandbox_executor.flow.review.resolver import (
     _invoke_resolver_pass,
 )
 from sandbox_executor.resolver_evidence import REJECTED
+from sandbox_executor.review_finding_outcomes import with_commit
 from sandbox_executor.review_report import (
     FindingDisposition,
     FindingRow,
@@ -259,6 +260,28 @@ def _clear_stale_ci_result(
     return _CarriedPrePassResult(outcome, [], remaining_pending, updated_sha, head_changed, None, None)
 
 
+def _stamp_clean_tree_applied(
+    run: CarriedPass,
+    outcome: ResolverOutcome,
+    pending: tuple[FindingDisposition, ...],
+    deps: _CarriedPrePassDeps,
+) -> tuple[FindingDisposition, ...]:
+    head_sha = run.target.head_sha
+    if outcome.pushed or not pending or not head_sha or deps.probe_ci is None:
+        return pending
+    last_reviewed = str(delta_review.delta_state_of(run.context).get("last_reviewed_head") or "")
+    # why: a finding raised on this same head without a new push is an unpushed fix, not an earlier-commit fix
+    if last_reviewed == head_sha:
+        return pending
+    if not _ci_status_is_green(deps.probe_ci()):
+        return pending
+    stamped = with_commit(pending, head_sha)
+    run.context.log(
+        f"[Review Loop] Marked {len(stamped)} clean-tree carried finding(s) disposed on {head_sha[:8]} (CI is green)."
+    )
+    return stamped
+
+
 def _run_pre_iteration_carried_pass(
     carried: Sequence[FindingRow],
     action_ids: Mapping[str, str],
@@ -278,6 +301,7 @@ def _run_pre_iteration_carried_pass(
     if outcome.error is None:
         if _all_ci_findings(remaining) and deps.probe_ci is not None and _ci_status_is_green(deps.probe_ci()):
             return _clear_stale_ci_result(run, remaining, "after resolver pass", outcome, pending)
+        pending = _stamp_clean_tree_applied(run, outcome, pending, deps)
         _clear_blocked_on(run.context)
         updated_sha, head_changed = _resolved_head(outcome, run.target.head_sha)
         return _CarriedPrePassResult(outcome, remaining, pending, updated_sha, head_changed, None, None)

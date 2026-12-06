@@ -510,3 +510,51 @@ def test_redact_command_single_arg_with_secret_flag_suffix_does_not_leak_prefix(
         if "{b}" in template:
             assert_no_fragment(output, secret_b)
         assert REDACTION_MARKER in output
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "an 'event' key: 'init', 'step_update'",
+        "the 'type' key: 'step_update'",
+    ],
+)
+def test_bare_key_single_quoted_prose_token_is_not_masked(line: str) -> None:
+    assert redaction.redact_text(line) == line
+    assert redact_agent_secrets(line) == line
+    assert redact_command(["echo", line]) == f"echo {line}"
+
+
+@pytest.mark.parametrize(
+    ("line", "expected"),
+    [
+        ("api_key: 'init'", f"api_key: '{REDACTION_MARKER}'"),
+        ("secret: 'init'", f"secret: '{REDACTION_MARKER}'"),
+        ("token: 'init'", f"token: '{REDACTION_MARKER}'"),
+        ("password: 'init'", f"password: '{REDACTION_MARKER}'"),
+        ("key=sk-12345678", f"key={REDACTION_MARKER}"),
+        ("key='init'", f"key='{REDACTION_MARKER}'"),
+        ("key=val", f"key={REDACTION_MARKER}"),
+        ("\"key\": 'init'", f"\"key\": '{REDACTION_MARKER}'"),
+        ("'key': 'init'", f"'key': '{REDACTION_MARKER}'"),
+        ("KEY: 'init'", f"KEY: '{REDACTION_MARKER}'"),
+        ('key: "init"', f'key: "{REDACTION_MARKER}"'),
+        ("key: synthetic_val", f"key: {REDACTION_MARKER}"),
+        ("key: 'sk-abc12345'", f"key: '{REDACTION_MARKER}'"),
+        ("key: 'Zq8vN3pLx7Tq2Wm9Rk4'", f"key: '{REDACTION_MARKER}'"),
+        ("key: '" + "a" * 25 + "'", f"key: '{REDACTION_MARKER}'"),
+        ("key:\n  'init'", f"key:\n  '{REDACTION_MARKER}'"),
+    ],
+)
+def test_real_key_and_secret_assignments_remain_masked(line: str, expected: str) -> None:
+    assert redaction.redact_text(line) == expected
+    assert redact_agent_secrets(line) == expected
+
+
+@pytest.mark.parametrize(("prefix", "body"), [("ghp_", "abcdefgh"), ("sk_live_", "abcdefgh")])
+def test_bare_key_single_quoted_lowercase_provider_token_remains_masked(prefix: str, body: str) -> None:
+    provider_token = prefix + body
+    line = f"key: '{provider_token}'"
+    for masked in (redaction.redact_text(line), redact_agent_secrets(line), redact_command(["echo", line])):
+        assert_no_fragment(masked, provider_token)
+        assert f"key: '{REDACTION_MARKER}'" in masked

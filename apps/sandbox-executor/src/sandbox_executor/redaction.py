@@ -216,6 +216,19 @@ COMMAND_ECHO_ENV_NAMES: tuple[str, ...] = (*_CREDENTIAL_ENV_NAMES, "HOLON_MITM_W
 
 TRUNCATION_MARKER = "..."
 
+_BARE_KEY_PROSE_TOKEN_RE = re.compile(r"^[a-z][a-z_]{0,23}$")
+
+
+# why: ordinary English prose like `an 'event' key: 'init'` matches bare `key:` in redact_text; exempt only
+# why: single-quoted lowercase identifiers while keeping explicit secret keys, `=` assignments, and token shapes masked.
+def _is_bare_key_prose_token(match: re.Match[str]) -> bool:
+    if match.group(1) or match.group(2) != "key" or match.group(3) is None:
+        return False
+    if not match.group(4).startswith(":") or match.group(5) != "'":
+        return False
+    value = match.group(6)
+    return _BARE_KEY_PROSE_TOKEN_RE.fullmatch(value) is not None and _PROVIDER_TOKEN_RE.search(value) is None
+
 
 def redact_text(text: str) -> str:
     if not text:
@@ -256,6 +269,8 @@ def redact_text(text: str) -> str:
     )
 
     def _replace_secret(match: re.Match) -> str:
+        if _is_bare_key_prose_token(match):
+            return match.group(0)
         q_key = match.group(1) or ""
         key = match.group(2)
         if match.group(3) is not None:

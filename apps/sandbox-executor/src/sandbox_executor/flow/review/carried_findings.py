@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from sandbox_executor.flow.context import FlowContext
@@ -14,7 +14,6 @@ from sandbox_executor.flow.review.resolver import (
     _invoke_resolver_pass,
 )
 from sandbox_executor.resolver_evidence import REJECTED
-from sandbox_executor.review_finding_outcomes import with_commit
 from sandbox_executor.review_report import (
     FindingDisposition,
     FindingRow,
@@ -275,7 +274,9 @@ def _stamp_clean_tree_applied(
         return pending
     if not _ci_status_is_green(deps.probe_ci()):
         return pending
-    stamped = with_commit(pending, head_sha)
+    stamped = tuple(
+        replace(d, commit_sha=d.commit_sha or head_sha) if d.disposition == "applied" else d for d in pending
+    )
     run.context.log(
         f"[Review Loop] Marked {len(stamped)} clean-tree carried finding(s) disposed on {head_sha[:8]} (CI is green)."
     )

@@ -124,8 +124,17 @@ def _is_clean_tree_resolver_error(error: str | None) -> bool:
     return bool(error and "nothing to commit" in error.lower())
 
 
-def _is_sole_ci_finding(carried: Sequence[FindingRow]) -> bool:
-    return len(carried) == 1 and carried[0].id.startswith("FIND-CI-")
+def _all_ci_findings(carried: Sequence[FindingRow]) -> bool:
+    return bool(carried) and all(row.id.startswith("FIND-CI-") for row in carried)
+
+
+_is_sole_ci_finding = _all_ci_findings
+
+
+def _format_ci_finding_label(finding_ids: Sequence[str]) -> str:
+    if len(finding_ids) == 1:
+        return f"finding {finding_ids[0]}"
+    return f"findings {', '.join(finding_ids)}"
 
 
 def _ci_status_is_green(status: Mapping[str, Any] | None) -> bool:
@@ -172,7 +181,7 @@ def _clear_stale_ci_finding(
     run: CarriedPass, carried: Sequence[FindingRow], deps: _CarriedPrePassDeps
 ) -> tuple[bool, str, bool]:
     head_sha = run.target.head_sha
-    if deps.probe_ci is None or not _is_sole_ci_finding(carried):
+    if deps.probe_ci is None or not _all_ci_findings(carried):
         return False, head_sha, False
     if _ci_status_is_green(deps.probe_ci()):
         return True, head_sha, False
@@ -190,8 +199,9 @@ def _handle_clean_tree_outcome(
     cleared, updated_head_sha, head_changed = _clear_stale_ci_finding(run, carried, deps)
     if cleared:
         _clear_blocked_on(run.context)
+        label = _format_ci_finding_label([row.id for row in carried])
         run.context.log(
-            f"[Review Loop] Cleared stale CI carried finding {carried[0].id} after clean-tree resolver pass "
+            f"[Review Loop] Cleared stale CI carried {label} after clean-tree resolver pass "
             f"(CI is green on {updated_head_sha[:8] or 'current head'})."
         )
         return _CarriedPrePassResult(outcome, [], (), updated_head_sha, head_changed, None, None)
@@ -230,18 +240,20 @@ def _resolved_head(outcome: ResolverOutcome | None, fallback_sha: str) -> tuple[
     return fallback_sha, False
 
 
-def _clear_sole_ci_result(
+def _clear_stale_ci_result(
     run: CarriedPass,
-    finding_id: str,
+    carried: Sequence[FindingRow],
     phase: str,
     outcome: ResolverOutcome | None = None,
     pending: tuple[FindingDisposition, ...] = (),
 ) -> _CarriedPrePassResult:
     _clear_blocked_on(run.context)
     updated_sha, head_changed = _resolved_head(outcome, run.target.head_sha)
-    remaining_pending = tuple(d for d in pending if d.id != finding_id)
+    finding_ids = [row.id for row in carried]
+    cleared_ids = set(finding_ids)
+    remaining_pending = tuple(d for d in pending if d.id not in cleared_ids)
     run.context.log(
-        f"[Review Loop] Cleared stale CI carried finding {finding_id} {phase} "
+        f"[Review Loop] Cleared stale CI carried {_format_ci_finding_label(finding_ids)} {phase} "
         f"(CI is green on {updated_sha[:8] or 'current head'})."
     )
     return _CarriedPrePassResult(outcome, [], remaining_pending, updated_sha, head_changed, None, None)
@@ -253,8 +265,8 @@ def _run_pre_iteration_carried_pass(
     run: CarriedPass,
     deps: _CarriedPrePassDeps,
 ) -> _CarriedPrePassResult:
-    if _is_sole_ci_finding(carried) and deps.probe_ci is not None and _ci_status_is_green(deps.probe_ci()):
-        return _clear_sole_ci_result(run, carried[0].id, "before resolver pass")
+    if _all_ci_findings(carried) and deps.probe_ci is not None and _ci_status_is_green(deps.probe_ci()):
+        return _clear_stale_ci_result(run, carried, "before resolver pass")
     existing = _active_blocked_on(run.context, run.target.head_sha)
     if existing is not None:
         run.context.log(
@@ -264,8 +276,8 @@ def _run_pre_iteration_carried_pass(
     delta_review.record_addressed_findings(run.context, carried)
     outcome, remaining, pending = resolve_carried_first(carried, action_ids, run)
     if outcome.error is None:
-        if _is_sole_ci_finding(remaining) and deps.probe_ci is not None and _ci_status_is_green(deps.probe_ci()):
-            return _clear_sole_ci_result(run, remaining[0].id, "after resolver pass", outcome, pending)
+        if _all_ci_findings(remaining) and deps.probe_ci is not None and _ci_status_is_green(deps.probe_ci()):
+            return _clear_stale_ci_result(run, remaining, "after resolver pass", outcome, pending)
         _clear_blocked_on(run.context)
         updated_sha, head_changed = _resolved_head(outcome, run.target.head_sha)
         return _CarriedPrePassResult(outcome, remaining, pending, updated_sha, head_changed, None, None)
@@ -277,16 +289,17 @@ def _run_pre_iteration_carried_pass(
 
 
 def _clear_stale_ci_in_loop(context: FlowContext, state: Any, ci_finding: bool) -> bool:
-    if ci_finding or not _is_sole_ci_finding(state.carried_rows) or not _ci_status_is_green(state.last_ci_status):
+    if ci_finding or not _all_ci_findings(state.carried_rows) or not _ci_status_is_green(state.last_ci_status):
         return False
-    finding_id = state.carried_rows[0].id
+    finding_ids = [row.id for row in state.carried_rows]
+    cleared_ids = set(finding_ids)
     _clear_blocked_on(context)
     state.carried_rows = []
-    state.pending_dispositions = tuple(d for d in state.pending_dispositions if d.id != finding_id)
-    state.iter_findings = [row for row in state.iter_findings if row.id != finding_id]
+    state.pending_dispositions = tuple(d for d in state.pending_dispositions if d.id not in cleared_ids)
+    state.iter_findings = [row for row in state.iter_findings if row.id not in cleared_ids]
     head_sha = state.reviewed_head_sha or ""
     context.log(
-        f"[Review Loop] Cleared stale CI carried finding {finding_id} in loop "
+        f"[Review Loop] Cleared stale CI carried {_format_ci_finding_label(finding_ids)} in loop "
         f"(CI is green on {head_sha[:8] or 'current head'})."
     )
     return True

@@ -3,11 +3,14 @@ from __future__ import annotations
 import json
 import os
 import re
+from collections.abc import Mapping
 from typing import Any
 
+from sandbox_executor.base_ci_gate import BaseCiSeams, check_branch_base_ci, child_repairs_base
 from sandbox_executor.flow.checkpoint_discovery import get_default_checkpoint_path
-from sandbox_executor.flow.context import FlowContext, StageResult
+from sandbox_executor.flow.context import FlowContext, StageResult, StageStatus
 from sandbox_executor.flow.git_refs import _fetch_branch_prefix_error, _list_child_branches, _origin_has_branch
+from sandbox_executor.flow.github import ci_head_checks
 from sandbox_executor.flow.github.merge import GhRunner, _merged_result, gh_runner
 from sandbox_executor.ref_names import FitResult, fit_child_intent_branch, truncate_derived_slug
 
@@ -17,6 +20,7 @@ IN_PROGRESS = "in_progress"
 REVIEW_DONE = "review_done"
 MERGED = "merged"
 FAILED = "failed"
+HELD = "held"
 
 
 def _sub_intent_depth(intent_data: dict[str, Any]) -> int:
@@ -72,7 +76,7 @@ def next_child_action(entry: dict[str, Any], checkpoint_exists: bool = False) ->
     if status == REVIEW_DONE and entry.get("pr_number"):
         return "merge"
     recorded = ("execution_branch", "pr_number", "pr_url", "intent_branch_on_origin", "origin_lookup_failed")
-    if checkpoint_exists or status != PENDING or any(entry.get(key) for key in recorded):
+    if checkpoint_exists or status not in (PENDING, HELD) or any(entry.get(key) for key in recorded):
         return "resume"
     return "dispatch"
 
@@ -153,3 +157,45 @@ def reconcile_with_origin(
 
 def checkpoint_exists(context: FlowContext, entry: dict[str, Any]) -> bool:
     return os.path.exists(child_checkpoint_path(context, str(entry.get("intent_branch") or "")))
+
+
+def sub_intent_item(payload: Mapping[str, Any], entry: Mapping[str, Any]) -> dict[str, Any]:
+    items = payload.get("sub_intents") or []
+    index = int(entry["index"])
+    return items[index - 1] if 0 < index <= len(items) and isinstance(items[index - 1], dict) else {}
+
+
+def check_child_plan_base_ci(
+    context: FlowContext,
+    payload: dict[str, Any],
+    entry: dict[str, Any],
+    *,
+    seams: BaseCiSeams | None = None,
+) -> str | None:
+    plan_branch = str(payload["plan_branch"])
+    repair = child_repairs_base(context.intent_data, sub_intent_item(payload, entry))
+    verdict = check_branch_base_ci(context, plan_branch, repair=repair, head_checks=ci_head_checks, seams=seams)
+    if verdict.proceed:
+        entry.pop("base_ci", None)
+        entry.pop("hold_reason", None)
+        return None
+    entry["base_ci"] = verdict.as_record()
+    if not repair:
+        entry["status"] = HELD
+        entry["hold_reason"] = verdict.message()
+        return f"held on base CI: {verdict.message()}"
+    entry["status"] = FAILED
+    entry.pop("hold_reason", None)
+    return f"blocked on unreadable base CI: {verdict.message()}"
+
+
+def mark_held_if_base_ci_blocked(entry: dict[str, Any], results: Mapping[str, StageResult]) -> None:
+    for res in results.values():
+        if res.status != StageStatus.FAILED:
+            continue
+        base_ci = res.payload.get("base_ci") if isinstance(res.payload, Mapping) else None
+        if isinstance(base_ci, dict) and base_ci.get("repairs_base") is not True:
+            entry["status"] = HELD
+            entry["base_ci"] = dict(base_ci)
+            entry["hold_reason"] = str(res.error or "")
+            return

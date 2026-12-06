@@ -150,6 +150,12 @@ def repairs_base(intent_data: Mapping[str, Any]) -> bool:
     return intent_data.get(REPAIRS_BASE_FIELD) is True
 
 
+def child_repairs_base(parent_intent: Mapping[str, Any], item: Mapping[str, Any] | None = None) -> bool:
+    if repairs_base(parent_intent):
+        return True
+    return item is not None and repairs_base(item)
+
+
 def _checks_verdict(head_checks: HeadChecksAdapter, branch: str, sha: str, checks: list[HeadCheck]) -> BaseCiVerdict:
     failing = (c for c in checks if head_checks.is_failed(c) or head_checks.is_cancelled(c))
     pending = (c for c in checks if head_checks.is_pending(c) or head_checks.suite_pending(c))
@@ -226,6 +232,28 @@ def _gate_log_line(verdict: BaseCiVerdict, dry_run: bool) -> str:
     if verdict.proceed:
         return f"Base CI gate: {verdict.message()}; proceeding because repairs_base is true"
     return f"Base CI gate: {verdict.message()}; refusing"
+
+
+def check_branch_base_ci(
+    context: GatedContext,
+    branch: str,
+    *,
+    repair: bool,
+    head_checks: HeadChecksAdapter,
+    seams: BaseCiSeams | None = None,
+) -> BaseCiVerdict:
+    intent_data: dict[str, Any] = {"target_branch": branch}
+    if repair is True:
+        intent_data[REPAIRS_BASE_FIELD] = True
+    verdict = evaluate_base_ci(
+        context.target_worktree,
+        intent_data,
+        head_checks,
+        seams or BaseCiSeams(),
+        wait=not context.dry_run,
+    )
+    context.log(_gate_log_line(verdict, context.dry_run))
+    return replace(verdict, proceed=True) if context.dry_run else verdict
 
 
 def check_base_ci(

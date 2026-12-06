@@ -459,7 +459,12 @@ class BudgetRoleAgents(FakeRoleAgents):
         _git(work, "checkout", "-q", "-B", plan_branch, f"refs/remotes/origin/{intent_branch}")
         plan_rel = f"plans/{plan_id}.md"
         (work / "plans").mkdir(exist_ok=True)
-        plan_content = PLAN_MARKDOWN.format(intent=intent_branch, plan_id=plan_id) + extra
+        plan_content = (
+            PLAN_MARKDOWN.format(intent=intent_branch, plan_id=plan_id).replace(
+                "- `src/app.py`\n", "- `src/app.py`\n- `src/P_*.py`\n", 1
+            )
+            + extra
+        )
         (work / plan_rel).write_text(plan_content, encoding="utf-8")
         row: dict[str, Any] = {
             "plan_id": plan_id,
@@ -468,7 +473,7 @@ class BudgetRoleAgents(FakeRoleAgents):
             "model": model,
             "entropy": entropy,
             "plan_file": plan_rel,
-            "touch_set": [{"path": "src/app.py"}],
+            "touch_set": [{"path": "src/app.py"}, {"path": "src/P_*.py"}],
             "status": "proposed",
         }
         if self.row_budget:

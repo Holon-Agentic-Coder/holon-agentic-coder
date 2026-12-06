@@ -134,18 +134,22 @@
     "FileCheckpointStore"
   ],
   "sandbox_executor.flow.child_progress": [
+    "HELD",
     "IN_PROGRESS",
     "MERGED",
     "PROGRESS_KEY",
     "REVIEW_DONE",
     "_child_intent_branch",
     "_sub_intent_depth",
+    "check_child_plan_base_ci",
     "checkpoint_exists",
     "child_checkpoint_path",
     "has_recorded_decomposition",
     "initial_progress",
+    "mark_held_if_base_ci_blocked",
     "next_child_action",
-    "reconcile_with_origin"
+    "reconcile_with_origin",
+    "sub_intent_item"
   ],
   "sandbox_executor.flow.conflict_classes": [
     "ConflictClass",

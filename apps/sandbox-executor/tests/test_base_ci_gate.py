@@ -13,6 +13,8 @@ from sandbox_executor.base_ci_gate import (
     BaseCiVerdict,
     base_branch,
     check_base_ci,
+    check_branch_base_ci,
+    child_repairs_base,
     guard_stage_runner,
     is_github_origin,
 )
@@ -293,3 +295,53 @@ def test_guard_forwards_options_and_result_when_the_base_allows() -> None:
     assert guarded("ctx") == "ran"
     assert guard.ran == [("ctx", {"resume_partial": True}), ("ctx", {})]
     assert guard.gated == ["ctx", "ctx"]
+
+
+@pytest.mark.parametrize(
+    ("parent", "item", "expected"),
+    [
+        ({"repairs_base": True}, None, True),
+        ({"repairs_base": True}, {"repairs_base": False}, True),
+        ({}, {"repairs_base": True}, True),
+        ({"repairs_base": False}, {"repairs_base": True}, True),
+        ({}, {}, False),
+        ({"repairs_base": "true"}, {"repairs_base": 1}, False),
+        ({"repairs_base": "TRACK-1"}, {"repairs_base": "true"}, False),
+    ],
+)
+def test_child_repairs_base_requires_boolean_true_on_parent_or_item(
+    parent: dict[str, Any], item: dict[str, Any] | None, expected: bool
+) -> None:
+    assert child_repairs_base(parent, item) is expected
+
+
+@pytest.mark.parametrize(
+    ("checks", "repair", "expected_verdict", "expected_proceed"),
+    [
+        (FAILED_CHECKS, False, "failed", False),
+        (PENDING_CHECKS, False, "pending", False),
+        (None, False, "unreadable", False),
+        (FAILED_CHECKS, True, "failed", True),
+        (PENDING_CHECKS, True, "pending", True),
+        (None, True, "unreadable", False),
+    ],
+)
+def test_check_branch_base_ci_gates_explicit_branch_without_mutating_context(
+    tmp_path: Path,
+    checks: list[dict[str, Any]] | None,
+    repair: bool,
+    expected_verdict: str,
+    expected_proceed: bool,
+) -> None:
+    original_intent = {"slug": "parent", "target_branch": "main"}
+    context = _context(tmp_path, **original_intent)
+    base = FakeBase([checks])
+    verdict = check_branch_base_ci(context, PLAN_BRANCH, repair=repair, head_checks=ci_head_checks, seams=base.seams())
+    assert (verdict.branch, verdict.verdict, verdict.proceed, verdict.repairs_base) == (
+        PLAN_BRANCH,
+        expected_verdict,
+        expected_proceed,
+        repair,
+    )
+    assert base.fetched == [PLAN_BRANCH]
+    assert context.intent_data == original_intent

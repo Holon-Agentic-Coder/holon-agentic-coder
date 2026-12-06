@@ -151,7 +151,9 @@ def repairs_base(intent_data: Mapping[str, Any]) -> bool:
 
 
 def child_repairs_base(parent_intent: Mapping[str, Any], item: Mapping[str, Any] | None = None) -> bool:
-    return repairs_base(parent_intent) or (item is not None and repairs_base(item))
+    if repairs_base(parent_intent):
+        return True
+    return item is not None and repairs_base(item)
 
 
 def _checks_verdict(head_checks: HeadChecksAdapter, branch: str, sha: str, checks: list[HeadCheck]) -> BaseCiVerdict:

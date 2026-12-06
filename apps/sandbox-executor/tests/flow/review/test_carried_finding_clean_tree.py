@@ -27,7 +27,7 @@ from sandbox_executor.review_ensemble import (
     ReviewerVerdict,
     serialize_review_outcome,
 )
-from sandbox_executor.review_report import FindingRow
+from sandbox_executor.review_report import FindingDisposition, FindingRow
 from sandbox_executor.review_target import ReviewTarget
 from sandbox_executor.worktree_head import restore_branch
 
@@ -40,6 +40,7 @@ HEAD_A = "a" * 40
 HEAD_B = "b" * 40
 CLEAN_TREE_ERROR = "Resolver commit failed: nothing to commit, working tree clean"
 CI_FINDING = FindingRow("FIND-CI-001", "important", "", None, (), "CI checks failed: pytest", "Fix CI.")
+CI_FINDING_2 = FindingRow("FIND-CI-002", "important", "", None, (), "CI checks failed: lint", "Fix lint.")
 CODE_FINDING = FindingRow("R1-F1", "important", "src/app.py", 10, (1,), "missing guard", "Add guard.")
 
 
@@ -505,3 +506,200 @@ def test_in_loop_preserves_carried_finding_when_mixed_or_ci_not_green(
     assert cleared is False
     assert state.carried_rows == carried_rows
     assert state.iter_findings == carried_rows
+
+
+def _applied_clean_tree_dispatcher(log: list[str]) -> Callable[..., int]:
+    def fake_dispatcher(_role, _runner, _model, positional_args, **kwargs):
+        result_file = Path(kwargs["result_file"])
+        if "--resolve" in positional_args:
+            findings = json.loads(result_file.read_text(encoding="utf-8")).get("findings", [])
+            log.append("resolver:" + ",".join(f["id"] for f in findings))
+            dispositions = [{"id": f["id"], "disposition": "applied"} for f in findings]
+            payload = {
+                "resolver": True,
+                "dispositions": dispositions,
+                "head_sha": "",
+                "error": None,
+                "exit_code": 0,
+                "output_tail": "",
+            }
+            result_file.write_text(json.dumps(payload), encoding="utf-8")
+            return 0
+        log.append("ensemble")
+        reviewers, verdict = _approving_reviewers()
+        result_file.write_text(json.dumps(serialize_review_outcome(reviewers, verdict)), encoding="utf-8")
+        return 0
+
+    return fake_dispatcher
+
+
+def test_multiple_stale_ci_findings_cleared_before_resolver_when_ci_is_green(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.delenv("HOLON_IN_SANDBOX", raising=False)
+    monkeypatch.delenv("HOLON_ROLE", raising=False)
+    log: list[str] = []
+    ctx = _make_context(tmp_path, dispatcher=_dispatcher(log, CLEAN_TREE_ERROR), intent_data={"slug": "multi-ci-green"})
+    ctx.carried_review_findings = serialize_open([CI_FINDING, CI_FINDING_2], {})
+
+    res = _run_with_seams(ctx, monkeypatch, head_sha=HEAD_A, ci_statuses=[GREEN_CI])
+
+    assert log == ["ensemble"]
+    assert res["resolver_error"] is None
+    assert res["blocked_on"] is None
+    assert res["consensus"]["approved"] is True
+    assert ctx.carried_review_findings == []
+    assert any("Cleared stale CI carried findings FIND-CI-001, FIND-CI-002" in line for line in ctx.logs)
+
+
+def test_multiple_stale_ci_findings_cleared_after_target_sync(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.delenv("HOLON_IN_SANDBOX", raising=False)
+    monkeypatch.delenv("HOLON_ROLE", raising=False)
+    log: list[str] = []
+    ctx = _make_context(tmp_path, dispatcher=_dispatcher(log, CLEAN_TREE_ERROR), intent_data={"slug": "multi-ci-sync"})
+    ctx.carried_review_findings = serialize_open([CI_FINDING, CI_FINDING_2], {})
+
+    def sync_advances(_ctx, tgt: ReviewTarget, _tb: str, _it: int) -> tuple[ReviewTarget, None]:
+        return dataclasses.replace(tgt, head_sha=HEAD_B), None
+
+    res = _run_with_seams(
+        ctx,
+        monkeypatch,
+        head_sha=HEAD_A,
+        ci_statuses=[RED_CI, RED_CI, GREEN_CI, GREEN_CI],
+        sync_fn=sync_advances,
+    )
+
+    assert log == ["resolver:FIND-CI-001,FIND-CI-002", "ensemble"]
+    assert res["resolver_error"] is None
+    assert res["blocked_on"] is None
+    assert res["consensus"]["approved"] is True
+    assert res["consensus"]["target_commit"] == HEAD_B
+    assert ctx.carried_review_findings == []
+    assert any("Cleared stale CI carried findings FIND-CI-001, FIND-CI-002" in line for line in ctx.logs)
+
+
+def test_in_loop_clears_multiple_stale_ci_carried_findings_on_green_ci(tmp_path: Path):
+    ctx = _make_context(tmp_path, intent_data={"slug": "inloop-multi-ci"})
+    state = _ReviewLoopState.create(1, 3, False)
+    state.carried_rows = [CI_FINDING, CI_FINDING_2]
+    state.iter_findings = [CI_FINDING, CI_FINDING_2, CODE_FINDING]
+    state.pending_dispositions = (
+        FindingDisposition(
+            CI_FINDING.id, CI_FINDING.severity, CI_FINDING.path, CI_FINDING.line, CI_FINDING.summary, disposition="open"
+        ),
+        FindingDisposition(
+            CI_FINDING_2.id,
+            CI_FINDING_2.severity,
+            CI_FINDING_2.path,
+            CI_FINDING_2.line,
+            CI_FINDING_2.summary,
+            disposition="open",
+        ),
+        FindingDisposition(
+            CODE_FINDING.id,
+            CODE_FINDING.severity,
+            CODE_FINDING.path,
+            CODE_FINDING.line,
+            CODE_FINDING.summary,
+            disposition="applied",
+            commit_sha=HEAD_A,
+        ),
+    )
+    state.last_ci_status = dict(GREEN_CI)
+    state.resolved_target = ReviewTarget(raw=EXEC_TARGET, head_branch=EXEC_TARGET, head_sha=HEAD_A)
+
+    cleared = carried_findings._clear_stale_ci_in_loop(ctx, state, False)
+
+    assert cleared is True
+    assert state.carried_rows == []
+    assert [d.id for d in state.pending_dispositions] == [CODE_FINDING.id]
+    assert [row.id for row in state.iter_findings] == [CODE_FINDING.id]
+    assert any("Cleared stale CI carried findings FIND-CI-001, FIND-CI-002 in loop" in line for line in ctx.logs)
+
+
+def test_mixed_multi_ci_and_code_carried_findings_do_not_auto_clear(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.delenv("HOLON_IN_SANDBOX", raising=False)
+    monkeypatch.delenv("HOLON_ROLE", raising=False)
+    mixed = [CI_FINDING, CI_FINDING_2, CODE_FINDING]
+    log: list[str] = []
+    ctx = _make_context(tmp_path, dispatcher=_dispatcher(log, CLEAN_TREE_ERROR), intent_data={"slug": "mixed-multi-ci"})
+    ctx.carried_review_findings = serialize_open(mixed, {})
+
+    res = _run_with_seams(ctx, monkeypatch, head_sha=HEAD_A, ci_statuses=[GREEN_CI])
+
+    assert log == ["resolver:FIND-CI-001,FIND-CI-002,R1-F1"]
+    assert res["blocked_on"] is not None
+    assert res["blocked_on"]["finding_ids"] == ["FIND-CI-001", "FIND-CI-002", "R1-F1"]
+    assert res["consensus"]["approved"] is False
+
+    state = _ReviewLoopState.create(1, 3, False)
+    state.carried_rows = list(mixed)
+    state.iter_findings = list(mixed)
+    state.last_ci_status = dict(GREEN_CI)
+    assert carried_findings._clear_stale_ci_in_loop(ctx, state, False) is False
+    assert state.carried_rows == mixed
+
+
+@pytest.mark.parametrize("last_reviewed_head", [HEAD_A, ""])
+def test_clean_tree_carried_applied_reaches_approved_exit_when_ci_is_green(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, last_reviewed_head: str
+):
+    monkeypatch.delenv("HOLON_IN_SANDBOX", raising=False)
+    monkeypatch.delenv("HOLON_ROLE", raising=False)
+    log: list[str] = []
+    ctx = _make_context(tmp_path, dispatcher=_applied_clean_tree_dispatcher(log), intent_data={"slug": "clean-applied"})
+    ctx.carried_review_findings = serialize_open([CODE_FINDING], {})
+    if last_reviewed_head:
+        ctx.review_state["delta"] = {"last_reviewed_head": last_reviewed_head}
+
+    res = _run_with_seams(ctx, monkeypatch, head_sha=HEAD_B, ci_statuses=[GREEN_CI, GREEN_CI])
+
+    assert log == ["resolver:R1-F1", "ensemble"]
+    assert res["resolver_error"] is None
+    assert res["blocked_on"] is None
+    assert res["consensus"]["approved"] is True
+    assert res["consensus"]["passes"] == 1
+    assert ctx.carried_review_findings == []
+    assert any("Marked 1 clean-tree carried finding(s) disposed" in line for line in ctx.logs)
+
+
+@pytest.mark.parametrize("ci_status", [RED_CI, local_tests_ci_status()])
+def test_clean_tree_carried_applied_blocks_approval_when_ci_not_green(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ci_status: dict
+):
+    monkeypatch.delenv("HOLON_IN_SANDBOX", raising=False)
+    monkeypatch.delenv("HOLON_ROLE", raising=False)
+    log: list[str] = []
+    ctx = _make_context(tmp_path, dispatcher=_applied_clean_tree_dispatcher(log), intent_data={"slug": "clean-red"})
+    ctx.carried_review_findings = serialize_open([CODE_FINDING], {})
+    ctx.review_state["delta"] = {"last_reviewed_head": HEAD_A}
+
+    res = _run_with_seams(ctx, monkeypatch, head_sha=HEAD_B, ci_statuses=[ci_status, GREEN_CI])
+
+    assert res["consensus"]["approved"] is False
+    assert any(
+        b.endswith("without a resolver outcome (applied with a commit or rejected with a reason): R1-F1")
+        for b in res["consensus_blockers"]
+    )
+    assert not any("Marked 1 clean-tree carried finding(s) disposed" in line for line in ctx.logs)
+
+
+def test_clean_tree_carried_applied_blocks_approval_on_same_reviewed_head(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.delenv("HOLON_IN_SANDBOX", raising=False)
+    monkeypatch.delenv("HOLON_ROLE", raising=False)
+    log: list[str] = []
+    ctx = _make_context(tmp_path, dispatcher=_applied_clean_tree_dispatcher(log), intent_data={"slug": "same-head"})
+    ctx.carried_review_findings = serialize_open([CODE_FINDING], {})
+    ctx.review_state["delta"] = {"last_reviewed_head": HEAD_B}
+
+    res = _run_with_seams(ctx, monkeypatch, head_sha=HEAD_B, ci_statuses=[GREEN_CI])
+
+    assert res["consensus"]["approved"] is False
+    assert any(
+        b.endswith("without a resolver outcome (applied with a commit or rejected with a reason): R1-F1")
+        for b in res["consensus_blockers"]
+    )
+    assert not any("Marked 1 clean-tree carried finding(s) disposed" in line for line in ctx.logs)

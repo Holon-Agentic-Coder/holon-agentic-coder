@@ -34,6 +34,7 @@ class _BatchPushState:
     enabled: bool = False
     approved_branch: str = ""
     approved_sha: str = ""
+    last_push_error: str = ""
 
 
 def _batch_state(context: FlowContext) -> _BatchPushState:
@@ -48,6 +49,7 @@ def _approve_unpushed_head(context: FlowContext, branch: str, sha: str) -> None:
     state = _batch_state(context)
     state.approved_branch = branch if branch and sha else ""
     state.approved_sha = sha if branch and sha else ""
+    state.last_push_error = ""
 
 
 def _approved_unpushed_head_for(context: FlowContext, branch: str) -> str:
@@ -177,11 +179,13 @@ def _only_ledger_commits_ahead(repo_dir: str, rev: str, branch: str, *, approved
 def _push_ledger_commit(context: FlowContext, commit: _LedgerCommit, branch: str) -> _LedgerCommit:
     approved = _approved_unpushed_head_for(context, branch)
     if not _only_ledger_commits_ahead(context.target_worktree, commit.sha, branch, approved_base=approved):
+        _batch_state(context).last_push_error = "it sits on unpushed non-ledger commits"
         _warn(context, f"pushing ledger commit {commit.sha[:8]} refused: it sits on unpushed non-ledger commits")
         return commit
     try:
         push_commit(context.target_worktree, commit.sha, branch)
     except HostRemoteError as exc:
+        _batch_state(context).last_push_error = str(exc)
         _warn(context, f"pushing ledger commit {commit.sha[:8]} failed: {exc}")
         return commit
     _approve_unpushed_head(context, "", "")
@@ -257,6 +261,7 @@ def _verified_rev(repo_dir: str, ref: str) -> str:
 def _push_ledger_commits_ahead(context: FlowContext, branch: str) -> bool:
     error = _push_ledger_only_tip_error(context, branch)
     if error:
+        _batch_state(context).last_push_error = error
         _warn(context, f"pushing deferred ledger commits to '{branch}' refused: {error}")
     return error is None
 

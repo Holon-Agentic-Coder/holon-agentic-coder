@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import stat
 from pathlib import Path
 from types import SimpleNamespace
@@ -10,15 +11,25 @@ from sandbox_executor.flow import FlowContext
 from sandbox_executor.flow.calibrate_rebuild import CalibrationSyncError
 from sandbox_executor.flow.calibrate_sync import prepare_calibrated_branch, publish_calibration, sync_execution_ref
 from sandbox_executor.flow.context import FlowStage, StageResult, StageStatus
+from sandbox_executor.flow.git_refs import _append_ledger_row
+from sandbox_executor.flow.host_remote import HostRemoteError
 from sandbox_executor.flow.review import ledger_commit
 from sandbox_executor.flow.review.cli import run_review_loop_cli
 from sandbox_executor.flow.review.conflict_gate import _gate_conflicting_head, _GateMerge, _stage5_conflict_gate
+from sandbox_executor.flow.review.loop_iteration import _run_iteration_loop
+from sandbox_executor.flow.review.loop_state import _ReviewLoopState
 from sandbox_executor.flow.review.merged_head_gate import MergedHeadSeams
-from sandbox_executor.flow.review.resolver import _push_resolver_head
+from sandbox_executor.flow.review.resolver import (
+    ResolverInput,
+    ResolverOutcome,
+    _invoke_resolver_pass,
+    _push_resolver_head,
+)
 from sandbox_executor.flow.review_restart import _execution_head
 from sandbox_executor.flow.stages.calibrate import run_calibrate_stage
 from sandbox_executor.flow.stages.review import run_review_stage
 from sandbox_executor.ref_names import calibration_branch
+from sandbox_executor.review_report import FindingDisposition, FindingRow
 from sandbox_executor.review_target import ReviewTarget
 
 from tests.flow.helpers import _git
@@ -327,3 +338,122 @@ def test_rejected_resolver_commit_is_dropped_and_never_pushed_in_batch_mode(flow
     assert flow.origin_tip() == commit.sha
     changed = _git(flow.origin, "diff-tree", "--no-commit-id", "--name-only", "-r", commit.sha).splitlines()
     assert changed == ["holon-knowledge/ledger/executions.jsonl"]
+
+
+def _batched_widening_resolver(flow: _Flow, context: FlowContext, target: ReviewTarget):
+    finding = FindingRow(
+        id="F-1",
+        severity="important",
+        path="src/other.py",
+        line=1,
+        summary="needs edit",
+        reviewers=("R1",),
+        recommendation="edit src/other.py",
+    )
+    disp = FindingDisposition(
+        id="F-1",
+        severity="important",
+        path="src/other.py",
+        line=1,
+        summary="needs edit",
+        disposition="open",
+        evidence="requires out-of-touch-set edit: src/other.py",
+    )
+
+    def run_resolver(**_kw):
+        (flow.work / "src" / "app.py").write_text("x = 2\n", encoding="utf-8")
+        _git(flow.work, "commit", "-q", "-am", "fix(review): address in-scope finding")
+        fix_sha = flow.local_tip()
+        pushed, err = _push_resolver_head(context, target, fix_sha, None)
+        assert pushed is True and err is None
+        return ResolverOutcome(dispositions=(disp,), head_sha=fix_sha, pushed=True)
+
+    return ResolverInput(findings=[finding]), run_resolver
+
+
+def test_batched_resolver_fix_flushes_before_touch_set_widening_without_diverging(flow):
+    context = flow.context()
+    ledger_commit._batch_state(context).enabled = True
+    target = ReviewTarget(raw=EXEC_TARGET, head_branch=EXEC_TARGET, head_sha=flow.approved)
+    resolver_input, run_resolver = _batched_widening_resolver(flow, context, target)
+
+    outcome = _invoke_resolver_pass(context, target, 1, resolver_input, run_resolver)
+
+    assert outcome.error is None and outcome.pushed is True
+    assert flow.origin_tip() == outcome.head_sha == flow.local_tip()
+    assert ledger_commit._approved_unpushed_head_for(context, EXEC_TARGET) == ""
+
+    plan_row = {
+        "plan_id": "P-200-widen-1",
+        "plan_branch": "I-100-intent/P-200-plan/_",
+        "ledger_revision": 2,
+        "touch_set": ["src/app.py", "src/other.py"],
+    }
+    err = _append_ledger_row(context, EXEC_TARGET, "plans.jsonl", plan_row, "review: widen touch set for F-1")
+
+    assert err is None
+    assert flow.local_tip() == flow.origin_tip() != outcome.head_sha
+    subjects = _git(flow.origin, "log", "--reverse", "--format=%s", f"{flow.approved}..refs/heads/{EXEC_TARGET}")
+    assert subjects.splitlines() == [
+        "fix(review): address in-scope finding",
+        "review: widen touch set for F-1",
+    ]
+
+
+def test_batched_resolver_widening_flush_failure_returns_push_error(flow, monkeypatch):
+    context = flow.context()
+    ledger_commit._batch_state(context).enabled = True
+    target = ReviewTarget(raw=EXEC_TARGET, head_branch=EXEC_TARGET, head_sha=flow.approved)
+    resolver_input, run_resolver = _batched_widening_resolver(flow, context, target)
+
+    def fail_push(*_args, **_kwargs):
+        raise HostRemoteError("push", EXEC_TARGET, "origin", "remote rejected")
+
+    monkeypatch.setattr(ledger_commit, "push_commit", fail_push)
+
+    outcome = _invoke_resolver_pass(context, target, 1, resolver_input, run_resolver)
+
+    assert outcome.pushed is False
+    assert outcome.dispositions == ()
+    assert outcome.error is not None and "Resolver push failed:" in outcome.error
+    assert ledger_commit._approved_unpushed_head_for(context, EXEC_TARGET) == ""
+    assert flow.origin_tip() == flow.approved
+
+
+def test_failed_batched_push_at_iteration_boundary_halts_review_loop(flow, monkeypatch):
+    context = flow.context()
+    target = ReviewTarget(raw=EXEC_TARGET, head_branch=EXEC_TARGET, head_sha=flow.approved)
+    (flow.work / "src" / "app.py").write_text("x = 2\n", encoding="utf-8")
+    _git(flow.work, "commit", "-q", "-am", "fix(review): batched fix")
+    fix_sha = flow.local_tip()
+    ledger_commit._batch_state(context).enabled = True
+    ledger_commit._approve_unpushed_head(context, EXEC_TARGET, fix_sha)
+    append_row(flow.work, {"execution_id": "E-iter-1"})
+
+    def fail_push(*_args, **_kwargs):
+        raise HostRemoteError("push", EXEC_TARGET, "origin", "remote rejected")
+
+    monkeypatch.setattr(ledger_commit, "push_commit", fail_push)
+    review_called = False
+
+    def fail_if_reviewed(*_args, **_kwargs):
+        nonlocal review_called
+        review_called = True
+        raise AssertionError("reviewers must not run on an unpushed batched commit")
+
+    monkeypatch.setattr("sandbox_executor.flow.review.loop_iteration._sync_and_review_iteration", fail_if_reviewed)
+    state = _ReviewLoopState.create(1, 2, False, review_target=EXEC_TARGET)
+    state.resolved_target = dataclasses.replace(target, head_sha=fix_sha)
+    rt = SimpleNamespace(
+        context=context,
+        effective_dry_run=False,
+        review_target=EXEC_TARGET,
+        test_gate=SimpleNamespace(advance_ledger_head=lambda *_a: None),
+    )
+
+    _run_iteration_loop(rt, state)  # type: ignore[arg-type]
+
+    assert review_called is False
+    assert state.iteration == 0
+    assert state.resolver_error is not None and "Resolver push failed:" in state.resolver_error
+    assert flow.origin_tip() == flow.approved

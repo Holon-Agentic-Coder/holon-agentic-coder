@@ -37,6 +37,7 @@ from sandbox_executor.flow.review.resolver_normalize import (
 from sandbox_executor.flow.review.sync_points import finalize_resolver_turn
 from sandbox_executor.ledger import generate_action_id
 from sandbox_executor.module_budget_guard import budget_push_refusal
+from sandbox_executor.out_of_touch_set_evidence import collect_requests
 from sandbox_executor.redaction import redact_agent_secrets
 from sandbox_executor.resolver_evidence import OPEN, REJECTED, require_rejection_reason
 from sandbox_executor.resolver_result import read_container_resolver_result
@@ -317,8 +318,26 @@ def _run_resolver_pass(
     return _enforce_resolver_touch_set(context, target, outcome)
 
 
+def _flush_before_touch_set_widening(
+    context: FlowContext, target: ReviewTarget, outcome: ResolverOutcome
+) -> ResolverOutcome:
+    if outcome.error or context.dry_run or context.skip_push:
+        return outcome
+    branch = target.head_branch or context.execution_branch or ""
+    if not branch or not ledger_commit._approved_unpushed_head_for(context, branch):
+        return outcome
+    if collect_requests(outcome.dispositions) is None:
+        return outcome
+    error = ledger_commit._push_ledger_only_tip_error(context, branch)
+    if error:
+        ledger_commit._approve_unpushed_head(context, "", "")
+        return dataclasses.replace(outcome, pushed=False, dispositions=(), error=f"Resolver push failed: {error}")
+    return outcome
+
+
 def _invoke_resolver_pass(
     context: FlowContext, target: ReviewTarget, iteration: int, resolver_input: ResolverInput, run_resolver_fn: Any
 ) -> ResolverOutcome:
     outcome = _run_resolver_pass(context, target, iteration, resolver_input, run_resolver_fn)
-    return finalize_resolver_turn(context, target, iteration, outcome)
+    outcome = finalize_resolver_turn(context, target, iteration, outcome)
+    return _flush_before_touch_set_widening(context, target, outcome)

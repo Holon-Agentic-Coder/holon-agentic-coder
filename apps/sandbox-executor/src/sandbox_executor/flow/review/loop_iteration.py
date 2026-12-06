@@ -269,6 +269,19 @@ def _record_iteration_ledger(
     return iteration_breached
 
 
+def _batched_push_failure(rt: _LoopRuntime, state: _ReviewLoopState) -> str | None:
+    if rt.effective_dry_run or rt.context.skip_push:
+        return None
+    branch = (state.resolved_target.head_branch if state.resolved_target else None) or rt.context.execution_branch or ""
+    unpushed = ledger_commit._approved_unpushed_head_for(rt.context, branch) if branch else ""
+    if not unpushed:
+        return None
+    detail = ledger_commit._batch_state(rt.context).last_push_error
+    if detail:
+        return f"Resolver push failed: {detail}"
+    return f"Resolver push failed: batched commit {unpushed[:8]} on '{branch}' could not be pushed"
+
+
 def _run_iteration_loop(rt: _LoopRuntime, state: _ReviewLoopState) -> None:
     _enable_batch_push_if_supported(rt)
     if state.pr_refusal_error:
@@ -278,6 +291,12 @@ def _run_iteration_loop(rt: _LoopRuntime, state: _ReviewLoopState) -> None:
         last_commit = (
             None if rt.effective_dry_run else _commit_pending_ledger_rows(rt.context, state.iteration, boundary)
         )
+        if push_err := _batched_push_failure(rt, state):
+            state.resolver_error = records._bounded_error_context(push_err)
+            rt.context.log(
+                f"[Review Loop] Halting review loop before iteration {state.iteration + 1}: {state.resolver_error}"
+            )
+            break
         state.resolved_target, state.prev_head_sha = _advance_past_ledger_commit(
             state.resolved_target, state.prev_head_sha, last_commit
         )

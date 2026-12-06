@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -27,6 +28,8 @@ _MAX_DISPOSITION_ID_CHARS = 40
 _MAX_COMMIT_SHA_CHARS = 40
 _MAX_ACTION_ID_CHARS = 64
 _DEFAULT_FINDING_ID = "FIND-1"
+OUT_OF_TOUCH_SET_MARKER = "requires out-of-touch-set edit:"
+OUT_OF_TOUCH_SET_MARKER_RE = re.compile(re.escape(OUT_OF_TOUCH_SET_MARKER) + r"(?P<named>[^\n]*)", re.IGNORECASE)
 
 
 @dataclass(frozen=True)
@@ -55,10 +58,45 @@ class FindingDisposition:
     evidence: str | None = None
 
 
+def _sanitise_inline(text: str) -> str:
+    clean = " ".join(text.split())
+    return clean.replace("`", "'").replace("<", "&lt;").replace(">", "&gt;")
+
+
 def _inline(text: Any, limit: int) -> str:
-    clean = " ".join(redact_agent_secrets(str(text or "")).split())
-    clean = clean.replace("`", "'").replace("<", "&lt;").replace(">", "&gt;")
+    clean = _sanitise_inline(redact_agent_secrets(str(text or "")))
     return clean if len(clean) <= limit else clean[: limit - 3] + "..."
+
+
+def _split_out_of_touch_set_clauses(redacted: str) -> tuple[str, tuple[str, ...]]:
+    prose_parts: list[str] = []
+    clauses: list[str] = []
+    cursor = 0
+    for match in OUT_OF_TOUCH_SET_MARKER_RE.finditer(redacted):
+        prose_parts.append(redacted[cursor : match.start()])
+        named = _sanitise_inline(match.group("named"))
+        clauses.append(f"{OUT_OF_TOUCH_SET_MARKER} {named}" if named else OUT_OF_TOUCH_SET_MARKER)
+        cursor = match.end()
+    prose_parts.append(redacted[cursor:])
+    return _sanitise_inline(" ".join(prose_parts)), tuple(clauses)
+
+
+def _inline_evidence(raw: Any, limit: int) -> str:
+    redacted = redact_agent_secrets(str(raw or ""))
+    prose, clauses = _split_out_of_touch_set_clauses(redacted)
+    if not clauses:
+        return prose if len(prose) <= limit else prose[: limit - 3] + "..."
+    suffix = "; ".join(clauses)
+    if not prose:
+        return suffix
+    sep = " " if prose.endswith((".", ";", ":")) else "; "
+    if len(prose) + len(sep) + len(suffix) <= limit:
+        return f"{prose}{sep}{suffix}"
+    prose_budget = limit - len(sep) - len(suffix)
+    if prose_budget < 4:
+        return suffix
+    truncated_prose = prose[: prose_budget - 3].rstrip() + "..."
+    return f"{truncated_prose}{sep}{suffix}"
 
 
 def _cell(text: str) -> str:
@@ -163,7 +201,7 @@ def _resolve_disposition_status(entry: Mapping[str, Any], severity: str) -> tupl
     raw_disp = str(entry.get("disposition") or entry.get("review_disposition") or "").strip().lower()
     disposition = raw_disp if raw_disp in DISPOSITIONS else default_disposition(severity)
     reason: str | None = None
-    evidence = _inline(entry.get("evidence") or "", _MAX_REASON_CHARS) or None
+    evidence = _inline_evidence(entry.get("evidence") or "", _MAX_REASON_CHARS) or None
     if disposition == "rejected":
         reason = _normalise_rejection_reason(entry.get("rejection_reason") or entry.get("reason"))
         disposition, reason, evidence = settle_rejection(severity, reason, evidence)

@@ -315,3 +315,19 @@ def test_workflow_pin_takes_precedence_over_package_json_pin(home, worktree, mon
 
     assert detect_pinned_prettier_version(str(worktree)) == "3.8.4"
     assert _resolve_prettier_cmd(str(worktree)) == ("npx", "--yes", "prettier@3.8.4")
+
+
+@pytest.mark.parametrize(
+    "workflow_content",
+    [
+        "run: npx @scope/prettier@3.8.4 --check .\n",
+        "uses: owner/prettier@3.8.4\n",
+    ],
+    ids=["scoped-package", "github-action"],
+)
+def test_workflow_pin_ignores_scoped_packages_and_owner_slash_references(home, worktree, monkeypatch, workflow_content):
+    _write_workflow(worktree, "ci.yml", workflow_content)
+    _stub_which(monkeypatch, {"npx": _NPX})
+
+    assert detect_pinned_prettier_version(str(worktree)) is None
+    assert _resolve_prettier_cmd(str(worktree)) == CI_MATCHING_PRETTIER

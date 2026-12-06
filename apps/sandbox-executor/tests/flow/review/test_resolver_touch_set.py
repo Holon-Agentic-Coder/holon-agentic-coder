@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import stat
 import subprocess
@@ -9,6 +10,7 @@ from typing import Any
 
 import pytest
 import sandbox_executor.entrypoint.review_loop as review_loop_mod
+import sandbox_executor.entrypoint.review_loop_commit as review_loop_commit_mod
 from sandbox_executor.entrypoint.review_loop import (
     CommitOptions,
     _build_resolver_prompt,
@@ -624,3 +626,26 @@ def test_commit_resolution_refuses_other_intents_artifacts_and_unrelated_files(
     assert (lint_ok, tests_ok) == (False, False)
     assert _git(repo, "rev-parse", "HEAD") == initial_head
     assert verify_calls == []
+
+
+def test_prettier_format_own_flow_markdown_logs_redacted_warning_on_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    repo, _ = _init_repo(tmp_path, branch=FLOW_BRANCH)
+    plan_file = repo / OWN_PLAN
+    plan_file.parent.mkdir(parents=True, exist_ok=True)
+    plan_file.write_text("# Plan\n", encoding="utf-8")
+    fake_token = "ghp_" + "a" * 36
+    monkeypatch.setattr(
+        review_loop_commit_mod,
+        "repository_prettier_failure",
+        lambda _rel, _repo: f"write exited 1: auth failed with {fake_token}",
+    )
+
+    with caplog.at_level(logging.WARNING, logger="holon.entrypoint.review_loop"):
+        formatted = review_loop_commit_mod._prettier_format_own_flow_markdown(str(repo), FLOW_BRANCH, (OWN_PLAN,))
+
+    assert formatted == []
+    assert OWN_PLAN in caplog.text
+    assert "write exited 1" in caplog.text
+    assert fake_token not in caplog.text

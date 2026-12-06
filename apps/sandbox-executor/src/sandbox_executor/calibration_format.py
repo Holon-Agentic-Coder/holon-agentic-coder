@@ -26,7 +26,7 @@ PRETTIER_OUTPUT_LINES = 5
 PRETTIER_PASSES = 3
 _SEMVER_PATTERN = r"\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.+-]*)?"
 _EXACT_VERSION = re.compile(rf"=?v?({_SEMVER_PATTERN})")
-_WORKFLOW_PRETTIER_PIN = re.compile(rf"(?<![0-9A-Za-z._-])prettier@({_SEMVER_PATTERN})")
+_WORKFLOW_PRETTIER_PIN = re.compile(rf"(?<![0-9A-Za-z._/-])prettier@({_SEMVER_PATTERN})")
 
 
 # why: the commit errors live here because the format error subclasses them; ``calibration`` re-exports both.

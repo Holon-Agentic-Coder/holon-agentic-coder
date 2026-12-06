@@ -32,6 +32,7 @@ from sandbox_executor.plan_artifact_format import (
     is_own_plan_or_legacy_artifact,
     own_plan_artifacts_for_branch,
 )
+from sandbox_executor.redaction import redact_agent_secrets
 from sandbox_executor.touch_set import entry_matches, normalise_touch_path, out_of_set_files
 
 logger = logging.getLogger("holon.entrypoint.review_loop")
@@ -148,7 +149,9 @@ def _prettier_format_own_flow_markdown(
         if not is_markdown_file_inside(rel_path, repo_dir):
             continue
         before = artifact_bytes(rel_path, repo_dir)
-        repository_prettier_failure(rel_path, repo_dir)
+        failure = repository_prettier_failure(rel_path, repo_dir)
+        if failure is not None:
+            logger.warning("Prettier formatting failed for %s: %s", rel_path, redact_agent_secrets(failure))
         if artifact_bytes(rel_path, repo_dir) != before:
             formatted.append(rel_path)
     return formatted

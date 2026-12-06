@@ -133,6 +133,20 @@ def format_dual_ev_table_rows(
     ]
 
 
+# why: plan_ev_sync imports calibration_predicted, which imports this module, so rounded_plan_ev would form a cycle
+def _formula_ev(pred: dict[str, Any], lambda_val: float, mu_val: float) -> float:
+    reward = float(pred["p_success"]) * float(pred["impact"]) + mu_val * float(pred["learning_value"])
+    return round(reward - lambda_val * float(pred["entropy"]) - float(pred["cost"]), 4)
+
+
+def _calibration_correction_text(pred: dict[str, Any], lambda_val: float, mu_val: float) -> str:
+    correction = float(pred["ev"]) - _formula_ev(pred, lambda_val, mu_val)
+    if abs(correction) <= 0.01:
+        return ""
+    sign = "+" if correction > 0 else "-"
+    return f" {sign} {abs(correction):.2f}"
+
+
 def format_dual_ev_derivation_lines(
     pred: dict[str, Any],
     act: dict[str, Any],
@@ -150,12 +164,13 @@ def format_dual_ev_derivation_lines(
     lv, ent, cost = float(act.get("learning_value", 0.0)), float(act.get("entropy", 0.0)), float(act.get("cost", 0.0))
     d_c = float(deltas.get("delta_ev_clean", deltas.get("delta_ev", 0.0)))
     sign = "+" if d_c >= 0 else ""
+    correction = _calibration_correction_text(pred, lambda_val, mu_val)
 
     return [
         (
             f"  $$EV_{{\\text{{pred}}}} = {pred['p_success']:.2f} \\times {pred['impact']:.1f} + "
             f"{mu_val:.1f} \\times {pred['learning_value']:.1f} - {lambda_val:.1f} \\times "
-            f"{pred['entropy']:.2f} - {pred['cost']:.2f} = {pred['ev']:.2f}$$"
+            f"{pred['entropy']:.2f} - {pred['cost']:.2f}{correction} = {pred['ev']:.2f}$$"
         ),
         (
             f"  $$EV_{{\\text{{actual}}}} = EV_{{\\text{{clean}}}} = {p_c:.2f} \\times {imp_c:.1f} + "

@@ -7,18 +7,23 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
 
+from sandbox_executor.base_ci_gate import REPAIRS_BASE_FIELD, child_repairs_base
 from sandbox_executor.flow.checkpoint import load_checkpoint, save_checkpoint
 from sandbox_executor.flow.child_progress import (
     FAILED,
+    HELD,
     IN_PROGRESS,
     MERGED,
     PROGRESS_KEY,
     REVIEW_DONE,
     _sub_intent_depth,
+    check_child_plan_base_ci,
     checkpoint_exists,
     child_checkpoint_path,
+    mark_held_if_base_ci_blocked,
     next_child_action,
     reconcile_with_origin,
+    sub_intent_item,
 )
 from sandbox_executor.flow.context import FlowContext, FlowStage, StageResult, StageStatus
 from sandbox_executor.flow.dispatch import _stage_failure
@@ -83,9 +88,7 @@ def _child_context(context: FlowContext, intent_data: dict[str, Any]) -> FlowCon
 
 
 def _build_child_intent(context: FlowContext, payload: dict[str, Any], entry: dict[str, Any]) -> dict[str, Any]:
-    items = payload.get("sub_intents") or []
-    index = int(entry["index"])
-    item = items[index - 1] if 0 < index <= len(items) and isinstance(items[index - 1], dict) else {}
+    item = sub_intent_item(payload, entry)
     slug = str(entry["slug"])
     plan_branch = str(payload["plan_branch"])
     child_data: dict[str, Any] = {
@@ -97,6 +100,8 @@ def _build_child_intent(context: FlowContext, payload: dict[str, Any], entry: di
         "target_branch": plan_branch,
         "sub_intent_depth": _sub_intent_depth(context.intent_data) + 1,
     }
+    if child_repairs_base(context.intent_data, item):
+        child_data[REPAIRS_BASE_FIELD] = True
     if payload.get("entropy_budget") is not None:
         child_data["entropy_budget"] = payload["entropy_budget"]
     labels = context.intent_data.get("labels")
@@ -189,6 +194,7 @@ def _record_child_results(
     entry["execution_branch"] = child.execution_branch or entry.get("execution_branch")
     entry["pr_url"], entry["pr_number"] = pr_url or entry.get("pr_url"), pr_number or entry.get("pr_number")
     _set_child_summary(payload, _child_summary(entry, child, results))
+    mark_held_if_base_ci_blocked(entry, results)
 
 
 def _child_run_error(results: dict[str, StageResult], entry: dict[str, Any], plan_branch: str) -> str | None:
@@ -275,6 +281,8 @@ def _advance_child(
     if int(entry["index"]) > 1 and (turn_err := _sync_sub_intent_plan_branch(context, payload, int(entry["index"]))):
         return turn_err.error or "target sync blocked at sub-intent boundary"
     if action in ("dispatch", "resume"):
+        if hold_error := check_child_plan_base_ci(context, payload, entry):
+            return hold_error
         entry["status"] = IN_PROGRESS
         _save_progress(context, start_time, payload)
         error = _run_one_child(context, payload, entry, resume=action == "resume", run_child=run_child)
@@ -295,7 +303,7 @@ def _drive_children(
     for entry in progress:
         error = _advance_child(context, start_time, payload, entry, run_child=run_child)
         if error:
-            if entry.get("status") != REVIEW_DONE:
+            if entry.get("status") not in (REVIEW_DONE, HELD):
                 entry["status"] = FAILED
             _save_progress(context, start_time, payload)
             msg = f"Execute stage failed: sub-intent {entry['index']}/{total} '{entry['slug']}' {error}"

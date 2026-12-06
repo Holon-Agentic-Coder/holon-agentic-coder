@@ -4,6 +4,11 @@ import subprocess
 from collections.abc import Callable
 from dataclasses import dataclass
 
+from sandbox_executor.calibration_format import (
+    detect_pinned_prettier_version,
+    prettier_npx_command,
+    resolve_prettier_command,
+)
 from sandbox_executor.entrypoint.review_verification import MISSING_TOOL_EXIT_CODE, MISSING_TOOL_MARKER
 
 # why: the same unpinned spec as the lint-md and lint-docs tasks, so the gate and CI agree on the Prettier release
@@ -68,6 +73,13 @@ def _failure(step: str, result: subprocess.CompletedProcess[str], files: list[st
     return f"Prettier {step} failed (exit code {result.returncode}) for: {named}"
 
 
+def _prettier_command(repo_dir: str) -> list[str]:
+    pinned = detect_pinned_prettier_version(repo_dir)
+    if pinned is None:
+        return PRETTIER_COMMAND
+    return list(resolve_prettier_command(repo_dir) or prettier_npx_command(pinned))
+
+
 def run_markdown_gate(repo_dir: str, run: RunCommand, pathspec: list[str]) -> MarkdownGateOutcome:
     listing_error: str | None = None
     try:
@@ -77,16 +89,17 @@ def run_markdown_gate(repo_dir: str, run: RunCommand, pathspec: list[str]) -> Ma
     if not files:
         return MarkdownGateOutcome(error=listing_error)
     checked = tuple(files)
-    check = run([*PRETTIER_COMMAND, "--check", "--", *files])
+    prettier_cmd = _prettier_command(repo_dir)
+    check = run([*prettier_cmd, "--check", "--", *files])
     if check.returncode == 0:
         return MarkdownGateOutcome(checked=checked)
     if check.returncode == MISSING_TOOL_EXIT_CODE:
         return MarkdownGateOutcome(checked=checked, error=_failure("check", check, files))
     failing = _failed_files("\n".join(filter(None, (check.stderr, check.stdout))), files)
-    write = run([*PRETTIER_COMMAND, "--write", "--", *failing])
+    write = run([*prettier_cmd, "--write", "--", *failing])
     if write.returncode != 0:
         return MarkdownGateOutcome(checked=checked, error=_failure("write", write, failing))
-    recheck = run([*PRETTIER_COMMAND, "--check", "--", *files])
+    recheck = run([*prettier_cmd, "--check", "--", *files])
     if recheck.returncode != 0:
         return MarkdownGateOutcome(checked=checked, error=_failure("check", recheck, files))
     return MarkdownGateOutcome(checked=checked, formatted=tuple(failing))

@@ -5,7 +5,9 @@ import os
 from collections.abc import Sequence
 from typing import Any
 
+from sandbox_executor.execution_notes_format import own_execution_notes_for_branch
 from sandbox_executor.module_budget_guard import MODULE_BUDGET_CONFIG
+from sandbox_executor.plan_artifact_format import own_plan_artifacts_for_branch
 from sandbox_executor.review_report import (
     VALID_REJECTION_REASONS,
     FindingDisposition,
@@ -99,16 +101,36 @@ def _load_resolver_touch_set(findings_file: str | None) -> tuple[str, ...]:
     return tuple(entry.path for entry in parsed.entries) if parsed else ()
 
 
-def _touch_set_prompt_section(touch_set: Any) -> str:
+def _own_flow_markdown_paths(head_branch: str) -> tuple[str, ...]:
+    if not head_branch:
+        return ()
+    paths = list(own_plan_artifacts_for_branch(head_branch))
+    own_notes = own_execution_notes_for_branch(head_branch)
+    if own_notes:
+        paths.append(own_notes)
+    return tuple(dict.fromkeys(paths))
+
+
+def _touch_set_prompt_section(touch_set: Any, head_branch: str = "") -> str:
     parsed = _parse_touch_set(touch_set)
     if parsed is None:
         return ""
     allowed = "\n".join(f"- `{entry.path}`" for entry in parsed.entries)
+    own_markdown = _own_flow_markdown_paths(head_branch)
+    flow_markdown_note = ""
+    if own_markdown:
+        listed = ", ".join(f"`{path}`" for path in own_markdown)
+        flow_markdown_note = (
+            f"For `lint-md` or markdown hygiene findings, you may also edit or format this flow's own markdown "
+            f"artifacts ({listed}); other intents' `plans/` or `executions/` files and unrelated files remain "
+            "forbidden.\n"
+        )
     return (
         "\n## Allowed Touch Set\n"
         "You may ONLY edit files matching the plan Touch Set below; never edit, add, or delete any file outside "
         "this list (the pre-commit guard refuses out-of-set edits):\n"
         f"{allowed}\n"
+        f"{flow_markdown_note}"
         "If fixing a finding requires editing a file outside this Touch Set, do NOT edit the unlisted file; "
         'instead record a structured disposition (`"disposition": "open"`, or `"rejected"` with '
         '`"rejection_reason": "out of scope"` for nits) whose `"evidence"` explicitly names the required external '
@@ -144,7 +166,7 @@ def _build_resolver_prompt(
         if has_ci
         else ""
     )
-    touch_section = _touch_set_prompt_section(kwargs.get("touch_set"))
+    touch_section = _touch_set_prompt_section(kwargs.get("touch_set"), head_branch=head_branch)
     return (
         f"# Holon Stage 4 Resolver Pass (Iteration {iteration})\n\n"
         f"You are operating in `{repo_dir}` on branch `{head_branch}`.\n"

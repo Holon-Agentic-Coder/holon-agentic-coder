@@ -13,7 +13,9 @@ from sandbox_executor.plan_paths import (
     PLAN_FILE_SUFFIX,
     calibration_report_for_branch,
     is_calibration_report_path,
+    legacy_plan_file_rel,
     plan_file_for_branch,
+    split_plan_branch,
 )
 from sandbox_executor.redaction import redact_then_truncate
 
@@ -136,6 +138,23 @@ def is_own_plan_artifact(path: str, flow_branch: str) -> bool:
     if candidate == plan_file:
         return re.fullmatch(PLAN_FILE_PATTERN, candidate) is not None
     return candidate == calibration_report and is_calibration_report_path(candidate)
+
+
+def own_plan_artifacts_for_branch(flow_branch: str) -> tuple[str, ...]:
+    return tuple(
+        artifact
+        for artifact in _plan_artifacts_derived_from(flow_branch)
+        if artifact and is_own_plan_artifact(artifact, flow_branch)
+    )
+
+
+def is_own_plan_or_legacy_artifact(path: str, flow_branch: str) -> bool:
+    if is_own_plan_artifact(path, flow_branch):
+        return True
+    _, plan_id = split_plan_branch(flow_branch)
+    if not plan_id:
+        return False
+    return path.strip().removeprefix("./") == legacy_plan_file_rel(plan_id)
 
 
 def format_own_plan_artifacts(repo_dir: str, flow_branch: str) -> tuple[FenceFormatOutcome, ...]:

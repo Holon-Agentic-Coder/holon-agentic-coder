@@ -11,6 +11,7 @@ from sandbox_executor.flow.in_flight import AdmissionUnavailable
 from sandbox_executor.flow.stages.plan_scope_guard import (
     PLAN_SCOPE_VIOLATION,
     PLAN_TOUCH_SET_MALFORMED,
+    PLAN_TOUCH_SET_MISSING,
     _malformed_touch_set_bullets,
     _short_touch_set_paths,
     _touch_set_format_failure_message,
@@ -188,3 +189,19 @@ def test_run_plan_stage_keeps_scope_violation_for_well_formed_out_of_scope_plan(
     assert result.payload["failure_reason"] == PLAN_SCOPE_VIOLATION
     assert result.payload["out_of_scope_touch_set"] == ["src/rogue.py"]
     assert "malformed_touch_set" not in result.payload
+
+
+def test_run_plan_stage_accepts_explicit_none_and_rejects_missing_touch_set(flow_repos, tmp_path):
+    ctx, pass_result = _run_plan_stage(flow_repos, tmp_path, "## Touch Set\n\n- none\n", ["src/app.py"])
+    assert pass_result.status == StageStatus.SUCCESS, pass_result.error
+    assert ctx.plan_branch is not None
+
+    host, origin = flow_repos
+    missing_agents = ScopedPlanRoleAgents(tmp_path, origin, omit_touch_set=True)
+    missing_ctx = _dispatch_context(host, missing_agents)
+    assert run_intent_stage(missing_ctx).status == StageStatus.SUCCESS
+    fail_result = run_plan_stage(missing_ctx)
+
+    assert fail_result.status == StageStatus.FAILED
+    assert fail_result.payload["failure_reason"] == PLAN_TOUCH_SET_MISSING
+    assert missing_ctx.plan_branch is None

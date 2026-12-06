@@ -1066,7 +1066,8 @@
   ],
   "sandbox_executor.flow.stages.plan_scope_guard": [
     "PLAN_SCOPE_VIOLATION",
-    "PLAN_TOUCH_SET_MALFORMED"
+    "PLAN_TOUCH_SET_MALFORMED",
+    "PLAN_TOUCH_SET_MISSING"
   ],
   "sandbox_executor.flow.stages.plan_support": [
     "dry_run_plan_result",

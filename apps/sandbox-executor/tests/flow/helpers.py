@@ -113,6 +113,10 @@ PLAN_MARKDOWN = """# Plan for {intent}
 | learning_value_pred | 2.0   |
 | ev_pred             | 35.4  |
 
+## Touch Set
+
+- `src/app.py`
+
 ## Step 1: Change the application
 
 Edit src/app.py.
@@ -193,6 +197,7 @@ class FakeRoleAgents:
             "learning_value": 2.0,
             "ev": 35.4,
             "plan_file": plan_rel,
+            "touch_set": [{"path": "src/app.py"}],
             "status": "proposed",
         }
         _append_jsonl(work / "holon-knowledge/ledger/plans.jsonl", self._recorded(work, row, plan_content))
@@ -463,6 +468,7 @@ class BudgetRoleAgents(FakeRoleAgents):
             "model": model,
             "entropy": entropy,
             "plan_file": plan_rel,
+            "touch_set": [{"path": "src/app.py"}],
             "status": "proposed",
         }
         if self.row_budget:

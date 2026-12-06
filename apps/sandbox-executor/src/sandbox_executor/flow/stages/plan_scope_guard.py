@@ -17,6 +17,7 @@ from sandbox_executor.touch_set import (
 
 PLAN_SCOPE_VIOLATION = "plan_touch_set_out_of_scope"
 PLAN_TOUCH_SET_MALFORMED = "plan_touch_set_malformed"
+PLAN_TOUCH_SET_MISSING = "plan_touch_set_missing"
 _TOUCH_SET_HEADING_RE = re.compile(r"^##\s+touch\s+set\s*$", re.IGNORECASE)
 _GLOB_CHARACTERS = frozenset("*?[")
 _PROVENANCE_PREFIXES = ("plans/", "executions/", "holon-knowledge/", "intents/")
@@ -184,6 +185,23 @@ def _out_of_scope_touch_set_paths(
         for path in _plan_touch_set_paths(plan_content, plan_row or {})
         if not any(entry_matches(entry, path) for entry in allowed)
     ]
+
+
+def _missing_touch_set_reason(plan_content: str, plan_row: Mapping[str, Any] | None = None) -> str | None:
+    missing: list[str] = []
+    if parse_touch_set_section(plan_content) is None:
+        missing.append("lacks a '## Touch Set' section in plan markdown")
+    if plan_row and TouchSet.from_row(plan_row.get("touch_set")) is None:
+        missing.append("records a null or missing touch_set in plans.jsonl")
+    return " and ".join(missing) if missing else None
+
+
+def _missing_touch_set_failure_message(plan_branch: str, reason: str) -> str:
+    return (
+        f"Plan stage failed: plan {plan_branch} {reason}. "
+        "Declare an explicit '## Touch Set' section listing each changed file (or '- none' when changing no files "
+        "outside plans/) so plans.jsonl records a non-null touch_set."
+    )
 
 
 def _plan_scope_failure_message(plan_branch: str, out_of_scope: list[str]) -> str:

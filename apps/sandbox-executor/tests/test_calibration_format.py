@@ -11,6 +11,7 @@ from sandbox_executor.calibration_format import (
     CI_MATCHING_PRETTIER,
     _resolve_prettier_cmd,
     _run_prettier,
+    detect_pinned_prettier_version,
     repository_prettier_failure,
 )
 
@@ -230,3 +231,87 @@ def test_run_prettier_falls_back_to_ci_matching_argv_when_nothing_resolves(home,
 
     assert calls[0][0] == [*CI_MATCHING_PRETTIER, "--write", _REPORT_REL]
     assert calls[0][1]["cwd"] == str(worktree)
+
+
+def _write_workflow(worktree: Path, filename: str, content: str) -> Path:
+    workflow = worktree / ".github" / "workflows" / filename
+    workflow.parent.mkdir(parents=True, exist_ok=True)
+    workflow.write_text(content, encoding="utf-8")
+    return workflow
+
+
+def _write_local_prettier(worktree: Path, version: str) -> Path:
+    local_bin = _write_stub(worktree / "node_modules" / ".bin" / "prettier")
+    pkg = worktree / "node_modules" / "prettier" / "package.json"
+    pkg.parent.mkdir(parents=True, exist_ok=True)
+    pkg.write_text(json.dumps({"name": "prettier", "version": version}), encoding="utf-8")
+    return local_bin
+
+
+@pytest.mark.parametrize("filename", ["ci.yml", "hygiene.yaml"])
+def test_workflow_pin_resolves_to_pinned_npx_command(home, worktree, monkeypatch, filename):
+    _write_workflow(worktree, filename, 'run: npx --yes prettier@3.8.4 --check "**/*.md"\n')
+    _stub_which(monkeypatch, {"npx": _NPX})
+
+    assert detect_pinned_prettier_version(str(worktree)) == "3.8.4"
+    assert _resolve_prettier_cmd(str(worktree)) == ("npx", "--yes", "prettier@3.8.4")
+
+
+def test_workflow_pin_selects_matching_cached_entry_over_newer_latest(home, worktree, monkeypatch):
+    _write_workflow(worktree, "ci.yml", 'run: npx --yes prettier@3.8.4 --check "**/*.md"\n')
+    pinned_cache = _cached_prettier(
+        home, "pinned-384", manifest={"_npx": {"packages": ["prettier@3.8.4"]}}, installed=1_700_000_100
+    )
+    _cached_prettier(
+        home, "newer-latest", manifest={"_npx": {"packages": ["prettier@latest"]}}, installed=1_700_000_900
+    )
+    _stub_which(monkeypatch, {"npx": _NPX})
+
+    assert _resolve_prettier_cmd(str(worktree)) == (str(pinned_cache),)
+
+
+def test_workflow_pin_skips_mismatched_local_binary_and_accepts_matching_version(home, worktree, monkeypatch):
+    _write_workflow(worktree, "ci.yml", 'run: npx --yes prettier@3.8.4 --check "**/*.md"\n')
+    _write_local_prettier(worktree, "3.6.2")
+    _stub_which(monkeypatch, {"npx": _NPX})
+
+    assert _resolve_prettier_cmd(str(worktree)) == ("npx", "--yes", "prettier@3.8.4")
+
+    matching_local = _write_local_prettier(worktree, "3.8.4")
+    assert _resolve_prettier_cmd(str(worktree)) == (str(matching_local),)
+
+
+def test_run_prettier_executes_workflow_pinned_version(home, worktree, monkeypatch):
+    _write_workflow(worktree, "ci.yml", 'run: npx --yes prettier@3.8.4 --check "**/*.md"\n')
+    _stub_which(monkeypatch, {"npx": _NPX})
+    calls = _record_subprocess_runs(monkeypatch)
+
+    _run_prettier("--write", _REPORT_REL, str(worktree))
+
+    assert calls[0][0] == ["npx", "--yes", "prettier@3.8.4", "--write", _REPORT_REL]
+    assert calls[0][1]["cwd"] == str(worktree)
+
+
+@pytest.mark.parametrize(
+    ("section", "spec", "expected"),
+    [
+        ("devDependencies", "3.8.4", ("npx", "--yes", "prettier@3.8.4")),
+        ("dependencies", "=3.8.4", ("npx", "--yes", "prettier@3.8.4")),
+        ("devDependencies", "^3.8.4", CI_MATCHING_PRETTIER),
+        ("dependencies", "latest", CI_MATCHING_PRETTIER),
+    ],
+)
+def test_package_json_pin_vs_range(home, worktree, monkeypatch, section, spec, expected):
+    (worktree / "package.json").write_text(json.dumps({section: {"prettier": spec}}), encoding="utf-8")
+    _stub_which(monkeypatch, {"npx": _NPX})
+
+    assert _resolve_prettier_cmd(str(worktree)) == expected
+
+
+def test_workflow_pin_takes_precedence_over_package_json_pin(home, worktree, monkeypatch):
+    _write_workflow(worktree, "ci.yml", 'run: npx --yes prettier@3.8.4 --check "**/*.md"\n')
+    (worktree / "package.json").write_text(json.dumps({"devDependencies": {"prettier": "3.5.0"}}), encoding="utf-8")
+    _stub_which(monkeypatch, {"npx": _NPX})
+
+    assert detect_pinned_prettier_version(str(worktree)) == "3.8.4"
+    assert _resolve_prettier_cmd(str(worktree)) == ("npx", "--yes", "prettier@3.8.4")

@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+import os
+import stat
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -483,6 +485,143 @@ def test_commit_resolution_still_refuses_code_outside_touch_set_when_own_plan_ch
 
     assert err == refusal
     assert "plans/" not in err
+    assert head_sha == initial_head
+    assert (lint_ok, tests_ok) == (False, False)
+    assert _git(repo, "rev-parse", "HEAD") == initial_head
+    assert verify_calls == []
+
+
+def test_build_resolver_prompt_lists_own_flow_markdown_for_flow_branch_only() -> None:
+    findings = [_sample_finding()]
+    feature_prompt = _build_resolver_prompt(
+        "/repo", "feature", 1, findings, "/tmp/disp.json", touch_set=("allowed.py",)
+    )
+    flow_prompt = _build_resolver_prompt(
+        "/repo", FLOW_BRANCH, 1, findings, "/tmp/disp.json", touch_set=("allowed.py",)
+    )
+
+    assert "executions/" not in feature_prompt
+    assert OWN_PLAN not in feature_prompt
+    assert OWN_PLAN in flow_prompt
+    assert OWN_REPORT in flow_prompt
+    assert "executions/E-1.md" in flow_prompt
+    assert "other intents' `plans/` or `executions/` files and unrelated files remain forbidden" in flow_prompt
+
+
+def _install_fake_npx(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    fake_home = tmp_path / "home"
+    fake_home.mkdir(exist_ok=True)
+    monkeypatch.setenv("HOME", str(fake_home))
+    bin_dir = tmp_path / "fake-bin"
+    bin_dir.mkdir(exist_ok=True)
+    log_path = tmp_path / "fake-npx.log"
+    log_path.write_text("", encoding="utf-8")
+    script = (
+        "#!/usr/bin/env python3\n"
+        "import os, sys\n"
+        "args = sys.argv[1:]\n"
+        'open(os.environ["FAKE_NPX_LOG"], "a").write(" ".join(args) + "\\n")\n'
+        'mode = "--write" if "--write" in args else "--check"\n'
+        "target = args[-1]\n"
+        'text = open(target, encoding="utf-8").read()\n'
+        'clean = "\\n".join(line.rstrip() for line in text.split("\\n"))\n'
+        'if mode == "--write":\n'
+        '    open(target, "w", encoding="utf-8").write(clean)\n'
+        "    sys.exit(0)\n"
+        "sys.exit(0 if clean == text else 1)\n"
+    )
+    npx = bin_dir / "npx"
+    npx.write_text(script, encoding="utf-8")
+    npx.chmod(npx.stat().st_mode | stat.S_IEXEC)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setenv("FAKE_NPX_LOG", str(log_path))
+    prev_run = subprocess.run
+
+    def run_with_fake_npx(cmd: Any, *args: Any, **kwargs: Any) -> subprocess.CompletedProcess[Any]:
+        if isinstance(cmd, (list, tuple)) and cmd and cmd[0] == "npx":
+            return prev_run([str(npx), *cmd[1:]], *args, **kwargs)
+        return prev_run(cmd, *args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", run_with_fake_npx)
+    return log_path
+
+
+@pytest.mark.usefixtures("passing_verify")
+def test_commit_resolution_allows_own_plan_and_execution_markdown_repair_with_pinned_prettier(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    log_path = _install_fake_npx(tmp_path, monkeypatch)
+    repo, _ = _init_repo(tmp_path, branch=FLOW_BRANCH)
+    workflow = repo / ".github" / "workflows" / "ci.yml"
+    workflow.parent.mkdir(parents=True, exist_ok=True)
+    workflow.write_text('run: npx --yes prettier@3.8.4 --check "**/*.md"\n', encoding="utf-8")
+    plan_file = repo / OWN_PLAN
+    plan_file.parent.mkdir(parents=True, exist_ok=True)
+    plan_file.write_text("# Plan   \n", encoding="utf-8")
+    exec_file = repo / "executions" / "E-1.md"
+    exec_file.parent.mkdir(parents=True, exist_ok=True)
+    exec_file.write_text("# Exec   \n", encoding="utf-8")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", "add workflow and flow markdown")
+    initial_head = _git(repo, "rev-parse", "HEAD")
+
+    finding = (
+        FindingDisposition(
+            id="FIND-CI-1",
+            severity="critical",
+            path=OWN_PLAN,
+            line=1,
+            summary="CI lint-md failed on plans/I-1-demo/P-1.md and executions/E-1.md",
+            disposition="applied",
+        ),
+    )
+    updated, head_sha, lint_ok, tests_ok, err = _commit_resolution(
+        str(repo),
+        FLOW_BRANCH,
+        1,
+        finding,
+        CommitOptions(pre_resolver_head=initial_head, touch_set=("allowed.py",)),
+    )
+
+    assert err is None
+    assert (lint_ok, tests_ok) == (True, True)
+    assert head_sha != initial_head
+    assert updated[0].commit_sha == head_sha
+    assert _paths_of_head_commit(repo) == {OWN_PLAN, "executions/E-1.md"}
+    assert plan_file.read_text(encoding="utf-8") == "# Plan\n"
+    assert exec_file.read_text(encoding="utf-8") == "# Exec\n"
+    logged_calls = log_path.read_text(encoding="utf-8").splitlines()
+    assert any(call.startswith("--yes prettier@3.8.4 ") for call in logged_calls)
+
+
+@pytest.mark.parametrize(
+    "forbidden_path",
+    [
+        "plans/I-2-other/P-9.md",
+        "plans/I-1-demo/P-2.md",
+        "executions/E-99.md",
+        "outside.py",
+    ],
+)
+def test_commit_resolution_refuses_other_intents_artifacts_and_unrelated_files(
+    tmp_path: Path, verify_calls: list[object], forbidden_path: str
+) -> None:
+    repo, initial_head = _init_repo(tmp_path, branch=FLOW_BRANCH)
+    target = repo / forbidden_path
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text("modified\n", encoding="utf-8")
+
+    _, head_sha, lint_ok, tests_ok, err = _commit_resolution(
+        str(repo),
+        FLOW_BRANCH,
+        1,
+        _applied_disposition(path=forbidden_path),
+        CommitOptions(pre_resolver_head=initial_head, touch_set=("allowed.py",)),
+    )
+
+    assert err is not None
+    assert "touch_set_violation" in err
+    assert forbidden_path in err
     assert head_sha == initial_head
     assert (lint_ok, tests_ok) == (False, False)
     assert _git(repo, "rev-parse", "HEAD") == initial_head

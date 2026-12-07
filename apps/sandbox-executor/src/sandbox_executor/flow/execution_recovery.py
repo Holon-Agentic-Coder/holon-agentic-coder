@@ -152,10 +152,17 @@ def _reusable_execution(context: FlowContext, plan_prefix: str, existing: set[st
     return branch, source, label
 
 
-def _has_completed_summary(repo_dir: str, ref: str, branch: str) -> bool:
+def _summary_status(repo_dir: str, ref: str, branch: str) -> tuple[bool, str]:
     rows = _read_ledger_rows(repo_dir, ref, "executions.jsonl")
     summary = _latest_execution_summary(rows, _execution_id(branch), branch)
-    return summary is not None and str(summary.get("status") or "") in _COMPLETED_EXECUTION_STATUSES
+    if summary is None:
+        return False, ""
+    return True, str(summary.get("status") or "")
+
+
+def _has_completed_summary(repo_dir: str, ref: str, branch: str) -> bool:
+    present, status = _summary_status(repo_dir, ref, branch)
+    return present and status in _COMPLETED_EXECUTION_STATUSES
 
 
 def _push_reusable_execution(context: FlowContext, branch: str, source: str, label: str) -> tuple[str, str | None]:
@@ -182,11 +189,39 @@ def _republish_recorded_execution(
     return _push_reusable_execution(context, branch, source, label)
 
 
-def _newest_candidate_execution(context: FlowContext, plan_prefix: str, existing: set[str]) -> str | None:
-    candidates = set(existing) | set(new_local_child_branches(context.target_worktree, plan_prefix, "E", set()))
+def _recovery_ref_candidates(repo_dir: str, plan_prefix: str) -> set[str]:
+    res = run_git(["for-each-ref", "--format=%(refname)", RECOVERY_REF_PREFIX], cwd=repo_dir, check=False)
+    if res.returncode != 0 or not isinstance(res.stdout, str):
+        return set()
+    expected_plan_branch = f"{plan_prefix}/_"
+    candidates: set[str] = set()
+    for line in res.stdout.splitlines():
+        ref = line.strip()
+        if not ref.startswith(RECOVERY_REF_PREFIX):
+            continue
+        exec_id = ref[len(RECOVERY_REF_PREFIX) :]
+        if not exec_id.startswith("E-"):
+            continue
+        branch = f"{plan_prefix}/{exec_id}/_"
+        rows = _read_ledger_rows(repo_dir, ref, "executions.jsonl")
+        summary = _latest_execution_summary(rows, exec_id, branch)
+        if summary is not None and str(summary.get("plan_branch") or "") == expected_plan_branch:
+            candidates.add(branch)
+    return candidates
+
+
+def _candidate_execution_branches(context: FlowContext, plan_prefix: str, existing: set[str]) -> set[str]:
+    repo_dir = context.target_worktree
+    candidates = set(existing) | set(new_local_child_branches(repo_dir, plan_prefix, "E", set()))
+    candidates |= _recovery_ref_candidates(repo_dir, plan_prefix)
     recorded = context.execution_branch
     if recorded and recorded.startswith(f"{plan_prefix}/E-"):
         candidates.add(recorded)
+    return candidates
+
+
+def _newest_candidate_execution(context: FlowContext, plan_prefix: str, existing: set[str]) -> str | None:
+    candidates = _candidate_execution_branches(context, plan_prefix, existing)
     valid = [branch for branch in candidates if _execution_seq(branch) >= 0]
     return max(valid, key=_execution_seq, default=None)
 

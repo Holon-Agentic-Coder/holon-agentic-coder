@@ -732,7 +732,8 @@ def run_turn(
     breach = _supervise_process(proc, readers, cfg, state)
     # why: observed before the pipe-holder path below may stop the leftovers.
     background_commands = _report_background_commands(cfg.child_lister, proc.pid) if breach is None else ()
-    stdout, stderr, stop_reason, token_usage = _decoded_turn_output(*_drain_readers(proc, readers, cfg))
+    raw_stdout, raw_stderr = _drain_readers(proc, readers, cfg)
+    stdout, stderr, stop_reason, token_usage = _decoded_turn_output(raw_stdout, raw_stderr)
     returncode = proc.returncode if proc.returncode is not None else -1
     return TurnResult(
         returncode=returncode,
@@ -743,7 +744,7 @@ def run_turn(
         stop_reason=stop_reason,
         background_commands=background_commands,
         token_usage=token_usage,
-        tool_call_stats=parse_tool_call_stats(stdout, stderr),
+        tool_call_stats=parse_tool_call_stats(raw_stdout, stderr),
     )
 
 

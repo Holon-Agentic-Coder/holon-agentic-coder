@@ -47,16 +47,17 @@ def _ensure_writable_host_dirs(directories: tuple[str, ...]) -> None:
 
 
 def _proxy_host_dirs(ca_cert_path: str, ca_key_path: str) -> tuple[str, str, str, str, str]:
+    user_state_dir = os.path.expanduser(os.path.join("~", ".holon"))
     # why: mount only narrow proxy-cache read-only, never ~/.holon (holds Root CA private key and auth sessions)
-    proxy_cache_dir = os.path.join(proxy_paths._user_state_dir(), "proxy-cache")
+    proxy_cache_dir = os.path.join(user_state_dir, "proxy-cache")
     os.makedirs(proxy_cache_dir, exist_ok=True)
 
     mitm_ca_combined, mitm_ca_cert = proxy_paths._mitm_proxy_ca_paths(ca_cert_path, ca_key_path)
 
-    host_wire_log_dir = _resolve_host_dir("WIRE_LOG_DIR", proxy_paths._default_wire_log_dir())
+    host_wire_log_dir = _resolve_host_dir("WIRE_LOG_DIR", os.path.join(user_state_dir, proxy_paths.DEFAULT_WIRE_LOG_SUBDIR))
     os.makedirs(host_wire_log_dir, exist_ok=True)
 
-    host_cache_dir = _resolve_host_dir("CACHE_DIR", proxy_paths._default_cache_dir())
+    host_cache_dir = _resolve_host_dir("CACHE_DIR", os.path.join(user_state_dir, proxy_paths.DEFAULT_CACHE_SUBDIR))
     os.makedirs(host_cache_dir, exist_ok=True)
 
     _ensure_writable_host_dirs((host_wire_log_dir, host_cache_dir))

@@ -66,10 +66,6 @@ def _resolve(request: SyncRequest, probe: TargetProbe, result: SyncResult) -> Sy
     return replace(result, resolutions=resolutions + code_resolutions)
 
 
-def _ledger_paths(request: SyncRequest) -> list[str]:
-    return ledger_commit_paths(request.worktree, "executions.jsonl")
-
-
 def _commit_message(probe: TargetProbe, result: SyncResult) -> str:
     classes = sorted({cls for _, cls, _ in result.resolutions}) or ["clean"]
     return f"{SYNC_MERGE_PREFIX}{probe.target_ref} at {probe.target_sha[:12]} ({', '.join(classes)})"
@@ -79,7 +75,7 @@ def _commit_and_push(request: SyncRequest, probe: TargetProbe, result: SyncResul
     # why: the row joins the merge commit, so its success records the local commit and a push failure is reported
     # why: by the returned blocked result, not by a second row
     result = append_sync_row(request, replace(result, status="merged"))
-    run_git(["add", "--", *_ledger_paths(request)], cwd=request.worktree, check=False)
+    run_git(["add", "--", *ledger_commit_paths(request.worktree, "executions.jsonl")], cwd=request.worktree, check=False)
     commit = run_git(["commit", "--no-edit", "-m", _commit_message(probe, result)], cwd=request.worktree, check=False)
     if commit.returncode != 0:
         raise RuntimeError(f"merge commit failed: {(commit.stderr or '').strip()}")
@@ -143,7 +139,7 @@ def _commit_blocked_row(request: SyncRequest, result: SyncResult) -> SyncResult:
     # why: the blocked row is committed alone, unpushed, so the next merge of a target that changed the ledger can start
     message = f"sync: record blocked target sync of {result.target_sha[:12]}"
     # why: the row may create its fragment, and an empty pathspec would make `git commit --` commit the whole index
-    ledger_paths = _ledger_paths(request)
+    ledger_paths = ledger_commit_paths(request.worktree, "executions.jsonl")
     if not ledger_paths:
         logger.warning("Could not commit the blocked target_sync row: no ledger path exists")
         return result

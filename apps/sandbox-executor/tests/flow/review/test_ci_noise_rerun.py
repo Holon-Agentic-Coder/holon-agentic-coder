@@ -7,8 +7,8 @@ from types import SimpleNamespace
 from typing import Any
 
 from sandbox_executor.flow import FlowContext
-from sandbox_executor.flow.github.ci_policy import summarise_ci_checks
-from sandbox_executor.flow.github.ci_wait import CiWaitPolicy
+from sandbox_executor.flow.github.ci_policy import local_tests_ci_status, summarise_ci_checks
+from sandbox_executor.flow.github.ci_wait import CiWaitPolicy, CiWaitResult
 from sandbox_executor.flow.review.ci_failure_routing import (
     DEFECT,
     NOISE_TIMING,
@@ -476,3 +476,73 @@ def test_a_run_without_an_id_keeps_every_failure_a_defect(tmp_path: Path) -> Non
     assert pipeline.dispatches == []
     assert (_last_routing(ctx) or {}).get("classification") == DEFECT
     assert defect_check_names(ctx, HEAD, ["timing", "runner"]) == ["timing", "runner"]
+
+
+def test_rerun_waits_past_stale_all_passed_and_settles_pending_rerun(tmp_path: Path) -> None:
+    credited: list[float] = []
+    clock, timer = _Clock(), SimpleNamespace(credit=credited.append)
+    ctx, ci = _ctx(tmp_path), _Ci(GREEN)
+    lint_passed = {"name": "lint", "bucket": "pass", "state": "SUCCESS", "link": LINK}
+    test_pending = {"name": "test", "bucket": "pending", "state": "IN_PROGRESS", "link": LINK}
+    stale = summarise_ci_checks([lint_passed])
+    pending = summarise_ci_checks([lint_passed, test_pending])
+    both_green = _passed("lint", "test")
+    probes = iter([stale, pending, both_green])
+    first = inspect_ci(_inputs(ci), ctx)
+    inputs = _inputs(
+        ci,
+        probe_ci=lambda: dict(next(probes, both_green)),
+        ci_policy=CiWaitPolicy(60.0, 1.0, clock=clock, sleep=clock.sleep),
+        clock=clock,
+        sleep=clock.sleep,
+        iteration_timer=timer,
+    )
+    after = rerun_noise_once(ctx, inputs, first, HEAD)
+    assert ci.reruns == ["11"]
+    assert after.ci_green is True and not after.ci_finding
+    assert [check["name"] for check in after.ci_status["checks"]] == ["lint", "test"]
+    assert 5.0 in credited and 1.0 in credited
+    assert clock.now == 6.0
+
+
+def test_rerun_registration_timeout_fails_closed_on_stale_or_local_status(tmp_path: Path) -> None:
+    stale = summarise_ci_checks([{"name": "lint", "bucket": "pass", "state": "SUCCESS", "link": LINK}])
+    for fallback_status in (stale, local_tests_ci_status()):
+        clock = _Clock()
+        ctx, ci = _ctx(tmp_path), _Ci(GREEN)
+        first = inspect_ci(_inputs(ci), ctx)
+        inputs = _inputs(
+            ci,
+            probe_ci=lambda status=fallback_status: dict(status),
+            ci_registration_timeout=10.0,
+            ci_policy=CiWaitPolicy(60.0, 1.0, clock=clock, sleep=clock.sleep),
+            clock=clock,
+            sleep=clock.sleep,
+        )
+        after = rerun_noise_once(ctx, inputs, first, HEAD)
+        assert ci.reruns == ["11"]
+        assert after.ci_green is None and not after.ci_finding
+        assert after.ci_wait == CiWaitResult(True, 10.0, 10.0, ("test",))
+        assert defect_check_names(ctx, HEAD, ["test"]) == ["test"]
+        assert any("did not register within 10s" in line for line in ctx.logs)
+
+
+def test_rerun_inspection_settles_pending_checks_with_fresh_wait_budget(tmp_path: Path) -> None:
+    clock = _Clock()
+    ctx, ci = _ctx(tmp_path), _Ci(GREEN)
+    pending = summarise_ci_checks([{"name": "test", "bucket": "pending", "state": "IN_PROGRESS", "link": LINK}])
+    probes = iter([pending, GREEN])
+    first = inspect_ci(_inputs(ci), ctx)
+    inputs = _inputs(
+        ci,
+        probe_ci=lambda: dict(next(probes, GREEN)),
+        ci_wait=CiWaitResult(True, 60.0, 60.0, ("prior",)),
+        ci_policy=CiWaitPolicy(60.0, 1.0, clock=clock, sleep=clock.sleep),
+        clock=clock,
+        sleep=clock.sleep,
+    )
+    after = rerun_noise_once(ctx, inputs, first, HEAD)
+    assert ci.reruns == ["11"]
+    assert after.ci_green is True and not after.ci_finding
+    assert after.ci_wait is None
+    assert clock.now == 1.0

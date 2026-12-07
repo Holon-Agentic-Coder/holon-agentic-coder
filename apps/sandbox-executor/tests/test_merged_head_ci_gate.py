@@ -568,3 +568,67 @@ def test_the_stage4_ci_record_lives_with_the_gate_and_the_new_seams_default_to_g
     record = stage4_ci_record(ctx, MERGED)
     assert record["state"] == "stage4" and record["runs"][0]["run_id"] == "11"
     assert MergedHeadSeams().detail_lookup is None and MergedHeadSeams().slowest_lookup is None
+
+
+def test_mid_poll_cancelled_run_recovers_without_sibling_false_double_cancel(tmp_path: Path) -> None:
+    in_progress = [
+        check("macos", None, "in_progress", check_run_id=1, run_id="12"),
+        check("linux", None, "in_progress", check_run_id=2, run_id="12"),
+    ]
+    one_cancelled = [
+        check("macos", "cancelled", "completed", check_run_id=1, run_id="12"),
+        check("linux", None, "in_progress", check_run_id=2, run_id="12"),
+    ]
+    sibling_cancelled = [
+        check("macos", "cancelled", "completed", check_run_id=1, run_id="12"),
+        check("linux", "cancelled", "completed", check_run_id=2, run_id="12"),
+    ]
+    rerun_queued = [
+        check("macos", None, "queued", check_run_id=3, run_id="12"),
+        check("linux", None, "queued", check_run_id=4, run_id="12"),
+    ]
+    rerun_passed = [
+        check("macos", "success", "completed", check_run_id=3, run_id="12"),
+        check("linux", "success", "completed", check_run_id=4, run_id="12"),
+    ]
+    fakes = Fakes(in_progress, one_cancelled, sibling_cancelled, rerun_queued, rerun_passed)
+    record = _gate(tmp_path, fakes)
+    assert record["state"] == "passed"
+    assert record["reruns"] == ["12"]
+    assert fakes.reruns == ["12"]
+    assert fakes.sleeps == [15.0, 5.0, 5.0, 15.0]
+
+
+def test_late_budget_cancellation_extends_bounded_settle_window_and_passes(tmp_path: Path) -> None:
+    pending = [check("macos", None, "in_progress", check_run_id=1, run_id="12")]
+    cancelled = [check("macos", "cancelled", "completed", check_run_id=1, run_id="12")]
+    queued = [check("macos", None, "queued", check_run_id=2, run_id="12")]
+    passed = [check("macos", "success", "completed", check_run_id=2, run_id="12")]
+    fakes = Fakes(pending, pending, cancelled, cancelled, cancelled, cancelled, queued, passed)
+    record = _gate(tmp_path, fakes, budget=30.0)
+    assert record["state"] == "passed"
+    assert record["reruns"] == ["12"]
+    assert fakes.reruns == ["12"]
+    assert fakes.now == pytest.approx(60.0)
+
+
+def test_bounded_rerun_settle_window_still_fails_closed_as_pending_on_expiry(tmp_path: Path) -> None:
+    pending = [check("macos", None, "in_progress", check_run_id=1, run_id="12")]
+    cancelled = [check("macos", "cancelled", "completed", check_run_id=1, run_id="12")]
+    fakes = Fakes(pending, pending, cancelled)
+    record = _gate(tmp_path, fakes, budget=30.0, rerun_settle_window=20.0)
+    assert record["state"] == "pending"
+    assert record["reruns"] == ["12"]
+    assert fakes.reruns == ["12"]
+    assert fakes.now == pytest.approx(50.0)
+
+
+def test_genuine_second_cancellation_after_rerun_starts_fails_closed(tmp_path: Path) -> None:
+    first_cancelled = [check("macos", "cancelled", "completed", check_run_id=1, run_id="12")]
+    rerun_queued = [check("macos", None, "queued", check_run_id=2, run_id="12")]
+    second_cancelled = [check("macos", "cancelled", "completed", check_run_id=2, run_id="12")]
+    fakes = Fakes(first_cancelled, rerun_queued, second_cancelled)
+    record = _gate(tmp_path, fakes)
+    assert record["state"] == "failed_closed"
+    assert "cancelled twice" in record["reason"]
+    assert fakes.reruns == ["12"]

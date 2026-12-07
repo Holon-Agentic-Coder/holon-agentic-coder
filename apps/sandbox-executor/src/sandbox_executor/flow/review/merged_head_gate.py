@@ -32,7 +32,7 @@ from sandbox_executor.knowledge import CredentialRedactor
 
 MAX_REASON_CHARS = 300
 RERUN_START_POLL_SECONDS = 5.0
-DEFAULT_RERUN_SETTLE_SECONDS = 300.0
+_DEFAULT_RERUN_SETTLE_SECONDS = 300.0
 
 
 @dataclass(frozen=True)
@@ -119,7 +119,7 @@ def _build_poll_state(context: FlowContext, repo_dir: str, head_sha: str, seams:
     rerun_settle_window = (
         max(0.0, seams.rerun_settle_window)
         if seams.rerun_settle_window is not None
-        else min(max(0.0, policy.budget_seconds), DEFAULT_RERUN_SETTLE_SECONDS)
+        else min(max(0.0, policy.budget_seconds), _DEFAULT_RERUN_SETTLE_SECONDS)
     )
     return _PollState(
         head_sha=head_sha,
@@ -184,7 +184,7 @@ def _poll_head(context: FlowContext, repo_dir: str, head_sha: str, seams: Merged
             return gate_record(settled[0], head_sha, checks, state.reruns.run_ids, settled[1])
         now = state.policy.clock()
         if len(state.reruns.run_ids) > dispatched_before:
-            # why: a bounded settle window prevents an immediate pending abort when a rerun is dispatched near budget expiry
+            # why: a bounded settle window avoids an immediate pending abort when a rerun triggers near expiry
             state.deadline = max(state.deadline, now + state.rerun_settle_window)
         timed_out = _timeout_gate_record(state, probed, now)
         if timed_out is not None:

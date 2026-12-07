@@ -56,6 +56,13 @@ def _fetch_execution_branch(context: FlowContext, branch: str) -> None:
     try:
         _fetch_execution_branch_with_retry(context, branch)
     except HostRemoteError as exc:
+        pr_state, pr_number = _read_pr_state(context)
+        if pr_state == "MERGED":
+            suffix = f" (#{pr_number})" if pr_number is not None else ""
+            context.log(
+                f"Stage 5 sync: PR merged before calibration{suffix}; skipping fetch of deleted origin/{branch}."
+            )
+            return
         if _rev(context.target_worktree, f"refs/remotes/{DEFAULT_REMOTE}/{branch}") and not context.skip_push:
             raise CalibrationSyncError(f"could not fetch origin/{branch} ({exc}); its ref may be stale.") from exc
         context.log(f"Warning: could not fetch origin/{branch} before calibration ({exc}); sync not confirmed.")

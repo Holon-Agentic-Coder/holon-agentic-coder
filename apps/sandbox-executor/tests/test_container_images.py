@@ -187,10 +187,16 @@ class TestContainerUvExecutionNonRoot:
 
 
 class TestDockerfilePrettierInstallation:
-    """Hermetic test: the resolver's Markdown gate runs 'npx prettier', so the image bakes in the pinned Prettier."""
+    def test_holon_base_installs_unpinned_prettier_globally(self):
+        stage = _holon_base_stage(DOCKERFILE_PATH.read_text(encoding="utf-8"))
+        assert re.search(r"^RUN npm install -g [^\n]*\bprettier(?:\s|$)", stage, flags=re.MULTILINE)
+        assert not re.search(r"npm install -g [^\n]*\bprettier@", stage)
 
-    def test_prettier_is_installed_globally_at_the_version_formatting_pins(self):
-        from sandbox_executor.formatting import PRETTIER_SPEC
+    def test_no_prettier_3_8_4_pin_in_dockerfile_or_formatting(self):
+        from sandbox_executor import formatting
 
-        content = DOCKERFILE_PATH.read_text(encoding="utf-8")
-        assert re.search(rf"npm install -g [^\n]*{re.escape(PRETTIER_SPEC)}\b", content)
+        dockerfile_content = DOCKERFILE_PATH.read_text(encoding="utf-8")
+        formatting_content = pathlib.Path(formatting.__file__).read_text(encoding="utf-8")
+        assert "prettier@3.8.4" not in dockerfile_content
+        assert "prettier@3.8.4" not in formatting_content
+        assert not hasattr(formatting, "PRETTIER_SPEC")

@@ -58,10 +58,6 @@ def _now() -> str:
     return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def _skipped(start: str, payload: dict[str, Any]) -> StageResult:
-    return StageResult(FlowStage.CALIBRATE, StageStatus.SKIPPED, start, _now(), payload=payload)
-
-
 def refuse_calibration(context: FlowContext, start: str, record: dict[str, Any]) -> StageResult:
     reason = (
         f"Calibrate stage refused: CI on merged head {record['head_sha']} is {record['state']} ({record['reason']}); "
@@ -80,7 +76,7 @@ def _withdraw(
         kept["reason"] = record.get("reason") or f"the consensus was kept: {withdrawal.get('reason')}"
         return refuse_calibration(context, start, kept), kept
     restart = {"review_restart": True, "merged_head_ci": record, "consensus_withdrawal": withdrawal}
-    return _skipped(start, restart), record
+    return StageResult(FlowStage.CALIBRATE, StageStatus.SKIPPED, start, _now(), payload=restart), record
 
 
 def _rerun(
@@ -131,7 +127,13 @@ def _scoped_restart(context: FlowContext, start: str, record: dict[str, Any], cl
         review.payload = {**review.payload, "consensus": consensus}
     delta_review.adopt_reviewed_head(context, head)
     payload = {"review_restart": True, "scoped_restart": True, "merged_head_ci": record, "ci_routing": routing}
-    return _skipped(start, {**payload, "approved_head": approved})
+    return StageResult(
+        FlowStage.CALIBRATE,
+        StageStatus.SKIPPED,
+        start,
+        _now(),
+        payload={**payload, "approved_head": approved},
+    )
 
 
 def _baseline_block(context: FlowContext, failed: dict[str, Any], seams: MergedHeadSeams) -> dict[str, Any] | None:

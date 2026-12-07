@@ -558,3 +558,39 @@ def test_bare_key_single_quoted_lowercase_provider_token_remains_masked(prefix: 
     for masked in (redaction.redact_text(line), redact_agent_secrets(line), redact_command(["echo", line])):
         assert_no_fragment(masked, provider_token)
         assert f"key: '{REDACTION_MARKER}'" in masked
+
+
+@pytest.mark.parametrize(
+    "spec",
+    [
+        "/tmp/holon-pi-agent-abc12pwd:/home/holon/.holon-pi-agent:rw",
+        "/tmp/pytest-of-holon/holon-pi-agent-abc12auth:/home/holon/.holon-pi-agent:rw",
+        "/tmp/key:/home/holon/.holon-pi-agent:rw",
+        "/tmp/holon-auth-key:/home/holon/.holon-pi-agent:rw",
+        "/tmp/holon-pi-agent-abc12token:/home/holon/.holon-pi-agent:rw",
+        "/tmp/holon-pi-agent-abc12_pat:/home/holon/.holon-pi-agent:rw",
+        "/tmp/holon-pi-agent-abc12-pat:/home/holon/.holon-pi-agent:rw",
+        "holon-pi-agent-abc12pwd:/home/holon/.holon-pi-agent:rw",
+    ],
+)
+def test_docker_bind_mount_paths_ending_in_secret_keywords_are_not_masked(spec: str) -> None:
+    assert redaction.redact_text(spec) == spec
+    assert redact_agent_secrets(spec) == spec
+    assert redact_command(["docker", "run", "-v", spec, "img"]) == f"docker run -v {spec} img"
+
+
+@pytest.mark.parametrize(
+    ("line", "expected"),
+    [
+        ("password: /tmp/secret", f"password: {REDACTION_MARKER}"),
+        ("token: /opt/val", f"token: {REDACTION_MARKER}"),
+        ("password=/tmp/secret", f"password={REDACTION_MARKER}"),
+        ("KEY=/tmp/secret", f"KEY={REDACTION_MARKER}"),
+        ('"password": "/tmp/secret"', f'"password": "{REDACTION_MARKER}"'),
+        ("password:\n  /tmp/secret", f"password:\n  {REDACTION_MARKER}"),
+        ("token:/" + "ghp_" + "abcdefgh", f"token:{REDACTION_MARKER}"),
+    ],
+)
+def test_secret_assignments_with_slash_values_remain_masked(line: str, expected: str) -> None:
+    assert redaction.redact_text(line) == expected
+    assert redact_agent_secrets(line) == expected

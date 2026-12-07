@@ -7,34 +7,24 @@ import time
 from typing import Any
 
 from sandbox_executor.budgets import StageTimer
+from sandbox_executor.flow.github.adapter import parse_gh_json
+from sandbox_executor.flow.github.forge import GitForge
 from sandbox_executor.flow.github.pr import check_pr_mergeability, create_or_update_pr, format_review_git_trailers
-from sandbox_executor.flow.review import (
-    adjudication as review_adjudication,
-)
-from sandbox_executor.flow.review import carried_findings, delta_review, ledger_commit, loop_state, records
+from sandbox_executor.flow.review import adjudication as review_adjudication
+from sandbox_executor.flow.review import carried_findings, delta_review, ensemble, ledger_commit, loop_state, records
+from sandbox_executor.flow.review import verdict as review_verdict
 from sandbox_executor.flow.review.approval_fingerprint import approval_fingerprint_of
 from sandbox_executor.flow.review.approval_gates import IterationGates, record_iteration_gates
-from sandbox_executor.flow.review.carried_findings import CarriedPass, merge_findings
 from sandbox_executor.flow.review.ci_failure_routing import apply_last_classification, baseline_block_of
 from sandbox_executor.flow.review.ci_inspection import inspect_ci
 from sandbox_executor.flow.review.ci_noise_rerun import rerun_noise_once
-from sandbox_executor.flow.review.ensemble import (
-    _dispatch_review_ensemble,
-    _ensemble_iteration,
-    _resolve_reviewed_target,
-    _semantic_pr_text,
-)
+from sandbox_executor.flow.review.ensemble import _dispatch_review_ensemble, _resolve_reviewed_target
 from sandbox_executor.flow.review.ledger_commit import _advance_past_ledger_commit, _commit_pending_ledger_rows
 from sandbox_executor.flow.review.loop_resolver_step import _run_resolver_step
 from sandbox_executor.flow.review.loop_runtime import _build_iteration_action_record, _LoopRuntime
-from sandbox_executor.flow.review.loop_state import _ReviewLoopState
 from sandbox_executor.flow.review.rejected_attempt_record import _record_rejected_attempt
 from sandbox_executor.flow.review.sync_points import sync_after_resolver_turn, sync_iteration_mergeability
-from sandbox_executor.flow.review.verdict import (
-    _finding_outcome_blockers,
-    consensus_blockers,
-    decide_returned_consensus,
-)
+from sandbox_executor.flow.review.verdict import decide_returned_consensus
 from sandbox_executor.flow.review.workspace import reviewers_sandboxed
 from sandbox_executor.ledger import generate_action_id, parse_commit_trailers
 from sandbox_executor.review_ensemble import _any_reviewer_objects, run_ensemble
@@ -44,7 +34,37 @@ from sandbox_executor.review_target import classify_review_diff
 logger = logging.getLogger(__name__)
 
 
-def _prepare_target_and_pr(rt: _LoopRuntime, state: _ReviewLoopState) -> dict[str, Any] | None:
+def _is_merged_pr_payload(data: Any) -> bool:
+    state = str(data.get("state") or "").upper() if isinstance(data, dict) else ""
+    return state == "MERGED" or (state == "CLOSED" and bool(data.get("mergedAt") or data.get("mergeCommit")))
+
+
+def _probe_closed_merge(github: GitForge, branch: str, pr_number: int | None) -> tuple[bool, int | None]:
+    try:
+        proc = github.gh(["pr", "view", branch, "--json", "number,state,mergedAt,mergeCommit"])
+    except (OSError, ValueError):
+        return False, None
+    extra = parse_gh_json(proc.stdout) if proc.returncode == 0 else None
+    if isinstance(extra, dict) and _is_merged_pr_payload(extra):
+        return True, extra.get("number") or pr_number
+    return False, None
+
+
+def _mergeability_is_merged(rt: _LoopRuntime, mergeability: dict[str, Any]) -> tuple[bool, int | None]:
+    if rt.effective_dry_run:
+        return False, None
+    pr_state, pr_number = str(mergeability.get("pr_state") or "").upper(), mergeability.get("pr_number")
+    res: tuple[bool, int | None] = (False, None)
+    if pr_state == "MERGED":
+        res = (True, pr_number)
+    elif pr_state == "CLOSED" and rt.github.available:
+        res = _probe_closed_merge(rt.github, rt.review_target, pr_number)
+    if res[0]:
+        rt.context.log(f"[Review Loop] PR for '{rt.review_target}' is already merged; finishing review loop cleanly.")
+    return res
+
+
+def _prepare_target_and_pr(rt: _LoopRuntime, state: loop_state._ReviewLoopState) -> dict[str, Any] | None:
     if rt.effective_dry_run:
         rt.context.log(f"[Review Loop] Dry run: the diff of '{rt.review_target}' is not measured.")
     else:
@@ -61,7 +81,7 @@ def _prepare_target_and_pr(rt: _LoopRuntime, state: _ReviewLoopState) -> dict[st
             rt.context.log(f"[Review Loop] {state.infra_error}.")
             state.pr_allowed, state.pr_res = False, {"success": False, "skipped": True, "reason": "review_refused"}
     rt.ci_seams = dataclasses.replace(rt.ci_seams, pr_allowed=state.pr_allowed)
-    rt.pr_text = _semantic_pr_text(rt.context)
+    rt.pr_text = ensemble._semantic_pr_text(rt.context)
     if state.pr_allowed and rt.auto_pr and not rt.effective_dry_run and rt.github.available:
         try:
             state.pr_res = create_or_update_pr(
@@ -91,12 +111,10 @@ def _sync_carried_target(rt: _LoopRuntime, target: Any, iteration: int) -> tuple
             setattr(rt.context, ledger_commit._BATCH_PUSH_ATTR, True)
 
 
-def _run_carried_pre_pass(rt: _LoopRuntime, state: _ReviewLoopState) -> None:
-    if not (
-        state.carried_rows and rt.resolver_enabled and state.resolved_target is not None and not rt.effective_dry_run
-    ):
+def _run_carried_pre_pass(rt: _LoopRuntime, state: loop_state._ReviewLoopState) -> None:
+    if not (state.carried_rows and rt.resolver_enabled and state.resolved_target and not rt.effective_dry_run):
         return
-    carried_pass = CarriedPass(
+    carried_pass = carried_findings.CarriedPass(
         rt.context, state.resolved_target, max(1, state.first_label - 1), rt.run_resolver_fn, rt.recorder
     )
     deps = carried_findings._CarriedPrePassDeps(
@@ -107,27 +125,37 @@ def _run_carried_pre_pass(rt: _LoopRuntime, state: _ReviewLoopState) -> None:
     pre = carried_findings._run_pre_iteration_carried_pass(
         state.carried_rows, state.finding_action_ids, carried_pass, deps
     )
-    state.carried_rows, state.pending_dispositions, state.blocked_on = (
-        pre.carried_rows,
-        pre.pending_dispositions,
-        pre.blocked_on,
-    )
+    state.carried_rows, state.pending_dispositions = pre.carried_rows, pre.pending_dispositions
+    state.blocked_on = pre.blocked_on
     state.carried_head_changed, state.carried_failed = pre.head_changed, bool(pre.resolver_error)
     state.resolver_error = records._bounded_error_context(pre.resolver_error) if pre.resolver_error else None
     if pre.head_changed and pre.head_sha:
         state.resolved_target = dataclasses.replace(state.resolved_target, head_sha=pre.head_sha)
 
 
-def _sync_and_review_iteration(
-    rt: _LoopRuntime, state: _ReviewLoopState
-) -> tuple[review_adjudication.Adjudication, bool]:
+def _sync_mergeability_guarded(
+    rt: _LoopRuntime, state: loop_state._ReviewLoopState, initial: dict[str, Any] | None
+) -> tuple[bool, int | None]:
     mp = functools.partial(
         check_pr_mergeability, rt.repo_dir, rt.review_target, rt.target_branch, rt.proxy_env, github=rt.github
     )
-    resolved_target, mergeability, is_dirty, sync_err = sync_iteration_mergeability(
-        rt.context, state.resolved_target, rt.target_branch, state.iteration, mp
+    first = mp() if initial is None else initial
+    if (merged_info := _mergeability_is_merged(rt, first))[0]:
+        return merged_info
+    cached = [first]
+    target, m, dirty, err = sync_iteration_mergeability(
+        rt.context, state.resolved_target, rt.target_branch, state.iteration, lambda: cached.pop() if cached else mp()
     )
-    loop_state._apply_mergeability(state, resolved_target, mergeability, is_dirty, sync_err)
+    loop_state._apply_mergeability(state, target, m, dirty, err)
+    return _mergeability_is_merged(rt, m)
+
+
+def _sync_and_review_iteration(
+    rt: _LoopRuntime, state: loop_state._ReviewLoopState, initial_mergeability: dict[str, Any] | None = None
+) -> tuple[review_adjudication.Adjudication | None, bool, tuple[bool, int | None]]:
+    merged_info = _sync_mergeability_guarded(rt, state, initial_mergeability)
+    if merged_info[0]:
+        return None, False, merged_info
     if state.mergeability_note:
         rt.context.log(f"[Review Loop] {state.mergeability_note}")
     state.reviewers, state.ensemble_verdict, container_verdict = [], None, None
@@ -138,7 +166,7 @@ def _sync_and_review_iteration(
         delta_review.begin_review_pass(rt.context, rt.repo_dir, state.resolved_target.head_sha, state.iteration)
         if rt.run_ensemble_fn is not None or reviewers_sandboxed():
             ensemble_fn = rt.run_ensemble_fn or run_ensemble
-            state.reviewers, state.infra_error = _ensemble_iteration(
+            state.reviewers, state.infra_error = ensemble._ensemble_iteration(
                 rt.context,
                 state.resolved_target,
                 rt.target_branch,
@@ -152,7 +180,7 @@ def _sync_and_review_iteration(
                 rt.context, state.resolved_target, state.iteration, rt.ensemble_size
             )
     adjudication = review_adjudication._filter_adjudicated_findings(state.reviewers, state.rejected_history)
-    state.blockers = consensus_blockers(state.reviewers, container_verdict, adjudication)
+    state.blockers = review_verdict.consensus_blockers(state.reviewers, container_verdict, adjudication)
     for blocker in state.blockers:
         rt.context.log(f"[Review Loop] Consensus blocked at iteration {state.iteration}: {blocker}.")
     reviewer_objected = (
@@ -160,11 +188,11 @@ def _sync_and_review_iteration(
         or bool(collect_review_data(state.reviewers).findings)
         or bool(state.blockers)
     )
-    return adjudication, reviewer_objected
+    return adjudication, reviewer_objected, (False, None)
 
 
 def _inspect_ci_and_record_gates(
-    rt: _LoopRuntime, state: _ReviewLoopState, iteration_timer: StageTimer, reviewer_objected: bool
+    rt: _LoopRuntime, state: loop_state._ReviewLoopState, iteration_timer: StageTimer, reviewer_objected: bool
 ) -> bool:
     ci_inputs = dataclasses.replace(
         rt.ci_seams,
@@ -185,8 +213,8 @@ def _inspect_ci_and_record_gates(
     carried_findings._clear_stale_ci_in_loop(rt.context, state, ci.ci_finding)
     # why: added after reviewer_objected and stale CI clearing so CI fast path, dry runs, and green CI never see them.
     recorded = (*state.all_dispositions, *state.pending_dispositions, *state.rejected_history.values())
-    for blocker in _finding_outcome_blockers(
-        state.reviewers, merge_findings(state.iter_findings, state.carried_rows), recorded
+    for blocker in review_verdict._finding_outcome_blockers(
+        state.reviewers, carried_findings.merge_findings(state.iter_findings, state.carried_rows), recorded
     ):
         rt.context.log(f"[Review Loop] Consensus blocked at iteration {state.iteration}: {blocker}.")
         state.blockers.append(blocker)
@@ -197,12 +225,16 @@ def _inspect_ci_and_record_gates(
     if (
         not rt.effective_dry_run
         and state.infra_error is None
-        and state.resolved_target is not None
+        and state.resolved_target
         and state.resolved_target.head_sha
     ):
+        head_sha = state.resolved_target.head_sha
         gate_base = state.effective_base_branch
         fingerprint_of = functools.partial(approval_fingerprint_of, rt.repo_dir, base_branch=gate_base)
-        gate_facts = (
+        scoped = delta_review.current_decision(rt.context).scoped or bool(rt.context.review_scope_paths)
+        facts = IterationGates(
+            head_sha,
+            state.iteration,
             state.reviewers,
             rt.ensemble_size,
             mergeable,
@@ -210,24 +242,18 @@ def _inspect_ci_and_record_gates(
             ci.ci_green,
             state.last_ci_status,
             gate_base,
-        )
-        scoped = delta_review.current_decision(rt.context).scoped or bool(rt.context.review_scope_paths)
-        facts = IterationGates(
-            state.resolved_target.head_sha,
-            state.iteration,
-            *gate_facts,
             fingerprint_of=fingerprint_of,
             mode="scoped" if scoped else "full",
         )
         record_iteration_gates(rt.context, facts, state.ensemble_verdict)
-        apply_last_classification(rt.context, state.resolved_target.head_sha)
-        state.blocked_on = baseline_block_of(rt.context, state.resolved_target.head_sha)
-        delta_review.end_review_pass(rt.context, state.resolved_target.head_sha, state.reviewers, rt.ensemble_size)
+        apply_last_classification(rt.context, head_sha)
+        state.blocked_on = baseline_block_of(rt.context, head_sha)
+        delta_review.end_review_pass(rt.context, head_sha, state.reviewers, rt.ensemble_size)
     return ci.ci_finding
 
 
 def _record_iteration_ledger(
-    rt: _LoopRuntime, state: _ReviewLoopState, ci_finding: bool, iteration_timer: StageTimer
+    rt: _LoopRuntime, state: loop_state._ReviewLoopState, ci_finding: bool, iteration_timer: StageTimer
 ) -> bool:
     collected = loop_state._collect_iteration_findings(state, ci_finding)
     state.last_trailers_str = format_review_git_trailers(
@@ -270,26 +296,41 @@ def _record_iteration_ledger(
     return iteration_breached
 
 
-def _run_iteration_loop(rt: _LoopRuntime, state: _ReviewLoopState) -> None:
+def _prepare_iteration_head(
+    rt: _LoopRuntime, state: loop_state._ReviewLoopState
+) -> tuple[dict[str, Any] | None, tuple[bool, int | None]]:
+    if rt.effective_dry_run:
+        return None, (False, None)
+    initial = check_pr_mergeability(rt.repo_dir, rt.review_target, rt.target_branch, rt.proxy_env, github=rt.github)
+    if (merged_info := _mergeability_is_merged(rt, initial))[0]:
+        return initial, merged_info
+    boundary = "" if state.iteration >= 1 else f"before iteration {state.iteration + 1}"
+    commit = _commit_pending_ledger_rows(rt.context, state.iteration, boundary)
+    state.resolved_target, state.prev_head_sha = _advance_past_ledger_commit(
+        state.resolved_target, state.prev_head_sha, commit
+    )
+    if commit is not None:
+        rt.test_gate.advance_ledger_head(commit.parent, commit.sha)
+    return (None if commit is not None else initial), (False, None)
+
+
+def _run_iteration_loop(rt: _LoopRuntime, state: loop_state._ReviewLoopState) -> tuple[int, int, int | None] | None:
     if state.pr_refusal_error:
         rt.context.log("[Review Loop] Halting review loop without consensus: the empty-diff guard refused the PR.")
     while not state.halted_before_loop and state.iteration < state.last_label:
-        boundary = "" if state.iteration >= 1 else f"before iteration {state.iteration + 1}"
-        last_commit = (
-            None if rt.effective_dry_run else _commit_pending_ledger_rows(rt.context, state.iteration, boundary)
-        )
-        state.resolved_target, state.prev_head_sha = _advance_past_ledger_commit(
-            state.resolved_target, state.prev_head_sha, last_commit
-        )
-        if last_commit is not None:
-            rt.test_gate.advance_ledger_head(last_commit.parent, last_commit.sha)
+        initial_m, merged_info = _prepare_iteration_head(rt, state)
+        if merged_info[0]:
+            return state.iteration, max(0, state.passes), merged_info[1]
         state.iteration += 1
         rt.context.log(
             f"[Review Loop] Starting review iteration {state.iteration}/{state.last_label} "
             f"for target '{rt.review_target}'."
         )
         iteration_timer = StageTimer("review", rt.iteration_budget_seconds, clock=rt.clock)
-        adjudication, reviewer_objected = _sync_and_review_iteration(rt, state)
+        adjudication, reviewer_objected, merged_info = _sync_and_review_iteration(rt, state, initial_m)
+        if merged_info[0]:
+            return state.iteration - 1, max(0, state.passes - 1), merged_info[1]
+        assert adjudication is not None
         ci_finding = _inspect_ci_and_record_gates(rt, state, iteration_timer, reviewer_objected)
         iteration_breached = _record_iteration_ledger(rt, state, ci_finding, iteration_timer)
         exit_decision = loop_state._evaluate_iteration_exit(
@@ -302,3 +343,4 @@ def _run_iteration_loop(rt: _LoopRuntime, state: _ReviewLoopState) -> None:
             break
         if not _run_resolver_step(rt, state, adjudication, ci_finding):
             break
+    return None

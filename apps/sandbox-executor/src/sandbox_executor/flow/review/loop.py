@@ -9,7 +9,7 @@ from typing import Any
 from sandbox_executor.budgets import load_budgets
 from sandbox_executor.flow.constants import CI_REGISTRATION_POLL_SECONDS
 from sandbox_executor.flow.context import FlowContext
-from sandbox_executor.flow.github.adapter import GitHubAdapter
+from sandbox_executor.flow.github.adapter import GitHubAdapter, parse_gh_json
 from sandbox_executor.flow.github.forge import GitForge
 from sandbox_executor.flow.github.pr_head import PR_HEAD_TIMEOUT_SECONDS
 from sandbox_executor.flow.review import carried_findings, ledger_commit
@@ -18,7 +18,9 @@ from sandbox_executor.flow.review.loop_finalize import _build_consensus_data as 
 from sandbox_executor.flow.review.loop_finalize import _build_loop_result as _build_loop_result
 from sandbox_executor.flow.review.loop_finalize import _finalize_loop
 from sandbox_executor.flow.review.loop_iteration import (
+    _is_merged_pr_payload,
     _prepare_target_and_pr,
+    _probe_closed_merge,
     _run_carried_pre_pass,
     _run_iteration_loop,
 )
@@ -42,6 +44,81 @@ def _resolve_loop_github_and_target(
     proxy_env = dict(github.proxy_env or {}) if github is not None else review_proxy_env(context)
     resolved_github = github or GitHubAdapter(context.target_worktree, proxy_env)
     return review_target, proxy_env, resolved_github
+
+
+def _probe_merged_pr(github: GitForge, branch: str) -> tuple[bool, int | None]:
+    if not branch or not github.available:
+        return False, None
+    try:
+        res = github.mergeability(branch)
+    except (OSError, ValueError):
+        return False, None
+    data = parse_gh_json(res.stdout) if res.ok else None
+    if _is_merged_pr_payload(data):
+        return True, data.get("number")
+    if isinstance(data, dict) and str(data.get("state") or "").upper() == "CLOSED":
+        return _probe_closed_merge(github, branch, data.get("number"))
+    return False, None
+
+
+def _merged_pr_result(
+    review_target: str, iteration: int, last_label: int, pr_number: int | None, passes: int = 0
+) -> dict[str, Any]:
+    return {
+        "target": review_target,
+        "approved": True,
+        "merged": True,
+        "ready_for_maintainer_merge": False,
+        "consensus": {
+            "approved": True,
+            "score": 1.0,
+            "iterations": iteration,
+            "passes": passes,
+            "max_review_iterations": last_label,
+            "status": "merged",
+        },
+        "halted_for_human": False,
+        "human_merge_gate_enforced": False,
+        "mergeability": {
+            "mergeable": "UNKNOWN",
+            "merge_state_status": "UNKNOWN",
+            "is_dirty": False,
+            "source": "github_cli",
+            "pr_number": pr_number,
+            "pr_state": "MERGED",
+        },
+        "ci_checks": {},
+        "trailers": "",
+        "total_iterations": iteration,
+        "max_iterations": last_label,
+        "findings": [],
+        "severity": "clean",
+        "reviewers": [],
+        "posting": {"skipped": True, "reason": "pr_already_merged"},
+        "pr": {
+            "success": True,
+            "skipped": True,
+            "action": "merged",
+            "reason": "pr_already_merged",
+            "pr_number": pr_number,
+            "state": "MERGED",
+        },
+    }
+
+
+def _merged_pr_after_prepare(
+    rt: _LoopRuntime, state: _ReviewLoopState, refused: dict[str, Any] | None
+) -> dict[str, Any] | None:
+    needs_probe = (
+        refused is not None or state.pr_refusal_error is not None or bool(state.infra_error) or bool(state.carried_rows)
+    )
+    if rt.effective_dry_run or not needs_probe:
+        return None
+    is_merged, pr_number = _probe_merged_pr(rt.github, rt.review_target)
+    if not is_merged:
+        return None
+    rt.context.log(f"[Review Loop] PR for '{rt.review_target}' is already merged; finishing review loop cleanly.")
+    return _merged_pr_result(rt.review_target, state.first_label - 1, state.last_label, pr_number, passes=0)
 
 
 def run_review_loop(  # noqa: PLR0913
@@ -118,10 +195,15 @@ def run_review_loop(  # noqa: PLR0913
         skip_post,
         auto_pr,
     )
-    if (refused := _prepare_target_and_pr(rt, state)) is not None:
+    refused = _prepare_target_and_pr(rt, state)
+    if (merged_res := _merged_pr_after_prepare(rt, state, refused)) is not None:
+        return merged_res
+    if refused is not None:
         return refused
     _run_carried_pre_pass(rt, state)
-    _run_iteration_loop(rt, state)
+    if (merged_exit := _run_iteration_loop(rt, state)) is not None:
+        iteration, passes, pr_number = merged_exit
+        return _merged_pr_result(rt.review_target, iteration, state.last_label, pr_number, passes=passes)
     return _finalize_loop(rt, state)
 
 
@@ -147,6 +229,18 @@ def _run_engine_review_loop(context: FlowContext, *, github: GitForge | None = N
     """
     first_label, remaining = _review_window(context)
     if remaining <= 0:
+        if not context.dry_run:
+            review_target, _, resolved_github = _resolve_loop_github_and_target(
+                context, context.execution_branch, github
+            )
+            is_merged, pr_number = _probe_merged_pr(resolved_github, review_target)
+            if is_merged:
+                context.log(f"[Review Loop] PR for '{review_target}' is already merged; finishing review loop cleanly.")
+                merged_res = _merged_pr_result(
+                    review_target, first_label - 1, context.max_review_iterations, pr_number, passes=0
+                )
+                merged_res["accounting"] = accounting_of(context)
+                return merged_res
         err = (
             f"the review iteration budget ({context.max_review_iterations}) is exhausted after "
             f"{context.review_iterations_done} iteration(s)."

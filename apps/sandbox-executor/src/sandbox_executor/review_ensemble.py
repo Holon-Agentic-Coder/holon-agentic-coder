@@ -3,6 +3,7 @@ from __future__ import annotations
 import functools
 import json
 import logging
+import math
 import os
 import shutil
 import time
@@ -178,6 +179,7 @@ class ReviewerResult:
     report_text: str | None = None
     failure_reason: str | None = None
     retry_after_seconds: float | None = None
+    elapsed_seconds: float | None = None
 
     @property
     def reason(self) -> str | None:
@@ -466,14 +468,25 @@ def run_reviewer(  # noqa: PLR0913
     budgets = budgets or load_budgets(os.environ)
     timer = stage_timer or StageTimer(REVIEW_STAGE, budgets.stage_seconds(REVIEW_STAGE))
     template = template_text if template_text is not None else load_review_template(request.repo_dir)
+    logger.info(
+        "Reviewer %d (%s, model=%s) starting iteration %d",
+        index,
+        agent,
+        model,
+        request.iteration,
+    )
+    started = time.monotonic()
     try:
         outcome = _supervise_reviewer_turn(
             request, report_rel, agent, model, template, turn_runner, runner_factory, budgets, timer
         )
     except (Exception, SystemExit) as error:
+        elapsed = round(time.monotonic() - started, 3)
         reason = f"reviewer turn raised {type(error).__name__}: {error}"
-        return _logged(ReviewerResult.failed(index, agent, model, report_rel, reason))
-    return _logged(_judged_report(outcome, request.repo_dir, report_rel, index, agent, model))
+        return _logged(replace(ReviewerResult.failed(index, agent, model, report_rel, reason), elapsed_seconds=elapsed))
+    result = _judged_report(outcome, request.repo_dir, report_rel, index, agent, model)
+    elapsed = round(time.monotonic() - started, 3)
+    return _logged(replace(result, elapsed_seconds=elapsed))
 
 
 def _supervise_reviewer_turn(  # noqa: PLR0913
@@ -590,11 +603,13 @@ def _result_from_outcome(  # noqa: PLR0913
 
 # why: only index, agent, status and counts are logged, never prompt or report content.
 def _logged(result: ReviewerResult) -> ReviewerResult:
+    duration = f" in {result.elapsed_seconds:.3f}s" if result.elapsed_seconds is not None else ""
     logger.info(
-        "Reviewer %d (%s) %s: critical %d, important %d, nit %d",
+        "Reviewer %d (%s) %s%s: critical %d, important %d, nit %d",
         result.index,
         result.agent,
         result.status,
+        duration,
         result.counts.critical,
         result.counts.important,
         result.counts.nit,
@@ -726,7 +741,7 @@ def serialize_reviewer_result(result: ReviewerResult) -> dict[str, Any]:
     findings_list = [
         {"severity": f.severity, "file": f.path, "line": f.line, "summary": f.summary} for f in result.findings
     ]
-    return {
+    payload: dict[str, Any] = {
         "index": result.index,
         "agent": result.agent,
         "model": result.model,
@@ -741,6 +756,9 @@ def serialize_reviewer_result(result: ReviewerResult) -> dict[str, Any]:
         "report_path": result.report_path,
         "failure_reason": result.failure_reason,
     }
+    if result.elapsed_seconds is not None:
+        payload["elapsed_seconds"] = result.elapsed_seconds
+    return payload
 
 
 def _deserialize_finding(item: Mapping[str, Any]) -> ReviewFinding:
@@ -769,6 +787,17 @@ def _deserialize_counts(data: Mapping[str, Any]) -> ReviewCounts:
     )
 
 
+def _deserialize_elapsed_seconds(value: Any) -> float | None:
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"Invalid elapsed_seconds: {value!r}")
+    elapsed = float(value)
+    if not math.isfinite(elapsed) or elapsed < 0:
+        raise ValueError(f"Invalid elapsed_seconds: {value!r}")
+    return elapsed
+
+
 def deserialize_reviewer_result(data: Mapping[str, Any]) -> ReviewerResult:
     raw_status = str(data.get("status", "")).upper()
     try:
@@ -792,14 +821,21 @@ def deserialize_reviewer_result(data: Mapping[str, Any]) -> ReviewerResult:
     model = str(data.get("model") or "unknown")
     report_path = str(data.get("report_path") or "")
     failure_reason = str(data.get("failure_reason") or "") or None
+    elapsed_seconds = _deserialize_elapsed_seconds(data.get("elapsed_seconds"))
 
     if status is ReviewerStatus.COMPLETED:
         if verdict is None:
             raise ValueError("Completed reviewer result missing verdict")
         parsed = ParsedTrailer(verdict=verdict, counts=counts, findings=findings)
-        return ReviewerResult.completed(index, agent, model, report_path, "", parsed)
+        return replace(
+            ReviewerResult.completed(index, agent, model, report_path, "", parsed),
+            elapsed_seconds=elapsed_seconds,
+        )
 
-    return ReviewerResult.failed(index, agent, model, report_path, failure_reason or "unknown failure")
+    return replace(
+        ReviewerResult.failed(index, agent, model, report_path, failure_reason or "unknown failure"),
+        elapsed_seconds=elapsed_seconds,
+    )
 
 
 def serialize_review_outcome(

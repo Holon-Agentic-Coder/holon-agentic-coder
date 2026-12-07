@@ -7,6 +7,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 _EARLIEST = datetime.min.replace(tzinfo=UTC)
+_UTC_Z_FORMAT = "%Y-%m-%dT%H:%M:%S.%fZ"
 
 
 def parse_created_at(value: object) -> datetime | None:
@@ -17,10 +18,6 @@ def parse_created_at(value: object) -> datetime | None:
     except ValueError:
         return None
     return parsed.astimezone(UTC) if parsed.tzinfo else parsed.replace(tzinfo=UTC)
-
-
-def _row_instant(row: dict[str, Any]) -> datetime | None:
-    return parse_created_at(row.get("created_at"))
 
 
 def interleave_by_instant[T](
@@ -46,22 +43,19 @@ def merge_by_instant(canonical_rows: list[dict[str, Any]], fragment_rows: list[d
     timed: list[tuple[datetime, dict[str, Any]]] = []
     untimed: list[dict[str, Any]] = []
     for row in fragment_rows:
-        instant = _row_instant(row)
+        instant = parse_created_at(row.get("created_at"))
         if instant is None:
             untimed.append(row)
         else:
             timed.append((instant, row))
-    return interleave_by_instant(canonical_rows, [_row_instant(row) for row in canonical_rows], timed) + untimed
-
-
-def _format_utc_z(instant: datetime) -> str:
-    return instant.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+    canonical_instants = [parse_created_at(row.get("created_at")) for row in canonical_rows]
+    return interleave_by_instant(canonical_rows, canonical_instants, timed) + untimed
 
 
 def utc_now_z() -> str:
-    return _format_utc_z(datetime.now(UTC))
+    return datetime.now(UTC).strftime(_UTC_Z_FORMAT)
 
 
 def to_utc_z(value: object) -> str | None:
     instant = parse_created_at(value)
-    return None if instant is None else _format_utc_z(instant)
+    return None if instant is None else instant.astimezone(UTC).strftime(_UTC_Z_FORMAT)

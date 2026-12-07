@@ -1,6 +1,5 @@
 import logging
 import os
-import shutil
 import subprocess
 import sys
 from collections.abc import Sequence
@@ -12,13 +11,13 @@ from sandbox_executor.redaction import redact_agent_secrets
 
 logger = logging.getLogger(__name__)
 
-PRETTIER_SPEC: str = "prettier@3.8.4"
 DEFAULT_MAX_PASSES: int = 3
 DEFAULT_TIMEOUT_SECONDS: int = 30
 
 
-def is_prettier_available() -> bool:
-    return shutil.which("npx") is not None
+def is_prettier_available(repo_dir: str | Path | None = None) -> bool:
+    resolved_repo_dir = str(repo_dir) if repo_dir is not None else os.getcwd()
+    return calibration_format.resolve_prettier_command(resolved_repo_dir) is not None
 
 
 def _normalize_file_paths(files: Sequence[str | Path] | str | Path) -> list[str]:
@@ -46,10 +45,11 @@ def _warn_and_print(message: str) -> None:
 def _run_prettier_pass(
     existing_files: list[str],
     resolved_repo_dir: str,
+    prettier_cmd: Sequence[str],
     pass_count: int,
     timeout_seconds: int,
 ) -> bool | None:
-    write_cmd = ["npx", "--yes", PRETTIER_SPEC, "--write", *existing_files]
+    write_cmd = [*prettier_cmd, "--write", *existing_files]
     write_res = subprocess.run(
         write_cmd,
         cwd=resolved_repo_dir,
@@ -64,7 +64,7 @@ def _run_prettier_pass(
         )
         return False
 
-    check_cmd = ["npx", "--yes", PRETTIER_SPEC, "--check", *existing_files]
+    check_cmd = [*prettier_cmd, "--check", *existing_files]
     check_res = subprocess.run(
         check_cmd,
         cwd=resolved_repo_dir,
@@ -81,11 +81,12 @@ def _run_prettier_pass(
 def _converge_files(
     existing_files: list[str],
     resolved_repo_dir: str,
+    prettier_cmd: Sequence[str],
     max_passes: int,
     timeout_seconds: int,
 ) -> bool:
     for pass_count in range(1, max_passes + 1):
-        pass_result = _run_prettier_pass(existing_files, resolved_repo_dir, pass_count, timeout_seconds)
+        pass_result = _run_prettier_pass(existing_files, resolved_repo_dir, prettier_cmd, pass_count, timeout_seconds)
         if pass_result is not None:
             return pass_result
     _warn_and_print(f"Warning: Prettier failed to converge on {len(existing_files)} file(s) after {max_passes} passes.")
@@ -114,13 +115,14 @@ def converge_prettier(
         existing_files = _filter_existing_files(file_list, resolved_repo_dir)
         if not existing_files:
             return True
-        if not is_prettier_available():
+        prettier_cmd = calibration_format.resolve_prettier_command(resolved_repo_dir)
+        if prettier_cmd is None:
             _warn_and_print(
-                "Warning: 'npx' executable not found on PATH. "
+                "Warning: No Prettier binary or 'npx' executable found. "
                 "Markdown formatting skipped; proceeding without formatting."
             )
             return False
-        return _converge_files(existing_files, resolved_repo_dir, max_passes, timeout_seconds)
+        return _converge_files(existing_files, resolved_repo_dir, prettier_cmd, max_passes, timeout_seconds)
     except Exception as exc:
         _warn_and_print(_format_exception_message(exc, timeout_seconds))
         return False

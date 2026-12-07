@@ -86,6 +86,11 @@ def defect_check_names(context: FlowContext, head: str | None, names: Sequence[s
     return [name for name in names if name not in rerun_names]
 
 
+def _only_cancelled_failures(ci_status: Mapping[str, Any]) -> bool:
+    runs = _failed_runs_from_status(ci_status)
+    return bool(runs) and all(run.conclusion in CANCELLED_CONCLUSIONS for run in runs)
+
+
 def _eligible(inputs: CiInspectionInputs, ci: CiInspection, head: str | None) -> bool:
     flags = (inputs.is_dirty, inputs.missing_ref, inputs.effective_dry_run)
     if any(flags) or inputs.infra_failed or not head:
@@ -93,7 +98,7 @@ def _eligible(inputs: CiInspectionInputs, ci: CiInspection, head: str | None) ->
     if not (ci.decides and ci.ci_green is False and not ci.tests_failed):
         return False
     # why: an objection neither reruns nor blocks, so it judges the runs that already failed while others still run
-    return inputs.reviewer_objected or not ci.ci_status.get("pending")
+    return inputs.reviewer_objected or not ci.ci_status.get("pending") or _only_cancelled_failures(ci.ci_status)
 
 
 def _dispatch(inputs: CiInspectionInputs, run_id: str, whole_run: bool) -> bool:

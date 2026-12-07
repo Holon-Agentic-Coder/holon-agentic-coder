@@ -117,38 +117,45 @@ def _rmtree(path: str) -> None:
         shutil.rmtree(path, onerror=_handle_remove_readonly)
 
 
-def _clear_dir_contents(path: str, raise_on_error: bool = False) -> None:  # noqa: C901
-    if not os.path.isdir(path):
+def _remove_dir_entry(item_path: str) -> None:
+    if not os.path.islink(item_path) and os.path.isdir(item_path):
+        _rmtree(item_path)
         return
+    try:
+        os.unlink(item_path)
+    except PermissionError:
+        if not os.path.islink(item_path):
+            os.chmod(item_path, stat.S_IWUSR | stat.S_IRUSR)
+        os.unlink(item_path)
 
+
+def _list_clearable_entries(path: str, raise_on_error: bool) -> list[str] | None:
+    if not os.path.isdir(path):
+        return None
     try:
         _check_forbidden_root(path)
     except RuntimeError as e:
         if raise_on_error:
             raise
         print(f"Warning: {e}", file=sys.stderr)
-        return
-
+        return None
     try:
-        items = os.listdir(path)
+        return os.listdir(path)
     except PermissionError as e:
         if raise_on_error:
             raise
         print(f"Warning: Failed to list directory {path}: {e}", file=sys.stderr)
-        return
+        return None
 
+
+def _clear_dir_contents(path: str, raise_on_error: bool = False) -> None:
+    items = _list_clearable_entries(path, raise_on_error)
+    if items is None:
+        return
     for item in items:
         item_path = os.path.join(path, item)
         try:
-            if os.path.islink(item_path) or not os.path.isdir(item_path):
-                try:
-                    os.unlink(item_path)
-                except PermissionError:
-                    if not os.path.islink(item_path):
-                        os.chmod(item_path, stat.S_IWUSR | stat.S_IRUSR)
-                    os.unlink(item_path)
-            else:
-                _rmtree(item_path)
+            _remove_dir_entry(item_path)
         except Exception as e:
             if raise_on_error:
                 raise
@@ -334,35 +341,39 @@ class StandardAgentRunner(AgentRunner):
         spec = runner_spec_for(self.agent_id)
         return list(spec.api_key_env_vars) if spec else []
 
+    def _write_ephemeral_config_files(self, config_files: dict[str, str]) -> None:
+        base_home = os.path.realpath(os.path.expanduser("~"))
+        if not base_home.endswith(os.sep):
+            base_home += os.sep
+        for rel_path, content in config_files.items():
+            full_dest = os.path.realpath(os.path.expanduser(rel_path))
+            if not full_dest.startswith(base_home):
+                raise ValueError(f"Path traversal detected in config_files path: {rel_path}")
+            _make_private_dirs(os.path.dirname(full_dest))
+            _write_private_file(full_dest, content)
+            self._ephemeral_files.append(full_dest)
+        if self._ephemeral_files:
+            atexit.register(self.cleanup_ephemeral_credentials)
+
+    def _apply_secret_bundle(self, bundle: dict[str, Any]) -> None:
+        target_agent = bundle.get("agent_id", "")
+        if target_agent and target_agent.lower() != self.agent_id:
+            return
+        api_key = bundle.get("api_key") or bundle.get("token")
+        if api_key and self.agent_id != "claude":
+            os.environ["HOLON_AGENT_KEY"] = api_key
+        self._write_ephemeral_config_files(bundle.get("config_files", {}))
+
     def resolve_credentials(self) -> None:
         secret_bundle_path = os.getenv("HOLON_SECRET_BUNDLE_PATH", "/run/secrets/holon_auth.json")
-        if os.path.exists(secret_bundle_path):
-            try:
-                with open(secret_bundle_path) as f:
-                    bundle = json.load(f)
-                target_agent = bundle.get("agent_id", "")
-                if not target_agent or target_agent.lower() == self.agent_id:
-                    api_key = bundle.get("api_key") or bundle.get("token")
-                    if api_key and self.agent_id != "claude":
-                        os.environ["HOLON_AGENT_KEY"] = api_key
-
-                    config_files = bundle.get("config_files", {})
-                    base_home = os.path.realpath(os.path.expanduser("~"))
-                    if not base_home.endswith(os.sep):
-                        base_home += os.sep
-                    for rel_path, content in config_files.items():
-                        full_dest = os.path.realpath(os.path.expanduser(rel_path))
-                        if not full_dest.startswith(base_home):
-                            raise ValueError(f"Path traversal detected in config_files path: {rel_path}")
-                        _make_private_dirs(os.path.dirname(full_dest))
-                        _write_private_file(full_dest, content)
-                        self._ephemeral_files.append(full_dest)
-                    if self._ephemeral_files:
-                        atexit.register(self.cleanup_ephemeral_credentials)
-            except Exception as e:
-                logger.warning(
-                    "Failed to process secret bundle %s: %s", secret_bundle_path, redact_agent_secrets(str(e))
-                )
+        if not os.path.exists(secret_bundle_path):
+            return
+        try:
+            with open(secret_bundle_path) as f:
+                bundle = json.load(f)
+            self._apply_secret_bundle(bundle)
+        except Exception as e:
+            logger.warning("Failed to process secret bundle %s: %s", secret_bundle_path, redact_agent_secrets(str(e)))
 
     def cleanup_ephemeral_credentials(self) -> None:
         for path in self._ephemeral_files:

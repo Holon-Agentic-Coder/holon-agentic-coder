@@ -566,31 +566,31 @@ def _history_finding_row(finding: Mapping[str, Any]) -> str:
     return f"| {_cell(ident)} | {_cell(severity)} | {_cell(location)} | {_cell(summary)} | {_cell(outcome)} |"
 
 
+def _history_iteration_block(item: Any) -> list[str]:
+    if not isinstance(item, Mapping):
+        return []
+    iteration = item.get("iteration")
+    raw_findings = item.get("findings")
+    if not isinstance(iteration, int) or isinstance(iteration, bool) or iteration < 1:
+        return []
+    if not isinstance(raw_findings, Sequence) or isinstance(raw_findings, (str, bytes)):
+        return []
+    rows = [_history_finding_row(entry) for entry in raw_findings if isinstance(entry, Mapping)]
+    if not rows:
+        return []
+    return [
+        f"#### Iteration {iteration}",
+        "",
+        "| ID | Severity | File:Line | Summary | Resolver Outcome |",
+        "| --- | --- | --- | --- | --- |",
+        *rows,
+    ]
+
+
 def _iteration_history_section(raw_history: Any) -> list[str]:
     if not isinstance(raw_history, Sequence) or isinstance(raw_history, (str, bytes)):
         return []
-    blocks: list[list[str]] = []
-    for item in raw_history:
-        if not isinstance(item, Mapping):
-            continue
-        iteration = item.get("iteration")
-        raw_findings = item.get("findings")
-        if not isinstance(iteration, int) or isinstance(iteration, bool) or iteration < 1:
-            continue
-        if not isinstance(raw_findings, Sequence) or isinstance(raw_findings, (str, bytes)):
-            continue
-        rows = [_history_finding_row(entry) for entry in raw_findings if isinstance(entry, Mapping)]
-        if not rows:
-            continue
-        blocks.append(
-            [
-                f"#### Iteration {iteration}",
-                "",
-                "| ID | Severity | File:Line | Summary | Resolver Outcome |",
-                "| --- | --- | --- | --- | --- |",
-                *rows,
-            ]
-        )
+    blocks = [block for item in raw_history if (block := _history_iteration_block(item))]
     if not blocks:
         return []
     return ["### Prior Iteration History", *[line for block in blocks for line in ("", *block)]]

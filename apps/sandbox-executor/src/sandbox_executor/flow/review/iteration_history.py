@@ -179,6 +179,33 @@ def _outcome_from_resolver_row(res_row: Mapping[str, Any]) -> tuple[str, str | N
     return outcome, commit_sha, rejection_reason, evidence
 
 
+def _apply_disposition_fallbacks(
+    sig: _FindingSig,
+    disp: FindingDisposition | None,
+) -> tuple[str, str, int | None, str]:
+    severity, path, line, summary = sig
+    if disp is None:
+        return severity, path, line, summary
+    if not path and disp.path:
+        path = _inline(disp.path, MAX_PATH_CHARS)
+    if line is None and disp.line is not None:
+        line = _positive_line_number(disp.line)
+    if not summary and disp.summary:
+        summary = _inline(disp.summary, MAX_SUMMARY_CHARS)
+    return severity, path, line, summary
+
+
+def _resolve_outcome(
+    disp: FindingDisposition | None,
+    res_row: Mapping[str, Any] | None,
+) -> tuple[str, str | None, str | None, str | None]:
+    if disp is not None:
+        return _outcome_from_disposition(disp, res_row)
+    if res_row is not None:
+        return _outcome_from_resolver_row(res_row)
+    return OPEN, None, None, None
+
+
 def _build_history_finding(
     row: Mapping[str, Any],
     disp_index: _DispositionIndex,
@@ -194,19 +221,8 @@ def _build_history_finding(
     res_row = _lookup_resolver_row(iter_res_index, action_id, finding_id, sig) or _lookup_resolver_row(
         fallback_res_index, action_id, finding_id, sig
     )
-    severity, path, line, summary = sig
-    if disp is not None:
-        if not path and disp.path:
-            path = _inline(disp.path, MAX_PATH_CHARS)
-        if line is None and disp.line is not None:
-            line = _positive_line_number(disp.line)
-        if not summary and disp.summary:
-            summary = _inline(disp.summary, MAX_SUMMARY_CHARS)
-        outcome, commit_sha, rejection_reason, evidence = _outcome_from_disposition(disp, res_row)
-    elif res_row is not None:
-        outcome, commit_sha, rejection_reason, evidence = _outcome_from_resolver_row(res_row)
-    else:
-        outcome, commit_sha, rejection_reason, evidence = OPEN, None, None, None
+    severity, path, line, summary = _apply_disposition_fallbacks(sig, disp)
+    outcome, commit_sha, rejection_reason, evidence = _resolve_outcome(disp, res_row)
     ident = finding_id or (disp.id if disp is not None else "") or action_id or "FIND-1"
     entry: dict[str, Any] = {
         "id": _inline(ident, _MAX_ID_CHARS) or "FIND-1",
@@ -225,13 +241,13 @@ def _build_history_finding(
     return finding_signature(severity, path, line, summary), entry
 
 
-def collect_iteration_history(
+def _collect_iteration_history(
     exec_file: str | Path,
     review_target: str,
     current_iteration: int,
     dispositions: Sequence[FindingDisposition] = (),
 ) -> list[dict[str, Any]]:
-    if current_iteration <= 1 or not review_target:
+    if current_iteration <= 1 or not review_target or not exec_file:
         return []
     findings_by_iter, resolver_by_iter = _read_prior_review_rows(exec_file, review_target, current_iteration)
     if not findings_by_iter:
@@ -253,3 +269,6 @@ def collect_iteration_history(
         if entries:
             history.append({"iteration": iteration, "findings": entries})
     return history
+
+
+collect_iteration_history = _collect_iteration_history

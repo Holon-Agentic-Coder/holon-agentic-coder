@@ -299,7 +299,7 @@ def _finalize_loop(rt: _LoopRuntime, state: _ReviewLoopState) -> dict[str, Any]:
         ),
     )
     consensus_data["iteration_history"] = collect_iteration_history(
-        rt.exec_file, rt.review_target, state.iteration, state.all_dispositions
+        getattr(rt, "exec_file", ""), rt.review_target, state.iteration, getattr(state, "all_dispositions", ())
     )
     posting_res, post_error, post_withheld_reason, consensus_status, approval_score = _post_terminal_consensus(
         rt, state, consensus_data, consensus_status

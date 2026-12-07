@@ -82,6 +82,20 @@ class CalibrationReport:
         return data
 
 
+def _telemetry_header_lines(report_data: dict[str, Any]) -> list[str]:
+    actual = report_data.get("actual")
+    if not isinstance(actual, dict):
+        return []
+    tokens = actual.get("tokens")
+    duration_seconds = actual.get("duration_seconds")
+    lines: list[str] = []
+    if tokens is not None and not isinstance(tokens, bool):
+        lines.append(f"- **Actual Tokens:** `{int(tokens):,}`")
+    if duration_seconds is not None and not isinstance(duration_seconds, bool):
+        lines.append(f"- **Execution Duration:** `{float(duration_seconds):.1f}s`")
+    return lines
+
+
 def _header_lines(report_data: dict[str, Any]) -> list[str]:
     plan_id = report_data["plan_id"]
     plan_file = plan_file_for_branch(report_data.get("plan_branch") or "") or f"plans/{plan_id}.md"
@@ -112,6 +126,7 @@ def _header_lines(report_data: dict[str, Any]) -> list[str]:
         lines.append(f"- **Merged Commits:** `{report_data['merged_commit_count']}`")
     if report_data.get("diff_base"):
         lines.append(patch_size_base_line(report_data))
+    lines.extend(_telemetry_header_lines(report_data))
     return lines
 
 

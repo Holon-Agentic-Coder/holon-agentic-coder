@@ -15,14 +15,6 @@ class SubmoduleRepairResult:
     error: str | None = None
 
 
-def _to_posix_relpath(target: str, start: str) -> str:
-    return Path(os.path.relpath(target, start)).as_posix()
-
-
-def _gitfile_relpath(rel_path: str) -> str:
-    return posixpath.join(rel_path.replace("\\", "/"), ".git")
-
-
 def _list_submodules(repo_dir: str, runner: GitRunnerCallable) -> list[tuple[str, str]]:
     gitmodules = os.path.join(repo_dir, ".gitmodules")
     if not os.path.isfile(gitmodules):
@@ -141,14 +133,14 @@ def _rewrite_submodule_gitfile(
     rel_path: str,
     runner: GitRunnerCallable,
 ) -> str | None:
-    gitfile_rel = _gitfile_relpath(rel_path)
+    gitfile_rel = posixpath.join(rel_path.replace("\\", "/"), ".git")
     module_git_dir = _resolve_module_gitdir(repo_dir, name, runner)
     if module_git_dir is None:
         return f"submodule gitfile '{gitfile_rel}' is broken and module gitdir 'modules/{name}' could not be resolved"
     submodule_dir = os.path.realpath(os.path.join(repo_dir, rel_path))
     gitfile_path = os.path.join(submodule_dir, ".git")
-    rel_gitdir = _to_posix_relpath(module_git_dir, submodule_dir)
-    rel_worktree = _to_posix_relpath(submodule_dir, module_git_dir)
+    rel_gitdir = Path(os.path.relpath(module_git_dir, submodule_dir)).as_posix()
+    rel_worktree = Path(os.path.relpath(submodule_dir, module_git_dir)).as_posix()
     try:
         Path(gitfile_path).write_text(f"gitdir: {rel_gitdir}\n", encoding="utf-8")
     except OSError as exc:
@@ -175,7 +167,7 @@ def find_broken_submodule_gitfiles(
     broken: list[str] = []
     for _name, rel_path in _list_submodules(repo_dir, runner):
         if _inspect_submodule(repo_dir, rel_path, require_relative, runner) is not None:
-            broken.append(_gitfile_relpath(rel_path))
+            broken.append(posixpath.join(rel_path.replace("\\", "/"), ".git"))
     return broken
 
 
@@ -193,5 +185,5 @@ def repair_submodule_gitfiles(
         err = _rewrite_submodule_gitfile(repo_dir, name, rel_path, runner)
         if err is not None:
             return SubmoduleRepairResult(repaired=tuple(repaired), error=err)
-        repaired.append(_gitfile_relpath(rel_path))
+        repaired.append(posixpath.join(rel_path.replace("\\", "/"), ".git"))
     return SubmoduleRepairResult(repaired=tuple(repaired), error=None)

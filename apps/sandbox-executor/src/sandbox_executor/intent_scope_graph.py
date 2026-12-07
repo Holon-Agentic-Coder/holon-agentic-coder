@@ -52,6 +52,13 @@ def is_test_path(path: str) -> bool:
     return pure.name.startswith("test_") or pure.name.endswith("_test.py") or "tests" in pure.parts[:-1]
 
 
+def is_self_doc_guard_test(path: str) -> bool:
+    if not is_test_path(path):
+        return False
+    stem = PurePosixPath(path).stem.lower()
+    return (stem.startswith("test_") or stem.endswith("_test")) and ("self_doc" in stem or "comment_guard" in stem)
+
+
 def python_files(worktree: str) -> list[str]:
     result = run_git(["ls-files", "-z", "--", "*.py"], cwd=worktree, check=False)
     if result.returncode != 0:

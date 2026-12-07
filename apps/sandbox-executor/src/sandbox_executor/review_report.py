@@ -312,6 +312,10 @@ def _is_approved(consensus_data: Mapping[str, Any]) -> bool:
     return str(consensus_data.get("ensemble_verdict") or "") == str(ConsensusVerdict.APPROVED)
 
 
+def _is_pending_ci(consensus_data: Mapping[str, Any]) -> bool:
+    return str(consensus_data.get("ensemble_verdict") or "") == str(ConsensusVerdict.PENDING_CI)
+
+
 def _mergeability_word(consensus_data: Mapping[str, Any]) -> str:
     probe = consensus_data.get("mergeability") or {}
     state = str(probe.get("merge_state_status") or "").upper()
@@ -434,6 +438,8 @@ def _heading(consensus_data: Mapping[str, Any], approved: bool, approvals: int, 
         return f"## ✅ Ensemble Consensus Review — APPROVED ({approvals}/{configured})"
     iteration = consensus_data.get("iterations", 1)
     fraction = f"{approvals}/{configured} approved"
+    if _is_pending_ci(consensus_data):
+        return f"## ⏳ Ensemble Consensus Review — PENDING CI (Iteration {iteration}) — {fraction}"
     return f"## ❌ Ensemble Consensus Review — CHANGES REQUESTED (Iteration {iteration}) — {fraction}"
 
 
@@ -591,7 +597,11 @@ build_pr_review_consensus_report = build_review_consensus_report
 
 def render_on_disk_trailer(consensus_data: Mapping[str, Any], review_data: ReviewData, report_path: str) -> str:
     verdict = str(consensus_data.get("ensemble_verdict") or "")
-    known = (str(ConsensusVerdict.APPROVED), str(ConsensusVerdict.CHANGES_REQUESTED))
+    known = (
+        str(ConsensusVerdict.APPROVED),
+        str(ConsensusVerdict.CHANGES_REQUESTED),
+        str(ConsensusVerdict.PENDING_CI),
+    )
     counts = {name: sum(1 for row in review_data.findings if row.severity == name) for name in SEVERITIES}
     ci_state = _ci_state(consensus_data.get("ci_checks") or {})
     ci_word = {"passing": "PASS", "failing": "FAIL", "pending": "PENDING"}.get(ci_state, "SKIPPED")

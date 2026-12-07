@@ -33,6 +33,7 @@ class PostFacts:
     iteration: int
     last_label: int
     verdict_terminal: bool
+    pending_ci: bool = False
 
 
 @dataclass(frozen=True)
@@ -44,6 +45,7 @@ class PostDecision:
 
 
 _HALTED = "the loop halted before a terminal state; the report is kept local"
+_PENDING_CI = "CI checks are still pending; the report is kept local"
 _FAILED_VERDICT = (
     "the iteration halted on a failed verdict or a crashed, timed-out or stalled reviewer turn; "
     "the report is kept local"
@@ -64,8 +66,12 @@ def decide_post(facts: PostFacts) -> PostDecision:
         return PostDecision(post=False, reason="the review failed" if facts.failed else "no reviewer completed")
     if facts.consensus_reached:
         return PostDecision(post=True)
-    if facts.halted_early or not facts.verdict_terminal:
-        return PostDecision(post=False, reason=_HALTED if facts.halted_early else _FAILED_VERDICT)
+    if facts.halted_early:
+        return PostDecision(post=False, reason=_HALTED)
+    if facts.pending_ci:
+        return PostDecision(post=False, reason=_PENDING_CI)
+    if not facts.verdict_terminal:
+        return PostDecision(post=False, reason=_FAILED_VERDICT)
     if facts.iteration < facts.last_label:
         return PostDecision(post=False, reason="the loop stopped before the iteration cap; the report is kept local")
     return PostDecision(post=True)

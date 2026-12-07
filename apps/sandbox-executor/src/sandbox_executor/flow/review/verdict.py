@@ -69,7 +69,7 @@ def _container_verdict_blockers(
         return []
     # why: a --skip-post container leaves pending CI to the host, so CHANGES_REQUESTED here is no objection
     clean_ensemble = bool(reviewers) and not objections and not not_approved_verdicts(reviewers)
-    if container_verdict is ConsensusVerdict.CHANGES_REQUESTED and clean_ensemble:
+    if container_verdict in (ConsensusVerdict.CHANGES_REQUESTED, ConsensusVerdict.PENDING_CI) and clean_ensemble:
         return []
     return [f"reviewer container reported ensemble verdict {container_verdict}"]
 
@@ -104,7 +104,7 @@ def decide_returned_consensus(
     blockers: Sequence[str],
 ) -> ConsensusVerdict:
     verdict = decide_consensus(reviewers, ensemble_size, mergeable=mergeable, ci_green=ci_green)
-    if verdict is ConsensusVerdict.APPROVED and blockers:
+    if verdict in (ConsensusVerdict.APPROVED, ConsensusVerdict.PENDING_CI) and blockers:
         return ConsensusVerdict.CHANGES_REQUESTED
     return verdict
 
@@ -183,4 +183,6 @@ def _loop_status(
         return "not_measured"
     if verdict is ConsensusVerdict.CHANGES_REQUESTED:
         return "changes_requested"
+    if verdict is ConsensusVerdict.PENDING_CI:
+        return "pending_ci"
     return "rejected"

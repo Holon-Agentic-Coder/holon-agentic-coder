@@ -36,7 +36,7 @@ AGENT_ENVIRONMENT_VARIABLES: tuple[EnvironmentVariable, ...] = (
     EnvironmentVariable(
         name="HOLON_AGENT_EFFORT",
         area=Area.RUNNER_AND_AGENT,
-        purpose="Reasoning effort passed to the claude runner as `--effort`.",
+        purpose="Reasoning effort passed to the antigravity runner (`agy --effort`).",
         value_type="string, for example `low`, `medium`, `high`",
         default="`medium`",
         when_unset="`medium`",

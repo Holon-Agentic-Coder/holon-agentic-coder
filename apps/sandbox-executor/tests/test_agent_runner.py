@@ -749,30 +749,28 @@ def test_pi_local_models_json_unexpected_exception_propagates(
 
 
 def test_clear_dir_contents_removes_readonly_symlink_and_nested_dir(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     target_dir = tmp_path / "work"
-    target_dir.mkdir()
+    nested_dir = target_dir / "sub" / "deep"
+    nested_dir.mkdir(parents=True)
     readonly_file = target_dir / "readonly.txt"
     readonly_file.write_text("locked", encoding="utf-8")
     outside_target = tmp_path / "outside.txt"
     outside_target.write_text("keep", encoding="utf-8")
     symlink_entry = target_dir / "link.txt"
     symlink_entry.symlink_to(outside_target)
-    nested_dir = target_dir / "sub" / "deep"
-    nested_dir.mkdir(parents=True)
     (nested_dir / "file.txt").write_text("nested", encoding="utf-8")
 
-    real_unlink = os.unlink
-    real_chmod = os.chmod
+    real_unlink, real_chmod = os.unlink, os.chmod
     retried: set[str] = set()
     chmod_calls: list[str] = []
 
-    def flaky_unlink(path: str) -> None:
+    def flaky_unlink(path: str, *args: object, **kwargs: object) -> None:
         if path == str(readonly_file) and path not in retried:
             retried.add(path)
             raise PermissionError("read-only")
-        real_unlink(path)
+        real_unlink(path, *args, **kwargs)
 
     def tracking_chmod(path: str, mode: int, *args: object, **kwargs: object) -> None:
         chmod_calls.append(path)
@@ -780,107 +778,64 @@ def test_clear_dir_contents_removes_readonly_symlink_and_nested_dir(
 
     monkeypatch.setattr(os, "unlink", flaky_unlink)
     monkeypatch.setattr(os, "chmod", tracking_chmod)
-
     _clear_dir_contents(str(target_dir))
-
     assert list(target_dir.iterdir()) == []
     assert outside_target.exists()
     assert str(readonly_file) in chmod_calls
     assert str(symlink_entry) not in chmod_calls
 
-
-def test_clear_dir_contents_symlink_permission_error_skips_chmod(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    target_dir = tmp_path / "work"
-    target_dir.mkdir()
-    outside = tmp_path / "outside.txt"
-    outside.write_text("keep", encoding="utf-8")
-    symlink_entry = target_dir / "link.txt"
-    symlink_entry.symlink_to(outside)
-
-    chmod_calls: list[str] = []
-
-    def deny_unlink(_path: str) -> None:
-        raise PermissionError("cannot unlink symlink")
-
-    def tracking_chmod(path: str, _mode: int) -> None:
-        chmod_calls.append(path)
-
-    monkeypatch.setattr(os, "unlink", deny_unlink)
-    monkeypatch.setattr(os, "chmod", tracking_chmod)
-
+    symlink_entry.symlink_to(outside_target)
+    chmod_calls.clear()
+    monkeypatch.setattr(os, "unlink", lambda _p: (_ for _ in ()).throw(PermissionError("denied")))
     _clear_dir_contents(str(target_dir))
-
     assert chmod_calls == []
     assert "Warning: Failed to remove" in capsys.readouterr().err
 
 
-def test_clear_dir_contents_forbidden_root_warns_or_raises(capsys: pytest.CaptureFixture[str]) -> None:
+def test_clear_dir_contents_error_modes_warn_or_raise(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
     _clear_dir_contents("/")
     assert "Warning: Refusing to perform operation on system root-level directory: /" in capsys.readouterr().err
-
     with pytest.raises(RuntimeError, match="Refusing to perform operation on system root-level directory"):
         _clear_dir_contents("/", raise_on_error=True)
 
-
-def test_clear_dir_contents_listdir_permission_error_warns_or_raises(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    target_dir = tmp_path / "blocked"
-    target_dir.mkdir()
-
-    def deny_listdir(_path: str) -> list[str]:
-        raise PermissionError("denied")
-
-    monkeypatch.setattr(os, "listdir", deny_listdir)
-
-    _clear_dir_contents(str(target_dir))
-    assert f"Warning: Failed to list directory {target_dir}" in capsys.readouterr().err
-
+    blocked = tmp_path / "blocked"
+    blocked.mkdir()
+    monkeypatch.setattr(os, "listdir", lambda _p: (_ for _ in ()).throw(PermissionError("denied")))
+    _clear_dir_contents(str(blocked))
+    assert f"Warning: Failed to list directory {blocked}" in capsys.readouterr().err
     with pytest.raises(PermissionError, match="denied"):
-        _clear_dir_contents(str(target_dir), raise_on_error=True)
+        _clear_dir_contents(str(blocked), raise_on_error=True)
 
 
-def test_resolve_credentials_missing_bundle_and_mismatched_agent_noop(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_resolve_credentials_noop_and_claude_skips_key(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("HOLON_AGENT_KEY", raising=False)
     monkeypatch.setenv("HOLON_SECRET_BUNDLE_PATH", str(tmp_path / "missing.json"))
-    runner = StandardAgentRunner("pi", "pi", "--model")
-    runner.resolve_credentials()
+    pi_runner = StandardAgentRunner("pi", "pi", "--model")
+    pi_runner.resolve_credentials()
     assert os.getenv("HOLON_AGENT_KEY") is None
 
     bundle_path = tmp_path / "bundle.json"
+    monkeypatch.setenv("HOLON_SECRET_BUNDLE_PATH", str(bundle_path))
     bundle_path.write_text(json.dumps({"agent_id": "codex", "api_key": "secret-123"}), encoding="utf-8")
-    monkeypatch.setenv("HOLON_SECRET_BUNDLE_PATH", str(bundle_path))
-    runner.resolve_credentials()
+    pi_runner.resolve_credentials()
     assert os.getenv("HOLON_AGENT_KEY") is None
 
-
-def test_resolve_credentials_claude_skips_holon_agent_key(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("HOLON_AGENT_KEY", raising=False)
-    bundle_path = tmp_path / "bundle.json"
     bundle_path.write_text(json.dumps({"agent_id": "claude", "api_key": "secret-claude"}), encoding="utf-8")
-    monkeypatch.setenv("HOLON_SECRET_BUNDLE_PATH", str(bundle_path))
-    runner = StandardAgentRunner("claude", "claude", "--model")
-    runner.resolve_credentials()
+    StandardAgentRunner("claude", "claude", "--model").resolve_credentials()
     assert os.getenv("HOLON_AGENT_KEY") is None
 
 
-def test_resolve_credentials_non_claude_sets_key_writes_files_and_registers_atexit(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+def test_resolve_credentials_non_claude_writes_files_and_rejects_traversal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     fake_home = tmp_path / "home"
     fake_home.mkdir()
     bundle_path = tmp_path / "bundle.json"
     bundle_path.write_text(
         json.dumps(
-            {
-                "agent_id": "pi",
-                "api_key": "pi-api-key",
-                "config_files": {"~/.config/pi/auth.json": '{"ok": true}'},
-            }
+            {"agent_id": "pi", "api_key": "pi-api-key", "config_files": {"~/.config/pi/auth.json": '{"ok": true}'}}
         ),
         encoding="utf-8",
     )
@@ -892,7 +847,6 @@ def test_resolve_credentials_non_claude_sets_key_writes_files_and_registers_atex
 
     runner = StandardAgentRunner("pi", "pi", "--model")
     runner.resolve_credentials()
-
     written = fake_home / ".config" / "pi" / "auth.json"
     assert os.getenv("HOLON_AGENT_KEY") == "pi-api-key"
     assert written.read_text(encoding="utf-8") == '{"ok": true}'
@@ -901,24 +855,12 @@ def test_resolve_credentials_non_claude_sets_key_writes_files_and_registers_atex
     runner.cleanup_ephemeral_credentials()
     assert not written.exists()
 
-
-def test_resolve_credentials_path_traversal_logs_redacted_warning(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
-) -> None:
-    fake_home = tmp_path / "home"
-    fake_home.mkdir()
     secret = "ghp_" + "C" * 36
-    bundle_path = tmp_path / "bundle.json"
     bundle_path.write_text(
         json.dumps({"agent_id": "pi", "config_files": {f"/tmp/escape-{secret}.txt": "bad"}}),
         encoding="utf-8",
     )
-    monkeypatch.setenv("HOME", str(fake_home))
-    monkeypatch.setenv("HOLON_SECRET_BUNDLE_PATH", str(bundle_path))
-
-    runner = StandardAgentRunner("pi", "pi", "--model")
     with caplog.at_level(logging.WARNING, logger="sandbox_executor.agent_runner"):
         runner.resolve_credentials()
-
     assert any("Path traversal detected" in r.getMessage() for r in caplog.records)
     assert secret not in caplog.text

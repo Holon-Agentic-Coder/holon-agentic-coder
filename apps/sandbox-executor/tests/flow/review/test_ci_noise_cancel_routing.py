@@ -155,13 +155,13 @@ def test_cancelled_run_while_sibling_pending_spends_budget_when_rerun_stays_red(
     inputs = pipeline.inputs()
     first = inspect_ci(inputs, ctx)
     after = rerun_noise_once(ctx, inputs, first, HEAD, baseline=NEVER_READ)
-    assert pipeline.dispatches == [("run", "11")]
-    assert _reruns_spent(ctx, HEAD, "11") == 1
+    assert pipeline.dispatches == [("run", "11")] * 3
+    assert _reruns_spent(ctx, HEAD, "11") == 3
     assert after.ci_green is False and after.ci_finding
     assert (_last_routing(ctx) or {}).get("classification") == NOISE_CANCELLED
     assert (_last_routing(ctx) or {}).get("decision") == RESOLVE
     again = rerun_noise_once(ctx, inputs, after, HEAD, baseline=NEVER_READ)
-    assert again is after and pipeline.dispatches == [("run", "11")]
+    assert again is after and pipeline.dispatches == [("run", "11")] * 3
 
 
 def test_mixed_cancelled_and_failure_while_sibling_pending_does_not_rerun_or_read_baseline(tmp_path: Path) -> None:

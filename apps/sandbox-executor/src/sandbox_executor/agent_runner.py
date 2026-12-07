@@ -7,7 +7,7 @@ import stat
 import subprocess
 import sys
 import tempfile
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from typing import Any
 
 from sandbox_executor import local_llm
@@ -111,10 +111,7 @@ def _handle_remove_readonly(func: Callable, path: str, *_args: Any) -> None:
 def _rmtree(path: str) -> None:
     import shutil
 
-    if sys.version_info >= (3, 12):  # noqa: UP036
-        shutil.rmtree(path, onexc=_handle_remove_readonly)
-    else:
-        shutil.rmtree(path, onerror=_handle_remove_readonly)
+    shutil.rmtree(path, onexc=_handle_remove_readonly)
 
 
 def _remove_dir_entry(item_path: str) -> None:
@@ -399,16 +396,21 @@ class StandardAgentRunner(AgentRunner):
             print(error, file=sys.stderr)
             raise CliRefusal()
 
-    def compose_cmd(self, model_name: str, full_prompt: str) -> list[str]:
+    def compose_cmd(
+        self, model_name: str, full_prompt: str, *, env_overrides: Mapping[str, str] | None = None
+    ) -> list[str]:
         prefix = [*self.prefix, *self.bypass_flags] if self.bypass_flags and skip_permissions_enabled() else self.prefix
         cmd = [self.binary_name, *prefix, self.model_flag, model_name, *self.suffix]
-        self._append_env_mappings(cmd)
+        self._append_env_mappings(cmd, env_overrides=env_overrides)
         cmd.append(full_prompt)
         return cmd
 
-    def _append_env_mappings(self, cmd: list[str]) -> None:
+    def _append_env_mappings(self, cmd: list[str], env_overrides: Mapping[str, str] | None = None) -> None:
         for mapping in self.env_mappings:
-            val = os.getenv(mapping.env_var)
+            if env_overrides is not None and mapping.env_var in env_overrides:
+                val: str | None = env_overrides[mapping.env_var]
+            else:
+                val = os.getenv(mapping.env_var)
             if not val:
                 continue
             if mapping.is_boolean:
@@ -416,6 +418,21 @@ class StandardAgentRunner(AgentRunner):
                     cmd.append(mapping.flag)
             else:
                 cmd.extend([mapping.flag, val])
+
+    # why: keeps the in-container provider coherent with the host-local model provider.
+    def _resolved_provider_overrides(self) -> dict[str, str]:
+        if (
+            local_llm.normalize_agent_id(self.agent_id) != "pi"
+            or not local_llm.local_llm_requested()
+            or os.getenv("HOLON_AGENT_PROVIDER")
+        ):
+            return {}
+        local_prov = os.getenv(local_llm.ENV_LOCAL_PROVIDER, "").strip()
+        if not local_prov:
+            agent_dir = os.getenv(local_llm.ENV_PI_AGENT_DIR, "")
+            models_path = os.path.join(agent_dir, "models.json") if agent_dir else ""
+            local_prov = _discover_local_provider_from_models_json(models_path)
+        return {"HOLON_AGENT_PROVIDER": local_prov} if local_prov else {}
 
     def build_cmd(
         self,
@@ -425,20 +442,7 @@ class StandardAgentRunner(AgentRunner):
         full_prompt: str = "",
     ) -> list[str]:
         self.validate()
-
-        # why: keeps the in-container provider coherent with the host-local model provider.
-        if (
-            local_llm.normalize_agent_id(self.agent_id) == "pi"
-            and local_llm.local_llm_requested()
-            and not os.getenv("HOLON_AGENT_PROVIDER")
-        ):
-            local_prov = os.getenv(local_llm.ENV_LOCAL_PROVIDER, "").strip()
-            if not local_prov:
-                agent_dir = os.getenv(local_llm.ENV_PI_AGENT_DIR, "")
-                models_path = os.path.join(agent_dir, "models.json") if agent_dir else ""
-                local_prov = _discover_local_provider_from_models_json(models_path)
-            if local_prov:
-                os.environ["HOLON_AGENT_PROVIDER"] = local_prov
+        env_overrides = self._resolved_provider_overrides()
 
         if prompt_file:
             _sync_prompt_file(prompt_file, full_prompt)
@@ -449,10 +453,10 @@ class StandardAgentRunner(AgentRunner):
                     else self.prefix
                 )
                 cmd = [self.binary_name, *prefix, self.model_flag, model_name, *self.suffix]
-                self._append_env_mappings(cmd)
+                self._append_env_mappings(cmd, env_overrides=env_overrides)
                 return cmd
 
-        return self.compose_cmd(model_name, full_prompt)
+        return self.compose_cmd(model_name, full_prompt, env_overrides=env_overrides)
 
     def get_version(self) -> str:
         if self._resolved_version is not None:
@@ -505,7 +509,14 @@ class AntigravityAgentRunner(StandardAgentRunner):
             **kwargs,
         )
 
-    def compose_cmd(self, model_name: str, full_prompt: str, *, stream_json: bool = False) -> list[str]:
+    def compose_cmd(
+        self,
+        model_name: str,
+        full_prompt: str,
+        *,
+        stream_json: bool = False,
+        env_overrides: Mapping[str, str] | None = None,
+    ) -> list[str]:
         # why: read at call time so a changed environment takes effect without re-import.
         prefix = list(self.prefix)
         suffix = list(self.suffix)
@@ -520,7 +531,7 @@ class AntigravityAgentRunner(StandardAgentRunner):
         suffix.append("-p")
 
         cmd = [self.binary_name, *prefix, self.model_flag, model_name, *suffix]
-        self._append_env_mappings(cmd)
+        self._append_env_mappings(cmd, env_overrides=env_overrides)
         cmd.append(full_prompt)
         return cmd
 

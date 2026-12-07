@@ -7,6 +7,7 @@ import re
 import shutil
 import stat
 import subprocess
+import sys
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -17,8 +18,10 @@ from sandbox_executor.agent_attribution import ATTRIBUTION_OFF
 from sandbox_executor.agent_runner import (
     AntigravityAgentRunner,
     ClaudeAgentRunner,
+    EnvMapping,
     StandardAgentRunner,
     _clear_dir_contents,
+    _handle_remove_readonly,
     _rmtree,
     cleanup_repo_dir,
     get_runner,
@@ -540,7 +543,6 @@ def test_real_registered_runners_build_command_contract(monkeypatch: pytest.Monk
         cmd_compose = _expected_turn_cmd(runner, "test-prompt", "test-model")
 
         assert cmd_build == cmd_compose
-
         assert isinstance(cmd_build, list)
         assert all(isinstance(arg, str) for arg in cmd_build)
         assert cmd_build[0] == runner.binary_name
@@ -577,6 +579,8 @@ def test_real_registered_runners_build_command_contract(monkeypatch: pytest.Monk
     assert "--effort" in cmd_build
     assert cmd_build[cmd_build.index("--effort") + 1] == "low"
     assert "--dangerously-skip-permissions" not in cmd_build
+    agy = AntigravityAgentRunner(env_mappings=[EnvMapping("HOLON_EXTRA", "--extra")])
+    assert agy.compose_cmd("m", "p", env_overrides={"HOLON_EXTRA": "v"})[-3:] == ["--extra", "v", "p"]
 
 
 def test_validate_has_no_per_agent_branch():
@@ -690,8 +694,38 @@ def test_pi_local_models_json_discovers_provider(
 ) -> None:
     pi_local_models_path.write_text(json.dumps(payload), encoding="utf-8")
     cmd = get_runner("pi").build_cmd("local-model", None, None, "prompt")
-    assert os.getenv("HOLON_AGENT_PROVIDER") == expected_provider
+    assert os.getenv("HOLON_AGENT_PROVIDER") is None
     assert cmd[cmd.index("--provider") + 1] == expected_provider
+
+
+def test_pi_local_provider_prompt_file_and_precedence(
+    pi_local_models_path: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    prompt_file = str(tmp_path / "prompt.md")
+    pi_local_models_path.write_text('{"providers": {"ollama": {}}}', encoding="utf-8")
+    assert get_runner("pi").build_cmd("m", prompt_file, None, "p")[-2:] == ["--provider", "ollama"]
+    assert os.getenv("HOLON_AGENT_PROVIDER") is None
+    monkeypatch.setenv(local_llm.ENV_LOCAL_PROVIDER, "lmstudio")
+    assert get_runner("pi").build_cmd("m", prompt_file, None, "p")[-2:] == ["--provider", "lmstudio"]
+    assert os.getenv("HOLON_AGENT_PROVIDER") is None
+    monkeypatch.setenv("HOLON_AGENT_PROVIDER", "anthropic")
+    assert get_runner("pi").build_cmd("m", prompt_file, None, "p")[-2:] == ["--provider", "anthropic"]
+    assert os.environ["HOLON_AGENT_PROVIDER"] == "anthropic"
+
+
+def test_pi_local_provider_does_not_leak_to_child_process(pi_local_models_path: Path) -> None:
+    pi_local_models_path.write_text('{"providers": {"ollama": {}}}', encoding="utf-8")
+    cmd = get_runner("pi").build_cmd("local-model", None, None, "prompt")
+    assert cmd[cmd.index("--provider") + 1] == "ollama"
+    probe = [sys.executable, "-c", "import os; print(os.getenv('HOLON_AGENT_PROVIDER', ''))"]
+    assert subprocess.run(probe, capture_output=True, text=True, check=True).stdout.strip() == ""
+
+
+def test_rmtree_calls_shutil_rmtree_with_onexc(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    captured: list[tuple[str, dict[str, object]]] = []
+    monkeypatch.setattr(shutil, "rmtree", lambda path, **kwargs: captured.append((path, kwargs)))
+    _rmtree(str(tmp_path / "to-remove"))
+    assert captured == [(str(tmp_path / "to-remove"), {"onexc": _handle_remove_readonly})]
 
 
 @pytest.mark.parametrize(

@@ -142,10 +142,6 @@ def _words(text: str, limit: int = MAX_REVIEW_WORDS) -> str:
     return text if len(words) <= limit else " ".join(words[:limit]) + "..."
 
 
-def _is_verified_evidence_path(evidence: str) -> bool:
-    return bool(_EVIDENCE.fullmatch(evidence)) and ("/" in evidence or "." in evidence)
-
-
 def _block_payload(report_text: str | None) -> dict[str, Any]:
     text = report_text or ""
     cut = text.rfind(TRAILER_OPEN)
@@ -182,7 +178,7 @@ def _parse_verified(raw: Any) -> tuple[VerifiedClaim, ...]:
     for item in _entries(raw):
         claim = _inline(item.get("claim"), MAX_SUMMARY_CHARS)
         evidence = _inline(item.get("evidence"), MAX_PATH_CHARS)
-        if claim and _is_verified_evidence_path(evidence):
+        if claim and _EVIDENCE.fullmatch(evidence) and ("/" in evidence or "." in evidence):
             claims.append(VerifiedClaim(claim, evidence))
     return tuple(claims)
 
@@ -419,10 +415,6 @@ def _clean_approval(result: ReviewerResult) -> bool:
     )
 
 
-def _approvals(reviewers: Sequence[ReviewerResult]) -> int:
-    return sum(1 for r in reviewers if _clean_approval(r))
-
-
 def report_approves(consensus_data: Mapping[str, Any], reviewers: Sequence[ReviewerResult]) -> bool:
     roles = collect_review_data(reviewers).roles
     return (
@@ -635,7 +627,7 @@ def build_review_consensus_report(
     body = _report_body_sections(data, approved)
     history = _iteration_history_section(consensus_data.get("iteration_history"))
     lines = [
-        _heading(consensus_data, approved, _approvals(reviewers), configured),
+        _heading(consensus_data, approved, sum(1 for r in reviewers if _clean_approval(r)), configured),
         "",
         _evaluation(repo_dir, clean_target, consensus_data, data, report_title),
         "",

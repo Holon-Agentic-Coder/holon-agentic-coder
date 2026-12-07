@@ -299,15 +299,12 @@ def _parse_verdict(value: Any) -> ReviewerVerdict:
     return ReviewerVerdict(value)
 
 
-# why: bool is an int subclass, so `True` must not pass as a count.
-def _is_count(value: Any) -> bool:
-    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
-
-
 def _parse_counts(obj: Mapping[str, Any]) -> ReviewCounts:
     for name in SEVERITIES:
-        if not _is_count(obj[name]):
-            raise TrailerError(f"count {name!r} must be a non-negative integer, got {obj[name]!r}")
+        value = obj[name]
+        # why: bool is an int subclass, so `True` must not pass as a count.
+        if not (isinstance(value, int) and not isinstance(value, bool) and value >= 0):
+            raise TrailerError(f"count {name!r} must be a non-negative integer, got {value!r}")
     return ReviewCounts(critical=obj["critical"], important=obj["important"], nit=obj["nit"])
 
 
@@ -324,8 +321,9 @@ def _parse_finding(item: Any) -> ReviewFinding:
         raise TrailerError(f"unknown finding severity {item['severity']!r}")
     if not all(isinstance(item[key], str) and item[key].strip() for key in ("file", "summary")):
         raise TrailerError("a finding needs a non-empty file and summary")
-    if item["line"] is not None and not _is_count(item["line"]):
-        raise TrailerError(f"finding line must be a non-negative integer or null, got {item['line']!r}")
+    line = item["line"]
+    if line is not None and not (isinstance(line, int) and not isinstance(line, bool) and line >= 0):
+        raise TrailerError(f"finding line must be a non-negative integer or null, got {line!r}")
     return ReviewFinding(severity=item["severity"], path=item["file"], line=item["line"], summary=item["summary"])
 
 
@@ -385,7 +383,7 @@ def reviewer_contract(report_rel: str) -> str:
 
 # why: the index becomes part of a scratch path, so anything but a non-negative int could steer it.
 def _require_index(value: Any, name: str) -> int:
-    if not _is_count(value):
+    if not (isinstance(value, int) and not isinstance(value, bool) and value >= 0):
         raise ValueError(f"{name} must be a non-negative integer, got {value!r}")
     return value
 

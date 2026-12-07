@@ -16,9 +16,7 @@ from sandbox_executor.review_ensemble import (
 )
 
 CLEAN = ParsedTrailer(ReviewerVerdict.APPROVED, ReviewCounts())
-CLEAN_THREE = [
-    ReviewerResult.completed(index, "a", "m", f"r{index}", "text", CLEAN) for index in (1, 2, 3)
-]
+CLEAN_THREE = [ReviewerResult.completed(index, "a", "m", f"r{index}", "text", CLEAN) for index in (1, 2, 3)]
 
 
 def test_serialize_and_deserialize_reviewer_result_roundtrip() -> None:

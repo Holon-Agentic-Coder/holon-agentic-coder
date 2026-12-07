@@ -126,13 +126,9 @@ def _run_git_cmd(
     return run_cmd(["git", *args], cwd=cwd, check=check)
 
 
-def _log_stderr(message: str) -> None:
-    print(message, file=sys.stderr)
-
-
 def _load_delta_request(context: FlowContext, repo_dir: str, rel_path: str | None) -> None:
     if rel_path and not load_forwarded_decision(context, repo_dir, rel_path):
-        _log_stderr(f"Ignoring --delta-request={rel_path}: not a valid scoped decision; reviewing in full.")
+        print(f"Ignoring --delta-request={rel_path}: not a valid scoped decision; reviewing in full.", file=sys.stderr)
 
 
 class ReviewPreparationError(RuntimeError):
@@ -409,7 +405,7 @@ def _with_commit_callbacks[T](fn: Callable[..., T]) -> Callable[..., T]:
             checked=_checked,
             format_own_plan_artifacts=format_own_plan_artifacts,
             restore_budget_config=_restore_budget_config,
-            log_stderr=_log_stderr,
+            log_stderr=lambda message: print(message, file=sys.stderr),
         )
         return fn(*args, callbacks=callbacks, **kwargs)
 
@@ -436,7 +432,7 @@ class _ResolverTurnAttempt:
 class _ResolverStepDownTarget:
     agent: str
     model: str
-    log: Callable[[str], None] = _log_stderr
+    log: Callable[[str], None] = dataclasses.field(default=lambda message: print(message, file=sys.stderr))
 
 
 @dataclasses.dataclass(frozen=True)
@@ -466,7 +462,13 @@ def _execute_resolver_turn(
     quota_stop: QuotaStop | None = None
     raw_dispositions: list[dict[str, Any]] = []
     try:
-        with head_guard(repo_dir, head_branch, label, _log_stderr, run=_run_git_cmd) as guard:
+        with head_guard(
+            repo_dir,
+            head_branch,
+            label,
+            lambda message: print(message, file=sys.stderr),
+            run=_run_git_cmd,
+        ) as guard:
             raw_dispositions = _run_resolver_agent(repo_dir, agent_name, model_name, prompt, dispositions_path)
     except Exception as exc:
         error = f"Resolver turn failed: {_bounded_error_context(str(exc))}"
@@ -505,9 +507,10 @@ def _run_resolver_with_step_down(
             datetime.now(UTC).strftime(RECORD_TIME_FORMAT),
         )
         resume = f"resume after {park['resume_after']}" if park["resume_after"] else "no reset time was named"
-        _log_stderr(
+        print(
             f"Stage {REVIEW_STAGE} {PARKED_QUOTA}: {park['exhausted_agent']} / {park['exhausted_model']} "
-            f"is out of quota; {resume}."
+            f"is out of quota; {resume}.",
+            file=sys.stderr,
         )
         return attempt, park, step_downs
 
@@ -571,7 +574,7 @@ def _run_resolver_mode(
         prompt = _build_resolver_prompt(
             repo_dir, head_branch, args.iteration, findings, dispositions_path, touch_set=touch_set
         ) + previous_failure_section(repo_dir, pre_resolver_head)
-        target = _ResolverStepDownTarget(agent=agent_name, model=model_name, log=_log_stderr)
+        target = _ResolverStepDownTarget(agent=agent_name, model=model_name)
         attempt, quota_park, step_downs = _run_resolver_with_step_down(
             repo_dir, head_branch, args.iteration, prompt, target
         )
@@ -703,7 +706,11 @@ def _run_main() -> None:
     context = _build_review_context(args, repo_dir, head_branch, agent_name, model_name)
     # why: a reviewer turn runs in the mounted worktree and may leave HEAD off the branch
     with head_guard(
-        repo_dir, head_branch, f"reviewer ensemble (iteration {args.iteration})", _log_stderr, _run_git_cmd
+        repo_dir,
+        head_branch,
+        f"reviewer ensemble (iteration {args.iteration})",
+        lambda message: print(message, file=sys.stderr),
+        _run_git_cmd,
     ):
         loop_res = run_review_loop(
             context=context,

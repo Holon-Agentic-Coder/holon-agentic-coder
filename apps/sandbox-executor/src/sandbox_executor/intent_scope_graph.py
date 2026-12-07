@@ -116,13 +116,12 @@ def imported_modules(worktree: str, path: str) -> set[str]:
     return names
 
 
-def _imports_module(imports: Iterable[str], module: str) -> bool:
-    return any(name == module or name.startswith(f"{module}.") for name in imports)
-
-
 def importing_tests(imports_by_path: Mapping[str, set[str]], module: str) -> list[str]:
+    prefix = f"{module}."
     return sorted(
-        path for path, imports in imports_by_path.items() if is_test_path(path) and _imports_module(imports, module)
+        path
+        for path, imports in imports_by_path.items()
+        if is_test_path(path) and any(name == module or name.startswith(prefix) for name in imports)
     )
 
 

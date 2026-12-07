@@ -31,13 +31,6 @@ _MODELS_JSON_PATHS = (
 )
 
 
-def _local_llm_configured() -> bool:
-    # why: pi-only, as the artefact is a pi agent directory and a stray opt-in must not mask another runner's key.
-    return local_llm.local_llm_requested() and bool(
-        env_value(local_llm.ENV_PI_AGENT_DIR) or env_value(local_llm.ENV_LOCAL_BASE_URL)
-    )
-
-
 def _models_json_paths() -> list[str]:
     paths = list(_MODELS_JSON_PATHS)
     env_pi_dir = env_value(local_llm.ENV_PI_AGENT_DIR, "").strip()
@@ -47,7 +40,11 @@ def _models_json_paths() -> list[str]:
 
 
 def _check_credentials(spec: RunnerSpec) -> str | None:
-    if _local_llm_configured():
+    # why: pi-only, as the artefact is a pi agent directory and a stray opt-in must not mask another runner's key.
+    local_llm_configured = local_llm.local_llm_requested() and bool(
+        env_value(local_llm.ENV_PI_AGENT_DIR) or env_value(local_llm.ENV_LOCAL_BASE_URL)
+    )
+    if local_llm_configured:
         return None
     if any_path_exists(_models_json_paths()) or has_api_key(spec):
         return None

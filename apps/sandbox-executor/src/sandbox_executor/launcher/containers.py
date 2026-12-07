@@ -249,9 +249,6 @@ class ContainerLaunch:
         else:
             self.docker_cmd.extend(["-e", f"{key}={value}"])
 
-    def _is_proxy_owned(self) -> bool:
-        return self.token_reduce or self.mitm_web or bool(sidecar._sidecar_state.container_name)
-
     def _local_model(self, tr_envs: dict[str, str]) -> None:
         norm_agent_id = local_llm.normalize_agent_id(self.agent_id)
         if local_llm.local_llm_requested() and norm_agent_id != "pi" and self.role in _LOCAL_LLM_WARNING_ROLES:
@@ -264,7 +261,8 @@ class ContainerLaunch:
             self.docker_cmd.extend(local_llm.container_mount_args(self.local_agent_dir))
             for key, value in local_llm.container_env(self.local_agent_dir).items():
                 self._add_env(key, value)
-            container_env.exempt_local_hosts(local_config, tr_envs, self._is_proxy_owned())
+            proxy_owned = self.token_reduce or self.mitm_web or bool(sidecar._sidecar_state.container_name)
+            container_env.exempt_local_hosts(local_config, tr_envs, proxy_owned)
 
     def _prepare_local_agent_dir(self) -> dict:
         try:

@@ -251,6 +251,6 @@ def rerun_noise_once(
     if noise and len(noise) < len(classes) and _rerun_noise_beside_defects(context, inputs, head, noise):
         classes = [entry for entry in classes if entry not in noise]
     cls = _noise_routing_class(classes)
-    labels = ", ".join(CLASS_LABELS[kind] for kind in sorted({kind for _run, kind in classes} & CLASS_LABELS.keys()))
+    labels = ", ".join(map(CLASS_LABELS.__getitem__, sorted({kind for _run, kind in classes} & CLASS_LABELS.keys())))
     routing = _Routing(head, cls, [run for run, _cls in classes], labels, baseline)
     return _route(context, inputs, ci, routing)

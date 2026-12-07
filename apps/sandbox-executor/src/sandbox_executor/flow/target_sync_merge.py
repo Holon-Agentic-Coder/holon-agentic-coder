@@ -75,7 +75,9 @@ def _commit_and_push(request: SyncRequest, probe: TargetProbe, result: SyncResul
     # why: the row joins the merge commit, so its success records the local commit and a push failure is reported
     # why: by the returned blocked result, not by a second row
     result = append_sync_row(request, replace(result, status="merged"))
-    run_git(["add", "--", *ledger_commit_paths(request.worktree, "executions.jsonl")], cwd=request.worktree, check=False)
+    run_git(
+        ["add", "--", *ledger_commit_paths(request.worktree, "executions.jsonl")], cwd=request.worktree, check=False
+    )
     commit = run_git(["commit", "--no-edit", "-m", _commit_message(probe, result)], cwd=request.worktree, check=False)
     if commit.returncode != 0:
         raise RuntimeError(f"merge commit failed: {(commit.stderr or '').strip()}")

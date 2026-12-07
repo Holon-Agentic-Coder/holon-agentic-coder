@@ -22,19 +22,16 @@ def clean_labels(values: list[str] | None) -> list[str]:
     return [lbl.strip().lower() for lbl in (values or []) if lbl.strip()]
 
 
-def _placeholders(count: int) -> str:
-    return ",".join(["?"] * count)
-
-
 def all_labels_clause(query: ConsultQuery) -> Clause | None:
     labels = clean_labels(query.all_labels)
     if not labels:
         return None
     distinct_requested_label_count = len(set(labels))
+    placeholders = ",".join(["?"] * len(labels))
     sql = f"""
     ar.record_id IN (
         SELECT record_id FROM record_labels
-        WHERE label IN ({_placeholders(len(labels))})
+        WHERE label IN ({placeholders})
         GROUP BY record_id
         HAVING COUNT(DISTINCT label) = ?
     )
@@ -46,10 +43,11 @@ def any_labels_clause(query: ConsultQuery) -> Clause | None:
     labels = clean_labels(query.any_labels)
     if not labels:
         return None
+    placeholders = ",".join(["?"] * len(labels))
     sql = f"""
     ar.record_id IN (
         SELECT DISTINCT record_id FROM record_labels
-        WHERE label IN ({_placeholders(len(labels))})
+        WHERE label IN ({placeholders})
     )
     """
     return sql, list(labels)
@@ -59,10 +57,11 @@ def not_labels_clause(query: ConsultQuery) -> Clause | None:
     labels = clean_labels(query.not_labels)
     if not labels:
         return None
+    placeholders = ",".join(["?"] * len(labels))
     sql = f"""
     ar.record_id NOT IN (
         SELECT DISTINCT record_id FROM record_labels
-        WHERE label IN ({_placeholders(len(labels))})
+        WHERE label IN ({placeholders})
     )
     """
     return sql, list(labels)
@@ -85,7 +84,8 @@ def seen_ids_clause(query: ConsultQuery) -> Clause | None:
     seen_ids = list(set(query.session_seen_ids or []))
     if not seen_ids:
         return None
-    return f"ar.record_id NOT IN ({_placeholders(len(seen_ids))})", seen_ids
+    placeholders = ",".join(["?"] * len(seen_ids))
+    return f"ar.record_id NOT IN ({placeholders})", seen_ids
 
 
 CLAUSE_BUILDERS: tuple[Callable[[ConsultQuery], Clause | None], ...] = (

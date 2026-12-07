@@ -24,7 +24,8 @@ MERGEABILITY_FIELDS = "number,state,mergeable,mergeStateStatus,statusCheckRollup
 # why: the only gh pr merge method flags allowed; never --rebase, --auto or --admin.
 ALLOWED_MERGE_FLAGS = ("--merge", "--squash")
 
-_PR_VIEW_FIELDS = "number,title"
+_PR_VIEW_FIELDS = "number,title,state"
+_INACTIVE_PR_STATES = frozenset({"MERGED", "CLOSED"})
 _PR_LIFECYCLE_FIELDS = "number,state,isDraft,comments"
 _PR_HEAD_SHA_FIELD = "headRefOid"
 _PULL_NUMBER_PATTERN = re.compile(r"/pull/(\d+)")
@@ -50,6 +51,10 @@ def _build_pr_create_args(branch: str, base: str, title: str, body: str) -> list
         *("--title", title or branch),
         *("--body", body or f"Automated PR for branch {branch}"),
     ]
+
+
+def _is_inactive_pr_state(data: dict[str, Any]) -> bool:
+    return str(data.get("state") or "").upper() in _INACTIVE_PR_STATES
 
 
 def _parse_created_pr_number(result: GhResult) -> int | None:
@@ -92,7 +97,18 @@ class GitHubAdapter(GitForge):
         return spawn_gh(self._runner(), args, self.repo_dir, timeout, gh_env(self.proxy_env))
 
     def pr_view_number(self, branch: str) -> GhResult:
-        return self._gh(["pr", "view", branch, "--json", _PR_VIEW_FIELDS], PR_TIMEOUT_SECONDS)
+        result = self._gh(["pr", "view", branch, "--json", _PR_VIEW_FIELDS], PR_TIMEOUT_SECONDS)
+        if result.ok and result.stdout.strip():
+            data = parse_gh_json(result.stdout)
+            if isinstance(data, dict) and _is_inactive_pr_state(data):
+                return GhResult(
+                    result.available,
+                    1,
+                    "",
+                    result.stderr or f"no open pull requests found for branch {branch}",
+                    error="",
+                )
+        return result
 
     def open_or_update(self, branch: str, base: str, title: str, body: str) -> tuple[str, int | None, GhResult]:
         view = self.pr_view_number(branch)
@@ -106,8 +122,9 @@ class GitHubAdapter(GitForge):
                     None,
                     GhResult(view.available, 1, view.stdout, view.stderr, error="invalid gh pr view JSON"),
                 )
-            number = data.get("number")
-            return "edit", number, self._gh(_build_pr_edit_args(branch, title, body), PR_TIMEOUT_SECONDS)
+            if not _is_inactive_pr_state(data):
+                number = data.get("number")
+                return "edit", number, self._gh(_build_pr_edit_args(branch, title, body), PR_TIMEOUT_SECONDS)
         created = self._gh(_build_pr_create_args(branch, base, title, body), PR_TIMEOUT_SECONDS)
         return "create", _parse_created_pr_number(created), created
 

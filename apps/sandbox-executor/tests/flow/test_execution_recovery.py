@@ -1,12 +1,16 @@
 from __future__ import annotations
 
+import json
 import stat
 from pathlib import Path
 
 import pytest
+from sandbox_executor.decomposition_rule import DECISION_DECOMPOSED, DECISION_OVER_BUDGET
+from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.execution_recovery import (
     RECOVERY_BRANCH_PREFIX,
     RECOVERY_REF_PREFIX,
+    _adopt_completed_execution,
     keep_rejected_executions,
     rejected_push_error,
     rejected_push_recovery,
@@ -117,3 +121,89 @@ def test_branches_in_the_before_snapshot_are_not_kept(flow_repos):
 def test_a_successful_push_needs_no_recovery(flow_repos):
     host, _origin = flow_repos
     assert rejected_push_recovery(str(host), PLAN_PREFIX, set(), None) is None
+
+
+def _flow_context(host: Path, execution_branch: str | None = None) -> FlowContext:
+    return FlowContext(
+        intent_data={"target_branch": "main"},
+        target_worktree=str(host),
+        plan_branch=f"{PLAN_PREFIX}/_",
+        execution_branch=execution_branch,
+    )
+
+
+def _commit_execution_with_summary(
+    host: Path, exec_id: str = EXEC_ID, status: str | None = "success", push: bool = False
+) -> str:
+    branch = f"{PLAN_PREFIX}/{exec_id}/_"
+    _configure_identity(host)
+    _git(host, "checkout", "-q", "-B", branch, "main")
+    (host / "work.py").write_text(f"# {exec_id}\n", encoding="utf-8")
+    if status is not None:
+        ledger = host / "holon-knowledge" / "ledger" / "executions.jsonl"
+        ledger.parent.mkdir(parents=True, exist_ok=True)
+        row = {"entry_type": "summary", "execution_id": exec_id, "plan_branch": f"{PLAN_PREFIX}/_", "status": status}
+        with ledger.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps(row) + "\n")
+    _git(host, "add", "-A")
+    _git(host, "commit", "-q", "-m", f"execution {exec_id}")
+    if push:
+        _git(host, "push", "-q", "origin", branch)
+    _git(host, "checkout", "-q", "main")
+    return branch
+
+
+def test_adopt_completed_execution_adopts_origin_branch_without_recorded_branch(flow_repos):
+    host, _origin = flow_repos
+    branch = _commit_execution_with_summary(host, EXEC_ID, "success", push=True)
+    ctx = _flow_context(host, execution_branch=None)
+
+    adopted, error = _adopt_completed_execution(ctx, PLAN_PREFIX, {branch})
+
+    assert adopted == branch and error is None
+    assert any(f"adopting completed execution branch {branch} from origin" in line for line in ctx.logs)
+
+
+def test_adopt_completed_execution_republishes_local_only_completed_branch(flow_repos):
+    host, origin = flow_repos
+    branch = _commit_execution_with_summary(host, EXEC_ID, "success", push=False)
+    ctx = _flow_context(host, execution_branch=None)
+
+    adopted, error = _adopt_completed_execution(ctx, PLAN_PREFIX, set())
+
+    assert adopted == branch and error is None
+    assert _git(origin, "rev-parse", f"refs/heads/{branch}") == _git(host, "rev-parse", f"refs/heads/{branch}")
+
+
+@pytest.mark.parametrize("status", [DECISION_OVER_BUDGET, DECISION_DECOMPOSED])
+def test_adopt_completed_execution_adopts_terminal_statuses(flow_repos, status: str):
+    host, _origin = flow_repos
+    branch = _commit_execution_with_summary(host, EXEC_ID, status, push=True)
+    ctx = _flow_context(host, execution_branch=None)
+
+    adopted, error = _adopt_completed_execution(ctx, PLAN_PREFIX, {branch})
+
+    assert adopted == branch and error is None
+
+
+@pytest.mark.parametrize("status", ["failure", None])
+def test_adopt_completed_execution_skips_non_completed_branch(flow_repos, status: str | None):
+    host, origin = flow_repos
+    branch = _commit_execution_with_summary(host, EXEC_ID, status, push=False)
+    ctx = _flow_context(host, execution_branch=None)
+
+    adopted, error = _adopt_completed_execution(ctx, PLAN_PREFIX, set())
+
+    assert adopted is None and error is None
+    assert _git(origin, "branch", "--list", branch) == ""
+
+
+def test_adopt_completed_execution_only_inspects_newest_branch(flow_repos):
+    host, _origin = flow_repos
+    older = _commit_execution_with_summary(host, "E-3-CLA-CO5.5", "success", push=True)
+    newer = _commit_execution_with_summary(host, "E-4-CLA-CO5.5", "failure", push=True)
+    ctx = _flow_context(host, execution_branch=older)
+
+    adopted, error = _adopt_completed_execution(ctx, PLAN_PREFIX, {older, newer})
+
+    assert adopted is None and error is None

@@ -12,6 +12,7 @@ from typing import Any
 
 from sandbox_executor import local_llm
 from sandbox_executor.agent_attribution import attribution_off_settings, place_settings_arg
+from sandbox_executor.exit_errors import CliRefusal
 from sandbox_executor.redaction import redact_agent_secrets
 from sandbox_executor.runners import runner_spec_for
 from sandbox_executor.runners.antigravity import supports_effort as antigravity_supports_effort
@@ -385,7 +386,7 @@ class StandardAgentRunner(AgentRunner):
         error = spec.check_credentials()
         if error:
             print(error, file=sys.stderr)
-            sys.exit(1)
+            raise CliRefusal()
 
     def compose_cmd(self, model_name: str, full_prompt: str) -> list[str]:
         prefix = [*self.prefix, *self.bypass_flags] if self.bypass_flags and skip_permissions_enabled() else self.prefix
@@ -670,5 +671,5 @@ def get_runner(agent_name: str) -> AgentRunner:
     if agent_id not in runners:
         supported = ", ".join(sorted(runners.keys()))
         print(f"Error: Unsupported agent '{agent_name}'. Supported agents are: {supported}")
-        sys.exit(1)
+        raise CliRefusal()
     return runners[agent_id]

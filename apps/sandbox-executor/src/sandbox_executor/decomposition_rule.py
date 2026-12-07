@@ -50,10 +50,6 @@ def _as_float(value: Any, default: float = 0.0) -> float:
         return default
 
 
-def _is_valid_sub_intent_item(item: Any) -> bool:
-    return isinstance(item, dict) and all(isinstance(item.get(key), str) for key in _SUB_INTENT_KEYS)
-
-
 def _copy_sub_intent_items(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return [{key: item[key] for key in _SUB_INTENT_KEYS} for item in items]
 
@@ -67,7 +63,7 @@ def _recorded_sub_intents(decision: str, row: dict[str, Any]) -> list[dict[str, 
     if not isinstance(raw, list) or not raw:
         raise InvalidPlanDecisionError("a decomposed plan row must record a non-empty sub_intents list")
     for item in raw:
-        if not _is_valid_sub_intent_item(item):
+        if not isinstance(item, dict) or not all(isinstance(item.get(key), str) for key in _SUB_INTENT_KEYS):
             raise InvalidPlanDecisionError("every recorded sub-intent needs string slug, description and goal")
     return _copy_sub_intent_items(raw)
 
@@ -117,10 +113,6 @@ def _is_within_top_level_indent(indent: int) -> bool:
     return indent <= _MAX_LIST_INDENT
 
 
-def _is_thematic_break(stripped: str, indent: int) -> bool:
-    return _is_within_top_level_indent(indent) and bool(_THEMATIC_BREAK_RE.match(stripped))
-
-
 def _is_nested_in_list(indent: int, list_col: int | None) -> bool:
     return list_col is not None and indent >= list_col
 
@@ -140,7 +132,7 @@ def _paragraph_state(
     if not stripped:
         return None, list_col
     nested = _is_nested_in_list(indent, list_col)
-    if _is_thematic_break(stripped, indent):
+    if _is_within_top_level_indent(indent) and _THEMATIC_BREAK_RE.match(stripped):
         return None, list_col if nested else None
     item = _LIST_ITEM_RE.match(stripped)
     if item and (_is_within_top_level_indent(indent) or nested):
@@ -230,7 +222,7 @@ class _SubIntentScan:
 
     def _collect(self, stripped: str, indent: int) -> None:
         # why: thematic breaks like "* * *" or "- - -" also match _LIST_ITEM_RE and are separators, never items
-        if _is_thematic_break(stripped, indent):
+        if _is_within_top_level_indent(indent) and _THEMATIC_BREAK_RE.match(stripped):
             return
         # why: nested bullets and continuation lines belong to the parent item, never as separate child sub-intents
         if self.base_indent is not None and indent > self.base_indent:
@@ -241,10 +233,6 @@ class _SubIntentScan:
             if self.base_indent is None:
                 self.base_indent = indent
             self.items.append((item.group(1).strip(), []))
-
-
-def _is_skippable_item_text(text: str) -> bool:
-    return is_placeholder_item(text) or not any(char.isalnum() for char in text)
 
 
 def _next_unique_child_slug(text: str, seen_slug_counts: dict[str, int]) -> str:
@@ -259,7 +247,7 @@ def _sub_intent_dicts(items: list[tuple[str, list[str]]]) -> list[dict[str, Any]
     sub_intents: list[dict[str, Any]] = []
     seen_slug_counts: dict[str, int] = {}
     for text, details in items:
-        if _is_skippable_item_text(text):
+        if is_placeholder_item(text) or not any(char.isalnum() for char in text):
             continue
         slug = _next_unique_child_slug(text, seen_slug_counts)
         description = "\n".join([text, *details])

@@ -67,9 +67,7 @@ def _install_gh_stub(
     return invoked
 
 
-def test_excludes_pending_schedule_runs_when_push_checks_exist(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_excludes_pending_schedule_runs_when_push_checks_exist(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     check_runs = [
         _check_run("unit", 1001, suite_id=10),
         _check_run("nightly-in-progress", 2001, status="in_progress", conclusion=None, suite_id=20),
@@ -222,9 +220,7 @@ def test_keeps_all_checks_fail_closed_when_actions_runs_lookup_fails(
         {"id": 10, "status": "completed"},
         {"id": 20, "status": "in_progress"},
     ]
-    _install_gh_stub(
-        monkeypatch, check_runs=check_runs, check_suites=check_suites, workflow_runs=workflow_runs_failure
-    )
+    _install_gh_stub(monkeypatch, check_runs=check_runs, check_suites=check_suites, workflow_runs=workflow_runs_failure)
 
     checks = ci_head_checks.probe_head_checks(str(tmp_path), SHA)
 
@@ -233,9 +229,7 @@ def test_keeps_all_checks_fail_closed_when_actions_runs_lookup_fails(
     assert ci_head_checks.classify_head_checks(checks) == ci_head_checks.PENDING
 
 
-def test_skips_actions_runs_lookup_when_no_check_has_run_id(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_skips_actions_runs_lookup_when_no_check_has_run_id(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     check_runs = [_check_run("external-unit", None, suite_id=10)]
     check_suites = [{"id": 10, "status": "completed"}]
     invoked = _install_gh_stub(monkeypatch, check_runs=check_runs, check_suites=check_suites)

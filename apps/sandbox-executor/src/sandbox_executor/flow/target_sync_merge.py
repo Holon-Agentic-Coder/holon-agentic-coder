@@ -88,7 +88,8 @@ def _commit_and_push(request: SyncRequest, probe: TargetProbe, result: SyncResul
         head_after = git_out(request.worktree, "rev-parse", "HEAD").strip()
         changed = git_out(request.worktree, "diff", "--name-only", "-z", f"{result.head_before}..{head_after}")
         result = replace(result, head_after=head_after, changed_paths=tuple(p for p in changed.split("\0") if p))
-        push_commit(request.worktree, head_after, request.branch)
+        if request.push:
+            push_commit(request.worktree, head_after, request.branch)
     except Exception as exc:
         logger.warning("Target sync of %s merged locally but was not pushed: %s", request.branch, exc)
         return replace(result, status="blocked", error=str(exc) or f"push failed: {type(exc).__name__}")

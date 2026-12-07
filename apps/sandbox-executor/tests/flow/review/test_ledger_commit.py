@@ -204,3 +204,54 @@ def test_stage_4_exit_reattaches_a_detached_head_before_committing_the_rows(tmp_
     assert _git(work, "status", "--porcelain") == ""
     assert [row["execution_id"] for row in added_rows(work)] == ["E-row"]
     assert _origin_tip(origin) == _git(work, "rev-parse", "HEAD")
+
+
+def test_batched_ledger_commit_pushes_approved_resolver_commit_and_clears_state(tmp_path, tmp_path_factory):
+    origin, work = flow_worktree_copy(tmp_path_factory, tmp_path)
+    (work / "src" / "app.py").write_text("x = 4\n", encoding="utf-8")
+    _git(work, "commit", "-q", "-am", "fix(review): apply approved fix")
+    fix_sha = _git(work, "rev-parse", "HEAD")
+    context = _context(work)
+    ledger_commit._set_review_push_batching(context, True)
+    ledger_commit._record_approved_unpushed_head(context, fix_sha)
+    append_row(work, {"execution_id": "E-batched"})
+
+    commit = ledger_commit._commit_pending_ledger_rows(context, 1)
+
+    assert commit is not None and commit.pushed
+    assert _origin_tip(origin) == commit.sha
+    assert ledger_commit._approved_unpushed_heads(context) == frozenset()
+
+
+def test_unapproved_code_commit_stays_unpushed_even_with_batching_enabled(tmp_path, tmp_path_factory):
+    origin, work = flow_worktree_copy(tmp_path_factory, tmp_path)
+    before = _origin_tip(origin)
+    (work / "src" / "app.py").write_text("x = 4\n", encoding="utf-8")
+    _git(work, "commit", "-q", "-am", "fix(review): approved commit")
+    approved_sha = _git(work, "rev-parse", "HEAD")
+    (work / "src" / "app.py").write_text("x = 5\n", encoding="utf-8")
+    _git(work, "commit", "-q", "-am", "fix(review): rejected unapproved commit")
+    context = _context(work)
+    ledger_commit._set_review_push_batching(context, True)
+    ledger_commit._record_approved_unpushed_head(context, approved_sha)
+    append_row(work, {"execution_id": "E-rejected"})
+
+    commit = ledger_commit._commit_pending_ledger_rows(context, 1)
+
+    assert commit is not None and not commit.pushed
+    assert ledger_commit._push_deferred_ledger_commits(context) is False
+    assert _origin_tip(origin) == before
+
+
+def test_approved_unpushed_head_flushes_at_boundary_even_without_pending_ledger_rows(tmp_path, tmp_path_factory):
+    origin, work = flow_worktree_copy(tmp_path_factory, tmp_path)
+    (work / "src" / "app.py").write_text("x = 6\n", encoding="utf-8")
+    _git(work, "commit", "-q", "-am", "fix(review): approved fix without ledger rows")
+    fix_sha = _git(work, "rev-parse", "HEAD")
+    context = _context(work)
+    ledger_commit._set_review_push_batching(context, True)
+    ledger_commit._record_approved_unpushed_head(context, fix_sha)
+
+    assert ledger_commit._commit_pending_ledger_rows(context, 1) is None
+    assert _origin_tip(origin) == fix_sha
+    assert ledger_commit._approved_unpushed_heads(context) == frozenset()

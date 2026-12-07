@@ -12,6 +12,7 @@ from sandbox_executor.flow.conflict_resolver_role import conflict_code_resolver
 from sandbox_executor.flow.context import FlowContext, FlowStage
 from sandbox_executor.flow.git_refs import _resolve_branch_ref, _track_local_branch
 from sandbox_executor.flow.github.merge import PROTECTED_BRANCHES, _bare_branch
+from sandbox_executor.flow.review import ledger_commit
 from sandbox_executor.flow.review.ledger_commit import _commit_pending_ledger_rows
 from sandbox_executor.flow.review.main_baseline_guard import baseline_sync_refusal
 from sandbox_executor.flow.review.sync_scope import compute_rereview_scope as compute_rereview_scope
@@ -21,6 +22,7 @@ from sandbox_executor.flow.review.sync_scope import record_rereview_scope as rec
 from sandbox_executor.flow.target_probe import TargetProbeError, probe_target
 from sandbox_executor.flow.target_sync import sync_with_target
 from sandbox_executor.flow.target_sync_result import SyncBoundary, SyncRequest, SyncResult
+from sandbox_executor.out_of_touch_set_evidence import collect_requests
 from sandbox_executor.review_target import ReviewTarget
 
 _STRICT_BOUNDARIES = frozenset({SyncBoundary.PUSH, SyncBoundary.CALIBRATE})
@@ -63,13 +65,21 @@ def _settled_sync_result(context: FlowContext, boundary: SyncBoundary, probe: An
     return baseline_sync_refusal(context, probe)
 
 
+def _record_merged_sync(context: FlowContext, branch: str, result: SyncResult, push: bool) -> None:
+    if push:
+        _track_local_branch(context, branch)
+    elif result.head_after:
+        ledger_commit._record_approved_unpushed_head(context, result.head_after)
+    setattr(context, _hooks._NOTICE_ATTR, _hooks.format_target_merge_notice(result.target_sha, result.changed_paths))
+
+
 def sync_review_head(
     context: FlowContext,
     branch: str,
     target_branch: str,
     boundary: SyncBoundary,
     *,
-    stage: FlowStage = FlowStage.REVIEW,
+    push: bool = True,
 ) -> SyncResult:
     if early := _precheck_review_sync(context, branch, target_branch, boundary):
         return early
@@ -77,18 +87,21 @@ def sync_review_head(
     prev, detached, checkout_err = _hooks._checkout_active_branch(context, branch)
     if checkout_err is not None:
         return SyncResult("blocked", "", "", "", error=checkout_err)
+    stage = FlowStage.CALIBRATE if boundary is SyncBoundary.CALIBRATE else FlowStage.REVIEW
     try:
         probe = probe_target(worktree, target_branch, getattr(context, _hooks._PROBE_ATTR, None))
         result = _settled_sync_result(context, boundary, probe)
         if result is None:
-            if _commit_pending_ledger_rows(context, context.review_iterations_done, "before target sync"):
+            if _commit_pending_ledger_rows(context, context.review_iterations_done, "before target sync", push=push):
                 probe = None
             ledger, exec_id = (
                 os.path.join(worktree, _hooks._LEDGER_REL),
                 _hooks._execution_id_of(branch, stage, boundary),
             )
             resolver = conflict_code_resolver(context)
-            req = SyncRequest(worktree, branch, target_branch, stage.value, boundary, ledger, exec_id, probe, resolver)
+            req = SyncRequest(
+                worktree, branch, target_branch, stage.value, boundary, ledger, exec_id, probe, resolver, push=push
+            )
             result = sync_with_target(req, probe=probe)
     except TargetProbeError as exc:
         return SyncResult("blocked", "", "", "", error=str(exc))
@@ -97,20 +110,19 @@ def sync_review_head(
     if result.probe is not None:
         setattr(context, _hooks._PROBE_ATTR, result.probe)
     if result.status == "merged":
-        _track_local_branch(context, branch)
-        setattr(
-            context, _hooks._NOTICE_ATTR, _hooks.format_target_merge_notice(result.target_sha, result.changed_paths)
-        )
+        _record_merged_sync(context, branch, result, push)
     return result
 
 
 def _apply_turn_sync(
-    context: FlowContext, resolved_target: ReviewTarget | None, target_branch: str, label: str
+    context: FlowContext, resolved_target: ReviewTarget | None, target_branch: str, label: str, *, push: bool = True
 ) -> tuple[ReviewTarget | None, str | None]:
     branch = (resolved_target.head_branch if resolved_target else None) or context.execution_branch or ""
     if context.dry_run or not branch:
         return resolved_target, None
-    result = sync_review_head(context, branch, target_branch, SyncBoundary.TURN)
+    result = sync_review_head(
+        context, branch, target_branch, SyncBoundary.TURN, **({"push": False} if not push else {})
+    )
     if result.status == "blocked":
         reason = format_conflict_block_reason(result, target_branch)
         context.log(f"[Review Loop] Target sync {label} blocked: {reason}.")
@@ -145,9 +157,29 @@ def sync_iteration_mergeability(
 
 
 def sync_after_resolver_turn(
-    context: FlowContext, resolved_target: ReviewTarget | None, target_branch: str, iteration: int
+    context: FlowContext,
+    resolved_target: ReviewTarget | None,
+    target_branch: str,
+    iteration: int,
+    *,
+    push: bool | None = None,
 ) -> tuple[ReviewTarget | None, str | None]:
-    return _apply_turn_sync(context, resolved_target, target_branch, f"after resolver iteration {iteration}")
+    branch = (resolved_target.head_branch if resolved_target else None) or context.execution_branch or ""
+    effective_push = (not ledger_commit._can_batch_branch_push(context, branch)) if push is None else push
+    return _apply_turn_sync(
+        context, resolved_target, target_branch, f"after resolver iteration {iteration}", push=effective_push
+    )
+
+
+def _flush_before_touch_set_widening(context: FlowContext, outcome: Any) -> str | None:
+    if not ledger_commit._approved_unpushed_heads(context):
+        return None
+    if collect_requests(getattr(outcome, "dispositions", ())) is None:
+        return None
+    branch = ledger_commit._ledger_branch(context)
+    if branch is None or context.skip_push:
+        return None
+    return ledger_commit._push_ledger_only_tip_error(context, branch)
 
 
 def finalize_resolver_turn(context: FlowContext, target: ReviewTarget, iteration: int, outcome: Any) -> Any:
@@ -162,5 +194,7 @@ def finalize_resolver_turn(context: FlowContext, target: ReviewTarget, iteration
     if sync_err:
         return dataclasses.replace(outcome, error=sync_err)
     if synced and synced.head_sha and synced.head_sha != outcome.head_sha:
-        return dataclasses.replace(outcome, head_sha=synced.head_sha, pushed=True)
+        outcome = dataclasses.replace(outcome, head_sha=synced.head_sha, pushed=True)
+    if flush_err := _flush_before_touch_set_widening(context, outcome):
+        return dataclasses.replace(outcome, pushed=False, dispositions=(), error=f"Resolver push failed: {flush_err}")
     return outcome

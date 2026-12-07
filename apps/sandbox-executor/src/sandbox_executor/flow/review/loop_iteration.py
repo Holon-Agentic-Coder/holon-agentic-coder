@@ -11,7 +11,7 @@ from sandbox_executor.flow.github.pr import check_pr_mergeability, create_or_upd
 from sandbox_executor.flow.review import (
     adjudication as review_adjudication,
 )
-from sandbox_executor.flow.review import carried_findings, delta_review, loop_state, records
+from sandbox_executor.flow.review import carried_findings, delta_review, ledger_commit, loop_state, records
 from sandbox_executor.flow.review.approval_fingerprint import approval_fingerprint_of
 from sandbox_executor.flow.review.approval_gates import IterationGates, record_iteration_gates
 from sandbox_executor.flow.review.carried_findings import CarriedPass, merge_findings
@@ -80,6 +80,17 @@ def _prepare_target_and_pr(rt: _LoopRuntime, state: _ReviewLoopState) -> dict[st
     return None
 
 
+def _sync_carried_target(rt: _LoopRuntime, target: Any, iteration: int) -> tuple[Any, str | None]:
+    was_batching = ledger_commit._is_review_push_batching(rt.context)
+    if was_batching:
+        setattr(rt.context, ledger_commit._BATCH_PUSH_ATTR, False)
+    try:
+        return sync_after_resolver_turn(rt.context, target, rt.target_branch, iteration)
+    finally:
+        if was_batching:
+            setattr(rt.context, ledger_commit._BATCH_PUSH_ATTR, True)
+
+
 def _run_carried_pre_pass(rt: _LoopRuntime, state: _ReviewLoopState) -> None:
     if not (
         state.carried_rows and rt.resolver_enabled and state.resolved_target is not None and not rt.effective_dry_run
@@ -90,7 +101,7 @@ def _run_carried_pre_pass(rt: _LoopRuntime, state: _ReviewLoopState) -> None:
     )
     deps = carried_findings._CarriedPrePassDeps(
         probe_ci=rt.ci_seams.probe_ci,
-        sync_target=lambda tgt: sync_after_resolver_turn(rt.context, tgt, rt.target_branch, carried_pass.iteration),
+        sync_target=lambda tgt: _sync_carried_target(rt, tgt, carried_pass.iteration),
         record_rejected=lambda it, out: _record_rejected_attempt(rt.context, rt.exec_file, rt.review_target, it, out),
     )
     pre = carried_findings._run_pre_iteration_carried_pass(

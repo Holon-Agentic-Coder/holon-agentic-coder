@@ -58,6 +58,19 @@ from sandbox_executor.ledger import generate_action_id, read_merged_rows, try_ap
 from sandbox_executor.module_budget_guard import with_module_budget_flag
 from sandbox_executor.plan_artifact_format import format_own_plan_artifacts
 from sandbox_executor.plan_paths import is_row_of_plan, plan_branch_of
+from sandbox_executor.quota_park import (
+    PARKED_QUOTA,
+    RECORD_TIME_FORMAT,
+    REVIEW_STAGE,
+    ExhaustedRunner,
+    QuotaStop,
+    build_record,
+    read_quota_stop,
+    rendered_quota_cause,
+)
+from sandbox_executor.quota_park import PAYLOAD_KEY as QUOTA_PARK_KEY
+from sandbox_executor.quota_step_down import PAYLOAD_KEY as STEP_DOWNS_KEY
+from sandbox_executor.quota_step_down import step_down_for_quota
 from sandbox_executor.redaction import redact_agent_secrets, redact_command
 from sandbox_executor.ref_names import INTENT_SUFFIX
 from sandbox_executor.resolver_result import RESOLVER_RESULT_MARKER, bounded_output_tail
@@ -68,7 +81,7 @@ from sandbox_executor.review_target import (
     is_pr_reference,
     resolve_review_target,
 )
-from sandbox_executor.turns import run_turn
+from sandbox_executor.turns import TurnResult, run_turn
 from sandbox_executor.worktree_head import ReattachStatus, head_guard, reattach_branch
 
 logger = logging.getLogger("holon.entrypoint.review_loop")
@@ -306,9 +319,42 @@ _USAGE_LIMIT = re.compile(r"session limit|usage limit|rate limit", re.IGNORECASE
 
 
 class ResolverTurnError(RuntimeError):
-    def __init__(self, message: str, output_tail: str = "") -> None:
+    def __init__(
+        self,
+        message: str,
+        output_tail: str = "",
+        *,
+        quota_stop: QuotaStop | None = None,
+        quota_cause: str | None = None,
+    ) -> None:
         super().__init__(message)
         self.output_tail = output_tail
+        self.quota_stop = quota_stop
+        self.quota_cause = quota_cause
+
+
+def _turn_result_of(outcome: Any, code: int) -> TurnResult:
+    if isinstance(outcome, TurnResult):
+        return outcome
+    return TurnResult(
+        returncode=code,
+        stdout=getattr(outcome, "stdout", "") or "",
+        stderr=getattr(outcome, "stderr", "") or "",
+        breach=None,
+    )
+
+
+def _classify_resolver_turn_failure(code: int, outcome: Any, output: str) -> tuple[str, QuotaStop | None, str | None]:
+    cause = rendered_quota_cause(_turn_result_of(outcome, code), datetime.now(UTC))
+    if cause:
+        label = f"exited with code {code} ({cause})"
+        stop = read_quota_stop(label) or QuotaStop()
+        if _USAGE_LIMIT.search(output):
+            label = f"{label}: usage limit reached"
+        return label, stop, cause
+    if _USAGE_LIMIT.search(output):
+        return f"exited with code {code} (quota): usage limit reached", QuotaStop(), "quota"
+    return f"exited with code {code}", None, None
 
 
 def _run_resolver_agent(
@@ -337,7 +383,13 @@ def _run_resolver_agent(
     if breach is not None:  # why: a timed-out turn decides nothing, even when the runner exits 0 on SIGTERM
         raise ResolverTurnError(f"Resolver agent timed out: {breach}", bounded_output_tail(output))
     if code != 0:
-        raise ResolverTurnError(f"Resolver agent {_turn_failure_label(code, output)}", bounded_output_tail(output))
+        label, quota_stop, quota_cause = _classify_resolver_turn_failure(code, outcome, output)
+        raise ResolverTurnError(
+            f"Resolver agent {label}",
+            bounded_output_tail(output),
+            quota_stop=quota_stop,
+            quota_cause=quota_cause,
+        )
     with contextlib.suppress(OSError, ValueError), open(dispositions_path, encoding="utf-8") as f:
         parsed = json.load(f)
         if isinstance(parsed, dict) and isinstance(parsed.get("dispositions"), list):
@@ -345,11 +397,6 @@ def _run_resolver_agent(
         if isinstance(parsed, list):
             return parsed
     raise ResolverTurnError("Resolver agent produced no usable output")
-
-
-def _turn_failure_label(code: int, output: str) -> str:
-    label = f"exited with code {code}"
-    return f"{label}: usage limit reached" if _USAGE_LIMIT.search(output) else label
 
 
 def _with_commit_callbacks[T](fn: Callable[..., T]) -> Callable[..., T]:
@@ -378,6 +425,21 @@ _commit_resolution = _with_commit_callbacks(_commit._commit_resolution)
 
 
 @dataclasses.dataclass(frozen=True)
+class _ResolverTurnAttempt:
+    raw_dispositions: list[dict[str, Any]]
+    error: str | None
+    output_tail: str
+    quota_stop: QuotaStop | None = None
+
+
+@dataclasses.dataclass
+class _ResolverStepDownTarget:
+    agent: str
+    model: str
+    log: Callable[[str], None] = _log_stderr
+
+
+@dataclasses.dataclass(frozen=True)
 class _ResolverRunOutcome:
     dispositions: tuple[FindingDisposition, ...]
     head_sha: str
@@ -385,6 +447,8 @@ class _ResolverRunOutcome:
     tests_ok: bool
     error: str | None
     output_tail: str
+    quota_park: dict[str, Any] | None = None
+    model_step_downs: tuple[dict[str, Any], ...] = ()
 
 
 def _execute_resolver_turn(
@@ -393,12 +457,13 @@ def _execute_resolver_turn(
     iteration: int,
     prompt: str,
     agent_model: tuple[str, str],
-) -> tuple[list[dict[str, Any]], str | None, str]:
+) -> _ResolverTurnAttempt:
     dispositions_path = os.path.join(repo_dir, ".holon", "review", f"iter-{iteration}", "dispositions.json")
     agent_name, model_name = agent_model
     label = f"resolver turn (iteration {iteration})"
     error: str | None = None
     output_tail = ""
+    quota_stop: QuotaStop | None = None
     raw_dispositions: list[dict[str, Any]] = []
     try:
         with head_guard(repo_dir, head_branch, label, _log_stderr, run=_run_git_cmd) as guard:
@@ -406,13 +471,45 @@ def _execute_resolver_turn(
     except Exception as exc:
         error = f"Resolver turn failed: {_bounded_error_context(str(exc))}"
         output_tail = getattr(exc, "output_tail", "")
+        quota_stop = getattr(exc, "quota_stop", None)
     finally:
         if os.path.exists(dispositions_path):
             with contextlib.suppress(OSError):
                 os.remove(dispositions_path)
     if error is None and guard.refused and guard.outcome:  # why: a commit off the branch would never be pushed
         error = f"Resolver turn moved HEAD off '{head_branch}': {guard.outcome.message}"
-    return raw_dispositions, error, output_tail
+    return _ResolverTurnAttempt(raw_dispositions, error, output_tail, quota_stop)
+
+
+def _run_resolver_with_step_down(
+    repo_dir: str,
+    head_branch: str,
+    iteration: int,
+    prompt: str,
+    target: _ResolverStepDownTarget,
+) -> tuple[_ResolverTurnAttempt, dict[str, Any] | None, list[dict[str, Any]]]:
+    step_downs: list[dict[str, Any]] = []
+    while True:
+        attempt = _execute_resolver_turn(repo_dir, head_branch, iteration, prompt, (target.agent, target.model))
+        if attempt.error is None or attempt.quota_stop is None:
+            return attempt, None, step_downs
+        exhausted = ExhaustedRunner(target.agent, target.model)
+        record = step_down_for_quota(target, exhausted, attempt.quota_stop)
+        if record is not None:
+            step_downs.append(record)
+            continue
+        park = build_record(
+            REVIEW_STAGE,
+            exhausted,
+            attempt.quota_stop,
+            datetime.now(UTC).strftime(RECORD_TIME_FORMAT),
+        )
+        resume = f"resume after {park['resume_after']}" if park["resume_after"] else "no reset time was named"
+        _log_stderr(
+            f"Stage {REVIEW_STAGE} {PARKED_QUOTA}: {park['exhausted_agent']} / {park['exhausted_model']} "
+            f"is out of quota; {resume}."
+        )
+        return attempt, park, step_downs
 
 
 def _build_resolver_outcome(
@@ -426,7 +523,7 @@ def _build_resolver_outcome(
     rejected = (
         load_rejected_attempt(repo_dir, args.iteration) if findings and not result.tests_ok and result.lint_ok else None
     )
-    return {
+    payload: dict[str, Any] = {
         RESOLVER_RESULT_MARKER: True,
         "target": args.target,
         "head_branch": head_branch,
@@ -443,6 +540,11 @@ def _build_resolver_outcome(
         "failed_tests": list(rejected.failed_tests) if rejected else [],
         "test_summary": rejected.summary if rejected else None,
     }
+    if result.quota_park is not None:
+        payload[QUOTA_PARK_KEY] = result.quota_park
+    if result.model_step_downs:
+        payload[STEP_DOWNS_KEY] = list(result.model_step_downs)
+    return payload
 
 
 def _run_resolver_mode(
@@ -463,13 +565,17 @@ def _run_resolver_mode(
     raw_dispositions: list[dict[str, Any]] = []
     error: str | None = None
     output_tail = ""
+    quota_park: dict[str, Any] | None = None
+    step_downs: list[dict[str, Any]] = []
     if findings and not args.dry_run:
         prompt = _build_resolver_prompt(
             repo_dir, head_branch, args.iteration, findings, dispositions_path, touch_set=touch_set
         ) + previous_failure_section(repo_dir, pre_resolver_head)
-        raw_dispositions, error, output_tail = _execute_resolver_turn(
-            repo_dir, head_branch, args.iteration, prompt, (agent_name, model_name)
+        target = _ResolverStepDownTarget(agent=agent_name, model=model_name, log=_log_stderr)
+        attempt, quota_park, step_downs = _run_resolver_with_step_down(
+            repo_dir, head_branch, args.iteration, prompt, target
         )
+        raw_dispositions, error, output_tail = attempt.raw_dispositions, attempt.error, attempt.output_tail
 
     dispositions = deserialize_finding_dispositions(raw_dispositions, findings, action_ids)
     head_sha, lint_ok, tests_ok = pre_resolver_head, False, False
@@ -488,7 +594,16 @@ def _run_resolver_mode(
         # why: whatever escapes verification or commit, the host still gets a result with the error preserved
         error = f"Resolver verification or commit failed: {_bounded_error_context(str(exc))}"
 
-    result = _ResolverRunOutcome(dispositions, head_sha, lint_ok, tests_ok, error, output_tail)
+    result = _ResolverRunOutcome(
+        dispositions,
+        head_sha,
+        lint_ok,
+        tests_ok,
+        error,
+        output_tail,
+        quota_park=quota_park,
+        model_step_downs=tuple(step_downs),
+    )
     outcome = _build_resolver_outcome(args, head_branch, repo_dir, findings, result)
     _write_json_result_file(args.result_file, outcome)
     if args.json:

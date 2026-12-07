@@ -90,7 +90,9 @@ def _run_carried_pre_pass(rt: _LoopRuntime, state: _ReviewLoopState) -> None:
     )
     deps = carried_findings._CarriedPrePassDeps(
         probe_ci=rt.ci_seams.probe_ci,
-        sync_target=lambda tgt: sync_after_resolver_turn(rt.context, tgt, rt.target_branch, carried_pass.iteration),
+        sync_target=lambda tgt: sync_after_resolver_turn(
+            rt.context, tgt, rt.target_branch, carried_pass.iteration, push=True
+        ),
         record_rejected=lambda it, out: _record_rejected_attempt(rt.context, rt.exec_file, rt.review_target, it, out),
     )
     pre = carried_findings._run_pre_iteration_carried_pass(

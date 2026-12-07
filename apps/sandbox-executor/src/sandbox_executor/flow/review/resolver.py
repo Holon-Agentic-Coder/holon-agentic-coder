@@ -12,9 +12,11 @@ from datetime import UTC, datetime
 from typing import Any
 
 from sandbox_executor.agent_defaults import FALLBACK_AGENT
+from sandbox_executor.flow import host_remote
 from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.dispatch import _dispatch_role
 from sandbox_executor.flow.host_remote import push_commit, remote_error
+from sandbox_executor.flow.review import ledger_commit
 from sandbox_executor.flow.review.adjudication import (
     _lookup_introducing_action_id as _lookup_introducing_action_id,
 )
@@ -56,6 +58,17 @@ def _resolver_touch_set_refusal(context: FlowContext, base_sha: str, head_sha: s
     return _resolver_commit_touch_set_refusal(context, base_sha, head_sha)
 
 
+def _can_defer_resolver_push(context: FlowContext, target: ReviewTarget, head_sha: str) -> bool:
+    if not ledger_commit._is_review_push_batching(context) or not target.head_branch:
+        return False
+    if host_remote._push_input_error(head_sha, target.head_branch, host_remote.DEFAULT_REMOTE):
+        return False
+    repo = context.target_worktree
+    if ledger_commit._verified_rev(repo, f"refs/heads/{target.head_branch}") != head_sha:
+        return False
+    return not target.head_sha or ledger_commit._is_ancestor(repo, target.head_sha, head_sha)
+
+
 def _push_resolver_head(
     context: FlowContext, target: ReviewTarget, head_sha: str, container_error: str | None, hook: PushHook | None = None
 ) -> tuple[bool, str | None]:
@@ -67,9 +80,14 @@ def _push_resolver_head(
     if context.skip_push or not target.head_branch:
         return False, None
     refusal = budget_push_refusal(context.target_worktree, target.head_sha, head_sha, context.intent_data)
-    if hook and not refusal:
+    if refusal:
+        return False, f"Resolver push failed: {refusal}"
+    if hook:
         hook(target.head_sha)
-    error = refusal or remote_error(push_commit, context.target_worktree, head_sha, target.head_branch)
+    if _can_defer_resolver_push(context, target, head_sha):
+        ledger_commit._record_approved_unpushed_head(context, head_sha)
+        return True, None
+    error = remote_error(push_commit, context.target_worktree, head_sha, target.head_branch)
     return error is None, None if error is None else f"Resolver push failed: {error}"
 
 

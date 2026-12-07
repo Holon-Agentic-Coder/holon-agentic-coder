@@ -96,20 +96,8 @@ def _historical_plans_refusal(files: list[str], run: RunCommand, branch: str | N
     return historical_plan_refusal(files, active_branch)
 
 
-def run_markdown_gate(
-    repo_dir: str, run: RunCommand, pathspec: list[str], *, branch: str | None = None
-) -> MarkdownGateOutcome:
-    listing_error: str | None = None
-    try:
-        files = changed_markdown_files(repo_dir, run, pathspec)
-    except RuntimeError as exc:
-        files, listing_error = [], str(exc)
-    if not files:
-        return MarkdownGateOutcome(error=listing_error)
+def _format_markdown_files(repo_dir: str, run: RunCommand, files: list[str]) -> MarkdownGateOutcome:
     checked = tuple(files)
-    refusal = _historical_plans_refusal(files, run, branch)
-    if refusal is not None:
-        return MarkdownGateOutcome(checked=checked, error=refusal)
     prettier_cmd = _prettier_command(repo_dir)
     check = run([*prettier_cmd, "--check", "--", *files])
     if check.returncode == 0:
@@ -124,3 +112,19 @@ def run_markdown_gate(
     if recheck.returncode != 0:
         return MarkdownGateOutcome(checked=checked, error=_failure("check", recheck, files))
     return MarkdownGateOutcome(checked=checked, formatted=tuple(failing))
+
+
+def run_markdown_gate(
+    repo_dir: str, run: RunCommand, pathspec: list[str], *, branch: str | None = None
+) -> MarkdownGateOutcome:
+    listing_error: str | None = None
+    try:
+        files = changed_markdown_files(repo_dir, run, pathspec)
+    except RuntimeError as exc:
+        files, listing_error = [], str(exc)
+    if not files:
+        return MarkdownGateOutcome(error=listing_error)
+    refusal = _historical_plans_refusal(files, run, branch)
+    if refusal is not None:
+        return MarkdownGateOutcome(checked=tuple(files), error=refusal)
+    return _format_markdown_files(repo_dir, run, files)

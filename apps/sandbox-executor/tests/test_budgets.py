@@ -405,3 +405,24 @@ def test_stall_breach_describe_names_stall_budget_and_env_var():
     stage_msg = BudgetBreach("plan", "stage", 2100, 2101).describe()
     assert ENV_TURN_STALL not in turn_msg
     assert ENV_TURN_STALL not in stage_msg
+
+
+@pytest.mark.parametrize("agent_id", ["antigravity", "antigravity-agent", "codex", "  AntiGravity-Agent  "])
+def test_load_budgets_scales_default_stall_for_long_thinking_agent_id(agent_id):
+    assert load_budgets({"HOLON_AGENT_ID": agent_id}).turn.stall_seconds == 300.0
+
+
+@pytest.mark.parametrize("agent_id", ["claude", "pi", ""])
+def test_load_budgets_keeps_base_stall_for_non_long_thinking_agent_id(agent_id):
+    assert load_budgets({"HOLON_AGENT_ID": agent_id}).turn.stall_seconds == 90.0
+
+
+@pytest.mark.parametrize(("raw", "expected"), [("45", 45.0), ("0", 0.0), ("900", 900.0)])
+def test_explicit_stall_override_wins_for_long_thinking_agent_id(raw, expected):
+    budgets = load_budgets({"HOLON_AGENT_ID": "antigravity", ENV_TURN_STALL: raw})
+    assert budgets.turn.stall_seconds == expected
+
+
+def test_turn_timeout_clamps_scaled_stall_for_long_thinking_agent_id():
+    budgets = load_budgets({"HOLON_AGENT_ID": "antigravity", ENV_TURN_TIMEOUT: "150"})
+    assert budgets.turn.stall_seconds == 150.0

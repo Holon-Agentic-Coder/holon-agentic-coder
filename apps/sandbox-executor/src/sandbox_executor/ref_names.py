@@ -191,17 +191,12 @@ def truncate_derived_slug(slug: str, limit: int = MAX_SLUG_LENGTH) -> str:
     return cut[:limit].rstrip("-") or slug[:limit]
 
 
-def _sanitise_slug(text: str) -> str:
-    return re.sub(r"[^a-zA-Z0-9]+", "-", text).strip("-").lower()
-
-
 def root_intent_slug(intent_data: dict[str, Any], derive_from: str) -> str:
     supplied = str(intent_data.get("slug") or "").strip()
-    if not supplied:
-        return truncate_derived_slug(_sanitise_slug(derive_from))
-    if not intent_data.get("branch"):
+    if supplied and not intent_data.get("branch"):
         validate_supplied_slug(supplied)
-    return _sanitise_slug(supplied)
+    sanitised = re.sub(r"[^a-zA-Z0-9]+", "-", supplied or derive_from).strip("-").lower()
+    return sanitised if supplied else truncate_derived_slug(sanitised)
 
 
 def is_over_limit_rejection(output: str) -> bool:

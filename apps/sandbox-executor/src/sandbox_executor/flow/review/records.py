@@ -4,7 +4,7 @@ import os
 import time
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, TypedDict, Unpack
 
 from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.git import EMPTY_DIFF_FAILURE_REASON
@@ -155,14 +155,22 @@ def _review_row(  # noqa: PLR0913
     return row
 
 
+class _ReviewerRowOptions(TypedDict, total=False):
+    finding_action_ids: dict[str, str] | None
+    exec_file: str | None
+
+
 def _record_reviewer_rows(
     context: FlowContext,
     review_target: str,
     iteration: int,
     results: list[ReviewerResult],
-    finding_action_ids: dict[str, str] | None = None,
+    **options: Unpack[_ReviewerRowOptions],
 ) -> None:
-    exec_file = os.path.join(context.target_worktree, "holon-knowledge", "ledger", "executions.jsonl")
+    finding_action_ids = options.get("finding_action_ids")
+    exec_file = options.get("exec_file") or os.path.join(
+        context.target_worktree, "holon-knowledge", "ledger", "executions.jsonl"
+    )
     for result in results:
         summary = _reviewer_summary(result)
         clean = summary["verdict"] == str(ReviewerVerdict.APPROVED) and not result.counts.total and not result.findings
@@ -261,3 +269,55 @@ def render_reviewer_summary_line(result: ReviewerResult | Mapping[str, Any]) -> 
         f"{head}: {data.get('verdict')} (critical {counts.get('critical', 0)}, "
         f"important {counts.get('important', 0)}, nit {counts.get('nit', 0)})"
     )
+
+
+def _sequence_values(value: Any) -> Sequence[Any]:
+    if isinstance(value, Sequence) and not isinstance(value, str):
+        return value
+    return ()
+
+
+def _review_row_dedup_keys(row: Mapping[str, Any]) -> list[tuple[Any, str, Any, Any, Any]]:
+    if row.get("entry_type") != "action" or row.get("action_origin") != "pr_review":
+        return []
+    labels = _sequence_values(row.get("labels"))
+    reviewer_index = row.get("review_reviewer_index")
+    action_id = str(row.get("action_id") or "")
+    kinds: list[str] = []
+    if "reviewer" in labels and reviewer_index is not None:
+        kinds.append("reviewer")
+    if "finding" in labels or action_id.startswith("ACT-FIND"):
+        kinds.append("finding")
+    if not kinds:
+        return []
+    finding_ids = _sequence_values(row.get("review_finding_ids")) or (None,)
+    target = row.get("target")
+    iteration = row.get("review_iteration")
+    return [(target, kind, iteration, reviewer_index, finding_id) for kind in kinds for finding_id in finding_ids]
+
+
+def find_duplicate_review_rows(
+    rows: Sequence[Mapping[str, Any]],
+    *,
+    review_target: str | None = None,
+) -> list[dict[str, Any]]:
+    seen: dict[tuple[Any, str, Any, Any, Any], list[str]] = {}
+    for row in rows:
+        if review_target is not None and row.get("target") != review_target:
+            continue
+        action_id = str(row.get("action_id") or "")
+        for key in _review_row_dedup_keys(row):
+            seen.setdefault(key, []).append(action_id)
+    return [
+        {
+            "kind": kind,
+            "target": target,
+            "review_iteration": iteration,
+            "review_reviewer_index": reviewer_index,
+            "finding_id": finding_id,
+            "count": len(action_ids),
+            "action_ids": action_ids,
+        }
+        for (target, kind, iteration, reviewer_index, finding_id), action_ids in seen.items()
+        if len(action_ids) > 1
+    ]

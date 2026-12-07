@@ -7,6 +7,7 @@ from typing import Any
 
 import pytest
 from sandbox_executor.base_ci_gate import (
+    BASE_CI_PENDING_ENV,
     BASE_CI_POLL_SECONDS,
     BASE_CI_WAIT_SECONDS,
     BaseCiSeams,
@@ -17,12 +18,14 @@ from sandbox_executor.base_ci_gate import (
     child_repairs_base,
     guard_stage_runner,
     is_github_origin,
+    pending_wait_seconds,
 )
-from sandbox_executor.flow.context import FlowContext
+from sandbox_executor.flow.context import FlowContext, FlowStage, StageResult, StageStatus
 from sandbox_executor.flow.github import ci_head_checks
 
 GITHUB_ORIGIN = "https://github.com/holon-test/example.git"
 HEAD = "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"
+STARTING_HEAD = "11223344556677889900aabbccddeeff11223344"
 PLAN_BRANCH = "I-1-parent/P-2-CLA/_"
 
 
@@ -34,6 +37,14 @@ GREEN_CHECKS = [_check("hygiene"), _check("unit")]
 FAILED_CHECKS = [_check("hygiene"), _check("unit", conclusion="failure")]
 CANCELLED_CHECKS = [_check("unit", conclusion="cancelled")]
 PENDING_CHECKS = [_check("hygiene"), _check("unit", status="in_progress", conclusion="")]
+FAILED_AND_PENDING_CHECKS = [
+    _check("hygiene", conclusion="failure"),
+    _check("macos", status="in_progress", conclusion=""),
+]
+CANCELLED_AND_PENDING_CHECKS = [
+    _check("hygiene", conclusion="cancelled"),
+    _check("macos", status="in_progress", conclusion=""),
+]
 
 
 @dataclass
@@ -42,6 +53,8 @@ class FakeBase:
     origin: str | None = GITHUB_ORIGIN
     fetch_ok: bool = True
     sha: str | None = HEAD
+    starting_sha: str | None = None
+    answers_by_sha: dict[str, list[list[dict[str, Any]] | None]] = field(default_factory=dict)
     now: float = 0.0
     sleeps: list[float] = field(default_factory=list)
     fetched: list[str] = field(default_factory=list)
@@ -49,7 +62,8 @@ class FakeBase:
 
     def probe(self, sha: str) -> list[dict[str, Any]] | None:
         self.probed.append(sha)
-        return self.answers.pop(0) if len(self.answers) > 1 else self.answers[0]
+        queue = self.answers_by_sha.get(sha, self.answers)
+        return queue.pop(0) if len(queue) > 1 else queue[0]
 
     def fetch(self, _repo_dir: str, branch: str) -> bool:
         self.fetched.append(branch)
@@ -67,6 +81,7 @@ class FakeBase:
             probe=self.probe,
             clock=lambda: self.now,
             sleep=self.sleep,
+            starting_base_sha=lambda _repo_dir, _branch: self.starting_sha,
         )
 
 
@@ -77,6 +92,11 @@ def _context(tmp_path: Path, dry_run: bool = False, **intent: Any) -> FlowContex
 def _gate(tmp_path: Path, base: FakeBase, dry_run: bool = False, **intent: Any) -> tuple[BaseCiVerdict, list[str]]:
     context = _context(tmp_path, dry_run, **intent)
     return check_base_ci(context, ci_head_checks, base.seams()), context.logs
+
+
+@pytest.fixture(autouse=True)
+def _clear_pending_budget_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv(BASE_CI_PENDING_ENV, raising=False)
 
 
 @pytest.mark.parametrize(
@@ -161,9 +181,10 @@ def test_pending_that_turns_green_proceeds_after_the_polls(tmp_path: Path) -> No
 def test_pending_past_the_deadline_refuses_naming_the_pending_checks(tmp_path: Path) -> None:
     base = FakeBase([PENDING_CHECKS])
     verdict, logs = _gate(tmp_path, base)
+    assert BASE_CI_WAIT_SECONDS >= 1200
     assert (verdict.verdict, verdict.proceed, verdict.pending_checks) == ("pending", False, ("unit",))
     assert sum(base.sleeps) == BASE_CI_WAIT_SECONDS
-    assert "base main a1b2c3d is pending after 600 s: unit" in logs[0]
+    assert f"base main a1b2c3d is pending after {BASE_CI_WAIT_SECONDS} s: unit" in logs[0]
 
 
 def test_pending_past_the_deadline_proceeds_for_the_repair_intent(tmp_path: Path) -> None:
@@ -345,3 +366,162 @@ def test_check_branch_base_ci_gates_explicit_branch_without_mutating_context(
     )
     assert base.fetched == [PLAN_BRANCH]
     assert context.intent_data == original_intent
+
+
+def test_default_pending_budget_waits_past_600_seconds_until_green(tmp_path: Path) -> None:
+    polls_to_900s = 900 // BASE_CI_POLL_SECONDS
+    base = FakeBase([PENDING_CHECKS] * polls_to_900s + [GREEN_CHECKS])
+    verdict, _logs = _gate(tmp_path, base)
+    assert (verdict.verdict, verdict.proceed) == ("green", True)
+    assert sum(base.sleeps) == 900
+
+
+@pytest.mark.parametrize("configured", [180, 1500])
+def test_pending_budget_env_overrides_wait_ceiling_and_log(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, configured: int
+) -> None:
+    monkeypatch.setenv(BASE_CI_PENDING_ENV, str(configured))
+    base = FakeBase([PENDING_CHECKS])
+    verdict, logs = _gate(tmp_path, base)
+    assert (verdict.verdict, verdict.proceed, verdict.wait_seconds) == ("pending", False, configured)
+    assert sum(base.sleeps) == configured
+    assert f"base main a1b2c3d is pending after {configured} s: unit" in logs[0]
+
+
+@pytest.mark.parametrize("raw", ["", "0", "-30", "abc"])
+def test_invalid_pending_budget_env_falls_back_to_default(monkeypatch: pytest.MonkeyPatch, raw: str) -> None:
+    monkeypatch.setenv(BASE_CI_PENDING_ENV, raw)
+    assert pending_wait_seconds() == BASE_CI_WAIT_SECONDS
+
+
+def test_failed_check_alongside_pending_refuses_immediately_without_sleeping(tmp_path: Path) -> None:
+    base = FakeBase([FAILED_AND_PENDING_CHECKS])
+    verdict, _logs = _gate(tmp_path, base)
+    assert (verdict.verdict, verdict.proceed, verdict.failing_checks) == ("failed", False, ("hygiene",))
+    assert base.sleeps == []
+
+
+def test_cancelled_check_alongside_pending_refuses_immediately_without_sleeping(tmp_path: Path) -> None:
+    base = FakeBase([CANCELLED_AND_PENDING_CHECKS])
+    verdict, _logs = _gate(tmp_path, base)
+    assert (verdict.verdict, verdict.proceed, verdict.failing_checks) == ("cancelled", False, ("hygiene",))
+    assert base.sleeps == []
+
+
+@pytest.mark.parametrize(
+    ("next_checks", "expected_verdict"),
+    [(FAILED_AND_PENDING_CHECKS, "failed"), (CANCELLED_AND_PENDING_CHECKS, "cancelled")],
+)
+def test_pending_transitioning_to_failed_or_cancelled_stops_polling_immediately(
+    tmp_path: Path,
+    next_checks: list[dict[str, Any]],
+    expected_verdict: str,
+) -> None:
+    base = FakeBase([PENDING_CHECKS, next_checks])
+    verdict, _logs = _gate(tmp_path, base)
+    assert (verdict.verdict, verdict.proceed) == (expected_verdict, False)
+    assert base.sleeps == [BASE_CI_POLL_SECONDS]
+
+
+def _planned_context(tmp_path: Path, *, via: str) -> FlowContext:
+    context = _context(tmp_path)
+    if via == "plan_branch":
+        context.plan_branch = PLAN_BRANCH
+    else:
+        context.stage_results["plan"] = StageResult(stage=FlowStage.PLAN, status=StageStatus.SUCCESS)
+    return context
+
+
+@pytest.mark.parametrize("via", ["plan_branch", "stage_results"])
+def test_already_planned_flow_proceeds_when_starting_base_is_green_and_newer_main_is_pending(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, via: str
+) -> None:
+    monkeypatch.setenv(BASE_CI_PENDING_ENV, "60")
+    context = _planned_context(tmp_path, via=via)
+    base = FakeBase(
+        [PENDING_CHECKS],
+        starting_sha=STARTING_HEAD,
+        answers_by_sha={HEAD: [PENDING_CHECKS], STARTING_HEAD: [GREEN_CHECKS]},
+    )
+    verdict = check_base_ci(context, ci_head_checks, base.seams())
+    assert (verdict.verdict, verdict.proceed, verdict.starting_base_sha) == ("pending", True, STARTING_HEAD)
+    assert sum(base.sleeps) == 60
+    assert "proceeding because starting base 1122334 is green" in context.logs[0]
+
+
+@pytest.mark.parametrize(
+    ("head_checks", "starting_sha", "starting_checks"),
+    [
+        (FAILED_AND_PENDING_CHECKS, STARTING_HEAD, GREEN_CHECKS),
+        (CANCELLED_AND_PENDING_CHECKS, STARTING_HEAD, GREEN_CHECKS),
+        (PENDING_CHECKS, HEAD, GREEN_CHECKS),
+        (PENDING_CHECKS, STARTING_HEAD, FAILED_CHECKS),
+        (PENDING_CHECKS, STARTING_HEAD, CANCELLED_CHECKS),
+        (PENDING_CHECKS, STARTING_HEAD, PENDING_CHECKS),
+        (PENDING_CHECKS, STARTING_HEAD, []),
+        (PENDING_CHECKS, STARTING_HEAD, None),
+        (PENDING_CHECKS, None, GREEN_CHECKS),
+    ],
+    ids=[
+        "head-failed",
+        "head-cancelled",
+        "same-sha",
+        "starting-failed",
+        "starting-cancelled",
+        "starting-pending",
+        "starting-empty",
+        "starting-none-probe",
+        "starting-sha-none",
+    ],
+)
+def test_already_planned_flow_refuses_fail_closed_when_grace_invariants_do_not_hold(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    head_checks: list[dict[str, Any]],
+    starting_sha: str | None,
+    starting_checks: list[dict[str, Any]] | None,
+) -> None:
+    monkeypatch.setenv(BASE_CI_PENDING_ENV, "60")
+    context = _planned_context(tmp_path, via="plan_branch")
+    answers_by_sha: dict[str, list[list[dict[str, Any]] | None]] = {HEAD: [head_checks]}
+    if starting_sha and starting_sha != HEAD:
+        answers_by_sha[starting_sha] = [starting_checks]
+    base = FakeBase([head_checks], starting_sha=starting_sha, answers_by_sha=answers_by_sha)
+    verdict = check_base_ci(context, ci_head_checks, base.seams())
+    assert verdict.proceed is False
+    assert verdict.starting_base_sha is None
+
+
+def test_unplanned_flow_refuses_pending_main_even_when_starting_base_is_green(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(BASE_CI_PENDING_ENV, "60")
+    base = FakeBase(
+        [PENDING_CHECKS],
+        starting_sha=STARTING_HEAD,
+        answers_by_sha={HEAD: [PENDING_CHECKS], STARTING_HEAD: [GREEN_CHECKS]},
+    )
+    verdict, logs = _gate(tmp_path, base)
+    assert (verdict.verdict, verdict.proceed, verdict.starting_base_sha) == ("pending", False, None)
+    assert "refusing" in logs[0]
+
+
+def test_record_keeps_strictly_six_keys_with_wait_seconds_and_starting_base_sha() -> None:
+    verdict = BaseCiVerdict(
+        branch="main",
+        head_sha=HEAD,
+        verdict="pending",
+        pending_checks=("unit",),
+        repairs_base=False,
+        proceed=True,
+        wait_seconds=1500,
+        starting_base_sha=STARTING_HEAD,
+    )
+    assert verdict.as_record() == {
+        "branch": "main",
+        "head_sha": HEAD,
+        "verdict": "pending",
+        "failing_checks": [],
+        "pending_checks": ["unit"],
+        "repairs_base": False,
+    }

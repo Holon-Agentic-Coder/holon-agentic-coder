@@ -64,13 +64,9 @@ run_measurement: Callable[[str], TestMeasurement] = _measure_with_short_summary
 FailureLoopFactory = Callable[[], "TestFailureLoop | None"]
 
 
-def _output_of(measurement: TestMeasurement) -> str:
-    return getattr(measurement, "full_output", "") or measurement.output_excerpt
-
-
 def _measured_with_output(repo_dir: str) -> tuple[TestMeasurement, str]:
     measurement = run_measurement(repo_dir)
-    return measurement, _output_of(measurement)
+    return measurement, getattr(measurement, "full_output", "") or measurement.output_excerpt
 
 
 def _git_head(repo_dir: str) -> str:
@@ -126,7 +122,9 @@ class _ReviewLocalTests:
 
     def _diagnosed(self, head: str, loop: TestFailureLoop, measurement: TestMeasurement) -> TestMeasurement:
         try:
-            self.loop_outcomes[head] = loop.run(measurement, _output_of(measurement))
+            self.loop_outcomes[head] = loop.run(
+                measurement, getattr(measurement, "full_output", "") or measurement.output_excerpt
+            )
         except Exception:
             # why: a broken diagnosis must not end the review; the failed measurement still feeds the CI finding.
             logger.exception("Stage 4 test failure loop failed for %s", head[:7])

@@ -268,6 +268,26 @@ def _stamp_clean_tree_applied(
     return stamped
 
 
+def _finish_clean_carried_pass(
+    run: CarriedPass,
+    outcome: ResolverOutcome,
+    remaining: list[FindingRow],
+    pending: tuple[FindingDisposition, ...],
+    deps: _CarriedPrePassDeps,
+) -> _CarriedPrePassResult:
+    if (
+        remaining
+        and all(row.id.startswith("FIND-CI-") for row in remaining)
+        and deps.probe_ci is not None
+        and _ci_status_is_green(deps.probe_ci())
+    ):
+        return _clear_stale_ci_result(run, remaining, "after resolver pass", outcome, pending)
+    pending = _stamp_clean_tree_applied(run, outcome, pending, deps)
+    run.context.review_state.pop(_BLOCKED_ON_KEY, None)
+    updated_sha, head_changed = _resolved_head(outcome, run.target.head_sha)
+    return _CarriedPrePassResult(outcome, remaining, pending, updated_sha, head_changed, None, None)
+
+
 def _run_pre_iteration_carried_pass(
     carried: Sequence[FindingRow],
     action_ids: Mapping[str, str],
@@ -290,17 +310,7 @@ def _run_pre_iteration_carried_pass(
     delta_review.record_addressed_findings(run.context, carried)
     outcome, remaining, pending = resolve_carried_first(carried, action_ids, run)
     if outcome.error is None:
-        if (
-            remaining
-            and all(row.id.startswith("FIND-CI-") for row in remaining)
-            and deps.probe_ci is not None
-            and _ci_status_is_green(deps.probe_ci())
-        ):
-            return _clear_stale_ci_result(run, remaining, "after resolver pass", outcome, pending)
-        pending = _stamp_clean_tree_applied(run, outcome, pending, deps)
-        run.context.review_state.pop(_BLOCKED_ON_KEY, None)
-        updated_sha, head_changed = _resolved_head(outcome, run.target.head_sha)
-        return _CarriedPrePassResult(outcome, remaining, pending, updated_sha, head_changed, None, None)
+        return _finish_clean_carried_pass(run, outcome, remaining, pending, deps)
     if outcome.error and "nothing to commit" in outcome.error.lower():
         return _handle_clean_tree_outcome(carried, run, outcome, deps)
     if deps.record_rejected is not None:

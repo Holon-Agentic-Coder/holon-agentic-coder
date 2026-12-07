@@ -148,10 +148,6 @@ def _is_generated(path: str) -> bool:
     return any(fnmatch.fnmatchcase(name, pattern) for pattern in GENERATED_PATTERNS)
 
 
-def _parent(path: str) -> str:
-    return posixpath.dirname(path) or "."
-
-
 def _within_cap(sections: list[_DiffSection]) -> tuple[list[_DiffSection], list[_DiffSection]]:
     inlined: list[_DiffSection] = []
     omitted: list[_DiffSection] = []
@@ -169,7 +165,7 @@ def _within_cap(sections: list[_DiffSection]) -> tuple[list[_DiffSection], list[
 def _grouped_lines(sections: list[_DiffSection], label: str, *, sample: bool) -> list[str]:
     groups: dict[str, list[str]] = {}
     for section in sections:
-        groups.setdefault(_parent(section.path), []).append(section.path)
+        groups.setdefault(posixpath.dirname(section.path) or ".", []).append(section.path)
     lines = []
     for directory, paths in sorted(groups.items()):
         samples = f"; sample: {', '.join(paths[:SUMMARY_SAMPLE_SIZE])}" if sample else ""
@@ -192,12 +188,14 @@ def _summary_block(bulk: list[_DiffSection], generated: list[_DiffSection], omit
 
 
 def _partition_bulk_deletions(sections: list[_DiffSection]) -> tuple[list[_DiffSection], list[_DiffSection]]:
-    deletions = Counter(_parent(section.path) for section in sections if section.deleted)
+    deletions = Counter(posixpath.dirname(section.path) or "." for section in sections if section.deleted)
     bulk_dirs = {directory for directory, count in deletions.items() if count >= BULK_DELETION_MIN_FILES}
     bulk: list[_DiffSection] = []
     ordinary: list[_DiffSection] = []
     for section in sections:
-        (bulk if section.deleted and _parent(section.path) in bulk_dirs else ordinary).append(section)
+        (bulk if section.deleted and (posixpath.dirname(section.path) or ".") in bulk_dirs else ordinary).append(
+            section
+        )
     return bulk, ordinary
 
 

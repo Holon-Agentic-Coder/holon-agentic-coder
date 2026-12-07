@@ -7,10 +7,10 @@ import time
 from typing import Any
 
 from sandbox_executor.budgets import StageTimer
+from sandbox_executor.flow.github.adapter import parse_gh_json
+from sandbox_executor.flow.github.forge import GitForge
 from sandbox_executor.flow.github.pr import check_pr_mergeability, create_or_update_pr, format_review_git_trailers
-from sandbox_executor.flow.review import (
-    adjudication as review_adjudication,
-)
+from sandbox_executor.flow.review import adjudication as review_adjudication
 from sandbox_executor.flow.review import carried_findings, delta_review, ledger_commit, loop_state, records
 from sandbox_executor.flow.review.approval_fingerprint import approval_fingerprint_of
 from sandbox_executor.flow.review.approval_gates import IterationGates, record_iteration_gates
@@ -42,6 +42,32 @@ from sandbox_executor.review_report import collect_review_data
 from sandbox_executor.review_target import classify_review_diff
 
 logger = logging.getLogger(__name__)
+
+
+def _is_merged_pr_payload(data: Any) -> bool:
+    state = str(data.get("state") or "").upper() if isinstance(data, dict) else ""
+    return state == "MERGED" or (state == "CLOSED" and bool(data.get("mergedAt") or data.get("mergeCommit")))
+
+
+def _probe_closed_merge(github: GitForge, branch: str, pr_number: int | None) -> tuple[bool, int | None]:
+    try:
+        proc = github.gh(["pr", "view", branch, "--json", "number,state,mergedAt,mergeCommit"])
+    except (AssertionError, OSError, ValueError):
+        return False, None
+    extra = parse_gh_json(proc.stdout) if proc.returncode == 0 else None
+    return (True, extra.get("number") or pr_number) if _is_merged_pr_payload(extra) else (False, None)
+
+
+def _mergeability_is_merged(rt: _LoopRuntime, mergeability: dict[str, Any]) -> tuple[bool, int | None]:
+    if rt.effective_dry_run:
+        return False, None
+    pr_state = str(mergeability.get("pr_state") or "").upper()
+    pr_number = mergeability.get("pr_number")
+    if pr_state == "MERGED":
+        return True, pr_number
+    if pr_state == "CLOSED" and rt.github.available:
+        return _probe_closed_merge(rt.github, rt.review_target, pr_number)
+    return False, None
 
 
 def _prepare_target_and_pr(rt: _LoopRuntime, state: _ReviewLoopState) -> dict[str, Any] | None:
@@ -120,7 +146,7 @@ def _run_carried_pre_pass(rt: _LoopRuntime, state: _ReviewLoopState) -> None:
 
 def _sync_and_review_iteration(
     rt: _LoopRuntime, state: _ReviewLoopState
-) -> tuple[review_adjudication.Adjudication, bool]:
+) -> tuple[review_adjudication.Adjudication | None, bool, tuple[bool, int | None]]:
     mp = functools.partial(
         check_pr_mergeability, rt.repo_dir, rt.review_target, rt.target_branch, rt.proxy_env, github=rt.github
     )
@@ -128,6 +154,9 @@ def _sync_and_review_iteration(
         rt.context, state.resolved_target, rt.target_branch, state.iteration, mp
     )
     loop_state._apply_mergeability(state, resolved_target, mergeability, is_dirty, sync_err)
+    merged_info = _mergeability_is_merged(rt, mergeability)
+    if merged_info[0]:
+        return None, False, merged_info
     if state.mergeability_note:
         rt.context.log(f"[Review Loop] {state.mergeability_note}")
     state.reviewers, state.ensemble_verdict, container_verdict = [], None, None
@@ -160,7 +189,7 @@ def _sync_and_review_iteration(
         or bool(collect_review_data(state.reviewers).findings)
         or bool(state.blockers)
     )
-    return adjudication, reviewer_objected
+    return adjudication, reviewer_objected, (False, None)
 
 
 def _inspect_ci_and_record_gates(
@@ -270,7 +299,7 @@ def _record_iteration_ledger(
     return iteration_breached
 
 
-def _run_iteration_loop(rt: _LoopRuntime, state: _ReviewLoopState) -> None:
+def _run_iteration_loop(rt: _LoopRuntime, state: _ReviewLoopState) -> tuple[int, int, int | None] | None:
     if state.pr_refusal_error:
         rt.context.log("[Review Loop] Halting review loop without consensus: the empty-diff guard refused the PR.")
     while not state.halted_before_loop and state.iteration < state.last_label:
@@ -289,7 +318,13 @@ def _run_iteration_loop(rt: _LoopRuntime, state: _ReviewLoopState) -> None:
             f"for target '{rt.review_target}'."
         )
         iteration_timer = StageTimer("review", rt.iteration_budget_seconds, clock=rt.clock)
-        adjudication, reviewer_objected = _sync_and_review_iteration(rt, state)
+        adjudication, reviewer_objected, merged_info = _sync_and_review_iteration(rt, state)
+        if merged_info[0]:
+            rt.context.log(
+                f"[Review Loop] PR for '{rt.review_target}' is already merged; finishing review loop cleanly."
+            )
+            return state.iteration - 1, max(0, state.passes - 1), merged_info[1]
+        assert adjudication is not None
         ci_finding = _inspect_ci_and_record_gates(rt, state, iteration_timer, reviewer_objected)
         iteration_breached = _record_iteration_ledger(rt, state, ci_finding, iteration_timer)
         exit_decision = loop_state._evaluate_iteration_exit(
@@ -302,3 +337,4 @@ def _run_iteration_loop(rt: _LoopRuntime, state: _ReviewLoopState) -> None:
             break
         if not _run_resolver_step(rt, state, adjudication, ci_finding):
             break
+    return None

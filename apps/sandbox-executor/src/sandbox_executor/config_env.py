@@ -27,10 +27,10 @@ SECRET_KEYS = frozenset(
     {"HOLON_AGENT_OAUTH_TOKEN", "HOLON_AGENT_KEY", "GITHUB_TOKEN", "HOLON_AGENT_SETTINGS", "HOLON_MITM_WEB_PASSWORD"}
 )
 _SECRET_SUFFIXES = ("_TOKEN", "_KEY", "_PASSWORD", "_SECRET")
+# why: omit ENV_TURN_STALL so budgets.resolve_default_stall_seconds() applies model/runner-scaled defaults when unset.
 DEFAULTS: Mapping[str, str] = {
     ENV_CLAUDE_CODE_MODE: "1",
     budgets.ENV_TURN_TIMEOUT: f"{budgets.DEFAULT_TURN_SECONDS:g}",
-    budgets.ENV_TURN_STALL: f"{budgets.DEFAULT_STALL_SECONDS:g}",
     budgets.ENV_REVIEW_CI_WAIT: f"{budgets.DEFAULT_REVIEW_CI_WAIT_SECONDS:g}",
     PREFLIGHT_TIMEOUT_ENV_VAR: f"{PREFLIGHT_DEFAULT_TIMEOUT_SECONDS:g}",
 }

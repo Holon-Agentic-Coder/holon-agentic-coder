@@ -4,7 +4,7 @@ import ast
 from pathlib import Path, PurePosixPath
 
 _PACKAGE_ROOT = Path(__file__).resolve().parents[1] / "src" / "sandbox_executor"
-_PENDING_LIBRARY_SYS_EXIT = frozenset({"agent_runner.py"})
+_PENDING_LIBRARY_SYS_EXIT: frozenset[str] = frozenset()
 _CONVERTED_MODULES = (
     "runners/antigravity.py",
     "flow/run_lock.py",
@@ -12,6 +12,7 @@ _CONVERTED_MODULES = (
     "cli/commands/_flow_context.py",
     "cli/commands/_flow_worktree.py",
     "cli/commands/_flow_resume.py",
+    "agent_runner.py",
 )
 
 

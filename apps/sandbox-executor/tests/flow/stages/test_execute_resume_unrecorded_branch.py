@@ -7,7 +7,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 import pytest
-from sandbox_executor.flow import FlowContext, failed_partial_head
+from sandbox_executor.flow import FlowContext, StageResult, StageStatus, failed_partial_head
 from sandbox_executor.flow.partial_salvage import salvage_for_resume
 from sandbox_executor.flow.stages.execute import ExecuteStage
 from sandbox_executor.flow.unrecorded_branch_adoption import _find_unrecorded_branch
@@ -158,18 +158,17 @@ def _record_failure(work: Path) -> None:
 @pytest.mark.parametrize(
     ("setup", "args"),
     [
-        (_record_success, 3),
         (_record_failure, 4),
         (_no_execution_branch, 3),
         (lambda work: code_commit(work, "executions/E-100-claude-agent-claude-opus-5-5.md", notes=False), 3),
     ],
-    ids=["success-row", "failure-row", "no-execution-branch", "only-metadata-commits"],
+    ids=["failure-row", "no-execution-branch", "only-metadata-commits"],
 )
 def test_recorded_or_workless_branches_behave_as_before(
     work: Path, setup: Callable[[Path], None], args: int, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     setup(work)
-    if args == 4 or setup is _record_success:
+    if args == 4:
         git(work, "push", "-q", "origin", EXEC_BRANCH)
     before = rows(work) if git(work, "ls-remote", "origin", EXEC_BRANCH) else None
     ctx = context(work)
@@ -183,7 +182,8 @@ def test_recorded_or_workless_branches_behave_as_before(
 
 
 def test_a_blocked_checkout_names_the_files(work: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    _record_success(work)
+    code_commit(work)
+    record_row(work, EXEC_ID, "failure")
     git(work, "push", "-q", "origin", EXEC_BRANCH)
     (work / NOTES).write_text("# notes edited after the run\n", encoding="utf-8")
     ctx = context(work)
@@ -213,3 +213,57 @@ def test_local_only_branch_is_found(work: Path) -> None:
     found = _find_unrecorded_branch(str(work), PLAN, prefix(), set())
     assert found is not None and (found.branch, found.tip) == (EXEC_BRANCH, tip)
     assert found.checked_out and found.commits_past_plan == 1
+
+
+def _resume_completed(monkeypatch: pytest.MonkeyPatch, ctx: FlowContext) -> StageResult:
+    def forbidden_dispatch(*_args: object, **_kwargs: object) -> int:
+        raise AssertionError("executor must not be dispatched when adopting a completed execution branch")
+
+    stage = ExecuteStage(ctx, resume_partial=True)
+    stage.state.target_branch = "main"
+    steps = (
+        stage.preflight,
+        stage.resume_point,
+        stage.salvage_partial,
+        stage.dispatch_executor,
+        stage.adopt_execution_branch,
+        stage.check_container_outcome,
+        stage.guard_empty_diff,
+    )
+    with monkeypatch.context() as patcher:
+        patcher.setattr(f"{EXECUTE}._dispatch_role", forbidden_dispatch)
+        for step in steps:
+            assert step() is None, ctx.logs
+        return stage.record_execution()
+
+
+@pytest.mark.parametrize("recorded_branch", [None, EXEC_BRANCH], ids=["unset-context", "recorded-context"])
+def test_resume_adopts_origin_completed_branch_without_dispatch(
+    work: Path, recorded_branch: str | None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _record_success(work)
+    git(work, "push", "-q", "origin", EXEC_BRANCH)
+    ctx = context(work)
+    ctx.execution_branch = recorded_branch
+
+    result = _resume_completed(monkeypatch, ctx)
+
+    assert result.status == StageStatus.SUCCESS
+    assert result.payload["execution_branch"] == EXEC_BRANCH
+    assert ctx.execution_branch == EXEC_BRANCH
+    assert any(f"adopting completed execution branch {EXEC_BRANCH} from origin" in line for line in ctx.logs)
+
+
+def test_resume_republishes_and_adopts_local_completed_branch_without_dispatch(
+    work: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _record_success(work)
+    ctx = context(work)
+    ctx.execution_branch = None
+
+    result = _resume_completed(monkeypatch, ctx)
+
+    assert result.status == StageStatus.SUCCESS
+    assert result.payload["execution_branch"] == EXEC_BRANCH
+    assert ctx.execution_branch == EXEC_BRANCH
+    assert git(work, "ls-remote", "--heads", "origin", EXEC_BRANCH) != ""

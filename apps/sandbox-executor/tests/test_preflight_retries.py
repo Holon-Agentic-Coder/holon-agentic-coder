@@ -225,12 +225,11 @@ def test_probe_exhausted_transient_unknown_retries_fail_closed(probe_env, monkey
 @pytest.mark.parametrize(
     ("stderr", "expected"),
     [
-        ("Error: not logged in. Please run agy login", PreflightStatus.NOT_LOGGED_IN),
         ("401 Unauthorized: invalid x-api-key", PreflightStatus.EXPIRED_KEY),
         ("Error 429: Too Many Requests", PreflightStatus.QUOTA_EXHAUSTED),
         ("invalid model selection (--model 'x' --effort 'medium')", PreflightStatus.UNKNOWN),
     ],
-    ids=["not-logged-in", "expired-key", "quota-exhausted", "invalid-model"],
+    ids=["expired-key", "quota-exhausted", "invalid-model"],
 )
 def test_probe_clear_auth_quota_and_model_errors_fail_immediately_without_retry(
     probe_env, monkeypatch, stderr, expected
@@ -244,6 +243,103 @@ def test_probe_clear_auth_quota_and_model_errors_fail_immediately_without_retry(
     res = run_preflight_probe("antigravity-agent", "m", timeout=5, runner_fn=runner_fn)
 
     assert res.status is expected
+    assert len(runner_calls) == 1
+    assert sleeps == []
+
+
+def test_probe_retries_transient_unknown_then_not_logged_in_and_succeeds(probe_env, monkeypatch, isolated_env_file_dir):
+    monkeypatch.setattr(preflight, "DEFAULT_RETRY_DELAY_SECONDS", 1.5)
+    run_calls = []
+    env_file_paths = []
+
+    def runner_fn(cmd, **kwargs):
+        run_calls.append(cmd)
+        env_file_paths.append(_env_file_of(cmd))
+        assert os.path.exists(env_file_paths[-1])
+        attempt = len(run_calls)
+        if attempt == 1:
+            return subprocess.CompletedProcess(args=cmd, returncode=0, stdout="", stderr="")
+        if attempt == 2:
+            return subprocess.CompletedProcess(
+                args=cmd, returncode=1, stdout="", stderr="Error: not logged in. Please run agy login"
+            )
+        return subprocess.CompletedProcess(args=cmd, returncode=0, stdout="OK\n", stderr="")
+
+    sleeps = _patch_preflight_sleep(monkeypatch)
+    res = run_preflight_probe("antigravity-agent", "m", timeout=5, runner_fn=runner_fn)
+
+    assert res.ok
+    assert len(run_calls) == 3
+    names = [cmd[cmd.index("--name") + 1] for cmd in run_calls]
+    assert len(set(names)) == 3
+    assert sleeps == [1.5, 1.5]
+    assert not os.path.exists(env_file_paths[0])
+    assert os.listdir(isolated_env_file_dir) == []
+
+
+def test_probe_retries_initial_not_logged_in_once_and_succeeds(probe_env, monkeypatch, isolated_env_file_dir):
+    monkeypatch.setattr(preflight, "DEFAULT_RETRY_DELAY_SECONDS", 1.25)
+    run_calls = []
+    env_file_paths = []
+
+    def runner_fn(cmd, **kwargs):
+        run_calls.append(cmd)
+        env_file_paths.append(_env_file_of(cmd))
+        assert os.path.exists(env_file_paths[-1])
+        if len(run_calls) == 1:
+            return subprocess.CompletedProcess(
+                args=cmd, returncode=1, stdout="", stderr="Error: not logged in. Please run agy login"
+            )
+        return subprocess.CompletedProcess(args=cmd, returncode=0, stdout="OK\n", stderr="")
+
+    sleeps = _patch_preflight_sleep(monkeypatch)
+    res = run_preflight_probe("antigravity-agent", "m", timeout=5, runner_fn=runner_fn)
+
+    assert res.ok
+    assert len(run_calls) == 2
+    names = [cmd[cmd.index("--name") + 1] for cmd in run_calls]
+    assert len(set(names)) == 2
+    assert sleeps == [1.25]
+    assert not os.path.exists(env_file_paths[0])
+    assert os.listdir(isolated_env_file_dir) == []
+
+
+def test_probe_persistent_not_logged_in_stops_after_single_retry(probe_env, monkeypatch, isolated_env_file_dir):
+    monkeypatch.setattr(preflight, "DEFAULT_RETRY_DELAY_SECONDS", 0.75)
+    run_calls = []
+    env_file_paths = []
+
+    def runner_fn(cmd, **kwargs):
+        run_calls.append(cmd)
+        env_file_paths.append(_env_file_of(cmd))
+        return subprocess.CompletedProcess(
+            args=cmd, returncode=1, stdout="", stderr="Error: not logged in. Please run agy login"
+        )
+
+    sleeps = _patch_preflight_sleep(monkeypatch)
+    res = run_preflight_probe("antigravity-agent", "m", timeout=5, runner_fn=runner_fn)
+
+    assert res.status is PreflightStatus.NOT_LOGGED_IN
+    assert len(run_calls) == 2
+    names = [cmd[cmd.index("--name") + 1] for cmd in run_calls]
+    assert len(set(names)) == 2
+    assert sleeps == [0.75]
+    assert not os.path.exists(env_file_paths[0])
+    assert os.listdir(isolated_env_file_dir) == []
+
+
+def test_probe_not_logged_in_with_single_max_attempt_does_not_retry(probe_env, monkeypatch):
+    monkeypatch.setattr(preflight, "DEFAULT_RETRY_DELAY_SECONDS", 2.0)
+    runner_fn, runner_calls = _constant_runner(
+        subprocess.CompletedProcess(
+            args=[], returncode=1, stdout="", stderr="Error: not logged in. Please run agy login"
+        )
+    )
+    sleeps = _patch_preflight_sleep(monkeypatch)
+
+    res = run_preflight_probe("antigravity-agent", "m", timeout=5, runner_fn=runner_fn, max_attempts=1)
+
+    assert res.status is PreflightStatus.NOT_LOGGED_IN
     assert len(runner_calls) == 1
     assert sleeps == []
 

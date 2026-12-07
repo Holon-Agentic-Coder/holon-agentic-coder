@@ -346,8 +346,8 @@ def test_sync_execution_ref_skips_deleted_origin_fetch_when_pr_is_merged(
     git(repos.host, "push", "-q", "origin", "--delete", EXEC)
     git(repos.host, "update-ref", f"refs/remotes/origin/{EXEC}", expected_sha)
 
-    def fail_fetch(_context: FlowContext, _branch: str) -> None:
-        raise HostRemoteError("couldn't find remote ref")
+    def fail_fetch(_context: FlowContext, branch: str) -> None:
+        raise HostRemoteError("fetch", branch, "origin", "couldn't find remote ref")
 
     monkeypatch.setattr("sandbox_executor.flow.calibrate_sync._fetch_execution_branch_with_retry", fail_fetch)
     monkeypatch.setattr("sandbox_executor.flow.calibrate_sync._read_pr_state", lambda _ctx: ("MERGED", pr_number))
@@ -371,8 +371,8 @@ def test_sync_execution_ref_raises_for_non_merged_pr_with_stale_remote_ref(
     git(repos.host, "push", "-q", "origin", "--delete", EXEC)
     git(repos.host, "update-ref", f"refs/remotes/origin/{EXEC}", expected_sha)
 
-    def fail_fetch(_context: FlowContext, _branch: str) -> None:
-        raise HostRemoteError("couldn't find remote ref")
+    def fail_fetch(_context: FlowContext, branch: str) -> None:
+        raise HostRemoteError("fetch", branch, "origin", "couldn't find remote ref")
 
     monkeypatch.setattr("sandbox_executor.flow.calibrate_sync._fetch_execution_branch_with_retry", fail_fetch)
     monkeypatch.setattr("sandbox_executor.flow.calibrate_sync._read_pr_state", lambda _ctx: pr_state_result)
@@ -396,8 +396,8 @@ def test_sync_and_publish_calibration_for_merged_pr_pushes_only_calibrated_branc
     git(repos.host, "push", "-q", "origin", "--delete", EXEC)
     git(repos.host, "update-ref", f"refs/remotes/origin/{EXEC}", expected_sha)
 
-    def fail_fetch(_context: FlowContext, _branch: str) -> None:
-        raise HostRemoteError("couldn't find remote ref")
+    def fail_fetch(_context: FlowContext, branch: str) -> None:
+        raise HostRemoteError("fetch", branch, "origin", "couldn't find remote ref")
 
     monkeypatch.setattr("sandbox_executor.flow.calibrate_sync._fetch_execution_branch_with_retry", fail_fetch)
     monkeypatch.setattr("sandbox_executor.flow.calibrate_sync._read_pr_state", lambda _ctx: ("MERGED", 573))

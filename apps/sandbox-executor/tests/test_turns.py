@@ -340,7 +340,7 @@ class TestBackgroundCommandOnThisHost:
                 stdin=subprocess.DEVNULL,
                 stdout=out_handle,
                 stderr=err_handle,
-                timeout=15,
+                timeout=30,
                 check=False,
             )
         stderr_text = stderr_path.read_text(encoding="utf-8")

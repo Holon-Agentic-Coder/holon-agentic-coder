@@ -54,11 +54,17 @@ class CiInspection(NamedTuple):
     decides: bool
 
 
-def inspect_ci(inputs: CiInspectionInputs, context: FlowContext) -> CiInspection:
+def inspect_ci(
+    inputs: CiInspectionInputs,
+    context: FlowContext,
+    *,
+    initial_status: dict[str, Any] | None = None,
+    reset_ci_wait: bool = False,
+) -> CiInspection:
     if inputs.reviewer_objected:
         ci = _fast_probe(inputs)
     elif not inputs.is_dirty and not inputs.missing_ref and not inputs.effective_dry_run and not inputs.infra_failed:
-        ci = _post_review_gate(inputs, context)
+        ci = _post_review_gate(inputs, context, initial_status=initial_status, reset_ci_wait=reset_ci_wait)
     else:
         ci = _fallback_probe(inputs)
     _count_settled_pipeline(context, inputs.review_target, ci.ci_status)
@@ -95,21 +101,38 @@ def _fast_probe(inputs: CiInspectionInputs) -> CiInspection:
     )
 
 
-def _post_review_gate(inputs: CiInspectionInputs, context: FlowContext) -> CiInspection:
-    ci_status, waited = _settled_ci_status(inputs, context)
-    ci_wait = waited if waited and waited.exhausted else _kept_wait(inputs.ci_wait, ci_status)
+def _post_review_gate(
+    inputs: CiInspectionInputs,
+    context: FlowContext,
+    *,
+    initial_status: dict[str, Any] | None = None,
+    reset_ci_wait: bool = False,
+) -> CiInspection:
+    ci_status, waited = _settled_ci_status(inputs, context, initial_status=initial_status, reset_ci_wait=reset_ci_wait)
+    prior_wait = None if reset_ci_wait else inputs.ci_wait
+    ci_wait = waited if waited and waited.exhausted else _kept_wait(prior_wait, ci_status)
     tests_failed, unmeasured = _apply_guarded_test_evidence(inputs.test_gate, ci_status, False, False, True)
     ci_green, ci_finding = gate_ci_flags(ci_status, tests_failed)
     return CiInspection(ci_status, ci_wait, tests_failed, unmeasured, ci_green, ci_finding, True)
 
 
-def _settled_ci_status(inputs: CiInspectionInputs, context: FlowContext) -> tuple[dict[str, Any], CiWaitResult | None]:
+def _settled_ci_status(
+    inputs: CiInspectionInputs,
+    context: FlowContext,
+    *,
+    initial_status: dict[str, Any] | None = None,
+    reset_ci_wait: bool = False,
+) -> tuple[dict[str, Any], CiWaitResult | None]:
     if inputs.defer_ci_settle:
         # why: the host settles CI once after the --skip-post container returns, so the container must not wait too
-        return inputs.probe_ci(), None
-    _await_ci_registration(inputs, context)
-    ci_status = inputs.probe_ci()
-    ci_status, waited = settle_pending_ci(context, inputs.probe_ci, ci_status, inputs.ci_policy, bool(inputs.ci_wait))
+        return (initial_status if initial_status is not None else inputs.probe_ci()), None
+    if initial_status is None:
+        _await_ci_registration(inputs, context)
+        ci_status = inputs.probe_ci()
+    else:
+        ci_status = initial_status
+    spent = False if reset_ci_wait else bool(inputs.ci_wait)
+    ci_status, waited = settle_pending_ci(context, inputs.probe_ci, ci_status, inputs.ci_policy, spent)
     if inputs.iteration_timer is not None:
         # why: the CI wait has its own budget, so it is not charged to the iteration
         inputs.iteration_timer.credit(waited.waited_seconds if waited else 0.0)

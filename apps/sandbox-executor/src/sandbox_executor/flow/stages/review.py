@@ -10,6 +10,7 @@ from sandbox_executor.calibration import is_metadata_path
 from sandbox_executor.flow.context import FlowContext, FlowStage, StageResult, StageStatus
 from sandbox_executor.flow.dispatch import _stage_failure, _test_evidence
 from sandbox_executor.flow.github.adapter import GitHubAdapter
+from sandbox_executor.flow.github.pr_halt import hold_superseded_prs
 from sandbox_executor.flow.host_remote import push_branch
 from sandbox_executor.flow.review.ci_outcome import NO_BLOCKER_RECORDED, describe_ci_outcome
 from sandbox_executor.flow.review.git_identity import REVIEW_GIT_ENV
@@ -163,8 +164,7 @@ def _describe_consensus_failure(context: FlowContext, outcome_ctx: ReviewOutcome
     ci_checks = loop_res.get("ci_checks") or {}
     loop_breach = loop_res.get("budget_breach")
     summaries = "; ".join(render_reviewer_summary_line(r) for r in outcome_ctx.reviewers)
-    halted = _halted_review_message(context, loop_res, loop_breach, ci_checks, summaries)
-    if halted is not None:
+    if (halted := _halted_review_message(context, loop_res, loop_breach, ci_checks, summaries)) is not None:
         return halted
     if loop_res.get("no_convergence"):
         return (
@@ -259,8 +259,7 @@ def _prepare_review_worktree(context: FlowContext, start_time: str, on_branch: l
             f"before the review loop: {checkout_err}",
         )
     on_branch.append(context.execution_branch)
-    sync_failure = at_stage_boundary(context, FlowStage.REVIEW, SyncBoundary.STAGE_START)
-    if sync_failure:
+    if sync_failure := at_stage_boundary(context, FlowStage.REVIEW, SyncBoundary.STAGE_START):
         return sync_failure
     repair_flow_markdown(
         context.target_worktree,
@@ -323,6 +322,7 @@ def _review_loop_with_step_down(context: FlowContext) -> tuple[dict[str, Any], l
     while _quota_retry_allowed(context, loop_res) and (step_down := _review_step_down(context, loop_res)):
         step_downs.append(step_down)
         loop_res = _run_engine_review_loop(context, github=github)
+    hold_superseded_prs(context, loop_res.get("pr"), github=github)
     for line in render_accounting_lines(accounting_of(loop_res)):
         context.log(f"[Review Loop]{line}")
     return loop_res, step_downs

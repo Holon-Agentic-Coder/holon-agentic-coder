@@ -49,12 +49,9 @@ def parse_pytest_counts(output: str) -> tuple[int, int, int] | None:
     return None
 
 
-def _excerpt(output: str) -> str:
-    return redact_agent_secrets(output.strip())[-EXCERPT_MAX_CHARS:]
-
-
 def _unmeasured(exit_code: int, error: str, output: str = "") -> TestMeasurement:
-    return TestMeasurement(None, None, None, None, exit_code, redact_agent_secrets(error), _excerpt(output))
+    excerpt = redact_agent_secrets(output.strip())[-EXCERPT_MAX_CHARS:]
+    return TestMeasurement(None, None, None, None, exit_code, redact_agent_secrets(error), excerpt)
 
 
 def measure_from_result(result: subprocess.CompletedProcess[str]) -> TestMeasurement:
@@ -68,7 +65,8 @@ def measure_from_result(result: subprocess.CompletedProcess[str]) -> TestMeasure
     total = passed + failed + errored
     if total == 0:
         return _unmeasured(result.returncode, "no tests ran", output)
-    return TestMeasurement(passed / total, passed, failed, errored, result.returncode, None, _excerpt(output))
+    excerpt = redact_agent_secrets(output.strip())[-EXCERPT_MAX_CHARS:]
+    return TestMeasurement(passed / total, passed, failed, errored, result.returncode, None, excerpt)
 
 
 def configured_timeout() -> float:

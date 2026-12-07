@@ -328,3 +328,56 @@ def test_is_calibration_stale_missing_sha() -> None:
     is_stale, _e_sha, h_sha = is_calibration_stale(report_md)
     assert is_stale
     assert h_sha == "missing_evaluated_sha"
+
+
+def test_format_markdown_report_renders_tokens_and_duration_in_header() -> None:
+    report_dict = _golden_report_dict()
+    report_dict["actual"]["tokens"] = 12345
+    report_dict["actual"]["duration_seconds"] = 42.5
+
+    md = format_markdown_report(report_dict)
+    header = md.split("## 1. Executive Calibration Summary", maxsplit=1)[0]
+
+    assert "- **Actual Tokens:** `12,345`" in header
+    assert "- **Execution Duration:** `42.5s`" in header
+
+
+def test_format_markdown_report_renders_tokens_only_when_duration_is_none() -> None:
+    report_dict = _golden_report_dict()
+    report_dict["actual"]["tokens"] = 500
+    report_dict["actual"]["duration_seconds"] = None
+
+    md = format_markdown_report(report_dict)
+
+    assert "- **Actual Tokens:** `500`" in md
+    assert "Execution Duration" not in md
+
+
+def test_format_markdown_report_renders_duration_only_when_tokens_is_none() -> None:
+    report_dict = _golden_report_dict()
+    report_dict["actual"]["tokens"] = None
+    report_dict["actual"]["duration_seconds"] = 7.3
+
+    md = format_markdown_report(report_dict)
+
+    assert "- **Execution Duration:** `7.3s`" in md
+    assert "Actual Tokens" not in md
+
+
+def test_format_markdown_report_renders_zero_telemetry_values() -> None:
+    report_dict = _golden_report_dict()
+    report_dict["actual"]["tokens"] = 0
+    report_dict["actual"]["duration_seconds"] = 0.0
+
+    md = format_markdown_report(report_dict)
+
+    assert "- **Actual Tokens:** `0`" in md
+    assert "- **Execution Duration:** `0.0s`" in md
+
+
+def test_format_markdown_report_handles_legacy_dict_without_telemetry_keys() -> None:
+    report_dict = _golden_report_dict()
+    report_dict["actual"].pop("tokens", None)
+    report_dict["actual"].pop("duration_seconds", None)
+
+    assert format_markdown_report(report_dict) == GOLDEN.read_text(encoding="utf-8")

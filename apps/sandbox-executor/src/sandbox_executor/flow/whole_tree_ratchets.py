@@ -129,16 +129,6 @@ def _symmetric_parts(
     return tuple(sorted(ratchets)), tuple(sorted(guarded - ratchets))
 
 
-def _symmetric_overlap(
-    own_ratchets: list[str],
-    own_guarded: list[str],
-    other_ratchets: list[str],
-    other_guarded: list[str],
-) -> list[str]:
-    ratchets, guarded = _symmetric_parts(own_ratchets, own_guarded, other_ratchets, other_guarded)
-    return sorted({*ratchets, *guarded})
-
-
 @dataclass(frozen=True)
 class WholeTreeRatchets:
     ratchet_paths: tuple[TouchSetEntry, ...] = ()

@@ -31,6 +31,7 @@ _EXPECTED_REPLY_RE = re.compile(r"^\s*OK[.!]?\s*$", re.MULTILINE | re.IGNORECASE
 CLEANUP_TIMEOUT_SECONDS = 10.0
 DEFAULT_MAX_ATTEMPTS = 3
 DEFAULT_RETRY_DELAY_SECONDS = 2.0
+_MAX_NOT_LOGGED_IN_RETRIES = 1
 _EXCERPT_CHARS = 800
 _TRUTHY_ENV_VALUES = ("1", "true", "yes", "on")
 _OSS_MODE_TRUTHY_VALUES = ("true", "1")
@@ -351,6 +352,13 @@ def _is_retryable_unknown(result: PreflightResult) -> bool:
     return result.status is PreflightStatus.UNKNOWN and not is_model_error(result.output_excerpt)
 
 
+def _should_retry_probe(result: PreflightResult, not_logged_in_retries: int) -> bool:
+    if _is_retryable_unknown(result):
+        return True
+    # why: host auth checks already passed, so one retry absorbs transient mount races while failing closed
+    return result.status is PreflightStatus.NOT_LOGGED_IN and not_logged_in_retries < _MAX_NOT_LOGGED_IN_RETRIES
+
+
 def _with_container_name(docker_cmd: list[str], container_name: str) -> list[str]:
     updated = list(docker_cmd)
     name_index = updated.index("--name") + 1
@@ -365,16 +373,20 @@ def _run_probe_with_retries(
     max_attempts: int,
 ) -> PreflightResult:
     attempts = max(1, max_attempts)
+    not_logged_in_retries = 0
     for attempt in range(1, attempts):
         container_name = _new_probe_container_name()
         attempt_cmd = _with_container_name(docker_cmd, container_name)
         result = _run_probe(run, attempt_cmd, container_name, target)
-        if not _is_retryable_unknown(result):
+        if not _should_retry_probe(result, not_logged_in_retries):
             return result
+        if result.status is PreflightStatus.NOT_LOGGED_IN:
+            not_logged_in_retries += 1
         logger.warning(
-            "Pre-flight probe for %s (%s) returned transient UNKNOWN on attempt %d/%d; retrying in %gs.",
+            "Pre-flight probe for %s (%s) returned transient %s on attempt %d/%d; retrying in %gs.",
             target.agent,
             target.model,
+            result.status.name,
             attempt,
             attempts,
             DEFAULT_RETRY_DELAY_SECONDS,

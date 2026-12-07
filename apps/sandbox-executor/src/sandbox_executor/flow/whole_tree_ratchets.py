@@ -112,20 +112,31 @@ def _declared_scan_root_matches(
     )
 
 
+def _symmetric_parts(
+    own_ratchets: list[str],
+    own_guarded: list[str],
+    other_ratchets: list[str],
+    other_guarded: list[str],
+) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    ratchets: set[str] = set()
+    guarded: set[str] = set()
+    if own_ratchets and other_guarded:
+        ratchets.update(own_ratchets)
+        guarded.update(other_guarded)
+    if other_ratchets and own_guarded:
+        ratchets.update(other_ratchets)
+        guarded.update(own_guarded)
+    return tuple(sorted(ratchets)), tuple(sorted(guarded - ratchets))
+
+
 def _symmetric_overlap(
     own_ratchets: list[str],
     own_guarded: list[str],
     other_ratchets: list[str],
     other_guarded: list[str],
 ) -> list[str]:
-    matched: set[str] = set()
-    if own_ratchets and other_guarded:
-        matched.update(own_ratchets)
-        matched.update(other_guarded)
-    if other_ratchets and own_guarded:
-        matched.update(other_ratchets)
-        matched.update(own_guarded)
-    return sorted(matched)
+    ratchets, guarded = _symmetric_parts(own_ratchets, own_guarded, other_ratchets, other_guarded)
+    return sorted({*ratchets, *guarded})
 
 
 @dataclass(frozen=True)
@@ -145,27 +156,39 @@ class WholeTreeRatchets:
             return self.ratchet_paths
         return (*self.ratchet_paths, config_entry)
 
-    def declared_overlap(self, own: TouchSet, other: TouchSet, base_files: frozenset[str]) -> list[str]:
+    def declared_overlap_parts(
+        self, own: TouchSet, other: TouchSet, base_files: frozenset[str]
+    ) -> tuple[tuple[str, ...], tuple[str, ...]]:
         if not self.active:
-            return []
+            return (), ()
         ratchets = self.effective_ratchets
-        return _symmetric_overlap(
+        return _symmetric_parts(
             _declared_ratchet_matches(own, base_files, ratchets),
             _declared_scan_root_matches(own, base_files, self.scan_roots),
             _declared_ratchet_matches(other, base_files, ratchets),
             _declared_scan_root_matches(other, base_files, self.scan_roots),
         )
 
-    def changed_files_overlap(
+    def declared_overlap(self, own: TouchSet, other: TouchSet, base_files: frozenset[str]) -> list[str]:
+        ratchets, guarded = self.declared_overlap_parts(own, other, base_files)
+        return sorted({*ratchets, *guarded})
+
+    def changed_files_overlap_parts(
         self, own: TouchSet, changed_files: Iterable[str], base_files: frozenset[str]
-    ) -> list[str]:
+    ) -> tuple[tuple[str, ...], tuple[str, ...]]:
         if not self.active:
-            return []
+            return (), ()
         ratchets = self.effective_ratchets
         changed = list(changed_files)
-        return _symmetric_overlap(
+        return _symmetric_parts(
             _declared_ratchet_matches(own, base_files, ratchets),
             _declared_scan_root_matches(own, base_files, self.scan_roots),
             _matching_changed_paths(changed, ratchets),
             _matching_changed_paths(changed, self.scan_roots),
         )
+
+    def changed_files_overlap(
+        self, own: TouchSet, changed_files: Iterable[str], base_files: frozenset[str]
+    ) -> list[str]:
+        ratchets, guarded = self.changed_files_overlap_parts(own, changed_files, base_files)
+        return sorted({*ratchets, *guarded})

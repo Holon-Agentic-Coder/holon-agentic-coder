@@ -29,10 +29,6 @@ def _target_branch(context: FlowContext) -> str:
     return str(context.intent_data.get("target_branch") or "main")
 
 
-def _plan_id(plan_branch: str) -> str:
-    return plan_branch.removesuffix("/_").rsplit("/", 1)[-1]
-
-
 def refresh_due(context: FlowContext) -> bool:
     record = AdmissionRecord.from_dict(context.admission)
     return record is not None and record.refresh_due(str(context.plan_branch))
@@ -56,7 +52,8 @@ def _plan_behind_target(repo_dir: str, target: str, plan_branch: str) -> tuple[b
 
 def refresh_plan_branch(context: FlowContext) -> PlanRefresh:
     repo_dir, plan_branch, target = context.target_worktree, str(context.plan_branch), _target_branch(context)
-    message = f"{REFRESH_MERGE_PREFIX}{_plan_id(plan_branch)} onto origin/{target}"
+    plan_id = plan_branch.removesuffix("/_").rsplit("/", 1)[-1]
+    message = f"{REFRESH_MERGE_PREFIX}{plan_id} onto origin/{target}"
     merged = merge_branch_detailed(repo_dir, target, plan_branch, message)
     if merged.target_sha is None:
         return PlanRefresh(conflicts=merged.conflicts, error=merged.reason or "the merge failed")
@@ -82,7 +79,7 @@ def _refresh_row(context: FlowContext, refresh: PlanRefresh, waited_since: str |
     return {
         "entry_type": PLAN_REFRESH_KIND,
         "kind": PLAN_REFRESH_KIND,
-        "plan_id": _plan_id(plan_branch),
+        "plan_id": plan_branch.removesuffix("/_").rsplit("/", 1)[-1],
         "plan_branch": plan_branch,
         "intent_id": context.intent_branch or context.intent_data.get("branch"),
         "target_branch": _target_branch(context),
@@ -102,7 +99,8 @@ def record_plan_refresh(context: FlowContext, refresh: PlanRefresh) -> str | Non
     waited_since = record.waited_since if record is not None else None
     # why: the row goes first, so a failed checkpoint save resumes into a no-op merge that finds the row.
     if not refresh_already_recorded(context.target_worktree, plan_branch, refresh.refreshed_to):
-        message = f"execute: record the refresh of {_plan_id(plan_branch)} onto {refresh.refreshed_to[:12]}"
+        plan_id = plan_branch.removesuffix("/_").rsplit("/", 1)[-1]
+        message = f"execute: record the refresh of {plan_id} onto {refresh.refreshed_to[:12]}"
         row = _refresh_row(context, refresh, waited_since)
         if (error := _append_ledger_row(context, plan_branch, "executions.jsonl", row, message)) is not None:
             return f"the plan_refresh row could not be recorded: {error}"

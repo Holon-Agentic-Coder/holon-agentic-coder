@@ -191,7 +191,7 @@ REGRESSION_TASKS: tuple[BenchmarkTask, ...] = (
     ),
     regression(
         ("review-consensus-blocked", REVIEW, "hard", "#101 b1b5a1b3d"),
-        "Evaluate review ensemble consensus for a nit finding, unknown CI state, and a failed reviewer.",
+        "Evaluate review ensemble consensus for a nit finding, red CI state, and a failed reviewer.",
         "CHANGES_REQUESTED,CHANGES_REQUESTED,FAILED",
     ),
     regression(

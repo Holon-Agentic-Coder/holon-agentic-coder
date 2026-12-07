@@ -12,6 +12,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from sandbox_executor.agent_defaults import FALLBACK_AGENT
+from sandbox_executor.entrypoint.review_markdown_gate import HISTORICAL_PLANS_VIOLATION, historical_plan_refusal
 from sandbox_executor.flow import host_remote
 from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.dispatch import _dispatch_role
@@ -58,6 +59,37 @@ def _resolver_touch_set_refusal(context: FlowContext, base_sha: str, head_sha: s
     return _resolver_commit_touch_set_refusal(context, base_sha, head_sha)
 
 
+def _resolver_active_branch(context: FlowContext, target: ReviewTarget) -> str:
+    fallback = str((context.intent_data or {}).get("branch") or "")
+    return target.head_branch or context.execution_branch or context.plan_branch or context.intent_branch or fallback
+
+
+def _resolver_historical_plans_refusal(
+    context: FlowContext, target: ReviewTarget, base_sha: str, head_sha: str
+) -> str | None:
+    from sandbox_executor.flow.stages.touch_set_guard import _OBJECT_ID, _range_commit_paths
+
+    repo_dir = context.target_worktree
+    if not (_OBJECT_ID.match(head_sha) and _OBJECT_ID.match(base_sha) and repo_dir):
+        return None
+    if not os.path.exists(os.path.join(repo_dir, ".git")):
+        return None
+    commit_paths = _range_commit_paths(repo_dir, base_sha, head_sha)
+    if commit_paths is None:
+        return f"{HISTORICAL_PLANS_VIOLATION}: could not inspect resolver commits since {base_sha[:12]}"
+    return historical_plan_refusal(
+        [path for _, paths in commit_paths for path in paths], _resolver_active_branch(context, target)
+    )
+
+
+def _resolver_commit_guard_refusal(
+    context: FlowContext, target: ReviewTarget, base_sha: str, head_sha: str
+) -> str | None:
+    return _resolver_touch_set_refusal(context, base_sha, head_sha) or _resolver_historical_plans_refusal(
+        context, target, base_sha, head_sha
+    )
+
+
 def _deferrable_resolver_commits(context: FlowContext, target: ReviewTarget, head_sha: str) -> tuple[str, ...]:
     repo = context.target_worktree
     if not ledger_commit._can_batch_branch_push(context, target.head_branch) or not target.head_sha:
@@ -76,9 +108,9 @@ def _push_resolver_head(
 ) -> tuple[bool, str | None]:
     if container_error or not head_sha or head_sha == target.head_sha:
         return False, None
-    touch_refusal = _resolver_touch_set_refusal(context, target.head_sha, head_sha)
-    if touch_refusal:
-        return False, f"Resolver push failed: {touch_refusal}"
+    guard_refusal = _resolver_commit_guard_refusal(context, target, target.head_sha, head_sha)
+    if guard_refusal:
+        return False, f"Resolver push failed: {guard_refusal}"
     if context.skip_push or not target.head_branch:
         return False, None
     refusal = budget_push_refusal(context.target_worktree, target.head_sha, head_sha, context.intent_data)
@@ -274,7 +306,7 @@ def _enforce_resolver_touch_set(
 ) -> ResolverOutcome:
     if outcome.error or not outcome.head_sha or outcome.head_sha == target.head_sha:
         return outcome
-    refusal = _resolver_touch_set_refusal(context, target.head_sha, outcome.head_sha)
+    refusal = _resolver_commit_guard_refusal(context, target, target.head_sha, outcome.head_sha)
     if not refusal:
         return outcome
     return dataclasses.replace(outcome, pushed=False, dispositions=(), error=f"Resolver push failed: {refusal}")

@@ -57,12 +57,21 @@ class _SubprocessStub:
 
 class TestFormattingConvergence:
     def test_is_prettier_available_true(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setattr(shutil, "which", lambda _name: "/usr/bin/npx")
+        monkeypatch.setattr(
+            calibration_format,
+            "resolve_prettier_command",
+            lambda _repo_dir: calibration_format.CI_MATCHING_PRETTIER,
+        )
         assert is_prettier_available()
 
     def test_is_prettier_available_false(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setattr(shutil, "which", lambda _name: None)
+        monkeypatch.setattr(calibration_format, "resolve_prettier_command", lambda _repo_dir: None)
         assert not is_prettier_available()
+
+    def test_formatting_module_has_no_hardcoded_prettier_pin(self) -> None:
+        assert not hasattr(formatting, "PRETTIER_SPEC")
+        source = Path(formatting.__file__).read_text(encoding="utf-8")
+        assert "prettier@3.8.4" not in source
 
     def test_converge_prettier_empty_file_list(self, monkeypatch: pytest.MonkeyPatch) -> None:
         stub = _SubprocessStub([])
@@ -84,13 +93,97 @@ class TestFormattingConvergence:
                 SimpleNamespace(returncode=0, stdout="", stderr=""),
             ]
         )
-        monkeypatch.setattr(formatting, "is_prettier_available", lambda: True)
+        monkeypatch.setattr(
+            calibration_format,
+            "resolve_prettier_command",
+            lambda _repo_dir: calibration_format.CI_MATCHING_PRETTIER,
+        )
         monkeypatch.setattr(subprocess, "run", stub)
 
         assert converge_prettier(["test.md"], repo_dir=str(tmp_path))
         assert len(stub.calls) == 2
         assert "--write" in stub.calls[0]
         assert "--check" in stub.calls[1]
+
+    def test_converge_prettier_unpinned_repo_uses_ci_matching_prettier(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        repo = tmp_path / "repo"
+        repo.mkdir()
+        (repo / "doc.md").write_text("# Unpinned\n")
+        home = tmp_path / "home"
+        home.mkdir()
+        stub = _SubprocessStub(
+            [
+                SimpleNamespace(returncode=0, stdout="", stderr=""),
+                SimpleNamespace(returncode=0, stdout="", stderr=""),
+            ]
+        )
+        monkeypatch.setattr(Path, "home", classmethod(lambda _cls: home))
+        monkeypatch.setattr(
+            calibration_format.shutil,
+            "which",
+            lambda name: "/usr/bin/npx" if name == "npx" else None,
+        )
+        monkeypatch.setattr(subprocess, "run", stub)
+
+        assert converge_prettier(["doc.md"], repo_dir=repo)
+        assert stub.calls == [
+            [*calibration_format.CI_MATCHING_PRETTIER, "--write", "doc.md"],
+            [*calibration_format.CI_MATCHING_PRETTIER, "--check", "doc.md"],
+        ]
+        assert all("prettier@3.8.4" not in arg for call in stub.calls for arg in call)
+
+    def test_converge_prettier_repo_pinned_prettier_version(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        repo = tmp_path / "repo"
+        workflows = repo / ".github" / "workflows"
+        workflows.mkdir(parents=True)
+        (workflows / "ci.yml").write_text("run: npx --yes prettier@3.9.1 --check .\n", encoding="utf-8")
+        (repo / "doc.md").write_text("# Pinned\n")
+        home = tmp_path / "home"
+        home.mkdir()
+        stub = _SubprocessStub(
+            [
+                SimpleNamespace(returncode=0, stdout="", stderr=""),
+                SimpleNamespace(returncode=0, stdout="", stderr=""),
+            ]
+        )
+        monkeypatch.setattr(Path, "home", classmethod(lambda _cls: home))
+        monkeypatch.setattr(
+            calibration_format.shutil,
+            "which",
+            lambda name: "/usr/bin/npx" if name == "npx" else None,
+        )
+        monkeypatch.setattr(subprocess, "run", stub)
+
+        assert converge_prettier(["doc.md"], repo_dir=repo)
+        expected_cmd = calibration_format.prettier_npx_command("3.9.1")
+        assert stub.calls == [
+            [*expected_cmd, "--write", "doc.md"],
+            [*expected_cmd, "--check", "doc.md"],
+        ]
+
+    def test_converge_prettier_invokes_resolved_binary_directly(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        (tmp_path / "doc.md").write_text("# Binary\n")
+        stub = _SubprocessStub(
+            [
+                SimpleNamespace(returncode=0, stdout="", stderr=""),
+                SimpleNamespace(returncode=0, stdout="", stderr=""),
+            ]
+        )
+        binary_path = str(tmp_path / "node_modules" / ".bin" / "prettier")
+        monkeypatch.setattr(calibration_format, "resolve_prettier_command", lambda _repo_dir: (binary_path,))
+        monkeypatch.setattr(subprocess, "run", stub)
+
+        assert converge_prettier(["doc.md"], repo_dir=tmp_path)
+        assert stub.calls == [
+            [binary_path, "--write", "doc.md"],
+            [binary_path, "--check", "doc.md"],
+        ]
 
     def test_converge_prettier_oscillating_markdown(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         file_path = tmp_path / "oscillating.md"
@@ -103,7 +196,11 @@ class TestFormattingConvergence:
                 SimpleNamespace(returncode=0, stdout="", stderr=""),
             ]
         )
-        monkeypatch.setattr(formatting, "is_prettier_available", lambda: True)
+        monkeypatch.setattr(
+            calibration_format,
+            "resolve_prettier_command",
+            lambda _repo_dir: calibration_format.CI_MATCHING_PRETTIER,
+        )
         monkeypatch.setattr(subprocess, "run", stub)
 
         assert converge_prettier([file_path], repo_dir=str(tmp_path), max_passes=3)
@@ -118,7 +215,11 @@ class TestFormattingConvergence:
             ]
             * DEFAULT_MAX_PASSES
         )
-        monkeypatch.setattr(formatting, "is_prettier_available", lambda: True)
+        monkeypatch.setattr(
+            calibration_format,
+            "resolve_prettier_command",
+            lambda _repo_dir: calibration_format.CI_MATCHING_PRETTIER,
+        )
         monkeypatch.setattr(subprocess, "run", stub)
 
         assert not converge_prettier(["unstable.md"], repo_dir=str(tmp_path), max_passes=DEFAULT_MAX_PASSES)
@@ -127,7 +228,7 @@ class TestFormattingConvergence:
     def test_converge_prettier_npx_unavailable(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         (tmp_path / "test.md").write_text("# Hello\n")
         stub = _SubprocessStub([])
-        monkeypatch.setattr(formatting, "is_prettier_available", lambda: False)
+        monkeypatch.setattr(calibration_format, "resolve_prettier_command", lambda _repo_dir: None)
         monkeypatch.setattr(subprocess, "run", stub)
 
         assert not converge_prettier(["test.md"], repo_dir=str(tmp_path))
@@ -136,7 +237,11 @@ class TestFormattingConvergence:
     def test_converge_prettier_write_failure(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         (tmp_path / "syntax_error.md").write_text("# Invalid\n")
         stub = _SubprocessStub([SimpleNamespace(returncode=2, stdout="", stderr="SyntaxError")])
-        monkeypatch.setattr(formatting, "is_prettier_available", lambda: True)
+        monkeypatch.setattr(
+            calibration_format,
+            "resolve_prettier_command",
+            lambda _repo_dir: calibration_format.CI_MATCHING_PRETTIER,
+        )
         monkeypatch.setattr(subprocess, "run", stub)
 
         assert not converge_prettier(["syntax_error.md"], repo_dir=str(tmp_path))
@@ -145,7 +250,11 @@ class TestFormattingConvergence:
     def test_converge_prettier_timeout_handling(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         (tmp_path / "slow.md").write_text("# Slow\n")
         stub = _SubprocessStub([subprocess.TimeoutExpired(cmd="npx", timeout=5)])
-        monkeypatch.setattr(formatting, "is_prettier_available", lambda: True)
+        monkeypatch.setattr(
+            calibration_format,
+            "resolve_prettier_command",
+            lambda _repo_dir: calibration_format.CI_MATCHING_PRETTIER,
+        )
         monkeypatch.setattr(subprocess, "run", stub)
 
         assert not converge_prettier(["slow.md"], repo_dir=str(tmp_path), timeout_seconds=5)
@@ -153,7 +262,11 @@ class TestFormattingConvergence:
     def test_converge_prettier_unexpected_exception(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         (tmp_path / "err.md").write_text("# Err\n")
         stub = _SubprocessStub([OSError("Disk failure")])
-        monkeypatch.setattr(formatting, "is_prettier_available", lambda: True)
+        monkeypatch.setattr(
+            calibration_format,
+            "resolve_prettier_command",
+            lambda _repo_dir: calibration_format.CI_MATCHING_PRETTIER,
+        )
         monkeypatch.setattr(subprocess, "run", stub)
 
         assert not converge_prettier(["err.md"], repo_dir=str(tmp_path))

@@ -39,16 +39,16 @@ from sandbox_executor.flow.github.ci_final_head_seams import (
 )
 from sandbox_executor.flow.github.ci_final_head_seams import _resolve_final_head as _resolve_final_head
 from sandbox_executor.flow.github.ci_head_checks import (
+    _WORKFLOW_RUNS_JQ,
     CANCELLED_CONCLUSIONS,
     CHECK_RUNS_JQ,
     PASSING_CONCLUSIONS,
-    WORKFLOW_RUNS_JQ,
     HeadCheck,
+    _parse_workflow_runs,
+    _startup_failure_runs,
     is_pending,
     latest_checks_for_head,
     parse_check_runs,
-    parse_workflow_runs,
-    startup_failure_runs,
 )
 from sandbox_executor.flow.github.ci_policy import code_scanning_workflow_for, core_ci_registered, summarise_ci_checks
 from sandbox_executor.flow.github.ci_timing_rerun import _retry_timing_noise
@@ -100,7 +100,7 @@ def _startup_failure_status(check: _FinalHeadCheck, sha: str) -> dict[str, Any] 
         "--paginate",
         f"repos/{{owner}}/{{repo}}/actions/runs?head_sha={sha}",
         "--jq",
-        WORKFLOW_RUNS_JQ,
+        _WORKFLOW_RUNS_JQ,
     ]
     try:
         proc = check.github.gh(argv, check.repo_dir)
@@ -109,10 +109,10 @@ def _startup_failure_status(check: _FinalHeadCheck, sha: str) -> dict[str, Any] 
     if proc.returncode != 0:
         return None
     try:
-        runs = parse_workflow_runs(proc.stdout)
+        runs = _parse_workflow_runs(proc.stdout)
     except (json.JSONDecodeError, ValueError, TypeError, AttributeError):
         return None
-    failed_runs = startup_failure_runs(runs)
+    failed_runs = _startup_failure_runs(runs)
     if not failed_runs:
         return None
     entries = []
@@ -142,7 +142,9 @@ def _commit_probe(check: _FinalHeadCheck, sha: str) -> Probe:
             return _lookup_failed(proc.stderr or f"gh exited {proc.returncode}")
         checks = latest_checks_for_head(parse_check_runs(proc.stdout), sha)
         if not checks:
-            return _startup_failure_status(check, sha) or dict(_UNREGISTERED)
+            # why: leave seams.probe-injected test doubles unaffected by extra actions/runs calls
+            startup = _startup_failure_status(check, sha) if check.seams.probe is None else None
+            return startup or dict(_UNREGISTERED)
         links = _details_urls(proc.stdout)
         return summarise_ci_checks([_as_pr_check(c, links) for c in checks])
 

@@ -546,3 +546,29 @@ def test_rerun_inspection_settles_pending_checks_with_fresh_wait_budget(tmp_path
     assert after.ci_green is True and not after.ci_finding
     assert after.ci_wait is None
     assert clock.now == 1.0
+
+
+def test_rerun_that_registers_and_settles_green_during_inspect_ci_is_not_discarded(tmp_path: Path) -> None:
+    clock = _Clock()
+    ctx, ci = _ctx(tmp_path), _Ci(GREEN)
+    lint_passed = {"name": "lint", "bucket": "pass", "state": "SUCCESS", "link": LINK}
+    test_pending = {"name": "test", "bucket": "pending", "state": "IN_PROGRESS", "link": LINK}
+    stale = summarise_ci_checks([lint_passed])
+    pending = summarise_ci_checks([lint_passed, test_pending])
+    both_green = _passed("lint", "test")
+    probes = iter([stale, stale, stale, pending, both_green])
+    first = inspect_ci(_inputs(ci), ctx)
+    inputs = _inputs(
+        ci,
+        probe_ci=lambda: dict(next(probes, both_green)),
+        ci_registration_timeout=10.0,
+        ci_policy=CiWaitPolicy(60.0, 1.0, clock=clock, sleep=clock.sleep),
+        clock=clock,
+        sleep=clock.sleep,
+    )
+    after = rerun_noise_once(ctx, inputs, first, HEAD)
+    assert ci.reruns == ["11"]
+    assert after.ci_green is True and not after.ci_finding
+    assert after.ci_wait is None
+    assert not any("did not register" in line for line in ctx.logs)
+    assert clock.now == 11.0

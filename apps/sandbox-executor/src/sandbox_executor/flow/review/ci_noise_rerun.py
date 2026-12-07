@@ -219,7 +219,7 @@ def _inspect_rerun(context: FlowContext, inputs: CiInspectionInputs, routing: _R
     names = {run.name for run in runs}
     registered, observed = _wait_for_rerun_start(inputs, names)
     after = inspect_ci(inputs, context, initial_status=observed if registered else None, reset_ci_wait=True)
-    if not registered and after.ci_green is True:
+    if not registered and after.ci_green is True and not _rerun_registered(after.ci_status, names):
         _clear_noise_rerun(context)
         timeout = resolve_ci_registration_timeout(inputs.ci_registration_timeout)
         context.log(

@@ -111,27 +111,28 @@ def parse_pr_spec(spec: str) -> list[int]:
     return sorted(numbers)
 
 
+def _extract_page_dicts(entry: Any, key: str | None) -> list[dict[str, Any]]:
+    if isinstance(entry, list):
+        return [i for i in entry if isinstance(i, dict)]
+    items = (entry.get(key) if key else [entry]) if isinstance(entry, dict) else []
+    return [i for i in items if isinstance(i, dict)] if isinstance(items, list) else []
+
+
 def flatten_paged_items(payload: Any, key: str | None = None) -> list[dict[str, Any]]:
-    if isinstance(payload, dict):
-        items = payload.get(key) if key else [payload]
-        return [item for item in items if isinstance(item, dict)] if isinstance(items, list) else []
-    if not isinstance(payload, list):
-        return []
-    result: list[dict[str, Any]] = []
-    for entry in payload:
-        if isinstance(entry, list):
-            result.extend(i for i in entry if isinstance(i, dict))
-        elif isinstance(entry, dict) and key and isinstance(entry.get(key), list):
-            result.extend(i for i in entry[key] if isinstance(i, dict))
-        elif isinstance(entry, dict) and not key:
-            result.append(entry)
-    return result
+    if isinstance(payload, list):
+        return [item for entry in payload for item in _extract_page_dicts(entry, key)]
+    return _extract_page_dicts(payload, key)
 
 
 def classify_head_commit(changed_files: Sequence[str], subject: str) -> str:
     if changed_files:
         return "bookkeeping" if all(is_bookkeeping_path(p) for p in changed_files) else "code"
     return "bookkeeping" if BOOKKEEPING_SUBJECT_RE.search(subject.strip()) else "code"
+
+
+def _commit_changed_files(detail: Any) -> tuple[str, ...]:
+    files = detail.get("files") if isinstance(detail, dict) and isinstance(detail.get("files"), list) else []
+    return tuple(e[f] for e in files if isinstance(e, dict) for f in ("filename", "previous_filename") if e.get(f))
 
 
 def fetch_pr_commits(repo: str, pr_number: int, runner: GhRunner) -> list[HeadCommit]:
@@ -145,11 +146,7 @@ def fetch_pr_commits(repo: str, pr_number: int, runner: GhRunner) -> list[HeadCo
         subject = (str(info.get("message") or "").splitlines() or [""])[0]
         committer = info.get("committer") or info.get("author") or {}
         committed_at = str(committer.get("date") or "") if isinstance(committer, dict) else ""
-        detail = runner(["api", f"repos/{repo}/commits/{sha}"])
-        files = detail.get("files") if isinstance(detail, dict) else []
-        changed = tuple(
-            e[f] for e in (files or []) if isinstance(e, dict) for f in ("filename", "previous_filename") if e.get(f)
-        )
+        changed = _commit_changed_files(runner(["api", f"repos/{repo}/commits/{sha}"]))
         kind = classify_head_commit(changed, subject)
         heads.append(HeadCommit(pr_number, sha, sha[:8], kind, subject, committed_at, changed))
     return heads
@@ -229,9 +226,11 @@ def _parse_flow_log_file(path: Path, default_pr: int | None) -> list[ReviewerWai
             cur_pr, cur_iter, cur_head = new_pr, 1, ""
         if m := ITERATION_RE.search(line):
             cur_iter = int(m.group(1))
-        elif m := RESOLVER_HEAD_RE.search(line):
+            continue
+        if m := RESOLVER_HEAD_RE.search(line):
             cur_head, cur_iter = m.group(1), int(m.group(2))
-        elif m := CI_WAIT_DONE_RE.search(line):
+            continue
+        if m := CI_WAIT_DONE_RE.search(line):
             state = "settled" if m.group(1) == "settled" else "failure"
             waits.append(ReviewerWait(cur_pr, cur_iter, cur_head, float(m.group(2)), state))
         elif m := CI_WAIT_BUDGET_RE.search(line):
@@ -287,13 +286,17 @@ def _head_rows(
     return rows
 
 
-def render_summary(heads: Sequence[HeadCommit], timings: Sequence[HeadJobTiming], waits: Sequence[ReviewerWait]) -> str:
-    overall = []
+def _overall_rows(heads: Sequence[HeadCommit], timings: Sequence[HeadJobTiming]) -> list[list[str]]:
+    rows: list[list[str]] = []
     for label, kind in (("all", None), ("code", "code"), ("bookkeeping", "bookkeeping")):
         hc = sum(1 for h in heads if kind is None or h.head_kind == kind)
         s = summarize_durations([t.duration_seconds for t in timings if kind is None or t.head_kind == kind])
         med, mx = (f"{s.median_seconds:.1f}s", f"{s.max_seconds:.1f}s") if s.count else ("n/a", "n/a")
-        overall.append([label, str(hc), str(s.count), med, mx])
+        rows.append([label, str(hc), str(s.count), med, mx])
+    return rows
+
+
+def render_summary(heads: Sequence[HeadCommit], timings: Sequence[HeadJobTiming], waits: Sequence[ReviewerWait]) -> str:
     by_job: dict[tuple[str, str, str], list[float]] = defaultdict(list)
     for t in timings:
         by_job[(t.job_key, t.runner_os, t.head_kind)].append(t.duration_seconds)
@@ -304,7 +307,7 @@ def render_summary(heads: Sequence[HeadCommit], timings: Sequence[HeadJobTiming]
     ]
     head_cols = ["PR", "Head", "Kind", "Jobs", "Median", "Longest", "Longest Job", "Reviewer Wait"]
     sections: list[tuple[str, Sequence[str], Sequence[Sequence[str]]]] = [
-        ("## Overall Summary", ["Kind", "Heads", "Jobs", "Median", "Longest"], overall),
+        ("## Overall Summary", ["Kind", "Heads", "Jobs", "Median", "Longest"], _overall_rows(heads, timings)),
         ("## Per-Job Durations", ["Job", "Runner OS", "Kind", "Count", "Median", "Longest"], job_rows),
         ("## Per-Head Durations", head_cols, _head_rows(heads, timings, waits)),
     ]
@@ -337,9 +340,8 @@ def main(argv: Sequence[str] | None = None, runner: GhRunner = run_gh_json) -> i
     repo = resolve_repo(args.repo, runner)
     heads, timings = collect_pr_head_timings(repo, pr_numbers, runner)
     default_pr = pr_numbers[0] if len(pr_numbers) == 1 else None
-    pr_set = set(pr_numbers)
     waits = load_reviewer_waits([Path(p) for p in args.flow_log], default_pr)
-    waits = [w for w in waits if w.pr_number is None or w.pr_number in pr_set]
+    waits = [w for w in waits if w.pr_number is None or w.pr_number in pr_numbers]
     print(render_summary(heads, timings, waits))
     return 0
 

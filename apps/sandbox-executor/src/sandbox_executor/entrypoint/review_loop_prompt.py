@@ -133,7 +133,8 @@ def _touch_set_prompt_section(touch_set: Any, head_branch: str = "") -> str:
         f"{flow_markdown_note}"
         "If fixing a finding requires editing a file outside this Touch Set, do NOT edit the unlisted file; "
         'instead record a structured disposition (`"disposition": "open"`, or `"rejected"` with '
-        '`"rejection_reason": "out of scope"` for nits) whose `"evidence"` explicitly names the required external '
+        '`"rejection_reason": "out of scope"` for a `nit` only when the finding\'s named file is outside the intent '
+        'scope / Touch Set) whose `"evidence"` explicitly names the required external '
         "paths, listing every required repository-relative path, comma-separated, after the marker on one line "
         "(for example `requires out-of-touch-set edit: path/to/file.py, path/to/other_test.py`).\n"
     )
@@ -177,6 +178,10 @@ def _build_resolver_prompt(
         "(`path/to/file.py:LINE` or a test such as `tests/test_x.py::test_name`); `out of scope` alone is not "
         "accepted for them, and a rejection without both stays open.\n"
         "- `open`: a finding you could neither fix nor reject with evidence; it goes to the next iteration.\n"
+        "- For `nit` findings: reject with `rejection_reason` `out of scope` ONLY when the finding's named file is "
+        "outside the intent scope; a `nit` on an in-scope file must be `applied` or rejected with a substantive "
+        "reason (`not diff-grounded`, `inaccurate`, or `conflicting with a higher-severity finding`).\n"
+        "- A `nit` asking to remove a docstring or non-`# why:` comment is always `applied` (never rejected).\n"
         f"{ci_instruction}"
         "A `uv.lock` change that no `pyproject.toml` dependency or `requires-python` change explains is a defect: "
         "revert it with `git checkout <base> -- uv.lock`, run `uv` only with `UV_FROZEN=1`, and never "

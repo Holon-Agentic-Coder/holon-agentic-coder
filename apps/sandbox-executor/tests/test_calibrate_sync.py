@@ -330,3 +330,86 @@ def test_restore_starting_branch_emits_no_warning_on_clean_worktree(
     restore_starting_branch(ctx)
 
     assert not any("uncommitted changes remain" in line for line in ctx.logs)
+
+
+@pytest.mark.parametrize(("pr_number", "expected_fragment"), [(573, "(#573)"), (None, "PR merged before calibration;")])
+def test_sync_execution_ref_skips_deleted_origin_fetch_when_pr_is_merged(
+    repos: SimpleNamespace,
+    monkeypatch: pytest.MonkeyPatch,
+    pr_number: int | None,
+    expected_fragment: str,
+) -> None:
+    from sandbox_executor.flow.calibrate_sync import sync_execution_ref
+    from sandbox_executor.flow.host_remote import HostRemoteError
+
+    expected_sha = git(repos.host, "rev-parse", EXEC)
+    git(repos.host, "push", "-q", "origin", "--delete", EXEC)
+    git(repos.host, "update-ref", f"refs/remotes/origin/{EXEC}", expected_sha)
+
+    def fail_fetch(_context: FlowContext, branch: str) -> None:
+        raise HostRemoteError("fetch", branch, "origin", "couldn't find remote ref")
+
+    monkeypatch.setattr("sandbox_executor.flow.calibrate_sync._fetch_execution_branch_with_retry", fail_fetch)
+    monkeypatch.setattr("sandbox_executor.flow.calibrate_sync._read_pr_state", lambda _ctx: ("MERGED", pr_number))
+    ctx = FlowContext(target_worktree=str(repos.host), execution_branch=EXEC, agent="a", model="m", skip_push=False)
+
+    assert sync_execution_ref(ctx) == expected_sha
+    assert any("PR merged before calibration" in line and expected_fragment in line for line in ctx.logs)
+
+
+@pytest.mark.parametrize("pr_state_result", [("OPEN", 573), ("CLOSED", 573), ("", None)])
+def test_sync_execution_ref_raises_for_non_merged_pr_with_stale_remote_ref(
+    repos: SimpleNamespace,
+    monkeypatch: pytest.MonkeyPatch,
+    pr_state_result: tuple[str, int | None],
+) -> None:
+    from sandbox_executor.flow.calibrate_rebuild import CalibrationSyncError
+    from sandbox_executor.flow.calibrate_sync import sync_execution_ref
+    from sandbox_executor.flow.host_remote import HostRemoteError
+
+    expected_sha = git(repos.host, "rev-parse", EXEC)
+    git(repos.host, "push", "-q", "origin", "--delete", EXEC)
+    git(repos.host, "update-ref", f"refs/remotes/origin/{EXEC}", expected_sha)
+
+    def fail_fetch(_context: FlowContext, branch: str) -> None:
+        raise HostRemoteError("fetch", branch, "origin", "couldn't find remote ref")
+
+    monkeypatch.setattr("sandbox_executor.flow.calibrate_sync._fetch_execution_branch_with_retry", fail_fetch)
+    monkeypatch.setattr("sandbox_executor.flow.calibrate_sync._read_pr_state", lambda _ctx: pr_state_result)
+    ctx = FlowContext(target_worktree=str(repos.host), execution_branch=EXEC, agent="a", model="m", skip_push=False)
+
+    with pytest.raises(CalibrationSyncError, match=f"could not fetch origin/{EXEC}"):
+        sync_execution_ref(ctx)
+
+
+def test_sync_and_publish_calibration_for_merged_pr_pushes_only_calibrated_branch(
+    repos: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from sandbox_executor.flow.calibrate_sync import (
+        prepare_calibrated_branch,
+        publish_calibration,
+        sync_execution_ref,
+    )
+    from sandbox_executor.flow.host_remote import HostRemoteError
+
+    expected_sha = git(repos.host, "rev-parse", EXEC)
+    git(repos.host, "push", "-q", "origin", "--delete", EXEC)
+    git(repos.host, "update-ref", f"refs/remotes/origin/{EXEC}", expected_sha)
+
+    def fail_fetch(_context: FlowContext, branch: str) -> None:
+        raise HostRemoteError("fetch", branch, "origin", "couldn't find remote ref")
+
+    monkeypatch.setattr("sandbox_executor.flow.calibrate_sync._fetch_execution_branch_with_retry", fail_fetch)
+    monkeypatch.setattr("sandbox_executor.flow.calibrate_sync._read_pr_state", lambda _ctx: ("MERGED", 573))
+    ctx = FlowContext(target_worktree=str(repos.host), execution_branch=EXEC, agent="a", model="m", skip_push=False)
+
+    start_sha = sync_execution_ref(ctx)
+    assert start_sha == expected_sha
+    assert prepare_calibrated_branch(ctx, start_sha) is True
+    git(repos.host, "checkout", "-q", CALIBRATED)
+    cal_sha = commit_file(repos.host, "cal-report.md")
+    ctx.calibrated_branch = CALIBRATED
+
+    assert publish_calibration(ctx) is True
+    assert git(repos.host, "ls-remote", "origin", f"refs/heads/{CALIBRATED}").startswith(cal_sha)
+    assert git(repos.host, "ls-remote", "origin", f"refs/heads/{EXEC}") == ""

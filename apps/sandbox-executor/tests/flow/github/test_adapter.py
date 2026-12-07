@@ -65,7 +65,7 @@ def _assert_pr_call(call: tuple[list[str], dict[str, Any]], argv: list[str], tim
         ),
         (lambda a: a.post_review("42", "--approve", "R"), ["gh", "pr", "review", "42", "--approve", "--body", "R"], 60),
         (lambda a: a.post_comment("42", "R"), ["gh", "pr", "comment", "42", "--body", "R"], 60),
-        (lambda a: a.pr_view_number("feat"), ["gh", "pr", "view", "feat", "--json", "number,title"], 60),
+        (lambda a: a.pr_view_number("feat"), ["gh", "pr", "view", "feat", "--json", "number,title,state"], 60),
     ],
 )
 def test_pr_methods_pin_argv_cwd_env_and_timeout(call, argv, timeout):
@@ -293,3 +293,51 @@ def test_adapter_modules_spawn_only_through_subprocess_run():
             if isinstance(node, ast.arg | ast.keyword) and node.arg in ("run", "which"):
                 default_bound = isinstance(node, ast.keyword) and isinstance(node.value, ast.Attribute)
                 assert not default_bound, "run/which must be looked up at call time"
+
+
+@pytest.mark.parametrize("state", ["MERGED", "CLOSED", "merged", "closed"])
+def test_pr_view_number_ignores_inactive_pr_states(state: str) -> None:
+    payload = json.dumps({"number": 42, "title": "Done", "state": state})
+    result = _adapter(RecordingRun((0, payload, ""))).pr_view_number("feat")
+    assert (result.ok, result.returncode, result.stdout, result.error) == (False, 1, "", "")
+
+
+def test_pr_view_number_returns_open_pr_payload_intact() -> None:
+    payload = json.dumps({"number": 42, "title": "Active", "state": "OPEN"})
+    result = _adapter(RecordingRun((0, payload, ""))).pr_view_number("feat")
+    assert (result.ok, result.returncode, result.stdout, result.error) == (True, 0, payload, "")
+
+
+@pytest.mark.parametrize("state", ["MERGED", "CLOSED"])
+def test_open_or_update_creates_new_pr_when_branch_pr_is_inactive(state: str) -> None:
+    inactive_view = json.dumps({"number": 42, "title": "Old", "state": state})
+    run = RecordingRun((0, inactive_view, ""), (0, "https://github.com/o/r/pull/456\n", ""))
+    action, number, result = _adapter(run).open_or_update("feat", "main", "Title", "Body")
+    assert (action, number, result.ok) == ("create", 456, True)
+    assert len(run.calls) == 2
+    assert run.calls[1][0][:3] == ["gh", "pr", "create"]
+
+
+def test_open_or_update_edits_open_pr() -> None:
+    open_view = json.dumps({"number": 99, "title": "Old", "state": "OPEN"})
+    run = RecordingRun((0, open_view, ""), (0, "ok", ""))
+    action, number, result = _adapter(run).open_or_update("feat", "main", "New title", "New body")
+    assert (action, number, result.ok) == ("edit", 99, True)
+    _assert_pr_call(run.calls[1], ["gh", "pr", "edit", "feat", "--title", "New title", "--body", "New body"])
+
+
+@pytest.mark.parametrize("state", ["MERGED", "CLOSED"])
+def test_open_or_update_refuses_to_edit_inactive_pr_returned_directly_by_pr_view_number(
+    monkeypatch: pytest.MonkeyPatch, state: str
+) -> None:
+    from sandbox_executor.flow.github.adapter_runner import GhResult
+
+    run = RecordingRun((0, "https://github.com/o/r/pull/789\n", ""))
+    github = _adapter(run)
+    raw_inactive = GhResult(True, 0, json.dumps({"number": 42, "title": "Old", "state": state}), "")
+    monkeypatch.setattr(github, "pr_view_number", lambda _branch: raw_inactive)
+
+    action, number, result = github.open_or_update("feat", "main", "Title", "Body")
+    assert (action, number, result.ok) == ("create", 789, True)
+    assert len(run.calls) == 1
+    assert run.calls[0][0][:3] == ["gh", "pr", "create"]

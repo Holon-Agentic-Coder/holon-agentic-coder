@@ -50,12 +50,6 @@ def _needs_head_restore(repo_dir: str, probe_err: str) -> bool:
     ) and os.path.isdir(os.path.join(repo_dir, ".git"))
 
 
-def _resolve_allowed_tip_from_disk(git_dir: str, target_branch: str, plan_branch: str | None) -> str | None:
-    return _resolve_local_ref(git_dir, target_branch) or (
-        _resolve_local_ref(git_dir, plan_branch) if plan_branch else None
-    )
-
-
 def _probe_git_repo(repo_dir: str) -> tuple[bool, str]:
     repo = _get_repo(repo_dir)
     res = repo.rev_parse("--is-inside-work-tree")
@@ -162,7 +156,9 @@ def _clear_abandoned_locks(repo_dir: str) -> None:
 def _restore_head(repo_dir: str, target_branch: str, plan_branch: str | None) -> None:
     git_dir = os.path.join(repo_dir, ".git")
     head_path = os.path.join(git_dir, "HEAD")
-    tip_sha = _resolve_allowed_tip_from_disk(git_dir, target_branch, plan_branch)
+    tip_sha = _resolve_local_ref(git_dir, target_branch) or (
+        _resolve_local_ref(git_dir, plan_branch) if plan_branch else None
+    )
     if not tip_sha:
         print(
             f"Warning: cannot restore HEAD to '{target_branch}': no local ref for it or for "

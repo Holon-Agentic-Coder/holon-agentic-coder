@@ -107,17 +107,16 @@ class RunnerEvidence:
     process_commands: ProcessCommands
 
 
-def _flow_ref(flow: InFlightFlow, evidence: RunnerEvidence) -> str:
-    # why: a flow whose executor still runs has recorded no execution branch yet, so its plan branch stands in
-    return evidence.execution_branches.get(flow.plan_branch) or flow.plan_branch
-
-
 def _holds_run_lock(flow: InFlightFlow, evidence: RunnerEvidence) -> bool:
     return flow.worktree is not None and os.path.realpath(flow.worktree) in evidence.lock_holders
 
 
 def _needs_process_listing(flow: InFlightFlow, evidence: RunnerEvidence) -> bool:
-    return flow.number is None and _flow_ref(flow, evidence) in evidence.remote and not _holds_run_lock(flow, evidence)
+    return (
+        flow.number is None
+        and (evidence.execution_branches.get(flow.plan_branch) or flow.plan_branch) in evidence.remote
+        and not _holds_run_lock(flow, evidence)
+    )
 
 
 def _process_commands_if_needed(
@@ -145,7 +144,8 @@ def _pull_request_provenance(flow: InFlightFlow, evidence: RunnerEvidence) -> Bl
 def _local_provenance(
     repo_dir: str, flow: InFlightFlow, evidence: RunnerEvidence, commands: tuple[str, ...], run_gh: GhRunner | None
 ) -> BlockerProvenance | AdmissionUnavailable | None:
-    ref = _flow_ref(flow, evidence)
+    # why: a flow whose executor still runs has recorded no execution branch yet, so its plan branch stands in
+    ref = evidence.execution_branches.get(flow.plan_branch) or flow.plan_branch
     if ref not in evidence.remote or not _runner_is_live(flow, evidence, commands):
         return None
     if flow.plan_branch not in evidence.execution_branches:

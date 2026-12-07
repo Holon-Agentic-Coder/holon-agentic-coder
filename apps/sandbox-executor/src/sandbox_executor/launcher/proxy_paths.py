@@ -31,18 +31,6 @@ _MITMPROXY_COMBINED_CA_FILENAME = "mitmproxy-ca.pem"
 _MITMPROXY_CA_CERT_FILENAME = "mitmproxy-ca-cert.pem"
 
 
-def _user_state_dir() -> str:
-    return os.path.expanduser(os.path.join("~", ".holon"))
-
-
-def _default_wire_log_dir() -> str:
-    return os.path.join(_user_state_dir(), DEFAULT_WIRE_LOG_SUBDIR)
-
-
-def _default_cache_dir() -> str:
-    return os.path.join(_user_state_dir(), DEFAULT_CACHE_SUBDIR)
-
-
 def _run_docker(*args: str) -> subprocess.CompletedProcess[str]:
     try:
         return subprocess.run(
@@ -89,7 +77,7 @@ def _write_private_combined_ca(combined_path: str, key_blob: str, cert_blob: str
 
 
 def _mitm_proxy_ca_paths(ca_cert_path: str, ca_key_path: str) -> tuple[str, str]:
-    ca_dir = os.path.join(_user_state_dir(), _PROXY_CA_SUBDIR)
+    ca_dir = os.path.join(os.path.expanduser(os.path.join("~", ".holon")), _PROXY_CA_SUBDIR)
     os.makedirs(ca_dir, exist_ok=True)
     os.chmod(ca_dir, _PRIVATE_DIR_MODE)
 

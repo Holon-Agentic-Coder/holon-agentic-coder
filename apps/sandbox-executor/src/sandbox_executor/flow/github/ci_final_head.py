@@ -3,6 +3,7 @@ from __future__ import annotations
 import functools
 import json
 import os
+import subprocess
 from collections.abc import Mapping
 from typing import Any
 
@@ -41,10 +42,13 @@ from sandbox_executor.flow.github.ci_head_checks import (
     CANCELLED_CONCLUSIONS,
     CHECK_RUNS_JQ,
     PASSING_CONCLUSIONS,
+    WORKFLOW_RUNS_JQ,
     HeadCheck,
     is_pending,
     latest_checks_for_head,
     parse_check_runs,
+    parse_workflow_runs,
+    startup_failure_runs,
 )
 from sandbox_executor.flow.github.ci_policy import code_scanning_workflow_for, core_ci_registered, summarise_ci_checks
 from sandbox_executor.flow.github.ci_timing_rerun import _retry_timing_noise
@@ -90,6 +94,42 @@ def _lookup_failed(detail: str) -> dict[str, Any]:
     return {**_UNREGISTERED, "unknown_reason": f"{LOOKUP_FAILED_REASON}: {head}".rstrip(": ")}
 
 
+def _startup_failure_status(check: _FinalHeadCheck, sha: str) -> dict[str, Any] | None:
+    argv = [
+        "api",
+        "--paginate",
+        f"repos/{{owner}}/{{repo}}/actions/runs?head_sha={sha}",
+        "--jq",
+        WORKFLOW_RUNS_JQ,
+    ]
+    try:
+        proc = check.github.gh(argv, check.repo_dir)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if proc.returncode != 0:
+        return None
+    try:
+        runs = parse_workflow_runs(proc.stdout)
+    except (json.JSONDecodeError, ValueError, TypeError, AttributeError):
+        return None
+    failed_runs = startup_failure_runs(runs)
+    if not failed_runs:
+        return None
+    entries = []
+    for run in failed_runs:
+        name = run["name"] or f"workflow-{run['run_id']}"
+        entries.append(
+            {
+                "name": name,
+                "workflow": code_scanning_workflow_for(name),
+                "bucket": "fail",
+                "state": "STARTUP_FAILURE",
+                "link": run["html_url"],
+            }
+        )
+    return summarise_ci_checks(entries)
+
+
 def _commit_probe(check: _FinalHeadCheck, sha: str) -> Probe:
     argv = ["api", "--paginate", f"repos/{{owner}}/{{repo}}/commits/{sha}/check-runs", "--jq", CHECK_RUNS_JQ]
 
@@ -101,8 +141,10 @@ def _commit_probe(check: _FinalHeadCheck, sha: str) -> Probe:
         if proc.returncode != 0:
             return _lookup_failed(proc.stderr or f"gh exited {proc.returncode}")
         checks = latest_checks_for_head(parse_check_runs(proc.stdout), sha)
+        if not checks:
+            return _startup_failure_status(check, sha) or dict(_UNREGISTERED)
         links = _details_urls(proc.stdout)
-        return summarise_ci_checks([_as_pr_check(c, links) for c in checks]) if checks else dict(_UNREGISTERED)
+        return summarise_ci_checks([_as_pr_check(c, links) for c in checks])
 
     return probe
 
@@ -150,11 +192,30 @@ def classify_final_head(
     return _record("unknown", "CI reported no checks.", ci_wait=wait_record)
 
 
+def _registration_probe(check: _FinalHeadCheck, pushed: str | None) -> Probe:
+    base = check.default_probe()
+    if not pushed:
+        return base
+
+    def probe() -> dict[str, Any]:
+        status = base()
+        if core_ci_registered(status):
+            return status
+        return _startup_failure_status(check, pushed) or status
+
+    return probe
+
+
 def _branch_status(check: _FinalHeadCheck, probe: Probe, policy: CiWaitPolicy) -> dict[str, Any]:
     seams = check.seams
     ci_status = probe()
     if core_ci_registered(ci_status):
         return ci_status
+    pushed = (seams.pushed_head or _git_gh_head(check)[0])() if seams.probe is None else None
+    if pushed:
+        startup = _startup_failure_status(check, pushed)
+        if startup is not None:
+            return startup
     _wait_for_ci_registration(
         check.context,
         check.repo_dir,
@@ -164,10 +225,16 @@ def _branch_status(check: _FinalHeadCheck, probe: Probe, policy: CiWaitPolicy) -
         CI_REGISTRATION_POLL_SECONDS,
         policy.clock,
         policy.sleep,
-        probe=check.default_probe(),
+        probe=_registration_probe(check, pushed),
     )
     ci_status = probe()
-    return ci_status if core_ci_registered(ci_status) else {**ci_status, "unknown_reason": NO_CHECKS_REASON}
+    if core_ci_registered(ci_status):
+        return ci_status
+    if pushed:
+        startup = _startup_failure_status(check, pushed)
+        if startup is not None:
+            return startup
+    return {**ci_status, "unknown_reason": NO_CHECKS_REASON}
 
 
 def _lagged_status(check: _FinalHeadCheck, probe: Probe, policy: CiWaitPolicy) -> tuple[Probe, dict[str, Any]]:

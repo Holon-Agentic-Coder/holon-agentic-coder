@@ -18,6 +18,7 @@ from sandbox_executor.agent_attribution import ATTRIBUTION_OFF
 from sandbox_executor.agent_runner import (
     AntigravityAgentRunner,
     ClaudeAgentRunner,
+    EnvMapping,
     StandardAgentRunner,
     _clear_dir_contents,
     _handle_remove_readonly,
@@ -542,7 +543,6 @@ def test_real_registered_runners_build_command_contract(monkeypatch: pytest.Monk
         cmd_compose = _expected_turn_cmd(runner, "test-prompt", "test-model")
 
         assert cmd_build == cmd_compose
-
         assert isinstance(cmd_build, list)
         assert all(isinstance(arg, str) for arg in cmd_build)
         assert cmd_build[0] == runner.binary_name
@@ -579,6 +579,8 @@ def test_real_registered_runners_build_command_contract(monkeypatch: pytest.Monk
     assert "--effort" in cmd_build
     assert cmd_build[cmd_build.index("--effort") + 1] == "low"
     assert "--dangerously-skip-permissions" not in cmd_build
+    agy = AntigravityAgentRunner(env_mappings=[EnvMapping("HOLON_EXTRA", "--extra")])
+    assert agy.compose_cmd("m", "p", env_overrides={"HOLON_EXTRA": "v"})[-3:] == ["--extra", "v", "p"]
 
 
 def test_validate_has_no_per_agent_branch():

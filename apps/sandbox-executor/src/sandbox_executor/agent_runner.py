@@ -509,7 +509,14 @@ class AntigravityAgentRunner(StandardAgentRunner):
             **kwargs,
         )
 
-    def compose_cmd(self, model_name: str, full_prompt: str, *, stream_json: bool = False) -> list[str]:
+    def compose_cmd(
+        self,
+        model_name: str,
+        full_prompt: str,
+        *,
+        stream_json: bool = False,
+        env_overrides: Mapping[str, str] | None = None,
+    ) -> list[str]:
         # why: read at call time so a changed environment takes effect without re-import.
         prefix = list(self.prefix)
         suffix = list(self.suffix)
@@ -524,7 +531,7 @@ class AntigravityAgentRunner(StandardAgentRunner):
         suffix.append("-p")
 
         cmd = [self.binary_name, *prefix, self.model_flag, model_name, *suffix]
-        self._append_env_mappings(cmd)
+        self._append_env_mappings(cmd, env_overrides=env_overrides)
         cmd.append(full_prompt)
         return cmd
 

@@ -15,17 +15,17 @@ record). The incremental artefact protocol these budgets rely on is described in
 The defaults are the real measurements recorded during the artefact, turn and model-envelope work. They are not derived
 from synthetic throughput data, and the tests that exercise them use injected clocks only to drive control flow.
 
-| Budget                | Default | Variable                                      | Bounds                                                              |
-| --------------------- | ------- | --------------------------------------------- | ------------------------------------------------------------------- |
-| Turn                  | 3600 s  | `HOLON_TURN_TIMEOUT_SECONDS`                  | One assistant response (see below), not a process.                  |
-| Stall                 | 90 s    | `HOLON_TURN_STALL_SECONDS`                    | Silence within a streaming turn; `0` disables it.                   |
-| Intent stage          | 10 min  | `HOLON_STAGE_BUDGET_INTENT_MINUTES`           | The intent stage.                                                   |
-| Plan stage            | 35 min  | `HOLON_STAGE_BUDGET_PLAN_MINUTES`             | The plan stage, including the resume turn.                          |
-| Execute stage         | 45 min  | `HOLON_STAGE_BUDGET_EXECUTE_MINUTES`          | The execute stage, including the executor container's own test run. |
-| Review iteration      | 120 min | `HOLON_STAGE_BUDGET_REVIEW_ITERATION_MINUTES` | Each review-loop iteration.                                         |
-| Calibration stage     | 10 min  | `HOLON_STAGE_BUDGET_CALIBRATION_MINUTES`      | The calibration stage.                                              |
-| Review CI wait        | 1800 s  | `HOLON_REVIEW_CI_WAIT_SECONDS`                | Waiting for pending CI checks; separate from the review iteration.  |
-| Stage ceiling (exact) | (unset) | `HOLON_STAGE_BUDGET_SECONDS`                  | Replaces every per-stage value above, in seconds.                   |
+| Budget                | Default                                       | Variable                                      | Bounds                                                                                                                                              |
+| --------------------- | --------------------------------------------- | --------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Turn                  | 3600 s                                        | `HOLON_TURN_TIMEOUT_SECONDS`                  | One assistant response (see below), not a process.                                                                                                  |
+| Stall                 | 90 s (300 s for long-thinking models/runners) | `HOLON_TURN_STALL_SECONDS`                    | Silence within a streaming turn; capped by finite `HOLON_TURN_TIMEOUT_SECONDS`, overridden by explicit `HOLON_TURN_STALL_SECONDS`; `0` disables it. |
+| Intent stage          | 10 min                                        | `HOLON_STAGE_BUDGET_INTENT_MINUTES`           | The intent stage.                                                                                                                                   |
+| Plan stage            | 35 min                                        | `HOLON_STAGE_BUDGET_PLAN_MINUTES`             | The plan stage, including the resume turn.                                                                                                          |
+| Execute stage         | 45 min                                        | `HOLON_STAGE_BUDGET_EXECUTE_MINUTES`          | The execute stage, including the executor container's own test run.                                                                                 |
+| Review iteration      | 120 min                                       | `HOLON_STAGE_BUDGET_REVIEW_ITERATION_MINUTES` | Each review-loop iteration.                                                                                                                         |
+| Calibration stage     | 10 min                                        | `HOLON_STAGE_BUDGET_CALIBRATION_MINUTES`      | The calibration stage.                                                                                                                              |
+| Review CI wait        | 1800 s                                        | `HOLON_REVIEW_CI_WAIT_SECONDS`                | Waiting for pending CI checks; separate from the review iteration.                                                                                  |
+| Stage ceiling (exact) | (unset)                                       | `HOLON_STAGE_BUDGET_SECONDS`                  | Replaces every per-stage value above, in seconds.                                                                                                   |
 
 The turn timeout and every stage variable also accept `unlimited` to remove that ceiling; see
 [Unlimited budgets](#unlimited-budgets).
@@ -106,7 +106,10 @@ Agent turns are started with `start_new_session=True`, so each agent leads its o
 stdout and stderr continuously, so an agent can never block on a full pipe. A turn counts as live while any of these
 change:
 
-- streamed stdout or stderr output (partial lines count);
+- streamed stdout or stderr output (partial lines count); thinking, tool-call, and keep-alive stream events register
+  liveness (tool-call events also close the response boundary like descendant tool CPU progress, while thinking and
+  keep-alive events refresh liveness without collapsing a long-thinking turn into a short text-streaming stall window or
+  weakening the turn and stage ceilings);
 - the size or modification time of the artefact being written (`plans/I-.../P-*.md` or `executions/E-*.md`);
 - for executor turns, the newest file modification time in the working tree (scanned at most every 15 s, skipping
   `.git`, `.venv` and `node_modules`), because an executor edits many files besides its notes;
@@ -133,10 +136,12 @@ budgets are checked as follows:
   response without writing anything is still stopped. Without a watched artefact or tree no response boundary is
   observable and the turn budget is not applied.
 - **Stall** fires when nothing at all (no output, no artefact or tree change, no tool progress) has happened for the
-  stall window. The window is `HOLON_TURN_STALL_SECONDS` only once the runner has streamed stdout or stderr output in
-  the current response (since the last artefact or tree change); otherwise it is
+  stall window. The window is `HOLON_TURN_STALL_SECONDS` only once the runner has streamed text output in the current
+  response (since the last artefact, tree, tool-call, or thinking boundary); otherwise it is
   `max(HOLON_TURN_STALL_SECONDS, HOLON_TURN_TIMEOUT_SECONDS)`, or `max(HOLON_TURN_STALL_SECONDS, 3600)` when the turn
-  timeout is `unlimited`.
+  timeout is `unlimited`. When unset, `HOLON_TURN_STALL_SECONDS` defaults to `90` s (`300` s for long-thinking models,
+  runners, high effort, or active reasoning modes, capped by a finite `HOLON_TURN_TIMEOUT_SECONDS`). Stall
+  `BudgetBreach` messages name the stall budget and `HOLON_TURN_STALL_SECONDS`.
 - **Stage** fires when the stage ceiling is reached, however much progress the process is making.
 
 The stall window only means something for a runner that can signal liveness mid-response. The default runners

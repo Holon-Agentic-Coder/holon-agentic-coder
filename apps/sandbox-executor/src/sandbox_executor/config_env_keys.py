@@ -53,7 +53,11 @@ DOCUMENTED_KEYS: tuple[tuple[str, str, str], ...] = (
     ),
     ("GITHUB_TOKEN", "`gh auth token`", "GitHub token for pushes and pull requests."),
     ("HOLON_TURN_TIMEOUT_SECONDS", "`3600`", "Wall-clock ceiling of one agent turn."),
-    ("HOLON_TURN_STALL_SECONDS", "`90`", "Silence after which a turn counts as stalled."),
+    (
+        "HOLON_TURN_STALL_SECONDS",
+        "`90` (`300` for long-thinking models/runners)",
+        "Silence after which a turn counts as stalled.",
+    ),
     ("HOLON_STAGE_BUDGET_INTENT_MINUTES", "`10`", "Budget of the intent stage."),
     ("HOLON_STAGE_BUDGET_PLAN_MINUTES", "`35`", "Budget of the plan stage."),
     ("HOLON_STAGE_BUDGET_EXECUTE_MINUTES", "`45`", "Budget of the execute stage."),

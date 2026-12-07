@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 from sandbox_executor.entrypoint import review_loop
 from sandbox_executor.entrypoint.review_markdown_gate import changed_markdown_files, run_markdown_gate
+from sandbox_executor.plan_paths import HISTORICAL_PLANS_VIOLATION
 
 PATHSPEC = review_loop._RESOLVER_PATHSPEC
 
@@ -166,6 +167,7 @@ def test_git_status_failure_is_an_error_not_a_skip() -> None:
 def test_pinned_workflow_invokes_pinned_prettier_for_flow_markdown(
     repo: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
+    _git(repo, "checkout", "-qb", "I-1-demo/P-1/E-1/_")
     fake_home = tmp_path / "home"
     fake_home.mkdir()
     monkeypatch.setenv("HOME", str(fake_home))
@@ -204,3 +206,52 @@ def test_unpinned_repo_continues_invoking_bare_npx_prettier(
     calls = _npx_calls(repo)
     assert len(calls) == 3
     assert all(call.startswith("prettier ") for call in calls)
+
+
+@pytest.mark.parametrize("historical_rel", ["plans/I-other/P-old.md", "plans/legacy/P-old.md"])
+def test_historical_plan_edit_refuses_fail_closed_without_running_prettier(repo: Path, historical_rel: str) -> None:
+    _git(repo, "checkout", "-qb", "I-1-demo/P-1/E-1/_")
+    historical = repo / historical_rel
+    historical.parent.mkdir(parents=True, exist_ok=True)
+    historical.write_text("# Old Plan   \n", encoding="utf-8")
+
+    outcome = _run(repo)
+
+    assert outcome.error is not None
+    assert outcome.error.startswith(f"{HISTORICAL_PLANS_VIOLATION}: ")
+    assert historical_rel in outcome.error
+    assert _npx_calls(repo) == []
+    assert historical.read_text(encoding="utf-8") == "# Old Plan   \n"
+
+
+def test_plan_edit_on_non_intent_branch_or_detached_head_fails_closed(repo: Path) -> None:
+    plan_file = repo / "plans" / "I-1-demo" / "P-1.md"
+    plan_file.parent.mkdir(parents=True, exist_ok=True)
+    plan_file.write_text("# Plan   \n", encoding="utf-8")
+
+    non_intent = _run(repo)
+    assert non_intent.error is not None and HISTORICAL_PLANS_VIOLATION in non_intent.error
+    assert _npx_calls(repo) == []
+
+    _git(repo, "checkout", "--detach", "-q", "HEAD")
+    detached = _run(repo)
+    assert detached.error is not None and HISTORICAL_PLANS_VIOLATION in detached.error
+    assert _npx_calls(repo) == []
+    assert plan_file.read_text(encoding="utf-8") == "# Plan   \n"
+
+
+def test_untouched_historical_plans_are_never_passed_to_prettier(repo: Path) -> None:
+    _git(repo, "checkout", "-qb", "I-1-demo/P-1/E-1/_")
+    historical = repo / "plans" / "I-other" / "P-old.md"
+    historical.parent.mkdir(parents=True, exist_ok=True)
+    historical.write_text("# Historical   \n", encoding="utf-8")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", "add historical plan")
+
+    (repo / "notes.md").write_text("changed   \n", encoding="utf-8")
+    outcome = _run(repo)
+
+    assert outcome.error is None
+    assert outcome.formatted == ("notes.md",)
+    assert historical.read_text(encoding="utf-8") == "# Historical   \n"
+    assert all("plans/I-other/P-old.md" not in call for call in _npx_calls(repo))

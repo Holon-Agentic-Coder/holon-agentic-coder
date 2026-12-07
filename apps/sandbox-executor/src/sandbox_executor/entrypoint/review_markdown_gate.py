@@ -10,6 +10,7 @@ from sandbox_executor.calibration_format import (
     resolve_prettier_command,
 )
 from sandbox_executor.entrypoint.review_verification import MISSING_TOOL_EXIT_CODE, MISSING_TOOL_MARKER
+from sandbox_executor.plan_paths import disallowed_historical_plan_paths, historical_plan_refusal
 
 # why: the same unpinned spec as the lint-md and lint-docs tasks, so the gate and CI agree on the Prettier release
 PRETTIER_COMMAND = ["npx", "prettier"]
@@ -80,14 +81,22 @@ def _prettier_command(repo_dir: str) -> list[str]:
     return list(resolve_prettier_command(repo_dir) or prettier_npx_command(pinned))
 
 
-def run_markdown_gate(repo_dir: str, run: RunCommand, pathspec: list[str]) -> MarkdownGateOutcome:
-    listing_error: str | None = None
-    try:
-        files = changed_markdown_files(repo_dir, run, pathspec)
-    except RuntimeError as exc:
-        files, listing_error = [], str(exc)
-    if not files:
-        return MarkdownGateOutcome(error=listing_error)
+def _current_branch(run: RunCommand) -> str:
+    result = run(["git", "rev-parse", "--abbrev-ref", "HEAD"])
+    if result.returncode != 0:
+        return ""
+    branch = (result.stdout or "").strip()
+    return "" if not branch or branch == "HEAD" else branch
+
+
+def _historical_plans_refusal(files: list[str], run: RunCommand, branch: str | None) -> str | None:
+    if not disallowed_historical_plan_paths(files, ""):
+        return None
+    active_branch = branch if branch is not None else _current_branch(run)
+    return historical_plan_refusal(files, active_branch)
+
+
+def _format_markdown_files(repo_dir: str, run: RunCommand, files: list[str]) -> MarkdownGateOutcome:
     checked = tuple(files)
     prettier_cmd = _prettier_command(repo_dir)
     check = run([*prettier_cmd, "--check", "--", *files])
@@ -103,3 +112,19 @@ def run_markdown_gate(repo_dir: str, run: RunCommand, pathspec: list[str]) -> Ma
     if recheck.returncode != 0:
         return MarkdownGateOutcome(checked=checked, error=_failure("check", recheck, files))
     return MarkdownGateOutcome(checked=checked, formatted=tuple(failing))
+
+
+def run_markdown_gate(
+    repo_dir: str, run: RunCommand, pathspec: list[str], *, branch: str | None = None
+) -> MarkdownGateOutcome:
+    listing_error: str | None = None
+    try:
+        files = changed_markdown_files(repo_dir, run, pathspec)
+    except RuntimeError as exc:
+        files, listing_error = [], str(exc)
+    if not files:
+        return MarkdownGateOutcome(error=listing_error)
+    refusal = _historical_plans_refusal(files, run, branch)
+    if refusal is not None:
+        return MarkdownGateOutcome(checked=tuple(files), error=refusal)
+    return _format_markdown_files(repo_dir, run, files)

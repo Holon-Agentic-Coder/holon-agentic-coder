@@ -4,11 +4,15 @@ import re
 
 import pytest
 from sandbox_executor.plan_paths import (
+    HISTORICAL_PLANS_VIOLATION,
     PLAN_FILE_PATTERN,
+    active_intent_plan_prefix,
     bare_branch,
     calibration_report_candidates,
     calibration_report_for_branch,
     calibration_report_rel,
+    disallowed_historical_plan_paths,
+    historical_plan_refusal,
     is_calibration_report_path,
     is_row_of_plan,
     legacy_plan_file_rel,
@@ -122,3 +126,84 @@ def test_an_execution_row_is_matched_on_its_full_path_when_the_branch_is_known()
     assert is_row_of_execution({"execution_id": EXEC, "plan_branch": "85"}, EXEC, branch)  # a row naming no plan
     # The newer superseding row of another plan's same-named execution never wins.
     assert _latest_execution_summary([mine, other], EXEC, branch) == mine
+
+
+@pytest.mark.parametrize(
+    ("branch", "expected"),
+    [
+        (f"{ROOT}/_", f"plans/{ROOT}/"),
+        (ROOT, f"plans/{ROOT}/"),
+        (f"{ROOT}/{PLAN}/_", f"plans/{ROOT}/"),
+        (f"{ROOT}/{PLAN}/{EXEC}/_", f"plans/{ROOT}/"),
+        (f"origin/{ROOT}/{PLAN}/{EXEC}/_", f"plans/{ROOT}/"),
+        (f"refs/heads/{ROOT}/{PLAN}/{EXEC}/_", f"plans/{ROOT}/"),
+        (f"refs/remotes/origin/{ROOT}/{EXEC}/_", f"plans/{ROOT}/"),
+        (f"{CHILD}/{PLAN}/_", f"plans/{CHILD}/"),
+        (f"{CHILD_UNDER_PLAN}/{PLAN}/_", f"plans/{CHILD_UNDER_PLAN}/"),
+        (f"{CHILD_UNDER_PLAN}/_", f"plans/{CHILD_UNDER_PLAN}/"),
+        (f"{ROOT}/{NESTED_PARENT_PLAN}/{PLAN}/_", f"plans/{ROOT}/{NESTED_PARENT_PLAN}/"),
+    ],
+)
+def test_active_intent_plan_prefix_resolves_intent_and_nested_branches(branch: str, expected: str) -> None:
+    assert active_intent_plan_prefix(branch) == expected
+
+
+@pytest.mark.parametrize(
+    "branch",
+    ["", "   ", "main", "HEAD", "feature-x", "P-1-only", "E-1-only", f"{ROOT}/../I-other/{PLAN}/_"],
+)
+def test_active_intent_plan_prefix_returns_empty_for_non_intent_or_unsafe_branches(branch: str) -> None:
+    assert active_intent_plan_prefix(branch) == ""
+
+
+def test_disallowed_historical_plan_paths_allows_only_active_intent_and_non_plan_files() -> None:
+    branch = f"{ROOT}/{PLAN}/{EXEC}/_"
+    paths = [
+        "README.md",
+        "apps/sandbox-executor/src/sandbox_executor/plan_paths.py",
+        f"plans/{ROOT}/{PLAN}.md",
+        f"./plans/{ROOT}/{PLAN}_calibration.md",
+        f"plans\\{ROOT}\\notes.md",
+        "plans/I-other/P-old.md",
+        "plans/P-legacy.md",
+        "plans/legacy/P-old.md",
+        f"plans/{ROOT}/../I-other/P-1.md",
+        "plans/I-other/P-old.md",
+        "plans",
+    ]
+    assert disallowed_historical_plan_paths(paths, branch) == [
+        "plans/I-other/P-old.md",
+        "plans/P-legacy.md",
+        "plans/legacy/P-old.md",
+        f"plans/{ROOT}/../I-other/P-1.md",
+        "plans",
+    ]
+
+
+def test_disallowed_historical_plan_paths_fails_closed_on_non_intent_branch() -> None:
+    paths = ["README.md", f"plans/{ROOT}/{PLAN}.md", "plans/legacy/P-old.md"]
+    assert disallowed_historical_plan_paths(paths, "feature-x") == [
+        f"plans/{ROOT}/{PLAN}.md",
+        "plans/legacy/P-old.md",
+    ]
+    assert disallowed_historical_plan_paths(paths, "") == [
+        f"plans/{ROOT}/{PLAN}.md",
+        "plans/legacy/P-old.md",
+    ]
+
+
+def test_historical_plan_refusal_formats_allowed_prefix_and_unresolved_branch() -> None:
+    branch = f"{ROOT}/{PLAN}/{EXEC}/_"
+    assert historical_plan_refusal([f"plans/{ROOT}/{PLAN}.md", "docs/readme.md"], branch) is None
+
+    out_of_scope = historical_plan_refusal(["plans/I-other/P-1.md"], branch)
+    assert out_of_scope is not None
+    assert out_of_scope.startswith(f"{HISTORICAL_PLANS_VIOLATION}: ")
+    assert f"plans/{ROOT}/" in out_of_scope
+    assert "plans/I-other/P-1.md" in out_of_scope
+
+    unresolved = historical_plan_refusal([f"plans/{ROOT}/{PLAN}.md"], "feature-x")
+    assert unresolved is not None
+    assert unresolved.startswith(f"{HISTORICAL_PLANS_VIOLATION}: ")
+    assert "feature-x" in unresolved
+    assert f"plans/{ROOT}/{PLAN}.md" in unresolved

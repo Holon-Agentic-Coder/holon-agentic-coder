@@ -4,6 +4,7 @@ import contextlib
 import dataclasses
 import json
 import os
+import re
 import tempfile
 import time
 from collections.abc import Callable, Mapping, Sequence
@@ -36,8 +37,10 @@ from sandbox_executor.flow.review.resolver_normalize import (
     _normalize_resolver_result,
 )
 from sandbox_executor.flow.review.sync_points import finalize_resolver_turn
+from sandbox_executor.git import run_git
 from sandbox_executor.ledger import generate_action_id
 from sandbox_executor.module_budget_guard import budget_push_refusal
+from sandbox_executor.plan_paths import HISTORICAL_PLANS_VIOLATION, historical_plan_refusal
 from sandbox_executor.redaction import redact_agent_secrets
 from sandbox_executor.resolver_evidence import OPEN, REJECTED, require_rejection_reason
 from sandbox_executor.resolver_result import read_container_resolver_result
@@ -50,12 +53,34 @@ from sandbox_executor.review_report import (
 )
 from sandbox_executor.review_target import ReviewTarget
 
+_OBJECT_ID = re.compile(r"^(?:[0-9a-f]{40}|[0-9a-f]{64})\Z")
+
 
 def _resolver_touch_set_refusal(context: FlowContext, base_sha: str, head_sha: str) -> str | None:
     # why: lazy import keeps entrypoint.review_loop from loading flow.stages at import time.
     from sandbox_executor.flow.stages.touch_set_guard import _resolver_commit_touch_set_refusal
 
     return _resolver_commit_touch_set_refusal(context, base_sha, head_sha)
+
+
+def _resolver_historical_plan_refusal(
+    context: FlowContext, target: ReviewTarget, base_sha: str, head_sha: str
+) -> str | None:
+    if not (_OBJECT_ID.match(base_sha) and _OBJECT_ID.match(head_sha)):
+        return None
+    repo_dir = context.target_worktree
+    if not repo_dir or not os.path.exists(os.path.join(repo_dir, ".git")):
+        return None
+    res = run_git(["diff", "--name-only", base_sha, head_sha, "--"], cwd=repo_dir, check=False)
+    if res.returncode != 0 or not isinstance(res.stdout, str):
+        return f"{HISTORICAL_PLANS_VIOLATION}: could not list files changed since {base_sha[:12]}"
+    branch = (
+        target.head_branch
+        or context.execution_branch
+        or context.plan_branch
+        or str((context.intent_data or {}).get("branch") or "")
+    )
+    return historical_plan_refusal(res.stdout.splitlines(), branch)
 
 
 def _deferrable_resolver_commits(context: FlowContext, target: ReviewTarget, head_sha: str) -> tuple[str, ...]:
@@ -76,9 +101,11 @@ def _push_resolver_head(
 ) -> tuple[bool, str | None]:
     if container_error or not head_sha or head_sha == target.head_sha:
         return False, None
-    touch_refusal = _resolver_touch_set_refusal(context, target.head_sha, head_sha)
-    if touch_refusal:
-        return False, f"Resolver push failed: {touch_refusal}"
+    guard_refusal = _resolver_touch_set_refusal(
+        context, target.head_sha, head_sha
+    ) or _resolver_historical_plan_refusal(context, target, target.head_sha, head_sha)
+    if guard_refusal:
+        return False, f"Resolver push failed: {guard_refusal}"
     if context.skip_push or not target.head_branch:
         return False, None
     refusal = budget_push_refusal(context.target_worktree, target.head_sha, head_sha, context.intent_data)
@@ -274,7 +301,9 @@ def _enforce_resolver_touch_set(
 ) -> ResolverOutcome:
     if outcome.error or not outcome.head_sha or outcome.head_sha == target.head_sha:
         return outcome
-    refusal = _resolver_touch_set_refusal(context, target.head_sha, outcome.head_sha)
+    refusal = _resolver_touch_set_refusal(
+        context, target.head_sha, outcome.head_sha
+    ) or _resolver_historical_plan_refusal(context, target, target.head_sha, outcome.head_sha)
     if not refusal:
         return outcome
     return dataclasses.replace(outcome, pushed=False, dispositions=(), error=f"Resolver push failed: {refusal}")

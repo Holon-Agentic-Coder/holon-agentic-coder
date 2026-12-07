@@ -295,6 +295,58 @@ class TestBackgroundCommandOnThisHost:
             caplog.records
         )
 
+    def test_backgrounded_sleep_completes_with_redirected_non_tty_output(self, tmp_path: Path) -> None:
+        if turns.process_table() is None:
+            pytest.skip("no /proc and no ps on this host")
+        stdout_path = tmp_path / "stdout.log"
+        stderr_path = tmp_path / "stderr.log"
+        child_script = "\n".join(
+            [
+                "import contextlib, os, signal, subprocess, sys",
+                "from sandbox_executor.budgets import TurnBudgets",
+                "from sandbox_executor.turns import run_turn",
+                "spawn = (",
+                "    'import subprocess; d = subprocess.DEVNULL; '",
+                "    \"subprocess.Popen(['sleep', '30'], stdin=d, stdout=d, stderr=d)\"",
+                ")",
+                "started = []",
+                "def popen(cmd, **kwargs):",
+                "    proc = subprocess.Popen(cmd, **kwargs)",
+                "    started.append(proc)",
+                "    return proc",
+                "try:",
+                "    result = run_turn(",
+                "        [sys.executable, '-c', spawn],",
+                "        popen_factory=popen,",
+                "        poll_interval=0.05,",
+                "        turn_budgets=TurnBudgets(turn_seconds=15.0, stall_seconds=15.0),",
+                "    )",
+                "finally:",
+                "    for proc in started:",
+                "        with contextlib.suppress(ProcessLookupError):",
+                "            os.killpg(proc.pid, signal.SIGKILL)",
+                "assert result.breach is None, result.breach",
+                "assert result.returncode == 0, result.returncode",
+                "assert 'sleep 30' in result.background_commands, result.background_commands",
+                "sys.stdout.write('completed-non-tty\\n')",
+            ]
+        )
+        with (
+            stdout_path.open("w", encoding="utf-8") as out_handle,
+            stderr_path.open("w", encoding="utf-8") as err_handle,
+        ):
+            completed = subprocess.run(
+                [sys.executable, "-c", child_script],
+                stdin=subprocess.DEVNULL,
+                stdout=out_handle,
+                stderr=err_handle,
+                timeout=15,
+                check=False,
+            )
+        stderr_text = stderr_path.read_text(encoding="utf-8")
+        assert completed.returncode == 0, stderr_text
+        assert "completed-non-tty" in stdout_path.read_text(encoding="utf-8")
+
 
 class TestTurnConfigAndRequest:
     def test_turn_config_defaults_and_immutability(self) -> None:

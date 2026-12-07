@@ -622,5 +622,36 @@ def test_whole_tree_ratchet_collision_refuses_stage_three_and_allows_override(ow
     assert result.payload["conflicts"] == [
         {"flow": f"pull request #7 (branch {OTHER_HEAD})", "files": [guarded, ratchet]}
     ]
-    assert ratchet in str(result.error) and guarded in str(result.error)
+    error = str(result.error)
+    assert error.startswith("Stage 3 refused: blocked by pull request #7")
+    assert "the touch set overlaps" not in error
+    assert f"via whole-tree ratchet {ratchet} (guarded: {guarded});" in error
+    assert admission.admission_stage_failure(own_context(host, allow_overlap=True), "2026-11-14T00:00:00Z") is None
+
+
+def test_mixed_direct_and_ratchet_stage_three_refusal_labels_both_and_preserves_blocking(own_plan_with, monkeypatch):
+    ratchet = "apps/sandbox-executor/tests/test_complexity_gate.py"
+    guarded = "apps/sandbox-executor/src/sandbox_executor/unrelated.py"
+    host = own_plan_with([{"path": "docs/guide.md"}, {"path": guarded}], before=("docs/guide.md", ratchet, guarded))
+    config = host / "holon-config" / "hygiene" / "whole_tree_ratchets.json"
+    config.parent.mkdir(parents=True, exist_ok=True)
+    config.write_text(
+        json.dumps({"scan_roots": ["apps/sandbox-executor/src/"], "ratchet_paths": [ratchet]}),
+        encoding="utf-8",
+    )
+    gh = other_pr(["docs/guide.md", ratchet])
+    decision = check_admission(own_context(host), gh, no_worktrees)
+    assert not decision.admitted
+    expected_files = (guarded, ratchet, "docs/guide.md")
+    assert decision.blocked_by[0].files == expected_files
+    _use_real_check(monkeypatch, gh)
+    result = admission.admission_stage_failure(own_context(host), "2026-11-14T00:00:00Z")
+    assert result is not None and result.status == StageStatus.FAILED
+    assert result.payload["admission_refused"] is True
+    assert result.payload["conflicts"] == [
+        {"flow": f"pull request #7 (branch {OTHER_HEAD})", "files": list(expected_files)}
+    ]
+    error = str(result.error)
+    assert error.startswith("Stage 3 refused: the touch set overlaps pull request #7")
+    assert f"on docs/guide.md and via whole-tree ratchet {ratchet} (guarded: {guarded});" in error
     assert admission.admission_stage_failure(own_context(host, allow_overlap=True), "2026-11-14T00:00:00Z") is None

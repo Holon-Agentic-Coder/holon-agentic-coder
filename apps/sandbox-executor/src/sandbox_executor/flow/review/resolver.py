@@ -59,11 +59,13 @@ def _resolver_touch_set_refusal(context: FlowContext, base_sha: str, head_sha: s
 
 
 def _can_defer_resolver_push(context: FlowContext, target: ReviewTarget, head_sha: str) -> bool:
+    repo = context.target_worktree
     if not ledger_commit._is_review_push_batching(context) or not target.head_branch:
+        return False
+    if not repo or not os.path.exists(os.path.join(repo, ".git")):
         return False
     if host_remote._push_input_error(head_sha, target.head_branch, host_remote.DEFAULT_REMOTE):
         return False
-    repo = context.target_worktree
     if ledger_commit._verified_rev(repo, f"refs/heads/{target.head_branch}") != head_sha:
         return False
     return not target.head_sha or ledger_commit._is_ancestor(repo, target.head_sha, head_sha)

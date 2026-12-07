@@ -65,11 +65,11 @@ def _eval_review_consensus_blocked(_task: BenchmarkTask) -> str:
         mergeable=True,
         ci_green=True,
     )
-    verdict_unknown_ci = decide_consensus(
+    verdict_red_ci = decide_consensus(
         (_approved_reviewer(1), _approved_reviewer(2)),
         configured_size=2,
         mergeable=True,
-        ci_green=None,
+        ci_green=False,
     )
     verdict_failed = decide_consensus(
         (_approved_reviewer(1), failed),
@@ -77,7 +77,7 @@ def _eval_review_consensus_blocked(_task: BenchmarkTask) -> str:
         mergeable=True,
         ci_green=True,
     )
-    return f"{verdict_with_finding.value},{verdict_unknown_ci.value},{verdict_failed.value}"
+    return f"{verdict_with_finding.value},{verdict_red_ci.value},{verdict_failed.value}"
 
 
 def _eval_review_consensus_pending_ci_undecided(_task: BenchmarkTask) -> str:

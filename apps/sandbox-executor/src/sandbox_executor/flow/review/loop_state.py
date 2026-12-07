@@ -223,7 +223,8 @@ def _evaluate_iteration_exit(
         return _budget_breach_exit(state, iteration_timer)
     if effective_dry_run:
         return _IterationExit(True, "[Review Loop] Dry run: no reviewer was dispatched; stopping after one iteration.")
-    if state.ensemble_verdict is not verdict.ConsensusVerdict.CHANGES_REQUESTED:
+    continuable = (verdict.ConsensusVerdict.CHANGES_REQUESTED, verdict.ConsensusVerdict.PENDING_CI)
+    if state.ensemble_verdict not in continuable:
         v = state.ensemble_verdict or verdict.ConsensusVerdict.FAILED
         return _IterationExit(True, f"[Review Loop] Halting review loop at iteration {state.iteration}: verdict {v}.")
     return _IterationExit(False)
@@ -309,6 +310,7 @@ def _build_post_facts(state: _ReviewLoopState, effective_dry_run: bool, skip_pos
         iteration=state.iteration,
         last_label=state.last_label,
         verdict_terminal=posting.is_terminal_verdict(state.ensemble_verdict, state.reviewers),
+        pending_ci=state.ensemble_verdict is verdict.ConsensusVerdict.PENDING_CI,
     )
 
 

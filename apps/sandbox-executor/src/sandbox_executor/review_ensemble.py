@@ -113,6 +113,7 @@ class ReviewerStatus(StrEnum):
 class ConsensusVerdict(StrEnum):
     APPROVED = "APPROVED"
     CHANGES_REQUESTED = "CHANGES_REQUESTED"
+    PENDING_CI = "PENDING_CI"
     FAILED = "FAILED"
 
 
@@ -699,9 +700,13 @@ def decide_consensus(
 ) -> ConsensusVerdict:
     if _ensemble_failed(results, configured_size):
         return ConsensusVerdict.FAILED
-    if _any_reviewer_objects(results) or mergeable is not True or ci_green is not True:
+    if _any_reviewer_objects(results) or mergeable is not True or ci_green is False:
         return ConsensusVerdict.CHANGES_REQUESTED
-    return ConsensusVerdict.APPROVED
+    if ci_green is None:
+        return ConsensusVerdict.PENDING_CI
+    if ci_green is True:
+        return ConsensusVerdict.APPROVED
+    return ConsensusVerdict.CHANGES_REQUESTED
 
 
 # why: past this check at least one reviewer completed, so APPROVED never comes from zero completed reviewers.

@@ -605,19 +605,25 @@ def _join_readers(readers: list[_StreamReader]) -> bool:
     return any(reader.is_alive() for reader in readers)
 
 
+def _terminate_pipe_holders(pgid: int, readers: list[_StreamReader], config: TurnConfig) -> None:
+    # why: start_new_session=True makes the agent's pid its process group id, which outlives the reaped agent.
+    with contextlib.suppress(OSError):
+        if pgid == config.getpgid(0):
+            return
+        # why: SIGKILL only for a holder that ignores SIGTERM; the final wait lets the readers drain the pipes.
+        for sig in (signal.SIGTERM, signal.SIGKILL):
+            config.killpg(pgid, sig)
+            if not _join_readers(readers):
+                return
+
+
 def _drain_readers(proc: Any, readers: list[_StreamReader], config: TurnConfig) -> tuple[str, str]:
-    if _join_readers(readers):
-        logger.warning("Agent pipes still open after exit; terminating the remaining process group")
-        # why: start_new_session=True makes the agent's pid its process group id, which outlives the reaped agent.
-        with contextlib.suppress(OSError):
-            if proc.pid != config.getpgid(0):
-                # why: SIGKILL only for a holder that ignores SIGTERM; the final wait lets the readers drain the pipes.
-                for sig in (signal.SIGTERM, signal.SIGKILL):
-                    config.killpg(proc.pid, sig)
-                    if not _join_readers(readers):
-                        break
-        if any(reader.is_alive() for reader in readers):
-            logger.warning("Agent pipes still open after SIGKILL; returning the output read so far")
+    if not _join_readers(readers):
+        return readers[0].text(), readers[1].text()
+    logger.warning("Agent pipes still open after exit; terminating the remaining process group")
+    _terminate_pipe_holders(proc.pid, readers, config)
+    if any(reader.is_alive() for reader in readers):
+        logger.warning("Agent pipes still open after SIGKILL; returning the output read so far")
     return readers[0].text(), readers[1].text()
 
 

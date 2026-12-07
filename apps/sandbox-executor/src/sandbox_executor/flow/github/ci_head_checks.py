@@ -21,6 +21,8 @@ CHECK_SUITES_JQ = ".check_suites[] | {id, status}"
 
 _COMPLETED_STATUS = "completed"
 _NON_FAILING_CONCLUSIONS = PASSING_CONCLUSIONS | CANCELLED_CONCLUSIONS
+_WORKFLOW_RUNS_JQ = ".workflow_runs[] | {id, event}"
+_SCHEDULE_EVENT = "schedule"
 
 HeadCheck = dict[str, Any]
 HeadChecksProbe = Callable[[str], "list[HeadCheck] | None"]
@@ -84,6 +86,63 @@ def with_suite_status(checks: list[HeadCheck], statuses: Mapping[int, str]) -> l
     return [{**check, "suite_status": statuses.get(int(check.get("check_suite_id") or 0), "")} for check in checks]
 
 
+def _parse_workflow_run_events(output: str) -> dict[str, str]:
+    events: dict[str, str] = {}
+    for line in output.splitlines():
+        if not line.strip():
+            continue
+        raw = json.loads(line)
+        if not isinstance(raw, Mapping):
+            raise TypeError("workflow run entry must be a mapping")
+        raw_id = raw.get("id")
+        if isinstance(raw_id, bool) or not isinstance(raw_id, (int, str)):
+            continue
+        run_id = str(raw_id).strip()
+        if not run_id:
+            continue
+        events[run_id] = str(raw.get("event") or "").lower()
+    return events
+
+
+def _fetch_workflow_run_events(
+    repo_dir: str,
+    sha: str,
+    proxy_env: Mapping[str, str] | None,
+) -> dict[str, str] | None:
+    argv = [
+        "gh",
+        "api",
+        "--paginate",
+        f"repos/{{owner}}/{{repo}}/actions/runs?head_sha={sha}",
+        "--jq",
+        _WORKFLOW_RUNS_JQ,
+    ]
+    try:
+        result = _run_gh(argv, repo_dir, proxy_env)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if result.returncode != 0:
+        return None
+    try:
+        return _parse_workflow_run_events(result.stdout)
+    except (json.JSONDecodeError, ValueError, TypeError, AttributeError):
+        return None
+
+
+def _exclude_schedule_checks(
+    checks: list[HeadCheck],
+    run_events: Mapping[str, str] | None,
+) -> list[HeadCheck]:
+    if not run_events:
+        return checks
+    non_schedule = [
+        check
+        for check in checks
+        if check.get("run_id") is None or run_events.get(str(check.get("run_id"))) != _SCHEDULE_EVENT
+    ]
+    return non_schedule or checks
+
+
 def probe_head_checks(repo_dir: str, sha: str, proxy_env: Mapping[str, str] | None = None) -> list[HeadCheck] | None:
     commit_api_base = f"repos/{{owner}}/{{repo}}/commits/{sha}"
     check_runs_argv = ["gh", "api", "--paginate", f"{commit_api_base}/check-runs", "--jq", CHECK_RUNS_JQ]
@@ -93,11 +152,16 @@ def probe_head_checks(repo_dir: str, sha: str, proxy_env: Mapping[str, str] | No
         suites = _run_gh(check_suites_argv, repo_dir, proxy_env) if runs.returncode == 0 else runs
         if suites.returncode != 0:
             return None
-        checks = latest_checks_for_head(parse_check_runs(runs.stdout), sha)
-        suite_status_by_id = parse_suite_statuses(suites.stdout)
-        return with_suite_status(checks, suite_status_by_id)
+        checks = with_suite_status(
+            latest_checks_for_head(parse_check_runs(runs.stdout), sha),
+            parse_suite_statuses(suites.stdout),
+        )
     except Exception:
         return None
+    # why: skip actions/runs when no check has a run_id so non-Actions checks and legacy mocks stay untouched
+    if any(check.get("run_id") is not None for check in checks):
+        return _exclude_schedule_checks(checks, _fetch_workflow_run_events(repo_dir, sha, proxy_env))
+    return checks
 
 
 def gh_head_checks_probe(repo_dir: str, proxy_env: Mapping[str, str] | None = None) -> HeadChecksProbe:

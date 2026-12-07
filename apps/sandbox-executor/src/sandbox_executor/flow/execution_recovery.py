@@ -4,6 +4,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
+from sandbox_executor.decomposition_rule import DECISION_DECOMPOSED, DECISION_OVER_BUDGET
 from sandbox_executor.flow.checkpoint import save_checkpoint
 from sandbox_executor.flow.context import FlowContext, FlowStage, StageResult
 from sandbox_executor.flow.dispatch import _stage_failure
@@ -22,6 +23,7 @@ from sandbox_executor.git import run_git
 # why: a ref in the common repository survives worktree removal and branch deletion when the host push is refused
 RECOVERY_REF_PREFIX = "refs/holon/recovery/"
 RECOVERY_BRANCH_PREFIX = "holon-recovery/"
+_COMPLETED_EXECUTION_STATUSES = frozenset({"success", "completed", DECISION_DECOMPOSED, DECISION_OVER_BUDGET})
 
 
 @dataclass(frozen=True)
@@ -150,13 +152,13 @@ def _reusable_execution(context: FlowContext, plan_prefix: str, existing: set[st
     return branch, source, label
 
 
-def _republish_recorded_execution(
-    context: FlowContext, plan_prefix: str, existing: set[str]
-) -> tuple[str | None, str | None]:
-    reusable = _reusable_execution(context, plan_prefix, existing)
-    if reusable is None:
-        return None, None
-    branch, source, label = reusable
+def _has_completed_summary(repo_dir: str, ref: str, branch: str) -> bool:
+    rows = _read_ledger_rows(repo_dir, ref, "executions.jsonl")
+    summary = _latest_execution_summary(rows, _execution_id(branch), branch)
+    return summary is not None and str(summary.get("status") or "") in _COMPLETED_EXECUTION_STATUSES
+
+
+def _push_reusable_execution(context: FlowContext, branch: str, source: str, label: str) -> tuple[str, str | None]:
     repo_dir = context.target_worktree
     context.log(f"Stage 3 resume: re-pushing recorded execution branch {branch} from {label}.")
     push_error = remote_error(push_commit, repo_dir, source, branch, DEFAULT_REMOTE, context.log)
@@ -168,3 +170,43 @@ def _republish_recorded_execution(
     error = rejected_push_error(push_error, [kept] if kept else [])
     context.log(error)
     return branch, error
+
+
+def _republish_recorded_execution(
+    context: FlowContext, plan_prefix: str, existing: set[str]
+) -> tuple[str | None, str | None]:
+    reusable = _reusable_execution(context, plan_prefix, existing)
+    if reusable is None:
+        return None, None
+    branch, source, label = reusable
+    return _push_reusable_execution(context, branch, source, label)
+
+
+def _newest_candidate_execution(context: FlowContext, plan_prefix: str, existing: set[str]) -> str | None:
+    candidates = set(existing) | set(new_local_child_branches(context.target_worktree, plan_prefix, "E", set()))
+    recorded = context.execution_branch
+    if recorded and recorded.startswith(f"{plan_prefix}/E-"):
+        candidates.add(recorded)
+    valid = [branch for branch in candidates if _execution_seq(branch) >= 0]
+    return max(valid, key=_execution_seq, default=None)
+
+
+def _adopt_completed_execution(
+    context: FlowContext, plan_prefix: str, existing: set[str]
+) -> tuple[str | None, str | None]:
+    branch = _newest_candidate_execution(context, plan_prefix, existing)
+    if branch is None:
+        return None, None
+    repo_dir = context.target_worktree
+    if branch in existing or _origin_has_branch(repo_dir, branch):
+        if _has_completed_summary(repo_dir, f"refs/remotes/origin/{branch}", branch):
+            context.log(f"Stage 3 resume: adopting completed execution branch {branch} from origin.")
+            return branch, None
+        return None, None
+    found = _republish_source(repo_dir, branch)
+    if found is None:
+        return None, None
+    source, label = found
+    if not _has_completed_summary(repo_dir, source, branch):
+        return None, None
+    return _push_reusable_execution(context, branch, source, label)

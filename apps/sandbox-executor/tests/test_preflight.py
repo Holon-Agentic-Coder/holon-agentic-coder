@@ -3,10 +3,12 @@ import logging
 import os
 import subprocess
 import sys
+import time
 
 import pytest
 from sandbox_executor import claude_keychain, preflight, preflight_image_commit
 from sandbox_executor.cli import PACKAGE_LOGGER_NAME, _CurrentStderrHandler, configure_cli_logging, main
+from sandbox_executor.exit_errors import MissingAntigravitySessionError
 from sandbox_executor.preflight import (
     PROBE_PROMPT,
     PreflightResult,
@@ -376,8 +378,25 @@ def test_probe_ok(probe_env):
     assert res.image == "holon/agent-claude"
 
 
+class _ScopedTime:
+    # why: patching preflight.time instead of time.sleep avoids leaking into subprocess, threading, and ledger locks
+    def __init__(self, sleep):
+        self.sleep = sleep
+
+    def __getattr__(self, name):
+        return getattr(time, name)
+
+
+def _patch_preflight_sleep(monkeypatch):
+    sleeps = []
+    monkeypatch.setattr(preflight, "time", _ScopedTime(sleeps.append))
+    return sleeps
+
+
 def test_probe_without_any_credential_reports_not_logged_in_without_calling(probe_env, monkeypatch):
+    monkeypatch.setattr(preflight, "DEFAULT_RETRY_DELAY_SECONDS", 2.0)
     monkeypatch.delenv("ANTHROPIC_API_KEY")
+    sleeps = _patch_preflight_sleep(monkeypatch)
     runner_fn = _CallRecorder()
     res = run_preflight_probe("claude-agent", "claude-opus-5-5", runner_fn=runner_fn)
     assert res.status is PreflightStatus.NOT_LOGGED_IN
@@ -389,6 +408,40 @@ def test_probe_without_any_credential_reports_not_logged_in_without_calling(prob
     index = res.hint.index
     assert index("claude setup-token") < index("CLAUDE_CODE_OAUTH_TOKEN") < index("ANTHROPIC_API_KEY")
     assert not runner_fn.called
+    assert sleeps == []
+
+
+def test_probe_missing_antigravity_session_fails_immediately_without_retry(probe_env, monkeypatch):
+    from sandbox_executor.launcher import mounts
+
+    monkeypatch.setattr(preflight, "DEFAULT_RETRY_DELAY_SECONDS", 2.0)
+    monkeypatch.setattr(
+        mounts,
+        "get_agent_session_mounts",
+        _CallRecorder(side_effect=MissingAntigravitySessionError("missing antigravity session")),
+    )
+    sleeps = _patch_preflight_sleep(monkeypatch)
+    runner_fn = _CallRecorder()
+    res = run_preflight_probe("antigravity-agent", "m", runner_fn=runner_fn)
+    assert res.status is PreflightStatus.NOT_LOGGED_IN
+    assert "missing antigravity session" in res.output_excerpt
+    assert not runner_fn.called
+    assert sleeps == []
+
+
+def test_probe_missing_host_key_without_session_mounts_fails_immediately_without_retry(probe_env, monkeypatch):
+    from sandbox_executor.launcher import mounts
+
+    monkeypatch.setattr(preflight, "DEFAULT_RETRY_DELAY_SECONDS", 2.0)
+    monkeypatch.delenv("HOLON_AGENT_KEY")
+    monkeypatch.setattr(mounts, "get_agent_session_mounts", _CallRecorder(return_value=[]))
+    sleeps = _patch_preflight_sleep(monkeypatch)
+    runner_fn = _CallRecorder()
+    res = run_preflight_probe("antigravity-agent", "m", runner_fn=runner_fn)
+    assert res.status is PreflightStatus.NOT_LOGGED_IN
+    assert "No HOLON_AGENT_KEY" in res.output_excerpt
+    assert not runner_fn.called
+    assert sleeps == []
 
 
 def test_probe_without_docker(probe_env, monkeypatch):

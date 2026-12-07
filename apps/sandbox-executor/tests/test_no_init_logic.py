@@ -8,11 +8,14 @@ import pytest
 import sandbox_executor.cli.commands as cli_commands
 import sandbox_executor.cli.commands.discovery as cli_discovery
 import sandbox_executor.entrypoint.executor as executor_pkg
+import sandbox_executor.runners as runners_pkg
+import sandbox_executor.runners.registry as runners_registry
+import sandbox_executor.runners.spec as runners_spec
 
 PACKAGE_DIR = Path(__file__).resolve().parent.parent / "src" / "sandbox_executor"
 
 # why: bounded transitional exceptions for existing forwarding/spec surfaces; no new __init__.py may be added here
-TRANSITIONAL_EXCEPTIONS = frozenset({"flow/__init__.py", "runners/__init__.py"})
+TRANSITIONAL_EXCEPTIONS = frozenset({"flow/__init__.py"})
 
 
 def _is_all_assignment(node: ast.stmt) -> bool:
@@ -98,3 +101,20 @@ def test_executor_seams_reexport_identity() -> None:
     assert executor_pkg.run_cmd is seams.run_cmd is commands.run_cmd
     assert executor_pkg._get_local_safe_directories is seams._get_local_safe_directories
     assert commands._get_local_safe_directories is seams._get_local_safe_directories
+
+
+def test_runners_reexport_identity() -> None:
+    assert runners_pkg.RUNNER_SPECS is runners_registry.RUNNER_SPECS
+    assert runners_pkg.runner_spec_for is runners_registry.runner_spec_for
+    assert runners_pkg.VALID_EFFORT_LEVELS is runners_spec.VALID_EFFORT_LEVELS
+    assert runners_pkg.ModelCapability is runners_spec.ModelCapability
+    assert runners_pkg.RunnerSpec is runners_spec.RunnerSpec
+    assert runners_pkg.SessionMountSpec is runners_spec.SessionMountSpec
+    assert set(runners_pkg.__all__) == {
+        "RUNNER_SPECS",
+        "VALID_EFFORT_LEVELS",
+        "ModelCapability",
+        "RunnerSpec",
+        "SessionMountSpec",
+        "runner_spec_for",
+    }

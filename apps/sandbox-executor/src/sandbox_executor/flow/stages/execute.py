@@ -18,6 +18,7 @@ from sandbox_executor.flow.context import FlowContext, FlowStage, StageResult, S
 from sandbox_executor.flow.dispatch import _dispatch_role, _recorded_test_fields, _stage_failure
 from sandbox_executor.flow.execution_publish import held_execution_failure, hold_unrecorded_executions
 from sandbox_executor.flow.execution_recovery import (
+    _adopt_completed_execution,
     _record_execution_before_push,
     _republish_recorded_execution,
     rejected_push_failure,
@@ -232,10 +233,12 @@ class ExecuteStage:
             return None
         context, state = self.context, self.state
         branch, reuse_error = _republish_recorded_execution(context, state.plan_prefix, state.existing_executions)
+        if not reuse_error and not branch:
+            branch, reuse_error = _adopt_completed_execution(context, state.plan_prefix, state.existing_executions)
         if reuse_error:
             return self._fail(reuse_error, dispatched=False, execution_branch=branch)
         if branch:
-            state.republished = True
+            state.republished, state.exec_branch = True, branch
             return None
         state.existing_executions, salvage_error = salvage_for_resume(
             context, state.plan_prefix, state.existing_executions
@@ -284,13 +287,16 @@ class ExecuteStage:
                 f"{state.plan_prefix} could not be fetched to adopt its execution branch: {fetch_error}",
                 exit_code=state.exit_code,
             )
-        exec_branch, ambiguity = _discover_child_branch(
-            state.repo_dir,
-            state.plan_prefix,
-            "E",
-            before=state.existing_executions,
-            preferred_suffix=state.preferred_suffix,
-        )
+        if state.republished and state.exec_branch:
+            exec_branch, ambiguity = state.exec_branch, None
+        else:
+            exec_branch, ambiguity = _discover_child_branch(
+                state.repo_dir,
+                state.plan_prefix,
+                "E",
+                before=state.existing_executions,
+                preferred_suffix=state.preferred_suffix,
+            )
         if ambiguity:
             return self._fail(f"Execute stage failed: {ambiguity}.")
         if not exec_branch:

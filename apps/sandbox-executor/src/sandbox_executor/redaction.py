@@ -230,6 +230,19 @@ def _is_bare_key_prose_token(match: re.Match[str]) -> bool:
     return _BARE_KEY_PROSE_TOKEN_RE.fullmatch(value) is not None and _PROVIDER_TOKEN_RE.search(value) is None
 
 
+# why: unquoted tight-colon filesystem paths and Docker `-v` bind-mount specs (e.g. `/tmp/...pwd:/path:rw`) match
+# why: secret-key patterns when temp-dir suffixes end in secret keywords; exempt only unquoted `:` paths without tokens.
+def _is_path_or_bind_mount(match: re.Match[str]) -> bool:
+    if match.group(1) or match.group(3) != ":" or match.group(5) is not None:
+        return False
+    value = match.group(7) or ""
+    if _PROVIDER_TOKEN_RE.search(value) is not None:
+        return False
+    preceded_by_slash = match.start() > 0 and match.string[match.start() - 1] == "/"
+    target_is_abs_path = value.startswith("/")
+    return preceded_by_slash or target_is_abs_path
+
+
 def redact_text(text: str) -> str:
     if not text:
         return text
@@ -269,7 +282,7 @@ def redact_text(text: str) -> str:
     )
 
     def _replace_secret(match: re.Match) -> str:
-        if _is_bare_key_prose_token(match):
+        if _is_bare_key_prose_token(match) or _is_path_or_bind_mount(match):
             return match.group(0)
         q_key = match.group(1) or ""
         key = match.group(2)

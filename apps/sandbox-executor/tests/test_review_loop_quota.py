@@ -19,7 +19,7 @@ from sandbox_executor.turns import TurnResult
 
 @pytest.fixture(autouse=True)
 def isolated_cooldown_and_discovery(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
-    # why: preflight_cooldown writes markers under $HOME/.holon/preflight-cooldown and agy discovery shells out if uncached
+    # why: cooldown writes under $HOME/.holon/preflight-cooldown and agy discovery shells out if uncached
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setattr(antigravity_runner, "_DISCOVERY_CACHE", [()])
     return tmp_path
@@ -95,9 +95,7 @@ def test_resolver_agent_classifies_session_limit_and_preserves_usage_limit_phras
     assert read_quota_stop(str(err)) == QuotaStop()
 
 
-def test_resolver_agent_leaves_non_quota_failure_unclassified(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_resolver_agent_leaves_non_quota_failure_unclassified(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     turn = TurnResult(returncode=2, stderr="fatal: unexpected crash")
 
     with pytest.raises(ResolverTurnError) as caught:
@@ -265,9 +263,7 @@ def test_resolver_mode_halts_without_step_down_on_account_wide_quota(
     assert read_quota_stop(outcome["error"]) is not None
 
 
-def test_resolver_mode_omits_quota_fields_on_generic_failure(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_resolver_mode_omits_quota_fields_on_generic_failure(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     seen_models: list[str] = []
     args, result_file = _setup_resolver_mode(
         tmp_path,

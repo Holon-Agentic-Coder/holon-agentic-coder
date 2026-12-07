@@ -3,7 +3,14 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
-from sandbox_executor.turn_telemetry import TokenUsage, aggregate_token_usage, token_usage_from_mapping
+from sandbox_executor.turn_telemetry import (
+    TokenUsage,
+    ToolCallStats,
+    aggregate_token_usage,
+    token_usage_from_mapping,
+    tool_call_stats_from_agy_steps,
+    tool_call_stats_from_mapping,
+)
 
 _AGY_EVENTS = frozenset({"init", "step_update", "result"})
 _SINGLE_RESULT_KEYS = ("status", "response", "usage")
@@ -14,6 +21,7 @@ class DecodedAgyOutput:
     text: str
     usage: TokenUsage | None = None
     error: str | None = None
+    tool_call_stats: ToolCallStats | None = None
 
 
 def _usage_of(container: Mapping[str, Any]) -> TokenUsage | None:
@@ -31,10 +39,12 @@ def _extract_result_error(result: Mapping[str, Any]) -> str | None:
 def _decode_result(result: Mapping[str, Any], fallback: DecodedAgyOutput) -> DecodedAgyOutput:
     response = result.get("response")
     usage = _usage_of(result)
+    result_stats = tool_call_stats_from_mapping(result)
     return DecodedAgyOutput(
         text=response if isinstance(response, str) else fallback.text,
         usage=usage if usage is not None else fallback.usage,
         error=_extract_result_error(result),
+        tool_call_stats=result_stats if result_stats is not None else fallback.tool_call_stats,
     )
 
 
@@ -82,6 +92,7 @@ def _decode_agy_events(events: list[Mapping[str, Any]]) -> DecodedAgyOutput:
     streamed = DecodedAgyOutput(
         text="".join(_response_delta(step) for step in steps),
         usage=aggregate_token_usage(_done_step_usage(step) for step in steps),
+        tool_call_stats=tool_call_stats_from_agy_steps(steps),
     )
     return _decode_result(results[-1], streamed) if results else streamed
 

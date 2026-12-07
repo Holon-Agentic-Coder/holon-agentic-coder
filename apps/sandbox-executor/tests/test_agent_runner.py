@@ -23,6 +23,7 @@ from sandbox_executor.agent_runner import (
     get_workspace_dir,
     runners,
 )
+from sandbox_executor.exit_errors import CliRefusal
 
 
 def _docker_image_available(image_name: str) -> bool:
@@ -58,14 +59,23 @@ def _patched_env(values: dict[str, str], *, clear: bool = False) -> Iterator[Non
         os.environ.update(snapshot)
 
 
-def test_runner_mappings():
+def test_runner_mappings(capsys: pytest.CaptureFixture[str]):
     supported_agents = ["pi", "pi-agent", "claude-agent", "antigravity-agent"]
     for agent in supported_agents:
         runner = get_runner(agent)
         assert runner is not None
 
-    with pytest.raises(SystemExit):
+    with pytest.raises(CliRefusal) as exc:
         get_runner("unsupported-agent-name")
+    assert exc.value.exit_code == 1
+    assert exc.value.code == 1
+    assert exc.value.message == ""
+    captured = capsys.readouterr()
+    expected_supported = ", ".join(sorted(runners.keys()))
+    assert captured.out == (
+        f"Error: Unsupported agent 'unsupported-agent-name'. Supported agents are: {expected_supported}\n"
+    )
+    assert captured.err == ""
 
 
 def test_standard_runner_cmd():
@@ -133,7 +143,7 @@ def test_runner_validation_failures(monkeypatch: pytest.MonkeyPatch):
     with _patched_env({}, clear=True):
         for agent_name in runners:
             runner = get_runner(agent_name)
-            with pytest.raises(SystemExit):
+            with pytest.raises(CliRefusal):
                 runner.build_cmd("model", "/tmp/p", "/tmp/i", "prompt")
 
 
@@ -215,7 +225,7 @@ def test_secret_bundle_parsing_and_filtering(monkeypatch: pytest.MonkeyPatch, tm
     with _patched_env(env, clear=True):
         monkeypatch.setattr(os.path, "exists", lambda p: p == str(bundle_path))
         runner = get_runner("opencode")
-        with pytest.raises(SystemExit):
+        with pytest.raises(CliRefusal):
             runner.validate()
         assert os.getenv("HOLON_AGENT_KEY") is None
 
@@ -402,7 +412,7 @@ def test_get_version_timeout(monkeypatch: pytest.MonkeyPatch):
 def test_open_codex_removed():
     with pytest.raises(KeyError):
         _ = runners["open-codex"]
-    with pytest.raises(SystemExit):
+    with pytest.raises(CliRefusal):
         get_runner("open-codex")
 
 
@@ -585,9 +595,11 @@ def test_validate_prints_spec_message_and_exits_1(agent_id, monkeypatch, tmp_pat
         monkeypatch.delenv(name)
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setattr(os.path, "exists", lambda _p: False)
-    with pytest.raises(SystemExit) as exc:
+    with pytest.raises(CliRefusal) as exc:
         get_runner(agent_id).validate()
     assert exc.value.code == 1
+    assert exc.value.exit_code == 1
+    assert exc.value.message == ""
     assert capsys.readouterr().err == RUNNER_SPECS[agent_id].check_credentials() + "\n"
 
 

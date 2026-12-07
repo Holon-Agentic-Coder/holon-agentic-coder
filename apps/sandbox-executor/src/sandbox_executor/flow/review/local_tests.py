@@ -156,10 +156,6 @@ def _attach_test_failure(
     ci_status["test_failure"] = payload
 
 
-def _default_pr_head(repo_dir: str, target: str, proxy_env: Mapping[str, str] | None = None) -> str | None:
-    return pr_head_sha(repo_dir, target, proxy_env)
-
-
 class _ReviewTestGate:
     def __init__(
         self,
@@ -189,7 +185,7 @@ class _ReviewTestGate:
     def _get_pr_head(self, local_head: str) -> str | None:
         if local_head and self._pr_heads.get(local_head) == local_head:
             return local_head
-        reader = self.pr_head or (lambda t: _default_pr_head(self._repo_dir, t, self._proxy_env))
+        reader = self.pr_head or (lambda t: pr_head_sha(self._repo_dir, t, self._proxy_env))
         # why: only a lookup matched to the local head is cached, so stale or failed lookups retry.
         if (sha := reader(self._target)) == local_head and local_head:
             self._pr_heads[local_head] = sha

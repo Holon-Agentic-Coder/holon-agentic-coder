@@ -21,7 +21,6 @@ from sandbox_executor.redaction import redact_agent_secrets
 
 if TYPE_CHECKING:
     from sandbox_executor.flow.context import FlowContext
-    from sandbox_executor.flow.github.ci_wait import CiWaitPolicy
     from sandbox_executor.flow.review.carried_findings import FindingRow
     from sandbox_executor.flow.review.ci_inspection import CiInspectionInputs
 
@@ -92,10 +91,6 @@ def _names_in_buckets(ci_status: Mapping[str, Any], buckets: tuple[str, ...]) ->
     return list(dict.fromkeys(name for name in names if name))
 
 
-def _fixed_run_settle_policy(policy: CiWaitPolicy) -> CiWaitPolicy:
-    return replace(policy, budget_seconds=min(policy.budget_seconds, FIXED_RUN_SETTLE_BUDGET_SECONDS))
-
-
 def _settled_status(context: FlowContext, inputs: CiInspectionInputs) -> dict[str, Any] | None:
     probed = inputs.probe_ci()
     if probed.get("source") != GITHUB_CLI_SOURCE:
@@ -103,7 +98,10 @@ def _settled_status(context: FlowContext, inputs: CiInspectionInputs) -> dict[st
         return None
     if not probed.get("pending", 0):
         return probed
-    policy = _fixed_run_settle_policy(inputs.ci_policy)
+    policy = replace(
+        inputs.ci_policy,
+        budget_seconds=min(inputs.ci_policy.budget_seconds, FIXED_RUN_SETTLE_BUDGET_SECONDS),
+    )
     settled, wait = wait_for_pending_ci(context, inputs.probe_ci, probed, policy, stop_on_failure=False)
     if wait.exhausted:
         names = ", ".join(wait.pending_checks) or "unnamed"

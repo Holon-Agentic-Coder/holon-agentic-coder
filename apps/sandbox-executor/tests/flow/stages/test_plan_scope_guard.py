@@ -5,8 +5,10 @@ from typing import Any
 
 import pytest
 import sandbox_executor.flow.admission as admission
-from sandbox_executor.flow import PipelineEngine, StageStatus, run_intent_stage, run_plan_stage
+from sandbox_executor.flow import FlowStage, PipelineEngine, StageStatus, run_intent_stage, run_plan_stage
+from sandbox_executor.flow.stages.plan_resume import intent_scope_mismatch
 from sandbox_executor.flow.stages.plan_scope_guard import (
+    PLAN_SCOPE_MISMATCH,
     PLAN_SCOPE_VIOLATION,
     PLAN_TOUCH_SET_MISSING,
     _is_provenance_path,
@@ -14,6 +16,7 @@ from sandbox_executor.flow.stages.plan_scope_guard import (
     _missing_touch_set_reason,
     _out_of_scope_touch_set_paths,
     _plan_scope_failure_message,
+    normalised_scope_paths,
 )
 from sandbox_executor.intent_assumption_rules import default_assumptions_fields
 from sandbox_executor.touch_set import parse_touch_set_section
@@ -335,3 +338,96 @@ def test_run_plan_stage_passes_with_explicit_none_touch_set(flow_repos, tmp_path
 
     assert result.status == StageStatus.SUCCESS, result.error
     assert ctx.plan_branch is not None
+
+
+def test_normalised_scope_paths_canonicalises_order_prefixes_and_new_markers():
+    first = normalised_scope_paths(["./src/app.py", "new: src/helper.py", "tests/test_app.py (new)"])
+    second = normalised_scope_paths(["tests/test_app.py", "src/app.py", "src/helper.py"])
+    assert first == second == frozenset({"src/app.py", "src/helper.py", "tests/test_app.py"})
+
+
+def test_intent_scope_mismatch_allows_equivalent_scope_with_scope_expansions(flow_repos, tmp_path):
+    host, origin = flow_repos
+    agents = FakeRoleAgents(tmp_path, origin)
+    ctx = _dispatch_context(
+        host,
+        agents,
+        intent_data={
+            **default_assumptions_fields(),
+            "slug": "scope-parity-equivalent",
+            "goal": "Update app and helper",
+            "scope": ["src/app.py", "new: src/helper.py"],
+            "labels": ["flow"],
+        },
+    )
+    assert run_intent_stage(ctx).status == StageStatus.SUCCESS
+    assert ctx.intent_branch is not None
+    intent_prefix = ctx.intent_branch.removesuffix("/_")
+
+    ctx.intent_data["scope"] = ["src/helper.py (new)", "./src/app.py"]
+    ctx.intent_data["scope_expansion"] = ["src/expanded.py"]
+
+    assert intent_scope_mismatch(ctx, intent_prefix) is None
+
+
+def test_intent_scope_mismatch_reports_narrowed_and_altered_scopes(flow_repos, tmp_path):
+    host, origin = flow_repos
+    agents = FakeRoleAgents(tmp_path, origin)
+    ctx = _dispatch_context(
+        host,
+        agents,
+        intent_data={
+            **default_assumptions_fields(),
+            "slug": "scope-parity-diverged",
+            "goal": "Update app and extra",
+            "scope": ["src/app.py", "src/extra.py"],
+            "labels": ["flow"],
+        },
+    )
+    assert run_intent_stage(ctx).status == StageStatus.SUCCESS
+    assert ctx.intent_branch is not None
+    intent_prefix = ctx.intent_branch.removesuffix("/_")
+
+    ctx.intent_data["scope"] = ["src/app.py", "src/added.py"]
+    mismatch = intent_scope_mismatch(ctx, intent_prefix)
+
+    assert mismatch is not None
+    message, payload = mismatch
+    assert payload["failure_reason"] == PLAN_SCOPE_MISMATCH
+    assert payload["intent_scope"] == ["src/added.py", "src/app.py"]
+    assert payload["recorded_intent_scope"] == ["src/app.py", "src/extra.py"]
+    assert ctx.intent_branch in message
+    assert "src/extra.py" in message
+    assert "src/added.py" in message
+    assert "Stage 1" in message
+
+
+def test_from_stage_plan_refuses_narrowed_scope_before_planner_dispatch(flow_repos, tmp_path):
+    host, origin = flow_repos
+    cp_path = tmp_path / "checkpoint.json"
+    agents = FakeRoleAgents(tmp_path, origin)
+    ctx = _dispatch_context(
+        host,
+        agents,
+        intent_data={
+            **default_assumptions_fields(),
+            "slug": "scope-narrowed-resume",
+            "goal": "Update app and extra",
+            "scope": ["src/app.py", "src/extra.py"],
+            "labels": ["flow"],
+        },
+    )
+    assert run_intent_stage(ctx).status == StageStatus.SUCCESS
+    ctx.intent_data["scope"] = ["src/app.py"]
+
+    results = PipelineEngine(ctx, from_stage=FlowStage.PLAN, checkpoint_path=str(cp_path)).run()
+
+    plan_result = results["plan"]
+    assert plan_result.status == StageStatus.FAILED
+    assert plan_result.payload["failure_reason"] == PLAN_SCOPE_MISMATCH
+    assert plan_result.payload["intent_scope"] == ["src/app.py"]
+    assert plan_result.payload["recorded_intent_scope"] == ["src/app.py", "src/extra.py"]
+    assert "Stage 1" in (plan_result.error or "")
+    assert "src/extra.py" in (plan_result.error or "")
+    assert ctx.plan_branch is None
+    assert "planner" not in agents.roles()

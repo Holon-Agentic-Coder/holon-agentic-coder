@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from sandbox_executor.cli.commands._flow_report import _report_flow_summary
 from sandbox_executor.flow import (
     FlowContext,
     FlowStage,
@@ -22,7 +23,9 @@ from sandbox_executor.flow import (
     run_intent_stage,
     run_plan_stage,
 )
-from sandbox_executor.flow.checkpoint import load_checkpoint
+from sandbox_executor.flow.checkpoint import load_checkpoint, save_checkpoint
+from sandbox_executor.flow.stages.plan_scope_guard import PLAN_SCOPE_MISMATCH
+from sandbox_executor.intent_assumption_rules import default_assumptions_fields
 from sandbox_executor.naming import model_code, ticker_for
 
 from tests.flow.helpers import (
@@ -441,3 +444,91 @@ class TestRecordPlanBranchBeforePush:
         assert ctx.plan_branch is not None
         assert ctx.stage_results["plan"].status == StageStatus.SUCCESS
         assert publish_planned_branches is not None
+
+
+class _FailingPlannerAgents(FakeRoleAgents):
+    def _plan(self, _work: Path, _args: list[str], _kwargs: dict[str, Any]) -> int:
+        return 2
+
+
+class TestStage2ClearsStaleDownstreamResults:
+    def test_narrowed_scope_resume_clears_stale_stage3_overlap_refusal_everywhere(
+        self, flow_repos, tmp_path, capsys: pytest.CaptureFixture[str]
+    ):
+        host, origin = flow_repos
+        cp_path = tmp_path / "checkpoint.json"
+        first_agents = FakeRoleAgents(tmp_path, origin, clock_offset=0)
+        ctx = _dispatch_context(
+            host,
+            first_agents,
+            intent_data={
+                **default_assumptions_fields(),
+                "slug": "stale-overlap-narrowed",
+                "goal": "Update app and extra",
+                "scope": ["src/app.py", "src/extra.py"],
+                "labels": ["flow"],
+            },
+        )
+        assert run_intent_stage(ctx).status == StageStatus.SUCCESS
+        assert run_plan_stage(ctx).status == StageStatus.SUCCESS
+        ctx.stage_results["execute"] = StageResult(
+            stage=FlowStage.EXECUTE,
+            status=StageStatus.FAILED,
+            error="Execute stage failed: overlap refusal with PR #42",
+        )
+        save_checkpoint(ctx, str(cp_path))
+
+        loaded_ctx = load_checkpoint(str(cp_path)).context
+        resumed_agents = FakeRoleAgents(tmp_path, origin, clock_offset=10)
+        loaded_ctx.dispatcher = resumed_agents
+        loaded_ctx.intent_data["scope"] = ["src/app.py"]
+
+        results = PipelineEngine(loaded_ctx, from_stage=FlowStage.PLAN, checkpoint_path=str(cp_path)).run()
+
+        assert results["plan"].status == StageStatus.FAILED
+        assert results["plan"].payload["failure_reason"] == PLAN_SCOPE_MISMATCH
+        assert "overlap refusal" not in (results["plan"].error or "")
+        assert "execute" not in results
+        assert "execute" not in loaded_ctx.stage_results
+        assert results["intent"].status == StageStatus.SUCCESS
+        assert "planner" not in resumed_agents.roles()
+
+        reloaded_cp = load_checkpoint(str(cp_path))
+        assert "execute" not in reloaded_cp.context.stage_results
+        assert reloaded_cp.context.stage_results["intent"].status == StageStatus.SUCCESS
+        assert reloaded_cp.context.stage_results["plan"].status == StageStatus.FAILED
+
+        _report_flow_summary(loaded_ctx, loaded_ctx.to_dict(), json_output=False)
+        summary_output = capsys.readouterr().out
+        assert "execute: not run" in summary_output
+        assert "overlap refusal" not in summary_output
+        assert "Stage 1" in summary_output
+
+    def test_non_scope_stage2_failure_clears_stale_stage3_overlap_refusal(self, flow_repos, tmp_path):
+        host, origin = flow_repos
+        cp_path = tmp_path / "checkpoint.json"
+        first_agents = FakeRoleAgents(tmp_path, origin, clock_offset=0)
+        ctx = _dispatch_context(host, first_agents)
+        assert run_intent_stage(ctx).status == StageStatus.SUCCESS
+        ctx.stage_results["plan"] = StageResult(stage=FlowStage.PLAN, status=StageStatus.SUCCESS)
+        ctx.stage_results["execute"] = StageResult(
+            stage=FlowStage.EXECUTE,
+            status=StageStatus.FAILED,
+            error="Execute stage failed: overlap refusal with PR #42",
+        )
+        save_checkpoint(ctx, str(cp_path))
+
+        loaded_ctx = load_checkpoint(str(cp_path)).context
+        loaded_ctx.dispatcher = _FailingPlannerAgents(tmp_path, origin, clock_offset=10)
+
+        results = PipelineEngine(loaded_ctx, from_stage=FlowStage.PLAN, checkpoint_path=str(cp_path)).run()
+
+        assert results["plan"].status == StageStatus.FAILED
+        assert "overlap refusal" not in (results["plan"].error or "")
+        assert "execute" not in results
+        assert "execute" not in loaded_ctx.stage_results
+        assert results["intent"].status == StageStatus.SUCCESS
+
+        reloaded_cp = load_checkpoint(str(cp_path))
+        assert "execute" not in reloaded_cp.context.stage_results
+        assert reloaded_cp.context.stage_results["plan"].status == StageStatus.FAILED

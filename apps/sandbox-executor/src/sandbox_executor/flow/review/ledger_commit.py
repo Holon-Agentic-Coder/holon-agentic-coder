@@ -3,7 +3,7 @@ from __future__ import annotations
 import dataclasses
 import logging
 import os
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from dataclasses import dataclass
 
 from sandbox_executor.entrypoint.execution_workspace import ENGINE_OWNED_LEDGER_PATHS, workspace_mounted
@@ -21,10 +21,39 @@ logger = logging.getLogger(__name__)
 # why: every row Stage 4 writes lands in one of these append-only ledgers; nothing else may enter the commit.
 LEDGER_RELS: tuple[str, ...] = ENGINE_OWNED_LEDGER_PATHS
 _SUPPRESS_COMMIT_ATTR = "_suppress_ledger_commit"
+_BATCH_PUSH_ATTR = "_review_push_batching"
+_APPROVED_HEAD_ATTR = "_approved_unpushed_heads"
 
 
 def _set_ledger_commit_suppressed(context: FlowContext, suppressed: bool) -> None:
     setattr(context, _SUPPRESS_COMMIT_ATTR, bool(suppressed))
+
+
+def _set_review_push_batching(context: FlowContext, enabled: bool) -> None:
+    setattr(context, _BATCH_PUSH_ATTR, bool(enabled))
+    setattr(context, _APPROVED_HEAD_ATTR, set())
+
+
+def _is_review_push_batching(context: FlowContext) -> bool:
+    return bool(getattr(context, _BATCH_PUSH_ATTR, False))
+
+
+def _approved_unpushed_heads(context: FlowContext) -> frozenset[str]:
+    return frozenset(getattr(context, _APPROVED_HEAD_ATTR, ()))
+
+
+def _record_approved_unpushed_head(context: FlowContext, sha: str) -> None:
+    if not sha:
+        return
+    heads = getattr(context, _APPROVED_HEAD_ATTR, None)
+    if not isinstance(heads, set):
+        heads = set()
+        setattr(context, _APPROVED_HEAD_ATTR, heads)
+    heads.add(sha)
+
+
+def _clear_approved_unpushed_heads(context: FlowContext) -> None:
+    setattr(context, _APPROVED_HEAD_ATTR, set())
 
 
 def _suppress_if_empty_pre_iter(context: FlowContext, passes: int, head_changed: bool, halted: bool) -> None:
@@ -81,12 +110,22 @@ def _commit_ledger_rows(
 
 
 # why: a resolver commit the host refused to push stays local; a ledger push must never carry it.
-def _only_ledger_commits_ahead(repo_dir: str, rev: str, branch: str) -> bool:
-    res = run_git(["rev-list", "--parents", f"refs/remotes/origin/{branch}..{rev}"], cwd=repo_dir, check=False)
+def _only_ledger_commits_ahead(
+    repo_dir: str, rev: str, branch: str, approved_heads: Collection[str] = ()
+) -> bool:
+    res = run_git(
+        ["rev-list", "--first-parent", "--parents", f"refs/remotes/origin/{branch}..{rev}"],
+        cwd=repo_dir,
+        check=False,
+    )
     if res.returncode != 0:
         return False
     for line in (res.stdout or "").splitlines():
         shas = line.split()
+        if len(shas) < 2:
+            return False
+        if shas[0] in approved_heads:
+            continue
         if len(shas) != 2:
             return False
         names = run_git(["diff-tree", "--no-commit-id", "--name-only", "-r", shas[0]], cwd=repo_dir, check=False)
@@ -96,7 +135,7 @@ def _only_ledger_commits_ahead(repo_dir: str, rev: str, branch: str) -> bool:
 
 
 def _push_ledger_commit(context: FlowContext, commit: _LedgerCommit, branch: str) -> _LedgerCommit:
-    if not _only_ledger_commits_ahead(context.target_worktree, commit.sha, branch):
+    if not _only_ledger_commits_ahead(context.target_worktree, commit.sha, branch, _approved_unpushed_heads(context)):
         _warn(context, f"pushing ledger commit {commit.sha[:8]} refused: it sits on unpushed non-ledger commits")
         return commit
     try:
@@ -104,6 +143,7 @@ def _push_ledger_commit(context: FlowContext, commit: _LedgerCommit, branch: str
     except HostRemoteError as exc:
         _warn(context, f"pushing ledger commit {commit.sha[:8]} failed: {exc}")
         return commit
+    _clear_approved_unpushed_heads(context)
     return dataclasses.replace(commit, pushed=True)
 
 
@@ -149,6 +189,8 @@ def _commit_and_push_rows(
     message = _ledger_commit_message(iteration, reason)
     commit = _commit_ledger_rows(context.target_worktree, branch, message, context.log)
     if commit is None:
+        if push and not context.skip_push and _approved_unpushed_heads(context):
+            _push_ledger_commits_ahead(context, branch)
         return None
     context.log(f"[Review Loop] Committed ledger rows at {commit.sha[:8]} ({reason or f'iteration {iteration}'}).")
     if context.skip_push or not push:
@@ -178,21 +220,37 @@ def _push_ledger_commits_ahead(context: FlowContext, branch: str) -> bool:
     return error is None
 
 
+def _is_ancestor(repo_dir: str, ancestor: str, descendant: str) -> bool:
+    return run_git(["merge-base", "--is-ancestor", ancestor, descendant], cwd=repo_dir, check=False).returncode == 0
+
+
+def _unpushed_tip_refusal(context: FlowContext, branch: str) -> str | None:
+    repo_dir = context.target_worktree
+    local = _verified_rev(repo_dir, f"refs/heads/{branch}")
+    origin = _verified_rev(repo_dir, f"refs/remotes/origin/{branch}")
+    if not local or (origin and _is_ancestor(repo_dir, local, origin)):
+        return None
+    if context.skip_push:
+        return "pushing is skipped"
+    if not origin or not _is_ancestor(repo_dir, origin, local):
+        return "it holds commits beyond the ledger rows, which are never pushed"
+    if not _only_ledger_commits_ahead(repo_dir, local, branch, _approved_unpushed_heads(context)):
+        return "it holds commits beyond the ledger rows, which are never pushed"
+    return None
+
+
 # why: the single owner of the ledger-only push rule, shared by Stage 4 exit and the conflict gate.
 def _push_ledger_only_tip_error(context: FlowContext, branch: str) -> str | None:
     repo_dir = context.target_worktree
     local = _verified_rev(repo_dir, f"refs/heads/{branch}")
     origin = _verified_rev(repo_dir, f"refs/remotes/origin/{branch}")
-    if not local:
+    if not local or (origin and _is_ancestor(repo_dir, local, origin)):
         return None
-    if origin and run_git(["merge-base", "--is-ancestor", local, origin], cwd=repo_dir, check=False).returncode == 0:
-        return None
-    if context.skip_push:
-        return "pushing is skipped"
-    if not origin or not _only_ledger_commits_ahead(repo_dir, local, branch):
-        return "it holds commits beyond the ledger rows, which are never pushed"
+    if refusal := _unpushed_tip_refusal(context, branch):
+        return refusal
     error = remote_error(push_commit, repo_dir, local, branch)
     if error is None:
+        _clear_approved_unpushed_heads(context)
         context.log(f"[Review Loop] Pushed deferred ledger commits up to {local[:8]} to '{branch}'.")
     return error
 
@@ -227,5 +285,7 @@ def _close_review_stage(
         closed = True
     finally:
         _set_ledger_commit_suppressed(context, False)
-        if not (closed and _stage5_follows(context, review_result)):
+        has_approved = bool(_approved_unpushed_heads(context))
+        if has_approved or not (closed and _stage5_follows(context, review_result)):
             _push_deferred_ledger_commits(context)
+        _set_review_push_batching(context, False)

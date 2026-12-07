@@ -12,28 +12,28 @@ CORE_WORKFLOWS_PENDING_CHECK_NAME = "core PR workflows awaiting registration"
 CODE_SCANNING_JOB_PREFIX = "Analyze ("
 
 
-def _bucket(check: dict[str, Any]) -> str:
-    return str(check.get("bucket", "")).lower()
-
-
-def _state(check: dict[str, Any]) -> str:
-    return str(check.get("state", "")).upper()
-
-
 def _is_passed(check: dict[str, Any]) -> bool:
-    return _bucket(check) == "pass" or (_state(check) in ("SUCCESS", "COMPLETED") and _bucket(check) != "fail")
+    bucket = str(check.get("bucket", "")).lower()
+    state = str(check.get("state", "")).upper()
+    return bucket == "pass" or (state in ("SUCCESS", "COMPLETED") and bucket != "fail")
 
 
 def _is_failed(check: dict[str, Any]) -> bool:
-    return _bucket(check) == "fail" or _state(check) in _FAILED_STATES
+    bucket = str(check.get("bucket", "")).lower()
+    state = str(check.get("state", "")).upper()
+    return bucket == "fail" or state in _FAILED_STATES
 
 
 def _is_pending(check: dict[str, Any]) -> bool:
-    return _bucket(check) == "pending" or _state(check) in _PENDING_STATES
+    bucket = str(check.get("bucket", "")).lower()
+    state = str(check.get("state", "")).upper()
+    return bucket == "pending" or state in _PENDING_STATES
 
 
 def _is_skipped(check: dict[str, Any]) -> bool:
-    return _bucket(check) in ("skipping", "skip") or _state(check) == "SKIPPED"
+    bucket = str(check.get("bucket", "")).lower()
+    state = str(check.get("state", "")).upper()
+    return bucket in ("skipping", "skip") or state == "SKIPPED"
 
 
 def _is_code_scanning_check(check: dict[str, Any]) -> bool:

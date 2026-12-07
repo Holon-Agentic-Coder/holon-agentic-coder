@@ -114,10 +114,6 @@ def run_calibrate_stage(context: FlowContext) -> StageResult:
         restore_starting_branch(context)
 
 
-def _report_rel(context: FlowContext) -> str:
-    return _calibration_report_rel(str(context.execution_branch))
-
-
 def _fail_calibration(context: FlowContext, start_time: str, calibrated_created: bool, exc: Exception) -> StageResult:
     execution_branch, repo_dir = str(context.execution_branch), context.target_worktree
     calibrated = calibration_branch(execution_branch)
@@ -137,7 +133,7 @@ def _fail_calibration(context: FlowContext, start_time: str, calibrated_created:
                 "plan_branch": context.plan_branch,
             },
             repo_dir,
-            _report_rel(context),
+            _calibration_report_rel(execution_branch),
             outcome="failure",
             error_context=_bounded_error_context(f"Calibration run failed: {causes[-1]}"),
             log_fn=context.log,
@@ -328,7 +324,7 @@ def _calibrate_execution_branch(context: FlowContext, merged_head_ci: dict[str, 
     retry = call_with_retries(
         steps.calibrate,
         log_fn=context.log,
-        retry_safe=_retry_safe(context, _report_rel(context), retry_tip),
+        retry_safe=_retry_safe(context, _calibration_report_rel(str(context.execution_branch)), retry_tip),
         before_retry=make_calibrate_retry_sync(context, on_head_updated=_on_head_updated),
     )
     steps = dataclasses.replace(steps, calibrate=retry)

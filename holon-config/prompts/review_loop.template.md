@@ -61,6 +61,12 @@ consensus model and post one short consensus review built only from what the rev
     editing the module budget configuration (`holon-config/hygiene/module_budgets.json`). Reviewers raise any change to
     that configuration as a Critical finding unless the intent carries `module_budget_change` quoting the maintainer's
     instruction; the resolver never edits it.
+15. **Scoped markdown formatting and historical plans guard**: Stage 4 resolvers run Prettier strictly on markdown files
+    changed by the PR itself, never repo-wide (no `npx prettier --write "**/*.md"` or repo-wide formatting sweeps).
+    Stage 4 resolvers never modify untouched historical `plans/` files outside the active intent's own `plans/<intent>/`
+    directory; any incidental edit must be reverted cleanly before commit/push, and both the markdown gate and host push
+    guard refuse it fail-closed. Reviewers raise any out-of-scope edit to historical `plans/` files as an Important
+    finding.
 
 ## Operating rules
 

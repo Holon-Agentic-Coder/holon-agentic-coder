@@ -1,0 +1,454 @@
+from __future__ import annotations
+
+import json
+import subprocess
+from typing import Any
+
+import pytest
+from sandbox_executor.flow.context import FlowContext, FlowStage, StageResult, StageStatus
+from sandbox_executor.flow.github.adapter import (
+    GitHubAdapter,
+    pr_lifecycle_view,
+    pr_mark_draft,
+    pr_post_comment,
+)
+from sandbox_executor.flow.github.pr_halt import (
+    hold_halted_pr,
+    hold_superseded_prs,
+    is_flow_approved,
+    on_hold_marker,
+    superseded_marker,
+)
+from sandbox_executor.flow.pipeline import PipelineEngine
+from sandbox_executor.flow.stages.review import _review_loop_with_step_down
+
+SECRET_TOKEN = "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"
+
+
+class RecordingRun:
+    def __init__(self, *results: Any) -> None:
+        self.results = list(results)
+        self.calls: list[tuple[list[str], dict[str, Any]]] = []
+
+    def __call__(self, argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        self.calls.append((argv, kwargs))
+        result = self.results.pop(0) if self.results else (0, "", "")
+        if isinstance(result, BaseException):
+            raise result
+        returncode, stdout, stderr = result
+        return subprocess.CompletedProcess(argv, returncode, stdout, stderr)
+
+
+def _adapter(run: RecordingRun, *, available: bool = True) -> GitHubAdapter:
+    return GitHubAdapter(
+        "/repo",
+        {"HTTP_PROXY": "http://127.0.0.1:8080"},
+        run=run,
+        which=(lambda _: "/usr/bin/gh") if available else (lambda _: None),
+    )
+
+
+def _pr_view_json(
+    number: int = 42,
+    *,
+    state: str = "OPEN",
+    is_draft: bool = False,
+    comments: list[dict[str, str]] | None = None,
+) -> str:
+    return json.dumps(
+        {
+            "number": number,
+            "state": state,
+            "isDraft": is_draft,
+            "comments": comments if comments is not None else [],
+        }
+    )
+
+
+def _context(
+    *,
+    execution_branch: str | None = "feat/halted",
+    dry_run: bool = False,
+    skip_push: bool = False,
+    superseded: list[int] | None = None,
+    stage_results: dict[str, StageResult] | None = None,
+) -> FlowContext:
+    return FlowContext(
+        target_worktree="/repo",
+        execution_branch=execution_branch,
+        dry_run=dry_run,
+        skip_push=skip_push,
+        token_reduce=False,
+        superseded_pull_requests=list(superseded or []),
+        stage_results=dict(stage_results or {}),
+    )
+
+
+def test_adapter_lifecycle_helpers_pin_argvs_and_missing_gh() -> None:
+    run = RecordingRun((0, _pr_view_json(77), ""), (0, "", ""), (0, "ok", ""))
+    github = _adapter(run)
+
+    assert pr_lifecycle_view(github, "77").ok is True
+    assert pr_mark_draft(github, "77").ok is True
+    assert pr_post_comment(github, "77", "hold on").ok is True
+    assert [argv for argv, _ in run.calls] == [
+        ["gh", "pr", "view", "77", "--json", "number,state,isDraft,comments"],
+        ["gh", "pr", "ready", "--undo", "77"],
+        ["gh", "pr", "comment", "77", "--body", "hold on"],
+    ]
+
+    missing_run = RecordingRun()
+    missing = _adapter(missing_run, available=False)
+    for res in (
+        pr_lifecycle_view(missing, "77"),
+        pr_mark_draft(missing, "77"),
+        pr_post_comment(missing, "77", "hold on"),
+    ):
+        assert (res.available, res.ok, res.returncode) == (False, False, 127)
+    assert missing_run.calls == []
+
+
+@pytest.mark.parametrize(
+    ("stage_results", "expected_cause_key", "expected_snippet"),
+    [
+        (
+            {"execute": StageResult(stage=FlowStage.EXECUTE, status=StageStatus.FAILED, error="unit tests failed")},
+            "execute-failed",
+            "unit tests failed",
+        ),
+        (
+            {
+                "review": StageResult(
+                    stage=FlowStage.REVIEW,
+                    status=StageStatus.FAILED,
+                    error="consensus blocked",
+                    payload={"pr": {"pr_number": 55}},
+                )
+            },
+            "review-failed",
+            "consensus blocked",
+        ),
+        (
+            {
+                "review": StageResult(
+                    stage=FlowStage.REVIEW,
+                    status=StageStatus.HALTED_FOR_HUMAN,
+                    error="human review required",
+                    payload={"pr": {"pr_number": 56}},
+                )
+            },
+            "review-halted_for_human",
+            "human review required",
+        ),
+        (
+            {
+                "review": StageResult(
+                    stage=FlowStage.REVIEW,
+                    status=StageStatus.APPROVED,
+                    payload={"pr": {"pr_number": 57}},
+                ),
+                "calibrate": StageResult(
+                    stage=FlowStage.CALIBRATE,
+                    status=StageStatus.FAILED,
+                    error="end-of-flow sync blocked",
+                ),
+            },
+            "calibrate-failed",
+            "end-of-flow sync blocked",
+        ),
+    ],
+)
+def test_hold_halted_pr_reverts_open_non_draft_and_posts_cause_comment(
+    stage_results: dict[str, StageResult],
+    expected_cause_key: str,
+    expected_snippet: str,
+) -> None:
+    pr_num = (
+        stage_results["review"].payload["pr"]["pr_number"]
+        if "review" in stage_results and "pr" in stage_results["review"].payload
+        else 42
+    )
+    run = RecordingRun((0, _pr_view_json(pr_num, is_draft=False), ""), (0, "", ""), (0, "", ""))
+    ctx = _context(stage_results=stage_results)
+
+    outcome = hold_halted_pr(ctx, github=_adapter(run))
+
+    assert outcome["ok"] is True
+    assert outcome["skipped"] is False
+    assert outcome["marked_draft"] is True
+    assert outcome["commented"] is True
+    assert run.calls[1][0] == ["gh", "pr", "ready", "--undo", str(pr_num)]
+    comment_argv = run.calls[2][0]
+    assert comment_argv[:4] == ["gh", "pr", "comment", str(pr_num)]
+    assert comment_argv[4] == "--body"
+    assert expected_snippet in comment_argv[5]
+    assert on_hold_marker(expected_cause_key) in comment_argv[5]
+
+
+@pytest.mark.parametrize("calibrate_status", [StageStatus.SUCCESS, StageStatus.SKIPPED])
+def test_hold_halted_pr_is_noop_when_flow_is_approved(calibrate_status: StageStatus) -> None:
+    run = RecordingRun()
+    ctx = _context(
+        stage_results={
+            "review": StageResult(
+                stage=FlowStage.REVIEW, status=StageStatus.APPROVED, payload={"pr": {"pr_number": 9}}
+            ),
+            "calibrate": StageResult(stage=FlowStage.CALIBRATE, status=calibrate_status),
+        }
+    )
+
+    assert is_flow_approved(ctx) is True
+    outcome = hold_halted_pr(ctx, github=_adapter(run))
+    assert outcome == {"ok": True, "skipped": True, "reason": "approved"}
+    assert run.calls == []
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "expected_reason"),
+    [
+        ({"dry_run": True}, "dry_run"),
+        ({"skip_push": True}, "skip_push"),
+        ({"execution_branch": None}, "no_pr_target"),
+        ({"execution_branch": "   "}, "no_pr_target"),
+    ],
+)
+def test_hold_halted_pr_skips_guarded_contexts(kwargs: dict[str, Any], expected_reason: str) -> None:
+    run = RecordingRun()
+    ctx = _context(
+        stage_results={"execute": StageResult(stage=FlowStage.EXECUTE, status=StageStatus.FAILED, error="boom")},
+        **kwargs,
+    )
+
+    outcome = hold_halted_pr(ctx, github=_adapter(run))
+    assert outcome == {"ok": True, "skipped": True, "reason": expected_reason}
+    assert run.calls == []
+
+
+@pytest.mark.parametrize("state", ["CLOSED", "MERGED"])
+def test_hold_halted_pr_skips_closed_or_merged_pr(state: str) -> None:
+    run = RecordingRun((0, _pr_view_json(42, state=state, is_draft=False), ""))
+    ctx = _context(
+        stage_results={"execute": StageResult(stage=FlowStage.EXECUTE, status=StageStatus.FAILED, error="boom")}
+    )
+
+    outcome = hold_halted_pr(ctx, github=_adapter(run))
+    assert outcome == {"target": "feat/halted", "ok": True, "skipped": True, "reason": "not_open"}
+    assert len(run.calls) == 1
+
+
+def test_hold_halted_pr_idempotency_variants() -> None:
+    marker = on_hold_marker("execute-failed")
+    ctx = _context(
+        stage_results={"execute": StageResult(stage=FlowStage.EXECUTE, status=StageStatus.FAILED, error="boom")}
+    )
+
+    already_draft_run = RecordingRun((0, _pr_view_json(42, is_draft=True, comments=[]), ""), (0, "", ""))
+    res1 = hold_halted_pr(ctx, github=_adapter(already_draft_run))
+    assert (res1["already_draft"], res1["marked_draft"], res1["already_commented"], res1["commented"]) == (
+        True,
+        False,
+        False,
+        True,
+    )
+    assert [argv[:3] for argv, _ in already_draft_run.calls] == [["gh", "pr", "view"], ["gh", "pr", "comment"]]
+
+    both_done_run = RecordingRun((0, _pr_view_json(42, is_draft=True, comments=[{"body": f"prior\n{marker}"}]), ""))
+    res2 = hold_halted_pr(ctx, github=_adapter(both_done_run))
+    assert (res2["already_draft"], res2["marked_draft"], res2["already_commented"], res2["commented"]) == (
+        True,
+        False,
+        True,
+        False,
+    )
+    assert len(both_done_run.calls) == 1
+
+    comment_exists_run = RecordingRun(
+        (0, _pr_view_json(42, is_draft=False, comments=[{"body": f"prior\n{marker}"}]), ""),
+        (0, "", ""),
+    )
+    res3 = hold_halted_pr(ctx, github=_adapter(comment_exists_run))
+    assert (res3["already_draft"], res3["marked_draft"], res3["already_commented"], res3["commented"]) == (
+        False,
+        True,
+        True,
+        False,
+    )
+    assert [argv[:3] for argv, _ in comment_exists_run.calls] == [["gh", "pr", "view"], ["gh", "pr", "ready"]]
+
+
+def test_hold_halted_pr_fail_soft_errors_and_secret_redaction() -> None:
+    ctx = _context(
+        stage_results={
+            "execute": StageResult(
+                stage=FlowStage.EXECUTE,
+                status=StageStatus.FAILED,
+                error=f"leaked secret {SECRET_TOKEN}",
+            )
+        }
+    )
+
+    unavail = hold_halted_pr(ctx, github=_adapter(RecordingRun(), available=False))
+    assert unavail == {"target": "feat/halted", "ok": False, "skipped": True, "reason": "gh_unavailable"}
+
+    view_err = hold_halted_pr(ctx, github=_adapter(RecordingRun((1, "", f"view failed {SECRET_TOKEN}"))))
+    assert view_err["ok"] is False and SECRET_TOKEN not in view_err["error"]
+
+    bad_json = hold_halted_pr(ctx, github=_adapter(RecordingRun((0, "{not-json", ""))))
+    assert bad_json["ok"] is False and bad_json["error"] == "invalid gh pr view JSON"
+
+    os_err = hold_halted_pr(ctx, github=_adapter(RecordingRun(OSError(f"spawn failed {SECRET_TOKEN}"))))
+    assert os_err["ok"] is False and SECRET_TOKEN not in os_err["error"]
+
+    draft_fail_run = RecordingRun(
+        (0, _pr_view_json(42, is_draft=False), ""),
+        (1, "", f"ready undo failed {SECRET_TOKEN}"),
+        (0, "", ""),
+    )
+    draft_fail = hold_halted_pr(ctx, github=_adapter(draft_fail_run))
+    assert draft_fail["ok"] is False
+    assert draft_fail["marked_draft"] is False
+    assert draft_fail["commented"] is True
+    assert SECRET_TOKEN not in str(draft_fail["draft_error"])
+    assert SECRET_TOKEN not in draft_fail_run.calls[2][0][5]
+
+    comment_fail_run = RecordingRun(
+        (0, _pr_view_json(42, is_draft=False), ""),
+        (0, "", ""),
+        (1, "", f"comment failed {SECRET_TOKEN}"),
+    )
+    comment_fail = hold_halted_pr(ctx, github=_adapter(comment_fail_run))
+    assert comment_fail["ok"] is False
+    assert comment_fail["marked_draft"] is True
+    assert comment_fail["commented"] is False
+    assert SECRET_TOKEN not in str(comment_fail["comment_error"])
+    assert all(SECRET_TOKEN not in line for line in ctx.logs)
+
+
+@pytest.mark.parametrize("action", ["create", "edit"])
+def test_hold_superseded_prs_reverts_and_comments_on_create_and_edit(action: str) -> None:
+    run = RecordingRun(
+        (0, _pr_view_json(101, is_draft=False), ""),
+        (0, "", ""),
+        (0, "", ""),
+        (0, _pr_view_json(102, is_draft=False), ""),
+        (0, "", ""),
+        (0, "", ""),
+    )
+    ctx = _context(superseded=[101, 102])
+    pr_res = {"success": True, "action": action, "pr_number": 200}
+
+    outcomes = hold_superseded_prs(ctx, pr_res, github=_adapter(run))
+
+    assert len(outcomes) == 2
+    assert all(item["ok"] and item["marked_draft"] and item["commented"] for item in outcomes)
+    assert run.calls[1][0] == ["gh", "pr", "ready", "--undo", "101"]
+    assert "#200" in run.calls[2][0][5] and superseded_marker(200) in run.calls[2][0][5]
+    assert run.calls[4][0] == ["gh", "pr", "ready", "--undo", "102"]
+    assert "#200" in run.calls[5][0][5] and superseded_marker(200) in run.calls[5][0][5]
+
+
+def test_hold_superseded_prs_dedup_self_exclusion_idempotency_and_fail_soft() -> None:
+    marker = superseded_marker(200)
+    run = RecordingRun(
+        (0, _pr_view_json(101, is_draft=True, comments=[{"body": f"taken over\n{marker}"}]), ""),
+        (1, "", "gh view boom"),
+        (0, _pr_view_json(103, state="CLOSED", is_draft=False), ""),
+        (0, _pr_view_json(104, is_draft=False), ""),
+        (0, "", ""),
+        (0, "", ""),
+    )
+    ctx = _context(superseded=[200, 0, -5, 101, 101, 102, 103, 104])
+    pr_res = {"success": True, "action": "create", "pr_number": 200}
+
+    outcomes = hold_superseded_prs(ctx, pr_res, github=_adapter(run))
+
+    assert len(outcomes) == 4
+    assert outcomes[0]["target"] == "101" and outcomes[0]["already_draft"] and outcomes[0]["already_commented"]
+    assert outcomes[1]["target"] == "102" and outcomes[1]["ok"] is False
+    assert outcomes[2] == {"target": "103", "ok": True, "skipped": True, "reason": "not_open"}
+    assert outcomes[3]["target"] == "104" and outcomes[3]["marked_draft"] and outcomes[3]["commented"]
+
+
+@pytest.mark.parametrize(
+    ("ctx_kwargs", "pr_res"),
+    [
+        ({"dry_run": True, "superseded": [101]}, {"success": True, "pr_number": 200}),
+        ({"skip_push": True, "superseded": [101]}, {"success": True, "pr_number": 200}),
+        ({"superseded": []}, {"success": True, "pr_number": 200}),
+        ({"superseded": [101]}, None),
+        ({"superseded": [101]}, {"success": False, "pr_number": 200}),
+        ({"superseded": [101]}, {"success": True, "pr_number": None}),
+        ({"superseded": [200]}, {"success": True, "pr_number": 200}),
+    ],
+)
+def test_hold_superseded_prs_skips_invalid_or_guarded_inputs(ctx_kwargs: dict[str, Any], pr_res: Any) -> None:
+    run = RecordingRun()
+    ctx = _context(**ctx_kwargs)
+    assert hold_superseded_prs(ctx, pr_res, github=_adapter(run)) == []
+    assert run.calls == []
+
+
+def test_pipeline_engine_run_invokes_hold_halted_pr_on_halted_and_skips_on_approved(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    halted_ctx = _context(dry_run=False)
+    halted_engine = PipelineEngine(halted_ctx, from_stage=FlowStage.EXECUTE)
+    failed_exec = StageResult(stage=FlowStage.EXECUTE, status=StageStatus.FAILED, error="stage 3 failed")
+    halted_calls: list[FlowContext] = []
+    with monkeypatch.context() as mp:
+        mp.setattr("sandbox_executor.flow.pipeline.pre_run_guard_error", lambda *_a, **_kw: None)
+        mp.setattr("sandbox_executor.flow.pipeline._resume_context_error", lambda *_a, **_kw: None)
+        mp.setattr("sandbox_executor.flow.pipeline.at_flow_start", lambda *_a, **_kw: None)
+        mp.setattr("sandbox_executor.flow.pipeline.run_execute_stage", lambda *_a, **_kw: failed_exec)
+        mp.setattr("sandbox_executor.flow.pipeline.save_checkpoint", lambda *_a, **_kw: "")
+        mp.setattr("sandbox_executor.flow.pipeline.validate_stage_ledger", lambda *_a, **_kw: None)
+        mp.setattr("sandbox_executor.flow.pipeline.restore_starting_branch", lambda *_a, **_kw: None)
+        mp.setattr("sandbox_executor.flow.pipeline.hold_halted_pr", lambda ctx: halted_calls.append(ctx))
+        halted_engine.run()
+    assert halted_calls == [halted_ctx]
+
+    approved_ctx = _context(dry_run=False)
+    approved_ctx.skip_calibrate = True
+    approved_engine = PipelineEngine(approved_ctx, from_stage=FlowStage.REVIEW)
+    approved_review = StageResult(
+        stage=FlowStage.REVIEW,
+        status=StageStatus.APPROVED,
+        payload={"pr": {"pr_number": 88}},
+    )
+    end_sync = type("EndSync", (), {"blocked": False, "clean": True, "reason": ""})()
+    adapter_calls: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
+    with monkeypatch.context() as mp:
+        mp.setattr("sandbox_executor.flow.pipeline.pre_run_guard_error", lambda *_a, **_kw: None)
+        mp.setattr("sandbox_executor.flow.pipeline._resume_context_error", lambda *_a, **_kw: None)
+        mp.setattr("sandbox_executor.flow.pipeline.at_flow_start", lambda *_a, **_kw: None)
+        mp.setattr("sandbox_executor.flow.pipeline.run_review_stage", lambda *_a, **_kw: approved_review)
+        mp.setattr("sandbox_executor.flow.pipeline.finish_flow", lambda *_a, **_kw: end_sync)
+        mp.setattr("sandbox_executor.flow.pipeline.save_checkpoint", lambda *_a, **_kw: "")
+        mp.setattr("sandbox_executor.flow.pipeline.validate_stage_ledger", lambda *_a, **_kw: None)
+        mp.setattr("sandbox_executor.flow.pipeline.restore_starting_branch", lambda *_a, **_kw: None)
+        mp.setattr(
+            "sandbox_executor.flow.github.pr_halt.GitHubAdapter",
+            lambda *args, **kwargs: adapter_calls.append((args, kwargs)),
+        )
+        approved_engine.run()
+    assert adapter_calls == []
+
+
+def test_review_loop_with_step_down_invokes_hold_superseded_prs(monkeypatch: pytest.MonkeyPatch) -> None:
+    ctx = _context(superseded=[101])
+    fake_pr = {"success": True, "action": "create", "pr_number": 200}
+    fake_loop_res = {"consensus": {"approved": True}, "pr": fake_pr, "reviewers": []}
+    fake_github = _adapter(RecordingRun())
+    superseded_calls: list[tuple[FlowContext, Any, Any]] = []
+
+    monkeypatch.setattr("sandbox_executor.flow.stages.review.GitHubAdapter", lambda *_a, **_kw: fake_github)
+    monkeypatch.setattr("sandbox_executor.flow.stages.review._run_engine_review_loop", lambda *_a, **_kw: fake_loop_res)
+    monkeypatch.setattr(
+        "sandbox_executor.flow.stages.review.hold_superseded_prs",
+        lambda call_ctx, pr_res, *, github=None: superseded_calls.append((call_ctx, pr_res, github)),
+    )
+    loop_res, step_downs = _review_loop_with_step_down(ctx)
+
+    assert loop_res is fake_loop_res
+    assert step_downs == []
+    assert superseded_calls == [(ctx, fake_pr, fake_github)]

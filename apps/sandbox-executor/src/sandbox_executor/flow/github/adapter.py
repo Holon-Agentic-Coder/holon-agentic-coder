@@ -25,6 +25,7 @@ MERGEABILITY_FIELDS = "number,state,mergeable,mergeStateStatus,statusCheckRollup
 ALLOWED_MERGE_FLAGS = ("--merge", "--squash")
 
 _PR_VIEW_FIELDS = "number,title"
+_PR_LIFECYCLE_FIELDS = "number,state,isDraft,comments"
 _PR_HEAD_SHA_FIELD = "headRefOid"
 _PULL_NUMBER_PATTERN = re.compile(r"/pull/(\d+)")
 _MISSING_GH_EXIT_CODE = 127
@@ -145,3 +146,15 @@ def merge_argv(number: int | str, flag: str, head_sha: str) -> list[str]:
     if flag not in ALLOWED_MERGE_FLAGS or not head_sha:
         raise ValueError(f"refusing gh pr merge with flag {flag!r} and head {head_sha!r}")
     return ["pr", "merge", str(number), flag, "--match-head-commit", head_sha]
+
+
+def pr_lifecycle_view(adapter: GitHubAdapter, target: str) -> GhResult:
+    return adapter._gh(["pr", "view", target, "--json", _PR_LIFECYCLE_FIELDS], PR_TIMEOUT_SECONDS)
+
+
+def pr_mark_draft(adapter: GitHubAdapter, target: str) -> GhResult:
+    return adapter._gh(["pr", "ready", "--undo", target], PR_TIMEOUT_SECONDS)
+
+
+def pr_post_comment(adapter: GitHubAdapter, target: str, body: str) -> GhResult:
+    return adapter.post_comment(target, body)

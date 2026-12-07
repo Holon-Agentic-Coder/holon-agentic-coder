@@ -32,14 +32,6 @@ def _file_size(fd: int) -> int | None:
         return None
 
 
-def _is_unsupported_flock_error(exc: BaseException) -> bool:
-    return isinstance(exc, OSError) and exc.errno in _UNSUPPORTED_FLOCK_ERRNOS
-
-
-def _is_retryable_flock_error(exc: BaseException) -> bool:
-    return isinstance(exc, BlockingIOError) or (isinstance(exc, OSError) and exc.errno in _RETRYABLE_FLOCK_ERRNOS)
-
-
 class LedgerLock:
     def __init__(
         self,
@@ -77,14 +69,14 @@ class LedgerLock:
                 self._locked = True
                 return
             except (BlockingIOError, OSError) as exc:
-                if _is_unsupported_flock_error(exc):
+                if exc.errno in _UNSUPPORTED_FLOCK_ERRNOS:
                     logger.warning(
                         "Advisory file locking not supported on filesystem for %s; "
                         "falling back to uncoordinated append",
                         self.filepath,
                     )
                     return
-                if not _is_retryable_flock_error(exc):
+                if not isinstance(exc, BlockingIOError) and exc.errno not in _RETRYABLE_FLOCK_ERRNOS:
                     self._close_file()
                     raise
                 remaining = deadline - time.monotonic()

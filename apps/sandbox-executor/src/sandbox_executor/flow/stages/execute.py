@@ -137,17 +137,14 @@ class ExecuteStage:
     def _fail(self, error: str, **payload: Any) -> StageResult:
         return _stage_failure(self.context, FlowStage.EXECUTE, self.state.start_time, error, **payload)
 
-    def _bare_failure(self, error: str) -> StageResult:
-        return StageResult(
-            stage=FlowStage.EXECUTE, status=StageStatus.FAILED, start_time=self.state.start_time, error=error
-        )
-
     def preflight(self) -> StageResult | None:
         context, state = self.context, self.state
         if not context.plan_branch:
             err = "Cannot run Execute stage without an active plan_branch in FlowContext."
             context.log(err)
-            return self._bare_failure(err)
+            return StageResult(
+                stage=FlowStage.EXECUTE, status=StageStatus.FAILED, start_time=state.start_time, error=err
+            )
         state.plan_prefix = context.plan_branch.removesuffix("/_").rstrip("/")
         state.repo_dir = context.target_worktree
         try:
@@ -157,7 +154,9 @@ class ExecuteStage:
             return self._fail(f"Execute stage failed: {exc}")
         veto_error = execution_veto_error(context)
         if veto_error is not None:
-            return self._bare_failure(veto_error)
+            return StageResult(
+                stage=FlowStage.EXECUTE, status=StageStatus.FAILED, start_time=state.start_time, error=veto_error
+            )
         if context.dry_run:
             return self._dry_run_result()
         if context.skip_push:

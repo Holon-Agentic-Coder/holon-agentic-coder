@@ -3,7 +3,6 @@ from __future__ import annotations
 import json
 import subprocess
 from typing import Any
-from unittest.mock import patch
 
 import pytest
 from sandbox_executor.flow.context import FlowContext, FlowStage, StageResult, StageStatus
@@ -389,22 +388,24 @@ def test_hold_superseded_prs_skips_invalid_or_guarded_inputs(ctx_kwargs: dict[st
     assert run.calls == []
 
 
-def test_pipeline_engine_run_invokes_hold_halted_pr_on_halted_and_skips_on_approved() -> None:
+def test_pipeline_engine_run_invokes_hold_halted_pr_on_halted_and_skips_on_approved(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     halted_ctx = _context(dry_run=False)
     halted_engine = PipelineEngine(halted_ctx, from_stage=FlowStage.EXECUTE)
     failed_exec = StageResult(stage=FlowStage.EXECUTE, status=StageStatus.FAILED, error="stage 3 failed")
-    with (
-        patch("sandbox_executor.flow.pipeline.pre_run_guard_error", return_value=None),
-        patch("sandbox_executor.flow.pipeline._resume_context_error", return_value=None),
-        patch("sandbox_executor.flow.pipeline.at_flow_start", return_value=None),
-        patch("sandbox_executor.flow.pipeline.run_execute_stage", return_value=failed_exec),
-        patch("sandbox_executor.flow.pipeline.save_checkpoint", return_value=""),
-        patch("sandbox_executor.flow.pipeline.validate_stage_ledger"),
-        patch("sandbox_executor.flow.pipeline.restore_starting_branch"),
-        patch("sandbox_executor.flow.pipeline.hold_halted_pr") as mock_hold,
-    ):
+    halted_calls: list[FlowContext] = []
+    with monkeypatch.context() as mp:
+        mp.setattr("sandbox_executor.flow.pipeline.pre_run_guard_error", lambda *_a, **_kw: None)
+        mp.setattr("sandbox_executor.flow.pipeline._resume_context_error", lambda *_a, **_kw: None)
+        mp.setattr("sandbox_executor.flow.pipeline.at_flow_start", lambda *_a, **_kw: None)
+        mp.setattr("sandbox_executor.flow.pipeline.run_execute_stage", lambda *_a, **_kw: failed_exec)
+        mp.setattr("sandbox_executor.flow.pipeline.save_checkpoint", lambda *_a, **_kw: "")
+        mp.setattr("sandbox_executor.flow.pipeline.validate_stage_ledger", lambda *_a, **_kw: None)
+        mp.setattr("sandbox_executor.flow.pipeline.restore_starting_branch", lambda *_a, **_kw: None)
+        mp.setattr("sandbox_executor.flow.pipeline.hold_halted_pr", lambda ctx: halted_calls.append(ctx))
         halted_engine.run()
-    mock_hold.assert_called_once_with(halted_ctx)
+    assert halted_calls == [halted_ctx]
 
     approved_ctx = _context(dry_run=False)
     approved_ctx.skip_calibrate = True
@@ -415,34 +416,39 @@ def test_pipeline_engine_run_invokes_hold_halted_pr_on_halted_and_skips_on_appro
         payload={"pr": {"pr_number": 88}},
     )
     end_sync = type("EndSync", (), {"blocked": False, "clean": True, "reason": ""})()
-    with (
-        patch("sandbox_executor.flow.pipeline.pre_run_guard_error", return_value=None),
-        patch("sandbox_executor.flow.pipeline._resume_context_error", return_value=None),
-        patch("sandbox_executor.flow.pipeline.at_flow_start", return_value=None),
-        patch("sandbox_executor.flow.pipeline.run_review_stage", return_value=approved_review),
-        patch("sandbox_executor.flow.pipeline.finish_flow", return_value=end_sync),
-        patch("sandbox_executor.flow.pipeline.save_checkpoint", return_value=""),
-        patch("sandbox_executor.flow.pipeline.validate_stage_ledger"),
-        patch("sandbox_executor.flow.pipeline.restore_starting_branch"),
-        patch("sandbox_executor.flow.github.pr_halt.GitHubAdapter") as mock_adapter_cls,
-    ):
+    adapter_calls: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
+    with monkeypatch.context() as mp:
+        mp.setattr("sandbox_executor.flow.pipeline.pre_run_guard_error", lambda *_a, **_kw: None)
+        mp.setattr("sandbox_executor.flow.pipeline._resume_context_error", lambda *_a, **_kw: None)
+        mp.setattr("sandbox_executor.flow.pipeline.at_flow_start", lambda *_a, **_kw: None)
+        mp.setattr("sandbox_executor.flow.pipeline.run_review_stage", lambda *_a, **_kw: approved_review)
+        mp.setattr("sandbox_executor.flow.pipeline.finish_flow", lambda *_a, **_kw: end_sync)
+        mp.setattr("sandbox_executor.flow.pipeline.save_checkpoint", lambda *_a, **_kw: "")
+        mp.setattr("sandbox_executor.flow.pipeline.validate_stage_ledger", lambda *_a, **_kw: None)
+        mp.setattr("sandbox_executor.flow.pipeline.restore_starting_branch", lambda *_a, **_kw: None)
+        mp.setattr(
+            "sandbox_executor.flow.github.pr_halt.GitHubAdapter",
+            lambda *args, **kwargs: adapter_calls.append((args, kwargs)),
+        )
         approved_engine.run()
-    mock_adapter_cls.assert_not_called()
+    assert adapter_calls == []
 
 
-def test_review_loop_with_step_down_invokes_hold_superseded_prs() -> None:
+def test_review_loop_with_step_down_invokes_hold_superseded_prs(monkeypatch: pytest.MonkeyPatch) -> None:
     ctx = _context(superseded=[101])
     fake_pr = {"success": True, "action": "create", "pr_number": 200}
     fake_loop_res = {"consensus": {"approved": True}, "pr": fake_pr, "reviewers": []}
     fake_github = _adapter(RecordingRun())
+    superseded_calls: list[tuple[FlowContext, Any, Any]] = []
 
-    with (
-        patch("sandbox_executor.flow.stages.review.GitHubAdapter", return_value=fake_github),
-        patch("sandbox_executor.flow.stages.review._run_engine_review_loop", return_value=fake_loop_res),
-        patch("sandbox_executor.flow.stages.review.hold_superseded_prs") as mock_hold_superseded,
-    ):
-        loop_res, step_downs = _review_loop_with_step_down(ctx)
+    monkeypatch.setattr("sandbox_executor.flow.stages.review.GitHubAdapter", lambda *_a, **_kw: fake_github)
+    monkeypatch.setattr("sandbox_executor.flow.stages.review._run_engine_review_loop", lambda *_a, **_kw: fake_loop_res)
+    monkeypatch.setattr(
+        "sandbox_executor.flow.stages.review.hold_superseded_prs",
+        lambda call_ctx, pr_res, *, github=None: superseded_calls.append((call_ctx, pr_res, github)),
+    )
+    loop_res, step_downs = _review_loop_with_step_down(ctx)
 
     assert loop_res is fake_loop_res
     assert step_downs == []
-    mock_hold_superseded.assert_called_once_with(ctx, fake_pr, github=fake_github)
+    assert superseded_calls == [(ctx, fake_pr, fake_github)]

@@ -8,9 +8,17 @@ import os
 import pathlib
 import re
 import subprocess
+import sys
 
 import pytest
-from sandbox_executor import claude_credential, claude_keychain, config_env, config_env_report, config_env_secrets
+from sandbox_executor import (
+    budgets,
+    claude_credential,
+    claude_keychain,
+    config_env,
+    config_env_report,
+    config_env_secrets,
+)
 from sandbox_executor.config_env import project_env_path, user_env_path
 from sandbox_executor.config_env_keys import HOST_SET_KEYS
 from sandbox_executor.scaffold import init_project
@@ -595,3 +603,84 @@ def test_report_redaction_cache_uses_digests_and_respects_env_changes(monkeypatc
         assert isinstance(digest, bytes) and len(digest) == 32
         assert isinstance(safe, bool)
         assert secret.encode("utf-8") not in digest
+
+
+def test_turn_stall_is_omitted_from_defaults_so_budgets_resolves_model_scaled_default(layers):
+    assert budgets.ENV_TURN_STALL not in config_env.DEFAULTS
+    baseline_config = layers.load()
+    assert budgets.ENV_TURN_STALL not in baseline_config.settings
+    baseline_env: dict[str, str] = {}
+    assert budgets.ENV_TURN_STALL not in config_env.apply_to_environ(baseline_config, baseline_env)
+    assert budgets.ENV_TURN_STALL not in baseline_env
+    assert budgets.load_budgets(baseline_env).turn.stall_seconds == 90.0
+
+    long_thinking_config = layers.load(user="HOLON_MODEL=gemini-4-neon\n")
+    assert budgets.ENV_TURN_STALL not in long_thinking_config.settings
+    long_thinking_env: dict[str, str] = {}
+    config_env.apply_to_environ(long_thinking_config, long_thinking_env)
+    assert budgets.ENV_TURN_STALL not in long_thinking_env
+    assert budgets.load_budgets(long_thinking_env).turn.stall_seconds == 300.0
+
+
+def test_empty_turn_stall_in_file_layers_is_not_exported_and_defers_to_model_default(layers):
+    config = layers.load(
+        user="HOLON_MODEL=gemini-4-neon\nHOLON_TURN_STALL_SECONDS=\n",
+        project="HOLON_TURN_STALL_SECONDS=\n",
+    )
+    assert setting(config, budgets.ENV_TURN_STALL) == (None, "project", ("user (empty)",))
+    applied: dict[str, str] = {}
+    assert budgets.ENV_TURN_STALL not in config_env.apply_to_environ(config, applied)
+    assert budgets.ENV_TURN_STALL not in applied
+    assert budgets.load_budgets(applied).turn.stall_seconds == 300.0
+
+
+def test_explicit_turn_stall_overrides_preserve_precedence_and_beat_model_default(layers):
+    user_config = layers.load(user="HOLON_MODEL=gemini-4-neon\nHOLON_TURN_STALL_SECONDS=120\n")
+    assert setting(user_config, budgets.ENV_TURN_STALL) == ("120", "user", ())
+    user_env: dict[str, str] = {}
+    assert budgets.ENV_TURN_STALL in config_env.apply_to_environ(user_config, user_env)
+    assert budgets.load_budgets(user_env).turn.stall_seconds == 120.0
+
+    project_config = layers.load(
+        user="HOLON_MODEL=gemini-4-neon\nHOLON_TURN_STALL_SECONDS=120\n",
+        project="HOLON_TURN_STALL_SECONDS=0\n",
+    )
+    assert setting(project_config, budgets.ENV_TURN_STALL) == ("0", "project", ("user",))
+    project_env: dict[str, str] = {}
+    assert budgets.ENV_TURN_STALL in config_env.apply_to_environ(project_config, project_env)
+    assert budgets.load_budgets(project_env).turn.stall_seconds == 0.0
+
+    process_config = layers.load(
+        user="HOLON_MODEL=gemini-4-neon\nHOLON_TURN_STALL_SECONDS=120\n",
+        project="HOLON_TURN_STALL_SECONDS=0\n",
+        environ={"HOLON_TURN_STALL_SECONDS": "180"},
+    )
+    assert setting(process_config, budgets.ENV_TURN_STALL) == ("180", "process", ("user", "project"))
+    process_env: dict[str, str] = {}
+    assert budgets.ENV_TURN_STALL in config_env.apply_to_environ(process_config, process_env)
+    assert budgets.load_budgets(process_env).turn.stall_seconds == 180.0
+
+    cli_config = config_env.with_cli_overrides(process_config, {budgets.ENV_TURN_STALL: "240"})
+    assert setting(cli_config, budgets.ENV_TURN_STALL) == ("240", "cli", ("user", "project", "process"))
+
+
+def test_child_process_under_applied_env_resolves_model_scaled_stall_default(layers):
+    probe = (
+        "import os; from sandbox_executor import budgets; print(budgets.load_budgets(os.environ).turn.stall_seconds)"
+    )
+
+    unset_config = layers.load(user="HOLON_MODEL=gemini-4-neon\n")
+    unset_env = {k: v for k, v in os.environ.items() if not k.startswith("HOLON_")}
+    config_env.apply_to_environ(unset_config, unset_env)
+    unset_result = subprocess.run(
+        [sys.executable, "-c", probe], env=unset_env, check=True, capture_output=True, text=True
+    )
+    assert unset_result.stdout.strip() == "300.0"
+
+    override_config = layers.load(user="HOLON_MODEL=gemini-4-neon\nHOLON_TURN_STALL_SECONDS=150\n")
+    override_env = {k: v for k, v in os.environ.items() if not k.startswith("HOLON_")}
+    config_env.apply_to_environ(override_config, override_env)
+    override_result = subprocess.run(
+        [sys.executable, "-c", probe], env=override_env, check=True, capture_output=True, text=True
+    )
+    assert override_result.stdout.strip() == "150.0"

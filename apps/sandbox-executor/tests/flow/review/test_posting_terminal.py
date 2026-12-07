@@ -55,6 +55,7 @@ def test_iteration_cap_with_open_findings_posts_changes_requested_once(tmp_path)
     assert len(stubs.posts()) == 1
     ((_, flag, body),) = stubs.posts()
     assert flag == "--comment" and "**Ensemble Consensus Verdict**: `CHANGES_REQUESTED`" in body
+    assert "### Prior Iteration History" in body and "#### Iteration 1" in body
     assert len(_rows(tmp_path, "ACT-POST")) == 1
 
 

@@ -1,11 +1,11 @@
 from __future__ import annotations
 
-import json
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from sandbox_executor.ledger import read_merged_rows
 from sandbox_executor.resolver_evidence import OPEN
 from sandbox_executor.review_report_dispositions import (
     DISPOSITIONS,
@@ -73,19 +73,10 @@ def _read_prior_review_rows(
     findings_by_iter: dict[int, list[dict[str, Any]]] = {}
     resolver_by_iter: dict[int, list[dict[str, Any]]] = {}
     try:
-        raw_text = Path(exec_file).read_text(encoding="utf-8")
+        rows = read_merged_rows(str(exec_file))
     except OSError:
         return findings_by_iter, resolver_by_iter
-    for raw_line in raw_text.splitlines():
-        line = raw_line.strip()
-        if not line:
-            continue
-        try:
-            parsed = json.loads(line)
-        except ValueError:
-            continue
-        if not isinstance(parsed, dict):
-            continue
+    for parsed in rows:
         iteration = _prior_review_iteration(parsed, review_target, current_iteration)
         if iteration is None:
             continue

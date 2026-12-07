@@ -74,10 +74,9 @@ def load_whole_tree_ratchets(
     return parse_whole_tree_ratchets(raw_text)
 
 
-def _changed_ratchet_matches(changed_files: Iterable[str], ratchets: tuple[TouchSetEntry, ...]) -> list[str]:
-    return sorted(
-        path for path in code_paths(list(changed_files)) if any(entry_matches(ratchet, path) for ratchet in ratchets)
-    )
+def _matching_changed_paths(changed_files: Iterable[str], entries: tuple[TouchSetEntry, ...]) -> list[str]:
+    paths = code_paths(list(changed_files))
+    return sorted(path for path in paths if any(entry_matches(entry, path) for entry in entries))
 
 
 def _declared_ratchet_matches(
@@ -93,12 +92,6 @@ def _declared_ratchet_matches(
         ratchet.path for ratchet in ratchets if any(entry_matches(entry, ratchet.path) for entry in touch_set.entries)
     )
     return sorted(matched)
-
-
-def _changed_scan_root_matches(changed_files: Iterable[str], scan_roots: tuple[TouchSetEntry, ...]) -> list[str]:
-    return sorted(
-        path for path in code_paths(list(changed_files)) if any(entry_matches(root, path) for root in scan_roots)
-    )
 
 
 def _entry_touches_scan_root(entry: TouchSetEntry, root: TouchSetEntry, base_files: frozenset[str]) -> bool:
@@ -173,6 +166,6 @@ class WholeTreeRatchets:
         return _symmetric_overlap(
             _declared_ratchet_matches(own, base_files, ratchets),
             _declared_scan_root_matches(own, base_files, self.scan_roots),
-            _changed_ratchet_matches(changed, ratchets),
-            _changed_scan_root_matches(changed, self.scan_roots),
+            _matching_changed_paths(changed, ratchets),
+            _matching_changed_paths(changed, self.scan_roots),
         )

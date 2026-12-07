@@ -87,18 +87,6 @@ def _unique_temp_file(prefix: str, suffix: str) -> str:
     return path
 
 
-def _current_hooks() -> PlannerHooks:
-    return PlannerHooks(
-        run_cmd=run_cmd,
-        run_turn=run_turn,
-        get_runner=get_runner,
-        unique_temp_file=_unique_temp_file,
-        get_file_structure=get_file_structure,
-        build_replan_paragraph=build_replan_paragraph,
-        check_plan_ev=check_plan_ev,
-    )
-
-
 def main() -> None:
     if len(sys.argv) < 4:
         print("Usage: planner.py <intent_branch> <agent_name> <model_name>")
@@ -157,7 +145,15 @@ def main() -> None:
         plan_md_rel=plan_md_rel,
         plan_md_path=os.path.join(repo_dir, plan_md_rel),
     )
-    hooks = _current_hooks()
+    hooks = PlannerHooks(
+        run_cmd=run_cmd,
+        run_turn=run_turn,
+        get_runner=get_runner,
+        unique_temp_file=_unique_temp_file,
+        get_file_structure=get_file_structure,
+        build_replan_paragraph=build_replan_paragraph,
+        check_plan_ev=check_plan_ev,
+    )
 
     template = render_placeholders(
         load_planner_template(repo_dir),

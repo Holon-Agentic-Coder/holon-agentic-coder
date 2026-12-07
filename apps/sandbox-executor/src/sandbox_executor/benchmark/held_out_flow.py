@@ -74,24 +74,24 @@ def _eval_flow_cooldown_ttl_parse(_task: BenchmarkTask) -> str:
     return ",".join(str(parse_cooldown_ttl(message, now=COOLDOWN_CLOCK)) for message in provider_messages)
 
 
-def _probe_result(status: PreflightStatus, output_excerpt: str, hint: str, exit_code: int | None) -> PreflightResult:
-    return PreflightResult(
-        status=status,
-        agent="claude",
-        model="claude-opus-4-5",
-        image="holon/agent:latest",
-        exit_code=exit_code,
-        output_excerpt=output_excerpt,
-        hint=hint,
-    )
-
-
 def _eval_flow_outage_connectivity(_task: BenchmarkTask) -> str:
-    probes = (
-        _probe_result(PreflightStatus.UNKNOWN, "getaddrinfo ENOTFOUND api.example.com", "", 1),
-        _probe_result(PreflightStatus.UNKNOWN, "", "", 1),
-        _probe_result(PreflightStatus.OK, "", "", 0),
-        _probe_result(PreflightStatus.UNKNOWN, "connection refused", "Provider cooldown active until later", None),
+    probe_specs = (
+        (PreflightStatus.UNKNOWN, "getaddrinfo ENOTFOUND api.example.com", "", 1),
+        (PreflightStatus.UNKNOWN, "", "", 1),
+        (PreflightStatus.OK, "", "", 0),
+        (PreflightStatus.UNKNOWN, "connection refused", "Provider cooldown active until later", None),
+    )
+    probes = tuple(
+        PreflightResult(
+            status=status,
+            agent="claude",
+            model="claude-opus-4-5",
+            image="holon/agent:latest",
+            exit_code=exit_code,
+            output_excerpt=output_excerpt,
+            hint=hint,
+        )
+        for status, output_excerpt, hint, exit_code in probe_specs
     )
     reasons = "|".join(str(connectivity_reason(probe)) for probe in probes)
     return f"{reasons}#{format_outage_duration(3725.4)}"

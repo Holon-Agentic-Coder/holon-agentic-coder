@@ -19,6 +19,7 @@ from sandbox_executor.flow.review.approval_fingerprint import approval_fingerpri
 from sandbox_executor.flow.review.approval_gates import gates_summary
 from sandbox_executor.flow.review.carried_findings import merge_findings
 from sandbox_executor.flow.review.ids import build_review_id
+from sandbox_executor.flow.review.iteration_history import collect_iteration_history
 from sandbox_executor.flow.review.ledger_commit import _commit_pending_ledger_rows
 from sandbox_executor.flow.review.loop_runtime import (
     _CONSENSUS_PASSTHROUGH_KEYS,
@@ -296,6 +297,9 @@ def _finalize_loop(rt: _LoopRuntime, state: _ReviewLoopState) -> dict[str, Any]:
             fingerprint,
             consensus_status,
         ),
+    )
+    consensus_data["iteration_history"] = collect_iteration_history(
+        getattr(rt, "exec_file", ""), rt.review_target, state.iteration, getattr(state, "all_dispositions", ())
     )
     posting_res, post_error, post_withheld_reason, consensus_status, approval_score = _post_terminal_consensus(
         rt, state, consensus_data, consensus_status

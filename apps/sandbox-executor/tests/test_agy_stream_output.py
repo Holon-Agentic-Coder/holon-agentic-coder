@@ -4,7 +4,7 @@ import json
 
 import pytest
 from sandbox_executor.agy_stream_output import DecodedAgyOutput, decode_agy_output, stderr_with_agy_error
-from sandbox_executor.turn_telemetry import TokenUsage
+from sandbox_executor.turn_telemetry import TokenUsage, ToolCallStats
 
 RECORDED_USAGE = {
     "input_tokens": 19195,
@@ -85,6 +85,7 @@ def test_stopped_stream_concatenates_deltas_and_sums_done_step_usage() -> None:
     assert decode_agy_output(stdout) == DecodedAgyOutput(
         text="Hello, world!",
         usage=TokenUsage(input_tokens=150, output_tokens=8, cached_tokens=10),
+        tool_call_stats=ToolCallStats(tool_call_count=1, tool_call_failure_count=0),
     )
 
 
@@ -141,3 +142,53 @@ def test_malformed_or_partial_lines_pass_through_unchanged(stdout: str) -> None:
 )
 def test_stderr_with_agy_error_appends_only_missing_error(stderr: str, error: str | None, expected: str) -> None:
     assert stderr_with_agy_error(stderr, error) == expected
+
+
+def test_decode_agy_output_deduplicates_and_tallies_tool_step_failures() -> None:
+    stdout = _ndjson(
+        _init_event(),
+        {"event": "step_update", "step_update": {"step_index": 0, "state": "ACTIVE", "step_type": "tool_call"}},
+        {"event": "step_update", "step_update": {"step_index": 0, "state": "DONE", "step_type": "tool_call"}},
+        {"event": "step_update", "step_update": {"step_index": 1, "state": "ACTIVE", "step_type": "command_execution"}},
+        {"event": "step_update", "step_update": {"step_index": 1, "state": "ERROR", "step_type": "command_execution"}},
+        {
+            "event": "step_update",
+            "step_update": {"step_index": 2, "state": "DONE", "step_type": "mcp_tool_use", "status": "FAILED"},
+        },
+        {
+            "event": "step_update",
+            "step_update": {"step_index": 3, "state": "DONE", "step_type": "tool_use", "is_error": True},
+        },
+        {
+            "event": "step_update",
+            "step_update": {"step_index": 4, "state": "DONE", "step_type": "function_call", "exit_code": 2},
+        },
+        _result("SUCCESS", "done\n", RECORDED_USAGE),
+    )
+    decoded = decode_agy_output(stdout)
+    assert decoded.text == "done\n"
+    assert decoded.tool_call_stats == ToolCallStats(tool_call_count=5, tool_call_failure_count=4)
+
+
+def test_decode_agy_output_returns_none_tool_call_stats_without_tool_steps() -> None:
+    response_only = _ndjson(
+        _init_event(),
+        _step("ACTIVE", "agent_response", "hi"),
+        _step("DONE", "thinking", "hmm"),
+        _result("SUCCESS", "hi\n", RECORDED_USAGE),
+    )
+    assert decode_agy_output(response_only).tool_call_stats is None
+    assert decode_agy_output("plain text\n").tool_call_stats is None
+
+
+def test_decode_agy_output_prefers_explicit_result_tool_call_stats() -> None:
+    result_event = _result("SUCCESS", "done\n", RECORDED_USAGE)
+    assert isinstance(result_event["result"], dict)
+    result_event["result"]["tool_call_count"] = 9
+    result_event["result"]["tool_call_failure_count"] = 2
+    stdout = _ndjson(
+        _init_event(),
+        {"event": "step_update", "step_update": {"step_index": 0, "state": "DONE", "step_type": "tool_call"}},
+        result_event,
+    )
+    assert decode_agy_output(stdout).tool_call_stats == ToolCallStats(tool_call_count=9, tool_call_failure_count=2)

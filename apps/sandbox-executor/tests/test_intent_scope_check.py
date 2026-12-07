@@ -516,3 +516,70 @@ def test_low_signal_importing_test_proposals_are_capped_with_warning(tmp_path: P
         *(f"tests/test_{idx:02d}.py" for idx in range(10)),
     ]
     assert boundary.warnings == []
+
+
+@pytest.mark.parametrize(
+    ("scope_entry", "extra_files"),
+    [
+        (".github/workflows/ci.yml", {".github/workflows/ci.yml": "name: ci\n"}),
+        (".github/workflows/release.yaml (new)", {}),
+        (".github/actions/setup/action.yml", {".github/actions/setup/action.yml": "name: setup\n"}),
+        ("Makefile", {"Makefile": "all:\n\t@true\n"}),
+        ("Makefile.ci", {"Makefile.ci": "ci:\n\t@true\n"}),
+        ("Dockerfile", {"Dockerfile": "FROM scratch\n"}),
+        ("Dockerfile.dev", {"Dockerfile.dev": "FROM scratch\n"}),
+        ("scripts/deploy.sh", {"scripts/deploy.sh": "#!/usr/bin/env bash\n"}),
+        ("scripts/helper.py", {"scripts/helper.py": "VALUE = 1\n"}),
+        ("scripts/sub/tool.py", {"scripts/sub/tool.py": "VALUE = 1\n"}),
+    ],
+)
+def test_comment_guard_companions_are_proposed_for_triggering_scopes(
+    tmp_path: Path,
+    scope_entry: str,
+    extra_files: dict[str, str],
+) -> None:
+    repo = _make_repo(
+        tmp_path,
+        {
+            "tests/test_repo_self_doc.py": "assert True\n",
+            "tests/test_scripts_self_doc.py": "assert True\n",
+            "tests/test_comment_guard.py": "assert True\n",
+            "tests/self_doc_scanner.py": "VALUE = 1\n",
+            **extra_files,
+        },
+    )
+    report = _check(repo, [scope_entry], [scope_entry])
+    assert _proposed(report) == {
+        "tests/test_comment_guard.py": "repository self-doc comment guard test",
+        "tests/test_repo_self_doc.py": "repository self-doc comment guard test",
+        "tests/test_scripts_self_doc.py": "repository self-doc comment guard test",
+    }
+    assert "tests/self_doc_scanner.py" not in _proposed(report)
+
+
+@pytest.mark.parametrize("scope_entry", ["src/pkg/util.py", "README.md"])
+def test_non_triggering_scopes_do_not_propose_comment_guard_tests(tmp_path: Path, scope_entry: str) -> None:
+    repo = _make_repo(
+        tmp_path,
+        {
+            "tests/test_repo_self_doc.py": "assert True\n",
+            "tests/test_scripts_self_doc.py": "assert True\n",
+        },
+    )
+    assert _proposed(_check(repo, [scope_entry], [scope_entry])) == {}
+
+
+def test_comment_guard_proposals_skip_already_scoped_self_and_absent_guards(tmp_path: Path) -> None:
+    workflow = ".github/workflows/ci.yml"
+    guard = "tests/test_repo_self_doc.py"
+
+    present_dir = tmp_path / "present"
+    present_dir.mkdir()
+    present_repo = _make_repo(present_dir, {workflow: "name: ci\n", guard: "assert True\n"})
+    assert _proposed(_check(present_repo, [workflow, guard], [workflow, guard])) == {}
+    assert _proposed(_check(present_repo, [guard], [guard])) == {}
+
+    absent_dir = tmp_path / "absent"
+    absent_dir.mkdir()
+    absent_repo = _make_repo(absent_dir, {workflow: "name: ci\n"})
+    assert _proposed(_check(absent_repo, [workflow], [workflow])) == {}

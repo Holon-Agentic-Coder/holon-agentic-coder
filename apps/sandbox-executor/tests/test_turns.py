@@ -540,3 +540,73 @@ class TestDecomposedTurnHelpers:
         turns._spawn_turn_process(without_stdin)
         assert "stdin" not in captured[-1]
         assert captured[-1]["start_new_session"]
+
+
+class _FakeDrainReader:
+    def __init__(self, payload: str, *, alive_until_signal: int | None = None) -> None:
+        self._payload = payload
+        self._alive_until_signal = alive_until_signal
+        self._alive = alive_until_signal is not None
+
+    def join(self, timeout: float | None = None) -> None:
+        del timeout
+
+    def is_alive(self) -> bool:
+        return self._alive
+
+    def on_signal(self, sig: int) -> None:
+        if self._alive_until_signal is not None and sig == self._alive_until_signal:
+            self._alive = False
+
+    def text(self) -> str:
+        return self._payload
+
+
+class TestDrainReaders:
+    def test_drain_readers_completes_without_killpg(self) -> None:
+        signals: list[tuple[int, int]] = []
+        readers = [_FakeDrainReader("out"), _FakeDrainReader("err")]
+        cfg = TurnConfig(killpg=lambda pgid, sig: signals.append((pgid, sig)), getpgid=lambda _pid: 100)
+
+        out, err = turns._drain_readers(SimpleNamespace(pid=200), readers, cfg)
+
+        assert (out, err) == ("out", "err")
+        assert signals == []
+
+    def test_drain_readers_terminates_with_sigterm_without_sigkill(self) -> None:
+        signals: list[tuple[int, int]] = []
+        readers = [_FakeDrainReader("out", alive_until_signal=signal.SIGTERM), _FakeDrainReader("err")]
+
+        def fake_killpg(pgid: int, sig: int) -> None:
+            signals.append((pgid, sig))
+            for reader in readers:
+                reader.on_signal(sig)
+
+        cfg = TurnConfig(killpg=fake_killpg, getpgid=lambda _pid: 100)
+
+        out, err = turns._drain_readers(SimpleNamespace(pid=200), readers, cfg)
+
+        assert (out, err) == ("out", "err")
+        assert signals == [(200, signal.SIGTERM)]
+
+    def test_drain_readers_escalates_to_sigkill_and_logs_warning(self, caplog: pytest.LogCaptureFixture) -> None:
+        signals: list[tuple[int, int]] = []
+        readers = [_FakeDrainReader("partial-out", alive_until_signal=-1), _FakeDrainReader("partial-err")]
+        cfg = TurnConfig(killpg=lambda pgid, sig: signals.append((pgid, sig)), getpgid=lambda _pid: 100)
+
+        with caplog.at_level(logging.WARNING, logger="sandbox_executor.turns"):
+            out, err = turns._drain_readers(SimpleNamespace(pid=200), readers, cfg)
+
+        assert (out, err) == ("partial-out", "partial-err")
+        assert signals == [(200, signal.SIGTERM), (200, signal.SIGKILL)]
+        assert any("Agent pipes still open after SIGKILL" in r.getMessage() for r in caplog.records)
+
+    def test_drain_readers_skips_killpg_when_pgid_matches_own(self) -> None:
+        signals: list[tuple[int, int]] = []
+        readers = [_FakeDrainReader("out", alive_until_signal=-1), _FakeDrainReader("err")]
+        cfg = TurnConfig(killpg=lambda pgid, sig: signals.append((pgid, sig)), getpgid=lambda _pid: 200)
+
+        out, err = turns._drain_readers(SimpleNamespace(pid=200), readers, cfg)
+
+        assert (out, err) == ("out", "err")
+        assert signals == []

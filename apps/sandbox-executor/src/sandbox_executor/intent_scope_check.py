@@ -18,6 +18,7 @@ from sandbox_executor.intent_scope_graph import (
     imported_modules,
     imported_sources,
     importing_tests,
+    is_self_doc_guard_test,
     is_test_path,
     line_count,
     load_module_budgets,
@@ -37,6 +38,9 @@ _REASON_IMPORT_TIME_CALLER = "module-level import-time caller of listed module"
 _REASON_PRIVATE_IMPORTER = "imports private symbol from listed module"
 _REASON_LISTED_TEST_IMPORT = "listed test imports this module"
 _REASON_TEST_IMPORTS_MODULE = "test imports listed module"
+_REASON_COMMENT_GUARD = "repository self-doc comment guard test"
+_COMMENT_GUARD_SUFFIXES = frozenset({".yml", ".yaml", ".sh"})
+_COMMENT_GUARD_NAME_PREFIXES = ("Makefile", "Dockerfile")
 
 
 @dataclass(frozen=True)
@@ -153,6 +157,22 @@ def _rule_proposals(worktree: str, listed: list[str]) -> list[Proposal]:
     return proposals
 
 
+def _triggers_comment_guard(path: str) -> bool:
+    pure = PurePosixPath(path)
+    suffix = pure.suffix.lower()
+    if suffix in _COMMENT_GUARD_SUFFIXES or pure.name.startswith(_COMMENT_GUARD_NAME_PREFIXES):
+        return True
+    return suffix == ".py" and "scripts" in pure.parts[:-1]
+
+
+def _comment_guard_proposals(worktree: str, listed: list[str]) -> list[Proposal]:
+    triggers = [path for path in listed if _triggers_comment_guard(path)]
+    if not triggers:
+        return []
+    guards = [path for path in python_files(worktree) if is_self_doc_guard_test(path)]
+    return [Proposal(guard, _REASON_COMMENT_GUARD, triggers[0]) for guard in guards]
+
+
 def _co_change_proposals(worktree: str, listed: list[str]) -> list[Proposal]:
     partners = co_changed(worktree, listed)
     return [Proposal(path, f"co-changed {count}x with {source}", source) for path, (count, source) in partners.items()]
@@ -234,6 +254,7 @@ def check_intent_scope(intent: DraftIntent, worktree: str) -> IntentScopeReport:
     missing = sorted({entry.path for entry in intent.scope if not entry.marked_new and entry.path not in existing})
     candidates = [
         *_rule_proposals(worktree, listed),
+        *_comment_guard_proposals(worktree, listed),
         *_import_proposals(worktree, existing),
         *_co_change_proposals(worktree, listed),
     ]

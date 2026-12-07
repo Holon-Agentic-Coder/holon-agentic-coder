@@ -24,9 +24,12 @@ consensus model and post one short consensus review built only from what the rev
    reported as failed, never counted as a vote.
 4. **Nits are actioned**: every Nit is adjudicated like any other finding and ends `applied` (fixed, verified,
    committed) or `rejected` with a one-line reason (`not diff-grounded`, `inaccurate`, `out of scope`, or
-   `conflicting with a higher-severity finding`). An unadjudicated Nit blocks approval. A finding set that survives 3
-   consecutive iterations with no diff change is `rejected: no-convergence`. Rejected findings are passed to the next
-   iteration's reviewers as already adjudicated so they are not re-raised.
+   `conflicting with a higher-severity finding`). A Nit may be rejected as `out of scope` only when its named file is
+   outside the intent scope; a Nit on an in-scope file must be `applied` or rejected with a substantive reason
+   (`not diff-grounded`, `inaccurate`, or `conflicting with a higher-severity finding`). A Nit asking to remove a
+   docstring or non-`# why:` comment is always `applied` (never rejected). An unadjudicated Nit blocks approval. A
+   finding set that survives 3 consecutive iterations with no diff change is `rejected: no-convergence`. Rejected
+   findings are passed to the next iteration's reviewers as already adjudicated so they are not re-raised.
 5. **Mergeability first**: check mergeability (and re-sync drifted state: dirty tree, new commits, pending CI) before
    posting a review or adding calibration. Out-of-sync state is work, not a blocker.
 6. **Increment review**: after the first pass, review only the increment since the last reviewed commit; after a
@@ -41,11 +44,11 @@ consensus model and post one short consensus review built only from what the rev
     with the human maintainer; on consensus approval, complete with `APPROVED` and leave the PR ready for maintainer
     merge.
 11. **Resolver discipline**: when the resolver container runs on `CHANGES_REQUESTED`, it adjudicates every finding to
-    `applied` or `rejected`, runs `uv run task lint` and `uv run task test` before pushing, commits applied fixes with
-    the finding ids in the commit message, and never force-pushes or rewrites history. Run tests and lint in the
-    foreground and wait for the result in the same turn; never background a command (`&`, `nohup` or a background tool
-    option) and end the turn: a backgrounded command cannot report back in the container, and the turn supervisor stops
-    the agent as stalled.
+    `applied` or `rejected` (enforcing the Nit scope and docstring/comment rules in invariant 4), runs
+    `uv run task lint` and `uv run task test` before pushing, commits applied fixes with the finding ids in the commit
+    message, and never force-pushes or rewrites history. Run tests and lint in the foreground and wait for the result in
+    the same turn; never background a command (`&`, `nohup` or a background tool option) and end the turn: a backgrounded
+    command cannot report back in the container, and the turn supervisor stops the agent as stalled.
 12. **Lockfile churn is a defect**: a `uv.lock` change that no `pyproject.toml` dependency or `requires-python` change
     explains is a defect; reviewers raise it as an Important finding and the resolver reverts it with
     `git checkout {target_branch} -- uv.lock`, never re-runs `uv` unfrozen, and never commits an incidental rewrite.

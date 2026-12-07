@@ -31,6 +31,7 @@ from sandbox_executor.flow.in_flight_liveness import (
     host_process_commands,
     remote_branches,
 )
+from sandbox_executor.flow.whole_tree_ratchets import WholeTreeRatchets, load_whole_tree_ratchets
 from sandbox_executor.flow.worktree_checkpoints import WorktreeCheckpoint
 from sandbox_executor.touch_set import TouchSet
 from sandbox_executor.touch_set_overlap import TouchSetOnBase, changed_files_overlap, declared_overlap
@@ -68,12 +69,17 @@ class AdmissionDecision:
         return payload
 
 
-def _conflict(own: TouchSet, flow: InFlightFlow, base_files: frozenset[str]) -> AdmissionConflict | None:
+def _conflict(
+    own: TouchSet,
+    flow: InFlightFlow,
+    base_files: frozenset[str],
+    ratchets: WholeTreeRatchets | None = None,
+) -> AdmissionConflict | None:
     # why: an open pull request is judged by its diff, never by its planned touch set
     if flow.changed_files is not None:
-        files = changed_files_overlap(own, flow.changed_files, base_files)
+        files = changed_files_overlap(own, flow.changed_files, base_files, ratchets)
     else:
-        files = declared_overlap(own, flow.declared, base_files) if flow.declared is not None else []
+        files = declared_overlap(own, flow.declared, base_files, ratchets) if flow.declared is not None else []
     return AdmissionConflict(flow.label, tuple(files), tuple(files)) if files else None
 
 
@@ -87,9 +93,12 @@ def refusal(
 
 
 def _conflict_pairs(
-    own: TouchSet, flows: list[InFlightFlow], base_files: frozenset[str]
+    own: TouchSet,
+    flows: list[InFlightFlow],
+    base_files: frozenset[str],
+    ratchets: WholeTreeRatchets | None = None,
 ) -> list[tuple[InFlightFlow, AdmissionConflict]]:
-    return [(flow, conflict) for flow in flows if (conflict := _conflict(own, flow, base_files)) is not None]
+    return [(flow, conflict) for flow in flows if (conflict := _conflict(own, flow, base_files, ratchets)) is not None]
 
 
 def _no_touch_set_reason(plan_branch: str) -> str:
@@ -192,11 +201,16 @@ def _overlap_decision(
     base_files = list_base_files(context.target_worktree, base_branch_name(context), run_git)
     if isinstance(base_files, AdmissionUnavailable):
         return refusal(context, reason=f"the files of the base branch could not be listed: {base_files.reason}")
-    pairs = _conflict_pairs(own, flows, base_files)
+    ratchets = load_whole_tree_ratchets(context.target_worktree, base_branch_name(context), base_files, run_git)
+    if isinstance(ratchets, AdmissionUnavailable):
+        return refusal(context, reason=f"the whole-tree ratchets config could not be loaded: {ratchets.reason}")
+    pairs = _conflict_pairs(own, flows, base_files, ratchets)
     if not pairs:
         plan_branch = str(context.plan_branch or "")
-        older = older_waiter_flows(context.admission, plan_branch, TouchSetOnBase(own, base_files), flows, waiters)
-        pairs = _conflict_pairs(own, older, base_files)
+        older = older_waiter_flows(
+            context.admission, plan_branch, TouchSetOnBase(own, base_files, ratchets), flows, waiters
+        )
+        pairs = _conflict_pairs(own, older, base_files, ratchets)
     if not pairs:
         return AdmissionDecision(admitted=True)
     # why: a flow absent from the kept list is an older waiter, found only as a checkpoint in a local worktree

@@ -602,3 +602,25 @@ def test_parked_flow_with_an_open_pull_request_still_blocks_admission(own_plan, 
     assert [(c.label, c.files) for c in decision.conflicts] == [
         (f"pull request #7 (branch {OTHER_HEAD})", ("src/app.py",))
     ]
+
+
+def test_whole_tree_ratchet_collision_refuses_stage_three_and_allows_override(own_plan_with, monkeypatch):
+    ratchet = "apps/sandbox-executor/tests/test_complexity_gate.py"
+    guarded = "apps/sandbox-executor/src/sandbox_executor/new_mod.py"
+    host = own_plan_with([{"path": ratchet}], before=(ratchet,))
+    config = host / "holon-config" / "hygiene" / "whole_tree_ratchets.json"
+    config.parent.mkdir(parents=True, exist_ok=True)
+    config.write_text(
+        json.dumps({"scan_roots": ["apps/sandbox-executor/src/"], "ratchet_paths": [ratchet]}),
+        encoding="utf-8",
+    )
+    gh = other_pr([guarded])
+    _use_real_check(monkeypatch, gh)
+    result = admission.admission_stage_failure(own_context(host), "2026-11-14T00:00:00Z")
+    assert result is not None and result.status == StageStatus.FAILED
+    assert result.payload["admission_refused"] is True
+    assert result.payload["conflicts"] == [
+        {"flow": f"pull request #7 (branch {OTHER_HEAD})", "files": [guarded, ratchet]}
+    ]
+    assert ratchet in str(result.error) and guarded in str(result.error)
+    assert admission.admission_stage_failure(own_context(host, allow_overlap=True), "2026-11-14T00:00:00Z") is None

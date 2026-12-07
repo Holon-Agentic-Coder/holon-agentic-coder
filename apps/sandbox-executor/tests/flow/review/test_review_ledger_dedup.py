@@ -136,9 +136,7 @@ def test_scratch_ledger_run_isolates_reviewer_and_finding_rows_from_canonical_le
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     scratch_ledger = tmp_path / "scratch" / "executions.jsonl"
-    review_target, canonical_ledger = _run_single_iteration(
-        tmp_path, monkeypatch, ledger_file=str(scratch_ledger)
-    )
+    review_target, canonical_ledger = _run_single_iteration(tmp_path, monkeypatch, ledger_file=str(scratch_ledger))
 
     scratch_rows = read_merged_rows(str(scratch_ledger))
     _assert_single_write_iteration_rows(scratch_rows, review_target)

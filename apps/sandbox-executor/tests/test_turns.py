@@ -278,7 +278,12 @@ class TestBackgroundCommandOnThisHost:
 
         try:
             with caplog.at_level(logging.WARNING, logger="sandbox_executor.turns"):
-                result = run_turn([sys.executable, "-c", spawn], popen_factory=popen, poll_interval=0.05)
+                result = run_turn(
+                    [sys.executable, "-c", spawn],
+                    popen_factory=popen,
+                    poll_interval=0.05,
+                    turn_budgets=TurnBudgets(turn_seconds=15.0, stall_seconds=15.0),
+                )
         finally:
             for proc in started:
                 with contextlib.suppress(ProcessLookupError):

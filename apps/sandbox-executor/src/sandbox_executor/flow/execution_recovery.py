@@ -160,9 +160,10 @@ def _summary_status(repo_dir: str, ref: str, branch: str) -> tuple[bool, str]:
     return True, str(summary.get("status") or "")
 
 
-def _has_completed_summary(repo_dir: str, ref: str, branch: str) -> bool:
-    present, status = _summary_status(repo_dir, ref, branch)
-    return present and status in _COMPLETED_EXECUTION_STATUSES
+def _non_completed_reason(present: bool, status: str) -> str:
+    if not present:
+        return "missing execution summary row"
+    return f"non-completed status '{status or 'unknown'}'"
 
 
 def _push_reusable_execution(context: FlowContext, branch: str, source: str, label: str) -> tuple[str, str | None]:
@@ -220,28 +221,60 @@ def _candidate_execution_branches(context: FlowContext, plan_prefix: str, existi
     return candidates
 
 
-def _newest_candidate_execution(context: FlowContext, plan_prefix: str, existing: set[str]) -> str | None:
-    candidates = _candidate_execution_branches(context, plan_prefix, existing)
-    valid = [branch for branch in candidates if _execution_seq(branch) >= 0]
-    return max(valid, key=_execution_seq, default=None)
+def _log_skipped_candidates(
+    context: FlowContext, invalid: list[str], newest: str | None, superseded: list[str]
+) -> None:
+    for branch in invalid:
+        context.log(f"Stage 3 resume: not adopting candidate execution branch {branch} (invalid execution sequence).")
+    if newest is None or not superseded:
+        return
+    for branch in superseded:
+        context.log(f"Stage 3 resume: not adopting candidate execution branch {branch} (superseded by {newest}).")
+    ordered = sorted(superseded, key=lambda branch: (_execution_seq(branch), branch))
+    context.log(f"Stage 3 recovery summary: superseded execution branches eligible for cleanup: {', '.join(ordered)}.")
+
+
+def _inspect_newest_candidate(
+    context: FlowContext, branch: str, existing: set[str]
+) -> tuple[str | None, str | None]:
+    repo_dir = context.target_worktree
+    if branch in existing or _origin_has_branch(repo_dir, branch):
+        present, status = _summary_status(repo_dir, f"refs/remotes/origin/{branch}", branch)
+        if present and status in _COMPLETED_EXECUTION_STATUSES:
+            context.log(f"Stage 3 resume: adopting completed execution branch {branch} from origin.")
+            return branch, None
+        reason = _non_completed_reason(present, status)
+        context.log(f"Stage 3 resume: not adopting candidate execution branch {branch} from origin ({reason}).")
+        return None, None
+    found = _republish_source(repo_dir, branch)
+    if found is None:
+        context.log(
+            f"Stage 3 resume: not adopting candidate execution branch {branch} "
+            "(neither a local branch nor a refs/holon/recovery/ ref was found)."
+        )
+        return None, None
+    source, label = found
+    present, status = _summary_status(repo_dir, source, branch)
+    if not (present and status in _COMPLETED_EXECUTION_STATUSES):
+        reason = _non_completed_reason(present, status)
+        context.log(f"Stage 3 resume: not adopting candidate execution branch {branch} from {label} ({reason}).")
+        return None, None
+    return _push_reusable_execution(context, branch, source, label)
 
 
 def _adopt_completed_execution(
     context: FlowContext, plan_prefix: str, existing: set[str]
 ) -> tuple[str | None, str | None]:
-    branch = _newest_candidate_execution(context, plan_prefix, existing)
-    if branch is None:
+    candidates = _candidate_execution_branches(context, plan_prefix, existing)
+    invalid = sorted(branch for branch in candidates if _execution_seq(branch) < 0)
+    valid = sorted(
+        (branch for branch in candidates if _execution_seq(branch) >= 0),
+        key=lambda branch: (_execution_seq(branch), branch),
+        reverse=True,
+    )
+    newest = valid[0] if valid else None
+    superseded = valid[1:]
+    _log_skipped_candidates(context, invalid, newest, superseded)
+    if newest is None:
         return None, None
-    repo_dir = context.target_worktree
-    if branch in existing or _origin_has_branch(repo_dir, branch):
-        if _has_completed_summary(repo_dir, f"refs/remotes/origin/{branch}", branch):
-            context.log(f"Stage 3 resume: adopting completed execution branch {branch} from origin.")
-            return branch, None
-        return None, None
-    found = _republish_source(repo_dir, branch)
-    if found is None:
-        return None, None
-    source, label = found
-    if not _has_completed_summary(repo_dir, source, branch):
-        return None, None
-    return _push_reusable_execution(context, branch, source, label)
+    return _inspect_newest_candidate(context, newest, existing)

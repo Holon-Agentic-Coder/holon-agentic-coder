@@ -235,3 +235,13 @@ def test_python_names_skips_identifiers(tmp_path):
 def test_name_pattern_skips_globs_and_glued_identifiers():
     text = "HOLON_TURN_*_SECONDS _HOLON_KEY_RE ALLOWED_NON_HOLON_KEYS ${HOLON_ROLE:-} HOLON_X{y}"
     assert set(NAME_PATTERN.findall(text)) == {"HOLON_ROLE"}
+
+
+def test_agent_effort_metadata_targets_antigravity_runner():
+    registry_entry = next(v for v in env_registry.ENVIRONMENT_VARIABLES if v.name == "HOLON_AGENT_EFFORT")
+    documented_purpose = next(purpose for key, _default, purpose in DOCUMENTED_KEYS if key == "HOLON_AGENT_EFFORT")
+    for description in (registry_entry.purpose, documented_purpose):
+        lowered = description.lower()
+        assert "antigravity" in lowered
+        assert "agy --effort" in lowered
+        assert "claude" not in lowered

@@ -51,6 +51,7 @@ class SyncRequest:
     last_probe: TargetProbe | None = None
     code_resolver: CodeResolver = fail_closed_code_resolver
     reentry_round: int = 0
+    push: bool = True
 
 
 @dataclass(frozen=True)

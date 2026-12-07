@@ -32,6 +32,7 @@ from sandbox_executor.knowledge import CredentialRedactor
 
 MAX_REASON_CHARS = 300
 RERUN_START_POLL_SECONDS = 5.0
+DEFAULT_RERUN_SETTLE_SECONDS = 300.0
 
 
 @dataclass(frozen=True)
@@ -41,6 +42,7 @@ class MergedHeadSeams:
     probe: HeadChecksProbe | None = None
     rerun_dispatcher: RunRerunner | None = None
     registration_timeout: float | None = None
+    rerun_settle_window: float | None = None
     head_reader: Callable[[], str | None] | None = None
     bookkeeping_move: Callable[[str, str], bool] | None = None
     withdrawal: WithdrawalSeams | None = None
@@ -97,7 +99,7 @@ def _settle(checks: list[HeadCheck], reruns: CancelledReruns) -> tuple[str, str]
     return ("failed_closed", error) if error else None
 
 
-@dataclass(frozen=True)
+@dataclass
 class _PollState:
     head_sha: str
     policy: CiWaitPolicy
@@ -105,6 +107,7 @@ class _PollState:
     reruns: CancelledReruns
     registration: float
     deadline: float
+    rerun_settle_window: float
 
 
 def _build_poll_state(context: FlowContext, repo_dir: str, head_sha: str, seams: MergedHeadSeams) -> _PollState:
@@ -113,6 +116,11 @@ def _build_poll_state(context: FlowContext, repo_dir: str, head_sha: str, seams:
     reruns = CancelledReruns(seams.rerun_dispatcher or gh_run_rerunner(repo_dir, seams.proxy_env), context.log)
     registration = policy.clock() + resolve_ci_registration_timeout(seams.registration_timeout)
     deadline = registration + max(0.0, policy.budget_seconds)
+    rerun_settle_window = (
+        max(0.0, seams.rerun_settle_window)
+        if seams.rerun_settle_window is not None
+        else min(max(0.0, policy.budget_seconds), DEFAULT_RERUN_SETTLE_SECONDS)
+    )
     return _PollState(
         head_sha=head_sha,
         policy=policy,
@@ -120,6 +128,7 @@ def _build_poll_state(context: FlowContext, repo_dir: str, head_sha: str, seams:
         reruns=reruns,
         registration=registration,
         deadline=deadline,
+        rerun_settle_window=rerun_settle_window,
     )
 
 
@@ -153,23 +162,34 @@ def _timeout_gate_record(state: _PollState, probed: list[HeadCheck] | None, now:
     return None
 
 
+def _sleep_step(state: _PollState, probed: list[HeadCheck] | None, interval: float, now: float) -> float:
+    # why: a failed probe keeps polling until the CI wait deadline, not the registration timeout.
+    until = state.registration if probed is not None and not probed else state.deadline
+    if state.reruns.awaiting_rerun_start:
+        state.policy.sleep(max(0.0, min(interval, RERUN_START_POLL_SECONDS, until - now)))
+        return interval
+    state.policy.sleep(max(0.0, min(interval, until - now)))
+    return next_poll_interval(interval, state.policy.ceiling)
+
+
 def _poll_head(context: FlowContext, repo_dir: str, head_sha: str, seams: MergedHeadSeams) -> dict[str, Any]:
     state = _build_poll_state(context, repo_dir, head_sha, seams)
     interval = _initial_poll_interval(state.policy)
     while True:
         probed = state.probe(head_sha)
         checks = probed or []
+        dispatched_before = len(state.reruns.run_ids)
         settled = _settle(checks, state.reruns) if checks else None
         if settled is not None:
             return gate_record(settled[0], head_sha, checks, state.reruns.run_ids, settled[1])
         now = state.policy.clock()
+        if len(state.reruns.run_ids) > dispatched_before:
+            # why: a bounded settle window prevents an immediate pending abort when a rerun is dispatched near budget expiry
+            state.deadline = max(state.deadline, now + state.rerun_settle_window)
         timed_out = _timeout_gate_record(state, probed, now)
         if timed_out is not None:
             return timed_out
-        # why: a failed probe keeps polling until the CI wait deadline, not the registration timeout.
-        until = state.registration if probed is not None and not checks else state.deadline
-        state.policy.sleep(max(0.0, min(interval, until - now)))
-        interval = next_poll_interval(interval, state.policy.ceiling)
+        interval = _sleep_step(state, probed, interval, now)
 
 
 # why: Stage 4's approval no longer covers a merged or moved head; an error is ``unknown`` and fails Stage 5 closed.

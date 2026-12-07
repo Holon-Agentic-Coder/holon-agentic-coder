@@ -278,7 +278,10 @@
     "PR_TIMEOUT_SECONDS",
     "RERUN_RUN_TIMEOUT_SECONDS",
     "merge_argv",
-    "parse_gh_json"
+    "parse_gh_json",
+    "pr_lifecycle_view",
+    "pr_mark_draft",
+    "pr_post_comment"
   ],
   "sandbox_executor.flow.github.adapter_runner": [
     "GH_MISSING",
@@ -450,6 +453,13 @@
     "check_pr_mergeability",
     "create_or_update_pr",
     "format_review_git_trailers"
+  ],
+  "sandbox_executor.flow.github.pr_halt": [
+    "hold_halted_pr",
+    "hold_superseded_prs",
+    "is_flow_approved",
+    "on_hold_marker",
+    "superseded_marker"
   ],
   "sandbox_executor.flow.github.pr_head": [
     "PR_HEAD_TIMEOUT_SECONDS",

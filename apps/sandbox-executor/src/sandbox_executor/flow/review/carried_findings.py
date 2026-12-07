@@ -29,14 +29,12 @@ _BLOCKED_ON_KEY = "blocked_on"
 _CLEAN_TREE_REASON = "pre-iteration carried-finding resolver produced no code diff (nothing to commit)"
 
 
-def _signature(row: FindingRow | FindingDisposition) -> tuple[str, str, int | None, str]:
-    return finding_signature(row.severity, row.path, row.line, row.summary)
-
-
 def serialize_open(findings: Iterable[FindingRow], action_ids: Mapping[str, str]) -> list[dict[str, Any]]:
     return [
         serialize_finding_for_resolver(
-            row, introduced_by_action_id=action_ids.get(row.id) or action_ids.get(str(_signature(row)))
+            row,
+            introduced_by_action_id=action_ids.get(row.id)
+            or action_ids.get(str(finding_signature(row.severity, row.path, row.line, row.summary))),
         )
         for row in findings
     ]
@@ -70,20 +68,22 @@ def deserialize_carried(raw: Any) -> tuple[list[FindingRow], dict[str, str]]:
         intro = str(entry.get("introduced_by_action_id") or "").strip()
         if intro:
             action_ids[row.id] = intro
-            action_ids.setdefault(str(_signature(row)), intro)
+            action_ids.setdefault(str(finding_signature(row.severity, row.path, row.line, row.summary)), intro)
     return rows, action_ids
 
 
 def merge_findings(fresh: Sequence[FindingRow], carried: Sequence[FindingRow]) -> list[FindingRow]:
     merged: dict[tuple[str, str, int | None, str], FindingRow] = {}
     for row in (*carried, *fresh):
-        merged.setdefault(_signature(row), row)
+        merged.setdefault(finding_signature(row.severity, row.path, row.line, row.summary), row)
     return list(merged.values())
 
 
 def undisposed(carried: Sequence[FindingRow], dispositions: Iterable[FindingDisposition]) -> list[FindingRow]:
-    decided = {_signature(d) for d in dispositions if d.disposition in _DECIDED}
-    return [row for row in carried if _signature(row) not in decided]
+    decided = {
+        finding_signature(d.severity, d.path, d.line, d.summary) for d in dispositions if d.disposition in _DECIDED
+    }
+    return [row for row in carried if finding_signature(row.severity, row.path, row.line, row.summary) not in decided]
 
 
 def carried_blocker(carried: Sequence[FindingRow]) -> str:
@@ -118,13 +118,6 @@ class _CarriedPrePassResult:
     head_changed: bool
     resolver_error: str | None
     blocked_on: dict[str, Any] | None
-
-
-def _all_ci_findings(carried: Sequence[FindingRow]) -> bool:
-    return bool(carried) and all(row.id.startswith("FIND-CI-") for row in carried)
-
-
-_is_sole_ci_finding = _all_ci_findings
 
 
 def _format_ci_finding_label(finding_ids: Sequence[str]) -> str:
@@ -173,7 +166,7 @@ def _clear_stale_ci_finding(
     run: CarriedPass, carried: Sequence[FindingRow], deps: _CarriedPrePassDeps
 ) -> tuple[bool, str, bool]:
     head_sha = run.target.head_sha
-    if deps.probe_ci is None or not _all_ci_findings(carried):
+    if deps.probe_ci is None or not (carried and all(row.id.startswith("FIND-CI-") for row in carried)):
         return False, head_sha, False
     if _ci_status_is_green(deps.probe_ci()):
         return True, head_sha, False
@@ -275,13 +268,38 @@ def _stamp_clean_tree_applied(
     return stamped
 
 
+def _finish_clean_carried_pass(
+    run: CarriedPass,
+    outcome: ResolverOutcome,
+    remaining: list[FindingRow],
+    pending: tuple[FindingDisposition, ...],
+    deps: _CarriedPrePassDeps,
+) -> _CarriedPrePassResult:
+    if (
+        remaining
+        and all(row.id.startswith("FIND-CI-") for row in remaining)
+        and deps.probe_ci is not None
+        and _ci_status_is_green(deps.probe_ci())
+    ):
+        return _clear_stale_ci_result(run, remaining, "after resolver pass", outcome, pending)
+    pending = _stamp_clean_tree_applied(run, outcome, pending, deps)
+    run.context.review_state.pop(_BLOCKED_ON_KEY, None)
+    updated_sha, head_changed = _resolved_head(outcome, run.target.head_sha)
+    return _CarriedPrePassResult(outcome, remaining, pending, updated_sha, head_changed, None, None)
+
+
 def _run_pre_iteration_carried_pass(
     carried: Sequence[FindingRow],
     action_ids: Mapping[str, str],
     run: CarriedPass,
     deps: _CarriedPrePassDeps,
 ) -> _CarriedPrePassResult:
-    if _all_ci_findings(carried) and deps.probe_ci is not None and _ci_status_is_green(deps.probe_ci()):
+    if (
+        carried
+        and all(row.id.startswith("FIND-CI-") for row in carried)
+        and deps.probe_ci is not None
+        and _ci_status_is_green(deps.probe_ci())
+    ):
         return _clear_stale_ci_result(run, carried, "before resolver pass")
     existing = _active_blocked_on(run.context, run.target.head_sha)
     if existing is not None:
@@ -292,12 +310,7 @@ def _run_pre_iteration_carried_pass(
     delta_review.record_addressed_findings(run.context, carried)
     outcome, remaining, pending = resolve_carried_first(carried, action_ids, run)
     if outcome.error is None:
-        if _all_ci_findings(remaining) and deps.probe_ci is not None and _ci_status_is_green(deps.probe_ci()):
-            return _clear_stale_ci_result(run, remaining, "after resolver pass", outcome, pending)
-        pending = _stamp_clean_tree_applied(run, outcome, pending, deps)
-        run.context.review_state.pop(_BLOCKED_ON_KEY, None)
-        updated_sha, head_changed = _resolved_head(outcome, run.target.head_sha)
-        return _CarriedPrePassResult(outcome, remaining, pending, updated_sha, head_changed, None, None)
+        return _finish_clean_carried_pass(run, outcome, remaining, pending, deps)
     if outcome.error and "nothing to commit" in outcome.error.lower():
         return _handle_clean_tree_outcome(carried, run, outcome, deps)
     if deps.record_rejected is not None:
@@ -306,7 +319,11 @@ def _run_pre_iteration_carried_pass(
 
 
 def _clear_stale_ci_in_loop(context: FlowContext, state: Any, ci_finding: bool) -> bool:
-    if ci_finding or not _all_ci_findings(state.carried_rows) or not _ci_status_is_green(state.last_ci_status):
+    if (
+        ci_finding
+        or not (state.carried_rows and all(row.id.startswith("FIND-CI-") for row in state.carried_rows))
+        or not _ci_status_is_green(state.last_ci_status)
+    ):
         return False
     finding_ids = [row.id for row in state.carried_rows]
     cleared_ids = set(finding_ids)

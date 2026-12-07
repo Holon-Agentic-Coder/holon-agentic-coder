@@ -70,13 +70,17 @@ def strip_comment(line: str) -> str:
     for index, char in enumerate(line):
         if escaped:
             escaped = False
-        elif char == "\\":
+            continue
+        if char == "\\":
             escaped = True
-        elif quote:
+            continue
+        if quote:
             quote = "" if char == quote else quote
-        elif char in "'\"":
+            continue
+        if char in "'\"":
             quote = char
-        elif char == "#":
+            continue
+        if char == "#":
             return line[:index]
     return line
 

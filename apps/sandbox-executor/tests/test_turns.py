@@ -610,3 +610,130 @@ class TestDrainReaders:
 
         assert (out, err) == ("out", "err")
         assert signals == []
+
+
+class _ChunkReader:
+    def __init__(self) -> None:
+        self.count = 0
+        self._pending: list[bytes] = []
+
+    def push(self, data: bytes) -> None:
+        self._pending.append(data)
+        self.count += len(data)
+
+    def drain_new_chunks(self) -> tuple[int, list[bytes]]:
+        chunks = self._pending
+        self._pending = []
+        return self.count, chunks
+
+
+class TestStreamEventClassification:
+    @pytest.mark.parametrize(
+        ("line", "expected"),
+        [
+            ('{"event":"step_update","step_update":{"step_type":"thinking"}}', "thinking"),
+            ('{"type":"content_block_delta","delta":{"type":"thinking_delta","thinking":"..."}}', "thinking"),
+            ('{"event":"step_update","step_update":{"step_type":"tool_call"}}', "tool_call"),
+            ('{"type":"tool_use","name":"bash"}', "tool_call"),
+            ('{"event":"init"}', "keep_alive"),
+            ('{"type":"ping"}', "keep_alive"),
+            (": keep-alive", "keep_alive"),
+            ("event: heartbeat", "keep_alive"),
+            ('{"event":"agent_response","delta":{"type":"text_delta","text":"hi"}}', "text"),
+            ("plain token", "text"),
+            ("   ", "none"),
+        ],
+    )
+    def test_stream_line_kind_classifies_events(self, line: str, expected: str) -> None:
+        assert turns._stream_line_kind(line) == expected
+
+    def test_poll_progress_updates_liveness_and_streaming_by_event_kind(self, tmp_path: Path) -> None:
+        cfg = TurnConfig(watch_path=str(tmp_path / "plan.md"), tool_sampler=None, child_lister=None)
+        state = turns._init_supervision_state(cfg, start=0.0)
+        reader_out, reader_err = _ChunkReader(), _ChunkReader()
+
+        reader_out.push(b'{"event":"init"}\n')
+        turns._poll_progress(state, cfg, [reader_out, reader_err], CHILD_PID, now=10.0)
+        assert state.last_activity == 10.0
+        assert state.last_progress == 0.0
+        assert not state.streaming
+
+        reader_out.push(b"plain text\n")
+        turns._poll_progress(state, cfg, [reader_out, reader_err], CHILD_PID, now=20.0)
+        assert state.last_activity == 20.0
+        assert state.last_progress == 0.0
+        assert state.streaming
+
+        reader_out.push(b'{"event":"step_update","step_update":{"step_type":"thinking"}}\n')
+        turns._poll_progress(state, cfg, [reader_out, reader_err], CHILD_PID, now=30.0)
+        assert state.last_activity == 30.0
+        assert state.last_progress == 0.0
+        assert not state.streaming
+
+        reader_out.push(b'{"event":"step_update","step_update":{"step_type":"tool_call"}}\n')
+        turns._poll_progress(state, cfg, [reader_out, reader_err], CHILD_PID, now=40.0)
+        assert state.last_activity == 40.0
+        assert state.last_progress == 40.0
+        assert not state.streaming
+
+    def test_stream_reader_drain_new_chunks_returns_atomic_count_and_chunks(self) -> None:
+        payload = b'{"event":"step_update","step_update":{"step_type":"thinking"}}\n'
+        reader = turns._StreamReader(io.BytesIO(payload))
+        reader.start()
+        reader.join(timeout=2.0)
+
+        count, chunks = reader.drain_new_chunks()
+        assert count == len(payload)
+        assert chunks == [payload]
+        assert reader.drain_new_chunks() == (len(payload), [])
+
+    def test_empty_chunks_with_changed_count_does_not_flip_streaming(self, tmp_path: Path) -> None:
+        cfg = TurnConfig(watch_path=str(tmp_path / "plan.md"), tool_sampler=None, child_lister=None)
+        state = turns._init_supervision_state(cfg, start=0.0)
+        reader_out, reader_err = _ChunkReader(), _ChunkReader()
+
+        reader_out.count = 42
+        turns._poll_progress(state, cfg, [reader_out, reader_err], CHILD_PID, now=15.0)
+        assert state.last_activity == 15.0
+        assert not state.streaming
+
+    def test_split_json_thinking_and_tool_call_events_buffered_per_reader(self, tmp_path: Path) -> None:
+        cfg = TurnConfig(watch_path=str(tmp_path / "plan.md"), tool_sampler=None, child_lister=None)
+        state = turns._init_supervision_state(cfg, start=0.0)
+        reader_out, reader_err = _ChunkReader(), _ChunkReader()
+
+        reader_out.push(b'{"event":"step_update",')
+        turns._poll_progress(state, cfg, [reader_out, reader_err], CHILD_PID, now=10.0)
+        assert state.last_activity == 10.0
+        assert not state.streaming
+
+        reader_out.push(b'"step_update":{"step_type":"thinking"}}\n')
+        turns._poll_progress(state, cfg, [reader_out, reader_err], CHILD_PID, now=20.0)
+        assert state.last_activity == 20.0
+        assert not state.streaming
+
+        reader_out.push(b'{"event":"step_update","step_update":')
+        reader_err.push(b'{"type":"ping"}\n')
+        turns._poll_progress(state, cfg, [reader_out, reader_err], CHILD_PID, now=30.0)
+        assert state.last_activity == 30.0
+        assert state.last_progress == 0.0
+        assert not state.streaming
+
+        reader_out.push(b'{"step_type":"tool_call"}}\n')
+        turns._poll_progress(state, cfg, [reader_out, reader_err], CHILD_PID, now=40.0)
+        assert state.last_activity == 40.0
+        assert state.last_progress == 40.0
+        assert not state.streaming
+
+    def test_poll_batch_processes_stream_kinds_in_arrival_order(self, tmp_path: Path) -> None:
+        cfg = TurnConfig(watch_path=str(tmp_path / "plan.md"), tool_sampler=None, child_lister=None)
+        state = turns._init_supervision_state(cfg, start=0.0)
+        reader_out, reader_err = _ChunkReader(), _ChunkReader()
+
+        reader_out.push(b'plain text\n{"event":"step_update","step_update":{"step_type":"thinking"}}\n')
+        turns._poll_progress(state, cfg, [reader_out, reader_err], CHILD_PID, now=10.0)
+        assert not state.streaming
+
+        reader_out.push(b'{"event":"step_update","step_update":{"step_type":"thinking"}}\nmore text\n')
+        turns._poll_progress(state, cfg, [reader_out, reader_err], CHILD_PID, now=20.0)
+        assert state.streaming

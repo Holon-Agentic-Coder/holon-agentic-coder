@@ -6,10 +6,16 @@ from dataclasses import dataclass, field
 from typing import Literal, overload
 
 from sandbox_executor.budget_limits import (
+    LONG_THINKING_STALL_SECONDS as LONG_THINKING_STALL_SECONDS,
+)
+from sandbox_executor.budget_limits import (
     UNLIMITED,
     format_budget_minutes,
     is_unlimited,
     unbounded_supervision_warning,
+)
+from sandbox_executor.budget_limits import (
+    resolve_default_stall_seconds as resolve_default_stall_seconds,
 )
 from sandbox_executor.budgets_timer import _ACTIVE_STAGE_TIMER as _ACTIVE_STAGE_TIMER
 from sandbox_executor.budgets_timer import _HANDDOWN_MARGIN_DIVISOR as _HANDDOWN_MARGIN_DIVISOR
@@ -163,9 +169,11 @@ def _parse_seconds(text: str, *, allow_zero: bool, scale: float) -> tuple[float 
 
 
 def load_budgets(env: Mapping[str, str]) -> Budgets:
+    turn_seconds = _read_positive(env, ENV_TURN_TIMEOUT, DEFAULT_TURN_SECONDS, allow_unlimited=True)
+    default_stall = resolve_default_stall_seconds(env, turn_seconds, DEFAULT_STALL_SECONDS)
     turn = TurnBudgets(
-        turn_seconds=_read_positive(env, ENV_TURN_TIMEOUT, DEFAULT_TURN_SECONDS, allow_unlimited=True),
-        stall_seconds=_read_positive(env, ENV_TURN_STALL, DEFAULT_STALL_SECONDS, allow_zero=True),
+        turn_seconds=turn_seconds,
+        stall_seconds=_read_positive(env, ENV_TURN_STALL, default_stall, allow_zero=True),
     )
     defaults = StageBudgets()
     stage_values = {

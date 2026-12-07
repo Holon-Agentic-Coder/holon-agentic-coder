@@ -363,3 +363,45 @@ def test_a_remaining_limit_logs_no_error_but_still_warns(env, caplog):
         load_budgets(env)
     assert _error_records(caplog) == []
     assert any(record.levelname == "WARNING" for record in caplog.records)
+
+
+def test_load_budgets_scales_default_stall_for_long_thinking_models():
+    assert load_budgets({}).turn.stall_seconds == 90.0
+    assert load_budgets({"HOLON_MODEL": "gemini-4-neon"}).turn.stall_seconds == 300.0
+    assert load_budgets({"HOLON_AGENT": "antigravity"}).turn.stall_seconds == 300.0
+    assert load_budgets({"HOLON_MODEL": "gemini-4-neon", ENV_TURN_TIMEOUT: "150"}).turn.stall_seconds == 150.0
+
+
+@pytest.mark.parametrize(("raw", "expected"), [("45", 45.0), ("0", 0.0), ("900", 900.0)])
+def test_explicit_stall_override_wins_for_long_thinking_models(raw, expected):
+    budgets = load_budgets({"HOLON_MODEL": "gemini-4-neon", ENV_TURN_STALL: raw})
+    assert budgets.turn.stall_seconds == expected
+
+
+def test_invalid_stall_falls_back_to_scaled_default_for_long_thinking_models(caplog):
+    with caplog.at_level("WARNING", logger="sandbox_executor.budgets"):
+        budgets = load_budgets({"HOLON_MODEL": "gemini-4-neon", ENV_TURN_STALL: "invalid"})
+    assert budgets.turn.stall_seconds == 300.0
+    assert any(ENV_TURN_STALL in record.getMessage() for record in caplog.records)
+
+
+def test_describe_budgets_logs_scaled_stall_value():
+    from sandbox_executor.budgets import describe_budgets
+
+    budgets = load_budgets({"HOLON_MODEL": "gemini-4-neon"})
+    lines = describe_budgets(budgets)
+    assert "stall=300s" in lines[0]
+
+
+def test_stall_breach_describe_names_stall_budget_and_env_var():
+    stall_msg = BudgetBreach("plan", "stall", 90, 95).describe()
+    assert "plan" in stall_msg
+    assert "stall budget" in stall_msg
+    assert "90 s" in stall_msg
+    assert "95.0 s" in stall_msg
+    assert ENV_TURN_STALL in stall_msg
+
+    turn_msg = BudgetBreach("plan", "turn", 3600, 3601).describe()
+    stage_msg = BudgetBreach("plan", "stage", 2100, 2101).describe()
+    assert ENV_TURN_STALL not in turn_msg
+    assert ENV_TURN_STALL not in stage_msg

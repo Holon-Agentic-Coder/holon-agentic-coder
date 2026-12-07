@@ -14,6 +14,7 @@ _SECONDS_PER_MINUTE = 60.0
 _HANDDOWN_MARGIN_DIVISOR = 10.0
 _MIN_HANDDOWN_SECONDS = 1
 ENV_STAGE_BUDGET_SECONDS = "HOLON_STAGE_BUDGET_SECONDS"
+ENV_TURN_STALL_SECONDS = "HOLON_TURN_STALL_SECONDS"
 
 
 Clock = Callable[[], float]
@@ -100,10 +101,13 @@ class BudgetBreach(Exception):
         super().__init__(self.describe())
 
     def describe(self) -> str:
-        return (
+        base = (
             f"{self.stage} {self.budget_name} budget of {self.budget_seconds:.0f} s exceeded "
             f"after {self.elapsed_seconds:.1f} s"
         )
+        if self.budget_name == "stall":
+            return f"{base} (raise {ENV_TURN_STALL_SECONDS} for long-thinking models)"
+        return base
 
 
 CONTAINER_OVERHEAD_AND_HOST_CHECKS_MARGIN_SECONDS = 60.0

@@ -638,3 +638,90 @@ class TestRunTurn:
         assert parse_stop_reason("stop_reason=max_tokens") is None
         assert parse_stop_reason("all good") is None
         assert TurnResult(returncode=1, stop_reason="length").truncated
+
+    @pytest.mark.parametrize(
+        "payload",
+        [
+            b'{"event":"step_update","step_update":{"step_type":"thinking"}}\n',
+            b'{"type":"content_block_delta","delta":{"type":"thinking_delta","thinking":"..."}}\n',
+        ],
+    )
+    def test_streamed_thinking_events_keep_active_turn_alive_past_stall_window(self, tmp_path, payload):
+        stream = TickStream()
+        h = Harness(exit_at=220, stdout=stream)
+
+        def tick(now):
+            if now in (40, 100, 160):
+                stream.feed(payload)
+            elif now >= 220:
+                stream.close()
+
+        h.on_tick = tick
+        result = h.run(turn=300, stall=90, watch_path=str(tmp_path / "plan.md"))
+        assert result.breach is None
+        assert result.returncode == 0
+        assert h.signals == []
+
+    @pytest.mark.parametrize("payload", [b'{"event":"init"}\n', b'{"type":"ping"}\n', b": keep-alive\n"])
+    def test_streamed_keepalive_events_refresh_liveness_without_short_stall_kill(self, tmp_path, payload):
+        stream = TickStream()
+        h = Harness(exit_at=220, stdout=stream)
+
+        def tick(now):
+            if now == 10:
+                stream.feed(payload)
+            elif now >= 220:
+                stream.close()
+
+        h.on_tick = tick
+        result = h.run(turn=300, stall=90, watch_path=str(tmp_path / "plan.md"))
+        assert result.breach is None
+        assert result.returncode == 0
+        assert h.signals == []
+
+    @pytest.mark.parametrize(
+        "payload",
+        [
+            b'{"event":"step_update","step_update":{"step_type":"tool_call"}}\n',
+            b'{"type":"tool_use","name":"bash"}\n',
+        ],
+    )
+    def test_streamed_tool_call_events_reset_turn_and_stall_clocks(self, tmp_path, payload):
+        stream = TickStream()
+        h = Harness(exit_at=420, stdout=stream)
+
+        def tick(now):
+            if now in (150, 280):
+                stream.feed(payload)
+            elif now >= 420:
+                stream.close()
+
+        h.on_tick = tick
+        result = h.run(turn=300, stall=90, watch_path=str(tmp_path / "plan.md"))
+        assert result.breach is None
+        assert result.returncode == 0
+        assert h.signals == []
+
+    def test_runaway_thinking_stream_without_progress_still_breaches_turn_budget(self, tmp_path):
+        stream = TickStream()
+        h = Harness(exit_at=None, stdout=stream)
+
+        def tick(now):
+            if int(now) % 30 == 0:
+                stream.feed(b'{"event":"step_update","step_update":{"step_type":"thinking"}}\n')
+
+        h.on_tick = tick
+        result = h.run(turn=300, stall=90, watch_path=str(tmp_path / "plan.md"))
+        assert result.breach is not None
+        assert result.breach.budget_name == "turn"
+        assert h.clock.now >= 300
+        assert h.clock.now < 330
+
+    def test_text_stream_stall_breach_describe_includes_env_var(self, tmp_path):
+        stream = TickStream()
+        h = Harness(exit_at=None, stdout=stream)
+        h.on_tick = lambda now: stream.feed(b"tok ") if now <= 20 else None
+        result = h.run(turn=300, stall=90, watch_path=str(tmp_path / "plan.md"))
+        assert result.breach is not None
+        assert result.breach.budget_name == "stall"
+        assert "HOLON_TURN_STALL_SECONDS" in result.breach.describe()

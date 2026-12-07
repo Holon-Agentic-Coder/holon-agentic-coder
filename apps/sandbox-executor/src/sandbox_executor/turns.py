@@ -1,6 +1,7 @@
 # why: a turn is one assistant response, not a runner process; a non-streaming CLI shows a response boundary only via
 # why: its side effects (artefact growth, a working-tree change, tool CPU), so the turn budget runs between those.
 import contextlib
+import json
 import logging
 import os
 import re
@@ -18,22 +19,12 @@ from sandbox_executor.budgets import DEFAULT_TURN_SECONDS, BudgetBreach, Clock, 
 from sandbox_executor.claude_json_output import decode_claude_json_output
 from sandbox_executor.ledger import ActionRecord, append_action_record, generate_action_id
 from sandbox_executor.turn_telemetry import (
-    TokenUsage as TokenUsage,
-)
-from sandbox_executor.turn_telemetry import (
-    ToolCallStats as ToolCallStats,
-)
-from sandbox_executor.turn_telemetry import (
-    aggregate_token_usage as aggregate_token_usage,
-)
-from sandbox_executor.turn_telemetry import (
-    aggregate_tool_call_stats as aggregate_tool_call_stats,
-)
-from sandbox_executor.turn_telemetry import (
-    parse_token_usage as parse_token_usage,
-)
-from sandbox_executor.turn_telemetry import (
-    parse_tool_call_stats as parse_tool_call_stats,
+    TokenUsage,
+    ToolCallStats,
+    aggregate_token_usage,
+    aggregate_tool_call_stats,
+    parse_token_usage,
+    parse_tool_call_stats,
 )
 
 logger = logging.getLogger(__name__)
@@ -55,6 +46,46 @@ _TREE_SKIP_DIRS = frozenset({".git", ".venv", "node_modules", "__pycache__", ".p
 # why: mistaken for a runner-reported truncation.
 _STOP_REASON = re.compile(r'"stop_?reason"\s*:\s*"([A-Za-z_]+)"', re.IGNORECASE)
 _TRUNCATION_REASONS = frozenset({"length", "max_tokens", "maxtokens"})
+_TOOL_KINDS = {"tool_call", "tool_use", "tool_result", "function_call", "input_json_delta", "mcp_tool_use"} | {
+    "mcp_tool_result"
+}
+_THINK_KINDS = {"thinking", "thought", "thinking_delta", "reasoning", "reasoning_delta", "step_thinking"}
+_PING_KINDS = {"ping", "keep_alive", "keepalive", "heartbeat", "init", "message_start", "message_delta"} | {
+    "content_block_stop"
+}
+_SSE_KEEPALIVE_EVENTS = {"event: ping", "event: keep-alive", "event: keepalive", "event: heartbeat"}
+
+
+def _json_event_kind(payload: Mapping[str, Any]) -> str:
+    su, delta, block = payload.get("step_update"), payload.get("delta"), payload.get("content_block")
+    raw = (
+        su.get("step_type") if isinstance(su, Mapping) else None,
+        delta.get("type") if isinstance(delta, Mapping) else None,
+        block.get("type") if isinstance(block, Mapping) else None,
+        payload.get("type"),
+        payload.get("event"),
+    )
+    labels = {v.strip().casefold() for v in raw if isinstance(v, str) and v.strip()}
+    for kind, group in (("tool_call", _TOOL_KINDS), ("thinking", _THINK_KINDS), ("keep_alive", _PING_KINDS)):
+        if labels & group:
+            return kind
+    is_text = isinstance(block, Mapping) and str(block.get("type", "")).casefold() == "text"
+    return "keep_alive" if payload.get("type") == "content_block_start" and not is_text else "text"
+
+
+def _stream_line_kind(line: str) -> str:
+    stripped = line.strip()
+    if not stripped:
+        return "none"
+    lowered = stripped.casefold()
+    if lowered.startswith(":") or lowered in _SSE_KEEPALIVE_EVENTS:
+        return "keep_alive"
+    if stripped.startswith("{"):
+        with contextlib.suppress(ValueError):
+            payload = json.loads(stripped)
+            if isinstance(payload, Mapping):
+                return _json_event_kind(payload)
+    return "text"
 
 
 @dataclass
@@ -321,6 +352,7 @@ class _StreamReader(threading.Thread):
         super().__init__(daemon=True)
         self._stream = stream
         self._chunks: list[bytes] = []
+        self._unread_chunks: list[bytes] = []
         self._lock = threading.Lock()
         self.count = 0
 
@@ -336,10 +368,16 @@ class _StreamReader(threading.Thread):
                     return
                 with self._lock:
                     self._chunks.append(chunk)
+                    self._unread_chunks.append(chunk)
                     self.count += len(chunk)
         except (OSError, ValueError):
             # why: the pipe closes underneath the reader when the process is killed; what was read is kept.
             return
+
+    def drain_new_chunks(self) -> tuple[int, list[bytes]]:
+        with self._lock:
+            chunks, self._unread_chunks = self._unread_chunks, []
+            return self.count, chunks
 
     def text(self) -> str:
         with self._lock:
@@ -474,6 +512,7 @@ class _SupervisionState:
     turn_observable: bool
     streaming: bool = False
     seen_counts: list[int] = field(default_factory=lambda: [0, 0])
+    partial_lines: list[bytes] = field(default_factory=lambda: [b"", b""])
     seen_file: tuple[int, int] | None = None
     seen_tree: int | None = None
     last_tree_scan: float = 0.0
@@ -532,31 +571,63 @@ def _poll_tool_progress(state: _SupervisionState, config: TurnConfig, pid: int, 
         return
     # why: a tool call is a response boundary, so its CPU time is progress, not part of a response.
     if state.seen_tools is not None and tool_cpu_used(state.seen_tools, sample) >= TOOL_CPU_PROGRESS_SECONDS:
-        state.last_activity = state.last_progress = now
-        state.streaming = False
+        state.last_activity, state.last_progress, state.streaming = now, now, False
     state.seen_tools = sample
+
+
+def _extract_reader_lines(pending: bytes, chunks: list[bytes]) -> tuple[list[str], bytes]:
+    parts = (pending + b"".join(chunks)).split(b"\n")
+    lines = [part.decode("utf-8", errors="replace") for part in parts[:-1]]
+    tail, stripped = parts[-1], parts[-1].lstrip()
+    if not stripped:
+        return lines, b""
+    if stripped.startswith(b":") or stripped.lower().startswith(b"event:"):
+        return lines, tail
+    text = tail.decode("utf-8", errors="replace")
+    if stripped.startswith(b"{"):
+        with contextlib.suppress(ValueError):
+            if isinstance(json.loads(text), Mapping):
+                return [*lines, text], b""
+        return lines, tail
+    return [*lines, text], b""
+
+
+def _apply_stream_lines(state: _SupervisionState, lines: list[str], now: float) -> None:
+    for line in lines:
+        kind = _stream_line_kind(line)
+        if kind == "tool_call":
+            state.last_progress, state.streaming = now, False
+        elif kind in ("text", "thinking"):
+            state.streaming = kind == "text"
+
+
+def _poll_stream_activity(state: _SupervisionState, readers: list[_StreamReader], now: float) -> None:
+    for idx, reader in enumerate(readers):
+        if not hasattr(reader, "drain_new_chunks"):
+            if reader.count != state.seen_counts[idx]:
+                state.seen_counts[idx], state.last_activity, state.streaming = reader.count, now, True
+            continue
+        count, chunks = reader.drain_new_chunks()
+        if count == state.seen_counts[idx] and not chunks:
+            continue
+        state.seen_counts[idx], state.last_activity = count, now
+        if chunks:
+            lines, state.partial_lines[idx] = _extract_reader_lines(state.partial_lines[idx], chunks)
+            _apply_stream_lines(state, lines, now)
 
 
 def _poll_progress(
     state: _SupervisionState, config: TurnConfig, readers: list[_StreamReader], pid: int, now: float
 ) -> None:
-    counts = [reader.count for reader in readers]
-    if counts != state.seen_counts:
-        state.seen_counts = counts
-        state.last_activity = now
-        state.streaming = True
+    _poll_stream_activity(state, readers, now)
     file_state = _file_state(config.watch_path)
     if file_state is not None and file_state != state.seen_file:
-        state.seen_file = file_state
-        state.last_activity = state.last_progress = now
-        state.streaming = False
+        state.seen_file, state.last_activity, state.last_progress, state.streaming = file_state, now, now, False
     if config.watch_tree and now - state.last_tree_scan >= TREE_SCAN_INTERVAL_SECONDS:
         state.last_tree_scan = now
         tree_state = _tree_mtime(config.watch_tree)
         if tree_state is not None and tree_state != state.seen_tree:
-            state.seen_tree = tree_state
-            state.last_activity = state.last_progress = now
-            state.streaming = False
+            state.seen_tree, state.last_activity, state.last_progress, state.streaming = tree_state, now, now, False
     _poll_tool_progress(state, config, pid, now)
 
 

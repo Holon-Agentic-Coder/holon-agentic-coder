@@ -245,3 +245,13 @@ def test_agent_effort_metadata_targets_antigravity_runner():
         assert "antigravity" in lowered
         assert "agy --effort" in lowered
         assert "claude" not in lowered
+
+
+def test_turn_stall_metadata_documents_baseline_and_long_thinking_defaults():
+    registry_entry = next(v for v in env_registry.ENVIRONMENT_VARIABLES if v.name == "HOLON_TURN_STALL_SECONDS")
+    documented_default = next(
+        default for key, default, _purpose in DOCUMENTED_KEYS if key == "HOLON_TURN_STALL_SECONDS"
+    )
+    for text in (registry_entry.default, registry_entry.when_unset, documented_default):
+        assert "`90`" in text
+        assert "`300`" in text

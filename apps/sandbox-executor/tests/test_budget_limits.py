@@ -1,8 +1,11 @@
 import pytest
 from sandbox_executor.budget_limits import (
+    LONG_THINKING_STALL_SECONDS,
     UNLIMITED,
     format_budget_minutes,
+    is_long_thinking_env,
     is_unlimited,
+    resolve_default_stall_seconds,
     unbounded_supervision_warning,
     unlimited_stage_warning,
 )
@@ -47,3 +50,40 @@ def test_unbounded_supervision_warning_only_when_every_limit_is_off(turn_seconds
         assert message is not None
         for name in ("HOLON_TURN_TIMEOUT_SECONDS", "HOLON_TURN_STALL_SECONDS", "execute", "hung agent"):
             assert name in message
+
+
+def test_resolve_default_stall_seconds_baseline_env():
+    assert not is_long_thinking_env({})
+    assert not is_long_thinking_env({"HOLON_LOCAL_LLM": "1"})
+    assert resolve_default_stall_seconds({}, 3600.0) == 90.0
+
+
+@pytest.mark.parametrize(
+    "env",
+    [
+        {"HOLON_AGENT": "antigravity"},
+        {"HOLON_AGENT": "codex"},
+        {"HOLON_MODEL": "gemini-4-neon"},
+        {"HOLON_MODEL": "claude-opus-5-5"},
+        {"HOLON_MODEL": "deepseek-r1"},
+        {"HOLON_AGENT_EFFORT": "high"},
+        {"HOLON_REASONING_MODE": "high"},
+    ],
+)
+def test_resolve_default_stall_seconds_scales_for_long_thinking_envs(env):
+    assert is_long_thinking_env(env)
+    assert resolve_default_stall_seconds(env, 3600.0) == LONG_THINKING_STALL_SECONDS == 300.0
+
+
+@pytest.mark.parametrize("mode", ["off", "false", "0", "none", "disabled"])
+def test_resolve_default_stall_seconds_keeps_baseline_when_reasoning_off(mode):
+    env = {"HOLON_REASONING_MODE": mode}
+    assert not is_long_thinking_env(env)
+    assert resolve_default_stall_seconds(env, 3600.0) == 90.0
+
+
+def test_resolve_default_stall_seconds_respects_finite_and_unlimited_turn_budgets():
+    env = {"HOLON_MODEL": "gemini-4-neon"}
+    assert resolve_default_stall_seconds(env, 120.0) == 120.0
+    assert resolve_default_stall_seconds(env, 60.0) == 60.0
+    assert resolve_default_stall_seconds(env, None) == 300.0

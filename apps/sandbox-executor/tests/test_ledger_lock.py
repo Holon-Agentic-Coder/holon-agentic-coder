@@ -6,6 +6,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from sandbox_executor.ledger import (
@@ -335,16 +336,49 @@ def test_concurrent_process_appends_do_not_interleave(tmp_path: Path) -> None:
     _assert_clean_ledger(ledger_file, 160)
 
 
-def test_ledger_lock_clamps_backoff_sleep_to_timeout_deadline(tmp_path: Path) -> None:
+def _install_fake_lock_clock(monkeypatch: pytest.MonkeyPatch) -> list[float]:
+    from sandbox_executor.ledger import lock as lock_mod
+
+    now = 0.0
+    sleeps: list[float] = []
+
+    def fake_monotonic() -> float:
+        return now
+
+    def fake_sleep(duration: float) -> None:
+        nonlocal now
+        sleeps.append(duration)
+        now += duration
+
+    monkeypatch.setattr(lock_mod, "time", SimpleNamespace(monotonic=fake_monotonic, sleep=fake_sleep))
+    monkeypatch.setattr(lock_mod, "random", SimpleNamespace(uniform=lambda _low, _high: 1.0))
+    return sleeps
+
+
+def test_ledger_lock_clamps_backoff_sleep_to_timeout_deadline(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     ledger_file = str(tmp_path / "test.jsonl")
-    started = time.monotonic()
+    sleeps = _install_fake_lock_clock(monkeypatch)
     with (
         LedgerLock(ledger_file),
         pytest.raises(TimeoutError),
         LedgerLock(ledger_file, timeout=0.1, initial_delay=1.0, max_delay=2.0),
     ):
         pass
-    assert time.monotonic() - started < 0.5
+    assert sleeps == [pytest.approx(0.1)]
+
+
+def test_ledger_lock_clamps_final_backoff_step_to_remaining_deadline(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ledger_file = str(tmp_path / "test.jsonl")
+    sleeps = _install_fake_lock_clock(monkeypatch)
+    with (
+        LedgerLock(ledger_file),
+        pytest.raises(TimeoutError),
+        LedgerLock(ledger_file, timeout=0.15, initial_delay=0.1, max_delay=2.0),
+    ):
+        pass
+    assert sleeps == [pytest.approx(0.1), pytest.approx(0.05)]
 
 
 def test_ledger_lock_resets_backoff_when_file_progresses(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -384,12 +418,13 @@ def test_concurrent_thread_appends_do_not_interleave(tmp_path: Path) -> None:
     _assert_clean_ledger(ledger_file, 400)
 
 
-def test_append_action_record_forwards_explicit_timeout(tmp_path: Path) -> None:
+def test_append_action_record_forwards_explicit_timeout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     ledger_file = str(tmp_path / "executions.jsonl")
-    started = time.monotonic()
+    sleeps = _install_fake_lock_clock(monkeypatch)
     with LedgerLock(ledger_file), pytest.raises(TimeoutError):
         append_action_record(ledger_file, _review_record(1, 0), preserve_shape=True, timeout=0.05)
-    assert time.monotonic() - started < 1.0
+    assert sum(sleeps) == pytest.approx(0.05)
+    assert all(duration > 0.0 for duration in sleeps)
 
 
 def test_append_action_record_omitted_timeout_uses_default(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -1,11 +1,16 @@
 """Unit tests for pre-commit credential and scratch file detection."""
 
+import ast
+import builtins
+import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
 
 import pytest
 
+import scripts.pre_commit_credentials as pre_commit_credentials
 from scripts.pre_commit_check import (
     check_file_credentials,
     check_spelling_orthography,
@@ -15,6 +20,13 @@ from scripts.pre_commit_check import (
     run_checks,
 )
 from tests.leak_assertions import make_gh_probe
+from tests.test_complexity_gate import (
+    MAX_FUNCTION_COMPLEXITY,
+    MAX_FUNCTION_NESTING,
+    function_complexity,
+    function_nesting_depth,
+    iter_qualified_functions,
+)
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 
@@ -171,3 +183,70 @@ class TestGitHubCredentialHygiene:
         assert findings == [], "GitHub credential shapes in tracked files: " + ", ".join(
             f"{path}:{line_no} ({name})" for path, line_no, name in findings
         )
+
+
+def test_check_file_credentials_skips_docs_missing_and_oversized_files(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    docs_file = tmp_path / "docs" / "guide.md"
+    docs_file.parent.mkdir()
+    docs_file.write_text('API_KEY = "sk-proj-abcdef1234567890abcdef1234567890"\n', encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    assert check_file_credentials("docs/guide.md") == []
+
+    missing_file = tmp_path / "does_not_exist.py"
+    assert check_file_credentials(str(missing_file)) == []
+
+    large_file = tmp_path / "large.py"
+    large_file.write_text('API_KEY = "sk-proj-abcdef1234567890abcdef1234567890"\n', encoding="utf-8")
+    monkeypatch.setattr(os.path, "getsize", lambda _p: 2 * 1024 * 1024 + 1)
+    assert check_file_credentials(str(large_file)) == []
+
+
+def test_check_file_credentials_masks_short_and_long_matches_in_order(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sample = tmp_path / "secrets.py"
+    sample.write_text(
+        "SHORT = 'tok_1234'\nLONG = 'sk-proj-abcdef1234567890abcdef'\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(
+        pre_commit_credentials,
+        "CREDENTIAL_PATTERNS",
+        [
+            ("Short Token", re.compile(r"tok_[0-9]{4}")),
+            *pre_commit_credentials.CREDENTIAL_PATTERNS,
+        ],
+    )
+    violations = check_file_credentials(str(sample))
+    assert violations == [
+        "Potential Short Token detected at line 1 (match: '***')",
+        "Potential OpenAI API Key detected at line 2 (match: 'sk-p***cdef')",
+    ]
+
+
+def test_check_file_credentials_reports_read_error(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    unreadable = tmp_path / "unreadable.py"
+    unreadable.write_text("x = 1\n", encoding="utf-8")
+
+    def fail_open(*_args: object, **_kwargs: object) -> object:
+        raise PermissionError("denied")
+
+    monkeypatch.setattr(builtins, "open", fail_open)
+    violations = check_file_credentials(str(unreadable))
+    assert len(violations) == 1
+    assert violations[0].startswith("Unable to read file for scanning:")
+    assert "denied" in violations[0]
+
+
+def test_pre_commit_credentials_functions_stay_within_complexity_and_nesting_limits() -> None:
+    script = REPO_ROOT / "scripts" / "pre_commit_credentials.py"
+    tree = ast.parse(script.read_text(encoding="utf-8"), filename=str(script))
+    violations = [
+        (name, cc, depth)
+        for name, node in iter_qualified_functions(tree)
+        if (cc := function_complexity(node)) > MAX_FUNCTION_COMPLEXITY
+        or (depth := function_nesting_depth(node)) > MAX_FUNCTION_NESTING
+    ]
+    assert violations == []

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ast
 import json
 import os
 import subprocess
@@ -12,14 +13,25 @@ import pytest
 
 from scripts.measure_ci_head_durations import (
     DurationStats,
+    HeadCommit,
+    ReviewerWait,
     build_parser,
     classify_head_commit,
     collect_pr_head_timings,
+    fetch_pr_commits,
     flatten_paged_items,
     load_reviewer_waits,
     main,
     parse_pr_spec,
+    render_summary,
     summarize_durations,
+)
+from tests.test_complexity_gate import (
+    MAX_FUNCTION_COMPLEXITY,
+    MAX_FUNCTION_NESTING,
+    function_complexity,
+    function_nesting_depth,
+    iter_qualified_functions,
 )
 
 REPO = "acme/holon"
@@ -352,3 +364,64 @@ def test_cli_filters_unrelated_pr_waits_from_shared_flow_logs(
     assert "33.0s" in output
     assert "#361" not in output
     assert "99.0s" not in output
+
+
+def test_flatten_paged_items_handles_single_dict_mixed_entries_and_non_list_key() -> None:
+    assert flatten_paged_items({"id": 7}) == [{"id": 7}]
+    assert flatten_paged_items([[{"id": 1}, "bad", 42], "skip", {"id": 2}]) == [{"id": 1}, {"id": 2}]
+    assert flatten_paged_items({"jobs": "not-a-list"}, key="jobs") == []
+    assert flatten_paged_items([{"jobs": ["not-a-dict", {"id": 3}]}, {"jobs": 99}], key="jobs") == [{"id": 3}]
+
+
+def test_fetch_pr_commits_skips_missing_sha_and_handles_missing_metadata_and_non_dict_detail() -> None:
+    sha_author = "a" * 40
+    sha_minimal = "b" * 40
+    runner = FakeGhRunner(
+        {
+            f"repos/{REPO}/pulls/370/commits?per_page=100": [
+                {"sha": ""},
+                {},
+                {
+                    "sha": sha_author,
+                    "commit": {
+                        "message": "feat: fallback author\n\nbody",
+                        "author": {"date": "2026-11-21T12:00:00Z"},
+                    },
+                },
+                {"sha": sha_minimal, "commit": "not-a-dict"},
+            ],
+            f"repos/{REPO}/commits/{sha_author}": "unexpected-non-dict",
+            f"repos/{REPO}/commits/{sha_minimal}": {"files": ["bad", {"filename": "plans/P-1.md"}]},
+        }
+    )
+    heads = fetch_pr_commits(REPO, 370, runner)
+    assert [(h.head_sha, h.committed_at, h.subject, h.head_kind, h.changed_files) for h in heads] == [
+        (sha_author, "2026-11-21T12:00:00Z", "feat: fallback author", "code", ()),
+        (sha_minimal, "", "", "bookkeeping", ("plans/P-1.md",)),
+    ]
+
+
+def test_render_summary_handles_empty_timings_and_optional_reviewer_waits() -> None:
+    head = HeadCommit(370, "d" * 40, "dddddddd", "code", "feat: empty", "2026-11-21T00:00:00Z", ("scripts/a.py",))
+    without_waits = render_summary([head], [], [])
+    assert "## Reviewer Iteration Waits" not in without_waits
+    assert "| all         | 1     | 0    | n/a    | n/a     |" in without_waits
+    assert "| #370 | dddddddd | code | 0    | n/a    | n/a     | n/a         | n/a           |" in without_waits
+
+    wait = ReviewerWait(pr_number=None, iteration=1, head_sha="", waited_seconds=12.5, state="settled")
+    with_waits = render_summary([head], [], [wait])
+    assert "## Reviewer Iteration Waits" in with_waits
+    assert "| n/a | 1         | n/a  | settled | 12.5s  |" in with_waits
+    assert "12.5s (iter 1, settled)" in with_waits
+
+
+def test_measure_ci_head_durations_functions_stay_within_complexity_and_nesting_limits() -> None:
+    script = Path(__file__).resolve().parents[3] / "scripts" / "measure_ci_head_durations.py"
+    tree = ast.parse(script.read_text(encoding="utf-8"), filename=str(script))
+    violations = [
+        (name, cc, depth)
+        for name, node in iter_qualified_functions(tree)
+        if (cc := function_complexity(node)) > MAX_FUNCTION_COMPLEXITY
+        or (depth := function_nesting_depth(node)) > MAX_FUNCTION_NESTING
+    ]
+    assert violations == []

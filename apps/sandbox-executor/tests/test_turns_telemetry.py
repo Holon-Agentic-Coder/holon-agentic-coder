@@ -729,3 +729,35 @@ class TestStreamJsonToolCallStats:
             '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t2","is_error":true}]}}\n'
         )
         assert parse_tool_call_stats(stream) == ToolCallStats(tool_call_count=3, tool_call_failure_count=1)
+
+    def test_parse_and_run_turn_agy_1_5_25_stream_json_tool_steps(self) -> None:
+        transcript = (
+            '{"event":"init","init":{"conversation_id":"c-1525"}}\n'
+            '{"event":"step_update","step_update":{"step_index":0,"state":"DONE","step_type":"thinking"}}\n'
+            '{"event":"step_update","step_update":{"step_index":1,"state":"ACTIVE","step_type":"tool",'
+            '"tool_name":"read_file","tool_info":{"name":"read_file","parameters":{"path":"README.md"}}}}\n'
+            '{"event":"step_update","step_update":{"step_index":1,"state":"DONE","step_type":"tool",'
+            '"tool_name":"read_file","tool_info":{"name":"read_file","output":"ok","error":"","exit_code":0}}}\n'
+            '{"event":"step_update","step_update":{"step_index":2,"state":"ACTIVE","step_type":"tool",'
+            '"tool_name":"run_command","tool_info":{"name":"run_command","parameters":{"cmd":"pytest"}}}}\n'
+            '{"event":"step_update","step_update":{"step_index":2,"state":"DONE","step_type":"tool",'
+            '"tool_name":"run_command","tool_info":{"name":"run_command","exit_code":1,"error":"failed"}}}\n'
+            '{"event":"step_update","step_update":{"step_index":3,"state":"ERROR","step_type":"tool",'
+            '"tool_name":"edit_file","tool_info":{"name":"edit_file","is_error":true}}}\n'
+            '{"event":"step_update","step_update":{"step_index":4,"state":"ACTIVE","step_type":"agent_response",'
+            '"text_delta":"Done"}}\n'
+            '{"event":"result","result":{"conversation_id":"c-1525","status":"SUCCESS","response":"Done\\n",'
+            '"duration_seconds":2.1,"num_turns":1,"usage":{"input_tokens":420,"output_tokens":35,'
+            '"cache_read_tokens":100,"total_tokens":455}}}\n'
+        )
+        expected_stats = ToolCallStats(tool_call_count=3, tool_call_failure_count=2)
+        assert parse_tool_call_stats(transcript) == expected_stats
+        result = _run_turn_with_output(transcript.encode())
+        assert result.stdout == "Done\n"
+        assert result.token_usage == TokenUsage(
+            input_tokens=420,
+            output_tokens=35,
+            cached_tokens=100,
+            total_tokens=455,
+        )
+        assert result.tool_call_stats == expected_stats

@@ -192,3 +192,78 @@ def test_decode_agy_output_prefers_explicit_result_tool_call_stats() -> None:
         result_event,
     )
     assert decode_agy_output(stdout).tool_call_stats == ToolCallStats(tool_call_count=9, tool_call_failure_count=2)
+
+
+def _tool_step(
+    step_index: int,
+    state: str,
+    tool_name: str,
+    tool_info: dict[str, object],
+    step_type: str | None = "tool",
+) -> dict[str, object]:
+    step: dict[str, object] = {
+        "step_index": step_index,
+        "state": state,
+        "tool_name": tool_name,
+        "tool_info": tool_info,
+    }
+    if step_type is not None:
+        step["step_type"] = step_type
+    return {"event": "step_update", "step_update": step}
+
+
+def test_decode_agy_1_5_25_stream_counts_tool_steps_and_nested_tool_info_failures() -> None:
+    stdout = _ndjson(
+        _init_event(),
+        _step("DONE", "thinking", "inspecting workspace"),
+        _tool_step(1, "ACTIVE", "read_file", {"name": "read_file", "parameters": {"path": "README.md"}}),
+        _tool_step(
+            1,
+            "DONE",
+            "read_file",
+            {
+                "name": "read_file",
+                "parameters": {"path": "README.md"},
+                "output": "ok",
+                "error": "",
+                "is_error": False,
+                "exit_code": 0,
+                "status": "OK",
+            },
+        ),
+        _tool_step(2, "ACTIVE", "run_command", {"name": "run_command", "parameters": {"cmd": "false"}}),
+        _tool_step(2, "ERROR", "run_command", {"name": "run_command", "output": ""}),
+        _tool_step(3, "DONE", "read_file", {"name": "read_file", "error": "ENOENT"}),
+        _tool_step(4, "DONE", "read_file", {"name": "read_file", "error": {"code": "EACCES"}}),
+        _tool_step(5, "DONE", "edit_file", {"name": "edit_file", "is_error": True}),
+        _tool_step(6, "DONE", "run_command", {"name": "run_command", "status": "FAILED"}),
+        _tool_step(7, "DONE", "run_command", {"name": "run_command", "exit_code": 1}),
+        _tool_step(8, "DONE", "run_command", {"name": "run_command", "returncode": 2}),
+        _tool_step(9, "DONE", "list_dir", {"name": "list_dir", "output": "[]"}, step_type=None),
+        _step("ACTIVE", "agent_response", "All checked."),
+        _result("SUCCESS", "All checked.\n", RECORDED_USAGE),
+    )
+    decoded = decode_agy_output(stdout)
+    assert decoded.text == "All checked.\n"
+    assert decoded.usage == TokenUsage(input_tokens=19195, output_tokens=21, cached_tokens=0, total_tokens=19216)
+    assert decoded.tool_call_stats == ToolCallStats(tool_call_count=9, tool_call_failure_count=7)
+
+
+def test_decode_agy_1_5_25_benign_tool_info_and_non_tool_steps_not_counted_as_failures() -> None:
+    stdout = _ndjson(
+        _init_event(),
+        {"event": "step_update", "step_update": {"step_index": 0, "state": "DONE", "step_type": "thinking"}},
+        _tool_step(
+            1,
+            "DONE",
+            "read_file",
+            {"name": "read_file", "error": None, "is_error": False, "exit_code": 0, "status": "OK"},
+        ),
+        {
+            "event": "step_update",
+            "step_update": {"step_index": 2, "state": "DONE", "step_type": "", "tool_name": "   "},
+        },
+        _result("SUCCESS", "ok\n", RECORDED_USAGE),
+    )
+    decoded = decode_agy_output(stdout)
+    assert decoded.tool_call_stats == ToolCallStats(tool_call_count=1, tool_call_failure_count=0)

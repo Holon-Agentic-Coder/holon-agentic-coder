@@ -48,7 +48,9 @@ _TOOL_CALL_KV_PATTERN = re.compile(
     r"\b(" + "|".join(k for g in _TOOL_CALL_KEY_GROUPS for k in g) + r")\s*[:=]\s*([^\s,;}\]]+)"
 )
 
-_AGY_TOOL_STEP_TYPES = frozenset({"tool_call", "tool_use", "function_call", "mcp_tool_use", "command_execution"})
+_AGY_TOOL_STEP_TYPES = frozenset(
+    {"tool", "tool_call", "tool_use", "function_call", "mcp_tool_use", "command_execution"}
+)
 _AGY_TERMINAL_STATES = frozenset({"DONE", "COMPLETED", "ERROR", "FAILED", "CANCELLED"})
 _FAILURE_STATES = frozenset({"ERROR", "FAILED"})
 _CLAUDE_TOOL_CALL_TYPES = frozenset({"tool_use", "mcp_tool_use", "server_tool_use"})
@@ -196,9 +198,7 @@ def _tool_call_stats_from_line(line: str) -> ToolCallStats | None:
 
 
 def _has_error_value(value: Any) -> bool:
-    if isinstance(value, str):
-        return bool(value.strip())
-    return bool(value)
+    return bool(value.strip()) if isinstance(value, str) else bool(value)
 
 
 def _is_tool_failure(mapping: Mapping[str, Any]) -> bool:
@@ -228,20 +228,24 @@ def _agy_step_key(step: Mapping[str, Any]) -> tuple[str, int | str] | None:
 
 def _is_countable_unkeyed_agy_step(step: Mapping[str, Any]) -> bool:
     state = step.get("state")
-    if state is None or state == "":
-        return True
-    return isinstance(state, str) and state.upper() in _AGY_TERMINAL_STATES
+    return state in (None, "") or (isinstance(state, str) and state.upper() in _AGY_TERMINAL_STATES)
+
+
+def _is_agy_tool_step(step: Mapping[str, Any]) -> bool:
+    if (step_type := step.get("step_type")) not in (None, ""):
+        return isinstance(step_type, str) and step_type in _AGY_TOOL_STEP_TYPES
+    name = step.get("tool_name")
+    return isinstance(step.get("tool_info"), Mapping) or (isinstance(name, str) and bool(name.strip()))
 
 
 def tool_call_stats_from_agy_steps(steps: Iterable[Mapping[str, Any]]) -> ToolCallStats | None:
     keyed_failures: dict[tuple[str, int | str], bool] = {}
-    unkeyed_calls = 0
-    unkeyed_failures = 0
+    unkeyed_calls, unkeyed_failures = 0, 0
     for step in steps:
-        step_type = step.get("step_type")
-        if not isinstance(step_type, str) or step_type not in _AGY_TOOL_STEP_TYPES:
+        if not _is_agy_tool_step(step):
             continue
-        failed = _is_tool_failure(step)
+        tool_info = step.get("tool_info")
+        failed = _is_tool_failure(step) or (isinstance(tool_info, Mapping) and _is_tool_failure(tool_info))
         if (key := _agy_step_key(step)) is not None:
             keyed_failures[key] = keyed_failures.get(key, False) or failed
         elif _is_countable_unkeyed_agy_step(step):

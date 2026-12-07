@@ -272,3 +272,218 @@ def test_start_sweeps_the_containers_of_a_dead_holder_by_its_run_label() -> None
     assert signal.getsignal(signal.SIGTERM) is process_reaper._on_signal
     process_reaper.reset_reaper()
     assert signal.getsignal(signal.SIGTERM) is not process_reaper._on_signal
+
+
+_FAKE_BOUNDED_DOCKER = """#!/bin/sh
+echo "$*" >> "$FAKE_DOCKER_LOG"
+case "$1" in
+  run)
+    if [ -n "${FAKE_DOCKER_PID_FILE:-}" ]; then
+      echo "$$" > "$FAKE_DOCKER_PID_FILE"
+    fi
+    if [ "${FAKE_DOCKER_RUN_MODE:-hang}" = "delay" ]; then
+      sleep "${FAKE_DOCKER_DELAY_SECONDS:-0.15}"
+      exit "${FAKE_DOCKER_RUN_EXIT:-0}"
+    fi
+    exec sleep 300
+    ;;
+  inspect)
+    printf '%s\\n' "${FAKE_DOCKER_INSPECT_OUTPUT:-false|dead|0}"
+    exit 0
+    ;;
+  rm)
+    if [ -n "${FAKE_DOCKER_RM_FAIL_ONCE_FILE:-}" ] && [ -f "$FAKE_DOCKER_RM_FAIL_ONCE_FILE" ]; then
+      rm -f "$FAKE_DOCKER_RM_FAIL_ONCE_FILE"
+      exit 1
+    fi
+    exit 0
+    ;;
+  ps)
+    exit 0
+    ;;
+esac
+exit 0
+"""
+
+
+def _install_fake_bounded_docker(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    inspect_output: str,
+    run_mode: str = "hang",
+    delay_seconds: str = "0.15",
+    run_exit: str = "0",
+) -> tuple[Path, Path]:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir(exist_ok=True)
+    docker = bin_dir / "docker"
+    docker.write_text(_FAKE_BOUNDED_DOCKER, encoding="utf-8")
+    docker.chmod(0o755)
+    log = tmp_path / "docker.log"
+    pid_file = tmp_path / "client.pid"
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setenv("FAKE_DOCKER_LOG", str(log))
+    monkeypatch.setenv("FAKE_DOCKER_PID_FILE", str(pid_file))
+    monkeypatch.setenv("FAKE_DOCKER_INSPECT_OUTPUT", inspect_output)
+    monkeypatch.setenv("FAKE_DOCKER_RUN_MODE", run_mode)
+    monkeypatch.setenv("FAKE_DOCKER_DELAY_SECONDS", delay_seconds)
+    monkeypatch.setenv("FAKE_DOCKER_RUN_EXIT", run_exit)
+    return log, pid_file
+
+
+def _wait_until(predicate, timeout: float = 5.0) -> bool:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if predicate():
+            return True
+        time.sleep(0.02)
+    return predicate()
+
+
+@pytest.mark.parametrize(
+    ("status", "exit_code"),
+    [
+        ("dead", 0),
+        ("removing", 7),
+        ("exited", 2),
+    ],
+)
+def test_run_tracked_detaches_hung_client_after_dead_or_removing_exit_and_hands_off_cleanup(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    status: str,
+    exit_code: int,
+) -> None:
+    log, pid_file = _install_fake_bounded_docker(
+        tmp_path,
+        monkeypatch,
+        inspect_output=f"false|{status}|{exit_code}",
+    )
+    monkeypatch.setattr(run_tracking, "DOCKER_POLL_INTERVAL_SECONDS", 0.05)
+    monkeypatch.setattr(run_tracking, "REMOVAL_GRACE_SECONDS", 0.2)
+    process_reaper.start_reaper_run("alpha", f"bounded-{status}")
+    client_pids: list[int | object] = []
+    try:
+        identity_args = run_tracking.container_identity_args("executor")
+        name = identity_args[1]
+        started = time.monotonic()
+        code = run_tracking.run_tracked(["docker", "run", "--rm", *identity_args, "img"])
+        elapsed = time.monotonic() - started
+        assert elapsed < 5.0
+        assert code == exit_code
+        client_pid = int(pid_file.read_text(encoding="utf-8").strip())
+        client_pids.append(client_pid)
+        assert _wait_gone([client_pid], timeout=5.0) == []
+        run = run_tracking.active_run()
+        assert run is not None
+        assert _wait_until(
+            lambda: log.exists()
+            and f"rm -f {name}" in log.read_text(encoding="utf-8").splitlines()
+            and run.pending_removal_containers == [],
+            timeout=5.0,
+        )
+        assert run.container_names == []
+    finally:
+        process_reaper.reset_reaper()
+        _force_kill_pids(client_pids)
+
+
+def test_reap_flow_run_sweeps_pending_removal_container_when_out_of_band_rm_failed(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    log, pid_file = _install_fake_bounded_docker(
+        tmp_path,
+        monkeypatch,
+        inspect_output="false|dead|0",
+    )
+    fail_once = tmp_path / "rm_fail_once"
+    fail_once.write_text("1", encoding="utf-8")
+    monkeypatch.setenv("FAKE_DOCKER_RM_FAIL_ONCE_FILE", str(fail_once))
+    monkeypatch.setattr(run_tracking, "DOCKER_POLL_INTERVAL_SECONDS", 0.05)
+    monkeypatch.setattr(run_tracking, "REMOVAL_GRACE_SECONDS", 0.2)
+    process_reaper.start_reaper_run("alpha", "bounded-sweep")
+    client_pids: list[int | object] = []
+    try:
+        identity_args = run_tracking.container_identity_args("executor")
+        name = identity_args[1]
+        code = run_tracking.run_tracked(["docker", "run", "--rm", *identity_args, "img"])
+        assert code == 0
+        client_pids.append(int(pid_file.read_text(encoding="utf-8").strip()))
+        assert _wait_until(lambda: not fail_once.exists(), timeout=5.0)
+        run = run_tracking.active_run()
+        assert run is not None
+        assert name in run.pending_removal_containers
+        process_reaper.reap_flow_run()
+        assert run.pending_removal_containers == []
+        assert log.read_text(encoding="utf-8").splitlines().count(f"rm -f {name}") >= 2
+    finally:
+        process_reaper.reset_reaper()
+        _force_kill_pids(client_pids)
+
+
+def test_run_tracked_waits_for_delayed_removal_within_grace_window_without_detaching(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    log, _pid_file = _install_fake_bounded_docker(
+        tmp_path,
+        monkeypatch,
+        inspect_output="false|removing|0",
+        run_mode="delay",
+        delay_seconds="0.15",
+        run_exit="0",
+    )
+    monkeypatch.setattr(run_tracking, "DOCKER_POLL_INTERVAL_SECONDS", 0.05)
+    monkeypatch.setattr(run_tracking, "REMOVAL_GRACE_SECONDS", 1.0)
+    process_reaper.start_reaper_run("alpha", "bounded-delay")
+    try:
+        identity_args = run_tracking.container_identity_args("executor")
+        name = identity_args[1]
+        started = time.monotonic()
+        code = run_tracking.run_tracked(["docker", "run", "--rm", *identity_args, "img"])
+        elapsed = time.monotonic() - started
+        assert code == 0
+        assert elapsed < 5.0
+        run = run_tracking.active_run()
+        assert run is not None
+        assert run.container_names == []
+        assert run.pending_removal_containers == []
+        assert f"rm -f {name}" not in log.read_text(encoding="utf-8").splitlines()
+    finally:
+        process_reaper.reset_reaper()
+
+
+def test_run_tracked_does_not_disturb_still_running_container(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    log, _pid_file = _install_fake_bounded_docker(
+        tmp_path,
+        monkeypatch,
+        inspect_output="true|running|0",
+        run_mode="delay",
+        delay_seconds="0.25",
+        run_exit="0",
+    )
+    monkeypatch.setattr(run_tracking, "DOCKER_POLL_INTERVAL_SECONDS", 0.05)
+    monkeypatch.setattr(run_tracking, "REMOVAL_GRACE_SECONDS", 0.1)
+    process_reaper.start_reaper_run("alpha", "bounded-running")
+    try:
+        identity_args = run_tracking.container_identity_args("executor")
+        name = identity_args[1]
+        started = time.monotonic()
+        code = run_tracking.run_tracked(["docker", "run", "--rm", *identity_args, "img"])
+        elapsed = time.monotonic() - started
+        assert code == 0
+        assert 0.2 <= elapsed < 5.0
+        run = run_tracking.active_run()
+        assert run is not None
+        assert run.container_names == []
+        assert run.pending_removal_containers == []
+        lines = log.read_text(encoding="utf-8").splitlines()
+        assert any(line.startswith("inspect ") for line in lines)
+        assert f"rm -f {name}" not in lines
+    finally:
+        process_reaper.reset_reaper()

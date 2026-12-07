@@ -192,9 +192,11 @@ def test_planner_and_executor_read_over_150kib_feedback_from_mounted_file(
     run.intent_data = {"slug": "test", "goal": "test"}
     monkeypatch.setattr(run, "_supervise_authoring", lambda base, full, turn: captured.update(base=base, full=full))
     monkeypatch.setattr(run, "_record_budget_failure", lambda: None)
-    monkeypatch.setattr(run, "_resolve_action_provenance", lambda: None)
-    monkeypatch.setattr(run, "_record_agent_action", lambda: None)
-    monkeypatch.setattr(run, "_capture_agent_output", lambda: None)
+    run.agent_output = SimpleNamespace(
+        resolve_action_provenance=lambda: None,
+        record_agent_action=lambda: None,
+        capture_agent_output=lambda: None,
+    )
     monkeypatch.setenv(ENV_REPLAN_FEEDBACK_FILE, str(mounted))
     monkeypatch.setenv(ENV_REPLAN_FEEDBACK, "stale inline")
 

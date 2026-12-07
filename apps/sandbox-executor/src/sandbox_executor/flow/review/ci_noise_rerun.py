@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -8,6 +8,8 @@ from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.github.ci import resolve_ci_registration_timeout
 from sandbox_executor.flow.github.ci_failure_detail import DetailLookup, gh_detail_lookup, short_sha
 from sandbox_executor.flow.github.ci_head_checks import CANCELLED_CONCLUSIONS
+from sandbox_executor.flow.github.ci_policy import _is_failed, _is_passed, _is_pending, _is_skipped
+from sandbox_executor.flow.github.ci_wait import CiWaitResult
 from sandbox_executor.flow.review.ci_failure_routing import (
     CLASS_LABELS,
     DEFECT,
@@ -113,17 +115,40 @@ def _dispatch_all(inputs: CiInspectionInputs, runs: Sequence[FailedRun]) -> tupl
     return True, dispatched
 
 
-def _wait_for_rerun_start(inputs: CiInspectionInputs, names: set[str]) -> None:
+def _is_failed_or_cancelled(check: dict[str, Any]) -> bool:
+    return _is_failed(check) or str(check.get("bucket") or "").lower() == "cancel"
+
+
+def _rerun_registered(ci_status: Mapping[str, Any], names: set[str]) -> bool:
+    if not names or ci_status.get("source") != "github_cli":
+        return False
+    matching = [
+        check
+        for check in ci_status.get("checks") or []
+        if isinstance(check, dict) and str(check.get("name") or "") in names
+    ]
+    if any(_is_failed_or_cancelled(check) for check in matching):
+        return False
+    if any(_is_pending(check) for check in matching):
+        return True
+    passed_names = {str(check.get("name") or "") for check in matching if _is_passed(check) or _is_skipped(check)}
+    return passed_names >= names
+
+
+def _wait_for_rerun_start(inputs: CiInspectionInputs, names: set[str]) -> tuple[bool, dict[str, Any]]:
     start = inputs.clock()
     deadline = start + resolve_ci_registration_timeout(inputs.ci_registration_timeout)
-    while {run.name for run in _failed_runs_from_status(inputs.probe_ci())} & names:
+    registered, status = False, inputs.probe_ci()
+    while not (registered := _rerun_registered(status, names)):
         remaining = deadline - inputs.clock()
         if remaining <= 0:
             break
         inputs.sleep(max(0.0, min(RERUN_START_POLL_SECONDS, remaining)))
+        status = inputs.probe_ci()
     if inputs.iteration_timer is not None:
         # why: the CI wait has its own budget, so it is not charged to the iteration
         inputs.iteration_timer.credit(max(0.0, inputs.clock() - start))
+    return registered, status
 
 
 def _baseline_block(
@@ -185,8 +210,21 @@ def _rerun_noise_beside_defects(
 
 def _inspect_rerun(context: FlowContext, inputs: CiInspectionInputs, routing: _Routing) -> CiInspection:
     head, runs = routing.head, routing.runs
-    _wait_for_rerun_start(inputs, {run.name for run in runs})
-    after = inspect_ci(inputs, context)
+    names = {run.name for run in runs}
+    registered, observed = _wait_for_rerun_start(inputs, names)
+    after = inspect_ci(inputs, context, initial_status=observed if registered else None, reset_ci_wait=True)
+    if not registered and after.ci_green is True:
+        _clear_noise_rerun(context)
+        timeout = resolve_ci_registration_timeout(inputs.ci_registration_timeout)
+        context.log(
+            f"[Review Loop] CI noise rerun on {short_sha(head)} did not register within {timeout:g}s; "
+            "not approving on pre-rerun checks."
+        )
+        return after._replace(
+            ci_green=None,
+            ci_finding=False,
+            ci_wait=CiWaitResult(True, timeout, timeout, tuple(sorted(names))),
+        )
     still_red = after.ci_green is False
     if still_red:
         _clear_noise_rerun(context)

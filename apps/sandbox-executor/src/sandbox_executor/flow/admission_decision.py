@@ -45,6 +45,9 @@ class AdmissionConflict:
     files: tuple[str, ...]
     paths: tuple[str, ...] = field(default=(), compare=False)
     provenance: BlockerProvenance | None = field(default=None, compare=False)
+    direct_files: tuple[str, ...] = field(default=(), compare=False)
+    ratchet_files: tuple[str, ...] = field(default=(), compare=False)
+    guarded_files: tuple[str, ...] = field(default=(), compare=False)
 
     def to_dict(self) -> dict[str, Any]:
         return {"flow": self.label, "files": list(self.files)}
@@ -77,10 +80,30 @@ def _conflict(
 ) -> AdmissionConflict | None:
     # why: an open pull request is judged by its diff, never by its planned touch set
     if flow.changed_files is not None:
-        files = changed_files_overlap(own, flow.changed_files, base_files, ratchets)
+        direct = changed_files_overlap(own, flow.changed_files, base_files)
+        ratchet_files, guarded_files = (
+            ratchets.changed_files_overlap_parts(own, flow.changed_files, base_files)
+            if ratchets is not None
+            else ((), ())
+        )
+    elif flow.declared is not None:
+        direct = declared_overlap(own, flow.declared, base_files)
+        ratchet_files, guarded_files = (
+            ratchets.declared_overlap_parts(own, flow.declared, base_files) if ratchets is not None else ((), ())
+        )
     else:
-        files = declared_overlap(own, flow.declared, base_files, ratchets) if flow.declared is not None else []
-    return AdmissionConflict(flow.label, tuple(files), tuple(files)) if files else None
+        return None
+    files = tuple(sorted({*direct, *ratchet_files, *guarded_files}))
+    if not files:
+        return None
+    return AdmissionConflict(
+        flow.label,
+        files,
+        files,
+        direct_files=tuple(direct),
+        ratchet_files=ratchet_files,
+        guarded_files=guarded_files,
+    )
 
 
 def refusal(

@@ -52,18 +52,41 @@ _previous_handlers: dict[int, Any] = {}
 _reaping = threading.Lock()
 
 
+def _remove_detached_container(name: str, seams: ReapSeams) -> None:
+    result = seams.docker(["rm", "-f", name])
+    if result is not None and result.returncode == 0:
+        run_tracking.forget_pending_removal([name])
+        logger.info("Removed detached container %s out-of-band.", name)
+        return
+    logger.warning("Out-of-band removal failed for container %s; leaving queued for reaper sweep.", name)
+
+
+def _schedule_container_removal(name: str, seams: ReapSeams | None = None) -> None:
+    active_seams = seams or ReapSeams()
+    thread = threading.Thread(
+        target=_remove_detached_container,
+        args=(name, active_seams),
+        name=f"holon-rm-{name}",
+        daemon=True,
+    )
+    thread.start()
+
+
 def start_reaper_run(slug: str, run_id: str, stale_run_ids: Sequence[str] = (), seams: ReapSeams | None = None) -> None:
+    active_seams = seams or ReapSeams()
     run_tracking.start_run(slug, run_id, stale_run_ids)
+    run_tracking.set_removal_handler(lambda name: _schedule_container_removal(name, active_seams))
     if threading.current_thread() is threading.main_thread():
         for signum in _HANDLED_SIGNALS:
             if signum not in _previous_handlers:
                 _previous_handlers[signum] = signal.signal(signum, _on_signal)
-    swept = _sweep_labels(run_tracking.take_stale_run_ids(), seams or ReapSeams())
+    swept = _sweep_labels(run_tracking.take_stale_run_ids(), active_seams)
     if swept:
         logger.info("Removed %d container(s) left by an earlier holder of the flow run lock of '%s'.", swept, slug)
 
 
 def reset_reaper() -> None:
+    run_tracking.set_removal_handler(None)
     run_tracking.end_run()
     if threading.current_thread() is threading.main_thread():
         for signum, previous in _previous_handlers.items():
@@ -95,6 +118,14 @@ def reap_flow_run(seams: ReapSeams | None = None) -> None:
         logger.info("Reaped %d process(es) and %d container(s) for flow run %s", processes, containers, run.run_id)
 
 
+def _remove_pending_containers(seams: ReapSeams) -> int:
+    pending = run_tracking.take_pending_removal_containers()
+    if not pending:
+        return 0
+    result = seams.docker(["rm", "-f", *pending])
+    return len(pending) if result is not None and result.returncode == 0 else 0
+
+
 def _stop_containers(run: run_tracking.FlowRun, seams: ReapSeams) -> int:
     names = list(run.container_names)
     stopped = 0
@@ -102,8 +133,9 @@ def _stop_containers(run: run_tracking.FlowRun, seams: ReapSeams) -> int:
         result = seams.docker(["stop", "--time", str(CONTAINER_STOP_SECONDS), *names])
         stopped = len(names) if result is not None and result.returncode == 0 else 0
         run_tracking.forget_containers(names)
+    removed_pending = _remove_pending_containers(seams)
     own = [run.run_id] if run.launched else []
-    return stopped + _sweep_labels([*own, *run_tracking.take_stale_run_ids()], seams)
+    return stopped + removed_pending + _sweep_labels([*own, *run_tracking.take_stale_run_ids()], seams)
 
 
 def _sweep_labels(run_ids: Sequence[str], seams: ReapSeams) -> int:

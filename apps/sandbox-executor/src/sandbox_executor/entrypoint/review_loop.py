@@ -436,9 +436,7 @@ class _ResolverTurnAttempt:
 class _ResolverStepDownTarget:
     agent: str
     model: str
-
-    def log(self, message: str) -> None:
-        _log_stderr(message)
+    log: Callable[[str], None] = _log_stderr
 
 
 @dataclasses.dataclass(frozen=True)
@@ -573,7 +571,7 @@ def _run_resolver_mode(
         prompt = _build_resolver_prompt(
             repo_dir, head_branch, args.iteration, findings, dispositions_path, touch_set=touch_set
         ) + previous_failure_section(repo_dir, pre_resolver_head)
-        target = _ResolverStepDownTarget(agent=agent_name, model=model_name)
+        target = _ResolverStepDownTarget(agent=agent_name, model=model_name, log=_log_stderr)
         attempt, quota_park, step_downs = _run_resolver_with_step_down(
             repo_dir, head_branch, args.iteration, prompt, target
         )

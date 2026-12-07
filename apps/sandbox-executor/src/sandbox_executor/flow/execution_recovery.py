@@ -19,6 +19,7 @@ from sandbox_executor.flow.host_remote import (
 )
 from sandbox_executor.flow.partial_head import _execution_id, _execution_seq
 from sandbox_executor.git import run_git
+from sandbox_executor.ref_names import INTENT_SUFFIX
 
 # why: a ref in the common repository survives worktree removal and branch deletion when the host push is refused
 RECOVERY_REF_PREFIX = "refs/holon/recovery/"
@@ -194,7 +195,7 @@ def _recovery_ref_candidates(repo_dir: str, plan_prefix: str) -> set[str]:
     res = run_git(["for-each-ref", "--format=%(refname)", RECOVERY_REF_PREFIX], cwd=repo_dir, check=False)
     if res.returncode != 0 or not isinstance(res.stdout, str):
         return set()
-    expected_plan_branch = f"{plan_prefix}/_"
+    expected_plan_branch = f"{plan_prefix}{INTENT_SUFFIX}"
     candidates: set[str] = set()
     for line in res.stdout.splitlines():
         ref = line.strip()
@@ -203,7 +204,7 @@ def _recovery_ref_candidates(repo_dir: str, plan_prefix: str) -> set[str]:
         exec_id = ref[len(RECOVERY_REF_PREFIX) :]
         if not exec_id.startswith("E-"):
             continue
-        branch = f"{plan_prefix}/{exec_id}/_"
+        branch = f"{plan_prefix}/{exec_id}{INTENT_SUFFIX}"
         rows = _read_ledger_rows(repo_dir, ref, "executions.jsonl")
         summary = _latest_execution_summary(rows, exec_id, branch)
         if summary is not None and str(summary.get("plan_branch") or "") == expected_plan_branch:
@@ -234,9 +235,7 @@ def _log_skipped_candidates(
     context.log(f"Stage 3 recovery summary: superseded execution branches eligible for cleanup: {', '.join(ordered)}.")
 
 
-def _inspect_newest_candidate(
-    context: FlowContext, branch: str, existing: set[str]
-) -> tuple[str | None, str | None]:
+def _inspect_newest_candidate(context: FlowContext, branch: str, existing: set[str]) -> tuple[str | None, str | None]:
     repo_dir = context.target_worktree
     if branch in existing or _origin_has_branch(repo_dir, branch):
         present, status = _summary_status(repo_dir, f"refs/remotes/origin/{branch}", branch)

@@ -291,7 +291,9 @@ def test_adopt_completed_execution_logs_superseded_branches_and_cleanup_summary_
     assert adopted == e4 and error is None
     assert any(e2 in line and f"superseded by {e4}" in line for line in ctx.logs)
     assert any(e3 in line and f"superseded by {e4}" in line for line in ctx.logs)
-    assert any("superseded execution branches eligible for cleanup" in line and f"{e2}, {e3}" in line for line in ctx.logs)
+    assert any(
+        "superseded execution branches eligible for cleanup" in line and f"{e2}, {e3}" in line for line in ctx.logs
+    )
 
 
 def test_adopt_completed_execution_logs_superseded_branches_and_cleanup_summary_when_newest_failed(flow_repos):
@@ -307,4 +309,6 @@ def test_adopt_completed_execution_logs_superseded_branches_and_cleanup_summary_
     assert any(e2 in line and f"superseded by {e4}" in line for line in ctx.logs)
     assert any(e3 in line and f"superseded by {e4}" in line for line in ctx.logs)
     assert any(e4 in line and "non-completed status 'failure'" in line for line in ctx.logs)
-    assert any("superseded execution branches eligible for cleanup" in line and f"{e2}, {e3}" in line for line in ctx.logs)
+    assert any(
+        "superseded execution branches eligible for cleanup" in line and f"{e2}, {e3}" in line for line in ctx.logs
+    )

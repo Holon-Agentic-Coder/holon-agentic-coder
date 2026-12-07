@@ -86,14 +86,11 @@ def latest_row_per_execution(ordered_records: list[dict[str, Any]]) -> list[dict
     return list(latest.values())
 
 
-def _later_plan_rows(record: dict[str, Any], plan_rows: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
-    return _rows_after(record, sorted(plan_rows or [], key=summary_row_order_key))
-
-
 def has_delivered(ordered_records: list[dict[str, Any]], plan_rows: list[dict[str, Any]] | None = None) -> bool:
+    ordered_plan_rows = sorted(plan_rows or [], key=summary_row_order_key)
     return any(
         is_delivered_record(record)
-        or (_is_sync_conflict(record) and any(is_delivered_record(r) for r in _later_plan_rows(record, plan_rows)))
+        or (_is_sync_conflict(record) and any(is_delivered_record(r) for r in _rows_after(record, ordered_plan_rows)))
         for record in ordered_records
     )
 
@@ -101,9 +98,10 @@ def has_delivered(ordered_records: list[dict[str, Any]], plan_rows: list[dict[st
 def has_unresolved_failure(
     ordered_records: list[dict[str, Any]], plan_rows: list[dict[str, Any]] | None = None
 ) -> bool:
+    ordered_plan_rows = sorted(plan_rows or [], key=summary_row_order_key)
     return any(
         _counts_as_failure(record)
         and not is_infrastructure_failure(record)
-        and not _is_superseded_failure(record, ordered_records[index + 1 :], _later_plan_rows(record, plan_rows))
+        and not _is_superseded_failure(record, ordered_records[index + 1 :], _rows_after(record, ordered_plan_rows))
         for index, record in enumerate(ordered_records)
     )

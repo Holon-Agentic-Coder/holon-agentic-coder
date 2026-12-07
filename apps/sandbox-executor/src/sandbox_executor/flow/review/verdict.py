@@ -181,8 +181,8 @@ def _loop_status(
         return "conflicted_dirty"
     if tests_not_measured:
         return "not_measured"
-    if verdict is ConsensusVerdict.CHANGES_REQUESTED:
-        return "changes_requested"
-    if verdict is ConsensusVerdict.PENDING_CI:
-        return "pending_ci"
-    return "rejected"
+    verdict_status = {
+        ConsensusVerdict.CHANGES_REQUESTED: "changes_requested",
+        ConsensusVerdict.PENDING_CI: "pending_ci",
+    }
+    return verdict_status.get(verdict, "rejected") if verdict is not None else "rejected"

@@ -473,3 +473,58 @@ def test_post_facts_post_error_halt_reasons_consensus_and_loop_result():
     assert len(live_res["open_findings"]) == 1
     assert live_res["error"] == "network timeout"
     assert live_res["consensus"]["gates"] == {"diff": "ok"}
+
+
+def test_pending_ci_continues_loop_and_keeps_post_local() -> None:
+    from sandbox_executor.flow.review.posting import decide_post
+
+    state = _ReviewLoopState.create(1, 2, False, review_target="feat/pending")
+    state.iteration = 2
+    state.ensemble_verdict = ConsensusVerdict.PENDING_CI
+    state.reviewers = [_reviewer_result(1), _reviewer_result(2), _reviewer_result(3)]
+
+    exit_decision = _evaluate_iteration_exit(state, False, _FakeTimer(), False)
+    assert exit_decision.should_break is False
+
+    facts = _build_post_facts(state, effective_dry_run=False, skip_post=False)
+    assert facts.pending_ci is True
+    assert facts.verdict_terminal is False
+    assert facts.iteration == facts.last_label
+
+    post_decision = decide_post(facts)
+    assert post_decision.post is False
+    assert "pending" in post_decision.reason.lower()
+
+
+def test_pending_ci_verdict_helpers_and_summary() -> None:
+    from sandbox_executor.flow.review.adjudication import Adjudication
+    from sandbox_executor.flow.review.verdict import (
+        _loop_status,
+        consensus_blockers,
+        decide_returned_consensus,
+        review_summary_lines,
+    )
+
+    reviewers = [_reviewer_result(1), _reviewer_result(2), _reviewer_result(3)]
+    empty_adj = Adjudication()
+
+    assert consensus_blockers(reviewers, ConsensusVerdict.PENDING_CI, empty_adj) == []
+    assert (
+        decide_returned_consensus(reviewers, 3, mergeable=True, ci_green=None, blockers=[])
+        is ConsensusVerdict.PENDING_CI
+    )
+    assert (
+        decide_returned_consensus(reviewers, 3, mergeable=True, ci_green=None, blockers=["role objection"])
+        is ConsensusVerdict.CHANGES_REQUESTED
+    )
+    assert _loop_status(False, ConsensusVerdict.PENDING_CI, False, False, False) == "pending_ci"
+
+    lines = review_summary_lines(
+        {
+            "ensemble_verdict": str(ConsensusVerdict.PENDING_CI),
+            "reviewers": [],
+            "review_data": {"roles": [], "findings": []},
+        }
+    )
+    assert any("PENDING_CI" in line for line in lines)
+    assert not any("CHANGES_REQUESTED" in line for line in lines)

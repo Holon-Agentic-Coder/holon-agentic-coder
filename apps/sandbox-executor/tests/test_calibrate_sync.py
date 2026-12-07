@@ -279,3 +279,54 @@ def test_a_start_detached_at_the_execution_tip_is_recorded_as_the_branch_and_nev
 
     assert git(repos.host, "symbolic-ref", "--short", "HEAD") == EXEC
     assert any("nothing to restore" in line for line in ctx.logs)
+
+
+def test_restore_starting_branch_names_dirty_paths_without_truncating(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from sandbox_executor.flow.calibrate_sync import restore_starting_branch
+
+    porcelain = " M src/a.py\nA  src/b.py\n?? tmp.txt\nR  old.py -> new.py\n"
+
+    def fake_run_git(args: list[str], **_kwargs: object) -> SimpleNamespace:
+        if args == ["status", "--porcelain"]:
+            return SimpleNamespace(returncode=0, stdout=porcelain, stderr="")
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr("sandbox_executor.flow.calibrate_sync.run_git", fake_run_git)
+    ctx = FlowContext(
+        target_worktree=str(tmp_path),
+        execution_branch=EXEC,
+        starting_branch="operator-work",
+        agent="a",
+        model="m",
+    )
+    restore_starting_branch(ctx)
+
+    warnings = [line for line in ctx.logs if "uncommitted changes remain" in line]
+    assert len(warnings) == 1
+    for expected in ("src/a.py", "src/b.py", "tmp.txt", "old.py -> new.py"):
+        assert expected in warnings[0]
+
+
+def test_restore_starting_branch_emits_no_warning_on_clean_worktree(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from sandbox_executor.flow.calibrate_sync import restore_starting_branch
+
+    def fake_run_git(args: list[str], **_kwargs: object) -> SimpleNamespace:
+        if args == ["status", "--porcelain"]:
+            return SimpleNamespace(returncode=0, stdout="   \n", stderr="")
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr("sandbox_executor.flow.calibrate_sync.run_git", fake_run_git)
+    ctx = FlowContext(
+        target_worktree=str(tmp_path),
+        execution_branch=EXEC,
+        starting_branch="operator-work",
+        agent="a",
+        model="m",
+    )
+    restore_starting_branch(ctx)
+
+    assert not any("uncommitted changes remain" in line for line in ctx.logs)

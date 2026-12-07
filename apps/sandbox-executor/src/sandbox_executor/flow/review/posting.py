@@ -57,6 +57,14 @@ def is_terminal_verdict(verdict: ConsensusVerdict | None, reviewers: list[Review
     return terminal and all(result.status is ReviewerStatus.COMPLETED for result in reviewers)
 
 
+def _non_terminal_reason(facts: PostFacts) -> str:
+    if facts.halted_early:
+        return _HALTED
+    if facts.pending_ci:
+        return _PENDING_CI
+    return _FAILED_VERDICT
+
+
 # why: only a terminal state posts: a consensus approval, or the label budget exhausted with findings open.
 # why: an iteration halting on a failed verdict stays local even on the last label.
 def decide_post(facts: PostFacts) -> PostDecision:
@@ -66,12 +74,8 @@ def decide_post(facts: PostFacts) -> PostDecision:
         return PostDecision(post=False, reason="the review failed" if facts.failed else "no reviewer completed")
     if facts.consensus_reached:
         return PostDecision(post=True)
-    if facts.halted_early:
-        return PostDecision(post=False, reason=_HALTED)
-    if facts.pending_ci:
-        return PostDecision(post=False, reason=_PENDING_CI)
-    if not facts.verdict_terminal:
-        return PostDecision(post=False, reason=_FAILED_VERDICT)
+    if facts.halted_early or facts.pending_ci or not facts.verdict_terminal:
+        return PostDecision(post=False, reason=_non_terminal_reason(facts))
     if facts.iteration < facts.last_label:
         return PostDecision(post=False, reason="the loop stopped before the iteration cap; the report is kept local")
     return PostDecision(post=True)

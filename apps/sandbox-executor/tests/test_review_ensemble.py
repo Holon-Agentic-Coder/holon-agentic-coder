@@ -599,7 +599,30 @@ CONSENSUS_CASES = {
     "not mergeable": (CLEAN_THREE, 3, False, True, ConsensusVerdict.CHANGES_REQUESTED),
     "mergeability unknown": (CLEAN_THREE, 3, None, True, ConsensusVerdict.CHANGES_REQUESTED),
     "red ci": (CLEAN_THREE, 3, True, False, ConsensusVerdict.CHANGES_REQUESTED),
-    "ci unknown": (CLEAN_THREE, 3, True, None, ConsensusVerdict.CHANGES_REQUESTED),
+    "ci unknown": (CLEAN_THREE, 3, True, None, ConsensusVerdict.PENDING_CI),
+    "ci unknown with reviewer objection": (
+        [completed(1), completed(2, CHANGES), completed(3)],
+        3,
+        True,
+        None,
+        ConsensusVerdict.CHANGES_REQUESTED,
+    ),
+    "ci unknown with nit finding": (
+        [completed(1), completed(2), completed(3, ONE_NIT)],
+        3,
+        True,
+        None,
+        ConsensusVerdict.CHANGES_REQUESTED,
+    ),
+    "ci unknown and not mergeable": (CLEAN_THREE, 3, False, None, ConsensusVerdict.CHANGES_REQUESTED),
+    "ci unknown and mergeability unknown": (CLEAN_THREE, 3, None, None, ConsensusVerdict.CHANGES_REQUESTED),
+    "ci unknown with failed reviewer": (
+        [completed(1), failed(2), completed(3)],
+        3,
+        True,
+        None,
+        ConsensusVerdict.FAILED,
+    ),
 }
 
 
@@ -789,3 +812,43 @@ def test_deserialize_review_outcome_fails_closed_on_corrupt_data() -> None:
     assert reviewers == []
     assert verdict == ConsensusVerdict.FAILED
     assert "Malformed reviewer result" in (error or "")
+
+
+def test_review_outcome_roundtrip_preserves_pending_ci() -> None:
+    outcome = review_ensemble.serialize_review_outcome(CLEAN_THREE, ConsensusVerdict.PENDING_CI)
+    assert outcome["ensemble_verdict"] == "PENDING_CI"
+
+    restored_reviewers, verdict, error = review_ensemble.deserialize_review_outcome(outcome)
+    assert len(restored_reviewers) == 3
+    assert verdict is ConsensusVerdict.PENDING_CI
+    assert error is None
+
+
+def test_pending_ci_report_and_trailer_are_distinct(tmp_path: Path) -> None:
+    from sandbox_executor.review_report import (
+        build_review_consensus_report,
+        collect_review_data,
+        render_on_disk_trailer,
+    )
+
+    consensus_data = {
+        "ensemble_verdict": str(ConsensusVerdict.PENDING_CI),
+        "ensemble_size": 3,
+        "iterations": 2,
+        "mergeability": {"merge_state_status": "CLEAN"},
+        "ci_checks": {"total": 3, "passed": 2, "failed": 0, "pending": 1},
+        "agent": "claude-agent",
+        "model": "model-x",
+    }
+    body = build_review_consensus_report(str(tmp_path), "feat/pending", consensus_data, CLEAN_THREE)
+    heading = body.splitlines()[0]
+    assert "PENDING CI" in heading
+    assert "APPROVED" not in heading
+    assert "CHANGES REQUESTED" not in heading
+    assert "- **Ensemble Consensus Verdict**: `PENDING_CI`" in body
+
+    trailer_text = render_on_disk_trailer(consensus_data, collect_review_data(CLEAN_THREE), "tmp/report.md")
+    assert "VERDICT: PENDING_CI" in trailer_text
+    assert "VERDICT: APPROVED" not in trailer_text
+    assert "VERDICT: CHANGES_REQUESTED" not in trailer_text
+    assert "CI: PENDING" in trailer_text

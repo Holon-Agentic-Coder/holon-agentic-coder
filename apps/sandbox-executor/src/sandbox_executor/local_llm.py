@@ -76,17 +76,13 @@ def printable(text: str) -> str:
     return text.encode("utf-8", "backslashreplace").decode("utf-8")
 
 
-def _not_text_error(name: str) -> LocalLLMConfigError:
-    return LocalLLMConfigError(  # why: name the variable only, never the value
-        f"{name} is not valid UTF-8 text (a lone surrogate or a non-UTF-8 byte); value withheld."
-    )
-
-
 def check_text_settings(env: Mapping[str, str] | None = None) -> None:
     env = os.environ if env is None else env
     for name in TEXT_SETTINGS:
         if not is_utf8_text(env.get(name, "")):
-            raise _not_text_error(name)
+            raise LocalLLMConfigError(  # why: name the variable only, never the value
+                f"{name} is not valid UTF-8 text (a lone surrogate or a non-UTF-8 byte); value withheld."
+            )
 
 
 def normalize_agent_id(agent_id: str) -> str:
@@ -101,7 +97,9 @@ local_llm_requested = partial(env_flag, ENV_LOCAL_MODE)
 def host_local_allow_list() -> set[str]:
     raw = env_value(ENV_HOST_LOCAL_HOSTS, "")
     if not is_utf8_text(raw):
-        raise _not_text_error(ENV_HOST_LOCAL_HOSTS)
+        raise LocalLLMConfigError(  # why: name the variable only, never the value
+            f"{ENV_HOST_LOCAL_HOSTS} is not valid UTF-8 text (a lone surrogate or a non-UTF-8 byte); value withheld."
+        )
     allow = set()
     for entry in raw.split(","):
         cleaned = entry.strip().lower()
@@ -170,10 +168,6 @@ def _authority(url: str) -> tuple[str, int | None] | None:
         return None
 
 
-def _is_rewritable_authority(host: str, port: int | None, allowed: set[str]) -> bool:
-    return _is_local_host(host) or host in allowed or (port is not None and f"{host}:{port}" in allowed)
-
-
 def rewrite_authority(url: str, allow_list: Iterable[str] = ()) -> str:
     allowed = {entry.lower() for entry in allow_list}
     authority = _authority(url)
@@ -184,7 +178,7 @@ def rewrite_authority(url: str, allow_list: Iterable[str] = ()) -> str:
     host, port = authority
     if host == GATEWAY_HOST:
         return url
-    if _is_rewritable_authority(host, port, allowed):
+    if _is_local_host(host) or host in allowed or (port is not None and f"{host}:{port}" in allowed):
         netloc = GATEWAY_HOST if port is None else f"{GATEWAY_HOST}:{port}"
         try:
             parsed = urlsplit(url)
@@ -300,10 +294,6 @@ class ModelsConfig(TypedDict, total=False):
     providers: dict[str, ProviderEntry]
 
 
-def _token_count_ok(value: Any) -> bool:
-    return not isinstance(value, bool) and isinstance(value, int) and 0 < value <= MAX_TOKEN_COUNT
-
-
 def _validate_model_entry(provider_location: str, index: int, entry: Any) -> None:
     location = f"{provider_location} models[{index}]"
     if not isinstance(entry, dict):
@@ -315,7 +305,9 @@ def _validate_model_entry(provider_location: str, index: int, entry: Any) -> Non
         raise LocalLLMConfigError(f"{location} field 'id' is not valid UTF-8 text.")
     model_location = f"{provider_location} model {model_id!r}"
     for key in _MODEL_TOKEN_FIELDS:
-        if key in entry and not _token_count_ok(entry[key]):
+        if key in entry and (
+            isinstance((value := entry[key]), bool) or not isinstance(value, int) or not 0 < value <= MAX_TOKEN_COUNT
+        ):
             raise LocalLLMConfigError(
                 f"{model_location} field {key!r} must be a positive integer of at most {MAX_TOKEN_COUNT}."
             )

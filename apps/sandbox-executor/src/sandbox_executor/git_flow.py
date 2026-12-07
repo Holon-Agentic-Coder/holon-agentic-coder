@@ -128,7 +128,7 @@ def prune_worktrees(target_worktree: str) -> None:
 
 
 def derive_worktree_layout(base_target_worktree: str, slug: str) -> tuple[str, str]:
-    clean_slug = _clean_slug(slug) or "flow"
+    clean_slug = re.sub(r"[^a-zA-Z0-9_\-]+", "-", slug.strip()).strip("-") or "flow"
     branch_name = f"flow-{clean_slug}"
 
     resolved_base = Path(base_target_worktree).resolve()
@@ -350,10 +350,6 @@ def find_worktree_for_branch(worktree: str, branch: str) -> str | None:
     return None
 
 
-def _clean_slug(text: str) -> str:
-    return re.sub(r"[^a-zA-Z0-9_\-]+", "-", text.strip()).strip("-")
-
-
 def ensure_pr_worktree(worktree: str, pr_number: int, head_branch: str) -> str:
     toplevel = _worktree_toplevel(worktree)
     prune_worktrees(toplevel)
@@ -361,7 +357,8 @@ def ensure_pr_worktree(worktree: str, pr_number: int, head_branch: str) -> str:
     if existing:
         logger.info("Reused worktree '%s' for PR #%s (%s)", existing, pr_number, head_branch)
         return existing
-    path = os.path.join(os.path.dirname(toplevel), f"pr{pr_number}-{_clean_slug(head_branch) or 'head'}")
+    slug = re.sub(r"[^a-zA-Z0-9_\-]+", "-", head_branch.strip()).strip("-") or "head"
+    path = os.path.join(os.path.dirname(toplevel), f"pr{pr_number}-{slug}")
     if os.path.exists(path):
         raise RuntimeError(
             f"PR worktree path '{path}' exists but does not have '{head_branch}' checked out; check the branch out "
@@ -447,10 +444,6 @@ def _read_pointer(path: str, prefix: str = "") -> str | None:
         return None
     target = content[len(prefix) :].strip()
     return os.path.normpath(os.path.join(os.path.dirname(path), target)) if target else None
-
-
-def _within(path: str, root: str) -> bool:
-    return path == root or path.startswith(root + os.sep)
 
 
 def _acl_user_write(path: str, uid: int) -> bool | None:
@@ -548,7 +541,8 @@ def sandbox_worktree_mounts(target_worktree: str | None, mountpoint: str, role: 
         if not os.path.exists(host_path):  # why: an empty stand-in for a missing entry is not inert
             continue
         rel = os.path.relpath(host_path, toplevel)
-        container_path = os.path.join(mountpoint, rel) if _within(host_path, toplevel) else host_path
+        in_toplevel = host_path == toplevel or host_path.startswith(toplevel + os.sep)
+        container_path = os.path.join(mountpoint, rel) if in_toplevel else host_path
         args += ["-v", f"{host_path}:{container_path}:ro"]
     return args
 

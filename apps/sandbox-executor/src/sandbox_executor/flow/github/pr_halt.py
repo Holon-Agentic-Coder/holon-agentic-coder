@@ -1,0 +1,252 @@
+from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import Any
+
+from sandbox_executor.flow.context import FlowContext, FlowStage, StageStatus
+from sandbox_executor.flow.github.adapter import (
+    GitHubAdapter,
+    parse_gh_json,
+    pr_lifecycle_view,
+    pr_mark_draft,
+    pr_post_comment,
+)
+from sandbox_executor.flow.review.proxy_env import review_proxy_env
+from sandbox_executor.flow.review_restart import approval_stands
+from sandbox_executor.redaction import redact_agent_secrets
+
+_PIPELINE_STAGE_ORDER = (
+    FlowStage.INTENT,
+    FlowStage.PLAN,
+    FlowStage.EXECUTE,
+    FlowStage.REVIEW,
+    FlowStage.CALIBRATE,
+)
+_MAX_COMMENT_CHARS = 4000
+
+
+@dataclass(frozen=True)
+class _PrHoldRequest:
+    target: str
+    comment_body: str
+    marker: str
+
+
+def on_hold_marker(cause_key: str) -> str:
+    return f"<!-- holon-pr-on-hold:{cause_key} -->"
+
+
+def superseded_marker(replacement_pr: int) -> str:
+    return f"<!-- holon-pr-superseded-by:#{replacement_pr} -->"
+
+
+def _positive_pr_number(value: Any) -> int | None:
+    if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+        return value
+    return None
+
+
+def _comment_has_marker(comments: Any, marker: str) -> bool:
+    if not isinstance(comments, list):
+        return False
+    return any(isinstance(item, dict) and marker in str(item.get("body") or "") for item in comments)
+
+
+def is_flow_approved(context: FlowContext) -> bool:
+    if not context.stage_results:
+        return False
+    if any(result.status == StageStatus.FAILED for result in context.stage_results.values()):
+        return False
+    review = context.stage_results.get(FlowStage.REVIEW.value)
+    if review is None or not approval_stands(context, review):
+        return False
+    calibrate = context.stage_results.get(FlowStage.CALIBRATE.value)
+    return calibrate is None or calibrate.status != StageStatus.FAILED
+
+
+def _halt_cause(context: FlowContext) -> tuple[str, str]:
+    for stage in _PIPELINE_STAGE_ORDER:
+        result = context.stage_results.get(stage.value)
+        if result is not None and result.status == StageStatus.FAILED:
+            detail = redact_agent_secrets(str(result.error or f"stage '{stage.value}' failed")).strip()
+            return f"{stage.value}-failed", f"Stage `{stage.value}` failed: {detail}"
+    review = context.stage_results.get(FlowStage.REVIEW.value)
+    if review is not None and not approval_stands(context, review):
+        detail = redact_agent_secrets(str(review.error or f"review status '{review.status.value}'")).strip()
+        return f"review-{review.status.value}", f"Stage `review` did not approve ({review.status.value}): {detail}"
+    return "flow-halted", "Flow halted before approval."
+
+
+def _render_on_hold_comment(cause_key: str, description: str) -> str:
+    body = (
+        "**On Hold (Holon Flow Halted)**\n\n"
+        "This PR was reverted to draft because `holon flow` halted before approval.\n\n"
+        f"- **Cause:** {redact_agent_secrets(description)}"
+    )
+    if len(body) > _MAX_COMMENT_CHARS:
+        body = f"{body[: _MAX_COMMENT_CHARS - 3]}..."
+    return f"{body}\n\n{on_hold_marker(cause_key)}"
+
+
+def _render_superseded_comment(replacement_pr: int) -> str:
+    body = (
+        "**On Hold (Superseded PR)**\n\n"
+        f"This PR is superseded by replacement PR #{replacement_pr} and has been marked as draft."
+    )
+    return f"{body}\n\n{superseded_marker(replacement_pr)}"
+
+
+def _resolve_pr_target(context: FlowContext) -> str | None:
+    review = context.stage_results.get(FlowStage.REVIEW.value)
+    if review is not None and isinstance(review.payload, dict):
+        pr_info = review.payload.get("pr")
+        if isinstance(pr_info, dict):
+            pr_number = _positive_pr_number(pr_info.get("pr_number"))
+            if pr_number is not None:
+                return str(pr_number)
+    branch = str(context.execution_branch or "").strip()
+    return branch or None
+
+
+def _apply_draft_state(
+    adapter: GitHubAdapter,
+    pr_ref: str,
+    is_draft: bool,
+    log: Callable[[str], None],
+) -> tuple[bool, bool, str | None]:
+    if is_draft:
+        return True, False, None
+    res = pr_mark_draft(adapter, pr_ref)
+    if res.ok:
+        return False, True, None
+    err = redact_agent_secrets(res.error or res.output or "gh pr ready --undo failed")
+    log(f"WARNING: Failed to revert PR {pr_ref} to draft: {err}")
+    return False, False, err
+
+
+def _apply_comment_state(
+    adapter: GitHubAdapter,
+    pr_ref: str,
+    comments: Any,
+    request: _PrHoldRequest,
+    log: Callable[[str], None],
+) -> tuple[bool, bool, str | None]:
+    if _comment_has_marker(comments, request.marker):
+        return True, False, None
+    res = pr_post_comment(adapter, pr_ref, request.comment_body)
+    if res.ok:
+        return False, True, None
+    err = redact_agent_secrets(res.error or res.output or "gh pr comment failed")
+    log(f"WARNING: Failed to post on-hold comment on PR {pr_ref}: {err}")
+    return False, False, err
+
+
+def _ensure_draft_and_comment(
+    adapter: GitHubAdapter,
+    request: _PrHoldRequest,
+    log: Callable[[str], None],
+) -> dict[str, Any]:
+    try:
+        if not adapter.available:
+            return {"target": request.target, "ok": False, "skipped": True, "reason": "gh_unavailable"}
+        view = pr_lifecycle_view(adapter, request.target)
+        if not view.ok:
+            err = redact_agent_secrets(view.error or view.output or "gh pr view failed")
+            log(f"WARNING: Failed to inspect PR {request.target} for draft/on-hold transition: {err}")
+            return {"target": request.target, "ok": False, "skipped": False, "error": err}
+        data = parse_gh_json(view.stdout)
+        if not isinstance(data, dict):
+            err = "invalid gh pr view JSON"
+            log(f"WARNING: Failed to inspect PR {request.target} for draft/on-hold transition: {err}")
+            return {"target": request.target, "ok": False, "skipped": False, "error": err}
+        if str(data.get("state") or "").upper() != "OPEN":
+            return {"target": request.target, "ok": True, "skipped": True, "reason": "not_open"}
+        pr_ref = str(data.get("number") or request.target)
+        already_draft, marked_draft, draft_err = _apply_draft_state(adapter, pr_ref, bool(data.get("isDraft")), log)
+        already_commented, commented, comment_err = _apply_comment_state(
+            adapter, pr_ref, data.get("comments"), request, log
+        )
+        return {
+            "target": pr_ref,
+            "ok": draft_err is None and comment_err is None,
+            "skipped": False,
+            "already_draft": already_draft,
+            "marked_draft": marked_draft,
+            "already_commented": already_commented,
+            "commented": commented,
+            "draft_error": draft_err,
+            "comment_error": comment_err,
+        }
+    except (OSError, RuntimeError, ValueError, TypeError, LookupError, AttributeError) as exc:
+        err = redact_agent_secrets(str(exc))
+        log(f"WARNING: Unexpected error updating PR {request.target} on hold: {err}")
+        return {"target": request.target, "ok": False, "skipped": False, "error": err}
+
+
+def _dedup_superseded_targets(raw_targets: list[int], replacement_pr: int) -> list[int]:
+    seen: set[int] = set()
+    targets: list[int] = []
+    for item in raw_targets:
+        number = _positive_pr_number(item)
+        if number is None or number == replacement_pr or number in seen:
+            continue
+        seen.add(number)
+        targets.append(number)
+    return targets
+
+
+def hold_halted_pr(context: FlowContext, *, github: GitHubAdapter | None = None) -> dict[str, Any]:
+    if getattr(context, "dry_run", False):
+        return {"ok": True, "skipped": True, "reason": "dry_run"}
+    if getattr(context, "skip_push", False):
+        return {"ok": True, "skipped": True, "reason": "skip_push"}
+    if is_flow_approved(context):
+        return {"ok": True, "skipped": True, "reason": "approved"}
+    target = _resolve_pr_target(context)
+    if not target:
+        return {"ok": True, "skipped": True, "reason": "no_pr_target"}
+    try:
+        adapter = github or GitHubAdapter(context.target_worktree, review_proxy_env(context))
+        cause_key, description = _halt_cause(context)
+        request = _PrHoldRequest(
+            target=target,
+            comment_body=_render_on_hold_comment(cause_key, description),
+            marker=on_hold_marker(cause_key),
+        )
+        return _ensure_draft_and_comment(adapter, request, context.log)
+    except (OSError, RuntimeError, ValueError, TypeError, LookupError, AttributeError) as exc:
+        err = redact_agent_secrets(str(exc))
+        context.log(f"WARNING: Failed to put halted PR {target} on hold: {err}")
+        return {"target": target, "ok": False, "skipped": False, "error": err}
+
+
+def hold_superseded_prs(
+    context: FlowContext,
+    pr_res: Any,
+    *,
+    github: GitHubAdapter | None = None,
+) -> list[dict[str, Any]]:
+    superseded = getattr(context, "superseded_pull_requests", None)
+    if getattr(context, "dry_run", False) or getattr(context, "skip_push", False) or not superseded:
+        return []
+    if not isinstance(pr_res, dict) or not pr_res.get("success"):
+        return []
+    replacement_pr = _positive_pr_number(pr_res.get("pr_number"))
+    if replacement_pr is None:
+        return []
+    targets = _dedup_superseded_targets(superseded, replacement_pr)
+    if not targets:
+        return []
+    try:
+        adapter = github or GitHubAdapter(context.target_worktree, review_proxy_env(context))
+        comment_body = _render_superseded_comment(replacement_pr)
+        marker = superseded_marker(replacement_pr)
+        return [
+            _ensure_draft_and_comment(adapter, _PrHoldRequest(str(pr_num), comment_body, marker), context.log)
+            for pr_num in targets
+        ]
+    except (OSError, RuntimeError, ValueError, TypeError, LookupError, AttributeError) as exc:
+        err = redact_agent_secrets(str(exc))
+        context.log(f"WARNING: Failed to put superseded PRs on hold: {err}")
+        return [{"ok": False, "skipped": False, "error": err}]

@@ -65,15 +65,12 @@ def check_attempt(worktree: str, paths: list[str], before: MergeSnapshot) -> Att
     if tampered:
         return AttemptCheck(tampered=True, reason=tampered)
     in_set = set(paths)
-    outside = list(
-        dict.fromkeys(p for p in git_out(worktree, "diff", "--name-only", "-z").split("\0") if p and p not in in_set)
-    )
+    diff_paths = dict.fromkeys(filter(None, git_out(worktree, "diff", "--name-only", "-z").split("\0")))
+    outside = [p for p in diff_paths if p not in in_set]
     # why: the resolver may repair tests whose setup the merge invalidated.
     test_edits = tuple(p for p in outside if _is_test_path(p))
     out_of_set = tuple(p for p in outside if not _is_test_path(p))
-    untracked = dict.fromkeys(
-        p for p in git_out(worktree, "ls-files", "-o", "--exclude-standard", "-z").split("\0") if p
-    )
+    untracked = dict.fromkeys(filter(None, git_out(worktree, "ls-files", "-o", "--exclude-standard", "-z").split("\0")))
     new = tuple(p for p in untracked if p not in before.untracked and not p.startswith(f"{ARTEFACT_DIR}/"))
     markers = tuple(p for p in (*paths, *test_edits) if has_conflict_markers(Path(worktree) / p))
     reasons = [

@@ -8,7 +8,7 @@ from typing import Any
 import pytest
 from sandbox_executor.flow.context import FlowContext, FlowStage, StageResult, StageStatus
 from sandbox_executor.flow.review import loop as review_loop
-from sandbox_executor.flow.review import loop_iteration
+from sandbox_executor.flow.review import loop_iteration, sync_points
 from sandbox_executor.flow.stages import review as review_stage
 from sandbox_executor.flow.stages.review_outcome import ReviewOutcomeContext, build_review_stage_outcome
 from sandbox_executor.review_target import DiffVerdict, ReviewTarget
@@ -225,8 +225,14 @@ def test_open_pr_with_missing_branch_stays_hard_refusal(
 
 def test_closed_pr_without_merge_commit_stays_hard_refusal(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     ctx = _make_context(tmp_path)
+
+    def _cli(args: list[str], _cwd: str) -> subprocess.CompletedProcess[str]:
+        payload = {"number": 16, "state": "CLOSED", "mergedAt": None, "mergeCommit": None}
+        return subprocess.CompletedProcess(args, 0, stdout=json.dumps(payload), stderr="")
+
     github = FakeGitHub(
-        standing_view={"number": 16, "state": "CLOSED", "mergeable": "UNKNOWN", "mergeStateStatus": "UNKNOWN"}
+        standing_view={"number": 16, "state": "CLOSED", "mergeable": "UNKNOWN", "mergeStateStatus": "UNKNOWN"},
+        cli=_cli,
     )
     monkeypatch.setattr(
         loop_iteration,
@@ -285,12 +291,15 @@ def test_iteration_entry_merged_pr_short_circuits_before_ensemble(
         lambda *_a, **_kw: (DiffVerdict.VERIFIED, "1 file changed"),
     )
     monkeypatch.setattr(loop_iteration, "_resolve_reviewed_target", lambda *_a, **_kw: (target, None))
-    monkeypatch.setattr(loop_iteration, "_commit_pending_ledger_rows", lambda *_a, **_kw: None)
-    monkeypatch.setattr(
-        loop_iteration,
-        "sync_iteration_mergeability",
-        lambda _ctx, resolved, _base, _it, probe: (resolved, probe(), False, None),
-    )
+
+    def _forbid_commit(*_a: Any, **_kw: Any) -> Any:
+        raise AssertionError("_commit_pending_ledger_rows must not be called for a merged PR")
+
+    def _forbid_sync(*_a: Any, **_kw: Any) -> Any:
+        raise AssertionError("target sync must not be called for a merged PR")
+
+    monkeypatch.setattr(loop_iteration, "_commit_pending_ledger_rows", _forbid_commit)
+    monkeypatch.setattr(sync_points, "sync_before_review_iteration", _forbid_sync)
 
     res = review_loop.run_review_loop(
         ctx,
@@ -303,6 +312,108 @@ def test_iteration_entry_merged_pr_short_circuits_before_ensemble(
 
     _assert_clean_merged(res, github, pr_number=55)
     assert res["total_iterations"] == 0
+    assert res["consensus"]["passes"] == 0
+
+
+def test_sync_and_review_iteration_skips_target_sync_when_pr_merged(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ctx = _make_context(tmp_path)
+    github = FakeGitHub(
+        standing_view={"number": 56, "state": "MERGED", "mergeable": "UNKNOWN", "mergeStateStatus": "UNKNOWN"}
+    )
+    target = _make_target()
+    monkeypatch.setattr(
+        loop_iteration,
+        "classify_review_diff",
+        lambda *_a, **_kw: (DiffVerdict.VERIFIED, "1 file changed"),
+    )
+    monkeypatch.setattr(loop_iteration, "_resolve_reviewed_target", lambda *_a, **_kw: (target, None))
+    probes = iter(
+        [
+            {
+                "mergeable": "MERGEABLE",
+                "merge_state_status": "CLEAN",
+                "is_dirty": False,
+                "pr_number": 56,
+                "pr_state": "OPEN",
+            },
+            {
+                "mergeable": "UNKNOWN",
+                "merge_state_status": "UNKNOWN",
+                "is_dirty": False,
+                "pr_number": 56,
+                "pr_state": "MERGED",
+            },
+        ]
+    )
+    monkeypatch.setattr(loop_iteration, "check_pr_mergeability", lambda *_a, **_kw: next(probes))
+    monkeypatch.setattr(
+        loop_iteration,
+        "_commit_pending_ledger_rows",
+        lambda *_a, **_kw: type("C", (), {"parent": target.head_sha, "sha": "fedcba987654"})(),
+    )
+
+    def _forbid_sync(*_a: Any, **_kw: Any) -> Any:
+        raise AssertionError("sync_before_review_iteration must not be called for a merged PR")
+
+    monkeypatch.setattr(sync_points, "sync_before_review_iteration", _forbid_sync)
+
+    res = review_loop.run_review_loop(
+        ctx,
+        target=BRANCH,
+        max_iterations=3,
+        auto_pr=False,
+        github=github,
+        run_ensemble_fn=_forbid_ensemble,
+    )
+
+    _assert_clean_merged(res, github, pr_number=56)
+    assert res["total_iterations"] == 0
+    assert res["consensus"]["passes"] == 0
+
+
+def test_merged_pr_with_carried_findings_skips_carried_pre_pass(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ctx = _make_context(tmp_path, iterations_done=1, max_iterations=5)
+    ctx.carried_review_findings = [
+        {
+            "id": "FIND-001",
+            "severity": "important",
+            "path": "app.py",
+            "line": 12,
+            "summary": "stale finding from prior run",
+            "recommendation": "fix it",
+        }
+    ]
+    github = FakeGitHub(
+        standing_view={"number": 73, "state": "MERGED", "mergeable": "UNKNOWN", "mergeStateStatus": "UNKNOWN"}
+    )
+    target = _make_target()
+    monkeypatch.setattr(
+        loop_iteration,
+        "classify_review_diff",
+        lambda *_a, **_kw: (DiffVerdict.VERIFIED, "1 file changed"),
+    )
+    monkeypatch.setattr(loop_iteration, "_resolve_reviewed_target", lambda *_a, **_kw: (target, None))
+
+    def _forbid_resolver(*_a: Any, **_kw: Any) -> Any:
+        raise AssertionError("carried-finding resolver must not be called for a merged PR")
+
+    res = review_loop.run_review_loop(
+        ctx,
+        target=BRANCH,
+        max_iterations=3,
+        first_iteration=2,
+        auto_pr=False,
+        github=github,
+        run_ensemble_fn=_forbid_ensemble,
+        run_resolver_fn=_forbid_resolver,
+    )
+
+    _assert_clean_merged(res, github, pr_number=73)
+    assert res["total_iterations"] == 1
     assert res["consensus"]["passes"] == 0
 
 

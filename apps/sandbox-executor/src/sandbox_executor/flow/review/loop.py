@@ -109,7 +109,10 @@ def _merged_pr_result(
 def _merged_pr_after_prepare(
     rt: _LoopRuntime, state: _ReviewLoopState, refused: dict[str, Any] | None
 ) -> dict[str, Any] | None:
-    if rt.effective_dry_run or (refused is None and state.pr_refusal_error is None and not state.infra_error):
+    needs_probe = (
+        refused is not None or state.pr_refusal_error is not None or bool(state.infra_error) or bool(state.carried_rows)
+    )
+    if rt.effective_dry_run or not needs_probe:
         return None
     is_merged, pr_number = _probe_merged_pr(rt.github, rt.review_target)
     if not is_merged:

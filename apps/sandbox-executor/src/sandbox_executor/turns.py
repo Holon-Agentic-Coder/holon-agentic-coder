@@ -13,7 +13,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from typing import Any
 
-from sandbox_executor.agy_stream_output import decode_agy_output, stderr_with_agy_error
+from sandbox_executor.agy_stream_output import DecodedAgyOutput, decode_agy_output, stderr_with_agy_error
 from sandbox_executor.artefacts import ArtefactReport, ArtefactSpec, build_reprompt, validate_artefact
 from sandbox_executor.budgets import DEFAULT_TURN_SECONDS, BudgetBreach, Clock, Sleeper, StageTimer, TurnBudgets
 from sandbox_executor.claude_json_output import decode_claude_json_output
@@ -698,15 +698,17 @@ def _drain_readers(proc: Any, readers: list[_StreamReader], config: TurnConfig) 
     return readers[0].text(), readers[1].text()
 
 
-def _decoded_turn_output(raw_stdout: str, raw_stderr: str) -> tuple[str, str, str | None, TokenUsage | None]:
+def _decoded_turn_output(
+    raw_stdout: str, raw_stderr: str
+) -> tuple[str, str, str | None, TokenUsage | None, ToolCallStats | None]:
     claude = decode_claude_json_output(raw_stdout)
     decoded = claude if claude is not None else decode_agy_output(raw_stdout)
-    stdout = decoded.text
-    stderr = stderr_with_agy_error(raw_stderr, decoded.error)
-    result_stop_reason = claude.stop_reason if claude is not None else None
-    stop_reason = result_stop_reason or parse_stop_reason(stdout, stderr)
+    stdout, stderr = decoded.text, stderr_with_agy_error(raw_stderr, decoded.error)
+    stop_reason = (claude.stop_reason if claude is not None else None) or parse_stop_reason(stdout, stderr)
     token_usage = decoded.usage if decoded.usage is not None else parse_token_usage(stdout, stderr)
-    return stdout, stderr, stop_reason, token_usage
+    decoded_stats = decoded.tool_call_stats if isinstance(decoded, DecodedAgyOutput) else None
+    stats = decoded_stats or parse_tool_call_stats(raw_stdout, stderr) or parse_tool_call_stats(stdout, stderr)
+    return stdout, stderr, stop_reason, token_usage, stats
 
 
 def run_turn(
@@ -732,11 +734,9 @@ def run_turn(
     breach = _supervise_process(proc, readers, cfg, state)
     # why: observed before the pipe-holder path below may stop the leftovers.
     background_commands = _report_background_commands(cfg.child_lister, proc.pid) if breach is None else ()
-    raw_stdout, raw_stderr = _drain_readers(proc, readers, cfg)
-    stdout, stderr, stop_reason, token_usage = _decoded_turn_output(raw_stdout, raw_stderr)
-    returncode = proc.returncode if proc.returncode is not None else -1
+    stdout, stderr, stop_reason, token_usage, stats = _decoded_turn_output(*_drain_readers(proc, readers, cfg))
     return TurnResult(
-        returncode=returncode,
+        returncode=proc.returncode if proc.returncode is not None else -1,
         stdout=stdout,
         stderr=stderr,
         breach=breach,
@@ -744,7 +744,7 @@ def run_turn(
         stop_reason=stop_reason,
         background_commands=background_commands,
         token_usage=token_usage,
-        tool_call_stats=parse_tool_call_stats(raw_stdout, stderr),
+        tool_call_stats=stats,
     )
 
 

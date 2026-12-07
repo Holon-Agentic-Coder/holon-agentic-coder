@@ -150,12 +150,19 @@ def _tool_call_stats_from_mapping(mapping: Mapping[str, Any]) -> ToolCallStats |
     return ToolCallStats(*vals) if any(v is not None for v in vals) else None
 
 
-def tool_call_stats_from_mapping(mapping: Mapping[str, Any]) -> ToolCallStats | None:
+def _direct_or_container_tool_call_stats(mapping: Mapping[str, Any]) -> ToolCallStats | None:
     for key in _TOOL_CALL_CONTAINER_KEYS:
         nested = mapping.get(key)
         if isinstance(nested, Mapping) and (stats := _tool_call_stats_from_mapping(nested)) is not None:
             return stats
     return _tool_call_stats_from_mapping(mapping)
+
+
+def tool_call_stats_from_mapping(mapping: Mapping[str, Any]) -> ToolCallStats | None:
+    if (stats := _direct_or_container_tool_call_stats(mapping)) is not None:
+        return stats
+    result = mapping.get("result")
+    return _direct_or_container_tool_call_stats(result) if isinstance(result, Mapping) else None
 
 
 def _load_json_mapping(raw: str) -> Mapping[str, Any] | None:
@@ -253,11 +260,21 @@ def _message_content_blocks(payload: Mapping[str, Any]) -> list[Mapping[str, Any
     return [block for block in content if isinstance(block, Mapping)]
 
 
-def _claude_event_delta(payload: Mapping[str, Any]) -> tuple[int, int]:
+def _count_claude_tool_call(block: Mapping[str, Any], seen_ids: set[str]) -> int:
+    if block.get("type") not in _CLAUDE_TOOL_CALL_TYPES:
+        return 0
+    call_id = block.get("id")
+    if isinstance(call_id, str) and call_id:
+        if call_id in seen_ids:
+            return 0
+        seen_ids.add(call_id)
+    return 1
+
+
+def _claude_event_delta(payload: Mapping[str, Any], seen_ids: set[str]) -> tuple[int, int]:
     event_type = payload.get("type")
     if event_type == "assistant":
-        calls = sum(1 for block in _message_content_blocks(payload) if block.get("type") in _CLAUDE_TOOL_CALL_TYPES)
-        return (calls, 0)
+        return (sum(_count_claude_tool_call(block, seen_ids) for block in _message_content_blocks(payload)), 0)
     if event_type == "user":
         failures = sum(
             1
@@ -267,9 +284,9 @@ def _claude_event_delta(payload: Mapping[str, Any]) -> tuple[int, int]:
         return (0, failures)
     if event_type == "content_block_start":
         block = payload.get("content_block")
-        return (1, 0) if isinstance(block, Mapping) and block.get("type") in _CLAUDE_TOOL_CALL_TYPES else (0, 0)
+        return (_count_claude_tool_call(block, seen_ids), 0) if isinstance(block, Mapping) else (0, 0)
     if event_type in _CLAUDE_TOOL_CALL_TYPES:
-        return (1, 0)
+        return (_count_claude_tool_call(payload, seen_ids), 0)
     if event_type in _CLAUDE_TOOL_RESULT_TYPES:
         return (0, 1 if payload.get("is_error") is True else 0)
     return (0, 0)
@@ -286,6 +303,7 @@ def _codex_event_delta(payload: Mapping[str, Any]) -> tuple[int, int]:
 
 def _parse_stream_tool_call_stats(texts: tuple[str, ...]) -> ToolCallStats | None:
     agy_steps: list[Mapping[str, Any]] = []
+    claude_seen_ids: set[str] = set()
     calls = 0
     failures = 0
     for text in texts:
@@ -296,7 +314,7 @@ def _parse_stream_tool_call_stats(texts: tuple[str, ...]) -> ToolCallStats | Non
             if payload.get("event") == "step_update" and isinstance(step := payload.get("step_update"), Mapping):
                 agy_steps.append(step)
                 continue
-            claude_calls, claude_failures = _claude_event_delta(payload)
+            claude_calls, claude_failures = _claude_event_delta(payload, claude_seen_ids)
             codex_calls, codex_failures = _codex_event_delta(payload)
             calls += claude_calls + codex_calls
             failures += claude_failures + codex_failures

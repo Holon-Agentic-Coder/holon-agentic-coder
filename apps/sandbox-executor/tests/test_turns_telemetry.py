@@ -680,3 +680,52 @@ class TestStreamJsonToolCallStats:
         assert parse_tool_call_stats(stream, "tool_call_count=7 tool_call_failure_count=0\n") == ToolCallStats(
             tool_call_count=7, tool_call_failure_count=0
         )
+
+    def test_parse_and_run_turn_prefer_explicit_agy_result_tool_call_stats(self) -> None:
+        stream = (
+            '{"event":"init","init":{"conversation_id":"c-3"}}\n'
+            '{"event":"step_update","step_update":{"step_index":0,"state":"DONE","step_type":"tool_call"}}\n'
+            '{"event":"result","result":{"conversation_id":"c-3","status":"SUCCESS","response":"Done\\n",'
+            '"usage":{"input_tokens":10,"output_tokens":5},"tool_call_count":9,"tool_call_failure_count":2}}\n'
+        )
+        assert parse_tool_call_stats(stream) == ToolCallStats(tool_call_count=9, tool_call_failure_count=2)
+        result = _run_turn_with_output(stream.encode())
+        assert result.stdout == "Done\n"
+        assert result.tool_call_stats == ToolCallStats(tool_call_count=9, tool_call_failure_count=2)
+
+        nested_stream = (
+            '{"event":"step_update","step_update":{"step_index":0,"state":"DONE","step_type":"tool_call"}}\n'
+            '{"event":"result","result":{"status":"SUCCESS","response":"OK\\n","usage":{},'
+            '"tool_call_stats":{"tool_call_count":4,"tool_call_failure_count":1}}}\n'
+        )
+        assert parse_tool_call_stats(nested_stream) == ToolCallStats(tool_call_count=4, tool_call_failure_count=1)
+
+    def test_run_turn_falls_back_to_decoded_stdout_kv_stats_for_json_envelopes(self) -> None:
+        claude_envelope = (
+            b'{"type":"result","subtype":"success","is_error":false,'
+            b'"result":"done\\ntool_call_count=5 tool_call_failure_count=1\\n","usage":{"input_tokens":2}}\n'
+        )
+        claude_result = _run_turn_with_output(claude_envelope)
+        assert claude_result.stdout == "done\ntool_call_count=5 tool_call_failure_count=1\n"
+        assert claude_result.tool_call_stats == ToolCallStats(tool_call_count=5, tool_call_failure_count=1)
+
+        agy_envelope = (
+            b'{"event":"result","result":{"status":"SUCCESS",'
+            b'"response":"summary tool_call_count=3 tool_call_failure_count=0\\n","usage":{"input_tokens":4}}}\n'
+        )
+        agy_result = _run_turn_with_output(agy_envelope)
+        assert agy_result.stdout == "summary tool_call_count=3 tool_call_failure_count=0\n"
+        assert agy_result.tool_call_stats == ToolCallStats(tool_call_count=3, tool_call_failure_count=0)
+
+    def test_parse_claude_stream_json_deduplicates_tool_use_by_id(self) -> None:
+        stream = (
+            '{"type":"content_block_start","content_block":{"type":"tool_use","id":"t1","name":"Bash"}}\n'
+            '{"type":"assistant","message":{"content":['
+            '{"type":"tool_use","id":"t1","name":"Bash"},'
+            '{"type":"mcp_tool_use","id":"t2","name":"read"}'
+            "]}}\n"
+            '{"type":"tool_use","id":"t1","name":"Bash"}\n'
+            '{"type":"content_block_start","content_block":{"type":"server_tool_use","name":"search"}}\n'
+            '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t2","is_error":true}]}}\n'
+        )
+        assert parse_tool_call_stats(stream) == ToolCallStats(tool_call_count=3, tool_call_failure_count=1)

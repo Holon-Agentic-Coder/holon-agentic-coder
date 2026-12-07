@@ -26,6 +26,12 @@ AMBIGUOUS_PLAN_BRANCHES_HINT = (
     "resume with `--from-stage plan`: Stage 2 then adopts the newest complete plan branch, "
     "or delete the branches that should not be used"
 )
+_DOWNSTREAM_PLAN_STAGES = (FlowStage.EXECUTE, FlowStage.REVIEW, FlowStage.CALIBRATE)
+
+
+def clear_downstream_stage_results(context: FlowContext) -> None:
+    for stage in _DOWNSTREAM_PLAN_STAGES:
+        context.stage_results.pop(stage.value, None)
 
 
 def _plan_timestamp(branch: str) -> int:

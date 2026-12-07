@@ -120,10 +120,6 @@ class _CarriedPrePassResult:
     blocked_on: dict[str, Any] | None
 
 
-def _is_clean_tree_resolver_error(error: str | None) -> bool:
-    return bool(error and "nothing to commit" in error.lower())
-
-
 def _all_ci_findings(carried: Sequence[FindingRow]) -> bool:
     return bool(carried) and all(row.id.startswith("FIND-CI-") for row in carried)
 
@@ -163,10 +159,6 @@ def _active_blocked_on(context: FlowContext, head_sha: str) -> dict[str, Any] | 
     return None
 
 
-def _clear_blocked_on(context: FlowContext) -> None:
-    context.review_state.pop(_BLOCKED_ON_KEY, None)
-
-
 def _set_blocked_on(context: FlowContext, head_sha: str, carried: Sequence[FindingRow], reason: str) -> dict[str, Any]:
     record = {
         "head_sha": head_sha,
@@ -198,7 +190,7 @@ def _handle_clean_tree_outcome(
 ) -> _CarriedPrePassResult:
     cleared, updated_head_sha, head_changed = _clear_stale_ci_finding(run, carried, deps)
     if cleared:
-        _clear_blocked_on(run.context)
+        run.context.review_state.pop(_BLOCKED_ON_KEY, None)
         label = _format_ci_finding_label([row.id for row in carried])
         run.context.log(
             f"[Review Loop] Cleared stale CI carried {label} after clean-tree resolver pass "
@@ -220,7 +212,7 @@ def resolve_carried_first(
     resolver_input = ResolverInput(findings=list(carried), action_ids=dict(action_ids))
     outcome = _invoke_resolver_pass(run.context, run.target, run.iteration, resolver_input, run.run_resolver_fn)
     if outcome.error:
-        if not _is_clean_tree_resolver_error(outcome.error):
+        if "nothing to commit" not in outcome.error.lower():
             run.context.log(
                 f"[Review Loop] Carried-finding resolver pass failed, no review iteration starts: {outcome.error}"
             )
@@ -247,7 +239,7 @@ def _clear_stale_ci_result(
     outcome: ResolverOutcome | None = None,
     pending: tuple[FindingDisposition, ...] = (),
 ) -> _CarriedPrePassResult:
-    _clear_blocked_on(run.context)
+    run.context.review_state.pop(_BLOCKED_ON_KEY, None)
     updated_sha, head_changed = _resolved_head(outcome, run.target.head_sha)
     finding_ids = [row.id for row in carried]
     cleared_ids = set(finding_ids)
@@ -303,10 +295,10 @@ def _run_pre_iteration_carried_pass(
         if _all_ci_findings(remaining) and deps.probe_ci is not None and _ci_status_is_green(deps.probe_ci()):
             return _clear_stale_ci_result(run, remaining, "after resolver pass", outcome, pending)
         pending = _stamp_clean_tree_applied(run, outcome, pending, deps)
-        _clear_blocked_on(run.context)
+        run.context.review_state.pop(_BLOCKED_ON_KEY, None)
         updated_sha, head_changed = _resolved_head(outcome, run.target.head_sha)
         return _CarriedPrePassResult(outcome, remaining, pending, updated_sha, head_changed, None, None)
-    if _is_clean_tree_resolver_error(outcome.error):
+    if outcome.error and "nothing to commit" in outcome.error.lower():
         return _handle_clean_tree_outcome(carried, run, outcome, deps)
     if deps.record_rejected is not None:
         deps.record_rejected(run.iteration, outcome)
@@ -318,7 +310,7 @@ def _clear_stale_ci_in_loop(context: FlowContext, state: Any, ci_finding: bool) 
         return False
     finding_ids = [row.id for row in state.carried_rows]
     cleared_ids = set(finding_ids)
-    _clear_blocked_on(context)
+    context.review_state.pop(_BLOCKED_ON_KEY, None)
     state.carried_rows = []
     state.pending_dispositions = tuple(d for d in state.pending_dispositions if d.id not in cleared_ids)
     state.iter_findings = [row for row in state.iter_findings if row.id not in cleared_ids]

@@ -84,10 +84,6 @@ def _rerun_cleared(rerun: RerunResult | None) -> bool:
     return rerun is not None and rerun.ran and rerun.passed
 
 
-def _named(ids: tuple[str, ...]) -> str:
-    return ", ".join(ids[:MAX_NAMED_FAILURES])
-
-
 def _crash_only_rerun(repo_dir: str, failed: tuple[str, ...], output: str) -> RerunResult | None:
     if not failed or not set(failed) <= set(crashed_test_ids(output)):
         return None
@@ -113,11 +109,7 @@ def _failed_again_note(rerun: RerunResult | None, rerun_ids: tuple[str, ...]) ->
         return ""
     if not rerun.ran:
         return "Serial rerun could not run."
-    return f"Serial rerun failed again: {_named(rerun.failing_ids or rerun_ids)}."
-
-
-def _not_cleared(*notes: str) -> ResolverTestVerdict:
-    return ResolverTestVerdict(False, " ".join(note for note in notes if note))
+    return f"Serial rerun failed again: {', '.join((rerun.failing_ids or rerun_ids)[:MAX_NAMED_FAILURES])}."
 
 
 def _loop_verdict(
@@ -130,8 +122,10 @@ def _loop_verdict(
     if outcome.classification == FailureClass.FLAKY and spent is None:
         rerun, rerun_ids = _bounded_rerun(repo_dir, outcome.failing_ids), outcome.failing_ids
         if _rerun_cleared(rerun):
-            return ResolverTestVerdict(True, f"{note} Serial rerun passed: {_named(rerun_ids)}.")
-    return _not_cleared(note, _failed_again_note(rerun, rerun_ids))
+            return ResolverTestVerdict(
+                True, f"{note} Serial rerun passed: {', '.join(rerun_ids[:MAX_NAMED_FAILURES])}."
+            )
+    return ResolverTestVerdict(False, " ".join(part for part in (note, _failed_again_note(rerun, rerun_ids)) if part))
 
 
 def _verdict(repo_dir: str, result: subprocess.CompletedProcess[str]) -> ResolverTestVerdict:
@@ -139,10 +133,12 @@ def _verdict(repo_dir: str, result: subprocess.CompletedProcess[str]) -> Resolve
     failed = tuple(failed_test_ids(output))
     crash_rerun = _crash_only_rerun(repo_dir, failed, output)
     if _rerun_cleared(crash_rerun):
-        return ResolverTestVerdict(True, f"Serial rerun passed for xdist worker crashes: {_named(failed)}.")
+        return ResolverTestVerdict(
+            True, f"Serial rerun passed for xdist worker crashes: {', '.join(failed[:MAX_NAMED_FAILURES])}."
+        )
     outcome = _diagnosis_outcome(repo_dir, result, output)
     if outcome is None:
-        return _not_cleared(_failed_again_note(crash_rerun, failed))
+        return ResolverTestVerdict(False, _failed_again_note(crash_rerun, failed))
     return _loop_verdict(repo_dir, outcome, crash_rerun, failed)
 
 

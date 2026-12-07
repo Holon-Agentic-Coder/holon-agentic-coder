@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 
 from sandbox_executor.flow import admission_state
-from sandbox_executor.flow.admission_decision import AdmissionDecision, decide_admission
+from sandbox_executor.flow.admission_decision import AdmissionConflict, AdmissionDecision, decide_admission
 from sandbox_executor.flow.admission_lock import AdmissionLockError, admission_lock
 from sandbox_executor.flow.admission_record import ADMISSION_OVERRIDE_KIND, override_already_recorded
 from sandbox_executor.flow.admission_state import AdmissionRecord, admitted_record, blocked_record
@@ -56,9 +56,30 @@ def _file_list(files: tuple[str, ...]) -> str:
     return f"{shown} and {len(files) - MAX_REFUSAL_FILES} more" if len(files) > MAX_REFUSAL_FILES else shown
 
 
+def _format_ratchet_collision(conflict: AdmissionConflict) -> str:
+    ratchets = _file_list(conflict.ratchet_files)
+    if conflict.guarded_files:
+        return f"whole-tree ratchet {ratchets} (guarded: {_file_list(conflict.guarded_files)})"
+    return f"whole-tree ratchet {ratchets}"
+
+
+def _format_conflict(conflict: AdmissionConflict) -> str:
+    if not conflict.ratchet_files:
+        return f"{conflict.label} on {_file_list(conflict.direct_files or conflict.files)}"
+    ratchet_part = _format_ratchet_collision(conflict)
+    if not conflict.direct_files:
+        return f"{conflict.label} via {ratchet_part}"
+    return f"{conflict.label} on {_file_list(conflict.direct_files)} and via {ratchet_part}"
+
+
 def format_refusal(decision: AdmissionDecision) -> str:
     if decision.conflicts:
-        overlaps = "; ".join(f"{conflict.label} on {_file_list(conflict.files)}" for conflict in decision.conflicts)
+        overlaps = "; ".join(_format_conflict(conflict) for conflict in decision.conflicts)
+        if all(conflict.ratchet_files and not conflict.direct_files for conflict in decision.conflicts):
+            return (
+                f"Stage 3 refused: blocked by {overlaps}; finish or merge that flow first, "
+                "or rerun with --allow-overlap."
+            )
         return (
             f"Stage 3 refused: the touch set overlaps {overlaps}; finish or merge that flow first, "
             "or rerun with --allow-overlap."

@@ -82,10 +82,6 @@ def _check_dry_run_and_preflight(
             raise CliRefusal()
 
 
-def _superseded_pull_requests(recorded: list[int], args: argparse.Namespace) -> list[int]:
-    return sorted(set(recorded) | set(getattr(args, "supersedes", None) or []))
-
-
 def _update_flow_context(
     context: Any,
     args: argparse.Namespace,
@@ -101,7 +97,9 @@ def _update_flow_context(
     context.model = flow_model
     apply_run_switches(context, args)
     context.allow_overlap = bool(context.allow_overlap or getattr(args, "allow_overlap", False))
-    context.superseded_pull_requests = _superseded_pull_requests(context.superseded_pull_requests, args)
+    context.superseded_pull_requests = sorted(
+        set(context.superseded_pull_requests) | set(getattr(args, "supersedes", None) or [])
+    )
     if args.max_review_iterations is not None:
         context.max_review_iterations = args.max_review_iterations
     if args.ensemble_size is not None:
@@ -140,7 +138,7 @@ def _build_flow_context(
             proxy_attach=proxy_choice.attach_running_proxy,
             mitm_web=bool(args.mitm_web) and proxy_choice.spawn_sidecar,
             allow_overlap=bool(getattr(args, "allow_overlap", False)),
-            superseded_pull_requests=_superseded_pull_requests([], args),
+            superseded_pull_requests=sorted(set(getattr(args, "supersedes", None) or [])),
             **kw,
         )
     _update_flow_context(context, args, flow_agent, flow_model, proxy_choice)

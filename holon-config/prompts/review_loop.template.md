@@ -47,8 +47,8 @@ consensus model and post one short consensus review built only from what the rev
     `applied` or `rejected` (enforcing the Nit scope and docstring/comment rules in invariant 4), runs
     `uv run task lint` and `uv run task test` before pushing, commits applied fixes with the finding ids in the commit
     message, and never force-pushes or rewrites history. Run tests and lint in the foreground and wait for the result in
-    the same turn; never background a command (`&`, `nohup` or a background tool option) and end the turn: a backgrounded
-    command cannot report back in the container, and the turn supervisor stops the agent as stalled.
+    the same turn; never background a command (`&`, `nohup` or a background tool option) and end the turn: a
+    backgrounded command cannot report back in the container, and the turn supervisor stops the agent as stalled.
 12. **Lockfile churn is a defect**: a `uv.lock` change that no `pyproject.toml` dependency or `requires-python` change
     explains is a defect; reviewers raise it as an Important finding and the resolver reverts it with
     `git checkout {target_branch} -- uv.lock`, never re-runs `uv` unfrozen, and never commits an incidental rewrite.

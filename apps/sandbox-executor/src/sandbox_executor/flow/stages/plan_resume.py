@@ -19,7 +19,7 @@ from sandbox_executor.flow.host_remote import (
     push_branch,
     remote_error,
 )
-from sandbox_executor.flow.stages.plan_scope_guard import PLAN_SCOPE_MISMATCH, normalised_scope_paths
+from sandbox_executor.flow.stages.plan_scope_guard import _PLAN_SCOPE_MISMATCH, _normalised_scope_paths
 from sandbox_executor.plan_paths import is_row_of_plan, recorded_plan_file, split_plan_branch
 
 AMBIGUOUS_PLAN_BRANCHES_HINT = (
@@ -29,7 +29,7 @@ AMBIGUOUS_PLAN_BRANCHES_HINT = (
 _DOWNSTREAM_PLAN_STAGES = (FlowStage.EXECUTE, FlowStage.REVIEW, FlowStage.CALIBRATE)
 
 
-def clear_downstream_stage_results(context: FlowContext) -> None:
+def _clear_downstream_stage_results(context: FlowContext) -> None:
     for stage in _DOWNSTREAM_PLAN_STAGES:
         context.stage_results.pop(stage.value, None)
 
@@ -194,20 +194,20 @@ def _scope_mismatch_message(
     )
 
 
-def intent_scope_mismatch(context: FlowContext, intent_prefix: str) -> tuple[str, dict[str, Any]] | None:
+def _intent_scope_mismatch(context: FlowContext, intent_prefix: str) -> tuple[str, dict[str, Any]] | None:
     if not context.intent_branch:
         return None
     recorded_row = _recorded_intent_row(context.target_worktree, context.intent_branch, intent_prefix)
     if recorded_row is None:
         return None
-    current_scope = normalised_scope_paths(context.intent_data.get("scope"))
-    recorded_scope = normalised_scope_paths(recorded_row.get("scope"))
+    current_scope = _normalised_scope_paths(context.intent_data.get("scope"))
+    recorded_scope = _normalised_scope_paths(recorded_row.get("scope"))
     if current_scope == recorded_scope:
         return None
     return (
         _scope_mismatch_message(context.intent_branch, current_scope, recorded_scope),
         {
-            "failure_reason": PLAN_SCOPE_MISMATCH,
+            "failure_reason": _PLAN_SCOPE_MISMATCH,
             "intent_scope": sorted(current_scope),
             "recorded_intent_scope": sorted(recorded_scope),
         },

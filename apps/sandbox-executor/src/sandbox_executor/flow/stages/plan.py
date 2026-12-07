@@ -22,9 +22,9 @@ from sandbox_executor.flow.in_flight import AdmissionUnavailable
 from sandbox_executor.flow.stages import plan_scope_guard
 from sandbox_executor.flow.stages.plan_resume import (
     AMBIGUOUS_PLAN_BRANCHES_HINT,
+    _clear_downstream_stage_results,
+    _intent_scope_mismatch,
     adopt_existing_plan,
-    clear_downstream_stage_results,
-    intent_scope_mismatch,
     publish_planned_branches,
 )
 from sandbox_executor.flow.stages.plan_support import (
@@ -87,7 +87,7 @@ class PlanStage:
         return None
 
     def check_intent_scope(self) -> StageResult | None:
-        mismatch = intent_scope_mismatch(self.context, self.intent_prefix)
+        mismatch = _intent_scope_mismatch(self.context, self.intent_prefix)
         if mismatch is None:
             return None
         message, payload = mismatch
@@ -232,7 +232,7 @@ class PlanStage:
 def run_plan_stage(context: FlowContext) -> StageResult:
     start_time = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
     context.log("Starting Stage 2: Plan Generation")
-    clear_downstream_stage_results(context)
+    _clear_downstream_stage_results(context)
 
     if not context.intent_branch:
         err = "Cannot run Plan stage without an active intent_branch in FlowContext."

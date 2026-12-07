@@ -24,7 +24,7 @@ from sandbox_executor.flow import (
     run_plan_stage,
 )
 from sandbox_executor.flow.checkpoint import load_checkpoint, save_checkpoint
-from sandbox_executor.flow.stages.plan_scope_guard import PLAN_SCOPE_MISMATCH
+from sandbox_executor.flow.stages.plan_scope_guard import _PLAN_SCOPE_MISMATCH
 from sandbox_executor.intent_assumption_rules import default_assumptions_fields
 from sandbox_executor.naming import model_code, ticker_for
 
@@ -486,7 +486,7 @@ class TestStage2ClearsStaleDownstreamResults:
         results = PipelineEngine(loaded_ctx, from_stage=FlowStage.PLAN, checkpoint_path=str(cp_path)).run()
 
         assert results["plan"].status == StageStatus.FAILED
-        assert results["plan"].payload["failure_reason"] == PLAN_SCOPE_MISMATCH
+        assert results["plan"].payload["failure_reason"] == _PLAN_SCOPE_MISMATCH
         assert "overlap refusal" not in (results["plan"].error or "")
         assert "execute" not in results
         assert "execute" not in loaded_ctx.stage_results

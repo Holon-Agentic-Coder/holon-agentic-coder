@@ -21,12 +21,12 @@ from sandbox_executor.entrypoint.execution_workspace import (
     resolve_partial_head,
     unstage_sidecar_scratch,
 )
-from sandbox_executor.entrypoint.executor.agent_output import AgentOutputSteps
+from sandbox_executor.entrypoint.executor.agent_output import AgentOutputRecorder
 from sandbox_executor.entrypoint.executor.commands import _get_repo
-from sandbox_executor.entrypoint.executor.outcome import CheckWorkSteps, OutcomeSteps
-from sandbox_executor.entrypoint.executor.pre_push import PrePushSteps, _reconcile_conflicted_merge
+from sandbox_executor.entrypoint.executor.outcome import OutcomeRecorder, WorkChecker
+from sandbox_executor.entrypoint.executor.pre_push import PrePushPublisher, _reconcile_conflicted_merge
 from sandbox_executor.entrypoint.executor.repair import _configure_executor_identity
-from sandbox_executor.entrypoint.executor.sub_intents import SubIntentSteps
+from sandbox_executor.entrypoint.executor.sub_intents import SubIntentRecorder
 from sandbox_executor.entrypoint.partial_resume import merge_plan_tip, start_execution_branch
 from sandbox_executor.entrypoint.taken_ids import taken_child_ids
 from sandbox_executor.git import GitRepository
@@ -74,7 +74,7 @@ def build_execution_prompt(repo_dir: str, plan_branch: str, inputs: ExecutionPro
 
 
 # why: patch seams are read through the package facade at call time, so tests patch one place
-class ExecutionRun(SubIntentSteps, AgentOutputSteps, CheckWorkSteps, OutcomeSteps, PrePushSteps):
+class ExecutionRun:
     def __init__(self, args: ExecutionArgs) -> None:
         self.args = args
         self.plan_branch = args.plan_branch
@@ -121,6 +121,11 @@ class ExecutionRun(SubIntentSteps, AgentOutputSteps, CheckWorkSteps, OutcomeStep
         self.notes_valid = False
         self.failure_reason: str | None = None
         self.test_fields: dict[str, Any] = {}
+        self.sub_intents = SubIntentRecorder(self)
+        self.agent_output = AgentOutputRecorder(self)
+        self.work_checker = WorkChecker(self)
+        self.outcome_recorder = OutcomeRecorder(self)
+        self.pre_push = PrePushPublisher(self)
 
     @property
     def repo(self) -> GitRepository:
@@ -164,15 +169,15 @@ class ExecutionRun(SubIntentSteps, AgentOutputSteps, CheckWorkSteps, OutcomeStep
     def _run_steps(self) -> None:
         self.prepare_workspace()
         self.load_plan()
-        skip_agent = self.record_decision()
+        skip_agent = self.sub_intents.record_decision()
         if not skip_agent:
             self.run_turns()
-            self.check_work()
-            self.salvage()
-            self.record_ledger()
+            self.work_checker.check_work()
+            self.work_checker.salvage()
+            self.outcome_recorder.record_ledger()
             self.stage_changes()
         if self.commit_steps():
-            self.record_branch()
+            self.pre_push.record_branch()
         self._exit_with_status(skip_agent)
 
     def prepare_workspace(self) -> None:
@@ -248,9 +253,9 @@ class ExecutionRun(SubIntentSteps, AgentOutputSteps, CheckWorkSteps, OutcomeStep
         self._stage_timer = StageTimer("execute", budgets.stage_seconds("execute"))
         self._supervise_authoring(base_prompt, full_prompt, budgets.turn)
         self._record_budget_failure()
-        self._resolve_action_provenance()
-        self._record_agent_action()
-        self._capture_agent_output()
+        self.agent_output.resolve_action_provenance()
+        self.agent_output.record_agent_action()
+        self.agent_output.capture_agent_output()
 
     def _supervise_authoring(self, base_prompt: str, full_prompt: str, turn_budgets: Any) -> None:
         prompt_file = os.path.join(tempfile.gettempdir(), f"exec_prompt-{self.exec_seq}.md")

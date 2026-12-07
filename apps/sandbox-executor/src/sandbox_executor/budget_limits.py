@@ -43,8 +43,9 @@ def is_long_thinking_env(env: Mapping[str, str]) -> bool:
     effort = str(env.get("HOLON_AGENT_EFFORT", "")).strip().casefold()
     if effort in _LONG_THINKING_EFFORTS:
         return True
-    agent = str(env.get("HOLON_AGENT", "")).strip().casefold()
-    if agent in _LONG_THINKING_AGENTS:
+    if any(
+        str(env.get(key, "")).strip().casefold() in _LONG_THINKING_AGENTS for key in ("HOLON_AGENT", "HOLON_AGENT_ID")
+    ):
         return True
     model = str(env.get("HOLON_MODEL", "")).strip().casefold()
     return _matches_long_thinking_model(model)

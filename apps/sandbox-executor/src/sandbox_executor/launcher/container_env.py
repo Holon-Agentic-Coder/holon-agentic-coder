@@ -66,6 +66,9 @@ def forwarded_env(role: str, agent_id: str, pin_workspace: bool) -> dict[str, st
     # why: explicit role parameter must override any HOLON_ROLE forwarded from the host environment.
     env_to_forward["HOLON_ROLE"] = role
     env_to_forward["HOLON_AGENT_ID"] = norm_agent_id
+    # why: set HOLON_AGENT for planner/executor/reviewer/intent-creator containers (sandbox_executor, agent runners).
+    if not env_to_forward.get("HOLON_AGENT", "").strip():
+        env_to_forward["HOLON_AGENT"] = norm_agent_id
     # why: host already ran the readiness probe, so nested container invocations must not repeat it.
     env_to_forward["HOLON_SKIP_PREFLIGHT"] = "1"
     _default_local_pi_provider(env_to_forward, norm_agent_id)

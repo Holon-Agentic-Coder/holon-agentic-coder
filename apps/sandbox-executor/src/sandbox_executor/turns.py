@@ -104,13 +104,6 @@ def _stream_line_kind(line: str) -> str:
     return "text"
 
 
-def _classify_stream_chunks(chunks: list[bytes]) -> str:
-    text = b"".join(chunks).decode("utf-8", errors="replace")
-    return max(
-        (_stream_line_kind(line) for line in text.splitlines()), key=_STREAM_KIND_PRIORITY.__getitem__, default="none"
-    )
-
-
 @dataclass
 class TurnResult:
     returncode: int
@@ -599,22 +592,28 @@ def _poll_tool_progress(state: _SupervisionState, config: TurnConfig, pid: int, 
     state.seen_tools = sample
 
 
+def _poll_stream_activity(state: _SupervisionState, readers: list[_StreamReader], now: float) -> None:
+    counts = [reader.count for reader in readers]
+    new_chunks = [c for r in readers if hasattr(r, "drain_new_chunks") for c in r.drain_new_chunks()]
+    if counts == state.seen_counts and not new_chunks:
+        return
+    state.seen_counts = counts
+    state.last_activity = now
+    kind = "text"
+    if new_chunks:
+        lines = b"".join(new_chunks).decode("utf-8", errors="replace").splitlines()
+        kind = max((_stream_line_kind(x) for x in lines), key=_STREAM_KIND_PRIORITY.__getitem__, default="none")
+    if kind == "tool_call":
+        state.last_progress = now
+        state.streaming = False
+    elif kind in ("text", "thinking"):
+        state.streaming = kind == "text"
+
+
 def _poll_progress(
     state: _SupervisionState, config: TurnConfig, readers: list[_StreamReader], pid: int, now: float
 ) -> None:
-    counts = [reader.count for reader in readers]
-    new_chunks = [c for r in readers if hasattr(r, "drain_new_chunks") for c in r.drain_new_chunks()]
-    if counts != state.seen_counts or new_chunks:
-        state.seen_counts = counts
-        state.last_activity = now
-        kind = _classify_stream_chunks(new_chunks) if new_chunks else "text"
-        if kind == "tool_call":
-            state.last_progress = now
-            state.streaming = False
-        elif kind == "text":
-            state.streaming = True
-        elif kind == "thinking":
-            state.streaming = False
+    _poll_stream_activity(state, readers, now)
     file_state = _file_state(config.watch_path)
     if file_state is not None and file_state != state.seen_file:
         state.seen_file = file_state

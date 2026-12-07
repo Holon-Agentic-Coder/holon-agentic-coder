@@ -110,10 +110,6 @@ def _intent_scope_entries(intent_scope: Sequence[Any] | None) -> tuple[TouchSetE
     return tuple(TouchSetEntry(path) for path in scoped if path)
 
 
-def _covered(entries: Sequence[TouchSetEntry], path: str) -> bool:
-    return any(entry_matches(entry, path) for entry in entries)
-
-
 def _refusal(
     request: OutOfTouchSetRequest,
     scope: Sequence[TouchSetEntry],
@@ -124,7 +120,7 @@ def _refusal(
         return f"unsafe path(s) {', '.join(request.rejected_tokens)} are not repository-relative files"
     if not scope:
         return "the intent declares no scope to widen the touch set from"
-    outside = [path for path in request.paths if not _covered(scope, path)]
+    outside = [path for path in request.paths if not any(entry_matches(entry, path) for entry in scope)]
     if outside:
         return f"{', '.join(outside)} outside the intent scope"
     if not uncovered:
@@ -142,7 +138,9 @@ def decide(
     prior_expansions: frozenset[str],
 ) -> WidenDecision:
     effective_entries = effective.entries if effective is not None else ()
-    uncovered = tuple(path for path in request.paths if not _covered(effective_entries, path))
+    uncovered = tuple(
+        path for path in request.paths if not any(entry_matches(entry, path) for entry in effective_entries)
+    )
     refusal = _refusal(request, _intent_scope_entries(intent_scope), uncovered, prior_expansions)
     if refusal is not None:
         return WidenDecision("halt", (), refusal)

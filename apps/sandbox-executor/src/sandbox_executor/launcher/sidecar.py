@@ -6,7 +6,7 @@ from dataclasses import dataclass
 
 import sandbox_executor.launcher.coherence as coherence
 import sandbox_executor.launcher.messages as messages
-import sandbox_executor.launcher.proxy_attach as proxy_attach
+import sandbox_executor.launcher.proxy_attach as _proxy_attach
 import sandbox_executor.launcher.proxy_image as proxy_image
 import sandbox_executor.launcher.proxy_paths as proxy_paths
 import sandbox_executor.launcher.proxy_readiness as proxy_readiness
@@ -165,7 +165,7 @@ def get_token_reduction_mounts_and_envs(
         return [], {}
 
     try:
-        return _opted_in_mounts_and_envs(token_reduce, mitm_web) if opted_in else _attach_running_proxy()
+        return _opted_in_mounts_and_envs(token_reduce, mitm_web) if opted_in else _proxy_attach._attach_external_proxy()
     except (FileNotFoundError, RuntimeError, OSError) as exc:
         logger.warning(
             "holon-coherence proxy configuration failed (%s: %s). Proceeding with DIRECT egress fallback.",
@@ -187,8 +187,4 @@ def _opted_in_mounts_and_envs(token_reduce: bool, mitm_web: bool) -> tuple[list[
         if mitm_web:
             return setup_token_reduction_proxy(mitm_web=True)
         return setup_token_reduction_proxy()
-    return _attach_running_proxy()
-
-
-def _attach_running_proxy() -> tuple[list[str], dict[str, str]]:
-    return proxy_attach._attach_external_proxy()
+    return _proxy_attach._attach_external_proxy()

@@ -44,10 +44,6 @@ def _marker_line(dropped_bytes: int, tail_len: int, reason: str = "") -> str:
     return f"[Agent output truncated: {dropped_bytes} bytes dropped; showing tail {tail_len} bytes{reason}]\n"
 
 
-def _marker_reason(*causes: str) -> str:
-    return "".join(f"; {cause}" for cause in causes if cause)
-
-
 def _tail_budget_for(max_bytes: int) -> int:
     marker_reserve = min(_TRUNCATION_MARKER_RESERVE, max_bytes // 2)
     return max_bytes - marker_reserve
@@ -119,7 +115,7 @@ def prepare_agent_output_block(
     dropped_bytes += trimmed_bytes
 
     tail = encoded_tail.decode("utf-8", errors="replace")
-    marker = _marker_line(dropped_bytes, len(encoded_tail), _marker_reason(*causes))
+    marker = _marker_line(dropped_bytes, len(encoded_tail), "".join(f"; {cause}" for cause in causes if cause))
     return marker + tail, True, dropped_bytes
 
 
@@ -159,5 +155,5 @@ def sanitize_agent_output(
 
     tail_bytes, dropped_bytes, cause = _bound_tail(encoded, max_bytes)
     decoded_tail = tail_bytes.decode("utf-8", errors="replace")
-    marker = _marker_line(dropped_bytes, len(tail_bytes), _marker_reason(cause))
+    marker = _marker_line(dropped_bytes, len(tail_bytes), f"; {cause}" if cause else "")
     return marker + decoded_tail, True, dropped_bytes

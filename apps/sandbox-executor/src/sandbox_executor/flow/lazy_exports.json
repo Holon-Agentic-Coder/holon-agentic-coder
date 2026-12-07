@@ -1162,6 +1162,12 @@
   "sandbox_executor.flow.test_evidence": [
     "TEST_MEASUREMENT_KEYS"
   ],
+  "sandbox_executor.flow.whole_tree_ratchets": [
+    "WHOLE_TREE_RATCHETS_CONFIG",
+    "WholeTreeRatchets",
+    "load_whole_tree_ratchets",
+    "parse_whole_tree_ratchets"
+  ],
   "sandbox_executor.flow.worktree_checkpoints": [
     "WorktreeCheckpoint",
     "read_worktree_checkpoint"

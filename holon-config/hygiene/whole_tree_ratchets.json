@@ -1,0 +1,26 @@
+{
+  "scan_roots": [
+    "apps/sandbox-executor/src/",
+    "apps/sandbox-executor/tests/",
+    "scripts/"
+  ],
+  "ratchet_paths": [
+    "apps/sandbox-executor/tests/test_complexity_gate.py",
+    "apps/sandbox-executor/tests/test_library_sys_exit_guard.py",
+    "apps/sandbox-executor/tests/test_no_init_logic.py",
+    "apps/sandbox-executor/tests/test_import_cycle_ratchet.py",
+    "apps/sandbox-executor/tests/test_broad_except_ratchet.py",
+    "apps/sandbox-executor/tests/test_module_budget_guard.py",
+    "apps/sandbox-executor/tests/test_silent_except_pass_guard.py",
+    "apps/sandbox-executor/tests/test_direct_env_reads_guard.py",
+    "apps/sandbox-executor/tests/test_gh_write_guard.py",
+    "apps/sandbox-executor/tests/test_holon_dir_guard.py",
+    "apps/sandbox-executor/tests/test_review_loop_budget_guard.py",
+    "apps/sandbox-executor/tests/test_sandbox_hermetic_guard.py",
+    "scripts/check_module_budgets.py",
+    "scripts/check_self_explaining.py",
+    "scripts/check_shallow_wrappers.py",
+    "scripts/check_no_harness_references.py",
+    "holon-config/hygiene/module_budgets.json"
+  ]
+}

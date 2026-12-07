@@ -1,8 +1,65 @@
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 
 UNLIMITED = "unlimited"
 _SECONDS_PER_MINUTE = 60.0
 _WHOLE_MINUTE_TOLERANCE = 1e-9
+
+LONG_THINKING_STALL_SECONDS = 300.0
+_REASONING_OFF_VALUES = frozenset({"off", "false", "0", "no", "none", "disabled"})
+_LONG_THINKING_EFFORTS = frozenset({"high", "xhigh", "max"})
+_LONG_THINKING_AGENTS = frozenset({"antigravity", "antigravity-agent", "codex", "codex-agent"})
+_LONG_THINKING_MODEL_TOKENS = (
+    "gemini-4-neon",
+    "gemini-4-carbon",
+    "claude-opus",
+    "claude-fable",
+    "claude-sonnet",
+    "gpt-5",
+    "deepseek-r1",
+    "qwq",
+    "qwen3",
+    "thinking",
+    "reasoner",
+)
+_LONG_THINKING_SHORT_PREFIXES = ("o1", "o3", "o4")
+_LONG_THINKING_MODEL_SUFFIXES = ("-high", "-xhigh", "-max")
+
+
+def _matches_long_thinking_model(model: str) -> bool:
+    if not model:
+        return False
+    if any(token in model for token in _LONG_THINKING_MODEL_TOKENS):
+        return True
+    if model.endswith(_LONG_THINKING_MODEL_SUFFIXES):
+        return True
+    tail = model.rsplit("/", 1)[-1]
+    return any(tail == prefix or tail.startswith(f"{prefix}-") for prefix in _LONG_THINKING_SHORT_PREFIXES)
+
+
+def is_long_thinking_env(env: Mapping[str, str]) -> bool:
+    reasoning_mode = str(env.get("HOLON_REASONING_MODE", "")).strip().casefold()
+    if reasoning_mode and reasoning_mode not in _REASONING_OFF_VALUES:
+        return True
+    effort = str(env.get("HOLON_AGENT_EFFORT", "")).strip().casefold()
+    if effort in _LONG_THINKING_EFFORTS:
+        return True
+    agent = str(env.get("HOLON_AGENT", "")).strip().casefold()
+    if agent in _LONG_THINKING_AGENTS:
+        return True
+    model = str(env.get("HOLON_MODEL", "")).strip().casefold()
+    return _matches_long_thinking_model(model)
+
+
+def resolve_default_stall_seconds(
+    env: Mapping[str, str], turn_seconds: float | None, base_stall_seconds: float = 90.0
+) -> float:
+    base = float(base_stall_seconds)
+    if not is_long_thinking_env(env):
+        return base
+    candidate = max(base, LONG_THINKING_STALL_SECONDS)
+    if turn_seconds is not None:
+        return min(candidate, float(turn_seconds))
+    return candidate
 
 
 def is_unlimited(raw: object) -> bool:

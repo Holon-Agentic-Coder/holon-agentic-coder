@@ -61,10 +61,6 @@ def _verdict_fields(verdict: dict[str, Any]) -> tuple[str, str, bool]:
     return mergeable, state, bool(verdict.get("is_dirty")) or mergeable == "CONFLICTING" or state == "DIRTY"
 
 
-def _blocked_result(rounds: int, mergeable: str, state: str, reason: str) -> EndOfFlowSyncResult:
-    return EndOfFlowSyncResult(False, rounds, mergeable, state, reason, blocked=True)
-
-
 def _is_not_a_repo(verdict: dict[str, Any]) -> bool:
     diag = verdict.get("diagnostics")
     return isinstance(diag, dict) and str(diag.get("error") or "").startswith("not a git repository:")
@@ -98,12 +94,16 @@ def _non_conflicting_outcome(rounds: int, verdict: dict[str, Any]) -> EndOfFlowS
         return EndOfFlowSyncResult(True, rounds, mergeable, state, reason="PR already merged", merged=True)
     if mergeable == "UNKNOWN" or state == "MISSING_REF":
         suffix = "" if state == "MISSING_REF" else f" after {MAX_UNKNOWN_MERGEABILITY_PROBES} probes"
-        return _blocked_result(rounds, mergeable, state, f"PR mergeability unresolved ({mergeable}/{state}){suffix}")
+        return EndOfFlowSyncResult(
+            False, rounds, mergeable, state, f"PR mergeability unresolved ({mergeable}/{state}){suffix}", blocked=True
+        )
     if is_dirty:
         return None
     if mergeable == "MERGEABLE":
         return EndOfFlowSyncResult(clean=True, rounds=rounds, mergeable=mergeable, merge_state_status=state)
-    return _blocked_result(rounds, mergeable, state, f"PR is not mergeable ({mergeable}/{state})")
+    return EndOfFlowSyncResult(
+        False, rounds, mergeable, state, f"PR is not mergeable ({mergeable}/{state})", blocked=True
+    )
 
 
 def _precheck_sync(worktree: str, branch: str, target_branch: str) -> str | None:
@@ -185,11 +185,13 @@ def finish_flow(
         mergeable, state, _ = _verdict_fields(verdict)
         if rounds >= MAX_END_OF_FLOW_REENTRIES:
             reason = f"PR still conflicting ({mergeable}/{state}) after {MAX_END_OF_FLOW_REENTRIES} end-of-flow rounds"
-            return _blocked_result(rounds, mergeable, state, reason)
+            return EndOfFlowSyncResult(False, rounds, mergeable, state, reason, blocked=True)
         rounds += 1
         context.log(f"End-of-flow sync round {rounds}/{MAX_END_OF_FLOW_REENTRIES}: {mergeable}/{state} on '{branch}'.")
         sync_result = _run_flow_end_sync(context, branch, target_branch, rounds, active_seams)
         if sync_result.status == "blocked":
-            return _blocked_result(rounds, mergeable, state, format_conflict_block_reason(sync_result, target_branch))
+            return EndOfFlowSyncResult(
+                False, rounds, mergeable, state, format_conflict_block_reason(sync_result, target_branch), blocked=True
+            )
         if sync_result.status == "merged" and (err := _reenter_review_and_calibrate(context, run_stage, record)):
-            return _blocked_result(rounds, mergeable, state, err)
+            return EndOfFlowSyncResult(False, rounds, mergeable, state, err, blocked=True)

@@ -536,6 +536,66 @@ def _checks_line(consensus_data: Mapping[str, Any]) -> str:
     return f"**Checks:** Mergeability {_mergeability_word(consensus_data)} · {ci_summary}"
 
 
+def _format_short_sha(raw_sha: Any) -> str:
+    sha = _inline(raw_sha, 40)
+    if not sha:
+        return ""
+    return sha[:_SHORT_SHA_CHARS] if _HEX_SHA.fullmatch(sha) else sha
+
+
+def _history_outcome(finding: Mapping[str, Any]) -> str:
+    disposition = str(finding.get("disposition") or "open").strip().lower()
+    if disposition == "applied":
+        sha = _format_short_sha(finding.get("commit_sha"))
+        return f"applied (`{sha}`)" if sha else "applied"
+    if disposition == "rejected":
+        reason = _inline(finding.get("rejection_reason") or finding.get("evidence"), MAX_REASON_CHARS)
+        return f"rejected ({reason})" if reason else "rejected"
+    evidence = _inline(finding.get("evidence"), MAX_REASON_CHARS)
+    return f"open ({evidence})" if evidence else "open"
+
+
+def _history_finding_row(finding: Mapping[str, Any]) -> str:
+    ident = _inline(finding.get("id"), 40) or "FIND-1"
+    severity = _inline(finding.get("severity") or "nit", 20)
+    path = _inline(finding.get("path"), MAX_PATH_CHARS)
+    line = _positive_line_number(finding.get("line"))
+    location = path if line is None else f"{path}:{line}"
+    summary = _inline(finding.get("summary"), MAX_SUMMARY_CHARS)
+    outcome = _history_outcome(finding)
+    return f"| {_cell(ident)} | {_cell(severity)} | {_cell(location)} | {_cell(summary)} | {_cell(outcome)} |"
+
+
+def _iteration_history_section(raw_history: Any) -> list[str]:
+    if not isinstance(raw_history, Sequence) or isinstance(raw_history, (str, bytes)):
+        return []
+    blocks: list[list[str]] = []
+    for item in raw_history:
+        if not isinstance(item, Mapping):
+            continue
+        iteration = item.get("iteration")
+        raw_findings = item.get("findings")
+        if not isinstance(iteration, int) or isinstance(iteration, bool) or iteration < 1:
+            continue
+        if not isinstance(raw_findings, Sequence) or isinstance(raw_findings, (str, bytes)):
+            continue
+        rows = [_history_finding_row(entry) for entry in raw_findings if isinstance(entry, Mapping)]
+        if not rows:
+            continue
+        blocks.append(
+            [
+                f"#### Iteration {iteration}",
+                "",
+                "| ID | Severity | File:Line | Summary | Resolver Outcome |",
+                "| --- | --- | --- | --- | --- |",
+                *rows,
+            ]
+        )
+    if not blocks:
+        return []
+    return ["### Prior Iteration History", *[line for block in blocks for line in ("", *block)]]
+
+
 def render_reviewer_line(result: ReviewerResult) -> str:
     agent = _inline(result.agent, _MAX_AGENT_MODEL_CHARS)
     model = _inline(result.model, _MAX_AGENT_MODEL_CHARS)
@@ -573,6 +633,7 @@ def build_review_consensus_report(
     report_title = title or resolve_report_title(consensus_data.get("intent_data"), None, clean_target)
     approved = report_approves(consensus_data, reviewers)
     body = _report_body_sections(data, approved)
+    history = _iteration_history_section(consensus_data.get("iteration_history"))
     lines = [
         _heading(consensus_data, approved, _approvals(reviewers), configured),
         "",
@@ -584,6 +645,7 @@ def build_review_consensus_report(
         "",
         _checks_line(consensus_data),
         *(["", _approval_stamp(repo_dir, consensus_data)] if approved else []),
+        *(["", *history] if history else []),
         "",
         *_breakdown(reviewers, consensus_data, configured),
         "",

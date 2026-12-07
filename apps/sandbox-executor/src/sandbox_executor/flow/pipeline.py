@@ -28,6 +28,7 @@ from sandbox_executor.flow.context import FlowContext, FlowStage, StageResult, S
 from sandbox_executor.flow.dispatch import _stage_failure
 from sandbox_executor.flow.end_of_flow_sync import finish_flow
 from sandbox_executor.flow.github import ci_head_checks
+from sandbox_executor.flow.github.pr_halt import hold_halted_pr
 from sandbox_executor.flow.resume_guard import _resume_context_error
 from sandbox_executor.flow.review_restart import approval_stands, calibrate_with_review_restart
 from sandbox_executor.flow.stage_status import REVIEW_BOUNDARY_STATUSES
@@ -199,8 +200,7 @@ class PipelineEngine:
         return run_calibrate_stage(self.context)
 
     def execute_stage(self, stage: FlowStage) -> StageResult:
-        handler = self.STAGE_HANDLERS.get(stage)
-        if handler is None:
+        if (handler := self.STAGE_HANDLERS.get(stage)) is None:
             return StageResult(stage=stage, status=StageStatus.FAILED, error=f"Unsupported stage '{stage}'")
         return handler(self)
 
@@ -280,8 +280,7 @@ class PipelineEngine:
             result = self._run_stage_once(FlowStage.EXECUTE)
             self._record_stage(FlowStage.EXECUTE, result)
 
-        error = self._replan_exhausted_error(result)
-        if error is not None:
+        if (error := self._replan_exhausted_error(result)) is not None:
             result.error = error
             result.payload = {**result.payload, "replan_attempts": self.context.replan_attempts}
             self.context.stage_results[FlowStage.EXECUTE.value] = result
@@ -293,6 +292,7 @@ class PipelineEngine:
         try:
             return self._run_stages()
         finally:
+            hold_halted_pr(self.context)
             restore_starting_branch(self.context)
 
     def _start_index(self) -> int:
@@ -394,8 +394,7 @@ def _skipped_by_flag(stage: FlowStage) -> StageResult:
 
 
 def _run_child_pipeline(child: FlowContext, from_stage: FlowStage | None) -> dict[str, StageResult]:
-    engine = PipelineEngine(child, from_stage=from_stage)
-    return engine.run()
+    return PipelineEngine(child, from_stage=from_stage).run()
 
 
 # why: avoids a children -> pipeline import cycle while preserving patch.object(PipelineEngine, "run", ...).

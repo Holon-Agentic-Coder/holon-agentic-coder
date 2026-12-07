@@ -246,7 +246,12 @@ def _record_iteration_ledger(
     else:
         records.record_review_action(rt.context, rt.exec_file, action_record)
         records._record_reviewer_rows(
-            rt.context, rt.review_target, state.iteration, state.reviewers, finding_action_ids=state.finding_action_ids
+            rt.context,
+            rt.review_target,
+            state.iteration,
+            state.reviewers,
+            finding_action_ids=state.finding_action_ids,
+            exec_file=rt.exec_file,
         )
         records._record_infrastructure_findings(
             rt.context,

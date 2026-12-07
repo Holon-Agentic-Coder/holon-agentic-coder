@@ -913,6 +913,7 @@
     "_reviewer_finding_ids",
     "_reviewer_summary",
     "_worst_severity",
+    "find_duplicate_review_rows",
     "record_review_action",
     "render_reviewer_summary_line"
   ],

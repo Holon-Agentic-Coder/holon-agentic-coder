@@ -48,10 +48,8 @@ def merge_by_instant(canonical_rows: list[dict[str, Any]], fragment_rows: list[d
             untimed.append(row)
         else:
             timed.append((instant, row))
-    return (
-        interleave_by_instant(canonical_rows, [parse_created_at(row.get("created_at")) for row in canonical_rows], timed)
-        + untimed
-    )
+    canonical_instants = [parse_created_at(row.get("created_at")) for row in canonical_rows]
+    return interleave_by_instant(canonical_rows, canonical_instants, timed) + untimed
 
 
 def utc_now_z() -> str:

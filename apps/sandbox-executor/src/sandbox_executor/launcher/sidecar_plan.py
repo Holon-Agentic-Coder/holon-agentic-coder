@@ -54,7 +54,8 @@ def _proxy_host_dirs(ca_cert_path: str, ca_key_path: str) -> tuple[str, str, str
 
     mitm_ca_combined, mitm_ca_cert = proxy_paths._mitm_proxy_ca_paths(ca_cert_path, ca_key_path)
 
-    host_wire_log_dir = _resolve_host_dir("WIRE_LOG_DIR", os.path.join(user_state_dir, proxy_paths.DEFAULT_WIRE_LOG_SUBDIR))
+    default_wire_log_dir = os.path.join(user_state_dir, proxy_paths.DEFAULT_WIRE_LOG_SUBDIR)
+    host_wire_log_dir = _resolve_host_dir("WIRE_LOG_DIR", default_wire_log_dir)
     os.makedirs(host_wire_log_dir, exist_ok=True)
 
     host_cache_dir = _resolve_host_dir("CACHE_DIR", os.path.join(user_state_dir, proxy_paths.DEFAULT_CACHE_SUBDIR))

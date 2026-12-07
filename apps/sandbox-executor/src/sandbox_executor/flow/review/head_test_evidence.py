@@ -149,16 +149,15 @@ def has_pass_marker(text: str) -> bool:
     return bool(re.search(r"\bpassed\b", clean) or re.search(r"(?<!\d)0 failed\b", clean))
 
 
-def _disp_field(disp: Any, name: str) -> str:
-    return str(getattr(disp, name, None) or (disp.get(name) if isinstance(disp, dict) else "") or "")
-
-
 def _has_passing_ci_rejection(dispositions: Sequence[Any]) -> bool:
     for disp in dispositions:
-        ev = _disp_field(disp, "evidence")
+        fallback = disp if isinstance(disp, dict) else {}
+        ev = str(getattr(disp, "evidence", None) or fallback.get("evidence") or "")
+        disp_id = str(getattr(disp, "id", None) or fallback.get("id") or "")
+        disposition = str(getattr(disp, "disposition", None) or fallback.get("disposition") or "")
         if (
-            _disp_field(disp, "id").startswith("FIND-CI")
-            and _disp_field(disp, "disposition") == "rejected"
+            disp_id.startswith("FIND-CI")
+            and disposition == "rejected"
             and names_checked_code(ev)
             and has_pass_marker(ev)
         ):

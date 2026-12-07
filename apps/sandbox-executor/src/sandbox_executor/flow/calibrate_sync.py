@@ -141,14 +141,31 @@ def record_starting_branch(context: FlowContext, run=None) -> None:
         context.starting_detached = True
 
 
+def _dirty_worktree_paths(porcelain_output: str) -> list[str]:
+    paths: list[str] = []
+    for line in porcelain_output.splitlines():
+        if not line.strip():
+            continue
+        path = line[3:].strip() if len(line) > 3 else line.strip()
+        if path:
+            paths.append(path)
+    return paths
+
+
 def restore_starting_branch(context: FlowContext) -> None:
     target = context.starting_branch
     if context.dry_run or not target:
         return
     repo_dir = context.target_worktree
     status = run_git(["status", "--porcelain"], cwd=repo_dir, check=False)
-    if status.returncode == 0 and status.stdout.strip():
-        context.log("Warning: uncommitted changes remain in the worktree after Stage 5; they are carried over.")
+    dirty_paths = (
+        _dirty_worktree_paths(status.stdout) if status.returncode == 0 and isinstance(status.stdout, str) else []
+    )
+    if dirty_paths:
+        context.log(
+            f"Warning: uncommitted changes remain in the worktree after Stage 5 ({', '.join(dirty_paths)}); "
+            "they are carried over."
+        )
     if target == context.execution_branch:
         context.log(f"Stage 5: the flow started on '{target}'; nothing to restore.")
         return

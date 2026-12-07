@@ -59,10 +59,6 @@ def _read_module_worktree(module_git_dir: str, runner: GitRunnerCallable) -> str
     return value or None
 
 
-def _is_absolute_git_path(path: str) -> bool:
-    return os.path.isabs(path) or posixpath.isabs(path)
-
-
 def _is_worktree_valid(
     module_git_dir: str,
     submodule_dir: str,
@@ -71,7 +67,7 @@ def _is_worktree_valid(
 ) -> bool:
     if worktree is None:
         return True
-    if require_relative and _is_absolute_git_path(worktree):
+    if require_relative and (os.path.isabs(worktree) or posixpath.isabs(worktree)):
         return False
     resolved = worktree if os.path.isabs(worktree) else os.path.join(module_git_dir, worktree)
     if not os.path.isdir(resolved):
@@ -85,7 +81,7 @@ def _inspect_gitdir_target(
     require_relative: bool,
     runner: GitRunnerCallable,
 ) -> str | None:
-    if require_relative and _is_absolute_git_path(gitdir_raw):
+    if require_relative and (os.path.isabs(gitdir_raw) or posixpath.isabs(gitdir_raw)):
         return "non-relative gitdir path"
     resolved_gitdir = (
         gitdir_raw if os.path.isabs(gitdir_raw) else os.path.normpath(os.path.join(submodule_dir, gitdir_raw))

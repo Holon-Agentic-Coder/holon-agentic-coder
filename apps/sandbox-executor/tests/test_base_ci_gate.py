@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -525,3 +526,121 @@ def test_record_keeps_strictly_six_keys_with_wait_seconds_and_starting_base_sha(
         "pending_checks": ["unit"],
         "repairs_base": False,
     }
+
+
+def _gh_jsonl(records: list[dict[str, Any]]) -> str:
+    return "\n".join(json.dumps(record) for record in records)
+
+
+def _install_main_schedule_probe_stub(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    workflow_runs_response: subprocess.CompletedProcess[str],
+) -> None:
+    check_runs = [
+        {
+            "id": 101,
+            "name": "unit",
+            "status": "completed",
+            "conclusion": "success",
+            "head_sha": HEAD,
+            "details_url": "https://github.com/holon-test/example/actions/runs/1001/job/1",
+            "check_suite_id": 10,
+        },
+        {
+            "id": 201,
+            "name": "nightly-pending",
+            "status": "in_progress",
+            "conclusion": None,
+            "head_sha": HEAD,
+            "details_url": "https://github.com/holon-test/example/actions/runs/2001/job/1",
+            "check_suite_id": 20,
+        },
+        {
+            "id": 202,
+            "name": "nightly-cancelled",
+            "status": "completed",
+            "conclusion": "cancelled",
+            "head_sha": HEAD,
+            "details_url": "https://github.com/holon-test/example/actions/runs/2002/job/1",
+            "check_suite_id": 21,
+        },
+    ]
+    check_suites = [
+        {"id": 10, "status": "completed"},
+        {"id": 20, "status": "in_progress"},
+        {"id": 21, "status": "completed"},
+    ]
+
+    def fake_run(argv: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[str]:
+        endpoint = next((arg for arg in argv if arg.startswith("repos/")), "")
+        if endpoint.endswith("/check-runs"):
+            return subprocess.CompletedProcess(args=argv, returncode=0, stdout=_gh_jsonl(check_runs), stderr="")
+        if endpoint.endswith("/check-suites"):
+            return subprocess.CompletedProcess(args=argv, returncode=0, stdout=_gh_jsonl(check_suites), stderr="")
+        if f"actions/runs?head_sha={HEAD}" in endpoint:
+            return workflow_runs_response
+        return subprocess.CompletedProcess(args=argv, returncode=1, stdout="", stderr="")
+
+    monkeypatch.setattr(ci_head_checks.subprocess, "run", fake_run)
+
+
+def test_base_ci_gate_proceeds_when_push_is_green_and_schedule_suites_are_pending_or_cancelled(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    workflow_runs = [
+        {"id": 1001, "event": "push"},
+        {"id": 2001, "event": "schedule"},
+        {"id": 2002, "event": "schedule"},
+    ]
+    _install_main_schedule_probe_stub(
+        monkeypatch,
+        workflow_runs_response=subprocess.CompletedProcess(
+            args=["gh"], returncode=0, stdout=_gh_jsonl(workflow_runs), stderr=""
+        ),
+    )
+    sleeps: list[float] = []
+    seams = BaseCiSeams(
+        origin_url=lambda _repo_dir: GITHUB_ORIGIN,
+        fetch=lambda _repo_dir, _branch: True,
+        head_sha=lambda _repo_dir, _branch: HEAD,
+        probe=ci_head_checks.gh_head_checks_probe(str(tmp_path)),
+        clock=lambda: 0.0,
+        sleep=sleeps.append,
+    )
+
+    verdict = check_base_ci(_context(tmp_path), ci_head_checks, seams)
+
+    assert (verdict.verdict, verdict.proceed) == ("green", True)
+    assert sleeps == []
+
+
+@pytest.mark.parametrize(
+    "workflow_runs_response",
+    [
+        subprocess.CompletedProcess(args=["gh"], returncode=1, stdout="", stderr="boom"),
+        subprocess.CompletedProcess(args=["gh"], returncode=0, stdout="{malformed", stderr=""),
+    ],
+    ids=["nonzero-exit", "malformed-json"],
+)
+def test_base_ci_gate_refuses_fail_closed_when_actions_runs_metadata_is_unreadable(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    workflow_runs_response: subprocess.CompletedProcess[str],
+) -> None:
+    _install_main_schedule_probe_stub(monkeypatch, workflow_runs_response=workflow_runs_response)
+    sleeps: list[float] = []
+    seams = BaseCiSeams(
+        origin_url=lambda _repo_dir: GITHUB_ORIGIN,
+        fetch=lambda _repo_dir, _branch: True,
+        head_sha=lambda _repo_dir, _branch: HEAD,
+        probe=ci_head_checks.gh_head_checks_probe(str(tmp_path)),
+        clock=lambda: 0.0,
+        sleep=sleeps.append,
+    )
+
+    verdict = check_base_ci(_context(tmp_path), ci_head_checks, seams)
+
+    assert verdict.proceed is False
+    assert verdict.verdict == "cancelled"
+    assert sleeps == []

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
+from typing import Any
 
 from sandbox_executor.flow.checkpoint import save_checkpoint
 from sandbox_executor.flow.context import FlowContext, FlowStage, StageResult, StageStatus
@@ -10,6 +11,7 @@ from sandbox_executor.flow.git_refs import (
     _list_child_branches,
     _matches_dispatch_suffix,
     _read_ledger_rows,
+    _resolve_branch_ref,
 )
 from sandbox_executor.flow.host_remote import (
     new_local_child_branches,
@@ -17,6 +19,7 @@ from sandbox_executor.flow.host_remote import (
     push_branch,
     remote_error,
 )
+from sandbox_executor.flow.stages.plan_scope_guard import PLAN_SCOPE_MISMATCH, normalised_scope_paths
 from sandbox_executor.plan_paths import is_row_of_plan, recorded_plan_file, split_plan_branch
 
 AMBIGUOUS_PLAN_BRANCHES_HINT = (
@@ -152,3 +155,54 @@ def publish_planned_branches(
         if record_error is not None:
             return record_error
     return run_remote(publish_new_child_branches, repo_dir, intent_prefix, "P", before)
+
+
+def _recorded_intent_row(repo_dir: str, intent_branch: str, intent_prefix: str) -> dict[str, Any] | None:
+    ref = _resolve_branch_ref(repo_dir, intent_branch, prefer_remote=True)
+    if ref is None:
+        return None
+    branches = {intent_prefix, intent_branch}
+    rows = [row for row in _read_ledger_rows(repo_dir, ref, "intents.jsonl") if row.get("branch") in branches]
+    return rows[-1] if rows else None
+
+
+def _scope_mismatch_message(
+    intent_branch: str,
+    current_scope: frozenset[str],
+    recorded_scope: frozenset[str],
+) -> str:
+    removed = sorted(recorded_scope - current_scope)
+    added = sorted(current_scope - recorded_scope)
+    details: list[str] = []
+    if removed:
+        details.append(f"removed from intent JSON: {', '.join(removed)}")
+    if added:
+        details.append(f"added to intent JSON: {', '.join(added)}")
+    diff_summary = f" ({'; '.join(details)})" if details else ""
+    return (
+        f"Plan stage failed: intent JSON scope diverges from the intents.jsonl row recorded on "
+        f"{intent_branch}{diff_summary}. Refusing to dispatch the planner because the planner reads the "
+        "I-branch ledger scope while plan_scope_guard enforces the refreshed intent JSON scope. "
+        "Cut a fresh Stage 1 intent (re-run from Stage 1 without --from-stage plan or --checkpoint) "
+        "so both see the same scope."
+    )
+
+
+def intent_scope_mismatch(context: FlowContext, intent_prefix: str) -> tuple[str, dict[str, Any]] | None:
+    if not context.intent_branch:
+        return None
+    recorded_row = _recorded_intent_row(context.target_worktree, context.intent_branch, intent_prefix)
+    if recorded_row is None:
+        return None
+    current_scope = normalised_scope_paths(context.intent_data.get("scope"))
+    recorded_scope = normalised_scope_paths(recorded_row.get("scope"))
+    if current_scope == recorded_scope:
+        return None
+    return (
+        _scope_mismatch_message(context.intent_branch, current_scope, recorded_scope),
+        {
+            "failure_reason": PLAN_SCOPE_MISMATCH,
+            "intent_scope": sorted(current_scope),
+            "recorded_intent_scope": sorted(recorded_scope),
+        },
+    )

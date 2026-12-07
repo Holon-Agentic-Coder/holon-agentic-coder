@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 from sandbox_executor.flow import FlowContext, FlowStage, StageResult, StageStatus
-from sandbox_executor.flow.admission import AdmissionDecision, check_admission
+from sandbox_executor.flow.admission import AdmissionDecision, check_admission, format_refusal
 from sandbox_executor.flow.checkpoint import save_checkpoint
 from sandbox_executor.flow.in_flight import AdmissionUnavailable
 from sandbox_executor.flow.run_lock import acquire_flow_run_lock, release_flow_run_lock
@@ -362,3 +362,110 @@ def test_touch_set_overlap_primitives_with_and_without_ratchets():
         "apps/sandbox-executor/src/sandbox_executor/new_mod.py",
         RATCHET_TEST,
     ]
+
+
+def test_whole_tree_ratchet_overlap_parts_separate_ratchets_and_deduplicate_guarded():
+    ratchets = WholeTreeRatchets(
+        ratchet_paths=(TouchSetEntry(RATCHET_TEST),),
+        scan_roots=(TouchSetEntry("apps/sandbox-executor/src/"), TouchSetEntry("apps/sandbox-executor/tests/")),
+    )
+    guarded = "apps/sandbox-executor/src/sandbox_executor/new_mod.py"
+    base_files = frozenset({RATCHET_TEST, WHOLE_TREE_RATCHETS_CONFIG})
+
+    own_ratchet = TouchSet((TouchSetEntry(RATCHET_TEST),))
+    other_guarded = TouchSet((TouchSetEntry(guarded),))
+    assert ratchets.declared_overlap_parts(own_ratchet, other_guarded, base_files) == ((RATCHET_TEST,), (guarded,))
+    assert ratchets.changed_files_overlap_parts(own_ratchet, [guarded], base_files) == ((RATCHET_TEST,), (guarded,))
+
+    own_guarded = TouchSet((TouchSetEntry(guarded),))
+    other_ratchet = TouchSet((TouchSetEntry(RATCHET_TEST),))
+    assert ratchets.declared_overlap_parts(own_guarded, other_ratchet, base_files) == ((RATCHET_TEST,), (guarded,))
+    assert ratchets.changed_files_overlap_parts(own_guarded, [RATCHET_TEST], base_files) == (
+        (RATCHET_TEST,),
+        (guarded,),
+    )
+
+    assert ratchets.changed_files_overlap_parts(own_guarded, [WHOLE_TREE_RATCHETS_CONFIG], base_files) == (
+        (WHOLE_TREE_RATCHETS_CONFIG,),
+        (guarded,),
+    )
+    assert ratchets.changed_files_overlap_parts(own_ratchet, [RATCHET_TEST, guarded], base_files) == (
+        (RATCHET_TEST,),
+        (guarded,),
+    )
+
+
+def test_ratchet_only_refusal_message_labels_ratchet_and_guarded_in_both_directions(flow_repos):
+    guarded = "apps/sandbox-executor/src/sandbox_executor/new_mod.py"
+    host = _setup_repo(
+        flow_repos,
+        [{"path": RATCHET_TEST}],
+        base_paths=[RATCHET_TEST, guarded],
+        config_text=json.dumps(SAMPLE_CONFIG),
+    )
+    forward = check_admission(_own_context(host), _other_pr([guarded]), no_worktrees)
+    assert not forward.admitted
+    conflict = forward.conflicts[0]
+    assert conflict.direct_files == ()
+    assert conflict.ratchet_files == (RATCHET_TEST,)
+    assert conflict.guarded_files == (guarded,)
+    forward_message = format_refusal(forward)
+    assert forward_message.startswith("Stage 3 refused: blocked by pull request #7")
+    assert "the touch set overlaps" not in forward_message
+    assert f"via whole-tree ratchet {RATCHET_TEST} (guarded: {guarded});" in forward_message
+
+    g1 = "apps/sandbox-executor/src/sandbox_executor/alpha.py"
+    g2 = "apps/sandbox-executor/src/sandbox_executor/beta.py"
+    make_plan_branch(host, SECOND_OWN_PLAN, [{"path": g1}, {"path": g2}])
+    reverse = check_admission(
+        _own_context(host, SECOND_OWN_PLAN),
+        _other_pr([WHOLE_TREE_RATCHETS_CONFIG]),
+        no_worktrees,
+    )
+    assert not reverse.admitted
+    reverse_conflict = reverse.conflicts[0]
+    assert reverse_conflict.direct_files == ()
+    assert reverse_conflict.ratchet_files == (WHOLE_TREE_RATCHETS_CONFIG,)
+    assert reverse_conflict.guarded_files == (g1, g2)
+    reverse_message = format_refusal(reverse)
+    assert reverse_message.startswith("Stage 3 refused: blocked by pull request #7")
+    assert "the touch set overlaps" not in reverse_message
+    assert f"via whole-tree ratchet {WHOLE_TREE_RATCHETS_CONFIG} (guarded: {g1}, {g2});" in reverse_message
+
+
+def test_ratchet_refusal_keeps_ratchet_visible_when_more_than_twenty_guarded_files(flow_repos):
+    guarded = [f"apps/sandbox-executor/src/sandbox_executor/m{n:02d}.py" for n in range(23)]
+    host = _setup_repo(
+        flow_repos,
+        [{"path": path} for path in guarded],
+        base_paths=[RATCHET_TEST, *guarded],
+        config_text=json.dumps(SAMPLE_CONFIG),
+    )
+    decision = check_admission(_own_context(host), _other_pr([RATCHET_TEST]), no_worktrees)
+    assert not decision.admitted
+    conflict = decision.conflicts[0]
+    assert conflict.ratchet_files == (RATCHET_TEST,)
+    assert conflict.guarded_files == tuple(guarded)
+    message = format_refusal(decision)
+    assert f"via whole-tree ratchet {RATCHET_TEST} (guarded: {', '.join(guarded[:20])} and 3 more);" in message
+    assert guarded[20] not in message
+
+
+def test_mixed_direct_and_ratchet_refusal_separates_direct_overlap_from_ratchet_clause(flow_repos):
+    guarded = "apps/sandbox-executor/src/sandbox_executor/unrelated.py"
+    host = _setup_repo(
+        flow_repos,
+        [{"path": "docs/guide.md"}, {"path": guarded}],
+        base_paths=["docs/guide.md", RATCHET_TEST, guarded],
+        config_text=json.dumps(SAMPLE_CONFIG),
+    )
+    decision = check_admission(_own_context(host), _other_pr(["docs/guide.md", RATCHET_TEST]), no_worktrees)
+    assert not decision.admitted
+    conflict = decision.conflicts[0]
+    assert conflict.direct_files == ("docs/guide.md",)
+    assert conflict.ratchet_files == (RATCHET_TEST,)
+    assert conflict.guarded_files == (guarded,)
+    assert conflict.files == (guarded, RATCHET_TEST, "docs/guide.md")
+    message = format_refusal(decision)
+    assert message.startswith("Stage 3 refused: the touch set overlaps pull request #7")
+    assert f"on docs/guide.md and via whole-tree ratchet {RATCHET_TEST} (guarded: {guarded});" in message

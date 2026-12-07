@@ -201,13 +201,21 @@ def repair_self_explaining_violations(
     return repo.commit(f"execute: repair self-explaining violations for {exec_id}", check=False).returncode == 0
 
 
-class PrePushSteps:
+class PrePushPublisher:
+    def __init__(self, run: Any) -> None:
+        self._run_ref = run
+
+    @property
+    def _run(self) -> Any:
+        return self._run_ref
+
     def target_base(self) -> str:
-        intent_data = self.intent_data
+        intent_data = self._run.intent_data
         return os.getenv("HOLON_TARGET_BRANCH") or (intent_data.get("target_branch") if intent_data else None) or "main"
 
     def self_explaining_gate(self) -> bool:
-        if self.exec_entry.get("status") != "success":
+        run = self._run
+        if run.exec_entry.get("status") != "success":
             return True
         if self.target_base() != SELF_EXPLAINING_BASE_BRANCH:
             print(
@@ -215,36 +223,45 @@ class PrePushSteps:
                 f"the pre-push self-explaining check was skipped for target {self.target_base()}."
             )
             return True
-        passed, output = run_self_explaining_check(self.repo_dir)
+        passed, output = run_self_explaining_check(run.repo_dir)
         if not passed:
             print(f"Self-explaining check failed before push; running one repair turn:\n{output}", file=sys.stderr)
-            fixer = (self.args.agent_name, self.args.model_name)
-            if repair_self_explaining_violations(self.repo, self.repo_dir, fixer, self.exec_id, output):
-                passed, output = run_self_explaining_check(self.repo_dir)
+            fixer = (run.args.agent_name, run.args.model_name)
+            if repair_self_explaining_violations(run.repo, run.repo_dir, fixer, run.exec_id, output):
+                passed, output = run_self_explaining_check(run.repo_dir)
         if passed:
             return True
         print(f"Error: Self-explaining check failed before push:\n{output}", file=sys.stderr)
-        record_self_explaining_refusal(self.repo, self.exec_entry, self.exec_id, self.ledger_dir, output)
-        self.exec_status = "failure"
+        record_self_explaining_refusal(run.repo, run.exec_entry, run.exec_id, run.ledger_dir, output)
+        run.exec_status = "failure"
         return False
 
     def pre_push_sync(self) -> bool:
-        sync_ok, sync_msg = sync_and_reconcile_pre_push(self.repo_dir, target_branch=self.target_base())
+        run = self._run
+        sync_ok, sync_msg = sync_and_reconcile_pre_push(run.repo_dir, target_branch=self.target_base())
         if sync_ok:
             return True
-        return record_sync_failure(self.repo, self.exec_entry, self.exec_id, self.ledger_dir, sync_msg)
+        return record_sync_failure(run.repo, run.exec_entry, run.exec_id, run.ledger_dir, sync_msg)
 
     def record_branch(self) -> None:
-        can_record = self.repo.rev_parse("HEAD^", verify=True).returncode == 0
+        run = self._run
+        can_record = run.repo.rev_parse("HEAD^", verify=True).returncode == 0
         if can_record:
             can_record = self.self_explaining_gate()
         if can_record:
-            can_record = attribution_allows_publish(self.plan_tip, _entrypoint_git_runner(self.repo_dir))
+            can_record = attribution_allows_publish(run.plan_tip, _entrypoint_git_runner(run.repo_dir))
         if can_record:
             can_record = self.pre_push_sync()
 
         if can_record:
-            self.branch_recorded = True
-            print(f"Execution branch '{self.exec_branch}' successfully committed locally; the host pushes it.")
+            run.branch_recorded = True
+            print(f"Execution branch '{run.exec_branch}' successfully committed locally; the host pushes it.")
         else:
             print("Refusing to publish execution branch: safety or sync verification failed.", file=sys.stderr)
+
+
+# why: kept as a mixin compatibility base for test_pre_push_self_explaining.GatedRun
+class PrePushSteps(PrePushPublisher):
+    @property
+    def _run(self) -> Any:
+        return self

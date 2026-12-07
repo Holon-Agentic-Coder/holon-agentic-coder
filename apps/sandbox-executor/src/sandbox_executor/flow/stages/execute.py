@@ -287,7 +287,7 @@ class ExecuteStage:
                 f"{state.plan_prefix} could not be fetched to adopt its execution branch: {fetch_error}",
                 exit_code=state.exit_code,
             )
-        if state.exec_branch:
+        if state.republished and state.exec_branch:
             exec_branch, ambiguity = state.exec_branch, None
         else:
             exec_branch, ambiguity = _discover_child_branch(

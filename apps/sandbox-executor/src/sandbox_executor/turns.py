@@ -1,6 +1,7 @@
 # why: a turn is one assistant response, not a runner process; a non-streaming CLI shows a response boundary only via
 # why: its side effects (artefact growth, a working-tree change, tool CPU), so the turn budget runs between those.
 import contextlib
+import json
 import logging
 import os
 import re
@@ -55,6 +56,59 @@ _TREE_SKIP_DIRS = frozenset({".git", ".venv", "node_modules", "__pycache__", ".p
 # why: mistaken for a runner-reported truncation.
 _STOP_REASON = re.compile(r'"stop_?reason"\s*:\s*"([A-Za-z_]+)"', re.IGNORECASE)
 _TRUNCATION_REASONS = frozenset({"length", "max_tokens", "maxtokens"})
+_TOOL_KINDS = {"tool_call", "tool_use", "tool_result", "function_call", "input_json_delta", "mcp_tool_use"} | {
+    "mcp_tool_result"
+}
+_THINK_KINDS = {"thinking", "thought", "thinking_delta", "reasoning", "reasoning_delta", "step_thinking"}
+_PING_KINDS = {"ping", "keep_alive", "keepalive", "heartbeat", "init", "message_start", "message_delta"} | {
+    "content_block_stop"
+}
+_SSE_KEEPALIVE_EVENTS = {"event: ping", "event: keep-alive", "event: keepalive", "event: heartbeat"}
+_STREAM_KIND_PRIORITY = {"none": 0, "keep_alive": 1, "thinking": 2, "text": 3, "tool_call": 4}
+
+
+def _json_event_kind(payload: Mapping[str, Any]) -> str:
+    su, delta, block = payload.get("step_update"), payload.get("delta"), payload.get("content_block")
+    raw = (
+        su.get("step_type") if isinstance(su, Mapping) else None,
+        delta.get("type") if isinstance(delta, Mapping) else None,
+        block.get("type") if isinstance(block, Mapping) else None,
+        payload.get("type"),
+        payload.get("event"),
+    )
+    labels = {v.strip().casefold() for v in raw if isinstance(v, str) and v.strip()}
+    if labels & _TOOL_KINDS:
+        return "tool_call"
+    if labels & _THINK_KINDS:
+        return "thinking"
+    if labels & _PING_KINDS:
+        return "keep_alive"
+    is_non_text_start = payload.get("type") == "content_block_start" and (
+        not isinstance(block, Mapping) or str(block.get("type", "")).casefold() != "text"
+    )
+    return "keep_alive" if is_non_text_start else "text"
+
+
+def _stream_line_kind(line: str) -> str:
+    stripped = line.strip()
+    if not stripped:
+        return "none"
+    lowered = stripped.casefold()
+    if lowered.startswith(":") or lowered in _SSE_KEEPALIVE_EVENTS:
+        return "keep_alive"
+    if stripped.startswith("{"):
+        with contextlib.suppress(ValueError):
+            payload = json.loads(stripped)
+            if isinstance(payload, Mapping):
+                return _json_event_kind(payload)
+    return "text"
+
+
+def _classify_stream_chunks(chunks: list[bytes]) -> str:
+    text = b"".join(chunks).decode("utf-8", errors="replace")
+    return max(
+        (_stream_line_kind(line) for line in text.splitlines()), key=_STREAM_KIND_PRIORITY.__getitem__, default="none"
+    )
 
 
 @dataclass
@@ -321,6 +375,7 @@ class _StreamReader(threading.Thread):
         super().__init__(daemon=True)
         self._stream = stream
         self._chunks: list[bytes] = []
+        self._unread_chunks: list[bytes] = []
         self._lock = threading.Lock()
         self.count = 0
 
@@ -336,10 +391,17 @@ class _StreamReader(threading.Thread):
                     return
                 with self._lock:
                     self._chunks.append(chunk)
+                    self._unread_chunks.append(chunk)
                     self.count += len(chunk)
         except (OSError, ValueError):
             # why: the pipe closes underneath the reader when the process is killed; what was read is kept.
             return
+
+    def drain_new_chunks(self) -> list[bytes]:
+        with self._lock:
+            chunks = self._unread_chunks
+            self._unread_chunks = []
+            return chunks
 
     def text(self) -> str:
         with self._lock:
@@ -541,10 +603,18 @@ def _poll_progress(
     state: _SupervisionState, config: TurnConfig, readers: list[_StreamReader], pid: int, now: float
 ) -> None:
     counts = [reader.count for reader in readers]
-    if counts != state.seen_counts:
+    new_chunks = [c for r in readers if hasattr(r, "drain_new_chunks") for c in r.drain_new_chunks()]
+    if counts != state.seen_counts or new_chunks:
         state.seen_counts = counts
         state.last_activity = now
-        state.streaming = True
+        kind = _classify_stream_chunks(new_chunks) if new_chunks else "text"
+        if kind == "tool_call":
+            state.last_progress = now
+            state.streaming = False
+        elif kind == "text":
+            state.streaming = True
+        elif kind == "thinking":
+            state.streaming = False
     file_state = _file_state(config.watch_path)
     if file_state is not None and file_state != state.seen_file:
         state.seen_file = file_state

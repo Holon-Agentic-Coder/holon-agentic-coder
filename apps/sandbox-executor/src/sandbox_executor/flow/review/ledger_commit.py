@@ -39,7 +39,8 @@ def _is_review_push_batching(context: FlowContext) -> bool:
 
 
 def _approved_unpushed_heads(context: FlowContext) -> frozenset[str]:
-    return frozenset(getattr(context, _APPROVED_HEAD_ATTR, ()))
+    heads = getattr(context, _APPROVED_HEAD_ATTR, None)
+    return frozenset(heads) if heads else frozenset()
 
 
 def _record_approved_unpushed_head(context: FlowContext, sha: str) -> None:
@@ -50,10 +51,6 @@ def _record_approved_unpushed_head(context: FlowContext, sha: str) -> None:
         heads = set()
         setattr(context, _APPROVED_HEAD_ATTR, heads)
     heads.add(sha)
-
-
-def _clear_approved_unpushed_heads(context: FlowContext) -> None:
-    setattr(context, _APPROVED_HEAD_ATTR, set())
 
 
 def _suppress_if_empty_pre_iter(context: FlowContext, passes: int, head_changed: bool, halted: bool) -> None:
@@ -110,9 +107,7 @@ def _commit_ledger_rows(
 
 
 # why: a resolver commit the host refused to push stays local; a ledger push must never carry it.
-def _only_ledger_commits_ahead(
-    repo_dir: str, rev: str, branch: str, approved_heads: Collection[str] = ()
-) -> bool:
+def _only_ledger_commits_ahead(repo_dir: str, rev: str, branch: str, approved_heads: Collection[str] = ()) -> bool:
     res = run_git(
         ["rev-list", "--first-parent", "--parents", f"refs/remotes/origin/{branch}..{rev}"],
         cwd=repo_dir,
@@ -143,7 +138,7 @@ def _push_ledger_commit(context: FlowContext, commit: _LedgerCommit, branch: str
     except HostRemoteError as exc:
         _warn(context, f"pushing ledger commit {commit.sha[:8]} failed: {exc}")
         return commit
-    _clear_approved_unpushed_heads(context)
+    setattr(context, _APPROVED_HEAD_ATTR, set())
     return dataclasses.replace(commit, pushed=True)
 
 
@@ -250,7 +245,7 @@ def _push_ledger_only_tip_error(context: FlowContext, branch: str) -> str | None
         return refusal
     error = remote_error(push_commit, repo_dir, local, branch)
     if error is None:
-        _clear_approved_unpushed_heads(context)
+        setattr(context, _APPROVED_HEAD_ATTR, set())
         context.log(f"[Review Loop] Pushed deferred ledger commits up to {local[:8]} to '{branch}'.")
     return error
 

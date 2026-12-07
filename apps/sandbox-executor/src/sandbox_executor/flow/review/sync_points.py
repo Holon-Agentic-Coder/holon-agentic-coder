@@ -118,7 +118,9 @@ def _apply_turn_sync(
     branch = (resolved_target.head_branch if resolved_target else None) or context.execution_branch or ""
     if context.dry_run or not branch:
         return resolved_target, None
-    result = sync_review_head(context, branch, target_branch, SyncBoundary.TURN, **({"push": False} if not push else {}))
+    result = sync_review_head(
+        context, branch, target_branch, SyncBoundary.TURN, **({"push": False} if not push else {})
+    )
     if result.status == "blocked":
         reason = format_conflict_block_reason(result, target_branch)
         context.log(f"[Review Loop] Target sync {label} blocked: {reason}.")

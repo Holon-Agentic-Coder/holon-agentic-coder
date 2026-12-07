@@ -13,8 +13,8 @@ import pytest
 COMPLEXITY_RULES: frozenset[str] = frozenset({"C901", "PLR0911", "PLR0912", "PLR0913", "PLR0915"})
 
 # why: baseline frozen by intent I-1793334797-hac-ruff-complexity-gate-with-inline-baseline
-BASELINE_COMPLEXITY_NOQA_COUNT: int = 23
-BASELINE_ANNOTATED_FUNCTIONS_COUNT: int = 23
+BASELINE_COMPLEXITY_NOQA_COUNT: int = 22
+BASELINE_ANNOTATED_FUNCTIONS_COUNT: int = 22
 
 NOQA_DIRECTIVE_PATTERN = re.compile(r"#\s*noqa(?::\s*([A-Za-z0-9_,\s]+))?", re.IGNORECASE)
 DEF_LINE_PATTERN = re.compile(r"^\s*(?:async\s+)?def\b")
@@ -23,7 +23,6 @@ SRC_DIR = Path(__file__).resolve().parent.parent / "src"
 
 # why: unlike the raw counts, the frozen (path, rule codes) multiset rejects one-in-one-out swaps
 BASELINE_SNAPSHOT: tuple[tuple[str, tuple[str, ...]], ...] = (
-    ("sandbox_executor/agent_runner.py", ("C901",)),
     ("sandbox_executor/agent_runner.py", ("PLR0913",)),
     ("sandbox_executor/budgets.py", ("PLR0913",)),
     ("sandbox_executor/entrypoint/intent_creator.py", ("PLR0915",)),
@@ -210,12 +209,8 @@ def test_no_complexity_noqa_outside_def_lines():
 MAX_FUNCTION_COMPLEXITY: int = 15
 MAX_FUNCTION_NESTING: int = 4
 
-# why: these three nesting-5 functions belong to another change in flight; the allowlist may only shrink
-ORIGINAL_FROZEN_FUNCTION_LIMITS: dict[tuple[str, str], tuple[int, int]] = {
-    ("sandbox_executor/agent_runner.py", "_clear_dir_contents"): (MAX_FUNCTION_COMPLEXITY, 5),
-    ("sandbox_executor/agent_runner.py", "StandardAgentRunner.resolve_credentials"): (MAX_FUNCTION_COMPLEXITY, 5),
-    ("sandbox_executor/turns.py", "_drain_readers"): (MAX_FUNCTION_COMPLEXITY, 5),
-}
+# why: empty frozen baseline so test_frozen_function_allowlist_only_shrinks rejects any future allowlist entry
+ORIGINAL_FROZEN_FUNCTION_LIMITS: dict[tuple[str, str], tuple[int, int]] = {}
 FROZEN_FUNCTION_LIMITS: dict[tuple[str, str], tuple[int, int]] = dict(ORIGINAL_FROZEN_FUNCTION_LIMITS)
 
 _NESTED_SCOPE_NODES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)

@@ -11,7 +11,7 @@ DOCUMENTED_KEYS: tuple[tuple[str, str, str], ...] = (
         "Agent runner (`claude`, `pi`, `codex`, `opencode`, `antigravity`).",
     ),
     ("HOLON_MODEL", "unset", "Model the runner uses."),
-    ("HOLON_AGENT_EFFORT", "`medium`", "Reasoning effort passed to the claude runner."),
+    ("HOLON_AGENT_EFFORT", "`medium`", "Reasoning effort passed to the antigravity runner (`agy --effort`)."),
     (
         "HOLON_CLAUDE_CODE_MODE",
         "`1`",

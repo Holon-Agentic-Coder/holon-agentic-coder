@@ -60,11 +60,6 @@ class RunRef:
     pull_requests: tuple[tuple[int, str], ...] = ()
 
 
-def _quote(value: str) -> str:
-    # why: no character is safe, because branch names here contain a slash.
-    return urllib.parse.quote(value, safe="")
-
-
 def _file_paths(entry: object) -> list[str]:
     if not isinstance(entry, dict) or not isinstance(entry.get("filename"), str):
         raise ValueError("a compare file entry has no text filename")
@@ -77,7 +72,10 @@ def _file_paths(entry: object) -> list[str]:
 
 
 def compare(client: GateClient, base: str, head: str) -> Comparison:
-    answer = client.get_json(f"compare/{_quote(base)}...{_quote(head)}")
+    # why: no character is safe, because branch names here contain a slash.
+    quoted_base = urllib.parse.quote(base, safe="")
+    quoted_head = urllib.parse.quote(head, safe="")
+    answer = client.get_json(f"compare/{quoted_base}...{quoted_head}")
     files = answer.get("files")
     if not isinstance(files, list):
         raise ValueError("the compare answer has no file list")
@@ -113,8 +111,10 @@ def _run_ref(run: object) -> RunRef:
 
 def list_earlier_runs(client: GateClient, workflow_file: str, branch: str, before_run_number: int) -> list[RunRef]:
     # why: one page of 100 runs is enough, because the gate follows at most 20 of them.
-    query = f"event=pull_request&branch={_quote(branch)}&per_page={PAGE_SIZE}"
-    answer = client.get_json(f"actions/workflows/{_quote(workflow_file)}/runs?{query}")
+    quoted_branch = urllib.parse.quote(branch, safe="")
+    quoted_workflow = urllib.parse.quote(workflow_file, safe="")
+    query = f"event=pull_request&branch={quoted_branch}&per_page={PAGE_SIZE}"
+    answer = client.get_json(f"actions/workflows/{quoted_workflow}/runs?{query}")
     runs = answer.get("workflow_runs")
     if not isinstance(runs, list):
         raise ValueError("the runs answer has no run list")
@@ -123,7 +123,8 @@ def list_earlier_runs(client: GateClient, workflow_file: str, branch: str, befor
 
 
 def _runs_on(client: GateClient, workflow_file: str, query: str, head_sha: str) -> list[RunRef]:
-    answer = client.get_json(f"actions/workflows/{_quote(workflow_file)}/runs?{query}")
+    quoted_workflow = urllib.parse.quote(workflow_file, safe="")
+    answer = client.get_json(f"actions/workflows/{quoted_workflow}/runs?{query}")
     runs = answer.get("workflow_runs")
     if not isinstance(runs, list):
         raise ValueError("the runs answer has no run list")
@@ -132,12 +133,15 @@ def _runs_on(client: GateClient, workflow_file: str, query: str, head_sha: str) 
 
 
 def list_head_runs(client: GateClient, workflow_file: str, head_sha: str) -> list[RunRef]:
-    query = f"event=pull_request&head_sha={_quote(head_sha)}&per_page={PAGE_SIZE}"
+    quoted_head = urllib.parse.quote(head_sha, safe="")
+    query = f"event=pull_request&head_sha={quoted_head}&per_page={PAGE_SIZE}"
     return _runs_on(client, workflow_file, query, head_sha)
 
 
 def list_push_runs(client: GateClient, workflow_file: str, branch: str, head_sha: str) -> list[RunRef]:
-    query = f"event=push&branch={_quote(branch)}&head_sha={_quote(head_sha)}&per_page={PAGE_SIZE}"
+    quoted_branch = urllib.parse.quote(branch, safe="")
+    quoted_head = urllib.parse.quote(head_sha, safe="")
+    query = f"event=push&branch={quoted_branch}&head_sha={quoted_head}&per_page={PAGE_SIZE}"
     return _runs_on(client, workflow_file, query, head_sha)
 
 
@@ -176,11 +180,13 @@ def _pull_ref(pull: object) -> PullRef:
 
 
 def pulls_for_commit(client: GateClient, sha: str) -> list[PullRef]:
-    return [_pull_ref(pull) for pull in client.get_list(f"commits/{_quote(sha)}/pulls?per_page={PAGE_SIZE}")]
+    quoted_sha = urllib.parse.quote(sha, safe="")
+    return [_pull_ref(pull) for pull in client.get_list(f"commits/{quoted_sha}/pulls?per_page={PAGE_SIZE}")]
 
 
 def commit_tree(client: GateClient, sha: str) -> str:
-    tree = client.get_json(f"git/commits/{_quote(sha)}").get("tree")
+    quoted_sha = urllib.parse.quote(sha, safe="")
+    tree = client.get_json(f"git/commits/{quoted_sha}").get("tree")
     tree_sha = tree.get("sha") if isinstance(tree, dict) else None
     if not isinstance(tree_sha, str) or not tree_sha:
         raise ValueError("the commit answer has no tree")
@@ -202,7 +208,8 @@ class CommitRef:
 
 
 def commit_ref(client: GateClient, sha: str) -> CommitRef:
-    answer = client.get_json(f"git/commits/{_quote(sha)}")
+    quoted_sha = urllib.parse.quote(sha, safe="")
+    answer = client.get_json(f"git/commits/{quoted_sha}")
     parents = answer.get("parents")
     if not isinstance(parents, list):
         raise ValueError("the commit answer has no parent list")
@@ -222,7 +229,9 @@ def _compare_commit_tree(entry: object) -> str:
 
 
 def merge_base(client: GateClient, base: str, head: str) -> MergeBase | None:
-    answer = client.get_json(f"compare/{_quote(base)}...{_quote(head)}")
+    quoted_base = urllib.parse.quote(base, safe="")
+    quoted_head = urllib.parse.quote(head, safe="")
+    answer = client.get_json(f"compare/{quoted_base}...{quoted_head}")
     found = answer.get("merge_base_commit")
     if found is None:
         return None
@@ -244,7 +253,8 @@ def _tree_entry(item: object) -> tuple[str, str, str, str]:
 
 
 def tree_entries(client: GateClient, tree_sha: str) -> Tree:
-    answer = client.get_json(f"git/trees/{_quote(tree_sha)}?recursive=1")
+    quoted_tree = urllib.parse.quote(tree_sha, safe="")
+    answer = client.get_json(f"git/trees/{quoted_tree}?recursive=1")
     items = answer.get("tree")
     if not isinstance(items, list):
         raise ValueError("the tree answer has no entry list")
@@ -254,7 +264,8 @@ def tree_entries(client: GateClient, tree_sha: str) -> Tree:
 
 
 def blob_bytes(client: GateClient, sha: str) -> bytes:
-    answer = client.get_json(f"git/blobs/{_quote(sha)}")
+    quoted_sha = urllib.parse.quote(sha, safe="")
+    answer = client.get_json(f"git/blobs/{quoted_sha}")
     content = answer.get("content")
     if answer.get("encoding") != "base64" or not isinstance(content, str):
         raise ValueError("the blob answer has no base64 content")

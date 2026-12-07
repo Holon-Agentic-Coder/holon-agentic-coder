@@ -34,16 +34,13 @@ class MigrationOutcome:
     message: str = ""
 
 
-def _store_command_text() -> str:
-    return claude_keychain.store_command() or claude_keychain.store_commands_text()
-
-
 def _kept(reason: str, delete_by_hand: bool = False) -> MigrationOutcome:
-    remedy = f"To store a credential by hand: {_store_command_text()}"
+    store_command = claude_keychain.store_command() or claude_keychain.store_commands_text()
+    remedy = f"To store a credential by hand: {store_command}"
     if delete_by_hand:
         remedy = (
             f"Store the credential you want by hand if {claude_keychain.store_name()} does not hold it "
-            f"({_store_command_text()}), then delete the plaintext file by hand."
+            f"({store_command}), then delete the plaintext file by hand."
         )
     return MigrationOutcome(
         MigrationStatus.KEPT,
@@ -127,16 +124,18 @@ def claude_missing_credential_message(lookup: KeychainLookup | None = None) -> s
             f" The plaintext file {LEGACY_TOKEN_FILE_DISPLAY} was not imported, was left untouched and is no longer"
             " read."
         )
+    store_command = claude_keychain.store_command() or claude_keychain.store_commands_text()
     return (
         f"No claude credential was found: {cause}, and neither CLAUDE_CODE_OAUTH_TOKEN nor ANTHROPIC_API_KEY is set."
-        f"{legacy_file_note} Run 'claude setup-token' to obtain a token, then store it with: {_store_command_text()}"
+        f"{legacy_file_note} Run 'claude setup-token' to obtain a token, then store it with: {store_command}"
     )
 
 
 def claude_not_logged_in_hint() -> str:
+    store_command = claude_keychain.store_command() or claude_keychain.store_commands_text()
     return (
         "No claude credential reached the container. Run 'claude setup-token' and store the token in the OS keychain "
-        f"({_store_command_text()}), or set CLAUDE_CODE_OAUTH_TOKEN for a subscription token (sk-ant-oat...), or set "
+        f"({store_command}), or set CLAUDE_CODE_OAUTH_TOKEN for a subscription token (sk-ant-oat...), or set "
         "ANTHROPIC_API_KEY for an API key (sk-ant-api...). Alternatively initialise and mount the session "
         "(see docs/executor/agent_credentials_requirements.md), or choose another runner with --agent or HOLON_AGENT."
     )

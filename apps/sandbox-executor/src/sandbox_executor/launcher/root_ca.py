@@ -17,10 +17,6 @@ _CA_CERT_FILENAME = "holon-root-ca.crt"
 _CA_KEY_FILENAME = "holon-root-ca.key"
 
 
-def _harden_key_permissions(ca_key_path: str) -> None:
-    os.chmod(ca_key_path, _OWNER_ONLY_KEY_MODE)
-
-
 def _remove_cached_ca(ca_cert_path: str, ca_key_path: str) -> None:
     for path in (ca_cert_path, ca_key_path):
         try:
@@ -50,13 +46,13 @@ def _ensure_root_ca(cert_dir: str | None = None) -> tuple[str, str, bool]:
             _remove_cached_ca(ca_cert_path, ca_key_path)
         else:
             logger.info("Reusing existing Root CA certificate at %s", ca_cert_path)
-            _harden_key_permissions(ca_key_path)
+            os.chmod(ca_key_path, _OWNER_ONLY_KEY_MODE)
             return ca_cert_path, ca_key_path, False
 
     logger.info("Generating self-signed Root CA certificate at %s", cert_dir)
     root_ca_openssl._generate(openssl_path, ca_cert_path, ca_key_path, cert_dir)
 
-    _harden_key_permissions(ca_key_path)
+    os.chmod(ca_key_path, _OWNER_ONLY_KEY_MODE)
     root_ca_openssl._assert_valid_cert(ca_cert_path)
 
     return ca_cert_path, ca_key_path, True

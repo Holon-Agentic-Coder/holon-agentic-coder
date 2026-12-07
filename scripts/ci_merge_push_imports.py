@@ -5,7 +5,7 @@ import ast
 import hashlib
 import os
 import posixpath
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
 from scripts.ci_bookkeeping_api import GateClient, blob_bytes
@@ -58,10 +58,6 @@ def imports_of(path: str, source: bytes) -> frozenset[str] | None:
     return frozenset(name.strip(".") for name in names if name.strip("."))
 
 
-def _imports_any(imports: Iterable[str], names: Sequence[str]) -> bool:
-    return any(i == n or n.startswith(f"{i}.") or i.startswith(f"{n}.") for i in imports for n in names)
-
-
 def is_test_pair(first: str, second: str) -> bool:
     first_name, second_name = posixpath.basename(first), posixpath.basename(second)
     return first_name == f"test_{second_name}" or second_name == f"test_{first_name}"
@@ -72,10 +68,14 @@ def related_pair(
 ) -> tuple[str, str] | None:
     for pr_path in pr:
         for base_path in base:
-            if (
-                is_test_pair(pr_path, base_path)
-                or _imports_any(imports[pr_path], module_names(base_path))
-                or _imports_any(imports[base_path], module_names(pr_path))
+            if is_test_pair(pr_path, base_path) or any(
+                i == n or n.startswith(f"{i}.") or i.startswith(f"{n}.")
+                for imported, names in (
+                    (imports[pr_path], module_names(base_path)),
+                    (imports[base_path], module_names(pr_path)),
+                )
+                for i in imported
+                for n in names
             ):
                 return pr_path, base_path
     return None

@@ -55,7 +55,9 @@ def _probe_closed_merge(github: GitForge, branch: str, pr_number: int | None) ->
     except (AssertionError, OSError, ValueError):
         return False, None
     extra = parse_gh_json(proc.stdout) if proc.returncode == 0 else None
-    return (True, extra.get("number") or pr_number) if _is_merged_pr_payload(extra) else (False, None)
+    if isinstance(extra, dict) and _is_merged_pr_payload(extra):
+        return True, extra.get("number") or pr_number
+    return False, None
 
 
 def _mergeability_is_merged(rt: _LoopRuntime, mergeability: dict[str, Any]) -> tuple[bool, int | None]:

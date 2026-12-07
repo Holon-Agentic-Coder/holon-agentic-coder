@@ -108,14 +108,12 @@ class CancelledReruns:
             self.seen_check_runs.add(check_run_id)
             self.cancelled_names_by_run.setdefault(run_id_str, set()).add(name)
 
-    def _record_dispatched_run(self, run_id: str, checks: list[HeadCheck], cancelled: list[HeadCheck]) -> None:
-        self.seen_check_runs.update(
-            int(check.get("check_run_id") or 0) for check in checks if str(check.get("run_id") or "") == run_id
+    def _record_dispatched_run(self, run_id: str, checks: list[HeadCheck]) -> None:
+        run_checks = [check for check in checks if str(check.get("run_id") or "") == run_id]
+        self.seen_check_runs.update(int(check.get("check_run_id") or 0) for check in run_checks)
+        self.cancelled_names_by_run.setdefault(run_id, set()).update(
+            str(check.get("name") or "") for check in run_checks
         )
-        cancelled_names = {
-            str(check.get("name") or "") for check in cancelled if str(check.get("run_id") or "") == run_id
-        }
-        self.cancelled_names_by_run.setdefault(run_id, set()).update(cancelled_names)
         self.run_ids.append(run_id)
         self.awaiting_start_runs.add(run_id)
 
@@ -133,5 +131,5 @@ class CancelledReruns:
             self.log(f"Merged-head CI: re-triggering cancelled run {run_id}.")
             if not self.dispatch(run_id):
                 return f"re-triggering cancelled run {run_id} failed"
-            self._record_dispatched_run(run_id, checks, cancelled)
+            self._record_dispatched_run(run_id, checks)
         return None

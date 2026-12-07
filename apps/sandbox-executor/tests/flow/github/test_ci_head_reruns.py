@@ -286,3 +286,25 @@ def test_retrigger_clears_awaiting_start_on_new_check_and_fails_closed_on_subseq
     error = reruns.retrigger(second_cancel)
     assert error == "run 1003 was cancelled again after its re-trigger (cancelled twice)"
     assert dispatched == ["1003"]
+
+
+def test_retrigger_fails_closed_on_new_cancelled_check_for_previously_in_progress_sibling() -> None:
+    dispatched: list[str] = []
+    reruns = CancelledReruns(lambda run_id: dispatched.append(run_id) or True, lambda _msg: None)
+
+    initial = [
+        _check(401, name="macos", status="completed", conclusion="cancelled", run_id="1004"),
+        _check(402, name="linux", status="in_progress", conclusion="", run_id="1004"),
+    ]
+    assert reruns.retrigger(initial) is None
+    assert dispatched == ["1004"]
+    assert reruns.awaiting_rerun_start is True
+
+    fast_cancelled_rerun = [
+        _check(401, name="macos", status="completed", conclusion="cancelled", run_id="1004"),
+        _check(402, name="linux", status="completed", conclusion="cancelled", run_id="1004"),
+        _check(403, name="linux", status="completed", conclusion="cancelled", run_id="1004"),
+    ]
+    error = reruns.retrigger(fast_cancelled_rerun)
+    assert error == "run 1004 was cancelled again after its re-trigger (cancelled twice)"
+    assert dispatched == ["1004"]

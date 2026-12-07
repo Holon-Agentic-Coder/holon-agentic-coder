@@ -19,10 +19,6 @@ def _non_empty_text(value: Any) -> str:
     return value.strip() if isinstance(value, str) else ""
 
 
-def _is_numeric_score(value: Any) -> bool:
-    return isinstance(value, (int, float)) and not isinstance(value, bool)
-
-
 def _extract_assumption_id(item: Any) -> tuple[str, dict[str, Any]]:
     if isinstance(item, str):
         return _non_empty_text(item), {}
@@ -103,10 +99,10 @@ def _missing_risk_fields(risk: dict[str, Any]) -> list[str]:
     for field_name in _REQUIRED_RISK_FIELDS:
         value = risk.get(field_name)
         if field_name == "score":
-            if not _is_numeric_score(value):
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
                 missing.append(field_name)
         elif field_name == "likelihood":
-            if not (_non_empty_text(value) or _is_numeric_score(value)):
+            if not (_non_empty_text(value) or (isinstance(value, (int, float)) and not isinstance(value, bool))):
                 missing.append(field_name)
         elif not _non_empty_text(value):
             missing.append(field_name)
@@ -143,7 +139,8 @@ def _risk_violations_for_entry(entry: _AssumptionEntry, risk: Any) -> list[str]:
     testability = _non_empty_text(risk.get("testability")).lower()
     mitigation = _non_empty_text(risk.get("mitigation")) or _non_empty_text(entry.raw.get("mitigation"))
     if (
-        _is_numeric_score(score)
+        isinstance(score, (int, float))
+        and not isinstance(score, bool)
         and score >= HIGH_RISK_SCORE_THRESHOLD
         and testability in _UNTESTABLE_VALUES
         and not mitigation

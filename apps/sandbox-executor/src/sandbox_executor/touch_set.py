@@ -155,13 +155,10 @@ def parse_touch_set_section(plan_markdown: str) -> TouchSet | None:
     return TouchSet(tuple(entries))
 
 
-def _class_body(body: str) -> str:
-    return re.sub(r"([\\\[\]^&~|])", r"\\\1", body)
-
-
 def _compile_char_class(chars: str, *, negated: bool) -> str:
     prefix = "^" if negated else ""
-    candidate_class = f"[{prefix}{_class_body(chars)}]"
+    escaped = re.sub(r"([\\\[\]^&~|])", r"\\\1", chars)
+    candidate_class = f"[{prefix}{escaped}]"
     try:
         re.compile(candidate_class)
     except re.error:

@@ -95,10 +95,6 @@ def load_intent(path: str) -> DraftIntent:
     return DraftIntent(scope=scope, acceptance_criteria=[str(item) for item in criteria], payload=payload)
 
 
-def _exists(worktree: str, path: str) -> bool:
-    return not PurePosixPath(path).is_absolute() and Path(worktree, path).exists()
-
-
 def _test_proposals(worktree: str, test_path: str, index: dict[str, str]) -> list[Proposal]:
     sources = imported_sources(index, imported_modules(worktree, test_path))
     return [Proposal(source, _REASON_LISTED_TEST_IMPORT, test_path) for source in sources]
@@ -152,7 +148,7 @@ def _rule_proposals(worktree: str, listed: list[str]) -> list[Proposal]:
     proposals: list[Proposal] = []
     for path in listed:
         for companion, reason in rule_companions(path):
-            if _exists(worktree, companion):
+            if not PurePosixPath(companion).is_absolute() and Path(worktree, companion).exists():
                 proposals.append(Proposal(companion, reason, path))
     return proposals
 
@@ -250,7 +246,7 @@ def _headroom_warnings(worktree: str, existing: list[str]) -> list[str]:
 
 def check_intent_scope(intent: DraftIntent, worktree: str) -> IntentScopeReport:
     listed = [entry.path for entry in intent.scope]
-    existing = [path for path in listed if _exists(worktree, path)]
+    existing = [path for path in listed if not PurePosixPath(path).is_absolute() and Path(worktree, path).exists()]
     missing = sorted({entry.path for entry in intent.scope if not entry.marked_new and entry.path not in existing})
     candidates = [
         *_rule_proposals(worktree, listed),

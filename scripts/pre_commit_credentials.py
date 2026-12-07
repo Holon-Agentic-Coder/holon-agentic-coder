@@ -55,35 +55,47 @@ def normalise_path(path: str) -> str:
     return clean
 
 
-def check_file_credentials(file_path: str) -> list[str]:
-    violations: list[str] = []
+def _should_skip_credential_scan(file_path: str) -> bool:
     norm = normalise_path(file_path)
     if any(pat.match(norm) for pat in TEST_FILE_WHITELIST) or norm.startswith("docs/"):
-        return violations
-
+        return True
     if not os.path.isfile(file_path):
-        return violations
-
+        return True
     try:
-        if os.path.getsize(file_path) > 2 * 1024 * 1024:
-            return violations
+        return os.path.getsize(file_path) > 2 * 1024 * 1024
     except OSError:
-        return violations
+        return True
 
+
+def _is_false_positive(matched_val: str, line: str) -> bool:
+    matched_lower = matched_val.lower()
+    line_lower = line.lower()
+    return any(fp.lower() in matched_lower or fp.lower() in line_lower for fp in FALSE_POSITIVE_INDICATORS)
+
+
+def _scan_line_credentials(line_no: int, line: str) -> list[str]:
+    violations: list[str] = []
+    for name, pat in CREDENTIAL_PATTERNS:
+        match = pat.search(line)
+        if not match:
+            continue
+        matched_val = match.group(0)
+        if _is_false_positive(matched_val, line):
+            continue
+        masked = matched_val[:4] + "***" + matched_val[-4:] if len(matched_val) > 8 else "***"
+        violations.append(f"Potential {name} detected at line {line_no} (match: '{masked}')")
+    return violations
+
+
+def check_file_credentials(file_path: str) -> list[str]:
+    if _should_skip_credential_scan(file_path):
+        return []
+
+    violations: list[str] = []
     try:
         with open(file_path, encoding="utf-8", errors="ignore") as f:
             for line_no, line in enumerate(f, start=1):
-                for name, pat in CREDENTIAL_PATTERNS:
-                    match = pat.search(line)
-                    if match:
-                        matched_val = match.group(0)
-                        if any(
-                            fp.lower() in matched_val.lower() or fp.lower() in line.lower()
-                            for fp in FALSE_POSITIVE_INDICATORS
-                        ):
-                            continue
-                        masked = matched_val[:4] + "***" + matched_val[-4:] if len(matched_val) > 8 else "***"
-                        violations.append(f"Potential {name} detected at line {line_no} (match: '{masked}')")
+                violations.extend(_scan_line_credentials(line_no, line))
     except Exception as exc:
         violations.append(f"Unable to read file for scanning: {exc}")
 

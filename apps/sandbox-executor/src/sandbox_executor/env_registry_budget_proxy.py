@@ -14,6 +14,17 @@ from sandbox_executor.env_registry_model import (
 
 BUDGET_PROXY_ENVIRONMENT_VARIABLES: tuple[EnvironmentVariable, ...] = (
     EnvironmentVariable(
+        name="HOLON_BASE_CI_PENDING_SECONDS",
+        area=Area.BUDGETS,
+        purpose="Maximum seconds the base CI gate waits for pending checks with zero failures before refusing.",
+        value_type=SECONDS,
+        default="`1200`",
+        when_unset="`1200`",
+        when_invalid="non-numeric, zero or negative keeps `1200`",
+        read_side="host",
+        since=BUDGETS_DOC,
+    ),
+    EnvironmentVariable(
         name="HOLON_STAGE_BUDGET_CALIBRATION_MINUTES",
         area=Area.BUDGETS,
         purpose="Wall-clock budget of the calibration stage.",

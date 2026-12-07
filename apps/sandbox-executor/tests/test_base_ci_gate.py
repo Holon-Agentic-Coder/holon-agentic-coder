@@ -94,6 +94,11 @@ def _gate(tmp_path: Path, base: FakeBase, dry_run: bool = False, **intent: Any) 
     return check_base_ci(context, ci_head_checks, base.seams()), context.logs
 
 
+@pytest.fixture(autouse=True)
+def _clear_pending_budget_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv(BASE_CI_PENDING_ENV, raising=False)
+
+
 @pytest.mark.parametrize(
     ("target", "expected"),
     [
@@ -173,10 +178,7 @@ def test_pending_that_turns_green_proceeds_after_the_polls(tmp_path: Path) -> No
     assert base.sleeps == [BASE_CI_POLL_SECONDS, BASE_CI_POLL_SECONDS]
 
 
-def test_pending_past_the_deadline_refuses_naming_the_pending_checks(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.delenv(BASE_CI_PENDING_ENV, raising=False)
+def test_pending_past_the_deadline_refuses_naming_the_pending_checks(tmp_path: Path) -> None:
     base = FakeBase([PENDING_CHECKS])
     verdict, logs = _gate(tmp_path, base)
     assert BASE_CI_WAIT_SECONDS >= 1200
@@ -366,10 +368,7 @@ def test_check_branch_base_ci_gates_explicit_branch_without_mutating_context(
     assert context.intent_data == original_intent
 
 
-def test_default_pending_budget_waits_past_600_seconds_until_green(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.delenv(BASE_CI_PENDING_ENV, raising=False)
+def test_default_pending_budget_waits_past_600_seconds_until_green(tmp_path: Path) -> None:
     polls_to_900s = 900 // BASE_CI_POLL_SECONDS
     base = FakeBase([PENDING_CHECKS] * polls_to_900s + [GREEN_CHECKS])
     verdict, _logs = _gate(tmp_path, base)
@@ -415,11 +414,9 @@ def test_cancelled_check_alongside_pending_refuses_immediately_without_sleeping(
 )
 def test_pending_transitioning_to_failed_or_cancelled_stops_polling_immediately(
     tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
     next_checks: list[dict[str, Any]],
     expected_verdict: str,
 ) -> None:
-    monkeypatch.delenv(BASE_CI_PENDING_ENV, raising=False)
     base = FakeBase([PENDING_CHECKS, next_checks])
     verdict, _logs = _gate(tmp_path, base)
     assert (verdict.verdict, verdict.proceed) == (expected_verdict, False)

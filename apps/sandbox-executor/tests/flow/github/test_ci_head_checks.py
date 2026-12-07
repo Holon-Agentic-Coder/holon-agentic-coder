@@ -240,3 +240,125 @@ def test_skips_actions_runs_lookup_when_no_check_has_run_id(tmp_path: Path, monk
     assert [check["name"] for check in checks] == ["external-unit"]
     assert len(invoked) == 2
     assert all("actions/runs" not in " ".join(argv) for argv in invoked)
+
+
+def test_synthesizes_failed_check_for_zero_check_run_startup_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    workflow_runs = [
+        {
+            "id": 4001,
+            "name": "CI",
+            "event": "push",
+            "status": "completed",
+            "conclusion": "startup_failure",
+            "html_url": "https://github.com/holon-test/example/actions/runs/4001",
+        }
+    ]
+    invoked = _install_gh_stub(monkeypatch, check_runs=[], check_suites=[], workflow_runs=workflow_runs)
+
+    checks = ci_head_checks.probe_head_checks(str(tmp_path), SHA)
+
+    assert checks == [
+        {
+            "check_run_id": 0,
+            "check_suite_id": 0,
+            "name": "CI",
+            "status": "completed",
+            "conclusion": "startup_failure",
+            "suite_status": "completed",
+            "run_id": "4001",
+            "head_sha": SHA,
+        }
+    ]
+    assert ci_head_checks.classify_head_checks(checks) == ci_head_checks.FAILED
+    assert any(f"actions/runs?head_sha={SHA}" in " ".join(argv) for argv in invoked)
+
+
+def test_excludes_schedule_startup_failure_when_check_runs_empty(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    schedule_only = [
+        {
+            "id": 5001,
+            "name": "Nightly",
+            "event": "schedule",
+            "status": "completed",
+            "conclusion": "startup_failure",
+            "html_url": "https://github.com/holon-test/example/actions/runs/5001",
+        }
+    ]
+    _install_gh_stub(monkeypatch, check_runs=[], check_suites=[], workflow_runs=schedule_only)
+    checks_schedule_only = ci_head_checks.probe_head_checks(str(tmp_path), SHA)
+    assert checks_schedule_only == []
+    assert ci_head_checks.classify_head_checks(checks_schedule_only) == ci_head_checks.PENDING
+
+    mixed = [
+        *schedule_only,
+        {
+            "id": 5002,
+            "name": "PR Lint",
+            "event": "push",
+            "status": "completed",
+            "conclusion": "startup_failure",
+            "html_url": "https://github.com/holon-test/example/actions/runs/5002",
+        },
+    ]
+    _install_gh_stub(monkeypatch, check_runs=[], check_suites=[], workflow_runs=mixed)
+    checks_mixed = ci_head_checks.probe_head_checks(str(tmp_path), SHA)
+    assert checks_mixed is not None
+    assert [(check["name"], check["run_id"]) for check in checks_mixed] == [("PR Lint", "5002")]
+    assert ci_head_checks.classify_head_checks(checks_mixed) == ci_head_checks.FAILED
+
+
+def test_empty_check_runs_with_non_startup_failure_runs_stays_pending(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    workflow_runs = [
+        {
+            "id": 6001,
+            "name": "CI",
+            "event": "push",
+            "status": "queued",
+            "conclusion": None,
+            "html_url": "https://github.com/holon-test/example/actions/runs/6001",
+        },
+        {
+            "id": 6002,
+            "name": "Docs",
+            "event": "push",
+            "status": "completed",
+            "conclusion": "success",
+            "html_url": "https://github.com/holon-test/example/actions/runs/6002",
+        },
+    ]
+    _install_gh_stub(monkeypatch, check_runs=[], check_suites=[], workflow_runs=workflow_runs)
+
+    checks = ci_head_checks.probe_head_checks(str(tmp_path), SHA)
+
+    assert checks == []
+    assert ci_head_checks.classify_head_checks(checks) == ci_head_checks.PENDING
+
+
+@pytest.mark.parametrize(
+    "workflow_runs_failure",
+    [
+        _completed(["gh"], returncode=1),
+        OSError("gh unavailable"),
+        subprocess.TimeoutExpired(["gh"], 30.0),
+        _completed(["gh"], stdout="{not-valid-json"),
+        _completed(["gh"], stdout="[1, 2, 3]"),
+    ],
+    ids=["nonzero-exit", "os-error", "timeout", "malformed-json", "non-mapping-json"],
+)
+def test_empty_check_runs_fails_safely_on_actions_runs_lookup_errors(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    workflow_runs_failure: subprocess.CompletedProcess[str] | BaseException,
+) -> None:
+    _install_gh_stub(monkeypatch, check_runs=[], check_suites=[], workflow_runs=workflow_runs_failure)
+
+    checks = ci_head_checks.probe_head_checks(str(tmp_path), SHA)
+
+    assert checks == []
+    assert ci_head_checks.classify_head_checks(checks) == ci_head_checks.PENDING

@@ -571,3 +571,171 @@ def test_an_inherited_red_merged_head_stops_calibration_and_keeps_the_consensus(
     assert "review_restart" not in result.payload and "consensus_withdrawal" not in result.payload
     assert "main-baseline-failing" in result.error and "nothing was calibrated or pushed" in result.error
     assert ctx.stage_results["review"].payload["consensus"]["approved"] is True
+
+
+def _workflow_runs_cli(
+    sha: str,
+    workflow_runs: list[dict] | subprocess.CompletedProcess[str] | BaseException,
+    check_runs: list[dict] | None = None,
+):
+    check_stdout = "".join(json.dumps(run) + "\n" for run in (check_runs or []))
+
+    def cli(args: list[str], cwd: str) -> subprocess.CompletedProcess[str]:
+        endpoint = next((arg for arg in args if arg.startswith("repos/")), "")
+        if endpoint.endswith("/check-runs"):
+            return subprocess.CompletedProcess(["gh", *args], 0, check_stdout, "")
+        if f"actions/runs?head_sha={sha}" in endpoint:
+            if isinstance(workflow_runs, BaseException):
+                raise workflow_runs
+            if isinstance(workflow_runs, subprocess.CompletedProcess):
+                return workflow_runs
+            runs_stdout = "".join(json.dumps(run) + "\n" for run in workflow_runs)
+            return subprocess.CompletedProcess(["gh", *args], 0, runs_stdout, "")
+        return subprocess.CompletedProcess(["gh", *args], 1, "", "unexpected endpoint")
+
+    return cli
+
+
+def test_commit_probe_detects_zero_check_run_startup_failure_without_sleeping(tmp_path: Path) -> None:
+    pushed_sha = "c" * 40
+    run_url = "https://github.com/o/r/actions/runs/9001"
+    fakes = Fakes(_status([]))
+    seen_checks: list[dict] = []
+    github = FakeGitHub(
+        cli=_workflow_runs_cli(
+            pushed_sha,
+            [
+                {
+                    "id": 9001,
+                    "name": "CI Workflow",
+                    "event": "push",
+                    "status": "completed",
+                    "conclusion": "startup_failure",
+                    "html_url": run_url,
+                }
+            ],
+        )
+    )
+    seams = FinalHeadSeams(
+        policy=CiWaitPolicy(600.0, clock=lambda: fakes.now, sleep=fakes.sleep),
+        detail_lookup=lambda check: seen_checks.append(check) or None,
+        registration_timeout=180,
+        pushed_head=lambda: pushed_sha,
+        pr_head=lambda: "d" * 40,
+        github=github,
+    )
+
+    record = check_final_head_ci(_ctx(tmp_path), str(tmp_path), BRANCH, seams)
+
+    assert record["state"] == "failed"
+    assert record["failed_checks"] == ["CI Workflow"]
+    assert seen_checks and seen_checks[0]["link"] == run_url
+    assert fakes.sleeps == []
+
+
+def test_branch_status_detects_startup_failure_before_registration_wait(tmp_path: Path) -> None:
+    pushed_sha = "e" * 40
+    fakes = Fakes(_status([]))
+    github = FakeGitHub(
+        checks=None,
+        cli=_workflow_runs_cli(
+            pushed_sha,
+            [
+                {
+                    "id": 9002,
+                    "name": "Build and Test",
+                    "event": "pull_request",
+                    "status": "completed",
+                    "conclusion": "startup_failure",
+                    "html_url": "https://github.com/o/r/actions/runs/9002",
+                }
+            ],
+        ),
+    )
+    seams = FinalHeadSeams(
+        policy=CiWaitPolicy(600.0, clock=lambda: fakes.now, sleep=fakes.sleep),
+        detail_lookup=lambda _check: None,
+        registration_timeout=180,
+        pushed_head=lambda: pushed_sha,
+        pr_head=lambda: pushed_sha,
+        github=github,
+    )
+
+    record = check_final_head_ci(_ctx(tmp_path), str(tmp_path), BRANCH, seams)
+
+    assert record["state"] == "failed"
+    assert record["failed_checks"] == ["Build and Test"]
+    assert fakes.sleeps == []
+
+
+@pytest.mark.parametrize(
+    "workflow_runs",
+    [
+        [
+            {
+                "id": 9003,
+                "name": "Nightly",
+                "event": "schedule",
+                "status": "completed",
+                "conclusion": "startup_failure",
+                "html_url": "https://github.com/o/r/actions/runs/9003",
+            }
+        ],
+        subprocess.CompletedProcess(["gh"], 1, "", "api error"),
+        OSError("gh unavailable"),
+        subprocess.CompletedProcess(["gh"], 0, "{not-json", ""),
+    ],
+    ids=["schedule-only", "nonzero-exit", "os-error", "malformed-json"],
+)
+def test_branch_status_ignores_schedule_startup_failure_and_lookup_errors(
+    tmp_path: Path,
+    workflow_runs: list[dict] | subprocess.CompletedProcess[str] | BaseException,
+) -> None:
+    pushed_sha = "f" * 40
+    fakes = Fakes(_status([]))
+    github = FakeGitHub(checks=None, cli=_workflow_runs_cli(pushed_sha, workflow_runs))
+    seams = FinalHeadSeams(
+        policy=CiWaitPolicy(600.0, clock=lambda: fakes.now, sleep=fakes.sleep),
+        detail_lookup=lambda _check: None,
+        registration_timeout=0,
+        pushed_head=lambda: pushed_sha,
+        pr_head=lambda: pushed_sha,
+        github=github,
+    )
+
+    record = check_final_head_ci(_ctx(tmp_path), str(tmp_path), BRANCH, seams)
+
+    assert record["state"] == "unknown"
+    assert ci_final_head.NO_CHECKS_REASON in record["reason"]
+
+
+def test_branch_status_skips_actions_runs_when_probe_injected_or_pushed_head_none(tmp_path: Path) -> None:
+    pushed_sha = "1" * 40
+    fakes_probe = Fakes(_status([], source="unregistered"))
+    github_probe = FakeGitHub(checks=None)
+    seams_probe = FinalHeadSeams(
+        policy=CiWaitPolicy(600.0, clock=lambda: fakes_probe.now, sleep=fakes_probe.sleep),
+        probe=fakes_probe.probe,
+        detail_lookup=lambda _check: None,
+        registration_timeout=0,
+        pushed_head=lambda: pushed_sha,
+        pr_head=lambda: pushed_sha,
+        github=github_probe,
+    )
+    record_probe = check_final_head_ci(_ctx(tmp_path), str(tmp_path), BRANCH, seams_probe)
+    assert record_probe["state"] == "unknown"
+    assert "gh" not in github_probe.methods()
+
+    fakes_none = Fakes(_status([]))
+    github_none = FakeGitHub(checks=None)
+    seams_none = FinalHeadSeams(
+        policy=CiWaitPolicy(600.0, clock=lambda: fakes_none.now, sleep=fakes_none.sleep),
+        detail_lookup=lambda _check: None,
+        registration_timeout=0,
+        pushed_head=lambda: None,
+        pr_head=lambda: pushed_sha,
+        github=github_none,
+    )
+    record_none = check_final_head_ci(_ctx(tmp_path), str(tmp_path), BRANCH, seams_none)
+    assert record_none["state"] == "unknown"
+    assert "gh" not in github_none.methods()

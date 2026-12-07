@@ -1,3 +1,4 @@
+import ast
 import json
 import os
 import re
@@ -12,6 +13,13 @@ import pytest
 from scripts import check_self_explaining, pre_commit_check, self_explaining_diff
 from scripts.self_explaining_comments import find_comments_and_docstrings
 from scripts.self_explaining_diff import added_line_numbers, removed_line_numbers
+from tests.test_complexity_gate import (
+    MAX_FUNCTION_COMPLEXITY,
+    MAX_FUNCTION_NESTING,
+    function_complexity,
+    function_nesting_depth,
+    iter_qualified_functions,
+)
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 
@@ -531,3 +539,15 @@ def test_self_explaining_diff_public_helpers_cover_staged_untracked_and_commit_r
     (work / "brand_new.py").write_text("ONE = 1\nTWO = 2\n", encoding="utf-8")
     untracked = self_explaining_diff.untracked_changed_files(work)
     assert [(item.path, item.added_lines) for item in untracked] == [("brand_new.py", frozenset({1, 2}))]
+
+
+def test_self_explaining_diff_functions_stay_within_complexity_and_nesting_limits() -> None:
+    script = REPO_ROOT / "scripts" / "self_explaining_diff.py"
+    tree = ast.parse(script.read_text(encoding="utf-8"), filename=str(script))
+    violations = [
+        (name, cc, depth)
+        for name, node in iter_qualified_functions(tree)
+        if (cc := function_complexity(node)) > MAX_FUNCTION_COMPLEXITY
+        or (depth := function_nesting_depth(node)) > MAX_FUNCTION_NESTING
+    ]
+    assert violations == []

@@ -7,7 +7,14 @@ from pathlib import Path
 
 import pytest
 from sandbox_executor.entrypoint import review_loop
-from sandbox_executor.entrypoint.review_markdown_gate import changed_markdown_files, run_markdown_gate
+from sandbox_executor.entrypoint.review_markdown_gate import (
+    HISTORICAL_PLANS_VIOLATION,
+    active_intent_plan_prefix,
+    changed_markdown_files,
+    disallowed_historical_plan_paths,
+    historical_plan_refusal,
+    run_markdown_gate,
+)
 
 PATHSPEC = review_loop._RESOLVER_PATHSPEC
 
@@ -166,6 +173,7 @@ def test_git_status_failure_is_an_error_not_a_skip() -> None:
 def test_pinned_workflow_invokes_pinned_prettier_for_flow_markdown(
     repo: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
+    _git(repo, "checkout", "-qb", "I-1-demo/P-1/E-1/_")
     fake_home = tmp_path / "home"
     fake_home.mkdir()
     monkeypatch.setenv("HOME", str(fake_home))
@@ -204,3 +212,119 @@ def test_unpinned_repo_continues_invoking_bare_npx_prettier(
     calls = _npx_calls(repo)
     assert len(calls) == 3
     assert all(call.startswith("prettier ") for call in calls)
+
+
+def test_historical_plan_edit_on_intent_branch_fails_closed_without_prettier(repo: Path) -> None:
+    _git(repo, "checkout", "-qb", "I-1-demo/P-1/E-1/_")
+    historical = repo / "plans" / "I-0-historical" / "P-0.md"
+    historical.parent.mkdir(parents=True, exist_ok=True)
+    historical.write_text("# Historical   \n", encoding="utf-8")
+
+    outcome = _run(repo)
+
+    assert outcome.error is not None
+    assert HISTORICAL_PLANS_VIOLATION in outcome.error
+    assert "plans/I-0-historical/P-0.md" in outcome.error
+    assert _npx_calls(repo) == []
+
+
+@pytest.mark.parametrize(
+    "bad_path",
+    [
+        "plans/legacy/P-0.md",
+        "plans/P-0.md",
+        "plans/I-1-demo-extra/P-1.md",
+    ],
+)
+def test_out_of_scope_and_prefix_collision_plan_paths_fail_closed_without_prettier(repo: Path, bad_path: str) -> None:
+    _git(repo, "checkout", "-qb", "I-1-demo/P-1/E-1/_")
+    target = repo / bad_path
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text("# Out of scope   \n", encoding="utf-8")
+
+    outcome = _run(repo)
+
+    assert outcome.error is not None
+    assert HISTORICAL_PLANS_VIOLATION in outcome.error
+    assert bad_path in outcome.error
+    assert _npx_calls(repo) == []
+
+
+def test_traversal_plan_path_fails_closed() -> None:
+    traversal = "plans/I-1-demo/../I-0-historical/P-0.md"
+    assert disallowed_historical_plan_paths([traversal], "I-1-demo/P-1/E-1/_") == [traversal]
+    refusal = historical_plan_refusal([traversal], "I-1-demo/P-1/E-1/_")
+    assert refusal is not None and HISTORICAL_PLANS_VIOLATION in refusal and traversal in refusal
+
+
+def test_plan_edit_on_non_intent_branch_or_detached_head_fails_closed_without_prettier(repo: Path) -> None:
+    plan_file = repo / "plans" / "I-1-demo" / "P-1.md"
+    plan_file.parent.mkdir(parents=True, exist_ok=True)
+    plan_file.write_text("# Plan   \n", encoding="utf-8")
+
+    feature_outcome = _run(repo)
+    assert feature_outcome.error is not None and HISTORICAL_PLANS_VIOLATION in feature_outcome.error
+    assert _npx_calls(repo) == []
+
+    _git(repo, "checkout", "--detach", "-q")
+    detached_outcome = _run(repo)
+    assert detached_outcome.error is not None and HISTORICAL_PLANS_VIOLATION in detached_outcome.error
+    assert _npx_calls(repo) == []
+
+
+def test_sub_intent_branch_allows_own_prefix_and_refuses_parent_or_sibling(repo: Path) -> None:
+    sub_branch = "I-1-demo/P-1/P-1--1-child/P-2/E-2/_"
+    assert active_intent_plan_prefix(sub_branch) == "plans/I-1-demo/P-1/P-1--1-child/"
+    _git(repo, "checkout", "-qb", sub_branch)
+    own_plan = repo / "plans" / "I-1-demo" / "P-1" / "P-1--1-child" / "P-2.md"
+    own_plan.parent.mkdir(parents=True, exist_ok=True)
+    own_plan.write_text("# Child Plan   \n", encoding="utf-8")
+
+    ok_outcome = _run(repo)
+    assert ok_outcome.error is None
+    assert ok_outcome.formatted == ("plans/I-1-demo/P-1/P-1--1-child/P-2.md",)
+    assert own_plan.read_text(encoding="utf-8") == "# Child Plan\n"
+
+    for forbidden in ("plans/I-1-demo/P-1.md", "plans/I-0-historical/P-0.md"):
+        refusal = historical_plan_refusal([forbidden], sub_branch)
+        assert refusal is not None and HISTORICAL_PLANS_VIOLATION in refusal and forbidden in refusal
+
+
+def test_untouched_dirty_historical_plan_remains_untouched_when_formatting_active_intent(repo: Path) -> None:
+    historical = repo / "plans" / "I-0-historical" / "P-0.md"
+    historical.parent.mkdir(parents=True, exist_ok=True)
+    historical.write_text("# Historical dirty   \n", encoding="utf-8")
+    _git(repo, "add", "plans/I-0-historical/P-0.md")
+    _git(repo, "commit", "-qm", "add untouched historical plan")
+    _git(repo, "checkout", "-qb", "I-1-demo/P-1/E-1/_")
+
+    own_plan = repo / "plans" / "I-1-demo" / "P-1.md"
+    own_plan.parent.mkdir(parents=True, exist_ok=True)
+    own_plan.write_text("# Active Plan   \n", encoding="utf-8")
+    (repo / "notes.md").write_text("changed   \n", encoding="utf-8")
+
+    outcome = _run(repo)
+
+    assert outcome.error is None
+    assert set(outcome.formatted) == {"plans/I-1-demo/P-1.md", "notes.md"}
+    assert historical.read_text(encoding="utf-8") == "# Historical dirty   \n"
+    assert all("I-0-historical" not in call for call in _npx_calls(repo))
+
+
+def test_branch_lookup_failure_for_changed_plan_fails_closed_without_prettier(repo: Path) -> None:
+    _git(repo, "checkout", "-qb", "I-1-demo/P-1/E-1/_")
+    own_plan = repo / "plans" / "I-1-demo" / "P-1.md"
+    own_plan.parent.mkdir(parents=True, exist_ok=True)
+    own_plan.write_text("# Plan   \n", encoding="utf-8")
+
+    def fake_run(args: list[str]) -> subprocess.CompletedProcess[str]:
+        if args[:2] == ["git", "rev-parse"]:
+            return subprocess.CompletedProcess(args, 128, "", "fatal: rev-parse failed")
+        return review_loop.run_cmd(args, cwd=str(repo), check=False)
+
+    outcome = run_markdown_gate(str(repo), fake_run, PATHSPEC)
+
+    assert outcome.error is not None
+    assert HISTORICAL_PLANS_VIOLATION in outcome.error
+    assert "git rev-parse --abbrev-ref HEAD failed" in outcome.error
+    assert _npx_calls(repo) == []

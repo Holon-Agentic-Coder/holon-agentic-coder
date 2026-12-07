@@ -12,7 +12,6 @@ from datetime import UTC, datetime
 from typing import Any
 
 from sandbox_executor.agent_defaults import FALLBACK_AGENT
-from sandbox_executor.entrypoint.review_markdown_gate import HISTORICAL_PLANS_VIOLATION, historical_plan_refusal
 from sandbox_executor.flow import host_remote
 from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.dispatch import _dispatch_role
@@ -39,6 +38,7 @@ from sandbox_executor.flow.review.resolver_normalize import (
 from sandbox_executor.flow.review.sync_points import finalize_resolver_turn
 from sandbox_executor.ledger import generate_action_id
 from sandbox_executor.module_budget_guard import budget_push_refusal
+from sandbox_executor.plan_paths import PLANS_DIR, bare_branch, split_plan_branch
 from sandbox_executor.redaction import redact_agent_secrets
 from sandbox_executor.resolver_evidence import OPEN, REJECTED, require_rejection_reason
 from sandbox_executor.resolver_result import read_container_resolver_result
@@ -59,35 +59,39 @@ def _resolver_touch_set_refusal(context: FlowContext, base_sha: str, head_sha: s
     return _resolver_commit_touch_set_refusal(context, base_sha, head_sha)
 
 
-def _resolver_active_branch(context: FlowContext, target: ReviewTarget) -> str:
-    fallback = str((context.intent_data or {}).get("branch") or "")
-    return target.head_branch or context.execution_branch or context.plan_branch or context.intent_branch or fallback
+def _active_plan_prefix(branch: str) -> str | None:
+    bare = bare_branch(branch) if branch else ""
+    parent, plan_id = split_plan_branch(branch) if bare and bare != "HEAD" else ("", "")
+    owner = parent if (plan_id and parent.startswith("I-")) else (bare if bare.startswith("I-") else "")
+    return f"{PLANS_DIR}/{owner}/" if owner else None
 
 
-def _resolver_historical_plans_refusal(
-    context: FlowContext, target: ReviewTarget, base_sha: str, head_sha: str
-) -> str | None:
-    from sandbox_executor.flow.stages.touch_set_guard import _OBJECT_ID, _range_commit_paths
-
-    repo_dir = context.target_worktree
-    if not (_OBJECT_ID.match(head_sha) and _OBJECT_ID.match(base_sha) and repo_dir):
-        return None
-    if not os.path.exists(os.path.join(repo_dir, ".git")):
-        return None
-    commit_paths = _range_commit_paths(repo_dir, base_sha, head_sha)
-    if commit_paths is None:
-        return f"{HISTORICAL_PLANS_VIOLATION}: could not inspect resolver commits since {base_sha[:12]}"
-    return historical_plan_refusal(
-        [path for _, paths in commit_paths for path in paths], _resolver_active_branch(context, target)
-    )
+def _historical_plan_paths_refusal(commit_paths: Sequence[tuple[str, Sequence[str]]], branch: str) -> str | None:
+    allowed, bad = _active_plan_prefix(branch), set()
+    for _, paths in commit_paths:
+        for raw in paths:
+            p = "/".join(s for s in raw.strip().replace("\\", "/").split("/") if s and s != ".")
+            is_plan = p == PLANS_DIR or p.startswith(f"{PLANS_DIR}/")
+            if is_plan and (".." in p.split("/") or not allowed or not p.startswith(allowed)):
+                bad.add(p)
+    note = f"only '{allowed}'" if allowed else "no active intent prefix"
+    return f"historical_plans_violation: refusing historical plans ({note}): {', '.join(sorted(bad))}" if bad else None
 
 
 def _resolver_commit_guard_refusal(
     context: FlowContext, target: ReviewTarget, base_sha: str, head_sha: str
 ) -> str | None:
-    return _resolver_touch_set_refusal(context, base_sha, head_sha) or _resolver_historical_plans_refusal(
-        context, target, base_sha, head_sha
-    )
+    if touch_refusal := _resolver_touch_set_refusal(context, base_sha, head_sha):
+        return touch_refusal
+    from sandbox_executor.flow.stages.touch_set_guard import _OBJECT_ID, _range_commit_paths
+
+    repo = context.target_worktree
+    if not (_OBJECT_ID.match(head_sha) and _OBJECT_ID.match(base_sha) and repo and os.path.exists(f"{repo}/.git")):
+        return None
+    if (commit_paths := _range_commit_paths(repo, base_sha, head_sha)) is None:
+        return f"historical_plans_violation: could not inspect resolver commits since {base_sha[:12]}"
+    branch = target.head_branch or context.execution_branch or context.plan_branch or context.intent_branch
+    return _historical_plan_paths_refusal(commit_paths, branch or str((context.intent_data or {}).get("branch") or ""))
 
 
 def _deferrable_resolver_commits(context: FlowContext, target: ReviewTarget, head_sha: str) -> tuple[str, ...]:
@@ -108,8 +112,7 @@ def _push_resolver_head(
 ) -> tuple[bool, str | None]:
     if container_error or not head_sha or head_sha == target.head_sha:
         return False, None
-    guard_refusal = _resolver_commit_guard_refusal(context, target, target.head_sha, head_sha)
-    if guard_refusal:
+    if guard_refusal := _resolver_commit_guard_refusal(context, target, target.head_sha, head_sha):
         return False, f"Resolver push failed: {guard_refusal}"
     if context.skip_push or not target.head_branch:
         return False, None
@@ -306,8 +309,7 @@ def _enforce_resolver_touch_set(
 ) -> ResolverOutcome:
     if outcome.error or not outcome.head_sha or outcome.head_sha == target.head_sha:
         return outcome
-    refusal = _resolver_commit_guard_refusal(context, target, target.head_sha, outcome.head_sha)
-    if not refusal:
+    if not (refusal := _resolver_commit_guard_refusal(context, target, target.head_sha, outcome.head_sha)):
         return outcome
     return dataclasses.replace(outcome, pushed=False, dispositions=(), error=f"Resolver push failed: {refusal}")
 

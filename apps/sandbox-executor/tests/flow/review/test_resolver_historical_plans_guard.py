@@ -228,3 +228,19 @@ def test_dispatch_review_resolver_clears_dispositions_and_refuses_push_on_histor
     assert "Resolver push failed" in outcome.error
     assert HISTORICAL_PLANS_VIOLATION in outcome.error
     assert pushes == []
+
+
+def test_push_resolver_head_sub_intent_without_plan_segment_refuses_parent_plan(repo: Path, pushes: list[Any]) -> None:
+    sub_branch = "I-1-demo/P-1/P-1--1-child/_"
+    base = _git(repo, "rev-parse", "HEAD")
+    parent_head = _commit(repo, "plans/I-1-demo/P-1.md", "# Parent plan\n")
+
+    pushed, error = _push(repo, base, parent_head, branch=sub_branch)
+    assert pushed is False
+    assert error is not None and HISTORICAL_PLANS_VIOLATION in error and "plans/I-1-demo/P-1.md" in error
+    assert pushes == []
+
+    child_base = _git(repo, "rev-parse", "HEAD")
+    child_head = _commit(repo, "plans/I-1-demo/P-1/P-1--1-child/P-2.md", "# Child plan\n")
+    assert _push(repo, child_base, child_head, branch=sub_branch) == (True, None)
+    assert len(pushes) == 1

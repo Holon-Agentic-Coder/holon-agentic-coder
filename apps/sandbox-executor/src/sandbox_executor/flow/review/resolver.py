@@ -38,7 +38,7 @@ from sandbox_executor.flow.review.resolver_normalize import (
 from sandbox_executor.flow.review.sync_points import finalize_resolver_turn
 from sandbox_executor.ledger import generate_action_id
 from sandbox_executor.module_budget_guard import budget_push_refusal
-from sandbox_executor.plan_paths import PLANS_DIR, bare_branch, split_plan_branch
+from sandbox_executor.plan_paths import PLANS_DIR, bare_branch, is_plan_segment
 from sandbox_executor.redaction import redact_agent_secrets
 from sandbox_executor.resolver_evidence import OPEN, REJECTED, require_rejection_reason
 from sandbox_executor.resolver_result import read_container_resolver_result
@@ -61,9 +61,10 @@ def _resolver_touch_set_refusal(context: FlowContext, base_sha: str, head_sha: s
 
 def _active_plan_prefix(branch: str) -> str | None:
     bare = bare_branch(branch) if branch else ""
-    parent, plan_id = split_plan_branch(branch) if bare and bare != "HEAD" else ("", "")
-    owner = parent if (plan_id and parent.startswith("I-")) else (bare if bare.startswith("I-") else "")
-    return f"{PLANS_DIR}/{owner}/" if owner else None
+    segs = bare.split("/") if bare and bare != "HEAD" else []
+    segs = segs[: next((i for i, s in enumerate(segs) if s.startswith("E-")), len(segs))]
+    owner = "/".join(segs[:-1] if segs and is_plan_segment(segs[-1]) else segs)
+    return f"{PLANS_DIR}/{owner}/" if owner.startswith("I-") else None
 
 
 def _historical_plan_paths_refusal(commit_paths: Sequence[tuple[str, Sequence[str]]], branch: str) -> str | None:

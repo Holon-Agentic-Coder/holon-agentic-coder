@@ -10,7 +10,7 @@ from sandbox_executor.calibration_format import (
     resolve_prettier_command,
 )
 from sandbox_executor.entrypoint.review_verification import MISSING_TOOL_EXIT_CODE, MISSING_TOOL_MARKER
-from sandbox_executor.plan_paths import PLANS_DIR, bare_branch, split_plan_branch
+from sandbox_executor.plan_paths import PLANS_DIR, bare_branch, is_plan_segment
 
 # why: the same unpinned spec as the lint-md and lint-docs tasks, so the gate and CI agree on the Prettier release
 PRETTIER_COMMAND = ["npx", "prettier"]
@@ -23,7 +23,6 @@ MISSING_FORMATTER_HINT = (
 RunCommand = Callable[[list[str]], subprocess.CompletedProcess[str]]
 
 _WARN_LINE = re.compile(r"^\[warn\]\s+(?P<path>.+?)\s*$", re.MULTILINE)
-_MULTI_SLASH = re.compile(r"/+")
 
 
 @dataclass(frozen=True)
@@ -38,10 +37,7 @@ class MarkdownGateOutcome:
 
 
 def _normalise_rel_path(path: str) -> str:
-    cleaned = _MULTI_SLASH.sub("/", path.strip().replace("\\", "/"))
-    while cleaned.startswith(("./", "/")):
-        cleaned = cleaned[2:] if cleaned.startswith("./") else cleaned[1:]
-    return cleaned
+    return "/".join(segment for segment in path.strip().replace("\\", "/").split("/") if segment and segment != ".")
 
 
 def _is_plans_path(cleaned: str) -> bool:
@@ -54,11 +50,16 @@ def active_intent_plan_prefix(branch: str | None) -> str | None:
     bare = bare_branch(branch)
     if not bare or bare == "HEAD":
         return None
-    parent, plan_id = split_plan_branch(branch)
-    if plan_id and parent and parent.startswith("I-"):
-        return f"{PLANS_DIR}/{parent}/"
-    if bare.startswith("I-"):
-        return f"{PLANS_DIR}/{bare}/"
+    segments = bare.split("/")
+    for index, segment in enumerate(segments):
+        if segment.startswith("E-"):
+            segments = segments[:index]
+            break
+    if segments and is_plan_segment(segments[-1]):
+        segments = segments[:-1]
+    owner = "/".join(segments)
+    if owner.startswith("I-"):
+        return f"{PLANS_DIR}/{owner}/"
     return None
 
 

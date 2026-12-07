@@ -328,3 +328,26 @@ def test_branch_lookup_failure_for_changed_plan_fails_closed_without_prettier(re
     assert HISTORICAL_PLANS_VIOLATION in outcome.error
     assert "git rev-parse --abbrev-ref HEAD failed" in outcome.error
     assert _npx_calls(repo) == []
+
+
+@pytest.mark.parametrize(
+    "branch",
+    [
+        "I-1-demo/P-1/P-1--1-child",
+        "I-1-demo/P-1/P-1--1-child/_",
+    ],
+)
+def test_sub_intent_branch_without_trailing_plan_does_not_fall_back_to_parent(branch: str) -> None:
+    assert active_intent_plan_prefix(branch) == "plans/I-1-demo/P-1/P-1--1-child/"
+    assert disallowed_historical_plan_paths(["plans/I-1-demo/P-1/P-1--1-child/P-2.md"], branch) == []
+    assert disallowed_historical_plan_paths(["plans/I-1-demo/P-1.md"], branch) == ["plans/I-1-demo/P-1.md"]
+    refusal = historical_plan_refusal(["plans/I-1-demo/P-1.md"], branch)
+    assert refusal is not None and HISTORICAL_PLANS_VIOLATION in refusal and "plans/I-1-demo/P-1.md" in refusal
+
+
+def test_interior_dot_segments_are_normalised_consistently() -> None:
+    branch = "I-1-demo/P-1/E-1/_"
+    assert disallowed_historical_plan_paths(["./plans/./I-1-demo/./P-1.md"], branch) == []
+    assert disallowed_historical_plan_paths(["plans/./I-0-historical/./P-0.md"], branch) == [
+        "plans/I-0-historical/P-0.md"
+    ]

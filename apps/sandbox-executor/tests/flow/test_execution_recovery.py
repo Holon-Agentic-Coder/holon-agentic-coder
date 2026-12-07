@@ -133,16 +133,20 @@ def _flow_context(host: Path, execution_branch: str | None = None) -> FlowContex
 
 
 def _commit_execution_with_summary(
-    host: Path, exec_id: str = EXEC_ID, status: str | None = "success", push: bool = False
+    host: Path,
+    exec_id: str = EXEC_ID,
+    status: str | None = "success",
+    push: bool = False,
+    plan_prefix: str = PLAN_PREFIX,
 ) -> str:
-    branch = f"{PLAN_PREFIX}/{exec_id}/_"
+    branch = f"{plan_prefix}/{exec_id}/_"
     _configure_identity(host)
     _git(host, "checkout", "-q", "-B", branch, "main")
     (host / "work.py").write_text(f"# {exec_id}\n", encoding="utf-8")
     if status is not None:
         ledger = host / "holon-knowledge" / "ledger" / "executions.jsonl"
         ledger.parent.mkdir(parents=True, exist_ok=True)
-        row = {"entry_type": "summary", "execution_id": exec_id, "plan_branch": f"{PLAN_PREFIX}/_", "status": status}
+        row = {"entry_type": "summary", "execution_id": exec_id, "plan_branch": f"{plan_prefix}/_", "status": status}
         with ledger.open("a", encoding="utf-8") as handle:
             handle.write(json.dumps(row) + "\n")
     _git(host, "add", "-A")
@@ -207,3 +211,100 @@ def test_adopt_completed_execution_only_inspects_newest_branch(flow_repos):
     adopted, error = _adopt_completed_execution(ctx, PLAN_PREFIX, {older, newer})
 
     assert adopted is None and error is None
+
+
+@pytest.mark.parametrize(
+    ("status", "expected_reason"),
+    [
+        ("failure", "non-completed status 'failure'"),
+        (None, "missing execution summary row"),
+    ],
+)
+@pytest.mark.parametrize("push", [False, True])
+def test_adopt_completed_execution_logs_rejection_reason_for_non_completed_candidate(
+    flow_repos, status: str | None, expected_reason: str, push: bool
+):
+    host, _origin = flow_repos
+    branch = _commit_execution_with_summary(host, EXEC_ID, status, push=push)
+    ctx = _flow_context(host, execution_branch=None)
+
+    adopted, error = _adopt_completed_execution(ctx, PLAN_PREFIX, {branch} if push else set())
+
+    assert adopted is None and error is None
+    assert any(branch in line and expected_reason in line for line in ctx.logs)
+
+
+def test_adopt_completed_execution_logs_missing_local_and_recovery_ref(flow_repos):
+    host, _origin = flow_repos
+    missing = f"{PLAN_PREFIX}/E-7-CLA-CO5.5/_"
+    ctx = _flow_context(host, execution_branch=missing)
+
+    adopted, error = _adopt_completed_execution(ctx, PLAN_PREFIX, set())
+
+    assert adopted is None and error is None
+    assert any(missing in line and "refs/holon/recovery/" in line for line in ctx.logs)
+
+
+def test_adopt_completed_execution_logs_invalid_execution_sequence(flow_repos):
+    host, _origin = flow_repos
+    invalid = f"{PLAN_PREFIX}/E-notaseq/_"
+    ctx = _flow_context(host, execution_branch=invalid)
+
+    adopted, error = _adopt_completed_execution(ctx, PLAN_PREFIX, set())
+
+    assert adopted is None and error is None
+    assert any(invalid in line and "invalid execution sequence" in line for line in ctx.logs)
+
+
+def test_adopt_completed_execution_discovers_recovery_ref_and_ignores_other_plans(flow_repos):
+    host, origin = flow_repos
+    branch = _commit_execution_with_summary(host, EXEC_ID, "success", push=False)
+    tip = _git(host, "rev-parse", f"refs/heads/{branch}")
+    _git(host, "update-ref", f"{RECOVERY_REF_PREFIX}{EXEC_ID}", tip)
+    _git(host, "branch", "-q", "-D", branch)
+
+    other_plan = "I-9-other/P-9-CLA-CO5.5"
+    other_exec = "E-9-CLA-CO5.5"
+    other_branch = _commit_execution_with_summary(host, other_exec, "success", push=False, plan_prefix=other_plan)
+    other_tip = _git(host, "rev-parse", f"refs/heads/{other_branch}")
+    _git(host, "update-ref", f"{RECOVERY_REF_PREFIX}{other_exec}", other_tip)
+    _git(host, "branch", "-q", "-D", other_branch)
+
+    ctx = _flow_context(host, execution_branch=None)
+
+    adopted, error = _adopt_completed_execution(ctx, PLAN_PREFIX, set())
+
+    assert adopted == branch and error is None
+    assert _git(origin, "rev-parse", f"refs/heads/{branch}") == tip
+    assert not any(other_exec in line for line in ctx.logs)
+
+
+def test_adopt_completed_execution_logs_superseded_branches_and_cleanup_summary_when_newest_adopted(flow_repos):
+    host, _origin = flow_repos
+    e2 = _commit_execution_with_summary(host, "E-2-CLA-CO5.5", "failure", push=True)
+    e3 = _commit_execution_with_summary(host, "E-3-CLA-CO5.5", "success", push=True)
+    e4 = _commit_execution_with_summary(host, "E-4-CLA-CO5.5", "success", push=True)
+    ctx = _flow_context(host, execution_branch=None)
+
+    adopted, error = _adopt_completed_execution(ctx, PLAN_PREFIX, {e2, e3, e4})
+
+    assert adopted == e4 and error is None
+    assert any(e2 in line and f"superseded by {e4}" in line for line in ctx.logs)
+    assert any(e3 in line and f"superseded by {e4}" in line for line in ctx.logs)
+    assert any("superseded execution branches eligible for cleanup" in line and f"{e2}, {e3}" in line for line in ctx.logs)
+
+
+def test_adopt_completed_execution_logs_superseded_branches_and_cleanup_summary_when_newest_failed(flow_repos):
+    host, _origin = flow_repos
+    e2 = _commit_execution_with_summary(host, "E-2-CLA-CO5.5", "failure", push=True)
+    e3 = _commit_execution_with_summary(host, "E-3-CLA-CO5.5", "success", push=True)
+    e4 = _commit_execution_with_summary(host, "E-4-CLA-CO5.5", "failure", push=True)
+    ctx = _flow_context(host, execution_branch=None)
+
+    adopted, error = _adopt_completed_execution(ctx, PLAN_PREFIX, {e2, e3, e4})
+
+    assert adopted is None and error is None
+    assert any(e2 in line and f"superseded by {e4}" in line for line in ctx.logs)
+    assert any(e3 in line and f"superseded by {e4}" in line for line in ctx.logs)
+    assert any(e4 in line and "non-completed status 'failure'" in line for line in ctx.logs)
+    assert any("superseded execution branches eligible for cleanup" in line and f"{e2}, {e3}" in line for line in ctx.logs)

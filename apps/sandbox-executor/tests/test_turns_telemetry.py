@@ -525,6 +525,19 @@ def _run_turn_with_output(stdout: bytes, stderr: bytes = b"", returncode: int = 
     )
 
 
+AGY_STREAM_WITH_TOOLS_STDOUT = (
+    b'{"event":"init","init":{"conversation_id":"c-2"}}\n'
+    b'{"event":"step_update","step_update":{"step_index":0,"state":"ACTIVE","step_type":"tool_call"}}\n'
+    b'{"event":"step_update","step_update":{"step_index":0,"state":"DONE","step_type":"tool_call"}}\n'
+    b'{"event":"step_update","step_update":{"step_index":1,"state":"ACTIVE","step_type":"command_execution"}}\n'
+    b'{"event":"step_update","step_update":{"step_index":1,"state":"ERROR","step_type":"command_execution"}}\n'
+    b'{"event":"step_update","step_update":{"step_index":2,"state":"ACTIVE","step_type":"agent_response",'
+    b'"text_delta":"Done"}}\n'
+    b'{"event":"result","result":{"conversation_id":"c-2","status":"SUCCESS","response":"Done\\n",'
+    b'"duration_seconds":1.2,"num_turns":1,"usage":{"input_tokens":50,"output_tokens":10,"total_tokens":60}}}\n'
+)
+
+
 class TestRunTurnAgyStreamDecoding:
     def test_agy_stream_json_yields_plain_text_and_token_usage(self) -> None:
         result = _run_turn_with_output(AGY_STREAM_STDOUT)
@@ -535,6 +548,12 @@ class TestRunTurnAgyStreamDecoding:
             cached_tokens=7,
             total_tokens=19216,
         )
+        assert result.tool_call_stats is None
+
+    def test_agy_stream_json_populates_live_tool_call_stats(self) -> None:
+        result = _run_turn_with_output(AGY_STREAM_WITH_TOOLS_STDOUT)
+        assert result.stdout == "Done\n"
+        assert result.tool_call_stats == ToolCallStats(tool_call_count=2, tool_call_failure_count=1)
 
     def test_agy_error_result_is_appended_to_stderr_once(self) -> None:
         appended = _run_turn_with_output(AGY_ERROR_STDOUT, stderr=b"startup log", returncode=1)
@@ -602,3 +621,62 @@ class TestRunTurnClaudeJsonDecoding:
         assert agy.stdout == "OK\n"
         assert agy.token_usage == TokenUsage(input_tokens=19195, output_tokens=21, cached_tokens=7, total_tokens=19216)
         assert agy.stop_reason is None
+
+
+class TestStreamJsonToolCallStats:
+    def test_parse_agy_step_update_stream_counts_and_deduplicates(self) -> None:
+        stream = (
+            '{"event":"init","init":{"conversation_id":"c-1"}}\n'
+            '{"event":"step_update","step_update":{"step_index":0,"state":"ACTIVE","step_type":"tool_call"}}\n'
+            '{"event":"step_update","step_update":{"step_index":0,"state":"DONE","step_type":"tool_call"}}\n'
+            '{"event":"step_update","step_update":{"step_id":"s-2","state":"ACTIVE","step_type":"mcp_tool_use"}}\n'
+            '{"event":"step_update","step_update":{"step_id":"s-2","state":"DONE","step_type":"mcp_tool_use",'
+            '"error":{"code":"timeout"}}}\n'
+            '{"event":"step_update","step_update":{"state":"ACTIVE","step_type":"tool_use"}}\n'
+            '{"event":"step_update","step_update":{"state":"DONE","step_type":"tool_use","returncode":1}}\n'
+            '{"event":"step_update","step_update":{"step_type":"function_call"}}\n'
+            '{"event":"step_update","step_update":{"step_index":9,"state":"DONE","step_type":"agent_response"}}\n'
+        )
+        assert parse_tool_call_stats(stream) == ToolCallStats(tool_call_count=4, tool_call_failure_count=2)
+        assert parse_tool_call_stats(AGY_STREAM_STDOUT.decode()) is None
+
+    def test_parse_claude_stream_json_tool_use_and_tool_result_blocks(self) -> None:
+        stream = (
+            '{"type":"assistant","message":{"content":['
+            '{"type":"text","text":"checking"},'
+            '{"type":"tool_use","id":"t1","name":"Bash"},'
+            '{"type":"mcp_tool_use","id":"t2","name":"read"}'
+            "]}}\n"
+            '{"type":"user","message":{"content":['
+            '{"type":"tool_result","tool_use_id":"t1","is_error":false},'
+            '{"type":"mcp_tool_result","tool_use_id":"t2","is_error":true}'
+            "]}}\n"
+            '{"type":"content_block_start","content_block":{"type":"server_tool_use","name":"search"}}\n'
+            '{"type":"tool_use","id":"t4","name":"Edit"}\n'
+            '{"type":"tool_result","tool_use_id":"t4","is_error":true}\n'
+            '{"type":"result","subtype":"success","result":"OK"}\n'
+        )
+        assert parse_tool_call_stats(stream) == ToolCallStats(tool_call_count=4, tool_call_failure_count=2)
+
+    def test_parse_codex_json_item_completed_tool_events(self) -> None:
+        stream = (
+            '{"type":"item.completed","item":{"type":"command_execution","status":"completed","exit_code":0}}\n'
+            '{"type":"item.completed","item":{"type":"command_execution","status":"completed","exit_code":1}}\n'
+            '{"type":"item.completed","item":{"type":"mcp_tool_call","status":"failed"}}\n'
+            '{"type":"item.completed","item":{"type":"function_call","error":"boom"}}\n'
+            '{"type":"item.completed","item":{"type":"agent_message","text":"done"}}\n'
+        )
+        assert parse_tool_call_stats(stream) == ToolCallStats(tool_call_count=4, tool_call_failure_count=3)
+
+    def test_explicit_summary_stats_override_stream_json_counts(self) -> None:
+        stream = (
+            '{"event":"step_update","step_update":{"step_index":0,"state":"DONE","step_type":"tool_call"}}\n'
+            '{"type":"item.completed","item":{"type":"command_execution","exit_code":1}}\n'
+        )
+        summary_json = '{"tool_call_count":12,"tool_call_failure_count":3}\n'
+        assert parse_tool_call_stats(stream + summary_json) == ToolCallStats(
+            tool_call_count=12, tool_call_failure_count=3
+        )
+        assert parse_tool_call_stats(stream, "tool_call_count=7 tool_call_failure_count=0\n") == ToolCallStats(
+            tool_call_count=7, tool_call_failure_count=0
+        )

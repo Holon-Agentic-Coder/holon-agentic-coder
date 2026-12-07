@@ -178,7 +178,7 @@ def _ensure_draft_and_comment(
             "draft_error": draft_err,
             "comment_error": comment_err,
         }
-    except Exception as exc:
+    except (OSError, RuntimeError, ValueError, TypeError, LookupError, AttributeError) as exc:
         err = redact_agent_secrets(str(exc))
         log(f"WARNING: Unexpected error updating PR {request.target} on hold: {err}")
         return {"target": request.target, "ok": False, "skipped": False, "error": err}
@@ -197,9 +197,9 @@ def _dedup_superseded_targets(raw_targets: list[int], replacement_pr: int) -> li
 
 
 def hold_halted_pr(context: FlowContext, *, github: GitHubAdapter | None = None) -> dict[str, Any]:
-    if context.dry_run:
+    if getattr(context, "dry_run", False):
         return {"ok": True, "skipped": True, "reason": "dry_run"}
-    if context.skip_push:
+    if getattr(context, "skip_push", False):
         return {"ok": True, "skipped": True, "reason": "skip_push"}
     if is_flow_approved(context):
         return {"ok": True, "skipped": True, "reason": "approved"}
@@ -215,7 +215,7 @@ def hold_halted_pr(context: FlowContext, *, github: GitHubAdapter | None = None)
             marker=on_hold_marker(cause_key),
         )
         return _ensure_draft_and_comment(adapter, request, context.log)
-    except Exception as exc:
+    except (OSError, RuntimeError, ValueError, TypeError, LookupError, AttributeError) as exc:
         err = redact_agent_secrets(str(exc))
         context.log(f"WARNING: Failed to put halted PR {target} on hold: {err}")
         return {"target": target, "ok": False, "skipped": False, "error": err}
@@ -227,14 +227,15 @@ def hold_superseded_prs(
     *,
     github: GitHubAdapter | None = None,
 ) -> list[dict[str, Any]]:
-    if context.dry_run or context.skip_push or not context.superseded_pull_requests:
+    superseded = getattr(context, "superseded_pull_requests", None)
+    if getattr(context, "dry_run", False) or getattr(context, "skip_push", False) or not superseded:
         return []
     if not isinstance(pr_res, dict) or not pr_res.get("success"):
         return []
     replacement_pr = _positive_pr_number(pr_res.get("pr_number"))
     if replacement_pr is None:
         return []
-    targets = _dedup_superseded_targets(context.superseded_pull_requests, replacement_pr)
+    targets = _dedup_superseded_targets(superseded, replacement_pr)
     if not targets:
         return []
     try:
@@ -245,7 +246,7 @@ def hold_superseded_prs(
             _ensure_draft_and_comment(adapter, _PrHoldRequest(str(pr_num), comment_body, marker), context.log)
             for pr_num in targets
         ]
-    except Exception as exc:
+    except (OSError, RuntimeError, ValueError, TypeError, LookupError, AttributeError) as exc:
         err = redact_agent_secrets(str(exc))
         context.log(f"WARNING: Failed to put superseded PRs on hold: {err}")
         return [{"ok": False, "skipped": False, "error": err}]

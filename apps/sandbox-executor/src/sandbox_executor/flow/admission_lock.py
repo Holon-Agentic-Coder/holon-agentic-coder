@@ -3,7 +3,6 @@ from __future__ import annotations
 import fcntl
 import glob
 import os
-import subprocess
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -11,7 +10,7 @@ from contextlib import contextmanager
 from sandbox_executor.flow.in_flight import GitRunner
 from sandbox_executor.flow.run_lock import RUN_LOCK_PREFIX
 from sandbox_executor.flow.run_lock_record import RunLockHolder
-from sandbox_executor.git import run_git
+from sandbox_executor.git import run_git as _run_git
 
 # why: the common git dir is shared by every worktree and never holds a tracked path
 ADMISSION_LOCK_NAME = "holon-admission.lock"
@@ -24,12 +23,12 @@ class AdmissionLockError(RuntimeError):
     pass
 
 
-def _host_git(args: list[str], cwd: str) -> subprocess.CompletedProcess[str]:
-    return run_git(args, cwd=cwd, check=False)
-
-
 def admission_lock_path(repo_dir: str, run_git: GitRunner | None = None) -> str:
-    result = (run_git or _host_git)(["rev-parse", "--git-common-dir"], repo_dir)
+    result = (
+        run_git(["rev-parse", "--git-common-dir"], repo_dir)
+        if run_git is not None
+        else _run_git(["rev-parse", "--git-common-dir"], cwd=repo_dir, check=False)
+    )
     common_dir = (result.stdout or "").strip()
     if result.returncode != 0 or not common_dir:
         detail = (result.stderr or "").strip()[:300] or "no output"

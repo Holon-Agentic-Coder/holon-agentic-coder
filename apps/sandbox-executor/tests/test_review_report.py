@@ -710,3 +710,64 @@ def test_a_nit_rejected_without_a_reason_stays_open():
     (disp,) = review_report.deserialize_finding_dispositions([{"id": "R1-F1", "disposition": "rejected"}], [NIT_ROW])
 
     assert (disp.disposition, disp.rejection_reason) == ("open", None)
+
+
+@pytest.mark.parametrize(
+    ("consensus_factory", "reviewers_factory"),
+    [(_approved, approved_reviewers), (_consensus, changes_reviewers)],
+)
+def test_report_renders_prior_iteration_history_for_terminal_posts(consensus_factory, reviewers_factory):
+    full_sha = "deadbeef1234567890abcdef1234567890abcdef"
+    history = [
+        {
+            "iteration": 1,
+            "findings": [
+                {
+                    "id": "FIND-R1-001-01",
+                    "severity": "important",
+                    "path": "src/app.py",
+                    "line": 12,
+                    "summary": "Drop error | pipe",
+                    "disposition": "applied",
+                    "commit_sha": full_sha,
+                },
+                {
+                    "id": "FIND-R1-001-02",
+                    "severity": "nit",
+                    "path": "docs/guide.md",
+                    "line": None,
+                    "summary": "Typo in heading",
+                    "disposition": "rejected",
+                    "rejection_reason": "inaccurate",
+                },
+                {
+                    "id": "FIND-CI-001",
+                    "severity": "important",
+                    "path": "",
+                    "line": None,
+                    "summary": "CI check failed",
+                    "disposition": "open",
+                    "evidence": "pending retry",
+                },
+            ],
+        }
+    ]
+    body = build_pr_review_consensus_report(
+        "/nonexistent", "42", consensus_factory(iteration_history=history), reviewers_factory()
+    )
+
+    assert "### Prior Iteration History" in body
+    assert "#### Iteration 1" in body
+    assert "| ID | Severity | File:Line | Summary | Resolver Outcome |" in body
+    assert f"| FIND-R1-001-01 | important | src/app.py:12 | Drop error \\| pipe | applied (`{full_sha[:8]}`) |" in body
+    assert "| FIND-R1-001-02 | nit | docs/guide.md | Typo in heading | rejected (inaccurate) |" in body
+    assert "| FIND-CI-001 | important |  | CI check failed | open (pending retry) |" in body
+    assert body.index("### Prior Iteration History") < body.index("### 🗳️ Ensemble Review Breakdown")
+
+
+@pytest.mark.parametrize("history", [None, [], [{"iteration": 1, "findings": []}]])
+def test_report_omits_prior_iteration_history_when_absent_or_empty(history):
+    overrides = {} if history is None else {"iteration_history": history}
+    body = build_pr_review_consensus_report("/nonexistent", "42", _approved(**overrides), approved_reviewers())
+
+    assert "Prior Iteration History" not in body

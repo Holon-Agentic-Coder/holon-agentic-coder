@@ -430,6 +430,58 @@ class TestExecutorTokenTelemetry:
         assert merged[1]["tool_call_count"] == 5
         assert merged[1]["tool_call_failure_count"] == 1
 
+    def test_agy_stream_json_tool_calls_propagate_to_execution_ledger(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        agy_stdout = (
+            '{"event":"init","init":{"conversation_id":"c-1"}}\n'
+            '{"event":"step_update","step_update":{"step_index":0,"state":"ACTIVE","step_type":"tool_call"}}\n'
+            '{"event":"step_update","step_update":{"step_index":0,"state":"DONE","step_type":"tool_call"}}\n'
+            '{"event":"step_update","step_update":{"step_index":1,"state":"DONE","step_type":"command_execution"}}\n'
+            '{"event":"result","result":{"status":"SUCCESS","response":"OK\\n","usage":{}}}\n'
+        )
+
+        def fake_turn(_cmd: list[str], **kwargs: Any) -> TurnResult:
+            notes_path = kwargs["watch_path"]
+            os.makedirs(os.path.dirname(notes_path), exist_ok=True)
+            with open(notes_path, "w", encoding="utf-8") as handle:
+                handle.write(VALID_NOTES)
+            return TurnResult(
+                returncode=0,
+                elapsed_seconds=1.5,
+                tool_call_stats=parse_tool_call_stats(agy_stdout, ""),
+            )
+
+        rows = _run_executor(tmp_path, monkeypatch, run_turn_side_effect=fake_turn)
+        assert len(rows) == 1
+        assert rows[0]["tool_call_count"] == 2
+        assert rows[0]["tool_call_failure_count"] == 0
+
+    def test_agy_response_only_stream_omits_tool_call_keys_in_ledger(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        response_only = (
+            '{"event":"init","init":{"conversation_id":"c-2"}}\n'
+            '{"event":"step_update","step_update":{"step_index":0,"state":"DONE","step_type":"agent_response"}}\n'
+            '{"event":"result","result":{"status":"SUCCESS","response":"OK\\n","usage":{}}}\n'
+        )
+
+        def fake_turn(_cmd: list[str], **kwargs: Any) -> TurnResult:
+            notes_path = kwargs["watch_path"]
+            os.makedirs(os.path.dirname(notes_path), exist_ok=True)
+            with open(notes_path, "w", encoding="utf-8") as handle:
+                handle.write(VALID_NOTES)
+            return TurnResult(
+                returncode=0,
+                elapsed_seconds=1.0,
+                tool_call_stats=parse_tool_call_stats(response_only, ""),
+            )
+
+        rows = _run_executor(tmp_path, monkeypatch, run_turn_side_effect=fake_turn)
+        assert len(rows) == 1
+        for key in _TOOL_CALL_ROW_KEYS:
+            assert key not in rows[0]
+
 
 class TestTurnToolCallTelemetry:
     @pytest.mark.parametrize(

@@ -59,10 +59,6 @@ def _noise_routing_class(classes: Sequence[ClassifiedRun]) -> str:
     return min(kinds) if kinds and kinds <= NOISE_CLASSES else DEFECT
 
 
-def _class_labels(classes: Sequence[ClassifiedRun]) -> str:
-    return ", ".join(CLASS_LABELS[cls] for cls in sorted({cls for _run, cls in classes}) if cls in CLASS_LABELS)
-
-
 def _note_noise_rerun(context: FlowContext, head: str, runs: Sequence[FailedRun]) -> None:
     names = list(dict.fromkeys(run.name for run in runs if run.name))
     _routing_state(context)[NOISE_RERUN_KEY] = {"head_sha": head, "names": names}
@@ -179,8 +175,9 @@ def _rerun_noise_beside_defects(
     note_rerun(context, head, dispatched)
     _record_beside_defects(context, head, cls, runs)
     _note_noise_rerun(context, head, runs)
+    labels = ", ".join(CLASS_LABELS[kind] for kind in sorted({kind for _run, kind in noise} & CLASS_LABELS.keys()))
     context.log(
-        f"[Review Loop] CI noise ({_class_labels(noise)}) on {short_sha(head)}: rerunning run "
+        f"[Review Loop] CI noise ({labels}) on {short_sha(head)}: rerunning run "
         f"{', '.join(dispatched)} once; only the defect checks go to the resolver."
     )
     return True
@@ -254,5 +251,6 @@ def rerun_noise_once(
     if noise and len(noise) < len(classes) and _rerun_noise_beside_defects(context, inputs, head, noise):
         classes = [entry for entry in classes if entry not in noise]
     cls = _noise_routing_class(classes)
-    routing = _Routing(head, cls, [run for run, _cls in classes], _class_labels(classes), baseline)
+    labels = ", ".join(map(CLASS_LABELS.__getitem__, sorted({kind for _run, kind in classes} & CLASS_LABELS.keys())))
+    routing = _Routing(head, cls, [run for run, _cls in classes], labels, baseline)
     return _route(context, inputs, ci, routing)

@@ -58,8 +58,13 @@ def test_forwarded_env_keeps_base_stall_for_non_long_thinking_agent(clean_holon_
 def _child_resolved_stall_seconds(forwarded: dict[str, str]) -> float:
     base_env = {key: value for key, value in os.environ.items() if not key.startswith("HOLON_")}
     child_env = {**base_env, **forwarded}
+    snippet = (
+        "import os; "
+        "from sandbox_executor.budgets import load_budgets; "
+        "print(load_budgets(os.environ).turn.stall_seconds)"
+    )
     result = subprocess.run(
-        [sys.executable, "-c", "from sandbox_executor.budgets import load_budgets; print(load_budgets().turn.stall_seconds)"],
+        [sys.executable, "-c", snippet],
         env=child_env,
         check=True,
         capture_output=True,

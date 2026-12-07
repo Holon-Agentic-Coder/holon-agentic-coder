@@ -6,11 +6,12 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from sandbox_executor.flow import FlowContext
+from sandbox_executor.flow import FlowContext, git_refs
 from sandbox_executor.flow.calibrate_rebuild import CalibrationSyncError
 from sandbox_executor.flow.calibrate_sync import prepare_calibrated_branch, publish_calibration, sync_execution_ref
 from sandbox_executor.flow.context import FlowStage, StageResult, StageStatus
-from sandbox_executor.flow.review import ledger_commit, resolver
+from sandbox_executor.flow.host_remote import HostRemoteError
+from sandbox_executor.flow.review import ledger_commit, resolver, sync_points
 from sandbox_executor.flow.review.cli import run_review_loop_cli
 from sandbox_executor.flow.review.conflict_gate import _approved_post_gate, _stage5_conflict_gate
 from sandbox_executor.flow.review.merged_head_gate import MergedHeadSeams
@@ -18,6 +19,7 @@ from sandbox_executor.flow.review_restart import _execution_head
 from sandbox_executor.flow.stages.calibrate import run_calibrate_stage
 from sandbox_executor.flow.stages.review import run_review_stage
 from sandbox_executor.ref_names import calibration_branch
+from sandbox_executor.review_report import FindingDisposition
 from sandbox_executor.review_target import ReviewTarget
 
 from tests.flow.helpers import _git
@@ -297,6 +299,7 @@ def test_stage4_conflict_gate_merge_and_ledger_rows_push_once(flow, tmp_path, mo
     assert blocked is None
     assert flow.pushes() == []
     assert flow.origin_tip() == flow.approved
+    assert not any("has diverged from origin" in line for line in context.logs)
 
     append_row(flow.work, {"execution_id": "E-stage-4-exit"})
     approved = StageResult(stage=FlowStage.REVIEW, status=StageStatus.APPROVED)
@@ -337,3 +340,116 @@ def test_rejected_resolver_change_under_batching_stays_unpushed(flow, monkeypatc
 
     assert flow.pushes() == []
     assert flow.origin_tip() == flow.approved
+
+
+def test_multi_commit_resolver_pass_batches_all_first_parent_commits(flow):
+    context = flow.context()
+    ledger_commit._set_review_push_batching(context, True)
+    target = ReviewTarget(raw=EXEC_TARGET, head_branch=EXEC_TARGET, head_sha=flow.approved)
+    (flow.work / "src" / "app.py").write_text("x = 2\n", encoding="utf-8")
+    _git(flow.work, "commit", "-q", "-am", "fix(review): first resolver commit")
+    c1_sha = _git(flow.work, "rev-parse", "HEAD")
+    (flow.work / "src" / "app.py").write_text("x = 3\n", encoding="utf-8")
+    _git(flow.work, "commit", "-q", "-am", "fix(review): second resolver commit")
+    c2_sha = _git(flow.work, "rev-parse", "HEAD")
+
+    pushed, err = resolver._push_resolver_head(context, target, c2_sha, None)
+
+    assert pushed is True and err is None
+    assert flow.pushes() == []
+    assert ledger_commit._approved_unpushed_heads(context) == frozenset({c1_sha, c2_sha})
+
+    append_row(flow.work, {"execution_id": "E-multi-commit"})
+    commit = ledger_commit._commit_pending_ledger_rows(context, 1)
+
+    assert commit is not None and commit.pushed
+    assert flow.pushes() == [commit.sha]
+    assert flow.origin_tip() == commit.sha
+    subjects = _git(flow.origin, "log", "--reverse", "--format=%s", f"{flow.approved}..refs/heads/{EXEC_TARGET}")
+    assert subjects.splitlines() == [
+        "fix(review): first resolver commit",
+        "fix(review): second resolver commit",
+        "chore(review): record review ledger rows (iteration 1)",
+    ]
+
+
+@pytest.mark.parametrize("exec_branch", [None, "other-branch"], ids=["no-exec-branch", "different-exec-branch"])
+def test_resolver_push_is_not_deferred_when_ledger_branch_differs(flow, exec_branch):
+    context = FlowContext(repo_dir=str(flow.work), execution_branch=exec_branch)
+    ledger_commit._set_review_push_batching(context, True)
+    target = ReviewTarget(raw=EXEC_TARGET, head_branch=EXEC_TARGET, head_sha=flow.approved)
+    (flow.work / "src" / "app.py").write_text("x = 7\n", encoding="utf-8")
+    _git(flow.work, "commit", "-q", "-am", "fix(review): mismatched branch fix")
+    fix_sha = _git(flow.work, "rev-parse", "HEAD")
+
+    assert ledger_commit._can_batch_branch_push(context, EXEC_TARGET) is False
+    pushed, err = resolver._push_resolver_head(context, target, fix_sha, None)
+
+    assert pushed is True and err is None
+    assert flow.pushes() == [fix_sha]
+    assert flow.origin_tip() == fix_sha
+    assert ledger_commit._approved_unpushed_heads(context) == frozenset()
+
+
+def _out_of_touch_set_outcome(head_sha: str) -> resolver.ResolverOutcome:
+    disp = FindingDisposition(
+        id="R1-F1",
+        severity="important",
+        path="src/other.py",
+        line=1,
+        summary="needs edit outside touch set",
+        disposition="open",
+        evidence="requires out-of-touch-set edit: src/other.py",
+    )
+    return resolver.ResolverOutcome(dispositions=(disp,), head_sha=head_sha, pushed=True)
+
+
+def test_finalize_resolver_turn_flushes_deferred_commits_before_touch_set_widening(flow):
+    context = flow.context()
+    ledger_commit._set_review_push_batching(context, True)
+    target = ReviewTarget(raw=EXEC_TARGET, head_branch=EXEC_TARGET, head_sha=flow.approved)
+    (flow.work / "src" / "app.py").write_text("x = 8\n", encoding="utf-8")
+    _git(flow.work, "commit", "-q", "-am", "fix(review): partial fix before widen")
+    fix_sha = _git(flow.work, "rev-parse", "HEAD")
+
+    pushed, err = resolver._push_resolver_head(context, target, fix_sha, None)
+    assert pushed is True and err is None
+    assert flow.pushes() == []
+
+    outcome = sync_points.finalize_resolver_turn(context, target, 1, _out_of_touch_set_outcome(fix_sha))
+
+    assert outcome.error is None
+    assert flow.pushes() == [fix_sha]
+    assert flow.origin_tip() == fix_sha
+    assert ledger_commit._approved_unpushed_heads(context) == frozenset()
+
+    write_err = git_refs._append_ledger_row(
+        context, EXEC_TARGET, "plans.jsonl", {"plan_id": "P-widen", "ledger_revision": 2}, "review: widen touch set"
+    )
+    assert write_err is None
+    assert flow.local_tip() == flow.origin_tip()
+    assert _git(flow.origin, "rev-parse", f"refs/heads/{EXEC_TARGET}^1") == fix_sha
+
+
+def test_finalize_resolver_turn_reports_error_when_flush_before_widening_fails(flow, monkeypatch):
+    context = flow.context()
+    ledger_commit._set_review_push_batching(context, True)
+    target = ReviewTarget(raw=EXEC_TARGET, head_branch=EXEC_TARGET, head_sha=flow.approved)
+    (flow.work / "src" / "app.py").write_text("x = 8\n", encoding="utf-8")
+    _git(flow.work, "commit", "-q", "-am", "fix(review): partial fix before failed widen flush")
+    fix_sha = _git(flow.work, "rev-parse", "HEAD")
+
+    pushed, err = resolver._push_resolver_head(context, target, fix_sha, None)
+    assert pushed is True and err is None
+
+    def refuse_push(*_a, **_kw):
+        raise HostRemoteError("push", EXEC_TARGET, "origin", "rejected")
+
+    monkeypatch.setattr(ledger_commit, "push_commit", refuse_push)
+
+    outcome = sync_points.finalize_resolver_turn(context, target, 1, _out_of_touch_set_outcome(fix_sha))
+
+    assert outcome.error is not None and "Resolver push failed:" in outcome.error
+    assert outcome.pushed is False
+    assert outcome.dispositions == ()
+    assert flow.pushes() == []

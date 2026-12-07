@@ -58,17 +58,17 @@ def _resolver_touch_set_refusal(context: FlowContext, base_sha: str, head_sha: s
     return _resolver_commit_touch_set_refusal(context, base_sha, head_sha)
 
 
-def _can_defer_resolver_push(context: FlowContext, target: ReviewTarget, head_sha: str) -> bool:
+def _deferrable_resolver_commits(context: FlowContext, target: ReviewTarget, head_sha: str) -> tuple[str, ...]:
     repo = context.target_worktree
-    if not ledger_commit._is_review_push_batching(context) or not target.head_branch:
-        return False
+    if not ledger_commit._can_batch_branch_push(context, target.head_branch) or not target.head_sha:
+        return ()
     if not repo or not os.path.exists(os.path.join(repo, ".git")):
-        return False
+        return ()
     if host_remote._push_input_error(head_sha, target.head_branch, host_remote.DEFAULT_REMOTE):
-        return False
+        return ()
     if ledger_commit._verified_rev(repo, f"refs/heads/{target.head_branch}") != head_sha:
-        return False
-    return not target.head_sha or ledger_commit._is_ancestor(repo, target.head_sha, head_sha)
+        return ()
+    return ledger_commit._first_parent_commits(repo, target.head_sha, head_sha)
 
 
 def _push_resolver_head(
@@ -86,8 +86,8 @@ def _push_resolver_head(
         return False, f"Resolver push failed: {refusal}"
     if hook:
         hook(target.head_sha)
-    if _can_defer_resolver_push(context, target, head_sha):
-        ledger_commit._record_approved_unpushed_head(context, head_sha)
+    if deferred := _deferrable_resolver_commits(context, target, head_sha):
+        ledger_commit._record_approved_unpushed_head(context, *deferred)
         return True, None
     error = remote_error(push_commit, context.target_worktree, head_sha, target.head_branch)
     return error is None, None if error is None else f"Resolver push failed: {error}"

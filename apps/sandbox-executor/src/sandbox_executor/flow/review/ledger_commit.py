@@ -38,19 +38,26 @@ def _is_review_push_batching(context: FlowContext) -> bool:
     return bool(getattr(context, _BATCH_PUSH_ATTR, False))
 
 
+def _can_batch_branch_push(context: FlowContext, branch: str | None) -> bool:
+    if not branch or not _is_review_push_batching(context):
+        return False
+    return _ledger_branch(context) == branch
+
+
 def _approved_unpushed_heads(context: FlowContext) -> frozenset[str]:
     heads = getattr(context, _APPROVED_HEAD_ATTR, None)
     return frozenset(heads) if heads else frozenset()
 
 
-def _record_approved_unpushed_head(context: FlowContext, sha: str) -> None:
-    if not sha:
+def _record_approved_unpushed_head(context: FlowContext, *shas: str) -> None:
+    valid = [sha for sha in shas if sha]
+    if not valid:
         return
     heads = getattr(context, _APPROVED_HEAD_ATTR, None)
     if not isinstance(heads, set):
         heads = set()
         setattr(context, _APPROVED_HEAD_ATTR, heads)
-    heads.add(sha)
+    heads.update(valid)
 
 
 def _suppress_if_empty_pre_iter(context: FlowContext, passes: int, head_changed: bool, halted: bool) -> None:
@@ -217,6 +224,28 @@ def _push_ledger_commits_ahead(context: FlowContext, branch: str) -> bool:
 
 def _is_ancestor(repo_dir: str, ancestor: str, descendant: str) -> bool:
     return run_git(["merge-base", "--is-ancestor", ancestor, descendant], cwd=repo_dir, check=False).returncode == 0
+
+
+def _first_parent_commits(repo_dir: str, base_sha: str, head_sha: str) -> tuple[str, ...]:
+    resolved_base = _verified_rev(repo_dir, base_sha) if base_sha else ""
+    if not resolved_base or not head_sha:
+        return ()
+    res = run_git(
+        ["rev-list", "--first-parent", "--parents", f"{resolved_base}..{head_sha}"],
+        cwd=repo_dir,
+        check=False,
+    )
+    if res.returncode != 0:
+        return ()
+    commits: list[str] = []
+    last_first_parent = ""
+    for line in (res.stdout or "").splitlines():
+        parts = line.split()
+        if len(parts) < 2:
+            return ()
+        commits.append(parts[0])
+        last_first_parent = parts[1]
+    return tuple(commits) if commits and last_first_parent == resolved_base else ()
 
 
 def _unpushed_tip_refusal(context: FlowContext, branch: str) -> str | None:

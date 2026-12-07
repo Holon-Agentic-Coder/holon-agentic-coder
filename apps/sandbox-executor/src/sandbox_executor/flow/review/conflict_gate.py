@@ -13,8 +13,8 @@ from sandbox_executor.flow.review import sync_points as _sp
 from sandbox_executor.flow.review.approval_carry_over import carry_approval_over, record_stage5_carry_over
 from sandbox_executor.flow.review.conflict_merge import _is_ledger_path, _MergeOutcome
 from sandbox_executor.flow.review.ledger_commit import (
+    _can_batch_branch_push,
     _commit_pending_ledger_rows,
-    _is_review_push_batching,
     _push_ledger_only_tip_error,
     _unpushed_tip_refusal,
 )
@@ -105,7 +105,7 @@ def _gate_conflicting_head(
         reason = f"the head conflicts with {target_branch} ({why})"
         context.log(f"[Review Loop] Conflict gate: {reason}.")
         return _ConflictGateResult(conflicting=True, blocked_reason=reason)
-    batch_push = _is_review_push_batching(context) and merge.boundary is SyncBoundary.PUSH
+    batch_push = _can_batch_branch_push(context, branch) and merge.boundary is SyncBoundary.PUSH
     if _pre_merge_blocked(context, branch, merge, batch_push):
         context.log(f"[Review Loop] Conflict gate on '{branch}': {UNPUSHED_ROWS_REASON}; nothing merged.")
         return _ConflictGateResult(conflicting=True, blocked_reason=UNPUSHED_ROWS_REASON)

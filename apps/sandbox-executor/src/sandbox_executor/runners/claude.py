@@ -32,16 +32,6 @@ def _has_claude_api_key(env: Mapping[str, str]) -> bool:
     return resolve_claude_credential(env) is not None
 
 
-def _claude_capability(canonical_model: str, aliases: list[str]) -> ModelCapability:
-    return ModelCapability(
-        runner="claude-agent",
-        canonical_model=canonical_model,
-        aliases=aliases,
-        effort_levels=[],
-        fallback_tier="Primary (Cloud/CLI)",
-    )
-
-
 SPEC = RunnerSpec(
     agent_id="claude",
     image="holon/agent-claude",
@@ -49,11 +39,20 @@ SPEC = RunnerSpec(
     ticker="CLA",
     api_key_env_vars=tuple(CLAUDE_CREDENTIAL_ENV_NAMES),
     credential_check=_check_credentials,
-    model_capabilities=(
-        _claude_capability("claude-fable-5-2", ["fable", "claude-fable"]),
-        _claude_capability("claude-opus-5-5", ["opus", "claude-opus"]),
-        _claude_capability("claude-sonnet-4-6", ["sonnet", "claude-sonnet"]),
-        _claude_capability("claude-haiku-4-5", ["haiku", "claude-haiku"]),
+    model_capabilities=tuple(
+        ModelCapability(
+            runner="claude-agent",
+            canonical_model=canonical_model,
+            aliases=aliases,
+            effort_levels=[],
+            fallback_tier="Primary (Cloud/CLI)",
+        )
+        for canonical_model, aliases in (
+            ("claude-fable-5-2", ["fable", "claude-fable"]),
+            ("claude-opus-5-5", ["opus", "claude-opus"]),
+            ("claude-sonnet-4-6", ["sonnet", "claude-sonnet"]),
+            ("claude-haiku-4-5", ["haiku", "claude-haiku"]),
+        )
     ),
     accepts_generic_agent_key=False,
     api_key_detector=_has_claude_api_key,

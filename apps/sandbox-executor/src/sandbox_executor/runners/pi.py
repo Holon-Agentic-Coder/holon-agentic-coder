@@ -83,16 +83,6 @@ def _session_mounts(home: str) -> list[str]:
     return [] if local_llm.local_llm_requested() else get_pi_mounts(home)
 
 
-def _pi_capability(canonical_model: str, alias: str) -> ModelCapability:
-    return ModelCapability(
-        runner="pi-agent",
-        canonical_model=canonical_model,
-        aliases=[alias],
-        effort_levels=[],
-        fallback_tier="Secondary (Cloud/CLI)",
-    )
-
-
 SPEC = RunnerSpec(
     agent_id="pi",
     image="holon/agent-pi",
@@ -101,8 +91,20 @@ SPEC = RunnerSpec(
     api_key_env_vars=("HOLON_AGENT_KEY",),
     credential_check=_check_credentials,
     model_capabilities=(
-        _pi_capability("claude-opus-5-5", "pi-default"),
-        _pi_capability("gpt-5-codex", "codex"),
+        ModelCapability(
+            runner="pi-agent",
+            canonical_model="claude-opus-5-5",
+            aliases=["pi-default"],
+            effort_levels=[],
+            fallback_tier="Secondary (Cloud/CLI)",
+        ),
+        ModelCapability(
+            runner="pi-agent",
+            canonical_model="gpt-5-codex",
+            aliases=["codex"],
+            effort_levels=[],
+            fallback_tier="Secondary (Cloud/CLI)",
+        ),
     ),
     provider_api_key_env_vars=("PI_API_KEY",),
     session_detection_paths=_MODELS_JSON_PATHS,

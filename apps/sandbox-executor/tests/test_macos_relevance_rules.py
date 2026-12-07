@@ -345,10 +345,10 @@ def test_non_python_content_is_not_read() -> None:
 def test_macos_relevance_rules_functions_stay_within_complexity_and_nesting_limits() -> None:
     script = Path(__file__).resolve().parents[3] / "scripts" / "macos_relevance_rules.py"
     tree = ast.parse(script.read_text(encoding="utf-8"), filename=str(script))
+    metrics = [
+        (name, function_complexity(node), function_nesting_depth(node)) for name, node in iter_qualified_functions(tree)
+    ]
     violations = [
-        (name, cc, depth)
-        for name, node in iter_qualified_functions(tree)
-        if (cc := function_complexity(node)) > MAX_FUNCTION_COMPLEXITY
-        or (depth := function_nesting_depth(node)) > MAX_FUNCTION_NESTING
+        (name, cc, depth) for name, cc, depth in metrics if cc > MAX_FUNCTION_COMPLEXITY or depth > MAX_FUNCTION_NESTING
     ]
     assert violations == []

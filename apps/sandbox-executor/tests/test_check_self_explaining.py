@@ -544,10 +544,10 @@ def test_self_explaining_diff_public_helpers_cover_staged_untracked_and_commit_r
 def test_self_explaining_diff_functions_stay_within_complexity_and_nesting_limits() -> None:
     script = REPO_ROOT / "scripts" / "self_explaining_diff.py"
     tree = ast.parse(script.read_text(encoding="utf-8"), filename=str(script))
+    metrics = [
+        (name, function_complexity(node), function_nesting_depth(node)) for name, node in iter_qualified_functions(tree)
+    ]
     violations = [
-        (name, cc, depth)
-        for name, node in iter_qualified_functions(tree)
-        if (cc := function_complexity(node)) > MAX_FUNCTION_COMPLEXITY
-        or (depth := function_nesting_depth(node)) > MAX_FUNCTION_NESTING
+        (name, cc, depth) for name, cc, depth in metrics if cc > MAX_FUNCTION_COMPLEXITY or depth > MAX_FUNCTION_NESTING
     ]
     assert violations == []

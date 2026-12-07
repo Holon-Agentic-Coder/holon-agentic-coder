@@ -141,6 +141,23 @@ def test_a_clean_target_move_is_merged_and_pushed_at_a_stage_start(repos_with, g
     assert before == after
 
 
+def test_push_false_commits_target_merge_locally_without_pushing(repos_with, git_calls):
+    work = repos_with(TARGET_MOVE).work
+    origin_before = _origin_flow_sha(work)
+    req = SyncRequest(
+        str(work), FLOW_BRANCH, "main", "review", SyncBoundary.STAGE_START, str(work / LEDGER), "E-3-z", push=False
+    )
+
+    result = sync_with_target(req)
+
+    assert result.status == "merged"
+    assert result.head_after == _git(work, "rev-parse", "HEAD") != result.head_before
+    assert "docs/new.md" in result.changed_paths
+    assert len(_sync_rows(work)) == 1
+    assert [call for call in git_calls if call[0] == "push"] == []
+    assert _origin_flow_sha(work) == origin_before
+
+
 def test_a_ledger_only_conflict_merges_with_one_row_and_no_agent(repos_with):
     main_ledger = BASE_ROW + json.dumps({"execution_id": "E-main", "created_at": "2026-11-04T00:00:00Z"}) + "\n"
     flow_row = json.dumps({"execution_id": "E-flow", "created_at": "2026-11-03T00:00:00Z"}) + "\n"

@@ -311,9 +311,7 @@ def _install_fake_bounded_docker(
     monkeypatch: pytest.MonkeyPatch,
     *,
     inspect_output: str,
-    run_mode: str = "hang",
-    delay_seconds: str = "0.15",
-    run_exit: str = "0",
+    delay_seconds: str | None = None,
 ) -> tuple[Path, Path]:
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir(exist_ok=True)
@@ -326,9 +324,9 @@ def _install_fake_bounded_docker(
     monkeypatch.setenv("FAKE_DOCKER_LOG", str(log))
     monkeypatch.setenv("FAKE_DOCKER_PID_FILE", str(pid_file))
     monkeypatch.setenv("FAKE_DOCKER_INSPECT_OUTPUT", inspect_output)
-    monkeypatch.setenv("FAKE_DOCKER_RUN_MODE", run_mode)
-    monkeypatch.setenv("FAKE_DOCKER_DELAY_SECONDS", delay_seconds)
-    monkeypatch.setenv("FAKE_DOCKER_RUN_EXIT", run_exit)
+    monkeypatch.setenv("FAKE_DOCKER_RUN_MODE", "delay" if delay_seconds is not None else "hang")
+    if delay_seconds is not None:
+        monkeypatch.setenv("FAKE_DOCKER_DELAY_SECONDS", delay_seconds)
     return log, pid_file
 
 
@@ -378,9 +376,11 @@ def test_run_tracked_detaches_hung_client_after_dead_or_removing_exit_and_hands_
         run = run_tracking.active_run()
         assert run is not None
         assert _wait_until(
-            lambda: log.exists()
-            and f"rm -f {name}" in log.read_text(encoding="utf-8").splitlines()
-            and run.pending_removal_containers == [],
+            lambda: (
+                log.exists()
+                and f"rm -f {name}" in log.read_text(encoding="utf-8").splitlines()
+                and run.pending_removal_containers == []
+            ),
             timeout=5.0,
         )
         assert run.container_names == []
@@ -431,9 +431,7 @@ def test_run_tracked_waits_for_delayed_removal_within_grace_window_without_detac
         tmp_path,
         monkeypatch,
         inspect_output="false|removing|0",
-        run_mode="delay",
         delay_seconds="0.15",
-        run_exit="0",
     )
     monkeypatch.setattr(run_tracking, "DOCKER_POLL_INTERVAL_SECONDS", 0.05)
     monkeypatch.setattr(run_tracking, "REMOVAL_GRACE_SECONDS", 1.0)
@@ -463,9 +461,7 @@ def test_run_tracked_does_not_disturb_still_running_container(
         tmp_path,
         monkeypatch,
         inspect_output="true|running|0",
-        run_mode="delay",
         delay_seconds="0.25",
-        run_exit="0",
     )
     monkeypatch.setattr(run_tracking, "DOCKER_POLL_INTERVAL_SECONDS", 0.05)
     monkeypatch.setattr(run_tracking, "REMOVAL_GRACE_SECONDS", 0.1)

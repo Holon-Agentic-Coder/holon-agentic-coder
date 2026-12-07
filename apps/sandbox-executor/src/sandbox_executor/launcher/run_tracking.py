@@ -155,7 +155,7 @@ def record_pending_removal(name: str) -> None:
     if handler is not None:
         try:
             handler(name)
-        except Exception as exc:
+        except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
             logger.warning("Out-of-band removal handler failed for container %s: %s", name, exc)
 
 
@@ -273,10 +273,8 @@ def _wait_for_docker_run(
             if exited_code is not None:
                 return exited_code, False
             return _detach_hung_client(proc, name, own_group, recorded_state)
-        try:
+        with contextlib.suppress(subprocess.TimeoutExpired):
             return proc.wait(timeout=timeout), False
-        except subprocess.TimeoutExpired:
-            pass
         state = _inspect_container(docker_bin, name, env)
         if state is not None and state.running:
             exited_since = None

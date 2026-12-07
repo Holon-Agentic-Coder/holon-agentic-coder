@@ -61,7 +61,7 @@ def _remove_detached_container(name: str, seams: ReapSeams) -> None:
     logger.warning("Out-of-band removal failed for container %s; leaving queued for reaper sweep.", name)
 
 
-def schedule_container_removal(name: str, seams: ReapSeams | None = None) -> None:
+def _schedule_container_removal(name: str, seams: ReapSeams | None = None) -> None:
     active_seams = seams or ReapSeams()
     thread = threading.Thread(
         target=_remove_detached_container,
@@ -75,7 +75,7 @@ def schedule_container_removal(name: str, seams: ReapSeams | None = None) -> Non
 def start_reaper_run(slug: str, run_id: str, stale_run_ids: Sequence[str] = (), seams: ReapSeams | None = None) -> None:
     active_seams = seams or ReapSeams()
     run_tracking.start_run(slug, run_id, stale_run_ids)
-    run_tracking.set_removal_handler(lambda name: schedule_container_removal(name, active_seams))
+    run_tracking.set_removal_handler(lambda name: _schedule_container_removal(name, active_seams))
     if threading.current_thread() is threading.main_thread():
         for signum in _HANDLED_SIGNALS:
             if signum not in _previous_handlers:

@@ -98,9 +98,7 @@ def _install_fake_logging_docker(
     monkeypatch: pytest.MonkeyPatch,
     *,
     inspect_output: str,
-    run_mode: str = "hang",
-    delay_seconds: str = "0.15",
-    run_exit: str = "0",
+    delay_seconds: str | None = None,
 ) -> None:
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir(exist_ok=True)
@@ -109,9 +107,9 @@ def _install_fake_logging_docker(
     docker.chmod(0o755)
     monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
     monkeypatch.setenv("FAKE_DOCKER_INSPECT_OUTPUT", inspect_output)
-    monkeypatch.setenv("FAKE_DOCKER_RUN_MODE", run_mode)
-    monkeypatch.setenv("FAKE_DOCKER_DELAY_SECONDS", delay_seconds)
-    monkeypatch.setenv("FAKE_DOCKER_RUN_EXIT", run_exit)
+    monkeypatch.setenv("FAKE_DOCKER_RUN_MODE", "delay" if delay_seconds is not None else "hang")
+    if delay_seconds is not None:
+        monkeypatch.setenv("FAKE_DOCKER_DELAY_SECONDS", delay_seconds)
 
 
 def test_run_tracked_logs_docker_state_and_exit_code_when_removal_stalls(
@@ -152,9 +150,7 @@ def test_run_tracked_logs_and_completes_when_fake_docker_delays_removal(
         tmp_path,
         monkeypatch,
         inspect_output="false|removing|0",
-        run_mode="delay",
         delay_seconds="0.15",
-        run_exit="0",
     )
     monkeypatch.setattr(run_tracking, "DOCKER_POLL_INTERVAL_SECONDS", 0.05)
     monkeypatch.setattr(run_tracking, "REMOVAL_GRACE_SECONDS", 1.0)

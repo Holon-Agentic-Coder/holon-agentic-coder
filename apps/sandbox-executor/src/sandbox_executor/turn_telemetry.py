@@ -48,6 +48,13 @@ _TOOL_CALL_KV_PATTERN = re.compile(
     r"\b(" + "|".join(k for g in _TOOL_CALL_KEY_GROUPS for k in g) + r")\s*[:=]\s*([^\s,;}\]]+)"
 )
 
+_AGY_TOOL_STEP_TYPES = frozenset({"tool_call", "tool_use", "function_call", "mcp_tool_use", "command_execution"})
+_AGY_TERMINAL_STATES = frozenset({"DONE", "COMPLETED", "ERROR", "FAILED", "CANCELLED"})
+_FAILURE_STATES = frozenset({"ERROR", "FAILED"})
+_CLAUDE_TOOL_CALL_TYPES = frozenset({"tool_use", "mcp_tool_use", "server_tool_use"})
+_CLAUDE_TOOL_RESULT_TYPES = frozenset({"tool_result", "mcp_tool_result"})
+_CODEX_TOOL_ITEM_TYPES = frozenset({"command_execution", "mcp_tool_call", "function_call", "tool_call"})
+
 
 @dataclass(frozen=True)
 class TokenUsage:
@@ -143,18 +150,25 @@ def _tool_call_stats_from_mapping(mapping: Mapping[str, Any]) -> ToolCallStats |
     return ToolCallStats(*vals) if any(v is not None for v in vals) else None
 
 
-def _decode_json_tool_call_stats(raw: str) -> ToolCallStats | None:
+def tool_call_stats_from_mapping(mapping: Mapping[str, Any]) -> ToolCallStats | None:
+    for key in _TOOL_CALL_CONTAINER_KEYS:
+        nested = mapping.get(key)
+        if isinstance(nested, Mapping) and (stats := _tool_call_stats_from_mapping(nested)) is not None:
+            return stats
+    return _tool_call_stats_from_mapping(mapping)
+
+
+def _load_json_mapping(raw: str) -> Mapping[str, Any] | None:
     try:
         payload = json.loads(raw)
     except json.JSONDecodeError:
         return None
-    if not isinstance(payload, Mapping):
-        return None
-    for key in _TOOL_CALL_CONTAINER_KEYS:
-        nested = payload.get(key)
-        if isinstance(nested, Mapping) and (stats := _tool_call_stats_from_mapping(nested)) is not None:
-            return stats
-    return _tool_call_stats_from_mapping(payload)
+    return payload if isinstance(payload, Mapping) else None
+
+
+def _decode_json_tool_call_stats(raw: str) -> ToolCallStats | None:
+    payload = _load_json_mapping(raw)
+    return tool_call_stats_from_mapping(payload) if payload is not None else None
 
 
 def _tool_call_stats_from_line(line: str) -> ToolCallStats | None:
@@ -174,13 +188,131 @@ def _tool_call_stats_from_line(line: str) -> ToolCallStats | None:
     return _tool_call_stats_from_mapping(values) if values else None
 
 
+def _has_error_value(value: Any) -> bool:
+    if isinstance(value, str):
+        return bool(value.strip())
+    return bool(value)
+
+
+def _is_tool_failure(mapping: Mapping[str, Any]) -> bool:
+    if mapping.get("is_error") is True or _has_error_value(mapping.get("error")):
+        return True
+    for key in ("state", "status"):
+        label = mapping.get(key)
+        if isinstance(label, str) and label.upper() in _FAILURE_STATES:
+            return True
+    for key in ("exit_code", "returncode"):
+        code = mapping.get(key)
+        if not isinstance(code, bool) and isinstance(code, int) and code != 0:
+            return True
+    return False
+
+
+def _agy_step_key(step: Mapping[str, Any]) -> tuple[str, int | str] | None:
+    step_index = step.get("step_index")
+    if not isinstance(step_index, bool) and isinstance(step_index, int):
+        return ("index", step_index)
+    for field in ("step_id", "call_id"):
+        ident = step.get(field)
+        if isinstance(ident, str) and ident:
+            return (field, ident)
+    return None
+
+
+def _is_countable_unkeyed_agy_step(step: Mapping[str, Any]) -> bool:
+    state = step.get("state")
+    if state is None or state == "":
+        return True
+    return isinstance(state, str) and state.upper() in _AGY_TERMINAL_STATES
+
+
+def tool_call_stats_from_agy_steps(steps: Iterable[Mapping[str, Any]]) -> ToolCallStats | None:
+    keyed_failures: dict[tuple[str, int | str], bool] = {}
+    unkeyed_calls = 0
+    unkeyed_failures = 0
+    for step in steps:
+        step_type = step.get("step_type")
+        if not isinstance(step_type, str) or step_type not in _AGY_TOOL_STEP_TYPES:
+            continue
+        failed = _is_tool_failure(step)
+        if (key := _agy_step_key(step)) is not None:
+            keyed_failures[key] = keyed_failures.get(key, False) or failed
+        elif _is_countable_unkeyed_agy_step(step):
+            unkeyed_calls += 1
+            unkeyed_failures += int(failed)
+    calls = len(keyed_failures) + unkeyed_calls
+    failures = sum(1 for failed in keyed_failures.values() if failed) + unkeyed_failures
+    return ToolCallStats(tool_call_count=calls, tool_call_failure_count=failures) if (calls or failures) else None
+
+
+def _message_content_blocks(payload: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+    message = payload.get("message")
+    content = message.get("content") if isinstance(message, Mapping) else None
+    if not isinstance(content, list):
+        return []
+    return [block for block in content if isinstance(block, Mapping)]
+
+
+def _claude_event_delta(payload: Mapping[str, Any]) -> tuple[int, int]:
+    event_type = payload.get("type")
+    if event_type == "assistant":
+        calls = sum(1 for block in _message_content_blocks(payload) if block.get("type") in _CLAUDE_TOOL_CALL_TYPES)
+        return (calls, 0)
+    if event_type == "user":
+        failures = sum(
+            1
+            for block in _message_content_blocks(payload)
+            if block.get("type") in _CLAUDE_TOOL_RESULT_TYPES and block.get("is_error") is True
+        )
+        return (0, failures)
+    if event_type == "content_block_start":
+        block = payload.get("content_block")
+        return (1, 0) if isinstance(block, Mapping) and block.get("type") in _CLAUDE_TOOL_CALL_TYPES else (0, 0)
+    if event_type in _CLAUDE_TOOL_CALL_TYPES:
+        return (1, 0)
+    if event_type in _CLAUDE_TOOL_RESULT_TYPES:
+        return (0, 1 if payload.get("is_error") is True else 0)
+    return (0, 0)
+
+
+def _codex_event_delta(payload: Mapping[str, Any]) -> tuple[int, int]:
+    if payload.get("type") != "item.completed":
+        return (0, 0)
+    item = payload.get("item")
+    if not isinstance(item, Mapping) or item.get("type") not in _CODEX_TOOL_ITEM_TYPES:
+        return (0, 0)
+    return (1, int(_is_tool_failure(item)))
+
+
+def _parse_stream_tool_call_stats(texts: tuple[str, ...]) -> ToolCallStats | None:
+    agy_steps: list[Mapping[str, Any]] = []
+    calls = 0
+    failures = 0
+    for text in texts:
+        for raw_line in (text or "").splitlines():
+            stripped = raw_line.strip()
+            if not stripped.startswith("{") or (payload := _load_json_mapping(stripped)) is None:
+                continue
+            if payload.get("event") == "step_update" and isinstance(step := payload.get("step_update"), Mapping):
+                agy_steps.append(step)
+                continue
+            claude_calls, claude_failures = _claude_event_delta(payload)
+            codex_calls, codex_failures = _codex_event_delta(payload)
+            calls += claude_calls + codex_calls
+            failures += claude_failures + codex_failures
+    if (agy_stats := tool_call_stats_from_agy_steps(agy_steps)) is not None:
+        calls += agy_stats.tool_call_count or 0
+        failures += agy_stats.tool_call_failure_count or 0
+    return ToolCallStats(tool_call_count=calls, tool_call_failure_count=failures) if (calls or failures) else None
+
+
 def parse_tool_call_stats(*texts: str) -> ToolCallStats | None:
     found: ToolCallStats | None = None
     for text in texts:
         for line in (text or "").splitlines():
             if (stats := _tool_call_stats_from_line(line)) is not None:
                 found = stats
-    return found
+    return found if found is not None else _parse_stream_tool_call_stats(texts)
 
 
 def aggregate_tool_call_stats(stats: Iterable[ToolCallStats | None]) -> ToolCallStats | None:

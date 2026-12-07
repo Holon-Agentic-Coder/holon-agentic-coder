@@ -12,7 +12,13 @@ from types import SimpleNamespace
 import pytest
 from sandbox_executor.budgets import BudgetBreach
 from sandbox_executor.entrypoint import executor
+from sandbox_executor.entrypoint.execution_args import ExecutionArgs
 from sandbox_executor.entrypoint.executor import seams
+from sandbox_executor.entrypoint.executor.agent_output import AgentOutputRecorder
+from sandbox_executor.entrypoint.executor.outcome import OutcomeRecorder, WorkChecker
+from sandbox_executor.entrypoint.executor.pre_push import PrePushPublisher
+from sandbox_executor.entrypoint.executor.run import ExecutionRun
+from sandbox_executor.entrypoint.executor.sub_intents import SubIntentRecorder
 from sandbox_executor.ledger import read_merged_rows, read_merged_text
 from sandbox_executor.turns import TurnResult
 
@@ -549,3 +555,111 @@ def test_truncation_with_incomplete_notes_is_failure(
         [_NotesTurn(partial, returncode=1, stop_reason="length"), _NotesTurn(None, returncode=0)],
     )
     assert _summary(run)["status"] == "failure"
+
+
+def test_execution_run_composes_explicit_collaborators_without_mixin_inheritance() -> None:
+    assert ExecutionRun.__bases__ == (object,)
+
+    run = ExecutionRun(ExecutionArgs("I-1/P-1/_", "antigravity-agent", "gemini-3.5-flash", None))
+
+    assert isinstance(run.sub_intents, SubIntentRecorder)
+    assert isinstance(run.agent_output, AgentOutputRecorder)
+    assert isinstance(run.work_checker, WorkChecker)
+    assert isinstance(run.outcome_recorder, OutcomeRecorder)
+    assert isinstance(run.pre_push, PrePushPublisher)
+    assert run.sub_intents._run is run
+    assert run.agent_output._run is run
+    assert run.work_checker._run is run
+    assert run.outcome_recorder._run is run
+    assert run.pre_push._run is run
+
+
+@pytest.mark.parametrize(
+    ("skip_agent", "expected_calls"),
+    [
+        (
+            False,
+            [
+                "prepare_workspace",
+                "load_plan",
+                "sub_intents.record_decision",
+                "run_turns",
+                "work_checker.check_work",
+                "work_checker.salvage",
+                "outcome_recorder.record_ledger",
+                "stage_changes",
+                "commit_steps",
+                "pre_push.record_branch",
+                "exit:False",
+            ],
+        ),
+        (
+            True,
+            [
+                "prepare_workspace",
+                "load_plan",
+                "sub_intents.record_decision",
+                "commit_steps",
+                "pre_push.record_branch",
+                "exit:True",
+            ],
+        ),
+    ],
+)
+def test_run_steps_delegates_to_collaborators_in_order(
+    monkeypatch: pytest.MonkeyPatch, skip_agent: bool, expected_calls: list[str]
+) -> None:
+    run = ExecutionRun(ExecutionArgs("I-1/P-1/_", "antigravity-agent", "gemini-3.5-flash", None))
+    calls: list[str] = []
+
+    def record(name: str, result: object = None) -> object:
+        calls.append(name)
+        return result
+
+    monkeypatch.setattr(run, "prepare_workspace", lambda: record("prepare_workspace"))
+    monkeypatch.setattr(run, "load_plan", lambda: record("load_plan"))
+    monkeypatch.setattr(run, "run_turns", lambda: record("run_turns"))
+    monkeypatch.setattr(run, "stage_changes", lambda: record("stage_changes"))
+    monkeypatch.setattr(run, "commit_steps", lambda: record("commit_steps", True))
+    monkeypatch.setattr(run, "_exit_with_status", lambda skipped: record(f"exit:{skipped}"))
+    run.sub_intents = SimpleNamespace(record_decision=lambda: record("sub_intents.record_decision", skip_agent))
+    run.work_checker = SimpleNamespace(
+        check_work=lambda: record("work_checker.check_work"),
+        salvage=lambda: record("work_checker.salvage"),
+    )
+    run.outcome_recorder = SimpleNamespace(record_ledger=lambda: record("outcome_recorder.record_ledger"))
+    run.pre_push = SimpleNamespace(record_branch=lambda: record("pre_push.record_branch"))
+
+    run._run_steps()
+
+    assert calls == expected_calls
+
+
+def test_run_turns_delegates_agent_output_collaborator_in_order(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    run = ExecutionRun(ExecutionArgs("I-1/P-1/_", "antigravity-agent", "gemini-3.5-flash", None))
+    run.repo_dir = str(tmp_path)
+    run.exec_id = "E-1"
+    run.plan_data = {"plan_id": "P-1"}
+    run.plan_content = "# Plan"
+    run.intent_data = {"slug": "test", "goal": "test"}
+    calls: list[str] = []
+
+    monkeypatch.setattr(run, "_supervise_authoring", lambda _base, _full, _turn: calls.append("supervise_authoring"))
+    monkeypatch.setattr(run, "_record_budget_failure", lambda: calls.append("record_budget_failure"))
+    run.agent_output = SimpleNamespace(
+        resolve_action_provenance=lambda: calls.append("agent_output.resolve_action_provenance"),
+        record_agent_action=lambda: calls.append("agent_output.record_agent_action"),
+        capture_agent_output=lambda: calls.append("agent_output.capture_agent_output"),
+    )
+
+    run.run_turns()
+
+    assert calls == [
+        "supervise_authoring",
+        "record_budget_failure",
+        "agent_output.resolve_action_provenance",
+        "agent_output.record_agent_action",
+        "agent_output.capture_agent_output",
+    ]

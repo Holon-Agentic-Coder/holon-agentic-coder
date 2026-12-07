@@ -102,21 +102,26 @@ def _salvage_partial_work(
     return sha if sha and sha != diff_base else None
 
 
-class CheckWorkSteps:
+class WorkChecker:
+    def __init__(self, run: Any) -> None:
+        self._run = run
+
     def check_work(self) -> None:
-        self.notes_valid = finalise_execution_notes(self.notes_path, self.notes_report)
+        run = self._run
+        run.notes_valid = finalise_execution_notes(run.notes_path, run.notes_report)
         self._require_healthy_repo()
         self._guard_empty_diff()
-        fixer = FixRunner(self.args.agent_name, self.args.model_name, self._stage_timer)
-        self.test_fields = seams.measure_executor_tests(self.repo_dir, self.repo, self.exec_status, fixer=fixer)
+        fixer = FixRunner(run.args.agent_name, run.args.model_name, run._stage_timer)
+        run.test_fields = seams.measure_executor_tests(run.repo_dir, run.repo, run.exec_status, fixer=fixer)
         self._converge_markdown()
 
     def _require_healthy_repo(self) -> None:
-        is_healthy, probe_err = _probe_git_repo(self.repo_dir)
+        run = self._run
+        is_healthy, probe_err = _probe_git_repo(run.repo_dir)
         if is_healthy:
             return
         repaired = _repair_git_repo(
-            self.repo_dir, probe_err, default_branch=self.exec_branch, plan_branch=self.plan_branch
+            run.repo_dir, probe_err, default_branch=run.exec_branch, plan_branch=run.plan_branch
         )
         if not repaired:
             # why: the mounted worktree's .git pointer is read-only and points to the host git dir; never re-init
@@ -126,7 +131,8 @@ class CheckWorkSteps:
             )
 
     def _guard_empty_diff(self) -> None:
-        if self.exec_status != "success":
+        run = self._run
+        if run.exec_status != "success":
             return
         from sandbox_executor.git import (
             EMPTY_DIFF_FAILURE_REASON,
@@ -135,52 +141,55 @@ class CheckWorkSteps:
             has_effective_diff,
         )
 
-        diff_base = self.plan_tip
+        diff_base = run.plan_tip
         try:
             if not diff_base:
-                raise RuntimeError(f"tip of {self.plan_branch} is unknown")
-            effective = has_effective_diff(self.repo_dir, diff_base, git_runner=_entrypoint_git_runner(self.repo_dir))
+                raise RuntimeError(f"tip of {run.plan_branch} is unknown")
+            effective = has_effective_diff(run.repo_dir, diff_base, git_runner=_entrypoint_git_runner(run.repo_dir))
         except Exception as e:
-            self.exec_status = EMPTY_DIFF_STATUS
-            self.failure_reason = _FAILURE_REASON_DIFF_UNVERIFIED
-            self.summary = (
-                f"Could not verify the execution diff against {self.plan_branch}; treating it as a failure: "
+            run.exec_status = EMPTY_DIFF_STATUS
+            run.failure_reason = _FAILURE_REASON_DIFF_UNVERIFIED
+            run.summary = (
+                f"Could not verify the execution diff against {run.plan_branch}; treating it as a failure: "
                 f"{redact_agent_secrets(str(e))}"
             )
         else:
             if not effective:
-                self.exec_status = EMPTY_DIFF_STATUS
-                self.failure_reason = EMPTY_DIFF_FAILURE_REASON
-                self.summary = empty_diff_summary(self.plan_branch)
-        if self.failure_reason:
-            print(f"Error: {self.summary}", file=sys.stderr)
-            report_empty_diff_output(self.failure_reason, self.agent_output_text, self.agent_output_bytes)
+                run.exec_status = EMPTY_DIFF_STATUS
+                run.failure_reason = EMPTY_DIFF_FAILURE_REASON
+                run.summary = empty_diff_summary(run.plan_branch)
+        if run.failure_reason:
+            print(f"Error: {run.summary}", file=sys.stderr)
+            report_empty_diff_output(run.failure_reason, run.agent_output_text, run.agent_output_bytes)
 
     def _markdown_to_converge(self) -> list[str]:
-        md_files = seams.markdown_to_format(self.repo, self.plan_tip)
-        return [md_file for md_file in md_files if md_file != self.notes_rel]
+        run = self._run
+        md_files = seams.markdown_to_format(run.repo, run.plan_tip)
+        return [md_file for md_file in md_files if md_file != run.notes_rel]
 
     def _format_own_notes(self) -> list[str]:
-        if not self.notes_rel or not os.path.isfile(self.notes_path):
+        run = self._run
+        if not run.notes_rel or not os.path.isfile(run.notes_path):
             return []
-        return [self.notes_rel] if seams.format_execution_notes(self.notes_rel, self.repo_dir) else []
+        return [run.notes_rel] if seams.format_execution_notes(run.notes_rel, run.repo_dir) else []
 
     def _record_markdown_formatting(self, md_files: list[str]) -> None:
-        if not md_files or not is_action_logging_enabled(self.intent_data):
+        run = self._run
+        if not md_files or not is_action_logging_enabled(run.intent_data):
             return
         with suppress_ledger_failures():
             seams.append_action_record(
-                self.executions_ledger,
+                run.executions_ledger,
                 ActionRecord(
                     action_id=generate_action_id(),
-                    execution_id=self.exec_id,
+                    execution_id=run.exec_id,
                     event_type="doc_update",
                     action=f"Formatted {len(md_files)} markdown files with prettier",
                     category="doc",
                     labels=["formatting", "prettier"],
                     target=", ".join(md_files[:_MAX_ACTION_TARGET_MD_FILES]),
                     outcome="success",
-                    action_origin=self.action_origin,
+                    action_origin=run.action_origin,
                 ),
             )
 
@@ -188,7 +197,7 @@ class CheckWorkSteps:
         formatted: list[str] = []
         try:
             if md_files := self._markdown_to_converge():
-                seams.converge_prettier(md_files, repo_dir=self.repo_dir)
+                seams.converge_prettier(md_files, repo_dir=self._run.repo_dir)
                 formatted.extend(md_files)
         except LedgerRewriteError:
             raise
@@ -198,9 +207,10 @@ class CheckWorkSteps:
         self._record_markdown_formatting(formatted)
 
     def salvage(self) -> None:
-        if self.exec_status != "success" and self.plan_tip:
-            self.salvaged_head = _salvage_partial_work(
-                self.repo_dir, self.exec_id, self.plan_branch, self.notes_rel, self.plan_tip
+        run = self._run
+        if run.exec_status != "success" and run.plan_tip:
+            run.salvaged_head = _salvage_partial_work(
+                run.repo_dir, run.exec_id, run.plan_branch, run.notes_rel, run.plan_tip
             )
 
 
@@ -227,89 +237,96 @@ def _tool_call_stats_fields(stats: ToolCallStats | None) -> dict[str, int]:
     return {key: value for key, value in pairs if value is not None}
 
 
-class OutcomeSteps:
+class OutcomeRecorder:
+    def __init__(self, run: Any) -> None:
+        self._run = run
+
     def record_ledger(self) -> None:
-        self.exec_entry = self._summary_row()
+        run = self._run
+        run.exec_entry = self._summary_row()
         try:
-            os.makedirs(self.ledger_dir, exist_ok=True)
-            with seams.atomic_ledger_append(self.executions_ledger) as ef:
-                ef.write(json.dumps(self.exec_entry) + "\n")
+            os.makedirs(run.ledger_dir, exist_ok=True)
+            with seams.atomic_ledger_append(run.executions_ledger) as ef:
+                ef.write(json.dumps(run.exec_entry) + "\n")
         except LedgerRewriteError:
             raise
         except Exception as e:
             print(f"Warning: Failed to write execution ledger row: {redact_agent_secrets(str(e))}", file=sys.stderr)
 
-        self.commit_msg = self._execution_commit_message()
+        run.commit_msg = self._execution_commit_message()
         self._record_commit_action()
 
     def _summary_row(self) -> dict[str, Any]:
-        stage_timer = self.stage_timer
+        run = self._run
+        stage_timer = run.stage_timer
         exec_entry = {
             "entry_type": "summary",
-            "execution_id": self.exec_id,
-            "plan_branch": self.plan_branch,
-            "agent": self.args.agent_name,
-            "agent_version": self.runner.get_version(),
-            "model": self.args.model_name,
-            "status": self.exec_status,
-            "summary": self.summary,
-            "created_at": self.timestamp_str,
-            "agent_output_truncated": self.agent_output_truncated,
-            "agent_output_bytes": self.agent_output_bytes,
+            "execution_id": run.exec_id,
+            "plan_branch": run.plan_branch,
+            "agent": run.args.agent_name,
+            "agent_version": run.runner.get_version(),
+            "model": run.args.model_name,
+            "status": run.exec_status,
+            "summary": run.summary,
+            "created_at": run.timestamp_str,
+            "agent_output_truncated": run.agent_output_truncated,
+            "agent_output_bytes": run.agent_output_bytes,
             "ledger_revision": _LEDGER_REVISION,
-            "execution_notes": self.notes_rel,
-            "execution_notes_valid": self.notes_valid,
+            "execution_notes": run.notes_rel,
+            "execution_notes_valid": run.notes_valid,
             "elapsed_seconds": round(stage_timer.elapsed(), 1),
             **stage_timer.ledger_fields(),
         }
-        exec_entry.update(self.test_fields)
-        exec_entry.update(_token_usage_fields(getattr(self, "token_usage", None)))
-        exec_entry.update(_tool_call_stats_fields(getattr(self, "tool_call_stats", None)))
-        if self.failure_reason:
-            exec_entry["failure_reason"] = self.failure_reason
-        if self.salvaged_head:
-            exec_entry["partial_head"] = self.salvaged_head
+        exec_entry.update(run.test_fields)
+        exec_entry.update(_token_usage_fields(getattr(run, "token_usage", None)))
+        exec_entry.update(_tool_call_stats_fields(getattr(run, "tool_call_stats", None)))
+        if run.failure_reason:
+            exec_entry["failure_reason"] = run.failure_reason
+        if run.salvaged_head:
+            exec_entry["partial_head"] = run.salvaged_head
         return exec_entry
 
     def _execution_commit_message(self) -> str:
-        if self.exec_status == "success":
-            commit_msg = f"execute: {self.exec_id} completed for plan {self.plan_branch}"
+        run = self._run
+        if run.exec_status == "success":
+            commit_msg = f"execute: {run.exec_id} completed for plan {run.plan_branch}"
         else:
             # why: the failure commit (ledger row and notes after partial work) must never read as completed
-            commit_msg = f"execute: {self.exec_id} failed for plan {self.plan_branch}"
+            commit_msg = f"execute: {run.exec_id} failed for plan {run.plan_branch}"
         trailers = format_commit_trailers(
-            action_origin=self.action_origin,
-            review_severity=self.review_severity,
-            review_iteration=self.review_iteration,
-            review_finding_ids=self.review_finding_ids,
+            action_origin=run.action_origin,
+            review_severity=run.review_severity,
+            review_iteration=run.review_iteration,
+            review_finding_ids=run.review_finding_ids,
         )
         if (
-            self.action_origin != _DEFAULT_ACTION_ORIGIN
-            or self.review_severity
-            or self.review_iteration
-            or self.review_finding_ids
+            run.action_origin != _DEFAULT_ACTION_ORIGIN
+            or run.review_severity
+            or run.review_iteration
+            or run.review_finding_ids
         ):
             commit_msg = f"{commit_msg}\n\n{trailers}"
         return commit_msg
 
     def _record_commit_action(self) -> None:
-        if not is_action_logging_enabled(self.intent_data):
+        run = self._run
+        if not is_action_logging_enabled(run.intent_data):
             return
         with suppress_ledger_failures():
             seams.append_action_record(
-                self.executions_ledger,
+                run.executions_ledger,
                 ActionRecord(
                     action_id=generate_action_id(),
-                    execution_id=self.exec_id,
+                    execution_id=run.exec_id,
                     event_type="git_mutation",
-                    action=f"Committed execution changes: {self.commit_msg.splitlines()[0]}",
+                    action=f"Committed execution changes: {run.commit_msg.splitlines()[0]}",
                     category="code",
                     labels=["commit", "git"],
                     target="HEAD",
                     outcome="success",
-                    action_origin=self.action_origin,
-                    review_severity=self.review_severity,
-                    review_iteration=self.review_iteration,
-                    review_finding_ids=self.review_finding_ids,
+                    action_origin=run.action_origin,
+                    review_severity=run.review_severity,
+                    review_iteration=run.review_iteration,
+                    review_finding_ids=run.review_finding_ids,
                 ),
             )

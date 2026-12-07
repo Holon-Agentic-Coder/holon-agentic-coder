@@ -3,7 +3,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 
@@ -149,10 +149,6 @@ def apply_promotion(plan: PromotionPlan) -> tuple[dict[str, int], tuple[str, ...
     return appended, tuple(deleted)
 
 
-def _relative(paths: Sequence[str], repo_root: str) -> tuple[str, ...]:
-    return tuple(os.path.relpath(path, repo_root).replace(os.sep, "/") for path in paths)
-
-
 def promote(
     repo_root: str,
     *,
@@ -167,5 +163,8 @@ def promote(
         return PromotionResult(root_intents, threshold, force, threshold_met)
     plan = plan_promotion(repo_root)
     appended, deleted = apply_promotion(plan)
-    held = _relative([path for ledger in plan.ledgers for path in ledger.held], repo_root)
-    return PromotionResult(root_intents, threshold, force, threshold_met, appended, _relative(deleted, repo_root), held)
+    held = tuple(
+        os.path.relpath(path, repo_root).replace(os.sep, "/") for ledger in plan.ledgers for path in ledger.held
+    )
+    rel_deleted = tuple(os.path.relpath(path, repo_root).replace(os.sep, "/") for path in deleted)
+    return PromotionResult(root_intents, threshold, force, threshold_met, appended, rel_deleted, held)

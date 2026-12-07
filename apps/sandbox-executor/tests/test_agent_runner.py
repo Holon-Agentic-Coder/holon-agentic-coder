@@ -7,6 +7,7 @@ import re
 import shutil
 import stat
 import subprocess
+import sys
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -19,6 +20,7 @@ from sandbox_executor.agent_runner import (
     ClaudeAgentRunner,
     StandardAgentRunner,
     _clear_dir_contents,
+    _handle_remove_readonly,
     _rmtree,
     cleanup_repo_dir,
     get_runner,
@@ -690,8 +692,64 @@ def test_pi_local_models_json_discovers_provider(
 ) -> None:
     pi_local_models_path.write_text(json.dumps(payload), encoding="utf-8")
     cmd = get_runner("pi").build_cmd("local-model", None, None, "prompt")
-    assert os.getenv("HOLON_AGENT_PROVIDER") == expected_provider
+    assert os.getenv("HOLON_AGENT_PROVIDER") is None
     assert cmd[cmd.index("--provider") + 1] == expected_provider
+
+
+def test_pi_local_provider_with_prompt_file_uses_scoped_override(
+    pi_local_models_path: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    prompt_file = tmp_path / "prompt.md"
+    pi_local_models_path.write_text(json.dumps({"providers": {"ollama": {}}}), encoding="utf-8")
+
+    cmd_from_models = get_runner("pi").build_cmd("local-model", str(prompt_file), None, "prompt")
+    assert cmd_from_models[cmd_from_models.index("--provider") + 1] == "ollama"
+    assert os.getenv("HOLON_AGENT_PROVIDER") is None
+
+    monkeypatch.setenv(local_llm.ENV_LOCAL_PROVIDER, "lmstudio")
+    cmd_from_local_env = get_runner("pi").build_cmd("local-model", str(prompt_file), None, "prompt")
+    assert cmd_from_local_env[cmd_from_local_env.index("--provider") + 1] == "lmstudio"
+    assert os.getenv("HOLON_AGENT_PROVIDER") is None
+
+
+def test_pi_explicit_agent_provider_takes_precedence(
+    pi_local_models_path: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    prompt_file = tmp_path / "prompt.md"
+    pi_local_models_path.write_text(json.dumps({"providers": {"ollama": {}}}), encoding="utf-8")
+    monkeypatch.setenv(local_llm.ENV_LOCAL_PROVIDER, "lmstudio")
+    monkeypatch.setenv("HOLON_AGENT_PROVIDER", "anthropic")
+
+    cmd = get_runner("pi").build_cmd("local-model", str(prompt_file), None, "prompt")
+    assert cmd[cmd.index("--provider") + 1] == "anthropic"
+    assert os.environ["HOLON_AGENT_PROVIDER"] == "anthropic"
+
+
+def test_pi_local_provider_does_not_leak_to_child_process(pi_local_models_path: Path) -> None:
+    pi_local_models_path.write_text(json.dumps({"providers": {"ollama": {}}}), encoding="utf-8")
+    cmd = get_runner("pi").build_cmd("local-model", None, None, "prompt")
+    assert cmd[cmd.index("--provider") + 1] == "ollama"
+
+    child = subprocess.run(
+        [sys.executable, "-c", "import os; print(os.getenv('HOLON_AGENT_PROVIDER', ''))"],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert child.stdout.strip() == ""
+
+
+def test_rmtree_calls_shutil_rmtree_with_onexc(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    captured: list[tuple[str, dict[str, object]]] = []
+
+    def fake_rmtree(path: str, **kwargs: object) -> None:
+        captured.append((path, kwargs))
+
+    monkeypatch.setattr(shutil, "rmtree", fake_rmtree)
+    target = str(tmp_path / "to-remove")
+    _rmtree(target)
+    assert captured == [(target, {"onexc": _handle_remove_readonly})]
+    assert "onerror" not in captured[0][1]
 
 
 @pytest.mark.parametrize(

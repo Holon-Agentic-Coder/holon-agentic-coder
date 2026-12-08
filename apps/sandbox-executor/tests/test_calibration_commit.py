@@ -312,7 +312,12 @@ def test_run_calibrate_persists_measured_telemetry_in_act_cal_row(calibration_re
     ledger = repo / "holon-knowledge" / "ledger" / "executions.jsonl"
     summary = json.loads(ledger.read_text(encoding="utf-8").splitlines()[0])
     summary.pop("duration")
-    summary.update(elapsed_seconds=314.2, usage={"input_tokens": 900, "output_tokens": 100}, tool_call_failures=2)
+    summary.update(
+        elapsed_seconds=314.2,
+        usage={"input_tokens": 900, "output_tokens": 100},
+        tool_call_count=12,
+        tool_call_failure_count=2,
+    )
     ledger.write_text(json.dumps(summary) + "\n", encoding="utf-8")
     git("commit", "-qam", "record stage 3 telemetry")
 
@@ -320,8 +325,10 @@ def test_run_calibrate_persists_measured_telemetry_in_act_cal_row(calibration_re
     report = run_calibrate(_EXEC_BRANCH, target_worktree=str(repo), skip_commit=False)
 
     (row,) = _cal_rows(_merged_ledger_text(repo))
-    telemetry = {key: row["actual_metrics"][key] for key in ("duration_seconds", "tokens", "tool_call_failures")}
-    assert telemetry == {"duration_seconds": 314.2, "tokens": 1000, "tool_call_failures": 2}
+    telemetry = {
+        key: row["actual_metrics"][key] for key in ("duration_seconds", "tokens", "tool_call_count", "tool_call_failures")
+    }
+    assert telemetry == {"duration_seconds": 314.2, "tokens": 1000, "tool_call_count": 12, "tool_call_failures": 2}
     assert row["actual_metrics"] == report.actual.to_dict()
 
 

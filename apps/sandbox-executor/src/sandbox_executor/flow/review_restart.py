@@ -31,6 +31,10 @@ from sandbox_executor.git import run_git
 
 MAX_MERGED_HEAD_REVIEW_RESTARTS = 3
 NO_APPROVAL = "no Stage 4 approval recorded"
+_DEFERRED_HEAD_KEY = "deferred_merged_head"
+_GATE_RECORD_KEYS = frozenset({"state", "head_sha", "runs", "reruns", "reason"})
+_NOTHING_PUSHED = "nothing was calibrated or pushed"
+_ALREADY_PUSHED = "the calibration commits are already pushed"
 
 
 def _execution_head(context: FlowContext, seams: MergedHeadSeams) -> str | None:
@@ -91,8 +95,19 @@ def _decide(
     return refuse_calibration(context, start, record), record
 
 
+def _defer_head_ci(context: FlowContext, approved: str, head: str, annotation: dict[str, Any]) -> dict[str, Any]:
+    context.log(
+        f"Merged-head CI gate: head {head} is not the approved head {approved}; its CI is waited for once on the "
+        "final head after the calibration push."
+    )
+    reason = "the CI wait is deferred to the final head after the calibration push"
+    record = {**gate_record("deferred", head, [], [], reason), **annotation}
+    context.review_state[_DEFERRED_HEAD_KEY] = record
+    return record
+
+
 def stage5_merged_head_gate(
-    context: FlowContext, seams: MergedHeadSeams | None = None
+    context: FlowContext, seams: MergedHeadSeams | None = None, *, defer_ci_wait: bool = False
 ) -> tuple[StageResult | None, dict[str, Any]]:
     seams, start = seams or MergedHeadSeams(), datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
     settled = _settled_before_head_check(context, start)
@@ -113,10 +128,40 @@ def stage5_merged_head_gate(
     # why: a PR-own change that differs from the approved one sends Stage 4 to review it again.
     if coverage == CHANGED:
         return _decide(context, start, annotation, seams)
+    if defer_ci_wait:
+        return None, _defer_head_ci(context, approved, head, annotation)
     context.log(f"Merged-head CI gate: head {head} is not the approved head {approved}; waiting for its CI.")
     record = {**gate_merged_head_ci(context, context.target_worktree, head, seams), **annotation}
     context.log(format_merged_head_ci(record))
     return _decide(context, start, record, seams)
+
+
+def _correct_pushed_claim(context: FlowContext, stopped: StageResult | None) -> None:
+    if stopped is None or stopped.status != StageStatus.FAILED or _NOTHING_PUSHED not in str(stopped.error):
+        return
+    stopped.error = str(stopped.error).replace(_NOTHING_PUSHED, _ALREADY_PUSHED)
+    context.log(stopped.error)
+    context.stage_results[FlowStage.CALIBRATE.value] = stopped
+
+
+def _settle_deferred_head(
+    context: FlowContext, seams: MergedHeadSeams | None = None
+) -> tuple[StageResult | None, dict[str, Any] | None]:
+    stored = context.review_state.pop(_DEFERRED_HEAD_KEY, None)
+    if stored is None:
+        return None, None
+    # why: a damaged checkpoint still names a deferred wait, so it waits without the carry-over annotation.
+    deferred = stored if isinstance(stored, dict) else {}
+    seams, start = seams or MergedHeadSeams(), datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    merged_head = str(deferred.get("head_sha") or "")
+    head = _execution_head(context, seams) or merged_head
+    context.log(f"Stage 5 waits once for CI on final head {head} (deferred merged head {merged_head}).")
+    annotation = {key: value for key, value in deferred.items() if key not in _GATE_RECORD_KEYS}
+    record = {**gate_merged_head_ci(context, context.target_worktree, head, seams), **annotation}
+    context.log(format_merged_head_ci(record))
+    stopped, settled = _decide(context, start, record, seams)
+    _correct_pushed_claim(context, stopped)
+    return stopped, settled
 
 
 def approval_stands(context: FlowContext, result: StageResult) -> bool:

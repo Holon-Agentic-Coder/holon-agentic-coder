@@ -668,6 +668,52 @@ def test_branch_status_detects_startup_failure_before_registration_wait(tmp_path
     assert fakes.sleeps == []
 
 
+def test_branch_status_detects_startup_failure_during_registration_poll(tmp_path: Path) -> None:
+    pushed_sha = "a" * 40
+    run_url = "https://github.com/o/r/actions/runs/9004"
+    startup_run = {
+        "id": 9004,
+        "name": "Build and Test",
+        "event": "pull_request",
+        "status": "completed",
+        "conclusion": "startup_failure",
+        "html_url": run_url,
+    }
+    responses: list[list[dict]] = [[], [], [startup_run], [startup_run]]
+    calls = 0
+
+    def cli(args: list[str], cwd: str) -> subprocess.CompletedProcess[str]:
+        nonlocal calls
+        endpoint = next((arg for arg in args if arg.startswith("repos/")), "")
+        if f"actions/runs?head_sha={pushed_sha}" in endpoint:
+            batch = responses[min(calls, len(responses) - 1)]
+            calls += 1
+            stdout = "".join(json.dumps(run) + "\n" for run in batch)
+            return subprocess.CompletedProcess(["gh", *args], 0, stdout, "")
+        return subprocess.CompletedProcess(["gh", *args], 1, "", "unexpected endpoint")
+
+    fakes = Fakes(_status([]))
+    seen_checks: list[dict] = []
+    github = FakeGitHub(checks=None, cli=cli)
+    seams = FinalHeadSeams(
+        policy=CiWaitPolicy(600.0, clock=lambda: fakes.now, sleep=fakes.sleep),
+        detail_lookup=lambda check: seen_checks.append(check) or None,
+        registration_timeout=180,
+        pushed_head=lambda: pushed_sha,
+        pr_head=lambda: pushed_sha,
+        github=github,
+    )
+
+    record = check_final_head_ci(_ctx(tmp_path), str(tmp_path), BRANCH, seams)
+
+    assert record["state"] == "failed"
+    assert record["failed_checks"] == ["Build and Test"]
+    assert seen_checks and seen_checks[0]["link"] == run_url
+    assert len(fakes.sleeps) == 1
+    assert fakes.now < 180
+    assert calls == 4
+
+
 @pytest.mark.parametrize(
     "workflow_runs",
     [

@@ -199,9 +199,7 @@ def _touch_untracked(repo: Path) -> str:
     [_touch_committed, _touch_staged, _touch_unstaged, _touch_untracked],
     ids=["committed", "staged", "unstaged", "untracked"],
 )
-def test_touched_failing_test_file_blocks_the_gate(
-    tmp_path: Path, monkeypatch, mutator: Callable[[Path], str]
-) -> None:
+def test_touched_failing_test_file_blocks_the_gate(tmp_path: Path, monkeypatch, mutator: Callable[[Path], str]) -> None:
     repo = _init_repo(tmp_path)
     test_id = mutator(repo)
     out = _pytest_output([(test_id, "AssertionError: same")])

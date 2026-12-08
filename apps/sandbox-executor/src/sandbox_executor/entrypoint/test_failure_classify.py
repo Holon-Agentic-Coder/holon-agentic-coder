@@ -187,7 +187,7 @@ def test_file_of(node_id: str) -> str | None:
     return normalised
 
 
-setattr(test_file_of, "__test__", False)
+test_file_of.__test__ = False  # type: ignore[attr-defined]
 
 
 def changed_paths_since_merge_base(workspace: str, target_ref: str) -> frozenset[str] | None:

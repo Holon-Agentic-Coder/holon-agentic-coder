@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import glob
 import os
+import posixpath
 import re
 import shutil
 import subprocess
@@ -12,7 +13,12 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 
 from sandbox_executor.entrypoint.review_failure_detail import with_short_summary
-from sandbox_executor.entrypoint.test_failure_record import IDENTITY_PREFIXES, failing_ids_from_output
+from sandbox_executor.entrypoint.test_failure_record import (
+    IDENTITY_PREFIXES,
+    excerpts_by_test,
+    failing_ids_from_output,
+    failure_signature,
+)
 from sandbox_executor.entrypoint.test_measurement import configured_timeout, run_in_process_group
 from sandbox_executor.entrypoint.uv_lock import frozen_env
 from sandbox_executor.git import run_git
@@ -167,6 +173,56 @@ def _merge_base(workspace: str, target_ref: str) -> str | None:
         if result.returncode == 0 and result.stdout.strip():
             return result.stdout.strip()
     return None
+
+
+def test_file_of(node_id: str) -> str | None:
+    if "::" not in node_id:
+        return None
+    raw = node_id.split("::", 1)[0].strip().replace("\\", "/")
+    if not raw or raw.startswith("/"):
+        return None
+    normalised = posixpath.normpath(raw)
+    if normalised in ("", ".", "..") or normalised.startswith("../") or normalised.startswith("/"):
+        return None
+    return normalised
+
+
+setattr(test_file_of, "__test__", False)
+
+
+def changed_paths_since_merge_base(workspace: str, target_ref: str) -> frozenset[str] | None:
+    commit = _merge_base(workspace, target_ref)
+    if commit is None:
+        return None
+    diff = run_git(["diff", "--name-only", "-z", "--no-renames", commit], cwd=workspace, check=False)
+    untracked = run_git(["ls-files", "--others", "--exclude-standard", "-z"], cwd=workspace, check=False)
+    if diff.returncode != 0 or untracked.returncode != 0:
+        return None
+    paths = (*diff.stdout.split("\0"), *untracked.stdout.split("\0"))
+    return frozenset(path for path in paths if path)
+
+
+def failing_files_untouched(failing_ids: tuple[str, ...], changed_paths: frozenset[str] | None) -> bool:
+    if not failing_ids or changed_paths is None:
+        return False
+    for test_id in failing_ids:
+        test_file = test_file_of(test_id)
+        if test_file is None or test_file in changed_paths:
+            return False
+    return True
+
+
+def signatures_match_base(failing_ids: tuple[str, ...], diagnosis: Diagnosis | None) -> bool:
+    if not failing_ids or diagnosis is None:
+        return False
+    same_env, base = diagnosis.same_env, diagnosis.base
+    if not same_env.ran or same_env.passed or not base.ran or base.passed:
+        return False
+    same_excerpts = excerpts_by_test(same_env.output, failing_ids)
+    base_excerpts = excerpts_by_test(base.output, failing_ids)
+    if any(not same_excerpts.get(test_id) or not base_excerpts.get(test_id) for test_id in failing_ids):
+        return False
+    return failure_signature(failing_ids, same_excerpts) == failure_signature(failing_ids, base_excerpts)
 
 
 def _extract_snapshot(workspace: str, commit: str, root: str) -> bool:

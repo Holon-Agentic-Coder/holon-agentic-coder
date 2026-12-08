@@ -458,7 +458,7 @@ lint-yaml:
 	echo "$(COLOR_BOLD)Validating YAML files with Prettier...$(COLOR_RESET)"; \
 	FILES=$$(find $(LINT_TARGET) -type d \( -name ".git" -o -name ".venv" -o -name "holon-coherence" \) -prune -o -type f \( -name "*.yml" -o -name "*.yaml" \) -print); \
 	if [ -n "$$FILES" ]; then \
-		echo "$$FILES" | xargs npx prettier --check >/dev/null || { echo "$(COLOR_RED)❌ YAML validation failed$(COLOR_RESET)"; exit 1; }; \
+		echo "$$FILES" | xargs python3 scripts/pinned_prettier.py --check >/dev/null || { echo "$(COLOR_RED)❌ YAML validation failed$(COLOR_RESET)"; exit 1; }; \
 	fi; \
 	echo "$(COLOR_GREEN)✅ All YAML files are valid.$(COLOR_RESET)"
 
@@ -477,9 +477,9 @@ lint-md:
 	@if [ -n "$(DRY_RUN)" ]; then exit 0; fi; \
 	echo "$(COLOR_BOLD)Checking markdown formatting with Prettier...$(COLOR_RESET)"; \
 	if [ "$(LINT_TARGET)" = "." ]; then \
-		npx prettier --check "**/*.md" || { echo "$(COLOR_RED)❌ Markdown formatting check failed$(COLOR_RESET)"; exit 1; }; \
+		python3 scripts/pinned_prettier.py --check "**/*.md" || { echo "$(COLOR_RED)❌ Markdown formatting check failed$(COLOR_RESET)"; exit 1; }; \
 	else \
-		npx prettier --check "$(LINT_TARGET)" || { echo "$(COLOR_RED)❌ Markdown formatting check failed$(COLOR_RESET)"; exit 1; }; \
+		python3 scripts/pinned_prettier.py --check "$(LINT_TARGET)" || { echo "$(COLOR_RED)❌ Markdown formatting check failed$(COLOR_RESET)"; exit 1; }; \
 	fi; \
 	echo "$(COLOR_GREEN)✅ Markdown formatting check passed.$(COLOR_RESET)"
 

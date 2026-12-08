@@ -13,7 +13,8 @@ This directory contains the CI/CD workflows for the `holon-agentic-coder` projec
   - Running static linting with `uv run ruff check .`.
   - Checking formatting with `uv run ruff format --check .`.
   - Installing Prettier (`prettier@3.10.2`) unconditionally in `Install Prettier` directly after `Set up Node.js` and
-    checking markdown formatting with Prettier (`npx prettier --check "**/*.md"`).
+    checking markdown formatting through `scripts/pinned_prettier.py` (run by `make lint-md` and
+    `uv run task lint-docs`), which executes only an installed Prettier matching that pin and never calls `npx`.
   - Validating repository cleanup via `uv run task clean`.
 - `test-unit.yml`: Runs on pushes to `main` and on pull requests into any base branch across both `ubuntu-latest` and
   `macos-latest`. It executes unit tests

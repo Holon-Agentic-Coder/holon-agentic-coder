@@ -2,9 +2,12 @@
 
 import subprocess
 from dataclasses import dataclass
+from pathlib import Path
+from types import SimpleNamespace
 
 from sandbox_executor.entrypoint import executor_test_run
 from sandbox_executor.entrypoint.executor_test_run import measure_executor_tests, measurement_fields
+from sandbox_executor.entrypoint.test_failure_classify import Diagnosis, FailureClass, RerunResult
 from sandbox_executor.entrypoint.test_failure_loop import LoopOutcome
 from sandbox_executor.entrypoint.test_measurement import run_test_task
 
@@ -146,3 +149,119 @@ def test_the_stage_clock_reads_the_stage_timer_and_reserves_one_run_and_one_fix(
     clock.longest_run, clock.longest_fix = 150.0, 200.0
 
     assert clock.remaining() == 250.0
+
+
+def _git(cwd: Path, *args: str) -> None:
+    subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True)
+
+
+def _init_repo(tmp_path: Path, *, target_branch: str = "main") -> Path:
+    repo = tmp_path / "repo"
+    (repo / "tests").mkdir(parents=True)
+    (repo / "tests" / "test_pre.py").write_text("def test_known(): assert False\n")
+    (repo / "app.py").write_text("X = 1\n")
+    _git(repo, "init", "-q", "-b", target_branch)
+    _git(repo, "config", "user.name", "Test")
+    _git(repo, "config", "user.email", "test@example.com")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-q", "-m", "base")
+    _git(repo, "checkout", "-q", "-b", "feature")
+    (repo / "app.py").write_text("X = 2\n")
+    _git(repo, "commit", "-q", "-am", "unrelated change")
+    return repo
+
+
+def _pytest_excerpt(test_id: str, error: str) -> str:
+    name = test_id.rsplit("::", 1)[-1]
+    return f"___ {name} ___\nE   {error}\nFAILED {test_id} - {error}\n1 failed, 3 passed in 0.1s"
+
+
+def _pre_existing_loop(
+    *,
+    test_id: str,
+    classification: str = FailureClass.PRE_EXISTING.value,
+    same_error: str = "AssertionError: boom",
+    base_error: str = "AssertionError: boom",
+    target_ref: str = "main",
+):
+    same = RerunResult(passed=False, failing_ids=(test_id,), exit_code=1, output=_pytest_excerpt(test_id, same_error))
+    base = RerunResult(passed=False, failing_ids=(test_id,), exit_code=1, output=_pytest_excerpt(test_id, base_error))
+    diagnosis = Diagnosis(FailureClass(classification), same_env=same, base=base)
+
+    class _Loop:
+        ports = SimpleNamespace(base_rerun=SimpleNamespace(target_ref=target_ref))
+
+        def run(self, measurement, output):
+            return LoopOutcome(
+                "blocked",
+                measurement,
+                classification=classification,
+                failing_ids=(test_id,),
+                diagnosis=diagnosis,
+            )
+
+    return lambda *_: _Loop()
+
+
+def test_pre_existing_marker_emitted_only_when_verified_and_counts_match(tmp_path: Path, monkeypatch) -> None:
+    repo = _init_repo(tmp_path)
+    test_id = "tests/test_pre.py::test_known"
+    _fake(monkeypatch, "1 failed, 3 passed in 1s", 1)
+
+    fields = measure_executor_tests(str(repo), _repo(), "success", failure_loop=_pre_existing_loop(test_id=test_id))
+
+    assert fields["test_pre_existing_failures"] == [test_id]
+    assert fields["test_failure_classification"] == "pre-existing"
+    assert fields["test_pass_rate"] == 0.75
+    assert fields["tests_failed"] == 1
+    assert fields["tests_errored"] == 0
+    assert fields["test_exit_code"] == 1
+
+
+def test_pre_existing_marker_empty_on_count_mismatch(tmp_path: Path, monkeypatch) -> None:
+    repo = _init_repo(tmp_path)
+    test_id = "tests/test_pre.py::test_known"
+    _fake(monkeypatch, "2 failed, 3 passed in 1s", 1)
+
+    fields = measure_executor_tests(str(repo), _repo(), "success", failure_loop=_pre_existing_loop(test_id=test_id))
+
+    assert fields["test_pre_existing_failures"] == []
+    assert fields["test_failure_classification"] == "pre-existing"
+
+
+def test_pre_existing_marker_empty_on_introduced_signature_mismatch_or_touched_file(tmp_path: Path, monkeypatch) -> None:
+    repo = _init_repo(tmp_path)
+    test_id = "tests/test_pre.py::test_known"
+    _fake(monkeypatch, "1 failed, 3 passed in 1s", 1)
+
+    introduced = measure_executor_tests(
+        str(repo),
+        _repo(),
+        "success",
+        failure_loop=_pre_existing_loop(test_id=test_id, classification=FailureClass.INTRODUCED.value),
+    )
+    assert introduced["test_pre_existing_failures"] == []
+
+    mismatch = measure_executor_tests(
+        str(repo),
+        _repo(),
+        "success",
+        failure_loop=_pre_existing_loop(test_id=test_id, base_error="ValueError: different"),
+    )
+    assert mismatch["test_pre_existing_failures"] == []
+
+    (repo / "tests" / "test_pre.py").write_text("def test_known(): assert 1 == 2\n")
+    touched = measure_executor_tests(str(repo), _repo(), "success", failure_loop=_pre_existing_loop(test_id=test_id))
+    assert touched["test_pre_existing_failures"] == []
+
+
+def test_pre_existing_marker_respects_custom_target_ref(tmp_path: Path, monkeypatch) -> None:
+    repo = _init_repo(tmp_path, target_branch="release")
+    test_id = "tests/test_pre.py::test_known"
+    _fake(monkeypatch, "1 failed, 3 passed in 1s", 1)
+
+    fields = measure_executor_tests(
+        str(repo), _repo(), "success", failure_loop=_pre_existing_loop(test_id=test_id, target_ref="release")
+    )
+
+    assert fields["test_pre_existing_failures"] == [test_id]

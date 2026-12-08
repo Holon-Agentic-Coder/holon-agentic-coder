@@ -13,6 +13,7 @@ from sandbox_executor.entrypoint.test_failure_classify import (
     diagnose,
     failing_files_untouched,
     identity_suspects,
+    pre_existing_untouched,
     scrubbed_environment,
     signatures_match_base,
     test_file_of,
@@ -262,3 +263,63 @@ def test_changed_paths_since_merge_base_and_untouched_check(tmp_path: Path) -> N
     assert not failing_files_untouched(("tests/test_c.py::test_gamma",), paths)
     assert not failing_files_untouched(("tests/test_new.py::test_new",), paths)
     assert not failing_files_untouched(("unparseable",), paths)
+
+
+def test_pre_existing_untouched_decision(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    (repo / "tests").mkdir(parents=True)
+    (repo / "tests" / "test_a.py").write_text("def test_alpha(): assert False\n")
+    (repo / "other.py").write_text("X = 1\n")
+    _git(repo, "init", "-q", "-b", "main")
+    _git(repo, "config", "user.name", "Test")
+    _git(repo, "config", "user.email", "test@example.com")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-q", "-m", "base")
+    _git(repo, "checkout", "-q", "-b", "feature")
+    (repo / "other.py").write_text("X = 2\n")
+    _git(repo, "commit", "-q", "-am", "unrelated change")
+
+    same = RerunResult(passed=False, failing_ids=IDS, exit_code=1, output=_rerun_output(IDS[0], "AssertionError: boom"))
+    base_match = RerunResult(
+        passed=False, failing_ids=IDS, exit_code=1, output=_rerun_output(IDS[0], "AssertionError: boom")
+    )
+    base_diff = RerunResult(
+        passed=False, failing_ids=IDS, exit_code=1, output=_rerun_output(IDS[0], "ValueError: different")
+    )
+    base_other = RerunResult(
+        passed=False,
+        failing_ids=("tests/test_b.py::test_other",),
+        exit_code=1,
+        output=_rerun_output("tests/test_b.py::test_other", "AssertionError: boom"),
+    )
+    matching = Diagnosis(FailureClass.PRE_EXISTING, same_env=same, base=base_match)
+
+    assert pre_existing_untouched(str(repo), "main", FailureClass.PRE_EXISTING.value, IDS, matching) is True
+    assert pre_existing_untouched(str(repo), "main", FailureClass.INTRODUCED.value, IDS, matching) is False
+    assert pre_existing_untouched(str(repo), "main", FailureClass.PRE_EXISTING.value, (), matching) is False
+    assert pre_existing_untouched(str(repo), "main", FailureClass.PRE_EXISTING.value, IDS, None) is False
+    assert (
+        pre_existing_untouched(
+            str(repo),
+            "main",
+            FailureClass.PRE_EXISTING.value,
+            IDS,
+            Diagnosis(FailureClass.PRE_EXISTING, same_env=same, base=base_other),
+        )
+        is False
+    )
+    assert (
+        pre_existing_untouched(
+            str(repo),
+            "main",
+            FailureClass.PRE_EXISTING.value,
+            IDS,
+            Diagnosis(FailureClass.PRE_EXISTING, same_env=same, base=base_diff),
+        )
+        is False
+    )
+    assert pre_existing_untouched(str(tmp_path), "main", FailureClass.PRE_EXISTING.value, IDS, matching) is False
+    assert pre_existing_untouched(str(repo), "missing-ref", FailureClass.PRE_EXISTING.value, IDS, matching) is False
+
+    (repo / "tests" / "test_a.py").write_text("def test_alpha(): assert 1 == 2\n")
+    assert pre_existing_untouched(str(repo), "main", FailureClass.PRE_EXISTING.value, IDS, matching) is False

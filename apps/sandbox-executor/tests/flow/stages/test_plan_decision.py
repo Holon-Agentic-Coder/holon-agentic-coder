@@ -205,6 +205,8 @@ class TestStage3ExecutesThePlanRowsDecision:
         "test_exit_code",
         "test_run_error",
         "test_source",
+        "test_failure_classification",
+        "test_pre_existing_failures",
     }
 
     def test_executor_disagreeing_with_the_plan_row_fails_without_children(self, stage_start):

@@ -11,7 +11,12 @@ from typing import Any
 
 from sandbox_executor.budgets import StageTimer, load_budgets
 from sandbox_executor.entrypoint.conflict_resolver import run_agent_turn
-from sandbox_executor.entrypoint.test_failure_classify import BaseSnapshot, ShortSummaryRunner, run_failing_ids
+from sandbox_executor.entrypoint.test_failure_classify import (
+    BaseSnapshot,
+    ShortSummaryRunner,
+    pre_existing_untouched,
+    run_failing_ids,
+)
 from sandbox_executor.entrypoint.test_failure_loop import (
     FixRequest,
     FixTurn,
@@ -28,6 +33,7 @@ from sandbox_executor.model_tiers import start_tier, tier_ladder
 
 TEST_SOURCE_STAGE_3 = "stage_3"
 _MAX_LOGGED_STRAY_PATHS = 5
+_MAX_PRE_EXISTING_FAILURES = 50
 
 FailureLoopFactory = Callable[[str, Any], "TestFailureLoop | None"]
 
@@ -122,30 +128,49 @@ def default_failure_loop(
     return TestFailureLoop(ports)
 
 
-def loop_fields(outcome: LoopOutcome) -> dict[str, Any]:
+def _pre_existing_failures(workspace: str, target_ref: str, outcome: LoopOutcome) -> list[str]:
+    failing_ids = outcome.failing_ids
+    if not pre_existing_untouched(workspace, target_ref, outcome.classification, failing_ids, outcome.diagnosis):
+        return []
+    failed, errored = outcome.measurement.failed, outcome.measurement.errored
+    if failed is None or errored is None or (failed + errored) != len(failing_ids):
+        return []
+    return list(failing_ids[:_MAX_PRE_EXISTING_FAILURES])
+
+
+def loop_fields(outcome: LoopOutcome, pre_existing: list[str] | None = None) -> dict[str, Any]:
     return {
         "test_failure_classification": outcome.classification,
         "test_failure_status": outcome.status,
         "test_failure_blocked_reason": outcome.blocked_reason,
         "test_failure_rows": [row.get("action_id") for row in outcome.rows],
         "test_fix_tier": outcome.final_tier,
+        "test_pre_existing_failures": list(pre_existing) if pre_existing else [],
     }
 
 
 def _run_failure_loop(
     workspace: str, repo: Any, first: tuple[TestMeasurement, str], factory: FailureLoopFactory
-) -> LoopOutcome | None:
+) -> tuple[LoopOutcome, list[str]] | None:
     if measurement_passed(first[0]):
         return None
+    outcome: LoopOutcome | None = None
+    marked: list[str] = []
     try:
         loop = factory(workspace, repo)
         outcome = loop.run(*first) if loop is not None else None
+        if outcome is not None:
+            ports = getattr(loop, "ports", None)
+            target_ref = getattr(getattr(ports, "base_rerun", None), "target_ref", None) or "main"
+            marked = _pre_existing_failures(workspace, target_ref, outcome)
     except Exception as exc:
-        print(f"Warning: the test failure loop could not run: {type(exc).__name__}: {exc}", file=sys.stderr)
+        step = "test failure loop could not run" if outcome is None else "pre-existing marker could not be computed"
+        print(f"Warning: the {step}: {type(exc).__name__}: {exc}", file=sys.stderr)
+    if outcome is None:
         return None
-    if outcome is not None and outcome.status in ("blocked", "exhausted"):
+    if outcome.status in ("blocked", "exhausted"):
         print(f"Test failure {outcome.status}: {outcome.evidence_text}", file=sys.stderr)
-    return outcome
+    return outcome, marked
 
 
 def measure_executor_tests(
@@ -166,7 +191,8 @@ def measure_executor_tests(
     stray = sorted(_changed_paths(repo) - before)
     first = (measurement, summary_runner.last_output or measurement.output_excerpt)
     factory = failure_loop or functools.partial(default_failure_loop, fixer=fixer, first_run_seconds=first_run_seconds)
-    outcome = _run_failure_loop(workspace, repo, first, factory)
+    loop_result = _run_failure_loop(workspace, repo, first, factory)
+    outcome, marked = loop_result if loop_result is not None else (None, [])
     measurement = outcome.measurement if outcome is not None else measurement
     if measurement.rate is None:
         print(f"Test measurement: not measured ({measurement.run_error}); exit code {measurement.exit_code}")
@@ -178,4 +204,5 @@ def measure_executor_tests(
     if stray:
         logged_paths = "; ".join(stray[:_MAX_LOGGED_STRAY_PATHS])
         print(f"Warning: the test run changed {len(stray)} path(s) in the worktree: {logged_paths}")
-    return {**measurement_fields(measurement), **(loop_fields(outcome) if outcome is not None else {})}
+    extra = loop_fields(outcome, marked) if outcome is not None else {}
+    return {**measurement_fields(measurement), **extra}

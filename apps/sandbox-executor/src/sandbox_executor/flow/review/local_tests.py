@@ -7,7 +7,12 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from sandbox_executor.entrypoint.test_failure_classify import BaseSnapshot, run_failing_ids
+from sandbox_executor.entrypoint.test_failure_classify import (
+    BaseSnapshot,
+    FailureClass,
+    pre_existing_untouched,
+    run_failing_ids,
+)
 from sandbox_executor.entrypoint.test_failure_loop import (
     LoopOutcome,
     LoopPorts,
@@ -46,6 +51,8 @@ from sandbox_executor.flow.review.head_test_evidence import (
 from sandbox_executor.git import run_git
 
 logger = logging.getLogger(__name__)
+
+_MAX_LOGGED_PRE_EXISTING_FAILURES = 5
 
 
 @dataclass(frozen=True)
@@ -99,6 +106,41 @@ def _default_review_failure_loop(repo_dir: str, context: FlowContext) -> TestFai
 _review_failure_loop: Callable[[str, FlowContext], TestFailureLoop | None] = _default_review_failure_loop
 
 
+def _is_count(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _stage_3_pre_existing_ids(stage_3: Mapping[str, Any]) -> list[str]:
+    ids = stage_3.get("test_pre_existing_failures")
+    failed, errored = stage_3.get("tests_failed"), stage_3.get("tests_errored")
+    if stage_3.get("test_failure_classification") != FailureClass.PRE_EXISTING.value:
+        return []
+    if not isinstance(ids, list) or not ids or not all(isinstance(test_id, str) and test_id for test_id in ids):
+        return []
+    if not _is_count(failed) or not _is_count(errored) or failed + errored != len(ids):
+        return []
+    return list(ids)
+
+
+def _head_pre_existing_ids(repo_dir: str, loop: TestFailureLoop, outcome: LoopOutcome) -> tuple[str, ...]:
+    base_rerun = getattr(getattr(loop, "ports", None), "base_rerun", None)
+    target_ref = getattr(base_rerun, "target_ref", None) or "main"
+    failing_ids = outcome.failing_ids
+    if not pre_existing_untouched(repo_dir, target_ref, outcome.classification, failing_ids, outcome.diagnosis):
+        return ()
+    failed, errored = outcome.measurement.failed, outcome.measurement.errored
+    if failed is None or errored is None or failed + errored != len(failing_ids):
+        return ()
+    return failing_ids
+
+
+def _pre_existing_detail(rate: float | None, ids: Sequence[str]) -> str:
+    named = ", ".join(ids[:_MAX_LOGGED_PRE_EXISTING_FAILURES])
+    unnamed = len(ids) - _MAX_LOGGED_PRE_EXISTING_FAILURES
+    more = f" (+{unnamed} more)" if unnamed > 0 else ""
+    return f"rate {rate}, failed=False; {len(ids)} failure(s) pre-existing on the base and not blocking: {named}{more}"
+
+
 class _ReviewLocalTests:
     def __init__(self, repo_dir: str, head_sha: str = "", *, failure_loop: FailureLoopFactory | None = None) -> None:
         self._repo_dir = repo_dir
@@ -106,6 +148,7 @@ class _ReviewLocalTests:
         self._cache: dict[str, _LocalTestOutcome] = {}
         self._failure_loop = failure_loop
         self.loop_outcomes: dict[str, LoopOutcome] = {}
+        self.pre_existing_failures: dict[str, tuple[str, ...]] = {}
 
     def _head(self) -> str:
         res = run_git(["rev-parse", "HEAD"], cwd=self._repo_dir, check=False)
@@ -117,19 +160,22 @@ class _ReviewLocalTests:
             measurement = run_measurement(self._repo_dir)
             if self._failure_loop is not None and _failed(measurement) and (loop := self._failure_loop()) is not None:
                 measurement = self._diagnosed(head, loop, measurement)
-            self._cache[head] = _LocalTestOutcome(measurement.rate, _failed(measurement), measurement)
+            failed = False if head in self.pre_existing_failures else _failed(measurement)
+            self._cache[head] = _LocalTestOutcome(measurement.rate, failed, measurement)
         return self._cache[head]
 
     def _diagnosed(self, head: str, loop: TestFailureLoop, measurement: TestMeasurement) -> TestMeasurement:
         try:
-            self.loop_outcomes[head] = loop.run(
+            outcome = self.loop_outcomes[head] = loop.run(
                 measurement, getattr(measurement, "full_output", "") or measurement.output_excerpt
             )
+            if pre_existing := _head_pre_existing_ids(self._repo_dir, loop, outcome):
+                self.pre_existing_failures[head] = pre_existing
         except Exception:
             # why: a broken diagnosis must not end the review; the failed measurement still feeds the CI finding.
             logger.exception("Stage 4 test failure loop failed for %s", head[:7])
             return measurement
-        return self.loop_outcomes[head].measurement
+        return outcome.measurement
 
 
 def _attach_test_failure(
@@ -171,7 +217,9 @@ class _ReviewTestGate:
         self._proxy_env = dict(proxy_env or {})
         self._stage_3 = (exec_result.payload if exec_result else None) or {}
         rate, exit_code = _test_evidence(exec_result)
-        self.stage_3_evidence = (rate, exit_code != 0 or (rate is not None and rate < 1.0))
+        self._stage_3_pre_existing = _stage_3_pre_existing_ids(self._stage_3)
+        stage_3_failed = not self._stage_3_pre_existing and (exit_code != 0 or (rate is not None and rate < 1.0))
+        self.stage_3_evidence = (rate, stage_3_failed)
         # why: without a tested commit, Stage 3 evidence applies to no head and the gate measures locally.
         self.stage_3_head = str(self._stage_3.get("head_sha") or "").strip()
 
@@ -196,7 +244,8 @@ class _ReviewTestGate:
             # why: the resolver pushed, so the checkout is no longer the head its evidence describes.
             return
         outcome = self._tester.measure()
-        if not outcome.failed and outcome.rate is not None and not outcome.measurement.run_error:
+        genuinely_passed = outcome.rate == 1.0 and outcome.measurement.exit_code == 0
+        if not outcome.failed and genuinely_passed and not outcome.measurement.run_error:
             self._resolver_heads.add(head_sha)
 
     def needs_ci_registration(self) -> bool:
@@ -211,8 +260,28 @@ class _ReviewTestGate:
             self._resolver_heads.add(new_head)
         if old_head in self._tester._cache:
             self._tester._cache[new_head] = self._tester._cache[old_head]
+        if old_head in self._tester.pre_existing_failures:
+            self._tester.pre_existing_failures[new_head] = self._tester.pre_existing_failures[old_head]
         if self.stage_3_head == old_head:
             self.stage_3_head = new_head
+
+    def _attach_stage_3_evidence(self, ci_status: dict[str, Any]) -> str:
+        rate, failed = self.stage_3_evidence
+        _attach_stage_3_counts(ci_status, self._stage_3)
+        if not self._stage_3_pre_existing:
+            return f"rate {rate}, failed={failed}"
+        ci_status["pre_existing_test_failures"] = list(self._stage_3_pre_existing)
+        return _pre_existing_detail(rate, self._stage_3_pre_existing)
+
+    def _attach_review_local_evidence(self, ci_status: dict[str, Any], head: str, outcome: _LocalTestOutcome) -> str:
+        _attach_local_counts(ci_status, outcome)
+        if pre_existing := self._tester.pre_existing_failures.get(head):
+            ci_status["pre_existing_test_failures"] = list(pre_existing)
+            return _pre_existing_detail(outcome.rate, pre_existing)
+        _attach_test_failure(
+            ci_status, self._tester.loop_outcomes.get(head), checkpoint_path=self._context.checkpoint_path
+        )
+        return outcome.measurement.run_error or f"rate {outcome.rate}, failed={outcome.failed}"
 
     def evidence(self, ci_status: dict[str, Any], dry_run: bool | None = None) -> tuple[float | None, bool]:
         if bool(dry_run or self._context.dry_run):
@@ -242,18 +311,11 @@ class _ReviewTestGate:
             rate, failed, detail = 1.0, False, "all_passed=True"
         elif source == TEST_SOURCE_STAGE_3:
             rate, failed = self.stage_3_evidence
-            detail = f"rate {rate}, failed={failed}"
-            _attach_stage_3_counts(ci_status, self._stage_3)
+            detail = self._attach_stage_3_evidence(ci_status)
         else:
             outcome = self._tester.measure()
             rate, failed = outcome.rate, outcome.failed
-            detail = outcome.measurement.run_error or f"rate {rate}, failed={failed}"
-            _attach_local_counts(ci_status, outcome)
-            _attach_test_failure(
-                ci_status,
-                self._tester.loop_outcomes.get(current_head),
-                checkpoint_path=self._context.checkpoint_path,
-            )
+            detail = self._attach_review_local_evidence(ci_status, current_head, outcome)
 
         ci_status["test_source"] = source
         ci_status["test_head_sha"] = current_head

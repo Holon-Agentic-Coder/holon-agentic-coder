@@ -73,6 +73,7 @@ class LoopOutcome:
     signature: str = ""
     blocked_on: str | None = None
     checkpoint_path: str | None = None
+    diagnosis: Diagnosis | None = None
 
     @property
     def parked(self) -> bool:
@@ -246,6 +247,7 @@ class TestFailureLoop:
             case.signature,
             _resolve_blocked_on(case, self.ports) if parked else None,
             self.ports.checkpoint_path if parked else None,
+            case.diagnosis,
         )
 
     def _unmeasured(self, measurement: TestMeasurement) -> LoopOutcome:

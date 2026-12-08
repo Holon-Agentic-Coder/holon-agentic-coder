@@ -1,0 +1,290 @@
+import subprocess
+from collections.abc import Callable
+from pathlib import Path
+
+import pytest
+from sandbox_executor.entrypoint import resolver_test_failure, review_loop
+from sandbox_executor.entrypoint.review_failure_detail import MAX_NAMED_FAILURES
+from sandbox_executor.entrypoint.test_failure_classify import FailureClass, RerunResult
+from sandbox_executor.entrypoint.test_failure_loop import LoopOutcome, LoopPorts, TestFailureLoop
+from sandbox_executor.entrypoint.test_failure_record import STAGE_4, TestFailureEvidence
+from sandbox_executor.entrypoint.test_measurement import measure_from_result
+
+PRE_EXISTING_ID = "tests/test_pre.py::test_known"
+NEW_ID = "tests/test_new.py::test_introduced"
+UNTRACKED_ID = "tests/test_untracked.py::test_fresh"
+
+
+def _git(cwd: Path, *args: str) -> None:
+    subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True)
+
+
+def _init_repo(tmp_path: Path, *, target_branch: str = "main") -> Path:
+    repo = tmp_path / "repo"
+    (repo / "tests").mkdir(parents=True)
+    (repo / "tests" / "test_pre.py").write_text("def test_known(): assert False\n")
+    (repo / "tests" / "test_new.py").write_text("def test_introduced(): assert True\n")
+    (repo / "app.py").write_text("VALUE = 1\n")
+    _git(repo, "init", "-q", "-b", target_branch)
+    _git(repo, "config", "user.name", "Resolver Test")
+    _git(repo, "config", "user.email", "resolver@example.com")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-q", "-m", "base")
+    _git(repo, "checkout", "-q", "-b", "feature")
+    (repo / "app.py").write_text("VALUE = 2\n")
+    _git(repo, "commit", "-q", "-am", "unrelated app change")
+    return repo
+
+
+def _pytest_output(failures: list[tuple[str, str]]) -> str:
+    sections: list[str] = []
+    summaries: list[str] = []
+    for test_id, error_line in failures:
+        test_name = test_id.rsplit("::", 1)[-1]
+        sections.append(f"___ {test_name} ___\nE   {error_line}")
+        summaries.append(f"FAILED {test_id} - {error_line}")
+    return "\n".join([*sections, *summaries, f"{len(failures)} failed, 2 passed in 0.1s"])
+
+
+def _failed_proc(output: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.CompletedProcess(["uv", "run", "task", "test"], 1, stdout=output, stderr="")
+
+
+def _install_test_output(monkeypatch, output: str) -> None:
+    def fake_run(args, cwd=None, env=None, check=True):
+        if args[0] == "uv" and args[-1] == "test":
+            return _failed_proc(output)
+        return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(review_loop, "run_cmd", fake_run)
+
+
+def _install_serial_rerun_spy(monkeypatch) -> list[tuple[str, tuple[str, ...]]]:
+    calls: list[tuple[str, tuple[str, ...]]] = []
+
+    def serial_rerun(repo_dir: str, ids: tuple[str, ...]) -> RerunResult:
+        calls.append((repo_dir, ids))
+        return RerunResult(passed=True)
+
+    monkeypatch.setattr(resolver_test_failure, "resolver_serial_rerun", serial_rerun)
+    return calls
+
+
+class _FakeBaseRerun:
+    def __init__(self, result: RerunResult, target_ref: str = "main") -> None:
+        self.result = result
+        self.target_ref = target_ref
+
+    def __call__(self, ids: tuple[str, ...]) -> RerunResult:
+        return self.result
+
+
+def _install_loop(
+    monkeypatch,
+    *,
+    same_env: RerunResult,
+    base: RerunResult,
+    target_ref: str = "main",
+    scrubbed: RerunResult | None = None,
+) -> list[TestFailureEvidence]:
+    recorded: list[TestFailureEvidence] = []
+    scrubbed_result = scrubbed or same_env
+
+    def record(evidence: TestFailureEvidence) -> dict[str, str]:
+        recorded.append(evidence)
+        return {"action_id": f"ACT-{len(recorded)}"}
+
+    def loop(_repo_dir: str) -> TestFailureLoop:
+        reruns = iter((same_env, scrubbed_result))
+
+        def rerun_ids(_ids: tuple[str, ...], _env) -> RerunResult:
+            return next(reruns, scrubbed_result)
+
+        return TestFailureLoop(
+            LoopPorts(
+                run_selection=lambda: (_ for _ in ()).throw(AssertionError("no full re-run expected")),
+                rerun_ids=rerun_ids,
+                base_rerun=_FakeBaseRerun(base, target_ref=target_ref),
+                record=record,
+                stage=STAGE_4,
+            )
+        )
+
+    monkeypatch.setattr(resolver_test_failure, "resolver_failure_loop", loop)
+    return recorded
+
+
+def test_pre_existing_only_failure_clears_the_gate(tmp_path: Path, monkeypatch) -> None:
+    repo = _init_repo(tmp_path)
+    same_out = _pytest_output([(PRE_EXISTING_ID, "AssertionError: boom at 0x1111 in /tmp/run1/f.py line 10")])
+    base_out = _pytest_output([(PRE_EXISTING_ID, "AssertionError: boom at 0x2222 in /tmp/run2/f.py line 42")])
+    same = RerunResult(passed=False, failing_ids=(PRE_EXISTING_ID,), exit_code=1, output=same_out)
+    base = RerunResult(passed=False, failing_ids=(PRE_EXISTING_ID,), exit_code=1, output=base_out)
+    recorded = _install_loop(monkeypatch, same_env=same, base=base)
+    serial_calls = _install_serial_rerun_spy(monkeypatch)
+    _install_test_output(monkeypatch, same_out)
+
+    verdict = resolver_test_failure.resolver_test_verdict(str(repo), _failed_proc(same_out))
+
+    assert verdict.cleared is True
+    assert "Test failure classification: pre-existing; ledger rows: ACT-1." in verdict.note
+    assert "not blocking" in verdict.note.lower()
+    assert PRE_EXISTING_ID in verdict.note
+    assert serial_calls == []
+    assert recorded[-1].classification == FailureClass.PRE_EXISTING.value
+
+    assert review_loop._verify_before_push(str(repo)) == (True, True, None)
+    assert serial_calls == []
+    assert recorded[-1].classification == FailureClass.PRE_EXISTING.value
+
+
+def test_introduced_failure_blocks_the_gate(tmp_path: Path, monkeypatch) -> None:
+    repo = _init_repo(tmp_path)
+    out = _pytest_output([(NEW_ID, "AssertionError: new regression")])
+    same = RerunResult(passed=False, failing_ids=(NEW_ID,), exit_code=1, output=out)
+    _install_loop(monkeypatch, same_env=same, base=RerunResult(passed=True))
+    _install_serial_rerun_spy(monkeypatch)
+    _install_test_output(monkeypatch, out)
+
+    verdict = resolver_test_failure.resolver_test_verdict(str(repo), _failed_proc(out))
+    assert verdict.cleared is False
+    assert "Test failure classification: introduced; ledger rows: ACT-1." in verdict.note
+
+    lint_ok, tests_ok, message = review_loop._verify_before_push(str(repo))
+    assert lint_ok is True and tests_ok is False and message is not None
+
+
+def test_mixed_pre_existing_and_new_failure_blocks_the_gate(tmp_path: Path, monkeypatch) -> None:
+    repo = _init_repo(tmp_path)
+    both_out = _pytest_output([(PRE_EXISTING_ID, "AssertionError: old"), (NEW_ID, "AssertionError: new")])
+    base_out = _pytest_output([(PRE_EXISTING_ID, "AssertionError: old")])
+    same = RerunResult(passed=False, failing_ids=(PRE_EXISTING_ID, NEW_ID), exit_code=1, output=both_out)
+    base = RerunResult(passed=False, failing_ids=(PRE_EXISTING_ID,), exit_code=1, output=base_out)
+    _install_loop(monkeypatch, same_env=same, base=base)
+    _install_serial_rerun_spy(monkeypatch)
+    _install_test_output(monkeypatch, both_out)
+
+    verdict = resolver_test_failure.resolver_test_verdict(str(repo), _failed_proc(both_out))
+    assert verdict.cleared is False
+    assert "Test failure classification: introduced" in verdict.note
+
+    lint_ok, tests_ok, message = review_loop._verify_before_push(str(repo))
+    assert lint_ok is True and tests_ok is False and message is not None
+
+
+def _touch_committed(repo: Path) -> str:
+    (repo / "tests" / "test_pre.py").write_text("def test_known(): assert 1 == 2\n")
+    _git(repo, "commit", "-q", "-am", "touch pre-existing test")
+    return PRE_EXISTING_ID
+
+
+def _touch_staged(repo: Path) -> str:
+    (repo / "tests" / "test_pre.py").write_text("def test_known(): assert 1 == 3\n")
+    _git(repo, "add", "tests/test_pre.py")
+    return PRE_EXISTING_ID
+
+
+def _touch_unstaged(repo: Path) -> str:
+    (repo / "tests" / "test_pre.py").write_text("def test_known(): assert 1 == 4\n")
+    return PRE_EXISTING_ID
+
+
+def _touch_untracked(repo: Path) -> str:
+    (repo / "tests" / "test_untracked.py").write_text("def test_fresh(): assert False\n")
+    return UNTRACKED_ID
+
+
+@pytest.mark.parametrize(
+    "mutator",
+    [_touch_committed, _touch_staged, _touch_unstaged, _touch_untracked],
+    ids=["committed", "staged", "unstaged", "untracked"],
+)
+def test_touched_failing_test_file_blocks_the_gate(tmp_path: Path, monkeypatch, mutator: Callable[[Path], str]) -> None:
+    repo = _init_repo(tmp_path)
+    test_id = mutator(repo)
+    out = _pytest_output([(test_id, "AssertionError: same")])
+    rerun = RerunResult(passed=False, failing_ids=(test_id,), exit_code=1, output=out)
+    _install_loop(monkeypatch, same_env=rerun, base=rerun)
+    serial_calls = _install_serial_rerun_spy(monkeypatch)
+    _install_test_output(monkeypatch, out)
+
+    verdict = resolver_test_failure.resolver_test_verdict(str(repo), _failed_proc(out))
+    assert verdict.cleared is False
+    assert serial_calls == []
+
+    lint_ok, tests_ok, message = review_loop._verify_before_push(str(repo))
+    assert lint_ok is True and tests_ok is False and message is not None
+
+
+def test_signature_mismatch_with_base_fails_closed(tmp_path: Path, monkeypatch) -> None:
+    repo = _init_repo(tmp_path)
+    same_out = _pytest_output([(PRE_EXISTING_ID, "ValueError: new failure mode")])
+    base_out = _pytest_output([(PRE_EXISTING_ID, "AssertionError: old failure mode")])
+    same = RerunResult(passed=False, failing_ids=(PRE_EXISTING_ID,), exit_code=1, output=same_out)
+    base = RerunResult(passed=False, failing_ids=(PRE_EXISTING_ID,), exit_code=1, output=base_out)
+    _install_loop(monkeypatch, same_env=same, base=base)
+    _install_serial_rerun_spy(monkeypatch)
+
+    verdict = resolver_test_failure.resolver_test_verdict(str(repo), _failed_proc(same_out))
+    assert verdict.cleared is False
+
+
+def test_missing_diagnosis_or_empty_rerun_output_fails_closed(tmp_path: Path, monkeypatch) -> None:
+    repo = _init_repo(tmp_path)
+    out = _pytest_output([(PRE_EXISTING_ID, "AssertionError: boom")])
+    empty = RerunResult(passed=False, failing_ids=(PRE_EXISTING_ID,), exit_code=1, output="")
+    _install_loop(monkeypatch, same_env=empty, base=empty)
+    _install_serial_rerun_spy(monkeypatch)
+
+    assert resolver_test_failure.resolver_test_verdict(str(repo), _failed_proc(out)).cleared is False
+
+    outcome_without_diagnosis = LoopOutcome(
+        status="blocked",
+        measurement=measure_from_result(_failed_proc(out)),
+        classification=FailureClass.PRE_EXISTING.value,
+        failing_ids=(PRE_EXISTING_ID,),
+        diagnosis=None,
+    )
+    verdict = resolver_test_failure._loop_verdict(str(repo), outcome_without_diagnosis, None, (PRE_EXISTING_ID,))
+    assert verdict.cleared is False
+
+
+def test_unverifiable_changed_paths_fail_closed(tmp_path: Path, monkeypatch) -> None:
+    out = _pytest_output([(PRE_EXISTING_ID, "AssertionError: boom")])
+    rerun = RerunResult(passed=False, failing_ids=(PRE_EXISTING_ID,), exit_code=1, output=out)
+    _install_serial_rerun_spy(monkeypatch)
+
+    _install_loop(monkeypatch, same_env=rerun, base=rerun)
+    assert resolver_test_failure.resolver_test_verdict(str(tmp_path), _failed_proc(out)).cleared is False
+
+    repo = _init_repo(tmp_path)
+    _install_loop(monkeypatch, same_env=rerun, base=rerun, target_ref="nonexistent-branch")
+    assert resolver_test_failure.resolver_test_verdict(str(repo), _failed_proc(out)).cleared is False
+
+
+def test_custom_target_ref_is_used_for_merge_base(tmp_path: Path, monkeypatch) -> None:
+    repo = _init_repo(tmp_path, target_branch="release")
+    out = _pytest_output([(PRE_EXISTING_ID, "AssertionError: boom")])
+    rerun = RerunResult(passed=False, failing_ids=(PRE_EXISTING_ID,), exit_code=1, output=out)
+    _install_loop(monkeypatch, same_env=rerun, base=rerun, target_ref="release")
+    _install_serial_rerun_spy(monkeypatch)
+
+    verdict = resolver_test_failure.resolver_test_verdict(str(repo), _failed_proc(out))
+    assert verdict.cleared is True
+
+
+def test_cleared_note_caps_named_failures_at_max(tmp_path: Path, monkeypatch) -> None:
+    repo = _init_repo(tmp_path)
+    ids = tuple(f"tests/test_pre.py::test_known_{index:02d}" for index in range(MAX_NAMED_FAILURES + 2))
+    out = _pytest_output([(test_id, f"AssertionError: fail {index}") for index, test_id in enumerate(ids)])
+    rerun = RerunResult(passed=False, failing_ids=ids, exit_code=1, output=out)
+    _install_loop(monkeypatch, same_env=rerun, base=rerun)
+    _install_serial_rerun_spy(monkeypatch)
+
+    verdict = resolver_test_failure.resolver_test_verdict(str(repo), _failed_proc(out))
+
+    assert verdict.cleared is True
+    for test_id in ids[:MAX_NAMED_FAILURES]:
+        assert test_id in verdict.note
+    for test_id in ids[MAX_NAMED_FAILURES:]:
+        assert test_id not in verdict.note

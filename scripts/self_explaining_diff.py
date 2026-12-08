@@ -114,10 +114,12 @@ def hunk_line_numbers(
     for line in diff_text.splitlines():
         if line.startswith("diff --git "):
             current_path, in_file_header = None, True
-        elif in_file_header and line.startswith(file_header_prefix):
+            continue
+        if in_file_header and line.startswith(file_header_prefix):
             current_path = line.removeprefix(file_header_prefix)
             lines_by_path.setdefault(current_path, set())
-        elif line.startswith("@@"):
+            continue
+        if line.startswith("@@"):
             in_file_header = False
             if current_path is not None:
                 lines_by_path[current_path].update(hunk_line_range(line, header_pattern))

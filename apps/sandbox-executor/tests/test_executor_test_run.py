@@ -229,7 +229,9 @@ def test_pre_existing_marker_empty_on_count_mismatch(tmp_path: Path, monkeypatch
     assert fields["test_failure_classification"] == "pre-existing"
 
 
-def test_pre_existing_marker_empty_on_introduced_signature_mismatch_or_touched_file(tmp_path: Path, monkeypatch) -> None:
+def test_pre_existing_marker_empty_when_introduced_or_signature_differs_or_file_touched(
+    tmp_path: Path, monkeypatch
+) -> None:
     repo = _init_repo(tmp_path)
     test_id = "tests/test_pre.py::test_known"
     _fake(monkeypatch, "1 failed, 3 passed in 1s", 1)
@@ -265,3 +267,38 @@ def test_pre_existing_marker_respects_custom_target_ref(tmp_path: Path, monkeypa
     )
 
     assert fields["test_pre_existing_failures"] == [test_id]
+
+
+def test_pre_existing_marker_fails_closed_when_the_loop_target_ref_has_no_merge_base(
+    tmp_path: Path, monkeypatch
+) -> None:
+    repo = _init_repo(tmp_path, target_branch="release")
+    test_id = "tests/test_pre.py::test_known"
+    _fake(monkeypatch, "1 failed, 3 passed in 1s", 1)
+
+    fields = measure_executor_tests(
+        str(repo), _repo(), "success", failure_loop=_pre_existing_loop(test_id=test_id, target_ref="main")
+    )
+
+    assert fields["test_pre_existing_failures"] == []
+    assert fields["test_failure_classification"] == "pre-existing"
+
+
+def test_pre_existing_marker_is_capped_at_fifty_ids(tmp_path: Path) -> None:
+    from sandbox_executor.entrypoint.test_measurement import TestMeasurement
+
+    repo = _init_repo(tmp_path)
+    test_ids = tuple(f"tests/test_pre.py::test_known_{number:02d}" for number in range(51))
+    output = "\n".join(f"FAILED {test_id} - AssertionError: boom" for test_id in test_ids)
+    rerun = RerunResult(passed=False, failing_ids=test_ids, exit_code=1, output=output)
+    outcome = LoopOutcome(
+        "blocked",
+        TestMeasurement(0.0, 0, 50, 1, 1, "", ""),
+        classification=FailureClass.PRE_EXISTING.value,
+        failing_ids=test_ids,
+        diagnosis=Diagnosis(FailureClass.PRE_EXISTING, same_env=rerun, base=rerun),
+    )
+
+    marked = executor_test_run._pre_existing_failures(str(repo), "main", outcome)
+
+    assert marked == list(test_ids[:50])

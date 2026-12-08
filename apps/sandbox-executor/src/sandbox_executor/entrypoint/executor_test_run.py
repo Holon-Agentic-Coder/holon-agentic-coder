@@ -129,12 +129,13 @@ def default_failure_loop(
 
 
 def _pre_existing_failures(workspace: str, target_ref: str, outcome: LoopOutcome) -> list[str]:
-    if not pre_existing_untouched(workspace, target_ref, outcome.classification, outcome.failing_ids, outcome.diagnosis):
+    failing_ids = outcome.failing_ids
+    if not pre_existing_untouched(workspace, target_ref, outcome.classification, failing_ids, outcome.diagnosis):
         return []
     failed, errored = outcome.measurement.failed, outcome.measurement.errored
-    if failed is None or errored is None or (failed + errored) != len(outcome.failing_ids):
+    if failed is None or errored is None or (failed + errored) != len(failing_ids):
         return []
-    return list(outcome.failing_ids[:_MAX_PRE_EXISTING_FAILURES])
+    return list(failing_ids[:_MAX_PRE_EXISTING_FAILURES])
 
 
 def loop_fields(outcome: LoopOutcome, pre_existing: list[str] | None = None) -> dict[str, Any]:

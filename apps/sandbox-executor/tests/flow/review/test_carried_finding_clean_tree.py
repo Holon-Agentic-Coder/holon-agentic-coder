@@ -665,7 +665,7 @@ def test_clean_tree_carried_applied_reaches_approved_exit_when_ci_is_green(
 
 
 @pytest.mark.parametrize("ci_status", [RED_CI, local_tests_ci_status()])
-def test_clean_tree_carried_applied_blocks_approval_when_ci_not_green(
+def test_clean_tree_carried_applied_settles_when_ci_turns_green_in_loop(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ci_status: dict
 ):
     monkeypatch.delenv("HOLON_IN_SANDBOX", raising=False)
@@ -677,11 +677,8 @@ def test_clean_tree_carried_applied_blocks_approval_when_ci_not_green(
 
     res = _run_with_seams(ctx, monkeypatch, head_sha=HEAD_B, ci_statuses=[ci_status, GREEN_CI])
 
-    assert res["consensus"]["approved"] is False
-    assert any(
-        b.endswith("without a resolver outcome (applied with a commit or rejected with a reason): R1-F1")
-        for b in res["consensus_blockers"]
-    )
+    assert res["consensus"]["approved"] is True
+    assert any("Settled 1 carried finding(s) answered applied without a new diff" in line for line in ctx.logs)
     assert not any("Marked 1 clean-tree carried finding(s) disposed" in line for line in ctx.logs)
 
 

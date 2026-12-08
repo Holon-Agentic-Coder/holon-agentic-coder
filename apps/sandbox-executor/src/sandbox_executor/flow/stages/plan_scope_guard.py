@@ -15,6 +15,7 @@ from sandbox_executor.touch_set import (
     parse_touch_set_section,
 )
 
+_PLAN_SCOPE_MISMATCH = "plan_intent_scope_mismatch"
 PLAN_SCOPE_VIOLATION = "plan_touch_set_out_of_scope"
 PLAN_TOUCH_SET_MALFORMED = "plan_touch_set_malformed"
 PLAN_TOUCH_SET_MISSING = "plan_touch_set_missing"
@@ -85,6 +86,10 @@ def _coerce_raw_items(value: Any) -> list[Any]:
     if isinstance(value, list | tuple):
         return list(value)
     return [value]
+
+
+def _normalised_scope_paths(raw_scope: Any) -> frozenset[str]:
+    return frozenset(entry.path for entry in _normalised_entries(_coerce_raw_items(raw_scope)))
 
 
 def _fenced_line_indices(lines: list[str]) -> set[int]:

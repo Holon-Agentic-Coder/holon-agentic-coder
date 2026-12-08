@@ -455,6 +455,9 @@ def test_check_prerequisites_warns_without_failing_when_npx_is_missing(
 
     assert result.returncode == 0, "missing npx was treated as fatal"
     assert "Missing: npx not found" in result.stdout
+    assert "through scripts/pinned_prettier.py, which prints the install command" in result.stdout
+    assert "Node/npm is needed only to install it." in result.stdout
+    assert "npx is required" not in result.stdout
     assert "optional/advisory check(s) raised warnings" in result.stdout
 
 
@@ -608,6 +611,7 @@ def test_check_prerequisites_warns_when_the_advisory_npx_probe_exits_nonzero(
 
     assert result.returncode == 0, "an advisory probe failure must not fail the run"
     assert "Unusable: npx is on PATH but 'npx --version' failed (exit 4)" in result.stdout
+    assert "Node/npm is needed only to install the Prettier that scripts/pinned_prettier.py runs" in result.stdout
 
 
 # why: the Root CA step needs -addext, so classification reads the version line's first token rather

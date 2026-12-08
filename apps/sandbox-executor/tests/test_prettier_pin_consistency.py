@@ -88,7 +88,8 @@ def assert_prettier_pins_consistent(repo_root: Path) -> str:
 _STUB_MAKEFILE = (
     "check-prerequisites:\n"
     '\t@printf "%-32s " "Checking npx (Prettier)..."; \\\n'
-    "\techo \"npx is required for 'uv run task lint-docs' and 'uv run task format-docs' (Prettier).\"\n"
+    '\techo "Missing: npx not found"; \\\n'
+    '\techo "Node/npm is needed only to install the Prettier that scripts/pinned_prettier.py runs."\n'
     "\n"
     "lint-yaml:\n"
     '\t@echo "Validating YAML files with Prettier..."; \\\n'

@@ -174,6 +174,27 @@ def test_missing_npx_warns_once_naming_the_notes(
     assert prettier.calls == []
 
 
+def test_resolver_losing_prettier_before_the_run_warns_once_and_starts_no_process(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    notes = write_notes(tmp_path)
+    resolutions: list[tuple[str, ...] | None] = [("/opt/prettier/bin/prettier",), None]
+    started: list[object] = []
+    monkeypatch.setattr(execution_notes_format, "resolve_prettier_command", lambda _repo_dir: resolutions.pop(0))
+    monkeypatch.setattr(execution_notes_format, "format_plan_artifact", unchanged_fences)
+    monkeypatch.setattr(execution_notes_format.subprocess, "run", lambda *args, **_kwargs: started.append(args))
+    with caplog.at_level(logging.WARNING):
+        assert not format_execution_notes(OWN_NOTES, str(tmp_path))
+    warnings = [record.message for record in caplog.records if record.levelno == logging.WARNING]
+    assert warnings == [
+        f"Warning: Prettier formatting skipped for {OWN_NOTES}: "
+        "Prettier could not run: no prettier binary found and npx is not on PATH"
+    ]
+    assert resolutions == []
+    assert started == []
+    assert notes.read_text(encoding="utf-8") == MISALIGNED_NOTES
+
+
 def test_failing_write_warns_once_and_skips_the_check(
     tmp_path: Path, prettier: RepositoryPrettierStandIn, caplog: pytest.LogCaptureFixture
 ) -> None:

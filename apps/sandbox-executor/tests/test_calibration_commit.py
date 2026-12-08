@@ -4,11 +4,9 @@ import copy
 import hashlib
 import json
 import os
-import re
 import shutil
 import subprocess
 import sys
-import tomllib
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -628,15 +626,6 @@ class TestFormatCalibrationReport:
         assert calls[0][0][0] == [*CI_MATCHING_PRETTIER, "--check", _REPORT_REL]
         assert calls[0][1]["cwd"] == str(tmp_path)
         assert calls[0][1]["timeout"] > 0
-
-    def test_invocation_matches_lint_docs_task_and_ci_lint_md(self):
-        repo_root = Path(__file__).resolve().parents[3]
-        tasks = tomllib.loads((repo_root / "pyproject.toml").read_text(encoding="utf-8"))["tool"]["taskipy"]["tasks"]
-        assert tasks["lint-docs"].startswith("python scripts/pinned_prettier.py --check ")
-        assert tasks["format-docs"].startswith("python scripts/pinned_prettier.py --write ")
-        makefile = (repo_root / "Makefile").read_text(encoding="utf-8")
-        prettier_checks = re.findall(r'(\S+ \S+) --check (?:"\*\*/\*\.md"|"\$\(LINT_TARGET\)"|>/dev/null)', makefile)
-        assert prettier_checks == ["python3 scripts/pinned_prettier.py"] * 3
 
     @pytest.mark.parametrize(
         ("fake", "which", "reason"),

@@ -713,6 +713,12 @@
     "serialize_open",
     "undisposed"
   ],
+  "sandbox_executor.flow.review.carried_settlement": [
+    "await_green_ci",
+    "ci_status_is_green",
+    "forget_awaiting_green_ci",
+    "settle_on_green_ci"
+  ],
   "sandbox_executor.flow.review.ci_evidence": [
     "apply_local_test_evidence"
   ],

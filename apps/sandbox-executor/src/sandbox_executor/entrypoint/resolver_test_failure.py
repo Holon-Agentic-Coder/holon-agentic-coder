@@ -9,7 +9,15 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 from sandbox_executor.entrypoint.review_failure_detail import MAX_NAMED_FAILURES, failed_test_ids
-from sandbox_executor.entrypoint.test_failure_classify import BaseSnapshot, FailureClass, RerunResult, run_failing_ids
+from sandbox_executor.entrypoint.test_failure_classify import (
+    BaseSnapshot,
+    FailureClass,
+    RerunResult,
+    changed_paths_since_merge_base,
+    failing_files_untouched,
+    run_failing_ids,
+    signatures_match_base,
+)
 from sandbox_executor.entrypoint.test_failure_loop import LoopOutcome, LoopPorts, TestFailureLoop, measure_selection
 from sandbox_executor.entrypoint.test_failure_record import LEDGER_RELPATH, STAGE_4, record_test_failure
 from sandbox_executor.entrypoint.test_measurement import measure_from_result
@@ -90,11 +98,27 @@ def _crash_only_rerun(repo_dir: str, failed: tuple[str, ...], output: str) -> Re
     return _bounded_rerun(repo_dir, failed)
 
 
-def _diagnosis_outcome(repo_dir: str, result: subprocess.CompletedProcess[str], output: str) -> LoopOutcome | None:
+def _diagnosis_outcome(
+    repo_dir: str, result: subprocess.CompletedProcess[str], output: str
+) -> tuple[LoopOutcome, str] | None:
     loop = resolver_failure_loop(repo_dir)
     if loop is None:
         return None
-    return loop.run(measure_from_result(result), output)
+    target_ref = getattr(loop.ports.base_rerun, "target_ref", None) or "main"
+    return loop.run(measure_from_result(result), output), target_ref
+
+
+def _pre_existing_cleared(repo_dir: str, outcome: LoopOutcome, target_ref: str) -> bool:
+    if (
+        outcome.classification != FailureClass.PRE_EXISTING
+        or not outcome.failing_ids
+        or outcome.diagnosis is None
+        or not set(outcome.failing_ids) <= set(outcome.diagnosis.base.failing_ids)
+    ):
+        return False
+    if not signatures_match_base(outcome.failing_ids, outcome.diagnosis):
+        return False
+    return failing_files_untouched(outcome.failing_ids, changed_paths_since_merge_base(repo_dir, target_ref))
 
 
 def _classification_note(outcome: LoopOutcome) -> str:
@@ -113,11 +137,22 @@ def _failed_again_note(rerun: RerunResult | None, rerun_ids: tuple[str, ...]) ->
 
 
 def _loop_verdict(
-    repo_dir: str, outcome: LoopOutcome, spent: RerunResult | None, spent_ids: tuple[str, ...]
+    repo_dir: str,
+    outcome: LoopOutcome,
+    spent: RerunResult | None,
+    spent_ids: tuple[str, ...],
+    target_ref: str = "main",
 ) -> ResolverTestVerdict:
     note = _classification_note(outcome)
     if outcome.status == "flaky_passed":
         return ResolverTestVerdict(True, f"{note} Cleared after a passing re-run.")
+    if _pre_existing_cleared(repo_dir, outcome, target_ref):
+        named = ", ".join(outcome.failing_ids[:MAX_NAMED_FAILURES])
+        return ResolverTestVerdict(
+            True,
+            f"{note} Not blocking because the failure is pre-existing on the base with the same signature and"
+            f" untouched by this change: {named}.",
+        )
     rerun, rerun_ids = spent, spent_ids
     if outcome.classification == FailureClass.FLAKY and spent is None:
         rerun, rerun_ids = _bounded_rerun(repo_dir, outcome.failing_ids), outcome.failing_ids
@@ -136,10 +171,11 @@ def _verdict(repo_dir: str, result: subprocess.CompletedProcess[str]) -> Resolve
         return ResolverTestVerdict(
             True, f"Serial rerun passed for xdist worker crashes: {', '.join(failed[:MAX_NAMED_FAILURES])}."
         )
-    outcome = _diagnosis_outcome(repo_dir, result, output)
-    if outcome is None:
+    diagnosed = _diagnosis_outcome(repo_dir, result, output)
+    if diagnosed is None:
         return ResolverTestVerdict(False, _failed_again_note(crash_rerun, failed))
-    return _loop_verdict(repo_dir, outcome, crash_rerun, failed)
+    outcome, target_ref = diagnosed
+    return _loop_verdict(repo_dir, outcome, crash_rerun, failed, target_ref)
 
 
 def resolver_test_verdict(repo_dir: str, result: subprocess.CompletedProcess[str]) -> ResolverTestVerdict:

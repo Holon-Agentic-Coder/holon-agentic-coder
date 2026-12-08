@@ -4,6 +4,7 @@ import json
 import logging
 import os
 import re
+import shlex
 import shutil
 import subprocess
 from pathlib import Path
@@ -13,9 +14,6 @@ from sandbox_executor.redaction import redact_agent_secrets
 
 logger = logging.getLogger(__name__)
 
-# why: mirrors lint-docs and lint-md (bare npx prettier); --yes only suppresses the install prompt. Pinned
-# why: repositories resolve their matching local, cached, or PATH install offline before falling back to npx.
-LINT_DOCS_PRETTIER: tuple[str, ...] = ("npx", "--yes", "prettier")
 # why: target repositories without a Prettier pin keep @latest so they do not silently run a global install
 # why: whose version drifts from their unpinned CI.
 CI_MATCHING_PRETTIER: tuple[str, ...] = ("npx", "--yes", "prettier@latest")
@@ -210,29 +208,39 @@ def _path_prettier_matches(pinned_version: str | None) -> Path | None:
 
 # why: pinned repositories accept a PATH prettier whose owning package.json matches the pin offline; unpinned
 # why: repositories keep ignoring PATH prettier because an arbitrary global version can drift from unpinned CI.
-def _resolve_prettier_cmd(target_worktree: str) -> tuple[str, ...] | None:
+def resolve_installed_prettier(target_worktree: str) -> Path | None:
     pinned = detect_pinned_prettier_version(target_worktree)
-    local_bin = _local_prettier_matches(target_worktree, pinned)
-    if local_bin is not None:
-        return (str(local_bin),)
-    cached_prettier = _newest_cached_npx_prettier(pinned)
-    if cached_prettier is not None:
-        return (str(cached_prettier),)
-    path_prettier = _path_prettier_matches(pinned)
-    if path_prettier is not None:
-        return (str(path_prettier),)
+    return (
+        _local_prettier_matches(target_worktree, pinned)
+        or _newest_cached_npx_prettier(pinned)
+        or _path_prettier_matches(pinned)
+    )
+
+
+def _resolve_prettier_cmd(target_worktree: str) -> tuple[str, ...] | None:
+    installed = resolve_installed_prettier(target_worktree)
+    if installed is not None:
+        return (str(installed),)
     if shutil.which("npx") is not None:
-        return prettier_npx_command(pinned)
+        return prettier_npx_command(detect_pinned_prettier_version(target_worktree))
     return None
 
 
 resolve_prettier_command = _resolve_prettier_cmd
 
 
-def _run_prettier(mode: str, report_rel: str, target_worktree: str) -> subprocess.CompletedProcess[str]:
-    cmd = _resolve_prettier_cmd(target_worktree) or prettier_npx_command(
+def _resolved_or_npx_prettier_cmd(target_worktree: str) -> tuple[str, ...]:
+    return _resolve_prettier_cmd(target_worktree) or prettier_npx_command(
         detect_pinned_prettier_version(target_worktree)
     )
+
+
+def prettier_reproduce_command(target_worktree: str) -> str:
+    return shlex.join(_resolved_or_npx_prettier_cmd(target_worktree))
+
+
+def _run_prettier(mode: str, report_rel: str, target_worktree: str) -> subprocess.CompletedProcess[str]:
+    cmd = _resolved_or_npx_prettier_cmd(target_worktree)
     return subprocess.run(
         [*cmd, mode, report_rel],
         cwd=target_worktree,
@@ -277,8 +285,7 @@ def format_calibration_report(report_rel: str, target_worktree: str) -> None:
         logger.info("Calibration report %s passes the repository Prettier check", report_rel)
         return
     detail = redact_agent_secrets(reason)
-    pinned = detect_pinned_prettier_version(target_worktree)
-    repro_cmd = f"npx --yes prettier@{pinned}" if pinned else "npx prettier"
+    repro_cmd = prettier_reproduce_command(target_worktree)
     raise CalibrationFormatError(
         f"Calibration report {report_rel} failed the repository Prettier check ({detail}); "
         f"reproduce with: {repro_cmd} --check {report_rel}"

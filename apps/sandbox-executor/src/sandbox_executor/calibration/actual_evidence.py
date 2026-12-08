@@ -32,12 +32,15 @@ class ExecutionEvidence:
     duration_seconds: float | None
     tokens: int | None
     tool_call_failures: int | None
+    tool_call_count: int | None
 
 
 _DIRECT_TOKEN_KEYS = ("input_tokens", "output_tokens")
 _USAGE_TOKEN_KEYS = (*_DIRECT_TOKEN_KEYS, "cache_read_input_tokens", "cache_creation_input_tokens")
 # why: Stage 3 summary rows record elapsed_seconds, while duration survives only on rows written before that
 _DURATION_KEYS = ("elapsed_seconds", "duration")
+# why: Stage 3 summary rows record tool_call_failure_count, while tool_call_failures is retained only as a legacy key
+_TOOL_CALL_FAILURE_KEYS = ("tool_call_failure_count", "tool_call_failures")
 
 
 def _non_negative_number(value: Any) -> float | None:
@@ -79,6 +82,11 @@ def _row_duration_seconds(row: dict[str, Any]) -> float | None:
     return next((seconds for seconds in recorded if seconds is not None), None)
 
 
+def _row_tool_call_failures(row: dict[str, Any]) -> int | None:
+    recorded = (_non_negative_count(row.get(key)) for key in _TOOL_CALL_FAILURE_KEYS)
+    return next((failures for failures in recorded if failures is not None), None)
+
+
 def _latest_measurement[T](rows: list[dict[str, Any]], measure: Callable[[dict[str, Any]], T | None]) -> T | None:
     # why: ledger_revision rows restate earlier fields, so summing them double-counts; the latest measured row wins
     latest_first = sorted(rows, key=summary_row_order_key, reverse=True)
@@ -90,7 +98,11 @@ def measured_tokens(rows: list[dict[str, Any]]) -> int | None:
 
 
 def measured_tool_call_failures(rows: list[dict[str, Any]]) -> int | None:
-    return _latest_measurement(rows, lambda row: _non_negative_count(row.get("tool_call_failures")))
+    return _latest_measurement(rows, _row_tool_call_failures)
+
+
+def measured_tool_call_count(rows: list[dict[str, Any]]) -> int | None:
+    return _latest_measurement(rows, lambda row: _non_negative_count(row.get("tool_call_count")))
 
 
 def measured_duration_seconds(rows: list[dict[str, Any]]) -> float | None:
@@ -148,6 +160,7 @@ def gather_execution_evidence(
         duration_seconds=measured_duration_seconds(execution_rows),
         tokens=measured_tokens(execution_rows),
         tool_call_failures=measured_tool_call_failures(execution_rows),
+        tool_call_count=measured_tool_call_count(execution_rows),
     )
 
 

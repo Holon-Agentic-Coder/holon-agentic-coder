@@ -52,6 +52,7 @@ def test_actual_metrics_defaults_and_dict() -> None:
         insertions=50,
         deletions=5,
         tool_call_failures=2,
+        tool_call_count=10,
     )
     d = am.to_dict()
     assert d["p_success"] == 1.0
@@ -59,12 +60,18 @@ def test_actual_metrics_defaults_and_dict() -> None:
     assert d["duration_seconds"] == 45.2
     assert d["tokens"] == 1250
     assert d["tool_call_failures"] == 2
+    assert d["tool_call_count"] == 10
     assert d["files_changed"] == 2
 
 
 def test_actual_metrics_telemetry_defaults_to_unmeasured() -> None:
     d = ActualMetrics().to_dict()
-    assert (d["duration_seconds"], d["tokens"], d["tool_call_failures"]) == (None, None, None)
+    assert (d["duration_seconds"], d["tokens"], d["tool_call_count"], d["tool_call_failures"]) == (
+        None,
+        None,
+        None,
+        None,
+    )
 
 
 def test_entropy_factors_dict() -> None:

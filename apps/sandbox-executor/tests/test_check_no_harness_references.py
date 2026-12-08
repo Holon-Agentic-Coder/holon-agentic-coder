@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 from sandbox_executor.harness_reference_patterns import HARNESS_PATTERNS, find_references, sample_reference
 
-from scripts.check_no_harness_references import main
+from scripts.check_no_harness_references import DiffUnreadable, added_lines, main
 
 REPO = Path(__file__).resolve().parents[3]
 WORKFLOW = REPO / ".github" / "workflows" / "test-no-harness-references.yml"
@@ -122,3 +122,75 @@ def test_workflow_runs_on_pull_requests_in_flow_form_and_passes_the_body_through
     assert "PR_BODY: ${{ github.event.pull_request.body }}" in text
     assert 'python scripts/check_no_harness_references.py --base "$BASE_SHA" --head "$HEAD_SHA"' in text
     assert "fetch-depth: 0" in text
+
+
+SYNTHETIC_DIFF = "\n".join(
+    (
+        "diff --git a/pkg/core/alpha.py b/pkg/core/alpha.py",
+        "index 1111111..2222222 100644",
+        "--- a/pkg/core/alpha.py",
+        "+++ b/pkg/core/alpha.py",
+        "@@ -3 +3,2 @@ def first():",
+        "-    old = 1",
+        "+    new = 1",
+        "+    extra = 2",
+        "@@ -9,0 +11 @@",
+        "+tail = 3",
+        "diff --git a/notes/fresh.txt b/notes/fresh.txt",
+        "new file mode 100644",
+        "index 0000000..3333333",
+        "--- /dev/null",
+        "+++ b/notes/fresh.txt",
+        "@@ -0,0 +1,2 @@",
+        "+plain",
+        "+++ looks like a header",
+        "\\ No newline at end of file",
+        "diff --git a/pkg/gone.py b/pkg/gone.py",
+        "deleted file mode 100644",
+        "index 4444444..0000000",
+        "--- a/pkg/gone.py",
+        "+++ /dev/null",
+        "@@ -1,2 +0,0 @@",
+        "-first",
+        "-second",
+        "",
+    )
+)
+
+
+def test_added_lines_yields_numbered_content_of_every_hunk_and_no_header(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("scripts.check_no_harness_references._diff_text", lambda *_: SYNTHETIC_DIFF)
+
+    assert list(added_lines("base", "head", ".")) == [
+        ("pkg/core/alpha.py", 3, "    new = 1"),
+        ("pkg/core/alpha.py", 4, "    extra = 2"),
+        ("pkg/core/alpha.py", 11, "tail = 3"),
+        ("notes/fresh.txt", 1, "plain"),
+        ("notes/fresh.txt", 2, "++ looks like a header"),
+    ]
+
+
+def test_added_lines_of_a_real_two_hunk_edit_and_a_new_file(repo: Path) -> None:
+    _commit(repo, {"docs/guide.txt": "one\ntwo\nthree\nfour\nfive\n"})
+    _git(repo, "checkout", "-q", "-b", "feature")
+    head = _commit(
+        repo,
+        {
+            "docs/guide.txt": "zero\none\ntwo\nthree\nfour changed\nfive\n",
+            "extras/added/notes.txt": "alpha\nbeta\n",
+        },
+    )
+
+    assert list(added_lines("main", head, str(repo))) == [
+        ("docs/guide.txt", 1, "zero"),
+        ("docs/guide.txt", 5, "four changed"),
+        ("extras/added/notes.txt", 1, "alpha"),
+        ("extras/added/notes.txt", 2, "beta"),
+    ]
+
+
+def test_added_lines_reads_the_diff_only_when_iterated() -> None:
+    lines = added_lines("", "head", ".")
+
+    with pytest.raises(DiffUnreadable):
+        next(lines)

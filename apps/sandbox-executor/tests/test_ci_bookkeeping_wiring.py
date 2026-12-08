@@ -317,7 +317,11 @@ def test_hygiene_checks_json_and_markdown_on_a_skip() -> None:
     )
     assert by_name["Set up Node.js"].condition == ""
     assert by_name[PRETTIER_STEP].condition == ""
-    assert by_name[PRETTIER_STEP].text.rstrip().endswith("        run: npm install -g --no-audit --no-fund prettier@3.10.2")
+    assert (
+        by_name[PRETTIER_STEP]
+        .text.rstrip()
+        .endswith("        run: npm install -g --no-audit --no-fund prettier@3.10.2")
+    )
     assert by_name[JSON_STEP].condition == by_name[MARKDOWN_STEP].condition == SKIP_ONLY
     assert by_name[JSON_STEP].text.rstrip().endswith("        run: make lint-json")
     assert by_name[MARKDOWN_STEP].text.rstrip().endswith("        run: make lint-md")

@@ -8,7 +8,10 @@ from sandbox_executor.calibration_format import detect_pinned_prettier_version
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 _WORKFLOW_INSTALL_PIN = re.compile(r"npm install -g [^\n]*\bprettier@(\d+\.\d+\.\d+)(?:\s|$)")
-_DOCKERFILE_INSTALL_PIN = re.compile(r"^RUN npm install -g [^\n]*\bprettier@(\d+\.\d+\.\d+)(?:\s|$)", flags=re.MULTILINE)
+_DOCKERFILE_INSTALL_PIN = re.compile(
+    r"^RUN npm install -g [^\n]*\bprettier@(\d+\.\d+\.\d+)(?:\s|$)",
+    flags=re.MULTILINE,
+)
 
 
 def _holon_base_stage(dockerfile_text: str) -> str:
@@ -26,7 +29,7 @@ def _extract_workflow_prettier_pin(workflow_path: Path) -> str:
 def _extract_dockerfile_prettier_pin(dockerfile_path: Path) -> str:
     stage = _holon_base_stage(dockerfile_path.read_text(encoding="utf-8"))
     matches = _DOCKERFILE_INSTALL_PIN.findall(stage)
-    assert len(matches) == 1, f"expected one pinned prettier install in holon-base of {dockerfile_path}, found {matches}"
+    assert len(matches) == 1, f"expected one pinned prettier install in {dockerfile_path}, found {matches}"
     return matches[0]
 
 
@@ -64,7 +67,7 @@ def test_repository_prettier_pins_match_detected_version() -> None:
 def test_consistency_check_fails_when_dockerfile_pin_drifts(tmp_path: Path) -> None:
     _write_stub_repo(tmp_path, workflow_pin="3.10.2", dockerfile_pin="3.9.0")
 
-    with pytest.raises(AssertionError, match="dockerfile pin 3.9.0 != detected pin 3.10.2"):
+    with pytest.raises(AssertionError, match=re.escape("dockerfile pin 3.9.0 != detected pin 3.10.2")):
         assert_prettier_pins_consistent(tmp_path)
 
 
@@ -73,5 +76,5 @@ def test_consistency_check_fails_when_workflow_pin_drifts_from_detected_pin(tmp_
     earlier = tmp_path / ".github" / "workflows" / "a-lint.yml"
     earlier.write_text("run: npx --yes prettier@3.9.0 --check .\n", encoding="utf-8")
 
-    with pytest.raises(AssertionError, match="workflow pin 3.10.2 != detected pin 3.9.0"):
+    with pytest.raises(AssertionError, match=re.escape("workflow pin 3.10.2 != detected pin 3.9.0")):
         assert_prettier_pins_consistent(tmp_path)

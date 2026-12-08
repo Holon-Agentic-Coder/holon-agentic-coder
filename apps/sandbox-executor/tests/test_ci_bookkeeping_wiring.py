@@ -29,6 +29,7 @@ README = WORKFLOWS / "README.md"
 GATE_STEP = "Bookkeeping gate"
 GUARD = "steps.bookkeeping.outputs.skip != 'true'"
 SKIP_ONLY = "steps.bookkeeping.outputs.skip == 'true'"
+PRETTIER_STEP = "Install Prettier"
 JSON_STEP = "Check JSON and JSONL files (bookkeeping-only push)"
 MARKDOWN_STEP = "Check markdown formatting (bookkeeping-only push)"
 BEFORE_THE_GATE = ("Record job start time", "Checkout repository")
@@ -43,7 +44,7 @@ REDIRECTED_RUNS_ON = f"    runs-on: ${{{{ {MACOS_LEG_SKIPPED} && 'ubuntu-latest'
 NOT_CANCELLED = "    if: ${{ !cancelled() }}"
 MACOS_GATE_GUARD = f"{GUARD} && steps.macos_gate.outputs.skip != 'true'"
 UNGUARDED_IN = {
-    "test-hygiene.yml": {"Set up Node.js", JSON_STEP, MARKDOWN_STEP},
+    "test-hygiene.yml": {"Set up Node.js", PRETTIER_STEP, JSON_STEP, MARKDOWN_STEP},
     **{workflow: {MACOS_GATE_STEP} for workflow in MACOS_GATED},
 }
 GUARDS_IN = dict.fromkeys(MACOS_GATED, (MACOS_GATE_GUARD,))
@@ -308,8 +309,15 @@ def test_hygiene_checks_json_and_markdown_on_a_skip() -> None:
     names = [step.name for step in steps]
     by_name = {step.name: step for step in steps}
 
-    assert names.index("Set up Node.js") + 1 == names.index(JSON_STEP) == names.index(MARKDOWN_STEP) - 1
+    assert (
+        names.index("Set up Node.js") + 1
+        == names.index(PRETTIER_STEP)
+        == names.index(JSON_STEP) - 1
+        == names.index(MARKDOWN_STEP) - 2
+    )
     assert by_name["Set up Node.js"].condition == ""
+    assert by_name[PRETTIER_STEP].condition == ""
+    assert by_name[PRETTIER_STEP].text.rstrip().endswith("        run: npm install -g --no-audit --no-fund prettier@3.10.2")
     assert by_name[JSON_STEP].condition == by_name[MARKDOWN_STEP].condition == SKIP_ONLY
     assert by_name[JSON_STEP].text.rstrip().endswith("        run: make lint-json")
     assert by_name[MARKDOWN_STEP].text.rstrip().endswith("        run: make lint-md")

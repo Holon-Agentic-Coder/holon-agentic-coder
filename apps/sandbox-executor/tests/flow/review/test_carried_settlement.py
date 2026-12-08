@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import dataclasses
 import json
 from collections.abc import Callable, Sequence
 from pathlib import Path
@@ -18,7 +19,7 @@ from sandbox_executor.review_ensemble import (
     ReviewFinding,
     serialize_review_outcome,
 )
-from sandbox_executor.review_report import FindingDisposition, FindingRow
+from sandbox_executor.review_report import FindingDisposition, FindingRow, finding_signature
 from sandbox_executor.review_target import ReviewTarget
 
 from tests.flow.review.test_carried_finding_clean_tree import (
@@ -41,6 +42,11 @@ UNMEASURED_GREEN_CI = {**GREEN_CI, "measured": False}
 MISSING_OUTCOME = "without a resolver outcome (applied with a commit or rejected with a reason): "
 SETTLED = "carried finding(s) answered applied without a new diff"
 OTHER_FINDING = FindingRow("R1-F2", "important", "src/other.py", 3, (2,), "unchecked input", "Check it.")
+REUSED_ID_FINDING = dataclasses.replace(OTHER_FINDING, id=CODE_FINDING.id)
+
+
+def _awaited(*rows: FindingRow) -> list[str]:
+    return [str(finding_signature(row.severity, row.path, row.line, row.summary)) for row in rows]
 
 
 def _reviewer(index: int, reviewer_verdict: ReviewerVerdict, severity: str = "") -> ReviewerResult:
@@ -55,8 +61,10 @@ def _two_clean_approvals_and(third: ReviewerResult) -> list[ReviewerResult]:
 
 
 def _applied_without_diff_dispatcher(
-    reviewers: Sequence[ReviewerResult], container_verdict: ConsensusVerdict
+    *ensemble_passes: tuple[Sequence[ReviewerResult], ConsensusVerdict],
 ) -> Callable[..., int]:
+    remaining_passes = list(ensemble_passes)
+
     def fake_dispatcher(_role, _runner, _model, positional_args, **kwargs):
         result_file = Path(kwargs["result_file"])
         if "--resolve" in positional_args:
@@ -71,6 +79,7 @@ def _applied_without_diff_dispatcher(
             }
             result_file.write_text(json.dumps(payload), encoding="utf-8")
             return 0
+        reviewers, container_verdict = remaining_passes.pop(0) if len(remaining_passes) > 1 else remaining_passes[0]
         result_file.write_text(json.dumps(serialize_review_outcome(reviewers, container_verdict)), encoding="utf-8")
         return 0
 
@@ -131,7 +140,7 @@ def test_resumed_run_stays_blocked_when_ci_never_turns_green(tmp_path: Path, mon
     res = _run_with_seams(ctx, monkeypatch, head_sha=HEAD_B, ci_statuses=[RED_CI])
 
     _assert_still_blocked(res, ctx)
-    assert ctx.review_state[AWAITING_KEY] == [CODE_FINDING.id, CI_FINDING.id]
+    assert ctx.review_state[AWAITING_KEY] == _awaited(CODE_FINDING, CI_FINDING)
 
 
 @pytest.mark.parametrize(
@@ -148,7 +157,7 @@ def test_resumed_run_stays_blocked_when_a_reviewer_is_not_a_clean_approval(
     container_verdict: ConsensusVerdict,
 ):
     _host_run(monkeypatch)
-    dispatcher = _applied_without_diff_dispatcher(_two_clean_approvals_and(third_reviewer), container_verdict)
+    dispatcher = _applied_without_diff_dispatcher((_two_clean_approvals_and(third_reviewer), container_verdict))
     ctx = _resumed_context(tmp_path, dispatcher)
 
     res = _run_with_seams(ctx, monkeypatch, head_sha=HEAD_B, ci_statuses=[RED_CI, GREEN_CI])
@@ -161,7 +170,7 @@ def test_resumed_run_stays_blocked_when_fewer_than_three_verdicts_return(
 ):
     _host_run(monkeypatch)
     failed = ReviewerResult.failed(3, "test-agent", "test-model", "r3.md", "reviewer timed out")
-    dispatcher = _applied_without_diff_dispatcher(_two_clean_approvals_and(failed), ConsensusVerdict.FAILED)
+    dispatcher = _applied_without_diff_dispatcher((_two_clean_approvals_and(failed), ConsensusVerdict.FAILED))
     ctx = _resumed_context(tmp_path, dispatcher)
 
     res = _run_with_seams(ctx, monkeypatch, head_sha=HEAD_B, ci_statuses=[RED_CI, GREEN_CI])
@@ -179,6 +188,29 @@ def test_answer_on_the_last_reviewed_head_is_never_awaited(tmp_path: Path, monke
 
     _assert_still_blocked(res, ctx)
     assert awaited == []
+    assert AWAITING_KEY not in ctx.review_state
+
+
+def test_in_loop_finding_reusing_an_awaited_id_stays_blocked_when_answered_without_a_diff(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    _host_run(monkeypatch)
+    raises_reused_id = [
+        _reviewer(1, ReviewerVerdict.CHANGES_REQUESTED, REUSED_ID_FINDING.severity),
+        *_approving_reviewers()[0][1:],
+    ]
+    dispatcher = _applied_without_diff_dispatcher(
+        (raises_reused_id, ConsensusVerdict.CHANGES_REQUESTED), _approving_reviewers()
+    )
+    ctx = _resumed_context(tmp_path, dispatcher)
+    ctx.max_review_iterations = 3
+
+    res = _run_with_seams(ctx, monkeypatch, head_sha=HEAD_B, ci_statuses=[RED_CI, GREEN_CI])
+
+    assert res["consensus"]["approved"] is False
+    assert _names_missing_outcome(res["consensus_blockers"], REUSED_ID_FINDING.id)
+    (settled_line,) = _settled_lines(ctx)
+    assert f"Settled 2 {SETTLED} on {HEAD_B[:8]}" in settled_line
     assert AWAITING_KEY not in ctx.review_state
 
 
@@ -208,7 +240,7 @@ def test_in_loop_check_does_not_settle_while_the_iteration_has_a_ci_finding(tmp_
 
     assert cleared is False
     assert state.pending_dispositions == (_applied(CODE_FINDING),)
-    assert ctx.review_state[AWAITING_KEY] == [CODE_FINDING.id]
+    assert ctx.review_state[AWAITING_KEY] == _awaited(CODE_FINDING)
     blockers = verdict._finding_outcome_blockers(state.reviewers, state.iter_findings, state.pending_dispositions)
     assert _names_missing_outcome(blockers, CODE_FINDING.id)
     assert _settled_lines(ctx) == []
@@ -232,7 +264,7 @@ def test_await_green_ci_stores_only_applied_answers_without_a_commit(tmp_path: P
 
     carried_settlement.await_green_ci(ctx, [*pending, _applied(CODE_FINDING)])
 
-    assert ctx.review_state[AWAITING_KEY] == [CODE_FINDING.id, CI_FINDING.id]
+    assert ctx.review_state[AWAITING_KEY] == _awaited(CODE_FINDING, CI_FINDING)
     assert type(ctx.review_state[AWAITING_KEY]) is list
 
 
@@ -265,7 +297,7 @@ def test_awaiting_record_round_trips_through_the_flow_context_dict(tmp_path: Pat
 
     restored = FlowContext.from_dict(json.loads(json.dumps(ctx.to_dict())))
 
-    assert restored.review_state[AWAITING_KEY] == [CODE_FINDING.id, CI_FINDING.id]
+    assert restored.review_state[AWAITING_KEY] == _awaited(CODE_FINDING, CI_FINDING)
 
 
 def _lose_the_reviewed_head(_ctx: FlowContext, state: _ReviewLoopState) -> None:
@@ -301,7 +333,7 @@ def _drop_the_record(ctx: FlowContext, _state: _ReviewLoopState) -> None:
 
 
 def _store_a_malformed_record(ctx: FlowContext, _state: _ReviewLoopState) -> None:
-    ctx.review_state[AWAITING_KEY] = CODE_FINDING.id
+    ctx.review_state[AWAITING_KEY] = _awaited(CODE_FINDING)[0]
 
 
 @pytest.mark.parametrize(
@@ -338,7 +370,7 @@ def test_settle_on_green_ci_stamps_only_the_awaited_applied_answers(tmp_path: Pa
     ctx = _make_context(tmp_path, intent_data={"slug": "settle"})
     awaited = [_applied(CODE_FINDING), _applied(CI_FINDING, HEAD_A)]
     state = _settleable_state(ctx, awaited)
-    ctx.review_state[AWAITING_KEY] = [CODE_FINDING.id, CI_FINDING.id]
+    ctx.review_state[AWAITING_KEY] = _awaited(CODE_FINDING, CI_FINDING)
     state.pending_dispositions = (*awaited, _applied(OTHER_FINDING))
 
     settled = carried_settlement.settle_on_green_ci(ctx, state)
@@ -354,6 +386,34 @@ def test_settle_on_green_ci_stamps_only_the_awaited_applied_answers(tmp_path: Pa
     assert settled_line.endswith(
         f"[Review Loop] Settled 2 {SETTLED} on {HEAD_B[:8]} (CI is green and all three reviewers approved)."
     )
+
+
+def test_settle_on_green_ci_leaves_an_in_loop_answer_that_reuses_an_awaited_id(tmp_path: Path):
+    ctx = _make_context(tmp_path, intent_data={"slug": "settle-reused-id"})
+    state = _settleable_state(ctx, [_applied(CODE_FINDING)])
+    state.iter_findings = [CODE_FINDING, REUSED_ID_FINDING]
+    state.pending_dispositions = (_applied(CODE_FINDING), _applied(REUSED_ID_FINDING))
+
+    settled = carried_settlement.settle_on_green_ci(ctx, state)
+
+    assert settled is True
+    assert state.pending_dispositions == (_applied(CODE_FINDING, HEAD_B), _applied(REUSED_ID_FINDING))
+    assert f"Settled 1 {SETTLED}" in _settled_lines(ctx)[0]
+    blockers = verdict._finding_outcome_blockers(state.reviewers, state.iter_findings, state.pending_dispositions)
+    assert _names_missing_outcome(blockers, REUSED_ID_FINDING.id)
+
+
+def test_settle_on_green_ci_counts_a_finding_answered_twice_once(tmp_path: Path):
+    ctx = _make_context(tmp_path, intent_data={"slug": "settle-count"})
+    state = _settleable_state(ctx, [_applied(CODE_FINDING)])
+    raised_again = dataclasses.replace(CODE_FINDING, id="R2-F1")
+    state.pending_dispositions = (_applied(CODE_FINDING), _applied(raised_again))
+
+    settled = carried_settlement.settle_on_green_ci(ctx, state)
+
+    assert settled is True
+    assert state.pending_dispositions == (_applied(CODE_FINDING, HEAD_B), _applied(raised_again, HEAD_B))
+    assert f"Settled 1 {SETTLED}" in _settled_lines(ctx)[0]
 
 
 def test_settle_on_green_ci_drops_a_record_without_a_matching_pending_answer(tmp_path: Path):
@@ -385,7 +445,7 @@ def test_stale_record_is_dropped_by_the_loop_when_the_next_resume_carries_no_fin
 ):
     _host_run(monkeypatch)
     resumed = _resume_after_a_run_that_never_saw_green_ci(tmp_path, monkeypatch)
-    assert resumed.review_state[AWAITING_KEY] == [CODE_FINDING.id, CI_FINDING.id]
+    assert resumed.review_state[AWAITING_KEY] == _awaited(CODE_FINDING, CI_FINDING)
     assert resumed.carried_review_findings == []
     second_log: list[str] = []
     resumed.dispatcher = _dispatcher(second_log, None)

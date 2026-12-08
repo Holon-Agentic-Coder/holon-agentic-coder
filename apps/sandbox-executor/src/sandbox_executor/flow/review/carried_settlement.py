@@ -6,6 +6,7 @@ from typing import Any
 
 from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.review import verdict
+from sandbox_executor.review_report_dispositions import finding_signature
 
 _AWAITING_GREEN_CI_KEY = "awaiting_green_ci"
 
@@ -26,10 +27,17 @@ def ci_status_is_green(status: Mapping[str, Any] | None) -> bool:
     )
 
 
+def _signature_key(disposition: Any) -> str:
+    # why: reviewer ids such as R1-F1 are reused each iteration, so only the signature identifies an awaited answer
+    return str(finding_signature(disposition.severity, disposition.path, disposition.line, disposition.summary))
+
+
 def await_green_ci(context: FlowContext, pending: Sequence[Any]) -> None:
-    awaiting_ids = list(dict.fromkeys(d.id for d in pending if d.disposition == "applied" and not d.commit_sha))
-    if awaiting_ids:
-        context.review_state[_AWAITING_GREEN_CI_KEY] = awaiting_ids
+    awaiting = list(
+        dict.fromkeys(_signature_key(d) for d in pending if d.disposition == "applied" and not d.commit_sha)
+    )
+    if awaiting:
+        context.review_state[_AWAITING_GREEN_CI_KEY] = awaiting
 
 
 def forget_awaiting_green_ci(context: FlowContext) -> None:
@@ -48,11 +56,13 @@ def _approved_cleanly_on_green_ci(state: Any) -> bool:
 
 
 def settle_on_green_ci(context: FlowContext, state: Any) -> bool:
-    awaiting_ids = context.review_state.get(_AWAITING_GREEN_CI_KEY)
-    if not isinstance(awaiting_ids, list) or not awaiting_ids:
+    awaiting = context.review_state.get(_AWAITING_GREEN_CI_KEY)
+    if not isinstance(awaiting, list) or not awaiting:
         return False
-    settled_ids = {d.id for d in state.pending_dispositions if d.disposition == "applied" and d.id in awaiting_ids}
-    if not settled_ids:
+    settled = {
+        key for d in state.pending_dispositions if d.disposition == "applied" and (key := _signature_key(d)) in awaiting
+    }
+    if not settled:
         # why: the pending dispositions the record described were already recorded or dropped, nothing is left to settle
         forget_awaiting_green_ci(context)
         return False
@@ -60,12 +70,14 @@ def settle_on_green_ci(context: FlowContext, state: Any) -> bool:
         return False
     head_sha = state.reviewed_head_sha
     state.pending_dispositions = tuple(
-        replace(d, commit_sha=d.commit_sha or head_sha) if d.id in settled_ids and d.disposition == "applied" else d
+        replace(d, commit_sha=d.commit_sha or head_sha)
+        if d.disposition == "applied" and _signature_key(d) in settled
+        else d
         for d in state.pending_dispositions
     )
     forget_awaiting_green_ci(context)
     context.log(
-        f"[Review Loop] Settled {len(settled_ids)} carried finding(s) answered applied without a new diff on "
+        f"[Review Loop] Settled {len(settled)} carried finding(s) answered applied without a new diff on "
         f"{head_sha[:8]} (CI is green and all three reviewers approved)."
     )
     return True

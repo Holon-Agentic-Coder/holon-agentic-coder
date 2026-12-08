@@ -7,9 +7,17 @@ from pathlib import Path
 
 import pytest
 from sandbox_executor.flow import FlowContext, FlowStage, StageResult, StageStatus, run_review_loop, run_review_stage
-from sandbox_executor.flow.review.records import record_review_action
+from sandbox_executor.flow.review.records import _reviewer_summary, record_review_action, reviewer_from_summary
 from sandbox_executor.ledger import read_merged_rows
 from sandbox_executor.ledger.fragments import iter_fragment_files
+from sandbox_executor.review_ensemble import (
+    ReviewCounts,
+    ReviewerResult,
+    ReviewerStatus,
+    ReviewerVerdict,
+    ReviewFinding,
+)
+from sandbox_executor.review_report import with_reviewer_detail
 
 from tests.flow.github.fake_github import FakeGitHub, merge_view
 from tests.flow.helpers import (
@@ -302,3 +310,110 @@ def test_a_stage_4_exit_by_raise_commits_the_rows_the_loop_recorded(tmp_path, mo
     assert [r["action"] for r in added_rows(work)] == ["recorded before the raise"]
     assert _git(origin, "rev-parse", f"refs/heads/{EXEC_TARGET}") == _git(work, "rev-parse", "HEAD")
     assert _git(work, "rev-parse", "--abbrev-ref", "HEAD") == EXEC_TARGET
+
+
+def _valid_summary() -> dict:
+    return {
+        "index": 1,
+        "agent": "codex",
+        "model": "gpt-5",
+        "status": "COMPLETED",
+        "verdict": "APPROVED",
+        "counts": {"critical": 0, "important": 0, "nit": 0},
+        "findings": [],
+        "failure_reason": None,
+        "review_data": None,
+    }
+
+
+def test_reviewer_from_summary_round_trips_clean_approved_with_detail():
+    base = ReviewerResult(
+        index=1,
+        agent="codex",
+        model="gpt-5",
+        status=ReviewerStatus.COMPLETED,
+        verdict=ReviewerVerdict.APPROVED,
+        counts=ReviewCounts(),
+        findings=(),
+        report_path="/tmp/r1.md",
+    )
+    reviewer = with_reviewer_detail(
+        base,
+        {
+            "roles": [{"role": "correctness", "verdict": "PASS", "review": "solid"}],
+            "verified": [{"claim": "tests pass", "evidence": "pytest"}],
+            "findings": [],
+        },
+    )
+    summary = _reviewer_summary(reviewer)
+    restored = reviewer_from_summary(summary)
+    assert restored is not None
+    assert _reviewer_summary(restored) == summary
+
+
+def test_reviewer_from_summary_round_trips_changes_requested_with_findings():
+    reviewer = ReviewerResult(
+        index=2,
+        agent="claude",
+        model="sonnet",
+        status=ReviewerStatus.COMPLETED,
+        verdict=ReviewerVerdict.CHANGES_REQUESTED,
+        counts=ReviewCounts(critical=1, important=1, nit=0),
+        findings=(
+            ReviewFinding("critical", "src/a.py", 12, "null deref"),
+            ReviewFinding("important", "src/b.py", None, "missing check"),
+        ),
+        report_path="",
+    )
+    summary = _reviewer_summary(reviewer)
+    restored = reviewer_from_summary(summary)
+    assert restored is not None
+    assert _reviewer_summary(restored) == summary
+
+
+def test_reviewer_from_summary_round_trips_failed_reviewer():
+    reviewer = ReviewerResult(
+        index=3,
+        agent="gemini",
+        model="pro",
+        status=ReviewerStatus.FAILED,
+        verdict=None,
+        counts=ReviewCounts(),
+        findings=(),
+        report_path="",
+        failure_reason="timed out",
+    )
+    summary = _reviewer_summary(reviewer)
+    restored = reviewer_from_summary(summary)
+    assert restored is not None
+    assert _reviewer_summary(restored) == summary
+
+
+@pytest.mark.parametrize(
+    "bad_summary",
+    [
+        None,
+        "not-a-mapping",
+        ["list"],
+        {k: v for k, v in _valid_summary().items() if k != "index"},
+        {k: v for k, v in _valid_summary().items() if k != "counts"},
+        {**_valid_summary(), "index": True},
+        {**_valid_summary(), "index": "1"},
+        {**_valid_summary(), "agent": 1},
+        {**_valid_summary(), "model": None},
+        {**_valid_summary(), "status": "BOGUS"},
+        {**_valid_summary(), "verdict": "BOGUS"},
+        {**_valid_summary(), "counts": "bad"},
+        {**_valid_summary(), "counts": {"critical": True, "important": 0, "nit": 0}},
+        {**_valid_summary(), "counts": {"critical": 0, "important": "0", "nit": 0}},
+        {**_valid_summary(), "counts": {"critical": 0, "important": 0}},
+        {**_valid_summary(), "findings": "not-a-list"},
+        {**_valid_summary(), "findings": ["not-a-mapping"]},
+        {**_valid_summary(), "findings": [{"severity": "nit", "file": "a.py", "line": True, "summary": "x"}]},
+        {**_valid_summary(), "findings": [{"severity": 1, "file": "a.py", "line": 1, "summary": "x"}]},
+        {**_valid_summary(), "findings": [{"severity": "nit", "file": "a.py"}]},
+        {**_valid_summary(), "failure_reason": 123},
+    ],
+)
+def test_reviewer_from_summary_rejects_malformed_inputs(bad_summary):
+    assert reviewer_from_summary(bad_summary) is None

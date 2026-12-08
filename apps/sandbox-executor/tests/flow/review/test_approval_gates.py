@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
 from sandbox_executor.flow import FlowContext
-from sandbox_executor.flow.review import approval_gates
+from sandbox_executor.flow.review import approval_gates, records
 from sandbox_executor.flow.review.approval_coverage import CHANGED, SAME_FINGERPRINT, ApprovalCoverage
 from sandbox_executor.flow.review.approval_gates import (
+    APPROVED_REVIEWERS,
     GREEN,
     PENDING,
     RED,
@@ -27,6 +29,7 @@ from sandbox_executor.flow.review.approval_gates import (
     record_diff_gate,
     record_iteration_gates,
     record_pipeline_gate,
+    reusable_approved_reviewers,
 )
 from sandbox_executor.flow.review.verdict import _finding_outcome_blockers
 from sandbox_executor.review_ensemble import ConsensusVerdict, ReviewerVerdict
@@ -252,3 +255,69 @@ def test_an_objecting_reviewer_still_records_a_green_pipeline(tmp_path):
     facts = _facts([clean_reviewer(1), critical], None, {"all_passed": True, "pending": 0})
     record_iteration_gates(ctx, facts, ConsensusVerdict.CHANGES_REQUESTED)
     assert pipeline_gate_of(ctx).state == GREEN
+
+
+@pytest.mark.parametrize(
+    ("ci_green", "ci_status", "verdict"),
+    [
+        (False, {}, ConsensusVerdict.CHANGES_REQUESTED),
+        (None, {"pending": 1}, ConsensusVerdict.PENDING_CI),
+    ],
+)
+def test_approved_diff_gate_persists_reviewers_across_json_checkpoint_round_trip(
+    tmp_path, ci_green, ci_status, verdict
+):
+    ctx = _ctx(tmp_path)
+    reviewers = _three_clean()
+    record_iteration_gates(ctx, _facts(reviewers, ci_green, ci_status), verdict)
+
+    raw_json = json.loads(json.dumps(ctx.to_dict()))
+    restored_ctx = FlowContext.from_dict(raw_json)
+    reused = reusable_approved_reviewers(restored_ctx, REPO, HEAD, 3)
+
+    assert reused is not None
+    assert [records._reviewer_summary(r) for r in reused] == [records._reviewer_summary(r) for r in reviewers]
+
+
+def test_non_approved_diff_gate_clears_persisted_reviewers(tmp_path):
+    ctx = _ctx(tmp_path)
+    record_iteration_gates(ctx, _facts(_three_clean(), False), ConsensusVerdict.CHANGES_REQUESTED)
+    assert APPROVED_REVIEWERS in ctx.review_state
+
+    record_iteration_gates(ctx, _facts(_three_clean(), True, blockers=["carried"]), ConsensusVerdict.CHANGES_REQUESTED)
+    assert APPROVED_REVIEWERS not in ctx.review_state
+
+    record_iteration_gates(ctx, _facts(_three_clean(), False), ConsensusVerdict.CHANGES_REQUESTED)
+    assert APPROVED_REVIEWERS in ctx.review_state
+    record_diff_gate(ctx, DiffGate(False, HEAD))
+    assert APPROVED_REVIEWERS not in ctx.review_state
+
+
+def test_reusable_approved_reviewers_returns_none_when_diff_gate_does_not_hold(tmp_path):
+    ctx = _ctx(tmp_path)
+    record_iteration_gates(ctx, _facts(_three_clean(), False), ConsensusVerdict.CHANGES_REQUESTED)
+    assert reusable_approved_reviewers(ctx, REPO, OTHER, 3) is None
+    assert reusable_approved_reviewers(ctx, REPO, HEAD, 0) is None
+
+
+@pytest.mark.parametrize(
+    "mutator",
+    [
+        lambda state: state.pop(APPROVED_REVIEWERS, None),
+        lambda state: state.__setitem__(APPROVED_REVIEWERS, "not-a-list"),
+        lambda state: state.__setitem__(APPROVED_REVIEWERS, state[APPROVED_REVIEWERS][:2]),
+        lambda state: state.__setitem__(APPROVED_REVIEWERS, [*state[APPROVED_REVIEWERS][:2], {"bad": True}]),
+        lambda state: state[APPROVED_REVIEWERS][1].__setitem__("index", 1),
+        lambda state: state[APPROVED_REVIEWERS][0].__setitem__("verdict", "CHANGES_REQUESTED"),
+        lambda state: state[APPROVED_REVIEWERS][0].__setitem__("status", "FAILED"),
+        lambda state: state[APPROVED_REVIEWERS][0].__setitem__("counts", {"critical": 0, "important": 0, "nit": 1}),
+        lambda state: state[APPROVED_REVIEWERS][0].__setitem__(
+            "findings", [{"severity": "nit", "file": "a.py", "line": 1, "summary": "x"}]
+        ),
+    ],
+)
+def test_reusable_approved_reviewers_fails_closed_on_invalid_stored_state(tmp_path, mutator):
+    ctx = _ctx(tmp_path)
+    record_iteration_gates(ctx, _facts(_three_clean(), False), ConsensusVerdict.CHANGES_REQUESTED)
+    mutator(ctx.review_state)
+    assert reusable_approved_reviewers(ctx, REPO, HEAD, 3) is None

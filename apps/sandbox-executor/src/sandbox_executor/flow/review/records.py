@@ -10,7 +10,13 @@ from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.git import EMPTY_DIFF_FAILURE_REASON
 from sandbox_executor.ledger import ActionRecord, generate_action_id, try_append_action_record
 from sandbox_executor.redaction import redact_agent_secrets
-from sandbox_executor.review_ensemble import ReviewerResult, ReviewerStatus, ReviewerVerdict
+from sandbox_executor.review_ensemble import (
+    ReviewCounts,
+    ReviewerResult,
+    ReviewerStatus,
+    ReviewerVerdict,
+    ReviewFinding,
+)
 from sandbox_executor.review_report import (
     finding_signature,
     parse_reviewer_detail,
@@ -107,6 +113,33 @@ def _reviewer_summary(result: ReviewerResult) -> dict[str, Any]:
         "failure_reason": result.failure_reason,
         "review_data": reviewer_detail_payload(result),
     }
+
+
+def _finding_from_summary(item: Any) -> ReviewFinding:
+    if not isinstance(item, Mapping):
+        raise TypeError("finding")
+    sev, path, line, text = item["severity"], item["file"], item.get("line"), item["summary"]
+    if not all(isinstance(v, str) for v in (sev, path, text)) or (line is not None and type(line) is not int):
+        raise TypeError("finding")
+    return ReviewFinding(sev, path, line, text)
+
+
+def reviewer_from_summary(summary: Mapping[str, Any]) -> ReviewerResult | None:
+    try:
+        idx, agent, model = summary["index"], summary["agent"], summary["model"]
+        counts_map, raw_findings, reason = summary["counts"], summary["findings"], summary.get("failure_reason")
+        counts = ReviewCounts(*(counts_map[k] for k in ("critical", "important", "nit")))
+        ints_ok = all(type(v) is int for v in (idx, counts.critical, counts.important, counts.nit))
+        strs_ok = isinstance(agent, str) and isinstance(model, str) and (reason is None or isinstance(reason, str))
+        seq_ok = isinstance(raw_findings, Sequence) and not isinstance(raw_findings, (str, bytes))
+        if not (isinstance(summary, Mapping) and isinstance(counts_map, Mapping) and ints_ok and strs_ok and seq_ok):
+            return None
+        verdict = None if summary.get("verdict") is None else ReviewerVerdict(summary["verdict"])
+        findings, status = tuple(_finding_from_summary(f) for f in raw_findings), ReviewerStatus(summary["status"])
+        res = ReviewerResult(idx, agent, model, status, verdict, counts, findings, "", failure_reason=reason)
+    except (KeyError, TypeError, ValueError):
+        return None
+    return with_reviewer_detail(res, summary.get("review_data"))
 
 
 def _attach_transported_detail(
@@ -220,16 +253,9 @@ def _record_reviewer_rows(
                 sig_key = str(finding_signature(finding.severity, finding.path, finding.line, finding.summary))
                 finding_action_ids.setdefault(sig_key, act_id)
                 if idx < len(detail_rows):
-                    finding_action_ids.setdefault(detail_rows[idx].id, act_id)
-                    row_sig = str(
-                        finding_signature(
-                            detail_rows[idx].severity,
-                            detail_rows[idx].path,
-                            detail_rows[idx].line,
-                            detail_rows[idx].summary,
-                        )
-                    )
-                    finding_action_ids.setdefault(row_sig, act_id)
+                    d = detail_rows[idx]
+                    finding_action_ids.setdefault(d.id, act_id)
+                    finding_action_ids.setdefault(str(finding_signature(d.severity, d.path, d.line, d.summary)), act_id)
 
 
 def _record_infrastructure_findings(  # noqa: PLR0913

@@ -686,6 +686,7 @@
     "reviewable_pathspecs"
   ],
   "sandbox_executor.flow.review.approval_gates": [
+    "APPROVED_REVIEWERS",
     "DiffGate",
     "IterationGates",
     "PIPELINE_STATES",
@@ -700,7 +701,8 @@
     "pipeline_state_of",
     "record_diff_gate",
     "record_iteration_gates",
-    "record_pipeline_gate"
+    "record_pipeline_gate",
+    "reusable_approved_reviewers"
   ],
   "sandbox_executor.flow.review.carried_findings": [
     "CarriedPass",
@@ -930,7 +932,8 @@
     "_worst_severity",
     "find_duplicate_review_rows",
     "record_review_action",
-    "render_reviewer_summary_line"
+    "render_reviewer_summary_line",
+    "reviewer_from_summary"
   ],
   "sandbox_executor.flow.review.resolver": [
     "DispositionRecorder",

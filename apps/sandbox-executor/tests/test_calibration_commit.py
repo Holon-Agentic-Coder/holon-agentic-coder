@@ -325,9 +325,8 @@ def test_run_calibrate_persists_measured_telemetry_in_act_cal_row(calibration_re
     report = run_calibrate(_EXEC_BRANCH, target_worktree=str(repo), skip_commit=False)
 
     (row,) = _cal_rows(_merged_ledger_text(repo))
-    telemetry = {
-        key: row["actual_metrics"][key] for key in ("duration_seconds", "tokens", "tool_call_count", "tool_call_failures")
-    }
+    keys = ("duration_seconds", "tokens", "tool_call_count", "tool_call_failures")
+    telemetry = {key: row["actual_metrics"][key] for key in keys}
     assert telemetry == {"duration_seconds": 314.2, "tokens": 1000, "tool_call_count": 12, "tool_call_failures": 2}
     assert row["actual_metrics"] == report.actual.to_dict()
 

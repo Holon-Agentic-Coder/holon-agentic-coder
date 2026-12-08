@@ -32,8 +32,8 @@ RUN dpkgArch="$(dpkg --print-architecture)" && \
     curl -fsSL "https://nodejs.org/dist/v24.18.0/node-v24.18.0-linux-${ARCH}.tar.gz" | tar -xz --strip-components=1 -C /usr/local && \
     npm install -g npm@11.18.0
 
-# why: baking unpinned prettier globally lets offline npx prettier resolve without a stale version pin diverging from CI lint-md.
-RUN npm install -g --no-audit --no-fund prettier
+# why: pinning prettier@3.10.2 globally matches the CI hygiene workflow pin so offline calibration_format and npx prettier resolve identically inside every role image with no registry lookup.
+RUN npm install -g --no-audit --no-fund prettier@3.10.2
 
 # Install the pinned uv on the PATH of every user; the resolver's pre-push verification runs 'uv run task ...'
 COPY --from=uv-bin /uv /uvx /usr/local/bin/

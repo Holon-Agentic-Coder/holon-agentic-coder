@@ -120,6 +120,10 @@ jobs:
         with:
           node-version: "24"
 
+      - name: Install Prettier
+        # why: pinning prettier@3.10.2 globally lets bare npx prettier resolve offline and matches the role image pin.
+        run: npm install -g --no-audit --no-fund prettier@3.10.2
+
       - name: Check JSON and JSONL files (bookkeeping-only push)
         if: steps.bookkeeping.outputs.skip == 'true'
         run: make lint-json

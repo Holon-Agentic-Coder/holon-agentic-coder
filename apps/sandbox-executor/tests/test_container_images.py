@@ -187,10 +187,11 @@ class TestContainerUvExecutionNonRoot:
 
 
 class TestDockerfilePrettierInstallation:
-    def test_holon_base_installs_unpinned_prettier_globally(self):
+    def test_holon_base_installs_pinned_prettier_globally(self):
         stage = _holon_base_stage(DOCKERFILE_PATH.read_text(encoding="utf-8"))
-        assert re.search(r"^RUN npm install -g [^\n]*\bprettier(?:\s|$)", stage, flags=re.MULTILINE)
-        assert not re.search(r"npm install -g [^\n]*\bprettier@", stage)
+        pins = re.findall(r"^RUN npm install -g [^\n]*\bprettier@(\d+\.\d+\.\d+)(?:\s|$)", stage, flags=re.MULTILINE)
+        assert pins == ["3.10.2"]
+        assert not re.search(r"^RUN npm install -g [^\n]*\bprettier(?:\s|$)", stage, flags=re.MULTILINE)
 
     def test_no_prettier_3_8_4_pin_in_dockerfile_or_formatting(self):
         from sandbox_executor import formatting

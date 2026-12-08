@@ -492,3 +492,18 @@ def test_single_run_failure_signature_creates_no_kb_failure_mode_entry(tmp_path:
     assert promoted == []
     failure_modes_dir = kb_dir / "failure_modes"
     assert not failure_modes_dir.exists() or list(failure_modes_dir.iterdir()) == []
+
+
+def test_loop_outcome_exposes_diagnosis_when_diagnosed_and_none_when_passed() -> None:
+    passed = _loop(FakeSuite(), FakeRerun()).run(*_passing())
+    assert passed.diagnosis is None
+
+    same_env = RerunResult(passed=False, failing_ids=(ALPHA,), exit_code=1, output=f"FAILED {ALPHA} - same")
+    scrubbed = RerunResult(passed=False, failing_ids=(ALPHA,), exit_code=1, output=f"FAILED {ALPHA} - scrubbed")
+    base = RerunResult(passed=False, failing_ids=(ALPHA,), exit_code=1, output=f"FAILED {ALPHA} - base")
+
+    outcome = _loop(FakeSuite(), FakeRerun(same_env, scrubbed), base=base).run(*_failing())
+
+    assert outcome.diagnosis is not None
+    assert outcome.diagnosis.same_env == same_env
+    assert outcome.diagnosis.base == base

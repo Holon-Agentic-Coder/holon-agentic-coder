@@ -449,26 +449,23 @@ class TestFormatPlanMarkdown:
             assert len(fake.calls) == 2 * PRETTIER_PASSES
 
 
-_REGISTRY_UNREACHABLE_MARKERS = ("ENOTFOUND", "EAI_AGAIN", "ECONNREFUSED", "ETIMEDOUT", "network", "could not run")
-
-
 def test_pr_586_paragraph_reaches_a_fixed_point_under_the_resolved_prettier(tmp_path: Path) -> None:
     repo_root = Path(__file__).resolve().parents[3]
+    pinned = calibration_format.detect_pinned_prettier_version(str(repo_root))
+    assert pinned is not None
     shutil.copy(repo_root / ".prettierrc.json", tmp_path / ".prettierrc.json")
+    workflow_dest = tmp_path / ".github" / "workflows" / "test-hygiene.yml"
+    workflow_dest.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy(repo_root / ".github" / "workflows" / "test-hygiene.yml", workflow_dest)
     plan_rel = "plans/I-1-regression/P-2-AB.md"
     plan = tmp_path / plan_rel
     plan.parent.mkdir(parents=True)
     plan.write_text(PR_586_NESTED_BACKTICK_PARAGRAPH, encoding="utf-8")
     prettier_cmd = calibration_format._resolve_prettier_cmd(str(tmp_path))
-    if prettier_cmd is None:
-        pytest.skip("neither a local or cached Prettier nor npx is available")
-    try:
-        format_plan_markdown(plan_rel, str(tmp_path))
-    except PlanFormatError as exc:
-        if any(marker in str(exc) for marker in _REGISTRY_UNREACHABLE_MARKERS):
-            pytest.skip(f"the npm registry is unreachable: {exc}")
-        raise
+    if prettier_cmd is None or prettier_cmd[0] == "npx":
+        pytest.skip(f"no offline pinned prettier@{pinned} binary installed")
 
+    format_plan_markdown(plan_rel, str(tmp_path))
     check = subprocess.run(
         [*prettier_cmd, "--check", plan_rel], cwd=tmp_path, capture_output=True, text=True, timeout=120, check=False
     )

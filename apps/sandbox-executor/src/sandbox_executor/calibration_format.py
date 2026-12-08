@@ -13,11 +13,11 @@ from sandbox_executor.redaction import redact_agent_secrets
 
 logger = logging.getLogger(__name__)
 
-# why: mirrors lint-docs and lint-md (unpinned npx prettier); --yes only suppresses the install prompt. Pinning
-# why: prettier@3.8.4 wrapped inline maths differently from CI's Prettier, so every calibrated head went red.
+# why: mirrors lint-docs and lint-md (bare npx prettier); --yes only suppresses the install prompt. Pinned
+# why: repositories resolve their matching local, cached, or PATH install offline before falling back to npx.
 LINT_DOCS_PRETTIER: tuple[str, ...] = ("npx", "--yes", "prettier")
-# why: the role images bake prettier@3.8.4 globally, so a bare ``npx prettier`` runs 3.8.4 there while CI's unpinned
-# why: npx fetches the registry's latest; PR #586 failed lint-md on that drift. @latest makes npx fetch CI's version.
+# why: target repositories without a Prettier pin keep @latest so they do not silently run a global install
+# why: whose version drifts from their unpinned CI.
 CI_MATCHING_PRETTIER: tuple[str, ...] = ("npx", "--yes", "prettier@latest")
 _UNPINNED_NPX_PRETTIER_PACKAGES: tuple[list[str], ...] = (["prettier"], ["prettier@latest"])
 PRETTIER_TIMEOUT_SECONDS = 120
@@ -179,7 +179,37 @@ def _local_prettier_matches(target_worktree: str, pinned_version: str | None) ->
     return local_bin if installed == pinned_version else None
 
 
-# why: a PATH-global prettier has an arbitrary version, so only the repo pin, the npx cache, or npx itself is trusted.
+def _prettier_package_version_for_binary(binary: Path) -> str | None:
+    try:
+        resolved = binary.resolve(strict=True)
+    except (OSError, RuntimeError):
+        return None
+    for parent in resolved.parents:
+        package_json = parent / "package.json"
+        if not package_json.is_file():
+            continue
+        manifest = _load_json_dict(package_json)
+        if manifest is None or manifest.get("name") != "prettier":
+            return None
+        version = manifest.get("version")
+        return version if isinstance(version, str) and version else None
+    return None
+
+
+def _path_prettier_matches(pinned_version: str | None) -> Path | None:
+    if pinned_version is None:
+        return None
+    found = shutil.which("prettier")
+    if found is None:
+        return None
+    candidate = Path(found)
+    if not _is_executable_file(candidate):
+        return None
+    return candidate if _prettier_package_version_for_binary(candidate) == pinned_version else None
+
+
+# why: pinned repositories accept a PATH prettier whose owning package.json matches the pin offline; unpinned
+# why: repositories keep ignoring PATH prettier because an arbitrary global version can drift from unpinned CI.
 def _resolve_prettier_cmd(target_worktree: str) -> tuple[str, ...] | None:
     pinned = detect_pinned_prettier_version(target_worktree)
     local_bin = _local_prettier_matches(target_worktree, pinned)
@@ -188,6 +218,9 @@ def _resolve_prettier_cmd(target_worktree: str) -> tuple[str, ...] | None:
     cached_prettier = _newest_cached_npx_prettier(pinned)
     if cached_prettier is not None:
         return (str(cached_prettier),)
+    path_prettier = _path_prettier_matches(pinned)
+    if path_prettier is not None:
+        return (str(path_prettier),)
     if shutil.which("npx") is not None:
         return prettier_npx_command(pinned)
     return None

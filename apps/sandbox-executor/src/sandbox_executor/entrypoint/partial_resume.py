@@ -35,10 +35,6 @@ def _is_ancestor(repo: GitRepository, ancestor: str, descendant: str) -> bool:
     return repo.merge_base(ancestor, descendant, is_ancestor=True).returncode == 0
 
 
-def _is_ledger_path(path: str) -> bool:
-    return path.startswith(_LEDGER_DIR_PREFIX) and path.endswith(_LEDGER_FILE_SUFFIX)
-
-
 def intent_branch_tip(repo: GitRepository, plan_branch_prefix: str) -> str | None:
     intent_branch = f"{split_plan_branch(plan_branch_prefix)[0]}{INTENT_SUFFIX}"
     for ref in (f"refs/remotes/origin/{intent_branch}", f"refs/heads/{intent_branch}"):
@@ -66,7 +62,11 @@ def plan_lineage_refusal(repo: GitRepository, plan_tip: str, head: str, intent_t
 
 def _only_ledgers_changed(repo: GitRepository, base: str, tip: str) -> bool:
     changed = _stdout(repo, ["diff", "--name-only", base, tip])
-    return changed is not None and all(_is_ledger_path(path) for path in changed.splitlines() if path)
+    return changed is not None and all(
+        path.startswith(_LEDGER_DIR_PREFIX) and path.endswith(_LEDGER_FILE_SUFFIX)
+        for path in changed.splitlines()
+        if path
+    )
 
 
 def _is_clean_engine_merge(repo: GitRepository, commit: str, parents: list[str]) -> bool:

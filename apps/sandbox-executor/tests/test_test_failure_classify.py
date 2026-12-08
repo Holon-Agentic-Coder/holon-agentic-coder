@@ -1,14 +1,21 @@
+import subprocess
 from collections.abc import Mapping
+from pathlib import Path
 
 import pytest
 from sandbox_executor.entrypoint.test_failure_classify import (
     NOT_RUN,
+    Diagnosis,
     FailureClass,
     RerunResult,
+    changed_paths_since_merge_base,
     classify,
     diagnose,
+    failing_files_untouched,
     identity_suspects,
     scrubbed_environment,
+    signatures_match_base,
+    test_file_of,
 )
 
 IDS = ("tests/test_a.py::test_alpha",)
@@ -158,3 +165,100 @@ def test_a_failing_base_output_mentioning_not_found_is_not_absent():
     assert base_check_of(real) == "failed"
     missing = RerunResult(passed=False, exit_code=1, output="ERROR: not found: /repo/tests/test_x.py::test_y")
     assert base_check_of(missing) == "absent"
+
+
+@pytest.mark.parametrize(
+    ("node_id", "expected"),
+    [
+        ("tests/test_a.py::test_alpha", "tests/test_a.py"),
+        ("tests/test_a.py::TestGroup::test_alpha[1-2]", "tests/test_a.py"),
+        ("./tests/test_a.py::test_alpha", "tests/test_a.py"),
+        ("tests/test_a.py", None),
+        ("::test_alpha", None),
+        ("/abs/tests/test_a.py::test_alpha", None),
+        ("../tests/test_a.py::test_alpha", None),
+        (".::test_alpha", None),
+        ("..::test_alpha", None),
+    ],
+)
+def test_file_of_extracts_relative_path_or_fails_closed(node_id: str, expected: str | None) -> None:
+    assert test_file_of(node_id) == expected
+
+
+def _rerun_output(test_id: str, error_line: str) -> str:
+    test_name = test_id.rsplit("::", 1)[-1]
+    return f"___ {test_name} ___\nE   {error_line}\nFAILED {test_id} - {error_line}\n1 failed in 0.1s"
+
+
+def test_signatures_match_base_handles_matching_normalised_and_fail_closed_cases() -> None:
+    same = RerunResult(
+        passed=False,
+        failing_ids=IDS,
+        exit_code=1,
+        output=_rerun_output(IDS[0], "AssertionError: at 0x1234 in /tmp/run1/a.py line 42"),
+    )
+    base_matching = RerunResult(
+        passed=False,
+        failing_ids=IDS,
+        exit_code=1,
+        output=_rerun_output(IDS[0], "AssertionError: at 0xabcd in /tmp/run2/b.py line 99"),
+    )
+    base_different = RerunResult(
+        passed=False,
+        failing_ids=IDS,
+        exit_code=1,
+        output=_rerun_output(IDS[0], "ValueError: different root cause"),
+    )
+    empty = RerunResult(passed=False, failing_ids=IDS, exit_code=1, output="")
+
+    assert signatures_match_base(IDS, Diagnosis(FailureClass.PRE_EXISTING, same_env=same, base=base_matching))
+    assert not signatures_match_base(IDS, Diagnosis(FailureClass.PRE_EXISTING, same_env=same, base=base_different))
+    assert not signatures_match_base(IDS, None)
+    assert not signatures_match_base((), Diagnosis(FailureClass.PRE_EXISTING, same_env=same, base=base_matching))
+    assert not signatures_match_base(IDS, Diagnosis(FailureClass.PRE_EXISTING, same_env=NOT_RUN, base=base_matching))
+    assert not signatures_match_base(IDS, Diagnosis(FailureClass.PRE_EXISTING, same_env=same, base=NOT_RUN))
+    assert not signatures_match_base(IDS, Diagnosis(FailureClass.PRE_EXISTING, same_env=PASS, base=base_matching))
+    assert not signatures_match_base(IDS, Diagnosis(FailureClass.PRE_EXISTING, same_env=same, base=PASS))
+    assert not signatures_match_base(IDS, Diagnosis(FailureClass.PRE_EXISTING, same_env=empty, base=empty))
+
+
+def _git(cwd: Path, *args: str) -> None:
+    subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True)
+
+
+def test_changed_paths_since_merge_base_and_untouched_check(tmp_path: Path) -> None:
+    assert changed_paths_since_merge_base(str(tmp_path), "main") is None
+    assert not failing_files_untouched(IDS, None)
+
+    repo = tmp_path / "repo"
+    (repo / "tests").mkdir(parents=True)
+    (repo / "tests" / "test_a.py").write_text("def test_alpha(): assert False\n")
+    (repo / "tests" / "test_b.py").write_text("def test_beta(): assert True\n")
+    (repo / "tests" / "test_c.py").write_text("def test_gamma(): assert True\n")
+    (repo / "other.py").write_text("X = 1\n")
+    _git(repo, "init", "-q", "-b", "main")
+    _git(repo, "config", "user.name", "Test")
+    _git(repo, "config", "user.email", "test@example.com")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-q", "-m", "base")
+    _git(repo, "checkout", "-q", "-b", "feature")
+
+    (repo / "other.py").write_text("X = 2\n")
+    _git(repo, "commit", "-q", "-am", "committed unrelated")
+
+    paths = changed_paths_since_merge_base(str(repo), "main")
+    assert paths == frozenset({"other.py"})
+    assert failing_files_untouched(IDS, paths)
+
+    (repo / "tests" / "test_b.py").write_text("def test_beta(): assert False\n")
+    _git(repo, "add", "tests/test_b.py")
+    (repo / "tests" / "test_c.py").write_text("def test_gamma(): assert False\n")
+    (repo / "tests" / "test_new.py").write_text("def test_new(): assert False\n")
+
+    paths = changed_paths_since_merge_base(str(repo), "main")
+    assert paths == frozenset({"other.py", "tests/test_b.py", "tests/test_c.py", "tests/test_new.py"})
+    assert failing_files_untouched(IDS, paths)
+    assert not failing_files_untouched(("tests/test_b.py::test_beta",), paths)
+    assert not failing_files_untouched(("tests/test_c.py::test_gamma",), paths)
+    assert not failing_files_untouched(("tests/test_new.py::test_new",), paths)
+    assert not failing_files_untouched(("unparseable",), paths)

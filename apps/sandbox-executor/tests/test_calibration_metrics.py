@@ -24,6 +24,7 @@ from sandbox_executor.calibration.actual import ACTUAL_METRIC_EXTRACTORS
 from sandbox_executor.calibration.actual_evidence import (
     measured_duration_seconds,
     measured_tokens,
+    measured_tool_call_count,
     measured_tool_call_failures,
     parse_numstat,
     parse_shortstat,
@@ -619,6 +620,7 @@ def test_actual_metric_extractors_run_in_the_reviewed_order():
         "duration",
         "tokens",
         "tool_call_failures",
+        "tool_call_count",
         "test_pass_rate",
         "patch_size",
         "value",
@@ -665,12 +667,23 @@ def test_created_at_gaps_between_rows_are_not_a_duration(monkeypatch):
 
 def test_telemetry_stays_unmeasured_without_timing_or_usage(monkeypatch):
     actual = _actual_from_ledger_rows(monkeypatch, [{**_TELEMETRY_ROW, "created_at": "2026-01-01T00:00:00Z"}])
-    assert (actual.duration_seconds, actual.tokens, actual.tool_call_failures) == (None, None, None)
+    assert (actual.duration_seconds, actual.tokens, actual.tool_call_count, actual.tool_call_failures) == (
+        None,
+        None,
+        None,
+        None,
+    )
 
 
 def test_tokens_and_tool_call_failures_come_from_the_latest_measured_row(monkeypatch):
     rows = [
-        {**_TELEMETRY_ROW, "tokens": 100, "tool_call_failures": 1, "created_at": "2026-01-01T00:00:00Z"},
+        {
+            **_TELEMETRY_ROW,
+            "tokens": 100,
+            "tool_call_count": 7,
+            "tool_call_failure_count": 1,
+            "created_at": "2026-01-01T00:00:00Z",
+        },
         {**_TELEMETRY_ROW, "input_tokens": 20, "output_tokens": 5, "created_at": "2026-01-01T00:00:10Z"},
         {
             **_TELEMETRY_ROW,
@@ -680,20 +693,46 @@ def test_tokens_and_tool_call_failures_come_from_the_latest_measured_row(monkeyp
         },
     ]
     actual = _actual_from_ledger_rows(monkeypatch, rows)
-    assert (actual.tokens, actual.tool_call_failures, actual.duration_seconds) == (9, 1, 60.0)
+    assert (actual.tokens, actual.tool_call_count, actual.tool_call_failures, actual.duration_seconds) == (
+        9,
+        7,
+        1,
+        60.0,
+    )
 
 
 def test_revision_rows_restating_usage_do_not_double_count(monkeypatch):
-    base = {**_TELEMETRY_ROW, "tokens": 500, "tool_call_failures": 2, "created_at": "2026-01-01T00:00:00Z"}
+    base = {
+        **_TELEMETRY_ROW,
+        "tokens": 500,
+        "tool_call_count": 14,
+        "tool_call_failure_count": 2,
+        "created_at": "2026-01-01T00:00:00Z",
+    }
     rows = [base, {**base, "status": "sync_conflict", "ledger_revision": 2}]
     actual = _actual_from_ledger_rows(monkeypatch, rows)
-    assert (actual.tokens, actual.tool_call_failures) == (500, 2)
+    assert (actual.tokens, actual.tool_call_count, actual.tool_call_failures) == (500, 14, 2)
+
+
+def test_tool_telemetry_key_precedence_legacy_fallback_and_zero_semantics(monkeypatch):
+    assert measured_tool_call_failures([{"tool_call_failures": 3}]) == 3
+    assert measured_tool_call_failures([{"tool_call_failure_count": 0, "tool_call_failures": 3}]) == 0
+    assert measured_tool_call_failures([{"tool_call_failure_count": 1, "tool_call_failures": 3}]) == 1
+    actual = _actual_from_ledger_rows(monkeypatch, [{**_TELEMETRY_ROW, "tool_call_count": 0}])
+    assert (actual.tool_call_count, actual.tool_call_failures) == (0, None)
 
 
 @pytest.mark.parametrize("invalid", [True, -5, float("nan"), "12", None])
 def test_invalid_telemetry_values_are_ignored(invalid):
-    row = {"tokens": invalid, "usage": {"input_tokens": invalid}, "tool_call_failures": invalid}
+    row = {
+        "tokens": invalid,
+        "usage": {"input_tokens": invalid},
+        "tool_call_count": invalid,
+        "tool_call_failure_count": invalid,
+        "tool_call_failures": invalid,
+    }
     assert measured_tokens([row]) is None
+    assert measured_tool_call_count([row]) is None
     assert measured_tool_call_failures([row]) is None
     assert measured_duration_seconds([{"elapsed_seconds": invalid, "duration": invalid}]) is None
 

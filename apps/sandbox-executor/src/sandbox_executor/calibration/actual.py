@@ -41,6 +41,7 @@ class ActualMetrics:
     impact_with_bugs: float = 0.0
     bug_ev_drag: float = 0.0
     tool_call_failures: int | None = None
+    tool_call_count: int | None = None
 
     def __post_init__(self) -> None:
         if self.ev != 0.0:
@@ -94,6 +95,10 @@ def _extract_tokens(actual: ActualMetrics, _meta: dict[str, Any], evidence: Exec
 
 def _extract_tool_call_failures(actual: ActualMetrics, _meta: dict[str, Any], evidence: ExecutionEvidence) -> None:
     actual.tool_call_failures = evidence.tool_call_failures
+
+
+def _extract_tool_call_count(actual: ActualMetrics, _meta: dict[str, Any], evidence: ExecutionEvidence) -> None:
+    actual.tool_call_count = evidence.tool_call_count
 
 
 def _extract_test_pass_rate(actual: ActualMetrics, _meta: dict[str, Any], evidence: ExecutionEvidence) -> None:
@@ -184,6 +189,7 @@ ACTUAL_METRIC_EXTRACTORS: tuple[tuple[str, MetricExtractor], ...] = (
     ("duration", _extract_duration),
     ("tokens", _extract_tokens),
     ("tool_call_failures", _extract_tool_call_failures),
+    ("tool_call_count", _extract_tool_call_count),
     ("test_pass_rate", _extract_test_pass_rate),
     ("patch_size", _extract_patch_size),
     ("value", _extract_value),

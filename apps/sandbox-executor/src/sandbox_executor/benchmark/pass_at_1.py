@@ -83,11 +83,6 @@ def utc_timestamp(moment: datetime) -> str:
     return moment.astimezone(UTC).isoformat(timespec="seconds")
 
 
-def pass_at_1_ratio(passed: int, total: int) -> float:
-    # why: a fixed precision keeps the JSON report byte-stable across platforms and Python float repr changes
-    return round(passed / total, PASS_AT_1_PRECISION)
-
-
 def run_pass_at_1(
     tasks: Iterable[BenchmarkTask],
     evaluator: Evaluator,
@@ -103,7 +98,8 @@ def run_pass_at_1(
         created_at=utc_timestamp(clock()),
         total=len(results),
         passed=passed,
-        pass_at_1=pass_at_1_ratio(passed, len(results)),
+        # why: a fixed precision keeps the JSON report byte-stable across platforms and Python float repr changes
+        pass_at_1=round(passed / len(results), PASS_AT_1_PRECISION),
         results=results,
     )
 

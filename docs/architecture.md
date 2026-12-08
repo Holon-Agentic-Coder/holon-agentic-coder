@@ -714,16 +714,22 @@ limits are annotated with inline `# noqa: <codes>` comments directly on their `d
 
 The complexity gate is protected by an automated ratchet test at `apps/sandbox-executor/tests/test_complexity_gate.py`:
 
-- The test scans all Python files in `apps/sandbox-executor/src` and counts the inline complexity `# noqa` directives
-  (`C901`, `PLR0911`, `PLR0912`, `PLR0913`, `PLR0915`) on function definitions.
-- The total count cannot exceed the established baseline (`BASELINE_COMPLEXITY_NOQA_COUNT = 187`,
-  `BASELINE_ANNOTATED_FUNCTIONS_COUNT = 91`), and every annotation must match an entry in the frozen identity snapshot
-  (`BASELINE_SNAPSHOT`, a multiset of `(relative path, rule codes)` pairs), so removing a legacy suppression never
-  licenses adding or relocating another one.
-- Within the ratchet's scope (`apps/sandbox-executor/src`), any new complex function or new complexity `# noqa`
-  directive fails CI. Code outside that tree (for example `tests/`) is not covered by the ratchet and is gated by
-  `ruff check` alone; bare `# noqa` directives without rule codes are rejected repo-wide via the `PGH004` lint.
-- When legacy functions are simplified or refactored, the baseline constants and snapshot must be ratcheted down,
-  ensuring codebase complexity only decreases over time.
+- The test scans every Python file under `apps/sandbox-executor/src` and every top-level `scripts/*.py` file (files in
+  subdirectories of `scripts/` are not scanned) and counts the inline complexity `# noqa` directives (`C901`, `PLR0911`,
+  `PLR0912`, `PLR0913`, `PLR0915`) on function definitions.
+- The frozen baseline for `apps/sandbox-executor/src` is `BASELINE_COMPLEXITY_NOQA_COUNT = 22` rule codes on
+  `BASELINE_ANNOTATED_FUNCTIONS_COUNT = 22` annotated functions, together with the identity snapshot
+  (`BASELINE_SNAPSHOT`, a multiset of `(relative path, rule codes)` pairs). The baseline for top-level scripts is zero
+  (`BASELINE_SCRIPTS_COMPLEXITY_NOQA_COUNT = 0`), and a complexity rule code in a `# noqa` on any other line of either
+  tree fails as well.
+- The baseline is shrink-only. The measured rule count, the annotated-function count and the multiset must equal the
+  frozen baseline exactly: adding or relocating a suppression fails, and removing one also fails until the baseline
+  constants and the snapshot are lowered in the same change. The baseline is never raised, so removing a legacy
+  suppression never licenses adding or relocating another one.
+- A function-level ratchet measures every function in both trees from the syntax tree and holds it to cyclomatic
+  complexity `<= 15` (`MAX_FUNCTION_COMPLEXITY`) and nesting depth `<= 4` (`MAX_FUNCTION_NESTING`). Its allowlist
+  (`FROZEN_FUNCTION_LIMITS`) is empty and is itself guarded against growth, so any function above either limit fails CI.
+- Code outside those two trees (for example `tests/`) is not covered by the ratchet and is gated by `ruff check` alone;
+  bare `# noqa` directives without rule codes are rejected repo-wide via the `PGH004` lint.
 - The snapshot names the module that carries each annotation. Since the flow engine split, its entries name
   `sandbox_executor/flow/<module>.py` paths rather than the former `sandbox_executor/flow.py`.

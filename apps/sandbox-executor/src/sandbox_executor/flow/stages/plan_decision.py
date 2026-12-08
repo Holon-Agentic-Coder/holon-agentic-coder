@@ -55,11 +55,8 @@ class PlanBudget:
         plan_md_rel = recorded_plan_file(plan_row.get("plan_file"), self.plan_branch)
         plan_content = _git_show_text(self.context.target_worktree, self.plan_ref, plan_md_rel) or ""
         decision = should_decompose(plan_row, plan_content, self.context.intent_data)
-        self.backfill(plan_row, decision)
+        _backfill_plan_row(self.context, plan_row, decision)
         return decision
-
-    def backfill(self, plan_row: dict[str, Any], decision: DecompositionDecision) -> str | None:
-        return _backfill_plan_row(self.context, plan_row, decision)
 
 
 def _plan_budget_decision(context: FlowContext) -> DecompositionDecision | None:

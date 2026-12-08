@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 from sandbox_executor import execution_notes_format
-from sandbox_executor.calibration_format import LINT_DOCS_PRETTIER, PRETTIER_PASSES
+from sandbox_executor.calibration_format import CI_MATCHING_PRETTIER, PRETTIER_PASSES
 from sandbox_executor.execution_notes_format import (
     format_execution_notes,
     format_own_execution_notes,
@@ -45,7 +45,7 @@ class RepositoryPrettierStandIn:
         self.calls: list[tuple[list[str], str]] = []
 
     def __call__(self, mode: str, notes_rel: str, repo_dir: str) -> subprocess.CompletedProcess[str]:
-        argv = [*LINT_DOCS_PRETTIER, mode, notes_rel]
+        argv = [*CI_MATCHING_PRETTIER, mode, notes_rel]
         self.calls.append((argv, repo_dir))
         notes = Path(repo_dir, notes_rel)
         if mode == "--write":
@@ -78,7 +78,7 @@ def write_notes(repo: Path, notes_rel: str = OWN_NOTES, content: str = MISALIGNE
 def prettier(monkeypatch: pytest.MonkeyPatch) -> RepositoryPrettierStandIn:
     stand_in = RepositoryPrettierStandIn()
     monkeypatch.setattr(execution_notes_format, "_repository_prettier", stand_in)
-    monkeypatch.setattr(execution_notes_format.shutil, "which", lambda name: f"/usr/bin/{name}")
+    monkeypatch.setattr(execution_notes_format, "resolve_prettier_command", lambda _repo_dir: CI_MATCHING_PRETTIER)
     monkeypatch.setattr(execution_notes_format, "format_plan_artifact", unchanged_fences)
     return stand_in
 
@@ -117,15 +117,22 @@ def test_repository_prettier_argv_writes_then_checks_in_the_repository(
         calls.append((argv, dict(kwargs)))
         return completed
 
-    monkeypatch.setattr(execution_notes_format.shutil, "which", lambda _name: "/usr/bin/npx")
+    resolved_repo_dirs: list[str] = []
+
+    def resolve_installed_binary(repo_dir: str) -> tuple[str, ...]:
+        resolved_repo_dirs.append(repo_dir)
+        return ("/opt/prettier/bin/prettier",)
+
+    monkeypatch.setattr(execution_notes_format, "resolve_prettier_command", resolve_installed_binary)
     monkeypatch.setattr(execution_notes_format, "format_plan_artifact", unchanged_fences)
     monkeypatch.setattr(execution_notes_format.subprocess, "run", record_run)
     format_execution_notes(OWN_NOTES, str(tmp_path))
     argvs = [argv for argv, _ in calls]
     assert argvs == [
-        ["npx", "--yes", "prettier", "--write", OWN_NOTES],
-        ["npx", "--yes", "prettier", "--check", OWN_NOTES],
+        ["/opt/prettier/bin/prettier", "--write", OWN_NOTES],
+        ["/opt/prettier/bin/prettier", "--check", OWN_NOTES],
     ]
+    assert set(resolved_repo_dirs) == {str(tmp_path)}
     assert {kwargs["cwd"] for _, kwargs in calls} == {str(tmp_path)}
     assert all("env" not in kwargs for _, kwargs in calls)
 
@@ -156,13 +163,36 @@ def test_missing_npx_warns_once_naming_the_notes(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     write_notes(tmp_path)
-    monkeypatch.setattr(execution_notes_format.shutil, "which", lambda _name: None)
+    monkeypatch.setattr(execution_notes_format, "resolve_prettier_command", lambda _repo_dir: None)
     with caplog.at_level(logging.WARNING):
         assert not format_execution_notes(OWN_NOTES, str(tmp_path))
     warnings = [record.message for record in caplog.records if record.levelno == logging.WARNING]
-    assert warnings == [f"Warning: Prettier formatting skipped for {OWN_NOTES}: npx is not on PATH"]
+    assert warnings == [
+        f"Warning: Prettier formatting skipped for {OWN_NOTES}: no prettier binary found and npx is not on PATH"
+    ]
     assert OWN_NOTES in capsys.readouterr().err
     assert prettier.calls == []
+
+
+def test_resolver_losing_prettier_before_the_run_warns_once_and_starts_no_process(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    notes = write_notes(tmp_path)
+    resolutions: list[tuple[str, ...] | None] = [("/opt/prettier/bin/prettier",), None]
+    started: list[object] = []
+    monkeypatch.setattr(execution_notes_format, "resolve_prettier_command", lambda _repo_dir: resolutions.pop(0))
+    monkeypatch.setattr(execution_notes_format, "format_plan_artifact", unchanged_fences)
+    monkeypatch.setattr(execution_notes_format.subprocess, "run", lambda *args, **_kwargs: started.append(args))
+    with caplog.at_level(logging.WARNING):
+        assert not format_execution_notes(OWN_NOTES, str(tmp_path))
+    warnings = [record.message for record in caplog.records if record.levelno == logging.WARNING]
+    assert warnings == [
+        f"Warning: Prettier formatting skipped for {OWN_NOTES}: "
+        "Prettier could not run: no prettier binary found and npx is not on PATH"
+    ]
+    assert resolutions == []
+    assert started == []
+    assert notes.read_text(encoding="utf-8") == MISALIGNED_NOTES
 
 
 def test_failing_write_warns_once_and_skips_the_check(
@@ -175,7 +205,7 @@ def test_failing_write_warns_once_and_skips_the_check(
     warnings = [record.message for record in caplog.records if record.levelno == logging.WARNING]
     assert len(warnings) == 1
     assert OWN_NOTES in warnings[0]
-    assert [argv[3] for argv, _ in prettier.calls] == ["--write"]
+    assert [argv[-2] for argv, _ in prettier.calls] == ["--write"]
 
 
 def test_prettier_that_cannot_start_is_a_warning(
@@ -237,7 +267,7 @@ def test_own_notes_formatter_never_opens_another_flows_notes(
     foreign = write_notes(tmp_path, FOREIGN_NOTES)
     assert format_own_execution_notes(str(tmp_path), FLOW_BRANCH)
     assert foreign.read_text(encoding="utf-8") == MISALIGNED_NOTES
-    assert {argv[4] for argv, _ in prettier.calls} == {OWN_NOTES}
+    assert {argv[-1] for argv, _ in prettier.calls} == {OWN_NOTES}
 
 
 def test_plan_branch_formats_no_notes(tmp_path: Path, prettier: RepositoryPrettierStandIn) -> None:

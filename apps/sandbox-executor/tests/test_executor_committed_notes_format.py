@@ -41,7 +41,7 @@ class _ConvergeRecorder:
 def repository_prettier(monkeypatch: pytest.MonkeyPatch) -> RepositoryPrettierStandIn:
     stand_in = RepositoryPrettierStandIn()
     monkeypatch.setattr(execution_notes_format, "_repository_prettier", stand_in)
-    monkeypatch.setattr(execution_notes_format.shutil, "which", lambda name: f"/usr/bin/{name}")
+    monkeypatch.setattr(execution_notes_format, "resolve_prettier_command", lambda _repo_dir: ("/usr/bin/prettier",))
     return stand_in
 
 
@@ -215,7 +215,7 @@ def test_a_failing_notes_formatter_warns_once_and_the_execution_still_commits(
 ) -> None:
     monkeypatch.setattr(execution_notes_format, "format_plan_artifact", unchanged_fences)
     if failure == "npx_missing":
-        monkeypatch.setattr(execution_notes_format.shutil, "which", lambda _name: None)
+        monkeypatch.setattr(execution_notes_format, "resolve_prettier_command", lambda _repo_dir: None)
     else:
         repository_prettier.write_returncode = 2
     with caplog.at_level(logging.WARNING, logger=execution_notes_format.logger.name):

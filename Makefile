@@ -318,14 +318,15 @@ check-prerequisites:
 		NPX_STATUS=0; NPX_VER=$$(npx --version 2>/dev/null) || NPX_STATUS=$$?; \
 		if [ "$$NPX_STATUS" -ne 0 ] || [ -z "$$(printf '%s' "$$NPX_VER" | tr -d '[:space:]')" ]; then \
 			echo "$(COLOR_YELLOW)⚠️  Unusable: npx is on PATH but 'npx --version' failed (exit $$NPX_STATUS) or produced no output$(COLOR_RESET)"; \
-			echo "   The Prettier-backed doc targets cannot run through it; reinstall node, or repair the PATH entry shadowing it."; \
+			echo "   npx is not used: Node.js runs the installed Prettier that scripts/pinned_prettier.py executes and npm installs it; reinstall node, or repair the PATH entry shadowing it."; \
 			WARNINGS=$$((WARNINGS + 1)); \
 		else \
 			echo "$(COLOR_GREEN)✅ Found: npx v$$NPX_VER$(COLOR_RESET)"; \
 		fi; \
 	else \
 		echo "$(COLOR_YELLOW)⚠️  Missing: npx not found$(COLOR_RESET)"; \
-		echo "   npx is required for 'uv run task lint-docs' and 'uv run task format-docs' (Prettier)."; \
+		echo "   'uv run task lint-docs' and 'uv run task format-docs' run an installed Prettier matching the repository pin through scripts/pinned_prettier.py, which prints the install command."; \
+		echo "   npx is not used: Node.js runs the installed Prettier and npm installs it."; \
 		WARNINGS=$$((WARNINGS + 1)); \
 	fi; \
 	\
@@ -458,7 +459,7 @@ lint-yaml:
 	echo "$(COLOR_BOLD)Validating YAML files with Prettier...$(COLOR_RESET)"; \
 	FILES=$$(find $(LINT_TARGET) -type d \( -name ".git" -o -name ".venv" -o -name "holon-coherence" \) -prune -o -type f \( -name "*.yml" -o -name "*.yaml" \) -print); \
 	if [ -n "$$FILES" ]; then \
-		echo "$$FILES" | xargs npx prettier --check >/dev/null || { echo "$(COLOR_RED)❌ YAML validation failed$(COLOR_RESET)"; exit 1; }; \
+		echo "$$FILES" | xargs python3 scripts/pinned_prettier.py --check >/dev/null || { echo "$(COLOR_RED)❌ YAML validation failed$(COLOR_RESET)"; exit 1; }; \
 	fi; \
 	echo "$(COLOR_GREEN)✅ All YAML files are valid.$(COLOR_RESET)"
 
@@ -477,9 +478,9 @@ lint-md:
 	@if [ -n "$(DRY_RUN)" ]; then exit 0; fi; \
 	echo "$(COLOR_BOLD)Checking markdown formatting with Prettier...$(COLOR_RESET)"; \
 	if [ "$(LINT_TARGET)" = "." ]; then \
-		npx prettier --check "**/*.md" || { echo "$(COLOR_RED)❌ Markdown formatting check failed$(COLOR_RESET)"; exit 1; }; \
+		python3 scripts/pinned_prettier.py --check "**/*.md" || { echo "$(COLOR_RED)❌ Markdown formatting check failed$(COLOR_RESET)"; exit 1; }; \
 	else \
-		npx prettier --check "$(LINT_TARGET)" || { echo "$(COLOR_RED)❌ Markdown formatting check failed$(COLOR_RESET)"; exit 1; }; \
+		python3 scripts/pinned_prettier.py --check "$(LINT_TARGET)" || { echo "$(COLOR_RED)❌ Markdown formatting check failed$(COLOR_RESET)"; exit 1; }; \
 	fi; \
 	echo "$(COLOR_GREEN)✅ Markdown formatting check passed.$(COLOR_RESET)"
 

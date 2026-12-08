@@ -1,5 +1,6 @@
 """Hermetic unit tests for sandbox_executor.formatting (prettier convergence utility)."""
 
+import json
 import shutil
 import subprocess
 from dataclasses import dataclass, field
@@ -8,7 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 from sandbox_executor import calibration_format, formatting
-from sandbox_executor.calibration_format import LINT_DOCS_PRETTIER, PRETTIER_PASSES
+from sandbox_executor.calibration_format import CI_MATCHING_PRETTIER, PRETTIER_PASSES
 from sandbox_executor.formatting import (
     DEFAULT_MAX_PASSES,
     PlanFormatError,
@@ -302,7 +303,7 @@ class _FakePlanPrettier:
     calls: list[tuple[list[str], str]] = field(default_factory=list)
 
     def __call__(self, mode: str, report_rel: str, repo_dir: str) -> subprocess.CompletedProcess[str]:
-        argv = [*LINT_DOCS_PRETTIER, mode, report_rel]
+        argv = [*CI_MATCHING_PRETTIER, mode, report_rel]
         self.calls.append((argv, repo_dir))
         if self.raises is not None:
             raise self.raises
@@ -337,6 +338,19 @@ def no_real_npx(monkeypatch: pytest.MonkeyPatch) -> None:
         "sandbox_executor.calibration_format.shutil.which",
         lambda name: "/usr/bin/npx" if name == "npx" else real_which(name),
     )
+
+
+def _install_stub_path_prettier(root: Path, version: str) -> Path:
+    package_dir = root / "lib" / "node_modules" / "prettier"
+    entry_point = package_dir / "bin" / "prettier.cjs"
+    entry_point.parent.mkdir(parents=True)
+    entry_point.write_text("#!/bin/sh\n", encoding="utf-8")
+    entry_point.chmod(0o755)
+    (package_dir / "package.json").write_text(json.dumps({"name": "prettier", "version": version}), encoding="utf-8")
+    installed = root / "bin" / "prettier"
+    installed.parent.mkdir()
+    installed.symlink_to(entry_point)
+    return installed
 
 
 @pytest.mark.usefixtures("no_real_npx")
@@ -433,6 +447,7 @@ class TestFormatPlanMarkdown:
         fake = fake_factory(secret)
         unchanged = FenceFormatOutcome(_PLAN_REL, FenceFormatStatus.UNCHANGED)
         self._monkeypatch.setattr(formatting, "format_plan_artifact", lambda *_args, **_kwargs: unchanged)
+        self._monkeypatch.setenv("HOME", str(tmp_path / "empty-home"))
         self._monkeypatch.setattr("sandbox_executor.calibration_format.shutil.which", lambda _name: which_value)
         self._monkeypatch.setattr(calibration_format, "_run_prettier", fake)
         with pytest.raises(PlanFormatError) as excinfo:
@@ -441,12 +456,34 @@ class TestFormatPlanMarkdown:
         message = str(excinfo.value)
         assert expected_reason in message
         assert _PLAN_REL in message
-        assert f"npx prettier --check {_PLAN_REL}" in message
+        assert f"reproduce with: npx --yes prettier@latest --check {_PLAN_REL}" in message
         if has_secret:
             assert secret not in message
             assert "*******" in message
         if expected_reason == "check exited 1":
             assert len(fake.calls) == 2 * PRETTIER_PASSES
+
+    def test_reproduce_hint_names_the_installed_binary_matching_the_pin(self, tmp_path: Path) -> None:
+        repo = tmp_path / "repo"
+        self._write_plan(repo)
+        workflow = repo / ".github" / "workflows" / "test-hygiene.yml"
+        workflow.parent.mkdir(parents=True)
+        workflow.write_text("run: npm install -g --no-audit --no-fund prettier@3.10.2\n", encoding="utf-8")
+        installed = _install_stub_path_prettier(tmp_path / "global", "3.10.2")
+        unchanged = FenceFormatOutcome(_PLAN_REL, FenceFormatStatus.UNCHANGED)
+        self._monkeypatch.setattr(formatting, "format_plan_artifact", lambda *_args, **_kwargs: unchanged)
+        self._monkeypatch.setenv("HOME", str(tmp_path / "empty-home"))
+        self._monkeypatch.setattr(
+            "sandbox_executor.calibration_format.shutil.which",
+            lambda name: str(installed) if name == "prettier" else None,
+        )
+        self._monkeypatch.setattr(calibration_format, "_run_prettier", _FakePlanPrettier(check_returncode=1))
+        with pytest.raises(PlanFormatError) as excinfo:
+            format_plan_markdown(_PLAN_REL, str(repo))
+
+        message = str(excinfo.value)
+        assert message.endswith(f"reproduce with: {installed} --check {_PLAN_REL}")
+        assert "npx" not in message
 
 
 def test_pr_586_paragraph_reaches_a_fixed_point_under_the_resolved_prettier(tmp_path: Path) -> None:

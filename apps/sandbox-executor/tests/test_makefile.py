@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import contextlib
+import json
 import os
 import pathlib
 import shutil
@@ -8,6 +9,7 @@ import subprocess
 import typing
 
 import pytest
+from sandbox_executor.calibration_format import detect_pinned_prettier_version
 
 from tests.make_dry_run import SharedMakeRuns
 
@@ -274,6 +276,7 @@ def _setup_mock_env(  # noqa: PLR0913
         "mkdir",
         "find",
         "python3",
+        "xargs",
     ]
     for tool in essential_tools:
         target = shutil.which(tool)
@@ -452,6 +455,9 @@ def test_check_prerequisites_warns_without_failing_when_npx_is_missing(
 
     assert result.returncode == 0, "missing npx was treated as fatal"
     assert "Missing: npx not found" in result.stdout
+    assert "through scripts/pinned_prettier.py, which prints the install command" in result.stdout
+    assert "npx is not used: Node.js runs the installed Prettier and npm installs it." in result.stdout
+    assert "npx is required" not in result.stdout
     assert "optional/advisory check(s) raised warnings" in result.stdout
 
 
@@ -605,6 +611,7 @@ def test_check_prerequisites_warns_when_the_advisory_npx_probe_exits_nonzero(
 
     assert result.returncode == 0, "an advisory probe failure must not fail the run"
     assert "Unusable: npx is on PATH but 'npx --version' failed (exit 4)" in result.stdout
+    assert "npx is not used: Node.js runs the installed Prettier that scripts/pinned_prettier.py" in result.stdout
 
 
 # why: the Root CA step needs -addext, so classification reads the version line's first token rather
@@ -667,6 +674,25 @@ def test_tools_target_reports_paths_and_versions(tmp_path: pathlib.Path) -> None
     assert "All toolbelt tools are present." in stdout
 
 
+def _install_failing_pinned_prettier(tmp_path: pathlib.Path, env: dict[str, str]) -> pathlib.Path:
+    pinned = detect_pinned_prettier_version(str(_get_repo_root()))
+    assert pinned is not None, "the repository names no Prettier pin"
+    invocation_record = tmp_path / "prettier-invocation.txt"
+    package_dir = tmp_path / "prettier-package"
+    (package_dir / "bin").mkdir(parents=True)
+    _write_exe(
+        package_dir / "bin" / "prettier.cjs",
+        f'#!/bin/sh\nprintf \'%s\\n\' "$@" > "{invocation_record}"\nexit 1\n',
+    )
+    (package_dir / "package.json").write_text(json.dumps({"name": "prettier", "version": pinned}), encoding="utf-8")
+    (tmp_path / "bin" / "prettier").symlink_to(package_dir / "bin" / "prettier.cjs")
+    empty_home = tmp_path / "empty-home"
+    empty_home.mkdir()
+    env["HOME"] = str(empty_home)
+    env.pop("PYTHONPATH", None)
+    return invocation_record
+
+
 def test_lint_json_fails_on_malformed_fixture(tmp_path: pathlib.Path) -> None:
     fixture_dir = tmp_path / "fixture"
     fixture_dir.mkdir()
@@ -684,12 +710,15 @@ def test_lint_yaml_fails_on_malformed_fixture(tmp_path: pathlib.Path) -> None:
     (fixture_dir / "malformed.yaml").write_text("invalid: : yaml\n", encoding="utf-8")
 
     env = _setup_mock_env(tmp_path, mock_docker=False, mock_toolbelt=True)
-    bin_dir = tmp_path / "bin"
-    _write_exe(bin_dir / "npx", "#!/bin/sh\nexit 1\n")
+    invocation_record = _install_failing_pinned_prettier(tmp_path, env)
 
     result = _run_make(["lint-yaml", f"TARGET_DIR={fixture_dir}", OS_LINUX], env=env)
     assert result.returncode != 0, f"Expected non-zero exit code, got {result.returncode}"
     assert "YAML validation failed" in result.stdout
+    assert invocation_record.read_text(encoding="utf-8").splitlines() == [
+        "--check",
+        str(fixture_dir / "malformed.yaml"),
+    ], result.stderr
 
 
 def test_lint_shell_fails_on_malformed_fixture(tmp_path: pathlib.Path) -> None:
@@ -709,9 +738,9 @@ def test_lint_md_fails_on_unformatted_fixture(tmp_path: pathlib.Path) -> None:
     (fixture_dir / "unformatted.md").write_text("# Title\n\n\n\nExtra blank lines\n", encoding="utf-8")
 
     env = _setup_mock_env(tmp_path, mock_docker=False, mock_toolbelt=True)
-    bin_dir = tmp_path / "bin"
-    _write_exe(bin_dir / "npx", "#!/bin/sh\nexit 1\n")
+    invocation_record = _install_failing_pinned_prettier(tmp_path, env)
 
     result = _run_make(["lint-md", f"TARGET_DIR={fixture_dir}", OS_LINUX], env=env)
     assert result.returncode != 0, f"Expected non-zero exit code, got {result.returncode}"
     assert "Markdown formatting check failed" in result.stdout
+    assert invocation_record.read_text(encoding="utf-8").splitlines() == ["--check", str(fixture_dir)], result.stderr

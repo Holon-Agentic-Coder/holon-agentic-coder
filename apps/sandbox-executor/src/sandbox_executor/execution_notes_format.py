@@ -1,12 +1,10 @@
 from __future__ import annotations
 
 import logging
-import shutil
 import subprocess
 import sys
 
-# why: CI's lint-docs runs the unpinned repository Prettier, which wraps differently from the pinned prettier@3.8.4
-from sandbox_executor.calibration_format import LINT_DOCS_PRETTIER, PRETTIER_PASSES, PRETTIER_TIMEOUT_SECONDS
+from sandbox_executor.calibration_format import PRETTIER_PASSES, PRETTIER_TIMEOUT_SECONDS, resolve_prettier_command
 from sandbox_executor.plan_artifact_format import (
     MARKDOWN_SUFFIX,
     WARNING_ERROR_TEXT_LIMIT,
@@ -23,6 +21,7 @@ EXECUTIONS_DIR = "executions"
 EXECUTION_SEGMENT_PREFIX = "E-"
 PLAN_SEGMENT_PREFIX = "P-"
 PRETTIER_OUTPUT_LINES = 5
+_NO_PRETTIER_COMMAND = "no prettier binary found and npx is not on PATH"
 
 
 def own_execution_notes_for_branch(flow_branch: str) -> str | None:
@@ -47,8 +46,11 @@ def is_own_execution_notes(path: str, flow_branch: str) -> bool:
 
 
 def _repository_prettier(mode: str, notes_rel: str, repo_dir: str) -> subprocess.CompletedProcess[str]:
+    cmd = resolve_prettier_command(repo_dir)
+    if cmd is None:
+        raise FileNotFoundError(_NO_PRETTIER_COMMAND)
     return subprocess.run(
-        [*LINT_DOCS_PRETTIER, mode, notes_rel],
+        [*cmd, mode, notes_rel],
         cwd=repo_dir,
         capture_output=True,
         text=True,
@@ -76,8 +78,8 @@ def _converge(notes_rel: str, repo_dir: str) -> str | None:
 
 
 def _prettier_failure(notes_rel: str, repo_dir: str) -> str | None:
-    if shutil.which("npx") is None:
-        return "npx is not on PATH"
+    if resolve_prettier_command(repo_dir) is None:
+        return _NO_PRETTIER_COMMAND
     try:
         return _converge(notes_rel, repo_dir)
     except (OSError, subprocess.TimeoutExpired) as could_not_run:

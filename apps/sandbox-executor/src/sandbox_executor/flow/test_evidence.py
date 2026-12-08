@@ -11,6 +11,8 @@ TEST_MEASUREMENT_KEYS = (
     "test_exit_code",
     "test_run_error",
     "test_source",
+    "test_failure_classification",
+    "test_pre_existing_failures",
 )
 
 
@@ -30,8 +32,15 @@ def _int(value: Any, minimum: int | None = None) -> int | None:
     return value
 
 
+def _string_list(value: Any) -> list[str]:
+    if not isinstance(value, list) or not all(isinstance(item, str) and item for item in value):
+        return []
+    return list(value)
+
+
 def _recorded_test_fields(summary_row: dict[str, Any]) -> dict[str, Any]:
     error, source = summary_row.get("test_run_error"), summary_row.get("test_source")
+    classification = summary_row.get("test_failure_classification")
     return {
         "test_pass_rate": recorded_test_pass_rate(summary_row.get("test_pass_rate")),
         "tests_passed": _int(summary_row.get("tests_passed"), 0),
@@ -40,6 +49,8 @@ def _recorded_test_fields(summary_row: dict[str, Any]) -> dict[str, Any]:
         "test_exit_code": _int(summary_row.get("test_exit_code")),
         "test_run_error": error if isinstance(error, str) and error else None,
         "test_source": source if isinstance(source, str) else None,
+        "test_failure_classification": classification if isinstance(classification, str) and classification else None,
+        "test_pre_existing_failures": _string_list(summary_row.get("test_pre_existing_failures")),
     }
 
 
@@ -63,4 +74,6 @@ def _test_results_package(payload: dict[str, Any], pass_rate: float | None, exit
         "failed_count": payload.get("tests_failed"),
         "errored_count": payload.get("tests_errored"),
         "run_error": payload.get("test_run_error"),
+        "failure_classification": payload.get("test_failure_classification"),
+        "pre_existing_failures": _string_list(payload.get("test_pre_existing_failures")),
     }

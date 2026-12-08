@@ -27,7 +27,7 @@ from sandbox_executor.flow.review import approval_carry_over, ensemble, sync_poi
 from sandbox_executor.flow.review.approval_gates import DiffGate, record_diff_gate
 from sandbox_executor.flow.review.main_baseline_guard import BaselineSeams, baseline_sync_refusal
 from sandbox_executor.flow.review.posting import PostRequest, post_review_consensus
-from sandbox_executor.flow.review_restart import stage5_merged_head_gate
+from sandbox_executor.flow.review_restart import _settle_deferred_head, stage5_merged_head_gate
 from sandbox_executor.flow.target_sync_result import SyncResult
 from sandbox_executor.ledger import read_merged_rows_at_ref
 from sandbox_executor.review_ensemble import build_review_request
@@ -579,9 +579,16 @@ def test_sync_before_calibration_gates_ci_on_mechanical_merge(
 
     monkeypatch.setattr("sandbox_executor.flow.review_restart.gate_merged_head_ci", _ci_fail)
     monkeypatch.setattr("sandbox_executor.flow.review_restart.withdraw_consensus", lambda *a, **k: {"withdrawn": True})
-    stopped = sync_before_calibration(ctx, "2026-11-24T00:00:00Z")
+    assert sync_before_calibration(ctx, "2026-11-24T00:00:00Z") is None
+    merged_head = _git(work, "rev-parse", f"origin/{FLOW_BRANCH}")
+    deferred = ctx.review_state["deferred_merged_head"]
+    assert gate_heads == []
+    assert (deferred["state"], deferred["head_sha"]) == ("deferred", merged_head)
+
+    stopped, _ = _settle_deferred_head(ctx, pushed=False)
     assert stopped is not None and stopped.payload.get("review_restart") is True
-    assert len(gate_heads) == 1
+    assert gate_heads == [merged_head]
+    assert "deferred_merged_head" not in ctx.review_state
     assert _git(work, "status", "--porcelain") == ""
 
 
@@ -589,7 +596,6 @@ def test_calibrate_retry_sync_from_calibrated_branch_commits_carry_over_and_gate
     tmp_path: Path, tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from sandbox_executor.flow.calibrate_sync import prepare_calibrated_branch, publish_calibration
-    from sandbox_executor.flow.calibrate_target_sync import _CalibrateRestartRequired
     from sandbox_executor.flow.github.ci_head_checks import FAILED, PASSED
     from sandbox_executor.flow.review.merged_head_gate import gate_record
     from sandbox_executor.ref_names import calibration_branch
@@ -610,14 +616,17 @@ def test_calibrate_retry_sync_from_calibrated_branch_commits_carry_over_and_gate
     updated: list[str] = []
     make_calibrate_retry_sync(ctx, on_head_updated=updated.append)(1)
 
-    assert len(passed_heads) == 1 and len(updated) == 1
+    assert passed_heads == [] and len(updated) == 1
+    assert ctx.review_state["deferred_merged_head"]["head_sha"] == updated[0]
+    stopped, settled = _settle_deferred_head(ctx, pushed=False)
+    assert stopped is None and settled is not None and settled["state"] == PASSED
+    assert passed_heads == [updated[0]]
     assert _git(work, "status", "--porcelain") == ""
     assert _git(work, "rev-parse", f"refs/heads/{calibrated}") == updated[0]
     assert _git(work, "rev-parse", f"origin/{FLOW_BRANCH}") == updated[0]
     rows = read_merged_rows_at_ref(str(work), f"origin/{FLOW_BRANCH}", "executions.jsonl")
     assert any(str(r.get("action_id", "")).startswith("ACT-CARRY") for r in rows)
 
-    # A second retry sync with HEAD on /calibrated and failing CI raises _CalibrateRestartRequired cleanly.
     _git(work, "checkout", calibrated)
     _inject_ledger_conflict(work, FLOW_BRANCH, 12)
     monkeypatch.setattr(
@@ -625,9 +634,9 @@ def test_calibrate_retry_sync_from_calibrated_branch_commits_carry_over_and_gate
         lambda _c, _r, head, _s: gate_record(FAILED, head, [], [], "unit failed"),
     )
     monkeypatch.setattr("sandbox_executor.flow.review_restart.withdraw_consensus", lambda *a, **k: {"withdrawn": True})
-    with pytest.raises(_CalibrateRestartRequired) as exc_info:
-        make_calibrate_retry_sync(ctx)(2)
-    assert exc_info.value.result.payload.get("review_restart") is True
+    make_calibrate_retry_sync(ctx)(2)
+    restart, _ = _settle_deferred_head(ctx, pushed=False)
+    assert restart is not None and restart.payload.get("review_restart") is True
     assert _git(work, "status", "--porcelain") == ""
 
     # Publishing calibration from the re-anchored /calibrated branch succeeds cleanly.

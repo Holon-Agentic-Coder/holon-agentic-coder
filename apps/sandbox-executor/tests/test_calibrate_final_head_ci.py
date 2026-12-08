@@ -513,8 +513,8 @@ def _calibrate_sync_under_baseline(
     )
     record_diff_gate(ctx, DiffGate(True, head, None, "main"))
 
-    def merged_head_gate(_context: FlowContext) -> tuple[None, dict]:
-        gated.append(_rev_parse(repos.work, FLOW_BRANCH))
+    def merged_head_gate(_context: FlowContext, *, defer_ci_wait: bool = False) -> tuple[None, dict]:
+        gated.append((_rev_parse(repos.work, FLOW_BRANCH), defer_ci_wait))
         return None, {}
 
     with monkeypatch.context() as mp:
@@ -552,7 +552,7 @@ def test_a_green_target_is_merged_before_calibration_as_before(
     ctx, stopped, head, head_after, gated = _calibrate_sync_under_baseline(
         tmp_path, tmp_path_factory, "success", monkeypatch
     )
-    assert stopped is None and head_after != head and gated == [head_after]
+    assert stopped is None and head_after != head and gated == [(head_after, True)]
     assert _rev_parse(Path(ctx.target_worktree), f"origin/{FLOW_BRANCH}") == head_after
     assert "main_baseline" not in ctx.review_state
 

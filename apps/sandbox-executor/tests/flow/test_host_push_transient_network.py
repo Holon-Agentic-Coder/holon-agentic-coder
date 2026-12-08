@@ -9,9 +9,7 @@ from sandbox_executor.flow.host_remote import HostRemoteError, push_commit
 HOST_REMOTE = "sandbox_executor.flow.host_remote"
 SOURCE_SHA = "a" * 40
 BRANCH = "I-1-x/P-2-ANA-G4N/E-3-ANA-G4N/_"
-MACOS_DNS_FAILURE = (
-    "ssh: Could not resolve hostname github.com: nodename nor servname provided, or not known"
-)
+MACOS_DNS_FAILURE = "ssh: Could not resolve hostname github.com: nodename nor servname provided, or not known"
 TRANSIENT_NETWORK_STDERRS = (
     MACOS_DNS_FAILURE,
     "COULD NOT RESOLVE HOST: github.com",
@@ -88,7 +86,7 @@ def test_transient_dns_failure_recovers_on_fifth_attempt(monkeypatch: pytest.Mon
 
 
 def test_transient_network_exhaustion_waits_120s_and_redacts_secret(monkeypatch: pytest.MonkeyPatch) -> None:
-    secret = "ghs_superSecretTokenValue12345"
+    secret = "s3cretTOKENvalue99"
     outcomes = [
         f"fatal: unable to access 'https://x-access-token:{secret}@github.com/org/repo.git/': "
         f"Could not resolve host: github.com (try {attempt})"
@@ -123,9 +121,7 @@ def test_transient_network_exhaustion_waits_120s_and_redacts_secret(monkeypatch:
         "refusing to allow workflow update without workflow scope: Could not resolve hostname github.com",
     ),
 )
-def test_permanent_refusal_takes_precedence_over_transient_marker(
-    monkeypatch: pytest.MonkeyPatch, stderr: str
-) -> None:
+def test_permanent_refusal_takes_precedence_over_transient_marker(monkeypatch: pytest.MonkeyPatch, stderr: str) -> None:
     sleeps = _patch_host_remote_sleep(monkeypatch)
     calls = _fake_push_sequence(monkeypatch, [stderr])
     logs: list[str] = []

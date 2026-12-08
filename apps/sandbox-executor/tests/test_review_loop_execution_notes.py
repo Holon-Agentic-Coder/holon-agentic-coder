@@ -55,7 +55,7 @@ def flow_repo(tmp_path: Path) -> tuple[Path, str]:
 def repository_prettier(monkeypatch: pytest.MonkeyPatch) -> RepositoryPrettierStandIn:
     stand_in = RepositoryPrettierStandIn()
     monkeypatch.setattr(execution_notes_format, "_repository_prettier", stand_in)
-    monkeypatch.setattr(execution_notes_format.shutil, "which", lambda name: f"/usr/bin/{name}")
+    monkeypatch.setattr(execution_notes_format, "resolve_prettier_command", lambda _repo_dir: ("/usr/bin/prettier",))
     monkeypatch.setattr(execution_notes_format, "format_plan_artifact", unchanged_fences)
     return stand_in
 
@@ -189,7 +189,7 @@ def test_missing_npx_warns_once_and_is_not_a_halt(
     flow_repo: tuple[Path, str], monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     repo, initial_head = flow_repo
-    monkeypatch.setattr(execution_notes_format.shutil, "which", lambda _name: None)
+    monkeypatch.setattr(execution_notes_format, "resolve_prettier_command", lambda _repo_dir: None)
 
     with caplog.at_level(logging.WARNING, logger=execution_notes_format.logger.name):
         (_, head_sha, _, _, err), _ = _commit(monkeypatch, repo, initial_head)

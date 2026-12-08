@@ -173,7 +173,7 @@ def test_misaligned_table_and_list_is_formatted_and_committed_prettier_clean(
         target = pathlib.Path(repo_dir) / plan_rel
         text = target.read_text(encoding="utf-8")
         formatted = normalize(text)
-        argv = [*calibration_format.LINT_DOCS_PRETTIER, mode, plan_rel]
+        argv = [*calibration_format.CI_MATCHING_PRETTIER, mode, plan_rel]
         if mode == "--write":
             target.write_text(formatted, encoding="utf-8")
             return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")

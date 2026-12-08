@@ -20,7 +20,7 @@ from sandbox_executor.calibration import (
     record_calibration_action,
     run_calibrate,
 )
-from sandbox_executor.calibration_format import CI_MATCHING_PRETTIER, LINT_DOCS_PRETTIER, PRETTIER_PASSES
+from sandbox_executor.calibration_format import CI_MATCHING_PRETTIER, PRETTIER_PASSES
 from sandbox_executor.cli import main as cli_main
 from sandbox_executor.ledger import merged_jsonl_text, read_merged_rows_at_ref, read_merged_text
 from sandbox_executor.plan_artifact_format import FenceFormatOutcome, FenceFormatStatus
@@ -631,14 +631,12 @@ class TestFormatCalibrationReport:
 
     def test_invocation_matches_lint_docs_task_and_ci_lint_md(self):
         repo_root = Path(__file__).resolve().parents[3]
-        pyproject = repo_root / "pyproject.toml"
-        lint_docs = tomllib.loads(pyproject.read_text(encoding="utf-8"))["tool"]["taskipy"]["tasks"]["lint-docs"]
-        lint_docs_spec = lint_docs.split()[:2]
-        calibration_spec = [arg for arg in LINT_DOCS_PRETTIER if arg != "--yes"]
-        assert calibration_spec == lint_docs_spec == ["npx", "prettier"]
+        tasks = tomllib.loads((repo_root / "pyproject.toml").read_text(encoding="utf-8"))["tool"]["taskipy"]["tasks"]
+        assert tasks["lint-docs"].startswith("python scripts/pinned_prettier.py --check ")
+        assert tasks["format-docs"].startswith("python scripts/pinned_prettier.py --write ")
         makefile = (repo_root / "Makefile").read_text(encoding="utf-8")
-        lint_md_specs = set(re.findall(r'(npx \S+) --check "\*\*/\*\.md"', makefile))
-        assert lint_md_specs == {" ".join(calibration_spec)}
+        prettier_checks = re.findall(r'(\S+ \S+) --check (?:"\*\*/\*\.md"|"\$\(LINT_TARGET\)"|>/dev/null)', makefile)
+        assert prettier_checks == ["python3 scripts/pinned_prettier.py"] * 3
 
     @pytest.mark.parametrize(
         ("fake", "which", "reason"),
@@ -665,7 +663,7 @@ class TestFormatCalibrationReport:
         message = str(excinfo.value)
         assert reason in message
         assert f"Calibration report {_REPORT_REL} failed the repository Prettier check" in message
-        assert f"npx prettier --check {_REPORT_REL}" in message
+        assert f"reproduce with: npx --yes prettier@latest --check {_REPORT_REL}" in message
         assert isinstance(excinfo.value, CalibrationCommitError)
 
     def test_failed_write_skips_the_check(self, tmp_path, monkeypatch):

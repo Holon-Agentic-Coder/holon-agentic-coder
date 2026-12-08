@@ -142,7 +142,7 @@ def sync_before_calibration(context: FlowContext, start_time: str) -> StageResul
     if result.status == "merged":
         from sandbox_executor.flow.review_restart import stage5_merged_head_gate
 
-        stopped, _ = stage5_merged_head_gate(context)
+        stopped, _ = stage5_merged_head_gate(context, defer_ci_wait=True)
         if stopped is not None:
             return stopped
     return None
@@ -162,7 +162,7 @@ def make_calibrate_retry_sync(
             return
         from sandbox_executor.flow.review_restart import stage5_merged_head_gate
 
-        stopped, _ = stage5_merged_head_gate(context)
+        stopped, _ = stage5_merged_head_gate(context, defer_ci_wait=True)
         if stopped is not None:
             raise _CalibrateRestartRequired(stopped)
         if result.head_after:

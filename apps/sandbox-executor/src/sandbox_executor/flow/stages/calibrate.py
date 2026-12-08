@@ -37,7 +37,7 @@ from sandbox_executor.flow.ledger_warning import _warn_ledger_failure
 from sandbox_executor.flow.review.conflict_gate import _stage5_conflict_gate
 from sandbox_executor.flow.review.ledger_commit import _push_deferred_ledger_commits
 from sandbox_executor.flow.review.records import _bounded_error_context
-from sandbox_executor.flow.review_restart import stage5_merged_head_gate
+from sandbox_executor.flow.review_restart import _settle_deferred_head, stage5_merged_head_gate
 from sandbox_executor.flow.stage5 import Stage5Steps, run_stage5
 from sandbox_executor.flow.stages.branch_checkout import _checkout_execution_branch
 from sandbox_executor.git import run_git
@@ -261,6 +261,9 @@ def _finish_calibration(
     publish_attempted = not context.dry_run and bool(context.calibrated_branch)
     if publish_attempted:
         pushed, stale_warning = _publish_and_supersede(context, report_dict, start_sha)
+    stopped, settled = _settle_deferred_head(context)
+    if stopped is not None:
+        return stopped
 
     follow_up = _merged_follow_up(context)
     final_head_ci = _final_head_ci(context, pushed, follow_up)
@@ -284,7 +287,7 @@ def _finish_calibration(
             "calibration_report": report_dict,
             "promoted_candidates": promoted_candidates,
             "stage5_reconciliation": outcome.reconciliation,
-            "merged_head_ci": merged_head_ci,
+            "merged_head_ci": settled if settled is not None else merged_head_ci,
             "final_head_ci": final_head_ci,
             "ci_verdict": reverified,
             "stale_warning": stale_warning,

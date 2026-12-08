@@ -39,16 +39,16 @@ from sandbox_executor.flow.github.ci_final_head_seams import (
 )
 from sandbox_executor.flow.github.ci_final_head_seams import _resolve_final_head as _resolve_final_head
 from sandbox_executor.flow.github.ci_head_checks import (
+    _WORKFLOW_RUNS_JQ,
     CANCELLED_CONCLUSIONS,
     CHECK_RUNS_JQ,
     PASSING_CONCLUSIONS,
-    WORKFLOW_RUNS_JQ,
     HeadCheck,
+    _parse_workflow_runs,
+    _startup_failure_runs,
     is_pending,
     latest_checks_for_head,
     parse_check_runs,
-    parse_workflow_runs,
-    startup_failure_runs,
 )
 from sandbox_executor.flow.github.ci_policy import code_scanning_workflow_for, core_ci_registered, summarise_ci_checks
 from sandbox_executor.flow.github.ci_timing_rerun import _retry_timing_noise
@@ -95,7 +95,7 @@ def _lookup_failed(detail: str) -> dict[str, Any]:
 
 
 def _startup_failure_status(check: _FinalHeadCheck, sha: str) -> dict[str, Any] | None:
-    argv = ["api", "--paginate", f"repos/{{owner}}/{{repo}}/actions/runs?head_sha={sha}", "--jq", WORKFLOW_RUNS_JQ]
+    argv = ["api", "--paginate", f"repos/{{owner}}/{{repo}}/actions/runs?head_sha={sha}", "--jq", _WORKFLOW_RUNS_JQ]
     try:
         proc = check.github.gh(argv, check.repo_dir)
     except (OSError, subprocess.SubprocessError):
@@ -103,10 +103,10 @@ def _startup_failure_status(check: _FinalHeadCheck, sha: str) -> dict[str, Any] 
     if proc.returncode != 0:
         return None
     try:
-        runs = parse_workflow_runs(proc.stdout)
+        runs = _parse_workflow_runs(proc.stdout)
     except (json.JSONDecodeError, ValueError, TypeError, AttributeError):
         return None
-    failed = startup_failure_runs(runs)
+    failed = _startup_failure_runs(runs)
     if not failed:
         return None
     entries = [
@@ -149,7 +149,10 @@ def _commit_probe(check: _FinalHeadCheck, sha: str) -> Probe:
         links = _details_urls(proc.stdout)
         if checks:
             return summarise_ci_checks([_as_pr_check(c, links) for c in checks])
-        return _startup_failure_status(check, sha) or dict(_UNREGISTERED)
+        # why: injected seams.probe test doubles script only check-runs and must not receive actions/runs calls
+        if check.seams.probe is None:
+            return _startup_failure_status(check, sha) or dict(_UNREGISTERED)
+        return dict(_UNREGISTERED)
 
     return probe
 

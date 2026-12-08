@@ -21,12 +21,12 @@ CHECK_SUITES_JQ = ".check_suites[] | {id, status}"
 
 _COMPLETED_STATUS = "completed"
 _NON_FAILING_CONCLUSIONS = PASSING_CONCLUSIONS | CANCELLED_CONCLUSIONS
-STARTUP_FAILURE = "startup_failure"
-WORKFLOW_RUNS_JQ = ".workflow_runs[] | {id, name, event, status, conclusion, html_url}"
+_STARTUP_FAILURE = "startup_failure"
+_WORKFLOW_RUNS_JQ = ".workflow_runs[] | {id, name, event, status, conclusion, html_url}"
 _SCHEDULE_EVENT = "schedule"
 
 HeadCheck = dict[str, Any]
-WorkflowRun = dict[str, str]
+_WorkflowRun = dict[str, str]
 HeadChecksProbe = Callable[[str], "list[HeadCheck] | None"]
 RunRerunner = Callable[[str], bool]
 
@@ -88,8 +88,8 @@ def with_suite_status(checks: list[HeadCheck], statuses: Mapping[int, str]) -> l
     return [{**check, "suite_status": statuses.get(int(check.get("check_suite_id") or 0), "")} for check in checks]
 
 
-def parse_workflow_runs(output: str) -> list[WorkflowRun]:
-    runs: list[WorkflowRun] = []
+def _parse_workflow_runs(output: str) -> list[_WorkflowRun]:
+    runs: list[_WorkflowRun] = []
     for line in output.splitlines():
         if not line.strip():
             continue
@@ -115,10 +115,8 @@ def parse_workflow_runs(output: str) -> list[WorkflowRun]:
     return runs
 
 
-def startup_failure_runs(runs: list[WorkflowRun]) -> list[WorkflowRun]:
-    failed = [
-        run for run in runs if run.get("event") != _SCHEDULE_EVENT and run.get("conclusion") == STARTUP_FAILURE
-    ]
+def _startup_failure_runs(runs: list[_WorkflowRun]) -> list[_WorkflowRun]:
+    failed = [run for run in runs if run.get("event") != _SCHEDULE_EVENT and run.get("conclusion") == _STARTUP_FAILURE]
     return sorted(failed, key=lambda run: (run["name"], run["run_id"]))
 
 
@@ -126,14 +124,14 @@ def _fetch_workflow_runs(
     repo_dir: str,
     sha: str,
     proxy_env: Mapping[str, str] | None,
-) -> list[WorkflowRun] | None:
+) -> list[_WorkflowRun] | None:
     argv = [
         "gh",
         "api",
         "--paginate",
         f"repos/{{owner}}/{{repo}}/actions/runs?head_sha={sha}",
         "--jq",
-        WORKFLOW_RUNS_JQ,
+        _WORKFLOW_RUNS_JQ,
     ]
     try:
         result = _run_gh(argv, repo_dir, proxy_env)
@@ -142,12 +140,12 @@ def _fetch_workflow_runs(
     if result.returncode != 0:
         return None
     try:
-        return parse_workflow_runs(result.stdout)
+        return _parse_workflow_runs(result.stdout)
     except (json.JSONDecodeError, ValueError, TypeError, AttributeError):
         return None
 
 
-def _startup_failure_head_checks(runs: list[WorkflowRun] | None, sha: str) -> list[HeadCheck]:
+def _startup_failure_head_checks(runs: list[_WorkflowRun] | None, sha: str) -> list[HeadCheck]:
     if not runs:
         return []
     return [
@@ -155,13 +153,13 @@ def _startup_failure_head_checks(runs: list[WorkflowRun] | None, sha: str) -> li
             "check_run_id": 0,
             "name": run["name"] or f"workflow-run-{run['run_id']}",
             "status": _COMPLETED_STATUS,
-            "conclusion": STARTUP_FAILURE,
+            "conclusion": _STARTUP_FAILURE,
             "head_sha": sha,
             "check_suite_id": 0,
             "suite_status": _COMPLETED_STATUS,
             "run_id": run["run_id"],
         }
-        for run in startup_failure_runs(runs)
+        for run in _startup_failure_runs(runs)
     ]
 
 

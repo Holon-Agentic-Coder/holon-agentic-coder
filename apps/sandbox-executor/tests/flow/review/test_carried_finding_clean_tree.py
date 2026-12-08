@@ -429,7 +429,7 @@ def test_in_loop_clears_sole_pure_ci_carried_finding_on_green_ci(tmp_path: Path,
 
     res = _run_with_seams(ctx, monkeypatch, head_sha=HEAD_A, ci_statuses=[RED_CI, RED_CI, GREEN_CI])
 
-    assert log == ["ensemble", "resolver:FIND-CI-001", "ensemble"]
+    assert log == ["ensemble", "resolver:FIND-CI-001"]
     assert res["consensus"]["approved"] is True
     assert res["consensus"]["passes"] == 2
     assert res["no_convergence"] is False

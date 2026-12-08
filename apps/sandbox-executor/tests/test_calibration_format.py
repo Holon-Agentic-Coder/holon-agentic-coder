@@ -331,3 +331,84 @@ def test_workflow_pin_ignores_scoped_packages_and_owner_slash_references(home, w
 
     assert detect_pinned_prettier_version(str(worktree)) is None
     assert _resolve_prettier_cmd(str(worktree)) == CI_MATCHING_PRETTIER
+
+
+def _write_global_prettier(
+    root: Path,
+    *,
+    version: str | None = "3.10.2",
+    package_name: str = "prettier",
+    raw_manifest: str | None = None,
+) -> Path:
+    pkg_dir = root / "lib" / "node_modules" / "prettier"
+    target = _write_stub(pkg_dir / "bin" / "prettier.cjs")
+    if raw_manifest is not None:
+        (pkg_dir / "package.json").write_text(raw_manifest, encoding="utf-8")
+    elif version is not None:
+        manifest = {"name": package_name, "version": version}
+        (pkg_dir / "package.json").write_text(json.dumps(manifest), encoding="utf-8")
+    link = root / "bin" / "prettier"
+    link.parent.mkdir(parents=True, exist_ok=True)
+    link.symlink_to(target)
+    return link
+
+
+@pytest.mark.parametrize("npx_present", [True, False], ids=["with-npx", "without-npx"])
+def test_workflow_pin_resolves_matching_path_prettier_offline(home, worktree, tmp_path, monkeypatch, npx_present):
+    _write_workflow(worktree, "test-hygiene.yml", "run: npm install -g --no-audit --no-fund prettier@3.10.2\n")
+    global_prettier = _write_global_prettier(tmp_path / "global", version="3.10.2")
+    binaries = {"prettier": str(global_prettier)}
+    if npx_present:
+        binaries["npx"] = _NPX
+    _stub_which(monkeypatch, binaries)
+
+    assert _resolve_prettier_cmd(str(worktree)) == (str(global_prettier),)
+
+
+def test_pinned_resolution_precedence_local_beats_cache_beats_path_beats_npx(home, worktree, tmp_path, monkeypatch):
+    _write_workflow(worktree, "test-hygiene.yml", "run: npm install -g --no-audit --no-fund prettier@3.10.2\n")
+    global_prettier = _write_global_prettier(tmp_path / "global", version="3.10.2")
+    _stub_which(monkeypatch, {"prettier": str(global_prettier), "npx": _NPX})
+
+    assert _resolve_prettier_cmd(str(worktree)) == (str(global_prettier),)
+
+    cached = _cached_prettier(home, "pinned-3102", manifest={"_npx": {"packages": ["prettier@3.10.2"]}})
+    assert _resolve_prettier_cmd(str(worktree)) == (str(cached),)
+
+    local_bin = _write_local_prettier(worktree, "3.10.2")
+    assert _resolve_prettier_cmd(str(worktree)) == (str(local_bin),)
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"version": "3.8.4"},
+        {"version": "3.10.2", "package_name": "not-prettier"},
+        {"raw_manifest": "{not-json"},
+        {"version": None},
+    ],
+    ids=["version-mismatch", "wrong-package-name", "malformed-manifest", "missing-manifest"],
+)
+def test_workflow_pin_ignores_non_matching_or_unreadable_path_prettier(home, worktree, tmp_path, monkeypatch, kwargs):
+    _write_workflow(worktree, "test-hygiene.yml", "run: npm install -g --no-audit --no-fund prettier@3.10.2\n")
+    global_prettier = _write_global_prettier(tmp_path / "global", **kwargs)
+    _stub_which(monkeypatch, {"prettier": str(global_prettier), "npx": _NPX})
+
+    assert _resolve_prettier_cmd(str(worktree)) == ("npx", "--yes", "prettier@3.10.2")
+
+
+def test_workflow_pin_ignores_broken_symlink_path_prettier(home, worktree, tmp_path, monkeypatch):
+    _write_workflow(worktree, "test-hygiene.yml", "run: npm install -g --no-audit --no-fund prettier@3.10.2\n")
+    broken = tmp_path / "global" / "bin" / "prettier"
+    broken.parent.mkdir(parents=True, exist_ok=True)
+    broken.symlink_to(tmp_path / "global" / "missing-prettier.cjs")
+    _stub_which(monkeypatch, {"prettier": str(broken), "npx": _NPX})
+
+    assert _resolve_prettier_cmd(str(worktree)) == ("npx", "--yes", "prettier@3.10.2")
+
+
+def test_unpinned_repo_keeps_ignoring_valid_path_prettier(home, worktree, tmp_path, monkeypatch):
+    global_prettier = _write_global_prettier(tmp_path / "global", version="3.10.2")
+    _stub_which(monkeypatch, {"prettier": str(global_prettier), "npx": _NPX})
+
+    assert _resolve_prettier_cmd(str(worktree)) == CI_MATCHING_PRETTIER

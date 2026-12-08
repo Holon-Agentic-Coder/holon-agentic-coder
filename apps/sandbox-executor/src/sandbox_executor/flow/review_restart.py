@@ -82,10 +82,21 @@ def _refuse_unapproved(context: FlowContext, start: str) -> tuple[StageResult, d
     return _stage_failure(context, FlowStage.CALIBRATE, start, error, merged_head_ci=record), record
 
 
+def _recorded_push(context: FlowContext, record: dict[str, Any]) -> bool | None:
+    earlier = context.stage_results.get(FlowStage.CALIBRATE.value)
+    payload = earlier.payload if earlier is not None else {}
+    pushed, head = payload.get(_PUSHED_KEY), (payload.get("merged_head_ci") or {}).get("head_sha")
+    return pushed if isinstance(pushed, bool) and head and head == record.get("head_sha") else None
+
+
 def _settled_before_head_check(context: FlowContext, start: str) -> tuple[StageResult | None, dict[str, Any]] | None:
     resumed = resumed_restart(context, start)
     # why: a resume after a withdrawal or a scoped restart runs Stage 4 again first.
     if resumed is not None:
+        stopped, pushed = resumed[0], _recorded_push(context, resumed[1])
+        # why: the resumed stop is rebuilt from the consensus, which does not say whether the calibration was pushed.
+        if stopped is not None and pushed is not None:
+            stopped.payload[_PUSHED_KEY] = pushed
         return resumed
     skip = _skip_reason(context)
     if skip:

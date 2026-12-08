@@ -578,11 +578,8 @@ def test_the_restart_cap_error_says_what_was_calibrated_and_pushed(
     assert ("nothing calibrated" in str(result.error)) is (pushed is None)
 
 
-@pytest.mark.parametrize(("pushed", "sentence"), [(True, COMMITS_ON_HEAD), (False, NO_COMMIT_ON_HEAD)])
-def test_a_rejected_fix_review_withdraws_with_a_comment_that_is_true_for_the_head(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, pushed: bool, sentence: str
-) -> None:
-    ctx, posted = _approved_ctx(tmp_path, monkeypatch), []
+def _posted_comments(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    posted: list[str] = []
 
     def poster(_repo_dir: str) -> Any:
         return lambda _pr_target, body: posted.append(body) or True
@@ -590,6 +587,14 @@ def test_a_rejected_fix_review_withdraws_with_a_comment_that_is_true_for_the_hea
     monkeypatch.setattr("sandbox_executor.flow.review.consensus_withdrawal.gh_comment_lister", lambda _r: lambda _p: [])
     monkeypatch.setattr("sandbox_executor.flow.review.consensus_withdrawal.gh_comment_poster", poster)
     monkeypatch.setattr("sandbox_executor.flow.review_restart.gh_comment_poster", poster)
+    return posted
+
+
+@pytest.mark.parametrize(("pushed", "sentence"), [(True, COMMITS_ON_HEAD), (False, NO_COMMIT_ON_HEAD)])
+def test_a_rejected_fix_review_withdraws_with_a_comment_that_is_true_for_the_head(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, pushed: bool, sentence: str
+) -> None:
+    ctx, posted = _approved_ctx(tmp_path, monkeypatch), _posted_comments(monkeypatch)
     gate = {"state": "failed", "head_sha": FINAL, "runs": [], "reruns": [], "reason": "unit failed"}
     payload = {"review_restart": True, "scoped_restart": True, "merged_head_ci": gate, "approved_head": APPROVED}
     restart = StageResult(FlowStage.CALIBRATE, StageStatus.SKIPPED, payload={**payload, "calibration_pushed": pushed})
@@ -601,3 +606,58 @@ def test_a_rejected_fix_review_withdraws_with_a_comment_that_is_true_for_the_hea
     assert result is rejected
     assert len(posted) == 1 and sentence in posted[0]
     assert ({COMMITS_ON_HEAD, NO_COMMIT_ON_HEAD} - {sentence}).pop() not in posted[0]
+
+
+def _resumed_stop(ctx: FlowContext, stopped: StageResult, ci: ScriptedCi) -> tuple[FlowContext, StageResult]:
+    ctx.stage_results["calibrate"] = stopped
+    restored = FlowContext.from_dict(json.loads(json.dumps(ctx.to_dict())))
+    resumed, record = stage5_merged_head_gate(restored, ci.seams())
+    assert resumed is not None and resumed.payload["review_restart"] is True
+    assert record["head_sha"] == FINAL and ci.probed == [FINAL]
+    return restored, resumed
+
+
+@pytest.mark.parametrize(("pushed", "sentence"), [(True, COMMITS_ON_HEAD), (False, NO_COMMIT_ON_HEAD)])
+def test_a_fix_review_rejected_after_a_resume_withdraws_with_a_comment_that_is_true_for_the_head(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, pushed: bool, sentence: str
+) -> None:
+    ctx, ci = _deferred(tmp_path, monkeypatch, "failed")
+    record_diff_gate(ctx, DiffGate(True, APPROVED, FINGERPRINT, "main"))
+    failed_step = {"failed_steps": ["Run tests"], "duration_seconds": 40.0, "timing_gate": False}
+    seams = dataclasses.replace(
+        ci.seams(),
+        detail_lookup=lambda check: {"name": check["name"], **failed_step},
+        baseline=BaselineSeams(target_head=lambda: None),
+    )
+    stopped, _ = _settle_deferred_head(ctx, seams, pushed=pushed)
+    assert stopped is not None and stopped.payload["scoped_restart"] is True and ci.posted == []
+
+    restored, resumed = _resumed_stop(ctx, stopped, ci)
+    assert resumed.payload["scoped_restart"] is True and resumed.payload["calibration_pushed"] is pushed
+    posted = _posted_comments(monkeypatch)
+    rejected = StageResult(stage=FlowStage.REVIEW, status=StageStatus.HALTED_FOR_HUMAN)
+    result = calibrate_with_review_restart(
+        restored, lambda stage: resumed if stage == FlowStage.CALIBRATE else rejected, lambda _stage, _result: None
+    )
+    assert result is rejected
+    assert len(posted) == 1 and sentence in posted[0]
+    assert ({COMMITS_ON_HEAD, NO_COMMIT_ON_HEAD} - {sentence}).pop() not in posted[0]
+
+
+@pytest.mark.parametrize(("recorded_head", "outcome"), [(FINAL, ALREADY_PUSHED), (MERGED, "nothing calibrated")])
+def test_a_resumed_restart_takes_the_pushed_mark_only_from_the_calibrate_result_of_its_head(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, recorded_head: str, outcome: str
+) -> None:
+    ctx, ci = _deferred(tmp_path, monkeypatch, "failed")
+    stopped, _ = _settle_deferred_head(ctx, ci.seams(), pushed=True)
+    assert stopped is not None and stopped.payload["consensus_withdrawal"]["merged_head"] == FINAL
+    stopped.payload["merged_head_ci"] = {**stopped.payload["merged_head_ci"], "head_sha": recorded_head}
+
+    restored, resumed = _resumed_stop(ctx, stopped, ci)
+    assert resumed.payload.get("calibration_pushed") is (True if recorded_head == FINAL else None)
+    review = StageResult(stage=FlowStage.REVIEW, status=StageStatus.APPROVED)
+    result = calibrate_with_review_restart(
+        restored, lambda stage: resumed if stage == FlowStage.CALIBRATE else review, lambda _stage, _result: None
+    )
+    assert result.status == StageStatus.FAILED
+    assert str(result.error).endswith(f"review restarts (last head {FINAL}); {outcome}.")

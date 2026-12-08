@@ -13,6 +13,17 @@ DEFAULT_REMOTE = "origin"
 PUSH_ATTEMPTS = 3
 PUSH_BACKOFF_SECONDS = 1.0
 _STALE_TIP_MARKERS = ("non-fast-forward", "fetch first")
+_TRANSIENT_NETWORK_BACKOFF_SECONDS: tuple[float, ...] = (5.0, 10.0, 20.0, 40.0, 45.0)
+_TRANSIENT_NETWORK_ATTEMPTS = len(_TRANSIENT_NETWORK_BACKOFF_SECONDS) + 1
+_TRANSIENT_NETWORK_MARKERS = (
+    "could not resolve host",
+    "temporary failure in name resolution",
+    "connection reset",
+    "connection refused",
+    "connection timed out",
+    "operation timed out",
+    "network is unreachable",
+)
 
 _OBJECT_ID = re.compile(r"^(?:[0-9a-f]{40}|[0-9a-f]{64})\Z")
 _BRANCH_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/@+-]*\Z")
@@ -84,8 +95,42 @@ def _is_permanent_refusal(detail: str) -> bool:
     )
 
 
+def _is_transient_network_failure(detail: str) -> bool:
+    lowered = detail.lower()
+    return any(marker in lowered for marker in _TRANSIENT_NETWORK_MARKERS)
+
+
 def _backoff_seconds(attempt: int) -> float:
     return PUSH_BACKOFF_SECONDS * 2 ** (attempt - 1)
+
+
+def _push_failure_plan(detail: str, attempt: int) -> tuple[bool, int, float | None]:
+    if _is_permanent_refusal(detail):
+        return False, PUSH_ATTEMPTS, None
+    if _is_transient_network_failure(detail):
+        wait = _TRANSIENT_NETWORK_BACKOFF_SECONDS[attempt - 1] if attempt < _TRANSIENT_NETWORK_ATTEMPTS else None
+        return True, _TRANSIENT_NETWORK_ATTEMPTS, wait
+    wait = _backoff_seconds(attempt) if attempt < PUSH_ATTEMPTS else None
+    return False, PUSH_ATTEMPTS, wait
+
+
+def _format_push_failure(
+    exc: HostRemoteError,
+    attempt: int,
+    attempt_limit: int,
+    wait_seconds: float | None,
+    is_transient: bool,
+) -> str:
+    if is_transient:
+        next_wait = f"{wait_seconds:g}s" if wait_seconds is not None else "0s"
+        return (
+            f"host push of '{exc.branch}' through '{exc.remote}' failed due to transient infrastructure "
+            f"on attempt {attempt} of {attempt_limit} (next wait {next_wait}): {exc.detail}"
+        )
+    return (
+        f"host push of '{exc.branch}' through '{exc.remote}' failed on attempt {attempt} of {attempt_limit}: "
+        f"{exc.detail}"
+    )
 
 
 def push_commit(
@@ -95,19 +140,17 @@ def push_commit(
     remote: str = DEFAULT_REMOTE,
     log: Callable[[str], None] | None = None,
 ) -> None:
-    for attempt in range(1, PUSH_ATTEMPTS + 1):
+    for attempt in range(1, max(PUSH_ATTEMPTS, _TRANSIENT_NETWORK_ATTEMPTS) + 1):
         try:
             _push_commit_once(repo_dir, source, branch, remote)
             return
         except HostRemoteError as exc:
+            is_transient, attempt_limit, wait_seconds = _push_failure_plan(exc.detail, attempt)
             if log is not None:
-                log(
-                    f"host push of '{branch}' through '{remote}' failed on attempt {attempt} of {PUSH_ATTEMPTS}: "
-                    f"{exc.detail}"
-                )
-            if _is_permanent_refusal(exc.detail) or attempt == PUSH_ATTEMPTS:
+                log(_format_push_failure(exc, attempt, attempt_limit, wait_seconds, is_transient))
+            if wait_seconds is None:
                 raise
-            time.sleep(_backoff_seconds(attempt))
+            time.sleep(wait_seconds)
 
 
 def push_branch(

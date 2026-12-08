@@ -9,7 +9,12 @@ from typing import Any
 
 import pytest
 from sandbox_executor.flow import FlowContext, FlowStage, StageResult, StageStatus
-from sandbox_executor.flow.calibrate_target_sync import sync_before_calibration
+from sandbox_executor.flow.calibrate_sync import _MERGED_FOLLOW_UP_ATTR
+from sandbox_executor.flow.calibrate_target_sync import (
+    _CalibrateRestartRequired,
+    make_calibrate_retry_sync,
+    sync_before_calibration,
+)
 from sandbox_executor.flow.github.ci_wait import CiWaitPolicy
 from sandbox_executor.flow.review.approval_fingerprint import approval_fingerprint_of
 from sandbox_executor.flow.review.approval_gates import DiffGate, record_diff_gate
@@ -22,6 +27,7 @@ from sandbox_executor.flow.review_restart import (
     stage5_merged_head_gate,
 )
 from sandbox_executor.flow.stages.calibrate import run_calibrate_stage
+from sandbox_executor.flow.target_sync_result import SyncResult
 
 from tests.flow.helpers import _git
 from tests.flow.sync_boundary_repos import CLEAN_TARGET_MOVE, CODE_BASE, FLOW_CODE
@@ -37,7 +43,11 @@ OTHER_FINGERPRINT = "pf2:" + "e" * 40
 START = "2026-12-08T00:00:00Z"
 CARRY_OVER = {"approved_head": APPROVED, "merged_head": MERGED, "approval_fingerprint": FINGERPRINT}
 ALREADY_PUSHED = "the calibration commits are already pushed"
+NOT_PUSHED = "no calibration commit was pushed to the execution branch"
 NOTHING_PUSHED = "nothing was calibrated or pushed"
+NO_COMMIT_ON_HEAD = "No calibration commit was pushed for this head."
+COMMITS_ON_HEAD = "This head carries the pushed calibration commits."
+FINGERPRINT_READER = "sandbox_executor.flow.review.approval_coverage.approval_fingerprint_of"
 CHECK_STATES = {"passed": ("completed", "success"), "failed": ("completed", "failure"), "pending": ("in_progress", "")}
 
 
@@ -90,10 +100,7 @@ def _approved_ctx(
     ctx = FlowContext(target_worktree=str(tmp_path), execution_branch=BRANCH, agent="a", model="m", **flags)
     consensus = {"approved": True, "target_commit": APPROVED, "pr_number": 7}
     ctx.stage_results["review"] = _review({**consensus, "approval_fingerprint": FINGERPRINT, "base_branch": "main"})
-    monkeypatch.setattr(
-        "sandbox_executor.flow.review.approval_coverage.approval_fingerprint_of",
-        lambda _repo_dir, _head, _base: head_fingerprint,
-    )
+    monkeypatch.setattr(FINGERPRINT_READER, lambda _repo_dir, _head, _base: head_fingerprint)
     return ctx
 
 
@@ -171,7 +178,8 @@ def test_settling_without_a_deferred_wait_does_nothing(
     ctx, ci = _approved_ctx(tmp_path, monkeypatch), ScriptedCi("failed", head=FINAL)
     ctx.log("before")
     logs = list(ctx.logs)
-    settled = _settle_deferred_head(ctx, ci.seams()) if with_seams else _settle_deferred_head(ctx)
+    seams = ci.seams() if with_seams else None
+    settled = _settle_deferred_head(ctx, seams, pushed=True)
     assert settled == (None, None)
     assert ci.probed == [] and ci.sleeps == []
     assert ctx.logs == logs
@@ -179,7 +187,7 @@ def test_settling_without_a_deferred_wait_does_nothing(
 
 def test_a_green_final_head_settles_the_deferred_wait_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     ctx, ci = _deferred(tmp_path, monkeypatch, "pending", "passed")
-    stopped, record = _settle_deferred_head(ctx, ci.seams())
+    stopped, record = _settle_deferred_head(ctx, ci.seams(), pushed=True)
     assert stopped is None and record is not None
     assert (record["state"], record["head_sha"]) == ("passed", FINAL)
     assert record["approval_carry_over"] == CARRY_OVER
@@ -194,7 +202,7 @@ def test_an_unreadable_final_head_falls_back_to_the_deferred_head(
 ) -> None:
     ctx, ci = _deferred(tmp_path, monkeypatch, "passed")
     ci.head = None
-    stopped, record = _settle_deferred_head(ctx, ci.seams())
+    stopped, record = _settle_deferred_head(ctx, ci.seams(), pushed=True)
     assert stopped is None and record is not None
     assert (record["state"], record["head_sha"]) == ("passed", MERGED)
     assert ci.probed == [MERGED]
@@ -203,12 +211,13 @@ def test_an_unreadable_final_head_falls_back_to_the_deferred_head(
 def _comparable(payload: dict[str, Any]) -> dict[str, Any]:
     plain = json.loads(json.dumps(payload).replace(FINAL, MERGED))
     plain["consensus_withdrawal"]["action_id"] = None
+    plain.pop("calibration_pushed", None)
     return plain
 
 
 def test_a_red_final_head_is_routed_as_the_red_merged_head_is(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     ctx, ci = _deferred(tmp_path / "deferred", monkeypatch, "failed")
-    stopped, record = _settle_deferred_head(ctx, ci.seams())
+    stopped, record = _settle_deferred_head(ctx, ci.seams(), pushed=True)
     direct_ctx, direct_ci = _approved_ctx(tmp_path / "direct", monkeypatch), ScriptedCi("failed")
     direct, _ = stage5_merged_head_gate(direct_ctx, direct_ci.seams())
 
@@ -219,8 +228,23 @@ def test_a_red_final_head_is_routed_as_the_red_merged_head_is(tmp_path: Path, mo
     assert stopped.payload["merged_head_ci"]["head_sha"] == FINAL
     assert direct.payload["merged_head_ci"]["head_sha"] == MERGED
     assert _comparable(stopped.payload) == _comparable(direct.payload)
+    assert stopped.payload["calibration_pushed"] is True and "calibration_pushed" not in direct.payload
     assert ci.probed == [FINAL] and len(ci.posted) == len(direct_ci.posted) == 1
+    assert COMMITS_ON_HEAD in ci.posted[0] and NO_COMMIT_ON_HEAD not in ci.posted[0]
+    assert NO_COMMIT_ON_HEAD in direct_ci.posted[0]
     assert ctx.stage_results["review"].payload["consensus"]["approved"] is False
+
+
+def test_a_red_head_without_a_calibration_push_keeps_the_comment_and_marks_the_stop(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ctx, ci = _deferred(tmp_path, monkeypatch, "failed")
+    ci.head = MERGED
+    stopped, record = _settle_deferred_head(ctx, ci.seams(), pushed=False)
+    assert stopped is not None and stopped.payload["review_restart"] is True
+    assert record is not None and record["head_sha"] == MERGED
+    assert stopped.payload["calibration_pushed"] is False
+    assert len(ci.posted) == 1 and NO_COMMIT_ON_HEAD in ci.posted[0] and COMMITS_ON_HEAD not in ci.posted[0]
 
 
 def test_a_red_final_head_on_a_real_repository_keeps_the_approval_over_the_calibration_commit(
@@ -272,7 +296,7 @@ def test_a_red_final_head_on_a_real_repository_keeps_the_approval_over_the_calib
         detail_lookup=lambda check: {"name": check["name"], **failed_step},
         baseline=BaselineSeams(target_head=lambda: None),
     )
-    stopped, record = _settle_deferred_head(ctx, seams)
+    stopped, record = _settle_deferred_head(ctx, seams, pushed=True)
 
     assert record is not None and record["head_sha"] == pushed and ci.probed == [pushed]
     assert approval_fingerprint_of(str(work), pushed, "main") == fingerprint
@@ -282,14 +306,18 @@ def test_a_red_final_head_on_a_real_repository_keeps_the_approval_over_the_calib
 
 
 @pytest.mark.parametrize(("outcome", "state"), [("pending", "pending"), ("unreadable", "unknown")])
-def test_an_unsettled_final_head_fails_closed_and_says_the_commits_are_pushed(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, outcome: str, state: str
+@pytest.mark.parametrize("pushed", [True, False])
+def test_an_unsettled_final_head_fails_closed_and_says_whether_the_commits_are_pushed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, outcome: str, state: str, pushed: bool
 ) -> None:
     ctx, ci = _deferred(tmp_path, monkeypatch, outcome)
-    stopped, record = _settle_deferred_head(ctx, ci.seams(budget=10.0))
+    stopped, record = _settle_deferred_head(ctx, ci.seams(budget=10.0), pushed=pushed)
     assert stopped is not None and stopped.status == StageStatus.FAILED
     assert record is not None and (record["state"], record["head_sha"]) == (state, FINAL)
-    assert ALREADY_PUSHED in str(stopped.error) and NOTHING_PUSHED not in str(stopped.error)
+    claim, other = (ALREADY_PUSHED, NOT_PUSHED) if pushed else (NOT_PUSHED, ALREADY_PUSHED)
+    assert claim in str(stopped.error) and other not in str(stopped.error)
+    assert NOTHING_PUSHED not in str(stopped.error)
+    assert stopped.payload["calibration_pushed"] is pushed
     assert ctx.stage_results["calibrate"] is stopped
     assert ctx.logs[-1].endswith(str(stopped.error))
     assert set(ci.probed) == {FINAL}
@@ -301,7 +329,7 @@ def test_a_deferred_wait_survives_a_checkpoint_round_trip(tmp_path: Path, monkey
     ctx, ci = _deferred(tmp_path, monkeypatch, "passed")
     restored = FlowContext.from_dict(json.loads(json.dumps(ctx.to_dict())))
     assert restored.review_state["deferred_merged_head"] == ctx.review_state["deferred_merged_head"]
-    stopped, record = _settle_deferred_head(restored, ci.seams())
+    stopped, record = _settle_deferred_head(restored, ci.seams(), pushed=True)
     assert stopped is None and record is not None
     assert (record["state"], record["head_sha"]) == ("passed", FINAL)
     assert record["approval_carry_over"] == CARRY_OVER
@@ -309,13 +337,77 @@ def test_a_deferred_wait_survives_a_checkpoint_round_trip(tmp_path: Path, monkey
     assert "deferred_merged_head" not in restored.review_state
 
 
+def test_a_damaged_deferred_record_still_waits_without_the_carry_over(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ctx, ci = _approved_ctx(tmp_path, monkeypatch), ScriptedCi("passed", head=FINAL)
+    ctx.review_state["deferred_merged_head"] = "damaged"
+    stopped, record = _settle_deferred_head(ctx, ci.seams(), pushed=True)
+    assert stopped is None and record is not None
+    assert (record["state"], record["head_sha"]) == ("passed", FINAL)
+    assert "approval_carry_over" not in record
+    assert ci.probed == [FINAL]
+    assert "deferred_merged_head" not in ctx.review_state
+
+
+@pytest.mark.parametrize(
+    ("flag", "state", "probed"), [(None, "passed", [FINAL]), ("dry_run", "skipped", []), ("skip_push", "skipped", [])]
+)
+def test_the_first_gate_of_a_later_run_drops_an_unsettled_deferral(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, flag: str | None, state: str, probed: list[str]
+) -> None:
+    ctx, ci = _deferred(tmp_path, monkeypatch, "passed")
+    if flag:
+        setattr(ctx, flag, True)
+    stopped, record = stage5_merged_head_gate(ctx, ci.seams())
+    assert stopped is None and record["state"] == state
+    assert "deferred_merged_head" not in ctx.review_state
+    assert _settle_deferred_head(ctx, ci.seams(), pushed=True) == (None, None)
+    assert ci.probed == probed
+
+
+def test_a_retry_sync_that_changes_the_pr_own_change_raises_the_restart_and_drops_the_deferral(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ctx, ci = _deferred(tmp_path, monkeypatch, "passed")
+    merged = SyncResult("merged", MERGED, FINAL, "d" * 40)
+    monkeypatch.setattr(FINGERPRINT_READER, lambda _repo_dir, _head, _base: OTHER_FINGERPRINT)
+    monkeypatch.setattr("sandbox_executor.flow.calibrate_target_sync._leave_calibrated_branch", lambda _context: None)
+    monkeypatch.setattr("sandbox_executor.flow.calibrate_target_sync._run_calibrate_sync", lambda _c: (merged, "main"))
+    monkeypatch.setattr(
+        "sandbox_executor.flow.review_restart.stage5_merged_head_gate",
+        functools.partial(stage5_merged_head_gate, seams=ci.seams()),
+    )
+    updated: list[str] = []
+    with pytest.raises(_CalibrateRestartRequired) as raised:
+        make_calibrate_retry_sync(ctx, on_head_updated=updated.append)(1)
+    stopped = raised.value.result
+    assert stopped.status == StageStatus.SKIPPED and stopped.payload["review_restart"] is True
+    assert stopped.payload["merged_head_ci"]["withdrawal_reason"]
+    assert "calibration_pushed" not in stopped.payload
+    assert len(ci.posted) == 1 and NO_COMMIT_ON_HEAD in ci.posted[0]
+    assert ci.probed == [] and ci.sleeps == [] and updated == []
+    assert "deferred_merged_head" not in ctx.review_state
+    assert _settle_deferred_head(ctx, ci.seams(), pushed=True) == (None, None)
+
+
 def _run_stage(
-    ctx: FlowContext, ci: ScriptedCi, monkeypatch: pytest.MonkeyPatch, *, sync_merges: bool
+    ctx: FlowContext,
+    ci: ScriptedCi,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    sync_merges: bool,
+    calibration: str = "pushed",
 ) -> tuple[StageResult, list[str]]:
     seams = ci.seams(budget=10.0)
     final_head_checks: list[str] = []
     report = SimpleNamespace(calibrated_branch=BRANCH + "calibrated", to_dict=lambda: {})
     ok = SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    def calibrate(*_args: Any, **_kwargs: Any) -> SimpleNamespace:
+        if calibration == "agent stopped":
+            raise RuntimeError("the calibration agent stopped")
+        return report
 
     def sync(context: FlowContext, _start: str) -> StageResult | None:
         if not sync_merges:
@@ -324,10 +416,13 @@ def _run_stage(
         stopped, _ = stage5_merged_head_gate(context, seams, defer_ci_wait=True)
         return stopped
 
-    def publish(_context: FlowContext) -> bool:
+    def publish(context: FlowContext) -> bool:
         ci.events.append("publish")
-        ci.head = FINAL
-        return True
+        if calibration == "pushed":
+            ci.head = FINAL
+        if calibration == "pull request merged":
+            setattr(context, _MERGED_FOLLOW_UP_ATTR, {"pr_number": 7})
+        return calibration != "push failed"
 
     def final_head_ci(_context: FlowContext, _repo_dir: str, branch: str) -> dict[str, Any]:
         final_head_checks.append(branch)
@@ -345,7 +440,9 @@ def _run_stage(
         )
         mp.setattr("sandbox_executor.flow.stages.calibrate._checkout_execution_branch", lambda *_a, **_kw: None)
         mp.setattr("sandbox_executor.flow.stages.calibrate.sync_before_calibration", sync)
-        mp.setattr("sandbox_executor.flow.stages.calibrate.run_calibrate", lambda *_a, **_kw: report)
+        mp.setattr("sandbox_executor.flow.stages.calibrate.run_calibrate", calibrate)
+        mp.setattr("sandbox_executor.flow.stages.calibrate._leave_calibrated_branch", lambda _context: None)
+        mp.setattr("sandbox_executor.flow.stages.calibrate.record_calibration_action", lambda *_a, **_kw: None)
         mp.setattr("sandbox_executor.flow.stages.calibrate.run_git", lambda *_a, **_kw: ok)
         mp.setattr("sandbox_executor.flow.calibrate_sync.run_git", lambda *_a, **_kw: ok)
         mp.setattr("sandbox_executor.flow.stages.calibrate.publish_calibration", publish)
@@ -388,6 +485,19 @@ def test_the_stage_never_succeeds_on_a_red_or_unsettled_published_head(
         assert ALREADY_PUSHED in str(result.error) and NOTHING_PUSHED not in str(result.error)
 
 
+@pytest.mark.parametrize("calibration", ["push failed", "pull request merged"])
+def test_the_stage_says_no_commit_was_pushed_when_the_execution_branch_was_not_pushed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, calibration: str
+) -> None:
+    ctx, ci = _approved_ctx(tmp_path, monkeypatch), ScriptedCi("pending", head=APPROVED)
+    result, final_head_checks = _run_stage(ctx, ci, monkeypatch, sync_merges=True, calibration=calibration)
+    assert ci.events[0] == "publish" and set(ci.events[1:]) == {f"probe:{MERGED}"}
+    assert result.status == StageStatus.FAILED and result.payload["calibration_pushed"] is False
+    assert NOT_PUSHED in str(result.error)
+    assert ALREADY_PUSHED not in str(result.error) and NOTHING_PUSHED not in str(result.error)
+    assert final_head_checks == []
+
+
 @pytest.mark.parametrize(("first_head", "probed", "state"), [(APPROVED, [], "stage4"), (MERGED, [MERGED], "passed")])
 def test_the_stage_without_a_deferred_wait_keeps_the_record_of_the_first_gate(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, first_head: str, probed: list[str], state: str
@@ -401,11 +511,32 @@ def test_the_stage_without_a_deferred_wait_keeps_the_record_of_the_first_gate(
     assert final_head_checks == [BRANCH]
 
 
+def test_a_deferral_left_by_a_failed_calibration_is_not_settled_after_a_new_approval(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ctx, ci = _approved_ctx(tmp_path, monkeypatch), ScriptedCi("failed", head=APPROVED)
+    failed, _ = _run_stage(ctx, ci, monkeypatch, sync_merges=True, calibration="agent stopped")
+    assert failed.status == StageStatus.FAILED and "the calibration agent stopped" in str(failed.error)
+    assert ci.events == []
+
+    consensus = {"approved": True, "target_commit": FINAL, "pr_number": 7, "base_branch": "main"}
+    ctx.stage_results["review"] = _review({**consensus, "approval_fingerprint": FINGERPRINT})
+    ci.head = FINAL
+    result, final_head_checks = _run_stage(ctx, ci, monkeypatch, sync_merges=False)
+    assert result.status == StageStatus.SUCCESS
+    record = result.payload["merged_head_ci"]
+    assert (record["state"], record["head_sha"]) == ("stage4", FINAL)
+    assert "approval_carry_over" not in record
+    assert ci.events == ["publish"] and ci.sleeps == []
+    assert final_head_checks == [BRANCH]
+    assert "deferred_merged_head" not in ctx.review_state
+
+
 def test_a_restart_from_the_settled_wait_reruns_review_and_then_calibrates(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     ctx, ci = _deferred(tmp_path, monkeypatch, "failed")
-    restart, _ = _settle_deferred_head(ctx, ci.seams())
+    restart, _ = _settle_deferred_head(ctx, ci.seams(), pushed=True)
     assert restart is not None and restart.payload["review_restart"] is True
     review = StageResult(stage=FlowStage.REVIEW, status=StageStatus.APPROVED)
     calibrated = StageResult(stage=FlowStage.CALIBRATE, status=StageStatus.SUCCESS)
@@ -419,3 +550,54 @@ def test_a_restart_from_the_settled_wait_reruns_review_and_then_calibrates(
     result = calibrate_with_review_restart(ctx, run_stage, lambda _stage, _result: None)
     assert ran == [FlowStage.CALIBRATE, FlowStage.REVIEW, FlowStage.CALIBRATE]
     assert result is calibrated
+
+
+@pytest.mark.parametrize(
+    ("pushed", "outcome"), [(True, ALREADY_PUSHED), (False, NOT_PUSHED), (None, "nothing calibrated")]
+)
+def test_the_restart_cap_error_says_what_was_calibrated_and_pushed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, pushed: bool | None, outcome: str
+) -> None:
+    ctx, ci = _deferred(tmp_path, monkeypatch, "failed")
+    if pushed is None:
+        restart, _ = stage5_merged_head_gate(ctx, ci.seams())
+    else:
+        restart, _ = _settle_deferred_head(ctx, ci.seams(), pushed=pushed)
+    assert restart is not None and restart.payload["review_restart"] is True
+    review = StageResult(stage=FlowStage.REVIEW, status=StageStatus.APPROVED)
+    recorded: list[StageResult] = []
+
+    result = calibrate_with_review_restart(
+        ctx,
+        lambda stage: restart if stage == FlowStage.CALIBRATE else review,
+        lambda _stage, stage_result: recorded.append(stage_result),
+    )
+    assert result.status == StageStatus.FAILED and result is recorded[-1]
+    assert result.payload["review_restart"] is False
+    assert str(result.error).endswith(f"review restarts (last head {FINAL}); {outcome}.")
+    assert ("nothing calibrated" in str(result.error)) is (pushed is None)
+
+
+@pytest.mark.parametrize(("pushed", "sentence"), [(True, COMMITS_ON_HEAD), (False, NO_COMMIT_ON_HEAD)])
+def test_a_rejected_fix_review_withdraws_with_a_comment_that_is_true_for_the_head(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, pushed: bool, sentence: str
+) -> None:
+    ctx, posted = _approved_ctx(tmp_path, monkeypatch), []
+
+    def poster(_repo_dir: str) -> Any:
+        return lambda _pr_target, body: posted.append(body) or True
+
+    monkeypatch.setattr("sandbox_executor.flow.review.consensus_withdrawal.gh_comment_lister", lambda _r: lambda _p: [])
+    monkeypatch.setattr("sandbox_executor.flow.review.consensus_withdrawal.gh_comment_poster", poster)
+    monkeypatch.setattr("sandbox_executor.flow.review_restart.gh_comment_poster", poster)
+    gate = {"state": "failed", "head_sha": FINAL, "runs": [], "reruns": [], "reason": "unit failed"}
+    payload = {"review_restart": True, "scoped_restart": True, "merged_head_ci": gate, "approved_head": APPROVED}
+    restart = StageResult(FlowStage.CALIBRATE, StageStatus.SKIPPED, payload={**payload, "calibration_pushed": pushed})
+    rejected = StageResult(stage=FlowStage.REVIEW, status=StageStatus.HALTED_FOR_HUMAN)
+
+    result = calibrate_with_review_restart(
+        ctx, lambda stage: restart if stage == FlowStage.CALIBRATE else rejected, lambda _stage, _result: None
+    )
+    assert result is rejected
+    assert len(posted) == 1 and sentence in posted[0]
+    assert ({COMMITS_ON_HEAD, NO_COMMIT_ON_HEAD} - {sentence}).pop() not in posted[0]

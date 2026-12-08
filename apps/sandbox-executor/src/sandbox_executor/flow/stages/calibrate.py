@@ -261,11 +261,11 @@ def _finish_calibration(
     publish_attempted = not context.dry_run and bool(context.calibrated_branch)
     if publish_attempted:
         pushed, stale_warning = _publish_and_supersede(context, report_dict, start_sha)
-    stopped, settled = _settle_deferred_head(context)
+    follow_up = _merged_follow_up(context)
+    stopped, settled = _settle_deferred_head(context, pushed=pushed and not follow_up)
     if stopped is not None:
         return stopped
 
-    follow_up = _merged_follow_up(context)
     final_head_ci = _final_head_ci(context, pushed, follow_up)
     context.log(format_final_head_ci(final_head_ci))
     reverified = reverify_and_report(context, context.target_worktree, final_head_ci, pushed and not follow_up)

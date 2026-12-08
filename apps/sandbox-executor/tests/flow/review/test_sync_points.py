@@ -585,7 +585,7 @@ def test_sync_before_calibration_gates_ci_on_mechanical_merge(
     assert gate_heads == []
     assert (deferred["state"], deferred["head_sha"]) == ("deferred", merged_head)
 
-    stopped, _ = _settle_deferred_head(ctx)
+    stopped, _ = _settle_deferred_head(ctx, pushed=False)
     assert stopped is not None and stopped.payload.get("review_restart") is True
     assert gate_heads == [merged_head]
     assert "deferred_merged_head" not in ctx.review_state
@@ -618,7 +618,7 @@ def test_calibrate_retry_sync_from_calibrated_branch_commits_carry_over_and_gate
 
     assert passed_heads == [] and len(updated) == 1
     assert ctx.review_state["deferred_merged_head"]["head_sha"] == updated[0]
-    stopped, settled = _settle_deferred_head(ctx)
+    stopped, settled = _settle_deferred_head(ctx, pushed=False)
     assert stopped is None and settled is not None and settled["state"] == PASSED
     assert passed_heads == [updated[0]]
     assert _git(work, "status", "--porcelain") == ""
@@ -627,7 +627,6 @@ def test_calibrate_retry_sync_from_calibrated_branch_commits_carry_over_and_gate
     rows = read_merged_rows_at_ref(str(work), f"origin/{FLOW_BRANCH}", "executions.jsonl")
     assert any(str(r.get("action_id", "")).startswith("ACT-CARRY") for r in rows)
 
-    # why: a second retry sync with HEAD on /calibrated defers too, so the red CI restarts Stage 4 only when settled.
     _git(work, "checkout", calibrated)
     _inject_ledger_conflict(work, FLOW_BRANCH, 12)
     monkeypatch.setattr(
@@ -636,7 +635,7 @@ def test_calibrate_retry_sync_from_calibrated_branch_commits_carry_over_and_gate
     )
     monkeypatch.setattr("sandbox_executor.flow.review_restart.withdraw_consensus", lambda *a, **k: {"withdrawn": True})
     make_calibrate_retry_sync(ctx)(2)
-    restart, _ = _settle_deferred_head(ctx)
+    restart, _ = _settle_deferred_head(ctx, pushed=False)
     assert restart is not None and restart.payload.get("review_restart") is True
     assert _git(work, "status", "--porcelain") == ""
 

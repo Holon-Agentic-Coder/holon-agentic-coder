@@ -1,18 +1,24 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any
 
 from sandbox_executor.flow.context import FlowContext, FlowStage, StageResult, StageStatus
 from sandbox_executor.flow.dispatch import _stage_failure
+from sandbox_executor.flow.github.approval_invalidation import gh_comment_poster
 from sandbox_executor.flow.github.ci_final_head import _bookkeeping_only, _git_changed_paths
 from sandbox_executor.flow.github.ci_head_checks import FAILED, PASSED
 from sandbox_executor.flow.github.ci_reverify import _same_commit, approved_head_of
 from sandbox_executor.flow.github.pr_head import pr_head_sha
 from sandbox_executor.flow.review.approval_carry_over import merged_head_coverage
 from sandbox_executor.flow.review.approval_coverage import CHANGED
-from sandbox_executor.flow.review.consensus_withdrawal import withdraw_consensus, withdrawn_consensus_of
+from sandbox_executor.flow.review.consensus_withdrawal import (
+    WithdrawalSeams,
+    withdraw_consensus,
+    withdrawn_consensus_of,
+)
 from sandbox_executor.flow.review.merged_head_gate import (
     MergedHeadSeams,
     format_merged_head_ci,
@@ -32,9 +38,13 @@ from sandbox_executor.git import run_git
 MAX_MERGED_HEAD_REVIEW_RESTARTS = 3
 NO_APPROVAL = "no Stage 4 approval recorded"
 _DEFERRED_HEAD_KEY = "deferred_merged_head"
+_PUSHED_KEY = "calibration_pushed"
 _GATE_RECORD_KEYS = frozenset({"state", "head_sha", "runs", "reruns", "reason"})
 _NOTHING_PUSHED = "nothing was calibrated or pushed"
 _ALREADY_PUSHED = "the calibration commits are already pushed"
+_NOT_PUSHED = "no calibration commit was pushed to the execution branch"
+_NO_COMMIT_ON_HEAD = "No calibration commit was pushed for this head."
+_COMMITS_ON_HEAD = "This head carries the pushed calibration commits."
 
 
 def _execution_head(context: FlowContext, seams: MergedHeadSeams) -> str | None:
@@ -106,10 +116,10 @@ def _defer_head_ci(context: FlowContext, approved: str, head: str, annotation: d
     return record
 
 
-def stage5_merged_head_gate(
-    context: FlowContext, seams: MergedHeadSeams | None = None, *, defer_ci_wait: bool = False
+def _gate_head(
+    context: FlowContext, seams: MergedHeadSeams, defer_ci_wait: bool
 ) -> tuple[StageResult | None, dict[str, Any]]:
-    seams, start = seams or MergedHeadSeams(), datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    start = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
     settled = _settled_before_head_check(context, start)
     if settled is not None:
         return settled
@@ -136,16 +146,43 @@ def stage5_merged_head_gate(
     return _decide(context, start, record, seams)
 
 
-def _correct_pushed_claim(context: FlowContext, stopped: StageResult | None) -> None:
-    if stopped is None or stopped.status != StageStatus.FAILED or _NOTHING_PUSHED not in str(stopped.error):
+def stage5_merged_head_gate(
+    context: FlowContext, seams: MergedHeadSeams | None = None, *, defer_ci_wait: bool = False
+) -> tuple[StageResult | None, dict[str, Any]]:
+    stopped, record = _gate_head(context, seams or MergedHeadSeams(), defer_ci_wait)
+    # why: a deferral belongs to one stage run, so the run's first gate and every gate stop drop it.
+    if stopped is not None or not defer_ci_wait:
+        context.review_state.pop(_DEFERRED_HEAD_KEY, None)
+    return stopped, record
+
+
+def _pushed_claim(pushed: bool) -> str:
+    return _ALREADY_PUSHED if pushed else _NOT_PUSHED
+
+
+def _correct_pushed_claim(context: FlowContext, stopped: StageResult, pushed: bool) -> None:
+    # why: the restart cap words its error from this mark, because the calibration ran before this stop.
+    stopped.payload[_PUSHED_KEY] = pushed
+    if stopped.status != StageStatus.FAILED or _NOTHING_PUSHED not in str(stopped.error):
         return
-    stopped.error = str(stopped.error).replace(_NOTHING_PUSHED, _ALREADY_PUSHED)
+    stopped.error = str(stopped.error).replace(_NOTHING_PUSHED, _pushed_claim(pushed))
     context.log(stopped.error)
     context.stage_results[FlowStage.CALIBRATE.value] = stopped
 
 
+def _pushed_withdrawal(context: FlowContext, seams: WithdrawalSeams | None) -> WithdrawalSeams:
+    seams = seams or WithdrawalSeams()
+
+    # why: the withdrawal comment says no calibration commit reached the head, which is false after the push.
+    def poster(pr_target: str, body: str) -> bool:
+        post = seams.poster or gh_comment_poster(context.target_worktree)
+        return post(pr_target, body.replace(_NO_COMMIT_ON_HEAD, _COMMITS_ON_HEAD))
+
+    return replace(seams, poster=poster)
+
+
 def _settle_deferred_head(
-    context: FlowContext, seams: MergedHeadSeams | None = None
+    context: FlowContext, seams: MergedHeadSeams | None = None, *, pushed: bool
 ) -> tuple[StageResult | None, dict[str, Any] | None]:
     stored = context.review_state.pop(_DEFERRED_HEAD_KEY, None)
     if stored is None:
@@ -153,6 +190,8 @@ def _settle_deferred_head(
     # why: a damaged checkpoint still names a deferred wait, so it waits without the carry-over annotation.
     deferred = stored if isinstance(stored, dict) else {}
     seams, start = seams or MergedHeadSeams(), datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    if pushed:
+        seams = replace(seams, withdrawal=_pushed_withdrawal(context, seams.withdrawal))
     merged_head = str(deferred.get("head_sha") or "")
     head = _execution_head(context, seams) or merged_head
     context.log(f"Stage 5 waits once for CI on final head {head} (deferred merged head {merged_head}).")
@@ -160,7 +199,8 @@ def _settle_deferred_head(
     record = {**gate_merged_head_ci(context, context.target_worktree, head, seams), **annotation}
     context.log(format_merged_head_ci(record))
     stopped, settled = _decide(context, start, record, seams)
-    _correct_pushed_claim(context, stopped)
+    if stopped is not None:
+        _correct_pushed_claim(context, stopped, pushed)
     return stopped, settled
 
 
@@ -183,8 +223,9 @@ def _run_calibrate(
     context.merged_head_restart_allowed = restarts < MAX_MERGED_HEAD_REVIEW_RESTARTS
     result = run_stage(FlowStage.CALIBRATE)
     if is_review_restart(result) and restarts >= MAX_MERGED_HEAD_REVIEW_RESTARTS:
-        head = (result.payload.get("merged_head_ci") or {}).get("head_sha")
-        error = f"merged head CI failed after {restarts} review restarts (last head {head}); nothing calibrated."
+        head, pushed = (result.payload.get("merged_head_ci") or {}).get("head_sha"), result.payload.get(_PUSHED_KEY)
+        outcome = "nothing calibrated" if pushed is None else _pushed_claim(pushed)
+        error = f"merged head CI failed after {restarts} review restarts (last head {head}); {outcome}."
         context.log(error)
         payload = {**result.payload, "review_restart": False, "review_restarts": restarts}
         result = StageResult(
@@ -223,7 +264,8 @@ def calibrate_with_review_restart(
         record(FlowStage.REVIEW, review)
         if review.status != StageStatus.APPROVED:
             if scoped and gate.get("head_sha"):
-                withdraw_after_rejected_restart(context, gate, approved)
+                seams = _pushed_withdrawal(context, None) if result.payload.get(_PUSHED_KEY) else None
+                withdraw_after_rejected_restart(context, gate, approved, seams)
             return review
         result = _run_calibrate(context, run_stage, record, restarts)
     return result

@@ -14,7 +14,11 @@ from sandbox_executor.flow.review import adjudication as review_adjudication
 from sandbox_executor.flow.review import carried_findings, delta_review, ensemble, ledger_commit, loop_state, records
 from sandbox_executor.flow.review import verdict as review_verdict
 from sandbox_executor.flow.review.approval_fingerprint import approval_fingerprint_of
-from sandbox_executor.flow.review.approval_gates import IterationGates, record_iteration_gates
+from sandbox_executor.flow.review.approval_gates import (
+    IterationGates,
+    record_iteration_gates,
+    reusable_approved_reviewers,
+)
 from sandbox_executor.flow.review.ci_failure_routing import apply_last_classification, baseline_block_of
 from sandbox_executor.flow.review.ci_inspection import inspect_ci
 from sandbox_executor.flow.review.ci_noise_rerun import rerun_noise_once
@@ -160,25 +164,29 @@ def _sync_and_review_iteration(
         rt.context.log(f"[Review Loop] {state.mergeability_note}")
     state.reviewers, state.ensemble_verdict, container_verdict = [], None, None
     if not rt.effective_dry_run and state.resolved_target is not None and state.infra_error is None:
-        iter_pr_text = review_adjudication._augment_pr_text_with_rejected(
-            rt.pr_text, tuple(state.rejected_history.values())
-        )
-        delta_review.begin_review_pass(rt.context, rt.repo_dir, state.resolved_target.head_sha, state.iteration)
-        if rt.run_ensemble_fn is not None or reviewers_sandboxed():
-            ensemble_fn = rt.run_ensemble_fn or run_ensemble
-            state.reviewers, state.infra_error = ensemble._ensemble_iteration(
-                rt.context,
-                state.resolved_target,
-                rt.target_branch,
-                state.iteration,
-                iter_pr_text,
-                ensemble_fn,
-                rt.ensemble_size,
-            )
+        reused = reusable_approved_reviewers(rt.context, rt.repo_dir, state.resolved_target.head_sha, rt.ensemble_size)
+        if reused is not None:
+            state.reviewers = reused
+            rt.context.log(f"[Review Loop] DiffGate holds at iteration {state.iteration}; skipping ensemble dispatch.")
         else:
-            state.reviewers, container_verdict, state.infra_error = _dispatch_review_ensemble(
-                rt.context, state.resolved_target, state.iteration, rt.ensemble_size
+            iter_pr_text = review_adjudication._augment_pr_text_with_rejected(
+                rt.pr_text, tuple(state.rejected_history.values())
             )
+            delta_review.begin_review_pass(rt.context, rt.repo_dir, state.resolved_target.head_sha, state.iteration)
+            if rt.run_ensemble_fn is not None or reviewers_sandboxed():
+                state.reviewers, state.infra_error = ensemble._ensemble_iteration(
+                    rt.context,
+                    state.resolved_target,
+                    rt.target_branch,
+                    state.iteration,
+                    iter_pr_text,
+                    rt.run_ensemble_fn or run_ensemble,
+                    rt.ensemble_size,
+                )
+            else:
+                state.reviewers, container_verdict, state.infra_error = _dispatch_review_ensemble(
+                    rt.context, state.resolved_target, state.iteration, rt.ensemble_size
+                )
     adjudication = review_adjudication._filter_adjudicated_findings(state.reviewers, state.rejected_history)
     state.blockers = review_verdict.consensus_blockers(state.reviewers, container_verdict, adjudication)
     for blocker in state.blockers:
@@ -222,13 +230,8 @@ def _inspect_ci_and_record_gates(
         state.ensemble_verdict = decide_returned_consensus(
             state.reviewers, rt.ensemble_size, mergeable, ci.ci_green, state.blockers
         )
-    if (
-        not rt.effective_dry_run
-        and state.infra_error is None
-        and state.resolved_target
-        and state.resolved_target.head_sha
-    ):
-        head_sha = state.resolved_target.head_sha
+    head_sha = state.resolved_target.head_sha if state.resolved_target else None
+    if not rt.effective_dry_run and state.infra_error is None and head_sha:
         gate_base = state.effective_base_branch
         fingerprint_of = functools.partial(approval_fingerprint_of, rt.repo_dir, base_branch=gate_base)
         scoped = delta_review.current_decision(rt.context).scoped or bool(rt.context.review_scope_paths)

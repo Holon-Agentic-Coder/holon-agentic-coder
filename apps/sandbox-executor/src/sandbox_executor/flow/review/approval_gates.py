@@ -6,14 +6,16 @@ from typing import Any
 
 from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.github.ci_failure_detail import parse_run_id
+from sandbox_executor.flow.review import records
 from sandbox_executor.flow.review.approval_coverage import approval_covers
 from sandbox_executor.flow.review.approval_fingerprint import approval_fingerprint_of, fingerprints_match
 from sandbox_executor.flow.review.verdict import decide_returned_consensus
-from sandbox_executor.review_ensemble import ConsensusVerdict, ReviewerResult
+from sandbox_executor.review_ensemble import ConsensusVerdict, ReviewerResult, ReviewerStatus, ReviewerVerdict
 
 GREEN, RED, PENDING, UNKNOWN = "green", "red", "pending", "unknown"
 PIPELINE_STATES = frozenset({GREEN, RED, PENDING, UNKNOWN})
 DIFF, PIPELINE = "diff", "pipeline"
+APPROVED_REVIEWERS = "approved_reviewers"
 
 
 @dataclass(frozen=True)
@@ -98,6 +100,8 @@ def _gates(context: FlowContext) -> dict[str, Any]:
 
 def record_diff_gate(context: FlowContext, gate: DiffGate) -> None:
     _gates(context)[DIFF] = gate.to_dict()
+    if not gate.approved:
+        context.review_state.pop(APPROVED_REVIEWERS, None)
 
 
 def record_pipeline_gate(context: FlowContext, gate: PipelineGate) -> None:
@@ -155,6 +159,36 @@ def _run_ids(ci_status: Mapping[str, Any], state: str) -> tuple[str, ...]:
     return tuple(dict.fromkeys(i for i in ids if i))
 
 
+def _is_clean_approved_reviewer(reviewer: ReviewerResult) -> bool:
+    return (
+        reviewer.status is ReviewerStatus.COMPLETED
+        and reviewer.verdict is ReviewerVerdict.APPROVED
+        and reviewer.counts.total == 0
+        and not reviewer.findings
+    )
+
+
+def reusable_approved_reviewers(
+    context: FlowContext, repo_dir: str, head: str | None, ensemble_size: int
+) -> list[ReviewerResult] | None:
+    if ensemble_size < 1 or not diff_gate_holds(context, repo_dir, head):
+        return None
+    raw = context.review_state.get(APPROVED_REVIEWERS)
+    if not isinstance(raw, list) or len(raw) != ensemble_size:
+        return None
+    restored: list[ReviewerResult] = []
+    for item in raw:
+        reviewer = records.reviewer_from_summary(item)
+        if reviewer is None or not _is_clean_approved_reviewer(reviewer):
+            return None
+        restored.append(reviewer)
+    if len({r.index for r in restored}) != ensemble_size:
+        return None
+    if decide_returned_consensus(restored, ensemble_size, True, True, ()) is not ConsensusVerdict.APPROVED:
+        return None
+    return restored
+
+
 def record_iteration_gates(context: FlowContext, facts: IterationGates, verdict: ConsensusVerdict | None) -> None:
     # why: decide_consensus treats any ci_green but True as not approved, so True judges the reviewers alone
     diff_verdict = decide_returned_consensus(
@@ -165,6 +199,10 @@ def record_iteration_gates(context: FlowContext, facts: IterationGates, verdict:
     verdicts = tuple(str(r.verdict) for r in facts.reviewers)
     gate = DiffGate(diff_ok, facts.head, fingerprint, facts.base_branch, facts.iteration, facts.mode, verdicts)
     record_diff_gate(context, gate)
+    if diff_ok:
+        context.review_state[APPROVED_REVIEWERS] = [records._reviewer_summary(r) for r in facts.reviewers]
+    else:
+        context.review_state.pop(APPROVED_REVIEWERS, None)
     state = pipeline_state_of(facts.ci_green, facts.ci_status)
     record_pipeline_gate(context, PipelineGate(facts.head, state, _run_ids(facts.ci_status, state)))
     if diff_ok and state == GREEN and verdict is not ConsensusVerdict.APPROVED:

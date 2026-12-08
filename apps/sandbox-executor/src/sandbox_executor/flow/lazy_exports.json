@@ -281,7 +281,8 @@
     "parse_gh_json",
     "pr_lifecycle_view",
     "pr_mark_draft",
-    "pr_post_comment"
+    "pr_post_comment",
+    "pr_set_draft_state"
   ],
   "sandbox_executor.flow.github.adapter_runner": [
     "GH_MISSING",
@@ -464,6 +465,10 @@
   "sandbox_executor.flow.github.pr_head": [
     "PR_HEAD_TIMEOUT_SECONDS",
     "pr_head_sha"
+  ],
+  "sandbox_executor.flow.github.pr_hold_clear": [
+    "clear_held_pr",
+    "hold_cleared_marker"
   ],
   "sandbox_executor.flow.github.pr_metadata": [
     "CONVENTIONAL_PREFIXES",

@@ -171,6 +171,6 @@ def test_a_cancelled_check_still_cancelled_after_its_rerun_reaches_the_resolver(
     cancelled = summarise_ci_checks([_check("unit", "11", "cancel", "CANCELLED")])
     res, resolver_calls, _, reruns = _routed_loop(monkeypatch, tmp_path, [cancelled], [])
     assert res["consensus"]["approved"] is False
-    assert reruns == ["11"] and len(resolver_calls) == 1
+    assert reruns == ["11", "11", "11"] and len(resolver_calls) == 1
     [ci_row] = [f for f in resolver_calls[0]["findings"] if f.id == "FIND-CI-001"]
     assert "unit" in ci_row.summary

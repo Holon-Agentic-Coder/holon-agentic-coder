@@ -22,6 +22,7 @@ BLOCK = "block"
 INFRA_CONCLUSIONS = frozenset({"startup_failure", "timed_out"})
 INFRA_STEP_PREFIXES = ("Set up job", "Checkout", "Install uv", "Set up Python", "Post ", "Complete job")
 CI_NOISE_RERUNS = 1
+_NOISE_RERUN_LIMITS = {NOISE_TIMING: CI_NOISE_RERUNS, NOISE_INFRA: 2, NOISE_CANCELLED: 3}
 CLASS_LABELS = {NOISE_TIMING: "timing gate", NOISE_INFRA: "runner failure", NOISE_CANCELLED: "cancelled run"}
 
 
@@ -97,8 +98,9 @@ def note_rerun(context: FlowContext, head: str, run_ids: Iterable[str]) -> None:
     reruns = _routing_state(context).setdefault("reruns", {})
     spent = reruns.setdefault(head, {})
     for run_id in run_ids:
-        spent[run_id] = _reruns_spent(context, head, run_id) + 1
-        count_accounting(context, "pipeline_reruns", event=f"rerun:{head}:{run_id}")
+        count = _reruns_spent(context, head, run_id) + 1
+        spent[run_id] = count
+        count_accounting(context, "pipeline_reruns", event=f"rerun:{head}:{run_id}:{count}")
 
 
 def route_failure(context: FlowContext, head: str, cls: str, runs: Sequence[FailedRun]) -> str:
@@ -107,7 +109,8 @@ def route_failure(context: FlowContext, head: str, cls: str, runs: Sequence[Fail
     run_ids = _run_ids(runs)
     if cls not in NOISE_CLASSES or not run_ids or not head:
         return RESOLVE
-    return RERUN if all(_reruns_spent(context, head, run_id) < CI_NOISE_RERUNS for run_id in run_ids) else RESOLVE
+    limit = _NOISE_RERUN_LIMITS.get(cls, CI_NOISE_RERUNS)
+    return RERUN if all(_reruns_spent(context, head, run_id) < limit for run_id in run_ids) else RESOLVE
 
 
 def _last_routing(context: FlowContext) -> dict[str, Any] | None:
@@ -170,7 +173,9 @@ def record_routing(
     last = {"head_sha": head, "classification": cls, "decision": decision, "run_ids": run_ids, "reruns": spent}
     _routing_state(context)["last"] = last
     if decision == RERUN and cls in NOISE_CLASSES:
-        count_accounting(context, "non_defect_churn", "ci_noise", event=f"noise:{head}:{','.join(sorted(run_ids))}")
+        count_accounting(
+            context, "non_defect_churn", "ci_noise", event=f"noise:{head}:{','.join(sorted(run_ids))}:{spent}"
+        )
     apply_last_classification(context, head)
     ledger_path = os.path.join(context.target_worktree, "holon-knowledge", "ledger", "executions.jsonl")
     row = record_review_action(context, ledger_path, _routing_row(context, last))

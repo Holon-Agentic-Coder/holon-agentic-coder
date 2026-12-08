@@ -39,8 +39,10 @@ class _Routing:
     head: str
     cls: str
     runs: list[FailedRun]
+    classes: tuple[ClassifiedRun, ...]
     labels: str
     baseline: BaselineSeams
+    lookup: DetailLookup
 
 
 def _classes_by_run(runs: Sequence[FailedRun], lookup: DetailLookup) -> list[ClassifiedRun]:
@@ -59,6 +61,18 @@ def _noise_runs(classes: Sequence[ClassifiedRun]) -> list[ClassifiedRun]:
 def _noise_routing_class(classes: Sequence[ClassifiedRun]) -> str:
     kinds = {cls for _run, cls in classes}
     return min(kinds) if kinds and kinds <= NOISE_CLASSES else DEFECT
+
+
+def _noise_budget_allows(context: FlowContext, head: str, classes: Sequence[ClassifiedRun]) -> bool:
+    return bool(classes) and all(route_failure(context, head, cls, [run]) == RERUN for run, cls in classes)
+
+
+def _build_routing(
+    head: str, classes: Sequence[ClassifiedRun], baseline: BaselineSeams, lookup: DetailLookup
+) -> _Routing:
+    cls = _noise_routing_class(classes)
+    labels = ", ".join(map(CLASS_LABELS.__getitem__, sorted({kind for _run, kind in classes} & CLASS_LABELS.keys())))
+    return _Routing(head, cls, [run for run, _cls in classes], tuple(classes), labels, baseline, lookup)
 
 
 def _note_noise_rerun(context: FlowContext, head: str, runs: Sequence[FailedRun]) -> None:
@@ -196,7 +210,7 @@ def _rerun_noise_beside_defects(
     context: FlowContext, inputs: CiInspectionInputs, head: str, noise: Sequence[ClassifiedRun]
 ) -> bool:
     runs, cls = [run for run, _cls in noise], _noise_routing_class(noise)
-    if route_failure(context, head, cls, runs) != RERUN:
+    if not _noise_budget_allows(context, head, noise):
         return False
     ok, dispatched = _dispatch_all(inputs, runs)
     if not ok:
@@ -214,7 +228,9 @@ def _rerun_noise_beside_defects(
     return True
 
 
-def _inspect_rerun(context: FlowContext, inputs: CiInspectionInputs, routing: _Routing) -> CiInspection:
+def _inspect_rerun(
+    context: FlowContext, inputs: CiInspectionInputs, routing: _Routing
+) -> tuple[CiInspection, _Routing | None]:
     head, runs = routing.head, routing.runs
     names = {run.name for run in runs}
     registered, observed = _wait_for_rerun_start(inputs, names)
@@ -226,51 +242,67 @@ def _inspect_rerun(context: FlowContext, inputs: CiInspectionInputs, routing: _R
             f"[Review Loop] CI noise rerun on {short_sha(head)} did not register within {timeout:g}s; "
             "not approving on pre-rerun checks."
         )
-        return after._replace(
-            ci_green=None,
-            ci_finding=False,
-            ci_wait=CiWaitResult(True, timeout, timeout, tuple(sorted(names))),
+        return (
+            after._replace(
+                ci_green=None,
+                ci_finding=False,
+                ci_wait=CiWaitResult(True, timeout, timeout, tuple(sorted(names))),
+            ),
+            None,
         )
-    still_red = after.ci_green is False
-    if still_red:
-        _clear_noise_rerun(context)
+    if after.ci_green is not False:
+        return after, None
+    _clear_noise_rerun(context)
     red_runs = _failed_runs_from_status(after.ci_status) or runs
-    blocked = _baseline_block(context, after, head, red_runs, routing.baseline) if still_red else None
+    blocked = _baseline_block(context, after, head, red_runs, routing.baseline)
     if blocked is not None:
-        return blocked
-    if still_red:
-        # why: the ledger records the hand-off to the resolver, as Stage 5 does
-        record_routing(context, head, routing.cls, RESOLVE, red_runs)
-        context.log(f"[Review Loop] CI noise on {short_sha(head)} still red after its rerun: sent to the resolver.")
-    return after
+        return blocked, None
+    next_classes = _classes_by_run(red_runs, routing.lookup)
+    if all(cls in NOISE_CLASSES for _run, cls in next_classes) and _noise_budget_allows(context, head, next_classes):
+        return after, _build_routing(head, next_classes, routing.baseline, routing.lookup)
+    # why: the ledger records the hand-off to the resolver, as Stage 5 does
+    record_routing(context, head, _noise_routing_class(next_classes), RESOLVE, red_runs)
+    context.log(f"[Review Loop] CI noise on {short_sha(head)} still red after its rerun: sent to the resolver.")
+    return after, None
 
 
 def _route(context: FlowContext, inputs: CiInspectionInputs, ci: CiInspection, routing: _Routing) -> CiInspection:
-    head, cls, runs = routing.head, routing.cls, routing.runs
-    decision, dispatched = route_failure(context, head, cls, runs), []
-    if decision == RERUN:
-        ok, dispatched = _dispatch_all(inputs, runs)
-        if ok:
+    current = ci
+    while True:
+        head, cls, runs = routing.head, routing.cls, routing.runs
+        decision = (
+            (RERUN if _noise_budget_allows(context, head, routing.classes) else RESOLVE)
+            if cls in NOISE_CLASSES
+            else route_failure(context, head, cls, runs)
+        )
+        dispatched: list[str] = []
+        if decision == RERUN:
+            ok, dispatched = _dispatch_all(inputs, runs)
+            if ok:
+                note_rerun(context, head, dispatched)
+                _note_noise_rerun(context, head, runs)
+            else:
+                context.log(f"[Review Loop] CI noise rerun on {short_sha(head)} could not be dispatched; resolving.")
+                decision = RESOLVE
+        if decision != RERUN:
+            blocked = _baseline_block(context, current, head, runs, routing.baseline)
+            if blocked is not None:
+                note_rerun(context, head, dispatched)
+                return blocked
+            record_routing(context, head, cls, decision, runs)
+            # why: a partial dispatch is counted only after recording, so the record names only inspected reruns
             note_rerun(context, head, dispatched)
-            _note_noise_rerun(context, head, runs)
-        else:
-            context.log(f"[Review Loop] CI noise rerun on {short_sha(head)} could not be dispatched; resolving.")
-            decision = RESOLVE
-    blocked = None if decision == RERUN else _baseline_block(context, ci, head, runs, routing.baseline)
-    if blocked is not None:
-        note_rerun(context, head, dispatched)
-        return blocked
-    last = record_routing(context, head, cls, decision, runs)
-    if decision != RERUN:
-        # why: a partial dispatch is counted only after recording, so the record names only inspected reruns
-        note_rerun(context, head, dispatched)
-        context.log(f"[Review Loop] CI failure on {short_sha(head)} classified {cls}: sent to the resolver.")
-        return ci
-    context.log(
-        f"[Review Loop] CI noise ({routing.labels}) on {short_sha(head)}: rerunning failed jobs of run "
-        f"{', '.join(last['run_ids'])} once; the diff approval stands."
-    )
-    return _inspect_rerun(context, inputs, routing)
+            context.log(f"[Review Loop] CI failure on {short_sha(head)} classified {cls}: sent to the resolver.")
+            return current
+        last = record_routing(context, head, cls, decision, runs)
+        context.log(
+            f"[Review Loop] CI noise ({routing.labels}) on {short_sha(head)}: rerunning failed jobs of run "
+            f"{', '.join(last['run_ids'])} once; the diff approval stands."
+        )
+        current, next_routing = _inspect_rerun(context, inputs, routing)
+        if next_routing is None:
+            return current
+        routing = next_routing
 
 
 def rerun_noise_once(
@@ -290,11 +322,9 @@ def rerun_noise_once(
     if inputs.reviewer_objected:
         retire_baseline_block(context)
         return _without_inherited_finding(context, ci, head, runs, baseline)
-    classes = _classes_by_run(runs, inputs.detail_lookup or gh_detail_lookup(inputs.repo_dir, inputs.proxy_env))
+    lookup = inputs.detail_lookup or gh_detail_lookup(inputs.repo_dir, inputs.proxy_env)
+    classes = _classes_by_run(runs, lookup)
     noise = _noise_runs(classes)
     if noise and len(noise) < len(classes) and _rerun_noise_beside_defects(context, inputs, head, noise):
         classes = [entry for entry in classes if entry not in noise]
-    cls = _noise_routing_class(classes)
-    labels = ", ".join(map(CLASS_LABELS.__getitem__, sorted({kind for _run, kind in classes} & CLASS_LABELS.keys())))
-    routing = _Routing(head, cls, [run for run, _cls in classes], labels, baseline)
-    return _route(context, inputs, ci, routing)
+    return _route(context, inputs, ci, _build_routing(head, classes, baseline, lookup))

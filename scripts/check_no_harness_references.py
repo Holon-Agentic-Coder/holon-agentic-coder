@@ -42,11 +42,14 @@ def added_lines(base: str, head: str, cwd: str) -> Iterator[tuple[str, int, str]
     for line in _diff_text(base, head, cwd).splitlines():
         if line.startswith("diff --git "):
             in_header = True
-        elif in_header and line.startswith("+++ "):
+            continue
+        if in_header and line.startswith("+++ "):
             path = line[4:].removeprefix("b/")
-        elif hunk := _HUNK_RE.match(line):
+            continue
+        if hunk := _HUNK_RE.match(line):
             number, in_header = int(hunk.group(1)), False
-        elif line.startswith("+") and not in_header:
+            continue
+        if line.startswith("+") and not in_header:
             yield path, number, line[1:]
             number += 1
 

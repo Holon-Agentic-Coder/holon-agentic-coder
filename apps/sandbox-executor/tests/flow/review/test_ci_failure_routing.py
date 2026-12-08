@@ -10,6 +10,7 @@ from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.review.approval_gates import RED, PipelineGate, pipeline_gate_of, record_pipeline_gate
 from sandbox_executor.flow.review.ci_failure_routing import (
     BLOCK,
+    CI_NOISE_RERUNS,
     DEFECT,
     MAIN_BASELINE,
     NOISE_CANCELLED,
@@ -205,3 +206,31 @@ def test_a_retired_baseline_block_halts_nothing_and_every_other_routing_is_kept(
     last = record_routing(ctx, HEAD, DEFECT, RESOLVE, [_run()])
     retire_baseline_block(ctx)
     assert _last_routing(ctx) == last
+
+
+@pytest.mark.parametrize(
+    ("cls", "limit"),
+    [(NOISE_TIMING, 1), (NOISE_INFRA, 2), (NOISE_CANCELLED, 3)],
+    ids=["timing", "infra", "cancelled"],
+)
+def test_per_class_rerun_limits_reset_on_new_head(tmp_path: Path, cls: str, limit: int) -> None:
+    assert CI_NOISE_RERUNS == 1
+    ctx, runs = _ctx(tmp_path), [_run()]
+    for attempt in range(1, limit + 1):
+        assert route_failure(ctx, HEAD, cls, runs) == RERUN
+        note_rerun(ctx, HEAD, ["11"])
+        assert _reruns_spent(ctx, HEAD, "11") == attempt
+    assert route_failure(ctx, HEAD, cls, runs) == RESOLVE
+    assert route_failure(ctx, "b" * 40, cls, runs) == RERUN
+
+
+def test_repeated_reruns_increment_accounting_once_per_attempt_and_dedupe_same_spent(tmp_path: Path) -> None:
+    ctx, runs = _ctx(tmp_path), [_run(conclusion="cancelled")]
+    for _ in range(3):
+        note_rerun(ctx, HEAD, ["11"])
+        record_routing(ctx, HEAD, NOISE_CANCELLED, RERUN, runs)
+    record_routing(ctx, HEAD, NOISE_CANCELLED, RERUN, runs)
+    record_routing(ctx, HEAD, NOISE_CANCELLED, RESOLVE, runs)
+    accounting = accounting_of(FlowContext.from_dict(ctx.to_dict()))
+    assert accounting is not None
+    assert (accounting["pipeline_reruns"], accounting["non_defect_churn"]["ci_noise"]) == (3, 3)

@@ -29,6 +29,12 @@ class CancelledReruns:
     run_ids: list[str] = field(default_factory=list)
     seen_check_runs: set[int] = field(default_factory=set)
     is_pr_merged: Callable[[], bool] | None = None
+    awaiting_start_runs: set[str] = field(default_factory=set)
+    cancelled_names_by_run: dict[str, set[str]] = field(default_factory=dict)
+
+    @property
+    def awaiting_rerun_start(self) -> bool:
+        return bool(self.awaiting_start_runs)
 
     @staticmethod
     def pr_merged_check(
@@ -70,7 +76,50 @@ class CancelledReruns:
             return cancelled, [], f"run {', '.join(again)} was cancelled again after its re-trigger (cancelled twice)"
         return cancelled, run_ids, None
 
+    def _mark_started_reruns(self, checks: list[HeadCheck]) -> None:
+        for check in checks:
+            run_id = check.get("run_id")
+            if run_id is None:
+                continue
+            run_id_str = str(run_id)
+            check_run_id = int(check.get("check_run_id") or 0)
+            if (
+                run_id_str in self.awaiting_start_runs
+                and check_run_id not in self.seen_check_runs
+                and not is_cancelled(check)
+            ):
+                self.awaiting_start_runs.discard(run_id_str)
+
+    def _absorb_stale_sibling_cancellations(self, checks: list[HeadCheck]) -> None:
+        # why: sibling jobs finishing cancellation before the rerun starts belong to the pre-rerun attempt
+        for check in checks:
+            if not is_cancelled(check):
+                continue
+            check_run_id = int(check.get("check_run_id") or 0)
+            run_id = check.get("run_id")
+            if check_run_id in self.seen_check_runs or run_id is None:
+                continue
+            run_id_str = str(run_id)
+            if run_id_str not in self.awaiting_start_runs:
+                continue
+            name = str(check.get("name") or "")
+            if name in self.cancelled_names_by_run.get(run_id_str, set()):
+                continue
+            self.seen_check_runs.add(check_run_id)
+            self.cancelled_names_by_run.setdefault(run_id_str, set()).add(name)
+
+    def _record_dispatched_run(self, run_id: str, checks: list[HeadCheck]) -> None:
+        run_checks = [check for check in checks if str(check.get("run_id") or "") == run_id]
+        self.seen_check_runs.update(int(check.get("check_run_id") or 0) for check in run_checks)
+        self.cancelled_names_by_run.setdefault(run_id, set()).update(
+            str(check.get("name") or "") for check in run_checks
+        )
+        self.run_ids.append(run_id)
+        self.awaiting_start_runs.add(run_id)
+
     def retrigger(self, checks: list[HeadCheck]) -> str | None:
+        self._mark_started_reruns(checks)
+        self._absorb_stale_sibling_cancellations(checks)
         if self._has_unseen_cancelled(checks) and self._pr_is_merged():
             self.log("Merged-head CI: skipping re-trigger of cancelled runs; PR is already merged.")
             return None
@@ -82,5 +131,5 @@ class CancelledReruns:
             self.log(f"Merged-head CI: re-triggering cancelled run {run_id}.")
             if not self.dispatch(run_id):
                 return f"re-triggering cancelled run {run_id} failed"
-            self.run_ids.append(run_id)
+            self._record_dispatched_run(run_id, checks)
         return None

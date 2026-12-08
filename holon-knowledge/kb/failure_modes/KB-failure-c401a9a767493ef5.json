@@ -1,0 +1,33 @@
+{
+  "kb_id": "KB-failure-c401a9a767493ef5",
+  "kb_type": "failure_mode",
+  "version": "1.0",
+  "created_ts": "1970-01-01T00:00:00+00:00",
+  "updated_ts": "1970-01-01T00:00:00+00:00",
+  "created_by": "holon-promotion-engine",
+  "status": "active",
+  "evidence": {},
+  "tags": [
+    "test",
+    "failure_signature",
+    "pre-existing"
+  ],
+  "human_approved": false,
+  "payload": {
+    "name": "Repeated test failure c401a9a767493ef5",
+    "description": "Reproduced failure across executions with identical context. Execution counts live in the action index and ledgers.",
+    "action": "test_failure",
+    "failure_signature": "c401a9a767493ef5",
+    "failing_test_ids": [
+      "apps/sandbox-executor/tests/test_formatting.py::test_pr_586_paragraph_reaches_a_fixed_point_under_the_resolved_prettier"
+    ],
+    "classification": "pre-existing",
+    "stages": [
+      "stage_3",
+      "stage_4"
+    ],
+    "symptoms": [
+      "FAILED apps/sandbox-executor/tests/test_formatting.py::test_pr_586_paragraph_reaches_a_fixed_point_under_the_resolved_prettier\n___ test_pr_586_paragraph_reaches_a_fixed_point_under_the_resolved_prettier ____\n[gw2] linux -- Python 3.13.18 /home/holon/.cache/holon-venv/bin/python\ntmp_path = PosixPath('/tmp/pytest-of-holon/pytest-8/popen-gw2/test_pr_586_paragraph_reaches_0')\n    def test_pr_586_paragraph_reaches_a_fixed_point_under_the_resolved_prettier(tmp_path: Path) -> None:\n        repo_root = Path(__file__).resolve().parents[3]\n        shutil.copy(repo_root / \".prettierrc.json\", tmp_path / \""
+    ]
+  }
+}

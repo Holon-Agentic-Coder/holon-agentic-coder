@@ -229,3 +229,82 @@ def test_pr_merged_check_returns_false_on_forge_errors(error: Exception) -> None
     check = CancelledReruns.pr_merged_check("feature/branch", "/repo", github=forge)
 
     assert check() is False
+
+
+def test_retrigger_ignores_in_progress_sibling_finishing_cancellation() -> None:
+    dispatched: list[str] = []
+    reruns = CancelledReruns(lambda run_id: dispatched.append(run_id) or True, lambda _msg: None)
+
+    initial = [
+        _check(101, name="macos", status="completed", conclusion="cancelled", run_id="1001"),
+        _check(102, name="linux", status="in_progress", conclusion="", run_id="1001"),
+    ]
+    assert reruns.retrigger(initial) is None
+    assert dispatched == ["1001"]
+    assert reruns.awaiting_rerun_start is True
+    assert reruns.seen_check_runs == {101, 102}
+
+    sibling_cancelled = [
+        _check(101, name="macos", status="completed", conclusion="cancelled", run_id="1001"),
+        _check(102, name="linux", status="completed", conclusion="cancelled", run_id="1001"),
+    ]
+    assert reruns.retrigger(sibling_cancelled) is None
+    assert dispatched == ["1001"]
+    assert reruns.awaiting_rerun_start is True
+
+
+def test_retrigger_absorbs_delayed_sibling_cancellation_while_awaiting_rerun_start() -> None:
+    dispatched: list[str] = []
+    reruns = CancelledReruns(lambda run_id: dispatched.append(run_id) or True, lambda _msg: None)
+
+    assert reruns.retrigger([_check(201, name="macos", run_id="1002")]) is None
+    assert dispatched == ["1002"]
+    assert reruns.awaiting_rerun_start is True
+
+    delayed_sibling = [
+        _check(201, name="macos", run_id="1002"),
+        _check(202, name="windows", run_id="1002"),
+    ]
+    assert reruns.retrigger(delayed_sibling) is None
+    assert dispatched == ["1002"]
+    assert reruns.seen_check_runs == {201, 202}
+    assert reruns.awaiting_rerun_start is True
+
+
+def test_retrigger_clears_awaiting_start_on_new_check_and_fails_closed_on_subsequent_cancel() -> None:
+    dispatched: list[str] = []
+    reruns = CancelledReruns(lambda run_id: dispatched.append(run_id) or True, lambda _msg: None)
+
+    assert reruns.retrigger([_check(301, name="macos", run_id="1003")]) is None
+    assert reruns.awaiting_rerun_start is True
+
+    started = [_check(302, name="macos", status="queued", conclusion="", run_id="1003")]
+    assert reruns.retrigger(started) is None
+    assert reruns.awaiting_rerun_start is False
+
+    second_cancel = [_check(303, name="linux", status="completed", conclusion="cancelled", run_id="1003")]
+    error = reruns.retrigger(second_cancel)
+    assert error == "run 1003 was cancelled again after its re-trigger (cancelled twice)"
+    assert dispatched == ["1003"]
+
+
+def test_retrigger_fails_closed_on_new_cancelled_check_for_previously_in_progress_sibling() -> None:
+    dispatched: list[str] = []
+    reruns = CancelledReruns(lambda run_id: dispatched.append(run_id) or True, lambda _msg: None)
+
+    initial = [
+        _check(401, name="macos", status="completed", conclusion="cancelled", run_id="1004"),
+        _check(402, name="linux", status="in_progress", conclusion="", run_id="1004"),
+    ]
+    assert reruns.retrigger(initial) is None
+    assert dispatched == ["1004"]
+    assert reruns.awaiting_rerun_start is True
+
+    fast_cancelled_rerun = [
+        _check(401, name="macos", status="completed", conclusion="cancelled", run_id="1004"),
+        _check(402, name="linux", status="completed", conclusion="cancelled", run_id="1004"),
+        _check(403, name="linux", status="completed", conclusion="cancelled", run_id="1004"),
+    ]
+    error = reruns.retrigger(fast_cancelled_rerun)
+    assert error == "run 1004 was cancelled again after its re-trigger (cancelled twice)"
+    assert dispatched == ["1004"]

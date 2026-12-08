@@ -32,6 +32,20 @@ SPELLING_EXEMPT_PATTERNS: list[re.Pattern[str]] = [
 ]
 
 
+def _find_line_spelling_violations(line_no: int, line: str) -> list[str]:
+    if "http://" in line or "https://" in line or "Apache License" in line:
+        return []
+    violations: list[str] = []
+    for pat, suggestion in US_SPELLING_VARIANTS:
+        match = pat.search(line)
+        if match:
+            word = match.group(0)
+            violations.append(
+                f"US spelling variant '{word}' at line {line_no} (suggested Australian English: '{suggestion}')"
+            )
+    return violations
+
+
 def check_spelling_orthography(file_path: str) -> list[str]:
     violations: list[str] = []
     norm = normalise_path(file_path)
@@ -48,16 +62,7 @@ def check_spelling_orthography(file_path: str) -> list[str]:
     try:
         with open(file_path, encoding="utf-8", errors="ignore") as f:
             for line_no, line in enumerate(f, start=1):
-                if "http://" in line or "https://" in line or "Apache License" in line:
-                    continue
-                for pat, suggestion in US_SPELLING_VARIANTS:
-                    match = pat.search(line)
-                    if match:
-                        word = match.group(0)
-                        violations.append(
-                            f"US spelling variant '{word}' at line {line_no} "
-                            f"(suggested Australian English: '{suggestion}')"
-                        )
+                violations.extend(_find_line_spelling_violations(line_no, line))
     except Exception as exc:
         violations.append(f"Unable to read file for spelling check: {exc}")
 

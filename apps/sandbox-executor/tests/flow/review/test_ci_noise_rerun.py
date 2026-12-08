@@ -11,6 +11,8 @@ from sandbox_executor.flow.github.ci_policy import local_tests_ci_status, summar
 from sandbox_executor.flow.github.ci_wait import CiWaitPolicy, CiWaitResult
 from sandbox_executor.flow.review.ci_failure_routing import (
     DEFECT,
+    NOISE_CANCELLED,
+    NOISE_INFRA,
     NOISE_TIMING,
     RERUN,
     RESOLVE,
@@ -572,3 +574,135 @@ def test_rerun_that_registers_and_settles_green_during_inspect_ci_is_not_discard
     assert after.ci_wait is None
     assert not any("did not register" in line for line in ctx.logs)
     assert clock.now == 11.0
+
+
+class _AttemptPipeline:
+    def __init__(
+        self,
+        statuses_by_dispatch: list[dict[str, Any]],
+        *,
+        dispatch_results: list[bool] | None = None,
+        detail_lookup: Any = _by_name,
+    ) -> None:
+        self.statuses_by_dispatch = statuses_by_dispatch
+        self.dispatch_results = dispatch_results
+        self.detail_lookup = detail_lookup
+        self.dispatches: list[tuple[str, str]] = []
+        self.github = SimpleNamespace(
+            available=True,
+            rerun_run=lambda run_id: self._dispatch("run", run_id),
+            rerun_failed=lambda run_id: self._dispatch("failed", run_id),
+        )
+
+    def _dispatch(self, kind: str, run_id: str) -> bool:
+        index = len(self.dispatches)
+        self.dispatches.append((kind, run_id))
+        if self.dispatch_results is None:
+            return True
+        return self.dispatch_results[index] if index < len(self.dispatch_results) else False
+
+    def probe(self) -> dict[str, Any]:
+        index = min(len(self.dispatches), len(self.statuses_by_dispatch) - 1)
+        return dict(self.statuses_by_dispatch[index])
+
+    def judge(self, ctx: FlowContext, *, baseline: BaselineSeams = NEVER_READ) -> Any:
+        inputs = _inputs(
+            _Ci(GREEN),
+            probe_ci=self.probe,
+            github=self.github,
+            rerun_failed=None,
+            detail_lookup=self.detail_lookup,
+        )
+        return rerun_noise_once(ctx, inputs, inspect_ci(inputs, ctx), HEAD, baseline=baseline)
+
+
+def test_cancelled_run_recovers_on_third_rerun_attempt(tmp_path: Path) -> None:
+    ctx = _ctx(tmp_path)
+    cancelled = summarise_ci_checks([_cancelled("test", "11")])
+    pipeline = _AttemptPipeline([cancelled, cancelled, cancelled, _passed("test")])
+    after = pipeline.judge(ctx)
+    assert pipeline.dispatches == [("run", "11")] * 3
+    assert after.ci_green is True and not after.ci_finding
+    assert _reruns_spent(ctx, HEAD, "11") == 3
+    assert (_last_routing(ctx) or {}).get("classification") == NOISE_CANCELLED
+    assert (_last_routing(ctx) or {}).get("decision") == RERUN
+
+
+def test_cancelled_run_hands_off_to_resolver_after_three_failed_reruns(tmp_path: Path) -> None:
+    ctx = _ctx(tmp_path)
+    cancelled = summarise_ci_checks([_cancelled("test", "11")])
+    pipeline = _AttemptPipeline([cancelled])
+    after = pipeline.judge(ctx)
+    assert pipeline.dispatches == [("run", "11")] * 3
+    assert after.ci_green is False and after.ci_finding
+    assert _reruns_spent(ctx, HEAD, "11") == 3
+    last = _last_routing(ctx) or {}
+    assert (last.get("classification"), last.get("decision"), last.get("reruns")) == (NOISE_CANCELLED, RESOLVE, 3)
+    again = _AttemptPipeline([cancelled])
+    again.judge(ctx)
+    assert again.dispatches == []
+
+
+def test_infra_failure_recovers_on_second_rerun_and_exhausts_at_two(tmp_path: Path) -> None:
+    ctx_ok = _ctx(tmp_path / "recover")
+    infra = summarise_ci_checks([_failed("runner", "11")])
+    recovering = _AttemptPipeline([infra, infra, _passed("runner")])
+    recovered = recovering.judge(ctx_ok)
+    assert recovering.dispatches == [("failed", "11")] * 2
+    assert recovered.ci_green is True and not recovered.ci_finding
+    assert _reruns_spent(ctx_ok, HEAD, "11") == 2
+
+    ctx_fail = _ctx(tmp_path / "exhaust")
+    persistent = _AttemptPipeline([infra])
+    failed = persistent.judge(ctx_fail)
+    assert persistent.dispatches == [("failed", "11")] * 2
+    assert failed.ci_green is False and failed.ci_finding
+    assert _reruns_spent(ctx_fail, HEAD, "11") == 2
+    last = _last_routing(ctx_fail) or {}
+    assert (last.get("classification"), last.get("decision"), last.get("reruns")) == (NOISE_INFRA, RESOLVE, 2)
+
+
+def test_noise_rerun_stops_immediately_when_rerun_turns_into_a_defect(tmp_path: Path) -> None:
+    ctx = _ctx(tmp_path)
+    infra = summarise_ci_checks([_failed("runner", "11")])
+    steps_seq = iter([["Set up job"], ["Run tests"]])
+    current_steps = ["Set up job"]
+
+    def lookup(check: dict[str, Any]) -> dict[str, Any]:
+        return _detail(current_steps)(check)
+
+    class _ShiftingPipeline(_AttemptPipeline):
+        def _dispatch(self, kind: str, run_id: str) -> bool:
+            nonlocal current_steps
+            ok = super()._dispatch(kind, run_id)
+            current_steps = next(steps_seq, ["Run tests"])
+            return ok
+
+    next(steps_seq)
+    pipeline = _ShiftingPipeline([infra], detail_lookup=lookup)
+    after = pipeline.judge(ctx)
+    assert pipeline.dispatches == [("failed", "11")]
+    assert after.ci_green is False and after.ci_finding
+    assert _reruns_spent(ctx, HEAD, "11") == 1
+    last = _last_routing(ctx) or {}
+    assert (last.get("classification"), last.get("decision")) == (DEFECT, RESOLVE)
+
+
+def test_infra_rerun_stops_immediately_on_inherited_baseline_block_or_second_dispatch_failure(tmp_path: Path) -> None:
+    ctx_block = _ctx(tmp_path / "block")
+    unit_infra = summarise_ci_checks([_failed("unit", "11")])
+    blocking = _AttemptPipeline([unit_infra], detail_lookup=_detail(["Set up job"]))
+    blocked = blocking.judge(ctx_block, baseline=_baseline())
+    assert blocking.dispatches == [("failed", "11")]
+    assert blocked.ci_green is False and not blocked.ci_finding
+    assert _last_routing(ctx_block) == {**(_last_routing(ctx_block) or {}), **BLOCKED}
+
+    ctx_fail = _ctx(tmp_path / "dispatch_fail")
+    infra = summarise_ci_checks([_failed("runner", "11")])
+    failing = _AttemptPipeline([infra], dispatch_results=[True, False])
+    after = failing.judge(ctx_fail)
+    assert failing.dispatches == [("failed", "11")] * 2
+    assert after.ci_green is False and after.ci_finding
+    assert _reruns_spent(ctx_fail, HEAD, "11") == 1
+    last = _last_routing(ctx_fail) or {}
+    assert (last.get("classification"), last.get("decision"), last.get("reruns")) == (NOISE_INFRA, RESOLVE, 1)

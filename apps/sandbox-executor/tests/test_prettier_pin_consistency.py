@@ -89,7 +89,7 @@ _STUB_MAKEFILE = (
     "check-prerequisites:\n"
     '\t@printf "%-32s " "Checking npx (Prettier)..."; \\\n'
     '\techo "Missing: npx not found"; \\\n'
-    '\techo "Node/npm is needed only to install the Prettier that scripts/pinned_prettier.py runs."\n'
+    '\techo "npx is not used: Node.js runs the installed Prettier and npm installs it."\n'
     "\n"
     "lint-yaml:\n"
     '\t@echo "Validating YAML files with Prettier..."; \\\n'

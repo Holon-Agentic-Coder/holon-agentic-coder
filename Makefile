@@ -318,7 +318,7 @@ check-prerequisites:
 		NPX_STATUS=0; NPX_VER=$$(npx --version 2>/dev/null) || NPX_STATUS=$$?; \
 		if [ "$$NPX_STATUS" -ne 0 ] || [ -z "$$(printf '%s' "$$NPX_VER" | tr -d '[:space:]')" ]; then \
 			echo "$(COLOR_YELLOW)⚠️  Unusable: npx is on PATH but 'npx --version' failed (exit $$NPX_STATUS) or produced no output$(COLOR_RESET)"; \
-			echo "   Node/npm is needed only to install the Prettier that scripts/pinned_prettier.py runs; reinstall node, or repair the PATH entry shadowing it."; \
+			echo "   npx is not used: Node.js runs the installed Prettier that scripts/pinned_prettier.py executes and npm installs it; reinstall node, or repair the PATH entry shadowing it."; \
 			WARNINGS=$$((WARNINGS + 1)); \
 		else \
 			echo "$(COLOR_GREEN)✅ Found: npx v$$NPX_VER$(COLOR_RESET)"; \
@@ -326,7 +326,7 @@ check-prerequisites:
 	else \
 		echo "$(COLOR_YELLOW)⚠️  Missing: npx not found$(COLOR_RESET)"; \
 		echo "   'uv run task lint-docs' and 'uv run task format-docs' run an installed Prettier matching the repository pin through scripts/pinned_prettier.py, which prints the install command."; \
-		echo "   Node/npm is needed only to install it."; \
+		echo "   npx is not used: Node.js runs the installed Prettier and npm installs it."; \
 		WARNINGS=$$((WARNINGS + 1)); \
 	fi; \
 	\

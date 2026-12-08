@@ -7,6 +7,12 @@ from typing import Any
 
 from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.review import delta_review
+from sandbox_executor.flow.review.carried_settlement import (
+    await_green_ci,
+    forget_awaiting_green_ci,
+    settle_on_green_ci,
+)
+from sandbox_executor.flow.review.carried_settlement import ci_status_is_green as _ci_status_is_green
 from sandbox_executor.flow.review.resolver import (
     DispositionRecorder,
     ResolverInput,
@@ -126,22 +132,6 @@ def _format_ci_finding_label(finding_ids: Sequence[str]) -> str:
     return f"findings {', '.join(finding_ids)}"
 
 
-def _ci_status_is_green(status: Mapping[str, Any] | None) -> bool:
-    if not isinstance(status, Mapping):
-        return False
-    total = status.get("total", 0)
-    return (
-        status.get("source") == "github_cli"
-        and status.get("measured") is not False
-        and isinstance(total, int)
-        and not isinstance(total, bool)
-        and total > 0
-        and status.get("all_passed") is True
-        and status.get("failed", 0) == 0
-        and status.get("pending", 0) == 0
-    )
-
-
 def _active_blocked_on(context: FlowContext, head_sha: str) -> dict[str, Any] | None:
     record = context.review_state.get(_BLOCKED_ON_KEY)
     if not isinstance(record, Mapping):
@@ -258,6 +248,7 @@ def _stamp_clean_tree_applied(
     if last_reviewed == head_sha:
         return pending
     if not _ci_status_is_green(deps.probe_ci()):
+        await_green_ci(run.context, pending)
         return pending
     stamped = tuple(
         replace(d, commit_sha=d.commit_sha or head_sha) if d.disposition == "applied" else d for d in pending
@@ -308,6 +299,7 @@ def _run_pre_iteration_carried_pass(
         )
         return _CarriedPrePassResult(None, list(carried), (), run.target.head_sha, False, None, existing)
     delta_review.record_addressed_findings(run.context, carried)
+    forget_awaiting_green_ci(run.context)
     outcome, remaining, pending = resolve_carried_first(carried, action_ids, run)
     if outcome.error is None:
         return _finish_clean_carried_pass(run, outcome, remaining, pending, deps)
@@ -324,7 +316,7 @@ def _clear_stale_ci_in_loop(context: FlowContext, state: Any, ci_finding: bool) 
         or not (state.carried_rows and all(row.id.startswith("FIND-CI-") for row in state.carried_rows))
         or not _ci_status_is_green(state.last_ci_status)
     ):
-        return False
+        return not ci_finding and settle_on_green_ci(context, state)
     finding_ids = [row.id for row in state.carried_rows]
     cleared_ids = set(finding_ids)
     context.review_state.pop(_BLOCKED_ON_KEY, None)

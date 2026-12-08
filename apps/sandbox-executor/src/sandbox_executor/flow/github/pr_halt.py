@@ -12,6 +12,7 @@ from sandbox_executor.flow.github.adapter import (
     pr_mark_draft,
     pr_post_comment,
 )
+from sandbox_executor.flow.github.pr_hold_clear import clear_held_pr
 from sandbox_executor.flow.review.proxy_env import review_proxy_env
 from sandbox_executor.flow.review_restart import approval_stands
 from sandbox_executor.redaction import redact_agent_secrets
@@ -201,13 +202,13 @@ def hold_halted_pr(context: FlowContext, *, github: GitHubAdapter | None = None)
         return {"ok": True, "skipped": True, "reason": "dry_run"}
     if getattr(context, "skip_push", False):
         return {"ok": True, "skipped": True, "reason": "skip_push"}
-    if is_flow_approved(context):
-        return {"ok": True, "skipped": True, "reason": "approved"}
     target = _resolve_pr_target(context)
     if not target:
         return {"ok": True, "skipped": True, "reason": "no_pr_target"}
     try:
         adapter = github or GitHubAdapter(context.target_worktree, review_proxy_env(context))
+        if is_flow_approved(context):
+            return clear_held_pr(adapter, target, context.log)
         cause_key, description = _halt_cause(context)
         request = _PrHoldRequest(
             target=target,

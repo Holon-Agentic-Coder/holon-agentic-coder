@@ -11,6 +11,7 @@ from sandbox_executor.flow.github.adapter import (
     pr_lifecycle_view,
     pr_mark_draft,
     pr_post_comment,
+    pr_set_draft_state,
 )
 from sandbox_executor.flow.github.pr_halt import (
     hold_halted_pr,
@@ -19,6 +20,7 @@ from sandbox_executor.flow.github.pr_halt import (
     on_hold_marker,
     superseded_marker,
 )
+from sandbox_executor.flow.github.pr_hold_clear import hold_cleared_marker
 from sandbox_executor.flow.pipeline import PipelineEngine
 from sandbox_executor.flow.stages.review import _review_loop_with_step_down
 
@@ -85,14 +87,18 @@ def _context(
 
 
 def test_adapter_lifecycle_helpers_pin_argvs_and_missing_gh() -> None:
-    run = RecordingRun((0, _pr_view_json(77), ""), (0, "", ""), (0, "ok", ""))
+    run = RecordingRun((0, _pr_view_json(77), ""), (0, "", ""), (0, "", ""), (0, "", ""), (0, "ok", ""))
     github = _adapter(run)
 
     assert pr_lifecycle_view(github, "77").ok is True
     assert pr_mark_draft(github, "77").ok is True
+    assert pr_set_draft_state(github, "77", draft=False).ok is True
+    assert pr_set_draft_state(github, "77", draft=True).ok is True
     assert pr_post_comment(github, "77", "hold on").ok is True
     assert [argv for argv, _ in run.calls] == [
         ["gh", "pr", "view", "77", "--json", "number,state,isDraft,comments"],
+        ["gh", "pr", "ready", "--undo", "77"],
+        ["gh", "pr", "ready", "77"],
         ["gh", "pr", "ready", "--undo", "77"],
         ["gh", "pr", "comment", "77", "--body", "hold on"],
     ]
@@ -102,6 +108,8 @@ def test_adapter_lifecycle_helpers_pin_argvs_and_missing_gh() -> None:
     for res in (
         pr_lifecycle_view(missing, "77"),
         pr_mark_draft(missing, "77"),
+        pr_set_draft_state(missing, "77", draft=False),
+        pr_set_draft_state(missing, "77", draft=True),
         pr_post_comment(missing, "77", "hold on"),
     ):
         assert (res.available, res.ok, res.returncode) == (False, False, 127)
@@ -187,7 +195,7 @@ def test_hold_halted_pr_reverts_open_non_draft_and_posts_cause_comment(
 
 @pytest.mark.parametrize("calibrate_status", [StageStatus.SUCCESS, StageStatus.SKIPPED])
 def test_hold_halted_pr_is_noop_when_flow_is_approved(calibrate_status: StageStatus) -> None:
-    run = RecordingRun()
+    run = RecordingRun((0, _pr_view_json(9, is_draft=False, comments=[]), ""))
     ctx = _context(
         stage_results={
             "review": StageResult(
@@ -199,8 +207,8 @@ def test_hold_halted_pr_is_noop_when_flow_is_approved(calibrate_status: StageSta
 
     assert is_flow_approved(ctx) is True
     outcome = hold_halted_pr(ctx, github=_adapter(run))
-    assert outcome == {"ok": True, "skipped": True, "reason": "approved"}
-    assert run.calls == []
+    assert outcome == {"target": "9", "ok": True, "skipped": True, "reason": "not_held"}
+    assert [argv[:3] for argv, _ in run.calls] == [["gh", "pr", "view"]]
 
 
 @pytest.mark.parametrize(
@@ -416,7 +424,8 @@ def test_pipeline_engine_run_invokes_hold_halted_pr_on_halted_and_skips_on_appro
         payload={"pr": {"pr_number": 88}},
     )
     end_sync = type("EndSync", (), {"blocked": False, "clean": True, "reason": ""})()
-    adapter_calls: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
+    approved_run = RecordingRun((0, _pr_view_json(88, is_draft=False, comments=[]), ""))
+    approved_github = _adapter(approved_run)
     with monkeypatch.context() as mp:
         mp.setattr("sandbox_executor.flow.pipeline.pre_run_guard_error", lambda *_a, **_kw: None)
         mp.setattr("sandbox_executor.flow.pipeline._resume_context_error", lambda *_a, **_kw: None)
@@ -428,10 +437,12 @@ def test_pipeline_engine_run_invokes_hold_halted_pr_on_halted_and_skips_on_appro
         mp.setattr("sandbox_executor.flow.pipeline.restore_starting_branch", lambda *_a, **_kw: None)
         mp.setattr(
             "sandbox_executor.flow.github.pr_halt.GitHubAdapter",
-            lambda *args, **kwargs: adapter_calls.append((args, kwargs)),
+            lambda *_args, **_kwargs: approved_github,
         )
         approved_engine.run()
-    assert adapter_calls == []
+    assert [argv for argv, _ in approved_run.calls] == [
+        ["gh", "pr", "view", "88", "--json", "number,state,isDraft,comments"]
+    ]
 
 
 def test_review_loop_with_step_down_invokes_hold_superseded_prs(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -452,3 +463,138 @@ def test_review_loop_with_step_down_invokes_hold_superseded_prs(monkeypatch: pyt
     assert loop_res is fake_loop_res
     assert step_downs == []
     assert superseded_calls == [(ctx, fake_pr, fake_github)]
+
+
+def _approved_context(pr_number: int = 73) -> FlowContext:
+    return _context(
+        stage_results={
+            "review": StageResult(
+                stage=FlowStage.REVIEW,
+                status=StageStatus.APPROVED,
+                payload={"pr": {"pr_number": pr_number}},
+            ),
+            "calibrate": StageResult(stage=FlowStage.CALIBRATE, status=StageStatus.SUCCESS),
+        }
+    )
+
+
+def test_hold_halted_pr_clears_held_draft_pr_when_approved() -> None:
+    comments = [{"body": f"held earlier\n{on_hold_marker('execute-failed')}"}]
+    run = RecordingRun((0, _pr_view_json(73, is_draft=True, comments=comments), ""), (0, "", ""), (0, "", ""))
+    ctx = _approved_context(73)
+
+    outcome = hold_halted_pr(ctx, github=_adapter(run))
+
+    assert outcome == {
+        "target": "73",
+        "ok": True,
+        "skipped": False,
+        "already_ready": False,
+        "marked_ready": True,
+        "already_commented": False,
+        "commented": True,
+        "ready_error": None,
+        "comment_error": None,
+    }
+    assert run.calls[1][0] == ["gh", "pr", "ready", "73"]
+    comment_argv = run.calls[2][0]
+    assert comment_argv[:5] == ["gh", "pr", "comment", "73", "--body"]
+    assert "**Hold Cleared — Ready for Merge**" in comment_argv[5]
+    assert hold_cleared_marker(1) in comment_argv[5]
+
+
+def test_hold_halted_pr_clears_stale_on_hold_comment_on_non_draft_pr() -> None:
+    comments = [{"body": f"held earlier\n{on_hold_marker('review-failed')}"}]
+    run = RecordingRun((0, _pr_view_json(74, is_draft=False, comments=comments), ""), (0, "", ""))
+    ctx = _approved_context(74)
+
+    outcome = hold_halted_pr(ctx, github=_adapter(run))
+
+    assert outcome["ok"] is True
+    assert outcome["skipped"] is False
+    assert (outcome["already_ready"], outcome["marked_ready"]) == (True, False)
+    assert (outcome["already_commented"], outcome["commented"]) == (False, True)
+    assert [argv[:3] for argv, _ in run.calls] == [["gh", "pr", "view"], ["gh", "pr", "comment"]]
+    assert hold_cleared_marker(1) in run.calls[1][0][5]
+
+
+def test_hold_halted_pr_is_idempotent_across_repeated_hold_clear_cycles() -> None:
+    ctx = _approved_context(75)
+    after_first_clear = [
+        {"body": f"hold 1\n{on_hold_marker('execute-failed')}"},
+        {"body": f"cleared 1\n{hold_cleared_marker(1)}"},
+    ]
+    noop_run = RecordingRun((0, _pr_view_json(75, is_draft=False, comments=after_first_clear), ""))
+    noop_outcome = hold_halted_pr(ctx, github=_adapter(noop_run))
+    assert noop_outcome == {"target": "75", "ok": True, "skipped": True, "reason": "not_held"}
+    assert len(noop_run.calls) == 1
+
+    second_cycle_comments = [
+        *after_first_clear,
+        {"body": f"hold 2\n{on_hold_marker('review-failed')}"},
+    ]
+    clear_again_run = RecordingRun(
+        (0, _pr_view_json(75, is_draft=True, comments=second_cycle_comments), ""),
+        (0, "", ""),
+        (0, "", ""),
+    )
+    clear_again = hold_halted_pr(ctx, github=_adapter(clear_again_run))
+    assert clear_again["ok"] is True
+    assert clear_again["marked_ready"] is True
+    assert clear_again["commented"] is True
+    assert clear_again_run.calls[1][0] == ["gh", "pr", "ready", "75"]
+    assert hold_cleared_marker(2) in clear_again_run.calls[2][0][5]
+
+
+def test_hold_halted_pr_skips_superseded_pr_when_approved() -> None:
+    comments = [
+        {"body": f"hold\n{on_hold_marker('execute-failed')}"},
+        {"body": f"superseded\n{superseded_marker(200)}"},
+    ]
+    run = RecordingRun((0, _pr_view_json(76, is_draft=True, comments=comments), ""))
+    ctx = _approved_context(76)
+
+    outcome = hold_halted_pr(ctx, github=_adapter(run))
+
+    assert outcome == {"target": "76", "ok": True, "skipped": True, "reason": "superseded"}
+    assert len(run.calls) == 1
+
+
+def test_hold_halted_pr_approved_fail_soft_errors_and_secret_redaction() -> None:
+    ctx = _approved_context(77)
+
+    unavail = hold_halted_pr(ctx, github=_adapter(RecordingRun(), available=False))
+    assert unavail == {"target": "77", "ok": False, "skipped": True, "reason": "gh_unavailable"}
+
+    view_err = hold_halted_pr(ctx, github=_adapter(RecordingRun((1, "", f"view boom {SECRET_TOKEN}"))))
+    assert view_err["ok"] is False and SECRET_TOKEN not in view_err["error"]
+
+    bad_json = hold_halted_pr(ctx, github=_adapter(RecordingRun((0, "{broken", ""))))
+    assert bad_json["ok"] is False and bad_json["error"] == "invalid gh pr view JSON"
+
+    os_err = hold_halted_pr(ctx, github=_adapter(RecordingRun(OSError(f"spawn boom {SECRET_TOKEN}"))))
+    assert os_err["ok"] is False and SECRET_TOKEN not in os_err["error"]
+
+    on_hold = [{"body": f"held\n{on_hold_marker('execute-failed')}"}]
+    ready_fail_run = RecordingRun(
+        (0, _pr_view_json(77, is_draft=True, comments=on_hold), ""),
+        (1, "", f"ready boom {SECRET_TOKEN}"),
+        (0, "", ""),
+    )
+    ready_fail = hold_halted_pr(ctx, github=_adapter(ready_fail_run))
+    assert ready_fail["ok"] is False
+    assert ready_fail["marked_ready"] is False
+    assert ready_fail["commented"] is True
+    assert SECRET_TOKEN not in str(ready_fail["ready_error"])
+
+    comment_fail_run = RecordingRun(
+        (0, _pr_view_json(77, is_draft=True, comments=on_hold), ""),
+        (0, "", ""),
+        (1, "", f"comment boom {SECRET_TOKEN}"),
+    )
+    comment_fail = hold_halted_pr(ctx, github=_adapter(comment_fail_run))
+    assert comment_fail["ok"] is False
+    assert comment_fail["marked_ready"] is True
+    assert comment_fail["commented"] is False
+    assert SECRET_TOKEN not in str(comment_fail["comment_error"])
+    assert all(SECRET_TOKEN not in line for line in ctx.logs)

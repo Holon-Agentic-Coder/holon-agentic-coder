@@ -169,8 +169,13 @@ def pr_lifecycle_view(adapter: GitHubAdapter, target: str) -> GhResult:
     return adapter._gh(["pr", "view", target, "--json", _PR_LIFECYCLE_FIELDS], PR_TIMEOUT_SECONDS)
 
 
+def pr_set_draft_state(adapter: GitHubAdapter, target: str, *, draft: bool) -> GhResult:
+    args = ["pr", "ready", "--undo", target] if draft else ["pr", "ready", target]
+    return adapter._gh(args, PR_TIMEOUT_SECONDS)
+
+
 def pr_mark_draft(adapter: GitHubAdapter, target: str) -> GhResult:
-    return adapter._gh(["pr", "ready", "--undo", target], PR_TIMEOUT_SECONDS)
+    return pr_set_draft_state(adapter, target, draft=True)
 
 
 def pr_post_comment(adapter: GitHubAdapter, target: str, body: str) -> GhResult:

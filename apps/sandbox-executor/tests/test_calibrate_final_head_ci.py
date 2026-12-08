@@ -571,3 +571,199 @@ def test_an_inherited_red_merged_head_stops_calibration_and_keeps_the_consensus(
     assert "review_restart" not in result.payload and "consensus_withdrawal" not in result.payload
     assert "main-baseline-failing" in result.error and "nothing was calibrated or pushed" in result.error
     assert ctx.stage_results["review"].payload["consensus"]["approved"] is True
+
+
+def _startup_failure_run(
+    run_id: int,
+    name: str,
+    *,
+    event: str = "pull_request",
+    html_url: str | None = None,
+) -> dict[str, object]:
+    return {
+        "id": run_id,
+        "name": name,
+        "event": event,
+        "status": "completed",
+        "conclusion": "startup_failure",
+        "html_url": html_url or f"https://github.com/o/r/actions/runs/{run_id}",
+    }
+
+
+def _startup_failure_github(
+    actions_runs_responses: list[list[dict[str, object]] | subprocess.CompletedProcess[str] | BaseException],
+    *,
+    check_runs: list[dict[str, object]] | None = None,
+) -> tuple[FakeGitHub, list[list[str]]]:
+    responses = list(actions_runs_responses)
+    gh_calls: list[list[str]] = []
+
+    def cli(args: list[str], _cwd: str) -> subprocess.CompletedProcess[str]:
+        gh_calls.append(list(args))
+        endpoint = next((arg for arg in args if arg.startswith("repos/")), "")
+        if endpoint.endswith("/check-runs"):
+            stdout = "".join(json.dumps(item) + "\n" for item in (check_runs or []))
+            return subprocess.CompletedProcess(["gh", *args], 0, stdout, "")
+        if "actions/runs?head_sha=" in endpoint:
+            outcome = responses.pop(0) if len(responses) > 1 else (responses[0] if responses else [])
+            if isinstance(outcome, BaseException):
+                raise outcome
+            if isinstance(outcome, subprocess.CompletedProcess):
+                return outcome
+            stdout = "".join(json.dumps(item) + "\n" for item in outcome)
+            return subprocess.CompletedProcess(["gh", *args], 0, stdout, "")
+        return subprocess.CompletedProcess(["gh", *args], 1, "", "unexpected endpoint")
+
+    return FakeGitHub(checks=None, cli=cli), gh_calls
+
+
+def test_commit_probe_detects_startup_failure_when_check_runs_empty(tmp_path: Path) -> None:
+    fakes = Fakes()
+    run = _startup_failure_run(901, "CI", event="push")
+    github, _gh_calls = _startup_failure_github([[run]])
+    observed_links: list[str] = []
+
+    def detail_lookup(check: dict) -> dict | None:
+        observed_links.append(str(check.get("link") or ""))
+        return None
+
+    seams = FinalHeadSeams(
+        policy=CiWaitPolicy(600.0, clock=lambda: fakes.now, sleep=fakes.sleep),
+        detail_lookup=detail_lookup,
+        registration_timeout=180,
+        pushed_head=lambda: "newhead1234",
+        pr_head=lambda: "oldhead5678",
+        github=github,
+    )
+    record = check_final_head_ci(_ctx(tmp_path), str(tmp_path), BRANCH, seams)
+    assert record["state"] == "failed"
+    assert record["failed_checks"] == ["CI"]
+    assert observed_links == ["https://github.com/o/r/actions/runs/901"]
+    assert fakes.sleeps == []
+
+
+def test_branch_status_detects_startup_failure_before_registration_wait(tmp_path: Path) -> None:
+    fakes = Fakes()
+    run = _startup_failure_run(902, "Workflow Lint", event="pull_request")
+    github, _gh_calls = _startup_failure_github([[run]])
+    observed_links: list[str] = []
+
+    def detail_lookup(check: dict) -> dict | None:
+        observed_links.append(str(check.get("link") or ""))
+        return None
+
+    seams = FinalHeadSeams(
+        policy=CiWaitPolicy(600.0, clock=lambda: fakes.now, sleep=fakes.sleep),
+        detail_lookup=detail_lookup,
+        registration_timeout=180,
+        pushed_head=lambda: "abc1234567",
+        pr_head=lambda: "abc1234567",
+        github=github,
+    )
+    record = check_final_head_ci(_ctx(tmp_path), str(tmp_path), BRANCH, seams)
+    assert record["state"] == "failed"
+    assert record["failed_checks"] == ["Workflow Lint"]
+    assert observed_links == ["https://github.com/o/r/actions/runs/902"]
+    assert fakes.sleeps == []
+    assert fakes.now == 0.0
+
+
+def test_branch_status_detects_startup_failure_during_registration_poll(tmp_path: Path) -> None:
+    fakes = Fakes()
+    run = _startup_failure_run(903, "Core CI", event="pull_request")
+    github, _gh_calls = _startup_failure_github([[], [], [run]])
+    observed_links: list[str] = []
+
+    def detail_lookup(check: dict) -> dict | None:
+        observed_links.append(str(check.get("link") or ""))
+        return None
+
+    seams = FinalHeadSeams(
+        policy=CiWaitPolicy(600.0, clock=lambda: fakes.now, sleep=fakes.sleep),
+        detail_lookup=detail_lookup,
+        registration_timeout=180,
+        pushed_head=lambda: "abc1234567",
+        pr_head=lambda: "abc1234567",
+        github=github,
+    )
+    record = check_final_head_ci(_ctx(tmp_path), str(tmp_path), BRANCH, seams)
+    assert record["state"] == "failed"
+    assert record["failed_checks"] == ["Core CI"]
+    assert observed_links == ["https://github.com/o/r/actions/runs/903"]
+    assert len(fakes.sleeps) == 1
+    assert fakes.now < 180.0
+
+
+def test_branch_status_excludes_schedule_startup_failure(tmp_path: Path) -> None:
+    fakes = Fakes()
+    run = _startup_failure_run(904, "Nightly", event="schedule")
+    github, _gh_calls = _startup_failure_github([[run]])
+    seams = FinalHeadSeams(
+        policy=CiWaitPolicy(600.0, clock=lambda: fakes.now, sleep=fakes.sleep),
+        detail_lookup=lambda _check: None,
+        registration_timeout=0,
+        pushed_head=lambda: "abc1234567",
+        pr_head=lambda: "abc1234567",
+        github=github,
+    )
+    record = check_final_head_ci(_ctx(tmp_path), str(tmp_path), BRANCH, seams)
+    assert record["state"] == "unknown"
+    assert record["failed_checks"] == []
+
+
+@pytest.mark.parametrize(
+    "actions_runs_error",
+    [
+        subprocess.CompletedProcess(["gh"], 1, "", "api error"),
+        OSError("gh missing"),
+        subprocess.CompletedProcess(["gh"], 0, "{not-valid-json", ""),
+    ],
+    ids=["nonzero-exit", "os-error", "malformed-json"],
+)
+def test_branch_status_fails_safely_on_actions_runs_lookup_errors(
+    tmp_path: Path,
+    actions_runs_error: subprocess.CompletedProcess[str] | BaseException,
+) -> None:
+    fakes = Fakes()
+    github, _gh_calls = _startup_failure_github([actions_runs_error])
+    seams = FinalHeadSeams(
+        policy=CiWaitPolicy(600.0, clock=lambda: fakes.now, sleep=fakes.sleep),
+        detail_lookup=lambda _check: None,
+        registration_timeout=0,
+        pushed_head=lambda: "abc1234567",
+        pr_head=lambda: "abc1234567",
+        github=github,
+    )
+    record = check_final_head_ci(_ctx(tmp_path), str(tmp_path), BRANCH, seams)
+    assert record["state"] == "unknown"
+    assert record["failed_checks"] == []
+
+
+def test_branch_status_skips_actions_runs_when_probe_injected_or_pushed_head_none(tmp_path: Path) -> None:
+    fakes = Fakes(_status([], source="unregistered"))
+    github_probe, calls_probe = _startup_failure_github([[_startup_failure_run(905, "CI")]])
+    seams_probe = FinalHeadSeams(
+        policy=CiWaitPolicy(600.0, clock=lambda: fakes.now, sleep=fakes.sleep),
+        probe=fakes.probe,
+        detail_lookup=lambda _check: None,
+        registration_timeout=0,
+        pushed_head=lambda: "abc1234567",
+        pr_head=lambda: "abc1234567",
+        github=github_probe,
+    )
+    record_probe = check_final_head_ci(_ctx(tmp_path), str(tmp_path), BRANCH, seams_probe)
+    assert record_probe["state"] == "unknown"
+    assert calls_probe == []
+
+    github_no_sha, calls_no_sha = _startup_failure_github([[_startup_failure_run(906, "CI")]])
+    seams_no_sha = FinalHeadSeams(
+        policy=CiWaitPolicy(600.0, clock=lambda: fakes.now, sleep=fakes.sleep),
+        detail_lookup=lambda _check: None,
+        registration_timeout=0,
+        pushed_head=lambda: None,
+        pr_head=lambda: None,
+        github=github_no_sha,
+    )
+    record_no_sha = check_final_head_ci(_ctx(tmp_path), str(tmp_path), BRANCH, seams_no_sha)
+    assert record_no_sha["state"] == "unknown"
+    assert calls_no_sha == []

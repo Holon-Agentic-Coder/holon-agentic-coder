@@ -151,22 +151,26 @@ def loop_fields(outcome: LoopOutcome, pre_existing: list[str] | None = None) -> 
 
 def _run_failure_loop(
     workspace: str, repo: Any, first: tuple[TestMeasurement, str], factory: FailureLoopFactory
-) -> tuple[LoopOutcome, str] | None:
+) -> tuple[LoopOutcome, list[str]] | None:
     if measurement_passed(first[0]):
         return None
+    outcome: LoopOutcome | None = None
+    marked: list[str] = []
     try:
         loop = factory(workspace, repo)
         outcome = loop.run(*first) if loop is not None else None
+        if outcome is not None:
+            ports = getattr(loop, "ports", None)
+            target_ref = getattr(getattr(ports, "base_rerun", None), "target_ref", None) or "main"
+            marked = _pre_existing_failures(workspace, target_ref, outcome)
     except Exception as exc:
-        print(f"Warning: the test failure loop could not run: {type(exc).__name__}: {exc}", file=sys.stderr)
-        return None
+        step = "test failure loop could not run" if outcome is None else "pre-existing marker could not be computed"
+        print(f"Warning: the {step}: {type(exc).__name__}: {exc}", file=sys.stderr)
     if outcome is None:
         return None
     if outcome.status in ("blocked", "exhausted"):
         print(f"Test failure {outcome.status}: {outcome.evidence_text}", file=sys.stderr)
-    ports = getattr(loop, "ports", None)
-    target_ref = getattr(getattr(ports, "base_rerun", None), "target_ref", None) or "main"
-    return outcome, target_ref
+    return outcome, marked
 
 
 def measure_executor_tests(
@@ -188,7 +192,7 @@ def measure_executor_tests(
     first = (measurement, summary_runner.last_output or measurement.output_excerpt)
     factory = failure_loop or functools.partial(default_failure_loop, fixer=fixer, first_run_seconds=first_run_seconds)
     loop_result = _run_failure_loop(workspace, repo, first, factory)
-    outcome, target_ref = loop_result if loop_result is not None else (None, "main")
+    outcome, marked = loop_result if loop_result is not None else (None, [])
     measurement = outcome.measurement if outcome is not None else measurement
     if measurement.rate is None:
         print(f"Test measurement: not measured ({measurement.run_error}); exit code {measurement.exit_code}")
@@ -200,5 +204,5 @@ def measure_executor_tests(
     if stray:
         logged_paths = "; ".join(stray[:_MAX_LOGGED_STRAY_PATHS])
         print(f"Warning: the test run changed {len(stray)} path(s) in the worktree: {logged_paths}")
-    extra = loop_fields(outcome, _pre_existing_failures(workspace, target_ref, outcome)) if outcome is not None else {}
+    extra = loop_fields(outcome, marked) if outcome is not None else {}
     return {**measurement_fields(measurement), **extra}

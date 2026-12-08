@@ -284,6 +284,29 @@ def test_pre_existing_marker_fails_closed_when_the_loop_target_ref_has_no_merge_
     assert fields["test_failure_classification"] == "pre-existing"
 
 
+def test_pre_existing_marker_fails_closed_when_the_changed_paths_lookup_raises(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    from sandbox_executor.entrypoint import test_failure_classify
+
+    repo = _init_repo(tmp_path)
+    test_id = "tests/test_pre.py::test_known"
+    _fake(monkeypatch, "1 failed, 3 passed in 1s", 1)
+
+    def timed_out(*_args: object, **_kwargs: object) -> None:
+        raise TimeoutError("Git command timed out after 60s: git merge-base")
+
+    monkeypatch.setattr(test_failure_classify, "changed_paths_since_merge_base", timed_out)
+
+    fields = measure_executor_tests(str(repo), _repo(), "success", failure_loop=_pre_existing_loop(test_id=test_id))
+
+    assert fields["test_pre_existing_failures"] == []
+    assert fields["test_failure_classification"] == "pre-existing"
+    assert fields["test_failure_status"] == "blocked"
+    assert (fields["test_pass_rate"], fields["tests_failed"], fields["test_exit_code"]) == (0.75, 1, 1)
+    assert "pre-existing marker could not be computed: TimeoutError" in capsys.readouterr().err
+
+
 def test_pre_existing_marker_is_capped_at_fifty_ids(tmp_path: Path) -> None:
     from sandbox_executor.entrypoint.test_measurement import TestMeasurement
 

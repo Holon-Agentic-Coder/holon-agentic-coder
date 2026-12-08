@@ -224,9 +224,6 @@ class _TouchSetBullet:
     body: str
     text: str
 
-    def continued_by(self, continuation: str) -> _TouchSetBullet:
-        return replace(self, body=f"{self.body} {continuation}", text=f"{self.text} {continuation}")
-
 
 def _touch_set_heading_index(lines: list[str], fenced: set[int]) -> int | None:
     return next(
@@ -258,7 +255,9 @@ def _touch_set_bullets(plan_content: str) -> list[_TouchSetBullet]:
             bullets.append(_TouchSetBullet(index + 1, match.group("body").strip(), line.strip()))
         in_top_item = bool(match) or (in_top_item and line.startswith("  ") and not _ITEM_RE.match(line.strip()))
         if in_top_item and not match:
-            bullets[-1] = bullets[-1].continued_by(line.strip())
+            continuation = line.strip()
+            bullet = bullets[-1]
+            bullets[-1] = replace(bullet, body=f"{bullet.body} {continuation}", text=f"{bullet.text} {continuation}")
     return bullets
 
 

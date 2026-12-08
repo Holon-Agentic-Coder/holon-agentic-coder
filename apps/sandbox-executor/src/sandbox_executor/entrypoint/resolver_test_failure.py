@@ -13,10 +13,8 @@ from sandbox_executor.entrypoint.test_failure_classify import (
     BaseSnapshot,
     FailureClass,
     RerunResult,
-    changed_paths_since_merge_base,
-    failing_files_untouched,
+    pre_existing_untouched,
     run_failing_ids,
-    signatures_match_base,
 )
 from sandbox_executor.entrypoint.test_failure_loop import LoopOutcome, LoopPorts, TestFailureLoop, measure_selection
 from sandbox_executor.entrypoint.test_failure_record import LEDGER_RELPATH, STAGE_4, record_test_failure
@@ -108,19 +106,6 @@ def _diagnosis_outcome(
     return loop.run(measure_from_result(result), output), target_ref
 
 
-def _pre_existing_cleared(repo_dir: str, outcome: LoopOutcome, target_ref: str) -> bool:
-    if (
-        outcome.classification != FailureClass.PRE_EXISTING
-        or not outcome.failing_ids
-        or outcome.diagnosis is None
-        or not set(outcome.failing_ids) <= set(outcome.diagnosis.base.failing_ids)
-    ):
-        return False
-    if not signatures_match_base(outcome.failing_ids, outcome.diagnosis):
-        return False
-    return failing_files_untouched(outcome.failing_ids, changed_paths_since_merge_base(repo_dir, target_ref))
-
-
 def _classification_note(outcome: LoopOutcome) -> str:
     if outcome.status == "passed":
         return ""
@@ -146,7 +131,7 @@ def _loop_verdict(
     note = _classification_note(outcome)
     if outcome.status == "flaky_passed":
         return ResolverTestVerdict(True, f"{note} Cleared after a passing re-run.")
-    if _pre_existing_cleared(repo_dir, outcome, target_ref):
+    if pre_existing_untouched(repo_dir, target_ref, outcome.classification, outcome.failing_ids, outcome.diagnosis):
         named = ", ".join(outcome.failing_ids[:MAX_NAMED_FAILURES])
         return ResolverTestVerdict(
             True,

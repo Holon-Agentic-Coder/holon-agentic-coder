@@ -225,6 +225,25 @@ def signatures_match_base(failing_ids: tuple[str, ...], diagnosis: Diagnosis | N
     return failure_signature(failing_ids, same_excerpts) == failure_signature(failing_ids, base_excerpts)
 
 
+def pre_existing_untouched(
+    workspace: str,
+    target_ref: str,
+    classification: str | None,
+    failing_ids: tuple[str, ...],
+    diagnosis: Diagnosis | None,
+) -> bool:
+    if (
+        classification != FailureClass.PRE_EXISTING
+        or not failing_ids
+        or diagnosis is None
+        or not set(failing_ids) <= set(diagnosis.base.failing_ids)
+    ):
+        return False
+    if not signatures_match_base(failing_ids, diagnosis):
+        return False
+    return failing_files_untouched(failing_ids, changed_paths_since_merge_base(workspace, target_ref))
+
+
 def _extract_snapshot(workspace: str, commit: str, root: str) -> bool:
     with subprocess.Popen(["git", "archive", "--format=tar", commit], cwd=workspace, stdout=subprocess.PIPE) as proc:
         assert proc.stdout is not None

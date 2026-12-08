@@ -21,10 +21,12 @@ CHECK_SUITES_JQ = ".check_suites[] | {id, status}"
 
 _COMPLETED_STATUS = "completed"
 _NON_FAILING_CONCLUSIONS = PASSING_CONCLUSIONS | CANCELLED_CONCLUSIONS
-_WORKFLOW_RUNS_JQ = ".workflow_runs[] | {id, event}"
+_STARTUP_FAILURE = "startup_failure"
+_WORKFLOW_RUNS_JQ = ".workflow_runs[] | {id, name, event, status, conclusion, html_url}"
 _SCHEDULE_EVENT = "schedule"
 
 HeadCheck = dict[str, Any]
+_WorkflowRun = dict[str, str]
 HeadChecksProbe = Callable[[str], "list[HeadCheck] | None"]
 RunRerunner = Callable[[str], bool]
 
@@ -86,8 +88,8 @@ def with_suite_status(checks: list[HeadCheck], statuses: Mapping[int, str]) -> l
     return [{**check, "suite_status": statuses.get(int(check.get("check_suite_id") or 0), "")} for check in checks]
 
 
-def _parse_workflow_run_events(output: str) -> dict[str, str]:
-    events: dict[str, str] = {}
+def _parse_workflow_runs(output: str) -> list[_WorkflowRun]:
+    runs: list[_WorkflowRun] = []
     for line in output.splitlines():
         if not line.strip():
             continue
@@ -100,15 +102,29 @@ def _parse_workflow_run_events(output: str) -> dict[str, str]:
         run_id = str(raw_id).strip()
         if not run_id:
             continue
-        events[run_id] = str(raw.get("event") or "").lower()
-    return events
+        runs.append(
+            {
+                "run_id": run_id,
+                "name": str(raw.get("name") or "").strip(),
+                "event": str(raw.get("event") or "").lower(),
+                "status": str(raw.get("status") or "").lower(),
+                "conclusion": str(raw.get("conclusion") or "").lower(),
+                "html_url": str(raw.get("html_url") or "").strip(),
+            }
+        )
+    return runs
 
 
-def _fetch_workflow_run_events(
+def _startup_failure_runs(runs: list[_WorkflowRun]) -> list[_WorkflowRun]:
+    failed = [run for run in runs if run.get("event") != _SCHEDULE_EVENT and run.get("conclusion") == _STARTUP_FAILURE]
+    return sorted(failed, key=lambda run: (run["name"], run["run_id"]))
+
+
+def _fetch_workflow_runs(
     repo_dir: str,
     sha: str,
     proxy_env: Mapping[str, str] | None,
-) -> dict[str, str] | None:
+) -> list[_WorkflowRun] | None:
     argv = [
         "gh",
         "api",
@@ -124,9 +140,27 @@ def _fetch_workflow_run_events(
     if result.returncode != 0:
         return None
     try:
-        return _parse_workflow_run_events(result.stdout)
+        return _parse_workflow_runs(result.stdout)
     except (json.JSONDecodeError, ValueError, TypeError, AttributeError):
         return None
+
+
+def _startup_failure_head_checks(runs: list[_WorkflowRun] | None, sha: str) -> list[HeadCheck]:
+    if not runs:
+        return []
+    return [
+        {
+            "check_run_id": 0,
+            "name": run["name"] or f"workflow-run-{run['run_id']}",
+            "status": _COMPLETED_STATUS,
+            "conclusion": _STARTUP_FAILURE,
+            "head_sha": sha,
+            "check_suite_id": 0,
+            "suite_status": _COMPLETED_STATUS,
+            "run_id": run["run_id"],
+        }
+        for run in _startup_failure_runs(runs)
+    ]
 
 
 def _exclude_schedule_checks(
@@ -158,9 +192,13 @@ def probe_head_checks(repo_dir: str, sha: str, proxy_env: Mapping[str, str] | No
         )
     except Exception:
         return None
+    if not checks:
+        return _startup_failure_head_checks(_fetch_workflow_runs(repo_dir, sha, proxy_env), sha)
     # why: skip actions/runs when no check has a run_id so non-Actions checks and legacy mocks stay untouched
     if any(check.get("run_id") is not None for check in checks):
-        return _exclude_schedule_checks(checks, _fetch_workflow_run_events(repo_dir, sha, proxy_env))
+        workflow_runs = _fetch_workflow_runs(repo_dir, sha, proxy_env)
+        run_events = {run["run_id"]: run["event"] for run in workflow_runs} if workflow_runs is not None else None
+        return _exclude_schedule_checks(checks, run_events)
     return checks
 
 

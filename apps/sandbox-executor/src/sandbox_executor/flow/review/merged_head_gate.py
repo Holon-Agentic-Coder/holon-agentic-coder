@@ -26,6 +26,7 @@ from sandbox_executor.flow.github.ci_head_checks import (
 from sandbox_executor.flow.github.ci_head_reruns import CancelledReruns, gh_run_rerunner
 from sandbox_executor.flow.github.ci_slowest_tests import SlowestLookup
 from sandbox_executor.flow.github.ci_wait import CiWaitPolicy, next_poll_interval
+from sandbox_executor.flow.github.ci_wait_timing import _gh_timing_lookup, _slowest_suffix
 from sandbox_executor.flow.review.consensus_withdrawal import WithdrawalSeams
 from sandbox_executor.flow.review.main_baseline_guard import BaselineSeams
 from sandbox_executor.knowledge import CredentialRedactor
@@ -110,8 +111,13 @@ class _PollState:
     rerun_settle_window: float
 
 
+def _default_policy(repo_dir: str, seams: MergedHeadSeams) -> CiWaitPolicy:
+    check_timing = _gh_timing_lookup(repo_dir, seams.proxy_env) if seams.probe is None else None
+    return CiWaitPolicy(resolve_review_ci_wait_seconds(os.environ), check_timing=check_timing)
+
+
 def _build_poll_state(context: FlowContext, repo_dir: str, head_sha: str, seams: MergedHeadSeams) -> _PollState:
-    policy = seams.policy or CiWaitPolicy(resolve_review_ci_wait_seconds(os.environ))
+    policy = seams.policy or _default_policy(repo_dir, seams)
     probe = seams.probe or gh_head_checks_probe(repo_dir, seams.proxy_env)
     reruns = CancelledReruns(seams.rerun_dispatcher or gh_run_rerunner(repo_dir, seams.proxy_env), context.log)
     registration = policy.clock() + resolve_ci_registration_timeout(seams.registration_timeout)
@@ -172,6 +178,12 @@ def _sleep_step(state: _PollState, probed: list[HeadCheck] | None, interval: flo
     return next_poll_interval(interval, state.policy.ceiling)
 
 
+def _with_slowest_check(record: dict[str, Any], checks: list[HeadCheck], policy: CiWaitPolicy) -> dict[str, Any]:
+    entries = [{"name": c.get("name"), "link": f"/actions/runs/{c['run_id']}"} for c in checks if c.get("run_id")]
+    suffix = _slowest_suffix(entries, policy.check_timing)
+    return {**record, "slowest_check": suffix} if suffix else record
+
+
 def _poll_head(context: FlowContext, repo_dir: str, head_sha: str, seams: MergedHeadSeams) -> dict[str, Any]:
     state = _build_poll_state(context, repo_dir, head_sha, seams)
     interval = _initial_poll_interval(state.policy)
@@ -181,7 +193,8 @@ def _poll_head(context: FlowContext, repo_dir: str, head_sha: str, seams: Merged
         dispatched_before = len(state.reruns.run_ids)
         settled = _settle(checks, state.reruns) if checks else None
         if settled is not None:
-            return gate_record(settled[0], head_sha, checks, state.reruns.run_ids, settled[1])
+            record = gate_record(settled[0], head_sha, checks, state.reruns.run_ids, settled[1])
+            return _with_slowest_check(record, checks, state.policy)
         now = state.policy.clock()
         if len(state.reruns.run_ids) > dispatched_before:
             # why: a bounded settle window avoids an immediate pending abort when a rerun triggers near expiry
@@ -210,6 +223,7 @@ def format_merged_head_ci(record: Mapping[str, Any]) -> str:
     )
     line = f"Merged-head CI on {record.get('head_sha') or 'unknown head'}: {record.get('state')}"
     line += f"; runs: {runs}" if runs else "; no runs"
+    line += record.get("slowest_check") or ""
     if record.get("reruns"):
         line += f"; re-triggered: {', '.join(record['reruns'])}"
     return line + (f" ({record['reason']})" if record.get("reason") else "")

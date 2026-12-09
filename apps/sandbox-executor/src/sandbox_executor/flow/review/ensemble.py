@@ -6,6 +6,7 @@ import logging
 import os
 import tempfile
 from collections.abc import Callable
+from typing import Any
 
 from sandbox_executor.agent_defaults import FALLBACK_AGENT
 from sandbox_executor.flow.context import FlowContext
@@ -15,6 +16,7 @@ from sandbox_executor.flow.github.pr import generate_semantic_pr_metadata
 from sandbox_executor.flow.review.delta_review_forwarding import discard_forwarded_decision, forward_scoped_decision
 from sandbox_executor.flow.review.delta_review_request import scoped_review_request
 from sandbox_executor.flow.review.records import _attach_transported_detail, render_reviewer_summary_line
+from sandbox_executor.quota_park import read_quota_stop
 from sandbox_executor.redaction import redact_agent_secrets
 from sandbox_executor.review_ensemble import ConsensusVerdict, ReviewerResult, build_review_request
 from sandbox_executor.review_target import ReviewTarget, ReviewTargetError, resolve_review_target
@@ -79,6 +81,19 @@ def _ensemble_iteration(  # noqa: PLR0913
     for result in results:
         context.log(f"[Review Loop] {render_reviewer_summary_line(result)}")
     return list(results), None
+
+
+def _quota_stopped(context: FlowContext, state: Any) -> bool:
+    reviewers = state.reviewers
+    if not reviewers:
+        return False
+    if not all(read_quota_stop(getattr(reviewer, "failure_reason", None)) is not None for reviewer in reviewers):
+        return False
+    context.log(
+        f"[Review Loop] Every reviewer stopped on quota at iteration {state.iteration}; "
+        "ending the iteration without waiting for CI or measuring tests."
+    )
+    return True
 
 
 # why: the engine owns the Stage 4 loop, so a dispatch runs one pass; --iteration is its label, never the loop limit.

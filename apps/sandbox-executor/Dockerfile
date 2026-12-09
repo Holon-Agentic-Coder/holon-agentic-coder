@@ -60,6 +60,8 @@ ENV PATH="/home/holon/.local/bin:/home/holon/.local/node_modules/.bin:${PATH}"
 RUN mkdir -p /home/holon/.cache
 # Build-time smoke check as the holon user: an image without a working uv fails to build
 RUN uv --version
+# why: managed target repositories pin Prettier releases other than the image's global install, and the engine resolves a target's pinned release from the holon user's npx cache.
+RUN npx --yes prettier@3.8.4 --version && npx --yes --offline prettier@3.8.4 --version
 ARG SOURCE_COMMIT=unknown
 LABEL org.holon.source-commit="${SOURCE_COMMIT}"
 

@@ -221,8 +221,22 @@ def test_documentation_only_change_skips_the_suite_and_logs(repo: Path, monkeypa
         {".github/workflow-notes.md": "workflow\n"},
         {"src/pkg/readme.md": "readme\n"},
         {"scripts/notes.md": "notes\n"},
+        {"README.md": "readme\n"},
+        {"apps/pkg/README.md": "readme\n"},
+        {"docs/environment_variables.md": "env\n"},
     ],
-    ids=["source", "mixed", "test-fixture", "prompt", "workflow-doc", "src-doc", "scripts-doc"],
+    ids=[
+        "source",
+        "mixed",
+        "test-fixture",
+        "prompt",
+        "workflow-doc",
+        "src-doc",
+        "scripts-doc",
+        "root-readme",
+        "package-readme",
+        "env-reference",
+    ],
 )
 def test_code_or_fixture_change_still_runs_the_suite(repo: Path, monkeypatch, changes: dict[str, str]) -> None:
     for relative, text in changes.items():
@@ -230,6 +244,11 @@ def test_code_or_fixture_change_still_runs_the_suite(repo: Path, monkeypatch, ch
     result, calls = _verify(repo, monkeypatch, 0, 0)
     assert result == (True, True, None)
     assert _suite_ran(calls)
+
+
+def test_plan_artefacts_are_not_documentation() -> None:
+    assert not resolver_doc_only._is_documentation("plans/I-1-demo/P-1.md")
+    assert resolver_doc_only._is_documentation("plans/I-1-demo/notes.md")
 
 
 def test_no_change_still_runs_the_suite(repo: Path, monkeypatch) -> None:

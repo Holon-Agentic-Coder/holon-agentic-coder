@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import os
 import shutil
 import stat
@@ -8,7 +9,7 @@ from pathlib import Path
 
 import pytest
 from sandbox_executor.calibration_format import CI_MATCHING_PRETTIER, prettier_npx_command, resolve_prettier_command
-from sandbox_executor.entrypoint import review_loop, review_markdown_gate
+from sandbox_executor.entrypoint import resolver_doc_only, review_loop, review_markdown_gate
 from sandbox_executor.entrypoint.review_markdown_gate import (
     MISSING_FORMATTER_HINT,
     changed_markdown_files,
@@ -174,6 +175,7 @@ def test_lint_failure_never_reaches_the_gate(repo: Path, monkeypatch) -> None:
 
 def test_test_failure_after_clean_markdown_keeps_its_message(repo: Path, monkeypatch) -> None:
     (repo / "notes.md").write_text("changed   \n")
+    (repo / "code.py").write_text("x = 2\n")
     (lint_ok, tests_ok, error), _ = _verify(repo, monkeypatch, 0, 1)
     assert lint_ok and not tests_ok and error is not None
     assert error.startswith("Resolver pre-push test failed (exit code 1)")
@@ -185,6 +187,70 @@ def test_verification_passes_after_formatting(repo: Path, monkeypatch) -> None:
     (repo / "notes.md").write_text("changed   \n")
     assert _verify(repo, monkeypatch, 0, 0)[0] == (True, True, None)
     assert _prettier_calls(repo) and all(call.startswith("prettier ") for call in _prettier_calls(repo))
+
+
+def _suite_ran(calls: list[list[str]]) -> bool:
+    return ["uv", "run", "task", "test"] in calls
+
+
+def _write(repo: Path, relative: str, text: str) -> None:
+    path = repo / relative
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+
+
+def test_documentation_only_change_skips_the_suite_and_logs(repo: Path, monkeypatch, caplog) -> None:
+    caplog.set_level(logging.INFO, logger=review_loop.logger.name)
+    _write(repo, "notes.md", "changed   \n")
+    _write(repo, "docs/guide.md", "guide\n")
+    # why: the suite double fails, so a passing result proves the suite was never consulted
+    result, calls = _verify(repo, monkeypatch, 0, 1)
+    assert result == (True, True, None)
+    assert calls == [["uv", "run", "task", "lint"]]
+    assert _prettier_calls(repo)
+    assert "Resolver pre-push: only documentation changed (2); the test suite is left to CI." in caplog.text
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"code.py": "x = 2\n"},
+        {"notes.md": "changed\n", "code.py": "x = 2\n"},
+        {"tests/fixtures/golden.md": "golden\n"},
+        {"holon-config/prompts/resolver.md": "prompt\n"},
+        {".github/workflow-notes.md": "workflow\n"},
+        {"src/pkg/readme.md": "readme\n"},
+        {"scripts/notes.md": "notes\n"},
+    ],
+    ids=["source", "mixed", "test-fixture", "prompt", "workflow-doc", "src-doc", "scripts-doc"],
+)
+def test_code_or_fixture_change_still_runs_the_suite(repo: Path, monkeypatch, changes: dict[str, str]) -> None:
+    for relative, text in changes.items():
+        _write(repo, relative, text)
+    result, calls = _verify(repo, monkeypatch, 0, 0)
+    assert result == (True, True, None)
+    assert _suite_ran(calls)
+
+
+def test_no_change_still_runs_the_suite(repo: Path, monkeypatch) -> None:
+    result, calls = _verify(repo, monkeypatch, 0, 0)
+    assert result == (True, True, None)
+    assert _suite_ran(calls)
+
+
+def test_lint_failure_blocks_a_documentation_only_change(repo: Path, monkeypatch) -> None:
+    _write(repo, "docs/guide.md", "guide\n")
+    (lint_ok, _, error), calls = _verify(repo, monkeypatch, 1, 0)
+    assert not lint_ok and error == "Resolver pre-push lint failed (exit code 1): boom"
+    assert not _suite_ran(calls)
+    assert _prettier_calls(repo) == []
+
+
+def test_git_status_failure_means_no_documentation_only_change() -> None:
+    def run(args: list[str], cwd=None, check=True) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(args, 128, "?? notes.md\0", "fatal: not a git repository")
+
+    assert resolver_doc_only._documentation_only_change("/tmp", run, []) == []
 
 
 def test_git_status_failure_is_an_error_not_a_skip() -> None:

@@ -1,18 +1,16 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import TypeVar
 
 from sandbox_executor.budgets import current_stage_timer
 from sandbox_executor.flow.context import FlowContext
 
 _EXCLUDED_TOTAL_KEY = "_stage5_excluded_ci_wait_seconds"
-_T = TypeVar("_T")
 
 
-def _outside_stage_budget(
-    context: FlowContext, label: str, wait: Callable[[], _T], *, starts_total: bool = False
-) -> _T:
+def _outside_stage_budget[T](
+    context: FlowContext, label: str, wait: Callable[[], T], *, starts_total: bool = False
+) -> T:
     if starts_total:
         # why: a resumed or re-run stage reuses the same context, so each run starts its own total.
         vars(context)[_EXCLUDED_TOTAL_KEY] = 0.0

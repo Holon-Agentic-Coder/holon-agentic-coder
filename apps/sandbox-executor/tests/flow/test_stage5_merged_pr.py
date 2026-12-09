@@ -104,7 +104,7 @@ def _run_stage(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, state: str) -> t
 
     monkeypatch.setattr(calibrate_sync, "_read_pr_state", _pr_state(state))
     monkeypatch.setattr(calibrate_stage, "_stage5_conflict_gate", lambda _context: None)
-    monkeypatch.setattr(calibrate_stage, "stage5_merged_head_gate", lambda _context: (None, None))
+    monkeypatch.setattr(calibrate_stage, "stage5_merged_head_gate", lambda _context, **_keywords: (None, None))
     monkeypatch.setattr(calibrate_stage, "_prepare_execution_branch", lambda *_args: (None, "a" * 40, False))
     monkeypatch.setattr(calibrate_stage, "run_stage5", lambda *_args: outcome)
     monkeypatch.setattr(

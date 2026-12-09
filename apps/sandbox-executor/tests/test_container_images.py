@@ -193,11 +193,20 @@ class TestDockerfilePrettierInstallation:
         assert pins == ["3.10.2"]
         assert not re.search(r"^RUN npm install -g [^\n]*\bprettier(?:\s|$)", stage, flags=re.MULTILINE)
 
-    def test_no_prettier_3_8_4_pin_in_dockerfile_or_formatting(self):
+    def test_holon_base_seeds_target_prettier_in_holon_npx_cache(self):
+        stage = _holon_base_stage(DOCKERFILE_PATH.read_text(encoding="utf-8"))
+        before_user_holon, after_user_holon = re.split(r"^USER holon$", stage, maxsplit=1, flags=re.MULTILINE)
+        seeded_releases = re.findall(
+            r"^RUN npx --yes prettier@(\d+\.\d+\.\d+) --version && npx --yes --offline prettier@\1 --version$",
+            after_user_holon,
+            flags=re.MULTILINE,
+        )
+        assert seeded_releases == ["3.8.4"]
+        assert not re.search(r"^RUN npx ", before_user_holon, flags=re.MULTILINE)
+
+    def test_formatting_module_carries_no_prettier_3_8_4_pin(self):
         from sandbox_executor import formatting
 
-        dockerfile_content = DOCKERFILE_PATH.read_text(encoding="utf-8")
         formatting_content = pathlib.Path(formatting.__file__).read_text(encoding="utf-8")
-        assert "prettier@3.8.4" not in dockerfile_content
         assert "prettier@3.8.4" not in formatting_content
         assert not hasattr(formatting, "PRETTIER_SPEC")

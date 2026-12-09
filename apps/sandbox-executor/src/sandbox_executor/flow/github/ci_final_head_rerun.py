@@ -45,6 +45,50 @@ def _git_changed_paths(repo_dir: str, proxy_env: Mapping[str, str]) -> Callable[
     return changed
 
 
+def _git_lines(repo_dir: str, env: Mapping[str, str], args: list[str]) -> list[str] | None:
+    try:
+        proc = subprocess.run(
+            ["git", *args],
+            cwd=repo_dir,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=STEP_LOOKUP_TIMEOUT_SECONDS,
+            env=env,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if proc.returncode != 0:
+        return None
+    return [line.strip() for line in proc.stdout.splitlines() if line.strip()]
+
+
+def _own_and_resolved_paths(repo_dir: str, env: Mapping[str, str], revision_range: str) -> set[str] | None:
+    first_parent_log = ["log", "--first-parent", "--name-only", "--format="]
+    own = _git_lines(repo_dir, env, [*first_parent_log, "--no-merges", revision_range])
+    # why: a clean merge of the target branch is invisible to the combined diff, a hand-resolved conflict is listed
+    resolved = _git_lines(repo_dir, env, [*first_parent_log, "--merges", "--cc", revision_range])
+    if own is None or resolved is None:
+        return None
+    return set(own) | set(resolved)
+
+
+def _pr_own_changed_paths(repo_dir: str, proxy_env: Mapping[str, str]) -> Callable[[str, str], list[str] | None]:
+    env = {**os.environ, **proxy_env, "DOCKER_CLI_HINTS": "false"}
+
+    def changed(approved: str, head: str) -> list[str] | None:
+        revision_range = f"{approved}..{head}"
+        net = _git_lines(repo_dir, env, ["diff", "--name-only", revision_range, "--"])
+        if net is None:
+            return None
+        own_or_resolved = _own_and_resolved_paths(repo_dir, env, revision_range)
+        if own_or_resolved is None:
+            return None
+        return sorted(set(net) & own_or_resolved)
+
+    return changed
+
+
 def _bookkeeping_only(paths: list[str] | None) -> bool:
     return bool(paths) and all(path.startswith(BOOKKEEPING_PATH_PREFIXES) for path in paths)
 
@@ -77,7 +121,7 @@ def _eligible_run_ids(check: _FinalHeadCheck, record: dict[str, Any], ci_status:
     measured_head = _resolve_final_head(check)
     if not measured_head:
         return None
-    paths = (check.seams.changed_paths or _git_changed_paths(check.repo_dir, check.seams.proxy_env))(
+    paths = (check.seams.changed_paths or _pr_own_changed_paths(check.repo_dir, check.seams.proxy_env))(
         approved, measured_head
     )
     if not _code_unchanged(paths):

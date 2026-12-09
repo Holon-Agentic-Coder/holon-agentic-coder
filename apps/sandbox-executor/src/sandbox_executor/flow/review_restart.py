@@ -158,10 +158,17 @@ def _gate_head(
 
 
 def stage5_merged_head_gate(
-    context: FlowContext, seams: MergedHeadSeams | None = None, *, defer_ci_wait: bool = False
+    context: FlowContext,
+    seams: MergedHeadSeams | None = None,
+    *,
+    defer_ci_wait: bool = False,
+    starts_stage_run: bool = False,
 ) -> tuple[StageResult | None, dict[str, Any]]:
+    # why: a run that failed before its settle leaves its record, which must not be settled against a later approval.
+    if starts_stage_run:
+        context.review_state.pop(_DEFERRED_HEAD_KEY, None)
     stopped, record = _gate_head(context, seams or MergedHeadSeams(), defer_ci_wait)
-    # why: a deferral belongs to one stage run, so the run's first gate and every gate stop drop it.
+    # why: a deferral belongs to one stage run, so a gate called without deferral and every gate stop drop it.
     if stopped is not None or not defer_ci_wait:
         context.review_state.pop(_DEFERRED_HEAD_KEY, None)
     return stopped, record

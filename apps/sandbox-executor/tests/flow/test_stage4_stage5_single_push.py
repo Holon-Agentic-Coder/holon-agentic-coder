@@ -162,16 +162,22 @@ def _refused(monkeypatch):
 
 def _gate_stopped(monkeypatch):
     stop = StageResult(stage=FlowStage.CALIBRATE, status=StageStatus.FAILED, error="merged head red")
-    monkeypatch.setattr("sandbox_executor.flow.stages.calibrate.stage5_merged_head_gate", lambda _ctx: (stop, {}))
+    monkeypatch.setattr(
+        "sandbox_executor.flow.stages.calibrate.stage5_merged_head_gate", lambda _ctx, **_keywords: (stop, {})
+    )
 
 
 def _review_restarted(monkeypatch):
     restart = StageResult(stage=FlowStage.CALIBRATE, status=StageStatus.FAILED, payload={"review_restart": True})
-    monkeypatch.setattr("sandbox_executor.flow.stages.calibrate.stage5_merged_head_gate", lambda _ctx: (restart, {}))
+    monkeypatch.setattr(
+        "sandbox_executor.flow.stages.calibrate.stage5_merged_head_gate", lambda _ctx, **_keywords: (restart, {})
+    )
 
 
 def _calibration_raises(monkeypatch):
-    monkeypatch.setattr("sandbox_executor.flow.stages.calibrate.stage5_merged_head_gate", lambda _ctx: (None, {}))
+    monkeypatch.setattr(
+        "sandbox_executor.flow.stages.calibrate.stage5_merged_head_gate", lambda _ctx, **_keywords: (None, {})
+    )
 
     def crash(*_a, **_kw):
         raise RuntimeError("calibration crashed")

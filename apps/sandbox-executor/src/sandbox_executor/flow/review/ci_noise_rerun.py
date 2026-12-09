@@ -236,6 +236,7 @@ def _inspect_rerun(
     names = {run.name for run in runs}
     registered, observed = _wait_for_rerun_start(inputs, names)
     after = inspect_ci(inputs, context, initial_status=observed if registered else None, reset_ci_wait=True)
+    after = _await_cancelled_runs_end(context, inputs, after, head)
     if not registered and after.ci_green is True and not _rerun_registered(after.ci_status, names):
         _clear_noise_rerun(context)
         timeout = resolve_ci_registration_timeout(inputs.ci_registration_timeout)
@@ -323,7 +324,7 @@ def rerun_noise_once(
     if inputs.reviewer_objected:
         retire_baseline_block(context)
         return _without_inherited_finding(context, ci, head, runs, baseline)
-    ci = _await_cancelled_runs_end(context, inputs, ci)
+    ci = _await_cancelled_runs_end(context, inputs, ci, head)
     runs = _failed_runs_from_status(ci.ci_status) if _eligible(inputs, ci, head) else []
     if not runs:
         retire_baseline_block(context)

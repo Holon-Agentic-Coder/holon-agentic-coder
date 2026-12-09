@@ -19,8 +19,6 @@ from sandbox_executor.flow.review.ci_failure_routing import (
 from sandbox_executor.flow.review.ci_inspection import inspect_ci
 from sandbox_executor.flow.review.ci_noise_rerun import rerun_noise_once
 from sandbox_executor.flow.review.ci_noise_run_wait import _await_cancelled_runs_end
-from sandbox_executor.flow.review.delta_review import set_current
-from sandbox_executor.flow.review.delta_review_mode import FULL, ReviewMode
 
 from tests.flow.review.test_ci_noise_cancel_routing import (
     HEAD,
@@ -42,7 +40,6 @@ CANCELLED_AFTER_SIBLING_PASSED = [_cancelled(SHARD_1, RUN), _passed(SHARD_2, RUN
 RERUN_IN_PROGRESS = [_pending(SHARD_1, RUN), _pending(SHARD_2, RUN)]
 RERUN_PASSED = [_passed(SHARD_1, RUN), _passed(SHARD_2, RUN)]
 WAIT_BUDGET_SECONDS = 60.0
-UNWAITED = "feature"
 WAITING = f"waiting for run {RUN} to end before its rerun (1 job(s) still running)."
 BUDGET_SPENT = f"run {RUN} still running after 60s (1 job(s)); attempting its rerun."
 NOT_DISPATCHED = "could not be dispatched; resolving."
@@ -108,7 +105,6 @@ class _RunInProgressRefusingPipeline(_SequencePipeline):
 
 def test_a_cancelled_shard_is_rerun_once_only_after_its_running_sibling_shard_finished(tmp_path: Path) -> None:
     ctx = _ctx(tmp_path)
-    set_current(ctx, ReviewMode(FULL, "all reviewers approved", head=HEAD))
     pipeline = _RunInProgressRefusingPipeline(
         [CANCELLED_BESIDE_RUNNING_SIBLING, CANCELLED_BESIDE_RUNNING_SIBLING, CANCELLED_AFTER_SIBLING_PASSED],
         [RERUN_IN_PROGRESS, RERUN_PASSED],
@@ -128,6 +124,33 @@ def test_a_cancelled_shard_is_rerun_once_only_after_its_running_sibling_shard_fi
     assert len(_logged(ctx, _noise_line(short_sha(HEAD), WAITING))) == 1
     assert _logged(ctx, "could not be dispatched") == [] and _logged(ctx, "sent to the resolver") == []
     assert timer.credits.count(3.0) == 1
+
+
+def test_a_shard_cancelled_again_beside_its_running_sibling_waits_before_the_second_rerun(tmp_path: Path) -> None:
+    ctx = _ctx(tmp_path)
+    pipeline = _RunInProgressRefusingPipeline(
+        [CANCELLED_AFTER_SIBLING_PASSED],
+        [
+            RERUN_IN_PROGRESS,
+            CANCELLED_BESIDE_RUNNING_SIBLING,
+            CANCELLED_BESIDE_RUNNING_SIBLING,
+            CANCELLED_AFTER_SIBLING_PASSED,
+            RERUN_IN_PROGRESS,
+            RERUN_PASSED,
+        ],
+    )
+    inputs = pipeline.inputs()
+    after = rerun_noise_once(ctx, inputs, inspect_ci(inputs, ctx), HEAD, baseline=NEVER_READ)
+    assert pipeline.refused == []
+    assert pipeline.dispatches == [("run", RUN), ("run", RUN)]
+    assert after.ci_green is True and not after.ci_finding
+    last = _last_routing(ctx) or {}
+    assert (last.get("classification"), last.get("decision")) == (NOISE_CANCELLED, RERUN)
+    assert _reruns_spent(ctx, HEAD, RUN) == 2
+    [waiting] = _logged(ctx, _noise_line(short_sha(HEAD), WAITING))
+    first_rerun, second_rerun = _logged(ctx, "rerunning failed jobs of run")
+    assert first_rerun < waiting < second_rerun
+    assert _logged(ctx, "could not be dispatched") == [] and _logged(ctx, "sent to the resolver") == []
 
 
 def test_a_cancelled_run_whose_pending_sibling_is_in_another_run_is_rerun_at_once(tmp_path: Path) -> None:
@@ -159,7 +182,7 @@ def test_a_sibling_that_fails_with_a_defect_during_the_wait_goes_to_the_resolver
     assert after.ci_green is False and after.ci_finding
     last = _last_routing(ctx) or {}
     assert (last.get("classification"), last.get("decision"), last.get("run_ids")) == (DEFECT, RESOLVE, [RUN])
-    assert len(_logged(ctx, _noise_line(UNWAITED, WAITING))) == 1
+    assert len(_logged(ctx, _noise_line(short_sha(HEAD), WAITING))) == 1
     assert len(_logged(ctx, "classified defect: sent to the resolver")) == 1
     assert _logged(ctx, "could not be dispatched") == []
     assert _reruns_spent(ctx, HEAD, RUN) == 0
@@ -173,7 +196,7 @@ def test_a_spent_wait_budget_still_attempts_the_rerun(tmp_path: Path) -> None:
     assert pipeline.clock.now == WAIT_BUDGET_SECONDS
     assert pipeline.dispatches == [("run", RUN)] and pipeline.refused == [RUN]
     assert pipeline.dispatch_moments == [(8, WAIT_BUDGET_SECONDS)]
-    [budget_spent] = _logged(ctx, _noise_line(UNWAITED, BUDGET_SPENT))
+    [budget_spent] = _logged(ctx, _noise_line(short_sha(HEAD), BUDGET_SPENT))
     [not_dispatched] = _logged(ctx, NOT_DISPATCHED)
     assert budget_spent < not_dispatched
     assert after.ci_green is False and after.ci_finding
@@ -205,7 +228,7 @@ def test_nothing_to_wait_for_returns_the_same_inspection_without_a_probe(
     inputs = pipeline.inputs()
     ci = inspect_ci(inputs, ctx)
     probes, moment, logged = pipeline.probes, pipeline.clock.now, list(ctx.logs)
-    assert _await_cancelled_runs_end(ctx, inputs, ci) is ci
+    assert _await_cancelled_runs_end(ctx, inputs, ci, HEAD) is ci
     assert (pipeline.probes, pipeline.clock.now, ctx.logs) == (probes, moment, logged)
 
 
@@ -236,11 +259,11 @@ def test_a_wait_that_only_sees_probes_without_the_cancelled_run_keeps_the_head_r
     )
     inputs = pipeline.inputs()
     first = inspect_ci(inputs, ctx)
-    after = _await_cancelled_runs_end(ctx, inputs, first)
+    after = _await_cancelled_runs_end(ctx, inputs, first, HEAD)
     assert pipeline.clock.now == WAIT_BUDGET_SECONDS
     assert after.ci_green is False and after.ci_finding
     assert after.ci_status["checks"] == first.ci_status["checks"]
-    assert len(_logged(ctx, _noise_line(UNWAITED, BUDGET_SPENT))) == 1
+    assert len(_logged(ctx, _noise_line(short_sha(HEAD), BUDGET_SPENT))) == 1
 
 
 def test_the_review_loop_ends_approved_without_the_resolver_after_waiting_for_the_run(

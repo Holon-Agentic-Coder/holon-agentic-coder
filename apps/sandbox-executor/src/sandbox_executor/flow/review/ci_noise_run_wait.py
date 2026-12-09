@@ -10,7 +10,6 @@ from sandbox_executor.flow.github.ci_policy import _is_pending
 from sandbox_executor.flow.github.ci_wait import _initial_poll_interval, next_poll_interval
 from sandbox_executor.flow.review.ci_failure_routing import _failed_runs_from_status
 from sandbox_executor.flow.review.ci_inspection import CiInspection, CiInspectionInputs, inspect_ci
-from sandbox_executor.flow.review.delta_review import current_decision
 
 
 def _cancelled_run_ids(ci_status: Mapping[str, Any]) -> list[str]:
@@ -56,14 +55,15 @@ def _poll_until_runs_end(
     return ci_status
 
 
-def _await_cancelled_runs_end(context: FlowContext, inputs: CiInspectionInputs, ci: CiInspection) -> CiInspection:
+def _await_cancelled_runs_end(
+    context: FlowContext, inputs: CiInspectionInputs, ci: CiInspection, head: str
+) -> CiInspection:
     cancelled_run_ids = _cancelled_run_ids(ci.ci_status)
     running = _jobs_still_running(ci.ci_status, cancelled_run_ids)
     if not running:
         return ci
     waited_run_ids = [run_id for run_id in cancelled_run_ids if _jobs_still_running(ci.ci_status, [run_id])]
-    head = short_sha(current_decision(context).head or inputs.review_target)
-    noise = f"[Review Loop] CI noise (cancelled run) on {head}"
+    noise = f"[Review Loop] CI noise (cancelled run) on {short_sha(head)}"
     runs = ", ".join(waited_run_ids)
     context.log(f"{noise}: waiting for run {runs} to end before its rerun ({len(running)} job(s) still running).")
     ci_status = _poll_until_runs_end(inputs, waited_run_ids, ci.ci_status)

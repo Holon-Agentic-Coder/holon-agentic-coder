@@ -147,6 +147,10 @@ class TestStage4TestEvidence:
         assert res.payload["halted_for_human"] is False
         assert any("Stage 4 approved: Review Loop reached consensus approval" in log for log in ctx.logs)
         assert not any("SAFETY HALT" in log for log in ctx.logs)
+        approval_lines = [log for log in ctx.logs if "Stage 4 approved:" in log]
+        assert len(approval_lines) == 1
+        assert "ready for the maintainer to merge" not in approval_lines[0]
+        assert "not ready to merge until Stage 5 succeeds" in approval_lines[0]
 
     def test_review_stage_dry_run_wording_and_status(self, tmp_path, monkeypatch):
         ctx = self._ctx(tmp_path, {"head_sha": "stage3-head", "exit_code": 0, "test_pass_rate": 1.0}, dry_run=True)

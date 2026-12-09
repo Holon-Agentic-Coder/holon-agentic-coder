@@ -7,9 +7,9 @@ from typing import Any
 
 import pytest
 from sandbox_executor import plan_artifact_format
-from sandbox_executor.entrypoint import review_loop
+from sandbox_executor.entrypoint import review_loop, review_markdown_gate
 from sandbox_executor.entrypoint.review_loop import CommitOptions, _commit_resolution, _touch_set_commit_refusal
-from sandbox_executor.entrypoint.review_markdown_gate import PRETTIER_COMMAND, MarkdownGateOutcome
+from sandbox_executor.entrypoint.review_markdown_gate import MarkdownGateOutcome
 from sandbox_executor.review_report import FindingDisposition
 
 from tests.flow.review.test_resolver_touch_set import (
@@ -32,7 +32,14 @@ LINT_COMMAND = ["uv", "run", "task", "lint"]
 TEST_COMMAND = ["uv", "run", "task", "test"]
 TOUCH_SET = ("allowed.py",)
 PASSING_VERIFICATION = (True, True, None)
+INSTALLED_PRETTIER = Path("/opt/fake/prettier")
 CommitResult = tuple[tuple[FindingDisposition, ...], str, bool, bool, str | None]
+
+
+def _is_markdown_gate_prettier(cmd: list[str]) -> bool:
+    if cmd[:1] != [str(INSTALLED_PRETTIER)] or "--" not in cmd:
+        return False
+    return cmd[cmd.index("--") - 1] in ("--check", "--write")
 
 
 @pytest.fixture
@@ -117,7 +124,7 @@ def test_markdown_gate_checks_the_formatted_own_artifacts_and_they_are_committed
     fences_were_formatted_at_the_gate: list[bool] = []
 
     def run_cmd_with_prettier_stand_in(cmd: list[str], *args: Any, **kwargs: Any) -> subprocess.CompletedProcess[str]:
-        is_prettier = cmd[: len(PRETTIER_COMMAND)] == PRETTIER_COMMAND
+        is_prettier = _is_markdown_gate_prettier(cmd)
         if is_prettier:
             prettier_commands.append(cmd)
             fences_were_formatted_at_the_gate.extend(
@@ -129,11 +136,12 @@ def test_markdown_gate_checks_the_formatted_own_artifacts_and_they_are_committed
 
     monkeypatch.setattr(review_loop, "check_lockfile", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(review_loop, "run_cmd", run_cmd_with_prettier_stand_in)
+    monkeypatch.setattr(review_markdown_gate, "resolve_installed_prettier", lambda _repo_dir: INSTALLED_PRETTIER)
     _, head_sha, lint_ok, tests_ok, err = _commit_applied_resolution(repo, initial_head)
 
     assert err is None
     assert (lint_ok, tests_ok) == (True, True)
-    assert prettier_commands == [[*PRETTIER_COMMAND, "--check", "--", OWN_PLAN, OWN_REPORT]]
+    assert prettier_commands == [[str(INSTALLED_PRETTIER), "--check", "--", OWN_PLAN, OWN_REPORT]]
     assert fences_were_formatted_at_the_gate == [True, True]
     assert head_sha == _git(repo, "rev-parse", "HEAD") != initial_head
     assert _paths_of_head_commit(repo) == {"allowed.py", OWN_PLAN, OWN_REPORT}

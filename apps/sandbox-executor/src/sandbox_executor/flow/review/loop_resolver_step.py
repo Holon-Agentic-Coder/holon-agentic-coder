@@ -69,7 +69,7 @@ def _run_resolver_step(
     state: _ReviewLoopState,
     adjudication: review_adjudication.Adjudication,
     ci_finding: bool,
-    fingerprint_of: Callable[[str, str | None, str | None], str | None] | None = None,
+    fingerprint_of: Callable[[str, str | None, str | None], str | None],
 ) -> bool:
     to_resolve = _collect_resolver_findings(rt, state, adjudication, ci_finding)
     if not rt.resolver_enabled or not to_resolve or state.is_dirty or not state.resolved_target or state.blocked_on:
@@ -80,7 +80,7 @@ def _run_resolver_step(
         )
         return False
     change_key = ""
-    if fingerprint_of is not None and not rt.effective_dry_run and state.reviewed_head_sha:
+    if not rt.effective_dry_run and state.reviewed_head_sha:
         change_key = fingerprint_of(rt.repo_dir, state.reviewed_head_sha, state.effective_base_branch) or ""
     if loop_state._advance_convergence_streak(state, to_resolve, change_key):
         introduced_by = functools.partial(_lookup_introducing_action_id, action_ids=state.finding_action_ids)

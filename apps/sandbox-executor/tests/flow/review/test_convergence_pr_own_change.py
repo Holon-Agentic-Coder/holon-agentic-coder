@@ -1,7 +1,11 @@
 from __future__ import annotations
 
 from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
 
+import pytest
+from sandbox_executor.flow.review import loop_resolver_step
 from sandbox_executor.flow.review.approval_fingerprint import approval_fingerprint_of
 from sandbox_executor.flow.review.loop_state import _advance_convergence_streak, _ReviewLoopState
 from sandbox_executor.review_target import ReviewTarget
@@ -107,3 +111,46 @@ def test_raw_head_decides_without_change_key() -> None:
     assert moving.unchanged_streak == 1
     assert fixed_halts == [False, False, True]
     assert fixed.no_convergence is True
+
+
+def _resolver_runtime(dry_run: bool) -> Any:
+    return SimpleNamespace(
+        resolver_enabled=True,
+        effective_dry_run=dry_run,
+        repo_dir="/repo",
+        context=SimpleNamespace(log=lambda _msg: None),
+        recorder=SimpleNamespace(record=lambda _iteration, _dispositions: 0),
+    )
+
+
+def _drive_resolver_step(monkeypatch: pytest.MonkeyPatch, dry_run: bool) -> tuple[list[bool], list[str | None]]:
+    rows = [_finding_row("FIND-001")]
+    fingerprinted: list[str | None] = []
+
+    def _fingerprint(_repo_dir: str, head: str | None, _base: str | None) -> str:
+        fingerprinted.append(head)
+        return "k1"
+
+    monkeypatch.setattr(loop_resolver_step, "_collect_resolver_findings", lambda *_args: rows)
+    monkeypatch.setattr(loop_resolver_step, "_dispatch_and_apply", lambda *_args: SimpleNamespace(dispositions=()))
+    rt, state = _resolver_runtime(dry_run), _ReviewLoopState.create(1, 5, False)
+    adjudication: Any = None
+    results = [
+        loop_resolver_step._run_resolver_step(rt, _state_with_head(state, f"sha{n}"), adjudication, False, _fingerprint)
+        for n in range(3)
+    ]
+    return results, fingerprinted
+
+
+def test_resolver_step_halts_on_third_call_with_constant_fingerprint(monkeypatch: pytest.MonkeyPatch) -> None:
+    results, fingerprinted = _drive_resolver_step(monkeypatch, dry_run=False)
+
+    assert results == [True, True, False]
+    assert fingerprinted == ["sha0", "sha1", "sha2"]
+
+
+def test_resolver_step_skips_fingerprint_in_dry_run(monkeypatch: pytest.MonkeyPatch) -> None:
+    results, fingerprinted = _drive_resolver_step(monkeypatch, dry_run=True)
+
+    assert results == [True, True, True]
+    assert fingerprinted == []

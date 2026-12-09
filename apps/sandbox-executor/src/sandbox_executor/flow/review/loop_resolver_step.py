@@ -19,6 +19,7 @@ from sandbox_executor.flow.review.fixed_run_failures import fixed_run_handover, 
 from sandbox_executor.flow.review.local_test_finding import local_test_failure_finding
 from sandbox_executor.flow.review.loop_runtime import _LoopRuntime
 from sandbox_executor.flow.review.loop_state import _ReviewLoopState, rejected_as, undisposed_findings
+from sandbox_executor.flow.review.refused_head_rollback import _roll_back_refused_resolver_head
 from sandbox_executor.flow.review.rejected_attempt_record import _record_rejected_attempt
 from sandbox_executor.flow.review.resolver import (
     ResolverInput,
@@ -118,6 +119,8 @@ def _dispatch_and_apply(
         ),
         rt.run_resolver_fn,
     )
+    if resolver_outcome.error and not rt.effective_dry_run:
+        resolver_outcome = _roll_back_refused_resolver_head(rt.context, target, state.iteration, resolver_outcome)
     if resolver_outcome.error:
         state.resolver_error = records._bounded_error_context(resolver_outcome.error)
         if not rt.effective_dry_run:

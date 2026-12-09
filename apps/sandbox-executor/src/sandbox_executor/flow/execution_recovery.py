@@ -161,12 +161,6 @@ def _summary_status(repo_dir: str, ref: str, branch: str) -> tuple[bool, str]:
     return True, str(summary.get("status") or "")
 
 
-def _non_completed_reason(present: bool, status: str) -> str:
-    if not present:
-        return "missing execution summary row"
-    return f"non-completed status '{status or 'unknown'}'"
-
-
 def _log_not_adopted(context: FlowContext, branch: str, label: str, summary: tuple[bool, str]) -> None:
     present, status = summary
     if not present:
@@ -175,8 +169,10 @@ def _log_not_adopted(context: FlowContext, branch: str, label: str, summary: tup
             "(missing execution summary row); handing it to the unrecorded-branch check."
         )
         return
-    reason = _non_completed_reason(present, status)
-    context.log(f"Stage 3 resume: not adopting candidate execution branch {branch} from {label} ({reason}).")
+    context.log(
+        f"Stage 3 resume: not adopting candidate execution branch {branch} from {label} "
+        f"(non-completed status '{status or 'unknown'}')."
+    )
 
 
 def _push_reusable_execution(context: FlowContext, branch: str, source: str, label: str) -> tuple[str, str | None]:

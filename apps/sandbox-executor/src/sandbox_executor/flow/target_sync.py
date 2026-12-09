@@ -1,8 +1,13 @@
 from __future__ import annotations
 
+import logging
+import time
+
 from sandbox_executor.flow.target_probe import TargetProbe, probe_target
 from sandbox_executor.flow.target_sync_merge import merge_target
 from sandbox_executor.flow.target_sync_result import SyncBoundary, SyncRequest, SyncResult
+
+logger = logging.getLogger(__name__)
 
 
 def _preflight_sync(
@@ -27,4 +32,14 @@ def sync_with_target(request: SyncRequest, *, probe: TargetProbe | None = None) 
         probe, early = _preflight_sync(request.worktree, request.target_branch, request.boundary, request.last_probe)
         if early is not None:
             return early
-    return merge_target(request, probe)
+    started = time.monotonic()
+    result = merge_target(request, probe)
+    logger.info(
+        "target sync of '%s' with '%s' at %s: %s in %.1f s",
+        request.branch,
+        request.target_branch,
+        request.boundary.value,
+        result.status,
+        time.monotonic() - started,
+    )
+    return result

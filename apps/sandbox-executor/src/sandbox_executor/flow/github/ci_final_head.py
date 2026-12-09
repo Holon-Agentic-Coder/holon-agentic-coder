@@ -53,6 +53,7 @@ from sandbox_executor.flow.github.ci_head_checks import (
 from sandbox_executor.flow.github.ci_policy import code_scanning_workflow_for, core_ci_registered, summarise_ci_checks
 from sandbox_executor.flow.github.ci_timing_rerun import _retry_timing_noise
 from sandbox_executor.flow.github.ci_wait import CiWaitPolicy, wait_for_pending_ci
+from sandbox_executor.flow.github.ci_wait_timing import _gh_timing_lookup
 from sandbox_executor.knowledge import CredentialRedactor
 
 MAX_REASON_CHARS = 300
@@ -238,8 +239,13 @@ def _lagged_status(check: _FinalHeadCheck, probe: Probe, policy: CiWaitPolicy) -
     return probe, {**ci_status, "unknown_reason": f"{still_lagged}; {cause}"}
 
 
+def _default_policy(check: _FinalHeadCheck) -> CiWaitPolicy:
+    check_timing = _gh_timing_lookup(check.repo_dir, check.seams.proxy_env) if check.seams.probe is None else None
+    return CiWaitPolicy(resolve_review_ci_wait_seconds(os.environ), check_timing=check_timing)
+
+
 def _settled_status(check: _FinalHeadCheck) -> tuple[dict[str, Any], dict[str, Any] | None]:
-    policy = check.seams.policy or CiWaitPolicy(resolve_review_ci_wait_seconds(os.environ))
+    policy = check.seams.policy or _default_policy(check)
     probe, lagged = _select_probe(check)
     if lagged is None:
         ci_status = _branch_status(check, probe, policy)

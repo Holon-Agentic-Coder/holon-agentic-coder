@@ -3,6 +3,7 @@ from __future__ import annotations
 import dataclasses
 import logging
 from datetime import UTC, datetime
+from functools import partial
 from typing import Any
 
 from sandbox_executor.calibration.run import calibration_commit_env, record_calibration_action, run_calibrate
@@ -39,6 +40,7 @@ from sandbox_executor.flow.review.ledger_commit import _push_deferred_ledger_com
 from sandbox_executor.flow.review.records import _bounded_error_context
 from sandbox_executor.flow.review_restart import _settle_deferred_head, stage5_merged_head_gate
 from sandbox_executor.flow.stage5 import Stage5Steps, run_stage5
+from sandbox_executor.flow.stage5_ci_budget import _excluded_ci_wait_seconds, _outside_stage_budget
 from sandbox_executor.flow.stages.branch_checkout import _checkout_execution_branch
 from sandbox_executor.git import run_git
 from sandbox_executor.knowledge import promote_pending_candidates, reconcile_records
@@ -262,11 +264,12 @@ def _finish_calibration(
     if publish_attempted:
         pushed, stale_warning = _publish_and_supersede(context, report_dict, start_sha)
     follow_up = _merged_follow_up(context)
-    stopped, settled = _settle_deferred_head(context, pushed=pushed and not follow_up)
+    settle = partial(_settle_deferred_head, context, pushed=pushed and not follow_up)
+    stopped, settled = _outside_stage_budget(context, "deferred head", settle, starts_total=True)
     if stopped is not None:
         return stopped
 
-    final_head_ci = _final_head_ci(context, pushed, follow_up)
+    final_head_ci = _outside_stage_budget(context, "final head", partial(_final_head_ci, context, pushed, follow_up))
     context.log(format_final_head_ci(final_head_ci))
     reverified = reverify_and_report(context, context.target_worktree, final_head_ci, pushed and not follow_up)
     # why: a report that never reached origin does not cover the head; claim it only when published or not due.
@@ -289,6 +292,7 @@ def _finish_calibration(
             "stage5_reconciliation": outcome.reconciliation,
             "merged_head_ci": settled if settled is not None else merged_head_ci,
             "final_head_ci": final_head_ci,
+            "excluded_ci_wait_seconds": _excluded_ci_wait_seconds(context),
             "ci_verdict": reverified,
             "stale_warning": stale_warning,
             "pr_merged": bool(follow_up),

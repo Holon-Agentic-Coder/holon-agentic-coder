@@ -10,7 +10,6 @@ from sandbox_executor.flow.conflict_resolver_role import conflict_code_resolver
 from sandbox_executor.flow.context import FlowContext, FlowStage, StageResult
 from sandbox_executor.flow.dispatch import _stage_failure
 from sandbox_executor.flow.git_refs import _track_local_branch
-from sandbox_executor.flow.review_resume_salvage import _salvage_resolver_leftovers
 from sandbox_executor.flow.target_probe import TargetProbe, TargetProbeError, probe_target
 from sandbox_executor.flow.target_sync import _preflight_sync, sync_with_target
 from sandbox_executor.flow.target_sync_branch import (
@@ -118,6 +117,9 @@ def _after_boundary_merge(context: FlowContext, stage: FlowStage, branch: str, r
 
 def _sync_after_salvage(context: FlowContext, stage: FlowStage, req: SyncRequest, probe: TargetProbe) -> SyncResult:
     if stage is FlowStage.REVIEW and req.boundary is SyncBoundary.FLOW_START:
+        # why: container entrypoints import this module and must not load the host stage package the salvage needs
+        from sandbox_executor.flow.review_resume_salvage import _salvage_resolver_leftovers
+
         _salvage_resolver_leftovers(context, req.worktree, req.branch)
         # why: the sync records the probed head as the head before the merge and derives the changed paths from it
         if _rev_sha(req.worktree, "HEAD") != probe.head_sha:

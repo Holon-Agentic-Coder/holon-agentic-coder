@@ -302,7 +302,7 @@ def test_other_stages_and_boundaries_never_salvage(
     _edit_app_and_add_new_file(work)
     salvage_calls: list[tuple[object, ...]] = []
     monkeypatch.setattr(
-        "sandbox_executor.flow.target_sync_hooks._salvage_resolver_leftovers",
+        "sandbox_executor.flow.review_resume_salvage._salvage_resolver_leftovers",
         lambda *args: salvage_calls.append(args),
     )
 

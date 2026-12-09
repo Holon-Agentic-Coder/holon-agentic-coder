@@ -396,7 +396,7 @@ def _run_resolver_agent(
             f"Runner for agent '{agent_name}' satisfies neither 'build_command' nor 'compose_cmd' contract"
         )
     # why: the HOLON_TURN_*_SECONDS budgets of the executor and planner apply to the resolver too
-    outcome = run_turn(cmd, cwd=repo_dir, turn_budgets=load_budgets(os.environ).turn)
+    outcome = run_turn(cmd, cwd=repo_dir, turn_budgets=load_budgets(os.environ).turn, watch_tree=repo_dir)
     # why: a failed turn decides nothing, so its exit code is checked before any dispositions file it left behind
     code = getattr(outcome, "returncode", getattr(outcome, "exit_code", 0))
     output = f"{getattr(outcome, 'stdout', '') or ''}\n{getattr(outcome, 'stderr', '') or ''}"

@@ -3,7 +3,6 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
-
 from sandbox_executor.flow.github.pr_metadata import generate_semantic_pr_metadata
 
 _BASE_INTENT: dict[str, Any] = {

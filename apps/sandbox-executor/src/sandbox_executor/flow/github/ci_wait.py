@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import time
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from sandbox_executor.flow.constants import CI_REGISTRATION_POLL_SECONDS
@@ -12,6 +12,7 @@ from sandbox_executor.flow.github.ci_wait_timing import _slowest_suffix, _Timing
 CI_WAIT_POLL_CEILING_SECONDS = 15.0
 _PENDING_BUCKET = "pending"
 _PENDING_CHECK_STATES = ("IN_PROGRESS", "QUEUED", "PENDING")
+_QUEUED_STATE = "QUEUED"
 
 
 def next_poll_interval(current: float, ceiling: float = CI_WAIT_POLL_CEILING_SECONDS) -> float:
@@ -26,6 +27,7 @@ class CiWaitPolicy:
     clock: Callable[[], float] = field(default=time.monotonic)
     sleep: Callable[[float], None] = field(default=time.sleep)
     check_timing: _TimingLookup | None = None
+    queued_allowance_seconds: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -77,6 +79,17 @@ def _finished_checks(before: dict[str, Any], after: dict[str, Any]) -> list[dict
     ]
 
 
+def _only_queued(ci_status: dict[str, Any]) -> bool:
+    pending = [check for _, check in _named_checks(ci_status) if _is_pending(check)]
+    return bool(pending) and all(str(check.get("state") or "").upper() == _QUEUED_STATE for check in pending)
+
+
+def _credit_queued(credit: float, slept: float, ci_status: dict[str, Any], allowance: float) -> float:
+    if not _only_queued(ci_status):
+        return credit
+    return min(max(0.0, allowance), credit + slept)
+
+
 def is_pending_only(ci_status: dict[str, Any]) -> bool:
     return ci_status.get("pending", 0) > 0 and ci_status.get("failed", 0) == 0
 
@@ -125,6 +138,14 @@ def _log_summary(context: FlowContext, ci_status: dict[str, Any], result: CiWait
     )
 
 
+def _log_queued_credit(context: FlowContext, credit: float, policy: CiWaitPolicy) -> None:
+    if credit > 0:
+        context.log(
+            f"[Review Loop] CI wait credited {credit:g}s while every pending check sat queued for a runner "
+            f"(allowance {policy.queued_allowance_seconds:g}s)."
+        )
+
+
 def wait_for_pending_ci(
     context: FlowContext,
     probe: Callable[[], dict[str, Any]],
@@ -137,6 +158,7 @@ def wait_for_pending_ci(
     interval = _initial_poll_interval(policy)
     exhausted = False
     finished: list[dict[str, Any]] = []
+    queued_credit = 0.0
     tracking = ci_status.get("pending", 0) > 0
     if tracking:
         context.log(
@@ -144,11 +166,13 @@ def wait_for_pending_ci(
             f"{ci_status['pending']} pending (budget {policy.budget_seconds:g}s)."
         )
     while _should_continue_waiting(ci_status, stop_on_failure):
-        remaining = deadline - policy.clock()
+        remaining = deadline + queued_credit - policy.clock()
         if remaining <= 0:
             exhausted = True
             break
-        policy.sleep(min(interval, remaining))
+        slept = min(interval, remaining)
+        policy.sleep(slept)
+        queued_credit = _credit_queued(queued_credit, slept, ci_status, policy.queued_allowance_seconds)
         interval = next_poll_interval(interval, policy.ceiling)
         previous, ci_status = ci_status, probe()
         _log_transitions(context, previous, ci_status)
@@ -157,6 +181,7 @@ def wait_for_pending_ci(
     result = CiWaitResult(exhausted, waited, policy.budget_seconds, pending_check_names(ci_status))
     if tracking:
         suffix = "" if exhausted else _slowest_suffix(finished, policy.check_timing)
+        _log_queued_credit(context, queued_credit, policy)
         _log_summary(context, ci_status, result, suffix)
     return ci_status, result
 
@@ -170,4 +195,6 @@ def settle_pending_ci(
 ) -> tuple[dict[str, Any], CiWaitResult | None]:
     if spent or ci_status.get("source") != "github_cli" or ci_status.get("pending", 0) <= 0:
         return ci_status, None
-    return wait_for_pending_ci(context, probe, ci_status, policy)
+    # why: only the review gate grants it; the fixed-run settle derives its policy from the review policy
+    review_policy = replace(policy, queued_allowance_seconds=policy.budget_seconds)
+    return wait_for_pending_ci(context, probe, ci_status, review_policy)

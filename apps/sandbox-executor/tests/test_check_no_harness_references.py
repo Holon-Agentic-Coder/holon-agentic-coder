@@ -117,7 +117,7 @@ def test_every_file_of_the_change_is_free_of_references() -> None:
 
 def test_workflow_runs_on_pull_requests_in_flow_form_and_passes_the_body_through_env() -> None:
     text = WORKFLOW.read_text(encoding="utf-8")
-    assert "\non: pull_request\n" in text
+    assert "\non: [pull_request, merge_group]\n" in text
     assert "\n  pull_request:" not in text
     assert "PR_BODY: ${{ github.event.pull_request.body }}" in text
     assert 'python scripts/check_no_harness_references.py --base "$BASE_SHA" --head "$HEAD_SHA"' in text

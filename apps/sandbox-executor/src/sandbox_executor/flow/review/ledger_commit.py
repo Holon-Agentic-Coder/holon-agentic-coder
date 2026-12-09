@@ -312,7 +312,7 @@ def _close_review_stage(
         _set_ledger_commit_suppressed(context, False)
         has_approved = bool(_approved_unpushed_heads(context))
         parked = review_result is not None and isinstance((review_result.payload or {}).get(QUOTA_PARK_KEY), dict)
-        # why: a ledger-only head starts a full CI run on an unchanged tree; the resume pushes the rows with its next push.
+        # why: a ledger-only head starts a CI run on an unchanged tree; the resume pushes the rows with its next push.
         if parked and not has_approved:
             context.log("[Review Loop] Ledger rows stay local while Stage 4 waits for a quota reset.")
         elif has_approved or not (closed and _stage5_follows(context, review_result)):

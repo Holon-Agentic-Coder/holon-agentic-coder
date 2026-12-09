@@ -15,7 +15,7 @@ from sandbox_executor.entrypoint.test_failure_record import (
 )
 from sandbox_executor.failure_classification import UNDIAGNOSED_CLASSIFICATION
 from sandbox_executor.flow.context import FlowContext
-from sandbox_executor.flow.host_remote import DEFAULT_REMOTE
+from sandbox_executor.flow.host_remote import DEFAULT_REMOTE, push_branch, remote_error
 from sandbox_executor.git import run_git
 from sandbox_executor.ledger.fragments import ledger_commit_paths
 from sandbox_executor.redaction import redact_agent_secrets
@@ -53,8 +53,7 @@ def _commit_and_push_ledger(context: FlowContext, branch: str) -> str | None:
     if context.skip_push:
         return None
     ledger_head = run_git(["rev-parse", "HEAD"], cwd=repo_dir).stdout.strip()
-    pushed = run_git(["push", DEFAULT_REMOTE, branch], cwd=repo_dir, check=False)
-    if pushed.returncode != 0:
+    if remote_error(push_branch, repo_dir, branch, DEFAULT_REMOTE, context.log) is not None:
         return None
     return ledger_head
 

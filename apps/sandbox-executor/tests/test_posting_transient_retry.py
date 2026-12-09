@@ -8,6 +8,7 @@ from typing import Any
 import pytest
 from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.review.posting import PostRequest, post_review_consensus
+from sandbox_executor.flow.review.records import POSTING_ERROR_CONTEXT_MAX_CHARS
 from sandbox_executor.transient_infra import is_transient_infra_failure, retry_transient_infra
 
 REVIEW_TARGET = "feature/consensus-post"
@@ -298,6 +299,30 @@ def test_a_local_command_timeout_is_never_retried(tmp_path: Path) -> None:
     assert run.error is not None
     assert len(post.calls) == 1
     assert run.sleeps == []
+
+
+def test_a_local_command_timeout_past_the_context_bound_is_never_retried(tmp_path: Path) -> None:
+    long_body = "the log says connection refused " + "x" * POSTING_ERROR_CONTEXT_MAX_CHARS
+    timeout = f"Command '['gh', 'pr', 'review', '7', '--body', '{long_body}']' timed out after 60 seconds"
+    post = _ScriptedCall([_unposted_result(timeout)])
+
+    run = _post_consensus(tmp_path, post)
+
+    assert run.error is not None
+    assert len(post.calls) == 1
+    assert run.sleeps == []
+    assert [row["outcome"] for row in run.act_post_rows] == ["failure"]
+    assert len(run.act_post_rows[0]["error_context"]) <= POSTING_ERROR_CONTEXT_MAX_CHARS
+
+
+def test_a_logged_transient_detail_is_bounded() -> None:
+    logs: list[str] = []
+    detail = DNS_FAILURE + " " + "x" * 5000
+
+    retry_transient_infra(lambda: detail, _same_text, logs.append, backoff_seconds=(0.0,), sleep_fn=lambda _: None)
+
+    assert len(logs) == 2
+    assert all(len(line) < 2200 for line in logs)
 
 
 def test_the_approved_post_gate_runs_once_before_the_first_try(tmp_path: Path) -> None:

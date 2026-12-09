@@ -120,7 +120,13 @@ def _retryable_failure_detail(posting_res: dict[str, Any]) -> str:
     # why: a posted result is never retried, whatever the output of a skipped or failed step says.
     if _is_posted(posting_res):
         return ""
-    return _posting_failure_context(posting_res)
+    # why: classify the unbounded text; the 2,000-character bound can cut a local timeout suffix off a long command.
+    parts = [str(value) for value in (posting_res.get("error"), posting_res.get("diagnostics")) if value]
+    for step in ("discussion_comment", "official_review"):
+        step_res = posting_res.get(step)
+        if isinstance(step_res, dict) and not step_res.get("success") and step_res.get("output"):
+            parts.append(f"{step}: {step_res['output']}")
+    return "; ".join(part.strip() for part in parts if part.strip())
 
 
 def _posting_action_record(request: PostRequest, posting_res: dict[str, Any]) -> tuple[dict[str, Any], bool]:

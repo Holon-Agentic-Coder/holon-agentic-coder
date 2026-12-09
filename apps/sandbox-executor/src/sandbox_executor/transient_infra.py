@@ -25,6 +25,7 @@ _CONTAINER_START_FAILURE = re.compile(
 _LOCAL_COMMAND_TIMEOUT = re.compile(r"timed out after \d+(?:\.\d+)? seconds", re.IGNORECASE)
 _MAX_TOTAL_WAIT_SECONDS = 120.0
 _DEFAULT_BACKOFF_SECONDS = (5.0, 30.0)
+_MAX_LOGGED_DETAIL_CHARS = 2000
 
 
 def is_transient_infra_failure(detail: str) -> bool:
@@ -36,6 +37,14 @@ def is_transient_infra_failure(detail: str) -> bool:
     if _CONTAINER_START_FAILURE.search(lowered):
         return True
     return any(marker in lowered for marker in _TRANSIENT_MARKERS)
+
+
+def _loggable_detail(detail: str) -> str:
+    # why: redact before truncating, so a secret cut at the boundary cannot slip past the redaction patterns.
+    safe_detail = redact_agent_secrets(detail)
+    if len(safe_detail) > _MAX_LOGGED_DETAIL_CHARS:
+        safe_detail = safe_detail[: _MAX_LOGGED_DETAIL_CHARS - 3] + "..."
+    return safe_detail
 
 
 def _refuse_unbounded_backoff(backoff_seconds: Sequence[float]) -> None:
@@ -60,7 +69,7 @@ def retry_transient_infra[Result](
         detail = failure_detail(result)
         if not is_transient_infra_failure(detail):
             return result
-        safe_detail = redact_agent_secrets(detail)
+        safe_detail = _loggable_detail(detail)
         log(
             f"transient infrastructure failure on try {try_number} of {try_limit}, "
             f"retrying in {wait_seconds:g}s: {safe_detail}"
@@ -69,6 +78,6 @@ def retry_transient_infra[Result](
     last_result = operation()
     last_detail = failure_detail(last_result)
     if is_transient_infra_failure(last_detail):
-        safe_detail = redact_agent_secrets(last_detail)
+        safe_detail = _loggable_detail(last_detail)
         log(f"transient infrastructure failure on try {try_limit} of {try_limit}, no try left: {safe_detail}")
     return last_result

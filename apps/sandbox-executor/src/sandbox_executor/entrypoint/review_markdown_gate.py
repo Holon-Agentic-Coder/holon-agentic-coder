@@ -7,17 +7,17 @@ from dataclasses import dataclass
 from sandbox_executor.calibration_format import (
     detect_pinned_prettier_version,
     prettier_npx_command,
+    resolve_installed_prettier,
     resolve_prettier_command,
 )
 from sandbox_executor.entrypoint.review_verification import MISSING_TOOL_EXIT_CODE, MISSING_TOOL_MARKER
 from sandbox_executor.plan_paths import disallowed_historical_plan_paths, historical_plan_refusal
 
-# why: the same unpinned spec as the lint-md and lint-docs tasks, so the gate and CI agree on the Prettier release
-PRETTIER_COMMAND = ["npx", "prettier"]
 MISSING_FORMATTER_HINT = (
-    "Markdown checks need Node with npx and a reachable Prettier (network access, or Prettier baked into the "
+    "Markdown checks need an installed Prettier (the repository's pinned release, or Prettier baked into the "
     "review-loop image)"
 )
+MISSING_PRETTIER_ERROR = f"required tool 'prettier' {MISSING_TOOL_MARKER}; {MISSING_FORMATTER_HINT}"
 
 RunCommand = Callable[[list[str]], subprocess.CompletedProcess[str]]
 
@@ -74,11 +74,12 @@ def _failure(step: str, result: subprocess.CompletedProcess[str], files: list[st
     return f"Prettier {step} failed (exit code {result.returncode}) for: {named}"
 
 
-def _prettier_command(repo_dir: str) -> list[str]:
+def _prettier_command(repo_dir: str) -> list[str] | None:
     pinned = detect_pinned_prettier_version(repo_dir)
-    if pinned is None:
-        return PRETTIER_COMMAND
-    return list(resolve_prettier_command(repo_dir) or prettier_npx_command(pinned))
+    if pinned is not None:
+        return list(resolve_prettier_command(repo_dir) or prettier_npx_command(pinned))
+    installed = resolve_installed_prettier(repo_dir)
+    return None if installed is None else [str(installed)]
 
 
 def _current_branch(run: RunCommand) -> str:
@@ -99,6 +100,8 @@ def _historical_plans_refusal(files: list[str], run: RunCommand, branch: str | N
 def _format_markdown_files(repo_dir: str, run: RunCommand, files: list[str]) -> MarkdownGateOutcome:
     checked = tuple(files)
     prettier_cmd = _prettier_command(repo_dir)
+    if prettier_cmd is None:
+        return MarkdownGateOutcome(checked=checked, error=MISSING_PRETTIER_ERROR)
     check = run([*prettier_cmd, "--check", "--", *files])
     if check.returncode == 0:
         return MarkdownGateOutcome(checked=checked)

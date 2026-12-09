@@ -128,8 +128,22 @@ def converge_prettier(
         return False
 
 
+_ENVIRONMENT_REASON_PREFIXES = ("no prettier binary", "Prettier could not run")
+_NPM_ERROR_MARKERS = ("npm error", "npm ERR!")
+
+
 class PlanFormatError(RuntimeError):
-    pass
+    def __init__(self, message: str, *, environment: bool = False) -> None:
+        super().__init__(message)
+        self.environment = environment
+
+
+def is_environment_failure(reason: str) -> bool:
+    if reason.startswith("check exited"):
+        return False
+    if reason.startswith(_ENVIRONMENT_REASON_PREFIXES):
+        return True
+    return any(marker in reason for marker in _NPM_ERROR_MARKERS)
 
 
 def format_plan_markdown(plan_rel: str, repo_dir: str) -> None:
@@ -142,5 +156,6 @@ def format_plan_markdown(plan_rel: str, repo_dir: str) -> None:
     repro_cmd = calibration_format.prettier_reproduce_command(repo_dir)
     raise PlanFormatError(
         f"Plan {plan_rel} failed the repository Prettier check ({detail}); "
-        f"reproduce with: {repro_cmd} --check {plan_rel}"
+        f"reproduce with: {repro_cmd} --check {plan_rel}",
+        environment=is_environment_failure(reason),
     )

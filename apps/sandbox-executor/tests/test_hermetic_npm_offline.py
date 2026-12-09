@@ -8,6 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 from sandbox_executor import execution_notes_format
+from sandbox_executor.calibration_format import resolve_prettier_command
 from sandbox_executor.execution_notes_format import format_execution_notes
 
 NOTES_REL = "executions/E-1-demo.md"
@@ -56,6 +57,8 @@ def _record_prettier_environments(monkeypatch: pytest.MonkeyPatch) -> list[dict[
 
 def test_execution_notes_prettier_runs_offline_and_fast(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     repo = _unpinned_repository(tmp_path)
+    if resolve_prettier_command(str(repo)) is None:
+        pytest.skip("no Prettier command resolves on this host")
     environments = _record_prettier_environments(monkeypatch)
 
     started = time.monotonic()

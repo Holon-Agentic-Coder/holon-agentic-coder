@@ -1,16 +1,28 @@
 from __future__ import annotations
 
 import copy
-from dataclasses import dataclass, field
+import logging
+from dataclasses import dataclass, field, replace
+from pathlib import Path
 from typing import Any
 
 import pytest
 from sandbox_executor.base_ci_capacity import CapacityRerun, capacity_rerun_probe
+from sandbox_executor.base_ci_gate import (
+    BASE_CI_PENDING_ENV,
+    BASE_CI_POLL_SECONDS,
+    BASE_CI_WAIT_SECONDS,
+    BaseCiVerdict,
+    check_base_ci,
+)
+from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.github import ci_head_checks
 
-from tests.test_base_ci_gate import HEAD
+from tests.test_base_ci_gate import HEAD, FakeBase
 
 Checks = list[dict[str, Any]]
+
+BASE_CI_RECORD_KEYS = {"branch", "head_sha", "verdict", "failing_checks", "pending_checks", "repairs_base"}
 
 CANCELLED_AGAIN_NAME = "unit (capacity cancel, re-run once as run 900, cancelled again)"
 DISPATCH_REFUSED_NAME = "unit (capacity cancel, re-run of run 900 could not be dispatched)"
@@ -254,3 +266,199 @@ def test_cancelled_check_next_to_a_pending_one_is_rerun() -> None:
 
     assert shown == [{**_cancelled(11), "status": "queued", "conclusion": ""}, pending]
     assert wrapped.capacity.rerun_run_ids == ["900"]
+
+
+class AdapterWithoutCapacityRerun:
+    classify_head_checks = staticmethod(ci_head_checks.classify_head_checks)
+    is_failed = staticmethod(ci_head_checks.is_failed)
+    is_cancelled = staticmethod(ci_head_checks.is_cancelled)
+    is_pending = staticmethod(ci_head_checks.is_pending)
+    suite_pending = staticmethod(ci_head_checks.suite_pending)
+
+    def __init__(self, base: FakeBase) -> None:
+        self.base = base
+
+    def gh_head_checks_probe(self, _repo_dir: str) -> Any:
+        return self.base.probe
+
+
+class AdapterWithCapacityRerun(AdapterWithoutCapacityRerun):
+    def __init__(self, base: FakeBase, capacity: FakeCapacity) -> None:
+        super().__init__(base)
+        self.capacity = capacity
+        self.factory_repo_dirs: list[str] = []
+
+    def capacity_rerun(self, repo_dir: str) -> CapacityRerun:
+        self.factory_repo_dirs.append(repo_dir)
+        return self.capacity.as_capacity_rerun()
+
+
+@pytest.fixture(autouse=True)
+def _clear_pending_budget_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv(BASE_CI_PENDING_ENV, raising=False)
+
+
+def _context(tmp_path: Path, dry_run: bool = False, **intent: Any) -> FlowContext:
+    return FlowContext(target_worktree=str(tmp_path), intent_data=dict(intent), dry_run=dry_run, token_reduce=False)
+
+
+def _gate(
+    tmp_path: Path, base: FakeBase, capacity: FakeCapacity, dry_run: bool = False, **intent: Any
+) -> tuple[BaseCiVerdict, list[str]]:
+    context = _context(tmp_path, dry_run, **intent)
+    seams = replace(base.seams(), capacity=capacity.as_capacity_rerun())
+    return check_base_ci(context, ci_head_checks, seams), context.logs
+
+
+def test_gate_reruns_a_capacity_cancel_once_and_proceeds_when_green_within_the_budget(tmp_path: Path) -> None:
+    base = FakeBase([[_cancelled(11)], [_cancelled(11)], [_queued(12)], [_check(12)]])
+    capacity = FakeCapacity()
+
+    verdict, logs = _gate(tmp_path, base, capacity)
+
+    assert (verdict.verdict, verdict.proceed) == ("green", True)
+    assert capacity.rerun_run_ids == ["900"]
+    assert base.sleeps == [BASE_CI_POLL_SECONDS] * 3
+    assert logs[-1].endswith("green; proceeding")
+    assert set(verdict.as_record()) == BASE_CI_RECORD_KEYS
+
+
+def test_gate_refuses_a_failed_job_as_before(tmp_path: Path) -> None:
+    base = FakeBase([[_cancelled(11), _check(12, "hygiene", "failure")]])
+    capacity = FakeCapacity()
+
+    verdict, logs = _gate(tmp_path, base, capacity)
+
+    assert (verdict.verdict, verdict.proceed, verdict.failing_checks) == ("failed", False, ("unit", "hygiene"))
+    assert verdict.message() == "base main a1b2c3d is failed: unit, hygiene"
+    assert logs[-1].endswith("; refusing")
+    assert (capacity.asked_check_runs, capacity.rerun_run_ids, base.sleeps) == ([], [], [])
+
+
+def test_gate_refuses_a_cancelled_job_that_ran_steps_as_before(tmp_path: Path) -> None:
+    base = FakeBase([[_cancelled(11)]])
+    capacity = FakeCapacity(check_runs_with_a_step=frozenset({11}))
+
+    verdict, logs = _gate(tmp_path, base, capacity)
+
+    assert (verdict.verdict, verdict.proceed, verdict.failing_checks) == ("cancelled", False, ("unit",))
+    assert verdict.message() == "base main a1b2c3d is cancelled: unit"
+    assert logs[-1].endswith("; refusing")
+    assert (capacity.rerun_run_ids, base.sleeps) == ([], [])
+
+
+def test_gate_refuses_a_second_cancel_naming_the_capacity_cancel_and_the_rerun(tmp_path: Path) -> None:
+    base = FakeBase([[_cancelled(11)], [_cancelled(12)]])
+    capacity = FakeCapacity()
+
+    verdict, logs = _gate(tmp_path, base, capacity)
+
+    assert (verdict.verdict, verdict.proceed, verdict.failing_checks) == ("cancelled", False, (CANCELLED_AGAIN_NAME,))
+    assert "capacity cancel" in verdict.message()
+    assert "re-run once as run 900" in verdict.message()
+    assert logs[-1].endswith(f"{CANCELLED_AGAIN_NAME}; refusing")
+    assert capacity.rerun_run_ids == ["900"]
+
+
+def test_dry_run_never_asks_or_reruns_and_logs_the_first_reading(tmp_path: Path) -> None:
+    base = FakeBase([[_cancelled(11)]])
+    capacity = FakeCapacity()
+
+    verdict, logs = _gate(tmp_path, base, capacity, dry_run=True)
+
+    assert (verdict.verdict, verdict.proceed) == ("cancelled", True)
+    assert logs[-1].endswith("base main a1b2c3d is cancelled: unit; dry run; not refusing")
+    assert (capacity.asked_check_runs, capacity.rerun_run_ids, base.sleeps) == ([], [], [])
+
+
+def test_dry_run_never_builds_the_adapter_capacity_rerun(tmp_path: Path) -> None:
+    base = FakeBase([[_cancelled(11)]])
+    adapter = AdapterWithCapacityRerun(base, FakeCapacity())
+
+    verdict = check_base_ci(_context(tmp_path, dry_run=True), adapter, replace(base.seams(), probe=None))
+
+    assert verdict.verdict == "cancelled"
+    assert adapter.factory_repo_dirs == []
+    assert adapter.capacity.rerun_run_ids == []
+
+
+def test_injected_probe_without_capacity_never_calls_the_adapter_factory(tmp_path: Path) -> None:
+    base = FakeBase([[_cancelled(11)]])
+    adapter = AdapterWithCapacityRerun(base, FakeCapacity())
+
+    verdict = check_base_ci(_context(tmp_path), adapter, base.seams())
+
+    assert (verdict.verdict, verdict.proceed, verdict.failing_checks) == ("cancelled", False, ("unit",))
+    assert adapter.factory_repo_dirs == []
+    assert adapter.capacity.rerun_run_ids == []
+
+
+def test_gate_without_injected_probe_uses_the_adapter_capacity_rerun(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    base = FakeBase([[_cancelled(11)], [_queued(12)], [_check(12)]])
+    adapter = AdapterWithCapacityRerun(base, FakeCapacity())
+
+    with caplog.at_level(logging.INFO, logger="sandbox_executor.base_ci_capacity"):
+        verdict = check_base_ci(_context(tmp_path), adapter, replace(base.seams(), probe=None))
+
+    assert (verdict.verdict, verdict.proceed) == ("green", True)
+    assert adapter.factory_repo_dirs == [str(tmp_path)]
+    assert adapter.capacity.rerun_run_ids == ["900"]
+    rerun_lines = [record.getMessage() for record in caplog.records if record.name.endswith("base_ci_capacity")]
+    assert len(rerun_lines) == 1
+    assert rerun_lines[0].startswith("Base CI gate: capacity cancel with no step run on unit")
+    assert "900" in rerun_lines[0]
+
+
+def test_adapter_without_capacity_rerun_refuses_a_cancelled_base_as_before(tmp_path: Path) -> None:
+    base = FakeBase([[_cancelled(11)]])
+
+    verdict = check_base_ci(_context(tmp_path), AdapterWithoutCapacityRerun(base), replace(base.seams(), probe=None))
+
+    assert (verdict.verdict, verdict.proceed, verdict.failing_checks) == ("cancelled", False, ("unit",))
+    assert base.sleeps == []
+
+
+def test_rerun_still_pending_when_the_budget_ends_is_refused_as_pending(tmp_path: Path) -> None:
+    base = FakeBase([[_cancelled(11)]])
+    capacity = FakeCapacity()
+
+    verdict, logs = _gate(tmp_path, base, capacity)
+
+    assert (verdict.verdict, verdict.proceed, verdict.pending_checks) == ("pending", False, ("unit",))
+    assert sum(base.sleeps) == BASE_CI_WAIT_SECONDS == 1200
+    assert "is pending after 1200 s: unit" in verdict.message()
+    assert logs[-1].endswith("; refusing")
+    assert capacity.rerun_run_ids == ["900"]
+
+
+def test_gate_refuses_a_refused_dispatch_as_cancelled(tmp_path: Path) -> None:
+    base = FakeBase([[_cancelled(11)]])
+    capacity = FakeCapacity(refused_run_ids=frozenset({"900"}))
+
+    verdict, _logs = _gate(tmp_path, base, capacity)
+
+    assert (verdict.verdict, verdict.proceed, verdict.failing_checks) == ("cancelled", False, (DISPATCH_REFUSED_NAME,))
+    assert "could not be dispatched" in verdict.message()
+    assert (capacity.rerun_run_ids, base.sleeps) == (["900"], [])
+
+
+def test_capacity_cancel_that_appears_during_the_wait_is_rerun_and_proceeds_when_green(tmp_path: Path) -> None:
+    base = FakeBase([[_queued(11)], [_cancelled(11)], [_cancelled(11)], [_queued(12)], [_check(12)]])
+    capacity = FakeCapacity()
+
+    verdict, _logs = _gate(tmp_path, base, capacity)
+
+    assert (verdict.verdict, verdict.proceed) == ("green", True)
+    assert capacity.rerun_run_ids == ["900"]
+    assert base.sleeps == [BASE_CI_POLL_SECONDS] * 4
+
+
+def test_second_cancel_still_proceeds_for_the_repair_intent(tmp_path: Path) -> None:
+    base = FakeBase([[_cancelled(11)], [_cancelled(12)]])
+
+    verdict, logs = _gate(tmp_path, base, FakeCapacity(), repairs_base=True)
+
+    assert (verdict.verdict, verdict.proceed, verdict.repairs_base) == ("cancelled", True, True)
+    assert logs[-1].endswith("proceeding because repairs_base is true")

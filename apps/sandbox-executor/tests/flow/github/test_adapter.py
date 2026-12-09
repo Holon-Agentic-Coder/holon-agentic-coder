@@ -92,6 +92,7 @@ def test_open_or_update_creates_with_defaults_and_parses_the_pr_number():
             "gh",
             "pr",
             "create",
+            "--draft",
             "--base",
             "plan",
             "--head",

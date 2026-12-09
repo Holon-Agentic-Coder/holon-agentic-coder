@@ -5,11 +5,11 @@ import json
 import os
 import sys
 
+from sandbox_executor.cli.commands.intent_check import _repository_root_of
 from sandbox_executor.cli.options import add_target_worktree_option
 from sandbox_executor.flow.admission import format_blocker_provenance, format_refusal
 from sandbox_executor.flow.admission_decision import AdmissionDecision, decide_admission
 from sandbox_executor.flow.context import FlowContext
-from sandbox_executor.git import run_git
 from sandbox_executor.intent_payload_rules import scope_shape_violations
 from sandbox_executor.intent_scope_check import DraftIntent, load_intent
 from sandbox_executor.touch_set import TouchSet
@@ -32,13 +32,6 @@ def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) ->
     add_target_worktree_option(parser, default=None)
     parser.add_argument("--json", action="store_true", help="Print the admission decision payload as JSON.")
     parser.set_defaults(_run=run)
-
-
-def _repository_root_of(path: str) -> str:
-    if not os.path.isdir(path):
-        raise ValueError(f"target worktree is not a directory: {path}")
-    result = run_git(["rev-parse", "--show-toplevel"], cwd=path, check=False)
-    return result.stdout.strip() if result.returncode == 0 and result.stdout.strip() else path
 
 
 def _draft_touch_set(draft: DraftIntent, intent_file: str, root: str) -> TouchSet:

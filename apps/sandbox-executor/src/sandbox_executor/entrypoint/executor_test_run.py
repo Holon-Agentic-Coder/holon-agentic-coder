@@ -194,12 +194,16 @@ def measure_executor_tests(
     loop_result = _run_failure_loop(workspace, repo, first, factory)
     outcome, marked = loop_result if loop_result is not None else (None, [])
     measurement = outcome.measurement if outcome is not None else measurement
+    measured_in = f"{time.monotonic() - started:.1f} s"
     if measurement.rate is None:
-        print(f"Test measurement: not measured ({measurement.run_error}); exit code {measurement.exit_code}")
+        print(
+            f"Test measurement: not measured ({measurement.run_error}); "
+            f"exit code {measurement.exit_code}; {measured_in}"
+        )
     else:
         print(
             f"Test measurement: rate {measurement.rate:.3f} ({measurement.passed} passed, {measurement.failed} failed, "
-            f"{measurement.errored} errored); exit code {measurement.exit_code}"
+            f"{measurement.errored} errored); exit code {measurement.exit_code}; {measured_in}"
         )
     if stray:
         logged_paths = "; ".join(stray[:_MAX_LOGGED_STRAY_PATHS])

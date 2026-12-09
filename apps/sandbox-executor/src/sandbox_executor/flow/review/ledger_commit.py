@@ -13,6 +13,7 @@ from sandbox_executor.flow.host_remote import HostRemoteError, push_commit, remo
 from sandbox_executor.flow.review.git_identity import REVIEW_GIT_ENV
 from sandbox_executor.git import run_git
 from sandbox_executor.ledger.fragments import PENDING_DIR_REL, is_ledger_commit_path
+from sandbox_executor.quota_park import PAYLOAD_KEY as QUOTA_PARK_KEY
 from sandbox_executor.redaction import redact_agent_secrets
 from sandbox_executor.review_target import ReviewTarget
 
@@ -310,6 +311,10 @@ def _close_review_stage(
     finally:
         _set_ledger_commit_suppressed(context, False)
         has_approved = bool(_approved_unpushed_heads(context))
-        if has_approved or not (closed and _stage5_follows(context, review_result)):
+        parked = review_result is not None and isinstance((review_result.payload or {}).get(QUOTA_PARK_KEY), dict)
+        # why: a ledger-only head starts a full CI run on an unchanged tree; the resume pushes the rows with its next push.
+        if parked and not has_approved:
+            context.log("[Review Loop] Ledger rows stay local while Stage 4 waits for a quota reset.")
+        elif has_approved or not (closed and _stage5_follows(context, review_result)):
             _push_deferred_ledger_commits(context)
         _set_review_push_batching(context, False)

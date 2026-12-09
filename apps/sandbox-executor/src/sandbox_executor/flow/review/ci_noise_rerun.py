@@ -26,6 +26,7 @@ from sandbox_executor.flow.review.ci_failure_routing import (
     route_failure,
 )
 from sandbox_executor.flow.review.ci_inspection import CiInspection, CiInspectionInputs, inspect_ci
+from sandbox_executor.flow.review.ci_noise_run_wait import _await_cancelled_runs_end
 from sandbox_executor.flow.review.ci_timing_finding import MAX_JOBS_DESCRIBED
 from sandbox_executor.flow.review.main_baseline_guard import BaselineSeams, inherited_failure, record_baseline_block
 
@@ -322,6 +323,11 @@ def rerun_noise_once(
     if inputs.reviewer_objected:
         retire_baseline_block(context)
         return _without_inherited_finding(context, ci, head, runs, baseline)
+    ci = _await_cancelled_runs_end(context, inputs, ci)
+    runs = _failed_runs_from_status(ci.ci_status) if _eligible(inputs, ci, head) else []
+    if not runs:
+        retire_baseline_block(context)
+        return ci
     lookup = inputs.detail_lookup or gh_detail_lookup(inputs.repo_dir, inputs.proxy_env)
     classes = _classes_by_run(runs, lookup)
     noise = _noise_runs(classes)

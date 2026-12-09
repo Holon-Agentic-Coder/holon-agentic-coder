@@ -1,25 +1,32 @@
 from __future__ import annotations
 
 import os
+import shutil
 import stat
 import subprocess
 from pathlib import Path
 
 import pytest
-from sandbox_executor.entrypoint import review_loop
-from sandbox_executor.entrypoint.review_markdown_gate import changed_markdown_files, run_markdown_gate
+from sandbox_executor.calibration_format import CI_MATCHING_PRETTIER, prettier_npx_command, resolve_prettier_command
+from sandbox_executor.entrypoint import review_loop, review_markdown_gate
+from sandbox_executor.entrypoint.review_markdown_gate import (
+    MISSING_FORMATTER_HINT,
+    changed_markdown_files,
+    run_markdown_gate,
+)
+from sandbox_executor.entrypoint.review_verification import MISSING_TOOL_MARKER
 from sandbox_executor.plan_paths import HISTORICAL_PLANS_VIOLATION
 
 PATHSPEC = review_loop._RESOLVER_PATHSPEC
 
 # why: a Markdown file counts as formatted when it has no trailing whitespace, so no real Prettier is needed
-FAKE_NPX = """#!/usr/bin/env python3
+FAKE_PRETTIER = """#!/usr/bin/env python3
 import sys, os
 args = sys.argv[1:]
-open(os.environ["FAKE_NPX_LOG"], "a").write(" ".join(args) + "\\n")
+open(os.environ["FAKE_PRETTIER_LOG"], "a").write(" ".join([os.path.basename(sys.argv[0]), *args]) + "\\n")
 mode = "--write" if "--write" in args else "--check"
 files = args[args.index("--") + 1:]
-if os.environ.get("FAKE_NPX_STUCK") and mode == "--write":
+if os.environ.get("FAKE_PRETTIER_STUCK") and mode == "--write":
     sys.exit(0)
 bad = []
 for f in files:
@@ -49,22 +56,38 @@ def repo(tmp_path: Path, monkeypatch) -> Path:
     (root / "unrelated.md").write_text("dirty   \n")
     (root / "notes.md").write_text("clean\n")
     (root / "code.py").write_text("x = 1\n")
+    with (root / ".git" / "info" / "exclude").open("a") as exclude:
+        exclude.write("node_modules/\n")
     _git(root, "add", "-A")
     _git(root, "commit", "-qm", "base")
-    bin_dir = tmp_path / "bin"
-    bin_dir.mkdir()
-    npx = bin_dir / "npx"
-    npx.write_text(FAKE_NPX)
-    npx.chmod(npx.stat().st_mode | stat.S_IEXEC)
-    log = tmp_path / "npx.log"
+    _install_fake(tmp_path / "bin" / "npx")
+    _install_fake(root / "node_modules" / ".bin" / "prettier")
+    log = tmp_path / "prettier.log"
     log.write_text("")
-    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
-    monkeypatch.setenv("FAKE_NPX_LOG", str(log))
+    monkeypatch.setenv("PATH", f"{tmp_path / 'bin'}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setenv("FAKE_PRETTIER_LOG", str(log))
     return root
 
 
-def _npx_calls(repo: Path) -> list[str]:
-    return Path(os.environ["FAKE_NPX_LOG"]).read_text().splitlines()
+def _install_fake(executable: Path) -> Path:
+    executable.parent.mkdir(parents=True, exist_ok=True)
+    executable.write_text(FAKE_PRETTIER)
+    executable.chmod(executable.stat().st_mode | stat.S_IEXEC)
+    return executable
+
+
+def _prettier_calls(repo: Path) -> list[str]:
+    return Path(os.environ["FAKE_PRETTIER_LOG"]).read_text().splitlines()
+
+
+def _empty_home(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    fake_home = tmp_path / "home"
+    fake_home.mkdir()
+    monkeypatch.setenv("HOME", str(fake_home))
+
+
+def _uninstall_prettier(repo: Path) -> None:
+    shutil.rmtree(repo / "node_modules")
 
 
 def _run(repo: Path):
@@ -84,14 +107,15 @@ def test_unformatted_changed_markdown_is_formatted_and_committed(repo: Path) -> 
 def test_change_without_markdown_starts_no_prettier(repo: Path) -> None:
     (repo / "code.py").write_text("x = 2\n")
     assert _run(repo).skipped
-    assert _npx_calls(repo) == []
+    assert _prettier_calls(repo) == []
 
 
 def test_unrelated_unformatted_markdown_is_untouched(repo: Path) -> None:
     (repo / "notes.md").write_text("changed   \n")
     _run(repo)
     assert (repo / "unrelated.md").read_text() == "dirty   \n"
-    assert all("unrelated.md" not in call for call in _npx_calls(repo))
+    assert _prettier_calls(repo) and all(call.startswith("prettier ") for call in _prettier_calls(repo))
+    assert all("unrelated.md" not in call for call in _prettier_calls(repo))
 
 
 def test_path_with_a_space_and_a_deleted_file(repo: Path) -> None:
@@ -101,9 +125,12 @@ def test_path_with_a_space_and_a_deleted_file(repo: Path) -> None:
         str(repo), lambda a: review_loop.run_cmd(a, cwd=str(repo), check=False), PATHSPEC
     ) == ["my notes.md"]
     assert _run(repo).formatted == ("my notes.md",)
+    assert all(call.startswith("prettier ") for call in _prettier_calls(repo))
 
 
-def test_missing_npx_names_the_tool(repo: Path, monkeypatch, tmp_path: Path) -> None:
+def test_missing_prettier_names_the_tool(repo: Path, monkeypatch, tmp_path: Path) -> None:
+    _empty_home(monkeypatch, tmp_path)
+    _uninstall_prettier(repo)
     (repo / "notes.md").write_text("changed   \n")
     git = Path(subprocess.run(["which", "git"], capture_output=True, text=True, check=True).stdout.strip())
     only_git = tmp_path / "only-git"
@@ -111,14 +138,16 @@ def test_missing_npx_names_the_tool(repo: Path, monkeypatch, tmp_path: Path) -> 
     (only_git / "git").symlink_to(git)
     monkeypatch.setenv("PATH", str(only_git))
     outcome = _run(repo)
-    assert outcome.error is not None and "'npx'" in outcome.error and "Prettier" in outcome.error
+    assert outcome.error is not None and "'prettier'" in outcome.error and MISSING_FORMATTER_HINT in outcome.error
+    assert "npx" not in outcome.error and "network" not in outcome.error
 
 
 def test_format_that_cannot_converge_names_the_file(repo: Path, monkeypatch) -> None:
-    monkeypatch.setenv("FAKE_NPX_STUCK", "1")
+    monkeypatch.setenv("FAKE_PRETTIER_STUCK", "1")
     (repo / "notes.md").write_text("changed   \n")
     outcome = _run(repo)
     assert outcome.error is not None and "notes.md" in outcome.error
+    assert all(call.startswith("prettier ") for call in _prettier_calls(repo))
 
 
 def _verify(repo: Path, monkeypatch, lint_code: int, test_code: int):
@@ -140,7 +169,7 @@ def test_lint_failure_never_reaches_the_gate(repo: Path, monkeypatch) -> None:
     (repo / "notes.md").write_text("changed   \n")
     (lint_ok, _, error), _ = _verify(repo, monkeypatch, 1, 0)
     assert not lint_ok and error == "Resolver pre-push lint failed (exit code 1): boom"
-    assert _npx_calls(repo) == []
+    assert _prettier_calls(repo) == []
 
 
 def test_test_failure_after_clean_markdown_keeps_its_message(repo: Path, monkeypatch) -> None:
@@ -149,11 +178,13 @@ def test_test_failure_after_clean_markdown_keeps_its_message(repo: Path, monkeyp
     assert lint_ok and not tests_ok and error is not None
     assert error.startswith("Resolver pre-push test failed (exit code 1)")
     assert (repo / "notes.md").read_text() == "changed\n"
+    assert all(call.startswith("prettier ") for call in _prettier_calls(repo))
 
 
 def test_verification_passes_after_formatting(repo: Path, monkeypatch) -> None:
     (repo / "notes.md").write_text("changed   \n")
     assert _verify(repo, monkeypatch, 0, 0)[0] == (True, True, None)
+    assert _prettier_calls(repo) and all(call.startswith("prettier ") for call in _prettier_calls(repo))
 
 
 def test_git_status_failure_is_an_error_not_a_skip() -> None:
@@ -168,9 +199,7 @@ def test_pinned_workflow_invokes_pinned_prettier_for_flow_markdown(
     repo: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     _git(repo, "checkout", "-qb", "I-1-demo/P-1/E-1/_")
-    fake_home = tmp_path / "home"
-    fake_home.mkdir()
-    monkeypatch.setenv("HOME", str(fake_home))
+    _empty_home(monkeypatch, tmp_path)
     workflow = repo / ".github" / "workflows" / "ci.yml"
     workflow.parent.mkdir(parents=True, exist_ok=True)
     workflow.write_text('run: npx --yes prettier@3.8.4 --check "**/*.md"\n', encoding="utf-8")
@@ -187,25 +216,64 @@ def test_pinned_workflow_invokes_pinned_prettier_for_flow_markdown(
     assert set(outcome.formatted) == {"plans/I-1-demo/P-1.md", "executions/E-1.md"}
     assert plan_file.read_text(encoding="utf-8") == "# Plan\n"
     assert exec_file.read_text(encoding="utf-8") == "# Exec\n"
-    calls = _npx_calls(repo)
+    calls = _prettier_calls(repo)
     assert len(calls) == 3
-    assert all(call.startswith("--yes prettier@3.8.4 ") for call in calls)
+    assert all(call.startswith("npx --yes prettier@3.8.4 ") for call in calls)
 
 
-def test_unpinned_repo_continues_invoking_bare_npx_prettier(
+def test_unpinned_repo_runs_the_installed_prettier_and_never_npx(
     repo: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    fake_home = tmp_path / "home"
-    fake_home.mkdir()
-    monkeypatch.setenv("HOME", str(fake_home))
+    _empty_home(monkeypatch, tmp_path)
     (repo / "notes.md").write_text("changed   \n", encoding="utf-8")
 
     outcome = _run(repo)
 
     assert outcome.error is None
-    calls = _npx_calls(repo)
+    calls = _prettier_calls(repo)
     assert len(calls) == 3
     assert all(call.startswith("prettier ") for call in calls)
+    assert not any(call.startswith("npx") for call in calls)
+
+
+def test_unpinned_repo_without_installed_prettier_fails_closed(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _empty_home(monkeypatch, tmp_path)
+    _uninstall_prettier(repo)
+    (repo / "notes.md").write_text("changed   \n", encoding="utf-8")
+
+    outcome = _run(repo)
+
+    assert outcome.checked == ("notes.md",)
+    assert outcome.error is not None
+    assert outcome.error.startswith(f"required tool 'prettier' {MISSING_TOOL_MARKER}; ")
+    assert outcome.error.endswith(f"; {MISSING_FORMATTER_HINT}")
+    assert _prettier_calls(repo) == []
+    assert (repo / "notes.md").read_text(encoding="utf-8") == "changed   \n"
+
+
+def test_gate_never_builds_a_bare_npx_prettier_command(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    source = Path(review_markdown_gate.__file__).read_text(encoding="utf-8")
+    assert '["npx", "prettier"]' not in source and "PRETTIER_COMMAND" not in source
+    _empty_home(monkeypatch, tmp_path)
+    floating = (["npx", "prettier"], list(CI_MATCHING_PRETTIER), list(prettier_npx_command(None)))
+
+    installed = review_markdown_gate._prettier_command(str(repo))
+    assert installed == [str(repo / "node_modules" / ".bin" / "prettier")]
+
+    workflow = repo / ".github" / "workflows" / "ci.yml"
+    workflow.parent.mkdir(parents=True, exist_ok=True)
+    workflow.write_text('run: npx --yes prettier@3.8.4 --check "**/*.md"\n', encoding="utf-8")
+    pinned = review_markdown_gate._prettier_command(str(repo))
+    assert pinned == list(resolve_prettier_command(str(repo)) or prettier_npx_command("3.8.4"))
+
+    workflow.unlink()
+    _uninstall_prettier(repo)
+    assert review_markdown_gate._prettier_command(str(repo)) is None
+    assert installed not in floating and pinned not in floating
 
 
 @pytest.mark.parametrize("historical_rel", ["plans/I-other/P-old.md", "plans/legacy/P-old.md"])
@@ -220,7 +288,7 @@ def test_historical_plan_edit_refuses_fail_closed_without_running_prettier(repo:
     assert outcome.error is not None
     assert outcome.error.startswith(f"{HISTORICAL_PLANS_VIOLATION}: ")
     assert historical_rel in outcome.error
-    assert _npx_calls(repo) == []
+    assert _prettier_calls(repo) == []
     assert historical.read_text(encoding="utf-8") == "# Old Plan   \n"
 
 
@@ -231,12 +299,12 @@ def test_plan_edit_on_non_intent_branch_or_detached_head_fails_closed(repo: Path
 
     non_intent = _run(repo)
     assert non_intent.error is not None and HISTORICAL_PLANS_VIOLATION in non_intent.error
-    assert _npx_calls(repo) == []
+    assert _prettier_calls(repo) == []
 
     _git(repo, "checkout", "--detach", "-q", "HEAD")
     detached = _run(repo)
     assert detached.error is not None and HISTORICAL_PLANS_VIOLATION in detached.error
-    assert _npx_calls(repo) == []
+    assert _prettier_calls(repo) == []
     assert plan_file.read_text(encoding="utf-8") == "# Plan   \n"
 
 
@@ -254,4 +322,4 @@ def test_untouched_historical_plans_are_never_passed_to_prettier(repo: Path) -> 
     assert outcome.error is None
     assert outcome.formatted == ("notes.md",)
     assert historical.read_text(encoding="utf-8") == "# Historical   \n"
-    assert all("plans/I-other/P-old.md" not in call for call in _npx_calls(repo))
+    assert all("plans/I-other/P-old.md" not in call for call in _prettier_calls(repo))

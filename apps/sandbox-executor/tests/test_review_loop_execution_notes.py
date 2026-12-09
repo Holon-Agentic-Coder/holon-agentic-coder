@@ -7,9 +7,8 @@ from typing import Any
 
 import pytest
 from sandbox_executor import execution_notes_format
-from sandbox_executor.entrypoint import review_loop
+from sandbox_executor.entrypoint import review_loop, review_markdown_gate
 from sandbox_executor.entrypoint.review_loop import CommitOptions, _commit_resolution
-from sandbox_executor.entrypoint.review_markdown_gate import PRETTIER_COMMAND
 from sandbox_executor.review_report import FindingDisposition
 
 from tests.flow.review.test_resolver_touch_set import _applied_disposition, _git, _paths_of_head_commit
@@ -28,7 +27,14 @@ LINT_COMMAND = ["uv", "run", "task", "lint"]
 TEST_COMMAND = ["uv", "run", "task", "test"]
 TOUCH_SET = ("allowed.py",)
 ITERATION = 3
+INSTALLED_PRETTIER = Path("/opt/fake/prettier")
 CommitResult = tuple[tuple[FindingDisposition, ...], str, bool, bool, str | None]
+
+
+def _is_markdown_gate_prettier(cmd: list[str]) -> bool:
+    if cmd[:1] != [str(INSTALLED_PRETTIER)] or "--" not in cmd:
+        return False
+    return cmd[cmd.index("--") - 1] in ("--check", "--write")
 
 
 def _init_flow_repo(tmp_path: Path, branch: str) -> tuple[Path, str]:
@@ -69,7 +75,7 @@ class _VerificationStandIns:
     def __call__(self, cmd: list[str], *args: Any, **kwargs: Any) -> subprocess.CompletedProcess[str]:
         if cmd in (LINT_COMMAND, TEST_COMMAND):
             return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
-        if cmd[: len(PRETTIER_COMMAND)] == PRETTIER_COMMAND:
+        if _is_markdown_gate_prettier(cmd):
             return self._prettier_check(cmd)
         return self.real_run_cmd(cmd, *args, **kwargs)
 
@@ -102,6 +108,7 @@ def _commit(
     with monkeypatch.context() as patcher:
         patcher.setattr(review_loop, "check_lockfile", lambda *_args, **_kwargs: None)
         patcher.setattr(review_loop, "run_cmd", verification)
+        patcher.setattr(review_markdown_gate, "resolve_installed_prettier", lambda _repo_dir: INSTALLED_PRETTIER)
         result = _commit_resolution(str(repo), branch, ITERATION, _open_dispositions(), options)
     return result, verification
 

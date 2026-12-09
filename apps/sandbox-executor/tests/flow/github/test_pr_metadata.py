@@ -54,10 +54,48 @@ def test_title_strips_an_existing_prefix_and_extra_lines():
     assert title_of({}) == "feat(core): Update components"
 
 
-def test_title_is_truncated_to_one_hundred_characters():
+def test_a_subject_without_spaces_is_cut_at_seventy_two_characters():
     title = title_of({"title": "a" * 200})
-    assert len(title) == 100
-    assert title == "feat(core): " + "a" * 85 + "..."
+    assert len(title) == 72
+    assert title == "feat(core): " + "a" * 57 + "..."
+
+
+def test_a_long_title_is_cut_at_a_word_boundary_without_trailing_punctuation():
+    subject = "Make each flow pull request title name a slice and scope, so the merge list reads well"
+    title = title_of({"title": subject})
+    assert title == "feat(core): Make each flow pull request title name a slice and scope..."
+    assert len(title) == 71
+
+
+def test_the_word_boundary_cut_skips_a_word_that_would_pass_the_limit():
+    subject = "Make each flow pull request title name its slice and scope, so the merge list reads well"
+    title = title_of({"title": subject})
+    assert title == "feat(core): Make each flow pull request title name its slice and..."
+    assert len(title) <= 72
+
+
+def test_the_slug_names_the_subject_without_repeating_the_scope():
+    assert title_of({"slug": "hac-first-push-survives-prune"}) == "feat(hac): first push survives prune"
+    assert title_of({"labels": ["github"], "slug": "hac-x-y"}) == "feat(github): hac x y"
+
+
+def test_two_slices_of_one_description_get_different_titles():
+    description = "The resolver's Markdown gate rejects every file the self-doc slices touch."
+    first = title_of({"slug": "self-doc-src-21", "description": description})
+    second = title_of({"slug": "self-doc-src-22", "description": description})
+    assert (first, second) == ("feat(self): doc src 21", "feat(self): doc src 22")
+
+
+def test_an_explicit_title_wins_over_the_slug():
+    assert title_of({"slug": "hac-some-slug", "title": "Name the slice"}) == "feat(hac): Name the slice"
+
+
+def test_a_slug_holding_only_the_scope_falls_back_to_the_description():
+    assert title_of({"slug": "ci", "labels": [], "description": "Fix it"}) == "feat(ci): Fix it"
+
+
+def test_the_body_subject_ignores_the_slug():
+    assert "## Key Changes\n- Implement Update components\n\n" in body_of({"slug": "hac-first-push-survives-prune"})
 
 
 def test_body_for_an_empty_intent():

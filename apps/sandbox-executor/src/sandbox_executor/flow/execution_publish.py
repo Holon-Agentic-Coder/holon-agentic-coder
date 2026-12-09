@@ -50,11 +50,11 @@ def held_execution_failure(context: FlowContext, start_time: str, held: set[str]
 
 def publish_with_first_row(context: FlowContext, branch: str, build_row: Callable[[], dict[str, Any]]) -> str | None:
     repo_dir = context.target_worktree
-    # why: the ledger append commits on the origin ref, so one push creates the branch with its row
+    # why: the row reads the staged ref; the ledger worktree uses the local branch, which no fetch --prune deletes
     staged = f"refs/remotes/origin/{branch}"
     if run_git(["update-ref", staged, f"refs/heads/{branch}", ""], cwd=repo_dir, check=False).returncode != 0:
         return f"could not stage '{branch}' for its first push"
-    error = _append_superseding_execution_row(context, branch, build_row())
+    error = _append_superseding_execution_row(context, branch, build_row(), f"refs/heads/{branch}")
     if error is not None:
         run_git(["update-ref", "-d", staged], cwd=repo_dir, check=False)
     return error

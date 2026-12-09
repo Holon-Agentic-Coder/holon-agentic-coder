@@ -28,7 +28,9 @@ _EXISTING_PREFIX = re.compile(r"^(feat|fix|refactor|docs|chore|test|build|ci|per
 _NUMBERED_BULLET = re.compile(r"^\d+[\.\)]")
 _NUMBERED_BULLET_MARKER = re.compile(r"^\d+[\.\)]\s*")
 _BULLET_STARTS = ("-", "*", "1.", "2.", "3.", "4.", "5.", "6.", "7.", "8.", "9.")
-_MAX_TITLE_LENGTH = 100
+_MAX_TITLE_LENGTH = 72
+_ELLIPSIS = "..."
+_CUT_TRAILING_CHARACTERS = " ,.;:-"
 
 
 def _conventional_prefix(intent_data: dict[str, Any]) -> str:
@@ -56,11 +58,37 @@ def _raw_title(intent_data: dict[str, Any]) -> str:
     return _EXISTING_PREFIX.sub("", raw_title).strip()
 
 
-def _title(prefix: str, scope: str, raw_title: str) -> str:
-    full_title = f"{prefix}({scope}): {raw_title}"
-    if len(full_title) > _MAX_TITLE_LENGTH:
-        full_title = full_title[: _MAX_TITLE_LENGTH - 3].rstrip() + "..."
-    return full_title
+def _slug_subject(intent_data: dict[str, Any], scope: str) -> str:
+    words = [word for word in str(intent_data.get("slug") or "").strip().split("-") if word]
+    if words and words[0].lower() == scope:
+        words = words[1:]
+    return _EXISTING_PREFIX.sub("", " ".join(words)).strip()
+
+
+def _title_subject(intent_data: dict[str, Any], scope: str) -> str:
+    if intent_data.get("title"):
+        return _raw_title(intent_data)
+    return _slug_subject(intent_data, scope) or _raw_title(intent_data)
+
+
+def _cut_at_word_boundary(full_title: str, head: str) -> str | None:
+    window = full_title[: _MAX_TITLE_LENGTH - len(_ELLIPSIS) + 1]
+    cut = window.rfind(" ", len(head))
+    if cut == -1:
+        return None
+    kept = full_title[:cut].rstrip(_CUT_TRAILING_CHARACTERS)
+    return kept if len(kept) > len(head) else None
+
+
+def _title(prefix: str, scope: str, subject: str) -> str:
+    head = f"{prefix}({scope}): "
+    full_title = head + subject
+    if len(full_title) <= _MAX_TITLE_LENGTH:
+        return full_title
+    kept = _cut_at_word_boundary(full_title, head)
+    if kept is None:
+        kept = full_title[: _MAX_TITLE_LENGTH - len(_ELLIPSIS)].rstrip()
+    return kept + _ELLIPSIS
 
 
 def _summary_lines(desc: Any, goal: Any) -> list[str]:
@@ -152,8 +180,9 @@ def generate_semantic_pr_metadata(
     *,
     runner: dict[str, Any] | None = None,
 ) -> tuple[str, str]:
+    scope = _scope(intent_data)
     raw_title = _raw_title(intent_data)
-    title = _title(_conventional_prefix(intent_data), _scope(intent_data), raw_title)
+    title = _title(_conventional_prefix(intent_data), scope, _title_subject(intent_data, scope))
     goal = intent_data.get("goal")
     body_lines = [
         *_summary_lines(intent_data.get("description"), goal),

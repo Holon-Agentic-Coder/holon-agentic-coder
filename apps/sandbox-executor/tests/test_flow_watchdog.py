@@ -412,6 +412,20 @@ def test_spawn_detached_runs_child_in_worktree_and_appends_log(worktree, tmp_pat
     assert os.path.realpath(lines[2]) == os.path.realpath(worktree)
 
 
+def test_spawn_detached_child_that_exits_before_return_is_already_reaped(worktree, tmp_path, monkeypatch):
+    log_path = tmp_path / "flow-watchdog-sample.log"
+    kept = _keep_spawned_children(monkeypatch, exit_before_return=True)
+
+    pid = spawn_detached([sys.executable, "-c", "pass"], str(worktree), str(log_path))
+    (child,) = kept
+
+    assert child.pid == pid
+    assert child.returncode == 0
+    with pytest.raises(ChildProcessError):
+        os.waitpid(pid, os.WNOHANG)
+    assert "flow-watchdog resume:" in log_path.read_text(encoding="utf-8")
+
+
 def test_printed_timestamp_is_utc_iso(common_dir, spawner):
     lock_file(common_dir).write_bytes(b"")
     (finding,) = scan_once(str(common_dir), fake_deps(common_dir, spawner), 3, True).findings

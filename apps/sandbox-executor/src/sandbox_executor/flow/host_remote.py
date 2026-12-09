@@ -153,6 +153,23 @@ def push_commit(
             time.sleep(wait_seconds)
 
 
+def _retry_transient_push(run: Callable[..., Any], args: list[str], cwd: str, log: Callable[[str], None]) -> Any:
+    attempt = 1
+    while True:
+        result = run(args, cwd=cwd, check=False)
+        detail = result.stderr.strip() if isinstance(result.stderr, str) else ""
+        is_last_attempt = attempt == _TRANSIENT_NETWORK_ATTEMPTS
+        if result.returncode == 0 or is_last_attempt or not _is_transient_network_failure(detail):
+            return result
+        wait_seconds = _TRANSIENT_NETWORK_BACKOFF_SECONDS[attempt - 1]
+        log(
+            f"host git {' '.join(args)} failed due to transient infrastructure on attempt {attempt} of "
+            f"{_TRANSIENT_NETWORK_ATTEMPTS} (next wait {wait_seconds:g}s): {redact_agent_secrets(detail)}"
+        )
+        time.sleep(wait_seconds)
+        attempt += 1
+
+
 def push_branch(
     repo_dir: str, branch: str, remote: str = DEFAULT_REMOTE, log: Callable[[str], None] | None = None
 ) -> None:

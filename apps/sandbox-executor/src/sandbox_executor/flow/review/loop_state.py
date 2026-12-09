@@ -61,6 +61,7 @@ class _ReviewLoopState:
     iter_findings: list[carried_findings.FindingRow] = field(default_factory=list)
     prev_finding_sigs: frozenset[_FindingSig] = frozenset()
     prev_head_sha: str = ""
+    prev_change_key: str = ""
     unchanged_streak: int = 0
     suppressed_ledger_records: int = 0
     iteration_summaries: list[str] = field(default_factory=list)
@@ -243,14 +244,18 @@ def _evaluate_approved_exit(state: _ReviewLoopState) -> _IterationExit:
     return _IterationExit(True, f"[Review Loop] Consensus approval reached at iteration {state.iteration}.", True)
 
 
-def _advance_convergence_streak(state: _ReviewLoopState, to_resolve: Sequence[carried_findings.FindingRow]) -> bool:
+def _advance_convergence_streak(
+    state: _ReviewLoopState, to_resolve: Sequence[carried_findings.FindingRow], change_key: str = ""
+) -> bool:
     sig = carried_findings.finding_signature
     sigs = frozenset(sig(f.severity, f.path, f.line, f.summary) for f in to_resolve)
     sha = state.reviewed_head_sha or ""
-    if sigs and sigs == state.prev_finding_sigs and sha == state.prev_head_sha:
+    head_unchanged = change_key == state.prev_change_key if change_key else sha == state.prev_head_sha
+    if sigs and sigs == state.prev_finding_sigs and head_unchanged:
         state.unchanged_streak += 1
     else:
         state.unchanged_streak, state.prev_finding_sigs, state.prev_head_sha = 1, sigs, sha
+        state.prev_change_key = change_key
     if state.unchanged_streak >= 3:
         state.no_convergence, state.pending_dispositions = True, ()
         return True

@@ -6,6 +6,8 @@ on:
       - main
   pull_request:
     types: [opened, synchronize, reopened, labeled, unlabeled]
+  merge_group:
+    types: [checks_requested]
   workflow_dispatch:
 
 permissions:
@@ -94,7 +96,9 @@ jobs:
         env:
           # The budget configuration is frozen: only the maintainer's module-budget-change label authorises a change.
           MODULE_BUDGET_CHANGE_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'module-budget-change') }}
+        # why: the merge queue admits only a pull request whose own run passed this check; a queue run has no labels.
         run: |
+          if [ "$GITHUB_EVENT_NAME" = "merge_group" ]; then export HOLON_ALLOW_MODULE_BUDGET_CHANGE=1; fi
           if [ "$MODULE_BUDGET_CHANGE_LABEL" = "true" ]; then export HOLON_ALLOW_MODULE_BUDGET_CHANGE=1; fi
           uv run python scripts/check_module_budgets.py
 
@@ -103,8 +107,8 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
           PULL_REQUEST_NUMBER: ${{ github.event.pull_request.number }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
         # why: every hygiene step's if: must be exactly the bookkeeping guard, so the pull_request test lives in the shell.
         run: |
           if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
@@ -142,8 +146,10 @@ jobs:
         if: steps.bookkeeping.outputs.skip != 'true'
         env:
           # make lint runs task lint, which re-runs the module budget check: it needs the same authorisation.
+          # why: the merge queue admits only a pull request whose own run passed this check; a queue run has no labels.
           HOLON_ALLOW_MODULE_BUDGET_CHANGE:
-            ${{ contains(github.event.pull_request.labels.*.name, 'module-budget-change') && '1' || '0' }}
+            ${{ (contains(github.event.pull_request.labels.*.name, 'module-budget-change') || github.event_name ==
+            'merge_group') && '1' || '0' }}
         run: make lint
 
       - name: Test clean task

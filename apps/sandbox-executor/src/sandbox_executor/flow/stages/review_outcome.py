@@ -53,7 +53,8 @@ def build_review_stage_outcome(
         verdicts = render_final_verdicts(outcome.reviewers)
         context.log(
             f"Stage 4 approved: Review Loop reached consensus approval (final verdicts: {verdicts}). "
-            "The PR is ready for the maintainer to merge; the flow never merges to main."
+            "Stage 5 now calibrates the PR and checks its final-head CI; "
+            "the PR is not ready to merge until Stage 5 succeeds, and the flow never merges to main."
         )
         result = StageResult(
             stage=FlowStage.REVIEW,

@@ -31,6 +31,12 @@ _BULLET_STARTS = ("-", "*", "1.", "2.", "3.", "4.", "5.", "6.", "7.", "8.", "9."
 _MAX_TITLE_LENGTH = 72
 _ELLIPSIS = "..."
 _CUT_TRAILING_CHARACTERS = " ,.;:-"
+_DECLARED_FILE_KEYS = ("required_files", "scope")
+_NEW_FILE_MARK = re.compile(r"\s*\(new\)\s*$", re.IGNORECASE)
+_BOOKKEEPING_NOTE = (
+    "Changes under `plans/`, `executions/` and `holon-knowledge/` are the flow's own plan, execution notes and"
+    " ledger rows; review the files above first."
+)
 
 
 def _conventional_prefix(intent_data: dict[str, Any]) -> str:
@@ -133,6 +139,37 @@ def _reference_lines(references: Any) -> list[str]:
     return ["## References", line, ""]
 
 
+def _declared_paths(entries: list[Any]) -> list[str]:
+    paths = (_NEW_FILE_MARK.sub("", entry.strip()).strip() for entry in entries if isinstance(entry, str))
+    return list(dict.fromkeys(path for path in paths if path))
+
+
+def _intent_declared_paths(intent_data: dict[str, Any]) -> list[str]:
+    for key in _DECLARED_FILE_KEYS:
+        entries = intent_data.get(key)
+        if isinstance(entries, list) and (paths := _declared_paths(entries)):
+            return paths
+    return []
+
+
+def _scope_file_lines(intent_data: dict[str, Any]) -> list[str]:
+    paths = _intent_declared_paths(intent_data)
+    if not paths:
+        return []
+    return [
+        "## Files in Scope",
+        *(f"- `{path}`" for path in paths),
+        "",
+        "<details>",
+        "<summary>Bookkeeping files</summary>",
+        "",
+        _BOOKKEEPING_NOTE,
+        "",
+        "</details>",
+        "",
+    ]
+
+
 _PLACEHOLDER_VALUES = frozenset({"n/a", "na", "none", "null", "unknown", "-"})
 
 
@@ -187,6 +224,7 @@ def generate_semantic_pr_metadata(
     body_lines = [
         *_summary_lines(intent_data.get("description"), goal),
         *_key_change_lines(goal, raw_title),
+        *_scope_file_lines(intent_data),
         *_reference_lines(intent_data.get("references")),
         *_plan_metadata_lines(plan_metadata, intent_data, runner),
     ]

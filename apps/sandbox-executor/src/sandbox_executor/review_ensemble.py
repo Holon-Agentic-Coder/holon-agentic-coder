@@ -9,6 +9,7 @@ import shutil
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
+from datetime import UTC, datetime
 from enum import StrEnum
 from typing import Any
 
@@ -466,13 +467,7 @@ def run_reviewer(  # noqa: PLR0913
     budgets = budgets or load_budgets(os.environ)
     timer = stage_timer or StageTimer(REVIEW_STAGE, budgets.stage_seconds(REVIEW_STAGE))
     template = template_text if template_text is not None else load_review_template(request.repo_dir)
-    logger.info(
-        "Reviewer %d (%s, model=%s) starting iteration %d",
-        index,
-        agent,
-        model,
-        request.iteration,
-    )
+    _announce(f"Reviewer {index} ({agent}, model={model}) starting iteration {request.iteration}")
     started = time.monotonic()
     try:
         outcome = _supervise_reviewer_turn(
@@ -602,17 +597,19 @@ def _result_from_outcome(  # noqa: PLR0913
 # why: only index, agent, status and counts are logged, never prompt or report content.
 def _logged(result: ReviewerResult) -> ReviewerResult:
     duration = f" in {result.elapsed_seconds:.3f}s" if result.elapsed_seconds is not None else ""
-    logger.info(
-        "Reviewer %d (%s) %s%s: critical %d, important %d, nit %d",
-        result.index,
-        result.agent,
-        result.status,
-        duration,
-        result.counts.critical,
-        result.counts.important,
-        result.counts.nit,
+    counts = result.counts
+    _announce(
+        f"Reviewer {result.index} ({result.agent}) {result.status}{duration}: "
+        f"critical {counts.critical}, important {counts.important}, nit {counts.nit}"
     )
     return result
+
+
+# why: the review-loop container configures no log handler, so INFO records would be dropped before the flow log.
+def _announce(message: str) -> None:
+    logger.info("%s", message)
+    if not logger.hasHandlers():
+        print(f"{datetime.now(UTC).strftime('%Y-%m-%dT%H:%M:%SZ')} {message}", flush=True)
 
 
 # why: reviewers run one after another and earlier scratch is removed first, so no reviewer sees another's output;

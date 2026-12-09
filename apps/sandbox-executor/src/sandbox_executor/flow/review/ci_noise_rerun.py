@@ -182,9 +182,22 @@ def _baseline_block(
     return ci._replace(ci_finding=False)
 
 
+def _without_cancelled_finding(
+    context: FlowContext, ci: CiInspection, head: str, runs: Sequence[FailedRun]
+) -> CiInspection:
+    names = ", ".join(dict.fromkeys(run.name for run in runs if run.name))
+    context.log(
+        f"[Review Loop] CI on {short_sha(head)} failed only by cancelled checks ({names}); "
+        "the reviewer findings go to the resolver without a CI finding."
+    )
+    return ci._replace(ci_finding=False)
+
+
 def _without_inherited_finding(
     context: FlowContext, ci: CiInspection, head: str, runs: Sequence[FailedRun], seams: BaselineSeams
 ) -> CiInspection:
+    if _only_cancelled_failures(ci.ci_status):
+        return _without_cancelled_finding(context, ci, head, runs)
     verdict = inherited_failure(context, head, runs, seams)
     if verdict is None:
         return ci

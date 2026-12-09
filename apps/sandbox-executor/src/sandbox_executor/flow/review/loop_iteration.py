@@ -344,6 +344,6 @@ def _run_iteration_loop(rt: _LoopRuntime, state: loop_state._ReviewLoopState) ->
                 rt.context.review_scope_paths = []
             rt.context.log(exit_decision.log_message)
             break
-        if not _run_resolver_step(rt, state, adjudication, ci_finding):
+        if not _run_resolver_step(rt, state, adjudication, ci_finding, approval_fingerprint_of):
             break
     return None

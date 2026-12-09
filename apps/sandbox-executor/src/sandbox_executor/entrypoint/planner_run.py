@@ -313,8 +313,11 @@ def commit_plan_and_ledger(
     try:
         format_plan_markdown(ctx.plan_md_rel, ctx.repo_dir)
     except PlanFormatError as e:
-        restore_files(ledger_before, plans_ledger_files(plans_ledger_path))
-        _fail_plan_attempt(ctx.repo_dir, ctx.plan_md_rel, str(e))
+        if not e.environment:
+            restore_files(ledger_before, plans_ledger_files(plans_ledger_path))
+            _fail_plan_attempt(ctx.repo_dir, ctx.plan_md_rel, str(e))
+        warning = f"Warning: {redact_agent_secrets(str(e))}; plan kept as written for the flow markdown repair."
+        print(warning, file=sys.stderr)
     plan_entry.update(_plan_decision_fields(plan_entry, ctx.plan_md_path, intent_data))
     # why: the row is written after the re-plan notice left the call chain, so the feedback is read as main reads it
     replan_feedback, _merge_notice = split_replan_feedback(read_replan_feedback(os.environ))

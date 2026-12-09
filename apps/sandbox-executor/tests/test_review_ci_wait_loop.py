@@ -1,13 +1,14 @@
 from __future__ import annotations
 
 import shutil
+from typing import Any
 
 import pytest
 from sandbox_executor import review_target
 from sandbox_executor.budgets import ENV_STAGE_BUDGET_MINUTES
 from sandbox_executor.entrypoint.test_measurement import TestMeasurement
 from sandbox_executor.flow import run_review_loop
-from sandbox_executor.flow.github.ci_wait import CiWaitPolicy, settle_pending_ci
+from sandbox_executor.flow.github.ci_wait import CiWaitPolicy, settle_pending_ci, wait_for_pending_ci
 from sandbox_executor.flow.review import ensemble as ensemble_module
 from sandbox_executor.flow.review import local_tests, loop_finalize, loop_iteration, loop_runtime
 from sandbox_executor.flow.review import loop as loop_module
@@ -70,10 +71,10 @@ def test_exhausted_wait_reports_pending_never_failed_nor_all_passed(tmp_path, mo
     assert res["ci_wait"] == {
         "state": "pending",
         "budget_seconds": 100.0,
-        "waited_seconds": 100.0,
+        "waited_seconds": 200.0,
         "pending_checks": ["macos-tests"],
     }
-    assert sum(fake.sleeps) == 100.0
+    assert sum(fake.sleeps) == 200.0
 
 
 def test_budget_already_spent_is_not_waited_out_again():
@@ -538,3 +539,111 @@ def test_settle_pending_ci_caps_polls_at_15s_and_exits_early_on_failure():
     assert waited_early is not None and waited_early.exhausted is False
     assert fake_early.sleeps == []
     assert probe_early.call_count == 0
+
+
+def _status(*states: str) -> dict[str, Any]:
+    checks = [
+        {"name": f"shard-{index}", "bucket": "pass" if state == "SUCCESS" else "pending", "state": state}
+        for index, state in enumerate(states, start=1)
+    ]
+    pending = sum(1 for check in checks if check["bucket"] == "pending")
+    return {
+        "source": "github_cli",
+        "pending": pending,
+        "failed": 0,
+        "passed": len(checks) - pending,
+        "all_passed": pending == 0,
+        "total": len(checks),
+        "checks": checks,
+    }
+
+
+class _ShardTimeline:
+    def __init__(self, fake: FakeTime, queued_until: float, running_until: float) -> None:
+        self._fake = fake
+        self._queued_until = queued_until
+        self._running_until = running_until
+
+    def __call__(self) -> dict[str, Any]:
+        if self._fake.now < self._queued_until:
+            return _status("QUEUED")
+        if self._fake.now < self._running_until:
+            return _status("IN_PROGRESS")
+        return _status("SUCCESS")
+
+
+def _queue_policy(fake: FakeTime, budget: float, allowance: float = 0.0) -> CiWaitPolicy:
+    return CiWaitPolicy(
+        budget, poll_interval=15.0, clock=fake.clock, sleep=fake.sleep, queued_allowance_seconds=allowance
+    )
+
+
+def test_queued_then_running_check_settles_inside_budget_plus_queue_credit():
+    fake = FakeTime()
+    context = RecordingContext()
+    probe = _ShardTimeline(fake, queued_until=300.0, running_until=600.0)
+    status, result = wait_for_pending_ci(context, probe, probe(), _queue_policy(fake, 400.0, 400.0))
+
+    assert status["all_passed"] is True
+    assert result.exhausted is False
+    assert result.waited_seconds == 600.0
+    assert any("credited 300s" in line and "(allowance 400s)" in line for line in context.lines)
+
+
+def test_running_check_exhausts_the_budget_without_queue_credit():
+    fake = FakeTime()
+    context = RecordingContext()
+    _, result = wait_for_pending_ci(
+        context, lambda: _status("IN_PROGRESS"), _status("IN_PROGRESS"), _queue_policy(fake, 300.0, 300.0)
+    )
+
+    assert result.exhausted is True
+    assert result.waited_seconds == 300.0
+    assert not any("credited" in line for line in context.lines)
+
+
+def test_queued_check_beside_a_running_check_earns_no_queue_credit():
+    fake = FakeTime()
+    context = RecordingContext()
+    mixed = _status("QUEUED", "IN_PROGRESS")
+    _, result = wait_for_pending_ci(context, lambda: dict(mixed), dict(mixed), _queue_policy(fake, 300.0, 300.0))
+
+    assert result.exhausted is True
+    assert result.waited_seconds == 300.0
+    assert not any("credited" in line for line in context.lines)
+
+
+def test_queue_credit_is_capped_by_the_allowance():
+    fake = FakeTime()
+    context = RecordingContext()
+    _, result = wait_for_pending_ci(
+        context, lambda: _status("QUEUED"), _status("QUEUED"), _queue_policy(fake, 300.0, 120.0)
+    )
+
+    assert result.exhausted is True
+    assert result.waited_seconds == 420.0
+    assert any("credited 120s" in line for line in context.lines)
+
+
+def test_default_policy_charges_queue_time_and_logs_todays_lines():
+    fake = FakeTime()
+    context = RecordingContext()
+    _, result = wait_for_pending_ci(context, lambda: _status("QUEUED"), _status("QUEUED"), _queue_policy(fake, 300.0))
+
+    assert result.exhausted is True
+    assert result.waited_seconds == 300.0
+    assert context.lines == [
+        "[Review Loop] Tracking 1 GitHub CI check(s): 1 pending (budget 300s).",
+        "[Review Loop] CI wait budget of 300s spent: 1 check(s) still pending (shard-1).",
+    ]
+
+
+def test_settle_pending_ci_grants_a_queue_allowance_equal_to_the_budget():
+    fake = FakeTime()
+    context = RecordingContext()
+    policy = CiWaitPolicy(300.0, clock=fake.clock, sleep=fake.sleep)
+    _, result = settle_pending_ci(context, lambda: _status("QUEUED"), _status("QUEUED"), policy, spent=False)
+
+    assert result is not None and result.exhausted is True
+    assert result.waited_seconds == 600.0
+    assert any("credited 300s" in line and "(allowance 300s)" in line for line in context.lines)

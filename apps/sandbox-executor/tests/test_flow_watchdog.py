@@ -11,6 +11,7 @@ import sys
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 import pytest
 from sandbox_executor.cli import build_parser
@@ -378,18 +379,51 @@ def test_outside_git_repository_exits_two(spawner, tmp_path, capsys):
     assert "is not inside a git repository" in capsys.readouterr().err
 
 
-def test_spawn_detached_runs_child_in_worktree_and_appends_log(worktree, tmp_path):
+def _keep_spawned_children(
+    monkeypatch: pytest.MonkeyPatch, *, exit_before_return: bool
+) -> list[subprocess.Popen[bytes]]:
+    kept: list[subprocess.Popen[bytes]] = []
+
+    class KeptPopen(subprocess.Popen[bytes]):
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            super().__init__(*args, **kwargs)
+            kept.append(self)
+            if exit_before_return:
+                self.wait(timeout=30)
+
+    # why: a dropped Popen reaps its already-exited child in __del__, so a bare os.waitpid(pid) can find no child
+    monkeypatch.setattr(subprocess, "Popen", KeptPopen)
+    return kept
+
+
+def test_spawn_detached_runs_child_in_worktree_and_appends_log(worktree, tmp_path, monkeypatch):
     log_path = tmp_path / "flow-watchdog-sample.log"
     log_path.write_text("earlier line\n", encoding="utf-8")
+    kept = _keep_spawned_children(monkeypatch, exit_before_return=False)
 
     pid = spawn_detached([sys.executable, "-c", "import os; print(os.getcwd())"], str(worktree), str(log_path))
-    _, status = os.waitpid(pid, 0)
+    (child,) = kept
 
-    assert os.waitstatus_to_exitcode(status) == 0
+    assert child.pid == pid
+    assert child.wait(timeout=30) == 0
     lines = log_path.read_text(encoding="utf-8").splitlines()
     assert lines[0] == "earlier line"
     assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ flow-watchdog resume: .+", lines[1])
     assert os.path.realpath(lines[2]) == os.path.realpath(worktree)
+
+
+def test_spawn_detached_child_that_exits_before_return_is_already_reaped(worktree, tmp_path, monkeypatch):
+    log_path = tmp_path / "flow-watchdog-sample.log"
+    kept = _keep_spawned_children(monkeypatch, exit_before_return=True)
+
+    pid = spawn_detached([sys.executable, "-c", "pass"], str(worktree), str(log_path))
+    (child,) = kept
+
+    assert child.pid == pid
+    assert child.returncode == 0
+    with pytest.raises(ChildProcessError):
+        os.waitpid(pid, os.WNOHANG)
+    assert "flow-watchdog resume:" in log_path.read_text(encoding="utf-8")
 
 
 def test_printed_timestamp_is_utc_iso(common_dir, spawner):

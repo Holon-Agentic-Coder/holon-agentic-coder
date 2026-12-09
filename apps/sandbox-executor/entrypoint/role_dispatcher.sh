@@ -2,6 +2,8 @@
 set -euo pipefail
 
 export DOCKER_CLI_HINTS="false"
+# why: stdout is a pipe to the host, so Python would block-buffer role output until the container exits.
+export PYTHONUNBUFFERED=1
 
 # Extract key from ephemeral secret bundle if present
 SECRET_BUNDLE="${HOLON_SECRET_BUNDLE_PATH:-/run/secrets/holon_auth.json}"

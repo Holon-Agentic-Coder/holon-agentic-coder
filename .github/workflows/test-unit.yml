@@ -6,6 +6,8 @@ on:
       - main
   pull_request:
     types: [opened, synchronize, reopened, labeled, unlabeled]
+  merge_group:
+    types: [checks_requested]
   workflow_dispatch:
   # One full run a day, whatever the gate decided on the pushes to main; see "Pushes to main" in README.md.
   schedule:

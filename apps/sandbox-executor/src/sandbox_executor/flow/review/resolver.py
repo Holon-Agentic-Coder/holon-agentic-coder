@@ -37,6 +37,7 @@ from sandbox_executor.flow.review.resolver_normalize import (
     _normalize_resolver_result,
 )
 from sandbox_executor.flow.review.resolver_step_down import _adopt_container_step_downs
+from sandbox_executor.flow.review.resolver_timing import _log_resolver_pass_timing
 from sandbox_executor.flow.review.sync_points import finalize_resolver_turn
 from sandbox_executor.git import run_git
 from sandbox_executor.ledger import generate_action_id
@@ -191,13 +192,16 @@ def _dispatch_review_resolver(
         with open(result_file, "w", encoding="utf-8") as f:
             json.dump(input_payload, f, indent=2)
 
+        started = time.monotonic()
         exit_code = _dispatch_role(context, "review-loop", container_args, result_file=result_file)
+        dispatched = time.monotonic()
         data = _read_json_result_file(result_file)
         _adopt_container_step_downs(context, data)
 
         # why: fail closed: a non-zero exit, or a file still holding the input payload, is a failed pass.
         parsed = read_container_resolver_result(data, exit_code, target.head_sha)
         pushed, push_error = _push_resolver_head(context, target, parsed.head_sha, parsed.error, hook)
+        _log_resolver_pass_timing(context, iteration, started, dispatched)
         err = parsed.error or push_error
         # why: a failed pass carries no dispositions, so its findings stay open and no adjudication row is written.
         dispositions = () if err else deserialize_finding_dispositions(parsed.raw_dispositions, findings, lookup)

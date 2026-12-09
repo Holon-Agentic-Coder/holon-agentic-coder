@@ -29,13 +29,22 @@ def _is_documentation(path: str) -> bool:
     return not _is_read_by_tests(pure)
 
 
-def _changed_paths(repo_dir: str, run_cmd: _RunCmd, pathspec: list[str]) -> list[str] | None:
+_UNTRACKED_STATUS = "??"
+
+
+def _status_entries(repo_dir: str, run_cmd: _RunCmd, pathspec: list[str]) -> list[str] | None:
     status = ["git", "status", "--porcelain", "-z", "--untracked-files=all", "--no-renames", *pathspec]
     proc = run_cmd(status, cwd=repo_dir, check=False)
     if proc.returncode != 0:
         return None
-    entries = (proc.stdout or "").split("\0")
-    return [entry[_PORCELAIN_STATUS_WIDTH:] for entry in entries if entry]
+    return [entry for entry in (proc.stdout or "").split("\0") if entry]
+
+
+def _changed_paths(repo_dir: str, run_cmd: _RunCmd, pathspec: list[str]) -> list[str] | None:
+    entries = _status_entries(repo_dir, run_cmd, pathspec)
+    if entries is None:
+        return None
+    return [entry[_PORCELAIN_STATUS_WIDTH:] for entry in entries]
 
 
 def _documentation_only_change(repo_dir: str, run_cmd: _RunCmd, pathspec: list[str]) -> list[str]:
@@ -47,3 +56,17 @@ def _documentation_only_change(repo_dir: str, run_cmd: _RunCmd, pathspec: list[s
 
 def _repo_wide_scan_tests(repo_dir: str) -> list[str]:
     return [test for test in _REPO_WIDE_SCAN_TESTS if (Path(repo_dir) / test).is_file()]
+
+
+# why: the repo-wide scans list files with git ls-files, so a new untracked file is invisible to them until registered
+def _register_untracked(repo_dir: str, run_cmd: _RunCmd, pathspec: list[str]) -> str | None:
+    entries = _status_entries(repo_dir, run_cmd, pathspec)
+    if entries is None:
+        return "git status failed while registering untracked files"
+    untracked = [entry[_PORCELAIN_STATUS_WIDTH:] for entry in entries if entry.startswith(_UNTRACKED_STATUS)]
+    if not untracked:
+        return None
+    proc = run_cmd(["git", "add", "--intent-to-add", "--", *untracked], cwd=repo_dir, check=False)
+    if proc.returncode != 0:
+        return (proc.stderr or proc.stdout or "git add --intent-to-add failed").strip()
+    return None

@@ -24,7 +24,11 @@ from sandbox_executor.entrypoint.rejected_attempt import (
     previous_failure_section,
     read_saved_patch,
 )
-from sandbox_executor.entrypoint.resolver_doc_only import _documentation_only_change, _repo_wide_scan_tests
+from sandbox_executor.entrypoint.resolver_doc_only import (
+    _documentation_only_change,
+    _register_untracked,
+    _repo_wide_scan_tests,
+)
 from sandbox_executor.entrypoint.resolver_test_failure import resolver_test_verdict
 from sandbox_executor.entrypoint.review_failure_detail import clear_full_output, with_short_summary
 from sandbox_executor.entrypoint.review_loop_args import build_parser
@@ -312,6 +316,10 @@ def _verify_tests(repo_dir: str, iteration: int | None) -> tuple[bool, bool, str
         scans = _repo_wide_scan_tests(repo_dir)
         if not scans:
             return True, True, None
+        register_error = _register_untracked(repo_dir, run_cmd, _RESOLVER_PATHSPEC)
+        if register_error:
+            detail = _bounded_error_context(register_error)
+            return True, False, f"Resolver pre-push could not register new files: {detail}"
         scan_res = run_cmd(["uv", "run", "pytest", "-q", *scans], cwd=repo_dir, env=test_env, check=False)
         if scan_res.returncode != 0:
             return True, False, verification_error("test", scan_res, _bounded_error_context)

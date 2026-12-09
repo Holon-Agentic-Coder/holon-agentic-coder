@@ -223,6 +223,28 @@ def test_documentation_only_change_still_runs_the_repo_wide_scans(repo: Path, mo
     assert not _suite_ran(calls)
 
 
+def test_new_untracked_markdown_is_visible_to_the_repo_wide_scans(repo: Path, monkeypatch) -> None:
+    for scan in resolver_doc_only._REPO_WIDE_SCAN_TESTS:
+        _write(repo, scan, "def test_scan():\n    pass\n")
+    _git(repo, "add", "--", *resolver_doc_only._REPO_WIDE_SCAN_TESTS)
+    _git(repo, "commit", "-qm", "scans")
+    _write(repo, "guides/new.md", "FORBIDDEN\n")
+    real = review_loop.run_cmd
+
+    # why: mirrors the hygiene scan, which reads only the files git ls-files lists
+    def fake(args, cwd=None, env=None, check=True):
+        if args[:2] == ["uv", "run"]:
+            tracked = _git(repo, "ls-files").split()
+            bad = any("FORBIDDEN" in (repo / name).read_text() for name in tracked if name.endswith(".md"))
+            return subprocess.CompletedProcess(args, 1 if bad and args[-1] != "lint" else 0, stdout="", stderr="")
+        return real(args, cwd=cwd, env=env, check=check)
+
+    monkeypatch.setattr(review_loop, "run_cmd", fake)
+    _, tests_ok, error = review_loop._verify_before_push(str(repo))
+    assert not tests_ok and error is not None and error.startswith("Resolver pre-push test failed (exit code 1)")
+    assert "guides/new.md" in _git(repo, "ls-files")
+
+
 def test_repo_wide_scans_include_the_hygiene_test() -> None:
     scans = resolver_doc_only._repo_wide_scan_tests(str(Path(__file__).resolve().parents[3]))
     assert scans == ["apps/sandbox-executor/tests/test_repository_hygiene.py"]

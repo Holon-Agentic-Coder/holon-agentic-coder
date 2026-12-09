@@ -12,6 +12,7 @@ from sandbox_executor.flow.github.adapter import (
     pr_mark_draft,
     pr_post_comment,
 )
+from sandbox_executor.flow.github.ci_reverify import UNVERIFIED
 from sandbox_executor.flow.github.pr_hold_clear import clear_held_pr
 from sandbox_executor.flow.review.proxy_env import review_proxy_env
 from sandbox_executor.flow.review_restart import approval_stands
@@ -25,6 +26,8 @@ _PIPELINE_STAGE_ORDER = (
     FlowStage.CALIBRATE,
 )
 _MAX_COMMENT_CHARS = 4000
+_HALTED_BEFORE_APPROVAL = "halted before approval"
+_ENDED_BEFORE_FINAL_HEAD_CI = "ended before CI passed on the final head"
 
 
 @dataclass(frozen=True)
@@ -79,10 +82,29 @@ def _halt_cause(context: FlowContext) -> tuple[str, str]:
     return "flow-halted", "Flow halted before approval."
 
 
-def _render_on_hold_comment(cause_key: str, description: str) -> str:
+def _unverified_final_head_report(context: FlowContext) -> str | None:
+    calibrate = context.stage_results.get(FlowStage.CALIBRATE.value)
+    if calibrate is None or not isinstance(calibrate.payload, dict):
+        return None
+    verdict = calibrate.payload.get("ci_verdict")
+    if not isinstance(verdict, dict) or verdict.get("verdict") != UNVERIFIED:
+        return None
+    return str(verdict.get("report") or "CI on the final head is not verified.")
+
+
+def _hold_cause(context: FlowContext) -> tuple[str, str, str] | None:
+    if not is_flow_approved(context):
+        return (*_halt_cause(context), _HALTED_BEFORE_APPROVAL)
+    report = _unverified_final_head_report(context)
+    if report is None:
+        return None
+    return "final-head-ci-unverified", report, _ENDED_BEFORE_FINAL_HEAD_CI
+
+
+def _render_on_hold_comment(cause_key: str, description: str, reason: str = _HALTED_BEFORE_APPROVAL) -> str:
     body = (
         "**On Hold (Holon Flow Halted)**\n\n"
-        "This PR was reverted to draft because `holon flow` halted before approval.\n\n"
+        f"This PR was reverted to draft because `holon flow` {reason}.\n\n"
         f"- **Cause:** {redact_agent_secrets(description)}"
     )
     if len(body) > _MAX_COMMENT_CHARS:
@@ -207,12 +229,13 @@ def hold_halted_pr(context: FlowContext, *, github: GitHubAdapter | None = None)
         return {"ok": True, "skipped": True, "reason": "no_pr_target"}
     try:
         adapter = github or GitHubAdapter(context.target_worktree, review_proxy_env(context))
-        if is_flow_approved(context):
+        hold_cause = _hold_cause(context)
+        if hold_cause is None:
             return clear_held_pr(adapter, target, context.log)
-        cause_key, description = _halt_cause(context)
+        cause_key, description, reason = hold_cause
         request = _PrHoldRequest(
             target=target,
-            comment_body=_render_on_hold_comment(cause_key, description),
+            comment_body=_render_on_hold_comment(cause_key, description, reason),
             marker=on_hold_marker(cause_key),
         )
         return _ensure_draft_and_comment(adapter, request, context.log)

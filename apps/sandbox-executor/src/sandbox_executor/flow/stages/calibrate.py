@@ -106,7 +106,7 @@ def run_calibrate_stage(context: FlowContext) -> StageResult:
         refused = _stage5_conflict_gate(context)
         if refused is not None:
             return refused
-        stopped, merged_head_ci = stage5_merged_head_gate(context)
+        stopped, merged_head_ci = stage5_merged_head_gate(context, defer_ci_wait=True, starts_stage_run=True)
         return stopped or _calibrate_execution_branch(context, merged_head_ci)
     finally:
         if _merged_follow_up(context) is None:

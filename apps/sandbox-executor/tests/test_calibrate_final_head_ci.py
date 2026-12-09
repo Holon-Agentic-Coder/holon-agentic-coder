@@ -23,7 +23,11 @@ from sandbox_executor.flow.review.approval_gates import DiffGate, record_diff_ga
 from sandbox_executor.flow.review.consensus_withdrawal import WithdrawalSeams
 from sandbox_executor.flow.review.main_baseline_guard import BaselineSeams, baseline_sync_refusal
 from sandbox_executor.flow.review.merged_head_gate import MergedHeadSeams
-from sandbox_executor.flow.review_restart import _settle_deferred_head, stage5_merged_head_gate
+from sandbox_executor.flow.review_restart import (
+    _settle_deferred_head,
+    calibrate_with_review_restart,
+    stage5_merged_head_gate,
+)
 from sandbox_executor.flow.stages.calibrate import run_calibrate_stage
 
 from tests.calibrate_scenarios import approved_at_execution_head
@@ -388,32 +392,46 @@ def test_an_unmerged_green_head_calibrates_as_before_without_an_extra_probe(
     assert ci.probed == []
     assert result.payload["merged_head_ci"]["state"] == "stage4"
     assert any(f"Stage 5 relies on Stage 4 CI for head {APPROVED}" in line for line in ctx.logs)
+    assert ci.events == ["publish"]
+    assert "deferred_merged_head" not in ctx.review_state
 
 
-def test_a_red_merged_head_pushes_no_calibration_and_asks_for_a_review_restart(
+def test_a_red_final_head_after_the_calibration_push_asks_for_a_review_restart(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     ctx, result, ci = _run_gated_stage(tmp_path, MERGED, "failure", monkeypatch)
-    assert ci.publish_calls == []
-    assert ci.probed == [MERGED]
+    assert ci.events == ["publish", f"probe:{FINAL}"]
+    assert MERGED not in ci.probed
     assert result.status == StageStatus.SKIPPED
     assert result.payload["review_restart"] is True
-    assert result.payload["merged_head_ci"]["head_sha"] == MERGED
-    assert result.payload["consensus_withdrawal"]["merged_head"] == MERGED
+    assert result.payload["merged_head_ci"]["head_sha"] == FINAL
+    assert result.payload["consensus_withdrawal"]["merged_head"] == FINAL
+    assert result.payload["calibration_pushed"] is True
+    assert len(ci.comments) == 1
+    assert "This head carries the pushed calibration commits." in ci.comments[0]
+    assert "No calibration commit was pushed for this head." not in ci.comments[0]
     assert ctx.review_iterations_done == 0
+
+    approved_again = StageResult(stage=FlowStage.REVIEW, status=StageStatus.APPROVED)
+    capped = calibrate_with_review_restart(
+        ctx, lambda stage: result if stage == FlowStage.CALIBRATE else approved_again, lambda _stage, _result: None
+    )
+    assert capped.status == StageStatus.FAILED
+    assert str(capped.error).endswith("the calibration commits are already pushed.")
 
 
 def test_a_green_merged_head_is_calibrated_and_the_record_names_its_runs(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     ctx, result, ci = _run_gated_stage(tmp_path, MERGED, "success", monkeypatch)
-    assert len(ci.publish_calls) == 1
-    assert ci.probed == [MERGED]
+    assert ci.events == ["publish", f"probe:{FINAL}"]
     assert result.status == StageStatus.SUCCESS
     record = result.payload["merged_head_ci"]
-    assert (record["state"], record["head_sha"]) == ("passed", MERGED)
+    assert (record["state"], record["head_sha"]) == ("passed", FINAL)
     assert record["runs"] == [{"run_id": "9", "check_run_id": 1, "name": "unit", "conclusion": "success"}]
-    assert any(MERGED in line and "unit (run 9, check run 1): success" in line for line in ctx.logs)
+    assert any(FINAL in line and "unit (run 9, check run 1): success" in line for line in ctx.logs)
+    waits_once = f"Stage 5 waits once for CI on final head {FINAL} (deferred merged head {MERGED})."
+    assert any(waits_once in line for line in ctx.logs)
 
 
 # --- an approval carried over a target merge is not a bookkeeping move ------------------------------------------------
@@ -583,14 +601,25 @@ def test_an_inherited_red_merged_head_stops_calibration_and_keeps_the_consensus(
     seams = _target_baseline("failure", pr_paths=("pkg/own_change.py",))
     monkeypatch.setattr("sandbox_executor.flow.review.merged_head_routing.diff_gate_holds", lambda *_a, **_kw: True)
     monkeypatch.setattr("sandbox_executor.flow.review.merged_head_routing.BaselineSeams", lambda *_a, **_kw: seams)
-    ctx, result, ci = _run_gated_stage(tmp_path, MERGED, "failure", monkeypatch)
-    assert result.status == StageStatus.FAILED and ci.probed == [MERGED]
-    assert ci.publish_calls == []
+    ctx, result, ci = _run_gated_stage(tmp_path / "stage", MERGED, "failure", monkeypatch)
+    assert result.status == StageStatus.FAILED
+    assert ci.events == ["publish", f"probe:{FINAL}"]
     assert result.payload["merged_head_ci"]["blocked_on"] == "main-baseline-failing"
     assert result.payload["merged_head_ci"]["main_baseline"]["failing_paths"] == ["docs/clean.md"]
     assert "review_restart" not in result.payload and "consensus_withdrawal" not in result.payload
-    assert "main-baseline-failing" in result.error and "nothing was calibrated or pushed" in result.error
+    assert result.payload["calibration_pushed"] is True
+    assert "main-baseline-failing" in result.error and "the calibration commits are already pushed" in result.error
+    assert "nothing was calibrated or pushed" not in result.error
     assert ctx.stage_results["review"].payload["consensus"]["approved"] is True
+
+    settle_ctx, settle_ci = _approved_ctx(tmp_path / "settle"), ScriptedMergedHead(MERGED, "failure")
+    gate_stopped, _ = stage5_merged_head_gate(settle_ctx, settle_ci.seams(), defer_ci_wait=True)
+    assert gate_stopped is None and settle_ci.probed == []
+    settle_ci.head = FINAL
+    settled, _ = _settle_deferred_head(settle_ctx, settle_ci.seams(), pushed=True)
+    assert settled is not None and settle_ci.probed == [FINAL]
+    assert (settled.status, settled.error) == (result.status, result.error)
+    assert settled.payload["merged_head_ci"] == result.payload["merged_head_ci"]
 
 
 def _startup_failure_run(

@@ -498,17 +498,25 @@ def test_the_stage_says_no_commit_was_pushed_when_the_execution_branch_was_not_p
     assert final_head_checks == []
 
 
-@pytest.mark.parametrize(("first_head", "probed", "state"), [(APPROVED, [], "stage4"), (MERGED, [MERGED], "passed")])
+@pytest.mark.parametrize(
+    ("first_head", "probed", "state_head_and_carry_over"),
+    [(APPROVED, [], ("stage4", APPROVED, None)), (MERGED, [FINAL], ("passed", FINAL, CARRY_OVER))],
+)
 def test_the_stage_without_a_deferred_wait_keeps_the_record_of_the_first_gate(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, first_head: str, probed: list[str], state: str
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    first_head: str,
+    probed: list[str],
+    state_head_and_carry_over: tuple,
 ) -> None:
     ctx, ci = _approved_ctx(tmp_path, monkeypatch), ScriptedCi("passed", head=first_head)
     result, final_head_checks = _run_stage(ctx, ci, monkeypatch, sync_merges=False)
     assert result.status == StageStatus.SUCCESS
     assert ci.probed == probed and ci.sleeps == []
     record = result.payload["merged_head_ci"]
-    assert (record["state"], record["head_sha"]) == (state, first_head)
+    assert (record["state"], record["head_sha"], record.get("approval_carry_over")) == state_head_and_carry_over
     assert final_head_checks == [BRANCH]
+    assert "deferred_merged_head" not in ctx.review_state
 
 
 def test_a_deferral_left_by_a_failed_calibration_is_not_settled_after_a_new_approval(

@@ -22,6 +22,10 @@ REAP_GRACE_SECONDS = 5.0
 CONTAINER_STOP_SECONDS = 10
 DOCKER_TIMEOUT_SECONDS = 60
 _POLL_SECONDS = 0.05
+_DETACHED_REMOVAL_WAIT_SECONDS = 300.0
+_REMOVAL_POLL_SECONDS = 2.0
+_REMOVAL_IN_PROGRESS = "is already in progress"
+_CONTAINER_GONE = "No such"
 _HANDLED_SIGNALS = (signal.SIGTERM, signal.SIGINT)
 
 DockerRunner = Callable[[list[str]], "subprocess.CompletedProcess[str] | None"]
@@ -46,6 +50,8 @@ class ReapSeams:
     killpg: Callable[[int, int], None] = os.killpg
     process_table: Callable[[], turns.ProcessTable | None] = turns.process_table
     grace_seconds: float = REAP_GRACE_SECONDS
+    removal_wait_seconds: float = _DETACHED_REMOVAL_WAIT_SECONDS
+    sleep: Callable[[float], None] = time.sleep
 
 
 _previous_handlers: dict[int, Any] = {}
@@ -58,7 +64,36 @@ def _remove_detached_container(name: str, seams: ReapSeams) -> None:
         run_tracking.forget_pending_removal([name])
         logger.info("Removed detached container %s out-of-band.", name)
         return
-    logger.warning("Out-of-band removal failed for container %s; leaving queued for reaper sweep.", name)
+    # why: with docker run --rm the daemon removes the exited container itself, and docker rm -f refuses meanwhile.
+    if result is not None and _REMOVAL_IN_PROGRESS in (result.stderr or ""):
+        waited_seconds = _wait_for_daemon_removal(name, seams)
+        if waited_seconds is not None:
+            run_tracking.forget_pending_removal([name])
+            logger.info("Docker daemon finished removing detached container %s after %gs.", name, waited_seconds)
+            return
+    logger.warning(
+        "Out-of-band removal failed for container %s (%s); leaving queued for reaper sweep.",
+        name,
+        _removal_failure_detail(result),
+    )
+
+
+def _wait_for_daemon_removal(name: str, seams: ReapSeams) -> float | None:
+    polls = int(seams.removal_wait_seconds // _REMOVAL_POLL_SECONDS)
+    for poll in range(1, polls + 1):
+        seams.sleep(_REMOVAL_POLL_SECONDS)
+        inspected = seams.docker(["inspect", "--format", "{{.State.Status}}", name])
+        if inspected is None:
+            return None
+        if inspected.returncode != 0 and _CONTAINER_GONE in (inspected.stderr or ""):
+            return poll * _REMOVAL_POLL_SECONDS
+    return None
+
+
+def _removal_failure_detail(result: subprocess.CompletedProcess[str] | None) -> str:
+    if result is None:
+        return "docker rm exit=none, stderr=docker unavailable"
+    return f"docker rm exit={result.returncode}, stderr={' '.join((result.stderr or '').split())}"
 
 
 def _schedule_container_removal(name: str, seams: ReapSeams | None = None) -> None:

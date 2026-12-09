@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import dataclasses
 import functools
+from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
 
@@ -64,7 +65,11 @@ def _collect_resolver_findings(
 
 
 def _run_resolver_step(
-    rt: _LoopRuntime, state: _ReviewLoopState, adjudication: review_adjudication.Adjudication, ci_finding: bool
+    rt: _LoopRuntime,
+    state: _ReviewLoopState,
+    adjudication: review_adjudication.Adjudication,
+    ci_finding: bool,
+    fingerprint_of: Callable[[str, str | None, str | None], str | None],
 ) -> bool:
     to_resolve = _collect_resolver_findings(rt, state, adjudication, ci_finding)
     if not rt.resolver_enabled or not to_resolve or state.is_dirty or not state.resolved_target or state.blocked_on:
@@ -74,7 +79,10 @@ def _run_resolver_step(
             f"{state.ensemble_verdict} (no resolver pass applicable{suffix}"
         )
         return False
-    if loop_state._advance_convergence_streak(state, to_resolve):
+    change_key = ""
+    if not rt.effective_dry_run and state.reviewed_head_sha:
+        change_key = fingerprint_of(rt.repo_dir, state.reviewed_head_sha, state.effective_base_branch) or ""
+    if loop_state._advance_convergence_streak(state, to_resolve, change_key):
         introduced_by = functools.partial(_lookup_introducing_action_id, action_ids=state.finding_action_ids)
         nc_dispositions = rejected_as(to_resolve, "no-convergence", introduced_by)
         state.suppressed_ledger_records += rt.recorder.record(state.iteration, nc_dispositions)

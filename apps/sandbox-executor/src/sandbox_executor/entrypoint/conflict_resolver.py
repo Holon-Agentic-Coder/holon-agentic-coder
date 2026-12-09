@@ -128,7 +128,7 @@ def run_agent_turn(repo_dir: str, runner_name: str, model: str, prompt: str) -> 
         cmd = runner.compose_cmd(model, prompt)
     else:
         return Verdict(AGENT_FAILED, reason=f"runner '{runner_name}' cannot build an agent command")
-    outcome = run_turn(cmd, cwd=repo_dir, turn_budgets=load_budgets(os.environ).turn)
+    outcome = run_turn(cmd, cwd=repo_dir, turn_budgets=load_budgets(os.environ).turn, watch_tree=repo_dir)
     output = f"{getattr(outcome, 'stdout', '') or ''}\n{getattr(outcome, 'stderr', '') or ''}"
     breach = getattr(outcome, "breach", None)
     code = getattr(outcome, "returncode", getattr(outcome, "exit_code", 0))

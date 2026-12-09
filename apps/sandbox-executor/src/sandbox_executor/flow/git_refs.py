@@ -225,16 +225,26 @@ def _read_ledger_rows(repo_dir: str, ref: str, ledger_name: str) -> list[dict[st
     return read_merged_rows_at_ref(repo_dir, ref, ledger_name, git=run_git)
 
 
-def _append_superseding_execution_row(context: FlowContext, exec_branch: str, row: dict[str, Any]) -> str | None:
+def _append_superseding_execution_row(
+    context: FlowContext, exec_branch: str, row: dict[str, Any], base_ref: str | None = None
+) -> str | None:
     message = f"execute: record {row.get('status') or 'superseding'} row for {row.get('execution_id')}"
-    return _append_ledger_row(context, exec_branch, "executions.jsonl", row, message)
+    if base_ref is None:
+        return _append_ledger_row(context, exec_branch, "executions.jsonl", row, message)
+    return _append_ledger_row_at(context, (exec_branch, base_ref), "executions.jsonl", row, message)
 
 
 def _append_ledger_row(context: FlowContext, branch: str, ledger: str, row: dict[str, Any], msg: str) -> str | None:
-    repo_dir = context.target_worktree
+    return _append_ledger_row_at(context, (branch, f"{ORIGIN_REF_PREFIX}{branch}"), ledger, row, msg)
+
+
+def _append_ledger_row_at(
+    context: FlowContext, target: tuple[str, str], ledger: str, row: dict[str, Any], msg: str
+) -> str | None:
+    (branch, base_ref), repo_dir = target, context.target_worktree
     ledger_rel = f"{LEDGER_DIR_PREFIX}{ledger}"
     try:
-        with _ledger_worktree(repo_dir, f"{ORIGIN_REF_PREFIX}{branch}", run_git) as worktree:
+        with _ledger_worktree(repo_dir, base_ref, run_git) as worktree:
             ledger_path = os.path.join(worktree, ledger_rel)
             os.makedirs(os.path.dirname(ledger_path), exist_ok=True)
             with atomic_ledger_append(ledger_path) as handle:

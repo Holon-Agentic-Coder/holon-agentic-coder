@@ -1,0 +1,21 @@
+{
+  "kb_id": "KB-failure-6242d224",
+  "kb_type": "failure_mode",
+  "version": "1.0",
+  "created_ts": "1970-01-01T00:00:00+00:00",
+  "updated_ts": "1970-01-01T00:00:00+00:00",
+  "created_by": "holon-promotion-engine",
+  "status": "active",
+  "evidence": {},
+  "tags": [
+    "code",
+    "veto"
+  ],
+  "human_approved": false,
+  "payload": {
+    "name": "Failure mode in I-1796827958-hac-resolver-pass-timing/P-1796828058-CLA-CO5.5/E-1796828271-CLA-CO5.5/_",
+    "description": "Reproduced failure across executions with identical context. Execution counts live in the action index and ledgers.",
+    "action": "ci_failure_routing for I-1796827958-hac-resolver-pass-timing/P-1796828058-CLA-CO5.5/E-1796828271-CLA-CO5.5/_: noise_cancelled on ca7fddf186b509ca3f9f5316b41000bf5b489ebf -> rerun",
+    "symptoms": []
+  }
+}

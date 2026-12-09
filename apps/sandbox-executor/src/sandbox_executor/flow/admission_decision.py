@@ -185,12 +185,15 @@ def decide_admission(
     run_gh: GhRunner | None,
     run_git: GitRunner | None,
     process_commands: ProcessCommands | None = None,
+    *,
+    own: TouchSet | None = None,
 ) -> AdmissionDecision:
     fetched = fetch_origin(context.target_worktree, run_git)
     if fetched is not None:
         return refusal(context, reason=f"the remote could not be fetched: {fetched.reason}")
     plan_branch = str(context.plan_branch or "")
-    own = read_plan_touch_set(context.target_worktree, plan_branch) if plan_branch else None
+    if own is None and plan_branch:
+        own = read_plan_touch_set(context.target_worktree, plan_branch)
     if own is None:
         return refusal(context, reason=_no_touch_set_reason(plan_branch))
     own_branch = context.intent_branch or plan_branch

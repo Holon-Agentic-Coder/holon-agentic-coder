@@ -6,6 +6,7 @@ import shutil
 import subprocess
 from typing import Any
 
+from sandbox_executor.calibration_follow_up_ledger import FOLLOW_UP_SUFFIX
 from sandbox_executor.flow.github.adapter_runner import (
     GH_MISSING,
     GhResult,
@@ -47,7 +48,8 @@ def _build_pr_create_args(branch: str, base: str, title: str, body: str) -> list
     return [
         "pr",
         "create",
-        "--draft",
+        # why: only flow PRs wait for calibration; a calibration follow-up PR has no later step to mark it ready.
+        *([] if branch.endswith(FOLLOW_UP_SUFFIX) else ["--draft"]),
         *("--base", base, "--head", branch),
         *("--title", title or branch),
         *("--body", body or f"Automated PR for branch {branch}"),

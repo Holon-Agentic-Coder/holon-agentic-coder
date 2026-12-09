@@ -98,3 +98,13 @@ def test_a_failed_calibration_keeps_the_pr_in_draft() -> None:
     assert len(gh.calls) == 2
     assert gh.calls[0][:3] == ["gh", "pr", "view"]
     assert gh.calls[1][:3] == ["gh", "pr", "comment"]
+
+
+def test_a_calibration_follow_up_pr_is_created_ready_for_review() -> None:
+    gh = ScriptedGh((1, "", "no pull requests found"), (0, "https://github.com/o/r/pull/52\n", ""))
+
+    action, number, _result = _adapter(gh).open_or_update("feat/follow-up", "main", "Title", "Body")
+
+    assert (action, number) == ("create", 52)
+    assert gh.calls[1][:5] == ["gh", "pr", "create", "--base", "main"]
+    assert not any("--draft" in argv for argv in gh.calls)

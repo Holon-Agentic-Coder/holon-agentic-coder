@@ -16,6 +16,7 @@ from sandbox_executor.flow.review.records import _posting_failure_context, recor
 from sandbox_executor.ledger import generate_action_id
 from sandbox_executor.redaction import redact_agent_secrets
 from sandbox_executor.review_ensemble import ConsensusVerdict, ReviewerResult, ReviewerStatus
+from sandbox_executor.transient_infra import retry_transient_infra
 
 logger = logging.getLogger(__name__)
 
@@ -110,9 +111,27 @@ def _attempt_post(post_fn: Callable[..., dict[str, Any]], context: FlowContext, 
         return {"error": safe_error}
 
 
+def _is_posted(posting_res: dict[str, Any]) -> bool:
+    official_review = posting_res.get("official_review") or {}
+    return bool(posting_res.get("dual_posted") or official_review.get("success"))
+
+
+def _retryable_failure_detail(posting_res: dict[str, Any]) -> str:
+    # why: a posted result is never retried, whatever the output of a skipped or failed step says.
+    if _is_posted(posting_res):
+        return ""
+    # why: classify the unbounded text; the 2,000-character bound can cut a local timeout suffix off a long command.
+    parts = [str(value) for value in (posting_res.get("error"), posting_res.get("diagnostics")) if value]
+    for step in ("discussion_comment", "official_review"):
+        step_res = posting_res.get(step)
+        if isinstance(step_res, dict) and not step_res.get("success") and step_res.get("output"):
+            parts.append(f"{step}: {step_res['output']}")
+    return "; ".join(part.strip() for part in parts if part.strip())
+
+
 def _posting_action_record(request: PostRequest, posting_res: dict[str, Any]) -> tuple[dict[str, Any], bool]:
     target = request.review_target
-    posted = bool(posting_res.get("dual_posted") or (posting_res.get("official_review") or {}).get("success"))
+    posted = _is_posted(posting_res)
     record: dict[str, Any] = {
         "action_id": generate_action_id("ACT-POST"),
         "execution_id": f"REV-POST-{int(time.time())}",
@@ -137,7 +156,12 @@ def _posting_action_record(request: PostRequest, posting_res: dict[str, Any]) ->
 
 
 def post_review_consensus(
-    post_fn: Callable[..., dict[str, Any]], context: FlowContext, exec_file: str | Path, request: PostRequest
+    post_fn: Callable[..., dict[str, Any]],
+    context: FlowContext,
+    exec_file: str | Path,
+    request: PostRequest,
+    *,
+    sleep_fn: Callable[[float], None] = time.sleep,
 ) -> tuple[str | None, dict[str, Any]]:
     # why: a CONFLICTING or DIRTY head is never approved; the gate merges the target and the approval is re-earned.
     if request.consensus_data.get("approved"):
@@ -151,7 +175,12 @@ def post_review_consensus(
         if blocked:
             context.log(f"[Review Loop] Not posting the approved consensus: {blocked[0]}")
             return blocked
-    posting_res = _attempt_post(post_fn, context, request)
+    posting_res = retry_transient_infra(
+        functools.partial(_attempt_post, post_fn, context, request),
+        _retryable_failure_detail,
+        lambda line: context.log(f"[Review Loop] Posting the review consensus for '{request.review_target}': {line}"),
+        sleep_fn=sleep_fn,
+    )
     record, posted = _posting_action_record(request, posting_res)
     record_review_action(context, exec_file, record)
     if posted:

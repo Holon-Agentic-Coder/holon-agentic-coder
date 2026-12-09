@@ -1,8 +1,8 @@
 from __future__ import annotations
 
 import pytest
-
 from sandbox_executor.flow.execution_recovery import _adopt_completed_execution
+
 from tests.flow.test_execution_recovery import EXEC_ID, PLAN_PREFIX, _commit_execution_with_summary, _flow_context
 
 

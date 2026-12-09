@@ -168,7 +168,7 @@ def stage5_merged_head_gate(
     if starts_stage_run:
         context.review_state.pop(_DEFERRED_HEAD_KEY, None)
     stopped, record = _gate_head(context, seams or MergedHeadSeams(), defer_ci_wait)
-    # why: a deferral belongs to one stage run, so a gate that does not defer and every gate stop drop it.
+    # why: a deferral belongs to one stage run, so a gate called without deferral and every gate stop drop it.
     if stopped is not None or not defer_ci_wait:
         context.review_state.pop(_DEFERRED_HEAD_KEY, None)
     return stopped, record

@@ -295,8 +295,6 @@ def test_failure_ends_the_wait_early_while_other_checks_are_pending(tmp_path: Pa
     assert fakes.probes == 1
 
 
-# --- the merged-head CI gate runs before any calibration commit is pushed --------------------------------------------
-
 APPROVED = "a" * 40
 MERGED = "b" * 40
 FINAL = "c" * 40

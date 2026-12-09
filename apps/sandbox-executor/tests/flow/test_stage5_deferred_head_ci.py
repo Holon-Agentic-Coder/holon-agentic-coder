@@ -572,7 +572,7 @@ def test_the_stage_says_no_commit_was_pushed_when_the_execution_branch_was_not_p
     ("first_head", "probed", "state_head_and_carry_over"),
     [(APPROVED, [], ("stage4", APPROVED, None)), (MERGED, [FINAL], ("passed", FINAL, CARRY_OVER))],
 )
-def test_the_stage_without_a_deferred_wait_keeps_the_record_of_the_first_gate(
+def test_the_stage_records_the_first_gate_record_or_the_settled_record_of_its_deferral(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     first_head: str,

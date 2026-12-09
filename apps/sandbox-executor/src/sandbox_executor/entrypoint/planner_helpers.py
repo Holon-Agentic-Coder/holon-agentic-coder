@@ -19,7 +19,8 @@ from sandbox_executor.plan_ev_calibration import ev_bias_correction
 from sandbox_executor.plan_ev_sync import PlanMetrics, rounded_plan_ev
 from sandbox_executor.quota_park import rendered_quota_cause
 from sandbox_executor.redaction import redact_agent_secrets, redact_command, redact_command_args
-from sandbox_executor.touch_set import parse_touch_set_section
+from sandbox_executor.replan_touch_set import scope_files_to_keep
+from sandbox_executor.touch_set import TouchSet, TouchSetEntry, entry_matches, parse_touch_set_section
 from sandbox_executor.touch_set_overlap import broad_entries
 from sandbox_executor.turns import AuthoringOutcome
 
@@ -179,8 +180,27 @@ def _plan_decision_fields(plan_entry: dict, plan_md_path: str, intent_data: dict
     return should_decompose(plan_entry, plan_content, intent_data).to_plan_fields()
 
 
+# why: a file the intent scope names is already authorised, so the row keeps it when the re-plan's section omits it
+def _with_violated_scope_files(touch_set: TouchSet, intent_data: Mapping | None, replan_feedback: str) -> TouchSet:
+    intent_scope = intent_data.get("scope") if intent_data else None
+    uncovered_scope_files = TouchSet(
+        tuple(
+            TouchSetEntry(path)
+            for path in scope_files_to_keep(intent_scope, replan_feedback)
+            if not any(entry_matches(entry, path) for entry in touch_set.entries)
+        )
+    )
+    if not module_budget_change_authorised(intent_data):
+        uncovered_scope_files, _removed = without_budget_config(uncovered_scope_files)
+    if not uncovered_scope_files.entries:
+        return touch_set
+    added_paths = ", ".join(entry.path for entry in uncovered_scope_files.entries)
+    print(f"Note: recorded in the touch set the violated files the intent scope names: {added_paths}", file=sys.stderr)
+    return TouchSet(touch_set.entries + uncovered_scope_files.entries)
+
+
 # why: advisory only; the frozen budget config is dropped so it never serialises Stage 3 admission
-def _touch_set_field(plan_md_path: str, intent_data: Mapping | None = None) -> dict:
+def _touch_set_field(plan_md_path: str, intent_data: Mapping | None = None, *, replan_feedback: str = "") -> dict:
     try:
         with open(plan_md_path, encoding="utf-8") as f:
             touch_set = parse_touch_set_section(f.read())
@@ -194,6 +214,7 @@ def _touch_set_field(plan_md_path: str, intent_data: Mapping | None = None) -> d
         touch_set, removed = without_budget_config(touch_set)
         if removed:
             print(f"Warning: dropped from the touch set. {refusal_message(removed)}", file=sys.stderr)
+    touch_set = _with_violated_scope_files(touch_set, intent_data, replan_feedback)
     if broad := broad_entries(touch_set):
         print(
             f"Warning: the touch set has folder or wildcard entries ({', '.join(broad)}); they match every existing "

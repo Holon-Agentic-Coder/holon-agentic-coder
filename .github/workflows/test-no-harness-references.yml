@@ -1,8 +1,8 @@
 name: Test - No Harness References
 
 # why: this scan must run on bookkeeping-only pull requests too.
-# why: the flow scalar keeps it out of the bookkeeping wiring table, which covers block-form pull request workflows.
-on: pull_request
+# why: the flow sequence keeps it out of the bookkeeping wiring table, which covers block-form pull request workflows.
+on: [pull_request, merge_group]
 
 permissions:
   contents: read
@@ -24,6 +24,6 @@ jobs:
       - name: Scan added lines and the pull request body
         env:
           PR_BODY: ${{ github.event.pull_request.body }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
         run: python scripts/check_no_harness_references.py --base "$BASE_SHA" --head "$HEAD_SHA"

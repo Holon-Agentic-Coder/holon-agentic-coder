@@ -167,6 +167,18 @@ def _non_completed_reason(present: bool, status: str) -> str:
     return f"non-completed status '{status or 'unknown'}'"
 
 
+def _log_not_adopted(context: FlowContext, branch: str, label: str, summary: tuple[bool, str]) -> None:
+    present, status = summary
+    if not present:
+        context.log(
+            f"Stage 3 resume: candidate execution branch {branch} from {label} has no completed run "
+            "(missing execution summary row); handing it to the unrecorded-branch check."
+        )
+        return
+    reason = _non_completed_reason(present, status)
+    context.log(f"Stage 3 resume: not adopting candidate execution branch {branch} from {label} ({reason}).")
+
+
 def _push_reusable_execution(context: FlowContext, branch: str, source: str, label: str) -> tuple[str, str | None]:
     repo_dir = context.target_worktree
     context.log(f"Stage 3 resume: re-pushing recorded execution branch {branch} from {label}.")
@@ -242,8 +254,7 @@ def _inspect_newest_candidate(context: FlowContext, branch: str, existing: set[s
         if present and status in _COMPLETED_EXECUTION_STATUSES:
             context.log(f"Stage 3 resume: adopting completed execution branch {branch} from origin.")
             return branch, None
-        reason = _non_completed_reason(present, status)
-        context.log(f"Stage 3 resume: not adopting candidate execution branch {branch} from origin ({reason}).")
+        _log_not_adopted(context, branch, "origin", (present, status))
         return None, None
     found = _republish_source(repo_dir, branch)
     if found is None:
@@ -255,8 +266,7 @@ def _inspect_newest_candidate(context: FlowContext, branch: str, existing: set[s
     source, label = found
     present, status = _summary_status(repo_dir, source, branch)
     if not (present and status in _COMPLETED_EXECUTION_STATUSES):
-        reason = _non_completed_reason(present, status)
-        context.log(f"Stage 3 resume: not adopting candidate execution branch {branch} from {label} ({reason}).")
+        _log_not_adopted(context, branch, label, (present, status))
         return None, None
     return _push_reusable_execution(context, branch, source, label)
 

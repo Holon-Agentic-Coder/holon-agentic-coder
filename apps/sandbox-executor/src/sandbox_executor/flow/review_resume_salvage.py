@@ -70,22 +70,33 @@ def _is_untracked_directory(entry: _StatusEntry) -> bool:
     return entry.is_untracked and entry.path.endswith("/")
 
 
-def _in_scope_entries(context: FlowContext, entries: list[_StatusEntry]) -> list[_StatusEntry]:
+def _listed_paths(entries: list[_StatusEntry]) -> list[str]:
+    return [path for entry in entries for path in entry.paths]
+
+
+def _has_unstageable_entry(entries: list[_StatusEntry]) -> bool:
     # why: staging an unmerged path would mark its conflict as resolved
     if any(entry.is_unmerged for entry in entries):
-        return []
-    listed = [path for entry in entries for path in entry.paths]
+        return True
     # why: the touch-set matcher would judge a different name than the one staged
-    if any(_is_renamed_by_touch_set_matcher(path) for path in listed):
-        return []
+    return any(_is_renamed_by_touch_set_matcher(path) for path in _listed_paths(entries))
+
+
+def _paths_outside_touch_set(context: FlowContext, listed: list[str]) -> set[str] | None:
     declared = _resolve_effective_touch_set(context)
     if declared is None:
-        return []
-    # why: the matcher drops engine-owned paths before matching, so they would otherwise pass unseen
+        return None
     named_exactly = {entry.path for entry in declared.entries}
-    outside = set(touch_set_violation(context, listed)) | _unnamed_engine_owned_paths(named_exactly, listed)
-    tracked = [path for entry in entries if not entry.is_untracked for path in entry.paths]
-    if any(path in outside for path in tracked):
+    # why: the matcher drops engine-owned paths before matching, so they would otherwise pass unseen
+    return set(touch_set_violation(context, listed)) | _unnamed_engine_owned_paths(named_exactly, listed)
+
+
+def _in_scope_entries(context: FlowContext, entries: list[_StatusEntry]) -> list[_StatusEntry]:
+    if _has_unstageable_entry(entries):
+        return []
+    outside = _paths_outside_touch_set(context, _listed_paths(entries))
+    tracked = _listed_paths([entry for entry in entries if not entry.is_untracked])
+    if outside is None or not outside.isdisjoint(tracked):
         return []
     return [entry for entry in entries if entry.path not in outside and not _is_untracked_directory(entry)]
 
@@ -125,10 +136,14 @@ def _is_pushed(context: FlowContext, worktree: str, sha: str, branch: str) -> bo
     return True
 
 
+def _is_checked_out_execution_branch(context: FlowContext, worktree: str, branch: str) -> bool:
+    if not branch or branch != context.execution_branch:
+        return False
+    return _git_output(worktree, ["rev-parse", "--abbrev-ref", "HEAD"]).strip() == branch
+
+
 def _salvage_resolver_leftovers(context: FlowContext, worktree: str, branch: str) -> str | None:
-    if context.dry_run or not branch or branch != context.execution_branch:
-        return None
-    if _git_output(worktree, ["rev-parse", "--abbrev-ref", "HEAD"]).strip() != branch:
+    if context.dry_run or not _is_checked_out_execution_branch(context, worktree, branch):
         return None
     entries = _uncommitted_entries(worktree)
     in_scope = _in_scope_entries(context, entries) if entries else []

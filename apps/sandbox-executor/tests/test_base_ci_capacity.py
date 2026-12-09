@@ -268,6 +268,17 @@ def test_cancelled_check_next_to_a_pending_one_is_rerun() -> None:
     assert wrapped.capacity.rerun_run_ids == ["900"]
 
 
+def test_same_run_sibling_pending_at_dispatch_and_then_cancelled_stays_pending() -> None:
+    wrapped = _wrapped([[_cancelled(11), _queued(13, "macos")], [_cancelled(11), _cancelled(13, "macos")]])
+
+    first, second = wrapped.readings(2)
+
+    shown_as_pending = [{**_cancelled(11), "status": "queued", "conclusion": ""}, _queued(13, "macos")]
+    assert first == shown_as_pending
+    assert second == [shown_as_pending[0], {**_cancelled(13, "macos"), "status": "queued", "conclusion": ""}]
+    assert wrapped.capacity.rerun_run_ids == ["900"]
+
+
 class AdapterWithoutCapacityRerun:
     classify_head_checks = staticmethod(ci_head_checks.classify_head_checks)
     is_failed = staticmethod(ci_head_checks.is_failed)
@@ -358,6 +369,23 @@ def test_gate_refuses_a_second_cancel_naming_the_capacity_cancel_and_the_rerun(t
     assert "re-run once as run 900" in verdict.message()
     assert logs[-1].endswith(f"{CANCELLED_AGAIN_NAME}; refusing")
     assert capacity.rerun_run_ids == ["900"]
+
+
+def test_gate_waits_for_a_same_run_sibling_cancelled_under_its_old_attempt(tmp_path: Path) -> None:
+    base = FakeBase(
+        [
+            [_cancelled(11), _queued(13, "macos")],
+            [_cancelled(11), _cancelled(13, "macos")],
+            [_check(12), _check(14, "macos")],
+        ]
+    )
+    capacity = FakeCapacity()
+
+    verdict, logs = _gate(tmp_path, base, capacity)
+
+    assert (verdict.verdict, verdict.proceed) == ("green", True)
+    assert capacity.rerun_run_ids == ["900"]
+    assert logs[-1].endswith("green; proceeding")
 
 
 def test_dry_run_never_asks_or_reruns_and_logs_the_first_reading(tmp_path: Path) -> None:

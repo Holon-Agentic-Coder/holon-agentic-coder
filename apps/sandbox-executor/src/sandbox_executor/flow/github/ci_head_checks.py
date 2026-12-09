@@ -7,6 +7,7 @@ from collections.abc import Callable, Mapping
 from typing import Any
 
 from sandbox_executor.base_ci_capacity import CapacityRerun
+from sandbox_executor.flow.github.adapter import GitHubAdapter
 from sandbox_executor.flow.github.ci_failure_detail import STEP_LOOKUP_TIMEOUT_SECONDS, parse_run_id
 
 PASSED = "passed"
@@ -234,15 +235,13 @@ def _no_step_ran_in_job(jobs: list[Any], job_name: str) -> bool:
 
 
 def capacity_rerun(repo_dir: str, proxy_env: Mapping[str, str] | None = None) -> CapacityRerun:
-    # why: ci_head_reruns imports this module at module level, so importing it at the top here would be a cycle
-    from sandbox_executor.flow.github.ci_head_reruns import gh_run_rerunner
-
     def no_step_ran(check: Mapping[str, Any]) -> bool:
         run_id = str(check.get("run_id") or "")
         jobs = _fetch_run_jobs(repo_dir, run_id, proxy_env) if run_id else None
         return jobs is not None and _no_step_ran_in_job(jobs, str(check.get("name") or ""))
 
-    return CapacityRerun(no_step_ran=no_step_ran, rerun=gh_run_rerunner(repo_dir, proxy_env))
+    adapter = GitHubAdapter(repo_dir, dict(proxy_env) if proxy_env else None)
+    return CapacityRerun(no_step_ran=no_step_ran, rerun=adapter.rerun_run)
 
 
 def is_pending(check: Mapping[str, Any]) -> bool:

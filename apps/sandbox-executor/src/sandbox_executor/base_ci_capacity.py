@@ -61,13 +61,12 @@ class _CapacityRerunMemory:
         # why: no_step_ran costs one lookup per check, so it is asked only after every free condition holds
         return all(self.capacity.no_step_ran(check) for check in fresh_cancelled)
 
-    def _rerun_once(self, fresh_cancelled: list[HeadCheck]) -> None:
+    def _rerun_once(self, checks: list[HeadCheck], fresh_cancelled: list[HeadCheck]) -> None:
         run_ids = list(dict.fromkeys(_run_id_of(check) for check in fresh_cancelled))
         for run_id in run_ids:
             (self.rerun_runs if self.capacity.rerun(run_id) else self.refused_runs).add(run_id)
-        self.superseded_attempts.update(
-            _attempt_of(check) for check in fresh_cancelled if _run_id_of(check) in self.rerun_runs
-        )
+        # why: a re-run restarts every check of the run, so a sibling still pending now may land cancelled later
+        self.superseded_attempts.update(_attempt_of(check) for check in checks if _run_id_of(check) in self.rerun_runs)
         names = ", ".join(str(check.get("name")) for check in fresh_cancelled)
         refused = [run_id for run_id in run_ids if run_id in self.refused_runs]
         refused_note = f"; re-run of run {', '.join(refused)} could not be dispatched" if refused else ""
@@ -90,7 +89,7 @@ class _CapacityRerunMemory:
     def shown_checks(self, checks: list[HeadCheck]) -> list[HeadCheck]:
         fresh_cancelled = self._fresh_cancelled(checks)
         if self._only_capacity_cancels(checks, fresh_cancelled):
-            self._rerun_once(fresh_cancelled)
+            self._rerun_once(checks, fresh_cancelled)
         return [self._shown(check) for check in checks]
 
 

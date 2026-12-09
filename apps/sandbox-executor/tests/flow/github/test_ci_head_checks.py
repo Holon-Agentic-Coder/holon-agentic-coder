@@ -2,11 +2,12 @@ from __future__ import annotations
 
 import json
 import subprocess
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 import pytest
-from sandbox_executor.flow.github import ci_head_checks, ci_head_reruns
+from sandbox_executor.flow.github import ci_head_checks
 
 SHA = "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"
 
@@ -403,20 +404,27 @@ def _install_run_view_stub(monkeypatch: pytest.MonkeyPatch, run_view: RunViewAns
     return invoked
 
 
-def _recorded_dispatcher(_run_id: str) -> bool:
-    return False
+@dataclass
+class RecordedAdapter:
+    repo_dir: str
+    proxy_env: dict[str, str] | None
+    rerun_run_ids: list[str] = field(default_factory=list)
+
+    def rerun_run(self, run_id: str) -> bool:
+        self.rerun_run_ids.append(run_id)
+        return True
 
 
 @pytest.fixture
-def rerunner_requests(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, Any]]:
-    requests: list[tuple[str, Any]] = []
+def rerunner_requests(monkeypatch: pytest.MonkeyPatch) -> list[RecordedAdapter]:
+    adapters: list[RecordedAdapter] = []
 
-    def record_rerunner_request(repo_dir: str, proxy_env: Any = None) -> Any:
-        requests.append((repo_dir, proxy_env))
-        return _recorded_dispatcher
+    def record_adapter(repo_dir: str, proxy_env: dict[str, str] | None = None) -> RecordedAdapter:
+        adapters.append(RecordedAdapter(repo_dir, proxy_env))
+        return adapters[-1]
 
-    monkeypatch.setattr(ci_head_reruns, "gh_run_rerunner", record_rerunner_request)
-    return requests
+    monkeypatch.setattr(ci_head_checks, "GitHubAdapter", record_adapter)
+    return adapters
 
 
 @pytest.mark.usefixtures("rerunner_requests")
@@ -522,13 +530,14 @@ def test_capacity_rerun_reads_the_jobs_with_one_read_only_gh_call(
     assert all("rerun" not in argv for argv in invoked)
 
 
-def test_capacity_rerun_dispatches_through_the_existing_run_rerunner(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, rerunner_requests: list[tuple[str, Any]]
+def test_capacity_rerun_dispatches_through_the_github_adapter(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, rerunner_requests: list[RecordedAdapter]
 ) -> None:
     invoked = _install_run_view_stub(monkeypatch, [_job("unit")])
 
     capacity = ci_head_checks.capacity_rerun(str(tmp_path), PROXY_ENV)
 
-    assert capacity.rerun is _recorded_dispatcher
-    assert rerunner_requests == [(str(tmp_path), PROXY_ENV)]
+    assert [(adapter.repo_dir, adapter.proxy_env) for adapter in rerunner_requests] == [(str(tmp_path), PROXY_ENV)]
     assert invoked == []
+    assert capacity.rerun("900") is True
+    assert rerunner_requests[0].rerun_run_ids == ["900"]

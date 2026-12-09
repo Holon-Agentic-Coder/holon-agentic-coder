@@ -182,6 +182,6 @@ def test_cancelled_run_while_sibling_pending_never_reruns_on_reviewer_objection(
     inputs = pipeline.inputs(reviewer_objected=True)
     first = inspect_ci(inputs, ctx)
     after = rerun_noise_once(ctx, inputs, first, HEAD, baseline=NEVER_READ)
-    assert after is first
+    assert after == first._replace(ci_finding=False)
     assert pipeline.dispatches == []
     assert _last_routing(ctx) is None

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import dataclasses
 import functools
+import inspect
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -38,6 +39,7 @@ BRANCH = "I-1-x/P-1-A/E-1-A/_"
 APPROVED = "a" * 40
 MERGED = "b" * 40
 FINAL = "c" * 40
+SECOND_MERGED = "d" * 40
 FINGERPRINT = "pf2:" + "f" * 40
 OTHER_FINGERPRINT = "pf2:" + "e" * 40
 START = "2026-12-08T00:00:00Z"
@@ -49,6 +51,13 @@ NO_COMMIT_ON_HEAD = "No calibration commit was pushed for this head."
 COMMITS_ON_HEAD = "This head carries the pushed calibration commits."
 FINGERPRINT_READER = "sandbox_executor.flow.review.approval_coverage.approval_fingerprint_of"
 CHECK_STATES = {"passed": ("completed", "success"), "failed": ("completed", "failure"), "pending": ("in_progress", "")}
+LEFT_BY_AN_EARLIER_RUN = {"state": "deferred", "head_sha": MERGED}
+NOTHING_TO_DEFER = {
+    "approved commit": (APPROVED, {}, FINGERPRINT, "stage4"),
+    "dry run": (MERGED, {"dry_run": True}, FINGERPRINT, "skipped"),
+    "skipped push": (MERGED, {"skip_push": True}, FINGERPRINT, "skipped"),
+    "changed fingerprint": (MERGED, {}, OTHER_FINGERPRINT, "failed"),
+}
 
 
 class ScriptedCi:
@@ -366,6 +375,67 @@ def test_the_first_gate_of_a_later_run_drops_an_unsettled_deferral(
     assert ci.probed == probed
 
 
+@pytest.mark.parametrize("situation", sorted(NOTHING_TO_DEFER))
+def test_the_first_gate_of_a_stage_run_with_nothing_to_defer_decides_as_before_and_drops_an_earlier_record(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, situation: str
+) -> None:
+    head, flags, head_fingerprint, state = NOTHING_TO_DEFER[situation]
+    ctx, ci = _approved_ctx(tmp_path, monkeypatch, head_fingerprint, **flags), ScriptedCi("failed", head=head)
+    ctx.review_state["deferred_merged_head"] = dict(LEFT_BY_AN_EARLIER_RUN)
+    stopped, record = stage5_merged_head_gate(ctx, ci.seams(), defer_ci_wait=True, starts_stage_run=True)
+    assert record["state"] == state
+    restarts_review = stopped is not None and stopped.payload["review_restart"] is True
+    assert restarts_review is (situation == "changed fingerprint")
+    assert ci.probed == [] and ci.sleeps == []
+    assert "deferred_merged_head" not in ctx.review_state
+    assert _settle_deferred_head(ctx, ci.seams(), pushed=True) == (None, None)
+    assert ci.probed == []
+
+
+@pytest.mark.parametrize(("sync_head", "deferred_head"), [(APPROVED, MERGED), (SECOND_MERGED, SECOND_MERGED)])
+def test_the_target_sync_gate_keeps_the_record_of_the_first_gate_or_replaces_it_with_its_own(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sync_head: str, deferred_head: str
+) -> None:
+    ctx, ci = _approved_ctx(tmp_path, monkeypatch), ScriptedCi("passed")
+    first_stopped, _ = stage5_merged_head_gate(ctx, ci.seams(), defer_ci_wait=True, starts_stage_run=True)
+    ci.head = sync_head
+    sync_stopped, _ = stage5_merged_head_gate(ctx, ci.seams(), defer_ci_wait=True)
+    assert first_stopped is None and sync_stopped is None
+    assert ctx.review_state["deferred_merged_head"]["head_sha"] == deferred_head
+    assert ci.probed == []
+
+    ci.head = FINAL
+    stopped, record = _settle_deferred_head(ctx, ci.seams(), pushed=True)
+    assert stopped is None and record is not None
+    assert (record["state"], record["head_sha"]) == ("passed", FINAL)
+    assert record["approval_carry_over"] == {**CARRY_OVER, "merged_head": deferred_head}
+    assert ci.probed == [FINAL] and ci.sleeps == []
+
+
+@pytest.mark.parametrize(
+    ("head", "outcome", "state"),
+    [(APPROVED, "failed", "stage4"), (MERGED, "passed", "passed"), (MERGED, "failed", "failed")],
+)
+def test_a_gate_call_without_the_new_keywords_decides_waits_and_drops_the_record_as_before(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, head: str, outcome: str, state: str
+) -> None:
+    keywords_of_each_call: list[dict[str, bool]] = [{}, {"defer_ci_wait": False, "starts_stage_run": False}]
+    for call, keywords in enumerate(keywords_of_each_call):
+        ctx, ci = _approved_ctx(tmp_path / f"call {call}", monkeypatch), ScriptedCi(outcome, head=head)
+        ctx.review_state["deferred_merged_head"] = dict(LEFT_BY_AN_EARLIER_RUN)
+        stopped, record = stage5_merged_head_gate(ctx, ci.seams(), **keywords)
+        assert (record["state"], record["head_sha"]) == (state, head)
+        restarts_review = stopped is not None and stopped.payload["review_restart"] is True
+        assert restarts_review is (state == "failed")
+        assert ci.probed == ([] if head == APPROVED else [MERGED]) and ci.sleeps == []
+        assert "deferred_merged_head" not in ctx.review_state
+
+
+def test_starts_stage_run_is_a_keyword_only_parameter_that_defaults_to_false() -> None:
+    parameter = inspect.signature(stage5_merged_head_gate).parameters["starts_stage_run"]
+    assert parameter.kind is inspect.Parameter.KEYWORD_ONLY and parameter.default is False
+
+
 def test_a_retry_sync_that_changes_the_pr_own_change_raises_the_restart_and_drops_the_deferral(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -498,17 +568,25 @@ def test_the_stage_says_no_commit_was_pushed_when_the_execution_branch_was_not_p
     assert final_head_checks == []
 
 
-@pytest.mark.parametrize(("first_head", "probed", "state"), [(APPROVED, [], "stage4"), (MERGED, [MERGED], "passed")])
-def test_the_stage_without_a_deferred_wait_keeps_the_record_of_the_first_gate(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, first_head: str, probed: list[str], state: str
+@pytest.mark.parametrize(
+    ("first_head", "probed", "state_head_and_carry_over"),
+    [(APPROVED, [], ("stage4", APPROVED, None)), (MERGED, [FINAL], ("passed", FINAL, CARRY_OVER))],
+)
+def test_the_stage_records_the_first_gate_record_or_the_settled_record_of_its_deferral(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    first_head: str,
+    probed: list[str],
+    state_head_and_carry_over: tuple,
 ) -> None:
     ctx, ci = _approved_ctx(tmp_path, monkeypatch), ScriptedCi("passed", head=first_head)
     result, final_head_checks = _run_stage(ctx, ci, monkeypatch, sync_merges=False)
     assert result.status == StageStatus.SUCCESS
     assert ci.probed == probed and ci.sleeps == []
     record = result.payload["merged_head_ci"]
-    assert (record["state"], record["head_sha"]) == (state, first_head)
+    assert (record["state"], record["head_sha"], record.get("approval_carry_over")) == state_head_and_carry_over
     assert final_head_checks == [BRANCH]
+    assert "deferred_merged_head" not in ctx.review_state
 
 
 def test_a_deferral_left_by_a_failed_calibration_is_not_settled_after_a_new_approval(
@@ -518,6 +596,81 @@ def test_a_deferral_left_by_a_failed_calibration_is_not_settled_after_a_new_appr
     failed, _ = _run_stage(ctx, ci, monkeypatch, sync_merges=True, calibration="agent stopped")
     assert failed.status == StageStatus.FAILED and "the calibration agent stopped" in str(failed.error)
     assert ci.events == []
+
+    consensus = {"approved": True, "target_commit": FINAL, "pr_number": 7, "base_branch": "main"}
+    ctx.stage_results["review"] = _review({**consensus, "approval_fingerprint": FINGERPRINT})
+    ci.head = FINAL
+    result, final_head_checks = _run_stage(ctx, ci, monkeypatch, sync_merges=False)
+    assert result.status == StageStatus.SUCCESS
+    record = result.payload["merged_head_ci"]
+    assert (record["state"], record["head_sha"]) == ("stage4", FINAL)
+    assert "approval_carry_over" not in record
+    assert ci.events == ["publish"] and ci.sleeps == []
+    assert final_head_checks == [BRANCH]
+    assert "deferred_merged_head" not in ctx.review_state
+
+
+def test_the_first_gate_on_a_moved_head_publishes_before_any_probe_and_waits_once_on_the_final_head(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ctx, ci = _approved_ctx(tmp_path, monkeypatch), ScriptedCi("pending", "passed", head=MERGED)
+    result, final_head_checks = _run_stage(ctx, ci, monkeypatch, sync_merges=False)
+    assert ci.events == ["publish", f"probe:{FINAL}", f"probe:{FINAL}"]
+    assert MERGED not in ci.probed
+    assert result.status == StageStatus.SUCCESS
+    record = result.payload["merged_head_ci"]
+    assert (record["state"], record["head_sha"]) == ("passed", FINAL)
+    assert record["approval_carry_over"] == CARRY_OVER
+    assert len(ci.sleeps) == 1 and ci.now == sum(ci.sleeps)
+    assert final_head_checks == [BRANCH]
+    assert "deferred_merged_head" not in ctx.review_state
+
+
+@pytest.mark.parametrize("outcome", ["failed", "pending"])
+def test_a_red_or_unsettled_final_head_after_the_first_gate_is_routed_as_after_the_target_sync(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, outcome: str
+) -> None:
+    gate_ctx, gate_ci = _approved_ctx(tmp_path / "first gate", monkeypatch), ScriptedCi(outcome, head=MERGED)
+    gated, gate_checks = _run_stage(gate_ctx, gate_ci, monkeypatch, sync_merges=False)
+    sync_ctx, sync_ci = _approved_ctx(tmp_path / "target sync", monkeypatch), ScriptedCi(outcome, head=APPROVED)
+    synced, sync_checks = _run_stage(sync_ctx, sync_ci, monkeypatch, sync_merges=True)
+
+    assert gated.status == synced.status and gated.error == synced.error
+    assert bool(gated.payload.get("review_restart")) is bool(synced.payload.get("review_restart"))
+    assert gated.payload["merged_head_ci"] == synced.payload["merged_head_ci"]
+    assert gated.payload["calibration_pushed"] is True and synced.payload["calibration_pushed"] is True
+    for ci in (gate_ci, sync_ci):
+        assert ci.events[0] == "publish" and set(ci.events[1:]) == {f"probe:{FINAL}"}
+    assert gate_checks == sync_checks == []
+    if outcome == "pending":
+        assert gated.status == StageStatus.FAILED
+        assert ALREADY_PUSHED in str(gated.error) and NOTHING_PUSHED not in str(gated.error)
+    else:
+        assert gated.status == StageStatus.SKIPPED and gated.payload["review_restart"] is True
+        assert len(gate_ci.posted) == len(sync_ci.posted) == 1
+        assert COMMITS_ON_HEAD in gate_ci.posted[0] and COMMITS_ON_HEAD in sync_ci.posted[0]
+
+
+def test_a_changed_pr_own_change_at_the_first_gate_restarts_review_before_anything_is_published(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ctx, ci = _approved_ctx(tmp_path, monkeypatch, OTHER_FINGERPRINT), ScriptedCi("passed", head=MERGED)
+    result, final_head_checks = _run_stage(ctx, ci, monkeypatch, sync_merges=False)
+    assert result.status == StageStatus.SKIPPED and result.payload["review_restart"] is True
+    assert ci.events == [] and ci.sleeps == []
+    assert "calibration_pushed" not in result.payload
+    assert final_head_checks == []
+    assert "deferred_merged_head" not in ctx.review_state
+
+
+def test_a_deferral_of_the_first_gate_left_by_a_failed_calibration_is_dropped_by_the_next_stage_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ctx, ci = _approved_ctx(tmp_path, monkeypatch), ScriptedCi("failed", head=MERGED)
+    failed, _ = _run_stage(ctx, ci, monkeypatch, sync_merges=False, calibration="agent stopped")
+    assert failed.status == StageStatus.FAILED and "the calibration agent stopped" in str(failed.error)
+    assert ci.events == []
+    assert ctx.review_state["deferred_merged_head"]["head_sha"] == MERGED
 
     consensus = {"approved": True, "target_commit": FINAL, "pr_number": 7, "base_branch": "main"}
     ctx.stage_results["review"] = _review({**consensus, "approval_fingerprint": FINGERPRINT})

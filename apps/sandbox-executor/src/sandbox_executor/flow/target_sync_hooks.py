@@ -10,13 +10,14 @@ from sandbox_executor.flow.conflict_resolver_role import conflict_code_resolver
 from sandbox_executor.flow.context import FlowContext, FlowStage, StageResult
 from sandbox_executor.flow.dispatch import _stage_failure
 from sandbox_executor.flow.git_refs import _track_local_branch
-from sandbox_executor.flow.target_probe import TargetProbeError
+from sandbox_executor.flow.target_probe import TargetProbe, TargetProbeError, probe_target
 from sandbox_executor.flow.target_sync import _preflight_sync, sync_with_target
 from sandbox_executor.flow.target_sync_branch import (
     _best_branch_ref,
     _can_sync_worktree,
     _checkout_active_branch,
     _restore_checked_out_branch,
+    _rev_sha,
 )
 from sandbox_executor.flow.target_sync_result import SyncBoundary, SyncRequest, SyncResult
 
@@ -114,6 +115,22 @@ def _after_boundary_merge(context: FlowContext, stage: FlowStage, branch: str, r
         record_rereview_scope(context, compute_rereview_scope(result))
 
 
+def _sync_after_salvage(context: FlowContext, stage: FlowStage, req: SyncRequest, probe: TargetProbe) -> SyncResult:
+    if stage is FlowStage.REVIEW and req.boundary is SyncBoundary.FLOW_START:
+        # why: container entrypoints import this module and must not load the host stage package the salvage needs
+        from sandbox_executor.flow.review_resume_salvage import _salvage_resolver_leftovers
+
+        _salvage_resolver_leftovers(context, req.worktree, req.branch)
+        # why: the sync records the probed head as the head before the merge and derives the changed paths from it
+        if _rev_sha(req.worktree, "HEAD") != probe.head_sha:
+            try:
+                probe = probe_target(req.worktree, req.target_branch, probe, fetch=False)
+            except TargetProbeError as exc:
+                return SyncResult("blocked", "", "", "", error=str(exc))
+            setattr(context, _PROBE_ATTR, probe)
+    return sync_with_target(req, probe=probe)
+
+
 def _run_boundary_sync(
     context: FlowContext, stage: FlowStage, boundary: SyncBoundary
 ) -> tuple[SyncResult, StageResult | None]:
@@ -141,7 +158,7 @@ def _run_boundary_sync(
         worktree, branch, target_branch, stage.value, boundary, ledger, exec_id, probe, conflict_code_resolver(context)
     )
     try:
-        result = sync_with_target(req, probe=probe)
+        result = _sync_after_salvage(context, stage, req, probe)
     finally:
         _restore_checked_out_branch(worktree, prev, detached, branch)
     if result.status == "merged":

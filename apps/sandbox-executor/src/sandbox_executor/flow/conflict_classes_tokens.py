@@ -25,7 +25,8 @@ def python_lines(text: str) -> list[str] | None:
     tokens = _tokens(text)
     if tokens is None:
         return None
-    indents, lines, current = [""], [], []
+    indents, lines = [""], []
+    current: list[str] = []
     for token in tokens:
         if token.type == tokenize.INDENT:
             indents.append(token.string)

@@ -7,6 +7,7 @@ from typing import Any
 
 from sandbox_executor.flow.constants import CI_REGISTRATION_POLL_SECONDS
 from sandbox_executor.flow.context import FlowContext
+from sandbox_executor.flow.github.ci_wait_timing import _slowest_suffix, _TimingLookup
 
 CI_WAIT_POLL_CEILING_SECONDS = 15.0
 _PENDING_BUCKET = "pending"
@@ -24,6 +25,7 @@ class CiWaitPolicy:
     ceiling: float = CI_WAIT_POLL_CEILING_SECONDS
     clock: Callable[[], float] = field(default=time.monotonic)
     sleep: Callable[[float], None] = field(default=time.sleep)
+    check_timing: _TimingLookup | None = None
 
 
 @dataclass(frozen=True)
@@ -65,6 +67,16 @@ def _check_conclusions(ci_status: dict[str, Any]) -> dict[str, str]:
     }
 
 
+def _finished_checks(before: dict[str, Any], after: dict[str, Any]) -> list[dict[str, Any]]:
+    still_pending = pending_check_names(after)
+    first_entry_by_name = dict(reversed(_named_checks(after)))
+    return [
+        first_entry_by_name.get(name, {"name": name})
+        for name in pending_check_names(before)
+        if name not in still_pending
+    ]
+
+
 def is_pending_only(ci_status: dict[str, Any]) -> bool:
     return ci_status.get("pending", 0) > 0 and ci_status.get("failed", 0) == 0
 
@@ -91,7 +103,7 @@ def _log_transitions(context: FlowContext, before: dict[str, Any], after: dict[s
         context.log(f"[Review Loop] CI checks pending: {previous} -> {remaining}.")
 
 
-def _log_summary(context: FlowContext, ci_status: dict[str, Any], result: CiWaitResult) -> None:
+def _log_summary(context: FlowContext, ci_status: dict[str, Any], result: CiWaitResult, suffix: str) -> None:
     if result.exhausted:
         pending = int(ci_status.get("pending", 0) or 0)
         names = ", ".join(result.pending_checks) or "unnamed"
@@ -109,7 +121,7 @@ def _log_summary(context: FlowContext, ci_status: dict[str, Any], result: CiWait
     )
     context.log(
         f"[Review Loop] CI wait {ending} after {result.waited_seconds:g}s: "
-        f"{passed} passed, {failed} failed{still}, {other} other."
+        f"{passed} passed, {failed} failed{still}, {other} other{suffix}."
     )
 
 
@@ -124,6 +136,7 @@ def wait_for_pending_ci(
     deadline = start + max(0.0, policy.budget_seconds)
     interval = _initial_poll_interval(policy)
     exhausted = False
+    finished: list[dict[str, Any]] = []
     tracking = ci_status.get("pending", 0) > 0
     if tracking:
         context.log(
@@ -139,10 +152,12 @@ def wait_for_pending_ci(
         interval = next_poll_interval(interval, policy.ceiling)
         previous, ci_status = ci_status, probe()
         _log_transitions(context, previous, ci_status)
+        finished = _finished_checks(previous, ci_status) or finished
     waited = max(0.0, policy.clock() - start)
     result = CiWaitResult(exhausted, waited, policy.budget_seconds, pending_check_names(ci_status))
     if tracking:
-        _log_summary(context, ci_status, result)
+        suffix = "" if exhausted else _slowest_suffix(finished, policy.check_timing)
+        _log_summary(context, ci_status, result, suffix)
     return ci_status, result
 
 

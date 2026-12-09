@@ -5,6 +5,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from sandbox_executor.flow.context import FlowContext, FlowStage, StageResult, StageStatus
+from sandbox_executor.flow.dispatch_retry import _dispatch_with_transient_retry
 from sandbox_executor.flow.test_evidence import TEST_MEASUREMENT_KEYS as TEST_MEASUREMENT_KEYS
 from sandbox_executor.flow.test_evidence import _effective_exit_code, recorded_test_pass_rate
 from sandbox_executor.flow.test_evidence import _recorded_test_fields as _recorded_test_fields
@@ -49,8 +50,14 @@ def _dispatch_role(
         kwargs["proxy_attach"] = True
     # why: None extras are dropped so injected dispatchers without those parameters keep working.
     kwargs.update({key: value for key, value in extra.items() if value is not None})
-    with module_budget_flag(context.intent_data):
+
+    def dispatch() -> int:
         return int(dispatcher(role, context.agent, context.model, positional_args, **kwargs))
+
+    with module_budget_flag(context.intent_data):
+        if result_file is None:
+            return dispatch()
+        return _dispatch_with_transient_retry(dispatch, role, result_file, str(kwargs["target_worktree"]), context.log)
 
 
 def _stage_failure(context: FlowContext, stage: FlowStage, start_time: str, error: str, **payload: Any) -> StageResult:

@@ -209,7 +209,7 @@ def _inspect_ci_and_record_gates(
         is_dirty=state.is_dirty,
         missing_ref=state.missing_ref,
         effective_dry_run=rt.effective_dry_run,
-        infra_failed=state.infra_error is not None,
+        infra_failed=state.infra_error is not None or ensemble._quota_stopped(rt.context, state),
         ci_wait=state.ci_wait,
     )
     ci = inspect_ci(ci_inputs, rt.context)

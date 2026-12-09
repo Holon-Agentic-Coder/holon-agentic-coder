@@ -186,6 +186,12 @@ def isolated_claude_home(_private_test_root: Path, monkeypatch):
     monkeypatch.setattr(claude_token_migration, "legacy_token_file_path", legacy_token_file_path)
 
 
+# why: the empty test HOME has no npm cache, so an unpinned npx Prettier would otherwise wait on the registry
+@pytest.fixture(autouse=True)
+def offline_npm(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("NPM_CONFIG_OFFLINE", "true")
+
+
 @pytest.fixture(autouse=True)
 def fake_keychain(monkeypatch) -> fake_keychain_helper.FakeKeychain:
     """Replace the OS secret store with an empty in-memory fake, so no test starts `security` or `secret-tool`.

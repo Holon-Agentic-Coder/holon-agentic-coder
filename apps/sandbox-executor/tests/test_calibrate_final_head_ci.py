@@ -23,7 +23,7 @@ from sandbox_executor.flow.review.approval_gates import DiffGate, record_diff_ga
 from sandbox_executor.flow.review.consensus_withdrawal import WithdrawalSeams
 from sandbox_executor.flow.review.main_baseline_guard import BaselineSeams, baseline_sync_refusal
 from sandbox_executor.flow.review.merged_head_gate import MergedHeadSeams
-from sandbox_executor.flow.review_restart import stage5_merged_head_gate
+from sandbox_executor.flow.review_restart import _settle_deferred_head, stage5_merged_head_gate
 from sandbox_executor.flow.stages.calibrate import run_calibrate_stage
 
 from tests.calibrate_scenarios import approved_at_execution_head
@@ -295,6 +295,7 @@ def test_failure_ends_the_wait_early_while_other_checks_are_pending(tmp_path: Pa
 
 APPROVED = "a" * 40
 MERGED = "b" * 40
+FINAL = "c" * 40
 
 
 def _approved_ctx(tmp_path: Path) -> FlowContext:
@@ -311,33 +312,48 @@ def _approved_ctx(tmp_path: Path) -> FlowContext:
     return ctx
 
 
+class ScriptedMergedHead:
+    def __init__(self, head: str, conclusion: str) -> None:
+        self.head = head
+        self.conclusion = conclusion
+        self.probed: list[str] = []
+        self.comments: list[str] = []
+        self.events: list[str] = []
+        self.publish_calls: list[tuple[tuple, dict]] = []
+
+    def probe(self, sha: str) -> list[dict]:
+        self.probed.append(sha)
+        self.events.append(f"probe:{sha}")
+        check = {"check_run_id": 1, "name": "unit", "status": "completed", "conclusion": self.conclusion}
+        return [{**check, "run_id": "9"}]
+
+    def publish(self, *args, **kwargs) -> bool:
+        self.publish_calls.append((args, kwargs))
+        self.events.append("publish")
+        self.head = FINAL
+        return True
+
+    def seams(self) -> MergedHeadSeams:
+        return MergedHeadSeams(
+            policy=CiWaitPolicy(60.0, clock=lambda: 0.0, sleep=lambda _s: None),
+            probe=self.probe,
+            registration_timeout=0,
+            head_reader=lambda: self.head,
+            bookkeeping_move=lambda _a, _h: False,
+            withdrawal=WithdrawalSeams(
+                lister=lambda _pr: list(self.comments), poster=lambda _t, b: self.comments.append(b) or True
+            ),
+        )
+
+
 def _run_gated_stage(
     tmp_path: Path, head: str, conclusion: str, monkeypatch: pytest.MonkeyPatch
-) -> tuple[FlowContext, object, list[tuple[tuple, dict]], list[str]]:
-    ctx = _approved_ctx(tmp_path)
-    probed: list[str] = []
-    comments: list[str] = []
-
-    def probe(sha: str) -> list[dict]:
-        probed.append(sha)
-        return [{"check_run_id": 1, "name": "unit", "status": "completed", "conclusion": conclusion, "run_id": "9"}]
-
-    seams = MergedHeadSeams(
-        policy=CiWaitPolicy(60.0, clock=lambda: 0.0, sleep=lambda _s: None),
-        probe=probe,
-        registration_timeout=0,
-        head_reader=lambda: head,
-        bookkeeping_move=lambda _a, _h: False,
-        withdrawal=WithdrawalSeams(lister=lambda _pr: list(comments), poster=lambda _t, b: comments.append(b) or True),
-    )
+) -> tuple[FlowContext, StageResult, ScriptedMergedHead]:
+    ctx, ci = _approved_ctx(tmp_path), ScriptedMergedHead(head, conclusion)
+    seams = ci.seams()
     report = SimpleNamespace(calibrated_branch=BRANCH + "calibrated", to_dict=lambda: {})
     ok = SimpleNamespace(returncode=0, stdout="", stderr="")
     green = {"state": "success", "failed_checks": [], "ci_wait": None}
-    publish_calls: list[tuple[tuple, dict]] = []
-
-    def publish(*args, **kwargs) -> bool:
-        publish_calls.append((args, kwargs))
-        return True
 
     with monkeypatch.context() as mp:
         mp.setattr("sandbox_executor.flow.stages.calibrate._stage5_conflict_gate", lambda *_a, **_kw: None)
@@ -345,27 +361,31 @@ def _run_gated_stage(
             "sandbox_executor.flow.stages.calibrate.stage5_merged_head_gate",
             functools.partial(stage5_merged_head_gate, seams=seams),
         )
+        mp.setattr(
+            "sandbox_executor.flow.stages.calibrate._settle_deferred_head",
+            functools.partial(_settle_deferred_head, seams=seams),
+        )
         mp.setattr("sandbox_executor.flow.stages.calibrate._checkout_execution_branch", lambda *_a, **_kw: None)
         mp.setattr("sandbox_executor.flow.stages.calibrate.sync_before_calibration", lambda *_a, **_kw: None)
         mp.setattr("sandbox_executor.flow.stages.calibrate.run_calibrate", lambda *_a, **_kw: report)
         mp.setattr("sandbox_executor.flow.stages.calibrate.run_git", lambda *_a, **_kw: ok)
         mp.setattr("sandbox_executor.flow.calibrate_sync.run_git", lambda *_a, **_kw: ok)
-        mp.setattr("sandbox_executor.flow.stages.calibrate.publish_calibration", publish)
+        mp.setattr("sandbox_executor.flow.stages.calibrate.publish_calibration", ci.publish)
         mp.setattr("sandbox_executor.flow.stages.calibrate.check_final_head_ci", lambda *_a, **_kw: green)
         mp.setattr(
             "sandbox_executor.flow.stages.calibrate.reverify_and_report", lambda *_a, **_kw: {"verdict": "green"}
         )
         result = run_calibrate_stage(ctx)
-    return ctx, result, publish_calls, probed
+    return ctx, result, ci
 
 
 def test_an_unmerged_green_head_calibrates_as_before_without_an_extra_probe(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    ctx, result, publish_calls, probed = _run_gated_stage(tmp_path, APPROVED, "failure", monkeypatch)
+    ctx, result, ci = _run_gated_stage(tmp_path, APPROVED, "failure", monkeypatch)
     assert result.status == StageStatus.SUCCESS
-    assert len(publish_calls) == 1
-    assert probed == []
+    assert len(ci.publish_calls) == 1
+    assert ci.probed == []
     assert result.payload["merged_head_ci"]["state"] == "stage4"
     assert any(f"Stage 5 relies on Stage 4 CI for head {APPROVED}" in line for line in ctx.logs)
 
@@ -373,9 +393,9 @@ def test_an_unmerged_green_head_calibrates_as_before_without_an_extra_probe(
 def test_a_red_merged_head_pushes_no_calibration_and_asks_for_a_review_restart(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    ctx, result, publish_calls, probed = _run_gated_stage(tmp_path, MERGED, "failure", monkeypatch)
-    assert publish_calls == []
-    assert probed == [MERGED]
+    ctx, result, ci = _run_gated_stage(tmp_path, MERGED, "failure", monkeypatch)
+    assert ci.publish_calls == []
+    assert ci.probed == [MERGED]
     assert result.status == StageStatus.SKIPPED
     assert result.payload["review_restart"] is True
     assert result.payload["merged_head_ci"]["head_sha"] == MERGED
@@ -386,9 +406,9 @@ def test_a_red_merged_head_pushes_no_calibration_and_asks_for_a_review_restart(
 def test_a_green_merged_head_is_calibrated_and_the_record_names_its_runs(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    ctx, result, publish_calls, probed = _run_gated_stage(tmp_path, MERGED, "success", monkeypatch)
-    assert len(publish_calls) == 1
-    assert probed == [MERGED]
+    ctx, result, ci = _run_gated_stage(tmp_path, MERGED, "success", monkeypatch)
+    assert len(ci.publish_calls) == 1
+    assert ci.probed == [MERGED]
     assert result.status == StageStatus.SUCCESS
     record = result.payload["merged_head_ci"]
     assert (record["state"], record["head_sha"]) == ("passed", MERGED)
@@ -563,9 +583,9 @@ def test_an_inherited_red_merged_head_stops_calibration_and_keeps_the_consensus(
     seams = _target_baseline("failure", pr_paths=("pkg/own_change.py",))
     monkeypatch.setattr("sandbox_executor.flow.review.merged_head_routing.diff_gate_holds", lambda *_a, **_kw: True)
     monkeypatch.setattr("sandbox_executor.flow.review.merged_head_routing.BaselineSeams", lambda *_a, **_kw: seams)
-    ctx, result, publish_calls, probed = _run_gated_stage(tmp_path, MERGED, "failure", monkeypatch)
-    assert result.status == StageStatus.FAILED and probed == [MERGED]
-    assert publish_calls == []
+    ctx, result, ci = _run_gated_stage(tmp_path, MERGED, "failure", monkeypatch)
+    assert result.status == StageStatus.FAILED and ci.probed == [MERGED]
+    assert ci.publish_calls == []
     assert result.payload["merged_head_ci"]["blocked_on"] == "main-baseline-failing"
     assert result.payload["merged_head_ci"]["main_baseline"]["failing_paths"] == ["docs/clean.md"]
     assert "review_restart" not in result.payload and "consensus_withdrawal" not in result.payload

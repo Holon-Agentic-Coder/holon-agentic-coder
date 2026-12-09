@@ -15,7 +15,7 @@ from sandbox_executor.flow.calibrate_rebuild import (
 from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.git_refs import fast_forward_local_branch
 from sandbox_executor.flow.github.pr import check_pr_mergeability
-from sandbox_executor.flow.host_remote import DEFAULT_REMOTE, HostRemoteError
+from sandbox_executor.flow.host_remote import DEFAULT_REMOTE, HostRemoteError, _retry_transient_push
 from sandbox_executor.flow.review.ledger_commit import _only_ledger_commits_ahead
 from sandbox_executor.flow.review.proxy_env import review_proxy_env
 from sandbox_executor.git import run_git
@@ -211,7 +211,9 @@ def _merged_follow_up(context: FlowContext) -> dict[str, Any] | None:
 
 
 def _publish_merged_calibration(context: FlowContext, calibrated: str, pr_number: int | None) -> bool:
-    pushed = run_git(["push", "-u", DEFAULT_REMOTE, calibrated], cwd=context.target_worktree, check=False)
+    pushed = _retry_transient_push(
+        run_git, ["push", "-u", DEFAULT_REMOTE, calibrated], context.target_worktree, context.log
+    )
     context.log(
         f"Stage 5: PR #{pr_number} was merged before calibration was published; the report is on '{calibrated}' "
         "only and needs a calibration-only follow-up PR to reach main."
@@ -235,7 +237,7 @@ def publish_calibration(context: FlowContext) -> bool:
     if pr_state == "MERGED":
         return _publish_merged_calibration(context, calibrated, pr_number)
     if not context.skip_push:
-        run_git(["push", "-u", DEFAULT_REMOTE, calibrated], cwd=repo_dir, check=False)
+        _retry_transient_push(run_git, ["push", "-u", DEFAULT_REMOTE, calibrated], repo_dir, context.log)
     if not branch:
         return False
     merged = run_git(["checkout", branch], cwd=repo_dir, check=False)
@@ -245,5 +247,7 @@ def publish_calibration(context: FlowContext) -> bool:
         detail = merged.stderr.strip() if isinstance(merged.stderr, str) else ""
         context.log(f"Warning: '{branch}' not updated to '{calibrated}' (checkout/ff-only failed): {detail}")
         return False
-    pushed = not context.skip_push and run_git(["push", DEFAULT_REMOTE, branch], cwd=repo_dir, check=False)
+    pushed = not context.skip_push and _retry_transient_push(
+        run_git, ["push", DEFAULT_REMOTE, branch], repo_dir, context.log
+    )
     return bool(pushed) and pushed.returncode == 0

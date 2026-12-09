@@ -24,7 +24,7 @@ from sandbox_executor.entrypoint.rejected_attempt import (
     previous_failure_section,
     read_saved_patch,
 )
-from sandbox_executor.entrypoint.resolver_doc_only import _documentation_only_change
+from sandbox_executor.entrypoint.resolver_doc_only import _documentation_only_change, _repo_wide_scan_tests
 from sandbox_executor.entrypoint.resolver_test_failure import resolver_test_verdict
 from sandbox_executor.entrypoint.review_failure_detail import clear_full_output, with_short_summary
 from sandbox_executor.entrypoint.review_loop_args import build_parser
@@ -304,12 +304,18 @@ def _verify_before_push(repo_dir: str, iteration: int | None = None) -> tuple[bo
 
 def _verify_tests(repo_dir: str, iteration: int | None) -> tuple[bool, bool, str | None]:
     documentation = _documentation_only_change(repo_dir, run_cmd, _RESOLVER_PATHSPEC)
+    test_env = with_short_summary(frozen_env(cwd=repo_dir))
     if documentation:
         logger.info(
-            "Resolver pre-push: only documentation changed (%d); the test suite is left to CI.", len(documentation)
+            "Resolver pre-push: only documentation changed (%d); the full test suite is left to CI.", len(documentation)
         )
+        scans = _repo_wide_scan_tests(repo_dir)
+        if not scans:
+            return True, True, None
+        scan_res = run_cmd(["uv", "run", "pytest", "-q", *scans], cwd=repo_dir, env=test_env, check=False)
+        if scan_res.returncode != 0:
+            return True, False, verification_error("test", scan_res, _bounded_error_context)
         return True, True, None
-    test_env = with_short_summary(frozen_env(cwd=repo_dir))
     test_res = run_cmd(["uv", "run", "task", "test"], cwd=repo_dir, env=test_env, check=False)
     verdict = resolver_test_verdict(repo_dir, test_res) if test_res.returncode != 0 else None
     if verdict is not None and not verdict.cleared:

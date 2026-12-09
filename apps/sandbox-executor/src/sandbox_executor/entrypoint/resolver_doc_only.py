@@ -1,21 +1,23 @@
 import subprocess
 from collections.abc import Callable
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 
 _RunCmd = Callable[..., subprocess.CompletedProcess[str]]
 
-# why: tests read prompts and golden fixtures under these directories, so Markdown there can turn the suite red
-_CODE_DIRECTORIES = frozenset({"src", "tests", "holon-config", "scripts", ".github"})
+# why: tests read prompts, fixtures and docs/ references here; docs/ is whole because a per-file allowlist drifts
+_CODE_DIRECTORIES = frozenset({"src", "tests", "holon-config", "scripts", ".github", "docs"})
 
-# why: tests also assert on these repository Markdown files (READMEs, the env-var reference, plan artefacts)
-_TEST_READ_FILES = frozenset({"docs/environment_variables.md"})
+# why: tests also assert on READMEs and plan artefacts outside those directories
 _TEST_READ_NAMES = frozenset({"README.md"})
+
+# why: these tests scan every tracked file, Markdown included, so a documentation-only change still runs them
+_REPO_WIDE_SCAN_TESTS = ("apps/sandbox-executor/tests/test_repository_hygiene.py",)
 
 _PORCELAIN_STATUS_WIDTH = 3
 
 
 def _is_read_by_tests(path: PurePosixPath) -> bool:
-    if path.as_posix() in _TEST_READ_FILES or path.name in _TEST_READ_NAMES:
+    if path.name in _TEST_READ_NAMES:
         return True
     return path.parts[0] == "plans" and path.name.startswith("P-")
 
@@ -41,3 +43,7 @@ def _documentation_only_change(repo_dir: str, run_cmd: _RunCmd, pathspec: list[s
     if paths and all(_is_documentation(path) for path in paths):
         return paths
     return []
+
+
+def _repo_wide_scan_tests(repo_dir: str) -> list[str]:
+    return [test for test in _REPO_WIDE_SCAN_TESTS if (Path(repo_dir) / test).is_file()]

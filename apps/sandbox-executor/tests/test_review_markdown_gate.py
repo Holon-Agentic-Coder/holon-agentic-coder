@@ -156,7 +156,7 @@ def _verify(repo: Path, monkeypatch, lint_code: int, test_code: int):
     real = review_loop.run_cmd
 
     def fake(args, cwd=None, env=None, check=True):
-        if args[:3] == ["uv", "run", "task"]:
+        if args[:2] == ["uv", "run"]:
             calls.append(args)
             code = lint_code if args[-1] == "lint" else test_code
             return subprocess.CompletedProcess(args, code, stdout="", stderr="boom")
@@ -202,13 +202,30 @@ def _write(repo: Path, relative: str, text: str) -> None:
 def test_documentation_only_change_skips_the_suite_and_logs(repo: Path, monkeypatch, caplog) -> None:
     caplog.set_level(logging.INFO, logger=review_loop.logger.name)
     _write(repo, "notes.md", "changed   \n")
-    _write(repo, "docs/guide.md", "guide\n")
+    _write(repo, "guides/guide.md", "guide\n")
     # why: the suite double fails, so a passing result proves the suite was never consulted
     result, calls = _verify(repo, monkeypatch, 0, 1)
     assert result == (True, True, None)
     assert calls == [["uv", "run", "task", "lint"]]
     assert _prettier_calls(repo)
-    assert "Resolver pre-push: only documentation changed (2); the test suite is left to CI." in caplog.text
+    assert "Resolver pre-push: only documentation changed (2); the full test suite is left to CI." in caplog.text
+
+
+def test_documentation_only_change_still_runs_the_repo_wide_scans(repo: Path, monkeypatch) -> None:
+    for scan in resolver_doc_only._REPO_WIDE_SCAN_TESTS:
+        _write(repo, scan, "def test_scan():\n    pass\n")
+    _git(repo, "add", "--", *resolver_doc_only._REPO_WIDE_SCAN_TESTS)
+    _git(repo, "commit", "-qm", "scans")
+    _write(repo, "notes.md", "changed\n")
+    (_, tests_ok, error), calls = _verify(repo, monkeypatch, 0, 1)
+    assert not tests_ok and error is not None and error.startswith("Resolver pre-push test failed (exit code 1)")
+    assert calls[-1] == ["uv", "run", "pytest", "-q", *resolver_doc_only._REPO_WIDE_SCAN_TESTS]
+    assert not _suite_ran(calls)
+
+
+def test_repo_wide_scans_include_the_hygiene_test() -> None:
+    scans = resolver_doc_only._repo_wide_scan_tests(str(Path(__file__).resolve().parents[3]))
+    assert scans == ["apps/sandbox-executor/tests/test_repository_hygiene.py"]
 
 
 @pytest.mark.parametrize(
@@ -224,6 +241,9 @@ def test_documentation_only_change_skips_the_suite_and_logs(repo: Path, monkeypa
         {"README.md": "readme\n"},
         {"apps/pkg/README.md": "readme\n"},
         {"docs/environment_variables.md": "env\n"},
+        {"docs/executor/agent_credentials_requirements.md": "creds\n"},
+        {"docs/planner/agent_credentials_requirements.md": "creds\n"},
+        {"docs/guide.md": "guide\n"},
     ],
     ids=[
         "source",
@@ -236,6 +256,9 @@ def test_documentation_only_change_skips_the_suite_and_logs(repo: Path, monkeypa
         "root-readme",
         "package-readme",
         "env-reference",
+        "executor-credentials",
+        "planner-credentials",
+        "any-docs",
     ],
 )
 def test_code_or_fixture_change_still_runs_the_suite(repo: Path, monkeypatch, changes: dict[str, str]) -> None:
@@ -258,7 +281,7 @@ def test_no_change_still_runs_the_suite(repo: Path, monkeypatch) -> None:
 
 
 def test_lint_failure_blocks_a_documentation_only_change(repo: Path, monkeypatch) -> None:
-    _write(repo, "docs/guide.md", "guide\n")
+    _write(repo, "guides/guide.md", "guide\n")
     (lint_ok, _, error), calls = _verify(repo, monkeypatch, 1, 0)
     assert not lint_ok and error == "Resolver pre-push lint failed (exit code 1): boom"
     assert not _suite_ran(calls)

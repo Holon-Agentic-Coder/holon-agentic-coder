@@ -47,6 +47,7 @@ def _build_pr_create_args(branch: str, base: str, title: str, body: str) -> list
     return [
         "pr",
         "create",
+        "--draft",
         *("--base", base, "--head", branch),
         *("--title", title or branch),
         *("--body", body or f"Automated PR for branch {branch}"),

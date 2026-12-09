@@ -23,6 +23,8 @@ _CONTAINER_START_FAILURE = re.compile(
 # why: a local command timeout echoes the whole command line, so a marker inside it proves nothing about the network,
 # why: and the timed-out command may already have taken effect, so repeating it is not safe.
 _LOCAL_COMMAND_TIMEOUT = re.compile(r"timed out after \d+(?:\.\d+)? seconds", re.IGNORECASE)
+# why: a joined detail can mix a permanent API rejection with a network blip from another step; the rejection wins.
+_PERMANENT_FAILURE = re.compile(r"\bHTTP 4\d\d\b|\bbad credentials\b", re.IGNORECASE)
 _MAX_TOTAL_WAIT_SECONDS = 120.0
 _DEFAULT_BACKOFF_SECONDS = (5.0, 30.0)
 _MAX_LOGGED_DETAIL_CHARS = 2000
@@ -31,7 +33,7 @@ _MAX_LOGGED_DETAIL_CHARS = 2000
 def is_transient_infra_failure(detail: str) -> bool:
     if not detail:
         return False
-    if _LOCAL_COMMAND_TIMEOUT.search(detail):
+    if _LOCAL_COMMAND_TIMEOUT.search(detail) or _PERMANENT_FAILURE.search(detail):
         return False
     lowered = detail.lower()
     if _CONTAINER_START_FAILURE.search(lowered):

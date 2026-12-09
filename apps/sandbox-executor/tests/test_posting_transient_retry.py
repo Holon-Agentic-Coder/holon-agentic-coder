@@ -63,6 +63,9 @@ PERMANENT_DETAILS = [
     "finished in 125.5s",
     "Reviewer timed out after 900 seconds",
     COMMAND_TIMEOUT_QUOTING_A_MARKER,
+    f"HTTP 422: Unprocessable Entity\n{CONNECTION_RESET}",
+    f"{DNS_FAILURE}; HTTP 401: Bad credentials",
+    f"Bad credentials\n{CONNECTION_RESET}",
 ]
 
 

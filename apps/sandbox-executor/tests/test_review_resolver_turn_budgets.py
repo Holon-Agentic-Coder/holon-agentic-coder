@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 from sandbox_executor.agent_runner import AgentRunner, get_runner
-from sandbox_executor.budgets import TurnBudgets
+from sandbox_executor.budgets import BudgetBreach, TurnBudgets
 from sandbox_executor.entrypoint import review_loop
 from sandbox_executor.entrypoint.review_loop import _run_resolver_agent
 from sandbox_executor.turns import TurnResult
@@ -109,3 +109,26 @@ def test_run_resolver_agent_fallback_to_compose_cmd(tmp_path: Path, monkeypatch:
     assert run_calls[0][1] == repo_dir
     assert isinstance(run_calls[0][2], TurnBudgets)
     assert run_calls[0][3] == repo_dir
+
+
+def test_resolver_turn_watches_worktree_and_times_out_on_turn_breach(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo_dir = str(tmp_path)
+    dispositions_path = str(tmp_path / "dispositions.json")
+    recorded: dict[str, object] = {}
+
+    def fake_run_turn(cmd: list[str], cwd: str | None = None, **kwargs: object) -> TurnResult:
+        recorded["cwd"] = cwd
+        recorded["kwargs"] = kwargs
+        return TurnResult(returncode=0, breach=BudgetBreach("resolver", "turn", 1800, 1800.5))
+
+    monkeypatch.setattr(review_loop, "get_runner", lambda _agent_id: get_runner("antigravity-agent"))
+    monkeypatch.setattr(review_loop, "run_turn", fake_run_turn)
+    with pytest.raises(RuntimeError, match="Resolver agent timed out"):
+        _run_resolver_agent(repo_dir, "antigravity-agent", "test-model", "prompt", dispositions_path)
+
+    kwargs = recorded["kwargs"]
+    assert isinstance(kwargs, dict)
+    assert kwargs["watch_tree"] == recorded["cwd"] == repo_dir
+    assert "watch_path" not in kwargs

@@ -6,6 +6,8 @@ import subprocess
 from collections.abc import Callable, Mapping
 from typing import Any
 
+from sandbox_executor.base_ci_capacity import CapacityRerun
+from sandbox_executor.flow.github.adapter import GitHubAdapter
 from sandbox_executor.flow.github.ci_failure_detail import STEP_LOOKUP_TIMEOUT_SECONDS, parse_run_id
 
 PASSED = "passed"
@@ -24,6 +26,7 @@ _NON_FAILING_CONCLUSIONS = PASSING_CONCLUSIONS | CANCELLED_CONCLUSIONS
 _STARTUP_FAILURE = "startup_failure"
 _WORKFLOW_RUNS_JQ = ".workflow_runs[] | {id, name, event, status, conclusion, html_url}"
 _SCHEDULE_EVENT = "schedule"
+_STEP_RAN_CONCLUSIONS = frozenset({"success", "failure"})
 
 HeadCheck = dict[str, Any]
 _WorkflowRun = dict[str, str]
@@ -204,6 +207,41 @@ def probe_head_checks(repo_dir: str, sha: str, proxy_env: Mapping[str, str] | No
 
 def gh_head_checks_probe(repo_dir: str, proxy_env: Mapping[str, str] | None = None) -> HeadChecksProbe:
     return lambda sha: probe_head_checks(repo_dir, sha, proxy_env)
+
+
+def _fetch_run_jobs(repo_dir: str, run_id: str, proxy_env: Mapping[str, str] | None) -> list[Any] | None:
+    try:
+        result = _run_gh(["gh", "run", "view", run_id, "--json", "jobs"], repo_dir, proxy_env)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if result.returncode != 0:
+        return None
+    try:
+        jobs = json.loads(result.stdout).get("jobs")
+    except (json.JSONDecodeError, ValueError, TypeError, AttributeError):
+        return None
+    return jobs if isinstance(jobs, list) else None
+
+
+def _no_step_ran_in_job(jobs: list[Any], job_name: str) -> bool:
+    try:
+        named_jobs = [job for job in jobs if job.get("name") == job_name]
+        step_conclusions = {
+            str(step.get("conclusion") or "").lower() for job in named_jobs for step in job.get("steps") or []
+        }
+    except (TypeError, AttributeError):
+        return False
+    return bool(named_jobs) and _STEP_RAN_CONCLUSIONS.isdisjoint(step_conclusions)
+
+
+def capacity_rerun(repo_dir: str, proxy_env: Mapping[str, str] | None = None) -> CapacityRerun:
+    def no_step_ran(check: Mapping[str, Any]) -> bool:
+        run_id = str(check.get("run_id") or "")
+        jobs = _fetch_run_jobs(repo_dir, run_id, proxy_env) if run_id else None
+        return jobs is not None and _no_step_ran_in_job(jobs, str(check.get("name") or ""))
+
+    adapter = GitHubAdapter(repo_dir, dict(proxy_env) if proxy_env else None)
+    return CapacityRerun(no_step_ran=no_step_ran, rerun=adapter.rerun_run)
 
 
 def is_pending(check: Mapping[str, Any]) -> bool:

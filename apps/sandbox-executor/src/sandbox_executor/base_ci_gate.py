@@ -9,6 +9,7 @@ from typing import Any, Protocol
 from urllib.parse import urlsplit
 
 from sandbox_executor.approval_stamp import SHORT_SHA_CHARS
+from sandbox_executor.base_ci_capacity import CapacityRerun, capacity_rerun_probe, rerun_log
 from sandbox_executor.git import run_git
 
 BASE_CI_WAIT_SECONDS = 1200
@@ -114,6 +115,7 @@ class BaseCiSeams:
     sleep: Callable[[float], None] = time.sleep
     starting_base_sha: BaseHeadReader = starting_base_head_sha
     pending_seconds: Callable[[], int] = pending_wait_seconds
+    capacity: CapacityRerun | None = None
 
 
 @dataclass(frozen=True)
@@ -220,6 +222,9 @@ def _read_base_checks(
     if not sha:
         return unreadable
     probe = seams.probe or head_checks.gh_head_checks_probe(repo_dir)
+    factory = None if seams.probe else getattr(head_checks, "capacity_rerun", None)
+    if wait and (capacity := seams.capacity or (factory and factory(repo_dir))):
+        probe = capacity_rerun_probe(probe, capacity, head_checks.is_cancelled, head_checks.is_failed, rerun_log)
     checks = probe(sha)
     if checks is None:
         return replace(unreadable, head_sha=sha)

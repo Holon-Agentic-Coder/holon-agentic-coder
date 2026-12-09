@@ -350,6 +350,7 @@
     "PASSING_CONCLUSIONS",
     "PENDING",
     "PENDING_STATUSES",
+    "capacity_rerun",
     "classify_head_checks",
     "gh_head_checks_probe",
     "is_cancelled",

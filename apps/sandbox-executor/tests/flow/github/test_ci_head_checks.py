@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -375,3 +376,168 @@ def test_empty_check_runs_fail_safely_when_actions_runs_lookup_fails(
 
     assert checks == []
     assert ci_head_checks.classify_head_checks(checks) == ci_head_checks.PENDING
+
+
+CAPACITY_CHECK = {"name": "unit", "run_id": "900"}
+RUN_VIEW_ARGV = ["gh", "run", "view", "900", "--json", "jobs"]
+PROXY_ENV = {"HTTPS_PROXY": "http://proxy.invalid:3128"}
+
+RunViewAnswer = list[Any] | subprocess.CompletedProcess[str] | BaseException
+
+
+def _job(name: str, *step_conclusions: str | None) -> dict[str, Any]:
+    return {"name": name, "steps": [{"name": "step", "conclusion": conclusion} for conclusion in step_conclusions]}
+
+
+def _install_run_view_stub(monkeypatch: pytest.MonkeyPatch, run_view: RunViewAnswer) -> list[list[str]]:
+    invoked: list[list[str]] = []
+
+    def fake_run(argv: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[str]:
+        invoked.append(list(argv))
+        if isinstance(run_view, BaseException):
+            raise run_view
+        if isinstance(run_view, subprocess.CompletedProcess):
+            return run_view
+        return _completed(argv, json.dumps({"jobs": run_view}))
+
+    monkeypatch.setattr(ci_head_checks.subprocess, "run", fake_run)
+    return invoked
+
+
+@dataclass
+class RecordedAdapter:
+    repo_dir: str
+    proxy_env: dict[str, str] | None
+    rerun_run_ids: list[str] = field(default_factory=list)
+
+    def rerun_run(self, run_id: str) -> bool:
+        self.rerun_run_ids.append(run_id)
+        return True
+
+
+@pytest.fixture
+def rerunner_requests(monkeypatch: pytest.MonkeyPatch) -> list[RecordedAdapter]:
+    adapters: list[RecordedAdapter] = []
+
+    def record_adapter(repo_dir: str, proxy_env: dict[str, str] | None = None) -> RecordedAdapter:
+        adapters.append(RecordedAdapter(repo_dir, proxy_env))
+        return adapters[-1]
+
+    monkeypatch.setattr(ci_head_checks, "GitHubAdapter", record_adapter)
+    return adapters
+
+
+@pytest.mark.usefixtures("rerunner_requests")
+@pytest.mark.parametrize(
+    "jobs",
+    [
+        [_job("unit")],
+        [_job("unit", "cancelled", "skipped", None)],
+        [{"name": "unit"}],
+        [{"name": "unit", "steps": None}],
+    ],
+    ids=["empty-steps", "no-step-concluded", "no-steps-key", "null-steps"],
+)
+def test_capacity_rerun_sees_no_step_ran(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, jobs: list[Any]) -> None:
+    _install_run_view_stub(monkeypatch, [_job("hygiene", "success"), *jobs])
+
+    assert ci_head_checks.capacity_rerun(str(tmp_path)).no_step_ran(CAPACITY_CHECK) is True
+
+
+@pytest.mark.usefixtures("rerunner_requests")
+@pytest.mark.parametrize("conclusion", ["success", "failure", "SUCCESS"])
+def test_capacity_rerun_sees_a_step_that_ran(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, conclusion: str) -> None:
+    _install_run_view_stub(monkeypatch, [_job("unit", conclusion, "cancelled")])
+
+    assert ci_head_checks.capacity_rerun(str(tmp_path)).no_step_ran(CAPACITY_CHECK) is False
+
+
+@pytest.mark.usefixtures("rerunner_requests")
+@pytest.mark.parametrize("jobs", [[_job("hygiene"), _job("macos")], []], ids=["other-jobs-only", "no-jobs"])
+def test_capacity_rerun_never_assumes_a_missing_job_is_a_capacity_cancel(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, jobs: list[Any]
+) -> None:
+    _install_run_view_stub(monkeypatch, jobs)
+
+    assert ci_head_checks.capacity_rerun(str(tmp_path)).no_step_ran(CAPACITY_CHECK) is False
+
+
+@pytest.mark.usefixtures("rerunner_requests")
+@pytest.mark.parametrize(
+    "run_view",
+    [
+        _completed(["gh"], stdout="{not-valid-json"),
+        _completed(["gh"], stdout=json.dumps({"jobs": [_job("unit")]}), returncode=1),
+        subprocess.TimeoutExpired(["gh"], 30.0),
+        OSError("gh unavailable"),
+        _completed(["gh"], stdout="[1, 2, 3]"),
+        _completed(["gh"], stdout='{"jobs": null}'),
+        _completed(["gh"], stdout=""),
+        ["unit", 7],
+        [{"name": "unit", "steps": 7}],
+        [{"name": "unit", "steps": ["cancelled"]}],
+    ],
+    ids=[
+        "malformed-json",
+        "nonzero-exit",
+        "timeout",
+        "os-error",
+        "json-list",
+        "null-jobs",
+        "empty-output",
+        "non-mapping-jobs",
+        "non-list-steps",
+        "non-mapping-steps",
+    ],
+)
+def test_capacity_rerun_never_assumes_unreadable_jobs_are_a_capacity_cancel(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, run_view: RunViewAnswer
+) -> None:
+    _install_run_view_stub(monkeypatch, run_view)
+
+    assert ci_head_checks.capacity_rerun(str(tmp_path)).no_step_ran(CAPACITY_CHECK) is False
+
+
+@pytest.mark.usefixtures("rerunner_requests")
+def test_capacity_rerun_sees_a_step_that_ran_in_one_of_two_jobs_with_the_check_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _install_run_view_stub(monkeypatch, [_job("unit"), _job("unit", "success")])
+
+    assert ci_head_checks.capacity_rerun(str(tmp_path)).no_step_ran(CAPACITY_CHECK) is False
+
+
+@pytest.mark.usefixtures("rerunner_requests")
+@pytest.mark.parametrize("check", [{"name": "unit"}, {"name": "unit", "run_id": None}], ids=["no-key", "null"])
+def test_capacity_rerun_never_looks_up_a_check_without_run_id(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, check: dict[str, Any]
+) -> None:
+    invoked = _install_run_view_stub(monkeypatch, [_job("unit")])
+
+    assert ci_head_checks.capacity_rerun(str(tmp_path)).no_step_ran(check) is False
+    assert invoked == []
+
+
+@pytest.mark.usefixtures("rerunner_requests")
+def test_capacity_rerun_reads_the_jobs_with_one_read_only_gh_call(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    invoked = _install_run_view_stub(monkeypatch, [_job("unit")])
+
+    ci_head_checks.capacity_rerun(str(tmp_path)).no_step_ran(CAPACITY_CHECK)
+
+    assert invoked == [RUN_VIEW_ARGV]
+    assert all("rerun" not in argv for argv in invoked)
+
+
+def test_capacity_rerun_dispatches_through_the_github_adapter(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, rerunner_requests: list[RecordedAdapter]
+) -> None:
+    invoked = _install_run_view_stub(monkeypatch, [_job("unit")])
+
+    capacity = ci_head_checks.capacity_rerun(str(tmp_path), PROXY_ENV)
+
+    assert [(adapter.repo_dir, adapter.proxy_env) for adapter in rerunner_requests] == [(str(tmp_path), PROXY_ENV)]
+    assert invoked == []
+    assert capacity.rerun("900") is True
+    assert rerunner_requests[0].rerun_run_ids == ["900"]

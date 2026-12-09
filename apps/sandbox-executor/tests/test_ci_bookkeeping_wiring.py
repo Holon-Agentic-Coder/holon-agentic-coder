@@ -396,7 +396,7 @@ def test_main_push_workflow_runs_in_full_once_a_day(workflow: str) -> None:
     text = workflow_text(workflow)
     on_block = text.partition("\non:\n")[2].partition("\n\n")[0]
 
-    assert set(parse_triggers(text)) == {"push", "pull_request", "workflow_dispatch", "schedule"}
+    assert set(parse_triggers(text)) == {"push", "pull_request", "merge_group", "workflow_dispatch", "schedule"}
     crons = re.findall(r'^    - cron: "([^"]+)"$', on_block, flags=re.MULTILINE)
     assert len(crons) == 1
     fields = crons[0].split()

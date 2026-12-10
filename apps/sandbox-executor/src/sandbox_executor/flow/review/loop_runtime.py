@@ -19,8 +19,9 @@ from sandbox_executor.flow.review.ci_inspection import CiInspectionInputs
 from sandbox_executor.flow.review.local_tests import _ReviewTestGate
 from sandbox_executor.flow.review.loop_state import _ReviewLoopState
 from sandbox_executor.flow.review.resolver import DispositionRecorder
+from sandbox_executor.review_convergence import convergence_signal
 from sandbox_executor.review_ensemble import ConsensusVerdict, ReviewerResult
-from sandbox_executor.review_report import FindingRow
+from sandbox_executor.review_report import FindingRow, collect_review_data, finding_signature
 
 _CONSENSUS_PASSTHROUGH_KEYS = (
     "mergeability",
@@ -86,6 +87,16 @@ class _LoopRuntime:
     auto_pr: bool
 
 
+def _iteration_convergence(state: _ReviewLoopState) -> dict[str, Any]:
+    signatures = [
+        finding_signature(f.severity, f.path, f.line, f.summary) for f in collect_review_data(state.reviewers).findings
+    ]
+    signal = convergence_signal(
+        state.iteration, signatures, state.prev_finding_sigs, state.prev_head_sha, state.reviewed_head_sha or ""
+    )
+    return dataclasses.asdict(signal)
+
+
 def _build_iteration_action_record(
     state: _ReviewLoopState,
     review_target: str,
@@ -105,6 +116,7 @@ def _build_iteration_action_record(
         "review_severity": state.severity if state.severity in ("critical", "important", "nit") else None,
         "review_iteration": state.iteration,
         "review_finding_ids": state.finding_ids if state.finding_ids else None,
+        "review_convergence": _iteration_convergence(state),
         "labels": ["review", "review-loop", f"iteration-{state.iteration}"],
         "error_context": (
             records._bounded_error_context(findings_context) if (state.finding_ids or state.infra_error) else None

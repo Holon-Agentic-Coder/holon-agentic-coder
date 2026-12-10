@@ -30,12 +30,7 @@ from sandbox_executor.agent_runner import (
 )
 from sandbox_executor.exit_errors import CliRefusal
 
-
-def _docker_image_available(image_name: str) -> bool:
-    # why: docker run exits 125 for an unresolvable image, so rejecting only 127 would pass without running anything
-    probe = subprocess.run(["docker", "image", "inspect", image_name], capture_output=True, text=True)
-    return probe.returncode == 0
-
+from tests.docker_image_probe import docker_image_available
 
 SETTINGS_FILE = "<private settings file>"
 COMMAND_NOT_FOUND_EXIT = 127
@@ -297,7 +292,7 @@ def test_real_images_have_binaries(agent_id: str) -> None:
     image_name = _AGENT_IMAGE_MAPPING.get(agent_id)
     assert image_name is not None, f"Missing image mapping for agent: {agent_id}"
 
-    if not _docker_image_available(image_name):
+    if not docker_image_available(image_name):
         pytest.skip(f"Docker image '{image_name}' is not built in this environment.")
 
     cmd = ["docker", "run", "--rm", image_name, runner.binary_name, "--help"]
@@ -323,7 +318,7 @@ def test_real_images_get_version(agent_id: str) -> None:
     image_name = _AGENT_IMAGE_MAPPING.get(agent_id)
     assert image_name is not None, f"Missing image mapping for agent: {agent_id}"
 
-    if not _docker_image_available(image_name):
+    if not docker_image_available(image_name):
         pytest.skip(f"Docker image '{image_name}' is not built in this environment.")
 
     code = (

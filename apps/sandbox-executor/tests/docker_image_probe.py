@@ -14,6 +14,6 @@ def docker_image_available(image_name: str) -> bool:
             check=False,
         )
     except subprocess.TimeoutExpired:
-        # why: a daemon that does not answer in time counts as an unbuilt image, so real-image tests skip, not stall a worker
+        # why: a stalled daemon reads as an unbuilt image so real-image tests skip instead of blocking an xdist worker
         return False
     return probe.returncode == 0

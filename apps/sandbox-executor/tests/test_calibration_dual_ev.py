@@ -509,11 +509,12 @@ def test_legacy_fallback_uses_every_execution_summary_row() -> None:
 
 
 def test_execution_rows_match_by_id_without_a_plan_branch() -> None:
-    from sandbox_executor.calibration_ev import is_matching_execution_record
+    from sandbox_executor.calibration_ev import is_matching_record
     from sandbox_executor.calibration_rows import is_execution_row
 
-    assert is_matching_execution_record({"execution_id": "E-9"}, "E-9", MATRIX_PLAN)
-    assert is_matching_execution_record({"execution_id": "legacy-9"}, "legacy-9", "")
+    assert is_matching_record({"execution_id": "E-9"}, "E-9", MATRIX_PLAN)
+    assert is_execution_row({"execution_id": "E-9"}, "E-9")
+    assert is_matching_record({"execution_id": "legacy-9"}, "legacy-9", "")
     assert is_execution_row({"execution_id": "legacy-9"}, "legacy-9")
     assert not is_execution_row({"execution_id": "XXXX"})
     assert row_stage({"execution_id": "XXXX"}) == "other"

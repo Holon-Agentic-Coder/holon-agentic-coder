@@ -29,7 +29,6 @@ from sandbox_executor.budgets_timer import Clock as Clock
 from sandbox_executor.budgets_timer import Sleeper as Sleeper
 from sandbox_executor.budgets_timer import StageTimer as StageTimer
 from sandbox_executor.budgets_timer import active_stage_timer as active_stage_timer
-from sandbox_executor.budgets_timer import current_stage_timer as current_stage_timer
 from sandbox_executor.budgets_timer import format_minutes as format_minutes
 from sandbox_executor.budgets_timer import format_stage_summary as format_stage_summary
 

@@ -672,7 +672,7 @@ def test_bare_review_loop_still_runs_in_a_container(probe_env, monkeypatch):
     monkeypatch.setattr("sandbox_executor.cli.detect_holon_coherence", lambda *_, **__: False)
     monkeypatch.setattr("sandbox_executor.cli.run_docker_container", docker)
     monkeypatch.setattr("sandbox_executor.flow.run_review_loop_cli", local)
-    monkeypatch.setattr("sandbox_executor.git_flow.resolve_review_worktree", lambda path, *_: path)
+    monkeypatch.setattr("sandbox_executor.git_flow_worktrees.resolve_review_worktree", lambda path, *_: path)
     assert _run_main(monkeypatch, ["holon", "review-loop", "I-1/P-2/E-3/_"]) == 0
     assert not local.called
     role, image, container_args = docker.calls[0][0]

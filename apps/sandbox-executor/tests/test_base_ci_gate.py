@@ -582,7 +582,7 @@ def _install_main_schedule_probe_stub(
             return workflow_runs_response
         return subprocess.CompletedProcess(args=argv, returncode=1, stdout="", stderr="")
 
-    monkeypatch.setattr(ci_head_checks.subprocess, "run", fake_run)
+    monkeypatch.setattr(subprocess, "run", fake_run)
 
 
 def test_base_ci_gate_proceeds_when_push_is_green_and_schedule_suites_are_pending_or_cancelled(

@@ -29,7 +29,6 @@ from scripts.ci_durations_collect import (
 )
 from scripts.ci_durations_stats import (
     annotate,
-    ceiling_for,
     load_ceilings,
     parse_ceilings,
     rolling_medians,
@@ -418,14 +417,11 @@ def test_ceilings_are_read_from_the_committed_workflows() -> None:
         ("ci-durations.yml", "report"): 600,
     }
     assert {key: ceilings.get(key) for key in expected} == expected
-    assert ceiling_for(point(1, 1.0), ceilings) == 900
-    assert (
-        ceiling_for(
-            point(1, 1.0, job="Workspace survival (ubuntu-latest)", workflow_path="x/test-stress.yml"), ceilings
-        )
-        == 900
-    )
-    assert ceiling_for(point(1, 1.0, job="lint"), ceilings) is None
+    assert ceilings.get(point(1, 1.0).ceiling_key) == 900
+    stress = point(1, 1.0, job="Workspace survival (ubuntu-latest)", workflow_path="x/test-stress.yml")
+    assert stress.ceiling_key == ("test-stress.yml", stress.job_key)
+    assert ceilings.get(stress.ceiling_key) == 900
+    assert ceilings.get(point(1, 1.0, job="lint").ceiling_key) is None
 
 
 _COMPOSITE = """\

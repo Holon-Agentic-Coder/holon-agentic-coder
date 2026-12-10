@@ -19,12 +19,12 @@ from scripts.ci_durations_stats import (
     Ceilings,
     Regression,
     annotate,
-    ceiling_for,
     load_ceilings,
     rolling_medians,
     slowest_vs_baseline,
 )
 from scripts.ci_timing_gate import FETCH_ERRORS, default_opener
+from scripts.markdown_table import markdown_row
 
 SCHEMA_VERSION = 1
 SUMMARY_LIMIT = 10
@@ -66,15 +66,18 @@ def format_summary(regressions: list[Regression], ceilings: Ceilings, meta: Repo
         "| --- | -- | ----------- | ------ | ----- | ----- | ------- | --- |",
     ]
     for reg in regressions:
-        ceiling = ceiling_for(reg.row, ceilings)
-        workflow, job, runner = (
-            cell.replace("|", "\\|") for cell in (reg.row.workflow, reg.row.job_key, reg.row.runner_os)
+        ceiling = ceilings.get(reg.row.ceiling_key)
+        cells = (
+            f"{reg.row.workflow} / {reg.row.job_key}",
+            reg.row.runner_os,
+            f"{reg.row.duration_seconds:.0f} s",
+            f"{reg.median:.0f} s",
+            f"{reg.delta:+.0f} s",
+            f"{reg.ratio:.2f}x",
+            f"{ceiling} s" if ceiling is not None else "n/a",
+            f"[run]({reg.row.run_url})",
         )
-        lines.append(
-            f"| {workflow} / {job} | {runner} "
-            f"| {reg.row.duration_seconds:.0f} s | {reg.median:.0f} s | {reg.delta:+.0f} s | {reg.ratio:.2f}x "
-            f"| {f'{ceiling} s' if ceiling is not None else 'n/a'} | [run]({reg.row.run_url}) |"
-        )
+        lines.append(markdown_row(cells))
     return lines
 
 

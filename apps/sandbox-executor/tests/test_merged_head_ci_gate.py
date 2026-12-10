@@ -3,13 +3,13 @@
 from __future__ import annotations
 
 import json
+import subprocess
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 from sandbox_executor.flow import FlowContext, FlowStage, StageResult, StageStatus
-from sandbox_executor.flow.github import ci_head_checks
 from sandbox_executor.flow.github.ci_head_checks import (
     classify_head_checks,
     latest_checks_for_head,
@@ -156,7 +156,7 @@ def test_probe_reads_the_exact_sha_and_fails_closed_on_errors(monkeypatch: pytes
         out = outputs[argv[3].rsplit("/", 1)[1]]
         return SimpleNamespace(returncode=0, stdout=out.replace('"id": 5}', '"id": 5, "status": "completed"}'))
 
-    monkeypatch.setattr(ci_head_checks.subprocess, "run", fake_run)
+    monkeypatch.setattr(subprocess, "run", fake_run)
     expected = check(run_id=None, check_suite_id=5, suite_status="completed")
     assert probe_head_checks(str(tmp_path), MERGED) == [expected]
     assert calls[0][:3] == ["gh", "api", "--paginate"]
@@ -166,13 +166,13 @@ def test_probe_reads_the_exact_sha_and_fails_closed_on_errors(monkeypatch: pytes
     outputs["check-suites"] = ""  # a suite the endpoint does not list never counts as completed
     assert probe_head_checks(str(tmp_path), MERGED) == [{**expected, "suite_status": ""}]
 
-    monkeypatch.setattr(ci_head_checks.subprocess, "run", lambda *a, **k: SimpleNamespace(returncode=1, stdout=""))
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: SimpleNamespace(returncode=1, stdout=""))
     assert probe_head_checks(str(tmp_path), MERGED) is None
 
     def boom(*_: Any, **__: Any) -> None:
         raise OSError("no gh")
 
-    monkeypatch.setattr(ci_head_checks.subprocess, "run", boom)
+    monkeypatch.setattr(subprocess, "run", boom)
     assert probe_head_checks(str(tmp_path), MERGED) is None
 
 

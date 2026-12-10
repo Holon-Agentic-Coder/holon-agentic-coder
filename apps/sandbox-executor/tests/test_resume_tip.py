@@ -15,8 +15,9 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from sandbox_executor.entrypoint import executor
+from sandbox_executor.entrypoint import executor, git_locks
 from sandbox_executor.entrypoint.execution_workspace import resolve_partial_head
+from sandbox_executor.entrypoint.git_locks import clear_abandoned_locks
 from sandbox_executor.entrypoint.partial_resume import RESUMED, merge_plan_tip, start_execution_branch
 from sandbox_executor.flow import (
     FlowContext,
@@ -145,6 +146,23 @@ def test_a_resume_in_a_linked_worktree_clears_an_abandoned_index_lock(host: Path
     abandoned.write_text("abandoned by a timed-out git command", encoding="utf-8")
     stale_age = time.time() - 3600
     os.utime(abandoned, (stale_age, stale_age))
+
+    assert resume(linked) == recorded_head(host)
+    assert not abandoned.exists()
+    assert git(linked, "rev-parse", "--abbrev-ref", "HEAD") == NEW_EXEC
+
+
+def test_a_resume_right_after_a_timed_out_run_clears_a_young_pre_run_index_lock(host: Path, monkeypatch) -> None:
+    monkeypatch.setattr(git_locks, "git_process_running", lambda: False)
+    linked = host.parent / "linked"
+    git(host, "worktree", "add", "--detach", str(linked))
+    abandoned = Path(git(linked, "rev-parse", "--absolute-git-dir")) / "index.lock"
+    abandoned.write_text("left by the timed-out git status of the previous run", encoding="utf-8")
+    left_at = time.time() - 5
+    os.utime(abandoned, (left_at, left_at))
+    run_started_at = time.time()
+
+    clear_abandoned_locks(str(linked), run_started_at=run_started_at)
 
     assert resume(linked) == recorded_head(host)
     assert not abandoned.exists()

@@ -5,11 +5,13 @@ import os
 import re
 import subprocess
 import sys
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+import sandbox_executor.entrypoint.executor.run as run_module
 from sandbox_executor.budgets import BudgetBreach
 from sandbox_executor.entrypoint import executor
 from sandbox_executor.entrypoint.execution_args import ExecutionArgs
@@ -176,6 +178,49 @@ def test_main_execution_flow(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) ->
     assert content is not None
     assert "P-123" in content
     assert "success" in content
+
+
+def test_main_sweeps_locks_with_its_own_run_start_before_cutting_the_branch(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    runner = _FakeRunner()
+    events: list[tuple[object, ...]] = []
+    cut_branch = run_module.start_execution_branch
+
+    def fake_run_cmd(args: list[str], cwd: str | None = None, **_kwargs: object) -> SimpleNamespace:
+        if _cuts_branch(args) and cwd is not None:
+            _write_plan_rows(
+                cwd,
+                [{"plan_id": "P-123", "intent_branch": "I-456/_", "entropy": 2.0, "entropy_budget": 5.0}],
+            )
+        return _completed_process(0, "OK")
+
+    def record_sweep(repo_dir: str, *, run_started_at: float | None = None) -> None:
+        events.append(("sweep", repo_dir, run_started_at, time.time()))
+
+    def record_branch(*args: object, **kwargs: object) -> str | None:
+        events.append(("branch",))
+        return cut_branch(*args, **kwargs)
+
+    monkeypatch.setattr("sandbox_executor.entrypoint.executor.run.clear_abandoned_locks", record_sweep)
+    monkeypatch.setattr("sandbox_executor.entrypoint.executor.run.start_execution_branch", record_branch)
+    monkeypatch.setattr("sandbox_executor.entrypoint.executor.seams.run_cmd", fake_run_cmd)
+    monkeypatch.setattr("sandbox_executor.entrypoint.executor.seams.get_runner", lambda *_args, **_kwargs: runner)
+    monkeypatch.setattr("sandbox_executor.entrypoint.executor.seams.validate_mounted_workspace", _validate_stub)
+    monkeypatch.setenv("HOLON_TARGET_WORKTREE", str(tmp_path))
+    monkeypatch.setattr(sys, "argv", ["executor.py", "I-456/P-123/_", "antigravity-agent", "gemini-3.5-flash"])
+    test_started = time.time()
+
+    executor.main()
+
+    sweeps = [event for event in events if event[0] == "sweep"]
+    assert len(sweeps) == 1
+    _, repo_dir, run_started_at, sweep_time = sweeps[0]
+    assert repo_dir == str(tmp_path)
+    assert isinstance(run_started_at, float)
+    assert isinstance(sweep_time, float)
+    assert test_started <= run_started_at <= sweep_time
+    assert events.index(sweeps[0]) < events.index(("branch",))
 
 
 def test_main_converges_prettier_on_markdown_artifacts(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

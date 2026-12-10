@@ -90,7 +90,7 @@ def test_has_recorded_decomposition_needs_both_the_flag_and_progress():
     assert has_recorded_decomposition(None) is False
 
 
-def test_child_checkpoint_path_is_the_path_save_checkpoint_writes_and_distinct_per_child(tmp_path):
+def test_default_checkpoint_path_is_the_path_save_checkpoint_writes_and_distinct_per_child(tmp_path):
     parent = FlowContext(repo_dir=str(tmp_path), token_reduce=False)
     paths = []
     for entry in initial_progress(ITEMS[:2], PLAN):

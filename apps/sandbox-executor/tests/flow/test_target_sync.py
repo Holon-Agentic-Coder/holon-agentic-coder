@@ -313,7 +313,7 @@ def test_an_error_after_the_merge_commit_adds_no_second_row(repos_with, monkeypa
     assert _git(work, "status", "--porcelain") == ""
 
 
-def test_active_flow_branch_selects_plan_branch_for_stage3_pre_dispatch_boundaries():
+def test_branch_candidates_prefer_plan_branch_for_stage3_pre_dispatch_boundaries():
     ctx = FlowContext(
         intent_branch="I-1-x/_",
         plan_branch="I-1-x/P-2/_",

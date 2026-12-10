@@ -90,7 +90,7 @@ def test_the_dry_run_result_names_the_plan_branch_without_metrics():
     }
 
 
-def test_plan_id_of_reads_the_last_segment_of_a_plan_branch():
+def test_plan_stage_payload_plan_id_reads_the_last_segment_of_a_plan_branch():
     assert (
         plan_stage_payload(FlowContext(), "I-1-x/I-3-y/P-2-CLA-CO5.5/_", "plans/p.md", {}, [])["plan_id"]
         == "P-2-CLA-CO5.5"

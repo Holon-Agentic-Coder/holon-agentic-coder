@@ -320,7 +320,7 @@ def test_missing_summary_row_skips_reconciliation_without_guessing(
         (["not json", [1, 2], {"event_type": "reconciliation", "parent_action_id": EXEC}], True),
     ],
 )
-def test_already_reconciled_guard(tmp_path: Path, rows: list, expected: bool) -> None:
+def test_recorded_verdicts_guard(tmp_path: Path, rows: list, expected: bool) -> None:
     ledger = tmp_path / "executions.jsonl"
     ledger.write_text("".join((row if isinstance(row, str) else json.dumps(row)) + "\n" for row in rows))
     assert bool(recorded_verdicts(str(ledger), EXEC)) is expected

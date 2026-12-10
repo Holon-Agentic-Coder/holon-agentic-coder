@@ -656,7 +656,7 @@ def _build_review_context(
     with_module_budget_flag(os.environ, intent_data)
     review_scope_paths = [p.strip() for raw in (args.review_paths or []) for p in raw.split(",") if p.strip()]
     context = FlowContext(
-        repo_dir=repo_dir,
+        target_worktree=repo_dir,
         intent_data=intent_data,
         plan_branch=_resolve_plan_branch(repo_dir, head_branch),
         execution_branch=head_branch,

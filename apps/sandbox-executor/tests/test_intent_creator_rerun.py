@@ -104,3 +104,24 @@ def test_a_rerun_keeps_the_committed_parent_and_an_uncommitted_sibling_row(mount
     assert child_rows[0]["created_at"] != "2026-01-01T00:01:00.000Z"
     assert len(committed.splitlines()) == 3
     assert _git(mounted_repo, "status", "--porcelain") == ""
+
+
+def test_a_rerun_keeps_rows_of_a_fragment_whose_committed_rows_were_edited(mounted_repo: Path, tmp_path: Path) -> None:
+    fragment_rel = f"{PENDING_INTENTS_REL}/I-300-root.jsonl"
+    fragment = mounted_repo / fragment_rel
+    fragment.parent.mkdir(parents=True)
+    fragment.write_text(_row_line("I-300-root", "2026-01-01T00:00:00.000Z"), encoding="utf-8")
+    _commit_all(mounted_repo, "intent: parent")
+    _git(mounted_repo, "update-ref", "refs/remotes/origin/main", "main")
+    child = "I-300-root--1-child"
+    edited_parent_line = _row_line("I-300-root", "2026-01-01T00:00:00.000Z").replace("proposed", "accepted")
+    before_append = edited_parent_line + _row_line(child, "2026-01-01T00:01:00.000Z")
+    fragment.write_text(before_append, encoding="utf-8")
+    _request_intent(tmp_path, child)
+
+    intent_creator.main()
+
+    committed = _git(mounted_repo, "show", f"HEAD:{fragment_rel}") + "\n"
+    assert committed.startswith(before_append)
+    child_rows = [row for row in _committed_rows(mounted_repo, fragment_rel) if row["branch"] == child]
+    assert len(child_rows) == 2

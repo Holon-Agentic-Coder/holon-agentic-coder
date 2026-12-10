@@ -64,7 +64,7 @@ def _install_gh_stub(
             return _completed(argv, _jsonl(workflow_runs or []))
         return _completed(argv, returncode=1)
 
-    monkeypatch.setattr(ci_head_checks.subprocess, "run", fake_run)
+    monkeypatch.setattr(subprocess, "run", fake_run)
     return invoked
 
 
@@ -400,7 +400,7 @@ def _install_run_view_stub(monkeypatch: pytest.MonkeyPatch, run_view: RunViewAns
             return run_view
         return _completed(argv, json.dumps({"jobs": run_view}))
 
-    monkeypatch.setattr(ci_head_checks.subprocess, "run", fake_run)
+    monkeypatch.setattr(subprocess, "run", fake_run)
     return invoked
 
 

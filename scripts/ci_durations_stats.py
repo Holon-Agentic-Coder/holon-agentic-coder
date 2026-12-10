@@ -29,14 +29,10 @@ class Regression(NamedTuple):
     ratio: float
 
 
-def series_key(row: JobDuration) -> SeriesKey:
-    return (row.workflow, row.job_key, row.runner_os)
-
-
 def group_series(rows: list[JobDuration]) -> dict[SeriesKey, list[JobDuration]]:
     groups: dict[SeriesKey, list[JobDuration]] = defaultdict(list)
     for row in sorted(rows, key=lambda r: (r.started_at, r.run_id, r.run_attempt)):
-        groups[series_key(row)].append(row)
+        groups[row.series_key].append(row)
     return dict(sorted(groups.items()))
 
 
@@ -131,10 +127,6 @@ def load_ceilings(workflows_dir: Path) -> Ceilings:
     return ceilings
 
 
-def ceiling_for(row: JobDuration, ceilings: Ceilings) -> int | None:
-    return ceilings.get((Path(row.workflow_path).name, row.job_key))
-
-
 def slowest_vs_baseline(rows: list[JobDuration], medians: Medians, limit: int = 10) -> list[Regression]:
     found: list[Regression] = []
     for points in group_series(rows).values():
@@ -143,11 +135,11 @@ def slowest_vs_baseline(rows: list[JobDuration], medians: Medians, limit: int = 
         if median and main[-1].duration_seconds > median:
             latest = main[-1]
             found.append(Regression(latest, median, latest.duration_seconds - median, latest.duration_seconds / median))
-    found.sort(key=lambda r: (-r.delta, series_key(r.row)))
+    found.sort(key=lambda r: (-r.delta, r.row.series_key))
     return found[:limit]
 
 
 def annotate(rows: list[JobDuration], medians: Medians, ceilings: Ceilings) -> list[dict[str, object]]:
     return [
-        {**row.to_json(), "baseline_median": medians.get(row), "ceiling": ceiling_for(row, ceilings)} for row in rows
+        {**row.to_json(), "baseline_median": medians.get(row), "ceiling": ceilings.get(row.ceiling_key)} for row in rows
     ]

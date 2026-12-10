@@ -1,14 +1,13 @@
 from __future__ import annotations
 
 import json
-import os
-import subprocess
 from collections.abc import Callable, Mapping
 from typing import Any
 
 from sandbox_executor.base_ci_capacity import CapacityRerun
 from sandbox_executor.flow.github.adapter import GitHubAdapter
 from sandbox_executor.flow.github.ci_failure_detail import STEP_LOOKUP_TIMEOUT_SECONDS, parse_run_id
+from sandbox_executor.github_token import GhCli
 
 PASSED = "passed"
 PENDING = "pending"
@@ -34,20 +33,8 @@ HeadChecksProbe = Callable[[str], "list[HeadCheck] | None"]
 RunRerunner = Callable[[str], bool]
 
 
-def _gh_env(proxy_env: Mapping[str, str] | None) -> dict[str, str]:
-    return {**os.environ, **(proxy_env or {}), "DOCKER_CLI_HINTS": "false"}
-
-
-def _run_gh(argv: list[str], repo_dir: str, proxy_env: Mapping[str, str] | None) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
-        argv,
-        cwd=repo_dir,
-        capture_output=True,
-        text=True,
-        check=False,
-        timeout=STEP_LOOKUP_TIMEOUT_SECONDS,
-        env=_gh_env(proxy_env),
-    )
+# why: the review guards import this runner under its historical name and their tests patch it there
+_run_gh = GhCli(STEP_LOOKUP_TIMEOUT_SECONDS)
 
 
 def _as_check(raw: Mapping[str, Any]) -> HeadCheck:
@@ -136,14 +123,11 @@ def _fetch_workflow_runs(
         "--jq",
         _WORKFLOW_RUNS_JQ,
     ]
-    try:
-        result = _run_gh(argv, repo_dir, proxy_env)
-    except (OSError, subprocess.SubprocessError):
-        return None
-    if result.returncode != 0:
+    output = _run_gh.stdout(argv, repo_dir, proxy_env)
+    if output is None:
         return None
     try:
-        return _parse_workflow_runs(result.stdout)
+        return _parse_workflow_runs(output)
     except (json.JSONDecodeError, ValueError, TypeError, AttributeError):
         return None
 
@@ -185,13 +169,15 @@ def probe_head_checks(repo_dir: str, sha: str, proxy_env: Mapping[str, str] | No
     check_runs_argv = ["gh", "api", "--paginate", f"{commit_api_base}/check-runs", "--jq", CHECK_RUNS_JQ]
     check_suites_argv = ["gh", "api", "--paginate", f"{commit_api_base}/check-suites", "--jq", CHECK_SUITES_JQ]
     try:
-        runs = _run_gh(check_runs_argv, repo_dir, proxy_env)
-        suites = _run_gh(check_suites_argv, repo_dir, proxy_env) if runs.returncode == 0 else runs
-        if suites.returncode != 0:
+        runs_out = _run_gh.stdout(check_runs_argv, repo_dir, proxy_env)
+        if runs_out is None:
+            return None
+        suites_out = _run_gh.stdout(check_suites_argv, repo_dir, proxy_env)
+        if suites_out is None:
             return None
         checks = with_suite_status(
-            latest_checks_for_head(parse_check_runs(runs.stdout), sha),
-            parse_suite_statuses(suites.stdout),
+            latest_checks_for_head(parse_check_runs(runs_out), sha),
+            parse_suite_statuses(suites_out),
         )
     except Exception:
         return None
@@ -210,14 +196,11 @@ def gh_head_checks_probe(repo_dir: str, proxy_env: Mapping[str, str] | None = No
 
 
 def _fetch_run_jobs(repo_dir: str, run_id: str, proxy_env: Mapping[str, str] | None) -> list[Any] | None:
-    try:
-        result = _run_gh(["gh", "run", "view", run_id, "--json", "jobs"], repo_dir, proxy_env)
-    except (OSError, subprocess.SubprocessError):
-        return None
-    if result.returncode != 0:
+    output = _run_gh.stdout(["gh", "run", "view", run_id, "--json", "jobs"], repo_dir, proxy_env)
+    if output is None:
         return None
     try:
-        jobs = json.loads(result.stdout).get("jobs")
+        jobs = json.loads(output).get("jobs")
     except (json.JSONDecodeError, ValueError, TypeError, AttributeError):
         return None
     return jobs if isinstance(jobs, list) else None

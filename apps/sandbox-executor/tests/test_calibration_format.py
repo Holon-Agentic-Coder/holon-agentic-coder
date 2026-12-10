@@ -468,8 +468,15 @@ def test_reproduce_command_is_the_installed_binary_matching_the_pin(home, worktr
     global_prettier = _write_global_prettier(tmp_path / "global install", version="3.10.2")
     _stub_which(monkeypatch, {"prettier": str(global_prettier), "npx": _NPX})
 
-    assert prettier_reproduce_command(str(worktree)) == shlex.quote(str(global_prettier))
-    assert shlex.split(prettier_reproduce_command(str(worktree))) == [str(global_prettier)]
+    assert (
+        prettier_reproduce_command(str(worktree), _REPORT_REL)
+        == shlex.quote(str(global_prettier)) + " --check " + _REPORT_REL
+    )
+    assert shlex.split(prettier_reproduce_command(str(worktree), _REPORT_REL)) == [
+        str(global_prettier),
+        "--check",
+        _REPORT_REL,
+    ]
 
 
 @pytest.mark.usefixtures("home")
@@ -489,7 +496,10 @@ def test_reproduce_command_falls_back_to_the_npx_command_of_the_detected_pin(
         _write_workflow(worktree, "test-hygiene.yml", workflow)
     _stub_which(monkeypatch, binaries)
 
-    assert prettier_reproduce_command(str(worktree)) == shlex.join(prettier_npx_command(pin))
+    assert (
+        prettier_reproduce_command(str(worktree), _REPORT_REL)
+        == shlex.join(prettier_npx_command(pin)) + " --check " + _REPORT_REL
+    )
 
 
 def _fail_every_prettier_check(monkeypatch: pytest.MonkeyPatch) -> None:

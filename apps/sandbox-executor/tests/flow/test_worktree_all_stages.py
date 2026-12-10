@@ -23,6 +23,7 @@ from sandbox_executor.launcher import mounts as mounts_module
 from sandbox_executor.review_target import ReviewTarget
 
 from tests.flow.helpers import FakeRoleAgents, _dispatch_context, _git, stage4_halts_at_consensus
+from tests.git_global_isolation import isolate_git_global_config
 from tests.test_host_worktree_sandbox import _host_writable, _mount_pairs
 from tests.worktree_repo_templates import build_seeded_primary, copy_of
 
@@ -183,7 +184,7 @@ def test_the_role_dispatcher_script_runs_no_git():
     assert not re.search(r"\bgit\s+(clone|fetch|pull|push|ls-remote|remote)\b", script)
 
 
-def test_the_intent_creator_issues_no_remote_git_command_when_it_runs(sandbox_repo, monkeypatch):
+def test_the_intent_creator_issues_no_remote_git_command_when_it_runs(sandbox_repo, monkeypatch, tmp_path):
     from sandbox_executor.entrypoint import execution_workspace, intent_creator
 
     _main, flow = sandbox_repo
@@ -198,6 +199,7 @@ def test_the_intent_creator_issues_no_remote_git_command_when_it_runs(sandbox_re
     monkeypatch.setattr(execution_workspace, "SANDBOX_WORKSPACE_MOUNT", str(flow))
     monkeypatch.setenv("HOLON_TARGET_WORKTREE", str(flow))
     monkeypatch.setattr(intent_creator, "run_cmd", recording)
+    isolate_git_global_config(monkeypatch, tmp_path / "git-global")
     intent_json = Path("/tmp/intent.json")
     if intent_json.exists():
         pytest.skip("/tmp/intent.json belongs to someone else")

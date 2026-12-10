@@ -26,6 +26,8 @@ from sandbox_executor.entrypoint.executor import seams
 from sandbox_executor.ledger import read_merged_rows_at_ref
 from sandbox_executor.turns import TurnResult
 
+from tests.git_global_isolation import isolate_git_global_config
+
 PLAN = "I-456/P-123/_"
 
 NOTES = """# Execution Record: E-test
@@ -164,6 +166,7 @@ class _Run:
         ):
             mp.setattr(package_logger, "handlers", handlers)
             mp.setenv("HOLON_TARGET_WORKTREE", self.workspace)
+            isolate_git_global_config(mp, Path(self.root) / "git-global")
             mp.setattr(seams, "workspace_mounted", lambda *_args, **_kwargs: True)
             mp.setattr(seams, "run_turn", fake_run_turn)
             mp.setattr(seams, "get_runner", lambda *_args, **_kwargs: runner)

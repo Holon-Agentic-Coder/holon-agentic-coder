@@ -10,6 +10,7 @@ from typing import Any
 
 from sandbox_executor.approval_stamp import approval_stamp
 from sandbox_executor.git import run_git
+from sandbox_executor.markdown_table import markdown_row
 from sandbox_executor.review_ensemble import (
     MAX_REASON_CHARS,
     SEVERITIES,
@@ -28,7 +29,6 @@ from sandbox_executor.review_report_dispositions import (
     VALID_REJECTION_REASONS,
     FindingDisposition,
     FindingRow,
-    _cell,
     _inline,
     deserialize_finding_dispositions,
     finding_signature,
@@ -471,7 +471,7 @@ def _role_section(roles: Sequence[RoleReview]) -> list[str]:
     if not roles:
         return ["**Role reviews:** No reviewer reported an activated role."]
     lines = ["**Role reviews:**", "", "| Role (activated) | Verdict | Review |", "| --- | --- | --- |"]
-    lines.extend(f"| {_cell(role.role)} | {role.verdict} | {_cell(role.review)} |" for role in roles)
+    lines.extend(markdown_row((role.role, role.verdict, role.review)) for role in roles)
     return lines
 
 
@@ -497,10 +497,9 @@ def _findings_section(findings: Sequence[FindingRow]) -> list[str]:
     ]
     for row in findings:
         location = row.path if row.line is None else f"{row.path}:{row.line}"
-        lines.append(
-            f"| {_cell(row.id)} | {row.severity} | {_cell(location)} | {', '.join(map(str, row.reviewers))} | "
-            f"{_flagged_by(row.reviewers)}{_cell(row.summary)} | {_cell(row.recommendation)} |"
-        )
+        reviewers = ", ".join(map(str, row.reviewers))
+        finding = f"{_flagged_by(row.reviewers)}{row.summary}"
+        lines.append(markdown_row((row.id, row.severity, location, reviewers, finding, row.recommendation)))
     return lines
 
 
@@ -555,7 +554,7 @@ def _history_finding_row(finding: Mapping[str, Any]) -> str:
     location = path if line is None else f"{path}:{line}"
     summary = _inline(finding.get("summary"), MAX_SUMMARY_CHARS)
     outcome = _history_outcome(finding)
-    return f"| {_cell(ident)} | {_cell(severity)} | {_cell(location)} | {_cell(summary)} | {_cell(outcome)} |"
+    return markdown_row((ident, severity, location, summary, outcome))
 
 
 def _history_iteration_block(item: Any) -> list[str]:

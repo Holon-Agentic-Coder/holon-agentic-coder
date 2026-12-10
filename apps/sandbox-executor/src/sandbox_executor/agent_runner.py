@@ -12,6 +12,7 @@ from typing import Any
 
 from sandbox_executor import local_llm
 from sandbox_executor.agent_attribution import attribution_off_settings, place_settings_arg
+from sandbox_executor.env_resolve import env_value
 from sandbox_executor.exit_errors import CliRefusal
 from sandbox_executor.redaction import redact_agent_secrets
 from sandbox_executor.runners import runner_spec_for
@@ -210,13 +211,13 @@ RETIRED_ENV_VARS: frozenset[str] = frozenset({"HOLON_REPO_URL"})
 
 
 def get_workspace_dir() -> str:
-    target_worktree = os.getenv("HOLON_TARGET_WORKTREE")
+    target_worktree = env_value("HOLON_TARGET_WORKTREE")
     if target_worktree:
         return target_worktree
 
     in_sandbox_explicit = (
-        str(os.getenv("HOLON_IN_SANDBOX", "")).lower() in ("1", "true", "yes")
-        or bool(os.getenv("HOLON_ROLE"))
+        env_value("HOLON_IN_SANDBOX", "").lower() in ("1", "true", "yes")
+        or bool(env_value("HOLON_ROLE"))
         or os.path.exists("/.dockerenv")
     )
     in_sandbox_heuristic = os.getenv("USER") == "holon" or os.getenv("USERNAME") == "holon"
@@ -234,11 +235,11 @@ CLAUDE_EXPERIMENTAL_CODE_MODE_ENV = "CLAUDE_CODE_EXPERIMENTAL_CODE_MODE"
 
 
 def skip_permissions_enabled() -> bool:
-    return os.getenv("HOLON_AGENT_SKIP_PERMISSIONS", "true").lower() in _TRUTHY
+    return env_value("HOLON_AGENT_SKIP_PERMISSIONS", "true").lower() in _TRUTHY
 
 
 def claude_code_mode_enabled() -> bool:
-    val = os.getenv(ENV_CLAUDE_CODE_MODE)
+    val = env_value(ENV_CLAUDE_CODE_MODE)
     if val is None:
         return True
     return val.strip().lower() not in _FALSY
@@ -362,7 +363,7 @@ class StandardAgentRunner(AgentRunner):
         self._write_ephemeral_config_files(bundle.get("config_files", {}))
 
     def resolve_credentials(self) -> None:
-        secret_bundle_path = os.getenv("HOLON_SECRET_BUNDLE_PATH", "/run/secrets/holon_auth.json")
+        secret_bundle_path = env_value("HOLON_SECRET_BUNDLE_PATH", "/run/secrets/holon_auth.json")
         if not os.path.exists(secret_bundle_path):
             return
         try:
@@ -424,12 +425,12 @@ class StandardAgentRunner(AgentRunner):
         if (
             local_llm.normalize_agent_id(self.agent_id) != "pi"
             or not local_llm.local_llm_requested()
-            or os.getenv("HOLON_AGENT_PROVIDER")
+            or env_value("HOLON_AGENT_PROVIDER")
         ):
             return {}
-        local_prov = os.getenv(local_llm.ENV_LOCAL_PROVIDER, "").strip()
+        local_prov = env_value(local_llm.ENV_LOCAL_PROVIDER, "").strip()
         if not local_prov:
-            agent_dir = os.getenv(local_llm.ENV_PI_AGENT_DIR, "")
+            agent_dir = env_value(local_llm.ENV_PI_AGENT_DIR, "")
             models_path = os.path.join(agent_dir, "models.json") if agent_dir else ""
             local_prov = _discover_local_provider_from_models_json(models_path)
         return {"HOLON_AGENT_PROVIDER": local_prov} if local_prov else {}
@@ -522,7 +523,7 @@ class AntigravityAgentRunner(StandardAgentRunner):
         suffix = list(self.suffix)
         if skip_permissions_enabled():
             prefix.append("--dangerously-skip-permissions")
-        effort = os.getenv("HOLON_AGENT_EFFORT", "medium")
+        effort = env_value("HOLON_AGENT_EFFORT", "medium")
         if antigravity_supports_effort(model_name, effort):
             suffix.extend(["--effort", effort])
         # why: the host pre-flight probe runs the default argv outside run_turn and expects a plain-text reply.
@@ -618,11 +619,11 @@ class ClaudeAgentRunner(StandardAgentRunner):
 
     def build_command(self, prompt: str, model_name: str) -> list[str]:
         cmd = self.compose_cmd(model_name, prompt)
-        return _with_json_output(self._with_private_settings(cmd) if os.getenv("HOLON_AGENT_SETTINGS") else cmd)
+        return _with_json_output(self._with_private_settings(cmd) if env_value("HOLON_AGENT_SETTINGS") else cmd)
 
     def _with_private_settings(self, cmd: list[str]) -> list[str]:
         default_env = {CLAUDE_EXPERIMENTAL_CODE_MODE_ENV: "1"} if claude_code_mode_enabled() else None
-        value = attribution_off_settings(os.getenv("HOLON_AGENT_SETTINGS"), default_env=default_env)
+        value = attribution_off_settings(env_value("HOLON_AGENT_SETTINGS"), default_env=default_env)
         return place_settings_arg(cmd, self.model_flag, value)
 
 

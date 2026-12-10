@@ -14,6 +14,7 @@ from sandbox_executor.flow.github.pr import check_pr_mergeability, create_or_upd
 from sandbox_executor.flow.review import adjudication as review_adjudication
 from sandbox_executor.flow.review import carried_findings, delta_review, ensemble, ledger_commit, loop_state, records
 from sandbox_executor.flow.review import verdict as review_verdict
+from sandbox_executor.flow.review.adjudication_turn import _begin_pass, _begin_turn, _settle_and_adjudicate
 from sandbox_executor.flow.review.approval_fingerprint import approval_fingerprint_of
 from sandbox_executor.flow.review.approval_gates import (
     IterationGates,
@@ -169,10 +170,7 @@ def _sync_and_review_iteration(
             state.reviewers = reused
             rt.context.log(f"[Review Loop] DiffGate holds at iteration {state.iteration}; skipping ensemble dispatch.")
         else:
-            iter_pr_text = review_adjudication._augment_pr_text_with_rejected(
-                rt.pr_text, tuple(state.rejected_history.values())
-            )
-            delta_review.begin_review_pass(rt.context, rt.repo_dir, state.resolved_target.head_sha, state.iteration)
+            size, iter_pr_text = _begin_pass(rt, state)
             if rt.run_ensemble_fn is not None or harness_detection_disabled():
                 state.reviewers, state.infra_error = ensemble._ensemble_iteration(
                     rt.context,
@@ -181,13 +179,13 @@ def _sync_and_review_iteration(
                     state.iteration,
                     iter_pr_text,
                     rt.run_ensemble_fn or run_ensemble,
-                    rt.ensemble_size,
+                    size,
                 )
             else:
                 state.reviewers, container_verdict, state.infra_error = _dispatch_review_ensemble(
-                    rt.context, state.resolved_target, state.iteration, rt.ensemble_size
+                    rt.context, state.resolved_target, state.iteration, size
                 )
-    adjudication = review_adjudication._filter_adjudicated_findings(state.reviewers, state.rejected_history)
+    adjudication = _settle_and_adjudicate(rt.context, state)
     state.blockers = review_verdict.consensus_blockers(state.reviewers, container_verdict, adjudication)
     for blocker in state.blockers:
         rt.context.log(f"[Review Loop] Consensus blocked at iteration {state.iteration}: {blocker}.")
@@ -344,6 +342,8 @@ def _run_iteration_loop(rt: _LoopRuntime, state: loop_state._ReviewLoopState) ->
                 rt.context.review_scope_paths = []
             rt.context.log(exit_decision.log_message)
             break
+        if _begin_turn(rt, state, adjudication, ci_finding):
+            continue
         if not _run_resolver_step(rt, state, adjudication, ci_finding, approval_fingerprint_of):
             break
     return None

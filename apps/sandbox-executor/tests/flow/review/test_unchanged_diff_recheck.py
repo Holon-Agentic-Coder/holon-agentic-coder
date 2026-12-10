@@ -273,3 +273,20 @@ def test_rechecks_count_towards_the_scoped_chain_limit(repo):
     decision = begin_review_pass(context, str(repo), head, 2 + SCOPED_CHAIN_LIMIT)
     assert (decision.mode, decision.reason) == (FULL, "scoped chain limit")
     assert accounting_of(context)["scoped_reviews"] == SCOPED_CHAIN_LIMIT
+
+
+def test_adjudication_turn_rechecks_the_finding_file_past_the_chain_limit(repo):
+    context = _reviewed(repo, scoped_chain=SCOPED_CHAIN_LIMIT)
+    record_addressed_findings(context, [_finding("NIT-1", APP)])
+    plain = _decide(context, repo)
+    turn = decide_review_mode(context, str(repo), _head(repo), env={}, adjudication_turn=True)
+    assert (plain.mode, plain.reason) == (FULL, "head not moved")
+    assert (turn.mode, turn.reason) == (SCOPED, f"{ONE_FILE_REASON}; adjudication turn")
+    assert (turn.base, turn.paths) == (_merge_base(repo), (APP,))
+
+
+def test_adjudication_turn_after_a_critical_finding_stays_full(repo):
+    context = _reviewed(repo, scoped_chain=SCOPED_CHAIN_LIMIT, last_critical=True)
+    record_addressed_findings(context, [_finding("NIT-1", APP)])
+    turn = decide_review_mode(context, str(repo), _head(repo), env={}, adjudication_turn=True)
+    assert (turn.mode, turn.reason) == (FULL, "head not moved")

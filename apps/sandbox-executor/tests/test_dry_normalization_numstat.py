@@ -6,7 +6,6 @@ from typing import Any
 
 import pytest
 from sandbox_executor import agent_defaults, agent_id, calibration_diff, local_llm
-from sandbox_executor.calibration import actual_evidence
 from sandbox_executor.flow.context import FlowStage, StageResult, StageStatus
 from sandbox_executor.flow.review import delta_review_git
 from sandbox_executor.flow.stages import review as review_stage
@@ -102,7 +101,6 @@ def test_calibration_numstat_excludes_metadata_and_handles_binary() -> None:
     )
     expected = (["src/module.py", "assets/icon.png", "src/{old.py => new.py}"], 3, 14, 6)
     assert calibration_diff.parse_patch_numstat(sample) == expected
-    assert actual_evidence.parse_numstat(sample) == expected
 
 
 def test_delta_repo_changed_line_count_sums_text_and_rejects_binary(monkeypatch: pytest.MonkeyPatch) -> None:

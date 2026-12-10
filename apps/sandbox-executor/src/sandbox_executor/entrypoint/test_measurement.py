@@ -8,6 +8,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 
 from sandbox_executor.entrypoint.review_verification import MISSING_TOOL_EXIT_CODE, missing_tool_result
+from sandbox_executor.entrypoint.test_slots import full_suite_slot
 from sandbox_executor.entrypoint.uv_lock import frozen_env
 from sandbox_executor.env_resolve import env_value
 from sandbox_executor.redaction import redact_agent_secrets
@@ -103,7 +104,8 @@ def run_test_task(workspace: str, runner: Runner | None = None, timeout: float |
     run = runner or run_in_process_group
     limit = timeout if timeout is not None else configured_timeout()
     try:
-        result = run(list(TEST_COMMAND), workspace, limit)
+        with full_suite_slot(workspace, limit):
+            result = run(list(TEST_COMMAND), workspace, limit)
     except subprocess.TimeoutExpired:
         return _unmeasured(TIMEOUT_EXIT_CODE, f"the test task timed out after {limit:g} seconds")
     except OSError as exc:

@@ -133,13 +133,12 @@ def test_approved_stage4_then_stage5_pushes_the_execution_branch_once(flow, monk
 @pytest.mark.parametrize(
     ("outcome", "context_kwargs"),
     [
-        (StageResult(stage=FlowStage.REVIEW, status=StageStatus.FAILED), {}),
         (StageResult(stage=FlowStage.REVIEW, status=StageStatus.HALTED_FOR_HUMAN), {}),
         (RuntimeError("review loop crashed"), {}),
         (StageResult(stage=FlowStage.REVIEW, status=StageStatus.APPROVED), {"skip_calibrate": True}),
         (StageResult(stage=FlowStage.REVIEW, status=StageStatus.APPROVED), {"auto_calibrate": False}),
     ],
-    ids=["failed", "halted", "exception", "approved-skip-calibrate", "approved-no-auto-calibrate"],
+    ids=["halted", "exception", "approved-skip-calibrate", "approved-no-auto-calibrate"],
 )
 def test_stage4_without_a_following_stage5_pushes_its_rows_at_exit(flow, monkeypatch, outcome, context_kwargs):
     flow.defer_rows("terminal")
@@ -153,6 +152,20 @@ def test_stage4_without_a_following_stage5_pushes_its_rows_at_exit(flow, monkeyp
 
     assert flow.pushes() == [flow.local_tip()]
     assert flow.origin_tip() == flow.local_tip() != flow.approved
+
+
+def test_failed_stage4_keeps_its_rows_local_until_the_next_push(flow, monkeypatch):
+    flow.defer_rows("terminal")
+    _review_stage_returning(monkeypatch, StageResult(stage=FlowStage.REVIEW, status=StageStatus.FAILED))
+    context = flow.context()
+
+    run_review_stage(context)
+
+    assert flow.pushes() == []
+    assert flow.origin_tip() == flow.approved
+    assert flow.local_tip() != flow.approved
+    assert _git(flow.work, "log", "-1", "--format=%s") == "chore(review): record review ledger rows (stage 4 exit)"
+    assert any("Ledger rows stay local after a failed Stage 4" in line for line in context.logs)
 
 
 def _refused(monkeypatch):

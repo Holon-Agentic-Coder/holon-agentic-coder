@@ -55,18 +55,6 @@ def test_a_quota_parked_stage_4_commits_the_rows_locally_and_the_next_push_carri
     assert [row["execution_id"] for row in added_rows(work)] == ["E-resumed"]
 
 
-def test_a_failed_stage_4_without_a_quota_park_still_pushes_its_rows(tmp_path, tmp_path_factory):
-    origin, work = flow_worktree_copy(tmp_path_factory, tmp_path)
-    append_row(work, {"execution_id": "E-failed"})
-    context = _context(work)
-
-    ledger_commit._close_review_stage(context, [EXEC_TARGET], restore_branch, _review_result(parked=False))
-
-    assert _origin_tip(origin) == _git(work, "rev-parse", "HEAD")
-    assert [row["execution_id"] for row in added_rows(work)] == ["E-failed"]
-    assert not _logged_stay_local(context)
-
-
 def test_a_quota_parked_stage_4_still_pushes_an_approved_unpushed_resolver_head(tmp_path, tmp_path_factory):
     origin, work = flow_worktree_copy(tmp_path_factory, tmp_path)
     (work / "src" / "app.py").write_text("x = 4\n", encoding="utf-8")

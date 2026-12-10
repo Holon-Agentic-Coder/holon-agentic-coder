@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import json
 import os
 import pathlib
@@ -218,29 +219,31 @@ def _create_mock_toolbelt(bin_dir: pathlib.Path) -> None:
     )
 
 
+@dataclasses.dataclass(frozen=True)
+class _MockTools:
+    mock_gh: typing.Callable[[pathlib.Path], None] | None = None
+    mock_openssl: typing.Callable[[pathlib.Path], None] | None = None
+    mock_docker: bool | typing.Callable[[pathlib.Path], None] = True
+    mock_uv: typing.Callable[[pathlib.Path], None] | None = None
+    uv_present: bool = True
+    npx_present: bool = True
+    mock_toolbelt: bool = False
+
+
 # why: DETECTED_OS is assigned with := in the Makefile, so tests pass it on the make command line.
-def _setup_mock_env(  # noqa: PLR0913
-    tmp_path: pathlib.Path,
-    *,
-    mock_gh: typing.Callable[[pathlib.Path], None] | None = None,
-    mock_openssl: typing.Callable[[pathlib.Path], None] | None = None,
-    mock_docker: bool | typing.Callable[[pathlib.Path], None] = True,
-    mock_uv: typing.Callable[[pathlib.Path], None] | None = None,
-    uv_present: bool = True,
-    npx_present: bool = True,
-    mock_toolbelt: bool = False,
-) -> dict[str, str]:
+def _setup_mock_env(tmp_path: pathlib.Path, **tool_overrides: typing.Any) -> dict[str, str]:
+    tools = _MockTools(**tool_overrides)
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir(parents=True, exist_ok=True)
 
-    if uv_present:
-        (mock_uv or _create_uv)(bin_dir)
-    if npx_present:
+    if tools.uv_present:
+        (tools.mock_uv or _create_uv)(bin_dir)
+    if tools.npx_present:
         _write_exe(bin_dir / "npx", "#!/bin/sh\necho '11.0.0'\n")
 
-    if callable(mock_docker):
-        mock_docker(bin_dir)
-    elif mock_docker:
+    if callable(tools.mock_docker):
+        tools.mock_docker(bin_dir)
+    elif tools.mock_docker:
         docker_script = (
             "#!/bin/sh\n"
             'if [ "$1" = "--version" ]; then echo "Docker version 27.0.0"; exit 0; fi\n'
@@ -250,13 +253,13 @@ def _setup_mock_env(  # noqa: PLR0913
         )
         _write_exe(bin_dir / "docker", docker_script)
 
-    if mock_gh is not None:
-        mock_gh(bin_dir)
+    if tools.mock_gh is not None:
+        tools.mock_gh(bin_dir)
 
-    if mock_openssl is not None:
-        mock_openssl(bin_dir)
+    if tools.mock_openssl is not None:
+        tools.mock_openssl(bin_dir)
 
-    if mock_toolbelt:
+    if tools.mock_toolbelt:
         _create_mock_toolbelt(bin_dir)
 
     clean_bin = tmp_path / "system_bin"

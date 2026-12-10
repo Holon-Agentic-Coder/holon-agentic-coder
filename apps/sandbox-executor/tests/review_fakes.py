@@ -74,16 +74,11 @@ def fake_resolved_target(repo_dir: str, review_target: str) -> tuple[ReviewTarge
     return ReviewTarget(raw=review_target, head_branch=review_target, head_sha=FAKE_HEAD_SHA), None
 
 
-def fake_review_request(  # noqa: PLR0913
-    target: ReviewTarget,
-    base_ref: str,
-    iteration: int,
-    pr_title: str,
-    pr_body: str,
-    repo_dir: str,
-    review_paths: list[str] | None = None,
+def fake_review_request(
+    target: ReviewTarget, base_ref: str, iteration: int, *pr_title_body_repo: str, **_review_paths: Any
 ) -> ReviewRequest:
     """A request with a fixed diff, built without git."""
+    pr_title, pr_body, repo_dir = pr_title_body_repo
     return ReviewRequest(repo_dir, target.head_sha, base_ref, pr_title, pr_body, "diff --git a/x b/x\n", iteration)
 
 

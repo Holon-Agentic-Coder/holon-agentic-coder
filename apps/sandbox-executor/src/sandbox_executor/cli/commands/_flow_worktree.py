@@ -15,12 +15,12 @@ from sandbox_executor.git_flow import (
     derive_worktree_layout,
     ensure_flow_worktree_off_default,
     ensure_worktree,
-    flow_worktree_layout,
     is_bare_repository,
     is_default_branch_worktree,
     is_working_tree,
     normalise_base_branch,
     target_worktree_problem,
+    worktree_toplevel,
 )
 
 logger = logging.getLogger(__name__)
@@ -155,7 +155,9 @@ def _refuse_default_branch_checkpoint(
     target_worktree: str,
 ) -> NoReturn:
     base = normalise_base_branch(_flow_target_branch(intent_data, context))
-    flow_worktree, _ = flow_worktree_layout(target_worktree, _extract_flow_slug(args, context, intent_data))
+    flow_worktree, _ = derive_worktree_layout(
+        worktree_toplevel(target_worktree), _extract_flow_slug(args, context, intent_data)
+    )
     problem = default_branch_worktree_problem(
         target_worktree,
         base,

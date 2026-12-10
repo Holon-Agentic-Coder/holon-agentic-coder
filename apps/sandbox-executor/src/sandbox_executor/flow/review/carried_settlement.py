@@ -27,14 +27,16 @@ def ci_status_is_green(status: Mapping[str, Any] | None) -> bool:
     )
 
 
-def _signature_key(disposition: Any) -> str:
+def _applied_signature(disposition: Any) -> str | None:
+    if disposition.disposition != "applied":
+        return None
     # why: reviewer ids such as R1-F1 are reused each iteration, so only the signature identifies an awaited answer
     return str(finding_signature(disposition.severity, disposition.path, disposition.line, disposition.summary))
 
 
 def await_green_ci(context: FlowContext, pending: Sequence[Any]) -> None:
     awaiting = list(
-        dict.fromkeys(_signature_key(d) for d in pending if d.disposition == "applied" and not d.commit_sha)
+        dict.fromkeys(key for d in pending if not d.commit_sha and (key := _applied_signature(d)) is not None)
     )
     if awaiting:
         context.review_state[_AWAITING_GREEN_CI_KEY] = awaiting
@@ -59,9 +61,7 @@ def settle_on_green_ci(context: FlowContext, state: Any) -> bool:
     awaiting = context.review_state.get(_AWAITING_GREEN_CI_KEY)
     if not isinstance(awaiting, list) or not awaiting:
         return False
-    settled = {
-        key for d in state.pending_dispositions if d.disposition == "applied" and (key := _signature_key(d)) in awaiting
-    }
+    settled = {key for d in state.pending_dispositions if (key := _applied_signature(d)) in awaiting}
     if not settled:
         # why: the pending dispositions the record described were already recorded or dropped, nothing is left to settle
         forget_awaiting_green_ci(context)
@@ -70,9 +70,7 @@ def settle_on_green_ci(context: FlowContext, state: Any) -> bool:
         return False
     head_sha = state.reviewed_head_sha
     state.pending_dispositions = tuple(
-        replace(d, commit_sha=d.commit_sha or head_sha)
-        if d.disposition == "applied" and _signature_key(d) in settled
-        else d
+        replace(d, commit_sha=d.commit_sha or head_sha) if _applied_signature(d) in settled else d
         for d in state.pending_dispositions
     )
     forget_awaiting_green_ci(context)

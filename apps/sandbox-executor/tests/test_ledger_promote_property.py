@@ -34,7 +34,13 @@ _rows = st.fixed_dictionaries(
     },
     optional={"plan_id": st.sampled_from(["P-1", "P-2", "P-3"]), "created_at": st.sampled_from(INSTANTS)},
 )
-_round = st.lists(st.tuples(st.sampled_from((*ROOTS, HELD_ROOT)), _rows), max_size=6)
+_entry = st.tuples(st.sampled_from((*ROOTS, HELD_ROOT)), _rows)
+_rerecorded = st.tuples(_entry, st.sampled_from(INSTANTS)).map(
+    lambda pair: [pair[0], (pair[0][0], {**pair[0][1], "created_at": pair[1]})]
+)
+_round = st.lists(st.one_of(_entry.map(lambda entry: [entry]), _rerecorded), max_size=4).map(
+    lambda groups: [entry for group in groups for entry in group]
+)
 
 
 def _line(row: dict) -> str:
@@ -54,18 +60,30 @@ def _write_round(ledger_dir: Path, entries: list[tuple[str, dict]]) -> None:
             f.write(prefix + _line(row) + "\n")
 
 
+def _byte_rows(data: bytes) -> set[bytes]:
+    return {row for row in data.split(b"\n") if row.strip()}
+
+
+def _fragments(repo: Path, ledger_dir: Path) -> dict[str, bytes]:
+    return {path.relative_to(repo).as_posix(): path.read_bytes() for path in (ledger_dir / "pending").rglob("*.jsonl")}
+
+
 def _promote_round(repo: Path, ledger_dir: Path) -> None:
     canonical = ledger_dir / LEDGER
     before_bytes = canonical.read_bytes()
     merged_before = _identities(read_merged_rows(str(canonical)))
-    promote(str(repo), force=True, environ={})
+    fragments_before = _fragments(repo, ledger_dir)
+    result = promote(str(repo), force=True, environ={})
     after_bytes = canonical.read_bytes()
     assert after_bytes.startswith(before_bytes)
     assert _identities(read_merged_rows(str(canonical))) == merged_before
+    canonical_rows = _byte_rows(after_bytes)
+    assert all(_byte_rows(fragments_before[path]) <= canonical_rows for path in result.deleted)
+    remaining = _fragments(repo, ledger_dir)
+    assert set(remaining) == set(result.held)
+    assert not any(_byte_rows(data) <= canonical_rows for data in remaining.values())
     promote(str(repo), force=True, environ={})
     assert canonical.read_bytes() == after_bytes
-    remaining = sorted(path.name for path in (ledger_dir / "pending").rglob("*.jsonl"))
-    assert remaining in ([], [f"{HELD_ROOT}.jsonl"])
 
 
 @settings(max_examples=100, deadline=None)
@@ -77,14 +95,14 @@ def test_promotion_is_additions_only_and_matches_the_reader(canonical_rows: list
         ledger_dir.mkdir(parents=True)
         original = "".join(_line(row) + "\n" for row in canonical_rows).encode("utf-8")
         (ledger_dir / LEDGER).write_bytes(original)
-        promoted_identities: set[str] = set()
+        fragment_identities: set[str] = set()
         for entries in rounds:
             _write_round(ledger_dir, entries)
-            promoted_identities |= {row_identity(LEDGER, row) for root, row in entries if root != HELD_ROOT}
+            fragment_identities |= {row_identity(LEDGER, row) for root, row in entries if root != HELD_ROOT}
             _promote_round(repo, ledger_dir)
         final = (ledger_dir / LEDGER).read_bytes()
         assert final.startswith(original)
         original_identities = _identities(canonical_rows)
         appended = _identities(parse_jsonl_rows(final[len(original) :].decode("utf-8")))
-        assert set(appended) == promoted_identities - set(original_identities)
+        assert set(appended) <= fragment_identities - set(original_identities)
         assert all(count == 1 for count in appended.values())

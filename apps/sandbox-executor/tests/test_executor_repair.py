@@ -285,6 +285,29 @@ def test_lock_repair_removes_only_abandoned_locks(tmp_path: Path) -> None:
     assert [d for d in os.listdir(workspace_dir) if d.startswith(".git-unusable-")] == []
 
 
+def test_lock_repair_finds_an_abandoned_index_lock_in_a_linked_worktree(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _, _, workspace_dir = _create_workspace(tmp_path)
+    linked = str(tmp_path / "linked")
+    _git_stdout(workspace_dir, "worktree", "add", "--detach", linked, "HEAD")
+    abandoned = os.path.join(_git_stdout(linked, "rev-parse", "--absolute-git-dir"), "index.lock")
+    Path(abandoned).write_text("abandoned by a timed-out git command", encoding="utf-8")
+    stale_age = time.time() - 3600
+    os.utime(abandoned, (stale_age, stale_age))
+
+    healthy, err = executor._probe_git_repo(linked)
+    assert healthy is False
+    assert "index.lock" in err
+
+    assert executor._repair_git_repo(linked, err, "main") is True
+    assert not os.path.exists(abandoned)
+    stderr = capsys.readouterr().err
+    assert "removed abandoned git lock file" in stderr
+    assert abandoned in stderr
+    assert executor._probe_git_repo(linked)[0] is True
+
+
 def test_missing_head_is_restored_on_the_execution_branch(tmp_path: Path) -> None:
     exec_branch = "I-456/P-123/E-1790000000-antigravity-agent-gemini-3.5-flash/_"
     _, plan_tip, workspace_dir = _create_workspace(tmp_path)

@@ -14,6 +14,8 @@ from sandbox_executor.entrypoint.executor import seams
 from sandbox_executor.ledger import read_merged_rows
 from sandbox_executor.turns import TurnResult
 
+from tests.git_global_isolation import isolate_git_global_config
+
 # why: autouse fixtures apply only where their name is imported, so importers opt in by importing them by name
 # why: pytest collects a TestCase subclass once per importing module, so shared harnesses are plain mixins
 
@@ -33,8 +35,9 @@ def _agent_turns_use_run_cmd(monkeypatch: pytest.MonkeyPatch):
 
 
 @pytest.fixture(autouse=True)
-def _workspace_is_mounted(monkeypatch: pytest.MonkeyPatch):
+def _workspace_is_mounted(monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory):
     monkeypatch.setattr(seams, "workspace_mounted", lambda *args, **kwargs: True)
+    isolate_git_global_config(monkeypatch, tmp_path_factory.mktemp("git-global"))
 
 
 def _validate_stub(repo, repo_dir, plan_branch):

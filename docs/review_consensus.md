@@ -240,8 +240,8 @@ Otherwise the pass is `scoped`, with the reason `delta N lines`. When an agent-r
 left `review_scope_paths` set, the delta covers only those paths and the paths changed by the PR branch's own
 (first-parent, non-merge) commits, never the files the target branch brought in. A mechanical merge sets no scope.
 
-When the reason would be `head not moved` or `no reviewable change` and the last completed pass recorded addressed
-findings that all name a file, the pass is instead a scoped recheck with the reason
+When the reason would be `head not moved` or `no reviewable change` and the resolver pass since the last completed
+review recorded addressed findings that all name a file, the pass is instead a scoped recheck with the reason
 `unchanged diff; recheck K finding file(s), L lines`. Its base is the merge base of the head with
 `origin/<target branch>` (or the local target branch when no remote ref exists), and its paths are the finding files the
 pull request changes, so the reviewers see the pull request's own change of those files with the findings attached. It
@@ -251,7 +251,8 @@ merge base cannot be read. A recheck counts towards the scoped chain limit like 
 
 A scoped pass sends the reviewers:
 
-- the diff `last_reviewed_head..head` over the reviewable pathspecs of the approval fingerprint, redacted;
+- the diff `last_reviewed_head..head` over the reviewable pathspecs of the approval fingerprint, redacted (for a
+  recheck, the diff `merge-base..head` over the finding files);
 - a "Scoped Delta Review" section in the change description, which says that only that range is under review;
 - the findings the resolver was given since the last reviewed head (id, severity, location and summary, at most 50);
 - the full post-change content of every modified text file, redacted. Each file is cut at

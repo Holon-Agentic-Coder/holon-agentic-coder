@@ -140,7 +140,9 @@ class FakeGitHub:
             return GhResult(True, 1, "", "no pull requests found")
         return GhResult(True, 0, json.dumps({"number": self.prs[branch], "title": "Old"}), "")
 
-    def open_or_update(self, branch: str, base: str, title: str, body: str) -> tuple[str, int | None, GhResult]:
+    def open_or_update(
+        self, branch: str, base: str, title: str, body: str, *, draft: bool = False
+    ) -> tuple[str, int | None, GhResult]:
         """Edit the scripted PR of ``branch`` or create ``create_number``, like ``GitHubAdapter.open_or_update``."""
         if missing := self._call("open_or_update", branch, base, title, body):
             return "error", None, missing

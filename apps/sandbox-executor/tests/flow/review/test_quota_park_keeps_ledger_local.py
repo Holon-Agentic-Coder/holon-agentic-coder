@@ -21,8 +21,8 @@ def _origin_tip(origin) -> str:
     return _git(origin, "rev-parse", f"refs/heads/{EXEC_TARGET}")
 
 
-def _review_result(parked: bool) -> StageResult:
-    payload = {PAYLOAD_KEY: {"stage": "review", "resume_after": "2026-12-10T00:00:00Z"}} if parked else {}
+def _parked_review_result() -> StageResult:
+    payload = {PAYLOAD_KEY: {"stage": "review", "resume_after": "2026-12-10T00:00:00Z"}}
     return StageResult(stage=FlowStage.REVIEW, status=StageStatus.FAILED, payload=payload)
 
 
@@ -36,7 +36,7 @@ def test_a_quota_parked_stage_4_commits_the_rows_locally_and_the_next_push_carri
     append_row(work, {"execution_id": "E-parked"})
     parked_context = _context(work)
 
-    ledger_commit._close_review_stage(parked_context, [EXEC_TARGET], restore_branch, _review_result(parked=True))
+    ledger_commit._close_review_stage(parked_context, [EXEC_TARGET], restore_branch, _parked_review_result())
 
     parked_sha = _git(work, "rev-parse", "HEAD")
     assert _git(work, "status", "--porcelain") == ""
@@ -65,7 +65,7 @@ def test_a_quota_parked_stage_4_still_pushes_an_approved_unpushed_resolver_head(
     ledger_commit._record_approved_unpushed_head(context, fix_sha)
     append_row(work, {"execution_id": "E-approved"})
 
-    ledger_commit._close_review_stage(context, [EXEC_TARGET], restore_branch, _review_result(parked=True))
+    ledger_commit._close_review_stage(context, [EXEC_TARGET], restore_branch, _parked_review_result())
 
     assert _origin_tip(origin) == _git(work, "rev-parse", "HEAD")
     assert _git(work, "rev-parse", "HEAD^") == fix_sha

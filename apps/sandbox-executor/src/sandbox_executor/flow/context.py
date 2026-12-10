@@ -104,7 +104,7 @@ class StageResult:
         )
 
 
-def _support_legacy_repo_dir(cls: type[Any]) -> type[Any]:
+def _support_legacy_repo_dir[ContextClass](cls: type[ContextClass]) -> type[ContextClass]:
     orig_init = cls.__init__
 
     def __init__(self: Any, *args: Any, repo_dir: str | None = None, **kwargs: Any) -> None:
@@ -112,7 +112,8 @@ def _support_legacy_repo_dir(cls: type[Any]) -> type[Any]:
             kwargs["target_worktree"] = repo_dir
         orig_init(self, *args, **kwargs)
 
-    cls.__init__ = __init__
+    # why: no type checker models wrapping the __init__ a dataclass generates
+    cls.__init__ = __init__  # type: ignore[method-assign]  # ty: ignore[invalid-assignment]
     return cls
 
 

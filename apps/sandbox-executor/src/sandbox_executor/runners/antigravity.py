@@ -9,6 +9,7 @@ import subprocess
 import sys
 from typing import NoReturn
 
+from sandbox_executor.env_resolve import env_value
 from sandbox_executor.exit_errors import MissingAntigravitySessionError
 from sandbox_executor.runners.spec import VALID_EFFORT_LEVELS, ModelCapability, RunnerSpec
 
@@ -62,11 +63,11 @@ def _refuse_missing_macos_antigravity_session(dedicated_session: str) -> NoRetur
 
 
 def _session_mounts(home: str) -> list[str]:
-    dedicated_session = os.getenv(
+    dedicated_session = env_value(
         "HOLON_ANTIGRAVITY_SESSION_DIR",
         os.path.join(home, ".holon", "sessions", "antigravity"),
     )
-    has_key = bool(os.getenv("HOLON_AGENT_KEY"))
+    has_key = bool(env_value("HOLON_AGENT_KEY"))
 
     if os.path.exists(dedicated_session):
         return antigravity_session_mounts(dedicated_session)

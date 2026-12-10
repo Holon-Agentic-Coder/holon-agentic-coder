@@ -7,6 +7,7 @@ from typing import NamedTuple
 import sandbox_executor.launcher.proxy_image as proxy_image
 import sandbox_executor.launcher.proxy_paths as proxy_paths
 import sandbox_executor.launcher.root_ca as root_ca
+from sandbox_executor.env_resolve import env_flag, env_value
 from sandbox_executor.launcher.proxy_paths import PROXY_LISTEN_PORT
 
 logger = logging.getLogger(__name__)
@@ -42,11 +43,11 @@ def resolve_flow_proxy_choice(token_reduce: bool = False) -> FlowProxyChoice:
 
 
 def _token_reduce_opted_out() -> bool:
-    return os.getenv("HOLON_TOKEN_REDUCE", "").strip().lower() in _EXPLICIT_OPT_OUT_VALUES
+    return env_value("HOLON_TOKEN_REDUCE", "").strip().lower() in _EXPLICIT_OPT_OUT_VALUES
 
 
 def _explicit_coherence_choice(token_reduce: bool) -> bool | None:
-    env_reduce = os.getenv("HOLON_TOKEN_REDUCE", "").strip().lower()
+    env_reduce = env_value("HOLON_TOKEN_REDUCE", "").strip().lower()
     if env_reduce in _EXPLICIT_OPT_OUT_VALUES:
         return False
 
@@ -54,20 +55,20 @@ def _explicit_coherence_choice(token_reduce: bool) -> bool | None:
         return True
     if env_reduce in _TRUTHY_ENV_VALUES:
         return True
-    if os.getenv("HOLON_PASSIVE_MONITORING", "").strip().lower() in _TRUTHY_ENV_VALUES:
+    if env_flag("HOLON_PASSIVE_MONITORING"):
         return True
     return None
 
 
 def _configured_proxy_port() -> int:
     try:
-        return int(os.getenv("HOLON_PROXY_PORT", str(PROXY_LISTEN_PORT)))
+        return int(env_value("HOLON_PROXY_PORT", str(PROXY_LISTEN_PORT)))
     except ValueError:
         return PROXY_LISTEN_PORT
 
 
 def _proxy_port_reachable() -> bool:
-    proxy_url = os.getenv("HOLON_PROXY_URL")
+    proxy_url = env_value("HOLON_PROXY_URL")
     if proxy_url:
         host_port = proxy_paths._proxy_host_port(proxy_url)
         if host_port is None:
@@ -113,7 +114,7 @@ def get_host_proxy_envs() -> dict[str, str]:
     if _token_reduce_opted_out():
         return {}
 
-    proxy_url = os.getenv("HOLON_PROXY_URL")
+    proxy_url = env_value("HOLON_PROXY_URL")
     if proxy_url:
         host_port = proxy_paths._proxy_host_port(proxy_url)
     else:

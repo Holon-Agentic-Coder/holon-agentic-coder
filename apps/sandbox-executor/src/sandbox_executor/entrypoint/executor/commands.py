@@ -12,6 +12,7 @@ from sandbox_executor.entrypoint.executor.seams import _get_clean_git_env as _ge
 from sandbox_executor.entrypoint.executor.seams import _get_local_safe_directories as _get_local_safe_directories
 from sandbox_executor.entrypoint.executor.seams import _is_safe_directory as _is_safe_directory
 from sandbox_executor.entrypoint.executor.seams import run_cmd as run_cmd
+from sandbox_executor.env_resolve import env_value
 from sandbox_executor.git import GitRepository
 from sandbox_executor.redaction import redact_agent_secrets
 
@@ -22,10 +23,10 @@ _ACTION_PROVENANCE_KEYS: frozenset[str] = frozenset(
 
 
 def is_action_logging_enabled(intent_data: dict[str, Any] | None = None) -> bool:
-    flag = os.getenv("HOLON_ACTION_LOGGING") or os.getenv("HOLON_RECORD_ACTIONS")
+    flag = env_value("HOLON_ACTION_LOGGING") or env_value("HOLON_RECORD_ACTIONS")
     if flag is not None:
         return flag.lower() in _TRUTHY_FLAG_VALUES
-    if os.getenv("HOLON_ACTION_ORIGIN") or os.getenv("HOLON_REVIEW_SEVERITY"):
+    if env_value("HOLON_ACTION_ORIGIN") or env_value("HOLON_REVIEW_SEVERITY"):
         return True
     if intent_data and (intent_data.keys() & _ACTION_PROVENANCE_KEYS):
         return True

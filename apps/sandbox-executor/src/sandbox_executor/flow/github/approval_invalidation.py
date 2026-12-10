@@ -2,17 +2,17 @@ from __future__ import annotations
 
 import json
 import logging
-import os
-import subprocess
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
 from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.github.ci_failure_detail import STEP_LOOKUP_TIMEOUT_SECONDS, describe_failure, short_sha
+from sandbox_executor.github_token import GhCli
 from sandbox_executor.knowledge import CredentialRedactor
 
 logger = logging.getLogger(__name__)
+_GH = GhCli(STEP_LOOKUP_TIMEOUT_SECONDS)
 
 MARKER_PREFIX = "<!-- holon-approval-invalidated:"
 MAX_COMMENT_CHARS = 4000
@@ -75,27 +75,13 @@ def render_invalidation(
     return f"{text}\n\n{marker}"
 
 
-def _gh_env(proxy_env: Mapping[str, str] | None) -> dict[str, str]:
-    return {**os.environ, **(proxy_env or {}), "DOCKER_CLI_HINTS": "false"}
-
-
-def _run_gh(argv: list[str], repo_dir: str, env: Mapping[str, str]) -> subprocess.CompletedProcess[str] | None:
-    try:
-        timeout = STEP_LOOKUP_TIMEOUT_SECONDS
-        return subprocess.run(argv, cwd=repo_dir, capture_output=True, text=True, check=False, timeout=timeout, env=env)
-    except Exception:
-        return None
-
-
 def gh_comment_records(repo_dir: str, proxy_env: Mapping[str, str] | None = None) -> CommentRecordLister:
-    env = _gh_env(proxy_env)
-
     def records(pr_number: str) -> list[CommentRecord] | None:
-        proc = _run_gh(["gh", "pr", "view", pr_number, "--json", "comments"], repo_dir, env)
-        if proc is None or proc.returncode != 0:
+        output = _GH.stdout(["gh", "pr", "view", pr_number, "--json", "comments"], repo_dir, proxy_env)
+        if output is None:
             return None
         try:
-            comments = json.loads(proc.stdout).get("comments") or []
+            comments = json.loads(output).get("comments") or []
             return [CommentRecord(str(c.get("id") or ""), str(c.get("body") or "")) for c in comments]
         except Exception:
             return None
@@ -114,25 +100,20 @@ def gh_comment_lister(repo_dir: str, proxy_env: Mapping[str, str] | None = None)
 
 
 def gh_comment_poster(repo_dir: str, proxy_env: Mapping[str, str] | None = None) -> CommentPoster:
-    env = _gh_env(proxy_env)
-
     def poster(pr_number: str, body: str) -> bool:
-        proc = _run_gh(["gh", "pr", "comment", pr_number, "--body", body], repo_dir, env)
-        return proc is not None and proc.returncode == 0
+        return _GH.stdout(["gh", "pr", "comment", pr_number, "--body", body], repo_dir, proxy_env) is not None
 
     return poster
 
 
 def gh_comment_editor(repo_dir: str, proxy_env: Mapping[str, str] | None = None) -> CommentEditor:
-    env = _gh_env(proxy_env)
-
     def editor(comment_id: str, body: str) -> bool:
         if not comment_id:
             return False
         redacted = CredentialRedactor.redact_text(body)
         fields = [f"query={UPDATE_COMMENT_MUTATION}", f"id={comment_id}", f"body={redacted}"]
-        proc = _run_gh(["gh", "api", "graphql", *(arg for field in fields for arg in ("-f", field))], repo_dir, env)
-        return proc is not None and proc.returncode == 0
+        argv = ["gh", "api", "graphql", *(arg for field in fields for arg in ("-f", field))]
+        return _GH.stdout(argv, repo_dir, proxy_env) is not None
 
     return editor
 

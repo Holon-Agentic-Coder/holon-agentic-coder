@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import re
 
-from sandbox_executor import git_flow
+from sandbox_executor import git_flow_worktrees
 from sandbox_executor.cli.commands.execute import target_branch
 from sandbox_executor.flow.git_refs import _has_origin_remote
 from sandbox_executor.ref_names import INTENT_SUFFIX
@@ -30,8 +30,8 @@ def fetch_review_branches(worktree: str, head_branch: str, base_branch: str | No
     fetched: set[str] = set()
     for branch in (plan_branch, head_branch):
         if branch and branch not in fetched:
-            git_flow.fetch_origin_branch(worktree, branch)
+            git_flow_worktrees.fetch_origin_branch(worktree, branch)
             fetched.add(branch)
     base = _resolve_base_branch(worktree, plan_branch, base_branch)
     if base not in fetched:
-        git_flow.fetch_origin_branch(worktree, base)
+        git_flow_worktrees.fetch_origin_branch(worktree, base)

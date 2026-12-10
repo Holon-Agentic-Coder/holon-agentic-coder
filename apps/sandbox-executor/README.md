@@ -498,8 +498,8 @@ local branch.
 
 For the Stage 3 executor, the host fetches the plan branch (and any partial execution branch a resume continues) into
 the worktree before dispatch: `holon flow` through its existing fetch of the plan's branches, and `holon execute`
-through `git_flow.fetch_origin_branch()`, after provisioning or reusing the plan's `flow-<slug>` worktree when it is
-given a default-branch checkout. The entrypoint (the `entrypoint/executor/` package) recognises the mount by
+through `git_flow_worktrees.fetch_origin_branch()`, after provisioning or reusing the plan's `flow-<slug>` worktree when
+it is given a default-branch checkout. The entrypoint (the `entrypoint/executor/` package) recognises the mount by
 `HOLON_TARGET_WORKTREE` naming the sandbox workspace path and then never clones, fetches, resets or cleans: it requires
 a readable `HEAD`, a worktree without uncommitted changes (edits left by a crashed run stay on the host and are never
 swept into a new execution) and a plan branch that already resolves, creates the execution branch from the plan tip (or
@@ -511,10 +511,11 @@ worktree. A pass that runs `uv run` in the mounted worktree uses the container-p
 
 `holon review-loop <target>` resolves the worktree on the host: the `--target-worktree` when it has the review branch
 checked out, otherwise the existing worktree of that branch (normally the run's `flow-<slug>`), otherwise, for a PR, a
-new `pr<N>-<slug>` worktree of its head branch (`git_flow.resolve_review_worktree()`); a branch target with no worktree
-is refused. `git_flow.ephemeral_reviewer_worktree()` provides `flow-<slug>-rev<i>` sibling worktrees, removed and pruned
-on exit, for reviewer turns that need an isolated checkout. The review loop does not call it yet: reviewer turns write
-only their report and run no test suite of their own, so every reviewer reads the shared mounted worktree.
+new `pr<N>-<slug>` worktree of its head branch (`git_flow_worktrees.resolve_review_worktree()`); a branch target with no
+worktree is refused. `git_flow_worktrees.ephemeral_reviewer_worktree()` provides `flow-<slug>-rev<i>` sibling worktrees,
+removed and pruned on exit, for reviewer turns that need an isolated checkout. The review loop does not call it yet:
+reviewer turns write only their report and run no test suite of their own, so every reviewer reads the shared mounted
+worktree.
 
 #### Reviewer ensemble
 

@@ -8,7 +8,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from sandbox_executor import git_flow
+from sandbox_executor import git_flow, git_flow_worktrees
 from sandbox_executor.agent_runner import SANDBOX_WORKSPACE_MOUNT
 from sandbox_executor.entrypoint.execution_workspace import validate_mounted_workspace
 from sandbox_executor.entrypoint.executor import pre_push as executor_pre_push
@@ -374,7 +374,7 @@ def test_b_executor_starts_from_the_host_fetched_plan_tip_without_cloning_or_fet
     from sandbox_executor.entrypoint import executor
 
     tip = _push_over_budget_plan(repo)
-    git_flow.fetch_origin_branch(str(flow_worktree), _PLAN)
+    git_flow_worktrees.fetch_origin_branch(str(flow_worktree), _PLAN)
     monkeypatch.setenv("HOLON_TARGET_WORKTREE", SANDBOX_WORKSPACE_MOUNT)
     calls: list[list[str]] = []
 
@@ -403,7 +403,7 @@ def test_d_executor_refuses_a_dirty_mounted_worktree_and_leaves_its_edits_on_the
     from sandbox_executor.entrypoint import executor
 
     _push_over_budget_plan(repo)
-    git_flow.fetch_origin_branch(str(flow_worktree), _PLAN)
+    git_flow_worktrees.fetch_origin_branch(str(flow_worktree), _PLAN)
     (flow_worktree / "README.md").write_text("edit left by a crashed run\n", encoding="utf-8")
 
     with pytest.raises(RuntimeError, match="uncommitted changes, which are kept on the host"):
@@ -437,7 +437,7 @@ def test_c_executor_commits_its_execution_branch_in_the_mounted_worktree_and_lea
     repo: Path, flow_worktree: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     tip = _push_over_budget_plan(repo)
-    git_flow.fetch_origin_branch(str(flow_worktree), _PLAN)
+    git_flow_worktrees.fetch_origin_branch(str(flow_worktree), _PLAN)
     calls: list[list[str]] = []
 
     _run_executor_on_mounted_worktree(repo, flow_worktree, monkeypatch, calls)
@@ -458,7 +458,7 @@ def test_c_executor_runs_no_remote_git_command_even_when_the_hosts_origin_is_unr
     repo: Path, flow_worktree: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _push_over_budget_plan(repo)
-    git_flow.fetch_origin_branch(str(flow_worktree), _PLAN)
+    git_flow_worktrees.fetch_origin_branch(str(flow_worktree), _PLAN)
     _git(repo, "remote", "set-url", "origin", "git@unreachable.invalid:holon/demo.git")
     calls: list[list[str]] = []
 
@@ -504,7 +504,7 @@ def test_d_executor_ignores_a_dirty_engine_owned_ledger(repo: Path, flow_worktre
     from sandbox_executor.entrypoint import executor
 
     tip = _push_over_budget_plan(repo)
-    git_flow.fetch_origin_branch(str(flow_worktree), _PLAN)
+    git_flow_worktrees.fetch_origin_branch(str(flow_worktree), _PLAN)
     ledger = flow_worktree / "holon-knowledge" / "ledger" / "executions.jsonl"
     ledger.parent.mkdir(parents=True, exist_ok=True)
     ledger.write_text('{"dirty": true}\n', encoding="utf-8")

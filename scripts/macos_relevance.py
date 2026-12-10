@@ -34,6 +34,7 @@ from scripts.macos_relevance_judgement import (
     verdict_line,
     verdicts_decision,
 )
+from scripts.markdown_table import markdown_row
 
 __all__ = [
     "FORCE_LABEL",
@@ -134,8 +135,8 @@ def replay_range(runner: GitRunner, rev_range: str) -> list[str]:
         number = PULL_REQUEST_NUMBER.search(subject)
         if number:
             decision = replay_commit(runner, sha).decision
-            detail = "-" if decision.skip else printable(decision.detail).replace("|", "\\|")
-            rows.append(f"| #{number.group(1)} | {'skip' if decision.skip else 'run'} | {decision.rule} | {detail} |")
+            verdict, detail = ("skip", "-") if decision.skip else ("run", printable(decision.detail))
+            rows.append(markdown_row((f"#{number.group(1)}", verdict, decision.rule, detail)))
     return rows
 
 

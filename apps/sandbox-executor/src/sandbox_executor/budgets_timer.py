@@ -126,14 +126,10 @@ def active_stage_timer(timer: StageTimer) -> Iterator[StageTimer]:
         _ACTIVE_STAGE_TIMER.reset(token)
 
 
-def current_stage_timer() -> StageTimer | None:
-    return _ACTIVE_STAGE_TIMER.get()
-
-
 def stage_budget_handdown_env(
     timer: StageTimer | None = None, margin_seconds: float = CONTAINER_OVERHEAD_AND_HOST_CHECKS_MARGIN_SECONDS
 ) -> dict[str, str]:
-    timer = timer if timer is not None else current_stage_timer()
+    timer = timer if timer is not None else _ACTIVE_STAGE_TIMER.get()
     if timer is None:
         return {}
     if timer.budget_seconds is None:

@@ -137,6 +137,23 @@ def test_descendant_commands_exclude_the_agent_and_unreadable_processes() -> Non
     assert turns.descendant_commands(wrapper_pid, lambda: None) is None
 
 
-def test_describe_commands_is_sorted_by_pid() -> None:
-    described = turns.describe_commands({9: "sleep 30", 3: "uv run task test"})
-    assert described == "uv run task test (pid 3); sleep 30 (pid 9)"
+SLEEP_AND_TEST = {9: "sleep 30", 3: "uv run task test"}
+PID_SORTED_COMMANDS = "uv run task test (pid 3); sleep 30 (pid 9)"
+
+
+def test_background_command_warning_lists_commands_sorted_by_pid(caplog: pytest.LogCaptureFixture) -> None:
+    h = Harness(exit_at=5)
+    h.children = SLEEP_AND_TEST
+    with caplog.at_level(logging.WARNING, logger="sandbox_executor.turns"):
+        result = h.run(turn=300, stall=90)
+    assert result.background_commands == ("uv run task test", "sleep 30")
+    messages = [record.getMessage() for record in caplog.records]
+    assert any(PID_SORTED_COMMANDS in line for line in messages), messages
+
+
+def test_live_commands_at_stop_are_sorted_by_pid(caplog: pytest.LogCaptureFixture) -> None:
+    h = _streamed_once(SLEEP_AND_TEST)
+    with caplog.at_level(logging.WARNING, logger="sandbox_executor.turns"):
+        h.run(turn=300, stall=90)
+    messages = [record.getMessage() for record in caplog.records]
+    assert f"Live command(s) at stop: {PID_SORTED_COMMANDS}" in messages, messages

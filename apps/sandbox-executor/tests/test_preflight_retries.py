@@ -8,7 +8,7 @@ import time
 import pytest
 from sandbox_executor import preflight
 from sandbox_executor.preflight import PreflightStatus, run_preflight_probe
-from sandbox_executor.preflight_cooldown import COOLDOWN_HINT_PREFIX, read_active_cooldown
+from sandbox_executor.preflight_cooldown import COOLDOWN_HINT_PREFIX, marker_path, read_active_marker
 
 
 class _ScopedTime:
@@ -356,7 +356,7 @@ def test_probe_spend_limit_fails_immediately_records_cooldown_and_short_circuits
     assert first.status is PreflightStatus.QUOTA_EXHAUSTED
     assert len(runner_calls) == 1
     assert sleeps == []
-    assert read_active_cooldown("antigravity-agent") is not None
+    assert read_active_marker(marker_path("antigravity-agent")) is not None
 
     second = run_preflight_probe("antigravity-agent", "m", timeout=5, runner_fn=_forbid_runner)
     assert second.status is PreflightStatus.QUOTA_EXHAUSTED
@@ -371,7 +371,7 @@ def test_probe_timeout_with_decisive_quota_output_records_cooldown_and_short_cir
 
     first = run_preflight_probe("antigravity-agent", "m", timeout=5, runner_fn=runner_fn)
     assert first.status is PreflightStatus.QUOTA_EXHAUSTED
-    assert read_active_cooldown("antigravity-agent") is not None
+    assert read_active_marker(marker_path("antigravity-agent")) is not None
 
     second = run_preflight_probe("antigravity-agent", "m", timeout=5, runner_fn=_forbid_runner)
     assert second.status is PreflightStatus.QUOTA_EXHAUSTED

@@ -9,8 +9,10 @@ from sandbox_executor.flow.checkpoint import (
     CURRENT_CHECKPOINT_SCHEMA_VERSION,
     FlowCheckpoint,
     load_checkpoint,
+    migrate_checkpoint_data,
     save_checkpoint,
 )
+from sandbox_executor.flow.checkpoint_discovery import get_default_checkpoint_path
 from sandbox_executor.flow.checkpoint_store import CheckpointStore, FileCheckpointStore
 from sandbox_executor.flow.context import FlowContext, FlowStage, StageResult, StageStatus
 
@@ -27,9 +29,6 @@ class InMemoryCheckpointStore:
 
     def save(self, path: Path | str, data: dict[str, Any]) -> None:
         self.storage[str(path)] = json.loads(json.dumps(data))
-
-    def default_path(self, repo_dir: Path | str, key: str) -> Path:
-        return Path(repo_dir) / f"{key}.json"
 
 
 def test_checkpoint_store_protocol_compliance() -> None:
@@ -54,9 +53,8 @@ def test_file_checkpoint_store_atomic_save_and_load(tmp_path: Path) -> None:
         store.load(tmp_path / "nonexistent.json")
 
 
-def test_file_checkpoint_store_default_path(tmp_path: Path) -> None:
-    store = FileCheckpointStore()
-    derived = store.default_path(tmp_path, "test-intent")
+def test_default_checkpoint_path(tmp_path: Path) -> None:
+    derived = Path(get_default_checkpoint_path(str(tmp_path), "test-intent"))
     assert derived == tmp_path / ".holon" / "flow" / "checkpoint-test-intent.json"
 
 
@@ -87,9 +85,19 @@ def test_flow_checkpoint_persistence_with_store(tmp_path: Path) -> None:
     assert loaded_checkpoint.completed_stages == ["intent"]
 
 
-def test_flow_checkpoint_default_path(tmp_path: Path) -> None:
-    default_p = FlowCheckpoint.default_path(tmp_path, "sample-slug")
+def test_flow_checkpoint_saves_to_the_default_path(tmp_path: Path) -> None:
+    ctx = FlowContext(target_worktree=str(tmp_path), intent_data={"slug": "sample-slug"})
+    checkpoint = FlowCheckpoint(
+        intent_slug="sample-slug",
+        current_stage=FlowStage.INTENT,
+        completed_stages=[],
+        context=ctx,
+    )
+
+    default_p = checkpoint.save()
+
     assert default_p == tmp_path / ".holon" / "flow" / "checkpoint-sample-slug.json"
+    assert default_p.is_file()
 
 
 def test_flow_checkpoint_migrate_v0_to_v1() -> None:
@@ -99,7 +107,7 @@ def test_flow_checkpoint_migrate_v0_to_v1() -> None:
         "completed_stages": [],
         "context": {"target_worktree": "/tmp"},
     }
-    migrated = FlowCheckpoint.migrate(legacy_data)
+    migrated = migrate_checkpoint_data(legacy_data)
     assert migrated["schema_version"] == CURRENT_CHECKPOINT_SCHEMA_VERSION
     assert migrated["intent_slug"] == "legacy-flow"
     assert migrated["context"]["schema_version"] == 1

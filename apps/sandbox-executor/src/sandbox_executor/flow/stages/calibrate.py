@@ -14,9 +14,9 @@ from sandbox_executor.flow.calibrate_promotion import _commit_stage5_promoted_ar
 from sandbox_executor.flow.calibrate_retry import CalibrationRetriesExhausted, call_with_retries, redacted_cause
 from sandbox_executor.flow.calibrate_stale_warning import resolve_stale
 from sandbox_executor.flow.calibrate_sync import (
+    _MERGED_FOLLOW_UP_ATTR,
     CalibrationSyncError,
     _calibration_report_rel,
-    _merged_follow_up,
     discard_empty_calibrated_branch,
     prepare_calibrated_branch,
     publish_calibration,
@@ -40,7 +40,7 @@ from sandbox_executor.flow.review.ledger_commit import _push_deferred_ledger_com
 from sandbox_executor.flow.review.records import _bounded_error_context
 from sandbox_executor.flow.review_restart import _settle_deferred_head, stage5_merged_head_gate
 from sandbox_executor.flow.stage5 import Stage5Steps, run_stage5
-from sandbox_executor.flow.stage5_ci_budget import _excluded_ci_wait_seconds, _outside_stage_budget
+from sandbox_executor.flow.stage5_ci_budget import _EXCLUDED_TOTAL_KEY, _outside_stage_budget
 from sandbox_executor.flow.stages.branch_checkout import _checkout_execution_branch
 from sandbox_executor.git import run_git
 from sandbox_executor.knowledge import promote_pending_candidates, reconcile_records
@@ -111,7 +111,7 @@ def run_calibrate_stage(context: FlowContext) -> StageResult:
         stopped, merged_head_ci = stage5_merged_head_gate(context, defer_ci_wait=True, starts_stage_run=True)
         return stopped or _calibrate_execution_branch(context, merged_head_ci)
     finally:
-        if _merged_follow_up(context) is None:
+        if getattr(context, _MERGED_FOLLOW_UP_ATTR, None) is None:
             _push_deferred_ledger_commits(context)
         restore_starting_branch(context)
 
@@ -224,7 +224,7 @@ def _publish_and_supersede(
 ) -> tuple[bool, dict[str, Any] | None]:
     if not publish_calibration(context):
         return False, None
-    if _merged_follow_up(context) is not None:
+    if getattr(context, _MERGED_FOLLOW_UP_ATTR, None) is not None:
         # why: the report only reached /calibrated, so the merged PR's stale-calibration warning still stands.
         return True, None
     evaluated_sha = str((report_dict or {}).get("evaluated_commit_sha") or start_sha or "")
@@ -263,7 +263,7 @@ def _finish_calibration(
     publish_attempted = not context.dry_run and bool(context.calibrated_branch)
     if publish_attempted:
         pushed, stale_warning = _publish_and_supersede(context, report_dict, start_sha)
-    follow_up = _merged_follow_up(context)
+    follow_up = getattr(context, _MERGED_FOLLOW_UP_ATTR, None)
     settle = partial(_settle_deferred_head, context, pushed=pushed and not follow_up)
     stopped, settled = _outside_stage_budget(context, "deferred head", settle, starts_total=True)
     if stopped is not None:
@@ -292,7 +292,7 @@ def _finish_calibration(
             "stage5_reconciliation": outcome.reconciliation,
             "merged_head_ci": settled if settled is not None else merged_head_ci,
             "final_head_ci": final_head_ci,
-            "excluded_ci_wait_seconds": _excluded_ci_wait_seconds(context),
+            "excluded_ci_wait_seconds": round(float(vars(context).get(_EXCLUDED_TOTAL_KEY, 0.0)), 3),
             "ci_verdict": reverified,
             "stale_warning": stale_warning,
             "pr_merged": bool(follow_up),

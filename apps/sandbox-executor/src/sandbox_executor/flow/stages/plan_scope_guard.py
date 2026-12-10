@@ -88,8 +88,12 @@ def _coerce_raw_items(value: Any) -> list[Any]:
     return [value]
 
 
-def _normalised_scope_paths(raw_scope: Any) -> frozenset[str]:
-    return frozenset(entry.path for entry in _normalised_entries(_coerce_raw_items(raw_scope)))
+def _scope_drift(current_raw: Any, recorded_raw: Any) -> tuple[frozenset[str], frozenset[str]] | None:
+    current = frozenset(entry.path for entry in _normalised_entries(_coerce_raw_items(current_raw)))
+    recorded = frozenset(entry.path for entry in _normalised_entries(_coerce_raw_items(recorded_raw)))
+    if current == recorded:
+        return None
+    return current, recorded
 
 
 def _fenced_line_indices(lines: list[str]) -> set[int]:

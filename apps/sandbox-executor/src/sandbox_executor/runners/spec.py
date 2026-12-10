@@ -48,7 +48,7 @@ class RunnerSpec:
     default_model: str
     ticker: str | None
     api_key_env_vars: tuple[str, ...]
-    credential_check: Callable[[RunnerSpec], str | None] = field(repr=False, compare=False)
+    credential_check: Callable[[RunnerSpec], str | None] | None = field(default=None, repr=False, compare=False)
     # why: ModelCapability carries list fields, so hashing it would make every spec unhashable.
     model_capabilities: tuple[ModelCapability, ...] = field(default=(), hash=False)
     model_normalizer: Callable[[str, str | None], tuple[str, str | None]] | None = field(
@@ -71,6 +71,10 @@ class RunnerSpec:
     quota_fallback_ladder: tuple[str, ...] = ()
 
     def check_credentials(self) -> str | None:
+        if any(os.getenv(name) for name in self.api_key_env_vars):
+            return None
+        if self.credential_check is None:
+            return generic_missing_message(self.agent_id)
         return self.credential_check(self)
 
     def build_session_mounts(self, home: str) -> list[str]:
@@ -92,14 +96,6 @@ class RunnerSpec:
         if self.model_normalizer is not None:
             return self.model_normalizer(canonical, effort)
         return canonical, None
-
-
-def has_api_key(spec: RunnerSpec) -> bool:
-    return any(os.getenv(name) for name in spec.api_key_env_vars)
-
-
-def any_path_exists(paths: Iterable[str]) -> bool:
-    return any(os.path.exists(p) or os.path.exists(os.path.expanduser(p)) for p in paths)
 
 
 def generic_missing_message(agent_id: str) -> str:

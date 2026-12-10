@@ -277,6 +277,8 @@ def test_replay_commit_runs_a_root_commit(repo: FixtureRepo, capsys: pytest.Capt
     assert capsys.readouterr().out.splitlines() == [
         "macos-relevance-gate: run (changed-files-unreadable): a root commit has no parent"
     ]
+
+
 def test_replay_range_prints_one_row_per_pull_request(repo: FixtureRepo) -> None:
     repo.git("checkout", "-q", "main")
     repo.write({"docs/a.md": "a\n"})

@@ -8,7 +8,8 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta, tzinfo
 from zoneinfo import ZoneInfo
 
-from sandbox_executor.preflight import PreflightStatus, matching_statuses
+from sandbox_executor.preflight import PreflightStatus
+from sandbox_executor.preflight_output import matching_statuses
 from sandbox_executor.preflight_quota_scope import is_account_wide_quota
 from sandbox_executor.redaction import redact_agent_secrets
 from sandbox_executor.turns import TurnResult

@@ -181,7 +181,9 @@ def _stale_gate_record(
         # why: Stage 5 of this run replaces the report, or warns when it fails
         return {"signal": {**NOT_POSTED, "reason": "deferred to Stage 5 of this run"}, "rerun": False}
     refreshed, signal = _rerun_while_stale(context, prior, run_stage or _flow_run_stage(), thread)
-    record = {"signal": signal or {**NOT_POSTED, "reason": "the Stage 5 rerun replaced the stale report"}}
+    record: dict[str, Any] = {
+        "signal": signal or {**NOT_POSTED, "reason": "the Stage 5 rerun replaced the stale report"}
+    }
     rerun_ran = refreshed is not prior
     record["rerun"] = rerun_ran
     if rerun_ran:

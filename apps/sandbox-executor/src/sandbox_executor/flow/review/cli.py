@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import json
-from typing import Any
+from typing import Any, cast
 
 from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.review.ledger_commit import _push_deferred_ledger_commits
@@ -26,7 +26,7 @@ def run_review_loop_cli(args: Any, token_reduce: bool = False) -> int:
     if getattr(args, "model", None):
         context_kwargs["model"] = args.model
     context = FlowContext(
-        target_worktree=target_worktree,
+        target_worktree=cast("str", target_worktree),
         execution_branch=target,
         dry_run=dry_run,
         max_review_iterations=max_iterations,

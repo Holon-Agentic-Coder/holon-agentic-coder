@@ -43,7 +43,7 @@ def is_calibration_commit(repo_dir: str, sha: str) -> bool:
 
 def is_ledger_only_commit(repo_dir: str, sha: str) -> bool:
     paths = _non_merge_commit_paths(repo_dir, sha)
-    return bool(paths) and all(path.startswith(LEDGER_DIR_PREFIX) for path in paths)
+    return bool(paths) and all(path.startswith(LEDGER_DIR_PREFIX) for path in paths or ())
 
 
 # why: the report covers the head the review approved, so Stage 5's own commits on /calibrated are never evaluated.

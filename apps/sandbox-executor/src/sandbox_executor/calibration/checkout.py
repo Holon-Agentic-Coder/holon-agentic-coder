@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+from typing import cast
 
 from sandbox_executor.calibration.refs import resolve_git_ref
 from sandbox_executor.calibration.report import CalibrationReport
@@ -40,7 +41,7 @@ def _track_remote(calibrated_branch: str, target_worktree: str) -> None:
 
 
 def _create_from_evaluated(report: CalibrationReport, execution_branch: str, target_worktree: str) -> None:
-    calibrated_branch = report.calibrated_branch
+    calibrated_branch = cast("str", report.calibrated_branch)
     start_point = (
         report.evaluated_commit_sha
         or resolve_git_ref(execution_branch, target_worktree=target_worktree)
@@ -53,7 +54,7 @@ def _create_from_evaluated(report: CalibrationReport, execution_branch: str, tar
 
 
 def switch_to_calibrated_branch(report: CalibrationReport, execution_branch: str, target_worktree: str) -> None:
-    calibrated_branch = report.calibrated_branch
+    calibrated_branch = cast("str", report.calibrated_branch)
     local_check = run_git(
         ["rev-parse", "--verify", f"refs/heads/{calibrated_branch}"], cwd=target_worktree, check=False
     )

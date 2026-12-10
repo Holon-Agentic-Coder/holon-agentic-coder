@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import ast
 import copy
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 from sandbox_executor.flow.conflict_classes_tokens import unchanged_outside
@@ -115,7 +116,8 @@ def _multiline_insert(data: bytes, first: ast.expr, end: int, segments: list[byt
 
 
 def _insert(side: _ListSide, literal: _Literal, segments: list[bytes]) -> bytes | None:
-    last = (literal.elts or [None])[-1] if isinstance(literal, ast.List) else (literal.values or [None])[-1]
+    elements: Sequence[ast.expr] = literal.elts if isinstance(literal, ast.List) else literal.values
+    last = elements[-1] if elements else None
     if last is None:
         return None
     end = _offset(side.data, last.end_lineno or 0, last.end_col_offset or 0)

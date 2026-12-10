@@ -4,7 +4,7 @@ import logging
 import time
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, cast
 
 from sandbox_executor.flow.base_files import base_branch_name, list_base_files
 from sandbox_executor.flow.context import FlowContext, FlowStage, StageResult, StageStatus
@@ -139,17 +139,18 @@ class PlanStage:
 
     def dispatch_planner(self) -> StageResult | None:
         context = self.context
+        intent_branch = cast("str", context.intent_branch)
         replan_feedback = str(context.intent_data.get("replan_feedback") or "").strip()
         with replan_feedback_env(replan_feedback, consume_target_merge_notice(context)):
-            attempt_before = snapshot_plan_attempt(self.repo_dir, context.intent_branch)
-            exit_code = _dispatch_role(context, "planner", [context.intent_branch, context.agent, context.model])
+            attempt_before = snapshot_plan_attempt(self.repo_dir, intent_branch)
+            exit_code = _dispatch_role(context, "planner", [intent_branch, context.agent, context.model])
         # why: the host pushes every plan branch the container committed, a failed planner's salvage commit included.
         push_error = publish_planned_branches(
             context, self.intent_prefix, self.existing_plans, self.preferred_suffix, remote_error
         )
         if exit_code != 0:
             # why: a failed attempt leaves no untracked plan file, and its own failure detail names the cause.
-            detail = settle_failed_plan_attempt(self.repo_dir, context.intent_branch, attempt_before)
+            detail = settle_failed_plan_attempt(self.repo_dir, intent_branch, attempt_before)
             cause = f"Plan stage failed: {detail}" if detail else self.no_plan_error
             return self.fail(f"{cause} (planner agent exited with code {exit_code})")
         if push_error is not None:

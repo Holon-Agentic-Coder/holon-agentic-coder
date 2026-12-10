@@ -166,6 +166,7 @@ def flows_in_flight(
         return commands
     kept: list[tuple[InFlightFlow, BlockerProvenance]] = []
     for flow in candidates:
+        provenance: BlockerProvenance | AdmissionUnavailable | None
         if flow.number is not None:
             provenance = _pull_request_provenance(flow, evidence)
         else:

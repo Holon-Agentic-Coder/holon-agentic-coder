@@ -6,9 +6,9 @@ import logging
 import os
 import re
 from collections.abc import Mapping
-from typing import Any
+from typing import Any, NamedTuple
 
-__all__ = ["REVIEWER_RESULTS_DIR", "persist_reviewer_result", "reviewer_result_path", "saved_pass"]
+__all__ = ["REVIEWER_RESULTS_DIR", "PassKey", "persist_reviewer_result", "reviewer_result_path", "saved_pass"]
 
 logger = logging.getLogger(__name__)
 
@@ -18,6 +18,11 @@ REVIEWER_RESULTS_DIR = "holon-reviewer-results"
 _PASS_DIR = re.compile(r"iter-(\d+)")
 _REVIEWER_FILE = re.compile(r"reviewer-(\d+)\.json")
 _GITDIR_PREFIX = "gitdir:"
+
+
+class PassKey(NamedTuple):
+    head_sha: str
+    scope: str = ""
 
 
 def _worktree_git_dir(repo_dir: str) -> str | None:
@@ -50,7 +55,7 @@ def reviewer_result_path(repo_dir: str, iteration: int, index: int) -> str | Non
 
 
 def persist_reviewer_result(
-    repo_dir: str, iteration: int, index: int, head_sha: str, reviewer: Mapping[str, Any]
+    repo_dir: str, iteration: int, index: int, key: PassKey, reviewer: Mapping[str, Any]
 ) -> str | None:
     path = reviewer_result_path(repo_dir, iteration, index)
     if path is None:
@@ -58,7 +63,7 @@ def persist_reviewer_result(
     staging = f"{path}.tmp"
     try:
         os.makedirs(os.path.dirname(path), exist_ok=True)
-        content = json.dumps({"head_sha": head_sha, "iteration": iteration, "reviewer": reviewer})
+        content = json.dumps({**key._asdict(), "iteration": iteration, "reviewer": reviewer})
         # why: writing a staging file and replacing the target means a reader never sees a half-written file.
         with open(staging, "w", encoding="utf-8") as handle:
             handle.write(content)
@@ -99,19 +104,23 @@ def _read_saved(path: str) -> dict[str, Any] | None:
     return saved
 
 
-def saved_pass(repo_dir: str, iteration: int, head_sha: str) -> tuple[int, dict[int, dict[str, Any]]] | None:
+def saved_pass(repo_dir: str, iteration: int, key: PassKey) -> tuple[int, dict[int, dict[str, Any]]] | None:
     root = _results_root(repo_dir)
     latest = _latest_pass_dir(root, iteration) if root is not None else None
     if latest is None:
         return None
     number, pass_dir = latest
+    try:
+        names = os.listdir(pass_dir)
+    except OSError:
+        return None
     reviewers: dict[int, dict[str, Any]] = {}
-    for name in sorted(os.listdir(pass_dir)):
+    for name in sorted(names):
         match = _REVIEWER_FILE.fullmatch(name)
         saved = _read_saved(os.path.join(pass_dir, name)) if match else None
         if match is None or saved is None:
             continue
-        if saved.get("head_sha") != head_sha:
+        if (saved.get("head_sha"), saved.get("scope", "")) != key:
             return None
         reviewers[int(match.group(1))] = saved["reviewer"]
     return number, reviewers

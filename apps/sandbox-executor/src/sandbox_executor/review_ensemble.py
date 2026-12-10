@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import functools
+import hashlib
 import json
 import logging
 import math
@@ -27,7 +28,7 @@ from sandbox_executor.review_request import (
     format_scoped_body,
 )
 from sandbox_executor.review_target import ReviewTarget
-from sandbox_executor.reviewer_result_store import persist_reviewer_result, saved_pass
+from sandbox_executor.reviewer_result_store import PassKey, persist_reviewer_result, saved_pass
 from sandbox_executor.scaffold import REVIEW_LOOP_TEMPLATE
 from sandbox_executor.turns import AuthoringOutcome, TurnRunner, run_turn, supervise_authoring_turn
 
@@ -655,8 +656,18 @@ def run_ensemble(
 
 
 def _record(request: ReviewRequest, results: list[ReviewerResult], result: ReviewerResult) -> None:
-    persist_reviewer_result(request.repo_dir, request.iteration, result.index, request.head_sha, _saved_form(result))
+    persist_reviewer_result(request.repo_dir, request.iteration, result.index, _pass_key(request), _saved_form(result))
     results.append(result)
+
+
+# why: a scoped delta pass and a full pass on one head review different diffs, so a verdict is reused only when the
+# why: base, diff and PR text it judged are the same.
+def _pass_key(request: ReviewRequest) -> PassKey:
+    digest = hashlib.sha256()
+    for part in (request.base_ref, request.pr_title, request.pr_body, request.diff_text):
+        digest.update(part.encode("utf-8", "surrogatepass"))
+        digest.update(b"\0")
+    return PassKey(request.head_sha, digest.hexdigest())
 
 
 def _saved_form(result: ReviewerResult) -> dict[str, Any]:
@@ -677,7 +688,7 @@ def _restored(index: int, saved: Mapping[str, Any]) -> ReviewerResult | None:
 # why: a full pass on the unchanged head was not cut short, so it is reviewed again as before; only COMPLETED
 # why: verdicts are reused, so a FAILED or missing slot is dispatched again and the consensus stays fail-closed.
 def _kept_from_partial_pass(request: ReviewRequest, size: int) -> dict[int, ReviewerResult]:
-    saved = saved_pass(request.repo_dir, request.iteration, request.head_sha)
+    saved = saved_pass(request.repo_dir, request.iteration, _pass_key(request))
     if saved is None:
         return {}
     pass_number, reviewers = saved

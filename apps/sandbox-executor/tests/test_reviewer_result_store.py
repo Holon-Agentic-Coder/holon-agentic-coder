@@ -12,7 +12,7 @@ from sandbox_executor.review_ensemble import (
     deserialize_reviewer_result,
     run_ensemble,
 )
-from sandbox_executor.reviewer_result_store import REVIEWER_RESULTS_DIR, persist_reviewer_result
+from sandbox_executor.reviewer_result_store import REVIEWER_RESULTS_DIR, PassKey, persist_reviewer_result
 from sandbox_executor.turns import TurnResult
 
 from tests.test_review_ensemble import ONE_NIT, FakeTurnRunner, make_request, report, seams
@@ -146,5 +146,5 @@ def test_unwritable_results_directory_warns_per_reviewer_and_the_ensemble_goes_o
 def test_unserialisable_payload_leaves_no_file(tmp_path: Path) -> None:
     git_dir = tmp_path / ".git"
     git_dir.mkdir()
-    assert persist_reviewer_result(str(tmp_path), 1, 1, "abc1234", {"value": object()}) is None
+    assert persist_reviewer_result(str(tmp_path), 1, 1, PassKey("abc1234"), {"value": object()}) is None
     assert saved_files(git_dir) == []

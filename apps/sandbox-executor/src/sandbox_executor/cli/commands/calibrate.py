@@ -11,7 +11,8 @@ from sandbox_executor import cli
 from sandbox_executor.calibration import CalibrationReport
 from sandbox_executor.cli.commands._worktree_guard import DEFAULT_BRANCH_GUARD_HELP, default_branch_worktree_allowed
 from sandbox_executor.cli.options import add_target_worktree_option
-from sandbox_executor.flow.stage5 import Stage5Outcome, run_stage5, standalone_context
+from sandbox_executor.flow.context import FlowContext
+from sandbox_executor.flow.stage5 import Stage5Outcome, run_stage5
 from sandbox_executor.flow.stage5_verdict import resolve_execution_verdict
 from sandbox_executor.flow.stages.calibrate import stage5_steps
 
@@ -60,7 +61,12 @@ def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) ->
 
 
 def _run_stage5(args: argparse.Namespace) -> Stage5Outcome:
-    context = standalone_context(args.execution_branch, args.target_worktree, no_commit=args.skip_commit)
+    context = FlowContext(
+        target_worktree=args.target_worktree,
+        execution_branch=args.execution_branch,
+        dry_run=args.skip_commit,
+        token_reduce=False,
+    )
     report_only = bool(getattr(args, "report_only", False))
     verdict = None if report_only else resolve_execution_verdict(args.target_worktree, args.execution_branch)
 

@@ -6,7 +6,7 @@ import sandbox_executor.launcher.proxy_paths as proxy_paths
 import sandbox_executor.launcher.proxy_readiness as proxy_readiness
 import sandbox_executor.launcher.root_ca as root_ca
 from sandbox_executor.launcher.proxy_paths import PROXY_ATTACH_TIMEOUT_SECONDS
-from sandbox_executor.redaction import trusted_url_authority
+from sandbox_executor.url_authority import trusted_url_authority
 
 logger = logging.getLogger(__name__)
 

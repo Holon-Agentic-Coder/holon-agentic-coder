@@ -20,12 +20,13 @@ from sandbox_executor.calibration_follow_up_ledger import (
     push_follow_up,
 )
 from sandbox_executor.flow.constants import CI_REGISTRATION_POLL_SECONDS
+from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.github.adapter import GitHubAdapter, parse_gh_json
 from sandbox_executor.flow.github.adapter_runner import GhResult
 from sandbox_executor.flow.github.ci_policy import summarise_ci_checks
 from sandbox_executor.flow.github.ci_wait import next_poll_interval
 from sandbox_executor.flow.github.mergeability_policy import gh_view_verdict
-from sandbox_executor.flow.stage5 import Stage5Outcome, run_stage5, standalone_context
+from sandbox_executor.flow.stage5 import Stage5Outcome, run_stage5
 from sandbox_executor.flow.stage5_verdict import resolve_execution_verdict
 from sandbox_executor.flow.stages.calibrate import stage5_steps
 from sandbox_executor.plan_paths import bare_branch, calibration_report_for_branch
@@ -62,7 +63,9 @@ class MergedPr:
 
 
 def run_standalone_stage5(execution_branch: str, target_worktree: str, merged_head: str) -> Stage5Outcome:
-    context = standalone_context(execution_branch, target_worktree, no_commit=False)
+    context = FlowContext(
+        target_worktree=target_worktree, execution_branch=execution_branch, dry_run=False, token_reduce=False
+    )
     verdict = resolve_execution_verdict(target_worktree, execution_branch)
     # why: stdout carries only the follow-up summary, so everything Stage 5 prints goes to stderr
     with contextlib.redirect_stdout(sys.stderr):

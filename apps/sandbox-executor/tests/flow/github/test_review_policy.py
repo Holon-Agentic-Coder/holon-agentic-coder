@@ -7,11 +7,8 @@ from sandbox_executor.flow.github.review_policy import (
     GH_UNAVAILABLE_MESSAGE,
     CommentAttempt,
     ReviewAttempt,
-    comment_failed_output,
     comment_not_attempted_output,
-    comment_posted_output,
     gh_unavailable_outcome,
-    is_self_approval_rejection,
     posting_outcome,
     review_failed_output,
     review_flag,
@@ -28,23 +25,6 @@ def test_review_flag():
     assert review_flag(False) == "--comment"
 
 
-@pytest.mark.parametrize(
-    "stderr",
-    [
-        "HTTP 422: Unprocessable Entity",
-        "GraphQL: Can not approve your own pull request (addPullRequestReview)",
-        "PullRequestReviewAuthorError",
-    ],
-)
-def test_is_self_approval_rejection_positives(stderr):
-    assert is_self_approval_rejection(stderr) is True
-
-
-@pytest.mark.parametrize("stderr", ["", "HTTP 403: Forbidden", "can not approve your own pull request"])
-def test_is_self_approval_rejection_negatives(stderr):
-    assert is_self_approval_rejection(stderr) is False
-
-
 def test_output_texts():
     assert review_submitted_output("") == "Official review submitted."
     assert review_submitted_output(None, fallback=True) == "Fallback review comment submitted."
@@ -52,8 +32,6 @@ def test_output_texts():
     assert review_failed_output(1, "boom\n", "out") == "Official review submission failed (exit code 1): boom"
     assert review_failed_output(2, "", "out", fallback=True) == "Fallback review comment failed (exit code 2): out"
     assert review_failed_output(3, None, None) == "Official review submission failed (exit code 3):"
-    assert comment_posted_output("") == "Discussion comment posted successfully."
-    assert comment_failed_output(4, "", "nope") == "gh pr comment failed (exit code 4): nope"
     assert comment_not_attempted_output(True) == NOT_ATTEMPTED.output
     assert comment_not_attempted_output(False) == "Discussion comment not attempted: no posting target was resolved."
 

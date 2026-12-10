@@ -14,7 +14,6 @@ from sandbox_executor.flow.stage5 import (
     _check_stage5_readiness,
     _Stage5TouchSetError,
     run_stage5,
-    standalone_context,
 )
 from sandbox_executor.flow.stages.touch_set_guard import TOUCH_SET_VIOLATION
 from sandbox_executor.review_report import FindingRow
@@ -209,7 +208,7 @@ def test_recorded_replan_widening_touch_set_allows_resolver_and_stage5(tmp_path:
 def test_stage5_refuses_calibration_and_lists_out_of_scope_files(tmp_path: Path):
     repo, _base_sha = _init_flow_repo(tmp_path, ("src/allowed.py",))
     _commit_files(repo, {"src/extra_a.py": "a = 1\n", "src/extra_b.py": "b = 2\n"}, "out of scope edits")
-    ctx = standalone_context(EXEC_BRANCH, str(repo), no_commit=True)
+    ctx = FlowContext(target_worktree=str(repo), execution_branch=EXEC_BRANCH, dry_run=True, token_reduce=False)
 
     readiness = _check_stage5_readiness(ctx)
     assert readiness.ready is False

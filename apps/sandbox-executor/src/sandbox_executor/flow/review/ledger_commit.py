@@ -26,10 +26,6 @@ _BATCH_PUSH_ATTR = "_review_push_batching"
 _APPROVED_HEAD_ATTR = "_approved_unpushed_heads"
 
 
-def _set_ledger_commit_suppressed(context: FlowContext, suppressed: bool) -> None:
-    setattr(context, _SUPPRESS_COMMIT_ATTR, bool(suppressed))
-
-
 def _set_review_push_batching(context: FlowContext, enabled: bool) -> None:
     setattr(context, _BATCH_PUSH_ATTR, bool(enabled))
     setattr(context, _APPROVED_HEAD_ATTR, set())
@@ -63,7 +59,7 @@ def _record_approved_unpushed_head(context: FlowContext, *shas: str) -> None:
 
 def _suppress_if_empty_pre_iter(context: FlowContext, passes: int, head_changed: bool, halted: bool) -> None:
     if passes == 0 and not head_changed and halted:
-        _set_ledger_commit_suppressed(context, True)
+        setattr(context, _SUPPRESS_COMMIT_ATTR, True)
 
 
 @dataclass(frozen=True)
@@ -319,7 +315,7 @@ def _close_review_stage(
             _commit_pending_ledger_rows(context, context.review_iterations_done, "stage 4 exit", push=False)
         closed = True
     finally:
-        _set_ledger_commit_suppressed(context, False)
+        setattr(context, _SUPPRESS_COMMIT_ATTR, False)
         has_approved = bool(_approved_unpushed_heads(context))
         stay_local_reason = None if has_approved else _ledger_stay_local_reason(review_result)
         # why: a ledger-only head starts a CI run on an unchanged tree; the resume pushes the rows with its next push.

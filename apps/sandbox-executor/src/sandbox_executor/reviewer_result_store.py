@@ -8,6 +8,8 @@ import re
 from collections.abc import Mapping
 from typing import Any, NamedTuple
 
+from sandbox_executor.git_paths import worktree_git_dir
+
 __all__ = ["REVIEWER_RESULTS_DIR", "PassKey", "persist_reviewer_result", "reviewer_result_path", "saved_pass"]
 
 logger = logging.getLogger(__name__)
@@ -17,7 +19,6 @@ logger = logging.getLogger(__name__)
 REVIEWER_RESULTS_DIR = "holon-reviewer-results"
 _PASS_DIR = re.compile(r"iter-(\d+)")
 _REVIEWER_FILE = re.compile(r"reviewer-(\d+)\.json")
-_GITDIR_PREFIX = "gitdir:"
 
 
 class PassKey(NamedTuple):
@@ -25,25 +26,8 @@ class PassKey(NamedTuple):
     scope: str = ""
 
 
-def _worktree_git_dir(repo_dir: str) -> str | None:
-    dot_git = os.path.join(repo_dir, ".git")
-    if os.path.isdir(dot_git):
-        return dot_git
-    if not os.path.isfile(dot_git):
-        return None
-    try:
-        with open(dot_git, encoding="utf-8") as handle:
-            first_line = handle.readline().strip()
-    except (OSError, UnicodeDecodeError):
-        return None
-    if not first_line.startswith(_GITDIR_PREFIX):
-        return None
-    git_dir = os.path.join(repo_dir, first_line.removeprefix(_GITDIR_PREFIX).strip())
-    return git_dir if os.path.isdir(git_dir) else None
-
-
 def _results_root(repo_dir: str) -> str | None:
-    git_dir = _worktree_git_dir(repo_dir)
+    git_dir = worktree_git_dir(repo_dir)
     return os.path.join(git_dir, REVIEWER_RESULTS_DIR) if git_dir is not None else None
 
 

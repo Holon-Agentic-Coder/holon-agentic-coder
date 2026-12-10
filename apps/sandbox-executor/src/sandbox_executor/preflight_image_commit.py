@@ -116,18 +116,19 @@ def build_inputs_changed_since(run: CommandRunner, source_dir: Path, image_commi
 
 
 def check_image_source_commit(
-    image: str, run: CommandRunner = subprocess.run, source_dir: Path = ENGINE_SOURCE_DIR
+    image: str, run: CommandRunner | None = None, source_dir: Path = ENGINE_SOURCE_DIR
 ) -> ImageCommitCheck | None:
-    inspected, labels = _inspect_image_labels(image, run)
+    runner = run if run is not None else subprocess.run
+    inspected, labels = _inspect_image_labels(image, runner)
     if not inspected:
         logger.warning("Image %s could not be inspected; skipping the commit check", image)
         return None
-    host_commit = host_source_commit(run, source_dir) if tracks_engine_dockerfile(run, source_dir) else None
+    host_commit = host_source_commit(runner, source_dir) if tracks_engine_dockerfile(runner, source_dir) else None
     if host_commit is None:
         logger.warning("Host engine at %s is not an engine git checkout; skipping the image commit check.", source_dir)
         return None
     image_commit = _full_sha_or_none(labels.get(IMAGE_SOURCE_COMMIT_LABEL)) if labels is not None else None
-    if image_commit is None or not commit_exists(run, source_dir, image_commit):
+    if image_commit is None or not commit_exists(runner, source_dir, image_commit):
         return ImageCommitCheck(
             image=image,
             image_commit=image_commit,
@@ -139,7 +140,7 @@ def check_image_source_commit(
         image=image,
         image_commit=image_commit,
         host_commit=host_commit,
-        build_inputs_changed=build_inputs_changed_since(run, source_dir, image_commit),
+        build_inputs_changed=build_inputs_changed_since(runner, source_dir, image_commit),
     )
     if image_commit != host_commit and not check.stale:
         logger.info("Image %s is from an older commit but its build inputs are unchanged: %s", image, check.describe())

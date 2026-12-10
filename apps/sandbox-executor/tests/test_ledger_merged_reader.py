@@ -12,7 +12,7 @@ from sandbox_executor.cli.commands import execute as execute_command
 from sandbox_executor.flow.git_refs import _read_ledger_rows
 from sandbox_executor.knowledge import ActionIndexDatabase, ConsultEngine
 from sandbox_executor.ledger import query_ledger, read_merged_rows, read_merged_rows_at_ref, read_merged_text
-from sandbox_executor.ledger.fragments import iter_fragment_files, ledger_name_of, root_intent_id
+from sandbox_executor.ledger.fragments import LedgerFragmentLayout, iter_fragment_files, ledger_name_of, root_intent_id
 from sandbox_executor.ledger.route import _route_line
 
 from tests.flow.helpers import _git
@@ -203,7 +203,21 @@ def test_bad_lines_reach_the_callback(tmp_path: Path) -> None:
 def test_root_intent_id_and_fragment_path(row: dict, root: str) -> None:
     assert root_intent_id(row) == root
     canonical = f"/repo/{LEDGER_REL}/executions.jsonl"
-    assert _route_line(canonical, json.dumps(row), None)[0] == f"/repo/{LEDGER_REL}/pending/executions/{root}.jsonl"
+    layout = LedgerFragmentLayout.of(canonical)
+    assert _route_line(layout, json.dumps(row), None)[0] == f"/repo/{LEDGER_REL}/pending/executions/{root}.jsonl"
+
+
+def test_ledger_fragment_layout_owns_the_pending_fragment_paths() -> None:
+    layout = LedgerFragmentLayout.of(f"{LEDGER_REL}/plans.jsonl")
+    pending = f"{LEDGER_REL}/pending/plans"
+    assert (layout.stem, layout.pending_dir) == ("plans", pending)
+    assert layout.fragment_path({"branch": "I-1-x/P-2/_"}) == f"{pending}/I-1-x.jsonl"
+    assert layout.fragment_path({"execution_id": "E-1"}) == f"{pending}/_unscoped.jsonl"
+    assert layout.fragment_path({"execution_id": "E-1"}, "I-9-y") == f"{pending}/I-9-y.jsonl"
+    assert layout.fragment_path(None, "I-9-y") == f"{pending}/_unscoped.jsonl"
+    assert layout.holds_fragment(f"{pending}/I-1-x.jsonl") is True
+    assert layout.holds_fragment(f"{pending}/sub/I-1.jsonl") is False
+    assert layout.holds_fragment(f"{pending}/I-1.json") is False
 
 
 def _commit_all(repo: Path, message: str) -> None:

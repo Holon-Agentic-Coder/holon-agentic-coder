@@ -451,6 +451,19 @@ def test_check_image_source_commit_skips_failed_inspect_or_a_non_engine_dir(engi
     assert _check(engine_repo[0] / "src", _OLD_SHA) is None, "a dir nested in another repo is not the engine"
 
 
+def test_check_image_source_commit_without_a_runner_uses_the_patched_subprocess_run(monkeypatch, tmp_path):
+    commands: list[list[str]] = []
+
+    def recorder(cmd, **_kwargs):
+        commands.append(cmd)
+        return subprocess.CompletedProcess(cmd, 1, "", "")
+
+    monkeypatch.setattr(subprocess, "run", recorder)
+
+    assert preflight_image_commit.check_image_source_commit(_IMAGE, source_dir=tmp_path) is None
+    assert commands[0] == ["docker", "image", "inspect", "--format", "{{json .Config.Labels}}", _IMAGE]
+
+
 _STALE_CHECK = preflight_image_commit.ImageCommitCheck(_IMAGE, _OLD_SHA, _NEW_SHA, build_inputs_changed=True)
 _MATCHING_CHECK = preflight_image_commit.ImageCommitCheck(_IMAGE, _OLD_SHA, _NEW_SHA, build_inputs_changed=False)
 

@@ -277,8 +277,6 @@
     "merge_argv",
     "parse_gh_json",
     "pr_lifecycle_view",
-    "pr_mark_draft",
-    "pr_post_comment",
     "pr_set_draft_state"
   ],
   "sandbox_executor.flow.github.adapter_runner": [
@@ -314,7 +312,6 @@
     "STEP_LOOKUP_TIMEOUT_SECONDS",
     "TIMING_GATE_STEP_NAMES",
     "TIMING_GATE_STEP_PREFIX",
-    "bare_detail",
     "describe_failure",
     "failure_detail",
     "gh_detail_lookup",
@@ -439,12 +436,10 @@
   "sandbox_executor.flow.github.mergeability_policy": [
     "PROTECTED_BRANCHES",
     "gh_view_verdict",
-    "local_error_result",
     "merge_refusal_reason",
     "merge_tree_verdict",
     "mergeability_result",
-    "missing_ref_result",
-    "not_a_repository_result"
+    "missing_ref_result"
   ],
   "sandbox_executor.flow.github.pr": [
     "_resolve_commit_ref",
@@ -475,11 +470,8 @@
     "CommentAttempt",
     "GH_UNAVAILABLE_MESSAGE",
     "ReviewAttempt",
-    "comment_failed_output",
     "comment_not_attempted_output",
-    "comment_posted_output",
     "gh_unavailable_outcome",
-    "is_self_approval_rejection",
     "posting_outcome",
     "review_failed_output",
     "review_flag",
@@ -556,7 +548,6 @@
     "IntentQuestions",
     "QUESTION_KINDS",
     "QuestionKind",
-    "answered_by_id",
     "answered_by_text",
     "has_inline_answer",
     "is_marked_open",
@@ -806,9 +797,10 @@
     "DEFAULT_SCOPED_REVIEW_MAX_LINES",
     "ENV_SCOPED_REVIEW_CONTEXT_BYTES",
     "ENV_SCOPED_REVIEW_MAX_LINES",
+    "IntSetting",
     "MIN_SCOPED_REVIEW_CONTEXT_BYTES",
-    "resolve_scoped_review_context_bytes",
-    "resolve_scoped_review_max_lines"
+    "SCOPED_REVIEW_CONTEXT_BYTES",
+    "SCOPED_REVIEW_MAX_LINES"
   ],
   "sandbox_executor.flow.review.delta_review_mode": [
     "ReviewMode",
@@ -995,8 +987,7 @@
     "ACTION_INDEX_REL",
     "Stage5Outcome",
     "Stage5Steps",
-    "run_stage5",
-    "standalone_context"
+    "run_stage5"
   ],
   "sandbox_executor.flow.stage5_ledger": [
     "recorded_verdicts"

@@ -7,13 +7,7 @@ import os
 from collections.abc import Iterator
 from typing import Any, TextIO
 
-from sandbox_executor.ledger.fragments import (
-    FRAGMENT_SUFFIX,
-    UNSCOPED_ROOT,
-    ledger_name_of,
-    pending_dir_for,
-    root_intent_id,
-)
+from sandbox_executor.ledger.fragments import LedgerFragmentLayout, ledger_name_of, root_intent_id
 from sandbox_executor.ledger.lock import LedgerLock, _read_ledger_bytes, assert_ledger_prefix
 from sandbox_executor.ledger.order import to_utc_z, utc_now_z
 
@@ -71,26 +65,24 @@ def _stamped_line(line: str, row: dict[str, Any]) -> str:
     return json.dumps({**row, "created_at": stamped})
 
 
-def _route_line(canonical_path: str, line: str, fallback_root: str | None) -> tuple[str, str]:
+def _route_line(layout: LedgerFragmentLayout, line: str, fallback_root: str | None) -> tuple[str, str]:
     try:
         row = json.loads(line)
     except ValueError:
         row = None
     if not isinstance(row, dict):
-        return os.path.join(pending_dir_for(canonical_path), f"{UNSCOPED_ROOT}.jsonl"), line
-    root = root_intent_id(row)
-    if fallback_root and root == UNSCOPED_ROOT:
-        root = fallback_root
-    return os.path.join(pending_dir_for(canonical_path), f"{root}{FRAGMENT_SUFFIX}"), _stamped_line(line, row)
+        return layout.fragment_path(None), line
+    return layout.fragment_path(row, fallback_root), _stamped_line(line, row)
 
 
 def route_lines(canonical_path: str, text: str) -> dict[str, str]:
     fallback_root = checked_out_root(canonical_path)
+    layout = LedgerFragmentLayout.of(canonical_path)
     grouped: dict[str, list[str]] = {}
     for line in text.splitlines():
         if not line.strip():
             continue
-        target, routed = _route_line(canonical_path, line, fallback_root)
+        target, routed = _route_line(layout, line, fallback_root)
         grouped.setdefault(target, []).append(routed + "\n")
     return {target: "".join(lines) for target, lines in grouped.items()}
 

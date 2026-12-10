@@ -8,7 +8,6 @@ from sandbox_executor.flow.github.adapter import (
     GitHubAdapter,
     parse_gh_json,
     pr_lifecycle_view,
-    pr_post_comment,
     pr_set_draft_state,
 )
 from sandbox_executor.redaction import redact_agent_secrets
@@ -91,7 +90,7 @@ def _apply_hold_cleared_comment(
     marker = hold_cleared_marker(on_hold_count)
     if _has_exact_marker(comments, marker):
         return True, False, None
-    res = pr_post_comment(adapter, pr_ref, _render_hold_cleared_comment(on_hold_count))
+    res = adapter.post_comment(pr_ref, _render_hold_cleared_comment(on_hold_count))
     if res.ok:
         return False, True, None
     err = redact_agent_secrets(res.error or res.output or "gh pr comment failed")

@@ -57,16 +57,6 @@ def missing_ref_result(ref: str, role: str, candidates: list[str], stderr: str) 
     return mergeability_result("UNKNOWN", "MISSING_REF", diagnostics=diagnostics)
 
 
-def not_a_repository_result(repo_dir: str, stderr: str) -> dict[str, Any]:
-    return mergeability_result(
-        "UNKNOWN", "UNKNOWN", diagnostics={"error": f"not a git repository: {repo_dir}", "stderr": stderr}
-    )
-
-
-def local_error_result(error: object) -> dict[str, Any]:
-    return mergeability_result("UNKNOWN", "UNKNOWN", diagnostics={"error": str(error)})
-
-
 def _bare_branch(name: str | None) -> str:
     clean = str(name or "").strip()
     for prefix in _BRANCH_REF_PREFIXES:

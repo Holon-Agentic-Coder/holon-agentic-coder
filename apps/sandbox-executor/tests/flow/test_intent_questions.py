@@ -9,7 +9,6 @@ from sandbox_executor.flow.intent_questions import (
     QUESTION_KINDS,
     IntentQuestions,
     _build_answers_map,
-    answered_by_id,
     answered_by_text,
     has_inline_answer,
     is_marked_open,
@@ -98,7 +97,8 @@ def test_answered_by_text_matches_the_text_or_the_index(text, index, answers, ex
     ],
 )
 def test_answered_by_id_matches_the_id_or_the_index(item, answers, expected):
-    assert answered_by_id(item, 3, answers) is expected
+    id_kind = next(kind for kind in QUESTION_KINDS if kind.matches_id)
+    assert IntentQuestions({}, answers)._is_answered(id_kind, item, "unlisted text", 3) is expected
 
 
 @pytest.mark.parametrize(("status", "expected"), [("open", True), ("unresolved", True), ("closed", False), ("", False)])

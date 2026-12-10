@@ -11,11 +11,8 @@ from sandbox_executor.flow.github.review_policy import (
     GH_UNAVAILABLE_MESSAGE,
     CommentAttempt,
     ReviewAttempt,
-    comment_failed_output,
     comment_not_attempted_output,
-    comment_posted_output,
     gh_unavailable_outcome,
-    is_self_approval_rejection,
     posting_outcome,
     review_failed_output,
     review_flag,
@@ -28,6 +25,8 @@ logger = logging.getLogger(__name__)
 
 _APPROVE_FLAG = "--approve"
 _COMMENT_FLAG = "--comment"
+_SELF_APPROVAL_MARKERS = ("422", "Can not approve your own pull request", "PullRequestReviewAuthorError")
+_DISCUSSION_COMMENT_POSTED_MESSAGE = "Discussion comment posted successfully."
 
 
 def post_pr_review_consensus(  # noqa: PLR0913
@@ -106,7 +105,7 @@ def _submit_review(call: _GhCall, flag: str) -> ReviewAttempt:
         proc = _ran(call.github.post_review(call.target, flag, call.report_text))
         if proc.returncode == 0:
             return ReviewAttempt(True, flag, True, False, review_submitted_output(proc.stdout))
-        if flag != _APPROVE_FLAG or not is_self_approval_rejection(proc.stderr or ""):
+        if flag != _APPROVE_FLAG or not any(marker in (proc.stderr or "") for marker in _SELF_APPROVAL_MARKERS):
             return ReviewAttempt(
                 True, flag, False, False, review_failed_output(proc.returncode, proc.stderr, proc.stdout)
             )
@@ -122,9 +121,10 @@ def _post_discussion_comment(call: _GhCall, review: ReviewAttempt) -> CommentAtt
     try:
         proc = _ran(call.github.post_comment(call.target, call.report_text))
         if proc.returncode == 0:
-            return CommentAttempt(True, True, comment_posted_output(proc.stdout))
+            return CommentAttempt(True, True, (proc.stdout or "").strip() or _DISCUSSION_COMMENT_POSTED_MESSAGE)
         logger.warning("gh pr comment failed with returncode %s: %s", proc.returncode, proc.stderr)
-        return CommentAttempt(True, False, comment_failed_output(proc.returncode, proc.stderr, proc.stdout))
+        failure = f"gh pr comment failed (exit code {proc.returncode}): {proc.stderr or proc.stdout or ''}".strip()
+        return CommentAttempt(True, False, failure)
     except Exception as exc:
         logger.warning("gh pr comment encountered exception: %s", exc)
         return CommentAttempt(True, False, f"gh pr comment encountered exception: {exc}")

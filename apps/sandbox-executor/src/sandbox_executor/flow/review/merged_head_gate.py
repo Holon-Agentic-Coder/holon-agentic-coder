@@ -34,6 +34,7 @@ from sandbox_executor.knowledge import CredentialRedactor
 MAX_REASON_CHARS = 300
 RERUN_START_POLL_SECONDS = 5.0
 _DEFAULT_RERUN_SETTLE_SECONDS = 300.0
+_QUEUED_STATUS = "queued"
 
 
 @dataclass(frozen=True)
@@ -109,11 +110,13 @@ class _PollState:
     registration: float
     deadline: float
     rerun_settle_window: float
+    queued_credit: float = 0.0
 
 
 def _default_policy(repo_dir: str, seams: MergedHeadSeams) -> CiWaitPolicy:
     check_timing = _gh_timing_lookup(repo_dir, seams.proxy_env) if seams.probe is None else None
-    return CiWaitPolicy(resolve_review_ci_wait_seconds(os.environ), check_timing=check_timing)
+    budget = resolve_review_ci_wait_seconds(os.environ)
+    return CiWaitPolicy(budget, check_timing=check_timing, queued_allowance_seconds=budget)
 
 
 def _build_poll_state(context: FlowContext, repo_dir: str, head_sha: str, seams: MergedHeadSeams) -> _PollState:
@@ -168,14 +171,29 @@ def _timeout_gate_record(state: _PollState, probed: list[HeadCheck] | None, now:
     return None
 
 
+def _only_queued(checks: list[HeadCheck]) -> bool:
+    unsettled = [check for check in checks if is_pending(check) or is_cancelled(check)]
+    return bool(unsettled) and all(check.get("status") == _QUEUED_STATUS for check in unsettled)
+
+
+def _credit_queued(state: _PollState, probed: list[HeadCheck] | None, slept: float) -> None:
+    if not probed or not _only_queued(probed):
+        return
+    credit = min(slept, max(0.0, state.policy.queued_allowance_seconds) - state.queued_credit)
+    if credit > 0:
+        state.queued_credit += credit
+        state.deadline += credit
+
+
 def _sleep_step(state: _PollState, probed: list[HeadCheck] | None, interval: float, now: float) -> float:
     # why: a failed probe keeps polling until the CI wait deadline, not the registration timeout.
     until = state.registration if probed is not None and not probed else state.deadline
-    if state.reruns.awaiting_rerun_start:
-        state.policy.sleep(max(0.0, min(interval, RERUN_START_POLL_SECONDS, until - now)))
-        return interval
-    state.policy.sleep(max(0.0, min(interval, until - now)))
-    return next_poll_interval(interval, state.policy.ceiling)
+    awaiting_rerun = state.reruns.awaiting_rerun_start
+    pause = min(interval, RERUN_START_POLL_SECONDS) if awaiting_rerun else interval
+    slept = max(0.0, min(pause, until - now))
+    state.policy.sleep(slept)
+    _credit_queued(state, probed, slept)
+    return interval if awaiting_rerun else next_poll_interval(interval, state.policy.ceiling)
 
 
 def _with_slowest_check(record: dict[str, Any], checks: list[HeadCheck], policy: CiWaitPolicy) -> dict[str, Any]:
@@ -186,6 +204,16 @@ def _with_slowest_check(record: dict[str, Any], checks: list[HeadCheck], policy:
 
 def _poll_head(context: FlowContext, repo_dir: str, head_sha: str, seams: MergedHeadSeams) -> dict[str, Any]:
     state = _build_poll_state(context, repo_dir, head_sha, seams)
+    record = _poll_until_settled(state, head_sha)
+    if state.queued_credit > 0:
+        context.log(
+            f"Merged-head CI wait credited {state.queued_credit:g}s while every pending check sat queued for a runner "
+            f"(allowance {state.policy.queued_allowance_seconds:g}s)."
+        )
+    return record
+
+
+def _poll_until_settled(state: _PollState, head_sha: str) -> dict[str, Any]:
     interval = _initial_poll_interval(state.policy)
     while True:
         probed = state.probe(head_sha)

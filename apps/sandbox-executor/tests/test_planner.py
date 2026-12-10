@@ -6,7 +6,9 @@ import sys
 import tempfile
 import uuid
 from contextlib import redirect_stderr, redirect_stdout
+from dataclasses import dataclass
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 from sandbox_executor import calibration_format
@@ -236,15 +238,24 @@ class _FakeRunner:
         return self._build_cmd(*args, **kwargs)
 
 
+@dataclass(frozen=True)
+class _PlannerOverrides:
+    env: Any = None
+    build_cmd: Any = None
+    intent: Any = None
+    template: Any = None
+
+
 class _PlannerHarness:
-    def __init__(self, testcase, agent_turns, model="gemini", env=None, build_cmd=None, intent=None, template=None):  # noqa: PLR0913
+    def __init__(self, testcase, agent_turns, model="gemini", **overrides: Any):
+        given = _PlannerOverrides(**overrides)
         self.testcase = testcase
-        self.intent = INTENT if intent is None else intent
-        self.template = template or "Template {intent_json} {plan_id} {safe_model}"
-        self.build_cmd = build_cmd or (lambda model, pf, inf, prompt: ["pi", "-p", "--model", model, prompt])
+        self.intent = INTENT if given.intent is None else given.intent
+        self.template = given.template or "Template {intent_json} {plan_id} {safe_model}"
+        self.build_cmd = given.build_cmd or (lambda model, pf, inf, prompt: ["pi", "-p", "--model", model, prompt])
         self.agent_turns = list(agent_turns)
         self.model = model
-        self.env = env or {}
+        self.env = given.env or {}
         self.git_cmds = []
         self.turn_prompts = []
         self.exit_code = None

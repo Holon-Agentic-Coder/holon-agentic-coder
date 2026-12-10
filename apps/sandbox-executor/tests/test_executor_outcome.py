@@ -477,7 +477,7 @@ def test_main_non_execute_row_summary_action_and_commit(
     intent_row = {"branch": "I-456", "slug": "parent", "entropy_budget": 5.0}
     commands: list[list[str]] = []
 
-    rows = _run_executor_main(tmp_path, plan_row, plan_md, intent_row, commands)
+    rows = _run_executor_main(tmp_path, plan_row, plan_md, intent_row, commands=commands)
 
     (row,) = [r for r in rows if r.get("entry_type") == "summary"]
     assert row["summary"] == summary

@@ -156,13 +156,11 @@ _URL_ENV_NAMES = ["HOLON_PROXY_URL", "HOLON_LOCAL_BASE_URL", "HOLON_MIRROR_ENDPO
 
 
 @pytest.mark.parametrize(
-    ("form", "separators"), [pytest.param(form, seps, id=case_id) for case_id, form, seps in url_userinfo_cases()]
+    "shape", [pytest.param((form, seps), id=case_id) for case_id, form, seps in url_userinfo_cases()]
 )
 @pytest.mark.parametrize("name", _URL_ENV_NAMES)
-def test_url_userinfo_travels_only_in_the_env_file_in_every_shape(  # noqa: PLR0913
-    leak_env, monkeypatch, capsys, name, form, separators
-):
-    value, parts = make_url_probe(form, separators)
+def test_url_userinfo_travels_only_in_the_env_file_in_every_shape(leak_env, monkeypatch, capsys, name, shape):
+    value, parts = make_url_probe(*shape)
     monkeypatch.setenv(name, value)
     docker = _RecordingDocker()
     monkeypatch.setattr(subprocess, "run", docker)

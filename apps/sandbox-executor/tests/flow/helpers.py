@@ -4,6 +4,7 @@ import subprocess
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -123,30 +124,20 @@ Edit src/app.py.
 """
 
 
+@dataclass(eq=False)
 class FakeRoleAgents:
-    def __init__(  # noqa: PLR0913
-        self,
-        root: Path,
-        origin: Path,
-        planner_writes_plan: bool = True,
-        executor_mode: str = "change",
-        clock_offset: int = 0,
-        during_dispatch: Callable[[str, list[str]], None] | None = None,
-        recorded_test_pass_rate: Any = None,
-        planner_records_decision: bool = True,
-    ):
-        self.root = root
-        # why: False models an older planner image that does not record the decomposition decision on its plan row
-        self.planner_records_decision = planner_records_decision
-        self.recorded_test_pass_rate = recorded_test_pass_rate
-        self.origin = origin
-        self.planner_writes_plan = planner_writes_plan
-        self.executor_mode = executor_mode
-        # why: models host/container clock skew in the seconds that stamp branch names
-        self.clock_offset = clock_offset
-        self.during_dispatch = during_dispatch
-        self.calls: list[dict[str, Any]] = []
-        self.intent_payloads: list[dict[str, Any]] = []
+    root: Path
+    origin: Path
+    planner_writes_plan: bool = True
+    executor_mode: str = "change"
+    # why: models host/container clock skew in the seconds that stamp branch names
+    clock_offset: int = 0
+    during_dispatch: Callable[[str, list[str]], None] | None = None
+    recorded_test_pass_rate: Any = None
+    # why: False models an older planner image that does not record the decomposition decision on its plan row
+    planner_records_decision: bool = True
+    calls: list[dict[str, Any]] = field(default_factory=list, init=False)
+    intent_payloads: list[dict[str, Any]] = field(default_factory=list, init=False)
 
     def __call__(self, role: str, runner: str, model: str, positional_args: list[str], **kwargs: Any) -> int:
         self.calls.append({"role": role, "runner": runner, "model": model, "args": list(positional_args), **kwargs})

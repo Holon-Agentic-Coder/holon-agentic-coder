@@ -228,10 +228,6 @@ def approval_stands(context: FlowContext, result: StageResult) -> bool:
     return approved and withdrawn_consensus_of(context) is None and pending_scoped_restart(context) is None
 
 
-def is_review_restart(result: StageResult) -> bool:
-    return result.stage == FlowStage.CALIBRATE and bool(result.payload.get("review_restart"))
-
-
 def _run_calibrate(
     context: FlowContext,
     run_stage: Callable[[FlowStage], StageResult],
@@ -240,7 +236,11 @@ def _run_calibrate(
 ) -> StageResult:
     context.merged_head_restart_allowed = restarts < MAX_MERGED_HEAD_REVIEW_RESTARTS
     result = run_stage(FlowStage.CALIBRATE)
-    if is_review_restart(result) and restarts >= MAX_MERGED_HEAD_REVIEW_RESTARTS:
+    if (
+        result.stage == FlowStage.CALIBRATE
+        and result.payload.get("review_restart")
+        and restarts >= MAX_MERGED_HEAD_REVIEW_RESTARTS
+    ):
         head, pushed = (result.payload.get("merged_head_ci") or {}).get("head_sha"), result.payload.get(_PUSHED_KEY)
         outcome = "nothing calibrated" if pushed is None else _pushed_claim(pushed)
         error = f"merged head CI failed after {restarts} review restarts (last head {head}); {outcome}."
@@ -272,7 +272,7 @@ def calibrate_with_review_restart(
 ) -> StageResult:
     restarts = 0
     result = _run_calibrate(context, run_stage, record, restarts)
-    while is_review_restart(result):
+    while result.stage == FlowStage.CALIBRATE and result.payload.get("review_restart"):
         restarts += 1
         gate, scoped = result.payload.get("merged_head_ci") or {}, bool(result.payload.get("scoped_restart"))
         # why: read before the restarted Stage 4 replaces the consensus.

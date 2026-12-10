@@ -8,7 +8,7 @@ from typing import Any
 from sandbox_executor.entrypoint.execution_workspace import workspace_mounted
 from sandbox_executor.flow import target_sync_hooks as _hooks
 from sandbox_executor.flow.conflict_classes import ConflictClass
-from sandbox_executor.flow.conflict_resolver_role import conflict_code_resolver
+from sandbox_executor.flow.conflict_resolver_role import _ConflictCodeResolver
 from sandbox_executor.flow.context import FlowContext, FlowStage
 from sandbox_executor.flow.git_refs import _resolve_branch_ref, _track_local_branch
 from sandbox_executor.flow.github.merge import PROTECTED_BRANCHES, _bare_branch
@@ -98,7 +98,7 @@ def sync_review_head(
                 os.path.join(worktree, _hooks._LEDGER_REL),
                 _hooks._execution_id_of(branch, stage, boundary),
             )
-            resolver = conflict_code_resolver(context)
+            resolver = _ConflictCodeResolver(context)
             req = SyncRequest(
                 worktree, branch, target_branch, stage.value, boundary, ledger, exec_id, probe, resolver, push=push
             )
@@ -135,12 +135,6 @@ def _apply_turn_sync(
     return resolved_target, None
 
 
-def sync_before_review_iteration(
-    context: FlowContext, resolved_target: ReviewTarget | None, target_branch: str, iteration: int
-) -> tuple[ReviewTarget | None, str | None]:
-    return _apply_turn_sync(context, resolved_target, target_branch, f"before iteration {iteration}")
-
-
 def sync_iteration_mergeability(
     context: FlowContext,
     resolved_target: ReviewTarget | None,
@@ -150,7 +144,7 @@ def sync_iteration_mergeability(
 ) -> tuple[ReviewTarget | None, dict[str, Any], bool, str | None]:
     mergeability = mergeability_probe()
     before_sha = resolved_target.head_sha if resolved_target is not None else ""
-    updated, sync_error = sync_before_review_iteration(context, resolved_target, target_branch, iteration)
+    updated, sync_error = _apply_turn_sync(context, resolved_target, target_branch, f"before iteration {iteration}")
     if sync_error is None and updated and updated.head_sha and updated.head_sha != before_sha:
         mergeability = mergeability_probe()
     return updated, mergeability, bool(mergeability.get("is_dirty")), sync_error

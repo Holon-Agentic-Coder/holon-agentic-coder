@@ -452,8 +452,8 @@ def test_objecting_fast_path_skips_local_tests_on_infra_error(tmp_path, monkeypa
     local_probe = {"source": "local_tests", "total": 1, "passed": 1, "failed": 0, "pending": 0, "all_passed": True}
 
     _patch_loop_env(monkeypatch, commit="moved", git_stdout="moved\n")
-    monkeypatch.setattr(loop_module, "reviewers_sandboxed", lambda *_args, **_kwargs: False)
-    monkeypatch.setattr(loop_iteration, "reviewers_sandboxed", lambda *_args, **_kwargs: False)
+    monkeypatch.setattr(loop_module, "harness_detection_disabled", lambda *_args, **_kwargs: False)
+    monkeypatch.setattr(loop_iteration, "harness_detection_disabled", lambda *_args, **_kwargs: False)
     monkeypatch.setattr(
         loop_iteration,
         "_dispatch_review_ensemble",

@@ -19,7 +19,6 @@ from sandbox_executor.flow.github.token_scopes import (
     TokenScopeReport,
     resolve_github_token,
     scope_report,
-    token_type,
     touches_workflows,
     workflow_scope_error,
 )
@@ -149,7 +148,7 @@ def test_touches_workflows_dedupes_and_names_only_the_workflow_entries():
     ],
 )
 def test_token_type_comes_from_the_prefix(token, label):
-    assert token_type(token) == label
+    assert _report(token=token, headers={"X-OAuth-Scopes": "repo"})[0].token_type == label
 
 
 def test_the_token_value_never_appears_in_reports_errors_or_logs(caplog):

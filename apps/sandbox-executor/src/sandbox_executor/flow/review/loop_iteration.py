@@ -6,6 +6,7 @@ import logging
 import time
 from typing import Any
 
+from sandbox_executor.agent_defaults import harness_detection_disabled
 from sandbox_executor.budgets import StageTimer
 from sandbox_executor.flow.github.adapter import parse_gh_json
 from sandbox_executor.flow.github.forge import GitForge
@@ -29,7 +30,6 @@ from sandbox_executor.flow.review.loop_runtime import _build_iteration_action_re
 from sandbox_executor.flow.review.rejected_attempt_record import _record_rejected_attempt
 from sandbox_executor.flow.review.sync_points import sync_after_resolver_turn, sync_iteration_mergeability
 from sandbox_executor.flow.review.verdict import decide_returned_consensus
-from sandbox_executor.flow.review.workspace import reviewers_sandboxed
 from sandbox_executor.ledger import generate_action_id, parse_commit_trailers
 from sandbox_executor.review_ensemble import _any_reviewer_objects, run_ensemble
 from sandbox_executor.review_report import collect_review_data
@@ -173,7 +173,7 @@ def _sync_and_review_iteration(
                 rt.pr_text, tuple(state.rejected_history.values())
             )
             delta_review.begin_review_pass(rt.context, rt.repo_dir, state.resolved_target.head_sha, state.iteration)
-            if rt.run_ensemble_fn is not None or reviewers_sandboxed():
+            if rt.run_ensemble_fn is not None or harness_detection_disabled():
                 state.reviewers, state.infra_error = ensemble._ensemble_iteration(
                     rt.context,
                     state.resolved_target,

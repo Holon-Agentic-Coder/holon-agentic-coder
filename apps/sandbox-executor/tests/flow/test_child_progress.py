@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 from sandbox_executor.flow.checkpoint import save_checkpoint
+from sandbox_executor.flow.checkpoint_discovery import get_default_checkpoint_path
 from sandbox_executor.flow.child_progress import (
     FAILED,
     IN_PROGRESS,
@@ -12,7 +13,6 @@ from sandbox_executor.flow.child_progress import (
     PENDING,
     PROGRESS_KEY,
     REVIEW_DONE,
-    child_checkpoint_path,
     has_recorded_decomposition,
     initial_progress,
     next_child_action,
@@ -90,7 +90,7 @@ def test_has_recorded_decomposition_needs_both_the_flag_and_progress():
     assert has_recorded_decomposition(None) is False
 
 
-def test_child_checkpoint_path_is_the_path_save_checkpoint_writes_and_distinct_per_child(tmp_path):
+def test_default_checkpoint_path_is_the_path_save_checkpoint_writes_and_distinct_per_child(tmp_path):
     parent = FlowContext(repo_dir=str(tmp_path), token_reduce=False)
     paths = []
     for entry in initial_progress(ITEMS[:2], PLAN):
@@ -103,8 +103,10 @@ def test_child_checkpoint_path_is_the_path_save_checkpoint_writes_and_distinct_p
                 "parent_intent_id": PLAN,
             },
         )
-        assert save_checkpoint(child) == child_checkpoint_path(parent, entry["intent_branch"])
-        paths.append(child_checkpoint_path(parent, entry["intent_branch"]))
+        assert save_checkpoint(child) == get_default_checkpoint_path(
+            parent.target_worktree, entry["intent_branch"].removesuffix("/_")
+        )
+        paths.append(get_default_checkpoint_path(parent.target_worktree, entry["intent_branch"].removesuffix("/_")))
     assert len(set(paths)) == 2
 
 

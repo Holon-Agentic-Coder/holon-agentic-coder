@@ -93,10 +93,6 @@ def record_review_action(
 _SEVERITY_RANK = {"clean": 0, "nit": 1, "important": 2, "critical": 3}
 
 
-def _worst_severity(*severities: str) -> str:
-    return max(severities, key=lambda value: _SEVERITY_RANK.get(value, 0), default="clean")
-
-
 def _reviewer_summary(result: ReviewerResult) -> dict[str, Any]:
     # why: the summary is logged and stored, so it never carries the reviewer's report text.
     findings_list = [
@@ -208,7 +204,11 @@ def _record_reviewer_rows(
         summary = _reviewer_summary(result)
         clean = summary["verdict"] == str(ReviewerVerdict.APPROVED) and not result.counts.total and not result.findings
         finding_ids = _reviewer_finding_ids(result, iteration)
-        worst = _worst_severity(*(finding.severity for finding in result.findings))
+        worst = max(
+            (finding.severity for finding in result.findings),
+            key=lambda value: _SEVERITY_RANK.get(value, 0),
+            default="clean",
+        )
         record_review_action(
             context,
             exec_file,

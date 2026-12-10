@@ -384,6 +384,10 @@ def test_readme_documents_the_gate_the_roots_and_every_rule_it_prints() -> None:
 MAIN_PUSH_WORKFLOWS = pytest.mark.parametrize("workflow", GATED_WORKFLOWS)
 UPLOAD_STEP = "Upload timing record"
 UPLOAD_CONDITION = "github.event_name == 'push' && github.ref == 'refs/heads/main'"
+UPLOAD_CONDITIONS = {
+    "test-unit.yml": f"{UPLOAD_CONDITION} && steps.macos_gate.outputs.skip != 'true'",
+    "test-stress.yml": UPLOAD_CONDITION,
+}
 SKIP_AWARE_UPLOAD = "if-no-files-found: ${{ steps.bookkeeping.outputs.skip != 'true' && 'error' || 'ignore' }}"
 
 
@@ -420,7 +424,7 @@ def test_main_push_job_may_read_pull_requests_and_write_nothing(workflow: str) -
 def test_a_skipped_main_push_cannot_fail_the_timing_upload(workflow: str) -> None:
     upload = {step.name: step for step in steps_of(workflow)}[UPLOAD_STEP]
 
-    assert upload.condition == UPLOAD_CONDITION
+    assert upload.condition == UPLOAD_CONDITIONS[workflow]
     assert re.findall(r"^          if-no-files-found: .+$", upload.text, flags=re.MULTILINE) == [
         f"          {SKIP_AWARE_UPLOAD}"
     ]

@@ -2,22 +2,27 @@ from __future__ import annotations
 
 import re
 
+import pytest
+
 from scripts.ci_bookkeeping_chain import FULL_RUN_STEP
 from scripts.macos_relevance import FORCE_LABEL, RUN_RULES, SKIP_RULES
 from scripts.macos_relevance_rules import CONTENT_PATTERNS
 from tests.test_ci_bookkeeping_wiring import (
     GATE_JOB_KEY,
+    GATE_JOB_NAME,
     GATE_OUTPUT,
     GATE_SKIP_STEP,
     GATE_STEP,
     MACOS_GATE_GUARD,
     NOT_CANCELLED,
     README,
+    REDIRECTED_RUNS_ON,
     REPO_ROOT,
     job_lines,
     steps_of,
     workflow_text,
 )
+from tests.test_workflow_triggers import parse_triggers
 
 WORKFLOW = "test-unit.yml"
 MAKE_WORKFLOW = "make.yml"
@@ -29,6 +34,9 @@ RELEVANCE_GATE_STEP = "macOS relevance gate"
 GATE_CONDITION = "steps.bookkeeping_shard_1.outputs.skip != 'true' || steps.bookkeeping_shard_2.outputs.skip != 'true'"
 MAKE_GATE_CONDITION = "steps.bookkeeping_macos.outputs.skip != 'true'"
 MAKE_SKIP_CONDITION = "steps.bookkeeping_macos.outputs.skip == 'true' || steps.macos_relevance.outputs.skip == 'true'"
+UNIT_NAME_TEMPLATE = "    name: unit (${{ matrix.os }}${{ matrix.shards > 1 && format(', {0}', matrix.gate-leg) || '' }})"
+MATRIX_JOBS = {WORKFLOW: "unit", MAKE_WORKFLOW: "build"}
+RELEVANCE_GATED = pytest.mark.parametrize("workflow", sorted(RELEVANCE_GATED_WORKFLOWS))
 EXPENSIVE_STEPS = ("Install uv", "Run unit tests", "CI Timing Gate (compare with main)", FULL_RUN_STEP)
 
 
@@ -110,8 +118,47 @@ def test_timing_record_is_uploaded_on_pushes_to_main_only() -> None:
     by_name = {step.name: step for step in steps_of(WORKFLOW)}
 
     assert by_name["Upload timing record"].condition == (
-        "github.event_name == 'push' && github.ref == 'refs/heads/main'"
+        "github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.macos_gate.outputs.skip != 'true'"
     )
+
+
+@RELEVANCE_GATED
+def test_the_macos_legs_run_in_the_merge_queue_on_a_manual_run_and_once_a_day(workflow: str) -> None:
+    text = workflow_text(workflow)
+    on_block = text.partition("\non:\n")[2].partition("\n\n")[0]
+
+    assert {"merge_group", "workflow_dispatch", "schedule"} <= set(parse_triggers(text))
+    crons = re.findall(r'^    - cron: "([^"]+)"$', on_block, flags=re.MULTILINE)
+    assert len(crons) == 1
+    assert re.fullmatch(r"\d+ \d+ \* \* \*", crons[0])
+
+
+@RELEVANCE_GATED
+def test_the_macos_check_names_and_the_redirect_are_unchanged(workflow: str) -> None:
+    text = workflow_text(workflow)
+    matrix_job = job_lines(text, MATRIX_JOBS[workflow])
+
+    assert job_lines(text, GATE_JOB_KEY)[1] == f"    name: {GATE_JOB_NAME}"
+    assert REDIRECTED_RUNS_ON in matrix_job
+    assert [line for line in matrix_job if line.startswith("    runs-on:")] == [REDIRECTED_RUNS_ON]
+
+
+def test_the_unit_check_names_carry_the_shard_of_each_macos_leg() -> None:
+    unit = job_lines(workflow_text(WORKFLOW), "unit")
+
+    assert [line for line in unit if line.startswith("    name:")] == [UNIT_NAME_TEMPLATE]
+    assert re.findall(r"^\s+gate-leg: (.+)$", "\n".join(unit), flags=re.MULTILINE) == [
+        "ubuntu-latest",
+        "shard 1 of 2",
+        "shard 2 of 2",
+    ]
+
+
+def test_the_build_check_names_are_the_default_matrix_names() -> None:
+    build = job_lines(workflow_text(MAKE_WORKFLOW), "build")
+
+    assert [line for line in build if line.startswith("    name:")] == []
+    assert "        os: [ubuntu-latest, macos-latest]" in build
 
 
 def test_action_calls_the_gate_module_and_falls_back_to_a_run() -> None:
@@ -125,7 +172,7 @@ def test_action_calls_the_gate_module_and_falls_back_to_a_run() -> None:
     assert "value: ${{ steps.decide.outputs.skip }}" in text
     assert "      id: decide\n" in text
     assert "      working-directory: ${{ github.workspace }}\n" in text
-    assert "GITHUB_TOKEN" not in text, "the gate reads local git only"
+    assert "GITHUB_TOKEN" not in text, "the gate reads the event only"
     assert "if ! python3 -m scripts.macos_relevance; then" in script
     assert "::warning::" in script
     assert 'echo "skip=false" >> "${GITHUB_OUTPUT}"' in script
@@ -133,13 +180,12 @@ def test_action_calls_the_gate_module_and_falls_back_to_a_run() -> None:
     assert "${{" not in script
 
 
-def test_action_deepens_the_merge_commit_on_pull_requests_only_and_tolerates_a_failure() -> None:
+def test_action_decides_without_git_or_an_event_branch() -> None:
     script = ACTION_FILE.read_text(encoding="utf-8").partition("      run: |\n")[2]
-    fetch = 'git fetch --no-tags --no-recurse-submodules --depth=2 origin "${GITHUB_SHA}" ||'
 
-    assert 'if [ "${GITHUB_EVENT_NAME}" = "pull_request" ]; then' in script
-    assert fetch in script
-    assert script.index(fetch) < script.index("python3 -m scripts.macos_relevance")
+    assert "git " not in script
+    assert "GITHUB_EVENT_NAME" not in script
+    assert "GITHUB_SHA" not in script
 
 
 def test_other_workflows_do_not_use_the_relevance_gate() -> None:
@@ -162,7 +208,9 @@ def test_readme_documents_the_gate_and_every_rule_it_prints() -> None:
     assert f"`{FULL_RUN_STEP}`" in section
     assert "### Forcing the macOS leg" in section
     assert "`macOS gate`" in section
-    assert set(re.findall(r"^- `([a-z-]+)`: ", section, flags=re.MULTILINE)) == set(RUN_RULES + SKIP_RULES)
+    assert re.findall(r"^- `([a-z-]+)`: ", section, flags=re.MULTILINE) == [*RUN_RULES, *SKIP_RULES]
+    assert "re-run the job" not in section
+    assert "`workflow_dispatch`" in section
     assert "- `.github/actions/macos-relevance-gate/action.yml`: " in text.partition("\n## Composite Actions\n")[2]
 
 
@@ -172,4 +220,5 @@ def test_readme_lists_every_content_pattern_and_the_accepted_risk() -> None:
     assert [pattern.pattern for _, pattern in CONTENT_PATTERNS if f"`{pattern.pattern}`" not in section] == []
     assert "### Limits and accepted risk" in section
     assert "judged neutral" in section
+    assert "first seen in the merge queue" in section
     assert "catches it" in section

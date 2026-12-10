@@ -24,11 +24,16 @@ from scripts.merge_queue_head import (
     main,
     parse_entries,
 )
+from tests.test_ci_bookkeeping_wiring import GATE_JOB_KEY, REPO_ROOT, job_lines, workflow_text
 
 OWN_SHA = "a" * 40
 LATER_SHA = "b" * 40
 EARLIER_SHA = "c" * 40
 SENTINEL_TOKEN = "ghs_SENTINELTOKEN0000"
+ACTION_FILE = REPO_ROOT / ".github" / "actions" / "macos-relevance-gate" / "action.yml"
+QUEUE_STEP = "    - name: merge queue head (decide)\n"
+COMBINED_OUTPUT = "    value: ${{ steps.decide.outputs.skip == 'true' || steps.queue_head.outputs.skip == 'true' }}\n"
+GATE_PERMISSIONS = ["    permissions:", "      contents: read", "      actions: read", "      pull-requests: read"]
 MERGE_GROUP_PAYLOAD = {"merge_group": {"head_sha": OWN_SHA, "base_ref": "refs/heads/main"}}
 
 
@@ -296,3 +301,41 @@ def test_main_runs_the_legs_when_judging_itself_breaks(
     assert main(environ, RecordingOpener(queue_bytes())) == 0
     assert gate_output(environ) == "skip=false\n"
     assert capsys.readouterr().out.splitlines() == ["merge-queue-head: run (lookup-failed): SystemExit"]
+
+
+def queue_step_text() -> str:
+    return ACTION_FILE.read_text(encoding="utf-8").partition(QUEUE_STEP)[2]
+
+
+def test_the_queue_step_runs_only_in_the_merge_queue_with_the_workflow_token() -> None:
+    step = queue_step_text()
+
+    assert "      id: queue_head\n" in step
+    assert "      if: github.event_name == 'merge_group'\n" in step
+    assert "      env:\n        GITHUB_TOKEN: ${{ github.token }}\n" in step
+    assert "        if ! python3 -m scripts.merge_queue_head; then\n" in step
+    assert "::warning::" in step
+    assert '          echo "skip=false" >> "${GITHUB_OUTPUT}"\n' in step
+
+
+def test_the_queue_step_script_interpolates_nothing() -> None:
+    text = ACTION_FILE.read_text(encoding="utf-8")
+    script = queue_step_text().partition("      run: |\n")[2]
+
+    assert script
+    assert "${{" not in script
+    assert text.count("github.token") == 1
+    assert "GITHUB_TOKEN: ${{ github.token }}" in text
+
+
+def test_the_action_ors_the_queue_head_into_its_skip_output() -> None:
+    assert COMBINED_OUTPUT in ACTION_FILE.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("workflow", ["make.yml", "test-unit.yml"])
+def test_both_gate_jobs_grant_exactly_three_read_permissions(workflow: str) -> None:
+    lines = job_lines(workflow_text(workflow), GATE_JOB_KEY)
+    start = lines.index("    permissions:")
+
+    assert lines[start : start + 4] == GATE_PERMISSIONS
+    assert not lines[start + 4].startswith("      ")

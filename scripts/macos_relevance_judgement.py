@@ -11,33 +11,33 @@ from scripts.macos_relevance_rules import BY_PATH, CONTENT_CAP, Verdict, judge_c
 
 # why: scripts.ci_bookkeeping_gate.RESULT_AFFECTING_LABELS carries the same literal; a test keeps the two equal.
 FORCE_LABEL = "ci-macos"
-SKIP_SENTENCE = (
-    "The macOS unit leg is skipped: no changed file is platform-sensitive; "
-    f"add the '{FORCE_LABEL}' label or re-run the job to force it."
-)
 
-RULE_EVENT_NOT_PULL_REQUEST = "event-not-pull-request"
-RULE_RERUN_ATTEMPT = "rerun-attempt"
+RULE_FULL_RUN_EVENT = "full-run-event"
 RULE_FORCE_LABEL = "force-label"
-RULE_INCOMPLETE_EVENT = "incomplete-event"
 RULE_CHANGED_FILES_UNREADABLE = "changed-files-unreadable"
 RULE_NO_CHANGED_FILES = "no-changed-files"
 RULE_SENSITIVE_PATH = "sensitive-path"
 RULE_SENSITIVE_CONTENT = "sensitive-content"
 RULE_INTERNAL_ERROR = "internal-error"
+RULE_MERGE_QUEUE_ONLY = "merge-queue-only"
 RULE_ALL_NEUTRAL = "all-neutral"
 RUN_RULES = (
-    RULE_EVENT_NOT_PULL_REQUEST,
-    RULE_RERUN_ATTEMPT,
+    RULE_FULL_RUN_EVENT,
     RULE_FORCE_LABEL,
-    RULE_INCOMPLETE_EVENT,
     RULE_CHANGED_FILES_UNREADABLE,
     RULE_NO_CHANGED_FILES,
     RULE_SENSITIVE_PATH,
     RULE_SENSITIVE_CONTENT,
     RULE_INTERNAL_ERROR,
 )
-SKIP_RULES = (RULE_ALL_NEUTRAL,)
+SKIP_RULES = (RULE_MERGE_QUEUE_ONLY, RULE_ALL_NEUTRAL)
+SKIP_SENTENCES: dict[str, str] = {
+    RULE_MERGE_QUEUE_ONLY: (
+        "The macOS legs are skipped: on pull requests and pushes to main they are left to the merge queue; "
+        f"add the '{FORCE_LABEL}' label or start the workflow manually to force them."
+    ),
+    RULE_ALL_NEUTRAL: "The macOS legs are skipped: no changed file is platform-sensitive.",
+}
 GIT_ERRORS = (subprocess.SubprocessError, OSError, ValueError)
 
 
@@ -50,7 +50,7 @@ class Judgement:
         decision = self.decision
         head = f"macos-relevance-gate: {'skip' if decision.skip else 'run'} ({decision.rule}): {decision.detail}"
         judged = [verdict_line(verdict) for verdict in self.verdicts]
-        return [printable(head.rstrip()), *judged, *([SKIP_SENTENCE] if decision.skip else [])]
+        return [printable(head.rstrip()), *judged, *([SKIP_SENTENCES[decision.rule]] if decision.skip else [])]
 
 
 def verdict_line(verdict: Verdict) -> str:

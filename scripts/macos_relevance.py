@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # why: standard library only and Python 3.9 syntax, so the gate runs on the runner's own python3.
-# why: the macOS leg is the slowest job, and most changes cannot behave differently on macOS than on Linux.
+# why: the merge queue runs the macOS legs on the exact tree that lands on main, so earlier runs only compete for runners.
 from __future__ import annotations
 
 import argparse
@@ -18,16 +18,14 @@ from scripts.ci_timing_gate import write_step_summary
 from scripts.macos_relevance_git import GitRunner, commit_parents, default_runner, first_parent_commits
 from scripts.macos_relevance_judgement import (
     FORCE_LABEL,
-    GIT_ERRORS,
     RULE_CHANGED_FILES_UNREADABLE,
-    RULE_EVENT_NOT_PULL_REQUEST,
     RULE_FORCE_LABEL,
-    RULE_INCOMPLETE_EVENT,
+    RULE_FULL_RUN_EVENT,
     RULE_INTERNAL_ERROR,
-    RULE_RERUN_ATTEMPT,
+    RULE_MERGE_QUEUE_ONLY,
     RUN_RULES,
     SKIP_RULES,
-    SKIP_SENTENCE,
+    SKIP_SENTENCES,
     Judgement,
     judge_commit,
     printable,
@@ -40,7 +38,7 @@ __all__ = [
     "FORCE_LABEL",
     "RUN_RULES",
     "SKIP_RULES",
-    "SKIP_SENTENCE",
+    "SKIP_SENTENCES",
     "Judgement",
     "RelevanceFacts",
     "decide",
@@ -49,7 +47,6 @@ __all__ = [
     "main",
     "replay_commit",
     "replay_range",
-    "safe_decide",
     "verdict_line",
     "verdicts_decision",
 ]
@@ -61,9 +58,7 @@ PULL_REQUEST_NUMBER = re.compile(r"\(#(\d+)\)\s*$")
 @dataclass(frozen=True)
 class RelevanceFacts:
     event_name: str
-    run_attempt: int
     labels: tuple[str, ...]
-    sha: str
 
 
 def _text(value: object) -> str:
@@ -78,48 +73,21 @@ def _child(mapping: Mapping[str, object], key: str) -> Mapping[str, object]:
 def facts_from(environ: Mapping[str, str], payload: Mapping[str, object]) -> RelevanceFacts:
     labels = _child(payload, "pull_request").get("labels")
     entries = labels if isinstance(labels, list) else []
-    attempt = _text(environ.get("GITHUB_RUN_ATTEMPT"))
     return RelevanceFacts(
         event_name=_text(environ.get("GITHUB_EVENT_NAME")),
-        run_attempt=int(attempt) if attempt.isascii() and attempt.isdigit() else 0,
         # why: GitHub compares label names without case.
         labels=tuple(_text(entry.get("name")).lower() for entry in entries if isinstance(entry, dict)),
-        sha=_text(environ.get("GITHUB_SHA")),
     )
 
 
-def event_rule(facts: RelevanceFacts) -> Decision | None:
+def decide(facts: RelevanceFacts) -> Judgement:
+    event = facts.event_name
     checks = (
-        (facts.event_name != "pull_request", RULE_EVENT_NOT_PULL_REQUEST, facts.event_name),
-        (facts.run_attempt > 1, RULE_RERUN_ATTEMPT, f"attempt {facts.run_attempt}"),
-        (FORCE_LABEL in facts.labels, RULE_FORCE_LABEL, FORCE_LABEL),
-        (not (facts.sha and facts.run_attempt), RULE_INCOMPLETE_EVENT, ""),
+        (event not in ("pull_request", "push"), RULE_FULL_RUN_EVENT, event),
+        (event == "pull_request" and FORCE_LABEL in facts.labels, RULE_FORCE_LABEL, FORCE_LABEL),
     )
-    return next((Decision(False, rule, detail) for matched, rule, detail in checks if matched), None)
-
-
-def decide(facts: RelevanceFacts, runner: GitRunner) -> Judgement:
-    blocked = event_rule(facts)
-    if blocked is not None:
-        return Judgement(blocked)
-    try:
-        head, parents = commit_parents(runner, "HEAD")
-    except GIT_ERRORS as error:
-        return Judgement(Decision(False, RULE_CHANGED_FILES_UNREADABLE, type(error).__name__))
-    if head != facts.sha:
-        return Judgement(Decision(False, RULE_CHANGED_FILES_UNREADABLE, "HEAD is not GITHUB_SHA"))
-    # why: a pull_request run checks out the merge refs/pull/N/merge, whose first parent is the base branch.
-    if len(parents) != 2:
-        return Judgement(Decision(False, RULE_CHANGED_FILES_UNREADABLE, f"HEAD has {len(parents)} parents, not 2"))
-    return judge_commit(runner, parents[0], head)
-
-
-def safe_decide(facts: RelevanceFacts, runner: GitRunner) -> Judgement:
-    try:
-        return decide(facts, runner)
-    except Exception as error:
-        # why: an error's text may quote a path or git output, so only its class name reaches the log.
-        return Judgement(Decision(False, RULE_INTERNAL_ERROR, type(error).__name__))
+    forced = next((Decision(False, rule, detail) for matched, rule, detail in checks if matched), None)
+    return Judgement(forced or Decision(True, RULE_MERGE_QUEUE_ONLY, event))
 
 
 def replay_commit(runner: GitRunner, rev: str) -> Judgement:
@@ -152,7 +120,7 @@ def main(
 ) -> int:
     env = os.environ if environ is None else environ
     try:
-        parser = argparse.ArgumentParser(description="Decide whether the macOS unit leg may skip its expensive steps.")
+        parser = argparse.ArgumentParser(description="Decide whether the macOS legs may skip their expensive steps.")
         parser.add_argument("--replay-commit", default="", help="replay: judge this commit against its first parent")
         parser.add_argument("--replay-range", default="", help="replay: one row per squash-merged pull request")
         args = parser.parse_args(argv)
@@ -160,7 +128,7 @@ def main(
             run_replay(args, runner)
             return 0
         facts = facts_from(env, load_event(env.get("GITHUB_EVENT_PATH", "")))
-        judgement = safe_decide(facts, runner)
+        judgement = decide(facts)
         print("\n".join(judgement.lines()))
         write_step_summary(judgement.lines())
         write_output(env, judgement.decision.skip)

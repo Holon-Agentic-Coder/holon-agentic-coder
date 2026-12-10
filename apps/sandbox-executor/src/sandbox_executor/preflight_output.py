@@ -9,6 +9,33 @@ from sandbox_executor.preflight_result import PreflightResult, PreflightStatus
 _EXPECTED_REPLY_RE = re.compile(r"^\s*OK[.!]?\s*$", re.MULTILINE | re.IGNORECASE)
 _MAX_NOT_LOGGED_IN_RETRIES = 1
 
+STALE_IMAGE_HINT = (
+    "Commit any edits under src, entrypoint or the Dockerfile, then rebuild the Holon images from this checkout "
+    "(make build-images) so the runner image matches the host engine, "
+    "or pass --skip-preflight (HOLON_SKIP_PREFLIGHT=1) to launch anyway."
+)
+
+HINTS: dict[PreflightStatus, str] = {
+    PreflightStatus.OK: "",
+    PreflightStatus.QUOTA_EXHAUSTED: (
+        "The provider reports exhausted quota or a rate limit. Wait for the quota to reset, or choose another runner "
+        "with --agent or HOLON_AGENT."
+    ),
+    PreflightStatus.NOT_LOGGED_IN: (
+        "No usable credential reached the container. Set HOLON_AGENT_KEY, or initialise and mount the runner's session "
+        "(see docs/executor/agent_credentials_requirements.md), or choose another runner with --agent or HOLON_AGENT."
+    ),
+    PreflightStatus.EXPIRED_KEY: (
+        "The provider rejected the credential as invalid or expired. Renew HOLON_AGENT_KEY or re-authorise the "
+        "mounted session."
+    ),
+    PreflightStatus.UNKNOWN: (
+        "The probe failed for an unrecognised reason; check the output below. Check that the model name is valid "
+        "for this runner (--model or HOLON_MODEL; run 'holon models' to inspect supported models) and that the image "
+        "exists (make build). Use --skip-preflight to bypass this check."
+    ),
+}
+
 _PATTERNS: tuple[tuple[PreflightStatus, re.Pattern[str]], ...] = (
     (
         PreflightStatus.QUOTA_EXHAUSTED,

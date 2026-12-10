@@ -133,7 +133,9 @@ def test_format_plan_markdown_flags_environment_failures(
 ) -> None:
     monkeypatch.setattr(formatting, "format_plan_artifact", lambda rel, repo: None)
     monkeypatch.setattr(formatting.calibration_format, "repository_prettier_failure", lambda rel, repo: reason)
-    monkeypatch.setattr(formatting.calibration_format, "prettier_reproduce_command", lambda repo: "prettier")
+    monkeypatch.setattr(
+        formatting.calibration_format, "prettier_reproduce_command", lambda repo, rel: f"prettier --check {rel}"
+    )
 
     with pytest.raises(PlanFormatError) as excinfo:
         format_plan_markdown("plans/x.md", "/repo")

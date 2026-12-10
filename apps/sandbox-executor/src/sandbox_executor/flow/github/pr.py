@@ -158,7 +158,7 @@ def create_or_update_pr(  # noqa: PLR0913
         return {"attempted": False, "success": False, "action": "none", "pr_number": None, "output": "", "pr_url": None}
 
     try:
-        action, pr_num, result = github.open_or_update(clean_branch, target_branch, title, body)
+        action, pr_num, result = github.open_or_update(clean_branch, target_branch, title, body, draft=True)
     except Exception as exc:
         return _pr_error(redact_agent_secrets(str(exc)))
     if result.error:

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import functools
+import http.client
 import json
 import re
 import urllib.request
@@ -48,7 +49,7 @@ def served_models() -> tuple[ServedModel, ...]:
     try:
         with urllib.request.urlopen(request, timeout=LISTING_TIMEOUT_SECONDS) as response:
             return listed_entries(json.load(response))
-    except (OSError, ValueError):
+    except (OSError, ValueError, http.client.HTTPException):
         return ()
 
 
@@ -97,7 +98,7 @@ def _claude_row(model_id: str, aliases: list[str]) -> ModelCapability:
 def _listed_family_rows(
     family: str, served: list[ServedModel], declared: list[ModelCapability]
 ) -> list[ModelCapability]:
-    alias_holder = next((member["id"] for member in served if not member.get("deprecated_at")), None)
+    alias_holder = next((member["id"] for member in served if not member.get("deprecated_at")), served[0]["id"])
     rows = [
         _claude_row(str(member["id"]), [family, f"claude-{family}"] if member["id"] == alias_holder else [])
         for member in served

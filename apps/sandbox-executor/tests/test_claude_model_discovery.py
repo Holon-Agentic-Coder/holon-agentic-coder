@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import http.client
 import io
 import json
 import urllib.request
@@ -51,7 +52,7 @@ class FakeResponse(io.BytesIO):
 class FakeModelsEndpoint:
     def __init__(self) -> None:
         self.body: bytes = json.dumps({"data": []}).encode()
-        self.failure: OSError | None = None
+        self.failure: Exception | None = None
         self.requests: list[tuple[urllib.request.Request, float | None]] = []
 
     def serve(self, payload: object) -> None:
@@ -142,6 +143,19 @@ def test_a_deprecated_newest_member_is_listed_without_the_aliases() -> None:
     opus_rows = [row for row in listed(models) if row[0].startswith("claude-opus")]
 
     assert opus_rows == [("claude-opus-6-0", []), ("claude-opus-5-5", ["opus", "claude-opus"])]
+
+
+def test_an_all_deprecated_family_keeps_the_aliases_on_the_newest_member() -> None:
+    deprecated = "2026-12-05T00:00:00Z"
+    rows = listed(
+        [
+            ("claude-sonnet-5-5", "2026-11-01T00:00:00Z", deprecated),
+            ("claude-sonnet-4-6", "2026-10-01T00:00:00Z", deprecated),
+        ]
+    )
+
+    sonnet_rows = [row for row in rows if row[0].startswith("claude-sonnet")]
+    assert sonnet_rows == [("claude-sonnet-5-5", ["sonnet", "claude-sonnet"]), ("claude-sonnet-4-6", [])]
 
 
 def test_a_created_at_tie_keeps_the_listing_order() -> None:
@@ -241,6 +255,7 @@ def test_no_credential_asks_nothing_and_keeps_the_declared_table(endpoint: FakeM
     "configure",
     [
         pytest.param(lambda fake: setattr(fake, "failure", OSError("unreachable")), id="unreachable"),
+        pytest.param(lambda fake: setattr(fake, "failure", http.client.IncompleteRead(b"{")), id="truncated-response"),
         pytest.param(lambda fake: fake.serve({"models": []}), id="no-data-list"),
         pytest.param(lambda fake: fake.serve({"data": "claude-sonnet-5-5"}), id="data-not-a-list"),
         pytest.param(lambda fake: setattr(fake, "body", b"{not json"), id="invalid-json"),

@@ -171,14 +171,14 @@ class TestStageBudgets:
 
     def test_timed_stage_is_the_active_host_timer_except_review(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         # why: role containers dispatched during a stage read this timer
-        from sandbox_executor.budgets import current_stage_timer, stage_budget_handdown_env
+        from sandbox_executor.budgets import _ACTIVE_STAGE_TIMER, stage_budget_handdown_env
 
         ctx = FlowContext(repo_dir=str(tmp_path), intent_data={"slug": "h", "goal": "H"}, dry_run=True)
         seen: dict[str, tuple[Any, dict[str, str]]] = {}
 
         def fake_stage(name: str):
             def run(_context: FlowContext) -> StageResult:
-                seen[name] = (current_stage_timer(), stage_budget_handdown_env())
+                seen[name] = (_ACTIVE_STAGE_TIMER.get(), stage_budget_handdown_env())
                 return StageResult(stage=FlowStage(name), status=StageStatus.SUCCESS)
 
             return run
@@ -192,7 +192,7 @@ class TestStageBudgets:
         assert plan_timer is not None and plan_timer.budget_seconds == 2100
         assert plan_env == {"HOLON_STAGE_BUDGET_SECONDS": "2040"}
         assert seen["review"] == (None, {})
-        assert current_stage_timer() is None
+        assert _ACTIVE_STAGE_TIMER.get() is None
 
     def test_review_stage_budget_honours_the_exact_stage_override(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

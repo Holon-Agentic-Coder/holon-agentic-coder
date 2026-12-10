@@ -25,10 +25,6 @@ class HeadMoveCheck:
     reason: str = ""
 
 
-def _same_commit(first: str, second: str) -> bool:
-    return bool(first and second) and (first.startswith(second) or second.startswith(first))
-
-
 def _fetch_tolerantly(repo_dir: str, branch: str) -> None:
     try:
         fetch_base(repo_dir, branch, DEFAULT_REMOTE)
@@ -99,7 +95,7 @@ def head_move_since_calibration(
 
     if not evaluated_sha or not current_head:
         return verdict(False, "the evaluated SHA or the current head is unknown")
-    if _same_commit(evaluated_sha, current_head):
+    if evaluated_sha.startswith(current_head) or current_head.startswith(evaluated_sha):
         return verdict(False, "the head is the evaluated commit")
     # why: unknown is stale; a rewritten history, an unreadable range or a missing fingerprint all read as a move
     if not is_ancestor(repo_dir, evaluated_sha, current_head):

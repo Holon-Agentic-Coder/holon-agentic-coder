@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import subprocess
-from typing import Any
 
 from sandbox_executor.flow.base_files import base_branch_name
 from sandbox_executor.flow.calibrate_fetch_retry import _fetch_execution_branch_with_retry
@@ -204,10 +203,6 @@ def _read_pr_state(context: FlowContext) -> tuple[str, int | None]:
         )
         return "", None
     return str(verdict.get("pr_state") or "").upper(), verdict.get("pr_number")
-
-
-def _merged_follow_up(context: FlowContext) -> dict[str, Any] | None:
-    return getattr(context, _MERGED_FOLLOW_UP_ATTR, None)
 
 
 def _publish_merged_calibration(context: FlowContext, calibrated: str, pr_number: int | None) -> bool:

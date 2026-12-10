@@ -339,14 +339,6 @@ def descendant_commands(
     return {pid: command for pid, command in commands.items() if command}
 
 
-def describe_commands(commands: Mapping[int, str]) -> str:
-    return "; ".join(f"{commands[pid]} (pid {pid})" for pid in sorted(commands))
-
-
-def tool_cpu_used(previous: Mapping[int, float], current: Mapping[int, float]) -> float:
-    return sum(max(0.0, cpu - previous.get(pid, 0.0)) for pid, cpu in current.items())
-
-
 class _StreamReader(threading.Thread):
     def __init__(self, stream: Any) -> None:
         super().__init__(daemon=True)
@@ -498,7 +490,7 @@ def _report_background_commands(child_lister: ChildLister | None, pid: int) -> t
         logger.warning(
             "Agent turn ended with background command(s) still running: %s; a backgrounded command cannot report back "
             "after the turn ends, so run tests and lint in the foreground",
-            describe_commands(leftovers),
+            "; ".join(f"{command} (pid {child})" for child, command in sorted(leftovers.items())),
         )
     return tuple(leftovers[child] for child in sorted(leftovers))
 
@@ -570,7 +562,11 @@ def _poll_tool_progress(state: _SupervisionState, config: TurnConfig, pid: int, 
     if sample is None:
         return
     # why: a tool call is a response boundary, so its CPU time is progress, not part of a response.
-    if state.seen_tools is not None and tool_cpu_used(state.seen_tools, sample) >= TOOL_CPU_PROGRESS_SECONDS:
+    if (
+        state.seen_tools is not None
+        and sum(max(0.0, cpu - state.seen_tools.get(child, 0.0)) for child, cpu in sample.items())
+        >= TOOL_CPU_PROGRESS_SECONDS
+    ):
         state.last_activity, state.last_progress, state.streaming = now, now, False
     state.seen_tools = sample
 
@@ -657,7 +653,10 @@ def _supervise_process(
             if breach is not None:
                 logger.warning("Stopping agent turn: %s", breach.describe())
                 if state.live_children:
-                    logger.warning("Live command(s) at stop: %s", describe_commands(state.live_children))
+                    logger.warning(
+                        "Live command(s) at stop: %s",
+                        "; ".join(f"{command} (pid {child})" for child, command in sorted(state.live_children.items())),
+                    )
                 _terminate_group(proc, config)
                 break
             config.sleeper(config.poll_interval)

@@ -8,7 +8,7 @@ from sandbox_executor.flow.git_refs import _append_superseding_execution_row
 from sandbox_executor.flow.partial_head import FAILED_EXECUTION_STATUSES
 from sandbox_executor.flow.stages.touch_set_guard import superseding_failure_row
 from sandbox_executor.git import EMPTY_DIFF_FAILURE_REASON, EMPTY_DIFF_STATUS, empty_diff_summary
-from sandbox_executor.preflight_model_error import is_unknown_model_summary
+from sandbox_executor.preflight_model_error import UNKNOWN_MODEL_SUMMARY_RE
 
 
 def empty_diff_failure(
@@ -38,7 +38,10 @@ def empty_diff_failure(
 
 
 def _failure_lead(context: FlowContext, summary_row: dict[str, Any] | None, guard_summary: str) -> str:
-    if summary_row is None or not is_unknown_model_summary(summary_row.get("summary")):
+    if summary_row is None:
+        return guard_summary
+    summary = summary_row.get("summary")
+    if not (isinstance(summary, str) and UNKNOWN_MODEL_SUMMARY_RE.search(summary)):
         return guard_summary
     model = summary_row.get("model") or context.model
     agent = summary_row.get("agent") or context.agent

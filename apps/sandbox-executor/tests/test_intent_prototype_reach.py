@@ -203,6 +203,18 @@ def test_src_layout_namespace_package_resolves_and_does_not_bind_the_bare_name(r
     assert _refusals(repo, {"writer.py": "import git\n\ngit._hidden()\n"}, ["writer.py"]) == []
 
 
+def test_mode_only_entry_is_a_no_op(repo: Path) -> None:
+    diff = "diff --git a/writer.py b/writer.py\nold mode 100644\nnew mode 100755\n"
+    assert prototype_reach_refusals(str(repo), "HEAD", diff, _intent(["writer.py"])) == []
+
+
+def test_deleting_a_module_reaches_its_out_of_scope_callers(repo: Path) -> None:
+    body = difflib.unified_diff(_HELPER.splitlines(keepends=True), [], "a/helper.py", "/dev/null")
+    diff = f"diff --git a/helper.py b/helper.py\ndeleted file mode 100644\n{''.join(body)}"
+    refusals = prototype_reach_refusals(str(repo), "HEAD", diff, _intent(["helper.py"]))
+    assert _CALLER_LINE in refusals
+
+
 def test_new_file_in_the_diff_is_read_from_the_patch(repo: Path) -> None:
     [line] = _refusals(repo, {"fresh.py": "import helper\n\nhelper._private()\n"}, ["fresh.py"])
     assert "Refused (prototype private-names): helper.py" in line

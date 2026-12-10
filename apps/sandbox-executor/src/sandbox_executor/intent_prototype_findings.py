@@ -56,7 +56,7 @@ class _AddedLineSource:
 
 
 def changed_python_files(tree: PrototypeTree) -> list[PatchedFile]:
-    return [patched for patched in tree.files.values() if patched.path.endswith(".py") and not patched.is_deleted]
+    return [patched for patched in tree.files.values() if patched.path.endswith(".py")]
 
 
 def is_private(name: str) -> bool:

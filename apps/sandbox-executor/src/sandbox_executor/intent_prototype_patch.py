@@ -9,6 +9,7 @@ from sandbox_executor.git import run_git
 _DIFF_GIT_HEADER_RE = re.compile(r"^diff --git a/(.+?) b/(.+)$")
 _HUNK_HEADER_RE = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 _UNREADABLE_MARKERS = ("Binary files ", "GIT binary patch", "rename from ", "copy from ")
+_MODE_MARKERS = ("old mode ", "new mode ")
 _DEV_NULL = "/dev/null"
 UNREADABLE_ENTRY = "the diff entry is not a text patch this check can read"
 HUNK_DOES_NOT_APPLY = "the hunk does not apply at --base"
@@ -144,12 +145,18 @@ def _parse_hunks(body: list[str]) -> tuple[Hunk, ...]:
     return tuple(hunks)
 
 
-def _parse_section(section: list[str]) -> FilePatch | PatchRefusal:
+def _is_mode_only(header: list[str], hunks: tuple[Hunk, ...]) -> bool:
+    return not hunks and any(line.startswith(_MODE_MARKERS) for line in header)
+
+
+def _parse_section(section: list[str]) -> FilePatch | PatchRefusal | None:
     first_hunk = next((index for index, line in enumerate(section) if line.startswith("@@")), len(section))
     header = section[:first_hunk]
     path, is_new, is_deleted = _parse_header(header)
     hunks = _parse_hunks(section[first_hunk:])
     unreadable = any(line.startswith(_UNREADABLE_MARKERS) for line in header)
+    if not unreadable and not (is_new or is_deleted) and _is_mode_only(header, hunks):
+        return None
     if unreadable or not path or not (hunks or is_new or is_deleted):
         return PatchRefusal(path or "<unknown>", 0, UNREADABLE_ENTRY)
     return FilePatch(path, is_new, is_deleted, hunks)
@@ -160,6 +167,8 @@ def parse_patch(text: str) -> tuple[list[FilePatch], list[PatchRefusal]]:
     refusals: list[PatchRefusal] = []
     for section in _split_file_sections(text.splitlines()):
         parsed = _parse_section(section)
+        if parsed is None:
+            continue
         if isinstance(parsed, PatchRefusal):
             refusals.append(parsed)
         else:

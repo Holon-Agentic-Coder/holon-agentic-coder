@@ -537,14 +537,16 @@ The ledger primitives live in the separate `sandbox_executor.ledger` package
 (`apps/sandbox-executor/src/sandbox_executor/ledger/`), which the flow engine imports but which never imports the flow
 engine:
 
-| Module                | Responsibility                                                                                   |
-| --------------------- | ------------------------------------------------------------------------------------------------ |
-| `ledger/__init__.py`  | Re-exports the package's records, locks, queries and reconciliation as its public API.           |
-| `ledger/lock.py`      | `LedgerLock`, atomic appends and the `assert_ledger_prefix` append-only check.                   |
-| `ledger/rows.py`      | Action and summary records, identifier builders and the append operations for the ledgers.       |
-| `ledger/query.py`     | `LedgerQuery`: filtering, table formatting and identifier uniqueness validation.                 |
-| `ledger/order.py`     | Chronological slots for the rows a conflict resolution inserts among the kept rows.              |
-| `ledger/reconcile.py` | `LedgerReconciler`: resolves a ledger conflict by keeping one side and inserting the other rows. |
+| Module                      | Responsibility                                                                                                                    |
+| --------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| `ledger/__init__.py`        | Re-exports the package's records, locks, queries and reconciliation as its public API.                                            |
+| `ledger/lock.py`            | `LedgerLock`, atomic appends and the `assert_ledger_prefix` append-only check.                                                    |
+| `ledger/rows.py`            | Action and summary records, identifier builders and the append operations for the ledgers.                                        |
+| `ledger/row_schema.py`      | The ledger row vocabulary: the valid category, outcome, origin, severity, disposition and entry-type sets and the known row keys. |
+| `ledger/commit_trailers.py` | Parsing and formatting of the provenance trailers in commit messages.                                                             |
+| `ledger/query.py`           | `LedgerQuery`: filtering, table formatting and identifier uniqueness validation.                                                  |
+| `ledger/order.py`           | Chronological slots for the rows a conflict resolution inserts among the kept rows.                                               |
+| `ledger/reconcile.py`       | `LedgerReconciler`: resolves a ledger conflict by keeping one side and inserting the other rows.                                  |
 
 Rules that keep the package healthy:
 

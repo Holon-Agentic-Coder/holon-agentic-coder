@@ -15,15 +15,26 @@ from sandbox_executor.ledger import generate_action_id
 from sandbox_executor.review_accounting import count_accounting
 
 NOISE_TIMING, NOISE_INFRA, NOISE_CANCELLED, DEFECT = "noise_timing", "noise_infra", "noise_cancelled", "defect"
+_NOISE_OFF_SLICE = "noise_off_slice"
 MAIN_BASELINE = "main-baseline-failing"
-NOISE_CLASSES = frozenset({NOISE_TIMING, NOISE_INFRA, NOISE_CANCELLED})
+NOISE_CLASSES = frozenset({NOISE_TIMING, NOISE_INFRA, NOISE_CANCELLED, _NOISE_OFF_SLICE})
 RERUN, RESOLVE = "rerun", "resolve"
 BLOCK = "block"
 INFRA_CONCLUSIONS = frozenset({"startup_failure", "timed_out"})
 INFRA_STEP_PREFIXES = ("Set up job", "Checkout", "Install uv", "Set up Python", "Post ", "Complete job")
 CI_NOISE_RERUNS = 1
-_NOISE_RERUN_LIMITS = {NOISE_TIMING: CI_NOISE_RERUNS, NOISE_INFRA: 2, NOISE_CANCELLED: 3}
-CLASS_LABELS = {NOISE_TIMING: "timing gate", NOISE_INFRA: "runner failure", NOISE_CANCELLED: "cancelled run"}
+_NOISE_RERUN_LIMITS = {
+    NOISE_TIMING: CI_NOISE_RERUNS,
+    NOISE_INFRA: 2,
+    NOISE_CANCELLED: 3,
+    _NOISE_OFF_SLICE: CI_NOISE_RERUNS,
+}
+CLASS_LABELS = {
+    NOISE_TIMING: "timing gate",
+    NOISE_INFRA: "runner failure",
+    NOISE_CANCELLED: "cancelled run",
+    _NOISE_OFF_SLICE: "off-slice flake",
+}
 
 
 @dataclass(frozen=True)

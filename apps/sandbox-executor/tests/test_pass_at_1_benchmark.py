@@ -21,7 +21,6 @@ from sandbox_executor.benchmark import (
     report_to_json,
     run_held_out_suite,
     run_pass_at_1,
-    score_task,
     write_report,
 )
 from sandbox_executor.benchmark.pass_at_1 import REGRESSION
@@ -55,11 +54,11 @@ def run_reference_benchmark(tasks: tuple[BenchmarkTask, ...] = TASKS) -> str:
 
 
 def test_score_task_passes_when_evaluator_accepts() -> None:
-    assert score_task(TASKS[0], lambda _task: True).passed is True
+    assert run_pass_at_1([TASKS[0]], lambda _task: True, COMMIT_SHA, clock=fixed_clock).results[0].passed is True
 
 
 def test_score_task_fails_when_evaluator_rejects() -> None:
-    assert score_task(TASKS[0], lambda _task: False).passed is False
+    assert run_pass_at_1([TASKS[0]], lambda _task: False, COMMIT_SHA, clock=fixed_clock).results[0].passed is False
 
 
 def test_score_task_calls_evaluator_exactly_once() -> None:
@@ -69,7 +68,7 @@ def test_score_task_calls_evaluator_exactly_once() -> None:
         evaluated_task_ids.append(task.task_id)
         return True
 
-    score_task(TASKS[1], counting_evaluator)
+    run_pass_at_1([TASKS[1]], counting_evaluator, COMMIT_SHA, clock=fixed_clock)
 
     assert evaluated_task_ids == ["task-b"]
 

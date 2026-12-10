@@ -4,7 +4,6 @@ import os
 import sys
 import tempfile
 import time
-from dataclasses import dataclass
 from datetime import UTC, datetime
 from functools import partial
 from typing import Any
@@ -25,6 +24,7 @@ from sandbox_executor.entrypoint.executor.agent_output import AgentOutputRecorde
 from sandbox_executor.entrypoint.executor.commands import _get_repo
 from sandbox_executor.entrypoint.executor.outcome import OutcomeRecorder, WorkChecker
 from sandbox_executor.entrypoint.executor.pre_push import PrePushPublisher, _reconcile_conflicted_merge
+from sandbox_executor.entrypoint.executor.prompt import ExecutionPromptInputs, build_execution_prompt
 from sandbox_executor.entrypoint.executor.repair import _configure_executor_identity
 from sandbox_executor.entrypoint.executor.sub_intents import SubIntentRecorder
 from sandbox_executor.entrypoint.partial_resume import merge_plan_tip, start_execution_branch
@@ -36,41 +36,6 @@ from sandbox_executor.plan_paths import recorded_plan_file
 from sandbox_executor.redaction import redact_agent_secrets
 from sandbox_executor.ref_names import INTENT_SUFFIX
 from sandbox_executor.turns import TokenUsage, ToolCallStats
-
-
-@dataclass(frozen=True)
-class ExecutionPromptInputs:
-    plan_data: dict[str, Any]
-    plan_content: str
-    intent_data: dict[str, Any]
-
-
-def build_execution_prompt(repo_dir: str, plan_branch: str, inputs: ExecutionPromptInputs, exec_id: str) -> str:
-    plan_data, plan_content, intent_data = inputs.plan_data, inputs.plan_content, inputs.intent_data
-    intent_json = json.dumps(intent_data, indent=2)
-    template_path = os.path.join(repo_dir, "holon-config/prompts/executor.template.md")
-    template = None
-    if os.path.isfile(template_path):
-        try:
-            with open(template_path, encoding="utf-8") as f:
-                template = f.read()
-        except OSError as e:
-            print(f"Warning: Failed to read {template_path}: {e}; using the built-in prompt.", file=sys.stderr)
-    if not template:
-        return f"Execute plan {plan_branch}.\n\nPlan content:\n{plan_content}\n\nIntent data:\n{intent_json}"
-    replacements = {
-        "{repo_dir}": repo_dir,
-        "{plan_id}": str(plan_data.get("plan_id", plan_branch)),
-        "{plan_branch}": plan_branch,
-        "{intent_id}": str(intent_data.get("intent_id") or intent_data.get("branch") or "unknown"),
-        "{exec_id}": exec_id,
-        "{notes_path}": f"executions/{exec_id}.md",
-        "{intent_json}": intent_json,
-    }
-    for key, value in replacements.items():
-        template = template.replace(key, value)
-    # why: substituted last so placeholder-like text inside the plan itself is never expanded
-    return template.replace("{plan_content}", plan_content)
 
 
 # why: patch seams are read through the package facade at call time, so tests patch one place

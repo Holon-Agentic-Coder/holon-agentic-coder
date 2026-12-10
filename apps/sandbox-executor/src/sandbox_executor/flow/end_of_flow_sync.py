@@ -8,7 +8,7 @@ from typing import Any
 
 from sandbox_executor.flow import target_sync_hooks as _hooks
 from sandbox_executor.flow.base_files import base_branch_name
-from sandbox_executor.flow.conflict_resolver_role import conflict_code_resolver
+from sandbox_executor.flow.conflict_resolver_role import _ConflictCodeResolver
 from sandbox_executor.flow.context import FlowContext, FlowStage, StageResult, StageStatus
 from sandbox_executor.flow.git_refs import _resolve_branch_ref, _track_local_branch
 from sandbox_executor.flow.github.merge import PROTECTED_BRANCHES, _bare_branch
@@ -135,7 +135,7 @@ def _run_flow_end_sync(
         ledger_path=os.path.join(worktree, _hooks._LEDGER_REL),
         execution_id=_hooks._execution_id_of(branch, FlowStage.CALIBRATE, SyncBoundary.FLOW_END),
         last_probe=getattr(context, _hooks._PROBE_ATTR, None),
-        code_resolver=conflict_code_resolver(context),
+        code_resolver=_ConflictCodeResolver(context),
         reentry_round=round_num,
     )
     runner = seams.sync_runner or sync_with_target

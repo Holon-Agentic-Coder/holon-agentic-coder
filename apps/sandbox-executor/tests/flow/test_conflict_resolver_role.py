@@ -8,7 +8,7 @@ import pytest
 from sandbox_executor.exit_errors import MissingAntigravitySessionError
 from sandbox_executor.flow import conflict_resolver_role, host_remote
 from sandbox_executor.flow.conflict_resolver_attempt import ARTEFACT_DIR
-from sandbox_executor.flow.conflict_resolver_role import conflict_code_resolver
+from sandbox_executor.flow.conflict_resolver_role import _ConflictCodeResolver
 from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.target_sync import sync_with_target
 from sandbox_executor.flow.target_sync_result import SyncBoundary, SyncRequest
@@ -116,7 +116,7 @@ def _sync(work: Path, dispatcher: FakeDispatcher, agent: str = "claude-agent", i
         SyncBoundary.STAGE_START,
         str(work / LEDGER),
         "E-3-z",
-        code_resolver=conflict_code_resolver(context),
+        code_resolver=_ConflictCodeResolver(context),
     )
     return sync_with_target(request)
 

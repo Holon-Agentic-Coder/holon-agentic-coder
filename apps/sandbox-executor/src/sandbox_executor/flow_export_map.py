@@ -57,7 +57,7 @@ EXTRA_EXPORTS: dict[str, str] = {
     "sandbox_executor.flow.review.records": (
         "_SEVERITY_RANK _attach_transported_detail _bounded_error_context _posting_failure_context "
         "_record_infrastructure_findings _record_reviewer_rows _refused_review_result _review_row "
-        "_reviewer_finding_ids _reviewer_summary _worst_severity"
+        "_reviewer_finding_ids _reviewer_summary"
     ),
     "sandbox_executor.flow.review.resolver": (
         "ResolverInput ResolverOutcome _dispatch_review_resolver _invoke_resolver_pass _lookup_introducing_action_id"

@@ -2,7 +2,7 @@ import os
 import sys
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import TextIO
+from typing import TextIO, cast
 
 from sandbox_executor import local_llm
 from sandbox_executor.launcher.messages import redact_cli_error
@@ -46,7 +46,7 @@ def report_budgets_and_envelope(fetch: local_llm.Fetcher | None = None, out: Tex
 
     try:
         allow_list = local_llm.host_local_allow_list()
-        host_config = local_llm.host_models_json()
+        host_config = cast("dict | None", local_llm.host_models_json())
         config, envelopes = local_llm.build_envelope_config(host_config, allow_list, env)
     except local_llm.LocalLLMConfigError as exc:
         # why: same redaction as the run path (#96); these lines are also the `--json` environment section.

@@ -126,26 +126,19 @@ def is_row_of_execution(row: dict, execution_id: str, branch: str = "") -> bool:
     return not (wanted_plan_branch and recorded_plan_branch) or wanted_plan_branch == recorded_plan_branch
 
 
-def _is_safe_intent_path(segments: list[str]) -> bool:
-    return bool(segments) and segments[0].startswith("I-") and ".." not in segments
-
-
 def active_intent_plan_prefix(branch: str) -> str:
-    parent, _plan_id = split_plan_branch(branch)
-    if parent:
-        parent_segments = [segment for segment in parent.split("/") if segment]
-        return f"{PLANS_DIR}/{parent}/" if _is_safe_intent_path(parent_segments) else ""
-    bare = bare_branch(branch)
-    if not bare:
+    intent_path, _plan_id = split_plan_branch(branch)
+    if not intent_path:
+        bare_segments = [segment for segment in bare_branch(branch).split("/") if segment]
+        for index, segment in enumerate(bare_segments):
+            if segment.startswith("E-"):
+                bare_segments = bare_segments[:index]
+                break
+        intent_path = "/".join(bare_segments)
+    segments = [segment for segment in intent_path.split("/") if segment]
+    if not segments or not segments[0].startswith("I-") or ".." in segments:
         return ""
-    segments = [segment for segment in bare.split("/") if segment]
-    for index, segment in enumerate(segments):
-        if segment.startswith("E-"):
-            segments = segments[:index]
-            break
-    if not _is_safe_intent_path(segments):
-        return ""
-    return f"{PLANS_DIR}/{'/'.join(segments)}/"
+    return f"{PLANS_DIR}/{intent_path}/"
 
 
 def _normalise_plan_candidate(path: str) -> tuple[str, str, bool]:

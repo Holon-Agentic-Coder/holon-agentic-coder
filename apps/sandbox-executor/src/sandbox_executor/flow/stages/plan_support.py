@@ -20,10 +20,6 @@ _ROW_METRIC_KEYS = ("p_success", "entropy", "impact", "cost", "learning_value", 
 _EV_INPUT_KEYS = ("p_success", "impact", "learning_value", "entropy", "cost")
 
 
-def plan_id_of(plan_branch: str) -> str:
-    return plan_branch.removesuffix("/_").rsplit("/", 1)[-1]
-
-
 def plan_stage_payload(
     context: FlowContext,
     plan_branch: str,
@@ -34,7 +30,7 @@ def plan_stage_payload(
     ev_text = f"{metrics['ev']:.2f}" if isinstance(metrics.get("ev"), int | float) else "n/a"
     context.log(f"Stage 2 completed: planner agent produced '{plan_file}' on '{plan_branch}' (EV={ev_text}).")
     return {
-        "plan_id": plan_id_of(plan_branch),
+        "plan_id": plan_branch.removesuffix("/_").rsplit("/", 1)[-1],
         "plan_branch": plan_branch,
         "plan_file": plan_file,
         "metrics": metrics,
@@ -45,7 +41,7 @@ def plan_stage_payload(
 def dry_run_plan_result(
     context: FlowContext, start_time: str, plan_branch: str, consulted_ids: list[str]
 ) -> StageResult:
-    plan_id = plan_id_of(plan_branch)
+    plan_id = plan_branch.removesuffix("/_").rsplit("/", 1)[-1]
     intent_prefix = plan_branch.removesuffix("/_").rsplit("/", 1)[0]
     context.plan_branch = plan_branch
     context.log(f"Stage 2 (dry run): planner dispatch skipped; plan branch would be '{plan_branch}'.")

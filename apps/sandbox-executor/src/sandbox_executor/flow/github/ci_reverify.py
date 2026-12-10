@@ -54,10 +54,6 @@ def published_head_of(repo_dir: str) -> str | None:
     return sha if proc.returncode == 0 and sha else None
 
 
-def _failed_details(record: Mapping[str, Any]) -> list[dict[str, Any]]:
-    return list(record.get("failed_details") or [bare_detail(n) for n in record.get("failed_checks") or []])
-
-
 def _timing_rerun_clause(record: Mapping[str, Any]) -> str:
     timing_rerun_note = record.get("timing_rerun") or {}
     return " after one automatic rerun of the timing gate" if timing_rerun_note.get("attempted") else ""
@@ -74,7 +70,8 @@ def _report(verdict: str, record: Mapping[str, Any], final_head: str | None, mov
     head = short_sha(final_head)
     rerun = _timing_rerun_clause(record)
     if verdict == RED:
-        failure_summary = ", ".join(describe_failure(d) for d in _failed_details(record))
+        failed_details = record.get("failed_details") or [bare_detail(n) for n in record.get("failed_checks") or []]
+        failure_summary = ", ".join(describe_failure(d) for d in failed_details)
         return f"CI is red on final head {head}{rerun}: {failure_summary}. Not ready to merge."
     if verdict == UNVERIFIED:
         return f"CI on final head {head} is not verified ({record.get('reason') or 'no result'}). Not merge-ready."
@@ -93,7 +90,11 @@ def reverify_final_head(
         "approved_head": approved_head,
         "final_head": final_head,
         "head_moved": head_moved,
-        "failed_details": _failed_details(record) if verdict == RED else [],
+        "failed_details": (
+            list(record.get("failed_details") or [bare_detail(n) for n in record.get("failed_checks") or []])
+            if verdict == RED
+            else []
+        ),
         "timing_rerun": record.get("timing_rerun"),
         "approval_carried_over": bool(carried and head_moved),
         "report": _report(verdict, record, final_head, head_moved, carried),

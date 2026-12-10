@@ -15,8 +15,7 @@ from sandbox_executor.review_ensemble import (
 )
 from sandbox_executor.review_finding_outcomes import (
     REQUIRED_VERDICTS,
-    returned_verdict_count,
-    undisposed_finding_ids,
+    undisposed_findings,
     verdict_count_ok,
 )
 from sandbox_executor.review_report import FindingDisposition, FindingRow, finding_signature, parse_reviewer_detail
@@ -75,7 +74,7 @@ def _container_verdict_blockers(
 
 
 def _verdict_count_blocker(reviewers: Sequence[ReviewerResult]) -> list[str]:
-    count = returned_verdict_count(reviewers)
+    count = sum(1 for result in reviewers if result.status is ReviewerStatus.COMPLETED)
     if verdict_count_ok(count):
         return []
     return [f"{count} reviewer verdict(s) returned; approval needs exactly {REQUIRED_VERDICTS}"]
@@ -87,7 +86,7 @@ def _finding_outcome_blockers(
     dispositions: Iterable[FindingDisposition],
 ) -> list[str]:
     blockers = _verdict_count_blocker(reviewers)
-    ids = undisposed_finding_ids(findings, dispositions)
+    ids = list(dict.fromkeys(row.id for row in undisposed_findings(findings, dispositions)))
     if ids:
         blockers.append(
             f"{len(ids)} finding(s) without a resolver outcome (applied with a commit or rejected with a reason): "

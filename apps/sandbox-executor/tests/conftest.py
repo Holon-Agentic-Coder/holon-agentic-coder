@@ -486,7 +486,7 @@ def release_flow_run_state() -> Iterator[None]:
     """
     yield
     process_reaper.reset_reaper()
-    held = run_lock.held_run_lock_paths()
+    held = list(run_lock._held)
     real_git_dir = os.path.dirname(run_lock.run_lock_path(REPO_ROOT, "probe") or "/") if held else None
     in_checkout = [path for path in held if os.path.dirname(path) == real_git_dir]
     run_lock.release_flow_run_lock()

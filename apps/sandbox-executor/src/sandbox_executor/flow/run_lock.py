@@ -158,10 +158,6 @@ def _attempt(slug: str, path: str, holder: RunLockHolder, stale: RunLockHolder |
     return current
 
 
-def held_run_lock_paths() -> list[str]:
-    return list(_held)
-
-
 def release_flow_run_lock(path: str | None = None) -> None:
     for lock_path in [path] if path is not None else list(_held):
         entry = _held.pop(lock_path, None)

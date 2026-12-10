@@ -85,6 +85,13 @@ def _sync_probed_target(context: FlowContext, request: SyncRequest) -> SyncResul
     probe = probe_target(request.worktree, request.target_branch, request.last_probe)
     if not probe.moved:
         return SyncResult("unchanged", probe.head_sha, probe.head_sha, probe.target_sha, probe=probe)
+    if not probe.conflicted_paths:
+        # why: the merge queue retests every PR against the current target, so a clean move needs no merged-head CI
+        context.log(
+            f"Stage 5 target sync: {request.target_branch} moved to {probe.target_sha}; "
+            f"leaving {probe.head_sha} unmerged, the move is left to the merge queue"
+        )
+        return SyncResult("deferred", probe.head_sha, probe.head_sha, probe.target_sha, probe=probe)
     return baseline_sync_refusal(context, probe) or sync_with_target(request, probe=probe)
 
 

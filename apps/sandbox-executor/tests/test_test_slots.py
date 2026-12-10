@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 from sandbox_executor.entrypoint.test_measurement import run_test_task
-from sandbox_executor.entrypoint.test_slots import SLOT_DIR_NAME, SlotSettings, full_suite_slot
+from sandbox_executor.entrypoint.test_slots import SLOT_DIR_NAME, SlotSettings, _discard, _holder, full_suite_slot
 
 HOST = "host-a"
 
@@ -228,6 +228,22 @@ def test_release_keeps_a_slot_whose_owner_token_changed(tmp_path: Path) -> None:
         assert slot is not None
         Path(slot, "owner.json").write_text(json.dumps(_owner(clock)), encoding="utf-8")
     assert os.listdir(_slot_root(workspace)) == ["slot-0"]
+
+
+def test_racing_reclaimer_hands_back_a_slot_re_taken_after_it_was_judged_stale(tmp_path: Path) -> None:
+    clock = FakeClock()
+    root = _slot_root(_workspace(tmp_path))
+    stale = _plant_slot(root, 0, _owner(clock, expires_in=-1.0))
+    judged = _holder(str(stale))
+    assert judged is not None
+    stale.rename(root / "reclaimed-by-the-other-waiter")
+    retaken = {**_owner(clock), "token": "fresh-token"}
+    _plant_slot(root, 0, retaken)
+
+    _discard(str(stale), judged)
+
+    assert json.loads((stale / "owner.json").read_text(encoding="utf-8"))["token"] == "fresh-token"
+    assert sorted(os.listdir(root)) == ["reclaimed-by-the-other-waiter", "slot-0"]
 
 
 def test_run_test_task_holds_a_slot_in_a_real_git_repository(

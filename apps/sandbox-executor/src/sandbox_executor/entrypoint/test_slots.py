@@ -124,8 +124,7 @@ def _write_owner(slot: str, owner: dict[str, object]) -> None:
     os.replace(staging, os.path.join(slot, OWNER_FILE))
 
 
-def _try_take(root: str, index: int, claim: _Claim) -> str | None:
-    slot = os.path.join(root, f"slot-{index}")
+def _try_take(slot: str, claim: _Claim) -> str | None:
     try:
         os.mkdir(slot)
     except FileExistsError:
@@ -147,6 +146,29 @@ def _read_owner(slot: str) -> dict[str, object] | None:
     return owner if isinstance(owner, dict) else None
 
 
+@dataclass(frozen=True)
+class _Holder:
+    device: int
+    inode: int
+    mtime: float
+    owner: dict[str, object] | None
+
+    @property
+    def token(self) -> object:
+        return None if self.owner is None else self.owner.get("token")
+
+    def same_as(self, other: _Holder | None) -> bool:
+        return other is not None and (self.device, self.inode, self.token) == (other.device, other.inode, other.token)
+
+
+def _holder(slot: str) -> _Holder | None:
+    try:
+        info = os.stat(slot)
+    except OSError:
+        return None
+    return _Holder(info.st_dev, info.st_ino, info.st_mtime, _read_owner(slot))
+
+
 def _lease_terms(owner: dict[str, object] | None) -> tuple[float, int] | None:
     if owner is None:
         return None
@@ -158,41 +180,40 @@ def _lease_terms(owner: dict[str, object] | None) -> tuple[float, int] | None:
     return float(expires_at), pid
 
 
-def _older_than_grace(slot: str, now: float) -> bool:
-    try:
-        return now - os.stat(slot).st_mtime > LEASE_GRACE_SECONDS
-    except OSError:
-        return False
-
-
-def _is_stale(slot: str, settings: SlotSettings, now: float) -> bool:
-    owner = _read_owner(slot)
-    terms = _lease_terms(owner)
-    if owner is None or terms is None:
-        return _older_than_grace(slot, now)
+def _is_stale(holder: _Holder, settings: SlotSettings, now: float) -> bool:
+    terms = _lease_terms(holder.owner)
+    if holder.owner is None or terms is None:
+        return now - holder.mtime > LEASE_GRACE_SECONDS
     expires_at, pid = terms
     if expires_at < now:
         return True
-    return owner.get("hostname") == settings.hostname and not settings.pid_alive(pid)
+    return holder.owner.get("hostname") == settings.hostname and not settings.pid_alive(pid)
 
 
-def _discard(slot: str) -> None:
+def _discard(slot: str, judged: _Holder) -> None:
     # why: rename first so only one of several racing reclaimers or releasers removes the slot
     doomed = os.path.join(os.path.dirname(slot), f"reclaimed-{uuid.uuid4().hex}")
     try:
         os.rename(slot, doomed)
     except OSError:
         return
-    shutil.rmtree(doomed, ignore_errors=True)
+    if judged.same_as(_holder(doomed)):
+        shutil.rmtree(doomed, ignore_errors=True)
+        return
+    # why: hand back a slot re-taken after we judged it; only a third waiter racing this rename can overrun the limit
+    with contextlib.suppress(OSError):
+        os.rename(doomed, slot)
 
 
 def _first_free_slot(root: str, claim: _Claim) -> str | None:
     settings = claim.settings
     for index in range(settings.count):
-        slot = _try_take(root, index, claim)
-        if slot is None and _is_stale(os.path.join(root, f"slot-{index}"), settings, settings.clock()):
-            _discard(os.path.join(root, f"slot-{index}"))
-            slot = _try_take(root, index, claim)
+        path = os.path.join(root, f"slot-{index}")
+        slot = _try_take(path, claim)
+        holder = _holder(path) if slot is None else None
+        if holder is not None and _is_stale(holder, settings, settings.clock()):
+            _discard(path, holder)
+            slot = _try_take(path, claim)
         if slot is not None:
             return slot
     return None
@@ -234,9 +255,9 @@ def _wait_for_slot(workspace: str, claim: _Claim) -> str | None:
 
 
 def _release(slot: str, token: str) -> None:
-    owner = _read_owner(slot)
-    if owner is not None and owner.get("token") == token:
-        _discard(slot)
+    holder = _holder(slot)
+    if holder is not None and holder.token == token:
+        _discard(slot, holder)
 
 
 # why: mkdir leases, not flock, because flock is unreliable across the Docker Desktop bind mount of the common dir

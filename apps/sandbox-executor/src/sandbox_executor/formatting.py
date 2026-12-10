@@ -153,9 +153,8 @@ def format_plan_markdown(plan_rel: str, repo_dir: str) -> None:
         logger.info("Plan %s passes the repository Prettier check", plan_rel)
         return
     detail = redact_agent_secrets(reason)
-    repro_cmd = calibration_format.prettier_reproduce_command(repo_dir)
+    repro_cmd = calibration_format.prettier_reproduce_command(repo_dir, plan_rel)
     raise PlanFormatError(
-        f"Plan {plan_rel} failed the repository Prettier check ({detail}); "
-        f"reproduce with: {repro_cmd} --check {plan_rel}",
+        f"Plan {plan_rel} failed the repository Prettier check ({detail}); reproduce with: {repro_cmd}",
         environment=is_environment_failure(reason),
     )

@@ -339,8 +339,8 @@ An empty commit does not force a full run: it changes no path, so it counts as b
 - Skipped jobs appear as very short points in the CI duration report.
 - A main push that the gate skipped uploads no timing record ("Upload timing record" then ignores the missing file), so
   the timing baselines come from the main pushes that still run in full. A macOS unit leg that the `macOS gate` job
-  skipped on a main push uploads nothing either: the unit upload also requires
-  `steps.macos_gate.outputs.skip != 'true'`, and the daily scheduled run uploads the unit records too. After a quiet
+  skipped on a main push uploads nothing either: the unit upload also ignores the missing file when
+  `steps.macos_gate.outputs.skip` is `'true'`, and the daily scheduled run uploads the unit records too. After a quiet
   month a job may have fewer than five records; the timing gate then only warns and the 900 s ceiling still applies.
 - A head run whose pull request list is empty is accepted, because the API may drop a merged pull request from it. If
   another pull request with the same head commit against another base ran the jobs and its run names no pull request, a
@@ -509,10 +509,10 @@ relevance gate decides again.
 
 A skipped leg runs on `ubuntu-latest` and reports success within about a minute. It runs neither "CI Timing Gate
 (compare with main)" nor any record step, so it records no timing sample and cannot fail the CI timing gate. On a push
-to `main` the unit job's "Upload timing record" step also requires `steps.macos_gate.outputs.skip != 'true'`, so a
-skipped macOS leg uploads no timing record instead of failing on a missing one. Since the gate skips the macOS legs on
-every push to `main`, the step also uploads on the daily `schedule` run, which always runs them in full: that run
-supplies the macOS timing baselines.
+to `main` the unit job's "Upload timing record" step only fails on a missing file when
+`steps.macos_gate.outputs.skip != 'true'`, so a skipped macOS leg uploads no timing record instead of failing on a
+missing one. Since the gate skips the macOS legs on every push to `main`, the step also uploads on the daily `schedule`
+run, which always runs them in full: that run supplies the macOS timing baselines.
 
 ### Replay
 

@@ -119,10 +119,12 @@ def test_no_guard_compares_with_false() -> None:
 def test_timing_record_is_uploaded_on_full_main_pushes_and_the_daily_run() -> None:
     by_name = {step.name: step for step in steps_of(WORKFLOW)}
 
-    assert by_name["Upload timing record"].condition == (
-        "github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.macos_gate.outputs.skip != 'true'"
-        " || github.event_name == 'schedule'"
+    upload = by_name["Upload timing record"]
+
+    assert upload.condition == (
+        "github.event_name == 'push' && github.ref == 'refs/heads/main' || github.event_name == 'schedule'"
     )
+    assert "steps.macos_gate.outputs.skip != 'true' && 'error' ||" in upload.text
 
 
 @RELEVANCE_GATED

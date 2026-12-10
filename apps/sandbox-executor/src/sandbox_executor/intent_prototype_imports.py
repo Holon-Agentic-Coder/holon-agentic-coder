@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import ast
+import sys
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import PurePosixPath
@@ -56,23 +57,28 @@ def _shared_prefix_length(left: tuple[str, ...], right: tuple[str, ...]) -> int:
     return length
 
 
-def _module_parts(path: str, paths: frozenset[str]) -> list[str]:
+def _is_import_root(parts: list[str], start: int, paths: frozenset[str]) -> bool:
+    if start == 0:
+        return True
+    if "/".join([*parts[:start], "__init__.py"]) in paths or parts[start] in sys.stdlib_module_names:
+        return False
+    # why: under a src/ layout only the src/ directory is on sys.path, so PEP 420 package interiors are not roots
+    src_ends = [index + 1 for index, part in enumerate(parts[:-1]) if part == "src"]
+    return start <= src_ends[-1] if src_ends else True
+
+
+def _module_names(path: str, paths: frozenset[str]) -> list[str]:
     parts = path.removesuffix(".py").split("/")
     parts = parts[:-1] if parts[-1] == "__init__" else parts
-    # why: the import root is the nearest ancestor without __init__.py, so `import logging` never binds pkg/logging.py
-    root = len(parts) - 1
-    while root > 0 and "/".join([*parts[:root], "__init__.py"]) in paths:
-        root -= 1
-    return parts[root:]
+    return [".".join(parts[start:]) for start in range(len(parts)) if _is_import_root(parts, start, paths)]
 
 
 def build_module_index(python_paths: Iterable[str]) -> ModuleIndex:
     paths = frozenset(path for path in python_paths if path.endswith(".py"))
     by_dotted: dict[str, list[str]] = {}
     for path in sorted(paths):
-        parts = _module_parts(path, paths)
-        if parts:
-            by_dotted.setdefault(".".join(parts), []).append(path)
+        for dotted in _module_names(path, paths):
+            by_dotted.setdefault(dotted, []).append(path)
     return ModuleIndex(paths, {dotted: tuple(found) for dotted, found in by_dotted.items()})
 
 

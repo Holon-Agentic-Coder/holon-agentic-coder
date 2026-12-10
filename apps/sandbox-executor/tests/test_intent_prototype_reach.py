@@ -192,6 +192,17 @@ def test_stdlib_import_does_not_bind_a_same_named_repo_module(repo: Path) -> Non
     assert _refusals(repo, {"writer.py": added}, ["writer.py"]) == []
 
 
+def test_src_layout_namespace_package_resolves_and_does_not_bind_the_bare_name(repo: Path) -> None:
+    package = repo / "app" / "src" / "nspkg"
+    package.mkdir(parents=True)
+    (package / "git.py").write_text("def _hidden():\n    return 0\n", encoding="utf-8")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-qm", "namespace package")
+    [line] = _refusals(repo, {"writer.py": "from nspkg.git import _hidden\n\n_hidden()\n"}, ["writer.py"])
+    assert "Refused (prototype private-names): app/src/nspkg/git.py" in line
+    assert _refusals(repo, {"writer.py": "import git\n\ngit._hidden()\n"}, ["writer.py"]) == []
+
+
 def test_new_file_in_the_diff_is_read_from_the_patch(repo: Path) -> None:
     [line] = _refusals(repo, {"fresh.py": "import helper\n\nhelper._private()\n"}, ["fresh.py"])
     assert "Refused (prototype private-names): helper.py" in line

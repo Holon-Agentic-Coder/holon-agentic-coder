@@ -171,7 +171,7 @@ def _merge_base(workspace: str, target_ref: str) -> str | None:
     return None
 
 
-def test_file_of(node_id: str) -> str | None:
+def file_of_test_node(node_id: str) -> str | None:
     if "::" not in node_id:
         return None
     raw = node_id.split("::", 1)[0].strip().replace("\\", "/")
@@ -181,9 +181,6 @@ def test_file_of(node_id: str) -> str | None:
     if normalised in ("", ".", "..") or normalised.startswith("../") or normalised.startswith("/"):
         return None
     return normalised
-
-
-test_file_of.__test__ = False  # type: ignore[attr-defined]
 
 
 def changed_paths_since_merge_base(workspace: str, target_ref: str) -> frozenset[str] | None:
@@ -202,7 +199,7 @@ def failing_files_untouched(failing_ids: tuple[str, ...], changed_paths: frozens
     if not failing_ids or changed_paths is None:
         return False
     for test_id in failing_ids:
-        test_file = test_file_of(test_id)
+        test_file = file_of_test_node(test_id)
         if test_file is None or test_file in changed_paths:
             return False
     return True

@@ -16,12 +16,6 @@ from sandbox_executor.git import run_git
 from sandbox_executor.review_paths import REJECTED_DIR
 
 
-def _scope_refusal(context: FlowContext, target: ReviewTarget, reviewed: str, refused: str) -> str | None:
-    return _resolver_touch_set_refusal(context, reviewed, refused) or _resolver_historical_plan_refusal(
-        context, target, reviewed, refused
-    )
-
-
 def _tracked_tree_is_clean(repo: str) -> bool:
     res = run_git(["status", "--porcelain", "--untracked-files=no"], cwd=repo, check=False)
     return res.returncode == 0 and not (res.stdout or "").strip()
@@ -33,7 +27,10 @@ def _is_rollback_candidate(context: FlowContext, target: ReviewTarget, outcome: 
         return False
     if _verified_rev(repo, "HEAD") != refused or not _is_ancestor(repo, reviewed, refused):
         return False
-    return _tracked_tree_is_clean(repo) and _scope_refusal(context, target, reviewed, refused) is not None
+    if not _tracked_tree_is_clean(repo):
+        return False
+    touch_set_refusal = _resolver_touch_set_refusal(context, reviewed, refused)
+    return (touch_set_refusal or _resolver_historical_plan_refusal(context, target, reviewed, refused)) is not None
 
 
 def _save_refused_patch(context: FlowContext, iteration: int, reviewed: str, refused: str) -> str | None:

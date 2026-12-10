@@ -54,10 +54,6 @@ from sandbox_executor.review_report import ci_failure_finding
 Decision = tuple[StageResult | None, dict[str, Any]]
 
 
-def _now() -> str:
-    return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
-
-
 def refuse_calibration(context: FlowContext, start: str, record: dict[str, Any]) -> StageResult:
     reason = (
         f"Calibrate stage refused: CI on merged head {record['head_sha']} is {record['state']} ({record['reason']}); "
@@ -76,7 +72,13 @@ def _withdraw(
         kept["reason"] = record.get("reason") or f"the consensus was kept: {withdrawal.get('reason')}"
         return refuse_calibration(context, start, kept), kept
     restart = {"review_restart": True, "merged_head_ci": record, "consensus_withdrawal": withdrawal}
-    return StageResult(FlowStage.CALIBRATE, StageStatus.SKIPPED, start, _now(), payload=restart), record
+    return StageResult(
+        FlowStage.CALIBRATE,
+        StageStatus.SKIPPED,
+        start,
+        datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        payload=restart,
+    ), record
 
 
 def _rerun(
@@ -131,7 +133,7 @@ def _scoped_restart(context: FlowContext, start: str, record: dict[str, Any], cl
         FlowStage.CALIBRATE,
         StageStatus.SKIPPED,
         start,
-        _now(),
+        datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
         payload={**payload, "approved_head": approved},
     )
 

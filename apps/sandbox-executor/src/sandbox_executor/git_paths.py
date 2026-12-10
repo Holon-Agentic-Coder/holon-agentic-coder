@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import os
+
 _BINARY_DIFF_COUNT = -1
+_GITDIR_PREFIX = "gitdir:"
 
 EMPTY_DIFF_EXCLUDES: tuple[str, ...] = ("holon-knowledge/ledger/", "plans/", "executions/")
 EMPTY_DIFF_STATUS: str = "failed"
@@ -65,3 +68,25 @@ def empty_diff_summary(base: str) -> str:
 def _is_excluded(path: str, exclude: tuple[str, ...]) -> bool:
     clean = path.removeprefix("./")
     return any(clean == prefix.rstrip("/") or clean.startswith(prefix) for prefix in exclude)
+
+
+def worktree_git_dir(repo_dir: str) -> str | None:
+    dot_git = os.path.join(repo_dir, ".git")
+    if os.path.isdir(dot_git):
+        return dot_git
+    if not os.path.isfile(dot_git):
+        return None
+    try:
+        with open(dot_git, encoding="utf-8") as handle:
+            first_line = handle.readline().strip()
+    except (OSError, UnicodeDecodeError):
+        return None
+    if not first_line.startswith(_GITDIR_PREFIX):
+        return None
+    git_dir = os.path.join(repo_dir, first_line.removeprefix(_GITDIR_PREFIX).strip())
+    return git_dir if os.path.isdir(git_dir) else None
+
+
+def index_lock_path(repo_dir: str) -> str:
+    git_dir = worktree_git_dir(repo_dir)
+    return os.path.join(git_dir or os.path.join(repo_dir, ".git"), "index.lock")

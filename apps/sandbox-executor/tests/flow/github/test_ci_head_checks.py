@@ -243,6 +243,63 @@ def test_skips_actions_runs_lookup_when_no_check_has_run_id(tmp_path: Path, monk
     assert all("actions/runs" not in " ".join(argv) for argv in invoked)
 
 
+def _event_tagging_check_runs() -> list[dict[str, Any]]:
+    return [
+        _check_run("queue-unit", 1001, suite_id=10),
+        _check_run("push-unit", 1002, status="in_progress", conclusion=None, suite_id=20),
+        _check_run("unknown-run", 1003, suite_id=30),
+        _check_run("external-lint", None, suite_id=40),
+    ]
+
+
+_EVENT_TAGGING_SUITES = [
+    {"id": 10, "status": "completed"},
+    {"id": 20, "status": "in_progress"},
+    {"id": 30, "status": "completed"},
+    {"id": 40, "status": "completed"},
+]
+
+
+def test_tags_each_check_with_its_workflow_run_event_without_another_gh_call(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    workflow_runs = [{"id": 1001, "event": "merge_group"}, {"id": 1002, "event": "push"}]
+    invoked = _install_gh_stub(
+        monkeypatch,
+        check_runs=_event_tagging_check_runs(),
+        check_suites=_EVENT_TAGGING_SUITES,
+        workflow_runs=workflow_runs,
+    )
+
+    checks = ci_head_checks.probe_head_checks(str(tmp_path), SHA)
+
+    assert checks is not None
+    assert {check["name"]: check["event"] for check in checks} == {
+        "queue-unit": "merge_group",
+        "push-unit": "push",
+        "unknown-run": "",
+        "external-lint": "",
+    }
+    assert len(invoked) == 3
+
+
+def test_tags_every_check_with_an_empty_event_when_actions_runs_lookup_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _install_gh_stub(
+        monkeypatch,
+        check_runs=_event_tagging_check_runs(),
+        check_suites=_EVENT_TAGGING_SUITES,
+        workflow_runs=_completed(["gh"], returncode=1),
+    )
+
+    checks = ci_head_checks.probe_head_checks(str(tmp_path), SHA)
+
+    assert checks is not None
+    assert {check["event"] for check in checks} == {""}
+    assert len(checks) == 4
+
+
 def test_synthesizes_failed_check_for_zero_check_run_startup_failure(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

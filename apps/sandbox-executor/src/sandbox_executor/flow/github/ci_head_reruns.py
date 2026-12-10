@@ -57,24 +57,19 @@ class CancelledReruns:
 
         return check
 
-    def _has_unseen_cancelled(self, checks: list[HeadCheck]) -> bool:
-        return any(is_cancelled(c) and int(c.get("check_run_id") or 0) not in self.seen_check_runs for c in checks)
-
     def _pr_is_merged(self) -> bool:
         return bool(self.is_pr_merged()) if self.is_pr_merged is not None else False
 
-    def _collect_retrigger_targets(self, checks: list[HeadCheck]) -> tuple[list[HeadCheck], list[str], str | None]:
-        seen = self.seen_check_runs
-        cancelled = [c for c in checks if is_cancelled(c) and int(c.get("check_run_id") or 0) not in seen]
+    def _collect_retrigger_targets(self, cancelled: list[HeadCheck]) -> tuple[list[str], str | None]:
         unrunnable = [str(c.get("name")) for c in cancelled if c.get("run_id") is None]
         if unrunnable:
-            return cancelled, [], f"cancelled check {', '.join(unrunnable)} has no Actions run to re-trigger"
+            return [], f"cancelled check {', '.join(unrunnable)} has no Actions run to re-trigger"
         run_ids = list(dict.fromkeys(str(check["run_id"]) for check in cancelled))
         again = [run_id for run_id in run_ids if run_id in self.run_ids]
         # why: a cancelled or stale run is never a pass, so a run cancelled again after its one re-trigger fails closed
         if again:
-            return cancelled, [], f"run {', '.join(again)} was cancelled again after its re-trigger (cancelled twice)"
-        return cancelled, run_ids, None
+            return [], f"run {', '.join(again)} was cancelled again after its re-trigger (cancelled twice)"
+        return run_ids, None
 
     def _mark_started_reruns(self, checks: list[HeadCheck]) -> None:
         for check in checks:
@@ -120,10 +115,12 @@ class CancelledReruns:
     def retrigger(self, checks: list[HeadCheck]) -> str | None:
         self._mark_started_reruns(checks)
         self._absorb_stale_sibling_cancellations(checks)
-        if self._has_unseen_cancelled(checks) and self._pr_is_merged():
+        seen = self.seen_check_runs
+        cancelled = [c for c in checks if is_cancelled(c) and int(c.get("check_run_id") or 0) not in seen]
+        if cancelled and self._pr_is_merged():
             self.log("Merged-head CI: skipping re-trigger of cancelled runs; PR is already merged.")
             return None
-        cancelled, run_ids, error = self._collect_retrigger_targets(checks)
+        run_ids, error = self._collect_retrigger_targets(cancelled)
         if error is not None:
             return error
         self.seen_check_runs.update(int(check.get("check_run_id") or 0) for check in cancelled)

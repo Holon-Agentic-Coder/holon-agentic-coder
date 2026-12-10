@@ -240,9 +240,6 @@ class GitRepository:
             args.append("--no-ff")
         return self.run(args, check=check)
 
-    def merge_abort(self, check: bool = False) -> subprocess.CompletedProcess[str]:
-        return self.run(["merge", "--abort"], check=check)
-
     def rebase_onto(
         self,
         newbase: str,
@@ -337,10 +334,6 @@ def resolve_ref(repo_dir: str, ref: str) -> str | None:
     if res.returncode == 0 and res.stdout.strip():
         return res.stdout.strip()
     return None
-
-
-def get_head_commit(repo_dir: str) -> str | None:
-    return resolve_ref(repo_dir, "HEAD")
 
 
 def branch_exists(repo_dir: str, branch_name: str, check_remote: bool = True) -> bool:

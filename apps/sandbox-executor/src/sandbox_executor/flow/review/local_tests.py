@@ -106,10 +106,6 @@ def _default_review_failure_loop(repo_dir: str, context: FlowContext) -> TestFai
 _review_failure_loop: Callable[[str, FlowContext], TestFailureLoop | None] = _default_review_failure_loop
 
 
-def _is_count(value: Any) -> bool:
-    return isinstance(value, int) and not isinstance(value, bool)
-
-
 def _stage_3_pre_existing_ids(stage_3: Mapping[str, Any]) -> list[str]:
     ids = stage_3.get("test_pre_existing_failures")
     failed, errored = stage_3.get("tests_failed"), stage_3.get("tests_errored")
@@ -117,7 +113,9 @@ def _stage_3_pre_existing_ids(stage_3: Mapping[str, Any]) -> list[str]:
         return []
     if not isinstance(ids, list) or not ids or not all(isinstance(test_id, str) and test_id for test_id in ids):
         return []
-    if not _is_count(failed) or not _is_count(errored) or failed + errored != len(ids):
+    if not all(isinstance(count, int) and not isinstance(count, bool) for count in (failed, errored)):
+        return []
+    if failed + errored != len(ids):
         return []
     return list(ids)
 

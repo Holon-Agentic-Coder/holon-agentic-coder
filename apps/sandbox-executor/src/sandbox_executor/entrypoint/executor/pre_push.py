@@ -35,10 +35,6 @@ SELF_EXPLAINING_REPAIR_PROMPT = (
 )
 
 
-def _is_ledger_path(path: str) -> bool:
-    return path.startswith(_LEDGER_DIR_PREFIX) and path.endswith(_LEDGER_FILE_SUFFIX)
-
-
 def sync_and_reconcile_pre_push(repo_dir: str, target_branch: str = "main") -> tuple[bool, str]:
     repo = _get_repo(repo_dir)
     target_ref = f"origin/{target_branch}"
@@ -81,42 +77,50 @@ def _conflicted_files(repo: GitRepository) -> list[str]:
 
 
 def _reconcile_conflicted_merge(repo: GitRepository, repo_dir: str, target_ref: str) -> tuple[bool, str]:
-    from sandbox_executor.ledger.reconcile import reconcile_ledger_file
-
     conflicted_files = _conflicted_files(repo)
-    non_ledger_files = [path for path in conflicted_files if not _is_ledger_path(path)]
-    if non_ledger_files:
-        repo.merge_abort()
-        err_msg = (
-            f"Non-ledger merge conflicts detected with {target_ref} in files: "
-            f"{non_ledger_files}. Aborting auto-merge and refusing push."
-        )
-        print(f"Error: {err_msg}", file=sys.stderr)
-        return False, SyncConflictMessage(err_msg, non_ledger_files)
-
-    ledger_conflicts = [path for path in conflicted_files if _is_ledger_path(path)]
+    ledger_conflicts = [
+        path for path in conflicted_files if path.startswith(_LEDGER_DIR_PREFIX) and path.endswith(_LEDGER_FILE_SUFFIX)
+    ]
+    non_ledger_files = [path for path in conflicted_files if path not in ledger_conflicts]
+    reconciled, message = False, ""
     try:
-        for ledger_path in ledger_conflicts:
-            full_path = os.path.join(repo_dir, ledger_path)
-            if not reconcile_ledger_file(full_path, prefix_side=_PUBLISHED_TARGET_PREFIX_SIDE):
-                repo.merge_abort()
-                return False, f"Failed to reconcile ledger file {ledger_path}"
-            repo.add(ledger_path, check=True)
-
-        rem_unmerged = repo.diff("--name-only", "--diff-filter=U")
-        if rem_unmerged.stdout.strip():
-            rem_paths = rem_unmerged.stdout.strip()
-            repo.merge_abort()
-            return False, f"Unmerged paths remain after ledger reconciliation: {rem_paths}"
-
-        repo.commit(f"chore(ledger): reconcile concurrent ledger updates with {target_ref}", check=True)
-        return True, f"Successfully reconciled ledger conflicts and committed merge with {target_ref}"
+        if non_ledger_files:
+            err_msg = (
+                f"Non-ledger merge conflicts detected with {target_ref} in files: "
+                f"{non_ledger_files}. Aborting auto-merge and refusing push."
+            )
+            print(f"Error: {err_msg}", file=sys.stderr)
+            message = SyncConflictMessage(err_msg, non_ledger_files)
+        else:
+            reconciled, message = _commit_reconciled_ledgers(repo, repo_dir, target_ref, ledger_conflicts)
     except LedgerRewriteError:
-        repo.merge_abort()
         raise
     except Exception as exc:
-        repo.merge_abort()
-        return False, f"Exception during ledger reconciliation merge: {redact_agent_secrets(str(exc))}"
+        message = f"Exception during ledger reconciliation merge: {redact_agent_secrets(str(exc))}"
+    finally:
+        if not reconciled:
+            repo.run(["merge", "--abort"], check=False)
+    return reconciled, message
+
+
+def _commit_reconciled_ledgers(
+    repo: GitRepository, repo_dir: str, target_ref: str, ledger_conflicts: list[str]
+) -> tuple[bool, str]:
+    from sandbox_executor.ledger.reconcile import reconcile_ledger_file
+
+    for ledger_path in ledger_conflicts:
+        full_path = os.path.join(repo_dir, ledger_path)
+        if not reconcile_ledger_file(full_path, prefix_side=_PUBLISHED_TARGET_PREFIX_SIDE):
+            return False, f"Failed to reconcile ledger file {ledger_path}"
+        repo.add(ledger_path, check=True)
+
+    rem_unmerged = repo.diff("--name-only", "--diff-filter=U")
+    if rem_unmerged.stdout.strip():
+        rem_paths = rem_unmerged.stdout.strip()
+        return False, f"Unmerged paths remain after ledger reconciliation: {rem_paths}"
+
+    repo.commit(f"chore(ledger): reconcile concurrent ledger updates with {target_ref}", check=True)
+    return True, f"Successfully reconciled ledger conflicts and committed merge with {target_ref}"
 
 
 def violations_on_tracked_paths(repo_dir: str, checker_stderr: str) -> list[str]:

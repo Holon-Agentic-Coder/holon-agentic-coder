@@ -16,10 +16,6 @@ _ROOT_BRANCH_KEYS = ("branch", "intent_branch", "plan_branch", "parent_branch")
 _CHILD_SUFFIX = re.compile(r"--\d+-.*$")
 
 
-def ledger_stem(ledger_name: str) -> str:
-    return ledger_name.removesuffix(FRAGMENT_SUFFIX)
-
-
 def ledger_name_of(path: str) -> str | None:
     name = os.path.basename(path)
     parent = os.path.dirname(os.path.normpath(path)).replace(os.sep, "/")
@@ -29,11 +25,13 @@ def ledger_name_of(path: str) -> str | None:
 
 
 def pending_dir_for(canonical_path: str) -> str:
-    return os.path.join(os.path.dirname(canonical_path), "pending", ledger_stem(os.path.basename(canonical_path)))
+    return os.path.join(
+        os.path.dirname(canonical_path), "pending", os.path.basename(canonical_path).removesuffix(FRAGMENT_SUFFIX)
+    )
 
 
 def pending_rel_dir(ledger_name: str) -> str:
-    return f"{PENDING_DIR_REL}/{ledger_stem(ledger_name)}"
+    return f"{PENDING_DIR_REL}/{ledger_name.removesuffix(FRAGMENT_SUFFIX)}"
 
 
 def iter_fragment_files(canonical_path: str) -> list[str]:
@@ -61,10 +59,6 @@ def root_intent_id(row: dict[str, Any]) -> str:
         if root:
             return root
     return UNSCOPED_ROOT
-
-
-def fragment_path(canonical_path: str, row: dict[str, Any]) -> str:
-    return os.path.join(pending_dir_for(canonical_path), f"{root_intent_id(row)}{FRAGMENT_SUFFIX}")
 
 
 PENDING_EXCLUDE_PATHSPEC = f":(exclude){PENDING_DIR_REL}"

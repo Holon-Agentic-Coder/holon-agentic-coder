@@ -59,13 +59,9 @@ def _stdout(res: subprocess.CompletedProcess[str]) -> str:
     return res.stdout.strip() if res.returncode == 0 and isinstance(res.stdout, str) else ""
 
 
-def _current_branch(repo_dir: str, git: GitRunner) -> str | None:
-    return _stdout(git(["symbolic-ref", "--short", "-q", "HEAD"], cwd=repo_dir, check=False)) or None
-
-
 def read_head_state(repo_dir: str, branch: str, run: GitRunner | None = None) -> HeadState:
     git = run or run_git
-    current = _current_branch(repo_dir, git)
+    current = _stdout(git(["symbolic-ref", "--short", "-q", "HEAD"], cwd=repo_dir, check=False)) or None
     sha = _stdout(git(["rev-parse", "--verify", "HEAD^{commit}"], cwd=repo_dir, check=False))
     tip = _stdout(
         git(["rev-parse", "--verify", "--quiet", f"refs/heads/{branch}^{{commit}}"], cwd=repo_dir, check=False)
@@ -119,7 +115,7 @@ def reattach_branch(repo_dir: str, branch: str, run: GitRunner | None = None) ->
 def _repair(
     repo_dir: str, branch: str, step_label: str, log: Callable[[str], None], git: GitRunner
 ) -> ReattachOutcome | None:
-    if _current_branch(repo_dir, git) == branch:
+    if (_stdout(git(["symbolic-ref", "--short", "-q", "HEAD"], cwd=repo_dir, check=False)) or None) == branch:
         return None
     state = read_head_state(repo_dir, branch, git)
     if not state.sha:
@@ -137,7 +133,7 @@ def head_guard(
 ) -> Iterator[HeadGuardReport]:
     git = run or run_git
     report = HeadGuardReport()
-    armed = _current_branch(repo_dir, git) == branch
+    armed = (_stdout(git(["symbolic-ref", "--short", "-q", "HEAD"], cwd=repo_dir, check=False)) or None) == branch
     try:
         yield report
     finally:

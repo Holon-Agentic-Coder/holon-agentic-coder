@@ -355,7 +355,6 @@ def test_planner_facade_exposes_all_backward_compatible_attributes() -> None:
         "_touch_set_field",
         "_fail_plan_attempt",
         "_strip_markdown_fence",
-        "_api_error_of",
         "_quota_stop_of",
         "main",
     )

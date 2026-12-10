@@ -92,18 +92,15 @@ def environment_summary(env: Mapping[str, str]) -> dict[str, Any]:
     }
 
 
-def _first_error_line(excerpt: str) -> str:
+def _stable_error_line(excerpt: str) -> str:
     lines = excerpt.splitlines()
-    return next((line for line in lines if line.lstrip().startswith("E ")), lines[0] if lines else "")
-
-
-def _normalised(line: str) -> str:
+    line = next((line for line in lines if line.lstrip().startswith("E ")), lines[0] if lines else "")
     # why: line numbers, object addresses and temp paths change between runs of the same defect.
     return _DIGITS.sub("N", _TEMP_PATH.sub("<tmp>", _ADDRESS.sub("0x", line))).strip()
 
 
 def failure_signature(ids: tuple[str, ...], excerpts: Mapping[str, str]) -> str:
-    parts = [f"{test_id}|{_normalised(_first_error_line(excerpts.get(test_id, '')))}" for test_id in sorted(ids)]
+    parts = [f"{test_id}|{_stable_error_line(excerpts.get(test_id, ''))}" for test_id in sorted(ids)]
     return hashlib.sha256("\n".join(parts).encode("utf-8")).hexdigest()[:SIGNATURE_HEX_CHARS]
 
 

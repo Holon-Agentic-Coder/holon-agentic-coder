@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import email.message
 import json
+import re
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -24,7 +25,7 @@ from scripts.merge_queue_head import (
     main,
     parse_entries,
 )
-from tests.test_ci_bookkeeping_wiring import GATE_JOB_KEY, REPO_ROOT, job_lines, workflow_text
+from tests.test_ci_bookkeeping_wiring import GATE_JOB_KEY, README, REPO_ROOT, job_lines, workflow_text
 
 OWN_SHA = "a" * 40
 LATER_SHA = "b" * 40
@@ -339,3 +340,26 @@ def test_both_gate_jobs_grant_exactly_three_read_permissions(workflow: str) -> N
 
     assert lines[start : start + 4] == GATE_PERMISSIONS
     assert not lines[start + 4].startswith("      ")
+
+
+def test_readme_documents_the_merge_queue_head_and_every_rule_it_prints() -> None:
+    text = README.read_text(encoding="utf-8")
+    section = text.partition("\n## Merge Queue Head\n")[2].partition("\n## ")[0]
+
+    assert section, "the README has the section about the merge queue head"
+    assert text.index("## macOS Relevance Gate") < text.index("## Merge Queue Head")
+    assert text.index("## Merge Queue Head") < text.index("## CI Timing Regression Gate")
+    assert "`scripts/merge_queue_head.py`" in section
+    assert re.findall(r"^- `([a-z-]+)`: ", section, flags=re.MULTILINE) == [*RUN_RULES, *SKIP_RULES]
+    assert "ALLGREEN" in section and "HEADGREEN" in section
+    assert "### Accepted risk" in section
+    assert "daily scheduled" in section
+
+
+def test_readme_composite_action_entry_names_the_queue_script_token_and_permissions() -> None:
+    actions = README.read_text(encoding="utf-8").partition("\n## Composite Actions\n")[2]
+    entry = actions.partition("- `.github/actions/macos-relevance-gate/action.yml`: ")[2].partition("\n- `")[0]
+
+    assert "`scripts/merge_queue_head.py`" in entry
+    assert "`GITHUB_TOKEN`" in entry
+    assert "`pull-requests: read`" in entry

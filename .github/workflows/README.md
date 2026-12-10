@@ -533,6 +533,70 @@ pull request, and `--replay-range <range>` prints one table row per squash-merge
   case differs) can still break on macOS; extend the patterns here and in `scripts/macos_relevance_patterns.py` when the
   replay is used to study such a break.
 - Skipped legs appear as very short points in the CI duration report.
+- In the merge queue a non-head entry of the build window also skips the macOS legs; see "Merge Queue Head" below.
+
+## Merge Queue Head
+
+GitHub builds each merge-queue entry on a tree that holds every earlier entry, so the last entry of the build window
+tests the changes of all earlier entries. `scripts/merge_queue_head.py` uses this to run the macOS legs once per build
+window instead of once per entry. It runs only on `merge_group`, as the second step of the composite action
+`.github/actions/macos-relevance-gate` in each `macOS gate` job, and its `skip` is OR-ed with the macOS relevance gate's
+`skip`, so a skip from either one redirects the macOS legs to `ubuntu-latest`, where they keep their check names and end
+green. Pushes, the daily schedule, manual runs and pull requests never run it and decide exactly as before. It uses the
+standard library only and runs on the runner's own `python3`.
+
+### How the head is found
+
+The script reads `repository.mergeQueue(branch).entries` (each entry's `position`, `state` and `headCommit.oid`) over
+GraphQL with the job's token, finds its own entry by the event's `merge_group.head_sha`, and skips only when an entry
+with a higher position is `AWAITING_CHECKS` or `MERGEABLE`: that entry's tree holds this one and runs the macOS legs.
+Entries that are still `QUEUED` (outside the build window, no head commit yet) never cause a skip, so an entry that
+joins later can at worst add one macOS run.
+
+### Rules
+
+- `not-merge-group`: the run is not a merge-queue run; the step does not run there, and the script answers run without a
+  lookup.
+- `head-of-window`: no later entry is building, so this entry is the last of the build window and runs the macOS legs.
+- `entry-not-found`: no entry's head commit matches this run's head commit, so the legs run.
+- `lookup-failed`: the lookup failed (no token, network or HTTP error, a GraphQL `errors` answer, a malformed answer, or
+  any other error); the detail is the error class only, and the legs run.
+- `later-entry-building`: a later entry is `AWAITING_CHECKS` or `MERGEABLE` and runs the macOS legs on a tree that holds
+  this entry, so this entry's macOS legs skip.
+
+### Reading the gate output
+
+The script prints one decision line and, on a skip, one sentence. If the script cannot start, the action prints a
+warning and the legs run.
+
+```text
+merge-queue-head: skip (later-entry-building): entry 2 is in the tree of entry 5 (AWAITING_CHECKS)
+A later entry, built on a tree that holds this one, runs the macOS legs; this entry's macOS legs run on ubuntu-latest with their expensive steps skipped.
+```
+
+```text
+merge-queue-head: run (head-of-window): entry 5
+```
+
+### ALLGREEN and HEADGREEN
+
+Under today's `ALLGREEN` merging strategy (build concurrency 5) every entry still needs its own green checks: the
+non-head entries get them from the `ubuntu-latest` redirect, and only the last entry of the build window runs the macOS
+legs. Under a later `HEADGREEN` ruleset the head's green run merges the whole group. The script reads no ruleset field
+and is correct under both; switching the ruleset is a separate maintainer step.
+
+### Accepted risk
+
+- A skipped entry can merge without any macOS run when every later entry leaves the queue.
+- Under `ALLGREEN` a skipped entry may merge before the last entry's macOS run ends.
+- The daily scheduled macOS run on `main` catches such a break (maintainer decision, 2026-12-10).
+- Every lookup failure runs the legs, so the worst case of a broken lookup is today's behaviour.
+
+### Permissions
+
+Each `macOS gate` job grants `contents: read`, `actions: read` and `pull-requests: read`. The action passes
+`github.token` to the step as `GITHUB_TOKEN` through `env` only, and the script puts it only in the unredirected
+`Authorization` header of one request to a fixed URL; it never prints it.
 
 ## CI Timing Regression Gate
 
@@ -755,16 +819,19 @@ ruleset when the sharded workflow merges, or the old check stays "Expected" and 
       the step. A step that must also run after a failure combines both:
       `if: always() && steps.bookkeeping.outputs.skip != 'true'`.
 - `.github/actions/macos-relevance-gate/action.yml`: Asks `scripts/macos_relevance.py` whether the macOS legs may skip
-  their expensive steps (see "macOS Relevance Gate" above). It calls no git and fetches nothing. It never fails a job:
-  when the script cannot run, the action prints a warning and the legs run.
-  - **Inputs:** none; the script reads `GITHUB_EVENT_NAME` and the pull request's labels from the event file. It needs
-    no token.
+  their expensive steps (see "macOS Relevance Gate" above), and on `merge_group` only also asks
+  `scripts/merge_queue_head.py` whether a later merge-queue entry runs them (see "Merge Queue Head" above); the output
+  is `true` when either says skip. It calls no git; on `merge_group` it makes one GraphQL read. It never fails a job:
+  when a script cannot run, the action prints a warning and the legs run.
+  - **Inputs:** none; the relevance script reads `GITHUB_EVENT_NAME` and the pull request's labels from the event file.
+    The queue step receives `GITHUB_TOKEN` from `github.token` through its `env` and sends it only in the
+    `Authorization` header.
   - **Outputs:**
     - `skip`: `true` when the leg may skip its expensive steps, `false` in every other case.
   - **Prerequisites & Requirements:**
     - Calling workflows must execute `actions/checkout` before invoking this local composite action, and the step needs
       `id: macos_relevance`.
-    - The job must grant `contents: read`.
+    - The job must grant `contents: read`, `actions: read` and `pull-requests: read`.
     - Guards are written as `steps.macos_relevance.outputs.skip != 'true'`, never as `== 'false'`, so a missing output
       runs the step.
 

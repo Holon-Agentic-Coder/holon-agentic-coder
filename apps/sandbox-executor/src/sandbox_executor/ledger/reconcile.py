@@ -125,9 +125,6 @@ class LedgerReconciler:
             return content
         return self.resolve_append_only_conflict(content, prefix_side)[1]
 
-    def reconcile_ledger_content(self, content: str, prefix_side: PrefixSide = "ours") -> str:
-        return self.reconcile_jsonl_ledger_conflict(content, prefix_side)
-
     def _write_resolved_ledger(self, locked: TextIO, file_path: str, prefix: str, resolved: str) -> None:
         if not _keeps_lines_in_order(prefix.splitlines(), resolved.splitlines()):
             raise LedgerRewriteError(f"Resolution of {file_path} drops or moves a row of the kept side")
@@ -193,7 +190,6 @@ _split_conflict_sides = _DEFAULT_RECONCILER._split_conflict_sides
 _insertion_union = _DEFAULT_RECONCILER._insertion_union
 resolve_append_only_conflict = _DEFAULT_RECONCILER.resolve_append_only_conflict
 reconcile_jsonl_ledger_conflict = _DEFAULT_RECONCILER.reconcile_jsonl_ledger_conflict
-reconcile_ledger_content = _DEFAULT_RECONCILER.reconcile_ledger_content
 reconcile_ledger_file = _DEFAULT_RECONCILER.reconcile_ledger_file
 reconcile_ledgers = _DEFAULT_RECONCILER.reconcile_ledgers
 _write_resolved_ledger = _DEFAULT_RECONCILER._write_resolved_ledger

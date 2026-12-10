@@ -114,10 +114,6 @@ def read_junit(path: str) -> tuple[dict[str, float], float | None, str]:
     return (times, sum(times.values()), "sum") if times else (times, None, "")
 
 
-def parse_junit(path: str) -> dict[str, float]:
-    return read_junit(path)[0]
-
-
 def rolling_median(values: Sequence[float]) -> float | None:
     if not values:
         return None
@@ -283,11 +279,7 @@ def measure(args: argparse.Namespace, clock: Callable[[], float]) -> tuple[Timin
     return record, warnings
 
 
-def thresholds_from(args: argparse.Namespace) -> Thresholds:
-    return Thresholds(runs=args.runs, tolerance=args.tolerance, min_delta=args.min_delta, ceiling=args.ceiling)
-
-
-def run_record(args: argparse.Namespace, clock: Callable[[], float]) -> Verdict:
+def run_record(args: argparse.Namespace, clock: Callable[[], float], thresholds: Thresholds) -> Verdict:
     record, warnings = measure(args, clock)
     summary = (
         f"Recorded {artefact_name(record.workflow, record.job, record.os)}: {record.duration:.0f} s, "
@@ -296,7 +288,7 @@ def run_record(args: argparse.Namespace, clock: Callable[[], float]) -> Verdict:
     seconds, kind = record.judged()
     if kind:
         summary += f" The {noise.took(seconds, kind)}."
-    verdict = check_ceiling(seconds, thresholds_from(args), kind) or Verdict(True, ())
+    verdict = check_ceiling(seconds, thresholds, kind) or Verdict(True, ())
     return Verdict(verdict.passed, (*warnings, summary, *verdict.lines))
 
 
@@ -321,9 +313,9 @@ def run_compare(
     args: argparse.Namespace,
     clock: Callable[[], float],
     fetcher: Callable[[str, str, int], list[TimingRecord]],
+    thresholds: Thresholds,
 ) -> Verdict:
     record, warnings = measure(args, clock)
-    thresholds = thresholds_from(args)
     name = artefact_name(record.workflow, record.job, record.os)
     if args.repo:
         baselines, fetch_warnings = safe_fetch(lambda: fetcher(args.repo, name, thresholds.runs))
@@ -352,7 +344,10 @@ def main(
         args = build_parser().parse_args(argv)
     except SystemExit as exc:
         return exc.code if isinstance(exc.code, int) else 2
-    verdict = run_record(args, clock) if args.mode == "record" else run_compare(args, clock, fetcher)
+    thresholds = Thresholds(runs=args.runs, tolerance=args.tolerance, min_delta=args.min_delta, ceiling=args.ceiling)
+    verdict = (
+        run_record(args, clock, thresholds) if args.mode == "record" else run_compare(args, clock, fetcher, thresholds)
+    )
     for line in verdict.lines:
         print(line)
     return 0 if verdict.passed else 1

@@ -244,9 +244,8 @@ def test_detect_holon_coherence_digit_head_password_warning_withholds_value(monk
 
 @pytest.mark.parametrize("digits", [6, 12])
 @pytest.mark.parametrize("form", _DIGIT_HEAD_PROXY_FORMS)
-def test_attach_external_proxy_digit_head_password_messages_withhold_value(  # noqa: PLR0913
-    host_paths, monkeypatch, caplog, capsys, form, digits
-):
+@pytest.mark.usefixtures("host_paths")
+def test_attach_external_proxy_digit_head_password_messages_withhold_value(monkeypatch, caplog, capsys, form, digits):
     """The token-reduce warning and error for an unparseable proxy URL never echo the value."""
     head = _digit_head(digits)
     proxy_url = form.format(head=head, rest=make_probe("r"))

@@ -357,8 +357,10 @@ def test_touch_set_overlap_primitives_with_and_without_ratchets():
         "apps/sandbox-executor/src/sandbox_executor/new_mod.py",
         RATCHET_TEST,
     ]
-    assert TouchSetOnBase(own, base_files).overlap(other) == []
-    assert TouchSetOnBase(own, base_files, ratchets).overlap(other) == [
+    plain = TouchSetOnBase(own, base_files)
+    guarded = TouchSetOnBase(own, base_files, ratchets)
+    assert declared_overlap(plain.touch_set, other, plain.base_files, plain.ratchets) == []
+    assert declared_overlap(guarded.touch_set, other, guarded.base_files, guarded.ratchets) == [
         "apps/sandbox-executor/src/sandbox_executor/new_mod.py",
         RATCHET_TEST,
     ]

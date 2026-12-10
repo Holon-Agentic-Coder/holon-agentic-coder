@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pytest
 from sandbox_executor.flow.review.ledger_commit import _ledger_commit_message
-from sandbox_executor.ledger.rows import format_commit_trailers
+from sandbox_executor.ledger.commit_trailers import format_commit_trailers
 
 from scripts.check_commit_trailers import find_attribution_lines
 

@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from scripts.ci_timing_gate import TimingRecord
+from scripts.ci_timing_record import TimingRecord
 
 START = 1_000_000.0
 

@@ -50,10 +50,19 @@ def _wrong_values(credential: str) -> list:
     return [None, True, 0, -1, 1.5, 10**30, credential, "", [], [credential], {}, {"k": credential}]
 
 
-def _documents(credential: str) -> Iterator[tuple[str, bytes, bool]]:  # noqa: C901, PLR0912
-    def dump(doc) -> bytes:
-        return json.dumps(doc).encode("utf-8")
+def _dump(doc) -> bytes:
+    return json.dumps(doc).encode("utf-8")
 
+
+def _provider_with(credential: str, **fields) -> dict:
+    return {"providers": {"p": {**_valid_provider(credential), **fields}}}
+
+
+def _model_with(credential: str, **fields) -> dict:
+    return _provider_with(credential, models=[{**_valid_model(credential), **fields}])
+
+
+def _encoding_documents(credential: str) -> Iterator[tuple[str, bytes, bool]]:
     cred = credential.encode()
     # why: the credential sits next to the bad bytes, so an echoed decode error would leak it
     for name, raw in {
@@ -63,32 +72,32 @@ def _documents(credential: str) -> Iterator[tuple[str, bytes, bool]]:  # noqa: C
         "utf16-bom": '{"k": "x"}'.encode("utf-16"),
         "overlong-nul": b'{"k": "\xc0\x80' + cred + b'"}',
         "invalid-syntax": b'{"apiKey": "' + cred + b'",,}',
-        "trailing-garbage": dump({"k": credential}) + b" " + cred,
+        "trailing-garbage": _dump({"k": credential}) + b" " + cred,
         "empty-file": b"",
     }.items():
         yield f"encoding:{name}", raw, True
+
+
+def _surrogate_documents(credential: str) -> Iterator[tuple[str, bytes, bool]]:
     # why: json.loads accepts a lone surrogate escape, yet no terminal can print the resulting str
     lone, escaped = chr(0xD800), chr(0xDCFF)
-
-    def with_provider(**fields) -> dict:
-        return {"providers": {"p": {**_valid_provider(credential), **fields}}}
-
-    def with_model(**fields) -> dict:
-        return with_provider(models=[{**_valid_model(credential), **fields}])
-
     for name, doc in {
-        "model-id": with_model(id=f"bad{lone}id"),
-        "model-id-escaped-byte": with_model(id=f"m{escaped}"),
+        "model-id": _model_with(credential, id=f"bad{lone}id"),
+        "model-id-escaped-byte": _model_with(credential, id=f"m{escaped}"),
         "provider-name": {"providers": {f"p{lone}": _valid_provider(credential)}},
-        "baseUrl": with_provider(baseUrl=_LOOPBACK + lone),
-        "apiKey": with_provider(apiKey=credential + lone),
-        "api": with_provider(api=f"openai{escaped}"),
-        "reasoning": with_model(reasoning=f"off{lone}"),
-        "unread-field": with_provider(note=f"x{lone}"),
-        "unread-key": with_provider(**{f"k{escaped}": 1}),
+        "baseUrl": _provider_with(credential, baseUrl=_LOOPBACK + lone),
+        "apiKey": _provider_with(credential, apiKey=credential + lone),
+        "api": _provider_with(credential, api=f"openai{escaped}"),
+        "reasoning": _model_with(credential, reasoning=f"off{lone}"),
+        "unread-field": _provider_with(credential, note=f"x{lone}"),
+        "unread-key": _provider_with(credential, **{f"k{escaped}": 1}),
     }.items():
-        yield f"surrogate:{name}", dump(doc), True
+        yield f"surrogate:{name}", _dump(doc), True
     yield "surrogate:utf8-encoded", b'{"providers": {"p": {"models": [{"id": "m\xed\xa0\x80"}]}}}', True
+
+
+def _number_documents(credential: str) -> Iterator[tuple[str, bytes, bool]]:
+    cred = credential.encode()
     for name, literal in {
         "5000-digit-int": b"9" * 5000,
         "neg-5000-digit-int": b"-" + b"9" * 5000,
@@ -107,42 +116,46 @@ def _documents(credential: str) -> Iterator[tuple[str, bytes, bool]]:  # noqa: C
             ),
             True,
         )
+
+
+def _nesting_documents(credential: str) -> Iterator[tuple[str, bytes, bool]]:
     yield "nesting:200k-list", b"[" * 200_000, True
     yield "nesting:100k-object", b'{"a":' * 100_000, True
     deep: dict = {"apiKey": credential}
     for _ in range(local_llm.MAX_JSON_DEPTH + 1):
         deep = {"d": deep}
-    provider = _valid_provider(credential)
-    provider["extra"] = deep
-    yield "nesting:past-bound", dump({"providers": {"p": provider}}), True
+    yield "nesting:past-bound", _dump(_provider_with(credential, extra=deep)), True
+
+
+def _container_type_documents(credential: str, index: int, value) -> Iterator[tuple[str, bytes, bool]]:
+    yield f"type:top:{index}", _dump(value), not isinstance(value, dict)
+    if value is not None and not isinstance(value, dict):
+        yield f"type:providers:{index}", _dump({"providers": value}), True
+    if not isinstance(value, dict):
+        yield f"type:provider:{index}", _dump({"providers": {"p": value}}), True
+    for key in ("baseUrl", "apiKey", "api"):
+        if not isinstance(value, str):
+            yield f"type:provider.{key}:{index}", _dump(_provider_with(credential, **{key: value})), True
+    if value is not None and not isinstance(value, list):
+        yield f"type:models:{index}", _dump(_provider_with(credential, models=value)), True
+    if not isinstance(value, dict):
+        yield f"type:model:{index}", _dump(_provider_with(credential, models=[value])), True
+
+
+def _model_field_type_documents(credential: str, index: int, value) -> Iterator[tuple[str, bytes, bool]]:
+    for key in ("id", "contextWindow", "maxTokens", "reasoning"):
+        accepted = (key == "reasoning" and isinstance(value, bool | str)) or (key == "id" and value == credential)
+        if not accepted:
+            yield f"type:model.{key}:{index}", _dump(_model_with(credential, **{key: value})), True
+
+
+def _wrong_type_documents(credential: str) -> Iterator[tuple[str, bytes, bool]]:
     for index, value in enumerate(_wrong_values(credential)):
-        yield f"type:top:{index}", dump(value), not isinstance(value, dict)
-        if value is not None and not isinstance(value, dict):
-            yield f"type:providers:{index}", dump({"providers": value}), True
-        if not isinstance(value, dict):
-            yield f"type:provider:{index}", dump({"providers": {"p": value}}), True
-        for key in ("baseUrl", "apiKey", "api"):
-            if not isinstance(value, str):
-                provider = _valid_provider(credential)
-                provider[key] = value
-                yield f"type:provider.{key}:{index}", dump({"providers": {"p": provider}}), True
-        if value is not None and not isinstance(value, list):
-            provider = _valid_provider(credential)
-            provider["models"] = value
-            yield f"type:models:{index}", dump({"providers": {"p": provider}}), True
-        if not isinstance(value, dict):
-            provider = _valid_provider(credential)
-            provider["models"] = [value]
-            yield f"type:model:{index}", dump({"providers": {"p": provider}}), True
-        for key in ("id", "contextWindow", "maxTokens", "reasoning"):
-            accepted = (key == "reasoning" and isinstance(value, bool | str)) or (key == "id" and value == credential)
-            if accepted:
-                continue
-            model = _valid_model(credential)
-            model[key] = value
-            provider = _valid_provider(credential)
-            provider["models"] = [model]
-            yield f"type:model.{key}:{index}", dump({"providers": {"p": provider}}), True
+        yield from _container_type_documents(credential, index, value)
+        yield from _model_field_type_documents(credential, index, value)
+
+
+def _missing_field_documents(credential: str) -> Iterator[tuple[str, bytes, bool]]:
     # why: missing fields may be accepted (synthesised fallback or env window) or rejected, but never crash
     for name, doc in {
         "no-providers": {"apiKey": credential},
@@ -153,7 +166,16 @@ def _documents(credential: str) -> Iterator[tuple[str, bytes, bool]]:  # noqa: C
         "model-no-window": {"providers": {"p": {"baseUrl": _LOOPBACK, "apiKey": credential, "models": [{"id": "m"}]}}},
         "remote-only": {"providers": {"cloud": {"baseUrl": "https://api.example.invalid/v1", "apiKey": credential}}},
     }.items():
-        yield f"missing:{name}", dump(doc), name == "model-no-id"
+        yield f"missing:{name}", _dump(doc), name == "model-no-id"
+
+
+def _documents(credential: str) -> Iterator[tuple[str, bytes, bool]]:
+    yield from _encoding_documents(credential)
+    yield from _surrogate_documents(credential)
+    yield from _number_documents(credential)
+    yield from _nesting_documents(credential)
+    yield from _wrong_type_documents(credential)
+    yield from _missing_field_documents(credential)
 
 
 _NUMERIC_VARS = (

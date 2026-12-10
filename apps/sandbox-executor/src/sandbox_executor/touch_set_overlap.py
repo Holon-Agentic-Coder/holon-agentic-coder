@@ -21,10 +21,6 @@ def expand_entry(entry: TouchSetEntry, base_files: frozenset[str]) -> frozenset[
     return frozenset(path for path in expanded if not is_generated_path(path))
 
 
-def expand_touch_set(touch_set: TouchSet, base_files: frozenset[str]) -> frozenset[str]:
-    return frozenset().union(*(expand_entry(entry, base_files) for entry in touch_set.entries))
-
-
 class WholeTreeRatchetMatcher(Protocol):
     def declared_overlap(self, own: TouchSet, other: TouchSet, base_files: frozenset[str]) -> list[str]: ...
 
@@ -39,7 +35,11 @@ def declared_overlap(
     base_files: frozenset[str],
     ratchets: WholeTreeRatchetMatcher | None = None,
 ) -> list[str]:
-    direct = expand_touch_set(own, base_files) & expand_touch_set(other, base_files)
+    own_paths, other_paths = (
+        frozenset().union(*(expand_entry(entry, base_files) for entry in touch_set.entries))
+        for touch_set in (own, other)
+    )
+    direct = own_paths & other_paths
     extra = ratchets.declared_overlap(own, other, base_files) if ratchets is not None else []
     return sorted(direct.union(extra))
 
@@ -75,9 +75,6 @@ class TouchSetOnBase:
     touch_set: TouchSet
     base_files: frozenset[str]
     ratchets: WholeTreeRatchetMatcher | None = None
-
-    def overlap(self, other: TouchSet) -> list[str]:
-        return declared_overlap(self.touch_set, other, self.base_files, self.ratchets)
 
 
 def broad_entries(touch_set: TouchSet) -> list[str]:

@@ -166,6 +166,17 @@ def review_summary_lines(loop_res: dict[str, Any]) -> list[str]:
     return lines
 
 
+def _ci_at_verdict_line(loop_res: Mapping[str, Any]) -> str:
+    ci_checks = loop_res.get("ci_checks") or {}
+    if ci_checks.get("measured") is False:
+        return f"  CI at verdict  : not measured ({ci_checks.get('reason') or 'no reason recorded'})"
+    return (
+        f"  CI at verdict  : {ci_checks.get('total', 0)} total, {ci_checks.get('passed', 0)} passed, "
+        f"{ci_checks.get('failed', 0)} failed, {ci_checks.get('pending', 0)} pending "
+        f"({ci_checks.get('source', 'unknown')})"
+    )
+
+
 def _loop_status(
     consensus_reached: bool,
     verdict: ConsensusVerdict | None,

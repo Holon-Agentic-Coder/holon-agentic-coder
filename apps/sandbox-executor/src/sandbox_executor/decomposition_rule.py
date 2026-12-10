@@ -96,17 +96,13 @@ class DecompositionDecision:
         return cls(decision, sub_intents, _as_float(row.get("entropy"), 0.0), resolve_entropy_budget(row, None))
 
 
-def _normalise_placeholder_item(text: str) -> str:
+def is_placeholder_item(text: str) -> bool:
     normalised = re.sub(r"\s+", " ", text).strip()
     previous = None
     while normalised != previous:
         previous = normalised
         normalised = normalised.strip(_PLACEHOLDER_WRAPPERS + " ").rstrip(_TRAILING_PLACEHOLDER_PUNCTUATION)
-    return normalised.lower()
-
-
-def is_placeholder_item(text: str) -> bool:
-    return bool(_PLACEHOLDER_RE.match(_normalise_placeholder_item(text)))
+    return bool(_PLACEHOLDER_RE.match(normalised.lower()))
 
 
 def _is_within_top_level_indent(indent: int) -> bool:
@@ -243,20 +239,16 @@ def _next_unique_child_slug(text: str, seen_slug_counts: dict[str, int]) -> str:
     return truncate_derived_slug(base, MAX_SLUG_LENGTH - len(suffix)) + suffix
 
 
-def _sub_intent_dicts(items: list[tuple[str, list[str]]]) -> list[dict[str, Any]]:
+def parse_sub_intent_list(plan_content: str) -> list[dict[str, Any]]:
     sub_intents: list[dict[str, Any]] = []
     seen_slug_counts: dict[str, int] = {}
-    for text, details in items:
+    for text, details in _SubIntentScan(plan_content.splitlines()).scan():
         if is_placeholder_item(text) or not any(char.isalnum() for char in text):
             continue
         slug = _next_unique_child_slug(text, seen_slug_counts)
         description = "\n".join([text, *details])
         sub_intents.append({"slug": slug, "description": description, "goal": text})
     return sub_intents
-
-
-def parse_sub_intent_list(plan_content: str) -> list[dict[str, Any]]:
-    return _sub_intent_dicts(_SubIntentScan(plan_content.splitlines()).scan())
 
 
 def should_decompose(

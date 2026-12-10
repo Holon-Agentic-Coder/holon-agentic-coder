@@ -63,10 +63,6 @@ def _resumable_partial_branch(repo_dir: str, branches: set[str]) -> str | None:
     return newest[0] if newest else None
 
 
-def _utc_now() -> str:
-    return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
-
-
 @dataclass(slots=True)
 class ExecuteState:
     start_time: str
@@ -94,7 +90,7 @@ class ExecuteStage:
     def __init__(self, context: FlowContext, resume_partial: bool = False) -> None:
         self.context = context
         self.resume_partial = resume_partial
-        self.state = ExecuteState(start_time=_utc_now())
+        self.state = ExecuteState(start_time=datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"))
 
     def steps(self) -> tuple[Callable[[], StageResult | None], ...]:
         return (
@@ -124,7 +120,8 @@ class ExecuteStage:
             result.payload[STEP_DOWNS_KEY] = step_downs
         if result.status == StageStatus.FAILED:
             runner = ExhaustedRunner(context.agent, context.model)
-            park_execution(result.payload, self.state.summary_row, runner, _utc_now(), context.log)
+            parked_at = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+            park_execution(result.payload, self.state.summary_row, runner, parked_at, context.log)
         return result
 
     def _run_steps(self) -> StageResult:
@@ -175,7 +172,7 @@ class ExecuteStage:
             stage=FlowStage.EXECUTE,
             status=StageStatus.SUCCESS,
             start_time=start_time,
-            end_time=_utc_now(),
+            end_time=datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
             payload={
                 "execution_id": exec_id,
                 "execution_branch": exec_branch,
@@ -405,7 +402,7 @@ class ExecuteStage:
             and (end_err := at_stage_boundary(context, FlowStage.EXECUTE, SyncBoundary.STAGE_END)) is not None
         ):
             return end_err
-        end_time = _utc_now()
+        end_time = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
         context.log(f"Stage 3 completed: Execution branch '{state.exec_branch}' changes {len(state.changed)} path(s).")
         result = StageResult(
             stage=FlowStage.EXECUTE,

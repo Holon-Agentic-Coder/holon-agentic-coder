@@ -14,9 +14,9 @@ from sandbox_executor.flow.stages.plan_scope_guard import (
     _is_provenance_path,
     _missing_touch_set_failure_message,
     _missing_touch_set_reason,
-    _normalised_scope_paths,
     _out_of_scope_touch_set_paths,
     _plan_scope_failure_message,
+    _scope_drift,
 )
 from sandbox_executor.intent_assumption_rules import default_assumptions_fields
 from sandbox_executor.touch_set import parse_touch_set_section
@@ -340,10 +340,13 @@ def test_run_plan_stage_passes_with_explicit_none_touch_set(flow_repos, tmp_path
     assert ctx.plan_branch is not None
 
 
-def test_normalised_scope_paths_canonicalises_order_prefixes_and_new_markers():
-    first = _normalised_scope_paths(["./src/app.py", "new: src/helper.py", "tests/test_app.py (new)"])
-    second = _normalised_scope_paths(["tests/test_app.py", "src/app.py", "src/helper.py"])
-    assert first == second == frozenset({"src/app.py", "src/helper.py", "tests/test_app.py"})
+def test_scope_drift_canonicalises_order_prefixes_and_new_markers():
+    first_raw = ["./src/app.py", "new: src/helper.py", "tests/test_app.py (new)"]
+    second_raw = ["tests/test_app.py", "src/app.py", "src/helper.py"]
+    canonical = frozenset({"src/app.py", "src/helper.py", "tests/test_app.py"})
+    assert _scope_drift(first_raw, second_raw) is None
+    assert _scope_drift(first_raw, []) == (canonical, frozenset())
+    assert _scope_drift(second_raw, []) == (canonical, frozenset())
 
 
 def test_intent_scope_mismatch_allows_equivalent_scope_with_scope_expansions(flow_repos, tmp_path):

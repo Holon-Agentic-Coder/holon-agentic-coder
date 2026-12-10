@@ -7,9 +7,7 @@ from sandbox_executor.env_resolve import env_value
 from sandbox_executor.runners.spec import (
     ModelCapability,
     RunnerSpec,
-    any_path_exists,
     generic_missing_message,
-    has_api_key,
 )
 
 CONTAINER_HOME = "/home/holon"
@@ -46,7 +44,7 @@ def _check_credentials(spec: RunnerSpec) -> str | None:
     )
     if local_llm_configured:
         return None
-    if any_path_exists(_models_json_paths()) or has_api_key(spec):
+    if any(os.path.exists(p) or os.path.exists(os.path.expanduser(p)) for p in _models_json_paths()):
         return None
     return generic_missing_message(spec.agent_id)
 

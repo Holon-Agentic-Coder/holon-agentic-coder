@@ -99,14 +99,10 @@ def ledger_violations(lines: list[str]) -> list[str]:
     return violations
 
 
-def _read_lines(path: Path) -> list[str]:
-    return path.read_text(encoding="utf-8").splitlines()
-
-
 def _check(paths: list[Path]) -> int:
     failed = False
     for path in paths:
-        for violation in ledger_violations(_read_lines(path)):
+        for violation in ledger_violations(path.read_text(encoding="utf-8").splitlines()):
             print(f"{path}: {violation}", file=sys.stderr)
             failed = True
     return 1 if failed else 0
@@ -114,7 +110,7 @@ def _check(paths: list[Path]) -> int:
 
 def _normalise_file(path: Path) -> None:
     # why: a one-time append-only exception (I-1795694671-ledgers-sorted-chronologically); --check is the guard
-    lines = [line for line in _read_lines(path) if line.strip()]
+    lines = [line for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
     respelled = [_respell(line) for line in lines]
     normalised = normalise_lines(lines)
     moved = sum(1 for before, after in zip(respelled, normalised, strict=True) if before != after)

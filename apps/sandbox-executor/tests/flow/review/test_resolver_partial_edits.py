@@ -1,0 +1,267 @@
+from __future__ import annotations
+
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+from sandbox_executor.flow import FlowContext
+from sandbox_executor.flow.review import carried_findings, loop_resolver_step, resolver_partial_edits
+from sandbox_executor.flow.review.carried_findings import CarriedPass
+from sandbox_executor.flow.review.loop_state import _ReviewLoopState
+from sandbox_executor.flow.review.resolver import ResolverOutcome
+from sandbox_executor.review_target import ReviewTarget
+
+from tests.flow.helpers import _git
+from tests.flow.review.test_loop_state import _finding_row
+from tests.review_flow_repo import LEDGER, append_row, flow_worktree_copy
+from tests.review_loop_stubs import EXEC_TARGET
+
+FAILURE = "resolver container exited 125: unexpected EOF"
+BINARY = "assets/blob.bin"
+DELETED = "docs/gone.md"
+PENDING_ROW = "holon-knowledge/ledger/pending/executions/E-review.jsonl"
+RESOLVER_PATHS = (
+    "src/app.py",
+    DELETED,
+    BINARY,
+    "src/staged_new.py",
+    "src/with space.txt",
+    "pkg/nested/deep/new.txt",
+)
+
+
+@pytest.fixture
+def work(tmp_path, tmp_path_factory) -> Path:
+    _, work = flow_worktree_copy(tmp_path_factory, tmp_path)
+    (work / "assets").mkdir()
+    (work / BINARY).write_bytes(b"\x00\x01binary\xff\n")
+    (work / "docs").mkdir()
+    (work / DELETED).write_text("to be deleted\n", encoding="utf-8")
+    _git(work, "add", "-A")
+    _git(work, "commit", "-q", "-m", "seed")
+    return work
+
+
+def _edit_like_a_resolver(work: Path) -> None:
+    (work / "src" / "app.py").write_text("x = 2\n", encoding="utf-8")
+    _git(work, "add", "src/app.py")
+    (work / "src" / "app.py").write_text("x = 3\n", encoding="utf-8")
+    (work / DELETED).unlink()
+    (work / BINARY).write_bytes(b"\x80\x00changed\xfe\xff")
+    (work / "src" / "staged_new.py").write_text("y = 1\n", encoding="utf-8")
+    _git(work, "add", "src/staged_new.py")
+    (work / "src" / "with space.txt").write_text("spaced\n", encoding="utf-8")
+    (work / "pkg" / "nested" / "deep").mkdir(parents=True)
+    (work / "pkg" / "nested" / "deep" / "new.txt").write_text("new\n", encoding="utf-8")
+
+
+def _snapshot(work: Path, paths: tuple[str, ...] = RESOLVER_PATHS) -> dict[str, bytes | None]:
+    return {path: (work / path).read_bytes() if (work / path).exists() else None for path in paths}
+
+
+def _partial_dir(work: Path) -> Path:
+    return Path(_git(work, "rev-parse", "--absolute-git-dir")) / "holon-resolver-partial"
+
+
+def _patches(work: Path) -> list[Path]:
+    partial = _partial_dir(work)
+    return sorted(partial.glob("*.patch")) if partial.is_dir() else []
+
+
+def _preserve(work: Path, outcome: ResolverOutcome) -> tuple[ResolverOutcome, FlowContext]:
+    context = FlowContext(repo_dir=str(work), execution_branch=EXEC_TARGET)
+    return resolver_partial_edits._preserve_partial_resolver_edits(context, 3, outcome), context
+
+
+def _failed() -> ResolverOutcome:
+    return ResolverOutcome(head_sha="", pushed=False, error=FAILURE)
+
+
+def _status(work: Path) -> str:
+    return _git(work, "status", "--porcelain", "--untracked-files=all")
+
+
+def test_partial_edits_are_saved_as_one_patch_and_restored_to_head(work):
+    _edit_like_a_resolver(work)
+    edited = _snapshot(work)
+
+    outcome, context = _preserve(work, _failed())
+
+    [patch] = _patches(work)
+    assert patch.name.startswith("iter-3-")
+    assert patch.parent == _partial_dir(work)
+    assert _status(work) == ""
+    assert not (work / "pkg").exists()
+    assert outcome.error == (
+        f"partial resolver edits to {len(RESOLVER_PATHS)} file(s) saved at {patch} (git apply restores them); {FAILURE}"
+    )
+    saved_lines = [line for line in context.logs if "Saved partial resolver edits" in line]
+    assert len(saved_lines) == 1
+    assert saved_lines[0].endswith(f"to {len(RESOLVER_PATHS)} file(s) at {patch}; restored them to HEAD.")
+    _git(work, "apply", str(patch))
+    assert _snapshot(work) == edited
+
+
+def test_a_linked_worktree_keeps_the_patch_in_its_own_git_dir(work, tmp_path):
+    linked = tmp_path / "linked"
+    _git(work, "worktree", "add", "-q", "-b", "linked", str(linked))
+    (linked / "src" / "app.py").write_text("x = 9\n", encoding="utf-8")
+
+    outcome, _ = _preserve(linked, _failed())
+
+    [patch] = _patches(linked)
+    assert patch.parent.parent == work / ".git" / "worktrees" / "linked"
+    assert outcome.error is not None and str(patch) in outcome.error
+    assert _status(linked) == ""
+
+
+def test_the_real_index_is_untouched_while_the_patch_is_built(work, monkeypatch):
+    _edit_like_a_resolver(work)
+    index = Path(_git(work, "rev-parse", "--absolute-git-dir")) / "index"
+    index_before, staged_before = index.read_bytes(), _git(work, "diff", "--cached", "--name-only")
+    restored: list[Any] = []
+    monkeypatch.setattr(resolver_partial_edits, "_restore_paths_to_head", lambda *args: restored.append(args))
+
+    _preserve(work, _failed())
+
+    assert len(restored) == 1
+    assert index.read_bytes() == index_before
+    assert _git(work, "diff", "--cached", "--name-only") == staged_before
+    assert sorted(p.name for p in _partial_dir(work).iterdir() if not p.name.endswith(".patch")) == []
+
+
+def _write_ledger_rows(work: Path) -> dict[str, bytes | None]:
+    append_row(work, {"execution_id": "E-review"})
+    append_row(work, {"execution_id": "E-review"}, PENDING_ROW)
+    return _snapshot(work, (LEDGER, PENDING_ROW))
+
+
+def test_ledger_rows_alone_leave_the_outcome_and_the_worktree_as_they_were(work):
+    rows = _write_ledger_rows(work)
+    original = _failed()
+
+    outcome, _ = _preserve(work, original)
+
+    assert outcome is original
+    assert _snapshot(work, (LEDGER, PENDING_ROW)) == rows
+    assert _patches(work) == []
+
+
+def test_ledger_rows_stay_while_resolver_edits_are_saved(work):
+    rows = _write_ledger_rows(work)
+    _edit_like_a_resolver(work)
+
+    _preserve(work, _failed())
+
+    [patch] = _patches(work)
+    assert "holon-knowledge/ledger" not in patch.read_text(encoding="utf-8", errors="replace")
+    assert _snapshot(work, (LEDGER, PENDING_ROW)) == rows
+    assert sorted(_git(work, "ls-files", "--modified", "--others", "--exclude-standard").splitlines()) == [
+        LEDGER,
+        PENDING_ROW,
+    ]
+
+
+def test_a_successful_pass_and_a_clean_failed_pass_change_nothing(work):
+    succeeded = ResolverOutcome(head_sha="", pushed=True)
+    (work / "src" / "app.py").write_text("x = 5\n", encoding="utf-8")
+    assert _preserve(work, succeeded)[0] is succeeded
+    assert (work / "src" / "app.py").read_text(encoding="utf-8") == "x = 5\n"
+    _git(work, "checkout", "-q", "--", "src/app.py")
+
+    failed = _failed()
+    assert _preserve(work, failed)[0] is failed
+    assert _patches(work) == []
+
+
+def test_an_unwritable_patch_directory_leaves_the_worktree_as_it_was(work):
+    _edit_like_a_resolver(work)
+    edited, status = _snapshot(work), _status(work)
+    _partial_dir(work).write_text("not a directory\n", encoding="utf-8")
+    original = _failed()
+
+    outcome, context = _preserve(work, original)
+
+    assert outcome is original
+    assert _snapshot(work) == edited and _status(work) == status
+    assert any("Could not save partial resolver edits" in line for line in context.logs)
+
+
+def _fake_resolver_pass(work: Path, head: str) -> Any:
+    def _pass(*_args: Any) -> ResolverOutcome:
+        _edit_like_a_resolver(work)
+        return ResolverOutcome(head_sha=head, pushed=False, error=FAILURE)
+
+    return _pass
+
+
+def _drive_resolver_step(work: Path, monkeypatch: pytest.MonkeyPatch, dry_run: bool) -> tuple[Any, Any]:
+    head = _git(work, "rev-parse", "HEAD")
+    context = FlowContext(repo_dir=str(work), execution_branch=EXEC_TARGET)
+    monkeypatch.setattr(loop_resolver_step, "_collect_resolver_findings", lambda *_args: [_finding_row()])
+    monkeypatch.setattr(loop_resolver_step, "_invoke_resolver_pass", _fake_resolver_pass(work, head))
+    monkeypatch.setattr(loop_resolver_step, "_record_rejected_attempt", lambda *_args: None)
+    rt: Any = SimpleNamespace(
+        resolver_enabled=True,
+        effective_dry_run=dry_run,
+        repo_dir=str(work),
+        context=context,
+        run_resolver_fn=None,
+        ci_seams=None,
+        exec_file="",
+        review_target=EXEC_TARGET,
+    )
+    state = _ReviewLoopState.create(1, 5, False)
+    state.resolved_target = ReviewTarget(raw=EXEC_TARGET, head_branch=EXEC_TARGET, head_sha=head)
+    adjudication: Any = None
+    assert loop_resolver_step._run_resolver_step(rt, state, adjudication, False, lambda *_args: "k") is False
+    return state, context
+
+
+def test_a_failed_loop_resolver_pass_names_the_patch_in_the_halt(work, monkeypatch):
+    state, context = _drive_resolver_step(work, monkeypatch, dry_run=False)
+
+    [patch] = _patches(work)
+    assert state.resolver_error.startswith(f"partial resolver edits to {len(RESOLVER_PATHS)} file(s) saved at {patch}")
+    assert any("resolver failed: partial resolver edits" in line and str(patch) in line for line in context.logs)
+    assert _status(work) == ""
+
+
+def _carried_pass(work: Path, monkeypatch: pytest.MonkeyPatch, dry_run: bool) -> CarriedPass:
+    head = _git(work, "rev-parse", "HEAD")
+    monkeypatch.setattr(carried_findings, "_invoke_resolver_pass", _fake_resolver_pass(work, head))
+    context = FlowContext(repo_dir=str(work), execution_branch=EXEC_TARGET, dry_run=dry_run)
+    target = ReviewTarget(raw=EXEC_TARGET, head_branch=EXEC_TARGET, head_sha=head)
+    recorder: Any = SimpleNamespace()
+    return CarriedPass(context=context, target=target, iteration=2, run_resolver_fn=None, recorder=recorder)
+
+
+def test_a_failed_carried_resolver_pass_saves_the_patch(work, monkeypatch):
+    run = _carried_pass(work, monkeypatch, dry_run=False)
+
+    outcome, remaining, pending = carried_findings.resolve_carried_first([_finding_row()], {}, run)
+
+    [patch] = _patches(work)
+    assert patch.name.startswith("iter-2-")
+    assert outcome.error is not None and outcome.error.endswith(FAILURE) and str(patch) in outcome.error
+    assert [row.id for row in remaining] == ["FIND-001"] and pending == ()
+    assert _status(work) == ""
+
+
+def test_a_dry_run_loop_pass_keeps_the_edits_in_place(work, monkeypatch):
+    state, _ = _drive_resolver_step(work, monkeypatch, dry_run=True)
+
+    assert state.resolver_error == FAILURE
+    assert (work / BINARY).read_bytes() == b"\x80\x00changed\xfe\xff"
+    assert _patches(work) == []
+
+
+def test_a_dry_run_carried_pass_keeps_the_edits_in_place(work, monkeypatch):
+    run = _carried_pass(work, monkeypatch, dry_run=True)
+
+    outcome, _, _ = carried_findings.resolve_carried_first([_finding_row()], {}, run)
+
+    assert outcome.error == FAILURE
+    assert (work / BINARY).read_bytes() == b"\x80\x00changed\xfe\xff"
+    assert _patches(work) == []

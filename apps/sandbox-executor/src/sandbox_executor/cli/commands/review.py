@@ -5,7 +5,7 @@ import os
 import sys
 from typing import Any
 
-from sandbox_executor import cli, git_flow
+from sandbox_executor import cli, git_flow_worktrees
 from sandbox_executor.cli.commands._worktree_guard import DEFAULT_BRANCH_GUARD_HELP, default_branch_worktree_allowed
 from sandbox_executor.cli.commands.review_fetch import fetch_review_branches
 from sandbox_executor.cli.options import (
@@ -150,9 +150,9 @@ def _container_review_worktree(args: argparse.Namespace) -> str:
         resolved = resolve_review_target(worktree, target)
         target, base_branch = resolved.head_branch, resolved.base_branch
         fetch_review_branches(worktree, target, base_branch)
-        return git_flow.resolve_review_worktree(worktree, target, resolved.pr_number)
+        return git_flow_worktrees.resolve_review_worktree(worktree, target, resolved.pr_number)
     fetch_review_branches(worktree, target, base_branch)
-    return git_flow.resolve_review_worktree(worktree, target)
+    return git_flow_worktrees.resolve_review_worktree(worktree, target)
 
 
 def _run_container_review(args: argparse.Namespace, effective_token_reduce: bool) -> None:

@@ -3,6 +3,7 @@ from __future__ import annotations
 import re
 from dataclasses import asdict, dataclass
 from datetime import UTC, date, datetime
+from pathlib import Path
 
 from scripts.ci_durations_api import ApiClient, list_jobs, list_runs
 from scripts.ci_timing_gate import BASELINE_BRANCH, FETCH_ERRORS
@@ -44,6 +45,14 @@ class JobDuration:
     @property
     def job_key(self) -> str:
         return job_key(self.job)
+
+    @property
+    def series_key(self) -> tuple[str, str, str]:
+        return (self.workflow, self.job_key, self.runner_os)
+
+    @property
+    def ceiling_key(self) -> tuple[str, str]:
+        return (Path(self.workflow_path).name, self.job_key)
 
     def to_json(self) -> dict[str, object]:
         return {**asdict(self), "is_rerun": self.is_rerun, "job_key": self.job_key}

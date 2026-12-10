@@ -5,6 +5,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from sandbox_executor.markdown_table import markdown_row
 from sandbox_executor.redaction import redact_agent_secrets
 from sandbox_executor.resolver_evidence import OPEN, UNSPECIFIED_REASON, default_disposition, settle_rejection
 
@@ -97,10 +98,6 @@ def _inline_evidence(raw: Any, limit: int) -> str:
         return suffix
     truncated_prose = prose[: prose_budget - 3].rstrip() + "..."
     return f"{truncated_prose}{sep}{suffix}"
-
-
-def _cell(text: str) -> str:
-    return text.replace("|", "\\|")
 
 
 def _positive_line_number(raw_line: Any) -> int | None:
@@ -281,7 +278,5 @@ def render_dispositions_section(dispositions: Sequence[FindingDisposition]) -> l
         location = item.path if item.line is None else f"{item.path}:{item.line}"
         unapplied = item.rejection_reason or item.evidence or ""
         detail = item.commit_sha or "committed" if item.disposition == "applied" else unapplied
-        lines.append(
-            f"| {_cell(item.id)} | {item.severity} | {_cell(location)} | {item.disposition} | {_cell(detail)} |"
-        )
+        lines.append(markdown_row((item.id, item.severity, location, item.disposition, detail)))
     return lines

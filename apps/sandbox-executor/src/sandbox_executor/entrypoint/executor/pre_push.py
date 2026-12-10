@@ -13,6 +13,7 @@ from sandbox_executor.entrypoint.sync_conflict import (
     record_sync_failure,
     superseding_failure_row,
 )
+from sandbox_executor.env_resolve import env_value
 from sandbox_executor.git import GitRepository
 from sandbox_executor.ledger import LedgerRewriteError, atomic_ledger_append
 from sandbox_executor.ledger.fragments import ledger_commit_paths
@@ -215,7 +216,7 @@ class PrePushPublisher:
 
     def target_base(self) -> str:
         intent_data = self._run.intent_data
-        return os.getenv("HOLON_TARGET_BRANCH") or (intent_data.get("target_branch") if intent_data else None) or "main"
+        return env_value("HOLON_TARGET_BRANCH") or (intent_data.get("target_branch") if intent_data else None) or "main"
 
     def self_explaining_gate(self) -> bool:
         run = self._run

@@ -3,7 +3,7 @@ from __future__ import annotations
 import os
 import re
 
-from sandbox_executor import git_flow
+from sandbox_executor import git_flow, git_flow_worktrees
 from sandbox_executor.flow.host_remote import HostRemoteError, fetch_base, push_branch
 from sandbox_executor.git import run_git
 
@@ -21,7 +21,7 @@ def prepare_worktree(base_branch: str, target_worktree: str | None, slug: str) -
     if git_flow.is_default_branch_worktree(
         shared_ref_worktree, git_flow.repository_default_branch(shared_ref_worktree)
     ):
-        return git_flow.ensure_flow_worktree_off_default(shared_ref_worktree, slug, None)
+        return git_flow_worktrees.ensure_flow_worktree_off_default(shared_ref_worktree, slug, None)
     return shared_ref_worktree
 
 

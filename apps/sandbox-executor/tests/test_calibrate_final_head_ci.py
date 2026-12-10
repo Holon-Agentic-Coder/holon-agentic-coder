@@ -569,28 +569,17 @@ def _rev_parse(work: Path, ref: str) -> str:
     ).stdout.strip()
 
 
-def test_a_red_target_is_not_merged_before_calibration_and_calibration_goes_on(
-    tmp_path: Path, tmp_path_factory: object, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("conclusion", ["failure", "success"])
+def test_a_conflict_free_target_move_is_not_merged_before_calibration_whatever_its_baseline(
+    conclusion: str, tmp_path: Path, tmp_path_factory: object, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     ctx, stopped, head, head_after, gated = _calibrate_sync_under_baseline(
-        tmp_path, tmp_path_factory, "failure", monkeypatch
+        tmp_path, tmp_path_factory, conclusion, monkeypatch
     )
     assert stopped is None and head_after == head and gated == []
     assert _rev_parse(Path(ctx.target_worktree), f"origin/{FLOW_BRANCH}") == head
-    assert ctx.review_state["main_baseline"]["head_sha"] == head
-    assert ctx.review_state["main_baseline"]["failing_paths"] == ["docs/clean.md"]
-    assert any("refused" in line and "main-baseline-failing" in line for line in ctx.logs)
-
-
-def test_a_green_target_is_merged_before_calibration_as_before(
-    tmp_path: Path, tmp_path_factory: object, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    ctx, stopped, head, head_after, gated = _calibrate_sync_under_baseline(
-        tmp_path, tmp_path_factory, "success", monkeypatch
-    )
-    assert stopped is None and head_after != head and gated == [(head_after, True)]
-    assert _rev_parse(Path(ctx.target_worktree), f"origin/{FLOW_BRANCH}") == head_after
     assert "main_baseline" not in ctx.review_state
+    assert len([line for line in ctx.logs if "merge queue" in line and head in line]) == 1
 
 
 def test_an_inherited_red_merged_head_stops_calibration_and_keeps_the_consensus(

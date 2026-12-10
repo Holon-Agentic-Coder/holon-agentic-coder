@@ -11,7 +11,8 @@ from sandbox_executor.agent_defaults import Resolution
 from sandbox_executor.cli.commands._flow_worktree import _extract_flow_slug
 from sandbox_executor.exit_errors import CliRefusal
 from sandbox_executor.flow.checkpoint_discovery import _find_intent_checkpoint
-from sandbox_executor.git_flow import derive_worktree_layout, worktree_toplevel
+from sandbox_executor.git_flow import worktree_toplevel
+from sandbox_executor.git_flow_worktrees import derive_worktree_layout
 from sandbox_executor.intent_refresh import IntentContractError, refresh_intent_text
 
 logger = logging.getLogger(__name__)

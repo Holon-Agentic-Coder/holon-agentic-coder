@@ -29,6 +29,7 @@ from sandbox_executor.entrypoint.test_failure_loop import (
 )
 from sandbox_executor.entrypoint.test_failure_record import LEDGER_RELPATH, STAGE_3, record_test_failure
 from sandbox_executor.entrypoint.test_measurement import TestMeasurement, run_test_task
+from sandbox_executor.env_resolve import env_value
 from sandbox_executor.model_tiers import start_tier, tier_ladder
 
 TEST_SOURCE_STAGE_3 = "stage_3"
@@ -114,7 +115,7 @@ def default_failure_loop(
     ports = LoopPorts(
         run_selection=functools.partial(clock.timed_run, functools.partial(measure_selection, workspace)),
         rerun_ids=functools.partial(run_failing_ids, cwd=workspace),
-        base_rerun=BaseSnapshot(workspace, os.environ.get("HOLON_TARGET_BRANCH") or "main"),
+        base_rerun=BaseSnapshot(workspace, env_value("HOLON_TARGET_BRANCH") or "main"),
         record=functools.partial(
             record_test_failure, os.path.join(workspace, *LEDGER_RELPATH), branch=branch, execution_id=execution_id
         ),

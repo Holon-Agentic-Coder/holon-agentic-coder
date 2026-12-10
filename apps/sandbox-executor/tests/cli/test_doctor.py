@@ -301,3 +301,7 @@ class TestDoctor:
         code, output = self.run_unified_doctor({}, _fetcher(HEALTH_OFF), status=PreflightStatus.EXPIRED_KEY)
         assert code == 1
         assert "budgets turn=" in output
+
+
+def test_the_doctor_command_dispatches_straight_to_the_doctor_report() -> None:
+    assert cli.build_parser().parse_args(["doctor"])._run is cli_doctor.run_doctor

@@ -3,7 +3,8 @@ import re
 import sys
 from typing import TextIO
 
-from sandbox_executor.redaction import redact_agent_secrets, starts_with_url_authority, url_userinfo_end
+from sandbox_executor.redaction import redact_agent_secrets
+from sandbox_executor.url_authority import starts_with_url_authority, url_userinfo_end
 
 _URL_ENV_NAME_RE = re.compile(r"(?:URL|URI|PROXY)$", re.IGNORECASE)
 _URL_DELIMITER_SPLIT_RE = re.compile(r"[/?#]")

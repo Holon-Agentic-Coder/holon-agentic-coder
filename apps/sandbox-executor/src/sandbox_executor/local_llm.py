@@ -14,7 +14,7 @@ from typing import Any, NoReturn, NotRequired, TypedDict
 from urllib.parse import urlsplit, urlunsplit
 
 from sandbox_executor.env_resolve import env_flag, env_value
-from sandbox_executor.redaction import starts_with_url_authority, trusted_url_authority, url_userinfo_end
+from sandbox_executor.url_authority import starts_with_url_authority, trusted_url_authority, url_userinfo_end
 
 logger = logging.getLogger(__name__)
 

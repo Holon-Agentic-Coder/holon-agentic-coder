@@ -259,17 +259,17 @@ from sandbox_executor.redaction import (
 from sandbox_executor.redaction import (
     redact_env_literals as redact_env_literals,
 )
-from sandbox_executor.redaction import (
-    starts_with_url_authority as starts_with_url_authority,
-)
-from sandbox_executor.redaction import (
-    trusted_url_authority as trusted_url_authority,
-)
-from sandbox_executor.redaction import (
-    url_userinfo_end,
-)
 from sandbox_executor.review_ensemble import DEFAULT_ENSEMBLE_SIZE, ENSEMBLE_SIZE_HELP
 from sandbox_executor.scaffold import init_project
+from sandbox_executor.url_authority import (
+    starts_with_url_authority as starts_with_url_authority,
+)
+from sandbox_executor.url_authority import (
+    trusted_url_authority as trusted_url_authority,
+)
+from sandbox_executor.url_authority import (
+    url_userinfo_end,
+)
 
 __all__ = [
     "AGENT_IMAGE_MAPPING",

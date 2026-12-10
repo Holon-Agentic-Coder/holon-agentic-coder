@@ -53,7 +53,7 @@ from tests.url_redaction_matrix import doctor_args, probe_stand_in
     ],
 )
 def test_unambiguous_host_is_still_shown(form, expected):
-    from sandbox_executor.redaction import trusted_url_authority
+    from sandbox_executor.url_authority import trusted_url_authority
 
     rng = seeded_secrets.generator(f"url-redaction:unambiguous:{form}")
     assert trusted_url_authority(form.format(c=_letters(rng))) == expected, seeded_secrets.seed_note()
@@ -73,7 +73,7 @@ def test_unambiguous_host_is_still_shown(form, expected):
     ],
 )
 def test_ambiguous_or_invalid_host_is_withheld(form):
-    from sandbox_executor.redaction import trusted_url_authority
+    from sandbox_executor.url_authority import trusted_url_authority
 
     rng = seeded_secrets.generator(f"url-redaction:ambiguous:{form}")
     assert trusted_url_authority(form.format(c=_letters(rng), d=_digit_head(rng, 4))) is None, (
@@ -118,7 +118,7 @@ LONGEST_HOST = "a." * 126 + "a"
     ],
 )
 def test_trusted_url_authority_characterisation(value, expected):
-    from sandbox_executor.redaction import trusted_url_authority
+    from sandbox_executor.url_authority import trusted_url_authority
 
     assert trusted_url_authority(value) == expected
 

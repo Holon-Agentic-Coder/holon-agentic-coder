@@ -49,14 +49,10 @@ class MergeResult:
     already_merged: bool = False
 
 
-def _gh_json(repo_dir: str, args: list[str], runner: GhRunner) -> Any:
-    return parse_gh_json(runner(args, repo_dir).stdout)
-
-
 def lookup_default_branch(
     repo_dir: str, runner: GhRunner | None = None, *, github: GitForge | None = None
 ) -> str | None:
-    data = _gh_json(repo_dir, ["repo", "view", "--json", "defaultBranchRef"], gh_runner(runner, github))
+    data = parse_gh_json(gh_runner(runner, github)(["repo", "view", "--json", "defaultBranchRef"], repo_dir).stdout)
     ref = data.get("defaultBranchRef") if isinstance(data, dict) else None
     name = ref.get("name") if isinstance(ref, dict) else None
     return name.strip() if isinstance(name, str) and name.strip() else None
@@ -65,12 +61,12 @@ def lookup_default_branch(
 def view_pr(
     repo_dir: str, pr: str, runner: GhRunner | None = None, *, github: GitForge | None = None
 ) -> dict[str, Any] | None:
-    data = _gh_json(repo_dir, ["pr", "view", str(pr), "--json", PR_VIEW_FIELDS], gh_runner(runner, github))
+    data = parse_gh_json(gh_runner(runner, github)(["pr", "view", str(pr), "--json", PR_VIEW_FIELDS], repo_dir).stdout)
     return data if isinstance(data, dict) else None
 
 
 def _ci_state(repo_dir: str, pr_number: int | str, runner: GhRunner) -> str:
-    checks = _gh_json(repo_dir, ["pr", "checks", str(pr_number), "--json", "bucket,name,state"], runner)
+    checks = parse_gh_json(runner(["pr", "checks", str(pr_number), "--json", "bucket,name,state"], repo_dir).stdout)
     if not isinstance(checks, list) or not checks:
         return "unmeasured"
     buckets = {str(c.get("bucket") or "").lower() for c in checks if isinstance(c, dict)}

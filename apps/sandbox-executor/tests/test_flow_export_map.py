@@ -114,8 +114,7 @@ TABLE_BEFORE_DERIVATION: dict[str, str] = {
     "sandbox_executor.flow.github.merge": "BranchMerge merge_branch_detailed",
     "sandbox_executor.flow.github.merge_method": "choose_merge_flag lookup_merge_flag",
     "sandbox_executor.flow.github.mergeability_policy": (
-        "gh_view_verdict local_error_result merge_tree_verdict mergeability_result missing_ref_result "
-        "not_a_repository_result"
+        "gh_view_verdict merge_tree_verdict mergeability_result missing_ref_result"
     ),
     "sandbox_executor.flow.github.pr": (
         "_resolve_commit_ref check_pr_mergeability create_or_update_pr format_review_git_trailers"
@@ -123,9 +122,8 @@ TABLE_BEFORE_DERIVATION: dict[str, str] = {
     "sandbox_executor.flow.github.pr_head": "pr_head_sha",
     "sandbox_executor.flow.github.pr_metadata": "generate_semantic_pr_metadata",
     "sandbox_executor.flow.github.review_policy": (
-        "CommentAttempt ReviewAttempt comment_failed_output comment_not_attempted_output comment_posted_output "
-        "gh_unavailable_outcome is_self_approval_rejection posting_outcome review_failed_output review_flag "
-        "review_submitted_output"
+        "CommentAttempt ReviewAttempt comment_not_attempted_output gh_unavailable_outcome posting_outcome "
+        "review_failed_output review_flag review_submitted_output"
     ),
     "sandbox_executor.flow.github.review_post": "post_pr_review_consensus",
     "sandbox_executor.flow.github.stage5_test_failure": "check_log_text record_stage5_test_failure",
@@ -147,8 +145,7 @@ TABLE_BEFORE_DERIVATION: dict[str, str] = {
         "remote_branches"
     ),
     "sandbox_executor.flow.intent_questions": (
-        "IntentQuestions QuestionKind answered_by_id answered_by_text has_inline_answer is_marked_open "
-        "validate_intent_questions"
+        "IntentQuestions QuestionKind answered_by_text has_inline_answer is_marked_open validate_intent_questions"
     ),
     "sandbox_executor.flow.ledger_reconcile": (
         "ConflictResolutionError LEDGER_REL_PATHS PrefixSide _CONFLICT_MARKERS _SECTION_AFTER_MARKER "
@@ -204,9 +201,6 @@ TABLE_BEFORE_DERIVATION: dict[str, str] = {
         "discard_forwarded_decision forward_scoped_decision load_forwarded_decision"
     ),
     "sandbox_executor.flow.review.delta_review_git": "DeltaRepo",
-    "sandbox_executor.flow.review.delta_review_limits": (
-        "resolve_scoped_review_context_bytes resolve_scoped_review_max_lines"
-    ),
     "sandbox_executor.flow.review.delta_review_mode": "ReviewMode decision_from_dict",
     "sandbox_executor.flow.review.delta_review_request": "build_delta_request scoped_review_request",
     "sandbox_executor.flow.review.ensemble": (
@@ -260,7 +254,7 @@ TABLE_BEFORE_DERIVATION: dict[str, str] = {
         "FlowRunLockHeld HeldRunLock acquire_flow_run_lock hold_flow_run_lock release_flow_run_lock run_lock_path"
     ),
     "sandbox_executor.flow.run_lock_record": "RunLockHolder",
-    "sandbox_executor.flow.stage5": "Stage5Outcome Stage5Steps run_stage5 standalone_context",
+    "sandbox_executor.flow.stage5": "Stage5Outcome Stage5Steps run_stage5",
     "sandbox_executor.flow.stage5_ledger": "recorded_verdicts",
     "sandbox_executor.flow.stage5_verdict": "resolve_execution_verdict",
     "sandbox_executor.flow.stage_conflict_resolution": "ConflictKind classify_conflicts resolve_classified_conflicts",

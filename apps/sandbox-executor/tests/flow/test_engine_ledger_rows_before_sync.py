@@ -1,0 +1,240 @@
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+from sandbox_executor.flow import (
+    FlowContext,
+    FlowStage,
+    StageResult,
+    StageStatus,
+    at_flow_start,
+    at_stage_boundary,
+    review_restart,
+)
+from sandbox_executor.flow.calibrate_sync import restore_starting_branch
+from sandbox_executor.flow.review_restart import calibrate_with_review_restart
+from sandbox_executor.flow.target_sync_result import SyncBoundary
+from sandbox_executor.ledger.fragments import is_ledger_commit_path
+
+from tests.flow.helpers import _git
+from tests.flow.sync_boundary_repos import APP, BASE, CLEAN_TARGET_MOVE, LEDGER, sync_work
+from tests.ledger_conflict_repos import FLOW_BRANCH
+
+OTHER = "src/other.py"
+FRAGMENT = "holon-knowledge/ledger/pending/executions/E-3-z.jsonl"
+FRAGMENT_BASE_ROW = json.dumps({"execution_id": "E-3-z", "action": "execution"}) + "\n"
+ROUTING_ROW = json.dumps({"execution_id": "E-3-z", "action": "ACT-CIROUTE", "classification": "ci_defect"}) + "\n"
+ENGINE_BASE = {**BASE, OTHER: "z = 0\n", FRAGMENT: FRAGMENT_BASE_ROW}
+LEDGER_COMMIT_SUBJECT = "chore(review): record review ledger rows (before target sync)"
+RUN_EXIT_SUBJECT = "chore(review): record review ledger rows (run exit)"
+DIRTY_TREE_REFUSAL = "the worktree has uncommitted tracked changes; commit them before the target sync"
+CARRIED_OVER = "they are carried over"
+MERGED_RED = "b" * 40
+APPROVED = "a" * 40
+
+
+def _engine_work(tmp_path_factory: pytest.TempPathFactory, tmp_path: Path) -> Path:
+    return sync_work(tmp_path_factory, tmp_path, (CLEAN_TARGET_MOVE,), ENGINE_BASE)
+
+
+def _context(work: Path, **flags: bool) -> FlowContext:
+    return FlowContext(
+        target_worktree=str(work),
+        intent_data={"intent_id": "I-1", "slug": "x", "target_branch": "main", "scope": [APP]},
+        intent_branch="I-1-x/_",
+        plan_branch="I-1-x/P-2-y/_",
+        execution_branch=FLOW_BRANCH,
+        agent="claude-agent",
+        model="claude-opus-5-5",
+        token_reduce=False,
+        **flags,
+    )
+
+
+def _append(work: Path, rel: str, text: str) -> None:
+    path = work / rel
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a", encoding="utf-8") as handle:
+        handle.write(text)
+
+
+def _record_routing_row(work: Path) -> None:
+    _append(work, FRAGMENT, ROUTING_ROW)
+
+
+def _edit_other(work: Path) -> None:
+    (work / OTHER).write_text("z = 1\n", encoding="utf-8")
+
+
+def _head(work: Path, ref: str = "HEAD") -> str:
+    return _git(work, "rev-parse", ref)
+
+
+def _origin_refs(tmp_path: Path) -> str:
+    return _git(tmp_path / "origin.git", "for-each-ref", "--format=%(refname) %(objectname)")
+
+
+def _origin_flow_head(tmp_path: Path) -> str:
+    return _git(tmp_path / "origin.git", "rev-parse", f"refs/heads/{FLOW_BRANCH}")
+
+
+def _status(work: Path) -> list[str]:
+    branch_line_then_entries = _git(work, "status", "--porcelain", "--branch", "--untracked-files=all").splitlines()
+    return branch_line_then_entries[1:]
+
+
+def _commit_paths(work: Path, sha: str) -> list[str]:
+    return _git(work, "diff-tree", "--no-commit-id", "--name-only", "-r", sha).splitlines()
+
+
+def _commits_with_subject(work: Path, since: str, subject: str, tip: str = "HEAD") -> list[str]:
+    log = _git(work, "log", "--format=%H %s", f"{since}..{tip}").splitlines()
+    return [line.split(" ", 1)[0] for line in log if line.split(" ", 1)[1] == subject]
+
+
+def _logged(context: FlowContext, text: str) -> bool:
+    return any(text in line for line in context.logs)
+
+
+def test_ci_defect_restart_stage_start_sync_commits_the_routing_row_and_merges(
+    tmp_path_factory: pytest.TempPathFactory, tmp_path: Path
+) -> None:
+    work = _engine_work(tmp_path_factory, tmp_path)
+    context = _context(work)
+    head_before = _head(work)
+    _record_routing_row(work)
+
+    failure = at_stage_boundary(context, FlowStage.REVIEW, SyncBoundary.STAGE_START)
+
+    assert failure is None
+    (ledger_sha,) = _commits_with_subject(work, head_before, LEDGER_COMMIT_SUBJECT)
+    assert _head(work, f"{ledger_sha}^") == head_before
+    assert _commit_paths(work, ledger_sha) == [FRAGMENT]
+    _git(work, "merge-base", "--is-ancestor", ledger_sha, "HEAD")
+    _git(work, "merge-base", "--is-ancestor", "origin/main", "HEAD")
+    assert _git(work, "show", f"HEAD:{next(iter(CLEAN_TARGET_MOVE.files))}") == "clean"
+    assert _status(work) == []
+    assert _origin_flow_head(tmp_path) == _head(work)
+
+
+def test_resume_with_only_an_uncommitted_engine_ledger_row_passes_the_flow_start_sync(
+    tmp_path_factory: pytest.TempPathFactory, tmp_path: Path
+) -> None:
+    work = _engine_work(tmp_path_factory, tmp_path)
+    context = _context(work)
+    head_before = _head(work)
+    _append(work, LEDGER, json.dumps({"execution_id": "E-halted"}) + "\n")
+
+    failure = at_flow_start(context, FlowStage.REVIEW)
+
+    assert failure is None
+    (ledger_sha,) = _commits_with_subject(work, head_before, LEDGER_COMMIT_SUBJECT)
+    assert _commit_paths(work, ledger_sha) == [LEDGER]
+    _git(work, "merge-base", "--is-ancestor", "origin/main", "HEAD")
+    assert _status(work) == []
+    assert _origin_flow_head(tmp_path) == _head(work)
+
+
+def test_a_non_engine_tracked_edit_still_blocks_and_only_the_ledger_is_committed(
+    tmp_path_factory: pytest.TempPathFactory, tmp_path: Path
+) -> None:
+    work = _engine_work(tmp_path_factory, tmp_path)
+    context = _context(work)
+    head_before, origin_before = _head(work), _origin_refs(tmp_path)
+    _edit_other(work)
+    _record_routing_row(work)
+
+    failure = at_flow_start(context, FlowStage.REVIEW)
+
+    assert failure is not None
+    assert DIRTY_TREE_REFUSAL in (failure.error or "")
+    assert _status(work) == [f" M {OTHER}"]
+    for sha in _git(work, "rev-list", f"{head_before}..HEAD").splitlines():
+        assert all(is_ledger_commit_path(path) for path in _commit_paths(work, sha))
+    assert _origin_refs(tmp_path) == origin_before
+
+
+def test_run_exit_commits_pending_engine_rows_unpushed_and_leaves_a_clean_tree(
+    tmp_path_factory: pytest.TempPathFactory, tmp_path: Path
+) -> None:
+    work = _engine_work(tmp_path_factory, tmp_path)
+    _git(work, "branch", "parked")
+    context = _context(work)
+    context.starting_branch = "parked"
+    flow_before, origin_before = _head(work, FLOW_BRANCH), _origin_refs(tmp_path)
+    _record_routing_row(work)
+
+    restore_starting_branch(context)
+
+    assert _status(work) == []
+    assert _git(work, "symbolic-ref", "--short", "HEAD") == "parked"
+    (exit_sha,) = _commits_with_subject(work, flow_before, RUN_EXIT_SUBJECT, FLOW_BRANCH)
+    assert exit_sha == _head(work, FLOW_BRANCH)
+    assert _commit_paths(work, exit_sha) == [FRAGMENT]
+    assert _origin_refs(tmp_path) == origin_before
+    assert not _logged(context, CARRIED_OVER)
+
+
+def test_run_exit_without_the_ledger_commit_commits_nothing(
+    tmp_path_factory: pytest.TempPathFactory, tmp_path: Path
+) -> None:
+    work = _engine_work(tmp_path_factory, tmp_path)
+    _git(work, "branch", "parked")
+    context = _context(work)
+    context.starting_branch = "parked"
+    flow_before = _head(work, FLOW_BRANCH)
+    _record_routing_row(work)
+
+    restore_starting_branch(context, commit_ledger_rows=False)
+
+    assert _head(work, FLOW_BRANCH) == flow_before
+    assert _status(work) == [f" M {FRAGMENT}"]
+    assert not _logged(context, CARRIED_OVER)
+
+
+def test_run_exit_warning_names_only_non_engine_paths(tmp_path_factory: pytest.TempPathFactory, tmp_path: Path) -> None:
+    work = _engine_work(tmp_path_factory, tmp_path)
+    context = _context(work)
+    context.starting_branch = FLOW_BRANCH
+    _edit_other(work)
+    _record_routing_row(work)
+
+    restore_starting_branch(context)
+
+    assert _status(work) == [f" M {OTHER}"]
+    assert _logged(context, f"after Stage 5 ({OTHER}); {CARRIED_OVER}")
+
+
+def test_a_restarted_stage4_that_failed_at_its_stage_start_sync_is_reported_without_withdrawing(
+    tmp_path_factory: pytest.TempPathFactory, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    work = _engine_work(tmp_path_factory, tmp_path)
+    context = _context(work)
+    _edit_other(work)
+    _record_routing_row(work)
+    sync_failure = at_stage_boundary(context, FlowStage.REVIEW, SyncBoundary.STAGE_START)
+    assert sync_failure is not None
+    withdrawals: list[tuple[object, ...]] = []
+    monkeypatch.setattr(review_restart, "withdraw_after_rejected_restart", lambda *args: withdrawals.append(args))
+    restart = StageResult(
+        stage=FlowStage.CALIBRATE,
+        status=StageStatus.SKIPPED,
+        payload={
+            "review_restart": True,
+            "scoped_restart": True,
+            "merged_head_ci": {"state": "failed", "head_sha": MERGED_RED},
+            "approved_head": APPROVED,
+        },
+    )
+
+    def run_stage(stage: FlowStage) -> StageResult:
+        return sync_failure if stage is FlowStage.REVIEW else restart
+
+    result = calibrate_with_review_restart(context, run_stage, lambda _stage, _result: None)
+
+    assert result is sync_failure
+    assert withdrawals == []
+    assert _logged(context, "Stage 4 failed at its stage_start target sync before any review ran; nothing withdrawn.")
+    assert not _logged(context, "did not approve")

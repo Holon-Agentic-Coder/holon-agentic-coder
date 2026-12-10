@@ -7,10 +7,10 @@ from typing import Any
 import pytest
 from sandbox_executor.flow import FlowContext, FlowStage, StageResult, StageStatus
 from sandbox_executor.flow.checkpoint import save_checkpoint
+from sandbox_executor.flow.checkpoint_discovery import get_default_checkpoint_path
 from sandbox_executor.flow.child_progress import (
     HELD,
     check_child_plan_base_ci,
-    child_checkpoint_path,
     next_child_action,
 )
 from sandbox_executor.flow.github.merge import MergeResult
@@ -75,7 +75,7 @@ def _write_child_checkpoint(tmp_path: Path, intent_branch: str, plan_branch: str
     )
     child_ctx.stage_results[FlowStage.INTENT.value] = StageResult(stage=FlowStage.INTENT, status=StageStatus.SUCCESS)
     child_ctx.stage_results[FlowStage.PLAN.value] = StageResult(stage=FlowStage.PLAN, status=StageStatus.SUCCESS)
-    path = Path(child_checkpoint_path(child_ctx, intent_branch))
+    path = Path(get_default_checkpoint_path(child_ctx.target_worktree, intent_branch.removesuffix("/_")))
     save_checkpoint(child_ctx, str(path))
     return path
 

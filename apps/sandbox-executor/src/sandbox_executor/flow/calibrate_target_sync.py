@@ -7,7 +7,7 @@ from collections.abc import Callable
 from sandbox_executor.flow import target_sync_hooks as _hooks
 from sandbox_executor.flow.base_files import base_branch_name
 from sandbox_executor.flow.calibrate_sync import CalibrationSyncError, prepare_calibrated_branch
-from sandbox_executor.flow.conflict_resolver_role import conflict_code_resolver
+from sandbox_executor.flow.conflict_resolver_role import _ConflictCodeResolver
 from sandbox_executor.flow.context import FlowContext, FlowStage, StageResult
 from sandbox_executor.flow.dispatch import _stage_failure
 from sandbox_executor.flow.git_refs import _resolve_branch_ref, _track_local_branch
@@ -112,7 +112,7 @@ def _run_calibrate_sync(context: FlowContext) -> tuple[SyncResult, str]:
             ledger_path=os.path.join(worktree, _hooks._LEDGER_REL),
             execution_id=_hooks._execution_id_of(branch, FlowStage.CALIBRATE, SyncBoundary.CALIBRATE),
             last_probe=last_probe,
-            code_resolver=conflict_code_resolver(context),
+            code_resolver=_ConflictCodeResolver(context),
         )
         result = _sync_probed_target(context, request)
         if result.status == "merged":

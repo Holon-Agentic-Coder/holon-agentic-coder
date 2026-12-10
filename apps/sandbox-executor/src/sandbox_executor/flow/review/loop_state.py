@@ -173,10 +173,10 @@ def _collect_iteration_findings(state: _ReviewLoopState, ci_finding: bool) -> _I
     )
     finding_ids = [fid for fid, present in infra_flags if present]
     infra_ids = list(finding_ids)
-    severity = records._worst_severity(
-        "critical" if state.is_dirty else "clean",
-        "important" if (state.missing_ref or ci_finding) else "clean",
-        *(f.severity for r in state.reviewers for f in r.findings),
+    severity = max(
+        ["critical" if state.is_dirty else "clean", "important" if (state.missing_ref or ci_finding) else "clean"]
+        + [f.severity for r in state.reviewers for f in r.findings],
+        key=lambda value: records._SEVERITY_RANK.get(value, 0),
     )
     for result in state.reviewers:
         finding_ids.extend(records._reviewer_finding_ids(result, state.iteration))

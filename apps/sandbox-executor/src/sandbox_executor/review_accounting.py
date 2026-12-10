@@ -62,7 +62,8 @@ def render_accounting_lines(accounting: Mapping[str, Any] | None) -> list[str]:
 def _accounting_state(context: Any) -> dict[str, Any]:
     state = context.review_state.get("accounting")
     if not isinstance(state, dict):
-        state = context.review_state["accounting"] = {}
+        state = {}
+        context.review_state["accounting"] = state
         # why: a record created after review passes already ran missed their counts.
         if int_or_zero(getattr(context, "review_iterations_done", 0)) > 0:
             state[PARTIAL] = True
@@ -93,7 +94,7 @@ def count_accounting(context: Any, key: str, reason: str | None = None, event: s
     if event is not None and event in seen:
         return False
     counters = state[NON_DEFECT_CHURN] if key == NON_DEFECT_CHURN else state
-    name = reason if key == NON_DEFECT_CHURN else key
+    name = str(reason) if key == NON_DEFECT_CHURN else key
     counters[name] = int_or_zero(counters.get(name)) + 1
     if event is not None:
         seen.append(event)

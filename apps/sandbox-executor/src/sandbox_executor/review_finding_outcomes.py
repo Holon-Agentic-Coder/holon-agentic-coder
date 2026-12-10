@@ -4,7 +4,6 @@ from collections.abc import Callable, Iterable, Sequence
 from dataclasses import replace
 
 from sandbox_executor.resolver_evidence import has_stated_reason
-from sandbox_executor.review_ensemble import ReviewerResult, ReviewerStatus
 from sandbox_executor.review_report import FindingDisposition, FindingRow, finding_signature
 
 REQUIRED_VERDICTS = 3
@@ -30,10 +29,6 @@ def undisposed_findings(findings: Sequence[FindingRow], dispositions: Iterable[F
     return [row for row in findings if finding_signature(row.severity, row.path, row.line, row.summary) not in disposed]
 
 
-def undisposed_finding_ids(findings: Sequence[FindingRow], dispositions: Iterable[FindingDisposition]) -> list[str]:
-    return list(dict.fromkeys(row.id for row in undisposed_findings(findings, dispositions)))
-
-
 def rejected_as(
     findings: Iterable[FindingRow], reason: str, introduced_by: Callable[[FindingRow], str | None]
 ) -> tuple[FindingDisposition, ...]:
@@ -51,10 +46,6 @@ def rejected_as(
         )
         for row in findings
     )
-
-
-def returned_verdict_count(reviewers: Sequence[ReviewerResult]) -> int:
-    return sum(1 for result in reviewers if result.status is ReviewerStatus.COMPLETED)
 
 
 def verdict_count_ok(count: int) -> bool:

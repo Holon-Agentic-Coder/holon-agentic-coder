@@ -9,6 +9,7 @@ from typing import Any
 
 from sandbox_executor.base_ci_gate import REPAIRS_BASE_FIELD, child_repairs_base
 from sandbox_executor.flow.checkpoint import load_checkpoint, save_checkpoint
+from sandbox_executor.flow.checkpoint_discovery import get_default_checkpoint_path
 from sandbox_executor.flow.child_progress import (
     FAILED,
     HELD,
@@ -18,8 +19,6 @@ from sandbox_executor.flow.child_progress import (
     REVIEW_DONE,
     _sub_intent_depth,
     check_child_plan_base_ci,
-    checkpoint_exists,
-    child_checkpoint_path,
     mark_held_if_base_ci_blocked,
     next_child_action,
     reconcile_with_origin,
@@ -154,7 +153,7 @@ def _child_summary(entry: dict[str, Any], child: FlowContext, results: dict[str,
 
 
 def _load_child_checkpoint(context: FlowContext, child: FlowContext, entry: dict[str, Any]) -> tuple[Any, str | None]:
-    path = child_checkpoint_path(context, str(entry["intent_branch"]))
+    path = get_default_checkpoint_path(context.target_worktree, str(entry["intent_branch"]).removesuffix("/_"))
     if not os.path.exists(path):
         # why: re-running a child with an execution branch or PR would dispatch its executor again
         if entry.get("execution_branch") or entry.get("pr_number"):
@@ -272,7 +271,10 @@ def _advance_child(
     *,
     run_child: ChildPipelineRunner | None = None,
 ) -> str | None:
-    action = next_child_action(entry, checkpoint_exists(context, entry))
+    checkpoint = get_default_checkpoint_path(
+        context.target_worktree, str(entry.get("intent_branch") or "").removesuffix("/_")
+    )
+    action = next_child_action(entry, os.path.exists(checkpoint))
     if action == "skip":
         # why: a child promoted to merged by origin reconciliation has no merged summary yet.
         merged = {"index": entry["index"], "merged": True, "merge_commit": entry.get("merge_commit")}

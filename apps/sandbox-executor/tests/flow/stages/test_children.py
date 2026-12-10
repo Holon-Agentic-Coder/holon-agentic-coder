@@ -13,7 +13,7 @@ from sandbox_executor.budgets import MAX_SUB_INTENT_DEPTH
 from sandbox_executor.flow import FlowContext, FlowStage, PipelineEngine, StageResult, StageStatus
 from sandbox_executor.flow.checkpoint import load_checkpoint
 from sandbox_executor.flow.checkpoint_discovery import get_default_checkpoint_path
-from sandbox_executor.flow.child_progress import child_checkpoint_path, next_child_action
+from sandbox_executor.flow.child_progress import next_child_action
 from sandbox_executor.flow.github.merge import MergeResult
 from sandbox_executor.flow.stages.children import _build_child_intent, _child_context, _child_run_error, resume_children
 from sandbox_executor.flow.stages.integration import integrate_children
@@ -138,7 +138,9 @@ def test_a_resume_continues_the_failed_child_without_dispatching_anything_again(
         assert [e["status"] for e in progress] == ["merged", "failed"]
         dispatched_before = list(agents.calls)
         created_before = list(reviews.created)
-        first_child_checkpoint = Path(child_checkpoint_path(ctx, progress[0]["intent_branch"])).read_bytes()
+        first_child_checkpoint = Path(
+            get_default_checkpoint_path(ctx.target_worktree, progress[0]["intent_branch"].removesuffix("/_"))
+        ).read_bytes()
 
         checkpoint = load_checkpoint(get_default_checkpoint_path(str(host), "budget-test"))
         assert checkpoint.current_stage.value == "execute"
@@ -152,7 +154,12 @@ def test_a_resume_continues_the_failed_child_without_dispatching_anything_again(
     assert reviews.gh.prs[combined]["head"] == resumed_ctx.execution_branch
     second = [r for r in reviews.reviewed if r["slug"] == "add-the-cli-flag"]
     assert len(second) == 2 and second[0]["number"] == second[1]["number"]
-    assert Path(child_checkpoint_path(ctx, progress[0]["intent_branch"])).read_bytes() == first_child_checkpoint
+    assert (
+        Path(
+            get_default_checkpoint_path(ctx.target_worktree, progress[0]["intent_branch"].removesuffix("/_"))
+        ).read_bytes()
+        == first_child_checkpoint
+    )
     assert any("Stage 3 resume: the plan was already decomposed" in line for line in resumed_ctx.logs)
     execute = resumed["execute"]
     assert execute.status == StageStatus.SUCCESS

@@ -22,7 +22,7 @@ from sandbox_executor.flow.conflict_resolver_tiers import next_tier, tier_ladder
 from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.dispatch import _dispatch_role
 from sandbox_executor.flow.target_probe import TargetProbe
-from sandbox_executor.flow.target_sync_result import CodeResolution, CodeResolver
+from sandbox_executor.flow.target_sync_result import CodeResolution
 from sandbox_executor.module_budget_guard import MODULE_BUDGET_CONFIG, module_budget_change_authorised
 from sandbox_executor.plan_paths import plan_file_for_branch
 from sandbox_executor.redaction import redact_agent_secrets
@@ -149,7 +149,3 @@ class _ConflictCodeResolver:
         if reset_error:
             return CodeResolution(False, attempt.tier, attempt.number, _bounded(f"{detail}; {reset_error}")), False
         return CodeResolution(False, attempt.tier, attempt.number, _bounded(detail)), True
-
-
-def conflict_code_resolver(context: FlowContext) -> CodeResolver:
-    return _ConflictCodeResolver(context)

@@ -9,7 +9,6 @@ from sandbox_executor.flow.context import FlowContext, FlowStage, StageResult
 from sandbox_executor.flow.dispatch import _stage_failure
 from sandbox_executor.flow.git_refs import _append_ledger_row, _git_show_text, _read_ledger_rows, _resolve_branch_ref
 from sandbox_executor.flow.stages.plan import _format_entropy
-from sandbox_executor.flow.stages.plan_support import plan_id_of
 from sandbox_executor.plan_paths import is_row_of_plan, recorded_plan_file
 
 
@@ -21,7 +20,7 @@ class PlanBudget:
 
     @property
     def plan_id(self) -> str:
-        return plan_id_of(self.plan_branch)
+        return self.plan_branch.removesuffix("/_").rsplit("/", 1)[-1]
 
     @classmethod
     def locate(cls, context: FlowContext) -> PlanBudget | None:

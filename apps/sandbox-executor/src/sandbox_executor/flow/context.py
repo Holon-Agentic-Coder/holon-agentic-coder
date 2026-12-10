@@ -103,7 +103,7 @@ class StageResult:
         )
 
 
-def _support_legacy_repo_dir(cls: type) -> type:
+def _support_legacy_repo_dir(cls: type[Any]) -> type[Any]:
     orig_init = cls.__init__
 
     def __init__(self: Any, *args: Any, repo_dir: str | None = None, **kwargs: Any) -> None:

@@ -10,7 +10,7 @@ from sandbox_executor.entrypoint.executor import ExecutionPromptInputs, build_ex
 from sandbox_executor.entrypoint.planner import render_placeholders
 from sandbox_executor.review_ensemble import ReviewerResult, parse_review_trailer
 from sandbox_executor.review_report import ROLES_CLOSE, ROLES_OPEN, parse_reviewer_detail
-from sandbox_executor.scaffold import EXECUTOR_TEMPLATE, PLANNER_TEMPLATE, REVIEW_LOOP_TEMPLATE
+from sandbox_executor.scaffold_prompts import EXECUTOR_TEMPLATE, PLANNER_TEMPLATE, REVIEW_LOOP_TEMPLATE
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[3]
 TEMPLATES = sorted((REPO_ROOT / "holon-config" / "prompts").glob("*.template.md"))

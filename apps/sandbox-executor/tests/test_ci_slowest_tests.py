@@ -8,7 +8,6 @@ from types import SimpleNamespace
 from typing import Any
 
 from sandbox_executor.flow.github.ci_slowest_tests import (
-    clean_test_name,
     durations_from_log,
     durations_from_records,
     gh_slowest_lookup,
@@ -27,8 +26,8 @@ def test_top_slowest_returns_the_five_slowest_first() -> None:
 
 
 def test_names_are_cleaned_of_control_characters_and_truncated() -> None:
-    assert clean_test_name("a\x1b[31mb\nc") == "a[31mbc"
-    assert len(clean_test_name("x" * 1000)) == 200
+    assert top_slowest({"a\x1b[31mb\nc": 1.0}) == [("a[31mbc", 1.0)]
+    assert len(top_slowest({"x" * 1000: 1.0})[0][0]) == 200
 
 
 def test_durations_from_records_prefers_the_matching_job(tmp_path: Path) -> None:

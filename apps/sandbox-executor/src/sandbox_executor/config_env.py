@@ -102,7 +102,12 @@ def resolve(
     defaults: Mapping[str, str] = DEFAULTS,
 ) -> EffectiveConfig:
     process = _filter_accepted_env(process_env)
-    layers = (("cli", cli_overrides or {}), ("process", process), ("project", project), ("user", user))
+    layers: tuple[tuple[str, Mapping[str, str]], ...] = (
+        ("cli", cli_overrides or {}),
+        ("process", process),
+        ("project", project),
+        ("user", user),
+    )
     layers += (("default", defaults),)
     keys = sorted(set().union(*(values for _, values in layers)))
     return EffectiveConfig({key: _resolve_key(key, layers) for key in keys}, [])

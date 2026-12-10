@@ -77,10 +77,6 @@ def _status_paths(
     return split_sidecar_scratch_paths([entry[3:] for entry in res.stdout.split("\0") if entry])
 
 
-def leftover_paths(repo_dir: str, exec_id: str | None = None) -> list[str]:
-    return _status_paths(repo_dir, exec_id)[0]
-
-
 def _current_branch(repo_dir: str) -> str | None:
     head = run_git(["symbolic-ref", "--short", "-q", "HEAD"], cwd=repo_dir, check=False)
     return (

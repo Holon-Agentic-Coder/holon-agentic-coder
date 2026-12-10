@@ -11,6 +11,7 @@ from sandbox_executor.flow.review.delta_review_limits import (
     resolve_scoped_review_max_lines,
 )
 from sandbox_executor.flow.review.delta_review_mode import FULL, SCOPED, ReviewMode, decision_from_dict
+from sandbox_executor.git import run_git
 from sandbox_executor.redaction import redact_agent_secrets
 from sandbox_executor.review_accounting import count_accounting, review_generation
 from sandbox_executor.review_ensemble import ReviewerResult, ReviewerStatus
@@ -18,6 +19,11 @@ from sandbox_executor.review_ensemble import ReviewerResult, ReviewerStatus
 SCOPED_CHAIN_LIMIT = 3
 ADDRESSED_LIMIT = 50
 SUMMARY_CHARS = 300
+_HEAD_NOT_MOVED = "head not moved"
+_NO_REVIEWABLE_CHANGE = "no reviewable change"
+_GIT_TIMEOUT_SECONDS = 60
+_RECHECK_REASON = "unchanged diff; recheck"
+_RECHECK_NOTE = "Adjudicated without a code change; this recheck diffs from the merge base with the target branch:"
 
 
 def delta_state_of(context: FlowContext) -> dict[str, Any]:
@@ -52,7 +58,9 @@ def record_addressed_findings(context: FlowContext, rows: Sequence[Any]) -> None
 def addressed_findings(context: FlowContext) -> list[dict[str, Any]]:
     current = delta_state_of(context).get("current")
     rows = current.get("addressed") if isinstance(current, Mapping) else None
-    return _addressed_rows(rows if isinstance(rows, list) else [])
+    cleaned = _addressed_rows(rows if isinstance(rows, list) else [])
+    recheck = isinstance(current, Mapping) and _text(current, "reason").startswith(_RECHECK_REASON)
+    return [{**row, "summary": f"{_RECHECK_NOTE} {row['summary']}"} for row in cleaned] if recheck else cleaned
 
 
 def current_decision(context: FlowContext) -> ReviewMode:
@@ -78,7 +86,7 @@ def _precheck(state: Mapping[str, Any], head: str, limit: int) -> str | None:
     if not last or not _text(state, "anchor_head"):
         return "last reviewed head unknown"
     if last == head:
-        return "head not moved"
+        return _HEAD_NOT_MOVED
     if state.get("last_critical") is not False:
         return "critical finding on last pass"
     if not isinstance(chain, int) or chain >= SCOPED_CHAIN_LIMIT:
@@ -98,11 +106,57 @@ def _decide_from_git(repo_dir: str, base: str, head: str, scope_paths: Sequence[
     else:
         paths = git.changed_paths(base, head)
     if not paths:
-        return ReviewMode(FULL, "no reviewable change", head)
+        return ReviewMode(FULL, _NO_REVIEWABLE_CHANGE, head)
     lines = git.changed_line_count(base, head, paths)
     if lines is None or lines > limit:
         return ReviewMode(FULL, f"delta {'binary' if lines is None else lines} lines over limit {limit}", head)
     return ReviewMode(SCOPED, f"delta {lines} lines", head, base, tuple(paths), lines)
+
+
+def _finding_paths(state: Mapping[str, Any]) -> list[str]:
+    addressed = state.get("addressed")
+    rows = _addressed_rows(addressed if isinstance(addressed, list) else [])
+    if not rows or any(not row["path"] for row in rows):
+        return []
+    return sorted({row["path"] for row in rows})
+
+
+def _pull_request_base(repo_dir: str, target_branch: str, head: str) -> str:
+    for ref in (f"refs/remotes/origin/{target_branch}", f"refs/heads/{target_branch}"):
+        proc = run_git(["merge-base", ref, head], cwd=repo_dir, check=False, timeout=_GIT_TIMEOUT_SECONDS)
+        base = (proc.stdout or "").strip()
+        if proc.returncode == 0 and base:
+            return base
+    raise RuntimeError(f"no merge base with target branch {target_branch}")
+
+
+def _finding_recheck(context: FlowContext, repo_dir: str, head: str, limit: int) -> ReviewMode | None:
+    state = delta_state_of(context)
+    finding_paths = _finding_paths(state)
+    chain = state.get("scoped_chain")
+    if not finding_paths or state.get("last_critical") is not False:
+        return None
+    if not isinstance(chain, int) or chain >= SCOPED_CHAIN_LIMIT:
+        return None
+    base = _pull_request_base(repo_dir, str(context.intent_data.get("target_branch") or "main"), head)
+    git = DeltaRepo(repo_dir)
+    paths = git.changed_paths(base, head, finding_paths)
+    lines = git.changed_line_count(base, head, paths) if paths else None
+    if lines is None or lines > limit:
+        return None
+    return ReviewMode(
+        SCOPED, f"{_RECHECK_REASON} {len(paths)} finding file(s), {lines} lines", head, base, tuple(paths), lines
+    )
+
+
+def _recheck_unchanged(context: FlowContext, repo_dir: str, decision: ReviewMode, limit: int) -> ReviewMode:
+    if decision.reason not in (_HEAD_NOT_MOVED, _NO_REVIEWABLE_CHANGE):
+        return decision
+    # why: a failed recheck keeps today's full decision, so a scoped approval never rests on an unread base.
+    try:
+        return _finding_recheck(context, repo_dir, decision.head, limit) or decision
+    except (RuntimeError, OSError, TimeoutError, ValueError):
+        return decision
 
 
 def decide_review_mode(
@@ -115,13 +169,18 @@ def decide_review_mode(
         return decision if decision.head == head else ReviewMode(FULL, "forwarded head mismatch", head)
     limit = resolve_scoped_review_max_lines(env)
     reason = _precheck(state, head, limit)
-    if reason:
-        return ReviewMode(FULL, reason, head)
     # why: any failed delta check decides full, so a scoped approval never covers code no completed pass reviewed.
     try:
-        decision = _decide_from_git(repo_dir, state["last_reviewed_head"], head, context.review_scope_paths, limit)
+        decision = (
+            ReviewMode(FULL, reason, head)
+            if reason
+            else _decide_from_git(repo_dir, _text(state, "last_reviewed_head"), head, context.review_scope_paths, limit)
+        )
     except (RuntimeError, OSError, TimeoutError, ValueError):
         return ReviewMode(FULL, "delta check failed", head)
+    decision = _recheck_unchanged(context, repo_dir, decision, limit)
+    if reason and not decision.scoped:
+        return decision
     return ReviewMode(**{**asdict(decision), "context_bytes": resolve_scoped_review_context_bytes(env)})
 
 

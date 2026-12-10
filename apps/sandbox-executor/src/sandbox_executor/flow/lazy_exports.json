@@ -142,8 +142,6 @@
     "_child_intent_branch",
     "_sub_intent_depth",
     "check_child_plan_base_ci",
-    "checkpoint_exists",
-    "child_checkpoint_path",
     "has_recorded_decomposition",
     "initial_progress",
     "mark_held_if_base_ci_blocked",
@@ -186,8 +184,7 @@
     "stage_resolution"
   ],
   "sandbox_executor.flow.conflict_resolver_role": [
-    "TEST_RESULT_MAX_CHARS",
-    "conflict_code_resolver"
+    "TEST_RESULT_MAX_CHARS"
   ],
   "sandbox_executor.flow.conflict_resolver_tiers": [
     "next_tier",
@@ -396,7 +393,6 @@
     "MAX_TEST_NAME_CHARS",
     "RECORD_FILE",
     "SLOWEST_TEST_COUNT",
-    "clean_test_name",
     "durations_from_log",
     "durations_from_records",
     "gh_slowest_lookup",
@@ -509,7 +505,6 @@
     "fetch_scopes",
     "resolve_github_token",
     "scope_report",
-    "token_type",
     "touches_workflows",
     "workflow_scope_error"
   ],
@@ -610,7 +605,6 @@
   "sandbox_executor.flow.partial_salvage": [
     "SalvageError",
     "SalvageResult",
-    "leftover_paths",
     "salvage_for_resume",
     "salvage_leftovers"
   ],
@@ -682,7 +676,6 @@
     "fingerprints_match",
     "is_bookkeeping_only_move",
     "is_bookkeeping_path",
-    "is_current_version",
     "pr_change_fingerprint",
     "reviewable_pathspecs"
   ],
@@ -936,7 +929,6 @@
     "_review_row",
     "_reviewer_finding_ids",
     "_reviewer_summary",
-    "_worst_severity",
     "find_duplicate_review_rows",
     "record_review_action",
     "render_reviewer_summary_line",
@@ -954,7 +946,6 @@
     "finalize_resolver_turn",
     "is_ledger_only_sync",
     "sync_after_resolver_turn",
-    "sync_before_review_iteration",
     "sync_iteration_mergeability",
     "sync_review_head"
   ],
@@ -979,15 +970,13 @@
     "role_objections"
   ],
   "sandbox_executor.flow.review.workspace": [
-    "HOST_REVIEW_REFUSAL",
-    "reviewers_sandboxed"
+    "HOST_REVIEW_REFUSAL"
   ],
   "sandbox_executor.flow.review_restart": [
     "MAX_MERGED_HEAD_REVIEW_RESTARTS",
     "NO_APPROVAL",
     "approval_stands",
     "calibrate_with_review_restart",
-    "is_review_restart",
     "stage5_merged_head_gate"
   ],
   "sandbox_executor.flow.run_lock": [
@@ -995,7 +984,6 @@
     "HeldRunLock",
     "RUN_LOCK_PREFIX",
     "acquire_flow_run_lock",
-    "held_run_lock_paths",
     "hold_flow_run_lock",
     "release_flow_run_lock",
     "run_lock_path"
@@ -1011,7 +999,6 @@
     "standalone_context"
   ],
   "sandbox_executor.flow.stage5_ledger": [
-    "already_reconciled",
     "recorded_verdicts"
   ],
   "sandbox_executor.flow.stage5_verdict": [
@@ -1101,7 +1088,6 @@
   ],
   "sandbox_executor.flow.stages.plan_support": [
     "dry_run_plan_result",
-    "plan_id_of",
     "plan_metrics",
     "plan_stage_payload",
     "replan_feedback_env"
@@ -1150,7 +1136,6 @@
   ],
   "sandbox_executor.flow.target_sync_hooks": [
     "TurnBoundarySyncError",
-    "active_flow_branch",
     "at_flow_start",
     "at_stage_boundary",
     "at_turn_boundary",

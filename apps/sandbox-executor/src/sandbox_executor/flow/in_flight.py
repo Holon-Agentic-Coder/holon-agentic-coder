@@ -154,7 +154,8 @@ def pull_request_of_branch(
     ]
     open_rows = [row for row in rows if row.state == PULL_REQUEST_OPEN]
     newest_first = sorted(rows, key=lambda row: row.number, reverse=True)
-    return (open_rows or newest_first or [None])[0]
+    ordered = open_rows or newest_first
+    return ordered[0] if ordered else None
 
 
 def _other_worktrees(repo_dir: str, run_git: GitRunner) -> list[str] | AdmissionUnavailable:
@@ -223,11 +224,11 @@ def discover_in_flight_flows(
     pull_requests = open_flow_pull_requests(repo_dir, own_root, run_gh)
     if isinstance(pull_requests, AdmissionUnavailable):
         return pull_requests
-    checkpoints = other_checkpoints(repo_dir, own_root, run_git) if checkpoints is None else checkpoints
-    if isinstance(checkpoints, AdmissionUnavailable):
-        return checkpoints
+    resolved = other_checkpoints(repo_dir, own_root, run_git) if checkpoints is None else checkpoints
+    if isinstance(resolved, AdmissionUnavailable):
+        return resolved
     flows = list(pull_requests)
-    for flow in local_in_flight_flows(repo_dir, checkpoints):
+    for flow in local_in_flight_flows(repo_dir, resolved):
         if flow.plan_branch not in {known.plan_branch for known in flows}:
             flows.append(flow)
     return flows

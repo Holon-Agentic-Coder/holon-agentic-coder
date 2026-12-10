@@ -106,9 +106,5 @@ def approval_record(consensus_data: Mapping[str, Any]) -> dict[str, Any]:
     return {key: consensus_data.get(key) for key in APPROVAL_RECORD_KEYS}
 
 
-def is_current_version(fingerprint: str | None) -> bool:
-    return bool(fingerprint) and str(fingerprint).startswith(f"{FINGERPRINT_VERSION}:")
-
-
 def fingerprints_match(first: str | None, second: str | None) -> bool:
     return bool(first and second) and first == second

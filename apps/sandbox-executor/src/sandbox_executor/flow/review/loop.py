@@ -6,6 +6,8 @@ import time
 from collections.abc import Callable
 from typing import Any
 
+# why: only explicit sandbox signals (agent_defaults.SANDBOX_GUARD_VARS) count; the USER=holon heuristic is not trusted.
+from sandbox_executor.agent_defaults import harness_detection_disabled
 from sandbox_executor.budgets import load_budgets
 from sandbox_executor.flow.constants import CI_REGISTRATION_POLL_SECONDS
 from sandbox_executor.flow.context import FlowContext
@@ -32,7 +34,6 @@ from sandbox_executor.flow.review.loop_state import _ReviewLoopState
 from sandbox_executor.flow.review.proxy_env import review_proxy_env
 from sandbox_executor.flow.review.resolver import DispositionRecorder
 from sandbox_executor.flow.review.verdict import _loop_status as _loop_status
-from sandbox_executor.flow.review.workspace import reviewers_sandboxed
 from sandbox_executor.review_accounting import accounting_of
 from sandbox_executor.review_ensemble import ReviewerResult, ReviewerStatus
 
@@ -187,8 +188,8 @@ def run_review_loop(  # noqa: PLR0913
         run_ensemble_fn,
         run_resolver_fn,
         ensemble_size,
-        (run_resolver_fn is not None) or (not reviewers_sandboxed()),
-        (run_ensemble_fn is not None) or (not reviewers_sandboxed()),
+        (run_resolver_fn is not None) or (not harness_detection_disabled()),
+        (run_ensemble_fn is not None) or (not harness_detection_disabled()),
         load_budgets(os.environ).stage_seconds("review_iteration"),
         clock,
         ("", ""),

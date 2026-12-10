@@ -24,13 +24,16 @@ _GH_LOG_LINE_PREFIX = re.compile(r"^\S+\s+\S+\s+\d{4}-\S+Z\s")
 SlowestLookup = Callable[[dict[str, Any]], "list[tuple[str, float]]"]
 
 
-def clean_test_name(name: str) -> str:
-    # why: test names are untrusted text that reach an agent prompt
-    return CredentialRedactor.redact_text(_CONTROL_CHARS.sub("", str(name)))[:MAX_TEST_NAME_CHARS]
-
-
 def top_slowest(durations: Mapping[str, float], count: int = SLOWEST_TEST_COUNT) -> list[tuple[str, float]]:
-    numeric = [(clean_test_name(k), float(v)) for k, v in durations.items() if isinstance(v, int | float)]
+    numeric = [
+        (
+            # why: test names are untrusted text that reach an agent prompt
+            CredentialRedactor.redact_text(_CONTROL_CHARS.sub("", str(k)))[:MAX_TEST_NAME_CHARS],
+            float(v),
+        )
+        for k, v in durations.items()
+        if isinstance(v, int | float)
+    ]
     return sorted(numeric, key=lambda item: item[1], reverse=True)[:count]
 
 

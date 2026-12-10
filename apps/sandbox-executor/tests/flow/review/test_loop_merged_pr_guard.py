@@ -299,7 +299,7 @@ def test_iteration_entry_merged_pr_short_circuits_before_ensemble(
         raise AssertionError("target sync must not be called for a merged PR")
 
     monkeypatch.setattr(loop_iteration, "_commit_pending_ledger_rows", _forbid_commit)
-    monkeypatch.setattr(sync_points, "sync_before_review_iteration", _forbid_sync)
+    monkeypatch.setattr(sync_points, "_apply_turn_sync", _forbid_sync)
 
     res = review_loop.run_review_loop(
         ctx,
@@ -355,9 +355,9 @@ def test_sync_and_review_iteration_skips_target_sync_when_pr_merged(
     )
 
     def _forbid_sync(*_a: Any, **_kw: Any) -> Any:
-        raise AssertionError("sync_before_review_iteration must not be called for a merged PR")
+        raise AssertionError("_apply_turn_sync must not be called for a merged PR")
 
-    monkeypatch.setattr(sync_points, "sync_before_review_iteration", _forbid_sync)
+    monkeypatch.setattr(sync_points, "_apply_turn_sync", _forbid_sync)
 
     res = review_loop.run_review_loop(
         ctx,

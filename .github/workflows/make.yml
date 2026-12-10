@@ -9,6 +9,8 @@ on:
   merge_group:
     types: [checks_requested]
   workflow_dispatch:
+  schedule:
+    - cron: "41 3 * * *"
 
 permissions:
   contents: read

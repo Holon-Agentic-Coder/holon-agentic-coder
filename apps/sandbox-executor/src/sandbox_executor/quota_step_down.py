@@ -5,8 +5,8 @@ from datetime import UTC, datetime
 from typing import Any, Protocol
 
 from sandbox_executor.model_tiers import is_same_runner, next_fallback_model
-from sandbox_executor.preflight_cooldown import read_active_model_cooldown, record_model_cooldown
-from sandbox_executor.preflight_model_error import UNKNOWN_MODEL_CAUSE, is_unknown_model_summary
+from sandbox_executor.preflight_cooldown import model_marker_path, read_active_marker, record_model_cooldown
+from sandbox_executor.preflight_model_error import UNKNOWN_MODEL_CAUSE, UNKNOWN_MODEL_SUMMARY_RE
 from sandbox_executor.quota_park import (
     RECORD_TIME_FORMAT,
     RENDERED_RESET_FORMAT,
@@ -53,7 +53,7 @@ def execution_step_down(context: StepDownTarget, summary_row: Mapping[str, Any] 
         str(summary_row.get("agent") or context.agent), str(summary_row.get("model") or context.model)
     )
     summary = summary_row.get("summary")
-    if is_unknown_model_summary(summary):
+    if isinstance(summary, str) and UNKNOWN_MODEL_SUMMARY_RE.search(summary):
         return _skip_unknown_model(context, runner, datetime.now(UTC))
     stop = read_quota_stop(summary)
     return step_down_for_quota(context, runner, stop) if stop is not None else None
@@ -75,7 +75,7 @@ def _skip_unknown_model(context: StepDownTarget, unknown: ExhaustedRunner, momen
 
 
 def _out_of_cooldown(context: StepDownTarget, moment: datetime) -> Callable[[str], bool]:
-    return lambda rung: read_active_model_cooldown(context.agent, rung, now=moment.timestamp()) is None
+    return lambda rung: read_active_marker(model_marker_path(context.agent, rung), now=moment.timestamp()) is None
 
 
 def _record_exhausted_model(exhausted: ExhaustedRunner, stop: QuotaStop, moment: datetime) -> None:

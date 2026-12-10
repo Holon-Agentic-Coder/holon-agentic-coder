@@ -180,15 +180,7 @@ def _unlink_best_effort(path: str) -> None:
         os.unlink(path)
 
 
-def read_active_cooldown(agent: str, *, now: float | None = None) -> CooldownMarker | None:
-    return _read_marker_at(marker_path(agent), now=now)
-
-
-def read_active_model_cooldown(agent: str, model: str, *, now: float | None = None) -> CooldownMarker | None:
-    return _read_marker_at(model_marker_path(agent, model), now=now)
-
-
-def _read_marker_at(path: str, *, now: float | None) -> CooldownMarker | None:
+def read_active_marker(path: str, *, now: float | None = None) -> CooldownMarker | None:
     try:
         with open(path, encoding="utf-8") as fh:
             payload = json.load(fh)
@@ -266,14 +258,6 @@ def _write_marker(path: str, marker: CooldownMarker) -> CooldownMarker | None:
     return marker
 
 
-def clear_cooldown(agent: str) -> None:
-    _unlink_best_effort(marker_path(agent))
-
-
-def clear_model_cooldown(agent: str, model: str) -> None:
-    _unlink_best_effort(model_marker_path(agent, model))
-
-
 def build_cooldown_result(
     marker: CooldownMarker,
     agent: str,
@@ -311,7 +295,9 @@ def active_cooldown_result(
     # why: host-local pi mode has no cloud provider quota to enforce; keep parity with preflight._early_probe_result.
     if agent_id == "pi" and local_llm.local_llm_requested():
         return None
-    marker = read_active_cooldown(agent, now=now) or read_active_model_cooldown(agent, model, now=now)
+    marker = read_active_marker(marker_path(agent), now=now) or read_active_marker(
+        model_marker_path(agent, model), now=now
+    )
     if marker is None:
         return None
     resolved_image = image or AGENT_IMAGE_MAPPING.get(agent_id, f"holon/agent-{agent_id}")
@@ -333,5 +319,5 @@ def sync_cooldown_for_result(result: PreflightResult, *, now: float | None = Non
             return
         _record_quota_cooldown(result, now)
     elif result.ok and not result.skipped:
-        clear_cooldown(result.agent)
-        clear_model_cooldown(result.agent, result.model)
+        _unlink_best_effort(marker_path(result.agent))
+        _unlink_best_effort(model_marker_path(result.agent, result.model))

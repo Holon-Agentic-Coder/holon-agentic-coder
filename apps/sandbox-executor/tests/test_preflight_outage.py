@@ -5,7 +5,7 @@ import logging
 import pytest
 from sandbox_executor.cli.preflight import preflight_gate
 from sandbox_executor.preflight import PreflightResult, PreflightStatus
-from sandbox_executor.preflight_cooldown import COOLDOWN_HINT_PREFIX, read_active_cooldown
+from sandbox_executor.preflight_cooldown import COOLDOWN_HINT_PREFIX, marker_path, read_active_marker
 from sandbox_executor.preflight_outage import backoff_schedule, connectivity_reason, wait_out_outage
 
 _PROBE = "sandbox_executor.cli.preflight.run_preflight_probe"
@@ -197,7 +197,7 @@ def test_preflight_gate_records_cooldown_and_short_circuits_next_call(
     assert first is exhausted
     assert first_probe.call_count == 1
     assert fake_time.sleeps == []
-    assert read_active_cooldown("claude-agent") is not None
+    assert read_active_marker(marker_path("claude-agent")) is not None
     capsys.readouterr()
 
     second_probe = stub_probe()
@@ -230,4 +230,4 @@ def test_wait_out_outage_stops_and_records_cooldown_when_retry_hits_quota(fake_t
     assert outcome.result is quota
     assert outcome.gave_up is False
     assert fake_time.sleeps == [30]
-    assert read_active_cooldown("claude-agent") is not None
+    assert read_active_marker(marker_path("claude-agent")) is not None

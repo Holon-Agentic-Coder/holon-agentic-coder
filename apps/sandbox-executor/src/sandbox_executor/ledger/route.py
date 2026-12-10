@@ -55,7 +55,7 @@ def checked_out_root(canonical_path: str) -> str | None:
 def _stamped_line(line: str, row: dict[str, Any]) -> str:
     created_at = row.get("created_at")
     if created_at is None:
-        stamped = utc_now_z()
+        stamped: str | None = utc_now_z()
     elif isinstance(created_at, str) and created_at.endswith("Z"):
         return line
     else:

@@ -285,11 +285,12 @@ def check_final_head_ci(
 
 
 def format_final_head_ci(record: Mapping[str, Any] | None) -> str:
-    state = (record or {}).get("state", "skipped")
-    reason = (record or {}).get("reason") or ""
+    recorded: Mapping[str, Any] = record or {}
+    state = recorded.get("state", "skipped")
+    reason = recorded.get("reason") or ""
     if state == "success":
         return "final head CI: success"
     if state == "failed":
-        details = record.get("failed_details") or [failure_detail(n, None) for n in record["failed_checks"]]  # type: ignore[index]
+        details = recorded.get("failed_details") or [failure_detail(n, None) for n in recorded["failed_checks"]]
         return f"final head CI: failed: {', '.join(describe_failure(d) for d in details)}"
     return f"final head CI: {state}" + (f" ({reason})" if reason else "")

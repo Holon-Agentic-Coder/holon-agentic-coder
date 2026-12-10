@@ -2,7 +2,7 @@ import json
 import os
 import subprocess
 import sys
-from typing import Any
+from typing import Any, Final
 
 from sandbox_executor.attribution_check import attribution_allows_publish
 from sandbox_executor.entrypoint.conflict_resolver import run_agent_turn
@@ -22,7 +22,7 @@ from sandbox_executor.redaction import redact_agent_secrets
 _LEDGER_DIR_PREFIX = "holon-knowledge/ledger/"
 _LEDGER_FILE_SUFFIX = ".jsonl"
 _CONFLICT_STATUS_PREFIXES: tuple[str, ...] = ("UU ", "AA ", "UD ", "DU ", "AU ", "UA ", "DD ")
-_PUBLISHED_TARGET_PREFIX_SIDE = "theirs"
+_PUBLISHED_TARGET_PREFIX_SIDE: Final = "theirs"
 SELF_EXPLAINING_CHECKER = "scripts/check_self_explaining.py"
 SELF_EXPLAINING_BASE_BRANCH = "main"
 SELF_EXPLAINING_VIOLATION_EXIT = 1

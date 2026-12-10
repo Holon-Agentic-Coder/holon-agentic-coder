@@ -251,7 +251,7 @@ def publish_calibration(context: FlowContext) -> bool:
         detail = merged.stderr.strip() if isinstance(merged.stderr, str) else ""
         context.log(f"Warning: '{branch}' not updated to '{calibrated}' (checkout/ff-only failed): {detail}")
         return False
-    pushed = not context.skip_push and _retry_transient_push(
-        run_git, ["push", DEFAULT_REMOTE, branch], repo_dir, context.log
-    )
-    return bool(pushed) and pushed.returncode == 0
+    if context.skip_push:
+        return False
+    pushed = _retry_transient_push(run_git, ["push", DEFAULT_REMOTE, branch], repo_dir, context.log)
+    return pushed.returncode == 0

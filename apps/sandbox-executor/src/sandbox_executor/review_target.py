@@ -110,7 +110,7 @@ def _resolve_pr(repo_dir: str, target: str, run_gh: RunGh) -> ReviewTarget:
     if not head_branch or not head_sha:
         raise ReviewTargetError(f"gh pr view {target} reported no head branch or head SHA")
     raw_number = pr_payload.get("number")
-    resolved_pr_number = int(raw_number) if str(raw_number or "").isdigit() else _pr_number(target)
+    resolved_pr_number = int(str(raw_number)) if str(raw_number or "").isdigit() else _pr_number(target)
     base_branch = str(pr_payload.get("baseRefName") or "").strip() or None
     return ReviewTarget(
         raw=target,

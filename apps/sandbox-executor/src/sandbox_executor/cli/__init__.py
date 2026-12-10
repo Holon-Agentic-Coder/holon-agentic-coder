@@ -76,7 +76,6 @@ from sandbox_executor.cli.options import (
     _MODEL_HELP,
     _SKIP_PREFLIGHT_HELP,
     _TOKEN_REDUCE_HELP,
-    add_preflight_option,
     add_runner_options,
     add_target_worktree_option,
     add_token_reduction_options,
@@ -127,8 +126,6 @@ from sandbox_executor.launcher.env_files import (
 )
 from sandbox_executor.launcher.env_files import (
     env_file_dir,
-    is_env_file_item,
-    is_passthrough_env_item,
     is_secret_env_item,
     sweep_stale_env_files,
     write_env_file,
@@ -296,7 +293,6 @@ __all__ = [
     "_proxy_host_port",
     "_sidecar_state",
     "_wait_for_proxy",
-    "add_preflight_option",
     "add_runner_options",
     "add_target_worktree_option",
     "add_token_reduction_options",
@@ -315,8 +311,6 @@ __all__ = [
     "get_host_proxy_envs",
     "get_token_reduction_mounts_and_envs",
     "init_project",
-    "is_env_file_item",
-    "is_passthrough_env_item",
     "is_secret_env_item",
     "lift_veto",
     "list_vetoes",

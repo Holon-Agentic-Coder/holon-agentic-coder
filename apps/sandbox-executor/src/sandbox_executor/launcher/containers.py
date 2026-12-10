@@ -241,10 +241,11 @@ class ContainerLaunch:
         except ValueError as exc:
             print(f"Error: {messages.redact_cli_error(exc)}.", file=sys.stderr)
             raise _LaunchAborted(1) from exc
-        if env_files.is_passthrough_env_item(key, value):
+        route = env_files.env_item_route(key, value)
+        if route is env_files.EnvRoute.PASSTHROUGH:
             self.passthrough_env[key] = value
             self.docker_cmd.extend(["-e", key])
-        elif env_files.is_env_file_item(key, value):
+        elif route is env_files.EnvRoute.ENV_FILE:
             self.secret_env[key] = value
         else:
             self.docker_cmd.extend(["-e", f"{key}={value}"])

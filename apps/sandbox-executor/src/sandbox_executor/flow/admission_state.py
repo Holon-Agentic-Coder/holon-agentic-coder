@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Any
 
@@ -127,11 +127,12 @@ def admitted_record(
 ) -> AdmissionRecord:
     waited = previous.blocked_since if previous is not None and previous.blocked else None
     admitted = previous if previous is not None and not previous.blocked else None
-    carried = {
-        "waited_since": waited or (admitted.waited_since if admitted else None),
-        "refreshed_to": admitted.refreshed_to if admitted else None,
-        "refreshed_branch": admitted.refreshed_branch if admitted else None,
-    }
+    record = AdmissionRecord(
+        ADMISSION_ADMITTED,
+        waited_since=waited or (admitted.waited_since if admitted else None),
+        refreshed_to=admitted.refreshed_to if admitted else None,
+        refreshed_branch=admitted.refreshed_branch if admitted else None,
+    )
     if override_conflicts is None:
-        return AdmissionRecord(ADMISSION_ADMITTED, **carried)
-    return AdmissionRecord(ADMISSION_ADMITTED, override=True, override_conflicts=tuple(override_conflicts), **carried)
+        return record
+    return replace(record, override=True, override_conflicts=tuple(override_conflicts))

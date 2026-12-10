@@ -283,6 +283,7 @@ class ExecuteStage:
                 f"{state.plan_prefix} could not be fetched to adopt its execution branch: {fetch_error}",
                 exit_code=state.exit_code,
             )
+        exec_branch: str | None
         if state.republished and state.exec_branch:
             exec_branch, ambiguity = state.exec_branch, None
         else:
@@ -356,7 +357,7 @@ class ExecuteStage:
 
     def guard_empty_diff(self) -> StageResult | None:
         context, state = self.context, self.state
-        plan_ref = _resolve_branch_ref(state.repo_dir, context.plan_branch)
+        plan_ref = _resolve_branch_ref(state.repo_dir, str(context.plan_branch))
         try:
             if not plan_ref:
                 raise RuntimeError(f"plan branch '{context.plan_branch}' is not available locally or on origin")

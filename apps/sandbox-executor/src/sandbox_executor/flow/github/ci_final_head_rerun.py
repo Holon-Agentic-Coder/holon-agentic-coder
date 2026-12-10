@@ -90,7 +90,9 @@ def _pr_own_changed_paths(repo_dir: str, proxy_env: Mapping[str, str]) -> Callab
 
 
 def _bookkeeping_only(paths: list[str] | None) -> bool:
-    return bool(paths) and all(path.startswith(BOOKKEEPING_PATH_PREFIXES) for path in paths)
+    if not paths:
+        return False
+    return all(path.startswith(BOOKKEEPING_PATH_PREFIXES) for path in paths)
 
 
 def _failed_run_ids(ci_status: dict[str, Any], names: list[str]) -> list[str] | None:

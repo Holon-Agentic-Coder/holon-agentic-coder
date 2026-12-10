@@ -7,7 +7,7 @@ import tempfile
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, cast
 
 from sandbox_executor.flow.git_refs import EXECUTOR_GIT_ENV, _fetch_refspecs_error
 from sandbox_executor.flow.github.adapter import GitHubAdapter, merge_argv, parse_gh_json
@@ -169,9 +169,9 @@ def merge_branch_detailed(
     worktree = os.path.join(tmp_root, "worktree")
     try:
         run_git(["worktree", "add", "--detach", worktree, target_ref], cwd=repo_dir)
-        reason, conflicts = _merge_in_worktree(worktree, source_ref, message)
-        if reason:
-            return BranchMerge(None, reason, conflicts)
+        merge_error, conflicts = _merge_in_worktree(worktree, source_ref, message)
+        if merge_error:
+            return BranchMerge(None, merge_error, conflicts)
         pushed_sha, merged_sha = run_git(["rev-parse", "HEAD", "HEAD^2"], cwd=worktree).stdout.split()
         run_git(["push", "origin", f"HEAD:refs/heads/{target_branch}"], cwd=worktree, timeout=300)
         run_git(["update-ref", target_ref, pushed_sha], cwd=repo_dir, check=False)
@@ -227,7 +227,7 @@ def _verified_head(
     head_sha, merge_error = merge_into_branch(repo_dir, _bare_branch(plan_branch), head_branch, message, default)
     if head_sha is None:
         return None, f"bringing '{plan_branch}' into the child failed: {merge_error}"
-    reason = _await_ready(repo_dir, number, head_sha, gh)
+    reason = _await_ready(repo_dir, cast("int | str", number), head_sha, gh)
     # why: the PR base can be edited while the merge waits, so the guard runs again on a fresh read right before merging
     reason = reason or _reread_and_guard(repo_dir, number, plan_branch, expected_head, gh)
     return (None, reason) if reason else (head_sha, "")

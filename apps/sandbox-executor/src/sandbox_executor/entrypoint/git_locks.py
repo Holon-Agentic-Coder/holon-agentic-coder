@@ -1,8 +1,10 @@
 import contextlib
 import os
+import sys
 import time
 
 from sandbox_executor.env_resolve import env_value
+from sandbox_executor.git_paths import worktree_git_dir
 
 _LOCK_AGE_ENV = "HOLON_GIT_LOCK_AGE_SECONDS"
 _DEFAULT_LOCK_AGE_SECONDS = 60.0
@@ -33,10 +35,10 @@ def _candidate_lock_paths(git_dir: str) -> list[str]:
 
 def _remove_abandoned_locks(repo_dir: str) -> tuple[list[str], list[str]]:
     limit = _lock_age_limit()
-    git_dir = os.path.join(repo_dir, ".git")
+    git_dir = worktree_git_dir(repo_dir)
     removed: list[str] = []
     still_held: list[str] = []
-    if not os.path.isdir(git_dir):
+    if git_dir is None:
         return removed, still_held
 
     for lock in _candidate_lock_paths(git_dir):
@@ -53,6 +55,18 @@ def _remove_abandoned_locks(repo_dir: str) -> tuple[list[str], list[str]]:
             os.remove(lock)
             removed.append(lock)
     return removed, still_held
+
+
+def clear_abandoned_locks(repo_dir: str) -> None:
+    removed, still_held = _remove_abandoned_locks(repo_dir)
+    for lock in removed:
+        print(f"Warning: removed abandoned git lock file {lock}", file=sys.stderr)
+    if still_held:
+        print(
+            "Warning: git lock file(s) too young to be declared abandoned are left in place: "
+            f"{', '.join(still_held)}. They may belong to a running git process.",
+            file=sys.stderr,
+        )
 
 
 def _resolve_local_ref(git_dir: str, refname: str) -> str | None:

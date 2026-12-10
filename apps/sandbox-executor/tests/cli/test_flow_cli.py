@@ -404,6 +404,7 @@ def test_review_loop_cli_argument_parsing(monkeypatch: pytest.MonkeyPatch) -> No
         captured.append(args)
         return 0
 
+    monkeypatch.setattr("sandbox_executor.cli.detect_holon_coherence", lambda *_args, **_kwargs: False)
     monkeypatch.setattr("sandbox_executor.flow.run_review_loop_cli", fake_runner)
     monkeypatch.setattr(
         sys,
@@ -433,6 +434,7 @@ def test_review_loop_cli_argument_parsing(monkeypatch: pytest.MonkeyPatch) -> No
 
 
 def test_review_loop_cli_alias_invocations(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("sandbox_executor.cli.detect_holon_coherence", lambda *_args, **_kwargs: False)
     for alias in ("review", "pr-review-loop"):
         captured: list[object] = []
 
@@ -494,6 +496,7 @@ def test_review_loop_cli_json_output(monkeypatch: pytest.MonkeyPatch, capsys: py
         "human_approval_command": "holon review approve my-branch",
     }
     monkeypatch.setattr("sandbox_executor.flow.review.cli.run_review_loop", lambda *_args, **_kwargs: fake_result)
+    monkeypatch.setattr("sandbox_executor.cli.detect_holon_coherence", lambda *_args, **_kwargs: False)
     monkeypatch.setattr(sys, "argv", ["holon", "review-loop", "my-branch", "--json"])
 
     with pytest.raises(SystemExit) as exc_info:

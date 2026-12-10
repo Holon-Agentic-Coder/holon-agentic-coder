@@ -113,7 +113,7 @@ def run_calibrate_stage(context: FlowContext) -> StageResult:
     finally:
         if getattr(context, _MERGED_FOLLOW_UP_ATTR, None) is None:
             _push_deferred_ledger_commits(context)
-        restore_starting_branch(context)
+        restore_starting_branch(context, commit_ledger_rows=False)
 
 
 def _fail_calibration(context: FlowContext, start_time: str, calibrated_created: bool, exc: Exception) -> StageResult:

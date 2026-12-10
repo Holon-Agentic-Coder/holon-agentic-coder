@@ -15,9 +15,10 @@ from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.git_refs import fast_forward_local_branch
 from sandbox_executor.flow.github.pr import check_pr_mergeability
 from sandbox_executor.flow.host_remote import DEFAULT_REMOTE, HostRemoteError, _retry_transient_push
-from sandbox_executor.flow.review.ledger_commit import _only_ledger_commits_ahead
+from sandbox_executor.flow.review.ledger_commit import _commit_pending_ledger_rows, _only_ledger_commits_ahead
 from sandbox_executor.flow.review.proxy_env import review_proxy_env
 from sandbox_executor.git import run_git
+from sandbox_executor.ledger.fragments import is_ledger_commit_path
 from sandbox_executor.plan_paths import calibration_report_for_branch, legacy_calibration_report_rel, split_plan_branch
 from sandbox_executor.ref_names import calibration_branch
 
@@ -158,16 +159,24 @@ def _dirty_worktree_paths(porcelain_output: str) -> list[str]:
     return paths
 
 
-def restore_starting_branch(context: FlowContext) -> None:
+def _dirty_paths(repo_dir: str) -> list[str]:
+    status = run_git(["status", "--porcelain"], cwd=repo_dir, check=False)
+    if status.returncode != 0 or not isinstance(status.stdout, str):
+        return []
+    return _dirty_worktree_paths(status.stdout)
+
+
+def restore_starting_branch(context: FlowContext, *, commit_ledger_rows: bool = True) -> None:
     target = context.starting_branch
     if context.dry_run or not target:
         return
     repo_dir = context.target_worktree
-    status = run_git(["status", "--porcelain"], cwd=repo_dir, check=False)
-    dirty_paths = (
-        _dirty_worktree_paths(status.stdout) if status.returncode == 0 and isinstance(status.stdout, str) else []
-    )
-    if dirty_paths:
+    if commit_ledger_rows:
+        _commit_pending_ledger_rows(context, context.review_iterations_done, "run exit", push=False)
+    # why: after the run-exit commit attempt any engine row still dirty was not committed, so it is named too
+    if dirty_paths := [
+        path for path in _dirty_paths(repo_dir) if commit_ledger_rows or not is_ledger_commit_path(path)
+    ]:
         context.log(
             f"Warning: uncommitted changes remain in the worktree after Stage 5 ({', '.join(dirty_paths)}); "
             "they are carried over."

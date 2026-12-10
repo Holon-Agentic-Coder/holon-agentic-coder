@@ -175,7 +175,6 @@ def test_review_flow_start_salvages_in_scope_edits_and_merges_the_moved_target(
     [
         pytest.param(_edit_other, [f" M {OTHER}"], id="tracked-edit-outside-the-touch-set"),
         pytest.param(_edit_app_and_other, [f" M {APP}", f" M {OTHER}"], id="tracked-edits-inside-and-outside"),
-        pytest.param(_edit_app_and_ledger, [f" M {LEDGER}", f" M {APP}"], id="engine-owned-ledger-file"),
     ],
 )
 def test_tracked_edit_outside_the_touch_set_commits_nothing_and_keeps_the_refusal(

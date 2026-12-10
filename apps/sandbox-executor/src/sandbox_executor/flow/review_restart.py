@@ -265,6 +265,13 @@ def _restart_note(result: StageResult) -> str:
     return f"Consensus withdrawn: {why}; restarting Stage 4 at iteration 1"
 
 
+def _sync_refusal_before_review(context: FlowContext, review: StageResult) -> bool:
+    boundary = review.payload.get("sync_boundary")
+    if boundary:
+        context.log(f"Stage 4 failed at its {boundary} target sync before any review ran; nothing withdrawn.")
+    return bool(boundary)
+
+
 def calibrate_with_review_restart(
     context: FlowContext,
     run_stage: Callable[[FlowStage], StageResult],
@@ -281,6 +288,8 @@ def calibrate_with_review_restart(
         review = run_stage(FlowStage.REVIEW)
         record(FlowStage.REVIEW, review)
         if review.status != StageStatus.APPROVED:
+            if _sync_refusal_before_review(context, review):
+                return review
             if scoped and gate.get("head_sha"):
                 seams = _pushed_withdrawal(context, None) if result.payload.get(_PUSHED_KEY) else None
                 withdraw_after_rejected_restart(context, gate, approved, seams)

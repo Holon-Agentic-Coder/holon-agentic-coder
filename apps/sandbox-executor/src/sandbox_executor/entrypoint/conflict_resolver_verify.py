@@ -2,9 +2,8 @@ from __future__ import annotations
 
 import subprocess
 import sys
-from dataclasses import asdict, dataclass, field
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
 
 from sandbox_executor.entrypoint.review_failure_detail import failed_test_ids, with_short_summary
 from sandbox_executor.entrypoint.review_verification import missing_tool_result
@@ -30,9 +29,6 @@ class Verdict:
     failing_tests: list[str] = field(default_factory=list)
     output_tail: str = ""
 
-    def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
-
 
 def run_cmd(args: list[str], cwd: str, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
     print(f"Running: {redact_command(args)}", file=sys.stderr)
@@ -52,10 +48,6 @@ def read_decision(decision_file: str) -> str | None:
     return text.removeprefix(CANNOT_DECIDE_PREFIX).lstrip(": ").strip() or "the intents are incompatible"
 
 
-def _output(result: subprocess.CompletedProcess[str]) -> str:
-    return "\n".join(part for part in (result.stderr, result.stdout) if part)
-
-
 # why: never trust what the agent says it ran; lint runs first so a broken resolution never pays for the suite
 def verify_resolution(repo_dir: str, decision_file: str) -> Verdict:
     reason = read_decision(decision_file)
@@ -69,11 +61,11 @@ def verify_resolution(repo_dir: str, decision_file: str) -> Verdict:
         return Verdict(LINT_FAILED, reason="uv.lock check failed", output_tail=bounded_output_tail(lock_problem))
     lint = run_cmd(["uv", "run", "task", "lint"], cwd=repo_dir, env=frozen_env(cwd=repo_dir))
     if lint.returncode != 0:
-        tail = bounded_output_tail(_output(lint))
+        tail = bounded_output_tail("\n".join(part for part in (lint.stderr, lint.stdout) if part))
         return Verdict(LINT_FAILED, reason="uv run task lint failed", lint_exit=lint.returncode, output_tail=tail)
     test = run_cmd(["uv", "run", "task", "test"], cwd=repo_dir, env=with_short_summary(frozen_env(cwd=repo_dir)))
     if test.returncode != 0:
-        output = _output(test)
+        output = "\n".join(part for part in (test.stderr, test.stdout) if part)
         return Verdict(
             TESTS_FAILED,
             reason="uv run task test failed",

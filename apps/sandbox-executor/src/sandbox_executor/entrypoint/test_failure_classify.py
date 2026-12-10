@@ -76,10 +76,6 @@ class Diagnosis:
     environment_suspects: tuple[str, ...] = field(default_factory=tuple)
 
 
-def identity_suspects(env: Mapping[str, str]) -> tuple[str, ...]:
-    return tuple(sorted(name for name in env if name.startswith(IDENTITY_PREFIXES)))
-
-
 def scrubbed_environment(env: Mapping[str, str], home: str, tmpdir: str) -> dict[str, str]:
     scrubbed = {name: value for name, value in env.items() if not name.startswith(IDENTITY_PREFIXES)}
     original_home = env.get("HOME") or os.path.expanduser("~")
@@ -120,7 +116,7 @@ def _scrubbed_rerun(failing_ids: tuple[str, ...], rerun: Rerun, env: Mapping[str
 
 
 def diagnose(failing_ids: tuple[str, ...], rerun: Rerun, base_rerun: BaseRerun, env: Mapping[str, str]) -> Diagnosis:
-    suspects = identity_suspects(env)
+    suspects = tuple(sorted(name for name in env if name.startswith(IDENTITY_PREFIXES)))
     if not failing_ids:
         return Diagnosis(FailureClass.INTRODUCED, environment_suspects=suspects)
     same_env = rerun(failing_ids, env)

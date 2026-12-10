@@ -41,10 +41,6 @@ _SETTLE_ERRORS = (OSError, LookupError, ValueError, TypeError, AttributeError, R
 LogLookup = Callable[[dict[str, Any]], "str | None"]
 
 
-def _utc_now() -> datetime:
-    return datetime.now(UTC)
-
-
 def _failed_log(argv: list[str], repo_dir: str, proxy_env: Mapping[str, str]) -> str | None:
     proc = _run_gh(argv, repo_dir, proxy_env)
     return proc.stdout if proc.returncode == 0 and proc.stdout.strip() else None
@@ -160,7 +156,7 @@ def settle_fixed_run(
     inputs: CiInspectionInputs,
     ci_status: Mapping[str, Any],
     fixed_head_sha: str,
-    now: Callable[[], datetime] = _utc_now,
+    now: Callable[[], datetime] = datetime.now,
 ) -> None:
     if ci_status.get("source") != GITHUB_CLI_SOURCE or not fixed_head_sha:
         return

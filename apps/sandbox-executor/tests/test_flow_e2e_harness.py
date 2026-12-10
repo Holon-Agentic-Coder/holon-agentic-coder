@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from sandbox_executor.e2e_failure_classes import classify_attempt_failure
 from sandbox_executor.e2e_harness import (
     E2EMachineryError,
     E2EModelOutputError,
@@ -16,16 +17,15 @@ from sandbox_executor.e2e_harness import (
     assert_no_skip_review_flag,
     assert_refs_within_intent_prefix,
     build_e2e_intent_prefix,
-    classify_attempt_failure,
     enforce_zero_pr_guard,
     is_ref_within_intent_prefix,
     normalise_ref_name,
     run_e2e_flow_test,
-    run_e2e_with_retry,
     teardown_e2e_intent,
     validate_e2e_intent_prefix,
     validate_e2e_local_llm_env,
 )
+from sandbox_executor.e2e_retry import run_e2e_with_retry
 from sandbox_executor.flow.context import FlowContext, FlowStage, StageResult, StageStatus
 from sandbox_executor.git import run_git
 from sandbox_executor.ledger import LedgerRewriteError

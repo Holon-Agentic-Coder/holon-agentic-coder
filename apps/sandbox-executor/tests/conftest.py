@@ -16,6 +16,7 @@ from sandbox_executor.flow import process_reaper, run_lock
 from sandbox_executor.flow.admission import AdmissionDecision
 from sandbox_executor.flow.github import token_scopes
 from sandbox_executor.launcher import env_files, mounts
+from sandbox_executor.runners import claude_models
 
 from tests import fake_keychain as fake_keychain_helper
 from tests import fast_tmp_dirs, network_guard
@@ -82,6 +83,18 @@ _GIT_ENV_CONFIG_PREFIXES = ("GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_")
 def pytest_configure(config: pytest.Config) -> None:
     """Make `tmp_path` and `tmp_path_factory.mktemp` constant-time for the session (see `tests.fast_tmp_dirs`)."""
     config.add_cleanup(fast_tmp_dirs.install_fast_numbered_dirs())
+    # why: modules imported at collection read the claude registry before any fixture runs.
+    session_patch = pytest.MonkeyPatch()
+    session_patch.setattr(claude_models, "resolve_claude_credential", lambda: None)
+    config.add_cleanup(session_patch.undo)
+    claude_models.served_models.cache_clear()
+
+
+@pytest.fixture(autouse=True)
+def fresh_claude_model_listing() -> Iterator[None]:
+    claude_models.served_models.cache_clear()
+    yield
+    claude_models.served_models.cache_clear()
 
 
 #: The first collector seen for each directory path in this session.

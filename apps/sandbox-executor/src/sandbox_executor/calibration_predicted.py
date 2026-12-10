@@ -7,7 +7,7 @@ from typing import Any, NamedTuple
 
 from sandbox_executor.calibration_ev import is_matching_record, parse_summary_records
 from sandbox_executor.calibration_outcome import latest_summary_row, summary_row_order_key
-from sandbox_executor.ledger import read_merged_rows, read_merged_text
+from sandbox_executor.ledger import read_merged_text
 from sandbox_executor.plan_paths import is_row_of_plan, plan_file_candidates, recorded_plan_file, split_plan_branch
 
 logger = logging.getLogger(__name__)
@@ -46,10 +46,6 @@ def plans_row_revision(row: dict[str, Any]) -> int:
         return 1
 
 
-def read_plans_rows(plans_jsonl_path: str) -> list[dict[str, Any]]:
-    return read_merged_rows(plans_jsonl_path)
-
-
 def select_plans_row(rows: list[dict[str, Any]], plan_branch: str) -> dict[str, Any] | None:
     matching = [(index, row) for index, row in enumerate(rows) if is_row_of_plan(row, plan_branch)]
     if not matching:
@@ -60,7 +56,7 @@ def select_plans_row(rows: list[dict[str, Any]], plan_branch: str) -> dict[str, 
     return selected
 
 
-def _float_fields(source: dict[str, Any], strip_suffix: str = "") -> dict[str, float]:
+def metrics_from_row(source: dict[str, Any], strip_suffix: str = "") -> dict[str, float]:
     metrics: dict[str, float] = {}
     for name, value in source.items():
         field = name.removesuffix(strip_suffix) if strip_suffix else name
@@ -73,10 +69,6 @@ def _float_fields(source: dict[str, Any], strip_suffix: str = "") -> dict[str, f
     return metrics
 
 
-def metrics_from_row(row: dict[str, Any]) -> dict[str, float]:
-    return _float_fields(row)
-
-
 def overall_plan_metrics(content: str) -> dict[str, float]:
     rows: dict[str, str] = {}
     in_overall = False
@@ -87,7 +79,7 @@ def overall_plan_metrics(content: str) -> dict[str, float]:
             break
         elif in_overall and (match := _METRIC_ROW.search(line)):
             rows[match.group(1).strip()] = match.group(2).strip()
-    return _float_fields(rows, strip_suffix="_pred")
+    return metrics_from_row(rows, strip_suffix="_pred")
 
 
 def plan_file_overall_metrics(
@@ -120,7 +112,7 @@ def execution_predicted_metrics(executions_path: str, execution_id: str, plan_br
         and is_matching_record(record, execution_id, plan_branch)
     ]
     latest = latest_summary_row(carrying)
-    return _float_fields(latest["predicted_metrics"]) if latest else {}
+    return metrics_from_row(latest["predicted_metrics"]) if latest else {}
 
 
 # why: advisory, only the plan file EV fails closed; calibration uses the selected plans row and only reads ledgers

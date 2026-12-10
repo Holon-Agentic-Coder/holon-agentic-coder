@@ -14,14 +14,24 @@ def _family_rank(model: str) -> int | None:
     return next((rank for rank, family in enumerate(_FAMILY_RANKS) if family in name), None)
 
 
+def _family_rungs(runner: str, configured: str) -> dict[int, str]:
+    rungs: dict[int, str] = {}
+    for cap in get_model_capabilities(runner):
+        rank = _family_rank(cap.canonical_model)
+        if rank is None:
+            continue
+        # why: the registry lists the newest family member first, so the first listed one is the family's rung.
+        rungs.setdefault(rank, cap.canonical_model)
+        # why: an explicitly configured older member keeps its family's rung so the ladder starts where the operator
+        # why: pointed it.
+        if cap.canonical_model == configured:
+            rungs[rank] = configured
+    return rungs
+
+
 def tier_ladder(runner: str, configured_model: str) -> tuple[str, ...]:
-    ranked = [
-        (rank, cap.canonical_model)
-        for cap in get_model_capabilities(runner)
-        if (rank := _family_rank(cap.canonical_model)) is not None
-    ]
-    ladder = tuple(dict.fromkeys(model for _, model in sorted(ranked, key=lambda item: item[0])))
     configured = normalise_model_and_effort(runner, configured_model)[0]
+    ladder = tuple(model for _, model in sorted(_family_rungs(runner, configured).items()))
     # why: a runner with no ranked family still needs one tier, so an unranked configured model is the last rung.
     if _family_rank(configured) is None and configured not in ladder:
         ladder = (*ladder, configured)

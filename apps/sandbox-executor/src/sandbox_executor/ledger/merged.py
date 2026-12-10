@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import functools
 import json
 from collections.abc import Callable, Sequence
 from typing import Any
@@ -90,6 +91,10 @@ def ledger_row_identity(canonical_path: str) -> Callable[[Row], str]:
     return lambda row: row_identity(ledger_name, row)
 
 
+def _row_already_known(ledger_name: str, known: frozenset[str], row: Row) -> bool:
+    return row_identity(ledger_name, row) in known
+
+
 def fragment_sync_plan(canonical_path: str) -> list[tuple[str, Callable[[Row], bool]]]:
     fragment_paths = iter_fragment_files(canonical_path)
     if not fragment_paths:
@@ -99,7 +104,7 @@ def fragment_sync_plan(canonical_path: str) -> list[tuple[str, Callable[[Row], b
     plan: list[tuple[str, Callable[[Row], bool]]] = []
     for path in fragment_paths:
         known = frozenset(seen)
-        plan.append((path, lambda row, known=known: row_identity(ledger_name, row) in known))
+        plan.append((path, functools.partial(_row_already_known, ledger_name, known)))
         seen.update(row_identity(ledger_name, row) for row in parse_jsonl_rows(_read_text(path) or ""))
     return plan
 

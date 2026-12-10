@@ -521,7 +521,7 @@ def _supervise_reviewer_turn(  # noqa: PLR0913
         _log_turn_completion(outcome)
         return outcome
     finally:
-        if runner is not None:
+        if runner is not None and hasattr(runner, "cleanup_ephemeral_credentials"):
             runner.cleanup_ephemeral_credentials()
 
 

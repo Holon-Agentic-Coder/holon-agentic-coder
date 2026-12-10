@@ -106,7 +106,20 @@ def test_json_output(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None
     assert result["appended"] == {"plans.jsonl": 2}
     assert len(result["deleted"]) == 2
     assert result["held"] == [f"{LEDGER_REL}/pending/intents/I-0-r.jsonl"]
-    assert "held malformed fragment" in captured.err
+    assert f"Warning: held fragment {LEDGER_REL}/pending/intents/I-0-r.jsonl;" in captured.err
+
+
+def test_an_identity_duplicate_fragment_is_held_with_a_warning(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _seed(tmp_path)
+    duplicate = tmp_path / LEDGER_REL / "pending" / "plans" / "I-0-r.jsonl"
+    with duplicate.open("a", encoding="utf-8") as f:
+        f.write(json.dumps({"plan_id": "P-1", "intent_branch": "I-0-r/_", "note": "re-recorded"}) + "\n")
+    assert _promote(tmp_path, "--force") == 0
+    path = f"{LEDGER_REL}/pending/plans/I-0-r.jsonl"
+    assert f"Warning: held fragment {path}; it was neither promoted nor deleted" in capsys.readouterr().err
+    assert _fragments(tmp_path) == [duplicate]
 
 
 def test_check_only_json(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:

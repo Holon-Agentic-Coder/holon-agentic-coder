@@ -7,16 +7,30 @@ understands only the shapes this workflow uses; its behaviour is pinned by the s
 read-only.
 """
 
+import os
 import re
+import subprocess
 import textwrap
 from pathlib import Path
 
+import pytest
+
 from scripts.self_explaining_comments import find_comments_and_docstrings
+from tests.git_global_isolation import isolate_git_global_config
 from tests.test_workflow_triggers import parse_triggers
 
 _KEY = re.compile(r"^([A-Za-z0-9_-]+):\s*(.*)$")
 _TOKEN = "HOLON_LEDGER_BOT_TOKEN"
 _TOKEN_SET = f"env.{_TOKEN} != ''"
+_NO_OPEN_PROMOTION = "steps.open-promotion.outputs.open == 'false'"
+_COMMIT_STEP = "Commit the promotion and open a pull request"
+_FINDER_STEP = "Find an open ledger promotion pull request"
+_STAND_IN_GH = """#!/usr/bin/env bash
+printf '%s\\n' "$*" >> "${GH_CALL_LOG}"
+if [ "$1 $2" = "pr list" ]; then
+  cat "${GH_OPEN_HEADS}"
+fi
+"""
 _LEDGER = "holon-knowledge/ledger"
 
 Node = str | list[str]
@@ -151,13 +165,13 @@ def test_a_missing_token_warns_with_pending_backlog_and_every_later_step_require
 
 def test_the_bots_own_commit_does_not_trigger_another_promotion() -> None:
     assert "push" not in parse_triggers(_WORKFLOW.read_text(encoding="utf-8"))
-    message = re.search(r'git commit -m "([^"]+)"', _text(_step("Commit and push")[1], "run"))
+    message = re.search(r'git commit -m "([^"]+)"', _text(_step(_COMMIT_STEP)[1], "run"))
     assert message and "[ledger-promote]" in message.group(1)
 
 
 def test_the_path_guard_runs_before_the_commit_and_only_the_ledger_is_staged() -> None:
     guard_index, guard = _step("Fail on changes outside")
-    commit_index, commit = _step("Commit and push")
+    commit_index, commit = _step(_COMMIT_STEP)
     assert guard_index < commit_index
     assert f"'^{_LEDGER}/'" in _text(guard, "run") and "exit 1" in _text(guard, "run")
     assert f"steps.{_text(guard, 'id')}.outputs.changed == 'true'" in _text(commit, "if")
@@ -165,18 +179,29 @@ def test_the_path_guard_runs_before_the_commit_and_only_the_ledger_is_staged() -
     assert adds == [f"git add -A -- {_LEDGER}"]
 
 
-def test_the_push_is_retried_a_bounded_number_of_times_after_a_fetch_and_rebase() -> None:
-    script = _text(_step("Commit and push")[1], "run")
-    assert re.search(r"^for attempt in 1 2 3; do$", script, re.MULTILINE)
-    commands = ("git push origin HEAD:main", "git fetch origin main", "git rebase origin/main", "git rebase --abort")
-    for command in commands:
-        assert command in script
+def test_nothing_pushes_to_main_merges_or_rebases() -> None:
+    text = _WORKFLOW.read_text(encoding="utf-8")
+    for forbidden in ("HEAD:main", "gh pr merge", "--auto", "git rebase", "contents: write"):
+        assert forbidden not in text
+
+
+def test_promotion_waits_for_the_open_promotion_pull_request_to_close() -> None:
+    install_index, _install = _step("Install dependencies")
+    finder_index, finder = _step(_FINDER_STEP)
+    promote_index, promote = _step("Promote pending ledger fragments")
+    _guard_index, guard = _step("Fail on changes outside")
+    assert install_index < finder_index < promote_index
+    assert finder["id"] == "open-promotion"
+    assert _NO_OPEN_PROMOTION in _text(promote, "if")
+    assert _NO_OPEN_PROMOTION in _text(guard, "if")
 
 
 def test_secrets_reach_only_the_job_environment_and_the_checkout_token() -> None:
     for step in _steps():
         assert "secrets." not in _text(step, "run")
         assert "secrets." not in str(step.get("env", ""))
+    for name in (_FINDER_STEP, _COMMIT_STEP):
+        assert _child(_step(name)[1], "env") == {"GH_TOKEN": f"${{{{ env.{_TOKEN} }}}}"}
     read_only_checkout = _child(_step("Checkout pending ledger directory")[1], "with")
     assert "secrets." not in str(read_only_checkout.get("token", ""))
     checkout = _child(_step("Checkout repository")[1], "with")
@@ -189,10 +214,113 @@ def test_the_readme_describes_the_workflow_and_its_secret() -> None:
     assert "- `promote-ledger.yml`: " in text
     workflow_bullet = next(line for line in text.splitlines() if line.startswith("- `promote-ledger.yml`: "))
     assert "pushes to `main`" not in workflow_bullet
+    assert "pull request" in workflow_bullet
     ledger_section = text.partition("\n## Ledger Promotion\n")[2]
     assert _TOKEN in ledger_section
     assert "::warning::" in ledger_section
     assert "no `push` trigger" in ledger_section
+    assert "holon-ledger-promote/" in ledger_section
+    assert "One promotion pull request at a time" in ledger_section
+    assert "`Pull requests: Read and write`" in ledger_section
+    assert "no ruleset bypass" in ledger_section
+
+
+def _git(cwd: Path, *args: str) -> str:
+    return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
+
+
+@pytest.fixture
+def step_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
+    isolate_git_global_config(monkeypatch, tmp_path / "git-global")
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    gh = bin_dir / "gh"
+    gh.write_text(_STAND_IN_GH, encoding="utf-8")
+    gh.chmod(0o755)
+    (tmp_path / "open-heads").write_text("", encoding="utf-8")
+    return {
+        "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+        "HOME": str(tmp_path),
+        "GIT_CONFIG_GLOBAL": os.environ["GIT_CONFIG_GLOBAL"],
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GITHUB_RUN_ID": "42",
+        "GITHUB_REPOSITORY": "owner/repo",
+        "GITHUB_OUTPUT": str(tmp_path / "github-output"),
+        "GH_TOKEN": "dummy",
+        "GH_CALL_LOG": str(tmp_path / "gh-calls"),
+        "GH_OPEN_HEADS": str(tmp_path / "open-heads"),
+    }
+
+
+def _run_step(name: str, cwd: Path, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
+    script = Path(env["GITHUB_OUTPUT"]).with_name("step.sh")
+    script.write_text(_text(_step(name)[1], "run"), encoding="utf-8")
+    return subprocess.run(
+        ["bash", "-euo", "pipefail", str(script)],
+        cwd=cwd,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=True,
+    )
+
+
+def _gh_calls(env: dict[str, str]) -> list[str]:
+    log = Path(env["GH_CALL_LOG"])
+    return log.read_text(encoding="utf-8").splitlines() if log.exists() else []
+
+
+def _promoted_clone(tmp_path: Path) -> tuple[Path, Path]:
+    remote = tmp_path / "origin.git"
+    _git(tmp_path, "init", "-q", "--bare", "-b", "main", str(remote))
+    clone = tmp_path / "clone"
+    _git(tmp_path, "clone", "-q", str(remote), str(clone))
+    fragment = clone / _LEDGER / "pending" / "plans" / "I-1-a.jsonl"
+    fragment.parent.mkdir(parents=True)
+    fragment.write_text('{"plan_id": "P-1"}\n', encoding="utf-8")
+    (clone / _LEDGER / "plans.jsonl").write_text('{"plan_id": "P-0"}\n', encoding="utf-8")
+    _git(clone, "add", "-A")
+    _git(clone, "commit", "-qm", "seed")
+    _git(clone, "push", "-q", "origin", "HEAD:refs/heads/main")
+    fragment.unlink()
+    (clone / _LEDGER / "plans.jsonl").write_text('{"plan_id": "P-0"}\n{"plan_id": "P-1"}\n', encoding="utf-8")
+    return remote, clone
+
+
+def test_the_commit_step_opens_one_pull_request_and_leaves_main_alone(tmp_path: Path, step_env: dict[str, str]) -> None:
+    remote, clone = _promoted_clone(tmp_path)
+    main_before = _git(remote, "rev-parse", "refs/heads/main")
+    _run_step(_COMMIT_STEP, clone, step_env)
+    assert _git(remote, "rev-parse", "refs/heads/main") == main_before
+    branch = "refs/heads/holon-ledger-promote/run-42"
+    assert "[ledger-promote]" in _git(remote, "log", "-1", "--format=%s", branch)
+    assert _git(remote, "log", "-1", "--format=%an", branch) == "holon-ledger-bot"
+    assert _git(remote, "rev-parse", f"{branch}~1") == main_before
+    creates = [call for call in _gh_calls(step_env) if call.startswith("pr create")]
+    assert len(creates) == 1
+    assert "--base main --head holon-ledger-promote/run-42" in creates[0]
+
+
+@pytest.mark.parametrize(
+    ("heads", "expected"),
+    [
+        (["holon-ledger-promote/run-7"], "open=true"),
+        (["feature/x", "holon-ledger-promote/run-7"], "open=true"),
+        ([], "open=false"),
+        (["feature/holon-ledger-promote/x"], "open=false"),
+    ],
+)
+def test_the_finder_reports_an_open_promotion_pull_request(
+    tmp_path: Path, step_env: dict[str, str], heads: list[str], expected: str
+) -> None:
+    Path(step_env["GH_OPEN_HEADS"]).write_text("".join(f"{head}\n" for head in heads), encoding="utf-8")
+    done = _run_step(_FINDER_STEP, tmp_path, step_env)
+    assert Path(step_env["GITHUB_OUTPUT"]).read_text(encoding="utf-8").splitlines() == [expected]
+    assert ("::notice::" in done.stdout) == (expected == "open=true")
+    assert _gh_calls(step_env) == [
+        "pr list --repo owner/repo --base main --state open --limit 1000 --json headRefName --jq .[].headRefName"
+    ]
 
 
 def test_workflow_yaml_is_self_explaining() -> None:

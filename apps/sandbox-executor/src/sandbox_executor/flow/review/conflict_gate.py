@@ -25,9 +25,14 @@ from sandbox_executor.redaction import redact_agent_secrets
 
 
 class _PostRequestLike(Protocol):
-    review_target: str
-    consensus_data: dict[str, Any]
-    iteration: int
+    @property
+    def review_target(self) -> str: ...
+
+    @property
+    def consensus_data(self) -> dict[str, Any]: ...
+
+    @property
+    def iteration(self) -> int: ...
 
 
 MergeabilityProbe = Callable[..., dict[str, Any]]

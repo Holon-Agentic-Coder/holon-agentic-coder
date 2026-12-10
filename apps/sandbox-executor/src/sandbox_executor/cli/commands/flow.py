@@ -30,6 +30,7 @@ from sandbox_executor.cli.options import (
     add_target_worktree_option,
 )
 from sandbox_executor.flow import FlowStage
+from sandbox_executor.review_convergence import DEFAULT_MAX_REVIEW_ITERATIONS
 from sandbox_executor.review_ensemble import ENSEMBLE_SIZE_HELP
 
 logger = logging.getLogger(__name__)
@@ -148,8 +149,11 @@ def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) ->
     parser.add_argument(
         "--max-review-iterations",
         type=int,
-        default=25,
-        help="Maximum number of autonomous review loop iterations in Stage 4 (must be >= 1, default: 25).",
+        default=DEFAULT_MAX_REVIEW_ITERATIONS,
+        help=(
+            "Maximum autonomous review iterations in Stage 4 (must be >= 1, default: %(default)s); at the cap with "
+            "reviewers still objecting, Stage 4 halts with a re-scope report."
+        ),
     )
     parser.add_argument(
         "--ensemble-size",

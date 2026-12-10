@@ -113,7 +113,9 @@ def _stage_3_pre_existing_ids(stage_3: Mapping[str, Any]) -> list[str]:
         return []
     if not isinstance(ids, list) or not ids or not all(isinstance(test_id, str) and test_id for test_id in ids):
         return []
-    if not all(isinstance(count, int) and not isinstance(count, bool) for count in (failed, errored)):
+    if not isinstance(failed, int) or isinstance(failed, bool):
+        return []
+    if not isinstance(errored, int) or isinstance(errored, bool):
         return []
     if failed + errored != len(ids):
         return []
@@ -301,6 +303,7 @@ class _ReviewTestGate:
         )
         _discard_stale_github_pass(ci_status, source)
 
+        rate: float | None
         if source == TEST_SOURCE_RESOLVER_EVIDENCE:
             rate, failed, detail = 1.0, False, "passing run confirmed locally"
             if (cached := self._tester._cache.get(current_head)) is not None:

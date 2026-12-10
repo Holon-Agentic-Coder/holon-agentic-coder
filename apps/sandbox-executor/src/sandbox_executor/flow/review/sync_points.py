@@ -19,7 +19,7 @@ from sandbox_executor.flow.review.sync_scope import compute_rereview_scope as co
 from sandbox_executor.flow.review.sync_scope import format_conflict_block_reason as format_conflict_block_reason
 from sandbox_executor.flow.review.sync_scope import is_mechanical_only as is_mechanical_only
 from sandbox_executor.flow.review.sync_scope import record_rereview_scope as record_rereview_scope
-from sandbox_executor.flow.target_probe import TargetProbeError, probe_target
+from sandbox_executor.flow.target_probe import TargetProbe, TargetProbeError, probe_target
 from sandbox_executor.flow.target_sync import sync_with_target
 from sandbox_executor.flow.target_sync_result import SyncBoundary, SyncRequest, SyncResult
 from sandbox_executor.out_of_touch_set_evidence import collect_requests
@@ -89,7 +89,7 @@ def sync_review_head(
         return SyncResult("blocked", "", "", "", error=checkout_err)
     stage = FlowStage.CALIBRATE if boundary is SyncBoundary.CALIBRATE else FlowStage.REVIEW
     try:
-        probe = probe_target(worktree, target_branch, getattr(context, _hooks._PROBE_ATTR, None))
+        probe: TargetProbe | None = probe_target(worktree, target_branch, getattr(context, _hooks._PROBE_ATTR, None))
         result = _settled_sync_result(context, boundary, probe)
         if result is None:
             if _commit_pending_ledger_rows(context, context.review_iterations_done, "before target sync", push=push):

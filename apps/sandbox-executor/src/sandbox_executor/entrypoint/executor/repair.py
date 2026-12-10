@@ -5,8 +5,9 @@ import sys
 
 import sandbox_executor.entrypoint.executor.seams as seams
 from sandbox_executor.entrypoint.executor.commands import _CLEAN_GIT_ENV_VARS, _FALLBACK_SAFE_DIRECTORIES, _get_repo
-from sandbox_executor.entrypoint.git_locks import _remove_abandoned_locks, _resolve_local_ref
+from sandbox_executor.entrypoint.git_locks import _resolve_local_ref, clear_abandoned_locks
 from sandbox_executor.git import GitRunnerCallable
+from sandbox_executor.git_paths import index_lock_path
 from sandbox_executor.redaction import redact_agent_secrets
 from sandbox_executor.submodule_gitfile import find_broken_submodule_gitfiles, repair_submodule_gitfiles
 
@@ -31,7 +32,7 @@ def _needs_lock_cleanup(repo_dir: str, probe_err: str) -> bool:
     return (
         "index.lock" in probe_err
         or "cannot lock ref" in probe_err
-        or os.path.exists(os.path.join(repo_dir, ".git", "index.lock"))
+        or os.path.exists(index_lock_path(repo_dir))
     )
 
 
@@ -72,8 +73,7 @@ def _probe_git_repo(repo_dir: str) -> tuple[bool, str]:
         else:
             return False, err
 
-    index_lock = os.path.join(repo_dir, ".git", "index.lock")
-    if os.path.exists(index_lock):
+    if os.path.exists(index_lock_path(repo_dir)):
         return False, "stale .git/index.lock detected"
 
     res_head = repo.rev_parse("HEAD", verify=True)
@@ -102,7 +102,7 @@ def _repair_git_repo(
         _persist_safe_directory(repo_dir)
 
     if _needs_lock_cleanup(repo_dir, probe_err):
-        _clear_abandoned_locks(repo_dir)
+        clear_abandoned_locks(repo_dir)
 
     _strip_leaked_git_env_vars()
 
@@ -139,18 +139,6 @@ def _persist_safe_directory(repo_dir: str) -> None:
             file=sys.stderr,
         )
         _FALLBACK_SAFE_DIRECTORIES.add(os.path.realpath(repo_dir))
-
-
-def _clear_abandoned_locks(repo_dir: str) -> None:
-    removed, still_held = _remove_abandoned_locks(repo_dir)
-    for lock in removed:
-        print(f"Warning: removed abandoned git lock file {lock}", file=sys.stderr)
-    if still_held:
-        print(
-            "Warning: git lock file(s) too young to be declared abandoned are left in place: "
-            f"{', '.join(still_held)}. They may belong to a running git process.",
-            file=sys.stderr,
-        )
 
 
 def _restore_head(repo_dir: str, target_branch: str, plan_branch: str | None) -> None:

@@ -63,7 +63,6 @@ from sandbox_executor.entrypoint.executor.outcome import finalise_execution_note
 from sandbox_executor.entrypoint.executor.pre_push import _conflicted_files as _conflicted_files
 from sandbox_executor.entrypoint.executor.pre_push import _reconcile_conflicted_merge as _reconcile_conflicted_merge
 from sandbox_executor.entrypoint.executor.pre_push import sync_and_reconcile_pre_push as sync_and_reconcile_pre_push
-from sandbox_executor.entrypoint.executor.repair import _clear_abandoned_locks as _clear_abandoned_locks
 from sandbox_executor.entrypoint.executor.repair import _configure_executor_identity as _configure_executor_identity
 from sandbox_executor.entrypoint.executor.repair import _persist_safe_directory as _persist_safe_directory
 from sandbox_executor.entrypoint.executor.repair import _probe_git_repo as _probe_git_repo

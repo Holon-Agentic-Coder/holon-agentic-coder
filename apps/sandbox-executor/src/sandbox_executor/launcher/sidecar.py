@@ -12,7 +12,7 @@ import sandbox_executor.launcher.proxy_paths as proxy_paths
 import sandbox_executor.launcher.proxy_readiness as proxy_readiness
 import sandbox_executor.launcher.root_ca as root_ca
 import sandbox_executor.launcher.sidecar_plan as sidecar_plan
-from sandbox_executor.launcher.coherence import _TRUTHY_ENV_VALUES
+from sandbox_executor.env_resolve import env_flag
 from sandbox_executor.launcher.coherence import detect_holon_coherence as detect_holon_coherence
 from sandbox_executor.launcher.coherence import get_host_proxy_envs as get_host_proxy_envs
 from sandbox_executor.launcher.proxy_paths import PROXY_LISTEN_PORT
@@ -182,7 +182,7 @@ def get_token_reduction_mounts_and_envs(
 
 
 def _opted_in_mounts_and_envs(token_reduce: bool, mitm_web: bool) -> tuple[list[str], dict[str, str]]:
-    is_passive = os.getenv("HOLON_PASSIVE_MONITORING", "").strip().lower() in _TRUTHY_ENV_VALUES
+    is_passive = env_flag("HOLON_PASSIVE_MONITORING")
     if token_reduce or mitm_web or is_passive:
         if mitm_web:
             return setup_token_reduction_proxy(mitm_web=True)

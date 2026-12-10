@@ -10,9 +10,9 @@ from dataclasses import dataclass
 from pathlib import PurePosixPath
 
 try:
-    from scripts.self_explaining_hash import shell_comments, toml_comments, yaml_comments
+    from scripts.self_explaining_hash import NumberedLine, shell_comments, toml_comments, yaml_comments
 except ImportError:
-    from self_explaining_hash import shell_comments, toml_comments, yaml_comments
+    from self_explaining_hash import NumberedLine, shell_comments, toml_comments, yaml_comments
 
 REASON_PREFIX = "why:"
 MACHINE_DIRECTIVE = re.compile(r"(?:noqa\b|type:\s*\S|pragma:|fmt:\s*(?:off|on|skip)\b|shellcheck\s)")
@@ -104,24 +104,24 @@ def python_findings(text: str) -> list[Finding]:
     return python_docstrings(text) + python_comments(text)
 
 
-def line_comment_findings(comments: Iterable[tuple[int, str]]) -> list[Finding]:
-    return [Finding(number, number, "comment", comment) for number, comment in comments]
+@dataclass(frozen=True)
+class CommentSyntax:
+    extractor: Callable[..., Iterable[NumberedLine]]
+    reads_whole_text: bool = False
+    heredocs: bool | None = None
+
+    def findings(self, text: str) -> list[Finding]:
+        source = text if self.reads_whole_text else list(enumerate(text.splitlines(), start=1))
+        options = {} if self.heredocs is None else {"heredocs": self.heredocs}
+        return [Finding(number, number, "comment", comment) for number, comment in self.extractor(source, **options)]
 
 
-def shell_findings(text: str) -> list[Finding]:
-    return line_comment_findings(shell_comments(enumerate(text.splitlines(), start=1)))
-
-
-def makefile_findings(text: str) -> list[Finding]:
-    return line_comment_findings(shell_comments(enumerate(text.splitlines(), start=1), heredocs=False))
-
-
-def yaml_findings(text: str) -> list[Finding]:
-    return line_comment_findings(yaml_comments(list(enumerate(text.splitlines(), start=1))))
-
-
-def toml_findings(text: str) -> list[Finding]:
-    return line_comment_findings(toml_comments(text))
+FINDERS: dict[str, CommentSyntax] = {
+    "shell": CommentSyntax(shell_comments),
+    "makefile": CommentSyntax(shell_comments, heredocs=False),
+    "yaml": CommentSyntax(yaml_comments),
+    "toml": CommentSyntax(toml_comments, reads_whole_text=True),
+}
 
 
 def javascript_comment_kind(comment: str) -> str:
@@ -143,19 +143,19 @@ def javascript_findings(text: str) -> list[Finding]:
 
 SUFFIX_FINDERS: dict[str, Callable[[str], list[Finding]]] = {
     ".py": python_findings,
-    ".toml": toml_findings,
-    ".mk": makefile_findings,
+    ".toml": FINDERS["toml"].findings,
+    ".mk": FINDERS["makefile"].findings,
     **dict.fromkeys(JAVASCRIPT_SUFFIXES, javascript_findings),
-    **dict.fromkeys(YAML_SUFFIXES, yaml_findings),
+    **dict.fromkeys(YAML_SUFFIXES, FINDERS["yaml"].findings),
 }
 FENCE_LANGUAGE_FINDERS: dict[str, Callable[[str], list[Finding]]] = {
     "python": python_findings,
     "py": python_findings,
-    "sh": shell_findings,
-    "bash": shell_findings,
-    "shell": shell_findings,
-    "yaml": yaml_findings,
-    "yml": yaml_findings,
+    "sh": FINDERS["shell"].findings,
+    "bash": FINDERS["shell"].findings,
+    "shell": FINDERS["shell"].findings,
+    "yaml": FINDERS["yaml"].findings,
+    "yml": FINDERS["yaml"].findings,
 }
 
 
@@ -233,8 +233,8 @@ def language_finder(path: str, text: str) -> Callable[[str], list[Finding]] | No
     if finder is not None:
         return finder
     if pure_path.name in MAKEFILE_NAMES:
-        return makefile_findings
-    return shell_findings if is_shell_like(pure_path, text) else None
+        return FINDERS["makefile"].findings
+    return FINDERS["shell"].findings if is_shell_like(pure_path, text) else None
 
 
 def find_comments_and_docstrings(path: str, text: str) -> list[Finding]:

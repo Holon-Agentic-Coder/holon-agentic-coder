@@ -6,6 +6,7 @@ import sandbox_executor.entrypoint.executor.seams as seams
 from sandbox_executor.entrypoint.agent_output_block import get_agent_log_byte_budget
 from sandbox_executor.entrypoint.execution_args import _parse_review_finding_ids, _parse_review_iteration
 from sandbox_executor.entrypoint.executor.commands import is_action_logging_enabled
+from sandbox_executor.env_resolve import env_value
 from sandbox_executor.ledger import (
     ActionRecord,
     extract_action_provenance_from_commit,
@@ -44,18 +45,18 @@ class AgentOutputRecorder:
         run = self._run
         intent_data = run.intent_data
         run.action_origin = (
-            os.getenv("HOLON_ACTION_ORIGIN")
+            env_value("HOLON_ACTION_ORIGIN")
             or (intent_data.get("action_origin") or intent_data.get("origin") if intent_data else None)
             or _DEFAULT_ACTION_ORIGIN
         )
-        run.review_severity = os.getenv("HOLON_REVIEW_SEVERITY") or (
+        run.review_severity = env_value("HOLON_REVIEW_SEVERITY") or (
             intent_data.get("review_severity") if intent_data else None
         )
         run.review_iteration = _parse_review_iteration(
-            os.getenv("HOLON_REVIEW_ITERATION") or (intent_data.get("review_iteration") if intent_data else None)
+            env_value("HOLON_REVIEW_ITERATION") or (intent_data.get("review_iteration") if intent_data else None)
         )
         run.review_finding_ids = _parse_review_finding_ids(
-            os.getenv("HOLON_REVIEW_FINDING_IDS") or (intent_data.get("review_finding_ids") if intent_data else None)
+            env_value("HOLON_REVIEW_FINDING_IDS") or (intent_data.get("review_finding_ids") if intent_data else None)
         )
         if run.action_origin == _DEFAULT_ACTION_ORIGIN:
             self._merge_commit_provenance()

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import argparse
 
-from sandbox_executor import cli
+from sandbox_executor.cli.doctor import run_doctor as run
 from sandbox_executor.cli.options import add_runner_options, add_target_worktree_option
 
 ORDER = 80
@@ -30,7 +30,3 @@ def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) ->
         help="Probe timeout in seconds (default: HOLON_PREFLIGHT_TIMEOUT, then 60).",
     )
     parser.set_defaults(_run=run)
-
-
-def run(args: argparse.Namespace) -> int:
-    return cli.run_doctor(args)

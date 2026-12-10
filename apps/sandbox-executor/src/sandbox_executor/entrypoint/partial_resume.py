@@ -4,6 +4,7 @@ import sys
 from collections.abc import Callable
 from dataclasses import dataclass
 
+from sandbox_executor.entrypoint.git_locks import clear_abandoned_locks
 from sandbox_executor.git import GitRepository
 from sandbox_executor.plan_paths import REFRESH_MERGE_PREFIX, SYNC_MERGE_PREFIX, split_plan_branch
 from sandbox_executor.redaction import redact_agent_secrets
@@ -152,6 +153,7 @@ def start_execution_branch(
     elif partial_branch:
         print(f"Starting from the plan tip of {plan_branch}: {redact_agent_secrets(start.reason)}", file=sys.stderr)
     start_point = start.head or plan_tip
+    clear_abandoned_locks(repo.repo_dir)
     repo.run(["checkout", "-b", exec_branch, *([start_point] if start_point else [])])
     merge_error = merge(plan_tip) if start.head and plan_tip else None
     if merge_error and plan_tip:

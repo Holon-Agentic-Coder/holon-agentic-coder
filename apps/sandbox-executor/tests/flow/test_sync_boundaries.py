@@ -411,7 +411,7 @@ def test_stage5_resume_flow_start_syncs_execution_branch_not_calibrated(
     tmp_path_factory: pytest.TempPathFactory, tmp_path: Path
 ) -> None:
     from sandbox_executor.flow.calibrate_sync import prepare_calibrated_branch
-    from sandbox_executor.flow.target_sync_hooks import active_flow_branch
+    from sandbox_executor.flow.target_sync_hooks import _branch_candidates
     from sandbox_executor.ref_names import calibration_branch
 
     work = sync_work(tmp_path_factory, tmp_path)
@@ -424,7 +424,7 @@ def test_stage5_resume_flow_start_syncs_execution_branch_not_calibrated(
     ctx = _context_for(work, FlowStage.CALIBRATE)
     ctx.calibrated_branch = calibrated
 
-    assert active_flow_branch(ctx, FlowStage.CALIBRATE) == FLOW_BRANCH
+    assert _branch_candidates(ctx, FlowStage.CALIBRATE) == (FLOW_BRANCH,)
     assert at_flow_start(ctx, FlowStage.CALIBRATE) is None
     assert _git(work, "rev-parse", f"refs/heads/{calibrated}") == exec_before
     exec_after = _git(work, "rev-parse", f"origin/{FLOW_BRANCH}")

@@ -8,7 +8,7 @@ from typing import Any
 from sandbox_executor.entrypoint.execution_workspace import workspace_mounted
 from sandbox_executor.flow import target_sync_hooks as _hooks
 from sandbox_executor.flow.conflict_classes import ConflictClass
-from sandbox_executor.flow.conflict_resolver_role import conflict_code_resolver
+from sandbox_executor.flow.conflict_resolver_role import _ConflictCodeResolver
 from sandbox_executor.flow.context import FlowContext, FlowStage
 from sandbox_executor.flow.git_refs import _resolve_branch_ref, _track_local_branch
 from sandbox_executor.flow.github.merge import PROTECTED_BRANCHES, _bare_branch
@@ -98,7 +98,7 @@ def sync_review_head(
                 os.path.join(worktree, _hooks._LEDGER_REL),
                 _hooks._execution_id_of(branch, stage, boundary),
             )
-            resolver = conflict_code_resolver(context)
+            resolver = _ConflictCodeResolver(context)
             req = SyncRequest(
                 worktree, branch, target_branch, stage.value, boundary, ledger, exec_id, probe, resolver, push=push
             )

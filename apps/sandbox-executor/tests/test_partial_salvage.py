@@ -20,7 +20,7 @@ from sandbox_executor.flow.partial_salvage import (
     SalvageError,
     _publish_partial,
     _salvage_row,
-    leftover_paths,
+    _status_paths,
     salvage_leftovers,
 )
 from sandbox_executor.ledger import read_merged_rows_at_ref
@@ -138,7 +138,7 @@ def test_only_engine_owned_files_dirty_makes_no_commit(work: Path) -> None:
     (work / LEDGER).write_text("{}\n", encoding="utf-8")
     (work / "executions").mkdir()
     (work / "executions" / f"{EXEC_ID}.md").write_text("# notes\n", encoding="utf-8")
-    assert leftover_paths(str(work)) == []
+    assert _status_paths(str(work))[0] == []
     result = salvage_leftovers(context(work), prefix())
     assert result.sha is None
     assert git(work, "rev-parse", "HEAD") == head

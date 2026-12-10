@@ -14,7 +14,7 @@ from sandbox_executor.calibration import run as calibration_run_module
 from sandbox_executor.cli.commands import calibrate as calibrate_command
 from sandbox_executor.flow import FlowContext, FlowStage, StageResult, StageStatus
 from sandbox_executor.flow.stage5 import _reconcile_execution
-from sandbox_executor.flow.stage5_ledger import already_reconciled
+from sandbox_executor.flow.stage5_ledger import recorded_verdicts
 from sandbox_executor.flow.stages import calibrate as calibrate_stage_module
 from sandbox_executor.flow.stages.calibrate import run_calibrate_stage
 from sandbox_executor.knowledge.index import ActionIndexDatabase
@@ -323,7 +323,7 @@ def test_missing_summary_row_skips_reconciliation_without_guessing(
 def test_already_reconciled_guard(tmp_path: Path, rows: list, expected: bool) -> None:
     ledger = tmp_path / "executions.jsonl"
     ledger.write_text("".join((row if isinstance(row, str) else json.dumps(row)) + "\n" for row in rows))
-    assert already_reconciled(str(ledger), EXEC) is expected
+    assert bool(recorded_verdicts(str(ledger), EXEC)) is expected
 
 
 def _recorded_ledger_context(tmp_path: Path) -> FlowContext:

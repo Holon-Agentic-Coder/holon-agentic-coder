@@ -16,7 +16,7 @@ from sandbox_executor.budgets import BudgetBreach
 from sandbox_executor.entrypoint import executor
 from sandbox_executor.entrypoint.executor import seams
 from sandbox_executor.flow import FlowContext
-from sandbox_executor.flow.partial_salvage import leftover_paths, salvage_leftovers
+from sandbox_executor.flow.partial_salvage import _status_paths, salvage_leftovers
 from sandbox_executor.turns import TurnResult
 
 from tests.executor_fixtures import (
@@ -233,7 +233,7 @@ def test_host_interrupted_salvage_with_only_scratch_files_makes_no_commit_and_lo
     head_before = scratch_harness.git(workspace, "rev-parse", "HEAD").strip()
 
     scratch_paths = _write_scratch_tree(workspace)
-    assert leftover_paths(workspace) == []
+    assert _status_paths(workspace)[0] == []
 
     ctx = FlowContext(
         repo_dir=workspace,

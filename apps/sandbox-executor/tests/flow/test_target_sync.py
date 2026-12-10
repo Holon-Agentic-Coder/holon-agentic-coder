@@ -17,7 +17,7 @@ from sandbox_executor.flow import (
 from sandbox_executor.flow.context import FlowContext, FlowStage
 from sandbox_executor.flow.target_probe import TargetProbe
 from sandbox_executor.flow.target_sync import sync_with_target
-from sandbox_executor.flow.target_sync_hooks import active_flow_branch, at_flow_start, at_stage_boundary
+from sandbox_executor.flow.target_sync_hooks import _branch_candidates, at_flow_start, at_stage_boundary
 from sandbox_executor.flow.target_sync_result import CodeResolution, SyncBoundary, SyncRequest
 from sandbox_executor.git import run_git
 from sandbox_executor.ledger import read_merged_rows
@@ -320,11 +320,11 @@ def test_active_flow_branch_selects_plan_branch_for_stage3_pre_dispatch_boundari
         execution_branch="I-1-x/P-2/E-1/_",
     )
 
-    assert active_flow_branch(ctx, FlowStage.EXECUTE, SyncBoundary.FLOW_START) == "I-1-x/P-2/_"
-    assert active_flow_branch(ctx, FlowStage.EXECUTE, SyncBoundary.STAGE_START) == "I-1-x/P-2/_"
-    assert active_flow_branch(ctx, FlowStage.EXECUTE, SyncBoundary.STAGE_END) == "I-1-x/P-2/E-1/_"
-    assert active_flow_branch(ctx, FlowStage.EXECUTE, SyncBoundary.TURN) == "I-1-x/P-2/E-1/_"
-    assert active_flow_branch(ctx, FlowStage.EXECUTE) == "I-1-x/P-2/E-1/_"
+    assert _branch_candidates(ctx, FlowStage.EXECUTE, SyncBoundary.FLOW_START)[0] == "I-1-x/P-2/_"
+    assert _branch_candidates(ctx, FlowStage.EXECUTE, SyncBoundary.STAGE_START)[0] == "I-1-x/P-2/_"
+    assert _branch_candidates(ctx, FlowStage.EXECUTE, SyncBoundary.STAGE_END)[0] == "I-1-x/P-2/E-1/_"
+    assert _branch_candidates(ctx, FlowStage.EXECUTE, SyncBoundary.TURN)[0] == "I-1-x/P-2/E-1/_"
+    assert _branch_candidates(ctx, FlowStage.EXECUTE)[0] == "I-1-x/P-2/E-1/_"
 
 
 @pytest.mark.parametrize("boundary", [SyncBoundary.FLOW_START, SyncBoundary.STAGE_START])

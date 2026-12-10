@@ -17,7 +17,7 @@ from sandbox_executor.flow.review.main_baseline_guard import BaselineSeams
 from sandbox_executor.flow.review.merged_head_gate import MergedHeadSeams
 from sandbox_executor.flow.review.merged_head_resume import pending_scoped_restart
 from sandbox_executor.flow.review.merged_head_routing import route_merged_head_failure
-from sandbox_executor.flow.review_restart import is_review_restart, stage5_merged_head_gate
+from sandbox_executor.flow.review_restart import stage5_merged_head_gate
 from sandbox_executor.ledger import read_merged_rows
 
 BRANCH = "I-1-x/P-1-A/E-1-A/_"
@@ -328,7 +328,11 @@ def _kept(_context: FlowContext, record: dict[str, Any], *_args: Any, **_kwargs:
 
 
 def _kept_consensus_refuses_calibration(ctx: FlowContext, stopped: Any, record: dict[str, Any]) -> None:
-    assert stopped is not None and stopped.status == StageStatus.FAILED and not is_review_restart(stopped)
+    assert (
+        stopped is not None
+        and stopped.status == StageStatus.FAILED
+        and not (stopped.stage == FlowStage.CALIBRATE and stopped.payload.get("review_restart"))
+    )
     assert "review_restart" not in stopped.payload and stopped.payload["merged_head_ci"] == record
     assert record["blocked_on"] == "main-baseline-failing" and record["consensus_withdrawal"]["withdrawn"] is False
     assert "the consensus was kept: main-baseline-failing" in stopped.error

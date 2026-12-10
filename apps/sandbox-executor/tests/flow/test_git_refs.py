@@ -280,7 +280,7 @@ class TestStageTargetsIgnoreOperatorHead:
         assert _git(repo, "status", "--porcelain") == ""
 
     def test_stage_conflict_probes_name_each_stage_branch(self, flow_repos, tmp_path):
-        from sandbox_executor.flow.target_sync_hooks import active_flow_branch, at_stage_boundary
+        from sandbox_executor.flow.target_sync_hooks import _branch_candidates, at_stage_boundary
         from sandbox_executor.flow.target_sync_result import SyncBoundary
 
         host, origin = flow_repos
@@ -289,7 +289,7 @@ class TestStageTargetsIgnoreOperatorHead:
 
         def _record_boundary(context, stage, boundary):
             if boundary is SyncBoundary.STAGE_START:
-                branches[stage.value] = active_flow_branch(context, stage)
+                branches[stage.value] = next((branch for branch in _branch_candidates(context, stage) if branch), "")
             return at_stage_boundary(context, stage, boundary)
 
         with (

@@ -6,7 +6,7 @@ from datetime import UTC, datetime
 
 from sandbox_executor.entrypoint.execution_workspace import workspace_mounted
 from sandbox_executor.flow.base_files import base_branch_name
-from sandbox_executor.flow.conflict_resolver_role import conflict_code_resolver
+from sandbox_executor.flow.conflict_resolver_role import _ConflictCodeResolver
 from sandbox_executor.flow.context import FlowContext, FlowStage, StageResult
 from sandbox_executor.flow.dispatch import _stage_failure
 from sandbox_executor.flow.git_refs import _track_local_branch
@@ -60,10 +60,6 @@ def _branch_candidates(
         FlowStage.CALIBRATE: (context.execution_branch,),
     }
     return candidates.get(stage, ())
-
-
-def active_flow_branch(context: FlowContext, stage: FlowStage, boundary: SyncBoundary | None = None) -> str:
-    return next((branch for branch in _branch_candidates(context, stage, boundary) if branch), "")
 
 
 def _active_branch_ref(
@@ -155,7 +151,7 @@ def _run_boundary_sync(
         return blocked, _blocked_stage_failure(context, stage, boundary, branch, blocked)
     ledger, exec_id = os.path.join(worktree, _LEDGER_REL), _execution_id_of(branch, stage, boundary)
     req = SyncRequest(
-        worktree, branch, target_branch, stage.value, boundary, ledger, exec_id, probe, conflict_code_resolver(context)
+        worktree, branch, target_branch, stage.value, boundary, ledger, exec_id, probe, _ConflictCodeResolver(context)
     )
     try:
         result = _sync_after_salvage(context, stage, req, probe)

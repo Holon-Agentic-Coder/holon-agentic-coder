@@ -19,8 +19,8 @@ from sandbox_executor.flow.github.ci import (
 from sandbox_executor.flow.github.ci_failure_detail import (
     MAX_STEP_LOOKUPS,
     DetailLookup,
-    bare_detail,
     describe_failure,
+    failure_detail,
     gh_detail_lookup,
 )
 from sandbox_executor.flow.github.ci_final_head_rerun import BOOKKEEPING_PATH_PREFIXES as BOOKKEEPING_PATH_PREFIXES
@@ -178,7 +178,7 @@ def not_pushed_record() -> dict[str, Any]:
 def _failed_details(ci_status: dict[str, Any], names: list[str], detail_lookup: DetailLookup) -> list[dict[str, Any]]:
     checks = _failed_checks_by_name(ci_status, names)
     looked_up = [detail_lookup(c) if i < MAX_STEP_LOOKUPS else None for i, c in enumerate(checks)]
-    return [d or bare_detail(c["name"]) for c, d in zip(checks, looked_up, strict=True)]
+    return [d or failure_detail(c["name"], None) for c, d in zip(checks, looked_up, strict=True)]
 
 
 def classify_final_head(
@@ -290,6 +290,6 @@ def format_final_head_ci(record: Mapping[str, Any] | None) -> str:
     if state == "success":
         return "final head CI: success"
     if state == "failed":
-        details = record.get("failed_details") or [bare_detail(n) for n in record["failed_checks"]]  # type: ignore[index]
+        details = record.get("failed_details") or [failure_detail(n, None) for n in record["failed_checks"]]  # type: ignore[index]
         return f"final head CI: failed: {', '.join(describe_failure(d) for d in details)}"
     return f"final head CI: {state}" + (f" ({reason})" if reason else "")

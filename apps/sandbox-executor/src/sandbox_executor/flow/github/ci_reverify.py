@@ -9,8 +9,8 @@ from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.github.approval_invalidation import invalidate_approval
 from sandbox_executor.flow.github.ci_failure_detail import (
     STEP_LOOKUP_TIMEOUT_SECONDS,
-    bare_detail,
     describe_failure,
+    failure_detail,
     short_sha,
 )
 from sandbox_executor.flow.github.stage5_test_failure import record_stage5_test_failure
@@ -70,7 +70,7 @@ def _report(verdict: str, record: Mapping[str, Any], final_head: str | None, mov
     head = short_sha(final_head)
     rerun = _timing_rerun_clause(record)
     if verdict == RED:
-        failed_details = record.get("failed_details") or [bare_detail(n) for n in record.get("failed_checks") or []]
+        failed_details = record.get("failed_details") or [failure_detail(n, None) for n in record.get("failed_checks") or []]
         failure_summary = ", ".join(describe_failure(d) for d in failed_details)
         return f"CI is red on final head {head}{rerun}: {failure_summary}. Not ready to merge."
     if verdict == UNVERIFIED:
@@ -91,7 +91,7 @@ def reverify_final_head(
         "final_head": final_head,
         "head_moved": head_moved,
         "failed_details": (
-            list(record.get("failed_details") or [bare_detail(n) for n in record.get("failed_checks") or []])
+            list(record.get("failed_details") or [failure_detail(n, None) for n in record.get("failed_checks") or []])
             if verdict == RED
             else []
         ),

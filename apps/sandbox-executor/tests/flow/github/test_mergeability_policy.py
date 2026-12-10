@@ -2,15 +2,15 @@
 
 from __future__ import annotations
 
+import subprocess
+
 import pytest
 from sandbox_executor.flow.github.mergeability_policy import (
     gh_view_verdict,
-    local_error_result,
     merge_refusal_reason,
     merge_tree_verdict,
     mergeability_result,
     missing_ref_result,
-    not_a_repository_result,
 )
 from sandbox_executor.flow.github.pr import check_pr_mergeability
 
@@ -81,12 +81,28 @@ def test_gh_view_verdict_keeps_an_open_pr_with_unknown_mergeability_computing():
     assert result["pr_state"] == "OPEN"
 
 
-def test_every_local_verdict_carries_an_empty_pr_state():
+def _failing_git(stderr):
+    def run_git(args, cwd, check):
+        return subprocess.CompletedProcess(args, 128, stdout="", stderr=stderr)
+
+    return run_git
+
+
+def _raising_git(args, cwd, check):
+    raise ValueError("boom")
+
+
+def _local_mergeability_with_git(monkeypatch, repo_dir, run_git):
+    monkeypatch.setattr("sandbox_executor.flow.github.pr.run_git", run_git)
+    return check_pr_mergeability(repo_dir, "feature", github=FakeGitHub(available=False))
+
+
+def test_every_local_verdict_carries_an_empty_pr_state(monkeypatch):
     local_results = [
         merge_tree_verdict(0, ""),
         missing_ref_result("origin/feature", "branch", [], ""),
-        not_a_repository_result("/repo", ""),
-        local_error_result("boom"),
+        _local_mergeability_with_git(monkeypatch, "/repo", _failing_git("")),
+        _local_mergeability_with_git(monkeypatch, "/repo", _raising_git),
         mergeability_result("MERGEABLE", "CLEAN"),
     ]
     assert [result["pr_state"] for result in local_results] == [""] * len(local_results)
@@ -127,11 +143,13 @@ def test_missing_ref_result():
     )
 
 
-def test_not_a_repository_and_local_error_results():
-    assert not_a_repository_result("/tmp/x", "fatal") == local(
+def test_not_a_repository_and_local_error_results(monkeypatch):
+    assert _local_mergeability_with_git(monkeypatch, "/tmp/x", _failing_git("fatal")) == local(
         "UNKNOWN", "UNKNOWN", diagnostics={"error": "not a git repository: /tmp/x", "stderr": "fatal"}
     )
-    assert local_error_result(ValueError("boom")) == local("UNKNOWN", "UNKNOWN", diagnostics={"error": "boom"})
+    assert _local_mergeability_with_git(monkeypatch, "/tmp/x", _raising_git) == local(
+        "UNKNOWN", "UNKNOWN", diagnostics={"error": "boom"}
+    )
 
 
 def test_mergeability_result_gives_each_result_its_own_diagnostics():

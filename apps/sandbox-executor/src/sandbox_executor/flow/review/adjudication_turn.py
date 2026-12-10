@@ -100,6 +100,21 @@ def _joined(indices: Sequence[int]) -> str:
     return ", ".join(str(index) for index in indices)
 
 
+def _record_turn(rt: _LoopRuntime, state: _ReviewLoopState, challenged: list[int], kept: list[ReviewerResult]) -> None:
+    head = state.reviewed_head_sha or ""
+    signatures = sorted({sig for r in state.reviewers if r.index in challenged for sig in _signatures_of(r)})
+    # why: recorded before the pass runs, so a finding is adjudicated at most once even if the turn pass then fails.
+    rt.context.review_state.setdefault(_ADJUDICATED_KEY, []).extend(list(sig) for sig in signatures)
+    rt.context.review_state[_TURN_KEY] = {
+        "challenged": challenged,
+        "kept": [records._reviewer_summary(r) for r in kept],
+        "signatures": [list(sig) for sig in signatures],
+        "head": head,
+        "fingerprint": approval_fingerprint_of(rt.repo_dir, head, state.effective_base_branch),
+        "dispatched": False,
+    }
+
+
 def _begin_turn(
     rt: _LoopRuntime,
     state: _ReviewLoopState,
@@ -111,21 +126,9 @@ def _begin_turn(
         return False
     if not _reviewers_allow_turn(rt, state, challenged):
         return False
-    head = state.reviewed_head_sha or ""
     kept = [r for r in state.reviewers if r.index not in challenged]
-    signatures = sorted({sig for r in state.reviewers if r.index in challenged for sig in _signatures_of(r)})
     rows = [row for row in adjudication.suppressed if set(row.reviewers) & set(challenged)]
-    # why: recorded before the pass runs, so a finding is adjudicated at most once even if the turn pass then fails.
-    adjudicated = rt.context.review_state.setdefault(_ADJUDICATED_KEY, [])
-    adjudicated.extend(list(sig) for sig in signatures)
-    rt.context.review_state[_TURN_KEY] = {
-        "challenged": challenged,
-        "kept": [records._reviewer_summary(r) for r in kept],
-        "signatures": [list(sig) for sig in signatures],
-        "head": head,
-        "fingerprint": approval_fingerprint_of(rt.repo_dir, head, state.effective_base_branch),
-        "dispatched": False,
-    }
+    _record_turn(rt, state, challenged, kept)
     delta_review.record_addressed_findings(rt.context, [_challenged_row(row, state) for row in rows])
     rt.context.log(
         f"[Review Loop] Adjudication turn after iteration {state.iteration}: reviewer(s) {_joined(challenged)} "

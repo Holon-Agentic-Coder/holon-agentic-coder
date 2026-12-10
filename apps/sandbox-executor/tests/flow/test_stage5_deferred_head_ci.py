@@ -14,7 +14,6 @@ from sandbox_executor.flow.calibrate_sync import _MERGED_FOLLOW_UP_ATTR
 from sandbox_executor.flow.calibrate_target_sync import (
     _CalibrateRestartRequired,
     make_calibrate_retry_sync,
-    sync_before_calibration,
 )
 from sandbox_executor.flow.github.ci_wait import CiWaitPolicy
 from sandbox_executor.flow.review.approval_fingerprint import approval_fingerprint_of
@@ -42,7 +41,6 @@ FINAL = "c" * 40
 SECOND_MERGED = "d" * 40
 FINGERPRINT = "pf2:" + "f" * 40
 OTHER_FINGERPRINT = "pf2:" + "e" * 40
-START = "2026-12-08T00:00:00Z"
 CARRY_OVER = {"approved_head": APPROVED, "merged_head": MERGED, "approval_fingerprint": FINGERPRINT}
 ALREADY_PUSHED = "the calibration commits are already pushed"
 NOT_PUSHED = "no calibration commit was pushed to the execution branch"
@@ -279,7 +277,11 @@ def test_a_red_final_head_on_a_real_repository_keeps_the_approval_over_the_calib
         lambda *args, **_kwargs: withdrawals.append(args) or {"withdrawn": True},
     )
 
-    assert sync_before_calibration(ctx, START) is None
+    _git(work, "checkout", FLOW_BRANCH)
+    _git(work, "merge", "--no-edit", "origin/main")
+    _git(work, "push", "origin", FLOW_BRANCH)
+    stopped, _ = stage5_merged_head_gate(ctx, defer_ci_wait=True)
+    assert stopped is None
     deferred = ctx.review_state["deferred_merged_head"]
     merged = _git(work, "rev-parse", f"origin/{FLOW_BRANCH}")
     assert (deferred["state"], deferred["head_sha"]) == ("deferred", merged)

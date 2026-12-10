@@ -36,7 +36,7 @@ from tests.test_review_loop import (  # noqa: F401 - _sandboxed_clean_reviewers 
 
 @pytest.mark.parametrize(
     "failure",
-    [GhResult(True, 1, "", "HTTP 502"), spawn_failure("HTTP 502")],
+    [GhResult(True, 1, "", "HTTP 403"), spawn_failure("HTTP 403")],
     ids=["returned-failure", "raised"],
 )
 def test_failed_post_makes_the_loop_non_approved(tmp_path, failure):
@@ -51,7 +51,7 @@ def test_failed_post_makes_the_loop_non_approved(tmp_path, failure):
     assert res["consensus"]["status"] == "post_failed"
     assert res["consensus"]["score"] == 0.0
     assert res["halted_for_human"] is False
-    assert "HTTP 502" in res["error"]
+    assert "HTTP 403" in res["error"]
     rows = _ledger_rows(tmp_path)
     posts = [r for r in rows if str(r.get("action_id", "")).startswith("ACT-POST")]
     assert len(posts) == 1
@@ -71,14 +71,14 @@ def test_failed_post_makes_the_cli_exit_one(tmp_path, capsys):
     )
     (tmp_path / "holon-knowledge" / "ledger").mkdir(parents=True)
     # why: measured CI, so the post is attempted
-    stack, _verify, _github = _green_patches(ci=_GREEN_CI, failure=GhResult(True, 1, "", "HTTP 502"))
+    stack, _verify, _github = _green_patches(ci=_GREEN_CI, failure=GhResult(True, 1, "", "HTTP 403"))
     with stack:
         code = run_review_loop_cli(args)
 
     assert code == 1
     out = capsys.readouterr().out
     assert "POST_FAILED" in out
-    assert "Reason:" in out and "HTTP 502" in out
+    assert "Reason:" in out and "HTTP 403" in out
 
 
 def test_dry_run_is_never_approved(tmp_path):

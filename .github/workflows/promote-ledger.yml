@@ -80,7 +80,7 @@ jobs:
           GH_TOKEN: ${{ env.HOLON_LEDGER_BOT_TOKEN }}
         run: |
           set -euo pipefail
-          heads="$(gh pr list --repo "${GITHUB_REPOSITORY}" --base main --state open --json headRefName --jq '.[].headRefName')"
+          heads="$(gh pr list --repo "${GITHUB_REPOSITORY}" --base main --state open --limit 1000 --json headRefName --jq '.[].headRefName')"
           while IFS= read -r head; do
             case "${head}" in
               holon-ledger-promote/*)

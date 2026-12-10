@@ -319,7 +319,7 @@ def test_the_finder_reports_an_open_promotion_pull_request(
     assert Path(step_env["GITHUB_OUTPUT"]).read_text(encoding="utf-8").splitlines() == [expected]
     assert ("::notice::" in done.stdout) == (expected == "open=true")
     assert _gh_calls(step_env) == [
-        "pr list --repo owner/repo --base main --state open --json headRefName --jq .[].headRefName"
+        "pr list --repo owner/repo --base main --state open --limit 1000 --json headRefName --jq .[].headRefName"
     ]
 
 

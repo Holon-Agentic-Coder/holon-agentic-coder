@@ -44,6 +44,9 @@ logger = logging.getLogger(__name__)
 
 GitRunnerCallable = Callable[..., subprocess.CompletedProcess[str]]
 
+# why: status rewrites the index under index.lock for minutes under load; a killed status fails a stage, leaks the lock
+INDEX_REFRESH_TIMEOUT_SECONDS = 300
+
 
 class GitCommandError(RuntimeError):
     def __init__(self, returncode: int, cmd: str, stderr: str) -> None:
@@ -61,6 +64,9 @@ def run_git(
     env: dict[str, str] | None = None,
 ) -> subprocess.CompletedProcess[str]:
     working_dir = cwd or "."
+    applied_timeout = (
+        max(timeout, INDEX_REFRESH_TIMEOUT_SECONDS) if timeout is not None and args[:1] == ["status"] else timeout
+    )
     try:
         res = subprocess.run(
             ["git", *args],
@@ -69,12 +75,12 @@ def run_git(
             capture_output=True,
             text=True,
             check=False,
-            timeout=timeout,
+            timeout=applied_timeout,
         )
     except subprocess.TimeoutExpired as exc:
         cmd_str = redact_command(args)
-        logger.error(f"Git command timed out after {timeout}s: git {cmd_str}")
-        raise TimeoutError(f"Git command timed out after {timeout}s: git {cmd_str}") from exc
+        logger.error(f"Git command timed out after {applied_timeout}s: git {cmd_str}")
+        raise TimeoutError(f"Git command timed out after {applied_timeout}s: git {cmd_str}") from exc
 
     if check and res.returncode != 0:
         err = redact_agent_secrets(res.stderr.strip() or res.stdout.strip())

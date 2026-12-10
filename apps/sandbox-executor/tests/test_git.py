@@ -1,9 +1,12 @@
 import ast
+import os
+import shutil
 import subprocess
 from pathlib import Path
 
 import pytest
 from sandbox_executor.git import (
+    INDEX_REFRESH_TIMEOUT_SECONDS,
     GitRepository,
     branch_exists,
     changed_paths,
@@ -42,6 +45,64 @@ def test_run_git_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
     with pytest.raises(TimeoutError) as exc_info:
         run_git(["status"], timeout=1)
     assert "Git command timed out" in str(exc_info.value)
+
+
+def test_run_git_status_timeout_names_applied_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
+    def raise_timeout(*_args: object, **_kwargs: object) -> subprocess.CompletedProcess[str]:
+        raise subprocess.TimeoutExpired(cmd=["git", "status"], timeout=INDEX_REFRESH_TIMEOUT_SECONDS)
+
+    monkeypatch.setattr(subprocess, "run", raise_timeout)
+    with pytest.raises(TimeoutError) as exc_info:
+        run_git(["status"], timeout=1)
+    assert f"after {INDEX_REFRESH_TIMEOUT_SECONDS}s" in str(exc_info.value)
+
+
+def test_run_git_status_outlasts_caller_timeout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    real_git = shutil.which("git")
+    assert real_git is not None
+    shim_dir = tmp_path / "shim"
+    shim_dir.mkdir()
+    shim = shim_dir / "git"
+    shim.write_text(
+        f'#!/bin/sh\nif [ "$1" = "status" ]; then sleep 2; fi\nexec "{real_git}" "$@"\n',
+        encoding="utf-8",
+    )
+    shim.chmod(0o755)
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run([real_git, "init", "-q"], cwd=repo, check=True)
+    monkeypatch.setenv("PATH", f"{shim_dir}{os.pathsep}{os.environ['PATH']}")
+
+    res = run_git(["status", "--porcelain"], cwd=str(repo), timeout=1)
+
+    assert res.returncode == 0
+
+
+@pytest.mark.parametrize(
+    ("args", "given_timeout", "applied_timeout"),
+    [
+        (["status", "--porcelain"], 60, INDEX_REFRESH_TIMEOUT_SECONDS),
+        (["status", "--porcelain"], 900, 900),
+        (["status"], None, None),
+        (["rev-parse", "HEAD"], 60, 60),
+        (["diff"], 10, 10),
+    ],
+)
+def test_run_git_timeout_floor_applies_only_to_status(
+    monkeypatch: pytest.MonkeyPatch,
+    args: list[str],
+    given_timeout: int | None,
+    applied_timeout: int | None,
+) -> None:
+    recorded_timeouts: list[object] = []
+
+    def record_timeout(cmd: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        recorded_timeouts.append(kwargs["timeout"])
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr(subprocess, "run", record_timeout)
+    run_git(args, timeout=given_timeout)
+    assert recorded_timeouts == [applied_timeout]
 
 
 def test_resolve_ref_head_and_missing_refs() -> None:

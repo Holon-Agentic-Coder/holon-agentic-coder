@@ -6,16 +6,12 @@ import tempfile
 from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
 
-from sandbox_executor.flow.checkpoint_discovery import get_default_checkpoint_path
-
 
 @runtime_checkable
 class CheckpointStore(Protocol):
     def load(self, path: Path | str) -> dict[str, Any]: ...
 
     def save(self, path: Path | str, data: dict[str, Any]) -> None: ...
-
-    def default_path(self, repo_dir: Path | str, key: str) -> Path: ...
 
 
 class FileCheckpointStore:
@@ -34,6 +30,3 @@ class FileCheckpointStore:
             json.dump(data, tf, indent=2)
             temp_name = tf.name
         os.replace(temp_name, str_path)
-
-    def default_path(self, repo_dir: Path | str, key: str) -> Path:
-        return Path(get_default_checkpoint_path(str(repo_dir), key))

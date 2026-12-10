@@ -43,10 +43,11 @@ def _build_pr_edit_args(branch: str, title: str, body: str) -> list[str]:
     return ["pr", "edit", branch, *(["--title", title] if title else []), *(["--body", body] if body else [])]
 
 
-def _build_pr_create_args(branch: str, base: str, title: str, body: str) -> list[str]:
+def _build_pr_create_args(branch: str, base: str, title: str, body: str, *, draft: bool = False) -> list[str]:
     return [
         "pr",
         "create",
+        *(["--draft"] if draft else []),
         *("--base", base, "--head", branch),
         *("--title", title or branch),
         *("--body", body or f"Automated PR for branch {branch}"),
@@ -110,7 +111,9 @@ class GitHubAdapter(GitForge):
                 )
         return result
 
-    def open_or_update(self, branch: str, base: str, title: str, body: str) -> tuple[str, int | None, GhResult]:
+    def open_or_update(
+        self, branch: str, base: str, title: str, body: str, *, draft: bool = False
+    ) -> tuple[str, int | None, GhResult]:
         view = self.pr_view_number(branch)
         if view.error:
             return "error", None, view
@@ -125,7 +128,7 @@ class GitHubAdapter(GitForge):
             if not _is_inactive_pr_state(data):
                 number = data.get("number")
                 return "edit", number, self._gh(_build_pr_edit_args(branch, title, body), PR_TIMEOUT_SECONDS)
-        created = self._gh(_build_pr_create_args(branch, base, title, body), PR_TIMEOUT_SECONDS)
+        created = self._gh(_build_pr_create_args(branch, base, title, body, draft=draft), PR_TIMEOUT_SECONDS)
         return "create", _parse_created_pr_number(created), created
 
     def ci_checks(self, target: str, timeout: float) -> GhResult:

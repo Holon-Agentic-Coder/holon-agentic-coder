@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
@@ -78,9 +78,6 @@ class AdmissionRecord:
 
     def refreshed_on(self, plan_branch: str) -> str | None:
         return self.refreshed_to if self.refreshed_branch == plan_branch else None
-
-    def with_refresh(self, refreshed_to: str, plan_branch: str) -> AdmissionRecord:
-        return replace(self, refreshed_to=refreshed_to, refreshed_branch=plan_branch)
 
     def to_dict(self) -> dict[str, Any]:
         if self.blocked:

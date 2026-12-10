@@ -80,7 +80,7 @@ class _LoopRuntime:
     ensemble_size: int
     resolver_enabled: bool
     noise_rerun_enabled: bool
-    iteration_budget_seconds: float
+    iteration_budget_seconds: float | None
     clock: Callable[[], float]
     pr_text: tuple[str, str]
     skip_post: bool

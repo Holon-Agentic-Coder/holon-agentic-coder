@@ -2,6 +2,7 @@ import math
 
 import pytest
 from sandbox_executor.budgets import (
+    _ACTIVE_STAGE_TIMER,
     DEFAULT_ENTROPY_BUDGET,
     DEFAULT_TURN_SECONDS,
     ENV_STAGE_BUDGET_MINUTES,
@@ -13,7 +14,6 @@ from sandbox_executor.budgets import (
     StageBudgets,
     StageTimer,
     active_stage_timer,
-    current_stage_timer,
     format_minutes,
     format_stage_summary,
     load_budgets,
@@ -148,7 +148,7 @@ class TestBudgets:
 
 class TestStageBudgetHanddown:
     def test_no_active_timer_hands_down_nothing(self):
-        assert current_stage_timer() is None
+        assert _ACTIVE_STAGE_TIMER.get() is None
         assert stage_budget_handdown_env() == {}
 
     def test_non_finite_timer_hands_down_nothing(self, caplog):
@@ -160,16 +160,16 @@ class TestStageBudgetHanddown:
         clock = FakeClock()
         timer = StageTimer("execute", 2700, clock=clock)
         with active_stage_timer(timer):
-            assert current_stage_timer() is timer
+            assert _ACTIVE_STAGE_TIMER.get() is timer
             clock.now += 600.4
             assert stage_budget_handdown_env() == {ENV_STAGE_BUDGET_SECONDS: "2039"}
             inner = StageTimer("plan", 100, clock=clock)
             with active_stage_timer(inner):
                 assert stage_budget_handdown_env() == {ENV_STAGE_BUDGET_SECONDS: "90"}
-            assert current_stage_timer() is timer
+            assert _ACTIVE_STAGE_TIMER.get() is timer
             clock.now += 5000
             assert stage_budget_handdown_env() == {ENV_STAGE_BUDGET_SECONDS: "1"}
-        assert current_stage_timer() is None
+        assert _ACTIVE_STAGE_TIMER.get() is None
 
     def test_handed_down_value_is_the_container_ceiling(self):
         clock = FakeClock()

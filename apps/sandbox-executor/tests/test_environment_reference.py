@@ -132,7 +132,7 @@ def test_python_sources_excludes_env_registry_modules():
 
 
 def test_registry_matches_source():
-    missing, stale = drift(source_names(REPO), env_registry.registry_names())
+    missing, stale = drift(source_names(REPO), {variable.name for variable in env_registry.ENVIRONMENT_VARIABLES})
     assert not missing and not stale, _drift_message(REGISTRY, missing, stale)
 
 
@@ -154,7 +154,7 @@ def test_registry_names_are_unique():
 def test_layered_config_keys_are_registered():
     keys = {key for key, _default, _purpose in DOCUMENTED_KEYS} | set(HOST_SET_KEYS)
     holon_keys = {key for key in keys if key.startswith("HOLON_")}
-    assert holon_keys - env_registry.registry_names() == set()
+    assert holon_keys - {variable.name for variable in env_registry.ENVIRONMENT_VARIABLES} == set()
 
 
 def test_secret_flags_agree():

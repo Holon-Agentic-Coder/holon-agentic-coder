@@ -12,7 +12,6 @@ from sandbox_executor.plan_ev_sync import (
     PlanEvSyncError,
     PlanMetrics,
     check_plan_ev,
-    ev_cell_text,
     rounded_plan_ev,
     write_plan_ev,
 )
@@ -51,10 +50,14 @@ def test_the_ev_is_computed_once_and_rounded_once() -> None:
     assert rounded_plan_ev(third, ev_lambda=0.3, ev_mu=0.5) == 0.3333
 
 
-def test_the_markdown_value_uses_the_plans_row_number_form() -> None:
-    assert ev_cell_text(7.0) == "7.0" == json.dumps(7.0)
-    assert ev_cell_text(43.9) == json.dumps(43.9)
-    assert ev_cell_text(-2.125) == json.dumps(-2.125)
+@pytest.mark.parametrize("ev", [7.0, 43.9, -2.125])
+def test_the_markdown_value_uses_the_plans_row_number_form(tmp_path: pathlib.Path, ev: float) -> None:
+    plan = write_plan(tmp_path, VALID_PLAN)
+
+    write_plan_ev(str(plan), ev)
+
+    assert f"| {json.dumps(ev)} " in plan.read_text(encoding="utf-8")
+    assert overall_ev(plan) == ev
 
 
 def test_an_agent_written_ev_that_differs_is_rewritten_to_the_computed_value(tmp_path: pathlib.Path) -> None:

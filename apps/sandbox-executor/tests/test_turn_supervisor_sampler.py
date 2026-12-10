@@ -8,7 +8,7 @@ import time
 
 import pytest
 from sandbox_executor import turns
-from sandbox_executor.budgets import BudgetBreach
+from sandbox_executor.budgets import BudgetBreach, TurnBudgets
 from sandbox_executor.ledger import read_merged_rows
 from sandbox_executor.turns import TurnResult, record_budget_failure
 
@@ -176,8 +176,25 @@ class TestProcessSampler:
         assert turns.process_name(77, proc_root=str(tmp_path)) == "codex"
         assert turns.process_name(78, proc_root=str(tmp_path)) is None
 
-    def test_tool_cpu_used_counts_new_processes_in_full_and_ignores_exits(self):
-        assert turns.tool_cpu_used({1: 1.0, 2: 5.0}, {1: 1.5, 3: 0.25}) == 0.75
+    @pytest.mark.parametrize(
+        ("sample", "is_progress"),
+        [({1: 1.25, 3: 0.25}, True), ({1: 1.25, 3: 0.24}, False)],
+    )
+    def test_tool_cpu_progress_counts_new_processes_in_full_and_ignores_exits(self, sample, is_progress):
+        state = turns._SupervisionState(
+            budgets=TurnBudgets(),
+            start=0.0,
+            last_activity=0.0,
+            last_progress=0.0,
+            turn_observable=False,
+            streaming=True,
+            seen_tools={1: 1.0, 2: 5.0},
+        )
+        config = turns.TurnConfig(tool_sampler=lambda _pid: dict(sample), child_lister=None)
+        turns._poll_tool_progress(state, config, CHILD_PID, 10.0)
+        assert (state.last_progress == 10.0) is is_progress
+        assert state.streaming is not is_progress
+        assert state.seen_tools == sample
 
     def test_ps_time_formats(self):
         assert turns._parse_cpu_time("0:01.14") == 1.14

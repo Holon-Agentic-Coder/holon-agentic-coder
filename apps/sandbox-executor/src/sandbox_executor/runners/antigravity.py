@@ -10,7 +10,7 @@ import sys
 from typing import NoReturn
 
 from sandbox_executor.exit_errors import MissingAntigravitySessionError
-from sandbox_executor.runners.spec import VALID_EFFORT_LEVELS, ModelCapability, RunnerSpec, has_api_key
+from sandbox_executor.runners.spec import VALID_EFFORT_LEVELS, ModelCapability, RunnerSpec
 
 _ANTIGRAVITY_CLI_CONTAINER_DIR = "/home/holon/.gemini/antigravity-cli"
 _CONTAINER_GEMINI_PATHS = (_ANTIGRAVITY_CLI_CONTAINER_DIR, "/home/holon/.gemini")
@@ -34,7 +34,7 @@ def _check_credentials(spec: RunnerSpec) -> str | None:
     has_session = any(os.path.exists(p) for p in _SESSION_PATHS) or any(
         os.path.exists(os.path.expanduser(p)) for p in _HOME_SESSION_PATHS
     )
-    if has_api_key(spec) or has_session:
+    if has_session:
         return None
     return (
         "Error: Missing required API credentials for agent 'antigravity'.\n"

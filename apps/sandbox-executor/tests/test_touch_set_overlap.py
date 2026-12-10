@@ -10,7 +10,6 @@ from sandbox_executor.touch_set_overlap import (
     changed_files_overlap,
     declared_overlap,
     expand_entry,
-    expand_touch_set,
 )
 
 BASE = frozenset(
@@ -52,8 +51,9 @@ def test_expand_entry(entry, expected):
     assert expand_entry(TouchSetEntry(entry), BASE) == frozenset(expected)
 
 
-def test_expand_touch_set_is_the_union():
-    assert expand_touch_set(_set("docs/", "src/new.py"), BASE) == {"docs/guide.md", "src/new.py"}
+def test_self_overlap_is_the_union_of_the_expanded_entries():
+    touch_set = _set("docs/", "src/new.py")
+    assert declared_overlap(touch_set, touch_set, BASE) == ["docs/guide.md", "src/new.py"]
 
 
 @pytest.mark.parametrize(
@@ -77,7 +77,8 @@ def test_declared_overlap(own, other, expected):
 
 def test_touch_set_on_base_overlaps_like_declared_overlap():
     own = TouchSetOnBase(_set("src/", "src/new.py"), BASE)
-    assert own.overlap(_set("src/app.py", "src/new.py", "src/other_new.py")) == ["src/app.py", "src/new.py"]
+    other = _set("src/app.py", "src/new.py", "src/other_new.py")
+    assert declared_overlap(own.touch_set, other, own.base_files, own.ratchets) == ["src/app.py", "src/new.py"]
 
 
 @pytest.mark.parametrize(
@@ -106,7 +107,7 @@ def test_expansion_against_a_large_base_is_fast():
     base = frozenset(f"pkg{n % 50}/sub{n % 7}/module_{n}.py" for n in range(5000))
     touch_set = _set("pkg1/", "pkg2/**/*.py", "pkg*/sub3/module_1*.py", "pkg3/sub1/module_3.py")
     started = time.perf_counter()
-    expanded = expand_touch_set(touch_set, base)
+    expanded = declared_overlap(touch_set, touch_set, base)
     assert time.perf_counter() - started < 1.0
     assert "pkg1/sub1/module_1.py" in expanded and "pkg3/sub1/module_3.py" in expanded
 

@@ -112,10 +112,6 @@ class IntentQuestions:
     intent_data: dict[str, Any]
     answers: dict[str, Any]
 
-    @classmethod
-    def from_intent(cls, intent_data: dict[str, Any]) -> IntentQuestions:
-        return cls(intent_data, _build_answers_map(intent_data))
-
     def unresolved(self) -> list[str]:
         found: list[str] = []
         for kind in QUESTION_KINDS:
@@ -160,7 +156,7 @@ def validate_intent_questions(
 ) -> tuple[bool, list[str]]:
     rule_violations = check_intent_payload(intent_data, worktree=worktree).violations
     unresolved = [
-        *IntentQuestions.from_intent(intent_data).unresolved(),
+        *IntentQuestions(intent_data, _build_answers_map(intent_data)).unresolved(),
         *(f"{violation} (unresolved intent rule)" for violation in rule_violations),
     ]
     return (len(unresolved) == 0, unresolved)

@@ -14,7 +14,6 @@ from sandbox_executor.e2e_guards import (
 )
 from sandbox_executor.e2e_teardown import (
     _intent_slug_from_prefix,
-    _invoke_git,
     assert_refs_within_intent_prefix,
     build_e2e_intent_prefix,
     is_ref_within_intent_prefix,
@@ -444,10 +443,10 @@ def run_e2e_flow_test(
     def _run_single_attempt(_attempt: int, intent_prefix: str) -> Mapping[str, Any]:
         disposable_worktree, worktree_branch = _resolve_attempt_worktree(_attempt, intent_prefix)
         if not os.path.exists(disposable_worktree):
-            add_result = _invoke_git(
-                git_runner,
+            add_result = git_runner(
                 ["worktree", "add", "--no-track", "-b", worktree_branch, disposable_worktree, "main"],
-                repo_dir,
+                cwd=repo_dir,
+                check=False,
             )
             if add_result.returncode != 0:
                 raise E2EMachineryError(

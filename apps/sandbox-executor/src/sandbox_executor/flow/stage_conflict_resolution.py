@@ -3,7 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from enum import Enum
 
-from sandbox_executor.flow.conflict_classes import ConflictClass, _is_ledger_path, classify_path
+from sandbox_executor.flow.conflict_classes import ConflictClass, classify_path
 from sandbox_executor.flow.conflict_classes_resolve import resolve_path
 from sandbox_executor.flow.ledger_reconcile import _resolve_conflicting_ledger
 
@@ -27,7 +27,7 @@ class ConflictKind(Enum):
 
 def _classify_conflict(path: str, detection: ConflictDetection, repo_dir: str) -> tuple[str, ConflictKind]:
     normalised = path.replace("\\", "/")
-    if not _is_ledger_path(normalised):
+    if not ("holon-knowledge/ledger" in normalised and normalised.endswith(".jsonl")):
         if not repo_dir or path in detection.probed_files:
             # why: a probed-only path is not unmerged in this checkout, so it has no index stages to classify
             return path, ConflictKind.CODE

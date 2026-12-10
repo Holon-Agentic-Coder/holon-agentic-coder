@@ -1,0 +1,154 @@
+from __future__ import annotations
+
+import contextlib
+import dataclasses
+import os
+from datetime import UTC, datetime
+
+from sandbox_executor.flow.context import FlowContext
+from sandbox_executor.flow.review.resolver import ResolverOutcome
+from sandbox_executor.git import run_git
+from sandbox_executor.ledger.fragments import is_ledger_commit_path
+
+_PARTIAL_DIR_NAME = "holon-resolver-partial"
+
+
+class _PartialEditsError(Exception):
+    pass
+
+
+@dataclasses.dataclass(frozen=True)
+class _SavedPartialEdits:
+    patch_path: str
+    tracked: list[str]
+    new: list[str]
+
+
+def _git_or_raise(args: list[str], repo: str, env: dict[str, str] | None = None) -> str:
+    res = run_git(args, cwd=repo, check=False, env=env)
+    if res.returncode != 0:
+        detail = (res.stderr or res.stdout or "").strip().splitlines()
+        raise _PartialEditsError(f"git {args[0]} failed: {detail[-1] if detail else f'exit {res.returncode}'}")
+    return res.stdout or ""
+
+
+def _uncommitted_resolver_paths(repo: str) -> list[str]:
+    res = run_git(["status", "--porcelain", "-z", "--untracked-files=all", "--no-renames"], cwd=repo, check=False)
+    if res.returncode != 0:
+        return []
+    paths = (record[3:] for record in (res.stdout or "").split("\0") if len(record) >= 4)
+    return [path for path in paths if not is_ledger_commit_path(path)]
+
+
+def _partial_patch_dir(repo: str) -> str:
+    git_dir = _git_or_raise(["rev-parse", "--absolute-git-dir"], repo).strip()
+    if not git_dir:
+        raise _PartialEditsError("git rev-parse --absolute-git-dir printed nothing")
+    # why: inside the git dir the patch is never part of the working tree, so it is neither committed nor restored.
+    partial_dir = os.path.join(git_dir, _PARTIAL_DIR_NAME)
+    os.makedirs(partial_dir, exist_ok=True)
+    return partial_dir
+
+
+def _write_scratch_index_patch(repo: str, paths: list[str], patch_path: str) -> None:
+    scratch_index = f"{patch_path}.index"
+    # why: a scratch index leaves the resolver's staged state in the real index unchanged if saving fails.
+    env = {**os.environ, "GIT_INDEX_FILE": scratch_index}
+    try:
+        _git_or_raise(["read-tree", "HEAD"], repo, env)
+        _git_or_raise(["update-index", "--add", "--remove", "--", *paths], repo, env)
+        _git_or_raise(
+            [
+                "diff",
+                "--cached",
+                "--binary",
+                "--no-renames",
+                "--no-ext-diff",
+                "--no-color",
+                "--src-prefix=a/",
+                "--dst-prefix=b/",
+                f"--output={patch_path}",
+                "HEAD",
+            ],
+            repo,
+            env,
+        )
+    finally:
+        _discard_file(scratch_index)
+    if not os.path.getsize(patch_path):
+        raise _PartialEditsError("the uncommitted paths hold no change against HEAD")
+
+
+def _paths_in_head(repo: str, paths: list[str]) -> set[str]:
+    listed = _git_or_raise(["--literal-pathspecs", "ls-tree", "-z", "--name-only", "HEAD", "--", *paths], repo)
+    return set(listed.split("\0")) - {""}
+
+
+def _save_partial_edits(repo: str, iteration: int, paths: list[str]) -> _SavedPartialEdits:
+    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
+    patch_path = os.path.join(_partial_patch_dir(repo), f"iter-{iteration}-{stamp}.patch")
+    try:
+        _write_scratch_index_patch(repo, paths, patch_path)
+        _git_or_raise(["apply", "--check", "--reverse", patch_path], repo)
+        in_head = _paths_in_head(repo, paths)
+    except (_PartialEditsError, OSError, UnicodeError):
+        _discard_file(patch_path)
+        raise
+    return _SavedPartialEdits(
+        patch_path, [path for path in paths if path in in_head], [path for path in paths if path not in in_head]
+    )
+
+
+def _discard_file(path: str) -> None:
+    with contextlib.suppress(FileNotFoundError):
+        os.remove(path)
+
+
+def _remove_empty_parents(repo: str, path: str) -> None:
+    root = os.path.realpath(repo)
+    parent = os.path.dirname(os.path.join(root, path))
+    while parent != root and parent.startswith(root + os.sep) and not os.listdir(parent):
+        os.rmdir(parent)
+        parent = os.path.dirname(parent)
+
+
+def _restore_paths_to_head(repo: str, saved: _SavedPartialEdits) -> None:
+    if saved.tracked:
+        _git_or_raise(["--literal-pathspecs", "checkout", "HEAD", "--", *saved.tracked], repo)
+    if not saved.new:
+        return
+    _git_or_raise(["--literal-pathspecs", "rm", "-q", "--cached", "--ignore-unmatch", "--", *saved.new], repo)
+    for path in saved.new:
+        _discard_file(os.path.join(repo, path))
+        _remove_empty_parents(repo, path)
+
+
+def _partial_note(count: int, patch_path: str) -> str:
+    return f"partial resolver edits to {count} file(s) saved at {patch_path} (git apply restores them)"
+
+
+def _preserve_partial_resolver_edits(context: FlowContext, iteration: int, outcome: ResolverOutcome) -> ResolverOutcome:
+    if not outcome.error:
+        return outcome
+    repo = context.repo_dir
+    try:
+        paths = _uncommitted_resolver_paths(repo)
+        saved = _save_partial_edits(repo, iteration, paths) if paths else None
+    except (_PartialEditsError, OSError, UnicodeError) as exc:
+        context.log(f"[Review Loop] Could not save partial resolver edits: {exc}; worktree left as it was.")
+        return outcome
+    if saved is None:
+        return outcome
+    try:
+        _restore_paths_to_head(repo, saved)
+    except (_PartialEditsError, OSError) as exc:
+        context.log(
+            f"[Review Loop] Saved partial resolver edits at {saved.patch_path} "
+            f"but could not restore them to HEAD: {exc}."
+        )
+    else:
+        context.log(
+            f"[Review Loop] Saved partial resolver edits to {len(paths)} file(s) at {saved.patch_path}; "
+            "restored them to HEAD."
+        )
+    return dataclasses.replace(outcome, error=f"{_partial_note(len(paths), saved.patch_path)}; {outcome.error}")

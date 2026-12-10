@@ -56,9 +56,6 @@ class WarningSeams:
 
         return cls(comments=comments, poster=poster, editor=editor)
 
-    def lister_for(self, context: FlowContext) -> CommentRecordLister:
-        return self.comments or gh_comment_records(context.target_worktree)
-
     def poster_for(self, context: FlowContext) -> CommentPoster:
         return self.poster or gh_comment_poster(context.target_worktree)
 
@@ -98,7 +95,7 @@ def _thread(
     pr_number = pr_number or approval_pr_number(context)
     if context.dry_run or context.skip_push or not pr_number:
         return dict(NO_PULL_REQUEST)
-    records = seams.lister_for(context)(pr_number)
+    records = (seams.comments or gh_comment_records(context.target_worktree))(pr_number)
     return dict(UNLISTED) if records is None else (pr_number, records)
 
 

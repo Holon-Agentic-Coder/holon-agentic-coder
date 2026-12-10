@@ -54,7 +54,7 @@ def test_run_git_status_timeout_names_applied_timeout(monkeypatch: pytest.Monkey
     monkeypatch.setattr(subprocess, "run", raise_timeout)
     with pytest.raises(TimeoutError) as exc_info:
         run_git(["status"], timeout=1)
-    assert "after 300s" in str(exc_info.value)
+    assert f"after {INDEX_REFRESH_TIMEOUT_SECONDS}s" in str(exc_info.value)
 
 
 def test_run_git_status_outlasts_caller_timeout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -81,7 +81,7 @@ def test_run_git_status_outlasts_caller_timeout(tmp_path: Path, monkeypatch: pyt
 @pytest.mark.parametrize(
     ("args", "given_timeout", "applied_timeout"),
     [
-        (["status", "--porcelain"], 60, 300),
+        (["status", "--porcelain"], 60, INDEX_REFRESH_TIMEOUT_SECONDS),
         (["status", "--porcelain"], 900, 900),
         (["status"], None, None),
         (["rev-parse", "HEAD"], 60, 60),
@@ -103,8 +103,6 @@ def test_run_git_timeout_floor_applies_only_to_status(
     monkeypatch.setattr(subprocess, "run", record_timeout)
     run_git(args, timeout=given_timeout)
     assert recorded_timeouts == [applied_timeout]
-    if given_timeout == 60 and args[0] == "status":
-        assert recorded_timeouts == [INDEX_REFRESH_TIMEOUT_SECONDS]
 
 
 def test_resolve_ref_head_and_missing_refs() -> None:

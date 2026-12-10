@@ -8,10 +8,11 @@ from typing import Any, Protocol
 from sandbox_executor.flow import stage_conflicts
 from sandbox_executor.flow.context import FlowContext, FlowStage, StageResult
 from sandbox_executor.flow.dispatch import _stage_failure
+from sandbox_executor.flow.git_refs import LEDGER_DIR_PREFIX
 from sandbox_executor.flow.github.pr import format_review_git_trailers
 from sandbox_executor.flow.review import sync_points as _sp
 from sandbox_executor.flow.review.approval_carry_over import carry_approval_over, record_stage5_carry_over
-from sandbox_executor.flow.review.conflict_merge import _is_ledger_path, _MergeOutcome
+from sandbox_executor.flow.review.conflict_merge import _MergeOutcome
 from sandbox_executor.flow.review.ledger_commit import (
     _can_batch_branch_push,
     _commit_pending_ledger_rows,
@@ -57,7 +58,11 @@ def _blocked_reason(outcome: _MergeOutcome, target_branch: str) -> str:
     if outcome.merged:
         return MERGED_REASON
     if outcome.conflicting_paths:
-        kind = "merge" if all(_is_ledger_path(p) for p in outcome.conflicting_paths) else "code"
+        kind = (
+            "merge"
+            if all(p.startswith(LEDGER_DIR_PREFIX) and p.endswith(".jsonl") for p in outcome.conflicting_paths)
+            else "code"
+        )
         return f"{kind} conflicts with {target_branch} in: {', '.join(outcome.conflicting_paths)}"
     return f"merging {target_branch} failed: {outcome.error or 'unknown error'}"
 

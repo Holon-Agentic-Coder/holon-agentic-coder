@@ -84,10 +84,6 @@ def _routing_state(context: FlowContext) -> dict[str, Any]:
     return state
 
 
-def _run_ids(runs: Iterable[FailedRun]) -> list[str]:
-    return list(dict.fromkeys(run.run_id for run in runs if run.run_id))
-
-
 def _reruns_spent(context: FlowContext, head: str, run_id: str) -> int:
     spent = (_routing_state(context).get("reruns") or {}).get(head) or {}
     count = spent.get(run_id) if isinstance(spent, Mapping) else None
@@ -106,7 +102,7 @@ def note_rerun(context: FlowContext, head: str, run_ids: Iterable[str]) -> None:
 def route_failure(context: FlowContext, head: str, cls: str, runs: Sequence[FailedRun]) -> str:
     if cls == MAIN_BASELINE:
         return BLOCK
-    run_ids = _run_ids(runs)
+    run_ids = list(dict.fromkeys(run.run_id for run in runs if run.run_id))
     if cls not in NOISE_CLASSES or not run_ids or not head:
         return RESOLVE
     limit = _NOISE_RERUN_LIMITS.get(cls, CI_NOISE_RERUNS)
@@ -168,7 +164,7 @@ def record_routing(
     # why: records imports review_report, so a module-level import would cycle
     from sandbox_executor.flow.review.records import record_review_action
 
-    run_ids = _run_ids(runs)
+    run_ids = list(dict.fromkeys(run.run_id for run in runs if run.run_id))
     spent = max((_reruns_spent(context, head, run_id) for run_id in run_ids), default=0)
     last = {"head_sha": head, "classification": cls, "decision": decision, "run_ids": run_ids, "reruns": spent}
     _routing_state(context)["last"] = last

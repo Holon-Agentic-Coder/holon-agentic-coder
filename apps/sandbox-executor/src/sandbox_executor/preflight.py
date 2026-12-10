@@ -180,10 +180,11 @@ def _append_docker_env_args(cmd: list[str], env: Mapping[str, str]) -> dict[str,
 
     secret_env: dict[str, str] = {}
     for key, value in sorted(env.items()):
-        if env_files.is_passthrough_env_item(key, value):
+        route = env_files.env_item_route(key, value)
+        if route is env_files.EnvRoute.PASSTHROUGH:
             secret_env[key] = value
             cmd.extend(["-e", key])
-        elif env_files.is_env_file_item(key, value):
+        elif route is env_files.EnvRoute.ENV_FILE:
             secret_env[key] = value
         else:
             cmd.extend(["-e", f"{key}={value}"])
@@ -193,7 +194,11 @@ def _append_docker_env_args(cmd: list[str], env: Mapping[str, str]) -> dict[str,
 def _split_secret_env(secret_env: Mapping[str, str]) -> tuple[dict[str, str], dict[str, str]]:
     from sandbox_executor.launcher import env_files
 
-    passthrough_env = {key: value for key, value in secret_env.items() if env_files.is_passthrough_env_item(key, value)}
+    passthrough_env = {
+        key: value
+        for key, value in secret_env.items()
+        if env_files.env_item_route(key, value) is env_files.EnvRoute.PASSTHROUGH
+    }
     file_env = {key: value for key, value in secret_env.items() if key not in passthrough_env}
     return passthrough_env, file_env
 

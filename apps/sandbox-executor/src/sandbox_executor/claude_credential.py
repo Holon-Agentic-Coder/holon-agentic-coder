@@ -57,12 +57,8 @@ def _explicit_env_credential(source: Mapping[str, str]) -> tuple[str, str, str] 
 
 
 def resolve_claude_credential(env: Mapping[str, str] | None = None) -> tuple[str, str] | None:
-    resolved = resolve_claude_credential_source(env)
+    resolved, _ = resolve_claude_credential_with_lookup(env)
     return (resolved[1], resolved[2]) if resolved else None
-
-
-def resolve_claude_credential_source(env: Mapping[str, str] | None = None) -> tuple[str, str, str] | None:
-    return resolve_claude_credential_with_lookup(env)[0]
 
 
 def resolve_claude_credential_with_lookup(
@@ -98,7 +94,7 @@ def pin_claude_credential(env_to_forward: MutableMapping[str, str], agent_id: st
         env_to_forward.pop(HOLON_OAUTH_TOKEN_ENV, None)
         return
     env_to_forward.pop("HOLON_AGENT_KEY", None)
-    resolved = resolve_claude_credential_source()
+    resolved, _ = resolve_claude_credential_with_lookup()
     if not resolved:
         return
     for name in (*CLAUDE_CREDENTIAL_ENV_NAMES, HOLON_OAUTH_TOKEN_ENV):

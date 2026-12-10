@@ -1,12 +1,15 @@
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import json
 import os
 import sys
+from pathlib import Path
 
 from sandbox_executor.cli.options import add_target_worktree_option
 from sandbox_executor.git import run_git
+from sandbox_executor.intent_prototype_reach import prototype_reach_refusals
 from sandbox_executor.intent_scope_check import check_intent_scope, load_intent, render_text, to_json
 
 ORDER = 11
@@ -20,12 +23,26 @@ def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) ->
             "Check a draft intent's scope without changing anything: report missing paths, propose companion files "
             "and warn about files no acceptance criterion names. Mark a file the intent creates with a trailing "
             "' (new)' or a leading 'new:'. Exits 1 when companions are proposed, 0 otherwise. Exits 2 when a scope "
-            "entry is a directory or glob or the intent text names a control-plane path."
+            "entry is a directory or glob or the intent text names a control-plane path. With --prototype, also exits 2 "
+            "when the diff does not apply at --base or reaches a module outside the scope (private names, "
+            "type-checker workarounds, or callers of a changed helper)."
         ),
     )
     parser.add_argument("intent_file", help="Path to the draft intent JSON file (e.g. intents/my-task.json)")
     add_target_worktree_option(parser, default=None)
     parser.add_argument("--json", action="store_true", help="Print the report as JSON (missing, proposed, warnings).")
+    parser.add_argument(
+        "--prototype",
+        metavar="DIFF",
+        default=None,
+        help="Path to a unified diff of the intended change ('-' reads standard input).",
+    )
+    parser.add_argument(
+        "--base",
+        metavar="COMMIT",
+        default="HEAD",
+        help="Commit the prototype diff applies to, read through git only (default: HEAD).",
+    )
     parser.set_defaults(_run=run)
 
 
@@ -36,10 +53,18 @@ def _repository_root_of(path: str) -> str:
     return result.stdout.strip() if result.returncode == 0 and result.stdout.strip() else path
 
 
+def _read_prototype(source: str) -> str:
+    return sys.stdin.read() if source == "-" else Path(source).read_text(encoding="utf-8")
+
+
 def run(args: argparse.Namespace) -> int:
     try:
         worktree = _repository_root_of(args.target_worktree or os.getcwd())
-        report = check_intent_scope(load_intent(args.intent_file), worktree)
+        intent = load_intent(args.intent_file)
+        report = check_intent_scope(intent, worktree)
+        if args.prototype:
+            refusals = prototype_reach_refusals(worktree, args.base, _read_prototype(args.prototype), intent)
+            report = dataclasses.replace(report, violations=[*report.violations, *refusals])
     except (ValueError, OSError, TimeoutError) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return _INVALID_INPUT_EXIT_CODE

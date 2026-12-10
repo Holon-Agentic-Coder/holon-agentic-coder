@@ -20,7 +20,6 @@ from sandbox_executor.budgets import BudgetBreach, StageTimer, load_budgets, rea
 from sandbox_executor.entrypoint.planner_helpers import (
     PLANNER_GIT_IDENTITY,
     PlanContext,
-    _api_error_of,
     _fail_plan_attempt,
     _plan_decision_fields,
     _quota_stop_of,
@@ -211,7 +210,11 @@ def _fail_on_outcome_errors(
 
     report = outcome.report
     # why: an API failure is reported as such, never as a budget breach or a metrics failure
-    api_error = None if report is not None and report.usable else _api_error_of(outcome)
+    api_error = (
+        None
+        if report is not None and report.usable
+        else detect_api_error(*(text for turn in outcome.turns for text in (turn.stdout, turn.stderr)))
+    )
     if api_error is not None:
         _fail_plan_attempt(ctx.repo_dir, ctx.plan_md_rel, f"the planner agent's API call failed: {api_error}")
 

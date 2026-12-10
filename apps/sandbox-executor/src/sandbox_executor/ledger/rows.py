@@ -112,10 +112,6 @@ def _sanitize_string(name: str, fallback: str = "unknown") -> str:
     return sanitized or fallback
 
 
-def _sanitize_model_name(model_name: str) -> str:
-    return _sanitize_string(model_name, fallback="unknown-model")
-
-
 def build_stage_disambiguator(parent_ref: str) -> str:
     clean_ref = parent_ref.removesuffix("/_").rstrip("/")
     seed = f"{clean_ref}:{time.time_ns()}:{time.perf_counter_ns()}:{os.getpid()}:{next(_disambiguator_counter)}"

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from sandbox_executor.ledger.commit_trailers import CommitTrailers, format_commit_trailers, parse_commit_trailers
 from sandbox_executor.ledger.fragments import PENDING_DIR_REL
 from sandbox_executor.ledger.lock import (
     LedgerLock,
@@ -52,8 +53,7 @@ from sandbox_executor.ledger.reconcile import (
     resolve_append_only_conflict,
 )
 from sandbox_executor.ledger.route import atomic_ledger_append
-from sandbox_executor.ledger.rows import (
-    _REPEAT_CHECKED_ID_KEYS,
+from sandbox_executor.ledger.row_schema import (
     OPTIONAL_OMITTED_FIELDS,
     VALID_CATEGORIES,
     VALID_DISPOSITIONS,
@@ -61,8 +61,10 @@ from sandbox_executor.ledger.rows import (
     VALID_ORIGINS,
     VALID_OUTCOMES,
     VALID_SEVERITIES,
+)
+from sandbox_executor.ledger.rows import (
+    _REPEAT_CHECKED_ID_KEYS,
     ActionRecord,
-    CommitTrailers,
     SummaryRecord,
     _disambiguator_counter,
     _prepare_shape_preserving_action,
@@ -76,9 +78,7 @@ from sandbox_executor.ledger.rows import (
     build_plan_id,
     build_stage_disambiguator,
     extract_action_provenance_from_commit,
-    format_commit_trailers,
     generate_action_id,
-    parse_commit_trailers,
     try_append_action_record,
     try_append_ledger_line,
 )

@@ -107,11 +107,20 @@ def _parse_header(header: list[str]) -> tuple[str, bool, bool]:
     return (old_path if new_path == _DEV_NULL else new_path), is_new, is_deleted
 
 
+def _header_count(header_match: re.Match[str], group: int) -> int:
+    count = header_match.group(group)
+    return 1 if count is None else int(count)
+
+
 def _hunk_from(header_match: re.Match[str], body: list[str]) -> Hunk:
     old_lines: list[str] = []
     new_lines: list[str] = []
     added_offsets: list[int] = []
+    old_count, new_count = _header_count(header_match, 2), _header_count(header_match, 4)
+    # why: the header counts bound the body, so a trailing blank line or format-patch signature is not context
     for line in body:
+        if len(old_lines) >= old_count and len(new_lines) >= new_count:
+            break
         marker, text = line[:1], line[1:]
         if marker in (" ", ""):
             old_lines.append(text)

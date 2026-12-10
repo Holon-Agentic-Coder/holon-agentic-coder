@@ -176,6 +176,22 @@ def test_hunk_that_does_not_apply_at_base_is_refused_naming_the_file_and_line(re
     ]
 
 
+@pytest.mark.parametrize("trailer", ["\n", "-- \n2.43.0\n\n"])
+def test_text_after_the_last_hunk_is_not_read_as_context(repo: Path, trailer: str) -> None:
+    diff = _diff(repo, {"writer.py": "VALUE = 2\n"}) + trailer
+    assert prototype_reach_refusals(str(repo), "HEAD", diff, _intent(["writer.py"])) == []
+
+
+def test_stdlib_import_does_not_bind_a_same_named_repo_module(repo: Path) -> None:
+    (repo / "pkg").mkdir()
+    (repo / "pkg" / "__init__.py").write_text("", encoding="utf-8")
+    (repo / "pkg" / "logging.py").write_text("def _hidden():\n    return 0\n", encoding="utf-8")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-qm", "repo logging module")
+    added = "import logging\n\nVALUE = getattr(logging, '_hidden')\nOTHER = logging._lock\n"
+    assert _refusals(repo, {"writer.py": added}, ["writer.py"]) == []
+
+
 def test_new_file_in_the_diff_is_read_from_the_patch(repo: Path) -> None:
     [line] = _refusals(repo, {"fresh.py": "import helper\n\nhelper._private()\n"}, ["fresh.py"])
     assert "Refused (prototype private-names): helper.py" in line

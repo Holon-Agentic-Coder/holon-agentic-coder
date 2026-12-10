@@ -56,18 +56,23 @@ def _shared_prefix_length(left: tuple[str, ...], right: tuple[str, ...]) -> int:
     return length
 
 
-def _module_parts(path: str) -> list[str]:
+def _module_parts(path: str, paths: frozenset[str]) -> list[str]:
     parts = path.removesuffix(".py").split("/")
-    return parts[:-1] if parts[-1] == "__init__" else parts
+    parts = parts[:-1] if parts[-1] == "__init__" else parts
+    # why: the import root is the nearest ancestor without __init__.py, so `import logging` never binds pkg/logging.py
+    root = len(parts) - 1
+    while root > 0 and "/".join([*parts[:root], "__init__.py"]) in paths:
+        root -= 1
+    return parts[root:]
 
 
 def build_module_index(python_paths: Iterable[str]) -> ModuleIndex:
     paths = frozenset(path for path in python_paths if path.endswith(".py"))
     by_dotted: dict[str, list[str]] = {}
     for path in sorted(paths):
-        parts = _module_parts(path)
-        for start in range(len(parts)):
-            by_dotted.setdefault(".".join(parts[start:]), []).append(path)
+        parts = _module_parts(path, paths)
+        if parts:
+            by_dotted.setdefault(".".join(parts), []).append(path)
     return ModuleIndex(paths, {dotted: tuple(found) for dotted, found in by_dotted.items()})
 
 

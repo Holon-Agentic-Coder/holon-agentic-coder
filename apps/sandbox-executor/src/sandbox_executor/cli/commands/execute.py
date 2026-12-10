@@ -7,12 +7,7 @@ import sys
 from sandbox_executor import cli, git_flow
 from sandbox_executor.cli.commands._host_publish import push_checked_out_branch, slug_of_branch
 from sandbox_executor.cli.commands._role import prepare_role_execution
-from sandbox_executor.cli.options import (
-    add_preflight_option,
-    add_runner_options,
-    add_target_worktree_option,
-    add_token_reduction_options,
-)
+from sandbox_executor.cli.options import add_role_options
 from sandbox_executor.entrypoint.executor import OVER_BUDGET_EXIT_CODE
 from sandbox_executor.flow import _read_ledger_rows
 
@@ -23,10 +18,7 @@ _DEFAULT_TARGET_BRANCH = "main"
 def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
     parser = subparsers.add_parser("execute", help="Run Sandbox Executor to execute code changes for a plan.")
     parser.add_argument("plan_branch", help="Target plan branch name")
-    add_runner_options(parser)
-    add_preflight_option(parser)
-    add_token_reduction_options(parser)
-    add_target_worktree_option(parser)
+    add_role_options(parser)
     parser.set_defaults(_run=run)
 
 

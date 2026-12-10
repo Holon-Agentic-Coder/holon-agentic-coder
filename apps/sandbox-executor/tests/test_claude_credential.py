@@ -39,7 +39,11 @@ def test_discovery_reads_the_trimmed_value_from_the_keychain(home, fake_keychain
     fake_keychain.lookup_override = (0, f"  {value}\n", "")
 
     assert claude_credential.resolve_claude_credential() == ("CLAUDE_CODE_OAUTH_TOKEN", value)
-    assert claude_credential.resolve_claude_credential_source() == ("keychain", "CLAUDE_CODE_OAUTH_TOKEN", value)
+    assert claude_credential.resolve_claude_credential_with_lookup()[0] == (
+        "keychain",
+        "CLAUDE_CODE_OAUTH_TOKEN",
+        value,
+    )
 
     assert_no_leak(value, *fake_keychain.argvs)
     assert fake_keychain.store_calls == []
@@ -69,7 +73,7 @@ def test_a_value_in_the_environment_is_returned_without_asking_the_keychain(home
     value = OAUTH_PREFIX + make_probe("env")
     monkeypatch.setenv(name, value)
 
-    assert claude_credential.resolve_claude_credential_source() == (name, "CLAUDE_CODE_OAUTH_TOKEN", value)
+    assert claude_credential.resolve_claude_credential_with_lookup()[0] == (name, "CLAUDE_CODE_OAUTH_TOKEN", value)
 
     assert fake_keychain.calls == []
 
@@ -96,9 +100,9 @@ def test_an_empty_or_unavailable_keychain_yields_no_credential(home, fake_keycha
     fake_keychain.lookup_override = None
     fake_keychain.entry = OAUTH_PREFIX + make_probe("k")
     fake_keychain.available = False
-    assert claude_credential.resolve_claude_credential_source() is None
+    assert claude_credential.resolve_claude_credential_with_lookup()[0] is None
     fake_keychain.platform = "unsupported"
-    assert claude_credential.resolve_claude_credential_source() is None
+    assert claude_credential.resolve_claude_credential_with_lookup()[0] is None
 
 
 def test_the_resolution_hands_back_the_one_lookup_it_made(home, fake_keychain, monkeypatch):
@@ -138,7 +142,7 @@ def test_discovery_never_opens_the_plaintext_file(home, fake_keychain, monkeypat
     monkeypatch.setattr(claude_credential, "read_token_file", refuse)
 
     assert claude_credential.resolve_claude_credential() is None
-    assert claude_credential.resolve_claude_credential_source() is None
+    assert claude_credential.resolve_claude_credential_with_lookup()[0] is None
 
     assert (path.read_bytes(), stat.S_IMODE(path.stat().st_mode)) == before
     assert fake_keychain.store_calls == []

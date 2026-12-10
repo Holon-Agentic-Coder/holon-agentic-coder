@@ -30,7 +30,7 @@ from sandbox_executor.flow.git_refs import _fetch_refspecs_error
 from sandbox_executor.flow.github.merge import merge_child_pr
 from sandbox_executor.flow.stage_status import REVIEW_BOUNDARY_STATUSES
 from sandbox_executor.flow.stages.integration import integrate_children
-from sandbox_executor.flow.target_sync_hooks import at_turn_boundary, consume_target_merge_notice
+from sandbox_executor.flow.target_sync_hooks import _hand_down_target_merge_notice, at_turn_boundary
 from sandbox_executor.intent_assumption_rules import default_assumptions_fields
 from sandbox_executor.redaction import redact_agent_secrets
 
@@ -64,7 +64,7 @@ def _child_review_pr(results: dict[str, StageResult]) -> tuple[Any, Any]:
 
 def _child_context(context: FlowContext, intent_data: dict[str, Any]) -> FlowContext:
     child = FlowContext(
-        repo_dir=context.target_worktree,
+        target_worktree=context.target_worktree,
         intent_data=intent_data,
         agent=context.agent,
         model=context.model,
@@ -81,8 +81,7 @@ def _child_context(context: FlowContext, intent_data: dict[str, Any]) -> FlowCon
         superseded_pull_requests=list(context.superseded_pull_requests),
         dispatcher=context.dispatcher,
     )
-    if notice := consume_target_merge_notice(context):
-        child._pending_target_merge_notice = notice
+    _hand_down_target_merge_notice(context, child)
     return child
 
 

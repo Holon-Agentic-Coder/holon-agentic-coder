@@ -250,7 +250,7 @@ def _prepare_review_worktree(context: FlowContext, start_time: str, on_branch: l
         if _checkout_execution_branch is _DEFAULT_CHECKOUT_EXECUTION_BRANCH
         else _checkout_execution_branch(context)
     )
-    if checkout_err:
+    if checkout_err or not (branch := context.execution_branch):
         return _stage_failure(
             context,
             FlowStage.REVIEW,
@@ -258,14 +258,14 @@ def _prepare_review_worktree(context: FlowContext, start_time: str, on_branch: l
             f"Review stage failed: could not check out execution branch '{context.execution_branch}' "
             f"before the review loop: {checkout_err}",
         )
-    on_branch.append(context.execution_branch)
+    on_branch.append(branch)
     if sync_failure := at_stage_boundary(context, FlowStage.REVIEW, SyncBoundary.STAGE_START):
         return sync_failure
     repair_flow_markdown(
         context.target_worktree,
-        context.execution_branch,
+        branch,
         dry_run=bool(context.dry_run),
-        push=lambda: push_branch(context.target_worktree, context.execution_branch, log=context.log),
+        push=lambda: push_branch(context.target_worktree, branch, log=context.log),
         git_env=REVIEW_GIT_ENV,
     )
     return None
@@ -302,7 +302,7 @@ def _compute_diff_summary(context: FlowContext) -> dict[str, int]:
     if not all(revs):
         # why: an unresolvable branch keeps the zero summary instead of parsing a git error.
         return zero_summary
-    stat_res = run_git(["diff", "--numstat", *revision_args(*revs)], cwd=repo_dir, check=False)
+    stat_res = run_git(["diff", "--numstat", *revision_args(*filter(None, revs))], cwd=repo_dir, check=False)
     changes = [
         (max(ins, 0), max(dels, 0))
         for ins, dels, file_path in parse_numstat(stat_res.stdout)

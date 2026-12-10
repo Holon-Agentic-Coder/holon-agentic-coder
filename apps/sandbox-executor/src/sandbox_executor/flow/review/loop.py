@@ -55,7 +55,7 @@ def _probe_merged_pr(github: GitForge, branch: str) -> tuple[bool, int | None]:
     except (OSError, ValueError):
         return False, None
     data = parse_gh_json(res.stdout) if res.ok else None
-    if _is_merged_pr_payload(data):
+    if isinstance(data, dict) and _is_merged_pr_payload(data):
         return True, data.get("number")
     if isinstance(data, dict) and str(data.get("state") or "").upper() == "CLOSED":
         return _probe_closed_merge(github, branch, data.get("number"))

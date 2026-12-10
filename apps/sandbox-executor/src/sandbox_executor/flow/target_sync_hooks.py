@@ -47,6 +47,11 @@ def consume_target_merge_notice(context: FlowContext | None = None) -> str:
     return notice
 
 
+def _hand_down_target_merge_notice(parent: FlowContext, child: FlowContext) -> None:
+    if notice := consume_target_merge_notice(parent):
+        setattr(child, _NOTICE_ATTR, notice)
+
+
 def _branch_candidates(
     context: FlowContext, stage: FlowStage, boundary: SyncBoundary | None = None
 ) -> tuple[str | None, ...]:

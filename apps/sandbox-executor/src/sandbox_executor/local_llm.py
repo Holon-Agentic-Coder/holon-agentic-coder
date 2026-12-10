@@ -415,13 +415,13 @@ def _synthesized_config(allow_list: Iterable[str]) -> dict:
 
 
 def build_container_config(host_config: dict | None, allow_list: Iterable[str] = ()) -> dict:
-    if not _providers(host_config):
+    if host_config is None or not _providers(host_config):
         return _synthesized_config(allow_list)
 
     config = copy.deepcopy(host_config)
     providers = _providers(config)
 
-    kept: dict[str, dict] = {}
+    kept: dict[str, ProviderEntry] = {}
     dropped: list[str] = []
     for name, provider in providers.items():
         base_url = provider.get("baseUrl")
@@ -498,7 +498,7 @@ def _env_int(env: Mapping[str, str], name: str) -> int | None:
     return value
 
 
-def _resolve_reasoning(env: Mapping[str, str], entry: dict) -> tuple[str, str]:
+def _resolve_reasoning(env: Mapping[str, str], entry: ModelEntry) -> tuple[str, str]:
     raw_env = env.get(ENV_REASONING_MODE, "").strip().lower()
     if raw_env and raw_env not in REASONING_MODES:
         raise LocalLLMConfigError(
@@ -527,7 +527,7 @@ def _resolve_reasoning(env: Mapping[str, str], entry: dict) -> tuple[str, str]:
     return DEFAULT_REASONING_MODE, "default"
 
 
-def _resolve_context_window(entry: dict[str, Any], fallback_window: int | None) -> int:
+def _resolve_context_window(entry: ModelEntry, fallback_window: int | None) -> int:
     if "contextWindow" in entry:
         return entry["contextWindow"]
     if fallback_window is not None:
@@ -539,7 +539,7 @@ def _resolve_context_window(entry: dict[str, Any], fallback_window: int | None) 
     )
 
 
-def _resolve_max_tokens(entry: dict[str, Any], context_window: int, reserve: int) -> tuple[int, str]:
+def _resolve_max_tokens(entry: ModelEntry, context_window: int, reserve: int) -> tuple[int, str]:
     model_id = entry["id"]
     ceiling = context_window - reserve
     if "maxTokens" in entry:

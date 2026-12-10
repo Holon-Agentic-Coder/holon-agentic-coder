@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import contextlib
+import functools
 import logging
 import os
 import subprocess
@@ -63,12 +64,12 @@ def _refuse_on_base_ci(stage: FlowStage, context: FlowContext, verdict: BaseCiVe
 run_plan_stage = guard_stage_runner(
     lambda context, **options: _dispatch_plan_stage(context, **options),
     lambda context: check_base_ci(context, head_checks=ci_head_checks),
-    lambda context, verdict: _refuse_on_base_ci(FlowStage.PLAN, context, verdict),
+    functools.partial(_refuse_on_base_ci, FlowStage.PLAN),
 )
 run_execute_stage = guard_stage_runner(
     lambda context, **options: _dispatch_execute_stage(context, **options),
     lambda context: check_base_ci(context, head_checks=ci_head_checks),
-    lambda context, verdict: _refuse_on_base_ci(FlowStage.EXECUTE, context, verdict),
+    functools.partial(_refuse_on_base_ci, FlowStage.EXECUTE),
 )
 
 
@@ -92,7 +93,7 @@ class PipelineEngine:
         budgets: Budgets | None = None,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
-        self.context = context
+        self.context: FlowContext = context
         self.from_stage = FlowStage.from_str(from_stage) if from_stage else None
         # why: Stage 3 saves its admission state to the same checkpoint, so the context carries the path too.
         self.checkpoint_path = context.checkpoint_path = checkpoint_path
@@ -187,7 +188,7 @@ class PipelineEngine:
         # why: only the first Execute stage of a Stage 3 resume continues partial work; a re-plan starts afresh.
         resume_partial, self._resume_partial_pending = self._resume_partial_pending, False
         previous = self.context.stage_results.get(FlowStage.EXECUTE.value)
-        if has_recorded_decomposition(previous, self.context.plan_branch):
+        if previous is not None and has_recorded_decomposition(previous, self.context.plan_branch):
             # why: a decomposed Stage 3 never re-dispatches the parent; its children resume from their progress.
             return resume_children(self.context, previous)
         if resume_partial:

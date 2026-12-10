@@ -57,27 +57,6 @@ python_version = "3.13"
 mypy_path = "apps/sandbox-executor/src"
 packages = ["sandbox_executor"]
 
-[[tool.mypy.overrides]]
-module = [
-    "sandbox_executor.agent_runner",
-    "sandbox_executor.e2e_harness",
-    "sandbox_executor.entrypoint.executor.pre_push",
-    "sandbox_executor.entrypoint.planner",
-    "sandbox_executor.flow.calibrate_sync",
-    "sandbox_executor.flow.github.ci_final_head",
-    "sandbox_executor.flow.intent_questions",
-    "sandbox_executor.flow.pipeline",
-    "sandbox_executor.flow.review.ci_noise_rerun",
-    "sandbox_executor.flow.review.loop",
-    "sandbox_executor.flow.stages.children",
-    "sandbox_executor.flow.stages.review",
-    "sandbox_executor.ledger.route",
-    "sandbox_executor.local_llm",
-    "sandbox_executor.redaction",
-    "sandbox_executor.review_target",
-]
-ignore_errors = true
-
 [tool.ruff]
 line-length = 120
 target-version = "py313"

@@ -129,7 +129,7 @@ def _dispatch(inputs: CiInspectionInputs, run_id: str, whole_run: bool) -> bool:
 
 
 def _dispatch_all(inputs: CiInspectionInputs, runs: Sequence[FailedRun]) -> tuple[bool, list[str]]:
-    dispatched = []
+    dispatched: list[str] = []
     for run_id in dict.fromkeys(run.run_id for run in runs if run.run_id):
         whole = all(run.conclusion in CANCELLED_CONCLUSIONS for run in runs if run.run_id == run_id)
         if not _dispatch(inputs, run_id, whole):

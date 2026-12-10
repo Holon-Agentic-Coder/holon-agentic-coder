@@ -50,6 +50,8 @@ def url_value_userinfo(value: str) -> tuple[int, int] | None:
     lead = len(value) - len(value.lstrip())
     url = stripped if starts_with_url_authority(stripped) else f"//{stripped}"
     m = _URL_AUTHORITY_START_RE.match(url)
+    if m is None:
+        return None
     rest = url[m.end() :]
     at = url_userinfo_end(rest)
     if at is None:
@@ -78,7 +80,7 @@ def _mask_assignment_url(arg: str) -> str:
 
 
 def _url_token(text: str, start: int, opener: str) -> str:
-    token = _URL_TOKEN_RE.match(text, start).group(0)
+    token = m.group(0) if (m := _URL_TOKEN_RE.match(text, start)) else ""
     return token.partition(opener)[0] if opener and opener in _QUOTES else token
 
 

@@ -259,7 +259,7 @@ class AgentRunner:
         self.agent_id = agent_id
         self.binary_name = binary_name
         self.model_flag = model_flag
-        self._resolved_version = None
+        self._resolved_version: str | None = None
 
     def build_cmd(
         self,
@@ -689,7 +689,7 @@ runners = {
 }
 
 
-def get_runner(agent_name: str) -> AgentRunner:
+def get_runner(agent_name: str) -> StandardAgentRunner:
     agent_id = agent_name.lower().replace("-agent", "").replace("agent-", "")
     if agent_id not in runners:
         supported = ", ".join(sorted(runners.keys()))

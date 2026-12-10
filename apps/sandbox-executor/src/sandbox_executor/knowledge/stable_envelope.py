@@ -11,10 +11,6 @@ WB_STABLE_EVIDENCE_KEYS: tuple[str, ...] = ("project_count", "provenance")
 _COUNTS_NOTE = "Execution counts live in the action index and ledgers."
 
 
-def stable_created_ts(data: dict[str, Any]) -> str:
-    return str(data.get("created_ts") or STABLE_CREATED_TS)
-
-
 def _stable_subset(evidence: Any, keys: tuple[str, ...]) -> dict[str, Any]:
     if not isinstance(evidence, dict):
         return {}
@@ -22,7 +18,7 @@ def _stable_subset(evidence: Any, keys: tuple[str, ...]) -> dict[str, Any]:
 
 
 def build_kb_envelope(data: dict[str, Any], kb_id: str, kb_type: str) -> dict[str, Any]:
-    created_ts = stable_created_ts(data)
+    created_ts = str(data.get("created_ts") or STABLE_CREATED_TS)
     return {
         "kb_id": kb_id,
         "kb_type": kb_type,
@@ -43,7 +39,7 @@ def build_wb_envelope(data: dict[str, Any], wb_id: str, wb_type: str) -> dict[st
         "wb_id": wb_id,
         "wb_type": wb_type,
         "version": str(data.get("version") or "1.0"),
-        "created_ts": stable_created_ts(data),
+        "created_ts": str(data.get("created_ts") or STABLE_CREATED_TS),
         "scope": "global",
         "status": str(data.get("status") or "active"),
         "ascension_evidence": _stable_subset(data.get("ascension_evidence", {}), WB_STABLE_EVIDENCE_KEYS),

@@ -47,12 +47,8 @@ class StageId:
     labels: str | None = None
 
 
-def agent_ticker(agent: str) -> str | None:
-    return AGENT_TICKERS.get(normalise_agent_id(agent))
-
-
 def ticker_for(agent: str) -> str:
-    ticker = agent_ticker(agent)
+    ticker = AGENT_TICKERS.get(normalise_agent_id(agent))
     if ticker is None:
         raise MissingTickerError(agent)
     return ticker

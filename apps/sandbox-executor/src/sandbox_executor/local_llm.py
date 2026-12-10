@@ -72,10 +72,6 @@ def is_utf8_text(text: str) -> bool:
     return True
 
 
-def printable(text: str) -> str:
-    return text.encode("utf-8", "backslashreplace").decode("utf-8")
-
-
 def check_text_settings(env: Mapping[str, str] | None = None) -> None:
     env = os.environ if env is None else env
     for name in TEXT_SETTINGS:
@@ -351,7 +347,7 @@ def validate_models_config(data: Any, source: str = "models.json") -> ModelsConf
 
 
 def load_models_json(path: str) -> ModelsConfig:
-    shown = printable(path)
+    shown = path.encode("utf-8", "backslashreplace").decode("utf-8")
     try:
         with open(path, "rb") as handle:
             raw = handle.read(MODELS_JSON_MAX_BYTES + 1)

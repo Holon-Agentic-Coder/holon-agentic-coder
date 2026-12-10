@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import re
 from pathlib import Path
 
@@ -26,7 +27,6 @@ from sandbox_executor.ref_names import (
     ensure_stage_segment_fits,
     fit_child_intent_branch,
     fit_parts,
-    fit_root_intent_branch,
     measured_length,
     named_push_rejection,
     resolve_root_intent_branch,
@@ -78,7 +78,7 @@ def test_boundary_with_prefix(with_prefix):
 
 
 def test_a_name_that_fits_is_unchanged():
-    assert fit_root_intent_branch(SEQ, "short").name == f"I-{SEQ}-short"
+    assert resolve_root_intent_branch({}, "short", SEQ, AGENT, MODEL) == f"I-{SEQ}-short"
     assert fit_child_intent_branch("I-1-root/P-2-x/_", 1, "kid").name == "I-1-root/P-2-x--1-kid"
 
 
@@ -86,7 +86,7 @@ def test_shortening_is_deterministic_and_keeps_the_digest_of_the_original():
     long_slug = "x" * 400
     first = fit_child_intent_branch("I-1-root/_", 1, long_slug)
     assert first == fit_child_intent_branch("I-1-root/_", 1, long_slug)
-    assert ref_names.digest(long_slug) in first.name
+    assert hashlib.sha256(long_slug.encode("utf-8")).hexdigest()[: ref_names.DIGEST_LENGTH] in first.name
     assert first.originals == {"child slug": long_slug}
     assert "--" not in first.name.split("--1-", 1)[1]
 
@@ -117,9 +117,9 @@ def test_ledger_builders_compose_short_hexless_names():
 
 def test_two_levels_of_32_character_nesting_fit_without_shortening():
     """The acceptance arithmetic: a root and two nested child intents, each with a 32-character slug, fit 255."""
-    root = fit_root_intent_branch(SEQ, SLUG_32)
-    assert root.originals == {} and root.name == f"I-{SEQ}-{SLUG_32}"
-    branch = root.name
+    root_data: dict[str, str] = {}
+    branch = resolve_root_intent_branch(root_data, SLUG_32, SEQ, AGENT, MODEL)
+    assert "original_slug" not in root_data and branch == f"I-{SEQ}-{SLUG_32}"
     for index in (1, 2):
         plan_id = build_plan_id(SEQ, branch, AGENT, MODEL)
         plan_branch = f"{branch}/{plan_id}"
@@ -139,7 +139,7 @@ def test_deeper_nesting_falls_back_to_slug_shortening_and_the_length_check():
     assert "child slug" in child.originals and measured_length(child.name) <= MAX_REF_LENGTH
     # Beyond what shortening can absorb, the kept length check engages instead of producing an over-limit name.
     guarded = False
-    branch = fit_root_intent_branch(SEQ, SLUG_32).name
+    branch = resolve_root_intent_branch({}, SLUG_32, SEQ, AGENT, MODEL)
     for index in range(1, 12):
         try:
             plan_id = build_plan_id(SEQ, branch, AGENT, MODEL)
@@ -187,7 +187,7 @@ def _fail_recomputed(*_args, **_kwargs):
 
 def test_a_recorded_branch_is_kept_when_the_rule_changes(monkeypatch: pytest.MonkeyPatch):
     data = {"branch": f"I-1-{SLUG_32}/_"}
-    monkeypatch.setattr("sandbox_executor.ref_names.fit_root_intent_branch", _fail_recomputed)
+    monkeypatch.setattr("sandbox_executor.ref_names._fit_intent_parts", _fail_recomputed)
     assert resolve_root_intent_branch(data, SLUG_32, 99, AGENT, MODEL) == f"I-1-{SLUG_32}"
     assert "original_slug" not in data
 
@@ -310,6 +310,8 @@ def test_root_slug_at_the_limit_passes_unchanged_through_the_real_builder():
 
 def test_root_name_is_shortened_only_when_it_exceeds_the_limit_or_leaves_no_room_below():
     room = MAX_REF_LENGTH - len(REF_PREFIX) - len(CALIBRATION_SUFFIX) - len(f"I-{SEQ}-")
-    assert "slug" in fit_root_intent_branch(SEQ, "s" * (room + 1)).originals
-    at_limit = fit_root_intent_branch(SEQ, "s" * room)
-    assert measured_length(at_limit.name) + 2 * ref_names._MIN_SEGMENT_LENGTH <= MAX_REF_LENGTH
+    over_limit_data: dict[str, str] = {}
+    resolve_root_intent_branch(over_limit_data, "s" * (room + 1), SEQ, "", "")
+    assert "original_slug" in over_limit_data
+    at_limit = resolve_root_intent_branch({}, "s" * room, SEQ, "", "")
+    assert measured_length(at_limit) + 2 * ref_names._MIN_SEGMENT_LENGTH <= MAX_REF_LENGTH

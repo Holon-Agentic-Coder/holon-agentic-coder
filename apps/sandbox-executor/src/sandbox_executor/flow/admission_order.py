@@ -10,7 +10,7 @@ from sandbox_executor.flow.admission_state import (
     BlockedBy,
 )
 from sandbox_executor.flow.in_flight import BlockedWaiter, InFlightFlow, root_intent
-from sandbox_executor.touch_set_overlap import TouchSetOnBase
+from sandbox_executor.touch_set_overlap import TouchSetOnBase, declared_overlap
 
 
 # why: refusal time then plan branch is a total order only on one host's clock
@@ -48,7 +48,7 @@ def older_ready_waiter(
         # why: deferring only to a strictly older key keeps the waits-for graph acyclic
         and waiter_key(waiter) < own_key
         and waiter.declared is not None
-        and own.overlap(waiter.declared)
+        and declared_overlap(own.touch_set, waiter.declared, own.base_files, own.ratchets)
         and all(blocker_is_clear(entry, open_numbers, busy, own_plan_branch) for entry in waiter.record.blocked_by)
     ]
     return min(ready, key=waiter_key, default=None)

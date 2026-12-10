@@ -19,7 +19,7 @@ from sandbox_executor.flow.host_remote import (
     push_branch,
     remote_error,
 )
-from sandbox_executor.flow.stages.plan_scope_guard import _PLAN_SCOPE_MISMATCH, _normalised_scope_paths
+from sandbox_executor.flow.stages.plan_scope_guard import _PLAN_SCOPE_MISMATCH, _scope_drift
 from sandbox_executor.plan_paths import is_row_of_plan, recorded_plan_file, split_plan_branch
 
 AMBIGUOUS_PLAN_BRANCHES_HINT = (
@@ -200,10 +200,10 @@ def _intent_scope_mismatch(context: FlowContext, intent_prefix: str) -> tuple[st
     recorded_row = _recorded_intent_row(context.target_worktree, context.intent_branch, intent_prefix)
     if recorded_row is None:
         return None
-    current_scope = _normalised_scope_paths(context.intent_data.get("scope"))
-    recorded_scope = _normalised_scope_paths(recorded_row.get("scope"))
-    if current_scope == recorded_scope:
+    drift = _scope_drift(context.intent_data.get("scope"), recorded_row.get("scope"))
+    if drift is None:
         return None
+    current_scope, recorded_scope = drift
     return (
         _scope_mismatch_message(context.intent_branch, current_scope, recorded_scope),
         {

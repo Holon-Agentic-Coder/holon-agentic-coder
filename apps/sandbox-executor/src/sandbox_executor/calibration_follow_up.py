@@ -233,7 +233,7 @@ def _submit_follow_up_pr(
     data = parse_gh_json(view.stdout) if view.returncode == 0 else None
     # why: gh pr view also finds a closed earlier follow-up PR, and editing that one would never land the calibration
     if not isinstance(data, dict) or str(data.get("state") or OPEN_STATE).upper() == OPEN_STATE:
-        return adapter.open_or_update(follow_up, base, title, body)
+        return adapter.open_or_update(follow_up, base, title, body, draft=False)
     created = adapter.gh(["pr", "create", "--base", base, "--head", follow_up, "--title", title, "--body", body])
     return "create", None, GhResult(True, created.returncode, created.stdout, created.stderr)
 

@@ -4,7 +4,7 @@ import contextlib
 import dataclasses
 import enum
 import subprocess
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Generator
 
 from sandbox_executor.git import run_git
 from sandbox_executor.redaction import redact_agent_secrets
@@ -130,7 +130,7 @@ def _repair(
 @contextlib.contextmanager
 def head_guard(
     repo_dir: str, branch: str, step_label: str, log: Callable[[str], None], run: GitRunner | None = None
-) -> Iterator[HeadGuardReport]:
+) -> Generator[HeadGuardReport]:
     git = run or run_git
     report = HeadGuardReport()
     armed = (_stdout(git(["symbolic-ref", "--short", "-q", "HEAD"], cwd=repo_dir, check=False)) or None) == branch

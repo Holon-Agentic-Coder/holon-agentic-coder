@@ -8,7 +8,7 @@ import os
 import random
 import sys
 import time
-from collections.abc import Iterator
+from collections.abc import Generator
 from typing import Any, TextIO
 
 try:
@@ -157,7 +157,7 @@ def assert_ledger_prefix(path: str, before: bytes) -> None:
 
 
 @contextlib.contextmanager
-def suppress_ledger_failures() -> Iterator[None]:
+def suppress_ledger_failures() -> Generator[None]:
     try:
         yield
     except LedgerRewriteError:

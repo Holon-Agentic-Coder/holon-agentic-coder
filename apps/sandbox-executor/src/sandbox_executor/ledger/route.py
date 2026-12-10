@@ -4,7 +4,7 @@ import contextlib
 import io
 import json
 import os
-from collections.abc import Iterator
+from collections.abc import Generator
 from typing import Any, TextIO
 
 from sandbox_executor.ledger.fragments import LedgerFragmentLayout, ledger_name_of, root_intent_id
@@ -110,7 +110,7 @@ def atomic_ledger_append(
     timeout: float = 10.0,
     initial_delay: float = 0.02,
     max_delay: float = 0.5,
-) -> Iterator[TextIO]:
+) -> Generator[TextIO]:
     buffer = RoutedLedgerBuffer(filepath, {"timeout": timeout, "initial_delay": initial_delay, "max_delay": max_delay})
     yield buffer
     flush_routed(buffer)

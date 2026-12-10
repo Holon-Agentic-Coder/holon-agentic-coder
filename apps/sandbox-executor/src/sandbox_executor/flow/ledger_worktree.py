@@ -7,7 +7,7 @@ import os
 import shutil
 import subprocess
 import tempfile
-from collections.abc import Iterator
+from collections.abc import Generator
 
 from sandbox_executor.git import GitRunnerCallable
 from sandbox_executor.redaction import redact_agent_secrets
@@ -111,7 +111,7 @@ def _clear_stale_ledger_worktrees(repo_dir: str, git: GitRunnerCallable) -> None
 
 
 @contextlib.contextmanager
-def _ledger_worktree(repo_dir: str, ref: str, git: GitRunnerCallable) -> Iterator[str]:
+def _ledger_worktree(repo_dir: str, ref: str, git: GitRunnerCallable) -> Generator[str]:
     _clear_stale_ledger_worktrees(repo_dir, git)
     tmp_root = tempfile.mkdtemp(prefix=LEDGER_WORKTREE_PREFIX)
     worktree = os.path.join(tmp_root, LEDGER_WORKTREE_LEAF)

@@ -11,7 +11,6 @@ from sandbox_executor.calibration.deltas import compute_calibration_deltas as co
 from sandbox_executor.calibration.generate import generate_calibration as generate_calibration
 from sandbox_executor.calibration.physics import load_metrics_physics as load_metrics_physics
 from sandbox_executor.calibration.predicted import PredictedMetrics as PredictedMetrics
-from sandbox_executor.calibration.predicted import parse_predicted_metrics as parse_predicted_metrics
 from sandbox_executor.calibration.refs import fetch_ref_if_needed as fetch_ref_if_needed
 from sandbox_executor.calibration.refs import fetch_remote_ref_if_needed as fetch_remote_ref_if_needed
 from sandbox_executor.calibration.refs import read_git_file as read_git_file
@@ -56,7 +55,6 @@ __all__ = [
     "load_metrics_physics",
     "parse_actual_metrics",
     "parse_evaluated_commit_sha",
-    "parse_predicted_metrics",
     "read_git_file",
     "record_calibration_action",
     "resolve_commit_sha",

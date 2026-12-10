@@ -5,7 +5,7 @@ import logging
 from pathlib import Path
 
 import pytest
-from sandbox_executor.calibration import PredictedMetrics, extract_branch_components, parse_predicted_metrics
+from sandbox_executor.calibration import PredictedMetrics, extract_branch_components
 from sandbox_executor.calibration_ev import is_matching_record
 from sandbox_executor.calibration_execution_owner import unique_plan_branch_of_execution
 from sandbox_executor.calibration_predicted import (
@@ -37,24 +37,24 @@ def test_twin_intents_planned_in_one_second_resolve_to_their_own_plan_rows(tmp_p
         for slug, ev in (("alpha", 11.0), ("beta", 22.0))
     ]
     ledger.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
-    alpha, alpha_meta = parse_predicted_metrics(f"I-1794567515-alpha/{plan_id}/E-1-CLA-CS5.5/_", str(tmp_path))
-    beta, beta_meta = parse_predicted_metrics(f"I-1794567515-beta/{plan_id}/_", str(tmp_path))
+    alpha, alpha_meta = PredictedMetrics.from_plan(f"I-1794567515-alpha/{plan_id}/E-1-CLA-CS5.5/_", str(tmp_path))
+    beta, beta_meta = PredictedMetrics.from_plan(f"I-1794567515-beta/{plan_id}/_", str(tmp_path))
     assert (alpha.ev, beta.ev) == (11.0, 22.0)
     assert (alpha_meta["intent_branch"], beta_meta["intent_branch"]) == (
         rows[0]["intent_branch"],
         rows[1]["intent_branch"],
     )
-    assert parse_predicted_metrics(f"I-1794567515-gamma/{plan_id}/_", str(tmp_path))[1] == {}
+    assert PredictedMetrics.from_plan(f"I-1794567515-gamma/{plan_id}/_", str(tmp_path))[1] == {}
 
 
 def test_plan_markdown_fallback_reads_the_nested_layout_then_the_legacy_flat_file(tmp_path: Path) -> None:
     _write_plan(tmp_path, "plans/I-1-alpha/P-2-CLA-CF5.md", 5.0)
     _write_plan(tmp_path, "plans/P-3-hex-claude-agent-claude-fable-5.md", 7.0)
-    nested, nested_meta = parse_predicted_metrics("I-1-alpha/P-2-CLA-CF5/_", str(tmp_path))
-    legacy, legacy_meta = parse_predicted_metrics("I-1-beta/P-3-hex-claude-agent-claude-fable-5/_", str(tmp_path))
+    nested, nested_meta = PredictedMetrics.from_plan("I-1-alpha/P-2-CLA-CF5/_", str(tmp_path))
+    legacy, legacy_meta = PredictedMetrics.from_plan("I-1-beta/P-3-hex-claude-agent-claude-fable-5/_", str(tmp_path))
     assert (nested.ev, nested_meta["plan_file"]) == (5.0, "plans/I-1-alpha/P-2-CLA-CF5.md")
     assert (legacy.ev, legacy_meta["plan_file"]) == (7.0, "plans/P-3-hex-claude-agent-claude-fable-5.md")
-    assert parse_predicted_metrics("I-1-beta/P-2-CLA-CF5/_", str(tmp_path)) == (PredictedMetrics(), {})
+    assert PredictedMetrics.from_plan("I-1-beta/P-2-CLA-CF5/_", str(tmp_path)) == (PredictedMetrics(), {})
 
 
 @pytest.mark.parametrize(
@@ -115,7 +115,7 @@ def test_the_highest_ledger_revision_plans_row_wins_regardless_of_line_order(
     corrected = _plans_row(52.26, ledger_revision=2, created_at="2026-11-20T15:00:00Z", corrects_revision=1)
     original = _plans_row(7.38, created_at="2026-11-01T10:00:00Z")
     _write_ledger(tmp_path, "plans.jsonl", [corrected, original] if corrected_first else [original, corrected])
-    predicted, record = parse_predicted_metrics(PLAN_BRANCH, str(tmp_path))
+    predicted, record = PredictedMetrics.from_plan(PLAN_BRANCH, str(tmp_path))
     assert predicted.ev == 52.26
     assert record["ledger_revision"] == 2
 
@@ -128,7 +128,7 @@ def test_a_revision_tie_goes_to_the_later_created_at_and_an_unparseable_one_lose
         _plans_row(4.0, ledger_revision="bogus", created_at="2027-01-01T00:00:00Z"),
     ]
     _write_ledger(tmp_path, "plans.jsonl", rows)
-    assert parse_predicted_metrics(PLAN_BRANCH, str(tmp_path))[0].ev == 2.0
+    assert PredictedMetrics.from_plan(PLAN_BRANCH, str(tmp_path))[0].ev == 2.0
 
 
 def test_a_plans_row_disagreeing_with_the_overall_table_ev_raises_naming_both_values(tmp_path: Path) -> None:
@@ -141,7 +141,7 @@ def test_a_plans_row_disagreeing_with_the_overall_table_ev_raises_naming_both_va
         encoding="utf-8",
     )
     with pytest.raises(PlanEvMismatchError) as raised:
-        parse_predicted_metrics(PLAN_BRANCH, str(tmp_path))
+        PredictedMetrics.from_plan(PLAN_BRANCH, str(tmp_path))
     assert all(text in str(raised.value) for text in ("7.38", "52.26", "Overall", PLAN_FILE))
     assert (raised.value.ledger_ev, raised.value.plan_file_ev, raised.value.plan_file) == (7.38, 52.26, PLAN_FILE)
 
@@ -150,7 +150,7 @@ def test_float_noise_within_tolerance_logs_no_warning(tmp_path: Path, caplog: py
     caplog.set_level(logging.WARNING, logger=PREDICTED_LOGGER)
     _write_plan(tmp_path, PLAN_FILE, 54.62)
     _write_ledger(tmp_path, "plans.jsonl", [_plans_row(54.620000000000005)])
-    assert parse_predicted_metrics(PLAN_BRANCH, str(tmp_path))[0].ev == 54.620000000000005
+    assert PredictedMetrics.from_plan(PLAN_BRANCH, str(tmp_path))[0].ev == 54.620000000000005
     assert not [r for r in caplog.records if r.name == PREDICTED_LOGGER]
 
 
@@ -162,7 +162,7 @@ def test_an_execution_predicted_metrics_mismatch_names_both_values(
     _write_ledger(tmp_path, "plans.jsonl", [_plans_row(41.85)])
     summary = {"entry_type": "summary", "execution_id": execution_id, "plan_branch": PLAN_BRANCH}
     _write_ledger(tmp_path, "executions.jsonl", [{**summary, "predicted_metrics": {"cost": 12.5, "ev": 41.85}}])
-    parse_predicted_metrics(PLAN_BRANCH, str(tmp_path), execution_id=execution_id)
+    PredictedMetrics.from_plan(PLAN_BRANCH, str(tmp_path), execution_id=execution_id)
     warnings = [r.getMessage() for r in caplog.records if r.name == PREDICTED_LOGGER]
     assert len(warnings) == 1
     assert all(text in warnings[0] for text in ("cost=10", "cost=12.5", execution_id))
@@ -181,5 +181,5 @@ def test_a_plan_file_without_an_overall_section_is_not_compared(
     _write_ledger(tmp_path, "plans.jsonl", [_plans_row(7.38)])
     assert overall_plan_metrics(content) == {}
     assert cross_check_selected_row(_plans_row(7.38), PLAN_BRANCH, str(tmp_path)) == []
-    assert parse_predicted_metrics(PLAN_BRANCH, str(tmp_path))[0].ev == 7.38
+    assert PredictedMetrics.from_plan(PLAN_BRANCH, str(tmp_path))[0].ev == 7.38
     assert not [r for r in caplog.records if r.name == PREDICTED_LOGGER]

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import json
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 from typing import Any
 
 from sandbox_executor.calibration_outcome import (
@@ -23,9 +23,6 @@ class DualEVMetrics:
     impact_with_bugs: float = 0.0
     bug_ev_drag: float = 0.0
 
-    def to_dict(self) -> dict[str, float]:
-        return asdict(self)
-
 
 def is_matching_record(record: dict[str, Any], execution_id: str, plan_branch: str) -> bool:
     wanted, recorded = plan_branch_of(plan_branch or ""), plan_branch_of(str(record.get("plan_branch", "")))
@@ -33,15 +30,13 @@ def is_matching_record(record: dict[str, Any], execution_id: str, plan_branch: s
     return record.get("entry_type", "summary") == "summary" and (recorded == wanted if wanted and recorded else same_id)
 
 
-def is_matching_execution_record(record: dict[str, Any], execution_id: str, plan_branch: str) -> bool:
-    return is_matching_record(record, execution_id, plan_branch) and is_execution_row(record, execution_id)
-
-
 # why: Stage 4 and Stage 5 rows never add drag; without any execution row of the plan, legacy ledgers use every one.
 def dual_ev_rows(
     records: list[dict[str, Any]], execution_id: str, plan_branch: str
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    matching = [r for r in records if is_matching_execution_record(r, execution_id, plan_branch)]
+    matching = [
+        r for r in records if is_matching_record(r, execution_id, plan_branch) and is_execution_row(r, execution_id)
+    ]
     if not matching:
         matching = [r for r in records if r.get("entry_type", "summary") == "summary" and is_execution_row(r)]
     execution_rows = latest_row_per_execution(matching)

@@ -13,7 +13,7 @@ from typing import Any
 
 import pytest
 from sandbox_executor.calibration_execution_owner import unique_plan_branch_of_execution
-from sandbox_executor.calibration_predicted import execution_predicted_metrics, read_plans_rows, select_plans_row
+from sandbox_executor.calibration_predicted import execution_predicted_metrics, select_plans_row
 from sandbox_executor.entrypoint.execution_args import _read_intent_row, _read_plan_row
 from sandbox_executor.entrypoint.plan_id_unique import _ledger_plan_ids
 from sandbox_executor.ledger import query_ledger, read_merged_rows, read_merged_text, validate_stage_ledger
@@ -91,7 +91,7 @@ def _lay_out(repo: Path, form: str) -> None:
 
 def _answers(repo: Path) -> dict[str, Any]:
     ledger = repo / LEDGER_REL
-    plans = read_plans_rows(str(ledger / "plans.jsonl"))
+    plans = read_merged_rows(str(ledger / "plans.jsonl"))
     validate_stage_ledger(str(repo), "plan")
     validate_stage_ledger(str(repo), "execute")
     return {

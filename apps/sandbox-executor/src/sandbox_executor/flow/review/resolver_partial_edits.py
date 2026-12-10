@@ -33,10 +33,8 @@ def _git_or_raise(args: list[str], repo: str, env: dict[str, str] | None = None)
 
 
 def _uncommitted_resolver_paths(repo: str) -> list[str]:
-    res = run_git(["status", "--porcelain", "-z", "--untracked-files=all", "--no-renames"], cwd=repo, check=False)
-    if res.returncode != 0:
-        return []
-    paths = (record[3:] for record in (res.stdout or "").split("\0") if len(record) >= 4)
+    status = _git_or_raise(["status", "--porcelain", "-z", "--untracked-files=all", "--no-renames"], repo)
+    paths = (record[3:] for record in status.split("\0") if len(record) >= 4)
     return [path for path in paths if not is_ledger_commit_path(path)]
 
 

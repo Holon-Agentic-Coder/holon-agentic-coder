@@ -38,6 +38,19 @@ is never described as ready to merge.
 When every reviewer approved cleanly but one of these checks withheld consensus, the Stage 4 error names the blocker
 (`Autonomous review blocked: consensus withheld by ...`) rather than a test failure.
 
+A consensus blocked only by reviewers whose findings adjudication suppressed entirely does not halt Stage 4: the loop
+runs one adjudication turn (`flow/review/adjudication_turn.py`). The turn applies when every reviewer returned, every
+other reviewer is a clean `APPROVED` with no role at `CHANGES`, every blocker names one of the challenged reviewers (an
+unreadable role table never counts) or is the container `CHANGES_REQUESTED` or `PENDING_CI` line, and no actionable,
+carried, CI or test-failure finding stands. The next pass re-runs only the challenged reviewers, as a scoped recheck of
+the finding files from the pull request merge base (also past the scoped chain limit, when the files fit the scoped line
+limit), and each challenged finding is listed with the resolver's rejection reason. The other reviewers' approvals are
+kept. A finding the re-run reviewer raises again is upheld: it leaves the rejected nits and goes to the resolver as
+actionable. Otherwise it is closed and consensus is recomputed from the re-run verdicts and the kept approvals through
+the same checks as above. Each finding is adjudicated at most once, so a later re-raise blocks and halts as before. The
+turn is dropped and the full ensemble runs when the reviewed diff moved before the turn ran; a ledger-only commit does
+not count as a move. An ensemble of one reviewer never takes a turn, since no approval is left to keep.
+
 ## Reviewer failure causes
 
 A reviewer that exits non-zero without a usable report is classified by `review_failure.py` and the stop reason names

@@ -44,8 +44,7 @@ logger = logging.getLogger(__name__)
 
 GitRunnerCallable = Callable[..., subprocess.CompletedProcess[str]]
 
-# why: git status refreshes and rewrites the whole index under index.lock; under host load on a mounted worktree that
-# takes minutes, and a status killed at its timeout fails the stage and leaves the lock behind.
+# why: status rewrites the index under index.lock for minutes under load; a killed status fails a stage, leaks the lock
 INDEX_REFRESH_TIMEOUT_SECONDS = 300
 
 

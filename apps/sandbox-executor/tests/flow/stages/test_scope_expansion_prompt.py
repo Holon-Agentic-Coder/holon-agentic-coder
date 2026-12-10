@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 from sandbox_executor.flow.stages.plan_scope_guard import _EXPANSION_HEADING_RE, _out_of_scope_touch_set_paths
 from sandbox_executor.flow.stages.touch_set_guard import SCOPE_EXPANSION_HEADING, touch_set_replan_feedback
-from sandbox_executor.scaffold import PLANNER_TEMPLATE
+from sandbox_executor.scaffold_prompts import PLANNER_TEMPLATE
 
 REPO_ROOT = Path(__file__).resolve().parents[5]
 SHIPPED_PLANNER_TEMPLATE = (REPO_ROOT / "holon-config" / "prompts" / "planner.template.md").read_text(encoding="utf-8")

@@ -1,0 +1,40 @@
+import json
+import os
+import sys
+from dataclasses import dataclass
+from typing import Any
+
+
+@dataclass(frozen=True)
+class ExecutionPromptInputs:
+    plan_data: dict[str, Any]
+    plan_content: str
+    intent_data: dict[str, Any]
+
+
+def build_execution_prompt(repo_dir: str, plan_branch: str, inputs: ExecutionPromptInputs, exec_id: str) -> str:
+    plan_data, plan_content, intent_data = inputs.plan_data, inputs.plan_content, inputs.intent_data
+    intent_json = json.dumps(intent_data, indent=2)
+    template_path = os.path.join(repo_dir, "holon-config/prompts/executor.template.md")
+    template = None
+    if os.path.isfile(template_path):
+        try:
+            with open(template_path, encoding="utf-8") as f:
+                template = f.read()
+        except OSError as e:
+            print(f"Warning: Failed to read {template_path}: {e}; using the built-in prompt.", file=sys.stderr)
+    if not template:
+        return f"Execute plan {plan_branch}.\n\nPlan content:\n{plan_content}\n\nIntent data:\n{intent_json}"
+    replacements = {
+        "{repo_dir}": repo_dir,
+        "{plan_id}": str(plan_data.get("plan_id", plan_branch)),
+        "{plan_branch}": plan_branch,
+        "{intent_id}": str(intent_data.get("intent_id") or intent_data.get("branch") or "unknown"),
+        "{exec_id}": exec_id,
+        "{notes_path}": f"executions/{exec_id}.md",
+        "{intent_json}": intent_json,
+    }
+    for key, value in replacements.items():
+        template = template.replace(key, value)
+    # why: substituted last so placeholder-like text inside the plan itself is never expanded
+    return template.replace("{plan_content}", plan_content)

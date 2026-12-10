@@ -9,7 +9,7 @@ from typing import Any
 
 import pytest
 from sandbox_executor import execution_notes_format
-from sandbox_executor.entrypoint.changed_markdown import committed_markdown_files, markdown_to_format
+from sandbox_executor.entrypoint.changed_markdown import markdown_to_format
 from sandbox_executor.entrypoint.executor import seams
 from sandbox_executor.execution_notes_format import format_execution_notes
 from sandbox_executor.git import GitRepository
@@ -159,12 +159,15 @@ def test_committed_markdown_skips_files_deleted_since_the_base(tmp_path: Path) -
     _write(str(tmp_path), "added.md", "# Added\n")
     _write(str(tmp_path), "code.py", "X = 1\n")
     _agent_commits(str(tmp_path), "agent")
-    _write(str(tmp_path), "kept.md", "# Kept, edited again\n")
     repo = GitRepository(tmp_path)
 
-    assert sorted(committed_markdown_files(repo, base)) == ["added.md", "kept.md"]
-    assert committed_markdown_files(repo, None) == []
     assert sorted(markdown_to_format(repo, base)) == ["added.md", "kept.md"]
+    assert markdown_to_format(repo, None) == []
+
+    _write(str(tmp_path), "kept.md", "# Kept, edited again\n")
+
+    assert sorted(markdown_to_format(repo, base)) == ["added.md", "kept.md"]
+    assert markdown_to_format(repo, None) == ["kept.md"]
 
 
 def _ruff_available() -> bool:

@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import os
 import re
-import subprocess
 import time
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -119,10 +118,6 @@ def assert_refs_within_intent_prefix(
     return tuple(checked)
 
 
-def _invoke_git(git_runner: GitRunnerCallable, args: list[str], cwd: str) -> subprocess.CompletedProcess[str]:
-    return git_runner(args, cwd=cwd, check=False)
-
-
 def _candidate_worktree_paths(repo_dir: str, disposable_worktree: str | None) -> list[str]:
     if not disposable_worktree:
         return []
@@ -161,20 +156,22 @@ def _remove_disposable_worktrees(scope: _TeardownScope, errors: list[str]) -> li
             raise PrefixScopingError(
                 f"Refusing to remove worktree {worktree_path!r} on out-of-prefix branch {current!r}."
             )
-        remove_result = _invoke_git(scope.git_runner, ["worktree", "remove", "--force", worktree_path], scope.repo_dir)
+        remove_result = scope.git_runner(
+            ["worktree", "remove", "--force", worktree_path], cwd=scope.repo_dir, check=False
+        )
         if remove_result.returncode == 0 or not os.path.exists(worktree_path):
             removed.append(worktree_path)
         else:
             errors.append(
                 f"git worktree remove {worktree_path} failed: {(remove_result.stderr or remove_result.stdout).strip()}"
             )
-    _invoke_git(scope.git_runner, ["worktree", "prune"], scope.repo_dir)
+    scope.git_runner(["worktree", "prune"], cwd=scope.repo_dir, check=False)
     return removed
 
 
 def _delete_scoped_local_branches(scope: _TeardownScope, errors: list[str]) -> list[str]:
-    refs_result = _invoke_git(
-        scope.git_runner, ["for-each-ref", "--format=%(refname:short)", "refs/heads/"], scope.repo_dir
+    refs_result = scope.git_runner(
+        ["for-each-ref", "--format=%(refname:short)", "refs/heads/"], cwd=scope.repo_dir, check=False
     )
     if refs_result.returncode != 0:
         errors.append(f"git for-each-ref refs/heads/ failed: {(refs_result.stderr or refs_result.stdout).strip()}")
@@ -189,13 +186,13 @@ def _delete_scoped_local_branches(scope: _TeardownScope, errors: list[str]) -> l
         return []
     current = checked_out_branch(scope.repo_dir)
     if current and current in matching:
-        _invoke_git(scope.git_runner, ["checkout", "-q", "--detach", "HEAD"], scope.repo_dir)
-    batch_result = _invoke_git(scope.git_runner, ["branch", "-D", *matching], scope.repo_dir)
+        scope.git_runner(["checkout", "-q", "--detach", "HEAD"], cwd=scope.repo_dir, check=False)
+    batch_result = scope.git_runner(["branch", "-D", *matching], cwd=scope.repo_dir, check=False)
     if batch_result.returncode == 0:
         return matching
     deleted: list[str] = []
     for branch in matching:
-        delete_result = _invoke_git(scope.git_runner, ["branch", "-D", branch], scope.repo_dir)
+        delete_result = scope.git_runner(["branch", "-D", branch], cwd=scope.repo_dir, check=False)
         if delete_result.returncode == 0:
             deleted.append(branch)
         else:
@@ -214,18 +211,18 @@ def _collect_scoped_refs(lines: Iterable[str], scope: _TeardownScope, discovered
 
 
 def _discover_scoped_remote_branches(scope: _TeardownScope) -> list[str]:
-    if _invoke_git(scope.git_runner, ["remote", "get-url", "origin"], scope.repo_dir).returncode != 0:
+    if scope.git_runner(["remote", "get-url", "origin"], cwd=scope.repo_dir, check=False).returncode != 0:
         return []
     discovered: set[str] = set()
-    tracking_result = _invoke_git(
-        scope.git_runner, ["for-each-ref", "--format=%(refname)", "refs/remotes/origin/"], scope.repo_dir
+    tracking_result = scope.git_runner(
+        ["for-each-ref", "--format=%(refname)", "refs/remotes/origin/"], cwd=scope.repo_dir, check=False
     )
     if tracking_result.returncode == 0:
         _collect_scoped_refs(tracking_result.stdout.splitlines(), scope, discovered)
-    ls_remote_result = _invoke_git(
-        scope.git_runner,
+    ls_remote_result = scope.git_runner(
         ["ls-remote", "--heads", "origin", f"refs/heads/{scope.intent_prefix}", f"refs/heads/{scope.intent_prefix}/*"],
-        scope.repo_dir,
+        cwd=scope.repo_dir,
+        check=False,
     )
     if ls_remote_result.returncode == 0:
         ref_columns = [
@@ -236,8 +233,8 @@ def _discover_scoped_remote_branches(scope: _TeardownScope) -> list[str]:
 
 
 def _remote_branch_absent(scope: _TeardownScope, branch: str) -> bool:
-    ls_remote_result = _invoke_git(
-        scope.git_runner, ["ls-remote", "--heads", "origin", f"refs/heads/{branch}"], scope.repo_dir
+    ls_remote_result = scope.git_runner(
+        ["ls-remote", "--heads", "origin", f"refs/heads/{branch}"], cwd=scope.repo_dir, check=False
     )
     if ls_remote_result.returncode != 0:
         return False
@@ -248,14 +245,14 @@ def _delete_scoped_remote_branches(scope: _TeardownScope, errors: list[str]) -> 
     branches = _discover_scoped_remote_branches(scope)
     if not branches:
         return []
-    batch_push = _invoke_git(scope.git_runner, ["push", "origin", "--delete", *branches], scope.repo_dir)
+    batch_push = scope.git_runner(["push", "origin", "--delete", *branches], cwd=scope.repo_dir, check=False)
     if batch_push.returncode == 0:
         return branches
     deleted: list[str] = []
     for branch in branches:
-        push_result = _invoke_git(scope.git_runner, ["push", "origin", "--delete", branch], scope.repo_dir)
+        push_result = scope.git_runner(["push", "origin", "--delete", branch], cwd=scope.repo_dir, check=False)
         if push_result.returncode == 0 or _remote_branch_absent(scope, branch):
-            _invoke_git(scope.git_runner, ["update-ref", "-d", f"refs/remotes/origin/{branch}"], scope.repo_dir)
+            scope.git_runner(["update-ref", "-d", f"refs/remotes/origin/{branch}"], cwd=scope.repo_dir, check=False)
             deleted.append(branch)
         else:
             errors.append(

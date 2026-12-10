@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 from sandbox_executor.flow import FlowContext, StageStatus, calibrate_sync
-from sandbox_executor.flow.calibrate_sync import _merged_follow_up, publish_calibration
+from sandbox_executor.flow.calibrate_sync import _MERGED_FOLLOW_UP_ATTR, publish_calibration
 from sandbox_executor.flow.stages import calibrate as calibrate_stage
 
 BRANCH = "I-1-merged/P-2-agent-model/E-3-agent-model/_"
@@ -57,7 +57,7 @@ def test_a_merged_pr_publishes_only_the_calibrated_branch(tmp_path, monkeypatch,
 
     assert git_calls == [["push", "-u", "origin", CALIBRATED]]
     assert [line for line in context.logs if line.endswith(FOLLOW_UP_LINE)] != []
-    assert _merged_follow_up(context) == {
+    assert getattr(context, _MERGED_FOLLOW_UP_ATTR, None) == {
         "pr_number": 573,
         "calibrated_branch": CALIBRATED,
         "report_path": REPORT_PATH,
@@ -71,7 +71,7 @@ def test_an_open_pr_keeps_the_existing_publish_sequence(tmp_path, monkeypatch, g
     assert publish_calibration(context) is True
 
     assert git_calls == OPEN_PUBLISH_SEQUENCE
-    assert _merged_follow_up(context) is None
+    assert getattr(context, _MERGED_FOLLOW_UP_ATTR, None) is None
 
 
 def test_a_failed_pr_state_read_keeps_the_existing_publish_sequence(tmp_path, monkeypatch, git_calls):
@@ -84,7 +84,7 @@ def test_a_failed_pr_state_read_keeps_the_existing_publish_sequence(tmp_path, mo
     assert publish_calibration(context) is True
 
     assert git_calls == OPEN_PUBLISH_SEQUENCE
-    assert _merged_follow_up(context) is None
+    assert getattr(context, _MERGED_FOLLOW_UP_ATTR, None) is None
     assert any("could not read the PR state" in line for line in context.logs)
 
 

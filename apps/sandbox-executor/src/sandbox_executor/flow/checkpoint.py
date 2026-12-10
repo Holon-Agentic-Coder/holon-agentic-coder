@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from sandbox_executor.agent_defaults import LEGACY_DEFAULT_AGENT, LEGACY_DEFAULT_MODEL
-from sandbox_executor.flow.checkpoint_discovery import _checkpoint_names
+from sandbox_executor.flow.checkpoint_discovery import _checkpoint_names, get_default_checkpoint_path
 from sandbox_executor.flow.checkpoint_store import CheckpointStore, FileCheckpointStore
 from sandbox_executor.flow.constants import CURRENT_CONTEXT_SCHEMA_VERSION
 from sandbox_executor.flow.context import FlowContext, FlowStage, StageResult, StageStatus
@@ -136,7 +136,7 @@ class FlowCheckpoint:
                 f"Supported version is {CURRENT_CHECKPOINT_SCHEMA_VERSION}."
             )
         if schema_version < CURRENT_CHECKPOINT_SCHEMA_VERSION:
-            data = cls.migrate(data, target_version=CURRENT_CHECKPOINT_SCHEMA_VERSION)
+            data = migrate_checkpoint_data(data, target_version=CURRENT_CHECKPOINT_SCHEMA_VERSION)
 
         context = FlowContext.from_dict(data.get("context", {}))
         if context.admission is None:
@@ -155,7 +155,7 @@ class FlowCheckpoint:
         s = store if store is not None else FileCheckpointStore()
         if path is None:
             _, key = _checkpoint_names(self.context.intent_data)
-            target = s.default_path(self.context.target_worktree, key)
+            target = Path(get_default_checkpoint_path(self.context.target_worktree, key))
         else:
             target = Path(path)
         s.save(target, self.to_dict())
@@ -167,15 +167,6 @@ class FlowCheckpoint:
         s = store if store is not None else FileCheckpointStore()
         data = s.load(path)
         return cls.from_dict(data)
-
-    @classmethod
-    def default_path(cls, repo_dir: Path | str, key: str, store: CheckpointStore | None = None) -> Path:
-        s = store if store is not None else FileCheckpointStore()
-        return s.default_path(repo_dir, key)
-
-    @staticmethod
-    def migrate(data: dict[str, Any], target_version: int = CURRENT_CHECKPOINT_SCHEMA_VERSION) -> dict[str, Any]:
-        return migrate_checkpoint_data(data, target_version)
 
 
 def save_checkpoint(context: FlowContext, filepath: str | None = None) -> str:

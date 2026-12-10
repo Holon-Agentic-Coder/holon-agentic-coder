@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 from sandbox_executor import quota_step_down
-from sandbox_executor.preflight_cooldown import model_marker_path, read_active_model_cooldown, record_model_cooldown
+from sandbox_executor.preflight_cooldown import model_marker_path, read_active_marker, record_model_cooldown
 from sandbox_executor.quota_park import ExhaustedRunner, QuotaStop, read_quota_stop
 from sandbox_executor.quota_step_down import execution_step_down, step_down_for_quota
 from sandbox_executor.review_failure import classify_failure, describe
@@ -64,7 +64,7 @@ def test_steps_from_opus_to_sonnet_and_records_the_model_cooldown(isolated_home:
     expected = isolated_home / ".holon" / "preflight-cooldown" / "claude--claude-opus-5-5.json"
     assert model_marker_path("claude-agent", "claude-opus-5-5") == str(expected)
     assert expected.exists()
-    marker = read_active_model_cooldown("claude-agent", "claude-opus-5-5", now=NOW.timestamp())
+    marker = read_active_marker(model_marker_path("claude-agent", "claude-opus-5-5"), now=NOW.timestamp())
     assert marker is not None
     assert marker.expires_at == pytest.approx(NOW.timestamp() + 3600.0)
 
@@ -85,7 +85,7 @@ def test_bare_quota_records_null_times_and_says_no_reset_was_named() -> None:
     assert record is not None
     assert (record["reset_at"], record["resume_after"]) == (None, None)
     assert "no reset time was named" in context.lines[0]
-    assert read_active_model_cooldown("claude-agent", "claude-opus-5-5", now=NOW.timestamp()) is not None
+    assert read_active_marker(model_marker_path("claude-agent", "claude-opus-5-5"), now=NOW.timestamp()) is not None
 
 
 def test_skips_a_rung_in_active_model_cooldown() -> None:
@@ -183,7 +183,7 @@ def test_unknown_model_summary_skips_to_the_next_rung_and_records_the_model() ->
         "Quota step-down: antigravity-agent / gemini-4-carbon is not recognised by the runner; "
         "continuing on gemini-4-hydrogen."
     ]
-    marker = read_active_model_cooldown("antigravity-agent", "gemini-4-carbon")
+    marker = read_active_marker(model_marker_path("antigravity-agent", "gemini-4-carbon"))
     assert marker is not None
 
 
@@ -205,7 +205,7 @@ def test_account_wide_quota_does_not_step_down_or_record_a_cooldown() -> None:
     assert _step_down(context, QuotaStop(RESET, account_wide=True)) is None
     assert context.model == "gemini-4-neon"
     assert context.lines == []
-    assert read_active_model_cooldown("antigravity-agent", "gemini-4-neon", now=NOW.timestamp()) is None
+    assert read_active_marker(model_marker_path("antigravity-agent", "gemini-4-neon"), now=NOW.timestamp()) is None
 
 
 def test_account_wide_summary_row_is_left_to_the_quota_park() -> None:
@@ -245,7 +245,7 @@ def test_classified_account_wide_quota_halts_without_stepping_down(stderr: str) 
     assert step_down_for_quota(context, ExhaustedRunner("claude-agent", "claude-opus-5-5"), stop, now=now) is None
     assert context.model == "claude-opus-5-5"
     assert context.lines == []
-    assert read_active_model_cooldown("claude-agent", "claude-opus-5-5", now=now.timestamp()) is None
+    assert read_active_marker(model_marker_path("claude-agent", "claude-opus-5-5"), now=now.timestamp()) is None
 
 
 def test_classified_generic_rate_limit_still_steps_down() -> None:

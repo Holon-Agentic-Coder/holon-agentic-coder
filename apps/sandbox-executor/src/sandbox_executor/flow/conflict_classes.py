@@ -31,10 +31,6 @@ class ConflictSides:
     theirs: str | None
 
 
-def _is_ledger_path(path: str) -> bool:
-    return "holon-knowledge/ledger" in path and path.endswith(".jsonl")
-
-
 def unmerged_stages(worktree: str, path: str) -> set[int]:
     res = run_git(["ls-files", "-u", "-z", "--", path], cwd=worktree, check=False)
     out = res.stdout if res.returncode == 0 and isinstance(res.stdout, str) else ""
@@ -111,7 +107,8 @@ def _is_appended_list(sides: ConflictSides) -> bool:
 
 
 def classify_sides(sides: ConflictSides) -> ConflictClass:
-    if _is_ledger_path(sides.path.replace("\\", "/")):
+    path = sides.path.replace("\\", "/")
+    if "holon-knowledge/ledger" in path and path.endswith(".jsonl"):
         return ConflictClass.LEDGER
     if _is_timestamp_only(sides):
         return ConflictClass.KB_TIMESTAMP_ONLY

@@ -19,7 +19,7 @@ class UnregisteredEnvironmentVariable(KeyError):
 # why: the pi CLI owns this name, so it cannot take the HOLON_ prefix or a row in the HOLON registry.
 RUNNER_OWNED_EXTERNAL_NAMES = frozenset({"PI_CODING_AGENT_DIR"})
 
-_KNOWN_NAMES = env_registry.registry_names() | RUNNER_OWNED_EXTERNAL_NAMES
+_KNOWN_NAMES = frozenset(variable.name for variable in env_registry.ENVIRONMENT_VARIABLES) | RUNNER_OWNED_EXTERNAL_NAMES
 
 _TRUTHY_VALUES = ("1", "true", "yes", "on")
 

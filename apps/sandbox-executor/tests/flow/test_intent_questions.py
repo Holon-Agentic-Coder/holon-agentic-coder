@@ -8,6 +8,7 @@ from sandbox_executor.flow.context import FlowContext, StageStatus
 from sandbox_executor.flow.intent_questions import (
     QUESTION_KINDS,
     IntentQuestions,
+    _build_answers_map,
     answered_by_id,
     answered_by_text,
     has_inline_answer,
@@ -141,7 +142,7 @@ def test_question_kinds_are_evaluated_in_order_and_only_clarifications_ignore_id
 
 def test_intent_questions_reads_answers_from_the_resolved_questions_list():
     intent = {"resolved_questions": [{"id": "q1", "answer": "yes"}, "Postgres"]}
-    assert IntentQuestions.from_intent(intent).answers == {"q1": "yes", "1": "Postgres"}
+    assert IntentQuestions(intent, _build_answers_map(intent)).answers == {"q1": "yes", "1": "Postgres"}
 
 
 def test_intent_questions_reports_groups_in_order_and_ignores_other_shapes():
@@ -150,7 +151,7 @@ def test_intent_questions_reports_groups_in_order_and_ignores_other_shapes():
         "questions": "not a group",
         "open_questions": [{"question": "Scope?"}],
     }
-    assert IntentQuestions.from_intent(intent).unresolved() == [
+    assert IntentQuestions(intent, _build_answers_map(intent)).unresolved() == [
         "Scope? (unresolved open_question)",
         "Which DB? (unanswered clarification)",
     ]

@@ -12,15 +12,17 @@ from sandbox_executor.flow.run_lock import hold_flow_run_lock
 from sandbox_executor.git_flow import (
     checked_out_branch,
     default_branch_worktree_problem,
-    derive_worktree_layout,
-    ensure_flow_worktree_off_default,
-    ensure_worktree,
     is_bare_repository,
     is_default_branch_worktree,
     is_working_tree,
     normalise_base_branch,
     target_worktree_problem,
     worktree_toplevel,
+)
+from sandbox_executor.git_flow_worktrees import (
+    derive_worktree_layout,
+    ensure_flow_worktree_off_default,
+    ensure_worktree,
 )
 
 logger = logging.getLogger(__name__)

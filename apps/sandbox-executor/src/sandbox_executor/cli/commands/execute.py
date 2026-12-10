@@ -4,7 +4,7 @@ import argparse
 import os
 import sys
 
-from sandbox_executor import cli, git_flow
+from sandbox_executor import cli, git_flow, git_flow_worktrees
 from sandbox_executor.cli.commands._host_publish import push_checked_out_branch, slug_of_branch
 from sandbox_executor.cli.commands._role import prepare_role_execution
 from sandbox_executor.cli.options import add_role_options
@@ -24,13 +24,13 @@ def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) ->
 
 def execution_worktree(plan_branch: str, target_worktree: str | None) -> str:
     shared_ref_worktree = target_worktree or os.getcwd()
-    git_flow.fetch_origin_branch(shared_ref_worktree, plan_branch)
-    git_flow.fetch_origin_branch(shared_ref_worktree, target_branch(shared_ref_worktree, plan_branch))
+    git_flow_worktrees.fetch_origin_branch(shared_ref_worktree, plan_branch)
+    git_flow_worktrees.fetch_origin_branch(shared_ref_worktree, target_branch(shared_ref_worktree, plan_branch))
     if git_flow.is_default_branch_worktree(
         shared_ref_worktree, git_flow.repository_default_branch(shared_ref_worktree)
     ):
         intent_slug = str(_intent_row(shared_ref_worktree, plan_branch).get("slug") or slug_of_branch(plan_branch))
-        return git_flow.ensure_flow_worktree_off_default(shared_ref_worktree, intent_slug, None)
+        return git_flow_worktrees.ensure_flow_worktree_off_default(shared_ref_worktree, intent_slug, None)
     return shared_ref_worktree
 
 

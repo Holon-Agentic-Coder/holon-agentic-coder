@@ -345,7 +345,7 @@ class TestCLIDispatchReviewLoop:
         monkeypatch.setattr(sys, "argv", test_args)
         monkeypatch.setattr("sandbox_executor.cli.run_docker_container", docker_spy)
         monkeypatch.setattr("sandbox_executor.cli.detect_holon_coherence", lambda *_a, **_kw: False)
-        monkeypatch.setattr("sandbox_executor.git_flow.resolve_review_worktree", worktree_spy)
+        monkeypatch.setattr("sandbox_executor.git_flow_worktrees.resolve_review_worktree", worktree_spy)
 
         with pytest.raises(SystemExit) as exc_info:
             cli_main()

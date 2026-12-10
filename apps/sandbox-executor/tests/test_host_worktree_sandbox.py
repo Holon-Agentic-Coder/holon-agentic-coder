@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 
 import pytest
-from sandbox_executor import git_flow
+from sandbox_executor import git_flow, git_flow_worktrees
 
 from tests.worktree_repo_templates import build_primary_with_remote, copy_of
 
@@ -446,7 +446,7 @@ def test_a_a_named_user_acl_grants_the_container_uid_write_access(
 def test_g_a_resumed_run_reuses_the_existing_flow_worktree(repo: Path, flow_worktree: Path) -> None:
     before = _worktrees(repo)
 
-    reused = git_flow.ensure_flow_worktree_off_default(str(repo), "demo", "main")
+    reused = git_flow_worktrees.ensure_flow_worktree_off_default(str(repo), "demo", "main")
 
     assert reused == str(flow_worktree)
     assert _worktrees(repo) == before
@@ -458,9 +458,9 @@ def test_g_a_pr_review_reuses_the_flow_worktree_and_never_creates_a_pr_worktree(
     _git(flow_worktree, "push", "-q", "origin", "flow-demo")
     before = _worktrees(repo)
 
-    assert git_flow.ensure_pr_worktree(str(repo), 42, "flow-demo") == str(flow_worktree)
-    assert git_flow.resolve_review_worktree(str(repo), "flow-demo", 42) == str(flow_worktree)
-    assert git_flow.resolve_review_worktree(str(flow_worktree), "flow-demo", 42) == str(flow_worktree)
+    assert git_flow_worktrees.ensure_pr_worktree(str(repo), 42, "flow-demo") == str(flow_worktree)
+    assert git_flow_worktrees.resolve_review_worktree(str(repo), "flow-demo", 42) == str(flow_worktree)
+    assert git_flow_worktrees.resolve_review_worktree(str(flow_worktree), "flow-demo", 42) == str(flow_worktree)
 
     assert _worktrees(repo) == before
     assert not list(repo.parent.glob("pr42-*"))
@@ -469,18 +469,18 @@ def test_g_a_pr_review_reuses_the_flow_worktree_and_never_creates_a_pr_worktree(
 def test_g_a_pr_without_any_worktree_gets_a_pr_worktree_of_its_head_branch(repo: Path) -> None:
     _git(repo, "push", "-q", "origin", "main:refs/heads/feature/z")
 
-    path = git_flow.ensure_pr_worktree(str(repo), 7, "feature/z")
+    path = git_flow_worktrees.ensure_pr_worktree(str(repo), 7, "feature/z")
 
     assert path == str(repo.parent / "pr7-feature-z")
     assert _git(path, "symbolic-ref", "--short", "HEAD") == "feature/z"
-    assert git_flow.ensure_pr_worktree(str(repo), 7, "feature/z") == path
+    assert git_flow_worktrees.ensure_pr_worktree(str(repo), 7, "feature/z") == path
 
 
 def test_g_a_branch_target_without_a_worktree_is_refused_not_provisioned(repo: Path) -> None:
     before = _worktrees(repo)
 
     with pytest.raises(RuntimeError, match="No worktree has branch 'feature/q' checked out"):
-        git_flow.resolve_review_worktree(str(repo), "feature/q")
+        git_flow_worktrees.resolve_review_worktree(str(repo), "feature/q")
 
     assert _worktrees(repo) == before
 
@@ -490,7 +490,7 @@ def test_g_ephemeral_reviewer_worktrees_are_removed_and_pruned_even_on_error(flo
 
     with (
         pytest.raises(RuntimeError, match="reviewer crashed"),
-        git_flow.ephemeral_reviewer_worktree(str(flow_worktree), 2) as path,
+        git_flow_worktrees.ephemeral_reviewer_worktree(str(flow_worktree), 2) as path,
     ):
         assert path == str(rev)
         assert _git(path, "rev-parse", "HEAD") == _git(flow_worktree, "rev-parse", "HEAD")
@@ -501,17 +501,17 @@ def test_g_ephemeral_reviewer_worktrees_are_removed_and_pruned_even_on_error(flo
 
 
 def test_g_a_survivor_reviewer_worktree_from_a_crash_is_replaced(flow_worktree: Path) -> None:
-    survivor = git_flow.provision_reviewer_worktree(str(flow_worktree), 1)
+    survivor = git_flow_worktrees.provision_reviewer_worktree(str(flow_worktree), 1)
     (Path(survivor) / "leftover.txt").write_text("from a crashed turn\n", encoding="utf-8")
 
-    fresh = git_flow.provision_reviewer_worktree(str(flow_worktree), 1)
+    fresh = git_flow_worktrees.provision_reviewer_worktree(str(flow_worktree), 1)
 
     assert fresh == survivor
     assert not (Path(fresh) / "leftover.txt").exists()
-    git_flow.prune_reviewer_worktree(str(flow_worktree), 1)
+    git_flow_worktrees.prune_reviewer_worktree(str(flow_worktree), 1)
     assert not Path(fresh).exists()
     with pytest.raises(ValueError, match="positive integer"):
-        git_flow.provision_reviewer_worktree(str(flow_worktree), 0)
+        git_flow_worktrees.provision_reviewer_worktree(str(flow_worktree), 0)
 
 
 def test_h_a_repository_with_worktree_config_enabled_is_never_mounted(repo: Path, flow_worktree: Path) -> None:

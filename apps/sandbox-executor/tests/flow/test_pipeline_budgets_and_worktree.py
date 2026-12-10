@@ -20,13 +20,8 @@ from sandbox_executor.flow import (
     run_flow_pipeline,
     run_review_loop,
 )
-from sandbox_executor.git_flow import (
-    derive_worktree_layout,
-    ensure_worktree,
-    is_bare_repository,
-    is_working_tree,
-    prune_worktrees,
-)
+from sandbox_executor.git_flow import is_bare_repository, is_working_tree
+from sandbox_executor.git_flow_worktrees import derive_worktree_layout, ensure_worktree, prune_worktrees
 from sandbox_executor.intent_assumption_rules import default_assumptions_fields
 
 from tests.flow.helpers import SteppingClock

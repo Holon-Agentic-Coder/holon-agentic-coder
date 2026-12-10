@@ -29,6 +29,7 @@ from sandbox_executor.flow.review.ci_inspection import CiInspection, CiInspectio
 from sandbox_executor.flow.review.ci_noise_run_wait import _await_cancelled_runs_end
 from sandbox_executor.flow.review.ci_timing_finding import MAX_JOBS_DESCRIBED
 from sandbox_executor.flow.review.main_baseline_guard import BaselineSeams, inherited_failure, record_baseline_block
+from sandbox_executor.flow.review.off_slice_flake import _off_slice_classes
 
 RERUN_START_POLL_SECONDS = 5.0
 NOISE_RERUN_KEY = "noise_rerun"
@@ -341,7 +342,7 @@ def rerun_noise_once(
         retire_baseline_block(context)
         return ci
     lookup = inputs.detail_lookup or gh_detail_lookup(inputs.repo_dir, inputs.proxy_env)
-    classes = _classes_by_run(runs, lookup)
+    classes = _off_slice_classes(context, head, _classes_by_run(runs, lookup), baseline)
     noise = _noise_runs(classes)
     if noise and len(noise) < len(classes) and _rerun_noise_beside_defects(context, inputs, head, noise):
         classes = [entry for entry in classes if entry not in noise]

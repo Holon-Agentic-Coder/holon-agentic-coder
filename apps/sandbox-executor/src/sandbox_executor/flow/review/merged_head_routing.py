@@ -48,6 +48,7 @@ from sandbox_executor.flow.review.merged_head_gate import (
     format_merged_head_ci,
     gate_merged_head_ci,
 )
+from sandbox_executor.flow.review.off_slice_flake import _off_slice_class
 from sandbox_executor.review_accounting import restart_review_passes
 from sandbox_executor.review_report import ci_failure_finding
 
@@ -138,9 +139,13 @@ def _scoped_restart(context: FlowContext, start: str, record: dict[str, Any], cl
     )
 
 
+def _baseline_seams(seams: MergedHeadSeams) -> BaselineSeams:
+    return seams.baseline or BaselineSeams(proxy_env=seams.proxy_env)
+
+
 def _baseline_block(context: FlowContext, failed: dict[str, Any], seams: MergedHeadSeams) -> dict[str, Any] | None:
     head, runs = str(failed["head_sha"]), failed_runs_from_record(failed)
-    verdict = inherited_failure(context, head, runs, seams.baseline or BaselineSeams(proxy_env=seams.proxy_env))
+    verdict = inherited_failure(context, head, runs, _baseline_seams(seams))
     if verdict is None:
         retire_baseline_block(context)
         return None
@@ -176,6 +181,7 @@ def route_merged_head_failure(
         return restart_or_withdraw(failed)
 
     cls = classify_ci_failure(runs, seams.detail_lookup or gh_detail_lookup(context.target_worktree, seams.proxy_env))
+    cls = _off_slice_class(context, head, runs, cls, _baseline_seams(seams))
     if route_failure(context, head, cls, runs) != RERUN:
         return resolve(record)
     context.log(

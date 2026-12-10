@@ -206,16 +206,18 @@ def test_the_rerun_start_wait_is_credited_to_the_iteration_timer(tmp_path: Path)
 
 
 RED_UNIT = {**RED, "checks": [{**RED["checks"][0], "name": "unit"}]}
+GREEN_UNIT = {**GREEN, "checks": [{**GREEN["checks"][0], "name": "unit"}]}
+NOISE_OFF_SLICE = "noise_off_slice"
 BLOCKED = {"classification": "main-baseline-failing", "decision": "block"}
 
 
-def _baseline(target_conclusion: str = "failure") -> BaselineSeams:
+def _baseline(target_conclusion: str = "failure", changed: tuple[str, ...] = ("pkg/own_change.py",)) -> BaselineSeams:
     target_checks = [{"name": "unit", "status": "completed", "conclusion": target_conclusion, "run_id": "21"}]
     return BaselineSeams(
         target_head=lambda: "b" * 40,
         probe=lambda _sha: target_checks,
         failing_paths=lambda _run_id: ("pkg/tests/test_sample.py",),
-        changed_paths=lambda _target, _head: ("pkg/own_change.py",),
+        changed_paths=lambda _target, _head: changed,
     )
 
 
@@ -252,10 +254,38 @@ def test_the_same_defect_on_a_green_target_keeps_its_finding_for_the_resolver(tm
     ctx, ci = _ctx(tmp_path), _Ci(GREEN)
     inputs = _inputs(ci, ["Run tests"], probe_ci=lambda: dict(RED_UNIT))
     first = inspect_ci(inputs, ctx)
-    assert rerun_noise_once(ctx, inputs, first, HEAD, baseline=_baseline("success")) is first
+    pr_owned = _baseline("success", changed=("pkg/own_change.py", "pkg/tests/test_sample.py"))
+    assert rerun_noise_once(ctx, inputs, first, HEAD, baseline=pr_owned) is first
     assert first.ci_finding
     assert _last_routing(ctx) == {**(_last_routing(ctx) or {}), "classification": DEFECT, "decision": RESOLVE}
     assert any("sent to the resolver" in line for line in ctx.logs)
+
+
+def _off_slice_inputs(ci: _Ci) -> CiInspectionInputs:
+    return _inputs(ci, ["Run tests"], probe_ci=lambda: dict(ci.after if ci.reruns else RED_UNIT))
+
+
+def test_a_lone_defect_off_the_slice_on_a_green_target_is_rerun_once_and_inspected_again(tmp_path: Path) -> None:
+    ctx, ci = _ctx(tmp_path), _Ci(GREEN_UNIT)
+    inputs = _off_slice_inputs(ci)
+    after = rerun_noise_once(ctx, inputs, inspect_ci(inputs, ctx), HEAD, baseline=_baseline("success"))
+    assert ci.reruns == ["11"] and _reruns_spent(ctx, HEAD, "11") == 1
+    assert after.ci_green is True and not after.ci_finding
+    assert [(row["classification"], row["decision"]) for row in _routing_rows(tmp_path)] == [(NOISE_OFF_SLICE, RERUN)]
+    assert any("CI noise (off-slice flake)" in line for line in ctx.logs)
+
+
+def test_an_off_slice_flake_still_red_after_its_rerun_goes_to_the_resolver_as_a_defect(tmp_path: Path) -> None:
+    ctx, ci = _ctx(tmp_path), _Ci(RED_UNIT)
+    inputs = _off_slice_inputs(ci)
+    after = rerun_noise_once(ctx, inputs, inspect_ci(inputs, ctx), HEAD, baseline=_baseline("success"))
+    assert ci.reruns == ["11"] and _reruns_spent(ctx, HEAD, "11") == 1
+    assert after.ci_green is False and after.ci_finding
+    assert [(row["classification"], row["decision"]) for row in _routing_rows(tmp_path)] == [
+        (NOISE_OFF_SLICE, RERUN),
+        (DEFECT, RESOLVE),
+    ]
+    assert any("still red after its rerun" in line for line in ctx.logs)
 
 
 def test_a_defect_on_an_unguarded_check_never_reads_the_baseline(tmp_path: Path) -> None:

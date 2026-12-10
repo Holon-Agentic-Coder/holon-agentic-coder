@@ -66,7 +66,6 @@ TABLE_BEFORE_DERIVATION: dict[str, str] = {
         "AttemptCheck MergeSnapshot check_attempt discard_tampered reset_attempt save_attempt_diff snapshot_merge "
         "stage_resolution"
     ),
-    "sandbox_executor.flow.conflict_resolver_role": "conflict_code_resolver",
     "sandbox_executor.flow.conflict_resolver_tiers": "next_tier tier_ladder",
     "sandbox_executor.flow.constants": "CI_REGISTRATION_POLL_SECONDS CURRENT_CONTEXT_SCHEMA_VERSION",
     "sandbox_executor.flow.context": (
@@ -131,7 +130,7 @@ TABLE_BEFORE_DERIVATION: dict[str, str] = {
     "sandbox_executor.flow.github.review_post": "post_pr_review_consensus",
     "sandbox_executor.flow.github.stage5_test_failure": "check_log_text record_stage5_test_failure",
     "sandbox_executor.flow.github.token_scopes": (
-        "TokenScopeReport doctor_lines fetch_scopes resolve_github_token scope_report token_type touches_workflows "
+        "TokenScopeReport doctor_lines fetch_scopes resolve_github_token scope_report touches_workflows "
         "workflow_scope_error"
     ),
     "sandbox_executor.flow.host_remote": (
@@ -160,9 +159,7 @@ TABLE_BEFORE_DERIVATION: dict[str, str] = {
     "sandbox_executor.flow.ledger_warning": "_warn_ledger_failure",
     "sandbox_executor.flow.merge_git": "git_out has_conflict_markers",
     "sandbox_executor.flow.partial_head": "FAILED_EXECUTION_STATUSES failed_partial_head",
-    "sandbox_executor.flow.partial_salvage": (
-        "SalvageError SalvageResult leftover_paths salvage_for_resume salvage_leftovers"
-    ),
+    "sandbox_executor.flow.partial_salvage": "SalvageError SalvageResult salvage_for_resume salvage_leftovers",
     "sandbox_executor.flow.pipeline": "PipelineEngine run_flow_pipeline",
     "sandbox_executor.flow.plan_refresh": (
         "PLAN_REFRESH_KIND PlanRefresh plan_refresh_stage_failure record_plan_refresh refresh_already_recorded "
@@ -178,7 +175,7 @@ TABLE_BEFORE_DERIVATION: dict[str, str] = {
     "sandbox_executor.flow.review.approval_coverage": "ApprovalCoverage approval_covers approved_fingerprint_of",
     "sandbox_executor.flow.review.approval_fingerprint": (
         "approval_fingerprint_of approval_record fingerprints_match is_bookkeeping_only_move is_bookkeeping_path "
-        "is_current_version pr_change_fingerprint reviewable_pathspecs"
+        "pr_change_fingerprint reviewable_pathspecs"
     ),
     "sandbox_executor.flow.review.approval_gates": (
         "DiffGate IterationGates PipelineGate approved diff_gate_holds diff_gate_of gates_summary mark_pipeline_red "
@@ -242,7 +239,7 @@ TABLE_BEFORE_DERIVATION: dict[str, str] = {
     "sandbox_executor.flow.review.records": (
         "POSTING_ERROR_CONTEXT_MAX_CHARS _SEVERITY_RANK _attach_transported_detail _bounded_error_context "
         "_posting_failure_context _record_infrastructure_findings _record_reviewer_rows _refused_review_result "
-        "_review_row _reviewer_finding_ids _reviewer_summary _worst_severity record_review_action "
+        "_review_row _reviewer_finding_ids _reviewer_summary record_review_action "
         "render_reviewer_summary_line"
     ),
     "sandbox_executor.flow.review.resolver": (
@@ -250,24 +247,21 @@ TABLE_BEFORE_DERIVATION: dict[str, str] = {
         "_lookup_introducing_action_id"
     ),
     "sandbox_executor.flow.review.sync_points": (
-        "finalize_resolver_turn is_ledger_only_sync sync_after_resolver_turn sync_before_review_iteration "
+        "finalize_resolver_turn is_ledger_only_sync sync_after_resolver_turn "
         "sync_iteration_mergeability sync_review_head"
     ),
     "sandbox_executor.flow.review.sync_scope": (
         "compute_rereview_scope format_conflict_block_reason is_mechanical_only record_rereview_scope"
     ),
     "sandbox_executor.flow.review.verdict": "review_loop_approved review_summary_lines",
-    "sandbox_executor.flow.review.workspace": "HOST_REVIEW_REFUSAL reviewers_sandboxed",
-    "sandbox_executor.flow.review_restart": (
-        "approval_stands calibrate_with_review_restart is_review_restart stage5_merged_head_gate"
-    ),
+    "sandbox_executor.flow.review.workspace": "HOST_REVIEW_REFUSAL",
+    "sandbox_executor.flow.review_restart": "approval_stands calibrate_with_review_restart stage5_merged_head_gate",
     "sandbox_executor.flow.run_lock": (
-        "FlowRunLockHeld HeldRunLock acquire_flow_run_lock held_run_lock_paths hold_flow_run_lock "
-        "release_flow_run_lock run_lock_path"
+        "FlowRunLockHeld HeldRunLock acquire_flow_run_lock hold_flow_run_lock release_flow_run_lock run_lock_path"
     ),
     "sandbox_executor.flow.run_lock_record": "RunLockHolder",
     "sandbox_executor.flow.stage5": "Stage5Outcome Stage5Steps run_stage5 standalone_context",
-    "sandbox_executor.flow.stage5_ledger": "already_reconciled recorded_verdicts",
+    "sandbox_executor.flow.stage5_ledger": "recorded_verdicts",
     "sandbox_executor.flow.stage5_verdict": "resolve_execution_verdict",
     "sandbox_executor.flow.stage_conflict_resolution": "ConflictKind classify_conflicts resolve_classified_conflicts",
     "sandbox_executor.flow.stage_conflicts": (
@@ -292,7 +286,7 @@ TABLE_BEFORE_DERIVATION: dict[str, str] = {
         "record_plan_branch"
     ),
     "sandbox_executor.flow.stages.plan_support": (
-        "dry_run_plan_result plan_id_of plan_metrics plan_stage_payload replan_feedback_env"
+        "dry_run_plan_result plan_metrics plan_stage_payload replan_feedback_env"
     ),
     "sandbox_executor.flow.stages.review": "TESTS_NOT_MEASURED_ERROR _checkout_execution_branch run_review_stage",
     "sandbox_executor.flow.stages.review_outcome": "ReviewOutcomeContext build_review_stage_outcome",
@@ -310,7 +304,7 @@ TABLE_BEFORE_DERIVATION: dict[str, str] = {
     ),
     "sandbox_executor.flow.target_sync": "sync_with_target",
     "sandbox_executor.flow.target_sync_hooks": (
-        "TurnBoundarySyncError active_flow_branch at_flow_start at_stage_boundary at_turn_boundary "
+        "TurnBoundarySyncError at_flow_start at_stage_boundary at_turn_boundary "
         "consume_target_merge_notice format_target_merge_notice make_turn_boundary_hook"
     ),
     "sandbox_executor.flow.target_sync_merge": (

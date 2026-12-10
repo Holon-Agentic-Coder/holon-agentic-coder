@@ -29,11 +29,8 @@ def _is_dubious_ownership_error(err: str) -> bool:
 
 
 def _needs_lock_cleanup(repo_dir: str, probe_err: str) -> bool:
-    return (
-        "index.lock" in probe_err
-        or "cannot lock ref" in probe_err
-        or os.path.exists(index_lock_path(repo_dir))
-    )
+    lock_error_reported = "index.lock" in probe_err or "cannot lock ref" in probe_err
+    return lock_error_reported or os.path.exists(index_lock_path(repo_dir))
 
 
 def _strip_leaked_git_env_vars() -> None:

@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+import functools
 import json
+import logging
 import subprocess
-from collections.abc import Iterable
+import time
+from collections.abc import Callable, Iterable
 from typing import Any
 
 from sandbox_executor.flow.github import merge
@@ -10,7 +13,9 @@ from sandbox_executor.git import is_metadata_path
 from sandbox_executor.pr_patch_paths import patch_paths
 from sandbox_executor.redaction import redact_agent_secrets
 from sandbox_executor.touch_set import normalise_touch_path
+from sandbox_executor.transient_infra import retry_transient_infra
 
+_LOGGER = logging.getLogger(__name__)
 _DIFF_TOO_LARGE_MARKERS = ("http 406", "too_large")
 
 
@@ -22,6 +27,10 @@ def _normalise_changed_paths(raw_paths: Iterable[str]) -> tuple[str, ...]:
 def _format_command_failure(command: str, result: subprocess.CompletedProcess[str]) -> str:
     detail = redact_agent_secrets((result.stderr or "").strip())[:300]
     return f"'{command}' failed: {detail or 'no output'}"
+
+
+def _gh_failure_detail(result: subprocess.CompletedProcess[str]) -> str:
+    return "" if result.returncode == 0 else result.stderr or ""
 
 
 def _is_diff_too_large(result: subprocess.CompletedProcess[str]) -> bool:
@@ -62,19 +71,33 @@ def _parse_slurped_pr_files(stdout: str, command: str) -> tuple[str, ...] | str:
     return _normalise_changed_paths(raw_paths)
 
 
-def _pull_request_files_via_api(run_gh: merge.GhRunner, number: int, repo_dir: str) -> tuple[str, ...] | str:
+def _pull_request_files_via_api(
+    run_gh: merge.GhRunner, number: int, repo_dir: str, sleep_fn: Callable[[float], None] = time.sleep
+) -> tuple[str, ...] | str:
     endpoint = f"repos/{{owner}}/{{repo}}/pulls/{number}/files"
     command = f"gh api {endpoint}"
-    result = run_gh(["api", "--paginate", "--slurp", endpoint], repo_dir)
+    result = retry_transient_infra(
+        functools.partial(run_gh, ["api", "--paginate", "--slurp", endpoint], repo_dir),
+        _gh_failure_detail,
+        _LOGGER.warning,
+        sleep_fn=sleep_fn,
+    )
     if result.returncode != 0:
         return _format_command_failure(command, result)
     return _parse_slurped_pr_files(result.stdout or "", command)
 
 
-def _pull_request_changed_files(run_gh: merge.GhRunner, number: int, repo_dir: str) -> tuple[str, ...] | str:
-    result = run_gh(["pr", "diff", str(number), "--color", "never"], repo_dir)
+def _pull_request_changed_files(
+    run_gh: merge.GhRunner, number: int, repo_dir: str, sleep_fn: Callable[[float], None] = time.sleep
+) -> tuple[str, ...] | str:
+    result = retry_transient_infra(
+        functools.partial(run_gh, ["pr", "diff", str(number), "--color", "never"], repo_dir),
+        _gh_failure_detail,
+        _LOGGER.warning,
+        sleep_fn=sleep_fn,
+    )
     if result.returncode == 0:
         return _normalise_changed_paths(patch_paths(result.stdout or ""))
     if _is_diff_too_large(result):
-        return _pull_request_files_via_api(run_gh, number, repo_dir)
+        return _pull_request_files_via_api(run_gh, number, repo_dir, sleep_fn)
     return _format_command_failure(f"gh pr diff {number}", result)

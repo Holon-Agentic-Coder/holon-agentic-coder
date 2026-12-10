@@ -25,8 +25,13 @@ _CONTAINER_START_FAILURE = re.compile(
 _LOCAL_COMMAND_TIMEOUT = re.compile(r"timed out after \d+(?:\.\d+)? seconds", re.IGNORECASE)
 # why: a joined detail can mix a permanent API rejection with a network blip from another step; the rejection wins.
 _PERMANENT_FAILURE = re.compile(r"\bHTTP 4\d\d\b|\bbad credentials\b", re.IGNORECASE)
+# why: GitHub answers these during brief server-side outages and the same call succeeds a minute later;
+# why: a consensus post once halted a review stage on a 504 that cleared on its own.
+_SERVER_FAILURE = re.compile(
+    r"\bHTTP 50[0234]\b|\bbad gateway\b|\bgateway timeout\b|\bservice unavailable\b", re.IGNORECASE
+)
 _MAX_TOTAL_WAIT_SECONDS = 120.0
-_DEFAULT_BACKOFF_SECONDS = (5.0, 30.0)
+_DEFAULT_BACKOFF_SECONDS = (5.0, 15.0, 30.0)
 _MAX_LOGGED_DETAIL_CHARS = 2000
 
 
@@ -38,7 +43,7 @@ def is_transient_infra_failure(detail: str) -> bool:
     lowered = detail.lower()
     if _CONTAINER_START_FAILURE.search(lowered):
         return True
-    return any(marker in lowered for marker in _TRANSIENT_MARKERS)
+    return bool(_SERVER_FAILURE.search(detail)) or any(marker in lowered for marker in _TRANSIENT_MARKERS)
 
 
 def _loggable_detail(detail: str) -> str:

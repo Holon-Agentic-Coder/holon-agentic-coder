@@ -143,7 +143,7 @@ def run_review_loop(  # noqa: PLR0913
     ledger_file: str | None = None,
     github: GitForge | None = None,
 ) -> dict[str, Any]:
-    ledger_commit._set_ledger_commit_suppressed(context, False)
+    setattr(context, ledger_commit._SUPPRESS_COMMIT_ATTR, False)
     ledger_commit._set_review_push_batching(context, True)
     clock, sleep = clock or time.monotonic, sleep or time.sleep
     repo_dir, target_branch = context.target_worktree, context.intent_data.get("target_branch", "main")

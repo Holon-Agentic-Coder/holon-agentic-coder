@@ -7,8 +7,8 @@ from typing import Any
 from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.review.delta_review_git import DeltaRepo
 from sandbox_executor.flow.review.delta_review_limits import (
-    resolve_scoped_review_context_bytes,
-    resolve_scoped_review_max_lines,
+    SCOPED_REVIEW_CONTEXT_BYTES,
+    SCOPED_REVIEW_MAX_LINES,
 )
 from sandbox_executor.flow.review.delta_review_mode import FULL, SCOPED, ReviewMode, decision_from_dict
 from sandbox_executor.git import run_git
@@ -167,7 +167,7 @@ def decide_review_mode(
     if forwarded is not None:
         decision = decision_from_dict(forwarded)
         return decision if decision.head == head else ReviewMode(FULL, "forwarded head mismatch", head)
-    limit = resolve_scoped_review_max_lines(env)
+    limit = SCOPED_REVIEW_MAX_LINES.read(env)
     reason = _precheck(state, head, limit)
     # why: any failed delta check decides full, so a scoped approval never covers code no completed pass reviewed.
     try:
@@ -181,7 +181,7 @@ def decide_review_mode(
     decision = _recheck_unchanged(context, repo_dir, decision, limit)
     if reason and not decision.scoped:
         return decision
-    return ReviewMode(**{**asdict(decision), "context_bytes": resolve_scoped_review_context_bytes(env)})
+    return ReviewMode(**{**asdict(decision), "context_bytes": SCOPED_REVIEW_CONTEXT_BYTES.read(env)})
 
 
 def begin_review_pass(context: FlowContext, repo_dir: str, head: str, iteration: int) -> ReviewMode:

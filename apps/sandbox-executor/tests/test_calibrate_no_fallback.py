@@ -24,7 +24,7 @@ from sandbox_executor.flow import calibrate_retry as calibrate_retry_module
 from sandbox_executor.flow.calibrate_rebuild import CalibrationSyncError
 from sandbox_executor.flow.calibrate_retry import RetryKind, classify_calibrate_error
 from sandbox_executor.flow.checkpoint import load_checkpoint, save_checkpoint
-from sandbox_executor.flow.stage5 import Stage5Steps, run_stage5, standalone_context
+from sandbox_executor.flow.stage5 import Stage5Steps, run_stage5
 from sandbox_executor.flow.stages import calibrate as calibrate_stage_module
 from sandbox_executor.flow.stages.calibrate import stage5_steps
 from sandbox_executor.ledger import read_merged_rows, read_merged_text
@@ -379,7 +379,9 @@ def test_cli_calibrate_still_raises(tmp_path):
     def calibrate(**_kwargs: Any) -> Any:
         raise RuntimeError("calibration broke")
 
-    context = standalone_context(EXECUTION_BRANCH, str(tmp_path), no_commit=True)
+    context = FlowContext(
+        target_worktree=str(tmp_path), execution_branch=EXECUTION_BRANCH, dry_run=True, token_reduce=False
+    )
     steps = dataclasses.replace(stage5_steps(), calibrate=calibrate)
     with pytest.raises(RuntimeError, match="calibration broke"):
         run_stage5(context, steps, None)

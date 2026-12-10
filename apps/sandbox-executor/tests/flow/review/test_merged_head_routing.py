@@ -298,9 +298,31 @@ def test_a_failure_at_a_path_of_the_pr_diff_keeps_the_scoped_restart(tmp_path: P
 
 def test_a_failure_on_a_green_target_keeps_the_scoped_restart(tmp_path: Path) -> None:
     ctx, fakes = _ctx(tmp_path), Fakes([_check("failure")], steps=TEST_STEP)
-    stopped, record = _route_under_baseline(ctx, fakes, _baseline("success"))
+    stopped, record = _route_under_baseline(ctx, fakes, _baseline("success", pr_paths=PR_OWNED))
     assert stopped is not None and stopped.payload["scoped_restart"] is True and "blocked_on" not in record
     assert _routings(tmp_path) == [("defect", "resolve")]
+
+
+def test_stage5_calibrates_without_a_restart_when_the_off_slice_flake_is_green_after_its_rerun(tmp_path: Path) -> None:
+    ctx, fakes = _ctx(tmp_path), Fakes([_check("success")], steps=TEST_STEP)
+    stopped, record = _route_under_baseline(ctx, fakes, _baseline("success"), withdraw=_never_withdrawn)
+    assert stopped is None and record["state"] == "passed"
+    assert fakes.reruns == ["11"] and fakes.comments == [] and pending_scoped_restart(ctx) is None
+    assert _routings(tmp_path) == [("noise_off_slice", "rerun")]
+    assert _reruns_spent(ctx, MERGED, "11") == 1
+    assert any("off-slice flake" in line and "pkg/tests/test_sample.py" in line for line in ctx.logs)
+    gate = pipeline_gate_of(ctx)
+    assert gate is not None and gate.state == GREEN and gate.head_sha == MERGED
+
+
+def test_stage5_restarts_review_when_the_off_slice_flake_is_still_red_after_its_rerun(tmp_path: Path) -> None:
+    ctx, fakes = _ctx(tmp_path), Fakes([_check("failure")], steps=TEST_STEP)
+    stopped, record = _route_under_baseline(ctx, fakes, _baseline("success"))
+    assert stopped is not None and stopped.payload["scoped_restart"] is True and "blocked_on" not in record
+    assert fakes.reruns == ["11"] and _reruns_spent(ctx, MERGED, "11") == 1
+    assert _routings(tmp_path) == [("noise_off_slice", "rerun"), ("noise_off_slice", "resolve")]
+    (finding,) = ctx.carried_review_findings
+    assert finding["id"] == "FIND-CI-000" and "unit" in finding["summary"]
 
 
 def test_a_block_is_judged_anew_so_a_later_pr_owned_failure_at_the_cap_withdraws(tmp_path: Path) -> None:

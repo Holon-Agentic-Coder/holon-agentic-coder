@@ -18,7 +18,9 @@ class ModuleIndex:
         if not candidates:
             return None
         importer_parts = PurePosixPath(importer_path).parts
-        return max(sorted(candidates), key=lambda path: _shared_prefix_length(PurePosixPath(path).parts, importer_parts))
+        return max(
+            sorted(candidates), key=lambda path: _shared_prefix_length(PurePosixPath(path).parts, importer_parts)
+        )
 
     def path_under(self, stem: PurePosixPath) -> str | None:
         for candidate in (f"{stem}.py", f"{stem}/__init__.py"):

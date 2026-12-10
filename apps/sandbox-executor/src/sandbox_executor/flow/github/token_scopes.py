@@ -57,10 +57,6 @@ class TokenScopeReport:
         return f"github_token={self.token_type} source={self.source} scopes={scopes}"
 
 
-def token_type(token: str) -> str:
-    return next((label for prefix, label in _TOKEN_TYPES if token.startswith(prefix)), "unknown")
-
-
 def _urllib_fetch(url: str, headers: Mapping[str, str], timeout: float) -> tuple[int, Mapping[str, str]]:
     request = urllib.request.Request(url, headers=dict(headers), method="GET")
     with urllib.request.urlopen(request, timeout=timeout) as response:
@@ -99,7 +95,7 @@ def scope_report(
     token, source = resolve_github_token(environ, run)
     if token is None:
         return TokenScopeReport("none", source, None, "no GitHub token found")
-    kind = token_type(token)
+    kind = next((label for prefix, label in _TOKEN_TYPES if token.startswith(prefix)), "unknown")
     if kind in _UNVERIFIABLE_TYPES:
         return TokenScopeReport(kind, source, None, f"{kind} tokens carry no scopes header")
     scopes, reason = fetch_scopes(token, fetch)

@@ -12,6 +12,8 @@ PARTIAL = "partial"
 PARTIAL_NOTE = "partial: counting began after a resume"
 SEEN_EVENTS_LIMIT = 200
 GENERATION = "generation"
+REVIEW_LOOP = "review_loop"
+REVIEW_LOOP_COUNTS = ("iterations", "cap")
 
 
 def int_or_zero(value: Any) -> int:
@@ -32,6 +34,32 @@ def _raw_record(source: Any) -> Any:
     return review_state.get("accounting") if isinstance(review_state, Mapping) else None
 
 
+def _carried_review_loop(review_loop: Any) -> dict[str, Any] | None:
+    if not isinstance(review_loop, Mapping) or not isinstance(review_loop.get("converged"), bool):
+        return None
+    counts = _valid_counts(review_loop, REVIEW_LOOP_COUNTS)
+    return None if counts is None else {**counts, "converged": review_loop["converged"]}
+
+
+def _review_stage_approved(context: Any) -> bool:
+    # why: reads the review stage result duck-typed, so this module still imports nothing from the flow package.
+    stage_results = getattr(context, "stage_results", None)
+    review = stage_results.get("review") if isinstance(stage_results, Mapping) else None
+    payload = getattr(review, "payload", None)
+    consensus = payload.get("consensus") if isinstance(payload, Mapping) else None
+    return isinstance(consensus, Mapping) and consensus.get("approved") is True
+
+
+def _review_loop_of(source: Any, record: Mapping[str, Any]) -> dict[str, Any] | None:
+    if isinstance(source, Mapping):
+        return _carried_review_loop(record.get(REVIEW_LOOP))
+    iterations = int_or_zero(getattr(source, "review_iterations_done", 0))
+    if iterations <= 0:
+        return None
+    cap = int_or_zero(getattr(source, "max_review_iterations", 0))
+    return {"iterations": iterations, "cap": cap, "converged": _review_stage_approved(source) and iterations <= cap}
+
+
 # why: a missing or malformed record reads as None ("not recorded"), never zeros: unknown must not read as no churn.
 def accounting_of(source: Any) -> dict[str, Any] | None:
     record = _raw_record(source)
@@ -41,7 +69,10 @@ def accounting_of(source: Any) -> dict[str, Any] | None:
     churn = _valid_counts(record[NON_DEFECT_CHURN], CHURN_REASONS)
     if counters is None or churn is None:
         return None
-    return {**counters, NON_DEFECT_CHURN: churn, PARTIAL: record.get(PARTIAL) is True}
+    accounting = {**counters, NON_DEFECT_CHURN: churn, PARTIAL: record.get(PARTIAL) is True}
+    if (review_loop := _review_loop_of(source, record)) is not None:
+        accounting[REVIEW_LOOP] = review_loop
+    return accounting
 
 
 def render_accounting_lines(accounting: Mapping[str, Any] | None) -> list[str]:

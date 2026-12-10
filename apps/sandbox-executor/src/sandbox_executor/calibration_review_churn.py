@@ -7,6 +7,7 @@ from sandbox_executor.review_accounting import (
     NOT_RECORDED,
     PARTIAL,
     PARTIAL_NOTE,
+    REVIEW_LOOP,
     accounting_of,
 )
 
@@ -18,6 +19,14 @@ COUNTER_LABELS = (
     ("pipeline_reruns", "Pipeline reruns"),
 )
 CHURN_LABELS = (("target_merge", "target merge"), ("bookkeeping", "bookkeeping"), ("ci_noise", "CI noise"))
+
+
+def _review_loop_line(review_loop: Any) -> list[str]:
+    if not isinstance(review_loop, dict):
+        return []
+    iterations, cap = review_loop["iterations"], review_loop["cap"]
+    converged = "yes" if review_loop["converged"] else "no"
+    return [f"- **Review iterations:** `{iterations}` of cap `{cap}`; converged: `{converged}`"]
 
 
 # why: bullets rather than a pipe table leave Prettier no column padding to rewrite; no accounting is never zeros.
@@ -33,5 +42,6 @@ def review_churn_report_lines(report_data: dict[str, Any]) -> list[str]:
         *partial,
         *(f"- **{label}:** `{accounting[key]}`" for key, label in COUNTER_LABELS),
         *(f"- **Non-defect churn ({label}):** `{churn[key]}`" for key, label in CHURN_LABELS),
+        *_review_loop_line(accounting.get(REVIEW_LOOP)),
         "",
     ]

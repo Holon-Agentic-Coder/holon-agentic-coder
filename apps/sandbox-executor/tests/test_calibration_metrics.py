@@ -17,19 +17,17 @@ from sandbox_executor.calibration import (
     is_metadata_path,
     load_metrics_physics,
     parse_actual_metrics,
-    parse_predicted_metrics,
     read_git_file,
 )
 from sandbox_executor.calibration.actual import ACTUAL_METRIC_EXTRACTORS
 from sandbox_executor.calibration.actual_evidence import (
-    measured_duration_seconds,
-    measured_tokens,
-    measured_tool_call_count,
-    measured_tool_call_failures,
-    parse_numstat,
+    _latest_measurement,
+    _row_duration_seconds,
+    _row_tool_call_failures,
     parse_shortstat,
 )
 from sandbox_executor.calibration.deltas import _absolute_errors, _accuracy_ratings, _rate
+from sandbox_executor.calibration_diff import parse_patch_numstat
 from sandbox_executor.git import EMPTY_DIFF_EXCLUDES
 
 
@@ -104,7 +102,7 @@ def test_load_metrics_physics_unexpected_error_propagates(monkeypatch):
         load_metrics_physics()
 
 
-def test_parse_predicted_metrics_from_ledger(monkeypatch):
+def test_from_plan_reads_predicted_metrics_from_ledger(monkeypatch):
     record = {
         "plan_id": "P-test-123",
         "p_success": 0.92,
@@ -118,7 +116,7 @@ def test_parse_predicted_metrics_from_ledger(monkeypatch):
 
     monkeypatch.setattr(os.path, "exists", lambda p: "plans.jsonl" in str(p))
     monkeypatch.setattr(builtins, "open", _fake_open(jsonl_content))
-    pred, meta = parse_predicted_metrics("I-1-x/P-test-123/_")
+    pred, meta = PredictedMetrics.from_plan("I-1-x/P-test-123/_")
     assert pred.p_success == 0.92
     assert pred.entropy == 1.8
     assert pred.impact == 65.0
@@ -128,7 +126,7 @@ def test_parse_predicted_metrics_from_ledger(monkeypatch):
     assert meta["plan_id"] == "P-test-123"
 
 
-def test_parse_predicted_metrics_from_markdown(monkeypatch):
+def test_from_plan_reads_predicted_metrics_from_markdown(monkeypatch):
     md_content = """# Plan
 
 ## Overall Plan Metrics
@@ -143,13 +141,13 @@ def test_parse_predicted_metrics_from_markdown(monkeypatch):
 """
     monkeypatch.setattr(os.path, "exists", lambda p: "P-test-456.md" in str(p))
     monkeypatch.setattr(builtins, "open", _fake_open(md_content))
-    pred, _meta = parse_predicted_metrics("I-1-x/P-test-456/_")
+    pred, _meta = PredictedMetrics.from_plan("I-1-x/P-test-456/_")
     assert pred.p_success == 0.85
     assert pred.entropy == 2.1
     assert pred.impact == 45.0
 
 
-def test_parse_predicted_metrics_multistep(monkeypatch):
+def test_from_plan_sums_multistep_predicted_metrics(monkeypatch):
     md_content = """# Plan
 
 ## Overall Plan Metrics
@@ -174,7 +172,7 @@ def test_parse_predicted_metrics_multistep(monkeypatch):
 """
     monkeypatch.setattr(os.path, "exists", lambda _p: True)
     monkeypatch.setattr(builtins, "open", _fake_open(md_content))
-    pred, _meta = parse_predicted_metrics("I-1-x/P-test-multi/_")
+    pred, _meta = PredictedMetrics.from_plan("I-1-x/P-test-multi/_")
     assert pred.p_success == 0.90
     assert pred.entropy == 1.5
     assert pred.impact == 50.0
@@ -715,15 +713,15 @@ def test_revision_rows_restating_usage_do_not_double_count(monkeypatch):
 
 
 def test_tool_telemetry_key_precedence_legacy_fallback_and_zero_semantics(monkeypatch):
-    assert measured_tool_call_failures([{"tool_call_failures": 3}]) == 3
-    assert measured_tool_call_failures([{"tool_call_failure_count": 0, "tool_call_failures": 3}]) == 0
-    assert measured_tool_call_failures([{"tool_call_failure_count": 1, "tool_call_failures": 3}]) == 1
+    assert _latest_measurement([{"tool_call_failures": 3}], _row_tool_call_failures) == 3
+    assert _latest_measurement([{"tool_call_failure_count": 0, "tool_call_failures": 3}], _row_tool_call_failures) == 0
+    assert _latest_measurement([{"tool_call_failure_count": 1, "tool_call_failures": 3}], _row_tool_call_failures) == 1
     actual = _actual_from_ledger_rows(monkeypatch, [{**_TELEMETRY_ROW, "tool_call_count": 0}])
     assert (actual.tool_call_count, actual.tool_call_failures) == (0, None)
 
 
 @pytest.mark.parametrize("invalid", [True, -5, float("nan"), "12", None])
-def test_invalid_telemetry_values_are_ignored(invalid):
+def test_invalid_telemetry_values_are_ignored(monkeypatch, invalid):
     row = {
         "tokens": invalid,
         "usage": {"input_tokens": invalid},
@@ -731,10 +729,11 @@ def test_invalid_telemetry_values_are_ignored(invalid):
         "tool_call_failure_count": invalid,
         "tool_call_failures": invalid,
     }
-    assert measured_tokens([row]) is None
-    assert measured_tool_call_count([row]) is None
-    assert measured_tool_call_failures([row]) is None
-    assert measured_duration_seconds([{"elapsed_seconds": invalid, "duration": invalid}]) is None
+    actual = _actual_from_ledger_rows(monkeypatch, [{**_TELEMETRY_ROW, **row}])
+    assert actual.tokens is None
+    assert actual.tool_call_count is None
+    assert actual.tool_call_failures is None
+    assert _latest_measurement([{"elapsed_seconds": invalid, "duration": invalid}], _row_duration_seconds) is None
 
 
 def test_recorded_duration_prefers_elapsed_seconds_on_the_latest_row():
@@ -742,8 +741,8 @@ def test_recorded_duration_prefers_elapsed_seconds_on_the_latest_row():
         {"duration": 12.0, "created_at": "2026-01-01T00:00:00Z"},
         {"elapsed_seconds": 30.0, "duration": 99.0, "created_at": "2026-01-01T01:00:00"},
     ]
-    assert measured_duration_seconds(rows) == 30.0
-    assert measured_duration_seconds([{"created_at": "2026-01-01T00:00:00Z"}]) is None
+    assert _latest_measurement(rows, _row_duration_seconds) == 30.0
+    assert _latest_measurement([{"created_at": "2026-01-01T00:00:00Z"}], _row_duration_seconds) is None
 
 
 @pytest.mark.parametrize(
@@ -771,18 +770,17 @@ def test_from_execution_equals_the_parse_actual_metrics_wrapper(monkeypatch, dif
 
 
 @pytest.mark.parametrize("plan_file_exists", [True, False])
-def test_from_plan_equals_the_parse_predicted_metrics_wrapper(monkeypatch, plan_file_exists):
+def test_from_plan_reads_the_plan_file_or_falls_back_to_defaults(monkeypatch, plan_file_exists):
     monkeypatch.setattr(os.path, "exists", lambda p: plan_file_exists and "P-test-456.md" in str(p))
     monkeypatch.setattr(builtins, "open", _fake_open(_PLAN_MARKDOWN))
-    results = [read("I-1-x/P-test-456/_") for read in (PredictedMetrics.from_plan, parse_predicted_metrics)]
+    predicted, _meta = PredictedMetrics.from_plan("I-1-x/P-test-456/_")
 
-    assert results[0] == results[1]
-    assert results[0][0].p_success == (0.85 if plan_file_exists else PredictedMetrics().p_success)
+    assert predicted.p_success == (0.85 if plan_file_exists else PredictedMetrics().p_success)
 
 
 def test_numstat_and_shortstat_parsers_need_no_git():
     numstat = "3\t1\tsrc/a.py\n-\t-\tassets/logo.png\n7\t0\texecutions/E-1.md\nmalformed line\n"
-    assert parse_numstat(numstat) == (["src/a.py", "assets/logo.png"], 2, 3, 1)
+    assert parse_patch_numstat(numstat) == (["src/a.py", "assets/logo.png"], 2, 3, 1)
     assert parse_shortstat("2 files changed, 40 insertions(+)") == (2, 40, 0)
     assert parse_shortstat("nothing") == (0, 0, 0)
 

@@ -295,6 +295,16 @@ def _stage5_follows(context: FlowContext, review_result: StageResult | None) -> 
     return approved and context.auto_calibrate and not context.skip_calibrate
 
 
+def _ledger_stay_local_reason(review_result: StageResult | None) -> str | None:
+    if review_result is None:
+        return None
+    if isinstance((review_result.payload or {}).get(QUOTA_PARK_KEY), dict):
+        return "while Stage 4 waits for a quota reset"
+    if review_result.status == StageStatus.FAILED:
+        return "after a failed Stage 4 until the resumed run's next push"
+    return None
+
+
 def _close_review_stage(
     context: FlowContext,
     on_branch: list[str],
@@ -311,10 +321,10 @@ def _close_review_stage(
     finally:
         _set_ledger_commit_suppressed(context, False)
         has_approved = bool(_approved_unpushed_heads(context))
-        parked = review_result is not None and isinstance((review_result.payload or {}).get(QUOTA_PARK_KEY), dict)
+        stay_local_reason = None if has_approved else _ledger_stay_local_reason(review_result)
         # why: a ledger-only head starts a CI run on an unchanged tree; the resume pushes the rows with its next push.
-        if parked and not has_approved:
-            context.log("[Review Loop] Ledger rows stay local while Stage 4 waits for a quota reset.")
+        if stay_local_reason:
+            context.log(f"[Review Loop] Ledger rows stay local {stay_local_reason}.")
         elif has_approved or not (closed and _stage5_follows(context, review_result)):
             _push_deferred_ledger_commits(context)
         _set_review_push_batching(context, False)

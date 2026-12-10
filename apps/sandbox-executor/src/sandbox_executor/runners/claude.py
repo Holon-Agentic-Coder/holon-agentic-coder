@@ -5,6 +5,7 @@ from collections.abc import Mapping
 
 from sandbox_executor import claude_keychain
 from sandbox_executor.claude_credential import CLAUDE_CREDENTIAL_ENV_NAMES, resolve_claude_credential
+from sandbox_executor.runners.claude_models import discover_claude_models
 from sandbox_executor.runners.spec import (
     ModelCapability,
     RunnerSpec,
@@ -53,6 +54,7 @@ SPEC = RunnerSpec(
             ("claude-haiku-4-5", ["haiku", "claude-haiku"]),
         )
     ),
+    model_discovery_hook=discover_claude_models,
     accepts_generic_agent_key=False,
     api_key_detector=_has_claude_api_key,
     session_detection_paths=(_HOME_SESSION_PATH, "~/.claude", _CONTAINER_SESSION_PATH),

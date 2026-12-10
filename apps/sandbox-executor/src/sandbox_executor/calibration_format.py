@@ -229,18 +229,17 @@ def _resolve_prettier_cmd(target_worktree: str) -> tuple[str, ...] | None:
 resolve_prettier_command = _resolve_prettier_cmd
 
 
-def _resolved_or_npx_prettier_cmd(target_worktree: str) -> tuple[str, ...]:
-    return _resolve_prettier_cmd(target_worktree) or prettier_npx_command(
+def prettier_reproduce_command(target_worktree: str, file_rel: str) -> str:
+    cmd = _resolve_prettier_cmd(target_worktree) or prettier_npx_command(
         detect_pinned_prettier_version(target_worktree)
     )
-
-
-def prettier_reproduce_command(target_worktree: str) -> str:
-    return shlex.join(_resolved_or_npx_prettier_cmd(target_worktree))
+    return f"{shlex.join(cmd)} --check {file_rel}"
 
 
 def _run_prettier(mode: str, report_rel: str, target_worktree: str) -> subprocess.CompletedProcess[str]:
-    cmd = _resolved_or_npx_prettier_cmd(target_worktree)
+    cmd = _resolve_prettier_cmd(target_worktree) or prettier_npx_command(
+        detect_pinned_prettier_version(target_worktree)
+    )
     return subprocess.run(
         [*cmd, mode, report_rel],
         cwd=target_worktree,
@@ -285,8 +284,7 @@ def format_calibration_report(report_rel: str, target_worktree: str) -> None:
         logger.info("Calibration report %s passes the repository Prettier check", report_rel)
         return
     detail = redact_agent_secrets(reason)
-    repro_cmd = prettier_reproduce_command(target_worktree)
+    repro_cmd = prettier_reproduce_command(target_worktree, report_rel)
     raise CalibrationFormatError(
-        f"Calibration report {report_rel} failed the repository Prettier check ({detail}); "
-        f"reproduce with: {repro_cmd} --check {report_rel}"
+        f"Calibration report {report_rel} failed the repository Prettier check ({detail}); reproduce with: {repro_cmd}"
     )

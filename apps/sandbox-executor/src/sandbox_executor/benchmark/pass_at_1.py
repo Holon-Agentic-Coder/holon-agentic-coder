@@ -55,10 +55,6 @@ def utc_now() -> datetime:
     return datetime.now(UTC)
 
 
-def score_task(task: BenchmarkTask, evaluator: Evaluator) -> TaskResult:
-    return TaskResult(task_id=task.task_id, passed=bool(evaluator(task)))
-
-
 def require_commit_sha(commit_sha: str) -> str:
     normalised_sha = commit_sha.lower()
     if not COMMIT_SHA_PATTERN.match(normalised_sha):
@@ -91,7 +87,7 @@ def run_pass_at_1(
 ) -> PassAtOneReport:
     normalised_sha = require_commit_sha(commit_sha)
     ordered_tasks = require_unique_tasks(tasks)
-    results = tuple(score_task(task, evaluator) for task in ordered_tasks)
+    results = tuple(TaskResult(task_id=task.task_id, passed=bool(evaluator(task))) for task in ordered_tasks)
     passed = sum(1 for result in results if result.passed)
     return PassAtOneReport(
         commit_sha=normalised_sha,
@@ -104,12 +100,8 @@ def run_pass_at_1(
     )
 
 
-def report_to_dict(report: PassAtOneReport) -> dict[str, object]:
-    return asdict(report)
-
-
 def report_to_json(report: PassAtOneReport) -> str:
-    return json.dumps(report_to_dict(report), sort_keys=True, indent=2) + "\n"
+    return json.dumps(asdict(report), sort_keys=True, indent=2) + "\n"
 
 
 def report_from_json(text: str) -> PassAtOneReport:

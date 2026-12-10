@@ -8,11 +8,11 @@ from typing import Any
 from sandbox_executor.calibration.actual_evidence import (
     ExecutionEvidence,
     gather_execution_evidence,
-    parse_numstat,
     parse_shortstat,
 )
 from sandbox_executor.calibration.physics import load_metrics_physics
 from sandbox_executor.calibration.predicted import PredictedMetrics
+from sandbox_executor.calibration_diff import parse_patch_numstat
 from sandbox_executor.calibration_ev import evaluate_dual_ev_outcomes
 from sandbox_executor.calibration_outcome import is_converged_record
 
@@ -118,7 +118,7 @@ def _extract_patch_size(actual: ActualMetrics, meta: dict[str, Any], evidence: E
     if not text:
         return
     if "\t" in text:
-        meta["changed_paths"], actual.files_changed, actual.insertions, actual.deletions = parse_numstat(text)
+        meta["changed_paths"], actual.files_changed, actual.insertions, actual.deletions = parse_patch_numstat(text)
     else:
         meta["changed_paths"] = None
         actual.files_changed, actual.insertions, actual.deletions = parse_shortstat(text)

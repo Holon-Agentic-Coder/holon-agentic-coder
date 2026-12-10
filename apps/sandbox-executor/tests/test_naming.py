@@ -7,7 +7,7 @@ import re
 
 import pytest
 from sandbox_executor import cli, naming
-from sandbox_executor.agent_defaults import AGENT_TICKERS
+from sandbox_executor.agent_defaults import AGENT_TICKERS, normalise_agent_id
 from sandbox_executor.cli import doctor as cli_doctor
 from sandbox_executor.flow.context import FlowContext, StageStatus
 from sandbox_executor.flow.stages.intent import run_intent_stage
@@ -18,7 +18,6 @@ from sandbox_executor.naming import (
     GENERATION_TICKER,
     MissingTickerError,
     StageIdCollisionError,
-    agent_ticker,
     distinct_stage_id,
     is_new_generation,
     model_code,
@@ -83,12 +82,12 @@ def test_tickers_are_three_uppercase_letters_and_never_shared():
 )
 def test_ticker_for_resolves_declared_runners(agent, ticker):
     assert ticker_for(agent) == ticker
-    assert agent_ticker(agent) == ticker
+    assert AGENT_TICKERS.get(normalise_agent_id(agent)) == ticker
 
 
 @pytest.mark.parametrize("agent", ["codex-agent", "opencode-agent", "local-model"])
 def test_a_runner_without_a_ticker_is_rejected_naming_the_runner(agent):
-    assert agent_ticker(agent) is None
+    assert AGENT_TICKERS.get(normalise_agent_id(agent)) is None
     with pytest.raises(MissingTickerError) as caught:
         ticker_for(agent)
     message = str(caught.value)

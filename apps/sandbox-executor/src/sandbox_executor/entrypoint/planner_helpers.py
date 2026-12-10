@@ -10,7 +10,6 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import NoReturn
 
-from sandbox_executor import artefacts
 from sandbox_executor.decomposition_rule import should_decompose
 from sandbox_executor.module_budget_guard import module_budget_change_authorised, refusal_message, without_budget_config
 from sandbox_executor.plan_attempt import discard_untracked_plan_file, write_failure_detail
@@ -115,11 +114,6 @@ def get_file_structure(root_dir: str, max_depth: int = 3) -> str:
                 lines.append(f"{indent}  {f}")
 
     return "\n".join(lines)
-
-
-# why: the plan validator's parser, so plans.jsonl and holon flow never read different numbers from one plan
-def parse_metrics(content: str) -> dict[str, float]:
-    return artefacts.plan_metrics(content)
 
 
 def load_metrics_config(repo_dir: str) -> dict:

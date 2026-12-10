@@ -45,10 +45,6 @@ def failure_detail(name: str, job: Mapping[str, Any] | None) -> dict[str, Any]:
     }
 
 
-def bare_detail(name: str) -> dict[str, Any]:
-    return failure_detail(name, None)
-
-
 def gh_detail_lookup(
     repo_dir: str, proxy_env: Mapping[str, str], run: Callable[..., Any] = subprocess.run
 ) -> DetailLookup:

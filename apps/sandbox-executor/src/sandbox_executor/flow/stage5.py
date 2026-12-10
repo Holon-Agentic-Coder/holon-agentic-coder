@@ -239,9 +239,3 @@ def run_stage5(
         executions_file = os.path.join(context.target_worktree, LEDGER_EXECUTIONS_REL)
         steps.warn_ledger_failure(context, "Stage 5 ledger reconciliation", executions_file, e)
     return outcome
-
-
-def standalone_context(execution_branch: str, target_worktree: str, no_commit: bool) -> FlowContext:
-    return FlowContext(
-        target_worktree=target_worktree, execution_branch=execution_branch, dry_run=no_commit, token_reduce=False
-    )

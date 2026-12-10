@@ -7,10 +7,8 @@ GH_UNAVAILABLE_MESSAGE = "GitHub CLI ('gh') is not available in PATH; skipping r
 
 _APPROVE_FLAG = "--approve"
 _COMMENT_FLAG = "--comment"
-_SELF_APPROVAL_MARKERS = ("422", "Can not approve your own pull request", "PullRequestReviewAuthorError")
 _OFFICIAL_REVIEW_SUBMITTED_MESSAGE = "Official review submitted."
 _FALLBACK_REVIEW_SUBMITTED_MESSAGE = "Fallback review comment submitted."
-_DISCUSSION_COMMENT_POSTED_MESSAGE = "Discussion comment posted successfully."
 _COMMENT_SKIPPED_REVIEW_POSTED_MESSAGE = (
     "Discussion comment not attempted: the official review submission posted the report."
 )
@@ -38,10 +36,6 @@ def review_flag(approved: bool) -> str:
     return _APPROVE_FLAG if approved else _COMMENT_FLAG
 
 
-def is_self_approval_rejection(stderr: str) -> bool:
-    return any(marker in stderr for marker in _SELF_APPROVAL_MARKERS)
-
-
 def review_submitted_output(stdout: str | None, *, fallback: bool = False) -> str:
     default = _FALLBACK_REVIEW_SUBMITTED_MESSAGE if fallback else _OFFICIAL_REVIEW_SUBMITTED_MESSAGE
     return (stdout or "").strip() or default
@@ -56,14 +50,6 @@ def comment_not_attempted_output(review_attempted: bool) -> str:
     if review_attempted:
         return _COMMENT_SKIPPED_REVIEW_POSTED_MESSAGE
     return _COMMENT_SKIPPED_NO_TARGET_MESSAGE
-
-
-def comment_posted_output(stdout: str | None) -> str:
-    return (stdout or "").strip() or _DISCUSSION_COMMENT_POSTED_MESSAGE
-
-
-def comment_failed_output(returncode: int, stderr: str | None, stdout: str | None) -> str:
-    return f"gh pr comment failed (exit code {returncode}): {stderr or stdout or ''}".strip()
 
 
 def gh_unavailable_outcome(target: str, approved: bool) -> dict[str, Any]:

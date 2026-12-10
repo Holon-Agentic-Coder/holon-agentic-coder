@@ -10,11 +10,46 @@ from sandbox_executor.flow import (
     post_pr_review_consensus,
     run_review_loop,
 )
+from sandbox_executor.flow.github.review_policy import ReviewAttempt
+from sandbox_executor.flow.github.review_post import _GhCall, _post_discussion_comment, _submit_review
 from sandbox_executor.ledger import read_merged_rows
 from sandbox_executor.ledger.fragments import iter_fragment_files
 
 from tests.flow.github.fake_github import FakeGitHub, checks_for, spawn_failure, view_for
 from tests.review_fakes import clean_reviewer
+
+FAILED_REVIEW = ReviewAttempt(True, "--comment", False, False, "Official review submission failed (exit code 1):")
+
+
+@pytest.mark.parametrize(
+    "stderr",
+    [
+        "HTTP 422: Unprocessable Entity",
+        "GraphQL: Can not approve your own pull request (addPullRequestReview)",
+        "PullRequestReviewAuthorError",
+    ],
+)
+def test_submit_review_falls_back_on_a_self_approval_rejection(stderr):
+    github = FakeGitHub(review_results=[(1, "", stderr), (0, "", "")])
+    assert _submit_review(_GhCall(github, "12", "report"), "--approve").self_approval_fallback is True
+
+
+@pytest.mark.parametrize("stderr", ["", "HTTP 403: Forbidden", "can not approve your own pull request"])
+def test_submit_review_keeps_other_rejections_without_fallback(stderr):
+    github = FakeGitHub(review_results=[(1, "", stderr), (0, "", "")])
+    assert _submit_review(_GhCall(github, "12", "report"), "--approve").self_approval_fallback is False
+
+
+@pytest.mark.parametrize(
+    ("comment_result", "output"),
+    [
+        ((0, "", ""), "Discussion comment posted successfully."),
+        ((4, "nope", ""), "gh pr comment failed (exit code 4): nope"),
+    ],
+)
+def test_post_discussion_comment_output_after_a_failed_review(comment_result, output):
+    call = _GhCall(FakeGitHub(comment_result=comment_result), "12", "report")
+    assert _post_discussion_comment(call, FAILED_REVIEW).output == output
 
 
 class TestSemanticPRAndConsensusReview:

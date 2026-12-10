@@ -10,10 +10,9 @@ from sandbox_executor.flow.github.adapter import GitHubAdapter
 from sandbox_executor.flow.github.forge import GitForge
 from sandbox_executor.flow.github.mergeability_policy import (
     gh_view_verdict,
-    local_error_result,
     merge_tree_verdict,
+    mergeability_result,
     missing_ref_result,
-    not_a_repository_result,
 )
 from sandbox_executor.flow.github.pr_metadata import generate_semantic_pr_metadata as generate_semantic_pr_metadata
 from sandbox_executor.git import run_git
@@ -100,7 +99,9 @@ def _is_git_repository(repo_dir: str) -> bool:
 
 def _unresolved_ref_result(repo_dir: str, role: str, ref: str, candidates: list[str], stderr: str) -> dict[str, Any]:
     if not _is_git_repository(repo_dir):
-        return not_a_repository_result(repo_dir, stderr)
+        return mergeability_result(
+            "UNKNOWN", "UNKNOWN", diagnostics={"error": f"not a git repository: {repo_dir}", "stderr": stderr}
+        )
     logger.info("Cannot evaluate mergeability for ref %s (%s): ref could not be resolved to a commit.", ref, role)
     return missing_ref_result(ref, role, candidates, stderr)
 
@@ -123,7 +124,7 @@ def _local_mergeability(repo_dir: str, clean_branch: str, target_branch: str) ->
         return merge_tree_verdict(mt_proc.returncode, mt_proc.stderr)
     except Exception as exc:
         logger.debug(f"Local git mergeability check encountered error: {exc}")
-        return local_error_result(exc)
+        return mergeability_result("UNKNOWN", "UNKNOWN", diagnostics={"error": str(exc)})
 
 
 def format_review_git_trailers(

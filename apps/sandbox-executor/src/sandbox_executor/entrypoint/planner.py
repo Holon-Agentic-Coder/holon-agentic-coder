@@ -7,6 +7,7 @@ import tempfile
 import time
 
 from sandbox_executor.agent_runner import get_runner, get_workspace_dir
+from sandbox_executor.artefacts import plan_metrics
 from sandbox_executor.budgets import read_replan_feedback, resolve_entropy_budget
 from sandbox_executor.entrypoint.execution_workspace import start_branch_from_host_fetch
 from sandbox_executor.entrypoint.plan_id_unique import mint_plan_id
@@ -50,9 +51,6 @@ from sandbox_executor.entrypoint.planner_helpers import (
     load_metrics_config as load_metrics_config,
 )
 from sandbox_executor.entrypoint.planner_helpers import (
-    parse_metrics as parse_metrics,
-)
-from sandbox_executor.entrypoint.planner_helpers import (
     render_placeholders as render_placeholders,
 )
 from sandbox_executor.entrypoint.planner_helpers import (
@@ -76,6 +74,9 @@ from sandbox_executor.plan_ev_sync import check_plan_ev
 from sandbox_executor.plan_paths import plan_file_rel
 from sandbox_executor.redaction import redact_agent_secrets
 from sandbox_executor.turns import run_turn
+
+# why: the plan validator's parser, so plans.jsonl and holon flow never read different numbers from one plan
+parse_metrics = plan_metrics
 
 
 def _unique_temp_file(prefix: str, suffix: str) -> str:

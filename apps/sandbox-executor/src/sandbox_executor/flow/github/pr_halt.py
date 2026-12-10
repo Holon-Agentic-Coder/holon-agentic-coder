@@ -9,8 +9,7 @@ from sandbox_executor.flow.github.adapter import (
     GitHubAdapter,
     parse_gh_json,
     pr_lifecycle_view,
-    pr_mark_draft,
-    pr_post_comment,
+    pr_set_draft_state,
 )
 from sandbox_executor.flow.github.ci_reverify import UNVERIFIED
 from sandbox_executor.flow.github.pr_hold_clear import clear_held_pr
@@ -140,7 +139,7 @@ def _apply_draft_state(
 ) -> tuple[bool, bool, str | None]:
     if is_draft:
         return True, False, None
-    res = pr_mark_draft(adapter, pr_ref)
+    res = pr_set_draft_state(adapter, pr_ref, draft=True)
     if res.ok:
         return False, True, None
     err = redact_agent_secrets(res.error or res.output or "gh pr ready --undo failed")
@@ -157,7 +156,7 @@ def _apply_comment_state(
 ) -> tuple[bool, bool, str | None]:
     if _comment_has_marker(comments, request.marker):
         return True, False, None
-    res = pr_post_comment(adapter, pr_ref, request.comment_body)
+    res = adapter.post_comment(pr_ref, request.comment_body)
     if res.ok:
         return False, True, None
     err = redact_agent_secrets(res.error or res.output or "gh pr comment failed")

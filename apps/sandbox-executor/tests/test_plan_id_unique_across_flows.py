@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 from sandbox_executor.entrypoint.plan_id_unique import PLAN_ID_CLAIM_ROOT, mint_plan_id
 from sandbox_executor.git import GitRepository
-from sandbox_executor.ledger.fragments import pending_dir_for
+from sandbox_executor.ledger.fragments import LedgerFragmentLayout
 from sandbox_executor.naming import GENERATION_TICKER, StageIdCollisionError, parse_stage_id
 from sandbox_executor.plan_paths import PLAN_FILE_PATTERN, plan_file_rel
 from sandbox_executor.ref_names import RefTooLongError, ensure_stage_segment_fits
@@ -67,7 +67,7 @@ def test_a_plan_id_in_another_flows_ledger_row_is_never_minted_again(tmp_path):
 
 def test_a_plan_id_in_another_flows_pending_fragment_is_never_minted_again(tmp_path):
     repo = _repo(tmp_path)
-    pending = Path(pending_dir_for(str(tmp_path / "holon-knowledge" / "ledger" / "plans.jsonl")))
+    pending = Path(LedgerFragmentLayout.of(str(tmp_path / "holon-knowledge" / "ledger" / "plans.jsonl")).pending_dir)
     pending.mkdir(parents=True)
     (pending / "I-9-other.jsonl").write_text(json.dumps({"plan_id": BASE, "intent_branch": "I-9-other/_"}) + "\n")
 

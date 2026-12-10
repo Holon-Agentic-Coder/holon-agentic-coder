@@ -5,8 +5,8 @@ from typing import Any
 
 from sandbox_executor.flow.github.ci_failure_detail import (
     DetailLookup,
-    bare_detail,
     describe_failure,
+    failure_detail,
     gh_detail_lookup,
 )
 from sandbox_executor.flow.github.ci_slowest_tests import SlowestLookup, gh_slowest_lookup
@@ -25,7 +25,7 @@ def timing_gate_details(
 ) -> list[dict[str, Any]] | None:
     if not failed_names or len(failed_names) > MAX_JOBS_DESCRIBED or ci_status.get("pending"):
         return None
-    details = [lookup(_check_of(ci_status, n)) or bare_detail(n) for n in failed_names]
+    details = [lookup(_check_of(ci_status, n)) or failure_detail(n, None) for n in failed_names]
     return details if all(d["timing_gate"] for d in details) else None
 
 

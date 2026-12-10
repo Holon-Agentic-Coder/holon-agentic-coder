@@ -80,10 +80,6 @@ def answered_by_text(text: Any, index: int, answers: dict[str, Any]) -> bool:
     return str(index) in answers and answers[str(index)] not in (None, "")
 
 
-def answered_by_id(item: dict[str, Any], index: int, answers: dict[str, Any]) -> bool:
-    return answered_by_text(item.get("id", ""), index, answers)
-
-
 def is_marked_open(status: str) -> bool:
     return status in _OPEN_STATUSES
 
@@ -146,7 +142,7 @@ class IntentQuestions:
     def _is_answered(self, kind: QuestionKind, item: dict[str, Any], text: Any, index: int) -> bool:
         if has_inline_answer(item) or answered_by_text(text, index, self.answers):
             return True
-        return kind.matches_id and answered_by_id(item, index, self.answers)
+        return kind.matches_id and answered_by_text(item.get("id", ""), index, self.answers)
 
 
 def validate_intent_questions(

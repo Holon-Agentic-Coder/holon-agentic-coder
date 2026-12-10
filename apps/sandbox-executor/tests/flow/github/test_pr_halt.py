@@ -9,8 +9,6 @@ from sandbox_executor.flow.context import FlowContext, FlowStage, StageResult, S
 from sandbox_executor.flow.github.adapter import (
     GitHubAdapter,
     pr_lifecycle_view,
-    pr_mark_draft,
-    pr_post_comment,
     pr_set_draft_state,
 )
 from sandbox_executor.flow.github.pr_halt import (
@@ -91,10 +89,10 @@ def test_adapter_lifecycle_helpers_pin_argvs_and_missing_gh() -> None:
     github = _adapter(run)
 
     assert pr_lifecycle_view(github, "77").ok is True
-    assert pr_mark_draft(github, "77").ok is True
+    assert pr_set_draft_state(github, "77", draft=True).ok is True
     assert pr_set_draft_state(github, "77", draft=False).ok is True
     assert pr_set_draft_state(github, "77", draft=True).ok is True
-    assert pr_post_comment(github, "77", "hold on").ok is True
+    assert github.post_comment("77", "hold on").ok is True
     assert [argv for argv, _ in run.calls] == [
         ["gh", "pr", "view", "77", "--json", "number,state,isDraft,comments"],
         ["gh", "pr", "ready", "--undo", "77"],
@@ -107,10 +105,10 @@ def test_adapter_lifecycle_helpers_pin_argvs_and_missing_gh() -> None:
     missing = _adapter(missing_run, available=False)
     for res in (
         pr_lifecycle_view(missing, "77"),
-        pr_mark_draft(missing, "77"),
+        pr_set_draft_state(missing, "77", draft=True),
         pr_set_draft_state(missing, "77", draft=False),
         pr_set_draft_state(missing, "77", draft=True),
-        pr_post_comment(missing, "77", "hold on"),
+        missing.post_comment("77", "hold on"),
     ):
         assert (res.available, res.ok, res.returncode) == (False, False, 127)
     assert missing_run.calls == []

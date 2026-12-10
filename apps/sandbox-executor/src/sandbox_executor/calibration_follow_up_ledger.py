@@ -7,10 +7,9 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 
 from sandbox_executor.calibration import calibration_commit_env
-from sandbox_executor.ledger.fragments import FRAGMENT_SUFFIX, LEDGER_DIR_REL, LEDGER_NAMES, PENDING_DIR_REL
+from sandbox_executor.ledger.fragments import LEDGER_DIR_REL, REPO_LEDGER_LAYOUTS
 from sandbox_executor.redaction import redact_agent_secrets
 
-LEDGER_FILE_SUFFIX = ".jsonl"
 CALIBRATION_REPORT_SUFFIX = "_calibration.md"
 PLANS_DIR_PREFIX = "plans/"
 REGULAR_FILE_MODE = "100644"
@@ -67,13 +66,9 @@ class CarryOver:
 
 
 def ledger_family_of(path: str) -> str | None:
-    for name in LEDGER_NAMES:
-        stem = name.removesuffix(FRAGMENT_SUFFIX)
-        if path == f"{LEDGER_DIR_REL}/{name}":
-            return stem
-        fragment_dir = f"{PENDING_DIR_REL}/{stem}/"
-        if path.startswith(fragment_dir) and path.endswith(LEDGER_FILE_SUFFIX) and "/" not in path[len(fragment_dir) :]:
-            return stem
+    for layout in REPO_LEDGER_LAYOUTS:
+        if layout.canonical_path == path or layout.holds_fragment(path):
+            return layout.stem
     return None
 
 

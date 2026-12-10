@@ -31,8 +31,8 @@ from sandbox_executor.flow.review.delta_review_forwarding import (
     load_forwarded_decision,
 )
 from sandbox_executor.flow.review.delta_review_limits import (
-    resolve_scoped_review_context_bytes,
-    resolve_scoped_review_max_lines,
+    SCOPED_REVIEW_CONTEXT_BYTES,
+    SCOPED_REVIEW_MAX_LINES,
 )
 from sandbox_executor.flow.review.delta_review_mode import FULL, SCOPED, ReviewMode, decision_from_dict
 from sandbox_executor.flow.review.delta_review_request import build_delta_request
@@ -89,25 +89,25 @@ def _decide(context: FlowContext, repo: Path, env: dict[str, str] | None = None)
 
 
 def test_limits_default_when_unset():
-    assert resolve_scoped_review_max_lines({}) == 400
-    assert resolve_scoped_review_context_bytes({}) == 40000
+    assert SCOPED_REVIEW_MAX_LINES.read({}) == 400
+    assert SCOPED_REVIEW_CONTEXT_BYTES.read({}) == 40000
 
 
 def test_max_lines_zero_disables():
-    assert resolve_scoped_review_max_lines({"HOLON_SCOPED_REVIEW_MAX_LINES": "0"}) == 0
+    assert SCOPED_REVIEW_MAX_LINES.read({"HOLON_SCOPED_REVIEW_MAX_LINES": "0"}) == 0
 
 
 @pytest.mark.parametrize("raw", ["many", "-1", "1.5"])
 def test_invalid_max_lines_warns_and_keeps_the_default(raw, caplog):
     with caplog.at_level(logging.WARNING):
-        assert resolve_scoped_review_max_lines({"HOLON_SCOPED_REVIEW_MAX_LINES": raw}) == 400
+        assert SCOPED_REVIEW_MAX_LINES.read({"HOLON_SCOPED_REVIEW_MAX_LINES": raw}) == 400
     assert "HOLON_SCOPED_REVIEW_MAX_LINES" in caplog.text
 
 
 @pytest.mark.parametrize("raw", ["0", "999", "-5", "lots"])
 def test_invalid_context_bytes_warns_and_keeps_the_default(raw, caplog):
     with caplog.at_level(logging.WARNING):
-        assert resolve_scoped_review_context_bytes({"HOLON_SCOPED_REVIEW_CONTEXT_BYTES": raw}) == 40000
+        assert SCOPED_REVIEW_CONTEXT_BYTES.read({"HOLON_SCOPED_REVIEW_CONTEXT_BYTES": raw}) == 40000
     assert "HOLON_SCOPED_REVIEW_CONTEXT_BYTES" in caplog.text
 
 

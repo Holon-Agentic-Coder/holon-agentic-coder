@@ -39,6 +39,7 @@ from sandbox_executor.flow.partial_salvage import salvage_for_resume
 from sandbox_executor.flow.plan_refresh import plan_refresh_stage_failure, refresh_payload
 from sandbox_executor.flow.stages.decomposition import _run_decomposed_plan, _sub_intent_depth_error
 from sandbox_executor.flow.stages.empty_diff_outcome import empty_diff_failure
+from sandbox_executor.flow.stages.execute_resume_id import _local_executions_before_dispatch, _log_adopted_execution
 from sandbox_executor.flow.stages.execute_veto import execution_veto_error
 from sandbox_executor.flow.stages.plan_decision import _over_budget_failure, _plan_budget_decision
 from sandbox_executor.flow.stages.plan_support import replan_feedback_env
@@ -253,6 +254,7 @@ class ExecuteStage:
         if self.state.republished:
             return None
         context, state = self.context, self.state
+        predates = _local_executions_before_dispatch(context, state.plan_prefix, state.existing_executions)
         with replan_feedback_env("", consume_target_merge_notice(context)):
             state.exit_code = exit_code = _dispatch_role(context, "executor", state.executor_args)
         # why: the container only commits; the host pushes each committed branch with its ledger row, failed included
@@ -261,7 +263,7 @@ class ExecuteStage:
         state.push_error = remote_error(
             publish_new_child_branches, state.repo_dir, state.plan_prefix, "E", left_alone, context.log
         )
-        held = left_alone - state.existing_executions
+        held = left_alone - state.existing_executions - predates
         # why: an over-budget exit's committed row decides, and a failure below returns before the recovery error
         exit_failed = exit_code not in (0, OVER_BUDGET_EXIT_CODE)
         log = context.log if held or exit_failed else None
@@ -304,6 +306,7 @@ class ExecuteStage:
             )
         state.exec_branch = exec_branch
         state.exec_id = exec_id = exec_branch.removesuffix("/_").rsplit("/", 1)[-1]
+        _log_adopted_execution(context, exec_id)
         context.execution_branch = exec_branch
         _track_local_branch(context, exec_branch)
         state.exec_ref = exec_ref = f"refs/remotes/origin/{exec_branch}"

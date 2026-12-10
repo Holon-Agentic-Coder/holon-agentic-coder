@@ -123,7 +123,7 @@ def test_antigravity_probe_cmd_is_plain_text_and_turn_cmds_stream_json(monkeypat
 
 
 def test_antigravity_preflight_probe_argv_requests_plain_text_reply() -> None:
-    from sandbox_executor.preflight import build_probe_docker_cmd
+    from sandbox_executor.preflight_probe_cmd import build_probe_docker_cmd
 
     cmd, _ = build_probe_docker_cmd("antigravity-agent", "m", "image", "probe", [])
     assert "agy" in cmd

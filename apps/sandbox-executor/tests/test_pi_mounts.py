@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 from sandbox_executor.cli import get_agent_session_mounts
 from sandbox_executor.cli import pi_mounts as cli_pi_mounts
-from sandbox_executor.preflight import build_probe_docker_cmd
+from sandbox_executor.preflight_probe_cmd import build_probe_docker_cmd
 from sandbox_executor.runners import RUNNER_SPECS
 from sandbox_executor.runners import pi as pi_runner
 

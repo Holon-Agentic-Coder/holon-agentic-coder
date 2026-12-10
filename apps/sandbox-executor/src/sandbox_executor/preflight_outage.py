@@ -4,9 +4,10 @@ import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 
-from sandbox_executor.preflight import PreflightResult, PreflightStatus, matching_statuses
+from sandbox_executor.preflight import PreflightResult, PreflightStatus
 from sandbox_executor.preflight_cooldown import COOLDOWN_HINT_PREFIX, sync_cooldown_for_result
 from sandbox_executor.preflight_model_error import is_model_error
+from sandbox_executor.preflight_output import matching_statuses
 
 logger = logging.getLogger(__name__)
 

@@ -1,13 +1,11 @@
 from __future__ import annotations
 
 import json
-import os
 import re
 from collections.abc import Mapping
 from typing import Any
 
 from sandbox_executor.base_ci_gate import BaseCiSeams, check_branch_base_ci, child_repairs_base
-from sandbox_executor.flow.checkpoint_discovery import get_default_checkpoint_path
 from sandbox_executor.flow.context import FlowContext, StageResult, StageStatus
 from sandbox_executor.flow.git_refs import _fetch_branch_prefix_error, _list_child_branches, _origin_has_branch
 from sandbox_executor.flow.github import ci_head_checks
@@ -63,10 +61,6 @@ def has_recorded_decomposition(stage_result: StageResult | None, plan_branch: st
         return False
     # why: a re-plan must never resume the children of an earlier plan
     return plan_branch is None or payload.get("plan_branch") == plan_branch
-
-
-def child_checkpoint_path(context: FlowContext, intent_branch: str) -> str:
-    return get_default_checkpoint_path(context.target_worktree, intent_branch.removesuffix("/_"))
 
 
 def next_child_action(entry: dict[str, Any], checkpoint_exists: bool = False) -> str:
@@ -153,10 +147,6 @@ def reconcile_with_origin(
         if entry.get("status") != MERGED:
             _reconcile_entry(repo_dir, entry, plan, gh, notes)
     return notes
-
-
-def checkpoint_exists(context: FlowContext, entry: dict[str, Any]) -> bool:
-    return os.path.exists(child_checkpoint_path(context, str(entry.get("intent_branch") or "")))
 
 
 def sub_intent_item(payload: Mapping[str, Any], entry: Mapping[str, Any]) -> dict[str, Any]:

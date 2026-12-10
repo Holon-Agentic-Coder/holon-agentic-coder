@@ -10,7 +10,6 @@ from sandbox_executor.budgets import ENV_REPLAN_FEEDBACK
 from sandbox_executor.flow.context import FlowContext, StageStatus
 from sandbox_executor.flow.stages.plan_support import (
     dry_run_plan_result,
-    plan_id_of,
     plan_metrics,
     plan_stage_payload,
     replan_feedback_env,
@@ -92,7 +91,10 @@ def test_the_dry_run_result_names_the_plan_branch_without_metrics():
 
 
 def test_plan_id_of_reads_the_last_segment_of_a_plan_branch():
-    assert plan_id_of("I-1-x/I-3-y/P-2-CLA-CO5.5/_") == "P-2-CLA-CO5.5"
+    assert (
+        plan_stage_payload(FlowContext(), "I-1-x/I-3-y/P-2-CLA-CO5.5/_", "plans/p.md", {}, [])["plan_id"]
+        == "P-2-CLA-CO5.5"
+    )
 
 
 def test_plan_stage_payload_records_plan_id_and_stage_fields():

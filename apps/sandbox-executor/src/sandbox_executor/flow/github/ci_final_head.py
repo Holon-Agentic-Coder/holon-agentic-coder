@@ -61,13 +61,14 @@ MAX_REASON_CHARS = 300
 PR_HEAD_LAGGED_REASON = "pull request head lagged the pushed head"
 NO_CHECKS_REASON = "no checks registered for the pushed head"
 LOOKUP_FAILED_REASON = "check-runs lookup failed for the pushed head"
+_QUEUED_STATUS = "queued"
 _UNREGISTERED = {"source": "unregistered", "total": 0, "pending": 0, "checks": []}
 
 
 def _pr_bucket(head_check: HeadCheck) -> tuple[str, str]:
     conclusion = head_check.get("conclusion")
     if is_pending(head_check):
-        return "pending", "PENDING"
+        return "pending", "QUEUED" if head_check.get("status") == _QUEUED_STATUS else "PENDING"
     if conclusion == "skipped":
         return "skipping", "SKIPPED"
     if conclusion in PASSING_CONCLUSIONS:
@@ -241,7 +242,8 @@ def _lagged_status(check: _FinalHeadCheck, probe: Probe, policy: CiWaitPolicy) -
 
 def _default_policy(check: _FinalHeadCheck) -> CiWaitPolicy:
     check_timing = _gh_timing_lookup(check.repo_dir, check.seams.proxy_env) if check.seams.probe is None else None
-    return CiWaitPolicy(resolve_review_ci_wait_seconds(os.environ), check_timing=check_timing)
+    budget = resolve_review_ci_wait_seconds(os.environ)
+    return CiWaitPolicy(budget, check_timing=check_timing, queued_allowance_seconds=budget)
 
 
 def _settled_status(check: _FinalHeadCheck) -> tuple[dict[str, Any], dict[str, Any] | None]:

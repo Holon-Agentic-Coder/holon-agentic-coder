@@ -8,6 +8,7 @@ and the row). No network, container or real remote is used.
 import json
 import os
 import subprocess
+import time
 from collections.abc import Callable
 from functools import partial
 from pathlib import Path
@@ -135,6 +136,19 @@ def test_resume_under_a_repeated_override_continues_the_partial_head(host: Path,
     assert git(host, "rev-parse", f"{NEW_EXEC}^1") == recorded_head(host)
     git(host, "merge-base", "--is-ancestor", plan_tip, NEW_EXEC)  # raises unless it descends from today's plan tip
     assert "PARTIAL = 2" in (host / "src/app.py").read_text(encoding="utf-8")
+
+
+def test_a_resume_in_a_linked_worktree_clears_an_abandoned_index_lock(host: Path) -> None:
+    linked = host.parent / "linked"
+    git(host, "worktree", "add", "--detach", str(linked))
+    abandoned = Path(git(linked, "rev-parse", "--absolute-git-dir")) / "index.lock"
+    abandoned.write_text("abandoned by a timed-out git command", encoding="utf-8")
+    stale_age = time.time() - 3600
+    os.utime(abandoned, (stale_age, stale_age))
+
+    assert resume(linked) == recorded_head(host)
+    assert not abandoned.exists()
+    assert git(linked, "rev-parse", "--abbrev-ref", "HEAD") == NEW_EXEC
 
 
 def test_a_plan_tip_moved_by_more_than_ledgers_is_refused(host: Path) -> None:

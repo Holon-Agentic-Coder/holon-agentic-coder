@@ -99,6 +99,17 @@ def test_additions_new_fragments_and_promotion_pass(base: tuple[Path, str], edit
             [f"{FRAGMENT}: fragment removed"],
         ),
         (
+            {FRAGMENT: None, f"{LEDGER}/intents.jsonl": BASE_FILES[f"{LEDGER}/intents.jsonl"] + BASE_FILES[FRAGMENT]},
+            [f"{FRAGMENT}: fragment removed"],
+        ),
+        (
+            {
+                FRAGMENT: None,
+                f"{LEDGER}/plans.jsonl": BASE_FILES[f"{LEDGER}/plans.jsonl"] + '{"id":"P-4"}\n{"id":"P-5"}\n',
+            },
+            [f"{FRAGMENT}: fragment removed"],
+        ),
+        (
             {f"{LEDGER}/executions.jsonl": '{"id": "E-1"}\n{"id": "E-2"} \n{"id": "E-3"}\n'},
             [f"{LEDGER}/executions.jsonl:2: changed"],
         ),
@@ -112,6 +123,8 @@ def test_additions_new_fragments_and_promotion_pass(base: tuple[Path, str], edit
         "ledger-removed",
         "fragment-removed",
         "half-promoted",
+        "promoted-into-another-ledger",
+        "promoted-re-serialised",
         "trailing-space",
     ],
 )

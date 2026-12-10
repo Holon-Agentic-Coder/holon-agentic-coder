@@ -86,7 +86,7 @@ def run_promote(args: argparse.Namespace) -> int:
         print(f"Error: {exc}", file=sys.stderr)
         return 1
     for path in result.held:
-        print(f"Warning: held malformed fragment {path}; it was neither promoted nor deleted", file=sys.stderr)
+        print(f"Warning: held fragment {path}; it was neither promoted nor deleted", file=sys.stderr)
     if args.json:
         print(json.dumps(dataclasses.asdict(result)))
     else:

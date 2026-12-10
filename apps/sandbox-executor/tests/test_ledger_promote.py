@@ -202,6 +202,34 @@ def test_malformed_fragment_is_held(tmp_path: Path) -> None:
     assert _canonical(tmp_path) == seeded["plans.jsonl"] + (good_line + "\n").encode()
 
 
+def test_a_fragment_whose_row_would_be_dropped_by_identity_is_held(tmp_path: Path) -> None:
+    seeded = _seed_repo(tmp_path)
+    first = {"branch": "I-1-a/_", "intent_id": "I-1-a", "created_at": "2026-02-01T00:00:00Z"}
+    rerecorded = {**first, "created_at": "2026-02-02T00:00:00Z"}
+    held = _write_fragment(tmp_path, "intents", "I-1-a", [json.dumps(first), json.dumps(rerecorded)])
+    held_bytes = held.read_bytes()
+    clean_line = json.dumps({"branch": "I-1-a/_", "intent_id": "I-1-a", "created_at": "2026-02-03T00:00:00Z"})
+    _write_fragment(tmp_path, "intents", "I-2-b", [clean_line])
+    result = promote(str(tmp_path), force=True, environ={})
+    assert result.held == (f"{LEDGER_REL}/pending/intents/I-1-a.jsonl",)
+    assert result.deleted == (f"{LEDGER_REL}/pending/intents/I-2-b.jsonl",)
+    assert held.read_bytes() == held_bytes
+    assert _canonical(tmp_path, "intents.jsonl") == seeded["intents.jsonl"] + (clean_line + "\n").encode()
+
+
+def test_a_fragment_re_serialising_a_canonical_row_is_held(tmp_path: Path) -> None:
+    seeded = _seed_repo(tmp_path)
+    reserialised = json.dumps(SEED_ROWS["plans.jsonl"], sort_keys=True, separators=(",", ":"))
+    held = _write_fragment(tmp_path, "plans", "I-1-a", [reserialised, json.dumps(_plan_row("P-1", "I-1-a"))])
+    repeated = _write_fragment(tmp_path, "plans", "I-2-b", [json.dumps(SEED_ROWS["plans.jsonl"])])
+    result = promote(str(tmp_path), force=True, environ={})
+    assert result.held == (f"{LEDGER_REL}/pending/plans/I-1-a.jsonl",)
+    assert result.deleted == (f"{LEDGER_REL}/pending/plans/I-2-b.jsonl",)
+    assert result.appended == {"plans.jsonl": 0}
+    assert held.exists() and not repeated.exists()
+    assert _canonical(tmp_path) == seeded["plans.jsonl"]
+
+
 def test_fragment_changed_between_plan_and_apply_raises(tmp_path: Path) -> None:
     seeded = _seed_repo(tmp_path)
     fragment = _write_fragment(tmp_path, "plans", "I-1-a", [json.dumps(_plan_row("P-1", "I-1-a"))])

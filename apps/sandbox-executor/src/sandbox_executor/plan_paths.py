@@ -157,16 +157,14 @@ def _normalise_plan_candidate(path: str) -> tuple[str, str, bool]:
     return cleaned, normalised, ".." in segments
 
 
-def _is_under_plans(path: str) -> bool:
-    return path == PLANS_DIR or path.startswith(f"{PLANS_DIR}/")
-
-
 def disallowed_historical_plan_paths(paths: Iterable[str], branch: str) -> list[str]:
     prefix = active_intent_plan_prefix(branch)
     disallowed: list[str] = []
     for path in paths:
         cleaned, normalised, has_traversal = _normalise_plan_candidate(path)
-        if not (_is_under_plans(cleaned) or _is_under_plans(normalised)):
+        if not any(
+            candidate == PLANS_DIR or candidate.startswith(f"{PLANS_DIR}/") for candidate in (cleaned, normalised)
+        ):
             continue
         if has_traversal or not prefix or not normalised.startswith(prefix):
             disallowed.append(cleaned)

@@ -41,7 +41,9 @@ class StandaloneForge:
         self.calls.append(("pr_view_number", (branch,)))
         return GhResult(True, 0, json.dumps({"number": 42, "title": "PR"}), "")
 
-    def open_or_update(self, branch: str, base: str, title: str, body: str) -> tuple[str, int | None, GhResult]:
+    def open_or_update(
+        self, branch: str, base: str, title: str, body: str, *, draft: bool = False
+    ) -> tuple[str, int | None, GhResult]:
         self.calls.append(("open_or_update", (branch, base, title, body)))
         return "edit", 42, GhResult(True, 0, "https://github.com/o/r/pull/42\n", "")
 

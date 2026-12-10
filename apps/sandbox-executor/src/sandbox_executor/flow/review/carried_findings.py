@@ -19,6 +19,7 @@ from sandbox_executor.flow.review.resolver import (
     ResolverOutcome,
     _invoke_resolver_pass,
 )
+from sandbox_executor.flow.review.resolver_partial_edits import _preserve_partial_resolver_edits
 from sandbox_executor.resolver_evidence import REJECTED
 from sandbox_executor.review_report import (
     FindingDisposition,
@@ -195,6 +196,9 @@ def resolve_carried_first(
     resolver_input = ResolverInput(findings=list(carried), action_ids=dict(action_ids))
     outcome = _invoke_resolver_pass(run.context, run.target, run.iteration, resolver_input, run.run_resolver_fn)
     if outcome.error:
+        outcome = (
+            outcome if run.context.dry_run else _preserve_partial_resolver_edits(run.context, run.iteration, outcome)
+        )
         if "nothing to commit" not in outcome.error.lower():
             run.context.log(
                 f"[Review Loop] Carried-finding resolver pass failed, no review iteration starts: {outcome.error}"

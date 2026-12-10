@@ -27,6 +27,7 @@ from sandbox_executor.flow.review.resolver import (
     _invoke_resolver_pass,
     _lookup_introducing_action_id,
 )
+from sandbox_executor.flow.review.resolver_partial_edits import _preserve_partial_resolver_edits
 from sandbox_executor.git import run_git
 from sandbox_executor.ledger import generate_action_id
 from sandbox_executor.out_of_touch_set_evidence import (
@@ -121,6 +122,7 @@ def _dispatch_and_apply(
     )
     if resolver_outcome.error and not rt.effective_dry_run:
         resolver_outcome = _roll_back_refused_resolver_head(rt.context, target, state.iteration, resolver_outcome)
+        resolver_outcome = _preserve_partial_resolver_edits(rt.context, state.iteration, resolver_outcome)
     if resolver_outcome.error:
         state.resolver_error = records._bounded_error_context(resolver_outcome.error)
         if not rt.effective_dry_run:

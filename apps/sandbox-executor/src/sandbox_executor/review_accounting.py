@@ -57,7 +57,19 @@ def _review_loop_of(source: Any, record: Mapping[str, Any]) -> dict[str, Any] | 
     if iterations <= 0:
         return None
     cap = int_or_zero(getattr(source, "max_review_iterations", 0))
-    return {"iterations": iterations, "cap": cap, "converged": _review_stage_approved(source) and iterations <= cap}
+    converged = _converged(_review_stage_approved(source), iterations, cap)
+    return {"iterations": iterations, "cap": cap, "converged": converged}
+
+
+def _converged(approved: bool, iterations: int, cap: int) -> bool:
+    return approved and iterations <= cap
+
+
+def settle_review_loop(accounting: Any, consensus: Mapping[str, Any]) -> None:
+    review_loop = accounting.get(REVIEW_LOOP) if isinstance(accounting, dict) else None
+    if isinstance(review_loop, dict):
+        iterations, cap = int_or_zero(review_loop.get("iterations")), int_or_zero(review_loop.get("cap"))
+        review_loop["converged"] = _converged(consensus.get("approved") is True, iterations, cap)
 
 
 # why: a missing or malformed record reads as None ("not recorded"), never zeros: unknown must not read as no churn.

@@ -1,13 +1,13 @@
 from __future__ import annotations
 
 import dataclasses
-import re
 from collections.abc import Hashable, Iterable, Mapping
 from typing import Any
 
+from sandbox_executor.review_report_dispositions import finding_signature
+
 DEFAULT_MAX_REVIEW_ITERATIONS = 4
 RE_SCOPE_FINDINGS_LIMIT = 5
-_ITERATION_FINDING_ID = re.compile(r"FIND-R(\d+)-\d+-(\d+)")
 
 
 @dataclasses.dataclass(frozen=True)
@@ -51,20 +51,28 @@ def _render_finding(finding: Mapping[str, Any]) -> str:
     return f"{finding.get('severity')} {location} {finding.get('summary')}"
 
 
-def _disposition_id(iteration_finding_id: str) -> str:
-    matched = _ITERATION_FINDING_ID.fullmatch(iteration_finding_id)
-    return f"R{matched[1]}-F{int(matched[2])}" if matched else iteration_finding_id
+def _last_iteration_signatures(loop_res: Mapping[str, Any]) -> set[Hashable]:
+    return {
+        finding_signature(f.get("severity"), f.get("file"), f.get("line"), f.get("summary"))
+        for reviewer in loop_res.get("reviewers") or []
+        if isinstance(reviewer, Mapping)
+        for f in reviewer.get("findings") or []
+        if isinstance(f, Mapping)
+    }
 
 
 def _applied_at_cap(loop_res: Mapping[str, Any]) -> list[Mapping[str, Any]]:
-    # why: `findings` holds only the last iteration's ids, so an applied fix among them never had a passing re-review.
-    last_iteration_ids = {_disposition_id(str(finding_id)) for finding_id in loop_res.get("findings") or []}
+    # why: disposition ids repeat each iteration; only a signature the last review raised marks an unreviewed fix.
+    last_iteration = _last_iteration_signatures(loop_res)
     return [
         disposition
         for disposition in loop_res.get("dispositions") or []
         if isinstance(disposition, Mapping)
         and disposition.get("disposition") == "applied"
-        and disposition.get("id") in last_iteration_ids
+        and finding_signature(
+            disposition.get("severity"), disposition.get("path"), disposition.get("line"), disposition.get("summary")
+        )
+        in last_iteration
     ]
 
 
@@ -90,10 +98,3 @@ def unconverged_review_message(
         f"{consensus.get('max_review_iterations')}) without converging; re-scope: {findings}. "
         f"Reviewers: {summaries}. The coordinator re-cuts the PR or resumes with a higher --max-review-iterations."
     )
-
-
-def settle_review_loop(accounting: Any, consensus: Mapping[str, Any]) -> None:
-    review_loop = accounting.get("review_loop") if isinstance(accounting, dict) else None
-    if isinstance(review_loop, dict):
-        within_cap = _count(review_loop.get("iterations")) <= _count(review_loop.get("cap"))
-        review_loop["converged"] = consensus.get("approved") is True and within_cap

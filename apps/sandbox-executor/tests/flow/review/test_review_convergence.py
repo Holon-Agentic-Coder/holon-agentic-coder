@@ -6,12 +6,11 @@ from sandbox_executor.calibration_review_churn import review_churn_report_lines
 from sandbox_executor.flow import FlowContext, FlowStage, StageResult, StageStatus, run_review_loop
 from sandbox_executor.flow.stages.review import _describe_consensus_failure
 from sandbox_executor.flow.stages.review_outcome import ReviewOutcomeContext
-from sandbox_executor.review_accounting import accounting_of, count_accounting
+from sandbox_executor.review_accounting import accounting_of, count_accounting, settle_review_loop
 from sandbox_executor.review_convergence import (
     DEFAULT_MAX_REVIEW_ITERATIONS,
     convergence_signal,
     iteration_cap_reached,
-    settle_review_loop,
     unconverged_review_message,
 )
 from sandbox_executor.review_target import ReviewTarget
@@ -164,7 +163,7 @@ def test_re_scope_names_at_most_five_findings_including_a_fix_applied_at_the_cap
     loop_res = {
         "open_findings": [_open_finding(n) for n in range(1, 5)],
         "dispositions": [applied],
-        "findings": ["FIND-R1-004-01"],
+        "reviewers": [_raised(applied)],
     }
 
     message = unconverged_review_message(AT_CAP, loop_res, "r1", True)
@@ -176,6 +175,21 @@ def test_re_scope_names_at_most_five_findings_including_a_fix_applied_at_the_cap
     )
     assert "important src/fixed.py problem 9" in message
     assert message.count("important src/") == 5
+
+
+def _raised(*findings: dict[str, Any]) -> dict[str, Any]:
+    return {"findings": [{**f, "file": f["path"]} for f in findings]}
+
+
+def test_re_scope_skips_a_reused_id_applied_in_an_earlier_reviewed_iteration():
+    earlier = {**_open_finding(7), "id": "R1-F1", "disposition": "applied"}
+    final = {**_open_finding(8), "id": "R1-F1", "disposition": "applied"}
+    loop_res = {"dispositions": [earlier, final], "reviewers": [_raised(final)]}
+
+    message = unconverged_review_message(AT_CAP, loop_res, "r1", True)
+
+    assert message is not None
+    assert "problem 8" in message and "problem 7" not in message
 
 
 def test_re_scope_caps_the_named_findings_at_five():

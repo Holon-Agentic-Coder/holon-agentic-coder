@@ -241,13 +241,14 @@ left `review_scope_paths` set, the delta covers only those paths and the paths c
 (first-parent, non-merge) commits, never the files the target branch brought in. A mechanical merge sets no scope.
 
 When the reason would be `head not moved` or `no reviewable change` (a resolver pass that rejected or failed to fix its
-findings and pushed at most bookkeeping rows) and the resolver's addressed findings all name files the PR changes, the
-pass is a scoped recheck with the reason `unchanged diff; recheck K finding file(s), L lines`. Its diff runs from the
-merge base with the target branch (`origin/<target>`, else the local branch) to the head over those finding files, and
-each addressed finding is shown as adjudicated without a code change. It stays `full` with the original reason when no
-finding was addressed, a finding has no file, no finding file is changed by the PR, the last pass was critical or
-unrecorded, the scoped chain limit is reached, the files exceed `HOLON_SCOPED_REVIEW_MAX_LINES`, scoped review is
-disabled, or the merge base cannot be read. A recheck counts towards the scoped chain limit like any scoped pass.
+findings and pushed at most bookkeeping rows), every addressed finding names a file and at least one of those files is
+changed by the PR, the pass is a scoped recheck with the reason `unchanged diff; recheck K finding file(s), L lines`.
+Its diff runs from the merge base with the target branch (`origin/<target>`, else the local branch) to the head over
+only the finding files the PR changes (finding files it does not change are left out), and each addressed finding is
+shown as adjudicated without a code change. It stays `full` with the original reason when no finding was addressed, a
+finding has no file, no finding file is changed by the PR, the last pass was critical or unrecorded, the scoped chain
+limit is reached, the files exceed `HOLON_SCOPED_REVIEW_MAX_LINES`, scoped review is disabled, or the merge base cannot
+be read. A recheck counts towards the scoped chain limit like any scoped pass.
 
 A scoped pass sends the reviewers:
 

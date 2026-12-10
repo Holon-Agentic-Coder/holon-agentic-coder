@@ -19,8 +19,6 @@ import pytest
 from scripts.check_ci_runtime_budget import main as budget_main
 from scripts.ci_timing_gate import (
     OVERRIDE_LABEL,
-    Thresholds,
-    TimingRecord,
     artefact_name,
     build_parser,
     evaluate,
@@ -31,6 +29,7 @@ from scripts.ci_timing_gate import (
     rolling_median,
     safe_fetch,
 )
+from scripts.ci_timing_record import Thresholds, TimingRecord
 from tests.ci_timing_fixtures import (
     artefact,
     clear_github_environment,

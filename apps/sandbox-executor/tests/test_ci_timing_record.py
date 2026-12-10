@@ -11,7 +11,8 @@ from pathlib import Path
 import pytest
 from sandbox_executor.flow.github.ci_slowest_tests import durations_from_records
 
-from scripts.ci_timing_gate import TimingRecord, fetch_baseline, main, safe_fetch
+from scripts.ci_timing_gate import fetch_baseline, main, safe_fetch
+from scripts.ci_timing_record import TimingRecord
 from tests.ci_timing_fixtures import (
     artefact,
     clear_github_environment,

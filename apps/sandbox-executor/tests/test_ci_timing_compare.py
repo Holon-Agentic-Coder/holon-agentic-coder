@@ -6,8 +6,9 @@ from typing import NamedTuple
 
 import pytest
 
-from scripts.ci_timing_gate import Thresholds, TimingRecord, evaluate, main
+from scripts.ci_timing_gate import evaluate, main
 from scripts.ci_timing_noise import Breach
+from scripts.ci_timing_record import Thresholds, TimingRecord
 from tests.ci_timing_fixtures import clear_github_environment, fake_fetcher, fixed_clock, gate_args, record, write_junit
 
 DEFAULTS = Thresholds()

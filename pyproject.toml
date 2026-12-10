@@ -15,6 +15,7 @@ dev = [
     "ruff==0.15.20",
     "hypothesis==6.170.17",
     "mypy==1.19.1",
+    "ty==1.4.0",
 ]
 
 [workspace]
@@ -56,6 +57,17 @@ markers = [
 python_version = "3.13"
 mypy_path = "apps/sandbox-executor/src"
 packages = ["sandbox_executor"]
+
+[tool.ty.environment]
+python-version = "3.13"
+python-platform = "all"
+extra-paths = ["apps/sandbox-executor/src"]
+
+[tool.ty.src]
+include = ["apps/sandbox-executor/src/sandbox_executor"]
+
+[tool.ty.terminal]
+error-on-warning = true
 
 [tool.ruff]
 line-length = 120

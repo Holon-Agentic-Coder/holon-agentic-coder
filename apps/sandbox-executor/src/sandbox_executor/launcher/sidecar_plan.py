@@ -4,7 +4,7 @@ import socket
 from dataclasses import dataclass
 
 import sandbox_executor.launcher.proxy_paths as proxy_paths
-from sandbox_executor.launcher.coherence import _TRUTHY_ENV_VALUES
+from sandbox_executor.env_resolve import env_flag, env_value
 from sandbox_executor.launcher.proxy_paths import MITM_PROXY_CA_DIR, PROXY_CONNECT_TIMEOUT_SECONDS, PROXY_LISTEN_PORT
 
 logger = logging.getLogger(__name__)
@@ -68,7 +68,7 @@ def _proxy_host_dirs(ca_cert_path: str, ca_key_path: str) -> tuple[str, str, str
 
 def _dashboard_port(mitm_web: bool) -> int:
     try:
-        web_port = int(os.getenv("HOLON_MITM_WEB_PORT", str(_DEFAULT_MITM_WEB_PORT)))
+        web_port = int(env_value("HOLON_MITM_WEB_PORT", str(_DEFAULT_MITM_WEB_PORT)))
     except ValueError:
         logger.warning("Invalid HOLON_MITM_WEB_PORT; falling back to %s.", _DEFAULT_MITM_WEB_PORT)
         web_port = _DEFAULT_MITM_WEB_PORT
@@ -87,7 +87,7 @@ def _dashboard_port(mitm_web: bool) -> int:
 def _dashboard_password(plan: _SidecarPlan) -> str | None:
     if not plan.mitm_web:
         return None
-    return os.getenv("HOLON_MITM_WEB_PASSWORD") or None
+    return env_value("HOLON_MITM_WEB_PASSWORD") or None
 
 
 def _sidecar_spawn_env(plan: _SidecarPlan) -> dict[str, str] | None:
@@ -116,7 +116,7 @@ def _base_docker_run_args(plan: _SidecarPlan) -> list[str]:
         "-p",
         f"{_LOOPBACK_HOST}::{PROXY_LISTEN_PORT}",
     ]
-    mitm_user = os.getenv("HOLON_MITM_USER")
+    mitm_user = env_value("HOLON_MITM_USER")
     if mitm_user:
         args.extend(["--user", mitm_user])
     if plan.mitm_web:
@@ -125,7 +125,7 @@ def _base_docker_run_args(plan: _SidecarPlan) -> list[str]:
 
 
 def _sidecar_env_args(plan: _SidecarPlan) -> list[str]:
-    passive_val = "1" if os.getenv("HOLON_PASSIVE_MONITORING", "").strip().lower() in _TRUTHY_ENV_VALUES else "0"
+    passive_val = "1" if env_flag("HOLON_PASSIVE_MONITORING") else "0"
     args = [
         "-e",
         "HOLON_IN_CONTAINER=1",

@@ -56,12 +56,6 @@ class WarningSeams:
 
         return cls(comments=comments, poster=poster, editor=editor)
 
-    def poster_for(self, context: FlowContext) -> CommentPoster:
-        return self.poster or gh_comment_poster(context.target_worktree)
-
-    def editor_for(self, context: FlowContext) -> CommentEditor:
-        return self.editor or gh_comment_editor(context.target_worktree)
-
 
 def stale_body(stale: StaleRange) -> str:
     return (
@@ -129,10 +123,10 @@ def warn_stale(
         target, records = thread
         warnings, body = _stale_records(records), stale_body(stale)
         if not warnings:
-            posted = seams.poster_for(context)(target, body)
+            posted = (seams.poster or gh_comment_poster(context.target_worktree))(target, body)
             return {"posted": posted, "edited": 0, "reason": "posted" if posted else "the comment could not be posted"}
         *older, newest = warnings
-        editor = seams.editor_for(context)
+        editor = seams.editor or gh_comment_editor(context.target_worktree)
         collapsed = _supersede_open(older, superseded_body(stale.evaluated, NEWER_WARNING), editor)
         edited, reason = _refresh_newest(newest, body, editor)
         return {"posted": False, "edited": edited + collapsed, "reason": reason}
@@ -150,7 +144,9 @@ def resolve_stale(
         if isinstance(thread, dict):
             return thread
         stale = _stale_records(thread[1])
-        edited = _supersede_open(stale, superseded_body(fresh_evaluated), seams.editor_for(context))
+        edited = _supersede_open(
+            stale, superseded_body(fresh_evaluated), seams.editor or gh_comment_editor(context.target_worktree)
+        )
         return {"posted": False, "edited": edited, "reason": "superseded" if edited else "no open stale warning"}
     except Exception as exc:
         logger.warning("Resolving the stale-calibration warning failed: %s", exc)
@@ -168,7 +164,7 @@ def post_refreshed(
         target, records = thread
         if any(_refreshed_marker(head) in record.body for record in records):
             return {"posted": False, "edited": 0, "reason": "already posted for this head"}
-        posted = seams.poster_for(context)(target, refreshed_body(head))
+        posted = (seams.poster or gh_comment_poster(context.target_worktree))(target, refreshed_body(head))
         return {"posted": posted, "edited": 0, "reason": "posted" if posted else "the comment could not be posted"}
     except Exception as exc:
         logger.warning("Calibration refreshed comment failed: %s", exc)

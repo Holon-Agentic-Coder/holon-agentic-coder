@@ -68,10 +68,6 @@ def is_bookkeeping_path(path: str) -> bool:
     return root in BOOKKEEPING_ROOTS and posixpath.splitext(rest)[1] in BOOKKEEPING_SUFFIXES
 
 
-def first_outside_path(paths: Sequence[str]) -> str | None:
-    return next((path for path in paths if not is_bookkeeping_path(path)), None)
-
-
 def event_rule(context: GateContext) -> Decision | None:
     label_event = context.action in LABEL_ACTIONS
     named = (
@@ -101,7 +97,7 @@ def diff_rule(client: GateClient, base: str, head: str) -> tuple[Decision | None
         return Decision(False, RULE_FORCE_PUSH_OR_DIVERGED, f"compare status {comparison.status}"), 0
     if comparison.truncated:
         return Decision(False, RULE_DIFF_TOO_LARGE, f"{len(comparison.paths)} paths or more"), 0
-    outside = first_outside_path(comparison.paths)
+    outside = next((path for path in comparison.paths if not is_bookkeeping_path(path)), None)
     if outside is not None:
         return Decision(False, RULE_NON_BOOKKEEPING_CHANGE, outside), 0
     return None, len(comparison.paths)
@@ -117,7 +113,7 @@ def merge_push_or(blocked: Decision, context: GateContext, client: GateClient) -
 def _chain_failure_or_merge(
     synchronize: bool, chain: ChainResult, context: GateContext, client: GateClient
 ) -> Decision:
-    decision = chain.run_decision()
+    decision = Decision(False, chain.rule, chain.detail)
     if not _can_try_merge_chain(synchronize, chain):
         return decision
     merged = decide_merge_push(context, client, GateRules(diff_rule, is_bookkeeping_path))

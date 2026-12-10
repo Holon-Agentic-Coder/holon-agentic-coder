@@ -7,9 +7,14 @@ import subprocess
 from pathlib import Path
 
 import pytest
-from sandbox_executor.ledger import PromotionRaceError, apply_promotion, plan_promotion, promote, read_merged_rows
+from sandbox_executor.ledger import PromotionRaceError, apply_promotion, promote, read_merged_rows
 from sandbox_executor.ledger.merged import row_identity
-from sandbox_executor.ledger.promote_threshold import pending_root_intents, promote_every_from_env
+from sandbox_executor.ledger.promote import PromotionPlan, plan_ledger
+from sandbox_executor.ledger.promote_threshold import (
+    canonical_ledger_paths,
+    pending_root_intents,
+    promote_every_from_env,
+)
 
 LEDGER_REL = "holon-knowledge/ledger"
 SEED_ROWS = {
@@ -200,7 +205,7 @@ def test_malformed_fragment_is_held(tmp_path: Path) -> None:
 def test_fragment_changed_between_plan_and_apply_raises(tmp_path: Path) -> None:
     seeded = _seed_repo(tmp_path)
     fragment = _write_fragment(tmp_path, "plans", "I-1-a", [json.dumps(_plan_row("P-1", "I-1-a"))])
-    plan = plan_promotion(str(tmp_path))
+    plan = PromotionPlan(tuple(plan_ledger(path) for path in canonical_ledger_paths(str(tmp_path))))
     _write_fragment(tmp_path, "plans", "I-1-a", [json.dumps(_plan_row("P-2", "I-1-a"))])
     with pytest.raises(PromotionRaceError):
         apply_promotion(plan)
@@ -215,7 +220,7 @@ def test_race_on_a_later_ledger_appends_to_no_ledger(tmp_path: Path) -> None:
     _write_fragment(tmp_path, "executions", "I-1-a", [json.dumps(exec_row)])
     _write_fragment(tmp_path, "intents", "I-1-a", [json.dumps(intent_row)])
     _write_fragment(tmp_path, "plans", "I-1-a", [json.dumps(_plan_row("P-1", "I-1-a"))])
-    plan = plan_promotion(str(tmp_path))
+    plan = PromotionPlan(tuple(plan_ledger(path) for path in canonical_ledger_paths(str(tmp_path))))
     last = plan.ledgers[-1]
     _write_fragment(tmp_path, last.ledger_name.removesuffix(".jsonl"), "I-1-a", ["{}"])
     with pytest.raises(PromotionRaceError, match=last.ledger_name):

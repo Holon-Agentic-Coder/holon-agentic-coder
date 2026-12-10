@@ -212,7 +212,7 @@ def _previous_head_check(
     start_shas = (context.before, pr_parent, found.merge.sha, *found.post_shas)
     chain, walked_cancelled = find_real_success_for_merge_chain(client, query, start_shas)
     if chain.real_sha is None:
-        return chain.run_decision()
+        return Decision(False, chain.rule, chain.detail)
     if chain.real_sha != pr_parent:
         if walked_cancelled or found.post_shas:
             blocked = verify_bookkeeping_chain(client, chain.real_sha, pr_parent, rules.diff_rule)

@@ -41,7 +41,6 @@ def test_package_reexports_all_core_symbols() -> None:
         "read_merged_rows_at_ref",
         "read_merged_text",
         "with_ref_fragments",
-        "merged_jsonl_text",
         "parse_created_at",
         "PENDING_DIR_REL",
     ]

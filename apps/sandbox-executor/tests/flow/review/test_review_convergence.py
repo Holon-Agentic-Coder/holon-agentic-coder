@@ -4,6 +4,8 @@ from typing import Any
 import pytest
 from sandbox_executor.calibration_review_churn import review_churn_report_lines
 from sandbox_executor.flow import FlowContext, FlowStage, StageResult, StageStatus, run_review_loop
+from sandbox_executor.flow.review.loop_runtime import _iteration_convergence
+from sandbox_executor.flow.review.loop_state import _ReviewLoopState
 from sandbox_executor.flow.stages.review import _describe_consensus_failure
 from sandbox_executor.flow.stages.review_outcome import ReviewOutcomeContext
 from sandbox_executor.review_accounting import accounting_of, count_accounting, settle_review_loop
@@ -13,6 +15,7 @@ from sandbox_executor.review_convergence import (
     iteration_cap_reached,
     unconverged_review_message,
 )
+from sandbox_executor.review_report import FindingDisposition, finding_signature
 from sandbox_executor.review_target import ReviewTarget
 
 from tests.flow.helpers import _git
@@ -116,6 +119,21 @@ def test_every_iteration_row_records_its_convergence_signal(non_converging_loop)
     assert [signal["repeated_findings"] for signal in signals] == [0, 1, 1, 1]
     assert [signal["new_findings"] for signal in signals] == [1, 0, 0, 0]
     assert [signal["head_moved"] for signal in signals] == [False, True, True, True]
+
+
+def test_a_re_raised_rejected_nit_counts_as_repeated_not_new():
+    reviewer = objecting_reviewer(1, severity="nit")
+    finding = reviewer.findings[0]
+    sig = finding_signature(finding.severity, finding.path, finding.line, finding.summary)
+    state = _ReviewLoopState.create(1, 4, False, review_target=EXEC_TARGET)
+    state.iteration, state.reviewers = 2, [reviewer]
+    state.rejected_history[sig] = FindingDisposition(
+        "R1-F1", finding.severity, finding.path, finding.line, finding.summary, rejection_reason="inaccurate"
+    )
+
+    signal = _iteration_convergence(state)
+
+    assert (signal["repeated_findings"], signal["new_findings"]) == (1, 0)
 
 
 def test_convergence_signal_counts_new_and_repeated_findings():

@@ -91,8 +91,10 @@ def _iteration_convergence(state: _ReviewLoopState) -> dict[str, Any]:
     signatures = [
         finding_signature(f.severity, f.path, f.line, f.summary) for f in collect_review_data(state.reviewers).findings
     ]
+    # why: prev_finding_sigs is the resolver input, which drops re-raised rejected nits; count those as repeated.
+    previous = state.prev_finding_sigs | state.rejected_history.keys()
     signal = convergence_signal(
-        state.iteration, signatures, state.prev_finding_sigs, state.prev_head_sha, state.reviewed_head_sha or ""
+        state.iteration, signatures, previous, state.prev_head_sha, state.reviewed_head_sha or ""
     )
     return dataclasses.asdict(signal)
 

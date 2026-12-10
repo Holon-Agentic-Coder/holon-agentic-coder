@@ -15,79 +15,31 @@ from dataclasses import asdict, dataclass, field
 from typing import Any, Literal
 
 from sandbox_executor.credential_redactor import CredentialRedactor
+from sandbox_executor.ledger.commit_trailers import parse_commit_trailers
 from sandbox_executor.ledger.lock import LedgerRewriteError
 from sandbox_executor.ledger.order import utc_now_z
 from sandbox_executor.ledger.query import _REPEAT_CHECKED_ID_KEYS as _REPEAT_CHECKED_ID_KEYS
 from sandbox_executor.ledger.query import validate_ledger_file_unique_ids
 from sandbox_executor.ledger.route import atomic_ledger_append
+from sandbox_executor.ledger.row_schema import (
+    _ACTION_KNOWN_KEYS,
+    _DEFAULT_ACTION_ORIGIN,
+    _SUMMARY_KNOWN_KEYS,
+    OPTIONAL_OMITTED_FIELDS,
+    VALID_CATEGORIES,
+    VALID_DISPOSITIONS,
+    VALID_ORIGINS,
+    VALID_OUTCOMES,
+    VALID_SEVERITIES,
+)
 from sandbox_executor.naming import distinct_stage_id, stage_id
 from sandbox_executor.ref_names import ensure_stage_segment_fits
 
 logger = logging.getLogger(__name__)
 
-VALID_CATEGORIES: set[str] = {"code", "doc", "config", "test", "build", "dependency", "budget"}
-VALID_OUTCOMES: set[str] = {"success", "failure", "reverted", "blocked"}
-VALID_ORIGINS: set[str] = {"initial_implementation", "pr_review", "ci_fix", "calibration", "operator"}
-VALID_SEVERITIES: set[str] = {"critical", "important", "nit"}
-VALID_DISPOSITIONS: set[str] = {"applied", "rejected"}
-VALID_ENTRY_TYPES: set[str] = {"action", "summary"}
-
-OPTIONAL_OMITTED_FIELDS: tuple[str, ...] = ("stage", "budget_name", "budget_seconds", "elapsed_seconds")
-
 _ACTION_ID_HEX_LEN = 8
 _DISAMBIGUATOR_HEX_LEN = 8
 _MAX_SANITIZED_LEN = 64
-_DEFAULT_ACTION_ORIGIN = "initial_implementation"
-
-_ACTION_KNOWN_KEYS: frozenset[str] = frozenset(
-    {
-        "action_id",
-        "execution_id",
-        "action",
-        "category",
-        "target",
-        "outcome",
-        "entry_type",
-        "parent_action_id",
-        "event_type",
-        "labels",
-        "error_context",
-        "mistake_category",
-        "action_origin",
-        "review_severity",
-        "review_iteration",
-        "review_finding_ids",
-        "review_disposition",
-        "rejection_reason",
-        "introduced_by_action_id",
-        "created_at",
-        *OPTIONAL_OMITTED_FIELDS,
-    }
-)
-
-_SUMMARY_KNOWN_KEYS: frozenset[str] = frozenset(
-    {
-        "execution_id",
-        "plan_branch",
-        "agent",
-        "model",
-        "status",
-        "entry_type",
-        "agent_version",
-        "summary",
-        "created_at",
-        "agent_output_truncated",
-        "agent_output_bytes",
-        "ledger_revision",
-        "sub_intents",
-        "execution_file",
-    }
-)
-
-_COMMIT_TRAILER_PATTERN = re.compile(
-    r"^(action-origin|review-severity|review-iteration|review-finding-ids|review-disposition|rejection-reason|introduced-by-action-id|consulted-knowledge-ids):\s*(.+)$",
-    re.MULTILINE | re.IGNORECASE,
-)
 
 
 def _split_csv_labels(raw: str) -> list[str]:
@@ -373,61 +325,6 @@ append_action_ledger = append_action_record
 append_execution_record = append_summary_record
 
 
-def _handle_review_trailer(key: str, val: str, trailers: dict[str, Any]) -> None:
-    if key == "review-severity":
-        clean_val = val.lower()
-        if clean_val in VALID_SEVERITIES:
-            trailers["review_severity"] = clean_val
-    if key == "review-iteration":
-        try:
-            parsed_iter = int(val)
-            if parsed_iter >= 1:
-                trailers["review_iteration"] = parsed_iter
-        except ValueError:
-            trailers["review_iteration"] = None
-    if key == "review-finding-ids":
-        parts = [p.strip() for p in re.split(r"[,;\s]+", val) if p.strip()]
-        trailers["review_finding_ids"] = parts if parts else None
-    if key == "review-disposition":
-        clean_val = val.lower()
-        if clean_val in VALID_DISPOSITIONS:
-            trailers["review_disposition"] = clean_val
-
-
-def _handle_trailer(key: str, val: str, trailers: dict[str, Any]) -> None:
-    if key.startswith("review-"):
-        _handle_review_trailer(key, val, trailers)
-    elif key == "action-origin":
-        clean_val = val.lower()
-        trailers["action_origin"] = clean_val if clean_val in VALID_ORIGINS else _DEFAULT_ACTION_ORIGIN
-    elif key == "consulted-knowledge-ids":
-        parts = [p.strip() for p in re.split(r"[,;\s]+", val) if p.strip()]
-        trailers["consulted_knowledge_ids"] = parts if parts else None
-    elif key in ("rejection-reason", "introduced-by-action-id"):
-        out_key = "rejection_reason" if key == "rejection-reason" else "introduced_by_action_id"
-        trailers[out_key] = val if val else None
-
-
-def parse_commit_trailers(commit_message: str) -> dict[str, Any]:
-    trailers: dict[str, Any] = {
-        "action_origin": _DEFAULT_ACTION_ORIGIN,
-        "review_severity": None,
-        "review_iteration": None,
-        "review_finding_ids": None,
-        "review_disposition": None,
-        "rejection_reason": None,
-        "introduced_by_action_id": None,
-        "consulted_knowledge_ids": None,
-    }
-    if not commit_message:
-        return trailers
-
-    for match in _COMMIT_TRAILER_PATTERN.finditer(commit_message):
-        _handle_trailer(match.group(1).lower(), match.group(2).strip(), trailers)
-
-    return trailers
-
-
 def extract_action_provenance_from_commit(repo_dir: str = ".", commit_ref: str = "HEAD") -> dict[str, Any]:
     try:
         proc = subprocess.run(
@@ -441,34 +338,3 @@ def extract_action_provenance_from_commit(repo_dir: str = ".", commit_ref: str =
         logger.debug("Failed to extract commit message for ref %s: %s", commit_ref, e)
         msg = ""
     return parse_commit_trailers(msg)
-
-
-@dataclass(frozen=True, kw_only=True)
-class CommitTrailers:
-    review_severity: str | None = None
-    review_iteration: int | None = None
-    review_finding_ids: list[str] | None = None
-    review_disposition: str | None = None
-    rejection_reason: str | None = None
-    introduced_by_action_id: str | None = None
-    consulted_knowledge_ids: list[str] | None = None
-
-
-def format_commit_trailers(action_origin: str = _DEFAULT_ACTION_ORIGIN, **trailers: Any) -> str:
-    spec = CommitTrailers(**trailers)
-    lines: list[str] = [f"Action-Origin: {action_origin}"]
-    if spec.review_severity:
-        lines.append(f"Review-Severity: {spec.review_severity}")
-    if spec.review_iteration is not None:
-        lines.append(f"Review-Iteration: {spec.review_iteration}")
-    if spec.review_finding_ids:
-        lines.append(f"Review-Finding-Ids: {', '.join(spec.review_finding_ids)}")
-    if spec.review_disposition:
-        lines.append(f"Review-Disposition: {spec.review_disposition}")
-    if spec.rejection_reason:
-        lines.append(f"Rejection-Reason: {spec.rejection_reason}")
-    if spec.introduced_by_action_id:
-        lines.append(f"Introduced-By-Action-Id: {spec.introduced_by_action_id}")
-    if spec.consulted_knowledge_ids:
-        lines.append(f"Consulted-Knowledge-IDs: {', '.join(spec.consulted_knowledge_ids)}")
-    return "\n".join(lines)

@@ -53,7 +53,7 @@ def test_resume_verifies_the_new_execution_not_the_stale_branch(
     assert (stage.state.exec_branch, stage.state.exec_id) == (branch_of(NEW_ID), NEW_ID)
     assert ctx.execution_branch == branch_of(NEW_ID)
     assert ctx.to_dict()["execution_branch"] == branch_of(NEW_ID)
-    assert adopted_log in ctx.logs
+    assert any(line.endswith(f"] {adopted_log}") for line in ctx.logs)
     assert on_origin(work, branch_of(NEW_ID)) and not on_origin(work, EXEC_BRANCH)
     assert git(work, "rev-parse", "--verify", f"refs/heads/{EXEC_BRANCH}") != ""
     assert not any("carries no executions.jsonl summary row" in line for line in ctx.logs)

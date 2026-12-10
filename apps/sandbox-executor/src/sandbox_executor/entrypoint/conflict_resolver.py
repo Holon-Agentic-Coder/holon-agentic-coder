@@ -5,7 +5,7 @@ import json
 import os
 import re
 import sys
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
@@ -151,7 +151,7 @@ def resolve(repo_dir: str, request: ResolverInput, runner_name: str, model: str)
 
 def write_result(result_file: str, verdict: Verdict) -> bool:
     try:
-        Path(result_file).write_text(json.dumps(verdict.to_dict(), indent=2), encoding="utf-8")
+        Path(result_file).write_text(json.dumps(asdict(verdict), indent=2), encoding="utf-8")
     except OSError as exc:
         print(f"Error: could not write result file '{result_file}': {exc}", file=sys.stderr)
         return False

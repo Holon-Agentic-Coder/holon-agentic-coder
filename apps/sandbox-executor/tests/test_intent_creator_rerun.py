@@ -80,9 +80,7 @@ def test_a_rerun_after_an_interrupted_commit_records_the_intent_once(
     assert _git(mounted_repo, "status", "--porcelain") == ""
 
 
-def test_a_rerun_keeps_the_committed_parent_and_an_uncommitted_sibling_row(
-    mounted_repo: Path, tmp_path: Path
-) -> None:
+def test_a_rerun_keeps_the_committed_parent_and_an_uncommitted_sibling_row(mounted_repo: Path, tmp_path: Path) -> None:
     fragment_rel = f"{PENDING_INTENTS_REL}/I-100-root.jsonl"
     fragment = mounted_repo / fragment_rel
     fragment.parent.mkdir(parents=True)

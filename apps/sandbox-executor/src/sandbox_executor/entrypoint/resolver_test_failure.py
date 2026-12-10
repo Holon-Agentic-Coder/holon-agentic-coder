@@ -20,6 +20,7 @@ from sandbox_executor.entrypoint.test_failure_loop import LoopOutcome, LoopPorts
 from sandbox_executor.entrypoint.test_failure_record import LEDGER_RELPATH, STAGE_4, record_test_failure
 from sandbox_executor.entrypoint.test_measurement import measure_from_result
 from sandbox_executor.entrypoint.uv_lock import frozen_env
+from sandbox_executor.env_resolve import env_value
 from sandbox_executor.git import run_git
 
 logger = logging.getLogger(__name__)
@@ -52,7 +53,7 @@ def _default_resolver_failure_loop(repo_dir: str) -> TestFailureLoop:
     ports = LoopPorts(
         run_selection=functools.partial(measure_selection, repo_dir),
         rerun_ids=functools.partial(run_failing_ids, cwd=repo_dir),
-        base_rerun=BaseSnapshot(repo_dir, os.environ.get("HOLON_TARGET_BRANCH") or "main"),
+        base_rerun=BaseSnapshot(repo_dir, env_value("HOLON_TARGET_BRANCH") or "main"),
         record=functools.partial(
             record_test_failure,
             os.path.join(repo_dir, *LEDGER_RELPATH),

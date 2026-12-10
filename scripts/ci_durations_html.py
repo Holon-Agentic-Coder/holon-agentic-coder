@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from html import escape
 
 from scripts.ci_durations_collect import JobDuration
-from scripts.ci_durations_stats import Ceilings, Medians, ceiling_for, group_series
+from scripts.ci_durations_stats import Ceilings, Medians, group_series
 from scripts.ci_durations_svg import duration_chart, fmt_seconds, queue_strip
 
 
@@ -94,7 +94,7 @@ def render_report(rows: list[JobDuration], medians: Medians, ceilings: Ceilings,
         for index, (key, points) in enumerate(series)
     )
     sections = "".join(
-        series_section(f"s{index}", points, medians, ceiling_for(points[-1], ceilings))
+        series_section(f"s{index}", points, medians, ceilings.get(points[-1].ceiling_key))
         for index, (_, points) in enumerate(series)
     )
     warnings = "".join(f'<p class="warning">{escape(w.split("::")[-1])}</p>' for w in meta.warnings)

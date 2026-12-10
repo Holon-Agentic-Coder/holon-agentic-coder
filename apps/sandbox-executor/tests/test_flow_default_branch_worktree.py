@@ -10,7 +10,7 @@ from typing import Any
 import pytest
 from sandbox_executor import cli as cli_module
 from sandbox_executor import flow as flow_module
-from sandbox_executor import git_flow as git_flow_module
+from sandbox_executor import git_flow_worktrees
 from sandbox_executor.cli import main as cli_main
 from sandbox_executor.flow import (
     FlowContext,
@@ -24,11 +24,11 @@ from sandbox_executor.flow import (
 from sandbox_executor.git_flow import (
     checked_out_branch,
     default_branch_worktree_problem,
-    ensure_flow_worktree_off_default,
     is_default_branch_worktree,
     normalise_base_branch,
     repository_default_branch,
 )
+from sandbox_executor.git_flow_worktrees import ensure_flow_worktree_off_default
 from sandbox_executor.launcher import coherence as coherence_module
 from sandbox_executor.launcher.coherence import FlowProxyChoice
 
@@ -349,7 +349,7 @@ def _run_direct(argv: list[str]) -> tuple[int, str, list[list[tuple[tuple[Any, .
         mp.setattr(coherence_module, "resolve_flow_proxy_choice", lambda *args, **kwargs: _NO_PROXY)
         mp.setattr("sandbox_executor.flow.run_review_loop_cli", record_local_review)
         mp.setattr(cli_module, "run_docker_container", record_docker)
-        mp.setattr(git_flow_module, "fetch_origin_branch", lambda *args, **kwargs: None)
+        mp.setattr(git_flow_worktrees, "fetch_origin_branch", lambda *args, **kwargs: None)
         mp.setattr(cli_module, "run_calibrate", record_calibrate)
         mp.setattr(sys, "stderr", stderr)
         mp.setattr(sys, "argv", ["holon", *argv])

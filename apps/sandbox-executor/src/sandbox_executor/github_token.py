@@ -3,15 +3,44 @@ import os
 import shutil
 import subprocess
 from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 
 logger = logging.getLogger(__name__)
 
 CommandRunner = Callable[[list[str]], subprocess.CompletedProcess[str]]
 _GH_TIMEOUT = 10.0
+GH_ERRORS = (OSError, ValueError, subprocess.SubprocessError)
 
 
-def _run_gh(argv: list[str]) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(argv, capture_output=True, text=True, timeout=_GH_TIMEOUT, check=False)
+# why: a standard-library leaf, so the token lookup and the flow share one gh runner without an import cycle
+@dataclass(frozen=True)
+class GhCli:
+    timeout: float
+
+    def __call__(
+        self, argv: list[str], repo_dir: str | None = None, proxy_env: Mapping[str, str] | None = None
+    ) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            argv,
+            cwd=repo_dir,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=self.timeout,
+            env={**os.environ, **(proxy_env or {}), "DOCKER_CLI_HINTS": "false"},
+        )
+
+    def stdout(
+        self, argv: list[str], repo_dir: str | None = None, proxy_env: Mapping[str, str] | None = None
+    ) -> str | None:
+        try:
+            result = self(argv, repo_dir, proxy_env)
+        except GH_ERRORS:
+            return None
+        return result.stdout if result.returncode == 0 else None
+
+
+_run_gh: CommandRunner = GhCli(_GH_TIMEOUT)
 
 
 def resolve_github_token(

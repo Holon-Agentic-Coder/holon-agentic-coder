@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterable
+from dataclasses import dataclass, field
 
 from sandbox_executor.intent_prototype_callers import caller_findings
 from sandbox_executor.intent_prototype_findings import (
@@ -12,6 +13,7 @@ from sandbox_executor.intent_prototype_findings import (
     added_line_findings,
 )
 from sandbox_executor.intent_prototype_imports import module_index
+from sandbox_executor.intent_prototype_moved import MOVED_NAMES, MovedReference, moved_name_references
 from sandbox_executor.intent_prototype_patch import PatchRefusal, build_prototype_tree
 from sandbox_executor.intent_scope_check import DraftIntent
 
@@ -19,7 +21,21 @@ _REASONS = {
     PRIVATE_NAMES: "the change uses its private names",
     TYPE_CHECKER_DODGES: "the change works around the type checker on its names",
     CALLERS: "it calls helpers whose behaviour the change alters",
+    MOVED_NAMES: "it references names the change moves out of their module and keeps there only as a re-export",
 }
+
+
+@dataclass(frozen=True)
+class PrototypeReach:
+    refusals: list[str]
+    warnings: list[str]
+
+
+@dataclass(frozen=True)
+class _MovedNameOutcome:
+    strict_refusals: list[str] = field(default_factory=list)
+    unwaived: list[Finding] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
 
 
 def _assumption_statements(intent: DraftIntent) -> list[str]:
@@ -77,7 +93,41 @@ def _patch_refusal_line(refusal: PatchRefusal) -> str:
     )
 
 
-def prototype_reach_refusals(worktree: str, base: str, patch_text: str, intent: DraftIntent) -> list[str]:
+def _removed_name_refusal_line(finding: Finding) -> str:
+    return (
+        f"Refused (prototype {MOVED_NAMES}): {finding.path} is out of scope, but it references names the change "
+        f"removes from their module with no re-export: {finding.name} from {finding.changed_path} "
+        f"(at {finding.location}). Scope {finding.path} in; an assumption cannot waive a reference to a name its "
+        "module no longer defines."
+    )
+
+
+def _waived_moved_name_warning(finding: Finding) -> str:
+    return (
+        f"Waived (prototype {MOVED_NAMES}): {finding.location} references {finding.name} through "
+        f"{finding.changed_path}, which the change moves and keeps there only as a re-export; an assumption names "
+        f"{finding.path}, so check that the reference still reaches the moved definition."
+    )
+
+
+def _moved_name_outcome(
+    references: list[MovedReference], scope_paths: set[str], statements: list[str]
+) -> _MovedNameOutcome:
+    outcome = _MovedNameOutcome()
+    for reference in references:
+        finding = reference.finding
+        if finding.module_path in scope_paths:
+            continue
+        if not reference.re_exported:
+            outcome.strict_refusals.append(_removed_name_refusal_line(finding))
+        elif _waived(finding, statements):
+            outcome.warnings.append(_waived_moved_name_warning(finding))
+        else:
+            outcome.unwaived.append(finding)
+    return outcome
+
+
+def prototype_reach(worktree: str, base: str, patch_text: str, intent: DraftIntent) -> PrototypeReach:
     tree = build_prototype_tree(worktree, base, patch_text)
     index = module_index(worktree, tree.base_sha, tree.files)
     findings = [*added_line_findings(tree, index), *caller_findings(worktree, tree, index)]
@@ -86,4 +136,10 @@ def prototype_reach_refusals(worktree: str, base: str, patch_text: str, intent: 
     unwaived = [
         finding for finding in findings if finding.module_path not in scope_paths and not _waived(finding, statements)
     ]
-    return [*(_patch_refusal_line(refusal) for refusal in tree.refusals), *_grouped_refusal_lines(unwaived)]
+    moved = _moved_name_outcome(moved_name_references(worktree, tree, index), scope_paths, statements)
+    refusals = [
+        *(_patch_refusal_line(refusal) for refusal in tree.refusals),
+        *_grouped_refusal_lines([*unwaived, *moved.unwaived]),
+        *moved.strict_refusals,
+    ]
+    return PrototypeReach(refusals, moved.warnings)

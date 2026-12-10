@@ -58,16 +58,8 @@ def _uncommitted_entries(worktree: str) -> list[_StatusEntry]:
     return entries
 
 
-def _is_renamed_by_touch_set_matcher(path: str) -> bool:
-    return "\\" in path or "=>" in path or path != path.strip() or path.startswith("`") or path.endswith("`")
-
-
 def _unnamed_engine_owned_paths(named_exactly: set[str], paths: list[str]) -> set[str]:
     return {path for path in paths if (is_metadata_path(path) or is_generated_path(path)) and path not in named_exactly}
-
-
-def _is_untracked_directory(entry: _StatusEntry) -> bool:
-    return entry.is_untracked and entry.path.endswith("/")
 
 
 def _listed_paths(entries: list[_StatusEntry]) -> list[str]:
@@ -79,7 +71,10 @@ def _has_unstageable_entry(entries: list[_StatusEntry]) -> bool:
     if any(entry.is_unmerged for entry in entries):
         return True
     # why: the touch-set matcher would judge a different name than the one staged
-    return any(_is_renamed_by_touch_set_matcher(path) for path in _listed_paths(entries))
+    return any(
+        "\\" in path or "=>" in path or path != path.strip() or path.startswith("`") or path.endswith("`")
+        for path in _listed_paths(entries)
+    )
 
 
 def _paths_outside_touch_set(context: FlowContext, listed: list[str]) -> set[str] | None:
@@ -98,7 +93,11 @@ def _in_scope_entries(context: FlowContext, entries: list[_StatusEntry]) -> list
     tracked = _listed_paths([entry for entry in entries if not entry.is_untracked])
     if outside is None or not outside.isdisjoint(tracked):
         return []
-    return [entry for entry in entries if entry.path not in outside and not _is_untracked_directory(entry)]
+    return [
+        entry
+        for entry in entries
+        if entry.path not in outside and not (entry.is_untracked and entry.path.endswith("/"))
+    ]
 
 
 def _unstage(worktree: str, staged: list[str]) -> None:

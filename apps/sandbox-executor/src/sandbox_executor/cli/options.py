@@ -44,10 +44,6 @@ def add_runner_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--model", default=None, help=_MODEL_HELP)
 
 
-def add_preflight_option(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("--skip-preflight", action="store_true", help=_SKIP_PREFLIGHT_HELP)
-
-
 def add_token_reduction_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--token-reduce",
@@ -59,3 +55,10 @@ def add_token_reduction_options(parser: argparse.ArgumentParser) -> None:
         action="store_true",
         help=_DEFAULT_MITM_WEB_HELP,
     )
+
+
+def add_role_options(parser: argparse.ArgumentParser) -> None:
+    add_runner_options(parser)
+    parser.add_argument("--skip-preflight", action="store_true", help=_SKIP_PREFLIGHT_HELP)
+    add_token_reduction_options(parser)
+    add_target_worktree_option(parser)

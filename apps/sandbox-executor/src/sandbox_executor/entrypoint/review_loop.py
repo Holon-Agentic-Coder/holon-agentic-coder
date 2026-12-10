@@ -698,10 +698,6 @@ def _print_review_summary(target: str, max_iterations: int, loop_res: dict[str, 
 
 
 def main() -> None:
-    _run_main()
-
-
-def _run_main() -> None:
     parser = build_parser()
     args = parser.parse_args()
     if args.iteration < 1:

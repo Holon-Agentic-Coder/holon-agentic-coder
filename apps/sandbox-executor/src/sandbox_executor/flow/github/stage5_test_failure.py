@@ -31,10 +31,6 @@ def check_log_text(output: str) -> str:
     )
 
 
-def _execution_id_of(branch: str) -> str:
-    return next((part for part in branch.split("/") if part.startswith("E-")), UNKNOWN_EXECUTION_ID)
-
-
 def _commit_and_push_ledger(context: FlowContext, branch: str) -> str | None:
     repo_dir = context.target_worktree
     head = run_git(["rev-parse", "--abbrev-ref", "HEAD"], cwd=repo_dir, check=False)
@@ -64,7 +60,7 @@ def record_stage5_test_failure(context: FlowContext, final_head: str, output: st
     if not ids:
         return None
     branch = context.execution_branch or context.intent_branch or ""
-    execution_id = _execution_id_of(branch)
+    execution_id = next((part for part in branch.split("/") if part.startswith("E-")), UNKNOWN_EXECUTION_ID)
     evidence = TestFailureEvidence(
         run_id=f"{execution_id}:{final_head}",
         stage=STAGE_5,

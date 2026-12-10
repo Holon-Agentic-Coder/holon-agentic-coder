@@ -64,8 +64,10 @@ def _noise_routing_class(classes: Sequence[ClassifiedRun]) -> str:
     return min(kinds) if kinds and kinds <= NOISE_CLASSES else DEFECT
 
 
-def _noise_budget_allows(context: FlowContext, head: str, classes: Sequence[ClassifiedRun]) -> bool:
-    return bool(classes) and all(route_failure(context, head, cls, [run]) == RERUN for run, cls in classes)
+def _noise_rerun_allowed(context: FlowContext, head: str, classes: Sequence[ClassifiedRun]) -> bool:
+    if not classes or any(cls not in NOISE_CLASSES for _run, cls in classes):
+        return False
+    return all(route_failure(context, head, cls, [run]) == RERUN for run, cls in classes)
 
 
 def _build_routing(
@@ -135,10 +137,6 @@ def _dispatch_all(inputs: CiInspectionInputs, runs: Sequence[FailedRun]) -> tupl
     return True, dispatched
 
 
-def _is_failed_or_cancelled(check: dict[str, Any]) -> bool:
-    return _is_failed(check) or str(check.get("bucket") or "").lower() == "cancel"
-
-
 def _matching_checks(ci_status: Mapping[str, Any], names: set[str]) -> list[dict[str, Any]]:
     checks = ci_status.get("checks") or []
     return [check for check in checks if isinstance(check, dict) and str(check.get("name") or "") in names]
@@ -148,7 +146,7 @@ def _rerun_registered(ci_status: Mapping[str, Any], names: set[str]) -> bool:
     if not names or ci_status.get("source") != "github_cli":
         return False
     matching = _matching_checks(ci_status, names)
-    if any(_is_failed_or_cancelled(check) for check in matching):
+    if any(_is_failed(check) or str(check.get("bucket") or "").lower() == "cancel" for check in matching):
         return False
     if any(_is_pending(check) for check in matching):
         return True
@@ -224,7 +222,7 @@ def _rerun_noise_beside_defects(
     context: FlowContext, inputs: CiInspectionInputs, head: str, noise: Sequence[ClassifiedRun]
 ) -> bool:
     runs, cls = [run for run, _cls in noise], _noise_routing_class(noise)
-    if not _noise_budget_allows(context, head, noise):
+    if not _noise_rerun_allowed(context, head, noise):
         return False
     ok, dispatched = _dispatch_all(inputs, runs)
     if not ok:
@@ -273,7 +271,7 @@ def _inspect_rerun(
     if blocked is not None:
         return blocked, None
     next_classes = _classes_by_run(red_runs, routing.lookup)
-    if all(cls in NOISE_CLASSES for _run, cls in next_classes) and _noise_budget_allows(context, head, next_classes):
+    if _noise_rerun_allowed(context, head, next_classes):
         return after, _build_routing(head, next_classes, routing.baseline, routing.lookup)
     # why: the ledger records the hand-off to the resolver, as Stage 5 does
     record_routing(context, head, _noise_routing_class(next_classes), RESOLVE, red_runs)
@@ -286,7 +284,7 @@ def _route(context: FlowContext, inputs: CiInspectionInputs, ci: CiInspection, r
     while True:
         head, cls, runs = routing.head, routing.cls, routing.runs
         decision = (
-            (RERUN if _noise_budget_allows(context, head, routing.classes) else RESOLVE)
+            (RERUN if _noise_rerun_allowed(context, head, routing.classes) else RESOLVE)
             if cls in NOISE_CLASSES
             else route_failure(context, head, cls, runs)
         )

@@ -11,7 +11,7 @@ from sandbox_executor.agent_defaults import Resolution
 from sandbox_executor.cli.commands._flow_worktree import _extract_flow_slug
 from sandbox_executor.exit_errors import CliRefusal
 from sandbox_executor.flow.checkpoint_discovery import _find_intent_checkpoint
-from sandbox_executor.git_flow import flow_worktree_layout
+from sandbox_executor.git_flow import derive_worktree_layout, worktree_toplevel
 from sandbox_executor.intent_refresh import IntentContractError, refresh_intent_text
 
 logger = logging.getLogger(__name__)
@@ -28,7 +28,7 @@ def _candidate_worktrees(args: argparse.Namespace, intent_data: dict[str, Any]) 
     target = getattr(args, "target_worktree", None) or "."
     if not os.path.isdir(target):
         return []
-    dedicated, _ = flow_worktree_layout(target, _extract_flow_slug(args, None, intent_data))
+    dedicated, _ = derive_worktree_layout(worktree_toplevel(target), _extract_flow_slug(args, None, intent_data))
     return [path for path in (target, dedicated) if os.path.isdir(path)]
 
 

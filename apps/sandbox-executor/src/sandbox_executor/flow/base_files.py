@@ -6,7 +6,6 @@ from sandbox_executor.git import is_metadata_path
 from sandbox_executor.touch_set import normalise_touch_path
 
 
-# why: must match flow.plan_refresh._target_branch so admission and the refresh agree on the base
 def base_branch_name(context: FlowContext) -> str:
     return str(context.intent_data.get("target_branch") or "main")
 

@@ -1,10 +1,11 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from sandbox_executor.flow import admission_state
 from sandbox_executor.flow.admission_state import AdmissionRecord
+from sandbox_executor.flow.base_files import base_branch_name
 from sandbox_executor.flow.checkpoint import save_admission
 from sandbox_executor.flow.context import FlowContext, FlowStage, StageResult
 from sandbox_executor.flow.dispatch import _stage_failure
@@ -23,10 +24,6 @@ class PlanRefresh:
     merge_commit: str | None = None
     conflicts: tuple[str, ...] = ()
     error: str | None = None
-
-
-def _target_branch(context: FlowContext) -> str:
-    return str(context.intent_data.get("target_branch") or "main")
 
 
 def refresh_due(context: FlowContext) -> bool:
@@ -51,7 +48,7 @@ def _plan_behind_target(repo_dir: str, target: str, plan_branch: str) -> tuple[b
 
 
 def refresh_plan_branch(context: FlowContext) -> PlanRefresh:
-    repo_dir, plan_branch, target = context.target_worktree, str(context.plan_branch), _target_branch(context)
+    repo_dir, plan_branch, target = context.target_worktree, str(context.plan_branch), base_branch_name(context)
     plan_id = plan_branch.removesuffix("/_").rsplit("/", 1)[-1]
     message = f"{REFRESH_MERGE_PREFIX}{plan_id} onto origin/{target}"
     merged = merge_branch_detailed(repo_dir, target, plan_branch, message)
@@ -82,7 +79,7 @@ def _refresh_row(context: FlowContext, refresh: PlanRefresh, waited_since: str |
         "plan_id": plan_branch.removesuffix("/_").rsplit("/", 1)[-1],
         "plan_branch": plan_branch,
         "intent_id": context.intent_branch or context.intent_data.get("branch"),
-        "target_branch": _target_branch(context),
+        "target_branch": base_branch_name(context),
         "refreshed_to": refresh.refreshed_to,
         "merge_commit": refresh.merge_commit,
         "waited_since": waited_since,
@@ -106,7 +103,9 @@ def record_plan_refresh(context: FlowContext, refresh: PlanRefresh) -> str | Non
             return f"the plan_refresh row could not be recorded: {error}"
     if record is None:
         return None
-    return save_admission(context, record.with_refresh(refresh.refreshed_to, plan_branch).to_dict())
+    return save_admission(
+        context, replace(record, refreshed_to=refresh.refreshed_to, refreshed_branch=plan_branch).to_dict()
+    )
 
 
 def refresh_payload(context: FlowContext) -> dict[str, Any]:
@@ -116,7 +115,7 @@ def refresh_payload(context: FlowContext) -> dict[str, Any]:
 
 
 def _refresh_failure(context: FlowContext, start_time: str, refresh: PlanRefresh) -> StageResult:
-    plan_branch, target = context.plan_branch, _target_branch(context)
+    plan_branch, target = context.plan_branch, base_branch_name(context)
     if refresh.conflicts:
         message = (
             f"Stage 3 stopped before dispatch: merging origin/{target} into '{plan_branch}' "
@@ -140,7 +139,7 @@ def _dry_run_would_refresh(record: AdmissionRecord | None, due: bool, behind: bo
 
 def plan_refresh_stage_failure(context: FlowContext, start_time: str) -> StageResult | None:
     record = AdmissionRecord.from_dict(context.admission)
-    target, due = _target_branch(context), refresh_due(context)
+    target, due = base_branch_name(context), refresh_due(context)
     behind, probe_error = _plan_behind_target(context.target_worktree, target, str(context.plan_branch or ""))
     if context.dry_run:
         if _dry_run_would_refresh(record, due, behind):

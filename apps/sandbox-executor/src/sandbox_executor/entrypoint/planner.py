@@ -20,9 +20,6 @@ from sandbox_executor.entrypoint.planner_helpers import (
     split_replan_feedback,
 )
 from sandbox_executor.entrypoint.planner_helpers import (
-    _api_error_of as _api_error_of,
-)
-from sandbox_executor.entrypoint.planner_helpers import (
     _fail_plan_attempt as _fail_plan_attempt,
 )
 from sandbox_executor.entrypoint.planner_helpers import (
@@ -73,7 +70,7 @@ from sandbox_executor.entrypoint.planner_run import (
     _record_plan_budget_failure as _record_plan_budget_failure,
 )
 from sandbox_executor.git import GitRepository
-from sandbox_executor.ledger import _sanitize_model_name
+from sandbox_executor.ledger import _sanitize_string
 from sandbox_executor.plan_attempt import clear_failure_detail
 from sandbox_executor.plan_ev_sync import check_plan_ev
 from sandbox_executor.plan_paths import plan_file_rel
@@ -104,7 +101,7 @@ def main() -> None:
     clear_failure_detail(repo_dir)
 
     plan_seq = int(time.time())
-    safe_model = _sanitize_model_name(model_name)
+    safe_model = _sanitize_string(model_name, fallback="unknown-model")
     repo = GitRepository(repo_dir, runner=run_cmd)
     try:
         plan_id = mint_plan_id(repo, repo_dir, intent_branch_prefix, plan_seq, (agent_name, model_name))

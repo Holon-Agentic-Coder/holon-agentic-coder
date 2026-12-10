@@ -65,10 +65,6 @@ def merge_rows(ledger_name: str, canonical_rows: list[Row], fragment_row_lists: 
     return merge_by_instant(canonical_rows, fresh) if fresh else list(canonical_rows)
 
 
-def merged_jsonl_text(rows: list[Row]) -> str:
-    return "".join(json.dumps(row) + "\n" for row in rows)
-
-
 def _read_text(path: str) -> str | None:
     try:
         with open(path, encoding="utf-8") as f:
@@ -118,7 +114,9 @@ def read_merged_text(canonical_path: str) -> str | None:
 
 def _merged_text(ledger_name: str, canonical_text: str | None, fragment_texts: list[str]) -> str:
     fragments = [parse_jsonl_rows(text) for text in fragment_texts]
-    return merged_jsonl_text(merge_rows(ledger_name, parse_jsonl_rows(canonical_text or ""), fragments))
+    return "".join(
+        json.dumps(row) + "\n" for row in merge_rows(ledger_name, parse_jsonl_rows(canonical_text or ""), fragments)
+    )
 
 
 def _git_text(git: GitRunner, repo_dir: str, args: list[str]) -> str | None:

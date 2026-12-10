@@ -20,7 +20,7 @@ from sandbox_executor.calibration import (
 )
 from sandbox_executor.calibration_format import CI_MATCHING_PRETTIER, PRETTIER_PASSES
 from sandbox_executor.cli import main as cli_main
-from sandbox_executor.ledger import merged_jsonl_text, read_merged_rows_at_ref, read_merged_text
+from sandbox_executor.ledger import read_merged_rows_at_ref, read_merged_text
 from sandbox_executor.plan_artifact_format import FenceFormatOutcome, FenceFormatStatus
 
 from tests.calibrate_scenarios import (
@@ -175,7 +175,7 @@ def _merged_ledger_text(repo: Path) -> str:
 
 
 def _ref_ledger_text(repo: Path, ref: str) -> str:
-    return merged_jsonl_text(read_merged_rows_at_ref(str(repo), ref, "executions.jsonl"))
+    return "".join(json.dumps(row) + "\n" for row in read_merged_rows_at_ref(str(repo), ref, "executions.jsonl"))
 
 
 def _cal_rows(ledger_text: str) -> list[dict]:

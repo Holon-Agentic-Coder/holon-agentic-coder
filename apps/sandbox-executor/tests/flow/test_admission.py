@@ -4,6 +4,7 @@ import functools
 import json
 import subprocess
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -551,7 +552,9 @@ def test_an_admitted_resume_keeps_the_wait_and_the_refresh():
     waited = admission_state.admitted_record(None, _blocked())
     resumed = admission_state.admitted_record(None, admission_state.AdmissionRecord.from_dict(waited.to_dict()))
     assert resumed.waited_since == BLOCKED_AT and resumed.refresh_due(PLAN)
-    refreshed = admission_state.AdmissionRecord.from_dict(resumed.with_refresh("abc123", PLAN).to_dict())
+    refreshed = admission_state.AdmissionRecord.from_dict(
+        replace(resumed, refreshed_to="abc123", refreshed_branch=PLAN).to_dict()
+    )
     assert refreshed is not None and refreshed.refreshed_to == "abc123" and not refreshed.refresh_due(PLAN)
     again = admission_state.admitted_record([], refreshed)
     assert again.to_dict() == {
@@ -565,7 +568,7 @@ def test_an_admitted_resume_keeps_the_wait_and_the_refresh():
 
 
 def test_a_re_planned_branch_owes_its_own_refresh():
-    refreshed = admission_state.admitted_record(None, _blocked()).with_refresh("abc123", PLAN)
+    refreshed = replace(admission_state.admitted_record(None, _blocked()), refreshed_to="abc123", refreshed_branch=PLAN)
     replanned = "I-1-x/P-3-claude-agent-claude-opus-5-5/_"
     assert refreshed.refresh_due(replanned) and refreshed.refreshed_on(replanned) is None
     checkpoint_without_branch = admission_state.AdmissionRecord.from_dict(

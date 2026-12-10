@@ -15,19 +15,28 @@ from sandbox_executor.preflight_cooldown import (
     MAX_COOLDOWN_SECONDS,
     MIN_COOLDOWN_SECONDS,
     active_cooldown_result,
-    clear_cooldown,
-    clear_model_cooldown,
     marker_path,
     model_marker_path,
     parse_cooldown_ttl,
-    read_active_cooldown,
-    read_active_model_cooldown,
+    read_active_marker,
     record_cooldown,
     record_model_cooldown,
     sync_cooldown_for_result,
 )
 from sandbox_executor.preflight_quota_scope import QuotaScope, classify_quota_scope, is_account_wide_quota
 from sandbox_executor.preflight_result import PreflightResult
+
+
+def _ok_probe(agent: str, model: str) -> PreflightResult:
+    return PreflightResult(
+        status=PreflightStatus.OK,
+        agent=agent,
+        model=model,
+        image="holon/agent-claude",
+        exit_code=0,
+        output_excerpt="OK",
+        hint="",
+    )
 
 
 class _CallRecorder:
@@ -106,11 +115,11 @@ def test_read_active_cooldown_expires_and_cleans_up_marker(isolated_cooldown_hom
     path = marker_path("codex-agent")
     assert os.path.exists(path)
 
-    active = read_active_cooldown("codex-agent", now=now + 59.0)
+    active = read_active_marker(marker_path("codex-agent"), now=now + 59.0)
     assert active is not None
     assert active.provider == "codex"
 
-    assert read_active_cooldown("codex-agent", now=now + 60.0) is None
+    assert read_active_marker(marker_path("codex-agent"), now=now + 60.0) is None
     assert not os.path.exists(path)
 
 
@@ -139,7 +148,7 @@ def test_read_active_cooldown_fails_open_on_corrupt_marker(isolated_cooldown_hom
     with open(path, "w", encoding="utf-8") as fh:
         fh.write(raw_content)
 
-    assert read_active_cooldown("claude-agent", now=1_700_000_000.0) is None
+    assert read_active_marker(marker_path("claude-agent"), now=1_700_000_000.0) is None
     assert not os.path.exists(path)
 
 
@@ -182,9 +191,9 @@ def test_cooldown_is_isolated_per_provider(isolated_cooldown_home):
     codex_result = run_preflight_probe("codex-agent", "gpt-5.4", timeout=5, runner_fn=ok_runner)
     assert codex_result.ok
     assert ok_runner.call_count == 1
-    assert read_active_cooldown("claude-agent") is not None
-    clear_cooldown("claude-agent")
-    assert read_active_cooldown("claude-agent") is None
+    assert read_active_marker(marker_path("claude-agent")) is not None
+    sync_cooldown_for_result(_ok_probe("claude-agent", "claude-opus-5-5"))
+    assert read_active_marker(marker_path("claude-agent")) is None
 
 
 @pytest.mark.parametrize("bypass", ["flag", "env"])
@@ -213,7 +222,7 @@ def test_preflight_gate_exempts_host_local_pi_from_active_cooldown(isolated_cool
     assert pi_result.ok
     assert pi_result.skipped
     assert run_stub.call_count == 0
-    assert read_active_cooldown("pi-agent") is not None
+    assert read_active_marker(marker_path("pi-agent")) is not None
 
     assert claude_result is not None
     assert claude_result.status is PreflightStatus.QUOTA_EXHAUSTED
@@ -285,12 +294,12 @@ def test_model_marker_path_shares_one_file_for_alias_and_canonical_name(isolated
 def test_model_cooldown_blocks_only_its_own_model(isolated_cooldown_home):
     marker = record_model_cooldown("claude-agent", "opus", "quota (resets later)", ttl_seconds=300.0)
     assert marker is not None and marker.model == "claude-opus-5-5"
-    assert read_active_model_cooldown("claude-agent", "claude-opus-5-5") is not None
-    assert read_active_model_cooldown("claude-agent", "claude-sonnet-4-6") is None
-    assert read_active_cooldown("claude-agent") is None
+    assert read_active_marker(model_marker_path("claude-agent", "claude-opus-5-5")) is not None
+    assert read_active_marker(model_marker_path("claude-agent", "claude-sonnet-4-6")) is None
+    assert read_active_marker(marker_path("claude-agent")) is None
     assert not os.path.exists(marker_path("claude-agent"))
-    clear_model_cooldown("claude-agent", "claude-opus-5-5")
-    assert read_active_model_cooldown("claude-agent", "opus") is None
+    sync_cooldown_for_result(_ok_probe("claude-agent", "claude-opus-5-5"))
+    assert read_active_marker(model_marker_path("claude-agent", "opus")) is None
 
 
 def test_provider_cooldown_still_blocks_every_model(isolated_cooldown_home):
@@ -304,11 +313,11 @@ def test_model_cooldown_expires_and_corrupt_markers_are_unlinked(isolated_cooldo
     now = 1_700_000_000.0
     record_model_cooldown("claude-agent", "claude-opus-5-5", "quota", now=now, ttl_seconds=120.0)
     path = model_marker_path("claude-agent", "claude-opus-5-5")
-    assert read_active_model_cooldown("claude-agent", "claude-opus-5-5", now=now + 60.0) is not None
-    assert read_active_model_cooldown("claude-agent", "claude-opus-5-5", now=now + 121.0) is None
+    assert read_active_marker(model_marker_path("claude-agent", "claude-opus-5-5"), now=now + 60.0) is not None
+    assert read_active_marker(model_marker_path("claude-agent", "claude-opus-5-5"), now=now + 121.0) is None
     assert not os.path.exists(path)
     Path(path).write_text("{not json", encoding="utf-8")
-    assert read_active_model_cooldown("claude-agent", "claude-opus-5-5") is None
+    assert read_active_marker(model_marker_path("claude-agent", "claude-opus-5-5")) is None
     assert not os.path.exists(path)
 
 
@@ -390,8 +399,8 @@ def test_is_account_wide_quota_separates_explicit_account_limits_from_model_and_
 def test_model_spend_limit_blocks_only_that_model(isolated_cooldown_home):
     sync_cooldown_for_result(_quota_exhausted("claude-fable-5-2", FABLE_MONTHLY_SPEND_LIMIT))
 
-    assert read_active_model_cooldown("claude-agent", "claude-fable-5-2") is not None
-    assert read_active_cooldown("claude-agent") is None
+    assert read_active_marker(model_marker_path("claude-agent", "claude-fable-5-2")) is not None
+    assert read_active_marker(marker_path("claude-agent")) is None
     assert active_cooldown_result("claude-agent", "claude-fable-5-2") is not None
     assert active_cooldown_result("claude-agent", "claude-opus-5-5") is None
 

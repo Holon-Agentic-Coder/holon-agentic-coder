@@ -21,8 +21,4 @@ def is_agy_model_rejection(text: str) -> bool:
 
 
 UNKNOWN_MODEL_CAUSE = "unknown model"
-_UNKNOWN_MODEL_SUMMARY_RE = re.compile(rf"code -?\d+ \({UNKNOWN_MODEL_CAUSE}\)")
-
-
-def is_unknown_model_summary(text: object) -> bool:
-    return isinstance(text, str) and _UNKNOWN_MODEL_SUMMARY_RE.search(text) is not None
+UNKNOWN_MODEL_SUMMARY_RE = re.compile(rf"code -?\d+ \({UNKNOWN_MODEL_CAUSE}\)")

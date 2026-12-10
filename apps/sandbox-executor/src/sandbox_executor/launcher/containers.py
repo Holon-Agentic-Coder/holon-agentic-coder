@@ -6,7 +6,7 @@ import shutil
 import sys
 import tempfile
 from dataclasses import dataclass, field
-from typing import TypedDict, Unpack
+from typing import TypedDict, Unpack, cast
 
 import sandbox_executor.launcher.container_env as container_env
 import sandbox_executor.launcher.env_files as env_files
@@ -258,21 +258,22 @@ class ContainerLaunch:
                 file=sys.stderr,
             )
         if local_llm.local_llm_requested() and norm_agent_id == "pi":
-            local_config = self._prepare_local_agent_dir()
-            self.docker_cmd.extend(local_llm.container_mount_args(self.local_agent_dir))
-            for key, value in local_llm.container_env(self.local_agent_dir).items():
+            agent_dir, local_config = self._prepare_local_agent_dir()
+            self.docker_cmd.extend(local_llm.container_mount_args(agent_dir))
+            for key, value in local_llm.container_env(agent_dir).items():
                 self._add_env(key, value)
             proxy_owned = self.token_reduce or self.mitm_web or bool(sidecar._sidecar_state.container_name)
             container_env.exempt_local_hosts(local_config, tr_envs, proxy_owned)
 
-    def _prepare_local_agent_dir(self) -> dict:
+    def _prepare_local_agent_dir(self) -> tuple[str, dict]:
         try:
             base_tmp = os.path.expanduser("~/.holon/tmp")
             os.makedirs(base_tmp, mode=0o755, exist_ok=True)
-            self.local_agent_dir = tempfile.mkdtemp(prefix="holon-pi-agent-", dir=base_tmp)
+            agent_dir = tempfile.mkdtemp(prefix="holon-pi-agent-", dir=base_tmp)
+            self.local_agent_dir = agent_dir
             local_config = local_llm.prepare_agent_dir(
-                self.local_agent_dir,
-                host_config=local_llm.host_models_json(),
+                agent_dir,
+                host_config=cast("dict | None", local_llm.host_models_json()),
                 allow_list=local_llm.host_local_allow_list(),
             )
             if "HOLON_AGENT_PROVIDER" not in self.forwarded_env:
@@ -280,7 +281,7 @@ class ContainerLaunch:
         except local_llm.LocalLLMConfigError as exc:
             messages.print_encodable(f"Error: {messages.redact_cli_error(exc)}", file=sys.stderr)
             raise _LaunchAborted(1) from exc
-        return local_config
+        return agent_dir, local_config
 
     def _payload_mounts(self) -> None:
         if self.role == "intent-creator":

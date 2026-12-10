@@ -11,7 +11,7 @@ on:
         required: false
         default: false
 
-# why: the push uses the bot token from the checkout, never GITHUB_TOKEN, so the default token stays read-only
+# why: the bot token, never GITHUB_TOKEN, pushes the branch and opens the pull request, so this token stays read-only
 permissions:
   contents: read
 
@@ -72,8 +72,28 @@ jobs:
         if: env.HOLON_LEDGER_BOT_TOKEN != ''
         run: uv sync --locked
 
-      - name: Promote pending ledger fragments
+      # why: one promotion pull request at a time, so two open promotions never conflict on the canonical ledgers
+      - name: Find an open ledger promotion pull request
+        id: open-promotion
         if: env.HOLON_LEDGER_BOT_TOKEN != ''
+        env:
+          GH_TOKEN: ${{ env.HOLON_LEDGER_BOT_TOKEN }}
+        run: |
+          set -euo pipefail
+          heads="$(gh pr list --repo "${GITHUB_REPOSITORY}" --base main --state open --limit 1000 --json headRefName --jq '.[].headRefName')"
+          while IFS= read -r head; do
+            case "${head}" in
+              holon-ledger-promote/*)
+                echo "::notice::Ledger promotion pull request ${head} is still open; nothing is promoted until it merges or closes."
+                echo "open=true" >> "${GITHUB_OUTPUT}"
+                exit 0
+                ;;
+            esac
+          done <<< "${heads}"
+          echo "open=false" >> "${GITHUB_OUTPUT}"
+
+      - name: Promote pending ledger fragments
+        if: env.HOLON_LEDGER_BOT_TOKEN != '' && steps.open-promotion.outputs.open == 'false'
         env:
           # why: the input reaches the shell through env only, never interpolated into the script
           FORCE: ${{ inputs.force || false }}
@@ -87,7 +107,7 @@ jobs:
 
       - name: Fail on changes outside holon-knowledge/ledger/
         id: guard
-        if: env.HOLON_LEDGER_BOT_TOKEN != ''
+        if: env.HOLON_LEDGER_BOT_TOKEN != '' && steps.open-promotion.outputs.open == 'false'
         run: |
           set -euo pipefail
           # why: a rename appears as "old -> new" and both paths must be checked against the ledger prefix
@@ -106,32 +126,21 @@ jobs:
           fi
           echo "changed=true" >> "${GITHUB_OUTPUT}"
 
-      - name: Commit and push the promotion
+      - name: Commit the promotion and open a pull request
         if: env.HOLON_LEDGER_BOT_TOKEN != '' && steps.guard.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ env.HOLON_LEDGER_BOT_TOKEN }}
         run: |
           set -euo pipefail
+          branch="holon-ledger-promote/run-${GITHUB_RUN_ID}"
+          git switch -c "${branch}"
           git config user.name "holon-ledger-bot"
           git config user.email "holon-ledger-bot@users.noreply.github.com"
           git add -A -- holon-knowledge/ledger
           git commit -m "chore(ledger): promote pending fragments [ledger-promote]"
-          for attempt in 1 2 3; do
-            if git push origin HEAD:main; then
-              exit 0
-            fi
-            if [ "${attempt}" -eq 3 ]; then
-              break
-            fi
-            echo "::warning::Push attempt ${attempt} of 3 was rejected; fetching and rebasing onto origin/main."
-            git fetch origin main
-            if ! git rebase origin/main; then
-              git rebase --abort
-              echo "::error::Rebasing the promotion commit onto origin/main conflicted; nothing is resolved by hand."
-              exit 1
-            fi
-            sleep 5
-          done
-          echo "::error::Ledger promotion push failed after 3 attempts."
-          exit 1
+          git push origin "HEAD:refs/heads/${branch}"
+          body="Promotes the pending ledger rows under holon-knowledge/ledger/pending/ onto the canonical ledgers. Held fragments stay pending. This workflow never merges; a maintainer reviews and merges this pull request."
+          gh pr create --repo "${GITHUB_REPOSITORY}" --base main --head "${branch}" --title "chore(ledger): promote pending fragments" --body "${body}"
 
       - name: CI Timing Gate (Check <= 10 min)
         if: always() && env.HOLON_LEDGER_BOT_TOKEN != ''

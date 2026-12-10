@@ -16,7 +16,7 @@ SOURCE_ROOT = REPO_ROOT / "apps" / "sandbox-executor" / "src"
 TYPECHECK_STEP = "Type check with mypy"
 INSTALL_STEP = "Install dependencies"
 RUFF_STEP = "Lint with Ruff"
-BASELINE_CAP = 32
+BASELINE_CAP = 16
 ACL_PROBE_MODULE = "sandbox_executor.git_flow"
 
 

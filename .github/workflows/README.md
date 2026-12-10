@@ -42,12 +42,14 @@ This directory contains the CI/CD workflows for the `holon-agentic-coder` projec
   Buildx caching.
 - `ci-durations.yml`: Runs daily at 04:23 UTC and on manual dispatch, with read-only permissions (`actions: read`,
   `contents: read`). It builds the CI duration report described below and uploads it as the `ci-durations` artefact.
-- `promote-ledger.yml`: Runs daily at 03:41 UTC and on manual dispatch (with a boolean `force` input), under the
-  `promote-ledger` concurrency group. It runs `holon ledger promote` (see
-  [Promotion](../../docs/ledger_fragments.md#promotion)) and pushes the ledger-only result with the maintainer-provided
-  `HOLON_LEDGER_BOT_TOKEN` secret; without the secret it emits a `::warning::` naming the pending fragment count and
-  required maintainer secret action. See "Ledger Promotion" below. It has no `pull_request` trigger, so it is not one of
-  the six pull-request workflows and has no bookkeeping gate.
+- `promote-ledger.yml`: Promotes pending ledger fragments through a bot-opened pull request into `main`. It runs daily
+  at 03:41 UTC and on manual dispatch (with a boolean `force` input), under the `promote-ledger` concurrency group. It
+  runs `holon ledger promote` (see [Promotion](../../docs/ledger_fragments.md#promotion)), commits the ledger-only
+  result on a `holon-ledger-promote/run-<run id>` branch and opens a pull request into `main` with the
+  maintainer-provided `HOLON_LEDGER_BOT_TOKEN` secret; it never pushes to `main` and never merges. Without the secret it
+  emits a `::warning::` naming the pending fragment count and required maintainer secret action. See "Ledger Promotion"
+  below. It has no `pull_request` trigger, so it is not one of the six pull-request workflows and has no bookkeeping
+  gate.
 
 ### Pull requests into any branch
 
@@ -647,15 +649,21 @@ rate limit is hit) are merged into one warning that counts them and names the fi
 `promote-ledger.yml` runs `holon ledger promote` on `main`. The command appends the pending fragment rows under
 `holon-knowledge/ledger/pending/` to the canonical ledgers, additions only, once enough root intents have fragments (see
 [Promotion](../../docs/ledger_fragments.md#promotion)); a manual dispatch with `force` set promotes whatever the count.
-The job then commits and pushes the result to `main` as `holon-ledger-bot`:
+Held fragments (see [Promotion](../../docs/ledger_fragments.md#promotion)) stay pending. The job then commits the result
+as `holon-ledger-bot` on a new `holon-ledger-promote/run-<run id>` branch, pushes that branch and opens a pull request
+into `main`. It never pushes to `main`, never merges and never enables auto-merge: the promotion lands through the
+normal required checks and a human merge.
 
 - **Explicit backlog warning without the secret.** The job-level environment carries `HOLON_LEDGER_BOT_TOKEN` from the
   repository secret. When it is empty, `Checkout pending ledger directory` performs a read-only sparse checkout of
   `holon-knowledge/ledger/pending` using the default `GITHUB_TOKEN`, and `Warn on missing bot token and pending backlog`
   counts pending `.jsonl` fragment files, emits a `::warning::` naming the backlog count, `HOLON_LEDGER_BOT_TOKEN`, and
   the required maintainer secret action, and writes the same warning to the job summary while skipping every later step
-  without failing the run. The secret reaches only the job environment and the authenticated checkout `token` input,
-  never a `run:` script, and no step prints it.
+  without failing the run. The secret reaches only the job environment, the authenticated checkout `token` input and the
+  `GH_TOKEN` of the `gh` steps (taken from the job environment), never a `run:` script, and no step prints it.
+- **One promotion pull request at a time.** `Find an open ledger promotion pull request` lists the open pull requests
+  into `main`. When one has a head starting with `holon-ledger-promote/`, it logs a `::notice::` naming that head and
+  the run promotes nothing until it merges or closes, so two promotions never conflict on the canonical ledgers.
 - **Schedule and dispatch only.** `promote-ledger.yml` has no `push` trigger, preventing per-merge cancelled run storms
   on `main` and ensuring the bot's own `chore(ledger): promote pending fragments [ledger-promote]` commit never
   re-triggers the workflow. Runs remain serialised in the `promote-ledger` concurrency group with
@@ -664,23 +672,27 @@ The job then commits and pushes the result to `main` as `holon-ledger-bot`:
   changed, deleted and untracked path, with a rename counted under both names. It fails the run if any path lies outside
   `holon-knowledge/ledger/`, and logs "Nothing to promote" when nothing changed (below the threshold or no pending
   fragments). The commit stages `holon-knowledge/ledger` only.
-- **Push race.** The push to `main` is tried at most 3 times. After a rejected push the job fetches `origin/main` and
-  rebases the promotion commit onto it. A rebase conflict aborts the rebase and fails the run: nothing is resolved by
-  hand. Re-run the workflow once `main` settles.
+- **A new branch per run.** Each run pushes its own `holon-ledger-promote/run-<run id>` branch; nothing is rebased or
+  retried. A promotion pull request that went stale is closed by hand, and the next run opens a fresh one.
 - **Timing gate.** When the secret is set, the job starts and ends with the CI timing regression gate (600 s ceiling).
 
 `apps/sandbox-executor/tests/test_promote_ledger_workflow.py` pins these properties on a structural parse of the
-workflow. A live push cannot run in CI, so the first run after a maintainer sets the secret is the real check.
+workflow, and runs the `Commit the promotion and open a pull request` and finder steps in a temporary repository with a
+local bare remote and a stand-in `gh`. A live pull request cannot be opened in CI, so the first run after a maintainer
+sets the secret is the real check.
 
 ### Maintainer-provided secret
 
 - Create a fine-grained personal access token or a GitHub App installation token limited to this repository with
-  `Contents: Read and write`, and store it as the repository secret `HOLON_LEDGER_BOT_TOKEN` (Settings, "Secrets and
-  variables", "Actions"). The workflow's own `GITHUB_TOKEN` stays read-only (`contents: read`) and never pushes.
-- If branch protection on `main` requires pull requests or status checks, allow the token's identity to push to `main`,
-  or every push is rejected and the run fails after 3 attempts.
+  `Contents: Read and write` and `Pull requests: Read and write`, and store it as the repository secret
+  `HOLON_LEDGER_BOT_TOKEN` (Settings, "Secrets and variables", "Actions"). The workflow's own `GITHUB_TOKEN` stays
+  read-only (`contents: read`) and never pushes. Use such a token, not `GITHUB_TOKEN`, so the promotion pull request
+  triggers the required pull-request workflows.
+- The token needs no ruleset bypass: it pushes only `holon-ledger-promote/` branches, and the promotion reaches `main`
+  through the required status checks and a human merge.
 - Start the first enabled run by hand ("Run workflow" on "Promote Ledger", or `gh workflow run promote-ledger.yml`) and
-  watch it. Deleting the secret disables promotion again.
+  watch it. If the promotion pull request gets no checks, re-run them or switch the secret to a token whose pull
+  requests trigger workflows. Deleting the secret disables promotion again.
 
 ## Branch Protection Status Checks
 

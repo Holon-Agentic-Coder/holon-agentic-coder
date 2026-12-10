@@ -279,7 +279,7 @@ def _apply_resolver_outcome(
     current_sha: str,
 ) -> _ResolverTransition:
     rejected_now, applied_now = _partition_dispositions(state, resolver_outcome)
-    head_changed, to_record = bool(resolver_outcome.pushed), ()
+    head_changed, to_record = bool(resolver_outcome.pushed), tuple[carried_findings.FindingDisposition, ...]()
     if applied_now or (head_changed and state.pending_dispositions):
         if head_changed or state.iteration >= state.last_label:
             commit_sha = resolver_outcome.head_sha if head_changed else None

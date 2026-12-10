@@ -80,25 +80,59 @@ def _ordered_lines(kept: list[tuple[datetime | None, str]]) -> tuple[str, ...]:
     return tuple(line for _instant, _index, line in timed) + tuple(untimed)
 
 
+def _byte_rows(data: bytes) -> set[bytes]:
+    return {row for row in data.split(b"\n") if row.strip()}
+
+
+def _fresh_rows(ledger_name: str, parsed: list[tuple[str, _Row]], seen: set[str]) -> list[tuple[str, _Row]]:
+    claimed: set[str] = set()
+    fresh: list[tuple[str, _Row]] = []
+    for line, row in parsed:
+        identity = row_identity(ledger_name, row)
+        if identity not in seen and identity not in claimed:
+            claimed.add(identity)
+            fresh.append((line, row))
+    return fresh
+
+
+def _every_row_present(data: bytes, present: set[bytes]) -> bool:
+    return _byte_rows(data) <= present
+
+
+def _promotable_rows(
+    ledger_name: str, data: bytes, seen: set[str], present: set[bytes]
+) -> list[tuple[str, _Row]] | None:
+    parsed = _parse_fragment(data)
+    if parsed is None:
+        return None
+    fresh = _fresh_rows(ledger_name, parsed, seen)
+    fresh_bytes = {line.encode("utf-8") for line, _row in fresh}
+    # why: an identity-only dedupe drops rows with other bytes; deleting their fragment would lose them for good
+    if not _every_row_present(data, present | fresh_bytes):
+        return None
+    return fresh
+
+
 def plan_ledger(canonical_path: str) -> LedgerPromotion:
     ledger_name = ledger_name_of(canonical_path) or ""
-    canonical_text = _read_ledger_bytes(canonical_path).decode("utf-8", errors="replace")
-    seen = {row_identity(ledger_name, row) for row in parse_jsonl_rows(canonical_text)}
+    canonical_data = _read_ledger_bytes(canonical_path)
+    seen = {
+        row_identity(ledger_name, row) for row in parse_jsonl_rows(canonical_data.decode("utf-8", errors="replace"))
+    }
+    present = _byte_rows(canonical_data)
     kept: list[tuple[datetime | None, str]] = []
     promoted: list[FragmentSnapshot] = []
     held: list[str] = []
     for path in iter_fragment_files(canonical_path):
         data = _read_ledger_bytes(path)
-        parsed = _parse_fragment(data)
-        if parsed is None:
+        fresh = _promotable_rows(ledger_name, data, seen, present)
+        if fresh is None:
             held.append(path)
             continue
         promoted.append(FragmentSnapshot(path, data))
-        for line, row in parsed:
-            identity = row_identity(ledger_name, row)
-            if identity not in seen:
-                seen.add(identity)
-                kept.append((parse_created_at(row.get("created_at")), line))
+        seen.update(row_identity(ledger_name, row) for _line, row in fresh)
+        present.update(line.encode("utf-8") for line, _row in fresh)
+        kept.extend((parse_created_at(row.get("created_at")), line) for line, row in fresh)
     return LedgerPromotion(ledger_name, canonical_path, _ordered_lines(kept), tuple(promoted), tuple(held))
 
 

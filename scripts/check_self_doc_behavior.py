@@ -19,6 +19,7 @@ SELF_DOC_TAG_PATTERN = re.compile(rf"(?:\[{SELF_DOC_TOKEN}\]|^\w+\({SELF_DOC_TOK
 SELF_DOC_TITLE_PATTERN = re.compile(rf"\b{SELF_DOC_TOKEN}\b", re.IGNORECASE)
 NON_SELF_DOC_CONVENTIONAL_PREFIX = re.compile(r"^(?:feat|fix|ci|test|build|perf)(?:\([^)]+\))?!?:", re.IGNORECASE)
 SELF_DOC_TEST_PATTERN = re.compile(r"^test_.*self_(?:doc|explaining).*\.py$")
+DOCSTRING_OWNERS = (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)
 
 
 @dataclass(frozen=True)
@@ -51,38 +52,15 @@ def is_docstring_statement(statement: ast.stmt) -> bool:
     )
 
 
-class DocstringStripper(ast.NodeTransformer):
-    def _strip_leading_docstring(
-        self,
-        node: ast.Module | ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef,
-        *,
-        substitute_pass: bool,
-    ) -> ast.AST:
-        self.generic_visit(node)
-        if node.body and is_docstring_statement(node.body[0]):
-            node.body = node.body[1:]
-            # why: removing the sole docstring from a class or function leaves an invalid empty body
-            if substitute_pass and not node.body:
-                node.body = [ast.Pass()]
-        return node
-
-    def visit_Module(self, node: ast.Module) -> ast.AST:
-        return self._strip_leading_docstring(node, substitute_pass=False)
-
-    def visit_ClassDef(self, node: ast.ClassDef) -> ast.AST:
-        return self._strip_leading_docstring(node, substitute_pass=True)
-
-    def visit_FunctionDef(self, node: ast.FunctionDef) -> ast.AST:
-        return self._strip_leading_docstring(node, substitute_pass=True)
-
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> ast.AST:
-        return self._strip_leading_docstring(node, substitute_pass=True)
-
-
 def normalise_python_source(source: str) -> str:
     tree = ast.parse(source)
-    normalised = DocstringStripper().visit(tree)
-    return ast.dump(normalised, include_attributes=False)
+    for node in ast.walk(tree):
+        if isinstance(node, DOCSTRING_OWNERS) and node.body and is_docstring_statement(node.body[0]):
+            node.body = node.body[1:]
+            # why: removing the sole docstring from a class or function leaves an invalid empty body
+            if not node.body and not isinstance(node, ast.Module):
+                node.body = [ast.Pass()]
+    return ast.dump(tree, include_attributes=False)
 
 
 def compare_python_sources(path: str, before: str, after: str) -> FileComparison:
@@ -134,21 +112,13 @@ def matches_self_doc_title(title: str) -> bool:
     return bool(SELF_DOC_TITLE_PATTERN.search(stripped))
 
 
-def is_self_doc_test_path(path: str) -> bool:
-    return bool(SELF_DOC_TEST_PATTERN.match(Path(path).name))
-
-
-def is_modified_python_entry(entry: ChangedFileEntry) -> bool:
-    return entry.status[:1] in {"M", "R"} and entry.new_path.endswith(".py")
-
-
 def is_comment_or_docstring_only_diff(entries: Sequence[ChangedFileEntry]) -> bool:
     if not entries:
         return False
     for entry in entries:
-        if is_self_doc_test_path(entry.new_path):
+        if SELF_DOC_TEST_PATTERN.match(Path(entry.new_path).name):
             continue
-        if not is_modified_python_entry(entry):
+        if entry.status[:1] not in {"M", "R"} or not entry.new_path.endswith(".py"):
             return False
         if entry.before_text is None or entry.after_text is None:
             return False
@@ -171,12 +141,8 @@ def should_run_self_doc_gate(
     return TriggerDecision(should_run=False, reason="not-self-doc")
 
 
-def run_git(root: Path, *args: str) -> subprocess.CompletedProcess[bytes]:
-    return subprocess.run(["git", *args], cwd=root, capture_output=True, check=False)
-
-
 def read_blob_text(root: Path, revision: str, path: str) -> str:
-    result = run_git(root, "show", f"{revision}:{path}")
+    result = subprocess.run(["git", "show", f"{revision}:{path}"], cwd=root, capture_output=True, check=False)
     if result.returncode != 0:
         message = result.stderr.decode("utf-8", errors="replace").strip()
         raise RuntimeError(f"git show {revision}:{path} failed: {message}")
@@ -202,7 +168,7 @@ def parse_name_status_z(payload: bytes) -> list[tuple[str, str, str]]:
 
 
 def resolve_merge_base(root: Path, base: str, head: str) -> str:
-    result = run_git(root, "merge-base", base, head)
+    result = subprocess.run(["git", "merge-base", base, head], cwd=root, capture_output=True, check=False)
     if result.returncode != 0:
         message = result.stderr.decode("utf-8", errors="replace").strip()
         raise RuntimeError(f"git merge-base {base} {head} failed: {message}")
@@ -214,8 +180,11 @@ def resolve_merge_base(root: Path, base: str, head: str) -> str:
 
 def diff_entries(root: Path, base: str, head: str) -> list[ChangedFileEntry]:
     diff_base = resolve_merge_base(root, base, head)
-    result = run_git(
-        root, "-c", "core.quotePath=false", "diff", "--name-status", "-z", "--find-renames", diff_base, head
+    result = subprocess.run(
+        ["git", "-c", "core.quotePath=false", "diff", "--name-status", "-z", "--find-renames", diff_base, head],
+        cwd=root,
+        capture_output=True,
+        check=False,
     )
     if result.returncode != 0:
         message = result.stderr.decode("utf-8", errors="replace").strip()
@@ -234,7 +203,8 @@ def diff_entries(root: Path, base: str, head: str) -> list[ChangedFileEntry]:
 def check_changed_python_files(entries: Sequence[ChangedFileEntry]) -> list[FileComparison]:
     comparisons: list[FileComparison] = []
     for entry in entries:
-        if not is_modified_python_entry(entry) or is_self_doc_test_path(entry.new_path):
+        modified_python = entry.status[:1] in {"M", "R"} and entry.new_path.endswith(".py")
+        if not modified_python or SELF_DOC_TEST_PATTERN.match(Path(entry.new_path).name):
             continue
         if entry.before_text is None or entry.after_text is None:
             comparisons.append(FileComparison(entry.new_path, False, "missing before or after source"))

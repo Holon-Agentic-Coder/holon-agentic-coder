@@ -10,7 +10,6 @@ from sandbox_executor.ledger.lock import (
     suppress_ledger_failures,
 )
 from sandbox_executor.ledger.merged import (
-    merged_jsonl_text,
     read_merged_rows,
     read_merged_rows_at_ref,
     read_merged_text,
@@ -21,7 +20,6 @@ from sandbox_executor.ledger.promote import (
     PromotionRaceError,
     PromotionResult,
     apply_promotion,
-    plan_promotion,
     promote,
 )
 from sandbox_executor.ledger.query import (
@@ -49,7 +47,6 @@ from sandbox_executor.ledger.reconcile import (
     _write_resolved_ledger,
     extract_valid_ledger_rows,
     reconcile_jsonl_ledger_conflict,
-    reconcile_ledger_content,
     reconcile_ledger_file,
     reconcile_ledgers,
     resolve_append_only_conflict,
@@ -139,17 +136,14 @@ __all__ = [
     "format_commit_trailers",
     "format_query_results_table",
     "generate_action_id",
-    "merged_jsonl_text",
     "parse_commit_trailers",
     "parse_created_at",
-    "plan_promotion",
     "promote",
     "query_ledger",
     "read_merged_rows",
     "read_merged_rows_at_ref",
     "read_merged_text",
     "reconcile_jsonl_ledger_conflict",
-    "reconcile_ledger_content",
     "reconcile_ledger_file",
     "reconcile_ledgers",
     "resolve_append_only_conflict",

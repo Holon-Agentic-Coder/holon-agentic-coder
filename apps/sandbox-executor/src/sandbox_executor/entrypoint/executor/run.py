@@ -27,6 +27,7 @@ from sandbox_executor.entrypoint.executor.pre_push import PrePushPublisher, _rec
 from sandbox_executor.entrypoint.executor.prompt import ExecutionPromptInputs, build_execution_prompt
 from sandbox_executor.entrypoint.executor.repair import _configure_executor_identity
 from sandbox_executor.entrypoint.executor.sub_intents import SubIntentRecorder
+from sandbox_executor.entrypoint.git_locks import clear_abandoned_locks
 from sandbox_executor.entrypoint.partial_resume import merge_plan_tip, start_execution_branch
 from sandbox_executor.entrypoint.taken_ids import taken_child_ids
 from sandbox_executor.git import GitRepository
@@ -42,6 +43,7 @@ from sandbox_executor.turns import TokenUsage, ToolCallStats
 class ExecutionRun:
     def __init__(self, args: ExecutionArgs) -> None:
         self.args = args
+        self.started_at = time.time()
         self.plan_branch = args.plan_branch
         self.plan_branch_prefix = args.plan_branch[:-2] if args.plan_branch.endswith("/_") else args.plan_branch
         self.runner: Any = None
@@ -166,6 +168,7 @@ class ExecutionRun:
             reconcile=partial(_reconcile_conflicted_merge, repo, self.repo_dir),
         )
         resolve = partial(resolve_partial_head, repo, plan_tip=self.plan_tip, plan_branch_prefix=prefix)
+        clear_abandoned_locks(self.repo_dir, run_started_at=self.started_at)
         self.partial_head = start_execution_branch(
             repo, (self.plan_branch, self.exec_branch), self.args.partial_branch, self.plan_tip, (resolve, merge)
         )

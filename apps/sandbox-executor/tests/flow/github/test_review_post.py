@@ -18,7 +18,6 @@ from sandbox_executor.ledger.fragments import iter_fragment_files
 from tests.flow.github.fake_github import FakeGitHub, checks_for, spawn_failure, view_for
 from tests.review_fakes import clean_reviewer
 
-
 FAILED_REVIEW = ReviewAttempt(True, "--comment", False, False, "Official review submission failed (exit code 1):")
 
 

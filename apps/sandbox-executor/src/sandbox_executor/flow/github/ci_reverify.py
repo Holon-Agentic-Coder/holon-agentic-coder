@@ -70,7 +70,9 @@ def _report(verdict: str, record: Mapping[str, Any], final_head: str | None, mov
     head = short_sha(final_head)
     rerun = _timing_rerun_clause(record)
     if verdict == RED:
-        failed_details = record.get("failed_details") or [failure_detail(n, None) for n in record.get("failed_checks") or []]
+        failed_details = record.get("failed_details") or [
+            failure_detail(n, None) for n in record.get("failed_checks") or []
+        ]
         failure_summary = ", ".join(describe_failure(d) for d in failed_details)
         return f"CI is red on final head {head}{rerun}: {failure_summary}. Not ready to merge."
     if verdict == UNVERIFIED:

@@ -29,10 +29,6 @@ def rounded_plan_ev(metrics: PlanMetrics, ev_lambda: float, ev_mu: float) -> flo
     return round(reward - ev_lambda * metrics.entropy - metrics.cost, 4)
 
 
-def ev_cell_text(ev: float) -> str:
-    return repr(float(ev))
-
-
 def _overall_section_bounds(lines: list[str]) -> tuple[int, int] | None:
     start = next((index for index, line in enumerate(lines) if line.startswith(OVERALL_HEADING)), None)
     if start is None:
@@ -74,7 +70,7 @@ def write_plan_ev(plan_md_path: str, ev: float) -> bool:
     if bounds is None:
         return False
     start, end = bounds
-    synced = [*lines[: start + 1], *_synced_section(lines[start + 1 : end], ev_cell_text(ev)), *lines[end:]]
+    synced = [*lines[: start + 1], *_synced_section(lines[start + 1 : end], repr(float(ev))), *lines[end:]]
     if synced == lines:
         return False
     with open(plan_md_path, "w", encoding="utf-8") as f:

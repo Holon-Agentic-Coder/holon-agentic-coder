@@ -13,7 +13,6 @@ __all__ = [
     "Area",
     "EnvironmentVariable",
     "by_area",
-    "registry_names",
 ]
 
 ENVIRONMENT_VARIABLES: tuple[EnvironmentVariable, ...] = (
@@ -22,10 +21,6 @@ ENVIRONMENT_VARIABLES: tuple[EnvironmentVariable, ...] = (
     *BUDGET_PROXY_ENVIRONMENT_VARIABLES,
     *WORKFLOW_ENVIRONMENT_VARIABLES,
 )
-
-
-def registry_names() -> frozenset[str]:
-    return frozenset(variable.name for variable in ENVIRONMENT_VARIABLES)
 
 
 def by_area() -> dict[Area, tuple[EnvironmentVariable, ...]]:

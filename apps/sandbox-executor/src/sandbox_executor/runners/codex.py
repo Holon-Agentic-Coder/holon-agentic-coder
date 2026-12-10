@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import os
 
-from sandbox_executor.runners.spec import ModelCapability, RunnerSpec, SessionMountSpec, has_api_key
+from sandbox_executor.runners.spec import ModelCapability, RunnerSpec, SessionMountSpec
 
 _CONTAINER_SESSION_PATH = "/home/holon/.codex"
 _HOME_SESSION_PATH = "~/.codex"
@@ -16,7 +16,7 @@ def _check_credentials(spec: RunnerSpec) -> str | None:
     if _oss_mode_enabled():
         return None
     has_session = os.path.exists(_CONTAINER_SESSION_PATH) or os.path.exists(os.path.expanduser(_HOME_SESSION_PATH))
-    if has_api_key(spec) or has_session:
+    if has_session:
         return None
     return (
         "Error: Missing required credentials for agent 'codex'.\n"

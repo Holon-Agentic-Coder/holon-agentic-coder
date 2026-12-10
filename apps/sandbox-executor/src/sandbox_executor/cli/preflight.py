@@ -54,9 +54,9 @@ def _quota_line(agent: str, model: str, reset_at: datetime | None) -> str:
 
 def _named_reset_from_cooldown(agent: str, model: str) -> datetime | None:
     # why: the marker's expires_at is a clamped TTL that falls back to a default, so it is never printed as a reset
-    marker = preflight_cooldown.read_active_cooldown(agent) or preflight_cooldown.read_active_model_cooldown(
-        agent, model
-    )
+    marker = preflight_cooldown.read_active_marker(
+        preflight_cooldown.marker_path(agent)
+    ) or preflight_cooldown.read_active_marker(preflight_cooldown.model_marker_path(agent, model))
     if marker is None:
         return None
     return parse_reset_time(marker.output_excerpt, datetime.fromtimestamp(marker.recorded_at, UTC))

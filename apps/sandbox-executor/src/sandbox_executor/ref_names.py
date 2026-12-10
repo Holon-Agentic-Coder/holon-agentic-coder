@@ -52,16 +52,13 @@ def measured_length(bare_name: str, extra: int = 0) -> int:
     return len(REF_PREFIX) + len(bare_name) + len(CALIBRATION_SUFFIX) + extra
 
 
-def digest(text: str) -> str:
-    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:DIGEST_LENGTH]
-
-
 def shorten_text(text: str, max_length: int) -> str:
     if len(text) <= max_length:
         return text
     keep = max_length - DIGEST_LENGTH - 1
     head = text[:keep].rstrip("-") if keep > 0 else ""
-    return f"{head}-{digest(text)}" if head else digest(text)
+    text_digest = hashlib.sha256(text.encode("utf-8")).hexdigest()[:DIGEST_LENGTH]
+    return f"{head}-{text_digest}" if head else text_digest
 
 
 def _ceil_div(numerator: int, denominator: int) -> int:
@@ -124,10 +121,6 @@ def _fit_intent_parts(parts: list[Part]) -> FitResult:
     return result
 
 
-def fit_root_intent_branch(seq: int, slug: str) -> FitResult:
-    return _fit_intent_parts([Part("prefix", f"I-{seq}-"), Part("slug", slug, shortenable=True)])
-
-
 def fit_child_intent_branch(parent: str, index: int, slug: str) -> FitResult:
     return _fit_intent_parts(
         [
@@ -156,7 +149,7 @@ def resolve_root_intent_branch(intent_data: dict[str, Any], slug: str, seq: int,
         branch = str(recorded).removesuffix(INTENT_SUFFIX)
         intent_data["slug"] = slug
     else:
-        fitted = fit_root_intent_branch(seq, slug)
+        fitted = _fit_intent_parts([Part("prefix", f"I-{seq}-"), Part("slug", slug, shortenable=True)])
         branch = fitted.name
         intent_data["slug"] = branch.split("-", 2)[2]
         if "slug" in fitted.originals:

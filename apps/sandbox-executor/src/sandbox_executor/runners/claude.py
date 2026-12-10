@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 from collections.abc import Mapping
 
 from sandbox_executor import claude_keychain
@@ -8,8 +9,6 @@ from sandbox_executor.runners.spec import (
     ModelCapability,
     RunnerSpec,
     SessionMountSpec,
-    any_path_exists,
-    has_api_key,
 )
 
 _CONTAINER_SESSION_PATH = "/home/holon/.config/claude"
@@ -18,7 +17,7 @@ _SESSION_PATHS = (_CONTAINER_SESSION_PATH, _HOME_SESSION_PATH)
 
 
 def _check_credentials(spec: RunnerSpec) -> str | None:
-    if has_api_key(spec) or any_path_exists(_SESSION_PATHS):
+    if any(os.path.exists(p) or os.path.exists(os.path.expanduser(p)) for p in _SESSION_PATHS):
         return None
     return (
         "Error: Missing required credentials for agent 'claude'.\n"

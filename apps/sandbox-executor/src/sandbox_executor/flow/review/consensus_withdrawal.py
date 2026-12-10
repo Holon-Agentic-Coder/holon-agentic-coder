@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import logging
 import os
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
@@ -38,7 +38,7 @@ REJECTED_SCOPED_FIX = "CI failed and the scoped review of its fix did not approv
 RESTART_STEP = "The review restarts at iteration 1 for the new head"
 CAP_STEP = "The review restart cap was reached, so the review was not restarted and the flow stopped"
 HALTED_STEP = "The flow stopped at Stage 4 with that review's open findings kept for a resume"
-_Runs = list[Mapping[str, Any]]
+_Runs = Sequence[Mapping[str, Any]]
 
 
 @dataclass(frozen=True)

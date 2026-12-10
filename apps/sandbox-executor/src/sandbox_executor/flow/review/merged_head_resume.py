@@ -39,6 +39,7 @@ def resumed_restart(context: FlowContext, start: str) -> Decision | None:
         context.log("Calibrate stage: the Stage 4 approval was withdrawn; Stage 4 must approve the new head first.")
         payload = {"review_restart": True, "merged_head_ci": record, "consensus_withdrawal": withdrawn}
     else:
+        defect = defect or {}
         record = defect.get("merged_head_ci") or skipped_record(defect.get("head_sha"), "CI defect")
         context.log("Calibrate stage: CI found a defect on the merged head; Stage 4 must approve the fix first.")
         payload = {"review_restart": True, "scoped_restart": True, "merged_head_ci": record, "ci_routing": defect}

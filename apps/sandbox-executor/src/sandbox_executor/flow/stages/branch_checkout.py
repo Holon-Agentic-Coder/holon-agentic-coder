@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import Any
+from typing import Any, cast
 
 from sandbox_executor.flow.calibrate_sync import record_starting_branch
 from sandbox_executor.flow.context import FlowContext
@@ -19,7 +19,7 @@ def _checkout_execution_branch(context: FlowContext, *, run: Callable[..., Any] 
         return redact_agent_secrets(repair.error)
     if repair.repaired:
         context.log(f"Repaired submodule gitfile(s) before checkout: {', '.join(repair.repaired)}")
-    if reattach_branch(repo_dir, context.execution_branch, run).status is not ReattachStatus.REFUSED:
+    if reattach_branch(repo_dir, cast("str", context.execution_branch), run).status is not ReattachStatus.REFUSED:
         return None
     co_res = run(["checkout", context.execution_branch], cwd=repo_dir, check=False)
     if co_res.returncode == 0:

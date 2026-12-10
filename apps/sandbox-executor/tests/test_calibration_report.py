@@ -52,7 +52,6 @@ PUBLIC_NAMES = (
     "load_metrics_physics",
     "parse_actual_metrics",
     "parse_evaluated_commit_sha",
-    "parse_predicted_metrics",
     "read_git_file",
     "record_calibration_action",
     "resolve_commit_sha",

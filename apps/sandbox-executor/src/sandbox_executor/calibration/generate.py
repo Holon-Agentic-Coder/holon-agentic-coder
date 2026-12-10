@@ -13,7 +13,7 @@ from sandbox_executor.calibration.actual import ActualMetrics, parse_actual_metr
 from sandbox_executor.calibration.branches import extract_branch_components
 from sandbox_executor.calibration.deltas import compute_calibration_deltas
 from sandbox_executor.calibration.physics import load_metrics_physics
-from sandbox_executor.calibration.predicted import parse_predicted_metrics
+from sandbox_executor.calibration.predicted import PredictedMetrics
 from sandbox_executor.calibration.refs import resolve_commit_sha, resolve_git_ref
 from sandbox_executor.calibration.report import CalibrationReport, EntropyFactors, format_markdown_report
 from sandbox_executor.calibration.self_explaining_counts import measure_self_explaining_counts
@@ -144,7 +144,7 @@ def generate_calibration(
     calibrated_branch = _calibrated_branch_name(execution_branch)
 
     execution_id = identity.execution_id
-    predicted, plan_meta = parse_predicted_metrics(
+    predicted, plan_meta = PredictedMetrics.from_plan(
         identity.plan_branch,
         target_worktree=target_worktree,
         execution_id="" if execution_id == "E-unknown" else execution_id,

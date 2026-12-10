@@ -87,16 +87,12 @@ def _bound_by(statement: ast.stmt) -> Iterator[str]:
         yield from _target_names(statement.target)
 
 
-def _is_dunder(name: str) -> bool:
-    return name.startswith("__") and name.endswith("__")
-
-
 def _defined_names(module: ast.Module) -> set[str]:
     return {
         name
         for statement in _module_level_statements(module.body)
         for name in _bound_by(statement)
-        if not _is_dunder(name)
+        if not (name.startswith("__") and name.endswith("__"))
     }
 
 
@@ -153,10 +149,11 @@ def _attribute_call_name(search: _ReferenceSearch, node: ast.Call) -> str | None
 
 
 def _attribute_call_lines(search: _ReferenceSearch) -> Iterator[tuple[int, str]]:
-    for node in ast.walk(search.module):
-        name = _attribute_call_name(search, node) if isinstance(node, ast.Call) else None
+    calls = [node for node in ast.walk(search.module) if isinstance(node, ast.Call)]
+    for call in calls:
+        name = _attribute_call_name(search, call)
         if name:
-            yield node.lineno, name
+            yield call.lineno, name
 
 
 def _dotted_target_names(search: _ReferenceSearch, text: str) -> Iterator[str]:

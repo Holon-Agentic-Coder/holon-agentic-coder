@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 
+from sandbox_executor.env_resolve import env_value
 from sandbox_executor.runners.spec import ModelCapability, RunnerSpec, SessionMountSpec
 
 _CONTAINER_SESSION_PATH = "/home/holon/.codex"
@@ -9,7 +10,7 @@ _HOME_SESSION_PATH = "~/.codex"
 
 
 def _oss_mode_enabled() -> bool:
-    return os.getenv("HOLON_AGENT_OSS_MODE") in ("true", "1")
+    return env_value("HOLON_AGENT_OSS_MODE") in ("true", "1")
 
 
 def _check_credentials(spec: RunnerSpec) -> str | None:

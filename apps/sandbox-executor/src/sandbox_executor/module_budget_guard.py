@@ -8,6 +8,7 @@ from collections.abc import Iterable, Iterator, Mapping, MutableMapping
 from contextlib import contextmanager
 from typing import Any
 
+from sandbox_executor.env_resolve import env_value
 from sandbox_executor.git import run_git
 from sandbox_executor.touch_set import TouchSet, normalise_touch_path
 
@@ -36,7 +37,7 @@ def with_module_budget_flag(
 
 @contextmanager
 def module_budget_flag(intent_data: Mapping[str, Any] | None) -> Iterator[None]:
-    previous = os.environ.get(ALLOW_MODULE_BUDGET_CHANGE_ENV)
+    previous = env_value(ALLOW_MODULE_BUDGET_CHANGE_ENV)
     with_module_budget_flag(os.environ, intent_data)
     try:
         yield

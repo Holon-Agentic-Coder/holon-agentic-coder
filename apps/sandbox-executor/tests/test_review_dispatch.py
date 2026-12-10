@@ -406,22 +406,22 @@ def _fetch_args(target: str):
 
 
 def test_container_review_fetches_the_three_branches_once_before_dispatch(monkeypatch):
-    from sandbox_executor import git_flow
+    from sandbox_executor import git_flow_worktrees
     from sandbox_executor.cli.commands import review, review_fetch
 
     exec_branch = "I-1-x/P-1-a/E-2-a/_"
     calls: list[str] = []
     monkeypatch.setattr(review_fetch, "_has_origin_remote", lambda _w: True)
     monkeypatch.setattr(review_fetch, "target_branch", lambda _w, _p: "main")
-    monkeypatch.setattr(git_flow, "fetch_origin_branch", lambda _w, branch: calls.append(branch))
-    monkeypatch.setattr(git_flow, "resolve_review_worktree", lambda *_a: "/wt")
+    monkeypatch.setattr(git_flow_worktrees, "fetch_origin_branch", lambda _w, branch: calls.append(branch))
+    monkeypatch.setattr(git_flow_worktrees, "resolve_review_worktree", lambda *_a: "/wt")
 
     assert review._container_review_worktree(_fetch_args(exec_branch)) == "/wt"
     assert calls == ["I-1-x/P-1-a/_", exec_branch, "main"]
 
 
 def test_container_review_fetch_failure_stops_the_stage_before_dispatch(monkeypatch, capsys):
-    from sandbox_executor import cli, git_flow
+    from sandbox_executor import cli, git_flow_worktrees
     from sandbox_executor.cli.commands import review, review_fetch
 
     def failing_fetch(_w, branch):
@@ -429,7 +429,7 @@ def test_container_review_fetch_failure_stops_the_stage_before_dispatch(monkeypa
 
     monkeypatch.setattr(review_fetch, "_has_origin_remote", lambda _w: True)
     monkeypatch.setattr(review_fetch, "target_branch", lambda _w, _p: "main")
-    monkeypatch.setattr(git_flow, "fetch_origin_branch", failing_fetch)
+    monkeypatch.setattr(git_flow_worktrees, "fetch_origin_branch", failing_fetch)
     monkeypatch.setattr(
         cli, "resolve_runner_and_model", lambda a, m: (type("R", (), {"value": a})(), type("R", (), {"value": m})())
     )
@@ -453,13 +453,13 @@ def test_container_review_fetch_failure_stops_the_stage_before_dispatch(monkeypa
 
 
 def _recorded_fetches(monkeypatch, *, origin: bool = True) -> list[str]:
-    from sandbox_executor import git_flow
+    from sandbox_executor import git_flow_worktrees
     from sandbox_executor.cli.commands import review_fetch
 
     calls: list[str] = []
     monkeypatch.setattr(review_fetch, "_has_origin_remote", lambda _w: origin)
     monkeypatch.setattr(review_fetch, "target_branch", lambda _w, _p: "release")
-    monkeypatch.setattr(git_flow, "fetch_origin_branch", lambda _w, branch: calls.append(branch))
+    monkeypatch.setattr(git_flow_worktrees, "fetch_origin_branch", lambda _w, branch: calls.append(branch))
     return calls
 
 
@@ -524,7 +524,7 @@ def test_fetch_review_branches_fetches_a_shared_branch_once(monkeypatch):
 
 
 def test_container_review_pr_target_fetches_its_head_and_base(monkeypatch):
-    from sandbox_executor import git_flow
+    from sandbox_executor import git_flow_worktrees
     from sandbox_executor.cli.commands import review
     from sandbox_executor.review_target import ReviewTarget
 
@@ -533,7 +533,7 @@ def test_container_review_pr_target_fetches_its_head_and_base(monkeypatch):
         raw="7", head_branch="I-1-x/P-1-a/E-2-a/_", head_sha="0" * 40, pr_number=7, base_branch="develop"
     )
     monkeypatch.setattr(review, "resolve_review_target", lambda *_a: resolved)
-    monkeypatch.setattr(git_flow, "resolve_review_worktree", lambda *_a: "/wt")
+    monkeypatch.setattr(git_flow_worktrees, "resolve_review_worktree", lambda *_a: "/wt")
 
     assert review._container_review_worktree(_fetch_args("7")) == "/wt"
     assert calls == ["I-1-x/P-1-a/_", "I-1-x/P-1-a/E-2-a/_", "develop"]

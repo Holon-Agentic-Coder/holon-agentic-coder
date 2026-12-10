@@ -10,6 +10,20 @@ from urllib.parse import urlsplit
 
 from sandbox_executor.approval_stamp import SHORT_SHA_CHARS
 from sandbox_executor.base_ci_capacity import CapacityRerun, capacity_rerun_probe, rerun_log
+from sandbox_executor.base_ci_settle import (
+    CANCELLED,
+    FAILED,
+    GREEN,
+    GREEN_STARTING_VERDICTS,
+    NO_CI_RECORDED,
+    NOT_GITHUB,
+    PENDING,
+    PROCEED_REASONS,
+    UNREADABLE,
+    VERDICT_BY_CHECKS_CLASS,
+    proceeds,
+    settled_verdict,
+)
 from sandbox_executor.git import run_git
 
 BASE_CI_WAIT_SECONDS = 1200
@@ -19,24 +33,9 @@ DEFAULT_BASE = "main"
 STRIPPED_BASE_PREFIXES = ("refs/heads/", "refs/remotes/origin/", "origin/")
 REPAIRS_BASE_FIELD = "repairs_base"
 
-GREEN = "green"
-FAILED = "failed"
-CANCELLED = "cancelled"
-PENDING = "pending"
-UNREADABLE = "unreadable"
-NO_CI_RECORDED = "no_ci_recorded"
-NOT_GITHUB = "not_github"
-
 _GITHUB_HOST = "github.com"
 _GITHUB_URL_SCHEMES = frozenset({"https", "http", "ssh", "git"})
 _SCP_GITHUB_ORIGIN = re.compile(r"^(?:[^@/\s]+@)?github\.com:[^/\s]+/\S+$")
-_VERDICT_BY_CHECKS_CLASS = {"passed": GREEN, "failed": FAILED, "cancelled": CANCELLED}
-_ALWAYS_PROCEEDS = frozenset({GREEN, NOT_GITHUB, NO_CI_RECORDED})
-_REPAIR_EXEMPT = frozenset({FAILED, CANCELLED, PENDING})
-_PROCEED_REASONS = {
-    NOT_GITHUB: "not a GitHub origin; no CI service to read",
-    NO_CI_RECORDED: "no CI recorded on base head",
-}
 
 HeadCheck = dict[str, Any]
 HeadChecksProbe = Callable[[str], "list[HeadCheck] | None"]
@@ -184,7 +183,9 @@ def _checks_verdict(head_checks: HeadChecksAdapter, branch: str, sha: str, check
     elif any(head_checks.is_cancelled(c) for c in checks):
         verdict = CANCELLED
     else:
-        verdict = _VERDICT_BY_CHECKS_CLASS.get(classified, PENDING)
+        verdict = VERDICT_BY_CHECKS_CLASS.get(classified, PENDING)
+    if verdict == PENDING:
+        verdict = settled_verdict(checks, head_checks.classify_head_checks, head_checks.is_pending) or PENDING
     return BaseCiVerdict(
         branch=branch,
         head_sha=sha,
@@ -234,10 +235,6 @@ def _read_base_checks(
     return _wait_while_pending(seams, head_checks, probe, first) if wait else first
 
 
-def _proceeds(verdict: str, exempt: bool) -> bool:
-    return verdict in _ALWAYS_PROCEEDS or (exempt and verdict in _REPAIR_EXEMPT)
-
-
 def evaluate_base_ci(
     repo_dir: str,
     intent_data: Mapping[str, Any],
@@ -251,7 +248,7 @@ def evaluate_base_ci(
         verdict = _read_base_checks(repo_dir, branch, head_checks, seams, wait=wait)
     else:
         verdict = BaseCiVerdict(branch=branch, head_sha=None, verdict=NOT_GITHUB)
-    return replace(verdict, repairs_base=exempt, proceed=_proceeds(verdict.verdict, exempt))
+    return replace(verdict, repairs_base=exempt, proceed=proceeds(verdict.verdict, exempt))
 
 
 def _is_already_planned(context: GatedContext) -> bool:
@@ -273,7 +270,7 @@ def _apply_starting_base_grace(
         return verdict
     probe = seams.probe or head_checks.gh_head_checks_probe(repo_dir)
     checks = probe(starting_sha)
-    if checks and _checks_verdict(head_checks, verdict.branch, starting_sha, checks).verdict == GREEN:
+    if checks and _checks_verdict(head_checks, verdict.branch, starting_sha, checks).verdict in GREEN_STARTING_VERDICTS:
         return replace(verdict, proceed=True, starting_base_sha=starting_sha)
     return verdict
 
@@ -281,8 +278,8 @@ def _apply_starting_base_grace(
 def _gate_log_line(verdict: BaseCiVerdict, dry_run: bool) -> str:
     sha = str(verdict.head_sha or "")[:SHORT_SHA_CHARS] or "unknown"
     head = f"Base CI gate: {verdict.branch} {sha} {verdict.verdict}"
-    if verdict.verdict in _PROCEED_REASONS:
-        return f"{head}; {_PROCEED_REASONS[verdict.verdict]}; proceeding"
+    if verdict.verdict in PROCEED_REASONS:
+        return f"{head}; {PROCEED_REASONS[verdict.verdict]}; proceeding"
     if verdict.verdict == GREEN:
         return f"{head}; proceeding"
     if dry_run:

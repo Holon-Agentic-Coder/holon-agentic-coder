@@ -164,6 +164,11 @@ def _exclude_schedule_checks(
     return non_schedule or checks
 
 
+def _with_run_events(checks: list[HeadCheck], run_events: Mapping[str, str] | None) -> list[HeadCheck]:
+    known_events = run_events or {}
+    return [{**check, "event": known_events.get(str(check.get("run_id")), "")} for check in checks]
+
+
 def probe_head_checks(repo_dir: str, sha: str, proxy_env: Mapping[str, str] | None = None) -> list[HeadCheck] | None:
     commit_api_base = f"repos/{{owner}}/{{repo}}/commits/{sha}"
     check_runs_argv = ["gh", "api", "--paginate", f"{commit_api_base}/check-runs", "--jq", CHECK_RUNS_JQ]
@@ -187,7 +192,7 @@ def probe_head_checks(repo_dir: str, sha: str, proxy_env: Mapping[str, str] | No
     if any(check.get("run_id") is not None for check in checks):
         workflow_runs = _fetch_workflow_runs(repo_dir, sha, proxy_env)
         run_events = {run["run_id"]: run["event"] for run in workflow_runs} if workflow_runs is not None else None
-        return _exclude_schedule_checks(checks, run_events)
+        return _with_run_events(_exclude_schedule_checks(checks, run_events), run_events)
     return checks
 
 

@@ -54,10 +54,6 @@ def parse_name_status(output: bytes) -> list[ChangedFile]:
     return changes
 
 
-def changed_files(runner: GitRunner, base: str, head: str) -> list[ChangedFile]:
-    return parse_name_status(runner(["diff", "--name-status", "-z", "-M", "--no-ext-diff", base, head, "--"]))
-
-
 def blob_text(runner: GitRunner, rev: str, path: str, cap: int) -> str | None:
     spec = f"{rev}:{path}"
     try:

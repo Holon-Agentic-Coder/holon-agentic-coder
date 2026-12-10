@@ -20,10 +20,6 @@ TOML_TOKEN = re.compile(
 NumberedLine = tuple[int, str]
 
 
-def numbered_lines(text: str) -> list[NumberedLine]:
-    return list(enumerate(text.splitlines(), start=1))
-
-
 def indentation(line: str) -> int:
     return len(line) - len(line.lstrip())
 

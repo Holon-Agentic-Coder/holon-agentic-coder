@@ -149,17 +149,10 @@ def active_label_event(events: Sequence[Mapping], label: str) -> tuple[Mapping |
     return matching[-1], ""
 
 
-def actor_login(event: Mapping) -> str:
-    return str((event.get("actor") or {}).get("login", ""))
-
-
-def actor_type(event: Mapping) -> str:
-    return str((event.get("actor") or {}).get("type", ""))
-
-
 def label_actor_refusal(event: Mapping, permission: str) -> str | None:
-    login = actor_login(event)
-    kind = actor_type(event)
+    actor = event.get("actor") or {}
+    login = str(actor.get("login", ""))
+    kind = str(actor.get("type", ""))
     if kind != AUTHORISING_ACTOR_TYPE:
         return f"applied by {login}, an actor of type {kind}, not a {AUTHORISING_ACTOR_TYPE}"
     if permission != AUTHORISING_PERMISSION:
@@ -178,8 +171,9 @@ def check(repo: str, number: int, token: str, opener: Opener) -> tuple[str | Non
     event, missing_reason = active_label_event(fetch_issue_events(repo, number, token, opener), BUDGET_CHANGE_LABEL)
     if event is None:
         return missing_reason, ""
-    login = actor_login(event)
-    if actor_type(event) != AUTHORISING_ACTOR_TYPE:
+    actor = event.get("actor") or {}
+    login = str(actor.get("login", ""))
+    if str(actor.get("type", "")) != AUTHORISING_ACTOR_TYPE:
         return label_actor_refusal(event, "none"), login
     permission = fetch_collaborator_permission(repo, login, token, opener)
     return label_actor_refusal(event, permission), login

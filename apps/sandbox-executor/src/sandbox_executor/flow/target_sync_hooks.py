@@ -24,6 +24,7 @@ from sandbox_executor.flow.target_sync_result import SyncBoundary, SyncRequest, 
 _PROBE_ATTR = "_last_target_probe"
 _NOTICE_ATTR = "_pending_target_merge_notice"
 _LEDGER_REL = "holon-knowledge/ledger/executions.jsonl"
+_PRE_SYNC_BOUNDARIES = frozenset({SyncBoundary.FLOW_START, SyncBoundary.STAGE_START})
 
 
 class TurnBoundarySyncError(RuntimeError):
@@ -111,20 +112,41 @@ def _after_boundary_merge(context: FlowContext, stage: FlowStage, branch: str, r
         record_rereview_scope(context, compute_rereview_scope(result))
 
 
+def _committed_engine_ledger_rows(context: FlowContext, req: SyncRequest) -> bool:
+    if req.boundary not in _PRE_SYNC_BOUNDARIES or req.branch != context.execution_branch:
+        return False
+    # why: container entrypoints import this module and must not load the host review package the ledger commit needs
+    from sandbox_executor.flow.review.ledger_commit import _commit_pending_ledger_rows
+
+    commit = _commit_pending_ledger_rows(context, context.review_iterations_done, "before target sync", push=False)
+    return commit is not None
+
+
+def _reprobed_after_local_commits(
+    context: FlowContext, req: SyncRequest, probe: TargetProbe
+) -> TargetProbe | SyncResult:
+    # why: the sync records the probed head as the head before the merge and derives the changed paths from it
+    if _rev_sha(req.worktree, "HEAD") == probe.head_sha:
+        return probe
+    try:
+        probe = probe_target(req.worktree, req.target_branch, probe, fetch=False)
+    except TargetProbeError as exc:
+        return SyncResult("blocked", "", "", "", error=str(exc))
+    setattr(context, _PROBE_ATTR, probe)
+    return probe
+
+
 def _sync_after_salvage(context: FlowContext, stage: FlowStage, req: SyncRequest, probe: TargetProbe) -> SyncResult:
+    _committed_engine_ledger_rows(context, req)
     if stage is FlowStage.REVIEW and req.boundary is SyncBoundary.FLOW_START:
         # why: container entrypoints import this module and must not load the host stage package the salvage needs
         from sandbox_executor.flow.review_resume_salvage import _salvage_resolver_leftovers
 
         _salvage_resolver_leftovers(context, req.worktree, req.branch)
-        # why: the sync records the probed head as the head before the merge and derives the changed paths from it
-        if _rev_sha(req.worktree, "HEAD") != probe.head_sha:
-            try:
-                probe = probe_target(req.worktree, req.target_branch, probe, fetch=False)
-            except TargetProbeError as exc:
-                return SyncResult("blocked", "", "", "", error=str(exc))
-            setattr(context, _PROBE_ATTR, probe)
-    return sync_with_target(req, probe=probe)
+    reprobed = _reprobed_after_local_commits(context, req, probe)
+    if isinstance(reprobed, SyncResult):
+        return reprobed
+    return sync_with_target(req, probe=reprobed)
 
 
 def _run_boundary_sync(

@@ -457,7 +457,9 @@ class _ResolverTurnAttempt:
 class _ResolverStepDownTarget:
     agent: str
     model: str
-    log: Callable[[str], None] = dataclasses.field(default=lambda message: print(message, file=sys.stderr))
+
+    def log(self, message: str) -> None:
+        print(message, file=sys.stderr)
 
 
 @dataclasses.dataclass(frozen=True)

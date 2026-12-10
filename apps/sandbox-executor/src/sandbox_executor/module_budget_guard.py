@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 import re
-from collections.abc import Iterable, Iterator, Mapping, MutableMapping
+from collections.abc import Generator, Iterable, Mapping, MutableMapping
 from contextlib import contextmanager
 from typing import Any
 
@@ -36,7 +36,7 @@ def with_module_budget_flag(
 
 
 @contextmanager
-def module_budget_flag(intent_data: Mapping[str, Any] | None) -> Iterator[None]:
+def module_budget_flag(intent_data: Mapping[str, Any] | None) -> Generator[None]:
     previous = env_value(ALLOW_MODULE_BUDGET_CHANGE_ENV)
     with_module_budget_flag(os.environ, intent_data)
     try:

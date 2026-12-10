@@ -83,6 +83,10 @@ jobs:
         if: steps.bookkeeping.outputs.skip != 'true'
         run: uv run mypy
 
+      - name: Type check with ty
+        if: steps.bookkeeping.outputs.skip != 'true'
+        run: uv run ty check
+
       - name: Lint with Ruff
         if: steps.bookkeeping.outputs.skip != 'true'
         run: uv run ruff check .

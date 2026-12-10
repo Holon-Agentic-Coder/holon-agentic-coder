@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 
 from scripts.ci_bookkeeping_chain import Decision
-from scripts.macos_relevance import RelevanceFacts, decide, judge_commit
+from scripts.macos_relevance import judge_commit, replay_commit
 from scripts.macos_relevance_git import (
     ChangedFile,
     blob_text,
@@ -88,17 +88,13 @@ def repo(tmp_path: Path) -> FixtureRepo:
     return FixtureRepo(tmp_path / "repo")
 
 
-def facts_for(sha: str) -> RelevanceFacts:
-    return RelevanceFacts(event_name="pull_request", run_attempt=1, labels=(), sha=sha)
-
-
-def decide_merge(repo: FixtureRepo, files: dict[str, str | bytes | None], renames: dict[str, str] | None = None):
+def replay_merge(repo: FixtureRepo, files: dict[str, str | bytes | None], renames: dict[str, str] | None = None):
     sha = repo.merge_pull_request(files, renames)
-    return decide(facts_for(sha), repo.run)
+    return replay_commit(repo.run, sha)
 
 
 def test_a_neutral_only_python_change_skips(repo: FixtureRepo) -> None:
-    judgement = decide_merge(repo, {"pkg/calc.py": NEUTRAL_MODULE + "EXTRA = 1\n", "docs/new.md": "x\n"})
+    judgement = replay_merge(repo, {"pkg/calc.py": NEUTRAL_MODULE + "EXTRA = 1\n", "docs/new.md": "x\n"})
 
     assert judgement.decision == Decision(True, "all-neutral", "2 changed files")
     assert [verdict.sensitive for verdict in judgement.verdicts] == [False, False]
@@ -112,7 +108,7 @@ def test_a_neutral_only_python_change_skips(repo: FixtureRepo) -> None:
     ],
 )
 def test_adding_a_sensitive_use_to_a_neutral_file_runs(repo: FixtureRepo, content: str, reason: str) -> None:
-    judgement = decide_merge(repo, {"pkg/calc.py": content})
+    judgement = replay_merge(repo, {"pkg/calc.py": content})
 
     assert judgement.decision == Decision(False, "sensitive-content", f"pkg/calc.py (new: {reason})")
 
@@ -122,7 +118,7 @@ def test_adding_a_sensitive_use_to_a_neutral_file_runs(repo: FixtureRepo, conten
     [("pkg/runner.py", "process `import subprocess`"), ("pkg/checks.py", "platform-check `sys.platform`")],
 )
 def test_removing_a_sensitive_use_runs_on_the_old_content(repo: FixtureRepo, path: str, reason: str) -> None:
-    judgement = decide_merge(repo, {path: NEUTRAL_MODULE})
+    judgement = replay_merge(repo, {path: NEUTRAL_MODULE})
 
     assert judgement.decision == Decision(False, "sensitive-content", f"{path} (old: {reason})")
 
@@ -141,7 +137,7 @@ def test_removing_a_sensitive_use_runs_on_the_old_content(repo: FixtureRepo, pat
     ],
 )
 def test_a_sensitive_path_runs(repo: FixtureRepo, path: str) -> None:
-    judgement = decide_merge(repo, {"docs/new.md": "x\n", path: "content\n"})
+    judgement = replay_merge(repo, {"docs/new.md": "x\n", path: "content\n"})
 
     assert judgement.decision.skip is False
     assert judgement.decision.rule == "sensitive-path"
@@ -149,63 +145,47 @@ def test_a_sensitive_path_runs(repo: FixtureRepo, path: str) -> None:
 
 
 def test_a_deleted_sensitive_file_runs_on_its_old_path(repo: FixtureRepo) -> None:
-    judgement = decide_merge(repo, {"tools/build.sh": None})
+    judgement = replay_merge(repo, {"tools/build.sh": None})
 
     assert judgement.decision == Decision(False, "sensitive-path", "tools/build.sh (old: shell-or-container)")
 
 
 def test_a_deleted_file_with_sensitive_content_runs_on_its_old_content(repo: FixtureRepo) -> None:
-    judgement = decide_merge(repo, {"pkg/runner.py": None})
+    judgement = replay_merge(repo, {"pkg/runner.py": None})
 
     detail = "pkg/runner.py (old: process `import subprocess`)"
     assert judgement.decision == Decision(False, "sensitive-content", detail)
 
 
 def test_a_sensitive_file_renamed_to_a_neutral_name_runs_on_its_old_path(repo: FixtureRepo) -> None:
-    judgement = decide_merge(repo, {}, renames={"tools/build.sh": "docs/build.txt"})
+    judgement = replay_merge(repo, {}, renames={"tools/build.sh": "docs/build.txt"})
 
     assert judgement.verdicts[0].change == ChangedFile("R", "docs/build.txt", "tools/build.sh")
     assert judgement.decision == Decision(False, "sensitive-path", "docs/build.txt (old: shell-or-container)")
 
 
 def test_a_renamed_file_whose_sensitive_use_was_removed_runs_on_its_old_content(repo: FixtureRepo) -> None:
-    judgement = decide_merge(repo, {"pkg/plain.py": NEUTRAL_MODULE}, renames={"pkg/runner.py": "pkg/plain.py"})
+    judgement = replay_merge(repo, {"pkg/plain.py": NEUTRAL_MODULE}, renames={"pkg/runner.py": "pkg/plain.py"})
 
     assert judgement.verdicts[0].change == ChangedFile("R", "pkg/plain.py", "pkg/runner.py")
     assert judgement.decision == Decision(False, "sensitive-content", "pkg/plain.py (old: process `import subprocess`)")
 
 
 def test_an_empty_diff_runs(repo: FixtureRepo) -> None:
-    assert decide_merge(repo, {}).decision == Decision(False, "no-changed-files", "")
+    assert replay_merge(repo, {}).decision == Decision(False, "no-changed-files", "")
 
 
 def test_undecodable_python_content_runs(repo: FixtureRepo) -> None:
-    judgement = decide_merge(repo, {"pkg/blob.py": b"\xff\xfe\x00binary"})
+    judgement = replay_merge(repo, {"pkg/blob.py": b"\xff\xfe\x00binary"})
 
     assert judgement.decision == Decision(False, "sensitive-content", "pkg/blob.py (new: unreadable-content)")
-
-
-def test_a_head_that_is_not_github_sha_runs(repo: FixtureRepo) -> None:
-    repo.merge_pull_request({"docs/new.md": "x\n"})
-
-    judgement = decide(facts_for("0" * 40), repo.run)
-
-    assert judgement.decision == Decision(False, "changed-files-unreadable", "HEAD is not GITHUB_SHA")
-
-
-def test_a_head_without_two_parents_runs(repo: FixtureRepo) -> None:
-    sha = repo.git("rev-parse", "HEAD")
-
-    judgement = decide(facts_for(sha), repo.run)
-
-    assert judgement.decision == Decision(False, "changed-files-unreadable", "HEAD has 0 parents, not 2")
 
 
 def test_a_git_failure_runs(repo: FixtureRepo) -> None:
     def failing(args: Sequence[str]) -> bytes:
         raise subprocess.CalledProcessError(128, ["git", *args], b"", b"fatal: secret text")
 
-    judgement = decide(facts_for("a" * 40), failing)
+    judgement = judge_commit(failing, "b" * 40, "a" * 40)
 
     assert judgement.decision == Decision(False, "changed-files-unreadable", "CalledProcessError")
 
@@ -220,7 +200,7 @@ def test_odd_paths_are_parsed_and_printed_safely(repo: FixtureRepo) -> None:
     odd = "docs/a file ü.md"
     newline = "docs/new\nline.md"
 
-    judgement = decide_merge(repo, {odd: "x\n", newline: "y\n"})
+    judgement = replay_merge(repo, {odd: "x\n", newline: "y\n"})
 
     assert {verdict.change.path for verdict in judgement.verdicts} == {odd, newline}
     assert f"  neutral   A {odd}" in judgement.lines()

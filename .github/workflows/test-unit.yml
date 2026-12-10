@@ -128,14 +128,17 @@ jobs:
             --override-label-present "$TIMING_OVERRIDE"
 
       - name: Upload timing record
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        # why: main pushes now skip the macOS legs, so the daily scheduled run on main also records their baselines.
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' || github.event_name == 'schedule'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # why: v4
         with:
           name: ci-timing-test-unit-${{ matrix.timing-job }}-${{ matrix.os }}
           path: ci-timing/record.json
           retention-days: 30
           # A main push that the gate skipped writes no timing record; a full run without one still fails.
-          if-no-files-found: ${{ steps.bookkeeping.outputs.skip != 'true' && 'error' || 'ignore' }}
+          if-no-files-found:
+            ${{ steps.bookkeeping.outputs.skip != 'true' && steps.macos_gate.outputs.skip != 'true' && 'error' ||
+            'ignore' }}
 
       - name: Full run completed
         if: steps.bookkeeping.outputs.skip != 'true' && steps.macos_gate.outputs.skip != 'true'

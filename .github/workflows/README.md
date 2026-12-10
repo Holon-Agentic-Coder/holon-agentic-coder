@@ -4,9 +4,10 @@ This directory contains the CI/CD workflows for the `holon-agentic-coder` projec
 
 ## Workflows
 
-- `make.yml`: Runs on pushes to `main` and on pull requests into any base branch across both `ubuntu-latest` and
-  `macos-latest`. It verifies `uname -m`, `make help`, and default `make`. The `macOS gate` job decides the macOS leg on
-  `ubuntu-latest`; see "The macOS gate job" below.
+- `make.yml`: Runs on pushes to `main`, on pull requests into any base branch, in the merge queue, on a manual run and
+  once a day (03:41 UTC) across both `ubuntu-latest` and `macos-latest`. It verifies `uname -m`, `make help`, and
+  default `make`. The `macOS gate` job decides the macOS leg on `ubuntu-latest`; it runs in full only in the merge
+  queue, on the daily schedule and on a manual run (see "macOS Relevance Gate" and "The macOS gate job" below).
 - `test-hygiene.yml`: Runs on pushes to `main` and on pull requests into any base branch on `ubuntu-latest`. It executes
   fast repository hygiene in an isolated job:
   - Verifying lockfile currency with `uv lock --check` and `git diff --exit-code uv.lock`.
@@ -21,9 +22,9 @@ This directory contains the CI/CD workflows for the `holon-agentic-coder` projec
   (`uv run pytest -m "not integration_test and not stress" --junitxml=unit-report.xml`) using cached `uv` dependencies.
   The ubuntu leg runs the whole suite in one job; the macOS leg runs as two parallel shards, each running the test files
   that `scripts/unit_test_shard.py` assigns to it by a stable sha256 hash of the file path, so every file runs exactly
-  once. On a pull request the macOS shards skip their expensive steps when no changed file is platform-sensitive; see
-  "macOS Relevance Gate" below. The `macOS gate` job decides both shards on `ubuntu-latest`; see "The macOS gate job"
-  below.
+  once. On pull requests and pushes to `main` the macOS shards skip their expensive steps and run in full in the merge
+  queue, on the daily schedule and on a manual run; see "macOS Relevance Gate" below. The `macOS gate` job decides both
+  shards on `ubuntu-latest`; see "The macOS gate job" below.
 - `test-stress.yml`: Runs on pushes to `main` and on pull requests into any base branch on `ubuntu-latest`. It runs the
   stress suite (`uv run pytest -m stress`) -- the workspace-survival test and the hermetic canary guard, both of which
   re-run the unit suite in a child process -- measuring the execution time explicitly in its own workflow.
@@ -228,9 +229,9 @@ marker step, so the first bookkeeping-only push after the gate reaches a pull re
 A `macos-latest` leg that only skips its steps would still wait in the macOS runner queue, which is short of runners and
 often the slowest part of a bookkeeping-only push. `test-unit.yml` and `make.yml` therefore decide their macOS legs in a
 separate job, `macOS gate` (job key `gate`), on `ubuntu-latest`. It asks the bookkeeping gate once per macOS leg (`unit`
-with `shard 1 of 2` and with `shard 2 of 2`; `build` with `macos-latest`), runs the macOS relevance gate in
-`test-unit.yml` unless both bookkeeping decisions already skip, and ends with the step `macOS legs skipped`. That step
-runs only when every macOS leg may skip, and the job output `skip` is `true` exactly when it succeeded.
+with `shard 1 of 2` and with `shard 2 of 2`; `build` with `macos-latest`), runs the macOS relevance gate unless every
+bookkeeping decision already skips, and ends with the step `macOS legs skipped`. That step runs only when every macOS
+leg may skip, and the job output `skip` is `true` exactly when it succeeded.
 
 The matrix job keeps its matrix, its check names and its own "Bookkeeping gate" step. It has `needs: gate` and the
 job-level condition `!cancelled()` (written `${{ !cancelled() }}`), so a failed gate job leaves the output empty and
@@ -317,6 +318,9 @@ nothing about a slow-down.
 - Re-run a main push: a second attempt always runs in full.
 - Push any change that is not a bookkeeping path, for example a file outside the three roots.
 
+These routes force the bookkeeping gate only. The macOS legs follow "macOS Relevance Gate" below: a re-run or a reopened
+pull request still skips them, and a manual run forces them.
+
 An empty commit does not force a full run: it changes no path, so it counts as bookkeeping-only.
 
 ### Limits
@@ -334,8 +338,10 @@ An empty commit does not force a full run: it changes no path, so it counts as b
   against the new one.
 - Skipped jobs appear as very short points in the CI duration report.
 - A main push that the gate skipped uploads no timing record ("Upload timing record" then ignores the missing file), so
-  the timing baselines come from the main pushes that still run in full. After a quiet month a job may have fewer than
-  five records; the timing gate then only warns and the 900 s ceiling still applies.
+  the timing baselines come from the main pushes that still run in full. A macOS unit leg that the `macOS gate` job
+  skipped on a main push uploads nothing either: the unit upload also ignores the missing file when
+  `steps.macos_gate.outputs.skip` is `'true'`, and the daily scheduled run uploads the unit records too. After a quiet
+  month a job may have fewer than five records; the timing gate then only warns and the 900 s ceiling still applies.
 - A head run whose pull request list is empty is accepted, because the API may drop a merged pull request from it. If
   another pull request with the same head commit against another base ran the jobs and its run names no pull request, a
   main push can skip on that run's merge ref; the tree check still requires the head to hold the pushed tree.
@@ -367,44 +373,43 @@ An empty commit does not force a full run: it changes no path, so it counts as b
 
 ## macOS Relevance Gate
 
-The `macos-latest` leg of `test-unit.yml` is the slowest job of the pipeline (median 7.0 minutes, longest 9.5 minutes,
-against 3.2 minutes for the ubuntu leg on the same heads), so it sets how long every pull request waits for CI.
-`scripts/macos_relevance.py`, called through the composite action `.github/actions/macos-relevance-gate`, lets the macOS
-leg of a pull-request run skip its expensive steps when no changed file can behave differently on macOS. The macOS leg
-runs as two shards and the gate runs once for both of them, in the `macOS gate` job on `ubuntu-latest` (see "The macOS
-gate job" above), so both skip or both run. Each shard still starts, on `ubuntu-latest` when it skips, reports as
-`unit (macos-latest, shard 1 of 2)` or `unit (macos-latest, shard 2 of 2)` and ends green, so the required status checks
-are satisfied. The ubuntu leg, the bookkeeping gate and the Workspace survival job are unchanged. The rule lives in
-`scripts/macos_relevance_rules.py` (its content patterns in `scripts/macos_relevance_patterns.py`), the decision rules
-and log lines in `scripts/macos_relevance_judgement.py` and the git reads in `scripts/macos_relevance_git.py`; all of
-them use the standard library only and run on the runner's own `python3`.
+The `macos-latest` legs (`unit (macos-latest, shard 1 of 2)`, `unit (macos-latest, shard 2 of 2)` and
+`build (macos-latest)`) wait longest for a runner, and the hosted macOS pool is shared by pull-request heads, pushes to
+`main` and merge groups. The merge queue already runs every macOS leg on the exact tree that lands on `main`, so
+`scripts/macos_relevance.py`, called through the composite action `.github/actions/macos-relevance-gate`, leaves the
+macOS legs to the merge queue: they run in full only in the merge queue (`merge_group`), on the daily schedule
+(`test-unit.yml` at 03:23 UTC, `make.yml` at 03:41 UTC) and on a manual run (`workflow_dispatch`), and skip their
+expensive steps on pull requests and pushes to `main`. The gate runs once for all macOS legs of a workflow, in the
+`macOS gate` job on `ubuntu-latest` (see "The macOS gate job" above), so the legs skip or run together. Each skipped leg
+still starts, on `ubuntu-latest`, keeps its check name and ends green, so the required status checks are satisfied. The
+ubuntu legs, the bookkeeping gate and the Workspace survival job are unchanged. The decision rules and log lines live in
+`scripts/macos_relevance_judgement.py`; the per-file rules used by the replay live in `scripts/macos_relevance_rules.py`
+(its content patterns in `scripts/macos_relevance_patterns.py`) and the git reads in `scripts/macos_relevance_git.py`.
+All of them use the standard library only and run on the runner's own `python3`.
 
-### When the leg runs
+### When the legs run
 
-"macOS relevance gate" is the step of the `macOS gate` job directly after its two "Bookkeeping gate" steps in
-`test-unit.yml`. It runs only when the bookkeeping gate said "run" for at least one macOS shard. Its rules are checked
-in order; the first match decides and only the last one skips:
+"macOS relevance gate" is the step of the `macOS gate` job directly after its "Bookkeeping gate" steps. It runs only
+when the bookkeeping gate said "run" for at least one macOS leg. It decides from the event name and the pull request's
+labels alone and never calls git. The rules, run rules first and skip rules last:
 
-- `event-not-pull-request`: a push to `main`, a manual run or any other event; on `main` the leg runs in full unless the
-  bookkeeping gate skipped the push ("Pushes to main").
-- `rerun-attempt`: the run is a second or later attempt.
+- `full-run-event`: any event other than a pull request or a push, such as `merge_group`, `schedule`,
+  `workflow_dispatch` or an empty event name; the legs run in full on `macos-latest`.
 - `force-label`: the pull request carries the `ci-macos` label, compared without case.
-- `incomplete-event`: the environment lacks `GITHUB_SHA` or the run attempt.
-- `changed-files-unreadable`: git failed, the checked-out `HEAD` is not `GITHUB_SHA`, or `HEAD` is not a merge commit
-  with two parents; the detail names the error class or the condition, never an error text.
-- `no-changed-files`: the merge commit changes nothing against its first parent, so there is nothing to judge.
-- `sensitive-path`: a changed file is platform-sensitive by its path; the detail names the first one, its side and the
-  reason.
-- `sensitive-content`: a changed Python file is platform-sensitive by its content, new or old.
-- `internal-error`: the gate itself failed; the detail names the error class. The action also falls back to "run" when
-  the script cannot start.
-- `all-neutral`: every changed file is neutral, and the leg skips; the detail gives the count.
+- `changed-files-unreadable`: replay only; git failed or the replayed commit has no parent.
+- `no-changed-files`: replay only; the commit changes nothing against its first parent.
+- `sensitive-path`: replay only; a changed file is platform-sensitive by its path; the detail names the first one, its
+  side and the reason.
+- `sensitive-content`: replay only; a changed Python file is platform-sensitive by its content, new or old.
+- `internal-error`: the catch-all: the gate itself failed and the legs run; the detail names the error class. The action
+  also falls back to "run" when the script cannot start.
+- `merge-queue-only`: a pull request without the `ci-macos` label, or a push to `main`, whatever the run attempt; the
+  legs skip and are left to the merge queue.
+- `all-neutral`: replay only; every changed file is neutral; the detail gives the count.
 
-On a pull request the checkout holds the merge commit `refs/pull/N/merge`. The action first deepens it to its parents
-(`git fetch --no-tags --no-recurse-submodules --depth=2 origin "$GITHUB_SHA"`; a failure only warns, and the script then
-says `changed-files-unreadable`). The changed files are `git diff --name-status -z -M HEAD^1 HEAD`, exactly what the
-pull request changes on top of its base; the new content is read from `HEAD` and the old content from `HEAD^1`. There is
-no file cap and no API call.
+The per-file rules below judge a commit against its first parent (`git diff --name-status -z -M`) and read the old and
+new contents from local git, with no file cap and no API call. They no longer decide a CI run; they remain for the
+replay.
 
 ### Sensitive paths
 
@@ -462,16 +467,20 @@ content I/O (`open`, `read_text`, `write_text`, `read_bytes`, `write_bytes`), th
 
 ### Reading the gate output
 
-The gate prints one decision line, then one line per changed file with its verdict, status letter and path (and, for a
-rename, the old path), and for a sensitive file the side (`new` or `old`) and the reason. The same lines go to the step
-summary. A character that is not printable is shown as `?`.
+The gate prints one decision line and, on a skip, the sentence of its skip rule. The same lines go to the step summary.
+A character that is not printable is shown as `?`.
 
 ```text
-macos-relevance-gate: skip (all-neutral): 2 changed files
-  neutral   A docs/new.md
-  neutral   M pkg/calc.py
-The macOS unit leg is skipped: no changed file is platform-sensitive; add the 'ci-macos' label or re-run the job to force it.
+macos-relevance-gate: skip (merge-queue-only): pull_request
+The macOS legs are skipped: on pull requests and pushes to main they are left to the merge queue; add the 'ci-macos' label or start the workflow manually to force them.
 ```
+
+```text
+macos-relevance-gate: run (full-run-event): merge_group
+```
+
+A replay prints one line per changed file with its verdict, status letter and path (and, for a rename, the old path),
+and for a sensitive file the side (`new` or `old`) and the reason:
 
 ```text
 macos-relevance-gate: run (sensitive-content): pkg/plain.py (old: process `import subprocess`)
@@ -480,10 +489,12 @@ macos-relevance-gate: run (sensitive-content): pkg/plain.py (old: process `impor
 
 ### Forcing the macOS leg
 
-- Add the `ci-macos` label to the pull request. The label is in `RESULT_AFFECTING_LABELS`, so the bookkeeping gate runs
-  on the label event and the relevance gate then sees the label.
-- Re-run the job or the workflow: a second attempt always runs.
+- Add the `ci-macos` label to the pull request. The label is in `RESULT_AFFECTING_LABELS`, so labelling starts a new
+  run, the bookkeeping gate runs on the label event and the relevance gate then sees the label.
 - Start the workflow by hand (`workflow_dispatch`).
+- Enqueue the pull request in the merge queue: every merge group runs the macOS legs in full.
+
+A re-run of a pull-request or main-push run does not force the legs; it skips again.
 
 ### Interaction with the bookkeeping gate
 
@@ -496,28 +507,32 @@ relevance gate decides again.
 
 ### Timing
 
-A skipped leg runs neither "CI Timing Gate (compare with main)" nor any record step, so it records no timing sample and
-cannot fail the CI timing gate. Timing records are uploaded only on pushes to `main` that ran the leg in full, and the
-compare baseline comes only from `main` runs.
+A skipped leg runs on `ubuntu-latest` and reports success within about a minute. It runs neither "CI Timing Gate
+(compare with main)" nor any record step, so it records no timing sample and cannot fail the CI timing gate. On a push
+to `main` the unit job's "Upload timing record" step only fails on a missing file when
+`steps.macos_gate.outputs.skip != 'true'`, so a skipped macOS leg uploads no timing record instead of failing on a
+missing one. Since the gate skips the macOS legs on every push to `main`, the step also uploads on the daily `schedule`
+run, which always runs them in full: that run supplies the macOS timing baselines.
 
 ### Replay
 
 `python3 -m scripts.macos_relevance --replay-commit <sha>` judges one commit against its first parent as an unlabelled
 pull request, and `--replay-range <range>` prints one table row per squash-merged pull request (subject ending in
-`(#N)`). Both use the same functions as CI and need no `GITHUB_*` variable. Over the 62 pull requests merged into `main`
-from #241 to #314 the rule would have skipped the leg on 1: flow code and its tests use `subprocess`, `Path.resolve`,
-`shutil` and `tempfile` almost everywhere.
+`(#N)`). Both apply the per-file rules above and need no `GITHUB_*` variable. Over the 62 pull requests merged into
+`main` from #241 to #314 the rule would have skipped the leg on 1: flow code and its tests use `subprocess`,
+`Path.resolve`, `shutil` and `tempfile` almost everywhere.
 
 ### Limits and accepted risk
 
-- A macOS-only break in a file judged neutral (for example plain `open` on a path whose case differs, or behaviour that
-  depends on a neutral operation) reaches `main` without a macOS run on the pull request. The push to `main` after the
-  merge runs the leg in full unless its tree equals the tested head's (see "Pushes to main"), and the daily scheduled
-  run always does and catches it; the maintainer then fixes the break and adds the missing pattern here and in
-  `scripts/macos_relevance_patterns.py`.
-- A change on the base branch is not part of the pull request's diff, so a base-only macOS break surfaces on `main`.
+- A macOS-only break is first seen in the merge queue: the pull request's own macOS checks skip and pass, and the merge
+  group that runs the legs in full catches it before it reaches `main` and blocks that group. Add the `ci-macos` label
+  to see such a break on the pull request itself.
+- A push to `main` skips the macOS legs, so a break that only the merged order of several groups produces surfaces in
+  the daily scheduled run.
+- The replay's per-file rules have their own blind spot: a file judged neutral (for example plain `open` on a path whose
+  case differs) can still break on macOS; extend the patterns here and in `scripts/macos_relevance_patterns.py` when the
+  replay is used to study such a break.
 - Skipped legs appear as very short points in the CI duration report.
-- A pull request without a merge commit (for example one with conflicts) has no checkout to judge; the gate then runs.
 
 ## CI Timing Regression Gate
 
@@ -739,11 +754,11 @@ ruleset when the sharded workflow merges, or the old check stays "Expected" and 
     - Guards are written as `steps.bookkeeping.outputs.skip != 'true'`, never as `== 'false'`, so a missing output runs
       the step. A step that must also run after a failure combines both:
       `if: always() && steps.bookkeeping.outputs.skip != 'true'`.
-- `.github/actions/macos-relevance-gate/action.yml`: Asks `scripts/macos_relevance.py` whether the macOS unit leg may
-  skip its expensive steps (see "macOS Relevance Gate" above). On a pull request it first fetches the parents of the
-  merge commit. It never fails a job: when the script cannot run, the action prints a warning and the leg runs.
-  - **Inputs:** none; the script reads the event file, `GITHUB_SHA` and `GITHUB_RUN_ATTEMPT` from the environment and
-    the changed files from local git. It needs no token beyond the checkout's credentials.
+- `.github/actions/macos-relevance-gate/action.yml`: Asks `scripts/macos_relevance.py` whether the macOS legs may skip
+  their expensive steps (see "macOS Relevance Gate" above). It calls no git and fetches nothing. It never fails a job:
+  when the script cannot run, the action prints a warning and the legs run.
+  - **Inputs:** none; the script reads `GITHUB_EVENT_NAME` and the pull request's labels from the event file. It needs
+    no token.
   - **Outputs:**
     - `skip`: `true` when the leg may skip its expensive steps, `false` in every other case.
   - **Prerequisites & Requirements:**

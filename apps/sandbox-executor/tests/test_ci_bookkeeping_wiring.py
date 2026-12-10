@@ -134,6 +134,15 @@ def _condition(block: list[str], item: str) -> str:
     return " ".join([block[starts[0]][len(key) :].strip(), *(line.strip() for line in folded)]).strip()
 
 
+def _step_value(step_text: str, key: str) -> str:
+    lines = step_text.splitlines()
+    starts = [index for index, line in enumerate(lines) if line.lstrip().startswith(f"{key}:")]
+    assert len(starts) == 1, f"the step has {len(starts)} {key!r} lines"
+    indent = len(lines[starts[0]]) - len(lines[starts[0]].lstrip())
+    folded = takewhile(lambda line: line.startswith(" " * (indent + 2)), lines[starts[0] + 1 :])
+    return " ".join([lines[starts[0]].lstrip()[len(key) + 1 :].strip(), *(line.strip() for line in folded)]).strip()
+
+
 def _step(block: list[str], item: str) -> Step:
     assert block[0].startswith(f"{item}name: "), f"a step does not start with its name: {block[0]!r}"
     return Step(block[0][len(f"{item}name: ") :], _condition(block, item), "\n".join(block))
@@ -384,7 +393,14 @@ def test_readme_documents_the_gate_the_roots_and_every_rule_it_prints() -> None:
 MAIN_PUSH_WORKFLOWS = pytest.mark.parametrize("workflow", GATED_WORKFLOWS)
 UPLOAD_STEP = "Upload timing record"
 UPLOAD_CONDITION = "github.event_name == 'push' && github.ref == 'refs/heads/main'"
-SKIP_AWARE_UPLOAD = "if-no-files-found: ${{ steps.bookkeeping.outputs.skip != 'true' && 'error' || 'ignore' }}"
+UPLOAD_CONDITIONS = {
+    "test-unit.yml": f"{UPLOAD_CONDITION} || github.event_name == 'schedule'",
+    "test-stress.yml": UPLOAD_CONDITION,
+}
+SKIP_AWARE_UPLOADS = {
+    "test-unit.yml": f"${{{{ {MACOS_GATE_GUARD} && 'error' || 'ignore' }}}}",
+    "test-stress.yml": f"${{{{ {GUARD} && 'error' || 'ignore' }}}}",
+}
 
 
 def test_main_push_workflows_are_wired_to_the_gate() -> None:
@@ -420,10 +436,8 @@ def test_main_push_job_may_read_pull_requests_and_write_nothing(workflow: str) -
 def test_a_skipped_main_push_cannot_fail_the_timing_upload(workflow: str) -> None:
     upload = {step.name: step for step in steps_of(workflow)}[UPLOAD_STEP]
 
-    assert upload.condition == UPLOAD_CONDITION
-    assert re.findall(r"^          if-no-files-found: .+$", upload.text, flags=re.MULTILINE) == [
-        f"          {SKIP_AWARE_UPLOAD}"
-    ]
+    assert upload.condition == UPLOAD_CONDITIONS[workflow]
+    assert _step_value(upload.text, "if-no-files-found") == SKIP_AWARE_UPLOADS[workflow]
 
 
 def test_readme_documents_pushes_to_main_and_every_main_push_rule() -> None:

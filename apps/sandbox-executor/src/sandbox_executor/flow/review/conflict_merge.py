@@ -5,7 +5,7 @@ import shutil
 import tempfile
 from dataclasses import dataclass, replace
 
-from sandbox_executor.flow.git_refs import _fetch_refspecs_error
+from sandbox_executor.flow.git_refs import LEDGER_DIR_PREFIX, _fetch_refspecs_error
 from sandbox_executor.flow.github.merge import PROTECTED_BRANCHES, _bare_branch
 from sandbox_executor.flow.host_remote import push_commit
 from sandbox_executor.flow.ledger_reconcile import reconcile_ledger_file
@@ -24,10 +24,6 @@ class _MergeOutcome:
     head_sha: str = ""
 
 
-def _is_ledger_path(path: str) -> bool:
-    return path.startswith("holon-knowledge/ledger/") and path.endswith(".jsonl")
-
-
 def _merge_target_ledger_only(worktree: str, target_ref: str, message: str) -> _MergeOutcome:
     env = {**os.environ, **REVIEW_GIT_ENV}
     merge = run_git(["merge", "--no-ff", "-m", message, target_ref], cwd=worktree, check=False, env=env)
@@ -35,7 +31,7 @@ def _merge_target_ledger_only(worktree: str, target_ref: str, message: str) -> _
         return _MergeOutcome(merged=True)
     unmerged = run_git(["diff", "--name-only", "--diff-filter=U"], cwd=worktree, check=False).stdout or ""
     paths = tuple(line.strip() for line in unmerged.splitlines() if line.strip())
-    if not paths or not all(_is_ledger_path(path) for path in paths):
+    if not paths or not all(path.startswith(LEDGER_DIR_PREFIX) and path.endswith(".jsonl") for path in paths):
         run_git(["merge", "--abort"], cwd=worktree, check=False)
         error = "" if paths else redact_agent_secrets((merge.stderr or merge.stdout or "").strip())
         return _MergeOutcome(merged=False, conflicting_paths=paths, error=error)

@@ -74,12 +74,6 @@ class _GhCall:
     target: str
     report_text: str
 
-    def review(self, flag: str) -> GhResult:
-        return _ran(self.github.post_review(self.target, flag, self.report_text))
-
-    def comment(self) -> GhResult:
-        return _ran(self.github.post_comment(self.target, self.report_text))
-
 
 class _GhSpawnError(RuntimeError):
     pass
@@ -98,7 +92,7 @@ def _review_exception(flag: str, self_approval_fallback: bool, exc: Exception) -
 
 def _submit_self_approval_fallback(call: _GhCall) -> ReviewAttempt:
     try:
-        fallback = call.review(_COMMENT_FLAG)
+        fallback = _ran(call.github.post_review(call.target, _COMMENT_FLAG, call.report_text))
     except Exception as exc:
         return _review_exception(_COMMENT_FLAG, True, exc)
     if fallback.returncode == 0:
@@ -109,7 +103,7 @@ def _submit_self_approval_fallback(call: _GhCall) -> ReviewAttempt:
 
 def _submit_review(call: _GhCall, flag: str) -> ReviewAttempt:
     try:
-        proc = call.review(flag)
+        proc = _ran(call.github.post_review(call.target, flag, call.report_text))
         if proc.returncode == 0:
             return ReviewAttempt(True, flag, True, False, review_submitted_output(proc.stdout))
         if flag != _APPROVE_FLAG or not is_self_approval_rejection(proc.stderr or ""):
@@ -126,7 +120,7 @@ def _post_discussion_comment(call: _GhCall, review: ReviewAttempt) -> CommentAtt
     if not review.attempted or review.success:
         return CommentAttempt(False, False, comment_not_attempted_output(review.attempted))
     try:
-        proc = call.comment()
+        proc = _ran(call.github.post_comment(call.target, call.report_text))
         if proc.returncode == 0:
             return CommentAttempt(True, True, comment_posted_output(proc.stdout))
         logger.warning("gh pr comment failed with returncode %s: %s", proc.returncode, proc.stderr)

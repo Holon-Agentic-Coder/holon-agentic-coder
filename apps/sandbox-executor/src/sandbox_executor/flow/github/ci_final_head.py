@@ -25,11 +25,9 @@ from sandbox_executor.flow.github.ci_failure_detail import (
 )
 from sandbox_executor.flow.github.ci_final_head_rerun import BOOKKEEPING_PATH_PREFIXES as BOOKKEEPING_PATH_PREFIXES
 from sandbox_executor.flow.github.ci_final_head_rerun import _bookkeeping_only as _bookkeeping_only
-from sandbox_executor.flow.github.ci_final_head_rerun import _code_unchanged as _code_unchanged
 from sandbox_executor.flow.github.ci_final_head_rerun import _eligible_run_ids, _rerun_timing_once
 from sandbox_executor.flow.github.ci_final_head_rerun import _failed_run_ids as _failed_run_ids
 from sandbox_executor.flow.github.ci_final_head_rerun import _git_changed_paths as _git_changed_paths
-from sandbox_executor.flow.github.ci_final_head_rerun import _timing_gate_only as _timing_gate_only
 from sandbox_executor.flow.github.ci_final_head_seams import (
     FinalHeadSeams,
     Probe,

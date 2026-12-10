@@ -93,14 +93,6 @@ def _bookkeeping_only(paths: list[str] | None) -> bool:
     return bool(paths) and all(path.startswith(BOOKKEEPING_PATH_PREFIXES) for path in paths)
 
 
-def _code_unchanged(paths: list[str] | None) -> bool:
-    return paths is not None and all(path.startswith(BOOKKEEPING_PATH_PREFIXES) for path in paths)
-
-
-def _timing_gate_only(details: list[dict[str, Any]]) -> bool:
-    return bool(details) and all(detail.get("timing_gate") for detail in details)
-
-
 def _failed_run_ids(ci_status: dict[str, Any], names: list[str]) -> list[str] | None:
     run_ids: list[str] = []
     for check in _failed_checks_by_name(ci_status, names):
@@ -113,7 +105,10 @@ def _failed_run_ids(ci_status: dict[str, Any], names: list[str]) -> list[str] | 
 
 
 def _eligible_run_ids(check: _FinalHeadCheck, record: dict[str, Any], ci_status: dict[str, Any]) -> list[str] | None:
-    if ci_status.get("pending", 0) > 0 or not _timing_gate_only(record["failed_details"]):
+    if ci_status.get("pending", 0) > 0:
+        return None
+    failed_details = record["failed_details"]
+    if not failed_details or not all(detail.get("timing_gate") for detail in failed_details):
         return None
     approved = (check.seams.approved_head or (lambda: approved_head_of(check.context)))()
     if not approved:
@@ -124,7 +119,7 @@ def _eligible_run_ids(check: _FinalHeadCheck, record: dict[str, Any], ci_status:
     paths = (check.seams.changed_paths or _pr_own_changed_paths(check.repo_dir, check.seams.proxy_env))(
         approved, measured_head
     )
-    if not _code_unchanged(paths):
+    if paths is None or not all(path.startswith(BOOKKEEPING_PATH_PREFIXES) for path in paths):
         return None
     return _failed_run_ids(ci_status, record["failed_checks"])
 

@@ -159,11 +159,11 @@ def _dirty_worktree_paths(porcelain_output: str) -> list[str]:
     return paths
 
 
-def _non_engine_dirty_paths(repo_dir: str) -> list[str]:
+def _dirty_paths(repo_dir: str) -> list[str]:
     status = run_git(["status", "--porcelain"], cwd=repo_dir, check=False)
     if status.returncode != 0 or not isinstance(status.stdout, str):
         return []
-    return [path for path in _dirty_worktree_paths(status.stdout) if not is_ledger_commit_path(path)]
+    return _dirty_worktree_paths(status.stdout)
 
 
 def restore_starting_branch(context: FlowContext, *, commit_ledger_rows: bool = True) -> None:
@@ -173,7 +173,10 @@ def restore_starting_branch(context: FlowContext, *, commit_ledger_rows: bool = 
     repo_dir = context.target_worktree
     if commit_ledger_rows:
         _commit_pending_ledger_rows(context, context.review_iterations_done, "run exit", push=False)
-    if dirty_paths := _non_engine_dirty_paths(repo_dir):
+    # why: after the run-exit commit attempt any engine row still dirty was not committed, so it is named too
+    if dirty_paths := [
+        path for path in _dirty_paths(repo_dir) if commit_ledger_rows or not is_ledger_commit_path(path)
+    ]:
         context.log(
             f"Warning: uncommitted changes remain in the worktree after Stage 5 ({', '.join(dirty_paths)}); "
             "they are carried over."

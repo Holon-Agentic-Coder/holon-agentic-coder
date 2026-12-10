@@ -194,6 +194,26 @@ def test_run_exit_without_the_ledger_commit_commits_nothing(
     assert not _logged(context, CARRIED_OVER)
 
 
+def test_stage5_restore_then_run_exit_names_the_uncommitted_engine_rows(
+    tmp_path_factory: pytest.TempPathFactory, tmp_path: Path
+) -> None:
+    work = _engine_work(tmp_path_factory, tmp_path)
+    _git(work, "branch", "parked")
+    context = _context(work)
+    context.starting_branch = "parked"
+    flow_before, origin_before = _head(work, FLOW_BRANCH), _origin_refs(tmp_path)
+    _record_routing_row(work)
+
+    restore_starting_branch(context, commit_ledger_rows=False)
+    restore_starting_branch(context)
+
+    assert _git(work, "symbolic-ref", "--short", "HEAD") == "parked"
+    assert _head(work, FLOW_BRANCH) == flow_before
+    assert _status(work) == [f" M {FRAGMENT}"]
+    assert _origin_refs(tmp_path) == origin_before
+    assert _logged(context, f"after Stage 5 ({FRAGMENT}); {CARRIED_OVER}")
+
+
 def test_run_exit_warning_names_only_non_engine_paths(tmp_path_factory: pytest.TempPathFactory, tmp_path: Path) -> None:
     work = _engine_work(tmp_path_factory, tmp_path)
     context = _context(work)

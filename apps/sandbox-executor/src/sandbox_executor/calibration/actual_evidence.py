@@ -93,23 +93,6 @@ def _latest_measurement[T](rows: list[dict[str, Any]], measure: Callable[[dict[s
     return next((value for row in latest_first if (value := measure(row)) is not None), None)
 
 
-def measured_tokens(rows: list[dict[str, Any]]) -> int | None:
-    return _latest_measurement(rows, _row_token_count)
-
-
-def measured_tool_call_failures(rows: list[dict[str, Any]]) -> int | None:
-    return _latest_measurement(rows, _row_tool_call_failures)
-
-
-def measured_tool_call_count(rows: list[dict[str, Any]]) -> int | None:
-    return _latest_measurement(rows, lambda row: _non_negative_count(row.get("tool_call_count")))
-
-
-def measured_duration_seconds(rows: list[dict[str, Any]]) -> float | None:
-    # why: created_at gaps between ledger rows span sync conflicts and resumes, so only a recorded duration counts
-    return _latest_measurement(rows, _row_duration_seconds)
-
-
 def _summary_records(
     execution_id: str, plan_branch: str, target_ref: str, target_worktree: str
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
@@ -157,10 +140,13 @@ def gather_execution_evidence(
         best_record=best_record,
         numstat_stdout=numstat_stdout,
         patch_meta=patch_meta,
-        duration_seconds=measured_duration_seconds(execution_rows),
-        tokens=measured_tokens(execution_rows),
-        tool_call_failures=measured_tool_call_failures(execution_rows),
-        tool_call_count=measured_tool_call_count(execution_rows),
+        # why: created_at gaps between ledger rows span sync conflicts and resumes, so only a recorded duration counts
+        duration_seconds=_latest_measurement(execution_rows, _row_duration_seconds),
+        tokens=_latest_measurement(execution_rows, _row_token_count),
+        tool_call_failures=_latest_measurement(execution_rows, _row_tool_call_failures),
+        tool_call_count=_latest_measurement(
+            execution_rows, lambda row: _non_negative_count(row.get("tool_call_count"))
+        ),
     )
 
 

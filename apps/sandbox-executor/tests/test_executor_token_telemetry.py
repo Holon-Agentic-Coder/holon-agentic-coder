@@ -9,7 +9,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from sandbox_executor.calibration.actual_evidence import measured_tokens
+from sandbox_executor.calibration.actual_evidence import _latest_measurement, _row_token_count
 from sandbox_executor.entrypoint import executor
 from sandbox_executor.entrypoint.executor import seams
 from sandbox_executor.ledger import read_merged_rows
@@ -128,7 +128,7 @@ class TestExecutorTokenTelemetry:
         assert row["output_tokens"] == 150
         assert row["cached_tokens"] == 100
         assert row["tokens"] == 700
-        assert measured_tokens([row]) == 700
+        assert _latest_measurement([row], _row_token_count) == 700
 
     def test_claude_turns_record_summed_cache_write_tokens_for_measured_tokens(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -161,7 +161,7 @@ class TestExecutorTokenTelemetry:
         assert row["cache_write_tokens"] == 21858
         assert row["cached_tokens"] == 23900
         assert row["tokens"] == 45770
-        assert measured_tokens([row]) == 45770
+        assert _latest_measurement([row], _row_token_count) == 45770
 
     def test_partial_token_usage_omits_none_fields_and_falls_back_in_measured_tokens(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -185,7 +185,7 @@ class TestExecutorTokenTelemetry:
         assert row["output_tokens"] == 90
         assert "cached_tokens" not in row
         assert "tokens" not in row
-        assert measured_tokens([row]) == 300
+        assert _latest_measurement([row], _row_token_count) == 300
 
     def test_zero_token_counts_are_recorded_and_preserved_by_measured_tokens(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -209,7 +209,7 @@ class TestExecutorTokenTelemetry:
         row = rows[0]
         for key in _TOKEN_ROW_KEYS:
             assert row[key] == 0
-        assert measured_tokens([row]) == 0
+        assert _latest_measurement([row], _row_token_count) == 0
 
     def test_absent_token_usage_omits_all_token_keys(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         def fake_turn(_cmd: list[str], **kwargs: Any) -> TurnResult:
@@ -225,7 +225,7 @@ class TestExecutorTokenTelemetry:
         row = rows[0]
         for key in _TOKEN_ROW_KEYS:
             assert key not in row
-        assert measured_tokens([row]) is None
+        assert _latest_measurement([row], _row_token_count) is None
 
     def test_non_token_usage_mock_attribute_is_ignored_safely(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -246,7 +246,7 @@ class TestExecutorTokenTelemetry:
         row = rows[0]
         for key in _TOKEN_ROW_KEYS:
             assert key not in row
-        assert measured_tokens([row]) is None
+        assert _latest_measurement([row], _row_token_count) is None
 
     def test_recording_token_telemetry_preserves_append_only_ledger_prefix(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

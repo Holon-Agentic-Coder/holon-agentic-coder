@@ -102,7 +102,7 @@ def test_load_metrics_physics_unexpected_error_propagates(monkeypatch):
         load_metrics_physics()
 
 
-def test_parse_predicted_metrics_from_ledger(monkeypatch):
+def test_from_plan_reads_predicted_metrics_from_ledger(monkeypatch):
     record = {
         "plan_id": "P-test-123",
         "p_success": 0.92,
@@ -126,7 +126,7 @@ def test_parse_predicted_metrics_from_ledger(monkeypatch):
     assert meta["plan_id"] == "P-test-123"
 
 
-def test_parse_predicted_metrics_from_markdown(monkeypatch):
+def test_from_plan_reads_predicted_metrics_from_markdown(monkeypatch):
     md_content = """# Plan
 
 ## Overall Plan Metrics
@@ -147,7 +147,7 @@ def test_parse_predicted_metrics_from_markdown(monkeypatch):
     assert pred.impact == 45.0
 
 
-def test_parse_predicted_metrics_multistep(monkeypatch):
+def test_from_plan_sums_multistep_predicted_metrics(monkeypatch):
     md_content = """# Plan
 
 ## Overall Plan Metrics

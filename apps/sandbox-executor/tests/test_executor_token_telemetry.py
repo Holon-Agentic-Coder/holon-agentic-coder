@@ -93,7 +93,7 @@ def _run_executor(
 
 
 class TestExecutorTokenTelemetry:
-    def test_multi_turn_execution_records_aggregated_tokens_for_measured_tokens(
+    def test_multi_turn_execution_records_aggregated_tokens_for_latest_token_measurement(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         calls = 0
@@ -130,7 +130,7 @@ class TestExecutorTokenTelemetry:
         assert row["tokens"] == 700
         assert _latest_measurement([row], _row_token_count) == 700
 
-    def test_claude_turns_record_summed_cache_write_tokens_for_measured_tokens(
+    def test_claude_turns_record_summed_cache_write_tokens_for_latest_token_measurement(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         calls = 0
@@ -163,7 +163,7 @@ class TestExecutorTokenTelemetry:
         assert row["tokens"] == 45770
         assert _latest_measurement([row], _row_token_count) == 45770
 
-    def test_partial_token_usage_omits_none_fields_and_falls_back_in_measured_tokens(
+    def test_partial_token_usage_omits_none_fields_and_falls_back_in_latest_token_measurement(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         def fake_turn(_cmd: list[str], **kwargs: Any) -> TurnResult:
@@ -187,7 +187,7 @@ class TestExecutorTokenTelemetry:
         assert "tokens" not in row
         assert _latest_measurement([row], _row_token_count) == 300
 
-    def test_zero_token_counts_are_recorded_and_preserved_by_measured_tokens(
+    def test_zero_token_counts_are_recorded_and_preserved_by_latest_token_measurement(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         def fake_turn(_cmd: list[str], **kwargs: Any) -> TurnResult:

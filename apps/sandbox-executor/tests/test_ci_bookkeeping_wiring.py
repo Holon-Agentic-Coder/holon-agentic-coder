@@ -385,7 +385,9 @@ MAIN_PUSH_WORKFLOWS = pytest.mark.parametrize("workflow", GATED_WORKFLOWS)
 UPLOAD_STEP = "Upload timing record"
 UPLOAD_CONDITION = "github.event_name == 'push' && github.ref == 'refs/heads/main'"
 UPLOAD_CONDITIONS = {
-    "test-unit.yml": f"{UPLOAD_CONDITION} && steps.macos_gate.outputs.skip != 'true'",
+    "test-unit.yml": (
+        f"{UPLOAD_CONDITION} && steps.macos_gate.outputs.skip != 'true' || github.event_name == 'schedule'"
+    ),
     "test-stress.yml": UPLOAD_CONDITION,
 }
 SKIP_AWARE_UPLOAD = "if-no-files-found: ${{ steps.bookkeeping.outputs.skip != 'true' && 'error' || 'ignore' }}"

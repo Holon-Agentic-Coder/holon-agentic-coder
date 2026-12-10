@@ -128,7 +128,8 @@ jobs:
             --override-label-present "$TIMING_OVERRIDE"
 
       - name: Upload timing record
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.macos_gate.outputs.skip != 'true'
+        # why: main pushes now skip the macOS legs, so the daily scheduled run on main also records their baselines.
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.macos_gate.outputs.skip != 'true' || github.event_name == 'schedule'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # why: v4
         with:
           name: ci-timing-test-unit-${{ matrix.timing-job }}-${{ matrix.os }}

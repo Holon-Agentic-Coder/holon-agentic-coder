@@ -23,8 +23,8 @@ def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) ->
             "Check a draft intent's scope without changing anything: report missing paths, propose companion files "
             "and warn about files no acceptance criterion names. Mark a file the intent creates with a trailing "
             "' (new)' or a leading 'new:'. Exits 1 when companions are proposed, 0 otherwise. Exits 2 when a scope "
-            "entry is a directory or glob or the intent text names a control-plane path. With --prototype, also exits 2 "
-            "when the diff does not apply at --base or reaches a module outside the scope (private names, "
+            "entry is a directory or glob or the intent text names a control-plane path. With --prototype, also "
+            "exits 2 when the diff does not apply at --base or reaches a module outside the scope (private names, "
             "type-checker workarounds, or callers of a changed helper)."
         ),
     )

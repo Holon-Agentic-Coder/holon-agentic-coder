@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import ast
 import io
+import re
 import tokenize
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -21,6 +22,7 @@ TYPE_CHECKER_DODGES = "type-checker-dodges"
 CALLERS = "callers"
 _ATTRIBUTE_BUILTINS = frozenset({"getattr", "setattr", "hasattr", "delattr"})
 _TYPE_IGNORE = "type: ignore"
+_PRIVATE_NAME_RE = re.compile(r"^_(?!_.*__$)")
 
 
 @dataclass(frozen=True)
@@ -58,7 +60,7 @@ def changed_python_files(tree: PrototypeTree) -> list[PatchedFile]:
 
 
 def is_private(name: str) -> bool:
-    return name.startswith("_") and not (name.startswith("__") and name.endswith("__"))
+    return _PRIVATE_NAME_RE.match(name) is not None
 
 
 def _private_import_findings(source: _AddedLineSource, node: ast.ImportFrom) -> Iterator[Finding | None]:

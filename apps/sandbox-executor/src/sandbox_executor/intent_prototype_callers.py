@@ -39,18 +39,14 @@ class _ChangedModule:
 
 
 class _TypingStripper(ast.NodeTransformer):
-    def visit_FunctionDef(self, node: ast.FunctionDef) -> ast.AST:
-        return self._strip_function(node)
-
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> ast.AST:
-        return self._strip_function(node)
-
-    def _strip_function(self, node: FunctionNode) -> ast.AST:
+    def visit_FunctionDef(self, node: FunctionNode) -> ast.AST:
         node.returns = None
         if node.body and isinstance(node.body[0], ast.Expr) and isinstance(node.body[0].value, ast.Constant):
             node.body = node.body[1:]
         self.generic_visit(node)
         return node
+
+    visit_AsyncFunctionDef = visit_FunctionDef
 
     def visit_arg(self, node: ast.arg) -> ast.AST:
         node.annotation = None
@@ -74,15 +70,21 @@ def _behaviour_dump(node: FunctionNode) -> str:
     return ast.dump(stripped, include_attributes=False)
 
 
+def _methods(class_node: ast.ClassDef) -> dict[str, FunctionNode]:
+    return {
+        f"{class_node.name}.{member.name}": member
+        for member in class_node.body
+        if isinstance(member, (ast.FunctionDef, ast.AsyncFunctionDef))
+    }
+
+
 def _functions(module: ast.Module | None) -> dict[str, FunctionNode]:
     found: dict[str, FunctionNode] = {}
     for node in module.body if module else []:
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             found[node.name] = node
         elif isinstance(node, ast.ClassDef):
-            for member in node.body:
-                if isinstance(member, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                    found[f"{node.name}.{member.name}"] = member
+            found.update(_methods(node))
     return found
 
 

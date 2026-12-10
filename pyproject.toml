@@ -28,8 +28,9 @@ holon = { path = "apps/sandbox-executor", editable = true }
 
 [tool.taskipy.tasks]
 clean = 'find . -name ".git" -prune -o -path "./.venv" -prune -o -type d \( -name "__pycache__" -o -name ".pytest_cache" -o -name ".ruff_cache" -o -name "*.egg-info" -o -name "build" -o -name "dist" -o -name ".mypy_cache" \) -exec rm -rf {} + && rm -rf .coverage coverage.xml htmlcov apps/sandbox-executor/build_all_images.log build_all_images.log'
-lint = "uv lock --check && git diff --exit-code uv.lock && ruff check . && ruff format --check . && python scripts/check_module_budgets.py && python scripts/check_self_explaining.py && python scripts/check_shallow_wrappers.py && mypy"
+lint = "uv lock --check && git diff --exit-code uv.lock && ruff check . && ruff format --check . && python scripts/check_module_budgets.py && python scripts/check_self_explaining.py && python scripts/check_shallow_wrappers.py && ty check && mypy"
 typecheck = "mypy"
+typecheck-ty = "ty check"
 lint-docs = 'python scripts/pinned_prettier.py --check "**/*.md"'
 check = "task lint && task lint-docs"
 format-code = "ruff check --fix . && ruff format ."

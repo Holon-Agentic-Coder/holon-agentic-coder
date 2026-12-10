@@ -86,7 +86,11 @@ file.
   and `pending/` directories are removed. A crash in between leaves duplicates that readers hide and that the next run
   skips before finishing the deletion, so promotion is idempotent: a second run changes zero bytes.
 - **Held fragments.** A fragment that is not UTF-8 or has a non-blank line that is not a JSON object is neither promoted
-  nor deleted. It is reported as a warning on stderr (and in `held` with `--json`), and the exit code stays 0.
+  nor deleted. So is a fragment with a row whose identity is already present with other bytes (on the canonical ledger,
+  in an earlier fragment or earlier in the same fragment, for example a row re-recorded with another `created_at`): a
+  held fragment contributes no rows, so a deleted fragment's rows are always on the canonical ledger byte for byte, as
+  the append-only check requires. Each held fragment is reported on stderr as
+  `held fragment <path>; it was neither promoted nor deleted` (and in `held` with `--json`), and the exit code stays 0.
 - **Snapshot check.** Each fragment's bytes are recorded when the promotion is planned and re-read before the ledger is
   written. Every ledger is checked before any is written: if any fragment of any ledger changed, nothing is appended to
   any ledger, no fragment is deleted, and the command exits 1.

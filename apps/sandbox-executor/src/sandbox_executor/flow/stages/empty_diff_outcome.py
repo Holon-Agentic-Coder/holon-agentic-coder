@@ -18,7 +18,7 @@ def empty_diff_failure(
     summary_row: dict[str, Any] | None,
     base_payload: dict[str, Any],
 ) -> StageResult:
-    guard_summary = empty_diff_summary(context.plan_branch)
+    guard_summary = empty_diff_summary(str(context.plan_branch))
     outcome, recorded = _empty_diff_outcome(context, exec_branch, summary_row, base_payload, guard_summary)
     guard_payload = {
         **base_payload,

@@ -116,7 +116,8 @@ def _reconcile_entry(repo_dir: str, entry: dict[str, Any], plan: str, runner: Gh
         return
     entry["intent_branch_on_origin"] = _origin_has_branch(repo_dir, intent_branch)
     recorded = entry.get("execution_branch")
-    _apply_fact(entry, "execution_branch", recorded if recorded in branches else (branches or [None])[-1], notes)
+    latest = branches[-1] if branches else None
+    _apply_fact(entry, "execution_branch", recorded if recorded in branches else latest, notes)
     if not entry.get("execution_branch"):
         return
     pr, ok = _child_pr(repo_dir, str(entry["execution_branch"]), runner)

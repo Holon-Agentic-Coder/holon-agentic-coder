@@ -31,7 +31,8 @@ from sandbox_executor.knowledge import ConsultEngine
 from sandbox_executor.quota_park import ExhaustedRunner, park_review, review_quota_stop
 from sandbox_executor.quota_step_down import PAYLOAD_KEY as STEP_DOWNS_KEY
 from sandbox_executor.quota_step_down import step_down_for_quota
-from sandbox_executor.review_accounting import accounting_of, render_accounting_lines
+from sandbox_executor.review_accounting import accounting_of, render_accounting_lines, settle_review_loop
+from sandbox_executor.review_convergence import unconverged_review_message
 from sandbox_executor.review_ensemble import ConsensusVerdict
 from sandbox_executor.worktree_head import restore_branch
 
@@ -70,6 +71,7 @@ def _run_review_stage_body(context: FlowContext, on_branch: list[str]) -> StageR
     diff_summary = _compute_diff_summary(context)
     loop_res, step_downs = _review_loop_with_step_down(context)
     consensus_info = {**loop_res.get("consensus", {}), "max_review_iterations": context.max_review_iterations}
+    settle_review_loop(loop_res.get("accounting"), consensus_info)
     review_package = _build_review_package(context, diff_summary, loop_res, review_consulted_ids, consensus_info)
     end_time = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
     dry_run_simulation = bool(context.dry_run) and consensus_info.get("status") == "not_measured"
@@ -166,12 +168,10 @@ def _describe_consensus_failure(context: FlowContext, outcome_ctx: ReviewOutcome
     summaries = "; ".join(render_reviewer_summary_line(r) for r in outcome_ctx.reviewers)
     if (halted := _halted_review_message(context, loop_res, loop_breach, ci_checks, summaries)) is not None:
         return halted
-    if loop_res.get("no_convergence"):
-        return (
-            f"Autonomous review halted after {outcome_ctx.consensus_info.get('iterations')} iteration(s): "
-            f"finding set did not converge across 3 consecutive iterations ({summaries}; rejected: no-convergence)."
-        )
-    if _reviewers_objected(loop_res):
+    objected = _reviewers_objected(loop_res)
+    if unconverged := unconverged_review_message(outcome_ctx.consensus_info, loop_res, summaries, objected):
+        return unconverged
+    if objected:
         return (
             f"Autonomous review requested changes: reviewers reported findings or did not approve ({summaries}). "
             "Findings and dispositions are recorded in executions.jsonl; no automatic resolver runs."

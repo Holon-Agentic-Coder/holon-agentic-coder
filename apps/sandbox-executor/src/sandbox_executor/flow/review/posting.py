@@ -182,7 +182,7 @@ def post_review_consensus(
         sleep_fn=sleep_fn,
     )
     record, posted = _posting_action_record(request, posting_res)
-    record_review_action(context, exec_file, record)
+    record_review_action(context, str(exec_file), record)
     if posted:
         return None, posting_res
     # why: fail closed; an approval nobody can see on the PR is not an approval.

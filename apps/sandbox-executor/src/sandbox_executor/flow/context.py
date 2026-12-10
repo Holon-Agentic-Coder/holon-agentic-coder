@@ -22,6 +22,7 @@ from sandbox_executor.flow.stage_status import (
     StageStatus,
 )
 from sandbox_executor.redaction import redact_agent_secrets
+from sandbox_executor.review_convergence import DEFAULT_MAX_REVIEW_ITERATIONS
 from sandbox_executor.review_ensemble import DEFAULT_ENSEMBLE_SIZE
 
 logger = logging.getLogger(__name__)
@@ -138,7 +139,7 @@ class FlowContext:
     proxy_attach: bool = False
     skip_push: bool = False
     skip_calibrate: bool = False
-    max_review_iterations: int = 25
+    max_review_iterations: int = DEFAULT_MAX_REVIEW_ITERATIONS
     review_ensemble_size: int = DEFAULT_ENSEMBLE_SIZE
     mitm_web: bool = False
     allow_overlap: bool = False
@@ -244,7 +245,7 @@ class FlowContext:
             proxy_attach=bool(data.get("proxy_attach", False)),
             skip_push=data.get("skip_push", False),
             skip_calibrate=data.get("skip_calibrate", False),
-            max_review_iterations=data.get("max_review_iterations", 25),
+            max_review_iterations=data.get("max_review_iterations", DEFAULT_MAX_REVIEW_ITERATIONS),
             review_ensemble_size=int(data.get("review_ensemble_size") or DEFAULT_ENSEMBLE_SIZE),
             mitm_web=data.get("mitm_web", False),
             allow_overlap=bool(data.get("allow_overlap", False)),

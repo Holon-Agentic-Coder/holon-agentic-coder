@@ -9,7 +9,6 @@ from sandbox_executor.git import (
     changed_paths,
     empty_diff_summary,
     get_diff_numstat,
-    get_head_commit,
     has_effective_diff,
     net_changed_paths,
     resolve_ref,
@@ -45,8 +44,8 @@ def test_run_git_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
     assert "Git command timed out" in str(exc_info.value)
 
 
-def test_resolve_ref_and_get_head_commit() -> None:
-    head_sha = get_head_commit(".")
+def test_resolve_ref_head_and_missing_refs() -> None:
+    head_sha = resolve_ref(".", "HEAD")
     assert head_sha is not None
     assert len(head_sha) == 40
     assert all(c in "0123456789abcdefABCDEF" for c in head_sha)

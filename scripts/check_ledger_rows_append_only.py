@@ -22,11 +22,6 @@ def _git(repo: Path, *args: str, stdin: bytes | None = None) -> bytes:
     return done.stdout
 
 
-def merge_base(repo: Path, base: str, head: str) -> str:
-    # why: rows that landed on the base branch after the branch point are not this pull request's edits.
-    return _git(repo, "merge-base", base, head).decode("ascii").strip()
-
-
 def ledger_paths_at(repo: Path, commit: str) -> list[str]:
     listing = _git(repo, "ls-tree", "-r", "-z", "--name-only", commit, "--", LEDGER_DIR).decode("utf-8")
     return [path for path in listing.split("\0") if _is_ledger_file(path)]
@@ -101,7 +96,8 @@ def _removed_file_problem(path: str, base_data: bytes, head: dict[str, bytes]) -
 
 
 def check_append_only(repo: Path, base: str, head: str) -> tuple[list[str], int]:
-    start = merge_base(repo, base, head)
+    # why: rows that landed on the base branch after the branch point are not this pull request's edits.
+    start = _git(repo, "merge-base", base, head).decode("ascii").strip()
     base_paths = ledger_paths_at(repo, start)
     base_blobs = read_blobs(repo, start, base_paths)
     head_blobs = read_blobs(repo, head, ledger_paths_at(repo, head))

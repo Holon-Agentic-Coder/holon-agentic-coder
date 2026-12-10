@@ -64,9 +64,6 @@ class ChainResult:
     rule: str
     detail: str = ""
 
-    def run_decision(self) -> Decision:
-        return Decision(False, self.rule, self.detail)
-
 
 # why: GitHub names a matrix job with its matrix values, as unit (ubuntu-latest) or unit (ubuntu-latest, 120).
 # why: a value that an include entry adds is left out of the name.

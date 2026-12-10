@@ -17,7 +17,6 @@ from scripts.macos_relevance import RelevanceFacts, decide, judge_commit
 from scripts.macos_relevance_git import (
     ChangedFile,
     blob_text,
-    changed_files,
     commit_parents,
     first_parent_commits,
     parse_name_status,
@@ -259,7 +258,9 @@ def test_changed_files_and_parents_of_a_merge(repo: FixtureRepo) -> None:
 
     assert head == sha
     assert len(parents) == 2
-    assert changed_files(repo.run, parents[0], head) == [ChangedFile("M", "pkg/calc.py")]
+    assert [verdict.change for verdict in judge_commit(repo.run, parents[0], head).verdicts] == [
+        ChangedFile("M", "pkg/calc.py")
+    ]
 
 
 def test_first_parent_commits_lists_the_subjects_oldest_first(repo: FixtureRepo) -> None:

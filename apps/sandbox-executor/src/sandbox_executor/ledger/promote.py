@@ -107,8 +107,7 @@ def _promotable_rows(
         return None
     fresh = _fresh_rows(ledger_name, parsed, seen)
     fresh_bytes = {line.encode("utf-8") for line, _row in fresh}
-    # why: the append-only check accepts a deleted fragment only when every row is on the canonical ledger byte for
-    # byte, so a row dropped by an identity-only dedupe (same identity, other bytes) would be lost; hold the fragment.
+    # why: an identity-only dedupe drops rows with other bytes; deleting their fragment would lose them for good
     if not _every_row_present(data, present | fresh_bytes):
         return None
     return fresh

@@ -53,15 +53,15 @@ def run_reference_benchmark(tasks: tuple[BenchmarkTask, ...] = TASKS) -> str:
     return report_to_json(report)
 
 
-def test_score_task_passes_when_evaluator_accepts() -> None:
+def test_run_pass_at_1_passes_when_evaluator_accepts() -> None:
     assert run_pass_at_1([TASKS[0]], lambda _task: True, COMMIT_SHA, clock=fixed_clock).results[0].passed is True
 
 
-def test_score_task_fails_when_evaluator_rejects() -> None:
+def test_run_pass_at_1_fails_when_evaluator_rejects() -> None:
     assert run_pass_at_1([TASKS[0]], lambda _task: False, COMMIT_SHA, clock=fixed_clock).results[0].passed is False
 
 
-def test_score_task_calls_evaluator_exactly_once() -> None:
+def test_run_pass_at_1_calls_evaluator_exactly_once() -> None:
     evaluated_task_ids: list[str] = []
 
     def counting_evaluator(task: BenchmarkTask) -> bool:

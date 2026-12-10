@@ -204,7 +204,7 @@ class ExecutionRun:
             self.repo_dir,
             self.plan_branch,
             ExecutionPromptInputs(self.plan_data, self.plan_content, self.intent_data),
-            self.exec_id,
+            str(self.exec_id),
         )
         if self.args.partial_branch and self.partial_head:
             base_prompt = f"{base_prompt}\n\n{continuation_note(self.args.partial_branch, self.partial_head)}"
@@ -274,7 +274,7 @@ class ExecutionRun:
             seams.record_budget_failure(
                 self.executions_ledger,
                 self.budget_breach,
-                record_id=self.exec_id,
+                record_id=str(self.exec_id),
                 target=self.notes_rel,
                 clock_elapsed=self.stage_timer.elapsed(),
                 reason=self.budget_reason,

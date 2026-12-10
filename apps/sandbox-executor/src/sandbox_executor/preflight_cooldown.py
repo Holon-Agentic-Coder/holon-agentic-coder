@@ -139,31 +139,31 @@ def parse_cooldown_ttl(output: str, now: float | None = None) -> float:
     return DEFAULT_COOLDOWN_SECONDS
 
 
+def _finite_timestamp(value: object) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    number = float(value)
+    return number if math.isfinite(number) else None
+
+
 def _parse_marker_payload(payload: Any) -> CooldownMarker | None:
     if not isinstance(payload, dict):
         return None
     provider = payload.get("provider")
     model = payload.get("model")
-    recorded_at = payload.get("recorded_at")
-    expires_at = payload.get("expires_at")
+    rec = _finite_timestamp(payload.get("recorded_at"))
+    exp = _finite_timestamp(payload.get("expires_at"))
     reason = payload.get("reason")
     output_excerpt = payload.get("output_excerpt")
-    has_strings = (
+    if not (
         isinstance(provider, str)
-        and bool(provider)
+        and provider
         and isinstance(model, str)
         and isinstance(reason, str)
         and isinstance(output_excerpt, str)
-    )
-    has_timestamps = all(
-        isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(float(value))
-        for value in (recorded_at, expires_at)
-    )
-    if not (has_strings and has_timestamps):
+    ):
         return None
-    rec = float(recorded_at)
-    exp = float(expires_at)
-    if exp <= rec:
+    if rec is None or exp is None or exp <= rec:
         return None
     return CooldownMarker(
         provider=provider,

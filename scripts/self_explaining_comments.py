@@ -10,9 +10,9 @@ from dataclasses import dataclass
 from pathlib import PurePosixPath
 
 try:
-    from scripts.self_explaining_hash import numbered_lines, shell_comments, toml_comments, yaml_comments
+    from scripts.self_explaining_hash import shell_comments, toml_comments, yaml_comments
 except ImportError:
-    from self_explaining_hash import numbered_lines, shell_comments, toml_comments, yaml_comments
+    from self_explaining_hash import shell_comments, toml_comments, yaml_comments
 
 REASON_PREFIX = "why:"
 MACHINE_DIRECTIVE = re.compile(r"(?:noqa\b|type:\s*\S|pragma:|fmt:\s*(?:off|on|skip)\b|shellcheck\s)")
@@ -109,15 +109,15 @@ def line_comment_findings(comments: Iterable[tuple[int, str]]) -> list[Finding]:
 
 
 def shell_findings(text: str) -> list[Finding]:
-    return line_comment_findings(shell_comments(numbered_lines(text)))
+    return line_comment_findings(shell_comments(enumerate(text.splitlines(), start=1)))
 
 
 def makefile_findings(text: str) -> list[Finding]:
-    return line_comment_findings(shell_comments(numbered_lines(text), heredocs=False))
+    return line_comment_findings(shell_comments(enumerate(text.splitlines(), start=1), heredocs=False))
 
 
 def yaml_findings(text: str) -> list[Finding]:
-    return line_comment_findings(yaml_comments(numbered_lines(text)))
+    return line_comment_findings(yaml_comments(list(enumerate(text.splitlines(), start=1))))
 
 
 def toml_findings(text: str) -> list[Finding]:

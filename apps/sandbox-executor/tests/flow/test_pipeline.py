@@ -136,7 +136,7 @@ class TestFlowStages:
             fake_git,
         )
         monkeypatch.setattr(
-            "sandbox_executor.flow._execution_effective_diff", lambda *_a, **_kw: (True, "1 file changed")
+            "sandbox_executor.flow.git_refs._execution_effective_diff", lambda *_a, **_kw: (True, "1 file changed")
         )
         with _review_loop_gh_stubs():
             res = run_review_stage(ctx)

@@ -567,7 +567,7 @@ def _lookup_fetch_flag(tmp_path, monkeypatch) -> bool:
         seen["fetch"] = fetch
         return _git(repo, "rev-parse", "--short", "HEAD").strip()
 
-    monkeypatch.setattr("sandbox_executor.flow._resolve_review_commit", fake_resolve)
+    monkeypatch.setattr("sandbox_executor.flow.git_refs._resolve_review_commit", fake_resolve)
     rt._resolve_branch(str(repo), "main")
     return seen["fetch"]
 

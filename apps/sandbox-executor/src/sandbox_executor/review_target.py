@@ -124,7 +124,7 @@ def _resolve_pr(repo_dir: str, target: str, run_gh: RunGh) -> ReviewTarget:
 
 
 def _resolve_branch(repo_dir: str, branch: str) -> ReviewTarget:
-    from sandbox_executor.flow import _resolve_review_commit
+    from sandbox_executor.flow.git_refs import _resolve_review_commit
 
     short_sha = _resolve_review_commit(repo_dir, branch, fetch=not workspace_mounted())
     if not short_sha or short_sha == branch:
@@ -179,7 +179,7 @@ def _fetched_branch_ref(repo_dir: str, branch: str, role: str) -> tuple[str | No
 
 
 def _pr_head_ref(repo_dir: str, sha: str) -> str | None:
-    from sandbox_executor.flow import _has_origin_remote
+    from sandbox_executor.flow.git_refs import _has_origin_remote
 
     if _commit_exists(repo_dir, sha):
         return sha
@@ -216,7 +216,7 @@ def verify_review_diff(repo_dir: str, target: ReviewTarget | str, base_branch: s
 
 
 def _classify_target_diff(repo_dir: str, target: ReviewTarget | str, base_branch: str) -> tuple[DiffVerdict, str]:
-    from sandbox_executor.flow import _execution_effective_diff, _execution_parent_plan_branch
+    from sandbox_executor.flow.git_refs import _execution_effective_diff, _execution_parent_plan_branch
 
     if isinstance(target, ReviewTarget) and not target.is_pr:
         target = target.head_branch

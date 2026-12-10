@@ -9,8 +9,8 @@ import re
 import uuid
 from dataclasses import dataclass
 
+import sandbox_executor.flow.process_reaper as process_reaper
 from sandbox_executor.exit_errors import FlowRunLockRefused
-from sandbox_executor.flow import process_reaper
 from sandbox_executor.flow.run_lock_record import RunLockHolder
 from sandbox_executor.git import run_git
 

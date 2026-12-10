@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # why: standard library only and Python 3.9 syntax, so the gate runs on the runner's own python3.
-# why: the merge queue runs the macOS legs on the exact tree that lands on main, so earlier runs only compete for runners.
+# why: the merge queue runs the macOS legs on the exact tree that lands on main; earlier runs only wait for runners.
 from __future__ import annotations
 
 import argparse

@@ -12,7 +12,6 @@ from sandbox_executor.entrypoint.test_failure_classify import (
     classify,
     diagnose,
     failing_files_untouched,
-    identity_suspects,
     pre_existing_untouched,
     scrubbed_environment,
     signatures_match_base,
@@ -152,7 +151,7 @@ def test_scrubbed_environment_keeps_everything_else_and_does_not_mutate_its_inpu
     assert scrubbed["PATH"] == "/usr/bin"
     assert scrubbed["GIT_DIR"] == "/w/.git"
     assert "GIT_COMMITTER_NAME" not in scrubbed
-    assert identity_suspects(env) == ("GIT_COMMITTER_NAME",)
+    assert diagnose((), ScriptedRerun(), ScriptedBase(PASS), env).environment_suspects == ("GIT_COMMITTER_NAME",)
 
 
 def test_scrubbed_environment_keeps_an_explicit_uv_cache() -> None:

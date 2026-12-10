@@ -89,6 +89,7 @@ __all__ = [
     "resolve_review_worktree",
     "sandbox_worktree_mounts",
     "target_worktree_problem",
+    "worktree_toplevel",
 ]
 
 TARGET_WORKTREE_PROBLEM_TEMPLATE: str = (
@@ -275,21 +276,17 @@ def is_default_branch_worktree(worktree: str, target_branch: str | None) -> bool
     return is_working_tree(worktree) and checked_out_branch(worktree) == normalise_base_branch(target_branch)
 
 
-def _worktree_toplevel(worktree: str) -> str:
+def worktree_toplevel(worktree: str) -> str:
     res = run_git(["rev-parse", "--show-toplevel"], cwd=worktree, check=False)
     top = res.stdout.strip()
     return os.path.normpath(top) if res.returncode == 0 and top else os.path.abspath(worktree)
-
-
-def flow_worktree_layout(default_worktree: str, slug: str) -> tuple[str, str]:
-    return derive_worktree_layout(_worktree_toplevel(default_worktree), slug)
 
 
 def ensure_flow_worktree_off_default(default_worktree: str, slug: str, target_branch: str | None) -> str:
     if not slug.strip():
         raise ValueError("Intent slug must be non-empty to provision a flow worktree.")
     base = normalise_base_branch(target_branch)
-    toplevel = _worktree_toplevel(default_worktree)
+    toplevel = worktree_toplevel(default_worktree)
     prune_worktrees(toplevel)
     worktree_path, branch_name = derive_worktree_layout(toplevel, slug)
     if os.path.exists(worktree_path):
@@ -351,7 +348,7 @@ def find_worktree_for_branch(worktree: str, branch: str) -> str | None:
 
 
 def ensure_pr_worktree(worktree: str, pr_number: int, head_branch: str) -> str:
-    toplevel = _worktree_toplevel(worktree)
+    toplevel = worktree_toplevel(worktree)
     prune_worktrees(toplevel)
     existing = find_worktree_for_branch(toplevel, head_branch)
     if existing:
@@ -380,7 +377,7 @@ def ensure_pr_worktree(worktree: str, pr_number: int, head_branch: str) -> str:
 
 def resolve_review_worktree(worktree: str, head_branch: str, pr_number: int | None = None) -> str:
     if checked_out_branch(worktree) == head_branch:
-        return _worktree_toplevel(worktree)
+        return worktree_toplevel(worktree)
     existing = find_worktree_for_branch(worktree, head_branch)
     if existing:
         return existing
@@ -395,7 +392,7 @@ def resolve_review_worktree(worktree: str, head_branch: str, pr_number: int | No
 def _reviewer_worktree_path(worktree: str, index: int) -> str:
     if isinstance(index, bool) or not isinstance(index, int) or index < 1:
         raise ValueError(f"reviewer index must be a positive integer, got {index!r}")
-    return f"{_worktree_toplevel(worktree)}-rev{index}"
+    return f"{worktree_toplevel(worktree)}-rev{index}"
 
 
 def prune_reviewer_worktree(worktree: str, index: int) -> None:
@@ -497,7 +494,7 @@ def _validated_sandbox_toplevel(target_worktree: str | None, role: str) -> str:
     problem = target_worktree_problem(target_worktree, subject="Sandbox worktree")
     if problem:
         raise RuntimeError(problem)
-    toplevel = _worktree_toplevel(target_worktree)
+    toplevel = worktree_toplevel(target_worktree)
     problem = default_branch_worktree_problem(
         toplevel, repository_default_branch(toplevel), command=f"The {role} container", subject="Sandbox worktree"
     )

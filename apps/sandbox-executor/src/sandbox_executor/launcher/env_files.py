@@ -1,4 +1,5 @@
 import contextlib
+import enum
 import logging
 import os
 import tempfile
@@ -95,14 +96,16 @@ def is_secret_env_item(key: str, value: str) -> bool:
     return is_secret_env_name(key) or redact_command([item]) != item or carries_url_password(value)
 
 
-def is_env_file_item(key: str, value: str) -> bool:
+class EnvRoute(enum.Enum):
+    PASSTHROUGH = "passthrough"
+    ENV_FILE = "env_file"
+    INLINE = "inline"
+
+
+def env_item_route(key: str, value: str) -> EnvRoute:
     if key.startswith(_HOLON_ENV_PREFIX):
-        return _fits_env_file(value)
-    return is_secret_env_item(key, value)
-
-
-def is_passthrough_env_item(key: str, value: str) -> bool:
-    return key.startswith(_HOLON_ENV_PREFIX) and not _fits_env_file(value)
+        return EnvRoute.ENV_FILE if _fits_env_file(value) else EnvRoute.PASSTHROUGH
+    return EnvRoute.ENV_FILE if is_secret_env_item(key, value) else EnvRoute.INLINE
 
 
 def _fits_env_file(value: str) -> bool:

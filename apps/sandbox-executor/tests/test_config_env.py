@@ -509,16 +509,16 @@ def test_layered_token_without_the_oauth_prefix_warns_by_name(monkeypatch, capsy
 
 def test_layered_token_ranks_between_the_explicit_variables_and_the_keychain(monkeypatch, fake_keychain):
     fake_keychain.entry = fake_token()
-    assert claude_credential.resolve_claude_credential_source()[0] == "keychain"
+    assert claude_credential.resolve_claude_credential_with_lookup()[0][0] == "keychain"
     layered = fake_token()
     monkeypatch.setenv("HOLON_AGENT_OAUTH_TOKEN", layered)
-    assert claude_credential.resolve_claude_credential_source() == (
+    assert claude_credential.resolve_claude_credential_with_lookup()[0] == (
         "HOLON_AGENT_OAUTH_TOKEN",
         "CLAUDE_CODE_OAUTH_TOKEN",
         layered,
     )
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-" + "api03-" + make_probe("a"))
-    assert claude_credential.resolve_claude_credential_source()[0] == "ANTHROPIC_API_KEY"
+    assert claude_credential.resolve_claude_credential_with_lookup()[0][0] == "ANTHROPIC_API_KEY"
 
 
 # --- nested invocations ---------------------------------------------------------------------------------------------

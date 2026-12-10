@@ -124,20 +124,19 @@ class TestReviewMergeabilityGuards:
     def test_check_pr_mergeability_local_git_fallback_with_remote_tracking_ref(self, monkeypatch):
         github = FakeGitHub(available=False)
 
-        def git_side_effect(args, **kwargs):  # noqa: PLR0911
+        resolved_refs = {
+            "origin/main^{commit}": "a" * 40,
+            "origin/feature-branch^{commit}": "b" * 40,
+            "origin/main": "origin/main",
+            "origin/feature-branch": "origin/feature-branch",
+        }
+
+        def git_side_effect(args, **kwargs):
             cmd = args[0]
             if cmd == "rev-parse":
                 ref = args[-1]
-                if ref == "origin/main^{commit}":
-                    return _git_result(returncode=0, stdout="a" * 40, stderr="")
-                if ref == "origin/feature-branch^{commit}":
-                    return _git_result(returncode=0, stdout="b" * 40, stderr="")
-                if ref == "origin/main":
-                    return _git_result(returncode=0, stdout="origin/main")
-                if ref == "feature-branch":
-                    return _git_result(returncode=1, stdout="")
-                if ref == "origin/feature-branch":
-                    return _git_result(returncode=0, stdout="origin/feature-branch")
+                if ref in resolved_refs:
+                    return _git_result(returncode=0, stdout=resolved_refs[ref])
                 return _git_result(returncode=1, stdout="")
             if cmd == "merge-tree":
                 assert args[2] == "b" * 40

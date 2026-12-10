@@ -3,6 +3,8 @@ import os
 import queue
 import signal
 import tempfile
+from dataclasses import dataclass
+from typing import Any
 
 import pytest
 from sandbox_executor import turns
@@ -77,15 +79,24 @@ class FakeClock:
         return self.now
 
 
+@dataclass(frozen=True)
+class ProcScript:
+    exit_at: Any = None
+    returncode: int = 0
+    stdout: Any = b""
+    stderr: bytes = b""
+    ignores_sigterm: bool = False
+
+
 class FakeProc:
-    def __init__(self, clock, exit_at=None, returncode=0, stdout=b"", stderr=b"", ignores_sigterm=False):  # noqa: PLR0913
+    def __init__(self, clock, script: ProcScript):
         self.clock = clock
-        self.exit_at = exit_at
-        self.final_returncode = returncode
+        self.exit_at = script.exit_at
+        self.final_returncode = script.returncode
         self.pid = CHILD_PID
-        self.stdout = stdout if isinstance(stdout, TickStream) else io.BytesIO(stdout)
-        self.stderr = io.BytesIO(stderr)
-        self.ignores_sigterm = ignores_sigterm
+        self.stdout = script.stdout if isinstance(script.stdout, TickStream) else io.BytesIO(script.stdout)
+        self.stderr = io.BytesIO(script.stderr)
+        self.ignores_sigterm = script.ignores_sigterm
         self.returncode = None
         self.popen_kwargs = {}
 
@@ -111,7 +122,7 @@ class FakeProc:
 class Harness:
     def __init__(self, **proc_kwargs):
         self.clock = FakeClock()
-        self.proc = FakeProc(self.clock, **proc_kwargs)
+        self.proc = FakeProc(self.clock, ProcScript(**proc_kwargs))
         self.signals = []
         self.sleeps = 0
         self.on_tick = None
@@ -145,14 +156,12 @@ class Harness:
     def getpgid(self, pid):
         return CHILD_PID if pid == CHILD_PID else OWN_PGID
 
-    def run(self, turn=300, stall=90, stage_timer=None, watch_path=None, getpgid=None, watch_tree=None):  # noqa: PLR0913
+    def run(self, turn=300, stall=90, getpgid=None, **watch: Any):
         return run_turn(
             ["agent", "-p", "prompt"],
             turn_budgets=TurnBudgets(turn_seconds=turn, stall_seconds=stall),
-            stage_timer=stage_timer,
             stage="plan",
-            watch_path=watch_path,
-            watch_tree=watch_tree,
+            **watch,
             clock=self.clock,
             sleeper=self.sleeper,
             popen_factory=self.popen,

@@ -62,15 +62,7 @@ def _describe(argv: Sequence[str]) -> str:
     return text if len(text) <= 160 else f"{text[:157]}..."
 
 
-def gh_write_command(args: Any, shell: bool = False) -> str | None:  # noqa: C901
-    """Return a description of ``args`` when it is a ``gh`` write command, otherwise None."""
-    try:
-        argv = _argv(args, shell)
-    except (TypeError, ValueError):
-        return None
-    if not argv or os.path.basename(argv[0]) != "gh":
-        return None
-    rest = argv[1:]
+def _leading_positionals(rest: Sequence[str]) -> list[str]:
     positionals: list[str] = []
     skip = False
     for tok in rest:
@@ -85,6 +77,18 @@ def gh_write_command(args: Any, shell: bool = False) -> str | None:  # noqa: C90
         positionals.append(tok)
         if len(positionals) == 2:
             break
+    return positionals
+
+
+def gh_write_command(args: Any, shell: bool = False) -> str | None:
+    try:
+        argv = _argv(args, shell)
+    except (TypeError, ValueError):
+        return None
+    if not argv or os.path.basename(argv[0]) != "gh":
+        return None
+    rest = argv[1:]
+    positionals = _leading_positionals(rest)
     if not positionals:
         return None
     group = positionals[0]

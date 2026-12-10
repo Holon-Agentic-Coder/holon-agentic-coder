@@ -4,7 +4,9 @@ import os
 import subprocess
 import sys
 import tempfile
+from dataclasses import dataclass
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 from sandbox_executor.entrypoint import executor
@@ -167,14 +169,15 @@ class _FakeRunner:
         return ["agy", prompt]
 
 
-def _run_executor_main(  # noqa: PLR0913
-    tmp_path,
-    plan_row: dict,
-    plan_md: str | None,
-    intent_row: dict,
-    commands: list | None = None,
-    plan_branch: str = "I-456/P-123/_",
-) -> list[dict]:
+@dataclass(frozen=True)
+class _ExecutorRun:
+    commands: list | None = None
+    plan_branch: str = "I-456/P-123/_"
+
+
+def _run_executor_main(tmp_path, plan_row: dict, plan_md: str | None, intent_row: dict, **run: Any) -> list[dict]:
+    options = _ExecutorRun(**run)
+    commands = options.commands
     runner = _FakeRunner()
 
     def side_effect(args, cwd=None, **kwargs):
@@ -203,7 +206,7 @@ def _run_executor_main(  # noqa: PLR0913
         mp.setattr(seams, "run_cmd", side_effect)
         mp.setattr(seams, "get_runner", lambda *args, **kwargs: runner)
         mp.setattr(seams, "validate_mounted_workspace", _validate_stub)
-        mp.setattr(sys, "argv", ["executor.py", plan_branch, "claude-agent", "claude-opus-5-5"])
+        mp.setattr(sys, "argv", ["executor.py", options.plan_branch, "claude-agent", "claude-opus-5-5"])
         exit_code = 0
         try:
             executor.main()
@@ -274,15 +277,13 @@ class IncrementalNotesHarness:
         }
 
     @staticmethod
-    def write_notes(content, returncode=0, stop_reason=None, breach=None, stdout="", stderr=""):  # noqa: PLR0913
+    def write_notes(content, **turn_fields):
         def turn(path):
             if content is not None:
                 os.makedirs(os.path.dirname(path), exist_ok=True)
                 with open(path, "a", encoding="utf-8") as f:
                     f.write(content)
-            return TurnResult(
-                returncode=returncode, stop_reason=stop_reason, breach=breach, stdout=stdout, stderr=stderr
-            )
+            return TurnResult(**{"returncode": 0, **turn_fields})
 
         return turn
 

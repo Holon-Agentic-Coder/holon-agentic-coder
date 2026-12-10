@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import functools
+import hashlib
 import json
 import logging
 import math
@@ -27,6 +28,7 @@ from sandbox_executor.review_request import (
     format_scoped_body,
 )
 from sandbox_executor.review_target import ReviewTarget
+from sandbox_executor.reviewer_result_store import PassKey, persist_reviewer_result, saved_pass
 from sandbox_executor.scaffold import REVIEW_LOOP_TEMPLATE
 from sandbox_executor.turns import AuthoringOutcome, TurnRunner, run_turn, supervise_authoring_turn
 
@@ -630,9 +632,13 @@ def run_ensemble(
     clear_error = _clear_iteration(request.repo_dir, iteration_rel)
     if clear_error is not None:
         return [_undispatched(request, index, agent, model, clear_error) for index in range(1, size + 1)]
+    kept = _kept_from_partial_pass(request, size)
     results: list[ReviewerResult] = []
     once = OnceSleeper(sleep)
     for index in range(1, size + 1):
+        if index in kept:
+            _record(request, results, kept[index])
+            continue
         isolation_error = _isolate(request.repo_dir, results, consequence="stopping the ensemble", level=logging.ERROR)
         if isolation_error is not None:
             results.append(_undispatched(request, index, agent, model, isolation_error))
@@ -644,9 +650,61 @@ def run_ensemble(
             seams["stage_timer"].credit(wait)
             _remove_scratch(request.repo_dir, os.path.dirname(result.report_path))
             result = run()
-        results.append(result)
+        _record(request, results, result)
     _remove_leftovers(request.repo_dir, results, iteration_rel)
     return results
+
+
+def _record(request: ReviewRequest, results: list[ReviewerResult], result: ReviewerResult) -> None:
+    persist_reviewer_result(request.repo_dir, request.iteration, result.index, _pass_key(request), _saved_form(result))
+    results.append(result)
+
+
+# why: a scoped delta pass and a full pass on one head review different diffs, so a verdict is reused only when the
+# why: base, diff and PR text it judged are the same.
+def _pass_key(request: ReviewRequest) -> PassKey:
+    digest = hashlib.sha256()
+    for part in (request.base_ref, request.pr_title, request.pr_body, request.diff_text):
+        digest.update(part.encode("utf-8", "surrogatepass"))
+        digest.update(b"\0")
+    return PassKey(request.head_sha, digest.hexdigest())
+
+
+def _saved_form(result: ReviewerResult) -> dict[str, Any]:
+    return {**serialize_reviewer_result(result), "report_text": result.report_text}
+
+
+def _restored(index: int, saved: Mapping[str, Any]) -> ReviewerResult | None:
+    try:
+        result = deserialize_reviewer_result(saved)
+    except (AttributeError, TypeError, ValueError):
+        return None
+    if result.status is not ReviewerStatus.COMPLETED or result.index != index:
+        return None
+    text = saved.get("report_text")
+    return replace(result, report_text=text if isinstance(text, str) else None, elapsed_seconds=None)
+
+
+# why: a full pass on the unchanged head was not cut short, so it is reviewed again as before; only COMPLETED
+# why: verdicts are reused, so a FAILED or missing slot is dispatched again and the consensus stays fail-closed.
+def _kept_from_partial_pass(request: ReviewRequest, size: int) -> dict[int, ReviewerResult]:
+    saved = saved_pass(request.repo_dir, request.iteration, _pass_key(request))
+    if saved is None:
+        return {}
+    pass_number, reviewers = saved
+    kept: dict[int, ReviewerResult] = {}
+    for index in range(1, size + 1):
+        result = _restored(index, reviewers[index]) if index in reviewers else None
+        if result is not None:
+            kept[index] = replace(result, report_path=reviewer_report_rel(request.iteration, index))
+    if len(kept) == size:
+        return {}
+    for index, result in kept.items():
+        _announce(
+            f"Reviewer {index} ({result.agent}) {result.verdict} kept from iteration {pass_number} "
+            f"on unchanged head {request.head_sha}; not dispatched again."
+        )
+    return kept
 
 
 def _shared_seams(request: ReviewRequest, seams: Mapping[str, Any]) -> dict[str, Any]:

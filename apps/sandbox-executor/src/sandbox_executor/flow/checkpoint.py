@@ -13,6 +13,7 @@ from sandbox_executor.flow.constants import CURRENT_CONTEXT_SCHEMA_VERSION
 from sandbox_executor.flow.context import FlowContext, FlowStage, StageResult, StageStatus
 from sandbox_executor.flow.stage_status import REVIEW_BOUNDARY_STATUSES
 from sandbox_executor.quota_park import PARKED_QUOTA, PAYLOAD_KEY
+from sandbox_executor.review_convergence import DEFAULT_MAX_REVIEW_ITERATIONS
 
 CURRENT_CHECKPOINT_SCHEMA_VERSION: int = 1
 _PARKED_FIELDS = ("status", "resume_after", "reset_at", "stage")
@@ -49,7 +50,7 @@ def _migrate_v0_to_v1(data: dict[str, Any]) -> dict[str, Any]:
     context.setdefault("token_reduce", False)
     context.setdefault("skip_push", False)
     context.setdefault("skip_calibrate", False)
-    context.setdefault("max_review_iterations", 25)
+    context.setdefault("max_review_iterations", DEFAULT_MAX_REVIEW_ITERATIONS)
     context.setdefault("mitm_web", False)
     context.setdefault("stage_results", {})
     context.setdefault("logs", [])

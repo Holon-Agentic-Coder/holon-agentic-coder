@@ -27,7 +27,6 @@ from scripts.ci_timing_gate import (
     exceeds_relative,
     fetch_baseline,
     main,
-    parse_junit,
     read_junit,
     rolling_median,
     safe_fetch,
@@ -172,7 +171,7 @@ def test_report_appended_to_failure_and_step_summary(
 # JUnit parsing
 
 
-def test_parse_junit_nested_missing_time_and_duplicate_names(tmp_path: Path) -> None:
+def test_read_junit_nested_missing_time_and_duplicate_names(tmp_path: Path) -> None:
     report = tmp_path / "report.xml"
     report.write_text(
         "<testsuites><testsuite name='outer'><testsuite name='inner'>"
@@ -182,7 +181,7 @@ def test_parse_junit_nested_missing_time_and_duplicate_names(tmp_path: Path) -> 
         "<testcase classname='pkg.d' name='test_z' time=''/>"
         "</testsuite></testsuite></testsuites>"
     )
-    assert parse_junit(str(report)) == {
+    assert read_junit(str(report))[0] == {
         "pkg.a::test_x": 1.5,
         "pkg.b::test_x": 2.25,
         "pkg.c::test_y": 0.0,
@@ -197,7 +196,7 @@ def test_read_junit_prefers_the_suite_time_over_the_sum(tmp_path: Path) -> None:
     report = tmp_path / "report.xml"
     write_junit(report, {"tests.m::a": 30.0, "tests.m::b": 50.0}, suite_time=41.5)
     assert read_junit(str(report)) == ({"tests.m::a": 30.0, "tests.m::b": 50.0}, 41.5, "suite")
-    assert parse_junit(str(report)) == {"tests.m::a": 30.0, "tests.m::b": 50.0}
+    assert read_junit(str(report))[0] == {"tests.m::a": 30.0, "tests.m::b": 50.0}
 
 
 def test_read_junit_sums_the_test_cases_without_a_suite_time(tmp_path: Path) -> None:

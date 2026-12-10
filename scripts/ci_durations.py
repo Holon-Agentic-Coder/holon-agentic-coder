@@ -50,10 +50,6 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _cell(text: str) -> str:
-    return text.replace("|", "\\|")
-
-
 def format_summary(regressions: list[Regression], ceilings: Ceilings, meta: ReportMeta) -> list[str]:
     lines = [
         "### CI durations: slowest jobs against their baseline",
@@ -71,8 +67,11 @@ def format_summary(regressions: list[Regression], ceilings: Ceilings, meta: Repo
     ]
     for reg in regressions:
         ceiling = ceiling_for(reg.row, ceilings)
+        workflow, job, runner = (
+            cell.replace("|", "\\|") for cell in (reg.row.workflow, reg.row.job_key, reg.row.runner_os)
+        )
         lines.append(
-            f"| {_cell(reg.row.workflow)} / {_cell(reg.row.job_key)} | {_cell(reg.row.runner_os)} "
+            f"| {workflow} / {job} | {runner} "
             f"| {reg.row.duration_seconds:.0f} s | {reg.median:.0f} s | {reg.delta:+.0f} s | {reg.ratio:.2f}x "
             f"| {f'{ceiling} s' if ceiling is not None else 'n/a'} | [run]({reg.row.run_url}) |"
         )

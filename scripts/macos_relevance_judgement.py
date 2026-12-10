@@ -6,7 +6,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 
 from scripts.ci_bookkeeping_chain import Decision
-from scripts.macos_relevance_git import GitRunner, blob_text, changed_files
+from scripts.macos_relevance_git import GitRunner, blob_text, parse_name_status
 from scripts.macos_relevance_rules import BY_PATH, CONTENT_CAP, Verdict, judge_change
 
 # why: scripts.ci_bookkeeping_gate.RESULT_AFFECTING_LABELS carries the same literal; a test keeps the two equal.
@@ -79,7 +79,7 @@ def verdicts_decision(verdicts: Sequence[Verdict]) -> Decision:
 
 def judge_commit(runner: GitRunner, base: str, head: str) -> Judgement:
     try:
-        changes = changed_files(runner, base, head)
+        changes = parse_name_status(runner(["diff", "--name-status", "-z", "-M", "--no-ext-diff", base, head, "--"]))
     except GIT_ERRORS as error:
         return Judgement(Decision(False, RULE_CHANGED_FILES_UNREADABLE, type(error).__name__))
     revs = {"new": head, "old": base}

@@ -18,10 +18,11 @@ from scripts.ci_bookkeeping_gate import (
     BOOKKEEPING_ROOTS,
     BOOKKEEPING_SUFFIXES,
     RESULT_AFFECTING_LABELS,
+    RULE_NON_BOOKKEEPING_CHANGE,
     RUN_RULES,
     SKIP_RULES,
     decide,
-    first_outside_path,
+    diff_rule,
     is_bookkeeping_path,
     safe_decide,
 )
@@ -123,11 +124,15 @@ def test_bookkeeping_suffixes_are_the_file_types_the_skipped_hygiene_job_checks(
     assert BOOKKEEPING_SUFFIXES == (".md", ".json", ".jsonl")
 
 
-def test_first_outside_path_names_the_first_path_that_is_not_bookkeeping() -> None:
-    assert first_outside_path([PLAN_FILE, REPORT_FILE]) is None
-    assert first_outside_path([]) is None
-    assert first_outside_path([PLAN_FILE, CODE_FILE, "README.md"]) == CODE_FILE
-    assert first_outside_path([PLAN_FILE, "plans/tool.py", CODE_FILE]) == "plans/tool.py"
+def test_diff_rule_names_the_first_path_that_is_not_bookkeeping() -> None:
+    assert diff_rule(GateClient(REPO, TOKEN, pushed(PLAN_FILE, REPORT_FILE)), SHA_B, SHA_C)[0] is None
+    assert diff_rule(GateClient(REPO, TOKEN, pushed()), SHA_B, SHA_C)[0] is None
+    assert diff_rule(GateClient(REPO, TOKEN, pushed(PLAN_FILE, CODE_FILE, "README.md")), SHA_B, SHA_C)[0] == Decision(
+        False, RULE_NON_BOOKKEEPING_CHANGE, CODE_FILE
+    )
+    assert diff_rule(GateClient(REPO, TOKEN, pushed(PLAN_FILE, "plans/tool.py", CODE_FILE)), SHA_B, SHA_C)[
+        0
+    ] == Decision(False, RULE_NON_BOOKKEEPING_CHANGE, "plans/tool.py")
 
 
 # --- a push (synchronize) --------------------------------------------------------------------------------------------

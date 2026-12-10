@@ -8,8 +8,8 @@ from collections.abc import Iterator
 from typing import Any, TextIO
 
 from sandbox_executor.ledger.fragments import (
+    FRAGMENT_SUFFIX,
     UNSCOPED_ROOT,
-    fragment_path,
     ledger_name_of,
     pending_dir_for,
     root_intent_id,
@@ -78,10 +78,10 @@ def _route_line(canonical_path: str, line: str, fallback_root: str | None) -> tu
         row = None
     if not isinstance(row, dict):
         return os.path.join(pending_dir_for(canonical_path), f"{UNSCOPED_ROOT}.jsonl"), line
-    target = fragment_path(canonical_path, row)
-    if fallback_root and root_intent_id(row) == UNSCOPED_ROOT:
-        target = os.path.join(pending_dir_for(canonical_path), f"{fallback_root}.jsonl")
-    return target, _stamped_line(line, row)
+    root = root_intent_id(row)
+    if fallback_root and root == UNSCOPED_ROOT:
+        root = fallback_root
+    return os.path.join(pending_dir_for(canonical_path), f"{root}{FRAGMENT_SUFFIX}"), _stamped_line(line, row)
 
 
 def route_lines(canonical_path: str, text: str) -> dict[str, str]:

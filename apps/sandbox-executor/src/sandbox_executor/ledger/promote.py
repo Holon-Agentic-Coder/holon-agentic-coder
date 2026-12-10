@@ -102,10 +102,6 @@ def plan_ledger(canonical_path: str) -> LedgerPromotion:
     return LedgerPromotion(ledger_name, canonical_path, _ordered_lines(kept), tuple(promoted), tuple(held))
 
 
-def plan_promotion(repo_root: str) -> PromotionPlan:
-    return PromotionPlan(tuple(plan_ledger(path) for path in canonical_ledger_paths(repo_root)))
-
-
 def _check_snapshots(ledger: LedgerPromotion) -> None:
     for snapshot in ledger.promoted:
         if _read_ledger_bytes(snapshot.path) != snapshot.data:
@@ -161,7 +157,7 @@ def promote(
     threshold_met = root_intents >= threshold
     if not (force or threshold_met):
         return PromotionResult(root_intents, threshold, force, threshold_met)
-    plan = plan_promotion(repo_root)
+    plan = PromotionPlan(tuple(plan_ledger(path) for path in canonical_ledger_paths(repo_root)))
     appended, deleted = apply_promotion(plan)
     held = tuple(
         os.path.relpath(path, repo_root).replace(os.sep, "/") for ledger in plan.ledgers for path in ledger.held

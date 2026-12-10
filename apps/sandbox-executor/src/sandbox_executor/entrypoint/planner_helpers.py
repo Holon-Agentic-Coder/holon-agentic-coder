@@ -11,7 +11,6 @@ from datetime import UTC, datetime
 from typing import NoReturn
 
 from sandbox_executor import artefacts
-from sandbox_executor.agent_api_error import detect_api_error
 from sandbox_executor.decomposition_rule import should_decompose
 from sandbox_executor.module_budget_guard import module_budget_change_authorised, refusal_message, without_budget_config
 from sandbox_executor.plan_attempt import discard_untracked_plan_file, write_failure_detail
@@ -236,10 +235,6 @@ def _fail_plan_attempt(repo_dir: str, plan_md_rel: str, message: str) -> NoRetur
 def _strip_markdown_fence(text: str) -> str:
     match = re.search(r"```(?:markdown|md)?\s*\n(.*?)\n```", text, re.DOTALL)
     return match.group(1).strip() if match else text
-
-
-def _api_error_of(outcome: AuthoringOutcome) -> str | None:
-    return detect_api_error(*(text for turn in outcome.turns for text in (turn.stdout, turn.stderr)))
 
 
 def _quota_stop_of(outcome: AuthoringOutcome) -> str | None:

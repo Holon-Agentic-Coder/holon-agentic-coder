@@ -135,12 +135,6 @@ def _apply_turn_sync(
     return resolved_target, None
 
 
-def sync_before_review_iteration(
-    context: FlowContext, resolved_target: ReviewTarget | None, target_branch: str, iteration: int
-) -> tuple[ReviewTarget | None, str | None]:
-    return _apply_turn_sync(context, resolved_target, target_branch, f"before iteration {iteration}")
-
-
 def sync_iteration_mergeability(
     context: FlowContext,
     resolved_target: ReviewTarget | None,
@@ -150,7 +144,7 @@ def sync_iteration_mergeability(
 ) -> tuple[ReviewTarget | None, dict[str, Any], bool, str | None]:
     mergeability = mergeability_probe()
     before_sha = resolved_target.head_sha if resolved_target is not None else ""
-    updated, sync_error = sync_before_review_iteration(context, resolved_target, target_branch, iteration)
+    updated, sync_error = _apply_turn_sync(context, resolved_target, target_branch, f"before iteration {iteration}")
     if sync_error is None and updated and updated.head_sha and updated.head_sha != before_sha:
         mergeability = mergeability_probe()
     return updated, mergeability, bool(mergeability.get("is_dirty")), sync_error

@@ -678,7 +678,7 @@ def _turn_ctx(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, result: SyncResul
 
 def _iteration_sync(ctx: FlowContext) -> ReviewTarget | None:
     target = ReviewTarget(raw=FLOW_BRANCH, head_branch=FLOW_BRANCH, head_sha="a" * 40)
-    updated, error = sync_points.sync_before_review_iteration(ctx, target, "main", 2)
+    updated, _, _, error = sync_points.sync_iteration_mergeability(ctx, target, "main", 2, lambda: {})
     assert error is None
     return updated
 

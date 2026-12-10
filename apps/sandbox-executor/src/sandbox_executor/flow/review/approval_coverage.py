@@ -5,10 +5,10 @@ from typing import NamedTuple
 from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.github.ci_reverify import _consensus_of, _same_commit, approved_head_of
 from sandbox_executor.flow.review.approval_fingerprint import (
+    FINGERPRINT_VERSION,
     approval_fingerprint_of,
     fingerprints_match,
     is_bookkeeping_only_move,
-    is_current_version,
 )
 from sandbox_executor.review_accounting import count_accounting
 
@@ -42,7 +42,11 @@ def approval_covers(context: FlowContext, repo_dir: str, head: str | None) -> Ap
     recorded = approved_fingerprint_of(context)
     consensus = _consensus_of(context)
     base = str(consensus.get("base_branch") or context.intent_data.get("target_branch") or "main")
-    current = approval_fingerprint_of(repo_dir, head, base) if is_current_version(recorded) else None
+    current = (
+        approval_fingerprint_of(repo_dir, head, base)
+        if (recorded or "").startswith(f"{FINGERPRINT_VERSION}:")
+        else None
+    )
     if not current:
         return ApprovalCoverage(False, UNKNOWN_CHANGE, recorded)
     how = SAME_FINGERPRINT if fingerprints_match(recorded, current) else CHANGED

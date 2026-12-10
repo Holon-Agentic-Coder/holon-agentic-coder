@@ -2,11 +2,14 @@ name: "macOS Relevance Gate"
 description:
   "Decides from the event alone whether the macOS legs may skip their expensive steps: they run in full in the merge
   queue, on the daily schedule, on a manual run and on a pull request labelled ci-macos, and skip on other pull request
-  and main-push runs"
+  and main-push runs; in the merge queue they also skip when a later entry of the build window runs them
+  (scripts/merge_queue_head.py)"
 outputs:
   skip:
-    description: "'true' when the leg may skip its expensive steps; 'false' in every other case, errors included"
-    value: ${{ steps.decide.outputs.skip }}
+    description:
+      "'true' when the leg may skip its expensive steps, by the relevance decision or the merge queue head check;
+      'false' in every other case, errors included"
+    value: ${{ steps.decide.outputs.skip == 'true' || steps.queue_head.outputs.skip == 'true' }}
 runs:
   using: "composite"
   steps:
@@ -18,5 +21,17 @@ runs:
         # The script returns 0 for every decision. Anything else (no python3, a broken checkout) runs the macOS leg.
         if ! python3 -m scripts.macos_relevance; then
           echo "::warning::The macOS relevance gate could not decide; the macOS legs run."
+          echo "skip=false" >> "${GITHUB_OUTPUT}"
+        fi
+    - name: merge queue head (decide)
+      id: queue_head
+      if: github.event_name == 'merge_group'
+      shell: bash
+      working-directory: ${{ github.workspace }}
+      env:
+        GITHUB_TOKEN: ${{ github.token }}
+      run: |
+        if ! python3 -m scripts.merge_queue_head; then
+          echo "::warning::The merge queue head check could not decide; the macOS legs run."
           echo "skip=false" >> "${GITHUB_OUTPUT}"
         fi

@@ -10,13 +10,13 @@ from sandbox_executor import claude_keychain, preflight, preflight_image_commit
 from sandbox_executor.cli import PACKAGE_LOGGER_NAME, _CurrentStderrHandler, configure_cli_logging, main
 from sandbox_executor.exit_errors import MissingAntigravitySessionError
 from sandbox_executor.preflight import (
-    PROBE_PROMPT,
     PreflightResult,
     PreflightStatus,
-    classify_probe_output,
     resolve_timeout,
     run_preflight_probe,
 )
+from sandbox_executor.preflight_output import classify_probe_output
+from sandbox_executor.preflight_probe_cmd import PROBE_PROMPT
 from sandbox_executor.preflight_secret_args import reference_secret_args
 
 from tests.leak_assertions import CREDENTIAL_FREE_URLS, assert_no_leak, make_probe, make_url_probe, url_userinfo_cases

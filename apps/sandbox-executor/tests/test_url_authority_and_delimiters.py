@@ -11,7 +11,7 @@ import tempfile
 from collections.abc import Iterator
 
 import pytest
-from sandbox_executor import cli, local_llm, preflight
+from sandbox_executor import cli, local_llm, preflight_probe_cmd
 from sandbox_executor.cli import doctor as cli_doctor
 from sandbox_executor.launcher import env_files
 
@@ -209,7 +209,7 @@ def _run_delimiter_case(value: str) -> tuple[int, _DockerRecorder, list[str], di
     ):
         mp.setattr(subprocess, "run", docker)
         rc = cli.run_docker_container("planner", "img", [], agent_id="claude-agent")
-        probe_argv, probe_secret = preflight.build_probe_docker_cmd(
+        probe_argv, probe_secret = preflight_probe_cmd.build_probe_docker_cmd(
             "claude-agent", "m", "img", "probe", session_mounts=[]
         )
     echo = [line for line in stdout.getvalue().splitlines() if line.startswith("Executing:")]
@@ -426,7 +426,9 @@ def _run_forwarded_value(name: str, value: str) -> tuple[int, _DockerRecorder, l
     ):
         mp.setattr(subprocess, "run", docker)
         rc = cli.run_docker_container("planner", "img", [], agent_id="claude-agent")
-        probe_argv, probe_env = preflight.build_probe_docker_cmd("claude-agent", "m", "img", "probe", session_mounts=[])
+        probe_argv, probe_env = preflight_probe_cmd.build_probe_docker_cmd(
+            "claude-agent", "m", "img", "probe", session_mounts=[]
+        )
     echo = [line for line in stdout.getvalue().splitlines() if line.startswith("Executing:")]
     return rc, docker, probe_argv, probe_env, echo
 

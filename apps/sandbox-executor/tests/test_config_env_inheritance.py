@@ -131,11 +131,11 @@ def test_nested_invocation_inherits_and_forwards_the_same_values(token_layers, m
 
 
 def test_probe_uses_the_same_env_file_route(token_layers, monkeypatch):
-    from sandbox_executor import preflight
+    from sandbox_executor import preflight_probe_cmd
 
     cli.resolve_layered_configuration()
     monkeypatch.setattr("sandbox_executor.launcher.mounts.build_network_isolation_args", lambda *_a, **_kw: [])
-    cmd, secret_env = preflight.build_probe_docker_cmd("claude", "m", "holon/agent-claude", "probe", [])
+    cmd, secret_env = preflight_probe_cmd.build_probe_docker_cmd("claude", "m", "holon/agent-claude", "probe", [])
     assert secret_env["HOLON_AGENT_OAUTH_TOKEN"] == token_layers
     assert secret_env["HOLON_CONFIG_RESOLVED"] == "1"
     assert_no_fragment(" ".join(cmd), token_layers)

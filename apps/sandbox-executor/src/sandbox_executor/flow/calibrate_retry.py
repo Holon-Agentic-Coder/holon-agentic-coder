@@ -14,7 +14,8 @@ from sandbox_executor.agent_api_error import MESSAGE_MAX_CHARS, detect_api_error
 from sandbox_executor.budgets import BudgetBreach
 from sandbox_executor.calibration import CalibrationFormatError, CalibrationSelfCheckError
 from sandbox_executor.ledger import LedgerRewriteError
-from sandbox_executor.preflight import PreflightStatus, matching_statuses
+from sandbox_executor.preflight import PreflightStatus
+from sandbox_executor.preflight_output import matching_statuses
 from sandbox_executor.redaction import redact_agent_secrets
 from sandbox_executor.review_failure import (
     FailureCause,

@@ -4,121 +4,50 @@ import contextlib
 import functools
 import logging
 import os
-import re
 import shutil
 import subprocess
 import time
-import uuid
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from typing import Any
 
 from sandbox_executor import claude_token_migration, local_llm, preflight_cooldown, preflight_image_commit
 from sandbox_executor.agent_defaults import AGENT_IMAGE_MAPPING, normalise_agent_id
-from sandbox_executor.claude_credential import pin_claude_credential, resolve_claude_credential_with_lookup
+from sandbox_executor.claude_credential import resolve_claude_credential_with_lookup
 from sandbox_executor.config_env_keys import PREFLIGHT_DEFAULT_TIMEOUT_SECONDS as DEFAULT_TIMEOUT_SECONDS
 from sandbox_executor.config_env_keys import PREFLIGHT_SKIP_ENV_VAR as SKIP_ENV_VAR
 from sandbox_executor.config_env_keys import PREFLIGHT_TIMEOUT_ENV_VAR as TIMEOUT_ENV_VAR
 from sandbox_executor.exit_errors import MissingAntigravitySessionError
-from sandbox_executor.preflight_model_error import is_model_error
+from sandbox_executor.preflight_output import (
+    _EXPECTED_REPLY_RE,
+    HINTS,
+    STALE_IMAGE_HINT,
+    _combine_streams,
+    _should_retry_probe,
+    classify_probe_output,
+)
+from sandbox_executor.preflight_probe_cmd import (
+    _new_probe_container_name,
+    _split_secret_env,
+    _with_container_name,
+    build_probe_docker_cmd,
+)
 from sandbox_executor.preflight_result import PreflightResult, PreflightStatus, redact_output
-from sandbox_executor.preflight_secret_args import reference_secret_args
 
 logger = logging.getLogger(__name__)
 
-PROBE_PROMPT = "Reply with the single word OK."
-_EXPECTED_REPLY_RE = re.compile(r"^\s*OK[.!]?\s*$", re.MULTILINE | re.IGNORECASE)
 CLEANUP_TIMEOUT_SECONDS = 10.0
 DEFAULT_MAX_ATTEMPTS = 3
 DEFAULT_RETRY_DELAY_SECONDS = 2.0
-_MAX_NOT_LOGGED_IN_RETRIES = 1
 _EXCERPT_CHARS = 800
 _TRUTHY_ENV_VALUES = ("1", "true", "yes", "on")
 _OSS_MODE_TRUTHY_VALUES = ("true", "1")
 _DOCKER_RUN_ENV_FILE_INSERT_INDEX = 2
-_PROBE_CONTAINER_PREFIX = "holon-preflight-"
-_PROBE_CONTAINER_ID_LENGTH = 12
-_STALE_IMAGE_HINT = (
-    "Commit any edits under src, entrypoint or the Dockerfile, then rebuild the Holon images from this checkout "
-    "(make build-images) so the runner image matches the host engine, "
-    "or pass --skip-preflight (HOLON_SKIP_PREFLIGHT=1) to launch anyway."
-)
 
 _DECISIVE_TIMEOUT_STATUSES = (
     PreflightStatus.QUOTA_EXHAUSTED,
     PreflightStatus.NOT_LOGGED_IN,
     PreflightStatus.EXPIRED_KEY,
 )
-
-_PATTERNS: tuple[tuple[PreflightStatus, re.Pattern[str]], ...] = (
-    (
-        PreflightStatus.QUOTA_EXHAUSTED,
-        re.compile(
-            r"(?:HTTP|status|code|error)[\s:=]*429\b|\b429\b\W*(?:too\s+many|quota|rate|resource)|RESOURCE_EXHAUSTED"
-            r"|quota\s+(?:exceeded|exhausted)|exceeded\s+(?:your|the)\s+(?:current\s+)?quota"
-            r"|rate[\s_-]?limit(?:ed)?|too\s+many\s+requests|usage\s+limit"
-            r"|spend(?:ing)?\s+limit|billing\s+(?:hard\s+)?limit|credit\s+balance\s+is\s+too\s+low|out\s+of\s+credits",
-            re.IGNORECASE,
-        ),
-    ),
-    (
-        PreflightStatus.NOT_LOGGED_IN,
-        re.compile(
-            r"not\s+logged\s+in|please\s+(?:log\s*in|login|sign\s*in|authenticate)|run\s+\S+\s+login"
-            r"|missing\s+(?:required\s+)?(?:api\s+)?credentials|no\s+(?:api\s+key|credentials)\s+(?:found|provided)"
-            r"|session\s+(?:directory\s+)?(?:not\s+found|missing|does\s+not\s+exist)|authentication\s+required"
-            r"|(?:api\s+key|token)\s+(?:is\s+)?(?:not\s+set|missing|required)",
-            re.IGNORECASE,
-        ),
-    ),
-    (
-        PreflightStatus.EXPIRED_KEY,
-        re.compile(
-            r"(?:key|token|credential|session|login)s?\s+(?:has\s+|have\s+|is\s+)?expired"
-            r"|invalid[\s_-]+(?:api[\s_-]+)?(?:key|token|x-api-key|credentials)"
-            r"|(?:HTTP|status|code|error)[\s:=]*401\b|\b401\s+Unauthori[sz]ed|UNAUTHENTICATED"
-            r"|unauthori[sz]ed|authentication[\s_]+(?:failed|error)",
-            re.IGNORECASE,
-        ),
-    ),
-)
-
-_HINTS: dict[PreflightStatus, str] = {
-    PreflightStatus.OK: "",
-    PreflightStatus.QUOTA_EXHAUSTED: (
-        "The provider reports exhausted quota or a rate limit. Wait for the quota to reset, or choose another runner "
-        "with --agent or HOLON_AGENT."
-    ),
-    PreflightStatus.NOT_LOGGED_IN: (
-        "No usable credential reached the container. Set HOLON_AGENT_KEY, or initialise and mount the runner's session "
-        "(see docs/executor/agent_credentials_requirements.md), or choose another runner with --agent or HOLON_AGENT."
-    ),
-    PreflightStatus.EXPIRED_KEY: (
-        "The provider rejected the credential as invalid or expired. Renew HOLON_AGENT_KEY or re-authorise the "
-        "mounted session."
-    ),
-    PreflightStatus.UNKNOWN: (
-        "The probe failed for an unrecognised reason; check the output below. Check that the model name is valid "
-        "for this runner (--model or HOLON_MODEL; run 'holon models' to inspect supported models) and that the image "
-        "exists (make build). Use --skip-preflight to bypass this check."
-    ),
-}
-
-
-def classify_probe_output(exit_code: int | None, output: str) -> PreflightStatus:
-    text = output or ""
-    if exit_code == 0 and _EXPECTED_REPLY_RE.search(text):
-        return PreflightStatus.OK
-    for status, pattern in _PATTERNS:
-        if pattern.search(text):
-            return status
-    if exit_code == 0 and text.strip():
-        return PreflightStatus.OK
-    return PreflightStatus.UNKNOWN
-
-
-def matching_statuses(text: str) -> set[PreflightStatus]:
-    return {status for status, pattern in _PATTERNS if pattern.search(text)}
 
 
 def preflight_skipped_by_env(environ: Mapping[str, str] | None = None) -> bool:
@@ -155,72 +84,6 @@ def _missing_credential_output(agent: str, agent_id: str, session_mounts: list[s
     return f"No HOLON_AGENT_KEY is set and no session credentials for '{agent}' were found to mount."
 
 
-def _new_probe_container_name() -> str:
-    return f"{_PROBE_CONTAINER_PREFIX}{uuid.uuid4().hex[:_PROBE_CONTAINER_ID_LENGTH]}"
-
-
-def _collect_forwarded_holon_env(agent_id: str) -> dict[str, str]:
-    from sandbox_executor.agent_runner import RETIRED_ENV_VARS
-    from sandbox_executor.config_env import RESOLVED_MARKER
-
-    forwarded: dict[str, str] = {
-        key: value
-        for key, value in os.environ.items()
-        if key.startswith("HOLON_") and key != "HOLON_ROLE" and key not in RETIRED_ENV_VARS
-    }
-    pin_claude_credential(forwarded, agent_id)
-    forwarded["HOLON_AGENT_ID"] = agent_id
-    forwarded[RESOLVED_MARKER] = "1"
-    forwarded[SKIP_ENV_VAR] = "1"
-    return forwarded
-
-
-def _append_docker_env_args(cmd: list[str], env: Mapping[str, str]) -> dict[str, str]:
-    from sandbox_executor.launcher import env_files
-
-    secret_env: dict[str, str] = {}
-    for key, value in sorted(env.items()):
-        route = env_files.env_item_route(key, value)
-        if route is env_files.EnvRoute.PASSTHROUGH:
-            secret_env[key] = value
-            cmd.extend(["-e", key])
-        elif route is env_files.EnvRoute.ENV_FILE:
-            secret_env[key] = value
-        else:
-            cmd.extend(["-e", f"{key}={value}"])
-    return secret_env
-
-
-def _split_secret_env(secret_env: Mapping[str, str]) -> tuple[dict[str, str], dict[str, str]]:
-    from sandbox_executor.launcher import env_files
-
-    passthrough_env = {
-        key: value
-        for key, value in secret_env.items()
-        if env_files.env_item_route(key, value) is env_files.EnvRoute.PASSTHROUGH
-    }
-    file_env = {key: value for key, value in secret_env.items() if key not in passthrough_env}
-    return passthrough_env, file_env
-
-
-def build_probe_docker_cmd(
-    agent: str, model: str, image: str, container_name: str, session_mounts: list[str]
-) -> tuple[list[str], dict[str, str]]:
-    from sandbox_executor.agent_runner import runners
-    from sandbox_executor.launcher import mounts, proxy_paths
-
-    agent_id = normalise_agent_id(agent)
-    cmd = ["docker", "run", "--rm", "-i", "--name", container_name]
-    env = _collect_forwarded_holon_env(agent_id)
-    secret_env = _append_docker_env_args(cmd, env)
-    cmd.extend(proxy_paths._gateway_host_args())
-    cmd.extend(session_mounts)
-    cmd.extend(mounts.build_network_isolation_args())
-    cmd.append(image)
-    cmd.extend(reference_secret_args(runners[agent_id].compose_cmd(model, PROBE_PROMPT), secret_env))
-    return cmd, secret_env
-
-
 def _result(  # noqa: PLR0913
     status: PreflightStatus,
     agent: str,
@@ -239,7 +102,7 @@ def _result(  # noqa: PLR0913
         image=image,
         exit_code=exit_code,
         output_excerpt=excerpt,
-        hint=_HINTS[status] if hint is None else hint,
+        hint=HINTS[status] if hint is None else hint,
         skipped=skipped,
     )
 
@@ -272,7 +135,7 @@ def _real_docker_blocker(agent: str, model: str, image: str) -> PreflightResult 
 def _stale_image_blocker(agent: str, model: str, image: str) -> PreflightResult | None:
     check = preflight_image_commit.check_image_source_commit(image)
     if check is not None and check.stale:
-        return _result(PreflightStatus.UNKNOWN, agent, model, image, output=check.describe(), hint=_STALE_IMAGE_HINT)
+        return _result(PreflightStatus.UNKNOWN, agent, model, image, output=check.describe(), hint=STALE_IMAGE_HINT)
     return None
 
 
@@ -351,24 +214,6 @@ class _ProbeTarget:
     model: str
     image: str
     limit: float
-
-
-def _is_retryable_unknown(result: PreflightResult) -> bool:
-    return result.status is PreflightStatus.UNKNOWN and not is_model_error(result.output_excerpt)
-
-
-def _should_retry_probe(result: PreflightResult, not_logged_in_retries: int) -> bool:
-    if _is_retryable_unknown(result):
-        return True
-    # why: host auth checks already passed, so one retry absorbs transient mount races while failing closed
-    return result.status is PreflightStatus.NOT_LOGGED_IN and not_logged_in_retries < _MAX_NOT_LOGGED_IN_RETRIES
-
-
-def _with_container_name(docker_cmd: list[str], container_name: str) -> list[str]:
-    updated = list(docker_cmd)
-    name_index = updated.index("--name") + 1
-    updated[name_index] = container_name
-    return updated
 
 
 def _run_probe_with_retries(
@@ -495,19 +340,3 @@ def _run_probe(
     output = _combine_streams(proc.stdout, proc.stderr)
     status = classify_probe_output(proc.returncode, output)
     return _result(status, target.agent, target.model, target.image, exit_code=proc.returncode, output=output)
-
-
-def _combine_streams(stdout: Any, stderr: Any) -> str:
-    out = _decode(stdout)
-    err = _decode(stderr)
-    if out and err and not out.endswith("\n"):
-        return f"{out}\n{err}"
-    return out + err
-
-
-def _decode(value: Any) -> str:
-    if value is None:
-        return ""
-    if isinstance(value, bytes):
-        return value.decode("utf-8", errors="replace")
-    return str(value)

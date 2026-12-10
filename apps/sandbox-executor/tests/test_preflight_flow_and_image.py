@@ -8,7 +8,7 @@ import sys
 from typing import NamedTuple
 
 import pytest
-from sandbox_executor import preflight, preflight_image_commit, preflight_outage
+from sandbox_executor import preflight, preflight_image_commit, preflight_outage, preflight_output
 from sandbox_executor.cli import PACKAGE_LOGGER_NAME, _CurrentStderrHandler, main
 from sandbox_executor.cli.preflight import preflight_gate
 from sandbox_executor.flow import get_default_checkpoint_path
@@ -437,7 +437,7 @@ def test_check_image_source_commit_marks_unlabeled_local_image_stale_on_engine_c
     check = _check(engine_repo[0], stdout=stdout)
     assert check is not None and check.stale and check.image_commit is None and not check.image_commit_found
     assert check.host_commit == engine_repo[1] and engine_repo[1] in check.describe() and _LABEL in check.describe()
-    assert not preflight.matching_statuses(check.describe())
+    assert not preflight_output.matching_statuses(check.describe())
 
 
 def test_check_image_source_commit_skips_failed_inspect_or_a_non_engine_dir(engine_repo, tmp_path, monkeypatch, caplog):
@@ -480,7 +480,7 @@ def test_probe_and_flow_gate_refuse_a_stale_image_before_running_the_runner(prob
     result = _probe_with(monkeypatch, _STALE_CHECK, run)
     assert not result.ok and _OLD_SHA in result.output_excerpt and _NEW_SHA in result.output_excerpt
     assert "--skip-preflight" in result.hint and preflight_outage.connectivity_reason(result) is None
-    assert not preflight.matching_statuses(result.output_excerpt + result.hint)
+    assert not preflight_output.matching_statuses(result.output_excerpt + result.hint)
     gate = _probe_with(
         monkeypatch, _STALE_CHECK, run, lambda: preflight_gate("claude-agent", "claude-opus-5-5", sleep=lambda _: 0)
     )

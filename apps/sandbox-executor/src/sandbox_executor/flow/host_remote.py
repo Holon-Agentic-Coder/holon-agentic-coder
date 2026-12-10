@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import re
 import time
 from collections.abc import Callable
@@ -8,6 +9,8 @@ from typing import Any
 from sandbox_executor.git import run_git
 from sandbox_executor.redaction import redact_agent_secrets
 from sandbox_executor.ref_names import is_over_limit_rejection, named_push_rejection
+
+logger = logging.getLogger(__name__)
 
 DEFAULT_REMOTE = "origin"
 PUSH_ATTEMPTS = 3
@@ -71,6 +74,11 @@ def _push_input_error(source: str, branch: str, remote: str) -> str | None:
     if not (_OBJECT_ID.match(source) or (source.startswith("refs/heads/") and _is_branch_name(source[11:]))):
         return "refusing to push: the source is not a full hex object id or a refs/heads/ ref"
     return _name_error("push", branch, remote)
+
+
+def _push_subject(source: str, branch: str, remote: str) -> str:
+    shown = source[:12] if _OBJECT_ID.match(source) else source
+    return f"host push of {shown} to '{branch}' through '{remote}'"
 
 
 def _push_commit_once(repo_dir: str, source: str, branch: str, remote: str = DEFAULT_REMOTE) -> None:
@@ -140,15 +148,19 @@ def push_commit(
     remote: str = DEFAULT_REMOTE,
     log: Callable[[str], None] | None = None,
 ) -> None:
+    subject = _push_subject(source, branch, remote)
+    started = time.monotonic()
     for attempt in range(1, max(PUSH_ATTEMPTS, _TRANSIENT_NETWORK_ATTEMPTS) + 1):
         try:
             _push_commit_once(repo_dir, source, branch, remote)
+            logger.info("%s done in %.1f s (%d attempt(s))", subject, time.monotonic() - started, attempt)
             return
         except HostRemoteError as exc:
             is_transient, attempt_limit, wait_seconds = _push_failure_plan(exc.detail, attempt)
             if log is not None:
                 log(_format_push_failure(exc, attempt, attempt_limit, wait_seconds, is_transient))
             if wait_seconds is None:
+                logger.info("%s failed in %.1f s (%d attempt(s))", subject, time.monotonic() - started, attempt)
                 raise
             time.sleep(wait_seconds)
 

@@ -23,9 +23,19 @@ FunctionNode = ast.FunctionDef | ast.AsyncFunctionDef
 
 
 @dataclass(frozen=True)
+class ChangedHelpers:
+    callables: frozenset[str]
+    methods: frozenset[tuple[str, str]]
+
+    @property
+    def searched_names(self) -> list[str]:
+        return sorted(self.callables | {method for _, method in self.methods})
+
+
+@dataclass(frozen=True)
 class _ChangedModule:
     patched: PatchedFile
-    helper_names: frozenset[str]
+    helpers: ChangedHelpers
 
 
 class _TypingStripper(ast.NodeTransformer):
@@ -109,8 +119,18 @@ def behaviour_changed(before: str, after: str) -> set[str]:
     return _with_same_file_callers(changed, before_functions)
 
 
-def exposed_helper_names(changed: set[str]) -> set[str]:
-    return {part for name in changed for part in name.split(".")}
+def exposed_helpers(changed: set[str]) -> ChangedHelpers:
+    callables: set[str] = set()
+    methods: set[tuple[str, str]] = set()
+    for name in changed:
+        class_name, _, method = name.rpartition(".")
+        if not class_name:
+            callables.add(method)
+        elif method.startswith("__") and method.endswith("__"):
+            callables.add(class_name)
+        else:
+            methods.add((class_name, method))
+    return ChangedHelpers(frozenset(callables), frozenset(methods))
 
 
 def _grep_files(worktree: str, sha: str, names: list[str]) -> set[str]:
@@ -124,10 +144,14 @@ def _grep_files(worktree: str, sha: str, names: list[str]) -> set[str]:
     return files
 
 
-def _caller_lines(
+def _aliases_of(bindings: ImportBindings, changed_path: str) -> set[str]:
+    return {local for local, path in bindings.module_aliases.items() if path == changed_path}
+
+
+def _callable_caller_lines(
     module: ast.Module, bindings: ImportBindings, changed_path: str, names: frozenset[str]
 ) -> Iterator[tuple[int, str]]:
-    aliases = {local for local, path in bindings.module_aliases.items() if path == changed_path}
+    aliases = _aliases_of(bindings, changed_path)
     imported = {item.local_name: item.name for item in bindings.symbol_imports if item.module_path == changed_path}
     for item in bindings.symbol_imports:
         if item.module_path == changed_path and item.name in names:
@@ -139,6 +163,29 @@ def _caller_lines(
             yield node.lineno, imported[node.func.id]
 
 
+def _referenced_names(module: ast.Module, bindings: ImportBindings, changed_path: str) -> set[str]:
+    aliases = _aliases_of(bindings, changed_path)
+    referenced = {item.name for item in bindings.symbol_imports if item.module_path == changed_path}
+    for node in ast.walk(module):
+        if isinstance(node, ast.Attribute) and dotted_name(node.value) in aliases:
+            referenced.add(node.attr)
+    return referenced
+
+
+def _method_caller_lines(
+    module: ast.Module, bindings: ImportBindings, changed_path: str, methods: frozenset[tuple[str, str]]
+) -> Iterator[tuple[int, str]]:
+    referenced = _referenced_names(module, bindings, changed_path)
+    qualified_by_method: dict[str, list[str]] = {}
+    for class_name, method in sorted(methods):
+        if class_name in referenced:
+            qualified_by_method.setdefault(method, []).append(f"{class_name}.{method}")
+    for node in ast.walk(module):
+        if isinstance(node, ast.Attribute) and node.attr in qualified_by_method:
+            for qualified in qualified_by_method[node.attr]:
+                yield node.lineno, qualified
+
+
 def _file_caller_findings(
     worktree: str, sha: str, caller_path: str, changed: _ChangedModule, index: ModuleIndex
 ) -> list[Finding]:
@@ -147,10 +194,11 @@ def _file_caller_findings(
         return []
     bindings = import_bindings(module, caller_path, index)
     changed_path = changed.patched.path
-    return [
-        Finding(CALLERS, caller_path, name, caller_path, line, changed_path)
-        for line, name in _caller_lines(module, bindings, changed_path, changed.helper_names)
+    lines = [
+        *_callable_caller_lines(module, bindings, changed_path, changed.helpers.callables),
+        *_method_caller_lines(module, bindings, changed_path, changed.helpers.methods),
     ]
+    return [Finding(CALLERS, caller_path, name, caller_path, line, changed_path) for line, name in lines]
 
 
 def caller_findings(worktree: str, tree: PrototypeTree, index: ModuleIndex) -> list[Finding]:
@@ -158,10 +206,10 @@ def caller_findings(worktree: str, tree: PrototypeTree, index: ModuleIndex) -> l
     for patched in changed_python_files(tree):
         if patched.is_new:
             continue
-        helper_names = exposed_helper_names(behaviour_changed(patched.before, patched.after))
-        changed = _ChangedModule(patched, frozenset(helper_names))
-        if not changed.helper_names:
+        changed = _ChangedModule(patched, exposed_helpers(behaviour_changed(patched.before, patched.after)))
+        searched_names = changed.helpers.searched_names
+        if not searched_names:
             continue
-        for caller_path in sorted(_grep_files(worktree, tree.base_sha, sorted(changed.helper_names)) - {patched.path}):
+        for caller_path in sorted(_grep_files(worktree, tree.base_sha, searched_names) - {patched.path}):
             found.update(_file_caller_findings(worktree, tree.base_sha, caller_path, changed, index))
     return sorted(found, key=lambda finding: (finding.module_path, finding.line, finding.name))

@@ -41,13 +41,15 @@ def _names_word(statement: str, word: str) -> bool:
     return re.search(rf"(?<!\w){re.escape(word)}(?!\w)", statement) is not None
 
 
+def _names_changed_helper(statement: str, finding: Finding) -> bool:
+    helper = finding.name.rpartition(".")[2]
+    return finding.check == CALLERS and _names_path(statement, finding.changed_path) and _names_word(statement, helper)
+
+
 def _waived(finding: Finding, statements: list[str]) -> bool:
     for statement in statements:
-        if _names_path(statement, finding.module_path):
+        if _names_path(statement, finding.module_path) or _names_changed_helper(statement, finding):
             return True
-        if finding.check == CALLERS and _names_path(statement, finding.changed_path):
-            if _names_word(statement, finding.name):
-                return True
     return False
 
 
@@ -82,8 +84,6 @@ def prototype_reach_refusals(worktree: str, base: str, patch_text: str, intent: 
     scope_paths = {entry.path for entry in intent.scope}
     statements = _assumption_statements(intent)
     unwaived = [
-        finding
-        for finding in findings
-        if finding.module_path not in scope_paths and not _waived(finding, statements)
+        finding for finding in findings if finding.module_path not in scope_paths and not _waived(finding, statements)
     ]
     return [*(_patch_refusal_line(refusal) for refusal in tree.refusals), *_grouped_refusal_lines(unwaived)]

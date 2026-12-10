@@ -16,7 +16,8 @@ from sandbox_executor.intent_scope_check import DraftIntent, ScopeEntry
 _HELPER = (
     "def shared(value):\n    return value + 1\n\n\n"
     "def _private():\n    return 0\n\n\n"
-    "def outer():\n    return shared(1)\n"
+    "def outer():\n    return shared(1)\n\n\n"
+    "class Counter:\n    def step(self):\n        return 1\n"
 )
 _FILES = {
     "helper.py": _HELPER,
@@ -24,6 +25,7 @@ _FILES = {
     "outer_user.py": "from helper import outer\n\nouter()\n",
     "other.py": "def shared(value):\n    return value\n\n\nshared(3)\n",
     "writer.py": "VALUE = 1\n",
+    "counter_user.py": "from helper import Counter\n\nCounter().step()\n",
 }
 _CALLER_LINE = (
     "Refused (prototype callers): user.py is out of scope, but it calls helpers whose behaviour the change alters: "
@@ -96,6 +98,12 @@ def test_transitive_same_file_caller_is_reported_with_the_changed_helper(repo: P
     [line] = _for_module(_refusals(repo, _shared_changed(), ["helper.py"]), "outer_user.py")
     assert line.startswith("Refused (prototype callers): outer_user.py is out of scope")
     assert ": outer (at outer_user.py:1)." in line
+
+
+def test_changed_method_reaches_files_that_import_its_class_and_call_it(repo: Path) -> None:
+    refusals = _refusals(repo, {"helper.py": _HELPER.replace("return 1", "return 2")}, ["helper.py"])
+    assert [line.split(" is out of scope")[0] for line in refusals] == ["Refused (prototype callers): counter_user.py"]
+    assert ": Counter.step (at counter_user.py:3)." in refusals[0]
 
 
 def test_annotation_only_change_does_not_reach_callers(repo: Path) -> None:

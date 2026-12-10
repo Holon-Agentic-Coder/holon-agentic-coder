@@ -5,7 +5,7 @@ import subprocess
 import sys
 from urllib.parse import urlparse
 
-from sandbox_executor.redaction import starts_with_url_authority, url_userinfo_end
+from sandbox_executor.url_authority import starts_with_url_authority, url_userinfo_end
 
 logger = logging.getLogger(__name__)
 

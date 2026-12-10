@@ -1,10 +1,11 @@
 # why: the one canonical pattern set for echoes, git diagnostics and the ledger; a second, divergent set elsewhere
 # why: is a regression, so a credential shape recognised in one place is recognised everywhere.
-import ipaddress
 import os
 import re
 from collections.abc import Sequence
-from urllib.parse import urlsplit
+
+from sandbox_executor.settings_redaction import _redact_settings_values
+from sandbox_executor.url_authority import _URL_AUTHORITY_START_RE, starts_with_url_authority, url_userinfo_end
 
 REDACTION_MARKER: str = "*******"
 
@@ -25,10 +26,6 @@ _PROVIDER_TOKEN_RE = re.compile(
     r")"
 )
 
-_URL_DELIMITERS = "/?#"
-
-_URL_AUTHORITY_START_RE = re.compile(r"(?<![A-Za-z0-9+.-])(?:([A-Za-z][A-Za-z0-9+.-]*):)?//")
-
 # why: a `<NAME>_URL=` or `<NAME>_PROXY=` prefix is the only way a schemeless `user:pass@host` value reads as a URL.
 _URL_VAR_PREFIX_RE = re.compile(r"\b(?:[A-Za-z0-9_]*_)?(?:URL|URI|PROXY)[ \t]*=[ \t]*[\"']?", re.IGNORECASE)
 
@@ -41,34 +38,6 @@ _QUOTES = "'\""
 _ASSIGNMENT_RE = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)=(.*)", re.DOTALL)
 
 _URL_VAR_NAME_RE = re.compile(r"(?:^|_)(?:URL|URI|PROXY)$", re.IGNORECASE)
-
-
-# why: anchored on the start, so a `//` later in a path or password never makes a schemeless value an authority.
-def starts_with_url_authority(value: str) -> bool:
-    return _URL_AUTHORITY_START_RE.match(value) is not None
-
-
-def _first_delimiter(text: str, start: int = 0) -> int:
-    hits = [i for i in (text.find(c, start) for c in _URL_DELIMITERS) if i >= 0]
-    return min(hits, default=len(text))
-
-
-# why: a password may hold a raw `/`, `?` or `#`, which ends the authority early for urlsplit.
-def url_userinfo_end(rest: str) -> int | None:
-    authority = rest[: _first_delimiter(rest)]
-    if "@" in authority:
-        return authority.rindex("@")
-    _, colon, tail = authority.partition(":")
-    if not colon or not tail or tail.isdigit() or authority.startswith("["):
-        return None
-    at = rest.find("@", len(authority))
-    if at < 0:
-        return None
-    while (nxt := rest.find("@", at + 1, _first_delimiter(rest, at + 1))) >= 0:
-        at = nxt
-    if _first_delimiter(rest, at + 1) == at + 1:
-        return None
-    return at
 
 
 def _is_credential_userinfo(scheme: str | None, userinfo: str) -> bool:
@@ -111,58 +80,6 @@ def _mask_assignment_url(arg: str) -> str:
 def _url_token(text: str, start: int, opener: str) -> str:
     token = _URL_TOKEN_RE.match(text, start).group(0)
     return token.partition(opener)[0] if opener and opener in _QUOTES else token
-
-
-_HOST_LABEL = r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
-_HOST_NAME_RE = re.compile(rf"{_HOST_LABEL}(?:\.{_HOST_LABEL})*\.?")
-
-
-def _bracketed_host_port(authority: str) -> tuple[str, str] | None:
-    host, bracket, port = authority[1:].partition("]")
-    if not bracket or (port and not port.startswith(":")):
-        return None
-    try:
-        ipaddress.IPv6Address(host)
-    except ValueError:
-        return None
-    return host, port[1:]
-
-
-def _named_host_port(authority: str) -> tuple[str, str] | None:
-    host, _, port = authority.partition(":")
-    if not host or len(host) > 253 or not _HOST_NAME_RE.fullmatch(host):
-        return None
-    return host, port
-
-
-def _urlsplit_agrees(spliced_url: str, url: str, host: str, port: str) -> bool:
-    try:
-        readings = {(parts.hostname, parts.port) for parts in (urlsplit(spliced_url), urlsplit(url))}
-    except ValueError:
-        return False
-    return readings == {(host, int(port) if port else None)}
-
-
-# why: a message may show the authority only when no `@` is left and urlsplit agrees, so no credential boundary is
-# why: ambiguous; otherwise the caller names the variable only.
-def trusted_url_authority(value: str) -> str | None:
-    url = value.strip()
-    url = url if starts_with_url_authority(url) else f"//{url}"
-    head, sep, rest = url.partition("//")
-    at = url_userinfo_end(rest)
-    tail = rest[at + 1 :] if at is not None else rest
-    if "@" in tail:
-        return None
-    authority = tail[: _first_delimiter(tail)].lower()
-    host_port = _bracketed_host_port(authority) if authority.startswith("[") else _named_host_port(authority)
-    if host_port is None:
-        return None
-    host, port = host_port
-    if port and not (port.isdigit() and 0 < int(port) <= 65535):
-        return None
-    if not _urlsplit_agrees(head + sep + tail, url, host, port):
-        return None
-    return authority
 
 
 # why: a bare http(s) user name may be a token; elsewhere only a password is masked, so `ssh://git@host` stays readable.
@@ -391,27 +308,6 @@ def redact_url_value(value: str) -> str:
 
 def carries_url_password(value: str) -> bool:
     return url_value_userinfo(value) is not None or redact_url_value(value) != value
-
-
-SETTINGS_REDACTION = "<redacted>"
-_SETTINGS_FLAG = "--settings"
-_SETTINGS_VALUE_RE = re.compile(r"""(--settings(?:=|\s+))(?:'[^']*'|"(?:\\.|[^"\\])*"|\S+)""")
-
-
-# why: the settings JSON can carry credentials, so no part of a `--settings` value may reach an echo.
-def _redact_settings_values(args: list[str]) -> list[str]:
-    out: list[str] = []
-    mask_next = False
-    for arg in args:
-        if mask_next:
-            out.append(SETTINGS_REDACTION)
-            mask_next = False
-        elif arg == _SETTINGS_FLAG:
-            out.append(arg)
-            mask_next = True
-        else:
-            out.append(_SETTINGS_VALUE_RE.sub(lambda m: f"{m.group(1)}{SETTINGS_REDACTION}", arg))
-    return out
 
 
 def redact_command_args(argv: Sequence[str]) -> list[str]:

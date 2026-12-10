@@ -3,7 +3,7 @@
 from uuid import uuid4
 
 import pytest
-from sandbox_executor import redaction
+from sandbox_executor import redaction, url_authority
 from sandbox_executor.entrypoint import executor
 from sandbox_executor.redaction import (
     COMMAND_ECHO_ENV_NAMES,
@@ -399,7 +399,7 @@ def test_credential_free_url_is_byte_identical(name: str, value: str) -> None:
 )
 def test_starts_with_url_authority_anchors_on_the_start(value: str, expected: bool) -> None:
     """A `//` later in the value (path or password) does not make a schemeless value an authority."""
-    assert redaction.starts_with_url_authority(value) is expected
+    assert url_authority.starts_with_url_authority(value) is expected
 
 
 @pytest.mark.parametrize(

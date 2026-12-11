@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import dataclasses
 import functools
-import logging
 import time
 from typing import Any
 
@@ -33,10 +32,9 @@ from sandbox_executor.flow.review.sync_points import sync_after_resolver_turn, s
 from sandbox_executor.flow.review.verdict import decide_returned_consensus
 from sandbox_executor.ledger import generate_action_id, parse_commit_trailers
 from sandbox_executor.review_ensemble import _any_reviewer_objects, run_ensemble
+from sandbox_executor.review_pr_open import open_review_pr, raised_pr_result
 from sandbox_executor.review_report import collect_review_data
 from sandbox_executor.review_target import classify_review_diff
-
-logger = logging.getLogger(__name__)
 
 
 def _is_merged_pr_payload(data: Any) -> bool:
@@ -69,6 +67,15 @@ def _mergeability_is_merged(rt: _LoopRuntime, mergeability: dict[str, Any]) -> t
     return res
 
 
+def _attempt_pr_create(rt: _LoopRuntime) -> dict[str, Any]:
+    try:
+        return create_or_update_pr(
+            rt.repo_dir, rt.review_target, rt.target_branch, *rt.pr_text, rt.proxy_env, github=rt.github
+        )
+    except Exception as exc:
+        return raised_pr_result(exc)
+
+
 def _prepare_target_and_pr(rt: _LoopRuntime, state: loop_state._ReviewLoopState) -> dict[str, Any] | None:
     if rt.effective_dry_run:
         rt.context.log(f"[Review Loop] Dry run: the diff of '{rt.review_target}' is not measured.")
@@ -88,20 +95,8 @@ def _prepare_target_and_pr(rt: _LoopRuntime, state: loop_state._ReviewLoopState)
     rt.ci_seams = dataclasses.replace(rt.ci_seams, pr_allowed=state.pr_allowed)
     rt.pr_text = ensemble._semantic_pr_text(rt.context)
     if state.pr_allowed and rt.auto_pr and not rt.effective_dry_run and rt.github.available:
-        try:
-            state.pr_res = create_or_update_pr(
-                repo_dir=rt.repo_dir,
-                branch=rt.review_target,
-                target_branch=rt.target_branch,
-                title=rt.pr_text[0],
-                body=rt.pr_text[1],
-                proxy_env=rt.proxy_env,
-                github=rt.github,
-            )
-            if state.pr_res.get("success"):
-                rt.context.log(f"[Review Loop] PR {state.pr_res.get('action')} successful for '{rt.review_target}'.")
-        except Exception as exc:
-            logger.debug("Non-fatal PR create/update in review loop: %s", exc)
+        attempt = functools.partial(_attempt_pr_create, rt)
+        state.pr_res, state.infra_error = open_review_pr(attempt, rt.context.log, rt.review_target)
     return None
 
 
@@ -117,6 +112,8 @@ def _sync_carried_target(rt: _LoopRuntime, target: Any, iteration: int) -> tuple
 
 
 def _run_carried_pre_pass(rt: _LoopRuntime, state: loop_state._ReviewLoopState) -> None:
+    if state.infra_error:
+        return
     if not (state.carried_rows and rt.resolver_enabled and state.resolved_target and not rt.effective_dry_run):
         return
     carried_pass = carried_findings.CarriedPass(

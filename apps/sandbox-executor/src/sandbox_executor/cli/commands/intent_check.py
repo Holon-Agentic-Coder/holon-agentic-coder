@@ -9,7 +9,7 @@ from pathlib import Path
 
 from sandbox_executor.cli.options import add_target_worktree_option
 from sandbox_executor.git import run_git
-from sandbox_executor.intent_prototype_reach import prototype_reach_refusals
+from sandbox_executor.intent_prototype_reach import prototype_reach
 from sandbox_executor.intent_scope_check import check_intent_scope, load_intent, render_text, to_json
 
 ORDER = 11
@@ -25,7 +25,8 @@ def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) ->
             "' (new)' or a leading 'new:'. Exits 1 when companions are proposed, 0 otherwise. Exits 2 when a scope "
             "entry is a directory or glob or the intent text names a control-plane path. With --prototype, also "
             "exits 2 when the diff does not apply at --base or reaches a module outside the scope (private names, "
-            "type-checker workarounds, or callers of a changed helper)."
+            "type-checker workarounds, callers of a changed helper, or references through the old module to a name "
+            "the change moves out of it)."
         ),
     )
     parser.add_argument("intent_file", help="Path to the draft intent JSON file (e.g. intents/my-task.json)")
@@ -63,8 +64,12 @@ def run(args: argparse.Namespace) -> int:
         intent = load_intent(args.intent_file)
         report = check_intent_scope(intent, worktree)
         if args.prototype:
-            refusals = prototype_reach_refusals(worktree, args.base, _read_prototype(args.prototype), intent)
-            report = dataclasses.replace(report, violations=[*report.violations, *refusals])
+            reach = prototype_reach(worktree, args.base, _read_prototype(args.prototype), intent)
+            report = dataclasses.replace(
+                report,
+                violations=[*report.violations, *reach.refusals],
+                warnings=[*report.warnings, *reach.warnings],
+            )
     except (ValueError, OSError, TimeoutError) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return _INVALID_INPUT_EXIT_CODE

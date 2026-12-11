@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 from sandbox_executor import cli
 from sandbox_executor.intent_assumption_rules import default_assumptions_fields
-from sandbox_executor.intent_prototype_reach import prototype_reach_refusals
+from sandbox_executor.intent_prototype_reach import prototype_reach
 from sandbox_executor.intent_scope_check import DraftIntent, ScopeEntry
 
 _HELPER = (
@@ -76,7 +76,7 @@ def _intent(scope: list[str], statements: tuple[str, ...] = ()) -> DraftIntent:
 
 
 def _refusals(repo: Path, edits: dict[str, str], scope: list[str], statements: tuple[str, ...] = ()) -> list[str]:
-    return prototype_reach_refusals(str(repo), "HEAD", _diff(repo, edits), _intent(scope, statements))
+    return prototype_reach(str(repo), "HEAD", _diff(repo, edits), _intent(scope, statements)).refusals
 
 
 def _for_module(refusals: list[str], path: str) -> list[str]:
@@ -169,7 +169,7 @@ def test_unchanged_lines_produce_no_reach_findings(repo: Path) -> None:
 
 def test_hunk_that_does_not_apply_at_base_is_refused_naming_the_file_and_line(repo: Path) -> None:
     stale = _diff(repo, {"writer.py": "VALUE = 2\n"}).replace("-VALUE = 1", "-VALUE = 9")
-    refusals = prototype_reach_refusals(str(repo), "HEAD", stale, _intent(["writer.py"]))
+    refusals = prototype_reach(str(repo), "HEAD", stale, _intent(["writer.py"])).refusals
     assert refusals == [
         "Refused (prototype patch): writer.py cannot be read at --base: the hunk does not apply at --base "
         "(at writer.py:1). Fix the prototype diff so it applies at --base."
@@ -179,7 +179,7 @@ def test_hunk_that_does_not_apply_at_base_is_refused_naming_the_file_and_line(re
 @pytest.mark.parametrize("trailer", ["\n", "-- \n2.43.0\n\n"])
 def test_text_after_the_last_hunk_is_not_read_as_context(repo: Path, trailer: str) -> None:
     diff = _diff(repo, {"writer.py": "VALUE = 2\n"}) + trailer
-    assert prototype_reach_refusals(str(repo), "HEAD", diff, _intent(["writer.py"])) == []
+    assert prototype_reach(str(repo), "HEAD", diff, _intent(["writer.py"])).refusals == []
 
 
 def test_stdlib_import_does_not_bind_a_same_named_repo_module(repo: Path) -> None:
@@ -205,13 +205,13 @@ def test_src_layout_namespace_package_resolves_and_does_not_bind_the_bare_name(r
 
 def test_mode_only_entry_is_a_no_op(repo: Path) -> None:
     diff = "diff --git a/writer.py b/writer.py\nold mode 100644\nnew mode 100755\n"
-    assert prototype_reach_refusals(str(repo), "HEAD", diff, _intent(["writer.py"])) == []
+    assert prototype_reach(str(repo), "HEAD", diff, _intent(["writer.py"])).refusals == []
 
 
 def test_deleting_a_module_reaches_its_out_of_scope_callers(repo: Path) -> None:
     body = difflib.unified_diff(_HELPER.splitlines(keepends=True), [], "a/helper.py", "/dev/null")
     diff = f"diff --git a/helper.py b/helper.py\ndeleted file mode 100644\n{''.join(body)}"
-    refusals = prototype_reach_refusals(str(repo), "HEAD", diff, _intent(["helper.py"]))
+    refusals = prototype_reach(str(repo), "HEAD", diff, _intent(["helper.py"])).refusals
     assert _CALLER_LINE in refusals
 
 

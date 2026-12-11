@@ -96,13 +96,20 @@ def test_make_relevance_gate_runs_once_on_ubuntu_between_bookkeeping_and_marker(
     assert [step.name for step in steps_of(MAKE_WORKFLOW) if ACTION_PATH in step.text] == []
 
 
-def test_make_relevance_skip_feeds_gate_output_with_unchanged_permissions() -> None:
+def test_make_relevance_skip_feeds_gate_output_with_read_permissions() -> None:
     text = workflow_text(MAKE_WORKFLOW)
     lines = job_lines(text, GATE_JOB_KEY)
     marker = steps_of(MAKE_WORKFLOW, GATE_JOB_KEY)[-1]
 
-    assert lines[3:6] == ["    permissions:", "      contents: read", "      actions: read"]
-    assert "pull-requests: read" not in text
+    assert lines[3:7] == [
+        "    permissions:",
+        "      contents: read",
+        "      actions: read",
+        "      pull-requests: read",
+    ]
+    assert not lines[7].startswith("      ")
+    assert text.count("pull-requests: read") == 1
+    assert "      pull-requests: read" in lines
     assert [line for line in lines if line.startswith("      skip: ")] == [f"      skip: {GATE_OUTPUT}"]
     assert marker.name == GATE_SKIP_STEP
     assert "        id: legs_skipped\n" in marker.text
@@ -166,18 +173,24 @@ def test_the_build_check_names_are_the_default_matrix_names() -> None:
     assert "        os: [ubuntu-latest, macos-latest]" in build
 
 
+def relevance_step_script() -> str:
+    return ACTION_FILE.read_text(encoding="utf-8").partition("      run: |\n")[2].partition("    - name:")[0]
+
+
 def test_action_calls_the_gate_module_and_falls_back_to_a_run() -> None:
     text = ACTION_FILE.read_text(encoding="utf-8")
-    script = text.partition("      run: |\n")[2]
+    script = relevance_step_script()
 
     assert 'name: "macOS Relevance Gate"' in text
     assert 'using: "composite"' in text
     assert "inputs:" not in text
     assert "outputs:\n  skip:\n" in text
-    assert "value: ${{ steps.decide.outputs.skip }}" in text
+    assert "value: ${{ steps.decide.outputs.skip == 'true' || steps.queue_head.outputs.skip == 'true' }}" in text
     assert "      id: decide\n" in text
     assert "      working-directory: ${{ github.workspace }}\n" in text
-    assert "GITHUB_TOKEN" not in text, "the gate reads the event only"
+    assert "GITHUB_TOKEN" not in text.partition("    - name: merge queue head")[0], (
+        "the relevance step reads the event only"
+    )
     assert "if ! python3 -m scripts.macos_relevance; then" in script
     assert "::warning::" in script
     assert 'echo "skip=false" >> "${GITHUB_OUTPUT}"' in script
@@ -186,7 +199,7 @@ def test_action_calls_the_gate_module_and_falls_back_to_a_run() -> None:
 
 
 def test_action_decides_without_git_or_an_event_branch() -> None:
-    script = ACTION_FILE.read_text(encoding="utf-8").partition("      run: |\n")[2]
+    script = relevance_step_script()
 
     assert "git " not in script
     assert "GITHUB_EVENT_NAME" not in script

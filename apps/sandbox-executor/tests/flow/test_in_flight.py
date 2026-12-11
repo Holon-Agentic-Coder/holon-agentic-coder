@@ -322,7 +322,7 @@ def test_fallback_empty_slurped_pages_returns_empty_tuple(flow_repos, empty_page
     assert flows[0].changed_files == ()
 
 
-@pytest.mark.parametrize("stderr", ["HTTP 502 Bad Gateway", "HTTP 404 Not Found", "PR #406 failed: HTTP 500"])
+@pytest.mark.parametrize("stderr", ["HTTP 403 Forbidden", "HTTP 404 Not Found", "PR #406 failed: HTTP 410"])
 def test_non_406_diff_errors_fail_closed_without_calling_api(flow_repos, stderr):
     host, _origin = flow_repos
     gh = _FallbackGh(
@@ -341,7 +341,7 @@ def test_fallback_api_failure_fails_closed_and_redacts_secrets(flow_repos):
     gh = _FallbackGh(
         prs=[{"number": 7, "headRefName": OTHER_HEAD}],
         diff_responses={7: (1, "", DIFF_TOO_LARGE_STDERR)},
-        api_responses={7: (1, "", f"HTTP 500 token={secret}")},
+        api_responses={7: (1, "", f"HTTP 403 token={secret}")},
     )
     result = open_flow_pull_requests(str(host), "I-100-own", gh)
     assert isinstance(result, AdmissionUnavailable)

@@ -254,10 +254,10 @@ def _entropy_budget_from(row: Mapping[str, object] | None) -> float | None:
     if not isinstance(row, Mapping):
         return None
     raw = row.get("entropy_budget")
-    if raw is None or isinstance(raw, bool):
+    if not isinstance(raw, int | float | str) or isinstance(raw, bool):
         return None
     try:
-        value = float(raw)  # type: ignore[arg-type]
+        value = float(raw)
     except (TypeError, ValueError):
         return None
     if not math.isfinite(value) or value < 0:

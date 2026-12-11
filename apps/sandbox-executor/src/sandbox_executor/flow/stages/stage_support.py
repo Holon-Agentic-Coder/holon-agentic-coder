@@ -5,7 +5,7 @@ import json
 import logging
 import os
 import tempfile
-from collections.abc import Iterator
+from collections.abc import Generator
 from datetime import UTC, datetime
 from typing import Any, Literal
 
@@ -56,7 +56,7 @@ def stage_success(
 
 
 @contextlib.contextmanager
-def intent_payload_file(intent_data: dict[str, Any]) -> Iterator[str]:
+def intent_payload_file(intent_data: dict[str, Any]) -> Generator[str]:
     tmp_dir = os.path.expanduser("~/.holon/tmp")
     os.makedirs(tmp_dir, exist_ok=True)
     fd, intent_file = tempfile.mkstemp(prefix="holon-flow-intent-", suffix=".json", dir=tmp_dir)

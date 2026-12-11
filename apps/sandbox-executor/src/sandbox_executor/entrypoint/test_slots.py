@@ -9,7 +9,7 @@ import socket
 import sys
 import time
 import uuid
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Generator
 from dataclasses import dataclass, field
 from typing import TextIO
 
@@ -265,7 +265,7 @@ def _release(slot: str, token: str) -> None:
 @contextlib.contextmanager
 def full_suite_slot(
     workspace: str, run_timeout_seconds: float, settings: SlotSettings | None = None
-) -> Iterator[str | None]:
+) -> Generator[str | None]:
     chosen = settings or SlotSettings.from_environment()
     if chosen.count <= 0:
         yield None

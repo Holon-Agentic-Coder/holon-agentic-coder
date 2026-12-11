@@ -8,7 +8,8 @@ import os
 import random
 import sys
 import time
-from collections.abc import Iterator
+from collections.abc import Generator
+from types import ModuleType
 from typing import Any, TextIO
 
 try:
@@ -59,13 +60,13 @@ class LedgerLock:
             time.sleep(sleep_time)
         return min(delay * _BACKOFF_MULTIPLIER, self.max_delay)
 
-    def _acquire_exclusive_lock(self, fd: int) -> None:
+    def _acquire_exclusive_lock(self, fd: int, flock_module: ModuleType) -> None:
         deadline = time.monotonic() + self.timeout
         last_size = _file_size(fd)
         delay = self.initial_delay
         while True:
             try:
-                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                flock_module.flock(fd, flock_module.LOCK_EX | flock_module.LOCK_NB)
                 self._locked = True
                 return
             except (BlockingIOError, OSError) as exc:
@@ -114,7 +115,7 @@ class LedgerLock:
         if not isinstance(self._fd, int):
             return self._file
 
-        self._acquire_exclusive_lock(self._fd)
+        self._acquire_exclusive_lock(self._fd, fcntl)
         return self._file
 
     def __exit__(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> None:
@@ -124,7 +125,7 @@ class LedgerLock:
                 if self._fd is not None:
                     with contextlib.suppress(OSError):
                         os.fsync(self._fd)
-                if self._locked and self._fd is not None:
+                if self._locked and self._fd is not None and fcntl is not None:
                     with contextlib.suppress(OSError):
                         fcntl.flock(self._fd, fcntl.LOCK_UN)
                     self._locked = False
@@ -157,7 +158,7 @@ def assert_ledger_prefix(path: str, before: bytes) -> None:
 
 
 @contextlib.contextmanager
-def suppress_ledger_failures() -> Iterator[None]:
+def suppress_ledger_failures() -> Generator[None]:
     try:
         yield
     except LedgerRewriteError:

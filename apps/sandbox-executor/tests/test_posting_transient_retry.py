@@ -14,6 +14,7 @@ from sandbox_executor.transient_infra import is_transient_infra_failure, retry_t
 REVIEW_TARGET = "feature/consensus-post"
 DNS_FAILURE = "dial tcp: lookup api.github.com on 192.168.65.7:53: no such host"
 CONNECTION_RESET = "Post https://api.github.com/graphql: read: Connection reset by peer"
+GATEWAY_TIMEOUT = "HTTP 504: Gateway Timeout (https://api.github.com/graphql)"
 COMMAND_TIMEOUT_QUOTING_A_MARKER = (
     "Command '['gh', 'pr', 'review', '7', '--comment', '--body', 'the log says connection refused']' "
     "timed out after 60 seconds"
@@ -49,6 +50,12 @@ TRANSIENT_DETAILS = [
     "exit status 125",
     "docker run exit 125",
     "COULD NOT RESOLVE HOST: GITHUB.COM",
+    "HTTP 500: Internal Server Error",
+    "HTTP 502: Bad Gateway",
+    "HTTP 503: Service Unavailable",
+    GATEWAY_TIMEOUT,
+    "gh: Bad Gateway",
+    "gh: Service Unavailable",
 ]
 PERMANENT_DETAILS = [
     "",
@@ -66,6 +73,9 @@ PERMANENT_DETAILS = [
     f"HTTP 422: Unprocessable Entity\n{CONNECTION_RESET}",
     f"{DNS_FAILURE}; HTTP 401: Bad credentials",
     f"Bad credentials\n{CONNECTION_RESET}",
+    "HTTP 5000: not a server status",
+    "HTTP 501: Not Implemented",
+    f"HTTP 422: Unprocessable Entity\n{GATEWAY_TIMEOUT}",
 ]
 
 
@@ -157,22 +167,23 @@ def test_a_result_that_is_no_failure_returns_at_once() -> None:
     assert (result, len(operation.calls), sleeps, logs) == ("", 1, [], [])
 
 
-def test_a_lasting_transient_failure_uses_three_tries_and_returns_the_last_result() -> None:
-    operation = _ScriptedCall([f"{DNS_FAILURE} (call {number})" for number in (1, 2, 3)])
+def test_a_lasting_transient_failure_uses_four_tries_and_returns_the_last_result() -> None:
+    operation = _ScriptedCall([f"{DNS_FAILURE} (call {number})" for number in (1, 2, 3, 4)])
     sleeps: list[float] = []
     logs: list[str] = []
 
     result = retry_transient_infra(operation, _same_text, logs.append, sleep_fn=sleeps.append)
 
-    assert result == f"{DNS_FAILURE} (call 3)"
-    assert len(operation.calls) == 3
-    assert sleeps == [5.0, 30.0]
+    assert result == f"{DNS_FAILURE} (call 4)"
+    assert len(operation.calls) == 4
+    assert sleeps == [5.0, 15.0, 30.0]
     assert sum(sleeps) <= 120.0
-    assert len(logs) == 3
+    assert len(logs) == 4
     assert all("transient infrastructure" in line for line in logs)
-    assert "try 1 of 3" in logs[0] and "5s" in logs[0]
-    assert "try 2 of 3" in logs[1] and "30s" in logs[1]
-    assert "try 3 of 3" in logs[2] and "no try left" in logs[2]
+    assert "try 1 of 4" in logs[0] and "5s" in logs[0]
+    assert "try 2 of 4" in logs[1] and "15s" in logs[1]
+    assert "try 3 of 4" in logs[2] and "30s" in logs[2]
+    assert "try 4 of 4" in logs[3] and "no try left" in logs[3]
 
 
 @pytest.mark.parametrize(("backoff_seconds", "expected_tries"), [((5.0,), 2), ((1.0, 2.0, 3.0), 4)])
@@ -205,10 +216,10 @@ def test_a_logged_detail_never_shows_a_credential() -> None:
     )
     logs: list[str] = []
 
-    result = retry_transient_infra(_ScriptedCall([detail] * 3), _same_text, logs.append, sleep_fn=[].append)
+    result = retry_transient_infra(_ScriptedCall([detail] * 4), _same_text, logs.append, sleep_fn=[].append)
 
     assert result == detail
-    assert len(logs) == 3
+    assert len(logs) == 4
     assert all("transient infrastructure" in line and secret not in line for line in logs)
 
 
@@ -235,7 +246,7 @@ def test_a_post_recovers_after_a_raised_transient_error(tmp_path: Path) -> None:
     assert [row["outcome"] for row in run.act_post_rows] == ["success"]
     retry_lines = [line for line in run.logs if "transient infrastructure" in line]
     assert len(retry_lines) == 1
-    assert "try 1 of 3" in retry_lines[0] and REVIEW_TARGET in retry_lines[0]
+    assert "try 1 of 4" in retry_lines[0] and REVIEW_TARGET in retry_lines[0]
 
 
 def test_a_post_recovers_after_two_unposted_transient_results(tmp_path: Path) -> None:
@@ -245,7 +256,7 @@ def test_a_post_recovers_after_two_unposted_transient_results(tmp_path: Path) ->
 
     assert run.error is None
     assert len(post.calls) == 3
-    assert run.sleeps == [5.0, 30.0]
+    assert run.sleeps == [5.0, 15.0]
     assert [row["outcome"] for row in run.act_post_rows] == ["success"]
 
 
@@ -261,20 +272,46 @@ def test_a_recovered_post_keeps_the_shape_of_the_success_row(tmp_path: Path) -> 
 
 
 def test_a_lasting_transient_failure_fails_closed_with_one_failure_row(tmp_path: Path) -> None:
-    unposted_results = [_unposted_result(f"{CONNECTION_RESET} (call {number})") for number in (1, 2, 3)]
+    unposted_results = [_unposted_result(f"{CONNECTION_RESET} (call {number})") for number in (1, 2, 3, 4)]
     post = _ScriptedCall(unposted_results)
 
     run = _post_consensus(tmp_path, post)
 
     assert run.error is not None
     assert REVIEW_TARGET in run.error and CONNECTION_RESET in run.error
-    assert run.result is unposted_results[2]
-    assert len(post.calls) == 3
-    assert run.sleeps == [5.0, 30.0]
+    assert run.result is unposted_results[3]
+    assert len(post.calls) == 4
+    assert run.sleeps == [5.0, 15.0, 30.0]
     (failure_row,) = run.act_post_rows
     assert failure_row["outcome"] == "failure"
-    assert f"{CONNECTION_RESET} (call 3)" in failure_row["error_context"]
+    assert f"{CONNECTION_RESET} (call 4)" in failure_row["error_context"]
     assert any("no try left" in line for line in run.logs)
+
+
+def test_a_consensus_post_recovers_after_a_gateway_timeout(tmp_path: Path) -> None:
+    post = _ScriptedCall([_unposted_result("HTTP 504: Gateway Timeout"), POSTED_RESULT])
+
+    run = _post_consensus(tmp_path, post)
+
+    assert run.error is None
+    assert run.result is POSTED_RESULT
+    assert len(post.calls) == 2
+    assert run.sleeps == [5.0]
+    assert [row["outcome"] for row in run.act_post_rows] == ["success"]
+
+
+def test_a_lasting_gateway_timeout_fails_closed_after_four_tries(tmp_path: Path) -> None:
+    unposted_results = [_unposted_result(f"HTTP 504: Gateway Timeout (call {number})") for number in (1, 2, 3, 4)]
+    post = _ScriptedCall(unposted_results)
+
+    run = _post_consensus(tmp_path, post)
+
+    assert run.error is not None
+    assert f"Posting the review consensus for '{REVIEW_TARGET}' failed" in run.error
+    assert run.result is unposted_results[3]
+    assert len(post.calls) == 4
+    assert run.sleeps == [5.0, 15.0, 30.0]
+    assert [row["outcome"] for row in run.act_post_rows] == ["failure"]
 
 
 @pytest.mark.parametrize(

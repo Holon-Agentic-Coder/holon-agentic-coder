@@ -855,6 +855,7 @@ uv run task check        # Run all static linting, formatting, and lockfile chec
 uv run task lint         # Run lockfile verification and Ruff checks
 uv run task lint-docs    # Check Markdown documentation formatting with Prettier
 uv run task typecheck    # Type check the sandbox_executor package with mypy
+uv run task typecheck-ty # Type check the sandbox_executor package with ty
 uv run task format       # Automatically format codebase (Ruff) and documentation (Prettier)
 uv run task test         # Run unit tests (excluding container integration tests)
 uv run task clean        # Remove transient build and test caches

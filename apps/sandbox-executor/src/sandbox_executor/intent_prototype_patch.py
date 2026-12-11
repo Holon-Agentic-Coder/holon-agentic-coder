@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
 from sandbox_executor.git import run_git
@@ -176,7 +176,7 @@ def parse_patch(text: str) -> tuple[list[FilePatch], list[PatchRefusal]]:
     return patches, refusals
 
 
-def apply_patch(lines_before: list[str], file_patch: FilePatch) -> tuple[list[str], frozenset[int]] | PatchRefusal:
+def apply_patch(lines_before: Sequence[str], file_patch: FilePatch) -> tuple[list[str], frozenset[int]] | PatchRefusal:
     result: list[str] = []
     added: set[int] = set()
     cursor = 0

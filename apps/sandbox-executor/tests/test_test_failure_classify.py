@@ -12,10 +12,10 @@ from sandbox_executor.entrypoint.test_failure_classify import (
     classify,
     diagnose,
     failing_files_untouched,
+    file_of_test_node,
     pre_existing_untouched,
     scrubbed_environment,
     signatures_match_base,
-    test_file_of,
 )
 
 IDS = ("tests/test_a.py::test_alpha",)
@@ -181,8 +181,8 @@ def test_a_failing_base_output_mentioning_not_found_is_not_absent():
         ("..::test_alpha", None),
     ],
 )
-def test_file_of_extracts_relative_path_or_fails_closed(node_id: str, expected: str | None) -> None:
-    assert test_file_of(node_id) == expected
+def test_file_of_test_node_extracts_relative_path_or_fails_closed(node_id: str, expected: str | None) -> None:
+    assert file_of_test_node(node_id) == expected
 
 
 def _rerun_output(test_id: str, error_line: str) -> str:

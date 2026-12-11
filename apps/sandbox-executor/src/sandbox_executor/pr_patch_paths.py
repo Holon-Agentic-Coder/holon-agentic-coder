@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import codecs
-from typing import cast
 
 _HEADER = "diff --git "
 _PATH_PREFIXES = ("rename from ", "rename to ", "copy to ", "--- a/", "+++ b/")
@@ -14,7 +13,8 @@ _TRAILING_SPACE_PAD_TAB = "\t"
 def _unquote(path: str) -> str:
     if len(path) < 2 or not (path.startswith('"') and path.endswith('"')):
         return path
-    raw = cast("bytes", codecs.escape_decode(path[1:-1].encode("utf-8"))[0])
+    # why: mypy's bundled stubs type escape_decode as returning str, while it returns bytes
+    raw: bytes = codecs.escape_decode(path[1:-1].encode("utf-8"))[0]  # type: ignore[assignment]
     return raw.decode("utf-8", errors="surrogateescape")
 
 

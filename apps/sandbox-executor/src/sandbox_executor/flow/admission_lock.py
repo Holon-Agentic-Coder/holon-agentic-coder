@@ -4,7 +4,7 @@ import fcntl
 import glob
 import os
 import time
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 
 from sandbox_executor.flow.in_flight import GitRunner
@@ -57,7 +57,7 @@ def admission_lock(
     run_git: GitRunner | None = None,
     timeout_seconds: float = ADMISSION_LOCK_TIMEOUT_SECONDS,
     poll_seconds: float = ADMISSION_LOCK_POLL_SECONDS,
-) -> Iterator[str]:
+) -> Generator[str]:
     path = admission_lock_path(repo_dir, run_git)
     try:
         descriptor = os.open(path, os.O_RDWR | os.O_CREAT, 0o644)

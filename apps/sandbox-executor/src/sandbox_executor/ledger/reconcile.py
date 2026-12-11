@@ -4,6 +4,7 @@ import contextlib
 import json
 import logging
 import os
+from collections.abc import Iterable
 from datetime import datetime
 from typing import Any, Literal, TextIO
 
@@ -57,7 +58,7 @@ def insert_incoming_lines(kept_lines: list[str], incoming_lines: list[str]) -> l
     return interleave_by_instant(kept_lines, [_line_instant(line) for line in kept_lines], timed) + untimed
 
 
-def _keeps_lines_in_order(kept_lines: list[str], resolved_lines: list[str]) -> bool:
+def _keeps_lines_in_order(kept_lines: Iterable[str], resolved_lines: Iterable[str]) -> bool:
     remaining = iter(resolved_lines)
     return all(line in remaining for line in kept_lines if line.strip())
 

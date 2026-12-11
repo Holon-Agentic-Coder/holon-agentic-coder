@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import contextlib
 import os
-from collections.abc import Iterator
+from collections.abc import Generator
 from typing import Any
 
 from sandbox_executor.budgets import (
@@ -80,7 +80,7 @@ def _restore_env_var(key: str, previous: str | None) -> None:
 
 
 @contextlib.contextmanager
-def replan_feedback_env(feedback: str, target_merged_notice: str = "") -> Iterator[None]:
+def replan_feedback_env(feedback: str, target_merged_notice: str = "") -> Generator[None]:
     # why: reaches docker run and planner/executor container via env or file, never a ledger; restored on exit.
     combined = "\n\n".join(part for part in (feedback, target_merged_notice) if part)
     if not combined:

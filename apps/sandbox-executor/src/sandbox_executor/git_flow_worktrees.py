@@ -3,7 +3,7 @@ from __future__ import annotations
 import logging
 import os
 import re
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -241,7 +241,7 @@ def provision_reviewer_worktree(worktree: str, index: int) -> str:
 
 
 @contextmanager
-def ephemeral_reviewer_worktree(worktree: str, index: int) -> Iterator[str]:
+def ephemeral_reviewer_worktree(worktree: str, index: int) -> Generator[str]:
     path = provision_reviewer_worktree(worktree, index)
     try:
         yield path

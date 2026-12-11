@@ -3,7 +3,7 @@ import contextvars
 import logging
 import math
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Generator
 
 from sandbox_executor.budget_limits import UNLIMITED, minutes_text
 
@@ -118,7 +118,7 @@ _ACTIVE_STAGE_TIMER: contextvars.ContextVar[StageTimer | None] = contextvars.Con
 
 
 @contextlib.contextmanager
-def active_stage_timer(timer: StageTimer) -> Iterator[StageTimer]:
+def active_stage_timer(timer: StageTimer) -> Generator[StageTimer]:
     token = _ACTIVE_STAGE_TIMER.set(timer)
     try:
         yield timer

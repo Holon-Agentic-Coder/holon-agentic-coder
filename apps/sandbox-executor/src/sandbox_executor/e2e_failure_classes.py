@@ -76,12 +76,14 @@ def _is_model_output_payload(payload: Mapping[str, Any]) -> bool:
 
 def _classify_stage_results(stage_results: Mapping[str, StageResult | dict[str, Any]]) -> FailureCategory | None:
     for raw in stage_results.values():
+        payload: Mapping[str, Any]
         if isinstance(raw, StageResult):
             status, error_text, payload = raw.status.value, raw.error or "", raw.payload or {}
         elif isinstance(raw, Mapping):
             status = str(raw.get("status") or "")
             error_text = str(raw.get("error") or "")
-            payload = raw.get("payload") if isinstance(raw.get("payload"), Mapping) else {}  # type: ignore[assignment]
+            nested_payload = raw.get("payload")
+            payload = nested_payload if isinstance(nested_payload, Mapping) else {}
         else:
             continue
         if status != StageStatus.FAILED.value and not error_text:

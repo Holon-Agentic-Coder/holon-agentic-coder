@@ -10,6 +10,7 @@ from sandbox_executor.entrypoint.execution_workspace import start_branch_from_ho
 from sandbox_executor.git import GitRepository
 from sandbox_executor.ledger import atomic_ledger_append
 from sandbox_executor.ledger.fragments import ledger_commit_paths
+from sandbox_executor.ledger.route import route_lines
 from sandbox_executor.redaction import redact_agent_secrets, redact_command
 from sandbox_executor.ref_names import SlugTooLongError, resolve_root_intent_branch, validate_supplied_slug
 
@@ -42,6 +43,37 @@ INTENT_GIT_IDENTITY = (
     "-c",
     "user.name=Holon Intent Agent",
 )
+
+
+def _records_branch(line: str, branch: str) -> bool:
+    try:
+        row = json.loads(line)
+    except ValueError:
+        return False
+    return isinstance(row, dict) and row.get("branch") == branch
+
+
+# why: a run interrupted between its ledger append and its commit leaves the row uncommitted in the mounted worktree
+# why: and 'checkout -B' keeps it, so a re-run would record the branch twice
+def _drop_interrupted_run_rows(repo_dir: str, intents_file_path: str, branch: str) -> None:
+    fragment = next(iter(route_lines(intents_file_path, json.dumps({"branch": branch}))))
+    shown = run_cmd(["git", "show", f"HEAD:{os.path.relpath(fragment, repo_dir)}"], cwd=repo_dir, check=False)
+    committed = (shown.stdout or "") if shown.returncode == 0 else ""
+    try:
+        with open(fragment, encoding="utf-8", newline="") as f:
+            current = f.read()
+    except FileNotFoundError:
+        return
+    if not current.startswith(committed):
+        print(f"Left {fragment} untouched: its content does not start with the committed content")
+        return
+    uncommitted = current[len(committed) :].splitlines(keepends=True)
+    kept = [line for line in uncommitted if not _records_branch(line, branch)]
+    dropped = len(uncommitted) - len(kept)
+    print(f"Dropped {dropped} uncommitted intent row(s) for {branch} left by an interrupted run")
+    if dropped > 0:
+        with open(fragment, "w", encoding="utf-8", newline="") as f:
+            f.write(committed + "".join(kept))
 
 
 def main() -> None:  # noqa: PLR0915
@@ -113,6 +145,7 @@ def main() -> None:  # noqa: PLR0915
     os.makedirs(ledger_dir, exist_ok=True)
     intents_file_path = os.path.join(ledger_dir, "intents.jsonl")
 
+    _drop_interrupted_run_rows(repo_dir, intents_file_path, branch)
     with atomic_ledger_append(intents_file_path) as lf:
         lf.write(json.dumps(intent_data) + "\n")
 

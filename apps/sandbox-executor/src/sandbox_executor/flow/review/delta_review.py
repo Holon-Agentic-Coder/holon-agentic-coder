@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import asdict
+from dataclasses import replace
 from typing import Any
 
 from sandbox_executor.flow.context import FlowContext
@@ -198,7 +198,7 @@ def decide_review_mode(
     decision = _recheck_unchanged(context, repo_dir, decision, limit, adjudication_turn=adjudication_turn)
     if reason and not decision.scoped:
         return decision
-    return ReviewMode(**{**asdict(decision), "context_bytes": SCOPED_REVIEW_CONTEXT_BYTES.read(env)})
+    return replace(decision, context_bytes=SCOPED_REVIEW_CONTEXT_BYTES.read(env))
 
 
 def begin_review_pass(context: FlowContext, repo_dir: str, head: str, iteration: int) -> ReviewMode:

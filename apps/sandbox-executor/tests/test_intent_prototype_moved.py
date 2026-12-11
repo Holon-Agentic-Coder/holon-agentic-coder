@@ -48,13 +48,12 @@ _REFERENCE_FORMS = [
     ("import preflight\n\nsetattr(preflight, 'build_probe_docker_cmd', None)\n", "build_probe_docker_cmd", 3),
     ("import preflight\n\ngetattr(preflight, 'build_probe_docker_cmd')\n", "build_probe_docker_cmd", 3),
     (
-        "from unittest import mock\n\nimport preflight\n\n"
-        "with mock.patch.object(preflight, 'build_probe_docker_cmd'):\n    pass\n",
+        "import mock\n\nimport preflight\n\nwith mock.patch.object(preflight, 'build_probe_docker_cmd'):\n    pass\n",
         "build_probe_docker_cmd",
         5,
     ),
     (
-        "from unittest import mock\n\nwith mock.patch('preflight.build_probe_docker_cmd'):\n    pass\n",
+        "import mock\n\nwith mock.patch('preflight.build_probe_docker_cmd'):\n    pass\n",
         "build_probe_docker_cmd",
         3,
     ),

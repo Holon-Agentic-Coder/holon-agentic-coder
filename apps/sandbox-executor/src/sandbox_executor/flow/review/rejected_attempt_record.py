@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import time
-from datetime import UTC, datetime
 from typing import Any
 
 from sandbox_executor.flow.context import FlowContext
@@ -9,6 +8,7 @@ from sandbox_executor.flow.review.records import _bounded_error_context, record_
 from sandbox_executor.flow.review.rejected_patch_host import _persist_rejected_patch
 from sandbox_executor.flow.review.resolver import ResolverOutcome
 from sandbox_executor.ledger import generate_action_id
+from sandbox_executor.ledger.order import utc_now_z
 
 
 def _record_rejected_attempt(
@@ -34,6 +34,6 @@ def _record_rejected_attempt(
         "error_context": _bounded_error_context(outcome.test_summary) if outcome.test_summary else None,
         "rejected_patch": patch_path,
         "failed_tests": list(outcome.failed_tests),
-        "created_at": datetime.now(UTC).isoformat(),
+        "created_at": utc_now_z(),
     }
     record_review_action(context, exec_file, row)

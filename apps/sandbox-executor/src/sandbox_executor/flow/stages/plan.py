@@ -197,12 +197,13 @@ class PlanStage:
             )
         if malformed := plan_scope_guard._malformed_touch_set_bullets(self.plan_content):
             return self.fail_malformed_touch_set(malformed, [])
+        base_files = self.base_files()
         out_of_scope = plan_scope_guard._out_of_scope_touch_set_paths(
-            self.context.intent_data, self.plan_content, self.plan_row
+            self.context.intent_data, self.plan_content, self.plan_row, base_files
         )
         if not out_of_scope:
             return None
-        if short_paths := self.short_touch_set_paths(out_of_scope):
+        if short_paths := plan_scope_guard._short_touch_set_paths(self.plan_content, out_of_scope, base_files):
             return self.fail_malformed_touch_set([], short_paths)
         return self.fail(
             plan_scope_guard._plan_scope_failure_message(self.plan_branch, out_of_scope),
@@ -212,11 +213,11 @@ class PlanStage:
             out_of_scope_touch_set=out_of_scope,
         )
 
-    def short_touch_set_paths(self, out_of_scope: list[str]) -> list[tuple[int | None, str, list[str]]]:
-        base_files = list_base_files(self.repo_dir, base_branch_name(self.context))
-        if isinstance(base_files, AdmissionUnavailable):
-            return []
-        return plan_scope_guard._short_touch_set_paths(self.plan_content, out_of_scope, base_files)
+    def base_files(self) -> frozenset[str]:
+        listed = list_base_files(self.repo_dir, base_branch_name(self.context))
+        if isinstance(listed, AdmissionUnavailable):
+            return frozenset()
+        return listed
 
     def fail_malformed_touch_set(
         self, malformed: list[tuple[int, str]], short_paths: list[tuple[int | None, str, list[str]]]

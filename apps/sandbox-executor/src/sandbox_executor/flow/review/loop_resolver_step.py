@@ -3,7 +3,6 @@ from __future__ import annotations
 import dataclasses
 import functools
 from collections.abc import Callable
-from datetime import UTC, datetime
 from typing import Any
 
 from sandbox_executor.flow.git_refs import _append_ledger_row, _read_ledger_rows, _resolve_branch_ref
@@ -30,6 +29,7 @@ from sandbox_executor.flow.review.resolver import (
 from sandbox_executor.flow.review.resolver_partial_edits import _preserve_partial_resolver_edits
 from sandbox_executor.git import run_git
 from sandbox_executor.ledger import generate_action_id
+from sandbox_executor.ledger.order import utc_now_z
 from sandbox_executor.out_of_touch_set_evidence import (
     OutOfTouchSetRequest,
     WidenDecision,
@@ -223,7 +223,7 @@ def _widen_touch_set(
     decision: WidenDecision,
     facts: _PlanCorrectionFacts,
 ) -> str | None:
-    row = widened_plan_row(facts.rows, facts.effective, decision, request, datetime.now(UTC).isoformat())
+    row = widened_plan_row(facts.rows, facts.effective, decision, request, utc_now_z())
     if row is None or state.resolved_target is None:
         return "touch-set widening unavailable: no plan row on the execution branch to correct"
     exec_branch, finding_ids = str(rt.context.execution_branch), ", ".join(request.finding_ids)

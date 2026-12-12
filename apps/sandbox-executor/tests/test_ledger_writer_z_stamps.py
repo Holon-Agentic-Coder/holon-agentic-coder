@@ -151,7 +151,7 @@ def test_widen_touch_set_passes_z_stamp(monkeypatch: pytest.MonkeyPatch) -> None
     monkeypatch.setattr(loop_resolver_step, "widened_plan_row", fake_widened_plan_row)
     runtime = SimpleNamespace(context=FlowContext(execution_branch="I-1/P-1/_"))
     state = SimpleNamespace(resolved_target=None)
-    request = SimpleNamespace(findings_ids=())
+    request = SimpleNamespace(finding_ids=())
     decision = SimpleNamespace()
     facts = SimpleNamespace(rows=[], effective=None)
     loop_resolver_step._widen_touch_set(runtime, state, request, decision, facts)

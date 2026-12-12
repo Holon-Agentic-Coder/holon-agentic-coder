@@ -5,7 +5,6 @@ import logging
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -14,6 +13,7 @@ from sandbox_executor.flow.github.pr import check_pr_mergeability
 from sandbox_executor.flow.review.conflict_gate import MergeabilityProbe, _approved_post_gate
 from sandbox_executor.flow.review.records import _posting_failure_context, record_review_action
 from sandbox_executor.ledger import generate_action_id
+from sandbox_executor.ledger.order import utc_now_z
 from sandbox_executor.redaction import redact_agent_secrets
 from sandbox_executor.review_ensemble import ConsensusVerdict, ReviewerResult, ReviewerStatus
 from sandbox_executor.transient_infra import retry_transient_infra
@@ -151,7 +151,7 @@ def _posting_action_record(request: PostRequest, posting_res: dict[str, Any]) ->
     if not posted:
         # why: successful rows keep their historical shape; only failures carry the posting error.
         record["error_context"] = _posting_failure_context(posting_res)
-    record["created_at"] = datetime.now(UTC).isoformat()
+    record["created_at"] = utc_now_z()
     return record, posted
 
 

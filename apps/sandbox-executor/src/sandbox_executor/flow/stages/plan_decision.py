@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import UTC, datetime
 from typing import Any
 
 from sandbox_executor.decomposition_rule import DecompositionDecision, InvalidPlanDecisionError, should_decompose
@@ -9,6 +8,7 @@ from sandbox_executor.flow.context import FlowContext, FlowStage, StageResult
 from sandbox_executor.flow.dispatch import _stage_failure
 from sandbox_executor.flow.git_refs import _append_ledger_row, _git_show_text, _read_ledger_rows, _resolve_branch_ref
 from sandbox_executor.flow.stages.plan import _format_entropy
+from sandbox_executor.ledger.order import utc_now_z
 from sandbox_executor.plan_paths import is_row_of_plan, recorded_plan_file
 
 
@@ -73,7 +73,7 @@ def _backfill_plan_row(context: FlowContext, plan_row: dict[str, Any], decision:
         **plan_row,
         **decision.to_plan_fields(),
         "ledger_revision": prior_revision + 1,
-        "created_at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z",
+        "created_at": utc_now_z(),
         "decision_recorded_by": "flow",
     }
     plan_branch = str(context.plan_branch)

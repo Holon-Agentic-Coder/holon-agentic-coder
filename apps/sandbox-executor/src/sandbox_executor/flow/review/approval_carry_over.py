@@ -12,6 +12,7 @@ from sandbox_executor.flow.review.approval_coverage import CHANGED, SAME_FINGERP
 from sandbox_executor.flow.review.approval_fingerprint import approval_fingerprint_of, fingerprints_match
 from sandbox_executor.flow.review.merged_head_gate import gate_record
 from sandbox_executor.ledger import generate_action_id
+from sandbox_executor.ledger.order import utc_now_z
 from sandbox_executor.redaction import redact_agent_secrets
 from sandbox_executor.review_accounting import count_carry_over
 
@@ -72,7 +73,7 @@ def carry_over_record(review_target: str, carry: CarryOver) -> dict[str, Any]:
         "approved_head": carry.approved_head,
         "merged_head": carry.merged_head,
         "approval_fingerprint": carry.fingerprint,
-        "created_at": datetime.now(UTC).isoformat(),
+        "created_at": utc_now_z(),
     }
 
 

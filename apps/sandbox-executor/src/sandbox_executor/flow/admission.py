@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-from datetime import UTC, datetime
-
 from sandbox_executor.flow import admission_state
 from sandbox_executor.flow.admission_decision import AdmissionConflict, AdmissionDecision, decide_admission
 from sandbox_executor.flow.admission_lock import AdmissionLockError, admission_lock
@@ -14,6 +12,7 @@ from sandbox_executor.flow.git_refs import _append_ledger_row
 from sandbox_executor.flow.github.merge import GhRunner
 from sandbox_executor.flow.in_flight import GitRunner
 from sandbox_executor.flow.in_flight_liveness import ProcessCommands
+from sandbox_executor.ledger.order import utc_now_z
 
 
 def record_admission(context: FlowContext, decision: AdmissionDecision) -> AdmissionDecision:
@@ -107,7 +106,7 @@ def _record_admission_override(context: FlowContext, decision: AdmissionDecision
         "conflicts": [conflict.to_dict() for conflict in decision.conflicts],
         "reason": decision.reason,
         "recorded_by": "flow",
-        "created_at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z",
+        "created_at": utc_now_z(),
     }
     message = f"execute: record the --allow-overlap admission override of {plan_id}"
     return _append_ledger_row(context, plan_branch, "executions.jsonl", row, message)

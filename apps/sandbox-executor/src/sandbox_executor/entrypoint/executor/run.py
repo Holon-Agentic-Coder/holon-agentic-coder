@@ -4,7 +4,6 @@ import os
 import sys
 import tempfile
 import time
-from datetime import UTC, datetime
 from functools import partial
 from typing import Any
 
@@ -33,6 +32,7 @@ from sandbox_executor.entrypoint.taken_ids import taken_child_ids
 from sandbox_executor.git import GitRepository
 from sandbox_executor.ledger import LedgerRewriteError, build_execution_id
 from sandbox_executor.ledger.fragments import ledger_commit_paths
+from sandbox_executor.ledger.order import utc_now_z
 from sandbox_executor.plan_paths import recorded_plan_file
 from sandbox_executor.redaction import redact_agent_secrets
 from sandbox_executor.ref_names import INTENT_SUFFIX
@@ -54,7 +54,7 @@ class ExecutionRun:
         self.exec_branch = ""
         self.plan_tip: str | None = None
         self.partial_head: str | None = None
-        self.timestamp_str = datetime.now(UTC).isoformat()
+        self.timestamp_str = utc_now_z()
         self.plan_data: dict[str, Any] = {}
         self.plan_content = ""
         self.intent_data: dict[str, Any] = {}

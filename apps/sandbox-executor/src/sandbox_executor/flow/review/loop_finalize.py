@@ -4,7 +4,6 @@ import dataclasses
 import functools
 import logging
 import os
-from datetime import UTC, datetime
 from typing import Any
 
 from sandbox_executor.agent_defaults import FALLBACK_AGENT
@@ -32,6 +31,7 @@ from sandbox_executor.flow.review.posting import PostRequest, decide_post, log_s
 from sandbox_executor.flow.review.verdict import _loop_status, render_final_verdicts
 from sandbox_executor.knowledge import append_action_event, compute_context_fingerprint
 from sandbox_executor.ledger import LedgerRewriteError, try_append_ledger_line
+from sandbox_executor.ledger.order import utc_now_z
 from sandbox_executor.review_report import (
     FindingRow,
     collect_review_data,
@@ -198,7 +198,7 @@ def _record_final_ledger_rows(
         "status": "approved" if state.consensus_reached else "failed",
         "entry_type": "summary",
         "summary": f"{summary_text}; {final_verdicts}",
-        "created_at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z",
+        "created_at": utc_now_z(),
         "total_iterations": state.iteration,
         "max_iterations": state.last_label,
         "ci_checks_summary": state.last_ci_status,

@@ -197,12 +197,12 @@ class PlanStage:
             )
         if malformed := plan_scope_guard._malformed_touch_set_bullets(self.plan_content):
             return self.fail_malformed_touch_set(malformed, [])
-        base_files = self.base_files()
         out_of_scope = plan_scope_guard._out_of_scope_touch_set_paths(
-            self.context.intent_data, self.plan_content, self.plan_row, base_files
+            self.context.intent_data, self.plan_content, self.plan_row
         )
         if not out_of_scope:
             return None
+        base_files = self.base_files()
         if short_paths := plan_scope_guard._short_touch_set_paths(self.plan_content, out_of_scope, base_files):
             return self.fail_malformed_touch_set([], short_paths)
         return self.fail(

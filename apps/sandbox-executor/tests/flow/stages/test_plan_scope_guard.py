@@ -447,48 +447,35 @@ def _seed_package_on_main(host: Path) -> None:
     _git(host, "push", "-q", "origin", "main")
 
 
-def test_directory_entry_with_every_base_file_in_scope_is_omitted():
+def test_directory_entry_is_refused_even_when_every_base_file_is_in_scope():
+    # why: a directory touch-set entry prefix-matches files created after the base snapshot, which no scope check saw
     intent = {"scope": ["src/pkg/app.py", "src/pkg/util.py"]}
-    plan = _plan_with_touch_set("src/pkg/")
-    base_files = frozenset({"src/pkg/app.py", "src/pkg/util.py", "README.md"})
-    assert _out_of_scope_touch_set_paths(intent, plan, None, base_files) == []
-
-
-def test_directory_entry_without_base_files_argument_keeps_today_refusal():
-    intent = {"scope": ["src/pkg/app.py"]}
     plan = _plan_with_touch_set("src/pkg/")
     assert _out_of_scope_touch_set_paths(intent, plan) == ["src/pkg/"]
 
 
-def test_directory_entry_with_one_base_file_outside_scope_is_refused():
-    intent = {"scope": ["src/pkg/app.py"]}
-    plan = _plan_with_touch_set("src/pkg/")
-    base_files = frozenset({"src/pkg/app.py", "src/pkg/rogue.py"})
-    assert _out_of_scope_touch_set_paths(intent, plan, None, base_files) == ["src/pkg/"]
-
-
-def test_directory_entry_with_no_base_files_under_it_is_refused():
-    intent = {"scope": ["src/pkg/app.py"]}
-    plan = _plan_with_touch_set("src/pkg/")
-    assert _out_of_scope_touch_set_paths(intent, plan, None, frozenset({"other/app.py"})) == ["src/pkg/"]
+def test_directory_entry_is_accepted_when_a_recorded_entry_covers_the_directory_itself():
+    intent = {"scope": ["src/pkg/app.py", "src/pkg/util.py"]}
+    plan = _plan_with_touch_set(
+        "src/pkg/", extra_section="## Scope Expansion\n\n- `src/pkg/` — the package is removed as a whole\n"
+    )
+    assert _out_of_scope_touch_set_paths(intent, plan) == []
 
 
 @pytest.mark.parametrize("entry", ["src/pkg/*", "src"])
 def test_glob_and_slashless_directory_entries_are_still_refused(entry: str):
     intent = {"scope": ["src/pkg/app.py"]}
     plan = _plan_with_touch_set(entry)
-    assert _out_of_scope_touch_set_paths(intent, plan, None, frozenset({"src/pkg/app.py"})) == [entry]
+    assert _out_of_scope_touch_set_paths(intent, plan) == [entry]
 
 
-def test_file_only_touch_set_is_unchanged_with_and_without_base_files():
+def test_file_only_touch_set_is_unchanged():
     intent = {"scope": ["src/app.py"]}
     plan = _plan_with_touch_set("src/app.py", "src/other.py")
     assert _out_of_scope_touch_set_paths(intent, plan) == ["src/other.py"]
-    base_files = frozenset({"src/app.py", "src/other.py"})
-    assert _out_of_scope_touch_set_paths(intent, plan, None, base_files) == ["src/other.py"]
 
 
-def test_accepted_directory_entry_expands_to_its_base_files_for_admission_overlap():
+def test_directory_entry_expands_to_its_base_files_for_admission_overlap():
     parsed = parse_touch_set_section(_plan_with_touch_set("src/pkg/"))
     base_files = frozenset({"src/pkg/app.py", "src/pkg/util.py", "README.md"})
     assert parsed is not None
@@ -497,13 +484,13 @@ def test_accepted_directory_entry_expands_to_its_base_files_for_admission_overla
     assert declared_overlap(TouchSet(parsed.entries), other, base_files) == ["src/pkg/app.py", "src/pkg/util.py"]
 
 
-def test_run_plan_stage_accepts_directory_entry_and_resume_adopts_the_same_plan_branch(flow_repos, tmp_path):
+def test_run_plan_stage_accepts_directory_entry_covered_by_recorded_expansion(flow_repos, tmp_path):
     host, origin = flow_repos
     _seed_package_on_main(host)
     agents = ScopedPlanRoleAgents(
         tmp_path,
         origin,
-        plan_extra_markdown="## Touch Set\n\n- `src/pkg/`\n",
+        plan_extra_markdown="## Touch Set\n\n- `src/pkg/`\n\n## Scope Expansion\n\n- `src/pkg/` — removed whole\n",
     )
     ctx = _dispatch_context(
         host,
@@ -528,7 +515,7 @@ def test_run_plan_stage_accepts_directory_entry_and_resume_adopts_the_same_plan_
     assert agents.roles().count("planner") == planner_dispatches
 
 
-def test_run_plan_stage_refuses_directory_entry_with_base_file_outside_scope(flow_repos, tmp_path):
+def test_run_plan_stage_refuses_directory_entry_without_recorded_expansion(flow_repos, tmp_path):
     host, origin = flow_repos
     _seed_package_on_main(host)
     agents = ScopedPlanRoleAgents(

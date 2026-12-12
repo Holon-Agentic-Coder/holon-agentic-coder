@@ -12,6 +12,7 @@ from sandbox_executor.flow.git_refs import (
     _track_local_branch,
 )
 from sandbox_executor.flow.github.merge import merge_into_branch
+from sandbox_executor.ledger.order import utc_now_z
 
 CHILD_ROW_KEYS = ("slug", "intent_branch", "execution_branch", "pr_number", "pr_url", "merge_commit")
 
@@ -33,7 +34,7 @@ def _superseding_row(summary_row: dict[str, Any], payload: dict[str, Any]) -> di
                 f"Decomposed into {len(children)} sub-intent(s), each merged into '{payload['plan_branch']}' and "
                 "integrated into this execution branch; Stage 4 raises the combined PR."
             ),
-            "created_at": datetime.now(UTC).isoformat(),
+            "created_at": utc_now_z(),
             "ledger_revision": max(2, prior_revision + 1),
         }
     )

@@ -60,6 +60,7 @@ from sandbox_executor.flow.review.loop import run_review_loop
 from sandbox_executor.flow.review.verdict import review_loop_approved, review_summary_lines
 from sandbox_executor.flow.stage_conflicts import check_and_resolve_stage_conflicts
 from sandbox_executor.ledger import generate_action_id, read_merged_rows, try_append_action_record
+from sandbox_executor.ledger.order import utc_now_z
 from sandbox_executor.module_budget_guard import with_module_budget_flag
 from sandbox_executor.plan_artifact_format import format_own_plan_artifacts
 from sandbox_executor.plan_paths import is_row_of_plan, plan_branch_of
@@ -225,7 +226,7 @@ def _record_preparation_failure(
         "action_origin": "pr_review",
         "labels": ["review", "review-loop", "preparation"],
         "error_context": _bounded_error_context(detail),
-        "created_at": datetime.now(UTC).isoformat(),
+        "created_at": utc_now_z(),
     }
     written = try_append_action_record(
         ledger_file or os.path.join(ledger_dir, "executions.jsonl"),

@@ -135,7 +135,7 @@ def _reconciliation_event(
         "verdict": target_verdict.value,
         "outcome": target_verdict.value,
         "reason": reason or f"Reconciled verdict to {target_verdict.value}",
-        "created_at": now.isoformat(),
+        "created_at": utc_now_z(),
     }
 
 
@@ -171,7 +171,7 @@ def _ttl_expiration_event(parent_action_id: Any, max_age_days: int, now: datetim
         "verdict": Verdict.UNRESOLVED.value,
         "outcome": Verdict.UNRESOLVED.value,
         "reason": f"TTL expired ({max_age_days} days)",
-        "created_at": now.isoformat(),
+        "created_at": utc_now_z(),
     }
 
 

@@ -125,9 +125,7 @@ def _find_record(records: list[dict[str, Any]], action_id: str) -> dict[str, Any
     return None
 
 
-def _reconciliation_event(
-    target_action_id: str, target_verdict: Verdict, reason: str | None, now: datetime
-) -> dict[str, Any]:
+def _reconciliation_event(target_action_id: str, target_verdict: Verdict, reason: str | None) -> dict[str, Any]:
     return {
         "action_id": generate_action_id(),
         "parent_action_id": target_action_id,
@@ -163,7 +161,7 @@ def _expired_unknown_action_id(record: dict[str, Any], cutoff: datetime) -> Any:
     return record_action_id
 
 
-def _ttl_expiration_event(parent_action_id: Any, max_age_days: int, now: datetime) -> dict[str, Any]:
+def _ttl_expiration_event(parent_action_id: Any, max_age_days: int) -> dict[str, Any]:
     return {
         "action_id": generate_action_id(),
         "parent_action_id": parent_action_id,
@@ -199,7 +197,7 @@ def reconcile_records(  # noqa: PLR0913
         if matched_target:
             curr_verdict = Verdict.from_str(matched_target.get("verdict", Verdict.UNKNOWN.value))
             validate_verdict_transition(curr_verdict, target_verdict)
-        reconciliation_event = _reconciliation_event(target_action_id, target_verdict, reason, now)
+        reconciliation_event = _reconciliation_event(target_action_id, target_verdict, reason)
         append_action_event(reconciliation_event, ledger_path=ledger_path, db_path=db_path)
         reconciled_count += 1
 
@@ -207,7 +205,7 @@ def reconcile_records(  # noqa: PLR0913
         expired_action_id = _expired_unknown_action_id(r, cutoff)
         if expired_action_id is None:
             continue
-        expire_event = _ttl_expiration_event(expired_action_id, max_age_days, now)
+        expire_event = _ttl_expiration_event(expired_action_id, max_age_days)
         append_action_event(expire_event, ledger_path=ledger_path, db_path=db_path)
         expired_count += 1
 

@@ -12,6 +12,7 @@ from sandbox_executor.flow.github.ci_head_checks import CANCELLED_CONCLUSIONS, P
 from sandbox_executor.flow.review.approval_gates import RED, PipelineGate, pipeline_gate_of, record_pipeline_gate
 from sandbox_executor.flow.review.ci_timing_finding import MAX_JOBS_DESCRIBED
 from sandbox_executor.ledger import generate_action_id
+from sandbox_executor.ledger.order import utc_now_z
 from sandbox_executor.review_accounting import count_accounting
 
 NOISE_TIMING, NOISE_INFRA, NOISE_CANCELLED, DEFECT = "noise_timing", "noise_infra", "noise_cancelled", "defect"
@@ -165,7 +166,7 @@ def _routing_row(context: FlowContext, last: Mapping[str, Any]) -> dict[str, Any
         "action_origin": "pr_review",
         "labels": ["review", "ci-failure-routing", cls],
         "ci_failure_routing": dict(last),
-        "created_at": datetime.now(UTC).isoformat(),
+        "created_at": utc_now_z(),
     }
 
 

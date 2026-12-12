@@ -11,6 +11,7 @@ from datetime import UTC, datetime
 from typing import NoReturn
 
 from sandbox_executor.decomposition_rule import should_decompose
+from sandbox_executor.ledger.order import utc_now_z
 from sandbox_executor.module_budget_guard import module_budget_change_authorised, refusal_message, without_budget_config
 from sandbox_executor.plan_attempt import discard_untracked_plan_file, write_failure_detail
 from sandbox_executor.plan_ev_calibration import ev_bias_correction
@@ -269,7 +270,7 @@ def build_template_values(
         "description": str(intent_data.get("description", "")),
         "plan_id": ctx.plan_id,
         "plan_file": ctx.plan_md_rel,
-        "date": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z",
+        "date": utc_now_z(),
         "intent_json": json.dumps(intent_data, indent=2),
         "safe_model": ctx.safe_model,
         "budget_from_intent": str(ctx.entropy_budget),
@@ -294,7 +295,7 @@ def build_plan_entry(
     )
     bias = ev_bias_correction(ctx.repo_dir, ev_config["lambda"], ev_config["mu"])
     ev = round(ev_uncorrected + bias.correction, 4)
-    timestamp_str = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+    timestamp_str = utc_now_z()
     plan_entry: dict[str, object] = {
         "plan_id": ctx.plan_id,
         "intent_branch": ctx.intent_branch,

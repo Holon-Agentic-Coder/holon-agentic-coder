@@ -10,7 +10,7 @@ from sandbox_executor.credential_redactor import CredentialRedactor
 from sandbox_executor.knowledge.index import DEFAULT_PROJECT_DB_PATH
 from sandbox_executor.knowledge.ledger_fragment_sync import sync_ledger_and_fragments
 from sandbox_executor.ledger import atomic_ledger_append, generate_action_id, read_merged_text
-from sandbox_executor.ledger.order import utc_now_z
+from sandbox_executor.ledger.order import to_utc_z, utc_now_z
 
 logger = logging.getLogger(__name__)
 
@@ -135,7 +135,7 @@ def _reconciliation_event(
         "verdict": target_verdict.value,
         "outcome": target_verdict.value,
         "reason": reason or f"Reconciled verdict to {target_verdict.value}",
-        "created_at": now.isoformat(),
+        "created_at": to_utc_z(now),
     }
 
 
@@ -171,7 +171,7 @@ def _ttl_expiration_event(parent_action_id: Any, max_age_days: int, now: datetim
         "verdict": Verdict.UNRESOLVED.value,
         "outcome": Verdict.UNRESOLVED.value,
         "reason": f"TTL expired ({max_age_days} days)",
-        "created_at": now.isoformat(),
+        "created_at": to_utc_z(now),
     }
 
 

@@ -10,6 +10,7 @@ from sandbox_executor.entrypoint.execution_workspace import start_branch_from_ho
 from sandbox_executor.git import GitRepository
 from sandbox_executor.ledger import atomic_ledger_append
 from sandbox_executor.ledger.fragments import ledger_commit_paths
+from sandbox_executor.ledger.order import utc_now_z
 from sandbox_executor.ledger.route import route_lines
 from sandbox_executor.redaction import redact_agent_secrets, redact_command
 from sandbox_executor.ref_names import SlugTooLongError, resolve_root_intent_branch, validate_supplied_slug
@@ -137,7 +138,7 @@ def main() -> None:  # noqa: PLR0915
 
     check_and_resolve_stage_conflicts(repo_dir=repo_dir, target_branch=target_branch, stage_name="intent")
 
-    timestamp = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+    timestamp = utc_now_z()
     intent_data["status"] = "proposed"
     intent_data["created_at"] = timestamp
 

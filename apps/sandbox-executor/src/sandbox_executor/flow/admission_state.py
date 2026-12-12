@@ -1,8 +1,9 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
-from datetime import UTC, datetime
 from typing import Any
+
+from sandbox_executor.ledger.order import utc_now_z
 
 ADMISSION_BLOCKED = "blocked"
 ADMISSION_ADMITTED = "admitted"
@@ -12,7 +13,7 @@ _STATES = frozenset({ADMISSION_BLOCKED, ADMISSION_ADMITTED})
 
 
 def utc_now() -> str:
-    return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+    return utc_now_z()
 
 
 def _int_or_none(value: Any) -> int | None:

@@ -189,6 +189,7 @@ def _out_of_scope_touch_set_paths(
         return []
     expansion_entries = _scope_expansion_entries(intent, plan_content, plan_row or {})
     allowed = (*scope_entries, *expansion_entries)
+    # why: directory entries prefix-match post-snapshot files; only an entry covering the directory may accept them
     return [
         path
         for path in _plan_touch_set_paths(plan_content, plan_row or {})

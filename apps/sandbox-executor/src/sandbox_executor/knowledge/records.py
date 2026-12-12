@@ -125,9 +125,7 @@ def _find_record(records: list[dict[str, Any]], action_id: str) -> dict[str, Any
     return None
 
 
-def _reconciliation_event(
-    target_action_id: str, target_verdict: Verdict, reason: str | None
-) -> dict[str, Any]:
+def _reconciliation_event(target_action_id: str, target_verdict: Verdict, reason: str | None) -> dict[str, Any]:
     return {
         "action_id": generate_action_id(),
         "parent_action_id": target_action_id,

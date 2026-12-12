@@ -3,12 +3,12 @@ from __future__ import annotations
 import os
 import time
 from collections.abc import Mapping, Sequence
-from datetime import UTC, datetime
 from typing import Any, TypedDict, Unpack
 
 from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.git import EMPTY_DIFF_FAILURE_REASON
 from sandbox_executor.ledger import ActionRecord, generate_action_id, try_append_action_record
+from sandbox_executor.ledger.order import utc_now_z
 from sandbox_executor.redaction import redact_agent_secrets
 from sandbox_executor.review_ensemble import (
     ReviewCounts,
@@ -180,7 +180,7 @@ def _review_row(  # noqa: PLR0913
         **extra,
     }
     # why: rows keep the historical key order, so extra keys go before created_at.
-    row["created_at"] = datetime.now(UTC).isoformat()
+    row["created_at"] = utc_now_z()
     return row
 
 

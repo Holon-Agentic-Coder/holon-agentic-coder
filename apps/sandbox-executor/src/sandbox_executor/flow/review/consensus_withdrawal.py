@@ -25,6 +25,7 @@ from sandbox_executor.flow.github.ci_reverify import approved_head_of
 from sandbox_executor.flow.review.approval_coverage import approved_fingerprint_of
 from sandbox_executor.knowledge import CredentialRedactor
 from sandbox_executor.ledger import generate_action_id
+from sandbox_executor.ledger.order import utc_now_z
 from sandbox_executor.redaction import redact_agent_secrets
 from sandbox_executor.review_accounting import restart_review_passes
 
@@ -109,7 +110,7 @@ def _withdrawal_row(
         "failed_runs": failed,
         "review_restarted": restart,
         "approval_fingerprint": approved_fingerprint_of(context),
-        "created_at": datetime.now(UTC).isoformat(),
+        "created_at": utc_now_z(),
     }
 
 

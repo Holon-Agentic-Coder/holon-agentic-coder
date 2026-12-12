@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from datetime import UTC
 from pathlib import Path
 from typing import Any
 
@@ -31,6 +32,7 @@ from sandbox_executor.flow.review.consensus_withdrawal import (
 )
 from sandbox_executor.flow.review.loop import _run_engine_review_loop
 from sandbox_executor.flow.review.records import record_review_action
+from sandbox_executor.ledger.order import parse_created_at
 
 BRANCH = "I-1-x/P-1-A/E-1-A/_"
 APPROVED = "a" * 40
@@ -123,6 +125,17 @@ def test_one_row_is_appended_and_earlier_rows_stay_a_byte_prefix(tmp_path: Path)
     assert [run["run_id"] for run in row["failed_runs"]] == ["12"]
     assert SECRET not in after.decode()
     assert MERGED in row["error_context"]
+
+
+def test_the_withdrawal_row_stamps_a_zulu_created_at(tmp_path: Path) -> None:
+    ctx = _ctx(tmp_path)
+    _seed_ledger(ctx, tmp_path)
+    withdraw_consensus(ctx, _record(), Comments().seams())
+    rows = [json.loads(line) for line in _unscoped_fragment(tmp_path).read_text().splitlines() if line.strip()]
+    stamped = rows[-1]["created_at"]
+    assert stamped.endswith("Z")
+    instant = parse_created_at(stamped)
+    assert instant is not None and instant.tzinfo is UTC
 
 
 def test_the_comment_is_posted_once_per_merged_head(tmp_path: Path) -> None:

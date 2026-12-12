@@ -5,6 +5,7 @@ import os
 import sqlite3
 import tempfile
 import time
+from datetime import UTC
 from typing import Any
 
 import pytest
@@ -35,6 +36,7 @@ from sandbox_executor.knowledge.wisdom import (
     promote_pending_candidates,
 )
 from sandbox_executor.ledger import format_commit_trailers, parse_commit_trailers
+from sandbox_executor.ledger.order import parse_created_at
 
 
 @pytest.fixture
@@ -797,3 +799,34 @@ def test_reconcile_records_skips_malformed_and_non_unknown_rows(temp_dir: str) -
 def _ledger_rows_skipping_garbage(ledger_path: str) -> list[str]:
     with open(ledger_path, encoding="utf-8") as f:
         return [line for line in f if line.strip().startswith("{")]
+
+
+def test_reconciliation_event_stamps_a_zulu_created_at(temp_dir: str) -> None:
+    ledger_path = os.path.join(temp_dir, "actions.jsonl")
+    db_path = os.path.join(temp_dir, "actions.db")
+    target = append_action_event({"action": "Deploy", "verdict": "attempted"}, ledger_path=ledger_path, db_path=db_path)
+
+    reconcile_records(ledger_path=ledger_path, target_action_id=target["action_id"], verdict="success", db_path=db_path)
+
+    stamped = _ledger_rows(ledger_path)[-1]["created_at"]
+    assert stamped.endswith("Z")
+    instant = parse_created_at(stamped)
+    assert instant is not None and instant.tzinfo is UTC
+
+
+def test_ttl_expiration_event_stamps_a_zulu_created_at(temp_dir: str) -> None:
+    ledger_path = os.path.join(temp_dir, "actions.jsonl")
+    db_path = os.path.join(temp_dir, "actions.db")
+    _write_ledger_lines(
+        ledger_path,
+        [json.dumps({"action_id": "act-old", "verdict": "unknown", "created_at": "2020-01-01T00:00:00Z"})],
+    )
+
+    reconcile_records(ledger_path=ledger_path, max_age_days=14, db_path=db_path)
+
+    expiry = _ledger_rows(ledger_path)[-1]
+    assert expiry["event_type"] == "ttl_expiration"
+    stamped = expiry["created_at"]
+    assert stamped.endswith("Z")
+    instant = parse_created_at(stamped)
+    assert instant is not None and instant.tzinfo is UTC

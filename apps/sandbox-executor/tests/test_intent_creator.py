@@ -4,12 +4,14 @@ import json
 import os
 import subprocess
 import sys
+from datetime import UTC
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 from sandbox_executor.entrypoint import intent_creator
 from sandbox_executor.intent_assumption_rules import default_assumptions_fields
+from sandbox_executor.ledger.order import parse_created_at
 
 from tests.leak_assertions import assert_no_fragment, make_gh_probe
 
@@ -289,3 +291,21 @@ def test_run_cmd_clone_echo_and_failure_carry_no_token_fragment(
     assert "Running: git clone --branch I-1792762862-x/_ --single-branch" in output
     assert "github.com/myorg/myrepo.git" in output
     assert "returned error: 403" in output
+
+
+def test_intent_creator_row_stamps_a_zulu_created_at(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    intent_json_data = {
+        **default_assumptions_fields(),
+        "branch": "I-12345",
+        "description": "Test description",
+        "goal": "Test goal",
+        "slug": "test-slug",
+    }
+    _run_calls, _start_calls, file_contents = _run_intent_creator(monkeypatch, tmp_path, intent_json_data)
+
+    written_path = next(k for k in file_contents if "ledger/pending/intents/" in k)
+    written_data = json.loads(file_contents[written_path].writes[-1].strip())
+    stamped = written_data["created_at"]
+    assert stamped.endswith("Z")
+    instant = parse_created_at(stamped)
+    assert instant is not None and instant.tzinfo is UTC

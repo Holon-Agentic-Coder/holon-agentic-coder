@@ -5,7 +5,7 @@ from __future__ import annotations
 import ast
 import json
 import os
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -23,6 +23,14 @@ from sandbox_executor.knowledge.ledger_sync import (
     resume_offset,
     sync_ledger_incremental,
 )
+from sandbox_executor.ledger.order import parse_created_at
+
+
+def test_index_row_fallback_created_at_is_a_zulu_utc_stamp() -> None:
+    row = index_row(0, "{}", {})
+    assert row.created_at.endswith("Z")
+    instant = parse_created_at(row.created_at)
+    assert instant is not None and instant.tzinfo is UTC
 
 
 def _write_ledger(path: Path, rows: list[dict]) -> None:

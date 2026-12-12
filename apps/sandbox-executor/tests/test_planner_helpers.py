@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+from datetime import UTC
 from pathlib import Path
 
 import pytest
@@ -28,6 +29,7 @@ from sandbox_executor.entrypoint.planner_run import (
 )
 from sandbox_executor.formatting import PlanFormatError
 from sandbox_executor.ledger import read_merged_rows
+from sandbox_executor.ledger.order import parse_created_at
 from sandbox_executor.plan_ev_calibration import EXECUTIONS_LEDGER_REL, ev_bias_correction
 from sandbox_executor.plan_ev_sync import PlanEvSyncError
 from sandbox_executor.turns import AuthoringOutcome, TurnResult
@@ -360,3 +362,19 @@ def test_planner_facade_exposes_all_backward_compatible_attributes() -> None:
     )
     for name in required:
         assert hasattr(planner, name), f"Missing attribute on sandbox_executor.entrypoint.planner: {name}"
+
+
+def test_template_and_plan_entry_stamps_are_zulu_utc(tmp_path: Path) -> None:
+    ev_config_path = tmp_path / "holon-config" / "metrics" / "ev_config.json"
+    ev_config_path.parent.mkdir(parents=True)
+    ev_config_path.write_text(json.dumps({"lambda": 0.4, "mu": 0.6}), encoding="utf-8")
+    ctx = _make_ctx(tmp_path)
+
+    values = build_template_values(ctx, "2.1.0", {"intent_id": "I-123-demo"})
+    metrics = {"p_success": 0.8, "entropy": 5.0, "impact": 50.0, "cost": 4.0, "learning_value": 5.0}
+    entry, _ev = build_plan_entry(ctx, "2.1.0", metrics)
+
+    for stamped in (values["date"], str(entry["created_at"])):
+        assert stamped.endswith("Z")
+        instant = parse_created_at(stamped)
+        assert instant is not None and instant.tzinfo is UTC

@@ -7,6 +7,7 @@ import subprocess
 import sys
 import time
 from dataclasses import dataclass
+from datetime import UTC
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -22,6 +23,7 @@ from sandbox_executor.entrypoint.executor.pre_push import PrePushPublisher
 from sandbox_executor.entrypoint.executor.run import ExecutionRun
 from sandbox_executor.entrypoint.executor.sub_intents import SubIntentRecorder
 from sandbox_executor.ledger import read_merged_rows, read_merged_text
+from sandbox_executor.ledger.order import parse_created_at
 from sandbox_executor.turns import TurnResult
 
 from tests.executor_fixtures import (
@@ -381,6 +383,14 @@ def test_execution_run_records_action_and_summary_records_with_entry_type(
     summary = summary_entries[0]
     assert summary["entry_type"] == "summary"
     assert summary["status"] == "success"
+
+
+def test_execution_run_stamps_a_zulu_timestamp_str() -> None:
+    run = ExecutionRun(ExecutionArgs(plan_branch="I-1/P-1/_", agent_name="a", model_name="m", partial_branch=None))
+    stamped = run.timestamp_str
+    assert stamped.endswith("Z")
+    instant = parse_created_at(stamped)
+    assert instant is not None and instant.tzinfo is UTC
 
 
 def test_prompt_carries_the_notes_write_protocol(

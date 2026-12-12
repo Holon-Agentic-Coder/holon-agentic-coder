@@ -2,14 +2,29 @@ from __future__ import annotations
 
 import json
 import subprocess
+from datetime import UTC
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 from sandbox_executor.entrypoint import review_loop, review_loop_commit, review_loop_prompt
 from sandbox_executor.entrypoint.review_loop import ReviewPreparationError
 from sandbox_executor.entrypoint.review_loop_commit import CommitCallbacks, CommitOptions
+from sandbox_executor.flow import FlowContext
+from sandbox_executor.flow.review import loop_finalize, loop_resolver_step
+from sandbox_executor.flow.review.approval_carry_over import CarryOver, carry_over_record
+from sandbox_executor.flow.review.ci_failure_routing import _routing_row
+from sandbox_executor.flow.review.conflict_gate import _ConflictGateResult, _gate_record
+from sandbox_executor.flow.review.loop_runtime import _build_iteration_action_record
+from sandbox_executor.flow.review.loop_state import _ReviewLoopState
+from sandbox_executor.flow.review.posting import PostRequest, _posting_action_record
+from sandbox_executor.flow.review.records import _review_row
+from sandbox_executor.flow.review.resolver import _build_disposition_action_row
+from sandbox_executor.ledger.order import parse_created_at
 from sandbox_executor.module_budget_guard import MODULE_BUDGET_CONFIG
+from sandbox_executor.out_of_touch_set_evidence import OutOfTouchSetRequest, WidenDecision
+from sandbox_executor.resolver_evidence import OPEN
 from sandbox_executor.review_report import FindingDisposition, FindingRow
 from sandbox_executor.review_target import ReviewTarget
 from sandbox_executor.touch_set import TouchSet
@@ -454,3 +469,123 @@ def test_review_loop_reexports_and_monkeypatch_forwarding(tmp_path: Path, monkey
     assert (head, lint_ok, tests_ok, err) == ("sha-new", True, True, None)
     assert updated[0].commit_sha == "sha-new"
     assert {"restore_budget", "format_plan", "verify", "run:status", "run:add", "run:commit"}.issubset(events)
+
+
+def _assert_zulu_utc(value: Any) -> None:
+    assert isinstance(value, str) and value.endswith("Z")
+    instant = parse_created_at(value)
+    assert instant is not None and instant.tzinfo is UTC
+
+
+def test_preparation_failure_row_stamps_zulu_created_at(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    captured: list[dict[str, Any]] = []
+    monkeypatch.setattr(
+        review_loop, "try_append_action_record", lambda _path, record, **_kw: captured.append(record) or record
+    )
+    assert review_loop._record_preparation_failure(str(tmp_path), "PR#1", "prompt", "detail") is False
+    assert (
+        review_loop._record_preparation_failure(
+            str(tmp_path), "PR#1", "prompt", "detail", ledger_file=str(tmp_path / "executions.jsonl")
+        )
+        is True
+    )
+    assert len(captured) == 1
+    _assert_zulu_utc(captured[0]["created_at"])
+
+
+def test_carry_over_record_stamps_zulu_created_at() -> None:
+    carry = CarryOver(approved_head="a" * 40, merged_head="b" * 40, fingerprint="fp-1")
+    _assert_zulu_utc(carry_over_record("PR#1", carry)["created_at"])
+
+
+def test_conflict_gate_record_stamps_zulu_created_at() -> None:
+    gate = _ConflictGateResult(conflicting=True, blocked_reason="the head conflicts with main")
+    _assert_zulu_utc(_gate_record("PR#1", gate)["created_at"])
+
+
+def test_ci_failure_routing_row_stamps_zulu_created_at(tmp_path: Path) -> None:
+    context = FlowContext(repo_dir=str(tmp_path), execution_branch="I-1/P-1/E-1/_")
+    last = {"head_sha": "a" * 40, "classification": "flaky", "decision": "rerun"}
+    _assert_zulu_utc(_routing_row(context, last)["created_at"])
+
+
+def test_posting_action_record_stamps_zulu_created_at(tmp_path: Path) -> None:
+    request = PostRequest(
+        repo_dir=str(tmp_path),
+        review_target="PR#1",
+        consensus_data={},
+        proxy_env=None,
+        reviewers=None,
+        title="t",
+        iteration=1,
+    )
+    record, posted = _posting_action_record(request, {"error": "boom"})
+    assert posted is False
+    _assert_zulu_utc(record["created_at"])
+
+
+def test_review_action_row_stamps_zulu_created_at() -> None:
+    row = _review_row(
+        "ACT-FIND",
+        "PR#1",
+        1,
+        "action",
+        "failure",
+        severity=None,
+        finding_ids=None,
+        labels=["review"],
+        error_context=None,
+    )
+    _assert_zulu_utc(row["created_at"])
+
+
+def test_disposition_action_row_stamps_zulu_created_at() -> None:
+    disposition = FindingDisposition(id="F-1", severity="nit", path="a.py", line=None, summary="s", disposition=OPEN)
+    _assert_zulu_utc(_build_disposition_action_row("PR#1", 1, disposition, "ACT-1")["created_at"])
+
+
+def test_iteration_action_record_stamps_zulu_created_at() -> None:
+    state = _ReviewLoopState(first_label=1, last_label=1, budget=1, iteration=1)
+    record = _build_iteration_action_record(state, "PR#1", "", "ACT-1", "REV-1")
+    _assert_zulu_utc(record["created_at"])
+
+
+def test_loop_finalize_summary_row_stamps_zulu_created_at(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    captured: list[dict[str, Any]] = []
+    monkeypatch.setattr(loop_finalize, "try_append_ledger_line", lambda _path, entry, **_kw: captured.append(entry))
+    monkeypatch.setattr(loop_finalize, "append_action_event", lambda _row, **_kw: None)
+    runtime = SimpleNamespace(
+        context=FlowContext(repo_dir=str(tmp_path), agent="a", model="m"),
+        review_target="PR#1",
+        effective_dry_run=False,
+        exec_file=str(tmp_path / "executions.jsonl"),
+        repo_dir=str(tmp_path),
+    )
+    state = _ReviewLoopState(first_label=1, last_label=1, budget=1, iteration=1)
+    loop_finalize._record_final_ledger_rows(runtime, state, [], None)
+    assert len(captured) == 1
+    _assert_zulu_utc(captured[0]["created_at"])
+
+
+def test_widen_touch_set_row_stamps_zulu_created_at(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    captured: list[dict[str, Any]] = []
+    monkeypatch.setattr(
+        loop_resolver_step, "_append_ledger_row", lambda _ctx, _branch, _file, row, _msg: captured.append(row) or None
+    )
+    monkeypatch.setattr(loop_resolver_step, "_pushed_execution_head", lambda _rt, _branch: "")
+    runtime = SimpleNamespace(context=FlowContext(repo_dir=str(tmp_path), execution_branch="I-1/P-1/E-1/_"))
+    state = _ReviewLoopState(
+        first_label=1,
+        last_label=1,
+        budget=1,
+        iteration=1,
+        resolved_target=ReviewTarget(raw="PR#1", head_branch="feature/x", head_sha="a" * 40),
+    )
+    request = OutOfTouchSetRequest(
+        paths=("a.py",), finding_ids=("F-1",), reasons=(("a.py", "outside"),), rejected_tokens=()
+    )
+    decision = WidenDecision("widen", ("a.py",), "inside intent scope")
+    facts = loop_resolver_step._PlanCorrectionFacts(rows=[{"plan_id": "P-1", "touch_set": []}], effective=None)
+    assert loop_resolver_step._widen_touch_set(runtime, state, request, decision, facts) is not None
+    assert len(captured) == 1
+    _assert_zulu_utc(captured[0]["created_at"])

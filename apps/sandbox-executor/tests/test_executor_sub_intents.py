@@ -1,7 +1,11 @@
 import os
+from datetime import UTC
+from pathlib import Path
 
 import pytest
 from sandbox_executor.entrypoint import executor
+from sandbox_executor.entrypoint.executor.sub_intents import SubIntentRecorder
+from sandbox_executor.ledger.order import parse_created_at
 
 # why: the noqa imports register autouse fixtures, which pytest only applies once they are in the module namespace.
 from tests.executor_fixtures import (
@@ -521,3 +525,25 @@ def test_no_placeholder_sub_intent_text_in_source():
                 text = f.read()
             offenders.extend(f"{path}: {phrase}" for phrase in phrases if phrase in text)
     assert offenders == []
+
+
+def test_sub_intent_recorder_restamps_the_run_with_a_zulu_timestamp(tmp_path: Path) -> None:
+    class _RunStub:
+        def __init__(self) -> None:
+            self.repo_dir = str(tmp_path)
+            self.plan_data = {"entropy": 1.0, "entropy_budget": 10.0}
+            self.plan_content = "# Plan\nNo sub-intent list"
+            self.intent_data: dict[str, object] = {}
+            self.timestamp_str = "2020-01-01T00:00:00+00:00"
+            self._decision = None
+
+        @property
+        def decision(self):
+            return self._decision
+
+    run = _RunStub()
+    assert SubIntentRecorder(run).record_decision() is False
+    stamped = run.timestamp_str
+    assert stamped.endswith("Z")
+    instant = parse_created_at(stamped)
+    assert instant is not None and instant.tzinfo is UTC

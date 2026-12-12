@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+from datetime import UTC
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -20,6 +21,7 @@ from sandbox_executor.entrypoint.rejected_attempt import (
 from sandbox_executor.flow.review import rejected_attempt_record
 from sandbox_executor.flow.review.rejected_attempt_record import _record_rejected_attempt
 from sandbox_executor.flow.review.resolver import ResolverOutcome
+from sandbox_executor.ledger.order import parse_created_at
 from sandbox_executor.resolver_result import read_container_resolver_result
 
 SECRET = "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"
@@ -166,3 +168,20 @@ def test_ledger_row_goes_through_the_real_writer(tmp_path: Path) -> None:
     assert rows[0]["rejected_patch"] == ".holon/review/rejected/iter-1.patch"
     assert rows[0]["failed_tests"] == ["tests/x.py::test_a"]
     assert "test_a" in rows[0]["error_context"] and SECRET not in ledger.read_text()
+
+
+def test_rejected_attempt_row_stamps_a_zulu_created_at(tmp_path: Path) -> None:
+    ledger = tmp_path / "executions.jsonl"
+    context = SimpleNamespace(log=lambda *a, **k: None)
+    outcome = ResolverOutcome(
+        error="boom",
+        rejected_patch=".holon/review/rejected/iter-1.patch",
+        failed_tests=("tests/x.py::test_a",),
+        test_summary="FAILED tests/x.py::test_a",
+    )
+    _record_rejected_attempt(context, str(ledger), "PR#1", 1, outcome)  # type: ignore[arg-type]
+    rows = [json.loads(line) for line in ledger.read_text().splitlines()]
+    stamped = rows[0]["created_at"]
+    assert stamped.endswith("Z")
+    instant = parse_created_at(stamped)
+    assert instant is not None and instant.tzinfo is UTC

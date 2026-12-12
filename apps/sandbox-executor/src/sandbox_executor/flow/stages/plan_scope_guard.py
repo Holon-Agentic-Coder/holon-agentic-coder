@@ -182,6 +182,7 @@ def _out_of_scope_touch_set_paths(
     intent_data: Mapping[str, Any] | None,
     plan_content: str,
     plan_row: Mapping[str, Any] | None = None,
+    base_files: Collection[str] = (),
 ) -> list[str]:
     intent = intent_data or {}
     scope_entries = _normalised_entries(_coerce_raw_items(intent.get("scope")))
@@ -193,6 +194,7 @@ def _out_of_scope_touch_set_paths(
         path
         for path in _plan_touch_set_paths(plan_content, plan_row or {})
         if not any(entry_matches(entry, path) for entry in allowed)
+        and not (_is_plain_directory_entry(path) and _directory_fully_in_scope(path, base_files, allowed))
     ]
 
 
@@ -290,6 +292,22 @@ def _abbreviated_base_files(path: str, base_files: Collection[str]) -> list[str]
         return []
     suffix = f"/{path}"
     return sorted(base_file for base_file in base_files if base_file.endswith(suffix))
+
+
+def _is_plain_directory_entry(path: str) -> bool:
+    return path.endswith("/") and not _GLOB_CHARACTERS.intersection(path)
+
+
+def _base_files_under(path: str, base_files: Collection[str]) -> list[str]:
+    return sorted(base_file for base_file in base_files if base_file.startswith(path))
+
+
+def _directory_fully_in_scope(path: str, base_files: Collection[str], allowed: tuple[TouchSetEntry, ...]) -> bool:
+    under_entry = _base_files_under(path, base_files)
+    # why: an empty base listing proves nothing about what sits under the entry, so the refusal stands
+    return bool(under_entry) and all(
+        any(entry_matches(entry, base_file) for entry in allowed) for base_file in under_entry
+    )
 
 
 def _short_touch_set_paths(

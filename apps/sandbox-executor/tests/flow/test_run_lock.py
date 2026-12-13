@@ -165,12 +165,12 @@ def test_a_holder_on_another_host_is_never_taken_over(repo: Path) -> None:
         inheritor.wait()
 
 
-def test_a_clean_release_empties_the_file_so_the_next_run_logs_no_takeover(repo: Path, caplog) -> None:
+def test_a_clean_release_removes_the_file_so_the_next_run_logs_no_takeover(repo: Path, caplog) -> None:
     held = acquire_flow_run_lock(str(repo), "alpha", "run1")
     assert held is not None
     release_flow_run_lock()
 
-    assert Path(held.path).read_text(encoding="utf-8") == ""
+    assert not Path(held.path).exists()
     with caplog.at_level(logging.WARNING, logger="sandbox_executor.flow.run_lock"):
         again = acquire_flow_run_lock(str(repo), "alpha", "run2")
     assert again is not None and again.stale is None
@@ -183,7 +183,7 @@ def test_a_holder_that_exits_releases_through_its_exit_hook(repo: Path, lock_hol
     holder.stdin.close()
     assert holder.wait(timeout=10) == 0
 
-    assert Path(str(run_lock_path(str(repo), "alpha"))).read_text(encoding="utf-8") == ""
+    assert not Path(str(run_lock_path(str(repo), "alpha"))).exists()
     with caplog.at_level(logging.WARNING, logger="sandbox_executor.flow.run_lock"):
         assert acquire_flow_run_lock(str(repo), "alpha", "run2") is not None
     assert "Taking over" not in caplog.text

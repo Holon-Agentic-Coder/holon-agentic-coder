@@ -19,6 +19,7 @@ logger = logging.getLogger(__name__)
 # why: every worktree shares the common git directory, so one lock file serialises a slug per repository and host
 RUN_LOCK_PREFIX = "holon-flow-run-"
 _SLUG_INVALID = re.compile(r"[^A-Za-z0-9_-]+")
+_UNLINK_RETRY_LIMIT = 3
 
 
 class FlowRunLockHeld(RuntimeError):
@@ -146,8 +147,14 @@ def acquire_flow_run_lock(target_worktree: str, slug: str, run_id: str) -> HeldR
 
 def _attempt(slug: str, path: str, holder: RunLockHolder, stale: RunLockHolder | None) -> HeldRunLock | RunLockHolder:
     descriptor = os.open(path, os.O_RDWR | os.O_CREAT, 0o644)
-    if _try_lock(descriptor, path):
-        return _locked(descriptor, path, holder, stale)
+    for _ in range(_UNLINK_RETRY_LIMIT):
+        if _try_lock(descriptor, path):
+            return _locked(descriptor, path, holder, stale)
+        if _same_file(descriptor, path):
+            break
+        # why: a concurrent release or sweep unlinked the path between our open and our flock, so we retry on a new file
+        os.close(descriptor)
+        descriptor = os.open(path, os.O_RDWR | os.O_CREAT, 0o644)
     # why: a fork that inherited the flock keeps it held after its recorded holder dies; only a dead local holder is
     # why: taken over, never a live, remote or unidentified one
     current = _read_holder(descriptor)
@@ -166,6 +173,10 @@ def release_flow_run_lock(path: str | None = None) -> None:
         descriptor = entry[0]
         with contextlib.suppress(OSError):
             os.ftruncate(descriptor, 0)
+        # why: unlinking under the held flock keeps a recreated path invisible to us, so mutual exclusion holds
+        if _same_file(descriptor, entry[1].path):
+            with contextlib.suppress(OSError):
+                os.unlink(entry[1].path)
         with contextlib.suppress(OSError):
             fcntl.flock(descriptor, fcntl.LOCK_UN)
         os.close(descriptor)

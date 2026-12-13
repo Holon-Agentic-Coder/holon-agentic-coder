@@ -63,7 +63,7 @@ def format_attribution_report(findings: list[AttributionFinding]) -> str:
 
 def attribution_is_strict() -> bool:
     value = env_value(STRICT_ENV)
-    return False if value is not None and value.strip().lower() in OPT_OUT_VALUES else True
+    return not (value is not None and value.strip().lower() in OPT_OUT_VALUES)
 
 
 def check_attribution(base_ref: str | None, git_runner: Callable[[list[str]], str]) -> tuple[bool, str]:

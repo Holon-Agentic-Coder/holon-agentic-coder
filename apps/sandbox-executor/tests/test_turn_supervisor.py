@@ -535,7 +535,7 @@ class TestRunTurn:
             stream.close()
             readers.join()
 
-        monkeypatch.setattr(turns, "READER_JOIN_TIMEOUT_SECONDS", 0.05)
+        monkeypatch.setattr(turn_streams, "READER_JOIN_TIMEOUT_SECONDS", 0.05)
         try:
             with readers:
                 result = self._run_lingering(h, killpg)
@@ -557,7 +557,7 @@ class TestRunTurn:
                 stream.close()
                 readers.join()
 
-        monkeypatch.setattr(turns, "READER_JOIN_TIMEOUT_SECONDS", 0.05)
+        monkeypatch.setattr(turn_streams, "READER_JOIN_TIMEOUT_SECONDS", 0.05)
         try:
             with readers:
                 result = self._run_lingering(h, killpg)
@@ -570,7 +570,7 @@ class TestRunTurn:
         stream = TickStream()
         h = Harness(exit_at=5, stdout=stream)
         signals = []
-        monkeypatch.setattr(turns, "READER_JOIN_TIMEOUT_SECONDS", 0.05)
+        monkeypatch.setattr(turn_streams, "READER_JOIN_TIMEOUT_SECONDS", 0.05)
         try:
             result = self._run_lingering(h, lambda pgid, sig: signals.append((pgid, sig)))
         finally:
@@ -582,7 +582,7 @@ class TestRunTurn:
         stream = TickStream()
         h = Harness(exit_at=5, stdout=stream)
         signals = []
-        monkeypatch.setattr(turns, "READER_JOIN_TIMEOUT_SECONDS", 0.05)
+        monkeypatch.setattr(turn_streams, "READER_JOIN_TIMEOUT_SECONDS", 0.05)
         try:
             result = self._run_lingering(
                 h, lambda pgid, sig: signals.append((pgid, sig)), getpgid=lambda pid: CHILD_PID

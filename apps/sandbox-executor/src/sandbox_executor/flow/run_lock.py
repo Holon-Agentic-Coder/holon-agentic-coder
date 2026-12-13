@@ -3,9 +3,11 @@ from __future__ import annotations
 import atexit
 import contextlib
 import fcntl
+import glob
 import logging
 import os
 import re
+import time
 import uuid
 from dataclasses import dataclass
 
@@ -51,8 +53,7 @@ def _nearest_existing_dir(path: str) -> str:
     return current
 
 
-def run_lock_path(target_worktree: str, slug: str) -> str | None:
-    probe = _nearest_existing_dir(target_worktree)
+def _common_git_dir(probe: str) -> str | None:
     try:
         result = run_git(["rev-parse", "--git-common-dir"], cwd=probe, check=False)
     except (OSError, TimeoutError):
@@ -60,16 +61,27 @@ def run_lock_path(target_worktree: str, slug: str) -> str | None:
     common_dir = (result.stdout or "").strip()
     if result.returncode != 0 or not common_dir:
         return None
+    return os.path.realpath(os.path.join(probe, common_dir))
+
+
+def run_lock_path(target_worktree: str, slug: str) -> str | None:
+    common_dir = _common_git_dir(_nearest_existing_dir(target_worktree))
+    if common_dir is None:
+        return None
     name = _SLUG_INVALID.sub("-", slug).strip("-") or "task"
-    return os.path.join(os.path.realpath(os.path.join(probe, common_dir)), f"{RUN_LOCK_PREFIX}{name}.lock")
+    return os.path.join(common_dir, f"{RUN_LOCK_PREFIX}{name}.lock")
 
 
-def _read_holder(descriptor: int) -> RunLockHolder | None:
+def _read_text(descriptor: int) -> str:
     os.lseek(descriptor, 0, os.SEEK_SET)
     chunks = []
     while chunk := os.read(descriptor, 4096):
         chunks.append(chunk)
-    return RunLockHolder.from_text(b"".join(chunks).decode("utf-8", errors="replace"))
+    return b"".join(chunks).decode("utf-8", errors="replace")
+
+
+def _read_holder(descriptor: int) -> RunLockHolder | None:
+    return RunLockHolder.from_text(_read_text(descriptor))
 
 
 def _write_holder(descriptor: int, holder: RunLockHolder) -> None:
@@ -83,6 +95,14 @@ def _same_file(descriptor: int, path: str) -> bool:
         return os.stat(path).st_ino == os.fstat(descriptor).st_ino
     except FileNotFoundError:
         return False
+
+
+def _unlink_if_same(descriptor: int, path: str) -> bool:
+    if not _same_file(descriptor, path):
+        return False
+    with contextlib.suppress(OSError):
+        os.unlink(path)
+    return True
 
 
 def _try_lock(descriptor: int, path: str) -> bool:
@@ -182,6 +202,70 @@ def release_flow_run_lock(path: str | None = None) -> None:
         os.close(descriptor)
 
 
+def sweep_stale_flow_run_locks(target_worktree: str, *, empty_grace_seconds: float = 5.0) -> int:
+    common_dir = _common_git_dir(_nearest_existing_dir(target_worktree))
+    if common_dir is None:
+        return 0
+    removed = 0
+    for candidate in sorted(glob.glob(os.path.join(glob.escape(common_dir), f"{RUN_LOCK_PREFIX}*.lock"))):
+        if _sweep_candidate(candidate, empty_grace_seconds):
+            removed += 1
+    return removed
+
+
+def _sweep_candidate(path: str, empty_grace_seconds: float) -> bool:
+    if path in _held:
+        return False
+    try:
+        descriptor = os.open(path, os.O_RDONLY)
+    except FileNotFoundError:
+        return False
+    try:
+        return _unlink_if_dead_holder(descriptor, path, empty_grace_seconds)
+    finally:
+        os.close(descriptor)
+
+
+def _unlink_if_dead_holder(descriptor: int, path: str, empty_grace_seconds: float) -> bool:
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return _unlink_held_lock_of_dead_local_holder(descriptor, path)
+    try:
+        return _unlink_if_stale_under_free_lock(descriptor, path, empty_grace_seconds)
+    finally:
+        fcntl.flock(descriptor, fcntl.LOCK_UN)
+
+
+def _unlink_if_stale_under_free_lock(descriptor: int, path: str, empty_grace_seconds: float) -> bool:
+    record = _read_text(descriptor)
+    if not record:
+        return _unlink_if_empty_past_grace(descriptor, path, empty_grace_seconds)
+    holder = RunLockHolder.from_text(record)
+    return holder is not None and holder.is_dead_here() and _unlink_if_same(descriptor, path)
+
+
+def _unlink_if_empty_past_grace(descriptor: int, path: str, empty_grace_seconds: float) -> bool:
+    # why: the grace window protects a starting run that truncated its own lock file before rewriting the record
+    if time.time() - os.stat(path).st_mtime <= empty_grace_seconds:
+        return False
+    return _unlink_if_same(descriptor, path)
+
+
+def _unlink_held_lock_of_dead_local_holder(descriptor: int, path: str) -> bool:
+    # why: a fork that inherited the flock keeps it held after the recorded holder dies, so the sweep takes it
+    # why: over only under the same guard acquire_flow_run_lock uses, letting concurrent contenders serialise
+    holder = _read_holder(descriptor)
+    if holder is None or not holder.is_dead_here():
+        return False
+    guard = os.open(f"{path}.takeover", os.O_RDWR | os.O_CREAT, 0o644)
+    try:
+        fcntl.flock(guard, fcntl.LOCK_EX)
+        return _unlink_if_same(descriptor, path)
+    finally:
+        os.close(guard)
+
+
 def _reap_then_release() -> None:
     try:
         process_reaper.reap_flow_run()
@@ -199,6 +283,7 @@ def hold_flow_run_lock(target_worktree: str, slug: str) -> bool:
         return True
     stale_run_ids = [held.stale.run_id] if held.stale is not None and held.stale.run_id else []
     process_reaper.start_reaper_run(slug, held.holder.run_id, stale_run_ids)
+    sweep_stale_flow_run_locks(target_worktree)
     if not _exit_hook_registered:
         atexit.register(_reap_then_release)
         _exit_hook_registered = True

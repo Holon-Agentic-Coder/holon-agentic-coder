@@ -223,9 +223,7 @@ def test_every_exit_releases_the_lock_for_the_next_run(flow_setup, mode, halt, c
     ],
     ids=["normal", "stage-failure", "sigint", "sigterm"],
 )
-def test_finished_stage_failed_and_signal_halted_runs_leave_no_lock_file_behind(
-    flow_setup, mode, halt, codes
-) -> None:
+def test_finished_stage_failed_and_signal_halted_runs_leave_no_lock_file_behind(flow_setup, mode, halt, codes) -> None:
     child = subprocess.Popen(
         [sys.executable, "-c", _FLOW_CHILD_WITH_STUBBED_PIPELINE, mode, *_argv(flow_setup, "alpha")],
         stdout=subprocess.PIPE,

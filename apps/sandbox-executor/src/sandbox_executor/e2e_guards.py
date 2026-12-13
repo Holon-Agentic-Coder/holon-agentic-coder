@@ -7,7 +7,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from typing import Any, cast
 from urllib.parse import urlsplit
 
-from sandbox_executor import local_llm
+from sandbox_executor import local_llm, local_llm_json
 from sandbox_executor.e2e_teardown import is_ref_within_intent_prefix, validate_e2e_intent_prefix
 from sandbox_executor.e2e_types import (
     E2EMachineryError,
@@ -237,7 +237,7 @@ def _synthesised_host_config_from_env(env: Mapping[str, str], allow_list: Iterab
 
 def _allow_list_from_env(env: Mapping[str, str]) -> set[str]:
     raw_hosts = env.get(ENV_HOST_LOCAL_HOSTS, "")
-    if not local_llm.is_utf8_text(raw_hosts):
+    if not local_llm_json.is_utf8_text(raw_hosts):
         raise LocalLLMConfigError(
             f"{ENV_HOST_LOCAL_HOSTS} is not valid UTF-8 text (a lone surrogate or a non-UTF-8 byte); value withheld."
         )

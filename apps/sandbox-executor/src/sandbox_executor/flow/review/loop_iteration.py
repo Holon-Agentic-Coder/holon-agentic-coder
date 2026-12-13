@@ -117,8 +117,7 @@ def _sync_carried_target(rt: _LoopRuntime, target: Any, iteration: int) -> tuple
 
 
 def _run_carried_pre_pass(rt: _LoopRuntime, state: loop_state._ReviewLoopState) -> None:
-    pre_pass_ready = state.carried_rows and rt.resolver_enabled and not rt.effective_dry_run
-    if not pre_pass_ready or state.infra_error or state.resolved_target is None:
+    if state.infra_error or not (state.carried_rows and rt.resolver_enabled and state.resolved_target):
         return
     carried_pass = carried_findings.CarriedPass(
         rt.context, state.resolved_target, max(1, state.first_label - 1), rt.run_resolver_fn, rt.recorder

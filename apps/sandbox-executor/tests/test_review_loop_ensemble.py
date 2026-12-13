@@ -165,7 +165,7 @@ def test_reviewed_commit_lookup_fetches_only_outside_a_mounted_container(
     monkeypatch.setattr("sandbox_executor.flow.review.loop_finalize._resolve_review_commit", resolve)
     monkeypatch.setattr(
         "sandbox_executor.flow.github.adapter.subprocess.run",
-        lambda *_a, **_kw: SimpleNamespace(returncode=0, stdout=""),
+        lambda *_a, **_kw: SimpleNamespace(returncode=0, stdout="", stderr=""),
     )
     run_review_loop(_loop_ctx(tmp_path), target="feature/x", max_iterations=1)
 

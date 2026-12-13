@@ -494,9 +494,7 @@ time.sleep(300)
 
 
 def _spawn_lock_holder(repo: Path, slug: str) -> subprocess.Popen[str]:
-    return subprocess.Popen(
-        [sys.executable, "-c", _HOLD_LOCK_THEN_SLEEP, str(repo), slug], env=child_python_env()
-    )
+    return subprocess.Popen([sys.executable, "-c", _HOLD_LOCK_THEN_SLEEP, str(repo), slug], env=child_python_env())
 
 
 def _kill_and_confirm(holder: subprocess.Popen[str], lock_file: Path) -> None:

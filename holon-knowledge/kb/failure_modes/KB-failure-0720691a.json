@@ -1,0 +1,21 @@
+{
+  "kb_id": "KB-failure-0720691a",
+  "kb_type": "failure_mode",
+  "version": "1.0",
+  "created_ts": "1970-01-01T00:00:00+00:00",
+  "updated_ts": "1970-01-01T00:00:00+00:00",
+  "created_by": "holon-promotion-engine",
+  "status": "active",
+  "evidence": {},
+  "tags": [
+    "general",
+    "veto"
+  ],
+  "human_approved": false,
+  "payload": {
+    "name": "Failure mode in I-1797077809-hac-plan-touch-set-dir/P-1797077828-PIA-Q3AOM/_",
+    "description": "Reproduced failure across executions with identical context. Execution counts live in the action index and ledgers.",
+    "action": "Review Loop halted without consensus after 1 iteration(s): not approved: reviewer 1 final verdict FAILED, reviewer 2 final verdict CHANGES_REQUESTED, reviewer 2 Engineering role CHANGES; final verdicts: Reviewer 1 FAILED (0/0/0); Reviewer 2 CHANGES_REQUESTED (0/1/0); Reviewer 2 Engineering role CHANGES; Reviewer 3 APPROVED (0/0/0)",
+    "symptoms": []
+  }
+}

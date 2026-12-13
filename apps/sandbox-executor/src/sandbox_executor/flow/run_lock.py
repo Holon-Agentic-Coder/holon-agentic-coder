@@ -100,8 +100,10 @@ def _same_file(descriptor: int, path: str) -> bool:
 def _unlink_if_same(descriptor: int, path: str) -> bool:
     if not _same_file(descriptor, path):
         return False
-    with contextlib.suppress(OSError):
+    try:
         os.unlink(path)
+    except OSError:
+        return False
     return True
 
 
@@ -123,7 +125,8 @@ def _log_takeover(path: str, stale: RunLockHolder, why: str) -> None:
 
 
 def _locked(descriptor: int, path: str, holder: RunLockHolder, stale: RunLockHolder | None) -> HeldRunLock:
-    # why: a clean release empties the file, so a record under a free lock means its holder died without releasing
+    # why: a clean release removes the file, so a non-empty record under a free lock still means the holder died
+    # why: without releasing
     unreleased = _read_holder(descriptor)
     if unreleased is not None:
         _log_takeover(path, unreleased, "the holder exited without releasing it")
@@ -175,6 +178,14 @@ def _attempt(slug: str, path: str, holder: RunLockHolder, stale: RunLockHolder |
         # why: a concurrent release or sweep unlinked the path between our open and our flock, so we retry on a new file
         os.close(descriptor)
         descriptor = os.open(path, os.O_RDWR | os.O_CREAT, 0o644)
+    else:
+        # why: exhausting the unlink retries leaves the reopened descriptor untried, so give the file one last chance
+        # why: rather than blame live contention for a lock never tried, and refuse explicitly if the racing continues
+        if _try_lock(descriptor, path):
+            return _locked(descriptor, path, holder, stale)
+        if not _same_file(descriptor, path):
+            os.close(descriptor)
+            raise FlowRunLockHeld(slug, path, None)
     # why: a fork that inherited the flock keeps it held after its recorded holder dies; only a dead local holder is
     # why: taken over, never a live, remote or unidentified one
     current = _read_holder(descriptor)
@@ -222,6 +233,9 @@ def _sweep_candidate(path: str, empty_grace_seconds: float) -> bool:
         return False
     try:
         return _unlink_if_dead_holder(descriptor, path, empty_grace_seconds)
+    except OSError:
+        # why: a sweep is best effort, so a lock that vanishes or misbehaves mid-sweep is left alone, never fatal
+        return False
     finally:
         os.close(descriptor)
 
@@ -247,7 +261,8 @@ def _unlink_if_stale_under_free_lock(descriptor: int, path: str, empty_grace_sec
 
 def _unlink_if_empty_past_grace(descriptor: int, path: str, empty_grace_seconds: float) -> bool:
     # why: the grace window protects a starting run that truncated its own lock file before rewriting the record
-    if time.time() - os.stat(path).st_mtime <= empty_grace_seconds:
+    # why: fstat on our own descriptor survives a concurrent release unlinking the path out from under the sweep
+    if time.time() - os.fstat(descriptor).st_mtime <= empty_grace_seconds:
         return False
     return _unlink_if_same(descriptor, path)
 

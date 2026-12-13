@@ -300,6 +300,24 @@ def test_sweep_removes_an_empty_lock_file_older_than_the_grace_window(repo: Path
     assert not Path(path).exists()
 
 
+def test_sweep_survives_a_concurrent_release_unlinking_during_the_grace_check(repo: Path, monkeypatch) -> None:
+    path = str(run_lock_path(str(repo), "alpha"))
+    Path(path).touch()
+    old = time.time() - 60
+    os.utime(path, (old, old))
+    real_read_text = run_lock._read_text
+
+    def read_text_then_unlink(descriptor: int) -> str:
+        real_read_text(descriptor)
+        os.unlink(path)
+        return ""
+
+    monkeypatch.setattr(run_lock, "_read_text", read_text_then_unlink)
+
+    assert run_lock.sweep_stale_flow_run_locks(str(repo)) == 0
+    assert not Path(path).exists()
+
+
 def test_sweep_preserves_a_fresh_empty_lock_file(repo: Path) -> None:
     path = str(run_lock_path(str(repo), "alpha"))
     Path(path).touch()

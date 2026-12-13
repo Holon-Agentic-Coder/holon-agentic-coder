@@ -321,7 +321,10 @@ def test_flow_summary_quotes_the_halt_reason_and_exits_one(
     context.stage_results["execute"] = StageResult(
         stage=FlowStage.EXECUTE,
         status=StageStatus.HALTED_NEEDS_RECUT,
-        error=f"Execute stage halted: the executor deliberately halted on a plan discard criterion with no code changes: '{reason}'; a re-cut of the intent or plan is required.",
+        error=(
+            "Execute stage halted: the executor deliberately halted on a plan discard criterion with no code "
+            f"changes: '{reason}'; a re-cut of the intent or plan is required."
+        ),
     )
     monkeypatch.setattr(flow_command, "_resolve_checkpoint_and_intent", lambda _args: (context, {}, "agent", "model"))
     monkeypatch.setattr(flow_command, "_check_skip_push", lambda *_a, **_k: None)

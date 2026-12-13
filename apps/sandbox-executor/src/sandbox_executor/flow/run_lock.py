@@ -19,6 +19,7 @@ logger = logging.getLogger(__name__)
 # why: every worktree shares the common git directory, so one lock file serialises a slug per repository and host
 RUN_LOCK_PREFIX = "holon-flow-run-"
 _SLUG_INVALID = re.compile(r"[^A-Za-z0-9_-]+")
+_UNLINK_RETRY_LIMIT = 3
 
 
 class FlowRunLockHeld(RuntimeError):
@@ -146,8 +147,19 @@ def acquire_flow_run_lock(target_worktree: str, slug: str, run_id: str) -> HeldR
 
 def _attempt(slug: str, path: str, holder: RunLockHolder, stale: RunLockHolder | None) -> HeldRunLock | RunLockHolder:
     descriptor = os.open(path, os.O_RDWR | os.O_CREAT, 0o644)
-    if _try_lock(descriptor, path):
-        return _locked(descriptor, path, holder, stale)
+    retries = 0
+    while True:
+        if _try_lock(descriptor, path):
+            return _locked(descriptor, path, holder, stale)
+        # why: a live flock keeps the path's inode; an inode mismatch means a concurrent release or sweep unlinked it
+        if retries >= _UNLINK_RETRY_LIMIT or _same_file(descriptor, path):
+            return _take_over_dead_holder(slug, path, descriptor)
+        os.close(descriptor)
+        descriptor = os.open(path, os.O_RDWR | os.O_CREAT, 0o644)
+        retries += 1
+
+
+def _take_over_dead_holder(slug: str, path: str, descriptor: int) -> HeldRunLock | RunLockHolder:
     # why: a fork that inherited the flock keeps it held after its recorded holder dies; only a dead local holder is
     # why: taken over, never a live, remote or unidentified one
     current = _read_holder(descriptor)
@@ -166,6 +178,11 @@ def release_flow_run_lock(path: str | None = None) -> None:
         descriptor = entry[0]
         with contextlib.suppress(OSError):
             os.ftruncate(descriptor, 0)
+        # why: unlink only while the exclusive flock is still ours and the path is still our file, so a concurrent fd
+        # why: reader sees the emptied file first and a takeover by another process is never unlinked
+        with contextlib.suppress(OSError):
+            if _same_file(descriptor, lock_path):
+                os.unlink(lock_path)
         with contextlib.suppress(OSError):
             fcntl.flock(descriptor, fcntl.LOCK_UN)
         os.close(descriptor)

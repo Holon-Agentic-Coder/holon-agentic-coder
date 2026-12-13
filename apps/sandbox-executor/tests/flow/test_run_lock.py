@@ -251,6 +251,114 @@ def test_hold_refuses_with_exit_1_naming_the_holder_and_the_lock_file(repo: Path
     assert str(run_lock_path(str(repo), "alpha")) in refused.value.message
 
 
+def test_sweep_removes_a_free_lock_whose_holder_is_dead_on_this_host(repo: Path) -> None:
+    path = str(run_lock_path(str(repo), "alpha"))
+    _stale_record(path, _dead_pid())
+
+    run_lock.sweep_stale_flow_run_locks(str(repo))
+
+    assert not Path(path).exists()
+
+
+def test_sweep_removes_an_empty_lock_file_older_than_the_grace_period(repo: Path) -> None:
+    path = str(run_lock_path(str(repo), "alpha"))
+    Path(path).touch()
+    os.utime(path, (0, 0))
+
+    run_lock.sweep_stale_flow_run_locks(str(repo))
+
+    assert not Path(path).exists()
+
+
+def test_sweep_keeps_a_fresh_empty_lock_file(repo: Path) -> None:
+    path = str(run_lock_path(str(repo), "alpha"))
+    descriptor = os.open(path, os.O_RDWR | os.O_CREAT, 0o644)
+    os.close(descriptor)
+
+    run_lock.sweep_stale_flow_run_locks(str(repo))
+
+    assert Path(path).exists()
+
+
+def test_sweep_keeps_an_unparsable_non_empty_record(repo: Path) -> None:
+    path = str(run_lock_path(str(repo), "alpha"))
+    Path(path).write_text("not a holder record", encoding="utf-8")
+
+    run_lock.sweep_stale_flow_run_locks(str(repo))
+
+    assert Path(path).read_text(encoding="utf-8") == "not a holder record"
+
+
+def test_sweep_keeps_a_lock_recorded_on_another_host(repo: Path) -> None:
+    path = str(run_lock_path(str(repo), "alpha"))
+    remote = RunLockHolder(_dead_pid(), "elsewhere.invalid", "2026-01-01T00:00:00+00:00", "alpha", "/w", "r")
+    Path(path).write_text(remote.to_json(), encoding="utf-8")
+
+    run_lock.sweep_stale_flow_run_locks(str(repo))
+
+    assert _record(path)["host"] == "elsewhere.invalid"
+
+
+def test_sweep_keeps_a_lock_this_process_holds(repo: Path) -> None:
+    held = acquire_flow_run_lock(str(repo), "alpha", "run1")
+    assert held is not None
+
+    run_lock.sweep_stale_flow_run_locks(str(repo))
+
+    assert Path(held.path).exists()
+
+
+def test_sweep_keeps_a_lock_held_by_a_live_process(repo: Path, lock_holder) -> None:
+    holder = lock_holder(repo, "alpha")
+
+    run_lock.sweep_stale_flow_run_locks(str(repo))
+
+    assert _record(str(run_lock_path(str(repo), "alpha")))["pid"] == holder.pid
+
+
+def test_sweep_keeps_an_inherited_flock_until_the_child_exits(repo: Path) -> None:
+    path = str(run_lock_path(str(repo), "alpha"))
+    _stale_record(path, _dead_pid())
+    descriptor = os.open(path, os.O_RDWR)
+    fcntl.flock(descriptor, fcntl.LOCK_EX)
+    inheritor = subprocess.Popen(["sleep", "30"], pass_fds=(descriptor,))
+    os.close(descriptor)
+    try:
+        run_lock.sweep_stale_flow_run_locks(str(repo))
+        assert Path(path).exists()
+        inheritor.kill()
+        inheritor.wait(timeout=10)
+        run_lock.sweep_stale_flow_run_locks(str(repo))
+        assert not Path(path).exists()
+    finally:
+        if inheritor.poll() is None:
+            inheritor.kill()
+        inheritor.wait(timeout=10)
+
+
+def test_sweeping_a_repository_without_lock_files_is_a_quiet_no_op(repo: Path) -> None:
+    run_lock.sweep_stale_flow_run_locks(str(repo))
+
+    assert not list(Path(os.path.realpath(repo / ".git")).glob(f"{run_lock.RUN_LOCK_PREFIX}*.lock"))
+
+
+def test_sweeping_outside_a_repository_is_a_quiet_no_op(tmp_path: Path) -> None:
+    plain = tmp_path / "plain"
+    plain.mkdir()
+
+    run_lock.sweep_stale_flow_run_locks(str(plain))
+
+
+def test_hold_sweeps_a_dead_holders_lock_after_taking_its_own_lock(repo: Path, monkeypatch) -> None:
+    monkeypatch.setattr(process_reaper, "start_reaper_run", lambda slug, run_id, stale: None)
+    _stale_record(str(run_lock_path(str(repo), "beta")), _dead_pid(), run_id="oldrun")
+
+    assert run_lock.hold_flow_run_lock(str(repo), "alpha") is True
+
+    assert not Path(str(run_lock_path(str(repo), "beta"))).exists()
+    assert _record(str(run_lock_path(str(repo), "alpha")))["pid"] == os.getpid()
+
+
 def test_hold_starts_the_reaper_run_with_the_stale_run_id(repo: Path, monkeypatch) -> None:
     started: list[tuple[str, str, list[str]]] = []
     monkeypatch.setattr(

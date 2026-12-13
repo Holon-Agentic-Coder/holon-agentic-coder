@@ -3,9 +3,11 @@ from __future__ import annotations
 import atexit
 import contextlib
 import fcntl
+import glob
 import logging
 import os
 import re
+import time
 import uuid
 from dataclasses import dataclass
 
@@ -51,8 +53,7 @@ def _nearest_existing_dir(path: str) -> str:
     return current
 
 
-def run_lock_path(target_worktree: str, slug: str) -> str | None:
-    probe = _nearest_existing_dir(target_worktree)
+def _common_git_dir(probe: str) -> str | None:
     try:
         result = run_git(["rev-parse", "--git-common-dir"], cwd=probe, check=False)
     except (OSError, TimeoutError):
@@ -60,16 +61,28 @@ def run_lock_path(target_worktree: str, slug: str) -> str | None:
     common_dir = (result.stdout or "").strip()
     if result.returncode != 0 or not common_dir:
         return None
+    return os.path.realpath(os.path.join(probe, common_dir))
+
+
+def run_lock_path(target_worktree: str, slug: str) -> str | None:
+    common_dir = _common_git_dir(_nearest_existing_dir(target_worktree))
+    if common_dir is None:
+        return None
     name = _SLUG_INVALID.sub("-", slug).strip("-") or "task"
-    return os.path.join(os.path.realpath(os.path.join(probe, common_dir)), f"{RUN_LOCK_PREFIX}{name}.lock")
+    return os.path.join(common_dir, f"{RUN_LOCK_PREFIX}{name}.lock")
 
 
-def _read_holder(descriptor: int) -> RunLockHolder | None:
+def _read_text(descriptor: int) -> str:
     os.lseek(descriptor, 0, os.SEEK_SET)
     chunks = []
     while chunk := os.read(descriptor, 4096):
         chunks.append(chunk)
-    return RunLockHolder.from_text(b"".join(chunks).decode("utf-8", errors="replace"))
+    return b"".join(chunks).decode("utf-8", errors="replace")
+
+
+def _read_holder(descriptor: int) -> RunLockHolder | None:
+    text = _read_text(descriptor)
+    return RunLockHolder.from_text(text)
 
 
 def _write_holder(descriptor: int, holder: RunLockHolder) -> None:
@@ -188,6 +201,40 @@ def release_flow_run_lock(path: str | None = None) -> None:
         os.close(descriptor)
 
 
+def sweep_stale_flow_run_locks(target_worktree: str, *, empty_grace_seconds: float = 5.0) -> None:
+    common_dir = _common_git_dir(_nearest_existing_dir(target_worktree))
+    if common_dir is None:
+        return
+    for path in sorted(glob.glob(os.path.join(common_dir, f"{RUN_LOCK_PREFIX}*.lock"))):
+        with contextlib.suppress(OSError):
+            _sweep_lock_file(path, empty_grace_seconds)
+
+
+def _sweep_lock_file(path: str, empty_grace_seconds: float) -> None:
+    if path in _held:
+        return
+    descriptor = os.open(path, os.O_RDONLY)
+    try:
+        try:
+            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            # why: a live process still holds the flock, including a forked child that inherited it
+            return
+        if _sweep_is_stale(descriptor, _read_text(descriptor), empty_grace_seconds):
+            os.unlink(path)
+            logger.info("Swept the stale flow run lock %s left by a dead holder.", path)
+    finally:
+        os.close(descriptor)
+
+
+def _sweep_is_stale(descriptor: int, text: str, empty_grace_seconds: float) -> bool:
+    if not text:
+        # why: a fresh empty file may belong to a run that opened the lock and has not written its record yet
+        return time.time() - os.fstat(descriptor).st_mtime > empty_grace_seconds
+    holder = RunLockHolder.from_text(text)
+    return holder is not None and holder.is_dead_here()
+
+
 def _reap_then_release() -> None:
     try:
         process_reaper.reap_flow_run()
@@ -205,6 +252,8 @@ def hold_flow_run_lock(target_worktree: str, slug: str) -> bool:
         return True
     stale_run_ids = [held.stale.run_id] if held.stale is not None and held.stale.run_id else []
     process_reaper.start_reaper_run(slug, held.holder.run_id, stale_run_ids)
+    # why: the reaper needs the stale record's run id to sweep containers before the sweep removes the lock file
+    sweep_stale_flow_run_locks(target_worktree)
     if not _exit_hook_registered:
         atexit.register(_reap_then_release)
         _exit_hook_registered = True

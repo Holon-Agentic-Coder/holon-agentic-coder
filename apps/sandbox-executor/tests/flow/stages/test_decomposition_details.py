@@ -16,7 +16,7 @@ from sandbox_executor.flow import (
     stage_conflicts,
 )
 from sandbox_executor.flow.review import ensemble
-from sandbox_executor.flow.stages import execute as execute_stage
+from sandbox_executor.flow.stages import execute_outcome
 from sandbox_executor.flow.stages import intent as intent_stage
 from sandbox_executor.flow.stages import plan as plan_stage
 from sandbox_executor.flow.stages import plan_decision
@@ -278,7 +278,7 @@ class TestDecompositionDetails:
         resolve_calls: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
         _patch_sites(
             monkeypatch,
-            (git_refs, ensemble, stage_conflicts, execute_stage, plan_decision),
+            (git_refs, ensemble, stage_conflicts, execute_outcome, plan_decision),
             "_resolve_branch_ref",
             lambda *args, **kwargs: resolve_calls.append((args, kwargs)),
         )
@@ -292,7 +292,7 @@ class TestDecompositionDetails:
         monkeypatch.setattr(plan_decision, "_resolve_branch_ref", lambda *args, **kwargs: None)
         _patch_sites(
             monkeypatch,
-            (execute_stage, intent_stage, plan_stage, plan_decision),
+            (execute_outcome, intent_stage, plan_stage, plan_decision),
             "_read_ledger_rows",
             lambda *args, **kwargs: read_calls.append((args, kwargs)),
         )

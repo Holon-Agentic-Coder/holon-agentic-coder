@@ -585,7 +585,7 @@ class TestFlowRoleDispatch:
                 commit = _git(host, "commit-tree", tree, "-p", branch, "-m", "local operator commit")
                 _git(host, "update-ref", f"refs/heads/{branch}", commit)
 
-        monkeypatch.setattr("sandbox_executor.flow.stages.execute._track_local_branch", diverge_local)
+        monkeypatch.setattr("sandbox_executor.flow.stages.execute_outcome._track_local_branch", diverge_local)
         res = run_execute_stage(ctx)
 
         assert res.status == StageStatus.FAILED

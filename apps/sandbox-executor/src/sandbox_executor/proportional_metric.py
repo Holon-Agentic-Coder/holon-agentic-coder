@@ -49,9 +49,14 @@ def metric_from_payload(payload: Mapping[str, Any] | None) -> ProportionalMetric
     ev_per_unit = _finite_number(metric.get("ev_per_unit"))
     target_after = _finite_number(metric.get("target_after"))
     after = _finite_number(metric.get("after"))
+    if target_after is None and after is None:
+        return None
     if not isinstance(name, str) or before is None or ev_per_unit is None or ev_per_unit < 0:
         return None
-    return ProportionalMetric(name, before, target_after if target_after is not None else after, after, ev_per_unit)
+    target = target_after if target_after is not None else after
+    if target is None:
+        return None
+    return ProportionalMetric(name, before, target, after, ev_per_unit)
 
 
 def planned_delta(metric: ProportionalMetric) -> float:

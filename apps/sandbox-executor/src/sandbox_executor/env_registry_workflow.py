@@ -3,7 +3,6 @@ from __future__ import annotations
 from sandbox_executor.env_registry_model import (
     BOOLEAN,
     BUDGETS_DOC,
-    OTHER_IS_OFF,
     SECONDS,
     Area,
     EnvironmentVariable,
@@ -13,11 +12,11 @@ WORKFLOW_ENVIRONMENT_VARIABLES: tuple[EnvironmentVariable, ...] = (
     EnvironmentVariable(
         name="HOLON_ATTRIBUTION_STRICT",
         area=Area.GIT,
-        purpose="Fail the push, rather than warn, when a commit carries an attribution trailer.",
-        value_type=BOOLEAN,
+        purpose="Refuse the push when a commit on the execution branch introduces a forbidden attribution trailer.",
+        value_type="boolean opt-out: `0`, `false`, `no`, `off` (any case)",
         default="unset",
-        when_unset="findings warn only",
-        when_invalid=OTHER_IS_OFF,
+        when_unset="strict — forbidden trailers refuse the push",
+        when_invalid="any other value stays strict",
         read_side="container",
         since="`docs/executor/stage3_push_safeguards.md`",
     ),

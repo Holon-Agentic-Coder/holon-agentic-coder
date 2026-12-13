@@ -5,7 +5,7 @@ import stat
 from pathlib import Path
 
 import pytest
-from sandbox_executor import local_llm
+from sandbox_executor import local_llm, local_llm_container
 from sandbox_executor.agent_runner import get_runner
 
 
@@ -21,7 +21,7 @@ def _replace_env(monkeypatch: pytest.MonkeyPatch, env: dict[str, str]) -> None:
 
 
 def _apply_envelope(config, env=None):
-    return local_llm.apply_model_envelope(config, env or {})
+    return local_llm_container.apply_model_envelope(config, env or {})
 
 
 def test_every_provider_base_url_is_rewritten_and_other_fields_survive() -> None:
@@ -40,7 +40,7 @@ def test_every_provider_base_url_is_rewritten_and_other_fields_survive() -> None
             },
         },
     }
-    config = local_llm.build_container_config(host_config, {"192.168.2.13"})
+    config = local_llm_container.build_container_config(host_config, {"192.168.2.13"})
     providers = config["providers"]
     assert providers["vmlx"]["baseUrl"] == "http://host.docker.internal:8081/v1"
     assert providers["vmlx"]["api"] == "openai-completions"
@@ -68,7 +68,7 @@ def test_cloud_providers_with_api_keys_are_pruned() -> None:
             },
         },
     }
-    config = local_llm.build_container_config(host_config)
+    config = local_llm_container.build_container_config(host_config)
     assert "local_ollama" in config["providers"]
     assert "openai" not in config["providers"]
     assert "anthropic" not in config["providers"]
@@ -86,7 +86,7 @@ def test_local_provider_preserves_existing_api_key() -> None:
             },
         },
     }
-    config = local_llm.build_container_config(host_config)
+    config = local_llm_container.build_container_config(host_config)
     assert config["providers"]["local_vllm"]["apiKey"] == "custom-secret-key"
 
 
@@ -104,7 +104,7 @@ def test_only_cloud_providers_falls_back_to_synthesis(monkeypatch: pytest.Monkey
         "HOLON_LOCAL_MODELS": "qwen3:8b",
     }
     _replace_env(monkeypatch, env)
-    config = local_llm.build_container_config(host_config)
+    config = local_llm_container.build_container_config(host_config)
     assert "local" in config["providers"]
     assert "openai" not in config["providers"]
     assert config["providers"]["local"]["baseUrl"] == "http://host.docker.internal:8081/v1"
@@ -112,7 +112,7 @@ def test_only_cloud_providers_falls_back_to_synthesis(monkeypatch: pytest.Monkey
 
 def test_host_config_is_not_mutated() -> None:
     host_config = {"providers": {"local": {"baseUrl": "http://localhost:11434/v1"}}}
-    local_llm.build_container_config(host_config)
+    local_llm_container.build_container_config(host_config)
     assert host_config["providers"]["local"]["baseUrl"] == "http://localhost:11434/v1"
 
 
@@ -124,7 +124,7 @@ def test_synthesized_from_environment_when_no_host_config(monkeypatch: pytest.Mo
         "HOLON_LOCAL_PROVIDER": "ollama",
     }
     _replace_env(monkeypatch, env)
-    config = local_llm.build_container_config(None)
+    config = local_llm_container.build_container_config(None)
     assert config["providers"]["ollama"]["baseUrl"] == "http://host.docker.internal:11434/v1"
     assert [model["id"] for model in config["providers"]["ollama"]["models"]] == ["llama3.2", "qwen3:8b"]
 
@@ -132,27 +132,27 @@ def test_synthesized_from_environment_when_no_host_config(monkeypatch: pytest.Mo
 def test_missing_base_url_raises_actionable_error(monkeypatch: pytest.MonkeyPatch) -> None:
     _replace_env(monkeypatch, {"HOLON_LOCAL_LLM": "1"})
     with pytest.raises(local_llm.LocalLLMConfigError) as ctx:
-        local_llm.build_container_config(None)
+        local_llm_container.build_container_config(None)
     assert "HOLON_LOCAL_BASE_URL" in str(ctx.value)
 
 
 def test_missing_model_ids_raises_actionable_error(monkeypatch: pytest.MonkeyPatch) -> None:
     _replace_env(monkeypatch, {"HOLON_LOCAL_BASE_URL": "http://localhost:11434/v1"})
     with pytest.raises(local_llm.LocalLLMConfigError) as ctx:
-        local_llm.build_container_config(None)
+        local_llm_container.build_container_config(None)
     assert "HOLON_LOCAL_MODELS" in str(ctx.value)
 
 
 def test_empty_providers_fall_back_to_synthesis(monkeypatch: pytest.MonkeyPatch) -> None:
     _replace_env(monkeypatch, {"HOLON_LOCAL_BASE_URL": "http://127.0.0.1:8081/v1", "HOLON_LOCAL_MODELS": "m1"})
-    config = local_llm.build_container_config({"providers": {}})
+    config = local_llm_container.build_container_config({"providers": {}})
     assert config["providers"]["local"]["baseUrl"] == "http://host.docker.internal:8081/v1"
 
 
 def test_synthesized_config_unrewritable_endpoint_raises(monkeypatch: pytest.MonkeyPatch) -> None:
     _replace_env(monkeypatch, {"HOLON_LOCAL_BASE_URL": "http://192.168.2.13:8081/v1", "HOLON_LOCAL_MODELS": "m1"})
     with pytest.raises(local_llm.LocalLLMConfigError) as ctx:
-        local_llm.build_container_config(None)
+        local_llm_container.build_container_config(None)
     assert "HOLON_HOST_LOCAL_HOSTS" in str(ctx.value)
 
 
@@ -165,7 +165,7 @@ def test_writes_rewritten_models_json_with_safe_container_permissions(tmp_path: 
             }
         }
         dest = str(tmp_path / "agent")
-        config = local_llm.prepare_agent_dir(dest, host_config=host_config)
+        config = local_llm_container.prepare_agent_dir(dest, host_config=host_config)
         path = os.path.join(dest, "models.json")
         with open(path) as handle:
             on_disk = json.load(handle)
@@ -179,9 +179,11 @@ def test_writes_rewritten_models_json_with_safe_container_permissions(tmp_path: 
 
 
 def test_container_mount_and_env_point_at_the_same_directory() -> None:
-    mounts = local_llm.container_mount_args("/host/tmp/agent")
+    mounts = local_llm_container.container_mount_args("/host/tmp/agent")
     assert mounts == ["-v", f"/host/tmp/agent:{local_llm.CONTAINER_AGENT_DIR}:rw"]
-    assert local_llm.container_env("/host/tmp/agent") == {local_llm.ENV_PI_AGENT_DIR: local_llm.CONTAINER_AGENT_DIR}
+    assert local_llm_container.container_env("/host/tmp/agent") == {
+        local_llm.ENV_PI_AGENT_DIR: local_llm.CONTAINER_AGENT_DIR,
+    }
 
 
 def test_rewritten_local_hosts_reports_only_gateway_authorities() -> None:
@@ -192,7 +194,7 @@ def test_rewritten_local_hosts_reports_only_gateway_authorities() -> None:
             "other": {"baseUrl": "http://host.docker.internal/v1"},
         },
     }
-    assert local_llm.rewritten_local_hosts(config) == ["host.docker.internal", "host.docker.internal:8081"]
+    assert local_llm_container.rewritten_local_hosts(config) == ["host.docker.internal", "host.docker.internal:8081"]
 
 
 def test_host_models_json_reads_preferred_layout_first(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -443,7 +445,7 @@ def test_prepare_agent_dir_writes_envelope_and_thinking_level(
     host_config = _config({"id": "m", "contextWindow": 32768})
     _replace_env(monkeypatch, {"HOLON_REASONING_MODE": "minimal"})
     dest = str(tmp_path / "agent")
-    config = local_llm.prepare_agent_dir(dest, host_config=host_config)
+    config = local_llm_container.prepare_agent_dir(dest, host_config=host_config)
     with open(os.path.join(dest, "models.json")) as f:
         on_disk = json.load(f)
     with open(os.path.join(dest, "settings.json")) as f:
@@ -455,4 +457,4 @@ def test_prepare_agent_dir_writes_envelope_and_thinking_level(
     assert entry["reasoning"] is True
     assert settings == {"defaultThinkingLevel": "minimal"}
     assert stat.S_IMODE(os.stat(os.path.join(dest, "settings.json")).st_mode) == 0o644
-    assert local_llm.container_env(dest) == {"PI_CODING_AGENT_DIR": local_llm.CONTAINER_AGENT_DIR}
+    assert local_llm_container.container_env(dest) == {"PI_CODING_AGENT_DIR": local_llm.CONTAINER_AGENT_DIR}

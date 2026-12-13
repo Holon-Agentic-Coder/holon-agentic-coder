@@ -1,0 +1,112 @@
+from __future__ import annotations
+
+import os
+from typing import Any
+
+from sandbox_executor.budgets import load_budgets
+from sandbox_executor.flow.context import FlowContext
+from sandbox_executor.flow.review.approval_fingerprint import is_bookkeeping_only_move
+from sandbox_executor.flow.review.loop_runtime import _LoopRuntime
+from sandbox_executor.flow.review.loop_state import _ReviewLoopState
+
+_STALL_STOP_KEY = "review_stall_stop"
+_STALL_REASON_MARKERS = ("stall budget of", "exceeded")
+_FAILED_STATUS = "FAILED"
+
+
+def _every_reviewer_stalled(reviewers: list[Any]) -> bool:
+    if not reviewers:
+        return False
+    return all(_is_stall_cut(reviewer) for reviewer in reviewers)
+
+
+def _is_stall_cut(reviewer: Any) -> bool:
+    status = str(getattr(reviewer, "status", "") or "")
+    reason = str(getattr(reviewer, "failure_reason", "") or "")
+    return status == _FAILED_STATUS and all(marker in reason for marker in _STALL_REASON_MARKERS)
+
+
+def _stall_failure_message(stall_seconds: float, reviewer_count: int) -> str:
+    return (
+        f"all {reviewer_count} reviewers were cut short by the {stall_seconds:g} s turn stall budget; "
+        f"raise HOLON_TURN_STALL_SECONDS for long-thinking models"
+    )
+
+
+def _recorded_stall_stop(context: FlowContext) -> dict[str, Any]:
+    stop = context.review_state.get(_STALL_STOP_KEY)
+    return stop if isinstance(stop, dict) else {}
+
+
+def _handle_all_stall_round(rt: _LoopRuntime, state: _ReviewLoopState) -> bool:
+    if _every_reviewer_stalled(state.reviewers):
+        stall_seconds = load_budgets(os.environ).turn.stall_seconds
+        message = _stall_failure_message(stall_seconds, len(state.reviewers))
+        state.iteration -= 1
+        state.infra_error = message
+        rt.context.review_state[_STALL_STOP_KEY] = {
+            "head_sha": state.reviewed_head_sha or "",
+            "stall_budget_seconds": stall_seconds,
+            "message": message,
+        }
+        rt.context.log(f"[Review Loop] {message}")
+        return True
+    if state.reviewers:
+        rt.context.review_state.pop(_STALL_STOP_KEY, None)
+    return False
+
+
+def _retry_head_unchanged(repo_dir: str, recorded_head: str, current_head: str) -> bool:
+    if current_head == recorded_head:
+        return True
+    return is_bookkeeping_only_move(repo_dir, recorded_head, current_head)
+
+
+def _refused_stall_result(state: _ReviewLoopState, message: str) -> dict[str, Any]:
+    completed = state.first_label - 1
+    return {
+        "target": state.review_target,
+        "approved": False,
+        "merged": False,
+        "ready_for_maintainer_merge": False,
+        "consensus": {
+            "approved": False,
+            "score": 0.0,
+            "iterations": completed,
+            "passes": 0,
+            "max_review_iterations": state.last_label,
+            "status": "failed",
+        },
+        "halted_for_human": False,
+        "human_merge_gate_enforced": False,
+        "ci_checks": {},
+        "trailers": "",
+        "total_iterations": completed,
+        "max_iterations": state.last_label,
+        "findings": [],
+        "severity": "clean",
+        "reviewers": [],
+        "ensemble_verdict": None,
+        "error": message,
+    }
+
+
+def _stall_retry_refusal(context: FlowContext, repo_dir: str, state: _ReviewLoopState) -> dict[str, Any] | None:
+    stop = _recorded_stall_stop(context)
+    recorded_head = str(stop.get("head_sha") or "")
+    recorded_budget = stop.get("stall_budget_seconds")
+    if not recorded_head or not isinstance(recorded_budget, int | float):
+        return None
+    if load_budgets(os.environ).turn.stall_seconds != float(recorded_budget):
+        return None
+    if not _retry_head_unchanged(repo_dir, recorded_head, state.reviewed_head_sha or ""):
+        return None
+    message = str(stop.get("message") or "") or _stall_failure_message(float(recorded_budget), len(state.reviewers))
+    return _refused_stall_result(state, message)
+
+
+def _ensemble_failure_summary(context: FlowContext, summaries: str) -> str:
+    message = str(_recorded_stall_stop(context).get("message") or "")
+    if message:
+        return message
+    return f"the reviewer ensemble did not complete ({summaries})"

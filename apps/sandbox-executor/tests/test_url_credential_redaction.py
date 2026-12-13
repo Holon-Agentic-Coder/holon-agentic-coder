@@ -14,7 +14,7 @@ from collections.abc import Callable, Iterator
 from urllib.parse import urlsplit
 
 import pytest
-from sandbox_executor import cli, local_llm
+from sandbox_executor import cli, local_llm, local_llm_container, local_llm_health
 from sandbox_executor.cli import doctor as cli_doctor
 from sandbox_executor.launcher import proxy_readiness, root_ca
 
@@ -148,8 +148,8 @@ def _local_base_url(value: str) -> list[str]:
     env = {"HOLON_LOCAL_LLM": "1", "HOLON_LOCAL_BASE_URL": value, "HOLON_LOCAL_MODELS": "m1"}
     with _captured(env) as out:
         try:
-            config = local_llm.build_container_config(None)
-            out.append(repr(local_llm.rewritten_local_hosts(config)))
+            config = local_llm_container.build_container_config(None)
+            out.append(repr(local_llm_container.rewritten_local_hosts(config)))
         except local_llm.LocalLLMConfigError as exc:
             out.append(str(exc))
     return out
@@ -160,7 +160,7 @@ def _host_config_base_url(value: str) -> list[str]:
     env = {"HOLON_LOCAL_LLM": "1", "HOLON_LOCAL_BASE_URL": "http://localhost:8081/v1", "HOLON_LOCAL_MODELS": "m1"}
     with _captured(env) as out:
         try:
-            local_llm.build_container_config(host_config)
+            local_llm_container.build_container_config(host_config)
         except local_llm.LocalLLMConfigError as exc:
             out.append(str(exc))
     return out
@@ -227,10 +227,10 @@ def _gateway_probe(value: str) -> list[str]:
     with pytest.MonkeyPatch.context() as mp, _captured({}) as out:
         mp.setattr(local_llm.urllib.request, "build_opener", _refusing_opener)
         for fetch in (*_fetchers(texts), None):
-            health = local_llm.probe_gateway_health(value, fetch=fetch)
+            health = local_llm_health.probe_gateway_health(value, fetch=fetch)
             if health is not None:
                 out.extend((health.url, health.cache_line(), repr(health)))
-        out.extend((repr(local_llm.health_url(value)), local_llm.redact_url(value)))
+        out.extend((repr(local_llm_health.health_url(value)), local_llm.redact_url(value)))
         try:
             scheme = urlsplit(value).scheme.lower()
         except ValueError:
@@ -250,7 +250,7 @@ def _envelope(value: str) -> list[str]:
     for host_config in (None, _host_config(value)):
         with _captured(env) as out:
             try:
-                _config, envelopes = local_llm.build_envelope_config(host_config, (), env)
+                _config, envelopes = local_llm_container.build_envelope_config(host_config, (), env)
                 for envelope in envelopes:
                     out.extend((envelope.envelope_line(), envelope.reasoning_line()))
             except local_llm.LocalLLMConfigError as exc:

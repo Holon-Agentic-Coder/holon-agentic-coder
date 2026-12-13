@@ -3,7 +3,7 @@ import os
 import secrets
 
 import pytest
-from sandbox_executor import local_llm
+from sandbox_executor import local_llm, local_llm_container
 
 from tests.leak_assertions import assert_no_fragment, make_probe
 
@@ -121,7 +121,7 @@ def test_rewrite_log_masks_userinfo(caplog: pytest.LogCaptureFixture) -> None:
     probe = make_probe()
     host_config = {"providers": {"vmlx": {"baseUrl": _url(probe, "localhost:8081"), "models": [{"id": "m"}]}}}
     with caplog.at_level(logging.INFO, logger=local_llm.logger.name):
-        local_llm.build_container_config(host_config)
+        local_llm_container.build_container_config(host_config)
     assert any(r.name == local_llm.logger.name for r in caplog.records)
     text = caplog.text
     assert "Rewrote provider" in text
@@ -151,7 +151,7 @@ def test_unparseable_endpoint_error_withholds_value(
         caplog.at_level(logging.WARNING, logger=local_llm.logger.name),
         pytest.raises(local_llm.LocalLLMConfigError) as exc_info,
     ):
-        local_llm.build_container_config(None)
+        local_llm_container.build_container_config(None)
     assert any(r.name == local_llm.logger.name for r in caplog.records)
     text = caplog.text + "\n" + str(exc_info.value)
     assert "HOLON_LOCAL_BASE_URL is not a valid URL" in text
@@ -165,6 +165,6 @@ def test_unrewritable_endpoint_error_masks_userinfo(monkeypatch: pytest.MonkeyPa
         monkeypatch, {"HOLON_LOCAL_BASE_URL": _url(probe, "192.168.2.13:8081"), "HOLON_LOCAL_MODELS": "m1"}
     )
     with pytest.raises(local_llm.LocalLLMConfigError) as exc_info:
-        local_llm.build_container_config(None)
+        local_llm_container.build_container_config(None)
     assert "192.168.2.13:8081" in str(exc_info.value)
     assert_no_fragment(str(exc_info.value), probe)

@@ -16,6 +16,7 @@ from tests.flow.stages.test_execute import (
     EXEC_ID,
     EXECUTE,
     NOTHING_KEPT,
+    OUTCOME,
     PLAN,
     REMOTE_FAILURE,
     SUB_INTENT,
@@ -260,10 +261,10 @@ class TestAdoptExecutionBranch:
         row = summary_row()
         discover = _Recorder((EXEC_BRANCH, None))
         track = _Recorder()
-        monkeypatch.setattr(f"{EXECUTE}._fetch_branch_prefix_error", lambda *_a, **_kw: None)
-        monkeypatch.setattr(f"{EXECUTE}._discover_child_branch", discover)
-        monkeypatch.setattr(f"{EXECUTE}._track_local_branch", track)
-        monkeypatch.setattr(f"{EXECUTE}._read_ledger_rows", lambda *_a, **_kw: [row])
+        monkeypatch.setattr(f"{OUTCOME}._fetch_branch_prefix_error", lambda *_a, **_kw: None)
+        monkeypatch.setattr(f"{OUTCOME}._discover_child_branch", discover)
+        monkeypatch.setattr(f"{OUTCOME}._track_local_branch", track)
+        monkeypatch.setattr(f"{OUTCOME}._read_ledger_rows", lambda *_a, **_kw: [row])
         stage = prepared_stage(ctx, exec_branch="", summary_row=None, base_payload={}, exit_code=0)
         assert stage.adopt_execution_branch() is None
         assert discover.calls[-1][1] == {"before": {EARLIER}, "preferred_suffix": "-CLA-CO5.5"}
@@ -280,8 +281,8 @@ class TestAdoptExecutionBranch:
         }
 
     def test_stops_on_an_ambiguous_branch_without_an_exit_code(self, ctx, monkeypatch):
-        monkeypatch.setattr(f"{EXECUTE}._fetch_branch_prefix_error", lambda *_a, **_kw: None)
-        monkeypatch.setattr(f"{EXECUTE}._discover_child_branch", lambda *_a, **_kw: (None, "two new branches"))
+        monkeypatch.setattr(f"{OUTCOME}._fetch_branch_prefix_error", lambda *_a, **_kw: None)
+        monkeypatch.setattr(f"{OUTCOME}._discover_child_branch", lambda *_a, **_kw: (None, "two new branches"))
         result = prepared_stage(ctx).adopt_execution_branch()
         assert result is not None and result.error == "Execute stage failed: two new branches." and result.payload == {}
 
@@ -305,7 +306,7 @@ class TestCheckContainerOutcome:
         decision = DecompositionDecision(DECISION_DECOMPOSED, sub_intents=[SUB_INTENT])
         stage = prepared_stage(ctx, summary_row=summary_row(DECISION_DECOMPOSED), precheck=decision)
         run_children = _Recorder(done)
-        monkeypatch.setattr(f"{EXECUTE}._run_decomposed_plan", run_children)
+        monkeypatch.setattr(f"{OUTCOME}._run_decomposed_plan", run_children)
         assert stage.check_container_outcome() is done
         assert run_children.calls[-1][0][2]["plan_branch"] == PLAN
 
@@ -313,22 +314,22 @@ class TestCheckContainerOutcome:
 class TestGuardEmptyDiff:
     def test_continues_with_the_changed_paths(self, ctx, monkeypatch):
         changed = _Recorder(["a.py", "b.py"])
-        monkeypatch.setattr(f"{EXECUTE}._resolve_branch_ref", lambda *_a, **_kw: "plan-sha")
-        monkeypatch.setattr(f"{EXECUTE}.changed_paths", changed)
+        monkeypatch.setattr(f"{OUTCOME}._resolve_branch_ref", lambda *_a, **_kw: "plan-sha")
+        monkeypatch.setattr(f"{OUTCOME}.changed_paths", changed)
         stage = prepared_stage(ctx, changed=[])
         assert stage.guard_empty_diff() is None
         assert changed.calls == [((ctx.target_worktree, "plan-sha", f"refs/remotes/origin/{EXEC_BRANCH}"), {})]
         assert stage.state.changed == ["a.py", "b.py"]
 
     def test_stops_when_the_plan_branch_cannot_be_resolved(self, ctx, monkeypatch):
-        monkeypatch.setattr(f"{EXECUTE}._resolve_branch_ref", lambda *_a, **_kw: None)
+        monkeypatch.setattr(f"{OUTCOME}._resolve_branch_ref", lambda *_a, **_kw: None)
         result = prepared_stage(ctx).guard_empty_diff()
         assert result is not None and "could not verify the execution diff" in str(result.error)
 
     def test_stops_and_supersedes_a_claimed_success_on_an_empty_diff(self, ctx, monkeypatch):
         writer = _Recorder(None)
-        monkeypatch.setattr(f"{EXECUTE}._resolve_branch_ref", lambda *_a, **_kw: "plan-sha")
-        monkeypatch.setattr(f"{EXECUTE}.changed_paths", lambda *_a, **_kw: [])
+        monkeypatch.setattr(f"{OUTCOME}._resolve_branch_ref", lambda *_a, **_kw: "plan-sha")
+        monkeypatch.setattr(f"{OUTCOME}.changed_paths", lambda *_a, **_kw: [])
         monkeypatch.setattr(SUPERSEDING_WRITER, writer)
         result = prepared_stage(ctx).guard_empty_diff()
         assert result is not None and result.payload["status"] == EMPTY_DIFF_STATUS
@@ -378,8 +379,8 @@ SECONDS_STAMP = r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z"
 def run_only(stage: ExecuteStage, monkeypatch: pytest.MonkeyPatch, *steps: str) -> StageResult:
     stage.steps = lambda: tuple(getattr(stage, name) for name in steps)  # type: ignore[method-assign]
     with monkeypatch.context() as mp:
-        mp.setattr(f"{EXECUTE}._resolve_branch_ref", lambda *_a, **_kw: "plan-sha")
-        mp.setattr(f"{EXECUTE}.changed_paths", lambda *_a, **_kw: [])
+        mp.setattr(f"{OUTCOME}._resolve_branch_ref", lambda *_a, **_kw: "plan-sha")
+        mp.setattr(f"{OUTCOME}.changed_paths", lambda *_a, **_kw: [])
         mp.setattr(SUPERSEDING_WRITER, lambda *_a, **_kw: None)
         return stage.run()
 
@@ -434,8 +435,8 @@ def test_empty_diff_error_text_is_unchanged_by_the_park(tmp_path, monkeypatch):
     )
     unparked_stage = prepared_stage(stage3_context(tmp_path / "b", model=LAST_RUNG), summary_row=row)
     with monkeypatch.context() as mp:
-        mp.setattr(f"{EXECUTE}._resolve_branch_ref", lambda *_a, **_kw: "plan-sha")
-        mp.setattr(f"{EXECUTE}.changed_paths", lambda *_a, **_kw: [])
+        mp.setattr(f"{OUTCOME}._resolve_branch_ref", lambda *_a, **_kw: "plan-sha")
+        mp.setattr(f"{OUTCOME}.changed_paths", lambda *_a, **_kw: [])
         mp.setattr(SUPERSEDING_WRITER, lambda *_a, **_kw: None)
         unparked = unparked_stage.guard_empty_diff()
     assert unparked is not None and "quota_park" not in unparked.payload

@@ -5,7 +5,6 @@ import functools
 import os
 import shutil
 from collections.abc import Callable
-from datetime import UTC, datetime
 from typing import Any, NamedTuple
 
 from sandbox_executor.budgets import resolve_review_ci_wait_seconds
@@ -19,6 +18,7 @@ from sandbox_executor.flow.review.ci_inspection import CiInspectionInputs
 from sandbox_executor.flow.review.local_tests import _ReviewTestGate
 from sandbox_executor.flow.review.loop_state import _ReviewLoopState
 from sandbox_executor.flow.review.resolver import DispositionRecorder
+from sandbox_executor.ledger.order import utc_now_z
 from sandbox_executor.review_convergence import convergence_signal
 from sandbox_executor.review_ensemble import ConsensusVerdict, ReviewerResult
 from sandbox_executor.review_report import FindingRow, collect_review_data, finding_signature
@@ -123,7 +123,7 @@ def _build_iteration_action_record(
         "error_context": (
             records._bounded_error_context(findings_context) if (state.finding_ids or state.infra_error) else None
         ),
-        "created_at": datetime.now(UTC).isoformat(),
+        "created_at": utc_now_z(),
     }
 
 

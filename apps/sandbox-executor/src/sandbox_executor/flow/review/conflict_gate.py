@@ -21,6 +21,7 @@ from sandbox_executor.flow.review.ledger_commit import (
 )
 from sandbox_executor.flow.target_sync_result import SyncBoundary
 from sandbox_executor.ledger import format_commit_trailers, generate_action_id
+from sandbox_executor.ledger.order import utc_now_z
 from sandbox_executor.redaction import redact_agent_secrets
 
 
@@ -149,7 +150,7 @@ def _gate_record(review_target: str, gate: _ConflictGateResult) -> dict[str, Any
         "action_origin": "pr_review",
         "labels": ["review", "conflict-gate"],
         "error_context": redact_agent_secrets(str(gate.blocked_reason)),
-        "created_at": datetime.now(UTC).isoformat(),
+        "created_at": utc_now_z(),
     }
 
 

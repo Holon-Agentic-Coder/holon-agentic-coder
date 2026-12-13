@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import os
 import re
-from datetime import UTC, datetime
 from typing import Any
 
 from sandbox_executor.budgets import MAX_REPLAN_ATTEMPTS
@@ -17,6 +16,7 @@ from sandbox_executor.flow.git_refs import (
 )
 from sandbox_executor.flow.in_flight import read_plan_touch_set
 from sandbox_executor.git import run_git
+from sandbox_executor.ledger.order import utc_now_z
 from sandbox_executor.module_budget_guard import (
     MODULE_BUDGET_CHANGE_REFUSED,
     budget_config_changes,
@@ -44,7 +44,7 @@ def superseding_failure_row(
             "status": status,
             "failure_reason": failure_reason,
             "summary": summary,
-            "created_at": datetime.now(UTC).isoformat(),
+            "created_at": utc_now_z(),
             "ledger_revision": max(2, prior_revision + 1),
         }
     )

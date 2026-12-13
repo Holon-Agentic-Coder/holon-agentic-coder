@@ -11,6 +11,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from sandbox_executor.knowledge.fragment_identities import ParsedRow, RowIdentity, drop_known_rows, record_identities
+from sandbox_executor.ledger.order import utc_now_z
 
 _FAILURE_VERDICTS = ("failure", "failed")
 _SQLITE_CONNECT_TIMEOUT_SECONDS = 5.0
@@ -139,7 +140,7 @@ def index_row(line_offset: int, line_str: str, data: dict[str, Any]) -> IndexedR
     outcome = _first_truthy(data, _OUTCOME_KEYS, "unknown").lower()
     verdict = _first_truthy(data, ("verdict",), outcome).lower()
     error_context = _first_truthy(data, ("error_context",))
-    created_at = _first_truthy(data, ("created_at",)) or datetime.now(UTC).isoformat()
+    created_at = _first_truthy(data, ("created_at",)) or utc_now_z()
     context_fp = _derive_context_fingerprint(data)
     action_origin = _first_truthy(data, ("action_origin",), "initial_implementation")
 

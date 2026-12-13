@@ -9,7 +9,6 @@ import tempfile
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime
 from typing import Any
 
 from sandbox_executor.agent_defaults import FALLBACK_AGENT
@@ -41,6 +40,7 @@ from sandbox_executor.flow.review.resolver_timing import _log_resolver_pass_timi
 from sandbox_executor.flow.review.sync_points import finalize_resolver_turn
 from sandbox_executor.git import run_git
 from sandbox_executor.ledger import generate_action_id
+from sandbox_executor.ledger.order import utc_now_z
 from sandbox_executor.module_budget_guard import budget_push_refusal
 from sandbox_executor.plan_paths import HISTORICAL_PLANS_VIOLATION, historical_plan_refusal
 from sandbox_executor.redaction import redact_agent_secrets
@@ -266,7 +266,7 @@ def _build_disposition_action_row(
         "introduced_by_action_id": intro_id,
         "labels": ["review", "resolver", f"iteration-{iteration}"],
         "error_context": _bounded_error_context(detail) if detail else None,
-        "created_at": datetime.now(UTC).isoformat(),
+        "created_at": utc_now_z(),
     }
 
 

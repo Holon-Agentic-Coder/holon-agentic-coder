@@ -1,7 +1,6 @@
 import json
 import os
 import sys
-from datetime import UTC, datetime
 from typing import Any
 
 import sandbox_executor.entrypoint.executor.seams as seams
@@ -15,6 +14,7 @@ from sandbox_executor.decomposition_rule import (
 from sandbox_executor.entrypoint.executor.commands import is_action_logging_enabled
 from sandbox_executor.ledger import ActionRecord, generate_action_id, suppress_ledger_failures
 from sandbox_executor.ledger.fragments import ledger_commit_paths
+from sandbox_executor.ledger.order import utc_now_z
 
 _LEDGER_DIR_REL = "holon-knowledge/ledger"
 _DEFAULT_ACTION_ORIGIN = "initial_implementation"
@@ -40,7 +40,7 @@ class SubIntentRecorder:
 
     def record_decision(self) -> bool:
         run = self._run
-        run.timestamp_str = datetime.now(UTC).isoformat()
+        run.timestamp_str = utc_now_z()
         run.ledger_dir = os.path.join(run.repo_dir, _LEDGER_DIR_REL)
         os.makedirs(run.ledger_dir, exist_ok=True)
 

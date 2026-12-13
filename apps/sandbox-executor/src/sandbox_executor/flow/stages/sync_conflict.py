@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from datetime import UTC, datetime
 from typing import Any
 
 from sandbox_executor.entrypoint.sync_conflict import SYNC_CONFLICT_STATUS
@@ -9,6 +8,7 @@ from sandbox_executor.flow.dispatch import _stage_failure
 from sandbox_executor.flow.git_refs import _append_superseding_execution_row, _origin_has_branch
 from sandbox_executor.flow.target_sync_hooks import at_stage_boundary
 from sandbox_executor.flow.target_sync_result import SyncBoundary
+from sandbox_executor.ledger.order import utc_now_z
 
 
 def _superseding_success_row(summary_row: dict[str, Any], exec_id: str, paths: list[str]) -> dict[str, Any]:
@@ -24,7 +24,7 @@ def _superseding_success_row(summary_row: dict[str, Any], exec_id: str, paths: l
             "entry_type": "summary",
             "status": "success",
             "summary": f"Pre-push sync conflict in {paths} resolved with target branch on host.",
-            "created_at": datetime.now(UTC).isoformat(),
+            "created_at": utc_now_z(),
             "ledger_revision": max(2, prior_revision + 1),
         }
     )

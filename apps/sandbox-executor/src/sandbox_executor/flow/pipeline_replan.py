@@ -1,0 +1,91 @@
+from __future__ import annotations
+
+from typing import Protocol
+
+from sandbox_executor.budgets import MAX_REPLAN_ATTEMPTS, MAX_SUB_INTENT_DEPTH
+from sandbox_executor.flow.context import FlowContext, FlowStage, StageResult, StageStatus
+from sandbox_executor.flow.stages.decomposition import _sub_intent_depth_error
+from sandbox_executor.flow.stages.plan import _format_entropy
+from sandbox_executor.flow.stages.touch_set_guard import (
+    TOUCH_SET_VIOLATION,
+    touch_set_replan_exhausted,
+    touch_set_replan_feedback,
+)
+from sandbox_executor.flow.target_sync_hooks import at_turn_boundary
+
+
+class _ReplanHost(Protocol):
+    context: FlowContext
+
+    def _run_stage_once(self, stage: FlowStage) -> StageResult: ...
+    def _record_stage(self, stage: FlowStage, result: StageResult) -> None: ...
+    def save_checkpoint(self) -> str: ...
+
+
+class _ReplanMixin:
+    def _replan_feedback(self: _ReplanHost, result: StageResult) -> str:
+        attempt, files = self.context.replan_attempts, result.payload.get(TOUCH_SET_VIOLATION)
+        entropy = _format_entropy(result.payload.get("entropy"))
+        budget = _format_entropy(result.payload.get("entropy_budget"))
+        why = f"plan entropy {entropy} exceeds the entropy budget {budget}"
+        if files:
+            why = "the execution changed files outside the plan's touch set"
+        self.context.log(f"Stage 3: {why}; returning to Stage 2 (re-plan attempt {attempt} of {MAX_REPLAN_ATTEMPTS}).")
+        if files:
+            return touch_set_replan_feedback(str(self.context.plan_branch), list(files), attempt)
+        if _sub_intent_depth_error(self.context) is None:
+            request = "write a smaller plan within the budget, or add an explicit sub-intent list."
+        else:
+            # why: a sub-intent list here would be refused for depth, wasting the attempt.
+            request = (
+                "write a smaller single plan within the budget. Do not add a sub-intent list: this intent is at "
+                f"the sub-intent depth limit of {MAX_SUB_INTENT_DEPTH}, so a sub-intent list would be refused."
+            )
+        return (
+            f"The previous plan '{self.context.plan_branch}' has entropy {entropy}, above the entropy budget "
+            f"{budget}, and lists no sub-intent list. Re-plan attempt {attempt} of {MAX_REPLAN_ATTEMPTS}: {request}"
+        )
+
+    def _replan_exhausted_error(self: _ReplanHost, result: StageResult) -> str | None:
+        if not _replan_requested(result):
+            return None
+        attempts = self.context.replan_attempts
+        if result.payload.get(TOUCH_SET_VIOLATION):
+            return touch_set_replan_exhausted(list(result.payload[TOUCH_SET_VIOLATION]), attempts)
+        return (
+            f"Execute stage failed: plan entropy {_format_entropy(result.payload.get('entropy'))} exceeds the "
+            f"entropy budget {_format_entropy(result.payload.get('entropy_budget'))} after "
+            f"{attempts} re-plan attempts and the plan lists no sub-intent list."
+        )
+
+    def _replan_after_over_budget(self: _ReplanHost, result: StageResult) -> StageResult:
+        while _replan_requested(result) and self.context.replan_attempts < MAX_REPLAN_ATTEMPTS:
+            self.context.replan_attempts += 1
+            feedback = self._replan_feedback(result)
+            self.context.plan_branch = None
+            if (turn_err := at_turn_boundary(self.context, FlowStage.PLAN, self.context.replan_attempts)) is not None:
+                return turn_err
+            # why: re-plan feedback is transient, never checkpointed or written to a ledger.
+            self.context.intent_data["replan_feedback"] = feedback
+            try:
+                plan_result = self._run_stage_once(FlowStage.PLAN)
+            finally:
+                self.context.intent_data.pop("replan_feedback", None)
+            self._record_stage(FlowStage.PLAN, plan_result)
+            if plan_result.status != StageStatus.SUCCESS:
+                return plan_result
+            result = self._run_stage_once(FlowStage.EXECUTE)
+            self._record_stage(FlowStage.EXECUTE, result)
+
+        if (error := self._replan_exhausted_error(result)) is not None:
+            result.error = error
+            result.payload = {**result.payload, "replan_attempts": self.context.replan_attempts}
+            self.context.stage_results[FlowStage.EXECUTE.value] = result
+            self.context.log(result.error)
+            self.save_checkpoint()
+        return result
+
+
+def _replan_requested(result: StageResult) -> bool:
+    refused = result.payload.get("over_budget") or result.payload.get(TOUCH_SET_VIOLATION)
+    return result.stage == FlowStage.EXECUTE and result.status == StageStatus.FAILED and bool(refused)

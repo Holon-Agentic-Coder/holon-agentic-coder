@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterable
+from dataclasses import dataclass
 
 from sandbox_executor.intent_prototype_callers import caller_findings
 from sandbox_executor.intent_prototype_findings import (
@@ -12,14 +13,22 @@ from sandbox_executor.intent_prototype_findings import (
     added_line_findings,
 )
 from sandbox_executor.intent_prototype_imports import module_index
-from sandbox_executor.intent_prototype_patch import PatchRefusal, build_prototype_tree
+from sandbox_executor.intent_prototype_moved import MOVED_NAMES, moved_name_findings, re_exported_names
+from sandbox_executor.intent_prototype_patch import PatchRefusal, PrototypeTree, build_prototype_tree
 from sandbox_executor.intent_scope_check import DraftIntent
 
 _REASONS = {
     PRIVATE_NAMES: "the change uses its private names",
     TYPE_CHECKER_DODGES: "the change works around the type checker on its names",
     CALLERS: "it calls helpers whose behaviour the change alters",
+    MOVED_NAMES: "it references names the change moves out of their module through a re-export",
 }
+
+
+@dataclass(frozen=True)
+class PrototypeReach:
+    refusals: tuple[str, ...]
+    warnings: tuple[str, ...]
 
 
 def _assumption_statements(intent: DraftIntent) -> list[str]:
@@ -77,13 +86,68 @@ def _patch_refusal_line(refusal: PatchRefusal) -> str:
     )
 
 
-def prototype_reach_refusals(worktree: str, base: str, patch_text: str, intent: DraftIntent) -> list[str]:
+def _moved_refusal_line(finding: Finding) -> str:
+    return (
+        f"Refused (prototype moved-names): {finding.path} is out of scope, but it references names the change "
+        f"removes from their module with no re-export: {finding.name} from {finding.changed_path} "
+        f"(at {finding.location}). Scope {finding.path} in; an assumption cannot waive a reference to a name "
+        "its module no longer defines."
+    )
+
+
+def _moved_warning_line(finding: Finding) -> str:
+    return (
+        f"Waived (prototype moved-names): {finding.location} references {finding.name} through "
+        f"{finding.changed_path}, which the change moves and keeps there only as a re-export; an assumption "
+        f"names {finding.path}, so check that the reference still reaches the moved definition."
+    )
+
+
+def _names_referencing_file(statements: list[str], finding: Finding) -> bool:
+    return any(_names_path(statement, finding.path) for statement in statements)
+
+
+def _moved_pipeline(
+    moved: list[Finding], tree: PrototypeTree, statements: list[str], scope_paths: set[str]
+) -> tuple[list[str], list[str], list[Finding]]:
+    reexports = {path: re_exported_names(patched) for path, patched in tree.files.items()}
+    refused: list[str] = []
+    warnings: list[str] = []
+    unwaived: list[Finding] = []
+    for finding in moved:
+        if finding.path in scope_paths:
+            continue
+        if finding.name not in reexports.get(finding.changed_path, frozenset()):
+            refused.append(_moved_refusal_line(finding))
+        elif _names_referencing_file(statements, finding):
+            warnings.append(_moved_warning_line(finding))
+        else:
+            unwaived.append(finding)
+    return refused, warnings, unwaived
+
+
+def prototype_reach(worktree: str, base: str, patch_text: str, intent: DraftIntent) -> PrototypeReach:
     tree = build_prototype_tree(worktree, base, patch_text)
     index = module_index(worktree, tree.base_sha, tree.files)
-    findings = [*added_line_findings(tree, index), *caller_findings(worktree, tree, index)]
+    findings = [
+        *added_line_findings(tree, index),
+        *caller_findings(worktree, tree, index),
+        *moved_name_findings(worktree, tree, index),
+    ]
     scope_paths = {entry.path for entry in intent.scope}
     statements = _assumption_statements(intent)
+    moved = [finding for finding in findings if finding.check == MOVED_NAMES]
+    refused_moved, moved_warnings, unwaived_moved = _moved_pipeline(moved, tree, statements, scope_paths)
     unwaived = [
-        finding for finding in findings if finding.module_path not in scope_paths and not _waived(finding, statements)
+        finding
+        for finding in findings
+        if finding.check != MOVED_NAMES and finding.module_path not in scope_paths and not _waived(finding, statements)
     ]
-    return [*(_patch_refusal_line(refusal) for refusal in tree.refusals), *_grouped_refusal_lines(unwaived)]
+    return PrototypeReach(
+        refusals=(
+            *(_patch_refusal_line(refusal) for refusal in tree.refusals),
+            *refused_moved,
+            *_grouped_refusal_lines([*unwaived, *unwaived_moved]),
+        ),
+        warnings=tuple(moved_warnings),
+    )

@@ -16,10 +16,9 @@ from sandbox_executor.flow import (
     stage_conflicts,
 )
 from sandbox_executor.flow.review import ensemble
-from sandbox_executor.flow.stages import execute_outcome
+from sandbox_executor.flow.stages import execute_outcome, plan_decision
 from sandbox_executor.flow.stages import intent as intent_stage
 from sandbox_executor.flow.stages import plan as plan_stage
-from sandbox_executor.flow.stages import plan_decision
 
 from tests.flow.helpers import SUB_INTENT_LIST
 

@@ -9,7 +9,7 @@ import tempfile
 from collections.abc import Callable, Iterator
 
 import pytest
-from sandbox_executor import budget_limits, budgets, cli, local_llm
+from sandbox_executor import budget_limits, budgets, cli, local_llm, local_llm_json
 from sandbox_executor.cli import doctor as cli_doctor
 from sandbox_executor.preflight import PreflightResult, PreflightStatus
 
@@ -122,7 +122,7 @@ def _nesting_documents(credential: str) -> Iterator[tuple[str, bytes, bool]]:
     yield "nesting:200k-list", b"[" * 200_000, True
     yield "nesting:100k-object", b'{"a":' * 100_000, True
     deep: dict = {"apiKey": credential}
-    for _ in range(local_llm.MAX_JSON_DEPTH + 1):
+    for _ in range(local_llm_json.MAX_JSON_DEPTH + 1):
         deep = {"d": deep}
     yield "nesting:past-bound", _dump(_provider_with(credential, extra=deep)), True
 

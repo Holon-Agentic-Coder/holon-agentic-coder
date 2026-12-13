@@ -4,7 +4,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import TextIO, cast
 
-from sandbox_executor import local_llm
+from sandbox_executor import local_llm, local_llm_container, local_llm_health
 from sandbox_executor.launcher.messages import redact_cli_error
 
 
@@ -12,7 +12,7 @@ from sandbox_executor.launcher.messages import redact_cli_error
 class _GatewayReportContext:
     host_config: dict | None
     config: dict
-    envelopes: list[local_llm.ModelEnvelope]
+    envelopes: list[local_llm_container.ModelEnvelope]
     env: Mapping[str, str]
     allow_list: set[str]
 
@@ -22,7 +22,7 @@ def _doctor_section_failed(section: str, exc: BaseException) -> str:
     return f"WARNING: doctor {section} check failed unexpectedly ({type(exc).__name__}); details withheld"
 
 
-def report_budgets_and_envelope(fetch: local_llm.Fetcher | None = None, out: TextIO | None = None) -> int:
+def report_budgets_and_envelope(fetch: local_llm_health.Fetcher | None = None, out: TextIO | None = None) -> int:
     env = os.environ
     out = out or sys.stdout
     code = 0
@@ -47,7 +47,7 @@ def report_budgets_and_envelope(fetch: local_llm.Fetcher | None = None, out: Tex
     try:
         allow_list = local_llm.host_local_allow_list()
         host_config = cast("dict | None", local_llm.host_models_json())
-        config, envelopes = local_llm.build_envelope_config(host_config, allow_list, env)
+        config, envelopes = local_llm_container.build_envelope_config(host_config, allow_list, env)
     except local_llm.LocalLLMConfigError as exc:
         # why: same redaction as the run path (#96); these lines are also the `--json` environment section.
         print(f"Error: {redact_cli_error(exc)}", file=out)
@@ -61,7 +61,7 @@ def report_budgets_and_envelope(fetch: local_llm.Fetcher | None = None, out: Tex
         print(envelope.reasoning_line(), file=out)
 
     try:
-        for source in local_llm.unparseable_base_url_sources(host_config, env):
+        for source in local_llm_health.unparseable_base_url_sources(host_config, env):
             # why: a non-probeable endpoint is named by source only (#96) and skipped, not fatal.
             print(f"WARNING: {source} is not a parseable URL, so its server is not probed (value withheld)", file=out)
     except Exception as exc:
@@ -86,13 +86,13 @@ def _report_budgets(env: Mapping[str, str], out: TextIO) -> None:
 
 def _report_gateways(
     ctx: _GatewayReportContext,
-    fetch: local_llm.Fetcher | None,
+    fetch: local_llm_health.Fetcher | None,
     out: TextIO,
 ) -> None:
     probed = False
     # why: one probe per distinct server; limits compare only with models that server serves.
-    for base_url, providers in local_llm.host_gateways(ctx.host_config, ctx.config, ctx.env, ctx.allow_list):
-        health = local_llm.probe_gateway_health(base_url, fetch=fetch, allow_list=ctx.allow_list)
+    for base_url, providers in local_llm_health.host_gateways(ctx.host_config, ctx.config, ctx.env, ctx.allow_list):
+        health = local_llm_health.probe_gateway_health(base_url, fetch=fetch, allow_list=ctx.allow_list)
         if health is None:
             continue
         probed = True

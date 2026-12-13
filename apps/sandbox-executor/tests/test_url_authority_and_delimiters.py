@@ -11,7 +11,7 @@ import tempfile
 from collections.abc import Iterator
 
 import pytest
-from sandbox_executor import cli, local_llm, preflight_probe_cmd
+from sandbox_executor import cli, local_llm, local_llm_health, preflight_probe_cmd
 from sandbox_executor.cli import doctor as cli_doctor
 from sandbox_executor.launcher import env_files
 
@@ -488,7 +488,7 @@ def _run_unparseable_doctor(
         # why: plain stand-ins, not MagicMocks, as in `_doctor`
         mp.setattr(local_llm, "host_models_json", lambda *_a, host_config=host_config, **_k: host_config)
         mp.setattr(cli_doctor, "run_preflight_probe", probe_stand_in)
-        assert local_llm.health_url(value) is None
+        assert local_llm_health.health_url(value) is None
 
         def fetch(url: str, timeout: float, probed: list[str] = probed) -> bytes:
             probed.append(url)

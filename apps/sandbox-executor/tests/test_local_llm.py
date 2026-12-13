@@ -6,7 +6,7 @@ import tempfile
 from pathlib import Path
 
 import pytest
-from sandbox_executor import cli, local_llm
+from sandbox_executor import cli, local_llm, local_llm_container, local_llm_health, local_llm_json
 from sandbox_executor.launcher import proxy_paths, proxy_readiness, root_ca, sidecar
 
 from tests.env_file_capture import DockerEnvFileRecorder
@@ -242,14 +242,14 @@ def test_agent_id_normalization_accepts_agent_pi(
         "HOLON_LOCAL_BASE_URL": "http://localhost:8081/v1",
         "HOLON_LOCAL_MODELS": "qwen3:test",
     }
-    real_prepare = local_llm.prepare_agent_dir
+    real_prepare = local_llm_container.prepare_agent_dir
     calls: list[tuple[tuple[object, ...], dict[str, object]]] = []
 
     def counting_prepare(*args: object, **kwargs: object) -> object:
         calls.append((args, kwargs))
         return real_prepare(*args, **kwargs)
 
-    monkeypatch.setattr(local_llm, "prepare_agent_dir", counting_prepare)
+    monkeypatch.setattr(local_llm_container, "prepare_agent_dir", counting_prepare)
     code, args, _ = launcher.run(env, agent_id="agent-pi")
     assert code == 0
     assert len(calls) == 1
@@ -265,14 +265,14 @@ def test_local_mode_mounts_generated_dir_and_sets_agent_dir(
         "HOLON_LOCAL_BASE_URL": "http://localhost:8081/v1",
         "HOLON_LOCAL_MODELS": "qwen3:test",
     }
-    real_prepare = local_llm.prepare_agent_dir
+    real_prepare = local_llm_container.prepare_agent_dir
     calls: list[tuple[tuple[object, ...], dict[str, object]]] = []
 
     def counting_prepare(*args: object, **kwargs: object) -> object:
         calls.append((args, kwargs))
         return real_prepare(*args, **kwargs)
 
-    monkeypatch.setattr(local_llm, "prepare_agent_dir", counting_prepare)
+    monkeypatch.setattr(local_llm_container, "prepare_agent_dir", counting_prepare)
     launcher.mkdtemp_dir = launcher.generated_agent_dir
     code, args, rmtree_calls = launcher.run(env)
     assert code == 0
@@ -348,7 +348,7 @@ def test_non_pi_runner_warns_and_ignores_local_mode(
         "HOLON_LOCAL_MODELS": "qwen3:test",
     }
     calls: list[tuple[tuple[object, ...], dict[str, object]]] = []
-    monkeypatch.setattr(local_llm, "prepare_agent_dir", lambda *args, **kwargs: calls.append((args, kwargs)))
+    monkeypatch.setattr(local_llm_container, "prepare_agent_dir", lambda *args, **kwargs: calls.append((args, kwargs)))
     code, args, _ = launcher.run(env, agent_id="claude")
     assert code == 0
     assert calls == []
@@ -370,7 +370,9 @@ def test_loader_rejects_bad_encoding_huge_numbers_and_deep_nesting(tmp_path: Pat
         "float-overflow": b'{"x": 1e400}',
         "nan": b'{"x": NaN}',
         "deep": b"[" * 200_000,
-        "past-depth-bound": b'{"a":' * (local_llm.MAX_JSON_DEPTH + 1) + b"1" + b"}" * (local_llm.MAX_JSON_DEPTH + 1),
+        "past-depth-bound": (
+            b'{"a":' * (local_llm_json.MAX_JSON_DEPTH + 1) + b"1" + b"}" * (local_llm_json.MAX_JSON_DEPTH + 1)
+        ),
     }
     for case, raw in cases.items():
         case_dir = tmp_path / case
@@ -393,10 +395,10 @@ def test_non_dict_providers_is_a_config_error_everywhere(providers: object) -> N
     # why: regression: host_base_urls used to raise AttributeError on a list of providers
     config = {"providers": providers}
     for consumer in (
-        lambda c: local_llm.host_base_urls(c, {}),
-        lambda c: local_llm.unparseable_base_url_sources(c, {}),
-        lambda c: local_llm.host_gateways(c, {"providers": {}}, {}),
-        local_llm.build_container_config,
+        lambda c: local_llm_health.host_base_urls(c, {}),
+        lambda c: local_llm_health.unparseable_base_url_sources(c, {}),
+        lambda c: local_llm_health.host_gateways(c, {"providers": {}}, {}),
+        local_llm_container.build_container_config,
     ):
         with pytest.raises(local_llm.LocalLLMConfigError, match="'providers' must be an object"):
             consumer(config)
@@ -407,7 +409,7 @@ def test_non_list_models_is_a_config_error(models: object) -> None:
     # why: regression: apply_model_envelope used to raise TypeError iterating models=5
     config = {"providers": {"p": {"baseUrl": "http://localhost:8080/v1", "models": models}}}
     with pytest.raises(local_llm.LocalLLMConfigError, match="provider 'p' field 'models' must be a list"):
-        local_llm.apply_model_envelope(config, {})
+        local_llm_container.apply_model_envelope(config, {})
 
 
 def test_run_path_reports_non_list_models_cleanly(
@@ -446,7 +448,7 @@ def test_model_field_types_are_validated(field: str, value: object) -> None:
 @pytest.mark.parametrize("raw", ["9" * 5000, str(2**31), "0", "-1"])
 def test_envelope_env_ints_are_bounded(raw: str) -> None:
     with pytest.raises(local_llm.LocalLLMConfigError) as ctx:
-        local_llm.apply_model_envelope({}, {local_llm.ENV_LOCAL_CONTEXT_WINDOW: raw})
+        local_llm_container.apply_model_envelope({}, {local_llm.ENV_LOCAL_CONTEXT_WINDOW: raw})
     assert local_llm.ENV_LOCAL_CONTEXT_WINDOW in str(ctx.value)
     assert raw not in str(ctx.value)
 
@@ -487,7 +489,7 @@ def test_text_settings_must_be_utf8(monkeypatch: pytest.MonkeyPatch) -> None:
     for name in local_llm.TEXT_SETTINGS:
         value = "v" + os.fsdecode(b"\xff")
         with pytest.raises(local_llm.LocalLLMConfigError) as ctx:
-            local_llm.build_envelope_config(None, (), {name: value})
+            local_llm_container.build_envelope_config(None, (), {name: value})
         message = str(ctx.value)
         assert message.startswith(f"{name} is not valid UTF-8 text"), name
         message.encode("utf-8")
@@ -506,6 +508,8 @@ def test_loader_message_escapes_non_utf8_path(tmp_path: Path) -> None:
 
 def test_probe_survives_deeply_nested_health_body() -> None:
     # why: regression: a 200 KB body of [ raised RecursionError out of the probe
-    health = local_llm.probe_gateway_health("http://127.0.0.1:8081/v1", fetch=lambda url, timeout: b"[" * 200_000)
+    health = local_llm_health.probe_gateway_health(
+        "http://127.0.0.1:8081/v1", fetch=lambda url, timeout: b"[" * 200_000
+    )
     assert health.prefill_cache == "unknown"
     assert "nested deeper than" in health.error

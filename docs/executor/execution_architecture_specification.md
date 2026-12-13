@@ -231,7 +231,11 @@ enforce this in Stage 3:
   `attribution` (`commit` and `pr`), merged into any `HOLON_AGENT_SETTINGS` value (inline JSON or a file path, which is
   read and never written). The user's own settings files and the permission flags are untouched.
 - After the execution commit, `attribution_check.py` scans the non-merge commits of `plan tip..HEAD` with `git log` and
-  prints a report for any trailer. It warns by default; set `HOLON_ATTRIBUTION_STRICT=1` to refuse publishing instead.
+  reports any line matching a forbidden prefix (`co-authored-by`, `co-developed-by`, `generated-by`, `assisted-by`,
+  `generated with [claude code`) in any case, with an optional leading robot-emoji prefix and ignoring `#` comment
+  lines, so the scan mirrors `scripts/check_commit_trailers.py`. Stage 3 also runs the target repository's own
+  `scripts/check_commit_trailers.py --range <base_ref>..HEAD` when that script exists, and the publish is refused on any
+  violation; only `HOLON_ATTRIBUTION_STRICT=0`, `false`, `no` or `off` downgrades the verdict to a warning.
 
 History is never rewritten, so only new trailers are prevented; a trailer written by a manual `git commit` is detected,
 not prevented.

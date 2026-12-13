@@ -135,7 +135,7 @@ def exposed_helpers(changed: set[str]) -> ChangedHelpers:
     return ChangedHelpers(frozenset(callables), frozenset(methods))
 
 
-def _grep_files(worktree: str, sha: str, names: list[str]) -> set[str]:
+def grep_files(worktree: str, sha: str, names: list[str]) -> set[str]:
     files: set[str] = set()
     for start in range(0, len(names), _GREP_NAMES_PER_CALL):
         patterns = [argument for name in names[start : start + _GREP_NAMES_PER_CALL] for argument in ("-e", name)]
@@ -212,6 +212,6 @@ def caller_findings(worktree: str, tree: PrototypeTree, index: ModuleIndex) -> l
         searched_names = changed.helpers.searched_names
         if not searched_names:
             continue
-        for caller_path in sorted(_grep_files(worktree, tree.base_sha, searched_names) - {patched.path}):
+        for caller_path in sorted(grep_files(worktree, tree.base_sha, searched_names) - {patched.path}):
             found.update(_file_caller_findings(worktree, tree.base_sha, caller_path, changed, index))
     return sorted(found, key=lambda finding: (finding.module_path, finding.line, finding.name))

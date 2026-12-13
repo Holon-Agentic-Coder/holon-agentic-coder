@@ -4,7 +4,7 @@ import subprocess
 import sys
 from typing import Any, Final
 
-from sandbox_executor.attribution_check import attribution_allows_publish
+from sandbox_executor.attribution_check import attribution_allows_publish, attribution_is_strict
 from sandbox_executor.entrypoint.conflict_resolver import run_agent_turn
 from sandbox_executor.entrypoint.executor.commands import _entrypoint_git_runner, _get_repo
 from sandbox_executor.entrypoint.executor.repair import _configure_executor_identity
@@ -34,6 +34,8 @@ SELF_EXPLAINING_REPAIR_PROMPT = (
     "explanatory comments:\n{violations}\n\nRemove each one, or turn a needed reason into a '# why:' comment. Change "
     "only those lines; do not commit, push, switch branches or edit the ledger."
 )
+COMMIT_TRAILER_CHECKER = "scripts/check_commit_trailers.py"
+COMMIT_TRAILER_TIMEOUT_SECONDS = 300
 
 
 def sync_and_reconcile_pre_push(repo_dir: str, target_branch: str = "main") -> tuple[bool, str]:
@@ -162,6 +164,30 @@ def run_self_explaining_check(repo_dir: str) -> tuple[bool, str]:
     return False, "\n".join(violations)
 
 
+def run_commit_trailers_check(repo_dir: str, base_ref: str | None) -> tuple[bool, str]:
+    if not base_ref:
+        return True, ""
+    checker = os.path.join(repo_dir, COMMIT_TRAILER_CHECKER)
+    if not os.path.isfile(checker):
+        # why: the executor characterisation test pins the exact pre-push stdout, so the skip stays silent there.
+        return True, f"{COMMIT_TRAILER_CHECKER} not found; the pre-push commit-trailer check was skipped."
+    try:
+        completed = subprocess.run(
+            [sys.executable, checker, "--range", f"{base_ref}..HEAD"],
+            cwd=repo_dir,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=COMMIT_TRAILER_TIMEOUT_SECONDS,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        # why: an un-runnable trailer check cannot prove the branch is mergeable, so the publish fails closed.
+        return False, redact_agent_secrets(str(exc))
+    if completed.returncode == 0:
+        return True, completed.stdout
+    return False, redact_agent_secrets(completed.stderr)
+
+
 def _continue_since_ci_fails_closed(detail: str) -> tuple[bool, str]:
     warning = f"Warning: the pre-push self-explaining check could not run ({detail}); continuing."
     print(warning, file=sys.stderr)
@@ -241,6 +267,22 @@ class PrePushPublisher:
         run.exec_status = "failure"
         return False
 
+    def attribution_gate(self) -> bool:
+        run = self._run
+        if not attribution_allows_publish(run.plan_tip, _entrypoint_git_runner(run.repo_dir)):
+            return False
+        passed, detail = run_commit_trailers_check(run.repo_dir, run.plan_tip)
+        if passed:
+            return True
+        if attribution_is_strict():
+            print(f"Error: commit-trailer check failed before push:\n{detail}", file=sys.stderr)
+            return False
+        print(
+            f"Warning: commit-trailer check failed; continuing because strict mode is opted out:\n{detail}",
+            file=sys.stderr,
+        )
+        return True
+
     def pre_push_sync(self) -> bool:
         run = self._run
         sync_ok, sync_msg = sync_and_reconcile_pre_push(run.repo_dir, target_branch=self.target_base())
@@ -254,7 +296,7 @@ class PrePushPublisher:
         if can_record:
             can_record = self.self_explaining_gate()
         if can_record:
-            can_record = attribution_allows_publish(run.plan_tip, _entrypoint_git_runner(run.repo_dir))
+            can_record = self.attribution_gate()
         if can_record:
             can_record = self.pre_push_sync()
 

@@ -231,7 +231,7 @@ Supported keys (secret keys are also every key ending in `_TOKEN`, `_KEY`, `_PAS
 | `HOLON_REASONING_MODE`                        | unset                                                          | no     | Reasoning mode of host-local models.                                                                   |
 | `HOLON_ACTION_LOGGING`                        | unset                                                          | no     | Record agent actions when `1` or `true` (alias `HOLON_RECORD_ACTIONS`).                                |
 | `HOLON_RECORD_ACTIONS`                        | unset                                                          | no     | Alias of `HOLON_ACTION_LOGGING`.                                                                       |
-| `HOLON_ATTRIBUTION_STRICT`                    | unset                                                          | no     | Fail, rather than warn, on a commit attribution problem.                                               |
+| `HOLON_ATTRIBUTION_STRICT`                    | unset                                                          | no     | Refuse the push when a commit on the execution branch introduces a forbidden attribution trailer.      |
 | `HOLON_ANTIGRAVITY_SESSION_DIR`               | `~/.holon/sessions/antigravity`                                | no     | Session directory mounted for the antigravity runner.                                                  |
 
 Set by the host for role containers (or by a maintainer for one run), not in layer files: `HOLON_ROLE`,

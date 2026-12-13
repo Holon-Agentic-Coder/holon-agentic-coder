@@ -89,7 +89,11 @@ DOCUMENTED_KEYS: tuple[tuple[str, str, str], ...] = (
     ("HOLON_REASONING_MODE", "unset", "Reasoning mode of host-local models."),
     ("HOLON_ACTION_LOGGING", "unset", "Record agent actions when `1` or `true` (alias `HOLON_RECORD_ACTIONS`)."),
     ("HOLON_RECORD_ACTIONS", "unset", "Alias of `HOLON_ACTION_LOGGING`."),
-    ("HOLON_ATTRIBUTION_STRICT", "unset", "Fail, rather than warn, on a commit attribution problem."),
+    (
+        "HOLON_ATTRIBUTION_STRICT",
+        "unset",
+        "Refuse the push when a commit on the execution branch introduces a forbidden attribution trailer.",
+    ),
     (
         "HOLON_ANTIGRAVITY_SESSION_DIR",
         "`~/.holon/sessions/antigravity`",

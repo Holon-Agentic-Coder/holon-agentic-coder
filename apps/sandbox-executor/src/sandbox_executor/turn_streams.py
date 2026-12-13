@@ -1,0 +1,183 @@
+import contextlib
+import json
+import logging
+import re
+import signal
+import threading
+from collections.abc import Callable, Mapping
+from typing import Any, Protocol
+
+from sandbox_executor.agy_stream_output import DecodedAgyOutput, decode_agy_output, stderr_with_agy_error
+from sandbox_executor.claude_json_output import decode_claude_json_output
+from sandbox_executor.turn_telemetry import (
+    TokenUsage,
+    ToolCallStats,
+    parse_token_usage,
+    parse_tool_call_stats,
+)
+
+# why: the turn logger name is shared so every warning caplog assertion on it keeps matching after the split.
+logger = logging.getLogger("sandbox_executor.turns")
+
+READER_JOIN_TIMEOUT_SECONDS = 5.0
+# why: only the quoted JSON key/value form counts, so prose the agent printed ("stop_reason=max_tokens") is never
+# why: mistaken for a runner-reported truncation.
+_STOP_REASON = re.compile(r'"stop_?reason"\s*:\s*"([A-Za-z_]+)"', re.IGNORECASE)
+_TOOL_KINDS = {"tool_call", "tool_use", "tool_result", "function_call", "input_json_delta", "mcp_tool_use"} | {
+    "mcp_tool_result"
+}
+_THINK_KINDS = {"thinking", "thought", "thinking_delta", "reasoning", "reasoning_delta", "step_thinking"}
+_PING_KINDS = {"ping", "keep_alive", "keepalive", "heartbeat", "init", "message_start", "message_delta"} | {
+    "content_block_stop"
+}
+_SSE_KEEPALIVE_EVENTS = {"event: ping", "event: keep-alive", "event: keepalive", "event: heartbeat"}
+
+
+def _json_event_kind(payload: Mapping[str, Any]) -> str:
+    su, delta, block = payload.get("step_update"), payload.get("delta"), payload.get("content_block")
+    raw = (
+        su.get("step_type") if isinstance(su, Mapping) else None,
+        delta.get("type") if isinstance(delta, Mapping) else None,
+        block.get("type") if isinstance(block, Mapping) else None,
+        payload.get("type"),
+        payload.get("event"),
+    )
+    labels = {v.strip().casefold() for v in raw if isinstance(v, str) and v.strip()}
+    for kind, group in (("tool_call", _TOOL_KINDS), ("thinking", _THINK_KINDS), ("keep_alive", _PING_KINDS)):
+        if labels & group:
+            return kind
+    is_text = isinstance(block, Mapping) and str(block.get("type", "")).casefold() == "text"
+    return "keep_alive" if payload.get("type") == "content_block_start" and not is_text else "text"
+
+
+def _stream_line_kind(line: str) -> str:
+    stripped = line.strip()
+    if not stripped:
+        return "none"
+    lowered = stripped.casefold()
+    if lowered.startswith(":") or lowered in _SSE_KEEPALIVE_EVENTS:
+        return "keep_alive"
+    if stripped.startswith("{"):
+        with contextlib.suppress(ValueError):
+            payload = json.loads(stripped)
+            if isinstance(payload, Mapping):
+                return _json_event_kind(payload)
+    return "text"
+
+
+def parse_stop_reason(*texts: str) -> str | None:
+    found = None
+    for text in texts:
+        for match in _STOP_REASON.finditer(text or ""):
+            found = match.group(1)
+    return found
+
+
+class _StreamReader(threading.Thread):
+    def __init__(self, stream: Any) -> None:
+        super().__init__(daemon=True)
+        self._stream = stream
+        self._chunks: list[bytes] = []
+        self._unread_chunks: list[bytes] = []
+        self._lock = threading.Lock()
+        self.count = 0
+
+    def run(self) -> None:
+        if self._stream is None:
+            return
+        # why: read1 returns as soon as any bytes arrive, so output with no newline (progress dots) is activity.
+        read = getattr(self._stream, "read1", None) or self._stream.read
+        try:
+            while True:
+                chunk = read(65536)
+                if not chunk:
+                    return
+                with self._lock:
+                    self._chunks.append(chunk)
+                    self._unread_chunks.append(chunk)
+                    self.count += len(chunk)
+        except (OSError, ValueError):
+            # why: the pipe closes underneath the reader when the process is killed; what was read is kept.
+            return
+
+    def drain_new_chunks(self) -> tuple[int, list[bytes]]:
+        with self._lock:
+            chunks, self._unread_chunks = self._unread_chunks, []
+            return self.count, chunks
+
+    def text(self) -> str:
+        with self._lock:
+            return b"".join(self._chunks).decode("utf-8", errors="replace")
+
+
+def _start_stream_readers(proc: Any) -> list[_StreamReader]:
+    readers = [_StreamReader(proc.stdout), _StreamReader(proc.stderr)]
+    for reader in readers:
+        reader.start()
+    return readers
+
+
+def _extract_reader_lines(pending: bytes, chunks: list[bytes]) -> tuple[list[str], bytes]:
+    parts = (pending + b"".join(chunks)).split(b"\n")
+    lines = [part.decode("utf-8", errors="replace") for part in parts[:-1]]
+    tail, stripped = parts[-1], parts[-1].lstrip()
+    if not stripped:
+        return lines, b""
+    if stripped.startswith(b":") or stripped.lower().startswith(b"event:"):
+        return lines, tail
+    text = tail.decode("utf-8", errors="replace")
+    if stripped.startswith(b"{"):
+        with contextlib.suppress(ValueError):
+            if isinstance(json.loads(text), Mapping):
+                return [*lines, text], b""
+        return lines, tail
+    return [*lines, text], b""
+
+
+class _PipeConfig(Protocol):
+    @property
+    def getpgid(self) -> Callable[[int], int]: ...
+
+    @property
+    def killpg(self) -> Callable[[int, int], None]: ...
+
+
+def _join_readers(readers: list[_StreamReader]) -> bool:
+    for reader in readers:
+        reader.join(timeout=READER_JOIN_TIMEOUT_SECONDS)
+    return any(reader.is_alive() for reader in readers)
+
+
+def _terminate_pipe_holders(pgid: int, readers: list[_StreamReader], config: _PipeConfig) -> None:
+    # why: start_new_session=True makes the agent's pid its process group id, which outlives the reaped agent.
+    with contextlib.suppress(OSError):
+        if pgid == config.getpgid(0):
+            return
+        # why: SIGKILL only for a holder that ignores SIGTERM; the final wait lets the readers drain the pipes.
+        for sig in (signal.SIGTERM, signal.SIGKILL):
+            config.killpg(pgid, sig)
+            if not _join_readers(readers):
+                return
+
+
+def _drain_readers(proc: Any, readers: list[_StreamReader], config: _PipeConfig) -> tuple[str, str]:
+    if not _join_readers(readers):
+        return readers[0].text(), readers[1].text()
+    logger.warning("Agent pipes still open after exit; terminating the remaining process group")
+    _terminate_pipe_holders(proc.pid, readers, config)
+    if any(reader.is_alive() for reader in readers):
+        logger.warning("Agent pipes still open after SIGKILL; returning the output read so far")
+    return readers[0].text(), readers[1].text()
+
+
+def _decoded_turn_output(
+    raw_stdout: str, raw_stderr: str
+) -> tuple[str, str, str | None, TokenUsage | None, ToolCallStats | None]:
+    claude = decode_claude_json_output(raw_stdout)
+    decoded = claude if claude is not None else decode_agy_output(raw_stdout)
+    stdout, stderr = decoded.text, stderr_with_agy_error(raw_stderr, decoded.error)
+    stop_reason = (claude.stop_reason if claude is not None else None) or parse_stop_reason(stdout, stderr)
+    token_usage = decoded.usage if decoded.usage is not None else parse_token_usage(stdout, stderr)
+    decoded_stats = decoded.tool_call_stats if isinstance(decoded, DecodedAgyOutput) else None
+    stats = decoded_stats or parse_tool_call_stats(raw_stdout, stderr) or parse_tool_call_stats(stdout, stderr)
+    return stdout, stderr, stop_reason, token_usage, stats

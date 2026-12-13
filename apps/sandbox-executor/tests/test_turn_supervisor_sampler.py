@@ -7,7 +7,7 @@ import sys
 import time
 
 import pytest
-from sandbox_executor import turns
+from sandbox_executor import turn_process_table, turn_supervision, turns
 from sandbox_executor.budgets import BudgetBreach, TurnBudgets
 from sandbox_executor.ledger import read_merged_rows
 from sandbox_executor.turns import TurnResult, record_budget_failure
@@ -181,7 +181,7 @@ class TestProcessSampler:
         [({1: 1.25, 3: 0.25}, True), ({1: 1.25, 3: 0.24}, False)],
     )
     def test_tool_cpu_progress_counts_new_processes_in_full_and_ignores_exits(self, sample, is_progress):
-        state = turns._SupervisionState(
+        state = turn_supervision._SupervisionState(
             budgets=TurnBudgets(),
             start=0.0,
             last_activity=0.0,
@@ -191,17 +191,17 @@ class TestProcessSampler:
             seen_tools={1: 1.0, 2: 5.0},
         )
         config = turns.TurnConfig(tool_sampler=lambda _pid: dict(sample), child_lister=None)
-        turns._poll_tool_progress(state, config, CHILD_PID, 10.0)
+        turn_supervision._poll_tool_progress(state, config, CHILD_PID, 10.0)
         assert (state.last_progress == 10.0) is is_progress
         assert state.streaming is not is_progress
         assert state.seen_tools == sample
 
     def test_ps_time_formats(self):
-        assert turns._parse_cpu_time("0:01.14") == 1.14
-        assert turns._parse_cpu_time("197:36.23") == 197 * 60 + 36.23
-        assert turns._parse_cpu_time("01:02:03") == 3723.0
-        assert turns._parse_cpu_time("2-00:00:01") == 2 * 86400 + 1.0
-        assert turns._parse_ps_table("  1     0     1 197:36.23\n 42 1 42 0:00.50\nbogus\n") == {
+        assert turn_process_table._parse_cpu_time("0:01.14") == 1.14
+        assert turn_process_table._parse_cpu_time("197:36.23") == 197 * 60 + 36.23
+        assert turn_process_table._parse_cpu_time("01:02:03") == 3723.0
+        assert turn_process_table._parse_cpu_time("2-00:00:01") == 2 * 86400 + 1.0
+        assert turn_process_table._parse_ps_table("  1     0     1 197:36.23\n 42 1 42 0:00.50\nbogus\n") == {
             1: (0, 1, 197 * 60 + 36.23, 0.0),
             42: (1, 42, 0.5, 0.0),
         }
@@ -212,9 +212,9 @@ class TestProcessSampler:
         proc_dir.mkdir()
         (proc_dir / "stat").write_text(stat)
         (tmp_path / "self").mkdir()
-        monkeypatch.setattr(turns.os, "sysconf", lambda _name: 100)
-        assert turns._proc_table(str(tmp_path)) == {77: (42, 77, 3.0, 1.5)}
-        assert turns._proc_table(str(tmp_path / "missing")) is None
+        monkeypatch.setattr(turn_process_table.os, "sysconf", lambda _name: 100)
+        assert turn_process_table._proc_table(str(tmp_path)) == {77: (42, 77, 3.0, 1.5)}
+        assert turn_process_table._proc_table(str(tmp_path / "missing")) is None
 
 
 # why: CPU of descendants that finished between two samples only shows up in cutime/cstime on Linux.

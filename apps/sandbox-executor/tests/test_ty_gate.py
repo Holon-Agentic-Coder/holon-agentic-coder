@@ -2,27 +2,38 @@ from __future__ import annotations
 
 import re
 import subprocess
+import tomllib
+from pathlib import Path
 from typing import Any
 
 from ty import find_ty_bin
 
 from tests.test_ci_bookkeeping_wiring import GUARD, Step, steps_of
-from tests.test_typecheck_gate import (
-    INSTALL_STEP,
-    REPO_ROOT,
-    RUFF_STEP,
-    TYPECHECK_STEP,
-    hygiene_step_names,
-    pyproject,
-    taskipy_tasks,
-)
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
+PYPROJECT = REPO_ROOT / "pyproject.toml"
+WORKFLOW = REPO_ROOT / ".github" / "workflows" / "test-hygiene.yml"
+INSTALL_STEP = "Install dependencies"
+RUFF_STEP = "Lint with Ruff"
 
 TY_PIN = "ty==1.4.0"
 TY_STEP = "Type check with ty"
 
 
+def pyproject() -> dict[str, Any]:
+    return tomllib.loads(PYPROJECT.read_text(encoding="utf-8"))
+
+
+def taskipy_tasks() -> dict[str, str]:
+    return pyproject()["tool"]["taskipy"]["tasks"]
+
+
 def ty_settings() -> dict[str, Any]:
     return pyproject()["tool"]["ty"]
+
+
+def hygiene_step_names() -> list[str]:
+    return [step.name for step in steps_of("test-hygiene.yml")]
 
 
 def ty_step() -> Step:
@@ -35,13 +46,24 @@ def test_ty_is_pinned_exactly_once_in_the_dev_group() -> None:
     assert pins == [TY_PIN]
 
 
-def test_ty_checks_the_same_package_and_python_as_mypy() -> None:
-    mypy = pyproject()["tool"]["mypy"]
+def test_mypy_is_retired_from_the_dev_group() -> None:
+    assert not [spec for spec in pyproject()["dependency-groups"]["dev"] if re.match(r"mypy\b", spec)]
+
+
+def test_ty_environment_matches_the_repository_target() -> None:
     environment = ty_settings()["environment"]
-    assert environment["python-version"] == mypy["python_version"]
+    assert environment["python-version"] == "3.13"
     assert environment["python-platform"] == "all"
-    assert environment["extra-paths"] == [mypy["mypy_path"]]
+    assert environment["extra-paths"] == ["apps/sandbox-executor/src"]
+
+
+def test_ty_checks_only_the_sandbox_executor_package() -> None:
     assert ty_settings()["src"]["include"] == ["apps/sandbox-executor/src/sandbox_executor"]
+
+
+def test_mypy_is_retired_from_the_tool_table_and_taskipy_tasks() -> None:
+    assert "mypy" not in pyproject()["tool"]
+    assert "mypy" not in pyproject()["tool"]["taskipy"]["tasks"]
 
 
 def test_ty_warnings_fail_the_check() -> None:
@@ -53,19 +75,24 @@ def test_ty_has_no_rule_severities_or_overrides() -> None:
     assert "overrides" not in ty_settings()
 
 
-def test_lint_task_runs_ty_right_before_mypy() -> None:
+def test_lint_task_ends_at_ty_check() -> None:
     commands = [command.strip() for command in taskipy_tasks()["lint"].split("&&")]
-    assert commands[-2:] == ["ty check", "mypy"]
+    assert commands[-1] == "ty check"
+    assert not [command for command in commands if "mypy" in command]
 
 
-def test_typecheck_tasks_run_each_checker() -> None:
+def test_typecheck_task_runs_ty_only() -> None:
     assert taskipy_tasks()["typecheck-ty"] == "ty check"
-    assert taskipy_tasks()["typecheck"] == "mypy"
 
 
-def test_hygiene_job_runs_ty_after_mypy_and_before_ruff() -> None:
+def test_hygiene_job_runs_ty_between_install_and_ruff() -> None:
     names = hygiene_step_names()
-    assert names.index(INSTALL_STEP) < names.index(TYPECHECK_STEP) < names.index(TY_STEP) < names.index(RUFF_STEP)
+    assert names.index(INSTALL_STEP) < names.index(TY_STEP) < names.index(RUFF_STEP)
+
+
+def test_hygiene_job_has_no_mypy_step() -> None:
+    assert "Type check with mypy" not in hygiene_step_names()
+    assert not [step for step in steps_of("test-hygiene.yml") if "uv run mypy" in step.text]
 
 
 def test_hygiene_ty_step_runs_under_the_bookkeeping_guard() -> None:

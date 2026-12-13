@@ -52,6 +52,9 @@ def _uncorrected_ev(row: dict[str, Any], ev_lambda: float, ev_mu: float) -> floa
 def _residual(row: dict[str, Any], ev_lambda: float, ev_mu: float) -> float | None:
     if row.get("action_origin") != "calibration":
         return None
+    # why: proportional rows score on the metric scale, so their residual would skew the legacy bias median
+    if row.get("metric") is not None:
+        return None
     actual = _actual_clean_ev(row)
     uncorrected = _uncorrected_ev(row, ev_lambda, ev_mu)
     if actual is None or uncorrected is None:

@@ -978,7 +978,8 @@
     "acquire_flow_run_lock",
     "hold_flow_run_lock",
     "release_flow_run_lock",
-    "run_lock_path"
+    "run_lock_path",
+    "sweep_stale_flow_run_locks"
   ],
   "sandbox_executor.flow.run_lock_record": [
     "RunLockHolder"

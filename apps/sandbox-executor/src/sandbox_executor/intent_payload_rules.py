@@ -1,13 +1,14 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Any
 
 from sandbox_executor.harness_reference_patterns import find_references
 from sandbox_executor.intent_assumption_rules import assumption_violations
+from sandbox_executor.proportional_metric import validate_metric_payload
 
 # why: a local copy of the new-file marker rule keeps Stage 1 from importing the git-running scope graph.
 _NEW_PREFIX_RE = re.compile(r"^new:\s*", re.IGNORECASE)
@@ -114,6 +115,21 @@ def harness_reference_violations(payload: dict[str, Any]) -> list[str]:
     ]
 
 
+def metric_violations(payload: dict[str, Any]) -> list[str]:
+    metric = payload.get("metric")
+    if metric is None:
+        return []
+    violations = validate_metric_payload(metric)
+    name = metric.get("name") if isinstance(metric, Mapping) else None
+    if isinstance(name, str):
+        for label in find_references(name):
+            violations.append(
+                f"intent field 'metric.name' names a control-plane {label}; "
+                "the metric is copied into the append-only intents ledger, so remove it"
+            )
+    return violations
+
+
 def repairs_base_violations(payload: dict[str, Any]) -> list[str]:
     if _REPAIRS_BASE_FIELD not in payload or isinstance(payload[_REPAIRS_BASE_FIELD], bool):
         return []
@@ -131,6 +147,7 @@ def check_intent_payload(payload: dict[str, Any], worktree: str | None = None) -
             *harness_reference_violations(payload),
             *assumption_violations(payload),
             *repairs_base_violations(payload),
+            *metric_violations(payload),
         ],
         warnings=hub_file_warnings(entries),
     )

@@ -9,6 +9,7 @@ from sandbox_executor.ledger import read_merged_rows
 from sandbox_executor.ledger.fragments import iter_fragment_files
 
 EV_ROW = re.compile(r"^(\|\s*ev(?:_pred)?\s*\|)([^|]*)(\|.*)$")
+IMPACT_ROW = re.compile(r"^(\|\s*impact(?:_pred)?\s*\|)([^|]*)(\|.*)$")
 
 
 class PlanEvSyncError(RuntimeError):
@@ -42,27 +43,27 @@ def _ev_row_with_value(match: re.Match[str], text: str) -> str:
     return f"{match.group(1)}{cell.ljust(len(match.group(2)))}{match.group(3)}"
 
 
-def _aligned_ev_row(previous_row: str, text: str) -> str:
+def _aligned_ev_row(previous_row: str, text: str, label: str) -> str:
     widths = [len(cell) for cell in previous_row.split("|")[1:-1]]
     if len(widths) != 2:
-        return f"| ev_pred | {text} |"
-    return f"|{' ev_pred '.ljust(widths[0])}|{f' {text} '.ljust(widths[1])}|"
+        return f"| {label} | {text} |"
+    return f"|{f' {label} '.ljust(widths[0])}|{f' {text} '.ljust(widths[1])}|"
 
 
-def _synced_section(section: list[str], text: str) -> list[str]:
+def _synced_section(section: list[str], text: str, row_pattern: re.Pattern[str], label: str) -> list[str]:
     for index, line in enumerate(section):
-        if match := EV_ROW.match(line):
+        if match := row_pattern.match(line):
             if match.group(2).strip() == text:
                 return section
             return [*section[:index], _ev_row_with_value(match, text), *section[index + 1 :]]
     table_rows = [index for index, line in enumerate(section) if line.startswith("|")]
     if not table_rows:
-        return [*section, f"| ev_pred | {text} |"]
+        return [*section, f"| {label} | {text} |"]
     insert_at = table_rows[-1] + 1
-    return [*section[:insert_at], _aligned_ev_row(section[insert_at - 1], text), *section[insert_at:]]
+    return [*section[:insert_at], _aligned_ev_row(section[insert_at - 1], text, label), *section[insert_at:]]
 
 
-def write_plan_ev(plan_md_path: str, ev: float) -> bool:
+def write_plan_ev(plan_md_path: str, ev: float, impact: float | None = None) -> bool:
     with open(plan_md_path, encoding="utf-8") as f:
         content = f.read()
     lines = content.split("\n")
@@ -70,7 +71,10 @@ def write_plan_ev(plan_md_path: str, ev: float) -> bool:
     if bounds is None:
         return False
     start, end = bounds
-    synced = [*lines[: start + 1], *_synced_section(lines[start + 1 : end], repr(float(ev))), *lines[end:]]
+    section = _synced_section(lines[start + 1 : end], repr(float(ev)), EV_ROW, "ev_pred")
+    if impact is not None:
+        section = _synced_section(section, repr(float(impact)), IMPACT_ROW, "impact_pred")
+    synced = [*lines[: start + 1], *section, *lines[end:]]
     if synced == lines:
         return False
     with open(plan_md_path, "w", encoding="utf-8") as f:

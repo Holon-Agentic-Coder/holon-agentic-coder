@@ -12,6 +12,7 @@ from sandbox_executor.calibration_ev import format_dual_ev_derivation_lines, for
 from sandbox_executor.calibration_review_churn import review_churn_report_lines
 from sandbox_executor.calibration_touch_set import touch_set_report_lines
 from sandbox_executor.plan_paths import plan_file_for_branch
+from sandbox_executor.proportional_metric import format_metric_section
 
 # why: to_dict() leaves out the rendered markdown and the self-check inputs, and serialises metric models by to_dict().
 _NOT_SERIALISED = frozenset({"markdown_content", "changed_paths", "summary_records"})
@@ -69,6 +70,7 @@ class CalibrationReport:
     review_accounting: dict[str, Any] | None = None
     plan_agent: str | None = None
     plan_model: str | None = None
+    metric: dict[str, Any] | None = None
     # why: self-check inputs (counted non-metadata paths, ledger summary rows read) stay out of the serialised report.
     changed_paths: list[str] | None = None
     summary_records: list[dict[str, Any]] = dataclasses.field(default_factory=list)
@@ -76,9 +78,13 @@ class CalibrationReport:
     def to_dict(self) -> dict[str, Any]:
         data: dict[str, Any] = {}
         for field in dataclasses.fields(self):
-            if field.name not in _NOT_SERIALISED:
-                value = getattr(self, field.name)
-                data[field.name] = value.to_dict() if field.name in _MODEL_FIELDS else value
+            if field.name in _NOT_SERIALISED:
+                continue
+            # why: a report without a metric keeps the legacy serialised shape, so only a carried metric joins
+            if field.name == "metric" and self.metric is None:
+                continue
+            value = getattr(self, field.name)
+            data[field.name] = value.to_dict() if field.name in _MODEL_FIELDS else value
         return data
 
 
@@ -263,6 +269,13 @@ def self_explaining_count_lines(report_data: dict[str, Any]) -> list[str]:
     return [title, "", sentence, "", *bullets, ""]
 
 
+def _proportional_metric_lines(report_data: dict[str, Any]) -> list[str]:
+    metric = report_data.get("metric")
+    if not isinstance(metric, dict):
+        return []
+    return ["## Proportional EV Metric", "", *format_metric_section(metric)]
+
+
 def _optional_section(lines: list[str]) -> list[str]:
     return ["---", "", *lines] if lines else []
 
@@ -282,5 +295,6 @@ def format_markdown_report(report_data: dict[str, Any]) -> str:
         "",
         *review_churn_report_lines(report_data),
         *_optional_section(self_explaining_count_lines(report_data)),
+        *_optional_section(_proportional_metric_lines(report_data)),
     ]
     return "\n".join(lines)

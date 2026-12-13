@@ -30,7 +30,7 @@ def calibration_action_row(
         action = f"Calibration report generated for plan {plan_id}"
     else:
         action = f"Calibration failed for plan {plan_id}; nothing committed, row left uncommitted"
-    return {
+    row = {
         "action_id": generate_action_id("ACT-CAL"),
         "execution_id": build_calibration_id(plan_id, disambiguator_ref),
         "action": action,
@@ -55,3 +55,6 @@ def calibration_action_row(
         "plan_agent": data.get("plan_agent"),
         "plan_model": data.get("plan_model"),
     }
+    if data.get("metric") is not None:
+        row["metric"] = data["metric"]
+    return row

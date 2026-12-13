@@ -40,6 +40,7 @@ from sandbox_executor.plan_ev_sync import (
     snapshot_files,
     write_plan_ev,
 )
+from sandbox_executor.proportional_metric import proportional_plan_impact
 from sandbox_executor.redaction import redact_agent_secrets
 from sandbox_executor.turns import AuthoringOutcome, record_budget_failure, supervise_authoring_turn
 
@@ -144,11 +145,7 @@ def _write_prompt_and_intent_files(
 
 
 def run_authoring_stage(
-    ctx: PlanContext,
-    template: str,
-    intent_data: Mapping[str, object],
-    feedback: ReplanNotice,
-    hooks: PlannerHooks,
+    ctx: PlanContext, template: str, intent_data: Mapping[str, object], feedback: ReplanNotice, hooks: PlannerHooks
 ) -> tuple[AuthoringOutcome | None, str, StageTimer, str]:
     prompt_file, intent_file, full_prompt, context = _write_prompt_and_intent_files(
         ctx, template, intent_data, feedback, hooks
@@ -306,8 +303,8 @@ def commit_plan_and_ledger(
     intent_data: dict,
     hooks: PlannerHooks,
 ) -> None:
-    plan_entry, ev = build_plan_entry(ctx, runner_version, dict(report.metrics))
-    write_plan_ev(ctx.plan_md_path, ev)
+    plan_entry, ev = build_plan_entry(ctx, runner_version, dict(report.metrics), intent_data)
+    write_plan_ev(ctx.plan_md_path, ev, proportional_plan_impact(intent_data))
     plans_ledger_dir = os.path.join(ctx.repo_dir, "holon-knowledge/ledger")
     os.makedirs(plans_ledger_dir, exist_ok=True)
     plans_ledger_path = os.path.join(plans_ledger_dir, "plans.jsonl")

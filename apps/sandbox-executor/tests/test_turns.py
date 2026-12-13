@@ -14,16 +14,15 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from sandbox_executor import turns
+from sandbox_executor import turn_process_table, turn_streams, turn_supervision, turns
 from sandbox_executor.budgets import DEFAULT_TURN_SECONDS, BudgetBreach, StageTimer, TurnBudgets
 from sandbox_executor.cli import _run_docker, run_docker_container
 from sandbox_executor.flow import probe_ci_checks
+from sandbox_executor.turn_supervision import build_turn_env, silence_window
 from sandbox_executor.turns import (
     TurnConfig,
     TurnRequest,
-    build_turn_env,
     run_turn,
-    silence_window,
 )
 
 from tests import test_turn_supervisor
@@ -262,7 +261,7 @@ class TestUnlimitedAuthoringTurn:
 
 class TestBackgroundCommandOnThisHost:
     def test_backgrounded_sleep_is_named_after_the_runner_exits(self, caplog: pytest.LogCaptureFixture) -> None:
-        if turns.process_table() is None:
+        if turn_process_table.process_table() is None:
             pytest.skip("no /proc and no ps on this host")
         spawn = (
             "import subprocess\n"
@@ -296,7 +295,7 @@ class TestBackgroundCommandOnThisHost:
         )
 
     def test_backgrounded_sleep_completes_with_redirected_non_tty_output(self, tmp_path: Path) -> None:
-        if turns.process_table() is None:
+        if turn_process_table.process_table() is None:
             pytest.skip("no /proc and no ps on this host")
         stdout_path = tmp_path / "stdout.log"
         stderr_path = tmp_path / "stderr.log"
@@ -505,23 +504,23 @@ class TestDecomposedTurnHelpers:
             stage_timer=timer,
             watch_path="/tmp/fake",
         )
-        state = turns._init_supervision_state(cfg, start=0.0)
+        state = turn_supervision._init_supervision_state(cfg, start=0.0)
         state.streaming = True
 
-        assert turns._evaluate_breach(state, cfg, now=10.0) is None
+        assert turn_supervision._evaluate_breach(state, cfg, now=10.0) is None
 
         clock.now = 120.0
-        turn_first = turns._evaluate_breach(state, cfg, now=120.0)
+        turn_first = turn_supervision._evaluate_breach(state, cfg, now=120.0)
         assert turn_first is not None
         assert turn_first.budget_name == "turn"
 
         state.last_progress = 110.0
-        stall_second = turns._evaluate_breach(state, cfg, now=120.0)
+        stall_second = turn_supervision._evaluate_breach(state, cfg, now=120.0)
         assert stall_second is not None
         assert stall_second.budget_name == "stall"
 
         state.last_activity = 115.0
-        stage_third = turns._evaluate_breach(state, cfg, now=120.0)
+        stage_third = turn_supervision._evaluate_breach(state, cfg, now=120.0)
         assert stage_third is not None
         assert stage_third.budget_name == "stage"
 
@@ -539,24 +538,24 @@ class TestDecomposedTurnHelpers:
             tool_sampler=lambda _pid: samples.pop(0),
             child_lister=lambda _pid: {5001: "pytest"},
         )
-        state = turns._init_supervision_state(cfg, start=0.0)
+        state = turn_supervision._init_supervision_state(cfg, start=0.0)
         reader_out = SimpleNamespace(count=0)
         reader_err = SimpleNamespace(count=0)
 
         reader_out.count = 12
-        turns._poll_progress(state, cfg, [reader_out, reader_err], CHILD_PID, now=1.0)
+        turn_supervision._poll_progress(state, cfg, [reader_out, reader_err], CHILD_PID, now=1.0)
         assert state.streaming
         assert state.last_activity == 1.0
         assert state.last_progress == 0.0
         assert state.live_children == {5001: "pytest"}
 
         watch_path.write_text("content\n", encoding="utf-8")
-        turns._poll_progress(state, cfg, [reader_out, reader_err], CHILD_PID, now=5.0)
+        turn_supervision._poll_progress(state, cfg, [reader_out, reader_err], CHILD_PID, now=5.0)
         assert not state.streaming
         assert state.last_progress == 5.0
 
         reader_out.count = 24
-        turns._poll_progress(state, cfg, [reader_out, reader_err], CHILD_PID, now=11.0)
+        turn_supervision._poll_progress(state, cfg, [reader_out, reader_err], CHILD_PID, now=11.0)
         assert not state.streaming
         assert state.last_progress == 11.0
 
@@ -564,7 +563,7 @@ class TestDecomposedTurnHelpers:
         tree_file.write_text("x = 1\n", encoding="utf-8")
         newer_mtime_ns = max(state.seen_tree or 0, os.stat(tree_file).st_mtime_ns) + 1_000_000_000
         os.utime(tree_file, ns=(newer_mtime_ns, newer_mtime_ns))
-        turns._poll_progress(state, cfg, [reader_out, reader_err], CHILD_PID, now=20.0)
+        turn_supervision._poll_progress(state, cfg, [reader_out, reader_err], CHILD_PID, now=20.0)
         assert not state.streaming
         assert state.last_progress == 20.0
         assert state.seen_tree == newer_mtime_ns
@@ -586,7 +585,7 @@ class TestDecomposedTurnHelpers:
             cmd=["agent"],
             config=TurnConfig(stdin_file=str(stdin_path), cwd=str(tmp_path), popen_factory=fake_popen),
         )
-        turns._spawn_turn_process(with_stdin)
+        turn_supervision._spawn_turn_process(with_stdin)
         assert captured[-1]["stdin_bytes"] == b"hello stdin"
         assert captured[-1]["start_new_session"]
 
@@ -594,7 +593,7 @@ class TestDecomposedTurnHelpers:
             cmd=["agent"],
             config=TurnConfig(stdin_file=str(tmp_path / "missing.txt"), popen_factory=fake_popen),
         )
-        turns._spawn_turn_process(without_stdin)
+        turn_supervision._spawn_turn_process(without_stdin)
         assert "stdin" not in captured[-1]
         assert captured[-1]["start_new_session"]
 
@@ -625,7 +624,7 @@ class TestDrainReaders:
         readers = [_FakeDrainReader("out"), _FakeDrainReader("err")]
         cfg = TurnConfig(killpg=lambda pgid, sig: signals.append((pgid, sig)), getpgid=lambda _pid: 100)
 
-        out, err = turns._drain_readers(SimpleNamespace(pid=200), readers, cfg)
+        out, err = turn_streams._drain_readers(SimpleNamespace(pid=200), readers, cfg)
 
         assert (out, err) == ("out", "err")
         assert signals == []
@@ -641,7 +640,7 @@ class TestDrainReaders:
 
         cfg = TurnConfig(killpg=fake_killpg, getpgid=lambda _pid: 100)
 
-        out, err = turns._drain_readers(SimpleNamespace(pid=200), readers, cfg)
+        out, err = turn_streams._drain_readers(SimpleNamespace(pid=200), readers, cfg)
 
         assert (out, err) == ("out", "err")
         assert signals == [(200, signal.SIGTERM)]
@@ -652,7 +651,7 @@ class TestDrainReaders:
         cfg = TurnConfig(killpg=lambda pgid, sig: signals.append((pgid, sig)), getpgid=lambda _pid: 100)
 
         with caplog.at_level(logging.WARNING, logger="sandbox_executor.turns"):
-            out, err = turns._drain_readers(SimpleNamespace(pid=200), readers, cfg)
+            out, err = turn_streams._drain_readers(SimpleNamespace(pid=200), readers, cfg)
 
         assert (out, err) == ("partial-out", "partial-err")
         assert signals == [(200, signal.SIGTERM), (200, signal.SIGKILL)]
@@ -663,7 +662,7 @@ class TestDrainReaders:
         readers = [_FakeDrainReader("out", alive_until_signal=-1), _FakeDrainReader("err")]
         cfg = TurnConfig(killpg=lambda pgid, sig: signals.append((pgid, sig)), getpgid=lambda _pid: 200)
 
-        out, err = turns._drain_readers(SimpleNamespace(pid=200), readers, cfg)
+        out, err = turn_streams._drain_readers(SimpleNamespace(pid=200), readers, cfg)
 
         assert (out, err) == ("out", "err")
         assert signals == []
@@ -702,40 +701,40 @@ class TestStreamEventClassification:
         ],
     )
     def test_stream_line_kind_classifies_events(self, line: str, expected: str) -> None:
-        assert turns._stream_line_kind(line) == expected
+        assert turn_streams._stream_line_kind(line) == expected
 
     def test_poll_progress_updates_liveness_and_streaming_by_event_kind(self, tmp_path: Path) -> None:
         cfg = TurnConfig(watch_path=str(tmp_path / "plan.md"), tool_sampler=None, child_lister=None)
-        state = turns._init_supervision_state(cfg, start=0.0)
+        state = turn_supervision._init_supervision_state(cfg, start=0.0)
         reader_out, reader_err = _ChunkReader(), _ChunkReader()
 
         reader_out.push(b'{"event":"init"}\n')
-        turns._poll_progress(state, cfg, [reader_out, reader_err], CHILD_PID, now=10.0)
+        turn_supervision._poll_progress(state, cfg, [reader_out, reader_err], CHILD_PID, now=10.0)
         assert state.last_activity == 10.0
         assert state.last_progress == 0.0
         assert not state.streaming
 
         reader_out.push(b"plain text\n")
-        turns._poll_progress(state, cfg, [reader_out, reader_err], CHILD_PID, now=20.0)
+        turn_supervision._poll_progress(state, cfg, [reader_out, reader_err], CHILD_PID, now=20.0)
         assert state.last_activity == 20.0
         assert state.last_progress == 0.0
         assert state.streaming
 
         reader_out.push(b'{"event":"step_update","step_update":{"step_type":"thinking"}}\n')
-        turns._poll_progress(state, cfg, [reader_out, reader_err], CHILD_PID, now=30.0)
+        turn_supervision._poll_progress(state, cfg, [reader_out, reader_err], CHILD_PID, now=30.0)
         assert state.last_activity == 30.0
         assert state.last_progress == 0.0
         assert not state.streaming
 
         reader_out.push(b'{"event":"step_update","step_update":{"step_type":"tool_call"}}\n')
-        turns._poll_progress(state, cfg, [reader_out, reader_err], CHILD_PID, now=40.0)
+        turn_supervision._poll_progress(state, cfg, [reader_out, reader_err], CHILD_PID, now=40.0)
         assert state.last_activity == 40.0
         assert state.last_progress == 40.0
         assert not state.streaming
 
     def test_stream_reader_drain_new_chunks_returns_atomic_count_and_chunks(self) -> None:
         payload = b'{"event":"step_update","step_update":{"step_type":"thinking"}}\n'
-        reader = turns._StreamReader(io.BytesIO(payload))
+        reader = turn_streams._StreamReader(io.BytesIO(payload))
         reader.start()
         reader.join(timeout=2.0)
 
@@ -746,51 +745,51 @@ class TestStreamEventClassification:
 
     def test_empty_chunks_with_changed_count_does_not_flip_streaming(self, tmp_path: Path) -> None:
         cfg = TurnConfig(watch_path=str(tmp_path / "plan.md"), tool_sampler=None, child_lister=None)
-        state = turns._init_supervision_state(cfg, start=0.0)
+        state = turn_supervision._init_supervision_state(cfg, start=0.0)
         reader_out, reader_err = _ChunkReader(), _ChunkReader()
 
         reader_out.count = 42
-        turns._poll_progress(state, cfg, [reader_out, reader_err], CHILD_PID, now=15.0)
+        turn_supervision._poll_progress(state, cfg, [reader_out, reader_err], CHILD_PID, now=15.0)
         assert state.last_activity == 15.0
         assert not state.streaming
 
     def test_split_json_thinking_and_tool_call_events_buffered_per_reader(self, tmp_path: Path) -> None:
         cfg = TurnConfig(watch_path=str(tmp_path / "plan.md"), tool_sampler=None, child_lister=None)
-        state = turns._init_supervision_state(cfg, start=0.0)
+        state = turn_supervision._init_supervision_state(cfg, start=0.0)
         reader_out, reader_err = _ChunkReader(), _ChunkReader()
 
         reader_out.push(b'{"event":"step_update",')
-        turns._poll_progress(state, cfg, [reader_out, reader_err], CHILD_PID, now=10.0)
+        turn_supervision._poll_progress(state, cfg, [reader_out, reader_err], CHILD_PID, now=10.0)
         assert state.last_activity == 10.0
         assert not state.streaming
 
         reader_out.push(b'"step_update":{"step_type":"thinking"}}\n')
-        turns._poll_progress(state, cfg, [reader_out, reader_err], CHILD_PID, now=20.0)
+        turn_supervision._poll_progress(state, cfg, [reader_out, reader_err], CHILD_PID, now=20.0)
         assert state.last_activity == 20.0
         assert not state.streaming
 
         reader_out.push(b'{"event":"step_update","step_update":')
         reader_err.push(b'{"type":"ping"}\n')
-        turns._poll_progress(state, cfg, [reader_out, reader_err], CHILD_PID, now=30.0)
+        turn_supervision._poll_progress(state, cfg, [reader_out, reader_err], CHILD_PID, now=30.0)
         assert state.last_activity == 30.0
         assert state.last_progress == 0.0
         assert not state.streaming
 
         reader_out.push(b'{"step_type":"tool_call"}}\n')
-        turns._poll_progress(state, cfg, [reader_out, reader_err], CHILD_PID, now=40.0)
+        turn_supervision._poll_progress(state, cfg, [reader_out, reader_err], CHILD_PID, now=40.0)
         assert state.last_activity == 40.0
         assert state.last_progress == 40.0
         assert not state.streaming
 
     def test_poll_batch_processes_stream_kinds_in_arrival_order(self, tmp_path: Path) -> None:
         cfg = TurnConfig(watch_path=str(tmp_path / "plan.md"), tool_sampler=None, child_lister=None)
-        state = turns._init_supervision_state(cfg, start=0.0)
+        state = turn_supervision._init_supervision_state(cfg, start=0.0)
         reader_out, reader_err = _ChunkReader(), _ChunkReader()
 
         reader_out.push(b'plain text\n{"event":"step_update","step_update":{"step_type":"thinking"}}\n')
-        turns._poll_progress(state, cfg, [reader_out, reader_err], CHILD_PID, now=10.0)
+        turn_supervision._poll_progress(state, cfg, [reader_out, reader_err], CHILD_PID, now=10.0)
         assert not state.streaming
 
         reader_out.push(b'{"event":"step_update","step_update":{"step_type":"thinking"}}\nmore text\n')
-        turns._poll_progress(state, cfg, [reader_out, reader_err], CHILD_PID, now=20.0)
+        turn_supervision._poll_progress(state, cfg, [reader_out, reader_err], CHILD_PID, now=20.0)
         assert state.streaming

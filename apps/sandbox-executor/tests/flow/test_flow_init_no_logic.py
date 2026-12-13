@@ -27,9 +27,7 @@ def is_allowed_init_statement(node: ast.stmt) -> bool:
 
 def forbidden_init_statements(source: str) -> list[str]:
     tree = ast.parse(source)
-    return [
-        f"line {node.lineno}: {type(node).__name__}" for node in tree.body if not is_allowed_init_statement(node)
-    ]
+    return [f"line {node.lineno}: {type(node).__name__}" for node in tree.body if not is_allowed_init_statement(node)]
 
 
 def test_every_flow_init_module_contains_only_imports_and_all() -> None:
@@ -74,9 +72,13 @@ def test_dir_of_the_package_lists_eager_and_lazy_names() -> None:
     assert LAZY_NAME in listing
 
 
+def lookup_missing_export() -> object:
+    return flow.no_such_flow_export
+
+
 def test_missing_name_raises_attribute_error_naming_the_package() -> None:
     with pytest.raises(AttributeError) as raised:
-        getattr(flow, "no_such_flow_export")
+        lookup_missing_export()
     assert str(raised.value) == "module 'sandbox_executor.flow' has no attribute 'no_such_flow_export'"
 
 

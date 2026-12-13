@@ -1,6 +1,7 @@
 import json
 import os
 import subprocess
+import sys
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -609,3 +610,9 @@ def seed_base_files(host: Path, paths: list[str]) -> None:
     _git(host, "add", "-A")
     _git(host, "commit", "-qm", f"seed {len(paths)} base file(s)")
     _git(host, "push", "-q", "origin", "main")
+
+
+def _dead_pid() -> int:
+    proc = subprocess.Popen([sys.executable, "-c", "pass"])
+    proc.wait()
+    return proc.pid

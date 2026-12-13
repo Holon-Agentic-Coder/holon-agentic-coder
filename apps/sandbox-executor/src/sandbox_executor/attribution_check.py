@@ -1,20 +1,23 @@
-import re
 import subprocess
 import sys
 from collections.abc import Callable
 from dataclasses import dataclass
-from functools import partial
 
-from sandbox_executor.env_resolve import env_flag
+from sandbox_executor.env_resolve import env_value
 
 STRICT_ENV = "HOLON_ATTRIBUTION_STRICT"
 _RECORD_SEP = "\x1e"
 _FIELD_SEP = "\x1f"
-ATTRIBUTION_PATTERN = re.compile(
-    r"^\s*(?:co-authored-by:.*noreply@anthropic\.com|.*generated with \[claude code\]).*$",
-    re.IGNORECASE | re.MULTILINE,
+OPT_OUT_VALUES = frozenset({"0", "false", "no", "off"})
+ATTRIBUTION_PREFIXES = (
+    "co-authored-by",
+    "co-developed-by",
+    "generated-by",
+    "assisted-by",
+    "generated with [claude code",
 )
-
+# why: Claude Code writes its footer as "🤖 Generated with [Claude Code](...)", so the emoji must not hide the prefix.
+ROBOT_EMOJI = "\N{ROBOT FACE}"
 
 _GIT_RUNNER_ERRORS = (subprocess.SubprocessError, OSError, RuntimeError)
 
@@ -23,6 +26,13 @@ _GIT_RUNNER_ERRORS = (subprocess.SubprocessError, OSError, RuntimeError)
 class AttributionFinding:
     sha: str
     trailer: str
+
+
+def is_attribution_line(line: str) -> bool:
+    text = line.lstrip()
+    if text.startswith(ROBOT_EMOJI):
+        text = text.removeprefix(ROBOT_EMOJI).lstrip()
+    return text.lower().startswith(ATTRIBUTION_PREFIXES)
 
 
 def find_attribution_trailers(base_ref: str, git_runner: Callable[[list[str]], str]) -> list[AttributionFinding]:
@@ -34,7 +44,11 @@ def find_attribution_trailers(base_ref: str, git_runner: Callable[[list[str]], s
     findings: list[AttributionFinding] = []
     for record in out.split(_RECORD_SEP):
         sha, _, body = record.partition(_FIELD_SEP)
-        findings.extend(AttributionFinding(sha.strip(), m.group(0).strip()) for m in ATTRIBUTION_PATTERN.finditer(body))
+        findings.extend(
+            AttributionFinding(sha.strip(), line.strip())
+            for line in body.splitlines()
+            if not line.startswith("#") and is_attribution_line(line)
+        )
     return findings
 
 
@@ -47,14 +61,18 @@ def format_attribution_report(findings: list[AttributionFinding]) -> str:
     return "\n".join(lines)
 
 
-attribution_is_strict = partial(env_flag, STRICT_ENV)
+def attribution_is_strict() -> bool:
+    value = env_value(STRICT_ENV)
+    return not (value is not None and value.strip().lower() in OPT_OUT_VALUES)
 
 
 def check_attribution(base_ref: str | None, git_runner: Callable[[list[str]], str]) -> tuple[bool, str]:
     if not base_ref:
         return True, ""
     report = format_attribution_report(find_attribution_trailers(base_ref, git_runner))
-    return not (report and attribution_is_strict()), report
+    if not report:
+        return True, ""
+    return not attribution_is_strict(), report
 
 
 def attribution_allows_publish(base_ref: str | None, git_runner: Callable[[list[str]], str]) -> bool:

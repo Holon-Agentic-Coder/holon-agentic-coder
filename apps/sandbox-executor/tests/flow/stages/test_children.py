@@ -258,7 +258,7 @@ def test_children_nest_under_the_plan_branch_in_order_and_a_resume_after_a_crash
 
     with decomposed_flow(origin, tmp_path) as reviews:
         with pytest.MonkeyPatch.context() as mp:
-            mp.setattr("sandbox_executor.flow.stages.execute._run_decomposed_plan", spy)
+            mp.setattr("sandbox_executor.flow.stages.execute_outcome._run_decomposed_plan", spy)
             results = PipelineEngine(ctx).run()
         finished = results["execute"]
         assert finished.status == StageStatus.SUCCESS, finished.error

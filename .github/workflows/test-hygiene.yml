@@ -79,10 +79,6 @@ jobs:
         if: steps.bookkeeping.outputs.skip != 'true'
         run: uv sync --locked
 
-      - name: Type check with mypy
-        if: steps.bookkeeping.outputs.skip != 'true'
-        run: uv run mypy
-
       - name: Type check with ty
         if: steps.bookkeeping.outputs.skip != 'true'
         run: uv run ty check

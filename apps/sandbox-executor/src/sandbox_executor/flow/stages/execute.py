@@ -24,38 +24,28 @@ from sandbox_executor.flow.execution_recovery import (
     rejected_push_failure,
     rejected_push_recovery,
 )
-from sandbox_executor.flow.git_refs import (
-    _discover_child_branch,
-    _fetch_branch_prefix_error,
-    _latest_execution_summary,
-    _read_ledger_rows,
-    _resolve_branch_ref,
-    _snapshot_child_branches,
-    _track_local_branch,
-)
+from sandbox_executor.flow.git_refs import _snapshot_child_branches
 from sandbox_executor.flow.host_remote import fetch_base, publish_new_child_branches, remote_error
 from sandbox_executor.flow.partial_head import _newest_partial_head
 from sandbox_executor.flow.partial_salvage import salvage_for_resume
-from sandbox_executor.flow.plan_refresh import plan_refresh_stage_failure, refresh_payload
-from sandbox_executor.flow.stages.decomposition import _run_decomposed_plan, _sub_intent_depth_error
-from sandbox_executor.flow.stages.empty_diff_outcome import empty_diff_failure
-from sandbox_executor.flow.stages.execute_resume_id import _local_executions_before_dispatch, _log_adopted_execution
+from sandbox_executor.flow.plan_refresh import plan_refresh_stage_failure
+from sandbox_executor.flow.stages.decomposition import _sub_intent_depth_error
+from sandbox_executor.flow.stages.execute_outcome import _ExecuteOutcomeMixin
+from sandbox_executor.flow.stages.execute_resume_id import _local_executions_before_dispatch
 from sandbox_executor.flow.stages.execute_veto import execution_veto_error
 from sandbox_executor.flow.stages.plan_decision import _over_budget_failure, _plan_budget_decision
 from sandbox_executor.flow.stages.plan_support import replan_feedback_env
-from sandbox_executor.flow.stages.sync_conflict import sync_conflict_result
 from sandbox_executor.flow.stages.token_scope_guard import token_scope_failure
 from sandbox_executor.flow.stages.touch_set_guard import touch_set_violation_result
 from sandbox_executor.flow.target_sync_hooks import at_stage_boundary, consume_target_merge_notice
 from sandbox_executor.flow.target_sync_result import SyncBoundary
 from sandbox_executor.flow_guard import SKIP_PUSH_DISPATCH_ERROR
-from sandbox_executor.git import changed_paths, run_git
+from sandbox_executor.git import run_git
 from sandbox_executor.ledger import build_execution_id
 from sandbox_executor.naming import MissingTickerError, model_code, ticker_for
 from sandbox_executor.quota_park import ExhaustedRunner, park_execution
 from sandbox_executor.quota_step_down import PAYLOAD_KEY as STEP_DOWNS_KEY
 from sandbox_executor.quota_step_down import execution_step_down
-from sandbox_executor.redaction import redact_agent_secrets
 
 
 def _resumable_partial_branch(repo_dir: str, branches: set[str]) -> str | None:
@@ -87,7 +77,7 @@ class ExecuteState:
     tested_head: str = ""
 
 
-class ExecuteStage:
+class ExecuteStage(_ExecuteOutcomeMixin):
     def __init__(self, context: FlowContext, resume_partial: bool = False) -> None:
         self.context = context
         self.resume_partial = resume_partial
@@ -275,107 +265,6 @@ class ExecuteStage:
                 f"Execute stage failed: executor agent exited with code {exit_code}.", exit_code=exit_code
             )
         return rejected_push_failure(context, state.start_time, recovery, exit_code, recorded)
-
-    def adopt_execution_branch(self) -> StageResult | None:
-        context, state = self.context, self.state
-        fetch_error = _fetch_branch_prefix_error(state.repo_dir, state.plan_prefix)
-        if fetch_error is not None:
-            return self._fail(
-                f"Execute stage failed: the executor agent exited {state.exit_code} but origin branches under "
-                f"{state.plan_prefix} could not be fetched to adopt its execution branch: {fetch_error}",
-                exit_code=state.exit_code,
-            )
-        exec_branch: str | None
-        if state.republished and state.exec_branch:
-            exec_branch, ambiguity = state.exec_branch, None
-        else:
-            exec_branch, ambiguity = _discover_child_branch(
-                state.repo_dir,
-                state.plan_prefix,
-                "E",
-                before=state.existing_executions,
-                preferred_suffix=state.preferred_suffix,
-            )
-        if ambiguity:
-            return self._fail(f"Execute stage failed: {ambiguity}.")
-        if not exec_branch:
-            return self._fail(
-                f"Execute stage failed: no execution branch under {context.plan_branch} was found on origin "
-                "after the executor agent exited.",
-                exit_code=state.exit_code,
-            )
-        state.exec_branch = exec_branch
-        state.exec_id = exec_id = exec_branch.removesuffix("/_").rsplit("/", 1)[-1]
-        _log_adopted_execution(context, exec_id)
-        context.execution_branch = exec_branch
-        _track_local_branch(context, exec_branch)
-        state.exec_ref = exec_ref = f"refs/remotes/origin/{exec_branch}"
-        tip = run_git(["rev-parse", "--verify", f"{exec_ref}^{{commit}}"], cwd=state.repo_dir, check=False)
-        state.tested_head = tip.stdout.strip() if tip.returncode == 0 else ""
-        rows = _read_ledger_rows(state.repo_dir, exec_ref, "executions.jsonl")
-        state.summary_row = summary_row = _latest_execution_summary(rows, exec_id, exec_ref)
-        state.container_status = str(summary_row.get("status")) if summary_row else None
-        state.base_payload = {
-            "execution_id": exec_id,
-            "execution_branch": exec_branch,
-            "status": state.container_status,
-            "exit_code": state.exit_code,
-            "token_reduce": context.token_reduce,
-            **refresh_payload(context),
-        }
-        return None
-
-    def check_container_outcome(self) -> StageResult | None:
-        state = self.state
-        summary_row, container_status = state.summary_row, state.container_status
-        if summary_row is not None and container_status == DECISION_OVER_BUDGET:
-            # why: defence in depth; the pre-dispatch check normally catches this before the container starts.
-            return _over_budget_failure(
-                self.context,
-                state.start_time,
-                summary_row.get("entropy"),
-                summary_row.get("entropy_budget"),
-                dispatched=True,
-                **state.base_payload,
-            )
-        if state.exit_code != 0:
-            return self._fail(
-                f"Execute stage failed: executor agent exited with code {state.exit_code}.", **state.base_payload
-            )
-        if summary_row is not None and container_status == DECISION_DECOMPOSED:
-            return self._decomposed_outcome()
-        conflict_outcome = sync_conflict_result(self.context, state.start_time, summary_row, state.base_payload)
-        state.container_status = str(summary_row.get("status")) if summary_row else None
-        return conflict_outcome
-
-    def _decomposed_outcome(self) -> StageResult:
-        context, state = self.context, self.state
-        precheck = state.precheck
-        if precheck is None or precheck.decision != DECISION_DECOMPOSED:
-            recorded = precheck.decision if precheck is not None else "no readable decision"
-            msg = f"Execute stage failed: the executor reported 'decomposed' but the plan row records '{recorded}'."
-            return self._fail(msg, **state.base_payload)
-        record = {**precheck.to_plan_fields(), "plan_branch": context.plan_branch}
-        return _run_decomposed_plan(context, state.start_time, record, state.base_payload)
-
-    def guard_empty_diff(self) -> StageResult | None:
-        context, state = self.context, self.state
-        plan_ref = _resolve_branch_ref(state.repo_dir, str(context.plan_branch))
-        try:
-            if not plan_ref:
-                raise RuntimeError(f"plan branch '{context.plan_branch}' is not available locally or on origin")
-            state.changed = changed_paths(state.repo_dir, plan_ref, state.exec_ref)
-        except (RuntimeError, TimeoutError) as exc:
-            return self._fail(
-                f"Execute stage failed: could not verify the execution diff, so it is treated as a failure: "
-                f"{redact_agent_secrets(str(exc))}",
-                **state.base_payload,
-            )
-        if not state.changed:
-            return empty_diff_failure(
-                context, state.start_time, state.exec_branch, state.summary_row, state.base_payload
-            )
-        return None
 
     def record_execution(self) -> StageResult:
         context, state = self.context, self.state

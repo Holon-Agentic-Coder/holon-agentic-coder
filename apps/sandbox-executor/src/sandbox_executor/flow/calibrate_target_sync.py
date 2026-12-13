@@ -108,7 +108,9 @@ def _run_calibrate_sync(context: FlowContext) -> tuple[SyncResult, str]:
         return SyncResult("blocked", "", "", "", error=checkout_err), target_branch
     try:
         last_probe = getattr(context, _hooks._PROBE_ATTR, None)
-        if _commit_pending_ledger_rows(context, context.review_iterations_done, "before calibration target sync"):
+        if _commit_pending_ledger_rows(
+            context, context.review_iterations_done, "before calibration target sync", push=False
+        ):
             last_probe = None
         request = SyncRequest(
             worktree=worktree,

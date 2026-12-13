@@ -14,12 +14,21 @@ from sandbox_executor.flow import (
     review_restart,
 )
 from sandbox_executor.flow.calibrate_sync import restore_starting_branch
+from sandbox_executor.flow.calibrate_target_sync import sync_before_calibration
 from sandbox_executor.flow.review_restart import calibrate_with_review_restart
 from sandbox_executor.flow.target_sync_result import SyncBoundary
 from sandbox_executor.ledger.fragments import is_ledger_commit_path
 
 from tests.flow.helpers import _git
-from tests.flow.sync_boundary_repos import APP, BASE, CLEAN_TARGET_MOVE, LEDGER, sync_work
+from tests.flow.sync_boundary_repos import (
+    APP,
+    BASE,
+    CLEAN_TARGET_MOVE,
+    FLOW_CODE,
+    LEDGER,
+    TARGET_CODE,
+    sync_work,
+)
 from tests.ledger_conflict_repos import FLOW_BRANCH
 
 OTHER = "src/other.py"
@@ -28,11 +37,14 @@ FRAGMENT_BASE_ROW = json.dumps({"execution_id": "E-3-z", "action": "execution"})
 ROUTING_ROW = json.dumps({"execution_id": "E-3-z", "action": "ACT-CIROUTE", "classification": "ci_defect"}) + "\n"
 ENGINE_BASE = {**BASE, OTHER: "z = 0\n", FRAGMENT: FRAGMENT_BASE_ROW}
 LEDGER_COMMIT_SUBJECT = "chore(review): record review ledger rows (before target sync)"
+CALIBRATE_LEDGER_SUBJECT = "chore(review): record review ledger rows (before calibration target sync)"
 RUN_EXIT_SUBJECT = "chore(review): record review ledger rows (run exit)"
 DIRTY_TREE_REFUSAL = "the worktree has uncommitted tracked changes; commit them before the target sync"
 CARRIED_OVER = "they are carried over"
 MERGED_RED = "b" * 40
 APPROVED = "a" * 40
+START = "2026-12-13T00:00:00Z"
+DEFERRED_TO_MERGE_QUEUE = "the move is left to the merge queue"
 
 
 def _engine_work(tmp_path_factory: pytest.TempPathFactory, tmp_path: Path) -> Path:
@@ -225,6 +237,82 @@ def test_run_exit_warning_names_only_non_engine_paths(tmp_path_factory: pytest.T
 
     assert _status(work) == [f" M {OTHER}"]
     assert _logged(context, f"after Stage 5 ({OTHER}); {CARRIED_OVER}")
+
+
+def test_calibrate_boundary_sync_commits_pending_engine_rows_before_merging(
+    tmp_path_factory: pytest.TempPathFactory, tmp_path: Path
+) -> None:
+    work = _engine_work(tmp_path_factory, tmp_path)
+    context = _context(work)
+    head_before = _head(work)
+    _record_routing_row(work)
+
+    failure = at_stage_boundary(context, FlowStage.CALIBRATE, SyncBoundary.CALIBRATE)
+
+    assert failure is None
+    (ledger_sha,) = _commits_with_subject(work, head_before, LEDGER_COMMIT_SUBJECT)
+    assert _head(work, f"{ledger_sha}^") == head_before
+    assert _commit_paths(work, ledger_sha) == [FRAGMENT]
+    _git(work, "merge-base", "--is-ancestor", ledger_sha, "HEAD")
+    _git(work, "merge-base", "--is-ancestor", "origin/main", "HEAD")
+    assert _git(work, "show", f"HEAD:{next(iter(CLEAN_TARGET_MOVE.files))}") == "clean"
+    assert _status(work) == []
+    assert _origin_flow_head(tmp_path) == _head(work)
+
+
+def test_calibrate_boundary_sync_still_blocks_on_non_engine_edits(
+    tmp_path_factory: pytest.TempPathFactory, tmp_path: Path
+) -> None:
+    work = _engine_work(tmp_path_factory, tmp_path)
+    context = _context(work)
+    head_before, origin_before = _head(work), _origin_refs(tmp_path)
+    _edit_other(work)
+    _record_routing_row(work)
+
+    failure = at_stage_boundary(context, FlowStage.CALIBRATE, SyncBoundary.CALIBRATE)
+
+    assert failure is not None
+    assert DIRTY_TREE_REFUSAL in (failure.error or "")
+    (ledger_sha,) = _commits_with_subject(work, head_before, LEDGER_COMMIT_SUBJECT)
+    assert _commit_paths(work, ledger_sha) == [FRAGMENT]
+    assert _status(work) == [f" M {OTHER}"]
+    assert _origin_refs(tmp_path) == origin_before
+
+
+def test_sync_before_calibration_commits_pending_rows_unpushed_when_target_is_deferred(
+    tmp_path_factory: pytest.TempPathFactory, tmp_path: Path
+) -> None:
+    work = _engine_work(tmp_path_factory, tmp_path)
+    context = _context(work)
+    head_before, origin_before = _head(work), _origin_refs(tmp_path)
+    _record_routing_row(work)
+
+    assert sync_before_calibration(context, START) is None
+
+    (ledger_sha,) = _commits_with_subject(work, head_before, CALIBRATE_LEDGER_SUBJECT)
+    assert _commit_paths(work, ledger_sha) == [FRAGMENT]
+    assert _head(work) == ledger_sha
+    assert _origin_refs(tmp_path) == origin_before
+    assert _logged(context, DEFERRED_TO_MERGE_QUEUE)
+
+
+def test_sync_before_calibration_commits_pending_rows_without_pushing_when_non_engine_edit_blocks(
+    tmp_path_factory: pytest.TempPathFactory, tmp_path: Path
+) -> None:
+    work = sync_work(tmp_path_factory, tmp_path, (TARGET_CODE, FLOW_CODE), ENGINE_BASE)
+    context = _context(work)
+    head_before, origin_before = _head(work), _origin_refs(tmp_path)
+    _edit_other(work)
+    _record_routing_row(work)
+
+    failure = sync_before_calibration(context, START)
+
+    assert failure is not None
+    assert DIRTY_TREE_REFUSAL in (failure.error or "")
+    (ledger_sha,) = _commits_with_subject(work, head_before, CALIBRATE_LEDGER_SUBJECT)
+    assert _commit_paths(work, ledger_sha) == [FRAGMENT]
+    assert _status(work) == [f" M {OTHER}"]
+    assert _origin_refs(tmp_path) == origin_before
 
 
 def test_a_restarted_stage4_that_failed_at_its_stage_start_sync_is_reported_without_withdrawing(

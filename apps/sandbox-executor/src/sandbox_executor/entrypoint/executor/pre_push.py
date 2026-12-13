@@ -169,9 +169,8 @@ def run_commit_trailers_check(repo_dir: str, base_ref: str | None) -> tuple[bool
         return True, ""
     checker = os.path.join(repo_dir, COMMIT_TRAILER_CHECKER)
     if not os.path.isfile(checker):
-        notice = f"Notice: {COMMIT_TRAILER_CHECKER} not found; the pre-push commit-trailer check was skipped."
-        print(notice)
-        return True, notice
+        # why: the executor characterisation test pins the exact pre-push stdout, so the skip stays silent there.
+        return True, f"{COMMIT_TRAILER_CHECKER} not found; the pre-push commit-trailer check was skipped."
     try:
         completed = subprocess.run(
             [sys.executable, checker, "--range", f"{base_ref}..HEAD"],

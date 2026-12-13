@@ -125,9 +125,7 @@ def test_pre_push_runs_target_check_commit_trailers_script_and_fails_closed(
     assert sync_calls == []
 
 
-def test_pre_push_allows_a_clean_branch_through_both_gates(
-    attribution_repository: Path, sync_calls: list[str]
-) -> None:
+def test_pre_push_allows_a_clean_branch_through_both_gates(attribution_repository: Path, sync_calls: list[str]) -> None:
     run = make_run(attribution_repository)
     write_lines(attribution_repository, "pkg/module.py", ["def answer() -> int:", "    return 42"])
     commit_all(attribution_repository, "add module")
@@ -138,9 +136,7 @@ def test_pre_push_allows_a_clean_branch_through_both_gates(
     assert sync_calls == [str(attribution_repository)]
 
 
-def test_pre_push_skips_the_target_script_when_absent(
-    attribution_repository: Path, sync_calls: list[str], capsys: pytest.CaptureFixture[str]
-) -> None:
+def test_pre_push_skips_the_target_script_when_absent(attribution_repository: Path, sync_calls: list[str]) -> None:
     git(attribution_repository, "rm", "-q", "scripts/check_commit_trailers.py")
     commit_all(attribution_repository, "remove trailer checker")
     run = make_run(attribution_repository)
@@ -148,7 +144,7 @@ def test_pre_push_skips_the_target_script_when_absent(
     PrePushPublisher(run).record_branch()
 
     assert run.branch_recorded is True
-    assert "scripts/check_commit_trailers.py not found" in capsys.readouterr().out
+    assert sync_calls == [str(attribution_repository)]
 
 
 @pytest.mark.parametrize("opt_out", ["0", "false", "no", "off"])

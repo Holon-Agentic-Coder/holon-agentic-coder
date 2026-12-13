@@ -88,12 +88,8 @@ REFERENCE_FORMS = [
     ("import preflight\n\nVALUE = preflight.build_probe_docker_cmd\n", 3),
     ("import preflight\n\nVALUE = setattr(preflight, 'build_probe_docker_cmd', None)\n", 3),
     ("import preflight\n\nVALUE = getattr(preflight, 'build_probe_docker_cmd')\n", 3),
-    (
-        "from unittest import mock\nimport preflight\n\n"
-        "VALUE = mock.patch.object(preflight, 'build_probe_docker_cmd')\n",
-        4,
-    ),
-    ("from unittest import mock\n\nVALUE = mock.patch('preflight.build_probe_docker_cmd')\n", 3),
+    ("import preflight\n\nVALUE = mock.patch.object(preflight, 'build_probe_docker_cmd')\n", 3),
+    ("VALUE = mock.patch('preflight.build_probe_docker_cmd')\n", 1),
     ("def test_probe(monkeypatch):\n    monkeypatch.setattr('preflight.build_probe_docker_cmd', None)\n", 2),
 ]
 

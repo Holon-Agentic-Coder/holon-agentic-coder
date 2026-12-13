@@ -43,7 +43,7 @@ def _bound_name(node: ast.stmt) -> list[str]:
 
 
 def _defined_names(module: ast.Module | None) -> set[str]:
-    return {name for node in module.body if module for name in _bound_name(node)}
+    return {name for node in (module.body if module else ()) for name in _bound_name(node)}
 
 
 def moved_names(patched: PatchedFile) -> set[str]:

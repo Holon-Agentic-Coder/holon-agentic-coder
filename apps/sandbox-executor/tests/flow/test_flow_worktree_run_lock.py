@@ -5,6 +5,7 @@ import json
 import logging
 import os
 import signal
+import socket
 import subprocess
 import sys
 from pathlib import Path
@@ -12,7 +13,8 @@ from pathlib import Path
 import pytest
 from sandbox_executor.cli import main as cli_main
 from sandbox_executor.flow import FlowContext, get_default_checkpoint_path, save_checkpoint
-from sandbox_executor.flow.run_lock import acquire_flow_run_lock, run_lock_path
+from sandbox_executor.flow.run_lock import RUN_LOCK_PREFIX, acquire_flow_run_lock, run_lock_path
+from sandbox_executor.flow.run_lock_record import RunLockHolder
 
 from tests.flow.conftest import child_python_env, wait_for_line
 from tests.flow.helpers import _git
@@ -88,6 +90,17 @@ def _repository_state(setup: dict[str, Path]) -> dict[str, object]:
 
 def _lock_record(setup: dict[str, Path], slug: str) -> dict[str, object]:
     return json.loads(Path(str(run_lock_path(str(setup["host"]), slug))).read_text(encoding="utf-8"))
+
+
+def _dead_pid() -> int:
+    proc = subprocess.Popen([sys.executable, "-c", "pass"])
+    proc.wait()
+    return proc.pid
+
+
+def _remaining_lock_files(setup: dict[str, Path]) -> list[str]:
+    common_dir = os.path.dirname(str(run_lock_path(str(setup["host"]), "probe")))
+    return sorted(path.name for path in Path(common_dir).glob(f"{RUN_LOCK_PREFIX}*.lock"))
 
 
 def _assert_refused(
@@ -198,3 +211,48 @@ def test_every_exit_releases_the_lock_for_the_next_run(flow_setup, mode, halt, c
         held = acquire_flow_run_lock(str(flow_setup["host"]), "alpha", "next")
     assert held is not None and held.stale is None
     assert "Taking over" not in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("mode", "halt", "codes"),
+    [
+        ("ok", None, {0}),
+        ("fail", None, {1}),
+        ("block", signal.SIGINT, {-signal.SIGINT, 130}),
+        ("block", signal.SIGTERM, {143}),
+    ],
+    ids=["normal", "stage-failure", "sigint", "sigterm"],
+)
+def test_finished_stage_failed_and_signal_halted_runs_leave_no_lock_file_behind(
+    flow_setup, mode, halt, codes
+) -> None:
+    child = subprocess.Popen(
+        [sys.executable, "-c", _FLOW_CHILD_WITH_STUBBED_PIPELINE, mode, *_argv(flow_setup, "alpha")],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        text=True,
+        env=child_python_env(),
+    )
+    try:
+        if halt is not None:
+            assert wait_for_line(child, timeout=30) == "ready"
+            child.send_signal(halt)
+        assert child.wait(timeout=30) in codes
+    finally:
+        if child.poll() is None:
+            child.kill()
+        child.wait(timeout=10)
+
+    assert _remaining_lock_files(flow_setup) == []
+
+
+def test_a_run_sweeps_a_dead_holders_lock_file_of_another_slug(flow_setup, monkeypatch: pytest.MonkeyPatch) -> None:
+    beta_path = str(run_lock_path(str(flow_setup["host"]), "beta"))
+    stale = RunLockHolder(_dead_pid(), socket.gethostname(), "2026-01-01T00:00:00+00:00", "beta", "/gone", "oldrun")
+    Path(beta_path).write_text(stale.to_json(), encoding="utf-8")
+
+    code, calls = _run_flow_in_process(monkeypatch, _argv(flow_setup, "alpha"))
+
+    assert code == 0
+    assert len(calls) == 1
+    assert not Path(beta_path).exists()

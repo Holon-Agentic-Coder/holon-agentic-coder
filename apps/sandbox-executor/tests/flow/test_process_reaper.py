@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import contextlib
+import fcntl
 import json
 import os
 import select
 import signal
+import socket
 import subprocess
 import sys
 import time
@@ -13,6 +15,8 @@ from pathlib import Path
 import pytest
 from sandbox_executor.flow import process_reaper, run_lock
 from sandbox_executor.flow.process_reaper import ReapSeams
+from sandbox_executor.flow.run_lock import FlowRunLockHeld
+from sandbox_executor.flow.run_lock_record import RunLockHolder
 from sandbox_executor.launcher import run_tracking
 
 from tests.flow.conftest import child_python_env, wait_for_line
@@ -194,9 +198,60 @@ def test_a_halted_run_leaves_no_child_and_stops_its_container(
         assert f"stop --time 10 {name}" in log
         assert f"ps -aq --filter label=holon.flow.run={pids['run_id']}" in log
         assert "rm -f c0ffee" in log
-        assert Path(str(run_lock.run_lock_path(str(repo), "alpha"))).read_text(encoding="utf-8") == ""
+        assert not Path(str(run_lock.run_lock_path(str(repo), "alpha"))).exists()
     finally:
         _force_kill_pids(child_pids)
+
+
+def _dead_pid() -> int:
+    proc = subprocess.Popen([sys.executable, "-c", "pass"])
+    proc.wait()
+    return proc.pid
+
+
+def test_the_next_hold_of_a_sigkilled_holders_slug_proceeds_and_sweeps_its_lock_file(
+    repo, fake_docker_logging_argv, lock_holder
+) -> None:
+    holder = lock_holder(repo, "alpha")
+    holder.kill()
+    holder.wait(timeout=10)
+
+    assert run_lock.hold_flow_run_lock(str(repo), "alpha") is True
+
+    path = str(run_lock.run_lock_path(str(repo), "alpha"))
+    assert json.loads(Path(path).read_text(encoding="utf-8"))["pid"] == os.getpid()
+
+
+def test_a_sweep_keeps_an_inherited_flock_and_removes_the_dead_record_once_the_child_exits(repo) -> None:
+    path = str(run_lock.run_lock_path(str(repo), "alpha"))
+    dead = RunLockHolder(_dead_pid(), socket.gethostname(), "2026-01-01T00:00:00+00:00", "alpha", "/gone", "deadrun")
+    Path(path).write_text(dead.to_json(), encoding="utf-8")
+    descriptor = os.open(path, os.O_RDWR)
+    fcntl.flock(descriptor, fcntl.LOCK_EX)
+    inheritor = subprocess.Popen(["sleep", "300"], pass_fds=(descriptor,))
+    os.close(descriptor)
+    try:
+        run_lock.sweep_stale_flow_run_locks(str(repo))
+        assert Path(path).exists()
+        inheritor.kill()
+        inheritor.wait(timeout=10)
+        run_lock.sweep_stale_flow_run_locks(str(repo))
+        assert not Path(path).exists()
+    finally:
+        if inheritor.poll() is None:
+            inheritor.kill()
+        inheritor.wait(timeout=10)
+
+
+def test_a_live_holders_lock_file_survives_the_sweep_and_still_refuses_a_second_run(repo, lock_holder) -> None:
+    holder = lock_holder(repo, "alpha")
+    path = str(run_lock.run_lock_path(str(repo), "alpha"))
+
+    run_lock.sweep_stale_flow_run_locks(str(repo))
+
+    assert json.loads(Path(path).read_text(encoding="utf-8"))["pid"] == holder.pid
+    with pytest.raises(FlowRunLockHeld):
+        run_lock.acquire_flow_run_lock(str(repo), "alpha", "run2")
 
 
 def test_without_an_active_run_launches_are_plain_and_reaping_calls_nothing() -> None:

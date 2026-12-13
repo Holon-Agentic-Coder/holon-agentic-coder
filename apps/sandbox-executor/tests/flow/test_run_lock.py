@@ -260,6 +260,32 @@ def test_sweep_removes_a_free_lock_whose_holder_is_dead_on_this_host(repo: Path)
     assert not Path(path).exists()
 
 
+def test_sweep_never_unlinks_a_live_lock_recreated_between_its_open_and_flock(repo: Path, monkeypatch) -> None:
+    path = str(run_lock_path(str(repo), "alpha"))
+    _stale_record(path, _dead_pid())
+    real_flock = fcntl.flock
+    recreated: list[bool] = []
+    live = RunLockHolder(os.getpid(), socket.gethostname(), "2026-01-01T00:00:00+00:00", "alpha", str(repo), "liverun")
+
+    def flock_racing_the_recreation(descriptor: int, operation: int) -> None:
+        real_flock(descriptor, operation)
+        if operation & fcntl.LOCK_EX and not recreated:
+            recreated.append(True)
+            os.unlink(path)
+            newcomer = os.open(path, os.O_RDWR | os.O_CREAT, 0o644)
+            try:
+                os.write(newcomer, live.to_json().encode("utf-8"))
+            finally:
+                os.close(newcomer)
+
+    monkeypatch.setattr(fcntl, "flock", flock_racing_the_recreation)
+    run_lock.sweep_stale_flow_run_locks(str(repo))
+
+    assert recreated == [True]
+    assert _record(path)["pid"] == os.getpid()
+    assert _record(path)["run_id"] == "liverun"
+
+
 def test_sweep_removes_an_empty_lock_file_older_than_the_grace_period(repo: Path) -> None:
     path = str(run_lock_path(str(repo), "alpha"))
     Path(path).touch()

@@ -220,7 +220,11 @@ def _sweep_lock_file(path: str, empty_grace_seconds: float) -> None:
         except BlockingIOError:
             # why: a live process still holds the flock, including a forked child that inherited it
             return
-        if _sweep_is_stale(descriptor, _read_text(descriptor), empty_grace_seconds):
+        if not _sweep_is_stale(descriptor, _read_text(descriptor), empty_grace_seconds):
+            return
+        # why: a takeover may have unlinked and recreated the path under our stale inode, so the unlink runs only
+        # why: while the path is still our file, never deleting a live holder's freshly recreated lock file
+        if _same_file(descriptor, path):
             os.unlink(path)
             logger.info("Swept the stale flow run lock %s left by a dead holder.", path)
     finally:

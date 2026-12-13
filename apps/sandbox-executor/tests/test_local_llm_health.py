@@ -8,7 +8,7 @@ import threading
 from collections.abc import Iterator
 
 import pytest
-from sandbox_executor import local_llm, local_llm_health
+from sandbox_executor import local_llm, local_llm_container, local_llm_health
 
 from tests.loopback_http import LoopbackHTTPServer
 
@@ -72,7 +72,7 @@ def test_groups_providers_by_server_and_skips_unprobeable_endpoints() -> None:
         }
     }
     allow_list = {"gpu.lan"}
-    config = local_llm.build_container_config(host_config, allow_list)
+    config = local_llm_container.build_container_config(host_config, allow_list)
     gateways = local_llm_health.host_gateways(host_config, config, {}, allow_list)
     assert gateways == [
         ("http://127.0.0.1:8000/v1", frozenset({"a", "b"})),
@@ -83,7 +83,7 @@ def test_groups_providers_by_server_and_skips_unprobeable_endpoints() -> None:
 def test_synthesised_provider_maps_to_configured_base_url(monkeypatch: pytest.MonkeyPatch) -> None:
     env = {"HOLON_LOCAL_BASE_URL": "http://localhost:11434/v1", "HOLON_LOCAL_MODELS": "m"}
     _replace_env(monkeypatch, env)
-    config = local_llm.build_container_config(None)
+    config = local_llm_container.build_container_config(None)
     gateways = local_llm_health.host_gateways(None, config, env)
     assert gateways == [("http://localhost:11434/v1", frozenset(config["providers"]))]
 
@@ -253,12 +253,12 @@ def test_config_error_and_logs_never_echo_userinfo(
     }
     _replace_env(monkeypatch, env)
     with pytest.raises(local_llm.LocalLLMConfigError) as caught:
-        local_llm.build_container_config(None)
+        local_llm_container.build_container_config(None)
     assert sample not in str(caught.value)
     assert "(host gpu.example.com:8000)" in str(caught.value)
     host_config = {"providers": {"p": {"baseUrl": f"http://someone:{sample}@localhost:8081/v1", "models": []}}}
     with caplog.at_level(logging.INFO, logger=local_llm.logger.name):
-        local_llm.build_container_config(host_config)
+        local_llm_container.build_container_config(host_config)
         local_llm.rewrite_authority(f"http://someone:{sample}@localhost:bad/v1")
     assert caplog.messages
     assert not any(sample in line for line in caplog.messages)

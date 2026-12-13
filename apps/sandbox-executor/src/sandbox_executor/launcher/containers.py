@@ -15,7 +15,7 @@ import sandbox_executor.launcher.mounts as mount_args
 import sandbox_executor.launcher.proxy_paths as proxy_paths
 import sandbox_executor.launcher.run_tracking as run_tracking
 import sandbox_executor.launcher.sidecar as sidecar
-from sandbox_executor import agent_runner, git_flow, local_llm
+from sandbox_executor import agent_runner, git_flow, local_llm, local_llm_container
 from sandbox_executor.agent_runner import HOST_WORKTREE_ROLES, SANDBOX_WORKSPACE_MOUNT
 from sandbox_executor.budgets import ENV_REPLAN_FEEDBACK, ENV_REPLAN_FEEDBACK_FILE
 from sandbox_executor.env_resolve import env_value
@@ -259,8 +259,8 @@ class ContainerLaunch:
             )
         if local_llm.local_llm_requested() and norm_agent_id == "pi":
             agent_dir, local_config = self._prepare_local_agent_dir()
-            self.docker_cmd.extend(local_llm.container_mount_args(agent_dir))
-            for key, value in local_llm.container_env(agent_dir).items():
+            self.docker_cmd.extend(local_llm_container.container_mount_args(agent_dir))
+            for key, value in local_llm_container.container_env(agent_dir).items():
                 self._add_env(key, value)
             proxy_owned = self.token_reduce or self.mitm_web or bool(sidecar._sidecar_state.container_name)
             container_env.exempt_local_hosts(local_config, tr_envs, proxy_owned)
@@ -271,7 +271,7 @@ class ContainerLaunch:
             os.makedirs(base_tmp, mode=0o755, exist_ok=True)
             agent_dir = tempfile.mkdtemp(prefix="holon-pi-agent-", dir=base_tmp)
             self.local_agent_dir = agent_dir
-            local_config = local_llm.prepare_agent_dir(
+            local_config = local_llm_container.prepare_agent_dir(
                 agent_dir,
                 host_config=cast("dict | None", local_llm.host_models_json()),
                 allow_list=local_llm.host_local_allow_list(),

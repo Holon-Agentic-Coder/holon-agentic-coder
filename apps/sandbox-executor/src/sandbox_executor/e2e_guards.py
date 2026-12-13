@@ -7,7 +7,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from typing import Any, cast
 from urllib.parse import urlsplit
 
-from sandbox_executor import local_llm, local_llm_json
+from sandbox_executor import local_llm, local_llm_container, local_llm_json
 from sandbox_executor.e2e_teardown import is_ref_within_intent_prefix, validate_e2e_intent_prefix
 from sandbox_executor.e2e_types import (
     E2EMachineryError,
@@ -25,8 +25,8 @@ from sandbox_executor.local_llm import (
     ENV_LOCAL_MODELS,
     ENV_LOCAL_PROVIDER,
     LocalLLMConfigError,
-    ModelEnvelope,
 )
+from sandbox_executor.local_llm_container import ModelEnvelope
 
 _SKIP_REVIEW_CLI_FLAG = "--skip-review"
 _SKIP_REVIEW_OPTION_KEY = "skip_review"
@@ -268,7 +268,7 @@ def validate_e2e_local_llm_env(
     host_config = (
         local_llm.host_models_json() if env is None else _synthesised_host_config_from_env(effective_env, allowed_hosts)
     )
-    _config, envelopes = local_llm.build_envelope_config(
+    _config, envelopes = local_llm_container.build_envelope_config(
         cast("dict | None", host_config), allowed_hosts, env=effective_env
     )
     if not envelopes:

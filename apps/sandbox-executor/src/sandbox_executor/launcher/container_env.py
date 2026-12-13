@@ -2,7 +2,7 @@ import os
 import sys
 
 import sandbox_executor.launcher.mounts as mounts
-from sandbox_executor import budgets, claude_credential, local_llm
+from sandbox_executor import budgets, claude_credential, local_llm, local_llm_container
 from sandbox_executor.agent_runner import (
     RETIRED_ENV_VARS,
     SANDBOX_UV_ENV,
@@ -97,7 +97,7 @@ def local_provider(local_config: dict) -> str:
 
 def exempt_local_hosts(local_config: dict, tr_envs: dict[str, str], proxy_owned: bool) -> None:
     # why: rewritten host-local endpoints point at the gateway and would otherwise be intercepted by the sidecar.
-    local_hosts = local_llm.rewritten_local_hosts(local_config)
+    local_hosts = local_llm_container.rewritten_local_hosts(local_config)
     if local_hosts and tr_envs.get("NO_PROXY"):
         exempted = list(local_hosts)
         proxy_url = tr_envs.get("HTTP_PROXY", "")

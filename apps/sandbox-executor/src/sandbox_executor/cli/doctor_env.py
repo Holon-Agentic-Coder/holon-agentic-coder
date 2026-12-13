@@ -4,7 +4,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import TextIO, cast
 
-from sandbox_executor import local_llm, local_llm_health
+from sandbox_executor import local_llm, local_llm_container, local_llm_health
 from sandbox_executor.launcher.messages import redact_cli_error
 
 
@@ -12,7 +12,7 @@ from sandbox_executor.launcher.messages import redact_cli_error
 class _GatewayReportContext:
     host_config: dict | None
     config: dict
-    envelopes: list[local_llm.ModelEnvelope]
+    envelopes: list[local_llm_container.ModelEnvelope]
     env: Mapping[str, str]
     allow_list: set[str]
 
@@ -47,7 +47,7 @@ def report_budgets_and_envelope(fetch: local_llm_health.Fetcher | None = None, o
     try:
         allow_list = local_llm.host_local_allow_list()
         host_config = cast("dict | None", local_llm.host_models_json())
-        config, envelopes = local_llm.build_envelope_config(host_config, allow_list, env)
+        config, envelopes = local_llm_container.build_envelope_config(host_config, allow_list, env)
     except local_llm.LocalLLMConfigError as exc:
         # why: same redaction as the run path (#96); these lines are also the `--json` environment section.
         print(f"Error: {redact_cli_error(exc)}", file=out)

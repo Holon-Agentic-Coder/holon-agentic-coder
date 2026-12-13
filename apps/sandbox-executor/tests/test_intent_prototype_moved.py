@@ -24,8 +24,10 @@ _PREFLIGHT = (
     "    def run(self):\n"
     "        return LIMIT\n"
 )
+_TUPLE_MODULE = "PROBE_IMAGE, *PROBE_TAGS = ('probe:1', 'v2')\n\nLABEL = 'probe'\n"
 _FILES = {
     "preflight.py": _PREFLIGHT,
+    "probe_bindings.py": _TUPLE_MODULE,
     "other.py": "def build_probe_docker_cmd(image):\n    return ['podman', 'run', image]\n",
     "other_user.py": "from other import build_probe_docker_cmd\n\nbuild_probe_docker_cmd('img')\n",
 }
@@ -34,6 +36,9 @@ _MOVED_LIMIT_ONLY = {"preflight.py": _PREFLIGHT.replace("LIMIT = 5\n\n\n", "")}
 _REEXPORT_ALL = {"preflight.py": "from probe_v2 import LIMIT, Probe, build_probe_docker_cmd\n"}
 _REFERENCE_FILE = "test_url_authority.py"
 _NAMES_FULL_PATH = ("test_url_authority.py only re-runs the probe command.",)
+
+
+_MOVED_TUPLE = {"probe_bindings.py": "LABEL = 'probe'\n"}
 
 
 def _git(repo: Path, *args: str) -> str:
@@ -117,6 +122,14 @@ def test_a_moved_constant_and_a_moved_class_are_refused(
     _author_reference(repo, content)
     [moved] = _moved_refusals(_reach(repo, edits, ["preflight.py"]))
     assert f": {name} from preflight.py (at" in moved
+
+
+def test_a_tuple_and_starred_bound_constant_are_refused_when_the_binding_is_removed(repo: Path) -> None:
+    _author_reference(repo, "from probe_bindings import PROBE_IMAGE, PROBE_TAGS\n\nVALUE = PROBE_TAGS\n")
+    moved = _moved_refusals(_reach(repo, _MOVED_TUPLE, ["probe_bindings.py"]))
+    assert moved and all(line.startswith("Refused (prototype moved-names)") for line in moved)
+    for name in ("PROBE_IMAGE", "PROBE_TAGS"):
+        assert any(f"{name} from probe_bindings.py (at test_url_authority.py:1)." in line for line in moved)
 
 
 def test_a_reference_to_a_removed_name_is_refused_even_against_a_full_path_assumption(repo: Path) -> None:

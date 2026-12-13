@@ -14,8 +14,9 @@ from sandbox_executor.decomposition_rule import should_decompose
 from sandbox_executor.ledger.order import utc_now_z
 from sandbox_executor.module_budget_guard import module_budget_change_authorised, refusal_message, without_budget_config
 from sandbox_executor.plan_attempt import discard_untracked_plan_file, write_failure_detail
-from sandbox_executor.plan_ev_calibration import ev_bias_correction
+from sandbox_executor.plan_ev_calibration import EvBiasCorrection, ev_bias_correction
 from sandbox_executor.plan_ev_sync import PlanMetrics, rounded_plan_ev
+from sandbox_executor.proportional_metric import metric_from_payload, planned_delta, proportional_impact
 from sandbox_executor.quota_park import rendered_quota_cause
 from sandbox_executor.redaction import redact_agent_secrets, redact_command, redact_command_args
 from sandbox_executor.replan_touch_set import scope_files_to_keep
@@ -75,10 +76,7 @@ def render_placeholders(template: str, values: Mapping[str, str]) -> str:
 
 # why: git's own error messages can carry the GitHub token when a remote URL embeds it
 def run_cmd(
-    args: list[str],
-    cwd: str | None = None,
-    env: dict[str, str] | None = None,
-    check: bool = True,
+    args: list[str], cwd: str | None = None, env: dict[str, str] | None = None, check: bool = True
 ) -> subprocess.CompletedProcess[str]:
     print(f"Running: {redact_command(args)}")
     result = subprocess.run(args, cwd=cwd, env=env, capture_output=True, text=True)
@@ -255,11 +253,7 @@ def load_planner_template(repo_dir: str) -> str:
     return _FALLBACK_PLANNER_TEMPLATE
 
 
-def build_template_values(
-    ctx: PlanContext,
-    runner_version: str,
-    intent_data: Mapping[str, object],
-) -> dict[str, str]:
+def build_template_values(ctx: PlanContext, runner_version: str, intent_data: Mapping[str, object]) -> dict[str, str]:
     return {
         "timestamp": str(ctx.plan_seq),
         "agent": ctx.agent_name,
@@ -281,6 +275,7 @@ def build_plan_entry(
     ctx: PlanContext,
     runner_version: str,
     metrics: Mapping[str, float],
+    intent_data: Mapping[str, object] | None = None,
 ) -> tuple[dict[str, object], float]:
     ev_config = load_metrics_config(ctx.repo_dir)
     p_success = metrics["p_success"]
@@ -288,12 +283,17 @@ def build_plan_entry(
     impact = metrics["impact"]
     cost = metrics["cost"]
     learning_value = metrics["learning_value"]
+    metric = metric_from_payload(intent_data)
+    bias = EvBiasCorrection(0.0, 0)
+    if metric:
+        impact = proportional_impact(planned_delta(metric), metric.ev_per_unit)
+    else:
+        bias = ev_bias_correction(ctx.repo_dir, ev_config["lambda"], ev_config["mu"])
     ev_uncorrected = rounded_plan_ev(
         PlanMetrics(p_success, impact, learning_value, entropy, cost),
         ev_config["lambda"],
         ev_config["mu"],
     )
-    bias = ev_bias_correction(ctx.repo_dir, ev_config["lambda"], ev_config["mu"])
     ev = round(ev_uncorrected + bias.correction, 4)
     timestamp_str = utc_now_z()
     plan_entry: dict[str, object] = {

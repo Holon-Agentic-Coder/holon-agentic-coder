@@ -11,10 +11,16 @@ from sandbox_executor.calibration.actual_evidence import (
     parse_shortstat,
 )
 from sandbox_executor.calibration.physics import load_metrics_physics
-from sandbox_executor.calibration.predicted import PredictedMetrics
+from sandbox_executor.calibration.predicted import PredictedMetrics, metric_for_plan
 from sandbox_executor.calibration_diff import parse_patch_numstat
-from sandbox_executor.calibration_ev import evaluate_dual_ev_outcomes
+from sandbox_executor.calibration_ev import DualEVMetrics, evaluate_dual_ev_outcomes
 from sandbox_executor.calibration_outcome import is_converged_record
+from sandbox_executor.proportional_metric import (
+    delivered_delta,
+    metric_report_payload,
+    proportional_impact,
+    resolve_measured_after,
+)
 
 
 @dataclass
@@ -161,13 +167,7 @@ def _extract_entropy(actual: ActualMetrics, meta: dict[str, Any], evidence: Exec
     meta["summary_records"] = evidence.records
 
 
-def _extract_dual_ev(actual: ActualMetrics, _meta: dict[str, Any], evidence: ExecutionEvidence) -> None:
-    lambda_p, mu_p = load_metrics_physics(evidence.target_worktree)
-    cost_effort = round(actual.cost + (lambda_p * actual.entropy) - (mu_p * actual.learning_value), 2)
-    dual_ev = evaluate_dual_ev_outcomes(
-        evidence.records, evidence.execution_id, evidence.plan_branch, evidence.predicted.impact, cost_effort
-    )
-
+def _apply_dual_ev(actual: ActualMetrics, dual_ev: DualEVMetrics) -> None:
     actual.p_success_clean = dual_ev.p_success_clean
     actual.p_success_with_bugs = dual_ev.p_success_with_bugs
     actual.impact_clean = dual_ev.impact_clean
@@ -181,9 +181,37 @@ def _extract_dual_ev(actual: ActualMetrics, _meta: dict[str, Any], evidence: Exe
     actual.ev = actual.ev_clean
 
 
+def _dual_ev_cost_effort(actual: ActualMetrics, target_worktree: str) -> float:
+    lambda_p, mu_p = load_metrics_physics(target_worktree)
+    return round(actual.cost + (lambda_p * actual.entropy) - (mu_p * actual.learning_value), 2)
+
+
+def _proportional_scoring(meta: dict[str, Any], evidence: ExecutionEvidence) -> float | None:
+    metric = metric_for_plan(evidence.plan_branch, evidence.target_worktree)
+    if metric is None:
+        return None
+    measured = resolve_measured_after(evidence.records, metric)
+    if measured is None and is_converged_record(evidence.best_record or {}):
+        measured = metric.target_after
+    after = measured if measured is not None else metric.before
+    meta["metric"] = metric_report_payload(metric, after)
+    return proportional_impact(delivered_delta(after, metric), metric.ev_per_unit)
+
+
+def _extract_dual_ev(actual: ActualMetrics, meta: dict[str, Any], evidence: ExecutionEvidence) -> None:
+    cost_effort = _dual_ev_cost_effort(actual, evidence.target_worktree)
+    proportional = _proportional_scoring(meta, evidence)
+    predicted_impact = proportional if proportional is not None else evidence.predicted.impact
+    dual_ev = evaluate_dual_ev_outcomes(
+        evidence.records, evidence.execution_id, evidence.plan_branch, predicted_impact, cost_effort
+    )
+    _apply_dual_ev(actual, dual_ev)
+
+
 MetricExtractor = Callable[[ActualMetrics, dict[str, Any], ExecutionEvidence], None]
 
 # why: patch metadata overrides the copied summary row, cost reads both, and dual EV reads cost and entropy last
+# why: ACTUAL_METRIC_EXTRACTORS order is frozen by fixture tests, so proportional scoring lives inside dual_ev
 ACTUAL_METRIC_EXTRACTORS: tuple[tuple[str, MetricExtractor], ...] = (
     ("run_outcome", _extract_run_outcome),
     ("duration", _extract_duration),

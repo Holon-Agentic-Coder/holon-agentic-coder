@@ -201,6 +201,8 @@ def generate_calibration(
         "review_accounting": review_accounting,
         "self_explaining_counts": measure_self_explaining_counts(target_worktree, resolved_exec_ref),
     }
+    if exec_meta.get("metric") is not None:
+        report_dict["metric"] = exec_meta["metric"]
     plain_fields = {
         field.name: report_dict[field.name]
         for field in dataclasses.fields(CalibrationReport)

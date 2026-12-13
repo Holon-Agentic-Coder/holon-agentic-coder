@@ -14,6 +14,24 @@ from sandbox_executor.calibration_predicted import (
 )
 from sandbox_executor.ledger import read_merged_rows
 from sandbox_executor.plan_paths import plan_file_candidates, split_plan_branch
+from sandbox_executor.proportional_metric import ProportionalMetric, metric_from_payload
+
+
+def metric_from_intent_branch(intent_branch: str, target_worktree: str = ".") -> ProportionalMetric | None:
+    intents_path = os.path.join(target_worktree, "holon-knowledge", "ledger", "intents.jsonl")
+    intent_id = intent_branch.removesuffix("/_")
+    for row in read_merged_rows(intents_path):
+        if intent_branch and (row.get("branch") == intent_branch or row.get("intent_id") == intent_id):
+            return metric_from_payload(row)
+    return None
+
+
+def metric_for_plan(plan_branch: str, target_worktree: str = ".") -> ProportionalMetric | None:
+    plans_jsonl = os.path.join(target_worktree, "holon-knowledge", "ledger", "plans.jsonl")
+    record = select_plans_row(read_merged_rows(plans_jsonl), plan_branch)
+    if record is None:
+        return None
+    return metric_from_intent_branch(str(record.get("intent_branch") or ""), target_worktree)
 
 
 @dataclass

@@ -117,7 +117,8 @@ def _sync_carried_target(rt: _LoopRuntime, target: Any, iteration: int) -> tuple
 
 
 def _run_carried_pre_pass(rt: _LoopRuntime, state: loop_state._ReviewLoopState) -> None:
-    if state.infra_error or not (state.carried_rows and rt.resolver_enabled and state.resolved_target):
+    halt = state.infra_error or rt.effective_dry_run
+    if halt or not (state.carried_rows and rt.resolver_enabled and state.resolved_target):
         return
     carried_pass = carried_findings.CarriedPass(
         rt.context, state.resolved_target, max(1, state.first_label - 1), rt.run_resolver_fn, rt.recorder
@@ -189,11 +190,8 @@ def _sync_and_review_iteration(
     state.blockers = review_verdict.consensus_blockers(state.reviewers, container_verdict, adjudication)
     for blocker in state.blockers:
         rt.context.log(f"[Review Loop] Consensus blocked at iteration {state.iteration}: {blocker}.")
-    reviewer_objected = (
-        _any_reviewer_objects(state.reviewers)
-        or bool(collect_review_data(state.reviewers).findings)
-        or bool(state.blockers)
-    )
+    findings = collect_review_data(state.reviewers).findings
+    reviewer_objected = _any_reviewer_objects(state.reviewers) or bool(findings) or bool(state.blockers)
     return adjudication, reviewer_objected, (False, None)
 
 

@@ -24,7 +24,7 @@ from sandbox_executor.flow.target_sync_result import SyncBoundary, SyncRequest, 
 _PROBE_ATTR = "_last_target_probe"
 _NOTICE_ATTR = "_pending_target_merge_notice"
 _LEDGER_REL = "holon-knowledge/ledger/executions.jsonl"
-_PRE_SYNC_BOUNDARIES = frozenset({SyncBoundary.FLOW_START, SyncBoundary.STAGE_START})
+_PRE_SYNC_BOUNDARIES = frozenset({SyncBoundary.FLOW_START, SyncBoundary.STAGE_START, SyncBoundary.CALIBRATE})
 
 
 class TurnBoundarySyncError(RuntimeError):

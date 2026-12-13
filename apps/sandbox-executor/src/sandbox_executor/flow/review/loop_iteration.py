@@ -330,9 +330,8 @@ def _run_iteration_loop(rt: _LoopRuntime, state: loop_state._ReviewLoopState) ->
         adjudication, reviewer_objected, merged_info = _sync_and_review_iteration(rt, state, initial_m)
         if merged_info[0]:
             return state.iteration - 1, max(0, state.passes - 1), merged_info[1]
-        if _handle_all_stall_round(rt, state):
+        if _handle_all_stall_round(rt, state) or adjudication is None:
             return None
-        assert adjudication is not None
         ci_finding = _inspect_ci_and_record_gates(rt, state, iteration_timer, reviewer_objected)
         iteration_breached = _record_iteration_ledger(rt, state, ci_finding, iteration_timer)
         exit_decision = loop_state._evaluate_iteration_exit(

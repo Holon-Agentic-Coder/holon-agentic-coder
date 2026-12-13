@@ -194,7 +194,7 @@ def test_a_halted_run_leaves_no_child_and_stops_its_container(
         assert f"stop --time 10 {name}" in log
         assert f"ps -aq --filter label=holon.flow.run={pids['run_id']}" in log
         assert "rm -f c0ffee" in log
-        assert Path(str(run_lock.run_lock_path(str(repo), "alpha"))).read_text(encoding="utf-8") == ""
+        assert not Path(str(run_lock.run_lock_path(str(repo), "alpha"))).exists()
     finally:
         _force_kill_pids(child_pids)
 
@@ -482,4 +482,54 @@ def test_run_tracked_does_not_disturb_still_running_container(
         assert any(line.startswith("inspect ") for line in lines)
         assert f"rm -f {name}" not in lines
     finally:
+        process_reaper.reset_reaper()
+
+
+_HOLD_LOCK_THEN_SLEEP = """
+import sys, time
+from sandbox_executor.flow import run_lock
+run_lock.hold_flow_run_lock(sys.argv[1], sys.argv[2])
+time.sleep(300)
+"""
+
+
+def _spawn_lock_holder(repo: Path, slug: str) -> subprocess.Popen[str]:
+    return subprocess.Popen(
+        [sys.executable, "-c", _HOLD_LOCK_THEN_SLEEP, str(repo), slug], env=child_python_env()
+    )
+
+
+def _kill_and_confirm(holder: subprocess.Popen[str], lock_file: Path) -> None:
+    assert _wait_until(lambda: lock_file.exists() and lock_file.stat().st_size > 0)
+    os.kill(holder.pid, signal.SIGKILL)
+    holder.wait(timeout=10)
+    assert lock_file.exists()
+
+
+def test_a_sigkilled_run_leaves_its_lock_file_for_a_sweep_to_remove(repo: Path) -> None:
+    holder = _spawn_lock_holder(repo, "alpha")
+    lock_file = Path(str(run_lock.run_lock_path(str(repo), "alpha")))
+    try:
+        _kill_and_confirm(holder, lock_file)
+
+        assert run_lock.sweep_stale_flow_run_locks(str(repo)) == 1
+        assert not lock_file.exists()
+    finally:
+        _force_kill_pids([holder.pid])
+        holder.wait(timeout=10)
+
+
+def test_hold_flow_run_lock_sweeps_the_lock_file_of_a_sigkilled_run(repo: Path) -> None:
+    holder = _spawn_lock_holder(repo, "alpha")
+    lock_file = Path(str(run_lock.run_lock_path(str(repo), "alpha")))
+    try:
+        _kill_and_confirm(holder, lock_file)
+
+        assert run_lock.hold_flow_run_lock(str(repo), "beta") is True
+        assert not lock_file.exists()
+        release_path = run_lock.run_lock_path(str(repo), "beta")
+        run_lock.release_flow_run_lock(release_path)
+    finally:
+        _force_kill_pids([holder.pid])
+        holder.wait(timeout=10)
         process_reaper.reset_reaper()

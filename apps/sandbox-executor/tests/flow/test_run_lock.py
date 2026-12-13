@@ -6,7 +6,7 @@ import logging
 import os
 import socket
 import subprocess
-import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -15,7 +15,7 @@ from sandbox_executor.flow import process_reaper, run_lock
 from sandbox_executor.flow.run_lock import FlowRunLockHeld, acquire_flow_run_lock, release_flow_run_lock, run_lock_path
 from sandbox_executor.flow.run_lock_record import RunLockHolder
 
-from tests.flow.helpers import _git
+from tests.flow.helpers import _dead_pid, _git
 
 
 @pytest.fixture
@@ -25,12 +25,6 @@ def repo(tmp_path: Path) -> Path:
     _git(path, "init", "-q", "-b", "main")
     _git(path, "commit", "-q", "--allow-empty", "-m", "seed")
     return path
-
-
-def _dead_pid() -> int:
-    proc = subprocess.Popen([sys.executable, "-c", "pass"])
-    proc.wait()
-    return proc.pid
 
 
 def _record(path: str) -> dict[str, object]:
@@ -222,3 +216,138 @@ def test_hold_starts_the_reaper_run_with_the_stale_run_id(repo: Path, monkeypatc
     ((slug, run_id, stale),) = started
     assert (slug, stale) == ("alpha", ["oldrun"])
     assert _record(str(run_lock_path(str(repo), "alpha")))["run_id"] == run_id
+
+
+def test_hold_sweeps_stale_locks_after_starting_the_reaper(repo: Path, monkeypatch) -> None:
+    events: list[str] = []
+    monkeypatch.setattr(process_reaper, "start_reaper_run", lambda slug, run_id, stale: events.append("reaper"))
+    monkeypatch.setattr(run_lock, "sweep_stale_flow_run_locks", lambda worktree: events.append("sweep") or 0)
+
+    assert run_lock.hold_flow_run_lock(str(repo), "alpha") is True
+
+    assert events == ["reaper", "sweep"]
+    release_flow_run_lock()
+
+
+def test_acquire_retries_when_the_path_is_unlinked_between_open_and_flock(repo: Path, monkeypatch) -> None:
+    real_try_lock = run_lock._try_lock
+    recreated = {"done": False}
+
+    def try_lock_after_unlink(descriptor: int, path: str) -> bool:
+        if not recreated["done"]:
+            recreated["done"] = True
+            os.unlink(path)
+            os.close(os.open(path, os.O_RDWR | os.O_CREAT, 0o644))
+        return real_try_lock(descriptor, path)
+
+    monkeypatch.setattr(run_lock, "_try_lock", try_lock_after_unlink)
+
+    held = acquire_flow_run_lock(str(repo), "alpha", "run1")
+
+    assert held is not None and held.stale is None
+    assert _record(held.path)["pid"] == os.getpid()
+
+
+def test_sweep_removes_a_free_lock_holding_a_dead_holder_record(repo: Path) -> None:
+    path = str(run_lock_path(str(repo), "alpha"))
+    _stale_record(path, _dead_pid())
+
+    assert run_lock.sweep_stale_flow_run_locks(str(repo)) == 1
+    assert not Path(path).exists()
+
+
+def test_sweep_removes_a_dead_holder_whose_child_still_inherits_the_flock(repo: Path) -> None:
+    path = str(run_lock_path(str(repo), "alpha"))
+    dead = _dead_pid()
+    _stale_record(path, dead)
+    descriptor = os.open(path, os.O_RDONLY)
+    fcntl.flock(descriptor, fcntl.LOCK_EX)
+    inheritor = subprocess.Popen(["sleep", "30"], pass_fds=(descriptor,))
+    os.close(descriptor)
+    try:
+        assert run_lock.sweep_stale_flow_run_locks(str(repo)) == 1
+    finally:
+        inheritor.kill()
+        inheritor.wait()
+
+    assert not Path(path).exists()
+
+
+def test_sweep_preserves_a_lock_recorded_to_another_host(repo: Path) -> None:
+    path = str(run_lock_path(str(repo), "alpha"))
+    remote = RunLockHolder(_dead_pid(), "elsewhere.invalid", "2026-01-01T00:00:00+00:00", "alpha", "/w", "r")
+    Path(path).write_text(remote.to_json(), encoding="utf-8")
+
+    assert run_lock.sweep_stale_flow_run_locks(str(repo)) == 0
+    assert _record(path)["host"] == "elsewhere.invalid"
+
+
+def test_sweep_preserves_an_unparsable_non_empty_record(repo: Path) -> None:
+    path = str(run_lock_path(str(repo), "alpha"))
+    Path(path).write_text("not json", encoding="utf-8")
+
+    assert run_lock.sweep_stale_flow_run_locks(str(repo)) == 0
+    assert Path(path).read_text(encoding="utf-8") == "not json"
+
+
+def test_sweep_removes_an_empty_lock_file_older_than_the_grace_window(repo: Path) -> None:
+    path = str(run_lock_path(str(repo), "alpha"))
+    Path(path).touch()
+    old = time.time() - 60
+    os.utime(path, (old, old))
+
+    assert run_lock.sweep_stale_flow_run_locks(str(repo)) == 1
+    assert not Path(path).exists()
+
+
+def test_sweep_preserves_a_fresh_empty_lock_file(repo: Path) -> None:
+    path = str(run_lock_path(str(repo), "alpha"))
+    Path(path).touch()
+
+    assert run_lock.sweep_stale_flow_run_locks(str(repo)) == 0
+    assert Path(path).exists()
+
+
+def test_sweep_preserves_a_lock_a_live_holder_still_holds(repo: Path, lock_holder) -> None:
+    holder = lock_holder(repo, "alpha")
+    path = str(run_lock_path(str(repo), "alpha"))
+
+    assert run_lock.sweep_stale_flow_run_locks(str(repo)) == 0
+    assert _record(path)["pid"] == holder.pid
+
+
+def test_sweep_preserves_a_lock_this_process_already_holds(repo: Path) -> None:
+    held = acquire_flow_run_lock(str(repo), "alpha", "run1")
+    assert held is not None
+
+    assert run_lock.sweep_stale_flow_run_locks(str(repo)) == 0
+    assert _record(held.path)["pid"] == os.getpid()
+    release_flow_run_lock()
+
+
+def test_sweep_never_unlinks_a_live_lock_recreated_between_its_open_and_flock(repo: Path, monkeypatch) -> None:
+    path = str(run_lock_path(str(repo), "alpha"))
+    _stale_record(path, _dead_pid())
+    real_read_text = run_lock._read_text
+    recreated = {"done": False}
+
+    def read_text_after_recreation(descriptor: int) -> str:
+        if not recreated["done"]:
+            recreated["done"] = True
+            os.unlink(path)
+            live = os.open(path, os.O_RDWR | os.O_CREAT, 0o644)
+            os.write(live, RunLockHolder.current("alpha", str(repo), "live1").to_json().encode("utf-8"))
+            os.close(live)
+        return real_read_text(descriptor)
+
+    monkeypatch.setattr(run_lock, "_read_text", read_text_after_recreation)
+
+    assert run_lock.sweep_stale_flow_run_locks(str(repo)) == 0
+    assert _record(path)["run_id"] == "live1"
+
+
+def test_sweep_outside_a_repository_removes_nothing(tmp_path: Path) -> None:
+    plain = tmp_path / "plain"
+    plain.mkdir()
+
+    assert run_lock.sweep_stale_flow_run_locks(str(plain)) == 0

@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 from sandbox_executor.cli import main as cli_main
 from sandbox_executor.flow import FlowContext, get_default_checkpoint_path, save_checkpoint
-from sandbox_executor.flow.run_lock import acquire_flow_run_lock, run_lock_path
+from sandbox_executor.flow.run_lock import acquire_flow_run_lock, release_flow_run_lock, run_lock_path
 
 from tests.flow.conftest import child_python_env, wait_for_line
 from tests.flow.helpers import _git
@@ -165,6 +165,10 @@ def test_the_lock_of_a_killed_holder_is_taken_over_and_its_containers_swept(
     docker_log = (flow_setup["root"] / "docker.log").read_text(encoding="utf-8")
     assert "ps -aq --filter label=holon.flow.run=holder0run" in docker_log
 
+    release_flow_run_lock(str(run_lock_path(str(flow_setup["host"]), "alpha")))
+
+    assert not list(Path(os.path.realpath(flow_setup["host"] / ".git")).glob("holon-flow-run-*.lock"))
+
 
 @pytest.mark.parametrize(
     ("mode", "halt", "codes"),
@@ -194,6 +198,8 @@ def test_every_exit_releases_the_lock_for_the_next_run(flow_setup, mode, halt, c
             child.kill()
         child.wait(timeout=10)
 
+    lock_file = Path(str(run_lock_path(str(flow_setup["host"]), "alpha")))
+    assert not lock_file.exists()
     with caplog.at_level(logging.WARNING, logger="sandbox_executor.flow.run_lock"):
         held = acquire_flow_run_lock(str(flow_setup["host"]), "alpha", "next")
     assert held is not None and held.stale is None

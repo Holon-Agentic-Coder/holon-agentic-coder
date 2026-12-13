@@ -86,6 +86,45 @@ def test_created_modified_and_deleted_files_are_each_reported(tmp_path: Path) ->
     )
 
 
+def test_snapshot_ignores_the_live_flow_run_tracking_record_but_not_checkpoints(tmp_path: Path) -> None:
+    _write(tmp_path / ".holon" / "flow" / "run-live.json")
+    _write(tmp_path / ".holon" / "flow" / "checkpoint-live.json")
+    _write(tmp_path / ".holon" / "run-not-a-flow-record.json")
+
+    assert sorted(holon_dir_snapshot(str(tmp_path))) == [
+        ".holon/flow/checkpoint-live.json",
+        ".holon/run-not-a-flow-record.json",
+    ]
+
+
+def test_a_live_flow_heartbeat_rewrite_during_a_test_never_fails_it(tmp_path: Path) -> None:
+    root = (str(tmp_path),)
+    record = tmp_path / ".holon" / "flow" / "run-live.json"
+    _write(record, '{"pid": 1, "heartbeat_at": "one"}')
+    _write(tmp_path / ".holon" / "flow" / "checkpoint-live.json")
+    before = snapshot_roots(root)
+
+    _write(record, '{"pid": 1, "heartbeat_at": "two"}')
+
+    fail_on_holon_dir_changes(root, before, "Test")
+
+
+def test_a_test_rewrite_of_a_flow_checkpoint_still_fails_next_to_a_heartbeat(tmp_path: Path) -> None:
+    root = (str(tmp_path),)
+    record = tmp_path / ".holon" / "flow" / "run-live.json"
+    _write(record, '{"pid": 1, "heartbeat_at": "one"}')
+    _write(tmp_path / ".holon" / "flow" / "checkpoint-live.json")
+    before = snapshot_roots(root)
+
+    _write(record, '{"pid": 1, "heartbeat_at": "two"}')
+    _write(tmp_path / ".holon" / "flow" / "checkpoint-live.json", '{"stage": "plan"}')
+
+    with pytest.raises(pytest.fail.Exception) as failure:
+        fail_on_holon_dir_changes(root, before, "Test")
+    assert "modified .holon/flow/checkpoint-live.json" in str(failure.value)
+    assert ".holon/flow/run-live.json" not in str(failure.value)
+
+
 def test_pre_existing_unchanged_files_never_fail(tmp_path: Path) -> None:
     root = (str(tmp_path),)
     _write(tmp_path / ".holon" / "flow" / "checkpoint-live.json")

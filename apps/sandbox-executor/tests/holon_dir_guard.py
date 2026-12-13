@@ -8,6 +8,7 @@ and the session.
 """
 
 import os
+import re
 
 import pytest
 
@@ -17,6 +18,9 @@ HOLON_DIR_NAME = ".holon"
 
 #: A snapshot maps a path relative to the first guarded root to ``(size, mtime_ns)``.
 Snapshot = dict[str, tuple[int, int]]
+
+# why: the flow running the suite heartbeats its own .holon/flow/run-<slug>.json record, so snapshots exclude it
+_RUN_TRACKING_RECORD = re.compile(r"run-.+\.json")
 
 
 def _raise_walk_error(error: OSError) -> None:
@@ -36,7 +40,10 @@ def holon_dir_snapshot(root: str, relative_to: str | None = None) -> Snapshot:
     if not os.path.isdir(holon_dir):
         return snapshot
     for dirpath, _dirnames, filenames in os.walk(holon_dir, onerror=_raise_walk_error):
+        under_flow = os.path.relpath(dirpath, holon_dir) == "flow"
         for name in filenames:
+            if under_flow and _RUN_TRACKING_RECORD.fullmatch(name):
+                continue
             full = os.path.join(dirpath, name)
             st = os.lstat(full)
             snapshot[os.path.relpath(full, base).replace(os.sep, "/")] = (st.st_size, st.st_mtime_ns)

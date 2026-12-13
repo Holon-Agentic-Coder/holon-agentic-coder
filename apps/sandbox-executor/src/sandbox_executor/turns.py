@@ -1,32 +1,27 @@
 # why: a turn is one assistant response, not a runner process; a non-streaming CLI shows a response boundary only via
 # why: its side effects (artefact growth, a working-tree change, tool CPU), so the turn budget runs between those.
 import contextlib
-import json
 import logging
 import os
-import re
 import signal
 import subprocess
-import threading
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from typing import Any
 
-from sandbox_executor import turn_process_table
-from sandbox_executor.agy_stream_output import DecodedAgyOutput, decode_agy_output, stderr_with_agy_error
+from sandbox_executor import turn_process_table, turn_streams
 from sandbox_executor.artefacts import ArtefactReport, ArtefactSpec, build_reprompt, validate_artefact
 from sandbox_executor.budgets import DEFAULT_TURN_SECONDS, BudgetBreach, Clock, Sleeper, StageTimer, TurnBudgets
-from sandbox_executor.claude_json_output import decode_claude_json_output
 from sandbox_executor.ledger import ActionRecord, append_action_record, generate_action_id
 from sandbox_executor.turn_telemetry import (
     TokenUsage,
     ToolCallStats,
     aggregate_token_usage,
     aggregate_tool_call_stats,
-    parse_token_usage,
-    parse_tool_call_stats,
 )
+from sandbox_executor.turn_telemetry import parse_token_usage as parse_token_usage
+from sandbox_executor.turn_telemetry import parse_tool_call_stats as parse_tool_call_stats
 
 logger = logging.getLogger(__name__)
 
@@ -37,53 +32,9 @@ TREE_SCAN_INTERVAL_SECONDS = 15.0
 # why: 5 % of one core between samples counts as tool progress, so idle helpers that wake up now and then do not.
 TOOL_SCAN_INTERVAL_SECONDS = 10.0
 TOOL_CPU_PROGRESS_SECONDS = 0.5
-READER_JOIN_TIMEOUT_SECONDS = 5.0
 _TREE_SKIP_DIRS = frozenset({".git", ".venv", "node_modules", "__pycache__", ".pytest_cache", ".ruff_cache"})
 
-# why: only the quoted JSON key/value form counts, so prose the agent printed ("stop_reason=max_tokens") is never
-# why: mistaken for a runner-reported truncation.
-_STOP_REASON = re.compile(r'"stop_?reason"\s*:\s*"([A-Za-z_]+)"', re.IGNORECASE)
 _TRUNCATION_REASONS = frozenset({"length", "max_tokens", "maxtokens"})
-_TOOL_KINDS = {"tool_call", "tool_use", "tool_result", "function_call", "input_json_delta", "mcp_tool_use"} | {
-    "mcp_tool_result"
-}
-_THINK_KINDS = {"thinking", "thought", "thinking_delta", "reasoning", "reasoning_delta", "step_thinking"}
-_PING_KINDS = {"ping", "keep_alive", "keepalive", "heartbeat", "init", "message_start", "message_delta"} | {
-    "content_block_stop"
-}
-_SSE_KEEPALIVE_EVENTS = {"event: ping", "event: keep-alive", "event: keepalive", "event: heartbeat"}
-
-
-def _json_event_kind(payload: Mapping[str, Any]) -> str:
-    su, delta, block = payload.get("step_update"), payload.get("delta"), payload.get("content_block")
-    raw = (
-        su.get("step_type") if isinstance(su, Mapping) else None,
-        delta.get("type") if isinstance(delta, Mapping) else None,
-        block.get("type") if isinstance(block, Mapping) else None,
-        payload.get("type"),
-        payload.get("event"),
-    )
-    labels = {v.strip().casefold() for v in raw if isinstance(v, str) and v.strip()}
-    for kind, group in (("tool_call", _TOOL_KINDS), ("thinking", _THINK_KINDS), ("keep_alive", _PING_KINDS)):
-        if labels & group:
-            return kind
-    is_text = isinstance(block, Mapping) and str(block.get("type", "")).casefold() == "text"
-    return "keep_alive" if payload.get("type") == "content_block_start" and not is_text else "text"
-
-
-def _stream_line_kind(line: str) -> str:
-    stripped = line.strip()
-    if not stripped:
-        return "none"
-    lowered = stripped.casefold()
-    if lowered.startswith(":") or lowered in _SSE_KEEPALIVE_EVENTS:
-        return "keep_alive"
-    if stripped.startswith("{"):
-        with contextlib.suppress(ValueError):
-            payload = json.loads(stripped)
-            if isinstance(payload, Mapping):
-                return _json_event_kind(payload)
-    return "text"
 
 
 @dataclass
@@ -101,14 +52,6 @@ class TurnResult:
     @property
     def truncated(self) -> bool:
         return (self.stop_reason or "").lower() in _TRUNCATION_REASONS
-
-
-def parse_stop_reason(*texts: str) -> str | None:
-    found = None
-    for text in texts:
-        for match in _STOP_REASON.finditer(text or ""):
-            found = match.group(1)
-    return found
 
 
 def _file_state(path: str | None) -> tuple[int, int] | None:
@@ -197,43 +140,6 @@ def descendant_commands(
     )
     commands = {pid: command_of(pid) for pid in sorted(members) if pid in table}
     return {pid: command for pid, command in commands.items() if command}
-
-
-class _StreamReader(threading.Thread):
-    def __init__(self, stream: Any) -> None:
-        super().__init__(daemon=True)
-        self._stream = stream
-        self._chunks: list[bytes] = []
-        self._unread_chunks: list[bytes] = []
-        self._lock = threading.Lock()
-        self.count = 0
-
-    def run(self) -> None:
-        if self._stream is None:
-            return
-        # why: read1 returns as soon as any bytes arrive, so output with no newline (progress dots) is activity.
-        read = getattr(self._stream, "read1", None) or self._stream.read
-        try:
-            while True:
-                chunk = read(65536)
-                if not chunk:
-                    return
-                with self._lock:
-                    self._chunks.append(chunk)
-                    self._unread_chunks.append(chunk)
-                    self.count += len(chunk)
-        except (OSError, ValueError):
-            # why: the pipe closes underneath the reader when the process is killed; what was read is kept.
-            return
-
-    def drain_new_chunks(self) -> tuple[int, list[bytes]]:
-        with self._lock:
-            chunks, self._unread_chunks = self._unread_chunks, []
-            return self.count, chunks
-
-    def text(self) -> str:
-        with self._lock:
-            return b"".join(self._chunks).decode("utf-8", errors="replace")
 
 
 @dataclass(frozen=True)
@@ -404,13 +310,6 @@ def _spawn_turn_process(request: TurnRequest) -> Any:
     return cfg.popen_factory(request.cmd, **popen_kwargs)
 
 
-def _start_stream_readers(proc: Any) -> list[_StreamReader]:
-    readers = [_StreamReader(proc.stdout), _StreamReader(proc.stderr)]
-    for reader in readers:
-        reader.start()
-    return readers
-
-
 def _poll_tool_progress(state: _SupervisionState, config: TurnConfig, pid: int, now: float) -> None:
     if config.tool_sampler is None and config.child_lister is None:
         return
@@ -431,33 +330,16 @@ def _poll_tool_progress(state: _SupervisionState, config: TurnConfig, pid: int, 
     state.seen_tools = sample
 
 
-def _extract_reader_lines(pending: bytes, chunks: list[bytes]) -> tuple[list[str], bytes]:
-    parts = (pending + b"".join(chunks)).split(b"\n")
-    lines = [part.decode("utf-8", errors="replace") for part in parts[:-1]]
-    tail, stripped = parts[-1], parts[-1].lstrip()
-    if not stripped:
-        return lines, b""
-    if stripped.startswith(b":") or stripped.lower().startswith(b"event:"):
-        return lines, tail
-    text = tail.decode("utf-8", errors="replace")
-    if stripped.startswith(b"{"):
-        with contextlib.suppress(ValueError):
-            if isinstance(json.loads(text), Mapping):
-                return [*lines, text], b""
-        return lines, tail
-    return [*lines, text], b""
-
-
 def _apply_stream_lines(state: _SupervisionState, lines: list[str], now: float) -> None:
     for line in lines:
-        kind = _stream_line_kind(line)
+        kind = turn_streams._stream_line_kind(line)
         if kind == "tool_call":
             state.last_progress, state.streaming = now, False
         elif kind in ("text", "thinking"):
             state.streaming = kind == "text"
 
 
-def _poll_stream_activity(state: _SupervisionState, readers: list[_StreamReader], now: float) -> None:
+def _poll_stream_activity(state: _SupervisionState, readers: list[turn_streams._StreamReader], now: float) -> None:
     for idx, reader in enumerate(readers):
         if not hasattr(reader, "drain_new_chunks"):
             if reader.count != state.seen_counts[idx]:
@@ -468,12 +350,12 @@ def _poll_stream_activity(state: _SupervisionState, readers: list[_StreamReader]
             continue
         state.seen_counts[idx], state.last_activity = count, now
         if chunks:
-            lines, state.partial_lines[idx] = _extract_reader_lines(state.partial_lines[idx], chunks)
+            lines, state.partial_lines[idx] = turn_streams._extract_reader_lines(state.partial_lines[idx], chunks)
             _apply_stream_lines(state, lines, now)
 
 
 def _poll_progress(
-    state: _SupervisionState, config: TurnConfig, readers: list[_StreamReader], pid: int, now: float
+    state: _SupervisionState, config: TurnConfig, readers: list[turn_streams._StreamReader], pid: int, now: float
 ) -> None:
     _poll_stream_activity(state, readers, now)
     file_state = _file_state(config.watch_path)
@@ -502,7 +384,7 @@ def _evaluate_breach(state: _SupervisionState, config: TurnConfig, now: float) -
 
 
 def _supervise_process(
-    proc: Any, readers: list[_StreamReader], config: TurnConfig, state: _SupervisionState
+    proc: Any, readers: list[turn_streams._StreamReader], config: TurnConfig, state: _SupervisionState
 ) -> BudgetBreach | None:
     breach: BudgetBreach | None = None
     try:
@@ -529,47 +411,6 @@ def _supervise_process(
     return breach
 
 
-def _join_readers(readers: list[_StreamReader]) -> bool:
-    for reader in readers:
-        reader.join(timeout=READER_JOIN_TIMEOUT_SECONDS)
-    return any(reader.is_alive() for reader in readers)
-
-
-def _terminate_pipe_holders(pgid: int, readers: list[_StreamReader], config: TurnConfig) -> None:
-    # why: start_new_session=True makes the agent's pid its process group id, which outlives the reaped agent.
-    with contextlib.suppress(OSError):
-        if pgid == config.getpgid(0):
-            return
-        # why: SIGKILL only for a holder that ignores SIGTERM; the final wait lets the readers drain the pipes.
-        for sig in (signal.SIGTERM, signal.SIGKILL):
-            config.killpg(pgid, sig)
-            if not _join_readers(readers):
-                return
-
-
-def _drain_readers(proc: Any, readers: list[_StreamReader], config: TurnConfig) -> tuple[str, str]:
-    if not _join_readers(readers):
-        return readers[0].text(), readers[1].text()
-    logger.warning("Agent pipes still open after exit; terminating the remaining process group")
-    _terminate_pipe_holders(proc.pid, readers, config)
-    if any(reader.is_alive() for reader in readers):
-        logger.warning("Agent pipes still open after SIGKILL; returning the output read so far")
-    return readers[0].text(), readers[1].text()
-
-
-def _decoded_turn_output(
-    raw_stdout: str, raw_stderr: str
-) -> tuple[str, str, str | None, TokenUsage | None, ToolCallStats | None]:
-    claude = decode_claude_json_output(raw_stdout)
-    decoded = claude if claude is not None else decode_agy_output(raw_stdout)
-    stdout, stderr = decoded.text, stderr_with_agy_error(raw_stderr, decoded.error)
-    stop_reason = (claude.stop_reason if claude is not None else None) or parse_stop_reason(stdout, stderr)
-    token_usage = decoded.usage if decoded.usage is not None else parse_token_usage(stdout, stderr)
-    decoded_stats = decoded.tool_call_stats if isinstance(decoded, DecodedAgyOutput) else None
-    stats = decoded_stats or parse_tool_call_stats(raw_stdout, stderr) or parse_tool_call_stats(stdout, stderr)
-    return stdout, stderr, stop_reason, token_usage, stats
-
-
 def run_turn(
     cmd: list[str] | TurnRequest,
     *,
@@ -588,12 +429,14 @@ def run_turn(
             elapsed_seconds=max(0.0, cfg.clock() - start),
         )
 
-    readers = _start_stream_readers(proc)
+    readers = turn_streams._start_stream_readers(proc)
     state = _init_supervision_state(cfg, start)
     breach = _supervise_process(proc, readers, cfg, state)
     # why: observed before the pipe-holder path below may stop the leftovers.
     background_commands = _report_background_commands(cfg.child_lister, proc.pid) if breach is None else ()
-    stdout, stderr, stop_reason, token_usage, stats = _decoded_turn_output(*_drain_readers(proc, readers, cfg))
+    stdout, stderr, stop_reason, token_usage, stats = turn_streams._decoded_turn_output(
+        *turn_streams._drain_readers(proc, readers, cfg)
+    )
     return TurnResult(
         returncode=proc.returncode if proc.returncode is not None else -1,
         stdout=stdout,

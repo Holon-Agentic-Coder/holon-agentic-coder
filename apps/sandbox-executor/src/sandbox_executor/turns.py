@@ -13,6 +13,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from typing import Any
 
+from sandbox_executor import turn_process_table
 from sandbox_executor.agy_stream_output import DecodedAgyOutput, decode_agy_output, stderr_with_agy_error
 from sandbox_executor.artefacts import ArtefactReport, ArtefactSpec, build_reprompt, validate_artefact
 from sandbox_executor.budgets import DEFAULT_TURN_SECONDS, BudgetBreach, Clock, Sleeper, StageTimer, TurnBudgets
@@ -36,10 +37,7 @@ TREE_SCAN_INTERVAL_SECONDS = 15.0
 # why: 5 % of one core between samples counts as tool progress, so idle helpers that wake up now and then do not.
 TOOL_SCAN_INTERVAL_SECONDS = 10.0
 TOOL_CPU_PROGRESS_SECONDS = 0.5
-PS_TIMEOUT_SECONDS = 5.0
 READER_JOIN_TIMEOUT_SECONDS = 5.0
-# why: a huge argv in a live-child or background-command warning must not flood the log.
-COMMAND_DISPLAY_CHARS = 200
 _TREE_SKIP_DIRS = frozenset({".git", ".venv", "node_modules", "__pycache__", ".pytest_cache", ".ruff_cache"})
 
 # why: only the quoted JSON key/value form counts, so prose the agent printed ("stop_reason=max_tokens") is never
@@ -137,89 +135,6 @@ def _tree_mtime(root: str | None) -> int | None:
     return newest
 
 
-# why: rows are (ppid, pgid, own CPU, reaped-children CPU); ps cannot report reaped-children CPU, so it is 0.0 on macOS.
-ProcessTable = dict[int, tuple[int, int, float, float]]
-ToolSampler = Callable[[int], dict[int, float] | None]
-ChildLister = Callable[[int], dict[int, str] | None]
-
-
-def _proc_table(proc_root: str = "/proc") -> ProcessTable | None:
-    if not os.path.isdir(proc_root):
-        return None
-    try:
-        ticks = float(os.sysconf("SC_CLK_TCK"))
-    except (AttributeError, ValueError, OSError):
-        ticks = 100.0
-    table: ProcessTable = {}
-    try:
-        entries = os.listdir(proc_root)
-    except OSError:
-        return None
-    for entry in entries:
-        if not entry.isdigit():
-            continue
-        try:
-            with open(os.path.join(proc_root, entry, "stat"), encoding="utf-8", errors="replace") as handle:
-                stat = handle.read()
-        except OSError:
-            continue
-        # why: the command name (field 2) is parenthesised and may contain spaces or ')'.
-        fields = stat[stat.rfind(")") + 2 :].split()
-        try:
-            # why: fields 14-17 of stat(5) are utime, stime, cutime and cstime.
-            own = (int(fields[11]) + int(fields[12])) / ticks
-            reaped = (int(fields[13]) + int(fields[14])) / ticks
-            table[int(entry)] = (int(fields[1]), int(fields[2]), own, reaped)
-        except (IndexError, ValueError):
-            continue
-    return table or None
-
-
-def _parse_cpu_time(text: str) -> float:
-    days = 0.0
-    if "-" in text:
-        day_text, text = text.split("-", 1)
-        days = float(day_text)
-    seconds = 0.0
-    for part in text.split(":"):
-        seconds = seconds * 60 + float(part)
-    return days * 86400 + seconds
-
-
-def _parse_ps_table(output: str) -> ProcessTable:
-    table: ProcessTable = {}
-    for line in output.splitlines():
-        parts = line.split()
-        if len(parts) != 4:
-            continue
-        try:
-            table[int(parts[0])] = (int(parts[1]), int(parts[2]), _parse_cpu_time(parts[3]), 0.0)
-        except ValueError:
-            continue
-    return table
-
-
-def _ps_table() -> ProcessTable | None:
-    try:
-        result = subprocess.run(
-            ["ps", "-A", "-o", "pid=,ppid=,pgid=,time="],
-            capture_output=True,
-            text=True,
-            timeout=PS_TIMEOUT_SECONDS,
-            check=False,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return None
-    if result.returncode != 0:
-        return None
-    return _parse_ps_table(result.stdout) or None
-
-
-def process_table() -> ProcessTable | None:
-    table = _proc_table()
-    return table if table is not None else _ps_table()
-
-
 # why: verified in the holon/agent-codex image: the codex Node wrapper spawns the native codex binary running the model
 # why: loop, so that direct child is the agent and only the CPU of tools it reaped counts as tool progress.
 WRAPPED_AGENT_PROCESS_NAMES = frozenset({"codex"})
@@ -239,7 +154,7 @@ def process_name(pid: int, proc_root: str = "/proc") -> str | None:
             ["ps", "-o", "comm=", "-p", str(pid)],
             capture_output=True,
             text=True,
-            timeout=PS_TIMEOUT_SECONDS,
+            timeout=turn_process_table.PS_TIMEOUT_SECONDS,
             check=False,
         )
     except (OSError, subprocess.SubprocessError):
@@ -248,45 +163,17 @@ def process_name(pid: int, proc_root: str = "/proc") -> str | None:
     return os.path.basename(name)[:15] or None
 
 
-def _children_of(table: ProcessTable) -> dict[int, list[int]]:
-    children: dict[int, list[int]] = {}
-    for pid, (ppid, _pgid, _cpu, _reaped) in table.items():
-        children.setdefault(ppid, []).append(pid)
-    return children
-
-
-def _descendant_members(table: ProcessTable, root_pid: int) -> set[int]:
-    children = _children_of(table)
-    members = {root_pid} | {pid for pid, (_ppid, pgid, _cpu, _reaped) in table.items() if pgid == root_pid}
-    stack = list(members)
-    while stack:
-        for child in children.get(stack.pop(), ()):
-            if child not in members:
-                members.add(child)
-                stack.append(child)
-    return members
-
-
-def _agent_pids(
-    table: ProcessTable, root_pid: int, name_of: Callable[[int], str | None], agent_names: frozenset[str]
-) -> set[int]:
-    agent_pids = {root_pid}
-    if agent_names:
-        agent_pids |= {pid for pid in _children_of(table).get(root_pid, ()) if name_of(pid) in agent_names}
-    return agent_pids
-
-
 def descendant_cpu_seconds(
     root_pid: int,
-    table_source: Callable[[], ProcessTable | None] = process_table,
+    table_source: Callable[[], turn_process_table.ProcessTable | None] = turn_process_table.process_table,
     name_of: Callable[[int], str | None] = process_name,
     agent_names: frozenset[str] = WRAPPED_AGENT_PROCESS_NAMES,
 ) -> dict[int, float] | None:
     table = table_source()
     if table is None:
         return None
-    members = _descendant_members(table, root_pid)
-    agent_pids = _agent_pids(table, root_pid, name_of, agent_names)
+    members = turn_process_table._descendant_members(table, root_pid)
+    agent_pids = turn_process_table._agent_pids(table, root_pid, name_of, agent_names)
     sample = {pid: table[pid][2] + table[pid][3] for pid in members - agent_pids if pid in table}
     for pid in agent_pids:
         reaped = table[pid][3] if pid in table else 0.0
@@ -295,46 +182,19 @@ def descendant_cpu_seconds(
     return sample
 
 
-def process_command(pid: int, proc_root: str = "/proc") -> str | None:
-    try:
-        with open(os.path.join(proc_root, str(pid), "cmdline"), "rb") as handle:
-            raw = handle.read()
-    except OSError:
-        raw = None
-    if raw is not None:
-        command = " ".join(part for part in raw.decode("utf-8", errors="replace").split("\0") if part).strip()
-    elif os.path.isdir(proc_root):
-        return None
-    else:
-        command = _ps_command(pid)
-    return command[:COMMAND_DISPLAY_CHARS] or None
-
-
-def _ps_command(pid: int) -> str:
-    try:
-        result = subprocess.run(
-            ["ps", "-o", "args=", "-p", str(pid)],
-            capture_output=True,
-            text=True,
-            timeout=PS_TIMEOUT_SECONDS,
-            check=False,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return ""
-    return result.stdout.strip() if result.returncode == 0 else ""
-
-
 def descendant_commands(
     root_pid: int,
-    table_source: Callable[[], ProcessTable | None] = process_table,
+    table_source: Callable[[], turn_process_table.ProcessTable | None] = turn_process_table.process_table,
     name_of: Callable[[int], str | None] = process_name,
-    command_of: Callable[[int], str | None] = process_command,
+    command_of: Callable[[int], str | None] = turn_process_table.process_command,
     agent_names: frozenset[str] = WRAPPED_AGENT_PROCESS_NAMES,
 ) -> dict[int, str] | None:
     table = table_source()
     if table is None:
         return None
-    members = _descendant_members(table, root_pid) - _agent_pids(table, root_pid, name_of, agent_names)
+    members = turn_process_table._descendant_members(table, root_pid) - turn_process_table._agent_pids(
+        table, root_pid, name_of, agent_names
+    )
     commands = {pid: command_of(pid) for pid in sorted(members) if pid in table}
     return {pid: command for pid, command in commands.items() if command}
 
@@ -393,8 +253,8 @@ class TurnConfig:
     getpgid: Callable[[int], int] = os.getpgid
     poll_interval: float = POLL_INTERVAL_SECONDS
     grace_seconds: float = TERMINATION_GRACE_SECONDS
-    tool_sampler: ToolSampler | None = descendant_cpu_seconds
-    child_lister: ChildLister | None = descendant_commands
+    tool_sampler: turn_process_table.ToolSampler | None = descendant_cpu_seconds
+    child_lister: turn_process_table.ChildLister | None = descendant_commands
 
 
 @dataclass(frozen=True)
@@ -474,7 +334,7 @@ def _turn_breach(
     return BudgetBreach(stage, "turn", budgets.turn_seconds, now - last_progress)
 
 
-def _live_children(child_lister: ChildLister | None, pid: int) -> dict[int, str]:
+def _live_children(child_lister: turn_process_table.ChildLister | None, pid: int) -> dict[int, str]:
     if child_lister is None:
         return {}
     try:
@@ -484,7 +344,7 @@ def _live_children(child_lister: ChildLister | None, pid: int) -> dict[int, str]
 
 
 # why: a command backgrounded with `&` stays in the runner's process group and cannot report back after the turn.
-def _report_background_commands(child_lister: ChildLister | None, pid: int) -> tuple[str, ...]:
+def _report_background_commands(child_lister: turn_process_table.ChildLister | None, pid: int) -> tuple[str, ...]:
     leftovers = _live_children(child_lister, pid)
     if leftovers:
         logger.warning(

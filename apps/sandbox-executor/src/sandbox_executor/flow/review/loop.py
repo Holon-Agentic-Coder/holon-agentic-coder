@@ -33,6 +33,7 @@ from sandbox_executor.flow.review.loop_runtime import _LoopResultInputs as _Loop
 from sandbox_executor.flow.review.loop_state import _ReviewLoopState
 from sandbox_executor.flow.review.proxy_env import review_proxy_env
 from sandbox_executor.flow.review.resolver import DispositionRecorder
+from sandbox_executor.flow.review.stall_guard import _stall_retry_refusal
 from sandbox_executor.flow.review.verdict import _loop_status as _loop_status
 from sandbox_executor.review_accounting import accounting_of
 from sandbox_executor.review_ensemble import ReviewerResult, ReviewerStatus
@@ -201,6 +202,8 @@ def run_review_loop(  # noqa: PLR0913
         return merged_res
     if refused is not None:
         return refused
+    if (stall_refusal := _stall_retry_refusal(context, rt.repo_dir, state)) is not None:
+        return stall_refusal
     _run_carried_pre_pass(rt, state)
     if (merged_exit := _run_iteration_loop(rt, state)) is not None:
         iteration, passes, pr_number = merged_exit

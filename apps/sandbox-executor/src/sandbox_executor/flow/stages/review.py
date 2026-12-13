@@ -18,6 +18,7 @@ from sandbox_executor.flow.review.ledger_commit import _close_review_stage
 from sandbox_executor.flow.review.loop import _reviewers_objected, _run_engine_review_loop
 from sandbox_executor.flow.review.proxy_env import review_proxy_env
 from sandbox_executor.flow.review.records import render_reviewer_summary_line
+from sandbox_executor.flow.review.stall_guard import _ensemble_failure_summary
 from sandbox_executor.flow.review.verdict import _ci_at_verdict_line, not_approved_verdicts, render_final_verdicts
 from sandbox_executor.flow.stages.branch_checkout import _checkout_execution_branch
 from sandbox_executor.flow.stages.review_outcome import ReviewOutcomeContext, build_review_stage_outcome
@@ -157,7 +158,7 @@ def _halted_review_message(
     if ci_checks.get("measured") is False and not context.dry_run:
         return TESTS_NOT_MEASURED_ERROR
     if loop_res.get("ensemble_verdict") == str(ConsensusVerdict.FAILED):
-        return f"Autonomous review failed: the reviewer ensemble did not complete ({summaries})."
+        return f"Autonomous review failed: {_ensemble_failure_summary(context, summaries)}."
     return None
 
 

@@ -3,7 +3,7 @@ import signal
 from pathlib import Path
 
 import pytest
-from sandbox_executor import turns
+from sandbox_executor import turn_process_table, turns
 from sandbox_executor.budgets import DEFAULT_TURN_SECONDS
 
 from tests.test_turn_supervisor import CHILD_PID, Harness, TickStream
@@ -102,9 +102,11 @@ def test_process_command_reads_proc_cmdline(tmp_path: Path) -> None:
     (tmp_path / "77" / "cmdline").write_bytes(b"uv\0run\0task\0test\0")
     (tmp_path / "79").mkdir()
     (tmp_path / "79" / "cmdline").write_bytes(b"x" * 500 + b"\0")
-    assert turns.process_command(77, proc_root=str(tmp_path)) == "uv run task test"
-    assert turns.process_command(78, proc_root=str(tmp_path)) is None
-    assert len(turns.process_command(79, proc_root=str(tmp_path))) == turns.COMMAND_DISPLAY_CHARS
+    assert turn_process_table.process_command(77, proc_root=str(tmp_path)) == "uv run task test"
+    assert turn_process_table.process_command(78, proc_root=str(tmp_path)) is None
+    assert (
+        len(turn_process_table.process_command(79, proc_root=str(tmp_path))) == turn_process_table.COMMAND_DISPLAY_CHARS
+    )
 
 
 def test_descendant_commands_exclude_the_agent_and_unreadable_processes() -> None:

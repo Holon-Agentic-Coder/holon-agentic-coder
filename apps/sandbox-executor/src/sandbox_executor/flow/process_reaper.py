@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from types import FrameType
 from typing import Any
 
-from sandbox_executor import turns
+from sandbox_executor import turn_process_table
 from sandbox_executor.launcher import run_tracking
 from sandbox_executor.launcher.run_tracking import FLOW_RUN_LABEL
 
@@ -48,7 +48,7 @@ class ReapSeams:
     docker: DockerRunner = _host_docker
     kill: Callable[[int, int], None] = os.kill
     killpg: Callable[[int, int], None] = os.killpg
-    process_table: Callable[[], turns.ProcessTable | None] = turns.process_table
+    process_table: Callable[[], turn_process_table.ProcessTable | None] = turn_process_table.process_table
     grace_seconds: float = REAP_GRACE_SECONDS
     removal_wait_seconds: float = _DETACHED_REMOVAL_WAIT_SECONDS
     sleep: Callable[[float], None] = time.sleep

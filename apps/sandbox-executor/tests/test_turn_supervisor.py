@@ -7,12 +7,12 @@ from dataclasses import dataclass
 from typing import Any
 
 import pytest
-from sandbox_executor import turns
+from sandbox_executor import turn_process_table, turn_streams, turns
 from sandbox_executor.artefacts import PLAN_SPEC
 from sandbox_executor.budgets import StageTimer, TurnBudgets
+from sandbox_executor.turn_streams import parse_stop_reason
 from sandbox_executor.turns import (
     TurnResult,
-    parse_stop_reason,
     run_turn,
     supervise_authoring_turn,
 )
@@ -52,18 +52,18 @@ class TickStream:
 class RecordedReaders(list):
     def __enter__(self):
         recorded = self
-        self._original = turns._StreamReader
+        self._original = turn_streams._StreamReader
 
         class Reader(self._original):
             def __init__(self, stream):
                 super().__init__(stream)
                 recorded.append(self)
 
-        turns._StreamReader = Reader
+        turn_streams._StreamReader = Reader
         return self
 
     def __exit__(self, *exc):
-        turns._StreamReader = self._original
+        turn_streams._StreamReader = self._original
 
     def join(self):
         for reader in self:
@@ -175,7 +175,7 @@ class Harness:
 class FakeProcFs:
     def __init__(self, tmp_path, monkeypatch):
         self._root = os.fspath(tmp_path)
-        monkeypatch.setattr(turns.os, "sysconf", lambda _name: 100)
+        monkeypatch.setattr(turn_process_table.os, "sysconf", lambda _name: 100)
 
     def write(self, pid, ppid, pgid, own_seconds, reaped_seconds):
         os.makedirs(os.path.join(self._root, str(pid)), exist_ok=True)
@@ -184,7 +184,7 @@ class FakeProcFs:
             f.write(f"{pid} (sh) S {ppid} {pgid} {pgid} 0 -1 0 0 0 0 0 {own} 0 {reaped} 0 20 0 1 0 0 0 0\n")
 
     def sampler(self, pid):
-        return turns.descendant_cpu_seconds(pid, lambda: turns._proc_table(self._root))
+        return turns.descendant_cpu_seconds(pid, lambda: turn_process_table._proc_table(self._root))
 
 
 VALID_PLAN = (

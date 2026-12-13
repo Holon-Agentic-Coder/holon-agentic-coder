@@ -126,6 +126,19 @@ class TestStage3PartialResumeDispatch:
 # the pipeline tests patch too), overrides the one that drives the exit, and pins the message, status, exit code and
 # payload.
 EXECUTE = "sandbox_executor.flow.stages.execute"
+OUTCOME = "sandbox_executor.flow.stages.execute_outcome"
+# why: bodies moved to stages/execute_outcome.py read these globals there, so the stubs must patch that module.
+OUTCOME_STUB_NAMES = frozenset(
+    {
+        "_discover_child_branch",
+        "_fetch_branch_prefix_error",
+        "_read_ledger_rows",
+        "_resolve_branch_ref",
+        "_run_decomposed_plan",
+        "_track_local_branch",
+        "changed_paths",
+    }
+)
 # Where the empty-diff guard looks up its ledger writer; one place to update when that call site moves.
 SUPERSEDING_WRITER = "sandbox_executor.flow.stages.empty_diff_outcome._append_superseding_execution_row"
 PLAN = "I-1-x/P-2-claude-agent-claude-opus-5-5/_"
@@ -190,7 +203,8 @@ def run_stage3(
         mocks: dict[str, _CallSpy] = {}
         for name, kw in stage3_stubs(**overrides).items():
             spy = _CallSpy(**kw)
-            mp.setattr(f"{EXECUTE}.{name}", spy)
+            module = OUTCOME if name in OUTCOME_STUB_NAMES else EXECUTE
+            mp.setattr(f"{module}.{name}", spy)
             mocks[name] = spy
         writer = _CallSpy(return_value=write_error)
         mp.setattr(SUPERSEDING_WRITER, writer)

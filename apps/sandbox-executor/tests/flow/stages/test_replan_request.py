@@ -166,7 +166,7 @@ class TestReplanRequestInFlow:
         monkeypatch.setattr("sandbox_executor.flow.stages.execute._plan_budget_decision", lambda *_, **__: None)
         with patch_lookup_sites(
             "sandbox_executor.flow.git_refs._fetch_branch_prefix_error",
-            "sandbox_executor.flow.stages.execute._fetch_branch_prefix_error",
+            "sandbox_executor.flow.stages.execute_outcome._fetch_branch_prefix_error",
             side_effect=fetch_fails_after_dispatch,
         ):
             res = run_execute_stage(ctx)

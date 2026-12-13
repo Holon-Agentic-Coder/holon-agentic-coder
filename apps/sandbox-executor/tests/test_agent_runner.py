@@ -18,16 +18,15 @@ from sandbox_executor.agent_attribution import ATTRIBUTION_OFF
 from sandbox_executor.agent_runner import (
     AntigravityAgentRunner,
     ClaudeAgentRunner,
-    EnvMapping,
     StandardAgentRunner,
     _clear_dir_contents,
-    _handle_remove_readonly,
-    _rmtree,
     cleanup_repo_dir,
     get_runner,
     get_workspace_dir,
     runners,
 )
+from sandbox_executor.agent_runner_base import EnvMapping
+from sandbox_executor.agent_runner_cleanup import _handle_remove_readonly, _rmtree
 from sandbox_executor.exit_errors import CliRefusal
 
 from tests.docker_image_probe import docker_image_available
@@ -481,7 +480,7 @@ def test_cleanup_invariant_descendant_of_fixture(monkeypatch: pytest.MonkeyPatch
         cleaned_paths.append(os.path.abspath(path))
         return _rmtree(path, *args, **kwargs)
 
-    monkeypatch.setattr("sandbox_executor.agent_runner._rmtree", spy_rmtree)
+    monkeypatch.setattr("sandbox_executor.agent_runner_cleanup._rmtree", spy_rmtree)
     cleanup_repo_dir(str(test_subdir), raise_on_error=True)
     assert cleaned_paths
     for cleaned in cleaned_paths:
@@ -659,7 +658,7 @@ def test_secret_bundle_failure_warning_is_redacted(monkeypatch, tmp_path, caplog
     def failing_write(_path: str, _content: str) -> None:
         raise ValueError(f"bad token {secret}")
 
-    monkeypatch.setattr("sandbox_executor.agent_runner._write_private_file", failing_write)
+    monkeypatch.setattr("sandbox_executor.agent_runner_cleanup._write_private_file", failing_write)
     with caplog.at_level(logging.WARNING, logger="sandbox_executor.agent_runner"):
         _unpack_bundle(monkeypatch, tmp_path, {"~/.config/claude/config.json": "x"})
     assert any("Failed to process secret bundle" in r.getMessage() for r in caplog.records)

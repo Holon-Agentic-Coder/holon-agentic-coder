@@ -1,6 +1,5 @@
 import logging
 import os
-import shutil
 import stat
 import sys
 import tempfile
@@ -101,6 +100,8 @@ def _handle_remove_readonly(func: Callable, path: str, *_args: Any) -> None:
 
 
 def _rmtree(path: str) -> None:
+    import shutil
+
     shutil.rmtree(path, onexc=_handle_remove_readonly)
 
 

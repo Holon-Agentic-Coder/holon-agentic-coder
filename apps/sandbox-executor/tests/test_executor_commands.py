@@ -7,11 +7,10 @@ from pathlib import Path
 import pytest
 from sandbox_executor import agent_runner
 from sandbox_executor.agent_runner import (
-    _check_forbidden_root,
     _clear_dir_contents,
-    _handle_remove_readonly,
     cleanup_repo_dir,
 )
+from sandbox_executor.agent_runner_cleanup import _check_forbidden_root, _handle_remove_readonly
 from sandbox_executor.entrypoint import executor
 from sandbox_executor.entrypoint.executor import seams
 

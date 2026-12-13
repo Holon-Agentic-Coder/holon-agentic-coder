@@ -8,12 +8,11 @@ from pathlib import Path
 import pytest
 from sandbox_executor import config_env, config_env_report, env_registry
 from sandbox_executor.agent_attribution import ATTRIBUTION_OFF
-from sandbox_executor.agent_runner import (
+from sandbox_executor.agent_runner import get_runner, runners
+from sandbox_executor.agent_runner_base import (
     CLAUDE_EXPERIMENTAL_CODE_MODE_ENV,
     ENV_CLAUDE_CODE_MODE,
     claude_code_mode_enabled,
-    get_runner,
-    runners,
 )
 from sandbox_executor.launcher import container_env
 

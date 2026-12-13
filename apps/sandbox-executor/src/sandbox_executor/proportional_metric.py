@@ -23,15 +23,21 @@ def _finite_number(value: object) -> float | None:
 
 def validate_metric_payload(metric: Any) -> list[str]:
     if not isinstance(metric, Mapping):
-        return ["intent field 'metric' must be an object carrying name, before, target_after or after, and ev_per_unit"]
+        return ["intent field 'metric' must be an object carrying name, before, target_after and ev_per_unit"]
     violations: list[str] = []
     name = metric.get("name")
     if not isinstance(name, str) or not name.strip():
         violations.append("intent field 'metric.name' must be a non-blank string naming the delivered metric")
     if _finite_number(metric.get("before")) is None:
         violations.append("intent field 'metric.before' must be a finite number")
-    if metric.get("target_after") is None and metric.get("after") is None:
-        violations.append("intent field 'metric' must carry target_after or a measured after")
+    target_after = metric.get("target_after")
+    # why: planner-side scoring plans the delta to target_after, so an after-only metric would plan at zero impact
+    if target_after is None:
+        violations.append("intent field 'metric' must carry a finite target_after for the planned metric delta")
+    elif _finite_number(target_after) is None:
+        violations.append("intent field 'metric.target_after' must be a finite number")
+    if metric.get("after") is not None and _finite_number(metric.get("after")) is None:
+        violations.append("intent field 'metric.after' must be a finite number")
     ev_per_unit = _finite_number(metric.get("ev_per_unit"))
     if ev_per_unit is None or ev_per_unit < 0:
         violations.append("intent field 'metric.ev_per_unit' must be a finite number at or above 0")
@@ -49,12 +55,13 @@ def metric_from_payload(payload: Mapping[str, Any] | None) -> ProportionalMetric
     ev_per_unit = _finite_number(metric.get("ev_per_unit"))
     target_after = _finite_number(metric.get("target_after"))
     after = _finite_number(metric.get("after"))
-    if target_after is None and after is None:
-        return None
     if not isinstance(name, str) or before is None or ev_per_unit is None or ev_per_unit < 0:
         return None
-    target = target_after if target_after is not None else after
-    if target is None:
+    if target_after is not None:
+        target = target_after
+    elif after is not None:
+        target = after
+    else:
         return None
     return ProportionalMetric(name, before, target, after, ev_per_unit)
 
@@ -117,9 +124,15 @@ def _number(value: Any) -> str:
     return f"{number:.2f}" if number is not None else "n/a"
 
 
+def _code_span_text(value: object) -> str:
+    # why: the name lands inside a markdown code span, so a backtick or newline in it would break the section
+    text = "" if value is None else str(value)
+    return text.replace("`", "").replace("\n", " ").strip() or "n/a"
+
+
 def format_metric_section(payload: dict[str, Any]) -> list[str]:
     return [
-        f"- **Metric name:** `{payload.get('name', 'n/a')}`",
+        f"- **Metric name:** `{_code_span_text(payload.get('name'))}`",
         f"- **Before:** `{_number(payload.get('before'))}`",
         f"- **Target after:** `{_number(payload.get('target_after'))}`",
         f"- **After:** `{_number(payload.get('after'))}`",

@@ -12,22 +12,32 @@ from sandbox_executor.calibration import (
     PredictedMetrics,
     compute_calibration_deltas,
     format_markdown_report,
+    generate_calibration,
     parse_actual_metrics,
+    record_calibration_action,
 )
+from sandbox_executor.calibration_predicted import overall_plan_metrics
 from sandbox_executor.calibration_record import calibration_action_row
 from sandbox_executor.entrypoint.planner_helpers import PlanContext, build_plan_entry
 from sandbox_executor.harness_reference_patterns import sample_reference
 from sandbox_executor.intent_assumption_rules import default_assumptions_fields
 from sandbox_executor.intent_payload_rules import check_intent_payload
-from sandbox_executor.plan_ev_sync import PlanMetrics, rounded_plan_ev
+from sandbox_executor.plan_ev_sync import PlanMetrics, rounded_plan_ev, write_plan_ev
 from sandbox_executor.proportional_metric import (
     ProportionalMetric,
     delivered_delta,
+    format_metric_section,
     metric_from_payload,
     planned_delta,
     proportional_impact,
+    proportional_plan_impact,
     resolve_measured_after,
 )
+
+from tests.calibrate_scenarios import run_sync_git
+from tests.test_calibration_evaluating_agent import EXEC_BRANCH, build_planned_repo
+from tests.test_calibration_evaluating_agent import PLAN_METRICS as PLANNED_REPO_METRICS
+from tests.test_planner import VALID_PLAN
 
 COVERAGE_METRIC = {
     "name": "coverage",
@@ -72,6 +82,10 @@ def test_null_metric_behaves_like_an_absent_metric() -> None:
         {"name": "coverage", "before": 100.0, "ev_per_unit": -1.0},
         {"name": "coverage", "before": True, "target_after": 40.0, "ev_per_unit": 2.0},
         {"name": "coverage", "before": float("inf"), "target_after": 40.0, "ev_per_unit": 2.0},
+        {"name": "coverage", "before": 100.0, "target_after": float("nan"), "ev_per_unit": 2.0},
+        {"name": "coverage", "before": 100.0, "target_after": "40", "ev_per_unit": 2.0},
+        {"name": "coverage", "before": 100.0, "target_after": 40.0, "ev_per_unit": 2.0, "after": float("inf")},
+        {"name": "coverage", "before": 100.0, "ev_per_unit": 2.0, "after": 55.0},
     ],
 )
 def test_malformed_metric_payloads_are_refused(metric: Any) -> None:
@@ -209,6 +223,15 @@ def test_failed_execution_scores_a_zero_delta(monkeypatch, tmp_path: Path) -> No
     assert meta["metric"]["delta"] == 0.0
 
 
+def test_failed_execution_carrying_a_metric_value_still_scores_a_zero_delta(monkeypatch, tmp_path: Path) -> None:
+    failed = {**SUMMARY_ROW, "status": "failure", "exit_code": 1, "coverage": 55.0}
+    actual, meta = _actual_with_rows(monkeypatch, tmp_path, [failed])
+    assert actual.impact == 0.0
+    assert meta["metric"]["after"] == 100.0
+    assert meta["metric"]["delta"] == 0.0
+    assert meta["metric"]["impact"] == 0.0
+
+
 def test_metric_free_execution_keeps_the_copied_predicted_impact(monkeypatch, tmp_path: Path) -> None:
     _metric_worktree(tmp_path, with_metric=False)
     jsonl = json.dumps(SUMMARY_ROW) + "\n"
@@ -294,3 +317,78 @@ def test_splitting_one_metric_into_three_prs_sums_to_the_whole() -> None:
     whole_ev = rounded_plan_ev(PlanMetrics(1.0, whole_impact, 3.0, 3.0, 3.0), 0.3, 0.5)
     part_evs = [rounded_plan_ev(PlanMetrics(1.0, impact, 1.0, 1.0, 1.0), 0.3, 0.5) for impact in part_impacts]
     assert sum(part_evs) == pytest.approx(whole_ev, abs=0.01)
+
+
+def test_format_metric_section_never_emits_an_unescaped_name() -> None:
+    lines = format_metric_section({"name": "co`verage\nrate", "before": 100.0})
+    assert lines[0] == "- **Metric name:** `coverage rate`"
+
+
+PLAN_WITHOUT_IMPACT_ROW = VALID_PLAN.replace("| impact_pred         | 10.0  |\n", "", 1)
+
+
+def _plan_file(tmp_path: Path, content: str) -> str:
+    plan = tmp_path / "plan.md"
+    plan.write_text(content, encoding="utf-8")
+    return str(plan)
+
+
+def test_write_plan_ev_rewrites_an_existing_impact_row(tmp_path: Path) -> None:
+    path = _plan_file(tmp_path, VALID_PLAN)
+
+    assert write_plan_ev(path, 7.0, proportional_plan_impact({"metric": dict(COVERAGE_METRIC)})) is True
+
+    content = Path(path).read_text(encoding="utf-8")
+    metrics = overall_plan_metrics(content)
+    assert metrics["impact"] == 120.0
+    assert metrics["ev"] == 7.0
+    assert content.count("impact_pred") == 1
+
+
+def test_write_plan_ev_inserts_a_missing_impact_row_after_the_last_table_row(tmp_path: Path) -> None:
+    path = _plan_file(tmp_path, PLAN_WITHOUT_IMPACT_ROW)
+
+    assert write_plan_ev(path, 7.0, 120.0) is True
+
+    content = Path(path).read_text(encoding="utf-8")
+    lines = content.splitlines()
+    inserted = next(index for index, line in enumerate(lines) if "impact_pred" in line)
+    assert lines[inserted - 1].startswith("| ev_pred")
+    assert content.count("impact_pred") == 1
+    assert overall_plan_metrics(content)["impact"] == 120.0
+
+
+def test_write_plan_ev_without_an_impact_argument_keeps_the_legacy_table(tmp_path: Path) -> None:
+    path = _plan_file(tmp_path, VALID_PLAN)
+
+    assert write_plan_ev(path, 7.0) is True
+
+    content = Path(path).read_text(encoding="utf-8")
+    assert overall_plan_metrics(content)["impact"] == 10.0
+
+
+def test_generate_calibration_carries_the_metric_into_the_act_cal_row(tmp_path: Path) -> None:
+    repo = build_planned_repo(tmp_path / "work", PLANNED_REPO_METRICS["ev"], PLANNED_REPO_METRICS["ev"])
+    intent_rel = "holon-knowledge/ledger/intents.jsonl"
+    (repo / intent_rel).write_text(
+        json.dumps({"branch": "I-1-cal/_", "intent_id": "I-1-cal", "metric": dict(COVERAGE_METRIC)}) + "\n",
+        encoding="utf-8",
+    )
+    run_sync_git(repo, "add", "--", intent_rel)
+    run_sync_git(repo, "commit", "-qm", "intent metric")
+
+    report = generate_calibration(EXEC_BRANCH, target_worktree=str(repo))
+
+    assert report.metric == {
+        "name": "coverage",
+        "before": 100.0,
+        "target_after": 40.0,
+        "after": 40.0,
+        "delta": 60.0,
+        "ev_per_unit": 2.0,
+        "impact": 120.0,
+    }
+    assert report.to_dict()["metric"] == report.metric
+    record = record_calibration_action(report, str(repo), "plans/I-1-cal/P-2_calibration.md")
+    assert record is not None
+    assert record["metric"] == report.metric

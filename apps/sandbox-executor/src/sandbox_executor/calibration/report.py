@@ -70,6 +70,7 @@ class CalibrationReport:
     review_accounting: dict[str, Any] | None = None
     plan_agent: str | None = None
     plan_model: str | None = None
+    metric: dict[str, Any] | None = None
     # why: self-check inputs (counted non-metadata paths, ledger summary rows read) stay out of the serialised report.
     changed_paths: list[str] | None = None
     summary_records: list[dict[str, Any]] = dataclasses.field(default_factory=list)
@@ -77,9 +78,13 @@ class CalibrationReport:
     def to_dict(self) -> dict[str, Any]:
         data: dict[str, Any] = {}
         for field in dataclasses.fields(self):
-            if field.name not in _NOT_SERIALISED:
-                value = getattr(self, field.name)
-                data[field.name] = value.to_dict() if field.name in _MODEL_FIELDS else value
+            if field.name in _NOT_SERIALISED:
+                continue
+            # why: a report without a metric keeps the legacy serialised shape, so only a carried metric joins
+            if field.name == "metric" and self.metric is None:
+                continue
+            value = getattr(self, field.name)
+            data[field.name] = value.to_dict() if field.name in _MODEL_FIELDS else value
         return data
 
 

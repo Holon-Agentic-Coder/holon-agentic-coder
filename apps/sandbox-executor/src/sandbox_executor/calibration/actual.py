@@ -190,7 +190,8 @@ def _proportional_scoring(meta: dict[str, Any], evidence: ExecutionEvidence) -> 
     metric = metric_for_plan(evidence.plan_branch, evidence.target_worktree)
     if metric is None:
         return None
-    measured = resolve_measured_after(evidence.records, metric)
+    # why: a failed execution delivered nothing, so only converged rows may carry the measured value
+    measured = resolve_measured_after([record for record in evidence.records if is_converged_record(record)], metric)
     if measured is None and is_converged_record(evidence.best_record or {}):
         measured = metric.target_after
     after = measured if measured is not None else metric.before

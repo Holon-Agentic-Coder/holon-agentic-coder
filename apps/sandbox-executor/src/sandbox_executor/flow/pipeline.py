@@ -28,6 +28,7 @@ from sandbox_executor.flow.dispatch import _stage_failure
 from sandbox_executor.flow.end_of_flow_sync import finish_flow
 from sandbox_executor.flow.github import ci_head_checks
 from sandbox_executor.flow.github.pr_halt import hold_halted_pr
+from sandbox_executor.flow.pipeline_budget import _StageBudgetMixin
 from sandbox_executor.flow.pipeline_replan import _ReplanMixin
 from sandbox_executor.flow.resume_guard import _resume_context_error
 from sandbox_executor.flow.review_restart import approval_stands, calibrate_with_review_restart
@@ -65,7 +66,7 @@ run_execute_stage = guard_stage_runner(
 )
 
 
-class PipelineEngine(_ReplanMixin):
+class PipelineEngine(_ReplanMixin, _StageBudgetMixin):
     STAGE_HANDLERS: ClassVar[dict[FlowStage, Callable[[PipelineEngine], StageResult]]] = {
         FlowStage.INTENT: lambda engine: run_intent_stage(engine.context),
         FlowStage.PLAN: lambda engine: run_plan_stage(engine.context),
@@ -94,24 +95,6 @@ class PipelineEngine(_ReplanMixin):
         # why: deliberately not checkpointed; it holds only while the first stage of a Stage 3 resume is pending.
         self._resume_partial_pending = False
         self.worktree_validator: Callable[[str], str | None] | None = None
-
-    def stage_budget_seconds(self, stage: FlowStage, result: StageResult | None = None) -> float | None:
-        if stage == FlowStage.REVIEW:
-            iterations = 1
-            if result is not None:
-                consensus = result.payload.get("consensus") if isinstance(result.payload, dict) else None
-                if isinstance(consensus, dict):
-                    try:
-                        # why: a resumed engine labels its single pass N, so passes run count, not the last label;
-                        # why: a present "passes" wins even at 0 (a dispatchless run).
-                        raw = consensus["passes"] if "passes" in consensus else consensus.get("iterations", 1)
-                        iterations = max(1, int(raw))
-                    except (TypeError, ValueError):
-                        iterations = 1
-            # why: same source as run_review_loop's per-iteration timer, so HOLON_STAGE_BUDGET_SECONDS applies to both.
-            per_iteration = self.budgets.stage_seconds("review_iteration")
-            return None if per_iteration is None else per_iteration * iterations
-        return self.budgets.stage_seconds(stage.value)
 
     def timed_execute_stage(self, stage: FlowStage) -> StageResult:
         timer = StageTimer(stage.value, self.stage_budget_seconds(stage), clock=self.clock)

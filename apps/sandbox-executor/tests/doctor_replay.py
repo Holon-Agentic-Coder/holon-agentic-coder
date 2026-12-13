@@ -42,7 +42,7 @@ from collections.abc import Iterator
 from typing import Any, TextIO
 
 import pytest
-from sandbox_executor import config_env, local_llm
+from sandbox_executor import config_env, local_llm, local_llm_health
 from sandbox_executor.cli import doctor as cli_doctor
 
 
@@ -84,7 +84,7 @@ def replayed_environment_report() -> Iterator[None]:
     real = cli_doctor.report_budgets_and_envelope
     store: dict[tuple[Any, ...], tuple[str, int]] = {}
 
-    def replaying(fetch: local_llm.Fetcher | None = None, out: TextIO | None = None) -> int:
+    def replaying(fetch: local_llm_health.Fetcher | None = None, out: TextIO | None = None) -> int:
         if out is None:
             return real(fetch=fetch)
         key = (_environment(), local_llm.host_models_json, fetch)
@@ -112,7 +112,7 @@ def replayed_direct_report() -> Iterator[None]:
     """
     report = cli_doctor.report_budgets_and_envelope
 
-    def on_a_stream(fetch: local_llm.Fetcher | None = None, out: TextIO | None = None) -> int:
+    def on_a_stream(fetch: local_llm_health.Fetcher | None = None, out: TextIO | None = None) -> int:
         if out is not None:
             return report(fetch=fetch, out=out)
         written = io.StringIO()

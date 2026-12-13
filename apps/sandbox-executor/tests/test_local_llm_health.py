@@ -8,7 +8,7 @@ import threading
 from collections.abc import Iterator
 
 import pytest
-from sandbox_executor import local_llm
+from sandbox_executor import local_llm, local_llm_health
 
 from tests.loopback_http import LoopbackHTTPServer
 
@@ -73,7 +73,7 @@ def test_groups_providers_by_server_and_skips_unprobeable_endpoints() -> None:
     }
     allow_list = {"gpu.lan"}
     config = local_llm.build_container_config(host_config, allow_list)
-    gateways = local_llm.host_gateways(host_config, config, {}, allow_list)
+    gateways = local_llm_health.host_gateways(host_config, config, {}, allow_list)
     assert gateways == [
         ("http://127.0.0.1:8000/v1", frozenset({"a", "b"})),
         ("http://gpu.lan:9000/v1", frozenset({"c"})),
@@ -84,19 +84,19 @@ def test_synthesised_provider_maps_to_configured_base_url(monkeypatch: pytest.Mo
     env = {"HOLON_LOCAL_BASE_URL": "http://localhost:11434/v1", "HOLON_LOCAL_MODELS": "m"}
     _replace_env(monkeypatch, env)
     config = local_llm.build_container_config(None)
-    gateways = local_llm.host_gateways(None, config, env)
+    gateways = local_llm_health.host_gateways(None, config, env)
     assert gateways == [("http://localhost:11434/v1", frozenset(config["providers"]))]
 
 
 @pytest.mark.parametrize(("payload", "expected"), [(HEALTH_OFF, "off"), (HEALTH_COLD, "cold"), (HEALTH_WARM, "warm")])
 def test_off_cold_warm_classification(payload: dict, expected: str) -> None:
-    health = local_llm.probe_gateway_health("http://localhost:8081/v1", fetch=_fetcher(payload))
+    health = local_llm_health.probe_gateway_health("http://localhost:8081/v1", fetch=_fetcher(payload))
     assert health.prefill_cache == expected
     assert health.cache_line().startswith(f"prefill_cache={expected}")
 
 
 def test_memory_figures_and_output_default() -> None:
-    health = local_llm.probe_gateway_health("http://localhost:8081/v1", fetch=_fetcher(HEALTH_WARM))
+    health = local_llm_health.probe_gateway_health("http://localhost:8081/v1", fetch=_fetcher(HEALTH_WARM))
     assert health.max_output_tokens == 4096
     assert health.memory["memory_used_bytes"] == 2147483648
     assert health.memory["cache_memory_bytes"] == 536870912
@@ -104,17 +104,17 @@ def test_memory_figures_and_output_default() -> None:
 
 
 def test_malformed_response_is_unknown() -> None:
-    health = local_llm.probe_gateway_health("http://localhost:8081/v1", fetch=_fetcher(HEALTH_MALFORMED))
+    health = local_llm_health.probe_gateway_health("http://localhost:8081/v1", fetch=_fetcher(HEALTH_MALFORMED))
     assert health.prefill_cache == "unknown"
-    assert local_llm.parse_gateway_health("u", ["list"]).prefill_cache == "unknown"
-    assert local_llm.parse_gateway_health("u", {"status": "ok"}).prefill_cache == "unknown"
+    assert local_llm_health.parse_gateway_health("u", ["list"]).prefill_cache == "unknown"
+    assert local_llm_health.parse_gateway_health("u", {"status": "ok"}).prefill_cache == "unknown"
 
 
 def test_network_failure_is_unknown() -> None:
     def failing(url, timeout):
         raise OSError("connection refused")
 
-    health = local_llm.probe_gateway_health("http://127.0.0.1:8081/v1", fetch=failing)
+    health = local_llm_health.probe_gateway_health("http://127.0.0.1:8081/v1", fetch=failing)
     assert health.prefill_cache == "unknown"
     assert "connection refused" in health.cache_line()
 
@@ -124,23 +124,23 @@ def test_malformed_http_response_is_unknown(exc: Exception) -> None:
     def failing(url, timeout):
         raise exc
 
-    health = local_llm.probe_gateway_health("http://127.0.0.1:8081/v1", fetch=failing)
+    health = local_llm_health.probe_gateway_health("http://127.0.0.1:8081/v1", fetch=failing)
     assert health.prefill_cache == "unknown"
     assert "health probe failed" in health.cache_line()
 
 
 def test_probe_targets_health_path_with_short_timeout() -> None:
     calls = []
-    local_llm.probe_gateway_health("http://localhost:8081/v1", fetch=_fetcher(HEALTH_OFF, calls))
+    local_llm_health.probe_gateway_health("http://localhost:8081/v1", fetch=_fetcher(HEALTH_OFF, calls))
     assert calls == [("http://localhost:8081/health", 2.0)]
 
 
 def test_never_probes_remote_or_gateway_hosts() -> None:
     calls = []
     for url in ("https://api.example.com/v1", "http://192.168.1.20:8081/v1", "http://host.docker.internal:8081/v1"):
-        assert local_llm.probe_gateway_health(url, fetch=_fetcher(HEALTH_OFF, calls)) is None, url
+        assert local_llm_health.probe_gateway_health(url, fetch=_fetcher(HEALTH_OFF, calls)) is None, url
     assert calls == []
-    allowed = local_llm.probe_gateway_health(
+    allowed = local_llm_health.probe_gateway_health(
         "http://192.168.1.20:8081/v1", fetch=_fetcher(HEALTH_OFF, calls), allow_list={"192.168.1.20"}
     )
     assert allowed.prefill_cache == "off"
@@ -149,10 +149,10 @@ def test_never_probes_remote_or_gateway_hosts() -> None:
 def test_probe_url_drops_userinfo() -> None:
     calls = []
     url = "http://user:s3cret@localhost:8081/v1"
-    health = local_llm.probe_gateway_health(url, fetch=_fetcher(HEALTH_OFF, calls))
+    health = local_llm_health.probe_gateway_health(url, fetch=_fetcher(HEALTH_OFF, calls))
     assert calls == [("http://localhost:8081/health", 2.0)]
     assert "s3cret" not in health.url
-    assert local_llm.health_url("http://[::1]:8081/v1") == "http://[::1]:8081/health"
+    assert local_llm_health.health_url("http://[::1]:8081/v1") == "http://[::1]:8081/health"
 
 
 def test_redact_url_drops_userinfo_query_and_fragment() -> None:
@@ -267,10 +267,10 @@ def test_config_error_and_logs_never_echo_userinfo(
 def test_only_http_and_https_are_probed() -> None:
     calls = []
     for url in ("file://localhost/etc", "ftp://127.0.0.1:21/x", "gopher://localhost:70/x"):
-        assert local_llm.health_url(url) is None, url
-        assert local_llm.probe_gateway_health(url, fetch=_fetcher(HEALTH_OFF, calls)) is None, url
+        assert local_llm_health.health_url(url) is None, url
+        assert local_llm_health.probe_gateway_health(url, fetch=_fetcher(HEALTH_OFF, calls)) is None, url
     assert calls == []
-    assert local_llm.health_url("HTTPS://localhost:8443/v1") == "https://localhost:8443/health"
+    assert local_llm_health.health_url("HTTPS://localhost:8443/v1") == "https://localhost:8443/health"
     with pytest.raises(ValueError):
         local_llm._default_fetch("file:///etc/hosts", 1.0)
 
@@ -293,7 +293,7 @@ def test_default_fetch_caps_the_response_read() -> None:
     with _serve_on_loopback(Flood) as port:
         with pytest.raises(ValueError):
             local_llm._default_fetch(f"http://127.0.0.1:{port}/health", 2.0)
-        health = local_llm.probe_gateway_health(f"http://127.0.0.1:{port}/v1")
+        health = local_llm_health.probe_gateway_health(f"http://127.0.0.1:{port}/v1")
     assert health.prefill_cache == "unknown"
     assert "exceeds" in health.error
 
@@ -309,14 +309,14 @@ def test_default_fetch_refuses_redirects() -> None:
             pass
 
     with _serve_on_loopback(Redirector) as port:
-        health = local_llm.probe_gateway_health(f"http://127.0.0.1:{port}/v1")
+        health = local_llm_health.probe_gateway_health(f"http://127.0.0.1:{port}/v1")
     assert health.prefill_cache == "unknown"
     assert "redirect refused" in health.error
 
 
 def test_max_prompt_tokens_parsed_from_defaults_or_top_level() -> None:
     nested = {"effective_defaults": {"max_output_tokens": 16384, "max_prompt_tokens": 262144}}
-    assert local_llm.parse_gateway_health("u", nested).max_prompt_tokens == 262144
+    assert local_llm_health.parse_gateway_health("u", nested).max_prompt_tokens == 262144
     top = {"effective_defaults": {"max_output_tokens": 16384}, "max_prompt_tokens": 32768}
-    assert local_llm.parse_gateway_health("u", top).max_prompt_tokens == 32768
-    assert local_llm.parse_gateway_health("u", HEALTH_OFF).max_prompt_tokens is None
+    assert local_llm_health.parse_gateway_health("u", top).max_prompt_tokens == 32768
+    assert local_llm_health.parse_gateway_health("u", HEALTH_OFF).max_prompt_tokens is None

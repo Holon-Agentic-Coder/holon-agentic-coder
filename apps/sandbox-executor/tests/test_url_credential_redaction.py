@@ -14,7 +14,7 @@ from collections.abc import Callable, Iterator
 from urllib.parse import urlsplit
 
 import pytest
-from sandbox_executor import cli, local_llm
+from sandbox_executor import cli, local_llm, local_llm_health
 from sandbox_executor.cli import doctor as cli_doctor
 from sandbox_executor.launcher import proxy_readiness, root_ca
 
@@ -227,10 +227,10 @@ def _gateway_probe(value: str) -> list[str]:
     with pytest.MonkeyPatch.context() as mp, _captured({}) as out:
         mp.setattr(local_llm.urllib.request, "build_opener", _refusing_opener)
         for fetch in (*_fetchers(texts), None):
-            health = local_llm.probe_gateway_health(value, fetch=fetch)
+            health = local_llm_health.probe_gateway_health(value, fetch=fetch)
             if health is not None:
                 out.extend((health.url, health.cache_line(), repr(health)))
-        out.extend((repr(local_llm.health_url(value)), local_llm.redact_url(value)))
+        out.extend((repr(local_llm_health.health_url(value)), local_llm.redact_url(value)))
         try:
             scheme = urlsplit(value).scheme.lower()
         except ValueError:

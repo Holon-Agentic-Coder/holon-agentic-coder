@@ -2,7 +2,7 @@ import argparse
 import sys
 from typing import Any
 
-from sandbox_executor import config_env, local_llm
+from sandbox_executor import config_env, local_llm_health
 from sandbox_executor.agent_defaults import (
     MissingAgentRunnerError,
     MissingModelError,
@@ -31,7 +31,7 @@ def _configuration_section(args: argparse.Namespace) -> tuple[dict[str, Any], li
     )
 
 
-def run_doctor(args: argparse.Namespace, fetch: local_llm.Fetcher | None = None) -> int:
+def run_doctor(args: argparse.Namespace, fetch: local_llm_health.Fetcher | None = None) -> int:
     import io
     import json
 

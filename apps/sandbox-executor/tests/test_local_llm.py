@@ -6,7 +6,7 @@ import tempfile
 from pathlib import Path
 
 import pytest
-from sandbox_executor import cli, local_llm
+from sandbox_executor import cli, local_llm, local_llm_health, local_llm_json
 from sandbox_executor.launcher import proxy_paths, proxy_readiness, root_ca, sidecar
 
 from tests.env_file_capture import DockerEnvFileRecorder
@@ -370,7 +370,9 @@ def test_loader_rejects_bad_encoding_huge_numbers_and_deep_nesting(tmp_path: Pat
         "float-overflow": b'{"x": 1e400}',
         "nan": b'{"x": NaN}',
         "deep": b"[" * 200_000,
-        "past-depth-bound": b'{"a":' * (local_llm.MAX_JSON_DEPTH + 1) + b"1" + b"}" * (local_llm.MAX_JSON_DEPTH + 1),
+        "past-depth-bound": (
+            b'{"a":' * (local_llm_json.MAX_JSON_DEPTH + 1) + b"1" + b"}" * (local_llm_json.MAX_JSON_DEPTH + 1)
+        ),
     }
     for case, raw in cases.items():
         case_dir = tmp_path / case
@@ -393,9 +395,9 @@ def test_non_dict_providers_is_a_config_error_everywhere(providers: object) -> N
     # why: regression: host_base_urls used to raise AttributeError on a list of providers
     config = {"providers": providers}
     for consumer in (
-        lambda c: local_llm.host_base_urls(c, {}),
-        lambda c: local_llm.unparseable_base_url_sources(c, {}),
-        lambda c: local_llm.host_gateways(c, {"providers": {}}, {}),
+        lambda c: local_llm_health.host_base_urls(c, {}),
+        lambda c: local_llm_health.unparseable_base_url_sources(c, {}),
+        lambda c: local_llm_health.host_gateways(c, {"providers": {}}, {}),
         local_llm.build_container_config,
     ):
         with pytest.raises(local_llm.LocalLLMConfigError, match="'providers' must be an object"):
@@ -506,6 +508,8 @@ def test_loader_message_escapes_non_utf8_path(tmp_path: Path) -> None:
 
 def test_probe_survives_deeply_nested_health_body() -> None:
     # why: regression: a 200 KB body of [ raised RecursionError out of the probe
-    health = local_llm.probe_gateway_health("http://127.0.0.1:8081/v1", fetch=lambda url, timeout: b"[" * 200_000)
+    health = local_llm_health.probe_gateway_health(
+        "http://127.0.0.1:8081/v1", fetch=lambda url, timeout: b"[" * 200_000
+    )
     assert health.prefill_cache == "unknown"
     assert "nested deeper than" in health.error

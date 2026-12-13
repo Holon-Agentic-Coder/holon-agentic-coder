@@ -6,7 +6,8 @@ from collections.abc import Mapping, MutableMapping
 from pathlib import Path
 
 from sandbox_executor import budgets, config_env_secrets
-from sandbox_executor.agent_runner import ENV_CLAUDE_CODE_MODE, RETIRED_ENV_VARS
+from sandbox_executor.agent_runner import RETIRED_ENV_VARS
+from sandbox_executor.agent_runner_base import ENV_CLAUDE_CODE_MODE
 from sandbox_executor.config_env_keys import (
     DOCUMENTED_KEYS,
     HOST_SET_KEYS,

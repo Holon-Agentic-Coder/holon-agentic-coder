@@ -3,14 +3,12 @@ import json
 import logging
 import os
 import re
-import stat
 import subprocess
 import sys
-import tempfile
-from collections.abc import Callable, Mapping
+from collections.abc import Mapping
 from typing import Any
 
-from sandbox_executor import local_llm
+from sandbox_executor import agent_runner_base, agent_runner_cleanup, local_llm
 from sandbox_executor.agent_attribution import attribution_off_settings, place_settings_arg
 from sandbox_executor.env_resolve import env_value
 from sandbox_executor.exit_errors import CliRefusal
@@ -20,140 +18,15 @@ from sandbox_executor.runners.antigravity import supports_effort as antigravity_
 
 logger = logging.getLogger(__name__)
 
-_OWNER_ONLY_DIR_MODE = 0o700
-_OWNER_ONLY_FILE_MODE = 0o600
-
-
-def _make_private_dirs(directory: str) -> None:
-    missing: list[str] = []
-    current = directory
-    while current and not os.path.lexists(current):
-        missing.append(current)
-        parent = os.path.dirname(current)
-        if parent == current:
-            break
-        current = parent
-    for path in reversed(missing):
-        try:
-            os.mkdir(path, _OWNER_ONLY_DIR_MODE)
-        except FileExistsError:
-            continue
-        os.chmod(path, _OWNER_ONLY_DIR_MODE)
-
-
-def _write_private_file(path: str, content: str) -> None:
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, _OWNER_ONLY_FILE_MODE)
-    try:
-        os.fchmod(fd, _OWNER_ONLY_FILE_MODE)
-        handle = os.fdopen(fd, "w")
-    except BaseException:
-        os.close(fd)
-        raise
-    with handle:
-        handle.write(content)
-
-
-ALLOWED_PARENTS = {
-    "/home",
-    "/Users",
-    "/tmp",
-    "/var/tmp",
-    "/private/var/folders",
-    "/var/folders",
-    os.path.expanduser("~/.holon-sandbox"),
-    os.path.expanduser("~/.holon"),
-}
-
-_temp = tempfile.gettempdir()
-if _temp != "/":
-    ALLOWED_PARENTS.add(_temp)
-
-ALLOWED_EXACT = {
-    "/workspace",
-    "/repo",
-}
-
-ALLOWED_PARENT_RESOLVED = {os.path.abspath(p) for p in ALLOWED_PARENTS} | {os.path.realpath(p) for p in ALLOWED_PARENTS}
-ALLOWED_EXACT_RESOLVED = {os.path.abspath(e) for e in ALLOWED_EXACT} | {os.path.realpath(e) for e in ALLOWED_EXACT}
-
-
-def _check_forbidden_root(path: str) -> None:
-    abs_path = os.path.abspath(path)
-    real_path = os.path.realpath(path)
-
-    for p in (abs_path, real_path):
-        if p == "/":
-            raise RuntimeError(f"Refusing to perform operation on system root-level directory: {path}")
-
-        p_allowed = False
-        if p in ALLOWED_EXACT_RESOLVED:
-            p_allowed = True
-        else:
-            for parent_p in ALLOWED_PARENT_RESOLVED:
-                if p.startswith(parent_p.rstrip("/") + "/"):
-                    p_allowed = True
-                    break
-        if not p_allowed:
-            msg = f"Refusing to perform operation on system root-level directory: {path}"
-            raise RuntimeError(msg)
-
-
-def _handle_remove_readonly(func: Callable, path: str, *_args: Any) -> None:
-    try:
-        if os.path.isdir(path):
-            os.chmod(path, stat.S_IWUSR | stat.S_IRUSR | stat.S_IXUSR, follow_symlinks=False)
-        else:
-            os.chmod(path, stat.S_IWUSR | stat.S_IRUSR, follow_symlinks=False)
-    except (OSError, NotImplementedError) as err:
-        logger.debug("Failed to set write permissions on %s: %s", path, err)
-    func(path)
-
-
-def _rmtree(path: str) -> None:
-    import shutil
-
-    shutil.rmtree(path, onexc=_handle_remove_readonly)
-
-
-def _remove_dir_entry(item_path: str) -> None:
-    if not os.path.islink(item_path) and os.path.isdir(item_path):
-        _rmtree(item_path)
-        return
-    try:
-        os.unlink(item_path)
-    except PermissionError:
-        if not os.path.islink(item_path):
-            os.chmod(item_path, stat.S_IWUSR | stat.S_IRUSR)
-        os.unlink(item_path)
-
-
-def _list_clearable_entries(path: str, raise_on_error: bool) -> list[str] | None:
-    if not os.path.isdir(path):
-        return None
-    try:
-        _check_forbidden_root(path)
-    except RuntimeError as e:
-        if raise_on_error:
-            raise
-        print(f"Warning: {e}", file=sys.stderr)
-        return None
-    try:
-        return os.listdir(path)
-    except PermissionError as e:
-        if raise_on_error:
-            raise
-        print(f"Warning: Failed to list directory {path}: {e}", file=sys.stderr)
-        return None
-
 
 def _clear_dir_contents(path: str, raise_on_error: bool = False) -> None:
-    items = _list_clearable_entries(path, raise_on_error)
+    items = agent_runner_cleanup._list_clearable_entries(path, raise_on_error)
     if items is None:
         return
     for item in items:
         item_path = os.path.join(path, item)
         try:
-            _remove_dir_entry(item_path)
+            agent_runner_cleanup._remove_dir_entry(item_path)
         except Exception as e:
             if raise_on_error:
                 raise
@@ -164,13 +37,13 @@ def cleanup_target_worktree(target_worktree: str, raise_on_error: bool = False) 
     if not os.path.lexists(target_worktree):
         return
     try:
-        _check_forbidden_root(target_worktree)
+        agent_runner_cleanup._check_forbidden_root(target_worktree)
         if os.path.ismount(target_worktree):
             _clear_dir_contents(target_worktree, raise_on_error=raise_on_error)
         elif os.path.islink(target_worktree):
             os.unlink(target_worktree)
         elif os.path.isdir(target_worktree):
-            _rmtree(target_worktree)
+            agent_runner_cleanup._rmtree(target_worktree)
         else:
             os.remove(target_worktree)
     except Exception as e:
@@ -228,30 +101,6 @@ def get_workspace_dir() -> str:
     return os.path.expanduser("~/.holon-sandbox/workspace") if in_sandbox else os.path.expanduser("~/.holon/repo")
 
 
-_TRUTHY = ("1", "true", "yes", "on")
-_FALSY = ("0", "false", "no", "off")
-ENV_CLAUDE_CODE_MODE = "HOLON_CLAUDE_CODE_MODE"
-CLAUDE_EXPERIMENTAL_CODE_MODE_ENV = "CLAUDE_CODE_EXPERIMENTAL_CODE_MODE"
-
-
-def skip_permissions_enabled() -> bool:
-    return env_value("HOLON_AGENT_SKIP_PERMISSIONS", "true").lower() in _TRUTHY
-
-
-def claude_code_mode_enabled() -> bool:
-    val = env_value(ENV_CLAUDE_CODE_MODE)
-    if val is None:
-        return True
-    return val.strip().lower() not in _FALSY
-
-
-class EnvMapping:
-    def __init__(self, env_var: str, flag: str, is_boolean: bool = False) -> None:
-        self.env_var = env_var
-        self.flag = flag
-        self.is_boolean = is_boolean
-
-
 class AgentRunner:
     uses_stdin: bool = False
 
@@ -280,39 +129,6 @@ class AgentRunner:
         raise NotImplementedError
 
 
-def _sync_prompt_file(prompt_file: str, full_prompt: str) -> None:
-    if not prompt_file or not os.path.isabs(prompt_file):
-        return
-    try:
-        if os.path.exists(prompt_file):
-            with open(prompt_file, encoding="utf-8") as f:
-                if f.read() == full_prompt:
-                    return
-        prompt_dir = os.path.dirname(os.path.abspath(prompt_file))
-        if prompt_dir:
-            os.makedirs(prompt_dir, exist_ok=True)
-        with open(prompt_file, "w", encoding="utf-8") as f:
-            f.write(full_prompt)
-    except OSError as err:
-        logger.warning("Failed to sync prompt file '%s': %s", prompt_file, err)
-
-
-def _discover_local_provider_from_models_json(models_path: str) -> str:
-    if not models_path or not os.path.isfile(models_path):
-        return ""
-    try:
-        with open(models_path, encoding="utf-8") as f:
-            m_data = json.load(f)
-        provs = m_data.get("providers", {})
-        if len(provs) == 1:
-            return next(iter(provs.keys()))
-        if "local" in provs:
-            return "local"
-    except (OSError, json.JSONDecodeError, ValueError, TypeError, AttributeError) as err:
-        logger.warning("Failed to discover local provider from %s: %s", models_path, redact_agent_secrets(str(err)))
-    return ""
-
-
 class StandardAgentRunner(AgentRunner):
     uses_stdin: bool = True
 
@@ -323,7 +139,7 @@ class StandardAgentRunner(AgentRunner):
         model_flag: str,
         prefix: list[str] | None = None,
         suffix: list[str] | None = None,
-        env_mappings: list[EnvMapping] | None = None,
+        env_mappings: list[agent_runner_base.EnvMapping] | None = None,
         bypass_flags: list[str] | None = None,
     ) -> None:
         super().__init__(agent_id, binary_name, model_flag)
@@ -347,8 +163,8 @@ class StandardAgentRunner(AgentRunner):
             full_dest = os.path.realpath(os.path.expanduser(rel_path))
             if not full_dest.startswith(base_home):
                 raise ValueError(f"Path traversal detected in config_files path: {rel_path}")
-            _make_private_dirs(os.path.dirname(full_dest))
-            _write_private_file(full_dest, content)
+            agent_runner_cleanup._make_private_dirs(os.path.dirname(full_dest))
+            agent_runner_cleanup._write_private_file(full_dest, content)
             self._ephemeral_files.append(full_dest)
         if self._ephemeral_files:
             atexit.register(self.cleanup_ephemeral_credentials)
@@ -378,7 +194,7 @@ class StandardAgentRunner(AgentRunner):
             try:
                 if os.path.exists(path):
                     if os.path.isdir(path):
-                        _rmtree(path)
+                        agent_runner_cleanup._rmtree(path)
                     else:
                         os.remove(path)
             except Exception as e:
@@ -400,7 +216,11 @@ class StandardAgentRunner(AgentRunner):
     def compose_cmd(
         self, model_name: str, full_prompt: str, *, env_overrides: Mapping[str, str] | None = None
     ) -> list[str]:
-        prefix = [*self.prefix, *self.bypass_flags] if self.bypass_flags and skip_permissions_enabled() else self.prefix
+        prefix = (
+            [*self.prefix, *self.bypass_flags]
+            if self.bypass_flags and agent_runner_base.skip_permissions_enabled()
+            else self.prefix
+        )
         cmd = [self.binary_name, *prefix, self.model_flag, model_name, *self.suffix]
         self._append_env_mappings(cmd, env_overrides=env_overrides)
         cmd.append(full_prompt)
@@ -432,7 +252,7 @@ class StandardAgentRunner(AgentRunner):
         if not local_prov:
             agent_dir = env_value(local_llm.ENV_PI_AGENT_DIR, "")
             models_path = os.path.join(agent_dir, "models.json") if agent_dir else ""
-            local_prov = _discover_local_provider_from_models_json(models_path)
+            local_prov = agent_runner_base._discover_local_provider_from_models_json(models_path)
         return {"HOLON_AGENT_PROVIDER": local_prov} if local_prov else {}
 
     def build_cmd(
@@ -446,11 +266,11 @@ class StandardAgentRunner(AgentRunner):
         env_overrides = self._resolved_provider_overrides()
 
         if prompt_file:
-            _sync_prompt_file(prompt_file, full_prompt)
+            agent_runner_base._sync_prompt_file(prompt_file, full_prompt)
             if self.uses_stdin:
                 prefix = (
                     [*self.prefix, *self.bypass_flags]
-                    if self.bypass_flags and skip_permissions_enabled()
+                    if self.bypass_flags and agent_runner_base.skip_permissions_enabled()
                     else self.prefix
                 )
                 cmd = [self.binary_name, *prefix, self.model_flag, model_name, *self.suffix]
@@ -521,7 +341,7 @@ class AntigravityAgentRunner(StandardAgentRunner):
         # why: read at call time so a changed environment takes effect without re-import.
         prefix = list(self.prefix)
         suffix = list(self.suffix)
-        if skip_permissions_enabled():
+        if agent_runner_base.skip_permissions_enabled():
             prefix.append("--dangerously-skip-permissions")
         effort = env_value("HOLON_AGENT_EFFORT", "medium")
         if antigravity_supports_effort(model_name, effort):
@@ -545,7 +365,7 @@ class AntigravityAgentRunner(StandardAgentRunner):
     ) -> list[str]:
         self.validate()
         if prompt_file:
-            _sync_prompt_file(prompt_file, full_prompt)
+            agent_runner_base._sync_prompt_file(prompt_file, full_prompt)
             return self.compose_cmd(model_name, f"@{prompt_file}", stream_json=True)
         return self.compose_cmd(model_name, full_prompt, stream_json=True)
 
@@ -570,17 +390,12 @@ class PiAgentRunner(StandardAgentRunner):
             model_flag=model_flag,
             prefix=kwargs.pop("prefix", ["-p"]),
             suffix=kwargs.pop("suffix", None),
-            env_mappings=kwargs.pop("env_mappings", [EnvMapping("HOLON_AGENT_PROVIDER", "--provider")]),
+            env_mappings=kwargs.pop(
+                "env_mappings", [agent_runner_base.EnvMapping("HOLON_AGENT_PROVIDER", "--provider")]
+            ),
             bypass_flags=kwargs.pop("bypass_flags", None),
             **kwargs,
         )
-
-
-def _with_json_output(cmd: list[str]) -> list[str]:
-    if "-p" not in cmd or "--output-format" in cmd:
-        return cmd
-    print_flag = cmd.index("-p")
-    return [*cmd[:print_flag], "--output-format", "json", *cmd[print_flag:]]
 
 
 class ClaudeAgentRunner(StandardAgentRunner):
@@ -603,7 +418,9 @@ class ClaudeAgentRunner(StandardAgentRunner):
                 "bypass_flags", ["--allow-dangerously-skip-permissions", "--permission-mode", "bypassPermissions"]
             ),
             # why: the raw value serves only the host pre-flight probe; a turn argv carries a private file path.
-            env_mappings=kwargs.pop("env_mappings", [EnvMapping("HOLON_AGENT_SETTINGS", "--settings")]),
+            env_mappings=kwargs.pop(
+                "env_mappings", [agent_runner_base.EnvMapping("HOLON_AGENT_SETTINGS", "--settings")]
+            ),
             **kwargs,
         )
 
@@ -615,14 +432,20 @@ class ClaudeAgentRunner(StandardAgentRunner):
         full_prompt: str = "",
     ) -> list[str]:
         cmd = super().build_cmd(model_name, prompt_file, intent_file, full_prompt)
-        return _with_json_output(self._with_private_settings(cmd))
+        return agent_runner_base._with_json_output(self._with_private_settings(cmd))
 
     def build_command(self, prompt: str, model_name: str) -> list[str]:
         cmd = self.compose_cmd(model_name, prompt)
-        return _with_json_output(self._with_private_settings(cmd) if env_value("HOLON_AGENT_SETTINGS") else cmd)
+        return agent_runner_base._with_json_output(
+            self._with_private_settings(cmd) if env_value("HOLON_AGENT_SETTINGS") else cmd
+        )
 
     def _with_private_settings(self, cmd: list[str]) -> list[str]:
-        default_env = {CLAUDE_EXPERIMENTAL_CODE_MODE_ENV: "1"} if claude_code_mode_enabled() else None
+        default_env = (
+            {agent_runner_base.CLAUDE_EXPERIMENTAL_CODE_MODE_ENV: "1"}
+            if agent_runner_base.claude_code_mode_enabled()
+            else None
+        )
         value = attribution_off_settings(env_value("HOLON_AGENT_SETTINGS"), default_env=default_env)
         return place_settings_arg(cmd, self.model_flag, value)
 
@@ -643,7 +466,7 @@ class OpenCodeAgentRunner(StandardAgentRunner):
             model_flag=model_flag,
             prefix=kwargs.pop("prefix", ["run"]),
             suffix=kwargs.pop("suffix", None),
-            env_mappings=kwargs.pop("env_mappings", [EnvMapping("HOLON_AGENT_MODE", "--agent")]),
+            env_mappings=kwargs.pop("env_mappings", [agent_runner_base.EnvMapping("HOLON_AGENT_MODE", "--agent")]),
             bypass_flags=kwargs.pop("bypass_flags", None),
             **kwargs,
         )
@@ -668,9 +491,9 @@ class CodexAgentRunner(StandardAgentRunner):
             env_mappings=kwargs.pop(
                 "env_mappings",
                 [
-                    EnvMapping("HOLON_AGENT_OSS_MODE", "--oss", is_boolean=True),
-                    EnvMapping("HOLON_AGENT_LOCAL_PROVIDER", "--local-provider"),
-                    EnvMapping("HOLON_AGENT_CONFIG", "-c"),
+                    agent_runner_base.EnvMapping("HOLON_AGENT_OSS_MODE", "--oss", is_boolean=True),
+                    agent_runner_base.EnvMapping("HOLON_AGENT_LOCAL_PROVIDER", "--local-provider"),
+                    agent_runner_base.EnvMapping("HOLON_AGENT_CONFIG", "-c"),
                 ],
             ),
             bypass_flags=kwargs.pop("bypass_flags", None),

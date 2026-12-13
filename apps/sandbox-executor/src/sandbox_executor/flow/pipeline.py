@@ -32,7 +32,7 @@ from sandbox_executor.flow.pipeline_budget import _StageBudgetMixin
 from sandbox_executor.flow.pipeline_replan import _ReplanMixin
 from sandbox_executor.flow.resume_guard import _resume_context_error
 from sandbox_executor.flow.review_restart import approval_stands, calibrate_with_review_restart
-from sandbox_executor.flow.stage_status import REVIEW_BOUNDARY_STATUSES
+from sandbox_executor.flow.stage_status import _PIPELINE_STOP_STATUSES, REVIEW_BOUNDARY_STATUSES
 from sandbox_executor.flow.stages.calibrate import run_calibrate_stage
 from sandbox_executor.flow.stages.children import _register_child_pipeline_runner, resume_children
 from sandbox_executor.flow.stages.execute import run_execute_stage as _dispatch_execute_stage
@@ -114,7 +114,7 @@ class PipelineEngine(_ReplanMixin, _StageBudgetMixin):
         if budget_seconds is None:
             result.payload = {**result.payload, "stage_budget": UNLIMITED}
             return result
-        if elapsed > budget_seconds and result.status not in (StageStatus.FAILED, StageStatus.SKIPPED):
+        if elapsed > budget_seconds and result.status not in (*_PIPELINE_STOP_STATUSES, StageStatus.SKIPPED):
             # why: a decomposed Execute stage spans whole child pipelines whose stages ran under their own budgets.
             if stage in self.POST_HOC_BUDGET_EXEMPT or result.payload.get("decomposed"):
                 result.payload = {
@@ -256,7 +256,7 @@ class PipelineEngine(_ReplanMixin, _StageBudgetMixin):
             if stage == FlowStage.EXECUTE:
                 result = self._replan_after_over_budget(result)
 
-            if result.status == StageStatus.FAILED:
+            if result.status in _PIPELINE_STOP_STATUSES:
                 # why: result.stage, not stage, because a failed re-plan ends the run in Stage 2.
                 self.context.log(f"Pipeline halted due to failure in stage '{result.stage.value}'.")
                 break

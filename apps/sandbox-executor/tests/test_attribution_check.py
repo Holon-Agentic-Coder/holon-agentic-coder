@@ -13,6 +13,7 @@ from sandbox_executor.attribution_check import (
     find_attribution_trailers,
     is_attribution_line,
 )
+
 from scripts.check_commit_trailers import ATTRIBUTION_PREFIXES as CI_PREFIXES
 from scripts.check_commit_trailers import ROBOT_EMOJI as CI_ROBOT_EMOJI
 from scripts.check_commit_trailers import find_attribution_lines
@@ -150,7 +151,7 @@ def test_opt_out_downgrades_the_verdict_to_a_warning(repo: Path, monkeypatch: py
 def test_comment_and_robot_emoji_only_lines_are_not_reported(repo: Path) -> None:
     _commit(repo, "a", "base")
     base = _git(repo, "rev-parse", "HEAD").strip()
-    _commit(repo, "b", f"feat: x\n\n# co-authored-by: someone <someone@example.com>\n\U0001f916")
+    _commit(repo, "b", "feat: x\n\n# co-authored-by: someone <someone@example.com>\n\U0001f916")
     assert find_attribution_trailers(base, _runner(repo)) == []
 
 

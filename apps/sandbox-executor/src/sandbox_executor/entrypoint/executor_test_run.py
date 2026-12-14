@@ -3,6 +3,7 @@ from __future__ import annotations
 import functools
 import math
 import os
+import subprocess
 import sys
 import time
 from collections.abc import Callable
@@ -11,6 +12,8 @@ from typing import Any
 
 from sandbox_executor.budgets import StageTimer, load_budgets
 from sandbox_executor.entrypoint.conflict_resolver import run_agent_turn
+from sandbox_executor.entrypoint.impacted_tests import ImpactedTests
+from sandbox_executor.entrypoint.review_verification import missing_tool_result
 from sandbox_executor.entrypoint.test_failure_classify import (
     BaseSnapshot,
     ShortSummaryRunner,
@@ -28,11 +31,20 @@ from sandbox_executor.entrypoint.test_failure_loop import (
     measurement_passed,
 )
 from sandbox_executor.entrypoint.test_failure_record import LEDGER_RELPATH, STAGE_3, record_test_failure
-from sandbox_executor.entrypoint.test_measurement import TestMeasurement, run_test_task
+from sandbox_executor.entrypoint.test_measurement import (
+    TIMEOUT_EXIT_CODE,
+    Runner,
+    TestMeasurement,
+    measure_from_result,
+    run_in_process_group,
+    run_test_task,
+)
 from sandbox_executor.env_resolve import env_value
 from sandbox_executor.model_tiers import start_tier, tier_ladder
 
 TEST_SOURCE_STAGE_3 = "stage_3"
+TEST_SOURCE_IMPACTED_PRECHECK = "stage_3_impacted_precheck"
+IMPACTED_PRECHECK_TIMEOUT_SECONDS = 300.0
 _MAX_LOGGED_STRAY_PATHS = 5
 _MAX_PRE_EXISTING_FAILURES = 50
 
@@ -172,6 +184,47 @@ def _run_failure_loop(
     if outcome.status in ("blocked", "exhausted"):
         print(f"Test failure {outcome.status}: {outcome.evidence_text}", file=sys.stderr)
     return outcome, marked
+
+
+def run_impacted_precheck(
+    workspace: str, impacted: ImpactedTests, runner: Runner | None = None
+) -> TestMeasurement | None:
+    if not impacted.has_targeted_tests():
+        return None
+    argv = impacted.pytest_argv()
+    run = runner or run_in_process_group
+    try:
+        return measure_from_result(run(argv, workspace, IMPACTED_PRECHECK_TIMEOUT_SECONDS))
+    except subprocess.TimeoutExpired:
+        return TestMeasurement(
+            None,
+            None,
+            None,
+            None,
+            TIMEOUT_EXIT_CODE,
+            f"the impacted pre-check timed out after {IMPACTED_PRECHECK_TIMEOUT_SECONDS:g} seconds",
+            "",
+        )
+    except OSError as exc:
+        failed = missing_tool_result(argv, exc)
+        return TestMeasurement(None, None, None, None, failed.returncode, failed.stderr, "")
+
+
+def measure_executor_tests_with_impacted_precheck(
+    workspace: str, repo: Any, exec_status: str, impacted: ImpactedTests, *, fixer: FixRunner | None = None
+) -> dict[str, Any]:
+    if exec_status != "success":
+        return {}
+    if impacted.has_targeted_tests():
+        precheck = run_impacted_precheck(workspace, impacted)
+        if precheck is not None and precheck.exit_code != 0:
+            print(
+                f"Impacted pre-check failed (exit code {precheck.exit_code}); "
+                f"skipping the full suite: {precheck.run_error or precheck.output_excerpt}",
+                file=sys.stderr,
+            )
+            return {**measurement_fields(precheck), "test_source": TEST_SOURCE_IMPACTED_PRECHECK}
+    return measure_executor_tests(workspace, repo, exec_status, fixer=fixer)
 
 
 def measure_executor_tests(

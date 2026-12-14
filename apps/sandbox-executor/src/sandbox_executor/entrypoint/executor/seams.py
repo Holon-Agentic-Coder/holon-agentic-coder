@@ -45,6 +45,9 @@ def measure_executor_tests_with_precheck(
     fixer: FixRunner | None = None,
     touched_paths: Sequence[str] | None = None,
 ) -> dict[str, Any]:
+    # why: a failed agent run must keep the empty measurement fields, so no targeted pytest runs before that gate
+    if exec_status != "success":
+        return {}
     precheck = run_impacted_precheck(repo_dir, touched_paths) if touched_paths else None
     if precheck is not None and not measurement_passed(precheck):
         print("The impacted-test pre-check failed; the full suite is skipped.")

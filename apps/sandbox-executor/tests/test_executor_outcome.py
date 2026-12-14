@@ -626,6 +626,24 @@ def test_a_passing_impacted_precheck_still_runs_the_full_suite(monkeypatch: pyte
     assert len(full_suite_calls) == 1
 
 
+def test_a_failed_exec_status_records_no_test_fields_even_with_touched_paths(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import sandbox_executor.entrypoint.executor.seams as executor_seams
+
+    def unexpected_precheck(*_a: object, **_kw: object) -> None:
+        raise AssertionError("the impacted pre-check must not run for a failed exec_status")
+
+    monkeypatch.setattr(executor_seams, "run_impacted_precheck", unexpected_precheck)
+    monkeypatch.setattr(executor_seams, "measure_executor_tests", lambda *_a, **_kw: {"test_pass_rate": 1.0})
+
+    fields = executor_seams.measure_executor_tests_with_precheck(
+        "/w", object(), "failure", fixer=None, touched_paths=["src/app.py"]
+    )
+
+    assert fields == {}
+
+
 def test_no_impacted_tests_falls_back_to_the_full_suite(monkeypatch: pytest.MonkeyPatch) -> None:
     import sandbox_executor.entrypoint.executor.seams as executor_seams
 

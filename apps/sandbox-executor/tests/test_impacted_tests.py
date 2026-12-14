@@ -131,6 +131,32 @@ def test_missing_direct_hit_test_files_are_ignored(tmp_path: Path) -> None:
     assert impacted_test_files(str(tmp_path), ["tests/test_gone.py"]) == []
 
 
+def test_a_conftest_only_touch_set_falls_back_to_the_full_suite(tmp_path: Path) -> None:
+    _write(tmp_path / "tests" / "conftest.py", "import pytest\n")
+    _write(tmp_path / "tests" / "helpers.py", "VALUE = 1\n")
+
+    selection = resolve_impacted_tests(str(tmp_path), ["tests/conftest.py", "tests/helpers.py"])
+
+    assert selection.files == ()
+    assert selection.runs_full_suite
+    assert selection.command == FULL_SUITE_COMMAND
+
+
+def test_a_test_module_next_to_a_conftest_is_still_a_direct_hit(tmp_path: Path) -> None:
+    _write(tmp_path / "tests" / "conftest.py", "import pytest\n")
+    _write(tmp_path / "tests" / "test_reads.py", "def test_reads(): assert True\n")
+
+    assert impacted_test_files(str(tmp_path), ["tests/conftest.py", "tests/test_reads.py"]) == ["tests/test_reads.py"]
+
+
+def test_from_import_of_a_module_name_matches_the_touched_file(tmp_path: Path) -> None:
+    _write(tmp_path / "pkg" / "__init__.py", "")
+    _write(tmp_path / "pkg" / "mod.py", "VALUE = 1\n")
+    _write(tmp_path / "tests" / "test_alias.py", "from pkg import mod\n")
+
+    assert impacted_test_files(str(tmp_path), ["pkg/mod.py"]) == ["tests/test_alias.py"]
+
+
 def test_default_cap_is_exported_for_callers(tmp_path: Path) -> None:
     assert DEFAULT_IMPACTED_TEST_CAP == 100
     _write(tmp_path / "pkg" / "mod.py", "VALUE = 1\n")

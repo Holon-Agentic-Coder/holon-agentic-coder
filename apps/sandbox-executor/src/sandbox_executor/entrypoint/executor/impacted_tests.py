@@ -25,14 +25,19 @@ _PRUNED_DIRECTORIES = frozenset(
 )
 
 
-def _is_test_path(path: str) -> bool:
+def _is_test_module(path: str) -> bool:
     pure = PurePosixPath(path.replace("\\", "/"))
-    is_py_test = pure.suffix == ".py" and (pure.name.startswith("test_") or pure.name.endswith("_test.py"))
-    return "tests" in pure.parts[:-1] or is_py_test
+    return pure.suffix == ".py" and (pure.name.startswith("test_") or pure.name.endswith("_test.py"))
 
 
-def _is_python_test_path(path: str) -> bool:
-    return path.endswith(".py") and _is_test_path(path)
+def _is_test_path(path: str) -> bool:
+    # why: import scanning widens to any file under a tests/ directory because fixtures and helpers hold the imports
+    return "tests" in PurePosixPath(path.replace("\\", "/")).parts[:-1] or _is_test_module(path)
+
+
+def _is_direct_test_hit(path: str) -> bool:
+    # why: a touched conftest.py or tests/ helper collects no tests, so running pytest on it exits 5 and hides the suite
+    return path.endswith(".py") and _is_test_module(path)
 
 
 def touch_set_from_plan(plan_content: str) -> list[str]:
@@ -63,10 +68,12 @@ def _imported_dotted_names(tree: ast.AST) -> set[str]:
             names.update(alias.name for alias in node.names)
         elif isinstance(node, ast.ImportFrom) and node.module:
             names.add(node.module)
+            names.update(f"{node.module}.{alias.name}" for alias in node.names)
     return names
 
 
 def _imports_any_module(names: Iterable[str], suffixes: set[str]) -> bool:
+    # why: suffix.endswith(f".{imported}") matches a deep source path a test imports by its shorter dotted tail
     return any(
         imported == suffix or imported.endswith(f".{suffix}") or suffix.endswith(f".{imported}")
         for imported in names
@@ -100,7 +107,7 @@ def _imports_modified_module(repo_dir: str, test_file: str, suffixes: set[str]) 
 def impacted_test_files(repo_dir: str, touched_paths: Iterable[str], cap: int = DEFAULT_IMPACTED_TEST_CAP) -> list[str]:
     touched = [path for path in touched_paths if path]
     direct = sorted(
-        path for path in touched if _is_python_test_path(path) and os.path.isfile(os.path.join(repo_dir, path))
+        path for path in touched if _is_direct_test_hit(path) and os.path.isfile(os.path.join(repo_dir, path))
     )
     suffixes: set[str] = set()
     for path in touched:

@@ -84,8 +84,8 @@ def _validated_codemods(items: list[Any]) -> tuple[list[_Codemod], str | None]:
     ops: list[_Codemod] = []
     for item in items:
         parsed, refusal = _parse_codemod(item)
-        if refusal is not None:
-            return [], refusal
+        if parsed is None or refusal is not None:
+            return [], refusal or "invalid codemod entry"
         ops.append(parsed)
     return ops, None
 

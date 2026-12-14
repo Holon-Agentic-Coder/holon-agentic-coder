@@ -104,36 +104,24 @@ def _run_resolver_step(
     return request is None or _act_on_out_of_touch_set(rt, state, request)
 
 
-def _pre_correction_facts(rt: _LoopRuntime, state: _ReviewLoopState) -> _PlanCorrectionFacts | None:
-    # why: a partial runtime context without touch-set fields must not short-circuit the resolver pass.
-    try:
-        return _plan_correction_facts(rt, state.reviewed_head_sha or "")
-    except AttributeError:
-        return None
-
-
-def _pre_widen_decision(
-    rt: _LoopRuntime,
-    request: OutOfTouchSetRequest,
-    facts: _PlanCorrectionFacts,
-) -> WidenDecision:
+def _pre_widen_decision(rt: _LoopRuntime, request: OutOfTouchSetRequest, effective: TouchSet) -> WidenDecision:
     intent_scope = (rt.context.intent_data or {}).get("scope")
-    return decide(
-        request,
-        intent_scope if isinstance(intent_scope, list) else None,
-        facts.effective,
-        prior_expansion_paths(facts.rows),
-    )
+    # why: prior expansions stay empty here so an already-tried widening falls through to the post-dispatch path.
+    return decide(request, intent_scope if isinstance(intent_scope, list) else None, effective, frozenset())
 
 
 def _pre_resolver_short_circuit(rt: _LoopRuntime, state: _ReviewLoopState, to_resolve: list[FindingRow]) -> bool | None:
-    facts = _pre_correction_facts(rt, state)
-    if facts is None or facts.effective is None or not facts.effective.entries:
+    try:
+        effective = _effective_touch_set_at(rt, state.reviewed_head_sha or "")
+    except AttributeError:
+        # why: a partial runtime context without touch-set fields must not short-circuit the resolver pass.
         return None
-    request = pre_resolver_out_of_scope_request(to_resolve, facts.effective)
+    if effective is None or not effective.entries:
+        return None
+    request = pre_resolver_out_of_scope_request(to_resolve, effective)
     if request is None:
         return None
-    decision = _pre_widen_decision(rt, request, facts)
+    decision = _pre_widen_decision(rt, request, effective)
     if decision.action != "halt":
         return None
     return _halt_on_out_of_touch_set(rt, state, request, decision.reason)

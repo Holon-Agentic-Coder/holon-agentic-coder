@@ -4,6 +4,7 @@ import os
 import subprocess
 import sys
 from datetime import UTC, datetime
+from typing import Any
 
 from sandbox_executor.agent_runner import get_workspace_dir
 from sandbox_executor.entrypoint.execution_workspace import start_branch_from_host_fetch
@@ -45,6 +46,15 @@ INTENT_GIT_IDENTITY = (
     "-c",
     "user.name=Holon Intent Agent",
 )
+
+
+def _reject_invalid_work_item(intent_data: dict[str, Any]) -> None:
+    if intent_data.get("work_item") is not None:
+        try:
+            intent_data["work_item"] = validated_work_item(intent_data["work_item"])
+        except ValueError as exc:
+            print(f"Error: {exc}")
+            sys.exit(1)
 
 
 def _records_branch(line: str, branch: str) -> bool:
@@ -139,12 +149,7 @@ def main() -> None:  # noqa: PLR0915
 
     check_and_resolve_stage_conflicts(repo_dir=repo_dir, target_branch=target_branch, stage_name="intent")
 
-    if intent_data.get("work_item") is not None:
-        try:
-            intent_data["work_item"] = validated_work_item(intent_data["work_item"])
-        except ValueError as exc:
-            print(f"Error: {exc}")
-            sys.exit(1)
+    _reject_invalid_work_item(intent_data)
 
     timestamp = utc_now_z()
     intent_data["status"] = "proposed"

@@ -415,7 +415,6 @@
   "sandbox_executor.flow.github.issues": [
     "GitHubIssues",
     "IN_PROGRESS_LABEL",
-    "ISSUE_TIMEOUT_SECONDS",
     "load_open_issue",
     "mark_work_item_in_progress",
     "release_work_item",

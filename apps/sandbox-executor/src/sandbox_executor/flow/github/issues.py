@@ -3,17 +3,16 @@ from __future__ import annotations
 import json
 import logging
 import shutil
-import subprocess
 from dataclasses import dataclass
 from typing import Any
 
-from sandbox_executor.flow.github.adapter_runner import GH_MISSING, GhResult, RunFn, WhichFn, gh_env, spawn_gh
+from sandbox_executor.flow.github.adapter import GitHubAdapter
+from sandbox_executor.flow.github.adapter_runner import GH_MISSING, GhResult, RunFn, WhichFn
 from sandbox_executor.knowledge.records import validated_work_item
 
 logger = logging.getLogger(__name__)
 
 IN_PROGRESS_LABEL = "in-progress"
-ISSUE_TIMEOUT_SECONDS = 60
 _ISSUE_VIEW_FIELDS = "state,title,body"
 _MISSING_GH_EXIT_CODE = 127
 _OPEN_ISSUE_STATE = "OPEN"
@@ -54,7 +53,9 @@ class GitHubIssues:
     def _spawn(self, args: list[str]) -> GhResult:
         if not (self.which or shutil.which)("gh"):
             return GhResult(False, _MISSING_GH_EXIT_CODE, "", GH_MISSING, error=GH_MISSING)
-        return spawn_gh(self.run or subprocess.run, args, self.repo_dir, ISSUE_TIMEOUT_SECONDS, gh_env(self.proxy_env))
+        adapter = GitHubAdapter(self.repo_dir, self.proxy_env, run=self.run, which=self.which)
+        completed = adapter.gh(args, self.repo_dir)
+        return GhResult(True, completed.returncode, completed.stdout, completed.stderr)
 
     def view(self, number: int) -> GhResult:
         return self._spawn(["issue", "view", str(number), "--json", _ISSUE_VIEW_FIELDS])

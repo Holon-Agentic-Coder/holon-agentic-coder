@@ -166,6 +166,30 @@ def test_partial_credit_success_actual_keeps_the_failed_contract(tmp_path: Path,
     assert (result.error or "").startswith("Execute stage failed: Execution produced no changes")
 
 
+def test_the_last_parseable_success_actual_row_wins(tmp_path: Path, install_git_show: Any) -> None:
+    record = _DISCARD_RECORD.replace(
+        "| success_actual | 0.0 |",
+        "| success_actual | 0.0 |\n| success_actual | 0.4 |",
+    )
+    install_git_show(record)
+
+    _, result = _call_empty_diff(tmp_path)
+
+    assert result.status is StageStatus.FAILED
+
+
+def test_an_unparseable_success_actual_row_does_not_end_the_scan(tmp_path: Path, install_git_show: Any) -> None:
+    record = _DISCARD_RECORD.replace(
+        "| success_actual | 0.0 |",
+        "| success_actual | 1.2.3 |\n| success_actual | 0.0 |",
+    )
+    install_git_show(record)
+
+    _, result = _call_empty_diff(tmp_path)
+
+    assert result.status is StageStatus.HALTED_NEEDS_RECUT
+
+
 def test_nonzero_exit_keeps_the_failed_contract(tmp_path: Path, install_git_show: Any) -> None:
     install_git_show(_DISCARD_RECORD)
 

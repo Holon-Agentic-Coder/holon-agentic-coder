@@ -88,14 +88,16 @@ def _committed_execution_record(context: FlowContext, exec_branch: str, exec_id:
 
 
 def _metric_value(markdown: str, name: str) -> float | None:
+    # why: records may repeat the metric with differing values; the last parseable row is the latest verdict.
+    value: float | None = None
     for metric, raw in _METRIC_ROW.findall(markdown):
         if metric != name:
             continue
         try:
-            return float(raw)
+            value = float(raw)
         except ValueError:
-            return None
-    return None
+            continue
+    return value
 
 
 def _halt_reason(markdown: str) -> str:

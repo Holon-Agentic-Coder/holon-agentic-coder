@@ -412,6 +412,14 @@
   "sandbox_executor.flow.github.forge": [
     "GitForge"
   ],
+  "sandbox_executor.flow.github.issues": [
+    "GitHubIssues",
+    "IN_PROGRESS_LABEL",
+    "load_open_issue",
+    "mark_work_item_in_progress",
+    "release_work_item",
+    "work_item_validation_error"
+  ],
   "sandbox_executor.flow.github.merge": [
     "BranchMerge",
     "MERGE_POLL_SECONDS",
@@ -1069,6 +1077,7 @@
   "sandbox_executor.flow.stages.intent": [
     "IntentStage",
     "_reused_intent_conflict",
+    "release_flow_work_item",
     "run_intent_stage"
   ],
   "sandbox_executor.flow.stages.plan": [
@@ -1132,6 +1141,10 @@
     "touch_set_replan_feedback",
     "touch_set_violation",
     "touch_set_violation_result"
+  ],
+  "sandbox_executor.flow.stages.work_item_children": [
+    "WORK_ITEM_CLOSE_FIELD",
+    "propagate_work_item"
   ],
   "sandbox_executor.flow.target_probe": [
     "TargetProbe",

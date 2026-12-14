@@ -203,6 +203,45 @@ def test_explicit_memory_limit_wins_over_environment(
     assert "--memory=4g" not in docker_argv
 
 
+@pytest.mark.parametrize("configured", ["4", "8", "2.5"])
+def test_cpu_limit_override_from_environment_is_used(
+    recorded_docker_runs: dict[str, Any], monkeypatch: pytest.MonkeyPatch, configured: str
+) -> None:
+    monkeypatch.setenv("HOLON_CONTAINER_CPU_LIMIT", configured)
+
+    assert _launch_executor() == 0
+    [docker_argv] = recorded_docker_runs["runs"]
+    assert f"--cpus={configured}" in docker_argv
+    assert "--cpus=2" not in docker_argv
+
+
+def test_explicit_cpu_limit_wins_over_environment(
+    recorded_docker_runs: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HOLON_CONTAINER_CPU_LIMIT", "8")
+
+    assert _launch_executor(cpu_limit="4") == 0
+    [docker_argv] = recorded_docker_runs["runs"]
+    assert "--cpus=4" in docker_argv
+    assert "--cpus=8" not in docker_argv
+
+
+@pytest.mark.parametrize("configured", ["0", "0.0", "-1", "abc", "nan", "inf", " 4x", "2..5", "2e0"])
+def test_invalid_cpu_limit_refuses_launch_before_docker_run(
+    recorded_docker_runs: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    configured: str,
+) -> None:
+    monkeypatch.setenv("HOLON_CONTAINER_CPU_LIMIT", configured)
+
+    assert _launch_executor() == 1
+    assert recorded_docker_runs["runs"] == []
+    stderr = capsys.readouterr().err
+    assert "HOLON_CONTAINER_CPU_LIMIT" in stderr
+    assert repr(configured.strip()) in stderr
+
+
 @pytest.mark.parametrize("configured", ["lots", "0", "-1g", "1.5g", "4t"])
 def test_invalid_memory_limit_refuses_launch_before_docker_run(
     recorded_docker_runs: dict[str, Any],

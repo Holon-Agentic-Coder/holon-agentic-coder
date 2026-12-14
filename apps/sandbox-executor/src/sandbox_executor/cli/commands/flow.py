@@ -30,6 +30,7 @@ from sandbox_executor.cli.options import (
     add_target_worktree_option,
 )
 from sandbox_executor.flow import FlowStage
+from sandbox_executor.flow.stage_status import _PIPELINE_STOP_STATUSES
 from sandbox_executor.review_convergence import DEFAULT_MAX_REVIEW_ITERATIONS
 from sandbox_executor.review_ensemble import ENSEMBLE_SIZE_HELP
 
@@ -209,7 +210,7 @@ def run(args: argparse.Namespace) -> int | None:
         )
         _report_flow_summary(context, result_dict, bool(args.json))
 
-        has_failure = any(res.status.value == "failed" for res in context.stage_results.values())
+        has_failure = any(res.status in _PIPELINE_STOP_STATUSES for res in context.stage_results.values())
         sys.exit(1 if has_failure else 0)
     except Exception as e:
         print(f"Error during flow execution: {cli.redact_cli_error(e)}", file=sys.stderr)

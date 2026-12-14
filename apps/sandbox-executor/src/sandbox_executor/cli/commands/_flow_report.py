@@ -6,6 +6,7 @@ from typing import Any
 
 from sandbox_executor import cli
 from sandbox_executor.flow import StageResult, StageStatus, format_final_head_ci
+from sandbox_executor.flow.stage_status import _PIPELINE_STOP_STATUSES
 
 
 def _calibrated_head_line(calibrate_result: Any) -> str:
@@ -22,7 +23,7 @@ def _calibrated_head_line(calibrate_result: Any) -> str:
 
 def _print_stage_summary(st: str, res: Any) -> None:
     print(f"  {res.summary_line()}" if res else f"  {st}: not run")
-    if res and res.status.value == "failed" and res.error:
+    if res and res.status in _PIPELINE_STOP_STATUSES and res.error:
         print(f"    -> Error: {cli.redact_cli_error(res.error)}")
     if st == "calibrate" and res:
         print(f"    {_calibrated_head_line(res)}")
@@ -47,7 +48,7 @@ def _report_flow_summary(context: Any, result_dict: dict[str, Any], json_output:
         print(line)
     if decomposition_lines:
         print()
-    has_failure = any(res.status == StageStatus.FAILED for res in context.stage_results.values())
+    has_failure = any(res.status in _PIPELINE_STOP_STATUSES for res in context.stage_results.values())
     _report_review_outcome(context.stage_results.get("review"), has_failure=has_failure)
 
 

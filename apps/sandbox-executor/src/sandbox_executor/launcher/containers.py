@@ -19,6 +19,9 @@ from sandbox_executor import agent_runner, git_flow, local_llm, local_llm_contai
 from sandbox_executor.agent_runner import HOST_WORKTREE_ROLES, SANDBOX_WORKSPACE_MOUNT
 from sandbox_executor.budgets import ENV_REPLAN_FEEDBACK, ENV_REPLAN_FEEDBACK_FILE
 from sandbox_executor.env_resolve import env_value
+from sandbox_executor.launcher.cpu_limit import DEFAULT_CPU_LIMIT as DEFAULT_CPU_LIMIT
+from sandbox_executor.launcher.cpu_limit import ENV_CONTAINER_CPU_LIMIT as ENV_CONTAINER_CPU_LIMIT
+from sandbox_executor.launcher.cpu_limit import container_cpu_limit
 from sandbox_executor.redaction import redact_command
 
 _ENV_FILE_FLAG_INSERT_INDEX = 2
@@ -31,7 +34,6 @@ _LOCAL_LLM_WARNING_ROLES = ("planner", "executor")
 DEFAULT_MEMORY_LIMIT = "3584m"
 ENV_CONTAINER_MEMORY_LIMIT = "HOLON_CONTAINER_MEMORY_LIMIT"
 _DOCKER_MEMORY_SIZE = re.compile(r"[1-9][0-9]*[bkmg]?", re.IGNORECASE)
-DEFAULT_CPU_LIMIT = "2"
 # why: multi-turn antigravity-agent and pytest-xdist exceed 512 threads (RuntimeError: can't start new thread).
 DEFAULT_PIDS_LIMIT = 4096
 
@@ -82,7 +84,7 @@ class ContainerLaunch:
     target_worktree: str | None = None
     result_file: str | None = None
     memory_limit: str | None = None
-    cpu_limit: str = DEFAULT_CPU_LIMIT
+    cpu_limit: str | None = None
     pids_limit: int = DEFAULT_PIDS_LIMIT
     docker_cmd: list[str] = field(default_factory=list, init=False)
     secret_env: dict[str, str] = field(default_factory=dict, init=False)
@@ -134,6 +136,7 @@ class ContainerLaunch:
     def resource_limits(self) -> None:
         try:
             self.memory_limit = self.memory_limit or container_memory_limit()
+            self.cpu_limit = self.cpu_limit or container_cpu_limit()
             container_env.xdist_auto_workers()
         except container_env.InvalidContainerSetting as exc:
             print(f"Error: {exc}", file=sys.stderr)

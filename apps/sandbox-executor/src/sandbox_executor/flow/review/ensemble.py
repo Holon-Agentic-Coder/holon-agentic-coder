@@ -100,19 +100,16 @@ def _selective_plan_for_pass(context: FlowContext, iteration: int) -> SelectiveR
     return decided if decided.selective else None
 
 
-def _run_selective_pass(
+def _dispatch_ensemble(
     context: FlowContext,
     request: ReviewRequest | None,
-    plan: SelectiveRereviewPlan,
     ensemble_fn: Callable[..., list[ReviewerResult]],
-    ensemble_size: int,
+    size: int,
 ) -> tuple[list[ReviewerResult], str | None]:
-    context.log(f"[Review Loop] Selective re-review ({plan.reason}); {_carried_and_rerun_summary(plan)}.")
     try:
-        fresh = ensemble_fn(request, agent=context.agent, model=context.model, size=len(plan.rerun_indices))
+        return ensemble_fn(request, agent=context.agent, model=context.model, size=size), None
     except Exception as exc:
         return [], f"The reviewer ensemble could not run: {redact_agent_secrets(str(exc))}"
-    return merge_selective_results(plan.kept_reviewers, fresh, ensemble_size), None
 
 
 def _ensemble_iteration(  # noqa: PLR0913
@@ -135,15 +132,14 @@ def _ensemble_iteration(  # noqa: PLR0913
         return [], f"Could not build the review diff for '{target.head_branch}': {redact_agent_secrets(str(exc))}"
     request = _with_touch_set_boundary(request, context)
     plan = _selective_plan_for_pass(context, iteration)
+    rerun_size = len(plan.rerun_indices) if plan is not None else ensemble_size
     if plan is not None:
-        results, error = _run_selective_pass(context, request, plan, ensemble_fn, ensemble_size)
-        if error is not None:
-            return [], error
-    else:
-        try:
-            results = ensemble_fn(request, agent=context.agent, model=context.model, size=ensemble_size)
-        except Exception as exc:
-            return [], f"The reviewer ensemble could not run: {redact_agent_secrets(str(exc))}"
+        context.log(f"[Review Loop] Selective re-review ({plan.reason}); {_carried_and_rerun_summary(plan)}.")
+    results, error = _dispatch_ensemble(context, request, ensemble_fn, rerun_size)
+    if error is None and plan is not None:
+        results = merge_selective_results(plan.kept_reviewers, results, ensemble_size)
+    if error is not None:
+        return [], error
     for result in results:
         context.log(f"[Review Loop] {render_reviewer_summary_line(result)}")
     return list(results), None

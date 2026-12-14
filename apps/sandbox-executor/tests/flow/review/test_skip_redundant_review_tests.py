@@ -8,13 +8,16 @@ import pytest
 from sandbox_executor.entrypoint.test_measurement import TestMeasurement
 from sandbox_executor.flow import FlowContext, FlowStage, StageResult, StageStatus
 from sandbox_executor.flow.github.ci_wait import CiWaitPolicy
-from sandbox_executor.flow.review import local_tests
+from sandbox_executor.flow.review import local_tests, loop_resolver_step
 from sandbox_executor.flow.review.ci_inspection import CiInspectionInputs, inspect_ci
+from sandbox_executor.flow.review.loop_state import _ReviewLoopState
+from sandbox_executor.flow.review.resolver_normalize import ResolverOutcome
 from sandbox_executor.flow.review.resolver_test_head import (
     _resolver_measured_note,
     _resolver_reuse_note,
     _resolver_verified_head,
 )
+from sandbox_executor.review_target import ReviewTarget
 
 GREEN = {"all_passed": True, "passed": 1, "failed": 0, "pending": 0, "total": 1, "source": "github_cli"}
 
@@ -182,6 +185,42 @@ def test_an_empty_or_unpushed_head_is_never_recorded(tmp_path):
     gate.record_resolver_passed_head("code-sha", pushed=True, tests_passed=False)
 
     assert gate._resolver_passed_heads == set()
+
+
+def _drive_resolver_push(
+    monkeypatch: pytest.MonkeyPatch, gate: local_tests._ReviewTestGate, summary: str | None
+) -> None:
+    state = _ReviewLoopState.create(1, 5, False)
+    state.resolved_target = ReviewTarget(raw="feat/pr", head_sha="base-sha", base_branch="main", head_branch="feat/pr")
+    rt = SimpleNamespace(
+        effective_dry_run=True,
+        ci_seams={},
+        run_resolver_fn=None,
+        context=_ctx(Path("/unused-rt")),
+        recorder=SimpleNamespace(record=lambda _iteration, _dispositions: 0),
+        test_gate=gate,
+    )
+    outcome = ResolverOutcome(head_sha="pushed-sha", pushed=True, tests_passed=True, test_summary=summary)
+    monkeypatch.setattr(loop_resolver_step, "_invoke_resolver_pass", lambda *_a, **_k: outcome)
+
+    loop_resolver_step._dispatch_and_apply(rt, state, [])
+
+
+@pytest.mark.parametrize("summary", [None, "", "   "])
+def test_a_pushed_head_without_a_test_summary_is_never_recorded(tmp_path, monkeypatch, summary):
+    gate = _gate(tmp_path)
+
+    _drive_resolver_push(monkeypatch, gate, summary)
+
+    assert gate._resolver_passed_heads == set()
+
+
+def test_a_pushed_head_with_a_test_summary_is_recorded(tmp_path, monkeypatch):
+    gate = _gate(tmp_path)
+
+    _drive_resolver_push(monkeypatch, gate, "4 passed")
+
+    assert gate._resolver_passed_heads == {"pushed-sha"}
 
 
 def test_a_locally_measured_resolver_head_reports_the_measured_result(tmp_path, monkeypatch):

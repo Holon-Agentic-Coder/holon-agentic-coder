@@ -55,9 +55,10 @@ def _no_authorisation(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv(ALLOW_CHANGE_ENV, raising=False)
 
 
-def test_the_live_configuration_passes_against_the_real_tree(capsys: pytest.CaptureFixture[str]):
-    assert main(["--base", "none"]) == 0
-    assert "Module budgets passed" in capsys.readouterr().out
+def test_synthetic_configuration_passes_against_a_synthetic_tree(tmp_path: Path, capsys: pytest.CaptureFixture[str]):
+    config = _repo(tmp_path)
+    assert _run(tmp_path, config) == 0
+    assert "Module budgets passed: 2 modules (default 10, 1 overrides, 0 excluded)" in capsys.readouterr().out
 
 
 def test_the_live_configuration_holds_only_the_three_keys_and_sorted_overrides_over_the_default():

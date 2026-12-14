@@ -4,7 +4,7 @@ import json
 import os
 import time
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
@@ -23,12 +23,7 @@ class SlotLease:
         return now >= self.expires_at
 
     def to_dict(self) -> dict[str, object]:
-        return {
-            "slot_id": self.slot_id,
-            "owner": self.owner,
-            "acquired_at": self.acquired_at,
-            "expires_at": self.expires_at,
-        }
+        return asdict(self)
 
 
 @dataclass(frozen=True)
@@ -56,11 +51,6 @@ class SlotLaunchOutcome:
 
 def _lease_path(lease_dir: Path, slot_id: str) -> Path:
     return lease_dir / f"{slot_id}.lease.json"
-
-
-def _write_lease(path: Path, lease: SlotLease) -> None:
-    with path.open("w", encoding="utf-8") as handle:
-        json.dump(lease.to_dict(), handle)
 
 
 def _read_lease(path: Path) -> SlotLease | None:
@@ -109,7 +99,11 @@ def claim_card_lease(
 
 def release_card_lease(lease_dir: str | Path, slot_id: str) -> bool:
     path = _lease_path(Path(lease_dir), slot_id)
-    return path.unlink(missing_ok=True)
+    try:
+        path.unlink()
+    except FileNotFoundError:
+        return False
+    return True
 
 
 def active_leases(lease_dir: str | Path, *, now: float | None = None) -> list[SlotLease]:
@@ -151,6 +145,7 @@ class _ScheduleState:
             return _outcome(item.slot_id, "skipped_leased")
         self.claimed.add(item.slot_id)
         self.claimed_files.update(item.files)
+        self.active += 1
         try:
             self.launcher_fn(item)
         except Exception as exc:
@@ -168,13 +163,16 @@ def schedule_ready_slots(
 ) -> list[SlotLaunchOutcome]:
     directory = Path(lease_dir)
     moment = time.time() if now is None else now
+    claimed = {lease.slot_id for lease in active_leases(directory, now=moment)}
+    ordered = sorted(queue, key=lambda entry: entry.slot_id)
     state = _ScheduleState(
         capacity=capacity,
         lease_dir=directory,
         launcher_fn=launcher_fn,
         now=moment,
-        claimed={lease.slot_id for lease in active_leases(directory, now=moment)},
-        claimed_files=set(),
+        claimed=claimed,
+        # why: files of already-leased items are being processed on another host, so they count as claimed here too
+        claimed_files={file for entry in ordered for file in entry.files if entry.slot_id in claimed},
         active=capacity.active_count,
     )
-    return [state.schedule(item) for item in sorted(queue, key=lambda entry: entry.slot_id)]
+    return [state.schedule(item) for item in ordered]

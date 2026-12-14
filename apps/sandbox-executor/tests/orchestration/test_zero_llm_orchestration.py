@@ -1,0 +1,318 @@
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+from sandbox_executor.cli import build_parser
+from sandbox_executor.orchestration import (
+    SlotCapacity,
+    SlotQueueItem,
+    TokenTotals,
+    active_leases,
+    build_token_efficiency_report,
+    claim_card_lease,
+    classify_transient_failure,
+    recover_transient_failure,
+    release_card_lease,
+    run_static_launch_check,
+    schedule_ready_slots,
+    summarize_transcript_jsonl,
+)
+
+
+def _write_intent(repo: Path, **overrides: Any) -> Path:
+    intent = {
+        "slug": "demo-flow",
+        "title": "Demo flow",
+        "scope": ["pkg/a.py"],
+        "goal": "Rename helper so its behaviour is self-explaining",
+    }
+    intent.update(overrides)
+    path = repo / "intent.json"
+    path.write_text(json.dumps(intent), encoding="utf-8")
+    return path
+
+
+def _seed_repo(tmp_path: Path) -> Path:
+    (tmp_path / "pkg").mkdir()
+    (tmp_path / "pkg" / "__init__.py").write_text("", encoding="utf-8")
+    (tmp_path / "pkg" / "a.py").write_text("def compute_total(value):\n    return value * 2\n", encoding="utf-8")
+    return tmp_path
+
+
+class TestStaticLaunchCheck:
+    def test_valid_intent_passes(self, tmp_path: Path) -> None:
+        repo = _seed_repo(tmp_path)
+        report = run_static_launch_check(_write_intent(repo), repo)
+        assert report.ok
+        assert report.errors == ()
+        assert report.overlapping_files == ()
+
+    def test_slug_longer_than_32_chars_blocks(self, tmp_path: Path) -> None:
+        repo = _seed_repo(tmp_path)
+        report = run_static_launch_check(_write_intent(repo, slug="s" * 33), repo)
+        assert not report.ok
+        assert any("slug exceeds 32" in error for error in report.errors)
+
+    def test_missing_scope_blocks(self, tmp_path: Path) -> None:
+        repo = _seed_repo(tmp_path)
+        intent_path = _write_intent(repo)
+        intent = json.loads(intent_path.read_text(encoding="utf-8"))
+        del intent["scope"]
+        intent_path.write_text(json.dumps(intent), encoding="utf-8")
+        report = run_static_launch_check(intent_path, repo)
+        assert not report.ok
+        assert any("scope" in error for error in report.errors)
+
+    def test_vague_goal_blocks(self, tmp_path: Path) -> None:
+        repo = _seed_repo(tmp_path)
+        report = run_static_launch_check(_write_intent(repo, goal="todo"), repo)
+        assert not report.ok
+        assert any("self-explaining code goal" in error for error in report.errors)
+
+    def test_malformed_intent_json_blocks(self, tmp_path: Path) -> None:
+        intent_path = tmp_path / "intent.json"
+        intent_path.write_text("{not json", encoding="utf-8")
+        report = run_static_launch_check(intent_path, tmp_path)
+        assert not report.ok
+        assert any("not valid JSON" in error for error in report.errors)
+
+    def test_syntax_error_in_scoped_file_blocks(self, tmp_path: Path) -> None:
+        repo = _seed_repo(tmp_path)
+        (repo / "pkg" / "a.py").write_text("def broken(:\n    pass\n", encoding="utf-8")
+        report = run_static_launch_check(_write_intent(repo), repo)
+        assert not report.ok
+        assert any("syntax error" in error for error in report.errors)
+
+    def test_relative_import_of_missing_module_blocks(self, tmp_path: Path) -> None:
+        repo = _seed_repo(tmp_path)
+        (repo / "pkg" / "a.py").write_text("from .absent import thing\n", encoding="utf-8")
+        report = run_static_launch_check(_write_intent(repo), repo)
+        assert not report.ok
+        assert any("imports missing module" in error for error in report.errors)
+
+    def test_existing_relative_import_passes(self, tmp_path: Path) -> None:
+        repo = _seed_repo(tmp_path)
+        (repo / "pkg" / "helper.py").write_text("def compute_total(value):\n    return value * 2\n", encoding="utf-8")
+        (repo / "pkg" / "a.py").write_text("from .helper import compute_total\n", encoding="utf-8")
+        report = run_static_launch_check(_write_intent(repo), repo)
+        assert report.ok
+
+    def test_line_budget_headroom_warning_and_error(self, tmp_path: Path) -> None:
+        repo = _seed_repo(tmp_path)
+        (repo / "pkg" / "a.py").write_text("x = 1\n" * 320, encoding="utf-8")
+        report = run_static_launch_check(_write_intent(repo), repo, max_module_lines=350)
+        assert report.ok
+        assert any("headroom" in warning for warning in report.warnings)
+        (repo / "pkg" / "a.py").write_text("x = 1\n" * 351, encoding="utf-8")
+        report = run_static_launch_check(_write_intent(repo), repo, max_module_lines=350)
+        assert not report.ok
+        assert any("exceeds the 350-line module budget" in error for error in report.errors)
+
+    def test_overlap_with_open_pr_is_detected_deterministically(self, tmp_path: Path) -> None:
+        repo = _seed_repo(tmp_path)
+        intent_path = _write_intent(repo, scope=["pkg/b.py", "pkg/a.py"])
+        report = run_static_launch_check(intent_path, repo, open_pr_files=["pkg/a.py", "other/z.py"])
+        assert not report.ok
+        assert report.overlapping_files == ("pkg/a.py",)
+        assert any("overlap open PRs" in error for error in report.errors)
+
+
+class TestSlotLeases:
+    def test_claim_is_exclusive_until_released(self, tmp_path: Path) -> None:
+        lease_dir = tmp_path / "leases"
+        lease = claim_card_lease(lease_dir, "slot-1", "host-a", ttl_seconds=60, now=100.0)
+        assert lease is not None and lease.owner == "host-a"
+        assert claim_card_lease(lease_dir, "slot-1", "host-b", ttl_seconds=60, now=101.0) is None
+        assert [entry.slot_id for entry in active_leases(lease_dir, now=150.0)] == ["slot-1"]
+        assert release_card_lease(lease_dir, "slot-1")
+        assert active_leases(lease_dir, now=150.0) == []
+        assert not release_card_lease(lease_dir, "slot-1")
+
+    def test_expired_lease_is_reclaimable(self, tmp_path: Path) -> None:
+        lease_dir = tmp_path / "leases"
+        claim_card_lease(lease_dir, "slot-1", "host-a", ttl_seconds=10, now=100.0)
+        reclaimed = claim_card_lease(lease_dir, "slot-1", "host-b", ttl_seconds=10, now=111.0)
+        assert reclaimed is not None and reclaimed.owner == "host-b" and reclaimed.acquired_at == 111.0
+        assert [entry.owner for entry in active_leases(lease_dir, now=110.0)] == ["host-b"]
+
+    def test_schedule_backfills_up_to_the_cap(self, tmp_path: Path) -> None:
+        launched: list[SlotQueueItem] = []
+        queue = [SlotQueueItem("s1", ("a.py",)), SlotQueueItem("s2", ("b.py",)), SlotQueueItem("s3", ("c.py",))]
+        outcomes = schedule_ready_slots(
+            queue, capacity=SlotCapacity(cap=2), lease_dir=tmp_path / "leases", launcher_fn=launched.append, now=500.0
+        )
+        assert [outcome.status for outcome in outcomes] == ["launched", "launched", "skipped_cap"]
+        assert [item.slot_id for item in launched] == ["s1", "s2"]
+
+    def test_schedule_honours_preexisting_active_count(self, tmp_path: Path) -> None:
+        launched: list[SlotQueueItem] = []
+        outcomes = schedule_ready_slots(
+            [SlotQueueItem("s1", ())],
+            capacity=SlotCapacity(cap=2, active_count=2),
+            lease_dir=tmp_path / "leases",
+            launcher_fn=launched.append,
+            now=500.0,
+        )
+        assert [outcome.status for outcome in outcomes] == ["skipped_cap"]
+        assert launched == []
+
+    def test_schedule_skips_overlapping_and_leased_items(self, tmp_path: Path) -> None:
+        lease_dir = tmp_path / "leases"
+        claim_card_lease(lease_dir, "s1", "host-b", now=500.0)
+        launched: list[SlotQueueItem] = []
+        queue = [SlotQueueItem("s1", ("a.py",)), SlotQueueItem("s2", ("a.py",)), SlotQueueItem("s3", ("b.py",))]
+        outcomes = schedule_ready_slots(
+            queue, capacity=SlotCapacity(cap=4), lease_dir=lease_dir, launcher_fn=launched.append, now=500.0
+        )
+        assert [outcome.status for outcome in outcomes] == ["skipped_leased", "skipped_overlap", "launched"]
+        assert [item.slot_id for item in launched] == ["s3"]
+
+    def test_schedule_records_launch_failure_without_dropping_the_slot(self, tmp_path: Path) -> None:
+        lease_dir = tmp_path / "leases"
+
+        def failing_launcher(item: SlotQueueItem) -> None:
+            raise RuntimeError("container refused to start")
+
+        outcomes = schedule_ready_slots(
+            [SlotQueueItem("s1", ())],
+            capacity=SlotCapacity(cap=1),
+            lease_dir=lease_dir,
+            launcher_fn=failing_launcher,
+            now=500.0,
+        )
+        assert [outcome.status for outcome in outcomes] == ["failed"]
+        assert "container refused to start" in outcomes[0].detail
+        assert [lease.slot_id for lease in active_leases(lease_dir, now=500.0)] == ["s1"]
+
+
+class TestTransientRecovery:
+    @pytest.mark.parametrize(
+        ("output_text", "expected_kind"),
+        [
+            ("Error: Failed to restore cache: not found for key refs/heads/main", "actions_cache_not_found"),
+            ("pre-step: job canceled, macOS runner capacity unavailable", "runner_capacity_cancel"),
+            ("apt-get update: HTTP 403 Forbidden from the mirror", "package_fetch_failure"),
+            ("executor aborted: LLM api connection timed out after 30s", "llm_connection_error"),
+            ("push failed: could not resolve host github.com", "network_blip"),
+        ],
+    )
+    def test_known_transient_failures_are_classified(self, output_text: str, expected_kind: str) -> None:
+        match = classify_transient_failure(output_text)
+        assert match is not None and match.kind == expected_kind
+
+    @pytest.mark.parametrize(
+        "output_text",
+        [
+            "FAILED tests/test_flow.py::test_stage - AssertionError: assert 1 == 2",
+            "ruff check . reported 3 errors",
+            "TypeError: unsupported operand type(s) for +: 'int' and 'str'",
+        ],
+    )
+    def test_real_code_and_test_failures_are_rejected(self, output_text: str) -> None:
+        assert classify_transient_failure(output_text) is None
+
+    def test_retry_cap_fails_closed_without_invoking_rerun(self) -> None:
+        calls: list[str | None] = []
+        decision = recover_transient_failure(
+            "network is unreachable", attempts_used=2, retry_cap=2, run_id="42", rerun_fn=calls.append
+        )
+        assert decision.action == "retry_cap_reached"
+        assert not decision.attempt_made and calls == []
+        assert decision.rerun_command == "gh run rerun --failed 42"
+        assert decision.retry_from_stage == "review"
+
+    def test_transient_failure_below_the_cap_triggers_a_structured_retry(self) -> None:
+        calls: list[str | None] = []
+        decision = recover_transient_failure(
+            "Error: Failed to restore cache: not found", attempts_used=0, run_id="7", rerun_fn=calls.append
+        )
+        assert decision.action == "retry" and decision.attempt_made
+        assert decision.failure_kind == "actions_cache_not_found"
+        assert decision.retry_from_stage == "review" and calls == ["7"]
+
+    def test_non_transient_failure_refuses_to_rerun(self) -> None:
+        calls: list[str | None] = []
+        decision = recover_transient_failure(
+            "FAILED tests/test_x.py::test_a - AssertionError", attempts_used=0, rerun_fn=calls.append
+        )
+        assert decision.action == "not_transient" and not decision.transient
+        assert not decision.attempt_made and calls == []
+
+
+class TestTokenTelemetry:
+    def test_summarize_counts_planner_responses_by_category_and_model(self, tmp_path: Path) -> None:
+        transcript = tmp_path / "transcript.jsonl"
+        records = [
+            {
+                "type": "PLANNER_RESPONSE",
+                "category": "plan",
+                "model": "m1",
+                "usage": {"input_tokens": 100, "cache_read_tokens": 50, "output_tokens": 25},
+            },
+            {"type": "PLANNER_RESPONSE", "category": "review", "model": "m2", "input_tokens": 10, "output_tokens": 5},
+            {"type": "TOOL_CALL", "input_tokens": 999},
+            "{broken json",
+        ]
+        transcript.write_text(
+            "\n".join(json.dumps(record) if isinstance(record, dict) else record for record in records),
+            encoding="utf-8",
+        )
+        totals = summarize_transcript_jsonl([transcript])
+        assert (totals.input_tokens, totals.cache_read_tokens, totals.output_tokens) == (110, 50, 30)
+        assert totals.by_category == {"plan": 175, "review": 15}
+        assert totals.by_model == {"m1": 175, "m2": 15}
+        assert totals.total_tokens == 190
+
+    def test_efficiency_report_divides_by_verified_merges(self) -> None:
+        orchestrator = TokenTotals(input_tokens=100, cache_read_tokens=50, output_tokens=25)
+        flows = TokenTotals(input_tokens=1000, output_tokens=200)
+        report = build_token_efficiency_report(orchestrator, flows, verified_merges=4)
+        assert report.orchestrator_tokens_per_merged_pr == pytest.approx(43.75)
+        assert report.tokens_per_verified_merge == pytest.approx(300.0)
+
+    def test_efficiency_report_handles_zero_merges_safely(self) -> None:
+        report = build_token_efficiency_report(
+            TokenTotals(input_tokens=5), TokenTotals(output_tokens=7), verified_merges=0
+        )
+        assert report.orchestrator_tokens_per_merged_pr == 0.0
+        assert report.tokens_per_verified_merge == 0.0
+
+
+class TestZeroLlmCliDiscovery:
+    def _run_cli(self, argv: list[str]) -> int:
+        parser = build_parser()
+        args = parser.parse_args(argv)
+        return args._run(args)
+
+    def test_launch_check_runs_and_emits_json(self, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+        repo = _seed_repo(tmp_path)
+        intent_path = _write_intent(repo)
+        rc = self._run_cli(
+            ["launch-check", str(intent_path), "--static-only", "--json", "--target-worktree", str(repo)]
+        )
+        assert rc == 0
+        payload = json.loads(capsys.readouterr().out)
+        assert payload["ok"] is True
+
+    def test_launch_check_reports_blocked_intents_with_exit_1(self, tmp_path: Path) -> None:
+        repo = _seed_repo(tmp_path)
+        intent_path = _write_intent(repo, slug="x" * 33)
+        rc = self._run_cli(["launch-check", str(intent_path), "--static-only", "--target-worktree", str(repo)])
+        assert rc == 1
+
+    def test_watch_slots_once_reports_skipped_leased_without_launching(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        lease_dir = tmp_path / "leases"
+        claim_card_lease(lease_dir, "slot-1", "host-b")
+        queue_path = tmp_path / "queue.json"
+        queue_path.write_text(json.dumps([{"slot_id": "slot-1", "files": ["a.py"]}]), encoding="utf-8")
+        rc = self._run_cli(
+            ["watch-slots", "--queue", str(queue_path), "--cap", "2", "--lease-dir", str(lease_dir), "--once", "--json"]
+        )
+        assert rc == 0
+        payload = json.loads(capsys.readouterr().out)
+        assert payload == [{"slot_id": "slot-1", "status": "skipped_leased", "detail": ""}]

@@ -128,6 +128,30 @@ class TestApplyMoveSymbolDirect:
         )
         assert _read(tmp_path, "pkg/other.py") == "def helper():\n    return os\n"
 
+    def test_places_a_same_package_reexport_adjacent_without_a_blank_line(self, tmp_path):
+        _write(tmp_path, "src/a.py", "from pkg.a import Alpha\n\n\ndef helper():\n    return Alpha\n")
+        refusal = codemod_ops_ast._apply_move_symbol(str(tmp_path), "src/a.py", "pkg/other.py", "helper", reexport=True)
+        assert refusal is None
+        assert _read(tmp_path, "src/a.py") == "from pkg.a import Alpha\nfrom pkg.other import helper\n"
+
+    def test_separates_a_reexport_from_module_code_that_follows_it(self, tmp_path):
+        _write(tmp_path, "src/a.py", "import os\n\nCONSTANT = 1\n\n\ndef helper():\n    return os\n")
+        refusal = codemod_ops_ast._apply_move_symbol(str(tmp_path), "src/a.py", "pkg/other.py", "helper", reexport=True)
+        assert refusal is None
+        assert _read(tmp_path, "src/a.py") == "import os\n\nfrom pkg.other import helper\n\nCONSTANT = 1\n"
+
+    def test_separates_a_reexport_from_code_when_the_source_has_no_imports(self, tmp_path):
+        _write(tmp_path, "src/a.py", "CONSTANT = 1\n\n\ndef helper():\n    return 2\n")
+        refusal = codemod_ops_ast._apply_move_symbol(str(tmp_path), "src/a.py", "pkg/other.py", "helper", reexport=True)
+        assert refusal is None
+        assert _read(tmp_path, "src/a.py") == "from pkg.other import helper\n\nCONSTANT = 1\n"
+
+    def test_inserts_a_reexport_at_its_sorted_position_within_the_import_section(self, tmp_path):
+        _write(tmp_path, "src/a.py", "from pkg.a import A\nfrom pkg.z import Z\n\n\ndef helper():\n    return Z\n")
+        refusal = codemod_ops_ast._apply_move_symbol(str(tmp_path), "src/a.py", "pkg/other.py", "helper", reexport=True)
+        assert refusal is None
+        assert _read(tmp_path, "src/a.py") == "from pkg.a import A\nfrom pkg.other import helper\nfrom pkg.z import Z\n"
+
     def test_refuses_an_unparsable_source_without_touching_either_file(self, tmp_path):
         _write(tmp_path, "src/a.py", "def broken(:\n    pass\n")
         refusal = codemod_ops_ast._apply_move_symbol(str(tmp_path), "src/a.py", "src/dest.py", "broken")

@@ -3,6 +3,7 @@ from __future__ import annotations
 import ast
 import os
 import subprocess
+import sys
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
@@ -130,18 +131,70 @@ def _reexport_module(target_path: str) -> str:
     return stem.replace(os.sep, ".").replace("/", ".")
 
 
+def _is_import(line: str) -> bool:
+    return line.startswith(("from ", "import "))
+
+
+def _imported_module(line: str) -> str:
+    head = "from " if line.startswith("from ") else "import "
+    clause = line[len(head) :].strip().split(" import ")[0]
+    return clause.split(",")[0].strip()
+
+
+def _import_section_rank(module: str) -> int:
+    # why: ruff resolves first-party via per-project src settings, so all non-stdlib roots form one external section
+    root = module.split(".", 1)[0]
+    if root == "__future__":
+        return 0
+    if root in sys.stdlib_module_names:
+        return 1
+    return 2
+
+
+def _import_sort_key(line: str) -> tuple[int, str]:
+    module = _imported_module(line)
+    return (_import_section_rank(module), module)
+
+
+def _sorted_insert_at(lines: list[str], key: tuple[int, str]) -> int:
+    import_positions = [index for index, line in enumerate(lines) if _is_import(line)]
+    insert_at = import_positions[-1] + 1 if import_positions else 0
+    # why: ruff isort I001 flags unsorted blocks and blanks inside a section, so the re-export lands sorted, not last
+    while insert_at > 0 and _is_import(lines[insert_at - 1]) and _import_sort_key(lines[insert_at - 1]) > key:
+        insert_at -= 1
+    return insert_at
+
+
+def _blank_before(lines: list[str], insert_at: int, rank: int) -> bool:
+    if insert_at == 0 or not _is_import(lines[insert_at - 1]):
+        return False
+    return _import_section_rank(_imported_module(lines[insert_at - 1])) != rank
+
+
+def _blank_after(lines: list[str], insert_at: int, rank: int) -> bool:
+    if insert_at >= len(lines):
+        return False
+    line = lines[insert_at]
+    if _is_blank(line):
+        return False
+    return not _is_import(line) or _import_section_rank(_imported_module(line)) != rank
+
+
 def _with_reexport_line(lines: list[str], target_path: str, symbol_name: str) -> list[str]:
     import_line = f"from {_reexport_module(target_path)} import {symbol_name}\n"
     if import_line in lines:
         return lines
-    import_positions = [index for index, line in enumerate(lines) if line.startswith(("from ", "import "))]
-    insert_at = import_positions[-1] + 1 if import_positions else 0
+    key = _import_sort_key(import_line)
+    insert_at = _sorted_insert_at(lines, key)
     block = [*lines[:insert_at]]
-    # why: the re-export gets its own blank-line section because ruff isort otherwise flags the block with I001
-    if block and not _is_blank(block[-1]):
+    if _blank_before(lines, insert_at, key[0]):
         block.append("\n")
     block.append(import_line)
-    return [*block, *lines[insert_at:]]
+    tail = list(lines[insert_at:])
+    # why: ruff isort I001 also wants a blank line between the import block and module code that follows it
+    if _blank_after(lines, insert_at, key[0]):
+        tail.insert(0, "\n")
+    return [*block, *tail]
 
 
 def _trailing_content(lines: list[str]) -> list[str]:

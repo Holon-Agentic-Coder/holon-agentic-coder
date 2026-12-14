@@ -116,15 +116,43 @@ class TestApplyMoveSymbolDirect:
 
     def test_leaves_a_reexport_import_after_the_source_imports_when_requested(self, tmp_path):
         _write(
-            tmp_path, "src/a.py", "from __future__ import annotations\nimport os\n\n\ndef helper():\n    return os\n"
+            tmp_path,
+            "src/a.py",
+            "from __future__ import annotations\n\nimport os\n\n\ndef helper():\n    return os\n",
         )
         refusal = codemod_ops_ast._apply_move_symbol(str(tmp_path), "src/a.py", "pkg/other.py", "helper", reexport=True)
         assert refusal is None
         assert (
             _read(tmp_path, "src/a.py")
-            == "from __future__ import annotations\nimport os\nfrom pkg.other import helper\n"
+            == "from __future__ import annotations\n\nimport os\n\nfrom pkg.other import helper\n"
         )
         assert _read(tmp_path, "pkg/other.py") == "def helper():\n    return os\n"
+
+    def test_refuses_an_unparsable_source_without_touching_either_file(self, tmp_path):
+        _write(tmp_path, "src/a.py", "def broken(:\n    pass\n")
+        refusal = codemod_ops_ast._apply_move_symbol(str(tmp_path), "src/a.py", "src/dest.py", "broken")
+        assert refusal is not None
+        assert "cannot parse src/a.py" in refusal
+        assert _read(tmp_path, "src/a.py") == "def broken(:\n    pass\n"
+        assert not (tmp_path / "src/dest.py").exists()
+
+    def test_refuses_an_unparsable_target_without_touching_the_source(self, tmp_path):
+        _write(tmp_path, "src/a.py", "def helper():\n    return 1\n")
+        _write(tmp_path, "src/dest.py", "def broken(:\n")
+        refusal = codemod_ops_ast._apply_move_symbol(str(tmp_path), "src/a.py", "src/dest.py", "helper")
+        assert refusal is not None
+        assert "cannot parse src/dest.py" in refusal
+        assert _read(tmp_path, "src/a.py") == "def helper():\n    return 1\n"
+
+    def test_leaves_a_distant_blank_run_untouched_when_moving_a_symbol(self, tmp_path):
+        _write(
+            tmp_path,
+            "src/a.py",
+            "def keep_a():\n    return 1\n\n\n\n\ndef keep_b():\n    return 2\n\n\ndef helper():\n    return 3\n",
+        )
+        refusal = codemod_ops_ast._apply_move_symbol(str(tmp_path), "src/a.py", "src/dest.py", "helper")
+        assert refusal is None
+        assert _read(tmp_path, "src/a.py") == "def keep_a():\n    return 1\n\n\n\n\ndef keep_b():\n    return 2\n"
 
     def test_refuses_a_missing_symbol_without_touching_either_file(self, tmp_path):
         _write(tmp_path, "src/a.py", CLASS_SOURCE)
@@ -212,6 +240,17 @@ class TestMoveSymbolThroughTheExecutor:
         assert _read(repo_dir, "src/a.py") == DECORATED_SOURCE
         assert head_branch(repo_dir) == PLAN
         assert any("no top-level definition" in line for line in context.logs)
+
+    def test_refuses_an_unparsable_source_and_restores_the_plan_branch(self, repo_dir):
+        broken = "import deco\n\n\ndef helper(:\n    pass\n"
+        _write(repo_dir, "src/a.py", broken)
+        codemods = [{"op": "move_symbol", "path": "src/a.py", "target_path": "src/b.py", "symbol": "helper"}]
+        context = context_for(repo_dir, codemods, scope=("src/a.py", "src/b.py"))
+        assert codemod_executor.run_codemod_execution(context, codemods, ok_gate) == 1
+        assert _read(repo_dir, "src/a.py") == broken
+        assert not os.path.exists(os.path.join(repo_dir, "src/b.py"))
+        assert head_branch(repo_dir) == PLAN
+        assert any("cannot parse" in line for line in context.logs)
 
 
 class TestUvLockThroughTheExecutor:

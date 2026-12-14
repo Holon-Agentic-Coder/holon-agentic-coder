@@ -107,13 +107,22 @@ def _definition_span(node: _TOP_LEVEL_DEFINITION) -> range:
     return range(first - 1, end)
 
 
-def _collapse_blank_runs(lines: list[str]) -> list[str]:
-    collapsed: list[str] = []
-    for line in lines:
-        if _is_blank(line) and len(collapsed) >= 2 and all(_is_blank(item) for item in collapsed[-2:]):
-            continue
-        collapsed.append(line)
-    return collapsed
+def _collapse_blank_run_at(lines: list[str], at: int) -> list[str]:
+    # why: only the blank run at the removal splice is collapsed; distant formatting is left to the ruff_format op
+    start = min(at, len(lines))
+    while start > 0 and _is_blank(lines[start - 1]):
+        start -= 1
+    end = max(start, at)
+    while end < len(lines) and _is_blank(lines[end]):
+        end += 1
+    if end - start > 2:
+        del lines[start + 2 : end]
+    return lines
+
+
+def _collapse_splice(source_lines: list[str], span: range) -> list[str]:
+    remaining = [line for index, line in enumerate(source_lines) if index not in span]
+    return _collapse_blank_run_at(remaining, span.start)
 
 
 def _reexport_module(target_path: str) -> str:
@@ -127,7 +136,12 @@ def _with_reexport_line(lines: list[str], target_path: str, symbol_name: str) ->
         return lines
     import_positions = [index for index, line in enumerate(lines) if line.startswith(("from ", "import "))]
     insert_at = import_positions[-1] + 1 if import_positions else 0
-    return [*lines[:insert_at], import_line, *lines[insert_at:]]
+    block = [*lines[:insert_at]]
+    # why: the re-export gets its own blank-line section because ruff isort otherwise flags the block with I001
+    if block and not _is_blank(block[-1]):
+        block.append("\n")
+    block.append(import_line)
+    return [*block, *lines[insert_at:]]
 
 
 def _trailing_content(lines: list[str]) -> list[str]:
@@ -167,8 +181,20 @@ def _moved_symbol_refusal(matches: list[_TOP_LEVEL_DEFINITION], source_path: str
     return None
 
 
-def _duplicate_target_refusal(target_path: str, target_lines: list[str], symbol_name: str) -> str | None:
-    if target_lines and _definition_matches(target_lines, symbol_name):
+def _safe_definition_matches(
+    lines: list[str], symbol_name: str, source_path: str
+) -> tuple[list[_TOP_LEVEL_DEFINITION], str | None]:
+    try:
+        return _definition_matches(lines, symbol_name), None
+    except SyntaxError as exc:
+        # why: SyntaxError is not a ValueError, so without this refusal it would escape the executor rollback
+        return [], f"move_symbol cannot parse {source_path}: line {exc.lineno}: {exc.msg}"
+
+
+def _duplicate_target_refusal(
+    target_path: str, target_matches: list[_TOP_LEVEL_DEFINITION], symbol_name: str
+) -> str | None:
+    if target_matches:
         return f"move_symbol found '{symbol_name}' already defined in {target_path}"
     return None
 
@@ -178,19 +204,22 @@ def _apply_move_symbol(
 ) -> str | None:
     source_abs = os.path.join(repo_dir, source_path)
     source_lines = _read_lines(source_abs)
-    matches = _definition_matches(source_lines, symbol_name)
+    matches, parse_refusal = _safe_definition_matches(source_lines, symbol_name, source_path)
+    if parse_refusal is not None:
+        return parse_refusal
     if (refusal := _moved_symbol_refusal(matches, source_path, symbol_name)) is not None:
         return refusal
     target_abs = os.path.join(repo_dir, target_path)
     target_lines = _read_lines(target_abs)
-    if (refusal := _duplicate_target_refusal(target_path, target_lines, symbol_name)) is not None:
+    target_matches, parse_refusal = _safe_definition_matches(target_lines, symbol_name, target_path)
+    if parse_refusal is not None:
+        return parse_refusal
+    if (refusal := _duplicate_target_refusal(target_path, target_matches, symbol_name)) is not None:
         return refusal
     node = matches[0]
     span = _definition_span(node)
     block = source_lines[span.start : span.stop]
-    remaining = _trailing_content(
-        _collapse_blank_runs([line for index, line in enumerate(source_lines) if index not in span])
-    )
+    remaining = _trailing_content(_collapse_splice(source_lines, span))
     if reexport:
         remaining = _with_reexport_line(remaining, target_path, symbol_name)
     _write_lines(source_abs, remaining)

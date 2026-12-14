@@ -12,12 +12,7 @@ from typing import Any
 from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.review import local_tests
 from sandbox_executor.flow.review.head_test_evidence import TEST_SOURCE_STAGE_3, TestMeasurement
-from sandbox_executor.flow.stages.codemod_ops_ast import (
-    _apply_move_symbol as _move_symbol,
-)
-from sandbox_executor.flow.stages.codemod_ops_ast import (
-    _apply_uv_lock as _uv_lock,
-)
+from sandbox_executor.flow.stages import codemod_ops_ast
 from sandbox_executor.flow.stages.codemod_ops_ast import (
     _Codemod,
     _touched_paths,
@@ -146,11 +141,11 @@ def _apply_ruff_format(repo_dir: str, codemod: _Codemod) -> str | None:
 
 
 def _apply_move_symbol(repo_dir: str, codemod: _Codemod) -> str | None:
-    return _move_symbol(repo_dir, codemod.path, codemod.target, codemod.symbol, codemod.reexport)
+    return codemod_ops_ast._apply_move_symbol(repo_dir, codemod.path, codemod.target, codemod.symbol, codemod.reexport)
 
 
 def _apply_uv_lock(repo_dir: str, codemod: _Codemod) -> str | None:
-    return _uv_lock(repo_dir, runner=run_command)
+    return codemod_ops_ast._apply_uv_lock(repo_dir, runner=run_command)
 
 
 _APPLIERS: dict[str, Callable[[str, _Codemod], str | None]] = {

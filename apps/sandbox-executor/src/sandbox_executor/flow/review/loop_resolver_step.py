@@ -18,6 +18,7 @@ from sandbox_executor.flow.review.fixed_run_failures import fixed_run_handover, 
 from sandbox_executor.flow.review.local_test_finding import local_test_failure_finding
 from sandbox_executor.flow.review.loop_runtime import _LoopRuntime
 from sandbox_executor.flow.review.loop_state import _ReviewLoopState, rejected_as, undisposed_findings
+from sandbox_executor.flow.review.pre_resolver_scope_filter import pre_resolver_out_of_scope_request
 from sandbox_executor.flow.review.refused_head_rollback import _roll_back_refused_resolver_head
 from sandbox_executor.flow.review.rejected_attempt_record import _record_rejected_attempt
 from sandbox_executor.flow.review.resolver import (
@@ -93,11 +94,49 @@ def _run_resolver_step(
             "consecutive iterations with no diff change (rejected: no-convergence)."
         )
         return False
+    short_circuit = _pre_resolver_short_circuit(rt, state, to_resolve)
+    if short_circuit is not None:
+        return short_circuit
     outcome = _dispatch_and_apply(rt, state, to_resolve)
     if outcome is None:
         return False
     request = collect_requests(outcome.dispositions)
     return request is None or _act_on_out_of_touch_set(rt, state, request)
+
+
+def _pre_correction_facts(rt: _LoopRuntime, state: _ReviewLoopState) -> _PlanCorrectionFacts | None:
+    # why: a partial runtime context without touch-set fields must not short-circuit the resolver pass.
+    try:
+        return _plan_correction_facts(rt, state.reviewed_head_sha or "")
+    except AttributeError:
+        return None
+
+
+def _pre_widen_decision(
+    rt: _LoopRuntime,
+    request: OutOfTouchSetRequest,
+    facts: _PlanCorrectionFacts,
+) -> WidenDecision:
+    intent_scope = (rt.context.intent_data or {}).get("scope")
+    return decide(
+        request,
+        intent_scope if isinstance(intent_scope, list) else None,
+        facts.effective,
+        prior_expansion_paths(facts.rows),
+    )
+
+
+def _pre_resolver_short_circuit(rt: _LoopRuntime, state: _ReviewLoopState, to_resolve: list[FindingRow]) -> bool | None:
+    facts = _pre_correction_facts(rt, state)
+    if facts is None or facts.effective is None or not facts.effective.entries:
+        return None
+    request = pre_resolver_out_of_scope_request(to_resolve, facts.effective)
+    if request is None:
+        return None
+    decision = _pre_widen_decision(rt, request, facts)
+    if decision.action != "halt":
+        return None
+    return _halt_on_out_of_touch_set(rt, state, request, decision.reason)
 
 
 def _dispatch_and_apply(

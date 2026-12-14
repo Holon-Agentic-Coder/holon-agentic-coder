@@ -21,6 +21,7 @@ from sandbox_executor.flow.review.resolver import DispositionRecorder
 from sandbox_executor.ledger.order import utc_now_z
 from sandbox_executor.review_convergence import convergence_signal
 from sandbox_executor.review_ensemble import ConsensusVerdict, ReviewerResult
+from sandbox_executor.review_ensemble_parallel import DEFAULT_REVIEWER_CONCURRENCY
 from sandbox_executor.review_report import FindingRow, collect_review_data, finding_signature
 
 _CONSENSUS_PASSTHROUGH_KEYS = (
@@ -85,6 +86,7 @@ class _LoopRuntime:
     pr_text: tuple[str, str]
     skip_post: bool
     auto_pr: bool
+    reviewer_concurrency: int = DEFAULT_REVIEWER_CONCURRENCY
 
 
 def _iteration_convergence(state: _ReviewLoopState) -> dict[str, Any]:

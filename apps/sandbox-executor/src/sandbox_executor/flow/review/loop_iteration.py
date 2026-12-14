@@ -25,6 +25,7 @@ from sandbox_executor.flow.review.ci_inspection import inspect_ci
 from sandbox_executor.flow.review.ci_noise_rerun import rerun_noise_once
 from sandbox_executor.flow.review.ensemble import _dispatch_review_ensemble, _resolve_reviewed_target
 from sandbox_executor.flow.review.ledger_commit import _advance_past_ledger_commit, _commit_pending_ledger_rows
+from sandbox_executor.flow.review.loop_concurrency import _bound_iteration_ensemble
 from sandbox_executor.flow.review.loop_resolver_step import _run_resolver_step
 from sandbox_executor.flow.review.loop_runtime import _build_iteration_action_record, _LoopRuntime
 from sandbox_executor.flow.review.rejected_attempt_record import _record_rejected_attempt
@@ -174,14 +175,9 @@ def _sync_and_review_iteration(
         else:
             size, iter_pr_text = _begin_pass(rt, state)
             if rt.run_ensemble_fn is not None or harness_detection_disabled():
+                bound_fn = _bound_iteration_ensemble(rt.run_ensemble_fn, run_ensemble, rt.reviewer_concurrency)
                 state.reviewers, state.infra_error = ensemble._ensemble_iteration(
-                    rt.context,
-                    state.resolved_target,
-                    rt.target_branch,
-                    state.iteration,
-                    iter_pr_text,
-                    rt.run_ensemble_fn or run_ensemble,
-                    size,
+                    rt.context, state.resolved_target, rt.target_branch, state.iteration, iter_pr_text, bound_fn, size
                 )
             else:
                 state.reviewers, container_verdict, state.infra_error = _dispatch_review_ensemble(

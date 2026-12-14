@@ -95,7 +95,9 @@ def _validate_checked_out_branch(repo_dir: str, target: ReviewTarget, run_cmd_fn
     current_branch = branch_proc.stdout.strip() if branch_proc.returncode == 0 else ""
     if not current_branch and not target.is_pr:
         outcome = reattach_branch(
-            repo_dir, target.head_branch, run=lambda args, **kwargs: runner(["git", *args], **kwargs)
+            repo_dir,
+            target.head_branch,
+            run=lambda args, **kwargs: runner(["git", *args], check=kwargs.pop("check", False), **kwargs),
         )
         if outcome.status is not ReattachStatus.REATTACHED:
             raise ReviewPreparationError("validate", f"mounted workspace is on a detached HEAD: {outcome.message}")

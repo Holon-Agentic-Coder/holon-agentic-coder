@@ -71,6 +71,15 @@ class TestFastPathEligibility:
     def test_explicit_false_decomposition_with_file_scope_is_eligible(self):
         assert _fast_path_is_eligible({"scope": ["src/app.py"], "decomposition": False}) is True
 
+    @pytest.mark.parametrize("decomposition", [None, 0, ""])
+    def test_falsy_non_false_decomposition_is_not_an_opt_in(self, decomposition):
+        intent = {"scope": ["src/app.py"], "fast_plan": False, "decomposition": decomposition}
+        assert _fast_path_is_eligible(intent) is False
+
+    def test_existing_directory_scope_is_ineligible_when_worktree_is_known(self, tmp_path):
+        (tmp_path / "src").mkdir()
+        assert _fast_path_is_eligible({"scope": ["src"], "fast_plan": True}, str(tmp_path)) is False
+
     def test_directory_scope_is_ineligible(self):
         assert _fast_path_is_eligible({"scope": ["src/"], "fast_plan": True}) is False
 

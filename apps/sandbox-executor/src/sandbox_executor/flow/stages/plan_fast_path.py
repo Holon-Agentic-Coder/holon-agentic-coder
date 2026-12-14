@@ -12,7 +12,7 @@ from sandbox_executor.flow.git_refs_branches import BRANCH_TIP_SUFFIX
 from sandbox_executor.flow.host_remote import remote_error
 from sandbox_executor.flow.stages.plan_resume import publish_planned_branches
 from sandbox_executor.git import run_git
-from sandbox_executor.intent_payload_rules import scope_path
+from sandbox_executor.intent_payload_rules import scope_path, scope_shape_violations
 from sandbox_executor.ledger.fragments import ledger_commit_paths
 from sandbox_executor.ledger.order import utc_now_z
 from sandbox_executor.ledger.route import atomic_ledger_append
@@ -27,7 +27,6 @@ _FAST_PATH_GIT_ENV = {
     "GIT_COMMITTER_NAME": "Holon Fast-Path Agent",
     "GIT_COMMITTER_EMAIL": "fast-path-agent@holon-agentic-coder.com",
 }
-_GLOB_CHARACTERS = frozenset("*?[]{}")
 _FAST_PATH_METRICS = (
     ("p_success", 0.8),
     ("entropy", 1.0),
@@ -46,14 +45,6 @@ class _FastPathSynthesisError(RuntimeError):
     pass
 
 
-def _is_concrete_file_entry(entry: Any) -> bool:
-    if not isinstance(entry, str):
-        return False
-    path = entry.strip()
-    # why: glob characters and a trailing slash mark directory or pattern scope, which Stage 3 admission refuses.
-    return bool(path) and not path.endswith("/") and not _GLOB_CHARACTERS.intersection(path)
-
-
 def _carries_replan_feedback(intent_data: Mapping[str, Any]) -> bool:
     return bool(str(intent_data.get("replan_feedback") or "").strip())
 
@@ -68,14 +59,16 @@ def _is_decomposable(intent_data: Mapping[str, Any]) -> bool:
 def _fast_path_opted_in(intent_data: Mapping[str, Any]) -> bool:
     if intent_data.get("fast_plan"):
         return True
-    return "decomposition" in intent_data and not intent_data["decomposition"]
+    return intent_data.get("decomposition") is False
 
 
-def _fast_path_is_eligible(intent_data: Mapping[str, Any]) -> bool:
+def _fast_path_is_eligible(intent_data: Mapping[str, Any], worktree: str | None = None) -> bool:
     scope = intent_data.get("scope")
     if not isinstance(scope, Sequence) or isinstance(scope, str) or not scope:
         return False
-    if not all(_is_concrete_file_entry(entry) for entry in scope):
+    if not all(isinstance(entry, str) and scope_path(entry) for entry in scope):
+        return False
+    if scope_shape_violations(list(scope), worktree):
         return False
     if _carries_replan_feedback(intent_data) or _is_decomposable(intent_data):
         return False

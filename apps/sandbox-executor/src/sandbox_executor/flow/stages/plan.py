@@ -105,7 +105,7 @@ class PlanStage:
     def stage2_steps(self) -> tuple[Any, ...]:
         if self.plan_branch:
             return ()
-        if _fast_path_is_eligible(self.context.intent_data):
+        if _fast_path_is_eligible(self.context.intent_data, self.context.target_worktree):
             return (self.synthesize_fast_path,)
         return (self.dispatch_with_step_down, self.adopt_plan_branch)
 

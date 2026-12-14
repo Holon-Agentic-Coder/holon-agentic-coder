@@ -145,6 +145,14 @@ def count_accounting(context: Any, key: str, reason: str | None = None, event: s
     return True
 
 
+def count_target_merge_churn(context: Any, target_sha: str, head_after: str = "") -> None:
+    count_accounting(context, NON_DEFECT_CHURN, "target_merge", event=f"target_merge:{head_after or target_sha}")
+
+
+def count_rejected_rereview_churn(context: Any, head: str, iteration: int) -> None:
+    count_accounting(context, NON_DEFECT_CHURN, "bookkeeping", event=f"rejected_rereview:{head}:{iteration}")
+
+
 def count_carry_over(context: Any, approved_head: str, merged_head: str) -> None:
     event = f"carry:{approved_head}:{merged_head}"
     if count_accounting(context, "approval_carry_overs", event=event):

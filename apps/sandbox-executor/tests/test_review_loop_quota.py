@@ -7,11 +7,9 @@ from pathlib import Path
 
 import pytest
 from sandbox_executor.entrypoint import review_loop as review_loop_ep
-from sandbox_executor.entrypoint.review_loop import (
-    ResolverTurnError,
-    _run_resolver_agent,
-    _run_resolver_mode,
-)
+from sandbox_executor.entrypoint import review_loop_resolver
+from sandbox_executor.entrypoint.review_loop import _run_resolver_mode
+from sandbox_executor.entrypoint.review_loop_resolver import ResolverTurnError, _run_resolver_agent
 from sandbox_executor.quota_park import PARKED_QUOTA, REVIEW_STAGE, QuotaStop, read_quota_stop
 from sandbox_executor.runners import antigravity as antigravity_runner
 from sandbox_executor.turns import TurnResult
@@ -36,8 +34,8 @@ def _run_agent_with_turn(
     turn: TurnResult,
 ) -> list[dict[str, object]]:
     dispositions_path = tmp_path / "iter-1" / "dispositions.json"
-    monkeypatch.setattr(review_loop_ep, "get_runner", lambda *_a, **_kw: _FakeRunner())
-    monkeypatch.setattr(review_loop_ep, "run_turn", lambda *_a, **_kw: turn)
+    monkeypatch.setattr(review_loop_resolver, "get_runner", lambda *_a, **_kw: _FakeRunner())
+    monkeypatch.setattr(review_loop_resolver, "run_turn", lambda *_a, **_kw: turn)
     return _run_resolver_agent(str(tmp_path), "antigravity-agent", "gemini-4-neon", "prompt", str(dispositions_path))
 
 
@@ -139,8 +137,8 @@ def _setup_resolver_mode(
             )
         return turn
 
-    monkeypatch.setattr(review_loop_ep, "get_runner", lambda *_a, **_kw: _FakeRunner())
-    monkeypatch.setattr(review_loop_ep, "run_turn", fake_run_turn)
+    monkeypatch.setattr(review_loop_resolver, "get_runner", lambda *_a, **_kw: _FakeRunner())
+    monkeypatch.setattr(review_loop_resolver, "run_turn", fake_run_turn)
     monkeypatch.setattr(
         review_loop_ep,
         "_checked",

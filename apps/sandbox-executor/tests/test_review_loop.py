@@ -10,12 +10,8 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from sandbox_executor.entrypoint.review_loop import (
-    main as review_loop_main,
-)
-from sandbox_executor.entrypoint.review_loop import (
-    run_cmd,
-)
+from sandbox_executor.entrypoint.review_loop import main as review_loop_main
+from sandbox_executor.entrypoint.review_loop_prepare import run_cmd
 from sandbox_executor.ledger import read_merged_rows
 
 from tests.flow.github.fake_github import (
@@ -97,7 +93,7 @@ def _prepared(branch: str):
 
     target = ReviewTarget(raw=branch, head_branch=branch, head_sha="a" * 40)
     with pytest.MonkeyPatch.context() as mp:
-        mp.setattr("sandbox_executor.entrypoint.review_loop._prepare_workspace", lambda *_a, **_kw: target)
+        mp.setattr("sandbox_executor.entrypoint.review_loop_prepare._prepare_workspace", lambda *_a, **_kw: target)
         yield
 
 
@@ -280,10 +276,12 @@ class TestReviewLoopEntrypoint:
         ]
         monkeypatch.setattr(sys, "argv", test_args)
         monkeypatch.setattr(
-            f"{ENTRYPOINT}._prepare_workspace",
+            "sandbox_executor.entrypoint.review_loop_prepare._prepare_workspace",
             _CallSpy(side_effect=ReviewPreparationError("fetch", "Preparation failed: remote branch missing")),
         )
-        monkeypatch.setattr(f"{ENTRYPOINT}._SCRATCH_LEDGER", str(tmp_path / "scratch.jsonl"))
+        monkeypatch.setattr(
+            "sandbox_executor.entrypoint.review_loop_prepare._SCRATCH_LEDGER", str(tmp_path / "scratch.jsonl")
+        )
 
         with pytest.raises(SystemExit) as exc_info:
             review_loop_main()
@@ -311,10 +309,10 @@ class TestReviewLoopEntrypoint:
         ]
         monkeypatch.setattr(sys, "argv", test_args)
         monkeypatch.setattr(
-            f"{ENTRYPOINT}._prepare_workspace",
+            "sandbox_executor.entrypoint.review_loop_prepare._prepare_workspace",
             _CallSpy(side_effect=ReviewPreparationError("validate", "stale HEAD")),
         )
-        monkeypatch.setattr(f"{ENTRYPOINT}._SCRATCH_LEDGER", str(scratch))
+        monkeypatch.setattr("sandbox_executor.entrypoint.review_loop_prepare._SCRATCH_LEDGER", str(scratch))
 
         with pytest.raises(SystemExit) as exc_info:
             review_loop_main()
@@ -621,7 +619,7 @@ def _run_entrypoint(repo_dir: Path, target: str, fake_git: FakeGitCommands, *ext
     with pytest.MonkeyPatch.context() as mp, pytest.raises(SystemExit) as exit_info:
         mp.setattr(sys, "argv", ["review_loop", target, f"--target-worktree={repo_dir}", *extra])
         mp.setattr("sandbox_executor.review_target._default_run_gh", run_gh)
-        mp.setattr(f"{ENTRYPOINT}.run_cmd", fake_git)
+        mp.setattr("sandbox_executor.entrypoint.review_loop_prepare.run_cmd", fake_git)
         mp.setattr(f"{ENTRYPOINT}.check_and_resolve_stage_conflicts", _CallSpy())
         mp.setattr(f"{ENTRYPOINT}.run_review_loop", loop_spy)
         mp.setattr("sandbox_executor.flow.review.loop.GitHubAdapter", lambda *_a, **_kw: github)
@@ -838,7 +836,7 @@ def test_load_resolver_findings_normalizes_rows_and_ignores_invalid_inputs(tmp_p
 
 
 def test_write_json_result_file_warns_on_oserror(tmp_path: Path, capsys):
-    from sandbox_executor.entrypoint.review_loop import _write_json_result_file
+    from sandbox_executor.entrypoint.review_loop_prepare import _write_json_result_file
 
     target_dir = tmp_path / "dir_not_file"
     target_dir.mkdir()

@@ -19,7 +19,7 @@ _MOUNT_RELEASE_POLL_SECONDS = 0.2
 
 _PREPARE_THEN_CRASH_SNIPPET = (
     "import os, subprocess\n"
-    "from sandbox_executor.entrypoint.review_loop import _prepare_workspace\n"
+    "from sandbox_executor.entrypoint.review_loop_prepare import _prepare_workspace\n"
     "ws = os.environ['HOLON_TARGET_WORKTREE']\n"
     "target = _prepare_workspace(ws, 'feature')\n"
     "print('HEAD', target.head_sha, flush=True)\n"

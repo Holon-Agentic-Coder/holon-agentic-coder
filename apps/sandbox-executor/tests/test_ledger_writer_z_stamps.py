@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 from sandbox_executor.decomposition_rule import DECISION_EXECUTE, DecompositionDecision
-from sandbox_executor.entrypoint import planner_helpers, review_loop
+from sandbox_executor.entrypoint import planner_helpers, review_loop_prepare
 from sandbox_executor.entrypoint.execution_args import ExecutionArgs
 from sandbox_executor.entrypoint.executor import run as executor_run
 from sandbox_executor.entrypoint.executor import sub_intents
@@ -204,8 +204,10 @@ def test_preparation_failure_record_stamps_z(monkeypatch: pytest.MonkeyPatch) ->
         captured.append(record)
         return record
 
-    monkeypatch.setattr(review_loop, "try_append_action_record", fake_append)
-    review_loop._record_preparation_failure("/tmp/repo", "I-1/P-1/_", "gate", "detail", ledger_file="/tmp/l.jsonl")
+    monkeypatch.setattr(review_loop_prepare, "try_append_action_record", fake_append)
+    review_loop_prepare._record_preparation_failure(
+        "/tmp/repo", "I-1/P-1/_", "gate", "detail", ledger_file="/tmp/l.jsonl"
+    )
     _assert_z_stamp(str(captured[0]["created_at"]))
 
 

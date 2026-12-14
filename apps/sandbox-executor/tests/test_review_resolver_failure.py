@@ -543,7 +543,7 @@ def test_recorder_refuses_a_hand_built_rejection_without_a_reason(tmp_path: Path
 def _resolver_turn(
     tmp_path: Path, returncode: int, stdout: str = "", file_payload: object | None = None, breach: object = None
 ) -> list:
-    from sandbox_executor.entrypoint.review_loop import _run_resolver_agent
+    from sandbox_executor.entrypoint.review_loop_resolver import _run_resolver_agent
     from sandbox_executor.turns import TurnResult
 
     dispositions_path = tmp_path / "iter-3" / "dispositions.json"
@@ -558,13 +558,13 @@ def _resolver_turn(
         return TurnResult(returncode=returncode, stdout=stdout, breach=breach)
 
     with pytest.MonkeyPatch.context() as mp:
-        mp.setattr("sandbox_executor.entrypoint.review_loop.get_runner", lambda *_a, **_k: _Runner())
-        mp.setattr("sandbox_executor.entrypoint.review_loop.run_turn", fake_run_turn)
+        mp.setattr("sandbox_executor.entrypoint.review_loop_resolver.get_runner", lambda *_a, **_k: _Runner())
+        mp.setattr("sandbox_executor.entrypoint.review_loop_resolver.run_turn", fake_run_turn)
         return _run_resolver_agent(str(tmp_path), "fake-agent", "m", "prompt", str(dispositions_path))
 
 
 def test_a_resolver_turn_on_a_session_limit_fails_and_names_the_usage_limit(tmp_path: Path) -> None:
-    from sandbox_executor.entrypoint.review_loop import ResolverTurnError
+    from sandbox_executor.entrypoint.review_loop_resolver import ResolverTurnError
 
     with pytest.raises(ResolverTurnError, match="usage limit reached") as caught:
         _resolver_turn(tmp_path, 1, stdout="You've hit your session limit")
@@ -573,7 +573,7 @@ def test_a_resolver_turn_on_a_session_limit_fails_and_names_the_usage_limit(tmp_
 
 
 def test_a_non_zero_resolver_turn_ignores_the_dispositions_file_it_left(tmp_path: Path) -> None:
-    from sandbox_executor.entrypoint.review_loop import ResolverTurnError
+    from sandbox_executor.entrypoint.review_loop_resolver import ResolverTurnError
 
     left = [{"id": "R1-F1", "disposition": "rejected", "rejection_reason": "inaccurate"}]
     with pytest.raises(ResolverTurnError, match="exited with code 1"):
@@ -581,7 +581,7 @@ def test_a_non_zero_resolver_turn_ignores_the_dispositions_file_it_left(tmp_path
 
 
 def test_a_clean_resolver_turn_without_a_dispositions_file_has_no_usable_output(tmp_path: Path) -> None:
-    from sandbox_executor.entrypoint.review_loop import ResolverTurnError
+    from sandbox_executor.entrypoint.review_loop_resolver import ResolverTurnError
 
     with pytest.raises(ResolverTurnError, match="no usable output"):
         _resolver_turn(tmp_path, 0)
@@ -589,7 +589,7 @@ def test_a_clean_resolver_turn_without_a_dispositions_file_has_no_usable_output(
 
 def test_a_timed_out_resolver_turn_that_exits_zero_ignores_the_dispositions_it_left(tmp_path: Path) -> None:
     from sandbox_executor.budgets import BudgetBreach
-    from sandbox_executor.entrypoint.review_loop import ResolverTurnError
+    from sandbox_executor.entrypoint.review_loop_resolver import ResolverTurnError
 
     left = [{"id": "R1-F1", "disposition": "rejected", "rejection_reason": "inaccurate"}]
     breach = BudgetBreach("review", "turn", 600.0, 601.0)

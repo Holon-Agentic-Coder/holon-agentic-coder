@@ -4,6 +4,7 @@ import itertools
 import os
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -27,6 +28,7 @@ from sandbox_executor.review_ensemble import (
 )
 from sandbox_executor.review_ensemble_parallel import (
     DEFAULT_REVIEWER_CONCURRENCY,
+    QuotaGate,
     dispatch_reviewers_concurrent,
     reviewer_prompt_suffix,
     shared_prompt_prefix,
@@ -152,16 +154,61 @@ def _sleeping_review(index: int) -> tuple[int, float]:
 
 
 def test_concurrent_dispatch_reduces_wall_time_and_keeps_index_order() -> None:
-    started = time.monotonic()
-    serial = dispatch_reviewers_concurrent([1, 2, 3], _sleeping_review, concurrency=1)
-    serial_seconds = time.monotonic() - started
-    started = time.monotonic()
+    # why: the wall-clock ratio is load-sensitive, so overlap is proven by the barrier test below instead.
+    assert [item[0] for item in dispatch_reviewers_concurrent([1, 2, 3], _sleeping_review, concurrency=1)] == [1, 2, 3]
     parallel = dispatch_reviewers_concurrent([3, 1, 2], _sleeping_review, concurrency=3)
-    parallel_seconds = time.monotonic() - started
-    assert [item[0] for item in serial] == [1, 2, 3]
     assert [item[0] for item in parallel] == [1, 2, 3]
-    assert all(elapsed >= LATENCY_SECONDS for _, elapsed in serial + parallel)
-    assert parallel_seconds < serial_seconds * 0.75
+    assert all(elapsed >= LATENCY_SECONDS for _, elapsed in parallel)
+
+
+def test_concurrent_dispatch_reports_each_result_as_it_completes() -> None:
+    saved: list[int] = []
+    release = threading.Event()
+    saved_before_last: list[bool] = []
+
+    def on_result(index: int) -> None:
+        saved.append(index)
+        if sorted(saved) == [1, 2]:
+            release.set()
+
+    def runner(index: int) -> int:
+        if index == 3:
+            release.wait(timeout=10)
+            saved_before_last.append(bool(saved))
+        return index
+
+    assert dispatch_reviewers_concurrent([1, 2, 3], runner, concurrency=3, on_result=on_result) == [1, 2, 3]
+    assert saved_before_last == [True]
+    assert sorted(saved) == [1, 2, 3]
+
+
+class CountingTimer:
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self.credits: list[float] = []
+
+    def credit(self, seconds: float) -> None:
+        with self._lock:
+            self.credits.append(seconds)
+
+
+def test_concurrent_quota_waits_credit_the_stage_timer_once() -> None:
+    slept: list[float] = []
+    gate = QuotaGate(slept.append)
+    timer = CountingTimer()
+    barrier = threading.Barrier(2, timeout=10)
+
+    def attempt() -> bool:
+        barrier.wait()
+        return gate.wait_for_reset(30.0, timer)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        futures = [pool.submit(attempt) for _ in range(2)]
+        outcomes = [future.result() for future in futures]
+
+    assert sorted(outcomes) == [False, True]
+    assert slept == [30.0]
+    assert timer.credits == [30.0]
 
 
 def test_concurrent_dispatch_only_overlaps_when_the_pool_runs_together() -> None:

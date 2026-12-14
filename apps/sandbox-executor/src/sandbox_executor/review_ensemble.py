@@ -20,12 +20,13 @@ from sandbox_executor.budgets import Budgets, StageTimer, load_budgets
 from sandbox_executor.redaction import redact_agent_secrets, redact_command_args
 from sandbox_executor.review_ensemble_parallel import (
     DEFAULT_REVIEWER_CONCURRENCY,
+    QuotaGate,
     dispatch_reviewers_concurrent,
     reviewer_prompt_suffix,
     shared_prompt_prefix,
     validate_reviewer_concurrency,
 )
-from sandbox_executor.review_failure import OnceSleeper, log_failed_turn, missing_report_reason, retry_wait
+from sandbox_executor.review_failure import log_failed_turn, missing_report_reason, retry_wait
 from sandbox_executor.review_request import (
     ReviewRequest,
     build_scoped_diff,
@@ -614,8 +615,10 @@ def _announce(message: str) -> None:
         print(f"{datetime.now(UTC).strftime('%Y-%m-%dT%H:%M:%SZ')} {message}", flush=True)
 
 
-# why: reviewers run one after another and earlier scratch is removed first, so no reviewer sees another's output;
-# why: a reviewer that cannot be isolated is recorded FAILED, so the consensus fails closed.
+# why: in serial dispatch reviewers run one after another and earlier scratch is removed first, so no reviewer
+# why: sees another's output; a reviewer that cannot be isolated is recorded FAILED, so the consensus fails closed.
+# why: at concurrency > 1 the reviewers share one iteration scratch directory and instead share the saved-each-
+# why: result guarantee below, so a crash-resume pass still finds the verdicts that already landed.
 # why: sleep rides in seams because the explicit keyword list already carries five names and ruff caps it at five.
 def run_ensemble(
     request: ReviewRequest,
@@ -658,7 +661,7 @@ class _ReviewerSlots:
 
 # why: each result is saved before the next reviewer starts, so a container death mid-ensemble keeps the files.
 def _dispatch_serial(slots: _ReviewerSlots, results: list[ReviewerResult], sleep: Callable[[float], None]) -> None:
-    once = OnceSleeper(sleep)
+    gate = QuotaGate(sleep)
     for index in range(1, slots.size + 1):
         if index in slots.kept:
             _record(slots.request, results, slots.kept[index])
@@ -669,35 +672,48 @@ def _dispatch_serial(slots: _ReviewerSlots, results: list[ReviewerResult], sleep
         if isolation_error is not None:
             results.append(_undispatched(slots.request, index, slots.agent, slots.model, isolation_error))
             continue
-        _record(slots.request, results, _run_with_quota_retry(once, slots, index))
+        _record(slots.request, results, _run_with_quota_retry(gate, slots, index))
 
 
-# why: concurrent reviewers finish at different times, so results are saved once, in reviewer-index order.
+# why: concurrent reviewers finish at different times, so each verdict is saved the moment it lands, which keeps
+# why: the mid-pass crash-resume guarantee of the serial path; the returned list is re-ordered by reviewer index.
 def _dispatch_concurrent(
     slots: _ReviewerSlots, results: list[ReviewerResult], sleep: Callable[[float], None], concurrency: int
 ) -> None:
-    once = OnceSleeper(sleep)
-    runner = functools.partial(_run_with_quota_retry, once, slots)
+    gate = QuotaGate(sleep)
+    runner = functools.partial(_run_with_quota_retry, gate, slots)
     pending = [index for index in range(1, slots.size + 1) if index not in slots.kept]
-    fresh = {result.index: result for result in dispatch_reviewers_concurrent(pending, runner, concurrency=concurrency)}
+    saved: dict[int, ReviewerResult] = {}
+
+    def save(result: ReviewerResult) -> None:
+        saved[result.index] = result
+        _store(slots.request, result)
+
+    dispatch_reviewers_concurrent(pending, runner, concurrency=concurrency, on_result=save)
     for index in range(1, slots.size + 1):
-        _record(slots.request, results, slots.kept[index] if index in slots.kept else fresh[index])
+        if index in saved:
+            results.append(saved[index])
+        else:
+            _record(slots.request, results, slots.kept[index])
 
 
-def _run_with_quota_retry(once: OnceSleeper, slots: _ReviewerSlots, index: int) -> ReviewerResult:
+def _run_with_quota_retry(gate: QuotaGate, slots: _ReviewerSlots, index: int) -> ReviewerResult:
     run = functools.partial(run_reviewer, slots.request, index, slots.agent, slots.model, **slots.seams)
     result = run()
-    if (wait := result.retry_after_seconds) is not None and once.try_wait(wait):
+    if (wait := result.retry_after_seconds) is not None and gate.wait_for_reset(wait, slots.seams["stage_timer"]):
         logger.warning("Reviewer %d hit a quota; waiting %.0f s for the reset before one retry.", index, wait)
-        slots.seams["stage_timer"].credit(wait)
         _remove_scratch(slots.request.repo_dir, os.path.dirname(result.report_path))
         result = run()
     return result
 
 
 def _record(request: ReviewRequest, results: list[ReviewerResult], result: ReviewerResult) -> None:
-    persist_reviewer_result(request.repo_dir, request.iteration, result.index, _pass_key(request), _saved_form(result))
+    _store(request, result)
     results.append(result)
+
+
+def _store(request: ReviewRequest, result: ReviewerResult) -> None:
+    persist_reviewer_result(request.repo_dir, request.iteration, result.index, _pass_key(request), _saved_form(result))
 
 
 # why: a scoped delta pass and a full pass on one head review different diffs, so a verdict is reused only when the

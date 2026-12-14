@@ -14,10 +14,12 @@ from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.dispatch import _dispatch_role
 from sandbox_executor.flow.git_refs import _resolve_branch_ref
 from sandbox_executor.flow.github.pr import generate_semantic_pr_metadata
+from sandbox_executor.flow.review.delta_review import selective_rereview_plan, take_selective_plan
 from sandbox_executor.flow.review.delta_review_forwarding import discard_forwarded_decision, forward_scoped_decision
 from sandbox_executor.flow.review.delta_review_request import scoped_review_request
 from sandbox_executor.flow.review.pre_resolver_scope_filter import render_touch_set_prompt_section
 from sandbox_executor.flow.review.records import _attach_transported_detail, render_reviewer_summary_line
+from sandbox_executor.flow.review.selective_rereview import SelectiveRereviewPlan, merge_selective_results
 from sandbox_executor.quota_park import read_quota_stop
 from sandbox_executor.redaction import redact_agent_secrets
 from sandbox_executor.review_ensemble import (
@@ -84,6 +86,35 @@ def _with_touch_set_boundary(request: ReviewRequest | None, context: FlowContext
     return dataclasses.replace(request, pr_body=f"{request.pr_body}\n\n{section}")
 
 
+def _carried_and_rerun_summary(plan: SelectiveRereviewPlan) -> str:
+    carried = ", ".join(str(reviewer.index) for reviewer in plan.kept_reviewers)
+    rerun = ", ".join(str(index) for index in plan.rerun_indices)
+    return f"carried forward reviewer(s) {carried}; re-ran reviewer(s) {rerun}"
+
+
+def _selective_plan_for_pass(context: FlowContext, iteration: int) -> SelectiveRereviewPlan | None:
+    forwarded = take_selective_plan(context)
+    if forwarded is not None:
+        return forwarded
+    decided = selective_rereview_plan(context, iteration)
+    return decided if decided.selective else None
+
+
+def _run_selective_pass(
+    context: FlowContext,
+    request: ReviewRequest | None,
+    plan: SelectiveRereviewPlan,
+    ensemble_fn: Callable[..., list[ReviewerResult]],
+    ensemble_size: int,
+) -> tuple[list[ReviewerResult], str | None]:
+    context.log(f"[Review Loop] Selective re-review ({plan.reason}); {_carried_and_rerun_summary(plan)}.")
+    try:
+        fresh = ensemble_fn(request, agent=context.agent, model=context.model, size=len(plan.rerun_indices))
+    except Exception as exc:
+        return [], f"The reviewer ensemble could not run: {redact_agent_secrets(str(exc))}"
+    return merge_selective_results(plan.kept_reviewers, fresh, ensemble_size), None
+
+
 def _ensemble_iteration(  # noqa: PLR0913
     context: FlowContext,
     target: ReviewTarget,
@@ -103,10 +134,16 @@ def _ensemble_iteration(  # noqa: PLR0913
     except (RuntimeError, OSError) as exc:
         return [], f"Could not build the review diff for '{target.head_branch}': {redact_agent_secrets(str(exc))}"
     request = _with_touch_set_boundary(request, context)
-    try:
-        results = ensemble_fn(request, agent=context.agent, model=context.model, size=ensemble_size)
-    except Exception as exc:
-        return [], f"The reviewer ensemble could not run: {redact_agent_secrets(str(exc))}"
+    plan = _selective_plan_for_pass(context, iteration)
+    if plan is not None:
+        results, error = _run_selective_pass(context, request, plan, ensemble_fn, ensemble_size)
+        if error is not None:
+            return [], error
+    else:
+        try:
+            results = ensemble_fn(request, agent=context.agent, model=context.model, size=ensemble_size)
+        except Exception as exc:
+            return [], f"The reviewer ensemble could not run: {redact_agent_secrets(str(exc))}"
     for result in results:
         context.log(f"[Review Loop] {render_reviewer_summary_line(result)}")
     return list(results), None
@@ -174,6 +211,7 @@ def _dispatch_review_ensemble(
     finally:
         os.close(fd)
 
+    selective_rereview_plan(context, iteration)
     container_args = _build_review_container_args(context, target, iteration, ensemble_size)
 
     try:

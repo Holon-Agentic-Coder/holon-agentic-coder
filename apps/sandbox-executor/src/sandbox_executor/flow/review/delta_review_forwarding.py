@@ -4,22 +4,33 @@ import contextlib
 import json
 import os
 import tempfile
+from typing import Any
 
 from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.review.delta_review import (
     current_decision,
     delta_state_of,
+    deserialize_plan,
     record_addressed_findings,
     set_current,
     set_forwarded,
+    store_selective_plan,
 )
 from sandbox_executor.flow.review.delta_review_mode import FULL, ReviewMode, decision_from_dict
 
 FORWARDED_REL = os.path.join(".holon", "review", "delta_request.json")
 
 
+def _forwarded_payload(context: FlowContext) -> dict[str, Any]:
+    state = delta_state_of(context)
+    payload = dict(state.get("current") or {})
+    selective = state.get("selective")
+    if isinstance(selective, dict):
+        payload["selective"] = selective
+    return payload
+
+
 def forward_scoped_decision(context: FlowContext) -> str | None:
-    current = delta_state_of(context).get("current")
     if not current_decision(context).scoped:
         return None
     path = os.path.join(context.target_worktree, FORWARDED_REL)
@@ -29,7 +40,7 @@ def forward_scoped_decision(context: FlowContext) -> str | None:
         fd, tmp_path = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".delta_request.", suffix=".tmp")
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                json.dump(current, handle)
+                json.dump(_forwarded_payload(context), handle)
             os.replace(tmp_path, path)
         except BaseException:
             with contextlib.suppress(OSError):
@@ -58,6 +69,9 @@ def load_forwarded_decision(context: FlowContext, repo_dir: str, rel_path: str) 
     # why: decide_review_mode honours the forwarded decision only for the head the container resolves itself.
     set_forwarded(context, decision)
     record_addressed_findings(context, addressed if isinstance(addressed, list) else [])
+    plan = deserialize_plan(data.get("selective"))
+    if plan is not None:
+        store_selective_plan(context, plan)
     return True
 
 

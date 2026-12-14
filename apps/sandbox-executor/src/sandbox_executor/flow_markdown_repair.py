@@ -3,6 +3,7 @@ from __future__ import annotations
 import logging
 import os
 import subprocess
+import time
 from collections.abc import Callable, Mapping
 from pathlib import Path
 
@@ -15,6 +16,32 @@ logger = logging.getLogger(__name__)
 
 REPAIR_COMMIT_MESSAGE = "style(plan): format the flow's own plan and execution notes for lint-md"
 REPAIR_REASON_LIMIT = 500
+LOCK_RETRY_MAX_ATTEMPTS = 3
+LOCK_RETRY_BASE_DELAY_SECONDS = 0.5
+
+
+def _is_transient_index_lock(result: subprocess.CompletedProcess[str]) -> bool:
+    output = f"{result.stderr or ''}{result.stdout or ''}"
+    return "index.lock" in output and ("File exists" in output or "Unable to create" in output)
+
+
+def _index_lock_delay_seconds(attempt: int) -> float:
+    return LOCK_RETRY_BASE_DELAY_SECONDS * (2 ** (attempt - 1))
+
+
+def _run_repair_commit(
+    target_worktree: str, changed: list[str], git_env: Mapping[str, str]
+) -> subprocess.CompletedProcess[str]:
+    commit_env = {**os.environ, **git_env}
+    add = run_git(["add", "--", *changed], cwd=target_worktree, check=False)
+    if add.returncode != 0:
+        return add
+    return run_git(
+        ["commit", "-q", "-m", REPAIR_COMMIT_MESSAGE, "--", *changed],
+        cwd=target_worktree,
+        check=False,
+        env=commit_env,
+    )
 
 
 def repair_flow_markdown(
@@ -75,21 +102,30 @@ def _format_changed(target_worktree: str, rel: str) -> bool:
     return markdown.read_bytes() != before
 
 
-def _commit_repair(target_worktree: str, changed: list[str], git_env: Mapping[str, str]) -> str | None:
-    commit_env = {**os.environ, **git_env}
-    add = run_git(["add", "--", *changed], cwd=target_worktree, check=False)
-    commit = (
-        run_git(
-            ["commit", "-q", "-m", REPAIR_COMMIT_MESSAGE, "--", *changed],
-            cwd=target_worktree,
-            check=False,
-            env=commit_env,
-        )
-        if add.returncode == 0
-        else add
-    )
-    if commit.returncode == 0:
-        return None
+def _commit_repair(
+    target_worktree: str,
+    changed: list[str],
+    git_env: Mapping[str, str],
+    *,
+    max_attempts: int = LOCK_RETRY_MAX_ATTEMPTS,
+    sleep: Callable[[float], None] = time.sleep,
+) -> str | None:
+    for attempt in range(1, max_attempts + 1):
+        commit = _run_repair_commit(target_worktree, changed, git_env)
+        if commit.returncode == 0:
+            return None
+        if not _is_transient_index_lock(commit):
+            break
+        if attempt < max_attempts:
+            delay = _index_lock_delay_seconds(attempt)
+            logger.warning(
+                "Git index.lock contention on the repair commit; retrying after %s second(s): %s",
+                delay,
+                redact_then_truncate((commit.stderr or commit.stdout).strip(), REPAIR_REASON_LIMIT),
+            )
+            sleep(delay)
+            continue
+        logger.error("Git index.lock contention persisted after %d repair commit attempts", max_attempts)
     run_git(["checkout", "HEAD", "--", *changed], cwd=target_worktree, check=False)
     return redact_then_truncate((commit.stderr or commit.stdout).strip(), REPAIR_REASON_LIMIT)
 

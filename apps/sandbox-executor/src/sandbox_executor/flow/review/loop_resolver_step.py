@@ -174,6 +174,13 @@ def _dispatch_and_apply(
             f"[Review Loop] Resolver pushed new head '{transition.pushed_head}' at iteration {state.iteration}; "
             "proceeding to re-review."
         )
+        # why: tests_passed defaults to True when the container omits it, so reuse needs explicit test evidence.
+        if resolver_outcome.tests_passed and str(resolver_outcome.test_summary or "").strip():
+            rt.test_gate.record_resolver_passed_head(
+                resolver_outcome.head_sha,
+                pushed=resolver_outcome.pushed,
+                tests_passed=resolver_outcome.tests_passed,
+            )
     return resolver_outcome
 
 

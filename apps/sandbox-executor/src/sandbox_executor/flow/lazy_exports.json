@@ -462,6 +462,11 @@
     "on_hold_marker",
     "superseded_marker"
   ],
+  "sandbox_executor.flow.github.pr_halt_classify": [
+    "HaltClassification",
+    "HaltRootCause",
+    "classify_halt_cause"
+  ],
   "sandbox_executor.flow.github.pr_head": [
     "PR_HEAD_TIMEOUT_SECONDS",
     "pr_head_sha"

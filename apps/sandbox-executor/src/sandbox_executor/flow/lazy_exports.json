@@ -1038,6 +1038,9 @@
     "run_codemod_execution",
     "run_command"
   ],
+  "sandbox_executor.flow.stages.codemod_ops_ast": [
+    "UV_LOCK_COMMAND"
+  ],
   "sandbox_executor.flow.stages.decomposition": [
     "PlanDecomposition",
     "_run_decomposed_plan",

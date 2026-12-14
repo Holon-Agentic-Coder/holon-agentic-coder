@@ -1,6 +1,8 @@
 import os
 import subprocess
 import sys
+from collections.abc import Sequence
+from typing import Any
 
 from sandbox_executor.agent_runner import get_runner as get_runner
 from sandbox_executor.agent_runner import get_workspace_dir as get_workspace_dir
@@ -9,7 +11,20 @@ from sandbox_executor.entrypoint.changed_markdown import markdown_to_format as m
 from sandbox_executor.entrypoint.execution_args import ExecutionArgs as ExecutionArgs
 from sandbox_executor.entrypoint.execution_workspace import validate_mounted_workspace as validate_mounted_workspace
 from sandbox_executor.entrypoint.execution_workspace import workspace_mounted as workspace_mounted
-from sandbox_executor.entrypoint.executor_test_run import measure_executor_tests as measure_executor_tests
+from sandbox_executor.entrypoint.executor.impacted_tests import touch_set_from_plan as touch_set_from_plan
+from sandbox_executor.entrypoint.executor_test_run import (
+    FixRunner as FixRunner,
+)
+from sandbox_executor.entrypoint.executor_test_run import (
+    measure_executor_tests as measure_executor_tests,
+)
+from sandbox_executor.entrypoint.executor_test_run import (
+    measurement_fields as measurement_fields,
+)
+from sandbox_executor.entrypoint.executor_test_run import (
+    run_impacted_precheck as run_impacted_precheck,
+)
+from sandbox_executor.entrypoint.test_failure_loop import measurement_passed as measurement_passed
 from sandbox_executor.execution_notes_format import format_execution_notes as format_execution_notes
 from sandbox_executor.formatting import converge_prettier as converge_prettier
 from sandbox_executor.ledger import append_action_record as append_action_record
@@ -21,6 +36,22 @@ from sandbox_executor.turns import supervise_authoring_turn as supervise_authori
 
 # why: distinct from 1 so the flow can tell a committed over-budget refusal from a failed run and read its row
 OVER_BUDGET_EXIT_CODE = 3
+
+
+def measure_executor_tests_with_precheck(
+    repo_dir: str,
+    repo: Any,
+    exec_status: str,
+    *,
+    fixer: FixRunner | None = None,
+    touched_paths: Sequence[str] | None = None,
+) -> dict[str, Any]:
+    precheck = run_impacted_precheck(repo_dir, touched_paths) if touched_paths else None
+    if precheck is not None and not measurement_passed(precheck):
+        print("The impacted-test pre-check failed; the full suite is skipped.")
+        return measurement_fields(precheck)
+    return measure_executor_tests(repo_dir, repo, exec_status, fixer=fixer)
+
 
 EXECUTOR_GIT_EMAIL = "executor-agent@holon-agentic-coder.com"
 EXECUTOR_GIT_NAME = "Holon Executor Agent"

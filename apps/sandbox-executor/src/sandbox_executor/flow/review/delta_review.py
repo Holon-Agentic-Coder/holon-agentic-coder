@@ -280,10 +280,13 @@ def decide_review_mode(
 
 def begin_review_pass(context: FlowContext, repo_dir: str, head: str, iteration: int) -> ReviewMode:
     state = delta_state_of(context)
+    forwarded = state.get("forwarded")
     decision = decide_review_mode(context, repo_dir, head)
     set_current(context, decision)
-    # why: a plan the container inherited from the forwarded request is this pass's plan; any other is a stale leftover.
-    if not state.pop(_FORWARDED_PLAN, False):
+    # why: a forwarded plan belongs to this pass only while decide_review_mode honoured the forwarded decision.
+    # why: a refusal (e.g. a moved head) makes the carried approvals stale, so the plan goes too; others are leftovers.
+    forwarded_head = decision_from_dict(forwarded).head if isinstance(forwarded, Mapping) else ""
+    if not (state.pop(_FORWARDED_PLAN, False) and forwarded_head == head):
         state.pop(_SELECTIVE_PLAN, None)
     count_accounting(
         context,

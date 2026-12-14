@@ -306,6 +306,34 @@ class TestForwardingWiring:
         assert results[2].verdict.value == "CHANGES_REQUESTED"
         assert [line for line in container.logs if "Selective re-review" in line]
 
+    def test_a_moved_head_refuses_the_forwarded_plan_and_reviews_full(self, tmp_path):
+        from sandbox_executor.flow.review.ensemble import _ensemble_iteration
+
+        context, target = _scoped_context(tmp_path)
+        set_pass_reviewers(context, _prior_mixed())
+        assert selective_rereview_plan(context, 2).selective is True
+        assert forward_scoped_decision(context) == FORWARDED_REL
+
+        repo = tmp_path / "work"
+        container = FlowContext(repo_dir=str(repo), execution_branch="main")
+        assert load_forwarded_decision(container, str(repo), FORWARDED_REL) is True
+
+        (repo / "src" / "app.py").write_text("x = 3\n", encoding="utf-8")
+        _git(repo, "commit", "-q", "-am", "push")
+        moved_head = _git(repo, "rev-parse", "HEAD")
+
+        decision = begin_review_pass(container, str(repo), moved_head, 2)
+        assert not decision.scoped
+        assert decision.reason == "forwarded head mismatch"
+        assert take_selective_plan(container) is None
+
+        ensemble = FakeEnsemble()
+        results, error = _ensemble_iteration(container, target, "main", 2, ("T", "B"), ensemble, 3)
+
+        assert error is None
+        assert ensemble.calls[0]["size"] == 3
+        assert len(results) == 3
+
     def test_a_forwarded_request_without_a_selective_field_keeps_working(self, tmp_path):
         context, _target = _scoped_context(tmp_path)
         forward_scoped_decision(context)

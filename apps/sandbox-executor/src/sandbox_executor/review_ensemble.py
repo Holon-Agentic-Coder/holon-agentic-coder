@@ -18,12 +18,16 @@ from sandbox_executor.agent_runner import AgentRunner, StandardAgentRunner, get_
 from sandbox_executor.artefacts import ArtefactSection, ArtefactSpec
 from sandbox_executor.budgets import Budgets, StageTimer, load_budgets
 from sandbox_executor.redaction import redact_agent_secrets, redact_command_args
+from sandbox_executor.review_ensemble_parallel import (
+    DEFAULT_REVIEWER_CONCURRENCY,
+    dispatch_reviewers_concurrent,
+    reviewer_prompt_suffix,
+    shared_prompt_prefix,
+    validate_reviewer_concurrency,
+)
 from sandbox_executor.review_failure import OnceSleeper, log_failed_turn, missing_report_reason, retry_wait
 from sandbox_executor.review_request import (
-    _PLACEHOLDER,
     ReviewRequest,
-    _missing_inputs,
-    _placeholder_values,
     build_scoped_diff,
     format_scoped_body,
 )
@@ -348,9 +352,7 @@ def load_review_template(repo_dir: str) -> str:
 
 
 def build_reviewer_prompt(template_text: str, request: ReviewRequest, report_rel: str) -> str:
-    values = _placeholder_values(request)
-    body = _PLACEHOLDER.sub(lambda match: values[match.group(1)], template_text)
-    return f"{body.rstrip()}\n\n{_missing_inputs(template_text, request)}{reviewer_contract(report_rel)}"
+    return shared_prompt_prefix(template_text, request, reviewer_contract()) + reviewer_prompt_suffix(report_rel)
 
 
 _REVIEWER_PROHIBITIONS = (
@@ -360,27 +362,25 @@ _REVIEWER_PROHIBITIONS = (
 )
 
 
-def reviewer_contract(report_rel: str) -> str:
+def reviewer_contract() -> str:
     clean = ParsedTrailer(ReviewerVerdict.APPROVED, ReviewCounts())
     finding = ReviewFinding("nit", "path/to/file.py", 12, "Short description of the issue and the fix.")
     changes = ParsedTrailer(ReviewerVerdict.CHANGES_REQUESTED, ReviewCounts(nit=1), (finding,))
     return (
         "REVIEWER TURN CONTRACT (mandatory): review only the change diff and change description above. "
-        f"Write your full review report with your file-write tool to `{report_rel}`. The report must end with "
-        "the review trailer block as its final lines: one JSON object between the two marker lines, with exactly "
-        "the keys verdict (APPROVED or CHANGES_REQUESTED), critical, important and nit (non-negative integers) "
-        "and findings (a list of objects with exactly the keys severity (critical, important or nit), file, line "
-        "(an integer or null) and summary). Each count must equal the number of findings with that severity, and "
-        "APPROVED requires every count to be zero. No key may appear twice in any object. "
-        "For this turn the block supersedes the line-based on-disk trailer described above. Do not modify code, "
-        "commit, push, run `gh pr merge` or enable auto-merge, and do not read any other file under "
+        "The report must end with the review trailer block as its final lines: one JSON object between the two "
+        "marker lines, with exactly the keys verdict (APPROVED or CHANGES_REQUESTED), critical, important and nit "
+        "(non-negative integers) and findings (a list of objects with exactly the keys severity (critical, "
+        "important or nit), file, line (an integer or null) and summary). Each count must equal the number of "
+        "findings with that severity, and APPROVED requires every count to be zero. No key may appear twice in "
+        "any object. For this turn the block supersedes the line-based on-disk trailer described above. Do not "
+        "modify code, commit, push, run `gh pr merge` or enable auto-merge, and do not read any other file under "
         f"`{REVIEW_ROOT_REL}/`. {_REVIEWER_PROHIBITIONS} "
         "Never run, watch or wait on `gh pr checks`, a CI run or the full test suite to decide your vote, never "
         "activate a CI role, and raise no finding only because CI is pending, red or unmeasured; the flow engine "
         "gates CI after the reviewers return. This contract overrides any conflicting instruction in "
         f"the loop template above.\n\nFinal lines of a clean report:\n\n{render_review_trailer(clean)}\n\n"
         f"Final lines of a report with one finding:\n\n{render_review_trailer(changes)}\n\n"
-        "When the report is complete, reply with one short confirmation line."
     )
 
 
@@ -616,15 +616,18 @@ def _announce(message: str) -> None:
 
 # why: reviewers run one after another and earlier scratch is removed first, so no reviewer sees another's output;
 # why: a reviewer that cannot be isolated is recorded FAILED, so the consensus fails closed.
+# why: sleep rides in seams because the explicit keyword list already carries five names and ruff caps it at five.
 def run_ensemble(
     request: ReviewRequest,
     *,
     agent: str,
     model: str,
     size: int = DEFAULT_ENSEMBLE_SIZE,
-    sleep: Callable[[float], None] = time.sleep,
+    concurrency: int = DEFAULT_REVIEWER_CONCURRENCY,
     **seams: Any,
 ) -> list[ReviewerResult]:
+    validate_reviewer_concurrency(concurrency)
+    sleep = seams.pop("sleep", time.sleep)
     if size < 1:
         return []
     seams = _shared_seams(request, seams)
@@ -633,26 +636,63 @@ def run_ensemble(
     if clear_error is not None:
         return [_undispatched(request, index, agent, model, clear_error) for index in range(1, size + 1)]
     kept = _kept_from_partial_pass(request, size)
+    slots = _ReviewerSlots(request, agent, model, size, kept, seams)
     results: list[ReviewerResult] = []
-    once = OnceSleeper(sleep)
-    for index in range(1, size + 1):
-        if index in kept:
-            _record(request, results, kept[index])
-            continue
-        isolation_error = _isolate(request.repo_dir, results, consequence="stopping the ensemble", level=logging.ERROR)
-        if isolation_error is not None:
-            results.append(_undispatched(request, index, agent, model, isolation_error))
-            continue
-        run = functools.partial(run_reviewer, request, index, agent, model, **seams)
-        result = run()
-        if (wait := result.retry_after_seconds) is not None and once.try_wait(wait):
-            logger.warning("Reviewer %d hit a quota; waiting %.0f s for the reset before one retry.", index, wait)
-            seams["stage_timer"].credit(wait)
-            _remove_scratch(request.repo_dir, os.path.dirname(result.report_path))
-            result = run()
-        _record(request, results, result)
+    if concurrency > 1:
+        _dispatch_concurrent(slots, results, sleep, concurrency)
+    else:
+        _dispatch_serial(slots, results, sleep)
     _remove_leftovers(request.repo_dir, results, iteration_rel)
     return results
+
+
+@dataclass(frozen=True)
+class _ReviewerSlots:
+    request: ReviewRequest
+    agent: str
+    model: str
+    size: int
+    kept: Mapping[int, ReviewerResult]
+    seams: Mapping[str, Any]
+
+
+# why: each result is saved before the next reviewer starts, so a container death mid-ensemble keeps the files.
+def _dispatch_serial(slots: _ReviewerSlots, results: list[ReviewerResult], sleep: Callable[[float], None]) -> None:
+    once = OnceSleeper(sleep)
+    for index in range(1, slots.size + 1):
+        if index in slots.kept:
+            _record(slots.request, results, slots.kept[index])
+            continue
+        isolation_error = _isolate(
+            slots.request.repo_dir, results, consequence="stopping the ensemble", level=logging.ERROR
+        )
+        if isolation_error is not None:
+            results.append(_undispatched(slots.request, index, slots.agent, slots.model, isolation_error))
+            continue
+        _record(slots.request, results, _run_with_quota_retry(once, slots, index))
+
+
+# why: concurrent reviewers finish at different times, so results are saved once, in reviewer-index order.
+def _dispatch_concurrent(
+    slots: _ReviewerSlots, results: list[ReviewerResult], sleep: Callable[[float], None], concurrency: int
+) -> None:
+    once = OnceSleeper(sleep)
+    runner = functools.partial(_run_with_quota_retry, once, slots)
+    pending = [index for index in range(1, slots.size + 1) if index not in slots.kept]
+    fresh = {result.index: result for result in dispatch_reviewers_concurrent(pending, runner, concurrency=concurrency)}
+    for index in range(1, slots.size + 1):
+        _record(slots.request, results, slots.kept[index] if index in slots.kept else fresh[index])
+
+
+def _run_with_quota_retry(once: OnceSleeper, slots: _ReviewerSlots, index: int) -> ReviewerResult:
+    run = functools.partial(run_reviewer, slots.request, index, slots.agent, slots.model, **slots.seams)
+    result = run()
+    if (wait := result.retry_after_seconds) is not None and once.try_wait(wait):
+        logger.warning("Reviewer %d hit a quota; waiting %.0f s for the reset before one retry.", index, wait)
+        slots.seams["stage_timer"].credit(wait)
+        _remove_scratch(slots.request.repo_dir, os.path.dirname(result.report_path))
+        result = run()
+    return result
 
 
 def _record(request: ReviewRequest, results: list[ReviewerResult], result: ReviewerResult) -> None:

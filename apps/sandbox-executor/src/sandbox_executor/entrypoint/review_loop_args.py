@@ -4,6 +4,18 @@ from __future__ import annotations
 import argparse
 
 from sandbox_executor.review_ensemble import DEFAULT_ENSEMBLE_SIZE, ENSEMBLE_SIZE_HELP
+from sandbox_executor.review_ensemble_parallel import (
+    DEFAULT_REVIEWER_CONCURRENCY,
+    validate_reviewer_concurrency,
+)
+
+
+def _reviewer_concurrency(text: str) -> int:
+    try:
+        value = int(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError("reviewer concurrency must be a positive integer") from None
+    return validate_reviewer_concurrency(value)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -61,6 +73,16 @@ def build_parser() -> argparse.ArgumentParser:
         type=int,
         default=DEFAULT_ENSEMBLE_SIZE,
         help=ENSEMBLE_SIZE_HELP,
+    )
+    parser.add_argument(
+        "--reviewer-concurrency",
+        type=_reviewer_concurrency,
+        default=DEFAULT_REVIEWER_CONCURRENCY,
+        help=(
+            "Number of reviewer agent turns dispatched at the same time within one iteration (default: 1, serial). "
+            "Reviewers of one iteration share a byte-for-byte identical prompt prefix, so concurrent dispatch "
+            "reuses the agent-side prompt cache; the consensus rules and result order are unchanged."
+        ),
     )
     parser.add_argument(
         "--auto-pr",

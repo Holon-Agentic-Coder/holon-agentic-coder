@@ -10,7 +10,7 @@ from sandbox_executor.flow import FlowContext, FlowStage, StageResult, StageStat
 from sandbox_executor.flow.github.ci_wait import CiWaitPolicy
 from sandbox_executor.flow.review import local_tests
 from sandbox_executor.flow.review.ci_inspection import CiInspectionInputs, inspect_ci
-from sandbox_executor.flow.review.resolver_test_head import resolver_reuse_note, resolver_verified_head
+from sandbox_executor.flow.review.resolver_test_head import _resolver_reuse_note, _resolver_verified_head
 
 GREEN = {"all_passed": True, "passed": 1, "failed": 0, "pending": 0, "total": 1, "source": "github_cli"}
 
@@ -143,12 +143,12 @@ def test_a_deferred_run_still_reports_red_ci_as_a_finding(tmp_path):
     ],
 )
 def test_only_a_pushed_tests_passed_head_verifies(pushed, tests_passed, new_head, expected):
-    assert resolver_verified_head(pushed, tests_passed, new_head) == expected
+    assert _resolver_verified_head(pushed, tests_passed, new_head) == expected
 
 
 def test_the_reuse_note_names_the_short_sha():
-    assert "abcdef1" in resolver_reuse_note("abcdef1234567")
-    assert "pytest" in resolver_reuse_note("abcdef1234567")
+    assert "abcdef1" in _resolver_reuse_note("abcdef1234567")
+    assert "pytest" in _resolver_reuse_note("abcdef1234567")
 
 
 def test_a_recorded_resolver_head_still_gates_locally_until_the_ledger_commit(tmp_path, monkeypatch):

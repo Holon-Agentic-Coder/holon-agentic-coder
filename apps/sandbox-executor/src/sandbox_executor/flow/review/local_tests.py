@@ -48,7 +48,7 @@ from sandbox_executor.flow.review.head_test_evidence import (
 from sandbox_executor.flow.review.head_test_evidence import (
     has_pass_marker as has_pass_marker,
 )
-from sandbox_executor.flow.review.resolver_test_head import resolver_reuse_note, resolver_verified_head
+from sandbox_executor.flow.review.resolver_test_head import _resolver_reuse_note, _resolver_verified_head
 from sandbox_executor.git import run_git
 
 logger = logging.getLogger(__name__)
@@ -251,7 +251,7 @@ class _ReviewTestGate:
             self._resolver_heads.add(head_sha)
 
     def record_resolver_passed_head(self, head_sha: str) -> None:
-        if verified := resolver_verified_head(pushed=True, tests_passed=True, new_head=head_sha):
+        if verified := _resolver_verified_head(pushed=True, tests_passed=True, new_head=head_sha):
             self._resolver_passed_heads.add(verified)
 
     def needs_ci_registration(self) -> bool:
@@ -313,7 +313,7 @@ class _ReviewTestGate:
 
         rate: float | None
         if source == TEST_SOURCE_RESOLVER_EVIDENCE:
-            rate, failed, detail = 1.0, False, resolver_reuse_note(current_head)
+            rate, failed, detail = 1.0, False, _resolver_reuse_note(current_head)
             if (cached := self._tester._cache.get(current_head)) is not None:
                 _attach_local_counts(ci_status, cached)
         elif source == TEST_SOURCE_CI_HEAD:

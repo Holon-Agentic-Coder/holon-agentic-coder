@@ -26,7 +26,7 @@ FAST_PATH_GIT_ENV = {
     "GIT_COMMITTER_NAME": "Holon Fast-Path Agent",
     "GIT_COMMITTER_EMAIL": "fast-path-agent@holon-agentic-coder.com",
 }
-GLOB_CHARACTERS = frozenset("*?[")
+GLOB_CHARACTERS = frozenset("*?[]{}")
 FAST_PATH_METRICS = (
     ("p_success", 0.8),
     ("entropy", 1.0),

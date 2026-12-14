@@ -23,8 +23,7 @@ def _has_marker_lines(lines: Sequence[str]) -> bool:
 
 
 def _marker_lines_are_unambiguous(lines: list[str]) -> bool:
-    # why: a content line that starts with a marker shape (a markdown setext rule) is indistinguishable from a second
-    # separator, so any doubled marker line makes the side split ambiguous and the path must escalate
+    # why: a setext rule in content mimics a second separator, so a doubled marker line must escalate
     return all(sum(line.startswith(m) for line in lines) <= 1 for m in GIT_MARKERS)
 
 

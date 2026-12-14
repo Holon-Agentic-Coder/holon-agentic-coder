@@ -214,9 +214,7 @@ def _mechanical_request(repo: Path, merge_base: str, paths: tuple[str, ...]) -> 
     return ResolverInput(paths, merge_base, "HEAD", "HEAD", "origin/main", {"intent_id": "I-1"}, "", "claude-haiku-4-5")
 
 
-def test_mixed_paths_send_only_the_code_path_to_the_agent_turn(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_mixed_paths_send_only_the_code_path_to_the_agent_turn(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     rel = "holon-knowledge/ledger/intents.jsonl"
     repo, merge_base = _merged_ledger_conflict(tmp_path, rel, BASE_ROWS, HEAD_ROWS, MAIN_ROWS)
     _write(repo, "src/app.py", _marked("ours = 1\n", "theirs = 2\n"))
@@ -228,7 +226,8 @@ def test_mixed_paths_send_only_the_code_path_to_the_agent_turn(
 
     monkeypatch.setattr(conflict_resolver, "run_agent_turn", fake_turn)
     monkeypatch.setattr(conflict_resolver, "verify_resolution", lambda *_a: Verdict(RESOLVED))
-    verdict = conflict_resolver.resolve(str(repo), _mechanical_request(repo, merge_base, (rel, "src/app.py")), "claude-agent", "m")
+    request = _mechanical_request(repo, merge_base, (rel, "src/app.py"))
+    verdict = conflict_resolver.resolve(str(repo), request, "claude-agent", "m")
     assert verdict.verdict == RESOLVED
     assert len(prompts) == 1
     assert "- `src/app.py`" in prompts[0] and rel not in prompts[0]

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import os
 import re
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 
 from sandbox_executor.execution_notes_format import own_execution_notes_for_branch
@@ -28,14 +28,12 @@ class AcceptanceGateResult:
     notes_path: str | None = None
 
 
-def _acceptance_section_membership(notes_text: str):
+def _acceptance_section_membership(notes_text: str) -> Iterator[tuple[str, bool]]:
     section_is_acceptance = False
     for line in notes_text.splitlines():
         header = SECTION_HEADER.match(line)
         if header:
-            section_is_acceptance = any(
-                word in header.group(1).lower() for word in ACCEPTANCE_SECTION_WORDS
-            )
+            section_is_acceptance = any(word in header.group(1).lower() for word in ACCEPTANCE_SECTION_WORDS)
             continue
         yield line, section_is_acceptance
 

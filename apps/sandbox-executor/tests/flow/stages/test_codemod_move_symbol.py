@@ -100,7 +100,7 @@ def context_for(
 class TestApplyMoveSymbolDirect:
     def test_moves_a_decorated_async_function_verbatim_and_creates_the_target(self, tmp_path):
         _write(tmp_path, "src/a.py", DECORATED_SOURCE)
-        refusal = codemod_ops_ast.apply_move_symbol(str(tmp_path), "src/a.py", "pkg/dest.py", "fetch")
+        refusal = codemod_ops_ast._apply_move_symbol(str(tmp_path), "src/a.py", "pkg/dest.py", "fetch")
         assert refusal is None
         assert _read(tmp_path, "src/a.py") == "import deco\n"
         assert _read(tmp_path, "pkg/dest.py") == "@deco.decorate\nasync def fetch(url):\n    return url\n"
@@ -109,7 +109,7 @@ class TestApplyMoveSymbolDirect:
         _write(tmp_path, "src/keep.py", "import os\n\n\nvalue = os\n")
         _write(tmp_path, "src/move.py", CLASS_SOURCE)
         _write(tmp_path, "src/dest.py", "import sys\n")
-        refusal = codemod_ops_ast.apply_move_symbol(str(tmp_path), "src/move.py", "src/dest.py", "Widget")
+        refusal = codemod_ops_ast._apply_move_symbol(str(tmp_path), "src/move.py", "src/dest.py", "Widget")
         assert refusal is None
         assert _read(tmp_path, "src/move.py") == ""
         assert _read(tmp_path, "src/dest.py") == "import sys\n\n\nclass Widget(Base):\n    value = 1\n"
@@ -118,7 +118,7 @@ class TestApplyMoveSymbolDirect:
         _write(
             tmp_path, "src/a.py", "from __future__ import annotations\nimport os\n\n\ndef helper():\n    return os\n"
         )
-        refusal = codemod_ops_ast.apply_move_symbol(str(tmp_path), "src/a.py", "pkg/other.py", "helper", reexport=True)
+        refusal = codemod_ops_ast._apply_move_symbol(str(tmp_path), "src/a.py", "pkg/other.py", "helper", reexport=True)
         assert refusal is None
         assert (
             _read(tmp_path, "src/a.py")
@@ -128,7 +128,7 @@ class TestApplyMoveSymbolDirect:
 
     def test_refuses_a_missing_symbol_without_touching_either_file(self, tmp_path):
         _write(tmp_path, "src/a.py", CLASS_SOURCE)
-        refusal = codemod_ops_ast.apply_move_symbol(str(tmp_path), "src/a.py", "src/dest.py", "absent")
+        refusal = codemod_ops_ast._apply_move_symbol(str(tmp_path), "src/a.py", "src/dest.py", "absent")
         assert refusal is not None
         assert "no top-level definition" in refusal
         assert _read(tmp_path, "src/a.py") == CLASS_SOURCE
@@ -136,7 +136,7 @@ class TestApplyMoveSymbolDirect:
 
     def test_refuses_a_symbol_defined_more_than_once_at_top_level(self, tmp_path):
         _write(tmp_path, "src/a.py", "def helper():\n    return 1\n\n\ndef helper():\n    return 2\n")
-        refusal = codemod_ops_ast.apply_move_symbol(str(tmp_path), "src/a.py", "src/dest.py", "helper")
+        refusal = codemod_ops_ast._apply_move_symbol(str(tmp_path), "src/a.py", "src/dest.py", "helper")
         assert refusal is not None
         assert "2 top-level definitions" in refusal
         assert _read(tmp_path, "src/a.py").count("def helper()") == 2
@@ -144,7 +144,7 @@ class TestApplyMoveSymbolDirect:
 
     def test_refuses_a_nested_function_that_is_not_top_level(self, tmp_path):
         _write(tmp_path, "src/a.py", NESTED_SOURCE)
-        refusal = codemod_ops_ast.apply_move_symbol(str(tmp_path), "src/a.py", "src/dest.py", "helper")
+        refusal = codemod_ops_ast._apply_move_symbol(str(tmp_path), "src/a.py", "src/dest.py", "helper")
         assert refusal is not None
         assert "no top-level definition" in refusal
         assert _read(tmp_path, "src/a.py") == NESTED_SOURCE
@@ -152,7 +152,7 @@ class TestApplyMoveSymbolDirect:
     def test_refuses_a_symbol_already_defined_in_the_target(self, tmp_path):
         _write(tmp_path, "src/a.py", CLASS_SOURCE)
         _write(tmp_path, "src/dest.py", "class Widget(Base):\n    value = 2\n")
-        refusal = codemod_ops_ast.apply_move_symbol(str(tmp_path), "src/a.py", "src/dest.py", "Widget")
+        refusal = codemod_ops_ast._apply_move_symbol(str(tmp_path), "src/a.py", "src/dest.py", "Widget")
         assert refusal is not None
         assert "already defined" in refusal
         assert _read(tmp_path, "src/a.py") == CLASS_SOURCE
@@ -167,11 +167,11 @@ class TestApplyUvLockDirect:
             calls.append((repo_dir, argv))
             return 0
 
-        assert codemod_ops_ast.apply_uv_lock(str(tmp_path), runner=runner) is None
+        assert codemod_ops_ast._apply_uv_lock(str(tmp_path), runner=runner) is None
         assert calls == [(str(tmp_path), ("uv", "lock"))]
 
     def test_reports_a_nonzero_uv_lock_exit_code(self, tmp_path):
-        refusal = codemod_ops_ast.apply_uv_lock(str(tmp_path), runner=lambda _repo, _argv: 2)
+        refusal = codemod_ops_ast._apply_uv_lock(str(tmp_path), runner=lambda _repo, _argv: 2)
         assert refusal is not None
         assert "uv lock failed with exit code 2" in refusal
 

@@ -34,7 +34,7 @@ class _Codemod:
     reexport: bool = False
 
 
-def touched_paths(codemod: _Codemod) -> list[str]:
+def _touched_paths(codemod: _Codemod) -> list[str]:
     return [path for path in (codemod.path, codemod.target) if path]
 
 
@@ -166,7 +166,7 @@ def _duplicate_target_refusal(target_path: str, target_lines: list[str], symbol_
     return None
 
 
-def apply_move_symbol(
+def _apply_move_symbol(
     repo_dir: str, source_path: str, target_path: str, symbol_name: str, reexport: bool = False
 ) -> str | None:
     source_abs = os.path.join(repo_dir, source_path)
@@ -197,7 +197,7 @@ def _subprocess_runner(repo_dir: str, argv: tuple[str, ...]) -> int:
     return result.returncode
 
 
-def apply_uv_lock(repo_dir: str, runner: CommandRunner | None = None) -> str | None:
+def _apply_uv_lock(repo_dir: str, runner: CommandRunner | None = None) -> str | None:
     exit_code = (runner or _subprocess_runner)(repo_dir, UV_LOCK_COMMAND)
     if exit_code != 0:
         return f"uv lock failed with exit code {exit_code}"

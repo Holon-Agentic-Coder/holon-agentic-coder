@@ -13,11 +13,15 @@ from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.review import local_tests
 from sandbox_executor.flow.review.head_test_evidence import TEST_SOURCE_STAGE_3, TestMeasurement
 from sandbox_executor.flow.stages.codemod_ops_ast import (
+    _apply_move_symbol as _move_symbol,
+)
+from sandbox_executor.flow.stages.codemod_ops_ast import (
+    _apply_uv_lock as _uv_lock,
+)
+from sandbox_executor.flow.stages.codemod_ops_ast import (
     _Codemod,
+    _touched_paths,
     _validated_codemods,
-    apply_move_symbol,
-    apply_uv_lock,
-    touched_paths,
 )
 from sandbox_executor.flow.stages.touch_set_guard import _resolve_effective_touch_set
 from sandbox_executor.git import GitCommandError, run_git
@@ -63,7 +67,7 @@ def _touch_set_refusal(touch_set: TouchSet | None, ops: list[_Codemod]) -> str |
     outside = sorted(
         path
         for op in ops
-        for path in touched_paths(op)
+        for path in _touched_paths(op)
         if not any(entry_matches(entry, path) for entry in touch_set.entries)
     )
     if outside:
@@ -142,11 +146,11 @@ def _apply_ruff_format(repo_dir: str, codemod: _Codemod) -> str | None:
 
 
 def _apply_move_symbol(repo_dir: str, codemod: _Codemod) -> str | None:
-    return apply_move_symbol(repo_dir, codemod.path, codemod.target, codemod.symbol, codemod.reexport)
+    return _move_symbol(repo_dir, codemod.path, codemod.target, codemod.symbol, codemod.reexport)
 
 
 def _apply_uv_lock(repo_dir: str, codemod: _Codemod) -> str | None:
-    return apply_uv_lock(repo_dir, runner=run_command)
+    return _uv_lock(repo_dir, runner=run_command)
 
 
 _APPLIERS: dict[str, Callable[[str, _Codemod], str | None]] = {
@@ -250,7 +254,7 @@ def _commit_execution(
     os.makedirs(os.path.dirname(ledger_path), exist_ok=True)
     with atomic_ledger_append(ledger_path) as handle:
         handle.write(json.dumps(_summary_row(context, exec_id, ops, measurement)) + "\n")
-    changed = [path for op in ops for path in touched_paths(op) if _is_present_or_tracked(repo_dir, path)]
+    changed = [path for op in ops for path in _touched_paths(op) if _is_present_or_tracked(repo_dir, path)]
     targets = list(dict.fromkeys([*changed, notes_rel, *ledger_commit_paths(repo_dir, "executions.jsonl")]))
     run_git(["add", "--", *targets], cwd=repo_dir)
     run_git(
@@ -286,7 +290,7 @@ def _run_codemods(context: FlowContext, ops: list[_Codemod], gate_runner: GateRu
     before = snapshot_files(
         [
             *ledger_commit_paths(repo_dir, "executions.jsonl"),
-            *(os.path.join(repo_dir, path) for op in ops for path in touched_paths(op)),
+            *(os.path.join(repo_dir, path) for op in ops for path in _touched_paths(op)),
         ]
     )
     run_git(["checkout", "-q", "-B", exec_branch], cwd=repo_dir)

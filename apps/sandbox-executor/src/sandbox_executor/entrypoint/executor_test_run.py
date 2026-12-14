@@ -3,9 +3,10 @@ from __future__ import annotations
 import functools
 import math
 import os
+import subprocess
 import sys
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -28,7 +29,13 @@ from sandbox_executor.entrypoint.test_failure_loop import (
     measurement_passed,
 )
 from sandbox_executor.entrypoint.test_failure_record import LEDGER_RELPATH, STAGE_3, record_test_failure
-from sandbox_executor.entrypoint.test_measurement import TestMeasurement, run_test_task
+from sandbox_executor.entrypoint.test_measurement import (
+    TestMeasurement,
+    configured_timeout,
+    measure_from_result,
+    run_in_process_group,
+    run_test_task,
+)
 from sandbox_executor.env_resolve import env_value
 from sandbox_executor.model_tiers import start_tier, tier_ladder
 
@@ -129,6 +136,44 @@ def default_failure_loop(
     return TestFailureLoop(ports)
 
 
+def run_impacted_precheck(
+    workspace: str,
+    touched_paths: Sequence[str],
+    session: Callable[[list[str], str, float], subprocess.CompletedProcess[str]] = run_in_process_group,
+    timeout: float | None = None,
+) -> TestMeasurement | None:
+    # why: a module-level import of the executor package would close an import cycle through executor/__init__.py
+    from sandbox_executor.entrypoint.executor.impacted_tests import resolve_impacted_tests
+
+    selection = resolve_impacted_tests(workspace, touched_paths)
+    if selection.runs_full_suite:
+        return None
+    limit = timeout if timeout is not None else configured_timeout()
+    try:
+        result = session(list(selection.command), workspace, limit)
+    except (OSError, subprocess.SubprocessError) as exc:
+        print(
+            f"Warning: the impacted-test pre-check could not run: {type(exc).__name__}: {exc}; running the full suite.",
+            file=sys.stderr,
+        )
+        return None
+    return measure_from_result(result)
+
+
+def _report_measurement(measurement: TestMeasurement, started: float) -> None:
+    measured_in = f"{time.monotonic() - started:.1f} s"
+    if measurement.rate is None:
+        print(
+            f"Test measurement: not measured ({measurement.run_error}); "
+            f"exit code {measurement.exit_code}; {measured_in}"
+        )
+    else:
+        print(
+            f"Test measurement: rate {measurement.rate:.3f} ({measurement.passed} passed, {measurement.failed} failed, "
+            f"{measurement.errored} errored); exit code {measurement.exit_code}; {measured_in}"
+        )
+
+
 def _pre_existing_failures(workspace: str, target_ref: str, outcome: LoopOutcome) -> list[str]:
     failing_ids = outcome.failing_ids
     if not pre_existing_untouched(workspace, target_ref, outcome.classification, failing_ids, outcome.diagnosis):
@@ -185,8 +230,8 @@ def measure_executor_tests(
     if exec_status != "success":
         return {}
     before = _changed_paths(repo)
-    summary_runner = ShortSummaryRunner()
     started = time.monotonic()
+    summary_runner = ShortSummaryRunner()
     measurement = run_test_task(workspace, runner=summary_runner)
     first_run_seconds = time.monotonic() - started
     stray = sorted(_changed_paths(repo) - before)
@@ -195,17 +240,7 @@ def measure_executor_tests(
     loop_result = _run_failure_loop(workspace, repo, first, factory)
     outcome, marked = loop_result if loop_result is not None else (None, [])
     measurement = outcome.measurement if outcome is not None else measurement
-    measured_in = f"{time.monotonic() - started:.1f} s"
-    if measurement.rate is None:
-        print(
-            f"Test measurement: not measured ({measurement.run_error}); "
-            f"exit code {measurement.exit_code}; {measured_in}"
-        )
-    else:
-        print(
-            f"Test measurement: rate {measurement.rate:.3f} ({measurement.passed} passed, {measurement.failed} failed, "
-            f"{measurement.errored} errored); exit code {measurement.exit_code}; {measured_in}"
-        )
+    _report_measurement(measurement, started)
     if stray:
         logged_paths = "; ".join(stray[:_MAX_LOGGED_STRAY_PATHS])
         print(f"Warning: the test run changed {len(stray)} path(s) in the worktree: {logged_paths}")

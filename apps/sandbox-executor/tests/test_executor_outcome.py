@@ -557,3 +557,153 @@ def test_unknown_model_failure_summary_names_the_unknown_model_cause(turn: TurnR
     assert summary == "Plan execution failed with exit code 1 (unknown model)"
     assert (status, breach, reason) == ("failure", None, "")
     assert read_quota_stop(summary) is None
+
+
+def test_main_wires_the_plan_touch_set_into_the_impacted_precheck(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    work_dir = tmp_path / "wired"
+    plan_dir = work_dir / "plans" / "I-456"
+    plan_dir.mkdir(parents=True)
+    (plan_dir / "P-123.md").write_text(
+        "# Plan for I-456/_\n\n## Touch Set\n\n- `src/app.py`\n\n## Goal\n\nWire the thing.\n", encoding="utf-8"
+    )
+    captured: list[list[str]] = []
+    monkeypatch.setattr(
+        "sandbox_executor.entrypoint.executor.seams.run_impacted_precheck",
+        lambda _dir, touched, **_kw: captured.append(list(touched)),
+    )
+
+    _run_main_with_agent_diff(monkeypatch, work_dir, "src/app.py\0")
+
+    assert captured == [["src/app.py"]]
+
+
+def _stub_precheck_and_full_suite(monkeypatch: pytest.MonkeyPatch, precheck: object) -> list[tuple]:
+    import sandbox_executor.entrypoint.executor.seams as executor_seams
+
+    monkeypatch.setattr(executor_seams, "run_impacted_precheck", lambda *_a, **_kw: precheck)
+    full_suite_calls: list[tuple] = []
+    monkeypatch.setattr(
+        executor_seams,
+        "measure_executor_tests",
+        lambda *args, **kw: full_suite_calls.append((args, kw)) or {"test_pass_rate": 1.0},
+    )
+    return full_suite_calls
+
+
+def test_a_failing_impacted_precheck_skips_the_full_suite_and_reports_the_regression(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import sandbox_executor.entrypoint.executor.seams as executor_seams
+    from sandbox_executor.entrypoint.test_measurement import TestMeasurement
+
+    regression = TestMeasurement(0.0, 0, 1, 0, 1, None, "1 failed in 1s")
+    full_suite_calls = _stub_precheck_and_full_suite(monkeypatch, regression)
+
+    fields = executor_seams.measure_executor_tests_with_precheck(
+        "/w", object(), "success", fixer=None, touched_paths=["src/app.py"]
+    )
+
+    assert fields["test_pass_rate"] == 0.0
+    assert fields["tests_failed"] == 1
+    assert fields["test_exit_code"] == 1
+    assert full_suite_calls == []
+
+
+def test_a_passing_impacted_precheck_still_runs_the_full_suite(monkeypatch: pytest.MonkeyPatch) -> None:
+    import sandbox_executor.entrypoint.executor.seams as executor_seams
+    from sandbox_executor.entrypoint.test_measurement import TestMeasurement
+
+    passed = TestMeasurement(1.0, 2, 0, 0, 0, None, "2 passed in 1s")
+    full_suite_calls = _stub_precheck_and_full_suite(monkeypatch, passed)
+
+    fields = executor_seams.measure_executor_tests_with_precheck(
+        "/w", object(), "success", fixer=None, touched_paths=["src/app.py"]
+    )
+
+    assert fields == {"test_pass_rate": 1.0}
+    assert len(full_suite_calls) == 1
+
+
+def test_a_failed_exec_status_records_no_test_fields_even_with_touched_paths(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import sandbox_executor.entrypoint.executor.seams as executor_seams
+
+    def unexpected_precheck(*_a: object, **_kw: object) -> None:
+        raise AssertionError("the impacted pre-check must not run for a failed exec_status")
+
+    monkeypatch.setattr(executor_seams, "run_impacted_precheck", unexpected_precheck)
+    monkeypatch.setattr(executor_seams, "measure_executor_tests", lambda *_a, **_kw: {"test_pass_rate": 1.0})
+
+    fields = executor_seams.measure_executor_tests_with_precheck(
+        "/w", object(), "failure", fixer=None, touched_paths=["src/app.py"]
+    )
+
+    assert fields == {}
+
+
+def test_no_impacted_tests_falls_back_to_the_full_suite(monkeypatch: pytest.MonkeyPatch) -> None:
+    import sandbox_executor.entrypoint.executor.seams as executor_seams
+
+    full_suite_calls = _stub_precheck_and_full_suite(monkeypatch, None)
+
+    fields = executor_seams.measure_executor_tests_with_precheck(
+        "/w", object(), "success", fixer=None, touched_paths=["src/app.py"]
+    )
+
+    assert fields == {"test_pass_rate": 1.0}
+    assert len(full_suite_calls) == 1
+
+
+def test_run_impacted_precheck_returns_none_when_the_full_suite_applies(monkeypatch: pytest.MonkeyPatch) -> None:
+    from sandbox_executor.entrypoint.executor.impacted_tests import FULL_SUITE_COMMAND, ImpactedTestSelection
+    from sandbox_executor.entrypoint.executor_test_run import run_impacted_precheck
+
+    monkeypatch.setattr(
+        "sandbox_executor.entrypoint.executor.impacted_tests.resolve_impacted_tests",
+        lambda *_a, **_kw: ImpactedTestSelection((), FULL_SUITE_COMMAND),
+    )
+
+    assert run_impacted_precheck("/w", ["src/app.py"]) is None
+
+
+def test_run_impacted_precheck_measures_the_targeted_command(monkeypatch: pytest.MonkeyPatch) -> None:
+    from sandbox_executor.entrypoint.executor.impacted_tests import ImpactedTestSelection
+    from sandbox_executor.entrypoint.executor_test_run import run_impacted_precheck
+
+    selection = ImpactedTestSelection(("tests/test_reads.py",), ("uv", "run", "pytest", "tests/test_reads.py"))
+    monkeypatch.setattr(
+        "sandbox_executor.entrypoint.executor.impacted_tests.resolve_impacted_tests",
+        lambda *_a, **_kw: selection,
+    )
+    commands: list[list[str]] = []
+
+    def failing_session(argv: list[str], cwd: str, timeout: float) -> subprocess.CompletedProcess[str]:
+        commands.append(argv)
+        return subprocess.CompletedProcess(argv, 1, stdout="1 failed in 1s", stderr="")
+
+    measurement = run_impacted_precheck("/w", ["src/app.py"], session=failing_session, timeout=5)
+
+    assert commands == [["uv", "run", "pytest", "tests/test_reads.py"]]
+    assert measurement is not None and (measurement.rate, measurement.exit_code) == (0.0, 1)
+
+
+def test_run_impacted_precheck_falls_back_to_the_full_suite_when_the_command_cannot_run(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from sandbox_executor.entrypoint.executor.impacted_tests import ImpactedTestSelection
+    from sandbox_executor.entrypoint.executor_test_run import run_impacted_precheck
+
+    selection = ImpactedTestSelection(("tests/test_reads.py",), ("uv", "run", "pytest", "tests/test_reads.py"))
+    monkeypatch.setattr(
+        "sandbox_executor.entrypoint.executor.impacted_tests.resolve_impacted_tests",
+        lambda *_a, **_kw: selection,
+    )
+
+    def missing_uv(*_a: object, **_kw: object) -> subprocess.CompletedProcess[str]:
+        raise FileNotFoundError(2, "missing", "uv")
+
+    assert run_impacted_precheck("/w", ["src/app.py"], session=missing_uv, timeout=5) is None
+    assert "impacted-test pre-check could not run" in capsys.readouterr().err

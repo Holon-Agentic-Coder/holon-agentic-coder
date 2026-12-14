@@ -133,7 +133,7 @@ def _issue_link_line(intent_data: dict[str, Any]) -> str | None:
     work_item = intent_data.get("work_item")
     if isinstance(work_item, bool) or not isinstance(work_item, int) or work_item <= 0:
         return None
-    keyword = "Refs" if intent_data.get("work_item_close") else "Closes"
+    keyword = "Closes" if intent_data.get("work_item_close", True) else "Refs"
     return f"{keyword} #{work_item}"
 
 

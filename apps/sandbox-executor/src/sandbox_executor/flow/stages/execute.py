@@ -29,6 +29,7 @@ from sandbox_executor.flow.host_remote import fetch_base, publish_new_child_bran
 from sandbox_executor.flow.partial_head import _newest_partial_head
 from sandbox_executor.flow.partial_salvage import salvage_for_resume
 from sandbox_executor.flow.plan_refresh import plan_refresh_stage_failure
+from sandbox_executor.flow.stages import codemod_executor
 from sandbox_executor.flow.stages.decomposition import _sub_intent_depth_error
 from sandbox_executor.flow.stages.execute_outcome import _ExecuteOutcomeMixin
 from sandbox_executor.flow.stages.execute_resume_id import _local_executions_before_dispatch
@@ -245,8 +246,12 @@ class ExecuteStage(_ExecuteOutcomeMixin):
             return None
         context, state = self.context, self.state
         predates = _local_executions_before_dispatch(context, state.plan_prefix, state.existing_executions)
-        with replan_feedback_env("", consume_target_merge_notice(context)):
-            state.exit_code = exit_code = _dispatch_role(context, "executor", state.executor_args)
+        codemods = codemod_executor.declared_codemods(context.intent_data)
+        if codemods:
+            state.exit_code = exit_code = codemod_executor.run_codemod_execution(context, codemods)
+        else:
+            with replan_feedback_env("", consume_target_merge_notice(context)):
+                state.exit_code = exit_code = _dispatch_role(context, "executor", state.executor_args)
         # why: the container only commits; the host pushes each committed branch with its ledger row, failed included
         left_alone = hold_unrecorded_executions(context, state.plan_prefix, state.existing_executions)
         recorded = _record_execution_before_push(context, state.plan_prefix, left_alone)

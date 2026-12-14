@@ -288,9 +288,10 @@ An intent may carry an optional integer `work_item` field naming a GitHub Issue 
   so sandboxed role agents never need tracker access. A GitHub or network outage at intent time only logs a warning and
   never fails Stage 1.
 - **In-progress lifecycle:** Stage 1 marks the open issue with the `in-progress` label
-  (`gh issue edit --add-label in-progress`); an abandoned or scrapped flow removes the marker
-  (`gh issue edit --remove-label in-progress`). The flow never closes an issue itself — only the maintainer's merge
-  does.
+  (`gh issue edit --add-label in-progress`). The host flow has no abandon or scrap hook of its own, so an abandoned or
+  scrapped flow keeps that label until `flow.github.issues.abandon_work_item` is run against it; that helper removes the
+  marker (`gh issue edit --remove-label in-progress`) and warns when GitHub refuses. The flow never closes an issue
+  itself — only the maintainer's merge does.
 - **PR linkage:** the generated PR body carries `Closes #N` when `work_item` is set. In a decomposed flow only the final
   child PR says `Closes #N`; every non-final child PR says `Refs #N`, so the issue closes exactly once, with the root
   merge.

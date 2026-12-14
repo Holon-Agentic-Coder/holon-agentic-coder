@@ -38,8 +38,9 @@ create.
 - **`work_item`** (integer, optional): The number of an open GitHub Issue in the target repository (e.g. `815`). When
   set, Stage 1 validates that the issue exists and is open (a missing, closed, or non-positive-integer value fails the
   intent with a message naming the issue number), reads the issue title and body into the dispatch payload so sandboxed
-  role agents need no tracker access, and marks the issue with the `in-progress` label. Abandoning or scrapping the flow
-  removes the `in-progress` label. The flow never closes the issue itself; only the maintainer's merge does.
+  role agents need no tracker access, and marks the issue with the `in-progress` label. The flow has no abandon hook of
+  its own, so abandoning or scrapping the intent leaves that label in place until `abandon_work_item` removes it with
+  `gh issue edit --remove-label in-progress`. The flow never closes the issue itself; only the maintainer's merge does.
 
 ### Example (`intent.json`)
 

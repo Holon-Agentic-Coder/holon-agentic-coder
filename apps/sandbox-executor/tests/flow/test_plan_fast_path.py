@@ -37,8 +37,15 @@ def _intent_data(**overrides: Any) -> dict[str, Any]:
     return data
 
 
-def _draft(**overrides: Any) -> plan_fast_path._FastPathPlanDraft:
-    metrics = _synthesize_fast_path_metrics(".", plan_fast_path._FAST_PATH_METRIC_INPUTS)
+def _pin_ev_config(repo_dir: Path) -> None:
+    # why: DEFAULT_EV assumes mu=0.5/lambda=0.3; a pinned config keeps EV assertions off the live repo file.
+    config = repo_dir / "holon-config" / "metrics" / "ev_config.json"
+    config.parent.mkdir(parents=True, exist_ok=True)
+    config.write_text(json.dumps({"mu": 0.5, "lambda": 0.3}), encoding="utf-8")
+
+
+def _draft(repo_dir: str = ".", **overrides: Any) -> plan_fast_path._FastPathPlanDraft:
+    metrics = _synthesize_fast_path_metrics(repo_dir, plan_fast_path._FAST_PATH_METRIC_INPUTS)
     draft = plan_fast_path._FastPathPlanDraft(
         plan_id="P-1797213751-TICK-MODEL",
         plan_branch="I-fast/P-1797213751-TICK-MODEL/_",
@@ -136,8 +143,9 @@ class TestSynthesis:
         assert _malformed_touch_set_bullets(content) == []
         assert _out_of_scope_touch_set_paths(_intent_data(), content, row) == []
 
-    def test_markdown_reads_back_the_six_metric_keys(self):
-        metrics = parse_metrics(plan_fast_path._synthesize_plan_markdown(_draft()))
+    def test_markdown_reads_back_the_six_metric_keys(self, tmp_path):
+        _pin_ev_config(tmp_path)
+        metrics = parse_metrics(plan_fast_path._synthesize_plan_markdown(_draft(str(tmp_path))))
         assert metrics == pytest.approx(
             {
                 "p_success": 0.9,

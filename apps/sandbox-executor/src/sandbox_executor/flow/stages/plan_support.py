@@ -28,7 +28,8 @@ def plan_stage_payload(
     consulted_ids: list[str],
 ) -> dict[str, Any]:
     ev_text = f"{metrics['ev']:.2f}" if isinstance(metrics.get("ev"), int | float) else "n/a"
-    context.log(f"Stage 2 completed: planner agent produced '{plan_file}' on '{plan_branch}' (EV={ev_text}).")
+    # why: the producer-accurate completion line is logged by the caller; this line stays producer-neutral.
+    context.log(f"Stage 2 plan recorded: '{plan_file}' on '{plan_branch}' (EV={ev_text}).")
     return {
         "plan_id": plan_branch.removesuffix("/_").rsplit("/", 1)[-1],
         "plan_branch": plan_branch,

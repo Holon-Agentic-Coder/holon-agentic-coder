@@ -277,6 +277,13 @@ def run_plan_stage(context: FlowContext) -> StageResult:
     _track_local_branch(context, stage.plan_branch)
     if (end_failure := at_stage_boundary(context, FlowStage.PLAN, SyncBoundary.STAGE_END)) is not None:
         return end_failure
+    # why: only the fast path stamps generated_by on its ledger row, so this names the real producer.
+    producer = (
+        "the deterministic Stage 2 fast path"
+        if stage.plan_row.get("generated_by") == plan_fast_path._FAST_PATH_GENERATOR
+        else "the planner agent"
+    )
+    context.log(f"Stage 2 completed: {producer} produced '{stage.plan_file}' on '{stage.plan_branch}'.")
     payload = plan_stage_payload(context, stage.plan_branch, stage.plan_file, metrics, consulted_ids)
     if stage.model_step_downs:
         payload[STEP_DOWNS_KEY] = stage.model_step_downs

@@ -24,6 +24,7 @@ from sandbox_executor.plan_paths import plan_file_rel
 from sandbox_executor.ref_names import INTENT_SUFFIX
 
 _PLANS_LEDGER_RELPATH = os.path.join("holon-knowledge", "ledger", "plans.jsonl")
+_FAST_PATH_GENERATOR = "stage2_fast_path"
 _GLOB_CHARACTERS = frozenset("*?[")
 # why: the metrics inputs are fixed so the fast path stays deterministic; ev is computed from the repo's EV config.
 _FAST_PATH_METRIC_INPUTS: dict[str, float] = {
@@ -163,7 +164,7 @@ def _build_fast_path_row(draft: _FastPathPlanDraft) -> dict[str, Any]:
         "plan_file": draft.plan_file,
         "touch_set": [{"path": path} for path in draft.scope_paths],
         "status": "proposed",
-        "generated_by": "stage2_fast_path",
+        "generated_by": _FAST_PATH_GENERATOR,
     }
 
 
@@ -192,17 +193,17 @@ def _write_plan_file(repo_dir: str, draft: _FastPathPlanDraft, plan_content: str
         handle.write(plan_content)
 
 
-def _append_plan_row(repo_dir: str, draft: _FastPathPlanDraft) -> None:
+def _append_plan_row(repo_dir: str, plan_row: dict[str, Any]) -> None:
     plans_path = os.path.join(repo_dir, _PLANS_LEDGER_RELPATH)
     os.makedirs(os.path.dirname(plans_path), exist_ok=True)
     with atomic_ledger_append(plans_path) as handle:
-        handle.write(json.dumps(_build_fast_path_row(draft)) + "\n")
+        handle.write(json.dumps(plan_row) + "\n")
 
 
-def _commit_plan_files(repo_dir: str, draft: _FastPathPlanDraft, plan_content: str) -> None:
+def _commit_plan_files(repo_dir: str, draft: _FastPathPlanDraft, plan_content: str, plan_row: dict[str, Any]) -> None:
     run_git(["checkout", "-q", "-B", draft.plan_branch], cwd=repo_dir)
     _write_plan_file(repo_dir, draft, plan_content)
-    _append_plan_row(repo_dir, draft)
+    _append_plan_row(repo_dir, plan_row)
     run_git(["add", draft.plan_file, *ledger_commit_paths(repo_dir, "plans.jsonl")], cwd=repo_dir)
     run_git(
         [
@@ -227,12 +228,16 @@ def _restore_host_tree(
 
 
 def _commit_fast_path_plan(
-    repo_dir: str, draft: _FastPathPlanDraft, plan_content: str, ledger_before: dict[str, bytes | None]
+    repo_dir: str,
+    draft: _FastPathPlanDraft,
+    plan_content: str,
+    plan_row: dict[str, Any],
+    ledger_before: dict[str, bytes | None],
 ) -> str | None:
     plans_path = os.path.join(repo_dir, _PLANS_LEDGER_RELPATH)
     draft.original_branch = run_git(["rev-parse", "--abbrev-ref", "HEAD"], cwd=repo_dir).stdout.strip()
     try:
-        _commit_plan_files(repo_dir, draft, plan_content)
+        _commit_plan_files(repo_dir, draft, plan_content, plan_row)
     except (GitCommandError, OSError, ValueError) as exc:
         _restore_host_tree(repo_dir, draft, plans_path, ledger_before)
         return f"the fast path could not commit plan branch '{draft.plan_branch}': {exc}"
@@ -254,10 +259,12 @@ def _publish_fast_path_plan(
     ledger_before = snapshot_files(plans_ledger_files(plans_path))
     draft = _build_fast_path_draft(context, intent_prefix, agent, model)
     plan_content = _synthesize_plan_markdown(draft)
-    if (commit_error := _commit_fast_path_plan(repo_dir, draft, plan_content, ledger_before)) is not None:
+    # why: the row is built once so the returned plan_row is byte-identical to the persisted ledger row.
+    plan_row = _build_fast_path_row(draft)
+    if (commit_error := _commit_fast_path_plan(repo_dir, draft, plan_content, plan_row, ledger_before)) is not None:
         return None, commit_error
     push_error = _push_fast_path_plan(context, draft)
     if push_error is not None:
         _restore_host_tree(repo_dir, draft, plans_path, ledger_before)
         return None, f"the fast path could not publish plan branch '{draft.plan_branch}': {push_error}"
-    return _FastPathPlan(draft.plan_branch, draft.plan_file, _build_fast_path_row(draft), plan_content), None
+    return _FastPathPlan(draft.plan_branch, draft.plan_file, plan_row, plan_content), None

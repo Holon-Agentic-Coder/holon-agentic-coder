@@ -35,6 +35,11 @@ create.
 - **`goal`** (string, optional): The target objective or test criteria.
 - **`target_branch`** (string, optional): The base branch to check out and fork the new branch from (e.g. `develop`). If
   omitted, defaults to `main`.
+- **`work_item`** (integer, optional): The number of an open GitHub Issue in the target repository (e.g. `815`). When
+  set, Stage 1 validates that the issue exists and is open (a missing, closed, or non-positive-integer value fails the
+  intent with a message naming the issue number), reads the issue title and body into the dispatch payload so sandboxed
+  role agents need no tracker access, and marks the issue with the `in-progress` label. Abandoning or scrapping the flow
+  removes the `in-progress` label. The flow never closes the issue itself; only the maintainer's merge does.
 
 ### Example (`intent.json`)
 
@@ -44,7 +49,8 @@ create.
   "slug": "refactor-metrics",
   "description": "Clean up metrics estimators and configuration structure",
   "goal": "Refactor local metrics calculations to reduce entropy",
-  "target_branch": "develop"
+  "target_branch": "develop",
+  "work_item": 815
 }
 ```
 
@@ -135,4 +141,7 @@ Once execution completes, you should verify:
 
 1. A new remote branch has been created: `I-1771890389-refactor-metrics/_`.
 2. The intent is appended to `holon-knowledge/ledger/intents.jsonl` on that branch with status `"proposed"` and a UTC
-   `"created_at"` timestamp.
+   `"created_at"` timestamp. The row carries the integer `work_item` reference only; issue state is never mirrored into
+   the ledger.
+3. The pull request the flow raises for the intent carries `Closes #815` (or `Refs #815` on a non-final child of a
+   decomposed flow, with `Closes #815` only on the final child), so merging the PR is what closes the issue.

@@ -278,6 +278,25 @@ The five stages form one lifecycle (Stage 3 [admission](touch_set.md#admission-s
 | **4. Review Loop** | PR Review Loop        | `holon review-loop <execution_branch>` | PR raised + sandboxed reviewer ensemble (unanimity) + micro-actions in `executions.jsonl` |
 | **5. Calibrate**   | Calibration Analysis  | `holon calibrate <execution_branch>`   | `/calibrated` branch + `plans/I-.../P-*_calibration.md` (included in PR diff)             |
 
+#### GitHub Issue Linkage (`work_item`)
+
+An intent may carry an optional integer `work_item` field naming a GitHub Issue in the target repository (e.g.
+`"work_item": 815`). The flow drives that issue natively, and an intent without `work_item` behaves exactly as before:
+
+- **Stage 1 validation:** the issue must exist and be open; a missing, closed, or invalid `work_item` fails Stage 1 with
+  a message naming the issue number. The issue title and body are read into `work_item_context` in the dispatch payload,
+  so sandboxed role agents never need tracker access. A GitHub or network outage at intent time only logs a warning and
+  never fails Stage 1.
+- **In-progress lifecycle:** Stage 1 marks the open issue with the `in-progress` label
+  (`gh issue edit --add-label in-progress`); an abandoned or scrapped flow removes the marker
+  (`gh issue edit --remove-label in-progress`). The flow never closes an issue itself — only the maintainer's merge
+  does.
+- **PR linkage:** the generated PR body carries `Closes #N` when `work_item` is set. In a decomposed flow only the final
+  child PR says `Closes #N`; every non-final child PR says `Refs #N`, so the issue closes exactly once, with the root
+  merge.
+- **Ledger:** the `intents.jsonl` row records only the integer `work_item` reference; issue state is never mirrored into
+  any ledger, and no additional ledger file exists.
+
 #### Target Worktree and the Default Branch
 
 `holon flow` runs host git operations (checkouts, commits, pushes) in its target worktree, so it never uses a worktree

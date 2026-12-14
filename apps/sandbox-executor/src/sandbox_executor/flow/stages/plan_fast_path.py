@@ -41,7 +41,7 @@ EV_LAMBDA = 0.3
 PLANS_LEDGER_REL = "holon-knowledge/ledger/plans.jsonl"
 
 
-class FastPathSynthesisError(RuntimeError):
+class _FastPathSynthesisError(RuntimeError):
     pass
 
 
@@ -70,7 +70,7 @@ def _fast_path_opted_in(intent_data: Mapping[str, Any]) -> bool:
     return "decomposition" in intent_data and not intent_data["decomposition"]
 
 
-def fast_path_is_eligible(intent_data: Mapping[str, Any]) -> bool:
+def _fast_path_is_eligible(intent_data: Mapping[str, Any]) -> bool:
     scope = intent_data.get("scope")
     if not isinstance(scope, Sequence) or isinstance(scope, str) or not scope:
         return False
@@ -126,7 +126,7 @@ def _metrics_table_lines() -> list[str]:
     return lines
 
 
-def build_fast_path_plan_markdown(intent_data: Mapping[str, Any], plan_id: str) -> str:
+def _build_fast_path_plan_markdown(intent_data: Mapping[str, Any], plan_id: str) -> str:
     return "\n".join(
         (
             f"# Plan for {_intent_title(intent_data)}",
@@ -153,7 +153,7 @@ def build_fast_path_plan_markdown(intent_data: Mapping[str, Any], plan_id: str) 
     )
 
 
-def build_fast_path_plan_row(context: FlowContext, intent_prefix: str, plan_id: str) -> dict[str, Any]:
+def _build_fast_path_plan_row(context: FlowContext, intent_prefix: str, plan_id: str) -> dict[str, Any]:
     return {
         "plan_id": plan_id,
         "intent_branch": str(context.intent_branch),
@@ -175,7 +175,7 @@ def _git_failure_detail(args: list[str], result: Any) -> str:
 def _run_git_or_raise(repo_dir: str, args: list[str], env: dict[str, str] | None = None) -> None:
     result = run_git(args, cwd=repo_dir, check=False, env=env)
     if result.returncode != 0:
-        raise FastPathSynthesisError(_git_failure_detail(args, result))
+        raise _FastPathSynthesisError(_git_failure_detail(args, result))
 
 
 def _taken_plan_ids(existing_plans: set[str]) -> set[str]:
@@ -205,7 +205,7 @@ def _commit_plan(repo_dir: str, plan_rel: str, message: str) -> None:
 def _publish(context: FlowContext, intent_prefix: str, existing_plans: set[str], preferred_suffix: str) -> None:
     publish_error = publish_planned_branches(context, intent_prefix, existing_plans, preferred_suffix, remote_error)
     if publish_error is not None:
-        raise FastPathSynthesisError(publish_error)
+        raise _FastPathSynthesisError(publish_error)
 
 
 def _synthesize_and_publish(context: FlowContext, intent_prefix: str, existing_plans: set[str], suffix: str) -> str:
@@ -213,24 +213,24 @@ def _synthesize_and_publish(context: FlowContext, intent_prefix: str, existing_p
     intent_branch = str(context.intent_branch or "")
     base_ref = _resolve_branch_ref(repo_dir, intent_branch)
     if base_ref is None:
-        raise FastPathSynthesisError(f"could not resolve the intent branch '{intent_branch}' to base the fast path on")
+        raise _FastPathSynthesisError(f"could not resolve the intent branch '{intent_branch}' to base the fast path on")
     taken_ids = _taken_plan_ids(existing_plans)
     plan_id = build_plan_id(int(time.time()), intent_prefix, context.agent, context.model, taken_ids)
     plan_branch = f"{intent_prefix}/{plan_id}/_"
     plan_rel = plan_file_rel(intent_prefix, plan_id)
     _run_git_or_raise(repo_dir, ["checkout", "-q", "-B", plan_branch, base_ref])
-    _write_plan_file(repo_dir, plan_rel, build_fast_path_plan_markdown(context.intent_data, plan_id))
-    _append_plan_row(repo_dir, build_fast_path_plan_row(context, intent_prefix, plan_id))
+    _write_plan_file(repo_dir, plan_rel, _build_fast_path_plan_markdown(context.intent_data, plan_id))
+    _append_plan_row(repo_dir, _build_fast_path_plan_row(context, intent_prefix, plan_id))
     _commit_plan(repo_dir, plan_rel, f"plan: {plan_id} synthesized by the Stage 2 fast path")
     context.log(f"Stage 2: fast-path plan '{plan_rel}' synthesized on '{plan_branch}' without a planner dispatch.")
     _publish(context, intent_prefix, existing_plans, suffix)
     return plan_branch
 
 
-def synthesize_fast_path_plan(
+def _synthesize_fast_path_plan(
     context: FlowContext, intent_prefix: str, existing_plans: set[str], preferred_suffix: str
 ) -> tuple[str, str | None]:
     try:
         return _synthesize_and_publish(context, intent_prefix, existing_plans, preferred_suffix), None
-    except (FastPathSynthesisError, OSError, ValueError) as exc:
+    except (_FastPathSynthesisError, OSError, ValueError) as exc:
         return "", redact_agent_secrets(str(exc)) or type(exc).__name__

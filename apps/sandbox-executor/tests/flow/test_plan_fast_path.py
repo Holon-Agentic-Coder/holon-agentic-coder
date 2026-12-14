@@ -11,9 +11,9 @@ from sandbox_executor.flow.git_refs import _git_show_text
 from sandbox_executor.flow.stages import plan as plan_stage_module
 from sandbox_executor.flow.stages import plan_scope_guard
 from sandbox_executor.flow.stages.plan_fast_path import (
-    build_fast_path_plan_markdown,
-    build_fast_path_plan_row,
-    fast_path_is_eligible,
+    _build_fast_path_plan_markdown,
+    _build_fast_path_plan_row,
+    _fast_path_is_eligible,
 )
 from sandbox_executor.intent_assumption_rules import default_assumptions_fields
 from sandbox_executor.plan_paths import is_row_of_plan, recorded_plan_file
@@ -66,31 +66,31 @@ def _start_stage1(host: Path, agents: FakeRoleAgents, intent_data: dict[str, Any
 
 class TestFastPathEligibility:
     def test_fast_plan_with_concrete_file_scope_is_eligible(self):
-        assert fast_path_is_eligible({"scope": ["src/app.py"], "fast_plan": True}) is True
+        assert _fast_path_is_eligible({"scope": ["src/app.py"], "fast_plan": True}) is True
 
     def test_explicit_false_decomposition_with_file_scope_is_eligible(self):
-        assert fast_path_is_eligible({"scope": ["src/app.py"], "decomposition": False}) is True
+        assert _fast_path_is_eligible({"scope": ["src/app.py"], "decomposition": False}) is True
 
     def test_directory_scope_is_ineligible(self):
-        assert fast_path_is_eligible({"scope": ["src/"], "fast_plan": True}) is False
+        assert _fast_path_is_eligible({"scope": ["src/"], "fast_plan": True}) is False
 
     @pytest.mark.parametrize("scope", [["src/*.py"], ["src/**"], ["src/?.py"], ["src/[ab].py"], ["src/{a,b}.py"]])
     def test_glob_scope_is_ineligible(self, scope):
-        assert fast_path_is_eligible({"scope": scope, "fast_plan": True}) is False
+        assert _fast_path_is_eligible({"scope": scope, "fast_plan": True}) is False
 
     @pytest.mark.parametrize("scope", [[], None, "src/app.py", [""], [None]])
     def test_empty_or_malformed_scope_is_ineligible(self, scope):
-        assert fast_path_is_eligible({"scope": scope, "fast_plan": True}) is False
+        assert _fast_path_is_eligible({"scope": scope, "fast_plan": True}) is False
 
     def test_missing_scope_is_ineligible(self):
-        assert fast_path_is_eligible({"fast_plan": True}) is False
+        assert _fast_path_is_eligible({"fast_plan": True}) is False
 
     def test_fast_plan_false_without_decomposition_is_ineligible(self):
-        assert fast_path_is_eligible({"scope": ["src/app.py"], "fast_plan": False}) is False
+        assert _fast_path_is_eligible({"scope": ["src/app.py"], "fast_plan": False}) is False
 
     def test_replan_feedback_is_ineligible(self):
         intent = {"scope": ["src/app.py"], "fast_plan": True, "replan_feedback": "  shrink the plan  "}
-        assert fast_path_is_eligible(intent) is False
+        assert _fast_path_is_eligible(intent) is False
 
     @pytest.mark.parametrize(
         "intent",
@@ -101,16 +101,16 @@ class TestFastPathEligibility:
         ],
     )
     def test_decomposable_intent_is_ineligible(self, intent):
-        assert fast_path_is_eligible(intent) is False
+        assert _fast_path_is_eligible(intent) is False
 
 
 class TestFastPathPlanMarkdown:
     def test_two_calls_are_byte_identical(self):
-        first = build_fast_path_plan_markdown(FAST_INTENT_DATA, PLAN_ID)
-        assert build_fast_path_plan_markdown(FAST_INTENT_DATA, PLAN_ID) == first
+        first = _build_fast_path_plan_markdown(FAST_INTENT_DATA, PLAN_ID)
+        assert _build_fast_path_plan_markdown(FAST_INTENT_DATA, PLAN_ID) == first
 
     def test_markdown_carries_goal_criteria_touch_set_and_metrics(self):
-        markdown = build_fast_path_plan_markdown(FAST_INTENT_DATA, PLAN_ID)
+        markdown = _build_fast_path_plan_markdown(FAST_INTENT_DATA, PLAN_ID)
         assert f"# Plan for {FAST_INTENT_DATA['title']}" in markdown
         assert f"- **Plan ID:** {PLAN_ID}" in markdown
         assert FAST_INTENT_DATA["goal"] in markdown
@@ -121,8 +121,8 @@ class TestFastPathPlanMarkdown:
         assert {"p_success", "entropy", "impact", "cost", "learning_value", "ev"} <= set(metrics)
 
     def test_markdown_is_accepted_by_the_plan_scope_guard(self):
-        markdown = build_fast_path_plan_markdown(FAST_INTENT_DATA, PLAN_ID)
-        row = build_fast_path_plan_row(_row_context(), INTENT_PREFIX, PLAN_ID)
+        markdown = _build_fast_path_plan_markdown(FAST_INTENT_DATA, PLAN_ID)
+        row = _build_fast_path_plan_row(_row_context(), INTENT_PREFIX, PLAN_ID)
         assert plan_scope_guard._missing_touch_set_reason(markdown, row) is None
         assert plan_scope_guard._malformed_touch_set_bullets(markdown) == []
         assert plan_scope_guard._out_of_scope_touch_set_paths(FAST_INTENT_DATA, markdown, row) == []
@@ -130,7 +130,7 @@ class TestFastPathPlanMarkdown:
 
 class TestFastPathPlanRow:
     def test_row_matches_the_plan_branch_and_file_contract(self):
-        row = build_fast_path_plan_row(_row_context(), INTENT_PREFIX, PLAN_ID)
+        row = _build_fast_path_plan_row(_row_context(), INTENT_PREFIX, PLAN_ID)
         plan_branch = f"{INTENT_PREFIX}/{PLAN_ID}/_"
         assert is_row_of_plan(row, plan_branch) is True
         assert row["intent_branch"] == f"{INTENT_PREFIX}/_"
@@ -142,7 +142,7 @@ class TestFastPathPlanRow:
         assert {"p_success", "entropy", "impact", "cost", "learning_value", "ev"} <= set(row)
 
     def test_row_is_not_a_row_of_another_plan_branch(self):
-        row = build_fast_path_plan_row(_row_context(), INTENT_PREFIX, PLAN_ID)
+        row = _build_fast_path_plan_row(_row_context(), INTENT_PREFIX, PLAN_ID)
         assert is_row_of_plan(row, f"{INTENT_PREFIX}/P-1700000001-CLA-CO5.5/_") is False
 
 
@@ -190,7 +190,7 @@ class TestPlanStageFastPathIntegration:
         agents = FakeRoleAgents(host, origin)
         ctx = _start_stage1(host, agents, FAST_INTENT_DATA)
         monkeypatch.setattr(
-            plan_stage_module, "synthesize_fast_path_plan", lambda *_a, **_kw: ("", "simulated synthesis failure")
+            plan_stage_module, "_synthesize_fast_path_plan", lambda *_a, **_kw: ("", "simulated synthesis failure")
         )
 
         result = run_plan_stage(ctx)

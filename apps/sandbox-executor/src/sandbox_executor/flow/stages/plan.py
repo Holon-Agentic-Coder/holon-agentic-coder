@@ -20,7 +20,7 @@ from sandbox_executor.flow.git_refs import (
 from sandbox_executor.flow.host_remote import new_local_child_branches, remote_error
 from sandbox_executor.flow.in_flight import AdmissionUnavailable
 from sandbox_executor.flow.stages import plan_scope_guard
-from sandbox_executor.flow.stages.plan_fast_path import fast_path_is_eligible, synthesize_fast_path_plan
+from sandbox_executor.flow.stages.plan_fast_path import _fast_path_is_eligible, _synthesize_fast_path_plan
 from sandbox_executor.flow.stages.plan_resume import (
     AMBIGUOUS_PLAN_BRANCHES_HINT,
     _clear_downstream_stage_results,
@@ -105,12 +105,12 @@ class PlanStage:
     def stage2_steps(self) -> tuple[Any, ...]:
         if self.plan_branch:
             return ()
-        if fast_path_is_eligible(self.context.intent_data):
+        if _fast_path_is_eligible(self.context.intent_data):
             return (self.synthesize_fast_path,)
         return (self.dispatch_with_step_down, self.adopt_plan_branch)
 
     def synthesize_fast_path(self) -> StageResult | None:
-        plan_branch, error = synthesize_fast_path_plan(
+        plan_branch, error = _synthesize_fast_path_plan(
             self.context, self.intent_prefix, self.existing_plans, self.preferred_suffix
         )
         if error is not None:

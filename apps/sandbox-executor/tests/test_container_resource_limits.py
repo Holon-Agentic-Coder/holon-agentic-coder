@@ -203,7 +203,7 @@ def test_explicit_memory_limit_wins_over_environment(
     assert "--memory=4g" not in docker_argv
 
 
-@pytest.mark.parametrize("configured", ["4", "8", "2.5"])
+@pytest.mark.parametrize("configured", ["4", "8", "2.5", "0.5"])
 def test_cpu_limit_override_from_environment_is_used(
     recorded_docker_runs: dict[str, Any], monkeypatch: pytest.MonkeyPatch, configured: str
 ) -> None:

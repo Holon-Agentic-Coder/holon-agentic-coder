@@ -5,7 +5,9 @@ from sandbox_executor.env_resolve import env_value
 
 ENV_CONTAINER_CPU_LIMIT = "HOLON_CONTAINER_CPU_LIMIT"
 DEFAULT_CPU_LIMIT = "2"
-_POSITIVE_CPU_COUNT = re.compile(r"[1-9][0-9]*(\.[0-9]+)?")
+# why: Docker --cpus accepts sub-1 counts such as 0.5, so a value counts as positive when it carries
+# why: a non-zero digit in its whole or fraction part rather than requiring a whole part of at least 1
+_POSITIVE_CPU_COUNT = re.compile(r"(?:[1-9][0-9]*(?:\.[0-9]+)?|0\.[0-9]*[1-9][0-9]*)")
 
 
 def container_cpu_limit() -> str:

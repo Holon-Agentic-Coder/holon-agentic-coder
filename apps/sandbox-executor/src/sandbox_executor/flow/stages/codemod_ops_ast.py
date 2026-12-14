@@ -43,6 +43,24 @@ def _escapes_worktree(path: str) -> bool:
     return os.path.isabs(normalized) or normalized == ".." or normalized.startswith(f"..{os.sep}")
 
 
+def _required_strings_refusal(op: str, item: dict[str, Any], required: tuple[str, ...]) -> str | None:
+    if not all(isinstance(item.get(key), str) and str(item[key]).strip() for key in required):
+        return f"codemod '{op}' needs string fields: {', '.join(required)}"
+    return None
+
+
+def _codemod_from_item(op: str, item: dict[str, Any], path: str, target: str) -> _Codemod:
+    return _Codemod(
+        op=op,
+        path=path,
+        old=str(item.get("old") or "").strip(),
+        new=str(item.get("new") or "").strip(),
+        target=target,
+        symbol=str(item.get("symbol") or "").strip(),
+        reexport=bool(item.get("reexport") or False),
+    )
+
+
 def _parse_codemod(item: Any) -> tuple[_Codemod | None, str | None]:
     if not isinstance(item, dict):
         return None, "every codemod entry must be a JSON object"
@@ -50,25 +68,14 @@ def _parse_codemod(item: Any) -> tuple[_Codemod | None, str | None]:
     if op not in _REQUIRED_FIELDS:
         return None, f"unsupported codemod op: {item.get('op')!r}"
     required = _REQUIRED_FIELDS[op]
-    if not all(isinstance(item.get(key), str) and str(item[key]).strip() for key in required):
-        return None, f"codemod '{op}' needs string fields: {', '.join(required)}"
+    if (refusal := _required_strings_refusal(op, item, required)) is not None:
+        return None, refusal
     path = "uv.lock" if op == "uv_lock" else str(item["path"]).strip()
     target = str(item.get("target_path") or "").strip()
     for candidate in (path, target):
         if candidate and _escapes_worktree(candidate):
             return None, f"codemod target path escapes the target worktree: {candidate}"
-    return (
-        _Codemod(
-            op=op,
-            path=path,
-            old=str(item.get("old") or "").strip(),
-            new=str(item.get("new") or "").strip(),
-            target=target,
-            symbol=str(item.get("symbol") or "").strip(),
-            reexport=bool(item.get("reexport") or False),
-        ),
-        None,
-    )
+    return _codemod_from_item(op, item, path, target), None
 
 
 def _validated_codemods(items: list[Any]) -> tuple[list[_Codemod], str | None]:

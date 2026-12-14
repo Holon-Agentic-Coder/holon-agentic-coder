@@ -3,6 +3,8 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from sandbox_executor.knowledge.records import validated_work_item
+
 CONVENTIONAL_PREFIXES: dict[str, str] = {
     "feature": "feat",
     "feat": "feat",
@@ -129,6 +131,28 @@ def _key_change_lines(goal: Any, raw_title: str) -> list[str]:
     return ["## Key Changes", *bullets, ""]
 
 
+def _issue_link_line(intent_data: dict[str, Any]) -> str | None:
+    # why: entrypoints that import PR metadata must never load the host flow.stages package, so the child marker key
+    # why: is resolved at call time rather than at import time
+    from sandbox_executor.flow.stages.work_item_children import WORK_ITEM_CLOSE_FIELD
+
+    try:
+        work_item = validated_work_item(intent_data.get("work_item"))
+    except ValueError:
+        return None
+    if work_item is None:
+        return None
+    keyword = "Closes" if intent_data.get(WORK_ITEM_CLOSE_FIELD, True) else "Refs"
+    return f"{keyword} #{work_item}"
+
+
+def _issue_link_lines(intent_data: dict[str, Any]) -> list[str]:
+    link = _issue_link_line(intent_data)
+    if link is None:
+        return []
+    return ["## Linked Issue", "", link, ""]
+
+
 def _reference_lines(references: Any) -> list[str]:
     reference_list: list[str] = []
     if isinstance(references, list):
@@ -223,6 +247,7 @@ def generate_semantic_pr_metadata(
     goal = intent_data.get("goal")
     body_lines = [
         *_summary_lines(intent_data.get("description"), goal),
+        *_issue_link_lines(intent_data),
         *_key_change_lines(goal, raw_title),
         *_scope_file_lines(intent_data),
         *_reference_lines(intent_data.get("references")),

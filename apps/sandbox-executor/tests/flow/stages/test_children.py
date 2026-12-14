@@ -15,6 +15,7 @@ from sandbox_executor.flow.checkpoint import load_checkpoint
 from sandbox_executor.flow.checkpoint_discovery import get_default_checkpoint_path
 from sandbox_executor.flow.child_progress import next_child_action
 from sandbox_executor.flow.github.merge import MergeResult
+from sandbox_executor.flow.github.pr_metadata import generate_semantic_pr_metadata
 from sandbox_executor.flow.stages.children import _build_child_intent, _child_context, _child_run_error, resume_children
 from sandbox_executor.flow.stages.integration import integrate_children
 
@@ -653,6 +654,48 @@ def test_child_run_error_edge_cases(results, expected):
     assert _child_run_error(results, {}, "P/_") == expected
 
 
+def _two_child_payload(items: list[dict[str, Any]]) -> dict[str, Any]:
+    return {
+        "plan_branch": "I-1-parent/P-2-a-m/_",
+        "sub_intents": items,
+        "children_progress": [{"index": 1}, {"index": 2}],
+    }
+
+
+def test_decomposed_children_propagate_work_item_and_only_the_final_child_closes_it():
+    parent = FlowContext(token_reduce=False, intent_data={"work_item": 815})
+    entry = {"index": 1, "slug": "child", "intent_branch": "I-1-parent--1-child/_"}
+    payload = _two_child_payload([{"goal": "first"}, {"goal": "second"}])
+
+    first = _build_child_intent(parent, payload, entry)
+    entry["index"] = 2
+    final = _build_child_intent(parent, payload, entry)
+
+    assert first["work_item"] == final["work_item"] == 815
+    assert first["work_item_close"] is False
+    assert final["work_item_close"] is True
+    assert "Refs #815" in generate_semantic_pr_metadata(first)[1]
+    assert "Closes #815" in generate_semantic_pr_metadata(final)[1]
+
+
+def test_intents_without_work_item_have_no_issue_linkage_on_any_child():
+    parent = FlowContext(token_reduce=False, intent_data={})
+    entry = {"index": 1, "slug": "child", "intent_branch": "I-1-parent--1-child/_"}
+    payload = _two_child_payload([{"goal": "only"}])
+
+    child = _build_child_intent(parent, payload, entry)
+
+    assert "work_item" not in child and "work_item_close" not in child
+    assert "Linked Issue" not in generate_semantic_pr_metadata(child)[1]
+
+
+def test_a_root_pr_with_work_item_closes_the_issue():
+    body = generate_semantic_pr_metadata({"title": "T", "work_item": 815})[1]
+
+    assert "Closes #815" in body
+    assert "Refs" not in body
+
+
 def _max_nesting(node: ast.AST, depth: int = 0) -> int:
     next_depth = depth + int(isinstance(node, (ast.If, ast.For, ast.While, ast.With, ast.Try, ast.Match)))
     return max((_max_nesting(child, next_depth) for child in ast.iter_child_nodes(node)), default=next_depth)
@@ -660,7 +703,8 @@ def _max_nesting(node: ast.AST, depth: int = 0) -> int:
 
 def test_children_module_stays_within_line_and_complexity_budgets():
     source = Path(inspect.getfile(_child_run_error)).read_text()
-    assert len(source.splitlines()) <= 345
+    # why: child work_item propagation lives in flow/stages/work_item_children.py; children.py may only delegate
+    assert len(source.splitlines()) <= 348
     branches = (ast.If, ast.IfExp, ast.For, ast.While, ast.ExceptHandler, ast.comprehension)
     for fn in (n for n in ast.parse(source).body if isinstance(n, ast.FunctionDef)):
         cc = 1 + sum(len(n.values) - 1 if isinstance(n, ast.BoolOp) else isinstance(n, branches) for n in ast.walk(fn))

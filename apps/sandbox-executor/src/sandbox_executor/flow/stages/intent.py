@@ -14,8 +14,16 @@ from sandbox_executor.flow.git_refs import (
     _read_ledger_rows,
     _track_local_branch,
 )
+from sandbox_executor.flow.github.issues import (
+    GitHubIssues,
+    load_open_issue,
+    mark_work_item_in_progress,
+    release_work_item,
+    work_item_validation_error,
+)
 from sandbox_executor.flow.host_remote import fetch_base, push_branch, remote_error
 from sandbox_executor.flow.intent_questions import validate_intent_questions
+from sandbox_executor.flow.review.proxy_env import review_proxy_env
 from sandbox_executor.flow.stages.stage_support import consult_knowledge, intent_payload_file, stage_success
 from sandbox_executor.flow.target_sync_hooks import at_stage_boundary
 from sandbox_executor.flow.target_sync_result import SyncBoundary
@@ -68,6 +76,8 @@ class IntentStage:
     def validation_error(self) -> str | None:
         if not self.intent_data.get("goal") and not self.intent_data.get("description"):
             return "Validation failed: Intent must have at least 'goal' or 'description'."
+        if (work_item_error := work_item_validation_error(self.intent_data.get("work_item"))) is not None:
+            return f"Validation failed: {work_item_error}"
         valid_questions, unresolved = validate_intent_questions(
             self.intent_data,
             worktree=self.context.repo_dir or None,
@@ -97,6 +107,19 @@ class IntentStage:
         self.intent_data["target_branch"] = self.target_branch = target_branch
         self.context.intent_branch = self.intent_branch
         self.context.intent_data = self.intent_data
+        return None
+
+    def load_work_item(self, issues: GitHubIssues | None = None) -> StageResult | None:
+        work_item = self.intent_data.get("work_item")
+        if work_item is None:
+            return None
+        issues = issues or GitHubIssues(self.context.target_worktree, review_proxy_env(self.context))
+        issue_context, failure = load_open_issue(issues, work_item)
+        if failure is not None:
+            return self.fail(f"Intent stage failed: {failure}")
+        if issue_context is not None:
+            self.intent_data["work_item_context"] = issue_context
+            mark_work_item_in_progress(issues, work_item)
         return None
 
     def establish_branch(self) -> StageResult | None:
@@ -173,7 +196,9 @@ def run_intent_stage(context: FlowContext) -> StageResult:
     error = stage.validation_error()
     if error is not None:
         return stage.fail(error)
-    failure = stage.resolve_branch()
+    failure = None if context.dry_run else stage.load_work_item()
+    if failure is None:
+        failure = stage.resolve_branch()
     if failure is None and not context.dry_run:
         failure = stage.establish_branch()
     if failure is not None:
@@ -189,3 +214,10 @@ def run_intent_stage(context: FlowContext) -> StageResult:
         "intent": stage.intent_data,
     }
     return stage_success(context, FlowStage.INTENT, "intent", start_time, payload)
+
+
+def release_flow_work_item(context: FlowContext) -> bool:
+    work_item = (context.intent_data or {}).get("work_item")
+    if work_item is None or work_item_validation_error(work_item) is not None:
+        return False
+    return release_work_item(GitHubIssues(context.target_worktree, review_proxy_env(context)), work_item)

@@ -4,8 +4,13 @@ import dataclasses
 import logging
 from collections.abc import Callable
 
+from sandbox_executor.entrypoint.executor.impacted_tests import (
+    FULL_SUITE_COMMAND,
+    resolve_impacted_tests,
+)
 from sandbox_executor.entrypoint.rejected_attempt import clear_rejected_attempts
 from sandbox_executor.entrypoint.resolver_doc_only import (
+    _changed_paths,
     _documentation_only_change,
     _register_untracked,
     _repo_wide_scan_tests,
@@ -17,9 +22,11 @@ from sandbox_executor.entrypoint.review_loop_commit import (
     RunCmd,
     _bounded_error_context,
 )
+from sandbox_executor.entrypoint.review_loop_prompt import targeted_impacted_command
 from sandbox_executor.entrypoint.review_markdown_gate import MarkdownGateOutcome
 from sandbox_executor.entrypoint.review_verification import verification_error
 from sandbox_executor.entrypoint.uv_lock import LockfileMismatchError, frozen_env
+from sandbox_executor.env_resolve import env_value, is_truthy
 
 logger = logging.getLogger("holon.entrypoint.review_loop")
 
@@ -53,7 +60,34 @@ def _verify_before_push(
     return _verify_tests(repo_dir, iteration, callbacks=callbacks)
 
 
-def _verify_tests(repo_dir: str, iteration: int | None, *, callbacks: VerifyCallbacks) -> tuple[bool, bool, str | None]:
+def _remote_covers_pushed_head(remote_ci_enabled: bool | None) -> bool:
+    if remote_ci_enabled is not None:
+        return remote_ci_enabled
+    return not is_truthy(env_value("HOLON_DISABLE_REMOTE_CI"))
+
+
+def _changed_worktree_paths(repo_dir: str, run_cmd: RunCmd) -> tuple[str, ...]:
+    paths = _changed_paths(repo_dir, run_cmd, _RESOLVER_PATHSPEC)
+    if paths is None:
+        return ()
+    # why: git status can repeat a path for several status fields, and a duplicate only re-runs the same test
+    return tuple(dict.fromkeys(paths))
+
+
+def _pre_push_test_command(repo_dir: str, run_cmd: RunCmd, remote_ci_enabled: bool | None) -> tuple[str, ...]:
+    if not _remote_covers_pushed_head(remote_ci_enabled):
+        return FULL_SUITE_COMMAND
+    selection = resolve_impacted_tests(repo_dir, _changed_worktree_paths(repo_dir, run_cmd))
+    return FULL_SUITE_COMMAND if selection.runs_full_suite else targeted_impacted_command(selection.files)
+
+
+def _verify_tests(
+    repo_dir: str,
+    iteration: int | None,
+    *,
+    callbacks: VerifyCallbacks,
+    remote_ci_enabled: bool | None = None,
+) -> tuple[bool, bool, str | None]:
     run_cmd = callbacks.run_cmd
     documentation = _documentation_only_change(repo_dir, run_cmd, _RESOLVER_PATHSPEC)
     test_env = with_short_summary(frozen_env(cwd=repo_dir))
@@ -72,7 +106,8 @@ def _verify_tests(repo_dir: str, iteration: int | None, *, callbacks: VerifyCall
         if scan_res.returncode != 0:
             return True, False, verification_error("test", scan_res, _bounded_error_context)
         return True, True, None
-    test_res = run_cmd(["uv", "run", "task", "test"], cwd=repo_dir, env=test_env, check=False)
+    test_command = _pre_push_test_command(repo_dir, run_cmd, remote_ci_enabled)
+    test_res = run_cmd(list(test_command), cwd=repo_dir, env=test_env, check=False)
     verdict = resolver_test_verdict(repo_dir, test_res) if test_res.returncode != 0 else None
     if verdict is not None and not verdict.cleared:
         error = verification_error("test", test_res, _bounded_error_context, workspace=repo_dir, iteration=iteration)

@@ -88,6 +88,14 @@ def test_unparseable_and_unreadable_test_files_are_skipped(tmp_path: Path) -> No
     assert impacted.test_paths == ("tests/test_pricing.py", "tests/test_tax.py")
 
 
+def test_non_python_candidate_files_are_not_parsed(tmp_path: Path) -> None:
+    _seeded_repo(tmp_path)
+    _repo_file(tmp_path, "tests/test_notes.md", "# not a test module\n")
+    _repo_file(tmp_path, "tests/helper_test.txt", "import app.pricing\n")
+    impacted = discover_impacted_tests(str(tmp_path), PLAN_DATA, INTENT_DATA)
+    assert impacted.test_paths == ("tests/test_pricing.py", "tests/test_tax.py")
+
+
 def test_missing_touch_set_paths_resolve_nothing(tmp_path: Path) -> None:
     _seeded_repo(tmp_path)
     impacted = discover_impacted_tests(str(tmp_path), {"touch_set": ["src/ghost.py"]}, {"scope": ["src/ghost.py"]})

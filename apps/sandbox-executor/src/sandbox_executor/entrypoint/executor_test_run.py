@@ -210,6 +210,7 @@ def run_impacted_precheck(
         return TestMeasurement(None, None, None, None, failed.returncode, failed.stderr, "")
 
 
+# why: seams.py (outside this touch set) still calls measure_executor_tests, so this pre-check stays dormant
 def measure_executor_tests_with_impacted_precheck(
     workspace: str, repo: Any, exec_status: str, impacted: ImpactedTests, *, fixer: FixRunner | None = None
 ) -> dict[str, Any]:

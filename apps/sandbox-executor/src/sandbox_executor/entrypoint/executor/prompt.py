@@ -21,7 +21,7 @@ def impacted_test_guidance(repo_dir: str, plan_data: dict[str, Any], intent_data
     targeted = " ".join(impacted.test_paths)
     return (
         "\n\nImpacted-test fast iteration:\n"
-        f"- Impacted tests for this touch set: {' '.join(impacted.test_paths)}\n"
+        f"- Impacted tests for this touch set: {targeted}\n"
         f"- During inner coding turns iterate with `uv run pytest {targeted}` plus `uv run task lint`, "
         "not the full 15,000-test suite.\n"
         "- Run `uv run task test` once at the end so full-suite verification stays intact."

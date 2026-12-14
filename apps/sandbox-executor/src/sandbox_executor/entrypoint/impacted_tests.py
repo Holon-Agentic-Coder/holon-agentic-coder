@@ -125,7 +125,7 @@ def _candidate_test_files(root: Path) -> list[Path]:
             name for name in dirnames if name not in SKIPPED_DIRECTORY_NAMES and not name.startswith(".")
         )
         for filename in sorted(filenames):
-            if filename.startswith("test_") or filename.endswith("_test.py"):
+            if _is_test_path(filename):
                 found.append(Path(dirpath) / filename)
     return found
 

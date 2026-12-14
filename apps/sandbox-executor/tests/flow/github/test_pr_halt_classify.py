@@ -139,6 +139,61 @@ def test_classify_halt_cause_marks_scope_and_design_blocks(error: str, expected_
     assert expected_label in classification.reason
 
 
+def test_classify_halt_cause_ignores_loose_timeout_token_in_review_prose() -> None:
+    context = _context(
+        {
+            "review": StageResult(
+                stage=FlowStage.REVIEW,
+                status=StageStatus.HALTED_FOR_HUMAN,
+                error="consensus blocked: the retry step timed out waiting for the linter, and the approach never ran",
+            )
+        }
+    )
+
+    classification = classify_halt_cause(context, "review-halted_for_human", "Stage `review` did not approve")
+
+    assert classification.root_cause is HaltRootCause.DESIGN_OR_SCOPE
+    assert (classification.auto_continuable, classification.revert_to_draft) == (False, True)
+
+
+def test_classify_halt_cause_defaults_to_code_defect_when_review_prose_quotes_infra_tokens() -> None:
+    context = _context(
+        {
+            "review": StageResult(
+                stage=FlowStage.REVIEW,
+                status=StageStatus.HALTED_FOR_HUMAN,
+                error="consensus blocked: the retry step timed out and the runner reported exit 137",
+            )
+        }
+    )
+
+    classification = classify_halt_cause(context, "review-halted_for_human", "Stage `review` did not approve")
+
+    assert classification.root_cause is HaltRootCause.CODE_DEFECT
+    assert (classification.auto_continuable, classification.revert_to_draft) == (False, True)
+
+
+def test_hold_halted_pr_reverts_to_draft_when_review_halt_quotes_timeout() -> None:
+    run = RecordingRun((0, _pr_view_json(is_draft=False), ""), (0, "", ""), (0, "", ""))
+    context = _context(
+        {
+            "review": StageResult(
+                stage=FlowStage.REVIEW,
+                status=StageStatus.HALTED_FOR_HUMAN,
+                error="consensus blocked: the retry step timed out waiting for the linter",
+            )
+        }
+    )
+
+    outcome = hold_halted_pr(context, github=_adapter(run))
+
+    assert outcome["ok"] is True and outcome["skipped"] is False
+    assert outcome["marked_draft"] is True and outcome["commented"] is True
+    assert outcome["root_cause"] == "code_defect"
+    assert run.calls[1] == ["gh", "pr", "ready", "--undo", str(PR_NUMBER)]
+    assert on_hold_marker("review-halted_for_human") in run.calls[2][5]
+
+
 @pytest.mark.parametrize("error", ["unit tests failed", "consensus blocked", "end-of-flow sync blocked", "boom"])
 def test_classify_halt_cause_defaults_to_code_defect(error: str) -> None:
     context = _context(_failed_execute(error))

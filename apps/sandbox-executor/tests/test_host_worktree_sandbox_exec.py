@@ -21,7 +21,7 @@ from tests.test_host_worktree_sandbox import _git, _worktrees, create_flow_workt
 # why: a child process plays the review-loop container so it can die with the OOM-kill exit code before any cleanup
 _OOM_KILLED_REVIEW_CONTAINER_SNIPPET = """
 import os
-from sandbox_executor.entrypoint.review_loop import _prepare_workspace
+from sandbox_executor.entrypoint.review_loop_prepare import _prepare_workspace
 ws = os.environ["HOLON_TARGET_WORKTREE"]
 print("HEAD", _prepare_workspace(ws, "flow-demo").head_sha, flush=True)
 with open(os.path.join(ws, "README.md"), "a") as f:
@@ -48,20 +48,20 @@ def flow_worktree(repo: Path) -> Path:
 def test_b_entrypoint_prepares_the_mounted_worktree_without_any_destructive_git_command(
     flow_worktree: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from sandbox_executor.entrypoint import review_loop
+    from sandbox_executor.entrypoint import review_loop_prepare
 
     (flow_worktree / "README.md").write_text("dirty edit\n", encoding="utf-8")
     (flow_worktree / "untracked.txt").write_text("keep me\n", encoding="utf-8")
     calls: list[list[str]] = []
-    real_run_cmd = review_loop.run_cmd
+    real_run_cmd = review_loop_prepare.run_cmd
 
     def spy(args, *a, **k):
         calls.append(list(args))
         return real_run_cmd(args, *a, **k)
 
     with monkeypatch.context() as mp:
-        mp.setattr(review_loop, "run_cmd", spy)
-        target = review_loop._prepare_workspace(str(flow_worktree), "flow-demo")
+        mp.setattr(review_loop_prepare, "run_cmd", spy)
+        target = review_loop_prepare._prepare_workspace(str(flow_worktree), "flow-demo")
 
     assert target.head_sha == _git(flow_worktree, "rev-parse", "HEAD")
     verbs = {c[1] for c in calls if c[0] == "git"}
@@ -181,7 +181,7 @@ def test_h_the_resolver_commits_its_fix_but_never_the_host_loops_uncommitted_led
 def test_h_a_host_dispatched_pass_appends_its_ledger_rows_to_container_scratch(
     flow_worktree: Path, tmp_path: Path, dispatched: bool, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from sandbox_executor.entrypoint import review_loop
+    from sandbox_executor.entrypoint import review_loop, review_loop_prepare
     from sandbox_executor.review_target import ReviewTarget
 
     argv = ["review_loop", "flow-demo", f"--target-worktree={flow_worktree}", "--skip-post", "--dry-run"]
@@ -196,7 +196,7 @@ def test_h_a_host_dispatched_pass_appends_its_ledger_rows_to_container_scratch(
 
     with monkeypatch.context() as mp:
         mp.setattr(sys, "argv", argv)
-        mp.setattr(review_loop, "_prepare_workspace", lambda *a, **k: prepared)
+        mp.setattr(review_loop_prepare, "_prepare_workspace", lambda *a, **k: prepared)
         mp.setattr(review_loop, "check_and_resolve_stage_conflicts", lambda *a, **k: None)
         mp.setattr(review_loop, "run_review_loop", fake_run_review_loop)
         with pytest.raises(SystemExit):

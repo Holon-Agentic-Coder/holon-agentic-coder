@@ -6,15 +6,12 @@ from pathlib import Path
 import pytest
 from sandbox_executor.agent_runner import get_runner
 from sandbox_executor.entrypoint import review_loop as review_loop_ep
-from sandbox_executor.entrypoint.review_loop import (
-    _run_resolver_agent,
-    _run_resolver_mode,
-)
+from sandbox_executor.entrypoint import review_loop_resolver
+from sandbox_executor.entrypoint.review_loop import _run_resolver_mode
+from sandbox_executor.entrypoint.review_loop_resolver import _run_resolver_agent
 from sandbox_executor.turns import TurnResult
 
-from tests.flow.github.fake_github import (
-    checks_for,
-)
+from tests.flow.github.fake_github import checks_for
 from tests.review_fakes import install_fake_reviewers
 from tests.review_loop_stubs import (
     EXEC_TARGET,
@@ -424,8 +421,8 @@ class TestResolverAgentExecution:
                 json.dump(expected_dispositions, f)
             return mock_turn_result
 
-        monkeypatch.setattr(review_loop_ep, "get_runner", lambda *_a, **_kw: real_runner)
-        monkeypatch.setattr(review_loop_ep, "run_turn", fake_run_turn)
+        monkeypatch.setattr(review_loop_resolver, "get_runner", lambda *_a, **_kw: real_runner)
+        monkeypatch.setattr(review_loop_resolver, "run_turn", fake_run_turn)
         res = _run_resolver_agent(repo_dir, "antigravity-agent", "test-model", "prompt", dispositions_path)
 
         assert len(run_turn_calls) == 1
@@ -449,8 +446,8 @@ class TestResolverAgentExecution:
             run_turn_calls.append((cmd, cwd, kwargs))
             return mock_turn_result
 
-        monkeypatch.setattr(review_loop_ep, "get_runner", lambda *_a, **_kw: real_runner)
-        monkeypatch.setattr(review_loop_ep, "run_turn", fake_run_turn)
+        monkeypatch.setattr(review_loop_resolver, "get_runner", lambda *_a, **_kw: real_runner)
+        monkeypatch.setattr(review_loop_resolver, "run_turn", fake_run_turn)
         with pytest.raises(RuntimeError, match="Resolver agent exited with code 42"):
             _run_resolver_agent(repo_dir, "antigravity-agent", "test-model", "prompt", dispositions_path)
 
@@ -469,7 +466,7 @@ class TestResolverAgentExecution:
         class IncompleteRunner:
             pass
 
-        monkeypatch.setattr(review_loop_ep, "get_runner", lambda *_a, **_kw: IncompleteRunner())
+        monkeypatch.setattr(review_loop_resolver, "get_runner", lambda *_a, **_kw: IncompleteRunner())
         with pytest.raises(
             AttributeError,
             match="Runner for agent 'bad-agent' satisfies neither 'build_command' nor 'compose_cmd' contract",

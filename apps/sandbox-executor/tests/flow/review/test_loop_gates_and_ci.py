@@ -498,7 +498,9 @@ def test_the_container_entrypoint_defers_ci_settling_only_under_skip_post(tmp_pa
     monkeypatch.setattr(
         "sandbox_executor.entrypoint.review_loop.check_and_resolve_stage_conflicts", lambda *_a, **_kw: None
     )
-    monkeypatch.setattr("sandbox_executor.entrypoint.review_loop._prepare_workspace", lambda *_a, **_kw: prepared)
+    monkeypatch.setattr(
+        "sandbox_executor.entrypoint.review_loop_prepare._prepare_workspace", lambda *_a, **_kw: prepared
+    )
     monkeypatch.setattr("sandbox_executor.entrypoint.review_loop.run_review_loop", fake_loop)
     with pytest.raises(SystemExit):
         review_loop_main()

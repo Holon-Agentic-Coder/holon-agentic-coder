@@ -6,9 +6,9 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from sandbox_executor.entrypoint import review_loop, review_loop_commit, review_loop_prompt
-from sandbox_executor.entrypoint.review_loop import ReviewPreparationError
+from sandbox_executor.entrypoint import review_loop, review_loop_commit, review_loop_prepare, review_loop_prompt
 from sandbox_executor.entrypoint.review_loop_commit import CommitCallbacks, CommitOptions
+from sandbox_executor.entrypoint.review_loop_prepare import ReviewPreparationError
 from sandbox_executor.module_budget_guard import MODULE_BUDGET_CONFIG
 from sandbox_executor.review_report import FindingDisposition, FindingRow
 from sandbox_executor.review_target import ReviewTarget
@@ -335,61 +335,65 @@ def test_intent_row_and_restore_budget_config(tmp_path: Path, monkeypatch: pytes
 
 
 def test_validate_mounted_workspace_helpers(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(review_loop, "run_cmd", lambda args, **_k: _proc(0, "abc123\n"))
-    assert review_loop._resolve_mounted_head_sha(str(tmp_path)) == "abc123"
+    monkeypatch.setattr(review_loop_prepare, "run_cmd", lambda args, **_k: _proc(0, "abc123\n"))
+    assert review_loop_prepare._resolve_mounted_head_sha(str(tmp_path)) == "abc123"
 
-    monkeypatch.setattr(review_loop, "run_cmd", lambda args, **_k: _proc(1, "", "bad object"))
+    monkeypatch.setattr(review_loop_prepare, "run_cmd", lambda args, **_k: _proc(1, "", "bad object"))
     with pytest.raises(ReviewPreparationError, match="bad object"):
-        review_loop._resolve_mounted_head_sha(str(tmp_path))
+        review_loop_prepare._resolve_mounted_head_sha(str(tmp_path))
 
-    monkeypatch.setattr(review_loop, "run_cmd", lambda args, **_k: _proc(1, "", ""))
+    monkeypatch.setattr(review_loop_prepare, "run_cmd", lambda args, **_k: _proc(1, "", ""))
     with pytest.raises(ReviewPreparationError, match="not a valid git commit"):
-        review_loop._resolve_mounted_head_sha(str(tmp_path))
+        review_loop_prepare._resolve_mounted_head_sha(str(tmp_path))
 
-    review_loop._validate_checked_out_branch(str(tmp_path), ReviewTarget(raw="x", head_branch="", head_sha=""))
+    review_loop_prepare._validate_checked_out_branch(str(tmp_path), ReviewTarget(raw="x", head_branch="", head_sha=""))
 
-    monkeypatch.setattr(review_loop, "run_cmd", lambda args, **_k: _proc(0, "feat\n"))
-    review_loop._validate_checked_out_branch(str(tmp_path), ReviewTarget(raw="feat", head_branch="feat", head_sha=""))
+    monkeypatch.setattr(review_loop_prepare, "run_cmd", lambda args, **_k: _proc(0, "feat\n"))
+    review_loop_prepare._validate_checked_out_branch(
+        str(tmp_path), ReviewTarget(raw="feat", head_branch="feat", head_sha="")
+    )
 
     with pytest.raises(ReviewPreparationError, match="does not match"):
-        review_loop._validate_checked_out_branch(
+        review_loop_prepare._validate_checked_out_branch(
             str(tmp_path), ReviewTarget(raw="other", head_branch="other", head_sha="")
         )
 
-    monkeypatch.setattr(review_loop, "run_cmd", lambda args, **_k: _proc(1, ""))
+    monkeypatch.setattr(review_loop_prepare, "run_cmd", lambda args, **_k: _proc(1, ""))
     monkeypatch.setattr(
-        review_loop,
+        review_loop_prepare,
         "reattach_branch",
         lambda *_a, **_k: ReattachOutcome(ReattachStatus.REATTACHED, "reattached"),
     )
-    review_loop._validate_checked_out_branch(str(tmp_path), ReviewTarget(raw="feat", head_branch="feat", head_sha=""))
+    review_loop_prepare._validate_checked_out_branch(
+        str(tmp_path), ReviewTarget(raw="feat", head_branch="feat", head_sha="")
+    )
 
     monkeypatch.setattr(
-        review_loop,
+        review_loop_prepare,
         "reattach_branch",
         lambda *_a, **_k: ReattachOutcome(ReattachStatus.REFUSED, "diverged"),
     )
     with pytest.raises(ReviewPreparationError, match="detached HEAD: diverged"):
-        review_loop._validate_checked_out_branch(
+        review_loop_prepare._validate_checked_out_branch(
             str(tmp_path), ReviewTarget(raw="feat", head_branch="feat", head_sha="")
         )
 
-    review_loop._validate_checked_out_branch(
+    review_loop_prepare._validate_checked_out_branch(
         str(tmp_path), ReviewTarget(raw="#42", head_branch="feat", head_sha="", pr_number=42)
     )
 
     with pytest.raises(ReviewPreparationError, match="does not exist"):
-        review_loop._validate_mounted_workspace(
+        review_loop_prepare._validate_mounted_workspace(
             str(tmp_path / "nope"), ReviewTarget(raw="feat", head_branch="feat", head_sha="")
         )
 
-    monkeypatch.setattr(review_loop, "_resolve_mounted_head_sha", lambda _r: "sha-actual")
-    monkeypatch.setattr(review_loop, "_validate_checked_out_branch", lambda _r, _t: None)
+    monkeypatch.setattr(review_loop_prepare, "_resolve_mounted_head_sha", lambda _r, _f=None: "sha-actual")
+    monkeypatch.setattr(review_loop_prepare, "_validate_checked_out_branch", lambda _r, _t, _f=None: None)
     with pytest.raises(ReviewPreparationError, match="is not the review head"):
-        review_loop._validate_mounted_workspace(
+        review_loop_prepare._validate_mounted_workspace(
             str(tmp_path), ReviewTarget(raw="feat", head_branch="feat", head_sha="sha-expected")
         )
-    updated = review_loop._validate_mounted_workspace(
+    updated = review_loop_prepare._validate_mounted_workspace(
         str(tmp_path), ReviewTarget(raw="feat", head_branch="feat", head_sha="")
     )
     assert updated.head_sha == "sha-actual"

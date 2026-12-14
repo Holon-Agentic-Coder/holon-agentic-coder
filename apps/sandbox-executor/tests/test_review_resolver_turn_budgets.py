@@ -5,8 +5,8 @@ from pathlib import Path
 import pytest
 from sandbox_executor.agent_runner import AgentRunner, get_runner
 from sandbox_executor.budgets import BudgetBreach, TurnBudgets
-from sandbox_executor.entrypoint import review_loop
-from sandbox_executor.entrypoint.review_loop import _run_resolver_agent
+from sandbox_executor.entrypoint import review_loop_resolver
+from sandbox_executor.entrypoint.review_loop_resolver import _run_resolver_agent
 from sandbox_executor.turns import TurnResult
 
 
@@ -20,8 +20,8 @@ def _captured_turn_budgets(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> o
             json.dump([{"id": "FIND-001", "disposition": "applied", "rejection_reason": None}], f)
         return TurnResult(returncode=0)
 
-    monkeypatch.setattr(review_loop, "get_runner", lambda _agent_id: get_runner("antigravity-agent"))
-    monkeypatch.setattr(review_loop, "run_turn", fake_run_turn)
+    monkeypatch.setattr(review_loop_resolver, "get_runner", lambda _agent_id: get_runner("antigravity-agent"))
+    monkeypatch.setattr(review_loop_resolver, "run_turn", fake_run_turn)
     _run_resolver_agent(str(tmp_path), "antigravity-agent", "test-model", "prompt", dispositions_path)
     return captured["turn_budgets"]
 
@@ -65,8 +65,8 @@ def test_run_resolver_agent_with_autospec_agent_runner(tmp_path: Path, monkeypat
         run_calls.append((cmd, cwd, turn_budgets, watch_tree))
         return TurnResult(returncode=0)
 
-    monkeypatch.setattr(review_loop, "get_runner", lambda _agent_id: _SpecRunner())
-    monkeypatch.setattr(review_loop, "run_turn", fake_run_turn)
+    monkeypatch.setattr(review_loop_resolver, "get_runner", lambda _agent_id: _SpecRunner())
+    monkeypatch.setattr(review_loop_resolver, "run_turn", fake_run_turn)
     with pytest.raises(RuntimeError, match="no usable output"):
         _run_resolver_agent(repo_dir, "spec-agent", "test-model", "prompt", dispositions_path)
 
@@ -99,8 +99,8 @@ def test_run_resolver_agent_fallback_to_compose_cmd(tmp_path: Path, monkeypatch:
         run_calls.append((cmd, cwd, turn_budgets, watch_tree))
         return TurnResult(returncode=0)
 
-    monkeypatch.setattr(review_loop, "get_runner", lambda _agent_id: fallback_runner)
-    monkeypatch.setattr(review_loop, "run_turn", fake_run_turn)
+    monkeypatch.setattr(review_loop_resolver, "get_runner", lambda _agent_id: fallback_runner)
+    monkeypatch.setattr(review_loop_resolver, "run_turn", fake_run_turn)
     with pytest.raises(RuntimeError, match="no usable output"):
         _run_resolver_agent(repo_dir, "fallback-agent", "test-model", "prompt", dispositions_path)
 
@@ -123,8 +123,8 @@ def test_resolver_turn_watches_worktree_and_times_out_on_turn_breach(
         recorded["kwargs"] = kwargs
         return TurnResult(returncode=0, breach=BudgetBreach("resolver", "turn", 1800, 1800.5))
 
-    monkeypatch.setattr(review_loop, "get_runner", lambda _agent_id: get_runner("antigravity-agent"))
-    monkeypatch.setattr(review_loop, "run_turn", fake_run_turn)
+    monkeypatch.setattr(review_loop_resolver, "get_runner", lambda _agent_id: get_runner("antigravity-agent"))
+    monkeypatch.setattr(review_loop_resolver, "run_turn", fake_run_turn)
     with pytest.raises(RuntimeError, match="Resolver agent timed out"):
         _run_resolver_agent(repo_dir, "antigravity-agent", "test-model", "prompt", dispositions_path)
 

@@ -55,8 +55,16 @@ def _checkpoint_intent() -> dict[str, object]:
     }
 
 
-def _checkpoint_file(tmp_path: Path) -> str:
-    context = FlowContext(target_worktree=str(tmp_path / "worktree"), intent_data=_checkpoint_intent())
+def _child_checkpoint_intent() -> dict[str, object]:
+    return {
+        **_checkpoint_intent(),
+        "parent_intent_id": "I-1797263586-plan-branch",
+        "sub_intent_depth": 1,
+    }
+
+
+def _checkpoint_file(tmp_path: Path, intent: dict[str, object] | None = None) -> str:
+    context = FlowContext(target_worktree=str(tmp_path / "worktree"), intent_data=intent or _checkpoint_intent())
     context.intent_branch = _INTENT_BRANCH
     return _write_json(
         tmp_path / "checkpoint.json",
@@ -317,6 +325,47 @@ def test_resume_of_dry_run_checkpoint_without_the_flag_records_the_amendment(
     assert amended_rows[0]["goal"] == _AMENDED_GOAL
     saved = json.loads(Path(checkpoint_path).read_text(encoding="utf-8"))
     assert saved["context"]["intent_data"]["goal"] == _AMENDED_GOAL
+
+
+def test_resume_over_engine_metadata_the_intent_file_omits_is_not_refused(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, worktree: Path
+) -> None:
+    checkpoint_path = _checkpoint_file(tmp_path, intent=_child_checkpoint_intent())
+    intent_file = _write_json(tmp_path / "intent.json", {**_user_fields(), "goal": _AMENDED_GOAL})
+    captured: list[dict[str, object]] = []
+    _stub_pipeline(monkeypatch, captured)
+
+    code = _run_flow(monkeypatch, ["holon", "flow", intent_file, "--checkpoint", checkpoint_path, "--dry-run"])
+
+    assert code == 0
+    assert len(captured) == 1
+    intent_data = captured[0]["context"].intent_data
+    assert intent_data["goal"] == _AMENDED_GOAL
+    assert intent_data["parent_intent_id"] == "I-1797263586-plan-branch"
+    assert intent_data["sub_intent_depth"] == 1
+
+
+def test_amend_intent_refuses_a_dropped_field_naming_it(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str], worktree: Path
+) -> None:
+    checkpoint_path = _checkpoint_file(tmp_path)
+    payload = _user_fields()
+    payload.pop("title")
+    intent_file = _write_json(tmp_path / "intent.json", payload)
+    captured: list[dict[str, object]] = []
+    _stub_pipeline(monkeypatch, captured)
+
+    code = _run_flow(
+        monkeypatch,
+        ["holon", "flow", intent_file, "--checkpoint", checkpoint_path, "--amend-intent", "--dry-run"],
+    )
+
+    assert code == 1
+    stderr = capsys.readouterr().err
+    assert "title" in stderr
+    assert "drops" in stderr
+    assert not captured
+    assert not (worktree / "holon-knowledge").exists()
 
 
 @pytest.mark.parametrize("explicit_stage", ["plan", "execute"])

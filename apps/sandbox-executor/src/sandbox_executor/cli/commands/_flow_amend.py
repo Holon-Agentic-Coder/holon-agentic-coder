@@ -26,6 +26,8 @@ _RUNTIME_METADATA_KEYS = frozenset(
         "consulted_knowledge_ids",
         "replan_feedback",
         "original_slug",
+        "parent_intent_id",
+        "sub_intent_depth",
     }
 )
 # why: the resume refresh path already adopts these fields, so they are never silently ignored
@@ -64,6 +66,10 @@ def _changed_user_fields(payload: dict[str, Any], checkpoint_intent: dict[str, A
 
 def _immutable_lineage_conflicts(payload: dict[str, Any], checkpoint_intent: dict[str, Any]) -> list[str]:
     return [key for key in _IMMUTABLE_LINEAGE_KEYS if key in payload and checkpoint_intent.get(key) != payload[key]]
+
+
+def _dropped_intent_fields(payload: dict[str, Any], checkpoint_intent: dict[str, Any]) -> list[str]:
+    return [key for key in checkpoint_intent if key not in _RUNTIME_METADATA_KEYS and key not in payload]
 
 
 def _amendment_refusal(intent_file: str, ignored_fields: list[str]) -> CliRefusal:
@@ -137,6 +143,13 @@ def apply_intent_amendment(args: argparse.Namespace, context: Any, checkpoint_pa
         if silently_ignored:
             raise _amendment_refusal(intent_file, silently_ignored)
         return
+    if dropped_fields := _dropped_intent_fields(payload, checkpoint_intent):
+        names = ", ".join(dropped_fields)
+        raise CliRefusal(
+            f"Error: Intent file '{intent_file}' drops field(s) the checkpoint records: {names}. "
+            "--amend-intent only changes or adds fields and keeps the checkpoint's value for any field the "
+            "file omits; start a fresh flow to drop one."
+        )
     context.intent_data = _amended_intent_data(checkpoint_intent, payload)
     # why: the current invocation decides the skip; a stale checkpointed dry_run must not drop the amendment row
     if bool(getattr(args, "dry_run", False)):

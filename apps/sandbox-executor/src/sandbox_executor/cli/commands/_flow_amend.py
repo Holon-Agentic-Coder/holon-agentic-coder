@@ -14,7 +14,20 @@ from sandbox_executor.ledger.order import utc_now_z
 
 logger = logging.getLogger(__name__)
 
-_RUNTIME_METADATA_KEYS = frozenset({"status", "created_at", "intent_id", "branch", "id", "work_item_context"})
+# why: these keys are engine-written state, so an intent file omitting one is not dropping a user field
+_RUNTIME_METADATA_KEYS = frozenset(
+    {
+        "status",
+        "created_at",
+        "intent_id",
+        "branch",
+        "id",
+        "work_item_context",
+        "consulted_knowledge_ids",
+        "replan_feedback",
+        "original_slug",
+    }
+)
 # why: the resume refresh path already adopts these fields, so they are never silently ignored
 _REFRESH_HANDLED_KEYS = frozenset(REFRESHED_INTENT_FIELDS) | frozenset(REFRESHED_SCOPE_EXPANSION_FIELDS)
 _IMMUTABLE_LINEAGE_KEYS = ("slug", "target_branch")
@@ -42,6 +55,9 @@ def _changed_user_fields(payload: dict[str, Any], checkpoint_intent: dict[str, A
         if key in _RUNTIME_METADATA_KEYS:
             continue
         if key not in checkpoint_intent or checkpoint_intent[key] != value:
+            changed.append(key)
+    for key in checkpoint_intent:
+        if key not in _RUNTIME_METADATA_KEYS and key not in payload:
             changed.append(key)
     return changed
 
@@ -75,10 +91,7 @@ def _intent_ledger_path(context: Any) -> str:
     return os.path.join(context.target_worktree or ".", *_INTENT_LEDGER_RELPATH)
 
 
-def _append_amendment_row(args: argparse.Namespace, context: Any, payload: dict[str, Any]) -> None:
-    if bool(context.dry_run or getattr(args, "dry_run", False)):
-        logger.info("Skipped the intent amendment ledger row for this dry run.")
-        return
+def _append_amendment_row(context: Any, payload: dict[str, Any]) -> None:
     worktree = context.target_worktree or "."
     if not os.path.isdir(worktree):
         logger.info("Skipped the intent amendment ledger row: target worktree '%s' does not exist.", worktree)
@@ -125,7 +138,11 @@ def apply_intent_amendment(args: argparse.Namespace, context: Any, checkpoint_pa
             raise _amendment_refusal(intent_file, silently_ignored)
         return
     context.intent_data = _amended_intent_data(checkpoint_intent, payload)
-    _append_amendment_row(args, context, payload)
-    save_checkpoint(context, checkpoint_path)
+    # why: the current invocation decides the skip; a stale checkpointed dry_run must not drop the amendment row
+    if bool(getattr(args, "dry_run", False)):
+        logger.info("Skipped the intent amendment ledger row and checkpoint save for a dry run.")
+    else:
+        _append_amendment_row(context, payload)
+        save_checkpoint(context, checkpoint_path)
     _rewind_resume_to_planning(args)
     logger.info("Amended the checkpointed intent from '%s' and rewound the resume to planning.", intent_file)

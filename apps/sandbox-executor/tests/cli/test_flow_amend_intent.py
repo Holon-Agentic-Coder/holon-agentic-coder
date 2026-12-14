@@ -251,6 +251,7 @@ def test_amend_intent_dry_run_does_not_touch_the_ledger(
     checkpoint_path = _checkpoint_file(tmp_path)
     canonical = _seed_intent_ledger(worktree)
     before = canonical.read_bytes()
+    checkpoint_before = Path(checkpoint_path).read_bytes()
     intent_file = _write_json(tmp_path / "intent.json", {**_user_fields(), "goal": _AMENDED_GOAL})
     captured: list[dict[str, object]] = []
     _stub_pipeline(monkeypatch, captured)
@@ -265,6 +266,57 @@ def test_amend_intent_dry_run_does_not_touch_the_ledger(
     assert canonical.read_bytes() == before
     assert len(read_merged_rows(str(canonical))) == 1
     assert not (worktree / "holon-knowledge" / "ledger" / "pending").exists()
+    assert Path(checkpoint_path).read_bytes() == checkpoint_before
+
+
+@pytest.mark.parametrize("dropped_field", ["title", "slug", "target_branch"])
+def test_intent_file_dropping_a_field_is_refused_naming_the_field(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    worktree: Path,
+    dropped_field: str,
+) -> None:
+    checkpoint_path = _checkpoint_file(tmp_path)
+    payload = _user_fields()
+    payload.pop(dropped_field)
+    intent_file = _write_json(tmp_path / "intent.json", payload)
+    captured: list[dict[str, object]] = []
+    _stub_pipeline(monkeypatch, captured)
+
+    code = _run_flow(monkeypatch, ["holon", "flow", intent_file, "--checkpoint", checkpoint_path, "--dry-run"])
+
+    assert code == 1
+    stderr = capsys.readouterr().err
+    assert dropped_field in stderr
+    assert "--amend-intent" in stderr
+    assert not captured
+
+
+def test_resume_of_dry_run_checkpoint_without_the_flag_records_the_amendment(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, worktree: Path
+) -> None:
+    context = FlowContext(target_worktree=str(tmp_path / "worktree"), intent_data=_checkpoint_intent(), dry_run=True)
+    context.intent_branch = _INTENT_BRANCH
+    checkpoint_path = _write_json(
+        tmp_path / "checkpoint.json",
+        {"context": context.to_dict(), "current_stage": "execute"},
+    )
+    canonical = _seed_intent_ledger(worktree)
+    intent_file = _write_json(tmp_path / "intent.json", {**_user_fields(), "goal": _AMENDED_GOAL})
+    captured: list[dict[str, object]] = []
+    _stub_pipeline(monkeypatch, captured)
+
+    code = _run_flow(monkeypatch, ["holon", "flow", intent_file, "--checkpoint", checkpoint_path, "--amend-intent"])
+
+    assert code == 0
+    assert len(captured) == 1
+    rows = read_merged_rows(str(canonical))
+    amended_rows = [row for row in rows if row.get("status") == "amended"]
+    assert len(amended_rows) == 1
+    assert amended_rows[0]["goal"] == _AMENDED_GOAL
+    saved = json.loads(Path(checkpoint_path).read_text(encoding="utf-8"))
+    assert saved["context"]["intent_data"]["goal"] == _AMENDED_GOAL
 
 
 @pytest.mark.parametrize("explicit_stage", ["plan", "execute"])

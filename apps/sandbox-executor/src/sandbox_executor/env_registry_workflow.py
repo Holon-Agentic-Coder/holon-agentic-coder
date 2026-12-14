@@ -140,6 +140,20 @@ WORKFLOW_ENVIRONMENT_VARIABLES: tuple[EnvironmentVariable, ...] = (
         since="`docs/git_flow.md`",
     ),
     EnvironmentVariable(
+        name="HOLON_DISABLE_REMOTE_CI",
+        area=Area.REVIEW_LOOP,
+        purpose=(
+            "Run Stage 4 pre-push verification with the full local suite instead of trusting remote CI to cover "
+            "the pushed head."
+        ),
+        value_type=BOOLEAN,
+        default="unset",
+        when_unset="remote CI is considered active for the pushed head",
+        when_invalid="any other value stays active (remote CI enabled)",
+        read_side="container",
+        since="`docs/review_consensus.md`",
+    ),
+    EnvironmentVariable(
         name="HOLON_REVIEW_CI_WAIT_SECONDS",
         area=Area.REVIEW_LOOP,
         purpose="Wait for pending CI checks after the reviewers ran, per wait.",

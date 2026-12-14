@@ -5,6 +5,15 @@ environment issues in the Holon Agentic Coder repository.
 
 ---
 
+## Unit Test Hermeticity
+
+A unit test must be hermetic and must never assert a property of the live repository checkout. Whole-tree repository
+checks (for example, `scripts/check_module_budgets.py` run against the real checkout) belong in the hygiene CI gate,
+never in the unit test selection; when a unit test needs to cover such a check, it exercises the same code path against
+a `tmp_path` synthetic repository instead.
+
+---
+
 ## 1. Running Tests
 
 Testing is managed using `pytest`. The test suite includes both unit tests and docker-based integration tests.

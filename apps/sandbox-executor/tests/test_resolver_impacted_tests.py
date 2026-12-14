@@ -109,10 +109,10 @@ def test_impacted_path_discovery_shares_the_documentation_status_parser(tmp_path
     assert list(runner.calls[0][:6]) == ["git", "status", "--porcelain", "-z", "--untracked-files=all", "--no-renames"]
 
 
-def test_rename_entries_do_not_leak_the_original_path(tmp_path: Path) -> None:
+def test_changed_worktree_paths_keep_every_status_path_and_drop_duplicates(tmp_path: Path) -> None:
     repo = _repo_with_impacted_test(tmp_path)
-    runner = _RecordingRunCmd(status_output="R  tests/test_widget.py\0pkg/old_widget.py\0")
-    assert review_loop_verify._changed_worktree_paths(str(repo), runner) == ("tests/test_widget.py",)
+    runner = _RecordingRunCmd(status_output=" M pkg/widget.py\0?? tests/test_widget.py\0 M pkg/widget.py\0")
+    assert review_loop_verify._changed_worktree_paths(str(repo), runner) == ("pkg/widget.py", "tests/test_widget.py")
 
 
 def test_verify_tests_falls_back_to_full_suite_when_nothing_matches(tmp_path: Path) -> None:

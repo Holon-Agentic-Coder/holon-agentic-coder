@@ -10,10 +10,10 @@ from sandbox_executor.entrypoint.executor.impacted_tests import (
 )
 from sandbox_executor.entrypoint.rejected_attempt import clear_rejected_attempts
 from sandbox_executor.entrypoint.resolver_doc_only import (
+    _changed_paths,
     _documentation_only_change,
     _register_untracked,
     _repo_wide_scan_tests,
-    _status_entries,
 )
 from sandbox_executor.entrypoint.resolver_test_failure import resolver_test_verdict
 from sandbox_executor.entrypoint.review_failure_detail import clear_full_output, with_short_summary
@@ -66,29 +66,12 @@ def _remote_covers_pushed_head(remote_ci_enabled: bool | None) -> bool:
     return not is_truthy(env_value("HOLON_DISABLE_REMOTE_CI"))
 
 
-_PORCELAIN_STATUS_WIDTH = 3
-_RENAME_STATUS_CODES = frozenset({"R", "C"})
-
-
-def _worktree_paths(entries: list[str]) -> list[str]:
-    paths: list[str] = []
-    index = 0
-    while index < len(entries):
-        entry = entries[index]
-        if len(entry) > _PORCELAIN_STATUS_WIDTH:
-            paths.append(entry[_PORCELAIN_STATUS_WIDTH:])
-            # why: a rename or copy entry keeps its original path in the next -z field, which is not a separate change
-            if entry[0] in _RENAME_STATUS_CODES or entry[1] in _RENAME_STATUS_CODES:
-                index += 1
-        index += 1
-    return paths
-
-
 def _changed_worktree_paths(repo_dir: str, run_cmd: RunCmd) -> tuple[str, ...]:
-    entries = _status_entries(repo_dir, run_cmd, _RESOLVER_PATHSPEC)
-    if entries is None:
+    paths = _changed_paths(repo_dir, run_cmd, _RESOLVER_PATHSPEC)
+    if paths is None:
         return ()
-    return tuple(dict.fromkeys(_worktree_paths(entries)))
+    # why: git status can repeat a path for several status fields, and a duplicate only re-runs the same test
+    return tuple(dict.fromkeys(paths))
 
 
 def _pre_push_test_command(repo_dir: str, run_cmd: RunCmd, remote_ci_enabled: bool | None) -> tuple[str, ...]:

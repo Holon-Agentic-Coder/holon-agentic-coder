@@ -12,6 +12,7 @@ from sandbox_executor.flow.checkpoint_store import CheckpointStore, FileCheckpoi
 from sandbox_executor.flow.constants import CURRENT_CONTEXT_SCHEMA_VERSION
 from sandbox_executor.flow.context import FlowContext, FlowStage, StageResult, StageStatus
 from sandbox_executor.flow.stage_status import REVIEW_BOUNDARY_STATUSES
+from sandbox_executor.flow.telemetry import sync_context_telemetry
 from sandbox_executor.quota_park import PARKED_QUOTA, PAYLOAD_KEY
 from sandbox_executor.review_convergence import DEFAULT_MAX_REVIEW_ITERATIONS
 
@@ -171,6 +172,7 @@ class FlowCheckpoint:
 
 
 def save_checkpoint(context: FlowContext, filepath: str | None = None) -> str:
+    sync_context_telemetry(context)
     slug, _ = _checkpoint_names(context.intent_data)
     completed = [stage_name for stage_name, res in context.stage_results.items() if _stage_resolved(res)]
     current = FlowStage.COMPLETED if len(completed) >= 5 else FlowStage.INTENT

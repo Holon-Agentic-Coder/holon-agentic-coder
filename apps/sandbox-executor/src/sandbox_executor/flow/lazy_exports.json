@@ -1214,6 +1214,14 @@
     "MergeAdoption",
     "adopt_merge_in_progress"
   ],
+  "sandbox_executor.flow.telemetry": [
+    "TOKEN_KEYS",
+    "TOTALS_SCOPE",
+    "record_step_timing",
+    "record_token_usage",
+    "summarize_stage_timings",
+    "sync_context_telemetry"
+  ],
   "sandbox_executor.flow.test_evidence": [
     "TEST_MEASUREMENT_KEYS"
   ],

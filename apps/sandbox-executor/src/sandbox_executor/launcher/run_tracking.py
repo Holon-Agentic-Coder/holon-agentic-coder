@@ -8,10 +8,17 @@ import signal
 import subprocess
 import sys
 import threading
-import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import TypeGuard
+
+from sandbox_executor.launcher.run_tracking_wait import (
+    CONTAINER_GONE,
+    ContainerState,
+    DockerRunWaitSeams,
+    InspectResult,
+    WaitTarget,
+    wait_for_docker_run,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -21,19 +28,15 @@ MAX_CONTAINER_NAME_LENGTH = 63
 CLIENT_STOP_GRACE_SECONDS = 5.0
 DOCKER_POLL_INTERVAL_SECONDS = 1.0
 REMOVAL_GRACE_SECONDS = 15.0
+POST_EXIT_POLL_INTERVAL_SECONDS = 0.2
+# why: docker --rm often removes the container before the run client exits, so the legacy 15.0s grace is clamped
+# why: to this short bounded post-exit window once the exit_code is known.
+POST_EXIT_REMOVAL_GRACE_SECONDS = 2.0
 DOCKER_INSPECT_TIMEOUT_SECONDS = 5.0
 
 _NAME_INVALID = re.compile(r"[^a-zA-Z0-9_.-]+")
-_EXITED_CONTAINER_STATUSES = frozenset({"exited", "dead", "removing"})
 
 RemovalHandler = Callable[[str], None]
-
-
-@dataclass(frozen=True)
-class ContainerState:
-    running: bool
-    status: str
-    exit_code: int
 
 
 @dataclass
@@ -206,7 +209,7 @@ def _parse_inspect_output(stdout: str) -> ContainerState | None:
     return ContainerState(running=running_lower == "true", status=status_raw.lower(), exit_code=exit_code)
 
 
-def _inspect_container(docker_bin: str, name: str, env: Mapping[str, str] | None) -> ContainerState | None:
+def _inspect_container(docker_bin: str, name: str, env: Mapping[str, str] | None) -> InspectResult:
     try:
         result = subprocess.run(
             [docker_bin, "inspect", "--format", "{{.State.Running}}|{{.State.Status}}|{{.State.ExitCode}}", name],
@@ -219,79 +222,24 @@ def _inspect_container(docker_bin: str, name: str, env: Mapping[str, str] | None
     except (OSError, subprocess.SubprocessError):
         return None
     if result.returncode != 0:
+        if "no such" in result.stderr.lower():
+            return CONTAINER_GONE
         return None
     return _parse_inspect_output(result.stdout)
 
 
-def _is_exited_state(state: ContainerState | None) -> TypeGuard[ContainerState]:
-    return state is not None and not state.running and state.status in _EXITED_CONTAINER_STATUSES
-
-
-def _next_wait_timeout(exited_since: float | None) -> float | None:
-    if exited_since is None:
-        return DOCKER_POLL_INTERVAL_SECONDS
-    remaining = exited_since + REMOVAL_GRACE_SECONDS - time.monotonic()
-    if remaining <= 0.0:
-        return None
-    return min(DOCKER_POLL_INTERVAL_SECONDS, remaining)
-
-
-def _detach_hung_client(
-    proc: subprocess.Popen[bytes],
-    name: str,
-    own_group: bool,
-    state: ContainerState,
-) -> tuple[int, bool]:
-    logger.warning(
-        "Detaching hung docker run client pid=%d for container %s in state=%s (exit_code=%d) "
-        "after %.2fs removal grace window; handing off out-of-band removal.",
-        proc.pid,
-        name,
-        state.status,
-        state.exit_code,
-        REMOVAL_GRACE_SECONDS,
+def _docker_run_wait_seams() -> DockerRunWaitSeams:
+    return DockerRunWaitSeams(
+        logger=logger,
+        inspect_container=_inspect_container,
+        stop_client=_stop_client,
+        record_pending_removal=record_pending_removal,
+        # why: the wait loop re-reads these through the run_tracking namespace so monkeypatched test values stay live.
+        poll_interval_seconds=lambda: DOCKER_POLL_INTERVAL_SECONDS,
+        removal_grace_seconds=lambda: REMOVAL_GRACE_SECONDS,
+        post_exit_poll_interval_seconds=lambda: POST_EXIT_POLL_INTERVAL_SECONDS,
+        post_exit_removal_grace_seconds=lambda: POST_EXIT_REMOVAL_GRACE_SECONDS,
     )
-    _stop_client(proc, own_group)
-    record_pending_removal(name)
-    return state.exit_code, True
-
-
-def _wait_for_docker_run(
-    proc: subprocess.Popen[bytes],
-    cmd: Sequence[str],
-    name: str,
-    own_group: bool,
-    env: Mapping[str, str] | None,
-) -> tuple[int, bool]:
-    docker_bin = cmd[0]
-    exited_since: float | None = None
-    recorded_state: ContainerState | None = None
-    while True:
-        timeout = _next_wait_timeout(exited_since)
-        if timeout is None and recorded_state is not None:
-            exited_code = proc.poll()
-            if exited_code is not None:
-                return exited_code, False
-            return _detach_hung_client(proc, name, own_group, recorded_state)
-        with contextlib.suppress(subprocess.TimeoutExpired):
-            return proc.wait(timeout=timeout), False
-        state = _inspect_container(docker_bin, name, env)
-        if state is not None and state.running:
-            exited_since = None
-            recorded_state = None
-        elif _is_exited_state(state):
-            recorded_state = state
-            if exited_since is None:
-                exited_since = time.monotonic()
-                logger.info(
-                    "Container %s entered state=%s (exit_code=%d) while docker run client pid=%d "
-                    "is still waiting; allowing up to %.2fs for removal.",
-                    name,
-                    state.status,
-                    state.exit_code,
-                    proc.pid,
-                    REMOVAL_GRACE_SECONDS,
-                )
 
 
 def run_tracked(cmd: Sequence[str], env: Mapping[str, str] | None = None) -> int:
@@ -305,7 +253,8 @@ def run_tracked(cmd: Sequence[str], env: Mapping[str, str] | None = None) -> int
     detached = False
     try:
         if name is not None and _is_docker_run(cmd):
-            code, detached = _wait_for_docker_run(proc, cmd, name, own_group, env)
+            target = WaitTarget(proc=proc, docker_bin=cmd[0], name=name, own_group=own_group)
+            code, detached = wait_for_docker_run(target, env, _docker_run_wait_seams())
         else:
             code = proc.wait()
     except BaseException:

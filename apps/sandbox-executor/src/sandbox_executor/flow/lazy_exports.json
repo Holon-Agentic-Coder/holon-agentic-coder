@@ -786,10 +786,17 @@
     "current_decision",
     "decide_review_mode",
     "delta_state_of",
+    "deserialize_plan",
     "end_review_pass",
+    "prior_pass_reviewers",
     "record_addressed_findings",
+    "selective_rereview_plan",
+    "serialize_plan",
     "set_current",
-    "set_forwarded"
+    "set_forwarded",
+    "set_pass_reviewers",
+    "store_selective_plan",
+    "take_selective_plan"
   ],
   "sandbox_executor.flow.review.delta_review_forwarding": [
     "FORWARDED_REL",
@@ -948,6 +955,15 @@
     "_dispatch_review_resolver",
     "_invoke_resolver_pass",
     "_lookup_introducing_action_id"
+  ],
+  "sandbox_executor.flow.review.selective_rereview": [
+    "DEFAULT_SELECTIVE_DELTA_LINES",
+    "SelectiveDeltaScope",
+    "SelectiveRereviewPlan",
+    "decide_selective_rereview",
+    "dissenting_finding_paths",
+    "is_carriable_approval",
+    "merge_selective_results"
   ],
   "sandbox_executor.flow.review.sync_points": [
     "finalize_resolver_turn",

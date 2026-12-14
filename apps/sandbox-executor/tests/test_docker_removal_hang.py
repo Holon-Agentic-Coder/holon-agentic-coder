@@ -19,6 +19,11 @@ esac
 exit 0
 """
 
+_NOT_FOUND_DOCKER = """#!/bin/sh
+echo "Error: No such object: $4" >&2
+exit 1
+"""
+
 _DELAYED_EXIT_DOCKER = """#!/bin/sh
 echo "$$" > "$FAKE_DOCKER_PID_FILE"
 case "$1" in
@@ -153,6 +158,16 @@ def test_already_removed_container_finishes_without_grace_wait(
     assert _caplog_records(caplog, logging.WARNING) == []
     assert any(name in message and "already removed" in message for message in _caplog_records(caplog, logging.INFO))
     assert _wait_until_pid_gone(_read_client_pid(pid_file))
+
+
+def test_inspect_maps_the_docker_not_found_stderr_to_container_gone(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _install_fake_docker(tmp_path, monkeypatch, _NOT_FOUND_DOCKER)
+    # why: the stub echoes its last argv, which is the container name docker inspect puts at the end.
+    result = run_tracking._inspect_container(str(tmp_path / "bin" / "docker"), "holon-alpha", None)
+    assert result is CONTAINER_GONE
 
 
 @pytest.mark.parametrize("exit_code", [3, 42, 137])

@@ -26,9 +26,9 @@ CONTAINER_GONE = ContainerGone()
 
 InspectResult = ContainerState | ContainerGone | None
 InspectContainer = Callable[[str, str, Mapping[str, str] | None], InspectResult]
-StopClient = Callable[[subprocess.Popen[bytes], bool], None]
+# why: the string keeps this alias importable when a test replaces subprocess.Popen with a plain function.
+StopClient = Callable[["subprocess.Popen[bytes]", bool], None]
 RecordPendingRemoval = Callable[[str], None]
-ForgetContainers = Callable[[list[str]], None]
 
 
 @dataclass(frozen=True)
@@ -45,7 +45,6 @@ class DockerRunWaitSeams:
     inspect_container: InspectContainer
     stop_client: StopClient
     record_pending_removal: RecordPendingRemoval
-    forget_containers: ForgetContainers
     poll_interval_seconds: Callable[[], float]
     removal_grace_seconds: Callable[[], float]
     post_exit_poll_interval_seconds: Callable[[], float]
@@ -104,7 +103,6 @@ def _finish_when_docker_already_removed(
         target.proc.pid,
     )
     seams.stop_client(target.proc, target.own_group)
-    seams.forget_containers([target.name])
     return state.exit_code, False
 
 
@@ -145,13 +143,13 @@ def _record_container_exit(
 
 
 def _note_inspected_state(
-    state: InspectResult,
+    state: ContainerState | None,
     exited_since: float | None,
     recorded_state: ContainerState | None,
     target: WaitTarget,
     seams: DockerRunWaitSeams,
 ) -> tuple[float | None, ContainerState | None]:
-    if state is None or isinstance(state, ContainerGone):
+    if state is None:
         return exited_since, recorded_state
     if state.running:
         return None, None
@@ -172,8 +170,8 @@ def wait_for_docker_run(
         with contextlib.suppress(subprocess.TimeoutExpired):
             return target.proc.wait(timeout=timeout), False
         state = seams.inspect_container(target.docker_bin, target.name, env)
-        if isinstance(state, ContainerGone):
-            if recorded_state is not None:
+        if not isinstance(state, ContainerState):
+            if isinstance(state, ContainerGone) and recorded_state is not None:
                 return _finish_when_docker_already_removed(target, recorded_state, seams)
             continue
         exited_since, recorded_state = _note_inspected_state(state, exited_since, recorded_state, target, seams)

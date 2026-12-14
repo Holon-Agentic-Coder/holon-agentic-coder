@@ -29,6 +29,8 @@ CLIENT_STOP_GRACE_SECONDS = 5.0
 DOCKER_POLL_INTERVAL_SECONDS = 1.0
 REMOVAL_GRACE_SECONDS = 15.0
 POST_EXIT_POLL_INTERVAL_SECONDS = 0.2
+# why: docker --rm often removes the container before the run client exits, so the legacy 15.0s grace is clamped
+# why: to this short bounded post-exit window once the exit_code is known.
 POST_EXIT_REMOVAL_GRACE_SECONDS = 2.0
 DOCKER_INSPECT_TIMEOUT_SECONDS = 5.0
 
@@ -232,7 +234,6 @@ def _docker_run_wait_seams() -> DockerRunWaitSeams:
         inspect_container=_inspect_container,
         stop_client=_stop_client,
         record_pending_removal=record_pending_removal,
-        forget_containers=forget_containers,
         # why: the wait loop re-reads these through the run_tracking namespace so monkeypatched test values stay live.
         poll_interval_seconds=lambda: DOCKER_POLL_INTERVAL_SECONDS,
         removal_grace_seconds=lambda: REMOVAL_GRACE_SECONDS,

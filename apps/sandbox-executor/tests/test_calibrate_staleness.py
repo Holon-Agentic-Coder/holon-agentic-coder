@@ -1,6 +1,3 @@
-"""Calibration report staleness predicate: PR-own change moves vs target merges, ledger rows and calibration commits.
-Hermetic: real commits in temp repos, no network, no Docker, no model call."""
-
 from __future__ import annotations
 
 from pathlib import Path
@@ -130,9 +127,7 @@ def test_a_foreign_commit_between_the_calibration_commits_is_a_move(repo: Path) 
     head = git(repo, "rev-parse", "HEAD")
     check = head_move_since_calibration(str(repo), evaluated, head)
     assert check.moved is True
-    assert check.reason.startswith(
-        "1 commit(s) landed after the evaluated commit"
-    )  # the calibration commit is not counted
+    assert check.reason.startswith("1 commit(s) landed after the evaluated commit")
 
 
 def test_a_calibration_subject_on_a_foreign_path_is_a_move(repo: Path) -> None:
@@ -148,7 +143,7 @@ def test_a_merge_is_a_move_when_the_pr_own_change_cannot_be_shown_unchanged(repo
     git(repo, "checkout", "-q", "main")
     commit_calibration(repo, rel="holon-knowledge/ledger/executions.jsonl", subject="chore(calibration): record rows")
     git(repo, "merge", "-q", "--no-ff", "-m", "chore(calibration): merge side", "side")
-    check = head_move_since_calibration(str(repo), evaluated, git(repo, "rev-parse", "HEAD"))  # no target ref
+    check = head_move_since_calibration(str(repo), evaluated, git(repo, "rev-parse", "HEAD"))
     assert check.moved is True
     assert check.reason.startswith("1 commit(s) landed") and "could not be compared" in check.reason
 
@@ -182,7 +177,6 @@ def test_the_pr_own_fingerprint_is_unchanged_across_a_pr258_shaped_history(pr258
 
 
 def predicate(repos: SimpleNamespace, evaluated: str, target: str | None = "main") -> HeadMoveCheck:
-    """The staleness verdict in the second clone, from ``evaluated`` to its checked-out execution head."""
     return head_move_since_calibration(str(repos.other), evaluated, git(repos.other, "rev-parse", "HEAD"), target)
 
 
@@ -210,10 +204,10 @@ def test_a_merge_with_ledger_only_conflicts_is_unmoved_and_never_counts_the_targ
 def test_a_merge_that_brings_a_target_change_to_a_pr_file_is_a_move(repos: SimpleNamespace) -> None:
     lines = ["a", "b", "c", "d", "e", "f", "g", "h"]
     advance_main(repos, "shared.py", "\n".join(lines) + "\n")
-    merge_main(repos)  # the execution branch now holds the shared file
+    merge_main(repos)
     evaluated = commit_file(repos.other, "shared.py", "\n".join(["from the pr", *lines[1:]]) + "\n")
     advance_main(repos, "shared.py", "\n".join([*lines[:-1], "from main"]) + "\n")
-    merge_main(repos)  # clean: the two edits do not overlap, but the PR's file is no longer what the report saw
+    merge_main(repos)
     check = predicate(repos, evaluated)
     assert check.moved is True
     assert check.reason == "1 commit(s) after the evaluated commit changed the pull request's own change"
@@ -222,7 +216,7 @@ def test_a_merge_that_brings_a_target_change_to_a_pr_file_is_a_move(repos: Simpl
 def test_a_review_ledger_row_commit_after_the_evaluated_commit_is_unmoved(repos: SimpleNamespace) -> None:
     evaluated = commit_file(repos.other, "feature.py")
     ledger_row(repos.other, "E-review")
-    ledger_row(repos.other, "E-engine", subject="record the execution")  # path-based: no subject is required
+    ledger_row(repos.other, "E-engine", subject="record the execution")
     check = predicate(repos, evaluated, target=None)
     assert (check.moved, check.reason) == (
         False,

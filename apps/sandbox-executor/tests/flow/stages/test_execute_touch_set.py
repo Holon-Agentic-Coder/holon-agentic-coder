@@ -1,5 +1,3 @@
-"""Stage 3 touch-set admission and enforcement, end to end through the pipeline with fake role agents and fake gh."""
-
 from __future__ import annotations
 
 import functools
@@ -25,9 +23,6 @@ from tests.flow.helpers import (
 
 
 class TouchSetRoleAgents(FakeRoleAgents):
-    """Fake agents whose planner records ``touch_sets`` (one per planner call, the last repeats) and whose executor
-    also writes ``extra_files`` beside the usual change to src/app.py."""
-
     def __init__(self, root: Path, origin: Path, touch_sets: list[list[str]], extra_files: tuple[str, ...] = ()):
         super().__init__(root, origin)
         self.touch_sets = touch_sets
@@ -37,7 +32,7 @@ class TouchSetRoleAgents(FakeRoleAgents):
 
     def _plan(self, work: Path, args: list[str], kwargs: dict[str, Any]) -> int:
         self.replan_feedback_seen.append(os.environ.get("HOLON_REPLAN_FEEDBACK"))
-        self.clock_offset += 1  # keep each plan branch name unique
+        self.clock_offset += 1
         exit_code = super()._plan(work, args, kwargs)
         self.planner_calls += 1
         return exit_code
@@ -55,7 +50,6 @@ class TouchSetRoleAgents(FakeRoleAgents):
 
 @pytest.fixture
 def fake_gh(monkeypatch: pytest.MonkeyPatch):
-    """Real admission over a fake gh (no pull request until a test opens one) and no other worktree."""
     gh = FakeGh([], {})
     monkeypatch.setattr(admission, "check_admission", functools.partial(REAL_CHECK, run_gh=gh, run_git=no_worktrees))
     return gh

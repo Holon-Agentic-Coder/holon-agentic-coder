@@ -1,11 +1,3 @@
-"""Contract between the sidecar `docker run` argv and the pinned ``holon-coherence`` submodule's ``start`` command.
-
-The launcher no longer ships its own addon: it runs the holon-coherence image's entrypoint and relies on that image to
-honour the flags and env names below. These checks read the submodule sources, so a renamed flag or env var there
-fails here instead of leaving the sidecar (or its dashboard) silently broken. Skipped when the submodule is not
-checked out.
-"""
-
 import re
 from pathlib import Path
 
@@ -25,7 +17,6 @@ def _source(relative: str) -> str:
 
 
 def _in_container_branch() -> str:
-    """The body of ``start``'s in-container branch: the code the sidecar actually runs."""
     start = _source("commands/start.py")
     begin = start.index("if in_container():")
     return start[begin : start.index("# On host:", begin)]
@@ -65,7 +56,6 @@ def test_in_container_flag_makes_start_run_mitmproxy_directly():
 
 
 def test_in_container_dashboard_binds_all_interfaces_on_the_requested_port():
-    # The sidecar publishes only 127.0.0.1:<port> on the host, so mitmweb must listen on 0.0.0.0 inside the container.
     branch = _in_container_branch()
     assert re.search(r'"--web-host",\s*"0\.0\.0\.0",\s*"--web-port",\s*str\(args\.web_port\)', branch)
 
@@ -76,6 +66,5 @@ def test_dashboard_password_env_is_the_one_holon_coherence_reads():
 
 
 def test_sidecar_does_not_stream_large_bodies():
-    # Documented posture: `start` cannot take mitmproxy options, so large bodies are buffered (see _sidecar_command).
     assert "stream_large_bodies" not in " ".join(_sidecar_command(_plan(mitm_web=True)))
     assert "stream_large_bodies" not in _in_container_branch()

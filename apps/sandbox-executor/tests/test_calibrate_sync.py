@@ -1,5 +1,3 @@
-"""Stage 5 syncs with origin before calibrating: bare-repo origins only, no network, no Docker, no model call."""
-
 from __future__ import annotations
 
 import contextlib
@@ -91,7 +89,6 @@ def sync_stage5_ran(sync_stage5_ran_template: SimpleNamespace, tmp_path: Path) -
 
 
 def fake_calibrate(**kwargs: object) -> SimpleNamespace:
-    """Stand in for run_calibrate: check out the calibrated branch, commit a report, as the real one does."""
     if kwargs["skip_commit"]:
         return SimpleNamespace(calibrated_branch=None, to_dict=dict)
     cwd = Path(str(kwargs["target_worktree"]))
@@ -248,7 +245,7 @@ def test_a_detached_head_is_resolved_through_the_callers_git_runner_too(
     answers = [
         SimpleNamespace(returncode=1, stdout=""),
         SimpleNamespace(returncode=0, stdout="abc123\n"),
-        SimpleNamespace(returncode=0, stdout="def456\n"),  # the execution branch tip is elsewhere
+        SimpleNamespace(returncode=0, stdout="def456\n"),
     ]
     answer_iter = iter(answers)
 
@@ -274,7 +271,7 @@ def test_a_start_detached_at_the_execution_tip_is_recorded_as_the_branch_and_nev
 
     record_starting_branch(ctx)
     assert (ctx.starting_branch, ctx.starting_detached) == (EXEC, False)
-    git(repos.host, "symbolic-ref", "HEAD", f"refs/heads/{EXEC}")  # the stage re-attached the branch
+    git(repos.host, "symbolic-ref", "HEAD", f"refs/heads/{EXEC}")
     restore_starting_branch(ctx)
 
     assert git(repos.host, "symbolic-ref", "--short", "HEAD") == EXEC

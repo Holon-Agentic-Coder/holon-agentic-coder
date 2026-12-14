@@ -1,9 +1,3 @@
-"""Tests for the local git reads of the macOS relevance gate, on real temporary repositories (never the worktree).
-
-``FixtureRepo`` builds what a ``pull_request`` checkout holds: a two-parent merge commit whose first parent is the base
-branch and whose second parent is the pull request's head. ``decide`` then judges it exactly as CI does.
-"""
-
 from __future__ import annotations
 
 import subprocess
@@ -35,8 +29,6 @@ BASE_FILES = {
 
 
 class FixtureRepo:
-    """A temporary repository on ``main`` with ``BASE_FILES`` committed; ``merge_pull_request`` builds a merge."""
-
     def __init__(self, root: Path) -> None:
         self.root = root
         subprocess.run(["git", "init", "-q", "-b", "main", str(root)], check=True, capture_output=True)
@@ -44,14 +36,12 @@ class FixtureRepo:
         self.commit("base")
 
     def run(self, args: Sequence[str]) -> bytes:
-        """The ``GitRunner`` of this repository."""
         return subprocess.run(["git", *args], cwd=self.root, check=True, capture_output=True).stdout
 
     def git(self, *args: str) -> str:
         return self.run(args).decode("utf-8").strip()
 
     def write(self, files: dict[str, str | bytes | None]) -> None:
-        """Write each file (``None`` deletes it) and stage everything."""
         for name, content in files.items():
             path = self.root / name
             if content is None:
@@ -69,7 +59,6 @@ class FixtureRepo:
         return self.git("rev-parse", "HEAD")
 
     def merge_pull_request(self, files: dict[str, str | bytes | None], renames: dict[str, str] | None = None) -> str:
-        """Commit ``renames`` and ``files`` on a branch, merge it into ``main`` with a merge commit and check it out."""
         self.git("checkout", "-q", "-b", "pr", "main")
         for old, new in (renames or {}).items():
             (self.root / new).parent.mkdir(parents=True, exist_ok=True)

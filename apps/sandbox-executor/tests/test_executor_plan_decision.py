@@ -1,5 +1,3 @@
-"""Tests for the executor entrypoint reading the decomposition decision the plan row records."""
-
 import json
 import os
 import sys
@@ -30,7 +28,6 @@ class _FakeRunner:
 
 
 def test_main_decomposed_reads_the_list_the_plan_row_records(tmp_path):
-    """Goal 8 (a): the executor reads the recorded decision, not the plan file, and writes no sub_intents."""
     recorded = [{"slug": "add-the-parser", "description": "Add the parser", "goal": "Add the parser"}]
     plan_row = {
         "plan_id": "P-123",
@@ -62,7 +59,6 @@ def test_main_decomposed_records_sub_intents_without_intent_rows(tmp_path):
     assert len(summaries) == 1
     assert summaries[0]["status"] == "decomposed"
     assert summaries[0]["entropy_budget"] == 5.0
-    # The plan row is the only record of the list: the summary refers to it and carries no sub_intents.
     assert "sub_intents" not in summaries[0]
     assert summaries[0]["plan_decision"] == {
         "plan_id": "P-123",
@@ -73,7 +69,6 @@ def test_main_decomposed_records_sub_intents_without_intent_rows(tmp_path):
 
 
 def test_main_recorded_over_budget_wins_over_a_list_in_the_plan_file(tmp_path):
-    """A recorded decision is never re-decided from the markdown, even when the file now lists sub-intents."""
     plan_row = {
         "plan_id": "P-123",
         "intent_branch": "I-456/_",

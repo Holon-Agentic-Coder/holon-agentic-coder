@@ -1,5 +1,3 @@
-"""Agent tickers, the pure model-code rule and the short plan/execution identifiers."""
-
 from __future__ import annotations
 
 import argparse
@@ -26,7 +24,6 @@ from sandbox_executor.naming import (
     ticker_for,
 )
 
-# Characters and shapes a single git ref component must satisfy (git-check-ref-format rules).
 _REF_COMPONENT_OK = re.compile(r"[A-Za-z0-9._-]+")
 
 
@@ -146,7 +143,6 @@ def test_distinct_stage_id_gives_the_second_writer_a_variant_and_eventually_fail
 
 
 def _real_ledger_ids() -> set[str]:
-    """Every distinct plan and execution id recorded in the repository's real ledgers."""
     import json
     from pathlib import Path
 

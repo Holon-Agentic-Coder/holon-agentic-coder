@@ -1,18 +1,3 @@
-"""Flow repositories with their scenario commits, built in a handful of git processes and served as templates.
-
-``build_flow_history`` gives what ``tests.ledger_conflict_repos.build_flow_repos`` followed by one ``commit_on`` per
-commit gives (a bare ``origin`` and a ``work`` clone on ``FLOW_BRANCH``, every branch pushed), but writes all commits
-into ``origin`` with one ``git fast-import`` and clones it, instead of a ``checkout``/``add``/``commit``/``push`` round
-per commit.
-
-``flow_history_copy`` builds that history once per test run as a read-only template (``tests.repo_templates``) and
-copies it per test; the template is named by a hash of what it holds, so equal requests share one build.
-``derived_template`` layers the fixed state of a fixture over another template the same way.
-
-Every build here runs from a function-scoped fixture or test body, under the session's hermetic git config and the
-autouse guards, and runs git only: no production code.
-"""
-
 from __future__ import annotations
 
 import functools
@@ -38,8 +23,6 @@ DEFAULT_BASE = {"README.md": "base\n"}
 
 @dataclass(frozen=True)
 class FlowCommit:
-    """One ``commit_on``: ``files`` (``None`` deletes a path) committed on ``branch`` and pushed."""
-
     branch: str
     files: Files
     message: str
@@ -47,8 +30,6 @@ class FlowCommit:
 
 @dataclass(frozen=True)
 class FlowRepos:
-    """The bare ``origin``, the ``work`` clone and the sha of each requested commit, in request order."""
-
     origin: Path
     work: Path
     shas: tuple[str, ...] = field(default=())
@@ -75,11 +56,6 @@ def _file_ops(files: Files) -> bytes:
 
 @dataclass(frozen=True)
 class GraphCommit:
-    """One commit of ``fast_import``: ``files`` applied to the tree of its first parent (an empty tree without one).
-
-    ``parents`` index earlier commits of the same call; a second parent makes a merge commit.
-    """
-
     branch: str
     files: Files
     message: str
@@ -89,15 +65,9 @@ class GraphCommit:
 def fast_import(
     repo: Path, commits: Sequence[GraphCommit], branches: Mapping[str, int] | None = None, identity: str = IDENTITY
 ) -> tuple[str, ...]:
-    """Write ``commits`` into ``repo`` with one ``git fast-import``; each branch ends at its last commit.
-
-    ``branches`` points more branches at commits by index. Returns the sha of each commit, in order. The index and
-    the working tree are left alone.
-    """
     stamp = f"{identity} {int(time.time())} +0000\n".encode()
     stream = b""
     for mark, commit in enumerate(commits, start=1):
-        # A commit without a parent is a root, even on a branch the stream already wrote.
         stream += b"" if commit.parents else f"reset refs/heads/{commit.branch}\n".encode()
         stream += f"commit refs/heads/{commit.branch}\nmark :{mark}\n".encode()
         stream += b"author " + stamp + b"committer " + stamp + _data(commit.message.encode() + b"\n")
@@ -114,7 +84,6 @@ def fast_import(
 
 
 def _flow_graph(base_files: Files, commits: Sequence[FlowCommit]) -> tuple[list[GraphCommit], int]:
-    """The base commit on ``main``, then each ``commit_on`` on its branch's tip; and ``FLOW_BRANCH``'s tip."""
     graph = [GraphCommit("main", base_files, "base")]
     tips = {"main": 0, FLOW_BRANCH: 0}
     for commit in commits:
@@ -127,7 +96,6 @@ def _flow_graph(base_files: Files, commits: Sequence[FlowCommit]) -> tuple[list[
 
 @functools.cache
 def _fetch_creates_origin_head() -> bool:
-    """Whether ``git fetch`` creates a missing ``origin/HEAD``, as git 2.48 and later do (``followRemoteHEAD``)."""
     version = subprocess.run(["git", "version"], check=True, capture_output=True, text=True).stdout
     match = re.search(r"(\d+)\.(\d+)", version)
     assert match, version
@@ -135,12 +103,6 @@ def _fetch_creates_origin_head() -> bool:
 
 
 def _as_after_build_flow_repos(work: Path, main_sha: str) -> None:
-    """Give a ``clone -b FLOW_BRANCH`` of a filled origin the refs and config of ``build_flow_repos``'s clone.
-
-    That clone was made while origin was empty: it has a local ``main`` tracking ``origin/main``, a ``FLOW_BRANCH``
-    without an upstream, and an ``origin/HEAD`` only where its last ``fetch`` created one. Plain file edits, so no
-    git process is spent on them.
-    """
     git_dir = work / ".git"
     (git_dir / "refs" / "heads" / "main").write_text(main_sha + "\n", encoding="utf-8")
     if not _fetch_creates_origin_head():
@@ -153,10 +115,6 @@ def _as_after_build_flow_repos(work: Path, main_sha: str) -> None:
 
 
 def build_flow_history(root: Path, base_files: Files | None = None, commits: Sequence[FlowCommit] = ()) -> FlowRepos:
-    """``build_flow_repos(root, base_files)`` then ``commit_on`` for each of ``commits``, in three git processes.
-
-    The commits go straight into ``origin`` (one ``fast-import``), and ``work`` is cloned from it on ``FLOW_BRANCH``.
-    """
     origin, work = root / "origin.git", root / "work"
     _git(root, "init", "-q", "--bare", "-b", "main", str(origin))
     graph, flow_tip = _flow_graph(base_files or DEFAULT_BASE, commits)
@@ -168,7 +126,6 @@ def build_flow_history(root: Path, base_files: Files | None = None, commits: Seq
 
 
 def template_name(prefix: str, *parts: object) -> str:
-    """A name unique to what the template holds: equal requests in any test module share one build."""
     return f"{prefix}-{hashlib.sha256(repr(parts).encode()).hexdigest()[:20]}"
 
 
@@ -179,11 +136,6 @@ def flow_history_copy(
     commits: Sequence[FlowCommit] = (),
     then: Sequence[str] = (),
 ) -> FlowRepos:
-    """A private copy in ``target`` of the template ``build_flow_history(base_files, commits)``.
-
-    ``then`` is one more git command run in ``work`` before the template is finished (a merge that stops on its
-    conflicts, for example); its exit status is not checked, so the caller asserts the state it needs.
-    """
     base = dict(base_files or DEFAULT_BASE)
 
     def build(root: Path) -> tuple[str, ...]:
@@ -205,10 +157,6 @@ def derived_template(
     names: Iterable[str],
     scenario: Callable[[Path], object],
 ) -> Path:
-    """The template ``name``: a copy of ``names`` from the template ``base`` with ``scenario(root)`` applied once.
-
-    ``scenario`` may only run git and write files (the derived template is built once and shared by every test).
-    """
 
     def build(root: Path) -> None:
         copy_template(base, root, names=tuple(names))
@@ -218,7 +166,6 @@ def derived_template(
 
 
 def replace_with_copy(template: Path, target: Path, names: Iterable[str]) -> Path:
-    """Replace the entries ``names`` of ``target`` (an earlier copy of another template) with ``template``'s."""
     names = tuple(names)
     for name in names:
         if os.path.lexists(target / name):

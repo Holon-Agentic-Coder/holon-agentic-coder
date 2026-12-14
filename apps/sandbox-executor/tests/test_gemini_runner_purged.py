@@ -1,5 +1,3 @@
-"""Hermetic verification tests confirming gemini-agent runner has been completely purged."""
-
 from __future__ import annotations
 
 from pathlib import Path
@@ -20,7 +18,6 @@ from sandbox_executor.runners import antigravity as antigravity_runner
 
 
 def test_get_runner_rejects_gemini_via_generic_unsupported_path(capsys: pytest.CaptureFixture[str]) -> None:
-    """Verifies get_runner rejects gemini and gemini-agent via standard generic error path."""
     for runner_name in ("gemini", "gemini-agent"):
         with pytest.raises(SystemExit) as exc_info:
             get_runner(runner_name)
@@ -31,7 +28,6 @@ def test_get_runner_rejects_gemini_via_generic_unsupported_path(capsys: pytest.C
 
 
 def test_cli_models_command_rejects_gemini(capsys: pytest.CaptureFixture[str]) -> None:
-    """Verifies 'holon models --agent gemini[-agent]' rejects with exit code 1."""
     for runner_name in ("gemini", "gemini-agent"):
         with pytest.raises(SystemExit) as exc_info:
             cli.main(["models", "--agent", runner_name])
@@ -42,7 +38,6 @@ def test_cli_models_command_rejects_gemini(capsys: pytest.CaptureFixture[str]) -
 
 
 def test_gemini_runner_absent_from_defaults_and_registry() -> None:
-    """Verifies gemini runner keys do not exist in runner tables and capabilities."""
     assert "gemini" not in runners
     assert "gemini" not in AGENT_IMAGE_MAPPING
     assert "gemini-agent" not in AGENT_IMAGE_MAPPING
@@ -55,7 +50,6 @@ def test_gemini_runner_absent_from_defaults_and_registry() -> None:
 
 
 def test_antigravity_gemini_models_and_effort_levels_preserved(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Verifies Gemini models under antigravity-agent remain valid with effort levels."""
     monkeypatch.setattr(antigravity_runner, "_DISCOVERY_CACHE", [])
     monkeypatch.setattr(antigravity_runner.shutil, "which", lambda _cmd: None)
     agy_models = get_available_models_for_runner("antigravity-agent")
@@ -92,7 +86,6 @@ def test_antigravity_gemini_models_and_effort_levels_preserved(monkeypatch: pyte
 
 
 def test_local_model_preserved_in_runner_capabilities() -> None:
-    """Verifies local-model entry in RUNNER_CAPABILITIES remains intact."""
     local_caps = [cap for cap in RUNNER_CAPABILITIES if cap.runner == "local-model"]
     assert len(local_caps) == 1
     assert local_caps[0].canonical_model == "local-model"
@@ -101,7 +94,6 @@ def test_local_model_preserved_in_runner_capabilities() -> None:
 
 
 def test_no_special_case_gemini_checks_in_source() -> None:
-    """Verifies no special-case gemini branches exist in runner or default modules."""
     executor_src = Path(__file__).resolve().parent.parent / "src" / "sandbox_executor"
     runner_src = (executor_src / "agent_runner.py").read_text()
     defaults_src = (executor_src / "agent_defaults.py").read_text()

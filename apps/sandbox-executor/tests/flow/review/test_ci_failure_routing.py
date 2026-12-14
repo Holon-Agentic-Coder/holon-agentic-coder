@@ -1,5 +1,3 @@
-"""Post-approval CI failures are classified fail-safe, and noise is rerun at most once per run id and head."""
-
 from __future__ import annotations
 
 from pathlib import Path
@@ -147,7 +145,7 @@ def test_a_noise_rerun_counts_one_rerun_and_one_ci_noise_churn(tmp_path: Path) -
     ctx = _ctx(tmp_path)
     note_rerun(ctx, HEAD, ["11"])
     record_routing(ctx, HEAD, NOISE_INFRA, RERUN, [_run()])
-    record_routing(ctx, HEAD, NOISE_INFRA, RESOLVE, [_run()])  # Still red after its rerun: no new churn.
+    record_routing(ctx, HEAD, NOISE_INFRA, RESOLVE, [_run()])
     accounting = accounting_of(FlowContext.from_dict(ctx.to_dict()))
     assert accounting is not None
     assert (accounting["pipeline_reruns"], accounting["non_defect_churn"]["ci_noise"]) == (1, 1)

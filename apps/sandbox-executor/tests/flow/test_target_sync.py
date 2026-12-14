@@ -1,5 +1,3 @@
-"""The shared target sync routine against a bare ``origin`` and a flow worktree."""
-
 from __future__ import annotations
 
 import json
@@ -40,7 +38,6 @@ CODE_CONFLICT = (
 
 @pytest.fixture
 def git_calls(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
-    """Every git argument list the routine runs, recorded while still running it."""
     calls: list[list[str]] = []
 
     def spy(args, *rest, **kwargs):
@@ -54,7 +51,6 @@ def git_calls(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
 
 @pytest.fixture
 def repos_with(tmp_path_factory: pytest.TempPathFactory, tmp_path: Path) -> Callable[..., FlowRepos]:
-    """Makes the bare ``origin`` and flow clone with ``commits`` already pushed: a copy of a template built once."""
 
     def make(*commits: FlowCommit, base: dict[str, str] = BASE_FILES) -> FlowRepos:
         return flow_history_copy(tmp_path_factory, tmp_path, base, commits)
@@ -69,8 +65,6 @@ def repos(repos_with) -> tuple[Path, Path]:
 
 
 class RecordingResolver:
-    """A code resolver that records its calls and resolves (taking the target copy) only when told to."""
-
     def __init__(self, resolve: bool = False, error: Exception | None = None) -> None:
         self.calls: list[list[str]] = []
         self.resolve = resolve
@@ -266,7 +260,6 @@ def test_a_resolver_error_aborts_the_merge_and_blocks(repos_with):
 
 
 def test_a_push_failure_keeps_the_local_merge_and_blocks_with_one_row(tmp_path_factory, tmp_path, monkeypatch):
-    # The sync reads only the error's text: a refused push and a timed-out one take the same path, each on its own copy.
     errors = [
         host_remote.HostRemoteError("push", FLOW_BRANCH, "origin", "rejected"),
         TimeoutError("push rejected: timed out"),

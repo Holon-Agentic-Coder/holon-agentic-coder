@@ -1,5 +1,3 @@
-"""Stage 5's final-head CI report: every outcome from fakes, with no real gh, docker, git remote or model call."""
-
 from __future__ import annotations
 
 import functools
@@ -432,11 +430,7 @@ def test_a_green_merged_head_is_calibrated_and_the_record_names_its_runs(
     assert any(waits_once in line for line in ctx.logs)
 
 
-# --- an approval carried over a target merge is not a bookkeeping move ------------------------------------------------
-
-
 def _carried_timing_check(tmp_path: Path, changed: list[str]) -> ci_final_head._FinalHeadCheck:
-    """A final-head check whose approval of A carried over by fingerprint to the merged head B."""
     approved, merged = "a" * 40, "b" * 40
     context = FlowContext(repo_dir=str(tmp_path), execution_branch=BRANCH, agent="a", model="m")
     consensus = {
@@ -461,15 +455,9 @@ def test_a_fingerprint_carried_merged_head_is_not_eligible_for_the_automatic_tim
     carried = _carried_timing_check(tmp_path, merged_main)
     bookkeeping = _carried_timing_check(tmp_path, ["holon-knowledge/ledger/executions.jsonl"])
 
-    # ci_final_head stays bookkeeping-only: a merge of main is not a bookkeeping move, even when the approval carried.
     assert ci_final_head._eligible_run_ids(carried, record, ci_status) is None
-    assert ci_final_head._eligible_run_ids(bookkeeping, record, ci_status) == ["77"]  # The positive control.
-    assert ci_final_head._eligible_run_ids(_carried_timing_check(tmp_path, []), record, ci_status) == [
-        "77"
-    ]  # Unchanged.
-
-
-# --- 15-second poll ceiling, fail-early, and timing-rerun pending guard ---------------------------------------------
+    assert ci_final_head._eligible_run_ids(bookkeeping, record, ci_status) == ["77"]
+    assert ci_final_head._eligible_run_ids(_carried_timing_check(tmp_path, []), record, ci_status) == ["77"]
 
 
 def test_final_head_ci_caps_poll_interval_at_15s_and_fails_early(tmp_path: Path) -> None:
@@ -498,7 +486,6 @@ def test_final_head_ci_caps_poll_interval_at_15s_and_fails_early(tmp_path: Path)
 
 
 def test_timing_gate_rerun_is_ineligible_while_sibling_checks_are_pending(tmp_path: Path) -> None:
-    """Fail-early exit with a pending sibling check must not dispatch an automatic timing-gate rerun."""
     record = {"failed_checks": ["unit"], "failed_details": [{"name": "unit", "timing_gate": True}]}
     bookkeeping = _carried_timing_check(tmp_path, ["holon-knowledge/ledger/executions.jsonl"])
     pending_status = _status([_check("unit", "fail"), _check("lint", "pending")])

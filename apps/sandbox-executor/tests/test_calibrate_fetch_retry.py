@@ -1,5 +1,3 @@
-"""Stage 5 retries a transient origin fetch failure with a bounded backoff: bare-repo origins, fakes, no real sleep."""
-
 from __future__ import annotations
 
 import time
@@ -27,8 +25,6 @@ def transient_error() -> HostRemoteError:
 
 
 class ScriptedFetch:
-    """Raise or delegate to the real fetch, one scripted outcome per call."""
-
     def __init__(self, outcomes: list[HostRemoteError | Exception | None]) -> None:
         self.outcomes = outcomes
         self.calls = 0

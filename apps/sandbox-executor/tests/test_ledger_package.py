@@ -1,5 +1,3 @@
-"""Tests for sandbox_executor.ledger package decomposition and LedgerReconciler."""
-
 from __future__ import annotations
 
 import json

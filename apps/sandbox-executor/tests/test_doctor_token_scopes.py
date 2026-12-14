@@ -1,5 +1,3 @@
-"""`holon doctor` reports the GitHub token type and scopes, never its value, and warns without the workflow scope."""
-
 from __future__ import annotations
 
 import argparse
@@ -65,7 +63,6 @@ def test_no_token_is_reported_without_a_warning(monkeypatch):
 
 
 def test_the_default_report_never_reaches_the_api_and_leaks_nothing():
-    """Without a patched report, the suite's API stub makes the scopes unverifiable; the doctor still succeeds."""
     out = io.StringIO()
     assert cli.report_budgets_and_envelope(out=out) == 0
     assert "scopes=unverifiable" in out.getvalue() and SENTINEL not in out.getvalue()

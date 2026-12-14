@@ -1,5 +1,3 @@
-"""The suite-wide guard refuses unmocked ``gh`` writes and lets reads through."""
-
 import os
 import subprocess
 import sys
@@ -12,7 +10,6 @@ from tests.gh_write_guard import GhWriteBlockedError, gh_write_command
 
 @pytest.fixture
 def fake_gh(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    """Put a ``gh`` first on PATH that records each invocation, so no real gh ever runs."""
     if sys.platform == "win32":
         pytest.skip("fake gh is a POSIX shell script")
     bin_dir = tmp_path / "bin"
@@ -80,7 +77,6 @@ def test_guard_blocks_unmocked_write_and_fails_the_test(fake_gh: Path, gh_write_
     with pytest.raises(GhWriteBlockedError, match="gh api POST"):
         subprocess.check_output(["gh", "api", "repos/o/r/issues/1/comments", "-f", "body=x"])
 
-    # The write never reached gh, and the guard recorded both so the teardown would fail this test.
     assert not fake_gh.exists()
     assert len(gh_write_guard) == 2
     gh_write_guard.clear()

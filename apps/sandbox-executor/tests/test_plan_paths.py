@@ -1,5 +1,3 @@
-"""Tests for the plans/{intent}/ layout: plan files and calibration reports follow their branch name."""
-
 import re
 
 import pytest
@@ -32,7 +30,6 @@ CHILD = f"{ROOT}--1-add-the-parser"
 CHILD_UNDER_PLAN = f"{ROOT}/P-1794567520-CLA-CO5.5--2-add-the-cli-flag"
 NESTED_PARENT_PLAN = "P-1794567520-CLA-CO5.5"
 
-# (branch, parent, plan id) for the three nesting cases of the goal plus a child intent nested below a plan.
 NESTING_CASES = [
     (f"{ROOT}/{PLAN}/_", ROOT, PLAN),
     (f"{CHILD}/{PLAN}/_", CHILD, PLAN),
@@ -49,7 +46,6 @@ def test_plan_file_and_report_mirror_the_branch_nesting(branch: str, parent: str
     assert plan_file_rel(parent, plan_id) == plan_file_for_branch(branch)
     assert calibration_report_rel(f"{parent}/_", plan_id) == calibration_report_for_branch(branch)
     assert re.fullmatch(PLAN_FILE_PATTERN, plan_file_for_branch(branch))
-    # Round trip: the path encodes the plan branch it was derived from.
     assert plan_branch_from_path(plan_file_for_branch(branch)) == bare_branch(branch)
     assert plan_branch_from_path(calibration_report_for_branch(branch)) == bare_branch(branch)
     assert is_calibration_report_path(calibration_report_for_branch(branch))
@@ -107,7 +103,6 @@ def test_a_plan_row_is_matched_on_its_intent_and_plan_id_together() -> None:
     branch = f"{ROOT}/{PLAN}/_"
     assert is_row_of_plan({"plan_id": PLAN, "intent_branch": f"{ROOT}/_"}, branch)
     assert is_row_of_plan({"plan_id": PLAN, "intent_branch": ROOT}, f"{ROOT}/{PLAN}/{EXEC}/_")
-    # Same plan id, planned in the same second by the same runner and model, under another intent: never a match.
     assert not is_row_of_plan({"plan_id": PLAN, "intent_branch": "I-1794567515-other/_"}, branch)
     assert not is_row_of_plan({"plan_id": "P-1-other", "intent_branch": f"{ROOT}/_"}, branch)
     assert not is_row_of_plan({"plan_id": PLAN}, branch)
@@ -122,9 +117,8 @@ def test_an_execution_row_is_matched_on_its_full_path_when_the_branch_is_known()
     branch = f"refs/remotes/origin/{ROOT}/{PLAN}/{EXEC}/_"
     assert is_row_of_execution(mine, EXEC, branch)
     assert not is_row_of_execution(other, EXEC, branch)
-    assert is_row_of_execution(other, EXEC)  # a bare id lookup (no branch known) matches on the id
-    assert is_row_of_execution({"execution_id": EXEC, "plan_branch": "85"}, EXEC, branch)  # a row naming no plan
-    # The newer superseding row of another plan's same-named execution never wins.
+    assert is_row_of_execution(other, EXEC)
+    assert is_row_of_execution({"execution_id": EXEC, "plan_branch": "85"}, EXEC, branch)
     assert _latest_execution_summary([mine, other], EXEC, branch) == mine
 
 

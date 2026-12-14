@@ -1,5 +1,3 @@
-"""Focused tests for the review loop's consensus-approved path and its ledger summary row."""
-
 from __future__ import annotations
 
 import shutil
@@ -26,7 +24,7 @@ def test_approved_loop_records_summary_row_status_approved(tmp_path):
     from sandbox_executor.flow import run_review_loop
 
     stack, _verify, github = _green_loop_patches()
-    github.available = True  # ``gh`` for the post; ``shutil.which`` still fences the gh callers outside the adapter
+    github.available = True
     with stack:
         res = run_review_loop(_loop_ctx(tmp_path), target="feature/x", auto_pr=False, max_iterations=1)
 

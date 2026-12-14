@@ -1,9 +1,3 @@
-"""Each credential class the older ``CredentialRedactor`` patterns missed is masked in ledger rows and warnings.
-
-All fake values are assembled at runtime from fragments under neutral names, so no token-shaped literal is in the
-source.
-"""
-
 from __future__ import annotations
 
 import json
@@ -48,7 +42,6 @@ ENV_CASES = ("GITHUB_TOKEN", "HOLON_AGENT_SETTINGS")
 
 @pytest.fixture(params=[*CLASS_CASES, *ENV_CASES])
 def leak(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> tuple[str, str]:
-    """``(text carrying the value, the secret part that must not survive)``."""
     if request.param in ENV_CASES:
         value = make_probe(request.param.lower())
         monkeypatch.setenv(request.param, value)

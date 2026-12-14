@@ -1,5 +1,3 @@
-"""Tests for the shared agent runner and model resolver (sandbox_executor.agent_defaults)."""
-
 import dataclasses
 import logging
 import os
@@ -180,7 +178,6 @@ def test_missing_model_error_mentions_how_to_fix():
 
 def test_antigravity_default_model_table_entry_is_accepted_by_agy():
     assert DEFAULT_MODELS["antigravity"] != "gemini-3.5-flash"
-    # The label carried by successful agy runs in the ledger, so calibration series stay continuous.
     assert DEFAULT_MODELS["antigravity"] == "gemini-3.8-flash-medium"
 
 

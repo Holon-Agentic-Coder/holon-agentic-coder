@@ -1,5 +1,3 @@
-"""Hermetic tests for ``sync_with_target`` wired across Stage 1-3 boundaries, turns, and prompt handoffs."""
-
 from __future__ import annotations
 
 import json
@@ -35,7 +33,7 @@ from tests.flow.sync_boundary_repos import (
     sync_conflict_commit,
     sync_work,
 )
-from tests.flow.sync_boundary_repos import BASE_ROW as BASE_ROW  # re-exported for review/test_sync_points.py
+from tests.flow.sync_boundary_repos import BASE_ROW as BASE_ROW
 from tests.ledger_conflict_repos import FLOW_BRANCH, commit_on
 
 Edit = Callable[[Path], None]
@@ -46,8 +44,6 @@ def _resolve_app(work: Path) -> None:
 
 
 class FakeResolverDispatcher:
-    """Fake role dispatcher for ``conflict-resolver`` attempts."""
-
     def __init__(self, script: list[tuple[Edit | None, str]]) -> None:
         self.script = list(script)
         self.calls: list[dict] = []
@@ -74,9 +70,6 @@ def _sync_rows(work: Path, branch: str = FLOW_BRANCH) -> list[dict]:
 
 
 def _inject_ledger_conflict(work: Path, branch: str, idx: int) -> None:
-    """A newer row on ``main`` and an older one on ``branch``, appended to what each holds now (also used by
-    review/test_sync_points.py on repositories whose ledgers have moved on); fixed scenarios use
-    ``sync_boundary_repos.ledger_conflict`` instead."""
     main_row = json.dumps({"execution_id": f"E-main-{idx}", "created_at": f"2026-11-0{idx}T02:00:00Z"}) + "\n"
     flow_row = json.dumps({"execution_id": f"E-flow-{idx}", "created_at": f"2026-11-0{idx}T01:00:00Z"}) + "\n"
     main_current = _git(work, "show", f"origin/main:{LEDGER}") + "\n"
@@ -106,8 +99,6 @@ def _context_for(work: Path, stage: FlowStage, dispatcher: FakeResolverDispatche
     return ctx
 
 
-# The code branches on the FLOW_START boundary only (``at_flow_start``); the stage and the other two boundaries are
-# data written into the recorded row. Three cases keep both code paths and round-trip every stage and every boundary.
 @pytest.mark.parametrize(
     ("boundary", "stage"),
     [
@@ -154,7 +145,6 @@ def test_non_conflicting_target_move_at_turn_boundary_is_deferred(
     assert _sync_rows(work) == []
     assert consume_target_merge_notice(ctx) == ""
 
-    # At STAGE_END, the deferred clean target move is merged and recorded.
     end_failure = at_stage_boundary(ctx, stage, SyncBoundary.STAGE_END)
     assert end_failure is None
     assert _git(work, "rev-parse", f"origin/{FLOW_BRANCH}") != head_before

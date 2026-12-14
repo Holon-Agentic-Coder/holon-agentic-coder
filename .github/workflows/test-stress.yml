@@ -9,14 +9,12 @@ on:
   merge_group:
     types: [checks_requested]
   workflow_dispatch:
-  # One full run a day, whatever the gate decided on the pushes to main; see "Pushes to main" in README.md.
   schedule:
     - cron: "41 3 * * *"
 
 permissions:
   contents: read
 
-# Pushes are keyed by SHA so a later main push never evicts a pending one.
 concurrency:
   group:
     ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.head_ref || format('{0}-{1}', github.ref,
@@ -45,8 +43,6 @@ jobs:
         with:
           submodules: true
 
-      # A push that changes only plans/, executions/ and holon-knowledge/ skips the steps below; see
-      # "Bookkeeping-Only Push Gate" in .github/workflows/README.md.
       - name: Bookkeeping gate
         id: bookkeeping
         uses: ./.github/actions/bookkeeping-gate
@@ -63,20 +59,6 @@ jobs:
 
       - name: Run workspace-survival stress suite
         if: steps.bookkeeping.outputs.skip != 'true'
-        # Clones the repository onto the exact path an executor works in (~/.holon-sandbox/workspace
-        # with HOME redirected), runs this suite's unit selection from there, and requires the
-        # workspace, its .git and its HEAD commit to survive -- an earlier incident deleted the
-        # workspace, which pushed executor.py into its destructive git re-initialisation. Also runs
-        # the hermetic canary guard (test_sandbox_hermetic_guard.py), which re-runs the whole unit
-        # selection under a simulated container HOME and is kept out of the unit matrix for runtime.
-        # The canary's child runs only the test modules selected by the rule in
-        # tests/stress_selection.py (modules that resolve HOME or the workspace, delete directories, or
-        # directly reference a module that does); the survival child still runs the whole unit
-        # selection under the same HOME layout, so indirect reach is caught there.
-        # The two stress tests run concurrently (-n auto --dist worksteal), each with its own HOME,
-        # workspace, TMPDIR and pytest --basetemp (tests/stress_support.py);
-        # tests/test_stress_support.py proves the two share none of them. -rP prints the captured
-        # output of passing tests, so each child's stress-child timing line reaches the job log.
         env:
           PYTHONDONTWRITEBYTECODE: "1"
         run: |
@@ -85,11 +67,6 @@ jobs:
 
       - name: Assert the stress suite really ran
         if: steps.bookkeeping.outputs.skip != 'true'
-        # Non-skippable by construction: pytest exits non-zero when nothing is collected, a skipped
-        # stress test reports skipped=1, and a stress test that is no longer collected is missing
-        # from the named test cases; each fails here instead of passing quietly. The report is
-        # parsed rather than grepped, so the check does not depend on junit attribute ordering,
-        # quoting, or an extra wrapper element.
         run: |
           uv run python - <<'PY'
           import sys
@@ -139,7 +116,6 @@ jobs:
           name: ci-timing-test-stress-workspace-survival-${{ matrix.os }}
           path: ci-timing/record.json
           retention-days: 30
-          # A main push that the gate skipped writes no timing record; a full run without one still fails.
           if-no-files-found: ${{ steps.bookkeeping.outputs.skip != 'true' && 'error' || 'ignore' }}
 
       - name: Full run completed

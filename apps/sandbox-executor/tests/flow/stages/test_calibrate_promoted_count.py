@@ -1,5 +1,3 @@
-"""Stage 5 reports only the knowledge/wisdom candidates the current run newly promoted."""
-
 import json
 import subprocess
 from pathlib import Path
@@ -23,7 +21,6 @@ def _git(repo: Path, *args: str) -> str:
 
 
 def _setup_repo(repo: Path) -> None:
-    """Create a repository on the execution branch with an empty ledger and a gitignored index."""
     _git(repo, "init", "-q", "-b", "main")
     _configure_identity(repo)
     (repo / ".gitignore").write_text("holon-knowledge/.index/\n", encoding="utf-8")
@@ -39,7 +36,6 @@ def _setup_repo(repo: Path) -> None:
 
 
 def _seed_index(repo: Path, fingerprints: list[str]) -> None:
-    """Seed the real action index with three failures per fingerprint (a qualifying failure mode)."""
     index_dir = repo / "holon-knowledge" / ".index"
     index_dir.mkdir(parents=True, exist_ok=True)
     seed_ledger = index_dir / "seed.jsonl"
@@ -52,7 +48,6 @@ def _seed_index(repo: Path, fingerprints: list[str]) -> None:
 
 
 def _commit_failure_modes(repo: Path, fingerprints: list[str]) -> None:
-    """Commit failure-mode files for ``fingerprints``, as an earlier flow would have."""
     target = repo / "holon-knowledge" / "kb" / "failure_modes"
     target.mkdir(parents=True, exist_ok=True)
     for fp in fingerprints:
@@ -70,7 +65,6 @@ class _FakeCalibrationReport:
 
 
 def _run_stage(monkeypatch: pytest.MonkeyPatch, repo: Path, run_number: int = 1) -> tuple[FlowContext, object]:
-    """Run Stage 5 with a fake calibration engine and reconciliation, and the real promotion."""
 
     def fake_run_calibrate(**_kwargs):
         _git(repo, "checkout", "-q", "-B", CALIBRATED_BRANCH)
@@ -106,7 +100,6 @@ def _promoted_commit_files(repo: Path) -> list[str]:
 
 
 def test_stage5_logs_only_the_candidates_this_run_promoted(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """With N candidates already promoted and M new qualifying ones, Stage 5 logs and commits M."""
     _setup_repo(tmp_path)
     _seed_index(tmp_path, OLD_FINGERPRINTS + NEW_FINGERPRINTS)
     _commit_failure_modes(tmp_path, OLD_FINGERPRINTS)
@@ -125,7 +118,6 @@ def test_stage5_logs_only_the_candidates_this_run_promoted(tmp_path: Path, monke
 
 
 def test_stage5_second_run_promotes_and_commits_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A second Stage 5 against the same index logs no new candidates and adds no promoted-artefacts commit."""
     _setup_repo(tmp_path)
     _seed_index(tmp_path, NEW_FINGERPRINTS)
     _run_stage(monkeypatch, tmp_path, run_number=1)
@@ -143,7 +135,6 @@ def test_stage5_second_run_promotes_and_commits_nothing(tmp_path: Path, monkeypa
 def test_stage5_commits_straggler_artifacts_when_nothing_is_new(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Artefacts an earlier failed calibration left uncommitted are committed even when this run promotes none."""
     _setup_repo(tmp_path)
     straggler = tmp_path / "holon-knowledge" / "kb" / "failure_modes" / "KB-failure-straggle.json"
     straggler.parent.mkdir(parents=True)

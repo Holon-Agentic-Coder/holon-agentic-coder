@@ -1,12 +1,3 @@
-"""The single ``gh`` boundary of the flow engine, enforced over the source tree by AST.
-
-``flow/github/adapter.py`` (with its one spawn in ``adapter_runner.py``) is the only flow module that may build a
-``gh`` argv for the PR, CI-check, review, comment, merge and rerun operations, so a future change that spawns one of
-them elsewhere fails here instead of bypassing the injected adapter, its proxy environment and the tests' fake. The
-review stage, the loop and the GitHub orchestrators must also ask the adapter, not ``shutil.which``, whether ``gh``
-exists.
-"""
-
 from __future__ import annotations
 
 import ast
@@ -26,9 +17,7 @@ IN_SCOPE = {
     ("run", "rerun"),
 }
 ADAPTER_MODULES = {"github/adapter.py", "github/adapter_runner.py"}
-# Module -> the in-scope operations it may still spawn itself, each with the reason it is outside the adapter.
 ALLOWLIST = {
-    # Approval-invalidation comments list and post through their own gh runner; outside this boundary's intent.
     "github/approval_invalidation.py": {("pr", "view"), ("pr", "comment")},
 }
 NO_WHICH_GH = (
@@ -42,7 +31,6 @@ NO_WHICH_GH = (
 
 
 def gh_operations(source: str) -> set[tuple[str, ...]]:
-    """The operations of every list or tuple literal starting with ``"gh"``: its next two string constants."""
     operations: set[tuple[str, ...]] = set()
     for node in ast.walk(ast.parse(source)):
         if not isinstance(node, ast.List | ast.Tuple) or not node.elts:
@@ -58,7 +46,6 @@ def gh_operations(source: str) -> set[tuple[str, ...]]:
 
 
 def calls_which_gh(source: str) -> bool:
-    """Whether the source calls ``<anything>.which("gh")`` or ``which("gh")``."""
     for node in ast.walk(ast.parse(source)):
         if isinstance(node, ast.Call) and node.args and isinstance(node.args[0], ast.Constant):
             name = node.func.attr if isinstance(node.func, ast.Attribute) else getattr(node.func, "id", "")
@@ -68,7 +55,6 @@ def calls_which_gh(source: str) -> bool:
 
 
 def imports_subprocess(source: str) -> bool:
-    """Whether the module imports ``subprocess`` at any level."""
     for node in ast.walk(ast.parse(source)):
         if isinstance(node, ast.Import) and any(alias.name == "subprocess" for alias in node.names):
             return True
@@ -78,7 +64,6 @@ def imports_subprocess(source: str) -> bool:
 
 
 def imports_spawn_gh(source: str) -> bool:
-    """Whether the module imports the single gh spawn, ``spawn_gh``, or reaches it as a module attribute."""
     return any(
         (isinstance(node, ast.ImportFrom) and any(alias.name == "spawn_gh" for alias in node.names))
         or (isinstance(node, ast.Attribute) and node.attr == "spawn_gh")
@@ -113,7 +98,6 @@ def test_only_the_adapter_spawns_the_in_scope_gh_operations():
 
 
 def test_only_the_adapter_imports_the_gh_spawn():
-    """A ``gh``-less argv handed to ``spawn_gh`` is invisible to ``gh_operations``, so any import or use is refused."""
     offenders = [
         relative
         for path in sorted(FLOW_DIR.rglob("*.py"))

@@ -1,5 +1,3 @@
-"""The Stage 4 token-reduction proxy environment: the switch, the resolved value and both log lines."""
-
 from __future__ import annotations
 
 from pathlib import Path

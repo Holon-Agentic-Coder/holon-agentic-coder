@@ -13,7 +13,6 @@ on:
 permissions:
   contents: read
 
-# Pushes are keyed by SHA so a later main push never evicts a pending one.
 concurrency:
   group:
     ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.head_ref || format('{0}-{1}', github.ref,
@@ -29,7 +28,6 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Docker cannot run on macos-latest runners (see .github/macos-docker.md)
         os: [ubuntu-latest]
 
     steps:
@@ -38,8 +36,6 @@ jobs:
         with:
           submodules: true
 
-      # A push that changes only plans/, executions/ and holon-knowledge/ skips the steps below; see
-      # "Bookkeeping-Only Push Gate" in .github/workflows/README.md.
       - name: Bookkeeping gate
         id: bookkeeping
         uses: ./.github/actions/bookkeeping-gate

@@ -1,5 +1,3 @@
-"""Hermetic tests verifying Stage 3 partial-work and completion commits exclude proxy wire logs and cache databases."""
-
 from __future__ import annotations
 
 import contextlib
@@ -28,7 +26,6 @@ from tests.test_repository_hygiene import LOCAL_NOTES_DIR
 
 
 def _write_scratch_tree(workspace: str | Path) -> list[str]:
-    """Create untracked wire logs and a cache SQLite database inside ``workspace`` and return their relative paths."""
     root = Path(workspace)
     legacy_wire = root / LOCAL_NOTES_DIR / "mitm_wire_logs" / "wire_log_001.json"
     legacy_cache = root / LOCAL_NOTES_DIR / "cache" / "coherence.db"

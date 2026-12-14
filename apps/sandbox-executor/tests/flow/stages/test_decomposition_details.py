@@ -1,5 +1,3 @@
-"""Tests for decomposition summaries, budget prechecks, and PlanDecomposition."""
-
 from collections.abc import Callable
 from types import ModuleType
 from typing import Any
@@ -32,8 +30,6 @@ def _patch_sites(
 
 @pytest.mark.usefixtures("no_origin_reconcile")
 class TestDecompositionDetails:
-    """Budget precheck rules, depth cap, and decomposition summary formatting."""
-
     @staticmethod
     def _decide(rows: list[dict[str, Any]], files: dict[str, str]) -> Any:
         ctx = FlowContext(token_reduce=False, intent_data={"slug": "parent", "entropy_budget": 5.0})
@@ -75,8 +71,6 @@ class TestDecompositionDetails:
         assert decision.decision == "decomposed"
         assert [i["goal"] for i in decision.sub_intents] == ["Add the parser", "Add the CLI flag"]
 
-    # --- Depth cap boundary -------------------------------------------------------------------------------------
-
     def test_sub_intent_depth_error_allows_children_at_the_cap_and_refuses_one_deeper(self):
         at_cap = FlowContext(token_reduce=False, intent_data={"sub_intent_depth": MAX_SUB_INTENT_DEPTH - 1})
         past_cap = FlowContext(token_reduce=False, intent_data={"sub_intent_depth": MAX_SUB_INTENT_DEPTH})
@@ -86,8 +80,6 @@ class TestDecompositionDetails:
             f"Execute stage failed: the plan lists a sub-intent list at depth {MAX_SUB_INTENT_DEPTH + 1}, deeper than "
             f"the limit of {MAX_SUB_INTENT_DEPTH}; refusing to recurse further."
         )
-
-    # --- Child PR reporting and the flow summary ------------------------------------------------------------------
 
     @pytest.mark.parametrize(
         ("pr", "expected"),
@@ -136,7 +128,6 @@ class TestDecompositionDetails:
             f"  1. a: https://x/pull/1 (merged into '{plan}')",
             "  2. b: E-b (failed)",
         ]
-        # A depth refusal inside the decomposed run fails before any child runs.
         ran_none = StageResult(
             stage=FlowStage.EXECUTE,
             status=StageStatus.FAILED,
@@ -214,7 +205,6 @@ class TestDecompositionDetails:
         ]
 
     def test_decomposition_summary_names_each_decomposed_level_after_its_own_plan_branch(self):
-        # The rendering recurses, so a decomposed grandchild is merged into its parent's plan branch, not the root's.
         grandchild = {
             "slug": "g",
             "intent_branch": "I-a/P-1--1-g/_",
@@ -245,7 +235,6 @@ class TestDecompositionDetails:
         ]
 
     def test_successful_decomposition_summary_header_counts_the_listed_items(self):
-        # The header counts the dict items the plan listed, independently of how many child summaries are present.
         result = StageResult(
             stage=FlowStage.EXECUTE,
             status=StageStatus.SUCCESS,
@@ -269,8 +258,6 @@ class TestDecompositionDetails:
         assert flow_module.format_decomposition_summary(result)[0] == (
             "Decomposed into 1 sub-intent(s); each child PR was merged into 'the plan branch':"
         )
-
-    # --- Pre-dispatch budget decision -----------------------------------------------------------------------------
 
     def test_budget_precheck_without_a_plan_branch_reads_nothing(self, monkeypatch: pytest.MonkeyPatch):
         ctx = FlowContext(token_reduce=False, intent_data={"slug": "parent"})
@@ -311,7 +298,6 @@ class TestDecompositionDetails:
         rows = [{"plan_id": "P-2-agent-model", "entropy": 9.0, "plan_file": "plans/P-2-agent-model-v2.md"}]
         decision = self._decide(rows, {"plans/P-2-agent-model-v2.md": "# Plan\n" + SUB_INTENT_LIST})
         assert decision.decision == "decomposed"
-        # No list and no budget on the row: the intent's budget (5.0, not the default) decides.
         decision = self._decide(rows, {"plans/P-2-agent-model-v2.md": "# Plan\n"})
         assert (decision.decision, decision.entropy_budget) == ("over_budget", 5.0)
 
@@ -325,8 +311,6 @@ class TestDecompositionDetails:
 
 
 class TestPlanDecomposition:
-    """PlanDecomposition owns the sub-intent list checks, the failure payloads and the child-branch naming."""
-
     BASE_KEYS: frozenset[str] = frozenset({"execution_id", "decomposed", "sub_intents", "children"})
     PLAN_BRANCH = "I-1-parent/P-2-agent-model/_"
 

@@ -1,5 +1,3 @@
-"""Stage 4 CI inspection: the reviewer-objected fast probe, the post-review gate and the fallback probe."""
-
 from __future__ import annotations
 
 from pathlib import Path
@@ -19,8 +17,6 @@ PENDING = {"all_passed": False, "passed": 0, "failed": 0, "pending": 1, "total":
 
 
 class _TestGate:
-    """A Stage 3 evidence fake: a fixed pass rate, failed or not, and whether CI registration is still awaited."""
-
     def __init__(self, tests_failed: bool = False, needs_registration: bool = False) -> None:
         self.tests_failed = tests_failed
         self.needs_registration = needs_registration
@@ -183,8 +179,8 @@ def test_a_settled_pipeline_counts_one_run_per_head_and_run_id(tmp_path):
     run = {"name": "test", "bucket": "fail", "link": "https://github.com/o/r/actions/runs/42/job/7"}
     red = {**RED, "checks": [run]}
     inspect_ci(_inputs(red, reviewer_objected=True), context)
-    inspect_ci(_inputs(red), context)  # The same run inspected again (a resume or a rerun) is no new run.
-    inspect_ci(_inputs(GREEN, is_dirty=True), context)  # No run id: counted once per head.
+    inspect_ci(_inputs(red), context)
+    inspect_ci(_inputs(GREEN, is_dirty=True), context)
     assert accounting_of(context)["pipeline_runs"] == 2
 
 

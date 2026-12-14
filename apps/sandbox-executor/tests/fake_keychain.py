@@ -1,18 +1,9 @@
-"""An in-memory stand-in for the OS secret store, so that no test reaches a real ``security`` or ``secret-tool``.
-
-``install`` replaces the single subprocess seam ``claude_keychain.run_keychain_tool`` and the platform switch. The fake
-emulates the four command lines of the contract (lookup and store, on macOS and on Linux) with their exit codes and
-raises ``AssertionError`` for any other argument list.
-"""
-
 import shlex
 import subprocess
 
 import pytest
 from sandbox_executor import claude_keychain
 
-#: The real seam and platform switch, captured before any fixture replaces them; only their own tests call them, with
-#: `subprocess.run` replaced.
 REAL_RUN_KEYCHAIN_TOOL = claude_keychain.run_keychain_tool
 REAL_CURRENT_PLATFORM = claude_keychain.current_platform
 
@@ -37,18 +28,6 @@ _MISSING_EXIT = {"darwin": 44, "linux": 1}
 
 
 class FakeKeychain:
-    """One optional entry in memory, plus switches for the failures a real store can show.
-
-    Attributes:
-        entry: The stored value, or None for an empty store.
-        platform: ``"linux"`` (default), ``"darwin"`` or ``"unsupported"``.
-        available: False makes every call behave like a missing tool or a time-out (the seam returns None).
-        write_fails: The store command exits non-zero and stores nothing.
-        write_is_silent_noop: The store command exits 0 and stores nothing.
-        lookup_override: ``(exit code, stdout, stderr)`` returned by every lookup instead of the emulated answer.
-        calls: Every call as ``(argument list, standard input)``.
-    """
-
     def __init__(self) -> None:
         self.entry: str | None = None
         self.platform = "linux"
@@ -60,16 +39,13 @@ class FakeKeychain:
 
     @property
     def argvs(self) -> list[list[str]]:
-        """The recorded argument lists, without the standard input."""
         return [argv for argv, _stdin in self.calls]
 
     @property
     def store_calls(self) -> list[tuple[list[str], str | None]]:
-        """The recorded store commands."""
         return [call for call in self.calls if call[0] == _STORES.get(self.platform)]
 
     def run(self, argv: list[str], stdin_text: str | None = None) -> subprocess.CompletedProcess[str] | None:
-        """Emulate ``claude_keychain.run_keychain_tool`` for the fake's platform."""
         argv = list(argv)
         self.calls.append((argv, stdin_text))
         if argv == _LOOKUPS.get(self.platform):
@@ -78,7 +54,6 @@ class FakeKeychain:
         if argv == _STORES.get(self.platform):
             assert stdin_text is not None, "a store must receive the value on standard input"
             return self._store(argv, stdin_text) if self.available else None
-        # The standard input is left out of the message: it may hold the value.
         raise AssertionError(f"unexpected keychain command on {self.platform}: {argv}")
 
     def _lookup(self, argv: list[str]) -> subprocess.CompletedProcess[str]:
@@ -104,7 +79,6 @@ class FakeKeychain:
 
 
 def install(monkeypatch: pytest.MonkeyPatch) -> FakeKeychain:
-    """Replace the keychain seam and the platform switch with a new fake, and return it."""
     fake = FakeKeychain()
     monkeypatch.setattr(claude_keychain, "run_keychain_tool", fake.run)
     monkeypatch.setattr(claude_keychain, "current_platform", lambda: fake.platform)

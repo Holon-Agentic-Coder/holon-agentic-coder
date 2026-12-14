@@ -1,5 +1,3 @@
-"""Stage 3 token scope pre-flight: a workflow-touching plan with a token lacking ``workflow`` stops before dispatch."""
-
 from __future__ import annotations
 
 import logging
@@ -118,7 +116,6 @@ def test_an_unverifiable_fine_grained_token_passes_with_a_note(run_stage):
 
 
 def test_the_real_report_over_a_failed_request_leaks_no_token(tmp_path, caplog, monkeypatch):
-    """The default report path with a fetcher that fails: unverifiable, logged without the token."""
     caplog.set_level(logging.DEBUG)
     ctx = stage3_context(tmp_path, intent_data={"slug": "x", "scope": [WORKFLOW]})
 
@@ -176,7 +173,6 @@ def test_declared_paths_tolerates_an_unreadable_touch_set(tmp_path, monkeypatch)
 
 
 def test_a_rejected_push_names_the_recovery_ref_in_the_stage_error(tmp_path, monkeypatch):
-    """Stage level: a refused host push fails with the recovery ref the commits were kept on."""
     kept = RecoveredExecution(EXEC_BRANCH, f"refs/holon/recovery/{EXEC_ID}", "a" * 40, None)
     ctx = stage3_context(tmp_path)
     keep = _CallStub([kept])

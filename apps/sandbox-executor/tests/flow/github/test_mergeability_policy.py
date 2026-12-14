@@ -1,5 +1,3 @@
-"""Literal-only tests for the I/O-free mergeability and merge refusal verdicts in ``mergeability_policy.py``."""
-
 from __future__ import annotations
 
 import subprocess

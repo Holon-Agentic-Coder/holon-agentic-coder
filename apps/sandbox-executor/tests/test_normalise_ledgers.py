@@ -1,5 +1,3 @@
-"""The ledger normaliser sorts by parsed UTC ``created_at``, respells it as ``Z`` and changes nothing else."""
-
 from __future__ import annotations
 
 import json

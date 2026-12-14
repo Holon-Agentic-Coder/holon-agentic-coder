@@ -1,5 +1,3 @@
-"""No append writes a canonical ledger file: every row lands in ``pending/<stem>/<root-intent-id>.jsonl``."""
-
 from __future__ import annotations
 
 import ast
@@ -25,9 +23,6 @@ LEDGER_REL = "holon-knowledge/ledger"
 INTENT = "I-7-guard"
 SRC_ROOT = Path(__file__).resolve().parents[1] / "src" / "sandbox_executor"
 
-# Modules that may name the lock or open a ledger for append outside the ledger package, each with its reason.
-# Empty today: the merge-time canonical repairs (flow/ledger_interleave.py, flow/target_sync_merge.py,
-# flow/review/conflict_merge.py) rewrite canonical files only through ledger/reconcile.py.
 CANONICAL_WRITER_ALLOWLIST: dict[str, str] = {}
 
 SEED_ROWS = {

@@ -1,5 +1,3 @@
-"""Stage 2 after a failed planner: the planner's API error reaches the stage error and no plan file is left behind."""
-
 from __future__ import annotations
 
 from pathlib import Path
@@ -21,8 +19,6 @@ API_ERROR_LINE = (
 
 
 class _ApiErrorPlanner(FakeRoleAgents):
-    """A planner container killed after an API error: its plan file and failure detail stay in the mounted worktree."""
-
     def __init__(self, root: Path, origin: Path, *, writes_detail: bool = True) -> None:
         super().__init__(root, origin)
         self.writes_detail = writes_detail

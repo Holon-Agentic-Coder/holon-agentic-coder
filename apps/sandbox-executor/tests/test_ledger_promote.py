@@ -1,5 +1,3 @@
-"""``ledger.promote``: additions-only, idempotent, threshold-gated promotion of pending fragments into canonical."""
-
 from __future__ import annotations
 
 import json

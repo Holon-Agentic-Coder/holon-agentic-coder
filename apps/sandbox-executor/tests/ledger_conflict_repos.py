@@ -1,8 +1,3 @@
-"""A bare ``origin`` and clone whose target and head branches both appended ledger rows: a ledger-only conflict.
-
-A plain helper module (not a test module), so the conflict-gate tests import it without importing another test module.
-"""
-
 from __future__ import annotations
 
 import json
@@ -30,7 +25,6 @@ def _commit(work: Path, rel: str, text: str, message: str) -> None:
 
 
 def build_conflicting_repos(tmp_path: Path) -> tuple[Path, Path]:
-    """A bare ``origin`` and a clone whose ``main`` and ``BRANCH`` both appended rows after a shared base row."""
     origin, work = tmp_path / "origin.git", tmp_path / "work"
     _git(tmp_path, "init", "-q", "--bare", "-b", "main", str(origin))
     _git(tmp_path, "clone", "-q", str(origin), str(work))
@@ -50,7 +44,6 @@ def build_conflicting_repos(tmp_path: Path) -> tuple[Path, Path]:
 
 
 def refuse_test_runs(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Make the review's local test runner fail the test if it is invoked."""
 
     def refuse(*_args, **_kwargs):
         raise AssertionError("a ledger-only merge must not run the test suite")
@@ -63,7 +56,6 @@ FLOW_BRANCH = "I-1-x/P-2-y/E-3-z/_"
 
 
 def build_flow_repos(tmp_path: Path, base_files: dict[str, str] | None = None) -> tuple[Path, Path]:
-    """A bare ``origin`` with ``main`` and a clone checked out on ``FLOW_BRANCH``, both at one shared base commit."""
     origin, work = tmp_path / "origin.git", tmp_path / "work"
     _git(tmp_path, "init", "-q", "--bare", "-b", "main", str(origin))
     _git(tmp_path, "clone", "-q", str(origin), str(work))
@@ -81,7 +73,6 @@ def build_flow_repos(tmp_path: Path, base_files: dict[str, str] | None = None) -
 
 
 def commit_on(work: Path, branch: str, files: dict[str, str | None], message: str) -> str:
-    """Commit ``files`` (``None`` deletes a path) on ``branch``, push it and return to the checked-out branch."""
     current = _git(work, "rev-parse", "--abbrev-ref", "HEAD")
     if branch != current:
         _git(work, "checkout", "-q", "-B", branch, f"origin/{branch}")

@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import subprocess
 import sys
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -34,6 +35,7 @@ except ImportError:
     )
 
 REPOSITORY_ROOT = Path(__file__).resolve().parent.parent
+WHOLE_TREE_EXCLUDED_PREFIXES = ("docs/", "plans/", "executions/", "holon-knowledge/")
 MISSING_MERGE_BASE_ERROR = (
     "self-explaining check failed: no merge base with origin/main, and none could be fetched from origin; "
     "make sure an origin remote exists, fetch origin main with full history and rerun"
@@ -47,6 +49,11 @@ STEP_SUMMARY_ROWS = (
     ("added_comments", "Added comments (not '# why:')"),
     ("removed_docstrings", "Removed docstrings"),
     ("removed_comments", "Removed comments (not '# why:')"),
+)
+WHOLE_TREE_SUMMARY_ROWS = (
+    ("files_checked", "Tracked files scanned"),
+    ("found_docstrings", "Docstrings found"),
+    ("found_comments", "Comments found"),
 )
 
 
@@ -107,9 +114,8 @@ def count_findings(changed_files: list[ChangedFile], removed: list[RemovedFile])
     )
 
 
-def step_summary_markdown(counts: SelfExplainingCounts, passed: bool) -> str:
-    values = counts.to_dict()
-    rows = [f"| {label} | {values[key]} |" for key, label in STEP_SUMMARY_ROWS]
+def step_summary_markdown(values: dict[str, int], rows_spec: tuple[tuple[str, str], ...], passed: bool) -> str:
+    rows = [f"| {label} | {values[key]} |" for key, label in rows_spec]
     status = "passed" if passed else "failed"
     return "\n".join(
         ["### Self-explaining code", "", f"Status: {status}", "", "| Count | Value |", "| --- | --- |", *rows, ""]
@@ -152,10 +158,61 @@ def parse_arguments(argv: list[str] | None) -> argparse.Namespace:
     parser.add_argument("--root", type=Path, default=REPOSITORY_ROOT, help="Repository root.")
     parser.add_argument("--head", help="Compare the merge base of REF with origin/main against REF, commit to commit.")
     parser.add_argument("--counts-json", action="store_true", help="Print the counts as JSON and exit 0.")
+    parser.add_argument("--all", action="store_true", help="Scan every tracked code file in the tree.")
     arguments = parser.parse_args(argv)
     if arguments.staged and arguments.head:
         parser.error("--staged compares the index with HEAD and cannot be combined with --head")
+    if arguments.all and (arguments.staged or arguments.head or arguments.counts_json):
+        parser.error("--all scans the whole tree and cannot be combined with --staged, --head, or --counts-json")
     return arguments
+
+
+def tracked_plain_files(root: Path) -> list[str]:
+    listing = subprocess.run(["git", "ls-files", "-z"], cwd=root, check=True, capture_output=True)
+    names = listing.stdout.decode("utf-8").split("\0")
+    return [
+        name for name in names if name and not name.startswith(WHOLE_TREE_EXCLUDED_PREFIXES) and (root / name).is_file()
+    ]
+
+
+def whole_tree_findings(root: Path, tracked: list[str]) -> list[tuple[str, Finding]]:
+    findings = []
+    for name in tracked:
+        try:
+            text = (root / name).read_text(encoding="utf-8")
+        except UnicodeDecodeError:
+            continue
+        findings.extend((name, finding) for finding in find_comments_and_docstrings(name, text))
+    return findings
+
+
+def whole_tree_violations(findings: list[tuple[str, Finding]]) -> list[str]:
+    return [f"{name}:{finding.first_line}: {finding.kind} ({VIOLATION_RULE})" for name, finding in findings]
+
+
+def whole_tree_counts(tracked: list[str], findings: list[tuple[str, Finding]]) -> dict[str, int]:
+    docstrings = sum(1 for _, finding in findings if is_docstring(finding))
+    return {
+        "files_checked": len(tracked),
+        "found_docstrings": docstrings,
+        "found_comments": len(findings) - docstrings,
+    }
+
+
+def run_whole_tree_check(root: Path) -> int:
+    tracked = tracked_plain_files(root)
+    findings = whole_tree_findings(root, tracked)
+    violations = whole_tree_violations(findings)
+    append_step_summary(
+        step_summary_markdown(whole_tree_counts(tracked, findings), WHOLE_TREE_SUMMARY_ROWS, passed=not violations)
+    )
+    for violation in violations:
+        print(violation, file=sys.stderr)
+    if violations:
+        print(f"{len(violations)} docstring(s) or comment(s) found.", file=sys.stderr)
+        return 1
+    print(f"Self-explaining whole-tree check passed ({len(tracked)} tracked file(s)).")
+    return 0
 
 
 def files_to_count(arguments: argparse.Namespace) -> tuple[list[ChangedFile], list[RemovedFile]] | None:
@@ -176,6 +233,8 @@ def files_to_count(arguments: argparse.Namespace) -> tuple[list[ChangedFile], li
 
 def main(argv: list[str] | None = None) -> int:
     arguments = parse_arguments(argv)
+    if arguments.all:
+        return run_whole_tree_check(arguments.root)
     files = files_to_count(arguments)
     if files is None:
         print(MISSING_MERGE_BASE_ERROR, file=sys.stderr)
@@ -186,7 +245,7 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(counts.to_dict()))
         return 0
     violations_by_path = violations_by_file(changed_files)
-    append_step_summary(step_summary_markdown(counts, passed=not violations_by_path))
+    append_step_summary(step_summary_markdown(counts.to_dict(), STEP_SUMMARY_ROWS, passed=not violations_by_path))
     if violations_by_path:
         report_violations(violations_by_path)
         return 1

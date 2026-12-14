@@ -1,5 +1,3 @@
-"""Unit and integration tests for Stage 4 reviewer container dispatch and result transport."""
-
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -162,7 +160,6 @@ def test_stage4_host_integrity_dirty_merge_blocks_approval(tmp_path: Path, monke
 
     assert result.status is StageStatus.FAILED
     assert "Pull Request has merge conflicts" in (result.error or "")
-    # A dirty merge halts before the iteration cap: not terminal, so nothing is posted.
     assert "post_review" not in github.methods()
 
 
@@ -174,7 +171,6 @@ def test_stage4_host_integrity_failed_ci_blocks_approval(tmp_path: Path, monkeyp
         result_file = kwargs.get("result_file")
         payload = serialize_review_outcome(_three_approved_reviewers(), ConsensusVerdict.APPROVED)
         if "--resolve" in _args:
-            # A resolver pass that changed nothing still writes a resolver result; one that leaves none halts the loop.
             payload = {"resolver": True, "dispositions": [], "head_sha": "abc1234", "error": None}
         Path(result_file).write_text(json.dumps(payload), encoding="utf-8")
         return 0
@@ -196,7 +192,7 @@ def test_stage4_host_integrity_failed_ci_blocks_approval(tmp_path: Path, monkeyp
     assert "test suite reported failures" not in (result.error or "")
     posts = [args for name, args in github.calls if name == "post_review"]
     assert posts
-    assert posts[-1][1] == "--comment"  # The consensus was not approved: the review comments, never approves.
+    assert posts[-1][1] == "--comment"
 
 
 def test_stage4_canonical_ledger_records_verified_results(tmp_path: Path, monkeypatch) -> None:
@@ -228,11 +224,6 @@ def test_stage4_canonical_ledger_records_verified_results(tmp_path: Path, monkey
     act_post = [r for r in records if str(r.get("action_id", "")).startswith("ACT-POST-")]
     assert len(act_rev) >= 3
     assert len(act_post) == 1
-
-
-# --------------------------------------------------------------------------------------
-# Stage 4 dispatches review the host worktree in place: no volume, no session lifecycle
-# --------------------------------------------------------------------------------------
 
 
 class _AttrPatch:
@@ -276,7 +267,6 @@ def _host_loop_patches():
 
 
 def _objecting_then_approving_dispatcher(calls: list[dict]):
-    """A fake dispatcher: iteration 1 reviewers object, the resolver applies and commits, iteration 2 approves."""
     from sandbox_executor.review_ensemble import ReviewFinding
 
     def fake_dispatcher(role, runner, model, positional_args, **kwargs):
@@ -315,11 +305,6 @@ def _objecting_then_approving_dispatcher(calls: list[dict]):
 
 
 def test_every_stage4_dispatch_reviews_the_flow_worktree_in_place(tmp_path: Path, monkeypatch) -> None:
-    """A 2-iteration convergence cycle dispatches every reviewer and resolver pass on the flow worktree.
-
-    No dispatch carries a workspace volume, and the loop runs no docker command of its own (no volume create, no
-    root chown init container, no volume teardown).
-    """
     from sandbox_executor.flow import ReviewMode, run_review_loop
     from sandbox_executor.flow.target_sync_result import SyncResult
 
@@ -371,10 +356,8 @@ def test_every_stage4_dispatch_reviews_the_flow_worktree_in_place(tmp_path: Path
     assert [c["target_worktree"] for c in calls] == [ctx.target_worktree] * 3
     assert all("review_workspace_volume" not in c for c in calls)
     assert subprocess_calls == []
-    # The host, not the container, pushes the committed head after the resolver pass.
     assert push_calls == [(ctx.target_worktree, "b" * 40, EXEC_TARGET)]
 
-    # Canonical Stage 4 provenance stays host-written: per-iteration ACT-REV rows and one summary row.
     records = read_merged_rows(str(tmp_path / "holon-knowledge" / "ledger" / "executions.jsonl"))
     iteration_rows = [
         r for r in records if str(r.get("action_id", "")).startswith("ACT-REV-") and "review_reviewer_index" not in r
@@ -385,18 +368,12 @@ def test_every_stage4_dispatch_reviews_the_flow_worktree_in_place(tmp_path: Path
 
 
 def test_sandbox_workspace_mount_matches_the_container_workspace_default(monkeypatch) -> None:
-    """The dispatcher's mount path constant equals get_workspace_dir() inside a role container."""
     from sandbox_executor.agent_runner import SANDBOX_WORKSPACE_MOUNT, get_workspace_dir
 
     monkeypatch.delenv("HOLON_TARGET_WORKTREE", raising=False)
     monkeypatch.setenv("HOLON_ROLE", "review-loop")
     monkeypatch.setenv("HOME", "/home/holon")
     assert get_workspace_dir() == SANDBOX_WORKSPACE_MOUNT
-
-
-# --------------------------------------------------------------------------------------
-# host pre-dispatch fetch of the plan, execution and base branches
-# --------------------------------------------------------------------------------------
 
 
 def _fetch_args(target: str):

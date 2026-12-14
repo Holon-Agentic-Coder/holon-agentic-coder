@@ -1,5 +1,3 @@
-"""Flow command module for running the 5-stage Holon Flow lifecycle pipeline."""
-
 from __future__ import annotations
 
 import argparse
@@ -54,7 +52,6 @@ def _pull_request_number(value: str) -> int:
 
 
 def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
-    """Register the flow subcommand parser."""
     parser = subparsers.add_parser(
         "flow",
         help="Run the automated 5-stage Holon Flow lifecycle pipeline.",
@@ -191,7 +188,6 @@ def _validate_flow_args(args: argparse.Namespace) -> bool:
 
 
 def run(args: argparse.Namespace) -> int | None:
-    """Execute the flow command."""
     try:
         if not _validate_flow_args(args):
             return None

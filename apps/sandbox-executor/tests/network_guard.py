@@ -1,14 +1,3 @@
-"""Suite-wide guard that blocks git network commands against real remotes and inet socket connections.
-
-A test that runs ``git fetch``, ``pull``, ``push`` or ``ls-remote`` against a real remote passes on a host with
-network access and fails in the review-loop container, which has no ssh binary and an ssh-URL origin. The guard makes
-the same test fail on the host. A remote that is a filesystem path or a ``file://`` URL (a local bare remote built in
-``tmp_path``) stays allowed, as do ``AF_UNIX`` sockets and loopback connections.
-
-Like ``tests/gh_write_guard.py`` it wraps ``subprocess.Popen``, so a test that patches ``subprocess.run`` or a helper
-replaces the guarded call with its own mock and never reaches the guard.
-"""
-
 import ipaddress
 import os
 import re
@@ -20,22 +9,19 @@ from typing import Any
 from urllib.parse import urlsplit
 
 NETWORK_SUBCOMMANDS = frozenset({"fetch", "pull", "push", "ls-remote"})
-# Global git options that take a separate value, so the value is not mistaken for the subcommand.
 _GLOBAL_VALUE_OPTIONS = frozenset({"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path"})
-# Subcommand options that take a separate value, so the value is not mistaken for the remote.
 _SUBCOMMAND_VALUE_OPTIONS = frozenset(
     {"--receive-pack", "--exec", "--upload-pack", "-o", "--push-option", "--depth", "--deepen", "--shallow-since"}
     | {"--shallow-exclude", "--refmap", "-j", "--jobs", "--server-option", "--negotiation-tip"}
     | {"-s", "--strategy", "-X", "--strategy-option"}
 )
 _SCP_LIKE = re.compile(r"^(?:[\w.+-]+@)?[\w.-]+:(?!//)")
-# The unpatched ``Popen``, for the guard's own ``git ls-remote --get-url`` probe (no network, no recursion).
 _REAL_POPEN = subprocess.Popen
 _LOOPBACK_NAMES = frozenset({"localhost", "localhost.localdomain", "ip6-localhost"})
 
 
 class NetworkBlockedError(RuntimeError):
-    """Raised instead of running a git network command against a real remote or opening an inet connection."""
+    pass
 
 
 def _argv(args: Any, shell: bool) -> list[str]:
@@ -46,7 +32,6 @@ def _argv(args: Any, shell: bool) -> list[str]:
 
 
 def split_git_argv(argv: Sequence[str]) -> tuple[str | None, list[str], str | None]:
-    """Return ``(subcommand, arguments after it, -C directory)`` for a ``git`` argv, skipping global options."""
     directory: str | None = None
     i = 1
     while i < len(argv):
@@ -62,7 +47,6 @@ def split_git_argv(argv: Sequence[str]) -> tuple[str | None, list[str], str | No
 
 
 def remote_argument(subcommand: str, rest: Sequence[str]) -> str:
-    """The remote a network subcommand targets: its first positional argument, otherwise ``origin``."""
     skip = False
     for tok in rest:
         if skip:
@@ -77,7 +61,6 @@ def remote_argument(subcommand: str, rest: Sequence[str]) -> str:
 
 
 def is_local_url(url: str) -> bool:
-    """True for a filesystem path, a ``file://`` URL or a URL to a loopback host; anything else is not."""
     if url.startswith("file://"):
         return True
     if "://" in url:
@@ -86,7 +69,6 @@ def is_local_url(url: str) -> bool:
 
 
 def _resolved_url(remote: str, directory: str | None, env: Any) -> str:
-    """Resolve a remote name (``insteadOf`` applied) to its URL; a literal URL or path is returned as is."""
     if "/" in remote or ":" in remote or os.path.isdir(remote):
         return remote
     probe = _REAL_POPEN(
@@ -102,7 +84,6 @@ def _resolved_url(remote: str, directory: str | None, env: Any) -> str:
 
 
 def git_network_violation(args: Any, shell: bool = False, cwd: Any = None, env: Any = None) -> str | None:
-    """Return a description of ``args`` when it is a git network command against a non-local remote, else None."""
     try:
         argv = _argv(args, shell)
     except (TypeError, ValueError):
@@ -120,7 +101,6 @@ def git_network_violation(args: Any, shell: bool = False, cwd: Any = None, env: 
 
 
 def is_loopback_host(host: Any) -> bool:
-    """True for the loopback and unspecified addresses and names, and for an empty or absent host."""
     if host in (None, "", b""):
         return True
     text = os.fsdecode(host).strip("[]").lower()
@@ -134,7 +114,6 @@ def is_loopback_host(host: Any) -> bool:
 
 
 def guarded_popen(blocked: list[str]) -> type[subprocess.Popen]:  # type: ignore[type-arg]
-    """Return a ``Popen`` subclass of the current ``Popen`` that records and refuses git network commands."""
     base = subprocess.Popen
 
     class _NetworkGuardedPopen(base):  # type: ignore[valid-type, misc]
@@ -150,7 +129,6 @@ def guarded_popen(blocked: list[str]) -> type[subprocess.Popen]:  # type: ignore
 
 
 def guarded_socket_calls(blocked: list[str]) -> dict[str, Any]:
-    """Return replacements for the ``socket`` functions that reach a non-loopback inet host, keyed by attribute."""
     real_connect, real_connect_ex = socket.socket.connect, socket.socket.connect_ex
     real_getaddrinfo = socket.getaddrinfo
 

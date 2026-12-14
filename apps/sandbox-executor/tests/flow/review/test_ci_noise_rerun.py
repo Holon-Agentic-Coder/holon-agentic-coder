@@ -1,5 +1,3 @@
-"""Stage 4 reruns a noise failure once inside the iteration that saw it; a defect or an objection never reruns."""
-
 from __future__ import annotations
 
 from pathlib import Path
@@ -48,8 +46,6 @@ GREEN = {
 
 
 class _TestGate:
-    """A Stage 3 evidence fake whose tests passed or failed."""
-
     def __init__(self, tests_failed: bool = False) -> None:
         self.tests_failed = tests_failed
 
@@ -62,8 +58,6 @@ class _TestGate:
 
 
 class _Ci:
-    """A pipeline that reports ``before`` until a rerun is dispatched, then ``after``."""
-
     def __init__(self, after: dict[str, Any], ok: bool = True) -> None:
         self.after, self.ok, self.reruns = after, ok, []
 
@@ -81,8 +75,6 @@ def _detail(steps: list[str]) -> Any:
 
 
 class _Clock:
-    """A fake clock that moves only when the code under test sleeps."""
-
     def __init__(self) -> None:
         self.now = 0.0
 
@@ -197,7 +189,7 @@ def test_a_partial_dispatch_failure_records_no_inspected_rerun(tmp_path: Path) -
 def test_the_rerun_start_wait_is_credited_to_the_iteration_timer(tmp_path: Path) -> None:
     credited: list[float] = []
     ctx, ci, timer = _ctx(tmp_path), _Ci(GREEN), SimpleNamespace(credit=credited.append)
-    probes = iter([RED, RED])  # Two polls still red: two 5 s sleeps before the rerun starts.
+    probes = iter([RED, RED])
     inputs = _inputs(ci, iteration_timer=timer)
     first = inspect_ci(inputs, ctx)
     late = _inputs(ci, probe_ci=lambda: dict(next(probes, GREEN)), iteration_timer=timer, rerun_failed=ci.rerun)

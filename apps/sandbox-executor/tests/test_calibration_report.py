@@ -1,9 +1,3 @@
-"""Report rendering, report model, evaluated-SHA staleness and public surface of ``sandbox_executor.calibration``.
-
-The rendering golden (``fixtures/calibration_report_golden.txt``) was produced by the single-module ``calibration.py``
-before it became a package: every later change to the report renderer must keep the output byte-identical.
-"""
-
 from __future__ import annotations
 
 import subprocess
@@ -27,7 +21,6 @@ from sandbox_executor.calibration import (
 
 GOLDEN = Path(__file__).parent / "fixtures" / "calibration_report_golden.txt"
 
-# Every public name importable from sandbox_executor.calibration before the split, re-exports included.
 PUBLIC_NAMES = (
     "ActualMetrics",
     "CalibrationCommitError",
@@ -63,7 +56,6 @@ PUBLIC_NAMES = (
 
 
 def _golden_report_dict() -> dict[str, Any]:
-    """A fixed report input: evaluated SHA, merge base with merged commits, bug drag, touch set and review churn."""
     pred = PredictedMetrics(p_success=0.85, entropy=2.4, impact=40.0, cost=6.0, learning_value=2.0, ev=29.28)
     act = ActualMetrics(
         p_success=1.0,
@@ -138,7 +130,6 @@ def test_every_pre_split_public_name_is_still_importable() -> None:
     assert missing == []
 
 
-# CalibrationReport.to_dict() key order before the split: the --json output and the ACT-CAL row depend on it.
 REPORT_DICT_KEYS = (
     "plan_id",
     "execution_id",

@@ -1,5 +1,3 @@
-"""Pin the promotion ladder rule tables against the original ``if/elif`` chains, kept here as the specification."""
-
 from __future__ import annotations
 
 import itertools
@@ -20,7 +18,6 @@ WILSON_LOWER_GRID = (0.0, 0.69, 0.70, 0.84, 0.85, 1.0)
 
 
 def expected_failure_ladder(successes: int, failures: int) -> str:
-    """The failure ladder exactly as ``evaluate_action_promotion`` wrote it before the rule table."""
     if failures == 0:
         return "none"
     elif failures == 1 and successes == 0:
@@ -34,7 +31,6 @@ def expected_failure_ladder(successes: int, failures: int) -> str:
 
 
 def expected_success_ladder(successes: int, wilson_lower: float) -> str:
-    """The success ladder exactly as ``evaluate_action_promotion`` wrote it before the rule table."""
     if successes == 0:
         return "none"
     elif successes == 1:

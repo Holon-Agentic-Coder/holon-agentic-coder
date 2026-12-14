@@ -1,5 +1,3 @@
-"""The one-time import of the plaintext claude token file into the OS secret store, and the pre-flight wording."""
-
 import os
 import stat
 
@@ -40,7 +38,6 @@ def _state(path):
 
 @pytest.fixture
 def nothing_shows(fake_keychain, capsys, caplog):
-    """A check that no stream, log record, message or argument list holds the value; it returns standard error."""
 
     def check(sample: str, outcome: MigrationOutcome) -> str:
         captured = capsys.readouterr()
@@ -193,7 +190,6 @@ def test_a_different_stored_entry_is_never_overwritten(home, fake_keychain, noth
     err = nothing_shows(sample, outcome)
     assert_no_leak(stored, err, outcome.message)
     assert "already holds a different claude credential" in err and "left untouched" in err
-    # Storing again is not the remedy here: the line names the action that stops it repeating on every pre-flight.
     assert err.endswith(DELETE_BY_HAND + "\n") and claude_keychain.store_command() in err
     assert f"if {claude_keychain.store_name()} does not hold it" in err
 
@@ -224,7 +220,6 @@ def test_a_token_outside_the_allow_list_is_kept_and_no_tool_is_started(home, fak
     assert _state(path) == before
     assert fake_keychain.calls == [] and fake_keychain.entry is None
     err = nothing_shows(sample, outcome)
-    # No write was attempted, so the line reports the file's content, not a write that could not be verified.
     assert "holds a character that cannot be imported" in err and "could not be verified" not in err
     assert err.endswith(DELETE_BY_HAND + "\n")
 
@@ -306,7 +301,7 @@ def test_the_missing_credential_message_tells_no_entry_from_no_store(home, fake_
         assert "claude setup-token" in message
         assert message.endswith(claude_keychain.store_command())
         assert ".holon/secrets" not in message and "HOLON_AGENT_KEY" not in message
-        assert len(message) < 700  # pre-flight keeps the last 800 characters of its output
+        assert len(message) < 700
 
 
 @pytest.mark.parametrize(
@@ -317,7 +312,6 @@ def test_the_missing_credential_message_tells_no_entry_from_no_store(home, fake_
     ],
 )
 def test_the_missing_credential_message_reuses_a_lookup_the_caller_already_made(home, fake_keychain, status, cause):
-    # The store would answer the opposite, so the wording can only come from the lookup that was handed in.
     fake_keychain.available = status is claude_keychain.LookupStatus.UNAVAILABLE
 
     message = claude_token_migration.claude_missing_credential_message(claude_keychain.KeychainLookup(status))

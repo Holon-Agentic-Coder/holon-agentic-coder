@@ -1,9 +1,3 @@
-"""Tests for the platform-sensitivity rules of the macOS relevance gate: every path rule and every content pattern.
-
-Each rule has a case that fires and a neutral neighbour that must not; a false "sensitive" is tolerated by design, a
-false "neutral" is not. Git is not involved: ``judge_change`` reads contents through a dictionary.
-"""
-
 from __future__ import annotations
 
 import ast
@@ -273,8 +267,6 @@ def test_a_shebang_counts_for_a_file_without_extension_but_patterns_only_for_pyt
 
 
 class Reader:
-    """A ``read_blob`` that serves texts from a dictionary and records every read."""
-
     def __init__(self, blobs: dict[tuple[str, str], str | None]) -> None:
         self.blobs = blobs
         self.calls: list[tuple[str, str]] = []

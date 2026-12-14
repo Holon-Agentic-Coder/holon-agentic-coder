@@ -1,5 +1,3 @@
-"""Tests for the bounded wait for CI checks to register when Stage 3 measured no tests."""
-
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -29,8 +27,6 @@ from tests.flow.sleep_patch import scoped_sleep_patch
 
 
 class TestUnmeasuredTestsStopEarly:
-    """Unmeasured tests wait boundedly for CI to register, then stop once with NOT_MEASURED."""
-
     LOCAL: ClassVar[dict[str, Any]] = {
         "source": "local_tests",
         "total": 1,
@@ -78,12 +74,6 @@ class TestUnmeasuredTestsStopEarly:
         gh: str | None = "/usr/bin/gh",
         **kwargs: Any,
     ) -> tuple[dict[str, Any], FakeGitHub, list[float]]:
-        """Run the loop over a ``FakeGitHub`` answering each CI probe with the next of ``statuses``.
-
-        ``statuses`` is a list of CI status dicts (the last one repeating) or one dict for every probe; ``gh=None`` is
-        a fake without ``gh`` or PR head (``gh_available=True`` keeps the fake's ``gh``). ``shutil.which`` keeps
-        fencing the ``gh`` callers outside the adapter.
-        """
         sequence = statuses if isinstance(statuses, list) else [statuses]
         github = FakeGitHub(
             available=kwargs.pop("gh_available", gh is not None),
@@ -118,7 +108,6 @@ class TestUnmeasuredTestsStopEarly:
         rows = self._ledger_rows(tmp_path)
         assert not [r for r in rows if str(r.get("action_id", "")).startswith("ACT-RES")]
         rev_rows = [r for r in rows if str(r.get("action_id", "")).startswith("ACT-REV")]
-        # One evaluation row for the iteration plus one row per (fake) reviewer.
         assert len([r for r in rev_rows if "evaluation for" in r["action"]]) == 1
         assert len([r for r in rev_rows if "review_reviewer_index" in r]) == 3
 
@@ -141,7 +130,6 @@ class TestUnmeasuredTestsStopEarly:
         assert len([r for r in rev_rows if "evaluation for" in r["action"]]) == 1
         assert len([r for r in rev_rows if "review_reviewer_index" in r]) == 3
         assert len([r for r in rows if r.get("entry_type") == "summary"]) == 1
-        # Evaluation, three reviewer rows, FIND-CI, ACT-POST, summary and the action event.
         assert len(rows) <= 8
 
     def test_recorded_result_skips_the_registration_wait(self, tmp_path):
@@ -167,7 +155,6 @@ class TestUnmeasuredTestsStopEarly:
 
         res, _github, sleeps = self._loop(ctx, dict(self.LOCAL), ci_registration_timeout=600.0)
 
-        # A simulated approval is never an approval: the dry run reports not_measured.
         assert res["consensus"]["approved"] is False
         assert res["consensus"]["status"] == "not_measured"
         assert res["ci_checks"]["measured"] is False
@@ -252,7 +239,6 @@ class TestUnmeasuredTestsStopEarly:
     def test_guard_refusal_is_reported_as_its_own_reason_without_a_ci_wait(
         self, tmp_path, has_diff, detail, reason, expected
     ):
-        """A refused PR runs no tests and triggers no CI, so Stage 4 neither waits nor blames the tests."""
         from sandbox_executor import flow as flow_module
 
         ctx = self._ctx(tmp_path, {"exit_code": 0, "test_pass_rate": None})
@@ -295,11 +281,9 @@ class TestUnmeasuredTestsStopEarly:
         assert res.payload["pr"]["reason"] == reason
         summaries = [r for r in self._ledger_rows(tmp_path) if r.get("entry_type") == "summary"]
         if reason == "empty_diff":
-            # The guard returns before any review iteration, so it writes no review rows.
             assert "ci_checks" not in github.methods()
             assert summaries == []
         else:
-            # Fail closed, the refused PR is never reviewed, so only the halted summary row is written.
             assert "ci_checks" not in github.methods()
             assert len(summaries) == 1
             assert summaries[0]["status"] == "failed"
@@ -350,7 +334,6 @@ class TestUnmeasuredTestsStopEarly:
 
     @pytest.mark.parametrize(("payload", "ci"), GREEN_EVIDENCE)
     def test_unverified_diff_never_approves_despite_green_evidence(self, tmp_path, payload, ci):
-        """The loop fails closed on diff_unverified instead of returning approved plus the refusal."""
         res = self._refused_with_green_evidence(
             tmp_path, payload, ci, lambda ctx: run_review_loop(ctx, max_iterations=2, dry_run=False)
         )
@@ -362,7 +345,6 @@ class TestUnmeasuredTestsStopEarly:
 
     @pytest.mark.parametrize(("payload", "ci"), GREEN_EVIDENCE)
     def test_stage4_fails_on_unverified_diff_despite_green_evidence(self, tmp_path, payload, ci):
-        """Stage 4 fails with the refusal's reason, so Stage 5 never calibrates a refused PR."""
         res = self._refused_with_green_evidence(tmp_path, payload, ci, run_review_stage)
         assert res.status == StageStatus.FAILED
         assert res.payload["halted_for_human"] is False
@@ -371,8 +353,6 @@ class TestUnmeasuredTestsStopEarly:
 
 
 class TestProbeCiChecks:
-    """``probe_ci_checks`` reads ``gh pr checks`` through the injected adapter and falls back to local tests."""
-
     def test_checks_are_summarised_from_github(self):
         checks = [
             {"name": "unit", "bucket": "pass", "state": "SUCCESS"},

@@ -1,5 +1,3 @@
-"""Adopting a target merge a flow left in progress: finish it, abort and redo it, or leave a foreign merge alone."""
-
 from __future__ import annotations
 
 import json
@@ -50,7 +48,6 @@ CODE_CONFLICT = (
 
 @pytest.fixture
 def repos_with(tmp_path_factory: pytest.TempPathFactory, tmp_path: Path) -> Callable[..., FlowRepos]:
-    """Makes the flow clone with its own ledger row and then ``commits`` pushed: a copy of a template built once."""
 
     def make(*commits: FlowCommit) -> FlowRepos:
         flow_row = FlowCommit(FLOW_BRANCH, {LEDGER: BASE_ROW + _row("E-flow", 3)}, "flow row")
@@ -142,7 +139,7 @@ def test_markers_staged_before_the_interruption_block_the_resumed_merge(repos_wi
     work = repos_with(*CODE_CONFLICT).work
     head = _git(work, "rev-parse", "HEAD")
     _interrupted_merge(work, "origin/main")
-    _git(work, "add", "src/app.py")  # a code resolver staged the file, markers and all, then the flow was interrupted
+    _git(work, "add", "src/app.py")
 
     adoption = adopt_merge_in_progress(_request(work))
 

@@ -1,10 +1,3 @@
-"""Stage 5 never writes a fallback calibration report: a failed ``run_calibrate`` fails the stage closed.
-
-Transient failures (timeouts, provider API errors) are retried a bounded number of times and a named near-term usage
-reset is waited out once; anything else, or an exhausted retry budget, returns FAILED with nothing committed or pushed,
-an empty /calibrated branch discarded, the checkpoint at CALIBRATE and one appended failure ``ACT-CAL`` row.
-"""
-
 import dataclasses
 import json
 import subprocess
@@ -304,7 +297,6 @@ def test_no_retry_when_state_is_not_clean(repo, sleep):
     assert res.status == StageStatus.FAILED
     assert sleep == []
     assert any("not safe to retry" in line for line in ctx.logs)
-    # The partial file is left for the operator; nothing deletes or commits it.
     assert (repo / REPORT_REL).read_text(encoding="utf-8") == "# partial\n"
     assert REPORT_REL in _git(repo, "status", "--porcelain", "--untracked-files=all")
 

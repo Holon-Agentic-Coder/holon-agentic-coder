@@ -1,12 +1,3 @@
-"""Hermetic tests for the merge-push route of the bookkeeping gate: the evidence, its rules, the scan and fail-open.
-
-Every API answer is served by ``tests.ci_bookkeeping_fakes.FakeGitHub``; nothing here reaches the network. The usual
-scene is run 50 of ``test-unit.yml`` for the push of ``NEW_HEAD_SHA``, which merges the main commit ``BASE_HEAD_SHA``
-into the previous head ``PREVIOUS_HEAD_SHA``. The job really succeeded on the previous head (run 49) and on the main
-commit (push run 70). Every test runs in an empty working directory, so the local checkout holds no file unless the
-test writes one.
-"""
-
 from __future__ import annotations
 
 import ast
@@ -103,7 +94,6 @@ def _empty_checkout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def apply(files: Mapping[str, str], changes: Mapping[str, str | None]) -> dict[str, str]:
-    """Return ``files`` with ``changes`` applied; a ``None`` content deletes the path."""
     result = dict(files)
     for path, text in changes.items():
         if text is None:
@@ -119,7 +109,6 @@ def scene(
     merged: Mapping[str, str | None] | None = None,
     too_large: bool = False,
 ) -> FakeGitHub:
-    """Return the merge scene; ``merged`` edits the clean merge result, ``too_large`` caps the push's compare."""
     pr_changes = PR_CHANGES if pr is None else pr
     base_changes = BASE_CHANGES if base is None else base
     clean = apply(apply(BASE_FILES, base_changes), pr_changes)
@@ -164,9 +153,6 @@ def skip_detail(count: int = 4) -> str:
     )
 
 
-# --- the skip ---------------------------------------------------------------------------------------------------------
-
-
 @pytest.mark.parametrize("too_large", [False, True], ids=["non-bookkeeping-change", "diff-too-large"])
 def test_clean_two_parent_main_merge_with_real_successes_skips(too_large: bool) -> None:
     fake = scene(too_large=too_large)
@@ -193,9 +179,6 @@ def test_older_real_success_over_bookkeeping_pushes_skips() -> None:
     assert gate(fake).rule == "merge-push-clean-main-merge"
 
 
-# --- (a) conflict-resolution edits ----------------------------------------------------------------------------------
-
-
 @pytest.mark.parametrize(
     "merged",
     [
@@ -215,9 +198,6 @@ def test_path_changed_differently_on_both_sides_runs_even_when_the_head_takes_on
     fake = scene(pr={**PR_CHANGES, "docs/a.md": "pr\n"})
 
     assert gate(fake) == Decision(False, "merge-push-conflict-resolution", "docs/a.md")
-
-
-# --- (b) overlapping changes ----------------------------------------------------------------------------------------
 
 
 def test_same_code_path_changed_identically_on_both_sides_runs() -> None:
@@ -260,9 +240,6 @@ def test_configuration_change_on_one_side_with_any_change_on_the_other_runs(
     assert gate(fake) == Decision(False, "merge-push-config-change", detail)
 
 
-# --- (c) no real success on the previous head -----------------------------------------------------------------------
-
-
 @pytest.mark.parametrize(
     ("previous_job", "rule"),
     [
@@ -293,9 +270,6 @@ def test_older_real_success_with_a_code_change_since_runs() -> None:
     fake.compares[(OLDER_SHA, PREVIOUS_HEAD_SHA)] = comparison("plans/x.md", CODE_FILE)
 
     assert gate(fake) == Decision(False, "non-bookkeeping-change", CODE_FILE)
-
-
-# --- (d) no real success on the merged-in main commit ---------------------------------------------------------------
 
 
 @pytest.mark.parametrize(
@@ -332,9 +306,6 @@ def test_push_run_of_another_branch_does_not_count() -> None:
     assert gate(fake).rule == "merge-push-base-run-missing"
 
 
-# --- (e) to (g) the shape of the new head ---------------------------------------------------------------------------
-
-
 def test_non_merge_push_keeps_the_original_decision() -> None:
     fake = scene()
     fake.commits[NEW_HEAD_SHA] = (TREE_IDS["merged"], [PREVIOUS_HEAD_SHA])
@@ -360,9 +331,6 @@ def test_first_parent_that_is_not_the_previous_head_runs() -> None:
 
 def test_event_without_a_base_branch_runs() -> None:
     assert gate(scene(), context(base_ref="")).rule == "merge-push-incomplete-event"
-
-
-# --- (h) API errors and truncation ----------------------------------------------------------------------------------
 
 
 def test_http_error_on_a_tree_is_an_api_error_with_the_status_only() -> None:
@@ -412,9 +380,6 @@ def test_answer_of_an_unexpected_shape_is_an_api_error(part: str, body: dict, de
     fake.bodies[part] = json.dumps(body).encode()
 
     assert gate(fake) == Decision(False, "merge-push-api-error", detail)
-
-
-# --- (i) to (k) the relation scan -----------------------------------------------------------------------------------
 
 
 @pytest.mark.parametrize(
@@ -499,9 +464,6 @@ def test_local_file_with_the_same_blob_id_is_read_without_a_blob_request(tmp_pat
     assert fake.calls("git/blobs/") == [f"https://api.github.com/repos/{REPO}/git/blobs/{engine_blob}"]
 
 
-# --- hygiene --------------------------------------------------------------------------------------------------------
-
-
 @pytest.mark.parametrize(
     "overrides", [{"job_name": "hygiene"}, {"workflow_file": "test-hygiene.yml"}], ids=["job", "workflow"]
 )
@@ -514,9 +476,6 @@ def test_hygiene_is_never_skipped_and_asks_for_no_git_object(overrides: dict[str
 
     assert (decision.skip, decision.rule) == (False, "merge-push-hygiene-never-skipped")
     assert fake.calls("git/") == []
-
-
-# --- the rule sets --------------------------------------------------------------------------------------------------
 
 
 def test_one_skip_rule_and_names_disjoint_from_the_other_routes() -> None:
@@ -541,9 +500,6 @@ def test_sweep_of_scenes_skips_only_under_the_skip_rule() -> None:
     assert all(decision.rule in known for decision in decisions)
     assert all(decision.skip == (decision.rule in MERGE_PUSH_SKIP_RULES + SKIP_RULES) for decision in decisions)
     assert [decision.skip for decision in decisions] == [True, False, False, False, False]
-
-
-# --- the command ----------------------------------------------------------------------------------------------------
 
 
 def test_main_prints_one_line_writes_skip_true_and_keeps_the_token_out_of_urls(
@@ -580,9 +536,6 @@ def test_main_prints_one_line_writes_skip_true_and_keeps_the_token_out_of_urls(
     assert all(TOKEN not in url for url in fake.urls)
 
 
-# --- Python 3.9 and the standard library ----------------------------------------------------------------------------
-
-
 @pytest.mark.parametrize(
     "module",
     [
@@ -608,9 +561,6 @@ def test_gate_module_is_python_3_9_syntax_and_standard_library_only(module: str)
                 sub for sub in ast.walk(node.value) if isinstance(sub, ast.BinOp) and isinstance(sub.op, ast.BitOr)
             ]
             assert not bitor, f"{module}.py evaluates PEP 604 union at module level"
-
-
-# --- pure helpers ---------------------------------------------------------------------------------------------------
 
 
 @pytest.mark.parametrize(

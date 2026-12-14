@@ -1,5 +1,3 @@
-"""Withdrawing a consensus after CI failed on the merged head: append-only ledger row, one comment per head, reset."""
-
 from __future__ import annotations
 
 import json
@@ -43,7 +41,6 @@ def _ledger(tmp_path: Path) -> Path:
 
 
 def _unscoped_fragment(tmp_path: Path) -> Path:
-    """Where the branchless review rows land: ``tmp_path`` is not a git checkout, so no intent root is derived."""
     return tmp_path / "holon-knowledge" / "ledger" / "pending" / "executions" / "_unscoped.jsonl"
 
 

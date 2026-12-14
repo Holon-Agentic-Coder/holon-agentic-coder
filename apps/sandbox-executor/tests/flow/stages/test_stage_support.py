@@ -1,5 +1,3 @@
-"""The steps Stage 1 and Stage 2 share: knowledge consult, success result and the intent payload file."""
-
 from __future__ import annotations
 
 import json

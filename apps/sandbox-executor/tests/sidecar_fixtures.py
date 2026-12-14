@@ -1,5 +1,3 @@
-"""Shared fakes, fixtures and proxy-URL tables for the launcher's sidecar, coherence and proxy-env tests."""
-
 import os
 import secrets
 from collections.abc import Iterator
@@ -19,8 +17,6 @@ def _completed(returncode: int = 0, stdout: str = "", stderr: str = "") -> Simpl
 
 
 class FakeDocker:
-    """Records docker invocations and replays canned results for the token-reduction flow."""
-
     def __init__(self, spawn=None, port_stdout="127.0.0.1:32768\n", network_stderr=""):
         self.calls: list[list[str]] = []
         self.envs: list[dict[str, str] | None] = []
@@ -47,7 +43,6 @@ class FakeDocker:
 
 
 def clean_sidecar_state() -> Iterator[None]:
-    """Clear the module-level sidecar state before and after a test (drive it from a local autouse fixture)."""
     cli._sidecar_state.container_name = None
     cli._sidecar_state.network_name = None
     cli._sidecar_state.network_created = False
@@ -58,12 +53,9 @@ def clean_sidecar_state() -> Iterator[None]:
 
 
 def isolate_host_paths(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    """Keep every host-side write (CA dir, proxy cache, wire logs, cache) inside tmp_path and hand out a real CA."""
     monkeypatch.setattr(os.path, "expanduser", lambda path: str(tmp_path / "home" / path.lstrip("~/")))
-    # The default wire-log and cache directories sit under the per-user state directory (~/.holon/).
     monkeypatch.setattr(proxy_paths, "_find_git_root", lambda *a, **k: str(tmp_path / "repo"))
     ca_dir = tmp_path / "certs"
-    # No local holon-coherence image: the sidecar resolves to the GHCR image and never runs `docker image inspect`.
     monkeypatch.setattr(proxy_image, "local_coherence_image", lambda: None)
     monkeypatch.setattr(root_ca, "generate_root_ca", lambda *a, **k: generate_root_ca(cert_dir=str(ca_dir)))
     return tmp_path
@@ -77,7 +69,6 @@ _RAW_DELIMITER_PROXY_FORMS = [
 
 
 def _digit_head(digits: int) -> str:
-    """A runtime all-digit password head above 65535, so `alice:<head>` reads as a bad `host:port`."""
     return str(secrets.randbelow(9 * 10 ** (digits - 1)) + 10 ** (digits - 1))
 
 

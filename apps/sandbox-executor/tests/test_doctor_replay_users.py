@@ -1,15 +1,3 @@
-"""Proof for ``replayed_direct_report`` of ``tests/doctor_replay.py`` and its one user, the URL matrix's ``_doctor``.
-
-Each block of a ``_doctor`` case calls the environment report (``cli_doctor.report_budgets_and_envelope``) directly on
-stdout once, and the text and the ``--json`` doctor run call it again on a stream of their own. The direct call is
-answered by the block's one report: ``replayed_direct_report`` hands it a buffer and copies the buffer to stdout, and
-``replayed_environment_report`` answers that buffer from the block's store.
-
-The identity test below runs 50 seeded matrix cases, every block of each, and compares the real direct call (stdout
-text and exit code) with the replayed one and with the text the report writes on a stream. If production makes the
-report write differently on stdout than on a stream, or return another code, it fails, and the replay must go.
-"""
-
 import io
 import itertools
 import os
@@ -35,7 +23,6 @@ def _refuse(*_args, **_kwargs):
 
 @pytest.fixture
 def empty_environment(monkeypatch):
-    """The process state the redaction matrix runs its cases in: no tools, no sockets, an empty environment."""
     monkeypatch.setattr(shutil, "which", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(socket, "create_connection", _refuse)
     for name in list(os.environ):
@@ -43,14 +30,12 @@ def empty_environment(monkeypatch):
 
 
 def _sampled_values() -> list[tuple[str, str]]:
-    """``(case_id, value)`` of every ``n``-th matrix case, ``n`` chosen so that 50 cases span the whole matrix."""
     step = redaction_matrix.MATRIX_SIZE // SAMPLED_CASES
     cases = redaction_matrix.matrix(seeded_secrets.generator("doctor-replay-users:direct"))
     return [(case_id, value) for case_id, value, _credential in itertools.islice(cases, 0, None, step)][:SAMPLED_CASES]
 
 
 def _direct_call(fetch, *, replayed: bool) -> tuple[int, str]:
-    """One direct report call on stdout, as `_doctor` makes it; its exit code and what it wrote on stdout."""
     stdout = io.StringIO()
     with redirect_stdout(stdout):
         if replayed:
@@ -62,7 +47,6 @@ def _direct_call(fetch, *, replayed: bool) -> tuple[int, str]:
 
 
 def _block_observations(value: str) -> list[tuple[str, tuple]]:
-    """For every block of one `_doctor` case: the real direct call, the replayed one and the report on a stream."""
     env = {"HOLON_LOCAL_LLM": "1", "HOLON_LOCAL_BASE_URL": value, "HOLON_LOCAL_MODELS": "m1"}
     observed = []
     with redaction_matrix._captured(env):
@@ -106,7 +90,6 @@ def test_direct_report_is_identical_replayed_real_and_on_a_stream(empty_environm
 
 @pytest.fixture
 def counted_report(monkeypatch):
-    """Stand in for the real environment report with one that counts its runs and writes and returns the count."""
     runs: list[bool] = []
 
     def report(fetch=None, out=None):

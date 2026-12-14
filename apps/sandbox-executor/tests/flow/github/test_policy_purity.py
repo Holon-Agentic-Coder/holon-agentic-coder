@@ -1,5 +1,3 @@
-"""The four GitHub policy modules stay I/O-free leaves with no complexity suppressions."""
-
 from __future__ import annotations
 
 import ast

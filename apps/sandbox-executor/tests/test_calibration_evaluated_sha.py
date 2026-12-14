@@ -1,5 +1,3 @@
-"""The Evaluated Commit SHA skips Stage 5's own calibration commits and keeps every other commit (throwaway repos)."""
-
 from __future__ import annotations
 
 import subprocess
@@ -65,7 +63,6 @@ def calibrated_repo(evaluated_sha_calibrated_template: SimpleNamespace, tmp_path
 
 
 def calibrate(repo: Path) -> None:
-    """The three commits a Stage 5 run adds: report and ACT-CAL row, reconciliation rows, promoted knowledge."""
     commit(repo, "chore(calibration): add calibration report for P-2-x", REPORT, LEDGER)
     commit(repo, "chore(calibration): record stage 5 reconciliation", LEDGER)
     commit(repo, "chore(calibration): record stage 5 promoted knowledge and wisdom", "holon-knowledge/kb/k.json")
@@ -83,7 +80,6 @@ def test_a_full_stage5_run_on_top_is_skipped(calibrated_repo: tuple[Path, str]) 
 
 
 def test_review_ledger_rows_after_the_code_are_the_approved_head(repo: Path) -> None:
-    """The conflict gate's ``chore(review)`` ledger commit before Stage 5 is part of the approved head (PR #249)."""
     commit(repo, "feat: code", "src/a.py")
     review_rows = commit(repo, "chore(review): record review ledger rows (before Stage 5)", LEDGER)
     calibrate(repo)
@@ -134,7 +130,7 @@ def test_a_report_is_fresh_on_its_own_calibration_commits(calibrated_repo: tuple
 def test_a_commit_that_only_appends_to_a_ledger_is_ledger_only(repo: Path) -> None:
     review_rows = commit(repo, "chore(review): record review rows", LEDGER, "holon-knowledge/ledger/reviews.jsonl")
     assert is_ledger_only_commit(str(repo), review_rows)
-    assert is_ledger_only_commit(str(repo), commit(repo, "any subject", LEDGER))  # path-based, no subject required
+    assert is_ledger_only_commit(str(repo), commit(repo, "any subject", LEDGER))
 
 
 def test_a_commit_with_a_ledger_file_and_a_code_file_is_not_ledger_only(repo: Path) -> None:

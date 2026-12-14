@@ -1,5 +1,3 @@
-"""Tests for the child PR merge-method choice: merge commit if allowed, else squash, never rebase; fail closed."""
-
 from __future__ import annotations
 
 import subprocess
@@ -46,8 +44,6 @@ def test_choose_merge_flag_refuses_unreadable_settings(settings):
 
 
 class StubRunner:
-    """Answers every ``gh`` call with one canned process and records the calls."""
-
     def __init__(self, code: int, stdout: str | None, stderr: str | None = ""):
         self.code, self.stdout, self.stderr = code, stdout, stderr
         self.calls: list[tuple[list[str], str]] = []

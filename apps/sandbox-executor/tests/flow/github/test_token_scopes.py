@@ -1,5 +1,3 @@
-"""Tests for the GitHub token scope report: no network (every request goes to a fake fetcher) and no token leaks."""
-
 from __future__ import annotations
 
 import ast
@@ -29,8 +27,6 @@ WORKFLOW_PATHS = [".github/workflows/ci.yml"]
 
 
 class FakeFetcher:
-    """Records each GET and answers with a fixed status and headers (or raises)."""
-
     def __init__(self, headers=None, status=200, error=None):
         self.headers = headers or {}
         self.status = status
@@ -183,7 +179,7 @@ def test_resolve_github_token_survives_a_failing_gh():
 def test_the_scope_report_checks_the_token_the_sandbox_is_handed(monkeypatch):
     from sandbox_executor.launcher import mounts
 
-    monkeypatch.undo()  # The real find_github_token, not the conftest stand-in.
+    monkeypatch.undo()
     monkeypatch.setenv("GH_TOKEN", SENTINEL)
     monkeypatch.delenv("GITHUB_TOKEN", raising=False)
 

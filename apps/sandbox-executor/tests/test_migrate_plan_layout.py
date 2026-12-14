@@ -1,5 +1,3 @@
-"""Tests for the one-off plans/ layout migration (scripts/migrate_plan_layout.py)."""
-
 from __future__ import annotations
 
 import hashlib
@@ -26,7 +24,6 @@ def _write(repo: Path, rel: str, text: str = "# file\n") -> None:
 
 
 def _tree(repo: Path) -> dict[str, str]:
-    """Every file under ``repo`` with the digest of its bytes."""
     return {
         str(p.relative_to(repo)): hashlib.sha256(p.read_bytes()).hexdigest() for p in repo.rglob("*") if p.is_file()
     }
@@ -35,7 +32,6 @@ def _tree(repo: Path) -> dict[str, str]:
 @pytest.fixture
 def repo(tmp_path: Path) -> Path:
     plan_rows = [
-        # Legacy hex plan id whose plan file was named without the hex; superseded once (same plan_file).
         {
             "plan_id": LEGACY_PLAN,
             "intent_branch": f"{ROOT}/_",
@@ -47,9 +43,7 @@ def repo(tmp_path: Path) -> Path:
             "plan_file": "plans/P-1794391254-claude-agent-claude-sonnet-5-5.md",
             "ledger_revision": 2,
         },
-        # A child intent nested below a plan segment.
         {"plan_id": CHILD_PLAN, "intent_branch": f"{CHILD}/_", "plan_file": f"plans/{CHILD_PLAN}.md"},
-        # A new-generation plan already in the new layout.
         {
             "plan_id": NEW_PLAN,
             "intent_branch": "I-1794999999-done/_",
@@ -57,7 +51,6 @@ def repo(tmp_path: Path) -> Path:
         },
     ]
     ledger = "".join(json.dumps(row) + "\n" for row in plan_rows)
-    # One compact-separator row proves the rewrite keeps a row's own serialisation.
     ledger += (
         json.dumps(
             {"plan_id": "P-1-x", "intent_branch": "I-1-x/_", "plan_file": "plans/P-1-x.md"}, separators=(",", ":")
@@ -175,7 +168,6 @@ def test_two_files_for_one_target_abort_before_anything_changes(repo, capsys) ->
 
 
 def test_a_row_whose_path_cannot_be_rewritten_alone_aborts(repo, capsys) -> None:
-    # The stored path appears twice under the same key shape, so a field-restricted rewrite is impossible.
     path = {"plan_file": "plans/P-9-y.md"}
     odd = json.dumps({"plan_id": "P-9-y", "intent_branch": "I-9-y/_", **path, "note": path}) + "\n"
     (repo / PLANS_LEDGER).write_text((repo / PLANS_LEDGER).read_text(encoding="utf-8") + odd, encoding="utf-8")

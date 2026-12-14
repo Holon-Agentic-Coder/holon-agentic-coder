@@ -1,9 +1,3 @@
-"""The layered dotenv configuration: parsing, per-variable precedence, the allow-list, warnings and secret files.
-
-Temporary files only: every layer lives under `tmp_path` at an explicit mode, and the credential is a fake assembled
-at runtime (see `tests.leak_assertions`), so no token-shaped literal is committed.
-"""
-
 import os
 import pathlib
 import re
@@ -31,7 +25,6 @@ README = PACKAGE / "README.md"
 
 
 def fake_token() -> str:
-    """A fresh fake claude subscription token, shaped like one but never committed as a literal."""
     return "sk-ant-" + "oat01-" + make_probe("f")
 
 
@@ -43,8 +36,6 @@ def write(path: pathlib.Path, text: str, mode: int = 0o600) -> pathlib.Path:
 
 
 class Layers:
-    """A temporary home with `~/.holon/.env` and a repository with `<repo>/.env`, wired into `config_env`."""
-
     def __init__(self, tmp_path: pathlib.Path) -> None:
         self.home = tmp_path / "home"
         self.repo = tmp_path / "repo"
@@ -72,9 +63,6 @@ def layers(tmp_path, monkeypatch) -> Layers:
 def setting(config, key):
     found = config.settings[key]
     return found.value, found.source, found.shadowed
-
-
-# --- precedence -----------------------------------------------------------------------------------------------------
 
 
 def test_key_only_in_the_user_layer_comes_from_user(layers):
@@ -171,9 +159,6 @@ def test_project_path_follows_a_git_file_and_is_none_outside_a_repository(tmp_pa
         assert project_env_path(tmp_path / "plain") is None
 
 
-# --- parsing --------------------------------------------------------------------------------------------------------
-
-
 def parse(text: str):
     return config_env.parse_env_text(text, "f.env")
 
@@ -231,9 +216,6 @@ def test_loader_source_never_expands_or_executes():
             assert forbidden not in text, (name, forbidden)
 
 
-# --- allow-list and rejection ---------------------------------------------------------------------------------------
-
-
 def test_non_holon_and_reserved_keys_are_rejected_by_name_only(layers):
     probe = make_probe("r")
     text = "".join(
@@ -276,9 +258,6 @@ def test_reserved_process_keys_are_not_reported(layers):
 )
 def test_secret_classification(key, secret):
     assert config_env.is_secret_key(key) is secret
-
-
-# --- permissions and git --------------------------------------------------------------------------------------------
 
 
 @pytest.mark.parametrize("layer", ["user", "project"])
@@ -368,9 +347,6 @@ def test_project_token_file_reference_does_not_displace_the_user_reference(layer
     )
     assert setting(config, "HOLON_AGENT_OAUTH_TOKEN") == (user_token, "user", ())
     assert setting(config, "HOLON_AGENT_OAUTH_TOKEN_FILE") == (str(user_file), "user", ())
-
-
-# --- secret files and credential pinning ----------------------------------------------------------------------------
 
 
 def test_secret_file_mapping_names_match_the_credential_constants():
@@ -521,9 +497,6 @@ def test_layered_token_ranks_between_the_explicit_variables_and_the_keychain(mon
     assert claude_credential.resolve_claude_credential_with_lookup()[0][0] == "ANTHROPIC_API_KEY"
 
 
-# --- nested invocations ---------------------------------------------------------------------------------------------
-
-
 def test_nested_invocation_reads_no_layer_file(layers):
     write(layers.project, "HOLON_X=from-file\n", mode=0o644)
     config = layers.load(environ={"HOLON_CONFIG_RESOLVED": "1", "HOLON_X": "inherited"})
@@ -531,9 +504,6 @@ def test_nested_invocation_reads_no_layer_file(layers):
     assert setting(config, "HOLON_X") == ("inherited", "process", ())
     assert "HOLON_CONFIG_RESOLVED" not in config.settings
     assert any(line.endswith("[process (inherited)]") for line in config_env_report.format_config_report(config))
-
-
-# --- init and documentation -----------------------------------------------------------------------------------------
 
 
 def test_init_scaffolds_a_commented_example_and_ignores_env_once(tmp_path):

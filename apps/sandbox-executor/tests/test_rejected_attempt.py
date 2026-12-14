@@ -1,8 +1,3 @@
-"""A failed pre-push test run keeps the rejected diff and a tail-based summary, and feeds both to the next pass.
-
-Hermetic: real git only in a temporary repository, ``uv`` faked, no network.
-"""
-
 from __future__ import annotations
 
 import json

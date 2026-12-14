@@ -1,10 +1,3 @@
-"""Tests for scripts/check_module_budgets.py: per-module line limits and the frozen budget configuration.
-
-CI's hygiene job runs the script directly; ``uv run task lint`` runs it locally. These tests pin its behaviour on
-hermetic ``tmp_path`` git repositories (discovery reads ``git ls-files``), and the live tests pin the configuration
-against the real tree. ``test_module_budget_discovery.py`` pins discovery, ``exclude`` and the ratchet.
-"""
-
 from __future__ import annotations
 
 import json
@@ -37,7 +30,6 @@ def _write_config(path: Path, config: dict) -> Path:
 
 
 def _track(root: Path) -> None:
-    """Make ``root`` a git repository (once) and track every file in it, so discovery lists them."""
     if not (root / ".git").exists():
         _git(root, "init", "-q", "-b", "main")
     _git(root, "add", "-A")
@@ -64,8 +56,6 @@ def _no_authorisation(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_the_live_configuration_passes_against_the_real_tree(capsys: pytest.CaptureFixture[str]):
-    # Ratchet-down notices and stale-entry warnings are advisory: lowering or removing an override is a frozen
-    # configuration change, so a partial split or a deleted module must not fail the suite before that lands.
     assert main(["--base", "none"]) == 0
     assert "Module budgets passed" in capsys.readouterr().out
 
@@ -73,7 +63,6 @@ def test_the_live_configuration_passes_against_the_real_tree(capsys: pytest.Capt
 def test_the_live_configuration_holds_only_the_three_keys_and_sorted_overrides_over_the_default():
     config = json.loads(DEFAULT_CONFIG.read_text(encoding="utf-8"))
     assert list(config) == ["default_max_lines", "exclude", "overrides"]
-    # The maintainer's staged schedule lowers the default by 50 per pull request (400, 350, 300, 250).
     assert config["default_max_lines"] == 350
     assert all(isinstance(entry["reason"], str) and entry["reason"].strip() for entry in config["exclude"])
     assert list(config["overrides"]) == sorted(config["overrides"])

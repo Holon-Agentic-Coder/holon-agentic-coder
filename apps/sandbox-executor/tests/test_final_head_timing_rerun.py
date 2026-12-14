@@ -1,5 +1,3 @@
-"""The bounded automatic rerun of a timing-gate-only failure on unchanged code, from FinalHeadSeams fakes only."""
-
 from __future__ import annotations
 
 import dataclasses
@@ -55,8 +53,6 @@ def _detail(name: str, steps: list[str] | None, seconds: float | None = 360.0) -
 
 
 class RerunFakes:
-    """Probe, detail lookup, clock, rerun dispatcher and diff lister for check_final_head_ci, all hermetic."""
-
     def __init__(
         self,
         *statuses: dict,
@@ -126,7 +122,6 @@ def _run(tmp_path: Path, fakes: RerunFakes, registration_timeout: float = 0.0) -
 
 
 def _timing_failure(**kwargs: object) -> RerunFakes:
-    """A timing-gate-only failed probe that every later probe repeats (the rerun fails again)."""
     return RerunFakes(_status([_check("macos-unit", "fail")]), steps={"macos-unit": [GATE]}, **kwargs)
 
 
@@ -176,7 +171,7 @@ def test_the_existing_withdrawal_applies_after_the_third_failed_rerun(
         "attempts": 3,
         "outcomes": ["failed", "failed", "failed"],
     }
-    assert fakes.dispatched == ["42", "42", "42"]  # No fourth dispatch.
+    assert fakes.dispatched == ["42", "42", "42"]
     context = _ctx(tmp_path)
     invalidated: list[tuple[tuple, dict]] = []
 
@@ -205,7 +200,6 @@ def test_a_failed_then_passing_rerun_on_unchanged_code_is_green_after_two_attemp
     tmp_path: Path, paths: list[str]
 ) -> None:
     failed, passed = _status([_check("macos-unit", "fail")]), _status([_check("macos-unit", "pass")])
-    # Initial probe, then per attempt one rerun-start probe and one settled probe.
     fakes = RerunFakes(failed, failed, failed, passed, steps={"macos-unit": [GATE]}, paths=paths)
     record = _run(tmp_path, fakes)
     assert record["state"] == "success"
@@ -270,7 +264,7 @@ def test_a_failed_second_dispatch_keeps_the_first_attempt_record(tmp_path: Path)
         "reason": "the rerun could not be dispatched",
     }
     assert fakes.dispatched == ["42", "42"]
-    assert fakes.probes == 3  # No probe after the failed dispatch.
+    assert fakes.probes == 3
 
 
 def test_a_workspace_survival_timing_gate_failure_is_rerun(tmp_path: Path) -> None:
@@ -364,7 +358,6 @@ def test_checks_that_never_reregister_stop_after_the_bounded_dispatches(tmp_path
 
 
 def test_an_injected_adapter_reads_the_pr_head_probes_ci_and_dispatches_the_rerun(tmp_path: Path) -> None:
-    """With ``FinalHeadSeams(github=...)``, the PR-head read, the CI probes and the rerun go through the adapter."""
     fakes = RerunFakes(_status([]), steps={"macos-unit": [GATE]})
     github = FakeGitHub(
         checks_sequence=[ci_checks_payload(failed=1, names=["macos-unit"]), ci_checks_payload(passed=1)],
@@ -420,12 +413,10 @@ def test_the_default_adapter_is_built_once_over_the_checkout_with_the_seam_proxy
 
 
 def test_the_registration_wait_polls_the_injected_adapter(tmp_path: Path) -> None:
-    """A first probe without checks enters the registration wait, whose poll must land on the injected adapter."""
     fakes = RerunFakes(_status([]))
     github = FakeGitHub(checks_sequence=[None, ci_checks_payload(passed=1)], head_sha=FINAL)
     seams = dataclasses.replace(fakes.seams(registration_timeout=60.0), probe=None, pr_head=None, github=github)
     record = check_final_head_ci(_ctx(tmp_path), str(tmp_path), BRANCH, seams)
     assert record["state"] == "success"
-    # The first probe (no checks), the registration poll (checks registered) and the settled probe.
     assert github.methods() == ["ci_checks"] * 3
     assert fakes.sleeps == []

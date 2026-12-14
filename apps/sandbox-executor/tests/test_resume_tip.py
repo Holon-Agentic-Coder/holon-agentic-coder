@@ -1,10 +1,3 @@
-"""Hermetic tests of where a Stage 3 resume starts and which execution branches the host publishes.
-
-Each test builds a local bare origin and a clone (the host worktree): an intent branch, its plan branch and a failed
-execution branch whose summary row records a ``partial_head`` (agent commit, then the failure commit carrying the notes
-and the row). No network, container or real remote is used.
-"""
-
 import json
 import os
 import subprocess
@@ -65,7 +58,6 @@ def failure_row(exec_id: str, partial_head: str) -> str:
 
 
 def _build_resume_repos(root: Path) -> None:
-    """A bare origin and the host worktree of ``host`` with the four pushed branches, back on ``main``."""
     origin = root / "origin.git"
     subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(origin)], check=True)
     repo = root / "host"
@@ -90,13 +82,11 @@ def _build_resume_repos(root: Path) -> None:
 
 @pytest.fixture(scope="session")
 def resume_repos_template(tmp_path_factory: pytest.TempPathFactory, hermetic_git_config: str) -> Path:
-    """The repositories of ``_build_resume_repos``, built once and read-only; ``host`` copies them per test."""
     return shared_template(tmp_path_factory, "resume-repos-template", _build_resume_repos)[0]
 
 
 @pytest.fixture
 def host(resume_repos_template: Path, tmp_path: Path) -> Path:
-    """The host worktree, back on main, with a pushed failed execution branch whose recorded partial head is HEAD~1."""
     return copy_template(resume_repos_template, tmp_path) / "host"
 
 
@@ -109,7 +99,6 @@ def push_failed(repo: Path, *, force: bool = False) -> None:
 
 
 def resume(repo: Path, merge: Callable[[str], str | None] | None = None) -> str | None:
-    """Create NEW_EXEC as the executor does on a resume of FAILED, from the plan tip the host fetched."""
     plan_tip = git(repo, "rev-parse", f"refs/remotes/origin/{PLAN}")
     git_repo = GitRepository(repo)
     merge = merge or partial(
@@ -131,11 +120,11 @@ def test_resume_under_a_repeated_override_continues_the_partial_head(host: Path,
     plan_rows = read_merged_rows_at_ref(str(host), f"refs/remotes/origin/{PLAN}", os.path.basename(LEDGER))
     assert sum('"admission_override"' in json.dumps(row) for row in plan_rows) == 1
     plan_tip = git(host, "rev-parse", f"refs/remotes/origin/{PLAN}")
-    assert git(host, "rev-parse", f"{plan_tip}~1") == git(host, "rev-parse", f"{FAILED}~3")  # one record commit
+    assert git(host, "rev-parse", f"{plan_tip}~1") == git(host, "rev-parse", f"{FAILED}~3")
 
     assert resume(host) == recorded_head(host)
     assert git(host, "rev-parse", f"{NEW_EXEC}^1") == recorded_head(host)
-    git(host, "merge-base", "--is-ancestor", plan_tip, NEW_EXEC)  # raises unless it descends from today's plan tip
+    git(host, "merge-base", "--is-ancestor", plan_tip, NEW_EXEC)
     assert "PARTIAL = 2" in (host / "src/app.py").read_text(encoding="utf-8")
 
 
@@ -208,7 +197,7 @@ def test_partial_work_forked_before_a_refresh_merge_resumes(host: Path) -> None:
     assert git(host, "log", "-1", "--format=%s", f"{plan_tip}~1").startswith(REFRESH_MERGE_PREFIX)
 
     assert resume(host) == recorded_head(host)
-    git(host, "merge-base", "--is-ancestor", plan_tip, NEW_EXEC)  # raises unless it descends from today's plan tip
+    git(host, "merge-base", "--is-ancestor", plan_tip, NEW_EXEC)
     assert "PARTIAL = 2" in (host / "src/app.py").read_text(encoding="utf-8")
     assert (host / "docs/main.md").exists()
 
@@ -218,7 +207,7 @@ def test_a_merge_that_is_not_a_clean_refresh_is_refused(host: Path, subject: str
     move_main(host)
     git(host, "checkout", "-q", PLAN)
     git(host, "merge", "-q", "--no-ff", "--no-commit", "main")
-    if subject.startswith(REFRESH_MERGE_PREFIX):  # a forged refresh message on a merge that also edits the plan
+    if subject.startswith(REFRESH_MERGE_PREFIX):
         commit_file(host, "src/extra.py", "EXTRA = 1\n", subject)
     else:
         git(host, "commit", "-q", "-m", subject)
@@ -229,7 +218,7 @@ def test_a_merge_that_is_not_a_clean_refresh_is_refused(host: Path, subject: str
 
 def test_resume_starts_from_a_merge_commit_on_the_branch_tip(host: Path) -> None:
     rows_before = git(host, "show", f"refs/remotes/origin/{FAILED}:{LEDGER}")
-    git(host, "checkout", "-q", "-b", "upstream", "main")  # a local stand-in for a newer origin/main
+    git(host, "checkout", "-q", "-b", "upstream", "main")
     commit_file(host, "docs/upstream.md", "# upstream\n", "upstream change")
     git(host, "checkout", "-q", FAILED)
     git(host, "merge", "-q", "--no-edit", "upstream")
@@ -243,7 +232,7 @@ def test_resume_starts_from_a_merge_commit_on_the_branch_tip(host: Path) -> None
     assert start.reason.startswith(f"resumed from the branch tip {merge_commit[:12]}, 4 commit(s) after")
     assert resume(host) == merge_commit
     assert git(host, "rev-parse", NEW_EXEC) == merge_commit
-    assert git(host, "show", f"refs/remotes/origin/{FAILED}:{LEDGER}") == rows_before  # no hand-written row
+    assert git(host, "show", f"refs/remotes/origin/{FAILED}:{LEDGER}") == rows_before
 
 
 def test_a_tip_that_lost_the_recorded_head_falls_back_and_says_why(host: Path, capsys) -> None:
@@ -310,7 +299,6 @@ def stage_context(repo: Path) -> FlowContext:
 
 
 def run_stage_with(repo: Path, executor_commits: Any, monkeypatch: pytest.MonkeyPatch) -> FlowContext:
-    """Run Stage 3 with a fake executor that commits on a new execution branch and exits 1."""
     ctx = stage_context(repo)
 
     def dispatch(_ctx: FlowContext, _role: str, _args: list[str]) -> int:

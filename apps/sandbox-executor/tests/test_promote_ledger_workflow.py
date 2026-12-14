@@ -1,12 +1,3 @@
-"""Pin the safety properties of ``.github/workflows/promote-ledger.yml`` on a structural parse of the file.
-
-No YAML parser is a project dependency (see ``test_workflow_triggers.py``), so the ``on:`` block is read with that
-module's ``parse_triggers`` and the rest with the small indentation-aware reader below: a block mapping becomes a dict
-of scalars, nested lines or ``run: |`` literal text, and a block list becomes a list of such dicts. The reader
-understands only the shapes this workflow uses; its behaviour is pinned by the snippet tests at the end. The tests are
-read-only.
-"""
-
 import os
 import re
 import subprocess
@@ -61,7 +52,6 @@ def _value(inline: str, children: list[str]) -> Node:
 
 
 def mapping(lines: list[str]) -> dict[str, Node]:
-    """Map each key at the block's own indentation to its scalar, its literal text or its nested lines."""
     body = _content(lines)
     result: dict[str, Node] = {}
     if not body:
@@ -80,7 +70,6 @@ def mapping(lines: list[str]) -> dict[str, Node]:
 
 
 def items(lines: list[str]) -> list[dict[str, Node]]:
-    """Split a block list of mappings (``- name: ...``) into one mapping per item."""
     body = _content(lines)
     groups: list[list[str]] = []
     for line in body:

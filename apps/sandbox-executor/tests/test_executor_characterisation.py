@@ -1,12 +1,3 @@
-"""Characterisation of `executor.main`: the ledger row, the messages and the exit code of a whole run.
-
-Pins today's observable behaviour of the Stage 3 entry point, so a refactor of `main` can be shown not to change the
-`executions.jsonl` summary row (keys, key order and values), the stdout and stderr lines, or the exit status. The run
-drives a real git worktree cloned from a temporary origin; only the agent turn and the runner are faked. Volatile
-values (execution ids, commit SHAs, temporary paths, timestamps and elapsed times) are normalised, each by a named
-pattern, and nothing else is.
-"""
-
 import contextlib
 import io
 import json
@@ -63,7 +54,6 @@ _PROMPT_FILE_RE = re.compile(r"exec_(prompt|intent)-\d+")
 
 
 def _normalise(text: str, tmp_root: str) -> str:
-    """Replace the volatile parts of a message or row value with stable placeholders."""
     text = text.replace(tmp_root, "<tmp>")
     text = _EXEC_ID_RE.sub("E-<id>", text)
     text = _SHA_RE.sub("<sha>", text)
@@ -109,8 +99,6 @@ class _RunnerFake:
 
 
 class _Run:
-    """One `executor.main()` run in a host worktree cloned from a temporary origin."""
-
     def __init__(self, root: Path) -> None:
         self.root = str(root)
         bare = os.path.join(self.root, "origin.git")
@@ -142,7 +130,6 @@ class _Run:
     def main(
         self, first_turn: Callable[[str, str], None], *, breach: BudgetBreach | None = None, returncode: int = 0
     ) -> tuple[int | str | None, list[str], list[str]]:
-        """Run `main`; returns (exit code or None when it returned, stdout lines, stderr lines), all normalised."""
         turns = []
 
         def fake_run_turn(cmd: list[str], **kwargs: object) -> TurnResult:
@@ -155,8 +142,6 @@ class _Run:
         runner = _RunnerFake()
         stdout, stderr = io.StringIO(), io.StringIO()
         code: int | str | None = None
-        # An earlier test in the same process may have run `configure_cli_logging`, whose handler would put log records
-        # on the captured stderr; the pins cover `main`'s own messages, so detach that handler for the run.
         package_logger = logging.getLogger(PACKAGE_LOGGER_NAME)
         handlers = [h for h in package_logger.handlers if not isinstance(h, _CurrentStderrHandler)]
         with (
@@ -178,7 +163,6 @@ class _Run:
                 code = exc.code
         return (
             code,
-            # Split on newlines only: `str.splitlines` would also split on the unit separator in a git format string.
             _normalise(stdout.getvalue(), self.root).split("\n"),
             _normalise(stderr.getvalue(), self.root).split("\n"),
         )
@@ -198,7 +182,6 @@ class _Run:
 
 
 def _normalised_row(row: dict, root: str) -> dict:
-    """The row with every string value normalised and the measured elapsed time replaced by a marker."""
     out = {k: _normalise(v, root) if isinstance(v, str) else v for k, v in row.items()}
     if isinstance(out.get("elapsed_seconds"), float):
         out["elapsed_seconds"] = "<elapsed>"
@@ -206,7 +189,6 @@ def _normalised_row(row: dict, root: str) -> dict:
 
 
 def _dirty_turn(workspace: str, notes_path: str) -> None:
-    """Edit a tracked file, delete another, create an untracked and an ignored file, and write the notes."""
     with open(os.path.join(workspace, "src/codebase.py"), "a") as f:
         f.write("def added(): pass\n")
     os.remove(os.path.join(workspace, "src/obsolete.py"))

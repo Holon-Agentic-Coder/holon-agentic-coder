@@ -1,8 +1,3 @@
-"""Tests for scoped delta review: the limits, the fail-closed mode decision, the record, the request and forwarding.
-
-Every repository is a fresh one under ``tmp_path``; nothing reads or writes this checkout.
-"""
-
 from __future__ import annotations
 
 import json
@@ -50,7 +45,6 @@ H1, H2 = "1" * 40, "2" * 40
 
 
 def _commit(repo: Path, files: dict[str, str | bytes], message: str = "change") -> str:
-    """Write ``files``, commit them and return the new head."""
     for rel, content in files.items():
         path = repo / rel
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -65,7 +59,6 @@ def _commit(repo: Path, files: dict[str, str | bytes], message: str = "change") 
 
 @pytest.fixture
 def repo(tmp_path: Path) -> Path:
-    """A repository on ``main`` whose first commit has a ten-line ``src/app.py``."""
     work = tmp_path / "work"
     work.mkdir()
     _git(work, "init", "-q", "-b", "main")
@@ -74,7 +67,6 @@ def repo(tmp_path: Path) -> Path:
 
 
 def _reviewed(repo: Path, chain: int = 0) -> FlowContext:
-    """A context whose last completed full pass reviewed the current head of ``repo``."""
     context = FlowContext(repo_dir=str(repo))
     head = _git(repo, "rev-parse", "HEAD")
     delta_state_of(context).update(last_reviewed_head=head, anchor_head=head, scoped_chain=chain, last_critical=False)
@@ -83,9 +75,6 @@ def _reviewed(repo: Path, chain: int = 0) -> FlowContext:
 
 def _decide(context: FlowContext, repo: Path, env: dict[str, str] | None = None) -> ReviewMode:
     return decide_review_mode(context, str(repo), _git(repo, "rev-parse", "HEAD"), env=env or {})
-
-
-# --- limits ----------------------------------------------------------------------------------------------------------
 
 
 def test_limits_default_when_unset():
@@ -109,9 +98,6 @@ def test_invalid_context_bytes_warns_and_keeps_the_default(raw, caplog):
     with caplog.at_level(logging.WARNING):
         assert SCOPED_REVIEW_CONTEXT_BYTES.read({"HOLON_SCOPED_REVIEW_CONTEXT_BYTES": raw}) == 40000
     assert "HOLON_SCOPED_REVIEW_CONTEXT_BYTES" in caplog.text
-
-
-# --- the decision ----------------------------------------------------------------------------------------------------
 
 
 def test_small_descendant_delta_is_scoped(repo):
@@ -160,7 +146,6 @@ def test_chain_limit_forces_full(repo):
 
 
 def _merge_side_branch(repo: Path) -> None:
-    """Merge a side branch (as a target-branch merge would) into ``main`` with a merge commit."""
     _git(repo, "checkout", "-q", "-b", "side", "HEAD~1")
     _commit(repo, {"lib/other.py": "y = 1\n"}, "target change")
     _git(repo, "checkout", "-q", "main")
@@ -182,7 +167,7 @@ def test_a_fix_on_an_adopted_merged_head_is_scoped(repo):
     delta_state_of(context).update(scoped_chain=2)
     _merge_side_branch(repo)
     merged = _git(repo, "rev-parse", "HEAD")
-    adopt_reviewed_head(context, merged)  # The diff approval holds on the merged head (same PR-own change).
+    adopt_reviewed_head(context, merged)
     assert delta_state_of(context)["anchor_head"] == merged and delta_state_of(context)["scoped_chain"] == 0
     assert delta_state_of(context)["last_critical"] is False
     _commit(repo, {APP: "fixed\n"}, "fix the CI defect")
@@ -198,7 +183,7 @@ def test_an_agent_resolved_merge_scope_restricts_the_delta(repo):
     _commit(repo, {APP: "fixed\n"})
     decision = _decide(context, repo)
     assert decision.mode == SCOPED
-    assert decision.paths == (APP,)  # The side branch's lib/other.py stays out; src/base.py did not change.
+    assert decision.paths == (APP,)
 
 
 def test_bookkeeping_only_delta_is_full(repo):
@@ -246,24 +231,20 @@ def test_begin_review_pass_counts_full_and_scoped_passes_once_per_head_and_label
     begin_review_pass(context, str(repo), _git(repo, "rev-parse", "HEAD"), 1)
     head = _commit(repo, {APP: "line 0\nchanged\n"}, "fix")
     begin_review_pass(context, str(repo), head, 2)
-    begin_review_pass(context, str(repo), head, 2)  # A resumed pass with the same label.
+    begin_review_pass(context, str(repo), head, 2)
     accounting = accounting_of(context)
     assert (accounting["full_reviews"], accounting["scoped_reviews"]) == (1, 1)
 
 
 def test_a_pass_after_a_review_restart_counts_again_at_the_same_head_and_label(repo):
-    """A consensus withdrawal or scoped restart resets the label to 1: the same head and label is a new pass."""
     context, head = FlowContext(repo_dir=str(repo)), _git(repo, "rev-parse", "HEAD")
     begin_review_pass(context, str(repo), head, 1)
     context.review_iterations_done = 1
     restart_review_passes(context)
     begin_review_pass(context, str(repo), head, 1)
-    begin_review_pass(context, str(repo), head, 1)  # A resumed pass after the restart.
+    begin_review_pass(context, str(repo), head, 1)
     assert accounting_of(context)["full_reviews"] == 2
     assert (context.review_iterations_done, context.carried_review_findings) == (0, [])
-
-
-# --- the record ------------------------------------------------------------------------------------------------------
 
 
 def test_failed_reviewer_clears_the_last_reviewed_head(repo):
@@ -311,9 +292,6 @@ def test_addressed_findings_are_bounded_and_redacted():
     assert stored[0] == {"id": "F-0", "severity": "important", "path": APP, "line": 0, "summary": "s" * 300}
 
 
-# --- the request -----------------------------------------------------------------------------------------------------
-
-
 def _fake_token() -> str:
     rng = seeded_secrets.generator("delta-review:context-file")
     return "gh" + "p_" + "".join(rng.choice(string.ascii_letters + string.digits) for _ in range(36))
@@ -341,7 +319,7 @@ def test_request_holds_only_the_fix_with_full_context_and_addressed_findings(rep
     assert "+line 3 fixed" in request.diff_text and "-line 3" in request.diff_text
     assert "OLD_CHANGE" not in request.diff_text and "plans/P-1.md" not in request.diff_text
     assert request.base_ref == decision.base and request.head_sha == decision.head
-    assert "line 9" in request.pr_body  # Unchanged context the diff never shows.
+    assert "line 9" in request.pr_body
     assert "## Scoped Delta Review" in request.pr_body and request.pr_body.startswith("PR body")
     assert "- `SEC-7` (critical, `src/app.py:3`): Line 3 leaks." in request.pr_body
 
@@ -375,9 +353,6 @@ def test_delta_body_fences_content_with_backticks():
     body = format_delta_body("Body", delta)
     assert "````\n```\ncode\n```\n````" in body
     assert "None recorded." in body and "Not shown (context limit): `big.py`" in body
-
-
-# --- forwarding ------------------------------------------------------------------------------------------------------
 
 
 def test_forwarded_decision_round_trips_for_the_same_head(repo):

@@ -1,8 +1,3 @@
-"""Hermetic tests for the bookkeeping gate's API reads and its walk through earlier runs.
-
-Every API answer is served by ``tests.ci_bookkeeping_fakes.FakeGitHub``; nothing here reaches the network.
-"""
-
 from __future__ import annotations
 
 import pytest
@@ -57,7 +52,6 @@ from tests.ci_bookkeeping_fakes import (
 SHA_A = "a" * 40
 SHA_B = "b" * 40
 SHA_C = "c" * 40
-# No workflow of this repository shows a job with two matrix values; ``match_job`` accepts the shape all the same.
 TWO_VALUE_JOB = "unit (ubuntu-latest, 120)"
 CURRENT_RUN = 50
 
@@ -80,9 +74,6 @@ def query(target_sha: str = SHA_B, **overrides: object) -> JobQuery:
 
 def names(*job_names: str) -> list[dict[str, object]]:
     return [job(name) for name in job_names]
-
-
-# --- match_job -------------------------------------------------------------------------------------------------------
 
 
 @pytest.mark.parametrize(
@@ -116,9 +107,6 @@ def test_match_job_finds_exactly_one_job_by_name(job_names, job_name, os_name, e
     assert (matched["name"] if matched else None) == expected
 
 
-# --- classify_job ----------------------------------------------------------------------------------------------------
-
-
 @pytest.mark.parametrize(
     ("entry", "expected"),
     [
@@ -141,9 +129,6 @@ def test_classify_job_does_not_trust_two_marker_steps_that_disagree() -> None:
     steps = [{"name": FULL_RUN_STEP, "conclusion": "success"}, {"name": FULL_RUN_STEP, "conclusion": "skipped"}]
 
     assert classify_job(job(steps=steps)) == NOT_SUCCESSFUL
-
-
-# --- find_real_success -----------------------------------------------------------------------------------------------
 
 
 def test_a_real_success_on_the_target_commit_is_found_with_two_requests() -> None:
@@ -343,9 +328,6 @@ def test_a_run_entry_counts_the_pull_requests_it_names() -> None:
 
 def test_the_chain_rules_are_listed_once_each() -> None:
     assert len(set(CHAIN_RULES)) == len(CHAIN_RULES) == 7
-
-
-# --- API reads -------------------------------------------------------------------------------------------------------
 
 
 def test_compare_counts_both_names_of_a_rename() -> None:

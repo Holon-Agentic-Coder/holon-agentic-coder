@@ -1,5 +1,3 @@
-"""The claude runner's credential: keychain discovery, type mapping and its wiring into the container env."""
-
 import os
 import pathlib
 import stat
@@ -124,7 +122,6 @@ def test_the_resolution_hands_back_the_one_lookup_it_made(home, fake_keychain, m
     assert lookup.status is claude_keychain.LookupStatus.FOUND and value not in repr(lookup)
     assert len(fake_keychain.calls) == 3
 
-    # A variable that holds a value answers alone: the keychain is not asked, so there is no lookup to hand back.
     explicit = API_PREFIX + make_probe("env")
     monkeypatch.setenv("ANTHROPIC_API_KEY", explicit)
     assert resolve() == (("ANTHROPIC_API_KEY", "ANTHROPIC_API_KEY", explicit), None)
@@ -157,7 +154,6 @@ def test_claude_runner_no_longer_requires_holon_agent_key_but_others_do():
     assert "HOLON_AGENT_KEY" not in RUNNER_SPECS["claude"].api_key_env_vars
     assert set(RUNNER_SPECS["claude"].api_key_env_vars) == {"CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY"}
     assert "HOLON_AGENT_KEY" in RUNNER_SPECS["pi"].api_key_env_vars
-    # The runner exposes the spec's variables read-only; there is no second copy to drift.
     assert get_runner("claude").required_keys == list(RUNNER_SPECS["claude"].api_key_env_vars)
 
 

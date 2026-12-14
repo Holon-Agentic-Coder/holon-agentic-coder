@@ -1,5 +1,3 @@
-"""Two intent branches append through the real funnel and merge into ``main`` in either order without a conflict."""
-
 from __future__ import annotations
 
 import json

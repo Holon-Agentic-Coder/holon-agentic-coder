@@ -1,6 +1,3 @@
-"""Stage 5 routes a red merged head by class: noise is rerun once, a defect restarts Stage 4 scoped, a changed diff
-withdraws."""
-
 from __future__ import annotations
 
 from dataclasses import replace
@@ -31,8 +28,6 @@ def _check(conclusion: str) -> dict[str, Any]:
 
 
 class Fakes:
-    """Scripted merged-head CI (one list per poll, the last repeating), reruns, comments and a fake clock."""
-
     def __init__(self, *polls: list[dict[str, Any]], steps: list[str] = TIMING) -> None:
         self.polls, self.steps = list(polls), steps
         self.reruns: list[str] = []
@@ -79,7 +74,7 @@ def _ctx(tmp_path: Path, diff_gate: bool = True) -> FlowContext:
     ctx.review_iterations_done = 4
     delta_state_of(ctx).update(last_critical=False)
     if diff_gate:
-        record_diff_gate(ctx, DiffGate(True, MERGED))  # The approval holds on the merged head.
+        record_diff_gate(ctx, DiffGate(True, MERGED))
     return ctx
 
 
@@ -173,7 +168,7 @@ def test_the_rerun_budget_survives_a_checkpoint_round_trip(tmp_path: Path) -> No
     restored = FlowContext.from_dict(ctx.to_dict())
     assert _reruns_spent(restored, MERGED, "11") == 1
     stopped, _ = route_merged_head_failure(restored, START, _red(), Fakes([_check("failure")]).seams())
-    assert stopped is not None and stopped.payload["scoped_restart"] is True  # No second rerun on the same head.
+    assert stopped is not None and stopped.payload["scoped_restart"] is True
 
 
 def test_a_partial_rerun_dispatch_is_counted_only_after_the_resolve_routing_is_recorded(tmp_path: Path) -> None:
@@ -203,7 +198,7 @@ def test_a_resumed_stage5_restarts_the_pending_scoped_restart(tmp_path: Path) ->
     stopped, record = stage5_merged_head_gate(restored, fakes.seams())
     assert stopped is not None and stopped.payload["scoped_restart"] is True and record["head_sha"] == MERGED
     assert fakes.reruns == [] and fakes.comments == []
-    assert stopped.payload["approved_head"] == APPROVED  # Named for a withdrawal if the resumed fix review rejects.
+    assert stopped.payload["approved_head"] == APPROVED
 
 
 def _baseline(conclusion: str = "failure", pr_paths: tuple[str, ...] = ("pkg/own_change.py",)) -> BaselineSeams:

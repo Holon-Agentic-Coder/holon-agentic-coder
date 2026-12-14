@@ -1,9 +1,3 @@
-"""Hermetic tests for the bookkeeping-only push gate: the path rule, the rule order and the command.
-
-Every API answer is served by ``tests.ci_bookkeeping_fakes.FakeGitHub``; nothing here reaches the network. The usual
-scene is run 50 of ``test-unit.yml`` for a push that moved the pull-request head from ``SHA_B`` to ``SHA_C``.
-"""
-
 from __future__ import annotations
 
 import urllib.error
@@ -74,15 +68,11 @@ def label_context(label: str, action: str = "labeled", **overrides: object) -> G
 
 
 def pushed(*files: str | tuple[str, str], status: str = "ahead") -> FakeGitHub:
-    """Return a fake in which the push from ``SHA_B`` to ``SHA_C`` changed ``files``."""
     return FakeGitHub({(SHA_B, SHA_C): comparison(*files, status=status)})
 
 
 def gate(fake: FakeGitHub, gate_context: GateContext | None = None) -> Decision:
     return safe_decide(gate_context or context(), GateClient(REPO, TOKEN, fake))
-
-
-# --- the path rule ---------------------------------------------------------------------------------------------------
 
 
 @pytest.mark.parametrize(
@@ -133,9 +123,6 @@ def test_diff_rule_names_the_first_path_that_is_not_bookkeeping() -> None:
     assert diff_rule(GateClient(REPO, TOKEN, pushed(PLAN_FILE, "plans/tool.py", CODE_FILE)), SHA_B, SHA_C)[
         0
     ] == Decision(False, RULE_NON_BOOKKEEPING_CHANGE, "plans/tool.py")
-
-
-# --- a push (synchronize) --------------------------------------------------------------------------------------------
 
 
 def test_bookkeeping_only_push_after_a_real_success_skips_with_three_api_calls() -> None:
@@ -293,11 +280,7 @@ def test_later_run_of_the_same_workflow_is_ignored() -> None:
     assert fake.calls("actions/runs/1051/") == []
 
 
-# --- a chain of skipped runs -----------------------------------------------------------------------------------------
-
-
 def chain_of_two_skips(last_job: dict[str, object], *files_since_real: str) -> FakeGitHub:
-    """Return a fake with runs 49 and 48 skipped by the gate and run 47, on ``SHA_D``, ending in ``last_job``."""
     fake = pushed(PLAN_FILE)
     fake.compares[(SHA_D, SHA_C)] = comparison(*files_since_real)
     fake.add_run(49, SHA_B, gate_skipped_job()).add_run(48, SHA_A, gate_skipped_job()).add_run(47, SHA_D, last_job)
@@ -355,8 +338,6 @@ def test_chain_longer_than_the_hop_limit_runs() -> None:
     assert gate(fake).rule == "chain-too-long"
 
 
-# --- API errors ------------------------------------------------------------------------------------------------------
-
 API_CALLS = ["compare/", "/runs?", "/jobs?"]
 
 
@@ -410,9 +391,6 @@ def test_error_on_the_second_compare_of_a_chain_runs() -> None:
     assert gate(fake) == Decision(False, "api-error", "OSError")
 
 
-# --- event rules: no API call ----------------------------------------------------------------------------------------
-
-
 @pytest.mark.parametrize(
     ("overrides", "rule", "detail"),
     [
@@ -449,9 +427,6 @@ def test_rerun_of_a_bookkeeping_only_push_runs_in_full() -> None:
 
     assert gate(fake).skip is True
     assert gate(fake, context(run_attempt=2)).skip is False
-
-
-# --- label events ----------------------------------------------------------------------------------------------------
 
 
 @pytest.mark.parametrize("action", ["labeled", "unlabeled"])
@@ -503,9 +478,6 @@ def test_other_label_after_a_skipped_run_compares_from_the_real_success() -> Non
     assert gate(fake, label_context("documentation")) == Decision(False, "non-bookkeeping-change", CODE_FILE)
 
 
-# --- the rule sets ---------------------------------------------------------------------------------------------------
-
-
 def test_rule_sets_are_disjoint_and_hold_every_chain_rule_that_can_be_printed() -> None:
     assert set(SKIP_RULES) == {"bookkeeping-only", "label-not-result-affecting"}
     assert not set(SKIP_RULES) & set(RUN_RULES)
@@ -515,7 +487,6 @@ def test_rule_sets_are_disjoint_and_hold_every_chain_rule_that_can_be_printed() 
 
 
 def scenes() -> list[tuple[FakeGitHub, GateContext]]:
-    """Return one scene per way through the gate, a skip of each kind among them."""
     broken = pushed(PLAN_FILE)
     broken.errors["compare/"] = OSError("secret text")
     return [

@@ -1,9 +1,3 @@
-"""The layered configuration end to end: `cli.main`, role-container env-files, nested runs, the doctor report and
-the image's role dispatcher.
-
-Temporary files and a fake docker only; the fake credential never reaches the argv, an echo or the doctor output.
-"""
-
 import argparse
 import importlib
 import json
@@ -28,7 +22,6 @@ ROLES = ("intent-creator", "planner", "executor", "review-loop", "conflict-resol
 
 @pytest.fixture
 def token_layers(tmp_path, monkeypatch):
-    """A user layer referencing a 0600 token file and a project layer overriding one user key; returns the token."""
     token = fake_token()
     token_file = write(tmp_path / "secrets" / "claude-oauth-token", token)
     user = write(tmp_path / "home" / ".holon" / ".env", f"HOLON_X=1\nHOLON_AGENT_OAUTH_TOKEN_FILE={token_file}\n")
@@ -48,9 +41,6 @@ def _probe() -> PreflightResult:
         output_excerpt="",
         hint="",
     )
-
-
-# --- cli.main and the role containers -------------------------------------------------------------------------------
 
 
 def _record_docker_run(
@@ -141,9 +131,6 @@ def test_probe_uses_the_same_env_file_route(token_layers, monkeypatch):
     assert_no_fragment(" ".join(cmd), token_layers)
 
 
-# --- holon doctor ---------------------------------------------------------------------------------------------------
-
-
 def _doctor(as_json: bool, capsys, monkeypatch: pytest.MonkeyPatch) -> tuple[int, str]:
     args = argparse.Namespace(agent="pi", model="claude-opus-5-5", json=as_json, timeout=None)
     monkeypatch.setattr(cli_doctor, "run_preflight_probe", lambda *_a, **_kw: _probe())
@@ -195,9 +182,6 @@ def test_doctor_masks_a_url_password_and_shows_warnings(tmp_path, monkeypatch, c
     assert f"WARNING: {user}: ignoring PATH" in output
 
 
-# --- the image's role dispatcher ------------------------------------------------------------------------------------
-
-
 def _dispatch(tmp_path: pathlib.Path, **env: str) -> subprocess.CompletedProcess[str]:
     base = {
         "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
@@ -237,7 +221,6 @@ def test_dispatcher_maps_the_layered_token_from_a_real_planner_env_file(token_la
     docker = _record_docker_run(monkeypatch, "planner", "holon/agent-claude", [], agent_id="Claude-Agent")
     env_file = docker.env_files[-1]
     assert env_file["HOLON_AGENT_ID"] == "claude"
-    # Without HOLON_ROLE the dispatcher runs its argv ('env') rather than the planner, after the same mappings.
     dispatched = _dispatch(tmp_path, **{key: value for key, value in env_file.items() if key != "HOLON_ROLE"})
     assert f"CLAUDE_CODE_OAUTH_TOKEN={token_layers}" in dispatched.stdout.splitlines()
     assert_no_fragment(dispatched.stderr, token_layers)

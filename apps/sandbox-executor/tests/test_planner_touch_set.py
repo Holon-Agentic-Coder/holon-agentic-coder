@@ -1,5 +1,3 @@
-"""The planner records the plan's touch set on its plans.jsonl row, and the lazy imports never cycle."""
-
 from __future__ import annotations
 
 import os

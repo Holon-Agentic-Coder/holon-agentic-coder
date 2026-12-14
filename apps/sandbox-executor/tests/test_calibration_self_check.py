@@ -1,5 +1,3 @@
-"""The calibration report self-check: one failing case per condition, a consistent report, and fail-closed wiring."""
-
 from __future__ import annotations
 
 import dataclasses
@@ -74,7 +72,6 @@ def test_drag_with_an_unresolved_execution_failure_is_consistent() -> None:
 
 
 def test_drag_from_the_legacy_fallback_rows_is_consistent() -> None:
-    # No execution row of the plan: the dual EV scores every execution row, so the self-check must see the same rows
     other_plan = {"plan_branch": "I-8-o/P-9-o/_"}
     records = [
         {**_row("E-7-other", "success", 1), **other_plan},
@@ -211,7 +208,6 @@ def test_run_calibrate_passes_a_consistent_report(flow_repo: Path) -> None:
 
 @pytest.fixture
 def adapted_merge_repo(tmp_path: Path) -> Path:
-    """As ``flow_repo``, but main adds a file that the execution branch's merge commit itself adapts."""
     git(tmp_path, "init", "-q", "-b", "main")
     commit(tmp_path, "base", {"base.txt": "base\n"})
     git(tmp_path, "checkout", "-qb", PLAN)
@@ -228,7 +224,6 @@ def adapted_merge_repo(tmp_path: Path) -> Path:
     ledger = json.dumps(_row(EXEC_ID, "success", 1)) + "\n"
     commit(tmp_path, "ledger", {"holon-knowledge/ledger/executions.jsonl": ledger})
     git(tmp_path, "update-ref", "refs/remotes/origin/main", "refs/heads/main")
-    # The adaptation lives inside the two-parent merge commit, not in a later commit
     assert len(git(tmp_path, "rev-list", "--parents", "-n1", "HEAD~1").split()) == 3
     assert "main/added.py" in git(tmp_path, "diff-tree", "--cc", "--name-only", "HEAD~1").splitlines()
     return tmp_path

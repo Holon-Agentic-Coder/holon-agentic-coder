@@ -1,5 +1,3 @@
-"""The ``FakeGitHub`` double stays shaped like ``GitHubAdapter`` and never spawns a process."""
-
 from __future__ import annotations
 
 import ast

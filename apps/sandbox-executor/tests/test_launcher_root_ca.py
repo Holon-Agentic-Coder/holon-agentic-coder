@@ -1,5 +1,3 @@
-"""Tests for the host Root CA owned by ``launcher.root_ca`` (cache reuse, renewal, key mode) and its openssl calls."""
-
 import os
 import stat
 import subprocess
@@ -18,14 +16,12 @@ def _read_text(path: str) -> str:
 
 
 def _openssl_text(cert_path: str) -> str:
-    """Return ``openssl x509 -noout -text`` output for ``cert_path``."""
     result = subprocess.run(["openssl", "x509", "-in", cert_path, "-noout", "-text"], capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
     return result.stdout
 
 
 def _expires_within(cert_path: str, window_seconds: int = _THIRTY_DAYS_SECONDS) -> bool:
-    """True when ``cert_path`` expires inside ``window_seconds`` (openssl -checkend semantics)."""
     result = subprocess.run(
         ["openssl", "x509", "-in", cert_path, "-noout", "-checkend", str(window_seconds)], capture_output=True
     )
@@ -34,7 +30,6 @@ def _expires_within(cert_path: str, window_seconds: int = _THIRTY_DAYS_SECONDS) 
 
 
 def _make_ca_with_validity(cert_dir, days: int) -> tuple[str, str]:
-    """Write a throwaway CA pair valid for ``days`` at the cached-CA filenames."""
     cert_path = cert_dir / "holon-root-ca.crt"
     key_path = cert_dir / "holon-root-ca.key"
     subprocess.run(
@@ -71,7 +66,6 @@ def test_ca_generator(tmp_path):
     assert cert_path.endswith("holon-root-ca.crt")
     assert key_path.endswith("holon-root-ca.key")
 
-    # Second call should reuse existing cert
     c2, k2 = generate_root_ca(cert_dir=str(tmp_path))
     assert c2 == cert_path
     assert k2 == key_path
@@ -89,7 +83,6 @@ def test_ca_generator_produces_parseable_cert_and_private_key_mode(tmp_path):
 
 
 def test_ca_generator_emits_ca_key_usage_basic_constraints_and_validity(tmp_path):
-    """A CA without keyUsage is refused as a trust anchor by BoringSSL/Node, Go and strict OpenSSL."""
     cert_path, _ = generate_root_ca(cert_dir=str(tmp_path))
     text = _openssl_text(cert_path)
 
@@ -99,7 +92,6 @@ def test_ca_generator_emits_ca_key_usage_basic_constraints_and_validity(tmp_path
     assert "Certificate Sign" in text
     assert "CRL Sign" in text
     assert "X509v3 Subject Key Identifier" in text
-    # Not expiring inside the 30 day renewal window.
     assert _expires_within(cert_path) is False
 
 
@@ -115,7 +107,6 @@ def test_ca_generator_reuses_a_valid_cached_ca(tmp_path):
 
 
 def test_ca_generator_regenerates_near_expiry_cached_ca(tmp_path):
-    """`openssl x509 -noout` exits 0 for expired certs, so expiry needs its own check + rotation."""
     cert_path, key_path = _make_ca_with_validity(tmp_path, days=5)
     stale_pem = _read_text(cert_path)
     assert _expires_within(cert_path) is True
@@ -140,7 +131,6 @@ def test_ca_generator_raises_without_openssl(tmp_path, monkeypatch):
 
     assert "openssl" in str(excinfo.value).lower()
     assert "brew install openssl" in str(excinfo.value)
-    # Nothing bogus may be cached when generation never started.
     assert os.listdir(str(tmp_path)) == []
 
 

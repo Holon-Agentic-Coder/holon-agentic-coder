@@ -1,9 +1,3 @@
-"""The mounted-workspace cleanliness check ignores untracked plan directories an aborted attempt left behind.
-
-Each test runs `validate_mounted_workspace` against a real temporary git repository: an untracked file under the
-engine-owned `plans/I-*/` prefix is accepted, every other uncommitted change is still refused.
-"""
-
 from __future__ import annotations
 
 import shutil
@@ -23,7 +17,6 @@ def _git(cwd: Path, *args: str) -> str:
 
 
 def _isolate_git_identity(monkeypatch: pytest.MonkeyPatch, config_dir: Path) -> None:
-    # validate_mounted_workspace adds safe.directory to the global config, so each test owns its own file.
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(config_dir / "gitconfig"))
     monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
     for role in ("AUTHOR", "COMMITTER"):
@@ -33,7 +26,6 @@ def _isolate_git_identity(monkeypatch: pytest.MonkeyPatch, config_dir: Path) -> 
 
 @pytest.fixture(scope="module")
 def template_repo(tmp_path_factory: pytest.TempPathFactory) -> Path:
-    """A committed README.md and tracked plans/README.md on main, plus the plan branch ref; built once per module."""
     root = tmp_path_factory.mktemp("untracked-plans-template")
     with pytest.MonkeyPatch.context() as mp:
         _isolate_git_identity(mp, root)

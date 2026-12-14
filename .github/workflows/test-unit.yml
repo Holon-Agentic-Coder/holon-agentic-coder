@@ -9,14 +9,12 @@ on:
   merge_group:
     types: [checks_requested]
   workflow_dispatch:
-  # One full run a day, whatever the gate decided on the pushes to main; see "Pushes to main" in README.md.
   schedule:
     - cron: "23 3 * * *"
 
 permissions:
   contents: read
 
-# Pushes are keyed by SHA so a later main push never evicts a pending one.
 concurrency:
   group:
     ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.head_ref || format('{0}-{1}', github.ref,
@@ -45,13 +43,7 @@ jobs:
           - os: ubuntu-latest
             shard: 2
         include:
-          # Minimum absolute delta over the main baseline median before the relative gate may fail.
-          # macOS runners showed a 135.2 s same-code swing (235 s vs 370.2 s), so 150 s keeps pure
-          # runner variance below the gate while a real slowdown still exceeds it. ubuntu runs the
-          # same suite in ~120 s with no comparable swing, so it keeps the script default of 120 s:
-          # the relative gate there deliberately fires only around a doubling, and the 900 s ceiling
-          # remains the absolute backstop on both runners (main already reached 594 s on macos-latest
-          # as the unit suite grew to ~6,965 tests).
+          # why: macOS runners showed a 135.2 s same-code swing, so the 150 s minimum delta keeps pure variance below the gate while a real slowdown still exceeds it; ubuntu has no comparable swing and keeps the 120 s default.
           - os: ubuntu-latest
             timing-min-delta: 120
             shards: 1
@@ -79,8 +71,6 @@ jobs:
         with:
           submodules: true
 
-      # A push that changes only plans/, executions/ and holon-knowledge/ skips the steps below; see
-      # "Bookkeeping-Only Push Gate" in .github/workflows/README.md.
       - name: Bookkeeping gate
         id: bookkeeping
         uses: ./.github/actions/bookkeeping-gate
@@ -135,7 +125,6 @@ jobs:
           name: ci-timing-test-unit-${{ matrix.timing-job }}-${{ matrix.os }}
           path: ci-timing/record.json
           retention-days: 30
-          # A main push that the gate skipped writes no timing record; a full run without one still fails.
           if-no-files-found:
             ${{ steps.bookkeeping.outputs.skip != 'true' && steps.macos_gate.outputs.skip != 'true' && 'error' ||
             'ignore' }}

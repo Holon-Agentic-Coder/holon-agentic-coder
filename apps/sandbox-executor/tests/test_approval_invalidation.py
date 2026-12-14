@@ -1,5 +1,3 @@
-"""The once-per-head approval invalidation comment and the approval stamp, with injected seams and no network."""
-
 from __future__ import annotations
 
 import json
@@ -156,9 +154,6 @@ def test_official_review_alone_counts_as_a_posted_approval() -> None:
     context.stage_results["review"].payload["posting"] = {"dual_posted": False, "official_review": {"success": True}}
     fakes = Fakes([])
     assert invalidate_approval(context, _verdict(), fakes.lister, fakes.poster)["posted"] is True
-
-
-# --- the gh adapters, with subprocess.run monkeypatched: no network ---------------------------------------------------
 
 
 def fake_gh(monkeypatch: pytest.MonkeyPatch, returncode: int = 0, stdout: str = "") -> list[list[str]]:

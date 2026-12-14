@@ -1,5 +1,3 @@
-"""Hermetic loopback tests for the mitmproxy sidecar HTTP readiness probe."""
-
 import socket
 import threading
 import time
@@ -9,8 +7,6 @@ from sandbox_executor.launcher import proxy_readiness
 
 
 class _LoopbackListener:
-    """Loopback TCP listener whose handler decides how each accepted connection is answered."""
-
     def __init__(self, handler):
         self.handler = handler
         self.requests: list[bytes] = []

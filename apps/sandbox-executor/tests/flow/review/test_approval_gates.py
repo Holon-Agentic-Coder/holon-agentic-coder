@@ -1,5 +1,3 @@
-"""Stage 4 approval gates: the diff gate and the pipeline gate are independent, and only their conjunction approves."""
-
 from __future__ import annotations
 
 import json
@@ -48,7 +46,6 @@ def _ctx(tmp_path: Path) -> FlowContext:
 
 @pytest.fixture(autouse=True)
 def _no_git(monkeypatch):
-    """No coverage and no fingerprint unless a test says otherwise: these tests never reach git."""
     monkeypatch.setattr(approval_gates, "approval_covers", lambda *_a: ApprovalCoverage(False, CHANGED))
     monkeypatch.setattr(approval_gates, "approval_fingerprint_of", lambda *_a: None)
 

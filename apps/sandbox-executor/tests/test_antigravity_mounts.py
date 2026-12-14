@@ -1,5 +1,3 @@
-"""Tests for Antigravity docker session mounts and tmpfs configuration."""
-
 import os
 import sys
 

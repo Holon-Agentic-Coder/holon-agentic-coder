@@ -1,6 +1,3 @@
-"""The host never pushes a resolver head that changes the frozen module budget configuration without authorisation,
-and role containers see ``HOLON_ALLOW_MODULE_BUDGET_CHANGE`` only when the intent carries ``module_budget_change``."""
-
 from __future__ import annotations
 
 import os
@@ -83,7 +80,7 @@ def test_the_refusal_fails_closed_and_ignores_non_object_ids(repo: Path):
 
 @pytest.mark.parametrize(("intent_data", "expected"), [({}, None), (AUTHORISED, "1")])
 def test_role_dispatch_exports_the_flag_only_when_authorised(monkeypatch: pytest.MonkeyPatch, intent_data, expected):
-    monkeypatch.setenv(ALLOW_MODULE_BUDGET_CHANGE_ENV, "1")  # a host value never authorises by itself
+    monkeypatch.setenv(ALLOW_MODULE_BUDGET_CHANGE_ENV, "1")
     seen: dict[str, str | None] = {}
 
     def dispatcher(*args, **kwargs) -> int:

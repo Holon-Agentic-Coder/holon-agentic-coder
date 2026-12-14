@@ -1,11 +1,3 @@
-"""The stage-start templates of ``tests.flow.stage_templates`` give later stages what a fresh run gives them.
-
-One fresh run of the real stages is snapshotted after each stage and compared with a copy of the template that stops
-there, up to ids, times, commit shas and paths: the branches on origin and on the host, the host's checkout and status,
-every ledger file on every origin branch, and the context fields. The stage after it, run from the copy, must decide
-what the fresh run's own next stage decided.
-"""
-
 from __future__ import annotations
 
 import json
@@ -37,7 +29,6 @@ def _normalised(value: Any, root: Path) -> Any:
 
 
 def _ledger_files(origin: Path, branches: list[str]) -> dict[str, dict[str, str]]:
-    """Every file under holon-knowledge/ledger on each origin branch, read with one ``git cat-file --batch``."""
     listed = {
         branch: [
             line.split(None, 3)[2:]
@@ -62,7 +53,6 @@ def _ledger_files(origin: Path, branches: list[str]) -> dict[str, dict[str, str]
 
 
 def _snapshot(host: Path, origin: Path, ctx: FlowContext, root: Path) -> dict[str, Any]:
-    """What a later stage can read of the earlier stages' work, with ids, times, shas and paths normalised."""
     origin_branches = sorted(_git(origin, "for-each-ref", "--format=%(refname:short)", "refs/heads").splitlines())
     context = {k: v for k, v in ctx.to_dict().items() if k not in ("target_worktree", "logs")}
     snapshot = {
@@ -86,7 +76,6 @@ def _outcome(result: StageResult, calls: list[dict[str, Any]]) -> dict[str, Any]
 
 
 def _review(ctx: FlowContext, monkeypatch) -> StageResult:
-    """Stage 4 with its loop and boundary sync stubbed: what it checks out and reports from the copied state."""
     with monkeypatch.context() as mp:
         mp.setattr("sandbox_executor.flow.stages.review.at_stage_boundary", lambda *_, **__: None)
         mp.setattr("sandbox_executor.flow.review.loop.run_review_loop", lambda *_, **__: LOOP_RESULT)
@@ -94,7 +83,6 @@ def _review(ctx: FlowContext, monkeypatch) -> StageResult:
 
 
 def _next_stage(ctx: FlowContext, through: str, agents: FakeRoleAgents, monkeypatch) -> dict[str, Any]:
-    """Run the stage after ``through`` from ``ctx`` and return what it decided."""
     following = dict(
         zip(
             [name for name, _run in STAGES],
@@ -125,7 +113,6 @@ def test_each_template_copy_equals_the_fresh_run_at_its_stage_and_runs_the_next_
     outcomes["execute"] = _outcome(_review(fresh, monkeypatch), [])
 
     for index, (name, _run) in enumerate(STAGES):
-        # Not a vacuous comparison: main plus one branch per stage that ran, each with that stage's results.
         assert len(states[name]["origin_branches"]) == 2 + index
         assert sorted(states[name]["context"]["stage_results"]) == sorted(stage for stage, _ in STAGES[: index + 1])
         templated = tmp_path / f"templated-{name}"
@@ -134,19 +121,15 @@ def test_each_template_copy_equals_the_fresh_run_at_its_stage_and_runs_the_next_
         assert _snapshot(start.host, start.origin, start.ctx, templated) == states[name]
         assert start.agents.calls == []
         assert _next_stage(start.ctx, name, start.agents, monkeypatch) == outcomes[name]
-        # The copy never names the template: its checkpoints point at the copy only.
         for path in (start.host / ".holon").rglob("*"):
             if path.is_file():
                 assert "shared-stage-start" not in path.read_text(encoding="utf-8", errors="replace"), path
 
 
-# The spec test_plan_decision.py's recorded-decomposed test uses, so the check shares its template build.
 DECOMPOSED = AgentsSpec(plans=((9.0, SUB_INTENT_LIST),))
 
 
 def test_a_budget_plan_template_carries_the_decision_stage_3_reads(flow_repos, stage_start, tmp_path):
-    """The budget containers' decomposed plan up to Stage 2; its Stage 3 is a whole child flow (test_children.py), so
-    the next step compared is Stage 3's read of the plan row's decision."""
     host, origin = flow_repos
     agents = DECOMPOSED.agents(tmp_path, origin)
     fresh = DECOMPOSED.context(host, agents)

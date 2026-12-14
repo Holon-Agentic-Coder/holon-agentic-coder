@@ -1,10 +1,3 @@
-"""Tests for the macOS relevance gate's decision script: the rule order, the log, ``main`` and the offline replay.
-
-The changed files come from a ``FixtureRepo`` (a real temporary repository) or from a recording runner that fails the
-test when an event rule should have decided without git; the per-file rules are tested in
-``test_macos_relevance_rules.py`` and the wiring into the unit workflow in ``test_macos_relevance_wiring.py``.
-"""
-
 from __future__ import annotations
 
 import json
@@ -47,8 +40,6 @@ def repo(tmp_path: Path) -> FixtureRepo:
 
 
 class RecordingRunner:
-    """A ``GitRunner`` that records its calls and raises the error it is given, or ``AssertionError``."""
-
     def __init__(self, error: Exception | None = None) -> None:
         self.calls: list[list[str]] = []
         self.error = error or AssertionError("git must not be called")

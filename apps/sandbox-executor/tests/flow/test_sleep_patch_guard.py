@@ -1,5 +1,3 @@
-"""Fail when a test patches ``time.sleep`` process-wide instead of using ``scoped_sleep_patch``."""
-
 from __future__ import annotations
 
 import ast
@@ -19,14 +17,12 @@ def _is_sleep_string(node: ast.expr) -> bool:
 
 
 def _is_time_module(node: ast.expr) -> bool:
-    """``time`` or an attribute chain ending in ``.time`` such as ``module.time``."""
     if isinstance(node, ast.Name):
         return node.id == "time"
     return isinstance(node, ast.Attribute) and node.attr == "time"
 
 
 def _is_time_sleep_object_patch(call: ast.Call) -> bool:
-    """``patch.object(time, "sleep")`` or ``monkeypatch.setattr(time, "sleep", ...)``."""
     args = call.args
     return (
         len(args) >= 2 and _is_time_module(args[0]) and isinstance(args[1], ast.Constant) and args[1].value == "sleep"
@@ -39,7 +35,6 @@ def _call_name(call: ast.Call) -> str:
 
 
 def find_violations(source: str) -> list[int]:
-    """Return the line numbers of process-wide ``time.sleep`` patches in ``source``."""
     lines = []
     for node in ast.walk(ast.parse(source)):
         if not isinstance(node, ast.Call) or _call_name(node) not in PATCH_NAMES | {"object"}:

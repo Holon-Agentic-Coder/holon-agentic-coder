@@ -1,5 +1,3 @@
-"""Unit tests for containerised Holon Review Loop Agent."""
-
 import json
 import os
 import shutil
@@ -38,11 +36,6 @@ from tests.review_loop_stubs import (  # noqa: F401  (_CLEAN_MERGE and _ledger a
 
 @pytest.fixture(autouse=True)
 def _sandboxed_clean_reviewers(monkeypatch):
-    """Run every review-loop test inside a simulated sandbox with clean fake reviewers (no runner is ever called).
-
-    Mergeability and CI then decide the outcome as they did before the real ensemble was wired in; the tests of the
-    ensemble wiring and of the host refusal override this explicitly.
-    """
     install_fake_reviewers(monkeypatch)
 
 
@@ -98,8 +91,6 @@ def _prepared(branch: str):
 
 
 class TestReviewLoopEntrypoint:
-    """Test suite for entrypoint.review_loop."""
-
     def test_run_cmd_success(self):
         proc = run_cmd(["echo", "hello"], check=True)
         assert proc.returncode == 0
@@ -114,7 +105,6 @@ class TestReviewLoopEntrypoint:
         ledger_dir.mkdir(parents=True, exist_ok=True)
         (tmp_path / ".git").mkdir()
 
-        # Seed intent and plan ledger
         intents_file = ledger_dir / "intents.jsonl"
         intents_file.write_text(
             json.dumps({"branch": "I-100-test", "slug": "test", "description": "test intent"}) + "\n"
@@ -324,8 +314,6 @@ class TestReviewLoopEntrypoint:
 
 
 class TestCLIDispatchReviewLoop:
-    """Test CLI dispatch of review-loop."""
-
     def test_cli_dispatches_docker_container_by_default(self, monkeypatch: pytest.MonkeyPatch):
         from sandbox_executor.cli import main as cli_main
 
@@ -381,8 +369,6 @@ class TestCLIDispatchReviewLoop:
 
 
 class TestReviewLoopGitHubCLIDiagnostics:
-    """Test suite verifying GitHub CLI (gh) detection and diagnostics in review loop."""
-
     def test_post_pr_review_consensus_detects_gh_and_executes_commands(self, monkeypatch: pytest.MonkeyPatch):
         from sandbox_executor.flow import post_pr_review_consensus
 
@@ -532,21 +518,14 @@ def test_run_cmd_clone_echo_and_failure_carry_no_token_fragment(clone_leak_env, 
     assert "returned error: 403" in output
 
 
-# --------------------------------------------------------------------------------------
-# Fail-closed entrypoint preparation: resolve, then validate the mounted worktree in place
-# --------------------------------------------------------------------------------------
-
 PR_HEAD_SHA = "0123456789abcdef0123456789abcdef01234567"
 ENTRYPOINT = "sandbox_executor.entrypoint.review_loop"
 
 
-#: The origin URL the fake git reports.
 FAKE_REPO_URL = "https://github.com/acme/widgets.git"
 
 
 class FakeGitCommands:
-    """A fake ``run_cmd`` that records argv and answers git commands from a small rule table."""
-
     def __init__(
         self,
         head_sha: str = PR_HEAD_SHA,
@@ -558,10 +537,8 @@ class FakeGitCommands:
         self.calls: list[list[str]] = []
         self._head_sha = head_sha
         self._fail_on = fail_on
-        # Successive answers for 'git rev-parse HEAD'; the last one repeats.
         self._heads = list(heads or [head_sha])
         self._origin_url = origin_url
-        # What 'git symbolic-ref --short -q HEAD' reports; empty reads as a detached HEAD.
         self._branch = branch
 
     def __call__(self, args, cwd=None, env=None, check=True):
@@ -573,7 +550,6 @@ class FakeGitCommands:
             return subprocess.CompletedProcess(args, 0, stdout=f"{self._origin_url}\n", stderr="")
         if verb == "symbolic-ref":
             if args[-1].startswith("refs/heads/"):
-                # The re-attach of a HEAD detached at the branch tip ('git symbolic-ref ... HEAD refs/heads/<b>').
                 self._branch = args[-1].removeprefix("refs/heads/")
             return subprocess.CompletedProcess(args, 0 if self._branch else 1, stdout=f"{self._branch}\n", stderr="")
         if verb == "rev-parse" and any("HEAD" in a for a in args):
@@ -627,7 +603,6 @@ def _run_entrypoint(repo_dir: Path, target: str, fake_git: FakeGitCommands, *ext
     return exit_info.value.code, loop_spy, github, gh_calls
 
 
-#: git verbs that would change, re-create or network-sync the mounted host worktree during preparation.
 _DESTRUCTIVE_GIT_VERBS = ("clone", "fetch", "reset", "clean", "checkout", "rebase", "merge")
 
 
@@ -680,7 +655,6 @@ def test_host_dispatch_label_flows_into_ledger_rows_and_the_posted_heading(tmp_p
     assert "--max-iterations=1" in args
     assert res["consensus"]["iterations"] == 4
     assert res["consensus"]["passes"] == 1
-    # Label units stay paired: the label (4) reports against the label budget (4), not the remaining pass limit (1).
     assert res["consensus"]["max_review_iterations"] == 4
     assert res["total_iterations"] == 4
     assert res["max_iterations"] == 4
@@ -766,13 +740,10 @@ def _real_git(cwd, *args) -> str:
 
 
 def _isolate_git_global_config(monkeypatch, tmp_path):
-    """Point git's global config at a throwaway file so the production ``safe.directory`` write and any
-    identity reads never touch the host's real ``~/.gitconfig``."""
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(tmp_path / "gitconfig"))
 
 
 def _seed_local_remote(tmp_path):
-    """A bare local remote with one commit on main carrying a ledger file; returns (remote, seed) paths."""
     remote = tmp_path / "remote.git"
     seed = tmp_path / "seed"
     seed.mkdir()

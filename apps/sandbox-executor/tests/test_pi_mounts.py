@@ -1,5 +1,3 @@
-"""Hermetic checks of the docker arguments that give pi a writable, user-owned home."""
-
 from pathlib import Path
 
 import pytest
@@ -92,7 +90,6 @@ def test_probe_command_carries_parents_before_the_file_mount(fake_home: Path) ->
         for i, spec in ((i, cmd[i + 1]) for i in range(len(cmd) - 1))
         if cmd[i] in ("--tmpfs", "-v")
     ]
-    # Every parent of the sessions directory is an owned tmpfs, so no root-created parent remains.
     assert destinations == [PI_DIR, AGENT_DIR, MODELS_DEST]
 
 

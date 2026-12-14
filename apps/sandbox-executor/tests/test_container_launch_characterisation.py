@@ -1,13 +1,3 @@
-"""Golden characterisation of the role-container launch, pinned before the launcher left the CLI package.
-
-Every scenario drives a public entry point re-exported by `sandbox_executor.cli` and patches only stdlib module
-attributes (`subprocess.run`, `shutil.which`, `socket.create_connection`, `tempfile.mkstemp`, `sys.stdin`,
-`sys.platform`) or domain modules (`git_flow`, `launcher.root_ca`, `launcher.run_tracking`), never a `cli.<function>`
-name, so the same assertions hold wherever the launch code lives. Each launch pins the docker argv (the redacted
-`Executing:` line included), the sorted `--env-file` lines and the exit code, after run-specific paths are swapped for
-placeholders.
-"""
-
 import io
 import logging
 import os
@@ -27,7 +17,6 @@ from sandbox_executor.agent_runner import SANDBOX_WORKSPACE_MOUNT
 from sandbox_executor.budgets import StageTimer, active_stage_timer
 from sandbox_executor.launcher import root_ca, run_tracking
 
-# Synthetic credentials only: a fixed filler after each real-looking prefix.
 GITHUB_TOKEN = "ghp_" + "A1b2C3d4" * 5
 URL_PASSWORD = "s3cretPassw0rd"
 CLAUDE_API_KEY = "sk-ant-api03-" + "x" * 40
@@ -36,8 +25,6 @@ WORKTREE = "/work/flow-x"
 
 @dataclass
 class Launch:
-    """What one launch produced, with run-specific values replaced by placeholders."""
-
     code: int
     docker_runs: list[list[str]]
     env_file_lines: list[str]
@@ -46,8 +33,6 @@ class Launch:
 
 
 class _ProxyConnection:
-    """A proxy connection that answers the readiness request with an HTTP status line."""
-
     def __enter__(self) -> "_ProxyConnection":
         return self
 
@@ -67,18 +52,14 @@ class _ProxyConnection:
 
 @pytest.fixture
 def launch_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
-    """Hermetic launch surroundings: fake docker, a temp home, a fixed platform and a recording `subprocess.run`."""
     home = tmp_path / "home"
     home.mkdir()
-    # The suite-wide isolation keeps the harness's own HOLON_* names (a simulated sandbox sets HOLON_ROLE and
-    # HOLON_IN_SANDBOX); the launch forwards every HOLON_* variable, so each scenario starts from none.
     for name in list(os.environ):
         if name.startswith("HOLON_"):
             monkeypatch.delenv(name)
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setattr(sys, "platform", "linux")
     monkeypatch.setattr(sys, "stdin", io.StringIO())
-    # An earlier test may have run `configure_cli_logging`, whose handler would add INFO lines to stderr.
     monkeypatch.setattr(logging.getLogger("sandbox_executor"), "handlers", [])
     monkeypatch.setattr(shutil, "which", lambda name: f"/usr/bin/{name}" if name == "docker" else None)
     state: dict[str, Any] = {"runs": [], "env_files": [], "tmp": str(tmp_path), "worktree_calls": []}
@@ -103,7 +84,6 @@ def launch_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any
         return str(home / ".holon" / "certs" / "ca.crt"), str(home / ".holon" / "certs" / "ca.key"), False
 
     monkeypatch.setattr(subprocess, "run", fake_run)
-    # The role container's client is tracked through `run_tracked`; route it to the recording `subprocess.run`.
     monkeypatch.setattr(run_tracking, "run_tracked", lambda cmd, env=None: subprocess.run(cmd, env=env).returncode)
     monkeypatch.setattr(git_flow, "sandbox_worktree_mounts", fake_worktree_mounts)
     monkeypatch.setattr(root_ca, "_ensure_root_ca", fake_ca)
@@ -111,7 +91,6 @@ def launch_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any
 
 
 def _normalise(text: str, state: dict[str, Any]) -> str:
-    """Swap the env-file path, the temp root and generated directory suffixes for stable placeholders."""
     for env_file in state["env_files"]:
         text = text.replace(env_file, "<ENV_FILE>")
     text = text.replace(state["tmp"], "<TMP>")
@@ -119,7 +98,6 @@ def _normalise(text: str, state: dict[str, Any]) -> str:
 
 
 def _launch(state: dict[str, Any], capsys: pytest.CaptureFixture[str], call: Any) -> Launch:
-    """Run `call` under a fixed 600-second stage timer and return its normalised record."""
     timer = StageTimer("plan", 600.0, clock=lambda: 1000.0)
     with active_stage_timer(timer):
         code = call()
@@ -130,24 +108,20 @@ def _launch(state: dict[str, Any], capsys: pytest.CaptureFixture[str], call: Any
 
 
 def _assert_no_secret_on_argv(launch: Launch, *secrets: str) -> None:
-    """No credential value may appear on any recorded argv or on stdout."""
     for secret in secrets:
         assert all(secret not in arg for run in launch.docker_runs for arg in run)
         assert secret not in launch.stdout
 
 
 def _check(name: str, launch: Launch) -> None:
-    """Compare a launch record with its pinned literal."""
     assert launch == EXPECTED[name]
 
 
 def _argv(command: str) -> list[str]:
-    """Split a pinned command line; no pinned argv element contains a space."""
     return command.split(" ")
 
 
 def _executing(command: str) -> str:
-    """The stdout line printed just before `docker run`; none of the pinned argvs carries a redactable value."""
     return f"Executing: {command}\n"
 
 
@@ -499,7 +473,6 @@ def test_pi_runner_with_local_llm(launch_env, capsys, monkeypatch):
         ),
     )
     _check("pi_local_llm", launch)
-    # The generated agent directory is removed once the container returns.
     home = Path(os.environ["HOME"])
     assert list((home / ".holon" / "tmp").glob("holon-pi-agent-*")) == []
 
@@ -555,7 +528,6 @@ def test_token_reduce_attaches_to_an_external_proxy(launch_env, capsys, monkeypa
     )
     _check("token_reduce_attach", launch)
     assert probes == [(("proxy.example", 3128), 2.0)]
-    # Only docker run was spawned: no sidecar, no network.
     assert [run[:2] for run in launch_env["runs"]] == [["docker", "run"]]
     _assert_no_secret_on_argv(launch, URL_PASSWORD)
 
@@ -564,7 +536,6 @@ def test_host_proxy_envs_and_coherence(launch_env, monkeypatch):
     del launch_env
     monkeypatch.setenv("HOLON_PROXY_URL", "http://127.0.0.1:9090")
     monkeypatch.setattr(socket, "create_connection", lambda *args, **kwargs: _ProxyConnection())
-    # The fake CA generator's paths do not exist, so no CA variables are added.
     assert cli.get_host_proxy_envs() == {
         "HTTP_PROXY": "http://127.0.0.1:9090",
         "HTTPS_PROXY": "http://127.0.0.1:9090",

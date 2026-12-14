@@ -1,6 +1,3 @@
-"""Template hygiene: no unmatched placeholder braces, the shipped prompts carry the test-run and commit rules, and the
-review prompt and its in-code twin carry one posted-review shape and the reviewer data block contract."""
-
 import pathlib
 import re
 from collections.abc import Callable
@@ -15,7 +12,6 @@ from sandbox_executor.scaffold_prompts import EXECUTOR_TEMPLATE, PLANNER_TEMPLAT
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[3]
 TEMPLATES = sorted((REPO_ROOT / "holon-config" / "prompts").glob("*.template.md"))
 COMPLETE = re.compile(r"\{([a-z][a-z0-9_]*)\}")
-# Bare names the planner renders through render_placeholders.
 PLANNER_KEYS = {
     "timestamp",
     "agent",
@@ -37,9 +33,7 @@ REVIEW_TEMPLATES = {"markdown": MARKDOWN_TEMPLATE, "scaffold": REVIEW_LOOP_TEMPL
 CONFLICT_RESOLVER_PROMPT = (REPO_ROOT / "holon-config" / "prompts" / "conflict_resolver.template.md").read_text(
     encoding="utf-8"
 )
-# The review prompt's line count before the posted-shape rewrite; the prompt must stay shorter.
 FORMER_REVIEW_PROMPT_LINES = 288
-# Lower-case loop invariants every review prompt must state.
 REVIEW_INVARIANT_PHRASES = (
     "approves unanimously",
     "zero critical, zero important and zero open nit findings",
@@ -54,7 +48,6 @@ REVIEW_INVARIANT_PHRASES = (
     "never run `gh pr merge`",
     "merging remains with the human maintainer",
 )
-# Lower-case test-run rule phrases both the planner and the executor prompt must carry.
 TEST_RUN_RULE_PHRASES = (
     "only when the intent requires measuring performance or timing behaviour",
     "state n and the reason",
@@ -62,15 +55,12 @@ TEST_RUN_RULE_PHRASES = (
     "-n auto --dist worksteal",
     "median",
 )
-# Lower-case foreground rule phrases the planner, executor and review-loop prompts must carry: a backgrounded test or
-# lint run cannot report back in the container, so the turn supervisor would stop the agent as stalled.
 FOREGROUND_RULE_PHRASES = (
     "run tests and lint in the foreground",
     "wait for the result in the same turn",
     "never background a command",
     "and end the turn",
 )
-# Lower-case code placement and complexity phrases both the planner and the executor prompt must carry.
 CODE_PLACEMENT_RULE_PHRASES = (
     "module that owns the data",
     "one module per stage, command, runner or provider",
@@ -85,18 +75,10 @@ CODE_PLACEMENT_RULE_PHRASES = (
 
 
 def known_names(texts: list[str]) -> set[str]:
-    """Return every name used as a complete ``{name}`` placeholder in ``texts``, plus the planner's keys."""
     return PLANNER_KEYS | {name for text in texts for name in COMPLETE.findall(text)}
 
 
 def unmatched_placeholders(text: str, names: set[str]) -> list[tuple[int, str]]:
-    """Return ``(line_number, name)`` for each known ``{name`` that is not a well-formed ``{name}`` placeholder.
-
-    A planner key must close immediately, because ``render_placeholders`` substitutes only ``{key}``: ``{plan_id here}``
-    would render as ``P-1 here}``. Any other name may open a brace group closed later on its line, such as
-    ``{standard | elevated}`` or ``{bullets with rule IDs}``, which is prose for the agent to fill in. A lone ``{``
-    names nothing and is ignored.
-    """
 
     def opener(group: set[str], close_ahead: str) -> str:
         alternatives = "|".join(map(re.escape, sorted(group))) or r"(?!)"
@@ -132,13 +114,11 @@ def test_shipped_templates_have_no_unmatched_placeholders() -> None:
 
 
 def rendered_planner() -> str:
-    """Return the shipped planner template rendered with a dummy value for every planner key."""
     template = (REPO_ROOT / "holon-config" / "prompts" / "planner.template.md").read_text(encoding="utf-8")
     return render_placeholders(template, {name: f"dummy-{name}" for name in PLANNER_KEYS})
 
 
 def rendered_executor() -> str:
-    """Return the shipped executor template rendered through the executor's own prompt builder."""
     return build_execution_prompt(
         repo_dir=str(REPO_ROOT),
         plan_branch="P-1-test",
@@ -152,7 +132,6 @@ def rendered_executor() -> str:
 
 
 def normalised(text: str) -> str:
-    """Collapse every whitespace run to one space and lower-case, so prettier rewrapping cannot break assertions."""
     return " ".join(text.split()).lower()
 
 
@@ -193,7 +172,6 @@ def test_rendered_executor_expands_every_placeholder() -> None:
 
 
 def fenced_block(text: str, after: str) -> str:
-    """The body of the first fenced block that follows the heading ``after``."""
     section = text.split(after, 1)[1]
     match = re.search(r"^```[a-z]*\n(.*?)^```$", section, re.MULTILINE | re.DOTALL)
     assert match, f"no fenced block after {after!r}"
@@ -201,12 +179,10 @@ def fenced_block(text: str, after: str) -> str:
 
 
 def posted_shape_block(text: str) -> str:
-    """The fenced "Posted review shape" block of a review template."""
     return fenced_block(text, "## Posted review shape")
 
 
 def reviewer_data_section(text: str) -> str:
-    """The "Reviewer data block" section of a review template, up to the next rule."""
     return text.split("### Reviewer data block", 1)[1].split("\n---\n", 1)[0]
 
 
@@ -400,7 +376,6 @@ def test_resolver_prompt_says_split_and_never_edit_the_budget() -> None:
     assert BUDGET_CONFIG_PATH in text
 
 
-#: One distinctive lower-case phrase set per review loop operating rule.
 REVIEW_OPERATING_RULES = {
     "conflict gate": (
         "`mergeable` and `mergestatestatus`",

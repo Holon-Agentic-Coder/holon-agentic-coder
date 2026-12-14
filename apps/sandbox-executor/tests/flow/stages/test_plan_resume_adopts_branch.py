@@ -1,5 +1,3 @@
-"""Reproduce and verify the three Stage 2 kill windows and resume adoption of complete plan branches."""
-
 from __future__ import annotations
 
 from collections.abc import Callable, Iterator
@@ -40,7 +38,6 @@ from tests.flow.stage_templates import StageStart
 
 
 def _plan_branches(repo: Path) -> list[str]:
-    """List the plan branch names ('.../P-.../_', not execution branches) in ``repo``'s refs/heads."""
     raw = _git(repo, "for-each-ref", "--format=%(refname:short)", "refs/heads/")
     return sorted(
         name
@@ -52,8 +49,6 @@ def _plan_branches(repo: Path) -> list[str]:
 def _after_stage_1(
     stage_start: Callable[..., StageStart], checkpoint_path: Path | None = None
 ) -> tuple[Path, Path, FlowContext]:
-    """The host, origin and context after the real Stage 1, from its stage-start template; these tests are about
-    Stage 2 (test_dispatch.py's Stage 1 tests and test_stage_templates.py prove the template's Stage 1)."""
     start = stage_start("intent")
     if checkpoint_path is not None:
         start.ctx.checkpoint_path = str(checkpoint_path)
@@ -62,7 +57,6 @@ def _after_stage_1(
 
 @contextmanager
 def _kill_stage2_at(attr: str, monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    """Simulate a kill inside Stage 2 by raising KeyboardInterrupt when ``stages.plan.<attr>`` is called."""
 
     def _kill(*_args: Any, **_kwargs: Any) -> Any:
         raise KeyboardInterrupt("simulated kill")
@@ -78,7 +72,6 @@ def _resume_from_plan(
     origin: Path,
     clock_offset: int = 5,
 ) -> tuple[FlowContext, FakeRoleAgents, dict[str, StageResult]]:
-    """Load ``checkpoint_path``, attach a fresh FakeRoleAgents with ``clock_offset`` and run from Stage 2."""
     checkpoint = load_checkpoint(str(checkpoint_path))
     ctx = checkpoint.context
     agents = FakeRoleAgents(tmp_path, origin, clock_offset=clock_offset)
@@ -89,16 +82,12 @@ def _resume_from_plan(
 
 
 class _KillBeforePushAgents(FakeRoleAgents):
-    """Fake planner that commits its plan branch locally and is killed before the host can push."""
-
     def _plan(self, work: Path, args: list[str], kwargs: dict[str, Any]) -> int:
         super()._plan(work, args, kwargs)
         raise KeyboardInterrupt("killed after planner commit, before host push")
 
 
 class _KillInsidePlannerAgents(FakeRoleAgents):
-    """Fake planner that creates its local plan branch and is killed before committing the plan or row."""
-
     def _plan(self, work: Path, args: list[str], _kwargs: dict[str, Any]) -> int:
         intent_branch, agent, model = args
         plan_id = f"P-{self.now()}-{ticker_for(agent)}-{model_code(model)}"
@@ -108,8 +97,6 @@ class _KillInsidePlannerAgents(FakeRoleAgents):
 
 
 class TestKillWindowResume:
-    """Acceptance criterion 1 & 2: each Stage 2 kill window resumes cleanly from plan without duplicate branches."""
-
     def test_w3_kill_after_push_resumes_and_adopts_pushed_plan_branch(self, flow_repos, tmp_path, monkeypatch):
         host, origin = flow_repos
         cp_path = tmp_path / "checkpoint.json"
@@ -193,8 +180,6 @@ class TestKillWindowResume:
 
 
 class TestPlanCandidatesAndAdoption:
-    """Step 2 unit tests: candidate discovery, completeness checks, numeric timestamp ordering and adoption."""
-
     def test_branch_without_plans_jsonl_row_is_incomplete(self, stage_start, tmp_path):
         host, origin, ctx = _after_stage_1(stage_start)
         intent_prefix = ctx.intent_branch.removesuffix("/_")
@@ -301,8 +286,6 @@ class TestPlanCandidatesAndAdoption:
 
 
 class TestStage2AdoptionWiring:
-    """Step 3 tests: two complete plan branches, no/incomplete branches, and failed push of local-only branch."""
-
     def test_two_complete_plan_branches_adopt_the_newest_without_redispatching(self, flow_repos, tmp_path):
         host, origin = flow_repos
         first_agents = FakeRoleAgents(tmp_path, origin, clock_offset=0)
@@ -317,7 +300,6 @@ class TestStage2AdoptionWiring:
         ctx.intent_data["replan_feedback"] = "re-plan requested"
         ctx.plan_branch = None
         assert run_plan_stage(ctx).status == StageStatus.SUCCESS
-        # A re-plan request dispatches the planner although a complete plan branch already exists.
         assert second_agents.roles() == ["planner"]
         second_branch = ctx.plan_branch
         assert second_branch is not None and second_branch != first_branch
@@ -343,7 +325,6 @@ class TestStage2AdoptionWiring:
         res = run_plan_stage(ctx)
 
         assert res.status == StageStatus.SUCCESS
-        # Stage 1 ran in the template; Stage 2 dispatched the planner once.
         assert agents.roles() == ["planner"]
         assert ctx.plan_branch is not None and ctx.plan_branch != stale
         assert any(stale in line and "ignored" in line for line in ctx.logs)
@@ -366,8 +347,6 @@ class TestStage2AdoptionWiring:
 
 
 class TestRecordPlanBranchBeforePush:
-    """Step 4 tests: checkpoint records plan_branch before host push, restores live context and strips feedback."""
-
     def test_checkpoint_records_plan_branch_before_failed_push(self, stage_start, tmp_path):
         cp_path = tmp_path / "checkpoint.json"
         host, origin, ctx = _after_stage_1(stage_start, checkpoint_path=cp_path)
@@ -429,7 +408,6 @@ class TestRecordPlanBranchBeforePush:
         assert saved_cp.context.plan_branch == new_branch
         assert "plan" not in saved_cp.completed_stages
         assert "replan_feedback" not in saved_cp.context.intent_data
-        # Live context was restored in full:
         assert ctx.plan_branch == "I-1-old/P-1-CLA-CO5.5/_"
         assert ctx.stage_results["plan"].status == StageStatus.SUCCESS
         assert ctx.intent_data["replan_feedback"] == "over budget: shrink plan"

@@ -1,5 +1,3 @@
-"""Tests for the shared redaction module and its re-export from the executor entrypoint."""
-
 from uuid import uuid4
 
 import pytest
@@ -65,8 +63,6 @@ def test_git_and_flow_use_the_shared_redactor() -> None:
 def test_executor_run_cmd_echo_masks_a_bare_token_and_env_literal(
     gh_probe: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """`run_cmd` echoes through the canonical command redactor, not `redact_args` alone."""
-    # Neutral name and construction keep CodeQL from tainting `run_cmd`'s masked echo from this test value.
     web_value = "mitmweb-" + uuid4().hex
     monkeypatch.setenv("HOLON_MITM_WEB_PASSWORD", web_value)
     leaky = f"{gh_probe} {web_value}"
@@ -111,7 +107,6 @@ def test_redact_command_masks_anthropic_keys_in_inline_agent_settings() -> None:
 
 
 def test_agent_secret_redaction_matches_golden_output(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Pins `redact_agent_secrets` to the exact output captured from main before the module move."""
     for name in ("GH_TOKEN", "HOLON_AGENT_KEY"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("GITHUB_TOKEN", "literal-" + "Q7" * 6)
@@ -142,7 +137,6 @@ def test_agent_secret_redaction_matches_golden_output(monkeypatch: pytest.Monkey
 def test_redact_env_literals_default_names_are_unchanged(monkeypatch: pytest.MonkeyPatch) -> None:
     pw_sample = make_probe("mitmweb")
     monkeypatch.setenv("HOLON_MITM_WEB_PASSWORD", pw_sample)
-    # The ledger path keeps its original three names; the dashboard password is a command-echo addition.
     assert redact_env_literals(f"pw {pw_sample}") == f"pw {pw_sample}"
     assert redact_env_literals(f"pw {pw_sample}", names=COMMAND_ECHO_ENV_NAMES) == f"pw {REDACTION_MARKER}"
 
@@ -212,7 +206,6 @@ def test_redact_command_does_not_mask_a_branch_named_after_a_secret_word() -> No
         ("ANTHROPIC_API_KEY", True),
         ("CLAUDE_CODE_OAUTH_TOKEN", True),
         ("HOLON_DB_PASSWD", True),
-        # Settings are classified by the shape of their value, never by name alone.
         ("HOLON_AGENT_SETTINGS", False),
         ("GIT_CONFIG_KEY_1", False),
         ("GIT_CONFIG_COUNT", False),
@@ -223,7 +216,6 @@ def test_is_secret_env_name(name: str, expected: bool) -> None:
 
 
 def test_redact_command_catches_a_key_and_value_split_across_arguments() -> None:
-    """The joined-line pass masks a `password:` key whose value arrives as the next argument."""
     probe = make_probe("s")
     line = redact_command(["mysql", "--host", "db.internal", "password:", probe])
     assert_no_fragment(line, probe)
@@ -239,16 +231,12 @@ def test_camel_case_api_key_json_is_masked_everywhere() -> None:
 
 
 def test_high_entropy_blob_without_a_provider_prefix_is_not_masked() -> None:
-    """The provider sweep is a closed list of literal prefixes, not a generic high-entropy rule."""
     blob = (uuid4().hex + uuid4().hex).upper() + "+/=="
     line = f"layer digest {blob} ok"
     assert redact_agent_secrets(line) == line
     assert redact_command(["echo", blob]) == f"echo {blob}"
 
 
-# Outputs captured from `redact_text` on main before the move (506b4fb). Only `sk-ant-`, `apikey` and
-# password-bearing userinfo outside `http(s)://` were added to the pattern set, so text without them
-# must redact byte for byte as it did there.
 _MAIN_REDACT_TEXT_GOLDEN = [
     ("token: abc123def", "token: *******"),
     ('api_key: "abc123"', 'api_key: "*******"'),
@@ -272,7 +260,6 @@ def test_redact_text_matches_main_on_ledger_inputs(line: str, expected: str) -> 
 def test_executor_run_cmd_redacts_before_the_250_character_clamp(
     offset: int, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """A provider value straddling the per-argument clamp leaves no 8-character fragment behind."""
     probe = make_gh_probe()
     long_arg = "x" * offset + probe + "y" * 40
 
@@ -289,7 +276,6 @@ def test_executor_run_cmd_redacts_before_the_250_character_clamp(
     assert f"--branch {BRANCH}" in captured.out
 
 
-# Proxy URL forms whose userinfo password must be masked, beyond `http(s)://`.
 _PROXY_URL_FORMS = [
     pytest.param("alice:{v}@proxy.corp:8080", id="schemeless"),
     pytest.param("alice:{v}@", id="schemeless-no-host"),
@@ -354,7 +340,6 @@ def test_carries_url_password(value: str, expected: bool) -> None:
 
 
 def _delimited_probe() -> str:
-    """A runtime-built password holding a raw `/`, `?` and `#`, the characters that end an authority."""
     return make_probe("a") + "/" + make_probe("b") + "?" + make_probe("c") + "#" + make_probe("d")
 
 
@@ -364,7 +349,6 @@ _URL_USERINFO_CASES = [pytest.param(form, seps, id=case_id) for case_id, form, s
 @pytest.mark.parametrize(("form", "separators"), _URL_USERINFO_CASES)
 @pytest.mark.parametrize("name", ["HOLON_PROXY_URL", "HOLON_LOCAL_BASE_URL", "HTTP_PROXY"])
 def test_url_userinfo_is_masked_and_carried_in_every_shape(name: str, form: str, separators: tuple[str, ...]) -> None:
-    """Every scheme / `//` / path / password shape: the echo and the warning are masked, env-file routing fires."""
     value, parts = make_url_probe(form, separators)
     shown = redact_command(["docker", "run", "-e", f"{name}={value}", "img"])
     warning = redact_url_value(value)
@@ -398,7 +382,6 @@ def test_credential_free_url_is_byte_identical(name: str, value: str) -> None:
     ],
 )
 def test_starts_with_url_authority_anchors_on_the_start(value: str, expected: bool) -> None:
-    """A `//` later in the value (path or password) does not make a schemeless value an authority."""
     assert url_authority.starts_with_url_authority(value) is expected
 
 
@@ -417,7 +400,6 @@ def test_at_sign_outside_the_userinfo_is_not_masked(line: str) -> None:
 
 
 def test_redactor_masks_the_userinfo_of_a_delimited_password() -> None:
-    """The redactor masks a password containing delimiters."""
     sample = _delimited_probe()
     url = f"https://alice:{sample}@{REPO}"
     assert redaction.redact_text(url) == f"https://{REDACTION_MARKER}@{REPO}"
@@ -465,7 +447,6 @@ def test_redact_then_truncate_masks_a_token_straddling_the_cut() -> None:
     assert bounded is not None and len(bounded) <= 500
     assert bounded.endswith(redaction.TRUNCATION_MARKER)
     assert_no_fragment(bounded, probe[3:])
-    # The old order: a cut prefix is too short for the provider sweep and leaks a fragment.
     assert probe[:10] in redaction.redact_text(text[:500])
 
 
@@ -500,7 +481,6 @@ def test_holon_agent_settings_stays_out_of_the_command_echo_names() -> None:
     ],
 )
 def test_redact_command_single_arg_with_secret_flag_suffix_does_not_leak_prefix(template: str) -> None:
-    """A compound single argument whose prefix before `=` ends with a secret-flag suffix is still redacted."""
     secret_a = make_probe("a")
     secret_b = make_probe("b")
     arg = template.format(a=secret_a, b=secret_b)

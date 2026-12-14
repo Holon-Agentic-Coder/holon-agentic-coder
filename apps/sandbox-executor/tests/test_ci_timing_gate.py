@@ -1,9 +1,3 @@
-"""Unit tests for scripts/ci_timing_gate.py, using fake clocks, fetchers and openers only (never the network).
-
-The record format has its own module (``test_ci_timing_record.py``) and so has compare mode on test time
-(``test_ci_timing_compare.py``); the fakes they share are in ``ci_timing_fixtures.py``.
-"""
-
 from __future__ import annotations
 
 import http.client
@@ -47,11 +41,7 @@ DEFAULTS = Thresholds()
 
 @pytest.fixture(autouse=True)
 def no_step_summary(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Keep the job summary and run metadata out of every test unless a test sets them."""
     clear_github_environment(monkeypatch)
-
-
-# Rolling median and the relative check
 
 
 def test_rolling_median_odd_even_and_empty() -> None:
@@ -92,9 +82,6 @@ def test_only_the_last_n_records_form_the_median() -> None:
     assert evaluate(260.0, [100.0] * 5 + [1000.0], DEFAULTS, override=False).passed is False
 
 
-# Ceiling
-
-
 @pytest.mark.parametrize("baselines", [[590.0] * 5, [], [100.0]])
 @pytest.mark.parametrize("override", [False, True])
 def test_ceiling_fails_whatever_the_baseline_or_label(baselines: list[float], override: bool) -> None:
@@ -108,18 +95,12 @@ def test_exactly_at_ceiling_passes() -> None:
     assert evaluate(600.0, [], DEFAULTS, override=False).passed
 
 
-# Cold start
-
-
 @pytest.mark.parametrize("count", [0, 1, 4])
 def test_cold_start_skips_relative_check_with_notice(count: int) -> None:
     verdict = evaluate(599.0, [10.0] * count, DEFAULTS, override=False)
     assert verdict.passed
     assert verdict.lines[0].startswith("::notice::Cold start")
     assert f"{count} of 5" in verdict.lines[0]
-
-
-# Label override
 
 
 def test_override_turns_relative_failure_into_warning_naming_label() -> None:
@@ -134,9 +115,6 @@ def test_main_override_flag_passes_relative_regression(capsys: pytest.CaptureFix
     args = gate_args("compare", "--override-label-present", "true")
     assert main(args, clock=fixed_clock(260.0), fetcher=fetch) == 0
     assert f"::warning::Timing regression accepted by the '{OVERRIDE_LABEL}' label" in capsys.readouterr().out
-
-
-# Per-test top-offender report
 
 
 def test_report_does_not_fail_on_its_own(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -167,9 +145,6 @@ def test_report_appended_to_failure_and_step_summary(
     assert "`tests.m::slow`" in text
 
 
-# JUnit parsing
-
-
 def test_read_junit_nested_missing_time_and_duplicate_names(tmp_path: Path) -> None:
     report = tmp_path / "report.xml"
     report.write_text(
@@ -186,9 +161,6 @@ def test_read_junit_nested_missing_time_and_duplicate_names(tmp_path: Path) -> N
         "pkg.c::test_y": 0.0,
         "pkg.d::test_z": 0.0,
     }
-
-
-# Test time: the suite time of the JUnit report, or the sum of its test case times
 
 
 def test_read_junit_prefers_the_suite_time_over_the_sum(tmp_path: Path) -> None:
@@ -221,7 +193,6 @@ def test_read_junit_sums_top_level_suites_and_never_counts_nested_ones_twice(tmp
         "</testsuites>"
     )
     assert read_junit(str(report)) == ({"m::a": 4.0, "m::b": 7.0}, 30.75, "suite")
-    # One top-level suite without a time: the suite time is incomplete, so the test cases are summed instead.
     report.write_text(report.read_text().replace(" time='20.25'", ""))
     assert read_junit(str(report)) == ({"m::a": 4.0, "m::b": 7.0}, 11.0, "sum")
 
@@ -240,9 +211,6 @@ def test_read_junit_without_test_cases_or_suite_time_has_no_test_time(tmp_path: 
     assert read_junit(str(report)) == ({}, None, "")
     report.write_text("<testsuites/>")
     assert read_junit(str(report)) == ({}, None, "")
-
-
-# Baseline fetch through a fake opener
 
 
 def test_fetch_baseline_filters_limits_and_keeps_token_unredirected() -> None:
@@ -327,9 +295,6 @@ def test_cold_start_compare_reports_per_test_skipped(tmp_path: Path, capsys: pyt
     assert "no test grew" not in out
 
 
-# Command line
-
-
 def test_main_record_writes_record_and_exits_zero(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -369,7 +334,6 @@ def test_compare_without_repo_is_cold_start(capsys: pytest.CaptureFixture[str]) 
 
 
 def test_parser_accepts_the_unit_workflow_command_with_every_flag_unchanged() -> None:
-    """Every flag of the gate command in test-unit.yml keeps its name and its meaning."""
     repo_root = Path(__file__).resolve().parents[3]
     content = (repo_root / ".github" / "workflows" / "test-unit.yml").read_text(encoding="utf-8")
     start = content.index("python3 scripts/ci_timing_gate.py")
@@ -398,19 +362,6 @@ def test_parser_accepts_the_unit_workflow_command_with_every_flag_unchanged() ->
     }
 
 
-# Replay of the real main durations cited in the intent: job wall clock (started_at to completed_at, from the GitHub
-# Actions jobs API) for the 13 successful pushes to main of 2026-10-24 to 2026-10-29, oldest first. Run ids, in the same
-# commit order:
-# test-unit:        40074382122 40074799021 40089243594 40172880759 40259484748 40468502785 40501662438
-#                   40668530637 40714173679 40773976148 40785247773 40804868369 40812897144
-# test-integration: 40074382146 40074798862 40089243595 40172880807 40259484955 40468502885 40501662750
-#                   40668530635 40714173408 40773976083 40785247937 40804868400 40812897170
-# test-stress:      40074382144 40074798926 40089243573 40172880809 40259484863 40468502754 40501662572
-#                   40668530666 40714173246 40773976097 40785247777 40804868491 40812897147
-# test-hygiene:     40074382120 40074798860 40089243562 40172880778 40259484736 40468502753 40501662233
-#                   40668530629 40714173221 40773976064 40785247727 40804868418 40812897162
-# make:             40074382209 40074798873 40089243584 40172880793 40259484862 40468502800 40501662676
-#                   40668530627 40714173303 40773976061 40785247853 40804868398 40812897238
 MAIN_COMMITS = (
     "a3f1f79",
     "21411eb",
@@ -438,12 +389,10 @@ MAIN_DURATIONS: dict[str, tuple[float, ...]] = {
 
 
 def previous_runs(series: tuple[float, ...], index: int) -> list[float]:
-    """Return the up to five durations before ``index``, newest first, as the gate receives its baseline."""
     return list(reversed(series[max(0, index - DEFAULTS.runs) : index]))
 
 
 def replay_relative_failures() -> dict[tuple[str, str], float]:
-    """Return the baseline median of every replayed run that a full five-run baseline flags as a regression."""
     flagged: dict[tuple[str, str], float] = {}
     for label, series in MAIN_DURATIONS.items():
         for index in range(DEFAULTS.runs, len(series)):
@@ -493,7 +442,6 @@ def test_replay_recent_main_durations_pass_ceiling(duration: float) -> None:
     assert evaluate(duration, [], DEFAULTS, override=False).passed
 
 
-# The macOS unit job's thresholds: the observed same-code swing is 370.2 - 235 = 135.2 s, so the minimum delta is 150.
 MACOS_THRESHOLDS = Thresholds(min_delta=150.0)
 MACOS_NOISE_DURATIONS = (312.7, 332.0, 370.2)
 MACOS_BASELINE_MEDIANS = (235.0, 280.0, 306.0)
@@ -527,25 +475,20 @@ def test_macos_cold_start_passes_noise_but_not_the_ceiling() -> None:
 
 
 def test_unit_workflow_compares_with_main_per_runner_os() -> None:
-    """Pin test-unit.yml's wiring of ci_timing_gate.py: step-name prefix, per-OS deltas, ceiling and artefact name."""
     repo_root = Path(__file__).resolve().parents[3]
     content = (repo_root / ".github" / "workflows" / "test-unit.yml").read_text(encoding="utf-8")
 
-    # The failed-step name must keep the "CI Timing Gate" prefix, which ci_failure_detail tags as timing_gate.
     assert "- name: CI Timing Gate (compare with main)" in content
     assert "scripts/ci_timing_gate.py" in content
     assert "./.github/actions/ci-timing-gate" not in content
 
-    # The whole job is measured from before checkout, compare mode runs on pull requests only.
     assert content.index("Record job start time") < content.index("actions/checkout")
     assert "github.event_name == 'pull_request' && 'compare' || 'record'" in content
 
-    # Per-OS minimum delta: 120 s on ubuntu, 150 s on macOS (above the observed 135.2 s same-code swing).
     assert re.search(r"- os: ubuntu-latest\n\s+timing-min-delta: 120\b", content)
     assert re.search(r"- os: macos-latest\n\s+timing-min-delta: 150\b", content)
     assert '--min-delta "${{ matrix.timing-min-delta }}"' in content
 
-    # Label-proof absolute ceiling, the override label forwarded, and baselines keyed per workflow/job/OS.
     assert "--ceiling 900" in content
     assert "timing-regression-accepted" in content
     assert '--job "${{ matrix.timing-job }}"' in content
@@ -554,7 +497,6 @@ def test_unit_workflow_compares_with_main_per_runner_os() -> None:
 
 
 def test_every_workflow_wires_start_and_check_steps() -> None:
-    """Assert the 4 fixed-budget workflows wire the local ci-timing-gate composite action correctly."""
     repo_root = Path(__file__).resolve().parents[3]
     workflows_dir = repo_root / ".github" / "workflows"
     expected_workflows = [
@@ -569,13 +511,11 @@ def test_every_workflow_wires_start_and_check_steps() -> None:
         assert wf_path.is_file(), f"Workflow file {wf_name} missing"
         content = wf_path.read_text(encoding="utf-8")
 
-        # Must reference local composite action
         assert "./.github/actions/ci-timing-gate" in content, f"{wf_name} missing action reference"
         assert "phase: start" in content, f"{wf_name} missing start phase"
         assert "phase: check" in content, f"{wf_name} missing check phase"
         assert "if: always()" in content, f"{wf_name} missing if: always() on check step"
 
-        # Checkout must appear before ci-timing-gate start
         checkout_pos = content.find("actions/checkout@v7")
         if checkout_pos == -1:
             checkout_pos = content.find("actions/checkout")
@@ -583,7 +523,6 @@ def test_every_workflow_wires_start_and_check_steps() -> None:
         start_pos = content.find("phase: start")
         assert checkout_pos < start_pos, f"{wf_name} must checkout repo before running ci-timing-gate start"
 
-    # Verify action definition
     action_path = repo_root / ".github" / "actions" / "ci-timing-gate" / "action.yml"
     assert action_path.is_file(), "Composite action definition missing"
     action_content = action_path.read_text(encoding="utf-8")
@@ -592,7 +531,6 @@ def test_every_workflow_wires_start_and_check_steps() -> None:
         "action.yml must invoke scripts/check_ci_runtime_budget.py"
     )
 
-    # Deprecated docker-pull composite action must be completely removed
     assert not (repo_root / ".github" / "actions" / "docker-pull").exists()
 
 

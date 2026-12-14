@@ -1,8 +1,3 @@
-"""Stage 4's ledger commits: only the three ledgers, the review-loop identity, a fast-forward push, never a raise.
-
-Every test runs real git against a local bare ``origin`` under ``tmp_path``; nothing reaches the network.
-"""
-
 from __future__ import annotations
 
 import subprocess

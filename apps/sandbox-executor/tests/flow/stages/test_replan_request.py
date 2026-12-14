@@ -1,5 +1,3 @@
-"""Tests for the Stage 2 re-plan request: its wording, the feedback variable and the executor's refusal exit code."""
-
 import os
 from pathlib import Path
 from typing import Any
@@ -25,8 +23,6 @@ from tests.flow.stage_templates import AgentsSpec
 
 @pytest.mark.usefixtures("no_origin_reconcile")
 class TestReplanRequestInFlow:
-    """The re-plan request the engine words for Stage 2, on its exception paths and with the refusal exit code."""
-
     @pytest.mark.parametrize(
         ("feedback", "expected"),
         [(" \n\t ", None), ("  Re-plan: entropy 12.6  ", "Re-plan: entropy 12.6")],
@@ -98,10 +94,8 @@ class TestReplanRequestInFlow:
         with stage4_halts_at_consensus():
             results = PipelineEngine(ctx).run()
 
-        # The smaller re-plan runs normally, even for a leaf intent at the cap.
         assert results["execute"].status == StageStatus.SUCCESS
         assert agents.roles() == ["intent-creator", "planner", "planner", "executor"]
-        # The planner saw the request the engine worded for the cap, and the engine logged the return to Stage 2.
         assert (agents.replan_feedback_seen[1] or "").endswith(
             f"Re-plan attempt 1 of {MAX_REPLAN_ATTEMPTS}: write a smaller single plan within the budget. Do not add a "
             f"sub-intent list: this intent is at the sub-intent depth limit of {MAX_SUB_INTENT_DEPTH}, so a "
@@ -117,7 +111,6 @@ class TestReplanRequestInFlow:
 
     def test_replan_feedback_variable_is_restored_when_the_planner_dispatch_raises(self, stage_start, monkeypatch):
         monkeypatch.delenv("HOLON_REPLAN_FEEDBACK", raising=False)
-        # Stage 1 comes from its stage-start template; this test is about Stage 2's environment variable.
         ctx = stage_start("intent", AgentsSpec(plans=((2.0, ""),))).ctx
         ctx.intent_data["replan_feedback"] = "smaller please"
         seen: list[str | None] = []
@@ -134,7 +127,6 @@ class TestReplanRequestInFlow:
         assert "HOLON_REPLAN_FEEDBACK" not in os.environ
 
     def test_refused_plan_exit_code_with_another_row_fails_the_stage(self, stage_start, monkeypatch):
-        # Stages 1 and 2 come from their stage-start template; this test is about Stage 3's exit-code reading.
         start = stage_start("plan", AgentsSpec(plans=((2.0, ""),)))
         agents, ctx = start.agents, start.ctx
         real_execute = agents._execute
@@ -143,7 +135,6 @@ class TestReplanRequestInFlow:
             real_execute(work, args, kwargs)
             return OVER_BUDGET_EXIT_CODE
 
-        # Only an over_budget row explains the refusal exit code; any other row is an executor failure.
         monkeypatch.setattr(agents, "_execute", execute_then_exit_refused)
         res = run_execute_stage(ctx)
 
@@ -154,7 +145,6 @@ class TestReplanRequestInFlow:
         assert "over_budget" not in res.payload
 
     def test_refused_plan_exit_code_names_itself_when_the_fetch_fails(self, stage_start, monkeypatch):
-        # Stages 1 and 2 come from their stage-start template; this test is about Stage 3's exit-code reading.
         start = stage_start("plan", AgentsSpec(plans=((12.6, ""),)))
         agents, ctx = start.agents, start.ctx
 

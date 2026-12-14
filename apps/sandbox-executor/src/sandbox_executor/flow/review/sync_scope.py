@@ -1,12 +1,3 @@
-"""The re-review scope a target merge leaves behind, and the rule the Stage 4 sync records it with.
-
-An empty ``context.review_scope_paths`` means "review everything", so a resolved code conflict only narrows the next
-pass when an approval stands; otherwise the pending full review already covers the resolved paths.
-
-Two post-merge writers set the scope themselves: ``end_of_flow_sync`` unions it without an approval check, and
-``approval_carry_over.record_stage5_carry_over`` replaces it with the Stage 5 conflict gate's scope.
-"""
-
 from __future__ import annotations
 
 from sandbox_executor.calibration import is_metadata_path
@@ -22,12 +13,10 @@ SCOPE_FULL_REVIEW = "full_review"
 
 
 def is_mechanical_only(result: SyncResult) -> bool:
-    """True only when ``result`` merged cleanly or mechanically without invoking a code resolver."""
     return result.status == "merged" and not result.code_paths and not result.resolver_tier
 
 
 def compute_rereview_scope(result: SyncResult) -> tuple[str, ...]:
-    """Return sorted deduplicated code and test paths touched by an agent-resolved merge commit."""
     if result.status != "merged" or is_mechanical_only(result):
         return ()
     scoped = {
@@ -39,7 +28,6 @@ def compute_rereview_scope(result: SyncResult) -> tuple[str, ...]:
 
 
 def format_conflict_block_reason(result: SyncResult, target_branch: str) -> str:
-    """Format a class-accurate block reason; ``code conflicts`` appears only for unresolved ``CODE`` paths."""
     resolved = {path for path, _, _ in result.resolutions}
     unresolved_code = [path for path in result.code_paths if path not in resolved]
     if unresolved_code:
@@ -56,11 +44,6 @@ def format_conflict_block_reason(result: SyncResult, target_branch: str) -> str:
 
 
 def record_rereview_scope(context: FlowContext, scope: tuple[str, ...], *, approved: bool | None = None) -> str:
-    """Record ``scope`` for the next pass and return what was done (``SCOPE_*``).
-
-    An existing scope is unioned; an empty one (a full review) is set only when an approval stands (``approved``, or
-    read from the context when None). Otherwise it stays empty, so the full review also covers the resolved paths.
-    """
     if not scope:
         return SCOPE_UNCHANGED
     current = list(getattr(context, "review_scope_paths", None) or [])

@@ -1,5 +1,3 @@
-"""Timed Stage 3 dispatch through the real cli.dispatch_role_agent, shared by the stage budget tests."""
-
 import pytest
 from sandbox_executor.flow import FlowContext, FlowStage, PipelineEngine
 
@@ -7,11 +5,6 @@ from tests.flow.lookup_patch import patch_lookup_sites
 
 
 def dispatch_timed_execute(tmp_path, env, exit_code=7):
-    """Run timed Stage 3 through the real cli.dispatch_role_agent and capture the executor container's env.
-
-    With ``exit_code`` 0 the dispatch succeeds and the post-dispatch path runs against a discovered execution branch
-    that changes one path and records a ``success`` summary row.
-    """
     from sandbox_executor.budgets import stage_budget_handdown_env
 
     ctx = FlowContext(
@@ -25,7 +18,6 @@ def dispatch_timed_execute(tmp_path, env, exit_code=7):
     seen = []
 
     def fake_container(role, image_name, container_args, **kwargs):
-        # run_docker_container adds exactly this to the forwarded env (cli test covers the docker argv).
         seen.append((role, image_name, list(container_args), stage_budget_handdown_env()))
         return exit_code
 

@@ -1,5 +1,3 @@
-"""Tests that the Stage 4 review loop appends validated, byte-compatible ACT-* rows to the ledger."""
-
 import json
 import os
 import shutil
@@ -41,17 +39,13 @@ def _read_rows(ledger: Path) -> list[dict]:
 
 
 def _ledger_text(ledger: Path) -> str:
-    """The raw text of the canonical ledger and every pending fragment the loop appended to."""
     paths = [str(ledger)] if ledger.exists() else []
     return "".join(Path(path).read_text(encoding="utf-8") for path in [*paths, *iter_fragment_files(str(ledger))])
 
 
 class TestStage4LedgerProvenance:
-    """Stage 4 review loop must append validated, byte-compatible ACT-* rows to executions.jsonl."""
-
     @pytest.fixture(autouse=True)
     def _guard_real_ledger(self):
-        """Fail if any test touches the repository's own canonical execution ledger."""
         before = _ledger_fingerprint(REAL_EXECUTIONS_LEDGER)
         yield
         assert _ledger_fingerprint(REAL_EXECUTIONS_LEDGER) == before, "Real executions.jsonl was modified"
@@ -64,7 +58,6 @@ class TestStage4LedgerProvenance:
             execution_branch="I-100-intent/P-200-plan/E-300-exec/_",
             dry_run=False,
         )
-        # The local-tests fallback only passes on a recorded Stage 3 test result.
         ctx.stage_results["execute"] = StageResult(
             stage=FlowStage.EXECUTE,
             status=StageStatus.SUCCESS,
@@ -75,8 +68,6 @@ class TestStage4LedgerProvenance:
             review_results=list(review_results),
             **({"comment_result": comment_result} if comment_result else {}),
         )
-        # A raising poster is unreachable through the adapter (the posting ladder catches every gh failure), so that
-        # case raises from the report builder inside post_pr_review_consensus: a documented non-loop seam.
         with monkeypatch.context() as mp, _verified_diff():
             mp.setattr(shutil, "which", lambda *_, **__: None)
             if posting_side_effect is not None:
@@ -96,7 +87,6 @@ class TestStage4LedgerProvenance:
     def test_review_loop_appends_act_rows_to_target_repository(self, tmp_path, monkeypatch):
         _, result, ledger = self._run_dirty_then_clean_loop(tmp_path, monkeypatch)
 
-        # The dirty first iteration stops the loop (no resolver); the review of it is still posted.
         assert result["consensus"]["approved"] is False
         action_rows = [r for r in _read_rows(ledger) if _prefix(r) in HISTORICAL_KEYS_BY_PREFIX]
         assert [_prefix(r) for r in action_rows] == ["ACT-REV", "ACT-REV", "ACT-REV", "ACT-REV", "ACT-FIND", "ACT-POST"]
@@ -128,13 +118,10 @@ class TestStage4LedgerProvenance:
             seen.add(prefix)
             expected = HISTORICAL_KEYS_BY_PREFIX[prefix]
             if "review_reviewer_index" in row:
-                # Per-reviewer rows keep the historical keys and add only the documented reviewer keys.
                 expected = [*HISTORICAL_REVIEW_KEYS[:-1], *REVIEWER_ROW_KEYS, "created_at"]
             assert list(row.keys()) == expected, prefix
             assert re.match(EXECUTION_ID_PATTERNS[prefix], row["execution_id"]), row["execution_id"]
-            # Serialised exactly as json.dumps would have written the literal.
             assert raw == json.dumps(row)
-        # New runs never write the per-iteration resolver row; historical ACT-RES rows stay valid.
         assert seen == set(HISTORICAL_KEYS_BY_PREFIX) - {"ACT-RES"}
 
     def test_act_post_recorded_when_posting_raises(self, tmp_path, caplog, monkeypatch):
@@ -282,7 +269,6 @@ class TestStage4LedgerProvenance:
 
 
 def test_a_stage_4_exit_by_raise_commits_the_rows_the_loop_recorded(tmp_path, monkeypatch):
-    """The Stage 4 backstop: a loop that recorded a row and then raised leaves no ledger file modified."""
     origin, work = build_flow_worktree(tmp_path)
     ctx = FlowContext(repo_dir=str(work), execution_branch=EXEC_TARGET, token_reduce=False)
     exec_file = str(work / LEDGER)

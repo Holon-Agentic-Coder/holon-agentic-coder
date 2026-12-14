@@ -1,5 +1,3 @@
-"""The route-on-close append funnel: canonical ledger rows land in ``pending/<stem>/<root-intent-id>.jsonl``."""
-
 from __future__ import annotations
 
 import json

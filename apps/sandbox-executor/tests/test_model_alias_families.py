@@ -1,5 +1,3 @@
-"""Tests verifying that every model capability alias resolves to the matching model family."""
-
 from __future__ import annotations
 
 from collections.abc import Iterable
@@ -16,7 +14,6 @@ FAMILY_WORDS: tuple[str, ...] = ("fable", "opus", "sonnet", "haiku", "flash")
 
 
 def find_alias_family_mismatches(capabilities: Iterable[ModelCapability]) -> list[str]:
-    """Return human-readable mismatch messages for any alias that resolves to a different model family."""
     mismatches: list[str] = []
     for cap in capabilities:
         canonical_lower = cap.canonical_model.lower()
@@ -32,7 +29,6 @@ def find_alias_family_mismatches(capabilities: Iterable[ModelCapability]) -> lis
 
 
 def test_every_capability_alias_resolves_to_its_canonical_model_and_family() -> None:
-    """Every alias in the capability table resolves to its canonical model and preserves its family word."""
     capabilities = get_model_capabilities()
     assert capabilities == list(RUNNER_CAPABILITIES)
     assert find_alias_family_mismatches(capabilities) == []
@@ -63,7 +59,6 @@ def test_every_capability_alias_resolves_to_its_canonical_model_and_family() -> 
 def test_family_mismatch_detector_catches_cross_family_alias(
     alias: str, canonical_model: str, expected_family: str
 ) -> None:
-    """The family invariant check fails when an alias containing a family word maps to another family."""
     bad_cap = ModelCapability(
         runner="claude-agent",
         canonical_model=canonical_model,

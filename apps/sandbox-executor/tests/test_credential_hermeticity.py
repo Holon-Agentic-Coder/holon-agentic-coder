@@ -1,5 +1,3 @@
-"""Guard: the suite stays hermetic when a credential variable is really set in the process environment."""
-
 import os
 import subprocess
 import sys
@@ -24,7 +22,6 @@ _CREDENTIAL_TESTS = (
 
 
 def test_probe_sees_no_ambient_credential():
-    """Runs only in the child suite: the fixture must have removed every planted variable."""
     raw = os.environ.get(PROBE_NAME_VAR)
     if not raw:
         pytest.skip("only meaningful inside the guard's child pytest")
@@ -41,7 +38,6 @@ def test_fixture_clears_every_credential_name_the_code_reads():
 
 @pytest.mark.skipif(os.environ.get(CHILD_SUITE_SENTINEL) == "1", reason="child suite must not recurse")
 def test_credential_tests_pass_with_variables_set_in_real_environment(tmp_path):
-    """Plant every credential variable at once in one child pytest process instead of spawning one process per name."""
     planted = dict.fromkeys(CREDENTIAL_ENV_NAMES, DUMMY_VALUE)
     env = {
         **os.environ,

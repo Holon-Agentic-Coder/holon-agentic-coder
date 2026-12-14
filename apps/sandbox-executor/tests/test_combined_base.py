@@ -1,5 +1,3 @@
-"""The empty-diff guard compares a combined (decomposed) execution branch with its merge base on the target branch."""
-
 from __future__ import annotations
 
 import json
@@ -50,13 +48,6 @@ def _integrated_row(plan_branch: str = PLAN, children: list[dict[str, Any]] | No
 def _build_into(
     tmp_path: Path, child_files: dict[str, str] | None, row: dict[str, Any] | None, squash: bool = False
 ) -> None:
-    """Push main, the plan branch, a child merged into it and the execution branch to a bare origin from ``seed``.
-
-    The execution branch forks off the plan branch before the child merges, then (when ``child_files`` is given)
-    integrates the plan branch with a merge commit. ``row`` is appended to the execution ledger when given; otherwise
-    the execution commits a plain ledger row. main advances after the plan forks, so the merge base is not its tip.
-    All commits are written by one ``git fast-import``; ``host`` is an unfetched clone (an origin remote only).
-    """
     seed = tmp_path / "seed"
     _git(tmp_path, "init", "-q", "-b", "main", str(seed))
     _git(seed, "config", "user.email", "test@holon.com")
@@ -91,10 +82,6 @@ Build = Callable[..., Path]
 
 @pytest.fixture
 def build(tmp_path_factory: pytest.TempPathFactory, tmp_path: Path) -> Build:
-    """Makes the repositories of ``_build_into(child_files, row, squash)`` in ``into`` (``tmp_path``); returns the seed.
-
-    Each distinct history is built once per run as a template; the test works in its own copy.
-    """
 
     def make(
         child_files: dict[str, str] | None, row: dict[str, Any] | None, squash: bool = False, into: Path = tmp_path
@@ -110,7 +97,6 @@ def build(tmp_path_factory: pytest.TempPathFactory, tmp_path: Path) -> Build:
 
 
 def _host(tmp_path: Path) -> Path:
-    """The unfetched host clone ``_build_into`` made: only an origin remote, no tracking refs yet."""
     return tmp_path / "host"
 
 
@@ -124,8 +110,6 @@ def unmounted(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_combined_execution_with_merged_children_passes(build: Build, tmp_path: Path) -> None:
-    # A merge commit and a squash merge of the child take the same path: one copy each, every assertion kept. The
-    # merge-commit case also carries test_compared_on_origin_from_unfetched_host's assertions (same lines and arcs).
     for squash in (False, True):
         root = tmp_path / f"squash-{squash}"
         seed = build({"src/feature.py": "f = 1\n"}, _integrated_row(), squash=squash, into=root)

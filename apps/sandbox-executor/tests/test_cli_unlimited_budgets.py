@@ -1,5 +1,3 @@
-"""CLI tests for ``unlimited`` budgets: the ``holon doctor`` report and the docker stage-budget hand-down."""
-
 import io
 import os
 import shutil
@@ -15,7 +13,6 @@ from sandbox_executor.launcher import mounts
 from tests.env_file_capture import DockerEnvFileRecorder
 from tests.test_local_llm import HEALTH_WARM, _fetcher
 
-# What git_flow.sandbox_worktree_mounts returns for a valid worktree, reduced to its bind mount.
 _WORKTREE_MOUNTS = ["-v", f"/work/flow-x:{SANDBOX_WORKSPACE_MOUNT}"]
 
 

@@ -1,5 +1,3 @@
-"""Tests for Stage 3 resumption from a failed partial execution branch."""
-
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -23,8 +21,6 @@ from tests.flow.lookup_patch import _CallSpy
 
 
 class TestStage3PartialResumeDispatch:
-    """A Stage 3 resume passes the newest failed execution branch carrying a partial_head as a fourth argument."""
-
     PLAN = "I-1-x/P-2-claude-agent-claude-opus-5-5/_"
     FAILED = "I-1-x/P-2-claude-agent-claude-opus-5-5/E-100-claude-agent-claude-opus-5-5/_"
     OLDER = "I-1-x/P-2-claude-agent-claude-opus-5-5/E-50-claude-agent-claude-opus-5-5/_"
@@ -53,7 +49,7 @@ class TestStage3PartialResumeDispatch:
 
         def dispatch(_ctx, role, args):
             dispatched.append(list(args))
-            return 1  # ends the stage before any new branch must be adopted
+            return 1
 
         with pytest.MonkeyPatch.context() as mp:
             mp.setattr("sandbox_executor.flow.stages.execute.at_stage_boundary", lambda *_, **__: None)
@@ -122,9 +118,6 @@ class TestStage3PartialResumeDispatch:
         assert branch == self.FAILED
 
 
-# Characterisation of every Stage 3 exit: each test stubs Stage 3's collaborators on the execute module (the targets
-# the pipeline tests patch too), overrides the one that drives the exit, and pins the message, status, exit code and
-# payload.
 EXECUTE = "sandbox_executor.flow.stages.execute"
 OUTCOME = "sandbox_executor.flow.stages.execute_outcome"
 # why: bodies moved to stages/execute_outcome.py read these globals there, so the stubs must patch that module.
@@ -139,7 +132,6 @@ OUTCOME_STUB_NAMES = frozenset(
         "changed_paths",
     }
 )
-# Where the empty-diff guard looks up its ledger writer; one place to update when that call site moves.
 SUPERSEDING_WRITER = "sandbox_executor.flow.stages.empty_diff_outcome._append_superseding_execution_row"
 PLAN = "I-1-x/P-2-claude-agent-claude-opus-5-5/_"
 EXEC_ID = "E-3-claude-agent-claude-opus-5-5"
@@ -167,7 +159,6 @@ def stage3_context(tmp_path, **kwargs: Any) -> FlowContext:
 
 
 def stage3_stubs(**overrides: dict[str, Any]) -> dict[str, dict[str, Any]]:
-    """Patch keyword arguments per execute-module name: a successful run that changes one file, unless overridden."""
     stubs: dict[str, dict[str, Any]] = {
         "at_stage_boundary": {"return_value": None},
         "_plan_budget_decision": {"return_value": None},
@@ -195,10 +186,6 @@ def stage3_stubs(**overrides: dict[str, Any]) -> dict[str, dict[str, Any]]:
 def run_stage3(
     context: FlowContext, resume_partial: bool = False, write_error: str | None = None, **overrides: dict[str, Any]
 ):
-    """Run Stage 3 under ``stage3_stubs(**overrides)``, the superseding-row writer returning ``write_error``.
-
-    Returns the result and the mocks by name.
-    """
     with pytest.MonkeyPatch.context() as mp:
         mocks: dict[str, _CallSpy] = {}
         for name, kw in stage3_stubs(**overrides).items():
@@ -225,8 +212,6 @@ def host_remote_failure(*_args: Any) -> None:
 
 
 class TestStage3ExitsBeforeDispatch:
-    """Exits taken before the executor container is dispatched."""
-
     def test_missing_plan_branch_fails_without_a_failed_prefix(self, tmp_path):
         ctx = stage3_context(tmp_path, plan_branch=None)
         result, mocks = run_stage3(ctx)
@@ -345,8 +330,6 @@ class TestStage3ExitsBeforeDispatch:
 
 
 class TestStage3ExitsAfterDispatch:
-    """Exits taken once the executor container has run."""
-
     def test_a_held_unrecorded_branch_fails(self, tmp_path):
         result, mocks = run_stage3(stage3_context(tmp_path), hold_unrecorded_executions={"return_value": {EXEC_BRANCH}})
         assert_failed(result, f"'{EXEC_BRANCH}' carries no executions.jsonl summary row", "kept local and not pushed")
@@ -489,8 +472,6 @@ class TestStage3ExitsAfterDispatch:
 
 
 class TestStage3EmptyDiffGuard:
-    """An empty diff fails the stage; a superseding row is recorded only over a container-claimed success."""
-
     def test_without_a_summary_row_no_row_is_recorded(self, tmp_path):
         result, mocks = run_stage3(
             stage3_context(tmp_path), _read_ledger_rows={"return_value": []}, changed_paths={"return_value": []}

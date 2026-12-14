@@ -1,5 +1,3 @@
-"""``tests/fast_home.py``: a fresh, unique, removed isolated HOME, memory-backed only when the host offers it."""
-
 import os
 
 import pytest

@@ -1,5 +1,3 @@
-"""Tests for the Stage 5 commits of promoted knowledge base and wisdom artefacts."""
-
 import os
 import shutil
 import subprocess
@@ -32,8 +30,6 @@ class _CallRecorder:
 
 
 class TestStage5PromotedArtifactsCommit:
-    """Hermetic unit tests for Stage 5 promoted knowledge base and wisdom commits."""
-
     @staticmethod
     def _setup_repo(tmp_path: Path, execution_branch: str) -> None:
         def git(*args: str) -> str:
@@ -55,7 +51,6 @@ class TestStage5PromotedArtifactsCommit:
         (tmp_path / "holon-knowledge" / ".index" / "action_index.db").touch()
 
     def test_stage5_commits_promoted_knowledge_and_wisdom_on_calibrated(self, tmp_path, monkeypatch):
-        """When candidate artifacts are promoted on /calibrated, stage and commit them and ff execution_branch."""
 
         def git(*args: str) -> str:
             return subprocess.run(["git", *args], cwd=tmp_path, check=True, capture_output=True, text=True).stdout
@@ -108,7 +103,6 @@ class TestStage5PromotedArtifactsCommit:
         assert git("status", "--porcelain").strip() == ""
 
     def test_stage5_promoted_candidates_noop_when_empty(self, tmp_path, monkeypatch):
-        """When promote_pending_candidates returns empty, no promoted artifacts commit is created."""
 
         def git(*args: str) -> str:
             return subprocess.run(["git", *args], cwd=tmp_path, check=True, capture_output=True, text=True).stdout
@@ -148,7 +142,6 @@ class TestStage5PromotedArtifactsCommit:
         assert res.payload["promoted_candidates"] == []
 
     def test_stage5_calibration_failure_skips_reconciliation_and_promotion(self, tmp_path, monkeypatch):
-        """When calibration fails, Stage 5 fails closed: nothing is reconciled, promoted or committed."""
 
         def git(*args: str) -> str:
             return subprocess.run(["git", *args], cwd=tmp_path, check=True, capture_output=True, text=True).stdout
@@ -191,7 +184,6 @@ class TestStage5PromotedArtifactsCommit:
         assert "ACT-CAL-" in rows[0]
 
     def test_stage5_promoted_candidates_dry_run_noop(self, tmp_path, monkeypatch):
-        """When running in dry-run mode, promote_pending_candidates gets dry_run=True and commits are skipped."""
 
         def git(*args: str) -> str:
             return subprocess.run(["git", *args], cwd=tmp_path, check=True, capture_output=True, text=True).stdout
@@ -217,7 +209,6 @@ class TestStage5PromotedArtifactsCommit:
         assert git("log", "-1", "--format=%s", execution_branch).strip() == "execution change"
 
     def test_stage5_promoted_candidates_zero_churn_when_facts_exist(self, tmp_path, monkeypatch):
-        """When promoted candidates correspond to pre-existing unchanged facts, 0 commits are created."""
 
         def git(*args: str) -> str:
             return subprocess.run(["git", *args], cwd=tmp_path, check=True, capture_output=True, text=True).stdout
@@ -226,7 +217,6 @@ class TestStage5PromotedArtifactsCommit:
         calibrated_branch = "I-100-intent/P-200-plan/E-300-exec/calibrated"
         self._setup_repo(tmp_path, execution_branch)
 
-        # Pre-create and commit KB and WB facts on execution branch
         kb_file = tmp_path / "holon-knowledge" / "kb" / "patterns" / "KB-existing.json"
         wb_file = tmp_path / "holon-knowledge" / "wisdom" / "heuristics" / "WB-existing.json"
         kb_file.parent.mkdir(parents=True, exist_ok=True)
@@ -275,7 +265,6 @@ class TestStage5PromotedArtifactsCommit:
         )
 
     def test_stage5_self_check_failure_fails_stage_commits_and_pushes_nothing(self, tmp_path, monkeypatch):
-        """A report the self-check rejects fails Stage 5: no commit, no push, the condition named in the log."""
         from sandbox_executor.flow import FlowStage, StageResult
 
         def git(*args: str) -> str:
@@ -292,12 +281,10 @@ class TestStage5PromotedArtifactsCommit:
             dry_run=False,
             skip_push=False,
         )
-        # The review approved the initial commit; the execution head adds code after it, so they disagree.
         review_payload = {"consensus": {"approved": True, "target_commit": approved}}
         ctx.stage_results["review"] = StageResult(
             stage=FlowStage.REVIEW, status=StageStatus.SUCCESS, payload=review_payload
         )
-        # The merged-head CI gate passed for the moved head; the self-check must still reject the report.
         gate_passed = (None, {"state": "passed", "head": git("rev-parse", execution_branch).strip()})
         mock_publish = _CallRecorder()
         mock_reconcile = _CallRecorder()
@@ -324,7 +311,6 @@ class TestStage5PromotedArtifactsCommit:
 
 
 def test_stage5_forwards_the_context_review_accounting_to_the_calibrate_step(tmp_path):
-    """The calibrate step receives the counters of the flow's context; a context without them passes None."""
     from sandbox_executor.flow.stage5 import Stage5Steps, run_stage5
     from sandbox_executor.review_accounting import count_accounting
 

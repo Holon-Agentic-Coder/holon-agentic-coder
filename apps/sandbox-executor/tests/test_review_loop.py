@@ -264,7 +264,7 @@ class TestReviewLoopEntrypoint:
         assert data["consensus"]["approved"] is True
 
     def test_review_loop_main_writes_result_file_on_prep_failure(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-        from sandbox_executor.entrypoint.review_loop import ReviewPreparationError
+        from sandbox_executor.entrypoint.review_loop_prepare import ReviewPreparationError
 
         (tmp_path / ".git").mkdir()
         result_file = tmp_path / "result.json"
@@ -295,7 +295,7 @@ class TestReviewLoopEntrypoint:
     def test_host_dispatched_prep_failure_goes_to_scratch_not_the_mounted_ledger(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ):
-        from sandbox_executor.entrypoint.review_loop import ReviewPreparationError
+        from sandbox_executor.entrypoint.review_loop_prepare import ReviewPreparationError
 
         (tmp_path / ".git").mkdir()
         ledger = tmp_path / "holon-knowledge" / "ledger"
@@ -619,7 +619,7 @@ def _run_entrypoint(repo_dir: Path, target: str, fake_git: FakeGitCommands, *ext
     with pytest.MonkeyPatch.context() as mp, pytest.raises(SystemExit) as exit_info:
         mp.setattr(sys, "argv", ["review_loop", target, f"--target-worktree={repo_dir}", *extra])
         mp.setattr("sandbox_executor.review_target._default_run_gh", run_gh)
-        mp.setattr("sandbox_executor.entrypoint.review_loop_prepare.run_cmd", fake_git)
+        mp.setattr(f"{ENTRYPOINT}.run_cmd", fake_git)
         mp.setattr(f"{ENTRYPOINT}.check_and_resolve_stage_conflicts", _CallSpy())
         mp.setattr(f"{ENTRYPOINT}.run_review_loop", loop_spy)
         mp.setattr("sandbox_executor.flow.review.loop.GitHubAdapter", lambda *_a, **_kw: github)

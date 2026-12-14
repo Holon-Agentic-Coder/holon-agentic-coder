@@ -73,9 +73,10 @@ def _checked(
     return result
 
 
-def _resolve_mounted_head_sha(repo_dir: str) -> str:
-    run_cmd(["git", "config", "--global", "--add", "safe.directory", repo_dir], check=False)
-    proc = run_cmd(["git", "rev-parse", "--verify", "HEAD^{commit}"], cwd=repo_dir, check=False)
+def _resolve_mounted_head_sha(repo_dir: str, run_cmd_fn: RunCmd | None = None) -> str:
+    runner = run_cmd_fn or run_cmd
+    runner(["git", "config", "--global", "--add", "safe.directory", repo_dir], check=False)
+    proc = runner(["git", "rev-parse", "--verify", "HEAD^{commit}"], cwd=repo_dir, check=False)
     sha = (proc.stdout or "").strip()
     if proc.returncode != 0 or not sha:
         stderr = (proc.stderr or "").strip()
@@ -86,13 +87,16 @@ def _resolve_mounted_head_sha(repo_dir: str) -> str:
     return sha
 
 
-def _validate_checked_out_branch(repo_dir: str, target: ReviewTarget) -> None:
+def _validate_checked_out_branch(repo_dir: str, target: ReviewTarget, run_cmd_fn: RunCmd | None = None) -> None:
+    runner = run_cmd_fn or run_cmd
     if not target.head_branch:
         return
-    branch_proc = run_cmd(["git", "symbolic-ref", "--short", "-q", "HEAD"], cwd=repo_dir, check=False)
+    branch_proc = runner(["git", "symbolic-ref", "--short", "-q", "HEAD"], cwd=repo_dir, check=False)
     current_branch = branch_proc.stdout.strip() if branch_proc.returncode == 0 else ""
     if not current_branch and not target.is_pr:
-        outcome = reattach_branch(repo_dir, target.head_branch, run=lambda args: run_cmd(["git", *args], check=False))
+        outcome = reattach_branch(
+            repo_dir, target.head_branch, run=lambda args, **kwargs: runner(["git", *args], **kwargs)
+        )
         if outcome.status is not ReattachStatus.REATTACHED:
             raise ReviewPreparationError("validate", f"mounted workspace is on a detached HEAD: {outcome.message}")
         print(outcome.message, file=sys.stderr)
@@ -105,11 +109,11 @@ def _validate_checked_out_branch(repo_dir: str, target: ReviewTarget) -> None:
 
 
 # why: the host worktree is used in place, never cloned, fetched, reset or cleaned, so a crash loses no edit
-def _validate_mounted_workspace(repo_dir: str, target: ReviewTarget) -> ReviewTarget:
+def _validate_mounted_workspace(repo_dir: str, target: ReviewTarget, run_cmd_fn: RunCmd | None = None) -> ReviewTarget:
     if not os.path.exists(repo_dir) or not os.path.isdir(repo_dir):
         raise ReviewPreparationError("validate", f"workspace directory '{repo_dir}' does not exist")
-    sha = _resolve_mounted_head_sha(repo_dir)
-    _validate_checked_out_branch(repo_dir, target)
+    sha = _resolve_mounted_head_sha(repo_dir, run_cmd_fn)
+    _validate_checked_out_branch(repo_dir, target, run_cmd_fn)
     if target.head_sha and target.head_sha != sha:
         raise ReviewPreparationError(
             "validate",
@@ -189,9 +193,9 @@ def _fail_preparation(
     sys.exit(1)
 
 
-def _prepare_workspace(repo_dir: str, raw: str) -> ReviewTarget:
+def _prepare_workspace(repo_dir: str, raw: str, run_cmd_fn: RunCmd | None = None) -> ReviewTarget:
     target = _resolve_target(repo_dir, raw)
-    return _validate_mounted_workspace(repo_dir, target)
+    return _validate_mounted_workspace(repo_dir, target, run_cmd_fn)
 
 
 # why: the host owns the canonical ledger and records a --result-file pass from that file, so writing it would duplicate

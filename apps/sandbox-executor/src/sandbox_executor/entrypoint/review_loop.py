@@ -25,7 +25,6 @@ from sandbox_executor.entrypoint.review_loop_commit import (
     _bounded_error_context,
     _intent_row,
 )
-from sandbox_executor.entrypoint.review_loop_prepare import ReviewPreparationError
 from sandbox_executor.entrypoint.review_loop_prompt import (
     _build_resolver_prompt,
     _load_resolver_findings,
@@ -39,7 +38,6 @@ from sandbox_executor.entrypoint.review_loop_resolver import (
     _ResolverTurnAttempt,
     _run_resolver_with_step_down,
 )
-from sandbox_executor.entrypoint.review_loop_verify import VerifyCallbacks
 from sandbox_executor.entrypoint.review_markdown_gate import run_markdown_gate
 from sandbox_executor.entrypoint.uv_lock import check_lockfile
 from sandbox_executor.flow.context import FlowContext
@@ -70,10 +68,7 @@ _touch_set_prompt_section = _prompt._touch_set_prompt_section
 _RESOLVER_PATHSPEC = _commit._RESOLVER_PATHSPEC
 run_cmd = _prepare.run_cmd
 _checked = _prepare._checked
-_record_preparation_failure = _prepare._record_preparation_failure
 _write_json_result_file = _prepare._write_json_result_file
-_fail_preparation = _prepare._fail_preparation
-_prepare_workspace = _prepare._prepare_workspace
 _run_resolver_agent = _resolver._run_resolver_agent
 
 
@@ -90,7 +85,7 @@ def _load_delta_request(context: FlowContext, repo_dir: str, rel_path: str | Non
 
 def _verify_before_push(repo_dir: str, iteration: int | None = None) -> tuple[bool, bool, str | None]:
     # why: the callbacks resolve this module's globals per call, so a monkeypatched run_cmd still applies
-    callbacks = VerifyCallbacks(
+    callbacks = _verify.VerifyCallbacks(
         run_cmd=run_cmd,
         check_lockfile=check_lockfile,
         run_markdown_gate=run_markdown_gate,
@@ -274,8 +269,8 @@ def main() -> None:
 
     # why: fail closed before any consensus is computed
     try:
-        review = _prepare._prepare_workspace(repo_dir, args.target)
-    except ReviewPreparationError as exc:
+        review = _prepare._prepare_workspace(repo_dir, args.target, run_cmd_fn=run_cmd)
+    except _prepare.ReviewPreparationError as exc:
         _prepare._fail_preparation(repo_dir, args.target, exc, args.json, result_file=args.result_file)
         return
     # why: a PR stays the loop target so mergeability, CI and posting address the PR; ledger lookups use its head branch

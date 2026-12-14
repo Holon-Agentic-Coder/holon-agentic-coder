@@ -7,8 +7,8 @@ from typing import Any
 
 import pytest
 from sandbox_executor.entrypoint import review_loop, review_loop_commit, review_loop_prepare, review_loop_prompt
-from sandbox_executor.entrypoint.review_loop import ReviewPreparationError
 from sandbox_executor.entrypoint.review_loop_commit import CommitCallbacks, CommitOptions
+from sandbox_executor.entrypoint.review_loop_prepare import ReviewPreparationError
 from sandbox_executor.module_budget_guard import MODULE_BUDGET_CONFIG
 from sandbox_executor.review_report import FindingDisposition, FindingRow
 from sandbox_executor.review_target import ReviewTarget
@@ -387,8 +387,8 @@ def test_validate_mounted_workspace_helpers(tmp_path: Path, monkeypatch: pytest.
             str(tmp_path / "nope"), ReviewTarget(raw="feat", head_branch="feat", head_sha="")
         )
 
-    monkeypatch.setattr(review_loop_prepare, "_resolve_mounted_head_sha", lambda _r: "sha-actual")
-    monkeypatch.setattr(review_loop_prepare, "_validate_checked_out_branch", lambda _r, _t: None)
+    monkeypatch.setattr(review_loop_prepare, "_resolve_mounted_head_sha", lambda _r, _f=None: "sha-actual")
+    monkeypatch.setattr(review_loop_prepare, "_validate_checked_out_branch", lambda _r, _t, _f=None: None)
     with pytest.raises(ReviewPreparationError, match="is not the review head"):
         review_loop_prepare._validate_mounted_workspace(
             str(tmp_path), ReviewTarget(raw="feat", head_branch="feat", head_sha="sha-expected")

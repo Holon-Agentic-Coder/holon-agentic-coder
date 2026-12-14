@@ -247,6 +247,18 @@ class TestEnsembleWiring:
         assert [r.index for r in results] == [1, 2, 3]
         assert take_selective_plan(context) is None
 
+    def test_a_stale_local_plan_does_not_carry_into_the_next_pass(self, tmp_path):
+        repo = tmp_path / "work"
+        context, _target = _scoped_context(tmp_path)
+        set_pass_reviewers(context, _prior_mixed())
+        assert selective_rereview_plan(context, 2).selective is True
+
+        (repo / "src" / "app.py").write_text("x = 3\n", encoding="utf-8")
+        _git(repo, "commit", "-q", "-am", "next")
+        begin_review_pass(context, str(repo), _git(repo, "rev-parse", "HEAD"), 3)
+
+        assert take_selective_plan(context) is None
+
 
 class TestForwardingWiring:
     def test_the_selective_plan_rides_the_forwarded_delta_request(self, tmp_path):
@@ -271,6 +283,28 @@ class TestForwardingWiring:
         assert restored is not None and restored.selective is True
         assert tuple(r.index for r in restored.kept_reviewers) == (1, 2)
         assert restored.rerun_indices == (3,)
+
+    def test_the_container_selective_pass_survives_begin_review_pass(self, tmp_path):
+        from sandbox_executor.flow.review.ensemble import _ensemble_iteration
+
+        context, target = _scoped_context(tmp_path)
+        set_pass_reviewers(context, _prior_mixed())
+        assert selective_rereview_plan(context, 2).selective is True
+        assert forward_scoped_decision(context) == FORWARDED_REL
+
+        repo = str(tmp_path / "work")
+        container = FlowContext(repo_dir=repo, execution_branch="main")
+        assert load_forwarded_decision(container, repo, FORWARDED_REL) is True
+        assert begin_review_pass(container, repo, target.head_sha, 2).scoped
+        ensemble = FakeEnsemble(results=[objecting_reviewer(3)])
+
+        results, error = _ensemble_iteration(container, target, "main", 2, ("T", "B"), ensemble, 3)
+
+        assert error is None
+        assert ensemble.calls[0]["size"] == 1
+        assert [r.index for r in results] == [1, 2, 3]
+        assert results[2].verdict.value == "CHANGES_REQUESTED"
+        assert [line for line in container.logs if "Selective re-review" in line]
 
     def test_a_forwarded_request_without_a_selective_field_keeps_working(self, tmp_path):
         context, _target = _scoped_context(tmp_path)

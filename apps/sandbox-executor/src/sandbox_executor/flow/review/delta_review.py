@@ -39,6 +39,7 @@ _ADJUDICATION_SUFFIX = "; adjudication turn"
 _RECHECK_NOTE = "Adjudicated without a code change; this recheck diffs from the merge base with the target branch:"
 _PRIOR_REVIEWERS = "prior_reviewers"
 _SELECTIVE_PLAN = "selective"
+_FORWARDED_PLAN = "selective_forwarded"
 
 
 def delta_state_of(context: FlowContext) -> dict[str, Any]:
@@ -110,12 +111,16 @@ def prior_pass_reviewers(context: FlowContext) -> list[ReviewerResult]:
     return restored
 
 
-def store_selective_plan(context: FlowContext, plan: SelectiveRereviewPlan) -> None:
-    delta_state_of(context)[_SELECTIVE_PLAN] = serialize_plan(plan) if plan.selective else None
+def store_selective_plan(context: FlowContext, plan: SelectiveRereviewPlan, *, forwarded: bool = False) -> None:
+    state = delta_state_of(context)
+    state[_SELECTIVE_PLAN] = serialize_plan(plan) if plan.selective else None
+    state[_FORWARDED_PLAN] = forwarded and plan.selective
 
 
 def take_selective_plan(context: FlowContext) -> SelectiveRereviewPlan | None:
-    return deserialize_plan(delta_state_of(context).pop(_SELECTIVE_PLAN, None))
+    state = delta_state_of(context)
+    state.pop(_FORWARDED_PLAN, None)
+    return deserialize_plan(state.pop(_SELECTIVE_PLAN, None))
 
 
 def selective_rereview_plan(context: FlowContext, iteration: int) -> SelectiveRereviewPlan:
@@ -274,9 +279,12 @@ def decide_review_mode(
 
 
 def begin_review_pass(context: FlowContext, repo_dir: str, head: str, iteration: int) -> ReviewMode:
+    state = delta_state_of(context)
     decision = decide_review_mode(context, repo_dir, head)
     set_current(context, decision)
-    delta_state_of(context).pop(_SELECTIVE_PLAN, None)
+    # why: a plan the container inherited from the forwarded request is this pass's plan; any other is a stale leftover.
+    if not state.pop(_FORWARDED_PLAN, False):
+        state.pop(_SELECTIVE_PLAN, None)
     count_accounting(
         context,
         "scoped_reviews" if decision.scoped else "full_reviews",

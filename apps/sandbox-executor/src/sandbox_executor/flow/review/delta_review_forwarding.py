@@ -71,7 +71,8 @@ def load_forwarded_decision(context: FlowContext, repo_dir: str, rel_path: str) 
     record_addressed_findings(context, addressed if isinstance(addressed, list) else [])
     plan = deserialize_plan(data.get("selective"))
     if plan is not None:
-        store_selective_plan(context, plan)
+        # why: the forwarded plan is the pass this container is about to run, so begin_review_pass must not clear it.
+        store_selective_plan(context, plan, forwarded=True)
     return True
 
 

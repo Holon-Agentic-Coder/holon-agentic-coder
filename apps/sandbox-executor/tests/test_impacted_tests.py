@@ -1,0 +1,190 @@
+from __future__ import annotations
+
+from pathlib import Path
+
+from sandbox_executor.entrypoint.executor.impacted_tests import (
+    DEFAULT_IMPACTED_TEST_CAP,
+    FULL_SUITE_COMMAND,
+    ImpactedTestSelection,
+    impacted_test_files,
+    resolve_impacted_tests,
+    touch_set_from_plan,
+)
+
+PLAN_WITH_TOUCH_SET = """# Plan for I-456/_
+
+## Goal
+
+Do the thing.
+
+## Touch Set
+
+- `apps/sandbox-executor/src/sandbox_executor/entrypoint/executor_test_run.py`
+- `apps/sandbox-executor/tests/test_executor_outcome.py`
+
+## Justification
+
+Because.
+"""
+
+
+def _write(path: Path, content: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(content, encoding="utf-8")
+
+
+def test_touch_set_from_plan_lists_only_the_touch_set_section() -> None:
+    assert touch_set_from_plan(PLAN_WITH_TOUCH_SET) == [
+        "apps/sandbox-executor/src/sandbox_executor/entrypoint/executor_test_run.py",
+        "apps/sandbox-executor/tests/test_executor_outcome.py",
+    ]
+    assert touch_set_from_plan("# Plan\n\n## Goal\n\nNothing here.\n") == []
+
+
+def test_direct_touch_set_tests_are_resolved_and_sorted(tmp_path: Path) -> None:
+    _write(tmp_path / "tests" / "test_b.py", "def test_b(): assert True\n")
+    _write(tmp_path / "tests" / "test_a.py", "def test_a(): assert True\n")
+
+    files = impacted_test_files(str(tmp_path), ["tests/test_b.py", "tests/test_a.py"])
+
+    assert files == ["tests/test_a.py", "tests/test_b.py"]
+
+
+def test_non_python_touch_set_paths_are_never_direct_hits(tmp_path: Path) -> None:
+    _write(tmp_path / "tests" / "notes.md", "# notes\n")
+
+    assert impacted_test_files(str(tmp_path), ["tests/notes.md", "README.md"]) == []
+
+
+def test_import_discovery_covers_plain_and_from_imports(tmp_path: Path) -> None:
+    _write(tmp_path / "pkg" / "mod.py", "VALUE = 1\n")
+    _write(tmp_path / "tests" / "test_plain.py", "import pkg.mod\n")
+    _write(tmp_path / "tests" / "test_from.py", "from pkg.mod import VALUE\n")
+    _write(tmp_path / "tests" / "test_other.py", "import json\n")
+
+    files = impacted_test_files(str(tmp_path), ["pkg/mod.py"])
+
+    assert files == ["tests/test_from.py", "tests/test_plain.py"]
+
+
+def test_import_discovery_matches_dotted_package_imports(tmp_path: Path) -> None:
+    _write(tmp_path / "apps" / "x" / "src" / "sandbox_executor" / "entrypoint" / "thing.py", "X = 1\n")
+    _write(tmp_path / "tests" / "test_deep.py", "from sandbox_executor.entrypoint.thing import X\n")
+
+    assert impacted_test_files(str(tmp_path), ["apps/x/src/sandbox_executor/entrypoint/thing.py"]) == [
+        "tests/test_deep.py"
+    ]
+
+
+def test_non_python_candidates_are_skipped_without_parsing(tmp_path: Path) -> None:
+    _write(tmp_path / "pkg" / "mod.py", "VALUE = 1\n")
+    _write(tmp_path / "tests" / "helper.py", "VALUE = 2\n")
+    _write(tmp_path / "tests" / "test_data.txt", "import pkg.mod\n")
+    _write(tmp_path / "tests" / "test_reads.py", "from pkg.mod import VALUE\n")
+
+    assert impacted_test_files(str(tmp_path), ["pkg/mod.py"]) == ["tests/test_reads.py"]
+
+
+def test_syntax_error_in_a_candidate_is_skipped(tmp_path: Path) -> None:
+    _write(tmp_path / "pkg" / "mod.py", "VALUE = 1\n")
+    _write(tmp_path / "tests" / "test_broken.py", "def test(:\n    ???\n")
+    _write(tmp_path / "tests" / "test_reads.py", "import pkg.mod\n")
+
+    assert impacted_test_files(str(tmp_path), ["pkg/mod.py"]) == ["tests/test_reads.py"]
+
+
+def test_cap_overflow_falls_back_to_the_full_suite(tmp_path: Path) -> None:
+    _write(tmp_path / "pkg" / "mod.py", "VALUE = 1\n")
+    _write(tmp_path / "tests" / "test_one.py", "import pkg.mod\n")
+    _write(tmp_path / "tests" / "test_two.py", "import pkg.mod\n")
+
+    files = impacted_test_files(str(tmp_path), ["pkg/mod.py"], cap=1)
+
+    assert files == []
+    selection = resolve_impacted_tests(str(tmp_path), ["pkg/mod.py"], cap=1)
+    assert selection == ImpactedTestSelection((), FULL_SUITE_COMMAND)
+    assert " ".join(selection.command) == "uv run task test"
+
+
+def test_resolve_returns_sorted_files_and_a_targeted_pytest_command(tmp_path: Path) -> None:
+    _write(tmp_path / "pkg" / "mod.py", "VALUE = 1\n")
+    _write(tmp_path / "tests" / "test_reads.py", "import pkg.mod\n")
+
+    selection = resolve_impacted_tests(str(tmp_path), ["pkg/mod.py"])
+
+    assert selection.files == ("tests/test_reads.py",)
+    assert selection.command == ("uv", "run", "pytest", "tests/test_reads.py")
+    assert not selection.runs_full_suite
+
+
+def test_no_impacted_tests_falls_back_to_the_full_suite_command(tmp_path: Path) -> None:
+    _write(tmp_path / "tests" / "test_unrelated.py", "import json\n")
+
+    selection = resolve_impacted_tests(str(tmp_path), ["pkg/other.py"])
+
+    assert selection.runs_full_suite
+    assert selection.files == ()
+    assert selection.command == FULL_SUITE_COMMAND
+
+
+def test_missing_direct_hit_test_files_are_ignored(tmp_path: Path) -> None:
+    assert impacted_test_files(str(tmp_path), ["tests/test_gone.py"]) == []
+
+
+def test_default_cap_is_exported_for_callers(tmp_path: Path) -> None:
+    assert DEFAULT_IMPACTED_TEST_CAP == 100
+    _write(tmp_path / "pkg" / "mod.py", "VALUE = 1\n")
+    for number in range(DEFAULT_IMPACTED_TEST_CAP + 1):
+        _write(tmp_path / "tests" / f"test_{number:03d}.py", "import pkg.mod\n")
+
+    assert impacted_test_files(str(tmp_path), ["pkg/mod.py"]) == []
+
+
+def _prompt_inputs(plan_content: str):
+    from sandbox_executor.entrypoint.executor.prompt import ExecutionPromptInputs
+
+    return ExecutionPromptInputs({"plan_id": "P-123"}, plan_content, {"intent_id": "I-456"})
+
+
+def test_build_execution_prompt_appends_impacted_test_guidance(tmp_path: Path) -> None:
+    from sandbox_executor.entrypoint.executor.prompt import build_execution_prompt
+
+    _write(tmp_path / "pkg" / "mod.py", "VALUE = 1\n")
+    _write(tmp_path / "tests" / "test_reads.py", "import pkg.mod\n")
+
+    plan_content = PLAN_WITH_TOUCH_SET.replace(
+        "apps/sandbox-executor/src/sandbox_executor/entrypoint/executor_test_run.py", "pkg/mod.py"
+    ).replace("apps/sandbox-executor/tests/test_executor_outcome.py", "tests/test_reads.py")
+    prompt = build_execution_prompt(str(tmp_path), "I-456/P-123/_", _prompt_inputs(plan_content), "E-1")
+
+    assert "uv run pytest tests/test_reads.py" in prompt
+    assert "uv run task test" in prompt
+    assert "- tests/test_reads.py" in prompt
+
+
+def test_build_execution_prompt_without_impacted_tests_keeps_the_prompt_unchanged(tmp_path: Path) -> None:
+    import json
+
+    from sandbox_executor.entrypoint.executor.prompt import build_execution_prompt
+
+    plan = "# Plan\n\n## Goal\n\nNothing."
+    prompt = build_execution_prompt(str(tmp_path), "I-456/P-123/_", _prompt_inputs(plan), "E-1")
+    intent_json = json.dumps({"intent_id": "I-456"}, indent=2)
+
+    assert "Impacted tests" not in prompt
+    assert prompt == f"Execute plan I-456/P-123/_.\n\nPlan content:\n{plan}\n\nIntent data:\n{intent_json}"
+
+
+def test_build_execution_prompt_placeholder_substitution_is_unchanged(tmp_path: Path) -> None:
+    from sandbox_executor.entrypoint.executor.prompt import build_execution_prompt
+
+    template_path = tmp_path / "holon-config" / "prompts"
+    template_path.mkdir(parents=True)
+    (template_path / "executor.template.md").write_text(
+        "Repo {repo_dir}; plan {plan_id}; content:\n{plan_content}", encoding="utf-8"
+    )
+
+    prompt = build_execution_prompt(str(tmp_path), "I-456/P-123/_", _prompt_inputs("# Plan\n"), "E-1")
+
+    assert prompt.startswith(f"Repo {tmp_path}; plan P-123; content:\n# Plan\n")
+    assert "Impacted tests" not in prompt

@@ -11,7 +11,6 @@ from sandbox_executor.entrypoint.changed_markdown import markdown_to_format as m
 from sandbox_executor.entrypoint.execution_args import ExecutionArgs as ExecutionArgs
 from sandbox_executor.entrypoint.execution_workspace import validate_mounted_workspace as validate_mounted_workspace
 from sandbox_executor.entrypoint.execution_workspace import workspace_mounted as workspace_mounted
-from sandbox_executor.entrypoint.executor.impacted_tests import touch_set_from_plan as touch_set_from_plan
 from sandbox_executor.entrypoint.executor_test_run import (
     FixRunner as FixRunner,
 )

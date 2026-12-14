@@ -56,7 +56,7 @@ def dry_run_plan_result(
     return stage_success(context, FlowStage.PLAN, "plan", start_time, payload)
 
 
-def synthesize_fast_path_metrics(repo_dir: str, inputs: Mapping[str, float]) -> dict[str, float]:
+def _synthesize_fast_path_metrics(repo_dir: str, inputs: Mapping[str, float]) -> dict[str, float]:
     ev_config = load_metrics_config(repo_dir)
     ev = (
         inputs["p_success"] * inputs["impact"]

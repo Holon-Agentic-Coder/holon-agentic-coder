@@ -14,7 +14,7 @@ from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.host_remote import push_branch, remote_error
 from sandbox_executor.flow.stages import plan_scope_guard
 from sandbox_executor.flow.stages.plan_resume import record_plan_branch
-from sandbox_executor.flow.stages.plan_support import _ROW_METRIC_KEYS, synthesize_fast_path_metrics
+from sandbox_executor.flow.stages.plan_support import _ROW_METRIC_KEYS, _synthesize_fast_path_metrics
 from sandbox_executor.git import GitCommandError, run_git
 from sandbox_executor.ledger import atomic_ledger_append, build_plan_id
 from sandbox_executor.ledger.fragments import ledger_commit_paths
@@ -41,13 +41,13 @@ _FAST_PATH_GIT_IDENTITY = {
 
 
 @dataclass(frozen=True)
-class FastPathEligibility:
+class _FastPathEligibility:
     eligible: bool
     reason: str = ""
 
 
 @dataclass(frozen=True)
-class FastPathPlan:
+class _FastPathPlan:
     plan_branch: str
     plan_file: str
     plan_row: dict[str, Any]
@@ -55,7 +55,7 @@ class FastPathPlan:
 
 
 @dataclass
-class FastPathPlanDraft:
+class _FastPathPlanDraft:
     plan_id: str
     plan_branch: str
     plan_file: str
@@ -70,7 +70,7 @@ class FastPathPlanDraft:
     original_branch: str = field(default="", init=False)
 
 
-def concrete_scope_paths(intent_data: Mapping[str, Any]) -> tuple[str, ...] | None:
+def _concrete_scope_paths(intent_data: Mapping[str, Any]) -> tuple[str, ...] | None:
     entries = plan_scope_guard._normalised_entries(plan_scope_guard._coerce_raw_items(intent_data.get("scope")))
     paths = tuple(entry.path for entry in entries)
     if any(path.endswith("/") or _GLOB_CHARACTERS.intersection(path) for path in paths):
@@ -84,22 +84,22 @@ def _fast_path_opt_in(intent_data: Mapping[str, Any]) -> bool:
     return "decomposition" in intent_data and not intent_data.get("decomposition")
 
 
-def fast_path_eligibility(intent_data: Mapping[str, Any], plan_branch_exists: bool) -> FastPathEligibility:
+def _fast_path_eligibility(intent_data: Mapping[str, Any], plan_branch_exists: bool) -> _FastPathEligibility:
     if plan_branch_exists:
-        return FastPathEligibility(False, "an existing plan branch is adopted instead")
+        return _FastPathEligibility(False, "an existing plan branch is adopted instead")
     if str(intent_data.get("replan_feedback") or "").strip():
-        return FastPathEligibility(False, "a re-plan attempt keeps the LLM planner")
+        return _FastPathEligibility(False, "a re-plan attempt keeps the LLM planner")
     if not _fast_path_opt_in(intent_data):
-        return FastPathEligibility(False, "the intent did not opt into the fast path")
-    scope_paths = concrete_scope_paths(intent_data)
+        return _FastPathEligibility(False, "the intent did not opt into the fast path")
+    scope_paths = _concrete_scope_paths(intent_data)
     if scope_paths is None:
-        return FastPathEligibility(False, "the scope holds a directory or glob entry instead of concrete files")
+        return _FastPathEligibility(False, "the scope holds a directory or glob entry instead of concrete files")
     if not scope_paths:
-        return FastPathEligibility(False, "the intent scope is empty")
-    return FastPathEligibility(True)
+        return _FastPathEligibility(False, "the intent scope is empty")
+    return _FastPathEligibility(True)
 
 
-def synthesize_plan_markdown(draft: FastPathPlanDraft) -> str:
+def _synthesize_plan_markdown(draft: _FastPathPlanDraft) -> str:
     criteria = "\n".join(f"- {text}" for text in draft.acceptance_criteria)
     if not criteria:
         criteria = "- The intent's acceptance criteria are met exactly by the listed files."
@@ -149,7 +149,7 @@ intents and re-plan attempts with feedback keep routing through the LLM planner 
 """
 
 
-def build_fast_path_row(draft: FastPathPlanDraft) -> dict[str, Any]:
+def _build_fast_path_row(draft: _FastPathPlanDraft) -> dict[str, Any]:
     return {
         "plan_id": draft.plan_id,
         "intent_branch": draft.intent_branch,
@@ -166,11 +166,11 @@ def build_fast_path_row(draft: FastPathPlanDraft) -> dict[str, Any]:
     }
 
 
-def _build_fast_path_draft(context: FlowContext, intent_prefix: str, agent: str, model: str) -> FastPathPlanDraft:
+def _build_fast_path_draft(context: FlowContext, intent_prefix: str, agent: str, model: str) -> _FastPathPlanDraft:
     repo_dir = context.target_worktree
     plan_id = build_plan_id(int(time.time()), intent_prefix, agent, model)
     criteria = context.intent_data.get("acceptance_criteria") or []
-    return FastPathPlanDraft(
+    return _FastPathPlanDraft(
         plan_id=plan_id,
         plan_branch=f"{intent_prefix}/{plan_id}/_",
         plan_file=plan_file_rel(intent_prefix, plan_id),
@@ -179,26 +179,26 @@ def _build_fast_path_draft(context: FlowContext, intent_prefix: str, agent: str,
         model=model,
         goal=str(context.intent_data.get("goal") or "").strip(),
         acceptance_criteria=tuple(str(item).strip() for item in criteria if str(item).strip()),
-        scope_paths=concrete_scope_paths(context.intent_data) or (),
-        metrics=synthesize_fast_path_metrics(repo_dir, _FAST_PATH_METRIC_INPUTS),
+        scope_paths=_concrete_scope_paths(context.intent_data) or (),
+        metrics=_synthesize_fast_path_metrics(repo_dir, _FAST_PATH_METRIC_INPUTS),
         entropy_budget=resolve_entropy_budget(None, context.intent_data),
     )
 
 
-def _write_plan_file(repo_dir: str, draft: FastPathPlanDraft, plan_content: str) -> None:
+def _write_plan_file(repo_dir: str, draft: _FastPathPlanDraft, plan_content: str) -> None:
     os.makedirs(os.path.join(repo_dir, os.path.dirname(draft.plan_file)), exist_ok=True)
     with open(os.path.join(repo_dir, draft.plan_file), "w", encoding="utf-8") as handle:
         handle.write(plan_content)
 
 
-def _append_plan_row(repo_dir: str, draft: FastPathPlanDraft) -> None:
+def _append_plan_row(repo_dir: str, draft: _FastPathPlanDraft) -> None:
     plans_path = os.path.join(repo_dir, _PLANS_LEDGER_RELPATH)
     os.makedirs(os.path.dirname(plans_path), exist_ok=True)
     with atomic_ledger_append(plans_path) as handle:
-        handle.write(json.dumps(build_fast_path_row(draft)) + "\n")
+        handle.write(json.dumps(_build_fast_path_row(draft)) + "\n")
 
 
-def _commit_plan_files(repo_dir: str, draft: FastPathPlanDraft, plan_content: str) -> None:
+def _commit_plan_files(repo_dir: str, draft: _FastPathPlanDraft, plan_content: str) -> None:
     run_git(["checkout", "-q", "-B", draft.plan_branch], cwd=repo_dir)
     _write_plan_file(repo_dir, draft, plan_content)
     _append_plan_row(repo_dir, draft)
@@ -215,7 +215,7 @@ def _commit_plan_files(repo_dir: str, draft: FastPathPlanDraft, plan_content: st
 
 
 def _restore_host_tree(
-    repo_dir: str, draft: FastPathPlanDraft, plans_path: str, ledger_before: dict[str, bytes | None]
+    repo_dir: str, draft: _FastPathPlanDraft, plans_path: str, ledger_before: dict[str, bytes | None]
 ) -> None:
     restore_files(ledger_before, plans_ledger_files(plans_path))
     with contextlib.suppress(FileNotFoundError):
@@ -226,7 +226,7 @@ def _restore_host_tree(
 
 
 def _commit_fast_path_plan(
-    repo_dir: str, draft: FastPathPlanDraft, plan_content: str, ledger_before: dict[str, bytes | None]
+    repo_dir: str, draft: _FastPathPlanDraft, plan_content: str, ledger_before: dict[str, bytes | None]
 ) -> str | None:
     plans_path = os.path.join(repo_dir, _PLANS_LEDGER_RELPATH)
     draft.original_branch = run_git(["rev-parse", "--abbrev-ref", "HEAD"], cwd=repo_dir).stdout.strip()
@@ -238,25 +238,25 @@ def _commit_fast_path_plan(
     return None
 
 
-def _push_fast_path_plan(context: FlowContext, draft: FastPathPlanDraft) -> str | None:
+def _push_fast_path_plan(context: FlowContext, draft: _FastPathPlanDraft) -> str | None:
     record_error = record_plan_branch(context, draft.plan_branch)
     if record_error is not None:
         return record_error
     return remote_error(push_branch, context.target_worktree, draft.plan_branch)
 
 
-def publish_fast_path_plan(
+def _publish_fast_path_plan(
     context: FlowContext, intent_prefix: str, agent: str, model: str
-) -> tuple[FastPathPlan | None, str | None]:
+) -> tuple[_FastPathPlan | None, str | None]:
     repo_dir = context.target_worktree
     plans_path = os.path.join(repo_dir, _PLANS_LEDGER_RELPATH)
     ledger_before = snapshot_files(plans_ledger_files(plans_path))
     draft = _build_fast_path_draft(context, intent_prefix, agent, model)
-    plan_content = synthesize_plan_markdown(draft)
+    plan_content = _synthesize_plan_markdown(draft)
     if (commit_error := _commit_fast_path_plan(repo_dir, draft, plan_content, ledger_before)) is not None:
         return None, commit_error
     push_error = _push_fast_path_plan(context, draft)
     if push_error is not None:
         _restore_host_tree(repo_dir, draft, plans_path, ledger_before)
         return None, f"the fast path could not publish plan branch '{draft.plan_branch}': {push_error}"
-    return FastPathPlan(draft.plan_branch, draft.plan_file, build_fast_path_row(draft), plan_content), None
+    return _FastPathPlan(draft.plan_branch, draft.plan_file, _build_fast_path_row(draft), plan_content), None

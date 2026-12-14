@@ -105,10 +105,10 @@ class PlanStage:
         return None
 
     def try_fast_path(self) -> bool:
-        eligibility = plan_fast_path.fast_path_eligibility(self.context.intent_data, bool(self.plan_branch))
+        eligibility = plan_fast_path._fast_path_eligibility(self.context.intent_data, bool(self.plan_branch))
         if not eligibility.eligible:
             return False
-        plan, error = plan_fast_path.publish_fast_path_plan(
+        plan, error = plan_fast_path._publish_fast_path_plan(
             self.context, self.intent_prefix, self.context.agent, self.context.model
         )
         if error is not None or plan is None:

@@ -108,13 +108,14 @@ class PlanStage:
         eligibility = plan_fast_path.fast_path_eligibility(self.context.intent_data, bool(self.plan_branch))
         if not eligibility.eligible:
             return False
-        _, error = plan_fast_path.publish_fast_path_plan(
+        plan, error = plan_fast_path.publish_fast_path_plan(
             self.context, self.intent_prefix, self.context.agent, self.context.model
         )
-        if error is not None:
+        if error is not None or plan is None:
             # why: the fast path fails safe into the proven LLM planner path instead of failing the stage.
             self.context.log(f"Stage 2 fast path declined: {error}")
             return False
+        self.plan_branch = plan.plan_branch
         return True
 
     def prepare(self) -> StageResult | None:

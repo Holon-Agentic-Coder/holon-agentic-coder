@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import contextlib
 import os
-from collections.abc import Generator
+from collections.abc import Generator, Mapping
 from typing import Any
 
 from sandbox_executor.budgets import (
@@ -54,6 +54,24 @@ def dry_run_plan_result(
         "dry_run": True,
     }
     return stage_success(context, FlowStage.PLAN, "plan", start_time, payload)
+
+
+def synthesize_fast_path_metrics(repo_dir: str, inputs: Mapping[str, float]) -> dict[str, float]:
+    ev_config = load_metrics_config(repo_dir)
+    ev = (
+        inputs["p_success"] * inputs["impact"]
+        + ev_config.get("mu", 0.5) * inputs["learning_value"]
+        - ev_config.get("lambda", 0.3) * inputs["entropy"]
+        - inputs["cost"]
+    )
+    return {
+        "p_success": inputs["p_success"],
+        "entropy": inputs["entropy"],
+        "impact": inputs["impact"],
+        "cost": inputs["cost"],
+        "learning_value": inputs["learning_value"],
+        "ev": ev,
+    }
 
 
 def plan_metrics(repo_dir: str, plan_content: str, plan_row: dict[str, Any]) -> dict[str, Any]:

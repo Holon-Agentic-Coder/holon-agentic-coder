@@ -67,7 +67,12 @@ def _criteria_require_passing_tests(acceptance_criteria: Sequence[str]) -> bool:
 
 
 def _checked_item_count(notes_text: str) -> int:
-    return sum(1 for line in notes_text.splitlines() if CHECKED_ITEM.match(line))
+    # why: only checked items inside acceptance sections are acceptance progress; counted elsewhere they overstate it
+    return sum(
+        1
+        for line, in_acceptance_section in _acceptance_section_membership(notes_text)
+        if in_acceptance_section and CHECKED_ITEM.match(line)
+    )
 
 
 def evaluate_acceptance_notes(

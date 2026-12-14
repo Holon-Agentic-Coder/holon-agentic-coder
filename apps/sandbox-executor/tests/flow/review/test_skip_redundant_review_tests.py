@@ -10,7 +10,11 @@ from sandbox_executor.flow import FlowContext, FlowStage, StageResult, StageStat
 from sandbox_executor.flow.github.ci_wait import CiWaitPolicy
 from sandbox_executor.flow.review import local_tests
 from sandbox_executor.flow.review.ci_inspection import CiInspectionInputs, inspect_ci
-from sandbox_executor.flow.review.resolver_test_head import _resolver_reuse_note, _resolver_verified_head
+from sandbox_executor.flow.review.resolver_test_head import (
+    _resolver_measured_note,
+    _resolver_reuse_note,
+    _resolver_verified_head,
+)
 
 GREEN = {"all_passed": True, "passed": 1, "failed": 0, "pending": 0, "total": 1, "source": "github_cli"}
 
@@ -151,13 +155,18 @@ def test_the_reuse_note_names_the_short_sha():
     assert "pytest" in _resolver_reuse_note("abcdef1234567")
 
 
+def test_the_measured_note_names_the_short_sha_and_the_measured_run():
+    assert "abcdef1" in _resolver_measured_note("abcdef1234567")
+    assert "already passed the local pytest suite" in _resolver_measured_note("abcdef1234567")
+
+
 def test_a_recorded_resolver_head_still_gates_locally_until_the_ledger_commit(tmp_path, monkeypatch):
     run = _CallRecorder(return_value=_measurement(1.0, 0))
     monkeypatch.setattr(local_tests, "run_measurement", run)
     _patch_git_head(monkeypatch, "resolverhead1")
     gate = _gate(tmp_path)
 
-    gate.record_resolver_passed_head("resolverhead1")
+    gate.record_resolver_passed_head("resolverhead1", pushed=True, tests_passed=True)
     probe = {"source": "local_tests"}
     rate, failed = gate.evidence(probe)
 
@@ -168,9 +177,27 @@ def test_a_recorded_resolver_head_still_gates_locally_until_the_ledger_commit(tm
 
 def test_an_empty_or_unpushed_head_is_never_recorded(tmp_path):
     gate = _gate(tmp_path)
-    gate.record_resolver_passed_head("")
+    gate.record_resolver_passed_head("", pushed=True, tests_passed=True)
+    gate.record_resolver_passed_head("code-sha", pushed=False, tests_passed=True)
+    gate.record_resolver_passed_head("code-sha", pushed=True, tests_passed=False)
 
     assert gate._resolver_passed_heads == set()
+
+
+def test_a_locally_measured_resolver_head_reports_the_measured_result(tmp_path, monkeypatch):
+    run = _CallRecorder(return_value=_measurement(1.0, 0))
+    monkeypatch.setattr(local_tests, "run_measurement", run)
+    _patch_git_head(monkeypatch, "resolverhead1")
+    gate = _gate(tmp_path)
+    disp = [{"id": "FIND-CI-001", "disposition": "rejected", "evidence": "tests/test_app.py::test_ok passed"}]
+
+    gate.accept_resolver_evidence("resolverhead1", disp)
+    probe = {"source": "local_tests"}
+    rate, failed = gate.evidence(probe)
+
+    assert (rate, failed) == (1.0, False)
+    assert probe["test_source"] == "resolver_evidence"
+    assert any("already passed the local pytest suite" in log for log in gate._context.logs)
 
 
 def test_a_recorded_resolver_head_is_carried_across_a_ledger_commit(tmp_path, monkeypatch):
@@ -179,7 +206,7 @@ def test_a_recorded_resolver_head_is_carried_across_a_ledger_commit(tmp_path, mo
     head = _patch_git_head(monkeypatch, "code-sha")
     gate = _gate(tmp_path)
 
-    gate.record_resolver_passed_head("code-sha")
+    gate.record_resolver_passed_head("code-sha", pushed=True, tests_passed=True)
     gate.advance_ledger_head("code-sha", "ledger-sha")
     head[0] = "ledger-sha"
     probe = {"source": "local_tests"}
@@ -198,7 +225,7 @@ def test_a_new_unverified_code_commit_reruns_local_tests(tmp_path, monkeypatch):
     head = _patch_git_head(monkeypatch, "code-sha")
     gate = _gate(tmp_path)
 
-    gate.record_resolver_passed_head("code-sha")
+    gate.record_resolver_passed_head("code-sha", pushed=True, tests_passed=True)
     gate.advance_ledger_head("code-sha", "ledger-sha")
     head[0] = "unverifiedsha"
     probe = {"source": "local_tests"}

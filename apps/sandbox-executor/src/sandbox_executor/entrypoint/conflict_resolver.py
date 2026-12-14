@@ -5,12 +5,13 @@ import json
 import os
 import re
 import sys
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any
 
 from sandbox_executor.agent_runner import get_runner, get_workspace_dir
 from sandbox_executor.budgets import load_budgets
+from sandbox_executor.entrypoint.conflict_resolver_mechanical import resolve_mechanical_paths
 from sandbox_executor.entrypoint.conflict_resolver_verify import AGENT_FAILED, Verdict, run_cmd, verify_resolution
 from sandbox_executor.entrypoint.planner import render_placeholders
 from sandbox_executor.plan_paths import plan_file_for_branch
@@ -145,6 +146,10 @@ def resolve(repo_dir: str, request: ResolverInput, runner_name: str, model: str)
     os.makedirs(os.path.dirname(decision_file), exist_ok=True)
     if os.path.exists(decision_file):
         os.remove(decision_file)
+    _, remaining_paths = resolve_mechanical_paths(repo_dir, request.paths, request.merge_base)
+    if not remaining_paths:
+        return verify_resolution(repo_dir, decision_file)
+    request = replace(request, paths=tuple(remaining_paths))
     failure = run_agent_turn(repo_dir, runner_name, model, build_prompt(repo_dir, request, decision_file))
     return failure or verify_resolution(repo_dir, decision_file)
 

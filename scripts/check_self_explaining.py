@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import subprocess
 import sys
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -34,6 +35,7 @@ except ImportError:
     )
 
 REPOSITORY_ROOT = Path(__file__).resolve().parent.parent
+WHOLE_TREE_EXCLUDED_PREFIXES = ("docs/", "plans/", "executions/", "holon-knowledge/")
 MISSING_MERGE_BASE_ERROR = (
     "self-explaining check failed: no merge base with origin/main, and none could be fetched from origin; "
     "make sure an origin remote exists, fetch origin main with full history and rerun"
@@ -152,10 +154,47 @@ def parse_arguments(argv: list[str] | None) -> argparse.Namespace:
     parser.add_argument("--root", type=Path, default=REPOSITORY_ROOT, help="Repository root.")
     parser.add_argument("--head", help="Compare the merge base of REF with origin/main against REF, commit to commit.")
     parser.add_argument("--counts-json", action="store_true", help="Print the counts as JSON and exit 0.")
+    parser.add_argument("--all", action="store_true", help="Scan every tracked code file in the tree.")
     arguments = parser.parse_args(argv)
     if arguments.staged and arguments.head:
         parser.error("--staged compares the index with HEAD and cannot be combined with --head")
+    if arguments.all and (arguments.staged or arguments.head or arguments.counts_json):
+        parser.error("--all scans the whole tree and cannot be combined with --staged, --head, or --counts-json")
     return arguments
+
+
+def tracked_plain_files(root: Path) -> list[str]:
+    listing = subprocess.run(["git", "ls-files", "-z"], cwd=root, check=True, capture_output=True)
+    names = listing.stdout.decode("utf-8").split("\0")
+    return [
+        name for name in names if name and not name.startswith(WHOLE_TREE_EXCLUDED_PREFIXES) and (root / name).is_file()
+    ]
+
+
+def whole_tree_violations(root: Path) -> list[str]:
+    violations = []
+    for name in tracked_plain_files(root):
+        try:
+            text = (root / name).read_text(encoding="utf-8")
+        except UnicodeDecodeError:
+            continue
+        violations.extend(
+            f"{name}:{finding.first_line}: {finding.kind} ({VIOLATION_RULE})"
+            for finding in find_comments_and_docstrings(name, text)
+        )
+    return violations
+
+
+def run_whole_tree_check(root: Path) -> int:
+    tracked = tracked_plain_files(root)
+    violations = whole_tree_violations(root)
+    for violation in violations:
+        print(violation, file=sys.stderr)
+    if violations:
+        print(f"{len(violations)} docstring(s) or comment(s) found.", file=sys.stderr)
+        return 1
+    print(f"Self-explaining whole-tree check passed ({len(tracked)} tracked file(s)).")
+    return 0
 
 
 def files_to_count(arguments: argparse.Namespace) -> tuple[list[ChangedFile], list[RemovedFile]] | None:
@@ -176,6 +215,8 @@ def files_to_count(arguments: argparse.Namespace) -> tuple[list[ChangedFile], li
 
 def main(argv: list[str] | None = None) -> int:
     arguments = parse_arguments(argv)
+    if arguments.all:
+        return run_whole_tree_check(arguments.root)
     files = files_to_count(arguments)
     if files is None:
         print(MISSING_MERGE_BASE_ERROR, file=sys.stderr)

@@ -398,6 +398,58 @@ def test_hygiene_workflow_has_a_named_step_for_the_check():
     assert "run: uv run python scripts/check_self_explaining.py" in step.group()
 
 
+def test_hygiene_workflow_enforces_the_whole_tree_check():
+    workflow = (REPO_ROOT / ".github" / "workflows" / "test-hygiene.yml").read_text(encoding="utf-8")
+    step = re.search(r"- name: Check self-explaining code\n(?:\s{8}\S.*\n)+", workflow)
+    assert step is not None
+    assert "run: uv run python scripts/check_self_explaining.py --all" in step.group()
+
+
+CLEAN_TRACKED_FILES = {
+    "module.py": "VALUE = 1\n",
+    "deploy.sh": "#!/usr/bin/env bash\necho hello\n",
+    "ci.yml": "name: clean\n",
+}
+
+
+def committed_files(tmp_path, name: str) -> Path:
+    return committed_repo(tmp_path / name, CLEAN_TRACKED_FILES)
+
+
+def test_all_mode_passes_on_a_clean_tracked_tree(tmp_path, capsys):
+    work = committed_files(tmp_path, "clean-tree")
+    assert check_self_explaining.main(["--root", str(work), "--all"]) == 0
+    assert "whole-tree check passed (3 tracked file(s))" in capsys.readouterr().out
+
+
+def test_all_mode_fails_on_an_injected_docstring(tmp_path, capsys):
+    work = committed_files(tmp_path, "injected-docstring")
+    (work / "module.py").write_text('"""Added module docstring."""\nVALUE = 1\n', encoding="utf-8")
+    git(work, "add", ".")
+    git(work, "commit", "-q", "-m", "inject docstring")
+    assert check_self_explaining.main(["--root", str(work), "--all"]) == 1
+    err = capsys.readouterr().err
+    assert "module.py:1: module docstring" in err
+    assert "1 docstring(s) or comment(s) found." in err
+
+
+def test_all_mode_fails_on_an_injected_prose_comment(tmp_path, capsys):
+    work = committed_files(tmp_path, "injected-comment")
+    (work / "deploy.sh").write_text("#!/usr/bin/env bash\n# explains the echo\necho hello\n", encoding="utf-8")
+    git(work, "add", ".")
+    git(work, "commit", "-q", "-m", "inject comment")
+    assert check_self_explaining.main(["--root", str(work), "--all"]) == 1
+    assert "deploy.sh:2: comment (" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("argv", [["--all", "--staged"], ["--all", "--head", "main"], ["--all", "--counts-json"]])
+def test_all_mode_rejects_the_change_based_flags(tmp_path, argv):
+    work = committed_files(tmp_path, "conflicting-flags")
+    with pytest.raises(SystemExit) as exit_info:
+        check_self_explaining.main(["--root", str(work), *argv])
+    assert exit_info.value.code == 2
+
+
 @pytest.mark.parametrize(
     ("argv", "expected_calls"),
     [(["pre_commit_check.py"], [["--staged"]]), (["pre_commit_check.py", "--all"], []), (["x", "a.py"], [])],

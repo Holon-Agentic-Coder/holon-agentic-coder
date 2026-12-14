@@ -8,6 +8,7 @@ from datetime import UTC, datetime
 from sandbox_executor.agent_runner import get_workspace_dir
 from sandbox_executor.entrypoint.execution_workspace import start_branch_from_host_fetch
 from sandbox_executor.git import GitRepository
+from sandbox_executor.knowledge.records import validated_work_item
 from sandbox_executor.ledger import atomic_ledger_append
 from sandbox_executor.ledger.fragments import ledger_commit_paths
 from sandbox_executor.ledger.order import utc_now_z
@@ -137,6 +138,13 @@ def main() -> None:  # noqa: PLR0915
     from sandbox_executor.flow.stage_conflicts import check_and_resolve_stage_conflicts
 
     check_and_resolve_stage_conflicts(repo_dir=repo_dir, target_branch=target_branch, stage_name="intent")
+
+    if intent_data.get("work_item") is not None:
+        try:
+            intent_data["work_item"] = validated_work_item(intent_data["work_item"])
+        except ValueError as exc:
+            print(f"Error: {exc}")
+            sys.exit(1)
 
     timestamp = utc_now_z()
     intent_data["status"] = "proposed"

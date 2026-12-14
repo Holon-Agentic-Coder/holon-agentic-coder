@@ -129,6 +129,21 @@ def _key_change_lines(goal: Any, raw_title: str) -> list[str]:
     return ["## Key Changes", *bullets, ""]
 
 
+def _issue_link_line(intent_data: dict[str, Any]) -> str | None:
+    work_item = intent_data.get("work_item")
+    if isinstance(work_item, bool) or not isinstance(work_item, int) or work_item <= 0:
+        return None
+    keyword = "Refs" if intent_data.get("work_item_close") else "Closes"
+    return f"{keyword} #{work_item}"
+
+
+def _issue_link_lines(intent_data: dict[str, Any]) -> list[str]:
+    link = _issue_link_line(intent_data)
+    if link is None:
+        return []
+    return ["## Linked Issue", "", link, ""]
+
+
 def _reference_lines(references: Any) -> list[str]:
     reference_list: list[str] = []
     if isinstance(references, list):
@@ -223,6 +238,7 @@ def generate_semantic_pr_metadata(
     goal = intent_data.get("goal")
     body_lines = [
         *_summary_lines(intent_data.get("description"), goal),
+        *_issue_link_lines(intent_data),
         *_key_change_lines(goal, raw_title),
         *_scope_file_lines(intent_data),
         *_reference_lines(intent_data.get("references")),

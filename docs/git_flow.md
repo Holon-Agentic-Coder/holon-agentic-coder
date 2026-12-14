@@ -278,6 +278,27 @@ The five stages form one lifecycle (Stage 3 [admission](touch_set.md#admission-s
 | **4. Review Loop** | PR Review Loop        | `holon review-loop <execution_branch>` | PR raised + sandboxed reviewer ensemble (unanimity) + micro-actions in `executions.jsonl` |
 | **5. Calibrate**   | Calibration Analysis  | `holon calibrate <execution_branch>`   | `/calibrated` branch + `plans/I-.../P-*_calibration.md` (included in PR diff)             |
 
+#### GitHub Issue Linkage (`work_item`)
+
+An intent JSON may carry an optional **`work_item`**: a positive integer GitHub issue number in the target repository.
+
+- **Stage 1 validation:** `sandbox_executor/flow/github/issues.py` fetches the issue with
+  `gh issue view <number> --json state,title,body`. A missing or closed issue fails Stage 1 hard with an error naming
+  the issue number (`GitHub issue #815 does not exist...` / `GitHub issue #815 is closed...`). Invalid values (a bool, a
+  non-integer, or a number `<= 0`) fail validation cleanly. Intents without `work_item` behave exactly as before.
+- **Issue context:** for an open issue, Stage 1 copies its title and body into `intent_data['work_item_context']`, so
+  the sandboxed role agents never need tracker access, and marks the issue in progress with
+  `gh issue edit <number> --add-label in-progress`.
+- **Outages:** when GitHub is unreachable (network, authentication or rate limits), Stage 1 logs a warning and proceeds
+  without the issue context; only missing or closed issues are hard failures.
+- **Decomposition:** sub-intents propagate `work_item`; every non-final child PR references the issue with `Refs #N` and
+  only the final child's PR closes it with `Closes #N` (see `sandbox_executor/flow/stages/work_item_children.py`).
+- **Abandon/scrap:** abandoning or scrapping a flow removes the label with
+  `gh issue edit <number> --remove-label in-progress` and never calls `gh issue close`: only the maintainer's merge
+  closes the issue.
+- **Ledger:** `holon-knowledge/ledger/intents.jsonl` persists only the optional integer `work_item` field; issue state
+  is never mirrored into the ledger and no fourth ledger exists.
+
 #### Target Worktree and the Default Branch
 
 `holon flow` runs host git operations (checkouts, commits, pushes) in its target worktree, so it never uses a worktree

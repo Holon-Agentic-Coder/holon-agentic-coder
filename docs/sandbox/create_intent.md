@@ -35,6 +35,16 @@ create.
 - **`goal`** (string, optional): The target objective or test criteria.
 - **`target_branch`** (string, optional): The base branch to check out and fork the new branch from (e.g. `develop`). If
   omitted, defaults to `main`.
+- **`work_item`** (integer, optional): A positive GitHub issue number in the target repository. When set, the flow
+  validates via `gh issue view` that the issue exists and is open (a missing or closed issue fails Stage 1 with an error
+  naming the issue number), copies the issue's title and body into `intent_data['work_item_context']` so the sandboxed
+  role agents need no tracker access, and applies the `in-progress` label. The linked pull request body carries
+  `Closes #N`; decomposed sub-intents carry `Refs #N` on every child except the final one, which carries `Closes #N`.
+  Abandoning or scrapping the flow removes the `in-progress` label (`gh issue edit --remove-label in-progress`) and
+  never closes the issue: only the maintainer's merge closes it. When GitHub is unreachable the validation only logs a
+  warning and Stage 1 proceeds without the issue context. Intents without `work_item` behave exactly as before.
+  `holon-knowledge/ledger/intents.jsonl` persists only the optional integer `work_item` field; no issue state is
+  mirrored into the ledger.
 
 ### Example (`intent.json`)
 
@@ -44,7 +54,8 @@ create.
   "slug": "refactor-metrics",
   "description": "Clean up metrics estimators and configuration structure",
   "goal": "Refactor local metrics calculations to reduce entropy",
-  "target_branch": "develop"
+  "target_branch": "develop",
+  "work_item": 815
 }
 ```
 

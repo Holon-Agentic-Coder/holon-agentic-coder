@@ -2,12 +2,14 @@ from __future__ import annotations
 
 import contextlib
 import json
+import logging
 import os
 import time
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
+from sandbox_executor import calibration_format
 from sandbox_executor.budgets import resolve_entropy_budget
 from sandbox_executor.decomposition_rule import DECISION_EXECUTE
 from sandbox_executor.flow.context import FlowContext
@@ -23,9 +25,13 @@ from sandbox_executor.plan_ev_sync import plans_ledger_files, restore_files, sna
 from sandbox_executor.plan_paths import plan_file_rel
 from sandbox_executor.ref_names import INTENT_SUFFIX
 
+logger = logging.getLogger(__name__)
+
 _PLANS_LEDGER_RELPATH = os.path.join("holon-knowledge", "ledger", "plans.jsonl")
 _FAST_PATH_GENERATOR = "stage2_fast_path"
 _GLOB_CHARACTERS = frozenset("*?[")
+# why: a repository without any Prettier binary or npx is a supported skip; only this exact reason means "unavailable".
+_PRETTIER_UNAVAILABLE_MARKER = "no prettier binary found"
 # why: the metrics inputs are fixed so the fast path stays deterministic; ev is computed from the repo's EV config.
 _FAST_PATH_METRIC_INPUTS: dict[str, float] = {
     "p_success": 0.9,
@@ -193,6 +199,18 @@ def _write_plan_file(repo_dir: str, draft: _FastPathPlanDraft, plan_content: str
         handle.write(plan_content)
 
 
+def _read_plan_file(repo_dir: str, plan_file: str) -> str:
+    with open(os.path.join(repo_dir, plan_file), encoding="utf-8") as handle:
+        return handle.read()
+
+
+def _warn_if_prettier_could_not_format(repo_dir: str, plan_file: str) -> None:
+    reason = calibration_format.repository_prettier_failure(plan_file, repo_dir)
+    if reason is None or reason.startswith(_PRETTIER_UNAVAILABLE_MARKER):
+        return
+    logger.warning("Prettier could not format %s before the fast-path commit: %s", plan_file, reason)
+
+
 def _append_plan_row(repo_dir: str, plan_row: dict[str, Any]) -> None:
     plans_path = os.path.join(repo_dir, _PLANS_LEDGER_RELPATH)
     os.makedirs(os.path.dirname(plans_path), exist_ok=True)
@@ -203,6 +221,7 @@ def _append_plan_row(repo_dir: str, plan_row: dict[str, Any]) -> None:
 def _commit_plan_files(repo_dir: str, draft: _FastPathPlanDraft, plan_content: str, plan_row: dict[str, Any]) -> None:
     run_git(["checkout", "-q", "-B", draft.plan_branch], cwd=repo_dir)
     _write_plan_file(repo_dir, draft, plan_content)
+    _warn_if_prettier_could_not_format(repo_dir, draft.plan_file)
     _append_plan_row(repo_dir, plan_row)
     run_git(["add", draft.plan_file, *ledger_commit_paths(repo_dir, "plans.jsonl")], cwd=repo_dir)
     run_git(
@@ -263,6 +282,7 @@ def _publish_fast_path_plan(
     plan_row = _build_fast_path_row(draft)
     if (commit_error := _commit_fast_path_plan(repo_dir, draft, plan_content, plan_row, ledger_before)) is not None:
         return None, commit_error
+    plan_content = _read_plan_file(repo_dir, draft.plan_file)
     push_error = _push_fast_path_plan(context, draft)
     if push_error is not None:
         _restore_host_tree(repo_dir, draft, plans_path, ledger_before)

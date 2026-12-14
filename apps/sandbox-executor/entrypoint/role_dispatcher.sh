@@ -72,6 +72,7 @@ if [ -f "$HOLON_ROOT_CA_PATH" ]; then
 
     if cat "${HOLON_CA_SOURCES[@]}" > "$HOLON_CA_BUNDLE_PATH"; then
         chmod 600 "$HOLON_CA_BUNDLE_PATH" || _holon_ca_log "could not chmod 600 '$HOLON_CA_BUNDLE_PATH'"
+        # why: SSL_CERT_FILE/REQUESTS_CA_BUNDLE/CURL_CA_BUNDLE replace the trust store, so they need the merged bundle, never the single-cert Holon mount, while NODE_EXTRA_CA_CERTS augments Node roots and stays on the single-cert mount.
         export SSL_CERT_FILE="$HOLON_CA_BUNDLE_PATH"
         export REQUESTS_CA_BUNDLE="$HOLON_CA_BUNDLE_PATH"
         export CURL_CA_BUNDLE="$HOLON_CA_BUNDLE_PATH"

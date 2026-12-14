@@ -171,23 +171,37 @@ def tracked_plain_files(root: Path) -> list[str]:
     ]
 
 
-def whole_tree_violations(root: Path) -> list[str]:
-    violations = []
-    for name in tracked_plain_files(root):
+def whole_tree_findings(root: Path, tracked: list[str]) -> list[tuple[str, Finding]]:
+    findings = []
+    for name in tracked:
         try:
             text = (root / name).read_text(encoding="utf-8")
         except UnicodeDecodeError:
             continue
-        violations.extend(
-            f"{name}:{finding.first_line}: {finding.kind} ({VIOLATION_RULE})"
-            for finding in find_comments_and_docstrings(name, text)
-        )
-    return violations
+        findings.extend((name, finding) for finding in find_comments_and_docstrings(name, text))
+    return findings
+
+
+def whole_tree_violations(findings: list[tuple[str, Finding]]) -> list[str]:
+    return [f"{name}:{finding.first_line}: {finding.kind} ({VIOLATION_RULE})" for name, finding in findings]
+
+
+def whole_tree_counts(tracked: list[str], findings: list[tuple[str, Finding]]) -> SelfExplainingCounts:
+    docstrings = sum(1 for _, finding in findings if is_docstring(finding))
+    return SelfExplainingCounts(
+        files_checked=len(tracked),
+        added_docstrings=docstrings,
+        added_comments=len(findings) - docstrings,
+        removed_docstrings=0,
+        removed_comments=0,
+    )
 
 
 def run_whole_tree_check(root: Path) -> int:
     tracked = tracked_plain_files(root)
-    violations = whole_tree_violations(root)
+    findings = whole_tree_findings(root, tracked)
+    violations = whole_tree_violations(findings)
+    append_step_summary(step_summary_markdown(whole_tree_counts(tracked, findings), passed=not violations))
     for violation in violations:
         print(violation, file=sys.stderr)
     if violations:

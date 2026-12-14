@@ -77,5 +77,20 @@ def test_all_mode_scans_tracked_python_shell_makefile_dockerfile_yaml_and_toml(t
     assert err.rstrip().endswith("6 docstring(s) or comment(s) found.")
 
 
+def test_all_mode_posts_step_summary_counts(tracked_repo: Path, tmp_path: Path, monkeypatch):
+    summary = tmp_path / "summary.md"
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
+    assert check_self_explaining.main(["--root", str(tracked_repo), "--all"]) == 0
+    assert "Status: passed" in summary.read_text(encoding="utf-8")
+    (tracked_repo / "dirty.py").write_text(DIRTY_MODULE, encoding="utf-8")
+    commit_all(tracked_repo, "add dirty module")
+    assert check_self_explaining.main(["--root", str(tracked_repo), "--all"]) == 1
+    text = summary.read_text(encoding="utf-8")
+    assert "Status: failed" in text
+    assert "| Changed files checked | 2 |" in text
+    assert "| Added docstrings | 1 |" in text
+    assert "| Added comments (not '# why:') | 1 |" in text
+
+
 def git_stdout(repo: Path, *args: str) -> str:
     return subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True, text=True).stdout

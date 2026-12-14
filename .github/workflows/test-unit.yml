@@ -43,6 +43,7 @@ jobs:
           - os: ubuntu-latest
             shard: 2
         include:
+          # why: macOS runners showed a 135.2 s same-code swing, so the 150 s minimum delta keeps pure variance below the gate while a real slowdown still exceeds it; ubuntu has no comparable swing and keeps the 120 s default.
           - os: ubuntu-latest
             timing-min-delta: 120
             shards: 1

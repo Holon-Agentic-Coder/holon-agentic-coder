@@ -3,6 +3,7 @@
 DETECTED_OS := $(shell uname -s)
 DETECTED_ARCH := $(shell uname -m)
 
+# why: GNU make packs short options into MAKEFLAGS' first word, so scanning later words reads an option argument ("incdir_n") as -n and a dry run hides prerequisite failures.
 MF_OPTION_CLUSTER := $(firstword $(MAKEFLAGS))
 MF_OPTION_CLUSTER := $(if $(findstring =,$(MF_OPTION_CLUSTER)),,$(MF_OPTION_CLUSTER))
 MF_OPTION_CLUSTER := $(filter-out -%,$(MF_OPTION_CLUSTER))

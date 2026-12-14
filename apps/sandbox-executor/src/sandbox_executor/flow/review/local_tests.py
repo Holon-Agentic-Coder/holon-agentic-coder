@@ -48,6 +48,11 @@ from sandbox_executor.flow.review.head_test_evidence import (
 from sandbox_executor.flow.review.head_test_evidence import (
     has_pass_marker as has_pass_marker,
 )
+from sandbox_executor.flow.review.resolver_test_head import (
+    _resolver_measured_note,
+    _resolver_reuse_note,
+    _resolver_verified_head,
+)
 from sandbox_executor.git import run_git
 
 logger = logging.getLogger(__name__)
@@ -225,6 +230,8 @@ class _ReviewTestGate:
 
         self._tester = _ReviewLocalTests(repo_dir, failure_loop=lambda: _review_failure_loop(repo_dir, context))
         self._resolver_heads: set[str] = set()
+        self._resolver_passed_heads: set[str] = set()
+        self._resolver_measured_heads: set[str] = set()
         self._logged_evidence: set[tuple[str, str]] = set()
         self._pr_heads: dict[str, str | None] = {}
 
@@ -247,6 +254,11 @@ class _ReviewTestGate:
         genuinely_passed = outcome.rate == 1.0 and outcome.measurement.exit_code == 0
         if not outcome.failed and genuinely_passed and not outcome.measurement.run_error:
             self._resolver_heads.add(head_sha)
+            self._resolver_measured_heads.add(head_sha)
+
+    def record_resolver_passed_head(self, head_sha: str, *, pushed: bool, tests_passed: bool) -> None:
+        if verified := _resolver_verified_head(pushed=pushed, tests_passed=tests_passed, new_head=head_sha):
+            self._resolver_passed_heads.add(verified)
 
     def needs_ci_registration(self) -> bool:
         return _needs_ci_registration(
@@ -256,6 +268,10 @@ class _ReviewTestGate:
     def advance_ledger_head(self, old_head: str, new_head: str) -> None:
         if not old_head or not new_head or old_head == new_head:
             return
+        if old_head in self._resolver_passed_heads:
+            self._resolver_heads.add(new_head)
+        if old_head in self._resolver_measured_heads:
+            self._resolver_measured_heads.add(new_head)
         if old_head in self._resolver_heads:
             self._resolver_heads.add(new_head)
         if old_head in self._tester._cache:
@@ -305,7 +321,10 @@ class _ReviewTestGate:
 
         rate: float | None
         if source == TEST_SOURCE_RESOLVER_EVIDENCE:
-            rate, failed, detail = 1.0, False, "passing run confirmed locally"
+            measured = current_head in self._resolver_measured_heads
+            # why: the note must not claim a skipped suite for heads a real local measurement confirmed.
+            detail = _resolver_measured_note(current_head) if measured else _resolver_reuse_note(current_head)
+            rate, failed = 1.0, False
             if (cached := self._tester._cache.get(current_head)) is not None:
                 _attach_local_counts(ci_status, cached)
         elif source == TEST_SOURCE_CI_HEAD:

@@ -113,8 +113,8 @@ def _pre_widen_decision(rt: _LoopRuntime, request: OutOfTouchSetRequest, effecti
 def _pre_resolver_short_circuit(rt: _LoopRuntime, state: _ReviewLoopState, to_resolve: list[FindingRow]) -> bool | None:
     try:
         effective = _effective_touch_set_at(rt, state.reviewed_head_sha or "")
-    except AttributeError:
-        # why: a partial runtime context without touch-set fields must not short-circuit the resolver pass.
+    except (AttributeError, RuntimeError, OSError):
+        # why: a partial runtime context or a transient ledger read must not short-circuit the resolver pass.
         return None
     if effective is None or not effective.entries:
         return None

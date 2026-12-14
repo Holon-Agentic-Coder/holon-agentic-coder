@@ -57,10 +57,9 @@ def _objection_at(path: str, severity: str = "important") -> ReviewerResult:
 
 
 class _RecordingResolver:
-    def __init__(self, ctx_box: list[FlowContext], work: Path) -> None:
-        self.ctx_box, self.work = ctx_box, work
+    def __init__(self) -> None:
         self.calls: list[dict[str, Any]] = []
-        self.requests: list[Any] = []
+        self.ensemble_calls: list[Any] = []
 
     def __call__(self, target, iteration, findings, action_ids, rejected_findings) -> dict[str, Any]:
         self.calls.append({"iteration": iteration, "ids": [f.id for f in findings]})
@@ -89,10 +88,10 @@ def _run_loop(
         return ReviewTarget(review_target, review_target, _git(work, "rev-parse", "HEAD")), None
 
     ctx = _ensemble_ctx(work, intent_data={"scope": scope})
-    resolver = _RecordingResolver([ctx], work)
+    resolver = _RecordingResolver()
     first_pass = with_clean_peers([reviewer])
     ensemble = FakeEnsemble(lambda size: first_pass if not ensemble.calls[1:] else with_clean_peers([]))
-    resolver.requests = ensemble.calls
+    resolver.ensemble_calls = ensemble.calls
     monkeypatch.setattr("sandbox_executor.flow.review.loop_iteration._resolve_reviewed_target", real_head)
     with _LoopStubs():
         res = run_review_loop(
@@ -229,4 +228,14 @@ class TestPreResolverShortCircuit:
 
         assert len(resolver.calls) == 1
         assert not res.get("blocked_on")
-        assert "## Allowed Touch Set Boundary" in resolver.requests[0]["request"].pr_body
+        assert "## Allowed Touch Set Boundary" in resolver.ensemble_calls[0]["request"].pr_body
+
+    def test_an_intent_scope_path_outside_the_touch_set_still_dispatches_the_resolver(
+        self, work: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        scope = ["src/app.py", "docs/other.md"]
+
+        res, _ctx, resolver = _run_loop(work, monkeypatch, _objection_at("docs/other.md"), scope)
+
+        assert len(resolver.calls) == 1
+        assert not res.get("blocked_on")

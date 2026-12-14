@@ -34,7 +34,8 @@ def render_touch_set_prompt_section(touch_set: TouchSet | None, intent_scope: Se
         (
             BOUNDARY_HEADING,
             "",
-            "Review may only change files inside the allowed touch set:",
+            "Review may only change files inside the allowed boundary below, which lists the plan touch set "
+            "together with the intent-scope paths that the touch set may be widened to cover:",
             bullets,
             "",
             "Report blocking findings only for defects inside the boundary. Classify cleanup or refactoring "

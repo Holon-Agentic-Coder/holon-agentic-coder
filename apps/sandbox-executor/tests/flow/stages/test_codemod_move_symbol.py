@@ -152,6 +152,12 @@ class TestApplyMoveSymbolDirect:
         assert refusal is None
         assert _read(tmp_path, "src/a.py") == "from pkg.a import A\nfrom pkg.other import helper\nfrom pkg.z import Z\n"
 
+    def test_inserts_a_capitalised_reexport_at_its_case_insensitive_sorted_position(self, tmp_path):
+        _write(tmp_path, "src/a.py", "from pkg.a import A\n\n\ndef helper():\n    return A\n")
+        refusal = codemod_ops_ast._apply_move_symbol(str(tmp_path), "src/a.py", "pkg/Zed.py", "helper", reexport=True)
+        assert refusal is None
+        assert _read(tmp_path, "src/a.py") == "from pkg.a import A\nfrom pkg.Zed import helper\n"
+
     def test_refuses_an_unparsable_source_without_touching_either_file(self, tmp_path):
         _write(tmp_path, "src/a.py", "def broken(:\n    pass\n")
         refusal = codemod_ops_ast._apply_move_symbol(str(tmp_path), "src/a.py", "src/dest.py", "broken")

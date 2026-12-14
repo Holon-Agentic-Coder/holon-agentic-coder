@@ -153,7 +153,8 @@ def _import_section_rank(module: str) -> int:
 
 def _import_sort_key(line: str) -> tuple[int, str]:
     module = _imported_module(line)
-    return (_import_section_rank(module), module)
+    # why: ruff isort sorts case-insensitively by default, so the key casefolds the module to match I001
+    return (_import_section_rank(module), module.casefold())
 
 
 def _sorted_insert_at(lines: list[str], key: tuple[int, str]) -> int:

@@ -20,6 +20,7 @@ from sandbox_executor.flow.git_refs import (
 from sandbox_executor.flow.host_remote import new_local_child_branches, remote_error
 from sandbox_executor.flow.in_flight import AdmissionUnavailable
 from sandbox_executor.flow.stages import plan_scope_guard
+from sandbox_executor.flow.stages.plan_fast_path import fast_path_is_eligible, synthesize_fast_path_plan
 from sandbox_executor.flow.stages.plan_resume import (
     AMBIGUOUS_PLAN_BRANCHES_HINT,
     _clear_downstream_stage_results,
@@ -96,10 +97,27 @@ class PlanStage:
     def produce(self) -> StageResult | None:
         if (failure := self.prepare() or self.check_intent_scope() or self.adopt_existing()) is not None:
             return failure
-        steps = () if self.plan_branch else (self.dispatch_with_step_down, self.adopt_plan_branch)
-        for step in (*steps, self.read_plan):
+        for step in (*self.stage2_steps(), self.read_plan):
             if (failure := step()) is not None:
                 return failure
+        return None
+
+    def stage2_steps(self) -> tuple[Any, ...]:
+        if self.plan_branch:
+            return ()
+        if fast_path_is_eligible(self.context.intent_data):
+            return (self.synthesize_fast_path,)
+        return (self.dispatch_with_step_down, self.adopt_plan_branch)
+
+    def synthesize_fast_path(self) -> StageResult | None:
+        plan_branch, error = synthesize_fast_path_plan(
+            self.context, self.intent_prefix, self.existing_plans, self.preferred_suffix
+        )
+        if error is not None:
+            # why: a half-built plan branch would collide with any later planner attempt, so a synthesis error
+            # why: fails the stage instead of silently falling back to the LLM planner.
+            return self.fail(f"Plan fast path failed: {error}")
+        self.plan_branch = plan_branch
         return None
 
     def prepare(self) -> StageResult | None:

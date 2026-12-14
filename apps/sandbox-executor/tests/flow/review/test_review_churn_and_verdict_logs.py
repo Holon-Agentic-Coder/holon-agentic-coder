@@ -2,12 +2,12 @@ from __future__ import annotations
 
 from typing import Any
 
+from sandbox_executor.flow.review.adjudication import Adjudication
 from sandbox_executor.flow.review.sync_points import _record_merged_sync
 from sandbox_executor.flow.review.verdict import (
     consensus_blockers,
     render_all_reviewer_verdicts,
 )
-from sandbox_executor.flow.review.adjudication import Adjudication
 from sandbox_executor.flow.target_sync_result import SyncResult
 from sandbox_executor.review_accounting import (
     accounting_of,
@@ -139,9 +139,7 @@ def test_pending_ci_container_verdict_also_surfaces_named_ci_blockers():
 
 def test_ci_blockers_never_replace_an_ensemble_objection_blocker():
     reviewers = [objecting_reviewer(1), clean_reviewer(2), clean_reviewer(3)]
-    blockers = consensus_blockers(
-        reviewers, ConsensusVerdict.CHANGES_REQUESTED, Adjudication(), ("lint job red",)
-    )
+    blockers = consensus_blockers(reviewers, ConsensusVerdict.CHANGES_REQUESTED, Adjudication(), ("lint job red",))
     assert blockers == ["reviewer container reported ensemble verdict CHANGES_REQUESTED"]
 
 

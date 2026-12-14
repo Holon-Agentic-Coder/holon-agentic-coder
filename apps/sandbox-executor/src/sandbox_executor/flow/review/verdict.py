@@ -138,8 +138,7 @@ def render_all_reviewer_verdicts(reviewers: Sequence[ReviewerResult | Mapping[st
     for data in _summaries(reviewers):
         counts = data.get("counts") or {}
         tally = (
-            f"critical {counts.get('critical', 0)}, important {counts.get('important', 0)}, "
-            f"nit {counts.get('nit', 0)}"
+            f"critical {counts.get('critical', 0)}, important {counts.get('important', 0)}, nit {counts.get('nit', 0)}"
         )
         lines.append(f"Reviewer {data.get('index')}: {_final_verdict(data)} ({tally})")
     return lines

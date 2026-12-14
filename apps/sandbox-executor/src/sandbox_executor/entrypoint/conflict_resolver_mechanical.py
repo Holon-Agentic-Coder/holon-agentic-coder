@@ -22,16 +22,26 @@ def _has_marker_lines(lines: Sequence[str]) -> bool:
     return any(line.startswith(GIT_MARKERS) for line in lines)
 
 
+def _marker_lines_are_unambiguous(lines: list[str]) -> bool:
+    # why: a content line that starts with a marker shape (a markdown setext rule) is indistinguishable from a second
+    # separator, so any doubled marker line makes the side split ambiguous and the path must escalate
+    return all(sum(line.startswith(m) for line in lines) <= 1 for m in GIT_MARKERS)
+
+
 def _split_conflict_sides(content: str) -> tuple[list[str], list[str]] | None:
+    lines = content.splitlines(keepends=True)
+    if any(line.startswith(DIFF3_MARKER) for line in lines) or not _marker_lines_are_unambiguous(lines):
+        return None
     ours: list[str] = []
     theirs: list[str] = []
     section = "both"
-    for line in content.splitlines(keepends=True):
+    for line in lines:
         if line.startswith(DIFF3_MARKER):
             return None
         marker = next((m for m in SECTION_TRANSITIONS if line.startswith(m)), None)
         if marker is not None:
             section = SECTION_TRANSITIONS[marker]
+            continue
         if section in ("both", "ours"):
             ours.append(line)
         if section in ("both", "theirs"):
@@ -144,7 +154,7 @@ def _run_uv_lock(repo_dir: str) -> bool:
     return result.returncode == 0
 
 
-def _resolve_lockfile(repo_dir: str) -> bool:
+def _resolve_lockfile(repo_dir: str, _conflicted_lockfile: str, _merge_base: str) -> bool:
     lock_path = Path(repo_dir) / LOCK_FILE
     if _run_uv_lock(repo_dir) and _lockfile_is_settled(repo_dir):
         return True

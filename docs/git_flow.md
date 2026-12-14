@@ -293,9 +293,9 @@ An intent JSON may carry an optional **`work_item`**: a positive integer GitHub 
   without the issue context; only missing or closed issues are hard failures.
 - **Decomposition:** sub-intents propagate `work_item`; every non-final child PR references the issue with `Refs #N` and
   only the final child's PR closes it with `Closes #N` (see `sandbox_executor/flow/stages/work_item_children.py`).
-- **Abandon/scrap:** abandoning or scrapping a flow removes the label with
-  `gh issue edit <number> --remove-label in-progress` and never calls `gh issue close`: only the maintainer's merge
-  closes the issue.
+- **Abandon/scrap:** the flow exposes `release_flow_work_item(context)` for its abandon and scrap callers; it removes
+  the label with `gh issue edit <number> --remove-label in-progress` and never calls `gh issue close`, because only the
+  maintainer's merge closes the issue.
 - **Ledger:** `holon-knowledge/ledger/intents.jsonl` persists only the optional integer `work_item` field; issue state
   is never mirrored into the ledger and no fourth ledger exists.
 

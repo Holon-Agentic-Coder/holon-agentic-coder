@@ -18,21 +18,6 @@ _MISSING_GH_EXIT_CODE = 127
 _OPEN_ISSUE_STATE = "OPEN"
 _CLOSED_ISSUE_STATE = "CLOSED"
 _MISSING_ISSUE_MARKERS = ("could not resolve to an issue", "no issues found", "HTTP 404")
-_GITHUB_UNAVAILABLE_MARKERS = (
-    "authentication",
-    "unauthorized",
-    "forbidden",
-    "rate limit",
-    "HTTP 401",
-    "HTTP 403",
-    "HTTP 429",
-    "HTTP 5",
-    "could not connect",
-    "connection reset",
-    "connection refused",
-    "timed out",
-    "no host",
-)
 
 
 def work_item_validation_error(value: Any) -> str | None:
@@ -103,7 +88,7 @@ def load_open_issue(issues: GitHubIssues, number: int) -> tuple[dict[str, Any] |
     result = issues.view(number)
     if (issue := _viewed_issue(result)) is not None:
         return _open_issue_context(issue, number)
-    if result.available and not result.error and _mentions(result.output, _MISSING_ISSUE_MARKERS):
+    if result.available and _mentions(result.output, _MISSING_ISSUE_MARKERS):
         return None, f"GitHub issue #{number} does not exist in the target repository."
     logger.warning(
         "GitHub was unreachable while validating work_item #%s; continuing without issue context: %s",

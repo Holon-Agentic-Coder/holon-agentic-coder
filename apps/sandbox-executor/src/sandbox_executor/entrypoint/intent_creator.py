@@ -19,6 +19,7 @@ from sandbox_executor.ref_names import SlugTooLongError, resolve_root_intent_bra
 
 _INTENT_JSON_PATH = "/tmp/intent.json"
 _LEDGER_DIR_RELPATH = "holon-knowledge/ledger"
+_LEDGER_ONLY_DROP_KEYS = ("work_item_context",)
 
 
 def run_cmd(
@@ -55,6 +56,11 @@ def _reject_invalid_work_item(intent_data: dict[str, Any]) -> None:
         except ValueError as exc:
             print(f"Error: {exc}")
             sys.exit(1)
+
+
+# why: the fetched issue title and body are agent context only, so the ledger row persists the integer work_item alone
+def _ledger_row(intent_data: dict[str, Any]) -> dict[str, Any]:
+    return {key: value for key, value in intent_data.items() if key not in _LEDGER_ONLY_DROP_KEYS}
 
 
 def _records_branch(line: str, branch: str) -> bool:
@@ -161,7 +167,7 @@ def main() -> None:  # noqa: PLR0915
 
     _drop_interrupted_run_rows(repo_dir, intents_file_path, branch)
     with atomic_ledger_append(intents_file_path) as lf:
-        lf.write(json.dumps(intent_data) + "\n")
+        lf.write(json.dumps(_ledger_row(intent_data)) + "\n")
 
     questions_summary = ""
     if intent_data.get("questions") or intent_data.get("answers") or intent_data.get("open_questions"):

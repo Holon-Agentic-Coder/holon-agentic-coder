@@ -40,11 +40,11 @@ create.
   naming the issue number), copies the issue's title and body into `intent_data['work_item_context']` so the sandboxed
   role agents need no tracker access, and applies the `in-progress` label. The linked pull request body carries
   `Closes #N`; decomposed sub-intents carry `Refs #N` on every child except the final one, which carries `Closes #N`.
-  Abandoning or scrapping the flow removes the `in-progress` label (`gh issue edit --remove-label in-progress`) and
-  never closes the issue: only the maintainer's merge closes it. When GitHub is unreachable the validation only logs a
-  warning and Stage 1 proceeds without the issue context. Intents without `work_item` behave exactly as before.
-  `holon-knowledge/ledger/intents.jsonl` persists only the optional integer `work_item` field; no issue state is
-  mirrored into the ledger.
+  The flow exposes `release_flow_work_item(context)` for its abandon and scrap callers, which removes the `in-progress`
+  label (`gh issue edit --remove-label in-progress`) and never closes the issue: only the maintainer's merge closes it.
+  When GitHub is unreachable the validation only logs a warning and Stage 1 proceeds without the issue context. Intents
+  without `work_item` behave exactly as before. `holon-knowledge/ledger/intents.jsonl` persists only the optional
+  integer `work_item` field; no issue state is mirrored into the ledger.
 
 ### Example (`intent.json`)
 

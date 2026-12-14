@@ -1031,6 +1031,13 @@
     "resume_children",
     "run_children"
   ],
+  "sandbox_executor.flow.stages.codemod_executor": [
+    "RUFF_FORMAT_COMMAND",
+    "VERIFICATION_GATES",
+    "declared_codemods",
+    "run_codemod_execution",
+    "run_command"
+  ],
   "sandbox_executor.flow.stages.decomposition": [
     "PlanDecomposition",
     "_run_decomposed_plan",

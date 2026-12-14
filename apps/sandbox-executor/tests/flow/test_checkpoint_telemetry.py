@@ -158,7 +158,3 @@ def test_legacy_checkpoint_without_telemetry_keys_loads_with_empty_defaults(tmp_
 
     assert reloaded.context.step_timings == {}
     assert reloaded.context.token_usage == {}
-
-
-def tmp_path_free_context() -> FlowContext:
-    return FlowContext(target_worktree=".", token_reduce=False)

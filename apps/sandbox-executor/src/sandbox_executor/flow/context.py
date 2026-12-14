@@ -104,6 +104,10 @@ class StageResult:
         )
 
 
+def _checkpoint_dict_field(data: dict[str, Any], key: str) -> dict[str, Any]:
+    return dict(data.get(key) or {})
+
+
 def _support_legacy_repo_dir[ContextClass](cls: type[ContextClass]) -> type[ContextClass]:
     orig_init = cls.__init__
 
@@ -261,8 +265,8 @@ class FlowContext:
             carried_review_findings=list(data.get("carried_review_findings") or []),
             review_scope_paths=list(data.get("review_scope_paths") or []),
             review_state=dict(data.get("review_state") or {}),
-            step_timings=dict(data.get("step_timings") or {}),
-            token_usage=dict(data.get("token_usage") or {}),
+            step_timings=_checkpoint_dict_field(data, "step_timings"),
+            token_usage=_checkpoint_dict_field(data, "token_usage"),
             stage_results=parsed_results,
             logs=data.get("logs", []),
         )

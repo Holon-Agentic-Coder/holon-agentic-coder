@@ -17,7 +17,9 @@ class _StageTelemetrySource(Protocol):
 class _TelemetryContext(Protocol):
     step_timings: dict[str, Any]
     token_usage: dict[str, Any]
-    stage_results: Mapping[str, _StageTelemetrySource]
+
+    @property
+    def stage_results(self) -> Mapping[str, _StageTelemetrySource]: ...
 
 
 def record_step_timing(

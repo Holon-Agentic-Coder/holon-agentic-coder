@@ -11,6 +11,7 @@ from sandbox_executor.entrypoint.empty_diff_excerpt import report_empty_diff_out
 from sandbox_executor.entrypoint.execution_workspace import format_skipped_scratch_message, unstage_sidecar_scratch
 from sandbox_executor.entrypoint.executor.commands import _entrypoint_git_runner, _get_repo, is_action_logging_enabled
 from sandbox_executor.entrypoint.executor.failure_cause import execution_failure_cause
+from sandbox_executor.entrypoint.executor.impacted_tests import touch_set_from_plan
 from sandbox_executor.entrypoint.executor.repair import _configure_executor_identity, _probe_git_repo, _repair_git_repo
 from sandbox_executor.entrypoint.executor_test_run import FixRunner
 from sandbox_executor.ledger import (
@@ -112,7 +113,9 @@ class WorkChecker:
         self._require_healthy_repo()
         self._guard_empty_diff()
         fixer = FixRunner(run.args.agent_name, run.args.model_name, run._stage_timer)
-        run.test_fields = seams.measure_executor_tests(run.repo_dir, run.repo, run.exec_status, fixer=fixer)
+        run.test_fields = seams.measure_executor_tests_with_precheck(
+            run.repo_dir, run.repo, run.exec_status, fixer=fixer, touched_paths=touch_set_from_plan(run.plan_content)
+        )
         self._converge_markdown()
 
     def _require_healthy_repo(self) -> None:

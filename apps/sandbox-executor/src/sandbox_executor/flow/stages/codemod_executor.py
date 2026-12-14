@@ -7,12 +7,17 @@ import re
 import subprocess
 import time
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
 from typing import Any
 
 from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.review import local_tests
 from sandbox_executor.flow.review.head_test_evidence import TEST_SOURCE_STAGE_3, TestMeasurement
+from sandbox_executor.flow.stages import codemod_ops_ast
+from sandbox_executor.flow.stages.codemod_ops_ast import (
+    _Codemod,
+    _touched_paths,
+    _validated_codemods,
+)
 from sandbox_executor.flow.stages.touch_set_guard import _resolve_effective_touch_set
 from sandbox_executor.git import GitCommandError, run_git
 from sandbox_executor.ledger import atomic_ledger_append, build_execution_id
@@ -30,26 +35,13 @@ VERIFICATION_GATES: tuple[tuple[str, ...], ...] = (
     ("uv", "run", "task", "test"),
 )
 RUFF_FORMAT_COMMAND: tuple[str, ...] = ("uv", "run", "ruff", "format")
+_EXISTENCE_EXEMPT_OPS = ("delete_file", "uv_lock")
 _CODEMOD_IDENTITY = {
     "GIT_AUTHOR_NAME": "Holon Flow Codemod Path",
     "GIT_AUTHOR_EMAIL": "flow-codemod-path@holon-agentic-coder.com",
     "GIT_COMMITTER_NAME": "Holon Flow Codemod Path",
     "GIT_COMMITTER_EMAIL": "flow-codemod-path@holon-agentic-coder.com",
 }
-_REQUIRED_FIELDS: dict[str, tuple[str, ...]] = {
-    "delete_file": ("path",),
-    "replace_import": ("path", "old", "new"),
-    "replace_text": ("path", "old", "new"),
-    "ruff_format": ("path",),
-}
-
-
-@dataclass(frozen=True)
-class _Codemod:
-    op: str
-    path: str
-    old: str = ""
-    new: str = ""
 
 
 def run_command(repo_dir: str, argv: tuple[str, ...]) -> int:
@@ -64,44 +56,15 @@ def declared_codemods(intent_data: Mapping[str, Any]) -> list[Any]:
     return []
 
 
-def _parse_codemod(item: Any) -> tuple[_Codemod | None, str | None]:
-    if not isinstance(item, dict):
-        return None, "every codemod entry must be a JSON object"
-    op = str(item.get("op") or "").strip()
-    if op not in _REQUIRED_FIELDS:
-        return None, f"unsupported codemod op: {item.get('op')!r}"
-    required = _REQUIRED_FIELDS[op]
-    if not all(isinstance(item.get(key), str) and str(item[key]).strip() for key in required):
-        return None, f"codemod '{op}' needs string fields: {', '.join(required)}"
-    path = str(item["path"]).strip()
-    normalized = os.path.normpath(path)
-    if os.path.isabs(normalized) or normalized == ".." or normalized.startswith(f"..{os.sep}"):
-        return None, f"codemod target path escapes the target worktree: {path}"
-    return (
-        _Codemod(
-            op=op,
-            path=path,
-            old=str(item.get("old") or "").strip(),
-            new=str(item.get("new") or "").strip(),
-        ),
-        None,
-    )
-
-
-def _validated_codemods(items: list[Any]) -> tuple[list[_Codemod], str | None]:
-    ops: list[_Codemod] = []
-    for item in items:
-        parsed, refusal = _parse_codemod(item)
-        if parsed is None or refusal is not None:
-            return [], refusal or "invalid codemod entry"
-        ops.append(parsed)
-    return ops, None
-
-
 def _touch_set_refusal(touch_set: TouchSet | None, ops: list[_Codemod]) -> str | None:
     if touch_set is None:
         return None
-    outside = sorted({op.path for op in ops if not any(entry_matches(entry, op.path) for entry in touch_set.entries)})
+    outside = sorted(
+        path
+        for op in ops
+        for path in _touched_paths(op)
+        if not any(entry_matches(entry, path) for entry in touch_set.entries)
+    )
     if outside:
         return f"codemod target(s) outside the plan touch set: {', '.join(outside)}"
     return None
@@ -109,7 +72,9 @@ def _touch_set_refusal(touch_set: TouchSet | None, ops: list[_Codemod]) -> str |
 
 def _missing_target_refusal(repo_dir: str, ops: list[_Codemod]) -> str | None:
     missing = sorted(
-        op.path for op in ops if op.op != "delete_file" and not os.path.isfile(os.path.join(repo_dir, op.path))
+        op.path
+        for op in ops
+        if op.op not in _EXISTENCE_EXEMPT_OPS and not os.path.isfile(os.path.join(repo_dir, op.path))
     )
     if missing:
         return f"codemod target file(s) do not exist: {', '.join(missing)}"
@@ -175,11 +140,21 @@ def _apply_ruff_format(repo_dir: str, codemod: _Codemod) -> str | None:
     return None
 
 
+def _apply_move_symbol(repo_dir: str, codemod: _Codemod) -> str | None:
+    return codemod_ops_ast._apply_move_symbol(repo_dir, codemod.path, codemod.target, codemod.symbol, codemod.reexport)
+
+
+def _apply_uv_lock(repo_dir: str, codemod: _Codemod) -> str | None:
+    return codemod_ops_ast._apply_uv_lock(repo_dir, runner=run_command)
+
+
 _APPLIERS: dict[str, Callable[[str, _Codemod], str | None]] = {
     "delete_file": _apply_delete_file,
+    "move_symbol": _apply_move_symbol,
     "replace_import": _apply_replace_import,
     "replace_text": _apply_replace_text,
     "ruff_format": _apply_ruff_format,
+    "uv_lock": _apply_uv_lock,
 }
 
 
@@ -274,7 +249,7 @@ def _commit_execution(
     os.makedirs(os.path.dirname(ledger_path), exist_ok=True)
     with atomic_ledger_append(ledger_path) as handle:
         handle.write(json.dumps(_summary_row(context, exec_id, ops, measurement)) + "\n")
-    changed = [op.path for op in ops if _is_present_or_tracked(repo_dir, op.path)]
+    changed = [path for op in ops for path in _touched_paths(op) if _is_present_or_tracked(repo_dir, path)]
     targets = list(dict.fromkeys([*changed, notes_rel, *ledger_commit_paths(repo_dir, "executions.jsonl")]))
     run_git(["add", "--", *targets], cwd=repo_dir)
     run_git(
@@ -308,7 +283,10 @@ def _run_codemods(context: FlowContext, ops: list[_Codemod], gate_runner: GateRu
     exec_id, exec_branch = _execution_branch_names(context)
     original_branch = run_git(["rev-parse", "--abbrev-ref", "HEAD"], cwd=repo_dir).stdout.strip()
     before = snapshot_files(
-        [*ledger_commit_paths(repo_dir, "executions.jsonl"), *(os.path.join(repo_dir, op.path) for op in ops)]
+        [
+            *ledger_commit_paths(repo_dir, "executions.jsonl"),
+            *(os.path.join(repo_dir, path) for op in ops for path in _touched_paths(op)),
+        ]
     )
     run_git(["checkout", "-q", "-B", exec_branch], cwd=repo_dir)
     failure: str | None = None

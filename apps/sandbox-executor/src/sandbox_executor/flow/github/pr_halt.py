@@ -12,6 +12,7 @@ from sandbox_executor.flow.github.adapter import (
     pr_set_draft_state,
 )
 from sandbox_executor.flow.github.ci_reverify import UNVERIFIED
+from sandbox_executor.flow.github.pr_halt_classify import HaltRootCause, classify_halt_cause
 from sandbox_executor.flow.github.pr_hold_clear import clear_held_pr
 from sandbox_executor.flow.review.proxy_env import review_proxy_env
 from sandbox_executor.flow.review_restart import approval_stands
@@ -218,11 +219,30 @@ def _dedup_superseded_targets(raw_targets: list[int], replacement_pr: int) -> li
     return targets
 
 
-def hold_halted_pr(context: FlowContext, *, github: GitHubAdapter | None = None) -> dict[str, Any]:
+def _guarded_context_skip(context: FlowContext) -> dict[str, Any] | None:
     if getattr(context, "dry_run", False):
         return {"ok": True, "skipped": True, "reason": "dry_run"}
     if getattr(context, "skip_push", False):
         return {"ok": True, "skipped": True, "reason": "skip_push"}
+    return None
+
+
+def _resourcing_auto_continue(target: str, cause_key: str) -> dict[str, Any]:
+    return {
+        "target": target,
+        "ok": True,
+        "skipped": True,
+        "reason": "resourcing_auto_continue",
+        "root_cause": HaltRootCause.RESOURCING.value,
+        "auto_continuable": True,
+        "cause_key": cause_key,
+    }
+
+
+def hold_halted_pr(context: FlowContext, *, github: GitHubAdapter | None = None) -> dict[str, Any]:
+    guarded_skip = _guarded_context_skip(context)
+    if guarded_skip is not None:
+        return guarded_skip
     target = _resolve_pr_target(context)
     if not target:
         return {"ok": True, "skipped": True, "reason": "no_pr_target"}
@@ -232,12 +252,22 @@ def hold_halted_pr(context: FlowContext, *, github: GitHubAdapter | None = None)
         if hold_cause is None:
             return clear_held_pr(adapter, target, context.log)
         cause_key, description, reason = hold_cause
+        classification = classify_halt_cause(context, cause_key, description)
+        if classification.root_cause is HaltRootCause.RESOURCING:
+            context.log(
+                f"PR {target} hold skipped: auto-continuable resourcing halt ({classification.reason}); "
+                "leaving the PR untouched so the flow can continue."
+            )
+            return _resourcing_auto_continue(target, cause_key)
         request = _PrHoldRequest(
             target=target,
             comment_body=_render_on_hold_comment(cause_key, description, reason),
             marker=on_hold_marker(cause_key),
         )
-        return _ensure_draft_and_comment(adapter, request, context.log)
+        hold_result = _ensure_draft_and_comment(adapter, request, context.log)
+        if hold_result.get("ok") and hold_result.get("skipped") is False:
+            hold_result["root_cause"] = classification.root_cause.value
+        return hold_result
     except (OSError, RuntimeError, ValueError, TypeError, LookupError, AttributeError) as exc:
         err = redact_agent_secrets(str(exc))
         context.log(f"WARNING: Failed to put halted PR {target} on hold: {err}")

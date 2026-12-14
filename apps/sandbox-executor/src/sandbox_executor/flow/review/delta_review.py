@@ -11,10 +11,22 @@ from sandbox_executor.flow.review.delta_review_limits import (
     SCOPED_REVIEW_MAX_LINES,
 )
 from sandbox_executor.flow.review.delta_review_mode import FULL, SCOPED, ReviewMode, decision_from_dict
+from sandbox_executor.flow.review.selective_rereview import (
+    SelectiveDeltaScope,
+    SelectiveRereviewPlan,
+    decide_selective_rereview,
+    dissenting_finding_paths,
+    is_carriable_approval,
+)
 from sandbox_executor.git import run_git
 from sandbox_executor.redaction import redact_agent_secrets
 from sandbox_executor.review_accounting import count_accounting, review_generation
-from sandbox_executor.review_ensemble import ReviewerResult, ReviewerStatus
+from sandbox_executor.review_ensemble import (
+    ReviewerResult,
+    ReviewerStatus,
+    deserialize_reviewer_result,
+    serialize_reviewer_result,
+)
 
 SCOPED_CHAIN_LIMIT = 3
 ADDRESSED_LIMIT = 50
@@ -25,6 +37,9 @@ _GIT_TIMEOUT_SECONDS = 60
 _RECHECK_REASON = "unchanged diff; recheck"
 _ADJUDICATION_SUFFIX = "; adjudication turn"
 _RECHECK_NOTE = "Adjudicated without a code change; this recheck diffs from the merge base with the target branch:"
+_PRIOR_REVIEWERS = "prior_reviewers"
+_SELECTIVE_PLAN = "selective"
+_FORWARDED_PLAN = "selective_forwarded"
 
 
 def delta_state_of(context: FlowContext) -> dict[str, Any]:
@@ -77,6 +92,68 @@ def set_current(context: FlowContext, decision: ReviewMode) -> None:
 
 def set_forwarded(context: FlowContext, decision: ReviewMode) -> None:
     delta_state_of(context)["forwarded"] = decision.to_dict()
+
+
+def set_pass_reviewers(context: FlowContext, reviewers: Sequence[ReviewerResult]) -> None:
+    delta_state_of(context)[_PRIOR_REVIEWERS] = [serialize_reviewer_result(reviewer) for reviewer in reviewers]
+
+
+def prior_pass_reviewers(context: FlowContext) -> list[ReviewerResult]:
+    raw = delta_state_of(context).get(_PRIOR_REVIEWERS)
+    if not isinstance(raw, list):
+        return []
+    restored: list[ReviewerResult] = []
+    for item in raw:
+        try:
+            restored.append(deserialize_reviewer_result(item))
+        except (AttributeError, KeyError, TypeError, ValueError):
+            return []
+    return restored
+
+
+def store_selective_plan(context: FlowContext, plan: SelectiveRereviewPlan, *, forwarded: bool = False) -> None:
+    state = delta_state_of(context)
+    state[_SELECTIVE_PLAN] = serialize_plan(plan) if plan.selective else None
+    state[_FORWARDED_PLAN] = forwarded and plan.selective
+
+
+def take_selective_plan(context: FlowContext) -> SelectiveRereviewPlan | None:
+    state = delta_state_of(context)
+    state.pop(_FORWARDED_PLAN, None)
+    return deserialize_plan(state.pop(_SELECTIVE_PLAN, None))
+
+
+def selective_rereview_plan(context: FlowContext, iteration: int) -> SelectiveRereviewPlan:
+    decision = current_decision(context)
+    prior = prior_pass_reviewers(context)
+    scope = SelectiveDeltaScope(decision.delta_lines, decision.paths, dissenting_finding_paths(prior))
+    plan = decide_selective_rereview(iteration, prior, scope)
+    store_selective_plan(context, plan)
+    return plan
+
+
+def serialize_plan(plan: SelectiveRereviewPlan) -> dict[str, Any]:
+    return {
+        "selective": plan.selective,
+        "kept_reviewers": [serialize_reviewer_result(reviewer) for reviewer in plan.kept_reviewers],
+        "rerun_indices": list(plan.rerun_indices),
+        "reason": plan.reason,
+    }
+
+
+def deserialize_plan(data: Any) -> SelectiveRereviewPlan | None:
+    if not isinstance(data, dict) or data.get("selective") is not True:
+        return None
+    try:
+        kept = tuple(deserialize_reviewer_result(item) for item in data.get("kept_reviewers") or [])
+        rerun_indices = tuple(int(index) for index in data.get("rerun_indices") or ())
+        reason = str(data.get("reason") or "")
+    except (AttributeError, KeyError, TypeError, ValueError):
+        return None
+    slots = {reviewer.index for reviewer in kept}
+    if not kept or len(slots) != len(kept) or not all(is_carriable_approval(reviewer) for reviewer in kept):
+        return None
+    return SelectiveRereviewPlan(True, kept, rerun_indices, reason)
 
 
 def _precheck(state: Mapping[str, Any], head: str, limit: int) -> str | None:
@@ -202,8 +279,15 @@ def decide_review_mode(
 
 
 def begin_review_pass(context: FlowContext, repo_dir: str, head: str, iteration: int) -> ReviewMode:
+    state = delta_state_of(context)
+    forwarded = state.get("forwarded")
     decision = decide_review_mode(context, repo_dir, head)
     set_current(context, decision)
+    # why: a forwarded plan belongs to this pass only while decide_review_mode honoured the forwarded decision.
+    # why: a refusal (e.g. a moved head) makes the carried approvals stale, so the plan goes too; others are leftovers.
+    forwarded_head = decision_from_dict(forwarded).head if isinstance(forwarded, Mapping) else ""
+    if not (state.pop(_FORWARDED_PLAN, False) and forwarded_head == head):
+        state.pop(_SELECTIVE_PLAN, None)
     count_accounting(
         context,
         "scoped_reviews" if decision.scoped else "full_reviews",
@@ -219,6 +303,7 @@ def end_review_pass(context: FlowContext, head: str, reviewers: Sequence[Reviewe
     if not completed or any(r.status is not ReviewerStatus.COMPLETED for r in reviewers):
         state["last_reviewed_head"] = ""
         return
+    set_pass_reviewers(context, reviewers)
     if current_decision(context).scoped:
         chain = state.get("scoped_chain")
         state["scoped_chain"] = (chain if isinstance(chain, int) else SCOPED_CHAIN_LIMIT) + 1

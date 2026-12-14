@@ -8,6 +8,7 @@ from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.github.ci_failure_detail import parse_run_id
 from sandbox_executor.flow.review import records
 from sandbox_executor.flow.review.approval_coverage import approval_covers
+from sandbox_executor.flow.review.acceptance_gate import acceptance_gate_blockers
 from sandbox_executor.flow.review.approval_fingerprint import approval_fingerprint_of, fingerprints_match
 from sandbox_executor.flow.review.verdict import decide_returned_consensus
 from sandbox_executor.review_ensemble import ConsensusVerdict, ReviewerResult, ReviewerStatus, ReviewerVerdict
@@ -189,10 +190,17 @@ def reusable_approved_reviewers(
     return restored
 
 
+def _acceptance_gated_blockers(context: FlowContext, facts: IterationGates) -> list[str]:
+    acceptance = acceptance_gate_blockers(context, context.target_worktree)
+    for blocker in acceptance:
+        context.log(f"[Review Loop] Acceptance gate blocker: {blocker}")
+    return [*facts.blockers, *acceptance]
+
+
 def record_iteration_gates(context: FlowContext, facts: IterationGates, verdict: ConsensusVerdict | None) -> None:
     # why: decide_consensus treats any ci_green but True as not approved, so True judges the reviewers alone
     diff_verdict = decide_returned_consensus(
-        facts.reviewers, facts.ensemble_size, facts.mergeable, True, facts.blockers
+        facts.reviewers, facts.ensemble_size, facts.mergeable, True, _acceptance_gated_blockers(context, facts)
     )
     diff_ok = diff_verdict is ConsensusVerdict.APPROVED
     fingerprint = facts.fingerprint_of(facts.head) if diff_ok and facts.fingerprint_of else None

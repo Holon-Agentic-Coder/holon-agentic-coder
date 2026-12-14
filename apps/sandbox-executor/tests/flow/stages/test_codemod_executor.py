@@ -8,7 +8,9 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from sandbox_executor.entrypoint.test_measurement import TestMeasurement
 from sandbox_executor.flow import FlowContext
+from sandbox_executor.flow.review import local_tests
 from sandbox_executor.flow.stages import codemod_executor
 from sandbox_executor.flow.stages.execute import ExecuteStage
 from sandbox_executor.git import run_git
@@ -45,6 +47,12 @@ def ok_gate(_repo_dir: str, _argv: tuple[str, ...]) -> int:
 
 def failing_gate(_repo_dir: str, _argv: tuple[str, ...]) -> int:
     return 1
+
+
+@pytest.fixture(autouse=True)
+def stub_codemod_test_gate(monkeypatch: pytest.MonkeyPatch) -> None:
+    passing = TestMeasurement(1.0, 2, 0, 0, 0, None, "")
+    monkeypatch.setattr(local_tests, "run_measurement", lambda _workspace: passing)
 
 
 @pytest.fixture
@@ -128,6 +136,27 @@ class TestCodemodOperations:
         assert codemod_executor.run_codemod_execution(context, codemods, ok_gate) == 0
         assert _read(repo_dir, "src/a.py") == "import newpkg\nx = 'oldpkg in a string'\n"
 
+    def test_replace_import_rewrites_the_from_module_position(self, repo_dir):
+        _write(repo_dir, "src/a.py", "from oldpkg import thing\n")
+        codemods = [{"op": "replace_import", "path": "src/a.py", "old": "oldpkg", "new": "newpkg"}]
+        context = context_for(repo_dir, codemods)
+        assert codemod_executor.run_codemod_execution(context, codemods, ok_gate) == 0
+        assert _read(repo_dir, "src/a.py") == "from newpkg import thing\n"
+
+    def test_replace_import_leaves_a_member_name_outside_module_position_alone(self, repo_dir):
+        _write(repo_dir, "src/a.py", "from other import oldpkg\n")
+        codemods = [{"op": "replace_import", "path": "src/a.py", "old": "oldpkg", "new": "newpkg"}]
+        context = context_for(repo_dir, codemods)
+        assert codemod_executor.run_codemod_execution(context, codemods, ok_gate) == 1
+        assert _read(repo_dir, "src/a.py") == "from other import oldpkg\n"
+        assert any("no import" in line for line in context.logs)
+
+    def test_replace_import_inserts_the_new_value_verbatim(self, repo_dir):
+        codemods = [{"op": "replace_import", "path": "src/a.py", "old": "oldpkg", "new": "new\\pkg"}]
+        context = context_for(repo_dir, codemods)
+        assert codemod_executor.run_codemod_execution(context, codemods, ok_gate) == 0
+        assert _read(repo_dir, "src/a.py") == "import new\\pkg\n\nvalue = oldpkg.thing\n"
+
     def test_replace_import_refuses_without_a_matching_import(self, repo_dir):
         _write(repo_dir, "src/a.py", "x = 1\n")
         codemods = [{"op": "replace_import", "path": "src/a.py", "old": "oldpkg", "new": "newpkg"}]
@@ -186,6 +215,25 @@ class TestValidationRefusals:
         assert codemod_executor.run_codemod_execution(context, codemods, ok_gate) == 1
         assert any("do not exist" in line for line in context.logs)
 
+    def test_parent_traversal_targets_are_refused_even_without_a_touch_set(self, repo_dir, tmp_path):
+        outside = tmp_path / "outside.py"
+        outside.write_text("keep\n", encoding="utf-8")
+        codemods = [{"op": "replace_text", "path": "../outside.py", "old": "keep", "new": "gone"}]
+        context = context_for(repo_dir, codemods, scope=())
+        assert codemod_executor.run_codemod_execution(context, codemods, ok_gate) == 1
+        assert outside.read_text(encoding="utf-8") == "keep\n"
+        assert any("escapes the target worktree" in line for line in context.logs)
+
+    def test_absolute_targets_are_refused_even_without_a_touch_set(self, repo_dir, tmp_path):
+        target = tmp_path / "abs.py"
+        target.write_text("keep\n", encoding="utf-8")
+        codemods = [{"op": "delete_file", "path": str(target)}]
+        context = context_for(repo_dir, codemods, scope=())
+        assert codemod_executor.run_codemod_execution(context, codemods, ok_gate) == 1
+        assert target.read_text(encoding="utf-8") == "keep\n"
+        assert any("escapes the target worktree" in line for line in context.logs)
+        assert head_branch(repo_dir) == PLAN
+
 
 class TestExecutionArtifacts:
     def test_verification_failure_blocks_the_commit(self, repo_dir):
@@ -194,6 +242,39 @@ class TestExecutionArtifacts:
         assert codemod_executor.run_codemod_execution(context, codemods, failing_gate) == 1
         assert _git(repo_dir, "rev-list", "--count", "HEAD").stdout.strip() == "1"
         assert any("verification gate" in line for line in context.logs)
+
+    def test_lint_gate_failure_restores_the_plan_branch_and_worktree(self, repo_dir):
+        codemods = [{"op": "replace_text", "path": "src/a.py", "old": "oldpkg", "new": "newpkg"}]
+        context = context_for(repo_dir, codemods)
+        assert codemod_executor.run_codemod_execution(context, codemods, failing_gate) == 1
+        assert head_branch(repo_dir) == PLAN
+        assert _read(repo_dir, "src/a.py") == "import oldpkg\n\nvalue = oldpkg.thing\n"
+        assert _git(repo_dir, "status", "--porcelain").stdout.strip() == ""
+        assert "E-" not in _git(repo_dir, "branch", "--list").stdout
+
+    def test_test_gate_failure_restores_the_plan_branch_and_worktree(self, repo_dir, monkeypatch):
+        failing = TestMeasurement(0.0, 1, 1, 0, 1, None, "")
+        monkeypatch.setattr(local_tests, "run_measurement", lambda _workspace: failing)
+        codemods = [{"op": "replace_text", "path": "src/a.py", "old": "oldpkg", "new": "newpkg"}]
+        context = context_for(repo_dir, codemods)
+        assert codemod_executor.run_codemod_execution(context, codemods, ok_gate) == 1
+        assert head_branch(repo_dir) == PLAN
+        assert _read(repo_dir, "src/a.py") == "import oldpkg\n\nvalue = oldpkg.thing\n"
+        assert _git(repo_dir, "status", "--porcelain").stdout.strip() == ""
+        assert "E-" not in _git(repo_dir, "branch", "--list").stdout
+        assert any("verification gate 'uv run task test' failed" in line for line in context.logs)
+
+    def test_a_failing_second_codemod_restores_every_earlier_edit(self, repo_dir):
+        codemods = [
+            {"op": "replace_text", "path": "src/a.py", "old": "oldpkg", "new": "newpkg"},
+            {"op": "replace_text", "path": "src/a.py", "old": "absent", "new": "x"},
+        ]
+        context = context_for(repo_dir, codemods)
+        assert codemod_executor.run_codemod_execution(context, codemods, ok_gate) == 1
+        assert head_branch(repo_dir) == PLAN
+        assert _read(repo_dir, "src/a.py") == "import oldpkg\n\nvalue = oldpkg.thing\n"
+        assert _git(repo_dir, "status", "--porcelain").stdout.strip() == ""
+        assert "E-" not in _git(repo_dir, "branch", "--list").stdout
 
     def test_commit_carries_the_report_and_a_success_ledger_row(self, repo_dir):
         codemods = [{"op": "replace_text", "path": "src/a.py", "old": "oldpkg", "new": "newpkg"}]
@@ -209,7 +290,12 @@ class TestExecutionArtifacts:
         assert row["status"] == "success"
         assert row["plan_branch"] == PLAN
         assert row["execution_id"] == head_branch(repo_dir).split("/")[-2]
+        assert row["test_exit_code"] == 0
+        assert row["test_pass_rate"] == 1.0
+        assert row["tests_passed"] == 2
+        assert row["tests_failed"] == 0
         notes = _read(repo_dir, committed_notes_rel(repo_dir))
+        assert "test_pass_rate 1.000 (2 passed, 0 failed, 0 errored)" in notes
         for heading in ("# Execution Record:", "## Summary", "## Steps Executed", "## Tests Run", "## Actual Metrics"):
             assert heading in notes
 

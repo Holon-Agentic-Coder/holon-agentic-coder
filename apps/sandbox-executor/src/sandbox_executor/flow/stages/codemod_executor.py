@@ -319,7 +319,8 @@ def _run_codemods(context: FlowContext, ops: list[_Codemod], gate_runner: GateRu
             failure, measurement = _verification_measurement(repo_dir, gate_runner)
         if failure is None and measurement is not None:
             _commit_execution(context, exec_id, exec_branch, ops, measurement)
-    except (GitCommandError, OSError, subprocess.SubprocessError) as exc:
+    # why: a non-UTF-8 target raises UnicodeDecodeError (a ValueError), which must still reach the rollback branch
+    except (GitCommandError, OSError, ValueError, subprocess.SubprocessError) as exc:
         failure = f"the codemod fast path could not finish: {exc}"
     if failure is not None:
         _restore_execution_tree(repo_dir, exec_id, exec_branch, original_branch, before)
@@ -339,7 +340,8 @@ def run_codemod_execution(context: FlowContext, codemods: list[Any], gate_runner
     context.log(f"Stage 3: codemod fast path executing {len(ops)} operation(s) with 0 LLM calls.")
     try:
         exit_code, failure = _run_codemods(context, ops, gate_runner)
-    except (GitCommandError, OSError, subprocess.SubprocessError) as exc:
+    # why: RefTooLongError from _execution_branch_names is a ValueError; it must be reported as a refusal, not raised
+    except (GitCommandError, OSError, ValueError, subprocess.SubprocessError) as exc:
         context.log(f"Stage 3: codemod fast path refused; no file changed: {exc}")
         return 1
     if failure is not None:

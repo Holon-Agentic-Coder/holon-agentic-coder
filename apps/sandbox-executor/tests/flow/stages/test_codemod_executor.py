@@ -276,6 +276,18 @@ class TestExecutionArtifacts:
         assert _git(repo_dir, "status", "--porcelain").stdout.strip() == ""
         assert "E-" not in _git(repo_dir, "branch", "--list").stdout
 
+    def test_a_non_utf8_target_restores_the_plan_branch_and_worktree(self, repo_dir):
+        (Path(repo_dir) / "src/a.py").write_bytes(b"import oldpkg\nvalue = b'\xff'\n")
+        _git(repo_dir, "add", "--", "src/a.py")
+        _git(repo_dir, "commit", "-q", "-m", "non-utf-8 target")
+        codemods = [{"op": "replace_text", "path": "src/a.py", "old": "oldpkg", "new": "newpkg"}]
+        context = context_for(repo_dir, codemods)
+        assert codemod_executor.run_codemod_execution(context, codemods, ok_gate) == 1
+        assert head_branch(repo_dir) == PLAN
+        assert _git(repo_dir, "status", "--porcelain").stdout.strip() == ""
+        assert "E-" not in _git(repo_dir, "branch", "--list").stdout
+        assert any("could not finish" in line for line in context.logs)
+
     def test_commit_carries_the_report_and_a_success_ledger_row(self, repo_dir):
         codemods = [{"op": "replace_text", "path": "src/a.py", "old": "oldpkg", "new": "newpkg"}]
         context = context_for(repo_dir, codemods)

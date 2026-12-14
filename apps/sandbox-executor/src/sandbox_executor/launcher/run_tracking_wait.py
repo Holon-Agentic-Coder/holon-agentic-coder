@@ -103,6 +103,7 @@ def _finish_when_docker_already_removed(
         state.exit_code,
         target.proc.pid,
     )
+    seams.stop_client(target.proc, target.own_group)
     seams.forget_containers([target.name])
     return state.exit_code, False
 

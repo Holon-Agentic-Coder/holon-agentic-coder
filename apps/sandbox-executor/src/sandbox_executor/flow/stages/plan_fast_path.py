@@ -8,6 +8,7 @@ from typing import Any
 
 from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.git_refs import _resolve_branch_ref
+from sandbox_executor.flow.git_refs_branches import BRANCH_TIP_SUFFIX
 from sandbox_executor.flow.host_remote import remote_error
 from sandbox_executor.flow.stages.plan_resume import publish_planned_branches
 from sandbox_executor.git import run_git
@@ -20,14 +21,14 @@ from sandbox_executor.plan_paths import plan_file_rel, split_plan_branch
 from sandbox_executor.redaction import redact_agent_secrets
 from sandbox_executor.touch_set import normalise_touch_path
 
-FAST_PATH_GIT_ENV = {
+_FAST_PATH_GIT_ENV = {
     "GIT_AUTHOR_NAME": "Holon Fast-Path Agent",
     "GIT_AUTHOR_EMAIL": "fast-path-agent@holon-agentic-coder.com",
     "GIT_COMMITTER_NAME": "Holon Fast-Path Agent",
     "GIT_COMMITTER_EMAIL": "fast-path-agent@holon-agentic-coder.com",
 }
-GLOB_CHARACTERS = frozenset("*?[]{}")
-FAST_PATH_METRICS = (
+_GLOB_CHARACTERS = frozenset("*?[]{}")
+_FAST_PATH_METRICS = (
     ("p_success", 0.8),
     ("entropy", 1.0),
     ("impact", 50.0),
@@ -36,9 +37,9 @@ FAST_PATH_METRICS = (
 )
 # why: mu=0.5 and lambda=0.3 mirror holon-config/metrics/ev_config.json defaults; the host path stays free of
 # why: entrypoint config-loader imports.
-EV_MU = 0.5
-EV_LAMBDA = 0.3
-PLANS_LEDGER_REL = "holon-knowledge/ledger/plans.jsonl"
+_EV_MU = 0.5
+_EV_LAMBDA = 0.3
+_PLANS_LEDGER_REL = "holon-knowledge/ledger/plans.jsonl"
 
 
 class _FastPathSynthesisError(RuntimeError):
@@ -50,7 +51,7 @@ def _is_concrete_file_entry(entry: Any) -> bool:
         return False
     path = entry.strip()
     # why: glob characters and a trailing slash mark directory or pattern scope, which Stage 3 admission refuses.
-    return bool(path) and not path.endswith("/") and not GLOB_CHARACTERS.intersection(path)
+    return bool(path) and not path.endswith("/") and not _GLOB_CHARACTERS.intersection(path)
 
 
 def _carries_replan_feedback(intent_data: Mapping[str, Any]) -> bool:
@@ -104,24 +105,24 @@ def _acceptance_bullets(intent_data: Mapping[str, Any]) -> list[str]:
 
 
 def _fast_path_ev() -> float:
-    values = dict(FAST_PATH_METRICS)
+    values = dict(_FAST_PATH_METRICS)
     return (
         values["p_success"] * values["impact"]
-        + EV_MU * values["learning_value"]
-        - EV_LAMBDA * values["entropy"]
+        + _EV_MU * values["learning_value"]
+        - _EV_LAMBDA * values["entropy"]
         - values["cost"]
     )
 
 
 def _metric_row_fields() -> dict[str, float]:
-    values = dict(FAST_PATH_METRICS)
+    values = dict(_FAST_PATH_METRICS)
     values["ev"] = _fast_path_ev()
     return values
 
 
 def _metrics_table_lines() -> list[str]:
     lines = ["| metric | value |", "| --- | --- |"]
-    lines += [f"| {name}_pred | {value:g} |" for name, value in FAST_PATH_METRICS]
+    lines += [f"| {name}_pred | {value:g} |" for name, value in _FAST_PATH_METRICS]
     lines.append(f"| ev_pred | {_fast_path_ev():g} |")
     return lines
 
@@ -190,7 +191,7 @@ def _write_plan_file(repo_dir: str, plan_rel: str, markdown: str) -> None:
 
 
 def _append_plan_row(repo_dir: str, row: dict[str, Any]) -> None:
-    ledger_path = os.path.join(repo_dir, *PLANS_LEDGER_REL.split("/"))
+    ledger_path = os.path.join(repo_dir, *_PLANS_LEDGER_REL.split("/"))
     os.makedirs(os.path.dirname(ledger_path), exist_ok=True)
     # why: atomic_ledger_append routes the row into the pending fragment directory, never the canonical ledger.
     with atomic_ledger_append(ledger_path) as handle:
@@ -199,7 +200,7 @@ def _append_plan_row(repo_dir: str, row: dict[str, Any]) -> None:
 
 def _commit_plan(repo_dir: str, plan_rel: str, message: str) -> None:
     _run_git_or_raise(repo_dir, ["add", plan_rel, *ledger_commit_paths(repo_dir, "plans.jsonl")])
-    _run_git_or_raise(repo_dir, ["commit", "-m", message], env={**os.environ, **FAST_PATH_GIT_ENV})
+    _run_git_or_raise(repo_dir, ["commit", "-m", message], env={**os.environ, **_FAST_PATH_GIT_ENV})
 
 
 def _publish(context: FlowContext, intent_prefix: str, existing_plans: set[str], preferred_suffix: str) -> None:
@@ -216,7 +217,7 @@ def _synthesize_and_publish(context: FlowContext, intent_prefix: str, existing_p
         raise _FastPathSynthesisError(f"could not resolve the intent branch '{intent_branch}' to base the fast path on")
     taken_ids = _taken_plan_ids(existing_plans)
     plan_id = build_plan_id(int(time.time()), intent_prefix, context.agent, context.model, taken_ids)
-    plan_branch = f"{intent_prefix}/{plan_id}/_"
+    plan_branch = f"{intent_prefix}/{plan_id}{BRANCH_TIP_SUFFIX}"
     plan_rel = plan_file_rel(intent_prefix, plan_id)
     _run_git_or_raise(repo_dir, ["checkout", "-q", "-B", plan_branch, base_ref])
     _write_plan_file(repo_dir, plan_rel, _build_fast_path_plan_markdown(context.intent_data, plan_id))

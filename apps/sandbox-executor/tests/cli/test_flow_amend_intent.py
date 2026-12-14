@@ -101,7 +101,7 @@ def test_amended_intent_file_without_flag_is_refused_naming_fields(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str], worktree: Path
 ) -> None:
     checkpoint_path = _checkpoint_file(tmp_path)
-    intent_file = _write_json(tmp_path / "intent.json", {**_user_fields(), "goal": _AMENDED_GOAL})
+    intent_file = _write_json(tmp_path / "intent.json", {**_user_fields(), "title": "Amended title"})
     captured: list[dict[str, object]] = []
     _stub_pipeline(monkeypatch, captured)
 
@@ -109,27 +109,46 @@ def test_amended_intent_file_without_flag_is_refused_naming_fields(
 
     assert code == 1
     stderr = capsys.readouterr().err
-    assert "goal" in stderr
+    assert "title" in stderr
     assert "--amend-intent" in stderr
     assert "fresh flow" in stderr
     assert not captured
     assert not (worktree / "holon-knowledge").exists()
 
 
-def test_removed_intent_field_without_flag_is_refused(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+def test_refresh_field_change_without_flag_still_resumes(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, worktree: Path
 ) -> None:
     checkpoint_path = _checkpoint_file(tmp_path)
-    payload = {key: value for key, value in _user_fields().items() if key != "title"}
-    intent_file = _write_json(tmp_path / "intent.json", payload)
+    intent_file = _write_json(tmp_path / "intent.json", {**_user_fields(), "goal": _AMENDED_GOAL})
     captured: list[dict[str, object]] = []
     _stub_pipeline(monkeypatch, captured)
 
     code = _run_flow(monkeypatch, ["holon", "flow", intent_file, "--checkpoint", checkpoint_path, "--dry-run"])
 
-    assert code == 1
-    assert "title" in capsys.readouterr().err
-    assert not captured
+    assert code == 0
+    assert len(captured) == 1
+    assert captured[0]["from_stage"] == "execute"
+    assert captured[0]["context"].intent_data["goal"] == _AMENDED_GOAL
+    assert not (worktree / "holon-knowledge").exists()
+
+
+def test_amend_intent_on_an_identical_file_is_a_no_op(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, worktree: Path
+) -> None:
+    checkpoint_path = _checkpoint_file(tmp_path)
+    intent_file = _write_json(tmp_path / "intent.json", _checkpoint_intent())
+    captured: list[dict[str, object]] = []
+    _stub_pipeline(monkeypatch, captured)
+
+    code = _run_flow(
+        monkeypatch, ["holon", "flow", intent_file, "--checkpoint", checkpoint_path, "--amend-intent", "--dry-run"]
+    )
+
+    assert code == 0
+    assert len(captured) == 1
+    assert captured[0]["from_stage"] == "execute"
+    assert not (worktree / "holon-knowledge").exists()
 
 
 def test_amend_intent_without_checkpoint_is_refused(

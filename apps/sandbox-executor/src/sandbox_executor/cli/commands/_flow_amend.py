@@ -8,14 +8,15 @@ from typing import Any
 
 from sandbox_executor.exit_errors import CliRefusal
 from sandbox_executor.flow.checkpoint import save_checkpoint
+from sandbox_executor.intent_refresh import REFRESHED_INTENT_FIELDS, REFRESHED_SCOPE_EXPANSION_FIELDS
 from sandbox_executor.ledger import atomic_ledger_append
 from sandbox_executor.ledger.order import utc_now_z
 
 logger = logging.getLogger(__name__)
 
 _RUNTIME_METADATA_KEYS = frozenset({"status", "created_at", "intent_id", "branch", "id", "work_item_context"})
-# why: Stage 1 stores these engine-populated values next to the user payload, so they are never authorship
-_RUNTIME_PRESERVED_KEYS = _RUNTIME_METADATA_KEYS | {"target_branch", "consulted_knowledge_ids"}
+# why: the resume refresh path already adopts these fields, so they are never silently ignored
+_REFRESH_HANDLED_KEYS = frozenset(REFRESHED_INTENT_FIELDS) | frozenset(REFRESHED_SCOPE_EXPANSION_FIELDS)
 _IMMUTABLE_LINEAGE_KEYS = ("slug", "target_branch")
 _INTENT_LEDGER_RELPATH = ("holon-knowledge", "ledger", "intents.jsonl")
 _REWIND_STAGE = "plan"
@@ -45,25 +46,23 @@ def _changed_user_fields(payload: dict[str, Any], checkpoint_intent: dict[str, A
     return changed
 
 
-def _removed_user_fields(payload: dict[str, Any], checkpoint_intent: dict[str, Any]) -> list[str]:
-    return [key for key in checkpoint_intent if key not in _RUNTIME_PRESERVED_KEYS and key not in payload]
-
-
 def _immutable_lineage_conflicts(payload: dict[str, Any], checkpoint_intent: dict[str, Any]) -> list[str]:
     return [key for key in _IMMUTABLE_LINEAGE_KEYS if key in payload and checkpoint_intent.get(key) != payload[key]]
 
 
-def _amendment_refusal(intent_file: str, changed_fields: list[str]) -> CliRefusal:
-    fields = ", ".join(changed_fields)
+def _amendment_refusal(intent_file: str, ignored_fields: list[str]) -> CliRefusal:
+    fields = ", ".join(ignored_fields)
     return CliRefusal(
-        f"Error: Intent file '{intent_file}' differs from the checkpoint's recorded intent in field(s): {fields}. "
+        f"Error: Intent file '{intent_file}' differs from the checkpoint's recorded intent in field(s) the resume "
+        f"would silently ignore: {fields}. "
         "Pass --amend-intent to record the amendment on the checkpoint, or start a fresh flow without --checkpoint."
     )
 
 
 def _amended_intent_data(checkpoint_intent: dict[str, Any], payload: dict[str, Any]) -> dict[str, Any]:
-    preserved = {key: value for key, value in checkpoint_intent.items() if key in _RUNTIME_PRESERVED_KEYS}
-    return {**preserved, **payload}
+    amended = dict(checkpoint_intent)
+    amended.update({key: value for key, value in payload.items() if key not in _RUNTIME_METADATA_KEYS})
+    return amended
 
 
 def _amendment_ledger_row(context: Any, payload: dict[str, Any], amended_at: str) -> dict[str, Any]:
@@ -111,18 +110,20 @@ def apply_intent_amendment(args: argparse.Namespace, context: Any, checkpoint_pa
         return
     payload = _load_intent_payload(intent_file)
     checkpoint_intent = context.intent_data if isinstance(context.intent_data, dict) else {}
-    changed_fields = _changed_user_fields(payload, checkpoint_intent)
     if immutable_fields := _immutable_lineage_conflicts(payload, checkpoint_intent):
         names = ", ".join(immutable_fields)
         raise CliRefusal(
             f"Error: Intent file '{intent_file}' changes immutable lineage field(s): {names}. "
             "A resume keeps the checkpoint's lineage; start a fresh flow to change them."
         )
-    removed_fields = _removed_user_fields(payload, checkpoint_intent)
-    if not changed_fields and not removed_fields:
+    changed_fields = _changed_user_fields(payload, checkpoint_intent)
+    if not changed_fields:
         return
     if not getattr(args, "amend_intent", False):
-        raise _amendment_refusal(intent_file, [*changed_fields, *removed_fields])
+        silently_ignored = [key for key in changed_fields if key not in _REFRESH_HANDLED_KEYS]
+        if silently_ignored:
+            raise _amendment_refusal(intent_file, silently_ignored)
+        return
     context.intent_data = _amended_intent_data(checkpoint_intent, payload)
     _append_amendment_row(args, context, payload)
     save_checkpoint(context, checkpoint_path)

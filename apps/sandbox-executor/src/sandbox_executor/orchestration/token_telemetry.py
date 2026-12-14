@@ -92,7 +92,12 @@ def _read_record(line: str) -> Mapping[str, Any] | None:
 def summarize_transcript_jsonl(paths: Sequence[str | Path]) -> TokenTotals:
     totals = TokenTotals()
     for path in paths:
-        for line in Path(path).read_text(encoding="utf-8").splitlines():
+        try:
+            lines = Path(path).read_text(encoding="utf-8").splitlines()
+        except (OSError, UnicodeDecodeError):
+            # why: telemetry is best effort, so one missing or unreadable transcript must not abort the whole summary
+            continue
+        for line in lines:
             record = _read_record(line)
             if record is not None and record.get("type") == _PLANNER_RECORD_TYPE:
                 _accumulate_record(totals, record)

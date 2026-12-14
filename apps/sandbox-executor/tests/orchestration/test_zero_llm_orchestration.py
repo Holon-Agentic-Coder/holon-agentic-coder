@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 import pytest
 from sandbox_executor.cli import build_parser
+from sandbox_executor.cli.commands import watch_slots
 from sandbox_executor.orchestration import (
     SlotCapacity,
     SlotQueueItem,
@@ -20,6 +22,21 @@ from sandbox_executor.orchestration import (
     schedule_ready_slots,
     summarize_transcript_jsonl,
 )
+
+
+class _FakeClock:
+    def __init__(self, on_sleep: Callable[[int], None], launched: list[str]) -> None:
+        self._on_sleep = on_sleep
+        self._launched = launched
+        self.sleeps = 0
+
+    def launch(self, item: SlotQueueItem) -> int:
+        self._launched.append(item.slot_id)
+        return 0
+
+    def sleep(self, seconds: float) -> None:
+        self.sleeps += 1
+        self._on_sleep(self.sleeps)
 
 
 def _write_intent(repo: Path, **overrides: Any) -> Path:
@@ -187,6 +204,30 @@ class TestSlotLeases:
         assert "container refused to start" in outcomes[0].detail
         assert [lease.slot_id for lease in active_leases(lease_dir, now=500.0)] == ["s1"]
 
+    def test_schedule_treats_a_non_zero_launcher_exit_code_as_a_failure(self, tmp_path: Path) -> None:
+        def failing_launcher(item: SlotQueueItem) -> int:
+            return 3
+
+        outcomes = schedule_ready_slots(
+            [SlotQueueItem("s1", ())],
+            capacity=SlotCapacity(cap=1),
+            lease_dir=tmp_path / "leases",
+            launcher_fn=failing_launcher,
+            now=500.0,
+        )
+        assert [outcome.status for outcome in outcomes] == ["failed"]
+        assert outcomes[0].detail == "launcher exited with code 3"
+
+    def test_schedule_treats_a_zero_launcher_exit_code_as_a_launch(self, tmp_path: Path) -> None:
+        outcomes = schedule_ready_slots(
+            [SlotQueueItem("s1", ())],
+            capacity=SlotCapacity(cap=1),
+            lease_dir=tmp_path / "leases",
+            launcher_fn=lambda item: 0,
+            now=500.0,
+        )
+        assert [outcome.status for outcome in outcomes] == ["launched"]
+
 
 class TestTransientRecovery:
     @pytest.mark.parametrize(
@@ -273,6 +314,14 @@ class TestTokenTelemetry:
         assert report.orchestrator_tokens_per_merged_pr == pytest.approx(43.75)
         assert report.tokens_per_verified_merge == pytest.approx(300.0)
 
+    def test_summarize_skips_unreadable_transcripts(self, tmp_path: Path) -> None:
+        transcript = tmp_path / "transcript.jsonl"
+        transcript.write_text(
+            json.dumps({"type": "PLANNER_RESPONSE", "model": "m1", "usage": {"input_tokens": 7}}), encoding="utf-8"
+        )
+        totals = summarize_transcript_jsonl([tmp_path / "absent.jsonl", transcript])
+        assert totals.input_tokens == 7
+
     def test_efficiency_report_handles_zero_merges_safely(self) -> None:
         report = build_token_efficiency_report(
             TokenTotals(input_tokens=5), TokenTotals(output_tokens=7), verified_merges=0
@@ -316,3 +365,76 @@ class TestZeroLlmCliDiscovery:
         assert rc == 0
         payload = json.loads(capsys.readouterr().out)
         assert payload == [{"slot_id": "slot-1", "status": "skipped_leased", "detail": ""}]
+
+    def test_watch_slots_reports_a_non_zero_launch_as_a_failure_and_exits_1(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        queue_path = tmp_path / "queue.json"
+        queue_path.write_text(json.dumps([{"slot_id": "slot-1", "files": ["a.py"]}]), encoding="utf-8")
+        monkeypatch.setattr(watch_slots, "_launch_slot", lambda item: 1)
+        rc = self._run_cli(
+            [
+                "watch-slots",
+                "--queue",
+                str(queue_path),
+                "--cap",
+                "1",
+                "--lease-dir",
+                str(tmp_path / "leases"),
+                "--once",
+                "--json",
+            ]
+        )
+        assert rc == 1
+        payload = json.loads(capsys.readouterr().out)
+        assert payload == [{"slot_id": "slot-1", "status": "failed", "detail": "launcher exited with code 1"}]
+
+    def test_watch_slots_backfills_slots_freed_by_an_earlier_flow(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        lease_dir = tmp_path / "leases"
+        queue_path = tmp_path / "queue.json"
+        queue_path.write_text(
+            json.dumps(
+                [
+                    {"slot_id": "slot-1", "files": ["a.py"]},
+                    {"slot_id": "slot-2", "files": ["b.py"]},
+                ]
+            ),
+            encoding="utf-8",
+        )
+        launched: list[str] = []
+        clock = _FakeClock(
+            on_sleep=lambda sleeps: release_card_lease(lease_dir, "slot-1"),
+            launched=launched,
+        )
+        monkeypatch.setattr(watch_slots, "_launch_slot", clock.launch)
+        monkeypatch.setattr(watch_slots, "time", clock)
+        rc = self._run_cli(
+            ["watch-slots", "--queue", str(queue_path), "--cap", "1", "--lease-dir", str(lease_dir), "--json"]
+        )
+        assert rc == 0
+        assert launched == ["slot-1", "slot-2"]
+        assert clock.sleeps == 1
+        payload = json.loads(capsys.readouterr().out)
+        assert payload == [{"slot_id": "slot-2", "status": "launched", "detail": ""}]
+
+    @pytest.mark.parametrize(
+        ("payload", "expected_message"),
+        [
+            ('{"slot_id": "slot-1"}', "expected a JSON list of objects"),
+            ('[{"files": ["a.py"]}]', "needs a non-empty string 'slot_id'"),
+            ('["slot-1"]', "row 0 must be an object"),
+            ('[{"slot_id": "slot-1", "files": "a.py"}]', "non-list 'files'"),
+        ],
+    )
+    def test_watch_slots_rejects_a_malformed_queue_with_a_clear_message(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str], payload: str, expected_message: str
+    ) -> None:
+        queue_path = tmp_path / "queue.json"
+        queue_path.write_text(payload, encoding="utf-8")
+        with pytest.raises(SystemExit) as exit_info:
+            self._run_cli(
+                ["watch-slots", "--queue", str(queue_path), "--cap", "1", "--lease-dir", str(tmp_path / "leases")]
+            )
+        assert expected_message in str(exit_info.value)

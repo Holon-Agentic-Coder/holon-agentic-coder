@@ -4,6 +4,7 @@ import argparse
 import json
 import subprocess
 import time
+from collections.abc import Sequence
 from pathlib import Path
 
 from sandbox_executor.orchestration import (
@@ -32,12 +33,32 @@ def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) ->
     parser.set_defaults(_run=run)
 
 
+def _bad_queue(queue_path: Path, message: str) -> SystemExit:
+    return SystemExit(f"watch-slots: invalid queue {queue_path}: {message}")
+
+
+def _queue_item(queue_path: Path, index: int, row: object) -> SlotQueueItem:
+    if not isinstance(row, dict):
+        raise _bad_queue(queue_path, f"row {index} must be an object, got {type(row).__name__}: {row!r}")
+    slot_id = row.get("slot_id")
+    if not isinstance(slot_id, str) or not slot_id:
+        raise _bad_queue(queue_path, f"row {index} needs a non-empty string 'slot_id': {row!r}")
+    files = row.get("files", [])
+    if not isinstance(files, list):
+        raise _bad_queue(queue_path, f"row {index} ('{slot_id}') has a non-list 'files': {files!r}")
+    return SlotQueueItem(slot_id=slot_id, files=tuple(str(entry) for entry in files))
+
+
 def _load_queue(queue_path: Path) -> list[SlotQueueItem]:
-    raw = json.loads(queue_path.read_text(encoding="utf-8"))
-    return [
-        SlotQueueItem(slot_id=str(row["slot_id"]), files=tuple(str(entry) for entry in row.get("files", [])))
-        for row in raw
-    ]
+    try:
+        raw = json.loads(queue_path.read_text(encoding="utf-8"))
+    except OSError as exc:
+        raise _bad_queue(queue_path, f"cannot be read ({exc})") from exc
+    except json.JSONDecodeError as exc:
+        raise _bad_queue(queue_path, f"is not valid JSON ({exc})") from exc
+    if not isinstance(raw, list):
+        raise _bad_queue(queue_path, f"expected a JSON list of objects, got {type(raw).__name__}")
+    return [_queue_item(queue_path, index, row) for index, row in enumerate(raw)]
 
 
 def _launch_slot(item: SlotQueueItem) -> int:
@@ -45,8 +66,7 @@ def _launch_slot(item: SlotQueueItem) -> int:
     return int(subprocess.run(["holon", "flow", item.slot_id], check=False).returncode)
 
 
-def _run_scheduling_pass(queue_path: Path, lease_dir: Path, cap: int) -> list[SlotLaunchOutcome]:
-    queue = _load_queue(queue_path)
+def _schedule_pass(queue: Sequence[SlotQueueItem], lease_dir: Path, cap: int) -> list[SlotLaunchOutcome]:
     active = len(active_leases(lease_dir))
     return schedule_ready_slots(
         queue,
@@ -56,16 +76,33 @@ def _run_scheduling_pass(queue_path: Path, lease_dir: Path, cap: int) -> list[Sl
     )
 
 
+def _report(outcomes: Sequence[SlotLaunchOutcome], as_json: bool) -> None:
+    if as_json:
+        print(json.dumps([outcome.to_dict() for outcome in outcomes], indent=2))
+        return
+    for outcome in outcomes:
+        print(f"{outcome.slot_id}: {outcome.status}" + (f" ({outcome.detail})" if outcome.detail else ""))
+
+
+def _watch(
+    queue: Sequence[SlotQueueItem], lease_dir: Path, cap: int, first_pass: list[SlotLaunchOutcome]
+) -> list[SlotLaunchOutcome]:
+    outcomes = first_pass
+    launched = {outcome.slot_id for outcome in outcomes if outcome.status == "launched"}
+    # why: an unlaunched slot must keep being polled, since the cap is freed only when the running flows release it
+    while pending := [item for item in queue if item.slot_id not in launched]:
+        time.sleep(_POLL_SECONDS)
+        outcomes = _schedule_pass(pending, lease_dir, cap)
+        launched.update(outcome.slot_id for outcome in outcomes if outcome.status == "launched")
+    return outcomes
+
+
 def run(args: argparse.Namespace) -> int:
     queue_path = Path(args.queue)
     lease_dir = Path(args.lease_dir) if args.lease_dir else queue_path.resolve().parent / "slot-leases"
-    outcomes = _run_scheduling_pass(queue_path, lease_dir, args.cap)
-    while not args.once and any(outcome.status == "launched" for outcome in outcomes):
-        time.sleep(_POLL_SECONDS)
-        outcomes = _run_scheduling_pass(queue_path, lease_dir, args.cap)
-    if args.json:
-        print(json.dumps([outcome.to_dict() for outcome in outcomes], indent=2))
-    else:
-        for outcome in outcomes:
-            print(f"{outcome.slot_id}: {outcome.status}" + (f" ({outcome.detail})" if outcome.detail else ""))
+    queue = _load_queue(queue_path)
+    outcomes = _schedule_pass(queue, lease_dir, args.cap)
+    if not args.once:
+        outcomes = _watch(queue, lease_dir, args.cap, outcomes)
+    _report(outcomes, args.json)
     return 0 if all(outcome.status in _TERMINAL_STATUSES for outcome in outcomes) else 1

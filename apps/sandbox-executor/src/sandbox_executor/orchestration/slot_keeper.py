@@ -123,6 +123,18 @@ def _outcome(slot_id: str, status: str, detail: str = "") -> SlotLaunchOutcome:
     return SlotLaunchOutcome(slot_id=slot_id, status=status, detail=detail)
 
 
+def _attempt_launch(item: SlotQueueItem, launcher_fn: Callable[[SlotQueueItem], Any]) -> SlotLaunchOutcome:
+    try:
+        launched = launcher_fn(item)
+    except (OSError, RuntimeError, ValueError) as exc:
+        return _outcome(item.slot_id, "failed", f"{type(exc).__name__}: {exc}")
+    # why: a launcher reporting a non-zero exit code did not start the flow, so the slot is a failure, not a launch
+    if isinstance(launched, int) and not isinstance(launched, bool) and launched != 0:
+        return _outcome(item.slot_id, "failed", f"launcher exited with code {launched}")
+    # why: a failed launch keeps its lease so a broken slot is not relaunched on every poll; the TTL reclaims it
+    return _outcome(item.slot_id, "launched")
+
+
 @dataclass
 class _ScheduleState:
     capacity: SlotCapacity
@@ -146,11 +158,7 @@ class _ScheduleState:
         self.claimed.add(item.slot_id)
         self.claimed_files.update(item.files)
         self.active += 1
-        try:
-            self.launcher_fn(item)
-        except (OSError, RuntimeError, ValueError) as exc:
-            return _outcome(item.slot_id, "failed", f"{type(exc).__name__}: {exc}")
-        return _outcome(item.slot_id, "launched")
+        return _attempt_launch(item, self.launcher_fn)
 
 
 def schedule_ready_slots(

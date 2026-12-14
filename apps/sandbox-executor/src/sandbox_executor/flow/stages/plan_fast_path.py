@@ -204,7 +204,7 @@ def _read_plan_file(repo_dir: str, plan_file: str) -> str:
         return handle.read()
 
 
-def _warn_if_prettier_could_not_format(repo_dir: str, plan_file: str) -> None:
+def _format_plan_with_repository_prettier(repo_dir: str, plan_file: str) -> None:
     reason = calibration_format.repository_prettier_failure(plan_file, repo_dir)
     if reason is None or reason.startswith(_PRETTIER_UNAVAILABLE_MARKER):
         return
@@ -221,7 +221,7 @@ def _append_plan_row(repo_dir: str, plan_row: dict[str, Any]) -> None:
 def _commit_plan_files(repo_dir: str, draft: _FastPathPlanDraft, plan_content: str, plan_row: dict[str, Any]) -> None:
     run_git(["checkout", "-q", "-B", draft.plan_branch], cwd=repo_dir)
     _write_plan_file(repo_dir, draft, plan_content)
-    _warn_if_prettier_could_not_format(repo_dir, draft.plan_file)
+    _format_plan_with_repository_prettier(repo_dir, draft.plan_file)
     _append_plan_row(repo_dir, plan_row)
     run_git(["add", draft.plan_file, *ledger_commit_paths(repo_dir, "plans.jsonl")], cwd=repo_dir)
     run_git(

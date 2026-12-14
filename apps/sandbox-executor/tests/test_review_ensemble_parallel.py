@@ -88,6 +88,29 @@ class _TimingReviewer:
         return self._peak
 
 
+class _BarrierReviewer:
+    def __init__(self, parties: int) -> None:
+        self._barrier = threading.Barrier(parties)
+        self._lock = threading.Lock()
+        self._active = 0
+        self._peak = 0
+
+    def __call__(self, request: ReviewRequest, index: int, agent: str, model: str, **seams: Any) -> ReviewerResult:
+        with self._lock:
+            self._active += 1
+            self._peak = max(self._peak, self._active)
+        try:
+            self._barrier.wait(timeout=10)
+        finally:
+            with self._lock:
+                self._active -= 1
+        return completed(index, agent, model, request.iteration, 0.0)
+
+    @property
+    def peak_active(self) -> int:
+        return self._peak
+
+
 class _RecordingEnsemble:
     def __init__(self) -> None:
         self.calls: list[dict[str, Any]] = []
@@ -196,19 +219,14 @@ def test_dispatch_serial_runs_in_index_order_without_overlap() -> None:
 
 
 def test_dispatch_concurrent_overlaps_reviewer_work() -> None:
+    barrier = threading.Barrier(3)
+
     def runner(index: int) -> int:
-        time.sleep(0.15)
+        # why: only a concurrent dispatch lets all three reach the barrier, so a serial run breaks it outright.
+        barrier.wait(timeout=5)
         return index * 10
 
-    serial_start = time.monotonic()
-    serial = dispatch_reviewers_concurrent([1, 2, 3], runner, concurrency=1)
-    serial_wall = time.monotonic() - serial_start
-    parallel_start = time.monotonic()
-    parallel = dispatch_reviewers_concurrent([3, 1, 2], runner, concurrency=3)
-    parallel_wall = time.monotonic() - parallel_start
-
-    assert serial == parallel == [10, 20, 30]
-    assert parallel_wall < serial_wall / 2
+    assert dispatch_reviewers_concurrent([3, 1, 2], runner, concurrency=3) == [10, 20, 30]
 
 
 def test_dispatch_concurrent_runs_every_slot_even_when_one_fails() -> None:
@@ -243,25 +261,19 @@ def test_concurrent_ensemble_overlaps_reviewer_slots(tmp_path: Path, monkeypatch
     assert [result.index for result in results] == [1, 2, 3]
 
 
-def test_concurrent_ensemble_reduces_wall_time_and_keeps_consensus(
+def test_concurrent_ensemble_overlaps_reviewer_slots_and_keeps_consensus(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     request = make_request(tmp_path)
-    reviewer = _TimingReviewer(0.15)
+    # why: the barrier only releases once all three slots run at once, so the test needs no wall-clock ratio.
+    reviewer = _BarrierReviewer(3)
     monkeypatch.setattr("sandbox_executor.review_ensemble.run_reviewer", reviewer)
-    serial_start = time.monotonic()
-    run_ensemble(request, agent="claude-agent", model="model-x", size=3)
-    serial_wall = time.monotonic() - serial_start
-    parallel_start = time.monotonic()
-    parallel = run_ensemble(request, agent="claude-agent", model="model-x", size=3, concurrency=3)
-    parallel_wall = time.monotonic() - parallel_start
-
-    assert parallel_wall < serial_wall / 2
-    assert [result.index for result in parallel] == [1, 2, 3]
-    assert all(result.status is ReviewerStatus.COMPLETED for result in parallel)
-    assert all(result.verdict is ReviewerVerdict.APPROVED for result in parallel)
-    assert all(result.elapsed_seconds is not None and result.elapsed_seconds >= 0.14 for result in parallel)
-    assert decide_consensus(parallel, 3, True, True) is ConsensusVerdict.APPROVED
+    results = run_ensemble(request, agent="claude-agent", model="model-x", size=3, concurrency=3)
+    assert reviewer.peak_active == 3
+    assert [result.index for result in results] == [1, 2, 3]
+    assert all(result.status is ReviewerStatus.COMPLETED for result in results)
+    assert all(result.verdict is ReviewerVerdict.APPROVED for result in results)
+    assert decide_consensus(results, 3, True, True) is ConsensusVerdict.APPROVED
 
 
 def test_serial_mode_keeps_scratch_isolation_between_reviewers(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -279,6 +291,47 @@ def test_serial_mode_keeps_scratch_isolation_between_reviewers(tmp_path: Path, m
     monkeypatch.setattr("sandbox_executor.review_ensemble.run_reviewer", fake)
     run_ensemble(request, agent="claude-agent", model="model-x", size=3)
     assert observed == [["reviewer-1"], ["reviewer-2"], ["reviewer-3"]]
+
+
+def test_concurrent_reviewers_share_iteration_scratch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    request = make_request(tmp_path)
+    iteration_dir = tmp_path / "tmp" / "review" / "iter-1"
+    barrier = threading.Barrier(3)
+    lock = threading.Lock()
+    observed: list[list[str]] = []
+
+    def fake(request_arg: ReviewRequest, index: int, agent: str, model: str, **seams: Any) -> ReviewerResult:
+        scratch = iteration_dir / f"reviewer-{index}"
+        scratch.mkdir(parents=True, exist_ok=True)
+        (scratch / "report.md").write_text("# Report\n", encoding="utf-8")
+        barrier.wait(timeout=5)
+        with lock:
+            observed.append(sorted(path.name for path in iteration_dir.iterdir()))
+        return completed(index, agent, model, request_arg.iteration)
+
+    monkeypatch.setattr("sandbox_executor.review_ensemble.run_reviewer", fake)
+    run_ensemble(request, agent="claude-agent", model="model-x", size=3, concurrency=3)
+    # why: this pins the documented concurrent trade-off: every reviewer sees the others' in-flight scratch.
+    assert observed == [["reviewer-1", "reviewer-2", "reviewer-3"]] * 3
+
+
+def test_concurrent_ensemble_records_a_crashing_reviewer_and_keeps_the_others(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    request = make_request(tmp_path)
+
+    def fake(request_arg: ReviewRequest, index: int, agent: str, model: str, **seams: Any) -> ReviewerResult:
+        if index == 2:
+            raise RuntimeError("reviewer exploded")
+        return completed(index, agent, model, request_arg.iteration)
+
+    monkeypatch.setattr("sandbox_executor.review_ensemble.run_reviewer", fake)
+    results = run_ensemble(request, agent="claude-agent", model="model-x", size=3, concurrency=3)
+    by_index = {result.index: result for result in results}
+    assert by_index[2].status is ReviewerStatus.FAILED
+    assert by_index[2].failure_reason is not None and "RuntimeError" in by_index[2].failure_reason
+    assert by_index[1].status is ReviewerStatus.COMPLETED
+    assert by_index[3].status is ReviewerStatus.COMPLETED
 
 
 def test_cli_defaults_reviewer_concurrency_to_serial() -> None:

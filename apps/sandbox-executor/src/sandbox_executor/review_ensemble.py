@@ -7,9 +7,10 @@ import logging
 import math
 import os
 import shutil
+import threading
 import time
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from enum import StrEnum
 from typing import Any
@@ -473,11 +474,12 @@ def run_reviewer(  # noqa: PLR0913
         outcome = _supervise_reviewer_turn(
             request, report_rel, agent, model, template, turn_runner, runner_factory, budgets, timer
         )
+        # why: an unexpected error turning or judging one reviewer fails only that reviewer, never the ensemble.
+        result = _judged_report(outcome, request.repo_dir, report_rel, index, agent, model)
     except (Exception, SystemExit) as error:
         elapsed = round(time.monotonic() - started, 3)
-        reason = f"reviewer turn raised {type(error).__name__}: {error}"
+        reason = f"reviewer turn or judging raised {type(error).__name__}: {error}"
         return _logged(replace(ReviewerResult.failed(index, agent, model, report_rel, reason), elapsed_seconds=elapsed))
-    result = _judged_report(outcome, request.repo_dir, report_rel, index, agent, model)
     elapsed = round(time.monotonic() - started, 3)
     return _logged(replace(result, elapsed_seconds=elapsed))
 
@@ -568,12 +570,8 @@ def _turn_failure(outcome: AuthoringOutcome, *, report_missing: bool = False) ->
 def _judged_report(  # noqa: PLR0913
     outcome: AuthoringOutcome, repo_dir: str, report_rel: str, index: int, agent: str, model: str
 ) -> ReviewerResult:
-    try:
-        return _result_from_outcome(outcome, repo_dir, report_rel, index, agent, model)
-    # why: an unexpected error judging one report fails only that reviewer; KeyboardInterrupt and SystemExit propagate.
-    except Exception as error:
-        reason = f"judging the review report raised {type(error).__name__}: {error}"
-        return ReviewerResult.failed(index, agent, model, report_rel, reason)
+    # why: judging errors are caught by run_reviewer's guard, so the failure is recorded with the turn's elapsed time.
+    return _result_from_outcome(outcome, repo_dir, report_rel, index, agent, model)
 
 
 def _result_from_outcome(  # noqa: PLR0913
@@ -612,8 +610,8 @@ def _announce(message: str) -> None:
         print(f"{datetime.now(UTC).strftime('%Y-%m-%dT%H:%M:%SZ')} {message}", flush=True)
 
 
-# why: reviewers run one after another and earlier scratch is removed first, so no reviewer sees another's output;
-# why: a reviewer that cannot be isolated is recorded FAILED, so the consensus fails closed.
+# why: in the serial branch reviewers run one after another and earlier scratch is removed first, so no reviewer
+# why: sees another's output; a reviewer that cannot be isolated is recorded FAILED, so the consensus fails closed.
 @dataclass(frozen=True)
 class _ReviewerSlots:
     request: ReviewRequest
@@ -621,19 +619,36 @@ class _ReviewerSlots:
     model: str
     seams: dict[str, Any]
     once: OnceSleeper
+    # why: concurrent reviewers share the single quota wait, so its once-gate check must be atomic across threads.
+    retry_lock: threading.Lock = field(default_factory=threading.Lock)
 
     def dispatch(self, index: int) -> ReviewerResult:
         return _dispatch_reviewer(self, index)
 
 
 def _dispatch_reviewer(slots: _ReviewerSlots, index: int) -> ReviewerResult:
+    # why: a reviewer that raises fails only itself, so one crashing reviewer never discards the other results.
+    try:
+        return _dispatch_with_retry(slots, index)
+    except Exception as error:
+        reason = f"the reviewer raised {type(error).__name__}: {error}"
+        return ReviewerResult.failed(
+            index, slots.agent, slots.model, reviewer_report_rel(slots.request.iteration, index), reason
+        )
+
+
+def _dispatch_with_retry(slots: _ReviewerSlots, index: int) -> ReviewerResult:
     run = functools.partial(run_reviewer, slots.request, index, slots.agent, slots.model, **slots.seams)
     result = run()
-    if (wait := result.retry_after_seconds) is not None and slots.once.try_wait(wait):
-        logger.warning("Reviewer %d hit a quota; waiting %.0f s for the reset before one retry.", index, wait)
-        slots.seams["stage_timer"].credit(wait)
-        _remove_scratch(slots.request.repo_dir, os.path.dirname(result.report_path))
-        result = run()
+    if (wait := result.retry_after_seconds) is not None:
+        # why: the lock makes the once-gate atomic, so only one reviewer spends the single wait and credit.
+        with slots.retry_lock:
+            waited = slots.once.try_wait(wait)
+        if waited:
+            logger.warning("Reviewer %d hit a quota; waiting %.0f s for the reset before one retry.", index, wait)
+            slots.seams["stage_timer"].credit(wait)
+            _remove_scratch(slots.request.repo_dir, os.path.dirname(result.report_path))
+            result = run()
     return result
 
 
@@ -660,6 +675,8 @@ def run_ensemble(
     results: list[ReviewerResult] = []
     slots = _ReviewerSlots(request, agent, model, seams, OnceSleeper(sleep))
     if concurrency > 1:
+        # why: concurrent reviewers keep each other's in-flight scratch on disk, so a reviewer may read another's
+        # why: in-flight work; each owns its own reviewer-<n> scratch and the trade-off buys the wall-clock overlap.
         dispatched = iter(
             dispatch_reviewers_concurrent(
                 [index for index in range(1, size + 1) if index not in kept], slots.dispatch, concurrency=concurrency

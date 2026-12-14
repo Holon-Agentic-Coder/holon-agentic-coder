@@ -70,7 +70,6 @@ def imported_module_names(module: ModuleType) -> set[str]:
 
 
 def _run_python(tmp_path: Path, *args: str) -> subprocess.CompletedProcess[str]:
-    """Run the repository's interpreter on the in-repo ``src`` tree with a scrubbed environment."""
     env = {"PATH": os.environ.get("PATH", ""), "PYTHONPATH": str(SRC_DIR)}
     return subprocess.run(
         [sys.executable, *args], cwd=tmp_path, env=env, capture_output=True, text=True, timeout=60, check=False
@@ -78,7 +77,6 @@ def _run_python(tmp_path: Path, *args: str) -> subprocess.CompletedProcess[str]:
 
 
 def test_python_dash_m_runs_the_package_entry(tmp_path: Path) -> None:
-    """``python -m sandbox_executor.entrypoint.executor`` with no arguments prints the usage line and exits 1."""
     result = _run_python(tmp_path, "-m", "sandbox_executor.entrypoint.executor")
 
     assert result.returncode == 1, result.stderr
@@ -88,7 +86,6 @@ def test_python_dash_m_runs_the_package_entry(tmp_path: Path) -> None:
 
 
 def test_python_dash_m_resolves_the_in_repo_package(tmp_path: Path) -> None:
-    """The entry test above exercises this checkout's package, not another installed copy."""
     probe = "import sandbox_executor.entrypoint.executor as m; print(m.__file__)"
     result = _run_python(tmp_path, "-c", probe)
 
@@ -97,7 +94,6 @@ def test_python_dash_m_resolves_the_in_repo_package(tmp_path: Path) -> None:
 
 
 def _recording_run_cmd(calls: list[list[str]], returncode: int = 0) -> Callable[..., Any]:
-    """A ``run_cmd`` stand-in that records each command and returns ``returncode`` without running anything."""
 
     def fake_run_cmd(args: list[str], cwd: str | None = None, check: bool = True, env: Any = None) -> Any:
         calls.append(list(args))

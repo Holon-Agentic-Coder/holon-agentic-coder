@@ -1,5 +1,3 @@
-"""Tests for the CI duration report's HTML: self-contained, escaped, and linking every point to run, commit and PR."""
-
 from __future__ import annotations
 
 import re
@@ -64,7 +62,7 @@ def test_every_href_is_an_anchor_or_a_repository_link() -> None:
 def test_every_point_links_its_run_commit_and_pull_request() -> None:
     page = render()
     for row in fixture_rows():
-        assert page.count(f'href="{row.run_url}"') >= 3  # chart point, queue strip bar and table row
+        assert page.count(f'href="{row.run_url}"') >= 3
         assert f'href="{row.commit_url}"' in page
     assert f'href="https://github.com/{REPO}/pull/7">#7</a>' in page
 

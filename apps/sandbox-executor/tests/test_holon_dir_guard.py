@@ -1,5 +1,3 @@
-"""The ``.holon/`` write guard: snapshots, guarded roots, and a session that fails when a test writes a checkpoint."""
-
 import os
 import subprocess
 import sys
@@ -18,7 +16,6 @@ from tests.holon_dir_guard import (
 
 _SUITE_PARENT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
-#: A child session whose only guarded root is its own directory, never the checkout's ``.holon/``.
 _CHILD_CONFTEST = """\
 import os
 
@@ -121,7 +118,6 @@ def test_snapshot_roots_key_paths_relative_to_the_first_root(tmp_path: Path) -> 
 
 
 def _run_child_session(root: Path, relative: str) -> subprocess.CompletedProcess[str]:
-    """Run a one-test pytest session in ``root`` whose session guard watches ``root/.holon/`` only."""
     (root / "pytest.ini").write_text("[pytest]\n")
     (root / "conftest.py").write_text(_CHILD_CONFTEST)
     (root / "test_child.py").write_text(_CHILD_TEST.format(relative=relative))

@@ -1,5 +1,3 @@
-"""Unit tests for the record format of scripts/ci_timing_gate.py: the test time keys next to the original seven."""
-
 from __future__ import annotations
 
 import io
@@ -27,17 +25,13 @@ from tests.ci_timing_fixtures import (
 
 @pytest.fixture(autouse=True)
 def no_step_summary(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Keep the job summary and run metadata out of every test unless a test sets them."""
     clear_github_environment(monkeypatch)
 
-
-# The record format: two optional keys for the test time next to the seven original keys
 
 ORIGINAL_KEYS = ("job", "os", "workflow", "duration_seconds", "commit", "run_id", "tests")
 
 
 def written_record(tmp_path: Path, duration: float, *extra: str) -> tuple[int, dict[str, object]]:
-    """Run ``record`` mode at ``duration`` seconds of wall clock and return the exit code and the written record."""
     output = tmp_path / "ci-timing" / "record.json"
     code = main(
         gate_args("record", "--output", str(output), *extra), clock=fixed_clock(duration), fetcher=failing_fetcher
@@ -46,7 +40,6 @@ def written_record(tmp_path: Path, duration: float, *extra: str) -> tuple[int, d
 
 
 def original_reader(data: dict[str, object]) -> TimingRecord:
-    """Read a record as the gate did before the test time keys existed: the seven original keys and nothing else."""
     tests = data.get("tests") or {}
     assert isinstance(tests, dict)
     return TimingRecord(
@@ -178,9 +171,7 @@ def test_existing_readers_accept_a_record_with_test_time(tmp_path: Path) -> None
     code, data = written_record(tmp_path, 132.0, "--junit", str(junit))
     assert code == 0
     assert set(data) == {*ORIGINAL_KEYS, "test_seconds", "test_seconds_source"}
-    # The gate on a branch without this change reads the seven keys it knows and ignores the rest.
     assert original_reader(data) == record(132.0, tests)
-    # The flow's slowest-tests lookup reads the per-test times from the downloaded artefact directory.
     assert durations_from_records(tmp_path, "unit (ubuntu-latest)") == tests
 
 

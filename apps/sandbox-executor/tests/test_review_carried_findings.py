@@ -1,9 +1,3 @@
-"""Findings a halted Stage 4 pass left open are carried in the checkpoint, resolved first on resume, and block approval.
-
-Hermetic: fakes for every reviewer and resolver container dispatch, CI probe, mergeability probe and post; the host
-push is patched out and no subprocess runs.
-"""
-
 from __future__ import annotations
 
 import json
@@ -48,9 +42,6 @@ NIT_B = FindingRow("R1-F2", "nit", "flow/calibrate_rerun.py", 90, (1,), "refresh
 SESSION_LIMIT = "You've hit your session limit"
 
 
-# --- the carried-findings helpers -----------------------------------------------------------------------------------
-
-
 def test_open_findings_round_trip_through_the_checkpoint_shape():
     raw = serialize_open([NIT_A, NIT_B], {"R1-F1": "ACT-FIND-1"})
 
@@ -88,11 +79,7 @@ def test_the_carried_blocker_names_each_finding():
     assert "R1-F2 (flow/calibrate_rerun.py:90)" in carried_blocker([NIT_B])
 
 
-# --- the PR #203 resume scenario ------------------------------------------------------------------------------------
-
-
 def _reviewers(objecting: bool) -> tuple[list[ReviewerResult], ConsensusVerdict]:
-    """Reviewer 1 raises both nits when ``objecting``; otherwise all three approve cleanly."""
     clean = ParsedTrailer(ReviewerVerdict.APPROVED, ReviewCounts(), ())
     first = clean
     if objecting:
@@ -104,7 +91,6 @@ def _reviewers(objecting: bool) -> tuple[list[ReviewerResult], ConsensusVerdict]
 
 
 def _dispatcher(log: list[str], objecting: bool, resolve: Callable[[list[dict]], tuple[int, dict]]):
-    """A fake role dispatcher appending ``ensemble`` or ``resolver`` to one shared ``log`` in call order."""
 
     def fake_dispatcher(_role, _runner, _model, positional_args, **kwargs):
         result_file = Path(kwargs["result_file"])
@@ -123,7 +109,6 @@ def _dispatcher(log: list[str], objecting: bool, resolve: Callable[[list[dict]],
 
 
 def _session_limit(_findings: list[dict]) -> tuple[int, dict]:
-    """The resolver turn exits 1 on a usage limit and decides nothing."""
     return 1, {
         "resolver": True,
         "dispositions": [],
@@ -161,7 +146,6 @@ def _res_rows(tmp_path: Path) -> list[dict]:
 
 @pytest.fixture
 def halted_checkpoint(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> str:
-    """Run 1: reviewer 1 raises both nits, the resolver hits its session limit; return the saved checkpoint path."""
     monkeypatch.delenv("HOLON_IN_SANDBOX", raising=False)
     monkeypatch.delenv("HOLON_ROLE", raising=False)
     log: list[str] = []
@@ -172,7 +156,7 @@ def halted_checkpoint(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> str:
     assert log == ["ensemble", "resolver:R1-F1,R1-F2"]
     assert "session limit" in res["resolver_error"]
     assert res["consensus"]["approved"] is False
-    assert _res_rows(tmp_path) == []  # A crash is never recorded as a decision.
+    assert _res_rows(tmp_path) == []
     assert [f["id"] for f in ctx.carried_review_findings] == ["R1-F1", "R1-F2"]
     return save_checkpoint(ctx)
 

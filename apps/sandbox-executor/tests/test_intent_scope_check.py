@@ -1,5 +1,3 @@
-"""Tests for the ``holon intent-check`` scope rules on hermetic ``tmp_path`` git repositories."""
-
 from __future__ import annotations
 
 import json
@@ -42,7 +40,6 @@ def _make_repo(tmp_path: Path, overrides: dict[str, str] | None = None) -> Path:
     repo = tmp_path / "repo"
     repo.mkdir()
     _git(repo, "init", "-b", "main", "-q")
-    # One commit per file, so the setup itself adds no co-change pairs.
     for rel, text in {**_LAYOUT, **(overrides or {})}.items():
         (repo / rel).parent.mkdir(parents=True, exist_ok=True)
         (repo / rel).write_text(text, encoding="utf-8")

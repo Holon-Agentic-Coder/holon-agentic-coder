@@ -1,5 +1,3 @@
-"""Hermetic AST import guard tests enforcing that container entrypoints do not import host orchestration."""
-
 from __future__ import annotations
 
 import ast
@@ -21,7 +19,6 @@ FORBIDDEN_MODULES = (
 
 
 def _absolute_module(node: ast.ImportFrom, package: str) -> str:
-    """The absolute module an ``ImportFrom`` names, resolving a relative one against ``package``."""
     if not node.level:
         return node.module or ""
     base = package.split(".")
@@ -30,7 +27,6 @@ def _absolute_module(node: ast.ImportFrom, package: str) -> str:
 
 
 def _collect_module_imports(source: str, package: str = ENTRYPOINT_PACKAGE) -> list[tuple[int, str]]:
-    """Return all imported module paths found in Python source code, relative imports resolved against package."""
     tree = ast.parse(source)
     imports: list[tuple[int, str]] = []
     for node in ast.walk(tree):
@@ -46,21 +42,18 @@ def _collect_module_imports(source: str, package: str = ENTRYPOINT_PACKAGE) -> l
 
 
 def _entrypoint_sources() -> list[Path]:
-    """Every entrypoint source file, those of entrypoint subpackages (such as ``executor/``) included."""
     return sorted(path for path in ENTRYPOINT_DIR.rglob("*.py") if "__pycache__" not in path.parts)
 
 
 def _owning_package(py_file: Path) -> str:
-    """The package a source file's relative imports resolve against: its own directory (``__init__`` included)."""
     return ".".join(py_file.parent.relative_to(SRC_DIR).parts)
 
 
 def _entrypoint_module_names() -> list[str]:
-    """The importable entrypoint modules, without the entrypoint package itself and without ``__main__`` modules."""
     names: list[str] = []
     for path in _entrypoint_sources():
         if path.stem == "__main__":
-            continue  # importing it would run the entrypoint
+            continue
         module = _owning_package(path) if path.stem == "__init__" else f"{_owning_package(path)}.{path.stem}"
         if module != ENTRYPOINT_PACKAGE:
             names.append(module)
@@ -68,7 +61,6 @@ def _entrypoint_module_names() -> list[str]:
 
 
 def test_entrypoint_scan_covers_the_executor_package() -> None:
-    """The recursive scan reaches the executor package, so the import guards cannot quietly scan nothing there."""
     scanned = {path.relative_to(ENTRYPOINT_DIR).as_posix() for path in _entrypoint_sources()}
     assert {"executor/__init__.py", "executor/__main__.py", "executor/run.py"} <= scanned
     assert _owning_package(ENTRYPOINT_DIR / "executor" / "run.py") == "sandbox_executor.entrypoint.executor"
@@ -80,7 +72,6 @@ def test_entrypoint_scan_covers_the_executor_package() -> None:
 
 
 def test_entrypoints_do_not_import_host_orchestration_or_package_root() -> None:
-    """Container entrypoints must remain decoupled from host orchestration (flow.pipeline, flow.stages, cli)."""
     assert ENTRYPOINT_DIR.is_dir(), f"Entrypoint directory not found at {ENTRYPOINT_DIR}"
     py_files = _entrypoint_sources()
     assert py_files, f"No python files found under {ENTRYPOINT_DIR}"
@@ -96,14 +87,12 @@ def test_entrypoints_do_not_import_host_orchestration_or_package_root() -> None:
             ):
                 violations.append(f"{rel_path}:{lineno} forbidden import '{imported_path}'")
             elif imported_path == "sandbox_executor.flow":
-                # Entrypoints must import specific domain modules, not the full flow package
                 violations.append(f"{rel_path}:{lineno} forbidden root package import '{imported_path}'")
 
     assert not violations, "Found forbidden orchestration imports in container entrypoints:\n" + "\n".join(violations)
 
 
 def test_ast_guard_detects_forbidden_imports() -> None:
-    """Verify that the AST collector correctly flags forbidden imports."""
     forbidden_sample = (
         "import sandbox_executor.cli\n"
         "from sandbox_executor.flow.pipeline import run_flow_pipeline\n"
@@ -125,7 +114,6 @@ def test_ast_guard_resolves_relative_imports() -> None:
     assert "sandbox_executor.entrypoint.planner" in imports
 
 
-# Modules an entrypoint imports lazily (inside a function) are not loaded by importing the entrypoint itself.
 LAZILY_IMPORTED = (
     "sandbox_executor.flow.intent_questions",
     "sandbox_executor.flow.partial_head",
@@ -138,7 +126,6 @@ LAZILY_IMPORTED = (
     sorted(_entrypoint_module_names() + list(LAZILY_IMPORTED)),
 )
 def test_importing_an_entrypoint_loads_no_host_orchestration(module: str) -> None:
-    """At runtime too: package ``__init__`` side effects must not drag the host engine into an entrypoint."""
     probe = (
         "import importlib, sys\n"
         f"importlib.import_module({module!r})\n"

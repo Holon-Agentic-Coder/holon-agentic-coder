@@ -1,5 +1,3 @@
-"""Stage 2 steps without patched lookups: plan metrics read-back, replan feedback environment and the dry-run result."""
-
 from __future__ import annotations
 
 import os

@@ -1,13 +1,3 @@
-"""End-to-end regression for PR #249's wrong calibration report, on a throwaway repository with the same topology.
-
-``main`` advances with unrelated files and the execution branch merges it; Stage 4 records a failed reviewer
-container dispatch and then the approval; the conflict gate commits the review ledger rows before Stage 5; and Stage 5
-adds its own calibration commit to ``/calibrated``, which fast-forwards ``_``. The fixed calibrator must report no bug
-drag, count exactly the PR's files, evaluate the approved head and pass its self-check. The rendered report is pinned
-by ``fixtures/calibration_merge_main_expected.md``: commit SHAs are replaced by the symbolic names below (they depend
-on the git object format) and the evaluation timestamp is frozen.
-"""
-
 from __future__ import annotations
 
 import json
@@ -35,16 +25,12 @@ FROZEN_NOW = datetime(2026, 11, 23, 5, 45, 26, tzinfo=UTC)
 
 
 class FrozenDatetime(datetime):
-    """``datetime`` whose ``now`` is the frozen evaluation instant."""
-
     @classmethod
     def now(cls, tz=None):  # type: ignore[no-untyped-def,override]
         return FROZEN_NOW if tz is None else FROZEN_NOW.astimezone(tz)
 
 
 class Repo:
-    """A git repository whose commits carry a fixed identity and a clock that ticks one minute per commit."""
-
     def __init__(self, path: Path) -> None:
         self.path = path
         self.minute = 0
@@ -112,7 +98,6 @@ LEDGER = "holon-knowledge/ledger/executions.jsonl"
 
 
 def build_pr_249_topology(path: Path) -> SimpleNamespace:
-    """The PR #249 shape; returns the SHAs the assertions and the golden normalisation need."""
     origin = path / "origin.git"
     subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(origin)], check=True, capture_output=True)
     repo = Repo(path / "host")
@@ -181,7 +166,6 @@ def topology(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace
 
 
 def normalise(markdown: str, topology: SimpleNamespace) -> str:
-    """Replace each commit SHA of the topology with its symbolic name."""
     for name in ("main_head", "merge_base", "last_code", "approved_head"):
         markdown = markdown.replace(getattr(topology, name), f"<{name}>")
     return markdown + "\n"

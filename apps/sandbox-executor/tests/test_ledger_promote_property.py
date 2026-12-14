@@ -1,5 +1,3 @@
-"""Property tests pinning the contract between the merged ledger reader and ``holon ledger promote``."""
-
 from __future__ import annotations
 
 import json

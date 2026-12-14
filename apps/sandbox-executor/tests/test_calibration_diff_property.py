@@ -1,11 +1,3 @@
-"""Property and edge-case tests for the Stage 5 patch-size base: counted files are exactly the PR's own files.
-
-Each example builds a throwaway git repository (never the real checkout): ``main``, an intent, plan and execution
-branch, PR commits interleaved with zero to three merges of an advancing ``main``, and ``origin/main`` pointing at
-the final ``main``. The counted paths ``parse_actual_metrics`` reports must equal the paths the PR's own commits
-change, whatever ``main`` brought in.
-"""
-
 from __future__ import annotations
 
 import json
@@ -33,8 +25,6 @@ PLAN = "I-1-prop/P-2-prop/_"
 EXEC_ID = "E-3-prop"
 EXEC = f"I-1-prop/P-2-prop/{EXEC_ID}/_"
 
-# Hypothesis caches under ``.hypothesis/`` in the working directory (the shared checkout); set at import, before its
-# pytest plugin collects this module's tests.
 set_hypothesis_home_dir(Path(tempfile.gettempdir()) / "holon-test-hypothesis")
 
 
@@ -110,7 +100,6 @@ def counted_paths(repo: Path) -> tuple[set[str], str]:
 
 
 file_sets = st.lists(st.integers(min_value=0, max_value=5), min_size=1, max_size=3, unique=True)
-# Each step is a PR commit (False) or a merge of a main advance (True); at most three merges.
 steps = st.lists(st.tuples(st.booleans(), file_sets), min_size=1, max_size=6).filter(
     lambda s: sum(merge for merge, _ in s) <= 3 and any(not merge for merge, _ in s)
 )

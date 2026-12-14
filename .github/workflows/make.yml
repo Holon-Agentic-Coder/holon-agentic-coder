@@ -15,7 +15,6 @@ on:
 permissions:
   contents: read
 
-# Pushes are keyed by SHA so a later main push never evicts a pending one.
 concurrency:
   group:
     ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.head_ref || format('{0}-{1}', github.ref,
@@ -41,8 +40,6 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # why: v7
 
-      # A push that changes only plans/, executions/ and holon-knowledge/ skips the steps below; see
-      # "Bookkeeping-Only Push Gate" in .github/workflows/README.md.
       - name: Bookkeeping gate
         id: bookkeeping
         uses: ./.github/actions/bookkeeping-gate

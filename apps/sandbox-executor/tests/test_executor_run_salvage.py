@@ -1,5 +1,3 @@
-"""Tests for ``entrypoint/executor/run.py`` partial-work salvage, no-push and resume on a failed execution."""
-
 import contextlib
 import io
 import json

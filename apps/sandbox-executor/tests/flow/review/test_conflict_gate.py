@@ -1,10 +1,3 @@
-"""The conflict gate: no approved consensus is posted, and Stage 5 never starts, on a CONFLICTING or DIRTY head.
-
-The mergeability reads and the post are answered by an injected ``FakeGitHub``, and the merge either is a recorded
-fake or runs real git against a local bare ``origin``; no test reaches GitHub. The conflict-resolver role dispatch is
-stubbed, so no test reaches the container launcher.
-"""
-
 from __future__ import annotations
 
 import json
@@ -137,8 +130,6 @@ class _Recorder:
 
 
 class _RecordingSync:
-    """Stands in for ``sync_points.sync_review_head``; records each call and returns a fixed ``SyncResult``."""
-
     def __init__(self, result: SyncResult) -> None:
         self.result = result
         self.calls: list[tuple[str, str, str]] = []
@@ -172,7 +163,6 @@ def test_loop_never_posts_an_approval_when_the_head_turns_conflicting_before_the
     merge = _RecordingSync(CODE_CONFLICT)
     monkeypatch.setattr(sync_points, "sync_review_head", merge)
     stubs = _LoopStubs()
-    # The iteration reads a clean head; every later read (the pre-post conflict gate) sees it conflicting.
     stubs.github.views = [view_for(_CLEAN_MERGE)]
     stubs.github.standing_view = view_for(CONFLICTING)
     ctx = _ensemble_ctx(tmp_path)
@@ -292,8 +282,6 @@ def test_the_gate_refuses_to_merge_into_a_protected_branch_or_after_a_failed_fet
 
 
 class _SpySync:
-    """Records, when the sync starts, the flow worktree's status and the ledger origin's branch holds; then syncs."""
-
     def __init__(self, origin: Path, work: Path) -> None:
         self.origin, self.work = origin, work
         self.seen: list[tuple[str, str]] = []
@@ -459,8 +447,6 @@ def test_the_gate_never_pushes_an_unpushed_code_commit(branch_repos):
     assert _git(origin, "rev-parse", f"refs/heads/{BRANCH}") == before
 
 
-# --- Approval carry-over across a mechanical target merge ------------------------------------------------------------
-
 GREEN_AT_A = {"total": 2, "passed": 2, "failed": 0, "pending": 0, "measured": True}
 
 
@@ -517,12 +503,12 @@ def test_a_ledger_only_merge_with_the_same_fingerprint_carries_the_approval_over
     assert post_error is None and posting_res["dual_posted"] is True
     assert len(post.calls) == 1
     assert post.calls[0][1]["consensus_data"] is consensus_data
-    assert consensus_data["target_commit"] == approved  # The SHA the reviewers saw is never rewritten.
+    assert consensus_data["target_commit"] == approved
     assert (consensus_data["carried_from"], consensus_data["carried_to"]) == (approved, merged)
-    assert consensus_data["ci_checks"]["measured"] is False  # Never A's green CI for B.
-    assert _mergeability_word(consensus_data) == "UNMEASURED"  # Nor A's clean probe for the unprobed B.
+    assert consensus_data["ci_checks"]["measured"] is False
+    assert _mergeability_word(consensus_data) == "UNMEASURED"
     text = exec_file.read_text(encoding="utf-8")
-    assert text.startswith(earlier)  # Append-only: earlier bytes are a prefix.
+    assert text.startswith(earlier)
     rows = _gate_rows(exec_file)
     assert [row["action_id"].split("-")[1] for row in rows] == ["EARLIER", "CARRY", "POST"]
     carry = rows[1]
@@ -574,7 +560,6 @@ def test_a_code_conflict_still_aborts_with_a_fingerprinted_approval(conflicting_
     _git(work, "commit", "-q", "-m", "main edits the PR's file")
     _git(work, "push", "-q", "origin", "HEAD:refs/heads/main")
     exec_file = tmp_path / "gate-ledger.jsonl"
-    # A failing exit code, never a raise: the resolver would record a raised assertion as agent_failed and hide it.
     dispatch = _Recorder(return_value=1)
     monkeypatch.setattr("sandbox_executor.flow.conflict_resolver_role._dispatch_role", dispatch)
 
@@ -623,10 +608,10 @@ def test_a_carried_approval_ends_the_loop_approved_without_another_reviewer_disp
     with stubs:
         res = run_review_loop(ctx, target=EXEC_TARGET, max_iterations=3, ensemble_size=3, run_ensemble_fn=ensemble)
 
-    assert len(ensemble.calls) == 1  # The single approving pass; no reviewer is dispatched again.
+    assert len(ensemble.calls) == 1
     assert len(stubs.posts()) == 1
     assert res["consensus"]["approved"] is True and res["consensus"]["status"] == "approved"
-    approved = res["consensus"]["target_commit"]  # The SHA the reviewers saw, never the merged head.
+    approved = res["consensus"]["target_commit"]
     assert approved and approved != merged_head
     assert (res["consensus"]["carried_from"], res["consensus"]["carried_to"]) == (approved, merged_head)
     assert res["consensus"]["approval_fingerprint"] == "pf2:" + "c" * 40
@@ -652,7 +637,7 @@ def test_stage5_records_one_carry_over_row_for_a_merge_that_kept_the_change(bran
     merged = _git(origin, "rev-parse", f"refs/heads/{BRANCH}")
     after = read_merged_rows(ledger)
     merged_rows = read_merged_rows_at_ref(str(work), merged, "executions.jsonl")
-    assert after[: len(merged_rows)] == merged_rows  # Appended after the merged rows only.
+    assert after[: len(merged_rows)] == merged_rows
     (carry,) = [row for row in after if str(row.get("action_id", "")).startswith("ACT-CARRY-")]
     assert (carry["approved_head"], carry["merged_head"]) == (consensus_data["target_commit"], merged)
     assert len(after) == len(merged_rows) + 1
@@ -674,7 +659,6 @@ MECHANICAL_RESOLUTIONS = {
 def _gate_post(
     tmp_path: Path, monkeypatch, result: SyncResult, merged_fingerprint: str, ctx: FlowContext | None = None
 ):
-    """Run ``_approved_post_gate`` on a CONFLICTING head whose merge returns ``result``; the fingerprint is stubbed."""
     monkeypatch.setattr(sync_points, "sync_review_head", _RecordingSync(result))
     monkeypatch.setattr(
         "sandbox_executor.flow.review.approval_carry_over.approval_fingerprint_of", lambda *a: merged_fingerprint
@@ -704,8 +688,6 @@ def test_a_mechanical_merge_with_an_unchanged_fingerprint_carries_the_approval(t
 
 @pytest.mark.parametrize("resolutions", list(MECHANICAL_RESOLUTIONS.values()), ids=list(MECHANICAL_RESOLUTIONS))
 def test_a_mechanical_merge_with_a_changed_fingerprint_blocks_and_never_carries(tmp_path, monkeypatch, resolutions):
-    # The carry is gated on the fingerprint, never on the conflict class alone: a delete-vs-touch that removed a file
-    # the PR changed alters the PR-own change, so it blocks here too.
     merge = SyncResult("merged", "a" * 40, "b" * 40, "c" * 40, resolutions=resolutions)
     gated, rows, consensus, _ = _gate_post(tmp_path, monkeypatch, merge, "pf2:" + "d" * 40)
     assert gated is not None and gated[0] == f"conflict gate: {conflict_gate.MERGED_REASON}"

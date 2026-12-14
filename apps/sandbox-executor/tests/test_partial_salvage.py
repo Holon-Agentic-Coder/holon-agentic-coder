@@ -1,5 +1,3 @@
-"""Hermetic tests of the Stage 3 resume salvage: interrupted edits become a labelled partial-work commit."""
-
 import functools
 import json
 import os
@@ -45,7 +43,6 @@ def commit_all(repo: Path, message: str) -> None:
 
 
 def _build_work(root: Path) -> None:
-    """A clone of a local bare origin, on a fresh local execution branch of the plan (as a killed run leaves it)."""
     origin = root / "origin.git"
     subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(origin)], check=True)
     repo = root / "work"
@@ -67,7 +64,6 @@ def _build_work(root: Path) -> None:
 
 @pytest.fixture
 def work(tmp_path: Path, tmp_path_factory: pytest.TempPathFactory) -> Path:
-    """A private copy of the clone ``_build_work`` builds once per run, and its origin."""
     copy_template(shared_template(tmp_path_factory, "partial-salvage", _build_work)[0], tmp_path)
     return tmp_path / "work"
 

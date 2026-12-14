@@ -1,5 +1,3 @@
-"""Hermetic unit tests for Claude Code experimental code mode default and ``HOLON_CLAUDE_CODE_MODE``."""
-
 from __future__ import annotations
 
 import json
@@ -23,7 +21,6 @@ REPO = PACKAGE.parents[1]
 
 @pytest.fixture
 def hermetic_runner_env(monkeypatch: pytest.MonkeyPatch) -> pytest.MonkeyPatch:
-    """Hermetic environment with dummy credentials and no ambient runner flags."""
     monkeypatch.setenv("HOLON_AGENT_KEY", "dummy")
     monkeypatch.setenv("ANTHROPIC_API_KEY", "dummy")
     monkeypatch.setenv("HOLON_SECRET_BUNDLE_PATH", "/nonexistent/holon_auth.json")
@@ -163,7 +160,6 @@ def test_registry_documentation_forwarding_and_doctor(
     hermetic_runner_env: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    # 1. Present in env_registry.ENVIRONMENT_VARIABLES
     entries = [v for v in env_registry.ENVIRONMENT_VARIABLES if v.name == ENV_CLAUDE_CODE_MODE]
     assert len(entries) == 1
     entry = entries[0]
@@ -174,18 +170,15 @@ def test_registry_documentation_forwarding_and_doctor(
     assert entry.secret is False
     assert entry.internal is False
 
-    # 2. Appears in generated environment-variable documentation and executor README
     doc_text = (REPO / "docs" / "environment_variables.md").read_text(encoding="utf-8")
     readme_text = (PACKAGE / "README.md").read_text(encoding="utf-8")
     assert f"| `{ENV_CLAUDE_CODE_MODE}`" in doc_text
     assert f"| `{ENV_CLAUDE_CODE_MODE}`" in readme_text
 
-    # 3. Forwarded to role containers by container_env.forwarded_env
     hermetic_runner_env.setenv(ENV_CLAUDE_CODE_MODE, "0")
     forwarded = container_env.forwarded_env("executor", "claude-agent", pin_workspace=False)
     assert forwarded.get(ENV_CLAUDE_CODE_MODE) == "0"
 
-    # 4. Shown by holon doctor configuration report (both default and overridden)
     fake_home = tmp_path / "home"
     fake_repo = tmp_path / "repo"
     (fake_repo / ".git").mkdir(parents=True)

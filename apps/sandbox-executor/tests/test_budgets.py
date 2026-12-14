@@ -179,9 +179,6 @@ class TestStageBudgetHanddown:
         assert load_budgets(env).stage_seconds("plan") == 1940
 
 
-# --- Entropy budget resolution --------------------------------------------------------------------------------------
-
-
 @pytest.mark.parametrize(
     ("plan_row", "intent_row", "expected"),
     [
@@ -204,7 +201,6 @@ def test_resolve_entropy_budget_invalid_values_fall_through(bad):
 
 
 def test_default_entropy_budget_is_the_single_shared_constant():
-    # The decomposition rule (and so its budget inputs) moved from entrypoint.executor to decomposition_rule.
     from sandbox_executor import decomposition_rule
     from sandbox_executor.entrypoint import planner
 
@@ -215,16 +211,12 @@ def test_default_entropy_budget_is_the_single_shared_constant():
 
 
 def test_replan_and_depth_bounds_are_pinned_to_the_documented_values():
-    # docs/budgets.md and docs/examples.md state these values; a change must update the docs with them.
     from sandbox_executor.budgets import ENV_REPLAN_FEEDBACK, MAX_REPLAN_ATTEMPTS, MAX_SUB_INTENT_DEPTH
 
     assert MAX_REPLAN_ATTEMPTS == 2
     assert MAX_SUB_INTENT_DEPTH == 2
-    # HOLON_* variables are forwarded into role containers, so the feedback variable must keep that prefix.
     assert ENV_REPLAN_FEEDBACK == "HOLON_REPLAN_FEEDBACK"
 
-
-# --- The unlimited sentinel -----------------------------------------------------------------------------------------
 
 _SENTINELS = ("unlimited", "UNLIMITED", " UnLimited ", "\tunlimited\n")
 
@@ -237,7 +229,6 @@ def test_each_stage_variable_accepts_the_sentinel(stage, raw, caplog):
     assert budgets.stage_seconds(stage) is None
     assert budgets.stages.for_stage(stage) is None
     assert budgets.unlimited_stages() == [stage]
-    # Every other stage keeps its default.
     others = [name for name in ENV_STAGE_BUDGET_MINUTES if name != stage]
     assert all(budgets.stage_seconds(name) == StageBudgets().for_stage(name) for name in others)
     assert [r.levelname for r in caplog.records] == ["WARNING"]

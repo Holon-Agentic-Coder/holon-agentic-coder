@@ -1,5 +1,3 @@
-"""Instant parsing and instant-ordered merging of ledger rows (``sandbox_executor.ledger.order``)."""
-
 from __future__ import annotations
 
 from datetime import UTC, datetime

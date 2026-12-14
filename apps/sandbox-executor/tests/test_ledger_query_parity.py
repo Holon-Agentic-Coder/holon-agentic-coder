@@ -1,15 +1,3 @@
-"""Parity of ``query_ledger`` with its frozen pre-refactor copy on the repository's real ledgers.
-
-The oracle in ``tests/ledger_query_reference.py`` is the previous implementation, so this check stays valid as the
-append-only ledgers grow, where a golden snapshot would break on the next append. Each ledger is copied once into a
-temporary directory and both implementations read that copy, so a concurrent append cannot split the comparison.
-
-The live query reads the pinned file in every case. The oracle's answers come from ``reference_results``: each pinned
-ledger is parsed once per module and each filter set is applied to those rows on first use
-(``tests/ledger_parity_rows.py``); ``test_row_reference_matches_file_reference`` checks that this gives what the
-oracle gives when it reads the file itself.
-"""
-
 from __future__ import annotations
 
 import json
@@ -31,7 +19,6 @@ LEDGER_NAMES = ("executions", "intents", "plans")
 
 
 def _most_common_values(path: Path) -> dict[str, str]:
-    """Return the most frequent category, label, origin and plan-branch stem of a ledger, in one read-only pass."""
     counters: dict[str, Counter[str]] = {key: Counter() for key in ("category", "label", "origin", "target")}
     if path.exists():
         with path.open(encoding="utf-8") as f:
@@ -86,16 +73,14 @@ FILTER_MATRIX: dict[str, dict[str, Any]] = {
 
 
 def _run(implementation: Any, path: str, filters: dict[str, Any]) -> tuple[str, Any]:
-    """Run one implementation, capturing a raised error as its type and message so errors are compared too."""
     try:
         return "ok", implementation(path, **filters)
-    except Exception as exc:  # the oracle's own errors (e.g. a null review_severity) are part of the contract
+    except Exception as exc:
         return "raised", (type(exc).__name__, str(exc))
 
 
 @pytest.fixture(scope="module")
 def pinned_ledgers(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Path]:
-    """Copy each real ledger once, so both implementations read identical bytes even if the flow appends meanwhile."""
     pinned_dir = tmp_path_factory.mktemp("pinned-ledgers")
     pinned: dict[str, Path] = {}
     for name in LEDGER_NAMES:
@@ -113,7 +98,6 @@ def _pinned(pinned_ledgers: dict[str, Path], name: str) -> str:
 
 @pytest.fixture(scope="module")
 def reference_results(pinned_ledgers: dict[str, Path]) -> ReferenceResults:
-    """One answer cache per module (per xdist worker), filled only for the cases the worker runs."""
     return ReferenceResults(lambda name: _pinned(pinned_ledgers, name), _run)
 
 
@@ -122,7 +106,6 @@ def reference_results(pinned_ledgers: dict[str, Path]) -> ReferenceResults:
 def test_query_matches_reference_on_real_ledgers(
     pinned_ledgers: dict[str, Path], reference_results: ReferenceResults, ledger_name: str, filter_id: str
 ) -> None:
-    """The live query and the frozen oracle agree on records, table output and raised errors."""
     path = _pinned(pinned_ledgers, ledger_name)
     filters = FILTER_MATRIX[filter_id]
     status, live = _run(query_ledger, path, filters)
@@ -134,7 +117,6 @@ def test_query_matches_reference_on_real_ledgers(
 
 @pytest.mark.parametrize("ledger_name", LEDGER_NAMES)
 def test_row_reference_matches_file_reference(pinned_ledgers: dict[str, Path], ledger_name: str) -> None:
-    """The oracle over rows parsed once answers as the oracle reading the file, across label, entry-type and limit."""
     path = _pinned(pinned_ledgers, ledger_name)
     rows = reference_rows(path)
     for filter_id in ("no-filter", "labels-single", "entry-type-action", "limit-5"):
@@ -150,7 +132,6 @@ def test_cli_json_output_matches_reference(
     ledger_name: str,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """``holon ledger query --json`` prints the oracle's records and exits 0."""
     path = _pinned(pinned_ledgers, ledger_name)
     argv = ["ledger", "query", "--ledger-file", path, "--json", "--entry-type", "all", "--query", "review"]
     with pytest.raises(SystemExit) as exit_info:
@@ -164,7 +145,6 @@ def test_cli_json_output_matches_reference(
 
 
 def test_misspelt_filter_raises_type_error_in_both(tmp_path: Path) -> None:
-    """An unknown filter is rejected by both implementations instead of silently matching everything."""
     ledger = tmp_path / "executions.jsonl"
     ledger.write_text('{"entry_type": "action"}\n', encoding="utf-8")
     with pytest.raises(TypeError):
@@ -183,7 +163,6 @@ SYNTHETIC_ROWS = [
 
 @pytest.mark.parametrize("filters", FILTER_MATRIX.values(), ids=FILTER_MATRIX.keys())
 def test_query_matches_reference_on_synthetic_edge_rows(tmp_path: Path, filters: dict[str, Any]) -> None:
-    """Edge rows absent from the real ledgers (blank and corrupt lines, odd label types) also agree."""
     ledger = tmp_path / "edge.jsonl"
     lines = [json.dumps(row) for row in SYNTHETIC_ROWS] + ["", "{not json"]
     ledger.write_text("\n".join(lines) + "\n", encoding="utf-8")

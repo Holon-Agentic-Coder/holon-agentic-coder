@@ -1,5 +1,3 @@
-"""The paths a pull request's patch changes (pr_patch_paths.py): renames, deletions, quoting."""
-
 from __future__ import annotations
 
 from sandbox_executor.pr_patch_paths import patch_paths

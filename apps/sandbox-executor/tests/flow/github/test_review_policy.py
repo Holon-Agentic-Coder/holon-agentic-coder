@@ -1,5 +1,3 @@
-"""Literal-only tests for the I/O-free consensus review posting decisions in ``review_policy.py``."""
-
 from __future__ import annotations
 
 import pytest

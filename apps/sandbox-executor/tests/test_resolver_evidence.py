@@ -1,5 +1,3 @@
-"""Resolver rejections of important or critical findings need a specific reason and evidence naming checked code."""
-
 from __future__ import annotations
 
 from typing import Any
@@ -157,7 +155,6 @@ def test_an_open_finding_goes_to_the_resolver_again_and_is_recorded_open_at_the_
     assert row["rejection_reason"] is None
     assert row["outcome"] == "failure"
     assert "left open" in row["action"]
-    # The resolver's own text reaches the ledger for audit rather than being rebuilt without it.
     assert row["error_context"] == "unevidenced rejection (out of scope): see src/app.py:12"
     assert [d["disposition"] for d in res["dispositions"]] == ["open"]
 

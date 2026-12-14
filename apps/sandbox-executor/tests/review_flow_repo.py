@@ -1,9 +1,3 @@
-"""A bare ``origin`` and a flow worktree checked out on the execution branch, for the ledger-commit tests.
-
-A plain helper module (not a test module), so the review-loop, conflict-gate and records tests import it without
-importing another test module. Everything lives under ``tmp_path``; nothing reaches the network or this checkout.
-"""
-
 from __future__ import annotations
 
 import json
@@ -23,7 +17,6 @@ LEDGER_PREFIX = "holon-knowledge/ledger/"
 
 
 def build_flow_worktree(tmp_path: Path, branch: str = EXEC_TARGET) -> tuple[Path, Path]:
-    """A bare ``origin`` and a clone on ``branch``, one pushed code commit ahead of ``main``; the ledger is tracked."""
     origin, work = tmp_path / "origin.git", tmp_path / "work"
     _git(tmp_path, "init", "-q", "--bare", "-b", "main", str(origin))
     _git(tmp_path, "clone", "-q", str(origin), str(work))
@@ -56,7 +49,6 @@ def flow_worktree_copy(
 
 
 def append_row(work: Path, row: dict, rel: str = LEDGER) -> None:
-    """Append one JSON row to a ledger of the worktree, leaving it uncommitted."""
     path = work / rel
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("a", encoding="utf-8") as handle:
@@ -64,17 +56,14 @@ def append_row(work: Path, row: dict, rel: str = LEDGER) -> None:
 
 
 def changed_paths(work: Path, rev: str = "HEAD") -> list[str]:
-    """The paths ``rev`` changed relative to its first parent."""
     return _git(work, "show", "--name-only", "--format=", rev).splitlines()
 
 
 def added_rows(work: Path, rev: str = "HEAD", rel: str = LEDGER) -> list[dict]:
-    """The ledger rows ``rev`` appended to ``rel`` or to its pending fragments."""
     diff = _git(work, "diff", f"{rev}^", rev, "--", rel, pending_rel_dir(os.path.basename(rel)))
     return [json.loads(line[1:]) for line in diff.splitlines() if line.startswith("+{")]
 
 
 def ledger_commits(work: Path, rev: str = "HEAD") -> list[str]:
-    """The SHAs of the review ledger commits reachable from ``rev``, newest first."""
     out = _git(work, "log", "--format=%H", "--grep=^chore(review): record review ledger rows", rev)
     return out.splitlines()

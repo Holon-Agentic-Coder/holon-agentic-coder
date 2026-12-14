@@ -1,5 +1,3 @@
-"""Tests for the proactive stage conflict check and the review loop agent identity."""
-
 import json
 import subprocess
 from pathlib import Path
@@ -31,8 +29,6 @@ from tests.ledger_conflict_repos import FLOW_BRANCH, build_flow_repos, commit_on
 
 
 class TestProactiveConflictAndReviewLoop:
-    """Tests for proactive conflict detection and Review Loop Agent identity."""
-
     def test_review_git_env(self):
         assert REVIEW_GIT_ENV["GIT_AUTHOR_NAME"] == "Holon Review Loop Agent"
         assert REVIEW_GIT_ENV["GIT_AUTHOR_EMAIL"] == "review-loop-agent@holon-agentic-coder.com"
@@ -90,8 +86,6 @@ def _git_proc(stdout: object = "", returncode: int = 0) -> SimpleNamespace:
 
 
 class TestDetectStageConflicts:
-    """detect_stage_conflicts: porcelain unmerged paths, the upstream probe, then conflict-marked ledgers."""
-
     def test_porcelain_parsing_follows_renames_strips_quotes_and_drops_duplicates(self):
         stdout = 'UU src/a.py\nM  src/b.py\nAA "src/q x.py"\nUD old.py -> new.py\nUU src/a.py\n\nU\n'
         assert _parse_porcelain_unmerged(stdout) == ["src/a.py", "src/q x.py", "new.py"]
@@ -172,8 +166,6 @@ class TestDetectStageConflicts:
 
 
 class TestClassifyAndResolveConflicts:
-    """classify_conflicts labels each path in order; resolve_classified_conflicts append-merges the ledgers."""
-
     def test_classify_labels_code_ledgers_and_deferred_ledgers_in_order(self):
         detection = ConflictDetection(
             ["src\\a.py", "holon-knowledge\\ledger\\plans.jsonl", LEDGER], frozenset({LEDGER}), "feature"
@@ -226,8 +218,6 @@ class TestClassifyAndResolveConflicts:
 
 
 class TestMechanicalClassesInTheWrapper:
-    """The wrapper resolves the ``conflict_classes`` mechanical classes on a real unmerged checkout."""
-
     def test_a_kb_timestamp_only_unmerged_file_is_resolved(self, tmp_path: Path):
         def entry(updated_at: str) -> str:
             return json.dumps({"title": "t", "updated_at": updated_at}, indent=2) + "\n"

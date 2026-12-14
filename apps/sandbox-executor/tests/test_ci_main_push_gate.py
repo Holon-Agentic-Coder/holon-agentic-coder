@@ -1,11 +1,3 @@
-"""Hermetic tests for the push-to-``main`` route of the bookkeeping gate: the evidence chain, its rules and fail-open.
-
-Every API answer is served by ``tests.ci_bookkeeping_fakes.FakeGitHub``; nothing here reaches the network. The usual
-scene is run 90 of ``test-unit.yml`` for the push of ``MERGE``, the merge commit of pull request #7 whose head ``HEAD``
-has the same tree and ran the unit job in run 80. ``MERGE`` is the tip of ``main``, so the superseded check reads the
-tip and leaves the decision to the evidence chain.
-"""
-
 from __future__ import annotations
 
 import ast
@@ -91,7 +83,6 @@ def push_context(**overrides: object) -> GateContext:
 
 
 def merged_scene(*jobs: dict[str, object], workflow: str = "test-unit.yml") -> FakeGitHub:
-    """Return a fake for one merged pull request with equal trees and one head run holding ``jobs``."""
     fake = FakeGitHub().set_tip(MERGE)
     fake.pulls[MERGE] = [pull(7, HEAD, MERGE)]
     fake.trees.update({MERGE: TREE, HEAD: TREE})
@@ -105,9 +96,6 @@ def client(fake: FakeGitHub) -> GateClient:
 
 def judge(context: GateContext, fake: FakeGitHub) -> Decision:
     return safe_decide(context, client(fake))
-
-
-# --- the skip ---------------------------------------------------------------------------------------------------------
 
 
 def test_a_merge_commit_with_the_tested_tree_skips() -> None:
@@ -161,10 +149,6 @@ def test_a_single_parent_bookkeeping_head_over_cancelled_merge_runs_on_main() ->
 
 
 def merge_head_scene(*changed: str) -> FakeGitHub:
-    """Return a fake whose head merged ``main`` into ``PRE_MERGE`` and whose job the gate skipped there.
-
-    The job really succeeded on ``PRE_MERGE`` in the run before; ``changed`` are the paths of ``PRE_MERGE...HEAD``.
-    """
     fake = merged_scene(gate_skipped_job()).add_run(HEAD_RUN - 1, PRE_MERGE, real_success_job())
     fake.commits[HEAD] = (TREE, [PRE_MERGE, MAIN_TIP])
     fake.compares[(PRE_MERGE, HEAD)] = comparison(*changed)
@@ -245,9 +229,6 @@ def test_a_head_run_naming_no_pull_request_still_counts() -> None:
     fake.add_run(HEAD_RUN, HEAD, real_success_job(), pull_requests=None)
 
     assert judge(push_context(), fake).rule == "main-push-tested-tree"
-
-
-# --- every rule that runs the full job --------------------------------------------------------------------------------
 
 
 def _with_pulls(*pulls: dict[str, object]) -> FakeGitHub:
@@ -372,9 +353,6 @@ def test_a_rerun_reads_nothing_from_the_api() -> None:
     assert fake.urls == []
 
 
-# --- fail-open --------------------------------------------------------------------------------------------------------
-
-
 def _forbidden() -> urllib.error.HTTPError:
     return urllib.error.HTTPError(f"{API}commits/{MERGE}/pulls", 403, f"secret {TOKEN}", Message(), None)
 
@@ -403,9 +381,6 @@ def test_every_error_is_an_api_error_and_runs_in_full(
     assert decision == Decision(False, "api-error", detail)
     assert TOKEN not in decision.line()
     assert "secret" not in decision.line()
-
-
-# --- routing ----------------------------------------------------------------------------------------------------------
 
 
 @pytest.mark.parametrize(
@@ -453,9 +428,6 @@ def test_the_route_decides_like_the_module() -> None:
     assert decide(context, client(merged_scene(real_success_job()))) == decide_main_push(
         context, client(merged_scene(real_success_job())), GateRules(diff_rule, is_bookkeeping_path)
     )
-
-
-# --- the command ------------------------------------------------------------------------------------------------------
 
 
 @pytest.fixture(autouse=True)

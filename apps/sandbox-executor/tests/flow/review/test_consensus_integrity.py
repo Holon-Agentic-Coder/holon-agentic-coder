@@ -1,10 +1,3 @@
-"""Consensus integrity: the Stage 4 loop decides only from what the reviewers returned.
-
-The failing run: reviewers returned APPROVED, APPROVED and CHANGES_REQUESTED (critical 1, Security role CHANGES), an
-earlier resolver row had rejected a finding as "out of scope", and the host still declared consensus and posted
-"APPROVED (3/3)". These tests reproduce that shape through the injected ensemble and resolver seams.
-"""
-
 from __future__ import annotations
 
 import json
@@ -61,7 +54,6 @@ def _reviewer(
     security: str | None = None,
     index: int = 3,
 ) -> ReviewerResult:
-    """A completed reviewer at CHANGES_REQUESTED with one finding; ``security`` sets its Security role verdict."""
     path, line = location
     finding = ReviewFinding(severity, path, line, summary)
     parsed = ParsedTrailer(ReviewerVerdict.CHANGES_REQUESTED, ReviewCounts(**{severity: 1}), (finding,))
@@ -75,7 +67,6 @@ def _reviewer(
 
 
 def _rejecting_resolver(calls: list[dict[str, Any]]):
-    """A resolver that rejects every finding as bare ``out of scope`` and pushes nothing."""
 
     def resolver(target, iteration, findings, action_ids, rejected_findings):
         calls.append({"iteration": iteration, "findings": list(findings), "rejected": list(rejected_findings)})
@@ -91,7 +82,6 @@ def _rejecting_resolver(calls: list[dict[str, Any]]):
 
 
 def _run_two_iterations(tmp_path: Path, monkeypatch, first: ReviewerResult, second: ReviewerResult):
-    """Iteration 1 returns ``first`` as reviewer 3, iteration 2 returns ``second``; reviewers 1 and 2 stay clean."""
     rounds = iter([first, second])
 
     def ensemble(size: int) -> list[ReviewerResult]:
@@ -114,7 +104,6 @@ def _run_two_iterations(tmp_path: Path, monkeypatch, first: ReviewerResult, seco
 
 
 def _posted_verdict(body: str) -> str:
-    """The ensemble verdict a posted consensus report states."""
     return body.split("**Ensemble Consensus Verdict**: `", 1)[1].split("`", 1)[0]
 
 
@@ -137,7 +126,6 @@ def _assert_no_false_consensus(
 
 
 def test_scenario_a_positional_id_collision_never_hides_a_critical(tmp_path, monkeypatch):
-    """Iteration 1 rejects ``R3-F1`` (important); iteration 2's ``R3-F1`` is a different critical finding."""
     first = _reviewer("important", "Mount options are logged verbosely.", ("src/sandbox/log.py", 7))
     second = _reviewer("critical", "Bind mount exposes the host Docker socket.", security="CHANGES")
 
@@ -148,7 +136,6 @@ def test_scenario_a_positional_id_collision_never_hides_a_critical(tmp_path, mon
 
 @pytest.mark.parametrize("first_severity", ["critical", "important"])
 def test_scenario_b_signature_match_never_hides_a_critical(tmp_path, monkeypatch, first_severity):
-    """The same path, line and text re-raised as critical: at the same severity, then at a higher one."""
     summary = "Bind mount exposes the host Docker socket."
     first = _reviewer(first_severity, summary)
     second = _reviewer("critical", summary, security="CHANGES")
@@ -156,9 +143,6 @@ def test_scenario_b_signature_match_never_hides_a_critical(tmp_path, monkeypatch
     res, posts, calls, _ = _run_two_iterations(tmp_path, monkeypatch, first, second)
 
     _assert_no_false_consensus(res, posts, calls, "critical")
-
-
-# --- Step 2: adjudication suppression is for nits only and never touches a verdict ----------------------------------
 
 
 def _history(*dispositions: FindingDisposition) -> dict:
@@ -232,9 +216,6 @@ def test_only_rejected_nits_are_remembered_and_listed_for_reviewers():
     _, body = _augment_pr_text_with_rejected(("t", "body"), [_rejected("critical", "Escape."), *history.values()])
     assert "Typo." in body
     assert "Escape." not in body
-
-
-# --- Step 3: the verdict comes from what the reviewers returned ------------------------------------------------------
 
 
 def _clean_with_security(index: int, verdict: str) -> ReviewerResult:
@@ -428,9 +409,6 @@ def test_final_verdicts_name_every_reviewer_and_role_objection():
     ]
 
 
-# --- Step 4: the post path follows the report's approval guard -------------------------------------------------------
-
-
 def test_an_approved_verdict_with_a_dissenting_reviewer_is_posted_as_a_comment_never_an_approval(monkeypatch):
     from sandbox_executor.flow import post_pr_review_consensus
 
@@ -453,9 +431,6 @@ def test_an_approved_verdict_with_a_dissenting_reviewer_is_posted_as_a_comment_n
     assert body.splitlines()[0].endswith("— 2/3 approved")
 
 
-# --- Step 6: end-of-flow wording names every final verdict -----------------------------------------------------------
-
-
 def _stage4(tmp_path: Path, loop_res: dict[str, Any]):
     from sandbox_executor.flow import FlowContext, run_review_stage
 
@@ -476,7 +451,6 @@ def _summaries_of_the_failing_shape() -> list[dict[str, Any]]:
 
 @pytest.mark.parametrize("claimed_approved", [False, True])
 def test_stage4_names_each_final_verdict_and_never_reports_a_dissent_as_approved(tmp_path, claimed_approved):
-    """``claimed_approved`` simulates an upstream regression handing Stage 4 an approved consensus anyway."""
     loop_res = {
         "consensus": {"approved": claimed_approved, "status": "approved" if claimed_approved else "changes_requested"},
         "ensemble_verdict": "APPROVED" if claimed_approved else "CHANGES_REQUESTED",
@@ -533,7 +507,6 @@ def test_summary_lines_and_exit_status_name_a_reviewer_that_did_not_approve():
 
 
 def test_stage4_never_halts_as_approved_while_a_role_objects_behind_clean_verdicts(tmp_path):
-    """A claimed-approved consensus whose reviewers all approved cleanly but whose role sits at CHANGES is refused."""
     from sandbox_executor.flow.review.records import _reviewer_summary
 
     roles = [{"role": "Security", "verdict": "CHANGES", "review": "Mount escapes the sandbox."}]
@@ -619,7 +592,7 @@ def test_clean_reviewers_with_red_ci_approve_the_diff_but_not_the_review(tmp_pat
     assert gates["pipeline"]["state"] == "red"
     assert gates["diff"]["reviewed_head"] == gates["pipeline"]["head_sha"] == FAKE_HEAD_SHA
     assert res["consensus"]["approved"] is False and res["ensemble_verdict"] == "CHANGES_REQUESTED"
-    assert ctx.review_state["gates"] == gates  # Checkpointed with the context.
+    assert ctx.review_state["gates"] == gates
 
 
 def test_clean_reviewers_with_green_ci_hold_both_gates(tmp_path, monkeypatch):

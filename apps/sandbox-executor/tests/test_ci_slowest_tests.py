@@ -1,5 +1,3 @@
-"""Slowest tests of a failed timing-gate job and the resolver finding built from them, from fakes only."""
-
 from __future__ import annotations
 
 import json

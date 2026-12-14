@@ -1,5 +1,3 @@
-"""Tests for the runner-agnostic agent API error detector."""
-
 from __future__ import annotations
 
 import json

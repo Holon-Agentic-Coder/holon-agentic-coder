@@ -1,5 +1,3 @@
-"""Tests for the failed plan attempt cleanup and failure detail hand-off (real git in a temporary repository)."""
-
 from __future__ import annotations
 
 import pathlib

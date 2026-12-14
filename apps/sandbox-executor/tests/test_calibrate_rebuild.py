@@ -1,5 +1,3 @@
-"""Stage 5 rebuilds the flow's own stale /calibrated branch and refuses foreign work: bare-repo origins only."""
-
 from __future__ import annotations
 
 from pathlib import Path
@@ -114,7 +112,6 @@ def commit_as(repo: Path, path: str, subject: str) -> str:
 
 
 def calibrated_on_origin(repos: SimpleNamespace, path: str, subject: str) -> str:
-    """Leave a /calibrated branch at the current execution head plus one commit, locally and on origin."""
     host = repos.host
     git(host, "checkout", "-qb", CALIBRATED, EXEC)
     sha = commit_as(host, path, subject)

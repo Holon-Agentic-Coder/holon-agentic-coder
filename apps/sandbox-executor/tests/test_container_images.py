@@ -1,5 +1,3 @@
-"""Unit and container availability tests verifying GitHub CLI (gh) and the pinned uv in agent images."""
-
 import pathlib
 import re
 import shutil
@@ -20,7 +18,6 @@ AGENT_TARGETS = [
 
 
 def is_docker_available() -> bool:
-    """Detect whether Docker CLI and daemon are operational in the current environment."""
     if not shutil.which("docker"):
         return False
     try:
@@ -37,47 +34,35 @@ def is_docker_available() -> bool:
 
 
 class TestDockerfileGitHubCLIInstallation:
-    """Hermetic unit tests validating GitHub CLI (gh) installation specification in Dockerfile."""
-
     def test_dockerfile_installs_gh_in_holon_base_with_multiarch(self):
-        """Verify holon-base stage installs official GitHub CLI with multi-architecture support."""
         assert DOCKERFILE_PATH.exists(), f"Dockerfile not found at {DOCKERFILE_PATH}"
         content = DOCKERFILE_PATH.read_text(encoding="utf-8")
 
-        # 1. Base stage definition
         assert re.search(r"^FROM python:3\.13-slim@sha256:[0-9a-f]{64} AS holon-base$", content, flags=re.MULTILINE)
 
-        # 2. Keyring directory creation with 0755 permissions
         assert "/etc/apt/keyrings" in content
         assert "mkdir -p -m 0755 /etc/apt/keyrings" in content or "mkdir -p /etc/apt/keyrings" in content
 
-        # 3. Official GPG keyring download and world-readable 0644 permissions
         assert "githubcli-archive-keyring.gpg" in content
         assert "chmod 0644 /etc/apt/keyrings/githubcli-archive-keyring.gpg" in content
 
-        # 4. Multi-arch APT source configuration using dpkg --print-architecture
         assert "arch=$(dpkg --print-architecture)" in content
         assert "signed-by=/etc/apt/keyrings/githubcli-archive-keyring.gpg" in content
         assert "/etc/apt/sources.list.d/github-cli.list" in content
 
-        # 5. gh package installation with --no-install-recommends
         assert re.search(r"apt-get install[^\n]+gh", content) is not None
 
-        # 6. Non-root user holon definition
         assert "useradd -m holon" in content
         assert "USER holon" in content
 
     @pytest.mark.parametrize("target", AGENT_TARGETS)
     def test_all_agent_stages_inherit_from_holon_base(self, target: str):
-        """Verify each agent target derives directly from holon-base and retains gh binary."""
         content = DOCKERFILE_PATH.read_text(encoding="utf-8")
         stage_pattern = rf"FROM\s+holon-base\s+AS\s+{re.escape(target)}"
         assert re.search(stage_pattern, content) is not None, f"Target stage {target} does not derive from holon-base"
 
 
 class TestContainerImageInspection:
-    """Unit and mock tests verifying container image inspect properties for non-root execution."""
-
     @pytest.mark.parametrize("target", AGENT_TARGETS)
     def test_image_inspect_configuration_user_and_binary_path(self, target: str, monkeypatch: pytest.MonkeyPatch):
         fake_inspect_output = '[{"Config": {"User": "holon", "Env": ["PATH=/home/holon/.local/bin:/usr/bin:/bin"]}}]'
@@ -95,13 +80,10 @@ class TestContainerImageInspection:
 
 
 class TestContainerExecutionNonRoot:
-    """Container availability tests verifying gh execution under UID 1000."""
-
     @pytest.mark.integration_test
     @pytest.mark.skipif(not is_docker_available(), reason="Docker daemon unavailable in execution environment")
     @pytest.mark.parametrize("target", AGENT_TARGETS)
     def test_container_gh_execution_as_non_root(self, target: str):
-        """Run container as non-root user holon (UID 1000) and verify gh presence and version."""
         image_name = f"holon/{target}:latest"
         inspect_res = subprocess.run(
             ["docker", "image", "inspect", image_name],
@@ -129,15 +111,12 @@ class TestContainerExecutionNonRoot:
 
 
 def _holon_base_stage(content: str) -> str:
-    """Return the Dockerfile text of the holon-base stage, up to the next FROM line."""
     start = content.index("AS holon-base")
     end = content.find("\nFROM ", start)
     return content[start:] if end == -1 else content[start:end]
 
 
 class TestDockerfileUvInstallation:
-    """Hermetic tests: holon-base ships one pinned uv on the holon user's PATH and smoke-checks it at build time."""
-
     def test_uv_version_is_pinned_once_to_an_exact_release(self):
         content = DOCKERFILE_PATH.read_text(encoding="utf-8")
         pins = re.findall(r"^ARG UV_VERSION=(\S+)$", content, flags=re.MULTILINE)
@@ -164,13 +143,10 @@ class TestDockerfileUvInstallation:
 
 
 class TestContainerUvExecutionNonRoot:
-    """Container availability tests verifying uv execution under UID 1000."""
-
     @pytest.mark.integration_test
     @pytest.mark.skipif(not is_docker_available(), reason="Docker daemon unavailable in execution environment")
     @pytest.mark.parametrize("target", AGENT_TARGETS)
     def test_container_uv_execution_as_non_root(self, target: str):
-        """Run container as non-root user holon (UID 1000) and verify uv presence and version."""
         image_name = f"holon/{target}:latest"
         inspect_res = subprocess.run(
             ["docker", "image", "inspect", image_name],

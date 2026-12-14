@@ -1,5 +1,3 @@
-"""Branch-name limit, boundaries, deterministic slug shortening and the new short stage segments."""
-
 from __future__ import annotations
 
 import hashlib
@@ -44,7 +42,6 @@ SEQ = 1794391544
 
 
 def _padded(length_with_calibrated_suffix: int) -> list[ref_names.Part]:
-    """Parts whose name measures ``length_with_calibrated_suffix`` characters without the ref prefix."""
     fixed = length_with_calibrated_suffix - len(CALIBRATION_SUFFIX) - len("I-1-")
     return [ref_names.Part("prefix", "I-1-"), ref_names.Part("slug", "s" * fixed, shortenable=True)]
 
@@ -116,7 +113,6 @@ def test_ledger_builders_compose_short_hexless_names():
 
 
 def test_two_levels_of_32_character_nesting_fit_without_shortening():
-    """The acceptance arithmetic: a root and two nested child intents, each with a 32-character slug, fit 255."""
     root_data: dict[str, str] = {}
     branch = resolve_root_intent_branch(root_data, SLUG_32, SEQ, AGENT, MODEL)
     assert "original_slug" not in root_data and branch == f"I-{SEQ}-{SLUG_32}"
@@ -133,11 +129,9 @@ def test_two_levels_of_32_character_nesting_fit_without_shortening():
 
 
 def test_deeper_nesting_falls_back_to_slug_shortening_and_the_length_check():
-    # A long derived slug still goes through the kept shortening path rather than overflowing the ref.
     deep_parent = f"I-{SEQ}-{SLUG_32}/P-{SEQ}-CLA-CS5.5"
     child = fit_child_intent_branch(deep_parent, 1, "slug-" * 40)
     assert "child slug" in child.originals and measured_length(child.name) <= MAX_REF_LENGTH
-    # Beyond what shortening can absorb, the kept length check engages instead of producing an over-limit name.
     guarded = False
     branch = resolve_root_intent_branch({}, SLUG_32, SEQ, AGENT, MODEL)
     for index in range(1, 12):
@@ -249,7 +243,6 @@ def test_stage_one_cuts_a_slug_derived_from_the_goal_at_a_word_boundary(tmp_path
 
 def test_root_intent_slug_keeps_an_accepted_recorded_branch_and_sanitises_a_supplied_slug():
     assert root_intent_slug({"slug": "Fix The Thing!"}, "ignored") == "fix-the-thing"
-    # On resume the recorded branch was accepted when the intent was opened; an older long slug is not re-judged.
     recorded = {"slug": "s" * 40, "branch": f"I-1-{'s' * 40}"}
     assert root_intent_slug(recorded, "ignored") == "s" * 40
     with pytest.raises(SlugTooLongError):
@@ -290,7 +283,6 @@ _ALLOWED_SUFFIX_BUILDERS = {
 
 
 def test_no_other_module_builds_a_branch_with_a_literal_suffix():
-    # Heuristic: only catches the f"...}/_" pattern, not concatenation or format() constructions.
     root = Path(ref_names.__file__).parent
     offenders = [
         str(path.relative_to(root))

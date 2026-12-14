@@ -1,8 +1,3 @@
-"""Pre-flight for claude with the OS keychain: the fail-closed remedy and the one-time import of the plaintext file.
-
-Every probe passes a `runner_fn`, so no test starts Docker; the keychain is the in-memory fake of `conftest.py`.
-"""
-
 import json
 import os
 import subprocess
@@ -23,7 +18,6 @@ NO_STORE = "no usable OS secret store was found"
 
 @pytest.fixture
 def home(tmp_path, monkeypatch):
-    """An isolated home with no sandbox marker and no claude credential in the environment."""
     monkeypatch.setenv("HOME", str(tmp_path))
     for name in (
         "HOLON_ROLE",
@@ -62,7 +56,6 @@ def _recording_runner(answer):
 
 
 def _answering_runner():
-    """A stand-in for the docker call that records the env-file lines and answers like a ready runner."""
     seen: dict[str, list[str]] = {}
 
     def run(cmd, **_kwargs):
@@ -91,7 +84,6 @@ def test_probe_fails_closed_with_the_platform_remedy(home, fake_keychain, platfo
     other = NO_STORE if cause == NO_ENTRY else NO_ENTRY
     assert cause in res.output_excerpt and other not in res.output_excerpt
     assert fake_keychain.store_calls == []
-    # The lookup that found no credential also words the output: the platform tool is started once, not per message.
     assert len(fake_keychain.calls) == 1
 
 
@@ -219,7 +211,6 @@ def test_the_credential_check_is_read_only(home, fake_keychain, capsys, session_
 def test_another_runner_leaves_the_legacy_file_and_the_keychain_alone(home, fake_keychain, capsys, agent):
     path = _write_legacy_file(home, OAUTH_PREFIX + make_probe("o") + "\n")
     before = path.read_bytes()
-    # Whether the runner has a credential of its own does not matter here: a probe that starts is answered an error.
     answer = subprocess.CompletedProcess(args=[], returncode=1, stdout="", stderr="401 unauthorized")
     runner_fn, _ = _recording_runner(answer)
 
@@ -231,7 +222,6 @@ def test_another_runner_leaves_the_legacy_file_and_the_keychain_alone(home, fake
 
 
 def _apply_layered_reference(monkeypatch, reference):
-    """Resolve the layered configuration as `cli.main` does, with a token-file reference in the process layer."""
     monkeypatch.setenv("HOLON_AGENT_OAUTH_TOKEN_FILE", reference)
     config = config_env.load_effective_config()
     applied = dict(os.environ)
@@ -244,7 +234,6 @@ def _apply_layered_reference(monkeypatch, reference):
 def test_a_kept_legacy_file_is_not_read_through_a_token_file_reference(
     home, fake_keychain, monkeypatch, capsys, failure
 ):
-    # The line `.env.example` used to recommend: it must not turn the kept plaintext file back into the credential.
     unique, kept_entry = make_probe("u"), OAUTH_PREFIX + make_probe("d")
     fake_keychain.write_fails = failure == "write_fails"
     fake_keychain.available = failure != "no_store"
@@ -284,7 +273,6 @@ def test_a_migrated_legacy_file_is_forwarded_from_the_keychain_despite_a_stale_r
     assert "HOLON_AGENT_OAUTH_TOKEN" not in config.settings
     assert res.status is PreflightStatus.OK
     assert not path.exists() and fake_keychain.entry == sample
-    # The keychain value travels under the vendor name; the layered name would mean the file had been read.
     assert f"CLAUDE_CODE_OAUTH_TOKEN={sample}" in seen["lines"]
     assert not any(line.startswith("HOLON_AGENT_OAUTH_TOKEN=") for line in seen["lines"])
     assert "HOLON_AGENT_OAUTH_TOKEN_FILE" in capsys.readouterr().err
@@ -292,14 +280,12 @@ def test_a_migrated_legacy_file_is_forwarded_from_the_keychain_despite_a_stale_r
 
 @pytest.mark.parametrize("outcome", ["imported", "write_fails", "different_entry", "no_store"])
 def test_no_part_of_the_value_is_shown_whatever_the_import_did(home, fake_keychain, capsys, caplog, outcome):
-    # The unique part is checked alone: the hint names the public `sk-ant-oat...` prefix on purpose.
     unique = make_probe("u")
     kept_entry = make_probe("d")
     fake_keychain.write_fails = outcome == "write_fails"
     fake_keychain.available = outcome != "no_store"
     fake_keychain.entry = OAUTH_PREFIX + kept_entry if outcome == "different_entry" else None
     _write_legacy_file(home, OAUTH_PREFIX + unique + "\n")
-    # The runner answers with an error, so the report prints the output excerpt on every path.
     answer = subprocess.CompletedProcess(args=[], returncode=1, stdout="", stderr="401 unauthorized")
     runner_fn, docker_argvs = _recording_runner(answer)
 

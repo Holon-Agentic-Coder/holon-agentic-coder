@@ -1,5 +1,3 @@
-"""The final-head CI check measures the pushed commit itself when the PR head lags, with a fake clock and no real gh."""
-
 from __future__ import annotations
 
 import json
@@ -37,8 +35,6 @@ def _run(name: str, status: str = "completed", conclusion: str | None = "success
 
 
 class Scenario:
-    """Scripted commit check runs, PR heads and a stale-green branch probe on a fake clock."""
-
     def __init__(self, *check_runs: list[dict], pr_heads: list[str | None] | None = None) -> None:
         self.check_runs = list(check_runs) or [[]]
         self.pr_heads = list(pr_heads or [STALE])

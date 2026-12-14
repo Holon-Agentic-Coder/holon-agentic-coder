@@ -1,19 +1,3 @@
-"""Hermetic guard that keeps the repository self-contained.
-
-No tracked file may live under, or name, the directories of the tooling that drives this repository from outside (a
-top-level local-notes directory and a hidden agent-state directory), and none may cite an external task identifier
-or a review-loop finding identifier. Comments, docstrings and help text describe the behaviour they guard instead.
-
-The append-only ledgers, the ``plans/`` and ``executions/`` records, and the ``holon-knowledge/kb/`` entries (generated
-by calibration from review text) are historical and are skipped. Repository-native
-finding ids used as data (for example ``R1-F1`` or ``FIND-CI-001``) are not citations and never match.
-
-Allowlist (:data:`ALLOWLIST`): ``.gitignore`` may hold exactly one line naming the hidden agent-state directory, so that
-outside tooling state stays untracked.
-
-The tracked-file list comes from ``git ls-files`` on the local checkout (no network); the scan reads files only.
-"""
-
 from __future__ import annotations
 
 import re
@@ -27,13 +11,11 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 
 HISTORICAL_PREFIXES = ("holon-knowledge/ledger/", "holon-knowledge/kb/", "plans/", "executions/")
 
-# Assembled from fragments so this module never matches its own rules.
 LOCAL_NOTES_DIR = "to" + "do"
 HIDDEN_STATE_DIR = "." + "sub" + "agent"
 STDLIB_TEST_RUNNER = "unit" + "test"
 FORBIDDEN_DIRS = (LOCAL_NOTES_DIR, HIDDEN_STATE_DIR)
 
-#: ``(path, exact line, reason)``: the only lines allowed to break a rule.
 ALLOWLIST: tuple[tuple[str, str, str], ...] = (
     (".gitignore", HIDDEN_STATE_DIR, "keeps the outside tooling's agent state untracked"),
 )
@@ -51,17 +33,14 @@ FORBIDDEN_TEXT_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
 
 
 def is_historical(path: str) -> bool:
-    """Whether ``path`` is an append-only ledger, a plan or execution record, or a generated KB entry."""
     return path.startswith(HISTORICAL_PREFIXES)
 
 
 def is_allowlisted(path: str, line: str) -> bool:
-    """Whether ``line`` of ``path`` is exactly an allowlisted entry."""
     return any(path == allowed_path and line == allowed_line for allowed_path, allowed_line, _ in ALLOWLIST)
 
 
 def find_path_violation(path: str) -> str | None:
-    """A violation message if ``path`` lives under a forbidden directory, else ``None``."""
     top = path.split("/", 1)[0]
     if top in FORBIDDEN_DIRS:
         return f"{path}: tracked under a forbidden directory"
@@ -69,7 +48,6 @@ def find_path_violation(path: str) -> str | None:
 
 
 def find_hygiene_violations(path: str, text: str) -> list[str]:
-    """``path:line: reason`` for every forbidden prefix or identifier in ``text``."""
     if is_historical(path):
         return []
     violations = []
@@ -88,7 +66,6 @@ def _tracked_files() -> list[str]:
 
 
 def _read_text(path: str) -> str | None:
-    """The UTF-8 text of a regular tracked file; ``None`` for gitlinks, symlinks and binary files."""
     full = REPO_ROOT / path
     if full.is_symlink() or not full.is_file():
         return None

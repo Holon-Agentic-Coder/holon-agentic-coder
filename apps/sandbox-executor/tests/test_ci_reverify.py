@@ -1,5 +1,3 @@
-"""Stage 5's verdict on the head it published and the head the approval covered, from fake records only."""
-
 from __future__ import annotations
 
 from sandbox_executor.flow.context import FlowContext, FlowStage, StageResult, StageStatus
@@ -143,7 +141,7 @@ def test_approval_covers_the_same_fingerprint_and_flags_a_changed_one(monkeypatc
 
     assert approval_covers(context, "/repo", FINAL) == (True, SAME_FINGERPRINT, "pf2:same", "pf2:same")
     assert approval_covers(context, "/repo", "c" * 40) == (False, CHANGED, "pf2:same", "pf2:other")
-    assert approval_covers(context, "/repo", "d" * 40).how == UNKNOWN_CHANGE  # Unreadable: today's behaviour.
+    assert approval_covers(context, "/repo", "d" * 40).how == UNKNOWN_CHANGE
 
 
 def test_an_older_version_fingerprint_is_unknown_not_changed(monkeypatch) -> None:

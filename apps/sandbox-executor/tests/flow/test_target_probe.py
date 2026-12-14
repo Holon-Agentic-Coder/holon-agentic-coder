@@ -1,5 +1,3 @@
-"""The SHA-keyed target probe: unchanged, cached, clean and conflicting targets, against real local repositories."""
-
 from __future__ import annotations
 
 from pathlib import Path
@@ -19,7 +17,6 @@ from tests.ledger_conflict_repos import build_flow_repos, commit_on
 
 @pytest.fixture
 def git_calls(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
-    """Record every git argument list the probe runs, while still running it."""
     calls: list[list[str]] = []
 
     def spy(args, *rest, **kwargs):

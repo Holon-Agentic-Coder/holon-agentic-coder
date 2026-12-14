@@ -1,5 +1,3 @@
-"""Hermetic unit tests for sandbox_executor.formatting (prettier convergence utility)."""
-
 import json
 import shutil
 import subprocess

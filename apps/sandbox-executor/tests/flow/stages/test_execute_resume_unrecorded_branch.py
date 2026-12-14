@@ -1,5 +1,3 @@
-"""Hermetic tests of a Stage 3 resume adopting an execution branch a host crash left without a summary row."""
-
 from __future__ import annotations
 
 import json
@@ -36,13 +34,11 @@ def branch_of(exec_id: str) -> str:
 
 @pytest.fixture
 def work(tmp_path: Path, tmp_path_factory: pytest.TempPathFactory) -> Path:
-    """A clone on a fresh local execution branch ``E-100`` of the plan, with its local bare origin."""
     copy_template(shared_template(tmp_path_factory, "partial-salvage", _build_work)[0], tmp_path)
     return tmp_path / "work"
 
 
 def record_row(repo: Path, exec_id: str, status: str, **fields: object) -> None:
-    """Commit a summary row for ``exec_id`` on the checked-out branch, as the executor container does."""
     row = {"entry_type": "summary", "execution_id": exec_id, "plan_branch": PLAN, "status": status, **fields}
     with (repo / LEDGER).open("a", encoding="utf-8") as ledger:
         ledger.write(json.dumps(row) + "\n")
@@ -50,7 +46,6 @@ def record_row(repo: Path, exec_id: str, status: str, **fields: object) -> None:
 
 
 def code_commit(repo: Path, name: str = "src.py", notes: bool = True) -> str:
-    """Commit real work (and, by default, the run's notes file) on the checked-out branch; returns the commit."""
     (repo / "executions").mkdir(exist_ok=True)
     (repo / name).write_text(f"# work in {name}\n", encoding="utf-8")
     if notes:
@@ -60,7 +55,6 @@ def code_commit(repo: Path, name: str = "src.py", notes: bool = True) -> str:
 
 
 def executor(repo: Path, new_id: str, seen: list[list[str]]) -> Callable[..., int]:
-    """A dispatch that acts like the executor: cut ``new_id`` from the partial head or plan tip, commit and record."""
 
     def dispatch(_ctx: FlowContext, _role: str, args: list[str]) -> int:
         seen.append([*args, git(repo, "status", "--porcelain")])
@@ -115,7 +109,7 @@ def test_dirty_unrecorded_branch_is_committed_as_partial_work_first(
     resume(monkeypatch, ctx, executor(work, "E-200-CLA-CO5.5", seen))
     salvage = git(work, "log", "-1", "--format=%H", f"--grep=execute: {EXEC_ID} partial work (interrupted)", "--all")
     assert sorted(git(work, "show", "--name-only", "--format=", salvage).splitlines()) == [NOTES, "tests/conftest.py"]
-    assert seen[0][-1] == ""  # the worktree was clean when the executor started
+    assert seen[0][-1] == ""
     assert failed_partial_head(str(work), f"refs/remotes/origin/{EXEC_BRANCH}", EXEC_ID) == salvage
     assert rows(work)[-1]["adopted_unrecorded"] is True
 
@@ -131,7 +125,7 @@ def test_second_resume_adopts_the_minted_branch_and_reads_the_executors_id(
     git(work, "checkout", "-q", "-b", minted)
     tip = code_commit(work, "more.py", notes=False)
     ctx = context(work)
-    ctx.execution_branch = EXEC_BRANCH  # a stale checkpoint
+    ctx.execution_branch = EXEC_BRANCH
     seen: list[list[str]] = []
     stage = resume(monkeypatch, ctx, executor(work, "E-300-CLA-CO5.5", seen))
     assert failed_partial_head(str(work), f"refs/remotes/origin/{minted}", "E-200-CLA-CO5.5") == tip

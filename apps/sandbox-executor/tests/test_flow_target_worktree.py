@@ -1,5 +1,3 @@
-"""Fail fast when the flow target worktree is not an attached, non-bare git working tree."""
-
 import io
 import json
 import os
@@ -25,11 +23,6 @@ def _git(*args: str, cwd: str | None = None) -> None:
 
 @pytest.fixture
 def repos(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Path]:
-    """Hermetic source repository, bare clone, attached worktree, plain directory and intent file.
-
-    The cwd is pinned to a non-git directory, so the base repository lookup in ``ensure_worktree`` can never fall back
-    to the developer's real repository.
-    """
     outside = tmp_path / "outside"
     outside.mkdir()
     monkeypatch.chdir(outside)
@@ -53,11 +46,6 @@ def repos(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Path]:
     intent = tmp_path / "intent.json"
     intent.write_text(json.dumps({"slug": "wt-check", "target_branch": "main"}), encoding="utf-8")
     return {"root": tmp_path, "src": src, "bare": bare, "attached": attached, "plain": plain, "intent": intent}
-
-
-# ---------------------------------------------------------------------------
-# target_worktree_problem
-# ---------------------------------------------------------------------------
 
 
 def test_problem_is_none_for_working_trees_and_their_subdirectories(repos: dict[str, Path]) -> None:
@@ -94,11 +82,6 @@ def test_problem_uses_caller_subject_and_hint(repos: dict[str, Path]) -> None:
     assert problem is not None
     assert problem.startswith(f"Checkpoint 'c.json' target_worktree '{repos['plain']}' is not inside")
     assert problem.endswith(", or x.")
-
-
-# ---------------------------------------------------------------------------
-# PipelineEngine pre-run guard
-# ---------------------------------------------------------------------------
 
 
 def test_engine_guard_fails_first_stage_before_any_stage_or_checkpoint(
@@ -170,11 +153,6 @@ def test_run_flow_pipeline_accepts_an_attached_worktree(
 
     assert called == [FlowStage.CALIBRATE]
     assert ctx.stage_results["calibrate"].status == StageStatus.SUCCESS
-
-
-# ---------------------------------------------------------------------------
-# holon flow CLI: fail fast on the resolved --target-worktree or checkpoint target_worktree
-# ---------------------------------------------------------------------------
 
 
 def _run_flow(argv: list[str]) -> tuple[list[tuple[tuple[Any, ...], dict[str, Any]]], list[Any], str]:

@@ -1,5 +1,3 @@
-"""Tests for pre-flight probe timeout handling, slow-exit OK classification, and transient retries."""
-
 import logging
 import os
 import subprocess
@@ -42,7 +40,6 @@ def _forbid_runner(*_args, **_kwargs):
 
 @pytest.fixture
 def probe_env(monkeypatch, tmp_path):
-    """Isolated home, no sandbox markers, a dummy key and the real probe enabled."""
     monkeypatch.setenv("HOME", str(tmp_path))
     for name in ("HOLON_ROLE", "HOLON_IN_SANDBOX", "HOLON_SKIP_PREFLIGHT", "HOLON_AGENT_SETTINGS"):
         monkeypatch.delenv(name, raising=False)

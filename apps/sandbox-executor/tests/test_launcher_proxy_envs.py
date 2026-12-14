@@ -1,5 +1,3 @@
-"""Tests for the proxy helpers in ``launcher.proxy_paths``: gateway URL, CA mounts, proxy env vars and URL parsing."""
-
 import sys
 
 import pytest
@@ -50,7 +48,6 @@ def test_ca_mount_and_env_helpers_agree():
 
 
 def test_build_proxy_envs_never_replaces_the_trust_store_with_the_holon_ca():
-    """SSL_CERT_FILE/REQUESTS_CA_BUNDLE replace the store, so they must point at the merged bundle."""
     host_ca = "/host/.holon/certs/holon-root-ca.crt"
     single_cert_mount = _container_ca_path(host_ca)
     envs = _build_proxy_envs(host_ca, "http://holon-proxy-1:8080")
@@ -60,7 +57,6 @@ def test_build_proxy_envs_never_replaces_the_trust_store_with_the_holon_ca():
         assert envs[name] != single_cert_mount
         assert not envs[name].startswith("/usr/local/share/ca-certificates")
 
-    # NODE_EXTRA_CA_CERTS augments Node's built-in roots, so the single-cert mount is correct there.
     assert envs["NODE_EXTRA_CA_CERTS"] == single_cert_mount
 
 
@@ -79,7 +75,6 @@ def test_build_proxy_envs_emits_lowercase_proxy_vars_and_no_proxy():
 
 @pytest.mark.parametrize("form", _RAW_DELIMITER_PROXY_FORMS)
 def test_proxy_host_port_skips_a_password_with_raw_delimiters(form):
-    """A raw `/`, `?` or `#` in the password is userinfo, never read as the host or port."""
     proxy_url = form.format(a=make_probe("a"), b=make_probe("b"))
 
     assert cli._proxy_host_port(proxy_url) == ("127.0.0.1", 3128)
@@ -87,5 +82,4 @@ def test_proxy_host_port_skips_a_password_with_raw_delimiters(form):
 
 @pytest.mark.parametrize("proxy_url", ["http://proxy.example:notaport", "//proxy.example:99999", "alice@:x"])
 def test_proxy_host_port_returns_none_for_an_unparseable_port(proxy_url):
-    """An invalid port makes the URL unparseable instead of raising urlparse's quoting ValueError."""
     assert cli._proxy_host_port(proxy_url) is None

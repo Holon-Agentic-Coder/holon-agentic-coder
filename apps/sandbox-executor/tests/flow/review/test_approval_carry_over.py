@@ -1,9 +1,3 @@
-"""The approval carry-over helpers: the decision, the append-only ACT-CARRY row and the consensus annotation.
-
-The fingerprint is stubbed here (``tests/test_approval_fingerprint.py`` covers it with real git), so these cases run
-no git and touch no repository, except the bookkeeping-only coverage cases, which commit in a ``tmp_path`` repository.
-"""
-
 from __future__ import annotations
 
 from pathlib import Path
@@ -49,7 +43,6 @@ def _consensus(**overrides) -> dict:
 
 @pytest.fixture
 def merged_fingerprint(monkeypatch: pytest.MonkeyPatch) -> list[tuple]:
-    """Stub the merged head's fingerprint as ``FINGERPRINT`` and record each call."""
     calls: list[tuple] = []
 
     def fake(repo_dir, head, base_branch):
@@ -68,8 +61,8 @@ def test_the_same_fingerprint_carries_the_approval(merged_fingerprint) -> None:
 @pytest.mark.parametrize(
     "overrides",
     [
-        {"approval_fingerprint": None},  # A legacy approval: no fingerprint recorded.
-        {"approval_fingerprint": "pf1:" + "d" * 40},  # The PR-own change differs.
+        {"approval_fingerprint": None},
+        {"approval_fingerprint": "pf1:" + "d" * 40},
         {"target_commit": ""},
     ],
 )
@@ -94,7 +87,7 @@ def test_none_never_matches_none() -> None:
 def test_the_record_is_a_valid_append_only_action_row() -> None:
     record = carry_over_record("feature/x", CARRY)
 
-    ActionRecord.from_dict(record)  # Validates category, outcome and origin; raises on a bad row.
+    ActionRecord.from_dict(record)
     assert record["action_id"].startswith("ACT-CARRY-")
     assert record["outcome"] == "success" and record["entry_type"] == "action"
     assert record["action_origin"] == "pr_review"
@@ -142,7 +135,6 @@ def _commit(repo: Path, files: dict[str, str], message: str) -> str:
 
 @pytest.fixture
 def approved_repo(tmp_path: Path, hermetic_git_config: str) -> tuple[Path, str]:
-    """A repository on ``feature`` whose head (the approved head) carries the PR's code change."""
     repo = tmp_path / "repo"
     repo.mkdir()
     _git(repo, "init", "-q", "-b", "main")
@@ -194,7 +186,7 @@ def test_a_target_merge_with_code_falls_back_to_the_fingerprint(approved_repo) -
     head = _commit(repo, {"executions/E-1.md": "# record\n"}, "bookkeeping")
     coverage = approval_covers(_covering_context(repo, target_commit=approved), str(repo), head)
     assert not is_bookkeeping_only_move(str(repo), approved, head)
-    assert coverage.how == UNKNOWN_CHANGE and not coverage.covers  # No origin/main here, so no current fingerprint.
+    assert coverage.how == UNKNOWN_CHANGE and not coverage.covers
 
 
 def test_an_unapproved_consensus_never_covers(approved_repo) -> None:
@@ -206,7 +198,7 @@ def test_an_unapproved_consensus_never_covers(approved_repo) -> None:
 
 def test_git_failures_are_never_bookkeeping_only(approved_repo, tmp_path: Path) -> None:
     repo, approved = approved_repo
-    assert not is_bookkeeping_only_move(str(repo), approved, approved)  # No change at all.
+    assert not is_bookkeeping_only_move(str(repo), approved, approved)
     assert not is_bookkeeping_only_move(str(repo), approved, "0" * 40)
     assert not is_bookkeeping_only_move(str(tmp_path / "missing"), approved, "b" * 40)
 

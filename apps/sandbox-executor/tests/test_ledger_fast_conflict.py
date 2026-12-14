@@ -1,8 +1,3 @@
-"""Ledger-only conflicts merge fast: the target rows keep their places, head-only rows are inserted by created_at.
-
-Real git against a local bare ``origin`` (a filesystem remote, allowed by the network guard); no test command runs.
-"""
-
 from __future__ import annotations
 
 import json
@@ -45,7 +40,6 @@ def test_conflict_resolution_keeps_the_prefix_rows_in_place_and_only_inserts():
     resolved = reconcile_jsonl_ledger_conflict(content)
 
     assert _is_ordered_subsequence(prefix.splitlines(), resolved.splitlines())
-    # The unsorted prefix never moves; both head rows predate its running maximum, so they go before it.
     assert [json.loads(line)["execution_id"] for line in resolved.splitlines()] == [
         "H-early",
         "H-late",

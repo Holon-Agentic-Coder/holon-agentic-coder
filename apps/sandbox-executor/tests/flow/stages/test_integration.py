@@ -1,10 +1,3 @@
-"""Tests of Stage 3 integration: the plan branch is merged into the parent execution branch for the combined PR.
-
-The end-to-end integration runs share their pipeline scenario with other tests, which carry the integration assertions:
-the default decomposed run is test_children.py's ``test_children_nest_under_the_plan_branch_...``, and the APPROVED
-run is test_decomposition_approved.py's only test.
-"""
-
 from __future__ import annotations
 
 import json
@@ -42,5 +35,4 @@ def test_integration_without_a_parent_execution_branch_fails(tmp_path):
     res = integrate_children(ctx, "2026-11-09T00:00:00Z", {"plan_branch": "P/_", "children_progress": []})
     assert res.status == StageStatus.FAILED
     assert res.error == "Execute stage failed: no parent execution branch to integrate."
-    # The recorded decomposition survives, so a resume continues the children instead of re-dispatching the executor.
     assert res.payload == {"plan_branch": "P/_", "children_progress": []}

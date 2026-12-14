@@ -1,11 +1,3 @@
-"""Any subset of test files, in any argument order, sees the same conftest fixtures as the full run.
-
-pytest 9.1 binds a conftest's fixtures to the first collector of its directory, and a later file argument in an
-already-collected directory makes pytest collect that directory again into new nodes. These cases run pytest in a
-subprocess over file lists that trigger the duplicate nodes and guard the hook in `tests/conftest.py` that gives those
-nodes the conftest fixtures.
-"""
-
 import os
 import re
 import subprocess
@@ -30,7 +22,6 @@ FILE_LISTS = {
 
 
 def _child_env() -> dict[str, str]:
-    """Copy the environment without the outer xdist worker identity or the running test's name."""
     env = {name: value for name, value in os.environ.items() if not name.startswith("PYTEST_XDIST_")}
     env.pop("PYTEST_CURRENT_TEST", None)
     return env

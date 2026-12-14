@@ -1,5 +1,3 @@
-"""Each ExecuteStage step in isolation: a prepared ExecuteState, only that step's collaborators stubbed."""
-
 from __future__ import annotations
 
 import re
@@ -42,7 +40,6 @@ class _Recorder:
 
 
 def prepared_stage(context: FlowContext, resume_partial: bool = False, **state: Any) -> ExecuteStage:
-    """An ExecuteStage whose state holds what the steps before the one under test would have set."""
     stage = ExecuteStage(context, resume_partial)
     row = state.pop("summary_row", summary_row())
     exit_code = state.pop("exit_code", 0)

@@ -1,5 +1,3 @@
-"""Tests for the executor's command_execution ``error_context``: redaction runs before the 500-character cut."""
-
 import pytest
 
 from tests.executor_fixtures import (

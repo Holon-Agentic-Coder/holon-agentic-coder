@@ -1,5 +1,3 @@
-"""Stage 5 touch-set accuracy: scoring from the plan row and the report section (calibration_touch_set.py)."""
-
 from __future__ import annotations
 
 import json
@@ -107,7 +105,6 @@ def test_changed_paths_exclude_metadata(monkeypatch):
 
 @pytest.fixture
 def touch_set_repo(tmp_path, monkeypatch):
-    """A throwaway repository whose plan row declares a touch set and whose execution branch changes two files."""
     for key in ("AUTHOR", "COMMITTER"):
         monkeypatch.setenv(f"GIT_{key}_NAME", "Touch Set Test")
         monkeypatch.setenv(f"GIT_{key}_EMAIL", "touch-set-test@example.invalid")

@@ -225,12 +225,6 @@ def _review_window(context: FlowContext) -> tuple[int, int]:
 
 
 def _run_engine_review_loop(context: FlowContext, *, github: GitForge | None = None) -> dict[str, Any]:
-    """Run the remaining engine passes of Stage 4, continuing the checkpointed count; dispatch nothing when spent.
-
-    ``github`` is the stage's adapter, handed to every pass of the loop.
-
-    The engine's checkpoint save after Stage 4 persists the updated count, whatever the stage outcome.
-    """
     first_label, remaining = _review_window(context)
     if remaining <= 0:
         if not context.dry_run:
@@ -250,7 +244,6 @@ def _run_engine_review_loop(context: FlowContext, *, github: GitForge | None = N
             f"{context.review_iterations_done} iteration(s)."
         )
         context.log(f"[Review Loop] Not dispatching: {err}")
-        # iterations = label of the latest pass already run (the clamped checkpointed count); passes = 0 dispatches.
         done = first_label - 1
         consensus = {"approved": False, "score": 0.0, "iterations": done, "passes": 0, "status": "failed"}
         return {"consensus": consensus, "total_iterations": done, "error": err, "accounting": accounting_of(context)}
@@ -264,7 +257,7 @@ def _run_engine_review_loop(context: FlowContext, *, github: GitForge | None = N
         github=github,
     )
     context.review_iterations_done = max(context.review_iterations_done, int(loop_res.get("total_iterations") or 0))
-    if "open_findings" in loop_res:  # Saved with the checkpoint after Stage 4, so a resume resolves them first.
+    if "open_findings" in loop_res:
         context.carried_review_findings = list(loop_res["open_findings"])
-    loop_res["accounting"] = accounting_of(context)  # None (rendered "not recorded") when nothing was counted.
+    loop_res["accounting"] = accounting_of(context)
     return loop_res

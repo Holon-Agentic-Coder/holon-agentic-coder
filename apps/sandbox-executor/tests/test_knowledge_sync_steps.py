@@ -1,5 +1,3 @@
-"""Unit tests for the named steps of the incremental ledger sync in ``knowledge/ledger_sync.py``."""
-
 from __future__ import annotations
 
 import ast

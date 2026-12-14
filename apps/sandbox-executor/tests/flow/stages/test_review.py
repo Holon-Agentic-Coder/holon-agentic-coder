@@ -1,5 +1,3 @@
-"""Tests that Stage 4 never records or approves a test pass that Stage 3 did not measure."""
-
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -38,8 +36,6 @@ class _CallRecorder:
 
 
 class TestStage4TestEvidence:
-    """Stage 4 never records or approves a test pass that Stage 3 did not measure."""
-
     @staticmethod
     def _ctx(tmp_path: Path, payload: dict[str, Any] | None, *, dry_run: bool = False) -> FlowContext:
         ctx = FlowContext(
@@ -55,11 +51,9 @@ class TestStage4TestEvidence:
         return ctx
 
     def _loop(self, ctx: FlowContext) -> dict[str, Any]:
-        # A clean PR with no CI checks reported (CI falls back to local tests); the post succeeds on the fake.
         github = FakeGitHub(standing_view=merge_view())
         with pytest.MonkeyPatch.context() as mp, _verified_diff():
             mp.setattr("shutil.which", lambda *_a, **_k: None)
-            # No CI registration wait: these tests are about Stage 3 evidence, as when gh was absent.
             return run_review_loop(ctx, auto_pr=False, max_iterations=1, ci_registration_timeout=0, github=github)
 
     def test_local_tests_fallback_without_recorded_result_is_not_measured_and_never_approves(self, tmp_path):
@@ -172,7 +166,6 @@ class TestStage4TestEvidence:
 
 
 def test_the_review_stage_builds_one_adapter_and_hands_it_to_the_loop(tmp_path, monkeypatch):
-    """Stage 4 constructs exactly one ``GitHubAdapter`` over the worktree and passes that instance to the loop."""
     ctx = FlowContext(repo_dir=str(tmp_path), execution_branch="I-1-x/P-2-a-b/E-3-a-b/_", token_reduce=False)
     loop_res = {"consensus": {"approved": False, "status": "failed"}, "mergeability": {"is_dirty": False}}
     github = FakeGitHub()
@@ -200,7 +193,6 @@ def _approved_stage(ctx: FlowContext, loop_res: dict[str, Any]) -> StageResult:
 
 
 def test_the_review_stage_reports_the_counted_review_accounting(tmp_path):
-    """Counts from the context reach the Stage 4 log, the payload and the flow summary lines."""
     from sandbox_executor.flow import review_summary_lines
     from sandbox_executor.review_accounting import count_accounting, count_carry_over
 

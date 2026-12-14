@@ -1,5 +1,3 @@
-"""Tests for the checkpoints and Stage 4 and 5 hand-off of the Stage 2 and 3 re-plan loop, with stubbed stages."""
-
 import json
 from typing import Any
 
@@ -10,8 +8,6 @@ from sandbox_executor.flow import FlowContext, FlowStage, PipelineEngine, StageR
 
 
 class TestReplanLoopCheckpoints:
-    """The engine checkpoints every re-plan step and runs Stage 4 and 5 after any successful execution."""
-
     @staticmethod
     def _engine_run(
         monkeypatch: pytest.MonkeyPatch,
@@ -108,7 +104,6 @@ class TestReplanLoopCheckpoints:
 
         results, saved = self._engine_run(monkeypatch, ctx, [ok], [decomposed])
 
-        # No decomposed skip any more: Stage 4 runs and Stage 5 follows its flag as for any execution.
         assert results["review"].status == StageStatus.HALTED_FOR_HUMAN
         assert results["calibrate"].payload == {"skipped_by_flag": True}
         assert saved[-1]["stage_results"]["calibrate"]["payload"] == {"skipped_by_flag": True}
@@ -128,7 +123,6 @@ class TestReplanLoopCheckpoints:
         ctx = FlowContext(token_reduce=False, intent_data={"slug": "parent"}, skip_calibrate=True)
         ok = StageResult(stage=FlowStage.PLAN, status=StageStatus.SUCCESS)
 
-        # An interrupt is not converted into a failed stage, so it leaves the re-plan loop by its finally clause.
         with pytest.raises(KeyboardInterrupt):
             self._engine_run(monkeypatch, ctx, [ok, KeyboardInterrupt()], [self._over_budget()])
 

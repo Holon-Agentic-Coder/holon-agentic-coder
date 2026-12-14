@@ -1,5 +1,3 @@
-"""Tests for the single-flow failure-mode clean-up (scripts/prune_kb_single_flow_failures.py)."""
-
 from __future__ import annotations
 
 import hashlib
@@ -51,7 +49,6 @@ def _failure(repo: Path, kb_id: str, refs: object, payload_target: str = TARGET_
 
 
 def _build_repo(repo: Path, failures: dict[str, tuple[object, str]], pending: tuple[tuple[str, str], ...] = ()) -> Path:
-    """Write a minimal tree: ledger, optional pending fragment, failure files, one pattern and one heuristic."""
     _write(repo, EXECUTIONS_LEDGER, _rows_text(LEDGER_ROWS))
     if pending:
         _write(repo, PENDING_FRAGMENT, _rows_text(list(pending)))
@@ -63,7 +60,6 @@ def _build_repo(repo: Path, failures: dict[str, tuple[object, str]], pending: tu
 
 
 def _tree(repo: Path) -> dict[str, str]:
-    """Every file under ``holon-knowledge/`` with the digest of its bytes."""
     base = repo / "holon-knowledge"
     return {
         path.relative_to(repo).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()

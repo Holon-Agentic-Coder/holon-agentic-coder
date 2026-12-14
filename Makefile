@@ -1,34 +1,21 @@
 .DEFAULT_GOAL := help
 
-# OS and Architecture Detection
 DETECTED_OS := $(shell uname -s)
 DETECTED_ARCH := $(shell uname -m)
 
-# Dry-run detection, consulted by the guarded targets below. GNU make compacts every
-# single-letter option into the FIRST word of MAKEFLAGS ("n", "nI", "sn") and places option
-# arguments and VAR=value assignments after it ("I incdir_n", "n -- DETECTED_OS=Linux"), so
-# only that leading cluster may be consulted. Scanning every word -- as this file's guard
-# did -- reads an option's own argument as a -n: `make -I incdir_n check-prerequisites`
-# printed its banner, probed nothing and exited 0, a prerequisite check silently reporting
-# success. Scanning only the first word without this filtering was the older failure:
-# `make DETECTED_OS=Linux` puts an assignment there and "Linux" contains an n. A first word
-# that is an assignment or a long option means no short options were given at all.
 MF_OPTION_CLUSTER := $(firstword $(MAKEFLAGS))
 MF_OPTION_CLUSTER := $(if $(findstring =,$(MF_OPTION_CLUSTER)),,$(MF_OPTION_CLUSTER))
 MF_OPTION_CLUSTER := $(filter-out -%,$(MF_OPTION_CLUSTER))
 DRY_RUN := $(if $(findstring n,$(MF_OPTION_CLUSTER)),1,)
 
-# CI Detection
 CI ?= false
 
-# Automated prerequisite installation (set to false in check-prerequisites for read-only probe)
 ifeq ($(CI),true)
 AUTO_INSTALL ?= false
 else
 AUTO_INSTALL ?= true
 endif
 
-# Terminal Colors (disabled in CI or when NO_COLOR is set)
 ifeq ($(CI),true)
 COLOR_BOLD :=
 COLOR_GREEN :=
@@ -80,11 +67,7 @@ build-images:
 
 build-image: build-images
 
-## ==============================================================================
-## Docker & Prerequisite Installation & Checks
-## ==============================================================================
 
-# Install Homebrew if not installed (macOS)
 install-homebrew:
 	@if [ "$(DETECTED_OS)" = "Darwin" ]; then \
 		if [ -x /opt/homebrew/bin/brew ]; then eval "$$(/opt/homebrew/bin/brew shellenv)"; fi; \
@@ -97,7 +80,6 @@ install-homebrew:
 		fi; \
 	fi
 
-# Install Docker based on operating system
 install-docker:
 	@echo "$(COLOR_BOLD)Checking Docker installation for $(DETECTED_OS)...$(COLOR_RESET)"
 	@if [ -n "$(DRY_RUN)" ]; then exit 0; \
@@ -136,7 +118,6 @@ install-docker:
 		fi; \
 	fi
 
-# Check Docker prerequisite (CLI, buildx, daemon)
 check-docker:
 	@if [ -n "$(DRY_RUN)" ]; then exit 0; fi; \
 	ERRORS=0; \
@@ -278,7 +259,6 @@ check-docker:
 		exit 1; \
 	fi
 
-# Check all system prerequisites
 check-prerequisites:
 	@echo "$(COLOR_BOLD)====================================================$(COLOR_RESET)"
 	@echo "$(COLOR_BOLD) Checking Prerequisites for holon-agentic-coder$(COLOR_RESET)"
@@ -401,14 +381,9 @@ check-prerequisites:
 		echo "$(COLOR_GREEN)✅ All prerequisites are satisfied!$(COLOR_RESET)"; \
 	fi
 
-# Alias for check-prerequisites
 prerequisites: check-prerequisites
 
-## ==============================================================================
-## OS Toolbelt & Linting Targets
-## ==============================================================================
 
-# Inspect baked-in OS toolbelt paths and versions
 tools:
 	@if [ -n "$(DRY_RUN)" ]; then exit 0; fi; \
 	ERRORS=0; \
@@ -443,7 +418,6 @@ tools:
 		echo "$(COLOR_GREEN)✅ All toolbelt tools are present.$(COLOR_RESET)"; \
 	fi
 
-# Validate all JSON and JSONL files using jq
 lint-json:
 	@if [ -n "$(DRY_RUN)" ]; then exit 0; fi; \
 	echo "$(COLOR_BOLD)Validating JSON and JSONL files with jq...$(COLOR_RESET)"; \
@@ -453,7 +427,6 @@ lint-json:
 	done; \
 	echo "$(COLOR_GREEN)✅ All JSON and JSONL files are valid.$(COLOR_RESET)"
 
-# Validate all YAML files using Prettier
 lint-yaml:
 	@if [ -n "$(DRY_RUN)" ]; then exit 0; fi; \
 	echo "$(COLOR_BOLD)Validating YAML files with Prettier...$(COLOR_RESET)"; \
@@ -463,7 +436,6 @@ lint-yaml:
 	fi; \
 	echo "$(COLOR_GREEN)✅ All YAML files are valid.$(COLOR_RESET)"
 
-# Validate all shell scripts using shellcheck
 lint-shell:
 	@if [ -n "$(DRY_RUN)" ]; then exit 0; fi; \
 	echo "$(COLOR_BOLD)Validating shell scripts with shellcheck...$(COLOR_RESET)"; \
@@ -473,7 +445,6 @@ lint-shell:
 	done; \
 	echo "$(COLOR_GREEN)✅ All shell scripts passed shellcheck.$(COLOR_RESET)"
 
-# Check markdown formatting with Prettier
 lint-md:
 	@if [ -n "$(DRY_RUN)" ]; then exit 0; fi; \
 	echo "$(COLOR_BOLD)Checking markdown formatting with Prettier...$(COLOR_RESET)"; \
@@ -484,14 +455,12 @@ lint-md:
 	fi; \
 	echo "$(COLOR_GREEN)✅ Markdown formatting check passed.$(COLOR_RESET)"
 
-# Composite linter running JSON, YAML, Shell, Markdown, and Python linters
 lint: lint-json lint-yaml lint-shell lint-md
 	@if [ -n "$(DRY_RUN)" ]; then exit 0; fi; \
 	echo "$(COLOR_BOLD)Running Python linting...$(COLOR_RESET)"; \
 	uv run task lint || { echo "$(COLOR_RED)❌ Python linting failed$(COLOR_RESET)"; exit 1; }; \
 	echo "$(COLOR_GREEN)✅ All lint checks passed successfully!$(COLOR_RESET)"
 
-# Run pre-commit checks for secrets and scratch files
 pre-commit-check:
 	@if [ -n "$(DRY_RUN)" ]; then exit 0; fi; \
 	echo "$(COLOR_BOLD)Running pre-commit check for secrets and scratch files...$(COLOR_RESET)"; \

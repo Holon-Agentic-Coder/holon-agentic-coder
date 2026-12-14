@@ -1,5 +1,3 @@
-"""Tests for the reviewer data blocks that travel from the ensemble into the posted review."""
-
 import json
 import shutil
 from pathlib import Path
@@ -22,13 +20,10 @@ from tests.review_fakes import FakeEnsemble, install_fake_reviewers
 
 
 def _posts(github: FakeGitHub) -> list[tuple]:
-    """The ``post_review`` calls made on the fake, as ``(target, flag, body)``."""
     return [args for name, args in github.calls if name == "post_review"]
 
 
 class TestReviewDataSeam:
-    """Reviewer data blocks travel from the reviewer results through the flow into the posted body."""
-
     def test_reviewer_data_block_reaches_the_body_passed_to_gh(self, tmp_path, monkeypatch):
         install_fake_reviewers(monkeypatch, FakeEnsemble([_reviewer_with_data_block()]))
         ctx = FlowContext(repo_dir=str(tmp_path), execution_branch="I-1-x/P-1-x/E-1-x/_", dry_run=False)
@@ -88,8 +83,6 @@ class TestReviewDataSeam:
 
 
 class TestScopedDeltaRequest:
-    """A scoped pass reviews the delta request; a full pass, or a failed scoped build, the unchanged full request."""
-
     @staticmethod
     def _scoped(tmp_path: Path) -> tuple[FlowContext, ReviewTarget]:
         from sandbox_executor.flow.review.delta_review import begin_review_pass, delta_state_of

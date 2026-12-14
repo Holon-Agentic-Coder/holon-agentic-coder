@@ -1,5 +1,3 @@
-"""Hermetic tests for a plan's final summary row: flow order by instant and superseded sync conflicts."""
-
 from __future__ import annotations
 
 import json

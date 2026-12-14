@@ -1,10 +1,3 @@
-"""Hermetic tests for the superseded check of the push-to-``main`` route: skip only a strict ancestor of the tip.
-
-Every API answer is served by ``tests.ci_bookkeeping_fakes.FakeGitHub``; nothing here reaches the network. The usual
-burst scene is run 90 of ``test-unit.yml`` for the push of ``MERGE`` while ``main`` has already moved on to
-``MAIN_TIP``, which descends from ``MERGE``.
-"""
-
 from __future__ import annotations
 
 import ast
@@ -56,7 +49,6 @@ def push_context(**overrides: object) -> GateContext:
 
 
 def merged_scene(tip: str) -> FakeGitHub:
-    """Return a fake for pull request #7 merged as ``MERGE`` with the tested tree and ``tip`` as the tip of main."""
     fake = FakeGitHub().set_tip(tip)
     fake.pulls[MERGE] = [pull(7, HEAD, MERGE)]
     fake.trees.update({MERGE: TREE, HEAD: TREE})
@@ -64,7 +56,6 @@ def merged_scene(tip: str) -> FakeGitHub:
 
 
 def burst_scene(status: str = "ahead") -> FakeGitHub:
-    """Return a fake whose tip ``MAIN_TIP`` compares to ``MERGE`` with ``status`` and that knows no pull request."""
     fake = FakeGitHub().set_tip(MAIN_TIP)
     fake.compares[(MERGE, MAIN_TIP)] = comparison(status=status)
     fake.pulls[MERGE] = []
@@ -75,18 +66,12 @@ def judge(context: GateContext, fake: FakeGitHub) -> Decision:
     return decide_main_push(context, GateClient(REPO, TOKEN, fake), GateRules(diff_rule, is_bookkeeping_path))
 
 
-# --- the skip ---------------------------------------------------------------------------------------------------------
-
-
 def test_a_strict_ancestor_of_the_tip_skips_with_two_reads() -> None:
     fake = burst_scene()
 
     assert judge(push_context(), fake) == SUPERSEDED
     assert fake.urls == [f"{API}{REF_READ}", f"{API}compare/{MERGE}...{MAIN_TIP}"]
     assert fake.calls("/pulls") == []
-
-
-# --- every doubt keeps the existing rules -----------------------------------------------------------------------------
 
 
 def test_the_tip_itself_keeps_the_existing_rules_and_reads_only_the_tip() -> None:
@@ -144,9 +129,6 @@ def test_a_rerun_of_a_superseded_commit_runs_in_full_and_reads_nothing() -> None
 
     assert decision == Decision(False, "main-push-rerun-attempt", "attempt 2")
     assert fake.urls == []
-
-
-# --- bookkeeping ------------------------------------------------------------------------------------------------------
 
 
 def test_the_rule_is_new_and_apart_from_every_other_rule() -> None:

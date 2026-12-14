@@ -1,8 +1,3 @@
-"""The stale-calibration warning comment: its text and its one-comment lifecycle (stale, superseded, reopened).
-
-Hermetic: an in-memory comment thread behind the lister, poster and editor seams; no git, no network, no ``gh``.
-"""
-
 from __future__ import annotations
 
 from pathlib import Path
@@ -24,7 +19,6 @@ from sandbox_executor.flow.github.approval_invalidation import CommentRecord
 EVALUATED, HEAD, NEWER_HEAD, FRESH = "a" * 40, "b" * 40, "d" * 40, "c" * 40
 REASON = "1 commit(s) after the evaluated commit changed the pull request's own change"
 STALE = StaleRange(EVALUATED, HEAD, REASON)
-# A warning as an earlier version of the flow worded it: an instruction to the reader, under the same hidden marker.
 OLD_WORDING = (
     "## ⚠️ Calibration report is stale\n\n"
     "The calibration report covers `aaaaaaa` but the pull request head is `bbbbbbb` (2 non-calibration commit(s) "
@@ -33,8 +27,6 @@ OLD_WORDING = (
 
 
 class Thread:
-    """An in-memory pull request comment thread behind ``WarningSeams``; it counts listings, posts and edits."""
-
     def __init__(self, *bodies: str) -> None:
         self.records = [CommentRecord(f"IC_{n}", body) for n, body in enumerate(bodies)]
         self.listings = 0
@@ -112,7 +104,7 @@ def test_resolve_stale_supersedes_the_open_warning_naming_the_fresh_sha_and_neve
     assert "superseded by the fresh calibration report, which evaluated `ccccccc`" in warning
     assert STALE_MARKER in warning and f"{SUPERSEDED_MARKER_PREFIX}{FRESH} -->" in warning
     assert "Calibration report is stale" not in warning
-    assert (len(thread.posted), thread.edited) == (1, ["IC_0"])  # the one post is the warning itself
+    assert (len(thread.posted), thread.edited) == (1, ["IC_0"])
 
 
 def test_warn_stale_after_a_superseded_warning_reopens_the_same_comment(ctx: FlowContext) -> None:
@@ -124,7 +116,7 @@ def test_warn_stale_after_a_superseded_warning_reopens_the_same_comment(ctx: Flo
 
     assert reopened == {"posted": False, "edited": 1, "reason": "updated in place"}
     assert thread.bodies() == [stale_body(StaleRange(FRESH, NEWER_HEAD, REASON))]
-    assert (len(thread.posted), thread.edited) == (1, ["IC_0", "IC_0"])  # never a second comment
+    assert (len(thread.posted), thread.edited) == (1, ["IC_0", "IC_0"])
 
 
 def test_a_comment_with_the_old_wording_is_adopted_and_edited_not_duplicated(ctx: FlowContext) -> None:

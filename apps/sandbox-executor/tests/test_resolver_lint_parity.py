@@ -1,5 +1,3 @@
-"""CI's hygiene lint command is covered by the resolver's pre-push verification, or consciously excluded."""
-
 from __future__ import annotations
 
 import re
@@ -12,9 +10,7 @@ from sandbox_executor.entrypoint.review_markdown_gate import MarkdownGateOutcome
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 
-#: What the resolver runs before pushing: 'uv run task lint' plus the changed-Markdown Prettier gate (lint-md).
 RESOLVER_COVERS = frozenset({"lint-md", "uv-task-lint"})
-#: Hygiene checks the resolver deliberately skips, each with the reason.
 NOT_RUN_BY_RESOLVER = {
     "lint-json": "needs jq, which the review-loop image does not ship",
     "lint-yaml": "validates YAML with Prettier across the whole tree; the resolver edits code and Markdown",
@@ -23,7 +19,6 @@ NOT_RUN_BY_RESOLVER = {
 
 
 def hygiene_checks(makefile: str) -> set[str]:
-    """Return the checks CI's ``make lint`` runs: its prerequisites and the Python ``uv run task lint`` call."""
     match = re.search(r"^lint:([^\n]*)\n((?:\t[^\n]*\n?)*)", makefile, flags=re.MULTILINE)
     assert match, "Makefile has no lint target"
     checks = set(match.group(1).split())
@@ -33,7 +28,6 @@ def hygiene_checks(makefile: str) -> set[str]:
 
 
 def uncovered_checks(checks: set[str]) -> set[str]:
-    """Return the checks neither run by the resolver nor on the reviewed exclusion list."""
     return checks - RESOLVER_COVERS - set(NOT_RUN_BY_RESOLVER)
 
 

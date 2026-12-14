@@ -1,9 +1,3 @@
-"""Text guards for the wiring of the bookkeeping-only push gate into the six CI workflows.
-
-No YAML parser is a project dependency, so the workflow text after ``steps:`` is split into step blocks at the lines
-that start a list item at the step indentation; ``test_split_steps_reads_names_and_conditions`` pins that splitting.
-"""
-
 from __future__ import annotations
 
 import re
@@ -51,15 +45,12 @@ GUARDS_IN = dict.fromkeys(MACOS_GATED, (MACOS_GATE_GUARD,))
 
 
 def guards_of(workflow: str) -> tuple[str, ...]:
-    """Return the conditions that count as the bookkeeping guard in ``workflow``, plain and with ``always() && ``."""
     guards = GUARDS_IN.get(workflow, (GUARD,))
     return guards + tuple(f"always() && {guard}" for guard in guards)
 
 
 @dataclass(frozen=True)
 class Wiring:
-    """What one workflow must pass to the gate: its job key, the name the jobs API shows and whether it has a matrix."""
-
     job_key: str
     job_name: str
     matrix: bool
@@ -90,8 +81,6 @@ UNGATED = {"test-ledger-invariants.yml", "test-commit-trailers.yml", "test-self-
 
 @dataclass(frozen=True)
 class Step:
-    """One step block of a workflow: its name, the text of its ``if:`` line (empty when it has none) and its text."""
-
     name: str
     condition: str
     text: str
@@ -110,7 +99,6 @@ def job_lines(workflow_text: str, job_key: str) -> list[str]:
 
 
 def split_steps(workflow_text: str, job_key: str = "") -> list[Step]:
-    """Return the step blocks after the one ``steps:`` line of ``workflow_text``."""
     lines = job_lines(workflow_text, job_key) if job_key else workflow_text.splitlines()
     starts = [index for index, line in enumerate(lines) if line.strip() == "steps:"]
     assert len(starts) == 1, "the splitter reads workflows with exactly one job"
@@ -387,8 +375,6 @@ def test_readme_documents_the_gate_the_roots_and_every_rule_it_prints() -> None:
     assert set(re.findall(r"^- `([a-z-]+)`: ", section, flags=re.MULTILINE)) == set(RUN_RULES + SKIP_RULES)
     assert "- `.github/actions/bookkeeping-gate/action.yml`: " in text.partition("\n## Composite Actions\n")[2]
 
-
-# --- pushes to main ---------------------------------------------------------------------------------------------------
 
 MAIN_PUSH_WORKFLOWS = pytest.mark.parametrize("workflow", GATED_WORKFLOWS)
 UPLOAD_STEP = "Upload timing record"

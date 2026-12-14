@@ -1,5 +1,3 @@
-"""Stage 4 routing of a red pipeline after a clean review: noise is rerun once, a defect goes to the resolver."""
-
 import pytest
 from sandbox_executor.flow.github.ci_policy import summarise_ci_checks
 from sandbox_executor.flow.review import ci_noise_rerun, loop_iteration, loop_resolver_step
@@ -12,7 +10,6 @@ from tests.review_loop_stubs import EXEC_TARGET, _ensemble_ctx, _LoopStubs, _row
 
 @pytest.fixture(autouse=True)
 def _sandboxed_clean_reviewers(monkeypatch):
-    """Clean fake reviewers in a simulated sandbox, as in tests/test_review_loop.py."""
     install_fake_reviewers(monkeypatch)
 
 
@@ -45,10 +42,6 @@ def _failed_steps(steps):
 
 
 def _routed_loop(monkeypatch, tmp_path, statuses, steps, container=False):
-    """Run one clean-review iteration on a red pipeline; return the result, the resolver calls and the fake.
-
-    ``container`` runs the loop as the sandboxed review-loop container does: no injected ensemble seam.
-    """
     from sandbox_executor.flow import run_review_loop
 
     from tests.review_fakes import FakeEnsemble

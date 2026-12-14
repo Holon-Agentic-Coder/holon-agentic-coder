@@ -1,9 +1,3 @@
-"""Stage 3 refuses an unauthorised change to the frozen module budget configuration (``module_budget_change_refused``).
-
-Unit tests call the guard directly with a stubbed touch set and ledger writer; the end-to-end test runs the pipeline
-with fake role agents whose executor edits the configuration.
-"""
-
 from __future__ import annotations
 
 import functools
@@ -27,7 +21,6 @@ BASE_PAYLOAD = {"execution_branch": "I-100-own/P-101-x/E-102-y/_", "status": "su
 
 @pytest.fixture
 def no_other_flows(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Real admission over a fake gh with no pull request and no other worktree."""
     monkeypatch.setattr(
         admission, "check_admission", functools.partial(REAL_CHECK, run_gh=FakeGh([], {}), run_git=no_worktrees)
     )

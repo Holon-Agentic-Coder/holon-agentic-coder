@@ -1,7 +1,3 @@
-"""Tests for ``launcher.coherence`` (holon-coherence detection and opt-in), ``launcher.proxy_attach`` (attaching to
-a running proxy) and ``launcher.proxy_image`` (which holon-coherence image the sidecar runs).
-"""
-
 import logging
 import shutil
 import socket
@@ -45,7 +41,6 @@ def _clean_sidecar_state():
 
 @pytest.fixture
 def host_paths(tmp_path, monkeypatch):
-    """Keep every host-side write inside tmp_path and hand out a real CA (see `isolate_host_paths`)."""
     return isolate_host_paths(tmp_path, monkeypatch)
 
 
@@ -92,7 +87,6 @@ def test_env_var_opt_in_unreachable_proxy_degrades_to_direct_egress(host_paths, 
 
 
 def test_attach_external_proxy_probes_before_generating_a_ca(host_paths, monkeypatch):
-    """An unreachable proxy must not leave a freshly generated CA behind on a direct-egress run."""
     events: list[str] = []
     monkeypatch.setenv("HOLON_PROXY_URL", "http://127.0.0.1:9")
     monkeypatch.setattr(root_ca, "generate_root_ca", lambda: events.append("generate") or ("/c.crt", "/c.key"))
@@ -103,7 +97,6 @@ def test_attach_external_proxy_probes_before_generating_a_ca(host_paths, monkeyp
 
 
 def test_invalid_proxy_url_warning_masks_userinfo(host_paths, monkeypatch, caplog):
-    """An unparseable HOLON_PROXY_URL is echoed with its userinfo credential masked."""
     sample = make_probe()
     monkeypatch.setenv("HOLON_PROXY_URL", f"http://alice:{sample}@")
     monkeypatch.setattr(root_ca, "generate_root_ca", lambda: pytest.fail("must not generate a CA"))
@@ -117,7 +110,6 @@ def test_invalid_proxy_url_warning_masks_userinfo(host_paths, monkeypatch, caplo
 
 @pytest.mark.parametrize("form", ["alice:{v}@", "socks5://alice:{v}@", "socks5h://alice:{v}@:notaport"])
 def test_invalid_proxy_url_warning_masks_userinfo_in_any_scheme(host_paths, monkeypatch, caplog, form):
-    """A schemeless or non-http HOLON_PROXY_URL is echoed with its userinfo password masked."""
     sample = make_probe()
     monkeypatch.setenv("HOLON_PROXY_URL", form.format(v=sample))
     monkeypatch.setattr(root_ca, "generate_root_ca", lambda: pytest.fail("must not generate a CA"))
@@ -131,7 +123,6 @@ def test_invalid_proxy_url_warning_masks_userinfo_in_any_scheme(host_paths, monk
 
 @pytest.mark.parametrize("opt_out_val", ["0", "false", "no", "off"])
 def test_detect_holon_coherence_explicit_opt_out(monkeypatch, opt_out_val):
-    """Explicit opt-out must return False immediately even if socket is active."""
     monkeypatch.setenv("HOLON_TOKEN_REDUCE", opt_out_val)
     monkeypatch.setattr(socket, "create_connection", lambda *args, **kwargs: True)
     assert cli.detect_holon_coherence(token_reduce=True) is False
@@ -139,7 +130,6 @@ def test_detect_holon_coherence_explicit_opt_out(monkeypatch, opt_out_val):
 
 
 def test_detect_holon_coherence_tcp_listening(monkeypatch):
-    """When proxy is listening on TCP, detection returns True unless opted out."""
     monkeypatch.delenv("HOLON_TOKEN_REDUCE", raising=False)
     monkeypatch.delenv("HOLON_PASSIVE_MONITORING", raising=False)
     monkeypatch.setattr(socket, "create_connection", lambda *args, **kwargs: True)
@@ -147,7 +137,6 @@ def test_detect_holon_coherence_tcp_listening(monkeypatch):
 
 
 def test_detect_holon_coherence_docker_image(monkeypatch):
-    """When TCP socket fails but docker image is present, returns True."""
     monkeypatch.delenv("HOLON_TOKEN_REDUCE", raising=False)
     monkeypatch.delenv("HOLON_PASSIVE_MONITORING", raising=False)
     monkeypatch.setattr(socket, "create_connection", _raising(OSError("connection refused")))
@@ -163,7 +152,6 @@ def test_detect_holon_coherence_docker_image(monkeypatch):
 
 
 def test_detect_holon_coherence_cli_binary(monkeypatch):
-    """When TCP and docker fail but CLI binary is found on PATH, returns True."""
     monkeypatch.delenv("HOLON_TOKEN_REDUCE", raising=False)
     monkeypatch.delenv("HOLON_PASSIVE_MONITORING", raising=False)
     monkeypatch.setattr(socket, "create_connection", _raising(OSError("connection refused")))
@@ -174,7 +162,6 @@ def test_detect_holon_coherence_cli_binary(monkeypatch):
 
 
 def test_detect_holon_coherence_all_negative(monkeypatch):
-    """When all tiers fail, returns False."""
     monkeypatch.delenv("HOLON_TOKEN_REDUCE", raising=False)
     monkeypatch.delenv("HOLON_PASSIVE_MONITORING", raising=False)
     monkeypatch.setattr(socket, "create_connection", _raising(OSError("connection refused")))
@@ -184,7 +171,6 @@ def test_detect_holon_coherence_all_negative(monkeypatch):
 
 @pytest.mark.parametrize("form", _RAW_DELIMITER_PROXY_FORMS)
 def test_detect_holon_coherence_raw_delimiter_password_never_raises_or_leaks(monkeypatch, caplog, capsys, form):
-    """`holon flow` / `review-loop` Tier 3 probes the real host and prints no part of the password."""
     first, second = make_probe("a"), make_probe("b")
     monkeypatch.delenv("HOLON_TOKEN_REDUCE", raising=False)
     monkeypatch.delenv("HOLON_PASSIVE_MONITORING", raising=False)
@@ -204,7 +190,6 @@ def test_detect_holon_coherence_raw_delimiter_password_never_raises_or_leaks(mon
 
 @pytest.mark.parametrize("form", ["http://alice:{a}@proxy.example:{b}", "alice:{a}@proxy.example:{b}"])
 def test_detect_holon_coherence_unparseable_proxy_url_warns_masked(monkeypatch, caplog, capsys, form):
-    """An unparseable HOLON_PROXY_URL skips the port probe with a masked warning instead of raising."""
     first, second = make_probe("a"), make_probe("b")
     monkeypatch.delenv("HOLON_TOKEN_REDUCE", raising=False)
     monkeypatch.delenv("HOLON_PASSIVE_MONITORING", raising=False)
@@ -224,7 +209,6 @@ def test_detect_holon_coherence_unparseable_proxy_url_warns_masked(monkeypatch, 
 @pytest.mark.parametrize("digits", [6, 12])
 @pytest.mark.parametrize("form", _DIGIT_HEAD_PROXY_FORMS)
 def test_detect_holon_coherence_digit_head_password_warning_withholds_value(monkeypatch, caplog, capsys, form, digits):
-    """An all-digit password head before a raw delimiter is never echoed by the Tier 3 warning."""
     head = _digit_head(digits)
     proxy_url = form.format(head=head, rest=make_probe("r"))
     monkeypatch.delenv("HOLON_TOKEN_REDUCE", raising=False)
@@ -246,7 +230,6 @@ def test_detect_holon_coherence_digit_head_password_warning_withholds_value(monk
 @pytest.mark.parametrize("form", _DIGIT_HEAD_PROXY_FORMS)
 @pytest.mark.usefixtures("host_paths")
 def test_attach_external_proxy_digit_head_password_messages_withhold_value(monkeypatch, caplog, capsys, form, digits):
-    """The token-reduce warning and error for an unparseable proxy URL never echo the value."""
     head = _digit_head(digits)
     proxy_url = form.format(head=head, rest=make_probe("r"))
     monkeypatch.setenv("HOLON_PROXY_URL", proxy_url)
@@ -269,7 +252,6 @@ def test_attach_external_proxy_digit_head_password_messages_withhold_value(monke
     "form", ["http://127.0.0.1:3128", "http://alice:{a}@127.0.0.1:3128", "alice:{a}@127.0.0.1:3128"]
 )
 def test_valid_proxy_url_is_probed_without_an_invalid_url_warning(monkeypatch, caplog, form):
-    """A valid HOLON_PROXY_URL still probes its real host and port and logs no invalid-URL warning."""
     monkeypatch.delenv("HOLON_TOKEN_REDUCE", raising=False)
     monkeypatch.delenv("HOLON_PASSIVE_MONITORING", raising=False)
     monkeypatch.setenv("HOLON_PROXY_URL", form.format(a=make_probe("a")))
@@ -284,7 +266,6 @@ def test_valid_proxy_url_is_probed_without_an_invalid_url_warning(monkeypatch, c
 
 
 def test_proxy_unreachable_fallback_direct_egress(host_paths, monkeypatch, caplog):
-    """When proxy TCP probe fails, get_token_reduction_mounts_and_envs returns empty mounts/envs and logs warning."""
     monkeypatch.setenv("HOLON_TOKEN_REDUCE", "1")
     monkeypatch.setenv("HOLON_PROXY_URL", "http://127.0.0.1:8080")
     monkeypatch.setattr(proxy_readiness, "wait_for_proxy", _raising(OSError("unreachable")))
@@ -298,7 +279,6 @@ def test_proxy_unreachable_fallback_direct_egress(host_paths, monkeypatch, caplo
 
 
 def _inspect_finds(*present: str):
-    """A `subprocess.run` stand-in whose `docker image inspect` succeeds only for ``present`` images."""
     calls: list[list[str]] = []
 
     def run(cmd, *args, **kwargs):
@@ -359,7 +339,6 @@ def test_coherence_proxy_image_without_docker_skips_the_probe(monkeypatch):
 
 
 def test_detect_holon_coherence_ignores_a_plain_mitmproxy_image(monkeypatch):
-    """A plain mitmproxy image cannot serve the sidecar, so its presence must not auto-enable token reduction."""
     monkeypatch.delenv("HOLON_TOKEN_REDUCE", raising=False)
     monkeypatch.delenv("HOLON_PASSIVE_MONITORING", raising=False)
     monkeypatch.setattr(socket, "create_connection", _raising(OSError("connection refused")))

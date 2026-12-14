@@ -1,5 +1,3 @@
-"""The merged-head CI gate: every check on the exact merged SHA must complete and pass before Stage 5 calibrates."""
-
 from __future__ import annotations
 
 import json
@@ -29,15 +27,12 @@ OTHER = "c" * 40
 
 
 def check(name: str = "unit", conclusion: str | None = "success", status: str = "completed", **extra: Any) -> dict:
-    """One check run on the merged head; ``extra`` overrides ``check_run_id``, ``run_id``, ``head_sha`` or the suite."""
     base = {"check_run_id": 1, "name": name, "status": status, "conclusion": conclusion or "", "head_sha": MERGED}
     base["check_suite_id"] = 0
     return {**base, "run_id": "11", **extra}
 
 
 class Fakes:
-    """A scripted probe (one list per poll, the last repeating), a rerun recorder and a fake clock."""
-
     def __init__(self, *polls: list[dict[str, Any]] | None, rerun_ok: bool = True) -> None:
         self.polls = list(polls)
         self.probed: list[str] = []
@@ -76,9 +71,6 @@ def _gate(tmp_path: Path, fakes: Fakes, **seam_kwargs: Any) -> dict[str, Any]:
     return gate_merged_head_ci(_ctx(tmp_path), str(tmp_path), MERGED, fakes.seams(**seam_kwargs))
 
 
-# --- classification -------------------------------------------------------------------------------------------------
-
-
 @pytest.mark.parametrize(
     ("status", "conclusion", "expected"),
     [
@@ -109,7 +101,7 @@ def test_no_checks_never_pass_and_failure_beats_pending_beats_cancelled() -> Non
 
 def test_superseded_runs_are_ignored_and_the_newest_run_per_name_wins() -> None:
     checks = [
-        check("unit", "failure", check_run_id=5, head_sha=OTHER),  # a newer run, but on another commit
+        check("unit", "failure", check_run_id=5, head_sha=OTHER),
         check("unit", "cancelled", check_run_id=1),
         check("unit", "success", check_run_id=3),
         check("lint", "success", check_run_id=2),
@@ -123,8 +115,8 @@ def test_superseded_runs_are_ignored_and_the_newest_run_per_name_wins() -> None:
 
 def test_same_named_checks_of_two_suites_are_kept_apart() -> None:
     checks = [
-        check("build", "failure", check_run_id=4, check_suite_id=100),  # docker-build.yml
-        check("build", "success", check_run_id=9, check_suite_id=200),  # build-images.yml, newer
+        check("build", "failure", check_run_id=4, check_suite_id=100),
+        check("build", "success", check_run_id=9, check_suite_id=200),
     ]
     latest = latest_checks_for_head(checks, MERGED)
     assert [(c["check_suite_id"], c["conclusion"]) for c in latest] == [(100, "failure"), (200, "success")]
@@ -163,7 +155,7 @@ def test_probe_reads_the_exact_sha_and_fails_closed_on_errors(monkeypatch: pytes
     assert calls[0][3] == f"repos/{{owner}}/{{repo}}/commits/{MERGED}/check-runs"
     assert calls[1][3] == f"repos/{{owner}}/{{repo}}/commits/{MERGED}/check-suites"
 
-    outputs["check-suites"] = ""  # a suite the endpoint does not list never counts as completed
+    outputs["check-suites"] = ""
     assert probe_head_checks(str(tmp_path), MERGED) == [{**expected, "suite_status": ""}]
 
     monkeypatch.setattr(subprocess, "run", lambda *a, **k: SimpleNamespace(returncode=1, stdout=""))
@@ -174,9 +166,6 @@ def test_probe_reads_the_exact_sha_and_fails_closed_on_errors(monkeypatch: pytes
 
     monkeypatch.setattr(subprocess, "run", boom)
     assert probe_head_checks(str(tmp_path), MERGED) is None
-
-
-# --- the wait --------------------------------------------------------------------------------------------------------
 
 
 def test_all_checks_passed_on_the_merged_head(tmp_path: Path) -> None:
@@ -208,7 +197,7 @@ def test_a_transient_probe_failure_keeps_polling_until_the_checks_settle(tmp_pat
 def test_a_needs_job_registering_after_every_visible_run_completed_keeps_the_head_pending(tmp_path: Path) -> None:
     build = check("build", check_suite_id=7, suite_status="in_progress")
     deploy = check("deploy", "failure", check_run_id=2, check_suite_id=7, suite_status="completed")
-    assert classify_head_checks([build]) == "pending"  # the needs: job has no check run yet
+    assert classify_head_checks([build]) == "pending"
     fakes = Fakes([build], [{**build, "suite_status": "completed"}, deploy])
     record = _gate(tmp_path, fakes)
     assert record["state"] == "failed"
@@ -242,7 +231,7 @@ def test_a_cancelled_run_is_retriggered_once_and_its_rerun_counts(tmp_path: Path
     rerun_passed = [check(), check("lint", "success", check_run_id=3, run_id="12")]
     fakes = Fakes(cancelled, cancelled, rerun_pending, rerun_passed)
     record = _gate(tmp_path, fakes)
-    assert fakes.reruns == ["12"]  # the stale snapshot of the cancelled run is not re-triggered again
+    assert fakes.reruns == ["12"]
     assert record["state"] == "passed"
     assert record["reruns"] == ["12"]
 
@@ -292,9 +281,6 @@ def test_the_log_line_names_the_full_sha_run_ids_and_conclusions(tmp_path: Path)
     assert MERGED in line
     assert "unit (run 11, check run 1): success" in line
     assert "lint (run 12, check run 2): failure" in line
-
-
-# --- the Stage 5 decision --------------------------------------------------------------------------------------------
 
 
 def approved_review(target_commit: str = APPROVED) -> StageResult:
@@ -360,9 +346,9 @@ def test_a_green_merged_head_lets_stage5_calibrate(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     "polls",
     [
-        [[check(conclusion=None, status="in_progress")]],  # pending past the budget
-        [[]],  # nothing registered
-        [[check("lint", "cancelled", run_id=None)]],  # failed closed
+        [[check(conclusion=None, status="in_progress")]],
+        [[]],
+        [[check("lint", "cancelled", run_id=None)]],
     ],
 )
 def test_an_unsettled_merged_head_fails_stage5_closed_without_withdrawing(tmp_path: Path, polls: list) -> None:
@@ -400,8 +386,6 @@ def test_a_withdrawn_consensus_restarts_stage4_on_resume_without_a_second_withdr
     assert not (tmp_path / "holon-knowledge" / "ledger" / "executions.jsonl").exists()
 
 
-# --- the PR-own change fingerprint at the merged head ---------------------------------------------------------------
-
 FINGERPRINT = "pf2:" + "f" * 40
 OTHER_FINGERPRINT = "pf2:" + "e" * 40
 
@@ -409,10 +393,6 @@ OTHER_FINGERPRINT = "pf2:" + "e" * 40
 def _fingerprinted_ctx(
     tmp_path: Path, merged_fingerprint: str | None, monkeypatch: pytest.MonkeyPatch
 ) -> tuple[FlowContext, list[tuple]]:
-    """An approval of ``APPROVED`` recording ``FINGERPRINT``, and the recorded fingerprint computations.
-
-    The merged head's fingerprint is ``merged_fingerprint``.
-    """
     from sandbox_executor.flow.review import approval_coverage
 
     ctx = _approved_ctx(tmp_path)
@@ -439,7 +419,7 @@ def test_a_carried_approval_still_waits_for_ci_on_the_merged_head_and_proceeds_w
     fakes = Fakes([check()])
     stopped, record = stage5_merged_head_gate(ctx, _seams(fakes))
     assert stopped is None
-    assert fakes.probed == [MERGED]  # CI on the exact merged head was awaited, the fingerprint notwithstanding.
+    assert fakes.probed == [MERGED]
     assert record["state"] == "passed"
     assert record["approval_carry_over"] == {
         "approved_head": APPROVED,
@@ -507,9 +487,6 @@ def test_an_unreadable_merged_fingerprint_keeps_todays_ci_wait(tmp_path: Path, m
     assert stopped is None and record["state"] == "passed"
     assert fakes.probed == [MERGED]
     assert "approval_carry_over" not in record
-
-
-# --- 15-second poll ceiling and fail-early --------------------------------------------------------------------------
 
 
 def test_merged_head_gate_caps_poll_interval_at_15s_and_backs_off_from_smaller_interval(tmp_path: Path) -> None:

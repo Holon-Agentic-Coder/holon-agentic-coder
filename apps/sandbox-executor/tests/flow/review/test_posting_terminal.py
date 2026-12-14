@@ -1,5 +1,3 @@
-"""The Stage 4 review loop posts its consensus review only on a terminal exit: approval, or the iteration cap."""
-
 from __future__ import annotations
 
 import itertools
@@ -18,7 +16,6 @@ from tests.test_review_loop import _ensemble_ctx, _ledger, _LoopStubs, _rows
 
 
 def _rejecting_resolver(target, iteration, findings, action_ids, rejected_findings):
-    """A resolver that pushes nothing and leaves every finding open."""
     return {"dispositions": [], "head_sha": target.head_sha, "pushed": False}
 
 
@@ -88,7 +85,6 @@ def test_stopping_before_the_cap_without_a_resolver_pass_posts_nothing(tmp_path)
 
 def test_a_post_that_raises_writes_one_failure_row_and_fails_closed(tmp_path):
     stubs = _LoopStubs()
-    # gh cannot be run for the review nor the last-resort comment, so the post raises inside the posting ladder.
     stubs.github.review_results = [spawn_failure("gh exploded")]
     stubs.github.comment_result = spawn_failure("gh exploded")
     res, stubs, _ = _run(tmp_path, FakeEnsemble(), ensemble_size=3, stubs=stubs)
@@ -151,7 +147,6 @@ def test_a_review_iteration_budget_breach_at_the_cap_posts_nothing(tmp_path):
 
 
 def test_an_unresolved_ref_at_the_cap_posts_nothing(tmp_path):
-    # GitHub has no PR view, so mergeability falls back to local git, where the target branch does not exist.
     _init_repo_without_target(tmp_path)
     stubs = _LoopStubs()
     stubs.github.standing_view = None

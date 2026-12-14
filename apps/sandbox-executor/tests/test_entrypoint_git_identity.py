@@ -1,5 +1,3 @@
-"""The intent creator and planner never write git config: a mounted worktree's repository config is read-only."""
-
 from __future__ import annotations
 
 import os

@@ -1,5 +1,3 @@
-"""The executor's test-measurement helper and the summary-row fields it contributes."""
-
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path

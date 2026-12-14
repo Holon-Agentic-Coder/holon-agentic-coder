@@ -1,5 +1,3 @@
-"""Literal-only tests for the I/O-free CI verdict in ``flow/github/ci_policy.py``."""
-
 from __future__ import annotations
 
 import pytest

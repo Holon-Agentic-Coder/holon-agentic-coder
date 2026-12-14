@@ -1,5 +1,3 @@
-"""Tests for the calibration report's "Review Churn" section."""
-
 from __future__ import annotations
 
 import re
@@ -89,7 +87,6 @@ def _report_dict(accounting=None):
 
 
 def test_markdown_report_without_accounting_ends_with_not_recorded():
-    """No accounting (a CLI run or a legacy flow) renders "not recorded" as the final section."""
     md = format_markdown_report(_report_dict())
     assert "- **Review churn:** not recorded" in md
     assert md.endswith("not recorded\n")
@@ -114,7 +111,6 @@ def test_markdown_report_review_churn_follows_touch_set_accuracy():
 
 
 def test_the_calibration_report_imports_no_flow_module():
-    """``holon calibrate`` reads the accounting record without loading the flow package (no import cycle)."""
     code = (
         "import sys, sandbox_executor.calibration; "
         "print(any(m.startswith('sandbox_executor.flow') for m in sys.modules))"

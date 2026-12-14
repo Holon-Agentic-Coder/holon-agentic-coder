@@ -10,7 +10,6 @@ on:
         required: false
         default: "30"
 
-# Read-only: list runs and jobs, read the workflow files. The report never writes to the repository.
 permissions:
   actions: read
   contents: read
@@ -36,7 +35,6 @@ jobs:
       - name: Build the CI duration report
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          # The input reaches the shell through the environment only, never interpolated into the script.
           DAYS: ${{ inputs.days || '30' }}
         run: python3 -m scripts.ci_durations --days "${DAYS}" --out-dir ci-durations
 

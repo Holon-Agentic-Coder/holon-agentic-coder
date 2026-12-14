@@ -1,5 +1,3 @@
-"""Tests for the Stage 2/3 boundary: the plan row's recorded decomposition decision and its one-time back-fill."""
-
 from __future__ import annotations
 
 import json
@@ -22,8 +20,6 @@ PLANS_LEDGER = "holon-knowledge/ledger/plans.jsonl"
 
 
 def _planned(stage_start: Callable[..., StageStart], plan: tuple[float, str], *, records: bool) -> StageStart:
-    """The flow after the real Stages 1 and 2 (a stage-start template); the fake planner records the decision unless
-    ``records`` is False (an older planner image). These tests are about Stage 3's read of the plan row."""
     return stage_start("plan", AgentsSpec(plans=(plan,), planner_records_decision=records))
 
 
@@ -45,8 +41,6 @@ def _origin_ledger_bytes(host: Path, ctx: FlowContext) -> str:
 
 
 class TestRecordedPlanDecision:
-    """Goal 8 (a), flow side: a recorded decision is read as is and nothing is written."""
-
     def test_recorded_decomposed_row_is_returned_without_a_write(self, stage_start):
         start = _planned(stage_start, (9.0, SUB_INTENT_LIST), records=True)
         host, ctx = start.host, start.ctx
@@ -61,7 +55,6 @@ class TestRecordedPlanDecision:
         assert _origin_tip(host, str(ctx.plan_branch)) == tip
 
     def test_recorded_decision_is_never_re_decided_from_the_plan_file(self, stage_start, monkeypatch):
-        """A row recording ``execute`` is executed even though its plan file lists sub-intents."""
         start = _planned(stage_start, (2.0, ""), records=True)
         agents_ctx = start.ctx
         show_calls: list[tuple] = []
@@ -99,8 +92,6 @@ class TestRecordedPlanDecision:
 
 
 class TestPlanDecisionBackfill:
-    """An older planner image's row is decided by the same rule and back-filled exactly once."""
-
     def test_older_row_gains_exactly_one_superseding_row(self, stage_start):
         start = _planned(stage_start, (9.0, SUB_INTENT_LIST), records=False)
         host, ctx = start.host, start.ctx
@@ -122,12 +113,9 @@ class TestPlanDecisionBackfill:
         assert superseding["ledger_revision"] == 2
         assert superseding["decision_recorded_by"] == "flow"
         assert DecompositionDecision.from_plan_row(superseding) == expected
-        # Every field of the planner's row is kept unchanged; the decision fields, revision and timestamp are added.
         assert {k: superseding[k] for k in planner_row} == planner_row
-        # A pure append: the planner's line is a byte prefix of the new ledger, and the second read wrote nothing.
         assert _origin_ledger_bytes(host, ctx).startswith(planner_ledger)
         assert _origin_tip(host, str(ctx.plan_branch)) == tip
-        # The local plan branch follows the pushed commit, and no temporary worktree is left behind.
         assert _git(host, "rev-parse", f"refs/heads/{ctx.plan_branch}") == tip
         assert len(_git(host, "worktree", "list").splitlines()) == 1
 
@@ -171,8 +159,6 @@ def _plan_rows_on_origin(host: Path, plan_branch: str) -> list[dict[str, Any]]:
 
 
 def _summary_on_origin(host: Path, execution_branch: str) -> dict[str, Any]:
-    # An execution may also record superseding summary rows; the first one is the row the executor wrote when it acted
-    # on the plan row's decision.
     summaries = [
         row
         for row in _ledger_rows(host, f"refs/remotes/origin/{execution_branch}", "executions.jsonl")
@@ -183,13 +169,6 @@ def _summary_on_origin(host: Path, execution_branch: str) -> dict[str, Any]:
 
 
 class TestStage3ExecutesThePlanRowsDecision:
-    """Goal 8 (a) and (g): the plan row is the single record of the decision, and in-budget plans are unchanged.
-
-    The decomposed case runs the default decomposed scenario, so its assertions live in that scenario's single run:
-    test_children.py's ``test_children_nest_under_the_plan_branch_...``.
-    """
-
-    # The Stage 3 payload keys of an executed plan before the decision moved to the plan row.
     EXECUTED_PAYLOAD_KEYS: ClassVar[set[str]] = {
         "execution_id",
         "execution_branch",
@@ -223,21 +202,16 @@ class TestStage3ExecutesThePlanRowsDecision:
             "Execute stage failed: the executor reported 'decomposed' but the plan row records 'execute'."
         )
         assert "children" not in res.payload
-        # The executor ran once (Stages 1 and 2 ran in the template) and no child intent was created.
         assert agents.roles() == ["executor"]
         assert agents.intent_payloads == []
 
     def test_decomposed_report_without_a_readable_plan_row_runs_no_child_at_the_depth_limit(
         self, stage_start, monkeypatch
     ):
-        # The code does not branch on the depth here, so the top-level case (identical line and branch coverage) is
-        # covered by this edge case.
         spec = AgentsSpec(plans=((2.0, SUB_INTENT_LIST),), intent_extra=(("sub_intent_depth", MAX_SUB_INTENT_DEPTH),))
         start = stage_start("plan", spec)
         agents, ctx = start.agents, start.ctx
 
-        # With no pre-dispatch decision the executor's decomposed row carries no list (the plan row is the only
-        # record), so the stage fails without running any child: the depth bound holds trivially.
         monkeypatch.setattr("sandbox_executor.flow.stages.execute._plan_budget_decision", lambda *_, **__: None)
         res = run_execute_stage(ctx)
 
@@ -245,7 +219,6 @@ class TestStage3ExecutesThePlanRowsDecision:
         assert "the plan row records 'no readable decision'" in (res.error or "")
         assert "children" not in res.payload
         assert flow_module.format_decomposition_summary(res) == []
-        # The executor ran once (Stages 1 and 2 ran in the template) and no child intent was created.
         assert agents.roles() == ["executor"]
         assert agents.intent_payloads == []
 
@@ -258,7 +231,6 @@ class TestStage3ExecutesThePlanRowsDecision:
 
         assert res.status == StageStatus.SUCCESS, res.error
         assert set(res.payload) == self.EXECUTED_PAYLOAD_KEYS
-        # Stages 1 and 2 ran in the template; Stage 3 dispatched the executor once.
         assert agents.roles() == ["executor"]
         summary = _summary_on_origin(host, str(ctx.execution_branch))
         assert summary["status"] == "success"
@@ -266,7 +238,6 @@ class TestStage3ExecutesThePlanRowsDecision:
         rows = _plan_rows_on_origin(host, str(ctx.plan_branch))
         assert rows[-1]["decomposition_decision"] == "execute"
         assert "sub_intents" not in rows[-1]
-        # Entropy at the budget executes; the only difference for an older planner image is one back-filled row.
         if planner_records_decision:
             assert len(rows) == 1
         else:
@@ -276,8 +247,6 @@ class TestStage3ExecutesThePlanRowsDecision:
 
 
 class TestPlanBudget:
-    """PlanBudget owns locating the plan row, reading its decision and the one-time back-fill."""
-
     PLAN_BRANCH = "I-1-parent/P-2-agent-model/_"
 
     def _context(self) -> FlowContext:

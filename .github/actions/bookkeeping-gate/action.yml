@@ -27,7 +27,6 @@ runs:
         GATE_JOB_NAME: ${{ inputs.job-name }}
         GATE_JOB_OS: ${{ inputs.os }}
       run: |
-        # The script returns 0 for every decision. Anything else (no python3, a broken checkout) runs the full job.
         if ! python3 -m scripts.ci_bookkeeping_gate --job-name "${GATE_JOB_NAME}" --os "${GATE_JOB_OS}"; then
           echo "::warning::The bookkeeping gate could not decide; the full job runs."
           echo "skip=false" >> "${GITHUB_OUTPUT}"

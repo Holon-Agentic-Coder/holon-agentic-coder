@@ -1,5 +1,3 @@
-"""The suite-wide network guard refuses git network commands against real remotes and inet connections."""
-
 import socket
 import subprocess
 import tempfile
@@ -142,7 +140,6 @@ def test_loopback_and_unix_sockets_are_allowed(network_guard_fixture: list[str])
             accepted.close()
             assert client.fileno() >= 0
 
-    # AF_UNIX paths are limited to ~104 bytes on macOS, so avoid the long pytest tmp_path.
     with tempfile.TemporaryDirectory(dir=tempfile.gettempdir()) as short_dir:
         path = str(Path(short_dir) / "s")
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as unix_server:

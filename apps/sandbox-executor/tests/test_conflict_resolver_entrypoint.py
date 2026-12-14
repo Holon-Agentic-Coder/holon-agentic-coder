@@ -1,5 +1,3 @@
-"""The containerised conflict resolver entrypoint with a fake runner, a fake turn and scripted lint and test results."""
-
 from __future__ import annotations
 
 import json
@@ -25,7 +23,6 @@ def _git(repo: Path, *args: str) -> str:
 
 @pytest.fixture
 def repo(tmp_path: Path) -> Path:
-    """A repository holding the shipped template, a conflicted ``a.py`` and an untouched ``other.py``."""
     root = tmp_path / "repo"
     root.mkdir()
     _git(root, "init", "-q", "-b", "main")
@@ -48,8 +45,6 @@ def request_input(repo: Path) -> ResolverInput:
 
 
 class Harness:
-    """Scripted ``uv`` results, real read-only git, a fake runner and a fake turn that may edit the worktree."""
-
     def __init__(self, monkeypatch: pytest.MonkeyPatch, repo: Path) -> None:
         self.repo = repo
         self.calls: list[list[str]] = []

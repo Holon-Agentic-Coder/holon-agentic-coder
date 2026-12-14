@@ -1,5 +1,3 @@
-"""The merged ledger reader: canonical rows plus ``pending/<stem>/*.jsonl`` fragments, canonical winning."""
-
 from __future__ import annotations
 
 import ast
@@ -263,11 +261,10 @@ _LEDGER_MENTION = re.compile(
     r"(?:intents|plans|executions)\.jsonl|LEDGER_EXECUTIONS_REL|EXECUTIONS_JSONL_REL|EXECUTIONS_LEDGER_REL"
     r"|ledger_path|ledger_file|exec_file"
 )
-# (module, function) pairs that open a ledger-named path for reading outside ``ledger/``, and why each may.
 _READ_OPEN_ALLOW_LIST = {
-    ("calibration_touch_set.py", "touch_set_metrics"),  # opens the plan file, only names plans.jsonl in prose
-    ("entrypoint/intent_creator.py", "main"),  # opens the intent JSON input; the ledger is appended to
-    ("knowledge/ledger_sync.py", "read_new_rows"),  # per-file index sync; consult syncs fragment files too
+    ("calibration_touch_set.py", "touch_set_metrics"),
+    ("entrypoint/intent_creator.py", "main"),
+    ("knowledge/ledger_sync.py", "read_new_rows"),
 }
 
 

@@ -1,5 +1,3 @@
-"""Tests for the repository-scoped ``GitHubAdapter``: argv, cwd, env, timeouts, redaction and the write guard."""
-
 from __future__ import annotations
 
 import ast
@@ -21,8 +19,6 @@ PROXY = {"HTTP_PROXY": "http://127.0.0.1:8080"}
 
 
 class RecordingRun:
-    """A ``subprocess.run`` stand-in that records each call and replays scripted results in order."""
-
     def __init__(self, *results: Any) -> None:
         self.results = list(results)
         self.calls: list[tuple[list[str], dict[str, Any]]] = []
@@ -251,7 +247,6 @@ def test_merge_argv_refuses_other_flags(flag, sha):
     ],
 )
 def test_adapter_writes_still_reach_the_suite_write_guard(write, gh_write_guard: list[str]):
-    # No injected run: the real subprocess.run constructs Popen, which the suite-wide guard refuses for gh writes.
     github = GitHubAdapter("/nonexistent-repo", which=lambda _: "/usr/bin/gh")
     with pytest.raises(GhWriteBlockedError):
         write(github)

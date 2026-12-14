@@ -1,9 +1,3 @@
-"""The ``holon flow`` proxy opt-in rule: only an explicit flag spawns a sidecar, a running proxy is only attached to.
-
-Every test is hermetic: the TCP port probe, ``docker`` and ``PATH`` lookups are stubbed, so no real socket, Docker
-daemon or local port 8080 can change an outcome.
-"""
-
 import argparse
 import itertools
 import logging
@@ -29,9 +23,6 @@ _NO_CHOICE = FlowProxyChoice(spawn_sidecar=False, attach_running_proxy=False)
 
 
 class _Recorder:
-    """Records every argv handed to a stubbed ``subprocess.run``/``Popen``; ``docker image inspect`` of
-    ``present_image`` succeeds, everything else fails."""
-
     def __init__(self, present_image: str | None = None) -> None:
         self.calls: list[list[str]] = []
         self.present_image = present_image
@@ -42,7 +33,6 @@ class _Recorder:
         return SimpleNamespace(returncode=0 if present else 1, stdout="[{}]" if present else "", stderr="")
 
     def started_a_container(self) -> bool:
-        """True when any recorded docker call would start a container or create a network."""
         for argv in self.calls:
             words = argv[argv.index("docker") + 1 :] if "docker" in argv else argv
             if words[:1] == ["run"] or words[:2] == ["network", "create"]:
@@ -74,7 +64,6 @@ def _clean_proxy_env(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture
 def recorder(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Recorder]:
-    """Stub ``subprocess.run`` and ``Popen`` (seen by `coherence` and `sidecar`) and `proxy_paths._run_docker`."""
     rec = _Recorder()
     monkeypatch.setattr(proxy_image.subprocess, "run", rec)
     monkeypatch.setattr(sidecar.subprocess, "run", rec)
@@ -106,7 +95,6 @@ def _flow_args(token_reduce: bool = False, mitm_web: bool = False) -> argparse.N
 
 
 def _flow_routing(token_reduce: bool = False, mitm_web: bool = False) -> list[tuple[bool, bool]]:
-    """``(token_reduce, proxy_attach)`` from the resolver, ``FlowContext`` and the ``holon flow`` command path."""
     choice = resolve_flow_proxy_choice(token_reduce or mitm_web)
     context = FlowContext(intent_data=_INTENT)
     built = _build_flow_context(_flow_args(token_reduce, mitm_web), None, _INTENT, "codex", "gpt")
@@ -125,7 +113,6 @@ def test_a_present_coherence_image_does_not_enable_token_reduction_on_the_flow_p
 
     assert _flow_routing() == [(False, False)] * 3
     assert recorder.calls == []
-    # Positive control: the stubs are the ones the image probe would hit, and they report the image as present.
     assert coherence._coherence_image_present() is True
     assert recorder.calls[0][:3] == ["docker", "image", "inspect"]
 
@@ -235,7 +222,6 @@ def test_flow_path_detection_never_starts_a_sidecar_container(monkeypatch, recor
 
     assert recorder.calls == []
     assert not recorder.started_a_container()
-    # Positive control: a sidecar spawn through the same stubs is recorded as a container start.
     proxy_paths._run_docker("network", "create", "holon-net-control")
     assert recorder.started_a_container()
 

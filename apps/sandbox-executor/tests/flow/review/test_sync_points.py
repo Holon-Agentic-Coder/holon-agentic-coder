@@ -1,5 +1,3 @@
-"""Unit and boundary tests for Stage 4/5 ``sync_with_target`` points, carry-over, scoped re-review, and wording."""
-
 from __future__ import annotations
 
 import json
@@ -151,9 +149,8 @@ def test_stage4_iteration_and_resolver_turn_boundaries_resolve_injected_conflict
     assert err is None
     assert is_dirty is False and mergeability["merge_state_status"] == "BLOCKED"
     assert updated is not None and updated.head_sha != before
-    assert ctx.review_scope_paths == []  # Unapproved PR must never be narrowed to conflict-resolved paths.
+    assert ctx.review_scope_paths == []
 
-    # When already in a post-approval scoped re-review, a further agent merge unions into review_scope_paths.
     target_with_unrelated = FlowCommit(
         "main", {APP: "y = 2\n", "src/unrelated_target.py": "u = 1\n"}, "target code with unrelated file"
     )
@@ -177,7 +174,6 @@ def test_stage4_iteration_and_resolver_turn_boundaries_resolve_injected_conflict
     assert err_u is None and updated_u is not None and updated_u.head_sha != before_union
     assert ctx_u.review_scope_paths == [APP, "src/other.py"]
 
-    # Resolver turn boundary also resolves a newly injected target ledger conflict.
     repos_turn = flow_history_copy(tmp_path_factory, tmp_path / "turn", CODE_BASE, ledger_conflict(2))
     before_turn = repos_turn.shas[1]
     updated2, err2 = sync_after_resolver_turn(
@@ -234,11 +230,9 @@ def test_agent_resolved_merge_never_carries_approval_and_preserves_scope_across_
     assert post_error is not None and posting_res["conflict_gate"]["mechanical_only"] is False
     assert ctx.review_scope_paths == [APP, "tests/test_app.py"]
 
-    # Round-trip through checkpoint serialization preserves review_scope_paths.
     restored = FlowContext.from_dict(ctx.to_dict())
     assert restored.review_scope_paths == [APP, "tests/test_app.py"]
 
-    # Stage 5 merged-head gate forces a Stage 4 restart when review_scope_paths is set.
     restored.stage_results["review"] = StageResult(
         stage=FlowStage.REVIEW,
         status=StageStatus.APPROVED,
@@ -303,13 +297,11 @@ def test_stage5_entry_and_retry_sync_resolve_conflicts_and_block_cleanly(
     work = sync_work(tmp_path_factory, tmp_path, ledger_conflict(2), base=CODE_BASE)
     ctx = _ctx(work)
 
-    # Stage 5 entry sync resolves mechanical ledger conflict.
     with approved_at_execution_head(ctx):
         assert sync_before_calibration(ctx, "2026-11-24T00:00:00Z") is None
     rows = read_merged_rows_at_ref(str(work), f"origin/{FLOW_BRANCH}", "executions.jsonl")
     assert any(r.get("action") == "target_sync" and r.get("boundary") == "calibrate" for r in rows)
 
-    # Stage 5 calibration retry sync runs before retry attempt 2.
     calls = 0
 
     def flaky_calibrate(**kwargs):
@@ -332,7 +324,6 @@ def test_stage5_entry_and_retry_sync_resolve_conflicts_and_block_cleanly(
         assert wrapped() == {"ok": True}
     assert calls == 2
 
-    # A blocked retry sync raises permanent CalibrationSyncError without retrying further.
     work_fail = sync_work(tmp_path_factory, tmp_path / "blocked", (TARGET_CODE, FLOW_CODE), base=CODE_BASE)
     ctx_fail = _ctx(work_fail, dispatcher=FakeResolverDispatcher([(None, "cannot_decide")] * 3))
     with pytest.raises(CalibrationSyncError, match=r"code conflicts with main in: src/app\.py"):
@@ -347,7 +338,6 @@ def test_finalize_resolver_turn_commits_pending_ledger_rows_and_preserves_full_s
 
     repos = flow_history_copy(tmp_path_factory, tmp_path, CODE_BASE, (TARGET_CODE, FLOW_CODE))
     work, before = repos.work, repos.shas[1]
-    # Append uncommitted ACT-REV row to tracked executions.jsonl before finalize_resolver_turn.
     with open(work / LEDGER, "a", encoding="utf-8") as fh:
         fh.write(json.dumps({"action_id": "ACT-REV-1", "execution_id": "REV-1", "action": "review"}) + "\n")
 
@@ -360,7 +350,7 @@ def test_finalize_resolver_turn_commits_pending_ledger_rows_and_preserves_full_s
 
     assert final.error is None
     assert final.pushed is True and final.head_sha != before
-    assert ctx.review_scope_paths == []  # Resolver push forces full review even after agent-resolved sync.
+    assert ctx.review_scope_paths == []
 
 
 def test_conflict_gate_blocks_dry_run_head_and_deferred_or_unprobed_unchanged(
@@ -369,12 +359,10 @@ def test_conflict_gate_blocks_dry_run_head_and_deferred_or_unprobed_unchanged(
     from sandbox_executor.flow.review import conflict_gate
     from sandbox_executor.flow.target_sync_result import SyncBoundary
 
-    # Strict boundary blocks detached HEAD.
     ctx_head = FlowContext(target_worktree=str(tmp_path), execution_branch="HEAD", token_reduce=False)
     res_head = sync_points.sync_review_head(ctx_head, "HEAD", "main", SyncBoundary.PUSH)
     assert res_head.status == "blocked"
 
-    # _approved_post_gate blocks a conflicting head in dry_run without merging or posting.
     ctx_dry = FlowContext(target_worktree=str(tmp_path), execution_branch=FLOW_BRANCH, dry_run=True, token_reduce=False)
     post_calls: list[tuple[tuple, dict]] = []
     dirty = {"mergeable": "CONFLICTING", "merge_state_status": "DIRTY", "is_dirty": True}
@@ -394,7 +382,6 @@ def test_conflict_gate_blocks_dry_run_head_and_deferred_or_unprobed_unchanged(
     assert post_calls == []
     assert post_err is not None and "dry run" in post_err
 
-    # _gate_conflicting_head blocks on deferred or unprobed unchanged SyncResult.
     ctx_real = FlowContext(target_worktree=str(tmp_path), execution_branch=FLOW_BRANCH, token_reduce=False)
     merge = conflict_gate._GateMerge(trailers="", iteration=1)
     for bad in (SyncResult("deferred", "a", "a", "b"), SyncResult("unchanged", "", "", "")):
@@ -413,13 +400,11 @@ def test_prepare_execution_branch_syncs_before_calibrated_and_retry_reanchors(
     work = sync_work(tmp_path_factory, tmp_path, (TARGET_CODE, FLOW_CODE), base=CODE_BASE)
     calibrated = calibration_branch(FLOW_BRANCH)
 
-    # Blocked sync_before_calibration does not create/leak /calibrated.
     ctx_blk = _ctx(work, dispatcher=FakeResolverDispatcher([(None, "cannot_decide")] * 3))
     failure, sha, created = cal_stage._prepare_execution_branch(ctx_blk, "2026-11-24T00:00:00Z")
     assert failure is not None and sha is None and created is False
     assert _git(work, "branch", "--list", calibrated) == ""
 
-    # Mechanical sync_before_calibration runs before prepare_calibrated_branch so /calibrated starts at merged SHA.
     work2 = sync_work(tmp_path_factory, tmp_path / "r2", ledger_conflict(2), base=CODE_BASE)
     ctx_ok = _ctx(work2)
     with approved_at_execution_head(ctx_ok):
@@ -428,7 +413,6 @@ def test_prepare_execution_branch_syncs_before_calibrated_and_retry_reanchors(
     assert _git(work2, "rev-parse", f"refs/heads/{calibrated}") == start_sha
     assert _git(work2, "rev-parse", f"refs/heads/{FLOW_BRANCH}") == start_sha
 
-    # Mechanical retry sync re-anchors /calibrated and updates start_sha so publish_calibration --ff-only succeeds.
     _inject_ledger_conflict(work2, FLOW_BRANCH, 3)
     updated_shas: list[str] = []
     with approved_at_execution_head(ctx_ok):
@@ -442,7 +426,6 @@ def test_prepare_execution_branch_syncs_before_calibrated_and_retry_reanchors(
     ctx_ok.calibrated_branch = calibrated
     assert publish_calibration(ctx_ok) is True
 
-    # Agent-resolved sync_before_calibration triggers Stage 4 review restart via stage5_merged_head_gate.
     repos3 = flow_history_copy(tmp_path_factory, tmp_path / "r3", CODE_BASE, (TARGET_CODE, FLOW_CODE))
     work3, approved_sha = repos3.work, repos3.shas[1]
     ctx_r = _ctx(work3, dispatcher=FakeResolverDispatcher([(_resolve_app, "resolved")]))
@@ -504,7 +487,6 @@ def test_containerised_run_review_loop_skips_target_sync_and_dispatches_reviewer
         "sandbox_executor.flow.review.loop_finalize.post_review_consensus", lambda *a, **k: (None, {"posted": True})
     )
 
-    # Strict boundary also returns unchanged inside a mounted container without touching origin.
     assert sync_points.sync_review_head(ctx, FLOW_BRANCH, "main", SyncBoundary.PUSH).status == "unchanged"
 
     fake_ensemble = FakeEnsemble()
@@ -528,13 +510,11 @@ def test_stage4_start_boundary_unions_rereview_scope_when_already_scoped(
 
     work = sync_work(tmp_path_factory, tmp_path, (TARGET_CODE, FLOW_CODE), base=CODE_BASE)
 
-    # Already scoped Stage 4 entry unions newly agent-resolved paths into review_scope_paths.
     ctx = _ctx(work, dispatcher=FakeResolverDispatcher([(_resolve_app, "resolved")]))
     ctx.review_scope_paths = ["src/existing.py"]
     assert at_stage_boundary(ctx, FlowStage.REVIEW, SyncBoundary.STAGE_START) is None
     assert ctx.review_scope_paths == [APP, "src/existing.py"]
 
-    # Unscoped Stage 4 entry keeps review_scope_paths empty (full PR review).
     work_full = sync_work(tmp_path_factory, tmp_path / "full", (TARGET_CODE, FLOW_CODE), base=CODE_BASE)
     ctx_full = _ctx(work_full, dispatcher=FakeResolverDispatcher([(_resolve_app, "resolved")]))
     assert at_stage_boundary(ctx_full, FlowStage.REVIEW, SyncBoundary.STAGE_START) is None
@@ -639,7 +619,6 @@ def test_calibrate_retry_sync_from_calibrated_branch_commits_carry_over_and_gate
     assert restart is not None and restart.payload.get("review_restart") is True
     assert _git(work, "status", "--porcelain") == ""
 
-    # Publishing calibration from the re-anchored /calibrated branch succeeds cleanly.
     _git(work, "checkout", FLOW_BRANCH)
     prepare_calibrated_branch(ctx, _git(work, "rev-parse", f"origin/{FLOW_BRANCH}"))
     _git(work, "checkout", calibrated)
@@ -651,7 +630,6 @@ def test_calibrate_retry_sync_from_calibrated_branch_commits_carry_over_and_gate
 
 
 def _code_merge() -> SyncResult:
-    """An agent-resolved (``CODE``) merge that resolved ``APP`` and edited a test, plus ledger and metadata paths."""
     return SyncResult(
         "merged",
         "a" * 40,
@@ -686,7 +664,7 @@ def _iteration_sync(ctx: FlowContext) -> ReviewTarget | None:
 def test_code_merge_under_an_approval_records_only_the_resolved_code_and_tests(tmp_path, monkeypatch) -> None:
     ctx = _approve(_turn_ctx(tmp_path, monkeypatch, _code_merge()))
     updated = _iteration_sync(ctx)
-    assert ctx.review_scope_paths == [APP, "tests/test_app.py"]  # No ledger, metadata or target-only path.
+    assert ctx.review_scope_paths == [APP, "tests/test_app.py"]
     assert updated is not None and updated.head_sha == "b" * 40
 
 
@@ -700,7 +678,7 @@ def test_code_merge_unions_an_existing_scope(tmp_path, monkeypatch) -> None:
 @pytest.mark.parametrize("consensus", [None, {"approved": False, "target_commit": "a" * 40, "withdrawn": {}}])
 def test_code_merge_without_a_standing_approval_keeps_the_full_review(tmp_path, monkeypatch, consensus) -> None:
     ctx = _turn_ctx(tmp_path, monkeypatch, _code_merge())
-    if consensus is not None:  # A withdrawn consensus is no longer approved.
+    if consensus is not None:
         ctx.stage_results["review"] = StageResult(
             FlowStage.REVIEW, StageStatus.FAILED, payload={"consensus": consensus}
         )
@@ -736,7 +714,7 @@ def test_resolver_push_then_code_merge_keeps_the_full_review(tmp_path, monkeypat
     target = ReviewTarget(raw=FLOW_BRANCH, head_branch=FLOW_BRANCH, head_sha="a" * 40)
     final = sync_points.finalize_resolver_turn(ctx, target, 1, ResolverOutcome(dispositions=(), pushed=True))
     assert final.error is None and final.head_sha == "b" * 40
-    assert ctx.review_scope_paths == []  # The resolver's own push needs the full review; nothing narrows it.
+    assert ctx.review_scope_paths == []
 
 
 def test_sync_scope_names_are_re_exported_from_sync_points() -> None:
@@ -749,7 +727,6 @@ def test_sync_scope_names_are_re_exported_from_sync_points() -> None:
 
 
 def _stub_review_loop(monkeypatch: pytest.MonkeyPatch, head_sha: str) -> None:
-    """Stub every remote seam of ``run_review_loop`` around the pre-iteration sync."""
     from sandbox_executor.review_target import DiffVerdict
 
     loop = "sandbox_executor.flow.review.loop"
@@ -780,7 +757,7 @@ def test_pre_iteration_sync_records_the_scope_before_reviewers_run(
     _stub_review_loop(monkeypatch, head_sha)
     requested: list[list[str]] = []
 
-    def _request(*args, review_paths=(), **kwargs):  # The reviewers' diff is scoped to ``review_paths``.
+    def _request(*args, review_paths=(), **kwargs):
         requested.append(list(review_paths))
         return fake_review_request(*args, **kwargs)
 
@@ -797,7 +774,7 @@ def test_pre_iteration_sync_records_the_scope_before_reviewers_run(
     )
 
     assert requested == ([] if blocked else [[APP, "tests/test_app.py"]])
-    assert len(reviewers.calls) == (0 if blocked else 1)  # A blocked sync never dispatches reviewers.
+    assert len(reviewers.calls) == (0 if blocked else 1)
 
 
 def _target_checks(conclusion: str) -> BaselineSeams:

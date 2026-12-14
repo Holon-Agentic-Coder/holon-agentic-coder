@@ -1,8 +1,3 @@
-"""Tests of ``tests/repo_templates.py``: a copy of a template is the test's own, the template stays as built.
-
-And a template asked for with ``shared_template`` is built once per test run, whoever asks and from which worker.
-"""
-
 import os
 import stat
 import subprocess
@@ -24,7 +19,6 @@ from tests.repo_templates import (
 
 
 def _build(root: Path) -> Path:
-    """A bare origin with one pushed commit on ``main`` and a clone of it, under ``root``."""
     root.mkdir(exist_ok=True)
     origin, work = root / "origin.git", root / "work"
     _git(root, "init", "-q", "--bare", "-b", "main", str(origin))
@@ -40,7 +34,6 @@ def _build(root: Path) -> Path:
 @pytest.fixture(scope="module")
 def template(tmp_path_factory, hermetic_git_config) -> Path:
     root = _build(tmp_path_factory.mktemp("repo-template"))
-    # A setting that names a path inside the template, as the bare origin of test_executor_run_salvage.py has.
     _git(root / "origin.git", "config", "core.hooksPath", str(root / "origin.git" / "hooks"))
     return finish_template(root)
 
@@ -139,7 +132,7 @@ def test_template_with_a_linked_worktree_is_refused(tmp_path):
         with pytest.raises(ValueError, match="linked worktree"):
             copy_template(root, tmp_path / "copy")
     finally:
-        set_user_write(root, enabled=True)  # so that pytest can remove tmp_path
+        set_user_write(root, enabled=True)
 
 
 def test_no_sample_hook_is_left_after_the_removal(tmp_path):
@@ -157,14 +150,12 @@ def test_no_sample_hook_is_left_after_the_removal(tmp_path):
 
 
 def _factory(basetemp: Path) -> SimpleNamespace:
-    """What ``shared_template`` uses of a ``TempPathFactory``: its base directory, here ``basetemp``."""
     basetemp.mkdir(parents=True, exist_ok=True)
     return SimpleNamespace(getbasetemp=lambda: basetemp)
 
 
 @pytest.fixture
 def builds(hermetic_git_config) -> list[Path]:
-    """The roots ``_counted_build`` was asked to fill, in order."""
     return []
 
 
@@ -179,7 +170,6 @@ def _counted_build(builds: list[Path]):
 
 @pytest.fixture
 def writable_again(tmp_path):
-    """Make every template built under ``tmp_path`` writable after the test, so that pytest can remove it."""
     yield
     set_user_write(tmp_path, enabled=True)
 
@@ -233,7 +223,6 @@ def test_callers_at_the_same_time_wait_for_the_one_that_builds(monkeypatch, buil
     def build(root: Path) -> str:
         builds.append(root)
         (root / "built.txt").write_text("built\n", encoding="utf-8")
-        # Stay inside until every other caller has started, and a moment longer, so that they arrive at the lock.
         all_started.wait(timeout=10)
         time.sleep(0.05)
         return "value"
@@ -251,8 +240,6 @@ def test_callers_at_the_same_time_wait_for_the_one_that_builds(monkeypatch, buil
     for caller in callers:
         caller.join(timeout=30)
 
-    # Every caller opens the lock file itself, so the lock holds between threads as it does between worker processes.
-    # Without it a second caller would find no finished template and start a build of its own in the same directory.
     assert builds == [tmp_path / "base" / "shared-one"], "one build"
     assert results == [(tmp_path / "base" / "shared-one", "value")] * 4, "and every caller got its template"
 

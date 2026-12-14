@@ -1,9 +1,3 @@
-"""Hermetic tests for the CI duration report's collection, statistics, entry point and workflow.
-
-Every API response is a recorded-shape payload served by ``FakeOpener``, which also asserts that no request leaves
-``https://api.github.com/repos/<repo>/actions/``; nothing here reaches the network.
-"""
-
 from __future__ import annotations
 
 import json
@@ -47,8 +41,6 @@ SHA_FORK = "c" * 40
 
 
 class FakeOpener:
-    """Serve recorded payloads keyed by URL suffix, record every URL and refuse anything outside the actions API."""
-
     def __init__(self, responses: dict[str, object]) -> None:
         self.responses = responses
         self.urls: list[str] = []
@@ -68,7 +60,6 @@ class FakeOpener:
 
 
 def run(run_id: int, **overrides: object) -> dict[str, object]:
-    """Return a recorded-shape ``actions/runs`` entry: a completed push to main of ``test-unit.yml``."""
     base: dict[str, object] = {
         "id": run_id,
         "name": "Test - Unit",
@@ -87,7 +78,6 @@ def run(run_id: int, **overrides: object) -> dict[str, object]:
 
 
 def job(job_id: int, **overrides: object) -> dict[str, object]:
-    """Return a recorded-shape ``runs/{id}/jobs`` entry: a successful 200 s unit job that queued for 30 s."""
     base: dict[str, object] = {
         "id": job_id,
         "name": "unit (ubuntu-latest)",
@@ -105,7 +95,6 @@ def job(job_id: int, **overrides: object) -> dict[str, object]:
 
 
 def pull(number: int, repo_id: int = REPO_ID) -> dict[str, object]:
-    """Return a ``pull_requests`` entry whose base repository has ``repo_id``."""
     return {
         "number": number,
         "base": {"ref": "main", "repo": {"id": repo_id, "url": f"https://api.github.com/r/{repo_id}"}},
@@ -133,7 +122,6 @@ def client(opener: FakeOpener) -> ApiClient:
 
 
 def recorded_api(runs: list[dict[str, object]] | None = None) -> FakeOpener:
-    """Return an opener serving one page of runs, an empty second page, and the jobs of runs 1 to 3."""
     runs = runs if runs is not None else [run(1), PR_RUN, FORK_RUN]
     responses: dict[str, object] = {
         f"{RUNS_QUERY}&page=1": {"total_count": len(runs), "workflow_runs": runs},
@@ -345,7 +333,6 @@ def workflows_dir() -> Path:
 
 
 def point(day: int, duration: float, **overrides: object) -> JobDuration:
-    """Return a ``test-unit.yml`` unit point on ubuntu that started on 2026-11-``day``."""
     base: dict[str, object] = {
         "workflow": "Test - Unit",
         "workflow_path": ".github/workflows/test-unit.yml",
@@ -382,8 +369,8 @@ def test_rolling_median_uses_the_previous_window_of_main_successes_only() -> Non
 def test_an_even_window_takes_the_mean_of_the_two_middle_points() -> None:
     rows = [point(day, value) for day, value in enumerate((10.0, 20.0, 80.0, 40.0, 100.0, 1.0), start=1)]
     medians = rolling_medians(rows, window=4)
-    assert medians[rows[4]] == 30.0  # median of 10, 20, 80, 40
-    assert medians[rows[5]] == 60.0  # median of 20, 80, 40, 100
+    assert medians[rows[4]] == 30.0
+    assert medians[rows[5]] == 60.0
 
 
 def test_failed_and_pull_request_points_do_not_feed_the_baseline_but_get_one() -> None:
@@ -489,7 +476,6 @@ SECRET = "tok-secret-123"
 
 
 def main_history_api() -> FakeOpener:
-    """Serve six main pushes of test-unit (the last one 300 s against 100 s before) plus the PR and fork runs."""
     opener = recorded_api()
     history = [run(100 + day, created_at=started(day)) for day in range(1, 7)]
     runs = [*history, PR_RUN, FORK_RUN]

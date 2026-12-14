@@ -1,5 +1,3 @@
-"""``holon ledger promote``: CLI options, output, exit codes and self-registration under ``holon ledger``."""
-
 from __future__ import annotations
 
 import json

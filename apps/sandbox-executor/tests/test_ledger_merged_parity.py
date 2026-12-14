@@ -1,9 +1,3 @@
-"""Calibration and admission read the same answers whether a row is canonical, pending or mixed.
-
-Also pins behaviour preservation on the real ledgers: with no fragments, the merged reader returns exactly what the
-old per-reader parse loops returned, row for row.
-"""
-
 from __future__ import annotations
 
 import json

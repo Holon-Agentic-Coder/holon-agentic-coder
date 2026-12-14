@@ -1,5 +1,3 @@
-"""Tests for sandbox_executor.module_budget_guard, the flow's policy for the frozen module budget configuration."""
-
 from __future__ import annotations
 
 import os

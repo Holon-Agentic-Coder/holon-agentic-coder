@@ -1,5 +1,3 @@
-"""Tests for the review accounting record: counting, de-duplication, the checkpoint round trip and rendering."""
-
 from __future__ import annotations
 
 import re
@@ -135,7 +133,7 @@ def test_render_counts():
 
 
 def test_a_record_started_after_passes_already_ran_is_partial():
-    context = FlowContext(review_iterations_done=2)  # A resumed checkpoint that predates the record.
+    context = FlowContext(review_iterations_done=2)
     count_accounting(context, "full_reviews")
     accounting = accounting_of(FlowContext.from_dict(context.to_dict()))
     assert accounting is not None and accounting["partial"] is True

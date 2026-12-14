@@ -1,4 +1,3 @@
-# NOTE: When hitting stale code in the virtual machine/environment, perform `uv run task clean` to clean up caches and the virtual environment.
 
 [build-system]
 requires = ["hatchling"]

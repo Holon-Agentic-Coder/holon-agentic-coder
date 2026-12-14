@@ -1,5 +1,3 @@
-"""The OS secret store seam for the claude credential: lookup, verified store, and that the value stays on stdin."""
-
 import subprocess
 from pathlib import Path
 
@@ -57,7 +55,7 @@ def test_lookup_reports_missing_for_an_empty_store(fake_keychain, platform):
 @pytest.mark.parametrize(
     ("platform", "override"),
     [
-        ("darwin", None),  # the tool is missing or timed out: the seam returns None
+        ("darwin", None),
         ("linux", None),
         ("darwin", (36, "", "security: SecKeychainSearchCopyNext: User interaction is not allowed.\n")),
         ("darwin", (1, "", "")),
@@ -156,8 +154,6 @@ def test_the_storability_check_refuses_what_the_store_refuses_and_starts_no_tool
 
 
 class _Recorder:
-    """Stands in for `subprocess.run`: records the call and returns a result or raises."""
-
     def __init__(self, raises: BaseException | None = None):
         self.raises = raises
         self.calls: list[tuple[tuple, dict]] = []

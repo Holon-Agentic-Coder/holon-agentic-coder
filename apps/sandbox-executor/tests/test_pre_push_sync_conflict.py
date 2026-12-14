@@ -1,5 +1,3 @@
-"""Hermetic tests of the pre-push sync outcomes: non-ledger conflict, ledger-only conflict and clean sync."""
-
 import json
 import subprocess
 from pathlib import Path
@@ -39,7 +37,6 @@ def commit_file(repo: Path, name: str, text: str, message: str) -> None:
 
 
 def _build_repos(root: Path) -> None:
-    """A work clone on a feature branch and a peer clone, both of one bare remote whose main has a file and a ledger."""
     remote = root / "remote.git"
     subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(remote)], check=True)
     clones = []
@@ -60,13 +57,11 @@ def _build_repos(root: Path) -> None:
 
 @pytest.fixture
 def repos(tmp_path: Path, tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, Path]:
-    """A private copy of the work and peer clones and their remote, built once per run (``_build_repos``)."""
     copy_template(shared_template(tmp_path_factory, "pre-push-sync-conflict", _build_repos)[0], tmp_path)
     return tmp_path / "work", tmp_path / "peer"
 
 
 def advance_main(work: Path, peer: Path, name: str, text: str | None) -> None:
-    """Advance origin/main from the peer (text None deletes the file) and fetch it, as the host does."""
     if text is None:
         git(peer, "rm", "-q", name)
         git(peer, "commit", "-q", "-m", f"delete {name}")
@@ -80,7 +75,7 @@ def test_non_ledger_conflict_keeps_the_branch_and_records_a_sync_conflict_row(re
     work, peer = repos
     commit_file(work, "code.py", "x = 1\n", "executor edit")
     plan_tip = git(work, "rev-parse", "HEAD~1")
-    advance_main(work, peer, "code.py", None)  # a merged pull request deleted the file the branch modified
+    advance_main(work, peer, "code.py", None)
 
     ok, message = sync_and_reconcile_pre_push(str(work))
 

@@ -1,10 +1,3 @@
-"""Import layering guard: the flow engine never imports the CLI, and the launcher imports neither of them.
-
-Every import statement is collected from the AST, function-local ones included, and relative imports are resolved
-against the importing module's package, so a deferred `from sandbox_executor.cli import x` or `from ...cli import y`
-inside a function body cannot hide an edge. `sandbox_executor.flow.review.cli` is a flow module, not the CLI package.
-"""
-
 from __future__ import annotations
 
 import ast
@@ -19,8 +12,6 @@ PACKAGE_DIR = SRC_DIR / "sandbox_executor"
 CLI = "sandbox_executor.cli"
 FLOW = "sandbox_executor.flow"
 
-#: Names that left `cli/__init__.py` for `sandbox_executor.launcher`, or that `cli` imported only for that code; each
-#: stays importable from `sandbox_executor.cli`.
 MOVED_CLI_NAMES = (
     "AGENT_IMAGE_MAPPING",
     "BLOCKED_METADATA_HOSTS",
@@ -101,7 +92,6 @@ MOVED_CLI_NAMES = (
 
 
 def module_name(path: Path) -> str:
-    """The dotted module name of a source file under `SRC_DIR` (a package `__init__.py` names the package)."""
     parts = list(path.relative_to(SRC_DIR).with_suffix("").parts)
     if parts[-1] == "__init__":
         parts.pop()
@@ -109,17 +99,6 @@ def module_name(path: Path) -> str:
 
 
 def imported_modules(source: str, module: str, is_package: bool) -> list[tuple[int, str]]:
-    """Every `(line, dotted target)` imported anywhere in `source`, relative imports resolved.
-
-    Args:
-        source: Python source text.
-        module: Dotted name of the module the source belongs to.
-        is_package: True when the source is a package `__init__.py`.
-
-    Returns:
-        One entry per imported module, plus `<module>.<alias>` for each `from <module> import <alias>`, because the
-        alias may itself be a submodule.
-    """
     package = module if is_package else module.rpartition(".")[0]
     targets: list[tuple[int, str]] = []
     for node in ast.walk(ast.parse(source)):
@@ -133,7 +112,6 @@ def imported_modules(source: str, module: str, is_package: bool) -> list[tuple[i
 
 
 def _resolve_from(node: ast.ImportFrom, package: str) -> str:
-    """The absolute module named by a `from ... import` statement."""
     if node.level == 0:
         return node.module or ""
     anchor = package.split(".")[: len(package.split(".")) - (node.level - 1)]
@@ -141,12 +119,10 @@ def _resolve_from(node: ast.ImportFrom, package: str) -> str:
 
 
 def is_within(target: str, package: str) -> bool:
-    """True when `target` is `package` itself or one of its submodules."""
     return target == package or target.startswith(f"{package}.")
 
 
 def forbidden_edges(root: Path, forbidden: tuple[str, ...]) -> list[str]:
-    """`file:line -> target` for each import under `root` that reaches one of the `forbidden` packages."""
     edges: list[str] = []
     for path in sorted(root.rglob("*.py")):
         source = path.read_text(encoding="utf-8")
@@ -162,7 +138,6 @@ def test_flow_never_imports_the_cli_package() -> None:
 
 
 def test_flow_names_the_cli_package_in_no_string_literal() -> None:
-    """A dynamic `importlib.import_module("sandbox_executor.cli")` would bypass the AST walk."""
     hits = [
         str(path.relative_to(SRC_DIR))
         for path in sorted((PACKAGE_DIR / "flow").rglob("*.py"))

@@ -1,8 +1,3 @@
-"""The rejected resolver patch survives the container: a safe-directory-proof capture and a host-side copy.
-
-Hermetic: real git only in temporary repositories, ``uv`` faked, no network.
-"""
-
 from __future__ import annotations
 
 import json
@@ -34,7 +29,6 @@ def _git(repo: Path, *args: str) -> str:
 
 @pytest.fixture
 def worktree(tmp_path: Path) -> Path:
-    """A linked worktree with a staged edit, an unstaged edit, a new file and a secret-looking token."""
     main = tmp_path / "main"
     main.mkdir()
     _git(main, "init", "-q", "-b", "base")
@@ -70,7 +64,6 @@ def test_failed_pre_push_run_in_a_linked_worktree_saves_the_whole_change(
 
 
 def test_patch_survives_git_refusing_the_workspace_owner(worktree: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    # Git's own test hook for the "dubious ownership" refusal a container user meets on a bind mount.
     monkeypatch.setenv("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")
     assert rejected_attempt.uncommitted_diff(str(worktree))
     attempt = rejected_attempt.capture_rejected_attempt(str(worktree), 3, "FAILED tests/x.py::test_a")

@@ -1,5 +1,3 @@
-"""Tests for the pre-flight connectivity outage wait, driven by an injected sleep and clock (never a real sleep)."""
-
 import logging
 
 import pytest

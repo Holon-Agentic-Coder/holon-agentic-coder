@@ -1,5 +1,3 @@
-"""Tests for the stdout-only ``pr_url`` from ``create_or_update_pr`` and the non-interactive ``gh_env`` flags."""
-
 from __future__ import annotations
 
 import json
@@ -21,8 +19,6 @@ HINT_BLOCK = (
 
 
 class ScriptedGh:
-    """A ``subprocess.run`` stand-in that scripts gh results by subcommand and records argv and env."""
-
     def __init__(
         self,
         *,

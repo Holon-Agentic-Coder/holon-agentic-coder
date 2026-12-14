@@ -1,5 +1,3 @@
-"""Hermetic tests: Stage 4 review chatter inside one flow never promotes a KB-failure file."""
-
 from __future__ import annotations
 
 import json
@@ -31,8 +29,6 @@ def _row(action_id: str, target: str, minute: int) -> dict[str, Any]:
 
 
 class _Workspace:
-    """A tmp ledger, action index and KB/WB directories for one test."""
-
     def __init__(self, tmp_path: Path) -> None:
         self.ledger = tmp_path / "executions.jsonl"
         self.ledger.write_text("", encoding="utf-8")

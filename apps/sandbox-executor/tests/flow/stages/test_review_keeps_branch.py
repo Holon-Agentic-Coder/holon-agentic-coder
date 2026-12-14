@@ -1,5 +1,3 @@
-"""Stage 4 hands the shared flow worktree back on the execution branch, whatever the review loop did to HEAD."""
-
 from __future__ import annotations
 
 import os
@@ -19,7 +17,6 @@ from tests.review_fakes import clean_reviewer
 EXEC = "I-1-x/P-2-y/E-3-z/_"
 LEDGER = Path("holon-knowledge") / "ledger" / "executions.jsonl"
 PACKAGE = Path(__file__).resolve().parents[3] / "src" / "sandbox_executor"
-#: The modules that run during Stage 4, host and container side.
 REVIEW_STAGE_MODULES = [
     "flow/stages/review.py",
     *sorted(str(p.relative_to(PACKAGE)) for p in (PACKAGE / "flow" / "review").glob("*.py")),
@@ -38,7 +35,6 @@ def _git(repo: Path, *args: str) -> str:
 
 @pytest.fixture
 def flow_worktree(tmp_path: Path) -> Path:
-    """A flow worktree with the execution branch checked out and a committed ledger."""
     path = tmp_path / "flow"
     subprocess.run(["git", "init", "-q", "-b", EXEC, str(path)], capture_output=True, check=True)
     (path / LEDGER).parent.mkdir(parents=True)
@@ -49,7 +45,6 @@ def flow_worktree(tmp_path: Path) -> Path:
 
 
 def _detach_and_append_a_row(repo_dir: str) -> None:
-    """What the incident's unnamed step did: detach HEAD at the branch tip while a ledger row sits uncommitted."""
     subprocess.run(["git", "checkout", "-q", "--detach", "HEAD"], cwd=repo_dir, check=True)
     with (Path(repo_dir) / LEDGER).open("a", encoding="utf-8") as ledger:
         ledger.write('{"action_id": "ACT-REV-1"}\n')
@@ -89,7 +84,6 @@ def _run_stage(monkeypatch: pytest.MonkeyPatch, worktree: Path, loop) -> tuple[F
 
 
 def _assert_on_branch_with_the_row_committed(worktree: Path) -> None:
-    """The detached HEAD is re-attached first, so the exit commits the row on the branch and leaves a clean tree."""
     assert _git(worktree, "symbolic-ref", "--short", "HEAD") == EXEC
     assert _git(worktree, "status", "--porcelain") == ""
     assert '"ACT-REV-1"' in _git(worktree, "show", f"HEAD:{LEDGER.as_posix()}")
@@ -105,7 +99,6 @@ def test_after_a_review_iteration_the_worktree_is_on_the_execution_branch(
     _assert_on_branch_with_the_row_committed(flow_worktree)
     assert any("Stage 4 review loop left the worktree HEAD detached at" in line for line in ctx.logs)
     assert any(f"re-attached '{EXEC}'" in line for line in ctx.logs)
-    # Acceptance criterion 3: the stage itself never checks out a bare commit in the shared worktree.
     bare = [
         c for c in calls if c[:1] in (["checkout"], ["switch"]) and any(a == "--detach" or _SHA.match(a) for a in c)
     ]

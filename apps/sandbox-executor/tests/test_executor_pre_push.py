@@ -1,5 +1,3 @@
-"""Tests for ``entrypoint/executor/pre_push.py``: pre-push synchronisation and ledger conflict reconciliation."""
-
 import json
 import os
 import subprocess

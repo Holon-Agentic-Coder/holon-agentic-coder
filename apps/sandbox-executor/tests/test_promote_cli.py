@@ -1,5 +1,3 @@
-"""Hermetic tests: `holon promote --pending` reports only the knowledge items it newly promoted."""
-
 from __future__ import annotations
 
 import argparse
@@ -12,7 +10,6 @@ from sandbox_executor.knowledge.index import ActionIndexDatabase
 
 
 def _seed_worktree(worktree: Path) -> None:
-    """Seed the worktree's action index with one qualifying failure mode."""
     index_dir = worktree / "holon-knowledge" / ".index"
     index_dir.mkdir(parents=True)
     seed_ledger = index_dir / "seed.jsonl"
@@ -27,7 +24,6 @@ def _run(worktree: Path, dry_run: bool = False) -> int:
 
 
 def test_promote_cli_reports_newly_promoted_items_only(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    """The first run reports the new item; the second reports zero."""
     _seed_worktree(tmp_path)
 
     assert _run(tmp_path, dry_run=True) == 0

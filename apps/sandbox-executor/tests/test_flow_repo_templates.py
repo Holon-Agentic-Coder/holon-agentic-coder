@@ -1,5 +1,3 @@
-"""The fast flow history builder gives what ``build_flow_repos`` and ``commit_on`` give, and copies stay private."""
-
 from __future__ import annotations
 
 import os
@@ -29,7 +27,6 @@ COMMITS = (
 
 
 def _state(work: Path) -> dict[str, str]:
-    """Everything a flow test can see of a work clone and its origin, with the root path masked."""
     origin = work.parent / "origin.git"
     return {
         "refs": _git(work, "for-each-ref", "--format=%(refname) %(tree) %(upstream)"),
@@ -38,8 +35,6 @@ def _state(work: Path) -> dict[str, str]:
         "head": _git(work, "symbolic-ref", "HEAD"),
         "config": _git(work, "config", "--list", "--local").replace(str(work.parent), "ROOT"),
         "status": _git(work, "status", "--porcelain", "--branch"),
-        # Each ref's history rather than one graph: the fast build's commits share a timestamp, so the order git
-        # log gives to the tips of different branches is not the order the commits were made in.
         **{
             f"log {ref}": _git(work, "log", "--format=%s %an %ae", ref)
             for ref in _git(work, "for-each-ref", "--format=%(refname)").splitlines()
@@ -79,7 +74,6 @@ def test_a_copy_is_private_and_the_template_read_only(tmp_path_factory, tmp_path
     assert repos.shas == again.shas and _git(repos.work, "rev-parse", "origin/main") == repos.shas[0]
     commit_on(repos.work, "main", {"z.txt": "z\n"}, "mine")
     assert _git(again.origin, "rev-parse", "main") == repos.shas[0] != _git(repos.origin, "rev-parse", "main")
-    # The template this test copied: shared_template hands back the root it built for the same name.
     name = template_name("flow-history", sorted(BASE.items()), list(COMMITS[:1]), [])
     template = shared_template(tmp_path_factory, name, lambda root: pytest.fail("the template was not built"))[0]
     assert (template / "work" / "a.txt").is_file() and not os.access(template / "work" / "a.txt", os.W_OK)

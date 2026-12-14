@@ -1,5 +1,3 @@
-"""Tests for the guarded child merge: the pure refusal check and ``merge_child_pr`` against a fake ``gh``."""
-
 from __future__ import annotations
 
 import subprocess
@@ -21,7 +19,6 @@ from tests.repo_templates import copy_template, shared_template
 
 PLAN = "I-1-root/P-2-agent-model/_"
 CHILD_EXEC = "I-1-root/P-2-agent-model--1-add-the-parser/P-3-agent-model/E-4-agent-model/_"
-# Never passed to ``gh pr merge``, whatever merge methods the repository allows.
 FORBIDDEN_FLAGS = ("--rebase", "--auto", "--admin", "--delete-branch")
 
 
@@ -60,7 +57,6 @@ def _commit(work: Path, branch: str, start: str, path: str, text: str) -> None:
 
 
 def _build_merge_repos(root: Path) -> None:
-    """Bare origin holding main, the plan branch and a child execution branch cut from it; plus a host clone."""
     origin = root / "origin.git"
     subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(origin)], check=True, capture_output=True)
     work = root / "seed"
@@ -78,13 +74,11 @@ def _build_merge_repos(root: Path) -> None:
 
 @pytest.fixture(scope="session")
 def merge_repos_template(tmp_path_factory: pytest.TempPathFactory, hermetic_git_config: str) -> Path:
-    """The repositories of ``_build_merge_repos``, built once and read-only; ``repos`` hands every test its own copy."""
     return shared_template(tmp_path_factory, "merge-repos-template", _build_merge_repos)[0]
 
 
 @pytest.fixture
 def repos(merge_repos_template: Path, tmp_path: Path) -> tuple[Path, Path, Path]:
-    """The test's own copy of the template: ``(origin, host, work)``, ``work`` being the seed clone."""
     copy_template(merge_repos_template, tmp_path)
     return tmp_path / "origin.git", tmp_path / "host", tmp_path / "seed"
 
@@ -209,7 +203,6 @@ def test_a_green_mergeable_pr_is_merged_with_a_merge_commit_only(repos, tmp_path
 
     assert result.merged is True and result.already_merged is False
     assert result.merge_commit == gh.sha(PLAN)
-    # A two-parent merge commit whose second parent is the child head.
     assert _git(origin, "rev-list", "--parents", "-n", "1", gh.sha(PLAN)).split()[1:] == [
         _git(origin, "rev-parse", f"{gh.sha(PLAN)}^1"),
         head,
@@ -222,7 +215,6 @@ def test_a_green_mergeable_pr_is_merged_with_a_merge_commit_only(repos, tmp_path
 def test_a_repository_allowing_only_merge_commits_uses_a_merge_commit(repos, tmp_path):
     origin, host, _ = repos
     gh, number = _fake(tmp_path, origin)
-    # A repository allowing a squash as well is the fake's default, which the test above merges.
     gh.allow_squash_merge = False
     head = gh.sha(CHILD_EXEC)
 
@@ -245,7 +237,6 @@ def test_a_squash_only_repository_merges_the_child_with_a_squash(repos, tmp_path
     (call,) = gh.merge_calls()
     assert call == ["pr", "merge", str(number), "--squash", "--match-head-commit", head]
     assert not any(flag in call for flag in (*FORBIDDEN_FLAGS, "--merge"))
-    # A single-parent commit on top of the old plan tip that carries the child's change.
     assert _git(origin, "rev-list", "--parents", "-n", "1", gh.sha(PLAN)).split()[1:] == [plan_before]
     assert _git(origin, "show", f"refs/heads/{PLAN}:src/parser.py") == "PARSER = 1"
 
@@ -265,7 +256,6 @@ def test_a_repository_allowing_neither_method_is_refused_before_any_push(
     repos, tmp_path, allow_merge, allow_squash, allow_rebase
 ):
     origin, host, work = repos
-    # A stale child: an allowed method would first push the plan branch into its head.
     _commit(work, PLAN, f"origin/{PLAN}", "src/sibling.py", "SIBLING = 1\n")
     gh, number = _fake(tmp_path, origin)
     gh.allow_merge_commit, gh.allow_squash_merge, gh.allow_rebase_merge = allow_merge, allow_squash, allow_rebase
@@ -277,7 +267,6 @@ def test_a_repository_allowing_neither_method_is_refused_before_any_push(
 
 
 def _wrapped(gh: FakeGitHub, stdout: str):
-    """A runner that answers the merge-settings lookup with ``stdout`` and passes every other call to ``gh``."""
 
     def runner(args: list[str], cwd: str) -> subprocess.CompletedProcess[str]:
         if args[:1] == ["api"]:
@@ -342,7 +331,6 @@ def test_an_already_merged_pr_is_an_idempotent_success(repos, tmp_path):
 
 def test_a_stale_child_gets_the_plan_branch_merged_in_before_it_is_merged(repos, tmp_path):
     origin, host, work = repos
-    # The plan branch moved on (an earlier sibling merged) after this child was cut.
     _commit(work, PLAN, f"origin/{PLAN}", "src/sibling.py", "SIBLING = 1\n")
     sibling_tip = _git(origin, "rev-parse", f"refs/heads/{PLAN}")
     gh, number = _fake(tmp_path, origin)
@@ -352,7 +340,6 @@ def test_a_stale_child_gets_the_plan_branch_merged_in_before_it_is_merged(repos,
     assert result.merged is True
     child_head = gh.sha(CHILD_EXEC)
     assert subprocess.run(["git", "merge-base", "--is-ancestor", sibling_tip, child_head], cwd=origin).returncode == 0
-    # The merge was matched against the head that already contains the plan branch.
     assert gh.merge_calls()[0][-1] == child_head
 
 
@@ -361,7 +348,6 @@ def test_checks_that_register_late_on_the_pushed_child_head_are_waited_for(repos
     origin, host, work = repos
     _commit(work, PLAN, f"origin/{PLAN}", "src/sibling.py", "SIBLING = 1\n")
     gh, number = _fake(tmp_path, origin)
-    # CI on the head that brought the plan branch in has not registered for the first two polls.
     gh.unregistered_checks_calls = 2
 
     result = merge_child_pr(str(host), number, PLAN, runner=gh)
@@ -410,7 +396,7 @@ def test_merge_branch_detailed_reports_the_merged_source_commit(repos):
 
     assert merged.source_sha == main_sha and merged.target_sha == _git(origin, "rev-parse", PLAN).strip()
     assert merged.merge_commit == merged.target_sha
-    assert again.source_sha == main_sha and again.target_sha == merged.target_sha  # already contained: no new commit
+    assert again.source_sha == main_sha and again.target_sha == merged.target_sha
     assert again.merge_commit is None
 
 
@@ -486,6 +472,5 @@ def test_an_injected_adapter_reaches_the_same_refusals_and_lookups(repos, tmp_pa
     assert merge_module.view_pr(str(host), str(number), github=github)["baseRefName"] == "main"
     cli.default_branch = None
     assert lookup_default_branch(str(host), github=github) is None
-    # An explicit runner still wins over the adapter.
     other = FakeGitHub(origin, tmp_path, default_branch="trunk")
     assert lookup_default_branch(str(host), runner=other, github=github) == "trunk"

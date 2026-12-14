@@ -1,5 +1,3 @@
-"""Plan lookups in calibration keyed on the intent and plan id, never the plan id alone."""
-
 import json
 import logging
 from pathlib import Path
@@ -28,7 +26,6 @@ def _write_plan(root: Path, rel: str, ev: float) -> None:
 
 
 def test_twin_intents_planned_in_one_second_resolve_to_their_own_plan_rows(tmp_path: Path) -> None:
-    """Same runner, model and second under two intents: one plan id, two plan files, two rows, resolved apart."""
     plan_id = "P-1794567531-CLA-CS5.5"
     ledger = tmp_path / "holon-knowledge" / "ledger" / "plans.jsonl"
     ledger.parent.mkdir(parents=True)
@@ -92,7 +89,6 @@ def test_execution_rows_never_match_across_plans_even_with_one_execution_id() ->
     row = {"entry_type": "summary", "execution_id": "E-9-CLA-CS5.5", "plan_branch": "I-1-alpha/P-2-CLA-CS5.5/_"}
     assert is_matching_record(row, "E-9-CLA-CS5.5", "I-1-alpha/P-2-CLA-CS5.5/_")
     assert not is_matching_record(row, "E-9-CLA-CS5.5", "I-1-beta/P-2-CLA-CS5.5/_")
-    # A review row of the plan matches through its plan; a bare id lookup without a plan matches on the id.
     assert is_matching_record({**row, "execution_id": "REV-1"}, "E-9-CLA-CS5.5", "I-1-alpha/P-2-CLA-CS5.5/_")
     assert is_matching_record(row, "E-9-CLA-CS5.5", "")
 

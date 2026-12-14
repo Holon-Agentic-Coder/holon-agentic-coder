@@ -1,12 +1,3 @@
-"""Frozen copy of ``ledger/query.py::query_ledger`` at commit ``6ab13d19``, kept only as a parity oracle.
-
-``tests/test_ledger_query_parity.py`` runs this copy and the live ``query_ledger`` over the repository's real,
-append-only ledgers and asserts identical results, so the check stays valid as the ledgers grow. Do not edit this
-module to follow later changes to ``query_ledger`` and never import it from ``src``: its whole value is that it is the
-behaviour before the predicate refactor. Only the public names differ from the original
-(``reference_query_ledger``, ``ReferenceLedgerQuery``).
-"""
-
 from __future__ import annotations
 
 import json
@@ -85,20 +76,6 @@ def _parse_target_labels(labels: list[str] | str | None) -> list[str]:
 
 @dataclass(frozen=True, kw_only=True)
 class ReferenceLedgerQuery:
-    """The filters ``query_ledger`` applies; constructing one with an unknown or misspelt filter raises TypeError.
-
-    Attributes:
-        entry_type: Filter by entry type ('action', 'summary', or 'all'/None).
-        category: Filter by category (e.g. 'code', 'test', 'doc').
-        labels: Filter by labels (matches if any label exists in record).
-        target: Substring match on target or plan_branch.
-        outcome: Match on outcome or status.
-        origin: Match on action_origin.
-        review_severity: Match on review_severity.
-        query: Case-insensitive search across summary/action/target/error fields.
-        limit: Maximum number of matching records to return.
-    """
-
     entry_type: str | None = None
     category: str | None = None
     labels: list[str] | str | None = None
@@ -111,18 +88,6 @@ class ReferenceLedgerQuery:
 
 
 def reference_query_ledger(ledger_path: str, **filters: Any) -> list[dict[str, Any]]:
-    """Stream and filter execution ledger records.
-
-    Args:
-        ledger_path: Path to the execution ledger file (e.g. executions.jsonl).
-        **filters: Keyword filters, the fields of ``LedgerQuery``.
-
-    Returns:
-        List of matching record dictionaries.
-
-    Raises:
-        TypeError: When a filter is not a ``LedgerQuery`` field, so a misspelt filter never silently matches all.
-    """
     spec = ReferenceLedgerQuery(**filters)
     if not os.path.exists(ledger_path):
         return []

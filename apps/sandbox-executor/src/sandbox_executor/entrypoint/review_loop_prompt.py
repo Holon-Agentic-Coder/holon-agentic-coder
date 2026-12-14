@@ -5,6 +5,7 @@ import os
 from collections.abc import Sequence
 from typing import Any
 
+from sandbox_executor.entrypoint.executor.impacted_tests import resolve_impacted_tests
 from sandbox_executor.execution_notes_format import own_execution_notes_for_branch
 from sandbox_executor.module_budget_guard import MODULE_BUDGET_CONFIG
 from sandbox_executor.plan_artifact_format import own_plan_artifacts_for_branch
@@ -140,6 +141,24 @@ def _touch_set_prompt_section(touch_set: Any, head_branch: str = "") -> str:
     )
 
 
+def _impacted_test_prompt_line(repo_dir: str, candidate_paths: Sequence[str]) -> str:
+    if not repo_dir or not os.path.isdir(repo_dir):
+        return ""
+    selection = resolve_impacted_tests(repo_dir, candidate_paths)
+    if selection.runs_full_suite:
+        return ""
+    return (
+        "- For fast iteration, run the AST-impacted tests for this change first with "
+        f"`{' '.join(selection.command)}`.\n"
+    )
+
+
+def _resolver_impacted_paths(findings: list[FindingRow], touch_set: Any) -> tuple[str, ...]:
+    parsed = _parse_touch_set(touch_set)
+    touch_paths = [entry.path for entry in parsed.entries] if parsed else []
+    return tuple(dict.fromkeys([*touch_paths, *(row.path for row in findings)]))
+
+
 def _build_resolver_prompt(
     repo_dir: str,
     head_branch: str,
@@ -168,6 +187,7 @@ def _build_resolver_prompt(
         else ""
     )
     touch_section = _touch_set_prompt_section(kwargs.get("touch_set"), head_branch=head_branch)
+    impacted_line = _impacted_test_prompt_line(repo_dir, _resolver_impacted_paths(findings, kwargs.get("touch_set")))
     return (
         f"# Holon Stage 4 Resolver Pass (Iteration {iteration})\n\n"
         f"You are operating in `{repo_dir}` on branch `{head_branch}`.\n"
@@ -183,6 +203,7 @@ def _build_resolver_prompt(
         "reason (`not diff-grounded`, `inaccurate`, or `conflicting with a higher-severity finding`).\n"
         "- A `nit` asking to remove a docstring or non-`# why:` comment is always `applied` (never rejected).\n"
         f"{ci_instruction}"
+        f"{impacted_line}"
         "A `uv.lock` change that no `pyproject.toml` dependency or `requires-python` change explains is a defect: "
         "revert it with `git checkout <base> -- uv.lock`, run `uv` only with `UV_FROZEN=1`, and never "
         "commit an incidental rewrite.\n"

@@ -5,7 +5,7 @@ from collections.abc import Callable, Sequence
 from pathlib import Path, PurePosixPath
 
 from sandbox_executor.entrypoint.conflict_resolver_verify import run_cmd
-from sandbox_executor.entrypoint.uv_lock import FROZEN_ENV_NAME, frozen_env
+from sandbox_executor.entrypoint.uv_lock import FROZEN_ENV_NAME, LOCK_FILE, frozen_env
 
 MechanicalResolver = Callable[[str, str, str], bool]
 ConflictSides = tuple[list[str], list[str], list[str] | None]
@@ -15,7 +15,6 @@ DIFF3_MARKER = "|||||||"
 SECTION_TRANSITIONS = {"<<<<<<<": "ours", "=======": "theirs", ">>>>>>>": "both"}
 LEDGER_DIR_PARTS = ("holon-knowledge", "ledger")
 MARKDOWN_DIRS = ("plans", "executions")
-LOCK_FILE = "uv.lock"
 
 
 def _has_marker_lines(lines: Sequence[str]) -> bool:
@@ -35,8 +34,6 @@ def _split_conflict_sides(content: str) -> tuple[list[str], list[str]] | None:
     theirs: list[str] = []
     section = "both"
     for line in lines:
-        if line.startswith(DIFF3_MARKER):
-            return None
         marker = next((m for m in SECTION_TRANSITIONS if line.startswith(m)), None)
         if marker is not None:
             section = SECTION_TRANSITIONS[marker]

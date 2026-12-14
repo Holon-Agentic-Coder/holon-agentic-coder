@@ -10,6 +10,8 @@ from sandbox_executor.entrypoint.conflict_resolver import DECISION_PATH, Resolve
 from sandbox_executor.entrypoint.conflict_resolver_mechanical import resolve_mechanical_paths
 from sandbox_executor.entrypoint.conflict_resolver_verify import RESOLVED, Verdict
 
+from tests.hermetic_fixtures import uv_available
+
 LEDGER_PATHS = [
     "holon-knowledge/ledger/intents.jsonl",
     "holon-knowledge/ledger/plans.jsonl",
@@ -198,6 +200,23 @@ def test_uv_lock_child_runs_under_an_env_that_allows_rewriting(tmp_path: Path, m
     resolve_mechanical_paths(str(repo), ("uv.lock",), merge_base)
     lock_env = runner.calls[0][1]
     assert lock_env is not None and "UV_FROZEN" not in lock_env
+
+
+@pytest.mark.skipif(not uv_available(), reason="uv is not available to run a real lock child")
+def test_uv_lock_child_really_rewrites_the_lockfile_marker_free(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # why: the stubbed tests only inspect the env dict handed to run_cmd; this executes a real uv
+    # why: lock child so the marker-free rewrite of uv.lock is proven, not just the environment overlay
+    monkeypatch.setenv("UV_PYTHON_DOWNLOADS", "never")
+    repo, merge_base = _uv_lock_conflict_repo(tmp_path)
+    _write(repo, "pyproject.toml", '[project]\nname = "fixture"\nversion = "0.1.0"\nrequires-python = ">=3.11"\n')
+    settled, remaining = resolve_mechanical_paths(str(repo), ("uv.lock",), merge_base)
+    assert settled == ["uv.lock"] and remaining == []
+    lockfile = (repo / "uv.lock").read_text(encoding="utf-8")
+    assert 'name = "fixture"' in lockfile
+    markers = conflict_resolver_mechanical.GIT_MARKERS
+    assert not any(line.startswith(marker) for line in lockfile.splitlines() for marker in markers)
 
 
 def test_uv_lock_regeneration_failure_escalates_and_restores(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

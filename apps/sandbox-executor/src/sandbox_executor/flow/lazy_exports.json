@@ -906,6 +906,13 @@
     "log_skipped_post",
     "post_review_consensus"
   ],
+  "sandbox_executor.flow.review.pre_resolver_scope_filter": [
+    "BLOCKING_SEVERITIES",
+    "BOUNDARY_HEADING",
+    "allowed_paths",
+    "pre_resolver_out_of_scope_request",
+    "render_touch_set_prompt_section"
+  ],
   "sandbox_executor.flow.review.proxy_env": [
     "review_proxy_env"
   ],

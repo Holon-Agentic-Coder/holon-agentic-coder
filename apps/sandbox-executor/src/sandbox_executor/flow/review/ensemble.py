@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import json
 import logging
 import os
@@ -15,10 +16,16 @@ from sandbox_executor.flow.git_refs import _resolve_branch_ref
 from sandbox_executor.flow.github.pr import generate_semantic_pr_metadata
 from sandbox_executor.flow.review.delta_review_forwarding import discard_forwarded_decision, forward_scoped_decision
 from sandbox_executor.flow.review.delta_review_request import scoped_review_request
+from sandbox_executor.flow.review.pre_resolver_scope_filter import render_touch_set_prompt_section
 from sandbox_executor.flow.review.records import _attach_transported_detail, render_reviewer_summary_line
 from sandbox_executor.quota_park import read_quota_stop
 from sandbox_executor.redaction import redact_agent_secrets
-from sandbox_executor.review_ensemble import ConsensusVerdict, ReviewerResult, build_review_request
+from sandbox_executor.review_ensemble import (
+    ConsensusVerdict,
+    ReviewerResult,
+    ReviewRequest,
+    build_review_request,
+)
 from sandbox_executor.review_target import ReviewTarget, ReviewTargetError, resolve_review_target
 
 logger = logging.getLogger(__name__)
@@ -56,6 +63,27 @@ def _review_base_ref(repo_dir: str, target: ReviewTarget, target_branch: str) ->
     return _resolve_branch_ref(repo_dir, base, prefer_remote=True) or base
 
 
+def _touch_set_boundary_section(context: FlowContext, head_sha: str) -> str | None:
+    # why: lazy import keeps entrypoint.review_loop from loading flow.stages at import time.
+    from sandbox_executor.flow.stages.touch_set_guard import _resolve_effective_touch_set
+
+    scope = (context.intent_data or {}).get("scope")
+    try:
+        touch_set = _resolve_effective_touch_set(context, head_ref=head_sha)
+    except (RuntimeError, OSError):
+        return None
+    return render_touch_set_prompt_section(touch_set, scope if isinstance(scope, list) else None)
+
+
+def _with_touch_set_boundary(request: ReviewRequest | None, context: FlowContext) -> ReviewRequest | None:
+    if request is None:
+        return None
+    section = _touch_set_boundary_section(context, request.head_sha)
+    if section is None:
+        return request
+    return dataclasses.replace(request, pr_body=f"{request.pr_body}\n\n{section}")
+
+
 def _ensemble_iteration(  # noqa: PLR0913
     context: FlowContext,
     target: ReviewTarget,
@@ -74,6 +102,7 @@ def _ensemble_iteration(  # noqa: PLR0913
         )
     except (RuntimeError, OSError) as exc:
         return [], f"Could not build the review diff for '{target.head_branch}': {redact_agent_secrets(str(exc))}"
+    request = _with_touch_set_boundary(request, context)
     try:
         results = ensemble_fn(request, agent=context.agent, model=context.model, size=ensemble_size)
     except Exception as exc:

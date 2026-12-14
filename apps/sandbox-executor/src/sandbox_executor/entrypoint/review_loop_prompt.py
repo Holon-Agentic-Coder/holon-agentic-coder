@@ -2,10 +2,11 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 from collections.abc import Sequence
 from typing import Any
 
-from sandbox_executor.entrypoint.executor.impacted_tests import resolve_impacted_tests
+from sandbox_executor.entrypoint.executor.impacted_tests import TARGETED_COMMAND_PREFIX, resolve_impacted_tests
 from sandbox_executor.execution_notes_format import own_execution_notes_for_branch
 from sandbox_executor.module_budget_guard import MODULE_BUDGET_CONFIG
 from sandbox_executor.plan_artifact_format import own_plan_artifacts_for_branch
@@ -141,6 +142,14 @@ def _touch_set_prompt_section(touch_set: Any, head_branch: str = "") -> str:
     )
 
 
+# why: `uv run task test` excludes these marks, so a targeted gate without the marker runs the slow suites too
+UNIT_TEST_MARKER_SELECTION = ("-m", "not integration_test and not stress")
+
+
+def targeted_impacted_command(files: Sequence[str]) -> tuple[str, ...]:
+    return (*TARGETED_COMMAND_PREFIX, *UNIT_TEST_MARKER_SELECTION, *files)
+
+
 def _impacted_test_prompt_line(repo_dir: str, candidate_paths: Sequence[str]) -> str:
     if not repo_dir or not os.path.isdir(repo_dir):
         return ""
@@ -149,7 +158,7 @@ def _impacted_test_prompt_line(repo_dir: str, candidate_paths: Sequence[str]) ->
         return ""
     return (
         "- For fast iteration, run the AST-impacted tests for this change first with "
-        f"`{' '.join(selection.command)}`.\n"
+        f"`{shlex.join(targeted_impacted_command(selection.files))}`.\n"
     )
 
 

@@ -13,6 +13,7 @@ from sandbox_executor.entrypoint.resolver_doc_only import (
     _documentation_only_change,
     _register_untracked,
     _repo_wide_scan_tests,
+    _status_entries,
 )
 from sandbox_executor.entrypoint.resolver_test_failure import resolver_test_verdict
 from sandbox_executor.entrypoint.review_failure_detail import clear_full_output, with_short_summary
@@ -21,6 +22,7 @@ from sandbox_executor.entrypoint.review_loop_commit import (
     RunCmd,
     _bounded_error_context,
 )
+from sandbox_executor.entrypoint.review_loop_prompt import targeted_impacted_command
 from sandbox_executor.entrypoint.review_markdown_gate import MarkdownGateOutcome
 from sandbox_executor.entrypoint.review_verification import verification_error
 from sandbox_executor.entrypoint.uv_lock import LockfileMismatchError, frozen_env
@@ -64,22 +66,36 @@ def _remote_covers_pushed_head(remote_ci_enabled: bool | None) -> bool:
     return not is_truthy(env_value("HOLON_DISABLE_REMOTE_CI"))
 
 
+_PORCELAIN_STATUS_WIDTH = 3
+_RENAME_STATUS_CODES = frozenset({"R", "C"})
+
+
+def _worktree_paths(entries: list[str]) -> list[str]:
+    paths: list[str] = []
+    index = 0
+    while index < len(entries):
+        entry = entries[index]
+        if len(entry) > _PORCELAIN_STATUS_WIDTH:
+            paths.append(entry[_PORCELAIN_STATUS_WIDTH:])
+            # why: a rename or copy entry keeps its original path in the next -z field, which is not a separate change
+            if entry[0] in _RENAME_STATUS_CODES or entry[1] in _RENAME_STATUS_CODES:
+                index += 1
+        index += 1
+    return paths
+
+
 def _changed_worktree_paths(repo_dir: str, run_cmd: RunCmd) -> tuple[str, ...]:
-    status = run_cmd(
-        ["git", "status", "--porcelain", "-z", "--untracked-files=all", *_RESOLVER_PATHSPEC],
-        cwd=repo_dir,
-        check=False,
-    )
-    if status.returncode != 0:
+    entries = _status_entries(repo_dir, run_cmd, _RESOLVER_PATHSPEC)
+    if entries is None:
         return ()
-    tokens = (status.stdout or "").split("\0")
-    return tuple(dict.fromkeys(token[3:] for token in tokens if len(token) > 3))
+    return tuple(dict.fromkeys(_worktree_paths(entries)))
 
 
 def _pre_push_test_command(repo_dir: str, run_cmd: RunCmd, remote_ci_enabled: bool | None) -> tuple[str, ...]:
     if not _remote_covers_pushed_head(remote_ci_enabled):
         return FULL_SUITE_COMMAND
-    return resolve_impacted_tests(repo_dir, _changed_worktree_paths(repo_dir, run_cmd)).command
+    selection = resolve_impacted_tests(repo_dir, _changed_worktree_paths(repo_dir, run_cmd))
+    return FULL_SUITE_COMMAND if selection.runs_full_suite else targeted_impacted_command(selection.files)
 
 
 def _verify_tests(

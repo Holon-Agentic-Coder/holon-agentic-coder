@@ -10,7 +10,8 @@ from sandbox_executor.entrypoint.review_loop_prompt import FindingRow, _build_re
 
 CHANGED_STATUS = " M pkg/widget.py\0"
 FULL_SUITE = ["uv", "run", "task", "test"]
-IMPACTED_RUN = ["uv", "run", "pytest", "tests/test_widget.py"]
+UNIT_MARKERS = ["-m", "not integration_test and not stress"]
+IMPACTED_RUN = ["uv", "run", "pytest", *UNIT_MARKERS, "tests/test_widget.py"]
 DISPOSITIONS_PATH = "/tmp/dispositions.json"
 
 
@@ -65,7 +66,7 @@ def test_resolver_prompt_names_the_targeted_impacted_command(tmp_path: Path) -> 
     prompt = _build_resolver_prompt(
         str(repo), "intent-branch", 1, [_finding("pkg/widget.py")], DISPOSITIONS_PATH, touch_set=("pkg/widget.py",)
     )
-    assert "uv run pytest tests/test_widget.py" in prompt
+    assert "uv run pytest -m 'not integration_test and not stress' tests/test_widget.py" in prompt
 
 
 def test_resolver_prompt_is_unchanged_when_no_impacted_test_matches(tmp_path: Path) -> None:
@@ -90,6 +91,28 @@ def test_verify_tests_runs_the_targeted_command_when_remote_ci_active(tmp_path: 
     assert outcome == (True, True, None)
     assert IMPACTED_RUN in runner.uv_runs()
     assert FULL_SUITE not in runner.uv_runs()
+
+
+def test_impacted_run_carries_the_unit_marker_selection(tmp_path: Path) -> None:
+    repo = _repo_with_impacted_test(tmp_path)
+    runner = _RecordingRunCmd(status_output=CHANGED_STATUS)
+    review_loop_verify._verify_tests(str(repo), 1, callbacks=_callbacks(runner), remote_ci_enabled=True)
+    gate = runner.uv_runs()[0]
+    assert gate[:3] == ["uv", "run", "pytest"]
+    assert gate[3 : 3 + len(UNIT_MARKERS)] == UNIT_MARKERS
+
+
+def test_impacted_path_discovery_shares_the_documentation_status_parser(tmp_path: Path) -> None:
+    repo = _repo_with_impacted_test(tmp_path)
+    runner = _RecordingRunCmd(status_output=CHANGED_STATUS)
+    review_loop_verify._changed_worktree_paths(str(repo), runner)
+    assert list(runner.calls[0][:6]) == ["git", "status", "--porcelain", "-z", "--untracked-files=all", "--no-renames"]
+
+
+def test_rename_entries_do_not_leak_the_original_path(tmp_path: Path) -> None:
+    repo = _repo_with_impacted_test(tmp_path)
+    runner = _RecordingRunCmd(status_output="R  tests/test_widget.py\0pkg/old_widget.py\0")
+    assert review_loop_verify._changed_worktree_paths(str(repo), runner) == ("tests/test_widget.py",)
 
 
 def test_verify_tests_falls_back_to_full_suite_when_nothing_matches(tmp_path: Path) -> None:

@@ -158,6 +158,8 @@ class FlowContext:
     # why: an agent-resolved target merge is re-reviewed only on these paths; empty means the full PR diff.
     review_scope_paths: list[str] = field(default_factory=list)
     review_state: dict[str, Any] = field(default_factory=dict)
+    step_timings: dict[str, Any] = field(default_factory=dict)
+    token_usage: dict[str, Any] = field(default_factory=dict)
     # why: never checkpointed; False once merged-head CI restarts of Stage 4 hit their cap.
     merged_head_restart_allowed: bool = field(default=True, repr=False, compare=False)
     # why: never checkpointed; None means launcher.role_dispatch.dispatch_role_agent.
@@ -214,6 +216,8 @@ class FlowContext:
             "carried_review_findings": self.carried_review_findings,
             "review_scope_paths": self.review_scope_paths,
             "review_state": self.review_state,
+            "step_timings": self.step_timings,
+            "token_usage": self.token_usage,
             "stage_results": {k: v.to_dict() for k, v in self.stage_results.items()},
             "logs": self.logs,
         }
@@ -257,6 +261,8 @@ class FlowContext:
             carried_review_findings=list(data.get("carried_review_findings") or []),
             review_scope_paths=list(data.get("review_scope_paths") or []),
             review_state=dict(data.get("review_state") or {}),
+            step_timings=dict(data.get("step_timings") or {}),
+            token_usage=dict(data.get("token_usage") or {}),
             stage_results=parsed_results,
             logs=data.get("logs", []),
         )

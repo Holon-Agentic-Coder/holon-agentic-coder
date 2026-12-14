@@ -412,6 +412,17 @@
   "sandbox_executor.flow.github.forge": [
     "GitForge"
   ],
+  "sandbox_executor.flow.github.issues": [
+    "IN_PROGRESS_LABEL",
+    "WorkItemIssue",
+    "WorkItemVerdict",
+    "abandon_work_item",
+    "clear_work_item_in_progress",
+    "lookup_work_item",
+    "mark_work_item_in_progress",
+    "valid_work_item",
+    "work_item_error"
+  ],
   "sandbox_executor.flow.github.merge": [
     "BranchMerge",
     "MERGE_POLL_SECONDS",

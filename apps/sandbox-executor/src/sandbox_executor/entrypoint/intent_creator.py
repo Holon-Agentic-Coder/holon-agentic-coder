@@ -4,6 +4,7 @@ import os
 import subprocess
 import sys
 from datetime import UTC, datetime
+from typing import Any
 
 from sandbox_executor.agent_runner import get_workspace_dir
 from sandbox_executor.entrypoint.execution_workspace import start_branch_from_host_fetch
@@ -77,6 +78,23 @@ def _drop_interrupted_run_rows(repo_dir: str, intents_file_path: str, branch: st
             f.write(committed + "".join(kept))
 
 
+def require_integer_work_item(intent_data: dict[str, Any]) -> int | None:
+    raw = intent_data.get("work_item")
+    if raw is None:
+        return None
+    # why: the import-cycle ratchet bars entrypoints from importing flow.github.issues, so this guard is local
+    if isinstance(raw, bool) or not isinstance(raw, int) or raw <= 0:
+        print(f"Error: work_item {raw!r} is invalid: it must be a positive GitHub issue number.", file=sys.stderr)
+        sys.exit(1)
+    return raw
+
+
+def _ledger_intent_row(intent_data: dict[str, Any]) -> dict[str, Any]:
+    row = dict(intent_data)
+    row.pop("work_item_context", None)
+    return row
+
+
 def main() -> None:  # noqa: PLR0915
     intent_json_path = _INTENT_JSON_PATH
     if not os.path.exists(intent_json_path):
@@ -85,6 +103,8 @@ def main() -> None:  # noqa: PLR0915
 
     with open(intent_json_path) as f:
         intent_data = json.load(f)
+
+    require_integer_work_item(intent_data)
 
     from sandbox_executor.flow.intent_questions import validate_intent_questions
 
@@ -148,7 +168,7 @@ def main() -> None:  # noqa: PLR0915
 
     _drop_interrupted_run_rows(repo_dir, intents_file_path, branch)
     with atomic_ledger_append(intents_file_path) as lf:
-        lf.write(json.dumps(intent_data) + "\n")
+        lf.write(json.dumps(_ledger_intent_row(intent_data)) + "\n")
 
     questions_summary = ""
     if intent_data.get("questions") or intent_data.get("answers") or intent_data.get("open_questions"):

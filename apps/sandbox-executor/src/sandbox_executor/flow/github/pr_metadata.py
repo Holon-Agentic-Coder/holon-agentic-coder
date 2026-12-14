@@ -139,6 +139,28 @@ def _reference_lines(references: Any) -> list[str]:
     return ["## References", line, ""]
 
 
+# why: the policy-purity gate keeps this module free of I/O imports, so the work-item guard
+# why: lives here instead of in flow.github.issues
+def _positive_work_item(value: Any) -> int | None:
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+        return None
+    return value
+
+
+def _work_item_link_verb(intent_data: dict[str, Any], plan_metadata: dict[str, Any] | None) -> str:
+    if not intent_data.get("parent_intent_id"):
+        return "Closes"
+    final_child = intent_data.get("final_child") or (plan_metadata or {}).get("final_child")
+    return "Closes" if final_child else "Refs"
+
+
+def _work_item_lines(intent_data: dict[str, Any], plan_metadata: dict[str, Any] | None) -> list[str]:
+    number = _positive_work_item(intent_data.get("work_item"))
+    if number is None:
+        return []
+    return ["## Work Item", f"{_work_item_link_verb(intent_data, plan_metadata)} #{number}", ""]
+
+
 def _declared_paths(entries: list[Any]) -> list[str]:
     paths = (_NEW_FILE_MARK.sub("", entry.strip()).strip() for entry in entries if isinstance(entry, str))
     return list(dict.fromkeys(path for path in paths if path))
@@ -226,6 +248,7 @@ def generate_semantic_pr_metadata(
         *_key_change_lines(goal, raw_title),
         *_scope_file_lines(intent_data),
         *_reference_lines(intent_data.get("references")),
+        *_work_item_lines(intent_data, plan_metadata),
         *_plan_metadata_lines(plan_metadata, intent_data, runner),
     ]
     return title, "\n".join(body_lines)

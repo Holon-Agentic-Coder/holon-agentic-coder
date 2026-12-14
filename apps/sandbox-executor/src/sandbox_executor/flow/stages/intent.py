@@ -14,6 +14,14 @@ from sandbox_executor.flow.git_refs import (
     _read_ledger_rows,
     _track_local_branch,
 )
+from sandbox_executor.flow.github.adapter import GitHubAdapter
+from sandbox_executor.flow.github.issues import (
+    WorkItemIssue,
+    lookup_work_item,
+    mark_work_item_in_progress,
+    valid_work_item,
+    work_item_error,
+)
 from sandbox_executor.flow.host_remote import fetch_base, push_branch, remote_error
 from sandbox_executor.flow.intent_questions import validate_intent_questions
 from sandbox_executor.flow.stages.stage_support import consult_knowledge, intent_payload_file, stage_success
@@ -80,6 +88,33 @@ class IntentStage:
             "All clarifying questions and intent rules must be resolved prior to completing Stage 1. "
             f"Unresolved: {unresolved_list_str}"
         )
+
+    def apply_work_item(self) -> StageResult | None:
+        raw = self.intent_data.get("work_item")
+        if raw is None:
+            return None
+        number = valid_work_item(raw)
+        if number is None:
+            return self.fail(f"Intent stage failed: {work_item_error(raw)}")
+        if self.context.dry_run:
+            return None
+        adapter = GitHubAdapter(self.context.target_worktree)
+        verdict = lookup_work_item(adapter, number)
+        issue = verdict.issue
+        if issue is not None:
+            self._record_open_work_item(issue, adapter)
+        elif verdict.failure is not None:
+            return self.fail(f"Intent stage failed: {verdict.failure}")
+        elif verdict.outage is not None:
+            self.context.log(f"WARNING: {verdict.outage}")
+        return None
+
+    def _record_open_work_item(self, issue: WorkItemIssue, adapter: GitHubAdapter) -> None:
+        self.intent_data["work_item"] = issue.number
+        self.intent_data["work_item_context"] = issue.context
+        self.context.log(f"Validated GitHub issue #{issue.number} '{issue.title}' as the work item.")
+        if warning := mark_work_item_in_progress(adapter, issue.number):
+            self.context.log(f"WARNING: {warning}")
 
     def resolve_branch(self) -> StageResult | None:
         goal = self.intent_data.get("goal")
@@ -173,6 +208,9 @@ def run_intent_stage(context: FlowContext) -> StageResult:
     error = stage.validation_error()
     if error is not None:
         return stage.fail(error)
+    failure = stage.apply_work_item()
+    if failure is not None:
+        return failure
     failure = stage.resolve_branch()
     if failure is None and not context.dry_run:
         failure = stage.establish_branch()

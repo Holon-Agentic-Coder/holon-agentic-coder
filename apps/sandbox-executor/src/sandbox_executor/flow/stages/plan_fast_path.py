@@ -21,6 +21,7 @@ from sandbox_executor.ledger.fragments import ledger_commit_paths
 from sandbox_executor.ledger.order import utc_now_z
 from sandbox_executor.plan_ev_sync import plans_ledger_files, restore_files, snapshot_files
 from sandbox_executor.plan_paths import plan_file_rel
+from sandbox_executor.ref_names import INTENT_SUFFIX
 
 _PLANS_LEDGER_RELPATH = os.path.join("holon-knowledge", "ledger", "plans.jsonl")
 _GLOB_CHARACTERS = frozenset("*?[")
@@ -172,7 +173,7 @@ def _build_fast_path_draft(context: FlowContext, intent_prefix: str, agent: str,
     criteria = context.intent_data.get("acceptance_criteria") or []
     return _FastPathPlanDraft(
         plan_id=plan_id,
-        plan_branch=f"{intent_prefix}/{plan_id}/_",
+        plan_branch=f"{intent_prefix}/{plan_id}{INTENT_SUFFIX}",
         plan_file=plan_file_rel(intent_prefix, plan_id),
         intent_branch=str(context.intent_branch or intent_prefix),
         agent=agent,

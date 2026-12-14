@@ -118,7 +118,8 @@ def _with_reexport_line(lines: list[str], target_path: str, symbol_name: str) ->
     import_line = f"from {_reexport_module(target_path)} import {symbol_name}\n"
     if import_line in lines:
         return lines
-    insert_at = next((index + 1 for index, line in enumerate(lines) if line.startswith(("from ", "import "))), 0)
+    import_positions = [index for index, line in enumerate(lines) if line.startswith(("from ", "import "))]
+    insert_at = import_positions[-1] + 1 if import_positions else 0
     return [*lines[:insert_at], import_line, *lines[insert_at:]]
 
 
@@ -180,7 +181,9 @@ def apply_move_symbol(
     node = matches[0]
     span = _definition_span(node)
     block = source_lines[span.start : span.stop]
-    remaining = _collapse_blank_runs([line for index, line in enumerate(source_lines) if index not in span])
+    remaining = _trailing_content(
+        _collapse_blank_runs([line for index, line in enumerate(source_lines) if index not in span])
+    )
     if reexport:
         remaining = _with_reexport_line(remaining, target_path, symbol_name)
     _write_lines(source_abs, remaining)

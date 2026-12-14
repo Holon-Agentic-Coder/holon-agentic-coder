@@ -87,9 +87,10 @@ def test_all_mode_posts_step_summary_counts(tracked_repo: Path, tmp_path: Path, 
     assert check_self_explaining.main(["--root", str(tracked_repo), "--all"]) == 1
     text = summary.read_text(encoding="utf-8")
     assert "Status: failed" in text
-    assert "| Changed files checked | 2 |" in text
-    assert "| Added docstrings | 1 |" in text
-    assert "| Added comments (not '# why:') | 1 |" in text
+    assert "| Tracked files scanned | 2 |" in text
+    assert "| Docstrings found | 1 |" in text
+    assert "| Comments found | 1 |" in text
+    assert "Removed" not in text
 
 
 def git_stdout(repo: Path, *args: str) -> str:

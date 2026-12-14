@@ -19,7 +19,7 @@ from sandbox_executor.flow.git_refs import (
 )
 from sandbox_executor.flow.host_remote import new_local_child_branches, remote_error
 from sandbox_executor.flow.in_flight import AdmissionUnavailable
-from sandbox_executor.flow.stages import plan_scope_guard
+from sandbox_executor.flow.stages import plan_fast_path, plan_scope_guard
 from sandbox_executor.flow.stages.plan_resume import (
     AMBIGUOUS_PLAN_BRANCHES_HINT,
     _clear_downstream_stage_results,
@@ -96,11 +96,27 @@ class PlanStage:
     def produce(self) -> StageResult | None:
         if (failure := self.prepare() or self.check_intent_scope() or self.adopt_existing()) is not None:
             return failure
+        if not self.plan_branch and self.try_fast_path():
+            return self.read_plan()
         steps = () if self.plan_branch else (self.dispatch_with_step_down, self.adopt_plan_branch)
         for step in (*steps, self.read_plan):
             if (failure := step()) is not None:
                 return failure
         return None
+
+    def try_fast_path(self) -> bool:
+        eligibility = plan_fast_path._fast_path_eligibility(self.context.intent_data, bool(self.plan_branch))
+        if not eligibility.eligible:
+            return False
+        plan, error = plan_fast_path._publish_fast_path_plan(
+            self.context, self.intent_prefix, self.context.agent, self.context.model
+        )
+        if error is not None or plan is None:
+            # why: the fast path fails safe into the proven LLM planner path instead of failing the stage.
+            self.context.log(f"Stage 2 fast path declined: {error}")
+            return False
+        self.plan_branch = plan.plan_branch
+        return True
 
     def prepare(self) -> StageResult | None:
         if self.context.skip_push:
@@ -261,6 +277,13 @@ def run_plan_stage(context: FlowContext) -> StageResult:
     _track_local_branch(context, stage.plan_branch)
     if (end_failure := at_stage_boundary(context, FlowStage.PLAN, SyncBoundary.STAGE_END)) is not None:
         return end_failure
+    # why: only the fast path stamps generated_by on its ledger row, so this names the real producer.
+    producer = (
+        "the deterministic Stage 2 fast path"
+        if stage.plan_row.get("generated_by") == plan_fast_path._FAST_PATH_GENERATOR
+        else "the planner agent"
+    )
+    context.log(f"Stage 2 completed: {producer} produced '{stage.plan_file}' on '{stage.plan_branch}'.")
     payload = plan_stage_payload(context, stage.plan_branch, stage.plan_file, metrics, consulted_ids)
     if stage.model_step_downs:
         payload[STEP_DOWNS_KEY] = stage.model_step_downs

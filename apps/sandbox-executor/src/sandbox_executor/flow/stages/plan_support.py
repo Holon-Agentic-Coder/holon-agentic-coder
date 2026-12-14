@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import contextlib
 import os
-from collections.abc import Generator
+from collections.abc import Generator, Mapping
 from typing import Any
 
 from sandbox_executor.budgets import (
@@ -28,7 +28,8 @@ def plan_stage_payload(
     consulted_ids: list[str],
 ) -> dict[str, Any]:
     ev_text = f"{metrics['ev']:.2f}" if isinstance(metrics.get("ev"), int | float) else "n/a"
-    context.log(f"Stage 2 completed: planner agent produced '{plan_file}' on '{plan_branch}' (EV={ev_text}).")
+    # why: the producer-accurate completion line is logged by the caller; this line stays producer-neutral.
+    context.log(f"Stage 2 plan recorded: '{plan_file}' on '{plan_branch}' (EV={ev_text}).")
     return {
         "plan_id": plan_branch.removesuffix("/_").rsplit("/", 1)[-1],
         "plan_branch": plan_branch,
@@ -54,6 +55,24 @@ def dry_run_plan_result(
         "dry_run": True,
     }
     return stage_success(context, FlowStage.PLAN, "plan", start_time, payload)
+
+
+def _synthesize_fast_path_metrics(repo_dir: str, inputs: Mapping[str, float]) -> dict[str, float]:
+    ev_config = load_metrics_config(repo_dir)
+    ev = (
+        inputs["p_success"] * inputs["impact"]
+        + ev_config.get("mu", 0.5) * inputs["learning_value"]
+        - ev_config.get("lambda", 0.3) * inputs["entropy"]
+        - inputs["cost"]
+    )
+    return {
+        "p_success": inputs["p_success"],
+        "entropy": inputs["entropy"],
+        "impact": inputs["impact"],
+        "cost": inputs["cost"],
+        "learning_value": inputs["learning_value"],
+        "ev": ev,
+    }
 
 
 def plan_metrics(repo_dir: str, plan_content: str, plan_row: dict[str, Any]) -> dict[str, Any]:

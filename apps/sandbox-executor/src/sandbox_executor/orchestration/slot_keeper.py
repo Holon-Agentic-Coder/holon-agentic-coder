@@ -148,7 +148,7 @@ class _ScheduleState:
         self.active += 1
         try:
             self.launcher_fn(item)
-        except Exception as exc:
+        except (OSError, RuntimeError, ValueError) as exc:
             return _outcome(item.slot_id, "failed", f"{type(exc).__name__}: {exc}")
         return _outcome(item.slot_id, "launched")
 

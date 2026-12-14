@@ -130,13 +130,14 @@ def run_static_launch_check(
         return StaticLaunchReport(str(intent_file), False, (load_error,), (), ())
     if not isinstance(intent, dict):
         return StaticLaunchReport(str(intent_file), False, ("intent JSON must be an object",), (), ())
-    scope = intent.get("scope") if isinstance(intent.get("scope"), list) else []
-    overlap = _overlapping_files([entry for entry in scope if isinstance(entry, str)], open_pr_files)
+    raw_scope = intent.get("scope")
+    scope = [entry for entry in raw_scope if isinstance(entry, str)] if isinstance(raw_scope, list) else []
+    overlap = _overlapping_files(scope, open_pr_files)
     errors = _validate_intent_schema(intent)
     if overlap:
         errors.append(f"scope files overlap open PRs: {', '.join(overlap)}")
     warnings: list[str] = []
-    for _entry, source_path in _scoped_python_files([entry for entry in scope if isinstance(entry, str)], repository):
+    for _entry, source_path in _scoped_python_files(scope, repository):
         file_errors, file_warnings = _check_python_file(source_path, max_module_lines)
         errors.extend(file_errors)
         warnings.extend(file_warnings)

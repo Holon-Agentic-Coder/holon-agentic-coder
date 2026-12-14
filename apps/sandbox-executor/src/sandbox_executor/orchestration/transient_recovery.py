@@ -99,19 +99,26 @@ def recover_transient_failure(
     rerun_fn: Callable[[str | None], object] | None = None,
 ) -> RecoveryDecision:
     match = classify_transient_failure(output_text)
-    shared = {"attempts_used": attempts_used, "retry_cap": retry_cap, "run_id": run_id}
     if match is None:
         return RecoveryDecision(
-            action="not_transient", transient=False, attempt_made=False, failure_kind=None, **shared
+            action="not_transient",
+            transient=False,
+            attempt_made=False,
+            attempts_used=attempts_used,
+            retry_cap=retry_cap,
+            run_id=run_id,
+            failure_kind=None,
         )
     if attempts_used >= retry_cap:
         return RecoveryDecision(
             action="retry_cap_reached",
             transient=True,
             attempt_made=False,
+            attempts_used=attempts_used,
+            retry_cap=retry_cap,
+            run_id=run_id,
             failure_kind=match.kind,
             rerun_command=_rerun_command_for(run_id),
-            **shared,
         )
     if rerun_fn is not None:
         rerun_fn(run_id)
@@ -119,7 +126,9 @@ def recover_transient_failure(
         action="retry",
         transient=True,
         attempt_made=rerun_fn is not None,
+        attempts_used=attempts_used,
+        retry_cap=retry_cap,
+        run_id=run_id,
         failure_kind=match.kind,
         rerun_command=_rerun_command_for(run_id),
-        **shared,
     )

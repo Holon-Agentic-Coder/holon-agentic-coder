@@ -28,6 +28,7 @@ _RUNTIME_METADATA_KEYS = frozenset(
         "original_slug",
         "parent_intent_id",
         "sub_intent_depth",
+        "repairs_base",
     }
 )
 # why: the resume refresh path already adopts these fields, so they are never silently ignored

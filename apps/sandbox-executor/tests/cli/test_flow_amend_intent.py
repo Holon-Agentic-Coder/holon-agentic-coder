@@ -60,6 +60,7 @@ def _child_checkpoint_intent() -> dict[str, object]:
         **_checkpoint_intent(),
         "parent_intent_id": "I-1797263586-plan-branch",
         "sub_intent_depth": 1,
+        "repairs_base": True,
     }
 
 
@@ -343,6 +344,7 @@ def test_resume_over_engine_metadata_the_intent_file_omits_is_not_refused(
     assert intent_data["goal"] == _AMENDED_GOAL
     assert intent_data["parent_intent_id"] == "I-1797263586-plan-branch"
     assert intent_data["sub_intent_depth"] == 1
+    assert intent_data["repairs_base"] is True
 
 
 def test_amend_intent_refuses_a_dropped_field_naming_it(

@@ -963,6 +963,7 @@
     "consensus_blockers",
     "decide_returned_consensus",
     "not_approved_verdicts",
+    "render_all_reviewer_verdicts",
     "render_final_verdicts",
     "review_loop_approved",
     "review_summary_lines",

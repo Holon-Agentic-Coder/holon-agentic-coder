@@ -174,6 +174,8 @@ def _dispatch_and_apply(
             f"[Review Loop] Resolver pushed new head '{transition.pushed_head}' at iteration {state.iteration}; "
             "proceeding to re-review."
         )
+        if resolver_outcome.tests_passed:
+            rt.test_gate.record_resolver_passed_head(resolver_outcome.head_sha)
     return resolver_outcome
 
 

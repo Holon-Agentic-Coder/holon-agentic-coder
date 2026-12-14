@@ -84,10 +84,23 @@ def _kept_wait(ci_wait: CiWaitResult | None, ci_status: dict[str, Any]) -> CiWai
     return ci_wait if ci_status.get("pending", 0) else None
 
 
+def _probe_test_evidence(
+    inputs: CiInspectionInputs, ci_status: dict[str, Any], *, dry_run: bool, blocked: bool, unmeasured_blocks: bool
+) -> tuple[bool, bool]:
+    # why: the --skip-post container host owns test evidence and CI settlement after the container returns.
+    if inputs.defer_ci_settle:
+        return False, False
+    return _apply_guarded_test_evidence(inputs.test_gate, ci_status, dry_run, blocked, unmeasured_blocks)
+
+
 def _fast_probe(inputs: CiInspectionInputs) -> CiInspection:
     ci_status = inputs.probe_ci()
-    tests_failed, _ = _apply_guarded_test_evidence(
-        inputs.test_gate, ci_status, inputs.effective_dry_run, inputs.infra_failed or inputs.missing_ref, False
+    tests_failed, _ = _probe_test_evidence(
+        inputs,
+        ci_status,
+        dry_run=inputs.effective_dry_run,
+        blocked=inputs.infra_failed or inputs.missing_ref,
+        unmeasured_blocks=False,
     )
     ci_failed = ci_status.get("failed", 0) > 0 or tests_failed
     return CiInspection(
@@ -111,7 +124,9 @@ def _post_review_gate(
     ci_status, waited = _settled_ci_status(inputs, context, initial_status=initial_status, reset_ci_wait=reset_ci_wait)
     prior_wait = None if reset_ci_wait else inputs.ci_wait
     ci_wait = waited if waited and waited.exhausted else _kept_wait(prior_wait, ci_status)
-    tests_failed, unmeasured = _apply_guarded_test_evidence(inputs.test_gate, ci_status, False, False, True)
+    tests_failed, unmeasured = _probe_test_evidence(
+        inputs, ci_status, dry_run=False, blocked=False, unmeasured_blocks=True
+    )
     ci_green, ci_finding = gate_ci_flags(ci_status, tests_failed)
     return CiInspection(ci_status, ci_wait, tests_failed, unmeasured, ci_green, ci_finding, True)
 
@@ -159,8 +174,12 @@ def _await_ci_registration(inputs: CiInspectionInputs, context: FlowContext) -> 
 
 def _fallback_probe(inputs: CiInspectionInputs) -> CiInspection:
     ci_status = inputs.probe_ci()
-    tests_failed, unmeasured = _apply_guarded_test_evidence(
-        inputs.test_gate, ci_status, inputs.effective_dry_run, inputs.infra_failed or inputs.missing_ref, True
+    tests_failed, unmeasured = _probe_test_evidence(
+        inputs,
+        ci_status,
+        dry_run=inputs.effective_dry_run,
+        blocked=inputs.infra_failed or inputs.missing_ref,
+        unmeasured_blocks=True,
     )
     ci_finding = not ci_status.get("all_passed", False) or tests_failed
     return CiInspection(

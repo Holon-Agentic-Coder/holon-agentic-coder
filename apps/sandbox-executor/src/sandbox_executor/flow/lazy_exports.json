@@ -412,6 +412,14 @@
   "sandbox_executor.flow.github.forge": [
     "GitForge"
   ],
+  "sandbox_executor.flow.github.issues": [
+    "GitHubIssues",
+    "IN_PROGRESS_LABEL",
+    "load_open_issue",
+    "mark_work_item_in_progress",
+    "release_work_item",
+    "work_item_validation_error"
+  ],
   "sandbox_executor.flow.github.merge": [
     "BranchMerge",
     "MERGE_POLL_SECONDS",
@@ -453,6 +461,11 @@
     "is_flow_approved",
     "on_hold_marker",
     "superseded_marker"
+  ],
+  "sandbox_executor.flow.github.pr_halt_classify": [
+    "HaltClassification",
+    "HaltRootCause",
+    "classify_halt_cause"
   ],
   "sandbox_executor.flow.github.pr_head": [
     "PR_HEAD_TIMEOUT_SECONDS",
@@ -809,10 +822,17 @@
     "current_decision",
     "decide_review_mode",
     "delta_state_of",
+    "deserialize_plan",
     "end_review_pass",
+    "prior_pass_reviewers",
     "record_addressed_findings",
+    "selective_rereview_plan",
+    "serialize_plan",
     "set_current",
-    "set_forwarded"
+    "set_forwarded",
+    "set_pass_reviewers",
+    "store_selective_plan",
+    "take_selective_plan"
   ],
   "sandbox_executor.flow.review.delta_review_forwarding": [
     "FORWARDED_REL",
@@ -972,6 +992,15 @@
     "_invoke_resolver_pass",
     "_lookup_introducing_action_id"
   ],
+  "sandbox_executor.flow.review.selective_rereview": [
+    "DEFAULT_SELECTIVE_DELTA_LINES",
+    "SelectiveDeltaScope",
+    "SelectiveRereviewPlan",
+    "decide_selective_rereview",
+    "dissenting_finding_paths",
+    "is_carriable_approval",
+    "merge_selective_results"
+  ],
   "sandbox_executor.flow.review.sync_points": [
     "finalize_resolver_turn",
     "is_ledger_only_sync",
@@ -1069,6 +1098,9 @@
     "run_codemod_execution",
     "run_command"
   ],
+  "sandbox_executor.flow.stages.codemod_ops_ast": [
+    "UV_LOCK_COMMAND"
+  ],
   "sandbox_executor.flow.stages.decomposition": [
     "PlanDecomposition",
     "_run_decomposed_plan",
@@ -1097,6 +1129,7 @@
   "sandbox_executor.flow.stages.intent": [
     "IntentStage",
     "_reused_intent_conflict",
+    "release_flow_work_item",
     "run_intent_stage"
   ],
   "sandbox_executor.flow.stages.plan": [
@@ -1160,6 +1193,10 @@
     "touch_set_replan_feedback",
     "touch_set_violation",
     "touch_set_violation_result"
+  ],
+  "sandbox_executor.flow.stages.work_item_children": [
+    "WORK_ITEM_CLOSE_FIELD",
+    "propagate_work_item"
   ],
   "sandbox_executor.flow.target_probe": [
     "TargetProbe",

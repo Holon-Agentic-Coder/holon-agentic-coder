@@ -10,6 +10,7 @@ from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.git_refs import _execution_parent_plan_branch, _resolve_branch_ref
 from sandbox_executor.flow.github.ci_reverify import approved_head_of
 from sandbox_executor.flow.stage5_ledger import recorded_verdicts
+from sandbox_executor.flow.stages.calibrate_fastpath import _stage5_fastpath_eligibility
 from sandbox_executor.flow.stages.touch_set_guard import (
     TOUCH_SET_VIOLATION,
     _resolve_effective_touch_set,
@@ -75,6 +76,8 @@ class Stage5Outcome:
     reconciliation: dict[str, Any] = field(default_factory=dict)
     promoted_candidates: list[dict[str, Any]] = field(default_factory=list)
     readiness: dict[str, Any] = field(default_factory=lambda: _Stage5Readiness(ready=True).to_dict())
+    fast_path: bool = False
+    fast_path_reason: str = ""
 
     @property
     def newly_promoted_count(self) -> int:
@@ -232,7 +235,16 @@ def run_stage5(
         outcome.reconciliation = _reconcile_execution(context, steps, verdict)
         # why: an execution with no verdict is unknown to the ledger, so it contributes no lessons to promote
         if verdict is not None:
-            outcome.promoted_candidates = _promote_candidates(context, steps)
+            executions_file = os.path.join(context.target_worktree, LEDGER_EXECUTIONS_REL)
+            eligibility = _stage5_fastpath_eligibility(context, verdict, ledger_path=executions_file)
+            outcome.fast_path = eligibility.eligible
+            outcome.fast_path_reason = eligibility.reason
+            if eligibility.eligible:
+                context.log(
+                    f"Stage 5 calibration fast-path active ({eligibility.reason}): skipping KB lesson extraction."
+                )
+            else:
+                outcome.promoted_candidates = _promote_candidates(context, steps)
     except LedgerRewriteError:
         raise
     except Exception as e:

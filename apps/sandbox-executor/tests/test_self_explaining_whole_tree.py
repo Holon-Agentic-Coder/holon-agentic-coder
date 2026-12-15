@@ -132,6 +132,16 @@ def test_all_mode_closes_script_blocks_on_malformed_end_tags(tracked_repo: Path,
     assert "page.html:2: comment (" in capsys.readouterr().err
 
 
+def test_all_mode_keeps_scanning_after_misnamed_script_end_tag(tracked_repo: Path, capsys):
+    (tracked_repo / "page.html").write_text(
+        "<script>\nconst x = 1;\n</scriptfoo>\n// explains\n</script>\n",
+        encoding="utf-8",
+    )
+    commit_all(tracked_repo, "add html script closed by a misnamed end tag")
+    assert check_self_explaining.main(["--root", str(tracked_repo), "--all"]) == 1
+    assert "page.html:4: comment (" in capsys.readouterr().err
+
+
 def test_all_mode_allows_why_and_eslint_directives_in_javascript_and_html(tracked_repo: Path):
     (tracked_repo / "app.js").write_text(
         "// why: keeps this in one place\n// eslint-disable-next-line no-eval\nconst VALUE = 1;\n",

@@ -34,8 +34,8 @@ JAVASCRIPT_TOKEN = re.compile(
     r"\"(?:\\.|[^\"\\\n])*\"?|'(?:\\.|[^'\\\n])*'?|`(?:\\.|[^`\\])*`?|//[^\n]*|/\*.*?(?:\*/|\Z)",
     re.DOTALL,
 )
-# why: the HTML parser closes an end tag at the first > even with junk between name and close, so [^>]* matches browsers
-SCRIPT_BLOCK = re.compile(r"<script\b([^>]*)>(.*?)</script[^>]*>", re.DOTALL | re.IGNORECASE)
+# why: a delimiter must follow the tag name, so </scriptfoo> is not a script end tag and must not close the block
+SCRIPT_BLOCK = re.compile(r"<script\b([^>]*)>(.*?)</script(?:[\s/][^>]*)?>", re.DOTALL | re.IGNORECASE)
 SCRIPT_SRC_ATTRIBUTE = re.compile(r"[\s\"']src\s*=")
 DOCSTRING_KINDS: dict[type[ast.AST], str] = {
     ast.Module: "module docstring",

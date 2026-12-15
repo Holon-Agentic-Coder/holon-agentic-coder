@@ -1,0 +1,121 @@
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import subprocess
+import time
+from collections.abc import Sequence
+from pathlib import Path
+
+from sandbox_executor.orchestration import (
+    SlotCapacity,
+    SlotLaunchOutcome,
+    SlotQueueItem,
+    active_leases,
+    schedule_ready_slots,
+)
+
+ORDER = 71
+_POLL_SECONDS = 5.0
+_TERMINAL_STATUSES = frozenset({"launched", "skipped_leased", "skipped_cap", "skipped_overlap"})
+_NOTABLE_STATUSES = frozenset({"launched", "failed"})
+# why: slot_ids become lease file names on shared hosts, so queue rows may only carry plain tokens
+_SAFE_SLOT_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+
+
+def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
+    parser = subparsers.add_parser(
+        "watch-slots",
+        help="Backfill ready flow slots up to a concurrency cap using cross-host file leases (zero LLM tokens).",
+    )
+    parser.add_argument("--queue", required=True, help="Path to the slot queue JSON file (list of {slot_id, files}).")
+    parser.add_argument("--cap", type=int, default=3, help="Maximum concurrent flows to keep running (default: 3).")
+    parser.add_argument("--lease-dir", default=None, help="Shared lease directory (default: <queue dir>/slot-leases).")
+    parser.add_argument("--once", action="store_true", help="Run a single scheduling pass and exit.")
+    parser.add_argument("--json", action="store_true", help="Emit the launch outcomes as JSON.")
+    parser.set_defaults(_run=run)
+
+
+def _bad_queue(queue_path: Path, message: str) -> SystemExit:
+    return SystemExit(f"watch-slots: invalid queue {queue_path}: {message}")
+
+
+def _queue_item(queue_path: Path, index: int, row: object) -> SlotQueueItem:
+    if not isinstance(row, dict):
+        raise _bad_queue(queue_path, f"row {index} must be an object, got {type(row).__name__}: {row!r}")
+    slot_id = row.get("slot_id")
+    if not isinstance(slot_id, str) or not slot_id:
+        raise _bad_queue(queue_path, f"row {index} needs a non-empty string 'slot_id': {row!r}")
+    if not _SAFE_SLOT_ID.fullmatch(slot_id):
+        raise _bad_queue(queue_path, f"row {index} has an unsafe 'slot_id' token: {slot_id!r}")
+    files = row.get("files", [])
+    if not isinstance(files, list):
+        raise _bad_queue(queue_path, f"row {index} ('{slot_id}') has a non-list 'files': {files!r}")
+    return SlotQueueItem(slot_id=slot_id, files=tuple(str(entry) for entry in files))
+
+
+def _load_queue(queue_path: Path) -> list[SlotQueueItem]:
+    try:
+        raw = json.loads(queue_path.read_text(encoding="utf-8"))
+    except OSError as exc:
+        raise _bad_queue(queue_path, f"cannot be read ({exc})") from exc
+    except json.JSONDecodeError as exc:
+        raise _bad_queue(queue_path, f"is not valid JSON ({exc})") from exc
+    if not isinstance(raw, list):
+        raise _bad_queue(queue_path, f"expected a JSON list of objects, got {type(raw).__name__}")
+    return [_queue_item(queue_path, index, row) for index, row in enumerate(raw)]
+
+
+def _launch_slot(item: SlotQueueItem) -> int:
+    # why: launching a flow goes through the holon CLI so slot scheduling stays a 0-LLM host-side decision
+    return int(subprocess.run(["holon", "flow", item.slot_id], check=False).returncode)
+
+
+def _schedule_pass(queue: Sequence[SlotQueueItem], lease_dir: Path, cap: int) -> list[SlotLaunchOutcome]:
+    active = len(active_leases(lease_dir))
+    return schedule_ready_slots(
+        queue,
+        capacity=SlotCapacity(cap=cap, active_count=active),
+        lease_dir=lease_dir,
+        launcher_fn=_launch_slot,
+    )
+
+
+def _report(outcomes: Sequence[SlotLaunchOutcome], as_json: bool) -> None:
+    if as_json:
+        print(json.dumps([outcome.to_dict() for outcome in outcomes], indent=2))
+        return
+    for outcome in outcomes:
+        print(f"{outcome.slot_id}: {outcome.status}" + (f" ({outcome.detail})" if outcome.detail else ""))
+
+
+def _watch(
+    queue: Sequence[SlotQueueItem], lease_dir: Path, cap: int, first_pass: list[SlotLaunchOutcome]
+) -> tuple[list[SlotLaunchOutcome], set[str]]:
+    # why: outcomes accumulate across passes so a failure seen on an intermediate pass stays in the report
+    outcomes = list(first_pass)
+    launched = {outcome.slot_id for outcome in outcomes if outcome.status == "launched"}
+    failed = {outcome.slot_id for outcome in outcomes if outcome.status == "failed"}
+    # why: an unlaunched slot must keep being polled, since the cap is freed only when the running flows release it
+    # why: a failed slot keeps its lease until the TTL, so watching it until the lease expires would hang the watch
+    while pending := [item for item in queue if item.slot_id not in launched and item.slot_id not in failed]:
+        time.sleep(_POLL_SECONDS)
+        # why: only launched/failed rows are appended so a permanently blocked slot does not grow the report every poll
+        new_outcomes = [o for o in _schedule_pass(pending, lease_dir, cap) if o.status in _NOTABLE_STATUSES]
+        outcomes.extend(new_outcomes)
+        launched.update(o.slot_id for o in new_outcomes if o.status == "launched")
+        failed.update(o.slot_id for o in new_outcomes if o.status == "failed")
+    return outcomes, failed
+
+
+def run(args: argparse.Namespace) -> int:
+    queue_path = Path(args.queue)
+    lease_dir = Path(args.lease_dir) if args.lease_dir else queue_path.resolve().parent / "slot-leases"
+    queue = _load_queue(queue_path)
+    outcomes = _schedule_pass(queue, lease_dir, args.cap)
+    failed: set[str] = set()
+    if not args.once:
+        outcomes, failed = _watch(queue, lease_dir, args.cap, outcomes)
+    _report(outcomes, args.json)
+    return 0 if not failed and all(outcome.status in _TERMINAL_STATUSES for outcome in outcomes) else 1

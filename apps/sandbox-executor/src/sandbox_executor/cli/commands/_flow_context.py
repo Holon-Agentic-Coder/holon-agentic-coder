@@ -7,6 +7,7 @@ import os
 from typing import Any
 
 from sandbox_executor import cli
+from sandbox_executor.cli.commands._flow_amend import apply_intent_amendment, reject_stray_amend_intent
 from sandbox_executor.cli.commands._flow_resume import (
     apply_proxy_switches,
     apply_run_switches,
@@ -21,6 +22,12 @@ from sandbox_executor.review_ensemble import DEFAULT_ENSEMBLE_SIZE
 logger = logging.getLogger(__name__)
 
 
+def _load_resume_checkpoint(checkpoint_path: str) -> Any:
+    if not os.path.exists(checkpoint_path):
+        raise CliRefusal(f"Error: Checkpoint file '{checkpoint_path}' does not exist.")
+    return cli.load_checkpoint(checkpoint_path)
+
+
 def _resolve_checkpoint_and_intent(
     args: argparse.Namespace,
 ) -> tuple[Any | None, dict[str, Any], str, str]:
@@ -29,11 +36,11 @@ def _resolve_checkpoint_and_intent(
     if discovered is not None:
         logger.info("Resuming from checkpoint %s (found for --from-stage %s).", discovered, args.from_stage)
         args.checkpoint = discovered
+    reject_stray_amend_intent(args)
     if args.checkpoint:
-        if not os.path.exists(args.checkpoint):
-            raise CliRefusal(f"Error: Checkpoint file '{args.checkpoint}' does not exist.")
-        checkpoint = cli.load_checkpoint(args.checkpoint)
+        checkpoint = _load_resume_checkpoint(args.checkpoint)
         context = checkpoint.context
+        apply_intent_amendment(args, context, args.checkpoint)
         if not args.from_stage and checkpoint.current_stage != FlowStage.COMPLETED:
             args.from_stage = checkpoint.current_stage.value
 

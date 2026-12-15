@@ -54,22 +54,24 @@ def consensus_blockers(
     reviewers: Sequence[ReviewerResult],
     container_verdict: ConsensusVerdict | None,
     adjudication: Adjudication,
+    ci_blockers: Sequence[str] = (),
 ) -> list[str]:
     objections = role_objections(reviewers) + adjudication_mismatches(reviewers, adjudication)
-    return objections + _container_verdict_blockers(reviewers, container_verdict, objections)
+    return objections + _container_verdict_blockers(reviewers, container_verdict, objections, ci_blockers)
 
 
 def _container_verdict_blockers(
     reviewers: Sequence[ReviewerResult],
     container_verdict: ConsensusVerdict | None,
     objections: Sequence[str],
+    ci_blockers: Sequence[str] = (),
 ) -> list[str]:
     if container_verdict is None or container_verdict is ConsensusVerdict.APPROVED:
         return []
     # why: a --skip-post container leaves pending CI to the host, so CHANGES_REQUESTED here is no objection
     clean_ensemble = bool(reviewers) and not objections and not not_approved_verdicts(reviewers)
     if container_verdict in (ConsensusVerdict.CHANGES_REQUESTED, ConsensusVerdict.PENDING_CI) and clean_ensemble:
-        return []
+        return [f"external CI blocker: {name}" for name in ci_blockers]
     return [f"reviewer container reported ensemble verdict {container_verdict}"]
 
 
@@ -129,6 +131,17 @@ def render_final_verdicts(reviewers: Sequence[ReviewerResult | Mapping[str, Any]
         parts.append(f"Reviewer {data.get('index')} {_final_verdict(data)} ({tally})")
         parts.extend(f"Reviewer {data.get('index')} {role} role CHANGES" for role in _roles_at_changes(data))
     return "; ".join(parts) or "no reviewer returned a verdict"
+
+
+def render_all_reviewer_verdicts(reviewers: Sequence[ReviewerResult | Mapping[str, Any]]) -> list[str]:
+    lines: list[str] = []
+    for data in _summaries(reviewers):
+        counts = data.get("counts") or {}
+        tally = (
+            f"critical {counts.get('critical', 0)}, important {counts.get('important', 0)}, nit {counts.get('nit', 0)}"
+        )
+        lines.append(f"Reviewer {data.get('index')}: {_final_verdict(data)} ({tally})")
+    return lines
 
 
 def not_approved_verdicts(reviewers: Sequence[ReviewerResult | Mapping[str, Any]]) -> list[str]:

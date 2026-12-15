@@ -15,25 +15,20 @@ from sandbox_executor.flow.review.head_test_evidence import (
     choose_evidence,
 )
 
-from tests.flow.github.fake_github import FakeGitHub
-from tests.review_fakes import FakeEnsemble, install_fake_reviewers, objecting_reviewer
+from tests.review_fakes import FakeEnsemble, install_fake_reviewers
 from tests.test_review_ci_wait import EXEC_TARGET, PASSED, CallRecorder, FakeTime, _context, _github, _probe
 from tests.test_review_ci_wait_loop import _patch_loop_env
 
 UNMEASURED = TestMeasurement(None, None, None, None, 127, "host suite not run in this test", "")
 PENDING_PROBE = _probe(("unit", "pending"))
 UNMARKED_STAGE_3 = {"test_pass_rate": 1.0, "exit_code": 0}
-PendingCiLoop = Callable[[Path, FakeTime, FakeGitHub, float, CallRecorder], dict]
-
-
-def _no_dispositions_resolver(target, iteration, findings, action_ids, rejected_findings):
-    del iteration, findings, action_ids, rejected_findings
-    return {"dispositions": [], "head_sha": target.head_sha, "pushed": False}
+DIRTY_MERGE = {"is_dirty": True, "mergeable": "CONFLICTING"}
+PendingCiLoop = Callable[[Path, FakeTime, list[dict], float, CallRecorder], dict]
 
 
 @pytest.fixture
 def pending_ci_loop(monkeypatch: pytest.MonkeyPatch) -> PendingCiLoop:
-    def run(tmp_path: Path, fake: FakeTime, github: FakeGitHub, ci_wait_budget: float, host_run: CallRecorder) -> dict:
+    def run(tmp_path: Path, fake: FakeTime, probes: list[dict], ci_wait_budget: float, host_run: CallRecorder) -> dict:
         monkeypatch.setattr(local_tests, "run_measurement", host_run)
         install_fake_reviewers(monkeypatch)
         _patch_loop_env(monkeypatch)
@@ -43,11 +38,10 @@ def pending_ci_loop(monkeypatch: pytest.MonkeyPatch) -> PendingCiLoop:
             max_iterations=1,
             ensemble_size=1,
             auto_pr=False,
-            run_ensemble_fn=FakeEnsemble([objecting_reviewer(1)]),
-            run_resolver_fn=_no_dispositions_resolver,
+            run_ensemble_fn=FakeEnsemble(),
             clock=fake.clock,
             sleep=fake.sleep,
-            github=github,
+            github=_github(*probes, merge=DIRTY_MERGE, head_sha="stage3-head"),
             ci_wait_budget=ci_wait_budget,
         )
 
@@ -59,7 +53,7 @@ def test_pending_github_ci_is_waited_on_instead_of_preempting_with_a_host_run(
 ) -> None:
     fake = FakeTime()
     host_run = CallRecorder(default=UNMEASURED)
-    res = pending_ci_loop(tmp_path, fake, _github(PENDING_PROBE, PASSED, head_sha="stage3-head"), 600.0, host_run)
+    res = pending_ci_loop(tmp_path, fake, [PENDING_PROBE, PASSED], 600.0, host_run)
 
     assert fake.sleeps == [15.0]
     assert host_run.call_count == 0
@@ -70,7 +64,7 @@ def test_pending_github_ci_is_waited_on_instead_of_preempting_with_a_host_run(
 def test_host_run_fires_once_the_bounded_wait_spent_its_budget(tmp_path: Path, pending_ci_loop: PendingCiLoop) -> None:
     fake = FakeTime()
     host_run = CallRecorder(default=UNMEASURED)
-    res = pending_ci_loop(tmp_path, fake, _github(PENDING_PROBE, head_sha="stage3-head"), 30.0, host_run)
+    res = pending_ci_loop(tmp_path, fake, [PENDING_PROBE], 30.0, host_run)
 
     assert sum(fake.sleeps) == 30.0
     assert host_run.call_count == 1

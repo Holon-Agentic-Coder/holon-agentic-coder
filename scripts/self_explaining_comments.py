@@ -15,7 +15,9 @@ except ImportError:
     from self_explaining_hash import NumberedLine, shell_comments, toml_comments, yaml_comments
 
 REASON_PREFIX = "why:"
-MACHINE_DIRECTIVE = re.compile(r"(?:noqa\b|type:\s*\S|pragma:|fmt:\s*(?:off|on|skip)\b|shellcheck\s)")
+MACHINE_DIRECTIVE = re.compile(
+    r"(?:noqa\b|type:\s*\S|pragma:|fmt:\s*(?:off|on|skip)\b|shellcheck\s|eslint-(?:disable|enable)\b)"
+)
 ENCODING_DECLARATION = re.compile(r"coding[:=]")
 COMMENT_MARKER = re.compile(r"^\s*(?:#+|/{2,}|/\*+)\s*")
 BLOCK_COMMENT_END = re.compile(r"\s*\*+/\s*$")
@@ -25,12 +27,15 @@ YAML_SUFFIXES = frozenset({".yml", ".yaml"})
 SHELL_LIKE_NAMES = frozenset({"Dockerfile"})
 MAKEFILE_NAMES = frozenset({"Makefile", "GNUmakefile"})
 JAVASCRIPT_SUFFIXES = frozenset({".js", ".mjs", ".cjs"})
+HTML_SUFFIXES = frozenset({".html"})
 MARKDOWN_CHECKED_ROOTS = frozenset({"plans", "executions"})
 FENCE_OPEN = re.compile(r"^[ \t]*(`{3,}|~{3,})(.*)$")
 JAVASCRIPT_TOKEN = re.compile(
     r"\"(?:\\.|[^\"\\\n])*\"?|'(?:\\.|[^'\\\n])*'?|`(?:\\.|[^`\\])*`?|//[^\n]*|/\*.*?(?:\*/|\Z)",
     re.DOTALL,
 )
+SCRIPT_BLOCK = re.compile(r"<script\b([^>]*)>(.*?)</script\s*>", re.DOTALL | re.IGNORECASE)
+SCRIPT_SRC_ATTRIBUTE = re.compile(r"\bsrc\s*=")
 DOCSTRING_KINDS: dict[type[ast.AST], str] = {
     ast.Module: "module docstring",
     ast.ClassDef: "class docstring",
@@ -141,11 +146,35 @@ def javascript_findings(text: str) -> list[Finding]:
     return findings
 
 
+def html_script_bodies(text: str) -> Iterable[tuple[int, str]]:
+    for match in SCRIPT_BLOCK.finditer(text):
+        attributes, body = match.group(1), match.group(2)
+        if SCRIPT_SRC_ATTRIBUTE.search(attributes) or not body.strip():
+            continue
+        yield text.count("\n", 0, match.start(2)) + 1, body
+
+
+def offset_findings_to_file_lines(findings: Iterable[Finding], first_body_line: int) -> list[Finding]:
+    shift = first_body_line - 1
+    return [
+        Finding(finding.first_line + shift, finding.last_line + shift, finding.kind, finding.text)
+        for finding in findings
+    ]
+
+
+def html_findings(text: str) -> list[Finding]:
+    findings: list[Finding] = []
+    for first_body_line, body in html_script_bodies(text):
+        findings.extend(offset_findings_to_file_lines(javascript_findings(body), first_body_line))
+    return findings
+
+
 SUFFIX_FINDERS: dict[str, Callable[[str], list[Finding]]] = {
     ".py": python_findings,
     ".toml": FINDERS["toml"].findings,
     ".mk": FINDERS["makefile"].findings,
     **dict.fromkeys(JAVASCRIPT_SUFFIXES, javascript_findings),
+    **dict.fromkeys(HTML_SUFFIXES, html_findings),
     **dict.fromkeys(YAML_SUFFIXES, FINDERS["yaml"].findings),
 }
 FENCE_LANGUAGE_FINDERS: dict[str, Callable[[str], list[Finding]]] = {

@@ -76,6 +76,9 @@ def _read_lease(path: Path) -> SlotLease | None:
         raw = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
         return None
+    # why: a valid-JSON lease file that is not an object still counts as held instead of crashing the reader
+    if not isinstance(raw, dict):
+        return None
     try:
         files = raw.get("files", [])
         return SlotLease(
@@ -111,43 +114,41 @@ def claim_card_lease(
     path = _lease_path(directory, item.slot_id)
     moment = time.time() if now is None else now
     directory.mkdir(parents=True, exist_ok=True)
-    for attempt in range(2):
-        existing, stamp = _read_lease_with_stamp(path)
-        if existing is not None and not existing.is_expired(moment):
-            return None
-        if existing is None and stamp is not None:
-            # why: an existing-but-unreadable lease may be mid-write by a live claimant, so it counts as held
-            return None
-        if stamp is not None:
-            # why: reclaim only when the on-disk lease is unchanged since it was observed
-            # why: a second host's freshly reclaimed lease is never unlinked by a stale reader
-            try:
-                current = path.stat()
-            except OSError:
-                current = None
-            if current is not None:
-                if (current.st_ino, current.st_mtime_ns) != stamp:
-                    return None
-                path.unlink(missing_ok=True)
-        lease = SlotLease(
-            slot_id=item.slot_id,
-            owner=owner,
-            acquired_at=moment,
-            expires_at=moment + ttl_seconds,
-            files=tuple(item.files),
-        )
-        staged = path.with_name(f".{path.name}.{os.getpid()}.{attempt}.staging")
+    existing, stamp = _read_lease_with_stamp(path)
+    if existing is not None and not existing.is_expired(moment):
+        return None
+    if existing is None and stamp is not None:
+        # why: an existing-but-unreadable lease may be mid-write by a live claimant, so it counts as held
+        return None
+    if stamp is not None:
+        # why: reclaim only when the on-disk lease is unchanged since it was observed
+        # why: a second host's freshly reclaimed lease is never unlinked by a stale reader
         try:
-            staged.write_text(json.dumps(lease.to_dict()), encoding="utf-8")
-            # why: link publishes the fully written lease atomically and fails instead of clobbering
-            # why: a concurrent claimant, so no host ever observes a partially written lease file
-            os.link(staged, path)
+            current = path.stat()
         except OSError:
-            return None
-        finally:
-            staged.unlink(missing_ok=True)
-        return lease
-    return None
+            current = None
+        if current is not None:
+            if (current.st_ino, current.st_mtime_ns) != stamp:
+                return None
+            path.unlink(missing_ok=True)
+    lease = SlotLease(
+        slot_id=item.slot_id,
+        owner=owner,
+        acquired_at=moment,
+        expires_at=moment + ttl_seconds,
+        files=tuple(item.files),
+    )
+    staged = path.with_name(f".{path.name}.{os.getpid()}.staging")
+    try:
+        staged.write_text(json.dumps(lease.to_dict()), encoding="utf-8")
+        # why: link publishes the fully written lease atomically and fails instead of clobbering
+        # why: a concurrent claimant, so no host ever observes a partially written lease file
+        os.link(staged, path)
+    except OSError:
+        return None
+    finally:
+        staged.unlink(missing_ok=True)
+    return lease
 
 
 def release_card_lease(lease_dir: str | Path, slot_id: str) -> bool:

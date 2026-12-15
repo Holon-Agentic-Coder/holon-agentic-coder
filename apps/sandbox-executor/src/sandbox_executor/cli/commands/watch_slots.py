@@ -92,15 +92,15 @@ def _report(outcomes: Sequence[SlotLaunchOutcome], as_json: bool) -> None:
 def _watch(
     queue: Sequence[SlotQueueItem], lease_dir: Path, cap: int, first_pass: list[SlotLaunchOutcome]
 ) -> tuple[list[SlotLaunchOutcome], set[str]]:
-    outcomes = first_pass
+    # why: outcomes accumulate across passes so a failure seen on an intermediate pass stays in the report
+    outcomes = list(first_pass)
     launched = {outcome.slot_id for outcome in outcomes if outcome.status == "launched"}
     failed = {outcome.slot_id for outcome in outcomes if outcome.status == "failed"}
     # why: an unlaunched slot must keep being polled, since the cap is freed only when the running flows release it
-    # why: a failed slot drops out because it keeps its lease until the TTL, so polling it forever would hang
-    # why: the watch until the lease expires instead of reporting the failure
+    # why: a failed slot keeps its lease until the TTL, so watching it until the lease expires would hang the watch
     while pending := [item for item in queue if item.slot_id not in launched and item.slot_id not in failed]:
         time.sleep(_POLL_SECONDS)
-        outcomes = _schedule_pass(pending, lease_dir, cap)
+        outcomes.extend(_schedule_pass(pending, lease_dir, cap))
         launched.update(outcome.slot_id for outcome in outcomes if outcome.status == "launched")
         failed.update(outcome.slot_id for outcome in outcomes if outcome.status == "failed")
     return outcomes, failed

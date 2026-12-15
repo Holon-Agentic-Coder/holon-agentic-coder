@@ -191,6 +191,14 @@ class TestSlotLeases:
         assert claim_card_lease(lease_dir, SlotQueueItem("slot-1"), "host-b", now=9999.0) is None
         assert (lease_dir / "slot-1.lease.json").read_text(encoding="utf-8") == "{half written"
 
+    def test_a_valid_json_non_object_lease_counts_as_held(self, tmp_path: Path) -> None:
+        lease_dir = tmp_path / "leases"
+        lease_dir.mkdir()
+        (lease_dir / "slot-1.lease.json").write_text('["slot-1"]', encoding="utf-8")
+        assert claim_card_lease(lease_dir, SlotQueueItem("slot-1"), "host-b", now=9999.0) is None
+        assert (lease_dir / "slot-1.lease.json").read_text(encoding="utf-8") == '["slot-1"]'
+        assert active_leases(lease_dir, now=9999.0) == []
+
     def test_slot_ids_with_separators_are_rejected(self, tmp_path: Path) -> None:
         lease_dir = tmp_path / "leases"
         with pytest.raises(ValueError):
@@ -469,7 +477,38 @@ class TestZeroLlmCliDiscovery:
         assert launched == ["slot-1", "slot-2"]
         assert clock.sleeps == 1
         payload = json.loads(capsys.readouterr().out)
-        assert payload == [{"slot_id": "slot-2", "status": "launched", "detail": ""}]
+        assert payload == [
+            {"slot_id": "slot-1", "status": "launched", "detail": ""},
+            {"slot_id": "slot-2", "status": "skipped_cap", "detail": ""},
+            {"slot_id": "slot-2", "status": "launched", "detail": ""},
+        ]
+
+    def test_watch_slots_keeps_a_later_pass_failure_in_the_report(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        lease_dir = tmp_path / "leases"
+        queue_path = tmp_path / "queue.json"
+        queue_path.write_text(
+            json.dumps([{"slot_id": "slot-1", "files": ["a.py"]}, {"slot_id": "slot-2", "files": ["b.py"]}]),
+            encoding="utf-8",
+        )
+
+        def late_failure_launcher(item: SlotQueueItem) -> int:
+            return 1 if item.slot_id == "slot-2" else 0
+
+        clock = _FakeClock(on_sleep=lambda sleeps: release_card_lease(lease_dir, "slot-1"), launched=[])
+        monkeypatch.setattr(watch_slots, "_launch_slot", late_failure_launcher)
+        monkeypatch.setattr(watch_slots, "time", clock)
+        rc = self._run_cli(
+            ["watch-slots", "--queue", str(queue_path), "--cap", "1", "--lease-dir", str(lease_dir), "--json"]
+        )
+        assert rc == 1
+        payload = json.loads(capsys.readouterr().out)
+        assert payload == [
+            {"slot_id": "slot-1", "status": "launched", "detail": ""},
+            {"slot_id": "slot-2", "status": "skipped_cap", "detail": ""},
+            {"slot_id": "slot-2", "status": "failed", "detail": "launcher exited with code 1"},
+        ]
 
     def test_watch_slots_stops_and_reports_a_failure_in_watch_mode(
         self, tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch

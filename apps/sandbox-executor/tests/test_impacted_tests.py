@@ -263,8 +263,7 @@ def _entrypoint_import_edges() -> set[tuple[str, str]]:
 
 def _reaches_target(edges: set[tuple[str, str]], start: str, target: str, seen: frozenset[str] = frozenset()) -> bool:
     return any(
-        neighbour == target
-        or _reaches_target(edges, neighbour, target, seen | {neighbour})
+        neighbour == target or _reaches_target(edges, neighbour, target, seen | {neighbour})
         for source, neighbour in edges
         if source == start and neighbour != start and neighbour not in seen
     )

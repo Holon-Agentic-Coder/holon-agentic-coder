@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 
 from sandbox_executor.review_ensemble import DEFAULT_ENSEMBLE_SIZE, ENSEMBLE_SIZE_HELP
+from sandbox_executor.review_ensemble_parallel import DEFAULT_REVIEWER_CONCURRENCY
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -61,6 +62,14 @@ def build_parser() -> argparse.ArgumentParser:
         type=int,
         default=DEFAULT_ENSEMBLE_SIZE,
         help=ENSEMBLE_SIZE_HELP,
+    )
+    parser.add_argument(
+        "--reviewer-concurrency",
+        type=int,
+        default=DEFAULT_REVIEWER_CONCURRENCY,
+        help=(
+            "Number of reviewer slots dispatched concurrently per iteration; 1 keeps the serial execution (default: 1)."
+        ),
     )
     parser.add_argument(
         "--auto-pr",

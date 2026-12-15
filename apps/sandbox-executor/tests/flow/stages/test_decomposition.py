@@ -479,6 +479,8 @@ class TestEntropyBudgetHandoffInFlow:
             "carried_review_findings": [],  # why: the parent's open findings belong to the parent's review.
             "review_scope_paths": [],  # why: a child intent starts with a full-diff Stage 4 review scope.
             "review_state": {},  # why: the parent's approval gates belong to the parent's review.
+            "step_timings": {},  # why: a child intent records its own per-stage wall seconds.
+            "token_usage": {},  # why: a child intent aggregates its own token usage.
             "checkpoint_path": None,  # why: a child intent checkpoints at its own default path.
             "merged_head_restart_allowed": True,  # why: a child intent's Stage 5 has its own restart budget.
         }

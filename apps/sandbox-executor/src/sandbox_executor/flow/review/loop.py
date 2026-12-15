@@ -37,6 +37,7 @@ from sandbox_executor.flow.review.stall_guard import _stall_retry_refusal
 from sandbox_executor.flow.review.verdict import _loop_status as _loop_status
 from sandbox_executor.review_accounting import accounting_of
 from sandbox_executor.review_ensemble import ReviewerResult, ReviewerStatus
+from sandbox_executor.review_ensemble_parallel import DEFAULT_REVIEWER_CONCURRENCY
 
 
 def _resolve_loop_github_and_target(
@@ -143,6 +144,7 @@ def run_review_loop(  # noqa: PLR0913
     first_iteration: int = 1,
     ledger_file: str | None = None,
     github: GitForge | None = None,
+    reviewer_concurrency: int = DEFAULT_REVIEWER_CONCURRENCY,
 ) -> dict[str, Any]:
     setattr(context, ledger_commit._SUPPRESS_COMMIT_ATTR, False)
     ledger_commit._set_review_push_batching(context, True)
@@ -196,6 +198,7 @@ def run_review_loop(  # noqa: PLR0913
         ("", ""),
         skip_post,
         auto_pr,
+        reviewer_concurrency,
     )
     refused = _prepare_target_and_pr(rt, state)
     if (merged_res := _merged_pr_after_prepare(rt, state, refused)) is not None:

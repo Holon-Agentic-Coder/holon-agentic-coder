@@ -4,8 +4,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from sandbox_executor.flow import FlowContext
-from sandbox_executor.flow import partial_salvage
+from sandbox_executor.flow import FlowContext, partial_salvage
 from sandbox_executor.flow.partial_salvage import salvage_leftovers
 
 from tests.repo_templates import copy_template, shared_template

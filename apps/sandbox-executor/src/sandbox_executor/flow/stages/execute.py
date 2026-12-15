@@ -196,6 +196,10 @@ class ExecuteStage(_ExecuteOutcomeMixin):
             depth_error = _sub_intent_depth_error(context)
             if depth_error is not None:
                 return self._fail(depth_error, dispatched=False)
+            # why: a SPLIT parent never executes code itself; each child runs its own Stage 3 admission on its
+            # narrow subset, so admitting against the parent union would only serialise the flow behind PRs
+            # that touch any file the parent union happens to cover.
+            return plan_refresh_stage_failure(context, state.start_time)
         # why: always refresh plan_branch onto origin/<target> before dispatch, even without an admission wait
         return admission_stage_failure(context, state.start_time) or plan_refresh_stage_failure(
             context, state.start_time

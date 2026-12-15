@@ -19,6 +19,7 @@ from sandbox_executor.orchestration import (
 ORDER = 71
 _POLL_SECONDS = 5.0
 _TERMINAL_STATUSES = frozenset({"launched", "skipped_leased", "skipped_cap", "skipped_overlap"})
+_NOTABLE_STATUSES = frozenset({"launched", "failed"})
 # why: slot_ids become lease file names on shared hosts, so queue rows may only carry plain tokens
 _SAFE_SLOT_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 
@@ -100,9 +101,11 @@ def _watch(
     # why: a failed slot keeps its lease until the TTL, so watching it until the lease expires would hang the watch
     while pending := [item for item in queue if item.slot_id not in launched and item.slot_id not in failed]:
         time.sleep(_POLL_SECONDS)
-        outcomes.extend(_schedule_pass(pending, lease_dir, cap))
-        launched.update(outcome.slot_id for outcome in outcomes if outcome.status == "launched")
-        failed.update(outcome.slot_id for outcome in outcomes if outcome.status == "failed")
+        # why: only launched/failed rows are appended so a permanently blocked slot does not grow the report every poll
+        new_outcomes = [o for o in _schedule_pass(pending, lease_dir, cap) if o.status in _NOTABLE_STATUSES]
+        outcomes.extend(new_outcomes)
+        launched.update(o.slot_id for o in new_outcomes if o.status == "launched")
+        failed.update(o.slot_id for o in new_outcomes if o.status == "failed")
     return outcomes, failed
 
 

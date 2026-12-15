@@ -22,9 +22,7 @@ class _Recorder:
 
 
 def _refusal() -> StageResult:
-    return StageResult(
-        stage=FlowStage.EXECUTE, status=StageStatus.FAILED, start_time="now", error="refused"
-    )
+    return StageResult(stage=FlowStage.EXECUTE, status=StageStatus.FAILED, start_time="now", error="refused")
 
 
 @pytest.fixture
@@ -54,9 +52,7 @@ def test_split_plan_skips_parent_admission_but_still_refreshes(ctx, monkeypatch:
 
 
 def test_non_split_plan_admits_and_its_refusal_propagates(ctx, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(
-        f"{EXECUTE}._plan_budget_decision", lambda *_a, **_kw: DecompositionDecision("execute")
-    )
+    monkeypatch.setattr(f"{EXECUTE}._plan_budget_decision", lambda *_a, **_kw: DecompositionDecision("execute"))
     admission = _Recorder(_refusal())
     refresh = _Recorder()
     monkeypatch.setattr(f"{EXECUTE}.admission_stage_failure", admission)

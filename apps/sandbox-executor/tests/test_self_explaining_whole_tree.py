@@ -77,6 +77,97 @@ def test_all_mode_scans_tracked_python_shell_makefile_dockerfile_yaml_and_toml(t
     assert err.rstrip().endswith("6 docstring(s) or comment(s) found.")
 
 
+def test_all_mode_scans_tracked_javascript_files(tracked_repo: Path, capsys):
+    (tracked_repo / "app.js").write_text("// explains\nconst VALUE = 1;\n", encoding="utf-8")
+    commit_all(tracked_repo, "add dirty javascript file")
+    assert check_self_explaining.main(["--root", str(tracked_repo), "--all"]) == 1
+    assert "app.js:1: comment (" in capsys.readouterr().err
+
+
+def test_all_mode_scans_html_script_blocks_with_file_line_numbers(tracked_repo: Path, capsys):
+    (tracked_repo / "page.html").write_text(
+        "<!DOCTYPE html>\n<html>\n<body>\n<script>\n// explains\nlet x = 1;\n</script>\n</body>\n</html>\n",
+        encoding="utf-8",
+    )
+    commit_all(tracked_repo, "add html with inline script comment")
+    assert check_self_explaining.main(["--root", str(tracked_repo), "--all"]) == 1
+    assert "page.html:5: comment (" in capsys.readouterr().err
+
+
+def test_all_mode_ignores_html_markup_outside_script_blocks(tracked_repo: Path):
+    (tracked_repo / "page.html").write_text(
+        "<!-- html comment -->\n<h1>prose</h1>\n",
+        encoding="utf-8",
+    )
+    commit_all(tracked_repo, "add html prose outside scripts")
+    assert check_self_explaining.main(["--root", str(tracked_repo), "--all"]) == 0
+
+
+def test_all_mode_ignores_script_blocks_without_inline_body(tracked_repo: Path):
+    (tracked_repo / "page.html").write_text(
+        '<script src="app.js"></script>\n',
+        encoding="utf-8",
+    )
+    commit_all(tracked_repo, "add external script reference")
+    assert check_self_explaining.main(["--root", str(tracked_repo), "--all"]) == 0
+
+
+def test_all_mode_scans_script_block_with_data_src_attribute(tracked_repo: Path, capsys):
+    (tracked_repo / "page.html").write_text(
+        '<script data-src="app.js">\n// explains\n</script>\n',
+        encoding="utf-8",
+    )
+    commit_all(tracked_repo, "add html script block carrying a data-src attribute")
+    assert check_self_explaining.main(["--root", str(tracked_repo), "--all"]) == 1
+    assert "page.html:2: comment (" in capsys.readouterr().err
+
+
+def test_all_mode_closes_script_blocks_on_malformed_end_tags(tracked_repo: Path, capsys):
+    (tracked_repo / "page.html").write_text(
+        "<script>\n// explains\n</script\t\n junk>\n",
+        encoding="utf-8",
+    )
+    commit_all(tracked_repo, "add html script closed by a junk end tag")
+    assert check_self_explaining.main(["--root", str(tracked_repo), "--all"]) == 1
+    assert "page.html:2: comment (" in capsys.readouterr().err
+
+
+def test_all_mode_keeps_scanning_after_misnamed_script_end_tag(tracked_repo: Path, capsys):
+    (tracked_repo / "page.html").write_text(
+        "<script>\nconst x = 1;\n</scriptfoo>\n// explains\n</script>\n",
+        encoding="utf-8",
+    )
+    commit_all(tracked_repo, "add html script closed by a misnamed end tag")
+    assert check_self_explaining.main(["--root", str(tracked_repo), "--all"]) == 1
+    assert "page.html:4: comment (" in capsys.readouterr().err
+
+
+def test_all_mode_allows_why_and_eslint_directives_in_javascript_and_html(tracked_repo: Path):
+    (tracked_repo / "app.js").write_text(
+        "// why: keeps this in one place\n// eslint-disable-next-line no-eval\nconst VALUE = 1;\n",
+        encoding="utf-8",
+    )
+    (tracked_repo / "page.html").write_text(
+        "<script>\n// why: keeps this in one place\n// eslint-disable-next-line no-eval\n</script>\n",
+        encoding="utf-8",
+    )
+    commit_all(tracked_repo, "add allowed javascript directives")
+    assert check_self_explaining.main(["--root", str(tracked_repo), "--all"]) == 0
+
+
+def test_all_mode_ignores_string_literals_that_look_like_comments(tracked_repo: Path):
+    (tracked_repo / "app.js").write_text(
+        'const url = "https://example.com//x";\nconst quote = "// looks like one";\nconst tpl = `// backtick`;\n',
+        encoding="utf-8",
+    )
+    (tracked_repo / "page.html").write_text(
+        '<script>\nconst url = "https://example.com//x";\nconst tpl = `// backtick`;\n</script>\n',
+        encoding="utf-8",
+    )
+    commit_all(tracked_repo, "add string literal comment lookalikes")
+    assert check_self_explaining.main(["--root", str(tracked_repo), "--all"]) == 0
+
+
 def test_all_mode_posts_step_summary_counts(tracked_repo: Path, tmp_path: Path, monkeypatch):
     summary = tmp_path / "summary.md"
     monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))

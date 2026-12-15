@@ -8,14 +8,13 @@ from pathlib import Path
 from sandbox_executor.execution_notes_format import own_execution_notes_for_branch
 from sandbox_executor.flow.context import FlowContext
 
-_SECTION_HEADING = re.compile(r"^\s*#{1,6}\s+\S.*\b(?:acceptance|verification)\b", re.IGNORECASE)
+_SECTION_HEADING = re.compile(r"^\s*#{1,6}\s+(?=\S)(?=.*\b(?:acceptance|verification)\b)", re.IGNORECASE)
 _UNCHECKED_BOX = re.compile(r"^\s*[-*]\s+\[\s\]\s*(.*)$")
 _CHECKED_BOX = re.compile(r"^\s*[-*]\s+\[[xX]\]")
 _UNMET_PHRASING = re.compile(
     r"\b(?:not met|unmet|missed|failed|did not meet|fell short of|not the required)\b", re.IGNORECASE
 )
 _CRITERION_CUE = re.compile(r"\b(?:acceptance|criteri\w*|require\w*|threshold|coverage|selection)\b", re.IGNORECASE)
-_ZERO_FAILURE = re.compile(r"\b0\s+failed\b", re.IGNORECASE)
 _FAILURE_COUNT = re.compile(r"\b(\d+)\s+failed\b", re.IGNORECASE)
 _TEST_CUE = re.compile(r"\b(?:tests?|unit|selection|pass(?:es|ed)?)\b", re.IGNORECASE)
 
@@ -60,8 +59,9 @@ def _acceptance_section_lines(notes_text: str) -> list[str]:
 
 
 def _line_reports_unmet(line: str) -> bool:
-    without_zero_failures = _ZERO_FAILURE.sub("", line)
-    return bool(_UNMET_PHRASING.search(without_zero_failures)) and bool(_CRITERION_CUE.search(line))
+    # why: bare "N failed" counts belong to the test-criterion-gated form, so the phrasing scan ignores them
+    without_failure_counts = _FAILURE_COUNT.sub("", line)
+    return bool(_UNMET_PHRASING.search(without_failure_counts)) and bool(_CRITERION_CUE.search(line))
 
 
 def _unchecked_box_blockers(notes_text: str) -> list[str]:

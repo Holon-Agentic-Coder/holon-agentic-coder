@@ -670,6 +670,12 @@
     "REQUIRED_BRANCH",
     "resume_merge_error"
   ],
+  "sandbox_executor.flow.review.acceptance_gate": [
+    "AcceptanceGateResult",
+    "acceptance_gate_blockers",
+    "evaluate_acceptance_notes",
+    "resolve_execution_notes_path"
+  ],
   "sandbox_executor.flow.review.adjudication": [
     "Adjudication",
     "SUPPRESSIBLE_SEVERITY",

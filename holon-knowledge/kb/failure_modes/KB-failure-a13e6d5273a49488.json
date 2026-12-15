@@ -1,0 +1,35 @@
+{
+  "kb_id": "KB-failure-a13e6d5273a49488",
+  "kb_type": "failure_mode",
+  "version": "1.0",
+  "created_ts": "1970-01-01T00:00:00+00:00",
+  "updated_ts": "1970-01-01T00:00:00+00:00",
+  "created_by": "holon-promotion-engine",
+  "status": "active",
+  "evidence": {},
+  "tags": [
+    "test",
+    "failure_signature",
+    "introduced"
+  ],
+  "human_approved": false,
+  "payload": {
+    "name": "Repeated test failure a13e6d5273a49488",
+    "description": "Reproduced failure across executions with identical context. Execution counts live in the action index and ledgers.",
+    "action": "test_failure",
+    "failure_signature": "a13e6d5273a49488",
+    "failing_test_ids": [
+      "apps/sandbox-executor/tests/test_docker_removal_hang.py::test_already_removed_container_finishes_without_grace_wait",
+      "apps/sandbox-executor/tests/test_local_llm.py::test_agent_id_normalization_accepts_agent_pi",
+      "apps/sandbox-executor/tests/test_local_llm.py::test_local_mode_extends_no_proxy_for_local_endpoint",
+      "apps/sandbox-executor/tests/test_local_llm.py::test_local_mode_mounts_generated_dir_and_sets_agent_dir"
+    ],
+    "classification": "introduced",
+    "stages": [
+      "stage_4"
+    ],
+    "symptoms": [
+      "FAILED apps/sandbox-executor/tests/test_docker_removal_hang.py::test_already_removed_container_finishes_without_grace_wait\n__________ test_already_removed_container_finishes_without_grace_wait __________\n[gw8] darwin -- Python 3.13.18 /Users/thomashan/git/holon-agentic-coder-ref-metadata/apps/holon-agentic-coder/flow-hac-zero-llm-orchestration/.venv/bin/python\ntmp_path = PosixPath('/private/var/folders/cj/h9xy1snn5750r2msx4v0ddd80000gn/T/pytest-of-thomashan/pytest-2225/popen-gw8/test_already_removed_container0')\nmonkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x12bfb9cc0>\ncaplog = <_p"
+    ]
+  }
+}

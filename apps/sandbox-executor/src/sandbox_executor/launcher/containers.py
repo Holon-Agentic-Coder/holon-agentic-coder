@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 from typing import TypedDict, Unpack, cast
 
 import sandbox_executor.launcher.container_env as container_env
+import sandbox_executor.launcher.cpu_limit as cpu_limit
 import sandbox_executor.launcher.env_files as env_files
 import sandbox_executor.launcher.messages as messages
 import sandbox_executor.launcher.mounts as mount_args
@@ -31,7 +32,8 @@ _LOCAL_LLM_WARNING_ROLES = ("planner", "executor")
 DEFAULT_MEMORY_LIMIT = "3584m"
 ENV_CONTAINER_MEMORY_LIMIT = "HOLON_CONTAINER_MEMORY_LIMIT"
 _DOCKER_MEMORY_SIZE = re.compile(r"[1-9][0-9]*[bkmg]?", re.IGNORECASE)
-DEFAULT_CPU_LIMIT = "2"
+DEFAULT_CPU_LIMIT = cpu_limit.DEFAULT_CPU_LIMIT
+ENV_CONTAINER_CPU_LIMIT = cpu_limit.ENV_CONTAINER_CPU_LIMIT
 # why: multi-turn antigravity-agent and pytest-xdist exceed 512 threads (RuntimeError: can't start new thread).
 DEFAULT_PIDS_LIMIT = 4096
 
@@ -82,7 +84,7 @@ class ContainerLaunch:
     target_worktree: str | None = None
     result_file: str | None = None
     memory_limit: str | None = None
-    cpu_limit: str = DEFAULT_CPU_LIMIT
+    cpu_limit: str | None = None
     pids_limit: int = DEFAULT_PIDS_LIMIT
     docker_cmd: list[str] = field(default_factory=list, init=False)
     secret_env: dict[str, str] = field(default_factory=dict, init=False)
@@ -134,6 +136,7 @@ class ContainerLaunch:
     def resource_limits(self) -> None:
         try:
             self.memory_limit = self.memory_limit or container_memory_limit()
+            self.cpu_limit = self.cpu_limit or cpu_limit.container_cpu_limit()
             container_env.xdist_auto_workers()
         except container_env.InvalidContainerSetting as exc:
             print(f"Error: {exc}", file=sys.stderr)

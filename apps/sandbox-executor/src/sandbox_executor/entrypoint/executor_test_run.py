@@ -142,8 +142,8 @@ def run_impacted_precheck(
     session: Callable[[list[str], str, float], subprocess.CompletedProcess[str]] = run_in_process_group,
     timeout: float | None = None,
 ) -> TestMeasurement | None:
-    # why: a module-level import of the executor package would close an import cycle through executor/__init__.py
-    from sandbox_executor.entrypoint.executor.impacted_tests import resolve_impacted_tests
+    # why: the leaf import stays function-level so importing this module never pulls in the executor package
+    from sandbox_executor.entrypoint.executor_impacted_tests import resolve_impacted_tests
 
     selection = resolve_impacted_tests(workspace, touched_paths)
     if selection.runs_full_suite:

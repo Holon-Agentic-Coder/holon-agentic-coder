@@ -658,11 +658,11 @@ def test_no_impacted_tests_falls_back_to_the_full_suite(monkeypatch: pytest.Monk
 
 
 def test_run_impacted_precheck_returns_none_when_the_full_suite_applies(monkeypatch: pytest.MonkeyPatch) -> None:
-    from sandbox_executor.entrypoint.executor.impacted_tests import FULL_SUITE_COMMAND, ImpactedTestSelection
+    from sandbox_executor.entrypoint.executor_impacted_tests import FULL_SUITE_COMMAND, ImpactedTestSelection
     from sandbox_executor.entrypoint.executor_test_run import run_impacted_precheck
 
     monkeypatch.setattr(
-        "sandbox_executor.entrypoint.executor.impacted_tests.resolve_impacted_tests",
+        "sandbox_executor.entrypoint.executor_impacted_tests.resolve_impacted_tests",
         lambda *_a, **_kw: ImpactedTestSelection((), FULL_SUITE_COMMAND),
     )
 
@@ -670,12 +670,12 @@ def test_run_impacted_precheck_returns_none_when_the_full_suite_applies(monkeypa
 
 
 def test_run_impacted_precheck_measures_the_targeted_command(monkeypatch: pytest.MonkeyPatch) -> None:
-    from sandbox_executor.entrypoint.executor.impacted_tests import ImpactedTestSelection
+    from sandbox_executor.entrypoint.executor_impacted_tests import ImpactedTestSelection
     from sandbox_executor.entrypoint.executor_test_run import run_impacted_precheck
 
     selection = ImpactedTestSelection(("tests/test_reads.py",), ("uv", "run", "pytest", "tests/test_reads.py"))
     monkeypatch.setattr(
-        "sandbox_executor.entrypoint.executor.impacted_tests.resolve_impacted_tests",
+        "sandbox_executor.entrypoint.executor_impacted_tests.resolve_impacted_tests",
         lambda *_a, **_kw: selection,
     )
     commands: list[list[str]] = []
@@ -693,12 +693,12 @@ def test_run_impacted_precheck_measures_the_targeted_command(monkeypatch: pytest
 def test_run_impacted_precheck_falls_back_to_the_full_suite_when_the_command_cannot_run(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    from sandbox_executor.entrypoint.executor.impacted_tests import ImpactedTestSelection
+    from sandbox_executor.entrypoint.executor_impacted_tests import ImpactedTestSelection
     from sandbox_executor.entrypoint.executor_test_run import run_impacted_precheck
 
     selection = ImpactedTestSelection(("tests/test_reads.py",), ("uv", "run", "pytest", "tests/test_reads.py"))
     monkeypatch.setattr(
-        "sandbox_executor.entrypoint.executor.impacted_tests.resolve_impacted_tests",
+        "sandbox_executor.entrypoint.executor_impacted_tests.resolve_impacted_tests",
         lambda *_a, **_kw: selection,
     )
 

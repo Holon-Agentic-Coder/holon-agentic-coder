@@ -17,6 +17,17 @@ CONTAINER_LAUNCH_REFUSED = "the launch fails before `docker run`, naming the var
 
 RUNTIME_ENVIRONMENT_VARIABLES: tuple[EnvironmentVariable, ...] = (
     EnvironmentVariable(
+        name="HOLON_CONTAINER_CPU_LIMIT",
+        area=Area.RUNNER_AND_AGENT,
+        purpose="Docker `--cpus` limit of every role container.",
+        value_type="Docker CPU limit: a positive decimal or integer",
+        default="`2`",
+        when_unset="`2`",
+        when_invalid=CONTAINER_LAUNCH_REFUSED,
+        read_side="host",
+        since="`launcher/cpu_limit.py`",
+    ),
+    EnvironmentVariable(
         name="HOLON_CONTAINER_MEMORY_LIMIT",
         area=Area.RUNNER_AND_AGENT,
         purpose="Docker `--memory` limit of every role container.",

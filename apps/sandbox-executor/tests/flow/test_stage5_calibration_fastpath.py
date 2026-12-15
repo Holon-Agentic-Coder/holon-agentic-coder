@@ -201,9 +201,7 @@ def test_eligibility_clean_single_iteration() -> None:
         ({}, {"mode": "codemod"}),
     ],
 )
-def test_eligibility_mechanical_and_codemod_flows(
-    intent_data: dict[str, Any], exec_payload: dict[str, Any]
-) -> None:
+def test_eligibility_mechanical_and_codemod_flows(intent_data: dict[str, Any], exec_payload: dict[str, Any]) -> None:
     ctx = _mechanical_context(".", intent_data=intent_data)
     ctx.stage_results["execute"].payload = exec_payload
 

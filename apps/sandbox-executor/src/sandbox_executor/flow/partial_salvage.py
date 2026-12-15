@@ -96,12 +96,7 @@ def _salvage_branch(repo_dir: str, plan_prefix: str) -> tuple[str, str]:
     return branch, match.group(1)
 
 
-def _commit_leftovers(
-    repo_dir: str, plan_branch: str, exec_id: str, paths: tuple[list[str], list[str]], include_notes: bool = False
-) -> str:
-    files, _ = paths
-    if not files:
-        return ""
+def _commit_leftovers(repo_dir: str, plan_branch: str, exec_id: str, files: list[str]) -> str:
     literal = [f":(literal){f}" for f in files]
     run_git(["add", "--", *literal], cwd=repo_dir)
     env = {**os.environ, **EXECUTOR_GIT_ENV}
@@ -207,11 +202,11 @@ def salvage_leftovers(context: FlowContext, plan_prefix: str, *, include_notes: 
     if not initial_files:
         return _publish_pending_salvage(context, plan_prefix, extras)
     branch, exec_id = _salvage_branch(repo_dir, plan_prefix)
-    files, skipped = _status_paths(repo_dir, exec_id, include_notes=include_notes)
+    files, _ = _status_paths(repo_dir, exec_id, include_notes=include_notes)
     if not files:
         return SalvageResult()
     try:
-        sha = _commit_leftovers(repo_dir, context.plan_branch or plan_prefix, exec_id, (files, skipped), include_notes)
+        sha = _commit_leftovers(repo_dir, context.plan_branch or plan_prefix, exec_id, files)
     except RuntimeError as exc:
         raise SalvageError(
             f"could not commit the partial work on '{branch}': {redact_agent_secrets(str(exc))}"

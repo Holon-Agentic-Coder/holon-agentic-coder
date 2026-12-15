@@ -99,12 +99,13 @@ def _salvage_branch(repo_dir: str, plan_prefix: str) -> tuple[str, str]:
 def _commit_leftovers(
     repo_dir: str, plan_branch: str, exec_id: str, paths: tuple[list[str], list[str]], include_notes: bool = False
 ) -> str:
-    files, skipped = paths
-    spec = [*_excluded_pathspecs(exec_id, include_notes), *(f":(exclude,literal){path}" for path in skipped)]
-    run_git(["add", "--all", *spec], cwd=repo_dir)
+    files, _ = paths
+    if not files:
+        return ""
+    literal = [f":(literal){f}" for f in files]
+    run_git(["add", "--", *literal], cwd=repo_dir)
     env = {**os.environ, **EXECUTOR_GIT_ENV}
     message = f"execute: {exec_id} partial work (interrupted) for plan {plan_branch}"
-    literal = [f":(literal){f}" for f in files]
     run_git(["commit", "-m", redact_agent_secrets(message), "--", *literal], cwd=repo_dir, env=env)
     return run_git(["rev-parse", "HEAD"], cwd=repo_dir).stdout.strip()
 

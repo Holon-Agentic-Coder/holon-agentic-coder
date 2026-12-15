@@ -217,7 +217,7 @@ def select_new_merged_pull_requests(
     fresh: dict[int, MergedPullRequest] = {}
     for node in nodes:
         pull_request = merged_pull_request_from_node(node)
-        if pull_request.merged_at > watermark and pull_request.number not in seen:
+        if pull_request.merged_at >= watermark and pull_request.number not in seen:
             fresh.setdefault(pull_request.number, pull_request)
     return tuple(sorted(fresh.values(), key=lambda pr: (pr.merged_at, pr.number)))
 
@@ -244,8 +244,8 @@ class MergeQueueWatcher:
             self.repo,
             stamp,
             high_water_mark(watermark, nodes),
-            # why: reported PRs sit at or below the advancing watermark, so keeping only this batch bounds state.
-            tuple(sorted(pull_request.number for pull_request in batch)),
+            # why: mergedAt is second-granular, so an inclusive check needs seen numbers to persist across polls.
+            tuple(sorted(seen | {pull_request.number for pull_request in batch})),
             fetch_merge_queue_length(self.adapter, self.repo),
         )
         save_watch_state(updated, self.state_file)

@@ -129,22 +129,22 @@ def test_poll_returns_every_newly_merged_pr_in_chronological_order(tmp_path: Pat
     ]
     assert outcome.state.last_merged_at == "2026-06-01T10:00:00Z"
     assert _variables(run.calls[0])["search"] == "repo:o/r is:pr is:merged base:main merged:>=2026-05-31"
-    assert outcome.state.seen_pr_numbers == (12, 30)
+    assert outcome.state.seen_pr_numbers == (11, 12, 30)
     assert load_watch_state(_state_file(tmp_path)) == outcome.state
 
 
-def test_seen_numbers_are_pruned_to_the_reported_batch(tmp_path: Path):
+def test_seen_numbers_accumulate_so_same_second_late_arrivals_are_not_dropped(tmp_path: Path):
     run = RecordingRun(
         _search_answer([_node(30, "2026-06-01T10:00:00Z")]),
         _queue_answer(),
-        _search_answer([]),
+        _search_answer([_node(30, "2026-06-01T10:00:00Z"), _node(31, "2026-06-01T10:00:00Z")]),
         _queue_answer(),
     )
     watcher = _watcher(tmp_path, run, _seeded_state(tmp_path, seen=(11,)))
     watcher.poll_once(now=NOW)
     outcome = watcher.poll_once(now=NOW + timedelta(minutes=5))
-    assert outcome.new_pull_requests == ()
-    assert outcome.state.seen_pr_numbers == ()
+    assert [(pr.number, pr.merged_at) for pr in outcome.new_pull_requests] == [(31, "2026-06-01T10:00:00Z")]
+    assert outcome.state.seen_pr_numbers == (11, 30, 31)
 
 
 def test_cursor_pagination_walks_every_page_with_the_end_cursor(tmp_path: Path):

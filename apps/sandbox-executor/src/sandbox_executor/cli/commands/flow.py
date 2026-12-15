@@ -80,6 +80,17 @@ def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) ->
         ),
     )
     parser.add_argument(
+        "--amend-intent",
+        action="store_true",
+        help=(
+            "Amend the checkpointed intent with the intent file's user-authored fields on a --checkpoint resume: "
+            "updates the checkpoint's intent, appends an append-only amendment row to intents.jsonl (never a dry "
+            "run) and rewinds the resume to the plan stage unless --from-stage plan or execute was passed. "
+            "Requires --checkpoint and an intent file; the immutable lineage fields slug and target_branch never "
+            f"change. {_RUN_ONLY}"
+        ),
+    )
+    parser.add_argument(
         "--agent",
         default=None,
         help=(

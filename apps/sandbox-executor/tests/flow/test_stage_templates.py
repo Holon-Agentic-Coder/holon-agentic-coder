@@ -16,6 +16,8 @@ _VOLATILE = [
     (re.compile(r"\b([IPE])-\d{9,}"), r"\1-<id>"),
     (re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?(Z|[+-]\d\d:\d\d)?"), "<time>"),
     (re.compile(r"\b[0-9a-f]{40}\b"), "<sha>"),
+    # why: wall_seconds derives from real clock stamps, so it drifts by a second across template and fresh runs
+    (re.compile(r'"wall_seconds": [0-9]+(?:\.[0-9]+)?'), '"wall_seconds": "<seconds>"'),
 ]
 LEDGER_DIR = "holon-knowledge/ledger"
 LOOP_RESULT = {"consensus": {"approved": True}, "mergeability": {}, "halted_for_human": False, "approved": True}

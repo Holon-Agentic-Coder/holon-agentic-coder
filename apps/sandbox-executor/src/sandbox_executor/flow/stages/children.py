@@ -30,6 +30,7 @@ from sandbox_executor.flow.git_refs import _fetch_refspecs_error
 from sandbox_executor.flow.github.merge import merge_child_pr
 from sandbox_executor.flow.stage_status import REVIEW_BOUNDARY_STATUSES
 from sandbox_executor.flow.stages.integration import integrate_children
+from sandbox_executor.flow.stages.work_item_children import propagate_work_item
 from sandbox_executor.flow.target_sync_hooks import _hand_down_target_merge_notice, at_turn_boundary
 from sandbox_executor.intent_assumption_rules import default_assumptions_fields
 from sandbox_executor.redaction import redact_agent_secrets
@@ -112,6 +113,7 @@ def _build_child_intent(context: FlowContext, payload: dict[str, Any], entry: di
         if value is None:
             value = context.intent_data.get(field_name)
         child_data[field_name] = copy.deepcopy(default_value if value is None else value)
+    propagate_work_item(context.intent_data, child_data, payload, entry)
     return child_data
 
 

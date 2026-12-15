@@ -23,6 +23,7 @@ from sandbox_executor.flow.target_probe import TargetProbe, TargetProbeError, pr
 from sandbox_executor.flow.target_sync import sync_with_target
 from sandbox_executor.flow.target_sync_result import SyncBoundary, SyncRequest, SyncResult
 from sandbox_executor.out_of_touch_set_evidence import collect_requests
+from sandbox_executor.review_accounting import count_target_merge_churn
 from sandbox_executor.review_target import ReviewTarget
 
 _STRICT_BOUNDARIES = frozenset({SyncBoundary.PUSH, SyncBoundary.CALIBRATE})
@@ -66,6 +67,7 @@ def _settled_sync_result(context: FlowContext, boundary: SyncBoundary, probe: An
 
 
 def _record_merged_sync(context: FlowContext, branch: str, result: SyncResult, push: bool) -> None:
+    count_target_merge_churn(context, result.target_sha, result.head_after)
     if push:
         _track_local_branch(context, branch)
     elif result.head_after:

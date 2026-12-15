@@ -68,6 +68,14 @@ VALID_VERDICT_TRANSITIONS: dict[Verdict, set[Verdict]] = {
 }
 
 
+def validated_work_item(value: Any) -> int | None:
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+        raise ValueError(f"'work_item' must be a positive integer GitHub issue number, got {value!r}")
+    return value
+
+
 def validate_verdict_transition(old_verdict: Verdict | str, new_verdict: Verdict | str) -> None:
     v_old = Verdict.from_str(old_verdict)
     v_new = Verdict.from_str(new_verdict)

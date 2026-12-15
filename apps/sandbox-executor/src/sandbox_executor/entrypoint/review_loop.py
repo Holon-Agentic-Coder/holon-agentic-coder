@@ -260,6 +260,8 @@ def main() -> None:
     args = parser.parse_args()
     if args.iteration < 1:
         parser.error(f"--iteration must be at least 1, got {args.iteration}.")
+    if args.reviewer_concurrency < 1:
+        parser.error(f"--reviewer-concurrency must be at least 1, got {args.reviewer_concurrency}.")
 
     # why: the host CLI always passes resolved values, so there is no harness detection inside the container
     agent_name = args.agent or args.pos_agent or FALLBACK_AGENT
@@ -302,6 +304,7 @@ def main() -> None:
             defer_ci_settle=args.skip_post,
             first_iteration=args.iteration,
             ledger_file=_prepare._SCRATCH_LEDGER if args.result_file else None,
+            reviewer_concurrency=args.reviewer_concurrency,
         )
 
     _prepare._write_json_result_file(args.result_file, loop_res)

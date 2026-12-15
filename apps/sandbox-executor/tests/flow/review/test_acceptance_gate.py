@@ -198,7 +198,9 @@ def test_consensus_blockers_appends_acceptance_blockers_only_when_given():
     reviewers, adjudication = _three_clean(), Adjudication()
 
     assert consensus_blockers(reviewers, None, adjudication) == []
-    blockers = consensus_blockers(reviewers, None, adjudication, ["unmet acceptance criterion: 9 failed"])
+    blockers = consensus_blockers(
+        reviewers, None, adjudication, acceptance_blockers=["unmet acceptance criterion: 9 failed"]
+    )
     assert blockers == ["unmet acceptance criterion: 9 failed"]
 
 

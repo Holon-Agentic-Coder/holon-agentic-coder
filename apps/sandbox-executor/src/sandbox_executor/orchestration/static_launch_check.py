@@ -109,11 +109,16 @@ def _scoped_python_files(scope: list[str], repo_dir: Path) -> list[tuple[str, Pa
     return scoped
 
 
+def _normalise_path(entry: str) -> str:
+    # why: './pkg/a.py' and 'pkg/a.py' name the same file, so overlap detection must compare normalised forms
+    return Path(entry).as_posix()
+
+
 def _overlapping_files(scope: list[str], open_pr_files: list[str] | None) -> tuple[str, ...]:
     if not open_pr_files:
         return ()
-    open_pr_set = set(open_pr_files)
-    return tuple(sorted(entry for entry in scope if entry in open_pr_set))
+    open_pr_set = {_normalise_path(entry) for entry in open_pr_files}
+    return tuple(sorted(entry for entry in map(_normalise_path, scope) if entry in open_pr_set))
 
 
 def run_static_launch_check(

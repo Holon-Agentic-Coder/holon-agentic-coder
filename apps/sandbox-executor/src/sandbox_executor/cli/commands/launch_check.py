@@ -17,11 +17,6 @@ def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) ->
     )
     parser.add_argument("intent_file", help="Path to the intent JSON file to validate.")
     parser.add_argument(
-        "--static-only",
-        action="store_true",
-        help="Run only the deterministic static checks (the default and only mode; no LLM is dispatched).",
-    )
-    parser.add_argument(
         "--target-worktree",
         default=None,
         help="Repository root the intent scope resolves against (default: current directory).",

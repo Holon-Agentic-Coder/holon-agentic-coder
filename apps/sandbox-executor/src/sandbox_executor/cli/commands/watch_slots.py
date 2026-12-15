@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import subprocess
 import time
 from collections.abc import Sequence
@@ -18,6 +19,8 @@ from sandbox_executor.orchestration import (
 ORDER = 71
 _POLL_SECONDS = 5.0
 _TERMINAL_STATUSES = frozenset({"launched", "skipped_leased", "skipped_cap", "skipped_overlap"})
+# why: slot_ids become lease file names on shared hosts, so queue rows may only carry plain tokens
+_SAFE_SLOT_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 
 
 def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
@@ -43,6 +46,8 @@ def _queue_item(queue_path: Path, index: int, row: object) -> SlotQueueItem:
     slot_id = row.get("slot_id")
     if not isinstance(slot_id, str) or not slot_id:
         raise _bad_queue(queue_path, f"row {index} needs a non-empty string 'slot_id': {row!r}")
+    if not _SAFE_SLOT_ID.fullmatch(slot_id):
+        raise _bad_queue(queue_path, f"row {index} has an unsafe 'slot_id' token: {slot_id!r}")
     files = row.get("files", [])
     if not isinstance(files, list):
         raise _bad_queue(queue_path, f"row {index} ('{slot_id}') has a non-list 'files': {files!r}")
@@ -86,15 +91,19 @@ def _report(outcomes: Sequence[SlotLaunchOutcome], as_json: bool) -> None:
 
 def _watch(
     queue: Sequence[SlotQueueItem], lease_dir: Path, cap: int, first_pass: list[SlotLaunchOutcome]
-) -> list[SlotLaunchOutcome]:
+) -> tuple[list[SlotLaunchOutcome], set[str]]:
     outcomes = first_pass
     launched = {outcome.slot_id for outcome in outcomes if outcome.status == "launched"}
+    failed = {outcome.slot_id for outcome in outcomes if outcome.status == "failed"}
     # why: an unlaunched slot must keep being polled, since the cap is freed only when the running flows release it
-    while pending := [item for item in queue if item.slot_id not in launched]:
+    # why: a failed slot drops out because it keeps its lease until the TTL, so polling it forever would hang
+    # why: the watch until the lease expires instead of reporting the failure
+    while pending := [item for item in queue if item.slot_id not in launched and item.slot_id not in failed]:
         time.sleep(_POLL_SECONDS)
         outcomes = _schedule_pass(pending, lease_dir, cap)
         launched.update(outcome.slot_id for outcome in outcomes if outcome.status == "launched")
-    return outcomes
+        failed.update(outcome.slot_id for outcome in outcomes if outcome.status == "failed")
+    return outcomes, failed
 
 
 def run(args: argparse.Namespace) -> int:
@@ -102,7 +111,8 @@ def run(args: argparse.Namespace) -> int:
     lease_dir = Path(args.lease_dir) if args.lease_dir else queue_path.resolve().parent / "slot-leases"
     queue = _load_queue(queue_path)
     outcomes = _schedule_pass(queue, lease_dir, args.cap)
+    failed: set[str] = set()
     if not args.once:
-        outcomes = _watch(queue, lease_dir, args.cap, outcomes)
+        outcomes, failed = _watch(queue, lease_dir, args.cap, outcomes)
     _report(outcomes, args.json)
-    return 0 if all(outcome.status in _TERMINAL_STATUSES for outcome in outcomes) else 1
+    return 0 if not failed and all(outcome.status in _TERMINAL_STATUSES for outcome in outcomes) else 1

@@ -10,6 +10,7 @@ from sandbox_executor.cli import build_parser
 from sandbox_executor.cli.commands import watch_slots
 from sandbox_executor.orchestration import (
     SlotCapacity,
+    SlotLease,
     SlotQueueItem,
     TokenTotals,
     active_leases,
@@ -20,6 +21,7 @@ from sandbox_executor.orchestration import (
     release_card_lease,
     run_static_launch_check,
     schedule_ready_slots,
+    slot_keeper,
     summarize_transcript_jsonl,
 )
 
@@ -136,13 +138,20 @@ class TestStaticLaunchCheck:
         assert report.overlapping_files == ("pkg/a.py",)
         assert any("overlap open PRs" in error for error in report.errors)
 
+    def test_overlap_detection_normalises_equivalent_path_forms(self, tmp_path: Path) -> None:
+        repo = _seed_repo(tmp_path)
+        intent_path = _write_intent(repo, scope=["./pkg/a.py"])
+        report = run_static_launch_check(intent_path, repo, open_pr_files=["pkg/a.py"])
+        assert not report.ok
+        assert report.overlapping_files == ("pkg/a.py",)
+
 
 class TestSlotLeases:
     def test_claim_is_exclusive_until_released(self, tmp_path: Path) -> None:
         lease_dir = tmp_path / "leases"
-        lease = claim_card_lease(lease_dir, "slot-1", "host-a", ttl_seconds=60, now=100.0)
+        lease = claim_card_lease(lease_dir, SlotQueueItem("slot-1"), "host-a", ttl_seconds=60, now=100.0)
         assert lease is not None and lease.owner == "host-a"
-        assert claim_card_lease(lease_dir, "slot-1", "host-b", ttl_seconds=60, now=101.0) is None
+        assert claim_card_lease(lease_dir, SlotQueueItem("slot-1"), "host-b", ttl_seconds=60, now=101.0) is None
         assert [entry.slot_id for entry in active_leases(lease_dir, now=150.0)] == ["slot-1"]
         assert release_card_lease(lease_dir, "slot-1")
         assert active_leases(lease_dir, now=150.0) == []
@@ -150,10 +159,55 @@ class TestSlotLeases:
 
     def test_expired_lease_is_reclaimable(self, tmp_path: Path) -> None:
         lease_dir = tmp_path / "leases"
-        claim_card_lease(lease_dir, "slot-1", "host-a", ttl_seconds=10, now=100.0)
-        reclaimed = claim_card_lease(lease_dir, "slot-1", "host-b", ttl_seconds=10, now=111.0)
+        claim_card_lease(lease_dir, SlotQueueItem("slot-1"), "host-a", ttl_seconds=10, now=100.0)
+        reclaimed = claim_card_lease(lease_dir, SlotQueueItem("slot-1"), "host-b", ttl_seconds=10, now=111.0)
         assert reclaimed is not None and reclaimed.owner == "host-b" and reclaimed.acquired_at == 111.0
         assert [entry.owner for entry in active_leases(lease_dir, now=110.0)] == ["host-b"]
+
+    def test_reclaim_refuses_when_the_lease_changed_since_it_was_observed(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        lease_dir = tmp_path / "leases"
+        claim_card_lease(lease_dir, SlotQueueItem("slot-1"), "host-a", ttl_seconds=10, now=100.0)
+        lease_path = lease_dir / "slot-1.lease.json"
+        real_read = slot_keeper._read_lease
+
+        def read_then_replace(path: Path) -> SlotLease | None:
+            lease = real_read(path)
+            if lease is not None and lease.owner == "host-a":
+                # why: simulate a second host reclaiming the expired lease between our read and our re-check
+                rival = SlotLease(slot_id="slot-1", owner="host-c", acquired_at=105.0, expires_at=200.0)
+                lease_path.write_text(json.dumps(rival.to_dict()), encoding="utf-8")
+            return lease
+
+        monkeypatch.setattr(slot_keeper, "_read_lease", read_then_replace)
+        assert claim_card_lease(lease_dir, SlotQueueItem("slot-1"), "host-b", ttl_seconds=10, now=111.0) is None
+        assert json.loads(lease_path.read_text(encoding="utf-8"))["owner"] == "host-c"
+
+    def test_unreadable_lease_is_treated_as_held_not_reclaimed(self, tmp_path: Path) -> None:
+        lease_dir = tmp_path / "leases"
+        lease_dir.mkdir()
+        (lease_dir / "slot-1.lease.json").write_text("{half written", encoding="utf-8")
+        assert claim_card_lease(lease_dir, SlotQueueItem("slot-1"), "host-b", now=9999.0) is None
+        assert (lease_dir / "slot-1.lease.json").read_text(encoding="utf-8") == "{half written"
+
+    def test_slot_ids_with_separators_are_rejected(self, tmp_path: Path) -> None:
+        lease_dir = tmp_path / "leases"
+        with pytest.raises(ValueError):
+            claim_card_lease(lease_dir, SlotQueueItem("../../shared/x"), "host-a", now=100.0)
+        assert not (tmp_path / "shared").exists()
+
+    def test_claimed_files_travel_in_the_lease_payload(self, tmp_path: Path) -> None:
+        lease_dir = tmp_path / "leases"
+        claim_card_lease(lease_dir, SlotQueueItem("s1", ("a.py", "b.py")), "host-b", now=500.0)
+        assert [entry.files for entry in active_leases(lease_dir, now=500.0)] == [("a.py", "b.py")]
+        launched: list[SlotQueueItem] = []
+        queue = [SlotQueueItem("s2", ("b.py",)), SlotQueueItem("s3", ("c.py",))]
+        outcomes = schedule_ready_slots(
+            queue, capacity=SlotCapacity(cap=4), lease_dir=lease_dir, launcher_fn=launched.append, now=501.0
+        )
+        assert [outcome.status for outcome in outcomes] == ["skipped_overlap", "launched"]
+        assert [item.slot_id for item in launched] == ["s3"]
 
     def test_schedule_backfills_up_to_the_cap(self, tmp_path: Path) -> None:
         launched: list[SlotQueueItem] = []
@@ -178,7 +232,7 @@ class TestSlotLeases:
 
     def test_schedule_skips_overlapping_and_leased_items(self, tmp_path: Path) -> None:
         lease_dir = tmp_path / "leases"
-        claim_card_lease(lease_dir, "s1", "host-b", now=500.0)
+        claim_card_lease(lease_dir, SlotQueueItem("s1"), "host-b", now=500.0)
         launched: list[SlotQueueItem] = []
         queue = [SlotQueueItem("s1", ("a.py",)), SlotQueueItem("s2", ("a.py",)), SlotQueueItem("s3", ("b.py",))]
         outcomes = schedule_ready_slots(
@@ -339,9 +393,7 @@ class TestZeroLlmCliDiscovery:
     def test_launch_check_runs_and_emits_json(self, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
         repo = _seed_repo(tmp_path)
         intent_path = _write_intent(repo)
-        rc = self._run_cli(
-            ["launch-check", str(intent_path), "--static-only", "--json", "--target-worktree", str(repo)]
-        )
+        rc = self._run_cli(["launch-check", str(intent_path), "--json", "--target-worktree", str(repo)])
         assert rc == 0
         payload = json.loads(capsys.readouterr().out)
         assert payload["ok"] is True
@@ -349,14 +401,14 @@ class TestZeroLlmCliDiscovery:
     def test_launch_check_reports_blocked_intents_with_exit_1(self, tmp_path: Path) -> None:
         repo = _seed_repo(tmp_path)
         intent_path = _write_intent(repo, slug="x" * 33)
-        rc = self._run_cli(["launch-check", str(intent_path), "--static-only", "--target-worktree", str(repo)])
+        rc = self._run_cli(["launch-check", str(intent_path), "--target-worktree", str(repo)])
         assert rc == 1
 
     def test_watch_slots_once_reports_skipped_leased_without_launching(
         self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
     ) -> None:
         lease_dir = tmp_path / "leases"
-        claim_card_lease(lease_dir, "slot-1", "host-b")
+        claim_card_lease(lease_dir, SlotQueueItem("slot-1"), "host-b")
         queue_path = tmp_path / "queue.json"
         queue_path.write_text(json.dumps([{"slot_id": "slot-1", "files": ["a.py"]}]), encoding="utf-8")
         rc = self._run_cli(
@@ -419,6 +471,38 @@ class TestZeroLlmCliDiscovery:
         payload = json.loads(capsys.readouterr().out)
         assert payload == [{"slot_id": "slot-2", "status": "launched", "detail": ""}]
 
+    def test_watch_slots_stops_and_reports_a_failure_in_watch_mode(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        queue_path = tmp_path / "queue.json"
+        queue_path.write_text(
+            json.dumps([{"slot_id": "slot-1", "files": ["a.py"]}, {"slot_id": "slot-2", "files": ["b.py"]}]),
+            encoding="utf-8",
+        )
+
+        def mixed_launcher(item: SlotQueueItem) -> int:
+            return 1 if item.slot_id == "slot-1" else 0
+
+        monkeypatch.setattr(watch_slots, "_launch_slot", mixed_launcher)
+        rc = self._run_cli(
+            [
+                "watch-slots",
+                "--queue",
+                str(queue_path),
+                "--cap",
+                "2",
+                "--lease-dir",
+                str(tmp_path / "leases"),
+                "--json",
+            ]
+        )
+        assert rc == 1
+        payload = json.loads(capsys.readouterr().out)
+        assert payload == [
+            {"slot_id": "slot-1", "status": "failed", "detail": "launcher exited with code 1"},
+            {"slot_id": "slot-2", "status": "launched", "detail": ""},
+        ]
+
     @pytest.mark.parametrize(
         ("payload", "expected_message"),
         [
@@ -426,6 +510,7 @@ class TestZeroLlmCliDiscovery:
             ('[{"files": ["a.py"]}]', "needs a non-empty string 'slot_id'"),
             ('["slot-1"]', "row 0 must be an object"),
             ('[{"slot_id": "slot-1", "files": "a.py"}]', "non-list 'files'"),
+            ('[{"slot_id": "../../shared/x", "files": []}]', "unsafe 'slot_id' token"),
         ],
     )
     def test_watch_slots_rejects_a_malformed_queue_with_a_clear_message(

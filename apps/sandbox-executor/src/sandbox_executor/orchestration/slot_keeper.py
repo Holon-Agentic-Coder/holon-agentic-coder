@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass
@@ -10,6 +11,8 @@ from typing import Any
 
 DEFAULT_LEASE_TTL_SECONDS = 3600.0
 _LAUNCH_OWNER = "slot-keeper"
+# why: a slot_id becomes a lease filename, so only a plain token may reach the path; anything else is rejected
+_SAFE_SLOT_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 
 
 @dataclass(frozen=True)
@@ -18,12 +21,16 @@ class SlotLease:
     owner: str
     acquired_at: float
     expires_at: float
+    # why: the claimed files travel in the lease payload so a host without the queue entry still sees the overlap
+    files: tuple[str, ...] = ()
 
     def is_expired(self, now: float) -> bool:
         return now >= self.expires_at
 
     def to_dict(self) -> dict[str, object]:
-        return asdict(self)
+        data = asdict(self)
+        data["files"] = list(self.files)
+        return data
 
 
 @dataclass(frozen=True)
@@ -49,8 +56,19 @@ class SlotLaunchOutcome:
         return {"slot_id": self.slot_id, "status": self.status, "detail": self.detail}
 
 
+def _validate_slot_id(slot_id: str) -> None:
+    if not _SAFE_SLOT_ID.fullmatch(slot_id):
+        raise ValueError(f"slot_id must be a plain token of letters, digits, '.', '_' or '-': {slot_id!r}")
+
+
 def _lease_path(lease_dir: Path, slot_id: str) -> Path:
-    return lease_dir / f"{slot_id}.lease.json"
+    _validate_slot_id(slot_id)
+    directory = lease_dir.resolve()
+    path = directory / f"{slot_id}.lease.json"
+    # why: defensive check that the tokenised slot_id can never resolve outside the lease directory
+    if path.resolve().parent != directory:
+        raise ValueError(f"slot_id {slot_id!r} resolves outside the lease directory")
+    return path
 
 
 def _read_lease(path: Path) -> SlotLease | None:
@@ -59,40 +77,75 @@ def _read_lease(path: Path) -> SlotLease | None:
     except (OSError, json.JSONDecodeError):
         return None
     try:
+        files = raw.get("files", [])
         return SlotLease(
             slot_id=str(raw["slot_id"]),
             owner=str(raw["owner"]),
             acquired_at=float(raw["acquired_at"]),
             expires_at=float(raw["expires_at"]),
+            files=tuple(str(entry) for entry in files) if isinstance(files, list) else (),
         )
     except (KeyError, TypeError, ValueError):
         return None
 
 
+def _read_lease_with_stamp(path: Path) -> tuple[SlotLease | None, tuple[int, int] | None]:
+    try:
+        stat = path.stat()
+    except FileNotFoundError:
+        return None, None
+    # why: the identity stamp is captured before the read so a concurrent replacement is always detected
+    return _read_lease(path), (stat.st_ino, stat.st_mtime_ns)
+
+
 def claim_card_lease(
     lease_dir: str | Path,
-    slot_id: str,
+    item: SlotQueueItem,
     owner: str,
     *,
     ttl_seconds: float = DEFAULT_LEASE_TTL_SECONDS,
     now: float | None = None,
 ) -> SlotLease | None:
+    # why: ruff PLR0913 caps functions at 5 parameters, so the claimed slot travels as its queue item
     directory = Path(lease_dir)
-    path = _lease_path(directory, slot_id)
+    path = _lease_path(directory, item.slot_id)
     moment = time.time() if now is None else now
     directory.mkdir(parents=True, exist_ok=True)
-    for _attempt in range(2):
+    for attempt in range(2):
+        existing, stamp = _read_lease_with_stamp(path)
+        if existing is not None and not existing.is_expired(moment):
+            return None
+        if existing is None and stamp is not None:
+            # why: an existing-but-unreadable lease may be mid-write by a live claimant, so it counts as held
+            return None
+        if stamp is not None:
+            # why: reclaim only when the on-disk lease is unchanged since it was observed
+            # why: a second host's freshly reclaimed lease is never unlinked by a stale reader
+            try:
+                current = path.stat()
+            except OSError:
+                current = None
+            if current is not None:
+                if (current.st_ino, current.st_mtime_ns) != stamp:
+                    return None
+                path.unlink(missing_ok=True)
+        lease = SlotLease(
+            slot_id=item.slot_id,
+            owner=owner,
+            acquired_at=moment,
+            expires_at=moment + ttl_seconds,
+            files=tuple(item.files),
+        )
+        staged = path.with_name(f".{path.name}.{os.getpid()}.{attempt}.staging")
         try:
-            descriptor = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-        except FileExistsError:
-            existing = _read_lease(path)
-            if existing is not None and not existing.is_expired(moment):
-                return None
-            path.unlink(missing_ok=True)
-            continue
-        lease = SlotLease(slot_id=slot_id, owner=owner, acquired_at=moment, expires_at=moment + ttl_seconds)
-        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
-            json.dump(lease.to_dict(), handle)
+            staged.write_text(json.dumps(lease.to_dict()), encoding="utf-8")
+            # why: link publishes the fully written lease atomically and fails instead of clobbering
+            # why: a concurrent claimant, so no host ever observes a partially written lease file
+            os.link(staged, path)
+        except OSError:
+            return None
+        finally:
+            staged.unlink(missing_ok=True)
         return lease
     return None
 
@@ -152,7 +205,7 @@ class _ScheduleState:
             return _outcome(item.slot_id, "skipped_cap")
         if self.claimed_files.intersection(item.files):
             return _outcome(item.slot_id, "skipped_overlap")
-        lease = claim_card_lease(self.lease_dir, item.slot_id, _LAUNCH_OWNER, now=self.now)
+        lease = claim_card_lease(self.lease_dir, item, _LAUNCH_OWNER, now=self.now)
         if lease is None:
             return _outcome(item.slot_id, "skipped_leased")
         self.claimed.add(item.slot_id)
@@ -171,16 +224,20 @@ def schedule_ready_slots(
 ) -> list[SlotLaunchOutcome]:
     directory = Path(lease_dir)
     moment = time.time() if now is None else now
-    claimed = {lease.slot_id for lease in active_leases(directory, now=moment)}
+    leases = active_leases(directory, now=moment)
+    claimed = {lease.slot_id for lease in leases}
     ordered = sorted(queue, key=lambda entry: entry.slot_id)
+    # why: files of already-leased items are being processed on another host, so they count as claimed here too
+    # why: the lease payload carries them when the local queue has no entry for the slot
+    claimed_files = {file for lease in leases for file in lease.files}
+    claimed_files.update(file for entry in ordered for file in entry.files if entry.slot_id in claimed)
     state = _ScheduleState(
         capacity=capacity,
         lease_dir=directory,
         launcher_fn=launcher_fn,
         now=moment,
         claimed=claimed,
-        # why: files of already-leased items are being processed on another host, so they count as claimed here too
-        claimed_files={file for entry in ordered for file in entry.files if entry.slot_id in claimed},
+        claimed_files=claimed_files,
         active=capacity.active_count,
     )
     return [state.schedule(item) for item in ordered]

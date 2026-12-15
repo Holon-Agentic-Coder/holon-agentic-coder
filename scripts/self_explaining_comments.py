@@ -35,8 +35,9 @@ JAVASCRIPT_TOKEN = re.compile(
     re.DOTALL,
 )
 # why: a delimiter must follow the tag name, so </scriptfoo> is not a script end tag and must not close the block
+# why: HTML tags and attributes are case-insensitive, so SRC detection must match SCRIPT_BLOCK's IGNORECASE flag
 SCRIPT_BLOCK = re.compile(r"<script\b([^>]*)>(.*?)</script(?:[\s/][^>]*)?>", re.DOTALL | re.IGNORECASE)
-SCRIPT_SRC_ATTRIBUTE = re.compile(r"[\s\"']src\s*=")
+SCRIPT_SRC_ATTRIBUTE = re.compile(r"[\s\"']src\s*=", re.IGNORECASE)
 DOCSTRING_KINDS: dict[type[ast.AST], str] = {
     ast.Module: "module docstring",
     ast.ClassDef: "class docstring",

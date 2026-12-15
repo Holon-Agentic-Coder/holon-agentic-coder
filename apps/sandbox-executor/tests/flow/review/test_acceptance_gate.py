@@ -179,6 +179,19 @@ def test_a_zero_failed_count_is_not_failing_test_evidence():
     assert result.passed is True
 
 
+def test_widened_failure_phrasings_block():
+    for notes in ("The suite ended with 9 tests failed.", "pytest summary: failed: 9"):
+        result = evaluate_acceptance_notes(CRITERIA_REQUIRING_TESTS, notes)
+
+        assert result.passed is False
+        assert any("execution notes report failing tests" in blocker for blocker in result.blockers)
+
+
+def test_widened_failure_phrasings_ignore_zero_counts():
+    assert evaluate_acceptance_notes(CRITERIA_REQUIRING_TESTS, "0 tests failed, 41 passed.").passed is True
+    assert evaluate_acceptance_notes(CRITERIA_REQUIRING_TESTS, "pytest summary: failed: 0").passed is True
+
+
 def test_failure_counts_are_ignored_when_criteria_do_not_require_tests():
     result = evaluate_acceptance_notes(("The docs mention the gate.",), "The unit selection reported 9 failed.")
 

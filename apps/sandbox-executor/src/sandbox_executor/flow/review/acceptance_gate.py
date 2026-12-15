@@ -21,7 +21,10 @@ _CRITERION_EVIDENCE = re.compile(
     re.IGNORECASE,
 )
 _NEGATED_CLAIM = re.compile(r"\b(?:no|none|nothing|never|neither|nor)\b", re.IGNORECASE)
-FAILED_COUNT = re.compile(r"\b([1-9]\d*)\s+failed\b", re.IGNORECASE)
+FAILED_COUNT = re.compile(
+    r"\b[1-9]\d*\s+(?:\w+\s+)?failed\b|\bfailed\b\s*[:=]?\s*[1-9]\d*\b",
+    re.IGNORECASE,
+)
 TEST_REQUIREMENT = re.compile(r"\btests?\b|\bselection\b", re.IGNORECASE)
 
 

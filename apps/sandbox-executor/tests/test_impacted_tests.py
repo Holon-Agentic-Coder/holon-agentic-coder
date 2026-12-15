@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ast
 from pathlib import Path
 
 from sandbox_executor.entrypoint.executor.impacted_tests import (
@@ -199,6 +200,89 @@ def test_build_execution_prompt_without_impacted_tests_keeps_the_prompt_unchange
 
     assert "Impacted tests" not in prompt
     assert prompt == f"Execute plan I-456/P-123/_.\n\nPlan content:\n{plan}\n\nIntent data:\n{intent_json}"
+
+
+ENTRYPOINT_DIR = Path(__file__).resolve().parent.parent / "src" / "sandbox_executor" / "entrypoint"
+EXECUTOR_PACKAGE_MODULE = "sandbox_executor.entrypoint.executor"
+EXECUTOR_TEST_RUN_MODULE = "sandbox_executor.entrypoint.executor_test_run"
+LEAF_MODULE = "sandbox_executor.entrypoint.executor_impacted_tests"
+REEXPORTED_SYMBOLS = (
+    "DEFAULT_IMPACTED_TEST_CAP",
+    "FULL_SUITE_COMMAND",
+    "TARGETED_COMMAND_PREFIX",
+    "TOUCH_SET_HEADING",
+    "ImpactedTestSelection",
+    "impacted_test_files",
+    "resolve_impacted_tests",
+    "touch_set_from_plan",
+)
+
+
+def _node_for_module(module_name: str) -> str | None:
+    if module_name == EXECUTOR_TEST_RUN_MODULE:
+        return "executor_test_run"
+    if module_name == LEAF_MODULE:
+        return "executor_impacted_tests"
+    if module_name == EXECUTOR_PACKAGE_MODULE or module_name.startswith(f"{EXECUTOR_PACKAGE_MODULE}."):
+        return "executor"
+    return None
+
+
+def _module_name_from_import(node: ast.AST) -> str | None:
+    if isinstance(node, ast.Import):
+        return node.names[0].name
+    if isinstance(node, ast.ImportFrom):
+        return node.module
+    return None
+
+
+def _source_node_for_file(path: Path) -> str | None:
+    if path.parent.name == "executor":
+        return "executor"
+    return {"executor_test_run.py": "executor_test_run", "executor_impacted_tests.py": "executor_impacted_tests"}.get(
+        path.name
+    )
+
+
+def _entrypoint_import_edges() -> set[tuple[str, str]]:
+    edges: set[tuple[str, str]] = set()
+    for path in sorted(ENTRYPOINT_DIR.rglob("*.py")):
+        if "__pycache__" in path.parts:
+            continue
+        source_node = _source_node_for_file(path)
+        if source_node is None:
+            continue
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for node in ast.walk(tree):
+            imported_module = _module_name_from_import(node)
+            target_node = _node_for_module(imported_module) if imported_module else None
+            if target_node is not None and target_node != source_node:
+                edges.add((source_node, target_node))
+    return edges
+
+
+def _reaches_target(edges: set[tuple[str, str]], start: str, target: str, seen: frozenset[str] = frozenset()) -> bool:
+    return any(
+        neighbour == target
+        or _reaches_target(edges, neighbour, target, seen | {neighbour})
+        for source, neighbour in edges
+        if source == start and neighbour != start and neighbour not in seen
+    )
+
+
+def test_executor_package_and_executor_test_run_import_graph_has_no_cycle() -> None:
+    edges = _entrypoint_import_edges()
+    assert ("executor", "executor_test_run") in edges
+    assert not _reaches_target(edges, "executor_test_run", "executor_test_run")
+    assert not _reaches_target(edges, "executor", "executor")
+
+
+def test_shim_reexports_are_the_same_objects_as_the_leaf_symbols() -> None:
+    from sandbox_executor.entrypoint import executor_impacted_tests as leaf_module
+    from sandbox_executor.entrypoint.executor import impacted_tests as shimmed_impacted_tests
+
+    for symbol in REEXPORTED_SYMBOLS:
+        assert getattr(shimmed_impacted_tests, symbol) is getattr(leaf_module, symbol)
 
 
 def test_build_execution_prompt_placeholder_substitution_is_unchanged(tmp_path: Path) -> None:

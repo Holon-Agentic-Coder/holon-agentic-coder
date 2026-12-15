@@ -56,10 +56,7 @@ def _is_review_approved(context: FlowContext) -> bool:
 def _is_mechanical_flow(context: FlowContext) -> bool:
     intent = context.intent_data if isinstance(context.intent_data, dict) else {}
     codemods = intent.get("codemods")
-    if intent.get("mechanical") is True or (isinstance(codemods, list) and bool(codemods)):
-        return True
-    exec_payload = _stage_payload(context, "execute")
-    return exec_payload.get("mechanical") is True or exec_payload.get("mode") == "codemod"
+    return intent.get("mechanical") is True or (isinstance(codemods, list) and bool(codemods))
 
 
 def _has_recovery_signals(context: FlowContext) -> bool:
@@ -73,7 +70,10 @@ def _has_recovery_signals(context: FlowContext) -> bool:
     return any(bool(consensus.get(flag)) for flag in _RECOVERY_CONSENSUS_FLAGS)
 
 
-def _clean_review_eligibility(context: FlowContext, ledger_path: str | None) -> _Stage5FastPathEligibility:
+def _recovery_block_eligibility(
+    context: FlowContext,
+    ledger_path: str | None,
+) -> _Stage5FastPathEligibility | None:
     if _has_recovery_signals(context):
         return _Stage5FastPathEligibility(False, "recovery_signals_present")
     if (
@@ -82,9 +82,7 @@ def _clean_review_eligibility(context: FlowContext, ledger_path: str | None) -> 
         and _has_failure_or_recovery_rows(ledger_path, str(context.execution_branch))
     ):
         return _Stage5FastPathEligibility(False, "ledger_failure_or_recovery_rows")
-    if _is_review_approved(context) and _effective_review_iterations(context) == 1:
-        return _Stage5FastPathEligibility(True, "clean_single_iteration")
-    return _Stage5FastPathEligibility(False, "multi_iteration_or_unverified_review")
+    return None
 
 
 def _stage5_fastpath_eligibility(
@@ -97,9 +95,15 @@ def _stage5_fastpath_eligibility(
         return _Stage5FastPathEligibility(False, "explicit_kb_extract")
     if verdict != "success":
         return _Stage5FastPathEligibility(False, "non_success_verdict")
+    # why: recovered flows keep KB lesson extraction even when mechanical, so the probes run before the shortcut
+    blocked = _recovery_block_eligibility(context, ledger_path)
+    if blocked is not None:
+        return blocked
     if _is_mechanical_flow(context):
         return _Stage5FastPathEligibility(True, "mechanical_flow")
-    return _clean_review_eligibility(context, ledger_path)
+    if _is_review_approved(context) and _effective_review_iterations(context) == 1:
+        return _Stage5FastPathEligibility(True, "clean_single_iteration")
+    return _Stage5FastPathEligibility(False, "multi_iteration_or_unverified_review")
 
 
 def _fastpath_stage_payload(outcome: Any) -> dict[str, Any]:

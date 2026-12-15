@@ -241,8 +241,7 @@ def run_stage5(
             outcome.fast_path_reason = eligibility.reason
             if eligibility.eligible:
                 context.log(
-                    f"Stage 5 calibration fast-path active ({eligibility.reason}): "
-                    "skipping KB lesson extraction (0 LLM calls)."
+                    f"Stage 5 calibration fast-path active ({eligibility.reason}): skipping KB lesson extraction."
                 )
             else:
                 outcome.promoted_candidates = _promote_candidates(context, steps)

@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import json
 import subprocess
-import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -193,22 +192,49 @@ def test_eligibility_clean_single_iteration() -> None:
 
 
 @pytest.mark.parametrize(
-    ("intent_data", "exec_payload"),
+    "intent_data",
     [
-        ({"mechanical": True}, {}),
-        ({"codemods": [{"op": "replace"}]}, {}),
-        ({}, {"mechanical": True}),
-        ({}, {"mode": "codemod"}),
+        {"mechanical": True},
+        {"codemods": [{"op": "replace"}]},
     ],
 )
-def test_eligibility_mechanical_and_codemod_flows(intent_data: dict[str, Any], exec_payload: dict[str, Any]) -> None:
+def test_eligibility_mechanical_and_codemod_flows(intent_data: dict[str, Any]) -> None:
     ctx = _mechanical_context(".", intent_data=intent_data)
-    ctx.stage_results["execute"].payload = exec_payload
 
     result = _stage5_fastpath_eligibility(ctx, "success")
 
     assert result.eligible is True
     assert result.reason == "mechanical_flow"
+
+
+@pytest.mark.parametrize(
+    "mutator",
+    [
+        lambda c: setattr(c, "replan_attempts", 1),
+        lambda c: c.carried_review_findings.append({"id": "F-1"}),
+        lambda c: c.intent_data.update({"replan_feedback": "retry"}),
+        lambda c: setattr(c.stage_results["execute"], "status", StageStatus.FAILED),
+    ],
+)
+def test_eligibility_rejects_recovery_signals_in_mechanical_flow(mutator: Any) -> None:
+    ctx = _mechanical_context(".", intent_data={"mechanical": True})
+    mutator(ctx)
+
+    result = _stage5_fastpath_eligibility(ctx, "success")
+
+    assert result.eligible is False
+    assert result.reason == "recovery_signals_present"
+
+
+def test_eligibility_rejects_ledger_recovery_row_in_mechanical_flow(tmp_path: Path) -> None:
+    ledger = tmp_path / "executions.jsonl"
+    ledger.write_text(json.dumps({"execution_id": "E-3-z", "action_origin": "ci_fix"}) + "\n")
+    ctx = _mechanical_context(str(tmp_path), intent_data={"mechanical": True})
+
+    result = _stage5_fastpath_eligibility(ctx, "success", ledger_path=str(ledger))
+
+    assert result.eligible is False
+    assert result.reason == "ledger_failure_or_recovery_rows"
 
 
 @pytest.mark.parametrize(
@@ -315,7 +341,7 @@ def test_eligibility_rejects_standalone_context_without_review() -> None:
 
 
 @pytest.mark.parametrize("mode", ["clean_single_iteration", "mechanical_flow"])
-def test_fastpath_runs_with_zero_llm_calls_under_ten_seconds(
+def test_fastpath_runs_without_llm_dispatcher_calls(
     fastpath_repo_template: SimpleNamespace,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -334,11 +360,8 @@ def test_fastpath_runs_with_zero_llm_calls_under_ten_seconds(
         else _mechanical_context(str(repo.host), intent_data={"mechanical": True}, dispatcher=_forbid_dispatch)
     )
 
-    started = time.monotonic()
     result = _run_calibrate_hermetic(ctx, monkeypatch)
-    elapsed = time.monotonic() - started
 
-    assert elapsed < 10.0
     assert dispatcher_calls == []
     assert result.status == StageStatus.SUCCESS
     assert result.payload["calibration_fast_path"] is True

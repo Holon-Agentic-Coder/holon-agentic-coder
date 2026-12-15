@@ -16,6 +16,11 @@ UNMET_CLAIM = re.compile(
     r"\b(?:not met|unmet|did not meet|not satisfied|fell short of|not the required|missed)\b",
     re.IGNORECASE,
 )
+_CRITERION_EVIDENCE = re.compile(
+    r"\d+(?:\.\d+)?\s*(?:%|percent)\b|\b\d+\s+(?:failed|passed|criteria|criterion|of)\b|\btests?\b|\bselection\b",
+    re.IGNORECASE,
+)
+_NEGATED_CLAIM = re.compile(r"\b(?:no|none|nothing|never|neither|nor)\b", re.IGNORECASE)
 FAILED_COUNT = re.compile(r"\b([1-9]\d*)\s+failed\b", re.IGNORECASE)
 TEST_REQUIREMENT = re.compile(r"\btests?\b|\bselection\b", re.IGNORECASE)
 
@@ -47,11 +52,16 @@ def _unchecked_item_blockers(notes_text: str) -> list[str]:
 
 
 def _unmet_claim_blockers(notes_text: str) -> list[str]:
-    return [
-        f"execution notes report an unmet acceptance criterion: {line.strip()}"
-        for line in notes_text.splitlines()
-        if UNMET_CLAIM.search(line)
-    ]
+    blockers = []
+    for line in notes_text.splitlines():
+        claim = UNMET_CLAIM.search(line)
+        if claim is None:
+            continue
+        # why: only measured-evidence lines can report an unmet criterion, not wording like "milestone was missed".
+        if _NEGATED_CLAIM.search(line[: claim.start()]) or not _CRITERION_EVIDENCE.search(line):
+            continue
+        blockers.append(f"execution notes report an unmet acceptance criterion: {line.strip()}")
+    return blockers
 
 
 def _failing_test_count_blockers(notes_text: str) -> list[str]:

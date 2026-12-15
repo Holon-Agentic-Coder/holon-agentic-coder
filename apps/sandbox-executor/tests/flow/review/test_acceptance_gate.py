@@ -144,6 +144,35 @@ def test_all_met_notes_pass_with_checked_criteria_counted():
     assert result == AcceptanceGateResult(passed=True, blockers=(), checked_criteria=2, notes_path="notes.md")
 
 
+def test_incidental_missed_wording_without_criterion_evidence_never_blocks():
+    notes = (
+        "## Acceptance\n\n"
+        "- [x] The unit selection passes under uv run pytest.\n"
+        "\n"
+        "## Steps Executed\n\n"
+        "- The milestone was missed by a day.\n"
+        "- None of the criteria were missed.\n"
+    )
+
+    result = evaluate_acceptance_notes(CRITERIA_REQUIRING_TESTS, notes)
+
+    assert result.passed is True
+    assert result.blockers == ()
+
+
+def test_a_missed_claim_with_criterion_evidence_blocks():
+    result = evaluate_acceptance_notes(("Any criterion.",), "2 of 3 acceptance criteria missed.\n")
+
+    assert result.passed is False
+    assert any("2 of 3" in blocker for blocker in result.blockers)
+
+
+def test_a_negated_missed_claim_with_evidence_never_blocks():
+    result = evaluate_acceptance_notes(("Any criterion.",), "none of the 2 acceptance criteria missed.\n")
+
+    assert result.passed is True
+
+
 def test_a_zero_failed_count_is_not_failing_test_evidence():
     result = evaluate_acceptance_notes(CRITERIA_REQUIRING_TESTS, "0 failed, 223 passed.")
 

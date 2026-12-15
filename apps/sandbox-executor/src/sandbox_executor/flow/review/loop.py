@@ -44,14 +44,49 @@ from sandbox_executor.review_ensemble import ReviewerResult, ReviewerStatus
 from sandbox_executor.review_ensemble_parallel import DEFAULT_REVIEWER_CONCURRENCY
 
 
+class _SettleSleepLedger:
+    def __init__(self, inner_sleep: Callable[[float], None]) -> None:
+        self._inner_sleep = inner_sleep
+        self.slept = 0.0
+
+    def sleep(self, seconds: float) -> None:
+        self.slept += seconds
+        self._inner_sleep(seconds)
+
+
+class _SettledCiEvidenceGate:
+    def __init__(self, gate: Any, ledger: _SettleSleepLedger, budget_seconds: float) -> None:
+        self._gate = gate
+        self._ledger = ledger
+        self._budget_seconds = budget_seconds
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._gate, name)
+
+    def evidence(self, ci_status: dict[str, Any], dry_run: bool | None = None) -> tuple[float | None, bool]:
+        if self._ledger.slept >= self._budget_seconds:
+            _stamp_spent_ci_bound(ci_status, dry_run)
+        return self._gate.evidence(ci_status, dry_run=dry_run)
+
+
+def _stamp_spent_ci_bound(ci_status: dict[str, Any], dry_run: bool | None) -> None:
+    # why: a still-pending GitHub status after the wait bound means the host-run fallback must fire, not stage-3.
+    if dry_run or ci_status.get("source") != "github_cli" or not ci_status.get("pending", 0):
+        return
+    ci_status[_CI_WAIT_EXHAUSTED_KEY] = True
+
+
 @dataclasses.dataclass(frozen=True)
 class _PendingCiSettlingSeams(CiInspectionInputs):
     ci_wait_context: FlowContext | None = None
     ci_wait_spent_heads: frozenset[str] = frozenset()
     # why: dataclasses.replace copies the wrapped probe forward, so the raw probe has to ride along untouched.
     unsettled_probe_ci: Callable[[], dict[str, Any]] | None = None
+    ci_settle_ledger: _SettleSleepLedger | None = None
 
     def __post_init__(self) -> None:
+        if self.ci_settle_ledger is None:
+            self._track_settled_ci_wait()
         context = self.ci_wait_context
         if context is None or not self._leaves_pending_ci_unsettled():
             return
@@ -59,14 +94,22 @@ class _PendingCiSettlingSeams(CiInspectionInputs):
         object.__setattr__(self, "unsettled_probe_ci", raw_probe)
         object.__setattr__(self, "probe_ci", self._probe_that_settles_pending_ci(raw_probe, context))
 
+    def _track_settled_ci_wait(self) -> None:
+        ledger = _SettleSleepLedger(self.ci_policy.sleep)
+        object.__setattr__(self, "ci_settle_ledger", ledger)
+        object.__setattr__(self, "ci_policy", dataclasses.replace(self.ci_policy, sleep=ledger.sleep))
+        object.__setattr__(
+            self, "test_gate", _SettledCiEvidenceGate(self.test_gate, ledger, self.ci_policy.budget_seconds)
+        )
+
     def _leaves_pending_ci_unsettled(self) -> bool:
         if self.ci_wait_context is None or self.defer_ci_settle:
             return False
         if self.effective_dry_run or self.missing_ref or self.infra_failed:
             return False
-        # why: the post-review gate settles on its own and the objection fast path must keep the pending status
-        # why: unchanged, since a still-pending check there feeds the fixed-run handover instead of a host run.
-        return self.is_dirty
+        # why: only the post-review gate settles pending CI on its own; the objection fast path and the dirty
+        # why: fallback path probe once and would otherwise preempt GitHub CI with a host run.
+        return self.reviewer_objected or self.is_dirty
 
     def _head_under_review(self) -> str:
         return str(self.test_gate._tester._head())
@@ -82,9 +125,12 @@ class _PendingCiSettlingSeams(CiInspectionInputs):
             if not is_pending_only(status):
                 return status
             target_head = self._pr_head_of_review_target()
-            spent_heads = self.ci_wait_spent_heads
-            if not target_head or not _decides_this_head(target_head, self._head_under_review(), spent_heads):
+            if not target_head or not _decides_this_head(
+                target_head, self._head_under_review(), self.ci_wait_spent_heads
+            ):
                 return status
+            if bool(self.ci_wait):
+                return {**status, _CI_WAIT_EXHAUSTED_KEY: True}
             settled, waited = settle_pending_ci(context, raw_probe, status, self.ci_policy, False)
             if waited is not None:
                 self._record_wait(waited, target_head, settled)
@@ -98,6 +144,8 @@ class _PendingCiSettlingSeams(CiInspectionInputs):
             self.iteration_timer.credit(waited.waited_seconds)
         if waited.exhausted:
             object.__setattr__(self, "ci_wait_spent_heads", frozenset({*self.ci_wait_spent_heads, target_head}))
+            # why: the post-review gate reads ci_wait to skip its own re-wait once this bound is spent.
+            object.__setattr__(self, "ci_wait", waited)
             settled[_CI_WAIT_EXHAUSTED_KEY] = True
 
 

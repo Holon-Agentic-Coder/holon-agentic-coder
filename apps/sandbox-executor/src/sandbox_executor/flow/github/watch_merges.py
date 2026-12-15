@@ -34,14 +34,21 @@ _READ_ONLY_GH_CALLS = (
     ("repo", "view"),
 )
 
-_WATCH_GRAPHQL_QUERY = (
-    "query WatchMerges($owner: String!, $name: String!, $base: String!, $after: String) {"
+_MUTATION_PATTERN = re.compile(r"\bmutation\b")
+
+# why: GraphQL cannot order pull requests by mergedAt, so the walk filters server-side by merged date.
+_WATCH_SEARCH_QUERY = (
+    "query WatchMerges($search: String!, $after: String) {"
+    " search(query: $search, type: ISSUE, first: " + str(PAGE_SIZE) + ", after: $after) {"
+    " pageInfo { hasNextPage endCursor }"
+    " nodes { ... on PullRequest { number title mergedAt } }"
+    " } }"
+)
+_WATCH_QUEUE_QUERY = (
+    "query WatchQueue($owner: String!, $name: String!) {"
     " repository(owner: $owner, name: $name) {"
     " mergeQueue(entryTypes: [ALL]) { entries { totalCount } }"
-    f" pullRequests(baseRefName: $base, first: {PAGE_SIZE}, after: $after, states: [MERGED],"
-    " orderBy: {field: UPDATED_AT, direction: DESC}) {"
-    " pageInfo { hasNextPage endCursor }"
-    " nodes { number title mergedAt } } } } }"
+    " } }"
 )
 
 
@@ -52,6 +59,8 @@ class MergeWatchError(RuntimeError):
 def guard_read_only_gh_args(args: Sequence[str]) -> list[str]:
     for prefix in _READ_ONLY_GH_CALLS:
         if tuple(args[: len(prefix)]) == prefix:
+            if prefix == ("api", "graphql") and any(_MUTATION_PATTERN.search(part) for part in args[2:]):
+                raise MergeWatchError(f"refusing a GraphQL mutation in: {' '.join(args)}")
             return list(args)
     raise MergeWatchError(f"refusing non-read-only gh invocation: {' '.join(args)}")
 
@@ -157,14 +166,8 @@ def _child(data: dict[str, Any], key: str) -> dict[str, Any]:
     return value
 
 
-def _graphql_variables(repo: str, base: str, after: str | None) -> dict[str, str | None]:
-    owner, _, name = repo.partition("/")
-    return {"owner": owner, "name": name, "base": base, "after": after}
-
-
-def _parse_graphql_answer(adapter: GitHubAdapter, repo: str, base: str, after: str | None) -> dict[str, Any]:
-    variables = "variables=" + json.dumps(_graphql_variables(repo, base, after))
-    args = ["api", "graphql", "-f", f"query={_WATCH_GRAPHQL_QUERY}", "-f", variables]
+def _parse_graphql_answer(adapter: GitHubAdapter, query: str, variables: dict[str, str | None]) -> dict[str, Any]:
+    args = ["api", "graphql", "-f", f"query={query}", "-f", "variables=" + json.dumps(variables)]
     guard_read_only_gh_args(args)
     proc = adapter.gh(args)
     if proc.returncode != 0:
@@ -174,23 +177,34 @@ def _parse_graphql_answer(adapter: GitHubAdapter, repo: str, base: str, after: s
         raise MergeWatchError("the GraphQL answer is not a JSON object")
     if isinstance(answer.get("errors"), list):
         raise MergeWatchError("the GraphQL query was refused by GitHub")
-    return _child(_child(answer, "data"), "repository")
+    return _child(answer, "data")
 
 
-def fetch_repository_views(adapter: GitHubAdapter, repo: str, base: str) -> list[dict[str, Any]]:
-    views: list[dict[str, Any]] = []
-    after: str | None = None
+def _merged_since_search_query(repo: str, base: str, watermark: str) -> str:
+    owner, _, name = repo.partition("/")
+    return f"repo:{owner}/{name} is:pr is:merged base:{base} merged:>={watermark[:10]}"
+
+
+def fetch_merged_pull_request_nodes(
+    adapter: GitHubAdapter, repo: str, base: str, watermark: str
+) -> list[dict[str, Any]]:
+    search_query = _merged_since_search_query(repo, base, watermark)
+    variables: dict[str, str | None] = {"search": search_query, "after": None}
+    nodes: list[dict[str, Any]] = []
     while True:
-        repository = _parse_graphql_answer(adapter, repo, base, after)
-        views.append(repository)
-        page_info = _child(_child(repository, "pullRequests"), "pageInfo")
+        search = _child(_parse_graphql_answer(adapter, _WATCH_SEARCH_QUERY, dict(variables)), "search")
+        nodes.extend(search.get("nodes") or [])
+        page_info = _child(search, "pageInfo")
         after = page_info.get("endCursor") if page_info.get("hasNextPage") else None
         if not after:
-            return views
+            return nodes
+        variables["after"] = after
 
 
-def merge_queue_length_of(repository: dict[str, Any]) -> int:
-    return int(_child(_child(repository, "mergeQueue"), "entries")["totalCount"])
+def fetch_merge_queue_length(adapter: GitHubAdapter, repo: str) -> int:
+    owner, _, name = repo.partition("/")
+    answer = _parse_graphql_answer(adapter, _WATCH_QUEUE_QUERY, {"owner": owner, "name": name})
+    return int(_child(_child(answer, "repository"), "mergeQueue")["entries"]["totalCount"])
 
 
 def merged_pull_request_from_node(node: dict[str, Any]) -> MergedPullRequest:
@@ -224,15 +238,15 @@ class MergeQueueWatcher:
         stamp = utc_timestamp(now)
         watermark = state.last_merged_at if state else stamp
         seen = frozenset(state.seen_pr_numbers if state else ())
-        views = fetch_repository_views(self.adapter, self.repo, self.base)
-        nodes = [node for view in views for node in _child(view, "pullRequests").get("nodes") or []]
+        nodes = fetch_merged_pull_request_nodes(self.adapter, self.repo, self.base, watermark)
         batch = select_new_merged_pull_requests(nodes, watermark, seen)
         updated = WatchState(
             self.repo,
             stamp,
             high_water_mark(watermark, nodes),
-            tuple(sorted(seen | {pull_request.number for pull_request in batch})),
-            merge_queue_length_of(views[-1]),
+            # why: reported PRs sit at or below the advancing watermark, so keeping only this batch bounds state.
+            tuple(sorted(pull_request.number for pull_request in batch)),
+            fetch_merge_queue_length(self.adapter, self.repo),
         )
         save_watch_state(updated, self.state_file)
         return PollOutcome(updated, batch)
@@ -252,7 +266,7 @@ def check_watch_status(
         return WatchStatusReport(False, REASON_MISSING, None, None)
     try:
         age = (parse_timestamp(utc_timestamp(now)) - parse_timestamp(state.last_poll_at)).total_seconds()
-    except ValueError:
+    except (ValueError, TypeError):
         return WatchStatusReport(False, REASON_CORRUPT, None, state)
     fresh = age <= max_age_seconds
     return WatchStatusReport(fresh, REASON_FRESH if fresh else REASON_STALE, age, state)

@@ -95,10 +95,17 @@ def _poll_loop(watcher: watch_merges.MergeQueueWatcher, args: argparse.Namespace
 
 
 def run(args: argparse.Namespace) -> int:
-    repo = args.repo or watch_merges.repo_from_remote(args.target_worktree)
-    state_file = _state_file(args, repo)
-    if args.status:
-        return _report_status(args, state_file)
-    adapter = GitHubAdapter(args.target_worktree or ".")
-    watcher = watch_merges.MergeQueueWatcher(adapter, repo, base=args.base, state_file=state_file)
-    return _poll_loop(watcher, args)
+    try:
+        if args.status and args.state_file:
+            # why: --status only reads the state file, so a worktree without a github.com remote need not resolve one.
+            return _report_status(args, _state_file(args, ""))
+        repo = args.repo or watch_merges.repo_from_remote(args.target_worktree)
+        state_file = _state_file(args, repo)
+        if args.status:
+            return _report_status(args, state_file)
+        adapter = GitHubAdapter(args.target_worktree or ".")
+        watcher = watch_merges.MergeQueueWatcher(adapter, repo, base=args.base, state_file=state_file)
+        return _poll_loop(watcher, args)
+    except watch_merges.MergeWatchError as error:
+        print(f"Error: {error}", file=sys.stderr)
+        return 1

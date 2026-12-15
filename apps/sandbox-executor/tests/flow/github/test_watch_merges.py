@@ -38,7 +38,7 @@ class RecordingRun:
 
     def __call__(self, argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
         self.calls.append(argv)
-        item = self.answers.pop(0) if self.answers else _answer([], queue=0)
+        item = self.answers.pop(0) if self.answers else _queue_answer(0)
         returncode, stdout = item if isinstance(item, tuple) else (0, json.dumps(item))
         return subprocess.CompletedProcess(argv, returncode, stdout, "")
 
@@ -47,17 +47,12 @@ def _node(number: int, merged_at: str, title: str | None = None) -> dict[str, An
     return {"number": number, "title": title or f"PR {number}", "mergedAt": merged_at}
 
 
-def _answer(
-    nodes: list[dict[str, Any]], *, has_next: bool = False, end_cursor: str | None = None, queue: int = 2
-) -> dict:
-    return {
-        "data": {
-            "repository": {
-                "mergeQueue": {"entries": {"totalCount": queue}},
-                "pullRequests": {"pageInfo": {"hasNextPage": has_next, "endCursor": end_cursor}, "nodes": nodes},
-            }
-        }
-    }
+def _search_answer(nodes: list[dict[str, Any]], *, has_next: bool = False, end_cursor: str | None = None) -> dict:
+    return {"data": {"search": {"pageInfo": {"hasNextPage": has_next, "endCursor": end_cursor}, "nodes": nodes}}}
+
+
+def _queue_answer(queue: int = 2) -> dict:
+    return {"data": {"repository": {"mergeQueue": {"entries": {"totalCount": queue}}}}}
 
 
 def _adapter(run: RecordingRun) -> GitHubAdapter:
@@ -106,6 +101,8 @@ def test_guard_accepts_only_read_only_gh_calls(args: list[str]):
         ["issue", "comment", "1", "--body", "x"],
         ["repo", "edit", "--add-team", "x"],
         ["api", "--method", "DELETE", "/repos/o/r"],
+        ["api", "graphql", "-f", "query=mutation { addAssignee(input: {}) { clientMutationId } }"],
+        ["api", "graphql", "-f", "query=query Watch($after: String) { viewer { login } }", "-F", "mutation=1"],
     ],
 )
 def test_guard_refuses_mutating_gh_calls(args: list[str]):
@@ -115,14 +112,15 @@ def test_guard_refuses_mutating_gh_calls(args: list[str]):
 
 def test_poll_returns_every_newly_merged_pr_in_chronological_order(tmp_path: Path):
     run = RecordingRun(
-        _answer(
+        _search_answer(
             [
                 _node(30, "2026-06-01T10:00:00Z"),
                 _node(12, "2026-05-31T06:00:00Z"),
                 _node(11, "2026-05-31T07:00:00Z"),
                 _node(9, "2026-05-30T09:00:00Z"),
             ]
-        )
+        ),
+        _queue_answer(),
     )
     outcome = _watcher(tmp_path, run, _seeded_state(tmp_path, seen=(11,))).poll_once(now=NOW)
     assert [(pr.number, pr.merged_at) for pr in outcome.new_pull_requests] == [
@@ -130,35 +128,48 @@ def test_poll_returns_every_newly_merged_pr_in_chronological_order(tmp_path: Pat
         (30, "2026-06-01T10:00:00Z"),
     ]
     assert outcome.state.last_merged_at == "2026-06-01T10:00:00Z"
-    assert outcome.state.seen_pr_numbers == (11, 12, 30)
+    assert _variables(run.calls[0])["search"] == "repo:o/r is:pr is:merged base:main merged:>=2026-05-31"
+    assert outcome.state.seen_pr_numbers == (12, 30)
     assert load_watch_state(_state_file(tmp_path)) == outcome.state
+
+
+def test_seen_numbers_are_pruned_to_the_reported_batch(tmp_path: Path):
+    run = RecordingRun(
+        _search_answer([_node(30, "2026-06-01T10:00:00Z")]),
+        _queue_answer(),
+        _search_answer([]),
+        _queue_answer(),
+    )
+    watcher = _watcher(tmp_path, run, _seeded_state(tmp_path, seen=(11,)))
+    watcher.poll_once(now=NOW)
+    outcome = watcher.poll_once(now=NOW + timedelta(minutes=5))
+    assert outcome.new_pull_requests == ()
+    assert outcome.state.seen_pr_numbers == ()
 
 
 def test_cursor_pagination_walks_every_page_with_the_end_cursor(tmp_path: Path):
     run = RecordingRun(
-        _answer([_node(12, "2026-06-01T06:00:00Z")], has_next=True, end_cursor="CUR1"),
-        _answer([_node(13, "2026-06-01T07:00:00Z")], has_next=True, end_cursor="CUR2"),
-        _answer([], has_next=False),
+        _search_answer([_node(12, "2026-06-01T06:00:00Z")], has_next=True, end_cursor="CUR1"),
+        _search_answer([_node(13, "2026-06-01T07:00:00Z")], has_next=True, end_cursor="CUR2"),
+        _search_answer([], has_next=False),
+        _queue_answer(),
     )
     outcome = _watcher(tmp_path, run, _seeded_state(tmp_path)).poll_once(now=NOW)
-    assert len(run.calls) == 3
+    assert len(run.calls) == 4
     assert _variables(run.calls[0])["after"] is None
     assert _variables(run.calls[1])["after"] == "CUR1"
     assert _variables(run.calls[2])["after"] == "CUR2"
     assert [pr.number for pr in outcome.new_pull_requests] == [12, 13]
 
 
-def test_merge_queue_length_is_parsed_from_the_last_page(tmp_path: Path):
-    run = RecordingRun(
-        _answer([], has_next=True, end_cursor="CUR1", queue=4),
-        _answer([], queue=7),
-    )
+def test_merge_queue_length_is_read_alongside_the_merged_pr_walk(tmp_path: Path):
+    run = RecordingRun(_search_answer([]), _queue_answer(7))
     outcome = _watcher(tmp_path, run, _seeded_state(tmp_path)).poll_once(now=NOW)
     assert outcome.state.merge_queue_length == 7
 
 
 def test_first_poll_seeds_the_watermark_and_reports_an_empty_batch(tmp_path: Path):
-    run = RecordingRun(_answer([_node(8, "2026-05-01T00:00:00Z")]))
+    run = RecordingRun(_search_answer([_node(8, "2026-05-01T00:00:00Z")]), _queue_answer())
     outcome = _watcher(tmp_path, run).poll_once(now=NOW)
     assert outcome.new_pull_requests == ()
     assert outcome.state.last_merged_at == utc_timestamp(NOW)
@@ -167,9 +178,9 @@ def test_first_poll_seeds_the_watermark_and_reports_an_empty_batch(tmp_path: Pat
 
 
 def test_every_gh_call_is_a_read_only_graphql_query(tmp_path: Path):
-    run = RecordingRun(_answer([], has_next=True, end_cursor="CUR1"), _answer([]))
+    run = RecordingRun(_search_answer([], has_next=True, end_cursor="CUR1"), _search_answer([]), _queue_answer())
     _watcher(tmp_path, run, _seeded_state(tmp_path)).poll_once(now=NOW)
-    assert len(run.calls) == 2
+    assert len(run.calls) == 3
     for argv in run.calls:
         assert argv[0] == "gh" and argv[1:3] == ["api", "graphql"]
         assert MUTATING_GH_TOKENS.isdisjoint(argv)
@@ -189,7 +200,7 @@ def test_default_state_file_lives_under_the_holon_home_directory(tmp_path: Path,
 def test_state_is_saved_atomically_outside_the_repository_tree(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
     state_file = default_state_file("o/r")
-    run = RecordingRun(_answer([_node(21, "2026-06-01T12:30:00Z")], queue=3))
+    run = RecordingRun(_search_answer([_node(21, "2026-06-01T12:30:00Z")]), _queue_answer(3))
     outcome = _watcher(tmp_path, run, state_file).poll_once(now=NOW)
     assert [pr.number for pr in outcome.new_pull_requests] == [21]
     assert json.loads(state_file.read_text(encoding="utf-8")) == {
@@ -227,6 +238,11 @@ def test_status_reports_corrupt_state(tmp_path: Path):
     _state_file(tmp_path).parent.mkdir(parents=True)
     _state_file(tmp_path).write_text("{not json", encoding="utf-8")
     report = check_watch_status(_state_file(tmp_path), now=NOW)
+    assert (report.fresh, report.reason) == (False, "corrupt")
+
+
+def test_status_reports_corrupt_for_a_naive_last_poll_timestamp(tmp_path: Path):
+    report = _report(tmp_path, "2026-06-01T11:58:30", now=NOW)
     assert (report.fresh, report.reason) == (False, "corrupt")
 
 
@@ -315,3 +331,24 @@ def test_once_run_polls_through_the_watcher_and_prints_json(
         "merge_queue_length": 2,
         "merged": [{"number": 5, "title": "Add guard", "merged_at": "2026-06-01T11:00:00Z"}],
     }
+
+
+def _git_repo_without_a_remote(tmp_path: Path) -> Path:
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True, capture_output=True)
+    return tmp_path
+
+
+def test_status_with_a_state_file_needs_no_github_remote(tmp_path: Path, capsys: pytest.CaptureFixture):
+    worktree = _git_repo_without_a_remote(tmp_path)
+    state_path = tmp_path / "state.json"
+    save_watch_state(WatchState("o/r", utc_timestamp(datetime.now(UTC)), WATERMARK, (), 0), state_path)
+    args = _parse_cli("--status", "--state-file", str(state_path), "--target-worktree", str(worktree))
+    assert args._run(args) == 0
+    assert "watch-merges: fresh" in capsys.readouterr().out
+
+
+def test_once_without_a_github_remote_exits_one_with_a_clean_error(tmp_path: Path, capsys: pytest.CaptureFixture):
+    worktree = _git_repo_without_a_remote(tmp_path)
+    args = _parse_cli("--once", "--state-file", str(tmp_path / "s.json"), "--target-worktree", str(worktree))
+    assert args._run(args) == 1
+    assert "Error:" in capsys.readouterr().err

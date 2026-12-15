@@ -35,7 +35,7 @@ JAVASCRIPT_TOKEN = re.compile(
     re.DOTALL,
 )
 SCRIPT_BLOCK = re.compile(r"<script\b([^>]*)>(.*?)</script\s*>", re.DOTALL | re.IGNORECASE)
-SCRIPT_SRC_ATTRIBUTE = re.compile(r"\bsrc\s*=")
+SCRIPT_SRC_ATTRIBUTE = re.compile(r"[\s\"']src\s*=")
 DOCSTRING_KINDS: dict[type[ast.AST], str] = {
     ast.Module: "module docstring",
     ast.ClassDef: "class docstring",

@@ -112,6 +112,16 @@ def test_all_mode_ignores_script_blocks_without_inline_body(tracked_repo: Path):
     assert check_self_explaining.main(["--root", str(tracked_repo), "--all"]) == 0
 
 
+def test_all_mode_scans_script_block_with_data_src_attribute(tracked_repo: Path, capsys):
+    (tracked_repo / "page.html").write_text(
+        '<script data-src="app.js">\n// explains\n</script>\n',
+        encoding="utf-8",
+    )
+    commit_all(tracked_repo, "add html script block carrying a data-src attribute")
+    assert check_self_explaining.main(["--root", str(tracked_repo), "--all"]) == 1
+    assert "page.html:2: comment (" in capsys.readouterr().err
+
+
 def test_all_mode_allows_why_and_eslint_directives_in_javascript_and_html(tracked_repo: Path):
     (tracked_repo / "app.js").write_text(
         "// why: keeps this in one place\n// eslint-disable-next-line no-eval\nconst VALUE = 1;\n",

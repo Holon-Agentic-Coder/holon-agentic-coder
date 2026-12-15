@@ -13,6 +13,7 @@ TEST_SOURCE_CI_HEAD = "ci_head"
 TEST_SOURCE_REVIEW_LOCAL = "review_local"
 TEST_SOURCE_RESOLVER_EVIDENCE = "resolver_evidence"
 TEST_SOURCE_CI = "ci"
+_CI_WAIT_EXHAUSTED_KEY = "ci_wait_exhausted"
 
 
 @dataclass(frozen=True)
@@ -49,6 +50,19 @@ def _is_ci_head_passing(ci_status: dict[str, Any], current_head: str, pr_head_sh
     return ci_status.get("pending", 0) == 0
 
 
+def _is_ci_head_pending_undecided(ci_status: dict[str, Any], current_head: str, pr_head_sha: str | None) -> bool:
+    if ci_status.get("source") != "github_cli":
+        return False
+    if not current_head or not pr_head_sha or current_head != pr_head_sha:
+        return False
+    # why: pending is a scheduling state, not evidence; the loop's bounded wait marks the bound spent.
+    return ci_status.get("pending", 0) > 0 and ci_status.get("failed", 0) == 0
+
+
+def _ci_wait_bound_spent(ci_status: dict[str, Any]) -> bool:
+    return bool(ci_status.get(_CI_WAIT_EXHAUSTED_KEY))
+
+
 def _is_stage_3_measured(stage_3_evidence: tuple[float | None, bool], stage_3_head: str, current_head: str) -> bool:
     rate, failed = stage_3_evidence
     if rate is None and not failed:
@@ -59,11 +73,11 @@ def _is_stage_3_measured(stage_3_evidence: tuple[float | None, bool], stage_3_he
 def _needs_pr_head(ci_status: dict[str, Any], current_head: str, resolver_heads: frozenset[str] | set[str]) -> bool:
     if not current_head or current_head in resolver_heads:
         return False
-    return (
-        ci_status.get("source") == "github_cli"
-        and bool(ci_status.get("all_passed"))
-        and ci_status.get("pending", 0) == 0
-    )
+    if ci_status.get("source") != "github_cli":
+        return False
+    if ci_status.get("pending", 0) > 0 and ci_status.get("failed", 0) == 0:
+        return True
+    return bool(ci_status.get("all_passed")) and ci_status.get("pending", 0) == 0
 
 
 def _needs_ci_registration(
@@ -100,6 +114,10 @@ def choose_evidence(inp: HeadEvidenceDecisionInput) -> str:
 
     if _is_ci_head_passing(inp.ci_status, current_head, inp.pr_head_sha):
         return TEST_SOURCE_CI_HEAD
+
+    pending_undecided = _is_ci_head_pending_undecided(inp.ci_status, current_head, inp.pr_head_sha)
+    if pending_undecided and not _ci_wait_bound_spent(inp.ci_status):
+        return TEST_SOURCE_STAGE_3
 
     if _is_stage_3_measured(inp.stage_3_evidence, inp.stage_3_head, current_head):
         return TEST_SOURCE_STAGE_3

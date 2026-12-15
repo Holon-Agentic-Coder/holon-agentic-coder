@@ -152,6 +152,28 @@ def test_failure_counts_only_fire_when_criteria_ask_for_tests():
     assert evaluate_acceptance_notes(["Documentation is complete"], notes).passed is True
 
 
+@pytest.mark.parametrize(
+    "notes, expected",
+    [
+        ("Selection tests: 9 failed\n", "reported test failures: 9 failed"),
+        ("# Tests Run\n\n12 tests failed on the flow branch.\n", "reported test failures: 12 failed"),
+        ("# Verification\n\nVerification run: Tests failed: 5\n", "reported test failures: 5 failed"),
+        ("# Verification\n\ntests failed: 3 and the run stopped.\n", "reported test failures: 3 failed"),
+    ],
+)
+def test_failure_count_phrasings_each_report_a_blocker(notes, expected):
+    result = evaluate_acceptance_notes(CRITERIA, notes)
+
+    assert result.passed is False
+    assert expected in result.blockers
+
+
+def test_zero_failure_counts_still_never_block():
+    result = evaluate_acceptance_notes(CRITERIA, "# Tests Run\n\n0 tests failed.\n\nTests failed: 0\n")
+
+    assert result.passed is True and result.blockers == ()
+
+
 def test_consensus_blockers_prepends_acceptance_blockers_and_keeps_the_old_signature():
     reviewers = [clean_reviewer(1), clean_reviewer(2), clean_reviewer(3)]
 

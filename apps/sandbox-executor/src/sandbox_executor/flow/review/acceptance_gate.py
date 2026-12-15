@@ -15,7 +15,8 @@ _UNMET_PHRASING = re.compile(
     r"\b(?:not met|unmet|missed|failed|did not meet|fell short of|not the required)\b", re.IGNORECASE
 )
 _CRITERION_CUE = re.compile(r"\b(?:acceptance|criteri\w*|require\w*|threshold|coverage|selection)\b", re.IGNORECASE)
-_FAILURE_COUNT = re.compile(r"\b(\d+)\s+failed\b", re.IGNORECASE)
+# why: notes report failing tests as "9 failed", "12 tests failed" or "Tests failed: 5"; all three must count.
+_FAILURE_COUNT = re.compile(r"\b(?:(\d+)\s+(?:tests?\s+)?failed\b|(?:tests?\s+)?failed:\s*(\d+)\b)", re.IGNORECASE)
 _TEST_CUE = re.compile(r"\b(?:tests?|unit|selection|pass(?:es|ed)?)\b", re.IGNORECASE)
 
 
@@ -81,11 +82,17 @@ def _unmet_phrasing_blockers(notes_text: str) -> list[str]:
     ]
 
 
+def _reported_failure_counts(notes_text: str) -> tuple[int, ...]:
+    counts: list[int] = []
+    for match in _FAILURE_COUNT.finditer(notes_text):
+        counts.extend(int(group) for group in match.groups() if group is not None)
+    return tuple(counts)
+
+
 def _reported_failure_blockers(criteria: Sequence[str], notes_text: str) -> list[str]:
     if not any(_TEST_CUE.search(criterion) for criterion in criteria):
         return []
-    counts = (int(match.group(1)) for match in _FAILURE_COUNT.finditer(notes_text))
-    return [f"reported test failures: {count} failed" for count in counts if count > 0]
+    return [f"reported test failures: {count} failed" for count in _reported_failure_counts(notes_text) if count > 0]
 
 
 def _checked_box_count(notes_text: str) -> int:

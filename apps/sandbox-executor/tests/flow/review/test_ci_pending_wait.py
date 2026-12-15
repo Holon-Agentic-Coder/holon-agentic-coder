@@ -73,25 +73,33 @@ def test_host_run_fires_once_the_bounded_wait_spent_its_budget(tmp_path: Path, p
     assert res["tests_failed"] is False
 
 
-def _pending_decision(**overrides) -> str:
+def _pending_decision(stage_3_evidence: tuple[float | None, bool] = (None, False), **overrides) -> str:
     ci_status = {"source": "github_cli", "pending": 1, "failed": 0, "all_passed": False, **overrides}
     return choose_evidence(
         HeadEvidenceDecisionInput(
             ci_status=ci_status,
-            stage_3_evidence=(None, False),
-            stage_3_head="",
+            stage_3_evidence=stage_3_evidence,
+            stage_3_head="head-a",
             current_head="head-a",
             pr_head_sha="head-a",
         )
     )
 
 
-def test_a_pending_ci_head_does_not_force_the_host_run_while_ci_can_still_decide() -> None:
-    assert _pending_decision() == TEST_SOURCE_STAGE_3
+def test_a_pending_ci_head_keeps_measured_stage_3_evidence_while_ci_can_still_decide() -> None:
+    assert _pending_decision((1.0, False)) == TEST_SOURCE_STAGE_3
+
+
+def test_an_unmeasured_pending_ci_head_without_a_spent_bound_still_keeps_the_host_run() -> None:
+    assert _pending_decision() == TEST_SOURCE_REVIEW_LOCAL
 
 
 def test_a_pending_ci_head_with_a_spent_wait_bound_forces_the_host_run() -> None:
     assert _pending_decision(ci_wait_exhausted=True) == TEST_SOURCE_REVIEW_LOCAL
+
+
+def test_a_spent_wait_bound_replaces_measured_stage_3_evidence_with_the_host_run() -> None:
+    assert _pending_decision((1.0, False), ci_wait_exhausted=True) == TEST_SOURCE_REVIEW_LOCAL
 
 
 def test_a_failed_check_forces_the_host_run_despite_other_pending_checks() -> None:

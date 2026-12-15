@@ -115,9 +115,12 @@ def choose_evidence(inp: HeadEvidenceDecisionInput) -> str:
     if _is_ci_head_passing(inp.ci_status, current_head, inp.pr_head_sha):
         return TEST_SOURCE_CI_HEAD
 
-    pending_undecided = _is_ci_head_pending_undecided(inp.ci_status, current_head, inp.pr_head_sha)
-    if pending_undecided and not _ci_wait_bound_spent(inp.ci_status):
-        return TEST_SOURCE_STAGE_3
+    # why: after the loop's bounded wait the bound is spent, so a still-pending head takes the host-run fallback
+    # why: even when measured stage-3 evidence exists; before the wait, pending just falls through to stage-3.
+    if _is_ci_head_pending_undecided(inp.ci_status, current_head, inp.pr_head_sha) and _ci_wait_bound_spent(
+        inp.ci_status
+    ):
+        return TEST_SOURCE_REVIEW_LOCAL
 
     if _is_stage_3_measured(inp.stage_3_evidence, inp.stage_3_head, current_head):
         return TEST_SOURCE_STAGE_3

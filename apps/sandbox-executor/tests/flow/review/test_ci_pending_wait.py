@@ -1,12 +1,16 @@
 from __future__ import annotations
 
+import dataclasses
 from collections.abc import Callable
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from sandbox_executor.entrypoint.test_measurement import TestMeasurement
 from sandbox_executor.flow import run_review_loop
+from sandbox_executor.flow.github.ci_wait import CiWaitPolicy
 from sandbox_executor.flow.review import local_tests
+from sandbox_executor.flow.review.ci_inspection import CiInspectionInputs
 from sandbox_executor.flow.review.head_test_evidence import (
     TEST_SOURCE_CI_HEAD,
     TEST_SOURCE_REVIEW_LOCAL,
@@ -14,8 +18,9 @@ from sandbox_executor.flow.review.head_test_evidence import (
     HeadEvidenceDecisionInput,
     choose_evidence,
 )
+from sandbox_executor.flow.review.loop import _pending_ci_settling_seams, _PendingCiSettlingSeams
 
-from tests.review_fakes import FakeEnsemble, install_fake_reviewers
+from tests.review_fakes import FakeEnsemble, install_fake_reviewers, objecting_reviewer
 from tests.test_review_ci_wait import EXEC_TARGET, PASSED, CallRecorder, FakeTime, _context, _github, _probe
 from tests.test_review_ci_wait_loop import _patch_loop_env
 
@@ -71,6 +76,97 @@ def test_host_run_fires_once_the_bounded_wait_spent_its_budget(tmp_path: Path, p
     assert res["ci_checks"]["ci_wait_exhausted"] is True
     assert res["ci_checks"]["test_source"] == TEST_SOURCE_REVIEW_LOCAL
     assert res["tests_failed"] is False
+
+
+class _SteppingHead:
+    def __init__(self, heads: list[str]) -> None:
+        self._heads = list(heads)
+
+    def __call__(self, *args: object, **kwargs: object) -> str:
+        head = self._heads[0]
+        if len(self._heads) > 1:
+            self._heads.pop(0)
+        return head
+
+
+def _dirty_pending_ci_seams(
+    tmp_path: Path, fake: FakeTime, *, pr_heads: list[str], review_heads: list[str]
+) -> _PendingCiSettlingSeams:
+    inputs = CiInspectionInputs(
+        repo_dir=str(tmp_path),
+        review_target=EXEC_TARGET,
+        proxy_env={},
+        github=SimpleNamespace(pr_head_sha=_SteppingHead(pr_heads)),
+        test_gate=SimpleNamespace(_tester=SimpleNamespace(_head=_SteppingHead(review_heads))),
+        ci_policy=CiWaitPolicy(30.0, 15.0, clock=fake.clock, sleep=fake.sleep),
+        probe_ci=CallRecorder(default=PENDING_PROBE),
+        wait_registration=lambda *args, **kwargs: None,
+        pr_allowed=False,
+        ci_registration_timeout=None,
+        ci_poll_interval=15.0,
+        clock=fake.clock,
+        sleep=fake.sleep,
+        is_dirty=True,
+    )
+    return _pending_ci_settling_seams(inputs, _context(tmp_path, UNMARKED_STAGE_3))
+
+
+def test_a_spent_bound_is_still_marked_on_every_later_inspection_of_that_head(tmp_path: Path) -> None:
+    fake = FakeTime()
+    seams = _dirty_pending_ci_seams(tmp_path, fake, pr_heads=["head-a"], review_heads=["head-a"])
+
+    assert seams.probe_ci()["ci_wait_exhausted"] is True
+    assert seams.probe_ci()["ci_wait_exhausted"] is True
+    assert sum(fake.sleeps) == 30.0
+
+
+def test_a_spent_wait_bound_earns_no_free_pass_for_the_next_head(tmp_path: Path) -> None:
+    fake = FakeTime()
+    seams = _dirty_pending_ci_seams(tmp_path, fake, pr_heads=["head-a", "head-b"], review_heads=["head-a", "head-b"])
+
+    assert seams.probe_ci()["ci_wait_exhausted"] is True
+    seams.probe_ci()
+
+    # why: the spent bound belongs to head-a, so head-b still polls out its own 30s budget instead of being stamped.
+    assert sum(fake.sleeps) == 60.0
+
+
+def test_a_dirty_pr_with_objecting_reviewers_keeps_the_pending_status_unsettled(tmp_path: Path) -> None:
+    fake = FakeTime()
+    seams = _dirty_pending_ci_seams(tmp_path, fake, pr_heads=["head-a"], review_heads=["head-a"])
+
+    status = dataclasses.replace(seams, reviewer_objected=True).probe_ci()
+
+    assert fake.sleeps == []
+    assert status["pending"] == 1
+    assert "ci_wait_exhausted" not in status
+
+
+def test_pending_ci_on_a_dirty_pr_with_objecting_reviewers_is_never_waited_out(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake = FakeTime()
+    host_run = CallRecorder(default=UNMEASURED)
+    monkeypatch.setattr(local_tests, "run_measurement", host_run)
+    install_fake_reviewers(monkeypatch)
+    _patch_loop_env(monkeypatch)
+
+    res = run_review_loop(
+        _context(tmp_path, UNMARKED_STAGE_3),
+        target=EXEC_TARGET,
+        max_iterations=1,
+        ensemble_size=1,
+        auto_pr=False,
+        run_ensemble_fn=FakeEnsemble([objecting_reviewer(1)]),
+        clock=fake.clock,
+        sleep=fake.sleep,
+        github=_github(PENDING_PROBE, merge=DIRTY_MERGE, head_sha="stage3-head"),
+        ci_wait_budget=30.0,
+    )
+
+    assert fake.sleeps == []
+    assert host_run.call_count == 1
+    assert "ci_wait_exhausted" not in res["ci_checks"]
 
 
 def _pending_decision(stage_3_evidence: tuple[float | None, bool] = (None, False), **overrides) -> str:

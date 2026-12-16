@@ -47,16 +47,20 @@ from sandbox_executor.review_ensemble_parallel import DEFAULT_REVIEWER_CONCURREN
 @dataclasses.dataclass(frozen=True)
 class _PendingCiSettlingSeams(CiInspectionInputs):
     ci_wait_context: FlowContext | None = None
-    ci_wait_spent_heads: frozenset[str] = frozenset()
+    # why: the spent bound is per head, so it lives in a set the per-iteration replace keeps sharing by reference.
+    ci_wait_spent_heads: set[str] = dataclasses.field(default_factory=set)
     # why: dataclasses.replace copies the wrapped probe forward, so the raw probe has to ride along untouched.
     unsettled_probe_ci: Callable[[], dict[str, Any]] | None = None
 
     def __post_init__(self) -> None:
-        context = self.ci_wait_context
-        if context is None or not self._leaves_pending_ci_unsettled():
-            return
+        # why: every iteration rebuilds these seams with dataclasses.replace, so the probe is re-derived from the
+        # why: raw one each time to honour that iteration's own objection and dirtiness instead of the first one's.
         raw_probe = self.unsettled_probe_ci or self.probe_ci
         object.__setattr__(self, "unsettled_probe_ci", raw_probe)
+        context = self.ci_wait_context
+        if context is None or not self._leaves_pending_ci_unsettled():
+            object.__setattr__(self, "probe_ci", raw_probe)
+            return
         object.__setattr__(self, "probe_ci", self._probe_that_settles_pending_ci(raw_probe, context))
 
     def _leaves_pending_ci_unsettled(self) -> bool:
@@ -66,7 +70,7 @@ class _PendingCiSettlingSeams(CiInspectionInputs):
             return False
         # why: the post-review gate settles on its own, and the objection fast path must keep the pending status
         # why: unchanged (a still-pending check there feeds the fixed-run handover instead of a host run).
-        return self.is_dirty
+        return self.is_dirty and not self.reviewer_objected
 
     def _head_under_review(self) -> str:
         return str(self.test_gate._tester._head())
@@ -82,12 +86,12 @@ class _PendingCiSettlingSeams(CiInspectionInputs):
             if not is_pending_only(status):
                 return status
             target_head = self._pr_head_of_review_target()
-            if not target_head or not _decides_this_head(
-                target_head, self._head_under_review(), self.ci_wait_spent_heads
-            ):
-                return status
-            if bool(self.ci_wait):
+            # why: a spent bound stays spent for every later inspection of that head, and is never carried to a
+            # why: later head, which still earns its own bounded wait.
+            if target_head and target_head in self.ci_wait_spent_heads:
                 return {**status, _CI_WAIT_EXHAUSTED_KEY: True}
+            if not target_head or not _decides_this_head(target_head, self._head_under_review()):
+                return status
             settled, waited = settle_pending_ci(context, raw_probe, status, self.ci_policy, False)
             if waited is not None:
                 self._record_wait(waited, target_head, settled)
@@ -100,14 +104,14 @@ class _PendingCiSettlingSeams(CiInspectionInputs):
             # why: the CI wait has its own budget, so it is not charged to the iteration.
             self.iteration_timer.credit(waited.waited_seconds)
         if waited.exhausted:
-            object.__setattr__(self, "ci_wait_spent_heads", frozenset({*self.ci_wait_spent_heads, target_head}))
-            # why: the post-review gate reads ci_wait to skip its own re-wait once this bound is spent.
+            self.ci_wait_spent_heads.add(target_head)
+            # why: the same inspection reads ci_wait back off these seams, so the spent wait reaches the loop's record.
             object.__setattr__(self, "ci_wait", waited)
             settled[_CI_WAIT_EXHAUSTED_KEY] = True
 
 
-def _decides_this_head(target_head: str, review_head: str, spent_heads: frozenset[str]) -> bool:
-    return target_head == review_head and target_head not in spent_heads
+def _decides_this_head(target_head: str, review_head: str) -> bool:
+    return target_head == review_head
 
 
 def _pending_ci_settling_seams(ci_seams: CiInspectionInputs, context: FlowContext) -> _PendingCiSettlingSeams:

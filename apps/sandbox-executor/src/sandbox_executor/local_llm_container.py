@@ -3,7 +3,9 @@ import json
 import os
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
+from typing import cast
 
+from sandbox_executor import local_llm
 from sandbox_executor.env_resolve import env_value
 from sandbox_executor.local_llm import (
     CONTAINER_AGENT_DIR,
@@ -25,7 +27,10 @@ from sandbox_executor.local_llm import (
     _authority,
     _providers,
     check_text_settings,
+    host_local_allow_list,
+    host_local_pi_requested,
     logger,
+    model_ids,
     rewrite_authority,
     shown_authority,
 )
@@ -262,6 +267,21 @@ def build_envelope_config(
     check_text_settings(env)
     config = build_container_config(host_config, allow_list)
     return config, apply_model_envelope(config, env)
+
+
+def host_local_models_config() -> dict:
+    # why: doctor, flow and launcher must judge the providers the container will see, not the raw host file.
+    return build_envelope_config(cast("dict | None", local_llm.host_models_json()), host_local_allow_list())[0]
+
+
+def listable_host_local_model_ids(agent_id: str) -> list[str]:
+    if not host_local_pi_requested(agent_id):
+        return []
+    # why: a broken host-local config is reported by model resolution; a supported-model hint lists what it can.
+    try:
+        return model_ids(host_local_models_config())
+    except LocalLLMConfigError:
+        return []
 
 
 def _thinking_level(envelopes: list[ModelEnvelope]) -> str:

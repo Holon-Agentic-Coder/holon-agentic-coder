@@ -84,6 +84,17 @@ RUNTIME_ENVIRONMENT_VARIABLES: tuple[EnvironmentVariable, ...] = (
         internal=True,
     ),
     EnvironmentVariable(
+        name="HOLON_LIMIT_WAIT_MAX_SECONDS",
+        area=Area.RUNNER_AND_AGENT,
+        purpose="Longest usage-limit reset `holon flow` waits out before resuming the parked stage.",
+        value_type="non-negative integer seconds",
+        default="`3600`",
+        when_unset="`3600`",
+        when_invalid="non-numeric or negative keeps `3600` with a warning",
+        read_side="host",
+        since="`flow_limits.py`",
+    ),
+    EnvironmentVariable(
         name="HOLON_LOCAL_BASE_URL",
         area=Area.RUNNER_AND_AGENT,
         purpose="Base URL of a host-local server, used with `HOLON_LOCAL_MODELS`; refused in a project `.env`.",

@@ -4,7 +4,11 @@ import os
 
 from sandbox_executor.flow.ledger_reconcile import ConflictResolutionError
 from sandbox_executor.git import run_git
-from sandbox_executor.ledger.reconcile import insert_incoming_lines
+from sandbox_executor.ledger.reconcile import (
+    insert_incoming_lines,
+    resolve_normalisation_conflict,
+    side_reorders_base_chronologically,
+)
 
 LEDGER_DIR_PREFIX = "holon-knowledge/ledger/"
 
@@ -17,8 +21,30 @@ def _appended_tail(base_lines: list[str], side_lines: list[str], side: str) -> l
     return side_lines[len(base_lines) :]
 
 
+def _chronological_normalisation_resolution(
+    base_lines: list[str], ours_lines: list[str], theirs_lines: list[str]
+) -> list[str] | None:
+    # why: a same-multiset reordering keeps its side's order; any row-content change on the other side still refuses
+    if side_reorders_base_chronologically(base_lines, ours_lines):
+        try:
+            tail = _appended_tail(base_lines, theirs_lines, "theirs")
+        except ConflictResolutionError:
+            return None
+        return resolve_normalisation_conflict(ours_lines, tail)
+    if side_reorders_base_chronologically(base_lines, theirs_lines):
+        try:
+            tail = _appended_tail(base_lines, ours_lines, "ours")
+        except ConflictResolutionError:
+            return None
+        return resolve_normalisation_conflict(theirs_lines, tail)
+    return None
+
+
 def interleave_ledger_rows(base_lines: list[str], ours_lines: list[str], theirs_lines: list[str]) -> list[str]:
     # why: ours stays in place, but a changed merge-base row on ours must still refuse resolution
+    normalisation = _chronological_normalisation_resolution(base_lines, ours_lines, theirs_lines)
+    if normalisation is not None:
+        return normalisation
     _appended_tail(base_lines, ours_lines, "ours")
     return insert_incoming_lines(ours_lines, _appended_tail(base_lines, theirs_lines, "theirs"))
 

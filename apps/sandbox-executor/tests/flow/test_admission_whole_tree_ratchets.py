@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 from sandbox_executor.flow import FlowContext, FlowStage, StageResult, StageStatus
 from sandbox_executor.flow.admission import AdmissionDecision, check_admission, format_refusal
+from sandbox_executor.flow.admission_decision import AdmissionConflict
 from sandbox_executor.flow.checkpoint import save_checkpoint
 from sandbox_executor.flow.in_flight import AdmissionUnavailable
 from sandbox_executor.flow.run_lock import acquire_flow_run_lock, release_flow_run_lock
@@ -229,6 +230,45 @@ def test_older_blocked_waiter_defers_under_whole_tree_ratchet_conflict(flow_repo
         "apps/sandbox-executor/src/sandbox_executor/split_part.py",
         RATCHET_TEST,
     )
+
+
+def test_a_low_risk_blocker_does_not_hide_a_strict_older_waiter(flow_repos, tmp_path):
+    host = _setup_repo(
+        flow_repos,
+        [{"path": "apps/sandbox-executor/src/sandbox_executor/split_part.py"}, {"path": "docs/guide.md"}],
+        base_paths=[RATCHET_TEST, "docs/guide.md", "apps/sandbox-executor/src/sandbox_executor/existing.py"],
+        config_text=json.dumps(SAMPLE_CONFIG),
+    )
+    older_waiter = {
+        "state": "blocked",
+        "blocked_since": "2026-11-20T01:00:00.000Z",
+        "blocked_by": [{"kind": "pull_request", "number": 99, "branch": "I-99/_", "files": ["docs/other.md"]}],
+    }
+    _second_worktree_flow(host, tmp_path, [{"path": RATCHET_TEST}], admission_data=older_waiter)
+    own_waiting = {"state": "blocked", "blocked_since": "2026-11-20T02:00:00.000Z", "blocked_by": []}
+    decision = check_admission(_own_context(host, admission=own_waiting), _other_pr(["docs/guide.md"]))
+    assert not decision.admitted and decision.deferred_overlaps == ()
+    assert [(c.label, c.overlap_class) for c in decision.conflicts] == [
+        (f"pull request #7 (branch {OTHER_HEAD})", "low-risk"),
+        (decision.conflicts[1].label, "strict"),
+    ]
+    assert decision.conflicts[1].label.startswith(f"an older waiting flow on branch {THIRD_PLAN}")
+
+
+def test_a_markdown_file_guarded_by_a_ratchet_overlap_is_strict(flow_repos):
+    notes = "apps/sandbox-executor/src/sandbox_executor/notes.md"
+    host = _setup_repo(
+        flow_repos,
+        [{"path": RATCHET_TEST}],
+        base_paths=[RATCHET_TEST, "apps/sandbox-executor/src/sandbox_executor/a.py"],
+        config_text=json.dumps(SAMPLE_CONFIG),
+    )
+    decision = check_admission(_own_context(host), _other_pr([notes]), no_worktrees)
+    assert not decision.admitted
+    assert decision.conflicts[0].guarded_files == (notes,)
+    assert decision.conflicts[0].overlap_class == "strict"
+    assert format_refusal(decision).endswith(f" Overlap class: pull request #7 (branch {OTHER_HEAD}) is strict.")
+    assert AdmissionConflict("a flow", (notes,), guarded_files=(notes,)).overlap_class == "strict"
 
 
 def test_editing_whole_tree_ratchets_config_itself_triggers_conflict_both_directions(flow_repos):
@@ -471,3 +511,5 @@ def test_mixed_direct_and_ratchet_refusal_separates_direct_overlap_from_ratchet_
     message = format_refusal(decision)
     assert message.startswith("Stage 3 refused: the touch set overlaps pull request #7")
     assert f"on docs/guide.md and via whole-tree ratchet {RATCHET_TEST} (guarded: {guarded});" in message
+    assert conflict.overlap_class == "strict"
+    assert message.endswith(f" Overlap class: pull request #7 (branch {OTHER_HEAD}) is strict.")

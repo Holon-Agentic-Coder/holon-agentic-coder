@@ -28,6 +28,7 @@ from sandbox_executor.flow.dispatch import _stage_failure
 from sandbox_executor.flow.end_of_flow_sync import finish_flow
 from sandbox_executor.flow.github import ci_head_checks
 from sandbox_executor.flow.github.pr_halt import hold_halted_pr
+from sandbox_executor.flow.limit_wait import LimitClock, run_stage_waiting_out_limits
 from sandbox_executor.flow.pipeline_budget import _StageBudgetMixin
 from sandbox_executor.flow.pipeline_replan import _ReplanMixin
 from sandbox_executor.flow.resume_guard import _resume_context_error
@@ -95,6 +96,7 @@ class PipelineEngine(_ReplanMixin, _StageBudgetMixin):
         # why: deliberately not checkpointed; it holds only while the first stage of a Stage 3 resume is pending.
         self._resume_partial_pending = False
         self.worktree_validator: Callable[[str], str | None] | None = None
+        self.limit_clock = LimitClock()
 
     def timed_execute_stage(self, stage: FlowStage) -> StageResult:
         timer = StageTimer(stage.value, self.stage_budget_seconds(stage), clock=self.clock)
@@ -250,8 +252,7 @@ class PipelineEngine(_ReplanMixin, _StageBudgetMixin):
             if stage == FlowStage.CALIBRATE:
                 result = calibrate_with_review_restart(self.context, self._run_stage_once, self._record_stage)
             else:
-                result = self._run_stage_once(stage)
-                self._record_stage(stage, result)
+                result = run_stage_waiting_out_limits(self, stage, self.limit_clock)
 
             if stage == FlowStage.EXECUTE:
                 result = self._replan_after_over_budget(result)

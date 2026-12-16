@@ -120,7 +120,6 @@ def test_flow_max_review_iterations_flag(monkeypatch: pytest.MonkeyPatch, tmp_pa
     assert captured[0].max_review_iterations == 5
 
 
-
 def test_flow_without_max_review_iterations_uses_the_documented_default(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -152,6 +151,7 @@ def test_flow_help_shows_the_max_review_iterations_default(
     help_text = " ".join(capsys.readouterr().out.split())
     assert "--max-review-iterations" in help_text
     assert "default: 25" in help_text
+
 
 def test_flow_skip_push_rejected_outside_dry_run_for_any_resume(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path

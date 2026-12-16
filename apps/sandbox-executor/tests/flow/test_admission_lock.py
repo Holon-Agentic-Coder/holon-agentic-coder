@@ -242,3 +242,4 @@ def test_two_parked_flows_resuming_at_once_admit_exactly_one_with_named_live_blo
     assert newer_resumed.admission is not None and newer_resumed.admission["state"] == "blocked"
     assert [(e["kind"], e["plan_branch"]) for e in newer_resumed.admission["blocked_by"]] == [("local_flow", OWN_PLAN)]
     assert OWN_PLAN in format_refusal(decisions[OTHER_PLAN])
+    assert " Overlap class: " in format_refusal(decisions[OTHER_PLAN])

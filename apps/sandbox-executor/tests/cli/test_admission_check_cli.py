@@ -31,6 +31,10 @@ _REFUSED = AdmissionDecision(
     ),
 )
 _ADMITTED = AdmissionDecision(admitted=True)
+_DEFERRED = AdmissionDecision(
+    admitted=True,
+    deferred_overlaps=(AdmissionConflict(label="pull request #7 (branch other/flow)", files=("docs/guide.md",)),),
+)
 
 
 def _git(repo: Path, *args: str) -> None:
@@ -91,6 +95,27 @@ def test_admitted_scope_exits_zero_with_the_admitted_line(
     assert len(stub.calls) == 1
 
 
+def test_deferred_overlaps_are_printed_under_the_admitted_line(
+    repo: Path, tmp_path: Path, stub: _DecisionStub, capsys: pytest.CaptureFixture[str]
+) -> None:
+    stub.decision = _DEFERRED
+    assert _run(_intent_file(tmp_path, ["src/pkg/core.py"]), str(repo)) == 0
+    assert capsys.readouterr().out.splitlines() == [
+        _ADMITTED_LINE,
+        "  deferred low-risk overlap with pull request #7 (branch other/flow) on docs/guide.md",
+    ]
+
+
+def test_json_carries_the_deferred_overlaps(
+    repo: Path, tmp_path: Path, stub: _DecisionStub, capsys: pytest.CaptureFixture[str]
+) -> None:
+    stub.decision = _DEFERRED
+    assert _run(_intent_file(tmp_path, ["src/pkg/core.py"]), str(repo), as_json=True) == 0
+    assert json.loads(capsys.readouterr().out)["deferred_overlaps"] == [
+        {"flow": "pull request #7 (branch other/flow)", "files": ["docs/guide.md"], "class": "low-risk"}
+    ]
+
+
 def test_refused_scope_exits_one_and_names_the_blocker(
     repo: Path, tmp_path: Path, stub: _DecisionStub, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -101,6 +126,7 @@ def test_refused_scope_exits_one_and_names_the_blocker(
     assert len(expected) == 2
     assert "pull request #7" in expected[0]
     assert "src/pkg/core.py" in expected[0]
+    assert expected[0].endswith(" Overlap class: pull request #7 (branch other/flow) is strict.")
 
 
 def test_refusal_without_conflict_prints_the_reason(

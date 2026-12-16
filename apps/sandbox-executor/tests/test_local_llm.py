@@ -1,3 +1,5 @@
+import argparse
+import json
 import os
 import shutil
 import subprocess
@@ -7,7 +9,13 @@ from pathlib import Path
 
 import pytest
 from sandbox_executor import cli, local_llm, local_llm_container, local_llm_health, local_llm_json
+from sandbox_executor.agent_defaults import MissingModelError, resolve_model
+from sandbox_executor.agent_runner import get_runner
+from sandbox_executor.cli import doctor
+from sandbox_executor.cli.commands import launch_check
+from sandbox_executor.cli.preflight import resolve_runner_and_model
 from sandbox_executor.launcher import proxy_paths, proxy_readiness, root_ca, sidecar
+from sandbox_executor.preflight import PreflightResult, PreflightStatus
 
 from tests.env_file_capture import DockerEnvFileRecorder
 from tests.leak_assertions import assert_no_fragment, make_probe
@@ -22,6 +30,35 @@ def _replace_env(mp: pytest.MonkeyPatch, env: dict[str, str]) -> None:
         mp.delenv(key, raising=False)
     for key, value in env.items():
         mp.setenv(key, value)
+
+
+@pytest.fixture(autouse=True)
+def _no_host_pi_config(monkeypatch: pytest.MonkeyPatch) -> None:
+    # why: three tests failed on a host whose real ~/.pi/agent/models.json lists fm, omlx-m5-max and vmlx.
+    monkeypatch.setattr(local_llm, "host_models_json", lambda *_args, **_kwargs: None)
+
+
+THREE_PROVIDERS = {
+    "providers": {
+        "fm": {
+            "baseUrl": "http://localhost:8081/v1",
+            "models": [{"id": "fm-small", "contextWindow": 32768}, {"id": "shared-id", "contextWindow": 32768}],
+        },
+        "omlx-m5-max": {
+            "baseUrl": "http://localhost:8082/v1",
+            "models": [{"id": "qwen3-omlx", "contextWindow": 32768}],
+        },
+        "vmlx": {
+            "baseUrl": "http://localhost:8083/v1",
+            "models": [{"id": "vmlx-large", "contextWindow": 32768}, {"id": "shared-id", "contextWindow": 32768}],
+        },
+    }
+}
+REMEDY = "Please set HOLON_AGENT_PROVIDER or HOLON_LOCAL_PROVIDER to select one."
+
+
+def _use_three_providers(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(local_llm, "host_models_json", lambda *_args, **_kwargs: THREE_PROVIDERS)
 
 
 class _LauncherHarness:
@@ -42,16 +79,19 @@ class _LauncherHarness:
         tr_envs: dict[str, str] | None = None,
         agent_id: str = "pi",
         token_reduce: bool = False,
+        model: str | None = None,
     ) -> tuple[int, list[str], list[tuple[str, dict[str, object]]]]:
         # why: synthesised model entries declare no contextWindow; the envelope needs one
         merged_env = {
             "GITHUB_TOKEN": "mock-token",
             "HOLON_LOCAL_CONTEXT_WINDOW": "32768",
+            "HOME": str(self.root),
             **env,
         }
         docker = DockerEnvFileRecorder()
         captured_cmd: list[str] = []
         rmtree_calls: list[tuple[str, dict[str, object]]] = []
+        model_option = {"model": model} if model else {}
 
         def fake_run(cmd: list[str], *args: object, **kwargs: object) -> object:
             captured_cmd[:] = list(cmd)
@@ -79,6 +119,7 @@ class _LauncherHarness:
                 ["branch", f"{agent_id}-agent", "m"],
                 agent_id=agent_id,
                 token_reduce=token_reduce,
+                **model_option,
             )
         assert not any(a.startswith("HOLON_") for a in captured_cmd)
         self.forwarded = docker.env_files[-1] if docker.env_files else {}
@@ -513,3 +554,202 @@ def test_probe_survives_deeply_nested_health_body() -> None:
     )
     assert health.prefill_cache == "unknown"
     assert "nested deeper than" in health.error
+
+
+def test_select_local_provider_picks_the_only_provider_listing_the_model(monkeypatch: pytest.MonkeyPatch) -> None:
+    _replace_env(monkeypatch, {})
+    assert local_llm.select_local_provider(THREE_PROVIDERS, "qwen3-omlx") == "omlx-m5-max"
+
+
+@pytest.mark.parametrize(
+    ("model", "expected"),
+    [
+        ("missing-id", "is not listed by any host-local provider (fm, omlx-m5-max, vmlx)"),
+        ("shared-id", "is listed by several host-local providers (fm, vmlx)"),
+    ],
+)
+def test_select_local_provider_rejects_unlisted_and_shared_models(
+    monkeypatch: pytest.MonkeyPatch, model: str, expected: str
+) -> None:
+    _replace_env(monkeypatch, {})
+    with pytest.raises(local_llm.LocalLLMConfigError) as ctx:
+        local_llm.select_local_provider(THREE_PROVIDERS, model)
+    assert expected in str(ctx.value)
+    assert REMEDY in str(ctx.value)
+
+
+@pytest.mark.parametrize("variable", [local_llm.ENV_AGENT_PROVIDER, local_llm.ENV_LOCAL_PROVIDER])
+def test_explicit_provider_env_wins_over_model_selection(monkeypatch: pytest.MonkeyPatch, variable: str) -> None:
+    _replace_env(monkeypatch, {variable: "vmlx"})
+    assert local_llm.select_local_provider(THREE_PROVIDERS, "qwen3-omlx") == "vmlx"
+
+
+@pytest.mark.parametrize("model", [None, "", "  "])
+def test_select_local_provider_without_model_keeps_single_or_local_rule(
+    monkeypatch: pytest.MonkeyPatch, model: str | None
+) -> None:
+    _replace_env(monkeypatch, {})
+    single = {"providers": {"fm": THREE_PROVIDERS["providers"]["fm"]}}
+    with_local = {"providers": {**THREE_PROVIDERS["providers"], "local": THREE_PROVIDERS["providers"]["fm"]}}
+    assert local_llm.select_local_provider(single, model) == "fm"
+    assert local_llm.select_local_provider(with_local, model) == "local"
+    with pytest.raises(local_llm.LocalLLMConfigError, match="Multiple host-local providers found"):
+        local_llm.select_local_provider(THREE_PROVIDERS, model)
+
+
+def test_launch_selects_provider_by_model_without_local_provider_env(
+    launcher: _LauncherHarness,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _use_three_providers(monkeypatch)
+    code, _args, _ = launcher.run({"HOLON_LOCAL_LLM": "1"}, model="qwen3-omlx")
+    assert code == 0
+    assert launcher.forwarded["HOLON_AGENT_PROVIDER"] == "omlx-m5-max"
+
+
+def test_launch_keeps_explicit_local_provider_over_model_selection(
+    launcher: _LauncherHarness,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _use_three_providers(monkeypatch)
+    code, _args, _ = launcher.run({"HOLON_LOCAL_LLM": "1", "HOLON_LOCAL_PROVIDER": "vmlx"}, model="qwen3-omlx")
+    assert code == 0
+    assert launcher.forwarded["HOLON_AGENT_PROVIDER"] == "vmlx"
+
+
+def test_launch_with_ambiguous_model_aborts_and_cleans_up(
+    launcher: _LauncherHarness,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    _use_three_providers(monkeypatch)
+    launcher.mkdtemp_dir = launcher.generated_agent_dir
+    code, args, rmtree_calls = launcher.run({"HOLON_LOCAL_LLM": "1"}, model="shared-id")
+    assert code == 1
+    assert args == []
+    assert rmtree_calls == [(launcher.generated_agent_dir, {"ignore_errors": True})]
+    assert REMEDY in capsys.readouterr().err
+
+
+def test_selected_local_provider_reaches_pi_runner_command(
+    launcher: _LauncherHarness,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _use_three_providers(monkeypatch)
+    code, _args, _ = launcher.run({"HOLON_LOCAL_LLM": "1"}, model="qwen3-omlx")
+    assert code == 0
+    _replace_env(monkeypatch, launcher.forwarded | {"PI_CODING_AGENT_DIR": local_llm.CONTAINER_AGENT_DIR})
+    monkeypatch.setattr(os.path, "exists", lambda _path: False)
+    cmd = get_runner("pi-agent").build_cmd("qwen3-omlx", "prompt.txt", "intent.json", "Hello")
+    assert cmd[cmd.index("--provider") + 1] == "omlx-m5-max"
+
+
+def _host_local_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    _replace_env(monkeypatch, {"HOLON_LOCAL_LLM": "1", "HOME": str(tmp_path), "GITHUB_TOKEN": "mock-token"})
+    _use_three_providers(monkeypatch)
+
+
+def _skipped_probe(agent: str, model: str, **_kwargs: object) -> PreflightResult:
+    return PreflightResult(
+        status=PreflightStatus.OK,
+        agent=agent,
+        model=model,
+        image="holon/agent-pi",
+        exit_code=0,
+        output_excerpt="",
+        hint="",
+        skipped=True,
+    )
+
+
+def _run_doctor_json(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], model: str) -> tuple:
+    monkeypatch.setattr(doctor, "run_preflight_probe", _skipped_probe)
+    args = argparse.Namespace(agent="pi-agent", model=model, json=True, timeout=None)
+    code = doctor.run_doctor(args, fetch=_fetcher(HEALTH_WARM))
+    return code, json.loads(capsys.readouterr().out)
+
+
+def test_doctor_accepts_host_local_model(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _host_local_env(monkeypatch, tmp_path)
+    code, payload = _run_doctor_json(monkeypatch, capsys, "qwen3-omlx")
+    assert payload["model"]["value"] == "qwen3-omlx"
+    assert "error" not in payload
+    assert payload["environment"]["ok"], payload["environment"]["lines"]
+    assert code == 0
+
+
+def test_doctor_rejects_ambiguous_model_with_remedy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _host_local_env(monkeypatch, tmp_path)
+    code, payload = _run_doctor_json(monkeypatch, capsys, "shared-id")
+    assert code == 1
+    assert REMEDY in payload["error"]
+
+
+def test_doctor_rejects_unknown_model_with_supported_hint(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _host_local_env(monkeypatch, tmp_path)
+    code, payload = _run_doctor_json(monkeypatch, capsys, "not-a-model")
+    assert code == 1
+    assert "Unrecognised model 'not-a-model'" in payload["error"]
+    assert "holon models --agent pi" in payload["error"]
+    assert "qwen3-omlx" in payload["available_models"]
+    assert "claude-opus-5-5" in payload["available_models"]
+
+
+def _resolution_outcome(resolve: object) -> str:
+    try:
+        return resolve()  # type: ignore[operator]
+    except MissingModelError:
+        return "rejected"
+
+
+@pytest.mark.parametrize("model", ["qwen3-omlx", "shared-id", "missing-id", "not-a-model", "claude-opus-5-5"])
+def test_doctor_and_flow_resolution_agree(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, model: str) -> None:
+    _host_local_env(monkeypatch, tmp_path)
+    doctor_outcome = _resolution_outcome(lambda: resolve_model("pi-agent", model, log=False, validate=True).value)
+    flow_outcome = _resolution_outcome(lambda: resolve_runner_and_model("pi-agent", model)[1].value)
+    assert doctor_outcome == flow_outcome
+    assert (doctor_outcome == "qwen3-omlx") == (model == "qwen3-omlx")
+
+
+def test_hosted_runner_validation_unchanged_under_local_mode(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _host_local_env(monkeypatch, tmp_path)
+    with pytest.raises(MissingModelError, match="Unrecognised model 'qwen3-omlx'"):
+        resolve_model("claude", "qwen3-omlx", log=False, validate=True)
+    assert resolve_model("claude", "qwen3-omlx", log=False).value == "qwen3-omlx"
+
+
+def _launch_check_args(repo: Path, model: str) -> argparse.Namespace:
+    (repo / "pkg").mkdir()
+    (repo / "pkg" / "a.py").write_text("def compute_total(value):\n    return value * 2\n", encoding="utf-8")
+    intent = {
+        "slug": "demo-flow",
+        "title": "Demo flow",
+        "scope": ["pkg/a.py"],
+        "goal": "Rename helper so its behaviour is self-explaining",
+    }
+    intent_path = repo / "intent.json"
+    intent_path.write_text(json.dumps(intent), encoding="utf-8")
+    return argparse.Namespace(
+        intent_file=str(intent_path), target_worktree=str(repo), json=True, agent="pi-agent", model=model
+    )
+
+
+@pytest.mark.parametrize(("model", "expected_code"), [("shared-id", 1), ("qwen3-omlx", 0)])
+def test_launch_check_reports_ambiguous_local_provider(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    model: str,
+    expected_code: int,
+) -> None:
+    _host_local_env(monkeypatch, tmp_path)
+    code = launch_check.run(_launch_check_args(tmp_path, model))
+    errors = json.loads(capsys.readouterr().out)["errors"]
+    assert code == expected_code
+    assert any(REMEDY in error for error in errors) == (expected_code == 1)

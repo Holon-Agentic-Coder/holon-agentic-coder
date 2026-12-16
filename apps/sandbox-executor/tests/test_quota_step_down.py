@@ -1,4 +1,5 @@
 import ast
+import json
 import os
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -6,11 +7,21 @@ from pathlib import Path
 
 import pytest
 from sandbox_executor import quota_step_down
-from sandbox_executor.flow_limits import FlowLimits, active_flow_limits, flow_limits_scope
+from sandbox_executor.entrypoint import review_loop
+from sandbox_executor.entrypoint.review_loop_resolver import (
+    _ResolverStepDownTarget,
+    _ResolverTurnAttempt,
+    _run_resolver_with_step_down,
+)
+from sandbox_executor.flow.context import FlowContext
+from sandbox_executor.flow.review.resolver import ResolverInput, _build_resolver_container_payload
+from sandbox_executor.flow.stages import touch_set_guard
+from sandbox_executor.flow_limits import NO_FALLBACK_PAYLOAD_KEY, FlowLimits, active_flow_limits, flow_limits_scope
 from sandbox_executor.preflight_cooldown import model_marker_path, read_active_marker, record_model_cooldown
 from sandbox_executor.quota_park import ExhaustedRunner, QuotaStop, read_quota_stop
 from sandbox_executor.quota_step_down import execution_step_down, step_down_for_quota
 from sandbox_executor.review_failure import classify_failure, describe
+from sandbox_executor.review_target import ReviewTarget
 from sandbox_executor.runners import antigravity as antigravity_runner
 from sandbox_executor.runners.spec import ModelCapability
 from sandbox_executor.turns import TurnResult
@@ -283,3 +294,55 @@ def test_step_down_resumes_after_the_no_fallback_scope_exits(isolated_home: Path
     context = _Context("claude-agent", "claude-opus-5-5")
     assert _step_down(context) is not None
     assert context.model == "claude-sonnet-4-6"
+
+
+def _resolver_payload(monkeypatch: pytest.MonkeyPatch) -> dict:
+    monkeypatch.setattr(touch_set_guard, "_resolve_effective_touch_set", lambda *_args, **_kwargs: None)
+    target = ReviewTarget(raw="b", head_branch="b", head_sha="a" * 40)
+    return _build_resolver_container_payload(FlowContext(), target, 1, ResolverInput(findings=[]))
+
+
+def test_resolver_payload_carries_no_fallback_only_under_the_flag(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert NO_FALLBACK_PAYLOAD_KEY not in _resolver_payload(monkeypatch)
+    with flow_limits_scope(FlowLimits(no_fallback=True)):
+        assert _resolver_payload(monkeypatch)[NO_FALLBACK_PAYLOAD_KEY] is True
+
+
+def test_resolver_container_reads_no_fallback_from_its_findings_file(tmp_path: Path) -> None:
+    findings_file = tmp_path / "review_result.json"
+    findings_file.write_text(json.dumps({"findings": [], NO_FALLBACK_PAYLOAD_KEY: True}), encoding="utf-8")
+    assert review_loop._resolver_no_fallback(str(findings_file))
+    findings_file.write_text(json.dumps({"findings": []}), encoding="utf-8")
+    assert not review_loop._resolver_no_fallback(str(findings_file))
+    assert not review_loop._resolver_no_fallback(str(tmp_path / "missing.json"))
+
+
+class _QuotaStoppedTurns:
+    def __init__(self) -> None:
+        self.models: list[str] = []
+
+    def __call__(self, *args: object) -> _ResolverTurnAttempt:
+        agent_model = args[-1]
+        assert isinstance(agent_model, tuple)
+        self.models.append(agent_model[1])
+        return _ResolverTurnAttempt([], "Resolver turn failed: quota", "", quota_stop=QuotaStop(RESET))
+
+
+def test_resolver_with_no_fallback_parks_after_one_turn() -> None:
+    turns = _QuotaStoppedTurns()
+    target = _ResolverStepDownTarget("claude-agent", "claude-opus-5-5", turns, no_fallback=True)
+    attempt, park, step_downs = _run_resolver_with_step_down("/repo", "b", 1, "prompt", target)
+    assert turns.models == ["claude-opus-5-5"]
+    assert attempt.quota_stop == QuotaStop(RESET)
+    assert park is not None and park["status"] == "parked_quota"
+    assert park["exhausted_model"] == "claude-opus-5-5"
+    assert step_downs == []
+
+
+def test_resolver_without_no_fallback_steps_down_before_parking() -> None:
+    turns = _QuotaStoppedTurns()
+    target = _ResolverStepDownTarget("claude-agent", "claude-opus-5-5", turns)
+    _attempt, park, step_downs = _run_resolver_with_step_down("/repo", "b", 1, "prompt", target)
+    assert turns.models[:2] == ["claude-opus-5-5", "claude-sonnet-4-6"]
+    assert step_downs and step_downs[0]["replacement_model"] == "claude-sonnet-4-6"
+    assert park is not None

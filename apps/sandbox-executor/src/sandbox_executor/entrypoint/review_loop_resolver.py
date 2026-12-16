@@ -132,6 +132,7 @@ class _ResolverStepDownTarget:
     agent: str
     model: str
     execute_turn: Callable[..., _ResolverTurnAttempt]
+    no_fallback: bool = False
 
     def log(self, message: str) -> None:
         print(message, file=sys.stderr)
@@ -149,6 +150,18 @@ class _ResolverRunOutcome:
     model_step_downs: tuple[dict[str, Any], ...] = ()
 
 
+def _step_down_unless_no_fallback(
+    target: _ResolverStepDownTarget, exhausted: ExhaustedRunner, stop: QuotaStop
+) -> dict[str, Any] | None:
+    if not target.no_fallback:
+        return step_down_for_quota(target, exhausted, stop)
+    target.log(
+        f"Quota step-down disabled by --no-fallback: {exhausted.agent} / {exhausted.model} is out of quota; "
+        "stopping at the first quota failure."
+    )
+    return None
+
+
 def _run_resolver_with_step_down(
     repo_dir: str,
     head_branch: str,
@@ -162,7 +175,7 @@ def _run_resolver_with_step_down(
         if attempt.error is None or attempt.quota_stop is None:
             return attempt, None, step_downs
         exhausted = ExhaustedRunner(target.agent, target.model)
-        record = step_down_for_quota(target, exhausted, attempt.quota_stop)
+        record = _step_down_unless_no_fallback(target, exhausted, attempt.quota_stop)
         if record is not None:
             step_downs.append(record)
             continue

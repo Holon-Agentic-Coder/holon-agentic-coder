@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import dataclasses
 import functools
 import os
 import time
@@ -12,9 +13,12 @@ from sandbox_executor.budgets import load_budgets
 from sandbox_executor.flow.constants import CI_REGISTRATION_POLL_SECONDS
 from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.github.adapter import GitHubAdapter, parse_gh_json
+from sandbox_executor.flow.github.ci_wait import CiWaitResult, is_pending_only, settle_pending_ci
 from sandbox_executor.flow.github.forge import GitForge
 from sandbox_executor.flow.github.pr_head import PR_HEAD_TIMEOUT_SECONDS
 from sandbox_executor.flow.review import carried_findings, ledger_commit
+from sandbox_executor.flow.review.ci_inspection import CiInspectionInputs
+from sandbox_executor.flow.review.head_test_evidence import _CI_WAIT_EXHAUSTED_KEY
 from sandbox_executor.flow.review.local_tests import _ReviewTestGate
 from sandbox_executor.flow.review.loop_finalize import _build_consensus_data as _build_consensus_data
 from sandbox_executor.flow.review.loop_finalize import _build_loop_result as _build_loop_result
@@ -38,6 +42,81 @@ from sandbox_executor.flow.review.verdict import _loop_status as _loop_status
 from sandbox_executor.review_accounting import accounting_of
 from sandbox_executor.review_ensemble import ReviewerResult, ReviewerStatus
 from sandbox_executor.review_ensemble_parallel import DEFAULT_REVIEWER_CONCURRENCY
+
+
+@dataclasses.dataclass(frozen=True)
+class _PendingCiSettlingSeams(CiInspectionInputs):
+    ci_wait_context: FlowContext | None = None
+    # why: the spent bound is per head, so it lives in a set the per-iteration replace keeps sharing by reference.
+    ci_wait_spent_heads: set[str] = dataclasses.field(default_factory=set)
+    # why: dataclasses.replace copies the wrapped probe forward, so the raw probe has to ride along untouched.
+    unsettled_probe_ci: Callable[[], dict[str, Any]] | None = None
+
+    def __post_init__(self) -> None:
+        # why: every iteration rebuilds these seams with dataclasses.replace, so the probe is re-derived from the
+        # why: raw one each time to honour that iteration's own objection and dirtiness instead of the first one's.
+        raw_probe = self.unsettled_probe_ci or self.probe_ci
+        object.__setattr__(self, "unsettled_probe_ci", raw_probe)
+        context = self.ci_wait_context
+        if context is None or not self._leaves_pending_ci_unsettled():
+            object.__setattr__(self, "probe_ci", raw_probe)
+            return
+        object.__setattr__(self, "probe_ci", self._probe_that_settles_pending_ci(raw_probe, context))
+
+    def _leaves_pending_ci_unsettled(self) -> bool:
+        if self.ci_wait_context is None or self.defer_ci_settle:
+            return False
+        if self.effective_dry_run or self.missing_ref or self.infra_failed:
+            return False
+        # why: the post-review gate settles on its own, and the objection fast path must keep the pending status
+        # why: unchanged (a still-pending check there feeds the fixed-run handover instead of a host run).
+        return self.is_dirty and not self.reviewer_objected
+
+    def _head_under_review(self) -> str:
+        return str(self.test_gate._tester._head())
+
+    def _pr_head_of_review_target(self) -> str | None:
+        return self.github.pr_head_sha(self.review_target, timeout=PR_HEAD_TIMEOUT_SECONDS)
+
+    def _probe_that_settles_pending_ci(
+        self, raw_probe: Callable[[], dict[str, Any]], context: FlowContext
+    ) -> Callable[[], dict[str, Any]]:
+        def probe() -> dict[str, Any]:
+            status = raw_probe()
+            if not is_pending_only(status):
+                return status
+            target_head = self._pr_head_of_review_target()
+            # why: a spent bound stays spent for every later inspection of that head, and is never carried to a
+            # why: later head, which still earns its own bounded wait.
+            if target_head and target_head in self.ci_wait_spent_heads:
+                return {**status, _CI_WAIT_EXHAUSTED_KEY: True}
+            if not target_head or not _decides_this_head(target_head, self._head_under_review()):
+                return status
+            settled, waited = settle_pending_ci(context, raw_probe, status, self.ci_policy, False)
+            if waited is not None:
+                self._record_wait(waited, target_head, settled)
+            return settled
+
+        return probe
+
+    def _record_wait(self, waited: CiWaitResult, target_head: str, settled: dict[str, Any]) -> None:
+        if self.iteration_timer is not None:
+            # why: the CI wait has its own budget, so it is not charged to the iteration.
+            self.iteration_timer.credit(waited.waited_seconds)
+        if waited.exhausted:
+            self.ci_wait_spent_heads.add(target_head)
+            # why: the same inspection reads ci_wait back off these seams, so the spent wait reaches the loop's record.
+            object.__setattr__(self, "ci_wait", waited)
+            settled[_CI_WAIT_EXHAUSTED_KEY] = True
+
+
+def _decides_this_head(target_head: str, review_head: str) -> bool:
+    return target_head == review_head
+
+
+def _pending_ci_settling_seams(ci_seams: CiInspectionInputs, context: FlowContext) -> _PendingCiSettlingSeams:
+    values = {entry.name: getattr(ci_seams, entry.name) for entry in dataclasses.fields(ci_seams)}
+    return _PendingCiSettlingSeams(**values, ci_wait_context=context)
 
 
 def _resolve_loop_github_and_target(
@@ -160,10 +239,13 @@ def run_review_loop(  # noqa: PLR0913
         first_iteration, budget, tests_failed, review_target=review_target, target_branch=target_branch
     )
     exec_file = ledger_file or os.path.join(repo_dir, "holon-knowledge", "ledger", "executions.jsonl")
-    ci_seams = _build_ci_seams(
-        (repo_dir, review_target, proxy_env, github, test_gate),
-        (ci_registration_timeout, ci_poll_interval, ci_wait_budget, clock, sleep),
-        defer_ci_settle,
+    ci_seams = _pending_ci_settling_seams(
+        _build_ci_seams(
+            (repo_dir, review_target, proxy_env, github, test_gate),
+            (ci_registration_timeout, ci_poll_interval, ci_wait_budget, clock, sleep),
+            defer_ci_settle,
+        ),
+        context,
     )
     recorder = DispositionRecorder(
         context,

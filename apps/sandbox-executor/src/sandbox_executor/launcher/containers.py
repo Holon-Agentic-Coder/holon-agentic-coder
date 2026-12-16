@@ -50,6 +50,7 @@ class ContainerLaunchOptions(TypedDict, total=False):
     memory_limit: str
     cpu_limit: str
     pids_limit: int
+    model: str | None
 
 
 def container_memory_limit() -> str:
@@ -86,6 +87,7 @@ class ContainerLaunch:
     memory_limit: str | None = None
     cpu_limit: str | None = None
     pids_limit: int = DEFAULT_PIDS_LIMIT
+    model: str | None = None
     docker_cmd: list[str] = field(default_factory=list, init=False)
     secret_env: dict[str, str] = field(default_factory=dict, init=False)
     passthrough_env: dict[str, str] = field(default_factory=dict, init=False)
@@ -280,7 +282,7 @@ class ContainerLaunch:
                 allow_list=local_llm.host_local_allow_list(),
             )
             if "HOLON_AGENT_PROVIDER" not in self.forwarded_env:
-                requested_model = self.forwarded_env.get("HOLON_MODEL") or None
+                requested_model = self.model or self.forwarded_env.get("HOLON_MODEL") or None
                 self._add_env("HOLON_AGENT_PROVIDER", local_llm.select_local_provider(local_config, requested_model))
         except local_llm.LocalLLMConfigError as exc:
             messages.print_encodable(f"Error: {messages.redact_cli_error(exc)}", file=sys.stderr)

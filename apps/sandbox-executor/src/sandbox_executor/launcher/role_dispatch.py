@@ -1,6 +1,7 @@
 from typing import Any, TypedDict, Unpack
 
 import sandbox_executor.launcher.containers as containers
+from sandbox_executor import local_llm
 from sandbox_executor.agent_defaults import FALLBACK_AGENT, image_for_agent, normalise_agent_id
 from sandbox_executor.agent_runner import INTENT_CREATOR_ROLE
 
@@ -30,7 +31,13 @@ def _validate_launch_options(options: RoleLaunchOptions) -> None:
         raise TypeError(f"dispatch_role_agent() got an unexpected keyword argument '{unexpected[0]}'")
 
 
-def _build_container_kwargs(role: str, runner: str | None, options: RoleLaunchOptions) -> dict[str, Any]:
+def _launches_host_local_pi(agent_id: str) -> bool:
+    return agent_id == "pi" and local_llm.local_llm_requested()
+
+
+def _build_container_kwargs(
+    role: str, runner: str | None, model: str | None, options: RoleLaunchOptions
+) -> dict[str, Any]:
     token_reduce = options.get("token_reduce", False)
     if role == INTENT_CREATOR_ROLE:
         kwargs: dict[str, Any] = {"agent_id": INTENT_CREATOR_AGENT_ID, "intent_file": options.get("intent_file")}
@@ -38,6 +45,8 @@ def _build_container_kwargs(role: str, runner: str | None, options: RoleLaunchOp
             kwargs["token_reduce"] = True
     else:
         kwargs = {"agent_id": normalise_agent_id(runner or FALLBACK_AGENT), "token_reduce": token_reduce}
+        if model and _launches_host_local_pi(kwargs["agent_id"]):
+            kwargs["model"] = model
     if options.get("mitm_web", False):
         kwargs["mitm_web"] = True
     if options.get("proxy_attach", False):
@@ -56,8 +65,7 @@ def dispatch_role_agent(
     positional_args: list[str],
     **options: Unpack[RoleLaunchOptions],
 ) -> int:
-    del model
     _validate_launch_options(options)
-    kwargs = _build_container_kwargs(role, runner, options)
+    kwargs = _build_container_kwargs(role, runner, model, options)
     image_name = resolve_role_image(role, kwargs["agent_id"])
     return containers.run_docker_container(role, image_name, list(positional_args), **kwargs)

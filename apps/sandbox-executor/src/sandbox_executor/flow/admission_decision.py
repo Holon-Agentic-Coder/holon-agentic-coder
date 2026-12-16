@@ -34,19 +34,19 @@ from sandbox_executor.flow.in_flight_liveness import (
 )
 from sandbox_executor.flow.whole_tree_ratchets import WholeTreeRatchets, load_whole_tree_ratchets
 from sandbox_executor.flow.worktree_checkpoints import WorktreeCheckpoint
+from sandbox_executor.git_paths import GENERATED_PATHS
 from sandbox_executor.touch_set import TouchSet
 from sandbox_executor.touch_set_overlap import TouchSetOnBase, changed_files_overlap, declared_overlap
 
 KeptFlow = tuple[InFlightFlow, BlockerProvenance]
 
 _LOW_RISK_SUFFIX = ".md"
-_EXPORT_MAP_NAME = "lazy_exports.json"
 _LOW_RISK_CLASS = "low-risk"
 _STRICT_CLASS = "strict"
 
 
 def _is_low_risk_path(path: str) -> bool:
-    return path.endswith(_LOW_RISK_SUFFIX) or path.rsplit("/", 1)[-1] == _EXPORT_MAP_NAME
+    return path.endswith(_LOW_RISK_SUFFIX) or path in GENERATED_PATHS
 
 
 @dataclass(frozen=True)

@@ -19,12 +19,14 @@ from sandbox_executor.flow import (
     admission_state,
 )
 from sandbox_executor.flow.admission import AdmissionDecision, check_admission, format_refusal
+from sandbox_executor.flow.admission_decision import AdmissionConflict
 from sandbox_executor.flow.checkpoint import save_checkpoint
 from sandbox_executor.flow.checkpoint_discovery import get_default_checkpoint_path
 from sandbox_executor.flow.git_refs import _latest_execution_summary
 from sandbox_executor.flow.pipeline import PipelineEngine
 from sandbox_executor.flow.run_lock import acquire_flow_run_lock, release_flow_run_lock
 from sandbox_executor.flow.stages import touch_set_guard
+from sandbox_executor.git_paths import GENERATED_PATHS
 from sandbox_executor.ledger import query_ledger, read_merged_rows_at_ref
 
 from tests.flow.helpers import OTHER_HEAD, OTHER_PLAN, FakeGh, _git, make_plan_branch, no_worktrees, seed_base_files
@@ -105,12 +107,16 @@ def test_a_markdown_only_overlap_through_a_directory_entry_is_admitted_as_deferr
     ]
 
 
-def test_an_export_map_only_overlap_is_admitted_as_deferred(own_plan_with):
-    export_map = "apps/sandbox-executor/src/sandbox_executor/lazy_exports.json"
-    host = own_plan_with([{"path": export_map}], before=(export_map,))
-    decision = check_admission(own_context(host), other_pr([export_map]), no_worktrees)
+def test_an_export_map_only_overlap_is_admitted_without_any_overlap(own_plan_with):
+    host = own_plan_with([{"path": GENERATED_PATHS[0]}], before=GENERATED_PATHS)
+    decision = check_admission(own_context(host), other_pr(list(GENERATED_PATHS)), no_worktrees)
     assert decision.admitted and not decision.overridden
-    assert [(c.files, c.overlap_class) for c in decision.deferred_overlaps] == [((export_map,), "low-risk")]
+    assert decision.conflicts == () and decision.deferred_overlaps == ()
+
+
+def test_the_export_map_is_classed_low_risk():
+    assert AdmissionConflict(label="pr", files=GENERATED_PATHS).overlap_class == "low-risk"
+    assert AdmissionConflict(label="pr", files=("src/lazy_exports.json",)).overlap_class == "strict"
 
 
 def test_a_markdown_and_code_overlap_is_refused_as_strict(own_plan):

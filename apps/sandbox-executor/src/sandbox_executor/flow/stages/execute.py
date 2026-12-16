@@ -42,6 +42,8 @@ from sandbox_executor.flow.target_sync_hooks import at_stage_boundary, consume_t
 from sandbox_executor.flow.target_sync_result import SyncBoundary
 from sandbox_executor.flow_guard import SKIP_PUSH_DISPATCH_ERROR
 from sandbox_executor.git import run_git
+from sandbox_executor.launcher import run_tracking
+from sandbox_executor.launcher.docker_memory_admission import memory_admission_refusal, memory_size_label
 from sandbox_executor.ledger import build_execution_id
 from sandbox_executor.naming import MissingTickerError, model_code, ticker_for
 from sandbox_executor.quota_park import ExhaustedRunner, park_execution
@@ -53,6 +55,14 @@ def _resumable_partial_branch(repo_dir: str, branches: set[str]) -> str | None:
     # why: only the branch is chosen here; the executor re-reads and verifies the partial head itself
     newest = _newest_partial_head(repo_dir, branches)
     return newest[0] if newest else None
+
+
+def _oom_failure_reason(oom_kills: dict[str, int], exit_code: int) -> str | None:
+    if not oom_kills:
+        return None
+    name, memory_limit_bytes = next(iter(oom_kills.items()))
+    limit = f"its {memory_size_label(memory_limit_bytes)} memory limit" if memory_limit_bytes else "an unreported limit"
+    return f"executor container {name} was OOM-killed (Docker State.OOMKilled true) at {limit}; exit code {exit_code}"
 
 
 @dataclass(slots=True)
@@ -76,6 +86,7 @@ class ExecuteState:
     base_payload: dict[str, Any] = field(default_factory=dict)
     changed: list[str] = field(default_factory=list)
     tested_head: str = ""
+    oom_reason: str | None = None
 
 
 class ExecuteStage(_ExecuteOutcomeMixin):
@@ -253,8 +264,10 @@ class ExecuteStage(_ExecuteOutcomeMixin):
         if codemods:
             state.exit_code = exit_code = codemod_executor.run_codemod_execution(context, codemods)
         else:
-            with replan_feedback_env("", consume_target_merge_notice(context)):
-                state.exit_code = exit_code = _dispatch_role(context, "executor", state.executor_args)
+            dispatched = self._dispatch_agent_executor()
+            if isinstance(dispatched, StageResult):
+                return dispatched
+            state.exit_code = exit_code = dispatched
         # why: the container only commits; the host pushes each committed branch with its ledger row, failed included
         left_alone = hold_unrecorded_executions(context, state.plan_prefix, state.existing_executions)
         recorded = _record_execution_before_push(context, state.plan_prefix, left_alone)
@@ -269,10 +282,25 @@ class ExecuteStage(_ExecuteOutcomeMixin):
         if held_failure := held_execution_failure(context, state.start_time, held, exit_code):
             return held_failure
         if exit_failed:
-            return self._fail(
-                f"Execute stage failed: executor agent exited with code {exit_code}.", exit_code=exit_code
-            )
+            oom_payload = {"oom_killed": True} if state.oom_reason else {}
+            cause = state.oom_reason or f"executor agent exited with code {exit_code}"
+            return self._fail(f"Execute stage failed: {cause}.", exit_code=exit_code, **oom_payload)
         return rejected_push_failure(context, state.start_time, recovery, exit_code, recorded)
+
+    def _dispatch_agent_executor(self) -> int | StageResult:
+        context, state = self.context, self.state
+        run_tracking.set_admission_check(memory_admission_refusal)
+        try:
+            with replan_feedback_env("", consume_target_merge_notice(context)):
+                exit_code = _dispatch_role(context, "executor", state.executor_args)
+        finally:
+            run_tracking.set_admission_check(None)
+        refusal = run_tracking.take_admission_refusal()
+        if refusal is not None:
+            # why: nothing was started, so there is no branch to hold or publish; the flow resumes from its checkpoint.
+            return self._fail(f"Execute stage failed: {refusal}", dispatched=False, memory_admission="refused")
+        state.oom_reason = _oom_failure_reason(run_tracking.take_oom_kills(), exit_code)
+        return exit_code
 
     def record_execution(self) -> StageResult:
         context, state = self.context, self.state
@@ -285,6 +313,8 @@ class ExecuteStage(_ExecuteOutcomeMixin):
             )
         if state.container_status != "success":
             detail = summary_row.get("summary") or "no summary"
+            if state.oom_reason:
+                detail = f"{state.oom_reason}; {detail}"
             return self._fail(
                 f"Execute stage failed: executor agent recorded status '{state.container_status}': {detail}",
                 **state.base_payload,

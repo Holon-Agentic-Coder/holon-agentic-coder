@@ -52,10 +52,30 @@ def _install_fake_docker(
     return pid_file
 
 
-def _scripted_inspect(states: list[Any]) -> Any:
+# why: echo > truncates before writing, so only a newline-ended pid is complete; the ceiling bounds a broken client
+PID_WRITE_CEILING_SECONDS = 60.0
+
+
+def _pid_is_written(pid_file: Path) -> bool:
+    if not pid_file.exists():
+        return False
+    text = pid_file.read_text(encoding="utf-8")
+    return text.endswith("\n") and bool(text.strip())
+
+
+def _wait_until_pid_written(pid_file: Path, ceiling_seconds: float = PID_WRITE_CEILING_SECONDS) -> None:
+    deadline = time.monotonic() + ceiling_seconds
+    while not _pid_is_written(pid_file):
+        if time.monotonic() >= deadline:
+            raise AssertionError(f"fake docker client never wrote its pid to {pid_file}")
+        time.sleep(0.02)
+
+
+def _scripted_inspect(states: list[Any], pid_file: Path) -> Any:
     responses = list(states)
 
     def inspect(_docker_bin: str, _name: str, _env: Any) -> Any:
+        _wait_until_pid_written(pid_file)
         return responses.pop(0) if len(responses) > 1 else responses[0]
 
     return inspect
@@ -110,7 +130,9 @@ def test_removing_state_returns_promptly_with_true_exit_code(
     # why: the 5.0s patched grace only proves the client's own prompt exit ends the wait, not a grace-window timeout.
     monkeypatch.setattr(run_tracking, "REMOVAL_GRACE_SECONDS", 5.0)
     monkeypatch.setattr(run_tracking, "POST_EXIT_REMOVAL_GRACE_SECONDS", 5.0)
-    monkeypatch.setattr(run_tracking, "_inspect_container", _scripted_inspect([ContainerState(False, "removing", 0)]))
+    monkeypatch.setattr(
+        run_tracking, "_inspect_container", _scripted_inspect([ContainerState(False, "removing", 0)], pid_file)
+    )
     identity_args, name = _tracked_identity()
     with caplog.at_level(logging.INFO, logger=run_tracking.__name__):
         started = time.monotonic()
@@ -141,22 +163,20 @@ def test_already_removed_container_finishes_without_grace_wait(
     monkeypatch.setattr(
         run_tracking,
         "_inspect_container",
-        _scripted_inspect([ContainerState(False, "exited", 0), CONTAINER_GONE]),
+        _scripted_inspect([ContainerState(False, "exited", 0), CONTAINER_GONE], pid_file),
     )
     identity_args, name = _tracked_identity()
     with caplog.at_level(logging.INFO, logger=run_tracking.__name__):
-        started = time.monotonic()
         code = run_tracking.run_tracked(["docker", "run", "--rm", *identity_args, "img"])
-        elapsed = time.monotonic() - started
-    # why: both graces are 5.0s, so a return under 2.0s proves the not-found path bypassed the grace window.
-    assert elapsed < 2.0
     assert code == 0
     run = run_tracking.active_run()
     assert run is not None
     assert run.pending_removal_containers == []
     assert run.container_names == []
     assert _caplog_records(caplog, logging.WARNING) == []
-    assert any(name in message and "already removed" in message for message in _caplog_records(caplog, logging.INFO))
+    info_messages = _caplog_records(caplog, logging.INFO)
+    assert not any("handing off out-of-band removal" in message for message in info_messages)
+    assert any(name in message and "already removed" in message for message in info_messages)
     assert _wait_until_pid_gone(_read_client_pid(pid_file))
 
 
@@ -182,7 +202,7 @@ def test_true_exit_code_survives_grace_expiry_detach(
     monkeypatch.setattr(run_tracking, "POST_EXIT_POLL_INTERVAL_SECONDS", 0.02)
     monkeypatch.setattr(run_tracking, "POST_EXIT_REMOVAL_GRACE_SECONDS", 0.2)
     monkeypatch.setattr(
-        run_tracking, "_inspect_container", _scripted_inspect([ContainerState(False, "dead", exit_code)])
+        run_tracking, "_inspect_container", _scripted_inspect([ContainerState(False, "dead", exit_code)], pid_file)
     )
     identity_args, name = _tracked_identity()
     started = time.monotonic()
@@ -207,7 +227,9 @@ def test_genuinely_hung_client_detaches_cleanly_while_removal_in_progress(
     monkeypatch.setattr(run_tracking, "DOCKER_POLL_INTERVAL_SECONDS", 0.05)
     monkeypatch.setattr(run_tracking, "POST_EXIT_POLL_INTERVAL_SECONDS", 0.02)
     monkeypatch.setattr(run_tracking, "POST_EXIT_REMOVAL_GRACE_SECONDS", 0.2)
-    monkeypatch.setattr(run_tracking, "_inspect_container", _scripted_inspect([ContainerState(False, "removing", 7)]))
+    monkeypatch.setattr(
+        run_tracking, "_inspect_container", _scripted_inspect([ContainerState(False, "removing", 7)], pid_file)
+    )
     identity_args, name = _tracked_identity()
     with caplog.at_level(logging.INFO, logger=run_tracking.__name__):
         started = time.monotonic()

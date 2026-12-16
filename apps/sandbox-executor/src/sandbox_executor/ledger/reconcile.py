@@ -63,11 +63,6 @@ def insert_incoming_lines(kept_lines: list[str], incoming_lines: list[str]) -> l
     return interleave_by_instant(kept_lines, [_line_instant(line) for line in kept_lines], timed) + untimed
 
 
-def _keeps_lines_in_order(kept_lines: Iterable[str], resolved_lines: Iterable[str]) -> bool:
-    remaining = iter(resolved_lines)
-    return all(line in remaining for line in kept_lines if line.strip())
-
-
 _LedgerEntry = tuple[str, datetime | None, str]
 
 
@@ -77,6 +72,40 @@ def _normalised_row_key(parsed: dict[str, Any]) -> str:
     if isinstance(parsed.get("created_at"), str):
         canonical["created_at"] = to_utc_z(parsed["created_at"])
     return json.dumps(canonical, sort_keys=True)
+
+
+def _row_identity(line: str) -> str:
+    stripped = line.strip()
+    try:
+        parsed = json.loads(stripped)
+    except ValueError:
+        return f"text:{stripped}"
+    if not isinstance(parsed, dict):
+        return f"text:{stripped}"
+    return f"row:{_normalised_row_key(parsed)}"
+
+
+def _row_identity_counts(lines: Iterable[str]) -> Counter[str]:
+    return Counter(_row_identity(line) for line in lines if line.strip())
+
+
+def _keeps_lines_in_order(kept_lines: Iterable[str], resolved_lines: Iterable[str]) -> bool:
+    remaining = iter(resolved_lines)
+    return all(line in remaining for line in kept_lines if line.strip())
+
+
+def _keeps_kept_rows(kept_lines: list[str], resolved_lines: list[str]) -> bool:
+    # why: a normalisation adopts the other side's chronology, so kept rows may move into created_at order, never vanish
+    if _keeps_lines_in_order(kept_lines, resolved_lines):
+        return True
+    resolved_entries = _parsed_ledger_entries(resolved_lines)
+    if resolved_entries is None:
+        return False
+    if not [instant for _key, instant, _line in resolved_entries if instant is not None]:
+        return False
+    return _entries_follow_created_at(resolved_entries) and not (
+        _row_identity_counts(kept_lines) - _row_identity_counts(resolved_lines)
+    )
 
 
 def _parsed_ledger_entries(lines: list[str]) -> list[_LedgerEntry] | None:
@@ -168,7 +197,7 @@ def _assert_chronological_resolution(kept: str, resolved: str) -> None:
 def assert_resolution_keeps_rows(path: str, kept: str, resolved: str) -> None:
     with open(path, encoding="utf-8", newline="") as f:
         written = f.read()
-    if written != resolved or not _keeps_lines_in_order(kept.splitlines(), written.splitlines()):
+    if written != resolved or not _keeps_kept_rows(kept.splitlines(), written.splitlines()):
         raise LedgerRewriteError(f"Ledger {path} was rewritten: a kept row was dropped or moved")
 
 
@@ -236,7 +265,7 @@ class LedgerReconciler:
         return self.resolve_append_only_conflict(content, prefix_side)[1]
 
     def _write_resolved_ledger(self, locked: TextIO, file_path: str, prefix: str, resolved: str) -> None:
-        if not _keeps_lines_in_order(prefix.splitlines(), resolved.splitlines()):
+        if not _keeps_kept_rows(prefix.splitlines(), resolved.splitlines()):
             raise LedgerRewriteError(f"Resolution of {file_path} drops or moves a row of the kept side")
         _assert_chronological_resolution(prefix, resolved)
         locked.flush()

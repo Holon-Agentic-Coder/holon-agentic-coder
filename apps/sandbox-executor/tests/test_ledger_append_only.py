@@ -692,6 +692,22 @@ class TestChronologicalNormalisationResolution:
         resolved = reconcile_module.resolve_normalisation_conflict([offset_row, later_z], [later_offset, z_row])
         assert resolved == [offset_row, later_z]
 
+    def test_drift_on_the_kept_prefix_still_normalises_instead_of_refusing(self, tmp_path: Path) -> None:
+        drift_unsorted = [
+            '{"execution_id":"E-b","created_at":"2026-11-02T00:00:00+00:00"}',
+            '{"execution_id":"E-a","created_at":"2026-11-01T00:00:00+00:00"}',
+        ]
+        z_sorted = [
+            '{"execution_id":"E-a","created_at":"2026-11-01T00:00:00Z"}',
+            '{"execution_id":"E-b","created_at":"2026-11-02T00:00:00Z"}',
+        ]
+        ledger = tmp_path / "executions.jsonl"
+        ledger.write_text(_chronology_conflict(drift_unsorted, z_sorted), encoding="utf-8")
+
+        assert reconcile_ledger_file(str(ledger), prefix_side="ours") is True
+
+        assert ledger.read_text(encoding="utf-8").splitlines() == z_sorted
+
     def test_merge_gate_keeps_the_chronological_side_and_interleaves_the_new_row(self, tmp_path: Path) -> None:
         ledger = tmp_path / "executions.jsonl"
         ledger.write_text(_chronology_conflict([*CHRONO_UNSORTED, CHRONO_NEW_ROW], CHRONO_SORTED), encoding="utf-8")

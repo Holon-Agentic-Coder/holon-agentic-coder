@@ -98,8 +98,21 @@ def test_a_scope_sharing_a_file_with_an_open_pull_request_is_refused_and_names_t
     ]
     message = format_refusal(decision)
     assert "pull request #7" in message and "src/app.py" in message
+    assert message.endswith(f" Overlap class: pull request #7 (branch {OTHER_HEAD}) is strict.")
     provenance_lines = format_blocker_provenance(decision)
     assert len(provenance_lines) == 1 and OTHER_HEAD in provenance_lines[0]
+
+
+def test_a_scope_sharing_only_markdown_with_an_open_pull_request_is_admitted_as_deferred(flow_repos):
+    host = _host_with_other_flow_head(flow_repos)
+    decision = decide_admission(
+        _draft_context(host),
+        _other_pr(["docs/new_guide.md"]),
+        RecordingGitWithoutFetch(),
+        own=_scope("docs/new_guide.md"),
+    )
+    assert decision.admitted and not decision.overridden
+    assert [(c.files, c.overlap_class) for c in decision.deferred_overlaps] == [(("docs/new_guide.md",), "low-risk")]
 
 
 def test_a_scope_disjoint_from_the_open_pull_request_is_admitted(flow_repos):
@@ -119,6 +132,7 @@ def test_a_whole_tree_ratchet_path_in_scope_is_refused_only_while_another_flow_i
     assert not refused.admitted
     assert RATCHET_TEST in refused.conflicts[0].files and GUARDED_SOURCE in refused.conflicts[0].files
     assert format_refusal(refused).startswith("Stage 3 refused: blocked by")
+    assert format_refusal(refused).endswith(" is strict.")
     alone = decide_admission(_draft_context(host), FakeGh([], {}), RecordingGitWithoutFetch(), own=_scope(RATCHET_TEST))
     assert alone == AdmissionDecision(admitted=True)
 

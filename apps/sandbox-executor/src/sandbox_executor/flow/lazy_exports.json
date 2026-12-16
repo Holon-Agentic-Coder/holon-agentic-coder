@@ -629,6 +629,30 @@
     "OWNER_LOCK_NAME",
     "TOLERATED_CLEANUP_ERRORS"
   ],
+  "sandbox_executor.flow.limit_wait": [
+    "DEFAULT_LIMIT_WAIT_MAX_SECONDS",
+    "LIMIT_DEFERRED_EXIT_CODE",
+    "LIMIT_WAIT_MAX_SECONDS_ENV",
+    "LimitDecision",
+    "LimitPlan",
+    "LimitWaiter",
+    "MAX_LIMIT_WAITS_PER_STAGE",
+    "PAYLOAD_KEY",
+    "RESUMED",
+    "carry_limit_resumed",
+    "decide_limit_wait",
+    "deferred_message",
+    "flow_exit_code",
+    "limit_decision_message",
+    "limit_wait_max_seconds",
+    "limit_wait_record",
+    "no_reset_message",
+    "parked_quota_record",
+    "persisted_limit_message",
+    "record_limit_decision",
+    "resumed_message",
+    "wait_message"
+  ],
   "sandbox_executor.flow.merge_git": [
     "git_out",
     "has_conflict_markers"

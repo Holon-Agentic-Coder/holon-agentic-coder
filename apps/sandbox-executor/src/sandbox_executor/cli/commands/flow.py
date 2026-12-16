@@ -28,7 +28,8 @@ from sandbox_executor.cli.options import (
     add_target_worktree_option,
 )
 from sandbox_executor.flow import FlowStage
-from sandbox_executor.flow.stage_status import _PIPELINE_STOP_STATUSES
+from sandbox_executor.flow.limit_wait import DEFAULT_LIMIT_WAIT_MAX_SECONDS, LIMIT_WAIT_MAX_SECONDS_ENV, flow_exit_code
+from sandbox_executor.flow_limits import DEFAULT_MAX_TRANSIENT_RETRIES, FlowLimits, apply_flow_limits
 from sandbox_executor.review_convergence import DEFAULT_MAX_REVIEW_ITERATIONS
 from sandbox_executor.review_ensemble import ENSEMBLE_SIZE_HELP
 
@@ -165,6 +166,25 @@ def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) ->
         ),
     )
     parser.add_argument(
+        "--no-fallback",
+        action="store_true",
+        help=(
+            "Stop at the first quota failure instead of stepping down the model ladder; the stage parks with a "
+            f"parked_quota record and a named reset within {LIMIT_WAIT_MAX_SECONDS_ENV} (default "
+            f"{DEFAULT_LIMIT_WAIT_MAX_SECONDS}s) is still waited out; a later reset exits with code 3. {_RUN_ONLY}"
+        ),
+    )
+    parser.add_argument(
+        "--max-transient-retries",
+        type=int,
+        default=DEFAULT_MAX_TRANSIENT_RETRIES,
+        help=(
+            "Retries of a role container that exited 125 and changed nothing before the stage halts with a report "
+            "(must be >= 0, default: %(default)s retries, so 3 tries, matching the engine's previous fixed retries). "
+            f"{_RUN_ONLY}"
+        ),
+    )
+    parser.add_argument(
         "--ensemble-size",
         type=int,
         default=None,
@@ -191,11 +211,23 @@ def _validate_flow_args(args: argparse.Namespace) -> bool:
         print("Error: --max-review-iterations must be at least 1.", file=sys.stderr)
         sys.exit(1)
         return False
+    if getattr(args, "max_transient_retries", None) is not None and args.max_transient_retries < 0:
+        print("Error: --max-transient-retries must be at least 0.", file=sys.stderr)
+        sys.exit(1)
+        return False
     if getattr(args, "ensemble_size", None) is not None and args.ensemble_size < 1:
         print("Error: --ensemble-size must be at least 1.", file=sys.stderr)
         sys.exit(1)
         return False
     return True
+
+
+def _flow_limits(args: argparse.Namespace) -> FlowLimits:
+    retries = getattr(args, "max_transient_retries", None)
+    return FlowLimits(
+        no_fallback=bool(getattr(args, "no_fallback", False)),
+        max_transient_retries=DEFAULT_MAX_TRANSIENT_RETRIES if retries is None else retries,
+    )
 
 
 def run(args: argparse.Namespace) -> int | None:
@@ -210,15 +242,15 @@ def run(args: argparse.Namespace) -> int | None:
         redirect_default_branch_target(args, context, intent_data)
 
         context = _build_flow_context(args, context, intent_data, flow_agent, flow_model)
-        result_dict = cli.run_flow_pipeline(
-            context=context,
-            from_stage=args.from_stage,
-            checkpoint_path=args.checkpoint,
-        )
+        with apply_flow_limits(_flow_limits(args)):
+            result_dict = cli.run_flow_pipeline(
+                context=context,
+                from_stage=args.from_stage,
+                checkpoint_path=args.checkpoint,
+            )
         _report_flow_summary(context, result_dict, bool(args.json))
 
-        has_failure = any(res.status in _PIPELINE_STOP_STATUSES for res in context.stage_results.values())
-        sys.exit(1 if has_failure else 0)
+        sys.exit(flow_exit_code(context.stage_results.values()))
     except Exception as e:
         print(f"Error during flow execution: {cli.redact_cli_error(e)}", file=sys.stderr)
         sys.exit(1)

@@ -150,11 +150,12 @@ def test_execution_step_down_ignores_rows_without_a_quota_stop(row: dict | None)
     assert context.model == "claude-opus-5-5"
 
 
-def test_module_imports_only_the_standard_library_and_its_four_neighbours() -> None:
+def test_module_imports_only_the_standard_library_and_its_five_neighbours() -> None:
     tree = ast.parse(Path(quota_step_down.__file__).read_text())
     imported = {node.module or "" for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)}
     imported |= {alias.name for node in ast.walk(tree) if isinstance(node, ast.Import) for alias in node.names}
     allowed_internal = {
+        "sandbox_executor.flow_limits",
         "sandbox_executor.model_tiers",
         "sandbox_executor.preflight_cooldown",
         "sandbox_executor.preflight_model_error",

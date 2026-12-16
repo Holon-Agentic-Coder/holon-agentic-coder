@@ -4,6 +4,7 @@ import subprocess
 import time
 from collections.abc import Callable
 
+from sandbox_executor.flow_limits import current_flow_limits
 from sandbox_executor.git import run_git
 
 # why: docker run exits 125 when the engine cannot create or start the container, so the role never ran.
@@ -55,6 +56,15 @@ def _changed_nothing(
     )
 
 
+def _transient_tries() -> int:
+    return current_flow_limits().max_transient_retries + 1
+
+
+def _backoff_seconds(retry_number: int) -> float:
+    schedule = _TRANSIENT_DISPATCH_BACKOFF_SECONDS
+    return schedule[min(retry_number, len(schedule)) - 1]
+
+
 def _dispatch_with_transient_retry(
     dispatch: Callable[[], int],
     role: str,
@@ -63,7 +73,7 @@ def _dispatch_with_transient_retry(
     log: Callable[[str], None],
 ) -> int:
     before = _result_bytes(result_file)
-    tries = len(_TRANSIENT_DISPATCH_BACKOFF_SECONDS) + 1
+    tries = _transient_tries()
     for try_number in range(1, tries + 1):
         started_at = time.time()
         exit_code = dispatch()
@@ -71,7 +81,7 @@ def _dispatch_with_transient_retry(
             return exit_code
         if try_number == tries:
             break
-        delay = _TRANSIENT_DISPATCH_BACKOFF_SECONDS[try_number - 1]
+        delay = _backoff_seconds(try_number)
         log(
             f"transient infrastructure: {role} container exited with code {exit_code} and changed nothing "
             f"(try {try_number} of {tries}); retrying in {delay:g}s."
@@ -79,7 +89,7 @@ def _dispatch_with_transient_retry(
         time.sleep(delay)
     log(
         f"transient infrastructure: {role} container exited with code {exit_code} and changed nothing "
-        f"on all {tries} tries; giving up."
+        f"on all {tries} tries; giving up. Halting the stage at the --max-transient-retries cap of {tries - 1}."
     )
     return exit_code
 

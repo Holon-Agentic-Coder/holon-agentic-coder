@@ -28,6 +28,20 @@ from sandbox_executor.flow.dispatch import _stage_failure
 from sandbox_executor.flow.end_of_flow_sync import finish_flow
 from sandbox_executor.flow.github import ci_head_checks
 from sandbox_executor.flow.github.pr_halt import hold_halted_pr
+from sandbox_executor.flow.limit_wait import (
+    MAX_LIMIT_WAITS_PER_STAGE,
+    LimitDecision,
+    LimitPlan,
+    LimitWaiter,
+    carry_limit_resumed,
+    decide_limit_wait,
+    limit_decision_message,
+    limit_wait_max_seconds,
+    parked_quota_record,
+    persisted_limit_message,
+    record_limit_decision,
+    resumed_message,
+)
 from sandbox_executor.flow.pipeline_budget import _StageBudgetMixin
 from sandbox_executor.flow.pipeline_replan import _ReplanMixin
 from sandbox_executor.flow.resume_guard import _resume_context_error
@@ -95,6 +109,7 @@ class PipelineEngine(_ReplanMixin, _StageBudgetMixin):
         # why: deliberately not checkpointed; it holds only while the first stage of a Stage 3 resume is pending.
         self._resume_partial_pending = False
         self.worktree_validator: Callable[[str], str | None] | None = None
+        self.limit_waiter = LimitWaiter()
 
     def timed_execute_stage(self, stage: FlowStage) -> StageResult:
         timer = StageTimer(stage.value, self.stage_budget_seconds(stage), clock=self.clock)
@@ -252,6 +267,7 @@ class PipelineEngine(_ReplanMixin, _StageBudgetMixin):
             else:
                 result = self._run_stage_once(stage)
                 self._record_stage(stage, result)
+                result = self._wait_out_quota_park(stage, result)
 
             if stage == FlowStage.EXECUTE:
                 result = self._replan_after_over_budget(result)
@@ -270,6 +286,39 @@ class PipelineEngine(_ReplanMixin, _StageBudgetMixin):
                 self._finalize_approved_flow(stage, rev)
 
         return self.context.stage_results
+
+    def _wait_out_quota_park(self, stage: FlowStage, result: StageResult) -> StageResult:
+        for _ in range(MAX_LIMIT_WAITS_PER_STAGE):
+            if (park := parked_quota_record(result)) is None:
+                return result
+            plan = self._record_limit_plan(result, park)
+            if plan.decision is not LimitDecision.WAIT:
+                return result
+            self.limit_waiter.sleep(plan.wait_seconds)
+            result = self._resume_parked_stage(stage, result, park)
+        if parked_quota_record(result) is not None:
+            self.context.log(persisted_limit_message(stage.value, MAX_LIMIT_WAITS_PER_STAGE))
+        return result
+
+    def _record_limit_plan(self, result: StageResult, park: dict[str, Any]) -> LimitPlan:
+        max_seconds = limit_wait_max_seconds()
+        plan = decide_limit_wait(park, self.limit_waiter.now(), max_seconds)
+        record_limit_decision(result, plan, park)
+        checkpoint = self.save_checkpoint()
+        self.context.log(limit_decision_message(plan, park, max_seconds, checkpoint))
+        self.save_checkpoint()
+        return plan
+
+    def _resume_parked_stage(self, stage: FlowStage, parked: StageResult, park: dict[str, Any]) -> StageResult:
+        if park.get("exhausted_agent") == self.context.agent and park.get("exhausted_model"):
+            # why: the ladder may have moved the context model, but the named reset belongs to the parked model
+            self.context.model = str(park["exhausted_model"])
+        self._resume_partial_pending = stage == FlowStage.EXECUTE
+        self.context.log(resumed_message(park))
+        result = self._run_stage_once(stage)
+        carry_limit_resumed(parked, result)
+        self._record_stage(stage, result)
+        return result
 
     def _handle_review_boundary(self, stage: FlowStage, result: StageResult) -> None:
         if stage == FlowStage.REVIEW:

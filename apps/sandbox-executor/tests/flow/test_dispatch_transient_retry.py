@@ -10,6 +10,7 @@ import pytest
 from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.dispatch import _dispatch_role
 from sandbox_executor.flow.dispatch_retry import _dispatch_with_transient_retry
+from sandbox_executor.flow_limits import FlowLimits, flow_limits_scope
 
 from tests.flow.sleep_patch import scoped_sleep_patch
 
@@ -93,8 +94,8 @@ def test_start_failures_that_changed_nothing_are_retried_to_success(past_repo: P
     assert _slept_seconds(sleep) == [5.0, 30.0]
     lines = _transient_lines(context)
     assert len(lines) == 2
-    assert "reviewer container exited with code 125 and changed nothing (try 1 of 3); retrying in 5s." in lines[0]
-    assert "(try 2 of 3); retrying in 30s." in lines[1]
+    assert "reviewer container exited with code 125 and changed nothing (try 1 of 4); retrying in 5s." in lines[0]
+    assert "(try 2 of 4); retrying in 30s." in lines[1]
 
 
 def test_start_failure_with_dirty_worktree_is_not_retried(past_repo: Path, tmp_path: Path) -> None:
@@ -180,17 +181,47 @@ def test_result_file_created_by_the_try_is_not_retried(past_repo: Path, tmp_path
     sleep.assert_not_called()
 
 
-def test_exhausted_retries_return_the_last_exit_code(past_repo: Path, tmp_path: Path) -> None:
-    dispatcher = _ScriptedDispatcher([(125, None), (125, None), (125, None)])
+def _halt_lines(context: FlowContext) -> list[str]:
+    return [line for line in _transient_lines(context) if "halting this stage" in line]
+
+
+def test_exhausted_default_retries_halt_with_a_readable_report(past_repo: Path, tmp_path: Path) -> None:
+    dispatcher = _ScriptedDispatcher([(125, None)] * 4)
     context = _context(past_repo, dispatcher)
     with scoped_sleep_patch(_RETRY_MODULE) as sleep:
         exit_code = _dispatch_reviewer(context, tmp_path / "review.json")
     assert exit_code == 125
-    assert len(dispatcher.calls) == 3
-    assert _slept_seconds(sleep) == [5.0, 30.0]
-    give_up = [line for line in _transient_lines(context) if "giving up" in line]
-    assert len(give_up) == 1
-    assert "reviewer container exited with code 125 and changed nothing on all 3 tries; giving up." in give_up[0]
+    assert len(dispatcher.calls) == 4
+    assert _slept_seconds(sleep) == [5.0, 30.0, 30.0]
+    halt = _halt_lines(context)
+    assert len(halt) == 1
+    assert "reviewer container failed to start (exit code 125) and changed nothing on all 4 tries" in halt[0]
+    assert "(--max-transient-retries 3)" in halt[0]
+    assert "holon flow --checkpoint" in halt[0]
+
+
+def test_retry_cap_of_one_halts_after_two_tries(past_repo: Path, tmp_path: Path) -> None:
+    dispatcher = _ScriptedDispatcher([(125, None)] * 2)
+    context = _context(past_repo, dispatcher)
+    with flow_limits_scope(FlowLimits(max_transient_retries=1)), scoped_sleep_patch(_RETRY_MODULE) as sleep:
+        exit_code = _dispatch_reviewer(context, tmp_path / "review.json")
+    assert exit_code == 125
+    assert len(dispatcher.calls) == 2
+    assert _slept_seconds(sleep) == [5.0]
+    assert "(--max-transient-retries 1)" in _halt_lines(context)[0]
+
+
+def test_retry_cap_of_zero_never_retries(past_repo: Path, tmp_path: Path) -> None:
+    dispatcher = _ScriptedDispatcher([(125, None)])
+    context = _context(past_repo, dispatcher)
+    with flow_limits_scope(FlowLimits(max_transient_retries=0)), scoped_sleep_patch(_RETRY_MODULE) as sleep:
+        exit_code = _dispatch_reviewer(context, tmp_path / "review.json")
+    assert exit_code == 125
+    assert len(dispatcher.calls) == 1
+    sleep.assert_not_called()
+    halt = _halt_lines(context)
+    assert len(halt) == 1
+    assert "changed nothing on its only try (--max-transient-retries 0)" in halt[0]
 
 
 def test_commit_made_during_the_try_is_never_retried(past_repo: Path, tmp_path: Path) -> None:

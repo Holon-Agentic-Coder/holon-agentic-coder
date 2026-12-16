@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 from sandbox_executor.cli import main
 from sandbox_executor.flow import SKIP_PUSH_DISPATCH_ERROR, FlowContext, FlowStage, StageResult, StageStatus
+from sandbox_executor.review_convergence import DEFAULT_MAX_REVIEW_ITERATIONS
 
 from tests.leak_assertions import assert_no_fragment, make_probe
 
@@ -117,6 +118,39 @@ def test_flow_max_review_iterations_flag(monkeypatch: pytest.MonkeyPatch, tmp_pa
     assert exc_info.value.code == 0
     assert len(captured) == 1
     assert captured[0].max_review_iterations == 5
+
+
+def test_flow_without_max_review_iterations_uses_the_documented_default(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    intent_file = _write_json(tmp_path / "intent.json", {"slug": "test-default-iter"})
+    captured: list[FlowContext] = []
+
+    def fake_pipeline(*, context: FlowContext, **_kwargs: object) -> dict[str, str]:
+        captured.append(context)
+        return {"status": "ok"}
+
+    monkeypatch.setattr("sandbox_executor.cli.run_flow_pipeline", fake_pipeline)
+    monkeypatch.setattr(sys, "argv", ["holon", "flow", intent_file])
+
+    with pytest.raises(SystemExit) as exc_info:
+        main()
+    assert exc_info.value.code == 0
+    assert len(captured) == 1
+    assert captured[0].max_review_iterations == 25 == DEFAULT_MAX_REVIEW_ITERATIONS
+
+
+def test_flow_help_shows_the_max_review_iterations_default(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(sys, "argv", ["holon", "flow", "--help"])
+
+    with pytest.raises(SystemExit) as exc_info:
+        main()
+    assert exc_info.value.code == 0
+    help_text = " ".join(capsys.readouterr().out.split())
+    assert "--max-review-iterations" in help_text
+    assert "default: 25" in help_text
 
 
 def test_flow_skip_push_rejected_outside_dry_run_for_any_resume(

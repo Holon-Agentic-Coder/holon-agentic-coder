@@ -159,7 +159,7 @@ class TestFlowDataModels:
         }
         ctx = FlowContext.from_dict(legacy_data)
         assert ctx.skip_calibrate is False
-        assert ctx.max_review_iterations == DEFAULT_MAX_REVIEW_ITERATIONS == 4
+        assert ctx.max_review_iterations == DEFAULT_MAX_REVIEW_ITERATIONS == 25
         assert ctx.mitm_web is False
         assert ctx.token_reduce is False
         assert ctx.proxy_attach is False
@@ -261,7 +261,7 @@ class TestFlowDataModels:
         loaded = load_checkpoint(str(legacy_file))
         assert loaded.schema_version == 1
         assert loaded.context.schema_version == 1
-        assert loaded.context.max_review_iterations == DEFAULT_MAX_REVIEW_ITERATIONS == 4
+        assert loaded.context.max_review_iterations == DEFAULT_MAX_REVIEW_ITERATIONS == 25
         assert loaded.context.token_reduce is False
         assert loaded.context.mitm_web is False
 
@@ -278,7 +278,7 @@ class TestFlowDataModels:
         assert migrated["schema_version"] == 1
         assert migrated["context"]["schema_version"] == 1
         assert migrated["context"]["agent"] == "codex"
-        assert migrated["context"]["max_review_iterations"] == DEFAULT_MAX_REVIEW_ITERATIONS == 4
+        assert migrated["context"]["max_review_iterations"] == DEFAULT_MAX_REVIEW_ITERATIONS == 25
         assert migrated["context"]["token_reduce"] is False
 
     def test_future_schema_version_rejection(self, tmp_path):

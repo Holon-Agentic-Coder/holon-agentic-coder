@@ -6,7 +6,7 @@ from typing import Any
 
 from sandbox_executor.review_report_dispositions import finding_signature
 
-DEFAULT_MAX_REVIEW_ITERATIONS = 4
+DEFAULT_MAX_REVIEW_ITERATIONS = 25
 RE_SCOPE_FINDINGS_LIMIT = 5
 
 

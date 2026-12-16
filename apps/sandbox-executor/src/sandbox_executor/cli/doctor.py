@@ -7,7 +7,7 @@ from sandbox_executor.agent_defaults import (
     MissingAgentRunnerError,
     MissingModelError,
     UnmappedAgentRunnerError,
-    get_available_models_for_runner,
+    available_models_for,
     normalise_agent_id,
     resolve_agent_runner,
     resolve_model,
@@ -63,7 +63,7 @@ def run_doctor(args: argparse.Namespace, fetch: local_llm_health.Fetcher | None 
             agent_id = getattr(args, "agent", None) or (agent_res.value if "agent_res" in locals() else None)
             if agent_id:
                 norm_a = normalise_agent_id(agent_id)
-                avail = get_available_models_for_runner(norm_a)
+                avail = available_models_for(norm_a)
                 if avail:
                     error_payload["available_models"] = avail
                     error_payload["hint"] = (

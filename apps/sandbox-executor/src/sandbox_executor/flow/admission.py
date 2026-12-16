@@ -111,7 +111,9 @@ def _record_admission_override(context: FlowContext, decision: AdmissionDecision
         "plan_id": plan_id,
         "plan_branch": plan_branch,
         "intent_id": context.intent_branch or context.intent_data.get("branch"),
-        "conflicts": [conflict.to_dict() for conflict in decision.conflicts],
+        # why: the override row keeps its existing conflict shape for its ledger readers, so classes sit beside it
+        "conflicts": [{"flow": conflict.label, "files": list(conflict.files)} for conflict in decision.conflicts],
+        "overlap_classes": {conflict.label: conflict.overlap_class for conflict in decision.conflicts},
         "reason": decision.reason,
         "recorded_by": "flow",
         "created_at": utc_now_z(),

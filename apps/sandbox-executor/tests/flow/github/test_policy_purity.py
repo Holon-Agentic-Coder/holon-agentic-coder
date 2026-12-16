@@ -8,7 +8,7 @@ import pytest
 import sandbox_executor.flow.github as github_package
 
 GITHUB_DIR = Path(github_package.__file__).resolve().parent
-POLICY_MODULES = ("ci_policy", "mergeability_policy", "review_policy", "pr_metadata")
+POLICY_MODULES = ("ci_policy", "mergeability_policy", "review_policy", "pr_metadata", "pr_links")
 FORBIDDEN_MODULES = (
     "subprocess",
     "shutil",

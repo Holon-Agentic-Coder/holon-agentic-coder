@@ -708,9 +708,7 @@ class TestChronologicalNormalisationResolution:
 
         assert ledger.read_text(encoding="utf-8").splitlines() == [*CHRONO_SORTED, CHRONO_NEW_ROW]
 
-    def test_resolution_out_of_created_at_order_raises_the_named_error_and_writes_nothing(
-        self, tmp_path: Path
-    ) -> None:
+    def test_resolution_out_of_created_at_order_raises_the_named_error_and_writes_nothing(self, tmp_path: Path) -> None:
         ledger = tmp_path / "executions.jsonl"
         kept = "".join(f"{line}\n" for line in CHRONO_SORTED)
         out_of_order = kept + '{"execution_id":"E-new","created_at":"2026-11-01T12:00:00Z"}\n'

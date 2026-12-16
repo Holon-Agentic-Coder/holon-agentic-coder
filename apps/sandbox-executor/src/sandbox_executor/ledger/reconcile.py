@@ -137,6 +137,16 @@ def resolve_normalisation_conflict(kept_lines: list[str], other_lines: list[str]
     return interleave_by_instant(kept, kept_instants, timed) + untimed
 
 
+def side_reorders_base_chronologically(base_lines: list[str], side_lines: list[str]) -> bool:
+    base_entries = _parsed_ledger_entries(base_lines)
+    side_entries = _parsed_ledger_entries(side_lines)
+    if base_entries is None or side_entries is None:
+        return False
+    if _entries_follow_created_at(base_entries) or not _entries_follow_created_at(side_entries):
+        return False
+    return not (_row_key_counts(base_entries) - _row_key_counts(side_entries))
+
+
 def _chronologically_normalised_first(first_lines: list[str], second_lines: list[str]) -> tuple[list[str], list[str]]:
     entries = _parsed_ledger_entries(first_lines)
     if entries is not None and _entries_follow_created_at(entries):

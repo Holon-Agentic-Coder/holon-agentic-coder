@@ -16,6 +16,8 @@ from sandbox_executor.cli.commands._flow_resume import (
 )
 from sandbox_executor.exit_errors import CliRefusal
 from sandbox_executor.flow import FlowContext, FlowStage
+from sandbox_executor.flow.github.pr_links import IssueReference, qualify_issue_reference
+from sandbox_executor.flow.github.watch_merges import MergeWatchError, repo_from_remote
 from sandbox_executor.launcher import coherence
 from sandbox_executor.review_ensemble import DEFAULT_ENSEMBLE_SIZE
 
@@ -89,6 +91,24 @@ def _check_dry_run_and_preflight(
             raise CliRefusal()
 
 
+def _origin_slug(target_worktree: str | None) -> str | None:
+    try:
+        return repo_from_remote(target_worktree)
+    except MergeWatchError:
+        return None
+
+
+def _closing_issue(args: argparse.Namespace, target_worktree: str | None) -> str | None:
+    reference: IssueReference | None = getattr(args, "issue", None)
+    if reference is None:
+        return None
+    origin = None if reference.owner is not None else _origin_slug(target_worktree)
+    try:
+        return qualify_issue_reference(reference, origin)
+    except ValueError as exc:
+        raise CliRefusal(f"Error: --issue {exc}.") from None
+
+
 def _update_flow_context(
     context: Any,
     args: argparse.Namespace,
@@ -107,6 +127,8 @@ def _update_flow_context(
     context.superseded_pull_requests = sorted(
         set(context.superseded_pull_requests) | set(getattr(args, "supersedes", None) or [])
     )
+    if (closing_issue := _closing_issue(args, context.target_worktree)) is not None:
+        context.closing_issue = closing_issue
     if args.max_review_iterations is not None:
         context.max_review_iterations = args.max_review_iterations
     if args.ensemble_size is not None:
@@ -146,6 +168,7 @@ def _build_flow_context(
             mitm_web=bool(args.mitm_web) and proxy_choice.spawn_sidecar,
             allow_overlap=bool(getattr(args, "allow_overlap", False)),
             superseded_pull_requests=sorted(set(getattr(args, "supersedes", None) or [])),
+            closing_issue=_closing_issue(args, target_worktree),
             **kw,
         )
     _update_flow_context(context, args, flow_agent, flow_model, proxy_choice)

@@ -28,6 +28,7 @@ from sandbox_executor.cli.options import (
     add_target_worktree_option,
 )
 from sandbox_executor.flow import FlowContext, FlowStage
+from sandbox_executor.flow.github.pr_links import IssueReference, parse_issue_reference
 from sandbox_executor.flow.limit_wait import limit_parked_exit_code
 from sandbox_executor.flow.stage_status import _PIPELINE_STOP_STATUSES
 from sandbox_executor.flow_limits import (
@@ -58,6 +59,13 @@ def _pull_request_number(value: str) -> int:
     if number < 1:
         raise argparse.ArgumentTypeError(f"expected a positive pull request number, got {value!r}")
     return number
+
+
+def _issue_reference(value: str) -> IssueReference:
+    try:
+        return parse_issue_reference(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(str(exc)) from None
 
 
 def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
@@ -162,6 +170,18 @@ def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) ->
             "Name an open flow pull request this re-cut supersedes; Stage 3 admission ignores only that pull "
             "request's overlap and logs the exemption. May be repeated; a resume adds the numbers to the "
             "checkpointed ones. Nothing is written to the ledgers."
+        ),
+    )
+    parser.add_argument(
+        "--issue",
+        type=_issue_reference,
+        metavar="ISSUE",
+        default=None,
+        help=(
+            "Name the issue this flow implements as <repo>#<number>, <owner>/<repo>#<number> or #<number>; the pull "
+            "request body ends with Closes <owner>/<repo>#<number>. The <repo>#<number> and #<number> forms take the "
+            "owner from the target repository's origin remote. A resume keeps the checkpointed issue unless the flag "
+            "is passed again."
         ),
     )
     parser.add_argument(

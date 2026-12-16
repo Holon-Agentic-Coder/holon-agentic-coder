@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Iterator, Mapping
+from collections.abc import Generator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 
@@ -51,7 +51,7 @@ def active_flow_limits() -> FlowLimits:
 
 
 @contextmanager
-def flow_limits_scope(limits: FlowLimits) -> Iterator[FlowLimits]:
+def flow_limits_scope(limits: FlowLimits) -> Generator[FlowLimits]:
     _ACTIVE_FLOW_LIMITS.append(limits)
     try:
         yield limits

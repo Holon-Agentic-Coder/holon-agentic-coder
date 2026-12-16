@@ -4,11 +4,13 @@ import subprocess
 import time
 from collections.abc import Callable
 
+from sandbox_executor.flow_limits import active_flow_limits
 from sandbox_executor.git import run_git
 
 # why: docker run exits 125 when the engine cannot create or start the container, so the role never ran.
 _CONTAINER_START_FAILURE_EXIT = 125
-_TRANSIENT_DISPATCH_BACKOFF_SECONDS = (5.0, 30.0)
+_FIRST_RETRY_BACKOFF_SECONDS = 5.0
+_LATER_RETRY_BACKOFF_SECONDS = 30.0
 _ENGINE_POLL_SECONDS = 5
 _ENGINE_WAIT_LIMIT_SECONDS = 300
 _ENGINE_PROBE_TIMEOUT_SECONDS = 30
@@ -55,6 +57,19 @@ def _changed_nothing(
     )
 
 
+def _transient_backoff_seconds(retry_number: int) -> float:
+    return _FIRST_RETRY_BACKOFF_SECONDS if retry_number == 1 else _LATER_RETRY_BACKOFF_SECONDS
+
+
+def _transient_halt_report(role: str, exit_code: int, tries: int, max_retries: int) -> str:
+    tries_made = "its only try" if tries == 1 else f"all {tries} tries"
+    return (
+        f"transient infrastructure: {role} container failed to start (exit code {exit_code}) and changed nothing "
+        f"on {tries_made} (--max-transient-retries {max_retries}); halting this stage. Check the container "
+        "engine (docker info) and resume with holon flow --checkpoint <the flow checkpoint>."
+    )
+
+
 def _dispatch_with_transient_retry(
     dispatch: Callable[[], int],
     role: str,
@@ -63,7 +78,8 @@ def _dispatch_with_transient_retry(
     log: Callable[[str], None],
 ) -> int:
     before = _result_bytes(result_file)
-    tries = len(_TRANSIENT_DISPATCH_BACKOFF_SECONDS) + 1
+    cap = active_flow_limits().max_transient_retries
+    tries = max(cap, 0) + 1
     for try_number in range(1, tries + 1):
         started_at = time.time()
         exit_code = dispatch()
@@ -71,16 +87,13 @@ def _dispatch_with_transient_retry(
             return exit_code
         if try_number == tries:
             break
-        delay = _TRANSIENT_DISPATCH_BACKOFF_SECONDS[try_number - 1]
+        delay = _transient_backoff_seconds(try_number)
         log(
             f"transient infrastructure: {role} container exited with code {exit_code} and changed nothing "
             f"(try {try_number} of {tries}); retrying in {delay:g}s."
         )
         time.sleep(delay)
-    log(
-        f"transient infrastructure: {role} container exited with code {exit_code} and changed nothing "
-        f"on all {tries} tries; giving up."
-    )
+    log(_transient_halt_report(role, exit_code, tries, cap))
     return exit_code
 
 

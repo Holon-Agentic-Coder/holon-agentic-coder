@@ -45,6 +45,7 @@ from sandbox_executor.flow.review.delta_review_forwarding import load_forwarded_
 from sandbox_executor.flow.review.loop import run_review_loop
 from sandbox_executor.flow.review.verdict import review_loop_approved, review_summary_lines
 from sandbox_executor.flow.stage_conflicts import check_and_resolve_stage_conflicts
+from sandbox_executor.flow_limits import NO_FALLBACK_PAYLOAD_KEY
 from sandbox_executor.ledger import read_merged_rows
 from sandbox_executor.module_budget_guard import with_module_budget_flag
 from sandbox_executor.plan_artifact_format import format_own_plan_artifacts
@@ -157,6 +158,11 @@ def _execute_resolver_turn(
     return _ResolverTurnAttempt(raw_dispositions, error, output_tail, quota_stop)
 
 
+def _resolver_no_fallback(findings_source: str | None) -> bool:
+    payload = _read_json_payload(findings_source)
+    return isinstance(payload, dict) and bool(payload.get(NO_FALLBACK_PAYLOAD_KEY))
+
+
 def _run_resolver_mode(
     args: argparse.Namespace,
     repo_dir: str,
@@ -181,7 +187,12 @@ def _run_resolver_mode(
         prompt = _build_resolver_prompt(
             repo_dir, head_branch, args.iteration, findings, dispositions_path, touch_set=touch_set
         ) + previous_failure_section(repo_dir, pre_resolver_head)
-        target = _ResolverStepDownTarget(agent=agent_name, model=model_name, execute_turn=_execute_resolver_turn)
+        target = _ResolverStepDownTarget(
+            agent=agent_name,
+            model=model_name,
+            execute_turn=_execute_resolver_turn,
+            no_fallback=_resolver_no_fallback(findings_source),
+        )
         attempt, quota_park, step_downs = _run_resolver_with_step_down(
             repo_dir, head_branch, args.iteration, prompt, target
         )

@@ -54,8 +54,8 @@ def test_guard_stub_never_sees_bulk_staging(work: Path, tmp_path: Path, monkeypa
         f"#!/bin/sh\n"
         f'if [ "$1" = "add" ]; then\n'
         f'  echo "$@" >> "{add_log}"\n'
-        "  for arg in \"$@\"; do\n"
-        "    case \"$arg\" in\n"
+        '  for arg in "$@"; do\n'
+        '    case "$arg" in\n'
         "      --all | -A | -.) echo 'refusing: stage explicit paths only' >&2; exit 1 ;;\n"
         "    esac\n"
         "  done\n"

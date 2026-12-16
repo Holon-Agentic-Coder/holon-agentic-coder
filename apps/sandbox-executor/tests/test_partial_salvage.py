@@ -301,7 +301,7 @@ def test_staging_argv_never_uses_bulk_flags(work: Path, monkeypatch: pytest.Monk
         return real_run_git(args, **kwargs)
 
     monkeypatch.setattr("sandbox_executor.flow.partial_salvage.run_git", recording_run_git)
-    result = salvage_leftovers(context(work), prefix())
+    salvage_leftovers(context(work), prefix())
     staging = [call for call in recorded if call[:1] == ["add"]]
     assert staging
     tokens = set(staging[0])

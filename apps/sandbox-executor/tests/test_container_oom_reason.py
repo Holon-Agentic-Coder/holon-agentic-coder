@@ -7,11 +7,13 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from sandbox_executor.entrypoint.executor import outcome as executor_outcome
 from sandbox_executor.entrypoint.executor.oom_reason import container_oom_cause
 from sandbox_executor.flow import FlowContext, StageStatus
 from sandbox_executor.launcher import docker_memory_admission, run_tracking
 from sandbox_executor.launcher.run_tracking_wait import ContainerState, DockerRunWaitSeams, WaitTarget
 from sandbox_executor.launcher.run_tracking_wait import wait_for_docker_run as wait_for_docker_run_loop
+from sandbox_executor.turns import AuthoringOutcome, TurnResult
 
 from tests.flow.stages.test_execute import EXECUTE, stage3_context, summary_row
 from tests.flow.stages.test_execute_steps import prepared_stage
@@ -238,6 +240,18 @@ def test_stage3_keeps_the_generic_exit_message_without_an_oom_kill(
     assert "oom_killed" not in result.payload
 
 
+def test_stage3_ignores_an_oom_kill_recorded_before_the_executor_dispatch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run_tracking.start_run("x", "r")
+    run_tracking.record_oom_kill("holon-x-planner-r-1", LIMIT_3584M)
+
+    _, result, _ = _dispatch_executor_with(stage3_context(tmp_path), monkeypatch, lambda *_a: 137)
+
+    assert result is not None and result.error == "Execute stage failed: executor agent exited with code 137."
+    assert "oom_killed" not in result.payload
+
+
 def test_stage3_prefixes_a_recorded_failure_with_the_oom_reason(tmp_path: Path) -> None:
     stage = prepared_stage(stage3_context(tmp_path), summary_row=summary_row("failure"))
     stage.state.oom_reason = (
@@ -277,3 +291,15 @@ def test_no_oom_cause_without_both_a_sigkill_and_a_cgroup_oom_kill(
 
 def test_missing_cgroup_files_give_no_oom_cause(tmp_path: Path) -> None:
     assert container_oom_cause(-9, str(tmp_path / "absent")) is None
+
+
+def test_classify_execution_outcome_names_the_cgroup_oom_kill(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    cgroup_dir = _cgroup(tmp_path, 1, str(LIMIT_3584M))
+    monkeypatch.setattr(executor_outcome, "container_oom_cause", lambda rc: container_oom_cause(rc, cgroup_dir))
+
+    status, summary, _, _ = executor_outcome.classify_execution_outcome(AuthoringOutcome(turns=[TurnResult(-9)]))
+
+    assert status == "failure"
+    assert summary == (
+        "Plan execution failed with exit code -9 (the agent was OOM-killed at the container's 3584 MiB memory limit)"
+    )

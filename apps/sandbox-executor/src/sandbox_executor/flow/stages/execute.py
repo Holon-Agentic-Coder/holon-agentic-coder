@@ -289,6 +289,8 @@ class ExecuteStage(_ExecuteOutcomeMixin):
 
     def _dispatch_agent_executor(self) -> int | StageResult:
         context, state = self.context, self.state
+        # why: an earlier role's OOM kill in this flow run must not be reported as the executor's.
+        run_tracking.take_oom_kills()
         run_tracking.set_admission_check(memory_admission_refusal)
         try:
             with replan_feedback_env("", consume_target_merge_notice(context)):

@@ -4,9 +4,8 @@ import subprocess
 from collections.abc import Sequence
 
 import pytest
-from sandbox_executor.launcher import docker_memory_admission, run_tracking
+from sandbox_executor.launcher import docker_memory_admission
 from sandbox_executor.launcher.docker_memory_admission import (
-    FLOW_RUN_LABEL_FILTER,
     UNLISTABLE_CONTAINERS_REFUSAL,
     UNREADABLE_TOTAL_REFUSAL,
     docker_memory_bytes,
@@ -188,7 +187,3 @@ def test_docker_memory_bytes_parses_docker_sizes(size: str, expected: int | None
 )
 def test_memory_size_label_renders_whole_gib_or_mib(size_bytes: int, expected: str) -> None:
     assert memory_size_label(size_bytes) == expected
-
-
-def test_label_filter_matches_the_flow_run_label() -> None:
-    assert f"label={run_tracking.FLOW_RUN_LABEL}" == FLOW_RUN_LABEL_FILTER

@@ -5,9 +5,10 @@ import subprocess
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
+from sandbox_executor.launcher.run_tracking import FLOW_RUN_LABEL
+
 DOCKER_QUERY_TIMEOUT_SECONDS = 5.0
-# why: must equal run_tracking.FLOW_RUN_LABEL; importing run_tracking would pull this leaf into the launch hot path.
-FLOW_RUN_LABEL_FILTER = "label=holon.flow.run"
+FLOW_RUN_LABEL_FILTER = f"label={FLOW_RUN_LABEL}"
 REFUSAL_PREFIX = "Stage 3 memory admission refused"
 UNREADABLE_TOTAL_REFUSAL = (
     f"{REFUSAL_PREFIX}: could not read the Docker VM memory total (docker info MemTotal); "

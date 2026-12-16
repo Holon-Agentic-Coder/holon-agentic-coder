@@ -11,7 +11,7 @@ from tests.test_executor_characterisation import _dirty_turn, _Run
 
 TESTS_DIR = Path(__file__).parent
 REPO_ROOT = TESTS_DIR.parents[2]
-# why: the child takes about 22 s unloaded; ten times that survives host load while a hung child still fails
+# why: the child takes about 22 s unloaded; over ten times that survives host load while a hung child still fails
 NESTED_CHILD_CEILING_SECONDS = 600
 
 # why: this is the worksteal schedule that put the executor identity on a worker and failed a merged-head CI run

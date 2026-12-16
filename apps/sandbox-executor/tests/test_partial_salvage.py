@@ -21,6 +21,7 @@ from sandbox_executor.flow.partial_salvage import (
     _status_paths,
     salvage_leftovers,
 )
+from sandbox_executor.git import run_git as real_run_git
 from sandbox_executor.ledger import read_merged_rows_at_ref
 
 from scripts.normalise_ledgers import canonical_created_at
@@ -289,3 +290,22 @@ def test_salvage_row_from_a_prior_row_stamps_the_canonical_z_created_at(work: Pa
     assert canonical_created_at(row["created_at"]) == row["created_at"]
     assert row["ledger_revision"] == 2
     assert row["agent"] == "prior-agent"
+
+
+def test_staging_argv_never_uses_bulk_flags(work: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    (work / "tests" / "conftest.py").write_text("# interrupted\n", encoding="utf-8")
+    recorded: list[list[str]] = []
+
+    def recording_run_git(args: list[str], **kwargs: Any) -> Any:
+        recorded.append(list(args))
+        return real_run_git(args, **kwargs)
+
+    monkeypatch.setattr("sandbox_executor.flow.partial_salvage.run_git", recording_run_git)
+    result = salvage_leftovers(context(work), prefix())
+    staging = [call for call in recorded if call[:1] == ["add"]]
+    assert staging
+    tokens = set(staging[0])
+    assert not tokens & {"--all", "-A", "."}
+    assert ":(literal)tests/conftest.py" in tokens
+    assert f":(exclude,literal){LEDGER}" in tokens
+    assert f":(literal){LEDGER}" not in tokens

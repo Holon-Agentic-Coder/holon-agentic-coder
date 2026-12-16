@@ -12,8 +12,7 @@ from sandbox_executor.knowledge.records import validated_work_item
 
 logger = logging.getLogger(__name__)
 
-# why: board columns are the only workflow status, so these labels are always stale; spellings are enumerated, not
-# derived, because GitHub label removal is case-sensitive
+# why: board columns are the only workflow status; spellings are enumerated since label removal is case-sensitive
 COLUMN_STATUS_LABELS: frozenset[str] = frozenset(
     {
         "ready",

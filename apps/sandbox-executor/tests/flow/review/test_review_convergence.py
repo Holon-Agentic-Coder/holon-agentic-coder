@@ -24,6 +24,7 @@ from tests.review_flow_repo import flow_worktree_copy
 from tests.review_loop_stubs import EXEC_TARGET, _ensemble_ctx, _LoopStubs, _rows
 
 FINDING_SUMMARY = "important problem in the handler"
+EXPLICIT_REVIEW_CAP = 4
 
 
 def _applied(findings: Any) -> list[dict[str, Any]]:
@@ -70,7 +71,7 @@ def non_converging_loop(tmp_path, tmp_path_factory, monkeypatch) -> dict[str, An
         return ReviewTarget(review_target, review_target, _git(work, "rev-parse", "HEAD")), None
 
     monkeypatch.setattr("sandbox_executor.flow.review.loop_iteration._resolve_reviewed_target", real_head)
-    context = _ensemble_ctx(work)
+    context = _ensemble_ctx(work, max_review_iterations=EXPLICIT_REVIEW_CAP)
     with _LoopStubs():
         loop_res = run_review_loop(
             context,
@@ -96,13 +97,18 @@ def _outcome(consensus_info: dict[str, Any], loop_res: dict[str, Any]) -> Review
     )
 
 
+def test_the_default_review_cap_is_the_documented_twenty_five(tmp_path):
+    assert DEFAULT_MAX_REVIEW_ITERATIONS == 25
+    assert _ensemble_ctx(tmp_path).max_review_iterations == 25
+
+
 def test_a_finding_raised_past_the_cap_ends_in_a_re_scope_report_not_another_review(non_converging_loop):
     context, loop_res = non_converging_loop["context"], non_converging_loop["loop_res"]
     consensus_info = {**loop_res["consensus"], "max_review_iterations": context.max_review_iterations}
 
     message = _describe_consensus_failure(context, _outcome(consensus_info, loop_res))
 
-    assert context.max_review_iterations == DEFAULT_MAX_REVIEW_ITERATIONS == 4
+    assert context.max_review_iterations == EXPLICIT_REVIEW_CAP != DEFAULT_MAX_REVIEW_ITERATIONS
     assert len(non_converging_loop["dispatches"]) == 4
     assert non_converging_loop["passes"] == [1, 2, 3, 4]
     assert loop_res["consensus"]["approved"] is False
@@ -252,7 +258,7 @@ def test_accounting_of_a_flow_context_records_iterations_against_the_cap():
     accounting = accounting_of(_flow_context_with_review(approved=True))
 
     assert accounting is not None
-    assert accounting["review_loop"] == {"iterations": 3, "cap": 4, "converged": True}
+    assert accounting["review_loop"] == {"iterations": 3, "cap": 25, "converged": True}
     assert accounting_of(_flow_context_with_review(approved=False))["review_loop"]["converged"] is False
 
 
@@ -284,5 +290,5 @@ def test_review_churn_section_states_iterations_against_the_cap():
 
     lines = review_churn_report_lines({"review_accounting": accounting})
 
-    assert "- **Review iterations:** `3` of cap `4`; converged: `yes`" in lines
+    assert "- **Review iterations:** `3` of cap `25`; converged: `yes`" in lines
     assert not any("Review iterations" in line for line in review_churn_report_lines({}))

@@ -11,6 +11,7 @@ import time
 from pathlib import Path
 
 import pytest
+from sandbox_executor import turn_process_table
 from sandbox_executor.flow import process_reaper, run_lock
 from sandbox_executor.flow.process_reaper import ReapSeams
 from sandbox_executor.launcher import run_tracking
@@ -257,6 +258,68 @@ def test_reaping_never_signals_the_flow_process_its_group_or_init() -> None:
     targets = {(how, pid) for how, pid, _sig in signals}
     assert targets == {("killpg", 999_991), ("kill", 999_992), ("kill", 999_993)}
     assert {sig for _how, _pid, sig in signals} <= {signal.SIGTERM, signal.SIGKILL}
+
+
+def _reap_exited_group_leader(table_extra: dict, grace_seconds: float) -> tuple[list[tuple[str, int, int]], float]:
+    owner = os.getpid()
+    owner_group = os.getpgid(owner)
+    run_tracking.start_run("alpha", "run1")
+    run = run_tracking.active_run()
+    assert run is not None
+    run.clients[999_981] = True
+    table = {owner: (owner_group, owner_group, 0.0, 0.0), 999_981: (1, 999_981, 0.0, 0.0), **table_extra}
+    signals: list[tuple[str, int, int]] = []
+    seams = ReapSeams(
+        docker=lambda args: None,
+        kill=lambda pid, sig: signals.append(("kill", pid, sig)),
+        killpg=lambda pid, sig: signals.append(("killpg", pid, sig)),
+        process_table=lambda: table,
+        grace_seconds=grace_seconds,
+        zombie=lambda pid: pid == 999_981,
+    )
+    started = time.monotonic()
+    process_reaper.reap_flow_run(seams)
+    return signals, time.monotonic() - started
+
+
+def test_reaping_does_not_wait_out_the_grace_for_an_exited_group_leader() -> None:
+    signals, elapsed = _reap_exited_group_leader({}, grace_seconds=30.0)
+
+    assert elapsed < 2.0
+    assert ("killpg", 999_981, signal.SIGTERM) in signals
+    assert all(sig != signal.SIGKILL for _how, _pid, sig in signals)
+
+
+def test_reaping_still_kills_a_live_member_of_an_exited_leaders_group() -> None:
+    signals, _elapsed = _reap_exited_group_leader({999_982: (1, 999_981, 0.0, 0.0)}, grace_seconds=0.2)
+
+    assert ("killpg", 999_981, signal.SIGKILL) in signals
+
+
+def test_reaping_returns_promptly_for_a_real_unreaped_group_leader() -> None:
+    run_tracking.start_run("alpha", "run1")
+    run = run_tracking.active_run()
+    assert run is not None
+    sleeper = subprocess.Popen(["sleep", "300"], process_group=0)
+    try:
+        run.clients[sleeper.pid] = True
+
+        # why: the real table also lists unrelated children of this worker, which the descendant sweep would signal.
+        def sleeper_group_table():
+            table = turn_process_table.process_table() or {}
+            return {pid: row for pid, row in table.items() if row[1] == sleeper.pid}
+
+        started = time.monotonic()
+        process_reaper.reap_flow_run(
+            ReapSeams(docker=lambda args: None, process_table=sleeper_group_table, grace_seconds=30.0)
+        )
+
+        assert time.monotonic() - started < 5.0
+        assert sleeper.wait(timeout=10) == -signal.SIGTERM
+    finally:
+        sleeper.kill()
+        sleeper.wait()
+        run_tracking.end_run()
 
 
 def test_start_sweeps_the_containers_of_a_dead_holder_by_its_run_label() -> None:

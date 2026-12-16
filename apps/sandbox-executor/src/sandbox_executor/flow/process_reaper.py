@@ -43,6 +43,35 @@ def _host_docker(args: list[str]) -> subprocess.CompletedProcess[str] | None:
         return None
 
 
+def _zombie(pid: int) -> bool:
+    if os.path.isdir("/proc"):
+        return _proc_state_is_zombie(pid)
+    return _ps_state_is_zombie(pid)
+
+
+def _proc_state_is_zombie(pid: int) -> bool:
+    # why: read from /proc instead of waiting, so the process's Popen keeps its exit status.
+    try:
+        with open(f"/proc/{pid}/stat", encoding="utf-8", errors="replace") as handle:
+            return handle.read().rpartition(")")[2].split()[:1] == ["Z"]
+    except OSError:
+        return False
+
+
+def _ps_state_is_zombie(pid: int) -> bool:
+    try:
+        result = subprocess.run(
+            ["ps", "-o", "stat=", "-p", str(pid)],
+            capture_output=True,
+            text=True,
+            timeout=turn_process_table.PS_TIMEOUT_SECONDS,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return result.stdout.strip().startswith("Z")
+
+
 @dataclass(frozen=True)
 class ReapSeams:
     docker: DockerRunner = _host_docker
@@ -52,6 +81,7 @@ class ReapSeams:
     grace_seconds: float = REAP_GRACE_SECONDS
     removal_wait_seconds: float = _DETACHED_REMOVAL_WAIT_SECONDS
     sleep: Callable[[float], None] = time.sleep
+    zombie: Callable[[int], bool] = _zombie
 
 
 _previous_handlers: dict[int, Any] = {}
@@ -209,13 +239,22 @@ def _signal(pid: int, own_group: bool, signum: int, seams: ReapSeams) -> bool:
     return True
 
 
-def _zombie(pid: int) -> bool:
-    # why: read from /proc instead of waiting, so the process's Popen keeps its exit status.
-    try:
-        with open(f"/proc/{pid}/stat", encoding="utf-8", errors="replace") as handle:
-            return handle.read().rpartition(")")[2].split()[:1] == ["Z"]
-    except OSError:
+def _group_has_live_member(leader: int, seams: ReapSeams) -> bool:
+    table = seams.process_table()
+    if table is None:
+        return True
+    return any(
+        pid != leader and pgid == leader and not seams.zombie(pid) for pid, (_ppid, pgid, *_rest) in table.items()
+    )
+
+
+def _still_running(pid: int, own_group: bool, seams: ReapSeams) -> bool:
+    if not _signal(pid, own_group, 0, seams):
         return False
+    if not seams.zombie(pid):
+        return True
+    # why: a zombie leader keeps its group signalable until its Popen reaps it, so killpg(pid, 0) cannot tell it exited.
+    return own_group and _group_has_live_member(pid, seams)
 
 
 def _end_processes(targets: dict[int, bool], owner_pid: int, seams: ReapSeams) -> int:
@@ -226,9 +265,7 @@ def _end_processes(targets: dict[int, bool], owner_pid: int, seams: ReapSeams) -
     remaining = dict(signalled)
     while remaining and time.monotonic() < deadline:
         time.sleep(_POLL_SECONDS)
-        remaining = {
-            pid: own for pid, own in remaining.items() if _signal(pid, own, 0, seams) and (own or not _zombie(pid))
-        }
+        remaining = {pid: own for pid, own in remaining.items() if _still_running(pid, own, seams)}
     for pid, own in remaining.items():
         _signal(pid, own, signal.SIGKILL, seams)
     return len(signalled)

@@ -253,8 +253,7 @@ def _still_running(pid: int, own_group: bool, seams: ReapSeams) -> bool:
         return False
     if not seams.zombie(pid):
         return True
-    # why: a zombie leader keeps its process group signalable until its Popen reaps it, so killpg(pid, 0) alone cannot
-    # tell an exited group from a live one.
+    # why: a zombie leader keeps its group signalable until its Popen reaps it, so killpg(pid, 0) cannot tell it exited.
     return own_group and _group_has_live_member(pid, seams)
 
 

@@ -71,18 +71,26 @@ def _format_conflict(conflict: AdmissionConflict) -> str:
     return f"{conflict.label} on {_file_list(conflict.direct_files)} and via {ratchet_part}"
 
 
+def _overlap_class_sentence(conflicts: tuple[AdmissionConflict, ...]) -> str:
+    classes = "; ".join(f"{conflict.label} is {conflict.overlap_class}" for conflict in conflicts)
+    return f" Overlap class: {classes}."
+
+
+def _format_overlap_refusal(conflicts: tuple[AdmissionConflict, ...]) -> str:
+    overlaps = "; ".join(_format_conflict(conflict) for conflict in conflicts)
+    if all(conflict.ratchet_files and not conflict.direct_files for conflict in conflicts):
+        return (
+            f"Stage 3 refused: blocked by {overlaps}; finish or merge that flow first, or rerun with --allow-overlap."
+        )
+    return (
+        f"Stage 3 refused: the touch set overlaps {overlaps}; finish or merge that flow first, "
+        "or rerun with --allow-overlap."
+    )
+
+
 def format_refusal(decision: AdmissionDecision) -> str:
     if decision.conflicts:
-        overlaps = "; ".join(_format_conflict(conflict) for conflict in decision.conflicts)
-        if all(conflict.ratchet_files and not conflict.direct_files for conflict in decision.conflicts):
-            return (
-                f"Stage 3 refused: blocked by {overlaps}; finish or merge that flow first, "
-                "or rerun with --allow-overlap."
-            )
-        return (
-            f"Stage 3 refused: the touch set overlaps {overlaps}; finish or merge that flow first, "
-            "or rerun with --allow-overlap."
-        )
+        return _format_overlap_refusal(decision.conflicts) + _overlap_class_sentence(decision.conflicts)
     return f"Stage 3 refused: {decision.reason}; or rerun with --allow-overlap to admit it anyway."
 
 
@@ -125,12 +133,21 @@ def _log_superseded(context: FlowContext, decision: AdmissionDecision) -> None:
         context.log(f"Stage 3 admission: --supersedes #{number} matches no open flow pull request; nothing exempted.")
 
 
+def _log_admitted(context: FlowContext, decision: AdmissionDecision) -> None:
+    if not decision.deferred_overlaps:
+        context.log("Stage 3 admission: the touch set overlaps no flow in flight.")
+        return
+    for line in decision.deferred_overlap_lines():
+        context.log(f"Stage 3 admission: {line}.")
+    context.log("Stage 3 admission: the deferred overlaps are left to the end-of-flow conflict gate.")
+
+
 def admission_stage_failure(context: FlowContext, start_time: str) -> StageResult | None:
     previous = context.admission
     decision = check_admission(context)
     _log_superseded(context, decision)
     if decision.admitted and not decision.overridden:
-        context.log("Stage 3 admission: the touch set overlaps no flow in flight.")
+        _log_admitted(context, decision)
         return None
     message = format_refusal(decision)
     for line in format_blocker_provenance(decision):

@@ -33,10 +33,14 @@ POST_EXIT_POLL_INTERVAL_SECONDS = 0.2
 # why: to this short bounded post-exit window once the exit_code is known.
 POST_EXIT_REMOVAL_GRACE_SECONDS = 2.0
 DOCKER_INSPECT_TIMEOUT_SECONDS = 5.0
+# why: distinct from docker's own 125/126/127 launch errors and from 137 (SIGKILL), so a refusal never reads as either.
+ADMISSION_REFUSED_EXIT_CODE = 75
+_INSPECT_FORMAT = "{{.State.Running}}|{{.State.Status}}|{{.State.ExitCode}}|{{.State.OOMKilled}}|{{.HostConfig.Memory}}"
 
 _NAME_INVALID = re.compile(r"[^a-zA-Z0-9_.-]+")
 
 RemovalHandler = Callable[[str], None]
+AdmissionCheck = Callable[[str, Sequence[str], Mapping[str, str] | None], str | None]
 
 
 @dataclass
@@ -51,6 +55,8 @@ class FlowRun:
     # why: the reaper must know per client pid whether to signal its own process group or the pid alone.
     clients: dict[int, bool] = field(default_factory=dict)
     stale_run_ids: list[str] = field(default_factory=list)
+    oom_kills: dict[str, int] = field(default_factory=dict)
+    admission_refusal: str | None = None
 
 
 # why: the reaper reads the registry from a signal handler that may interrupt this thread while it holds the lock.
@@ -58,6 +64,7 @@ _lock = threading.RLock()
 # why: with no active run (holon review and other direct launches) the docker argv must stay unchanged.
 _active: FlowRun | None = None
 _removal_handler: RemovalHandler | None = None
+_admission_check: AdmissionCheck | None = None
 
 
 def start_run(slug: str, run_id: str, stale_run_ids: Sequence[str] = ()) -> FlowRun:
@@ -76,16 +83,49 @@ def active_run() -> FlowRun | None:
 
 
 def end_run() -> None:
-    global _active, _removal_handler
+    global _active, _removal_handler, _admission_check
     with _lock:
         _active = None
         _removal_handler = None
+        _admission_check = None
 
 
 def set_removal_handler(handler: RemovalHandler | None) -> None:
     global _removal_handler
     with _lock:
         _removal_handler = handler
+
+
+def set_admission_check(check: AdmissionCheck | None) -> None:
+    global _admission_check
+    with _lock:
+        _admission_check = check
+
+
+def take_admission_refusal() -> str | None:
+    run = active_run()
+    if run is None:
+        return None
+    with _lock:
+        refusal, run.admission_refusal = run.admission_refusal, None
+    return refusal
+
+
+def record_oom_kill(name: str, memory_limit_bytes: int) -> None:
+    run = active_run()
+    if run is None:
+        return
+    with _lock:
+        run.oom_kills.setdefault(name, memory_limit_bytes)
+
+
+def take_oom_kills() -> dict[str, int]:
+    run = active_run()
+    if run is None:
+        return {}
+    with _lock:
+        oom_kills, run.oom_kills = run.oom_kills, {}
+    return oom_kills
 
 
 def container_identity_args(role: str) -> list[str]:
@@ -193,12 +233,20 @@ def _is_docker_run(cmd: Sequence[str]) -> bool:
     return len(cmd) >= 2 and os.path.basename(cmd[0]) == "docker" and cmd[1] == "run"
 
 
+def _parse_oom_fields(extra_parts: Sequence[str]) -> tuple[bool, int]:
+    if len(extra_parts) != 2:
+        return False, 0
+    oom_raw, memory_raw = (part.strip() for part in extra_parts)
+    memory_limit_bytes = int(memory_raw) if memory_raw.isdigit() else 0
+    return oom_raw.lower() == "true", memory_limit_bytes
+
+
 def _parse_inspect_output(stdout: str) -> ContainerState | None:
     line = next((entry.strip() for entry in stdout.splitlines() if entry.strip()), "")
     parts = line.split("|")
-    if len(parts) != 3:
+    if len(parts) not in {3, 5}:
         return None
-    running_raw, status_raw, exit_raw = (part.strip() for part in parts)
+    running_raw, status_raw, exit_raw = (part.strip() for part in parts[:3])
     running_lower = running_raw.lower()
     if running_lower not in {"true", "false"}:
         return None
@@ -206,13 +254,20 @@ def _parse_inspect_output(stdout: str) -> ContainerState | None:
         exit_code = int(exit_raw)
     except ValueError:
         return None
-    return ContainerState(running=running_lower == "true", status=status_raw.lower(), exit_code=exit_code)
+    oom_killed, memory_limit_bytes = _parse_oom_fields(parts[3:])
+    return ContainerState(
+        running=running_lower == "true",
+        status=status_raw.lower(),
+        exit_code=exit_code,
+        oom_killed=oom_killed,
+        memory_limit_bytes=memory_limit_bytes,
+    )
 
 
 def _inspect_container(docker_bin: str, name: str, env: Mapping[str, str] | None) -> InspectResult:
     try:
         result = subprocess.run(
-            [docker_bin, "inspect", "--format", "{{.State.Running}}|{{.State.Status}}|{{.State.ExitCode}}", name],
+            [docker_bin, "inspect", "--format", _INSPECT_FORMAT, name],
             capture_output=True,
             text=True,
             timeout=DOCKER_INSPECT_TIMEOUT_SECONDS,
@@ -234,6 +289,7 @@ def _docker_run_wait_seams() -> DockerRunWaitSeams:
         inspect_container=_inspect_container,
         stop_client=_stop_client,
         record_pending_removal=record_pending_removal,
+        record_oom_kill=record_oom_kill,
         # why: the wait loop re-reads these through the run_tracking namespace so monkeypatched test values stay live.
         poll_interval_seconds=lambda: DOCKER_POLL_INTERVAL_SECONDS,
         removal_grace_seconds=lambda: REMOVAL_GRACE_SECONDS,
@@ -242,12 +298,32 @@ def _docker_run_wait_seams() -> DockerRunWaitSeams:
     )
 
 
+def _refused_by_admission(cmd: Sequence[str], name: str | None, env: Mapping[str, str] | None) -> bool:
+    global _admission_check
+    if name is None or not _is_docker_run(cmd):
+        return False
+    with _lock:
+        check, _admission_check = _admission_check, None
+    refusal = check(cmd[0], cmd, env) if check is not None else None
+    run = active_run()
+    if refusal is None or run is None:
+        return False
+    with _lock:
+        run.admission_refusal = refusal
+    # why: container_identity_args registered the name, but the container was never started.
+    forget_containers([name])
+    logger.warning("%s", refusal)
+    return True
+
+
 def run_tracked(cmd: Sequence[str], env: Mapping[str, str] | None = None) -> int:
     if active_run() is None:
         return subprocess.run(list(cmd), env=env).returncode
     # why: a background group reading a TTY gets SIGTTIN; with no TTY a group lets the reaper stop all children.
     own_group = not _stdin_is_tty()
     name = _container_name(cmd)
+    if _refused_by_admission(cmd, name, env):
+        return ADMISSION_REFUSED_EXIT_CODE
     proc = subprocess.Popen(list(cmd), env=env, process_group=0 if own_group else None)
     _set_client(proc.pid, own_group)
     detached = False

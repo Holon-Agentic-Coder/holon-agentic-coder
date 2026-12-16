@@ -164,7 +164,9 @@ def test_an_open_pull_request_on_origin_blocks_and_the_refusal_logs_its_provenan
     context = own_context(own_plan)
     result = admission.admission_stage_failure(context, "2026-12-01T00:00:00Z")
     assert result is not None and result.status == StageStatus.FAILED
-    assert result.payload["conflicts"] == [{"flow": f"pull request #7 (branch {OTHER_HEAD})", "files": ["src/app.py"]}]
+    assert result.payload["conflicts"] == [
+        {"flow": f"pull request #7 (branch {OTHER_HEAD})", "files": ["src/app.py"], "class": "strict"}
+    ]
     expected = (
         f"Stage 3 admission: blocker pull request #7 (branch {OTHER_HEAD}): ref {OTHER_HEAD} found on the remote "
         "(origin); pull request #7 OPEN."

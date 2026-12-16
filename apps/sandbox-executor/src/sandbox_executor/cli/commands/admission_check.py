@@ -52,7 +52,7 @@ def _draft_touch_set(draft: DraftIntent, intent_file: str, root: str) -> TouchSe
 
 def _rendered(decision: AdmissionDecision) -> list[str]:
     if decision.admitted:
-        return [_ADMITTED_LINE]
+        return [_ADMITTED_LINE, *(f"  {line}" for line in decision.deferred_overlap_lines())]
     return [format_refusal(decision), *format_blocker_provenance(decision)]
 
 

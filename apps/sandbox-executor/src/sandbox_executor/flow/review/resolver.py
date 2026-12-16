@@ -22,9 +22,7 @@ from sandbox_executor.flow.review.adjudication import (
 )
 from sandbox_executor.flow.review.ensemble import _ENGINE_PASSES_PER_DISPATCH
 from sandbox_executor.flow.review.records import _bounded_error_context, record_review_action
-from sandbox_executor.flow.review.resolver_normalize import (
-    PushHook as PushHook,
-)
+from sandbox_executor.flow.review.resolver_normalize import PushHook as PushHook
 from sandbox_executor.flow.review.resolver_normalize import (
     ResolverInput as ResolverInput,
 )
@@ -38,6 +36,7 @@ from sandbox_executor.flow.review.resolver_normalize import (
 from sandbox_executor.flow.review.resolver_step_down import _adopt_container_step_downs
 from sandbox_executor.flow.review.resolver_timing import _log_resolver_pass_timing
 from sandbox_executor.flow.review.sync_points import finalize_resolver_turn
+from sandbox_executor.flow_limits import no_fallback_payload_entry
 from sandbox_executor.git import run_git
 from sandbox_executor.ledger import generate_action_id
 from sandbox_executor.ledger.order import utc_now_z
@@ -143,7 +142,7 @@ def _build_resolver_container_payload(
     touch_set = _resolve_effective_touch_set(context, head_ref=target.head_sha or None)
     if touch_set and touch_set.entries:
         input_payload["touch_set"] = [entry.path for entry in touch_set.entries]
-    return input_payload
+    return {**input_payload, **no_fallback_payload_entry()}
 
 
 def _read_json_result_file(result_file: str) -> dict[str, Any]:

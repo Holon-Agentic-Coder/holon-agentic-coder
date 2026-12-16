@@ -628,6 +628,20 @@
     "OWNER_LOCK_NAME",
     "TOLERATED_CLEANUP_ERRORS"
   ],
+  "sandbox_executor.flow.limit_wait": [
+    "BEYOND_WINDOW",
+    "LIMIT_WAIT_KEY",
+    "LimitClock",
+    "LimitWaitDecision",
+    "LimitWaitEngine",
+    "NO_RESET_TIME",
+    "REPEATED_RESET",
+    "WAITING",
+    "decide_limit_wait",
+    "limit_parked_exit_code",
+    "parked_quota_record",
+    "run_stage_waiting_out_limits"
+  ],
   "sandbox_executor.flow.merge_git": [
     "git_out",
     "has_conflict_markers"

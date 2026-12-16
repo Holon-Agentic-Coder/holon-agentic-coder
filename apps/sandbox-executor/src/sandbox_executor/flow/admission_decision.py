@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+from collections.abc import Iterable
 from dataclasses import dataclass, field, replace
 from typing import Any
 
@@ -33,10 +34,19 @@ from sandbox_executor.flow.in_flight_liveness import (
 )
 from sandbox_executor.flow.whole_tree_ratchets import WholeTreeRatchets, load_whole_tree_ratchets
 from sandbox_executor.flow.worktree_checkpoints import WorktreeCheckpoint
+from sandbox_executor.git_paths import GENERATED_PATHS
 from sandbox_executor.touch_set import TouchSet
 from sandbox_executor.touch_set_overlap import TouchSetOnBase, changed_files_overlap, declared_overlap
 
 KeptFlow = tuple[InFlightFlow, BlockerProvenance]
+
+_LOW_RISK_SUFFIX = ".md"
+_LOW_RISK_CLASS = "low-risk"
+_STRICT_CLASS = "strict"
+
+
+def _is_low_risk_path(path: str) -> bool:
+    return path.endswith(_LOW_RISK_SUFFIX) or path in GENERATED_PATHS
 
 
 @dataclass(frozen=True)
@@ -49,8 +59,14 @@ class AdmissionConflict:
     ratchet_files: tuple[str, ...] = field(default=(), compare=False)
     guarded_files: tuple[str, ...] = field(default=(), compare=False)
 
+    @property
+    def overlap_class(self) -> str:
+        if self.ratchet_files or self.guarded_files or not all(_is_low_risk_path(path) for path in self.files):
+            return _STRICT_CLASS
+        return _LOW_RISK_CLASS
+
     def to_dict(self) -> dict[str, Any]:
-        return {"flow": self.label, "files": list(self.files)}
+        return {"flow": self.label, "files": list(self.files), "class": self.overlap_class}
 
 
 @dataclass(frozen=True)
@@ -61,6 +77,13 @@ class AdmissionDecision:
     overridden: bool = False
     blocked_by: tuple[BlockedBy, ...] = ()
     superseded_pull_requests: tuple[int, ...] = ()
+    deferred_overlaps: tuple[AdmissionConflict, ...] = ()
+
+    def deferred_overlap_lines(self) -> list[str]:
+        return [
+            f"deferred {conflict.overlap_class} overlap with {conflict.label} on {', '.join(conflict.files)}"
+            for conflict in self.deferred_overlaps
+        ]
 
     def to_payload(self) -> dict[str, Any]:
         payload: dict[str, Any] = {
@@ -69,6 +92,8 @@ class AdmissionDecision:
         }
         if self.superseded_pull_requests:
             payload["superseded_pull_requests"] = list(self.superseded_pull_requests)
+        if self.deferred_overlaps:
+            payload["deferred_overlaps"] = [conflict.to_dict() for conflict in self.deferred_overlaps]
         return payload
 
 
@@ -104,6 +129,10 @@ def _conflict(
         ratchet_files=ratchet_files,
         guarded_files=guarded_files,
     )
+
+
+def _all_low_risk(conflicts: Iterable[AdmissionConflict]) -> bool:
+    return all(conflict.overlap_class == _LOW_RISK_CLASS for conflict in conflicts)
 
 
 def refusal(
@@ -231,12 +260,13 @@ def _overlap_decision(
     if isinstance(ratchets, AdmissionUnavailable):
         return refusal(context, reason=f"the whole-tree ratchets config could not be loaded: {ratchets.reason}")
     pairs = _conflict_pairs(own, flows, base_files, ratchets)
-    if not pairs:
+    # why: low-risk blockers must not hide a strict older waiter, so the waiter pass also runs behind them
+    if _all_low_risk(conflict for _flow, conflict in pairs):
         plan_branch = str(context.plan_branch or "")
         older = older_waiter_flows(
             context.admission, plan_branch, TouchSetOnBase(own, base_files, ratchets), flows, waiters
         )
-        pairs = _conflict_pairs(own, older, base_files, ratchets)
+        pairs = [*pairs, *_conflict_pairs(own, older, base_files, ratchets)]
     if not pairs:
         return AdmissionDecision(admitted=True)
     # why: a flow absent from the kept list is an older waiter, found only as a checkpoint in a local worktree
@@ -250,5 +280,14 @@ def _overlap_decision(
         )
         for flow, conflict in pairs
     )
+    return _decision_for(context, pairs, conflicts)
+
+
+def _decision_for(
+    context: FlowContext, pairs: list[tuple[InFlightFlow, AdmissionConflict]], conflicts: tuple[AdmissionConflict, ...]
+) -> AdmissionDecision:
+    # why: a deferred overlap needs no --allow-overlap override, so no override row is written for it
+    if _all_low_risk(conflicts):
+        return AdmissionDecision(admitted=True, deferred_overlaps=conflicts)
     blocked_by = tuple(BlockedBy(f.kind, c.paths, f.number, f.head, f.plan_branch, f.worktree) for f, c in pairs)
     return refusal(context, conflicts=conflicts, blocked_by=blocked_by)

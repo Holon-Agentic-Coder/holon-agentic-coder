@@ -4,6 +4,7 @@ from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
 from typing import Any, Protocol
 
+from sandbox_executor.flow_limits import active_flow_limits
 from sandbox_executor.model_tiers import is_same_runner, next_fallback_model
 from sandbox_executor.preflight_cooldown import model_marker_path, read_active_marker, record_model_cooldown
 from sandbox_executor.preflight_model_error import UNKNOWN_MODEL_CAUSE, UNKNOWN_MODEL_SUMMARY_RE
@@ -33,6 +34,12 @@ def step_down_for_quota(
         return None
     moment = now or datetime.now(UTC)
     _record_exhausted_model(exhausted, stop, moment)
+    if active_flow_limits().no_fallback:
+        context.log(
+            f"Quota step-down disabled by --no-fallback: {exhausted.agent} / {exhausted.model} is out of quota; "
+            "stopping at the first quota failure."
+        )
+        return None
     replacement = next_fallback_model(context.agent, exhausted.model, is_available=_out_of_cooldown(context, moment))
     if replacement is None:
         return None

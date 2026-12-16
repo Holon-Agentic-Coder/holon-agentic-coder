@@ -13,6 +13,7 @@ class StageStatus(StrEnum):
     HALTED_NEEDS_RECUT = "halted-needs-recut"
     APPROVED = "approved"
     SKIPPED = "skipped"
+    WAITING_FOR_LIMIT = "waiting-for-limit"
 
     @classmethod
     def from_str(cls, val: str | StageStatus) -> StageStatus:
@@ -34,6 +35,7 @@ SUMMARY_STATUS_WORDS: dict[StageStatus, str] = {
     StageStatus.SKIPPED: "skipped",
     StageStatus.PENDING: "pending",
     StageStatus.RUNNING: "running",
+    StageStatus.WAITING_FOR_LIMIT: "waiting",
 }
 # why: HALTED_FOR_HUMAN is the legacy boundary value still found in older checkpoints and ledger rows
 REVIEW_BOUNDARY_STATUSES: frozenset[StageStatus] = frozenset({StageStatus.APPROVED, StageStatus.HALTED_FOR_HUMAN})

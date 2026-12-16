@@ -413,10 +413,9 @@
     "GitForge"
   ],
   "sandbox_executor.flow.github.issues": [
+    "COLUMN_STATUS_LABELS",
     "GitHubIssues",
-    "IN_PROGRESS_LABEL",
     "load_open_issue",
-    "mark_work_item_in_progress",
     "release_work_item",
     "work_item_validation_error"
   ],

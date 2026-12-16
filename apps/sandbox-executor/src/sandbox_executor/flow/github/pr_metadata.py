@@ -3,6 +3,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from sandbox_executor.flow.github.pr_links import PullRequestLinks, link_lines
 from sandbox_executor.knowledge.records import validated_work_item
 
 CONVENTIONAL_PREFIXES: dict[str, str] = {
@@ -240,6 +241,7 @@ def generate_semantic_pr_metadata(
     plan_metadata: dict[str, Any] | None = None,
     *,
     runner: dict[str, Any] | None = None,
+    links: PullRequestLinks | None = None,
 ) -> tuple[str, str]:
     scope = _scope(intent_data)
     raw_title = _raw_title(intent_data)
@@ -253,4 +255,7 @@ def generate_semantic_pr_metadata(
         *_reference_lines(intent_data.get("references")),
         *_plan_metadata_lines(plan_metadata, intent_data, runner),
     ]
-    return title, "\n".join(body_lines)
+    body = "\n".join(body_lines)
+    if links is None:
+        return title, body
+    return title, "\n".join([*body_lines, *link_lines(links, body.splitlines())])

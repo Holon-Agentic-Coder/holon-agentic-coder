@@ -225,10 +225,22 @@ def _ledger_promotion_section(text: str) -> str:
     return text.partition("\n## Ledger Promotion\n")[2].partition("\n## ")[0]
 
 
+def _workflow_bullet(text: str) -> str:
+    lines = text.splitlines()
+    start = next(i for i, line in enumerate(lines) if line.startswith("- `promote-ledger.yml`: "))
+    bullet = [lines[start]]
+    for line in lines[start + 1 :]:
+        if not line.startswith("  "):
+            break
+        bullet.append(line.strip())
+    return " ".join(bullet)
+
+
 def test_the_readme_names_the_promotion_pull_requests_and_the_optional_fallback() -> None:
     text = _README.read_text(encoding="utf-8")
     section = _ledger_promotion_section(text).lower()
-    workflow_bullet = next(line for line in text.splitlines() if line.startswith("- `promote-ledger.yml`: "))
+    workflow_bullet = _workflow_bullet(text)
+    assert _PROMOTION_PATH in workflow_bullet
     assert _PROMOTION_PATH in section
     assert _FALLBACK in section
     for demand in _OLD_DEMANDS:

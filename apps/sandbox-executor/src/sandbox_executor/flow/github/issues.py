@@ -12,7 +12,22 @@ from sandbox_executor.knowledge.records import validated_work_item
 
 logger = logging.getLogger(__name__)
 
-IN_PROGRESS_LABEL = "in-progress"
+# why: board columns are the only workflow status, so these labels are always stale; spellings are enumerated, not
+# derived, because GitHub label removal is case-sensitive
+COLUMN_STATUS_LABELS: frozenset[str] = frozenset(
+    {
+        "ready",
+        "in-progress",
+        "in-review",
+        "blocked",
+        "done",
+        "Ready",
+        "In progress",
+        "In review",
+        "Blocked",
+        "Done",
+    }
+)
 _ISSUE_VIEW_FIELDS = "state,title,body"
 _MISSING_GH_EXIT_CODE = 127
 _OPEN_ISSUE_STATE = "OPEN"
@@ -45,11 +60,11 @@ class GitHubIssues:
     def view(self, number: int) -> GhResult:
         return self._spawn(["issue", "view", str(number), "--json", _ISSUE_VIEW_FIELDS])
 
-    def add_label(self, number: int) -> GhResult:
-        return self._spawn(["issue", "edit", str(number), "--add-label", IN_PROGRESS_LABEL])
+    def labels(self, number: int) -> GhResult:
+        return self._spawn(["issue", "view", str(number), "--json", "labels"])
 
-    def remove_label(self, number: int) -> GhResult:
-        return self._spawn(["issue", "edit", str(number), "--remove-label", IN_PROGRESS_LABEL])
+    def remove_label(self, number: int, label: str) -> GhResult:
+        return self._spawn(["issue", "edit", str(number), "--remove-label", label])
 
 
 def _mentions(text: str, markers: tuple[str, ...]) -> bool:
@@ -98,19 +113,27 @@ def load_open_issue(issues: GitHubIssues, number: int) -> tuple[dict[str, Any] |
     return None, None
 
 
-def _report_label_failure(action: str, number: int, result: GhResult) -> bool:
+def _label_names(result: GhResult) -> list[str] | None:
+    labels = (_viewed_issue(result) or {}).get("labels")
+    if not isinstance(labels, list):
+        return None
+    return [str(label["name"]) for label in labels if isinstance(label, dict) and "name" in label]
+
+
+def _report_label_failure(action: str, number: int, label: str, result: GhResult) -> bool:
     if result.ok:
         return True
-    logger.warning(
-        "Could not %s the '%s' label on GitHub issue #%s: %s", action, IN_PROGRESS_LABEL, number, result.output
-    )
+    logger.warning("Could not %s the '%s' label on GitHub issue #%s: %s", action, label, number, result.output)
     return False
-
-
-def mark_work_item_in_progress(issues: GitHubIssues, number: int) -> bool:
-    return _report_label_failure("apply", number, issues.add_label(number))
 
 
 # why: only the maintainer's merge closes the issue, so the abandon/scrap path never calls 'gh issue close'
 def release_work_item(issues: GitHubIssues, number: int) -> bool:
-    return _report_label_failure("remove", number, issues.remove_label(number))
+    read = issues.labels(number)
+    names = _label_names(read)
+    if names is None:
+        logger.warning("Could not read the column status labels on GitHub issue #%s: %s", number, read.output)
+        return False
+    stale = [name for name in names if name in COLUMN_STATUS_LABELS]
+    removals = [_report_label_failure("remove", number, label, issues.remove_label(number, label)) for label in stale]
+    return all(removals)

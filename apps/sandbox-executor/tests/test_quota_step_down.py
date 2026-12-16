@@ -328,7 +328,7 @@ class _QuotaStoppedTurns:
         return _ResolverTurnAttempt([], "Resolver turn failed: quota", "", quota_stop=QuotaStop(RESET))
 
 
-def test_resolver_with_no_fallback_parks_after_one_turn() -> None:
+def test_resolver_with_no_fallback_parks_after_one_turn(isolated_home: Path) -> None:
     turns = _QuotaStoppedTurns()
     target = _ResolverStepDownTarget("claude-agent", "claude-opus-5-5", turns, no_fallback=True)
     attempt, park, step_downs = _run_resolver_with_step_down("/repo", "b", 1, "prompt", target)
@@ -337,9 +337,10 @@ def test_resolver_with_no_fallback_parks_after_one_turn() -> None:
     assert park is not None and park["status"] == "parked_quota"
     assert park["exhausted_model"] == "claude-opus-5-5"
     assert step_downs == []
+    assert read_active_marker(model_marker_path("claude-agent", "claude-opus-5-5")) is not None
 
 
-def test_resolver_without_no_fallback_steps_down_before_parking() -> None:
+def test_resolver_without_no_fallback_steps_down_before_parking(isolated_home: Path) -> None:
     turns = _QuotaStoppedTurns()
     target = _ResolverStepDownTarget("claude-agent", "claude-opus-5-5", turns)
     _attempt, park, step_downs = _run_resolver_with_step_down("/repo", "b", 1, "prompt", target)

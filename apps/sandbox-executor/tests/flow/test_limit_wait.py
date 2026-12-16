@@ -16,6 +16,7 @@ from sandbox_executor.flow.limit_wait import (
     decide_limit_wait,
     limit_parked_exit_code,
     parked_quota_record,
+    run_stage_waiting_out_limits,
 )
 from sandbox_executor.flow_limits import (
     DEFAULT_LIMIT_WAIT_MAX_SECONDS,
@@ -260,3 +261,54 @@ def test_a_second_park_on_the_same_reset_halts_instead_of_waiting_again(
     assert plan.results == []
     assert context.stage_results["plan"].payload["limit_wait"]["status"] == "repeated_reset"
     assert any("halting instead of waiting again" in line for line in context.logs)
+
+
+class _FakeEngine:
+    def __init__(self, context: FlowContext, *results: StageResult) -> None:
+        self.context = context
+        self._resume_partial_pending = False
+        self.results = list(results)
+        self.runners: list[tuple[str, str | None]] = []
+
+    def _run_stage_once(self, stage: FlowStage) -> StageResult:
+        self.runners.append((self.context.agent, self.context.model))
+        return self.results.pop(0)
+
+    def _record_stage(self, stage: FlowStage, result: StageResult) -> None:
+        self.context.stage_results[stage.value] = result
+
+
+def _parked_by(stage: FlowStage, agent: str) -> StageResult:
+    record = build_record(
+        stage.value, ExhaustedRunner(agent, PARKED_MODEL), QuotaStop(NEAR_RESET), "2026-12-16T21:59:00Z"
+    )
+    return StageResult(stage=stage, status=StageStatus.FAILED, payload={PAYLOAD_KEY: record})
+
+
+@pytest.mark.parametrize("parked_agent", [AGENT, "codex-agent"])
+def test_a_review_wait_keeps_the_flow_runner(tmp_path: Path, parked_agent: str) -> None:
+    context = _context(tmp_path)
+    engine = _FakeEngine(
+        context,
+        _parked_by(FlowStage.REVIEW, parked_agent),
+        StageResult(stage=FlowStage.REVIEW, status=StageStatus.SUCCESS),
+    )
+
+    result = run_stage_waiting_out_limits(engine, FlowStage.REVIEW, LimitClock(now=lambda: NOW, sleep=lambda _s: None))
+
+    assert result.status == StageStatus.SUCCESS
+    assert engine.runners == [(AGENT, "claude-sonnet-4-6")] * 2
+    assert (context.agent, context.model) == (AGENT, "claude-sonnet-4-6")
+
+
+def test_a_plan_park_naming_another_runner_keeps_the_flow_runner(tmp_path: Path) -> None:
+    context = _context(tmp_path)
+    engine = _FakeEngine(
+        context,
+        _parked_by(FlowStage.PLAN, "codex-agent"),
+        StageResult(stage=FlowStage.PLAN, status=StageStatus.SUCCESS),
+    )
+
+    run_stage_waiting_out_limits(engine, FlowStage.PLAN, LimitClock(now=lambda: NOW, sleep=lambda _s: None))
+
+    assert (context.agent, context.model) == (AGENT, "claude-sonnet-4-6")

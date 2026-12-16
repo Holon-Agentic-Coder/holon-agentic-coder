@@ -8,6 +8,7 @@ from typing import Any, Protocol
 
 from sandbox_executor.flow.context import FlowContext, FlowStage, StageResult, StageStatus
 from sandbox_executor.flow_limits import LIMIT_PARKED_EXIT_CODE, LIMIT_WAIT_MAX_SECONDS_ENV, active_flow_limits
+from sandbox_executor.model_tiers import is_same_runner
 from sandbox_executor.quota_park import PARKED_QUOTA, RECORD_TIME_FORMAT
 from sandbox_executor.quota_park import PAYLOAD_KEY as QUOTA_PARK_KEY
 
@@ -16,6 +17,8 @@ WAITING = "waiting"
 BEYOND_WINDOW = "beyond_window"
 NO_RESET_TIME = "no_reset_time"
 REPEATED_RESET = "repeated_reset"
+# why: a review park names a reviewer or resolver, not the flow runner, so only these stages restore the parked runner.
+_FLOW_RUNNER_STAGES = frozenset({FlowStage.PLAN, FlowStage.EXECUTE})
 
 
 @dataclass(frozen=True)
@@ -118,6 +121,11 @@ def _halt_on_limit(
     return result
 
 
+def _restore_parked_runner(context: FlowContext, stage: FlowStage, agent: str, model: str) -> None:
+    if stage in _FLOW_RUNNER_STAGES and agent and is_same_runner(agent, context.agent):
+        context.model = model or context.model
+
+
 def _wait_for_reset(
     engine: LimitWaitEngine, stage: FlowStage, result: StageResult, decision: LimitWaitDecision, clock: LimitClock
 ) -> None:
@@ -134,8 +142,7 @@ def _wait_for_reset(
         "same runner and model."
     )
     clock.sleep(decision.seconds)
-    engine.context.agent = agent or engine.context.agent
-    engine.context.model = model or engine.context.model
+    _restore_parked_runner(engine.context, stage, agent, model)
     if stage == FlowStage.EXECUTE:
         engine._resume_partial_pending = True
     engine.context.log(f"Usage limit reset passed; resuming stage {stage.value} on {agent} / {model}.")

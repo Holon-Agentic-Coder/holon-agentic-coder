@@ -284,6 +284,68 @@ def _providers(config: Mapping[str, Any] | None, source: str = "models.json") ->
     return validate_models_config(config, source).get("providers") or {}
 
 
+_SELECT_PROVIDER_REMEDY = "Please set HOLON_AGENT_PROVIDER or HOLON_LOCAL_PROVIDER to select one."
+
+
+def listed_model_ids(config: Mapping[str, Any] | None) -> dict[str, list[str]]:
+    providers = _providers(config, "generated models.json")
+    return {
+        name: [entry["id"].strip() for entry in provider.get("models") or []] for name, provider in providers.items()
+    }
+
+
+def providers_listing_model(config: Mapping[str, Any] | None, model: str) -> list[str]:
+    wanted = model.strip()
+    return sorted(name for name, ids in listed_model_ids(config).items() if wanted in ids)
+
+
+def _explicit_local_provider() -> str:
+    for name in (ENV_AGENT_PROVIDER, ENV_LOCAL_PROVIDER):
+        chosen = env_value(name, "").strip()
+        if chosen:
+            return chosen
+    return ""
+
+
+def _provider_without_model(providers: Mapping[str, Any]) -> str:
+    if len(providers) == 1:
+        return next(iter(providers))
+    if "local" in providers:
+        return "local"
+    raise LocalLLMConfigError(
+        f"Multiple host-local providers found ({', '.join(sorted(providers))}). {_SELECT_PROVIDER_REMEDY}"
+    )
+
+
+def model_ids(config: Mapping[str, Any] | None) -> list[str]:
+    return list(dict.fromkeys(model_id for ids in listed_model_ids(config).values() for model_id in ids))
+
+
+def host_local_pi_requested(agent_id: str) -> bool:
+    return normalize_agent_id(agent_id) == "pi" and local_llm_requested()
+
+
+def select_local_provider(config: Mapping[str, Any] | None, model: str | None) -> str:
+    explicit = _explicit_local_provider()
+    if explicit:
+        return explicit
+    if not (model and model.strip()):
+        # why: callers without a model, such as holon review's container, keep the single-or-local rule.
+        return _provider_without_model(_providers(config, "generated models.json"))
+    candidates = providers_listing_model(config, model)
+    if len(candidates) == 1:
+        return candidates[0]
+    if candidates:
+        raise LocalLLMConfigError(
+            f"Model {model.strip()!r} is listed by several host-local providers ({', '.join(candidates)}). "
+            f"{_SELECT_PROVIDER_REMEDY}"
+        )
+    known = ", ".join(sorted(_providers(config, "generated models.json")))
+    raise LocalLLMConfigError(
+        f"Model {model.strip()!r} is not listed by any host-local provider ({known}). {_SELECT_PROVIDER_REMEDY}"
+    )
+
+
 HEALTH_SCHEMES = ("http", "https")
 HEALTH_MAX_BYTES = 1 << 20
 

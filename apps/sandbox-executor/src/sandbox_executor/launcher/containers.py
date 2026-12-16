@@ -280,7 +280,8 @@ class ContainerLaunch:
                 allow_list=local_llm.host_local_allow_list(),
             )
             if "HOLON_AGENT_PROVIDER" not in self.forwarded_env:
-                self._add_env("HOLON_AGENT_PROVIDER", container_env.local_provider(local_config))
+                requested_model = self.forwarded_env.get("HOLON_MODEL") or None
+                self._add_env("HOLON_AGENT_PROVIDER", local_llm.select_local_provider(local_config, requested_model))
         except local_llm.LocalLLMConfigError as exc:
             messages.print_encodable(f"Error: {messages.redact_cli_error(exc)}", file=sys.stderr)
             raise _LaunchAborted(1) from exc

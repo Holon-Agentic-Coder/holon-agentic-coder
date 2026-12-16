@@ -83,18 +83,6 @@ def _host_env() -> dict[str, str]:
     return env_to_forward
 
 
-def local_provider(local_config: dict) -> str:
-    providers = local_config.get("providers", {})
-    if len(providers) == 1:
-        return next(iter(providers.keys()))
-    if "local" in providers:
-        return "local"
-    raise local_llm.LocalLLMConfigError(
-        f"Multiple host-local providers found ({', '.join(sorted(providers))}). "
-        "Please set HOLON_AGENT_PROVIDER or HOLON_LOCAL_PROVIDER to select one."
-    )
-
-
 def exempt_local_hosts(local_config: dict, tr_envs: dict[str, str], proxy_owned: bool) -> None:
     # why: rewritten host-local endpoints point at the gateway and would otherwise be intercepted by the sidecar.
     local_hosts = local_llm_container.rewritten_local_hosts(local_config)

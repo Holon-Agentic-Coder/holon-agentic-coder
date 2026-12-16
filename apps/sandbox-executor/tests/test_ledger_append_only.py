@@ -694,7 +694,7 @@ class TestChronologicalNormalisationResolution:
 
     def test_merge_gate_keeps_the_chronological_side_and_interleaves_the_new_row(self, tmp_path: Path) -> None:
         ledger = tmp_path / "executions.jsonl"
-        ledger.write_text(_chronology_conflict(CHRONO_UNSORTED + [CHRONO_NEW_ROW], CHRONO_SORTED), encoding="utf-8")
+        ledger.write_text(_chronology_conflict([*CHRONO_UNSORTED, CHRONO_NEW_ROW], CHRONO_SORTED), encoding="utf-8")
 
         assert reconcile_ledger_file(str(ledger), prefix_side="theirs") is True
 
@@ -702,7 +702,7 @@ class TestChronologicalNormalisationResolution:
 
     def test_merge_gate_accepts_the_normalisation_on_either_prefix_side(self, tmp_path: Path) -> None:
         ledger = tmp_path / "executions.jsonl"
-        ledger.write_text(_chronology_conflict(CHRONO_SORTED, CHRONO_UNSORTED + [CHRONO_NEW_ROW]), encoding="utf-8")
+        ledger.write_text(_chronology_conflict(CHRONO_SORTED, [*CHRONO_UNSORTED, CHRONO_NEW_ROW]), encoding="utf-8")
 
         assert reconcile_ledger_file(str(ledger), prefix_side="ours") is True
 
@@ -737,7 +737,7 @@ class TestChronologicalNormalisationResolution:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         ledger = tmp_path / "executions.jsonl"
-        ledger.write_text(_chronology_conflict(CHRONO_UNSORTED + [CHRONO_NEW_ROW], CHRONO_SORTED), encoding="utf-8")
+        ledger.write_text(_chronology_conflict([*CHRONO_UNSORTED, CHRONO_NEW_ROW], CHRONO_SORTED), encoding="utf-8")
         before = ledger.read_bytes()
 
         def out_of_order_resolution(_kept_lines: list[str], _other_lines: list[str]) -> list[str]:

@@ -30,6 +30,7 @@ from sandbox_executor.flow.github import ci_head_checks
 from sandbox_executor.flow.github.pr_halt import hold_halted_pr
 from sandbox_executor.flow.limit_wait import (
     MAX_LIMIT_WAITS_PER_STAGE,
+    PERSISTED,
     LimitDecision,
     LimitPlan,
     LimitWaiter,
@@ -288,24 +289,26 @@ class PipelineEngine(_ReplanMixin, _StageBudgetMixin):
         return self.context.stage_results
 
     def _wait_out_quota_park(self, stage: FlowStage, result: StageResult) -> StageResult:
-        for _ in range(MAX_LIMIT_WAITS_PER_STAGE):
+        for waits in range(MAX_LIMIT_WAITS_PER_STAGE + 1):
             if (park := parked_quota_record(result)) is None:
                 return result
-            plan = self._record_limit_plan(result, park)
-            if plan.decision is not LimitDecision.WAIT:
+            plan = self._record_limit_plan(stage, result, park, waits)
+            if plan.decision is not LimitDecision.WAIT or waits == MAX_LIMIT_WAITS_PER_STAGE:
                 return result
             self.limit_waiter.sleep(plan.wait_seconds)
             result = self._resume_parked_stage(stage, result, park)
-        if parked_quota_record(result) is not None:
-            self.context.log(persisted_limit_message(stage.value, MAX_LIMIT_WAITS_PER_STAGE))
         return result
 
-    def _record_limit_plan(self, result: StageResult, park: dict[str, Any]) -> LimitPlan:
+    def _record_limit_plan(self, stage: FlowStage, result: StageResult, park: dict[str, Any], waits: int) -> LimitPlan:
         max_seconds = limit_wait_max_seconds()
         plan = decide_limit_wait(park, self.limit_waiter.now(), max_seconds)
-        record_limit_decision(result, plan, park)
+        persisted = plan.decision is LimitDecision.WAIT and waits == MAX_LIMIT_WAITS_PER_STAGE
+        record_limit_decision(result, plan, park, PERSISTED if persisted else None)
         checkpoint = self.save_checkpoint()
-        self.context.log(limit_decision_message(plan, park, max_seconds, checkpoint))
+        if persisted:
+            self.context.log(persisted_limit_message(stage.value, waits))
+        else:
+            self.context.log(limit_decision_message(plan, park, max_seconds, checkpoint))
         self.save_checkpoint()
         return plan
 

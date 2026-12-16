@@ -34,6 +34,7 @@ class LimitDecision(StrEnum):
 
 
 RESUMED = "resumed"
+PERSISTED = "persisted"
 
 
 @dataclass(frozen=True)
@@ -116,11 +117,16 @@ def limit_wait_record(plan: LimitPlan, park: Mapping[str, Any], status: str) -> 
     }
 
 
-def record_limit_decision(result: StageResult, plan: LimitPlan, park: Mapping[str, Any]) -> None:
-    result.payload = {**result.payload, PAYLOAD_KEY: limit_wait_record(plan, park, plan.decision.value)}
+def record_limit_decision(
+    result: StageResult, plan: LimitPlan, park: Mapping[str, Any], status: str | None = None
+) -> None:
+    record = limit_wait_record(plan, park, status or plan.decision.value)
+    result.payload = {**result.payload, PAYLOAD_KEY: record}
 
 
 def carry_limit_resumed(parked: StageResult, resumed: StageResult) -> None:
+    if parked_quota_record(resumed) is not None:
+        return
     if isinstance(record := parked.payload.get(PAYLOAD_KEY), dict):
         resumed.payload = {**resumed.payload, PAYLOAD_KEY: {**record, "status": RESUMED}}
 

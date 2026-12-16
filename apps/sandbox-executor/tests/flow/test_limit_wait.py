@@ -182,7 +182,19 @@ def test_a_reset_that_keeps_moving_stops_after_the_wait_bound(tmp_path, monkeypa
     assert _slept(sleep) == [660.0] * MAX_LIMIT_WAITS_PER_STAGE
     assert len(stub.calls) == MAX_LIMIT_WAITS_PER_STAGE + 1
     assert any(f"after {MAX_LIMIT_WAITS_PER_STAGE} waits; halting" in line for line in engine.context.logs)
+    assert _limit_wait(engine)["status"] == "persisted"
     assert flow_exit_code(results.values()) == 1
+
+
+def test_a_reset_moved_beyond_the_window_after_a_wait_defers(tmp_path, monkeypatch) -> None:
+    engine, stub, sleep, _ = _engine(tmp_path, monkeypatch, [_parked_result(NEAR_RESET), _parked_result(FAR_RESET)])
+
+    results = engine.run()
+
+    assert _slept(sleep) == [660.0]
+    assert len(stub.calls) == 2
+    assert _limit_wait(engine)["status"] == "deferred"
+    assert flow_exit_code(results.values()) == LIMIT_DEFERRED_EXIT_CODE
 
 
 def test_success_and_plain_failure_keep_their_exit_codes() -> None:

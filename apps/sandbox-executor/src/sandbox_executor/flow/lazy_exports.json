@@ -638,6 +638,7 @@
     "LimitWaiter",
     "MAX_LIMIT_WAITS_PER_STAGE",
     "PAYLOAD_KEY",
+    "PERSISTED",
     "RESUMED",
     "carry_limit_resumed",
     "decide_limit_wait",

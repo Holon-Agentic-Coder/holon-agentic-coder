@@ -31,10 +31,6 @@ def _validate_launch_options(options: RoleLaunchOptions) -> None:
         raise TypeError(f"dispatch_role_agent() got an unexpected keyword argument '{unexpected[0]}'")
 
 
-def _launches_host_local_pi(agent_id: str) -> bool:
-    return agent_id == "pi" and local_llm.local_llm_requested()
-
-
 def _build_container_kwargs(
     role: str, runner: str | None, model: str | None, options: RoleLaunchOptions
 ) -> dict[str, Any]:
@@ -45,7 +41,7 @@ def _build_container_kwargs(
             kwargs["token_reduce"] = True
     else:
         kwargs = {"agent_id": normalise_agent_id(runner or FALLBACK_AGENT), "token_reduce": token_reduce}
-        if model and _launches_host_local_pi(kwargs["agent_id"]):
+        if model and local_llm.host_local_pi_requested(kwargs["agent_id"]):
             kwargs["model"] = model
     if options.get("mitm_web", False):
         kwargs["mitm_web"] = True

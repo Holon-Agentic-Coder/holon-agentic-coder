@@ -5,6 +5,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -662,7 +663,9 @@ def _skipped_probe(agent: str, model: str, **_kwargs: object) -> PreflightResult
     )
 
 
-def _run_doctor_json(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], model: str) -> tuple:
+def _run_doctor_json(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], model: str
+) -> tuple[int, dict]:
     monkeypatch.setattr(doctor, "run_preflight_probe", _skipped_probe)
     args = argparse.Namespace(agent="pi-agent", model=model, json=True, timeout=None)
     code = doctor.run_doctor(args, fetch=_fetcher(HEALTH_WARM))
@@ -701,9 +704,9 @@ def test_doctor_rejects_unknown_model_with_supported_hint(
     assert "claude-opus-5-5" in payload["available_models"]
 
 
-def _resolution_outcome(resolve: object) -> str:
+def _resolution_outcome(resolve: Callable[[], str]) -> str:
     try:
-        return resolve()  # type: ignore[operator]
+        return resolve()
     except MissingModelError:
         return "rejected"
 

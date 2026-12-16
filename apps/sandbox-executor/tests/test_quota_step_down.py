@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 from sandbox_executor import quota_step_down
+from sandbox_executor.flow_limits import FlowLimits, active_flow_limits, flow_limits_scope
 from sandbox_executor.preflight_cooldown import model_marker_path, read_active_marker, record_model_cooldown
 from sandbox_executor.quota_park import ExhaustedRunner, QuotaStop, read_quota_stop
 from sandbox_executor.quota_step_down import execution_step_down, step_down_for_quota
@@ -150,11 +151,12 @@ def test_execution_step_down_ignores_rows_without_a_quota_stop(row: dict | None)
     assert context.model == "claude-opus-5-5"
 
 
-def test_module_imports_only_the_standard_library_and_its_four_neighbours() -> None:
+def test_module_imports_only_the_standard_library_and_its_five_neighbours() -> None:
     tree = ast.parse(Path(quota_step_down.__file__).read_text())
     imported = {node.module or "" for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)}
     imported |= {alias.name for node in ast.walk(tree) if isinstance(node, ast.Import) for alias in node.names}
     allowed_internal = {
+        "sandbox_executor.flow_limits",
         "sandbox_executor.model_tiers",
         "sandbox_executor.preflight_cooldown",
         "sandbox_executor.preflight_model_error",
@@ -260,4 +262,24 @@ def test_classified_generic_rate_limit_still_steps_down() -> None:
 
     record = execution_step_down(context, row)
     assert record is not None
+    assert context.model == "claude-sonnet-4-6"
+
+
+def test_no_fallback_stops_at_the_first_quota_failure(isolated_home: Path) -> None:
+    context = _Context("claude-agent", "claude-opus-5-5")
+    with flow_limits_scope(FlowLimits(no_fallback=True)):
+        record = _step_down(context)
+    assert record is None
+    assert context.model == "claude-opus-5-5"
+    assert any("--no-fallback" in line for line in context.lines)
+    marker = read_active_marker(model_marker_path("claude-agent", "claude-opus-5-5"), now=NOW.timestamp())
+    assert marker is not None
+
+
+def test_step_down_resumes_after_the_no_fallback_scope_exits(isolated_home: Path) -> None:
+    with flow_limits_scope(FlowLimits(no_fallback=True)):
+        assert active_flow_limits().no_fallback
+    assert active_flow_limits() == FlowLimits()
+    context = _Context("claude-agent", "claude-opus-5-5")
+    assert _step_down(context) is not None
     assert context.model == "claude-sonnet-4-6"

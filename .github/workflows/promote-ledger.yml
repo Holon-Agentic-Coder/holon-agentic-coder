@@ -44,7 +44,7 @@ jobs:
           if [ -d holon-knowledge/ledger/pending ]; then
             pending_count="$(find holon-knowledge/ledger/pending -type f -name '*.jsonl' | wc -l | tr -d '[:space:]')"
           fi
-          reason="Ledger promotion skipped (${pending_count} pending fragment(s) under holon-knowledge/ledger/pending): repository secret HOLON_LEDGER_BOT_TOKEN is not configured. Maintainer action required: configure the HOLON_LEDGER_BOT_TOKEN repository secret (see .github/workflows/README.md, Ledger Promotion)."
+          reason="Scheduled ledger promotion skipped (${pending_count} pending fragment(s) under holon-knowledge/ledger/pending): HOLON_LEDGER_BOT_TOKEN is not set. Post-merge promotion pull requests promote pending fragments; this scheduled run is an optional fallback that runs only when HOLON_LEDGER_BOT_TOKEN is set (see .github/workflows/README.md, Ledger Promotion)."
           echo "::warning::${reason}"
           echo "${reason}" >> "${GITHUB_STEP_SUMMARY}"
 

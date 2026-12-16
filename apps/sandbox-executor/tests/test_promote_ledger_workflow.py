@@ -16,6 +16,10 @@ _TOKEN_SET = f"env.{_TOKEN} != ''"
 _NO_OPEN_PROMOTION = "steps.open-promotion.outputs.open == 'false'"
 _COMMIT_STEP = "Commit the promotion and open a pull request"
 _FINDER_STEP = "Find an open ledger promotion pull request"
+_WARNING_STEP = "Warn on missing bot token and pending backlog"
+_PROMOTION_PATH = "post-merge promotion pull requests"
+_FALLBACK = "optional fallback"
+_OLD_DEMANDS = ("maintainer action required", "required maintainer secret action")
 _STAND_IN_GH = """#!/usr/bin/env bash
 printf '%s\\n' "$*" >> "${GH_CALL_LOG}"
 if [ "$1 $2" = "pr list" ]; then
@@ -148,6 +152,9 @@ def test_a_missing_token_warns_with_pending_backlog_and_every_later_step_require
     assert f"{_LEDGER}/pending" in warning_run
     assert _TOKEN in warning_run
     assert "exit 1" not in warning_run
+    assert _PROMOTION_PATH in warning_run.lower()
+    assert _FALLBACK in warning_run.lower()
+    assert "Maintainer action required" not in warning_run
     for step in steps[2:]:
         assert _TOKEN_SET in _text(step, "if"), f"{step['name']} runs without the bot token"
 
@@ -212,6 +219,33 @@ def test_the_readme_describes_the_workflow_and_its_secret() -> None:
     assert "One promotion pull request at a time" in ledger_section
     assert "`Pull requests: Read and write`" in ledger_section
     assert "no ruleset bypass" in ledger_section
+
+
+def _ledger_promotion_section(text: str) -> str:
+    return text.partition("\n## Ledger Promotion\n")[2].partition("\n## ")[0]
+
+
+def _workflow_bullet(text: str) -> str:
+    lines = text.splitlines()
+    start = next(i for i, line in enumerate(lines) if line.startswith("- `promote-ledger.yml`: "))
+    bullet = [lines[start]]
+    for line in lines[start + 1 :]:
+        if not line.startswith("  "):
+            break
+        bullet.append(line.strip())
+    return " ".join(bullet)
+
+
+def test_the_readme_names_the_promotion_pull_requests_and_the_optional_fallback() -> None:
+    text = _README.read_text(encoding="utf-8")
+    section = _ledger_promotion_section(text).lower()
+    workflow_bullet = _workflow_bullet(text)
+    assert _PROMOTION_PATH in workflow_bullet
+    assert _PROMOTION_PATH in section
+    assert _FALLBACK in section
+    for demand in _OLD_DEMANDS:
+        assert demand not in section
+        assert demand not in workflow_bullet.lower()
 
 
 def _git(cwd: Path, *args: str) -> str:
@@ -310,6 +344,35 @@ def test_the_finder_reports_an_open_promotion_pull_request(
     assert _gh_calls(step_env) == [
         "pr list --repo owner/repo --base main --state open --limit 1000 --json headRefName --jq .[].headRefName"
     ]
+
+
+def _pending_fragments(work_dir: Path, fragment_count: int) -> None:
+    plans = work_dir / _LEDGER / "pending" / "plans"
+    plans.mkdir(parents=True)
+    for index in range(fragment_count):
+        (plans / f"I-{index}-a.jsonl").write_text('{"plan_id": "P-1"}\n', encoding="utf-8")
+    (plans / "README.txt").write_text("not a fragment\n", encoding="utf-8")
+
+
+@pytest.mark.parametrize("fragment_count", [2, None])
+def test_the_warning_step_summary_names_the_promotion_pull_requests(
+    tmp_path: Path, step_env: dict[str, str], fragment_count: int | None
+) -> None:
+    work_dir = tmp_path / "work"
+    work_dir.mkdir()
+    if fragment_count is not None:
+        _pending_fragments(work_dir, fragment_count)
+    summary = tmp_path / "step-summary"
+    done = _run_step(_WARNING_STEP, work_dir, {**step_env, "GITHUB_STEP_SUMMARY": str(summary)})
+    assert done.stdout.startswith("::warning::")
+    assert f"({fragment_count or 0} pending fragment(s)" in done.stdout
+    summary_text = summary.read_text(encoding="utf-8")
+    assert summary_text == done.stdout.removeprefix("::warning::")
+    assert _TOKEN in summary_text
+    assert _PROMOTION_PATH in summary_text.lower()
+    assert _FALLBACK in summary_text
+    for forbidden in ("Maintainer action required", "configure"):
+        assert forbidden not in summary_text
 
 
 def test_workflow_yaml_is_self_explaining() -> None:

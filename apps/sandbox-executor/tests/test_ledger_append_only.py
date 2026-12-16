@@ -656,3 +656,109 @@ def test_superseding_row_commit_message_names_the_row_status(
     row = {"execution_id": "E-3", **({"status": status} if status else {})}
     flow._append_superseding_execution_row(_flow_context(tmp_path), "I-1/P-2/E-3/_", row)
     assert captured == [f"execute: record {expected} row for E-3"]
+
+
+CHRONO_UNSORTED = [
+    '{"execution_id":"E-b","created_at":"2026-11-02T00:00:00Z"}',
+    '{"execution_id":"E-a","created_at":"2026-11-01T00:00:00Z"}',
+]
+CHRONO_SORTED = list(reversed(CHRONO_UNSORTED))
+CHRONO_NEW_ROW = '{"execution_id":"E-c","created_at":"2026-11-03T00:00:00Z"}'
+
+
+def _chronology_conflict(ours: list[str], theirs: list[str]) -> str:
+    ours_block = "".join(f"{line}\n" for line in ours)
+    theirs_block = "".join(f"{line}\n" for line in theirs)
+    return f"<<<<<<< HEAD\n{ours_block}=======\n{theirs_block}>>>>>>> origin/main\n"
+
+
+class TestChronologicalNormalisationResolution:
+    def test_detector_accepts_same_rows_with_one_side_chronological(self) -> None:
+        assert reconcile_module.is_chronological_normalisation(CHRONO_SORTED, CHRONO_UNSORTED) is True
+        assert reconcile_module.is_chronological_normalisation(CHRONO_UNSORTED, CHRONO_SORTED) is True
+
+    def test_detector_rejects_equal_order_sides_and_rewritten_rows(self) -> None:
+        assert reconcile_module.is_chronological_normalisation(CHRONO_UNSORTED, CHRONO_UNSORTED) is False
+        assert reconcile_module.is_chronological_normalisation(CHRONO_SORTED, CHRONO_SORTED) is False
+        rewritten = '{"execution_id":"E-b","created_at":"2026-11-02T00:00:01Z"}'
+        assert reconcile_module.is_chronological_normalisation([CHRONO_SORTED[1], rewritten], CHRONO_UNSORTED) is False
+
+    def test_timestamp_style_drift_counts_as_the_same_row(self) -> None:
+        offset_row = '{"execution_id":"E-a","created_at":"2026-11-01T00:00:00+00:00"}'
+        z_row = '{"execution_id":"E-a","created_at":"2026-11-01T00:00:00Z"}'
+        later_z = '{"execution_id":"E-b","created_at":"2026-11-02T00:00:00Z"}'
+        later_offset = '{"execution_id":"E-b","created_at":"2026-11-02T00:00:00+00:00"}'
+        assert reconcile_module.is_chronological_normalisation([offset_row, later_z], [later_offset, z_row]) is True
+        resolved = reconcile_module.resolve_normalisation_conflict([offset_row, later_z], [later_offset, z_row])
+        assert resolved == [offset_row, later_z]
+
+    def test_drift_on_the_kept_prefix_still_normalises_instead_of_refusing(self, tmp_path: Path) -> None:
+        drift_unsorted = [
+            '{"execution_id":"E-b","created_at":"2026-11-02T00:00:00+00:00"}',
+            '{"execution_id":"E-a","created_at":"2026-11-01T00:00:00+00:00"}',
+        ]
+        z_sorted = [
+            '{"execution_id":"E-a","created_at":"2026-11-01T00:00:00Z"}',
+            '{"execution_id":"E-b","created_at":"2026-11-02T00:00:00Z"}',
+        ]
+        ledger = tmp_path / "executions.jsonl"
+        ledger.write_text(_chronology_conflict(drift_unsorted, z_sorted), encoding="utf-8")
+
+        assert reconcile_ledger_file(str(ledger), prefix_side="ours") is True
+
+        assert ledger.read_text(encoding="utf-8").splitlines() == z_sorted
+
+    def test_merge_gate_keeps_the_chronological_side_and_interleaves_the_new_row(self, tmp_path: Path) -> None:
+        ledger = tmp_path / "executions.jsonl"
+        ledger.write_text(_chronology_conflict([*CHRONO_UNSORTED, CHRONO_NEW_ROW], CHRONO_SORTED), encoding="utf-8")
+
+        assert reconcile_ledger_file(str(ledger), prefix_side="theirs") is True
+
+        assert ledger.read_text(encoding="utf-8").splitlines() == [*CHRONO_SORTED, CHRONO_NEW_ROW]
+
+    def test_merge_gate_accepts_the_normalisation_on_either_prefix_side(self, tmp_path: Path) -> None:
+        ledger = tmp_path / "executions.jsonl"
+        ledger.write_text(_chronology_conflict(CHRONO_SORTED, [*CHRONO_UNSORTED, CHRONO_NEW_ROW]), encoding="utf-8")
+
+        assert reconcile_ledger_file(str(ledger), prefix_side="ours") is True
+
+        assert ledger.read_text(encoding="utf-8").splitlines() == [*CHRONO_SORTED, CHRONO_NEW_ROW]
+
+    def test_resolution_out_of_created_at_order_raises_the_named_error_and_writes_nothing(self, tmp_path: Path) -> None:
+        ledger = tmp_path / "executions.jsonl"
+        kept = "".join(f"{line}\n" for line in CHRONO_SORTED)
+        out_of_order = kept + '{"execution_id":"E-new","created_at":"2026-11-01T12:00:00Z"}\n'
+        ledger.write_text(kept, encoding="utf-8")
+        before = ledger.read_bytes()
+
+        with pytest.raises(reconcile_module.LedgerNormalisationResolutionError), LedgerLock(str(ledger)) as locked:
+            reconcile_module._write_resolved_ledger(locked, str(ledger), kept, out_of_order)
+
+        assert ledger.read_bytes() == before
+
+    def test_resolution_dropping_a_kept_row_raises_and_writes_nothing(self, tmp_path: Path) -> None:
+        ledger = tmp_path / "executions.jsonl"
+        kept = "".join(f"{line}\n" for line in CHRONO_SORTED)
+        ledger.write_text(kept, encoding="utf-8")
+        before = ledger.read_bytes()
+
+        with pytest.raises(LedgerRewriteError), LedgerLock(str(ledger)) as locked:
+            reconcile_module._write_resolved_ledger(locked, str(ledger), kept, f"{CHRONO_SORTED[1]}\n")
+
+        assert ledger.read_bytes() == before
+
+    def test_reconcile_ledger_file_propagates_the_normalisation_error(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        ledger = tmp_path / "executions.jsonl"
+        ledger.write_text(_chronology_conflict([*CHRONO_UNSORTED, CHRONO_NEW_ROW], CHRONO_SORTED), encoding="utf-8")
+        before = ledger.read_bytes()
+
+        def out_of_order_resolution(_kept_lines: list[str], _other_lines: list[str]) -> list[str]:
+            return [CHRONO_NEW_ROW, *CHRONO_SORTED]
+
+        monkeypatch.setattr(reconcile_module, "resolve_normalisation_conflict", out_of_order_resolution)
+        with pytest.raises(reconcile_module.LedgerNormalisationResolutionError):
+            reconcile_ledger_file(str(ledger), prefix_side="theirs")
+
+        assert ledger.read_bytes() == before

@@ -163,3 +163,81 @@ def test_no_conflict_at_all_is_not_reported_as_resolved(tmp_path):
     repo = tmp_path / "clean"
     subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True, capture_output=True)
     assert resolve_ledger_only_conflicts(str(repo)) is False
+
+
+CHRONO_BASE = [_row("b2", "2026-11-02T00:00:00Z"), _row("b1", "2026-11-01T00:00:00Z")]
+CHRONO_NORMALISED = [_row("b1", "2026-11-01T00:00:00Z"), _row("b2", "2026-11-02T00:00:00Z")]
+
+
+def test_ours_chronological_normalisation_is_kept_and_their_new_rows_are_interleaved():
+    theirs = [*CHRONO_BASE, _row("t1", "2026-11-03T00:00:00Z")]
+
+    merged = interleave_ledger_rows(CHRONO_BASE, CHRONO_NORMALISED, theirs)
+
+    assert merged == [*CHRONO_NORMALISED, _row("t1", "2026-11-03T00:00:00Z")]
+
+
+def test_theirs_chronological_normalisation_is_kept_and_our_new_rows_are_interleaved():
+    ours = [*CHRONO_BASE, _row("o1", "2026-11-01T12:00:00Z")]
+
+    merged = interleave_ledger_rows(CHRONO_BASE, ours, CHRONO_NORMALISED)
+
+    assert merged == [
+        _row("b1", "2026-11-01T00:00:00Z"),
+        _row("o1", "2026-11-01T12:00:00Z"),
+        _row("b2", "2026-11-02T00:00:00Z"),
+    ]
+
+
+@pytest.mark.parametrize(
+    "normalised_side",
+    ["ours", "theirs"],
+)
+def test_a_rewritten_base_row_is_refused_whichever_side_normalises(normalised_side: str):
+    rewritten = [_row("b1", "2026-11-01T00:00:00Z"), _row("b2", "2026-11-02T00:00:01Z")]
+    ours, theirs = (CHRONO_NORMALISED, rewritten) if normalised_side == "ours" else (rewritten, CHRONO_NORMALISED)
+
+    with pytest.raises(ConflictResolutionError, match="not append-only"):
+        interleave_ledger_rows(CHRONO_BASE, ours, theirs)
+
+
+def _chronology_conflicting_repo(tmp_path: Path, theirs_rows: list[str]) -> Path:
+    repo = tmp_path / "repo"
+    subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True, capture_output=True)
+    ledger = repo / "holon-knowledge" / "ledger" / "executions.jsonl"
+    ledger.parent.mkdir(parents=True)
+    ledger.write_text("".join(f"{line}\n" for line in CHRONO_BASE), encoding="utf-8")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "base")
+    _git(repo, "checkout", "-q", "-b", "theirs")
+    ledger.write_text("".join(f"{line}\n" for line in theirs_rows), encoding="utf-8")
+    _git(repo, "commit", "-qam", "theirs")
+    _git(repo, "checkout", "-q", "main")
+    ledger.write_text("".join(f"{line}\n" for line in CHRONO_NORMALISED), encoding="utf-8")
+    _git(repo, "commit", "-qam", "ours")
+    merge = subprocess.run(["git", "merge", "--no-ff", "--no-edit", "theirs"], cwd=repo, capture_output=True)
+    assert merge.returncode != 0
+    return repo
+
+
+def test_a_normalisation_conflict_is_resolved_to_chronological_order_and_staged(tmp_path):
+    repo = _chronology_conflicting_repo(tmp_path, [*CHRONO_BASE, _row("t1", "2026-11-03T00:00:00Z")])
+
+    assert resolve_ledger_only_conflicts(str(repo)) is True
+
+    content = (repo / "holon-knowledge" / "ledger" / "executions.jsonl").read_text(encoding="utf-8")
+    assert content.splitlines() == [*CHRONO_NORMALISED, _row("t1", "2026-11-03T00:00:00Z")]
+    for base_row in CHRONO_BASE:
+        assert base_row in content
+    assert _git(repo, "diff", "--name-only", "--diff-filter=U") == ""
+
+
+def test_a_rewritten_theirs_row_leaves_the_normalisation_conflict_unresolved(tmp_path):
+    repo = _chronology_conflicting_repo(
+        tmp_path, [_row("b1", "2026-11-01T00:00:00Z"), _row("b2", "2026-11-02T00:00:01Z")]
+    )
+    before = (repo / "holon-knowledge" / "ledger" / "executions.jsonl").read_bytes()
+
+    assert resolve_ledger_only_conflicts(str(repo)) is False
+
+    assert (repo / "holon-knowledge" / "ledger" / "executions.jsonl").read_bytes() == before

@@ -3,6 +3,8 @@ from __future__ import annotations
 import http.client
 import json
 import re
+import subprocess
+import sys
 import time
 import urllib.request
 import zlib
@@ -10,6 +12,7 @@ from pathlib import Path
 
 import pytest
 
+from scripts import ci_timing_noise as noise
 from scripts.check_ci_runtime_budget import main as budget_main
 from scripts.ci_timing_gate import (
     OVERRIDE_LABEL,
@@ -37,6 +40,7 @@ from tests.ci_timing_fixtures import (
 )
 
 DEFAULTS = Thresholds()
+ADVISORY = Thresholds(ceiling=900.0, advisory_ceiling=True)
 
 
 @pytest.fixture(autouse=True)
@@ -93,6 +97,76 @@ def test_ceiling_fails_whatever_the_baseline_or_label(baselines: list[float], ov
 
 def test_exactly_at_ceiling_passes() -> None:
     assert evaluate(600.0, [], DEFAULTS, override=False).passed
+
+
+def test_ceiling_advisory_flag_defaults_to_false() -> None:
+    argv = ["compare", "--workflow", "w", "--job", "j", "--os", "o", "--start", "1.0"]
+    assert build_parser().parse_args(argv).ceiling_advisory == "false"
+    assert DEFAULTS.advisory_ceiling is False
+
+
+@pytest.mark.parametrize("baselines", [[], [800.0] * 5, [900.0] * 5])
+@pytest.mark.parametrize("override", [False, True])
+def test_advisory_ceiling_passes_whatever_the_baseline_or_label(baselines: list[float], override: bool) -> None:
+    verdict = evaluate(901.0, baselines, ADVISORY, override=override)
+    assert verdict.passed, verdict.lines
+    assert "::error::" not in verdict.lines[0]
+    assert "ceiling cannot be overridden" not in verdict.lines[0]
+
+
+def test_advisory_ceiling_warning_reads_like_the_ceiling_error() -> None:
+    line = noise.advisory_ceiling_warning(noise.over_ceiling(noise.took(682.0), 600.0))
+    assert line.startswith("::warning::")
+    assert "Job took 682 s, above the 600 s ceiling" in line
+    assert line.endswith("The ceiling is advisory for this job, so the gate does not fail.")
+
+
+def test_advisory_ceiling_still_fails_a_relative_regression() -> None:
+    verdict = evaluate(260.0, [100.0] * 5, Thresholds(advisory_ceiling=True), override=False)
+    assert not verdict.passed
+    assert verdict.lines[0].startswith("::error::Timing regression")
+
+
+def test_main_compare_above_advisory_ceiling_exits_zero_with_the_warning(capsys: pytest.CaptureFixture[str]) -> None:
+    args = gate_args("compare", "--ceiling-advisory", "true", "--ceiling", "900")
+    assert main(args, clock=fixed_clock(901.0), fetcher=fake_fetcher([record(850.0)] * 5)) == 0
+    out = capsys.readouterr().out
+    assert "::warning::Job took 901 s, above the 900 s ceiling" in out
+    assert "The ceiling is advisory for this job, so the gate does not fail." in out
+
+
+def test_main_record_above_advisory_ceiling_exits_zero_with_the_warning(capsys: pytest.CaptureFixture[str]) -> None:
+    args = gate_args("record", "--ceiling-advisory", "true", "--ceiling", "900")
+    assert main(args, clock=fixed_clock(901.0), fetcher=failing_fetcher) == 0
+    out = capsys.readouterr().out
+    assert "::warning::Job took 901 s, above the 900 s ceiling" in out
+    assert "The ceiling is advisory for this job, so the gate does not fail." in out
+
+
+def test_ceiling_advisory_true_runs_the_gate_script_and_exits_zero() -> None:
+    repo_root = Path(__file__).resolve().parents[3]
+    argv = [
+        sys.executable,
+        str(repo_root / "scripts" / "ci_timing_gate.py"),
+        "compare",
+        "--workflow",
+        "test-unit",
+        "--job",
+        "unit",
+        "--os",
+        "ubuntu-latest",
+        "--start",
+        str(time.time() - 700),
+        "--ceiling",
+        "600",
+        "--ceiling-advisory",
+        "true",
+    ]
+    result = subprocess.run(argv, capture_output=True, text=True, check=False)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "::warning::Job took" in result.stdout
+    assert "The ceiling is advisory for this job, so the gate does not fail." in result.stdout
+    assert "::error::" not in result.stdout
 
 
 @pytest.mark.parametrize("count", [0, 1, 4])
@@ -339,11 +413,11 @@ def test_parser_accepts_the_unit_workflow_command_with_every_flag_unchanged() ->
     start = content.index("python3 scripts/ci_timing_gate.py")
     command = content[start : content.index("- name:", start)]
     flags = ["--workflow", "--job", "--os", "--start", "--runs", "--tolerance", "--min-delta", "--ceiling"]
-    flags += ["--junit", "--repo", "--output", "--override-label-present"]
+    flags += ["--ceiling-advisory", "--junit", "--repo", "--output", "--override-label-present"]
     assert re.findall(r"--[a-z-]+", command) == flags
 
     values = ["test-unit", "unit-shard-1", "macos-latest", "1795524851", "5", "0.5", "150", "600"]
-    values += ["unit-report.xml", "owner/repo", "ci-timing/record.json", "true"]
+    values += ["true", "unit-report.xml", "owner/repo", "ci-timing/record.json", "true"]
     argv = ["compare", *(part for pair in zip(flags, values, strict=True) for part in pair)]
     assert vars(build_parser().parse_args(argv)) == {
         "mode": "compare",
@@ -355,6 +429,7 @@ def test_parser_accepts_the_unit_workflow_command_with_every_flag_unchanged() ->
         "tolerance": 0.5,
         "min_delta": 150.0,
         "ceiling": 600.0,
+        "ceiling_advisory": "true",
         "junit": "unit-report.xml",
         "repo": "owner/repo",
         "output": "ci-timing/record.json",
@@ -490,10 +565,20 @@ def test_unit_workflow_compares_with_main_per_runner_os() -> None:
     assert '--min-delta "${{ matrix.timing-min-delta }}"' in content
 
     assert "--ceiling 900" in content
+    assert "CEILING_ADVISORY: ${{ matrix.os == 'macos-latest' }}" in content
+    assert '--ceiling-advisory "$CEILING_ADVISORY"' in content
+    assert content.index("--ceiling 900") < content.index("--ceiling-advisory")
     assert "timing-regression-accepted" in content
     assert '--job "${{ matrix.timing-job }}"' in content
     assert "name: ci-timing-test-unit-${{ matrix.timing-job }}-${{ matrix.os }}" in content
     assert "if: github.event_name == 'push' && github.ref == 'refs/heads/main'" in content
+
+
+def test_only_the_unit_workflow_makes_the_ceiling_advisory() -> None:
+    repo_root = Path(__file__).resolve().parents[3]
+    workflows_dir = repo_root / ".github" / "workflows"
+    for name in ("test-stress.yml", "build-images.yml"):
+        assert "--ceiling-advisory" not in (workflows_dir / name).read_text(encoding="utf-8")
 
 
 def test_every_workflow_wires_start_and_check_steps() -> None:

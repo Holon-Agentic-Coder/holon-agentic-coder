@@ -45,7 +45,12 @@ class FakeGh:
     def __call__(self, cmd: list[str], **_kwargs: Any) -> SimpleNamespace:
         self.calls.append(list(cmd))
         subcommand = " ".join(cmd[1:3])
-        outcomes: dict[str, Any] = {"pr view": self.view, "pr diff": self.diff, "pr checks": self.checks}
+        outcomes: dict[str, Any] = {
+            "pr view": self.view,
+            "pr diff": self.diff,
+            "pr checks": self.checks,
+            "pr comment": (0, ""),
+        }
         if subcommand not in outcomes:
             raise AssertionError(f"unexpected gh argv {cmd}")
         outcome = outcomes[subcommand]

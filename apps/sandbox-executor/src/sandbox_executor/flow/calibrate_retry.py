@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import enum
+import logging
 import os
 import re
 import subprocess
@@ -24,6 +25,8 @@ from sandbox_executor.review_failure import (
     quota_wait_seconds,
     wait_ceiling,
 )
+
+logger = logging.getLogger(__name__)
 
 CALIBRATE_MAX_ATTEMPTS = 3
 # why: retry n (1-based) waits entry n - 1 and reuses the last entry once attempts outnumber the entries
@@ -150,6 +153,7 @@ def call_with_retries(
             except _NEVER_RETRIED:
                 raise
             except Exception as exc:
+                logger.warning("calibrate retry failed (%s)", type(exc).__name__)
                 time.sleep(state.record(exc))
                 if before_retry is not None:
                     before_retry(len(state.causes))

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import functools
 import json
+import logging
 import os
 import subprocess
 from collections.abc import Mapping
@@ -53,6 +54,8 @@ from sandbox_executor.flow.github.ci_timing_rerun import _retry_timing_noise
 from sandbox_executor.flow.github.ci_wait import CiWaitPolicy, wait_for_pending_ci
 from sandbox_executor.flow.github.ci_wait_timing import _gh_timing_lookup
 from sandbox_executor.knowledge import CredentialRedactor
+
+logger = logging.getLogger(__name__)
 
 MAX_REASON_CHARS = 300
 
@@ -142,6 +145,7 @@ def _commit_probe(check: _FinalHeadCheck, sha: str) -> Probe:
         try:
             proc = check.github.gh(argv, check.repo_dir)
         except Exception as exc:
+            logger.warning("final head check-run probe lookup failed (%s)", type(exc).__name__)
             return _lookup_failed(str(exc))
         if proc.returncode != 0:
             return _lookup_failed(proc.stderr or f"gh exited {proc.returncode}")
@@ -281,6 +285,7 @@ def check_final_head_ci(
         )
         return _retry_timing_noise(context.log, record, ci_status, eligible, rerun_once)
     except Exception as exc:
+        logger.warning("final head CI record failed (%s)", type(exc).__name__)
         return _record("unknown", CredentialRedactor.redact_text(str(exc))[:MAX_REASON_CHARS])
 
 

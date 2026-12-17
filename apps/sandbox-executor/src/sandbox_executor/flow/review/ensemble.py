@@ -136,6 +136,7 @@ def _dispatch_ensemble(
     try:
         return ensemble_fn(request, agent=context.agent, model=context.model, size=size), None
     except Exception as exc:
+        logger.warning("reviewer ensemble run failed (%s)", type(exc).__name__)
         return [], f"The reviewer ensemble could not run: {redact_agent_secrets(str(exc))}"
 
 
@@ -257,6 +258,7 @@ def _dispatch_review_ensemble(
 
         return reviewers, verdict, outcome_err
     except Exception as exc:
+        logger.warning("reviewer ensemble container dispatch failed (%s)", type(exc).__name__)
         return [], None, f"Reviewer ensemble container dispatch failed: {redact_agent_secrets(str(exc))}"
     finally:
         discard_forwarded_decision(context)

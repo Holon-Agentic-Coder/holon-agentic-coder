@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import logging
 import os
 import tempfile
 from dataclasses import dataclass, replace
@@ -26,6 +27,8 @@ from sandbox_executor.flow.target_sync_result import CodeResolution
 from sandbox_executor.module_budget_guard import MODULE_BUDGET_CONFIG, module_budget_change_authorised
 from sandbox_executor.plan_paths import plan_file_for_branch
 from sandbox_executor.redaction import redact_agent_secrets
+
+logger = logging.getLogger(__name__)
 
 # why: the ledger row carries the test result, so it is redacted and capped.
 TEST_RESULT_MAX_CHARS = 500
@@ -124,6 +127,7 @@ class _ConflictCodeResolver:
                 "reason": f"dispatch failed: launcher aborted with exit code {exc.exit_code}",
             }
         except Exception as exc:
+            logger.warning("conflict resolver dispatch failed (%s)", type(exc).__name__)
             return {"verdict": "agent_failed", "reason": f"dispatch failed: {exc}"}
         finally:
             with contextlib.suppress(OSError):

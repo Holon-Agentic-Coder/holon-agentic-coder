@@ -46,7 +46,9 @@ def silent_broad_handler_at(source: str) -> list[int]:
     return [
         node.lineno
         for node in ast.walk(tree)
-        if isinstance(node, ast.ExceptHandler) and _is_broad_exception_type(node.type) and not _handler_body_is_visible(node)
+        if isinstance(node, ast.ExceptHandler)
+        and _is_broad_exception_type(node.type)
+        and not _handler_body_is_visible(node)
     ]
 
 

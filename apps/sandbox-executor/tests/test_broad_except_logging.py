@@ -5,7 +5,6 @@ from datetime import UTC, datetime
 from types import SimpleNamespace
 
 import pytest
-
 from sandbox_executor.flow.github import ci_reverify
 from sandbox_executor.flow.github.ci_head_reruns import gh_run_rerunner
 from sandbox_executor.flow.github.ci_timing_rerun import _dispatch_rerun
@@ -38,7 +37,9 @@ class _RaisingGithub:
         ),
     ],
 )
-def test_rerun_and_lookup_handlers_log_class_not_text(logger_name: str, exercise, caplog: pytest.LogCaptureFixture) -> None:
+def test_rerun_and_lookup_handlers_log_class_not_text(
+    logger_name: str, exercise, caplog: pytest.LogCaptureFixture
+) -> None:
     caplog.set_level(logging.WARNING, logger=logger_name)
     result = exercise(caplog)
     records = [record for record in caplog.records if record.name == logger_name]

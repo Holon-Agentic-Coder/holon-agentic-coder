@@ -50,6 +50,8 @@ def _review_pr_number(context: FlowContext) -> int | None:
     payload = _review_payload(context)
     consensus = payload.get("consensus") or {}
     number = consensus.get("pr_number") if isinstance(consensus, dict) else None
+    if not isinstance(number, int | str):
+        return None
     try:
         parsed = int(number)
     except (TypeError, ValueError):

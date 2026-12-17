@@ -134,9 +134,10 @@ def _settle_ci(seams: GateSeams, target: str, observed: TerminalVerdict) -> Term
     raw = _fetch_raw_checks(seams.adapter, target)
     if raw is None:
         return _with_failure(observed, "checks_unreadable", _NO_CHECKS_CAUSE)
-    observed = replace(observed, ci=summarise_ci_checks(raw))
-    if observed.ci["failed"] == 0 and observed.ci["pending"] > 0:
-        settled = _await_settled_checks(seams, target, observed.ci)
+    rollup = summarise_ci_checks(raw)
+    observed = replace(observed, ci=rollup)
+    if rollup["failed"] == 0 and rollup["pending"] > 0:
+        settled = _await_settled_checks(seams, target, rollup)
         if settled is None:
             return _with_failure(observed, "checks_unreadable", _NO_CHECKS_CAUSE)
         observed = replace(observed, ci=settled)

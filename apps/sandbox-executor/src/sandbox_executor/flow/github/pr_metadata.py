@@ -147,6 +147,13 @@ def _issue_link_line(intent_data: dict[str, Any]) -> str | None:
     return f"{keyword} #{work_item}"
 
 
+def _closed_work_item(intent_data: dict[str, Any]) -> int | None:
+    link = _issue_link_line(intent_data)
+    if link is None or not link.startswith("Closes #"):
+        return None
+    return int(link.removeprefix("Closes #"))
+
+
 def _issue_link_lines(intent_data: dict[str, Any]) -> list[str]:
     link = _issue_link_line(intent_data)
     if link is None:
@@ -258,4 +265,4 @@ def generate_semantic_pr_metadata(
     body = "\n".join(body_lines)
     if links is None:
         return title, body
-    return title, "\n".join([*body_lines, *link_lines(links, body.splitlines())])
+    return title, "\n".join([*body_lines, *link_lines(links, body.splitlines(), _closed_work_item(intent_data))])

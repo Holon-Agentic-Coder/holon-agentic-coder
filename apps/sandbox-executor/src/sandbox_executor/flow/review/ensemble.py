@@ -15,6 +15,7 @@ from sandbox_executor.flow.dispatch import _dispatch_role
 from sandbox_executor.flow.git_refs import _resolve_branch_ref
 from sandbox_executor.flow.github import pr_links
 from sandbox_executor.flow.github.pr import generate_semantic_pr_metadata
+from sandbox_executor.flow.github.watch_merges import MergeWatchError, repo_from_remote
 from sandbox_executor.flow.review.delta_review import selective_rereview_plan, take_selective_plan
 from sandbox_executor.flow.review.delta_review_forwarding import discard_forwarded_decision, forward_scoped_decision
 from sandbox_executor.flow.review.delta_review_request import scoped_review_request
@@ -47,10 +48,21 @@ def _planning_runner(context: FlowContext) -> dict[str, str]:
     return {"agent": context.agent, "model": context.model}
 
 
+def _origin_slug(context: FlowContext) -> str | None:
+    if getattr(context, "closing_issue", None) is None:
+        return None
+    try:
+        return repo_from_remote(getattr(context, "target_worktree", None))
+    except (MergeWatchError, OSError):
+        return None
+
+
 def _pull_request_links(context: FlowContext) -> pr_links.PullRequestLinks | None:
     try:
         return pr_links.pull_request_links(
-            getattr(context, "closing_issue", None), getattr(context, "superseded_pull_requests", None) or []
+            getattr(context, "closing_issue", None),
+            getattr(context, "superseded_pull_requests", None) or [],
+            _origin_slug(context),
         )
     except (TypeError, ValueError) as exc:
         logger.debug("Non-fatal PR link rendering in review loop: %s", exc)

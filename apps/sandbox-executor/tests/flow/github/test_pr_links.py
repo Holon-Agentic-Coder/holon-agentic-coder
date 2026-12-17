@@ -79,6 +79,13 @@ def test_link_lines_skip_identical_existing_lines():
     assert link_lines(links, ["Supersedes #5", "Closes #5"]) == ["Closes octo/widgets#5"]
 
 
+def test_link_lines_skip_the_closed_work_item_of_the_origin():
+    links = pull_request_links(f"{ORIGIN}#42", [5], ORIGIN)
+    assert link_lines(links, [], 42) == ["Supersedes #5"]
+    assert link_lines(links, [], 7) == ["Supersedes #5", f"Closes {ORIGIN}#42"]
+    assert link_lines(pull_request_links(f"{ORIGIN}#42", []), [], 42) == [f"Closes {ORIGIN}#42"]
+
+
 def test_link_lines_are_empty_without_links():
     assert link_lines(pull_request_links(None, []), ["anything"]) == []
 

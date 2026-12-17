@@ -24,6 +24,7 @@ class IssueReference:
 class PullRequestLinks:
     closing_issue: str | None
     superseded: tuple[int, ...]
+    origin_slug: str | None = None
 
     @property
     def is_empty(self) -> bool:
@@ -60,13 +61,26 @@ def _canonical_issue(closing_issue: Any) -> str | None:
     return None
 
 
-def pull_request_links(closing_issue: Any, superseded: Iterable[Any]) -> PullRequestLinks:
-    return PullRequestLinks(closing_issue=_canonical_issue(closing_issue), superseded=_positive_numbers(superseded))
+def pull_request_links(
+    closing_issue: Any, superseded: Iterable[Any], origin_slug: str | None = None
+) -> PullRequestLinks:
+    return PullRequestLinks(
+        closing_issue=_canonical_issue(closing_issue), superseded=_positive_numbers(superseded), origin_slug=origin_slug
+    )
 
 
-def link_lines(links: PullRequestLinks, existing_lines: Iterable[str]) -> list[str]:
+def _closes_work_item(links: PullRequestLinks, closed_work_item: int | None) -> bool:
+    if links.origin_slug is None or closed_work_item is None:
+        return False
+    return links.closing_issue == f"{links.origin_slug}#{closed_work_item}"
+
+
+def link_lines(
+    links: PullRequestLinks, existing_lines: Iterable[str], closed_work_item: int | None = None
+) -> list[str]:
     candidates = [f"Supersedes #{number}" for number in links.superseded]
-    if links.closing_issue is not None:
+    # why: the Linked Issue section's 'Closes #<work_item>' already closes the same origin issue
+    if links.closing_issue is not None and not _closes_work_item(links, closed_work_item):
         candidates.append(f"Closes {links.closing_issue}")
     existing = set(existing_lines)
     return [line for line in candidates if line not in existing]

@@ -256,7 +256,12 @@ def test_create_body_ends_with_the_closing_line():
     assert body.splitlines()[-1] == f"Closes {HAC_ISSUE}"
 
 
-def test_rewrite_from_one_context_renders_the_same_body():
+@pytest.fixture
+def octo_origin(monkeypatch):
+    monkeypatch.setattr(ensemble, "repo_from_remote", lambda _worktree=None: "octo/widgets")
+
+
+def test_rewrite_from_one_context_renders_the_same_body(octo_origin):
     context = FlowContext(token_reduce=False, intent_data=LINK_INTENT, closing_issue=HAC_ISSUE)
     context.superseded_pull_requests = [12, 5]
     first_title, first_body = ensemble._semantic_pr_text(context)
@@ -284,6 +289,24 @@ def test_a_work_item_and_another_issue_are_both_listed():
     body = linked_body(LINK_INTENT, "octo/widgets#7", [])
     assert body.splitlines().count("Closes #42") == 1
     assert body.splitlines()[-1] == "Closes octo/widgets#7"
+
+
+def test_the_work_item_issue_in_the_origin_is_not_written_twice():
+    links = pull_request_links(HAC_ISSUE, [], "Holon-Agentic-Coder/holon-agentic-coder")
+    assert generate_semantic_pr_metadata(LINK_INTENT, LINK_PLAN, links=links)[1] == NO_LINK_BODY
+
+
+def test_a_referenced_work_item_still_gets_the_closing_line():
+    intent = {**LINK_INTENT, "work_item_close": False}
+    links = pull_request_links(HAC_ISSUE, [], "Holon-Agentic-Coder/holon-agentic-coder")
+    assert generate_semantic_pr_metadata(intent, LINK_PLAN, links=links)[1].splitlines()[-1] == f"Closes {HAC_ISSUE}"
+
+
+def test_the_review_loop_skips_the_work_item_issue_of_the_origin(monkeypatch):
+    monkeypatch.setattr(ensemble, "repo_from_remote", lambda _worktree=None: "octo/widgets")
+    context = FlowContext(token_reduce=False, intent_data=LINK_INTENT, closing_issue="octo/widgets#42")
+    context.stage_results["plan"] = StageResult(stage=FlowStage.PLAN, payload=LINK_PLAN)
+    assert ensemble._semantic_pr_text(context)[1] == NO_LINK_BODY
 
 
 def test_a_link_rendering_failure_falls_back_to_the_no_link_body(monkeypatch):

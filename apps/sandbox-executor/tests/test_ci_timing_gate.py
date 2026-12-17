@@ -574,11 +574,35 @@ def test_unit_workflow_compares_with_main_per_runner_os() -> None:
     assert "if: github.event_name == 'push' && github.ref == 'refs/heads/main'" in content
 
 
-def test_only_the_unit_workflow_makes_the_ceiling_advisory() -> None:
+@pytest.mark.parametrize(
+    ("workflow_name", "ceiling"),
+    [("test-stress.yml", "900"), ("build-images.yml", "600")],
+)
+def test_workflow_pins_the_literal_advisory_flag_directly_after_its_ceiling(workflow_name: str, ceiling: str) -> None:
+    repo_root = Path(__file__).resolve().parents[3]
+    content = (repo_root / ".github" / "workflows" / workflow_name).read_text(encoding="utf-8")
+    start = content.index("python3 scripts/ci_timing_gate.py")
+    command = content[start : content.index("- name:", start)]
+    flags = re.findall(r"--[a-z-]+", command)
+    ceiling_position = flags.index("--ceiling")
+    assert command.count(f"--ceiling {ceiling} ") == 1
+    assert flags[ceiling_position + 1] == "--ceiling-advisory"
+    assert "--ceiling-advisory true " in command
+    assert "--ceiling-advisory $" not in command
+
+
+def test_every_workflow_calling_the_gate_with_a_ceiling_also_sets_the_advisory_flag() -> None:
     repo_root = Path(__file__).resolve().parents[3]
     workflows_dir = repo_root / ".github" / "workflows"
-    for name in ("test-stress.yml", "build-images.yml"):
-        assert "--ceiling-advisory" not in (workflows_dir / name).read_text(encoding="utf-8")
+    ceiling_callers = []
+    for path in sorted(workflows_dir.glob("*.yml")):
+        text = path.read_text(encoding="utf-8")
+        # why: the trailing space keeps prose mentions of "--ceiling" (README examples, comments) from matching a real flag call
+        if "scripts/ci_timing_gate.py" in text and "--ceiling " in text:
+            ceiling_callers.append(path.name)
+    assert ceiling_callers == ["build-images.yml", "test-stress.yml", "test-unit.yml"]
+    for name in ceiling_callers:
+        assert "--ceiling-advisory" in (workflows_dir / name).read_text(encoding="utf-8")
 
 
 def test_every_workflow_wires_start_and_check_steps() -> None:

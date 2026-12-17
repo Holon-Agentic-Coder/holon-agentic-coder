@@ -1,8 +1,7 @@
 from __future__ import annotations
 
 import os
-import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
@@ -23,6 +22,10 @@ from sandbox_executor.review_ensemble import (
 )
 from sandbox_executor.review_transient_retry import is_transient_reviewer_failure, retry_transient_reviewer
 from sandbox_executor.turns import TurnResult
+
+from tests.flow.sleep_patch import scoped_sleep_patch
+
+RETRY_MODULE = "sandbox_executor.review_transient_retry"
 
 TEMPLATE_PATH = Path(__file__).resolve().parents[3] / "holon-config" / "prompts" / "review_loop.template.md"
 TRANSIENT_REASON = "the reviewer exited with code 1 (other: upstream error: Request Timed Out)"
@@ -222,7 +225,7 @@ def ensemble_seams(turn_runner: FakeTurnRunner) -> dict[str, Any]:
 
 def record_dispatch_events(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, actions: Sequence[tuple[Any, ...]]
-) -> tuple[list[tuple[str, str]], FakeTurnRunner]:
+) -> tuple[list[tuple[str, str]], FakeTurnRunner, Callable[[float], None]]:
     events: list[tuple[str, str]] = []
     real_remove = review_ensemble._remove_scratch
 
@@ -234,12 +237,11 @@ def record_dispatch_events(
         events.append(("sleep", f"{seconds:g}"))
 
     monkeypatch.setattr(review_ensemble, "_remove_scratch", remove_scratch)
-    monkeypatch.setattr(time, "sleep", record_sleep)
-    return events, FakeTurnRunner(tmp_path, actions, events)
+    return events, FakeTurnRunner(tmp_path, actions, events), record_sleep
 
 
 def test_dispatch_reruns_only_the_failing_reviewer(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    events, turn_runner = record_dispatch_events(
+    events, turn_runner, record_sleep = record_dispatch_events(
         tmp_path,
         monkeypatch,
         [
@@ -249,9 +251,10 @@ def test_dispatch_reruns_only_the_failing_reviewer(tmp_path: Path, monkeypatch: 
             ("write", report("clean three")),
         ],
     )
-    results = run_ensemble(
-        make_request(tmp_path), agent="fake-agent", model="fake-model", size=3, **ensemble_seams(turn_runner)
-    )
+    with scoped_sleep_patch(RETRY_MODULE, record_sleep):
+        results = run_ensemble(
+            make_request(tmp_path), agent="fake-agent", model="fake-model", size=3, **ensemble_seams(turn_runner)
+        )
 
     assert [result.status for result in results] == [ReviewerStatus.COMPLETED] * 3
     assert turn_runner.calls == ["reviewer-1", "reviewer-1", "reviewer-2", "reviewer-3"]
@@ -263,7 +266,7 @@ def test_dispatch_reruns_only_the_failing_reviewer(tmp_path: Path, monkeypatch: 
 
 
 def test_dispatch_exhausted_retry_halts_with_the_failed_result(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    events, turn_runner = record_dispatch_events(
+    events, turn_runner, record_sleep = record_dispatch_events(
         tmp_path,
         monkeypatch,
         [
@@ -274,9 +277,10 @@ def test_dispatch_exhausted_retry_halts_with_the_failed_result(tmp_path: Path, m
             ("write", report("clean three")),
         ],
     )
-    results = run_ensemble(
-        make_request(tmp_path), agent="fake-agent", model="fake-model", size=3, **ensemble_seams(turn_runner)
-    )
+    with scoped_sleep_patch(RETRY_MODULE, record_sleep):
+        results = run_ensemble(
+            make_request(tmp_path), agent="fake-agent", model="fake-model", size=3, **ensemble_seams(turn_runner)
+        )
 
     assert [result.status for result in results] == [
         ReviewerStatus.FAILED,

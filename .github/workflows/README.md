@@ -740,12 +740,15 @@ rate limit is hit) are merged into one warning that counts them and names the fi
 `promote-ledger.yml` runs `holon ledger promote` on `main`. The command appends the pending fragment rows under
 `holon-knowledge/ledger/pending/` to the canonical ledgers, additions only, once enough root intents have fragments (see
 [Promotion](../../docs/ledger_fragments.md#promotion)); a manual dispatch with `force` set promotes whatever the count.
-Held fragments (see [Promotion](../../docs/ledger_fragments.md#promotion)) stay pending. The job then commits the result
-as `holon-ledger-bot` on a new `holon-ledger-promote/run-<run id>` branch, pushes that branch and opens a pull request
-into `main`. It never pushes to `main`, never merges and never enables auto-merge: the promotion lands through the
-normal required checks and a human merge. Pending fragments are promoted by post-merge promotion pull requests; this
-scheduled workflow is an optional fallback that runs only when `HOLON_LEDGER_BOT_TOKEN` is set. Both paths stay side by
-side and nothing is retired.
+The command places each promoted row by `created_at` between kept canonical rows instead of always appending at the end,
+never moving an existing canonical row, so a late-merging flow's older fragment no longer leaves the committed ledger
+out of `created_at` order and the normaliser check and the committed-ledgers test stay green. Held fragments (see
+[Promotion](../../docs/ledger_fragments.md#promotion)) stay pending. The job then commits the result as
+`holon-ledger-bot` on a new `holon-ledger-promote/run-<run id>` branch, pushes that branch and opens a pull request into
+`main`. It never pushes to `main`, never merges and never enables auto-merge: the promotion lands through the normal
+required checks and a human merge. Pending fragments are promoted by post-merge promotion pull requests; this scheduled
+workflow is an optional fallback that runs only when `HOLON_LEDGER_BOT_TOKEN` is set. Both paths stay side by side and
+nothing is retired.
 
 - **Optional fallback without the secret.** The job-level environment carries `HOLON_LEDGER_BOT_TOKEN` from the
   repository secret. When it is empty, `Checkout pending ledger directory` performs a read-only sparse checkout of

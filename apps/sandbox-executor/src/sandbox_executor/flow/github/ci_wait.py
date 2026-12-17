@@ -107,7 +107,7 @@ def _notify_transitions(
     if callback is None or not finished:
         return
     # why: a broken streaming listener must not abort the wait; the settled diff still drives the result
-    with contextlib.suppress(_TRANSITION_ERRORS):
+    with contextlib.suppress(*_TRANSITION_ERRORS):
         callback(finished)
 
 

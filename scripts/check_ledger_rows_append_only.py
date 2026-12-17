@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import argparse
+import json
 import subprocess
 import sys
+from datetime import UTC, datetime
 from pathlib import Path
 
 from scripts.check_ledger_stores import LEDGER_DIR, REPO_ROOT, canonical_path, classify
@@ -67,10 +69,43 @@ def compare_rows(path: str, base_rows: list[bytes], head_rows: list[bytes]) -> l
             problems.append(f"{path}:{index + 1}: {label}")
             # why: a replacement row pairs with the one base row it replaced, so the next base row is not also changed.
             cursor += label == "changed"
-    if len(problems) > MAX_PROBLEMS_PER_FILE:
-        hidden = len(problems) - MAX_PROBLEMS_PER_FILE
-        problems = [*problems[:MAX_PROBLEMS_PER_FILE], f"{path}: ... and {hidden} more"]
-    return problems
+    return cap_problems(path, problems)
+
+
+def cap_problems(path: str, problems: list[str]) -> list[str]:
+    if len(problems) <= MAX_PROBLEMS_PER_FILE:
+        return problems
+    hidden = len(problems) - MAX_PROBLEMS_PER_FILE
+    return [*problems[:MAX_PROBLEMS_PER_FILE], f"{path}: ... and {hidden} more"]
+
+
+def out_of_order_rows(path: str, head_rows: list[bytes]) -> list[str]:
+    problems: list[str] = []
+    latest = datetime.min.replace(tzinfo=UTC)
+    for number, row in enumerate(head_rows, start=1):
+        instant = _created_at_instant(row)
+        if instant is None:
+            continue
+        if instant < latest:
+            problems.append(f"{path}:{number}: out of created_at order")
+        else:
+            latest = instant
+    return cap_problems(path, problems)
+
+
+def _created_at_instant(row: bytes) -> datetime | None:
+    try:
+        created_at = json.loads(row).get("created_at")
+    except (ValueError, AttributeError):
+        return None
+    if not isinstance(created_at, str):
+        return None
+    try:
+        instant = datetime.fromisoformat(created_at.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    # why: the writers stamp Z, so a naive created_at already means a UTC instant.
+    return instant if instant.tzinfo else instant.replace(tzinfo=UTC)
 
 
 def _missing_row_label(
@@ -108,7 +143,15 @@ def check_append_only(repo: Path, base: str, head: str) -> tuple[list[str], int]
             problems += [removed] if removed else []
             continue
         problems += compare_rows(path, rows(base_blobs[path]), rows(head_blobs[path]))
+    for path, blob in head_blobs.items():
+        if _is_canonical_ledger(path):
+            problems += out_of_order_rows(path, rows(blob))
     return problems, len(base_paths)
+
+
+def _is_canonical_ledger(path: str) -> bool:
+    hit = classify(path)
+    return hit is not None and hit[0] == "canonical"
 
 
 def main(argv: list[str] | None = None) -> int:

@@ -208,7 +208,7 @@ class _StreamingCoordinator:
                 cfg.context, target_worktree=worktree or cfg.context.target_worktree, skip_push=True
             )
             resolver_input = ResolverInput(list(issue.findings), cfg.action_ids, tuple(cfg.rejected_findings))
-            if cfg.run_resolver_fn is None or worktree is None:
+            if cfg.run_resolver_fn is None or not worktree:
                 issue.outcome = _run_resolver_pass(
                     worker_ctx, cfg.target, cfg.iteration, resolver_input, cfg.run_resolver_fn
                 )
@@ -254,7 +254,7 @@ class _StreamingCoordinator:
         try:
             with ThreadPoolExecutor(max_workers=4) as executor:
                 with self._lock:
-                    queued, self._queued, self._executor = [], list(self._queued), executor
+                    queued, self._queued, self._executor = list(self._queued), [], executor
                     for issue in queued:
                         self._futures[issue.issue_key] = executor.submit(self._resolve_issue, issue)
                 settled = self._settle(initial_status)

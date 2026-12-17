@@ -6,12 +6,8 @@ import sys
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
-try:
-    from scripts.ci_bookkeeping_api import GateClient, Opener, load_event
-    from scripts.ci_timing_gate import API_ROOT, build_request, default_opener
-except ImportError:  # why: running as a script file puts only scripts/ on sys.path
-    from ci_bookkeeping_api import GateClient, Opener, load_event
-    from ci_timing_gate import API_ROOT, build_request, default_opener
+from scripts.ci_bookkeeping_api import PAGE_SIZE, GateClient, Opener, load_event
+from scripts.ci_timing_gate import API_ROOT, build_request, default_opener
 
 MAIN_BRANCH = "main"
 CAPACITY_RERUN_RULE = "capacity-rerun-macos-capacity-cancel"
@@ -79,7 +75,8 @@ def decide_rerun(run: Mapping[str, object], jobs: Sequence[Mapping[str, object]]
 
 
 def run_jobs(client: GateClient, run_id: int) -> list[dict[str, object]]:
-    jobs = client.get_json(f"actions/runs/{run_id}/jobs").get("jobs")
+    # why: the jobs endpoint defaults to a 30-job page, so a longer run would hide the failed job without per_page.
+    jobs = client.get_json(f"actions/runs/{run_id}/jobs?per_page={PAGE_SIZE}").get("jobs")
     if not isinstance(jobs, list) or not all(isinstance(job, dict) for job in jobs):
         raise ValueError("the jobs answer has no job list")
     return jobs

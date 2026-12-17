@@ -169,6 +169,14 @@ def test_run_jobs_refuses_an_answer_without_a_job_list() -> None:
         run_jobs(client, RUN_ID)
 
 
+def test_run_jobs_asks_for_a_full_page_so_a_long_job_list_is_never_truncated() -> None:
+    requests: list[urllib.request.Request] = []
+    client = GateClient(REPO, TOKEN, _recording_opener(jobs_answer([]), requests))
+    assert run_jobs(client, RUN_ID) == []
+    (request,) = requests
+    assert request.full_url == f"{API_ROOT}/repos/{REPO}/actions/runs/{RUN_ID}/jobs?per_page=100"
+
+
 def test_handle_refuses_an_event_without_a_workflow_run() -> None:
     decision = handle({"action": "completed"}, REPO, TOKEN, _refusing_opener)
     assert decision.rerun is False

@@ -14,7 +14,10 @@ from sandbox_executor.cli.commands._flow_terminal_gate import (
 )
 from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.github.adapter import GitHubAdapter
+from sandbox_executor.flow.limit_wait import BEYOND_WINDOW, LIMIT_WAIT_KEY, limit_parked_exit_code
+from sandbox_executor.flow.review.proxy_env import review_proxy_env
 from sandbox_executor.flow.stage_status import _PIPELINE_STOP_STATUSES
+from sandbox_executor.flow_limits import LIMIT_PARKED_EXIT_CODE
 from sandbox_executor.redaction import redact_agent_secrets
 
 _READY_MARKER_PREFIX = "<!-- holon-pr-ready:"
@@ -50,6 +53,8 @@ def _review_pr_number(context: FlowContext) -> int | None:
     payload = _review_payload(context)
     consensus = payload.get("consensus") or {}
     number = consensus.get("pr_number") if isinstance(consensus, dict) else None
+    if not number and isinstance(payload.get("pr"), dict):
+        number = payload["pr"].get("pr_number")
     if not isinstance(number, int | str):
         return None
     try:
@@ -89,6 +94,27 @@ def _halted_state(context: FlowContext, path: str) -> dict[str, Any]:
         "slug": _flow_slug(context),
         "cause": _halt_cause(context),
     }
+
+
+def _limit_park_marker(context: FlowContext) -> dict[str, Any] | None:
+    for stage in reversed(_STAGE_ORDER):
+        result = context.stage_results.get(stage)
+        marker = (result.payload or {}).get(LIMIT_WAIT_KEY) if result else None
+        if isinstance(marker, dict) and marker.get("status") == BEYOND_WINDOW:
+            return marker
+    return None
+
+
+def _limit_parked_state(context: FlowContext, path: str) -> dict[str, Any]:
+    marker = _limit_park_marker(context) or {}
+    resume_after = str(marker.get("resume_after") or "the quota reset")
+    state = _halted_state(context, path)
+    state["status"] = "parked"
+    state["next_action"] = f"after the quota reset at {resume_after}, resume holon flow; state file at {path}"
+    state["cause"] = redact_agent_secrets(
+        f"the runner is out of quota; the reset at {resume_after} lies beyond the wait window"
+    )
+    return state
 
 
 def _verdict_state(context: FlowContext, verdict: TerminalVerdict, path: str) -> dict[str, Any]:
@@ -134,28 +160,37 @@ def _ready_comment_posted(comments: tuple[Any, ...], head_sha: str) -> bool:
     return any(isinstance(comment, dict) and marker in str(comment.get("body") or "") for comment in comments)
 
 
-def _post_ready_comment(adapter: GitHubAdapter, pr_ref: str, verdict: TerminalVerdict) -> None:
+def _post_ready_comment(adapter: GitHubAdapter, pr_ref: str, verdict: TerminalVerdict) -> str | None:
     if not verdict.head_sha or _ready_comment_posted(verdict.comments, verdict.head_sha):
-        return
-    adapter.post_comment(pr_ref, _ready_comment_body(verdict.head_sha))
+        return None
+    res = adapter.post_comment(pr_ref, _ready_comment_body(verdict.head_sha))
+    if res.ok:
+        return None
+    return redact_agent_secrets(res.error or res.output or "gh pr comment failed")
 
 
-def _gate_seams(target_worktree: str) -> GateSeams:
-    return GateSeams(adapter=GitHubAdapter(target_worktree))
+def _gate_seams(context: FlowContext) -> GateSeams:
+    return GateSeams(adapter=GitHubAdapter(context.target_worktree, review_proxy_env(context)))
 
 
 def apply_terminal_gate(context: FlowContext, pipeline_exit: int, result_dict: dict[str, Any]) -> int:
     path = state_file_path(context.target_worktree, _flow_slug(context))
     result_dict["state_file"] = path
     if pipeline_exit != 0:
-        _write_state_file(path, _halted_state(context, path))
+        parked = limit_parked_exit_code(context.stage_results.values()) == LIMIT_PARKED_EXIT_CODE
+        _write_state_file(path, _limit_parked_state(context, path) if parked else _halted_state(context, path))
         return pipeline_exit
-    verdict = evaluate_terminal_gate(
-        _gate_seams(context.target_worktree), context.execution_branch or "", _review_pr_number(context)
-    )
+    seams = _gate_seams(context)
+    verdict = evaluate_terminal_gate(seams, context.execution_branch or "", _review_pr_number(context))
     _write_state_file(path, _verdict_state(context, verdict, path))
     print(terminal_gate_report_line(verdict), file=sys.stderr)
     if not verdict.ready:
         return 1
-    _post_ready_comment(GitHubAdapter(context.target_worktree), verdict.pr_number, verdict)
+    comment_error = _post_ready_comment(seams.adapter, verdict.pr_number, verdict)
+    if comment_error is not None:
+        print(
+            f"WARNING: Failed to post the Ready to merge comment on PR {verdict.pr_number}: {comment_error}",
+            file=sys.stderr,
+        )
+        _write_state_file(path, {**_verdict_state(context, verdict, path), "comment_error": comment_error})
     return 0

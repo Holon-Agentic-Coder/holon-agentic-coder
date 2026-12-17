@@ -10,6 +10,7 @@ from sandbox_executor.cli.commands import flow as flow_command
 from sandbox_executor.cli.commands._flow_terminal import apply_terminal_gate
 from sandbox_executor.flow.context import FlowContext, FlowStage, StageResult, StageStatus
 from sandbox_executor.flow.github.adapter import GitHubAdapter
+from sandbox_executor.flow.limit_wait import BEYOND_WINDOW, LIMIT_WAIT_KEY
 
 from tests.cli.test_flow_terminal_gate import FakeGh, _view_payload
 
@@ -69,7 +70,8 @@ def _run(
     monkeypatch.setattr(flow_command, "redirect_default_branch_target", lambda *_a, **_k: None)
     monkeypatch.setattr(flow_command, "_build_flow_context", lambda *_a, **_k: context)
     monkeypatch.setattr(flow_command.cli, "run_flow_pipeline", pipeline or (lambda **_kwargs: {}))
-    monkeypatch.setattr(terminal, "GitHubAdapter", lambda repo: GitHubAdapter(repo, run=gh))
+    monkeypatch.setattr(terminal, "GitHubAdapter", lambda repo, proxy_env=None: GitHubAdapter(repo, proxy_env, run=gh))
+    monkeypatch.setattr(terminal, "review_proxy_env", lambda _context: {})
     with pytest.raises(SystemExit) as exited:
         flow_command.run(args)
     return exited.value.code
@@ -190,6 +192,98 @@ def test_a_halted_run_writes_the_state_file_without_calling_github(
     assert "executor halted" in state["cause"]
     assert state["calibration_ev"] is None
     assert gh.calls == []
+
+
+def test_a_failed_ready_comment_warns_and_records_the_error_in_the_state_file(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    gh = FakeGh(comment=(1, "gh pr comment failed"))
+    context = _context(tmp_path)
+    code = _run(
+        monkeypatch,
+        _parse(),
+        context,
+        gh,
+        _pipeline_filling(
+            review=StageResult(
+                stage=FlowStage.REVIEW, status=StageStatus.APPROVED, payload={"consensus": {"approved": True}}
+            ),
+        ),
+    )
+    assert code == 0
+    state = _state(tmp_path)
+    assert state["status"] == "ready"
+    assert "failed" in state["comment_error"]
+    warnings = [line for line in capsys.readouterr().err.splitlines() if "Ready to merge comment" in line]
+    assert len(warnings) == 1
+
+
+def test_a_limit_parked_run_records_a_parked_state_and_exits_three(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    gh = FakeGh()
+    context = _context(tmp_path)
+    context.stage_results["review"] = StageResult(
+        stage=FlowStage.REVIEW,
+        status=StageStatus.FAILED,
+        payload={
+            LIMIT_WAIT_KEY: {
+                "status": BEYOND_WINDOW,
+                "resume_after": "2025-01-01T00:00:00+00:00",
+                "max_wait_seconds": 3600,
+            }
+        },
+        error="out of quota",
+    )
+    code = _run(monkeypatch, _parse(), context, gh)
+    assert code == 3
+    state = _state(tmp_path)
+    assert set(state) == _STATE_KEYS
+    assert state["status"] == "parked"
+    assert "quota" in state["cause"]
+    assert "2025-01-01T00:00:00+00:00" in state["next_action"]
+    assert gh.calls == []
+
+
+def test_the_review_payload_pr_pr_number_is_used_when_consensus_omits_it(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    gh = FakeGh()
+    code = _run(
+        monkeypatch,
+        _parse(),
+        _context(tmp_path),
+        gh,
+        _pipeline_filling(
+            review=StageResult(
+                stage=FlowStage.REVIEW,
+                status=StageStatus.APPROVED,
+                payload={"consensus": {"approved": True}, "pr": {"pr_number": 77}},
+            ),
+        ),
+    )
+    assert code == 0
+    assert gh.calls[0][1:4] == ["pr", "view", "77"]
+
+
+def test_the_gate_adapter_is_built_once_with_the_review_proxy_env(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    gh = FakeGh()
+    seen: list[Any] = []
+
+    def _adapter(repo: str, proxy_env: dict[str, str] | None = None) -> GitHubAdapter:
+        seen.append(proxy_env)
+        return GitHubAdapter(repo, proxy_env, run=gh)
+
+    monkeypatch.setattr(terminal, "review_proxy_env", lambda _context: {"HTTPS_PROXY": "http://proxy:3128"})
+    monkeypatch.setattr(terminal, "GitHubAdapter", _adapter)
+    context = _context(tmp_path)
+    context.stage_results["review"] = StageResult(
+        stage=FlowStage.REVIEW, status=StageStatus.APPROVED, payload={"consensus": {"approved": True}}
+    )
+    assert terminal.apply_terminal_gate(context, 0, {}) == 0
+    assert seen == [{"HTTPS_PROXY": "http://proxy:3128"}]
 
 
 def test_a_handler_namespace_without_a_dry_run_attribute_counts_as_not_a_dry_run(

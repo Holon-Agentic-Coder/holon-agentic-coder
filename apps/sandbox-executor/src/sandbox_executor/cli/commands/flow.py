@@ -291,7 +291,6 @@ def run(args: argparse.Namespace) -> int | None:
         _report_flow_summary(context, result_dict, bool(args.json))
 
         sys.exit(exit_code)
-        return None
     except Exception as e:
         print(f"Error during flow execution: {cli.redact_cli_error(e)}", file=sys.stderr)
         sys.exit(1)

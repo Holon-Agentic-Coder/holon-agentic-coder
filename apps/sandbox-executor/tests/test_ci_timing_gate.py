@@ -597,7 +597,7 @@ def test_every_workflow_calling_the_gate_with_a_ceiling_also_sets_the_advisory_f
     ceiling_callers = []
     for path in sorted(workflows_dir.glob("*.yml")):
         text = path.read_text(encoding="utf-8")
-        # why: the trailing space keeps prose mentions of "--ceiling" (README examples, comments) from matching a real flag call
+        # why: the trailing space in "--ceiling " keeps prose mentions from matching a real flag call
         if "scripts/ci_timing_gate.py" in text and "--ceiling " in text:
             ceiling_callers.append(path.name)
     assert ceiling_callers == ["build-images.yml", "test-stress.yml", "test-unit.yml"]

@@ -23,8 +23,7 @@ _APPLIED_LAYERS = (*FILE_LAYERS, "process")
 RESOLVED_MARKER = "HOLON_CONFIG_RESOLVED"
 ALLOWED_NON_HOLON_KEYS = frozenset({"GITHUB_TOKEN"})
 RESERVED_KEYS = frozenset({"HOLON_ROLE", RESOLVED_MARKER, PREFLIGHT_SKIP_ENV_VAR, *HOST_SET_KEYS}) | RETIRED_ENV_VARS
-# why: the maintainer authorisation gate is a host-side credential the role container never needs; its _AUTH
-# suffix is not caught by the suffix rule below.
+# why: the gate credential ends in _AUTH, which the suffix rule below does not catch, and no role container needs it.
 SECRET_KEYS = frozenset(
     {
         "HOLON_AGENT_OAUTH_TOKEN",

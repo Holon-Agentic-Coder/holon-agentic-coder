@@ -70,9 +70,10 @@ def pull_request_links(
 
 
 def _closes_work_item(links: PullRequestLinks, closed_work_item: int | None) -> bool:
-    if links.origin_slug is None or closed_work_item is None:
+    if links.closing_issue is None or links.origin_slug is None or closed_work_item is None:
         return False
-    return links.closing_issue == f"{links.origin_slug}#{closed_work_item}"
+    # why: GitHub owner and repository names are case-insensitive
+    return links.closing_issue.casefold() == f"{links.origin_slug}#{closed_work_item}".casefold()
 
 
 def link_lines(

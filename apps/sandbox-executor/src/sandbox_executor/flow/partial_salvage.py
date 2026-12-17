@@ -249,7 +249,7 @@ def salvage_leftovers(
 
 
 def _salvage_before_plan_checkout(
-    context: FlowContext, scope_filter: Callable[[list[str]], list[str]]
+    context: FlowContext, resolve_scope: Callable[[], Callable[[list[str]], list[str]] | None]
 ) -> SalvageResult:
     if not context.plan_branch:
         return SalvageResult()
@@ -259,6 +259,9 @@ def _salvage_before_plan_checkout(
     if not branch or not _EXECUTION_BRANCH.search(branch) or not branch.startswith(f"{plan_prefix}/E-"):
         return SalvageResult()
     if not _status_paths(repo_dir)[0]:
+        return SalvageResult()
+    scope_filter = resolve_scope()
+    if scope_filter is None:
         return SalvageResult()
     return salvage_leftovers(context, plan_prefix, scope_filter=scope_filter)
 

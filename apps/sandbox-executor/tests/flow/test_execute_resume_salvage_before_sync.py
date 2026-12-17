@@ -120,7 +120,7 @@ def test_execute_pre_dispatch_sync_salvages_tracked_and_untracked_partial_work(
     _git(tmp_path / "origin.git", "merge-base", "--is-ancestor", "refs/heads/main", f"refs/heads/{PLAN_BRANCH}")
     assert f"committed 2 leftover file(s) as partial work on {FLOW_BRANCH} ({salvage_sha[:12]})" in _logged(context)
     head_after_salvage = _head(work)
-    assert _salvage_before_plan_checkout(context, lambda _paths: []).sha is None
+    assert _salvage_before_plan_checkout(context, lambda: lambda _paths: []).sha is None
     assert _head(work) == head_after_salvage
 
 
@@ -212,3 +212,15 @@ def test_execute_salvage_without_a_touch_set_is_skipped_with_an_accurate_log(
     assert _salvage_commits(work, head_before) == []
     assert "no touch set resolved" in _logged(context)
     assert "outside the plan touch set" not in _logged(context)
+
+
+def test_clean_worktree_without_a_touch_set_logs_no_salvage_skip(
+    tmp_path_factory: pytest.TempPathFactory, tmp_path: Path
+) -> None:
+    work = _resumed_execution_work(tmp_path_factory, tmp_path)
+    context = _execute_context(work)
+    context.intent_data = {"intent_id": "I-1", "slug": "x", "target_branch": "main"}
+
+    at_flow_start(context, FlowStage.EXECUTE)
+
+    assert "no touch set resolved" not in _logged(context)

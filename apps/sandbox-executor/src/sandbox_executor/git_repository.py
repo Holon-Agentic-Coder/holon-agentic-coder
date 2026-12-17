@@ -7,7 +7,8 @@ from pathlib import Path
 
 from sandbox_executor.redaction import redact_agent_secrets, redact_command
 
-logger = logging.getLogger(__name__)
+# why: run_git moved out of git.py; keep its original logger name so log filters stay stable
+logger = logging.getLogger("sandbox_executor.git")
 
 GitRunnerCallable = Callable[..., subprocess.CompletedProcess[str]]
 

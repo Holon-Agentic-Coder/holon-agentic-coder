@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 
 from sandbox_executor.flow import FlowContext, FlowStage
-from sandbox_executor.flow.checkpoint import FlowCheckpoint, _CHECKPOINT_LOG_TAIL_LINES, save_checkpoint
+from sandbox_executor.flow.checkpoint import _CHECKPOINT_LOG_TAIL_LINES, FlowCheckpoint, save_checkpoint
 
 
 def _context_with_log_count(log_count: int, worktree: str) -> FlowContext:

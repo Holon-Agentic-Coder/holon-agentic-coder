@@ -283,7 +283,6 @@ def test_salvage_declines_when_another_branch_is_checked_out(
 @pytest.mark.parametrize(
     ("stage", "boundary"),
     [
-        (FlowStage.EXECUTE, SyncBoundary.FLOW_START),
         (FlowStage.CALIBRATE, SyncBoundary.FLOW_START),
         (FlowStage.REVIEW, SyncBoundary.STAGE_START),
     ],

@@ -17,13 +17,10 @@ def _stdin_is_tty() -> bool:
 
 def _feed_payload_then_close(stdin: IO[bytes], payload: bytes) -> None:
     # why: docker -i needs a readable end of input, not a closed fd, so the pipe is closed after the payload.
-    try:
+    with contextlib.suppress(BrokenPipeError, OSError):
         stdin.write(payload)
-    except (BrokenPipeError, OSError):
-        pass
-    finally:
-        with contextlib.suppress(OSError):
-            stdin.close()
+    with contextlib.suppress(OSError):
+        stdin.close()
 
 
 def _start_pipe_client(

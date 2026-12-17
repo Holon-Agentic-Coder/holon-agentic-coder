@@ -87,7 +87,9 @@ def _promote_round(repo: Path, ledger_dir: Path) -> None:
     result = promote(str(repo), force=True, environ={})
     after_bytes = canonical.read_bytes()
     assert _kept_in_order(_text_lines(after_bytes), before_lines)
-    assert all(count == 1 for count in (_identities(read_merged_rows(str(canonical))) - merged_before).values())
+    before_identities = _identities(parse_jsonl_rows(before_bytes.decode("utf-8")))
+    after_identities = _identities(parse_jsonl_rows(after_bytes.decode("utf-8")))
+    assert all(count == 1 for count in (after_identities - before_identities).values())
     assert _identities(read_merged_rows(str(canonical))) == merged_before
     canonical_rows = _byte_rows(after_bytes)
     assert all(_byte_rows(fragments_before[path]) <= canonical_rows for path in result.deleted)

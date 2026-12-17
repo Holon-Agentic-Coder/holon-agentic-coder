@@ -1,11 +1,17 @@
 from __future__ import annotations
 
 import json
+import os
+from importlib import import_module
 from pathlib import Path
 
+import pytest
 from sandbox_executor.ledger import promote
+from sandbox_executor.ledger.lock import LedgerLock
 
 from scripts.check_ledger_rows_append_only import compare_rows, out_of_order_rows
+
+promote_ledger = import_module("sandbox_executor.ledger.promote")
 
 LEDGER_REL = "holon-knowledge/ledger"
 LEDGER = "plans.jsonl"
@@ -91,3 +97,37 @@ def test_untimed_canonical_row_is_never_moved(tmp_path: Path) -> None:
     lines = _canonical_lines(tmp_path)
     assert lines[0] == _line(untimed_first)
     assert lines == [_line(untimed_first), _line(LATE_ROW), _line(MIDDLE_ROW)]
+
+
+def test_insertion_promotion_preserves_the_ledger_mode(tmp_path: Path) -> None:
+    _seed_canonical(tmp_path, [OLD_ROW, MIDDLE_ROW, NEW_ROW])
+    _write_fragment(tmp_path, "I-9-late", [LATE_ROW])
+    canonical_path = tmp_path / LEDGER_REL / LEDGER
+    os.chmod(canonical_path, 0o640)
+    promote(str(tmp_path), force=True, environ={})
+    assert canonical_path.stat().st_mode & 0o7777 == 0o640
+
+
+def test_stale_lock_descriptor_writer_reopens_after_replacement(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _seed_canonical(tmp_path, [OLD_ROW, MIDDLE_ROW])
+    _write_fragment(tmp_path, "I-7-newer", [NEWER_ROW])
+    canonical_path = tmp_path / LEDGER_REL / LEDGER
+    swapped = tmp_path / "swapped-ledger.jsonl"
+    swapped.write_bytes(canonical_path.read_bytes())
+    replaced = False
+
+    class _LockThatReplacesUnderTheLock(LedgerLock):
+        def __enter__(self):
+            handle = super().__enter__()
+            nonlocal replaced
+            if not replaced:
+                replaced = True
+                os.replace(swapped, canonical_path)
+            return handle
+
+    monkeypatch.setattr(promote_ledger, "LedgerLock", _LockThatReplacesUnderTheLock)
+    result = promote(str(tmp_path), force=True, environ={})
+    assert result.appended == {LEDGER: 1}
+    assert _canonical_lines(tmp_path) == [_line(OLD_ROW), _line(MIDDLE_ROW), _line(NEWER_ROW)]

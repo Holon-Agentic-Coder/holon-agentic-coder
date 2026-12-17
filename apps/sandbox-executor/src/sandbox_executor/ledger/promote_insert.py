@@ -4,15 +4,11 @@ import contextlib
 import json
 import os
 import tempfile
-from bisect import bisect_right
-from collections import defaultdict
 from collections.abc import Sequence
-from datetime import UTC, datetime
+from datetime import datetime
 
 from sandbox_executor.ledger.lock import LedgerRewriteError, _read_ledger_bytes
-from sandbox_executor.ledger.order import parse_created_at
-
-_EARLIEST = datetime.min.replace(tzinfo=UTC)
+from sandbox_executor.ledger.order import interleave_by_instant, parse_created_at
 
 
 def line_instant(line: str) -> datetime | None:
@@ -29,31 +25,17 @@ def canonical_lines(data: bytes) -> list[str]:
     return [line for line in data.decode("utf-8").splitlines() if line.strip()]
 
 
-def _running_maxima(lines: Sequence[str]) -> list[datetime]:
-    running_max: list[datetime] = []
-    high = _EARLIEST
-    for line in lines:
-        high = max(high, line_instant(line) or _EARLIEST)
-        running_max.append(high)
-    return running_max
-
-
 def merge_promoted_lines(canonical: Sequence[str], promoted: Sequence[str]) -> list[str]:
-    running_max = _running_maxima(canonical)
-    slots: defaultdict[int, list[tuple[datetime, int, str]]] = defaultdict(list)
+    timed: list[tuple[datetime, str]] = []
     untimed: list[str] = []
-    for index, line in enumerate(promoted):
+    for line in promoted:
         instant = line_instant(line)
         if instant is None:
             untimed.append(line)
         else:
-            slots[bisect_right(running_max, instant)].append((instant, index, line))
-    merged: list[str] = []
-    for position in range(len(canonical) + 1):
-        merged.extend(line for _instant, _index, line in sorted(slots[position], key=lambda entry: entry[:2]))
-        if position < len(canonical):
-            merged.append(canonical[position])
-    return merged + untimed
+            timed.append((instant, line))
+    canonical_instants = [line_instant(line) for line in canonical]
+    return interleave_by_instant(canonical, canonical_instants, timed) + untimed
 
 
 def inserts_before_the_end(merged: Sequence[str], canonical: Sequence[str]) -> bool:
@@ -90,6 +72,9 @@ def _write_merged_then_replace(path: str, merged: Sequence[str]) -> None:
             temp_file.write("".join(line + "\n" for line in merged))
             temp_file.flush()
             os.fsync(temp_file.fileno())
+        # why: mkstemp creates 0600 files, so copy the ledger's mode to avoid silently narrowing permissions on replace
+        with contextlib.suppress(FileNotFoundError):
+            os.chmod(temp_path, os.stat(path).st_mode & 0o7777)
         os.replace(temp_path, path)
     except BaseException:
         with contextlib.suppress(FileNotFoundError):

@@ -596,3 +596,78 @@ def test_hold_halted_pr_approved_fail_soft_errors_and_secret_redaction() -> None
     assert comment_fail["commented"] is False
     assert SECRET_TOKEN not in str(comment_fail["comment_error"])
     assert all(SECRET_TOKEN not in line for line in ctx.logs)
+
+
+HAC_PR_URL = "https://github.com/Holon-Agentic-Coder/holon-agentic-coder/pull/77"
+
+
+def _superseded_comment(pr_url: Any) -> str:
+    run = RecordingRun((0, _pr_view_json(101, is_draft=True), ""), (0, "", ""))
+    pr_res = {"success": True, "action": "create", "pr_number": 77, "pr_url": pr_url}
+    outcomes = hold_superseded_prs(_context(superseded=[101]), pr_res, github=_adapter(run))
+    assert outcomes[0]["ok"] and outcomes[0]["commented"]
+    return run.calls[1][0][5]
+
+
+@pytest.mark.parametrize(
+    ("pr_url", "opening"),
+    [
+        (HAC_PR_URL, f"Superseded by hac#77: {HAC_PR_URL}"),
+        (
+            "https://github.com/Holon-Agentic-Coder/holon-coherence/pull/77",
+            "Superseded by coh#77: https://github.com/Holon-Agentic-Coder/holon-coherence/pull/77",
+        ),
+        (
+            "https://github.com/octo/widgets/pull/77",
+            "Superseded by widgets#77: https://github.com/octo/widgets/pull/77",
+        ),
+        (None, "Superseded by #77"),
+        ("", "Superseded by #77"),
+        (77, "Superseded by #77"),
+    ],
+)
+def test_superseded_comment_opens_with_the_replacement_link(pr_url: Any, opening: str) -> None:
+    comment = _superseded_comment(pr_url)
+    assert comment.splitlines()[0] == opening
+    assert "This PR is superseded by replacement PR #77 and has been marked as draft." in comment
+    assert comment.endswith(f"\n\n{superseded_marker(77)}")
+
+
+def test_each_superseded_pr_gets_one_linked_comment_and_a_second_pass_posts_nothing() -> None:
+    pr_res = {"success": True, "action": "edit", "pr_number": 77, "pr_url": HAC_PR_URL}
+    first_run = RecordingRun(
+        (0, _pr_view_json(101, is_draft=True), ""),
+        (0, "", ""),
+        (0, _pr_view_json(102, is_draft=True), ""),
+        (0, "", ""),
+    )
+    hold_superseded_prs(_context(superseded=[102, 101]), pr_res, github=_adapter(first_run))
+    comments = [argv[5] for argv, _ in first_run.calls if argv[:3] == ["gh", "pr", "comment"]]
+    assert [argv[3] for argv, _ in first_run.calls if argv[:3] == ["gh", "pr", "comment"]] == ["101", "102"]
+    assert all(comment.startswith(f"Superseded by hac#77: {HAC_PR_URL}") for comment in comments)
+
+    second_run = RecordingRun(
+        (0, _pr_view_json(101, is_draft=True, comments=[{"body": comments[0]}]), ""),
+        (0, _pr_view_json(102, is_draft=True, comments=[{"body": comments[1]}]), ""),
+    )
+    outcomes = hold_superseded_prs(_context(superseded=[101, 102]), pr_res, github=_adapter(second_run))
+    assert all(item["ok"] and item["already_commented"] and not item["commented"] for item in outcomes)
+    assert all(argv[:3] == ["gh", "pr", "view"] for argv, _ in second_run.calls)
+
+
+def test_superseded_comment_gh_failures_are_fail_soft() -> None:
+    pr_res = {"success": True, "action": "create", "pr_number": 77, "pr_url": HAC_PR_URL}
+    run = RecordingRun(
+        (0, _pr_view_json(101, is_draft=False), ""),
+        (1, "", "ready failed"),
+        (1, "", "comment failed"),
+    )
+    ctx = _context(superseded=[101])
+    outcomes = hold_superseded_prs(ctx, pr_res, github=_adapter(run))
+    assert outcomes[0]["ok"] is False
+    assert outcomes[0]["draft_error"] and outcomes[0]["comment_error"]
+
+    raising = _context(superseded=[101])
+    failures = hold_superseded_prs(raising, pr_res, github=_adapter(RecordingRun(OSError("gh crashed"))))
+    assert failures[0]["ok"] is False
+    assert any("WARNING" in line for line in raising.logs)

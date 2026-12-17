@@ -102,8 +102,11 @@ class RoleReview:
     review: str
 
 
-def ci_failure_finding(iteration: int, failing_names: Sequence[str]) -> FindingRow:
+def ci_failure_finding(iteration: int, failing_names: Sequence[str], *, excerpt: str = "") -> FindingRow:
     names = f": {', '.join(failing_names)}" if failing_names else ""
+    recommendation = "Run linters and tests locally, apply fixes, and commit the changes."
+    if excerpt.strip():
+        recommendation = f"{recommendation} Measured failure evidence: {excerpt}"
     return FindingRow(
         id=f"FIND-CI-{iteration:03d}",
         severity="important",
@@ -111,7 +114,7 @@ def ci_failure_finding(iteration: int, failing_names: Sequence[str]) -> FindingR
         line=None,
         reviewers=(),
         summary=f"CI checks failed in iteration {iteration}{names}.",
-        recommendation="Run linters and tests locally, apply fixes, and commit the changes.",
+        recommendation=recommendation,
     )
 
 

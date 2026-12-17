@@ -48,6 +48,12 @@ from sandbox_executor.flow.review.head_test_evidence import (
 from sandbox_executor.flow.review.head_test_evidence import (
     has_pass_marker as has_pass_marker,
 )
+from sandbox_executor.flow.review.local_test_excerpt import (
+    _pre_existing_detail,
+    attach_local_test_excerpt,
+    local_test_excerpt,
+    measured_failure_excerpt,
+)
 from sandbox_executor.flow.review.resolver_test_head import (
     _resolver_measured_note,
     _resolver_reuse_note,
@@ -56,8 +62,6 @@ from sandbox_executor.flow.review.resolver_test_head import (
 from sandbox_executor.git import run_git
 
 logger = logging.getLogger(__name__)
-
-_MAX_LOGGED_PRE_EXISTING_FAILURES = 5
 
 
 @dataclass(frozen=True)
@@ -137,13 +141,6 @@ def _head_pre_existing_ids(repo_dir: str, loop: TestFailureLoop, outcome: LoopOu
     if failed is None or errored is None or failed + errored != len(failing_ids):
         return ()
     return failing_ids
-
-
-def _pre_existing_detail(rate: float | None, ids: Sequence[str]) -> str:
-    named = ", ".join(ids[:_MAX_LOGGED_PRE_EXISTING_FAILURES])
-    unnamed = len(ids) - _MAX_LOGGED_PRE_EXISTING_FAILURES
-    more = f" (+{unnamed} more)" if unnamed > 0 else ""
-    return f"rate {rate}, failed=False; {len(ids)} failure(s) pre-existing on the base and not blocking: {named}{more}"
 
 
 class _ReviewLocalTests:
@@ -297,7 +294,11 @@ class _ReviewTestGate:
         _attach_test_failure(
             ci_status, self._tester.loop_outcomes.get(head), checkpoint_path=self._context.checkpoint_path
         )
-        return outcome.measurement.run_error or f"rate {outcome.rate}, failed={outcome.failed}"
+        detail = outcome.measurement.run_error or f"rate {outcome.rate}, failed={outcome.failed}"
+        # why: the passing run's output is not evidence of a failure, so the excerpt exists only on a failed run.
+        excerpt = local_test_excerpt(ci_status, measured_failure_excerpt(outcome.measurement)) if outcome.failed else ""
+        attach_local_test_excerpt(ci_status, excerpt)
+        return f"{detail}; {excerpt}" if excerpt else detail
 
     def evidence(self, ci_status: dict[str, Any], dry_run: bool | None = None) -> tuple[float | None, bool]:
         if bool(dry_run or self._context.dry_run):

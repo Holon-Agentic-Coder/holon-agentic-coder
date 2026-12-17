@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import dataclasses
 from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
@@ -131,42 +130,54 @@ def test_a_spent_wait_bound_earns_no_free_pass_for_the_next_head(tmp_path: Path)
     assert sum(fake.sleeps) == 60.0
 
 
-def test_a_dirty_pr_with_objecting_reviewers_keeps_the_pending_status_unsettled(tmp_path: Path) -> None:
-    fake = FakeTime()
-    seams = _dirty_pending_ci_seams(tmp_path, fake, pr_heads=["head-a"], review_heads=["head-a"])
-
-    status = dataclasses.replace(seams, reviewer_objected=True).probe_ci()
-
-    assert fake.sleeps == []
-    assert status["pending"] == 1
-    assert "ci_wait_exhausted" not in status
-
-
-def test_pending_ci_on_a_dirty_pr_with_objecting_reviewers_is_never_waited_out(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    fake = FakeTime()
-    host_run = CallRecorder(default=UNMEASURED)
+def _objected_ci_loop_runner(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, host_run: CallRecorder
+) -> Callable[[FakeTime, list[dict], float], dict]:
     monkeypatch.setattr(local_tests, "run_measurement", host_run)
     install_fake_reviewers(monkeypatch)
     _patch_loop_env(monkeypatch)
 
-    res = run_review_loop(
-        _context(tmp_path, UNMARKED_STAGE_3),
-        target=EXEC_TARGET,
-        max_iterations=1,
-        ensemble_size=1,
-        auto_pr=False,
-        run_ensemble_fn=FakeEnsemble([objecting_reviewer(1)]),
-        clock=fake.clock,
-        sleep=fake.sleep,
-        github=_github(PENDING_PROBE, merge=DIRTY_MERGE, head_sha="stage3-head"),
-        ci_wait_budget=30.0,
-    )
+    def run(fake: FakeTime, probes: list[dict], ci_wait_budget: float) -> dict:
+        return run_review_loop(
+            _context(tmp_path, UNMARKED_STAGE_3),
+            target=EXEC_TARGET,
+            max_iterations=1,
+            ensemble_size=1,
+            auto_pr=False,
+            run_ensemble_fn=FakeEnsemble([objecting_reviewer(1)]),
+            clock=fake.clock,
+            sleep=fake.sleep,
+            github=_github(*probes, merge=DIRTY_MERGE, head_sha="stage3-head"),
+            ci_wait_budget=ci_wait_budget,
+        )
 
-    assert fake.sleeps == []
+    return run
+
+
+def test_a_pending_ci_head_on_an_objected_dirty_pr_is_waited_out_instead_of_running_the_host_suite(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake = FakeTime()
+    host_run = CallRecorder(default=UNMEASURED)
+    res = _objected_ci_loop_runner(tmp_path, monkeypatch, host_run)(fake, [PENDING_PROBE, PASSED], 600.0)
+
+    assert fake.sleeps == [15.0]
+    assert host_run.call_count == 0
+    assert res["ci_checks"]["test_source"] == TEST_SOURCE_CI_HEAD
+    assert res["ci_checks"]["all_passed"] is True
+
+
+def test_an_objected_iteration_falls_back_to_the_host_run_once_its_wait_bound_is_spent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake = FakeTime()
+    host_run = CallRecorder(default=UNMEASURED)
+    res = _objected_ci_loop_runner(tmp_path, monkeypatch, host_run)(fake, [PENDING_PROBE], 30.0)
+
+    assert sum(fake.sleeps) == 30.0
     assert host_run.call_count == 1
-    assert "ci_wait_exhausted" not in res["ci_checks"]
+    assert res["ci_checks"]["ci_wait_exhausted"] is True
+    assert res["ci_checks"]["test_source"] == TEST_SOURCE_REVIEW_LOCAL
 
 
 def _pending_decision(stage_3_evidence: tuple[float | None, bool] = (None, False), **overrides) -> str:

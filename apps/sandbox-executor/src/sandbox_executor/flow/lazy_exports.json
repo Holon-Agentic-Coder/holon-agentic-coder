@@ -929,6 +929,12 @@
   "sandbox_executor.flow.review.ledger_commit": [
     "LEDGER_RELS"
   ],
+  "sandbox_executor.flow.review.local_test_excerpt": [
+    "attach_local_test_excerpt",
+    "failing_test_node_ids",
+    "local_test_excerpt",
+    "measured_failure_excerpt"
+  ],
   "sandbox_executor.flow.review.local_test_finding": [
     "BLOCKED_ADVICE",
     "FIX_ADVICE",

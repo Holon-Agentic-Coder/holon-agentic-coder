@@ -68,9 +68,9 @@ class _PendingCiSettlingSeams(CiInspectionInputs):
             return False
         if self.effective_dry_run or self.missing_ref or self.infra_failed:
             return False
-        # why: the post-review gate settles on its own, and the objection fast path must keep the pending status
-        # why: unchanged (a still-pending check there feeds the fixed-run handover instead of a host run).
-        return self.is_dirty and not self.reviewer_objected
+        # why: the bounded wait is per head and a spent bound still falls back to the host run, so a dirty head
+        # why: waits out its pending CI checks even when the reviewers objected.
+        return self.is_dirty
 
     def _head_under_review(self) -> str:
         return str(self.test_gate._tester._head())

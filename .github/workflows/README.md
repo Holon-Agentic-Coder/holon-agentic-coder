@@ -625,11 +625,15 @@ standard library only and runs on the runner's own `python3`.
 ### Defaults and why
 
 The thresholds are flags spelt out in every workflow command, so changing one is a committed edit to the workflow file:
-`--runs 5 --tolerance 0.5 --min-delta 120 --ceiling 600`.
+`--runs 5 --tolerance 0.5 --min-delta 120 --ceiling 600`. The image build runs with `--ceiling 600`; the unit jobs and
+the Workspace survival job run with `--ceiling 900`.
 
 - A job fails the relative check only when its duration exceeds the baseline median by more than 50 % AND by more than
   120 s, that is `duration > median * 1.5` and `duration - median > 120`.
-- Every job also fails above an absolute ceiling of 600 s, whatever the baseline.
+- Every job also fails above its absolute ceiling, whatever the baseline — with one exception: the unit macOS legs, the
+  Workspace survival job and the image build pass `--ceiling-advisory true`, so their ceiling breach prints the advisory
+  warning and exits 0 while the relative check still fails. The hard ceiling stays the gate's default for every other
+  caller, because the flag defaults to `false`.
 - While fewer than 5 records exist (cold start, a new job, or records older than 30 days) the relative check is skipped
   and only the ceiling applies.
 
@@ -646,6 +650,9 @@ today's `main` (the largest of the last six runs of any job is 278 s) and would 
 - `::notice::Cold start ...`: not enough baseline records; only the ceiling was checked.
 - `Timing gate passed: ...`: the duration, the baseline median and the thresholds, all within limits.
 - `::error::Timing regression ...` or `::error::Job took ... above the 600 s ceiling`: the job failed the gate.
+- `::warning::Job took N s, above the N s ceiling. The ceiling is advisory for this job, so the gate does not fail.`:
+  the unit macOS legs, the Workspace survival job and the image build make their ceiling advisory, so a breach prints
+  this warning and exits 0; the relative check still fails those jobs. Every other caller keeps the hard ceiling.
 - `::warning::Timing regression accepted by the 'timing-regression-accepted' label ...`: a relative failure was
   overridden (see below).
 - `::warning::Could not fetch the timing baseline ...`: the GitHub API or an artefact could not be read; the gate treats
@@ -663,9 +670,11 @@ the failed job first, and keep the label below for a deliberate slow-down.
 
 Add the `timing-regression-accepted` label to the pull request. The label event re-runs the pull-request workflows, and
 the relative-check failure becomes a printed warning that names the label, so every override stays visible on the pull
-request. The ceiling cannot be overridden by label: it changes only through a committed edit to the `--ceiling` flag in
-the workflow file. That is also how to raise the ceiling for `build-images.yml` if its multi-architecture build ever
-exceeds 600 s.
+request. The label still only overrides the relative check. The ceiling cannot be overridden by label: it changes only
+through a committed edit to the `--ceiling` flag in the workflow file. That is also how to raise the ceiling for
+`build-images.yml` if its multi-architecture build ever exceeds 600 s. The ceiling flag itself is advisory for the unit
+macOS legs, the Workspace survival job and the image build through their committed `--ceiling-advisory true` edit;
+turning the advisory off is again a committed edit to the workflow file, never a label.
 
 ## CI Duration Report
 

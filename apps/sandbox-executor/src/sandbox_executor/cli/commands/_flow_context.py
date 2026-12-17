@@ -123,7 +123,6 @@ def _update_flow_context(
     context.agent = flow_agent
     context.model = flow_model
     apply_run_switches(context, args)
-    context.allow_overlap = bool(context.allow_overlap or getattr(args, "allow_overlap", False))
     context.superseded_pull_requests = sorted(
         set(context.superseded_pull_requests) | set(getattr(args, "supersedes", None) or [])
     )

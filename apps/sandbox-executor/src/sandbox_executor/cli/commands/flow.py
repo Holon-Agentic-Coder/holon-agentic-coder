@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import logging
+import os
 import sys
 
 from sandbox_executor import cli
@@ -32,6 +33,12 @@ from sandbox_executor.flow import FlowContext, FlowStage
 from sandbox_executor.flow.github.pr_links import IssueReference, parse_issue_reference
 from sandbox_executor.flow.limit_wait import limit_parked_exit_code
 from sandbox_executor.flow.stage_status import _PIPELINE_STOP_STATUSES
+from sandbox_executor.flow_authorisation import (
+    acknowledgement_message,
+    authorise_flow_run,
+    maintainer_auth_token_path,
+    refusal_message,
+)
 from sandbox_executor.flow_limits import (
     DEFAULT_MAX_TRANSIENT_RETRIES,
     LIMIT_PARKED_EXIT_CODE,
@@ -267,10 +274,20 @@ def _flow_exit_code(context: FlowContext) -> int:
     return 1 if any(res.status in _PIPELINE_STOP_STATUSES for res in results) else 0
 
 
+def _enforce_flow_authorisation(args: argparse.Namespace) -> None:
+    decision = authorise_flow_run(args, os.environ, maintainer_auth_token_path(os.environ))
+    if decision.refused_options:
+        print(refusal_message(decision), file=sys.stderr)
+        sys.exit(1)
+    if decision.allowed_options:
+        print(acknowledgement_message(decision), file=sys.stderr)
+
+
 def run(args: argparse.Namespace) -> int | None:
     try:
         if not _validate_flow_args(args):
             return None
+        _enforce_flow_authorisation(args)
 
         context, intent_data, flow_agent, flow_model = _resolve_checkpoint_and_intent(args)
         _check_skip_push(args, context)

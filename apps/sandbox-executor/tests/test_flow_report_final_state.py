@@ -4,7 +4,6 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-
 from sandbox_executor.cli.commands._flow_report import _report_flow_summary, _report_review_outcome
 from sandbox_executor.flow import FlowStage, StageResult, StageStatus
 

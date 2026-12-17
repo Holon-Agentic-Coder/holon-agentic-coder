@@ -584,7 +584,7 @@ def test_admission_state_is_saved_at_the_engines_checkpoint_path(own_plan, tmp_p
     context = own_context(own_plan)
     _bind_engine_checkpoint_path(context, custom)
     assert check_admission(context, other_pr(["src/app.py"]), no_worktrees).blocked_by
-    assert json.loads(custom.read_text(encoding="utf-8"))["context"]["admission"]["state"] == "blocked"
+    assert json.loads(custom.read_text(encoding="utf-8"))["admission"]["state"] == "blocked"
     assert _default_checkpoint_admission(own_plan) is None
 
 

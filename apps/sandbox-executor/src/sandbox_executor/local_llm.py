@@ -1,17 +1,49 @@
-import ipaddress
 import logging
 import os
 import re
 import urllib.error
 import urllib.request
-from collections.abc import Iterable, Mapping
+from collections.abc import Mapping
 from functools import partial
 from typing import Any, NoReturn, NotRequired, TypedDict
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import urlsplit
 
 from sandbox_executor.env_resolve import env_flag, env_value
 from sandbox_executor.local_llm_json import MalformedJSONError, is_utf8_text, parse_bounded_json
-from sandbox_executor.url_authority import starts_with_url_authority, trusted_url_authority, url_userinfo_end
+from sandbox_executor.local_llm_url import (
+    _LOCAL_HOST_NAMES as _LOCAL_HOST_NAMES,
+)
+from sandbox_executor.local_llm_url import (
+    _QUERY_OR_FRAGMENT_RE as _QUERY_OR_FRAGMENT_RE,
+)
+from sandbox_executor.local_llm_url import (
+    _URL_DELIMITERS_RE as _URL_DELIMITERS_RE,
+)
+from sandbox_executor.local_llm_url import (
+    _USERINFO_MARKER as _USERINFO_MARKER,
+)
+from sandbox_executor.local_llm_url import (
+    _WITHHELD_HOST as _WITHHELD_HOST,
+)
+from sandbox_executor.local_llm_url import GATEWAY_HOST as GATEWAY_HOST
+from sandbox_executor.local_llm_url import (
+    _authority as _authority,
+)
+from sandbox_executor.local_llm_url import (
+    _is_local_host as _is_local_host,
+)
+from sandbox_executor.local_llm_url import (
+    _lead as _lead,
+)
+from sandbox_executor.local_llm_url import (
+    redact_url as redact_url,
+)
+from sandbox_executor.local_llm_url import (
+    rewrite_authority as rewrite_authority,
+)
+from sandbox_executor.local_llm_url import (
+    shown_authority as shown_authority,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -36,15 +68,12 @@ TEXT_SETTINGS = (  # why: each setting must be encodable as UTF-8
     ENV_LOCAL_CONTEXT_WINDOW,
 )
 
-GATEWAY_HOST = "host.docker.internal"
 CONTAINER_AGENT_DIR = "/home/holon/.holon-pi-agent"
 
-_LOCAL_HOST_NAMES = frozenset({"localhost", "localhost.", "localhost.localdomain"})
 _PI_AGENT_DIR_CANDIDATES = (".pi/agent", ".config/pi")
 _PROVIDER_STRING_FIELDS = ("baseUrl", "apiKey", "api")
 _MODEL_TOKEN_FIELDS = ("contextWindow", "maxTokens")
 _HTTP_SCHEME_PREFIX_RE = re.compile(r"^https?://")
-_QUERY_OR_FRAGMENT_RE = re.compile(r"[?#]")
 
 
 class LocalLLMConfigError(ValueError):
@@ -85,82 +114,6 @@ def host_local_allow_list() -> set[str]:
         if cleaned:
             allow.add(cleaned)
     return allow
-
-
-def _is_local_host(host: str) -> bool:
-    if host in _LOCAL_HOST_NAMES:
-        return True
-    try:
-        address = ipaddress.ip_address(host)  # why: all of 127.0.0.0/8 and ::1 count, not just 127.0.0.1
-    except ValueError:
-        return False
-    return address.is_loopback or address.is_unspecified
-
-
-_USERINFO_MARKER = "***@"
-_WITHHELD_HOST = "***"
-_URL_DELIMITERS_RE = re.compile(r"[/?#]")
-
-
-def shown_authority(url: str) -> str | None:
-    shown = trusted_url_authority(url)
-    if shown is None:
-        return None
-    stripped = url.strip()
-    rest = stripped[len(_lead(stripped)) :]
-    userinfo_end = url_userinfo_end(rest)
-    if userinfo_end is not None and _URL_DELIMITERS_RE.search(rest[:userinfo_end]):
-        return None
-    return shown
-
-
-def _lead(url: str) -> str:
-    if not starts_with_url_authority(url):
-        return ""
-    return url[: url.index("//") + 2]
-
-
-def redact_url(url: str) -> str:
-    stripped = url.strip()
-    lead = _lead(stripped)
-    if shown_authority(stripped) is None:
-        return lead + _WITHHELD_HOST
-    rest = stripped[len(lead) :]
-    userinfo_end = url_userinfo_end(rest)
-    marker, tail = (_USERINFO_MARKER, rest[userinfo_end + 1 :]) if userinfo_end is not None else ("", rest)
-    return lead + marker + _QUERY_OR_FRAGMENT_RE.split(tail, maxsplit=1)[0]
-
-
-def _authority(url: str) -> tuple[str, int | None] | None:
-    try:
-        parsed = urlsplit(url)
-        host = (parsed.hostname or "").lower()
-        if not parsed.scheme or not host:
-            return None
-        return host, parsed.port
-    except ValueError:
-        logger.warning("Ignoring a base URL with an invalid port or host (value withheld).")
-        return None
-
-
-def rewrite_authority(url: str, allow_list: Iterable[str] = ()) -> str:
-    allowed = {entry.lower() for entry in allow_list}
-    authority = _authority(url)
-    if authority is None:
-        logger.warning("Ignoring an unparseable base URL during host-local rewrite (value withheld).")
-        return url
-
-    host, port = authority
-    if host == GATEWAY_HOST:
-        return url
-    if _is_local_host(host) or host in allowed or (port is not None and f"{host}:{port}" in allowed):
-        netloc = GATEWAY_HOST if port is None else f"{GATEWAY_HOST}:{port}"
-        try:
-            parsed = urlsplit(url)
-            return urlunsplit((parsed.scheme, netloc, parsed.path, parsed.query, parsed.fragment))
-        except ValueError:
-            return url
-    return url
 
 
 def pi_agent_dirs() -> list[str]:

@@ -29,6 +29,14 @@ _FLOW_GIT_SITES = (
 )
 
 
+@pytest.fixture(autouse=True)
+def stub_flow_terminal_gate(monkeypatch):
+    # why: faked pipelines have no real pull request, so the gate would flip the exit code
+    from sandbox_executor.cli.commands import flow as flow_command
+
+    monkeypatch.setattr(flow_command, "apply_terminal_gate", lambda context, pipeline_exit, result_dict: pipeline_exit)
+
+
 class _CallRecorder:
     def __init__(self, return_value=None, side_effect=None):
         self.return_value = return_value

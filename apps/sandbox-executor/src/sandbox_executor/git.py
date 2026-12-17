@@ -52,7 +52,8 @@ from sandbox_executor.git_repository import (
 from sandbox_executor.git_repository import (
     run_git as run_git,
 )
-from sandbox_executor.redaction import redact_agent_secrets as redact_agent_secrets, redact_command as redact_command
+from sandbox_executor.redaction import redact_agent_secrets as redact_agent_secrets
+from sandbox_executor.redaction import redact_command as redact_command
 
 logger = logging.getLogger(__name__)
 

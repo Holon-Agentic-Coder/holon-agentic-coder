@@ -10,7 +10,6 @@ from urllib.parse import urlsplit
 
 from sandbox_executor.env_resolve import env_flag, env_value
 from sandbox_executor.local_llm_json import MalformedJSONError, is_utf8_text, parse_bounded_json
-from sandbox_executor.local_llm_url import GATEWAY_HOST as GATEWAY_HOST
 from sandbox_executor.local_llm_url import (
     _LOCAL_HOST_NAMES as _LOCAL_HOST_NAMES,
 )
@@ -26,6 +25,7 @@ from sandbox_executor.local_llm_url import (
 from sandbox_executor.local_llm_url import (
     _WITHHELD_HOST as _WITHHELD_HOST,
 )
+from sandbox_executor.local_llm_url import GATEWAY_HOST as GATEWAY_HOST
 from sandbox_executor.local_llm_url import (
     _authority as _authority,
 )
@@ -74,6 +74,7 @@ _PI_AGENT_DIR_CANDIDATES = (".pi/agent", ".config/pi")
 _PROVIDER_STRING_FIELDS = ("baseUrl", "apiKey", "api")
 _MODEL_TOKEN_FIELDS = ("contextWindow", "maxTokens")
 _HTTP_SCHEME_PREFIX_RE = re.compile(r"^https?://")
+
 
 class LocalLLMConfigError(ValueError):
     pass

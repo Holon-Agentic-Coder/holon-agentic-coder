@@ -79,7 +79,7 @@ def test_explicit_agent_is_allowed_when_no_default_resolves(tmp_path: Path) -> N
 
 def test_a_resolution_error_refuses_every_present_gated_option(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     def raise_unexpected(*_args: object, **_kwargs: object) -> None:
-        raise RuntimeError("detection broke")
+        raise ValueError("detection broke")
 
     monkeypatch.setattr(flow_authorisation, "resolve_agent_runner", raise_unexpected)
     decision = decide_gated_options(

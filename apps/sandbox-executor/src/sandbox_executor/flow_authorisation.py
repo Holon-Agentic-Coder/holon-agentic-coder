@@ -90,8 +90,9 @@ def decide_gated_options(args: argparse.Namespace, environ: Mapping[str, str], t
     try:
         gated = gated_options_present(args, environ)
         authorised = maintainer_authorised(environ, token_file) if gated else False
-    except Exception:
-        # why: fail closed — any evaluation error refuses every gated option that is present, never the token.
+    except (AttributeError, KeyError, OSError, TypeError, ValueError):
+        # why: fail closed - a realistic evaluation error refuses every present gated option, never the token, and
+        # why: anything stranger escapes to the CLI's own fail-closed handler, so the run still refuses.
         logger.error("Maintainer authorisation evaluation failed; refusing the gated flow options.")
         return FlowAuthorisation((), refuse_every_present_gated_option(args))
     outcome = "allowed" if authorised else "refused"

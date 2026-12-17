@@ -1,0 +1,27 @@
+# why: the hosted runner pool can drop a queued job before it starts, and a hand rerun of main costs a human every time.
+name: Main Capacity Rerun
+
+on:
+  workflow_run:
+    workflows: ['Run Make', 'Test - Unit']
+    types: [completed]
+    branches: [main]
+
+permissions:
+  actions: write
+  contents: read
+
+jobs:
+  capacity-rerun:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    # why: a rerun arrives as attempt 2 of the same run, so the attempt-1 guard here and in decide_rerun stops any loop.
+    if: ${{ github.event.workflow_run.event == 'push' && github.event.workflow_run.run_attempt == 1 && github.event.workflow_run.conclusion != 'success' }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # why: v7
+
+      - name: Rerun failed jobs once
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 -m scripts.ci_capacity_rerun

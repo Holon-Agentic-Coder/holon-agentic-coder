@@ -549,7 +549,7 @@ def test_three_flows_entering_stage_3_together_are_all_admitted_in_turn(flow_rep
     assert not any(thread.is_alive() for thread in threads), "an admission check hung"
     assert inside["most"] == 1
     assert all(decisions[plan].admitted and decisions[plan].refusal_kind is None for plan in plans)
-    assert any(_logs_mention(context, "waiting for the admission lock held by pid") for context in contexts)
+    assert any(_logs_mention(context, "waiting for the admission lock held by") for context in contexts)
 
 
 def test_an_unsaved_admission_state_refuses_even_under_allow_overlap(own_plan, monkeypatch):

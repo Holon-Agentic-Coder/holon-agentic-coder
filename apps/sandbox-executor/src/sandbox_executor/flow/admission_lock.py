@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import fcntl
 import glob
 import os
@@ -84,7 +85,9 @@ def _record_holder(descriptor: int, path: str, worktree: str) -> None:
 
 
 def _clear_holder(descriptor: int) -> None:
-    os.ftruncate(descriptor, 0)
+    # why: the decision is already made; a stale record names a pid that the next waiter sees as dead or unlocked
+    with contextlib.suppress(OSError):
+        os.ftruncate(descriptor, 0)
 
 
 def _same_file(descriptor: int, path: str) -> bool:
@@ -105,10 +108,6 @@ def _takeover_guard(path: str) -> Generator[None]:
         os.close(guard)
 
 
-def _still_held_by(descriptor: int, path: str, holder: RunLockHolder) -> bool:
-    return _same_file(descriptor, path) and not _try_flock(descriptor) and _holder_of(descriptor) == holder
-
-
 def _recover_dead_holder(descriptor: int, path: str, report: Reporter) -> bool:
     dead = _holder_of(descriptor)
     # why: the kernel keeps the flock while a forked child holds the inherited descriptor, so a dead pid alone does
@@ -117,7 +116,13 @@ def _recover_dead_holder(descriptor: int, path: str, report: Reporter) -> bool:
         return False
     # why: re-checking under the guard stops one waiter unlinking a file another has just locked
     with _takeover_guard(path):
-        if not _still_held_by(descriptor, path, dead):
+        if not _same_file(descriptor, path):
+            return True
+        if _try_flock(descriptor):
+            # why: the holder released meanwhile; the probe must not keep an unrecorded lock, so the caller retries
+            fcntl.flock(descriptor, fcntl.LOCK_UN)
+            return True
+        if _holder_of(descriptor) != dead:
             return False
         try:
             os.unlink(path)

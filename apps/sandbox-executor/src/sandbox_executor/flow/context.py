@@ -108,6 +108,11 @@ def _checkpoint_dict_field(data: dict[str, Any], key: str) -> dict[str, Any]:
     return dict(data.get(key) or {})
 
 
+def _checkpoint_text_field(data: dict[str, Any], key: str) -> str | None:
+    value = data.get(key)
+    return value if isinstance(value, str) and value else None
+
+
 def _support_legacy_repo_dir[ContextClass](cls: type[ContextClass]) -> type[ContextClass]:
     orig_init = cls.__init__
 
@@ -149,6 +154,7 @@ class FlowContext:
     mitm_web: bool = False
     allow_overlap: bool = False
     superseded_pull_requests: list[int] = field(default_factory=list)
+    closing_issue: str | None = None
     admission: dict[str, Any] | None = None
     stage_results: dict[str, StageResult] = field(default_factory=dict)
     logs: list[str] = field(default_factory=list)
@@ -214,6 +220,7 @@ class FlowContext:
             "mitm_web": self.mitm_web,
             "allow_overlap": self.allow_overlap,
             "superseded_pull_requests": self.superseded_pull_requests,
+            "closing_issue": self.closing_issue,
             "admission": self.admission,
             "replan_attempts": self.replan_attempts,
             "review_iterations_done": self.review_iterations_done,
@@ -259,6 +266,7 @@ class FlowContext:
             mitm_web=data.get("mitm_web", False),
             allow_overlap=bool(data.get("allow_overlap", False)),
             superseded_pull_requests=sorted({int(n) for n in data.get("superseded_pull_requests") or []}),
+            closing_issue=_checkpoint_text_field(data, "closing_issue"),
             admission=data.get("admission"),
             replan_attempts=int(data.get("replan_attempts") or 0),
             review_iterations_done=int(data.get("review_iterations_done") or 0),

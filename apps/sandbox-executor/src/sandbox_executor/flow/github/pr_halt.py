@@ -14,6 +14,7 @@ from sandbox_executor.flow.github.adapter import (
 from sandbox_executor.flow.github.ci_reverify import UNVERIFIED
 from sandbox_executor.flow.github.pr_halt_classify import HaltRootCause, classify_halt_cause
 from sandbox_executor.flow.github.pr_hold_clear import clear_held_pr
+from sandbox_executor.flow.github.pr_links import superseded_by_sentence
 from sandbox_executor.flow.review.proxy_env import review_proxy_env
 from sandbox_executor.flow.review_restart import approval_stands
 from sandbox_executor.redaction import redact_agent_secrets
@@ -112,8 +113,9 @@ def _render_on_hold_comment(cause_key: str, description: str, reason: str = _HAL
     return f"{body}\n\n{on_hold_marker(cause_key)}"
 
 
-def _render_superseded_comment(replacement_pr: int) -> str:
+def _render_superseded_comment(replacement_pr: int, pr_url: str | None = None) -> str:
     body = (
+        f"{superseded_by_sentence(replacement_pr, pr_url)}\n\n"
         "**On Hold (Superseded PR)**\n\n"
         f"This PR is superseded by replacement PR #{replacement_pr} and has been marked as draft."
     )
@@ -274,6 +276,11 @@ def hold_halted_pr(context: FlowContext, *, github: GitHubAdapter | None = None)
         return {"target": target, "ok": False, "skipped": False, "error": err}
 
 
+def _replacement_pr_url(pr_res: dict[str, Any]) -> str | None:
+    pr_url = pr_res.get("pr_url")
+    return pr_url if isinstance(pr_url, str) and pr_url.strip() else None
+
+
 def hold_superseded_prs(
     context: FlowContext,
     pr_res: Any,
@@ -293,7 +300,7 @@ def hold_superseded_prs(
         return []
     try:
         adapter = github or GitHubAdapter(context.target_worktree, review_proxy_env(context))
-        comment_body = _render_superseded_comment(replacement_pr)
+        comment_body = _render_superseded_comment(replacement_pr, _replacement_pr_url(pr_res))
         marker = superseded_marker(replacement_pr)
         return [
             _ensure_draft_and_comment(adapter, _PrHoldRequest(str(pr_num), comment_body, marker), context.log)

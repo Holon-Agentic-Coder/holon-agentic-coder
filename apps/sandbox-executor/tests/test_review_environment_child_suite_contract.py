@@ -79,6 +79,7 @@ def run_canaries_under(env: dict[str, str]) -> subprocess.CompletedProcess[str]:
     child_env["UV_PROJECT_ENVIRONMENT"] = project_environment()
     child_env["UV_OFFLINE"] = "1"
     child_env["UV_PYTHON_DOWNLOADS"] = "never"
+    assert child_env.get("NPM_CONFIG_OFFLINE") == "true"
     return subprocess.run(
         pytest_suite_command("-n", "0", targets=CANARY_TESTS),
         cwd=REPO_ROOT,

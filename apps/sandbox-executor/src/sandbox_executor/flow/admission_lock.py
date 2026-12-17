@@ -87,36 +87,105 @@ def _clear_holder(descriptor: int) -> None:
     os.ftruncate(descriptor, 0)
 
 
+def _same_file(descriptor: int, path: str) -> bool:
+    try:
+        on_disk, opened = os.stat(path), os.fstat(descriptor)
+    except FileNotFoundError:
+        return False
+    return (on_disk.st_dev, on_disk.st_ino) == (opened.st_dev, opened.st_ino)
+
+
+@contextmanager
+def _takeover_guard(path: str) -> Generator[None]:
+    guard = _open_lock(f"{path}.takeover")
+    try:
+        fcntl.flock(guard, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(guard)
+
+
+def _still_held_by(descriptor: int, path: str, holder: RunLockHolder) -> bool:
+    return _same_file(descriptor, path) and not _try_flock(descriptor) and _holder_of(descriptor) == holder
+
+
+def _recover_dead_holder(descriptor: int, path: str, report: Reporter) -> bool:
+    dead = _holder_of(descriptor)
+    # why: the kernel keeps the flock while a forked child holds the inherited descriptor, so a dead pid alone does
+    # why: not free the lock; a live, remote, unreadable or empty holder is never broken
+    if dead is None or not dead.is_dead_here():
+        return False
+    # why: re-checking under the guard stops one waiter unlinking a file another has just locked
+    with _takeover_guard(path):
+        if not _still_held_by(descriptor, path, dead):
+            return False
+        try:
+            os.unlink(path)
+        except OSError:
+            return False
+    report(f"Stage 3 admission: recovered the admission lock from dead holder {dead.describe()}.")
+    return True
+
+
 @dataclass
 class _LockWait:
     path: str
+    worktree: str
     timeout_seconds: float
     poll_seconds: float
     report: Reporter
     descriptor: int = -1
     started: float = 0.0
-    next_progress: float = 0.0
+    next_check: float = 0.0
 
     def acquire(self) -> int:
         self.descriptor = _open_lock(self.path)
-        self.started = self.next_progress = _monotonic()
+        self.started = self.next_check = _monotonic()
         try:
             # why: the kernel drops a dead holder's flock, so a crashed flow never wedges admission (one host only)
-            while not _try_flock(self.descriptor):
+            while not self._locked():
                 self._wait_once()
         except BaseException:
-            os.close(self.descriptor)
+            self._close()
             raise
         return self.descriptor
 
+    def _locked(self) -> bool:
+        if not _try_flock(self.descriptor):
+            return False
+        # why: a recovering waiter replaces the file under the guard, so the holder is recorded under it too
+        with _takeover_guard(self.path):
+            if _same_file(self.descriptor, self.path):
+                _record_holder(self.descriptor, self.path, self.worktree)
+                return True
+        # why: a recovering waiter may have replaced the file this descriptor locked
+        fcntl.flock(self.descriptor, fcntl.LOCK_UN)
+        self._reopen()
+        return False
+
     def _wait_once(self) -> None:
         now = _monotonic()
+        if not _same_file(self.descriptor, self.path):
+            self._reopen()
+            return
         if now - self.started >= self.timeout_seconds:
             raise self._contention()
-        if now >= self.next_progress:
-            self.next_progress = now + _PROGRESS_INTERVAL_SECONDS
+        if now >= self.next_check:
+            self.next_check = now + _PROGRESS_INTERVAL_SECONDS
+            if _recover_dead_holder(self.descriptor, self.path, self.report):
+                self._reopen()
+                return
             self._report_progress(now - self.started)
         _sleep(self.poll_seconds)
+
+    def _reopen(self) -> None:
+        self._close()
+        self.descriptor = _open_lock(self.path)
+
+    def _close(self) -> None:
+        if self.descriptor >= 0:
+            os.close(self.descriptor)
+            self.descriptor = -1
 
     def _report_progress(self, elapsed: float) -> None:
         holder = _describe_holder(_holder_of(self.descriptor))
@@ -143,9 +212,8 @@ def admission_lock(
     report: Reporter | None = None,
 ) -> Generator[str]:
     path = admission_lock_path(repo_dir, run_git)
-    descriptor = _LockWait(path, timeout_seconds, poll_seconds, report or _ignore_report).acquire()
+    descriptor = _LockWait(path, repo_dir, timeout_seconds, poll_seconds, report or _ignore_report).acquire()
     try:
-        _record_holder(descriptor, path, repo_dir)
         try:
             yield path
         finally:

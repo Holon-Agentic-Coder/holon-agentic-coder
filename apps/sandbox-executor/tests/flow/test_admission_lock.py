@@ -223,6 +223,95 @@ def _dead_pid() -> int:
     return proc.pid
 
 
+def _recovery_lines(lines: list[str]) -> list[str]:
+    return [line for line in lines if "recovered the admission lock" in line]
+
+
+def test_a_lock_inherited_by_a_child_of_a_dead_holder_is_recovered_with_a_log_line(flow_repos):
+    host, _origin = flow_repos
+    dead_pid = _dead_pid()
+    descriptor = _hold_lock_as(admission_lock_path(str(host)), _holder_record(dead_pid))
+    inheritor = subprocess.Popen(["sleep", "30"], pass_fds=(descriptor,))
+    os.close(descriptor)
+    lines: list[str] = []
+    try:
+        with admission_lock(str(host), timeout_seconds=5, poll_seconds=0.02, report=lines.append) as path:
+            holder = RunLockHolder.from_text(Path(path).read_text(encoding="utf-8"))
+            assert holder is not None and holder.pid == os.getpid()
+    finally:
+        inheritor.kill()
+        inheritor.wait()
+    (recovered,) = _recovery_lines(lines)
+    assert f"dead holder pid {dead_pid} on {socket.gethostname()}" in recovered
+    assert _git(host, "status", "--porcelain") == ""
+
+
+def test_waiters_racing_to_recover_a_dead_holder_hold_the_lock_one_at_a_time(flow_repos, tmp_path):
+    host, _origin = flow_repos
+    second = tmp_path / "second"
+    _git(host, "worktree", "add", "-q", "--detach", str(second), "main")
+    descriptor = _hold_lock_as(admission_lock_path(str(host)), _holder_record(_dead_pid()))
+    lines: list[str] = []
+    guard, inside = threading.Lock(), {"now": 0, "most": 0}
+    start = threading.Barrier(2, timeout=10)
+
+    def enter(worktree: Path) -> None:
+        start.wait()
+        with admission_lock(str(worktree), timeout_seconds=10, poll_seconds=0.01, report=lines.append):
+            with guard:
+                inside["now"] += 1
+                inside["most"] = max(inside["most"], inside["now"])
+            threading.Event().wait(0.2)
+            with guard:
+                inside["now"] -= 1
+
+    threads = [threading.Thread(target=enter, args=(worktree,)) for worktree in (host, second)]
+    try:
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=30)
+    finally:
+        os.close(descriptor)
+    assert not any(thread.is_alive() for thread in threads), "a waiter hung"
+    assert inside["most"] == 1
+    assert len(_recovery_lines(lines)) == 1
+
+
+def _assert_waited_for_not_recovered(host: Path, holder: RunLockHolder | None) -> None:
+    path = admission_lock_path(str(host))
+    descriptor = _hold_lock_as(path, holder)
+    inode = os.stat(path).st_ino
+    lines: list[str] = []
+    try:
+        with (
+            pytest.raises(AdmissionLockError) as raised,
+            admission_lock(str(host), timeout_seconds=0.3, poll_seconds=0.02, report=lines.append),
+        ):
+            pass
+    finally:
+        os.close(descriptor)
+    assert raised.value.kind == CONTENTION_KIND
+    assert _recovery_lines(lines) == []
+    assert os.stat(path).st_ino == inode
+
+
+def test_a_lock_held_with_no_holder_record_is_waited_for_not_recovered(flow_repos):
+    host, _origin = flow_repos
+    _assert_waited_for_not_recovered(host, None)
+
+
+def test_a_live_holder_is_never_recovered_even_when_its_lock_is_inherited(flow_repos):
+    host, _origin = flow_repos
+    _assert_waited_for_not_recovered(host, _holder_record(os.getpid()))
+
+
+@pytest.mark.parametrize("other_host", ["elsewhere.invalid", ""])
+def test_a_dead_pid_recorded_by_another_host_is_never_recovered(flow_repos, other_host):
+    host, _origin = flow_repos
+    _assert_waited_for_not_recovered(host, RunLockHolder(_dead_pid(), other_host, "", "admission", "/elsewhere", ""))
+
+
 def test_live_runner_worktrees_excludes_released_stale_and_dead_pid_locks(flow_repos, tmp_path, lock_holder):
     host, _origin = flow_repos
     lock_holder(host, "live-slug")

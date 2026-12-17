@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import logging
 import os
+import select
 import time
 from collections.abc import Iterator
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -12,7 +14,7 @@ from sandbox_executor.launcher import run_tracking
 from sandbox_executor.launcher.run_tracking_wait import CONTAINER_GONE, ContainerState
 
 _HANGING_DOCKER = """#!/bin/sh
-echo "$$" > "$FAKE_DOCKER_PID_FILE"
+echo "$$" > "$FAKE_DOCKER_PID_FIFO"
 case "$1" in
   run) exec sleep 300 ;;
 esac
@@ -25,7 +27,7 @@ exit 1
 """
 
 _DELAYED_EXIT_DOCKER = """#!/bin/sh
-echo "$$" > "$FAKE_DOCKER_PID_FILE"
+echo "$$" > "$FAKE_DOCKER_PID_FIFO"
 case "$1" in
   run) sleep "${FAKE_DOCKER_RUN_DELAY_SECONDS}"; exit "${FAKE_DOCKER_RUN_EXIT_CODE}" ;;
 esac
@@ -33,49 +35,63 @@ exit 0
 """
 
 
+# why: the select ceiling only fails a client that never starts; it is never a retry interval
+PID_REPORT_CEILING_SECONDS = 60.0
+
+
+@dataclass
+class ClientPidPipe:
+    path: Path
+    fd: int
+    pid: int | None = None
+
+    def wait_for_pid(self) -> int:
+        if self.pid is not None:
+            return self.pid
+        readable, _, _ = select.select([self.fd], [], [], PID_REPORT_CEILING_SECONDS)
+        if not readable:
+            raise AssertionError(f"fake docker client never reported its pid through {self.path}")
+        text = os.read(self.fd, 64).decode("utf-8")
+        if not text.endswith("\n"):
+            raise AssertionError(f"fake docker client reported a partial pid {text!r} through {self.path}")
+        self.pid = int(text.strip())
+        return self.pid
+
+
+@pytest.fixture
+def client_pid_pipe(tmp_path: Path) -> Iterator[ClientPidPipe]:
+    path = tmp_path / "client.pid"
+    os.mkfifo(path)
+    # why: holding both ends means the client's open for writing never blocks and a stray second write cannot block
+    fd = os.open(path, os.O_RDWR)
+    yield ClientPidPipe(path, fd)
+    os.close(fd)
+
+
 def _install_fake_docker(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     script: str,
+    pid_pipe: ClientPidPipe | None = None,
     **script_env: str,
-) -> Path:
+) -> None:
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir(exist_ok=True)
     docker = bin_dir / "docker"
     docker.write_text(script, encoding="utf-8")
     docker.chmod(0o755)
-    pid_file = tmp_path / "client.pid"
     monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
-    monkeypatch.setenv("FAKE_DOCKER_PID_FILE", str(pid_file))
+    if pid_pipe is not None:
+        monkeypatch.setenv("FAKE_DOCKER_PID_FIFO", str(pid_pipe.path))
     for name, value in script_env.items():
         monkeypatch.setenv(name, value)
-    return pid_file
 
 
-# why: echo > truncates before writing, so only a newline-ended pid is complete; the ceiling bounds a broken client
-PID_WRITE_CEILING_SECONDS = 60.0
-
-
-def _pid_is_written(pid_file: Path) -> bool:
-    if not pid_file.exists():
-        return False
-    text = pid_file.read_text(encoding="utf-8")
-    return text.endswith("\n") and bool(text.strip())
-
-
-def _wait_until_pid_written(pid_file: Path, ceiling_seconds: float = PID_WRITE_CEILING_SECONDS) -> None:
-    deadline = time.monotonic() + ceiling_seconds
-    while not _pid_is_written(pid_file):
-        if time.monotonic() >= deadline:
-            raise AssertionError(f"fake docker client never wrote its pid to {pid_file}")
-        time.sleep(0.02)
-
-
-def _scripted_inspect(states: list[Any], pid_file: Path) -> Any:
+def _scripted_inspect(states: list[Any], pid_pipe: ClientPidPipe) -> Any:
     responses = list(states)
 
     def inspect(_docker_bin: str, _name: str, _env: Any) -> Any:
-        _wait_until_pid_written(pid_file)
+        pid_pipe.wait_for_pid()
         return responses.pop(0) if len(responses) > 1 else responses[0]
 
     return inspect
@@ -90,10 +106,6 @@ def _wait_until_pid_gone(pid: int, timeout: float = 5.0) -> bool:
             return True
         time.sleep(0.02)
     return False
-
-
-def _read_client_pid(pid_file: Path) -> int:
-    return int(pid_file.read_text(encoding="utf-8").strip())
 
 
 @pytest.fixture
@@ -117,11 +129,13 @@ def test_removing_state_returns_promptly_with_true_exit_code(
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
     tracked_run: None,
+    client_pid_pipe: ClientPidPipe,
 ) -> None:
-    pid_file = _install_fake_docker(
+    _install_fake_docker(
         tmp_path,
         monkeypatch,
         _DELAYED_EXIT_DOCKER,
+        client_pid_pipe,
         FAKE_DOCKER_RUN_DELAY_SECONDS="0.25",
         FAKE_DOCKER_RUN_EXIT_CODE="0",
     )
@@ -131,7 +145,7 @@ def test_removing_state_returns_promptly_with_true_exit_code(
     monkeypatch.setattr(run_tracking, "REMOVAL_GRACE_SECONDS", 5.0)
     monkeypatch.setattr(run_tracking, "POST_EXIT_REMOVAL_GRACE_SECONDS", 5.0)
     monkeypatch.setattr(
-        run_tracking, "_inspect_container", _scripted_inspect([ContainerState(False, "removing", 0)], pid_file)
+        run_tracking, "_inspect_container", _scripted_inspect([ContainerState(False, "removing", 0)], client_pid_pipe)
     )
     identity_args, name = _tracked_identity()
     with caplog.at_level(logging.INFO, logger=run_tracking.__name__):
@@ -146,7 +160,7 @@ def test_removing_state_returns_promptly_with_true_exit_code(
     assert run.container_names == []
     assert _caplog_records(caplog, logging.WARNING) == []
     assert any(name in message and "removing" in message for message in _caplog_records(caplog, logging.INFO))
-    assert _wait_until_pid_gone(_read_client_pid(pid_file))
+    assert _wait_until_pid_gone(client_pid_pipe.wait_for_pid())
 
 
 def test_already_removed_container_finishes_without_grace_wait(
@@ -154,8 +168,9 @@ def test_already_removed_container_finishes_without_grace_wait(
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
     tracked_run: None,
+    client_pid_pipe: ClientPidPipe,
 ) -> None:
-    pid_file = _install_fake_docker(tmp_path, monkeypatch, _HANGING_DOCKER)
+    _install_fake_docker(tmp_path, monkeypatch, _HANGING_DOCKER, client_pid_pipe)
     monkeypatch.setattr(run_tracking, "DOCKER_POLL_INTERVAL_SECONDS", 0.05)
     monkeypatch.setattr(run_tracking, "POST_EXIT_POLL_INTERVAL_SECONDS", 0.02)
     monkeypatch.setattr(run_tracking, "REMOVAL_GRACE_SECONDS", 5.0)
@@ -163,7 +178,7 @@ def test_already_removed_container_finishes_without_grace_wait(
     monkeypatch.setattr(
         run_tracking,
         "_inspect_container",
-        _scripted_inspect([ContainerState(False, "exited", 0), CONTAINER_GONE], pid_file),
+        _scripted_inspect([ContainerState(False, "exited", 0), CONTAINER_GONE], client_pid_pipe),
     )
     identity_args, name = _tracked_identity()
     with caplog.at_level(logging.INFO, logger=run_tracking.__name__):
@@ -177,7 +192,7 @@ def test_already_removed_container_finishes_without_grace_wait(
     info_messages = _caplog_records(caplog, logging.INFO)
     assert not any("handing off out-of-band removal" in message for message in info_messages)
     assert any(name in message and "already removed" in message for message in info_messages)
-    assert _wait_until_pid_gone(_read_client_pid(pid_file))
+    assert _wait_until_pid_gone(client_pid_pipe.wait_for_pid())
 
 
 def test_inspect_maps_the_docker_not_found_stderr_to_container_gone(
@@ -196,13 +211,16 @@ def test_true_exit_code_survives_grace_expiry_detach(
     monkeypatch: pytest.MonkeyPatch,
     exit_code: int,
     tracked_run: None,
+    client_pid_pipe: ClientPidPipe,
 ) -> None:
-    pid_file = _install_fake_docker(tmp_path, monkeypatch, _HANGING_DOCKER)
+    _install_fake_docker(tmp_path, monkeypatch, _HANGING_DOCKER, client_pid_pipe)
     monkeypatch.setattr(run_tracking, "DOCKER_POLL_INTERVAL_SECONDS", 0.05)
     monkeypatch.setattr(run_tracking, "POST_EXIT_POLL_INTERVAL_SECONDS", 0.02)
     monkeypatch.setattr(run_tracking, "POST_EXIT_REMOVAL_GRACE_SECONDS", 0.2)
     monkeypatch.setattr(
-        run_tracking, "_inspect_container", _scripted_inspect([ContainerState(False, "dead", exit_code)], pid_file)
+        run_tracking,
+        "_inspect_container",
+        _scripted_inspect([ContainerState(False, "dead", exit_code)], client_pid_pipe),
     )
     identity_args, name = _tracked_identity()
     started = time.monotonic()
@@ -214,7 +232,7 @@ def test_true_exit_code_survives_grace_expiry_detach(
     assert run is not None
     assert run.pending_removal_containers == [name]
     assert run.container_names == []
-    assert _wait_until_pid_gone(_read_client_pid(pid_file))
+    assert _wait_until_pid_gone(client_pid_pipe.wait_for_pid())
 
 
 def test_genuinely_hung_client_detaches_cleanly_while_removal_in_progress(
@@ -222,13 +240,14 @@ def test_genuinely_hung_client_detaches_cleanly_while_removal_in_progress(
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
     tracked_run: None,
+    client_pid_pipe: ClientPidPipe,
 ) -> None:
-    pid_file = _install_fake_docker(tmp_path, monkeypatch, _HANGING_DOCKER)
+    _install_fake_docker(tmp_path, monkeypatch, _HANGING_DOCKER, client_pid_pipe)
     monkeypatch.setattr(run_tracking, "DOCKER_POLL_INTERVAL_SECONDS", 0.05)
     monkeypatch.setattr(run_tracking, "POST_EXIT_POLL_INTERVAL_SECONDS", 0.02)
     monkeypatch.setattr(run_tracking, "POST_EXIT_REMOVAL_GRACE_SECONDS", 0.2)
     monkeypatch.setattr(
-        run_tracking, "_inspect_container", _scripted_inspect([ContainerState(False, "removing", 7)], pid_file)
+        run_tracking, "_inspect_container", _scripted_inspect([ContainerState(False, "removing", 7)], client_pid_pipe)
     )
     identity_args, name = _tracked_identity()
     with caplog.at_level(logging.INFO, logger=run_tracking.__name__):
@@ -247,4 +266,4 @@ def test_genuinely_hung_client_detaches_cleanly_while_removal_in_progress(
     ]
     assert len(detach_infos) == 1
     assert name in detach_infos[0] and "removing" in detach_infos[0]
-    assert _wait_until_pid_gone(_read_client_pid(pid_file))
+    assert _wait_until_pid_gone(client_pid_pipe.wait_for_pid())

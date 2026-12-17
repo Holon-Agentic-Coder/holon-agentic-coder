@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 import threading
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 from sandbox_executor.flow import FlowContext
@@ -10,8 +11,14 @@ from sandbox_executor.flow.github.ci_wait import CiWaitPolicy, wait_for_pending_
 from sandbox_executor.flow.review.ci_inspection import CiInspectionInputs
 from sandbox_executor.flow.review.fixed_run_failures import fixed_run_handover
 from sandbox_executor.flow.review.git_identity import _review_git_env
+from sandbox_executor.flow.review.loop_state import _ReviewLoopState
 from sandbox_executor.flow.review.resolver import ResolverOutcome
-from sandbox_executor.flow.review.streaming_dispatch import _consolidate, _StreamingConfig, _StreamingCoordinator
+from sandbox_executor.flow.review.streaming_dispatch import (
+    _consolidate,
+    _run_streaming_pass,
+    _StreamingConfig,
+    _StreamingCoordinator,
+)
 from sandbox_executor.git import run_git
 from sandbox_executor.review_report import FindingRow
 from sandbox_executor.review_target import ReviewTarget
@@ -342,6 +349,32 @@ def test_late_reviewer_finding_joins_the_same_consolidated_push(tmp_path: Path) 
     assert "hygiene ok" in (outcome.test_summary or "") and "review ok" in (outcome.test_summary or "")
 
 
+def test_a_broken_initial_transition_listener_never_aborts_the_streaming_run(tmp_path: Path) -> None:
+    poll1 = _status(_check(HYGIENE, "fail", "101"), _check(UNIT, "pending"))
+    poll3 = _status(_check(HYGIENE, "fail", "101"), _check(UNIT, "pass"))
+    polls_seen = [1]
+
+    def probe() -> dict[str, Any]:
+        polls_seen[0] += 1
+        return poll3 if polls_seen[0] >= 2 else poll1
+
+    def resolver_fn(*, findings: list[FindingRow], **_kwargs: Any) -> ResolverOutcome:
+        return ResolverOutcome(head_sha="b" * 40, pushed=False, tests_passed=True, test_summary="ok")
+
+    ctx = FlowContext(repo_dir="/nonexistent", agent="a", model="m", token_reduce=False)
+    inputs = _ci_inputs(probe, steps={HYGIENE: ["Run hygiene"]})
+    coord = _StreamingCoordinator(_config(ctx, inputs, run_resolver_fn=resolver_fn, push_fn=lambda *_a: (False, None)))
+
+    def broken(_finished: list[dict[str, Any]]) -> None:
+        raise RuntimeError("listener exploded")
+
+    coord.on_transition = broken
+    outcome, settled, _rerun, _resolved, _unseen = coord.run(poll1)
+
+    assert settled["pending"] == 0
+    assert outcome.error is None and outcome.pushed is False
+
+
 def test_push_is_released_when_the_ci_wait_budget_is_spent(tmp_path: Path) -> None:
     pending_forever = _status(_check(HYGIENE, "fail", "101"), _check(LINT, "pending"))
     pushes: list[str] = []
@@ -415,6 +448,66 @@ def test_parallel_worktree_resolvers_land_in_one_verified_atomic_commit(tmp_path
     message = run_git(["log", "-1", "--format=%B", outcome.head_sha], cwd=str(repo)).stdout
     assert "Action-Origin: pr_review" in message and "Review-Iteration: 1" in message
     assert "Review-Finding-Ids: FIND-CI-001-RUN" in message
+    assert "Review-Severity: important" in message
+
+
+CARRIED_ROW = FindingRow(
+    id="FIND-CARRY-001",
+    severity="important",
+    path="carry.py",
+    line=1,
+    reviewers=(),
+    summary="carried finding from an earlier iteration",
+    recommendation="fix",
+)
+
+
+def test_carried_findings_join_the_streaming_input_and_survive_undisposed(tmp_path: Path) -> None:
+    repo, _remote, base_sha = _init_git_repo(tmp_path, {"alpha.py": "VAL = 1\n"})
+    poll1 = _status(_check(HYGIENE, "fail", "101"), _check(LINT, "pending"))
+    poll3 = _status(_check(HYGIENE, "fail", "101"), _check(LINT, "pass"))
+    polls_seen = [1]
+
+    def probe() -> dict[str, Any]:
+        polls_seen[0] += 1
+        return poll3 if polls_seen[0] >= 2 else poll1
+
+    seen: list[str] = []
+
+    def resolver_fn(*, findings: list[FindingRow], **_kwargs: Any) -> ResolverOutcome:
+        seen.extend(f.summary for f in findings)
+        return ResolverOutcome(head_sha=base_sha, pushed=False, tests_passed=True, test_summary="ok")
+
+    ctx = FlowContext(repo_dir=str(repo), agent="a", model="m", token_reduce=False)
+    inputs = _ci_inputs(probe, steps={HYGIENE: ["Run hygiene"]})
+    state = _ReviewLoopState.create(2, 5, False, review_target="feature/streaming")
+    state.iteration = 2
+    state.resolved_target = _target(base_sha)
+    state.last_ci_status = poll1
+    state.carried_rows = [CARRIED_ROW]
+
+    class _Recorder:
+        def record(self, _iteration: int, _dispositions: Any) -> int:
+            return 0
+
+    class _Gate:
+        def accept_resolver_evidence(self, _sha: str, _rejected: Any) -> None:
+            return None
+
+    rt = SimpleNamespace(
+        context=ctx,
+        repo_dir=str(repo),
+        resolver_enabled=True,
+        effective_dry_run=False,
+        ci_seams=inputs,
+        run_resolver_fn=resolver_fn,
+        test_gate=_Gate(),
+        recorder=_Recorder(),
+    )
+
+    assert _run_streaming_pass(rt, state, []) is True
+    assert any(CARRIED_ROW.summary in summary for summary in seen)
+    assert [row.id for row in state.carried_rows] == [CARRIED_ROW.id]
 
 
 def test_a_patch_that_does_not_apply_is_refused_instead_of_committed(tmp_path: Path) -> None:

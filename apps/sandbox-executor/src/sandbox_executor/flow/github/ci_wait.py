@@ -12,7 +12,6 @@ from sandbox_executor.flow.github.ci_wait_timing import _slowest_suffix, _Timing
 
 CI_WAIT_POLL_CEILING_SECONDS = 15.0
 _PENDING_BUCKET = "pending"
-_FAILED_BUCKETS = ("fail", "cancel")
 # why: a transition listener must never abort the wait, so the callback errors are the narrow set the probe can raise
 _TRANSITION_ERRORS = (OSError, LookupError, ValueError, TypeError, AttributeError, RuntimeError)
 _PENDING_CHECK_STATES = ("IN_PROGRESS", "QUEUED", "PENDING")

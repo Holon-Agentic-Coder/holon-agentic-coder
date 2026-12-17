@@ -12,8 +12,12 @@ from sandbox_executor.agent_runner import (
 )
 from sandbox_executor.config_env import RESOLVED_MARKER
 from sandbox_executor.env_resolve import env_value
+from sandbox_executor.flow_authorisation import MAINTAINER_AUTH_ENV_VAR, MAINTAINER_AUTH_FILE_ENV_VAR
 
 ENV_CONTAINER_XDIST_WORKERS = "HOLON_CONTAINER_XDIST_WORKERS"
+
+# why: the maintainer authorisation gate is host-side; role containers have no use for the credential.
+_CONTAINER_HOST_ONLY_KEYS = frozenset({MAINTAINER_AUTH_ENV_VAR, MAINTAINER_AUTH_FILE_ENV_VAR})
 
 
 class InvalidContainerSetting(ValueError):
@@ -78,6 +82,8 @@ def forwarded_env(role: str, agent_id: str, pin_workspace: bool) -> dict[str, st
 def _host_env() -> dict[str, str]:
     env_to_forward = {}
     for key, value in os.environ.items():
+        if key in _CONTAINER_HOST_ONLY_KEYS:
+            continue
         if (key.startswith("HOLON_") and key not in RETIRED_ENV_VARS) or key == "GITHUB_TOKEN":
             env_to_forward[key] = value
     return env_to_forward

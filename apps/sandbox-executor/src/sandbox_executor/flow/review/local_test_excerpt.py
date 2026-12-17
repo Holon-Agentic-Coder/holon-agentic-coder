@@ -3,8 +3,6 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Any
 
-from sandbox_executor.entrypoint.test_measurement import TestMeasurement
-
 _MAX_LOGGED_PRE_EXISTING_FAILURES = 5
 # why: the excerpt rides a log line and the executions ledger, so it stays bounded to its tail.
 _MAX_EXCERPT_CHARS = 2000
@@ -19,8 +17,9 @@ def _pre_existing_detail(rate: float | None, ids: Sequence[str]) -> str:
     return f"rate {rate}, failed=False; {len(ids)} failure(s) pre-existing on the base and not blocking: {named}{more}"
 
 
-def measured_failure_excerpt(measurement: TestMeasurement) -> str:
-    output = str(getattr(measurement, "full_output", "") or measurement.output_excerpt or "")
+# why: the measurement arrives untyped because importing entrypoint here would grow the flow->entrypoint cycle edge.
+def measured_failure_excerpt(measurement: Any) -> str:
+    output = str(getattr(measurement, "full_output", "") or getattr(measurement, "output_excerpt", "") or "")
     return output.strip()[-_MAX_EXCERPT_CHARS:]
 
 
@@ -29,7 +28,8 @@ def failing_test_node_ids(ci_status: dict[str, Any]) -> tuple[str, ...]:
     raw_ids = failure.get("failing_ids") if isinstance(failure, dict) else None
     if not isinstance(raw_ids, Sequence) or isinstance(raw_ids, (str, bytes)):
         return ()
-    return tuple(node_id.strip() for node_id in raw_ids if isinstance(node_id, str) and node_id.strip())[:_MAX_NAMED_IDS]
+    cleaned = (node_id.strip() for node_id in raw_ids if isinstance(node_id, str) and node_id.strip())
+    return tuple(cleaned)[:_MAX_NAMED_IDS]
 
 
 def local_test_excerpt(ci_status: dict[str, Any], measured_output: str = "") -> str:

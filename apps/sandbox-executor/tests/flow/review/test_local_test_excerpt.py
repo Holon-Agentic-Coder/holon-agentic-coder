@@ -40,14 +40,18 @@ def _failing_measurement() -> TestMeasurement:
 
 
 def _scripted_outcome(measurement: TestMeasurement) -> LoopOutcome:
-    return LoopOutcome(status="fixable", measurement=measurement, classification="regression", failing_ids=(FAILING_ID,))
+    return LoopOutcome(
+        status="fixable", measurement=measurement, classification="regression", failing_ids=(FAILING_ID,)
+    )
 
 
 def _install_measured_failure(monkeypatch: pytest.MonkeyPatch, measurement: TestMeasurement) -> None:
     monkeypatch.setattr(local_tests, "run_git", lambda *_a, **_k: SimpleNamespace(returncode=0, stdout=f"{HEAD}\n"))
     monkeypatch.setattr(local_tests, "run_measurement", lambda _repo_dir: measurement)
     monkeypatch.setattr(
-        local_tests, "_review_failure_loop", lambda _repo_dir, _context: _ScriptedFailureLoop(_scripted_outcome(measurement))
+        local_tests,
+        "_review_failure_loop",
+        lambda _repo_dir, _context: _ScriptedFailureLoop(_scripted_outcome(measurement)),
     )
 
 
@@ -140,7 +144,9 @@ def test_a_passing_local_run_attaches_no_excerpt_key(tmp_path: Path, monkeypatch
     assert "local_test_excerpt" not in ci_status
 
 
-def test_the_finalized_ci_checks_record_carries_the_excerpt_key(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_the_finalized_ci_checks_record_carries_the_excerpt_key(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     measurement = _failing_measurement()
     _install_measured_failure(monkeypatch, measurement)
     ctx = HARNESS._ctx(tmp_path, {"exit_code": 0, "test_pass_rate": None})

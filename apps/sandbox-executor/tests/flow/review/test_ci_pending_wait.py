@@ -130,29 +130,28 @@ def test_a_spent_wait_bound_earns_no_free_pass_for_the_next_head(tmp_path: Path)
     assert sum(fake.sleeps) == 60.0
 
 
-def _run_objected_pending_ci_loop(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    fake: FakeTime,
-    host_run: CallRecorder,
-    probes: list[dict],
-    ci_wait_budget: float,
-) -> dict:
+def _objected_ci_loop_runner(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, host_run: CallRecorder
+) -> Callable[[FakeTime, list[dict], float], dict]:
     monkeypatch.setattr(local_tests, "run_measurement", host_run)
     install_fake_reviewers(monkeypatch)
     _patch_loop_env(monkeypatch)
-    return run_review_loop(
-        _context(tmp_path, UNMARKED_STAGE_3),
-        target=EXEC_TARGET,
-        max_iterations=1,
-        ensemble_size=1,
-        auto_pr=False,
-        run_ensemble_fn=FakeEnsemble([objecting_reviewer(1)]),
-        clock=fake.clock,
-        sleep=fake.sleep,
-        github=_github(*probes, merge=DIRTY_MERGE, head_sha="stage3-head"),
-        ci_wait_budget=ci_wait_budget,
-    )
+
+    def run(fake: FakeTime, probes: list[dict], ci_wait_budget: float) -> dict:
+        return run_review_loop(
+            _context(tmp_path, UNMARKED_STAGE_3),
+            target=EXEC_TARGET,
+            max_iterations=1,
+            ensemble_size=1,
+            auto_pr=False,
+            run_ensemble_fn=FakeEnsemble([objecting_reviewer(1)]),
+            clock=fake.clock,
+            sleep=fake.sleep,
+            github=_github(*probes, merge=DIRTY_MERGE, head_sha="stage3-head"),
+            ci_wait_budget=ci_wait_budget,
+        )
+
+    return run
 
 
 def test_a_pending_ci_head_on_an_objected_dirty_pr_is_waited_out_instead_of_running_the_host_suite(
@@ -160,7 +159,7 @@ def test_a_pending_ci_head_on_an_objected_dirty_pr_is_waited_out_instead_of_runn
 ) -> None:
     fake = FakeTime()
     host_run = CallRecorder(default=UNMEASURED)
-    res = _run_objected_pending_ci_loop(tmp_path, monkeypatch, fake, host_run, [PENDING_PROBE, PASSED], 600.0)
+    res = _objected_ci_loop_runner(tmp_path, monkeypatch, host_run)(fake, [PENDING_PROBE, PASSED], 600.0)
 
     assert fake.sleeps == [15.0]
     assert host_run.call_count == 0
@@ -173,7 +172,7 @@ def test_an_objected_iteration_falls_back_to_the_host_run_once_its_wait_bound_is
 ) -> None:
     fake = FakeTime()
     host_run = CallRecorder(default=UNMEASURED)
-    res = _run_objected_pending_ci_loop(tmp_path, monkeypatch, fake, host_run, [PENDING_PROBE], 30.0)
+    res = _objected_ci_loop_runner(tmp_path, monkeypatch, host_run)(fake, [PENDING_PROBE], 30.0)
 
     assert sum(fake.sleeps) == 30.0
     assert host_run.call_count == 1

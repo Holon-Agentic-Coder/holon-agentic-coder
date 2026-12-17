@@ -137,7 +137,10 @@ Otherwise it says "skip" (`main-push-tested-tree`) only when all of the followin
   with this job's name and runner label, and whose pull request list is empty or names the merged pull request with base
   `main`, shows that job `completed` with conclusion `success`, and its `Full run completed` step succeeded (a real
   success) or was skipped (the job's own gates, the bookkeeping gate or the macOS relevance gate, proved it on an
-  ancestor). The detail of the decision line says which of the two it was.
+  ancestor). The detail of the decision line says which of the two it was. While that job is still queued or in
+  progress, the gate polls it every 30 s for up to 900 s (the head job's own runtime) and decides on its settled result;
+  the detail then names the seconds waited. A missing head run never waits. The bound applies to each decision: the
+  macOS gate job decides its two shards in sequence, so together they can wait up to 1800 s.
 - When that step was skipped and the head commit is a merge commit, the walk through the skipped runs on the head branch
   reaches a real success, and every path changed between that commit and the head is bookkeeping. A merge-push skip
   (`merge-push-clean-main-merge`) is never enough: it proves both parents, but no job ran the merged tree.
@@ -162,7 +165,7 @@ These rules belong to `scripts/ci_main_push_gate.py` (`main-push-superseded` to 
 | `main-push-pull-request-not-merged` | the pull request is not merged, its base is not `main` or its merge commit is another commit |
 | `main-push-tree-mismatch`           | the pushed tree differs from the tree of the pull request's head                             |
 | `main-push-head-job-missing`        | no run on the head commit holds exactly one job with this job's name and runner label        |
-| `main-push-head-job-not-finished`   | the job on the head commit is still queued or in progress                                    |
+| `main-push-head-job-not-finished`   | the job on the head commit was still queued or in progress after the 900 s wait (every 30 s) |
 | `main-push-head-job-not-successful` | the job on the head commit failed or was cancelled; the detail names the conclusion          |
 | `main-push-head-job-unverified`     | the job on the head commit succeeded but has no `Full run completed` step                    |
 | `main-push-head-skip-unproven`      | the job on a merge head was skipped; no real success has only bookkeeping changes since      |

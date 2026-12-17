@@ -1,6 +1,9 @@
 # why: standard library only and Python 3.9 syntax, so the gate runs on the runner's own python3.
 from __future__ import annotations
 
+import time
+from collections.abc import Callable
+
 from scripts.ci_bookkeeping_api import (
     GateClient,
     GateContext,
@@ -31,6 +34,10 @@ MAIN_BRANCH = "main"
 # why: any other workflow keeps the gate's event-not-pull-request on a push.
 GATED_WORKFLOWS = ("test-unit.yml", "test-stress.yml")
 MAX_HEAD_RUNS = 5
+# why: the head unit job itself runs about 15 minutes, so waiting longer only delays a full run that must happen anyway.
+HEAD_JOB_WAIT_SECONDS = 900
+# why: the bound counts sleeps, not wall time, so slow API answers cannot cut the wait short and tests stay exact.
+HEAD_JOB_POLL_SECONDS = 30
 
 RULE_RERUN_ATTEMPT = "main-push-rerun-attempt"
 RULE_INCOMPLETE_EVENT = "main-push-incomplete-event"
@@ -59,6 +66,8 @@ MAIN_PUSH_RUN_RULES = (
 )
 # why: main-push-superseded skips too, but it lives in scripts.ci_main_push_superseded.SUPERSEDED_SKIP_RULES.
 MAIN_PUSH_SKIP_RULES = (RULE_TESTED_TREE,)
+
+Sleep = Callable[[float], None]
 
 
 def is_main_push(context: GateContext) -> bool:
@@ -132,13 +141,28 @@ def _skip_check(context: GateContext, client: GateClient, pull: PullRef, run_num
     return f"{blocked.rule} {blocked.detail} since {chain.real_sha[:12]}" if blocked else ""
 
 
-def _head_job_check(context: GateContext, client: GateClient, pull: PullRef, rules: GateRules) -> Decision:
+def _settled_head_job(
+    context: GateContext, client: GateClient, pull: PullRef, sleep: Sleep
+) -> tuple[int, dict[str, object] | None, int]:
     run_number, job = _head_job(context, client, pull)
+    waited = 0
+    while job is not None and job.get("status") != "completed" and waited < HEAD_JOB_WAIT_SECONDS:
+        sleep(HEAD_JOB_POLL_SECONDS)
+        waited += HEAD_JOB_POLL_SECONDS
+        run_number, job = _head_job(context, client, pull)
+    return run_number, job, waited
+
+
+def _head_job_check(
+    context: GateContext, client: GateClient, pull: PullRef, rules: GateRules, sleep: Sleep
+) -> Decision:
+    run_number, job, waited = _settled_head_job(context, client, pull, sleep)
     if job is None:
         return Decision(False, RULE_HEAD_JOB_MISSING, f"no single matching job on {pull.head_sha[:12]}")
     where = f"run {run_number}"
     if job.get("status") != "completed":
-        return Decision(False, RULE_HEAD_JOB_NOT_FINISHED, f"{job.get('status') or 'unknown'} in {where}")
+        status = job.get("status") or "unknown"
+        return Decision(False, RULE_HEAD_JOB_NOT_FINISHED, f"{status} in {where} after {waited} s")
     kind = classify_job(job)
     if kind == UNVERIFIED:
         return Decision(False, RULE_HEAD_JOB_UNVERIFIED, f"no '{FULL_RUN_STEP}' step in {where}")
@@ -149,10 +173,11 @@ def _head_job_check(context: GateContext, client: GateClient, pull: PullRef, rul
         # why: a merge-push skip proves the two parents, not the merged tree, so it never proves a push to main.
         return Decision(False, RULE_HEAD_SKIP_UNPROVEN, f"gate-skipped head in {where}: {unproven}")
     proof = "real success" if kind == REAL_SUCCESS else "gate-skipped"
-    return Decision(True, RULE_TESTED_TREE, f"#{pull.number} head {pull.head_sha[:12]} {where} {proof}")
+    after_wait = f" after {waited} s" if waited else ""
+    return Decision(True, RULE_TESTED_TREE, f"#{pull.number} head {pull.head_sha[:12]} {where} {proof}{after_wait}")
 
 
-def decide_main_push(context: GateContext, client: GateClient, rules: GateRules) -> Decision:
+def decide_main_push(context: GateContext, client: GateClient, rules: GateRules, sleep: Sleep = time.sleep) -> Decision:
     # why: no exception of the evidence chain is caught here; the gate turns it into api-error and a full run.
     blocked = _event_check(context)
     if blocked is not None:
@@ -166,4 +191,4 @@ def decide_main_push(context: GateContext, client: GateClient, rules: GateRules)
     blocked = _tree_check(context, client, pull)
     if blocked is not None:
         return blocked
-    return _head_job_check(context, client, pull, rules)
+    return _head_job_check(context, client, pull, rules, sleep)

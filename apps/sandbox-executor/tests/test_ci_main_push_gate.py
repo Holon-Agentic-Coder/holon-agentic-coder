@@ -61,6 +61,7 @@ STRESS_JOB = "Workspace survival (ubuntu-latest)"
 ARGV = ["--job-name", "unit", "--os", "ubuntu-latest"]
 
 Scene = Callable[[], tuple[GateContext, FakeGitHub]]
+GATE_RULES = GateRules(diff_rule, is_bookkeeping_path)
 
 
 def push_context(**overrides: object) -> GateContext:
@@ -324,11 +325,80 @@ RUN_SCENES = [
 def test_every_missing_piece_of_evidence_runs_the_full_job(rule: str, scene: Scene) -> None:
     context, fake = scene()
 
-    decision = judge(context, fake)
+    decision = decide_main_push(context, client(fake), GATE_RULES, sleep=HeadJobSettler(fake))
 
     assert (decision.skip, decision.rule) == (False, rule)
     assert decision.rule in MAIN_PUSH_RUN_RULES
     assert all(url.startswith(API) for url in fake.urls)
+
+
+class HeadJobSettler:
+    def __init__(self, fake: FakeGitHub, on_call: int = 0, *settled: dict[str, object]) -> None:
+        self.fake, self.on_call, self.settled = fake, on_call, list(settled)
+        self.slept: list[float] = []
+
+    def __call__(self, seconds: float) -> None:
+        self.slept.append(seconds)
+        if len(self.slept) == self.on_call:
+            self.fake.jobs[1000 + HEAD_RUN] = self.settled
+
+
+def test_a_head_job_that_finishes_green_during_the_wait_skips() -> None:
+    fake = merged_scene(job(status="in_progress", conclusion=None))
+    settler = HeadJobSettler(fake, 2, real_success_job())
+
+    decision = decide_main_push(push_context(), client(fake), GATE_RULES, sleep=settler)
+
+    assert decision == Decision(
+        True, "main-push-tested-tree", f"#7 head {HEAD[:12]} run {HEAD_RUN} real success after 60 s"
+    )
+    assert settler.slept == [30, 30]
+    assert fake.urls.index(fake.calls("git/commits/")[-1]) < fake.urls.index(fake.calls("/jobs")[0])
+
+
+@pytest.mark.parametrize(
+    ("settled", "conclusion"),
+    [
+        pytest.param(job(marker="success", conclusion="failure"), "failure", id="failure"),
+        pytest.param(cancelled_job(), "cancelled", id="cancelled"),
+    ],
+)
+def test_a_head_job_that_fails_during_the_wait_runs_in_full(settled: dict[str, object], conclusion: str) -> None:
+    fake = merged_scene(job(status="queued", conclusion=None))
+    settler = HeadJobSettler(fake, 1, settled)
+
+    decision = decide_main_push(push_context(), client(fake), GATE_RULES, sleep=settler)
+
+    assert decision == Decision(False, "main-push-head-job-not-successful", f"{conclusion} in run {HEAD_RUN}")
+    assert settler.slept == [30]
+
+
+def test_a_head_job_still_running_after_the_bound_runs_in_full() -> None:
+    settler = HeadJobSettler(merged_scene(job(status="in_progress", conclusion=None)))
+
+    decision = decide_main_push(push_context(), client(settler.fake), GATE_RULES, sleep=settler)
+
+    assert decision == Decision(False, "main-push-head-job-not-finished", f"in_progress in run {HEAD_RUN} after 900 s")
+    assert (ci_main_push_gate.HEAD_JOB_POLL_SECONDS, ci_main_push_gate.HEAD_JOB_WAIT_SECONDS) == (30, 900)
+    assert len(settler.slept) == 30
+    assert sum(settler.slept) == ci_main_push_gate.HEAD_JOB_WAIT_SECONDS
+
+
+@pytest.mark.parametrize(
+    ("scene", "rule"),
+    [
+        pytest.param(_without_runs, "main-push-head-job-missing", id="missing head run"),
+        pytest.param(lambda: merged_scene(real_success_job()), "main-push-tested-tree", id="settled head job"),
+    ],
+)
+def test_a_missing_or_settled_head_job_never_waits(scene: Callable[[], FakeGitHub], rule: str) -> None:
+    settler = HeadJobSettler(scene())
+
+    decision = decide_main_push(push_context(), client(settler.fake), GATE_RULES, sleep=settler)
+
+    assert decision.rule == rule
+    assert "after" not in decision.detail
+    assert settler.slept == []
 
 
 def test_every_main_push_rule_is_reached_by_a_test() -> None:

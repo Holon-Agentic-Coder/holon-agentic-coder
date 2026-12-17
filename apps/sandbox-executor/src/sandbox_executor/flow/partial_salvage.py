@@ -56,11 +56,15 @@ class SalvageResult:
     files: list[str] = field(default_factory=list)
 
 
-def _excluded_pathspecs(exec_id: str | None, include_notes: bool = False) -> list[str]:
+def _excluded_paths(exec_id: str | None, include_notes: bool = False) -> list[str]:
     paths = [*ENGINE_OWNED_LEDGER_PATHS, *ENGINE_OWNED_LEDGER_DIRS]
     if exec_id and not include_notes:
         paths.append(os.path.join("executions", f"{exec_id}.md"))
-    return ["--", ".", *(f":(exclude,literal){path}" for path in paths)]
+    return paths
+
+
+def _excluded_pathspecs(exec_id: str | None, include_notes: bool = False) -> list[str]:
+    return ["--", ".", *(f":(exclude,literal){path}" for path in _excluded_paths(exec_id, include_notes))]
 
 
 def _status_paths(
@@ -100,8 +104,11 @@ def _commit_leftovers(
     repo_dir: str, plan_branch: str, exec_id: str, paths: tuple[list[str], list[str]], include_notes: bool = False
 ) -> str:
     files, skipped = paths
-    spec = [*_excluded_pathspecs(exec_id, include_notes), *(f":(exclude,literal){path}" for path in skipped)]
-    run_git(["add", "--all", *spec], cwd=repo_dir)
+    # why: the resume harness refuses bulk staging ("stage explicit paths only"), so only enumerated literals reach add
+    excludes = [f":(exclude,literal){path}" for path in _excluded_paths(exec_id, include_notes)]
+    excluded_scratch = [f":(exclude,literal){path}" for path in skipped]
+    pathspecs = [f":(literal){path}" for path in files]
+    run_git(["add", "--", *pathspecs, *excludes, *excluded_scratch], cwd=repo_dir)
     env = {**os.environ, **EXECUTOR_GIT_ENV}
     message = f"execute: {exec_id} partial work (interrupted) for plan {plan_branch}"
     literal = [f":(literal){f}" for f in files]

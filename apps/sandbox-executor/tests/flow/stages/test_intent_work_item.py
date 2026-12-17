@@ -60,7 +60,7 @@ def test_invalid_work_item_values_fail_validation_cleanly(tmp_path: Path, work_i
     assert error is not None and "work_item" in error
 
 
-def test_stage_one_populates_work_item_context_and_applies_the_in_progress_label(tmp_path: Path) -> None:
+def test_stage_one_populates_work_item_context_without_writing_labels(tmp_path: Path) -> None:
     run = _open_view()
     stage = _stage(tmp_path, {"goal": "g", "work_item": 815})
 
@@ -70,10 +70,7 @@ def test_stage_one_populates_work_item_context_and_applies_the_in_progress_label
         "title": OPEN_ISSUE["title"],
         "body": OPEN_ISSUE["body"],
     }
-    assert run.calls == [
-        ["gh", "issue", "view", "815", "--json", "state,title,body"],
-        ["gh", "issue", "edit", "815", "--add-label", "in-progress"],
-    ]
+    assert run.calls == [["gh", "issue", "view", "815", "--json", "state,title,body"]]
 
 
 @pytest.mark.parametrize(
@@ -116,10 +113,20 @@ def test_a_missing_gh_cli_warns_without_failing_stage_one(tmp_path: Path) -> Non
     assert "work_item_context" not in stage.intent_data
 
 
-def test_release_flow_work_item_removes_the_label_without_closing_the_issue(
+class _LabelledIssueGh:
+    def __init__(self) -> None:
+        self.calls: list[list[str]] = []
+
+    def __call__(self, args: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        self.calls.append(list(args))
+        labels = json.dumps({"labels": [{"name": "in-progress"}, {"name": "type:task"}]})
+        return subprocess.CompletedProcess(args, 0, labels if "view" in args else "", "")
+
+
+def test_release_flow_work_item_removes_stale_column_labels_without_closing_the_issue(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    run = _ScriptedGh(GhResult(True, 0, "", ""))
+    run = _LabelledIssueGh()
     monkeypatch.setattr(
         intent_module,
         "GitHubIssues",
@@ -128,7 +135,10 @@ def test_release_flow_work_item_removes_the_label_without_closing_the_issue(
     context = FlowContext(target_worktree=str(tmp_path), token_reduce=False, intent_data={"work_item": 815})
 
     assert release_flow_work_item(context) is True
-    assert run.calls == [["gh", "issue", "edit", "815", "--remove-label", "in-progress"]]
+    assert run.calls == [
+        ["gh", "issue", "view", "815", "--json", "labels"],
+        ["gh", "issue", "edit", "815", "--remove-label", "in-progress"],
+    ]
     assert all("close" not in call for call in run.calls)
 
 

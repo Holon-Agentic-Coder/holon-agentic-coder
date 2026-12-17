@@ -413,10 +413,9 @@
     "GitForge"
   ],
   "sandbox_executor.flow.github.issues": [
+    "COLUMN_STATUS_LABELS",
     "GitHubIssues",
-    "IN_PROGRESS_LABEL",
     "load_open_issue",
-    "mark_work_item_in_progress",
     "release_work_item",
     "work_item_validation_error"
   ],
@@ -629,6 +628,20 @@
     "OWNER_LOCK_NAME",
     "TOLERATED_CLEANUP_ERRORS"
   ],
+  "sandbox_executor.flow.limit_wait": [
+    "BEYOND_WINDOW",
+    "LIMIT_WAIT_KEY",
+    "LimitClock",
+    "LimitWaitDecision",
+    "LimitWaitEngine",
+    "NO_RESET_TIME",
+    "REPEATED_RESET",
+    "WAITING",
+    "decide_limit_wait",
+    "limit_parked_exit_code",
+    "parked_quota_record",
+    "run_stage_waiting_out_limits"
+  ],
   "sandbox_executor.flow.merge_git": [
     "git_out",
     "has_conflict_markers"
@@ -669,6 +682,12 @@
   "sandbox_executor.flow.resume_guard": [
     "REQUIRED_BRANCH",
     "resume_merge_error"
+  ],
+  "sandbox_executor.flow.review.acceptance_gate": [
+    "AcceptanceGateResult",
+    "acceptance_gate_blockers",
+    "evaluate_acceptance_notes",
+    "resolve_execution_notes_path"
   ],
   "sandbox_executor.flow.review.adjudication": [
     "Adjudication",

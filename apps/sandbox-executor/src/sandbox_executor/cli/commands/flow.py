@@ -27,8 +27,17 @@ from sandbox_executor.cli.options import (
     _TOKEN_REDUCE_HELP,
     add_target_worktree_option,
 )
-from sandbox_executor.flow import FlowStage
+from sandbox_executor.flow import FlowContext, FlowStage
+from sandbox_executor.flow.limit_wait import limit_parked_exit_code
 from sandbox_executor.flow.stage_status import _PIPELINE_STOP_STATUSES
+from sandbox_executor.flow_limits import (
+    DEFAULT_MAX_TRANSIENT_RETRIES,
+    LIMIT_PARKED_EXIT_CODE,
+    LIMIT_WAIT_MAX_SECONDS_ENV,
+    FlowLimits,
+    flow_limits_scope,
+    limit_wait_max_seconds_from_env,
+)
 from sandbox_executor.review_convergence import DEFAULT_MAX_REVIEW_ITERATIONS
 from sandbox_executor.review_ensemble import ENSEMBLE_SIZE_HELP
 
@@ -171,6 +180,26 @@ def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) ->
         help=ENSEMBLE_SIZE_HELP,
     )
     parser.add_argument(
+        "--no-fallback",
+        action="store_true",
+        help=(
+            "Stop at the first quota failure instead of stepping down the model ladder, in every role including "
+            "the Stage 4 review resolver. A quota stop whose named reset lies within "
+            f"{LIMIT_WAIT_MAX_SECONDS_ENV} (default 3600) is still waited out and resumed on the same runner and "
+            f"model; a later reset records the marker and exits with code {LIMIT_PARKED_EXIT_CODE}. {_RUN_ONLY}"
+        ),
+    )
+    parser.add_argument(
+        "--max-transient-retries",
+        type=int,
+        default=DEFAULT_MAX_TRANSIENT_RETRIES,
+        help=(
+            "Retries of a transient stage failure, a role container that failed to start and changed nothing "
+            "(must be >= 0, default: %(default)s). At the cap the stage halts with a report naming the role, the "
+            f"tries and the resume command. {_RUN_ONLY}"
+        ),
+    )
+    parser.add_argument(
         "--token-reduce",
         action="store_true",
         help=_TOKEN_REDUCE_HELP,
@@ -195,7 +224,26 @@ def _validate_flow_args(args: argparse.Namespace) -> bool:
         print("Error: --ensemble-size must be at least 1.", file=sys.stderr)
         sys.exit(1)
         return False
+    if _flow_limits(args).max_transient_retries < 0:
+        print("Error: --max-transient-retries must be at least 0.", file=sys.stderr)
+        sys.exit(1)
+        return False
     return True
+
+
+def _flow_limits(args: argparse.Namespace) -> FlowLimits:
+    return FlowLimits(
+        no_fallback=bool(getattr(args, "no_fallback", False)),
+        max_transient_retries=getattr(args, "max_transient_retries", DEFAULT_MAX_TRANSIENT_RETRIES),
+        limit_wait_max_seconds=limit_wait_max_seconds_from_env(),
+    )
+
+
+def _flow_exit_code(context: FlowContext) -> int:
+    results = context.stage_results.values()
+    if (limit_parked := limit_parked_exit_code(results)) is not None:
+        return limit_parked
+    return 1 if any(res.status in _PIPELINE_STOP_STATUSES for res in results) else 0
 
 
 def run(args: argparse.Namespace) -> int | None:
@@ -210,15 +258,15 @@ def run(args: argparse.Namespace) -> int | None:
         redirect_default_branch_target(args, context, intent_data)
 
         context = _build_flow_context(args, context, intent_data, flow_agent, flow_model)
-        result_dict = cli.run_flow_pipeline(
-            context=context,
-            from_stage=args.from_stage,
-            checkpoint_path=args.checkpoint,
-        )
+        with flow_limits_scope(_flow_limits(args)):
+            result_dict = cli.run_flow_pipeline(
+                context=context,
+                from_stage=args.from_stage,
+                checkpoint_path=args.checkpoint,
+            )
         _report_flow_summary(context, result_dict, bool(args.json))
 
-        has_failure = any(res.status in _PIPELINE_STOP_STATUSES for res in context.stage_results.values())
-        sys.exit(1 if has_failure else 0)
+        sys.exit(_flow_exit_code(context))
     except Exception as e:
         print(f"Error during flow execution: {cli.redact_cli_error(e)}", file=sys.stderr)
         sys.exit(1)

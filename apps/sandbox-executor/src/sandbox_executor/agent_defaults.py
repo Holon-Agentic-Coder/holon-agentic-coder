@@ -5,30 +5,15 @@ import os
 from collections.abc import Mapping
 from dataclasses import dataclass
 
-from sandbox_executor.agent_capabilities import (
-    DEFAULT_MODELS as DEFAULT_MODELS,
-)
-from sandbox_executor.agent_capabilities import (
-    FALLBACK_AGENT as FALLBACK_AGENT,
-)
-from sandbox_executor.agent_capabilities import (
-    _all_runner_capabilities,
-)
-from sandbox_executor.agent_capabilities import (
-    default_model_for as default_model_for,
-)
-from sandbox_executor.agent_capabilities import (
-    get_available_models_for_runner as get_available_models_for_runner,
-)
-from sandbox_executor.agent_capabilities import (
-    get_model_capabilities as get_model_capabilities,
-)
-from sandbox_executor.agent_capabilities import (
-    is_valid_model_for_runner as is_valid_model_for_runner,
-)
-from sandbox_executor.agent_capabilities import (
-    normalise_model_and_effort as normalise_model_and_effort,
-)
+from sandbox_executor import local_llm, local_llm_container
+from sandbox_executor.agent_capabilities import DEFAULT_MODELS as DEFAULT_MODELS
+from sandbox_executor.agent_capabilities import FALLBACK_AGENT as FALLBACK_AGENT
+from sandbox_executor.agent_capabilities import _all_runner_capabilities
+from sandbox_executor.agent_capabilities import default_model_for as default_model_for
+from sandbox_executor.agent_capabilities import get_available_models_for_runner as get_available_models_for_runner
+from sandbox_executor.agent_capabilities import get_model_capabilities as get_model_capabilities
+from sandbox_executor.agent_capabilities import is_valid_model_for_runner as is_valid_model_for_runner
+from sandbox_executor.agent_capabilities import normalise_model_and_effort as normalise_model_and_effort
 from sandbox_executor.agent_id import normalise_agent_id as normalise_agent_id
 from sandbox_executor.runners import RUNNER_SPECS, runner_spec_for
 from sandbox_executor.runners import ModelCapability as ModelCapability
@@ -237,13 +222,33 @@ def resolve_agent_runner(
     return resolution
 
 
+def available_models_for(agent: str) -> list[str]:
+    host_local_ids = local_llm_container.listable_host_local_model_ids(agent)
+    return list(dict.fromkeys([*get_available_models_for_runner(agent), *host_local_ids]))
+
+
 def _format_available_models_hint(agent: str) -> str:
     norm_agent = normalise_agent_id(agent)
-    available_models = get_available_models_for_runner(agent)
+    available_models = available_models_for(agent)
     models_list = ", ".join(available_models)
     available_str = f" Supported models for {canonical_agent_name(agent)}: {models_list}." if available_models else ""
     hint_str = f" Run 'holon models --agent {norm_agent}' to inspect supported models and effort levels."
     return f"{available_str}{hint_str}"
+
+
+def _unrecognised_model(agent: str, model_name: str) -> MissingModelError:
+    hint = _format_available_models_hint(agent)
+    return MissingModelError(f"Unrecognised model '{model_name}' for {canonical_agent_name(agent)}.{hint}")
+
+
+def _require_host_local_model(agent: str, model_name: str) -> None:
+    try:
+        local_config = local_llm_container.host_local_models_config()
+        if not is_valid_model_for_runner(agent, model_name) and model_name not in local_llm.model_ids(local_config):
+            raise _unrecognised_model(agent, model_name)
+        local_llm.select_local_provider(local_config, model_name)
+    except local_llm.LocalLLMConfigError as exc:
+        raise MissingModelError(str(exc)) from exc
 
 
 def _build_explicit_model_resolution(
@@ -254,9 +259,10 @@ def _build_explicit_model_resolution(
     *,
     validate: bool,
 ) -> Resolution:
-    if validate and not is_valid_model_for_runner(agent, model_name):
-        hint = _format_available_models_hint(agent)
-        raise MissingModelError(f"Unrecognised model '{model_name}' for {canonical_agent_name(agent)}.{hint}")
+    if local_llm.host_local_pi_requested(agent):
+        _require_host_local_model(agent, model_name)
+    elif validate and not is_valid_model_for_runner(agent, model_name):
+        raise _unrecognised_model(agent, model_name)
     canonical, _ = normalise_model_and_effort(agent, model_name)
     reason = f"{source_label} (alias '{model_name}')" if canonical != model_name else source_label
     return Resolution(canonical, source, reason)

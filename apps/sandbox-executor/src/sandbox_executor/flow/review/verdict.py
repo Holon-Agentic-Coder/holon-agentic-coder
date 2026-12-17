@@ -55,9 +55,14 @@ def consensus_blockers(
     container_verdict: ConsensusVerdict | None,
     adjudication: Adjudication,
     ci_blockers: Sequence[str] = (),
+    acceptance_blockers: Sequence[str] = (),
 ) -> list[str]:
     objections = role_objections(reviewers) + adjudication_mismatches(reviewers, adjudication)
-    return objections + _container_verdict_blockers(reviewers, container_verdict, objections, ci_blockers)
+    return [
+        *acceptance_blockers,
+        *objections,
+        *_container_verdict_blockers(reviewers, container_verdict, objections, ci_blockers),
+    ]
 
 
 def _container_verdict_blockers(

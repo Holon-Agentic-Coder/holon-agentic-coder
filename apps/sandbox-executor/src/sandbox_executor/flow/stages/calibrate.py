@@ -42,6 +42,7 @@ from sandbox_executor.flow.review_restart import _settle_deferred_head, stage5_m
 from sandbox_executor.flow.stage5 import Stage5Steps, run_stage5
 from sandbox_executor.flow.stage5_ci_budget import _EXCLUDED_TOTAL_KEY, _outside_stage_budget
 from sandbox_executor.flow.stages.branch_checkout import _checkout_execution_branch
+from sandbox_executor.flow.stages.calibrate_fastpath import _fastpath_stage_payload, _log_calibration_complete
 from sandbox_executor.git import run_git
 from sandbox_executor.knowledge import promote_pending_candidates, reconcile_records
 from sandbox_executor.ledger import LedgerRewriteError
@@ -231,15 +232,6 @@ def _publish_and_supersede(
     return True, _supersede_stale_warning(context, evaluated_sha)
 
 
-def _log_calibration_complete(context: FlowContext, calibrated_head: str | None) -> None:
-    if context.calibrated_branch:
-        covering = f" covering execution head {calibrated_head[:12]}" if calibrated_head else ""
-        msg = f"Stage 5 completed: Calibration analysis generated on branch '{context.calibrated_branch}'{covering}."
-        context.log(msg)
-    else:
-        context.log("Stage 5 completed: Calibration analysis generated in working tree (uncommitted).")
-
-
 def _final_head_ci(context: FlowContext, pushed: bool, follow_up: dict[str, Any] | None) -> dict[str, Any]:
     if follow_up:
         return {**not_pushed_record(), "reason": "PR already merged; the execution branch was not pushed"}
@@ -297,6 +289,7 @@ def _finish_calibration(
             "stale_warning": stale_warning,
             "pr_merged": bool(follow_up),
             "calibration_follow_up": follow_up,
+            **_fastpath_stage_payload(outcome),
         },
     )
     context.stage_results["calibrate"] = result

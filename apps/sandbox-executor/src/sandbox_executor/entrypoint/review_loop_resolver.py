@@ -19,6 +19,7 @@ from sandbox_executor.entrypoint.review_loop_prompt import (
     FindingRow,
     serialize_finding_disposition,
 )
+from sandbox_executor.flow_limits import active_flow_limits, flow_limits_scope
 from sandbox_executor.quota_park import (
     PARKED_QUOTA,
     RECORD_TIME_FORMAT,
@@ -132,6 +133,7 @@ class _ResolverStepDownTarget:
     agent: str
     model: str
     execute_turn: Callable[..., _ResolverTurnAttempt]
+    no_fallback: bool = False
 
     def log(self, message: str) -> None:
         print(message, file=sys.stderr)
@@ -162,7 +164,9 @@ def _run_resolver_with_step_down(
         if attempt.error is None or attempt.quota_stop is None:
             return attempt, None, step_downs
         exhausted = ExhaustedRunner(target.agent, target.model)
-        record = step_down_for_quota(target, exhausted, attempt.quota_stop)
+        limits = active_flow_limits()
+        with flow_limits_scope(dataclasses.replace(limits, no_fallback=target.no_fallback or limits.no_fallback)):
+            record = step_down_for_quota(target, exhausted, attempt.quota_stop)
         if record is not None:
             step_downs.append(record)
             continue

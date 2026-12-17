@@ -12,6 +12,7 @@ from sandbox_executor.entrypoint.execution_workspace import format_skipped_scrat
 from sandbox_executor.entrypoint.executor.commands import _entrypoint_git_runner, _get_repo, is_action_logging_enabled
 from sandbox_executor.entrypoint.executor.failure_cause import execution_failure_cause
 from sandbox_executor.entrypoint.executor.impacted_tests import touch_set_from_plan
+from sandbox_executor.entrypoint.executor.oom_reason import container_oom_cause
 from sandbox_executor.entrypoint.executor.repair import _configure_executor_identity, _probe_git_repo, _repair_git_repo
 from sandbox_executor.entrypoint.executor_test_run import FixRunner
 from sandbox_executor.ledger import (
@@ -55,7 +56,7 @@ def classify_execution_outcome(outcome: AuthoringOutcome) -> tuple[str, str, Bud
             "complete execution notes; treating the exit status as informational."
         )
         return "success", "Plan executed successfully", None, ""
-    failure_cause = execution_failure_cause(first, datetime.now(UTC))
+    failure_cause = container_oom_cause(first.returncode) or execution_failure_cause(first, datetime.now(UTC))
     cause_suffix = f" ({failure_cause})" if failure_cause else ""
     return "failure", f"Plan execution failed with exit code {first.returncode}{cause_suffix}", None, ""
 

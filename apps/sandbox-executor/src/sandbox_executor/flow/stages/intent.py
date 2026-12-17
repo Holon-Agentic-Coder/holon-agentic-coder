@@ -17,7 +17,6 @@ from sandbox_executor.flow.git_refs import (
 from sandbox_executor.flow.github.issues import (
     GitHubIssues,
     load_open_issue,
-    mark_work_item_in_progress,
     release_work_item,
     work_item_validation_error,
 )
@@ -119,7 +118,6 @@ class IntentStage:
             return self.fail(f"Intent stage failed: {failure}")
         if issue_context is not None:
             self.intent_data["work_item_context"] = issue_context
-            mark_work_item_in_progress(issues, work_item)
         return None
 
     def establish_branch(self) -> StageResult | None:

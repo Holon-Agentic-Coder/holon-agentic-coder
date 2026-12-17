@@ -5,7 +5,7 @@ import logging
 import subprocess
 import time
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 _EXITED_CONTAINER_STATUSES = frozenset({"exited", "dead", "removing"})
 _REMOVING_STATUS = "removing"
@@ -16,6 +16,8 @@ class ContainerState:
     running: bool
     status: str
     exit_code: int
+    oom_killed: bool = False
+    memory_limit_bytes: int = 0
 
 
 class ContainerGone:
@@ -29,6 +31,11 @@ InspectContainer = Callable[[str, str, Mapping[str, str] | None], InspectResult]
 # why: the string keeps this alias importable when a test replaces subprocess.Popen with a plain function.
 StopClient = Callable[["subprocess.Popen[bytes]", bool], None]
 RecordPendingRemoval = Callable[[str], None]
+RecordOomKill = Callable[[str, int], None]
+
+
+def _ignore_oom_kill(_name: str, _memory_limit_bytes: int) -> None:
+    return None
 
 
 @dataclass(frozen=True)
@@ -49,6 +56,7 @@ class DockerRunWaitSeams:
     removal_grace_seconds: Callable[[], float]
     post_exit_poll_interval_seconds: Callable[[], float]
     post_exit_removal_grace_seconds: Callable[[], float]
+    record_oom_kill: RecordOomKill = field(default=_ignore_oom_kill)
 
 
 def _post_exit_grace_seconds(seams: DockerRunWaitSeams) -> float:
@@ -151,6 +159,9 @@ def _note_inspected_state(
 ) -> tuple[float | None, ContainerState | None]:
     if state is None:
         return exited_since, recorded_state
+    if state.oom_killed:
+        # why: the agent child can be OOM-killed while the container keeps running, so the flag is read on every poll.
+        seams.record_oom_kill(target.name, state.memory_limit_bytes)
     if state.running:
         return None, None
     if state.status in _EXITED_CONTAINER_STATUSES:

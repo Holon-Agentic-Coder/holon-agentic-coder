@@ -19,12 +19,14 @@ from sandbox_executor.flow import (
     admission_state,
 )
 from sandbox_executor.flow.admission import AdmissionDecision, check_admission, format_refusal
+from sandbox_executor.flow.admission_decision import AdmissionConflict
 from sandbox_executor.flow.checkpoint import save_checkpoint
 from sandbox_executor.flow.checkpoint_discovery import get_default_checkpoint_path
 from sandbox_executor.flow.git_refs import _latest_execution_summary
 from sandbox_executor.flow.pipeline import PipelineEngine
 from sandbox_executor.flow.run_lock import acquire_flow_run_lock, release_flow_run_lock
 from sandbox_executor.flow.stages import touch_set_guard
+from sandbox_executor.git_paths import GENERATED_PATHS
 from sandbox_executor.ledger import query_ledger, read_merged_rows_at_ref
 
 from tests.flow.helpers import OTHER_HEAD, OTHER_PLAN, FakeGh, _git, make_plan_branch, no_worktrees, seed_base_files
@@ -96,10 +98,65 @@ def test_overlap_with_a_pull_request_diff_is_refused_and_named(own_plan):
     assert OTHER_HEAD in message and "src/app.py" in message and "--allow-overlap" in message
 
 
-def test_overlap_with_a_real_pull_request_diff_is_refused(own_plan):
+def test_a_markdown_only_overlap_through_a_directory_entry_is_admitted_as_deferred(own_plan):
     decision = check_admission(own_context(own_plan), other_pr(["docs/guide.md", "src/other.py"]), no_worktrees)
+    assert decision.admitted and not decision.overridden and decision.blocked_by == ()
+    assert [(c.files, c.overlap_class) for c in decision.deferred_overlaps] == [(("docs/guide.md",), "low-risk")]
+    assert decision.to_payload()["deferred_overlaps"] == [
+        {"flow": f"pull request #7 (branch {OTHER_HEAD})", "files": ["docs/guide.md"], "class": "low-risk"}
+    ]
+
+
+def test_an_export_map_only_overlap_is_admitted_without_any_overlap(own_plan_with):
+    host = own_plan_with([{"path": GENERATED_PATHS[0]}], before=GENERATED_PATHS)
+    decision = check_admission(own_context(host), other_pr(list(GENERATED_PATHS)), no_worktrees)
+    assert decision.admitted and not decision.overridden
+    assert decision.conflicts == () and decision.deferred_overlaps == ()
+
+
+def test_the_export_map_is_classed_low_risk():
+    assert AdmissionConflict(label="pr", files=GENERATED_PATHS).overlap_class == "low-risk"
+    assert AdmissionConflict(label="pr", files=("src/lazy_exports.json",)).overlap_class == "strict"
+
+
+def test_a_markdown_and_code_overlap_is_refused_as_strict(own_plan):
+    decision = check_admission(own_context(own_plan), other_pr(["docs/guide.md", "src/app.py"]), no_worktrees)
+    assert not decision.admitted and decision.deferred_overlaps == ()
+    assert [(c.files, c.overlap_class) for c in decision.conflicts] == [(("docs/guide.md", "src/app.py"), "strict")]
+    assert "deferred_overlaps" not in decision.to_payload()
+    assert format_refusal(decision).endswith(f" Overlap class: pull request #7 (branch {OTHER_HEAD}) is strict.")
+
+
+def test_a_strict_blocker_refuses_and_the_refusal_names_each_class(own_plan):
+    gh = two_prs(own_plan, ["docs/guide.md"], ["src/app.py"])
+    decision = check_admission(own_context(own_plan), gh, no_worktrees)
     assert not decision.admitted
-    assert decision.conflicts[0].files == ("docs/guide.md",)
+    assert [c.overlap_class for c in decision.conflicts] == ["low-risk", "strict"]
+    assert format_refusal(decision).endswith(
+        f" Overlap class: pull request #7 (branch {OTHER_HEAD}) is low-risk; "
+        f"pull request #9 (branch {SECOND_HEAD}) is strict."
+    )
+
+
+def test_a_deferred_admission_logs_each_overlap_and_records_a_clean_admission(own_plan, monkeypatch):
+    _use_real_check(monkeypatch, other_pr(["docs/guide.md"]))
+    context = own_context(own_plan)
+    assert admission.admission_stage_failure(context, "2026-11-14T00:00:00Z") is None
+    assert logged(
+        context,
+        f"Stage 3 admission: deferred low-risk overlap with pull request #7 (branch {OTHER_HEAD}) on docs/guide.md.",
+    )
+    assert logged(context, "Stage 3 admission: the deferred overlaps are left to the end-of-flow conflict gate.")
+    assert not logged(context, "Stage 3 admission: the touch set overlaps no flow in flight.")
+    assert _default_checkpoint_admission(own_plan) == {"state": "admitted"}
+
+
+def test_a_deferred_overlap_under_allow_overlap_writes_no_override_row(own_plan, monkeypatch):
+    _use_real_check(monkeypatch, other_pr(["docs/guide.md"]))
+    context = own_context(own_plan, allow_overlap=True)
+    assert admission.admission_stage_failure(context, "2026-11-14T00:00:00Z") is None
+    assert read_merged_rows_at_ref(str(own_plan), f"refs/remotes/origin/{OWN_PLAN}", "executions.jsonl") == []
+    assert _default_checkpoint_admission(own_plan) == {"state": "admitted"}
 
 
 def test_metadata_only_overlap_is_admitted(own_plan):
@@ -170,7 +227,7 @@ def test_superseding_a_different_pull_request_still_refuses_the_overlap(own_plan
 
 
 def test_another_overlapping_pull_request_is_refused_and_the_payload_lists_the_exemption(own_plan, monkeypatch):
-    _use_real_check(monkeypatch, two_prs(own_plan, ["src/app.py"], ["docs/guide.md"]))
+    _use_real_check(monkeypatch, two_prs(own_plan, ["src/app.py"], ["src/app.py"]))
     context = own_context(own_plan, superseded_pull_requests=[7])
     result = admission.admission_stage_failure(context, "2026-11-14T00:00:00Z")
     assert result is not None and result.status == StageStatus.FAILED
@@ -208,7 +265,10 @@ def test_refusal_result_names_conflicts(own_plan, monkeypatch):
     result = admission.admission_stage_failure(context, "2026-11-14T00:00:00Z")
     assert result is not None and result.status == StageStatus.FAILED
     assert result.payload["admission_refused"] is True and result.payload["dispatched"] is False
-    assert result.payload["conflicts"] == [{"flow": f"pull request #7 (branch {OTHER_HEAD})", "files": ["src/app.py"]}]
+    assert result.payload["conflicts"] == [
+        {"flow": f"pull request #7 (branch {OTHER_HEAD})", "files": ["src/app.py"], "class": "strict"}
+    ]
+    assert str(result.error).endswith(f" Overlap class: pull request #7 (branch {OTHER_HEAD}) is strict.")
 
 
 def test_override_appends_exactly_one_row(own_plan, monkeypatch):
@@ -222,6 +282,7 @@ def test_override_appends_exactly_one_row(own_plan, monkeypatch):
     assert row["plan_id"] == OWN_PLAN.removesuffix("/_").rsplit("/", 1)[-1] and row["intent_id"] == "I-100-own/_"
     assert row["recorded_by"] == "flow" and row["created_at"]
     assert row["conflicts"][0]["files"] == ["src/app.py"]
+    assert row["overlap_classes"] == {f"pull request #7 (branch {OTHER_HEAD})": "strict"}
 
 
 def test_override_is_recorded_once_per_plan(own_plan, monkeypatch):
@@ -361,7 +422,9 @@ def test_override_records_admitted_with_the_override(own_plan):
     assert _default_checkpoint_admission(own_plan) == {
         "state": "admitted",
         "override": True,
-        "override_conflicts": [{"flow": f"pull request #7 (branch {OTHER_HEAD})", "files": ["src/app.py"]}],
+        "override_conflicts": [
+            {"flow": f"pull request #7 (branch {OTHER_HEAD})", "files": ["src/app.py"], "class": "strict"}
+        ],
     }
 
 
@@ -370,13 +433,13 @@ def test_blocked_since_is_kept_and_blocked_by_replaced_across_refusals(own_plan,
     context = own_context(own_plan)
     check_admission(context, other_pr(["src/app.py"]), no_worktrees)
     first = _default_checkpoint_admission(own_plan)
-    later_pr = FakeGh([{"number": 8, "headRefName": OTHER_HEAD, "baseRefName": "main"}], {8: ["docs/guide.md"]})
+    later_pr = FakeGh([{"number": 8, "headRefName": OTHER_HEAD, "baseRefName": "main"}], {8: ["src/app.py"]})
     check_admission(context, later_pr, no_worktrees)
     second = _default_checkpoint_admission(own_plan)
     assert first is not None and second is not None
     assert first["blocked_since"] == second["blocked_since"] == "2026-11-20T01:00:00.000Z"
     assert [entry["number"] for entry in first["blocked_by"]] == [7]
-    assert [(entry["number"], entry["files"]) for entry in second["blocked_by"]] == [(8, ["docs/guide.md"])]
+    assert [(entry["number"], entry["files"]) for entry in second["blocked_by"]] == [(8, ["src/app.py"])]
 
 
 def test_non_overlap_refusals_record_nothing(own_plan):
@@ -623,7 +686,7 @@ def test_whole_tree_ratchet_collision_refuses_stage_three_and_allows_override(ow
     assert result is not None and result.status == StageStatus.FAILED
     assert result.payload["admission_refused"] is True
     assert result.payload["conflicts"] == [
-        {"flow": f"pull request #7 (branch {OTHER_HEAD})", "files": [guarded, ratchet]}
+        {"flow": f"pull request #7 (branch {OTHER_HEAD})", "files": [guarded, ratchet], "class": "strict"}
     ]
     error = str(result.error)
     assert error.startswith("Stage 3 refused: blocked by pull request #7")
@@ -652,9 +715,10 @@ def test_mixed_direct_and_ratchet_stage_three_refusal_labels_both_and_preserves_
     assert result is not None and result.status == StageStatus.FAILED
     assert result.payload["admission_refused"] is True
     assert result.payload["conflicts"] == [
-        {"flow": f"pull request #7 (branch {OTHER_HEAD})", "files": list(expected_files)}
+        {"flow": f"pull request #7 (branch {OTHER_HEAD})", "files": list(expected_files), "class": "strict"}
     ]
     error = str(result.error)
     assert error.startswith("Stage 3 refused: the touch set overlaps pull request #7")
     assert f"on docs/guide.md and via whole-tree ratchet {ratchet} (guarded: {guarded});" in error
+    assert error.endswith(f" Overlap class: pull request #7 (branch {OTHER_HEAD}) is strict.")
     assert admission.admission_stage_failure(own_context(host, allow_overlap=True), "2026-11-14T00:00:00Z") is None

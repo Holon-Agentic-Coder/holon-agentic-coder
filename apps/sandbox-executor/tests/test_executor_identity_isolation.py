@@ -11,6 +11,8 @@ from tests.test_executor_characterisation import _dirty_turn, _Run
 
 TESTS_DIR = Path(__file__).parent
 REPO_ROOT = TESTS_DIR.parents[2]
+# why: the child takes about 22 s unloaded; over ten times that survives host load while a hung child still fails
+NESTED_CHILD_CEILING_SECONDS = 600
 
 # why: this is the worksteal schedule that put the executor identity on a worker and failed a merged-head CI run
 LEAKING_THEN_SALVAGE_ORDER = (
@@ -62,6 +64,12 @@ def test_the_failing_worker_order_passes_in_one_process() -> None:
     command = [sys.executable, "-m", "pytest", "-p", "no:xdist", "-p", "no:randomly", "-p", "no:cacheprovider", "-q"]
     command += [str(TESTS_DIR / node) for node in LEAKING_THEN_SALVAGE_ORDER]
     result = subprocess.run(
-        command, cwd=REPO_ROOT, env=_child_env(), capture_output=True, text=True, timeout=120, check=False
+        command,
+        cwd=REPO_ROOT,
+        env=_child_env(),
+        capture_output=True,
+        text=True,
+        timeout=NESTED_CHILD_CEILING_SECONDS,
+        check=False,
     )
     assert result.returncode == 0, result.stdout + result.stderr

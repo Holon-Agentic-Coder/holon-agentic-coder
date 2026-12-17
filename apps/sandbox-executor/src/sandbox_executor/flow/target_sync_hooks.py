@@ -154,6 +154,23 @@ def _sync_after_salvage(context: FlowContext, stage: FlowStage, req: SyncRequest
     return sync_with_target(req, probe=reprobed)
 
 
+def _salvaged_execution_leftovers(context: FlowContext, stage: FlowStage, boundary: SyncBoundary) -> str | None:
+    if stage is not FlowStage.EXECUTE or boundary not in (SyncBoundary.FLOW_START, SyncBoundary.STAGE_START):
+        return None
+    # why: container entrypoints import this module and must not load the host stage package the salvage needs
+    from sandbox_executor.flow.execute_resume_salvage import _salvage_execution_leftovers
+
+    return _salvage_execution_leftovers(context)
+
+
+def _checkout_after_salvage(
+    context: FlowContext, stage: FlowStage, boundary: SyncBoundary, branch: str, branch_ref: str | None
+) -> tuple[str, bool, str | None]:
+    if (salvage_error := _salvaged_execution_leftovers(context, stage, boundary)) is not None:
+        return "", False, salvage_error
+    return _checkout_active_branch(context, branch, branch_ref)
+
+
 def _run_boundary_sync(
     context: FlowContext, stage: FlowStage, boundary: SyncBoundary
 ) -> tuple[SyncResult, StageResult | None]:
@@ -172,7 +189,7 @@ def _run_boundary_sync(
     setattr(context, _PROBE_ATTR, probe)
     if early is not None:
         return early, None
-    prev, detached, checkout_err = _checkout_active_branch(context, branch, branch_ref)
+    prev, detached, checkout_err = _checkout_after_salvage(context, stage, boundary, branch, branch_ref)
     if checkout_err is not None:
         blocked = SyncResult("blocked", "", "", "", error=checkout_err)
         return blocked, _blocked_stage_failure(context, stage, boundary, branch, blocked)

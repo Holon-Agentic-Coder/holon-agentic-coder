@@ -26,6 +26,8 @@ from sandbox_executor.flow.run_lock_record import RunLockHolder
 from tests.flow.helpers import OTHER_PLAN, FakeGh, _git, make_plan_branch
 
 OWN_PLAN = "I-100-own/P-101-cccccccc-claude-agent-claude-opus-5-5/_"
+CONTENTION_KIND = "admission_lock_contention"
+LOCK_MODULE = sys.modules[admission_lock.__module__]
 
 
 @pytest.fixture(autouse=True)
@@ -76,6 +78,70 @@ def test_a_second_holder_times_out_then_acquires_after_release(flow_repos, tmp_p
         holder.join(timeout=10)
     with admission_lock(str(second), timeout_seconds=5, poll_seconds=0.02) as path:
         assert path.endswith(ADMISSION_LOCK_NAME)
+
+
+def test_the_holder_is_recorded_while_held_and_cleared_on_release(flow_repos):
+    host, _origin = flow_repos
+    with admission_lock(str(host)) as path:
+        holder = RunLockHolder.from_text(Path(path).read_text(encoding="utf-8"))
+        assert holder is not None
+        assert (holder.pid, holder.host) == (os.getpid(), socket.gethostname())
+    assert Path(path).read_text(encoding="utf-8") == ""
+
+
+def test_the_default_wait_outlasts_the_former_120_second_refusal():
+    assert LOCK_MODULE.ADMISSION_LOCK_TIMEOUT_SECONDS > 120
+    assert LOCK_MODULE.ADMISSION_LOCK_TIMEOUT_SECONDS == 1800.0
+
+
+def _hold_lock_as(path: str, holder: RunLockHolder | None) -> int:
+    descriptor = os.open(path, os.O_RDWR | os.O_CREAT, 0o644)
+    fcntl.flock(descriptor, fcntl.LOCK_EX)
+    os.ftruncate(descriptor, 0)
+    if holder is not None:
+        os.pwrite(descriptor, holder.to_json().encode("utf-8"), 0)
+    return descriptor
+
+
+def _holder_record(pid: int, host: str | None = None) -> RunLockHolder:
+    return RunLockHolder(pid, host or socket.gethostname(), "2026-12-17T00:00:00+00:00", "admission", "/elsewhere", "")
+
+
+def test_a_waiter_keeps_waiting_while_a_live_holder_holds_the_lock_beyond_120_seconds(flow_repos, monkeypatch):
+    host, _origin = flow_repos
+    descriptor = _hold_lock_as(admission_lock_path(str(host)), _holder_record(os.getpid()))
+    clock = {"now": 0.0}
+
+    def fake_sleep(seconds: float) -> None:
+        clock["now"] += seconds
+        if clock["now"] >= 300:
+            fcntl.flock(descriptor, fcntl.LOCK_UN)
+
+    monkeypatch.setattr(LOCK_MODULE, "_monotonic", lambda: clock["now"])
+    monkeypatch.setattr(LOCK_MODULE, "_sleep", fake_sleep)
+    lines: list[str] = []
+    try:
+        with admission_lock(str(host), poll_seconds=1.0, report=lines.append):
+            assert clock["now"] >= 300
+    finally:
+        os.close(descriptor)
+    assert len(lines) >= 9
+    assert all(f"pid {os.getpid()}" in line for line in lines)
+
+
+def test_a_wait_past_the_bound_raises_a_contention_kind(flow_repos):
+    host, _origin = flow_repos
+    descriptor = _hold_lock_as(admission_lock_path(str(host)), _holder_record(os.getpid()))
+    try:
+        with (
+            pytest.raises(AdmissionLockError, match="held the admission lock") as raised,
+            admission_lock(str(host), timeout_seconds=0.2, poll_seconds=0.02),
+        ):
+            pass
+    finally:
+        os.close(descriptor)
+    assert raised.value.kind == CONTENTION_KIND
+    assert f"pid {os.getpid()}" in str(raised.value)
 
 
 # why: gh pr list waits (bounded) for a second concurrent discovery; without the lock both would see nothing.
@@ -155,6 +221,95 @@ def _dead_pid() -> int:
     proc = subprocess.Popen([sys.executable, "-c", "pass"])
     proc.wait()
     return proc.pid
+
+
+def _recovery_lines(lines: list[str]) -> list[str]:
+    return [line for line in lines if "recovered the admission lock" in line]
+
+
+def test_a_lock_inherited_by_a_child_of_a_dead_holder_is_recovered_with_a_log_line(flow_repos):
+    host, _origin = flow_repos
+    dead_pid = _dead_pid()
+    descriptor = _hold_lock_as(admission_lock_path(str(host)), _holder_record(dead_pid))
+    inheritor = subprocess.Popen(["sleep", "30"], pass_fds=(descriptor,))
+    os.close(descriptor)
+    lines: list[str] = []
+    try:
+        with admission_lock(str(host), timeout_seconds=5, poll_seconds=0.02, report=lines.append) as path:
+            holder = RunLockHolder.from_text(Path(path).read_text(encoding="utf-8"))
+            assert holder is not None and holder.pid == os.getpid()
+    finally:
+        inheritor.kill()
+        inheritor.wait()
+    (recovered,) = _recovery_lines(lines)
+    assert f"dead holder pid {dead_pid} on {socket.gethostname()}" in recovered
+    assert _git(host, "status", "--porcelain") == ""
+
+
+def test_waiters_racing_to_recover_a_dead_holder_hold_the_lock_one_at_a_time(flow_repos, tmp_path):
+    host, _origin = flow_repos
+    second = tmp_path / "second"
+    _git(host, "worktree", "add", "-q", "--detach", str(second), "main")
+    descriptor = _hold_lock_as(admission_lock_path(str(host)), _holder_record(_dead_pid()))
+    lines: list[str] = []
+    guard, inside = threading.Lock(), {"now": 0, "most": 0}
+    start = threading.Barrier(2, timeout=10)
+
+    def enter(worktree: Path) -> None:
+        start.wait()
+        with admission_lock(str(worktree), timeout_seconds=10, poll_seconds=0.01, report=lines.append):
+            with guard:
+                inside["now"] += 1
+                inside["most"] = max(inside["most"], inside["now"])
+            threading.Event().wait(0.2)
+            with guard:
+                inside["now"] -= 1
+
+    threads = [threading.Thread(target=enter, args=(worktree,)) for worktree in (host, second)]
+    try:
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=30)
+    finally:
+        os.close(descriptor)
+    assert not any(thread.is_alive() for thread in threads), "a waiter hung"
+    assert inside["most"] == 1
+    assert len(_recovery_lines(lines)) == 1
+
+
+def _assert_waited_for_not_recovered(host: Path, holder: RunLockHolder | None) -> None:
+    path = admission_lock_path(str(host))
+    descriptor = _hold_lock_as(path, holder)
+    inode = os.stat(path).st_ino
+    lines: list[str] = []
+    try:
+        with (
+            pytest.raises(AdmissionLockError) as raised,
+            admission_lock(str(host), timeout_seconds=0.3, poll_seconds=0.02, report=lines.append),
+        ):
+            pass
+    finally:
+        os.close(descriptor)
+    assert raised.value.kind == CONTENTION_KIND
+    assert _recovery_lines(lines) == []
+    assert os.stat(path).st_ino == inode
+
+
+def test_a_lock_held_with_no_holder_record_is_waited_for_not_recovered(flow_repos):
+    host, _origin = flow_repos
+    _assert_waited_for_not_recovered(host, None)
+
+
+def test_a_live_holder_is_never_recovered_even_when_its_lock_is_inherited(flow_repos):
+    host, _origin = flow_repos
+    _assert_waited_for_not_recovered(host, _holder_record(os.getpid()))
+
+
+@pytest.mark.parametrize("other_host", ["elsewhere.invalid", ""])
+def test_a_dead_pid_recorded_by_another_host_is_never_recovered(flow_repos, other_host):
+    host, _origin = flow_repos
+    _assert_waited_for_not_recovered(host, RunLockHolder(_dead_pid(), other_host, "", "admission", "/elsewhere", ""))
 
 
 def test_live_runner_worktrees_excludes_released_stale_and_dead_pid_locks(flow_repos, tmp_path, lock_holder):

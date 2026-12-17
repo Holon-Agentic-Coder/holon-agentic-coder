@@ -280,4 +280,32 @@ WORKFLOW_ENVIRONMENT_VARIABLES: tuple[EnvironmentVariable, ...] = (
         secret=True,
         internal=True,
     ),
+    EnvironmentVariable(
+        name="HOLON_MAINTAINER_AUTH",
+        area=Area.RUNNER_AND_AGENT,
+        purpose=(
+            "Maintainer token authorising the gated `holon flow` options (`--agent` on a non-default runner, "
+            "`--skip-preflight`, `--allow-overlap`); compared against the token file, never printed or logged."
+        ),
+        value_type="string (credential)",
+        default="unset",
+        when_unset="every gated option refuses",
+        when_invalid="a value that does not match the token file's first line refuses",
+        read_side="host",
+        since="`docs/safety.md`",
+        secret=True,
+        internal=True,
+    ),
+    EnvironmentVariable(
+        name="HOLON_MAINTAINER_AUTH_FILE",
+        area=Area.RUNNER_AND_AGENT,
+        purpose="File whose first line is the maintainer authorisation token compared with `HOLON_MAINTAINER_AUTH`.",
+        value_type="file path (`~` expanded)",
+        default="`~/.holon/maintainer_auth`",
+        when_unset="`~/.holon/maintainer_auth` is read",
+        when_invalid="a missing, unreadable or empty file refuses the gated options",
+        read_side="host",
+        since="`docs/safety.md`",
+        internal=True,
+    ),
 )

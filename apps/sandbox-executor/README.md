@@ -239,7 +239,9 @@ Set by the host for role containers (or by a maintainer for one run), not in lay
 `HOLON_TARGET_BRANCH`, `HOLON_STAGE_BUDGET_SECONDS`, `HOLON_REVIEW_ITERATION`, `HOLON_REVIEW_FINDING_IDS`,
 `HOLON_REVIEW_SEVERITY`, `HOLON_ACTION_ORIGIN`, `HOLON_PR_HEAD_SHA`, `HOLON_REPLAN_FEEDBACK`,
 `HOLON_REPLAN_FEEDBACK_FILE`, `HOLON_ALLOW_MODULE_BUDGET_CHANGE`, `HOLON_REPO_URL`, `HOLON_COHERENCE_WEB_PASSWORD` (the
-launcher derives it from `HOLON_MITM_WEB_PASSWORD` for the proxy sidecar).
+launcher derives it from `HOLON_MITM_WEB_PASSWORD` for the proxy sidecar), `HOLON_MAINTAINER_AUTH` (the maintainer
+token authorising the gated `holon flow` options) and `HOLON_MAINTAINER_AUTH_FILE` (its token file, default
+`~/.holon/maintainer_auth`).
 
 ---
 
@@ -255,7 +257,11 @@ by hand: Stages 1-3 launch the same role containers with the resolved `--agent` 
 before each container starts and pushes the branch it committed after it returns. The flow fails Stage 2 rather than
 fabricate a plan when no planner produced `plans/P-*.md`, and fails Stage 3 (recording `status: "failed"`, opening no
 PR) when the execution changes nothing outside `holon-knowledge/ledger/`, `plans/` and `executions/`. `--skip-push` is
-only accepted with `--dry-run`, which validates without dispatching. See
+only accepted with `--dry-run`, which validates without dispatching. The gated options `--agent` (naming a runner other
+than the resolved default), `--skip-preflight` and `--allow-overlap` require maintainer authorisation: `HOLON_MAINTAINER_AUTH`
+must equal the first line of the token file named by `HOLON_MAINTAINER_AUTH_FILE` (default
+`~/.holon/maintainer_auth`); without a matching token the run exits 1 before any stage, and the token is never printed
+or logged. See
 [the flow equivalence guarantee](../../docs/git_flow.md#flow-equivalence-guarantee).
 
 ```bash

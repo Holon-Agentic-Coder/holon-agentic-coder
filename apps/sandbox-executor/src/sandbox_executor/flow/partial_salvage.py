@@ -203,7 +203,27 @@ def _publish_pending_salvage(context: FlowContext, plan_prefix: str, extras: dic
     return SalvageResult(branch=branch, sha=sha, files=files)
 
 
-def salvage_leftovers(context: FlowContext, plan_prefix: str, *, include_notes: bool = False) -> SalvageResult:
+def _in_scope_files(
+    context: FlowContext, files: list[str], scope_filter: Callable[[list[str]], list[str]] | None
+) -> list[str]:
+    if scope_filter is None:
+        return files
+    outside = set(scope_filter(files))
+    if outside:
+        context.log(
+            f"Stage 3 resume: left {len(outside)} file(s) outside the plan touch set unstaged: "
+            f"{', '.join(sorted(outside))}"
+        )
+    return [path for path in files if path not in outside]
+
+
+def salvage_leftovers(
+    context: FlowContext,
+    plan_prefix: str,
+    *,
+    include_notes: bool = False,
+    scope_filter: Callable[[list[str]], list[str]] | None = None,
+) -> SalvageResult:
     repo_dir = context.target_worktree
     extras: dict[str, Any] = {"adopted_unrecorded": True} if include_notes else {}
     notes_id = _salvage_branch(repo_dir, plan_prefix)[1] if include_notes else None
@@ -214,6 +234,7 @@ def salvage_leftovers(context: FlowContext, plan_prefix: str, *, include_notes: 
         return _publish_pending_salvage(context, plan_prefix, extras)
     branch, exec_id = _salvage_branch(repo_dir, plan_prefix)
     files, skipped = _status_paths(repo_dir, exec_id, include_notes=include_notes)
+    files = _in_scope_files(context, files, scope_filter)
     if not files:
         return SalvageResult()
     try:
@@ -225,6 +246,24 @@ def salvage_leftovers(context: FlowContext, plan_prefix: str, *, include_notes: 
     row = functools.partial(_salvage_row, context, (branch, exec_id), sha, len(files), extras)
     _publish_partial(context, (branch, exec_id), sha, plan_prefix, row)
     return SalvageResult(branch=branch, sha=sha, files=files)
+
+
+def _salvage_before_plan_checkout(
+    context: FlowContext, resolve_scope: Callable[[], Callable[[list[str]], list[str]] | None]
+) -> SalvageResult:
+    if not context.plan_branch:
+        return SalvageResult()
+    plan_prefix = context.plan_branch.removesuffix("/_").rstrip("/")
+    repo_dir = context.target_worktree
+    branch = _current_branch(repo_dir)
+    if not branch or not _EXECUTION_BRANCH.search(branch) or not branch.startswith(f"{plan_prefix}/E-"):
+        return SalvageResult()
+    if not _status_paths(repo_dir)[0]:
+        return SalvageResult()
+    scope_filter = resolve_scope()
+    if scope_filter is None:
+        return SalvageResult()
+    return salvage_leftovers(context, plan_prefix, scope_filter=scope_filter)
 
 
 def _adopt_unrecorded(context: FlowContext, candidate: _UnrecordedBranch, plan_prefix: str) -> None:

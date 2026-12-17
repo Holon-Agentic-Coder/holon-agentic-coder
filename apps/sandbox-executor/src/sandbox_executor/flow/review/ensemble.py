@@ -13,7 +13,9 @@ from sandbox_executor.agent_defaults import FALLBACK_AGENT
 from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.dispatch import _dispatch_role
 from sandbox_executor.flow.git_refs import _resolve_branch_ref
+from sandbox_executor.flow.github import pr_links
 from sandbox_executor.flow.github.pr import generate_semantic_pr_metadata
+from sandbox_executor.flow.github.watch_merges import MergeWatchError, repo_from_remote
 from sandbox_executor.flow.review.delta_review import selective_rereview_plan, take_selective_plan
 from sandbox_executor.flow.review.delta_review_forwarding import discard_forwarded_decision, forward_scoped_decision
 from sandbox_executor.flow.review.delta_review_request import scoped_review_request
@@ -46,18 +48,43 @@ def _planning_runner(context: FlowContext) -> dict[str, str]:
     return {"agent": context.agent, "model": context.model}
 
 
+def _origin_slug(context: FlowContext) -> str | None:
+    if getattr(context, "closing_issue", None) is None:
+        return None
+    try:
+        return repo_from_remote(getattr(context, "target_worktree", None))
+    except (MergeWatchError, OSError):
+        return None
+
+
+def _pull_request_links(context: FlowContext) -> pr_links.PullRequestLinks | None:
+    try:
+        return pr_links.pull_request_links(
+            getattr(context, "closing_issue", None),
+            getattr(context, "superseded_pull_requests", None) or [],
+            _origin_slug(context),
+        )
+    except (TypeError, ValueError) as exc:
+        logger.debug("Non-fatal PR link rendering in review loop: %s", exc)
+        return None
+
+
 def _semantic_pr_text(context: FlowContext) -> tuple[str, str]:
     plan_res = context.stage_results.get("plan")
     plan_meta = plan_res.payload if plan_res and isinstance(plan_res.payload, dict) else None
-    try:
-        return generate_semantic_pr_metadata(
-            context.intent_data,
-            plan_metadata=plan_meta,
-            runner=_planning_runner(context),
-        )
-    except Exception as exc:
-        logger.debug("Non-fatal PR metadata generation in review loop: %s", exc)
-        return "", ""
+    links = _pull_request_links(context)
+    # why: a link failure falls back to the no-link body, never to an empty body that would drop the old one
+    for attempt_links in (links, None) if links is not None else (None,):
+        try:
+            return generate_semantic_pr_metadata(
+                context.intent_data,
+                plan_metadata=plan_meta,
+                runner=_planning_runner(context),
+                links=attempt_links,
+            )
+        except Exception as exc:
+            logger.debug("Non-fatal PR metadata generation in review loop: %s", exc)
+    return "", ""
 
 
 def _review_base_ref(repo_dir: str, target: ReviewTarget, target_branch: str) -> str:

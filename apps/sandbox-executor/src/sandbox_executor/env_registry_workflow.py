@@ -292,7 +292,7 @@ WORKFLOW_ENVIRONMENT_VARIABLES: tuple[EnvironmentVariable, ...] = (
         when_unset="every gated option refuses",
         when_invalid="a value that does not match the token file's first line refuses",
         read_side="host",
-        since="`docs/safety.md`",
+        since="`apps/sandbox-executor/README.md`",
         secret=True,
         internal=True,
     ),
@@ -305,7 +305,7 @@ WORKFLOW_ENVIRONMENT_VARIABLES: tuple[EnvironmentVariable, ...] = (
         when_unset="`~/.holon/maintainer_auth` is read",
         when_invalid="a missing, unreadable or empty file refuses the gated options",
         read_side="host",
-        since="`docs/safety.md`",
+        since="`apps/sandbox-executor/README.md`",
         internal=True,
     ),
 )

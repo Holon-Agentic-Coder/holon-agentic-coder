@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import time
 from pathlib import Path
 from typing import Any
 
@@ -22,6 +23,7 @@ from sandbox_executor.plan_paths import is_row_of_plan, recorded_plan_file
 from tests.flow.helpers import FakeRoleAgents, _dispatch_context, _git
 
 DEFAULT_EV = 0.9 * 40.0 + 0.5 * 10.0 - 0.3 * 1.0 - 2.0
+FAST_PATH_STAGE2_BOUND_SECONDS = 5.0
 
 
 def _intent_data(**overrides: Any) -> dict[str, Any]:
@@ -233,6 +235,20 @@ class TestPlanStageIntegration:
         assert context.plan_branch
         assert result.payload["plan_branch"] == context.plan_branch
         assert result.payload["metrics"]["ev"] == pytest.approx(DEFAULT_EV)
+
+    def test_eligible_intent_completes_stage2_under_the_timing_bound(self, flow_repos, tmp_path):
+        host, origin = flow_repos
+        agents = FakeRoleAgents(tmp_path, origin)
+        context = _dispatch_context(host, agents, intent_branch="I-fast/_", intent_data=self._stage_intent_data())
+        _host_on_intent_branch(host, "I-fast/_")
+        started = time.monotonic()
+        result = run_plan_stage(context)
+        elapsed = time.monotonic() - started
+        assert result.status is StageStatus.SUCCESS
+        assert agents.roles() == []
+        assert elapsed < FAST_PATH_STAGE2_BOUND_SECONDS, (
+            f"Stage 2 fast path took {elapsed:.3f}s, bound is {FAST_PATH_STAGE2_BOUND_SECONDS}s"
+        )
 
     def test_ineligible_intent_dispatches_the_planner(self, flow_repos, tmp_path):
         host, origin = flow_repos

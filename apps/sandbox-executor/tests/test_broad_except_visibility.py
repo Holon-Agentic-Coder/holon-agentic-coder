@@ -7,9 +7,29 @@ import pytest
 
 PACKAGE_DIR = Path(__file__).resolve().parents[1] / "src" / "sandbox_executor"
 
+# why: bare print() is excluded -- it bypasses the redacting module loggers the intent protects.
 VISIBLE_CALL_NAMES = frozenset(
-    {"debug", "info", "warning", "error", "exception", "critical", "log", "warn", "print_exc", "print"}
+    {"debug", "info", "warning", "error", "exception", "critical", "log", "warn", "print_exc"}
 )
+
+NESTED_BROAD_HANDLER = "try:\n    pass\nexcept Exception:\n    try:\n        pass\n    except OSError:\n"
+
+
+def _own_body_nodes(handler: ast.ExceptHandler) -> list[ast.AST]:
+    # why: a nested handler's logging must not credit the outer handler, so the walk prunes them.
+    nodes: list[ast.AST] = []
+
+    def descend(node: ast.AST) -> None:
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, ast.ExceptHandler):
+                continue
+            nodes.append(child)
+            descend(child)
+
+    for statement in handler.body:
+        nodes.append(statement)
+        descend(statement)
+    return nodes
 
 
 def _is_broad_exception_type(expr: ast.expr | None) -> bool:
@@ -27,13 +47,14 @@ def _is_broad_exception_type(expr: ast.expr | None) -> bool:
 def _handler_uses_bound_exception(handler: ast.ExceptHandler) -> bool:
     if handler.name is None:
         return False
-    return any(isinstance(node, ast.Name) and node.id == handler.name for node in ast.walk(handler))
+    return any(isinstance(node, ast.Name) and node.id == handler.name for node in _own_body_nodes(handler))
 
 
 def _handler_body_is_visible(handler: ast.ExceptHandler) -> bool:
-    if any(isinstance(node, ast.Raise) for node in ast.walk(handler)):
+    nodes = _own_body_nodes(handler)
+    if any(isinstance(node, ast.Raise) for node in nodes):
         return True
-    for node in ast.walk(handler):
+    for node in nodes:
         if not isinstance(node, ast.Call):
             continue
         func = node.func
@@ -77,6 +98,9 @@ def test_sandbox_executor_has_no_silent_broad_except_handler() -> None:
         "try:\n    pass\nexcept Exception:\n    return None\n",
         "try:\n    pass\nexcept (ValueError, Exception):\n    continue\n",
         "try:\n    pass\nexcept builtins.Exception:\n    pass\n",
+        "try:\n    pass\nexcept Exception:\n    print('step failed')\n",
+        NESTED_BROAD_HANDLER + "        logger.debug('inner failed')\n",
+        NESTED_BROAD_HANDLER + "        raise\n",
     ],
 )
 def test_detector_flags_silent_broad_handlers(source: str) -> None:
@@ -89,7 +113,6 @@ def test_detector_flags_silent_broad_handlers(source: str) -> None:
         "try:\n    pass\nexcept Exception as exc:\n    raise\n",
         "try:\n    pass\nexcept Exception as exc:\n    logger.warning('%s', type(exc).__name__)\n",
         "try:\n    pass\nexcept Exception:\n    logger.debug('step failed')\n",
-        "try:\n    pass\nexcept Exception:\n    print('step failed')\n",
         "try:\n    pass\nexcept Exception as exc:\n    if exc:\n        pass\n",
         "try:\n    pass\nexcept ValueError:\n    pass\n",
     ],

@@ -7,11 +7,17 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 
-from sandbox_executor.ledger import promote_insert
 from sandbox_executor.ledger.fragments import iter_fragment_files, ledger_name_of
 from sandbox_executor.ledger.lock import LedgerLock, _read_ledger_bytes, assert_ledger_prefix
 from sandbox_executor.ledger.merged import parse_jsonl_rows, row_identity
 from sandbox_executor.ledger.order import parse_created_at
+from sandbox_executor.ledger.promote_insert import (
+    assert_existing_rows_kept_in_order,
+    canonical_lines,
+    inserts_before_the_end,
+    merge_promoted_lines,
+    rewrite_with_insertions,
+)
 from sandbox_executor.ledger.promote_threshold import (
     canonical_ledger_paths,
     pending_root_intents,
@@ -148,17 +154,17 @@ def _check_snapshots(ledger: LedgerPromotion) -> None:
 def _append_lines(canonical_path: str, lines: tuple[str, ...]) -> None:
     with LedgerLock(canonical_path) as f:
         before = _read_ledger_bytes(canonical_path)
-        canonical = promote_insert.canonical_lines(before)
-        merged = promote_insert.merge_promoted_lines(canonical, lines)
-        if not promote_insert.inserts_before_the_end(merged, canonical):
+        canonical = canonical_lines(before)
+        merged = merge_promoted_lines(canonical, lines)
+        if not inserts_before_the_end(merged, canonical):
             if before and not before.endswith(b"\n"):
                 f.write("\n")
             f.write("".join(line + "\n" for line in lines))
             f.flush()
             assert_ledger_prefix(canonical_path, before)
         else:
-            promote_insert.assert_existing_rows_kept_in_order(merged, canonical)
-            promote_insert.rewrite_with_insertions(canonical_path, canonical, merged)
+            assert_existing_rows_kept_in_order(merged, canonical)
+            rewrite_with_insertions(canonical_path, canonical, merged)
 
 
 def _remove_fragment(path: str) -> None:

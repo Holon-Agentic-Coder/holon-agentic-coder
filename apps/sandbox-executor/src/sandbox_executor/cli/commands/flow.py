@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import logging
+import os
 import sys
 
 from sandbox_executor import cli
@@ -32,6 +33,7 @@ from sandbox_executor.flow import FlowContext, FlowStage
 from sandbox_executor.flow.github.pr_links import IssueReference, parse_issue_reference
 from sandbox_executor.flow.limit_wait import limit_parked_exit_code
 from sandbox_executor.flow.stage_status import _PIPELINE_STOP_STATUSES
+from sandbox_executor.flow_authorisation import DEFAULT_TOKEN_FILE, decide_gated_options, token_file_path
 from sandbox_executor.flow_limits import (
     DEFAULT_MAX_TRANSIENT_RETRIES,
     LIMIT_PARKED_EXIT_CODE,
@@ -260,6 +262,20 @@ def _flow_limits(args: argparse.Namespace) -> FlowLimits:
     )
 
 
+def _apply_maintainer_authorisation_gate(args: argparse.Namespace) -> None:
+    token_file = token_file_path(os.environ)
+    decision = decide_gated_options(args, os.environ, token_file)
+    if decision.is_refused():
+        print(
+            f"Error: {', '.join(decision.refused)} requires maintainer authorisation. Set HOLON_MAINTAINER_AUTH to "
+            f"the token in {token_file} (HOLON_MAINTAINER_AUTH_FILE selects the file; default {DEFAULT_TOKEN_FILE}).",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+    if decision.allowed:
+        print(f"Maintainer authorisation allows {', '.join(decision.allowed)}.", file=sys.stderr)
+
+
 def _flow_exit_code(context: FlowContext) -> int:
     results = context.stage_results.values()
     if (limit_parked := limit_parked_exit_code(results)) is not None:
@@ -271,6 +287,8 @@ def run(args: argparse.Namespace) -> int | None:
     try:
         if not _validate_flow_args(args):
             return None
+
+        _apply_maintainer_authorisation_gate(args)
 
         context, intent_data, flow_agent, flow_model = _resolve_checkpoint_and_intent(args)
         _check_skip_push(args, context)

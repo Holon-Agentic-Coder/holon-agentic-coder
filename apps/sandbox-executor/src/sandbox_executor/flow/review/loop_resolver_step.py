@@ -15,6 +15,7 @@ from sandbox_executor.flow.review.carried_findings import merge_findings
 from sandbox_executor.flow.review.ci_noise_rerun import defect_check_names
 from sandbox_executor.flow.review.ci_timing_finding import gh_timing_seams, timing_gate_finding
 from sandbox_executor.flow.review.fixed_run_failures import fixed_run_handover, mark_handed_over, settle_fixed_run
+from sandbox_executor.flow.review.local_test_excerpt import local_test_excerpt
 from sandbox_executor.flow.review.local_test_finding import local_test_failure_finding
 from sandbox_executor.flow.review.loop_runtime import _LoopRuntime
 from sandbox_executor.flow.review.loop_state import _ReviewLoopState, rejected_as, undisposed_findings
@@ -56,7 +57,7 @@ def _collect_resolver_findings(
                 state.iteration, state.last_ci_status, failed_names, gh_timing_seams(rt.repo_dir, rt.proxy_env or {})
             )
             or local_test_failure_finding(state.iteration, state.last_ci_status, failed_names)
-            or ci_failure_finding(state.iteration, failed_names)
+            or ci_failure_finding(state.iteration, failed_names, excerpt=local_test_excerpt(state.last_ci_status))
         )
         iter_findings.append(ci_row)
         act_id = state.finding_action_ids.get(ci_row.id) or generate_action_id("ACT-FIND")

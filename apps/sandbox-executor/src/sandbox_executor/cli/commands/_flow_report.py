@@ -6,6 +6,8 @@ from typing import Any
 
 from sandbox_executor import cli
 from sandbox_executor.flow import StageResult, StageStatus, format_final_head_ci
+from sandbox_executor.flow.review.consensus_withdrawal import withdrawn_consensus_of
+from sandbox_executor.flow.review.merged_head_resume import pending_scoped_restart
 from sandbox_executor.flow.stage_status import _PIPELINE_STOP_STATUSES
 
 
@@ -49,11 +51,22 @@ def _report_flow_summary(context: Any, result_dict: dict[str, Any], json_output:
     if decomposition_lines:
         print()
     has_failure = any(res.status in _PIPELINE_STOP_STATUSES for res in context.stage_results.values())
-    _report_review_outcome(context.stage_results.get("review"), has_failure=has_failure)
+    approval_withdrawn = withdrawn_consensus_of(context) is not None or pending_scoped_restart(context) is not None
+    _report_review_outcome(
+        context.stage_results.get("review"), has_failure=has_failure, approval_withdrawn=approval_withdrawn
+    )
 
 
-def _report_review_outcome(review_res: StageResult | None, *, has_failure: bool = False) -> None:
+def _report_review_outcome(
+    review_res: StageResult | None, *, has_failure: bool = False, approval_withdrawn: bool = False
+) -> None:
     if not review_res:
+        return
+    if approval_withdrawn:
+        print(
+            "[APPROVAL WITHDRAWN] The consensus approval no longer stands; "
+            "the PR is not ready for the maintainer to merge."
+        )
         return
     raw_consensus = review_res.payload.get("consensus")
     consensus = raw_consensus if isinstance(raw_consensus, Mapping) else {}

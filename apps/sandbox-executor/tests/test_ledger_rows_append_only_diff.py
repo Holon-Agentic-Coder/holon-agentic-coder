@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from scripts.check_ledger_rows_append_only import check_append_only, compare_rows, main, rows
+from scripts.check_ledger_rows_append_only import check_append_only, compare_rows, main, out_of_order_rows, rows
 
 LEDGER = "holon-knowledge/ledger"
 FRAGMENT = f"{LEDGER}/pending/plans/I-1795000001-alpha.jsonl"
@@ -181,5 +181,39 @@ def test_compare_rows_caps_the_report_of_a_mass_rewrite() -> None:
     problems = compare_rows("x.jsonl", [str(n).encode() for n in range(30)], [])
 
     assert problems[:2] == ["x.jsonl:1: deleted", "x.jsonl:2: deleted"]
+    assert problems[-1] == "x.jsonl: ... and 10 more"
+    assert len(problems) == 21
+
+
+def test_a_row_appended_before_its_predecessor_fails_with_its_row_number(base: tuple[Path, str]) -> None:
+    files = {
+        f"{LEDGER}/plans.jsonl": BASE_FILES[f"{LEDGER}/plans.jsonl"]
+        + '{"id": "P-8", "created_at": "2026-12-17T11:00:00Z"}\n{"id": "P-9", "created_at": "2026-12-17T10:00:00Z"}\n',
+    }
+
+    assert _problems(base, files) == [f"{LEDGER}/plans.jsonl:5: out of created_at order"]
+
+
+def test_rows_in_increasing_instants_with_mixed_spellings_and_untimed_rows_pass(base: tuple[Path, str]) -> None:
+    files = {
+        f"{LEDGER}/plans.jsonl": BASE_FILES[f"{LEDGER}/plans.jsonl"]
+        + '{"id": "P-8", "created_at": "2026-12-17T11:00:00Z"}\n'
+        + '{"id": "P-9", "created_at": "2026-12-17T13:30:00+02:00"}\n'
+        + '{"id": "P-10", "created_at": "2026-12-17T11:45:00.500Z"}\n'
+        + '{"id": "P-11"}\n'
+        + '{"id": "P-12", "created_at": "not-a-time"}\n',
+    }
+
+    assert _problems(base, files) == []
+
+
+def test_out_of_order_rows_caps_the_report_of_a_reversed_ledger() -> None:
+    head_rows = [
+        f'{{"created_at": "2026-12-17T{23 - n // 60:02}:{59 - n % 60:02}:00Z"}}'.encode() for n in range(31)
+    ]
+
+    problems = out_of_order_rows("x.jsonl", head_rows)
+
+    assert problems[:2] == ["x.jsonl:2: out of created_at order", "x.jsonl:3: out of created_at order"]
     assert problems[-1] == "x.jsonl: ... and 10 more"
     assert len(problems) == 21

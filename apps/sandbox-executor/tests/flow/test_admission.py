@@ -3,7 +3,9 @@ from __future__ import annotations
 import functools
 import json
 import subprocess
-from collections.abc import Callable
+import threading
+from collections.abc import Callable, Generator
+from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
 
@@ -20,6 +22,7 @@ from sandbox_executor.flow import (
 )
 from sandbox_executor.flow.admission import AdmissionDecision, check_admission, format_refusal
 from sandbox_executor.flow.admission_decision import AdmissionConflict
+from sandbox_executor.flow.admission_lock import AdmissionLockError
 from sandbox_executor.flow.checkpoint import save_checkpoint
 from sandbox_executor.flow.checkpoint_discovery import get_default_checkpoint_path
 from sandbox_executor.flow.git_refs import _latest_execution_summary
@@ -457,6 +460,96 @@ def test_a_lock_failure_refuses_even_under_allow_overlap(tmp_path):
     context = FlowContext(target_worktree=str(tmp_path), plan_branch=OWN_PLAN, token_reduce=False, allow_overlap=True)
     decision = check_admission(context, FakeGh([], {}), no_worktrees)
     assert not decision.admitted and not decision.overridden
+
+
+CONTENTION_KIND = "admission_lock_contention"
+
+
+def _logs_mention(context: FlowContext, fragment: str) -> bool:
+    return any(fragment in entry for entry in context.logs)
+
+
+@contextmanager
+def _contended_lock(repo_dir: str, run_git=None, report=None) -> Generator[str]:
+    assert report is not None
+    report("Stage 3 admission: waiting for the admission lock held by pid 4242 on host; 30 s of 1800 s.")
+    raise AdmissionLockError("another flow held the admission lock for more than 1800 s", kind=CONTENTION_KIND)
+    yield repo_dir
+
+
+def test_lock_contention_refuses_with_a_retryable_kind_and_progress_lines(own_plan, monkeypatch):
+    monkeypatch.setattr(admission, "admission_lock", _contended_lock)
+    _use_real_check(monkeypatch, other_pr(["lib/x.py"]))
+    context = own_context(own_plan, allow_overlap=True)
+    result = admission.admission_stage_failure(context, "2026-12-17T00:00:00Z")
+    assert result is not None and result.status == StageStatus.FAILED
+    assert result.payload["admission_refusal_kind"] == CONTENTION_KIND
+    assert result.payload["retryable"] is True
+    message = str(result.error)
+    assert "retryable" in message and "rerun the flow" in message and "--allow-overlap" not in message
+    assert _logs_mention(context, "waiting for the admission lock held by pid 4242")
+
+
+@pytest.mark.parametrize("gh", [other_pr(["src/app.py"]), FakeGh([], {}, fail=True)], ids=["overlap", "discovery"])
+def test_real_admission_refusals_are_not_retryable(own_plan, monkeypatch, gh):
+    _use_real_check(monkeypatch, gh)
+    result = admission.admission_stage_failure(own_context(own_plan), "2026-12-17T00:00:00Z")
+    assert result is not None and result.status == StageStatus.FAILED
+    assert "admission_refusal_kind" not in result.payload and "retryable" not in result.payload
+    assert "or rerun with --allow-overlap" in str(result.error)
+
+
+def _flow_at_stage_3(worktree: Path, plan_branch: str, slug: str) -> FlowContext:
+    context = FlowContext(
+        target_worktree=str(worktree),
+        intent_data={"slug": slug},
+        intent_branch=plan_branch.split("/", 1)[0] + "/_",
+        plan_branch=plan_branch,
+        token_reduce=False,
+    )
+    for stage in (FlowStage.INTENT, FlowStage.PLAN):
+        context.stage_results[stage.value] = StageResult(stage=stage, status=StageStatus.SUCCESS)
+    return context
+
+
+def test_three_flows_entering_stage_3_together_are_all_admitted_in_turn(flow_repos, tmp_path, monkeypatch):
+    host, _origin = flow_repos
+    plans = {OWN_PLAN: "src/app.py", OTHER_PLAN: "lib/x.py", THIRD_PLAN: "docs/guide.md"}
+    for plan_branch, path in plans.items():
+        make_plan_branch(host, plan_branch, [{"path": path}])
+    _git(host, "push", "-q", "origin", *plans)
+    worktrees = [host, tmp_path / "second", tmp_path / "third"]
+    for worktree in worktrees[1:]:
+        _git(host, "worktree", "add", "-q", "--detach", str(worktree), "main")
+    contexts = [_flow_at_stage_3(w, p, f"flow-{i}") for i, (w, p) in enumerate(zip(worktrees, plans, strict=True))]
+    guard, inside = threading.Lock(), {"now": 0, "most": 0}
+    real_decide = admission.decide_admission
+
+    def slow_decide(*args, **kwargs):
+        with guard:
+            inside["now"] += 1
+            inside["most"] = max(inside["most"], inside["now"])
+        threading.Event().wait(0.2)
+        with guard:
+            inside["now"] -= 1
+        return real_decide(*args, **kwargs)
+
+    monkeypatch.setattr(admission, "decide_admission", slow_decide)
+    start, decisions = threading.Barrier(3, timeout=10), {}
+
+    def admit(context: FlowContext) -> None:
+        start.wait()
+        decisions[context.plan_branch] = check_admission(context, FakeGh([], {}))
+
+    threads = [threading.Thread(target=admit, args=(context,)) for context in contexts]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=60)
+    assert not any(thread.is_alive() for thread in threads), "an admission check hung"
+    assert inside["most"] == 1
+    assert all(decisions[plan].admitted and decisions[plan].refusal_kind is None for plan in plans)
+    assert any(_logs_mention(context, "waiting for the admission lock held by") for context in contexts)
 
 
 def test_an_unsaved_admission_state_refuses_even_under_allow_overlap(own_plan, monkeypatch):

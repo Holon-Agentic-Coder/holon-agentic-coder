@@ -78,6 +78,7 @@ class AdmissionDecision:
     blocked_by: tuple[BlockedBy, ...] = ()
     superseded_pull_requests: tuple[int, ...] = ()
     deferred_overlaps: tuple[AdmissionConflict, ...] = ()
+    refusal_kind: str | None = None
 
     def deferred_overlap_lines(self) -> list[str]:
         return [
@@ -94,6 +95,9 @@ class AdmissionDecision:
             payload["superseded_pull_requests"] = list(self.superseded_pull_requests)
         if self.deferred_overlaps:
             payload["deferred_overlaps"] = [conflict.to_dict() for conflict in self.deferred_overlaps]
+        if self.refusal_kind is not None:
+            payload["admission_refusal_kind"] = self.refusal_kind
+            payload["retryable"] = True
         return payload
 
 

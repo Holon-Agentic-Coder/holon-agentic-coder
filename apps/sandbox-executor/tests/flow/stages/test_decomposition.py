@@ -459,6 +459,7 @@ class TestEntropyBudgetHandoffInFlow:
             review_scope_paths=["src/parent.py"],
             review_state={"gates": {"diff": {"approved": True, "reviewed_head": "a" * 40}}},
             merged_head_restart_allowed=False,
+            closing_issue="Holon-Agentic-Coder/holon-agentic-coder#7",
             **parent_values,
         )
         child_intent = {"slug": "child", "goal": "Add the parser"}
@@ -484,6 +485,7 @@ class TestEntropyBudgetHandoffInFlow:
             "token_usage": {},  # why: a child intent aggregates its own token usage.
             "checkpoint_path": None,  # why: a child intent checkpoints at its own default path.
             "merged_head_restart_allowed": True,  # why: a child intent's Stage 5 has its own restart budget.
+            "closing_issue": None,  # why: only the parent pull request closes the issue.
         }
         defaults = FlowContext(token_reduce=False)
         for name, value in parent_values.items():

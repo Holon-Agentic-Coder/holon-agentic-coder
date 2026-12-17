@@ -12,6 +12,7 @@ COMPARABLE_FLOOR_SECONDS = 0.05
 MIN_COMPARABLE_TESTS = 20
 CONCENTRATED_SHARE = 0.5
 TEST_TIME_NAMES = {"suite": "suite test time", "sum": "summed test time"}
+ADVISORY_CEILING_NOTE = "The ceiling is advisory for this job, so the gate does not fail."
 
 
 @dataclass(frozen=True)
@@ -211,6 +212,10 @@ def ceiling_error(breach: str, label: str) -> str:
         f"::error::{breach[0].upper()}{breach[1:]}. The ceiling cannot be overridden by the '{label}' label; it "
         "changes only through a committed edit to the --ceiling flag in the workflow file."
     )
+
+
+def advisory_ceiling_warning(breach: str) -> str:
+    return f"::warning::{breach[0].upper()}{breach[1:]}. {ADVISORY_CEILING_NOTE}"
 
 
 def cold_start_notice(found: int, runs: int, ceiling: float, judged: str) -> str:

@@ -1,7 +1,18 @@
 from __future__ import annotations
 
+import json
+import re
+import subprocess
+from typing import Any
+
 import pytest
+from sandbox_executor.flow.context import FlowContext, FlowStage, StageResult
+from sandbox_executor.flow.github import pr_metadata
+from sandbox_executor.flow.github.adapter import GitHubAdapter
+from sandbox_executor.flow.github.pr import create_or_update_pr
+from sandbox_executor.flow.github.pr_links import pull_request_links
 from sandbox_executor.flow.github.pr_metadata import generate_semantic_pr_metadata
+from sandbox_executor.flow.review import ensemble
 
 
 def title_of(intent: dict) -> str:
@@ -206,3 +217,127 @@ def test_plan_payload_agent_and_model_win_over_the_supplied_runner():
 def test_agent_and_model_fall_back_through_runner_then_intent_then_na(intent, plan, runner, agent, model):
     body = body_of(intent, plan, runner=runner)
     assert _agent_and_model_lines(body) == (f"- **Agent:** `{agent}`", f"- **Model:** `{model}`")
+
+
+LINK_INTENT = {
+    "slug": "hac-pr-closing-refs",
+    "description": "Link issues.",
+    "goal": "- Add --issue\n- Render links",
+    "work_item": 42,
+    "scope": ["src/a.py", "tests/test_a.py (new)"],
+    "references": ["docs/x.md"],
+}
+LINK_PLAN = {"plan_id": "P-1", "ev": 8.5, "agent": "claude-agent", "model": "opus"}
+HAC_ISSUE = "Holon-Agentic-Coder/holon-agentic-coder#42"
+NO_LINK_BODY = (
+    "## Summary\nLink issues.\n\n**Goal:**\n- Add --issue\n- Render links\n\n## Linked Issue\n\nCloses #42\n\n"
+    "## Key Changes\n- Add --issue\n- Render links\n\n## Files in Scope\n- `src/a.py`\n- `tests/test_a.py`\n\n"
+    "<details>\n<summary>Bookkeeping files</summary>\n\nChanges under `plans/`, `executions/` and `holon-knowledge/`"
+    " are the flow's own plan, execution notes and ledger rows; review the files above first.\n\n</details>\n\n"
+    "## References\nReferences: docs/x.md\n\n## Plan & Validation Metadata\n- **Plan ID:** `P-1`\n"
+    "- **Expected Value (EV):** `8.50`\n- **Agent:** `claude-agent`\n- **Model:** `opus`\n"
+)
+
+
+def linked_body(intent: dict, closing_issue: str | None, superseded: list) -> str:
+    links = pull_request_links(closing_issue, superseded)
+    return generate_semantic_pr_metadata(intent, LINK_PLAN, links=links)[1]
+
+
+@pytest.mark.parametrize("links", [None, pull_request_links(None, []), pull_request_links("#5", [0, -1])])
+def test_no_links_keep_the_body_byte_for_byte(links):
+    assert generate_semantic_pr_metadata(LINK_INTENT, LINK_PLAN)[1] == NO_LINK_BODY
+    assert generate_semantic_pr_metadata(LINK_INTENT, LINK_PLAN, links=links)[1] == NO_LINK_BODY
+
+
+def test_create_body_ends_with_the_closing_line():
+    body = linked_body(LINK_INTENT, HAC_ISSUE, [])
+    assert body == f"{NO_LINK_BODY}\nCloses {HAC_ISSUE}"
+    assert body.splitlines()[-1] == f"Closes {HAC_ISSUE}"
+
+
+@pytest.fixture
+def octo_origin(monkeypatch):
+    monkeypatch.setattr(ensemble, "repo_from_remote", lambda _worktree=None: "octo/widgets")
+
+
+def test_rewrite_from_one_context_renders_the_same_body(octo_origin):
+    context = FlowContext(token_reduce=False, intent_data=LINK_INTENT, closing_issue=HAC_ISSUE)
+    context.superseded_pull_requests = [12, 5]
+    first_title, first_body = ensemble._semantic_pr_text(context)
+    second_title, second_body = ensemble._semantic_pr_text(context)
+    assert (first_title, first_body) == (second_title, second_body)
+    assert first_body.splitlines()[-3:] == ["Supersedes #5", "Supersedes #12", f"Closes {HAC_ISSUE}"]
+
+
+def test_supersedes_lines_are_sorted_deduplicated_and_positive_before_the_closing_line():
+    body = linked_body(LINK_INTENT, HAC_ISSUE, [12, 5, 5, 0, -1])
+    assert body.endswith(f"{NO_LINK_BODY}\nSupersedes #5\nSupersedes #12\nCloses {HAC_ISSUE}")
+    assert re.findall(r"^Supersedes #(\d+)$", body, re.M) == ["5", "12"]
+
+
+def test_supersedes_without_issue_ends_with_the_last_supersedes_line():
+    assert linked_body(LINK_INTENT, None, [9]).splitlines()[-1] == "Supersedes #9"
+
+
+def test_an_identical_closing_line_in_the_intent_is_not_written_twice():
+    intent = {**LINK_INTENT, "description": f"Link issues.\nCloses {HAC_ISSUE}"}
+    assert linked_body(intent, HAC_ISSUE, []).count(f"Closes {HAC_ISSUE}") == 1
+
+
+def test_a_work_item_and_another_issue_are_both_listed():
+    body = linked_body(LINK_INTENT, "octo/widgets#7", [])
+    assert body.splitlines().count("Closes #42") == 1
+    assert body.splitlines()[-1] == "Closes octo/widgets#7"
+
+
+def test_the_work_item_issue_in_the_origin_is_not_written_twice():
+    links = pull_request_links(HAC_ISSUE, [], "Holon-Agentic-Coder/holon-agentic-coder")
+    assert generate_semantic_pr_metadata(LINK_INTENT, LINK_PLAN, links=links)[1] == NO_LINK_BODY
+
+
+def test_a_referenced_work_item_still_gets_the_closing_line():
+    intent = {**LINK_INTENT, "work_item_close": False}
+    links = pull_request_links(HAC_ISSUE, [], "Holon-Agentic-Coder/holon-agentic-coder")
+    assert generate_semantic_pr_metadata(intent, LINK_PLAN, links=links)[1].splitlines()[-1] == f"Closes {HAC_ISSUE}"
+
+
+def test_the_review_loop_skips_the_work_item_issue_of_the_origin(monkeypatch):
+    monkeypatch.setattr(ensemble, "repo_from_remote", lambda _worktree=None: "octo/widgets")
+    context = FlowContext(token_reduce=False, intent_data=LINK_INTENT, closing_issue="octo/widgets#42")
+    context.stage_results["plan"] = StageResult(stage=FlowStage.PLAN, payload=LINK_PLAN)
+    assert ensemble._semantic_pr_text(context)[1] == NO_LINK_BODY
+
+
+def test_a_link_rendering_failure_falls_back_to_the_no_link_body(monkeypatch):
+    def broken_link_lines(*_args, **_kwargs):
+        raise RuntimeError("link rendering failed")
+
+    monkeypatch.setattr(pr_metadata, "link_lines", broken_link_lines)
+    context = FlowContext(token_reduce=False, intent_data=LINK_INTENT, closing_issue=HAC_ISSUE)
+    context.stage_results["plan"] = StageResult(stage=FlowStage.PLAN, payload=LINK_PLAN)
+    assert ensemble._semantic_pr_text(context)[1] == NO_LINK_BODY
+
+
+def test_a_malformed_checkpoint_value_renders_the_no_link_body():
+    context = FlowContext(token_reduce=False, intent_data=LINK_INTENT)
+    context.stage_results["plan"] = StageResult(stage=FlowStage.PLAN, payload=LINK_PLAN)
+    context.closing_issue = 42  # type: ignore[assignment]
+    context.superseded_pull_requests = 7  # type: ignore[assignment]
+    assert ensemble._semantic_pr_text(context)[1] == NO_LINK_BODY
+
+
+def test_a_failing_body_edit_returns_a_failure_without_raising():
+    calls: list[list[str]] = []
+    scripted = [(0, json.dumps({"number": 5, "state": "OPEN"}), ""), (1, "", "gh pr edit failed")]
+
+    def run(argv: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[str]:
+        calls.append(list(argv))
+        return subprocess.CompletedProcess(argv, *scripted.pop(0))
+
+    title, body = generate_semantic_pr_metadata(LINK_INTENT, LINK_PLAN, links=pull_request_links(HAC_ISSUE, [3]))
+    adapter = GitHubAdapter("/repo", run=run, which=lambda _: "/x/gh")
+    result = create_or_update_pr("/repo", "feat", "main", title, body, github=adapter)
+    assert result["success"] is False
+    assert calls[-1][:3] == ["gh", "pr", "edit"]
+    assert calls[-1][calls[-1].index("--body") + 1].splitlines()[-1] == f"Closes {HAC_ISSUE}"

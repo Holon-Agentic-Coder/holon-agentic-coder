@@ -196,3 +196,19 @@ def test_failed_execute_salvage_stops_the_sync_with_a_one_line_cause(
     assert "\n" not in error
     assert CHECKOUT_REFUSAL not in error
     assert _head(work) == head_before
+
+
+def test_execute_salvage_without_a_touch_set_is_skipped_with_an_accurate_log(
+    tmp_path_factory: pytest.TempPathFactory, tmp_path: Path
+) -> None:
+    work = _resumed_execution_work(tmp_path_factory, tmp_path)
+    context = _execute_context(work)
+    context.intent_data = {"intent_id": "I-1", "slug": "x", "target_branch": "main"}
+    head_before = _head(work)
+    _write(work, NEW, "n = 1\n")
+
+    at_flow_start(context, FlowStage.EXECUTE)
+
+    assert _salvage_commits(work, head_before) == []
+    assert "no touch set resolved" in _logged(context)
+    assert "outside the plan touch set" not in _logged(context)

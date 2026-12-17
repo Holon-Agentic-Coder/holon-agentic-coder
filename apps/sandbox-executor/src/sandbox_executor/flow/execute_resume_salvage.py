@@ -4,19 +4,18 @@ import functools
 
 from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.partial_salvage import SalvageError, _salvage_before_plan_checkout
-from sandbox_executor.flow.stages.touch_set_guard import _resolve_effective_touch_set, touch_set_violation
-
-
-def _paths_outside_touch_set(context: FlowContext, paths: list[str]) -> list[str]:
-    if _resolve_effective_touch_set(context) is None:
-        # why: without a touch set the matcher admits every path, so nothing is staged
-        return list(paths)
-    return touch_set_violation(context, paths)
+from sandbox_executor.flow.stages.touch_set_guard import _resolve_effective_touch_set
+from sandbox_executor.touch_set import out_of_set_files
 
 
 def _salvage_execution_leftovers(context: FlowContext) -> str | None:
+    declared = _resolve_effective_touch_set(context)
+    if declared is None:
+        # why: without a touch set the matcher admits every path, so nothing can be staged safely
+        context.log("Stage 3 resume: skipped partial-work salvage before the target sync: no touch set resolved")
+        return None
     try:
-        salvaged = _salvage_before_plan_checkout(context, functools.partial(_paths_outside_touch_set, context))
+        salvaged = _salvage_before_plan_checkout(context, functools.partial(out_of_set_files, declared))
     except SalvageError as exc:
         return "partial-work salvage before the target sync failed: " + " ".join(str(exc).split())
     if salvaged.sha:

@@ -474,6 +474,18 @@
     "clear_held_pr",
     "hold_cleared_marker"
   ],
+  "sandbox_executor.flow.github.pr_links": [
+    "ACCEPTED_ISSUE_FORMS",
+    "IssueReference",
+    "PullRequestLinks",
+    "link_lines",
+    "parse_issue_reference",
+    "pull_request_links",
+    "qualify_issue_reference",
+    "repo_name_from_pull_request_url",
+    "short_repo_name",
+    "superseded_by_sentence"
+  ],
   "sandbox_executor.flow.github.pr_metadata": [
     "CONVENTIONAL_PREFIXES",
     "generate_semantic_pr_metadata"

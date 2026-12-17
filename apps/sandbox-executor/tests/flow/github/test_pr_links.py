@@ -115,7 +115,10 @@ def test_repo_name_from_pull_request_url(url, name):
             "https://github.com/Holon-Agentic-Coder/holon-coherence/pull/77",
             "Superseded by coh#77: https://github.com/Holon-Agentic-Coder/holon-coherence/pull/77",
         ),
-        ("https://github.com/octo/widgets/pull/77", "Superseded by widgets#77: https://github.com/octo/widgets/pull/77"),
+        (
+            "https://github.com/octo/widgets/pull/77",
+            "Superseded by widgets#77: https://github.com/octo/widgets/pull/77",
+        ),
         (None, "Superseded by #77"),
         ("https://example.com/octo/widgets/pull/77", "Superseded by #77"),
     ],

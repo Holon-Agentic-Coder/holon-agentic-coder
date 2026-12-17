@@ -617,7 +617,10 @@ def _superseded_comment(pr_url: Any) -> str:
             "https://github.com/Holon-Agentic-Coder/holon-coherence/pull/77",
             "Superseded by coh#77: https://github.com/Holon-Agentic-Coder/holon-coherence/pull/77",
         ),
-        ("https://github.com/octo/widgets/pull/77", "Superseded by widgets#77: https://github.com/octo/widgets/pull/77"),
+        (
+            "https://github.com/octo/widgets/pull/77",
+            "Superseded by widgets#77: https://github.com/octo/widgets/pull/77",
+        ),
         (None, "Superseded by #77"),
         ("", "Superseded by #77"),
         (77, "Superseded by #77"),

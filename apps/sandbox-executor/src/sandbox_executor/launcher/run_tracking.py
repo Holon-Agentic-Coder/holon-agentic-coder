@@ -6,12 +6,11 @@ import os
 import re
 import signal
 import subprocess
-import sys
 import threading
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 
-from sandbox_executor.launcher.run_tracking_client import start_client
+from sandbox_executor.launcher.run_tracking_client import _stdin_is_tty, start_client
 from sandbox_executor.launcher.run_tracking_wait import (
     CONTAINER_GONE,
     ContainerState,
@@ -140,13 +139,6 @@ def container_identity_args(role: str) -> list[str]:
         name = f"{prefix}{suffix}"
         run.container_names.append(name)
     return ["--name", name, "--label", f"{FLOW_RUN_LABEL}={run.run_id}"]
-
-
-def _stdin_is_tty() -> bool:
-    try:
-        return sys.stdin is not None and sys.stdin.isatty()
-    except (OSError, ValueError):
-        return False
 
 
 def _container_name(cmd: Sequence[str]) -> str | None:
@@ -319,7 +311,8 @@ def _refused_by_admission(cmd: Sequence[str], name: str | None, env: Mapping[str
 
 def run_tracked(cmd: Sequence[str], env: Mapping[str, str] | None = None, stdin_payload: bytes | None = None) -> int:
     if active_run() is None:
-        return subprocess.run(list(cmd), env=env).returncode
+        # why: even with no tracked run, a caller-supplied payload must reach the child's stdin.
+        return subprocess.run(list(cmd), env=env, input=stdin_payload).returncode
     # why: a background group reading a TTY gets SIGTTIN; with no TTY a group lets the reaper stop all children.
     own_group = not _stdin_is_tty()
     name = _container_name(cmd)

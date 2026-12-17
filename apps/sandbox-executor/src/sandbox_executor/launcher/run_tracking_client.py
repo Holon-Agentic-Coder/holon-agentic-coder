@@ -27,7 +27,9 @@ def _start_pipe_client(
     cmd: Sequence[str], env: Mapping[str, str] | None, own_group: bool, payload: bytes
 ) -> subprocess.Popen[bytes]:
     proc = subprocess.Popen(list(cmd), env=env, process_group=0 if own_group else None, stdin=subprocess.PIPE)
-    assert proc.stdin is not None
+    # why: an explicit guard survives python -O, which strips bare asserts.
+    if proc.stdin is None:
+        raise RuntimeError("pipe client launched without a stdin pipe")
     threading.Thread(target=_feed_payload_then_close, args=(proc.stdin, payload), daemon=True).start()
     return proc
 

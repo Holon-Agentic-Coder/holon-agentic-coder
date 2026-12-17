@@ -69,6 +69,18 @@ def test_client_without_payload_sees_end_of_input_immediately(
     assert recorded.read_bytes() == b""
 
 
+def test_untracked_run_still_forwards_stdin_payload(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # why: the untracked early-return branch must not silently drop a caller-supplied payload.
+    recorded = _install_scripted_client(tmp_path, monkeypatch)
+    assert run_tracking.active_run() is None
+    code = run_tracking.run_tracked(["docker", "run", "-i", "img"], stdin_payload=PAYLOAD)
+    assert code == 0
+    assert recorded.read_bytes() == PAYLOAD
+
+
 def test_client_receives_payload_then_pipe_closes(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

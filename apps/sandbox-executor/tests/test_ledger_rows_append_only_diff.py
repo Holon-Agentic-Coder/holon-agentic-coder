@@ -208,9 +208,7 @@ def test_rows_in_increasing_instants_with_mixed_spellings_and_untimed_rows_pass(
 
 
 def test_out_of_order_rows_caps_the_report_of_a_reversed_ledger() -> None:
-    head_rows = [
-        f'{{"created_at": "2026-12-17T{23 - n // 60:02}:{59 - n % 60:02}:00Z"}}'.encode() for n in range(31)
-    ]
+    head_rows = [f'{{"created_at": "2026-12-17T{23 - n // 60:02}:{59 - n % 60:02}:00Z"}}'.encode() for n in range(31)]
 
     problems = out_of_order_rows("x.jsonl", head_rows)
 

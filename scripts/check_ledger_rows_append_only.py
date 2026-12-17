@@ -4,7 +4,7 @@ import argparse
 import json
 import subprocess
 import sys
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 from scripts.check_ledger_stores import LEDGER_DIR, REPO_ROOT, canonical_path, classify
@@ -81,7 +81,7 @@ def cap_problems(path: str, problems: list[str]) -> list[str]:
 
 def out_of_order_rows(path: str, head_rows: list[bytes]) -> list[str]:
     problems: list[str] = []
-    latest = datetime.min.replace(tzinfo=timezone.utc)
+    latest = datetime.min.replace(tzinfo=UTC)
     for number, row in enumerate(head_rows, start=1):
         instant = _created_at_instant(row)
         if instant is None:
@@ -105,7 +105,7 @@ def _created_at_instant(row: bytes) -> datetime | None:
     except ValueError:
         return None
     # why: the writers stamp Z, so a naive created_at already means a UTC instant.
-    return instant if instant.tzinfo else instant.replace(tzinfo=timezone.utc)
+    return instant if instant.tzinfo else instant.replace(tzinfo=UTC)
 
 
 def _missing_row_label(

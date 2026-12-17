@@ -62,6 +62,18 @@ def _byte_rows(data: bytes) -> set[bytes]:
     return {row for row in data.split(b"\n") if row.strip()}
 
 
+def _text_lines(data: bytes) -> list[str]:
+    return [line for line in data.decode("utf-8").splitlines() if line.strip()]
+
+
+def _kept_in_order(kept: list[str], original: list[str]) -> bool:
+    index = 0
+    for line in kept:
+        if index < len(original) and line == original[index]:
+            index += 1
+    return index == len(original)
+
+
 def _fragments(repo: Path, ledger_dir: Path) -> dict[str, bytes]:
     return {path.relative_to(repo).as_posix(): path.read_bytes() for path in (ledger_dir / "pending").rglob("*.jsonl")}
 
@@ -69,11 +81,13 @@ def _fragments(repo: Path, ledger_dir: Path) -> dict[str, bytes]:
 def _promote_round(repo: Path, ledger_dir: Path) -> None:
     canonical = ledger_dir / LEDGER
     before_bytes = canonical.read_bytes()
+    before_lines = _text_lines(before_bytes)
     merged_before = _identities(read_merged_rows(str(canonical)))
     fragments_before = _fragments(repo, ledger_dir)
     result = promote(str(repo), force=True, environ={})
     after_bytes = canonical.read_bytes()
-    assert after_bytes.startswith(before_bytes)
+    assert _kept_in_order(_text_lines(after_bytes), before_lines)
+    assert all(count == 1 for count in (_identities(read_merged_rows(str(canonical))) - merged_before).values())
     assert _identities(read_merged_rows(str(canonical))) == merged_before
     canonical_rows = _byte_rows(after_bytes)
     assert all(_byte_rows(fragments_before[path]) <= canonical_rows for path in result.deleted)
@@ -99,8 +113,8 @@ def test_promotion_is_additions_only_and_matches_the_reader(canonical_rows: list
             fragment_identities |= {row_identity(LEDGER, row) for root, row in entries if root != HELD_ROOT}
             _promote_round(repo, ledger_dir)
         final = (ledger_dir / LEDGER).read_bytes()
-        assert final.startswith(original)
+        assert _kept_in_order(_text_lines(final), _text_lines(original))
         original_identities = _identities(canonical_rows)
-        appended = _identities(parse_jsonl_rows(final[len(original) :].decode("utf-8")))
-        assert set(appended) <= fragment_identities - set(original_identities)
-        assert all(count == 1 for count in appended.values())
+        added = _identities(parse_jsonl_rows(final.decode("utf-8"))) - original_identities
+        assert set(added) <= fragment_identities - set(original_identities)
+        assert all(count == 1 for count in added.values())

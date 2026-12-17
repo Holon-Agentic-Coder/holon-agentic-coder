@@ -173,6 +173,7 @@ GOVERNED_MODULES_BY_PACKAGE: dict[str, tuple[str, ...]] = {
         "merged.py",
         "order.py",
         "promote.py",
+        "promote_insert.py",
         "promote_threshold.py",
         "query.py",
         "query_filters.py",
@@ -202,8 +203,8 @@ def _under_ceiling(source: str, ceiling: int) -> bool:
     return count_lines(source) < ceiling
 
 
-def test_registry_has_150_unique_modules() -> None:
-    assert len(GOVERNED_MODULES) == 150
+def test_registry_has_151_unique_modules() -> None:
+    assert len(GOVERNED_MODULES) == 151
     assert len(set(GOVERNED_MODULES)) == len(GOVERNED_MODULES)
     assert set(BASELINE_LINE_CEILINGS) <= set(GOVERNED_MODULES)
 

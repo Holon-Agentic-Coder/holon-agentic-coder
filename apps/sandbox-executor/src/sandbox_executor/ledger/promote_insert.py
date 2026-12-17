@@ -100,7 +100,6 @@ def _write_merged_then_replace(path: str, merged: Sequence[str]) -> None:
 def rewrite_with_insertions(path: str, canonical: Sequence[str], merged: Sequence[str]) -> None:
     assert_existing_rows_kept_in_order(merged, canonical)
     _write_merged_then_replace(path, merged)
-    # why: the caller holds LedgerLock on the pre-replace inode, so the re-read is the only check that the
-    # canonical rows survived os.replace
+    # why: the caller holds LedgerLock on the pre-replace inode, so the re-read is the only post-replace check
     if not _canonical_lines_kept_in_order(canonical_lines(_read_ledger_bytes(path)), canonical):
         raise LedgerRewriteError(f"Ledger {path} lost an existing canonical row during rewrite")

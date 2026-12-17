@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
@@ -7,10 +8,14 @@ from typing import Any
 
 from sandbox_executor.flow.constants import CI_REGISTRATION_POLL_SECONDS
 from sandbox_executor.flow.context import FlowContext
+from sandbox_executor.flow.github.ci_failure_detail import parse_run_id
 from sandbox_executor.flow.github.ci_wait_timing import _slowest_suffix, _TimingLookup
 
 CI_WAIT_POLL_CEILING_SECONDS = 15.0
 _PENDING_BUCKET = "pending"
+_FAILED_BUCKETS = ("fail", "cancel")
+# why: a transition listener must never abort the wait, so the callback errors are the narrow set the probe can raise
+_TRANSITION_ERRORS = (OSError, LookupError, ValueError, TypeError, AttributeError, RuntimeError)
 _PENDING_CHECK_STATES = ("IN_PROGRESS", "QUEUED", "PENDING")
 _QUEUED_STATE = "QUEUED"
 
@@ -28,6 +33,7 @@ class CiWaitPolicy:
     sleep: Callable[[float], None] = field(default=time.sleep)
     check_timing: _TimingLookup | None = None
     queued_allowance_seconds: float = 0.0
+    on_transition: Callable[[list[dict[str, Any]]], None] | None = None
 
 
 @dataclass(frozen=True)
@@ -77,6 +83,32 @@ def _finished_checks(before: dict[str, Any], after: dict[str, Any]) -> list[dict
         for name in pending_check_names(before)
         if name not in still_pending
     ]
+
+
+def _settled_check_rows(ci_status: dict[str, Any]) -> list[dict[str, Any]]:
+    rows = []
+    for name, check in _named_checks(ci_status):
+        if _is_pending(check):
+            continue
+        rows.append(
+            {
+                "name": name,
+                "conclusion": str(check.get("bucket") or "").lower() or str(check.get("state") or "").lower(),
+                "run_id": parse_run_id(check.get("link")),
+                "check": check,
+            }
+        )
+    return rows
+
+
+def _notify_transitions(
+    callback: Callable[[list[dict[str, Any]]], None] | None, finished: list[dict[str, Any]]
+) -> None:
+    if callback is None or not finished:
+        return
+    # why: a broken streaming listener must not abort the wait; the settled diff still drives the result
+    with contextlib.suppress(_TRANSITION_ERRORS):
+        callback(finished)
 
 
 def _only_queued(ci_status: dict[str, Any]) -> bool:
@@ -176,7 +208,9 @@ def wait_for_pending_ci(
         interval = next_poll_interval(interval, policy.ceiling)
         previous, ci_status = ci_status, probe()
         _log_transitions(context, previous, ci_status)
-        finished = _finished_checks(previous, ci_status) or finished
+        transitions = _finished_checks(previous, ci_status)
+        finished = transitions or finished
+        _notify_transitions(policy.on_transition, transitions)
     waited = max(0.0, policy.clock() - start)
     result = CiWaitResult(exhausted, waited, policy.budget_seconds, pending_check_names(ci_status))
     if tracking:

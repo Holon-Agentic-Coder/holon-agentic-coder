@@ -30,10 +30,12 @@ RUN_ID = 4242
 WORKFLOWS = Path(__file__).resolve().parents[3] / ".github" / "workflows"
 RERUN_WORKFLOW = WORKFLOWS / "main-capacity-rerun.yml"
 CHECKOUT_LINE = "uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # why: v7"
+# why: prettier 3.10.2 reformats the long if expression across lines, so the pin must match its canonical layout.
 CONDITION = (
-    "if: ${{ github.event.workflow_run.event == 'push' "
-    "&& github.event.workflow_run.run_attempt == 1 "
-    "&& github.event.workflow_run.conclusion != 'success' }}"
+    "if:\n"
+    "      ${{ github.event.workflow_run.event == 'push' "
+    "&& github.event.workflow_run.run_attempt == 1 &&\n"
+    "      github.event.workflow_run.conclusion != 'success' }}"
 )
 CANCELLED_JOB = {
     "name": "build (macos-latest)",
@@ -200,7 +202,7 @@ def test_rerun_workflow_is_triggered_by_the_two_main_push_workflows() -> None:
     text = _rerun_workflow_text()
     assert "name: Main Capacity Rerun" in text
     assert "workflow_run:" in text
-    assert "workflows: ['Run Make', 'Test - Unit']" in text
+    assert 'workflows: ["Run Make", "Test - Unit"]' in text
     assert "types: [completed]" in text
     assert "branches: [main]" in text
 

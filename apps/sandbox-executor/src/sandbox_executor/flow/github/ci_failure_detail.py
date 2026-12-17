@@ -1,12 +1,15 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import subprocess
 from collections.abc import Callable, Mapping
 from datetime import datetime
 from typing import Any
+
+logger = logging.getLogger(__name__)
 
 TIMING_GATE_STEP_PREFIX = "CI Timing Gate"
 # why: the Workspace survival and build-images jobs run the same gate script in a step named only "Timing gate".
@@ -70,7 +73,8 @@ def gh_detail_lookup(
                 if job.get("name") == check.get("name"):
                     return failure_detail(str(check.get("name")), job)
         # why: the detail only annotates a failure and never decides one, so every lookup error yields None
-        except Exception:
+        except Exception as exc:
+            logger.warning("CI failure detail lookup for run %s failed (%s)", run_id, type(exc).__name__)
             return None
         return None
 

@@ -83,7 +83,8 @@ def gh_comment_records(repo_dir: str, proxy_env: Mapping[str, str] | None = None
         try:
             comments = json.loads(output).get("comments") or []
             return [CommentRecord(str(c.get("id") or ""), str(c.get("body") or "")) for c in comments]
-        except Exception:
+        except Exception as exc:
+            logger.warning("PR #%s comment parse failed (%s)", pr_number, type(exc).__name__)
             return None
 
     return records

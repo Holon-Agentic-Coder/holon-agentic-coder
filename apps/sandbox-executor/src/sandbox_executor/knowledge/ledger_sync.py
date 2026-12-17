@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import sqlite3
 import uuid
@@ -12,6 +13,8 @@ from typing import Any
 
 from sandbox_executor.knowledge.fragment_identities import ParsedRow, RowIdentity, drop_known_rows, record_identities
 from sandbox_executor.ledger.order import utc_now_z
+
+logger = logging.getLogger(__name__)
 
 _FAILURE_VERDICTS = ("failure", "failed")
 _SQLITE_CONNECT_TIMEOUT_SECONDS = 5.0
@@ -87,7 +90,13 @@ def read_new_rows(ledger_path: str, offset: int) -> tuple[list[ParsedRow], int]:
                 continue
             try:
                 data = json.loads(line_str)
-            except Exception:
+            except Exception as exc:
+                logger.debug(
+                    "Ledger row parse skip at offset %s of %s (%s)",
+                    line_offset,
+                    ledger_path,
+                    type(exc).__name__,
+                )
                 continue
             if isinstance(data, dict):
                 rows.append((line_offset, line_str, data))

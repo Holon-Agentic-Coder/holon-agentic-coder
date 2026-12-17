@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import subprocess
@@ -11,6 +12,8 @@ from typing import Any
 
 from sandbox_executor.flow.github.ci_failure_detail import STEP_LOOKUP_TIMEOUT_SECONDS, parse_run_id
 from sandbox_executor.knowledge import CredentialRedactor
+
+logger = logging.getLogger(__name__)
 
 SLOWEST_TEST_COUNT = 5
 MAX_TEST_NAME_CHARS = 200
@@ -91,7 +94,8 @@ def gh_slowest_lookup(
             logged = call(["run", "view", run_id, "--log", *(["--job", job.group(1)] if job else [])])
             return top_slowest(durations_from_log(logged.stdout or "")) if logged.returncode == 0 else []
         # why: the slowest tests only annotate a timing failure, so every lookup error yields an empty list
-        except Exception:
+        except Exception as exc:
+            logger.warning("Slowest-test lookup for run %s failed (%s)", run_id, type(exc).__name__)
             return []
 
     return lookup

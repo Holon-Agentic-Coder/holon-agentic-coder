@@ -1,11 +1,14 @@
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 
 from sandbox_executor.flow.github.adapter import GitHubAdapter, parse_gh_json
 from sandbox_executor.flow.github.ci_head_checks import HeadCheck, RunRerunner, is_cancelled
 from sandbox_executor.flow.github.forge import GitForge
+
+logger = logging.getLogger(__name__)
 
 
 def gh_run_rerunner(
@@ -16,7 +19,8 @@ def gh_run_rerunner(
     def rerun(run_id: str) -> bool:
         try:
             return adapter.rerun_run(run_id)
-        except Exception:
+        except Exception as exc:
+            logger.warning("Rerun dispatch for run %s failed (%s)", run_id, type(exc).__name__)
             return False
 
     return rerun

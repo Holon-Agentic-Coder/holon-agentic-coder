@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import logging
 from collections.abc import Callable, Mapping
 from typing import Any
 
@@ -8,6 +9,8 @@ from sandbox_executor.base_ci_capacity import CapacityRerun
 from sandbox_executor.flow.github.adapter import GitHubAdapter
 from sandbox_executor.flow.github.ci_failure_detail import STEP_LOOKUP_TIMEOUT_SECONDS, parse_run_id
 from sandbox_executor.github_token import GhCli
+
+logger = logging.getLogger(__name__)
 
 PASSED = "passed"
 PENDING = "pending"
@@ -184,7 +187,8 @@ def probe_head_checks(repo_dir: str, sha: str, proxy_env: Mapping[str, str] | No
             latest_checks_for_head(parse_check_runs(runs_out), sha),
             parse_suite_statuses(suites_out),
         )
-    except Exception:
+    except Exception as exc:
+        logger.warning("Head check probe for %s failed (%s)", sha, type(exc).__name__)
         return None
     if not checks:
         return _startup_failure_head_checks(_fetch_workflow_runs(repo_dir, sha, proxy_env), sha)

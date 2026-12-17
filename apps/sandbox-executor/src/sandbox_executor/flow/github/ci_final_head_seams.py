@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import functools
+import logging
 import os
 import subprocess
 from collections.abc import Callable, Mapping
@@ -12,6 +13,8 @@ from sandbox_executor.flow.github.ci import probe_ci_checks
 from sandbox_executor.flow.github.ci_failure_detail import STEP_LOOKUP_TIMEOUT_SECONDS, DetailLookup
 from sandbox_executor.flow.github.ci_wait import CiWaitPolicy
 from sandbox_executor.flow.github.forge import GitForge
+
+logger = logging.getLogger(__name__)
 
 Probe = Callable[[], dict[str, Any]]
 
@@ -59,7 +62,8 @@ def _git_gh_head(check: _FinalHeadCheck) -> tuple[Callable[[], str | None], ...]
                 timeout=STEP_LOOKUP_TIMEOUT_SECONDS,
                 env=env,
             )
-        except Exception:
+        except Exception as exc:
+            logger.warning("Local HEAD lookup in %s failed (%s)", repo_dir, type(exc).__name__)
             return None
         return proc.stdout.strip() or None if proc.returncode == 0 else None
 

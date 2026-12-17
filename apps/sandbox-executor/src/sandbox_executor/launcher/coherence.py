@@ -105,7 +105,8 @@ def _ensure_host_ca_cert_path() -> str | None:
         return ca_cert_path
     try:
         generated_cert_path, _ = root_ca.generate_root_ca()
-    except Exception:
+    except Exception as exc:
+        logger.warning("Host CA certificate generation in %s failed (%s)", ca_dir, type(exc).__name__)
         return None
     return generated_cert_path
 

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
 
@@ -20,14 +21,17 @@ from sandbox_executor.review_finding_outcomes import (
 )
 from sandbox_executor.review_report import FindingDisposition, FindingRow, finding_signature, parse_reviewer_detail
 
+logger = logging.getLogger(__name__)
+
 
 def role_objections(reviewers: Sequence[ReviewerResult]) -> list[str]:
     objections: list[str] = []
     for result in reviewers:
         try:
             roles = parse_reviewer_detail(result).roles
-        except Exception:
+        except Exception as exc:
             # why: fail closed: a role table that cannot be read counts as an objection.
+            logger.warning("Reviewer %s role table parse failed (%s)", result.index, type(exc).__name__)
             objections.append(f"reviewer {result.index} role table unreadable")
             continue
         objections.extend(

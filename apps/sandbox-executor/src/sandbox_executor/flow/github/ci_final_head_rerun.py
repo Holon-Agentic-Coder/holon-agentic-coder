@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import functools
+import logging
 import os
 import subprocess
 from collections.abc import Callable, Mapping
@@ -19,6 +20,8 @@ from sandbox_executor.flow.github.ci_reverify import approved_head_of
 from sandbox_executor.flow.github.ci_timing_rerun import _dispatch_rerun, _wait_for_rerun_start
 from sandbox_executor.flow.github.ci_wait import CiWaitPolicy
 
+logger = logging.getLogger(__name__)
+
 BOOKKEEPING_PATH_PREFIXES = ("plans/", "executions/", "holon-knowledge/")
 
 
@@ -36,7 +39,8 @@ def _git_changed_paths(repo_dir: str, proxy_env: Mapping[str, str]) -> Callable[
                 timeout=STEP_LOOKUP_TIMEOUT_SECONDS,
                 env=env,
             )
-        except Exception:
+        except Exception as exc:
+            logger.warning("Final-head diff %s..%s failed (%s)", approved, head, type(exc).__name__)
             return None
         if proc.returncode != 0:
             return None

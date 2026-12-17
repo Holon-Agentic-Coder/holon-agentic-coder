@@ -121,7 +121,8 @@ def _scan_ledger_records(ledger_text: str) -> list[dict[str, Any]]:
             continue
         try:
             scanned_records.append(json.loads(line_str))
-        except Exception:
+        except Exception as exc:
+            logger.debug("Ledger record parse skip of %s chars (%s)", len(line_str), type(exc).__name__)
             continue
     return scanned_records
 
@@ -152,7 +153,8 @@ def _parse_created_at(created_at: Any) -> datetime | None:
         created_dt = datetime.fromisoformat(created_at)
         if created_dt.tzinfo is None:
             created_dt = created_dt.replace(tzinfo=UTC)
-    except Exception:
+    except Exception as exc:
+        logger.debug("created_at parse fallback for %s (%s)", created_at, type(exc).__name__)
         return None
     return created_dt
 

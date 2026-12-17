@@ -15,6 +15,7 @@ from sandbox_executor.cli.commands._flow_context import _update_flow_context as 
 from sandbox_executor.cli.commands._flow_report import _calibrated_head_line as _calibrated_head_line
 from sandbox_executor.cli.commands._flow_report import _report_flow_summary
 from sandbox_executor.cli.commands._flow_report import _report_review_outcome as _report_review_outcome
+from sandbox_executor.cli.commands._flow_terminal import apply_terminal_gate
 from sandbox_executor.cli.commands._flow_worktree import (
     TARGET_WORKTREE_HELP,
     ensure_flow_worktree,
@@ -284,9 +285,13 @@ def run(args: argparse.Namespace) -> int | None:
                 from_stage=args.from_stage,
                 checkpoint_path=args.checkpoint,
             )
+        pipeline_exit = _flow_exit_code(context)
+        dry_run = bool(getattr(args, "dry_run", False) or context.dry_run)
+        exit_code = pipeline_exit if dry_run else apply_terminal_gate(context, pipeline_exit, result_dict)
         _report_flow_summary(context, result_dict, bool(args.json))
 
-        sys.exit(_flow_exit_code(context))
+        sys.exit(exit_code)
+        return None
     except Exception as e:
         print(f"Error during flow execution: {cli.redact_cli_error(e)}", file=sys.stderr)
         sys.exit(1)

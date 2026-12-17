@@ -139,7 +139,8 @@ Otherwise it says "skip" (`main-push-tested-tree`) only when all of the followin
   success) or was skipped (the job's own gates, the bookkeeping gate or the macOS relevance gate, proved it on an
   ancestor). The detail of the decision line says which of the two it was. While that job is still queued or in
   progress, the gate polls it every 30 s for up to 900 s (the head job's own runtime) and decides on its settled result;
-  the detail then names the seconds waited. A missing head run never waits.
+  the detail then names the seconds waited. A missing head run never waits. The bound applies to each decision: the
+  macOS gate job decides its two shards in sequence, so together they can wait up to 1800 s.
 - When that step was skipped and the head commit is a merge commit, the walk through the skipped runs on the head branch
   reaches a real success, and every path changed between that commit and the head is bookkeeping. A merge-push skip
   (`merge-push-clean-main-merge`) is never enough: it proves both parents, but no job ran the merged tree.

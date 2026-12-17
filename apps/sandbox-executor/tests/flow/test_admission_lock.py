@@ -26,6 +26,8 @@ from sandbox_executor.flow.run_lock_record import RunLockHolder
 from tests.flow.helpers import OTHER_PLAN, FakeGh, _git, make_plan_branch
 
 OWN_PLAN = "I-100-own/P-101-cccccccc-claude-agent-claude-opus-5-5/_"
+CONTENTION_KIND = "admission_lock_contention"
+LOCK_MODULE = sys.modules[admission_lock.__module__]
 
 
 @pytest.fixture(autouse=True)
@@ -76,6 +78,70 @@ def test_a_second_holder_times_out_then_acquires_after_release(flow_repos, tmp_p
         holder.join(timeout=10)
     with admission_lock(str(second), timeout_seconds=5, poll_seconds=0.02) as path:
         assert path.endswith(ADMISSION_LOCK_NAME)
+
+
+def test_the_holder_is_recorded_while_held_and_cleared_on_release(flow_repos):
+    host, _origin = flow_repos
+    with admission_lock(str(host)) as path:
+        holder = RunLockHolder.from_text(Path(path).read_text(encoding="utf-8"))
+        assert holder is not None
+        assert (holder.pid, holder.host) == (os.getpid(), socket.gethostname())
+    assert Path(path).read_text(encoding="utf-8") == ""
+
+
+def test_the_default_wait_outlasts_the_former_120_second_refusal():
+    assert LOCK_MODULE.ADMISSION_LOCK_TIMEOUT_SECONDS > 120
+    assert LOCK_MODULE.ADMISSION_LOCK_TIMEOUT_SECONDS == 1800.0
+
+
+def _hold_lock_as(path: str, holder: RunLockHolder | None) -> int:
+    descriptor = os.open(path, os.O_RDWR | os.O_CREAT, 0o644)
+    fcntl.flock(descriptor, fcntl.LOCK_EX)
+    os.ftruncate(descriptor, 0)
+    if holder is not None:
+        os.pwrite(descriptor, holder.to_json().encode("utf-8"), 0)
+    return descriptor
+
+
+def _holder_record(pid: int, host: str | None = None) -> RunLockHolder:
+    return RunLockHolder(pid, host or socket.gethostname(), "2026-12-17T00:00:00+00:00", "admission", "/elsewhere", "")
+
+
+def test_a_waiter_keeps_waiting_while_a_live_holder_holds_the_lock_beyond_120_seconds(flow_repos, monkeypatch):
+    host, _origin = flow_repos
+    descriptor = _hold_lock_as(admission_lock_path(str(host)), _holder_record(os.getpid()))
+    clock = {"now": 0.0}
+
+    def fake_sleep(seconds: float) -> None:
+        clock["now"] += seconds
+        if clock["now"] >= 300:
+            fcntl.flock(descriptor, fcntl.LOCK_UN)
+
+    monkeypatch.setattr(LOCK_MODULE, "_monotonic", lambda: clock["now"])
+    monkeypatch.setattr(LOCK_MODULE, "_sleep", fake_sleep)
+    lines: list[str] = []
+    try:
+        with admission_lock(str(host), poll_seconds=1.0, report=lines.append):
+            assert clock["now"] >= 300
+    finally:
+        os.close(descriptor)
+    assert len(lines) >= 9
+    assert all(f"pid {os.getpid()}" in line for line in lines)
+
+
+def test_a_wait_past_the_bound_raises_a_contention_kind(flow_repos):
+    host, _origin = flow_repos
+    descriptor = _hold_lock_as(admission_lock_path(str(host)), _holder_record(os.getpid()))
+    try:
+        with (
+            pytest.raises(AdmissionLockError, match="held the admission lock") as raised,
+            admission_lock(str(host), timeout_seconds=0.2, poll_seconds=0.02),
+        ):
+            pass
+    finally:
+        os.close(descriptor)
+    assert raised.value.kind == CONTENTION_KIND
+    assert f"pid {os.getpid()}" in str(raised.value)
 
 
 # why: gh pr list waits (bounded) for a second concurrent discovery; without the lock both would see nothing.

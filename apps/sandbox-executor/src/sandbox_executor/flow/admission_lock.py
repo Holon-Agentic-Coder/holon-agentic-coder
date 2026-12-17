@@ -4,8 +4,9 @@ import fcntl
 import glob
 import os
 import time
-from collections.abc import Generator
+from collections.abc import Callable, Generator
 from contextlib import contextmanager
+from dataclasses import dataclass
 
 from sandbox_executor.flow.in_flight import GitRunner
 from sandbox_executor.flow.run_lock import RUN_LOCK_PREFIX
@@ -14,13 +15,22 @@ from sandbox_executor.git import run_git as _run_git
 
 # why: the common git dir is shared by every worktree and never holds a tracked path
 ADMISSION_LOCK_NAME = "holon-admission.lock"
-# why: a holder's discovery makes up to ~50 gh pr diff calls under the lock
-ADMISSION_LOCK_TIMEOUT_SECONDS = 120.0
+# why: the bound outlasts a burst of holders, each bounded by tens of gh calls, and a timeout is a retryable refusal
+ADMISSION_LOCK_TIMEOUT_SECONDS = 1800.0
 ADMISSION_LOCK_POLL_SECONDS = 0.1
+_CONTENTION_KIND = "admission_lock_contention"
+_PROGRESS_INTERVAL_SECONDS = 30.0
+_HOLDER_SLUG = "admission"
+_monotonic = time.monotonic
+_sleep = time.sleep
+
+Reporter = Callable[[str], None]
 
 
 class AdmissionLockError(RuntimeError):
-    pass
+    def __init__(self, message: str, kind: str | None = None) -> None:
+        super().__init__(message)
+        self.kind = kind
 
 
 def admission_lock_path(repo_dir: str, run_git: GitRunner | None = None) -> str:
@@ -36,19 +46,92 @@ def admission_lock_path(repo_dir: str, run_git: GitRunner | None = None) -> str:
     return os.path.join(os.path.abspath(os.path.join(repo_dir, common_dir)), ADMISSION_LOCK_NAME)
 
 
-def _acquire(descriptor: int, path: str, timeout_seconds: float, poll_seconds: float) -> None:
-    deadline = time.monotonic() + timeout_seconds
-    # why: the kernel drops a dead holder's flock, so a crashed flow never wedges admission (one host only)
-    while True:
+def _ignore_report(_line: str) -> None:
+    return None
+
+
+def _open_lock(path: str) -> int:
+    try:
+        return os.open(path, os.O_RDWR | os.O_CREAT, 0o644)
+    except OSError as exc:
+        raise AdmissionLockError(f"the admission lock {path} could not be opened: {exc}") from exc
+
+
+def _try_flock(descriptor: int) -> bool:
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return False
+    return True
+
+
+def _holder_of(descriptor: int) -> RunLockHolder | None:
+    return RunLockHolder.from_text(_read_lock_text(descriptor))
+
+
+def _describe_holder(holder: RunLockHolder | None) -> str:
+    return holder.describe() if holder is not None else "an unrecorded holder"
+
+
+def _record_holder(descriptor: int, path: str, worktree: str) -> None:
+    record = RunLockHolder.current(_HOLDER_SLUG, worktree, "").to_json().encode("utf-8")
+    try:
+        os.ftruncate(descriptor, 0)
+        os.pwrite(descriptor, record, 0)
+        os.fsync(descriptor)
+    except OSError as exc:
+        raise AdmissionLockError(f"the admission lock {path} could not record its holder: {exc}") from exc
+
+
+def _clear_holder(descriptor: int) -> None:
+    os.ftruncate(descriptor, 0)
+
+
+@dataclass
+class _LockWait:
+    path: str
+    timeout_seconds: float
+    poll_seconds: float
+    report: Reporter
+    descriptor: int = -1
+    started: float = 0.0
+    next_progress: float = 0.0
+
+    def acquire(self) -> int:
+        self.descriptor = _open_lock(self.path)
+        self.started = self.next_progress = _monotonic()
         try:
-            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            return
-        except BlockingIOError:
-            if time.monotonic() >= deadline:
-                raise AdmissionLockError(
-                    f"another flow held the admission lock {path} for more than {timeout_seconds:g} s"
-                ) from None
-            time.sleep(poll_seconds)
+            # why: the kernel drops a dead holder's flock, so a crashed flow never wedges admission (one host only)
+            while not _try_flock(self.descriptor):
+                self._wait_once()
+        except BaseException:
+            os.close(self.descriptor)
+            raise
+        return self.descriptor
+
+    def _wait_once(self) -> None:
+        now = _monotonic()
+        if now - self.started >= self.timeout_seconds:
+            raise self._contention()
+        if now >= self.next_progress:
+            self.next_progress = now + _PROGRESS_INTERVAL_SECONDS
+            self._report_progress(now - self.started)
+        _sleep(self.poll_seconds)
+
+    def _report_progress(self, elapsed: float) -> None:
+        holder = _describe_holder(_holder_of(self.descriptor))
+        self.report(
+            f"Stage 3 admission: waiting for the admission lock held by {holder}; "
+            f"{elapsed:.0f} s of {self.timeout_seconds:g} s."
+        )
+
+    def _contention(self) -> AdmissionLockError:
+        holder = _describe_holder(_holder_of(self.descriptor))
+        return AdmissionLockError(
+            f"another flow held the admission lock {self.path} for more than {self.timeout_seconds:g} s "
+            f"(holder: {holder})",
+            kind=_CONTENTION_KIND,
+        )
 
 
 @contextmanager
@@ -57,17 +140,16 @@ def admission_lock(
     run_git: GitRunner | None = None,
     timeout_seconds: float = ADMISSION_LOCK_TIMEOUT_SECONDS,
     poll_seconds: float = ADMISSION_LOCK_POLL_SECONDS,
+    report: Reporter | None = None,
 ) -> Generator[str]:
     path = admission_lock_path(repo_dir, run_git)
+    descriptor = _LockWait(path, timeout_seconds, poll_seconds, report or _ignore_report).acquire()
     try:
-        descriptor = os.open(path, os.O_RDWR | os.O_CREAT, 0o644)
-    except OSError as exc:
-        raise AdmissionLockError(f"the admission lock {path} could not be opened: {exc}") from exc
-    try:
-        _acquire(descriptor, path, timeout_seconds, poll_seconds)
+        _record_holder(descriptor, path, repo_dir)
         try:
             yield path
         finally:
+            _clear_holder(descriptor)
             fcntl.flock(descriptor, fcntl.LOCK_UN)
     finally:
         os.close(descriptor)

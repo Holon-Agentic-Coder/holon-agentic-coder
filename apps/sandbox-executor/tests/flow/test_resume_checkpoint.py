@@ -286,7 +286,63 @@ def test_only_the_switches_passed_to_this_run_take_effect(worktree, intent_file)
         "dry_run": True,
         "skip_push": True,
         "skip_calibrate": True,
+        "allow_overlap": False,
     }
+
+
+ALLOW_OVERLAP_DROP_MESSAGE = (
+    "Resume dropped the stored allow_overlap from the checkpoint: this run did not pass --allow-overlap."
+)
+
+
+def test_a_stored_allow_overlap_is_dropped_and_logged_once_when_the_resume_does_not_pass_it(
+    worktree, intent_file, caplog
+):
+    _save_runner_checkpoint(worktree, allow_overlap=True)
+    args = _dry_review_resume_args(intent_file, worktree)
+
+    with caplog.at_level(logging.WARNING, logger="sandbox_executor.cli.commands._flow_resume"):
+        context, seen = _resume_with_recording_stages(args)
+
+    assert [role for role, _agent, _model in seen] == ["review", "calibrate"]
+    assert context.allow_overlap is False
+    assert load_checkpoint(args.checkpoint).context.allow_overlap is False
+    assert caplog.text.count(ALLOW_OVERLAP_DROP_MESSAGE) == 1
+    assert sum(1 for line in context.logs if ALLOW_OVERLAP_DROP_MESSAGE in line) == 1
+
+
+def test_a_second_resume_of_a_dropped_allow_overlap_logs_no_further_drop_message(worktree, intent_file, caplog):
+    _save_runner_checkpoint(worktree, allow_overlap=True)
+    args = _dry_review_resume_args(intent_file, worktree)
+
+    with caplog.at_level(logging.WARNING, logger="sandbox_executor.cli.commands._flow_resume"):
+        first, _first_seen = _resume_with_recording_stages(args)
+        second, _second_seen = _resume_with_recording_stages(args)
+
+    assert first.allow_overlap is False
+    assert second.allow_overlap is False
+    assert load_checkpoint(args.checkpoint).context.allow_overlap is False
+    assert caplog.text.count(ALLOW_OVERLAP_DROP_MESSAGE) == 1
+
+
+@pytest.mark.parametrize("stored", [True, False])
+def test_a_resume_that_passes_allow_overlap_again_keeps_it_true_and_logs_no_drop_message(
+    worktree, intent_file, caplog, stored
+):
+    if stored:
+        _save_runner_checkpoint(worktree, allow_overlap=True)
+    else:
+        save_checkpoint(_completed_context(worktree))
+    args = _dry_review_resume_args(intent_file, worktree, allow_overlap=True)
+
+    with caplog.at_level(logging.WARNING, logger="sandbox_executor.cli.commands._flow_resume"):
+        context, seen = _resume_with_recording_stages(args)
+
+    assert [role for role, _agent, _model in seen] == ["review", "calibrate"]
+    assert context.allow_overlap is True
+    assert load_checkpoint(args.checkpoint).context.allow_overlap is True
+    assert ALLOW_OVERLAP_DROP_MESSAGE not in caplog.text
+    assert not any(ALLOW_OVERLAP_DROP_MESSAGE in line for line in context.logs)
 
 
 @pytest.mark.parametrize("model_from", ["flag", "env"])

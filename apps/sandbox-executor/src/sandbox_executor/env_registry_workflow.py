@@ -245,6 +245,36 @@ WORKFLOW_ENVIRONMENT_VARIABLES: tuple[EnvironmentVariable, ...] = (
         since="`apps/sandbox-executor/README.md`",
     ),
     EnvironmentVariable(
+        name="HOLON_MAINTAINER_AUTH",
+        area=Area.RUNNER_AND_AGENT,
+        purpose=(
+            "Maintainer authorisation token for the gated `holon flow` options: a non-default `--agent`, "
+            "`--skip-preflight` and `--allow-overlap`."
+        ),
+        value_type="string (credential)",
+        default="unset",
+        when_unset="every gated option is refused",
+        when_invalid="a value not equal to the first line of the maintainer token file refuses the gated options",
+        read_side="host",
+        since="`flow_authorisation.py`",
+        forwarding="not forwarded",
+        secret=True,
+        internal=True,
+    ),
+    EnvironmentVariable(
+        name="HOLON_MAINTAINER_AUTH_FILE",
+        area=Area.RUNNER_AND_AGENT,
+        purpose="File whose first line holds the maintainer authorisation token `HOLON_MAINTAINER_AUTH`.",
+        value_type="file path (`~` expanded)",
+        default="`holon/maintainer_auth` under the user config directory",
+        when_unset="the default token path is read",
+        when_invalid="a missing or unreadable file refuses the gated options",
+        read_side="host",
+        since="`flow_authorisation.py`",
+        forwarding="not forwarded",
+        internal=True,
+    ),
+    EnvironmentVariable(
         name="HOLON_ALLOW_MODULE_BUDGET_CHANGE",
         area=Area.CI_ONLY,
         purpose=(

@@ -136,7 +136,9 @@ repository-controlled, so it may not set a token-file reference or a host-reach 
 `HOLON_HOST_LOCAL_HOSTS`, `HOLON_ROOT_CA_PATH` and `HOLON_CA_BUNDLE_PATH` (the trusted CA), `HOLON_SECRET_BUNDLE_PATH`
 (a file the role dispatcher reads or writes), and the credentials `GITHUB_TOKEN`, `HOLON_AGENT_OAUTH_TOKEN` and
 `HOLON_AGENT_KEY` are set only in `~/.holon/.env` or the process environment. Any other refused key draws
-`Warning: <file>: ignoring <KEY>: <reason>.`, which names the key and never the value.
+`Warning: <file>: ignoring <KEY>: <reason>.`, which names the key and never the value. The maintainer authorisation
+token `HOLON_MAINTAINER_AUTH` and its file pointer `HOLON_MAINTAINER_AUTH_FILE` are host-set keys refused in both dotenv
+layers; the gate reads them per run on the host and never prints the token value.
 
 **Warnings.** A layer or token file with group or other permission bits draws
 `Warning: <path> has mode 0NNN; expected 0600. The file is left unchanged.` A project `.env` that holds a secret key and

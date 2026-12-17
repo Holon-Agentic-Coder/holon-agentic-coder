@@ -23,8 +23,17 @@ _APPLIED_LAYERS = (*FILE_LAYERS, "process")
 RESOLVED_MARKER = "HOLON_CONFIG_RESOLVED"
 ALLOWED_NON_HOLON_KEYS = frozenset({"GITHUB_TOKEN"})
 RESERVED_KEYS = frozenset({"HOLON_ROLE", RESOLVED_MARKER, PREFLIGHT_SKIP_ENV_VAR, *HOST_SET_KEYS}) | RETIRED_ENV_VARS
+# why: the maintainer authorisation gate is a host-side credential the role container never needs; its _AUTH
+# suffix is not caught by the suffix rule below.
 SECRET_KEYS = frozenset(
-    {"HOLON_AGENT_OAUTH_TOKEN", "HOLON_AGENT_KEY", "GITHUB_TOKEN", "HOLON_AGENT_SETTINGS", "HOLON_MITM_WEB_PASSWORD"}
+    {
+        "HOLON_AGENT_OAUTH_TOKEN",
+        "HOLON_AGENT_KEY",
+        "GITHUB_TOKEN",
+        "HOLON_AGENT_SETTINGS",
+        "HOLON_MITM_WEB_PASSWORD",
+        "HOLON_MAINTAINER_AUTH",
+    }
 )
 _SECRET_SUFFIXES = ("_TOKEN", "_KEY", "_PASSWORD", "_SECRET")
 # why: omit ENV_TURN_STALL so budgets.resolve_default_stall_seconds() applies model/runner-scaled defaults when unset.

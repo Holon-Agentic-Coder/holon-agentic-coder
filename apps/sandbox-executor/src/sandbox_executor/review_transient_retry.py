@@ -24,8 +24,11 @@ _DEFAULT_BACKOFF_SECONDS = (5.0, 15.0)
 
 
 class RetryableReviewerResult(Protocol):
-    failure_reason: str | None
-    retry_after_seconds: float | None
+    @property
+    def failure_reason(self) -> str | None: ...
+
+    @property
+    def retry_after_seconds(self) -> float | None: ...
 
 
 def is_transient_reviewer_failure(result: RetryableReviewerResult) -> bool:

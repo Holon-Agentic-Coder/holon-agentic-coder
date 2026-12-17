@@ -3,6 +3,8 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Any
 
+from sandbox_executor.redaction import redact_agent_secrets
+
 _MAX_LOGGED_PRE_EXISTING_FAILURES = 5
 # why: the excerpt rides a log line and the executions ledger, so it stays bounded to its tail.
 _MAX_EXCERPT_CHARS = 2000
@@ -20,7 +22,8 @@ def _pre_existing_detail(rate: float | None, ids: Sequence[str]) -> str:
 # why: the measurement arrives untyped because importing entrypoint here would grow the flow->entrypoint cycle edge.
 def measured_failure_excerpt(measurement: Any) -> str:
     output = str(getattr(measurement, "full_output", "") or getattr(measurement, "output_excerpt", "") or "")
-    return output.strip()[-_MAX_EXCERPT_CHARS:]
+    # why: full_output is unredacted raw test output, so sweep it before the excerpt can ride logs and ledgers.
+    return redact_agent_secrets(output.strip())[-_MAX_EXCERPT_CHARS:]
 
 
 def failing_test_node_ids(ci_status: dict[str, Any]) -> tuple[str, ...]:

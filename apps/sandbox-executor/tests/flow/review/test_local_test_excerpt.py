@@ -87,6 +87,23 @@ def test_measured_failure_excerpt_keeps_only_the_bounded_tail() -> None:
     assert measured_failure_excerpt(measurement) == "x" * 2000
 
 
+def test_measured_failure_excerpt_redacts_token_shaped_secrets_in_the_full_output() -> None:
+    secret = "sk_live_abcdefgh12345678"
+    measurement = SimpleNamespace(full_output=f"boom {secret} here", output_excerpt="")
+
+    excerpt = measured_failure_excerpt(measurement)
+
+    assert secret not in excerpt
+    assert "*******" in excerpt
+
+
+def test_measured_failure_excerpt_redacts_token_shaped_secrets_in_the_output_excerpt() -> None:
+    secret = "ghp_abcdefgh12345678"
+    measurement = SimpleNamespace(full_output="", output_excerpt=f"boom {secret} here")
+
+    assert secret not in measured_failure_excerpt(measurement)
+
+
 def test_failing_test_node_ids_normalises_the_recorded_ids() -> None:
     ci_status = {"test_failure": {"failing_ids": [FAILING_ID, "", "  ", 7, "tests/b.py::test_b"]}}
 
@@ -142,6 +159,22 @@ def test_a_passing_local_run_attaches_no_excerpt_key(tmp_path: Path, monkeypatch
 
     assert (rate, failed) == (1.0, False)
     assert "local_test_excerpt" not in ci_status
+
+
+def test_a_token_shaped_secret_in_full_output_never_reaches_the_attached_excerpt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    secret = "sk_live_abcdefgh12345678"
+    measurement = TestMeasurement(0.5, 1, 1, 0, 1, None, f"FAILED {FAILING_ID} - {secret}")
+    _install_measured_failure(monkeypatch, measurement)
+    context = _gate_context(tmp_path)
+    gate = local_tests._ReviewTestGate(context, str(tmp_path))
+
+    ci_status: dict[str, Any] = {}
+    gate.evidence(ci_status)
+
+    assert secret not in ci_status["local_test_excerpt"]
+    assert secret not in "\n".join(context.logs)
 
 
 def test_the_finalized_ci_checks_record_carries_the_excerpt_key(

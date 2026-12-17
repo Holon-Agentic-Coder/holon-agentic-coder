@@ -59,6 +59,7 @@ class Thresholds:
     tolerance: float = 0.5
     min_delta: float = 120.0
     ceiling: float = 600.0
+    advisory_ceiling: bool = False
 
 
 @dataclass(frozen=True)

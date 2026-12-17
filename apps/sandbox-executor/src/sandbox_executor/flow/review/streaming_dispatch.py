@@ -244,7 +244,6 @@ class _StreamingCoordinator:
             on_transition=self.on_transition,
         )
         # why: stop_on_failure=False keeps fail-fast off, so a failed leg never cancels its pending siblings
-        # why: stop_on_failure=False keeps fail-fast off, so a failed leg never cancels its pending siblings
         settled, _wait = wait_for_pending_ci(self._cfg.context, ci.probe_ci, initial, policy, stop_on_failure=False)
         return settled
 
@@ -299,40 +298,40 @@ class _StreamingCoordinator:
             return self._cfg.push_fn(self._cfg.context, self._cfg.target, head, error)
         return _push_resolver_head(self._cfg.context, self._cfg.target, head, None)
 
-    def _finalize(self, settled: dict[str, Any], issues: list[_Issue]) -> tuple[Any, ...]:
-        ok = [issue for issue in issues if issue.outcome.error is None]
-        head, applied, error = self._head_and_consolidation(ok)
-        resolved = tuple(dict.fromkeys(i.check_name for i in ok if i.check_name and i.issue_key in applied))
-        failed = next((i.outcome.error for i in issues if i.outcome.error), None)
-        error = error or (failed if not applied else None)
-        pushed, push_error = self._push(head, error)
+    def _pushed_outcome(
+        self, ok: list[_Issue], head: str, applied: tuple[str, ...], pushed: bool, failure: str | None
+    ) -> ResolverOutcome:
         summaries = [i.outcome.test_summary for i in ok if i.outcome.test_summary]
         dispositions = tuple(d for i in ok if i.issue_key in applied for d in i.outcome.dispositions)
-        verified = all(i.outcome.tests_passed for i in ok) and error is None and push_error is None
-        outcome = ResolverOutcome(
+        verified = all(i.outcome.tests_passed for i in ok) and failure is None
+        return ResolverOutcome(
             dispositions=dispositions,
             head_sha=head,
             pushed=pushed,
             lint_passed=verified,
             tests_passed=verified,
-            error=error or push_error,
+            error=failure,
             test_summary="; ".join(summaries) or None,
         )
+
+    def _finalize(self, settled: dict[str, Any], issues: list[_Issue]) -> tuple[Any, ...]:
+        ok = [issue for issue in issues if issue.outcome.error is None]
+        head, applied, error = self._head_and_consolidation(ok)
+        resolved = tuple(dict.fromkeys(i.check_name for i in ok if i.check_name and i.issue_key in applied))
+        error = error or (next((i.outcome.error for i in issues if i.outcome.error), None) if not applied else None)
+        pushed, push_error = self._push(head, error)
+        outcome = self._pushed_outcome(ok, head, applied, pushed, error or push_error)
         unseen = self._record_fixed_run(settled, resolved)
         return outcome, settled, tuple(sorted(self._rerun_ids)), resolved, unseen
 
 
 def _run_streaming_pass(rt: _LoopRuntime, state: _ReviewLoopState, actionable: Sequence[FindingRow]) -> bool:
     ci, target = state.last_ci_status, state.resolved_target
-    if (
-        not rt.resolver_enabled
-        or rt.effective_dry_run
-        or target is None
-        or ci.get("source") != fixed_run_failures.GITHUB_CLI_SOURCE
-        or int(ci.get("pending", 0) or 0) <= 0
-        or int(ci.get("failed", 0) or 0) <= 0
-        or not _is_commit(rt.repo_dir, target.head_sha or "")
-    ):
+    if not rt.resolver_enabled or rt.effective_dry_run or target is None:
+        return False
+    if ci.get("source") != fixed_run_failures.GITHUB_CLI_SOURCE or int(ci.get("pending", 0) or 0) <= 0:
+        return False
+    if int(ci.get("failed", 0) or 0) <= 0 or not _is_commit(rt.repo_dir, target.head_sha or ""):
         return False
     to_resolve = list(actionable)
     cfg = _StreamingConfig(

@@ -30,6 +30,7 @@ from sandbox_executor.flow.review.loop_resolver_step import _run_resolver_step
 from sandbox_executor.flow.review.loop_runtime import _build_iteration_action_record, _LoopRuntime
 from sandbox_executor.flow.review.rejected_attempt_record import _record_rejected_attempt
 from sandbox_executor.flow.review.stall_guard import _handle_all_stall_round
+from sandbox_executor.flow.review.streaming_dispatch import _run_streaming_pass
 from sandbox_executor.flow.review.sync_points import sync_after_resolver_turn, sync_iteration_mergeability
 from sandbox_executor.flow.review.verdict import decide_returned_consensus
 from sandbox_executor.ledger import generate_action_id, parse_commit_trailers
@@ -334,11 +335,12 @@ def _run_iteration_loop(rt: _LoopRuntime, state: loop_state._ReviewLoopState) ->
             state, iteration_breached, iteration_timer, rt.effective_dry_run
         )
         if exit_decision.should_break:
-            if exit_decision.clear_scope_paths:
-                rt.context.review_scope_paths = []
+            rt.context.review_scope_paths = [] if exit_decision.clear_scope_paths else rt.context.review_scope_paths
             rt.context.log(exit_decision.log_message)
             break
         if _begin_turn(rt, state, adjudication, ci_finding):
+            continue
+        if _run_streaming_pass(rt, state, adjudication.actionable):
             continue
         if not _run_resolver_step(rt, state, adjudication, ci_finding, approval_fingerprint_of):
             break

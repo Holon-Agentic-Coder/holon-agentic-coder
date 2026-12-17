@@ -29,6 +29,7 @@ from sandbox_executor.review_ensemble_parallel import (
 from sandbox_executor.review_failure import OnceSleeper, log_failed_turn, missing_report_reason, retry_wait
 from sandbox_executor.review_request import ReviewRequest, build_scoped_diff, format_scoped_body
 from sandbox_executor.review_target import ReviewTarget
+from sandbox_executor.review_transient_retry import retry_transient_reviewer
 from sandbox_executor.reviewer_result_store import PassKey, persist_reviewer_result, saved_pass
 from sandbox_executor.scaffold import REVIEW_LOOP_TEMPLATE
 from sandbox_executor.turns import AuthoringOutcome, TurnRunner, run_turn, supervise_authoring_turn
@@ -649,7 +650,8 @@ def _dispatch_with_retry(slots: _ReviewerSlots, index: int) -> ReviewerResult:
             slots.seams["stage_timer"].credit(wait)
             _remove_scratch(slots.request.repo_dir, os.path.dirname(result.report_path))
             result = run()
-    return result
+    discard_scratch = functools.partial(_remove_scratch, slots.request.repo_dir, os.path.dirname(result.report_path))
+    return retry_transient_reviewer(run, result, discard_scratch)
 
 
 def run_ensemble(

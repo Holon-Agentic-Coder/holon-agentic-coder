@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import subprocess
 from collections.abc import Callable, Mapping
 from typing import Any
@@ -15,6 +16,8 @@ from sandbox_executor.flow.github.ci_failure_detail import (
 )
 from sandbox_executor.flow.github.stage5_test_failure import record_stage5_test_failure
 from sandbox_executor.git import run_git
+
+logger = logging.getLogger(__name__)
 
 GREEN = "green"
 RED = "red"
@@ -48,7 +51,8 @@ def approved_head_of(context: FlowContext) -> str | None:
 def published_head_of(repo_dir: str) -> str | None:
     try:
         proc = run_git(["rev-parse", _SYMBOLIC_HEAD], cwd=repo_dir, check=False)
-    except Exception:
+    except Exception as exc:
+        logger.warning("Published head lookup in %s failed (%s)", repo_dir, type(exc).__name__)
         return None
     sha = str(getattr(proc, "stdout", "") or "").strip()
     return sha if proc.returncode == 0 and sha else None
@@ -132,7 +136,8 @@ def _gh_failed_check_output(repo_dir: str, final_head: str, run: Callable[..., A
         runs = json.loads(_gh_stdout([*list_args, "--limit", str(MAX_FAILED_RUNS)], repo_dir, run) or "[]")
         run_ids = [str(entry["databaseId"]) for entry in runs[:MAX_FAILED_RUNS]]
         return "\n".join(_gh_stdout(["run", "view", run_id, "--log-failed"], repo_dir, run) for run_id in run_ids)
-    except Exception:
+    except Exception as exc:
+        logger.warning("Failed-check output lookup for %s failed (%s)", final_head, type(exc).__name__)
         return ""
 
 

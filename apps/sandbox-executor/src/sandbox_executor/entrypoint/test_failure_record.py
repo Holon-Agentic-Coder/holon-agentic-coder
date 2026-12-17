@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import logging
 import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
@@ -9,6 +10,8 @@ from typing import Any
 from sandbox_executor.entrypoint.review_failure_detail import failed_test_ids
 from sandbox_executor.ledger.rows import try_append_action_record
 from sandbox_executor.redaction import redact_agent_secrets
+
+logger = logging.getLogger(__name__)
 
 STAGE_3 = "stage_3"
 STAGE_4 = "stage_4"
@@ -141,5 +144,6 @@ def record_test_failure(
     try:
         row = _row(evidence, branch, execution_id or "E-unknown")
         return append(ledger_path, row, label="test failure record", preserve_shape=True)
-    except Exception:
+    except Exception as exc:
+        logger.warning("Test-failure record append to %s failed (%s)", ledger_path, type(exc).__name__)
         return None

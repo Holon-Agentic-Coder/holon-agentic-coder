@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -8,7 +9,6 @@ from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.github.ci import resolve_ci_registration_timeout
 from sandbox_executor.flow.github.ci_failure_detail import DetailLookup, gh_detail_lookup, short_sha
 from sandbox_executor.flow.github.ci_head_checks import CANCELLED_CONCLUSIONS
-from sandbox_executor.flow.github.ci_policy import _is_failed, _is_passed, _is_pending, _is_skipped
 from sandbox_executor.flow.github.ci_wait import CiWaitResult
 from sandbox_executor.flow.review.ci_failure_routing import (
     CLASS_LABELS,
@@ -26,10 +26,13 @@ from sandbox_executor.flow.review.ci_failure_routing import (
     route_failure,
 )
 from sandbox_executor.flow.review.ci_inspection import CiInspection, CiInspectionInputs, inspect_ci
+from sandbox_executor.flow.review.ci_noise_registration import _rerun_registered
 from sandbox_executor.flow.review.ci_noise_run_wait import _await_cancelled_runs_end
 from sandbox_executor.flow.review.ci_timing_finding import MAX_JOBS_DESCRIBED
 from sandbox_executor.flow.review.main_baseline_guard import BaselineSeams, inherited_failure, record_baseline_block
 from sandbox_executor.flow.review.off_slice_flake import _off_slice_classes
+
+logger = logging.getLogger(__name__)
 
 RERUN_START_POLL_SECONDS = 5.0
 NOISE_RERUN_KEY = "noise_rerun"
@@ -124,7 +127,8 @@ def _dispatch(inputs: CiInspectionInputs, run_id: str, whole_run: bool) -> bool:
         if inputs.rerun_failed is not None:
             return bool(inputs.rerun_failed(run_id))
         return bool(inputs.github.rerun_run(run_id) if whole_run else inputs.github.rerun_failed(run_id))
-    except Exception:
+    except Exception as exc:
+        logger.warning("CI noise rerun dispatch for run %s failed (%s)", run_id, type(exc).__name__)
         return False
 
 
@@ -136,23 +140,6 @@ def _dispatch_all(inputs: CiInspectionInputs, runs: Sequence[FailedRun]) -> tupl
             return False, dispatched
         dispatched.append(run_id)
     return True, dispatched
-
-
-def _matching_checks(ci_status: Mapping[str, Any], names: set[str]) -> list[dict[str, Any]]:
-    checks = ci_status.get("checks") or []
-    return [check for check in checks if isinstance(check, dict) and str(check.get("name") or "") in names]
-
-
-def _rerun_registered(ci_status: Mapping[str, Any], names: set[str]) -> bool:
-    if not names or ci_status.get("source") != "github_cli":
-        return False
-    matching = _matching_checks(ci_status, names)
-    if any(_is_failed(check) or str(check.get("bucket") or "").lower() == "cancel" for check in matching):
-        return False
-    if any(_is_pending(check) for check in matching):
-        return True
-    passed = {str(check.get("name") or "") for check in matching if _is_passed(check) or _is_skipped(check)}
-    return passed >= names
 
 
 def _wait_for_rerun_start(inputs: CiInspectionInputs, names: set[str]) -> tuple[bool, dict[str, Any]]:

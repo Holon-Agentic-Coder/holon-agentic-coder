@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable
 from typing import Any
 
@@ -7,6 +8,8 @@ from sandbox_executor.flow.constants import CI_REGISTRATION_POLL_SECONDS
 from sandbox_executor.flow.github.ci import _extract_failed_ci_check_names
 from sandbox_executor.flow.github.ci_failure_detail import STEP_LOOKUP_TIMEOUT_SECONDS
 from sandbox_executor.flow.github.forge import GitForge
+
+logger = logging.getLogger(__name__)
 
 MAX_TIMING_RERUNS = 3
 
@@ -27,7 +30,8 @@ def _wait_for_rerun_start(probe: Callable[[], dict[str, Any]], names: list[str],
 def _dispatch_rerun(github: GitForge, run_id: str) -> bool:
     try:
         return github.rerun_failed(run_id, timeout=STEP_LOOKUP_TIMEOUT_SECONDS)
-    except Exception:
+    except Exception as exc:
+        logger.warning("Timing rerun dispatch for run %s failed (%s)", run_id, type(exc).__name__)
         return False
 
 

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import glob
+import logging
 import os
 import posixpath
 import re
@@ -22,6 +23,8 @@ from sandbox_executor.entrypoint.test_failure_record import (
 from sandbox_executor.entrypoint.test_measurement import configured_timeout, run_in_process_group
 from sandbox_executor.entrypoint.uv_lock import frozen_env
 from sandbox_executor.git import run_git
+
+logger = logging.getLogger(__name__)
 
 PYTEST_NO_TESTS_COLLECTED = 5
 PYTEST_USAGE_ERROR = 4
@@ -266,7 +269,8 @@ class BaseSnapshot:
             if not _extract_snapshot(self.workspace, commit, root):
                 return NOT_RUN
             return run_failing_ids(failing_ids, self.environment(root), root, self._session)
-        except Exception:
+        except Exception as exc:
+            logger.warning("Baseline failing-id rerun for %s failed (%s)", self.target_ref, type(exc).__name__)
             return NOT_RUN
         finally:
             shutil.rmtree(root, ignore_errors=True)

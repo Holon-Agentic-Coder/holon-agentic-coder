@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import logging
 import os
 import re
 from collections.abc import Iterable, Mapping, Sequence
@@ -75,6 +76,8 @@ __all__ = [
     "serialize_finding_for_resolver",
     "with_reviewer_detail",
 ]
+
+logger = logging.getLogger(__name__)
 
 MAX_ROLE_CHARS = 60
 MAX_REVIEW_WORDS = 25
@@ -369,7 +372,8 @@ def _git_output(repo_dir: str, args: list[str]) -> str:
         return ""
     try:
         proc = run_git(args, cwd=repo_dir, check=False)
-    except Exception:
+    except Exception as exc:
+        logger.warning("Git output for %s in %s failed (%s)", args, repo_dir, type(exc).__name__)
         return ""
     return proc.stdout.strip() if proc.returncode == 0 and isinstance(proc.stdout, str) else ""
 

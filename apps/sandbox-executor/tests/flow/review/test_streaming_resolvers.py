@@ -6,12 +6,12 @@ from pathlib import Path
 from typing import Any
 
 from sandbox_executor.flow import FlowContext
-from sandbox_executor.flow.github.ci_wait import CiWaitPolicy, _settled_check_rows, wait_for_pending_ci
+from sandbox_executor.flow.github.ci_wait import CiWaitPolicy, wait_for_pending_ci
 from sandbox_executor.flow.review.ci_inspection import CiInspectionInputs
 from sandbox_executor.flow.review.fixed_run_failures import fixed_run_handover
 from sandbox_executor.flow.review.git_identity import _review_git_env
 from sandbox_executor.flow.review.resolver import ResolverOutcome
-from sandbox_executor.flow.review.streaming_dispatch import _StreamingConfig, _StreamingCoordinator
+from sandbox_executor.flow.review.streaming_dispatch import _consolidate, _StreamingConfig, _StreamingCoordinator
 from sandbox_executor.git import run_git
 from sandbox_executor.review_report import FindingRow
 from sandbox_executor.review_target import ReviewTarget
@@ -143,19 +143,8 @@ def test_callback_exceptions_never_break_the_wait_and_default_behaviour_is_uncha
     assert plain_clock.sleeps == clock.sleeps
 
 
-def test_settled_check_rows_expose_name_conclusion_and_run_id_for_the_fixed_run() -> None:
-    settled = _status(_check(HYGIENE, "fail", "101"), _check(LINT, "pass"), _check(UNIT, "pending"))
-    rows = {row["name"]: row for row in _settled_check_rows(settled)}
-
-    assert rows[HYGIENE]["conclusion"] == "fail"
-    assert rows[HYGIENE]["run_id"] == "101"
-    assert rows[LINT]["conclusion"] == "pass"
-    assert UNIT not in rows
-
-
 TIMING, CANCELLED = "Timing Gate", "Cancel Run"
 TIMING_STEPS = ["CI Timing Gate"]
-CANCELLED_CONCLUSION = "cancelled"
 LATE_ROW = FindingRow(
     id="FIND-LATE-001",
     severity="important",
@@ -165,18 +154,6 @@ LATE_ROW = FindingRow(
     summary="late reviewer finding",
     recommendation="fix",
 )
-
-
-def _review_row(path: str, summary: str) -> FindingRow:
-    return FindingRow(
-        id=f"FIND-R-{path}",
-        severity="important",
-        path=path,
-        line=1,
-        reviewers=(),
-        summary=summary,
-        recommendation="fix it",
-    )
 
 
 def _ci_inputs(
@@ -237,7 +214,6 @@ def test_poll1_hygiene_starts_at_once_and_the_push_waits_for_poll3_unit(tmp_path
     resolver_order: list[str] = []
     push_polls: list[int] = []
     polls_seen = [1]
-    holder: dict[str, _StreamingCoordinator] = {}
 
     def probe() -> dict[str, Any]:
         polls_seen[0] += 1
@@ -262,7 +238,6 @@ def test_poll1_hygiene_starts_at_once_and_the_push_waits_for_poll3_unit(tmp_path
     ctx = FlowContext(repo_dir=str(tmp_path), agent="a", model="m", token_reduce=False)
     inputs = _ci_inputs(probe, steps={HYGIENE: ["Run hygiene"], UNIT: ["Run unit tests"]}, logs={UNIT: UNIT_LOG})
     coord = _StreamingCoordinator(_config(ctx, inputs, run_resolver_fn=resolver_fn, push_fn=push_fn))
-    holder["coord"] = coord
     outcome, settled, rerun_ids, resolved, unseen = coord.run(poll1)
 
     assert resolver_order == [HYGIENE, UNIT]
@@ -364,7 +339,7 @@ def test_late_reviewer_finding_joins_the_same_consolidated_push(tmp_path: Path) 
 
     assert outcome.error is None
     assert any(LATE_ROW.summary in summary for summary in seen_findings)
-    assert "late reviewer ok" in (outcome.test_summary or "") or outcome.test_summary
+    assert "hygiene ok" in (outcome.test_summary or "") and "review ok" in (outcome.test_summary or "")
 
 
 def test_push_is_released_when_the_ci_wait_budget_is_spent(tmp_path: Path) -> None:
@@ -407,6 +382,10 @@ def _init_git_repo(tmp_path: Path, files: dict[str, str]) -> tuple[Path, Path, s
     return repo, remote, run_git(["rev-parse", "HEAD"], cwd=str(repo)).stdout.strip()
 
 
+def _one_line_patch(value: str) -> str:
+    return "diff --git a/alpha.py b/alpha.py\n--- a/alpha.py\n+++ b/alpha.py\n@@ -1 +1 @@\n-VAL = 1\n" + f"+{value}\n"
+
+
 def test_parallel_worktree_resolvers_land_in_one_verified_atomic_commit(tmp_path: Path) -> None:
     repo, _remote, base_sha = _init_git_repo(tmp_path, {"alpha.py": "VAL = 1\n", "beta.py": "VAL = 1\n"})
     failing = _status(_check(HYGIENE, "fail", "201"), _check(UNIT, "fail", "202"))
@@ -433,3 +412,17 @@ def test_parallel_worktree_resolvers_land_in_one_verified_atomic_commit(tmp_path
     assert (repo / "beta.py").read_text(encoding="utf-8") == "VAL = 2\n"
     assert run_git(["rev-list", "--count", f"{base_sha}..{outcome.head_sha}"], cwd=str(repo)).stdout.strip() == "1"
     assert settled["pending"] == 0 and resolved == (HYGIENE, UNIT) and unseen == ()
+    message = run_git(["log", "-1", "--format=%B", outcome.head_sha], cwd=str(repo)).stdout
+    assert "Action-Origin: pr_review" in message and "Review-Iteration: 1" in message
+    assert "Review-Finding-Ids: FIND-CI-001-RUN" in message
+
+
+def test_a_patch_that_does_not_apply_is_refused_instead_of_committed(tmp_path: Path) -> None:
+    repo, _remote, base_sha = _init_git_repo(tmp_path, {"alpha.py": "VAL = 1\n"})
+    patches = [("a", _one_line_patch("VAL = 2")), ("b", _one_line_patch("VAL = 9"))]
+
+    sha, applied, error = _consolidate(str(repo), "feature/streaming", base_sha, patches, "consolidate")
+
+    assert sha == base_sha and applied == () and error
+    assert (repo / "alpha.py").read_text(encoding="utf-8") == "VAL = 1\n"
+    assert run_git(["rev-list", "--count", f"{base_sha}..HEAD"], cwd=str(repo)).stdout.strip() == "0"

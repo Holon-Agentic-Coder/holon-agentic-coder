@@ -8,7 +8,6 @@ from typing import Any
 
 from sandbox_executor.flow.constants import CI_REGISTRATION_POLL_SECONDS
 from sandbox_executor.flow.context import FlowContext
-from sandbox_executor.flow.github.ci_failure_detail import parse_run_id
 from sandbox_executor.flow.github.ci_wait_timing import _slowest_suffix, _TimingLookup
 
 CI_WAIT_POLL_CEILING_SECONDS = 15.0
@@ -83,22 +82,6 @@ def _finished_checks(before: dict[str, Any], after: dict[str, Any]) -> list[dict
         for name in pending_check_names(before)
         if name not in still_pending
     ]
-
-
-def _settled_check_rows(ci_status: dict[str, Any]) -> list[dict[str, Any]]:
-    rows = []
-    for name, check in _named_checks(ci_status):
-        if _is_pending(check):
-            continue
-        rows.append(
-            {
-                "name": name,
-                "conclusion": str(check.get("bucket") or "").lower() or str(check.get("state") or "").lower(),
-                "run_id": parse_run_id(check.get("link")),
-                "check": check,
-            }
-        )
-    return rows
 
 
 def _notify_transitions(

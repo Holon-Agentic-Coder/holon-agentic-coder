@@ -23,6 +23,8 @@ BASELINE_CYCLE_EDGE_COUNTS: dict[tuple[str, str], int] = {
     ("flow", "flow_guard"): 4,
     ("flow", "review_ensemble"): 14,
     ("flow", "review_finding_outcomes"): 2,
+    # why: streaming_dispatch types its config, findings and target with review_report/review_target exactly like the
+    # why: other flow.review modules, so each of these two cycle edges grew by one import site and no more.
     ("flow", "review_report"): 14,
     ("flow", "review_target"): 9,
     ("flow_guard", "flow"): 1,

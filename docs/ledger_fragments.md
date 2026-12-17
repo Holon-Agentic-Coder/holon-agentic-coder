@@ -79,9 +79,14 @@ file.
   `--check-only` prints `root intents with fragments: k / N (threshold met|not met)` and changes nothing.
 - **Additions only, verbatim.** For each ledger, the rows of every fragment whose identity (the reader's
   `ledger.merged.row_identity`, see [Read side](#read-side)) is not already in the canonical file or an earlier fragment
-  are appended as their original line text, ordered by `created_at` instant (ties in fragment file-name and line order,
-  rows without a parseable instant last). The append runs under `LedgerLock` with `assert_ledger_prefix`; a canonical
-  file that does not end in a newline first gains one.
+  are added as their original line text, placed by `created_at` instant (ties in fragment file-name and line order):
+  each promoted row goes after the longest canonical prefix whose latest `created_at` instant is not later than its own,
+  and rows without a parseable instant go last in promoted order. A promotion whose rows all land after the last
+  canonical row still appends under `LedgerLock` with `assert_ledger_prefix`; a canonical file that does not end in a
+  newline first gains one. A promotion that inserts before the end never moves, edits or re-stamps an existing canonical
+  row: it first asserts that every existing canonical row is kept in order, then rewrites the file through a temporary
+  file in the same directory and `os.replace` under the same lock, raising `LedgerRewriteError` and writing nothing if
+  the assertion fails.
 - **Append, then delete.** Promoted fragments are deleted only after the canonical append, and empty `pending/<stem>/`
   and `pending/` directories are removed. A crash in between leaves duplicates that readers hide and that the next run
   skips before finishing the deletion, so promotion is idempotent: a second run changes zero bytes.
@@ -97,5 +102,6 @@ file.
 - **Run it on a quiescent checkout.** Run promotion only on a checkout with no active flows (normally `main`). A
   fragment writer blocked on a fragment's lock at the moment the fragment is deleted would append to the deleted file.
 - **Reader view.** `read_merged_rows` returns the same identity multiset before and after promotion. The order is also
-  the same when no promoted row's instant is earlier than the canonical file's latest instant; otherwise only the
-  promoted rows' positions change, because they now sit at the end of the canonical file.
+  the same when no promoted row's instant is earlier than the canonical file's latest instant; otherwise a promoted row
+  with an earlier instant sits between canonical rows, placed by `created_at` among the kept canonical rows, because
+  promotion never moves an existing canonical row.

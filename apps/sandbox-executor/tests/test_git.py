@@ -125,7 +125,7 @@ def test_branch_exists() -> None:
 def test_get_diff_numstat_parsing(monkeypatch: pytest.MonkeyPatch) -> None:
     mock_stdout = "10\t5\tfile1.py\n-\t-\tbinary.png\n2\t0\tdocs/README.md\n"
     monkeypatch.setattr(
-        "sandbox_executor.git.run_git",
+        "sandbox_executor.git_repository.run_git",
         lambda *_args, **_kwargs: subprocess.CompletedProcess(["git"], 0, stdout=mock_stdout, stderr=""),
     )
     numstats = get_diff_numstat(".", "base", "head")
@@ -138,7 +138,7 @@ def test_get_diff_numstat_parsing(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_get_diff_numstat_error(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
-        "sandbox_executor.git.run_git",
+        "sandbox_executor.git_repository.run_git",
         lambda *_args, **_kwargs: subprocess.CompletedProcess(["git"], 1, stdout="", stderr="fatal: bad revision"),
     )
     numstats = get_diff_numstat(".", "bad_base", "bad_head")

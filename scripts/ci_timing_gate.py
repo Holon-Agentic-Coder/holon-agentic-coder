@@ -61,8 +61,12 @@ def exceeds_relative(duration: float, median: float, thresholds: Thresholds) -> 
     return over_tolerance and over_delta
 
 
+def exceeds_ceiling(duration: float, thresholds: Thresholds) -> bool:
+    return duration > thresholds.ceiling
+
+
 def check_ceiling(duration: float, thresholds: Thresholds, kind: str = "") -> Verdict | None:
-    if duration <= thresholds.ceiling:
+    if not exceeds_ceiling(duration, thresholds) or thresholds.advisory_ceiling:
         return None
     words = noise.over_ceiling(noise.took(duration, kind), thresholds.ceiling)
     return Verdict(False, (noise.ceiling_error(words, OVERRIDE_LABEL),), Breach(words, duration, thresholds.ceiling))
@@ -176,6 +180,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--min-delta", type=float, default=120.0, help="minimum absolute delta in s (default: 120)")
     parser.add_argument("--ceiling", type=float, default=600.0, help="absolute ceiling in s (default: 600)")
     parser.add_argument(
+        "--ceiling-advisory",
+        choices=["true", "false"],
+        default="false",
+        help="whether the ceiling only warns instead of failing (default: false)",
+    )
+    parser.add_argument(
         "--override-label-present",
         choices=["true", "false"],
         default="false",
@@ -214,6 +224,13 @@ def measure(args: argparse.Namespace, clock: Callable[[], float]) -> tuple[Timin
     return record, warnings
 
 
+def advisory_ceiling_line(judged: Judged, thresholds: Thresholds) -> str:
+    if not thresholds.advisory_ceiling or not exceeds_ceiling(judged.ceiling_seconds, thresholds):
+        return ""
+    words = noise.over_ceiling(noise.took(judged.ceiling_seconds, judged.ceiling_kind), thresholds.ceiling)
+    return noise.advisory_ceiling_warning(words)
+
+
 def run_record(args: argparse.Namespace, clock: Callable[[], float], thresholds: Thresholds) -> Verdict:
     record, warnings = measure(args, clock)
     summary = (
@@ -224,7 +241,11 @@ def run_record(args: argparse.Namespace, clock: Callable[[], float], thresholds:
     if kind:
         summary += f" The {noise.took(seconds, kind)}."
     verdict = check_ceiling(seconds, thresholds, kind) or Verdict(True, ())
-    return Verdict(verdict.passed, (*warnings, summary, *verdict.lines))
+    lines = [*warnings, summary, *verdict.lines]
+    advisory = advisory_ceiling_line(Judged(seconds, kind), thresholds)
+    if advisory:
+        lines.append(advisory)
+    return Verdict(verdict.passed, tuple(lines))
 
 
 def judged_values(record: TimingRecord, window: Sequence[TimingRecord]) -> tuple[float, list[float], Judged]:
@@ -262,8 +283,13 @@ def run_compare(
     if args.junit:
         history = [baseline.tests for baseline in baselines]
         verdict, report = noise.rejudge(verdict, record.tests, history), noise.per_test_report(record.tests, history)
-    write_step_summary([f"### Timing gate: {name}", "", *map(noise.without_command, verdict.lines), "", *report])
-    return Verdict(verdict.passed, (*warnings, *fetch_warnings, *verdict.lines, *report))
+    # why: the advisory warning follows the rejudging so a relative breach keeps its own rejudged text and line order
+    lines = [*verdict.lines]
+    advisory = advisory_ceiling_line(judged, thresholds)
+    if advisory:
+        lines.append(advisory)
+    write_step_summary([f"### Timing gate: {name}", "", *map(noise.without_command, lines), "", *report])
+    return Verdict(verdict.passed, (*warnings, *fetch_warnings, *lines, *report))
 
 
 def github_fetcher(repo: str, name: str, runs: int) -> list[TimingRecord]:
@@ -279,7 +305,13 @@ def main(
         args = build_parser().parse_args(argv)
     except SystemExit as exc:
         return exc.code if isinstance(exc.code, int) else 2
-    thresholds = Thresholds(runs=args.runs, tolerance=args.tolerance, min_delta=args.min_delta, ceiling=args.ceiling)
+    thresholds = Thresholds(
+        runs=args.runs,
+        tolerance=args.tolerance,
+        min_delta=args.min_delta,
+        ceiling=args.ceiling,
+        advisory_ceiling=args.ceiling_advisory == "true",
+    )
     verdict = (
         run_record(args, clock, thresholds) if args.mode == "record" else run_compare(args, clock, fetcher, thresholds)
     )

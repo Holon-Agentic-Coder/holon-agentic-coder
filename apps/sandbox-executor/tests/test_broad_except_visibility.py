@@ -17,6 +17,8 @@ def _is_broad_exception_type(expr: ast.expr | None) -> bool:
         return False
     if isinstance(expr, ast.Name):
         return expr.id == "Exception"
+    if isinstance(expr, ast.Attribute):
+        return expr.attr == "Exception" and isinstance(expr.value, ast.Name) and expr.value.id == "builtins"
     if isinstance(expr, ast.Tuple):
         return any(_is_broad_exception_type(elt) for elt in expr.elts)
     return False
@@ -74,6 +76,7 @@ def test_sandbox_executor_has_no_silent_broad_except_handler() -> None:
         "try:\n    pass\nexcept Exception:\n    pass\n",
         "try:\n    pass\nexcept Exception:\n    return None\n",
         "try:\n    pass\nexcept (ValueError, Exception):\n    continue\n",
+        "try:\n    pass\nexcept builtins.Exception:\n    pass\n",
     ],
 )
 def test_detector_flags_silent_broad_handlers(source: str) -> None:

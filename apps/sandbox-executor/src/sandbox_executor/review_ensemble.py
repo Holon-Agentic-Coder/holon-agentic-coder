@@ -18,6 +18,7 @@ from typing import Any
 from sandbox_executor.agent_runner import AgentRunner, StandardAgentRunner, get_runner
 from sandbox_executor.artefacts import ArtefactSection, ArtefactSpec
 from sandbox_executor.budgets import Budgets, StageTimer, load_budgets
+from sandbox_executor.ensemble_size import DEFAULT_ENSEMBLE_SIZE as DEFAULT_ENSEMBLE_SIZE
 from sandbox_executor.redaction import redact_agent_secrets, redact_command_args
 from sandbox_executor.review_ensemble_parallel import (
     DEFAULT_REVIEWER_CONCURRENCY,
@@ -64,7 +65,6 @@ __all__ = [
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_ENSEMBLE_SIZE = 3
 ENSEMBLE_SIZE_HELP = (
     "Number of independent reviewer agent turns per iteration; approval needs every reviewer to approve with zero "
     "findings (default: 3)"

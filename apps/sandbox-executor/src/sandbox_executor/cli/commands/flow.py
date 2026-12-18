@@ -4,7 +4,7 @@ import argparse
 import logging
 import sys
 
-from sandbox_executor import cli
+from sandbox_executor import cli, flow_authorisation
 from sandbox_executor.cli.commands._flow_context import (
     _build_flow_context,
     _check_dry_run_and_preflight,
@@ -252,6 +252,13 @@ def _validate_flow_args(args: argparse.Namespace) -> bool:
     return True
 
 
+def _authorise_gated_options(args: argparse.Namespace) -> bool:
+    if flow_authorisation.authorise_flow_run(args):
+        return True
+    sys.exit(1)
+    return False
+
+
 def _flow_limits(args: argparse.Namespace) -> FlowLimits:
     return FlowLimits(
         no_fallback=bool(getattr(args, "no_fallback", False)),
@@ -269,7 +276,7 @@ def _flow_exit_code(context: FlowContext) -> int:
 
 def run(args: argparse.Namespace) -> int | None:
     try:
-        if not _validate_flow_args(args):
+        if not (_validate_flow_args(args) and _authorise_gated_options(args)):
             return None
 
         context, intent_data, flow_agent, flow_model = _resolve_checkpoint_and_intent(args)

@@ -6,6 +6,7 @@ from collections.abc import Mapping
 
 from sandbox_executor.agent_defaults import normalise_agent_id
 from sandbox_executor.claude_credential import pin_claude_credential
+from sandbox_executor.config_env_keys import HOST_ONLY_KEYS
 from sandbox_executor.config_env_keys import PREFLIGHT_SKIP_ENV_VAR as SKIP_ENV_VAR
 from sandbox_executor.preflight_secret_args import reference_secret_args
 
@@ -25,7 +26,10 @@ def _collect_forwarded_holon_env(agent_id: str) -> dict[str, str]:
     forwarded: dict[str, str] = {
         key: value
         for key, value in os.environ.items()
-        if key.startswith("HOLON_") and key != "HOLON_ROLE" and key not in RETIRED_ENV_VARS
+        if key.startswith("HOLON_")
+        and key != "HOLON_ROLE"
+        and key not in RETIRED_ENV_VARS
+        and key not in HOST_ONLY_KEYS
     }
     pin_claude_credential(forwarded, agent_id)
     forwarded["HOLON_AGENT_ID"] = agent_id

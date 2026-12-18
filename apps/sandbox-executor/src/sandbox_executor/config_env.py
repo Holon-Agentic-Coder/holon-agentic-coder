@@ -10,6 +10,7 @@ from sandbox_executor.agent_runner import ENV_CLAUDE_CODE_MODE, RETIRED_ENV_VARS
 from sandbox_executor.config_env_keys import (
     DOCUMENTED_KEYS,
     HOST_SET_KEYS,
+    MAINTAINER_AUTH_ENV_VAR,
     PREFLIGHT_DEFAULT_TIMEOUT_SECONDS,
     PREFLIGHT_SKIP_ENV_VAR,
     PREFLIGHT_TIMEOUT_ENV_VAR,
@@ -24,7 +25,14 @@ RESOLVED_MARKER = "HOLON_CONFIG_RESOLVED"
 ALLOWED_NON_HOLON_KEYS = frozenset({"GITHUB_TOKEN"})
 RESERVED_KEYS = frozenset({"HOLON_ROLE", RESOLVED_MARKER, PREFLIGHT_SKIP_ENV_VAR, *HOST_SET_KEYS}) | RETIRED_ENV_VARS
 SECRET_KEYS = frozenset(
-    {"HOLON_AGENT_OAUTH_TOKEN", "HOLON_AGENT_KEY", "GITHUB_TOKEN", "HOLON_AGENT_SETTINGS", "HOLON_MITM_WEB_PASSWORD"}
+    {
+        "HOLON_AGENT_OAUTH_TOKEN",
+        "HOLON_AGENT_KEY",
+        "GITHUB_TOKEN",
+        "HOLON_AGENT_SETTINGS",
+        "HOLON_MITM_WEB_PASSWORD",
+        MAINTAINER_AUTH_ENV_VAR,
+    }
 )
 _SECRET_SUFFIXES = ("_TOKEN", "_KEY", "_PASSWORD", "_SECRET")
 # why: omit ENV_TURN_STALL so budgets.resolve_default_stall_seconds() applies model/runner-scaled defaults when unset.

@@ -71,6 +71,10 @@ def test_descending_head_push_succeeds_against_a_real_bare_remote(tmp_path: Path
     git(tmp_path, "init", "-q", "--bare", str(origin))
     host = tmp_path / "host"
     git(tmp_path, "clone", "-q", str(origin), str(host))
+    # why: the commits below must not depend on any ambient or suite-level git identity to exist
+    git(host, "config", "user.name", "Holon Test")
+    git(host, "config", "user.email", "test@holon.invalid")
+    git(host, "config", "commit.gpgsign", "false")
     git(host, "checkout", "-qb", EXEC)
     git(host, "commit", "-q", "--allow-empty", "-m", "commit A")
     commit_a = git(host, "rev-parse", "HEAD")

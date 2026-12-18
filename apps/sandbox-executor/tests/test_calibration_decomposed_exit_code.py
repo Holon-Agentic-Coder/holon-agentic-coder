@@ -40,8 +40,13 @@ def _parse_ledger(monkeypatch: pytest.MonkeyPatch, row: dict[str, Any]) -> tuple
     return parse_actual_metrics("E-parity-1", PLAN_BRANCH, PREDICTED)
 
 
-@pytest.mark.parametrize("marker", [{"status": "decomposed"}, {"status": "decomposed", "integrated": False}])
-def test_non_integrated_decomposed_row_reports_zero_exit_code_with_parity(monkeypatch: pytest.MonkeyPatch, marker: dict) -> None:
+DECOMPOSED_MARKERS: list[dict] = [{"status": "decomposed"}, {"status": "decomposed", "integrated": False}]
+
+
+@pytest.mark.parametrize("marker", DECOMPOSED_MARKERS)
+def test_non_integrated_decomposed_row_reports_zero_exit_code_with_parity(
+    monkeypatch: pytest.MonkeyPatch, marker: dict
+) -> None:
     row = _summary_row(**marker)
     actual, _meta = _parse_ledger(monkeypatch, row)
     assert actual.exit_code == record_exit_code(row)

@@ -17,6 +17,11 @@ from sandbox_executor.flow.review import adjudication, carried_findings, fixed_r
 from sandbox_executor.flow.review.ci_failure_routing import DEFECT, NOISE_CLASSES
 from sandbox_executor.flow.review.ci_inspection import CiInspectionInputs
 from sandbox_executor.flow.review.ci_noise_rerun import _dispatch as _rerun_run
+from sandbox_executor.flow.review.consolidated_verification import (
+    _ConsolidatedTreeVerdict,
+    _TreeVerifier,
+    _verify_consolidated_tree,
+)
 from sandbox_executor.flow.review.loop_runtime import _LoopRuntime
 from sandbox_executor.flow.review.loop_state import _apply_resolver_outcome, _ReviewLoopState, undisposed_findings
 from sandbox_executor.flow.review.resolver import _push_resolver_head, _run_resolver_pass
@@ -26,8 +31,9 @@ from sandbox_executor.flow.review.resolver_normalize import ResolverInput, Resol
 # why: import from here; the redundant aliases keep the re-exported ones importable instead of unused.
 from sandbox_executor.flow.review.streaming_consolidation import (
     _WORKTREE_FAILURES,
-    _consolidate,
+    _consolidate_with_verification,
     _consolidated_message,
+    _ConsolidationRequest,
     _create_worktree,
     _is_commit,
     _Issue,
@@ -38,6 +44,9 @@ from sandbox_executor.flow.review.streaming_consolidation import (
 )
 from sandbox_executor.flow.review.streaming_consolidation import (
     _apply_patch as _apply_patch,
+)
+from sandbox_executor.flow.review.streaming_consolidation import (
+    _consolidate as _consolidate,
 )
 from sandbox_executor.flow.review.streaming_consolidation import (
     _resolve_commit as _resolve_commit,
@@ -60,6 +69,17 @@ class _StreamingConfig:
     action_ids: Mapping[str, str] = field(default_factory=dict)
     rejected_findings: tuple[FindingDisposition, ...] = ()
     push_fn: Callable[[FlowContext, ReviewTarget, str, str | None], tuple[bool, str | None]] | None = None
+    verify_fn: _TreeVerifier | None = None
+
+
+class _VerdictRecorder:
+    def __init__(self, verify: _TreeVerifier) -> None:
+        self._verify = verify
+        self.verdict: _ConsolidatedTreeVerdict | None = None
+
+    def __call__(self, worktree: str) -> _ConsolidatedTreeVerdict:
+        self.verdict = self._verify(worktree)
+        return self.verdict
 
 
 class _StreamingCoordinator:
@@ -71,6 +91,7 @@ class _StreamingCoordinator:
         self._futures: dict[str, Any] = {}
         self._seen, self._rerun_ids = set(), set()
         self._entries: dict[str, dict[str, Any]] = {}
+        self._recorder: _VerdictRecorder | None = None
         ci = cfg.ci_inputs
         self._detail = ci.detail_lookup or gh_detail_lookup(ci.repo_dir, ci.proxy_env)
         self._logs = ci.log_lookup or fixed_run_failures.gh_failed_log_lookup(ci.repo_dir, ci.proxy_env)
@@ -184,10 +205,16 @@ class _StreamingCoordinator:
         if not _is_commit(self._cfg.context.target_worktree, base):
             heads = [i.outcome.head_sha for i in ok if i.outcome.head_sha not in ("", base)]
             return heads[-1] if heads else base, tuple(i.issue_key for i in ok), None
-        patches = [(i.issue_key, i.patch) for i in ok if i.patch.strip()]
+        self._recorder = _VerdictRecorder(self._cfg.verify_fn) if self._cfg.verify_fn is not None else None
         branch = self._cfg.target.head_branch or str(self._cfg.context.execution_branch or "")
-        message = _consolidated_message(self._cfg.iteration, ok)
-        return _consolidate(self._cfg.context.target_worktree, branch, base, patches, message)
+        request = _ConsolidationRequest(
+            self._cfg.context.target_worktree,
+            branch,
+            base,
+            [(i.issue_key, i.patch) for i in ok if i.patch.strip()],
+            _consolidated_message(self._cfg.iteration, ok),
+        )
+        return _consolidate_with_verification(request, self._recorder)
 
     def _record_fixed_run(self, settled: Mapping[str, Any], resolved: tuple[str, ...]) -> tuple[str, ...]:
         base = self._cfg.target.head_sha
@@ -207,17 +234,24 @@ class _StreamingCoordinator:
             return self._cfg.push_fn(self._cfg.context, self._cfg.target, head, error)
         return _push_resolver_head(self._cfg.context, self._cfg.target, head, None)
 
+    def _verified_flags(self, ok: list[_Issue], failure: str | None) -> tuple[bool, bool]:
+        verdict = self._recorder.verdict if self._recorder is not None else None
+        if verdict is not None:
+            return verdict.lint_passed and failure is None, verdict.tests_passed and failure is None
+        verified = all(i.outcome.tests_passed for i in ok) and failure is None
+        return verified and all(i.outcome.lint_passed for i in ok), verified
+
     def _pushed_outcome(
         self, ok: list[_Issue], head: str, applied: tuple[str, ...], pushed: bool, failure: str | None
     ) -> ResolverOutcome:
         dispositions = tuple(d for i in ok if i.issue_key in applied for d in i.outcome.dispositions)
-        verified = all(i.outcome.tests_passed for i in ok) and failure is None
+        lint_passed, tests_passed = self._verified_flags(ok, failure)
         return ResolverOutcome(
             dispositions=dispositions,
             head_sha=head,
             pushed=pushed,
-            lint_passed=verified and all(i.outcome.lint_passed for i in ok),
-            tests_passed=verified,
+            lint_passed=lint_passed,
+            tests_passed=tests_passed,
             error=failure,
             test_summary="; ".join(s for s in (i.outcome.test_summary for i in ok) if s) or None,
         )
@@ -245,7 +279,14 @@ def _run_streaming_pass(rt: _LoopRuntime, state: _ReviewLoopState, actionable: S
     to_resolve = carried_findings.merge_findings(list(actionable), state.carried_rows)
     rejected = tuple(state.rejected_history.values())
     cfg = _StreamingConfig(
-        rt.context, target, state.iteration, rt.ci_seams, rt.run_resolver_fn, state.finding_action_ids, rejected
+        rt.context,
+        target,
+        state.iteration,
+        rt.ci_seams,
+        rt.run_resolver_fn,
+        state.finding_action_ids,
+        rejected,
+        verify_fn=_verify_consolidated_tree,
     )
     outcome, settled, _rerun, _resolved, _unseen = _StreamingCoordinator(cfg).run(ci, to_resolve)
     state.last_ci_status = settled

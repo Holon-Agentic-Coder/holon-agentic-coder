@@ -37,6 +37,7 @@ from sandbox_executor.out_of_touch_set_evidence import (
     WidenDecision,
     collect_requests,
     decide,
+    excluded_intent_entries,
     halt_reason,
     prior_expansion_paths,
     widened_plan_row,
@@ -108,7 +109,13 @@ def _run_resolver_step(
 def _pre_widen_decision(rt: _LoopRuntime, request: OutOfTouchSetRequest, effective: TouchSet) -> WidenDecision:
     intent_scope = (rt.context.intent_data or {}).get("scope")
     # why: prior expansions stay empty here so an already-tried widening falls through to the post-dispatch path.
-    return decide(request, intent_scope if isinstance(intent_scope, list) else None, effective, frozenset())
+    return decide(
+        request,
+        intent_scope if isinstance(intent_scope, list) else None,
+        effective,
+        frozenset(),
+        excluded=excluded_intent_entries(rt.context.intent_data),
+    )
 
 
 def _pre_resolver_short_circuit(rt: _LoopRuntime, state: _ReviewLoopState, to_resolve: list[FindingRow]) -> bool | None:
@@ -232,6 +239,7 @@ def _act_on_out_of_touch_set(rt: _LoopRuntime, state: _ReviewLoopState, request:
         intent_scope if isinstance(intent_scope, list) else None,
         facts.effective,
         prior_expansion_paths(facts.rows),
+        excluded=excluded_intent_entries(rt.context.intent_data),
     )
     refusal = decision.reason if decision.action == "halt" else _widening_unavailable(rt, facts)
     refusal = refusal or _widen_touch_set(rt, state, request, decision, facts)

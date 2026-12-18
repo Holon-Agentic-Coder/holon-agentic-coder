@@ -81,11 +81,12 @@ def _run_loop(
     evidences: list[str | None],
     scope: list[str],
     max_iterations: int = 2,
+    extra_intent: dict[str, Any] | None = None,
 ) -> tuple[dict[str, Any], FlowContext, _ScriptedResolver]:
     def real_head(repo_dir: str, review_target: str) -> tuple[ReviewTarget, None]:
         return ReviewTarget(review_target, review_target, _git(work, "rev-parse", "HEAD")), None
 
-    ctx = _ensemble_ctx(work, intent_data={"scope": scope})
+    ctx = _ensemble_ctx(work, intent_data={"scope": scope, **(extra_intent or {})})
     resolver = _ScriptedResolver([ctx], work, evidences)
     first_pass = with_clean_peers([objecting_reviewer(1)])
     ensemble = FakeEnsemble(lambda size: first_pass if not ensemble.calls[1:] else with_clean_peers([]))
@@ -131,20 +132,38 @@ def test_an_in_scope_out_of_touch_set_request_widens_and_re_dispatches_in_the_sa
     assert "tests/test_app.py" in _git(work, "show", "--name-only", "--format=", f"refs/remotes/origin/{EXEC_TARGET}")
 
 
-def test_an_out_of_scope_request_halts_at_once_with_a_resumable_checkpoint(
+def test_a_request_outside_the_intent_scope_widens_the_plan_touch_set_and_re_dispatches(
     work: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    res, ctx, resolver = _run_loop(work, monkeypatch, [NEEDS_TEST_FILE], ["src/app.py"])
+    res, ctx, resolver = _run_loop(work, monkeypatch, [NEEDS_TEST_FILE, None], ["src/app.py"], max_iterations=1)
 
-    finding_id = resolver.calls[0]["ids"][0]
+    assert [call["iteration"] for call in resolver.calls] == [1, 1]
+    assert resolver.calls[0]["touch_set"] == ["src/app.py"]
+    assert resolver.calls[1]["touch_set"] == ["src/app.py", "tests/test_app.py"]
+    correction = _plan_rows_on_origin(work)[-1]
+    assert correction["ledger_revision"] == 2 and correction["replan_for"] == "P-200-plan"
+    assert [item["path"] for item in correction["scope_expansion"]] == ["tests/test_app.py"]
+    assert not res.get("blocked_on")
+    assert any("Widened the touch set with tests/test_app.py" in line for line in ctx.logs)
+
+
+@pytest.mark.parametrize("list_name", ["out_of_scope", "reserved"])
+def test_a_finding_requiring_an_excluded_file_halts_naming_the_path_list_and_reason(
+    list_name: str, work: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    res, ctx, resolver = _run_loop(
+        work,
+        monkeypatch,
+        [NEEDS_TEST_FILE],
+        IN_SCOPE,
+        extra_intent={list_name: ["tests/test_app.py"]},
+    )
+
     assert len(resolver.calls) == 1 and _started_iterations(ctx) == 1
     blocked = res["blocked_on"]
-    assert blocked["paths"] == ["tests/test_app.py"] and blocked["finding_ids"] == [finding_id]
-    assert "tests/test_app.py" in blocked["reason"] and finding_id in blocked["reason"]
-    assert "outside the intent scope" in blocked["reason"]
-    assert ctx.review_state["blocked_on"]["reason"] == blocked["reason"]
-    assert ctx.review_state["blocked_on"]["paths"] == ["tests/test_app.py"]
-    assert ctx.review_state["blocked_on"]["finding_ids"] == [finding_id]
+    assert blocked["paths"] == ["tests/test_app.py"]
+    assert "tests/test_app.py" in blocked["reason"]
+    assert list_name in blocked["reason"] and "excluded by the intent" in blocked["reason"]
     assert _plan_rows_on_origin(work) == [PLAN_ROW]
 
 

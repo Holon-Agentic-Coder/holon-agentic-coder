@@ -16,6 +16,8 @@ _ENGINE_WAIT_LIMIT_SECONDS = 300
 _ENGINE_PROBE_TIMEOUT_SECONDS = 30
 # why: docker info answers with a server version only once the engine can start containers again after a restart.
 _ENGINE_PROBE_ARGV = ("docker", "info", "--format", "{{.ServerVersion}}")
+# why: PLR0913 caps the retry wrapper at five arguments, so the testable clock is a module seam like the resolver side's
+_clock = time.monotonic
 
 
 def _result_bytes(result_file: str) -> bytes | None:
@@ -82,7 +84,13 @@ def _dispatch_with_transient_retry(
     tries = max(cap, 0) + 1
     for try_number in range(1, tries + 1):
         started_at = time.time()
+        began = _clock()
         exit_code = dispatch()
+        finished = _clock()
+        log(
+            f"{role} container exited with code {exit_code} "
+            f"after {max(0.0, finished - began):.1f}s; checking its result file."
+        )
         if not _changed_nothing(exit_code, result_file, before, target_worktree, started_at):
             return exit_code
         if try_number == tries:

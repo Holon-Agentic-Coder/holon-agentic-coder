@@ -2,6 +2,7 @@ from __future__ import annotations
 
 # why: standard library only, so the report runs on a bare checkout beside a copied flow log without the engine
 import argparse
+import itertools
 import os
 import re
 import statistics
@@ -114,14 +115,14 @@ def read_lines(path: Path) -> list[str] | None:
         return None
 
 
-def source_lines(path: Path) -> list[str] | None:
+def source_lines(path: Path) -> Iterable[str] | None:
     # why: os.path.isdir answers False where Path.is_dir raises on a path inside an unsearchable directory
     if not os.path.isdir(path):
         return read_lines(path)
     log_files = directory_log_files(path)
     if log_files is None:
         return None
-    return [line for log_file in log_files for line in read_lines(log_file) or []]
+    return itertools.chain.from_iterable(read_lines(log_file) or [] for log_file in log_files)
 
 
 def scan(lines: Iterable[str]) -> tuple[list[Sample], int]:

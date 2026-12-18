@@ -6,6 +6,7 @@ import logging
 import os
 import subprocess
 import sys
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -13,7 +14,7 @@ import pytest
 from sandbox_executor import cli, flow_authorisation
 from sandbox_executor.cli import main
 from sandbox_executor.cli.commands import flow as flow_command
-from sandbox_executor.cli.logging import PACKAGE_LOGGER_NAME
+from sandbox_executor.cli.logging import PACKAGE_LOGGER_NAME, _CurrentStderrHandler, configure_cli_logging
 from sandbox_executor.flow_authorisation import FlowAuthorisation, authorise, authorise_flow_run
 from sandbox_executor.launcher import container_env
 
@@ -254,20 +255,52 @@ def test_decision_is_logged_with_the_option_names(
     }
 
 
+def _decision_stderr(args: argparse.Namespace, env: dict, capsys: pytest.CaptureFixture[str]) -> str:
+    authorise_flow_run(args, env)
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    return captured.err
+
+
 def test_exactly_one_stderr_line_reports_a_gated_decision_and_none_an_ungated_run(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], caplog: pytest.LogCaptureFixture
 ) -> None:
+    gated, ungated = _flow_args(agent=OTHER_RUNNER, allow_overlap=True), _flow_args(agent=DEFAULT_RUNNER)
     env = _authorised_env(tmp_path)
-    _allowed, accepted_stderr, _log_text = _reported_decision(env, capsys, caplog)
-    assert accepted_stderr == f"{ACCEPTED_PREFIX}--agent, --allow-overlap.\n"
+    assert _decision_stderr(gated, env, capsys) == f"{ACCEPTED_PREFIX}--agent, --allow-overlap.\n"
     del env[TOKEN_VARIABLE]
-    _allowed, refused_stderr, _log_text = _reported_decision(env, capsys, caplog)
+    refused_stderr = _decision_stderr(gated, env, capsys)
     assert refused_stderr.startswith(ERROR_PREFIX) and refused_stderr.count("\n") == 1
-    with caplog.at_level(logging.DEBUG):
+    assert _decision_stderr(ungated, env, capsys) == ""
+    with caplog.at_level(logging.DEBUG, logger=PACKAGE_LOGGER_NAME):
         caplog.clear()
-        assert authorise_flow_run(_flow_args(agent=DEFAULT_RUNNER), env) is True
-    assert capsys.readouterr().err == ""
+        assert authorise_flow_run(ungated, env) is True
     assert not [message for message in caplog.messages if "Maintainer authorisation" in message]
+
+
+@pytest.fixture
+def cli_logging_configured() -> Iterator[None]:
+    package_logger = logging.getLogger(PACKAGE_LOGGER_NAME)
+    saved_level, saved_handlers = package_logger.level, list(package_logger.handlers)
+    package_logger.handlers = [h for h in saved_handlers if not isinstance(h, _CurrentStderrHandler)]
+    package_logger.setLevel(logging.NOTSET)
+    configure_cli_logging()
+    yield
+    package_logger.handlers = saved_handlers
+    package_logger.setLevel(saved_level)
+
+
+@pytest.mark.usefixtures("cli_logging_configured")
+def test_configured_cli_logging_adds_no_stderr_line_to_a_decision(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    gated = _flow_args(agent=OTHER_RUNNER, allow_overlap=True)
+    env = _authorised_env(tmp_path)
+    assert _decision_stderr(gated, env, capsys) == f"{ACCEPTED_PREFIX}--agent, --allow-overlap.\n"
+    env[TOKEN_VARIABLE] = make_probe("w")
+    refused_stderr = _decision_stderr(gated, env, capsys)
+    assert refused_stderr.startswith(ERROR_PREFIX) and refused_stderr.count("\n") == 1
+    assert _decision_stderr(_flow_args(agent=DEFAULT_RUNNER), env, capsys) == ""
 
 
 def test_namespace_without_the_gated_attributes_is_ungated(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:

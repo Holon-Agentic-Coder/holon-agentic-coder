@@ -1,8 +1,15 @@
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
+from sandbox_executor.cli.commands._flow_terminal_gate import (
+    GateSeams,
+    TerminalVerdict,
+    evaluate_terminal_gate,
+    terminal_gate_report_line,
+)
 from sandbox_executor.cli.commands._flow_terminal_gate_calibration import (
     GatedPullRequest,
     carried_report_refusal_cause,
@@ -12,7 +19,7 @@ from sandbox_executor.cli.commands._flow_terminal_gate_calibration import (
 )
 from sandbox_executor.flow.calibrate_staleness import ONLY_BOOKKEEPING, HeadMoveCheck
 
-from tests.cli.test_flow_terminal_gate import CALIBRATION_PATH, EXECUTION_BRANCH
+from tests.cli.test_flow_terminal_gate import CALIBRATION_PATH, EXECUTION_BRANCH, FakeGh, _gate, _view_payload
 
 HEAD_SHA = "abc123def4567890abc123def4567890abc123de"
 EVALUATED_SHA = "0123456789abcdef0123456789abcdef01234567"
@@ -202,3 +209,84 @@ def test_the_first_stale_report_wins_when_every_carried_report_is_judged() -> No
 
 def test_the_default_reader_finds_no_report_outside_a_repository(tmp_path: Path) -> None:
     assert read_carried_report_at_head(str(tmp_path), HEAD_SHA, CALIBRATION_PATH) is None
+
+
+def gh_with_diff(*diff_paths: str) -> FakeGh:
+    return FakeGh(view=(0, _view_payload(headRefOid=HEAD_SHA)), diff=(0, "".join(f"{path}\n" for path in diff_paths)))
+
+
+def evaluate_with(gh: FakeGh, **calibration_seams: object) -> TerminalVerdict:
+    seams: GateSeams = replace(_gate(gh), **calibration_seams)
+    return evaluate_terminal_gate(seams, EXECUTION_BRANCH, None)
+
+
+def test_the_gate_refuses_a_stale_carried_report_before_it_reads_the_checks() -> None:
+    gh = gh_with_diff(CALIBRATION_PATH, "src/y.py")
+    head_move = RecordingHeadMove(moved=True, reason=OWN_CHANGE_MOVED)
+    verdict = evaluate_with(gh, read_carried_report=RecordingReader(EVALUATED_SHA), head_move_rule=head_move.rule)
+    assert not verdict.ready
+    assert verdict.reason == "calibration_report_stale"
+    assert verdict.calibration
+    assert EVALUATED_SHA[:7] in verdict.cause and HEAD_SHA[:7] in verdict.cause
+    assert gh.subcommands() == ["pr view", "pr diff"]
+    line = terminal_gate_report_line(verdict)
+    assert line.count("\n") == 0
+    assert "calibration report in head" in line
+    assert "not ready" in line
+
+
+def test_the_gate_passes_a_fresh_carried_report_and_reads_the_checks() -> None:
+    gh = gh_with_diff(CALIBRATION_PATH)
+    head_move = RecordingHeadMove(moved=False, reason=ONLY_BOOKKEEPING)
+    verdict = evaluate_with(gh, read_carried_report=RecordingReader(EVALUATED_SHA), head_move_rule=head_move.rule)
+    assert verdict.ready
+    assert verdict.reason == ""
+    assert gh.subcommands() == ["pr view", "pr diff", "pr checks"]
+
+
+@pytest.mark.parametrize(
+    ("report_text", "expected_cause"),
+    [
+        pytest.param(None, "could not be read at head", id="unreadable"),
+        pytest.param("# Calibration Report\n\nno SHA line here\n", "records no evaluated commit SHA", id="unparsable"),
+    ],
+)
+def test_the_gate_refuses_an_unreadable_or_unparsable_carried_report(
+    report_text: str | None, expected_cause: str
+) -> None:
+    gh = gh_with_diff(CALIBRATION_PATH)
+    verdict = evaluate_with(gh, read_carried_report=lambda _repo_dir, _head_sha, _report_path: report_text)
+    assert not verdict.ready
+    assert verdict.reason == "calibration_report_stale"
+    assert expected_cause in verdict.cause
+    assert gh.subcommands() == ["pr view", "pr diff"]
+
+
+@pytest.mark.parametrize("report_path", [CALIBRATION_PATH, FLAT_CALIBRATION_PATH], ids=["nested", "flat"])
+def test_the_gate_reads_the_nested_or_flat_report_at_the_pull_request_head(report_path: str) -> None:
+    reader = RecordingReader()
+    verdict = evaluate_with(gh_with_diff("src/y.py", report_path), read_carried_report=reader)
+    assert verdict.ready
+    assert reader.asked == [("/repo", HEAD_SHA, report_path)]
+
+
+def test_the_gate_hands_the_base_branch_of_the_pull_request_to_the_head_move_rule() -> None:
+    head_move = RecordingHeadMove(moved=False, reason=UNCHANGED_OWN_CHANGE)
+    reader = RecordingReader(EVALUATED_SHA)
+    verdict = evaluate_with(gh_with_diff(CALIBRATION_PATH), read_carried_report=reader, head_move_rule=head_move.rule)
+    assert verdict.ready
+    assert head_move.asked == [("/repo", EVALUATED_SHA, HEAD_SHA, "main")]
+
+
+def test_the_gate_judges_only_the_own_report_of_a_combined_pull_request() -> None:
+    reader = RecordingReader()
+    verdict = evaluate_with(gh_with_diff(CHILD_CALIBRATION_PATH, CALIBRATION_PATH), read_carried_report=reader)
+    assert verdict.ready
+    assert [report_path for _repo_dir, _head_sha, report_path in reader.asked] == [CALIBRATION_PATH]
+
+
+def test_the_gate_asks_github_for_the_base_branch_in_its_one_view_call() -> None:
+    gh = gh_with_diff(CALIBRATION_PATH)
+    evaluate_with(gh)
+    assert "baseRefName" in gh.calls[0][-1].split(",")
+    assert gh.subcommands() == ["pr view", "pr diff", "pr checks"]

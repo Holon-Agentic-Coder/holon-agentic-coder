@@ -11,6 +11,7 @@ from sandbox_executor.cli.commands._flow_terminal_gate import (
     evaluate_terminal_gate,
     terminal_gate_report_line,
 )
+from sandbox_executor.flow.calibrate_staleness import HeadMoveCheck
 from sandbox_executor.flow.github.adapter import GitHubAdapter
 
 EXECUTION_BRANCH = "I-1797491164-demo/P-1-flow-pr-terminal-gate/E-2-run/_"
@@ -71,6 +72,7 @@ def _view_payload(**overrides: Any) -> str:
         "state": "OPEN",
         "isDraft": False,
         "headRefOid": "abc123def456",
+        "baseRefName": "main",
         "mergeable": "MERGEABLE",
         "mergeStateStatus": "CLEAN",
         "comments": [],
@@ -87,6 +89,14 @@ PENDING_CHECKS = _checks(("tests", "pending", "IN_PROGRESS"))
 FAILING_CHECKS = _checks(("tests", "fail", "FAILURE"))
 
 
+def _report_recording_the_head(_repo_dir: str, head_sha: str, _report_path: str) -> str:
+    return f"- **Evaluated Commit SHA:** {head_sha}\n"
+
+
+def _head_never_moved(_repo_dir: str, evaluated_sha: str, head_sha: str, _base_branch: str | None) -> HeadMoveCheck:
+    return HeadMoveCheck(False, evaluated_sha, head_sha)
+
+
 def _gate(gh: FakeGh, clock: FakeClock | None = None, wait: float = DEFAULT_PENDING_CHECK_WAIT_SECONDS) -> GateSeams:
     clock = clock or FakeClock()
     return GateSeams(
@@ -94,6 +104,8 @@ def _gate(gh: FakeGh, clock: FakeClock | None = None, wait: float = DEFAULT_PEND
         clock=clock,
         sleep=clock.sleep,
         pending_wait_seconds=wait,
+        read_carried_report=_report_recording_the_head,
+        head_move_rule=_head_never_moved,
     )
 
 

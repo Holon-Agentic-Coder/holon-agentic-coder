@@ -5,6 +5,13 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from typing import Any
 
+from sandbox_executor.cli.commands._flow_terminal_gate_calibration import (
+    CALIBRATION_REPORT_STALE,
+    CarriedReportReader,
+    GatedPullRequest,
+    HeadMoveRule,
+    stale_carried_report_cause,
+)
 from sandbox_executor.flow.github.adapter import CI_CHECK_FIELDS, GitHubAdapter, parse_gh_json
 from sandbox_executor.flow.github.ci_policy import _extract_failed_ci_check_names, summarise_ci_checks
 from sandbox_executor.plan_paths import CALIBRATION_REPORT_SUFFIX, PLANS_DIR
@@ -13,7 +20,7 @@ from sandbox_executor.redaction import redact_agent_secrets
 DEFAULT_PENDING_CHECK_WAIT_SECONDS = 2700.0
 PENDING_CHECK_POLL_SECONDS = 30.0
 
-_GATE_PR_VIEW_FIELDS = "number,state,isDraft,headRefOid,mergeable,mergeStateStatus,comments"
+_GATE_PR_VIEW_FIELDS = "number,state,isDraft,headRefOid,baseRefName,mergeable,mergeStateStatus,comments"
 _INACTIVE_STATES = frozenset({"MERGED", "CLOSED"})
 _NO_CHECKS_CAUSE = "the pull request checks output could not be read (fail closed)"
 
@@ -37,6 +44,8 @@ class GateSeams:
     clock: Callable[[], float] = time.monotonic
     sleep: Callable[[float], None] = time.sleep
     pending_wait_seconds: float = DEFAULT_PENDING_CHECK_WAIT_SECONDS
+    read_carried_report: CarriedReportReader | None = None
+    head_move_rule: HeadMoveRule | None = None
 
 
 def _pr_target(execution_branch: str, review_pr_number: int | None) -> str:
@@ -156,6 +165,12 @@ def evaluate_terminal_gate(seams: GateSeams, execution_branch: str, review_pr_nu
     observed = replace(observed, calibration=paths is not None and _carries_calibration_report(paths))
     if not observed.calibration:
         return _calibration_failure(observed, paths)
+    base_branch = str(view.get("baseRefName") or "")
+    gated = GatedPullRequest(
+        seams.adapter.repo_dir, observed.head_sha, base_branch, execution_branch, tuple(paths or ())
+    )
+    if stale_cause := stale_carried_report_cause(gated, seams.read_carried_report, seams.head_move_rule):
+        return _with_failure(observed, CALIBRATION_REPORT_STALE, stale_cause)
     return _settle_ci(seams, target, observed)
 
 

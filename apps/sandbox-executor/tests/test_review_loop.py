@@ -198,6 +198,8 @@ class TestReviewLoopEntrypoint:
         test_args = [
             "review_loop",
             "I-100-test",
+            "--agent=claude-agent",
+            "--model=claude-fable-5-2",
             f"--target-worktree={tmp_path}",
             "--json",
             "--dry-run",
@@ -228,6 +230,8 @@ class TestReviewLoopEntrypoint:
         test_args = [
             "review_loop",
             "I-100-test",
+            "--agent=claude-agent",
+            "--model=claude-fable-5-2",
             f"--target-worktree={tmp_path}",
             f"--result-file={result_file}",
             "--skip-post",
@@ -261,6 +265,8 @@ class TestReviewLoopEntrypoint:
         test_args = [
             "review_loop",
             "I-100-test",
+            "--agent=claude-agent",
+            "--model=claude-fable-5-2",
             f"--target-worktree={tmp_path}",
             f"--result-file={result_file}",
         ]
@@ -294,6 +300,8 @@ class TestReviewLoopEntrypoint:
         test_args = [
             "review_loop",
             "I-100-test",
+            "--agent=claude-agent",
+            "--model=claude-fable-5-2",
             f"--target-worktree={tmp_path}",
             f"--result-file={tmp_path / 'result.json'}",
         ]
@@ -593,7 +601,8 @@ def _run_entrypoint(repo_dir: Path, target: str, fake_git: FakeGitCommands, *ext
     }
     loop_spy = _CallSpy(return_value=loop_result)
     with pytest.MonkeyPatch.context() as mp, pytest.raises(SystemExit) as exit_info:
-        mp.setattr(sys, "argv", ["review_loop", target, f"--target-worktree={repo_dir}", *extra])
+        runner_args = ["--agent=claude-agent", "--model=claude-fable-5-2"]
+        mp.setattr(sys, "argv", ["review_loop", target, *runner_args, f"--target-worktree={repo_dir}", *extra])
         mp.setattr("sandbox_executor.review_target._default_run_gh", run_gh)
         mp.setattr(f"{ENTRYPOINT}.run_cmd", fake_git)
         mp.setattr(f"{ENTRYPOINT}.check_and_resolve_stage_conflicts", _CallSpy())

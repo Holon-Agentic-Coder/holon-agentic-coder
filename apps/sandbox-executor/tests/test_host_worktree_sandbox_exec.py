@@ -184,7 +184,8 @@ def test_h_a_host_dispatched_pass_appends_its_ledger_rows_to_container_scratch(
     from sandbox_executor.entrypoint import review_loop, review_loop_prepare
     from sandbox_executor.review_target import ReviewTarget
 
-    argv = ["review_loop", "flow-demo", f"--target-worktree={flow_worktree}", "--skip-post", "--dry-run"]
+    runner_args = ["--agent=claude-agent", "--model=claude-fable-5-2"]
+    argv = ["review_loop", "flow-demo", *runner_args, f"--target-worktree={flow_worktree}", "--skip-post", "--dry-run"]
     if dispatched:
         argv.append(f"--result-file={tmp_path / 'result.json'}")
     prepared = ReviewTarget(raw="flow-demo", head_branch="flow-demo", head_sha="a" * 40)

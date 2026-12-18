@@ -16,6 +16,7 @@ from sandbox_executor.flow_completion_notice import (
     resolve_ntfy_topic,
     send_completion_notice,
 )
+from sandbox_executor.launcher import container_env
 
 _TOPIC = "holon-topic-7f3a"
 _SERVER = "https://ntfy.example.test"
@@ -129,3 +130,20 @@ def test_malformed_http_reply_returns_false(monkeypatch: pytest.MonkeyPatch, cap
         assert send_completion_notice("slug", 7, environ={ENV_NTFY_TOPIC: _TOPIC, ENV_NTFY_SERVER: _SERVER}) is False
     assert "NoticeTransportError" in caplog.text
     assert _TOPIC not in caplog.text
+
+
+def test_role_container_environment_withholds_the_ntfy_variables(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = _topic_file(tmp_path, f"{_TOPIC}\n")
+    monkeypatch.setenv(ENV_NTFY_TOPIC, _TOPIC)
+    monkeypatch.setenv(ENV_NTFY_TOPIC_FILE, str(path))
+    monkeypatch.setenv(ENV_NTFY_SERVER, _SERVER)
+    monkeypatch.setenv("HOLON_AGENT_LOG_BYTES", "4096")
+    monkeypatch.setattr(container_env.mounts, "find_github_token", lambda: None)
+
+    forwarded = container_env.forwarded_env("executor", "antigravity-agent", pin_workspace=False)
+
+    assert not {ENV_NTFY_TOPIC, ENV_NTFY_TOPIC_FILE, ENV_NTFY_SERVER} & forwarded.keys()
+    assert forwarded["HOLON_AGENT_LOG_BYTES"] == "4096"
+    assert not any(_TOPIC in value or _SERVER in value for value in forwarded.values())

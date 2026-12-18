@@ -7,13 +7,14 @@ import stat
 import urllib.request
 from collections.abc import Callable, Mapping
 
+from sandbox_executor.config_env_keys import NTFY_SERVER_ENV_VAR, NTFY_TOPIC_ENV_VAR, NTFY_TOPIC_FILE_ENV_VAR
 from sandbox_executor.env_resolve import env_value
 
 logger = logging.getLogger(__name__)
 
-ENV_NTFY_TOPIC = "HOLON_NTFY_TOPIC"
-ENV_NTFY_TOPIC_FILE = "HOLON_NTFY_TOPIC_FILE"
-ENV_NTFY_SERVER = "HOLON_NTFY_SERVER"
+ENV_NTFY_TOPIC = NTFY_TOPIC_ENV_VAR
+ENV_NTFY_TOPIC_FILE = NTFY_TOPIC_FILE_ENV_VAR
+ENV_NTFY_SERVER = NTFY_SERVER_ENV_VAR
 DEFAULT_NTFY_SERVER = "https://ntfy.sh"
 
 _GROUP_OR_OTHER_MODE_MASK = 0o077

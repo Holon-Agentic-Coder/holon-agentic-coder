@@ -171,6 +171,7 @@ RUNTIME_ENVIRONMENT_VARIABLES: tuple[EnvironmentVariable, ...] = (
         when_unset="`https://ntfy.sh`",
         when_invalid=NTFY_POST_FAILS,
         read_side="host",
+        forwarding="not forwarded",
         since=NTFY_NOTICE_MODULE,
     ),
     EnvironmentVariable(
@@ -182,6 +183,7 @@ RUNTIME_ENVIRONMENT_VARIABLES: tuple[EnvironmentVariable, ...] = (
         when_unset="the notification is skipped",
         when_invalid=NTFY_POST_FAILS,
         read_side="host",
+        forwarding="not forwarded",
         since=NTFY_NOTICE_MODULE,
     ),
     EnvironmentVariable(
@@ -193,6 +195,7 @@ RUNTIME_ENVIRONMENT_VARIABLES: tuple[EnvironmentVariable, ...] = (
         when_unset="the notification is skipped",
         when_invalid="a missing, empty, unreadable or group- or world-accessible file counts as unset",
         read_side="host",
+        forwarding="not forwarded",
         since=NTFY_NOTICE_MODULE,
     ),
     EnvironmentVariable(

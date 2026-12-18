@@ -156,7 +156,7 @@ class TestDoctor:
         )
         assert code == 0
         payload = json.loads(output)
-        assert set(payload) == {"agent", "model", "preflight", "environment", "configuration"}
+        assert set(payload) == {"agent", "model", "credentials", "preflight", "environment", "configuration"}
         assert set(payload["environment"]) == {"ok", "lines", "warnings"}
         lines = payload["environment"]["lines"]
         assert sum(line.startswith("gateway=http://127.0.0.1:8000/") for line in lines) == 1

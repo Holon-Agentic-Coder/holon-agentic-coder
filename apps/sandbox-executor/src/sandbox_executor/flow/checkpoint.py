@@ -95,7 +95,6 @@ def _persisted_context(context: FlowContext) -> dict[str, Any]:
     persisted["logs"] = persisted["logs"][-_CHECKPOINT_LOG_TAIL_LINES:]
     # why: the top-level admission field is the single canonical location because external tooling reads it
     persisted.pop("admission", None)
-    persisted.pop("repo_dir", None)
     return persisted
 
 

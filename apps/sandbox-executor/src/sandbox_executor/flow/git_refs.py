@@ -6,7 +6,7 @@ import os
 import re
 from typing import Any
 
-from sandbox_executor.flow.combined_base import _combined_diff_verdict, _integrated_plan_recorded
+from sandbox_executor.flow.combined_base import OriginFetch, _combined_diff_verdict, _integrated_plan_recorded
 from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.git_refs_branches import (
     BRANCH_TIP_SUFFIX,
@@ -21,13 +21,9 @@ from sandbox_executor.flow.git_refs_ledger import _ledger_unique_id_keys
 from sandbox_executor.flow.git_refs_ledger import _parse_ledger_revision as _parse_ledger_revision
 from sandbox_executor.flow.ledger_worktree import _ledger_worktree
 from sandbox_executor.git import changed_paths, empty_diff_summary, run_git
-from sandbox_executor.ledger import (
-    LedgerRewriteError,
-    atomic_ledger_append,
-    read_merged_rows_at_ref,
-    validate_ledger_file_unique_ids,
-)
+from sandbox_executor.ledger import atomic_ledger_append, read_merged_rows_at_ref, validate_ledger_file_unique_ids
 from sandbox_executor.ledger.fragments import ledger_commit_paths
+from sandbox_executor.ledger.lock import LedgerRewriteError
 from sandbox_executor.redaction import redact_agent_secrets
 from sandbox_executor.review_target import ReviewTargetError, is_pr_reference, resolve_review_target
 from sandbox_executor.workspace_mount import workspace_mounted
@@ -341,7 +337,8 @@ def _execution_effective_diff(
         return None, ref_error or f"cannot resolve '{plan_branch}' and '{execution_branch}'"
     if _integrated_plan_recorded(_read_ledger_rows(repo_dir, exec_ref, "executions.jsonl"), plan_branch):
         mounted = workspace_mounted() if source == ORIGIN_REMOTE else None
-        return _combined_diff_verdict(repo_dir, (execution_branch, exec_ref), target_branch, mounted, source)
+        origin = None if mounted is None else OriginFetch(mounted, _fetch_refspecs_error, _unfetched_branch_message)
+        return _combined_diff_verdict(repo_dir, (execution_branch, exec_ref), target_branch, origin, source)
     try:
         changed = changed_paths(repo_dir, plan_ref, exec_ref)
     except (RuntimeError, TimeoutError) as exc:

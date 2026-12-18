@@ -279,10 +279,13 @@ commit has left behind is dropped. A record written before the `kind` mark exist
   resumes in Stage 4 with the same intent id, plan and execution; any other amendment rewinds to planning. A failed
   commit or push of the amendment row refuses the resume before any stage runs and names the cause.
 - A new intent for a work item that already has an unfinished intent sharing a scope path is refused in Stage 1. The
-  refusal names the unfinished intent and advises the resume above. A deliberate re-cut carries a `recut` object in the
-  intent file (see [Ledger rows](#ledger-rows)). An intent of the same work item with a disjoint scope is a separate
-  slice and is not refused. An intent that an accepted re-cut superseded no longer blocks, so a later re-cut names only
-  the unfinished successor.
+  refusal leads with the supported path, amending the intent and resuming the unfinished flow from its checkpoint with
+  `--amend-intent`, states that a fresh intent for unfinished work is refused, and names the unfinished intent. A
+  deliberate re-cut override is accepted only when the intent file's `recut` object names the unfinished intent with a
+  reason (see [Ledger rows](#ledger-rows)) and `HOLON_MAINTAINER_AUTH` matches the first line of the maintainer token
+  file; without the token the refusal names the variable. An intent of the same work item with a disjoint scope is a
+  separate slice and is not refused. An intent that an accepted re-cut superseded no longer blocks, so a later re-cut
+  names only the unfinished successor.
 
 ### Ledger rows
 
@@ -324,9 +327,12 @@ Re-cut (`recut`, optional): a new root intent row carries
 `recut: {"supersedes_intent": "<intent id>", "reason": "<text>"}` when its intent file declares that it replaces an
 unfinished earlier intent of the same `work_item`. Stage 1 refuses a new root intent with a `work_item` when an earlier
 root intent of that work item is unfinished (not recorded in the target branch's `intents.jsonl` and without a
-`/calibrated` branch on `origin`) and shares a scope path, unless `recut` names that intent and gives a non-empty
-reason. The intent creator copies the object onto the row unchanged. Rows without the field read back as before. Child
-intents and a reused intent branch are never checked. An unfinished intent is superseded, and no longer blocks, once a
-`recut` with a non-empty reason names it on a row of the same `work_item` that the guard reads: a row of the target
-branch's `intents.jsonl` (the successor is merged) or the newest row of another unfinished intent (the successor is
-unfinished and blocks in its place). A second re-cut therefore names only the unfinished successor.
+`/calibrated` branch on `origin`) and shares a scope path, unless `recut` names that intent and gives a non-empty reason
+and the maintainer authorisation token is presented (`HOLON_MAINTAINER_AUTH` equal to the first line of the maintainer
+token file). The supported path for unfinished work is amending the intent and resuming its flow; the override is for
+the maintainer only. The intent creator copies the object, with its reason, onto the row unchanged. Rows without the
+field read back as before. Child intents and a reused intent branch are never checked. An unfinished intent is
+superseded, and no longer blocks, once a `recut` with a non-empty reason names it on a row of the same `work_item` that
+the guard reads: a row of the target branch's `intents.jsonl` (the successor is merged) or the newest row of another
+unfinished intent (the successor is unfinished and blocks in its place). A second re-cut therefore names only the
+unfinished successor.

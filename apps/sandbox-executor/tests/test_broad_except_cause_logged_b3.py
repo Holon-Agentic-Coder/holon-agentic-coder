@@ -2,6 +2,9 @@ from __future__ import annotations
 
 import ast
 import logging
+import os
+import subprocess
+import sys
 import types
 from collections.abc import Mapping
 from pathlib import Path
@@ -47,6 +50,23 @@ PLAN_BRANCH = "I-1-x/P-1-A/_"
 PLAN_TIP = "a" * 40
 FAKE_RUNNER_VERSION = "fake-runner 1.0"
 FAILING_TEST_ID = "tests/test_a.py::test_alpha"
+
+EXECUTOR_PACKAGE = "sandbox_executor.entrypoint.executor"
+COLD_PLANNER_HANDLER_PROBE = f"""
+import sys
+
+from sandbox_executor.entrypoint import planner_run
+
+assert {str(PACKAGE_DIR / "entrypoint" / "planner_run.py")!r} == planner_run.__file__, planner_run.__file__
+assert {EXECUTOR_PACKAGE!r} not in sys.modules
+try:
+    raise RuntimeError({SENTINEL!r})
+except Exception as e:
+    from sandbox_executor.entrypoint.executor.swallowed_failure import log_swallowed_failure
+
+    log_swallowed_failure("agent run", e)
+assert {EXECUTOR_PACKAGE!r} in sys.modules
+"""
 
 SILENT_HANDLER_SOURCES = (
     "try:\n    pass\nexcept Exception:\n    pass\n",
@@ -394,6 +414,21 @@ def test_agent_run_failure_logs_the_class_and_keeps_the_agent_error(
     assert len(temp_files) == 2
     assert not any(temp_file.exists() for temp_file in temp_files)
     _assert_class_only_warning(caplog, "agent run", "RuntimeError")
+
+
+def test_planner_handler_import_succeeds_before_the_executor_package_is_loaded() -> None:
+    workspace_source_first = {**os.environ, "PYTHONPATH": str(PACKAGE_DIR.parent)}
+
+    probe = subprocess.run(
+        [sys.executable, "-c", COLD_PLANNER_HANDLER_PROBE],
+        capture_output=True,
+        text=True,
+        env=workspace_source_first,
+    )
+
+    assert probe.returncode == 0, probe.stderr
+    assert "agent run failed (RuntimeError)" in probe.stderr.splitlines()
+    assert SENTINEL not in probe.stderr
 
 
 def _introduced_failure() -> tuple[TestMeasurement, str]:

@@ -7,9 +7,16 @@ from typing import Any
 import pytest
 from sandbox_executor.flow import FlowContext, FlowStage, PipelineEngine, StageResult, StageStatus
 from sandbox_executor.flow.github.ci_wait import CiWaitPolicy
-from sandbox_executor.flow.review.approval_gates import DiffGate, record_diff_gate
+from sandbox_executor.flow.github.ci_reverify import approved_head_of
+from sandbox_executor.flow.review.approval_gates import (
+    APPROVED_REVIEWERS,
+    DiffGate,
+    record_diff_gate,
+    reusable_approved_reviewers,
+)
 from sandbox_executor.flow.review.consensus_withdrawal import WithdrawalSeams
 from sandbox_executor.flow.review.merged_head_gate import MergedHeadSeams
+from sandbox_executor.flow.review.records import _reviewer_summary
 from sandbox_executor.flow.review_restart import (
     MAX_MERGED_HEAD_REVIEW_RESTARTS,
     approval_stands,
@@ -17,6 +24,8 @@ from sandbox_executor.flow.review_restart import (
     stage5_merged_head_gate,
 )
 from sandbox_executor.ledger import read_merged_rows
+
+from tests.review_fakes import clean_reviewer
 
 BRANCH = "I-1-x/P-1-A/E-1-A/_"
 APPROVED = "a" * 40
@@ -387,3 +396,52 @@ def test_a_changed_pr_own_change_restarts_stage4_for_a_fresh_review(tmp_path: Pa
     assert "changed since approval" in row["error_context"] and row["merged_head"] == MERGED_GREEN
     assert len(flow.comments) == 1 and "changed since approval" in flow.comments[0]
     assert any("Consensus withdrawn: PR-own change changed since approval" in line for line in ctx.logs)
+
+
+class ReuseObservingRunFakes(PipelineRunFakes):
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self.stage4_entries: list[dict[str, Any]] = []
+        self.stage5_entries: list[dict[str, Any]] = []
+
+    @staticmethod
+    def reuse_by_head(context: FlowContext) -> dict[str, list[str] | None]:
+        heads = (APPROVED, MERGED_RED, MERGED_GREEN)
+        reused = {head: reusable_approved_reviewers(context, context.target_worktree, head, 1) for head in heads}
+        return {head: None if found is None else [r.agent for r in found] for head, found in reused.items()}
+
+    def run_review(self, context: FlowContext) -> StageResult:
+        entry = {"iteration": context.review_iterations_done, "approved_head": approved_head_of(context)}
+        self.stage4_entries.append({**entry, "reused": self.reuse_by_head(context)})
+        result = super().run_review(context)
+        reviewer_of_this_run = clean_reviewer(1, agent=f"reviewer-of-run-{len(self.stage4_entries)}")
+        context.review_state[APPROVED_REVIEWERS] = [_reviewer_summary(reviewer_of_this_run)]
+        return result
+
+    def run_calibrate(self, context: FlowContext) -> StageResult:
+        self.stage5_entries.append({"reused": self.reuse_by_head(context)})
+        return super().run_calibrate(context)
+
+
+def test_a_withdrawal_then_a_fresh_approval_reuses_no_pre_withdrawal_review(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ctx = _ctx(tmp_path, auto_calibrate=True)
+    fingerprints = {APPROVED: SAME_CHANGE, MERGED_GREEN: NEW_CHANGE}
+    monkeypatch.setattr(
+        "sandbox_executor.flow.review.approval_gates.approval_fingerprint_of",
+        lambda _repo, head, _base: fingerprints.get(str(head)),
+    )
+    ci = {MERGED_RED: "failure", MERGED_GREEN: "success"}
+    flow = ReuseObservingRunFakes(ci, [MERGED_RED, MERGED_GREEN], [APPROVED, MERGED_GREEN], fingerprints)
+    flow.run(ctx, tmp_path / "checkpoint.json")
+
+    first_run_reviewers = ["reviewer-of-run-1"]
+    assert flow.stage5_entries[0]["reused"][APPROVED] == first_run_reviewers
+    _first, restarted = flow.stage4_entries
+    assert restarted["iteration"] == 0 and restarted["approved_head"] is None
+    assert restarted["reused"][MERGED_RED] is None and restarted["reused"][MERGED_GREEN] is None
+    assert len(flow.comments) == 1 and MERGED_RED in flow.comments[0]
+    assert ctx.stage_results["review"].payload["consensus"]["target_commit"] == MERGED_GREEN
+    assert flow.published == [MERGED_GREEN]
+    assert ctx.stage_results["calibrate"].status == StageStatus.SUCCESS

@@ -10,7 +10,7 @@ from sandbox_executor.flow.admission import AdmissionDecision, check_admission, 
 from sandbox_executor.flow.checkpoint import load_checkpoint, save_checkpoint
 from sandbox_executor.flow.stages.children import _child_context
 
-from tests.flow.helpers import OTHER_HEAD, FakeGh, _git, make_plan_branch, no_worktrees, seed_base_files
+from tests.flow.helpers import OTHER_HEAD, FakeGh, _git, make_plan_branch, no_worktrees
 from tests.flow_repo_templates import derived_template, replace_with_copy, template_name
 
 OWN_INTENT_BRANCH = "I-100-own/_"
@@ -18,7 +18,6 @@ OWN_PLAN = "I-100-own/P-101-cccccccc-claude-agent-claude-opus-5-5/_"
 SLUG = "resume-overlap-admission"
 TOUCH_SET = [{"path": "src/app.py"}]
 OVERLAP_DIFF = ["src/app.py"]
-BASE_FILE = "docs/guide.md"
 REPO_NAMES = ("origin.git", "host")
 
 
@@ -56,13 +55,11 @@ def own_plan_host(flow_repos, tmp_path, tmp_path_factory, _flow_repos_template) 
 
     def scenario(root: Path) -> None:
         host = root / "host"
-        # why: a touch-set entry only matches a file the base listing already holds.
-        seed_base_files(host, [BASE_FILE])
         make_plan_branch(host, OWN_PLAN, TOUCH_SET)
         _git(host, "push", "-q", "origin", OWN_PLAN)
         _git(host, "push", "-q", "origin", f"main:refs/heads/{OTHER_HEAD}")
 
-    name = template_name("resume-overlap-admission", TOUCH_SET, BASE_FILE)
+    name = template_name("resume-overlap-admission", TOUCH_SET)
     replace_with_copy(derived_template(tmp_path_factory, name, _flow_repos_template, names, scenario), tmp_path, names)
     return flow_repos[0]
 
@@ -82,6 +79,9 @@ def test_the_same_resume_with_the_flag_passed_again_is_admitted_as_an_override(o
     assert decision.admitted and decision.overridden
 
 
-def test_a_decomposed_child_built_from_a_resumed_context_does_not_inherit_the_override(own_plan_host: Path):
-    child = _child_context(resumed_context(own_plan_host, allow_overlap_passed=False), {"slug": "child"})
-    assert child.allow_overlap is False
+def test_a_decomposed_child_built_from_a_resumed_context_carries_the_resumed_switch_value(own_plan_host: Path):
+    dropped = _child_context(resumed_context(own_plan_host, allow_overlap_passed=False), {"slug": "child"})
+    assert dropped.allow_overlap is False
+    # why: a resumed override the run kept has to reach the child, or the copy could be dropped unnoticed
+    kept = _child_context(resumed_context(own_plan_host, allow_overlap_passed=True), {"slug": "child"})
+    assert kept.allow_overlap is True

@@ -22,6 +22,8 @@ from sandbox_executor.flow.review.adjudication import (
 from sandbox_executor.flow.review.container_agent import container_agent
 from sandbox_executor.flow.review.ensemble import _ENGINE_PASSES_PER_DISPATCH
 from sandbox_executor.flow.review.records import _bounded_error_context, record_review_action
+from sandbox_executor.flow.review.resolver_failure import container_dispatch_failure_outcome
+from sandbox_executor.flow.review.resolver_failure import resolver_run_failure_outcome
 from sandbox_executor.flow.review.resolver_normalize import PushHook as PushHook
 from sandbox_executor.flow.review.resolver_normalize import (
     ResolverInput as ResolverInput,
@@ -35,6 +37,7 @@ from sandbox_executor.flow.review.resolver_normalize import (
 )
 from sandbox_executor.flow.review.resolver_step_down import _adopt_container_step_downs
 from sandbox_executor.flow.review.resolver_timing import _log_resolver_pass_timing
+from sandbox_executor.flow.review.swallowed_review_failure import _log_swallowed_review_failure
 from sandbox_executor.flow.review.sync_points import finalize_resolver_turn
 from sandbox_executor.flow_limits import no_fallback_payload_entry
 from sandbox_executor.git import run_git
@@ -42,7 +45,6 @@ from sandbox_executor.ledger import generate_action_id
 from sandbox_executor.ledger.order import utc_now_z
 from sandbox_executor.module_budget_guard import budget_push_refusal
 from sandbox_executor.plan_paths import HISTORICAL_PLANS_VIOLATION, historical_plan_refusal
-from sandbox_executor.redaction import redact_agent_secrets
 from sandbox_executor.resolver_evidence import OPEN, REJECTED, require_rejection_reason
 from sandbox_executor.resolver_result import read_container_resolver_result
 from sandbox_executor.review_report import (
@@ -217,13 +219,8 @@ def _dispatch_review_resolver(
             test_summary=parsed.test_summary,
         )
     except Exception as exc:
-        return ResolverOutcome(
-            head_sha=target.head_sha,
-            pushed=False,
-            lint_passed=False,
-            tests_passed=False,
-            error=f"Resolver container dispatch failed: {redact_agent_secrets(str(exc))}",
-        )
+        _log_swallowed_review_failure("resolver container dispatch", exc)
+        return container_dispatch_failure_outcome(target.head_sha, exc)
     finally:
         with contextlib.suppress(OSError):
             os.remove(result_file)
@@ -336,8 +333,8 @@ def _run_resolver_pass(
     except TypeError:
         raw = run_resolver_fn(list(resolved_input.findings), iteration)
     except Exception as exc:
-        err = f"Resolver failed: {redact_agent_secrets(str(exc))}"
-        return ResolverOutcome(head_sha=target.head_sha, pushed=False, error=err)
+        _log_swallowed_review_failure("resolver run", exc)
+        return resolver_run_failure_outcome(target.head_sha, exc)
     outcome = _normalize_resolver_result(raw, target.head_sha, iteration, resolved_input)
     return _enforce_resolver_touch_set(context, target, outcome)
 

@@ -11,6 +11,7 @@ from sandbox_executor.entrypoint.review_markdown_gate import MarkdownGateOutcome
 REPO_ROOT = Path(__file__).resolve().parents[3]
 
 RESOLVER_COVERS = frozenset({"lint-md", "uv-task-lint"})
+NATIVE_LINT_CHAIN = "uv run task check && uv run task lint-json && uv run task lint-yaml && uv run task lint-shell"
 NOT_RUN_BY_RESOLVER = {
     "lint-json": "needs jq, which the review-loop image does not ship",
     "lint-yaml": "validates YAML with Prettier across the whole tree; the resolver edits code and Markdown",
@@ -43,9 +44,11 @@ def test_a_new_hygiene_check_must_be_covered_or_excluded() -> None:
     assert uncovered_checks(hygiene_checks(mutated)) == {"lint-new"}
 
 
-def test_hygiene_workflow_runs_make_lint() -> None:
+def test_hygiene_workflow_runs_the_native_lint_chain() -> None:
     workflow = (REPO_ROOT / ".github" / "workflows" / "test-hygiene.yml").read_text(encoding="utf-8")
-    assert re.search(r"run:\s*make lint\s*$", workflow, flags=re.MULTILINE)
+
+    assert f"run: {NATIVE_LINT_CHAIN}\n" in workflow
+    assert re.findall(r"^\s*run:.*\bmake\b.*$", workflow, flags=re.MULTILINE) == []
 
 
 def test_resolver_runs_the_same_lint_task_as_ci(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -37,6 +37,7 @@ from sandbox_executor.out_of_touch_set_evidence import (
     WidenDecision,
     collect_requests,
     decide,
+    excluded_intent_entries,
     halt_reason,
     prior_expansion_paths,
     widened_plan_row,
@@ -105,10 +106,18 @@ def _run_resolver_step(
     return request is None or _act_on_out_of_touch_set(rt, state, request)
 
 
-def _pre_widen_decision(rt: _LoopRuntime, request: OutOfTouchSetRequest, effective: TouchSet) -> WidenDecision:
-    intent_scope = (rt.context.intent_data or {}).get("scope")
-    # why: prior expansions stay empty here so an already-tried widening falls through to the post-dispatch path.
-    return decide(request, intent_scope if isinstance(intent_scope, list) else None, effective, frozenset())
+def _widen_decision(
+    rt: _LoopRuntime, request: OutOfTouchSetRequest, effective: TouchSet | None, prior_expansions: frozenset[str]
+) -> WidenDecision:
+    intent_data = rt.context.intent_data or {}
+    intent_scope = intent_data.get("scope")
+    return decide(
+        request,
+        intent_scope if isinstance(intent_scope, list) else None,
+        effective,
+        prior_expansions,
+        excluded=excluded_intent_entries(intent_data),
+    )
 
 
 def _pre_resolver_short_circuit(rt: _LoopRuntime, state: _ReviewLoopState, to_resolve: list[FindingRow]) -> bool | None:
@@ -122,7 +131,8 @@ def _pre_resolver_short_circuit(rt: _LoopRuntime, state: _ReviewLoopState, to_re
     request = pre_resolver_out_of_scope_request(to_resolve, effective)
     if request is None:
         return None
-    decision = _pre_widen_decision(rt, request, effective)
+    # why: prior expansions stay empty here so an already-tried widening falls through to the post-dispatch path.
+    decision = _widen_decision(rt, request, effective, frozenset())
     if decision.action != "halt":
         return None
     return _halt_on_out_of_touch_set(rt, state, request, decision.reason)
@@ -226,13 +236,7 @@ def _widening_unavailable(rt: _LoopRuntime, facts: _PlanCorrectionFacts) -> str 
 def _act_on_out_of_touch_set(rt: _LoopRuntime, state: _ReviewLoopState, request: OutOfTouchSetRequest) -> bool:
     head_sha = state.reviewed_head_sha or ""
     facts = _plan_correction_facts(rt, head_sha)
-    intent_scope = (rt.context.intent_data or {}).get("scope")
-    decision = decide(
-        request,
-        intent_scope if isinstance(intent_scope, list) else None,
-        facts.effective,
-        prior_expansion_paths(facts.rows),
-    )
+    decision = _widen_decision(rt, request, facts.effective, prior_expansion_paths(facts.rows))
     refusal = decision.reason if decision.action == "halt" else _widening_unavailable(rt, facts)
     refusal = refusal or _widen_touch_set(rt, state, request, decision, facts)
     if refusal:

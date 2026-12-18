@@ -5,10 +5,12 @@ from typing import Any
 import pytest
 from sandbox_executor.out_of_touch_set_evidence import (
     CORRECTION_RECORDED_BY,
+    ExcludedEntry,
     OutOfTouchSetRequest,
     WidenDecision,
     collect_requests,
     decide,
+    excluded_intent_entries,
     halt_reason,
     named_paths,
     prior_expansion_paths,
@@ -113,10 +115,82 @@ def test_decide_widens_when_every_path_is_in_the_intent_scope(scope: list[str]) 
     assert decision.paths_to_add == ("tests/test_a.py",)
 
 
+def test_decide_widens_to_a_path_outside_the_intent_scope_by_default() -> None:
+    decision = decide(_request("tests/test_a.py"), ["allowed.py"], TouchSet.from_row(["allowed.py"]), frozenset())
+    assert decision.action == "widen" and decision.paths_to_add == ("tests/test_a.py",)
+    assert "inside the intent scope" not in decision.reason
+
+
+def test_decide_treats_an_omitted_exclusion_argument_as_no_excluded_entry() -> None:
+    arguments = (_request("tests/test_a.py"), ["allowed.py"], TouchSet.from_row(["allowed.py"]), frozenset())
+    assert decide(*arguments) == decide(*arguments, excluded=()) == decide(*arguments, excluded=None)
+    assert decide(*arguments) == decide(*arguments, excluded=excluded_intent_entries({"scope": ["allowed.py"]}))
+
+
+def test_excluded_intent_entries_normalise_both_lists_and_ignore_non_strings() -> None:
+    intent_data = {
+        "out_of_scope": ["./holon-config/", "secrets/ (new)", 7, None],
+        "reserved": ["holon-config/world/ruleset.md"],
+        "scope": ["src/app.py"],
+    }
+    assert excluded_intent_entries(intent_data) == (
+        ExcludedEntry("holon-config/", "out_of_scope"),
+        ExcludedEntry("secrets/", "out_of_scope"),
+        ExcludedEntry("holon-config/world/ruleset.md", "reserved"),
+    )
+    assert excluded_intent_entries(None) == ()
+    assert excluded_intent_entries({"out_of_scope": "docs/", "reserved": None}) == ()
+
+
+@pytest.mark.parametrize("list_name", ["out_of_scope", "reserved"])
+def test_decide_halts_for_an_excluded_path_naming_the_path_list_and_reason(list_name: str) -> None:
+    decision = decide(
+        _request("docs/guide.md"),
+        ["allowed.py"],
+        TouchSet.from_row(["allowed.py"]),
+        frozenset(),
+        excluded=excluded_intent_entries({list_name: ["docs/guide.md"]}),
+    )
+    assert decision.action == "halt" and decision.paths_to_add == ()
+    assert "docs/guide.md" in decision.reason
+    assert list_name in decision.reason
+    assert "excluded by the intent" in decision.reason
+
+
+@pytest.mark.parametrize("excluded_entry", ["docs/", "docs/*.md", "docs/**"])
+def test_decide_halts_when_a_directory_or_glob_excluded_entry_matches(excluded_entry: str) -> None:
+    decision = decide(
+        _request("tests/test_a.py", "docs/guide.md"),
+        ["allowed.py", "docs/"],
+        TouchSet.from_row(["allowed.py"]),
+        frozenset(),
+        excluded=(ExcludedEntry(excluded_entry, "out_of_scope"),),
+    )
+    assert decision.action == "halt"
+    assert decision.reason == "docs/guide.md matched the intent's out_of_scope list; excluded by the intent"
+
+
+def test_decide_halts_for_an_excluded_path_even_when_the_intent_declares_no_scope() -> None:
+    effective = TouchSet.from_row(["allowed.py"])
+    excluded = (ExcludedEntry("docs/", "reserved"),)
+    decision = decide(_request("docs/guide.md"), None, effective, frozenset(), excluded=excluded)
+    assert decision.action == "halt" and "excluded by the intent" in decision.reason
+
+
+def test_decide_widens_when_a_path_is_outside_scope_and_not_excluded() -> None:
+    decision = decide(
+        _request("tests/test_a.py"),
+        ["allowed.py"],
+        TouchSet.from_row(["allowed.py"]),
+        frozenset(),
+        excluded=(ExcludedEntry("docs/", "out_of_scope"),),
+    )
+    assert decision.action == "widen" and decision.paths_to_add == ("tests/test_a.py",)
+
+
 @pytest.mark.parametrize(
     ("request_", "scope", "prior", "reason_part"),
     [
-        (_request("tests/test_a.py"), ["allowed.py"], frozenset(), "outside the intent scope"),
         (_request("tests/test_a.py"), [], frozenset(), "no scope"),
         (_request("allowed.py"), ["allowed.py"], frozenset(), "already in the effective touch set"),
         (_request("tests/test_a.py"), ["allowed.py", "tests/"], frozenset({"tests/test_a.py"}), "already tried"),
@@ -148,7 +222,34 @@ def test_widened_plan_row_appends_paths_and_scope_expansion_without_mutating_the
     assert row["touch_set"] == [{"path": "old.py"}, {"path": "tests/test_a.py"}]
     assert row["correction_recorded_by"] == CORRECTION_RECORDED_BY and row["created_at"] == "2026-12-05T00:00:00Z"
     assert first == {"plan_id": "P-1", "ledger_revision": 3, "touch_set": [{"path": "old.py"}]}
-    assert latest["ledger_revision"] == 2
+    assert latest["ledger_revision"] == 2 and "scope_widening" not in latest
+
+
+def test_widened_plan_row_records_one_review_scope_widening_entry_per_widened_path() -> None:
+    latest: dict[str, Any] = {"plan_id": "P-1", "ledger_revision": 1, "touch_set": [{"path": "allowed.py"}]}
+    decision = WidenDecision("widen", ("tests/test_a.py", "docs/guide.md"), "ok")
+    request = _request("tests/test_a.py", "docs/guide.md")
+    row = widened_plan_row([latest], None, decision, request, "now")
+    assert row is not None
+    assert [entry["path"] for entry in row["scope_widening"]] == ["tests/test_a.py", "docs/guide.md"]
+    assert {entry["stage"] for entry in row["scope_widening"]} == {"review"}
+    assert [entry["reason"] for entry in row["scope_widening"]] == [entry["reason"] for entry in row["scope_expansion"]]
+    assert all("R1-F1" in entry["reason"] for entry in row["scope_widening"])
+
+
+def test_widened_plan_row_keeps_the_scope_widening_entries_of_an_earlier_correction_row() -> None:
+    earlier = {"path": "docs/x.md", "reason": "finding R0-F1", "stage": "review"}
+    latest: dict[str, Any] = {
+        "plan_id": "P-1",
+        "ledger_revision": 2,
+        "touch_set": [{"path": "allowed.py"}, {"path": "docs/x.md"}],
+        "scope_widening": [earlier],
+    }
+    decision = WidenDecision("widen", ("tests/test_a.py",), "ok")
+    row = widened_plan_row([latest], None, decision, _request("tests/test_a.py"), "now")
+    assert row is not None
+    assert row["scope_widening"][0] == earlier and row["scope_widening"][1]["path"] == "tests/test_a.py"
+    assert latest["scope_widening"] == [earlier]
 
 
 def test_widened_plan_row_extends_the_effective_touch_set_and_keeps_prior_expansions() -> None:

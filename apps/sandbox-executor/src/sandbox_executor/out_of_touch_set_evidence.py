@@ -15,6 +15,8 @@ from sandbox_executor.review_report_dispositions import (
 from sandbox_executor.touch_set import TouchSet, TouchSetEntry, entry_matches, normalise_touch_path
 
 CORRECTION_RECORDED_BY = "stage4-review-loop"
+EXCLUDED_LIST_NAMES = ("out_of_scope", "reserved")
+REVIEW_WIDENING_STAGE = "review"
 _MARKER_LINE_RE = OUT_OF_TOUCH_SET_MARKER_RE
 _TOKEN_SEPARATOR_RE = re.compile(r"[,;\s]+")
 _TOKEN_WRAPPERS = "`'\"()[]<>{}"
@@ -38,6 +40,12 @@ class WidenDecision:
     action: Literal["widen", "halt"]
     paths_to_add: tuple[str, ...]
     reason: str
+
+
+@dataclass(frozen=True)
+class ExcludedEntry:
+    path: str
+    listed_in: str
 
 
 def _bare_token(token: str) -> str:
@@ -110,19 +118,37 @@ def _intent_scope_entries(intent_scope: Sequence[Any] | None) -> tuple[TouchSetE
     return tuple(TouchSetEntry(path) for path in scoped if path)
 
 
+def excluded_intent_entries(intent_data: Mapping[str, Any] | None) -> tuple[ExcludedEntry, ...]:
+    entries: list[ExcludedEntry] = []
+    for list_name in EXCLUDED_LIST_NAMES:
+        raw_list = (intent_data or {}).get(list_name)
+        for raw in raw_list if isinstance(raw_list, list) else ():
+            if isinstance(raw, str) and (clean := normalise_touch_path(scope_path(raw))):
+                entries.append(ExcludedEntry(clean, list_name))
+    return tuple(entries)
+
+
+def _exclusion_refusal(paths: Sequence[str], excluded: Sequence[ExcludedEntry]) -> str | None:
+    for path in paths:
+        for entry in excluded:
+            if entry_matches(TouchSetEntry(entry.path), path):
+                return f"{path} matched the intent's {entry.listed_in} list; excluded by the intent"
+    return None
+
+
 def _refusal(
     request: OutOfTouchSetRequest,
     scope: Sequence[TouchSetEntry],
     uncovered: Sequence[str],
     prior_expansions: frozenset[str],
+    excluded: Sequence[ExcludedEntry],
 ) -> str | None:
     if request.rejected_tokens:
         return f"unsafe path(s) {', '.join(request.rejected_tokens)} are not repository-relative files"
+    if (exclusion := _exclusion_refusal(request.paths, excluded)) is not None:
+        return exclusion
     if not scope:
         return "the intent declares no scope to widen the touch set from"
-    outside = [path for path in request.paths if not any(entry_matches(entry, path) for entry in scope)]
-    if outside:
-        return f"{', '.join(outside)} outside the intent scope"
     if not uncovered:
         return "every named path is already in the effective touch set, so widening cannot help"
     tried = [path for path in uncovered if path in prior_expansions]
@@ -136,15 +162,17 @@ def decide(
     intent_scope: Sequence[Any] | None,
     effective: TouchSet | None,
     prior_expansions: frozenset[str],
+    *,
+    excluded: Sequence[ExcludedEntry] | None = None,
 ) -> WidenDecision:
     effective_entries = effective.entries if effective is not None else ()
     uncovered = tuple(
         path for path in request.paths if not any(entry_matches(entry, path) for entry in effective_entries)
     )
-    refusal = _refusal(request, _intent_scope_entries(intent_scope), uncovered, prior_expansions)
+    refusal = _refusal(request, _intent_scope_entries(intent_scope), uncovered, prior_expansions, excluded or ())
     if refusal is not None:
         return WidenDecision("halt", (), refusal)
-    return WidenDecision("widen", uncovered, "every named path is inside the intent scope")
+    return WidenDecision("widen", uncovered, "the named paths are proven needed by the change evidence")
 
 
 def _ledger_revision(row: Mapping[str, Any]) -> int:
@@ -172,17 +200,20 @@ def widened_plan_row(
     base = effective or TouchSet.from_row(latest.get("touch_set")) or TouchSet()
     reasons = dict(request.reasons)
     prior_expansions = latest.get("scope_expansion")
+    prior_widening = latest.get("scope_widening")
+    widened = [
+        {"path": path, "reason": f"finding {reasons.get(path, '')}: {OUT_OF_TOUCH_SET_MARKER.rstrip(':')}"}
+        for path in decision.paths_to_add
+    ]
     return {
         **latest,
         "ledger_revision": max(_ledger_revision(row) for row in plan_rows) + 1,
         "replan_for": latest.get("replan_for") or latest.get("plan_id"),
         "touch_set": [*base.to_row(), *({"path": path} for path in decision.paths_to_add)],
-        "scope_expansion": [
-            *(prior_expansions if isinstance(prior_expansions, list) else ()),
-            *(
-                {"path": path, "reason": f"finding {reasons.get(path, '')}: {OUT_OF_TOUCH_SET_MARKER.rstrip(':')}"}
-                for path in decision.paths_to_add
-            ),
+        "scope_expansion": [*(prior_expansions if isinstance(prior_expansions, list) else ()), *widened],
+        "scope_widening": [
+            *(prior_widening if isinstance(prior_widening, list) else ()),
+            *({**entry, "stage": REVIEW_WIDENING_STAGE} for entry in widened),
         ],
         "created_at": created_at,
         "correction_recorded_by": CORRECTION_RECORDED_BY,

@@ -213,6 +213,7 @@ TABLE_BEFORE_DERIVATION: dict[str, str] = {
     "sandbox_executor.flow.review.git_identity": "REVIEW_GIT_ENV",
     "sandbox_executor.flow.review.head_test_evidence": "HeadEvidenceDecisionInput choose_evidence has_pass_marker",
     "sandbox_executor.flow.review.ids": "build_review_id",
+    "sandbox_executor.flow.review.iteration_ids": "build_iteration_execution_id",
     "sandbox_executor.flow.review.local_test_finding": "parked_record_from_ci_status",
     "sandbox_executor.flow.review.loop": (
         "_loop_status _review_window _reviewers_objected _run_engine_review_loop run_review_loop"

@@ -7,7 +7,7 @@ from typing import Any
 import pytest
 from sandbox_executor.flow import PipelineEngine, StageStatus, admission, run_intent_stage
 from sandbox_executor.flow.admission import check_admission as REAL_CHECK
-from sandbox_executor.flow.stages.touch_set_guard import TOUCH_SET_WIDENING_EXCLUDED
+from sandbox_executor.flow.stages.touch_set_guard import _TOUCH_SET_WIDENING_EXCLUDED
 from sandbox_executor.intent_assumption_rules import default_assumptions_fields
 
 from tests.flow.helpers import (
@@ -166,7 +166,7 @@ def test_a_changed_file_matched_by_an_excluded_entry_halts_the_widening_with_a_n
     assert execute.payload.get("replan_requested") is not True
     assert agents.roles() == ["intent-creator", "planner", "executor"]
     superseding = [row for row in _superseding_rows(host, agents) if row.get("status") == "failed"]
-    assert superseding[0]["failure_reason"] == TOUCH_SET_WIDENING_EXCLUDED
+    assert superseding[0]["failure_reason"] == _TOUCH_SET_WIDENING_EXCLUDED
     assert len(_ledger_rows(host, f"origin/{ctx.intent_branch}", "intents.jsonl")) == 1
 
 

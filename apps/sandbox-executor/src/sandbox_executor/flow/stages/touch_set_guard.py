@@ -15,7 +15,7 @@ from sandbox_executor.flow.git_refs import (
     _resolve_branch_ref,
 )
 from sandbox_executor.flow.in_flight import read_plan_touch_set
-from sandbox_executor.flow.stages.plan_scope_exclusion import excluded_entries, exclusion_refusal
+from sandbox_executor.flow.stages.plan_scope_exclusion import _excluded_entries, _exclusion_refusal
 from sandbox_executor.git import run_git
 from sandbox_executor.ledger.order import utc_now_z
 from sandbox_executor.module_budget_guard import (
@@ -28,7 +28,7 @@ from sandbox_executor.plan_paths import bare_branch, is_row_of_plan, split_plan_
 from sandbox_executor.touch_set import TouchSet, out_of_set_files
 
 TOUCH_SET_VIOLATION = "touch_set_violation"
-TOUCH_SET_WIDENING_EXCLUDED = "touch_set_widening_excluded"
+_TOUCH_SET_WIDENING_EXCLUDED = "touch_set_widening_excluded"
 SCOPE_EXPANSION_HEADING = "## Scope Expansion"
 _OBJECT_ID = re.compile(r"^(?:[0-9a-f]{40}|[0-9a-f]{64})\Z")
 
@@ -220,8 +220,8 @@ def _widening_record(files: list[str]) -> list[dict[str, str]]:
 
 
 def _excluded_widening_refusals(context: FlowContext, files: list[str]) -> list[str]:
-    excluded = excluded_entries(context.intent_data)
-    return [refusal for refusal in (exclusion_refusal(path, excluded) for path in files) if refusal is not None]
+    excluded = _excluded_entries(context.intent_data)
+    return [refusal for refusal in (_exclusion_refusal(path, excluded) for path in files) if refusal is not None]
 
 
 def _excluded_widening_result(
@@ -231,8 +231,8 @@ def _excluded_widening_result(
     if not refusals:
         return None
     summary = "; ".join(refusals)
-    payload = _record_refusal(context, summary_row, base_payload, TOUCH_SET_WIDENING_EXCLUDED, summary)
-    payload.update({TOUCH_SET_WIDENING_EXCLUDED: files, "scope_widening": []})
+    payload = _record_refusal(context, summary_row, base_payload, _TOUCH_SET_WIDENING_EXCLUDED, summary)
+    payload.update({_TOUCH_SET_WIDENING_EXCLUDED: files, "scope_widening": []})
     error = f"Execute stage failed: {summary}; the flow halts because the intent excludes the changed file(s)."
     return _stage_failure(context, FlowStage.EXECUTE, start_time, error, **payload)
 

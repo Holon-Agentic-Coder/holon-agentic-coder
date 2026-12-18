@@ -6,6 +6,7 @@ from typing import Any
 
 import pytest
 from sandbox_executor.flow import FlowContext, run_review_loop
+from sandbox_executor.flow.git_refs import _read_ledger_rows
 from sandbox_executor.flow.review.pre_resolver_scope_filter import (
     pre_resolver_out_of_scope_request,
     render_touch_set_prompt_section,
@@ -209,17 +210,15 @@ class TestEnsembleBoundarySection:
 
 
 class TestPreResolverShortCircuit:
-    def test_an_out_of_scope_blocking_finding_halts_with_zero_resolver_calls(
+    def test_an_out_of_scope_blocking_finding_no_longer_halts_before_the_resolver(
         self, work: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         res, ctx, resolver = _run_loop(work, monkeypatch, _objection_at("docs/other.md"), ["src/app.py"])
 
-        assert resolver.calls == []
-        blocked = res["blocked_on"]
-        assert blocked["finding_ids"]
-        assert "docs/other.md" in blocked["reason"]
-        assert "outside the intent scope" in blocked["reason"]
-        assert ctx.review_state["blocked_on"]["reason"] == blocked["reason"]
+        assert len(resolver.calls) == 1
+        assert not res.get("blocked_on")
+        assert "blocked_on" not in ctx.review_state
+        assert _read_ledger_rows(str(work), f"refs/remotes/origin/{EXEC_TARGET}", "plans.jsonl") == [PLAN_ROW]
 
     def test_an_in_scope_blocking_finding_dispatches_the_resolver_unchanged(
         self, work: Path, monkeypatch: pytest.MonkeyPatch

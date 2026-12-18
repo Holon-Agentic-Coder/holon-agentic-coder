@@ -10,7 +10,7 @@ def _intent_ids(row: Mapping[str, Any]) -> tuple[str, ...]:
     return tuple(dict.fromkeys(str(value) for value in (row.get("intent_id"), row.get("branch")) if value))
 
 
-def is_row_of_intent_execution(row: Mapping[str, Any], intent_prefix: str) -> bool:
+def _is_row_of_intent_execution(row: Mapping[str, Any], intent_prefix: str) -> bool:
     return str(row.get("entry_type") or "summary") == "summary" and str(row.get("plan_branch") or "").startswith(
         intent_prefix
     )
@@ -29,12 +29,12 @@ def _prior_intent_rows(
 def _unfinished_prior(
     work_item: Any,
     intent_rows: Sequence[Mapping[str, Any]],
-    execution_rows: Sequence[Mapping[str, Any]],
+    execution_rows: Sequence[dict[str, Any]],
     current_branch: str,
 ) -> Mapping[str, Any] | None:
     for row in _prior_intent_rows(work_item, intent_rows, current_branch):
         branch = str(row.get("branch"))
-        summaries = [r for r in execution_rows if is_row_of_intent_execution(r, f"{branch}/")]
+        summaries = [r for r in execution_rows if _is_row_of_intent_execution(r, f"{branch}/")]
         if not any(is_converged_record(r) and record_exit_code(r) == 0 for r in summaries):
             return row
     return None
@@ -49,10 +49,10 @@ def _accepted_recut(payload: Mapping[str, Any], prior_row: Mapping[str, Any]) ->
     return bool(reason) and superseded in _intent_ids(prior_row)
 
 
-def recut_refusal(
+def _recut_refusal(
     payload: Mapping[str, Any],
     intent_rows: Sequence[Mapping[str, Any]],
-    execution_rows: Sequence[Mapping[str, Any]],
+    execution_rows: Sequence[dict[str, Any]],
 ) -> str | None:
     work_item = payload.get("work_item")
     if work_item is None:

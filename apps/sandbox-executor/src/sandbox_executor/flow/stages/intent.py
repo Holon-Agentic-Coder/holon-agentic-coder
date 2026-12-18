@@ -23,7 +23,7 @@ from sandbox_executor.flow.github.issues import (
 )
 from sandbox_executor.flow.host_remote import fetch_base, push_branch, remote_error
 from sandbox_executor.flow.intent_questions import validate_intent_questions
-from sandbox_executor.flow.recut_guard import recut_refusal
+from sandbox_executor.flow.recut_guard import _recut_refusal
 from sandbox_executor.flow.review.proxy_env import review_proxy_env
 from sandbox_executor.flow.stages.stage_support import consult_knowledge, intent_payload_file, stage_success
 from sandbox_executor.flow.target_sync_hooks import at_stage_boundary
@@ -156,7 +156,7 @@ class IntentStage:
         base_ref = _resolve_branch_ref(repo_dir, self.target_branch) or f"origin/{self.target_branch}"
         intent_rows = _read_ledger_rows(repo_dir, base_ref, "intents.jsonl")
         execution_rows = _read_ledger_rows(repo_dir, base_ref, "executions.jsonl")
-        refusal = recut_refusal(self.intent_data, intent_rows, execution_rows)
+        refusal = _recut_refusal(self.intent_data, intent_rows, execution_rows)
         if refusal is not None:
             return self.fail(refusal, intent_branch=self.intent_branch)
         recut = self.intent_data.get("recut")

@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from sandbox_executor.agent_defaults import LEGACY_DEFAULT_AGENT, LEGACY_DEFAULT_MODEL, default_model_for
+from sandbox_executor.agent_defaults import DEFAULT_MODELS, LEGACY_DEFAULT_AGENT, LEGACY_DEFAULT_MODEL
 from sandbox_executor.cli.commands._flow_resume import RUN_SWITCHES, discover_resume_checkpoint
 from sandbox_executor.cli.commands.flow import _build_flow_context, _resolve_checkpoint_and_intent
 from sandbox_executor.flow import FlowContext, FlowStage, PipelineEngine, StageResult, StageStatus
@@ -349,8 +349,8 @@ def test_a_resume_that_passes_allow_overlap_again_keeps_it_true_and_logs_no_drop
 def test_agent_on_resume_overrides_the_checkpoint_runner_in_the_resumed_context_and_checkpoint(
     worktree, intent_file, monkeypatch, caplog, model_from
 ):
-    _save_runner_checkpoint(worktree, agent="antigravity-agent", model=default_model_for("antigravity-agent"))
-    claude_model = default_model_for("claude-agent")
+    _save_runner_checkpoint(worktree, agent="antigravity-agent", model=DEFAULT_MODELS["antigravity"])
+    claude_model = DEFAULT_MODELS["claude"]
     args = _dry_review_resume_args(intent_file, worktree)
     args.agent = "claude-agent"
     if model_from == "flag":
@@ -371,8 +371,8 @@ def test_agent_on_resume_overrides_the_checkpoint_runner_in_the_resumed_context_
 
 def test_a_resume_without_agent_or_model_keeps_the_checkpoint_runner(worktree, intent_file, monkeypatch):
     monkeypatch.setenv("HOLON_AGENT", "claude-agent")
-    monkeypatch.setenv("HOLON_MODEL", default_model_for("claude-agent"))
-    stored_model = default_model_for("antigravity-agent")
+    monkeypatch.setenv("HOLON_MODEL", DEFAULT_MODELS["claude"])
+    stored_model = DEFAULT_MODELS["antigravity"]
     _save_runner_checkpoint(worktree, agent="antigravity-agent", model=stored_model)
     args = _dry_review_resume_args(intent_file, worktree)
 

@@ -10,6 +10,36 @@ from sandbox_executor.env_registry_model import (
 
 WORKFLOW_ENVIRONMENT_VARIABLES: tuple[EnvironmentVariable, ...] = (
     EnvironmentVariable(
+        name="HOLON_MAINTAINER_AUTH",
+        area=Area.RUNNER_AND_AGENT,
+        purpose=(
+            "Maintainer token that authorises the gated `holon flow` options: a non-default `--agent`, "
+            "`--skip-preflight` and `--allow-overlap`."
+        ),
+        value_type="string (credential)",
+        default="unset",
+        when_unset="a gated option refuses the run",
+        when_invalid="a value that differs from the first line of the token file refuses the run",
+        read_side="host",
+        since="`flow_authorisation.py`",
+        forwarding="not forwarded",
+        secret=True,
+        internal=True,
+    ),
+    EnvironmentVariable(
+        name="HOLON_MAINTAINER_AUTH_FILE",
+        area=Area.RUNNER_AND_AGENT,
+        purpose="File whose first line is the expected maintainer token.",
+        value_type="file path",
+        default="unset",
+        when_unset="`holon/maintainer_auth` under the user configuration directory",
+        when_invalid="a missing, unreadable or empty file refuses the run",
+        read_side="host",
+        since="`flow_authorisation.py`",
+        forwarding="not forwarded",
+        internal=True,
+    ),
+    EnvironmentVariable(
         name="HOLON_ATTRIBUTION_STRICT",
         area=Area.GIT,
         purpose="Refuse the push when a commit on the execution branch introduces a forbidden attribution trailer.",

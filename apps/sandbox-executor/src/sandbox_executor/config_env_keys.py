@@ -3,6 +3,8 @@ from __future__ import annotations
 PREFLIGHT_DEFAULT_TIMEOUT_SECONDS: float = 60.0
 PREFLIGHT_TIMEOUT_ENV_VAR: str = "HOLON_PREFLIGHT_TIMEOUT"
 PREFLIGHT_SKIP_ENV_VAR: str = "HOLON_SKIP_PREFLIGHT"
+MAINTAINER_AUTH_ENV_VAR: str = "HOLON_MAINTAINER_AUTH"
+MAINTAINER_AUTH_FILE_ENV_VAR: str = "HOLON_MAINTAINER_AUTH_FILE"
 
 DOCUMENTED_KEYS: tuple[tuple[str, str, str], ...] = (
     (
@@ -121,4 +123,9 @@ HOST_SET_KEYS: tuple[str, ...] = (
     "HOLON_ALLOW_MODULE_BUDGET_CHANGE",
     "HOLON_REPO_URL",
     "HOLON_COHERENCE_WEB_PASSWORD",
+    MAINTAINER_AUTH_ENV_VAR,
+    MAINTAINER_AUTH_FILE_ENV_VAR,
 )
+
+# why: these authorise a host command; a role container holding them could authorise its own gated run.
+HOST_ONLY_KEYS: frozenset[str] = frozenset({MAINTAINER_AUTH_ENV_VAR, MAINTAINER_AUTH_FILE_ENV_VAR})

@@ -1,14 +1,18 @@
 from __future__ import annotations
 
 import argparse
+import json
 import logging
 import os
 import subprocess
 import sys
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import pytest
-from sandbox_executor import flow_authorisation
+from sandbox_executor import cli, flow_authorisation
+from sandbox_executor.cli import main
+from sandbox_executor.cli.commands import flow as flow_command
 from sandbox_executor.flow_authorisation import FlowAuthorisation, authorise, authorise_flow_run
 from sandbox_executor.launcher import container_env
 
@@ -314,3 +318,172 @@ def test_role_container_environment_withholds_the_maintainer_variables(
     child_output = _child_decision_under(forwarded)
     assert "FlowAuthorisation(gated=('--allow-overlap',), allowed=False)" in child_output
     assert_no_fragment(child_output, token)
+
+
+UNGATED_STAGES = ["checkpoint", "pipeline"]
+GATED_COMMAND_CASES = [
+    pytest.param(["--agent", OTHER_RUNNER, "--model", "claude-opus-5-5"], "--agent", id="non-default-agent"),
+    pytest.param(["--skip-preflight"], "--skip-preflight", id="skip-preflight"),
+    pytest.param(["--allow-overlap"], "--allow-overlap", id="allow-overlap"),
+]
+
+
+@dataclass
+class _FlowCommand:
+    monkeypatch: pytest.MonkeyPatch
+    directory: Path
+    stages_reached: list[str] = field(default_factory=list)
+
+    @property
+    def token_file(self) -> Path:
+        return self.directory / "maintainer_auth"
+
+    def present_token(self, presented: str | None, file_content: str | None) -> None:
+        _write_token_file(self.directory, file_content)
+        self.monkeypatch.setenv(TOKEN_FILE_VARIABLE, str(self.token_file))
+        if presented is not None:
+            self.monkeypatch.setenv(TOKEN_VARIABLE, presented)
+
+    def authorise_with(self, token: str) -> None:
+        self.present_token(token, f"{token}\n")
+
+    def invoke(self, *options: str) -> None:
+        intent_file = self.directory / "intent.json"
+        intent_file.write_text(json.dumps({"slug": "authorisation-gate", "goal": "gate test"}), encoding="utf-8")
+        self.stages_reached.clear()
+        self.monkeypatch.setattr(sys, "argv", ["holon", "flow", str(intent_file), "--dry-run", *options])
+        main()
+
+    def exit_code(self, *options: str) -> object:
+        with pytest.raises(SystemExit) as flow_exit:
+            self.invoke(*options)
+        return flow_exit.value.code
+
+
+@pytest.fixture
+def flow(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, feature_worktree_cwd: str) -> _FlowCommand:
+    command = _FlowCommand(monkeypatch, tmp_path)
+    resolve_checkpoint_and_intent = flow_command._resolve_checkpoint_and_intent
+
+    def record_checkpoint_resolution(args: argparse.Namespace) -> object:
+        command.stages_reached.append("checkpoint")
+        return resolve_checkpoint_and_intent(args)
+
+    def record_pipeline(**_pipeline_arguments: object) -> dict[str, str]:
+        command.stages_reached.append("pipeline")
+        return {"status": "ok"}
+
+    monkeypatch.setenv("HOLON_AGENT", DEFAULT_RUNNER)
+    monkeypatch.setenv("HOLON_MODEL", "gemini-3.8-flash-medium")
+    monkeypatch.setattr(flow_command, "_resolve_checkpoint_and_intent", record_checkpoint_resolution)
+    monkeypatch.setattr(cli, "run_flow_pipeline", record_pipeline)
+    monkeypatch.setattr(cli, "preflight_gate", lambda *_probe, **_options: command.stages_reached.append("preflight"))
+    return command
+
+
+def _authorisation_lines(stderr: str) -> list[str]:
+    return [line for line in stderr.splitlines() if line.startswith((ERROR_PREFIX, ACCEPTED_PREFIX))]
+
+
+@pytest.mark.parametrize("options", [[], ["--agent", DEFAULT_RUNNER], ["--agent", "antigravity"]])
+def test_flow_on_the_default_runner_needs_no_authorisation(
+    flow: _FlowCommand, capsys: pytest.CaptureFixture[str], options: list[str]
+) -> None:
+    assert flow.exit_code(*options) == 0
+    assert flow.stages_reached == UNGATED_STAGES
+    assert _authorisation_lines(capsys.readouterr().err) == []
+
+
+@pytest.mark.parametrize(("options", "option_name"), GATED_COMMAND_CASES)
+def test_flow_refuses_each_gated_option_before_any_stage(
+    flow: _FlowCommand, capsys: pytest.CaptureFixture[str], options: list[str], option_name: str
+) -> None:
+    flow.monkeypatch.setenv(TOKEN_FILE_VARIABLE, str(flow.token_file))
+    assert flow.exit_code(*options) == 1
+    assert flow.stages_reached == []
+    assert _authorisation_lines(capsys.readouterr().err) == [
+        f"Error: {option_name} requires maintainer authorisation. Set HOLON_MAINTAINER_AUTH to the first line of "
+        f"the token file {flow.token_file}; set HOLON_MAINTAINER_AUTH_FILE to name another token file."
+    ]
+
+
+def test_flow_refusal_names_every_gated_option(flow: _FlowCommand, capsys: pytest.CaptureFixture[str]) -> None:
+    assert flow.exit_code("--skip-preflight", "--allow-overlap", "--agent", OTHER_RUNNER) == 1
+    assert flow.stages_reached == []
+    (refusal,) = _authorisation_lines(capsys.readouterr().err)
+    assert refusal.startswith("Error: --agent, --skip-preflight, --allow-overlap requires maintainer authorisation.")
+
+
+@pytest.mark.parametrize(("options", "option_name"), GATED_COMMAND_CASES)
+def test_flow_proceeds_with_each_gated_option_once_authorised(
+    flow: _FlowCommand, capsys: pytest.CaptureFixture[str], options: list[str], option_name: str
+) -> None:
+    flow.authorise_with(make_probe("m"))
+    assert flow.exit_code(*options) == 0
+    assert flow.stages_reached == UNGATED_STAGES
+    assert _authorisation_lines(capsys.readouterr().err) == [f"{ACCEPTED_PREFIX}{option_name}."]
+
+
+@pytest.mark.parametrize(
+    ("presented", "file_content"),
+    [
+        pytest.param("", "{token}\n", id="empty-token"),
+        pytest.param("{token}", ABSENT, id="missing-file"),
+        pytest.param("{token}x", "{token}\n", id="mismatch"),
+    ],
+)
+def test_flow_refuses_a_gated_option_without_a_matching_token(
+    flow: _FlowCommand, presented: str, file_content: str | None
+) -> None:
+    token = make_probe("m")
+    flow.present_token(presented.format(token=token), file_content and file_content.format(token=token))
+    assert flow.exit_code("--allow-overlap") == 1
+    assert flow.stages_reached == []
+
+
+def test_flow_never_shows_the_token(
+    flow: _FlowCommand, capsys: pytest.CaptureFixture[str], caplog: pytest.LogCaptureFixture
+) -> None:
+    expected, presented_wrong = make_probe("m"), make_probe("w")
+    flow.present_token(expected, f"{expected}\n")
+    with caplog.at_level(logging.DEBUG, logger="sandbox_executor"):
+        assert flow.exit_code("--allow-overlap", "--skip-preflight") == 0
+        flow.monkeypatch.setenv(TOKEN_VARIABLE, presented_wrong)
+        assert flow.exit_code("--allow-overlap", "--skip-preflight") == 1
+    captured = capsys.readouterr()
+    assert [line.split(" for ")[0] for line in caplog.messages if line.startswith("Maintainer authorisation")] == [
+        "Maintainer authorisation allowed",
+        "Maintainer authorisation refused",
+    ]
+    for token in (expected, presented_wrong):
+        assert_no_fragment(captured.out + captured.err + caplog.text, token)
+
+
+def test_flow_refusal_stops_the_run_even_when_exit_returns(flow: _FlowCommand) -> None:
+    exit_codes: list[object] = []
+    flow.monkeypatch.setattr(sys, "exit", exit_codes.append)
+    flow.invoke("--allow-overlap")
+    assert exit_codes == [1]
+    assert flow.stages_reached == []
+
+
+def test_flow_refuses_when_the_gate_itself_fails(flow: _FlowCommand, capsys: pytest.CaptureFixture[str]) -> None:
+    def failing_gate(*_gate_arguments: object) -> FlowAuthorisation:
+        raise RuntimeError("the gate could not be evaluated")
+
+    flow.authorise_with(make_probe("m"))
+    flow.monkeypatch.setattr(flow_authorisation, "authorise", failing_gate)
+    assert flow.exit_code("--allow-overlap") == 1
+    assert flow.stages_reached == []
+    assert "Error during flow execution: the gate could not be evaluated" in capsys.readouterr().err
+
+
+def test_parser_still_rejects_the_removed_skip_review_flag(
+    flow: _FlowCommand, capsys: pytest.CaptureFixture[str]
+) -> None:
+    flow.authorise_with(make_probe("m"))
+    assert flow.exit_code("--skip-review", "--allow-overlap") == 2
+    assert flow.stages_reached == []
+    stderr = capsys.readouterr().err
+    assert "unrecognized arguments: --skip-review" in stderr
+    assert _authorisation_lines(stderr) == []

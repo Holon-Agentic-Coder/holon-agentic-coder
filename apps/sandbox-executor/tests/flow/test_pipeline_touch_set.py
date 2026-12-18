@@ -19,6 +19,10 @@ class TestAllowOverlapCLI:
         intent_file.write_text(json.dumps({"slug": "cli-test", "goal": "CLI flow test"}))
         monkeypatch.setenv("HOLON_AGENT", "antigravity-agent")
         monkeypatch.setenv("HOLON_MODEL", "gemini-3.8-flash-medium")
+        maintainer_token_file = tmp_path / "maintainer_auth"
+        maintainer_token_file.write_text("maintainer-token-of-this-test\n", encoding="utf-8")
+        monkeypatch.setenv("HOLON_MAINTAINER_AUTH", "maintainer-token-of-this-test")
+        monkeypatch.setenv("HOLON_MAINTAINER_AUTH_FILE", str(maintainer_token_file))
         contexts: list[FlowContext] = []
 
         def fake_pipeline(*, context: FlowContext, **_kwargs: Any) -> dict[str, str]:

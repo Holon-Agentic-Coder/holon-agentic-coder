@@ -180,7 +180,7 @@ def test_a_partial_dispatch_failure_records_no_inspected_rerun(tmp_path: Path) -
     inputs = _inputs(ci, probe_ci=lambda: dict(two_red), rerun_failed=rerun)
     first = inspect_ci(inputs, ctx)
     assert rerun_noise_once(ctx, inputs, first, HEAD) is first
-    assert dispatched == ["11", "12"] and _reruns_spent(ctx, HEAD, "11") == 1
+    assert dispatched == ["11", "12", "12", "12"] and _reruns_spent(ctx, HEAD, "11") == 1
     last = _last_routing(ctx) or {}
     assert last.get("decision") == RESOLVE and last.get("reruns") == 0
     assert "still red after" not in describe_ci_outcome(two_red, None, False, routing=last)
@@ -723,7 +723,7 @@ def test_infra_rerun_stops_immediately_on_inherited_baseline_block_or_second_dis
     infra = summarise_ci_checks([_failed("runner", "11")])
     failing = _AttemptPipeline([infra], dispatch_results=[True, False])
     after = failing.judge(ctx_fail)
-    assert failing.dispatches == [("failed", "11")] * 2
+    assert failing.dispatches == [("failed", "11")] * 4
     assert after.ci_green is False and after.ci_finding
     assert _reruns_spent(ctx_fail, HEAD, "11") == 1
     last = _last_routing(ctx_fail) or {}

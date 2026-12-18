@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
 import shutil
 import subprocess
@@ -16,6 +17,8 @@ from sandbox_executor.flow.github.adapter_runner import (
 )
 from sandbox_executor.flow.github.forge import GitForge
 
+logger = logging.getLogger(__name__)
+
 PR_TIMEOUT_SECONDS = 60
 MERGE_TIMEOUT_SECONDS = 120
 RERUN_RUN_TIMEOUT_SECONDS = 30.0
@@ -30,6 +33,7 @@ _PR_LIFECYCLE_FIELDS = "number,state,isDraft,comments"
 _PR_HEAD_SHA_FIELD = "headRefOid"
 _PULL_NUMBER_PATTERN = re.compile(r"/pull/(\d+)")
 _MISSING_GH_EXIT_CODE = 127
+_RERUN_REFUSED_WITHOUT_REASON = "gh gave no reason"
 
 
 def parse_gh_json(stdout: str | None) -> Any:
@@ -144,10 +148,17 @@ class GitHubAdapter(GitForge):
         return self._gh(["pr", "comment", target, "--body", body], PR_TIMEOUT_SECONDS)
 
     def rerun_failed(self, run_id: str, timeout: float = PR_TIMEOUT_SECONDS) -> bool:
-        return self._gh(["run", "rerun", run_id, "--failed"], timeout).ok
+        return self._rerun(run_id, ["--failed"], timeout)
 
     def rerun_run(self, run_id: str, timeout: float = RERUN_RUN_TIMEOUT_SECONDS) -> bool:
-        return self._gh(["run", "rerun", run_id], timeout).ok
+        return self._rerun(run_id, [], timeout)
+
+    def _rerun(self, run_id: str, flags: list[str], timeout: float) -> bool:
+        result = self._gh(["run", "rerun", run_id, *flags], timeout)
+        if not result.ok:
+            reason = result.stderr.strip() or result.error or _RERUN_REFUSED_WITHOUT_REASON
+            logger.warning("gh run rerun %s failed (exit %s): %s", run_id, result.returncode, reason)
+        return result.ok
 
     def gh(self, args: list[str], cwd: str | None = None) -> subprocess.CompletedProcess[str]:
         env = gh_env(self.proxy_env)

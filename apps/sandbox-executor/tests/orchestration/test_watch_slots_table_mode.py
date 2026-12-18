@@ -118,6 +118,29 @@ def test_a_malformed_table_is_refused_with_a_watch_slots_message(tmp_path: Path)
     assert "bad/../escape" in str(exit_info.value)
 
 
+def test_a_table_corrupted_after_startup_exits_with_the_watch_slots_message(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    table = _write_table(tmp_path)
+    passes = {"count": 0}
+
+    class _CorruptingOrchestrator:
+        def __init__(self, **kwargs: object) -> None:
+            pass
+
+        def run_pass(self) -> dict[str, object]:
+            passes["count"] += 1
+            if passes["count"] > 1:
+                raise SlotTableError("slot table: is not valid JSON")
+            return PAYLOAD
+
+    monkeypatch.setattr(watch_slots, "SlotOrchestrator", _CorruptingOrchestrator)
+    monkeypatch.setattr(watch_slots, "time", type("Clock", (), {"sleep": staticmethod(lambda seconds: None)})())
+    with pytest.raises(SystemExit) as exit_info:
+        _run_cli(["watch-slots", "--slot-table", str(table)])
+    assert "watch-slots:" in str(exit_info.value)
+
+
 def test_neither_queue_nor_table_errors_with_a_clear_message(capsys: pytest.CaptureFixture[str]) -> None:
     with pytest.raises(SystemExit) as exit_info:
         _run_cli(["watch-slots"])

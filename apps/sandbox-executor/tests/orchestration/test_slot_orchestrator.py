@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
 from sandbox_executor.orchestration.github_budget import GitHubRequestBudget
 from sandbox_executor.orchestration.host_limits import HostReading
 from sandbox_executor.orchestration.launch_ledger import LaunchLedger
@@ -264,6 +265,82 @@ def test_env_values_reach_only_the_child_process_and_no_output(tmp_path: Path, m
     ledger_text = (tmp_path / "state" / "launch-ledger.jsonl").read_text(encoding="utf-8")
     assert SECRET_VALUE not in ledger_text
     assert "RUNNER_TOKEN" in ledger_text
+
+
+def test_the_child_environment_carries_only_the_declared_names(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("RUNNER_TOKEN", SECRET_VALUE)
+    monkeypatch.setenv("UNDECLARED_SECRET", "hunter2")
+    fake = _FakeSeams(cards=[_card("card-1")])
+    orchestrator = _orchestrator(tmp_path, fake.seams(), [_slot_row("slot-1")])
+    orchestrator.run_pass()
+    child_env = fake.launches[0][1]
+    assert child_env["RUNNER_TOKEN"] == SECRET_VALUE
+    assert "UNDECLARED_SECRET" not in child_env
+
+
+def test_a_pending_entry_survives_a_lost_lease_and_launches_on_a_later_pass(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import sandbox_executor.orchestration.slot_orchestrator as orchestrator_module
+
+    cards = [_card("card-1")]
+    fake = _FakeSeams(cards=cards)
+    orchestrator = _orchestrator(tmp_path, fake.seams(), [_slot_row("slot-1")])
+    orchestrator.run_pass()
+    cards.clear()
+    state_dir = tmp_path / "state"
+    state_dir.mkdir(parents=True, exist_ok=True)
+    (state_dir / "state-slot-1.json").write_text(json.dumps({"status": "ready"}), encoding="utf-8")
+    real_claim = orchestrator_module.claim_card_lease
+
+    def lose_once(*_args: object, **_kwargs: object) -> None:
+        monkeypatch.setattr(orchestrator_module, "claim_card_lease", real_claim)
+        return None
+
+    monkeypatch.setattr(orchestrator_module, "claim_card_lease", lose_once)
+    orchestrator.run_pass()
+    assert [launch[0] for launch in fake.launches] == ["slot-1"]
+    payload = orchestrator.run_pass()
+    assert [launch[0] for launch in fake.launches] == ["slot-1", "slot-1"]
+    assert payload["slots"][0]["entry_id"] == "acceptance:slot-1"
+
+
+def test_a_restart_still_enforces_file_overlap_against_recovered_flows(tmp_path: Path) -> None:
+    fake = _FakeSeams(cards=[_card("card-1", ["a.py"])])
+    first = _orchestrator(tmp_path, fake.seams(), [_slot_row("slot-1")])
+    first.run_pass()
+    restarted_fake = _FakeSeams(cards=[_card("card-1", ["a.py"]), _card("card-2", ["a.py"])])
+    restarted = _orchestrator(tmp_path, restarted_fake.seams(), [_slot_row("slot-2")])
+    payload = restarted.run_pass()
+    assert restarted_fake.launches == []
+    assert [(entry["entry_id"], entry["reason"]) for entry in payload["queue"]] == [
+        ("card-1", "overlap_running_flow"),
+        ("card-2", "overlap_running_flow"),
+    ]
+
+
+def test_a_stale_state_file_from_an_earlier_run_does_not_fail_the_next_launch(tmp_path: Path) -> None:
+    fake = _FakeSeams(cards=[_card("card-1")])
+    state_dir = tmp_path / "state"
+    state_dir.mkdir(parents=True, exist_ok=True)
+    (state_dir / "state-slot-1.json").write_text(json.dumps({"status": "ready"}), encoding="utf-8")
+    orchestrator = _orchestrator(tmp_path, fake.seams(), [_slot_row("slot-1")])
+    payload = orchestrator.run_pass()
+    assert [launch[0] for launch in fake.launches] == ["slot-1"]
+    assert payload["slots"][0]["entry_id"] == "card-1"
+    ledger = LaunchLedger(state_dir / "launch-ledger.jsonl")
+    assert [row["outcome"] for row in ledger.rows() if row.get("kind") == "launch"] == ["launched"]
+
+
+def test_launch_rows_carry_the_declared_slot_agent_model_and_files(tmp_path: Path) -> None:
+    fake = _FakeSeams(cards=[_card("card-1", ["a.py"])])
+    orchestrator = _orchestrator(tmp_path, fake.seams(), [_slot_row("slot-1")])
+    orchestrator.run_pass()
+    ledger = LaunchLedger(tmp_path / "state" / "launch-ledger.jsonl")
+    row = next(row for row in ledger.rows() if row.get("kind") == "launch")
+    assert row["agent"] == "pi-agent/test"
+    assert row["model"] == "m1"
+    assert row["files"] == ["a.py"]
 
 
 def test_a_malformed_table_is_refused_before_any_launch(tmp_path: Path) -> None:

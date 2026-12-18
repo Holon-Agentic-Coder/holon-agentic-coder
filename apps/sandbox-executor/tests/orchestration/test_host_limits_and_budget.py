@@ -84,6 +84,26 @@ def test_exhausted_quota_pauses_fetches_and_reports_the_idle_cause() -> None:
     assert calls == []
 
 
+def test_quota_recovery_resumes_picks_after_the_reset() -> None:
+    reads: list[str] = []
+    remaining = {"calls": 0}
+    budget = GitHubRequestBudget(
+        read_json=lambda key: reads.append(key) or {"files": []},
+        remaining_calls=lambda: remaining["calls"],
+        reserve_calls=25,
+    )
+    assert budget.fetch("pulls/7/files") is None
+    assert budget.idle_cause == QUOTA_EXHAUSTED_CAUSE
+    remaining["calls"] = 10
+    budget.refresh()
+    assert budget.idle_cause == BACKOFF_CAUSE
+    remaining["calls"] = 300
+    budget.refresh()
+    assert budget.idle_cause is None
+    assert budget.fetch("pulls/7/files") == {"files": []}
+    assert reads == ["pulls/7/files"]
+
+
 def test_cached_results_survive_quota_exhaustion() -> None:
     budget = GitHubRequestBudget(read_json=lambda key: {"cached": True}, remaining_calls=lambda: 500)
     assert budget.fetch("pulls/3/files") == {"cached": True}

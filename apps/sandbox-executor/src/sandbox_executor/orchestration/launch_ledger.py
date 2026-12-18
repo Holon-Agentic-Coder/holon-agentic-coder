@@ -21,6 +21,10 @@ class LaunchRecord:
     timestamp: float
     # why: only env var NAMES may reach a row; values travel to the child process and nowhere else
     env_var_names: tuple[str, ...] = ()
+    # why: the entry file set travels with the row so a restart still enforces overlap against recovered flows
+    files: tuple[str, ...] = ()
+    agent: str = ""
+    model: str = ""
 
     def to_row(self) -> dict[str, object]:
         return {
@@ -31,6 +35,9 @@ class LaunchRecord:
             "outcome": self.outcome,
             "timestamp": self.timestamp,
             "env_var_names": list(self.env_var_names),
+            "files": list(self.files),
+            "agent": self.agent,
+            "model": self.model,
         }
 
 

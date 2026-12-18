@@ -7,7 +7,12 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from sandbox_executor.orchestration.flow_exit import FlowExitClassification, classify_flow_exit, read_flow_state
+from sandbox_executor.orchestration.flow_exit import (
+    FlowExitClassification,
+    classify_flow_exit,
+    flow_state_path,
+    read_flow_state,
+)
 from sandbox_executor.orchestration.github_budget import GitHubRequestBudget
 from sandbox_executor.orchestration.host_limits import HostReading, admissible_runner_classes, stdlib_host_reading
 from sandbox_executor.orchestration.launch_ledger import (
@@ -46,13 +51,27 @@ _LAUNCH_OWNER = "slot-orchestrator"
 
 def _child_env(env_var_names: Iterable[str], environ: Mapping[str, str] | None = None) -> dict[str, str]:
     source = os.environ if environ is None else environ
+    # why: the child receives only the declared variables, plus PATH which the launcher itself needs to resolve holon
     resolved = {name: source[name] for name in env_var_names if name in source}
-    return {**source, **resolved}
+    if "PATH" in source:
+        resolved["PATH"] = source["PATH"]
+    return resolved
+
+
+def _state_stamp(path: Path) -> tuple[bool, float]:
+    try:
+        stat = path.stat()
+    except OSError:
+        return (False, 0.0)
+    return (True, stat.st_mtime)
 
 
 def _default_launcher(row: SlotRow, child_env: dict[str, str]) -> int:
     # why: launching a flow goes through the holon CLI so the orchestrator holds no merge or override authority
-    return int(subprocess.run(["holon", "flow", row.slot_id], check=False, env=child_env).returncode)
+    # why: the flow starts non-blocking so the grace window observes the running flow instead of a finished terminal
+    # why: state file, which would record every completed launch as failed and relaunch it forever
+    subprocess.Popen(["holon", "flow", row.slot_id], env=child_env)
+    return 0
 
 
 def _no_pr_files_available() -> frozenset[str] | None:
@@ -139,7 +158,11 @@ class SlotOrchestrator:
                 if self._flow_is_alive(slot_id):
                     running.setdefault(
                         slot_id,
-                        WorkEntry(entry_id=str(row["entry_id"]), pick_class=str(row.get("entry_class", ""))),
+                        WorkEntry(
+                            entry_id=str(row["entry_id"]),
+                            pick_class=str(row.get("entry_class", "")),
+                            files=tuple(str(entry) for entry in row.get("files", [])),
+                        ),
                     )
         self._running.update({slot: entry for slot, entry in running.items() if slot not in self._running})
         return running
@@ -225,9 +248,15 @@ class SlotOrchestrator:
             state.idle[row.slot_id] = CAUSE_SLOT_LEASED
             return None
         child_env = _child_env(row.env_var_names)
+        state_path = flow_state_path(self._state_dir, row.slot_id)
+        stamp_before = _state_stamp(state_path)
         exit_code = self._seams.launcher(row, child_env)
         self._seams.sleep(self._grace_seconds)
-        alive = exit_code == 0 and self._flow_is_alive(row.slot_id)
+        flow_state = read_flow_state(self._state_dir, row.slot_id)
+        # why: a state file unchanged since before the launch is a stale terminal state from an earlier run of this
+        # why: slot, so the new flow simply has not written its own state yet and the slot still counts as alive
+        untouched = flow_state is not None and _state_stamp(state_path) == stamp_before
+        alive = exit_code == 0 and (flow_state is None or untouched)
         self._ledger.record_launch(
             LaunchRecord(
                 slot_id=row.slot_id,
@@ -236,6 +265,9 @@ class SlotOrchestrator:
                 outcome=LAUNCHED_OUTCOME if alive else FAILED_OUTCOME,
                 timestamp=now,
                 env_var_names=row.env_var_names,
+                files=entry.files,
+                agent=row.agent,
+                model=row.model,
             )
         )
         if not alive:
@@ -246,8 +278,10 @@ class SlotOrchestrator:
         return entry.entry_id
 
     def _retain_pending(self, state: _PassState) -> None:
-        pending_ids = {entry.entry_id for entry in self._pending}
-        self._pending = [entry for entry in state.remaining if entry.entry_id in pending_ids]
+        # why: an acceptance or resume entry exists only here, so it must survive the pass unless it launched; a
+        # why: picked entry already left remaining, and a lost lease must not drop the follow-up work for good
+        launched_ids = set(state.launched.values())
+        self._pending = [entry for entry in self._pending if entry.entry_id not in launched_ids]
 
     def _record_idle(self, state: _PassState, now: float) -> None:
         for slot_id, cause in state.idle.items():

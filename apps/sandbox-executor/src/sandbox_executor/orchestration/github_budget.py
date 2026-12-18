@@ -20,10 +20,9 @@ class GitHubRequestBudget:
 
     def _refresh_quota_state(self) -> None:
         remaining = self.remaining_calls()
-        if remaining <= 0:
-            self.exhausted = True
-        elif remaining < self.reserve_calls:
-            self.backed_off = True
+        # why: both flags are recomputed from every reading so a transient dip clears when the quota recovers
+        self.exhausted = remaining <= 0
+        self.backed_off = 0 < remaining < self.reserve_calls
 
     def refresh(self) -> None:
         self._refresh_quota_state()

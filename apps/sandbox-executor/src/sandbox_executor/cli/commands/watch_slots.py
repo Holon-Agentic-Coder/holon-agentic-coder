@@ -134,6 +134,15 @@ def _report_payload(payload: dict[str, object], as_json: bool) -> None:
         print(f"queued {entry['entry_id']}: {entry['reason']}")
 
 
+def _table_pass(orchestrator: SlotOrchestrator) -> dict[str, object]:
+    try:
+        return orchestrator.run_pass()
+    except SlotTableError as exc:
+        # why: the table is re-read every pass, so a table corrupted after startup must exit with the clean
+        # why: watch-slots message of the initial load instead of a raw traceback
+        raise SystemExit(f"watch-slots: {exc}") from exc
+
+
 def _run_table_mode(args: argparse.Namespace) -> int:
     table_path = Path(args.slot_table)
     try:
@@ -149,10 +158,12 @@ def _run_table_mode(args: argparse.Namespace) -> int:
         lease_dir=lease_dir,
         grace_seconds=args.grace_seconds,
     )
-    payload = orchestrator.run_pass()
+    # why: card, finished-flow and PR readers are injectable OrchestratorSeams and table mode has no built-in data
+    # why: source, so without injected seams it only reports empty slots and can never pick or launch real work
+    payload = _table_pass(orchestrator)
     while not args.once and not args.status:
         time.sleep(_POLL_SECONDS)
-        payload = orchestrator.run_pass()
+        payload = _table_pass(orchestrator)
     _report_payload(payload, args.json)
     return 0
 

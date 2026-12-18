@@ -1,10 +1,24 @@
 import subprocess
 from dataclasses import dataclass
 
+import pytest
 from sandbox_executor.entrypoint import executor_test_run
 from sandbox_executor.entrypoint.executor_test_run import measure_executor_tests, measurement_fields
 from sandbox_executor.entrypoint.test_failure_loop import LoopOutcome
-from sandbox_executor.entrypoint.test_measurement import run_test_task
+from sandbox_executor.entrypoint.test_measurement import TEST_TIMEOUT_ENV, run_test_task
+
+SUITE_BUDGET_KEYS = {
+    "test_duration_seconds",
+    "test_timeout_seconds",
+    "test_duration_fraction_of_timeout",
+    "test_duration_over_budget",
+}
+
+
+@pytest.fixture(autouse=True)
+def unread_cgroup_peak(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(executor_test_run, "peak_memory_fraction", lambda: None)
+    monkeypatch.delenv(TEST_TIMEOUT_ENV, raising=False)
 
 
 @dataclass(frozen=True)
@@ -63,8 +77,11 @@ def test_passing_run_logs_its_wall_time(monkeypatch, capsys) -> None:
     fields = measure_executor_tests("/w", _FakeRepo(), "success")
     lines = _measurement_lines(capsys.readouterr().out)
     assert lines == ["Test measurement: rate 1.000 (5 passed, 0 failed, 0 errored); exit code 0; 312.5 s"]
-    expected_keys = measurement_fields(executor_test_run.run_test_task("/w")).keys()
-    assert fields.keys() == expected_keys
+    expected = measurement_fields(executor_test_run.run_test_task("/w"))
+    assert fields.keys() == expected.keys() | SUITE_BUDGET_KEYS
+    assert {key: fields[key] for key in expected} == expected
+    assert fields["test_duration_seconds"] == 300.0
+    assert fields["test_timeout_seconds"] == 1680.0
     assert clock.readings == []
 
 

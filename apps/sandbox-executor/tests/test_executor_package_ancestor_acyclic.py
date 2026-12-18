@@ -2,8 +2,13 @@ from __future__ import annotations
 
 import ast
 
-from tests.test_import_cycle import PACKAGE_DIR, import_cycle_components, is_within, module_import_graph
-from tests.test_import_cycle_ancestors import with_ancestor_edges
+from tests.test_import_cycle import (
+    PACKAGE_DIR,
+    import_cycle_components,
+    is_within,
+    module_import_graph,
+    with_ancestor_edges,
+)
 
 EXECUTOR_PACKAGE = "sandbox_executor.entrypoint.executor"
 HELPER_IMPORTERS = ("entrypoint/planner_run.py", "entrypoint/test_failure_loop.py")

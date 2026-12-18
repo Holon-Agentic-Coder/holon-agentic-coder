@@ -90,8 +90,8 @@ MOVED_CLI_NAMES = (
 )
 
 
-def module_name(path: Path) -> str:
-    parts = list(path.relative_to(SRC_DIR).with_suffix("").parts)
+def module_name(path: Path, root: Path = SRC_DIR) -> str:
+    parts = list(path.relative_to(root).with_suffix("").parts)
     if parts[-1] == "__init__":
         parts.pop()
     return ".".join(parts)
@@ -259,20 +259,42 @@ def test_calibration_three_module_graph_is_acyclic() -> None:
     assert cycles == [], f"circular dependency among calibration modules: {adjacency}"
 
 
-MAX_MODULE_IMPORT_CYCLES = 1
+MAX_MODULE_IMPORT_CYCLES = 0
 CYCLE_FREE_PACKAGES = ("sandbox_executor.launcher", "sandbox_executor.entrypoint.executor")
 
 
-def module_import_graph(package_dir: Path) -> dict[str, set[str]]:
-    paths = {module_name(path): path for path in sorted(package_dir.rglob("*.py"))}
+def _module_parts_prefixes(module: str) -> list[str]:
+    parts = module.split(".")
+    return [".".join(parts[:index]) for index in range(1, len(parts))]
+
+
+def _ancestor_edges_from(name: str, target: str, graph: dict[str, set[str]]) -> set[str]:
     return {
-        name: {
-            target
-            for _, target in imported_modules(path.read_text(encoding="utf-8"), name, path.name == "__init__.py")
-            if target in paths and target != name
-        }
-        for name, path in paths.items()
+        ancestor
+        for ancestor in _module_parts_prefixes(target)
+        if ancestor in graph and ancestor != name and not is_within(name, ancestor)
     }
+
+
+def with_ancestor_edges(graph: dict[str, set[str]]) -> dict[str, set[str]]:
+    return {
+        name: set(targets) | {ancestor for target in targets for ancestor in _ancestor_edges_from(name, target, graph)}
+        for name, targets in graph.items()
+    }
+
+
+def module_import_graph(package_dir: Path, root: Path = SRC_DIR) -> dict[str, set[str]]:
+    paths = {module_name(path, root): path for path in sorted(package_dir.rglob("*.py"))}
+    return with_ancestor_edges(
+        {
+            name: {
+                target
+                for _, target in imported_modules(path.read_text(encoding="utf-8"), name, path.name == "__init__.py")
+                if target in paths and target != name
+            }
+            for name, path in paths.items()
+        }
+    )
 
 
 def finishing_order(graph: dict[str, set[str]]) -> list[str]:
@@ -353,3 +375,20 @@ def test_module_import_cycles_are_ratcheted() -> None:
     ]
     assert tangled == [], f"launcher or executor modules sit in an import cycle:\n{listing}"
     assert len(components) <= MAX_MODULE_IMPORT_CYCLES, f"module-level import cycles:\n{listing}"
+
+
+def _write_reexporting_package(root: Path) -> None:
+    package = root / "pkg"
+    package.mkdir()
+    (package / "__init__.py").write_text("from pkg.impl import name as name\n", encoding="utf-8")
+    (package / "impl.py").write_text("name = 1\n", encoding="utf-8")
+    (root / "user.py").write_text("from pkg import name\n", encoding="utf-8")
+    (root / "impl_user.py").write_text("from pkg.impl import name\n", encoding="utf-8")
+
+
+def test_from_package_import_of_init_reexport_yields_edge_to_package_init(tmp_path: Path) -> None:
+    _write_reexporting_package(tmp_path)
+    graph = module_import_graph(tmp_path, root=tmp_path)
+    assert "pkg" in graph["user"]
+    assert {"pkg", "pkg.impl"} <= graph["impl_user"]
+    assert "pkg.impl" in graph["pkg"]

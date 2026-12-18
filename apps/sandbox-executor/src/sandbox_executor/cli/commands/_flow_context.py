@@ -16,8 +16,11 @@ from sandbox_executor.cli.commands._flow_resume import (
 )
 from sandbox_executor.exit_errors import CliRefusal
 from sandbox_executor.flow import FlowContext, FlowStage
+from sandbox_executor.flow.github.issues import GitHubIssues, load_open_issue
 from sandbox_executor.flow.github.pr_links import IssueReference, qualify_issue_reference
 from sandbox_executor.flow.github.watch_merges import MergeWatchError, repo_from_remote
+from sandbox_executor.intent_assumption_rules import default_assumptions_fields
+from sandbox_executor.issue_intent import IssueIntentError, intent_from_issue
 from sandbox_executor.launcher import coherence
 from sandbox_executor.review_ensemble import DEFAULT_ENSEMBLE_SIZE
 
@@ -53,6 +56,8 @@ def _resolve_checkpoint_and_intent(
                 raise CliRefusal(f"Error: Intent file '{args.intent_file}' does not exist.")
             with open(args.intent_file, encoding="utf-8") as f:
                 intent_data = json.load(f)
+        elif getattr(args, "issue", None) is not None:
+            intent_data = _intent_from_issue(args)
         agent_res, model_res = cli.resolve_runner_and_model(args.agent, args.model)
         flow_agent, flow_model = agent_res.value, model_res.value
     else:
@@ -107,6 +112,35 @@ def _closing_issue(args: argparse.Namespace, target_worktree: str | None) -> str
         return qualify_issue_reference(reference, origin)
     except ValueError as exc:
         raise CliRefusal(f"Error: --issue {exc}.") from None
+
+
+def _qualified_issue(args: argparse.Namespace) -> str:
+    qualified = _closing_issue(args, args.target_worktree)
+    if qualified is None:
+        raise CliRefusal("Error: --issue names no issue to seed the intent from.")
+    origin = _origin_slug(args.target_worktree)
+    repository = qualified.partition("#")[0]
+    if origin is not None and repository.casefold() != origin.casefold():
+        raise CliRefusal(f"Error: --issue names {qualified} but the target repository's origin is {origin}.")
+    return qualified
+
+
+def _intent_from_issue(args: argparse.Namespace) -> dict[str, Any]:
+    qualified = _qualified_issue(args)
+    context, failure = load_open_issue(GitHubIssues(args.target_worktree), args.issue.number)
+    if failure is not None:
+        raise CliRefusal(f"Error: --issue {failure}")
+    if context is None:
+        raise CliRefusal(
+            f"Error: --issue {qualified} could not be read from the target repository; "
+            "pass an intent file or retry when GitHub is reachable."
+        )
+    try:
+        intent = intent_from_issue(context)
+    except IssueIntentError as exc:
+        raise CliRefusal(f"Error: --issue {exc}") from None
+    # why: Stage 1 refuses an intent without assumptions; inferring them from the issue is a later slice
+    return {**intent, **default_assumptions_fields()}
 
 
 def _update_flow_context(

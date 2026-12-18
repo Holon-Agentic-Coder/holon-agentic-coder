@@ -3,39 +3,6 @@
 from sandbox_executor import config_env as config_env
 from sandbox_executor import git_flow as git_flow
 from sandbox_executor import local_llm as local_llm
-from sandbox_executor.agent_defaults import (
-    AGENT_IMAGE_MAPPING as AGENT_IMAGE_MAPPING,
-)
-from sandbox_executor.agent_defaults import (
-    FALLBACK_AGENT as FALLBACK_AGENT,
-)
-from sandbox_executor.agent_defaults import (
-    MissingAgentRunnerError as MissingAgentRunnerError,
-)
-from sandbox_executor.agent_defaults import (
-    MissingModelError as MissingModelError,
-)
-from sandbox_executor.agent_defaults import (
-    Resolution as Resolution,
-)
-from sandbox_executor.agent_defaults import (
-    UnmappedAgentRunnerError as UnmappedAgentRunnerError,
-)
-from sandbox_executor.agent_defaults import (
-    get_available_models_for_runner as get_available_models_for_runner,
-)
-from sandbox_executor.agent_defaults import (
-    image_for_agent as image_for_agent,
-)
-from sandbox_executor.agent_defaults import (
-    normalise_agent_id,
-)
-from sandbox_executor.agent_defaults import (
-    resolve_agent_runner as resolve_agent_runner,
-)
-from sandbox_executor.agent_defaults import (
-    resolve_model as resolve_model,
-)
 from sandbox_executor.agent_runner import (
     HOST_WORKTREE_ROLES as HOST_WORKTREE_ROLES,
 )
@@ -55,6 +22,36 @@ from sandbox_executor.budgets import stage_budget_handdown_env as stage_budget_h
 from sandbox_executor.calibration import run_calibrate
 from sandbox_executor.claude_credential import CLAUDE_CREDENTIAL_ENV_NAMES as CLAUDE_CREDENTIAL_ENV_NAMES
 from sandbox_executor.claude_credential import resolve_claude_credential as resolve_claude_credential
+from sandbox_executor.cli.agent_defaults_exports import (
+    AGENT_IMAGE_MAPPING as AGENT_IMAGE_MAPPING,
+)
+from sandbox_executor.cli.agent_defaults_exports import (
+    MissingAgentRunnerError as MissingAgentRunnerError,
+)
+from sandbox_executor.cli.agent_defaults_exports import (
+    MissingModelError as MissingModelError,
+)
+from sandbox_executor.cli.agent_defaults_exports import (
+    Resolution as Resolution,
+)
+from sandbox_executor.cli.agent_defaults_exports import (
+    UnmappedAgentRunnerError as UnmappedAgentRunnerError,
+)
+from sandbox_executor.cli.agent_defaults_exports import (
+    get_available_models_for_runner as get_available_models_for_runner,
+)
+from sandbox_executor.cli.agent_defaults_exports import (
+    image_for_agent as image_for_agent,
+)
+from sandbox_executor.cli.agent_defaults_exports import (
+    normalise_agent_id,
+)
+from sandbox_executor.cli.agent_defaults_exports import (
+    resolve_agent_runner as resolve_agent_runner,
+)
+from sandbox_executor.cli.agent_defaults_exports import (
+    resolve_model as resolve_model,
+)
 from sandbox_executor.cli.doctor import _configuration_section as _configuration_section
 from sandbox_executor.cli.doctor import run_doctor
 from sandbox_executor.cli.doctor_env import _doctor_section_failed as _doctor_section_failed

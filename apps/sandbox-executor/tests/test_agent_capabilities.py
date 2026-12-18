@@ -43,13 +43,10 @@ def test_agent_id_module_has_zero_sandbox_executor_imports() -> None:
     assert not any(mod.startswith("sandbox_executor") for mod in imported)
 
 
-def test_fallback_agent_and_default_model_for() -> None:
-    assert agent_capabilities.FALLBACK_AGENT == "antigravity-agent"
+def test_default_model_for_mapped_runner_and_unmapped_runner_error() -> None:
     assert agent_capabilities.default_model_for("claude-agent") == agent_capabilities.DEFAULT_MODELS["claude"]
-    assert (
+    with pytest.raises(agent_capabilities.UnmappedAgentRunnerError, match="unknown-runner"):
         agent_capabilities.default_model_for("unknown-runner")
-        == agent_capabilities.DEFAULT_MODELS[agent_id.normalise_agent_id(agent_capabilities.FALLBACK_AGENT)]
-    )
 
 
 def test_get_model_capabilities_local_known_unknown_and_none(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -121,7 +118,7 @@ def test_agent_defaults_direct_reexport_identity_and_lazy_runner_capabilities(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     assert agent_defaults.normalise_agent_id is agent_id.normalise_agent_id
-    assert agent_defaults.FALLBACK_AGENT is agent_capabilities.FALLBACK_AGENT
+    assert agent_defaults.UnmappedAgentRunnerError is agent_capabilities.UnmappedAgentRunnerError
     assert agent_defaults.DEFAULT_MODELS is agent_capabilities.DEFAULT_MODELS
     assert agent_defaults.default_model_for is agent_capabilities.default_model_for
     assert agent_defaults.get_model_capabilities is agent_capabilities.get_model_capabilities

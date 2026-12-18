@@ -7,6 +7,7 @@ import subprocess
 import time
 from collections.abc import Sequence
 from pathlib import Path
+from typing import cast
 
 from sandbox_executor.orchestration import (
     SlotCapacity,
@@ -126,10 +127,10 @@ def _report_payload(payload: dict[str, object], as_json: bool) -> None:
     if as_json:
         print(json.dumps(payload, indent=2))
         return
-    for slot in payload["slots"]:
+    for slot in cast("list[dict[str, object]]", payload["slots"]):
         entry = slot["entry_id"]
         print(f"{slot['slot_id']}: {slot['state']}" + (f" ({entry})" if entry else ""))
-    for entry in payload["queue"]:
+    for entry in cast("list[dict[str, object]]", payload["queue"]):
         print(f"queued {entry['entry_id']}: {entry['reason']}")
 
 

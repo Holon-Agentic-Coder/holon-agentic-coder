@@ -108,6 +108,16 @@ def build_work_entries(
     return tuple(entries)
 
 
+def _int_field(card: dict[str, object], key: str) -> int:
+    value = card.get(key)
+    return value if isinstance(value, int) and not isinstance(value, bool) else 0
+
+
+def _float_field(card: dict[str, object], key: str) -> float:
+    value = card.get(key)
+    return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else 0.0
+
+
 def _entry_from_card(card: dict[str, object]) -> WorkEntry:
     files = card.get("files", [])
     blocked = card.get("blocked_by", [])
@@ -115,8 +125,8 @@ def _entry_from_card(card: dict[str, object]) -> WorkEntry:
         entry_id=str(card["entry_id"]),
         pick_class=_classify_card(card),
         files=tuple(str(entry) for entry in files) if isinstance(files, list) else (),
-        attempt_count=int(card.get("attempt_count", 0) or 0),
-        card_age_seconds=float(card.get("card_age_seconds", 0.0) or 0.0),
+        attempt_count=_int_field(card, "attempt_count"),
+        card_age_seconds=_float_field(card, "card_age_seconds"),
         solo_only=bool(card.get("solo_only", False)),
         blocked_by=tuple(str(name) for name in blocked) if isinstance(blocked, list) else (),
         rebuild_in_progress=bool(card.get("rebuild_in_progress", False)),

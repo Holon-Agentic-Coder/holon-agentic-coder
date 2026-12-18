@@ -31,7 +31,7 @@ from sandbox_executor.flow.partial_salvage import salvage_for_resume
 from sandbox_executor.flow.plan_refresh import plan_refresh_stage_failure
 from sandbox_executor.flow.stages import codemod_executor
 from sandbox_executor.flow.stages.decomposition import _sub_intent_depth_error
-from sandbox_executor.flow.stages.execute_outcome import _ExecuteOutcomeMixin
+from sandbox_executor.flow.stages.execute_outcome import _ExecuteOutcomeMixin, _oom_failure_reason
 from sandbox_executor.flow.stages.execute_resume_id import _local_executions_before_dispatch
 from sandbox_executor.flow.stages.execute_veto import execution_veto_error
 from sandbox_executor.flow.stages.plan_decision import _over_budget_failure, _plan_budget_decision
@@ -43,7 +43,7 @@ from sandbox_executor.flow.target_sync_result import SyncBoundary
 from sandbox_executor.flow_guard import SKIP_PUSH_DISPATCH_ERROR
 from sandbox_executor.git import run_git
 from sandbox_executor.launcher import run_tracking
-from sandbox_executor.launcher.docker_memory_admission import memory_admission_refusal, memory_size_label
+from sandbox_executor.launcher.docker_memory_admission import memory_admission_refusal
 from sandbox_executor.ledger import build_execution_id
 from sandbox_executor.naming import MissingTickerError, model_code, ticker_for
 from sandbox_executor.quota_park import ExhaustedRunner, park_execution
@@ -55,14 +55,6 @@ def _resumable_partial_branch(repo_dir: str, branches: set[str]) -> str | None:
     # why: only the branch is chosen here; the executor re-reads and verifies the partial head itself
     newest = _newest_partial_head(repo_dir, branches)
     return newest[0] if newest else None
-
-
-def _oom_failure_reason(oom_kills: dict[str, int], exit_code: int) -> str | None:
-    if not oom_kills:
-        return None
-    name, memory_limit_bytes = next(iter(oom_kills.items()))
-    limit = f"its {memory_size_label(memory_limit_bytes)} memory limit" if memory_limit_bytes else "an unreported limit"
-    return f"executor container {name} was OOM-killed (Docker State.OOMKilled true) at {limit}; exit code {exit_code}"
 
 
 @dataclass(slots=True)

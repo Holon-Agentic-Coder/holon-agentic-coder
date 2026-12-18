@@ -48,7 +48,6 @@ from sandbox_executor.out_of_touch_set_evidence import (
     widened_plan_row,
 )
 from sandbox_executor.review_report import FindingRow, ci_failure_finding, finding_signature
-from sandbox_executor.review_target import ReviewTarget
 from sandbox_executor.touch_set import TouchSet, entry_matches
 
 
@@ -248,7 +247,7 @@ def _widen_or_halt(rt: _LoopRuntime, state: _ReviewLoopState, request: OutOfTouc
 
 
 def _carried_pass_after_redecision(
-    rt: _LoopRuntime, state: _ReviewLoopState, target: ReviewTarget
+    rt: _LoopRuntime, state: _ReviewLoopState, target: carried_findings.ReviewTarget
 ) -> carried_findings.CarriedPass:
     record = rt.context.review_state.get(carried_findings._BLOCKED_ON_KEY)
     head_sha = target.head_sha

@@ -217,19 +217,21 @@ def test_an_unwritable_patch_directory_leaves_the_worktree_as_it_was(work):
     assert any("Could not save partial resolver edits" in line for line in context.logs)
 
 
-def _fake_resolver_pass(work: Path, head: str) -> Any:
+def _fake_resolver_pass(work: Path, head: str, error: str = FAILURE) -> Any:
     def _pass(*_args: Any) -> ResolverOutcome:
         _edit_like_a_resolver(work)
-        return ResolverOutcome(head_sha=head, pushed=False, error=FAILURE)
+        return ResolverOutcome(head_sha=head, pushed=False, error=error)
 
     return _pass
 
 
-def _drive_resolver_step(work: Path, monkeypatch: pytest.MonkeyPatch, dry_run: bool) -> tuple[Any, Any]:
+def _drive_resolver_step(
+    work: Path, monkeypatch: pytest.MonkeyPatch, dry_run: bool, error: str = FAILURE
+) -> tuple[Any, Any]:
     head = _git(work, "rev-parse", "HEAD")
     context = FlowContext(repo_dir=str(work), execution_branch=EXEC_TARGET)
     monkeypatch.setattr(loop_resolver_step, "_collect_resolver_findings", lambda *_args: [_finding_row()])
-    monkeypatch.setattr(loop_resolver_step, "_invoke_resolver_pass", _fake_resolver_pass(work, head))
+    monkeypatch.setattr(loop_resolver_step, "_invoke_resolver_pass", _fake_resolver_pass(work, head, error))
     monkeypatch.setattr(loop_resolver_step, "_record_rejected_attempt", lambda *_args: None)
     rt: Any = SimpleNamespace(
         resolver_enabled=True,
@@ -258,7 +260,7 @@ def test_a_failed_loop_resolver_pass_names_the_patch_in_the_halt(work, monkeypat
 
 
 def test_a_pass_killed_in_the_loop_step_keeps_the_edits_after_git_clean(work, monkeypatch):
-    state, _ = _drive_resolver_step(work, monkeypatch, dry_run=False)
+    state, _ = _drive_resolver_step(work, monkeypatch, dry_run=False, error=KILLED_TURN)
 
     _git(work, "clean", "-fdx")
 
@@ -266,6 +268,7 @@ def test_a_pass_killed_in_the_loop_step_keeps_the_edits_after_git_clean(work, mo
     assert _status(work) == ""
     assert patch.is_file() and patch.stat().st_size > 0
     assert state.resolver_error is not None and str(patch) in state.resolver_error
+    assert state.resolver_error.endswith(KILLED_TURN)
 
 
 def _carried_pass(work: Path, monkeypatch: pytest.MonkeyPatch, dry_run: bool) -> CarriedPass:

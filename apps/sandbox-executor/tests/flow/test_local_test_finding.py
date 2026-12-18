@@ -60,14 +60,14 @@ def test_blocked_finding_surfaces_blocked_on_when_present():
             "classification": "environment",
             "failing_ids": ["tests/test_a.py::test_alpha"],
             "blocked_evidence": "test failure environment (blocked): env broken",
-            "blocked_on": "BEAN-42",
+            "blocked_on": "holon-agentic-coder#42",
         }
     }
 
     finding = local_test_failure_finding(1, status)
 
     assert finding is not None
-    expected = "Blocked, not fixable in code: test failure environment (blocked): env broken (blocked_on: BEAN-42)."
+    expected = "Blocked, not fixable in code: test failure environment (blocked): env broken (blocked_on: holon-agentic-coder#42)."
     assert expected in finding.summary
     assert "Report this failure as blocked" in finding.recommendation
 

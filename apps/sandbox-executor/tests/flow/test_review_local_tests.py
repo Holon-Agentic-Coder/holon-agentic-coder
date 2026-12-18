@@ -592,16 +592,16 @@ def test_attach_test_failure_records_parked_record_and_omits_for_flaky_passed():
         ("tests/test_a.py::test_alpha",),
         {"tests/test_a.py::test_alpha": "E env"},
         "sig-env",
-        "BEAN-42",
+        "holon-agentic-coder#42",
         None,
     )
     ci_blocked: dict[str, Any] = {}
     local_tests._attach_test_failure(ci_blocked, blocked, checkpoint_path="/tmp/cp-blocked.json")
 
     assert ci_blocked["test_failure"]["rows"] == ["ACT-0"]
-    assert ci_blocked["test_failure"]["blocked_on"] == "BEAN-42"
+    assert ci_blocked["test_failure"]["blocked_on"] == "holon-agentic-coder#42"
     parked = ci_blocked["test_failure"]["parked_record"]
-    assert parked["blocked_on"] == "BEAN-42"
+    assert parked["blocked_on"] == "holon-agentic-coder#42"
     assert parked["checkpoint_path"] == "/tmp/cp-blocked.json"
     assert parked["rows"] == [{"action_id": "ACT-0", "model_tier": "haiku-x"}]
 

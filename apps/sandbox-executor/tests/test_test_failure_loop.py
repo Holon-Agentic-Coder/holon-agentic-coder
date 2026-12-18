@@ -383,15 +383,15 @@ def test_environment_failure_parks_with_blocked_on_from_evidence() -> None:
         checkpoint_path="/tmp/checkpoints/flow.json",
     )
 
-    outcome = loop.run(*_failing(message="env broken; tracked in BEAN-42"))
+    outcome = loop.run(*_failing(message="env broken; tracked in holon-agentic-coder#42"))
 
     assert outcome.status == "blocked"
     assert outcome.classification == "environment"
     assert outcome.parked is True
-    assert outcome.blocked_on == "BEAN-42"
+    assert outcome.blocked_on == "holon-agentic-coder#42"
     record = outcome.parked_record()
     assert record is not None
-    assert record["blocked_on"] == "BEAN-42"
+    assert record["blocked_on"] == "holon-agentic-coder#42"
     assert record["classification"] == "environment"
     assert record["failing_ids"] == [ALPHA]
     assert record["signature"] == outcome.signature

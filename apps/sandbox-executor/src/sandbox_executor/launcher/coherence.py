@@ -39,7 +39,9 @@ def resolve_flow_proxy_choice(token_reduce: bool = False) -> FlowProxyChoice:
         return FlowProxyChoice(spawn_sidecar=True, attach_running_proxy=False)
     if _explicit_coherence_choice(False) is True:
         return FlowProxyChoice(spawn_sidecar=False, attach_running_proxy=True)
-    return FlowProxyChoice(spawn_sidecar=False, attach_running_proxy=_proxy_port_reachable())
+    if _proxy_port_reachable():
+        return FlowProxyChoice(spawn_sidecar=False, attach_running_proxy=True)
+    return FlowProxyChoice(spawn_sidecar=_coherence_installed(), attach_running_proxy=False)
 
 
 def _token_reduce_opted_out() -> bool:
@@ -92,6 +94,10 @@ def _proxy_port_reachable() -> bool:
 
 def _coherence_image_present() -> bool:
     return proxy_image.local_coherence_image() is not None
+
+
+def _coherence_installed() -> bool:
+    return _coherence_image_present() or bool(shutil.which("holon-coherence"))
 
 
 def _token_reduce_opt_in(token_reduce: bool = False) -> bool:

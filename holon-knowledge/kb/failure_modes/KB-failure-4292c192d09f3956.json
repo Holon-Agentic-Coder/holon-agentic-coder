@@ -1,0 +1,33 @@
+{
+  "kb_id": "KB-failure-4292c192d09f3956",
+  "kb_type": "failure_mode",
+  "version": "1.0",
+  "created_ts": "1970-01-01T00:00:00+00:00",
+  "updated_ts": "1970-01-01T00:00:00+00:00",
+  "created_by": "holon-promotion-engine",
+  "status": "active",
+  "evidence": {},
+  "tags": [
+    "test",
+    "failure_signature",
+    "flaky"
+  ],
+  "human_approved": false,
+  "payload": {
+    "name": "Repeated test failure 4292c192d09f3956",
+    "description": "Reproduced failure across executions with identical context. Execution counts live in the action index and ledgers.",
+    "action": "test_failure",
+    "failure_signature": "4292c192d09f3956",
+    "failing_test_ids": [
+      "apps/sandbox-executor/tests/flow/review/test_consolidated_tree_verification.py::test_a_passing_tree_runs_lint_then_the_test_command_in_that_worktree"
+    ],
+    "classification": "flaky",
+    "stages": [
+      "stage_3",
+      "stage_4"
+    ],
+    "symptoms": [
+      "FAILED apps/sandbox-executor/tests/flow/review/test_consolidated_tree_verification.py::test_a_passing_tree_runs_lint_then_the_test_command_in_that_worktree\n_____ test_a_passing_tree_runs_lint_then_the_test_command_in_that_worktree _____\n[gw0] linux -- Python 3.13.18 /home/holon/.cache/holon-venv/bin/python\ntmp_path = PosixPath('/tmp/pytest-of-holon/pytest-28/popen-gw0/test_a_passing_tree_runs_lint_0')\nrecorded_calls = <function recorded_calls.<locals>.install at 0xffff97fdc180>\n    def test_a_passing_tree_runs_lint_then_the_test_command_in_that_worktree(\n        tmp_path: Path, recorded_calls:"
+    ]
+  }
+}

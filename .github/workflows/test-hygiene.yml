@@ -125,11 +125,11 @@ jobs:
 
       - name: Check JSON and JSONL files (bookkeeping-only push)
         if: steps.bookkeeping.outputs.skip == 'true'
-        run: make lint-json
+        run: python3 scripts/check_json_files.py
 
       - name: Check markdown formatting (bookkeeping-only push)
         if: steps.bookkeeping.outputs.skip == 'true'
-        run: make lint-md
+        run: python3 scripts/pinned_prettier.py --check "**/*.md"
 
       - name: Install system linters
         if: steps.bookkeeping.outputs.skip != 'true'
@@ -137,14 +137,14 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y shellcheck
 
-      - name: Run Makefile lint
+      - name: Run native lint
         if: steps.bookkeeping.outputs.skip != 'true'
         env:
           # why: the merge queue admits only a pull request whose own run passed this check; a queue run has no labels.
           HOLON_ALLOW_MODULE_BUDGET_CHANGE:
             ${{ (contains(github.event.pull_request.labels.*.name, 'module-budget-change') || github.event_name ==
             'merge_group') && '1' || '0' }}
-        run: make lint
+        run: uv run task check && uv run task lint-json && uv run task lint-yaml && uv run task lint-shell
 
       - name: Test clean task
         if: steps.bookkeeping.outputs.skip != 'true'

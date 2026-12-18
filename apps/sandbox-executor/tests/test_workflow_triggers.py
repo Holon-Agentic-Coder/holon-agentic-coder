@@ -209,10 +209,10 @@ def test_the_hygiene_job_checks_module_budgets_against_main_behind_the_maintaine
 
 
 def test_every_hygiene_step_running_the_budget_check_honours_the_maintainer_label():
-    # why: make lint runs task lint, which re-runs the budget check, so a step without the label export fails on its own
+    # why: task lint re-runs the budget check, so the step running uv run task check needs the label export too.
     text = (_workflows_dir() / "test-hygiene.yml").read_text(encoding="utf-8")
     steps = re.split(r"^\s+- name: ", text, flags=re.MULTILINE)
-    checking = [step for step in steps if re.search(r"(make lint|check_module_budgets\.py)\s*$", step, re.MULTILINE)]
+    checking = [step for step in steps if re.search(r"(uv run task check|check_module_budgets\.py)", step)]
     assert len(checking) == 2
     for step in checking:
         assert "contains(github.event.pull_request.labels.*.name, 'module-budget-change')" in step

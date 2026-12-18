@@ -26,6 +26,8 @@ SKIP_ONLY = "steps.bookkeeping.outputs.skip == 'true'"
 PRETTIER_STEP = "Install Prettier"
 JSON_STEP = "Check JSON and JSONL files (bookkeeping-only push)"
 MARKDOWN_STEP = "Check markdown formatting (bookkeeping-only push)"
+NATIVE_JSON_RUN = "        run: python3 scripts/check_json_files.py"
+NATIVE_MARKDOWN_RUN = '        run: python3 scripts/pinned_prettier.py --check "**/*.md"'
 BEFORE_THE_GATE = ("Record job start time", "Checkout repository")
 UNGUARDED = {"CI Timing Gate (Start)", "Upload timing record"}
 MACOS_GATED = ("make.yml", "test-unit.yml")
@@ -320,9 +322,9 @@ def test_hygiene_checks_json_and_markdown_on_a_skip() -> None:
         .endswith("        run: npm install -g --no-audit --no-fund prettier@3.10.2")
     )
     assert by_name[JSON_STEP].condition == by_name[MARKDOWN_STEP].condition == SKIP_ONLY
-    assert by_name[JSON_STEP].text.rstrip().endswith("        run: make lint-json")
-    assert by_name[MARKDOWN_STEP].text.rstrip().endswith("        run: make lint-md")
-    assert by_name["Run Makefile lint"].condition == GUARD
+    assert by_name[JSON_STEP].text.rstrip().endswith(NATIVE_JSON_RUN)
+    assert by_name[MARKDOWN_STEP].text.rstrip().endswith(NATIVE_MARKDOWN_RUN)
+    assert by_name["Run native lint"].condition == GUARD
     assert "fetch-depth: 0" in by_name["Checkout repository"].text
 
 

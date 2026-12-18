@@ -10,11 +10,12 @@ from sandbox_executor.cli.commands._flow_terminal_gate_calibration import (
     CarriedReportReader,
     GatedPullRequest,
     HeadMoveRule,
+    is_carried_report,
     stale_carried_report_cause,
 )
 from sandbox_executor.flow.github.adapter import CI_CHECK_FIELDS, GitHubAdapter, parse_gh_json
 from sandbox_executor.flow.github.ci_policy import _extract_failed_ci_check_names, summarise_ci_checks
-from sandbox_executor.plan_paths import CALIBRATION_REPORT_SUFFIX, PLANS_DIR
+from sandbox_executor.plan_paths import CALIBRATION_REPORT_SUFFIX
 from sandbox_executor.redaction import redact_agent_secrets
 
 DEFAULT_PENDING_CHECK_WAIT_SECONDS = 2700.0
@@ -101,7 +102,7 @@ def _diff_paths(adapter: GitHubAdapter, target: str) -> list[str] | None:
 
 
 def _carries_calibration_report(paths: Sequence[str]) -> bool:
-    return any(path.startswith(f"{PLANS_DIR}/") and path.endswith(CALIBRATION_REPORT_SUFFIX) for path in paths)
+    return any(is_carried_report(path) for path in paths)
 
 
 def _calibration_failure(observed: TerminalVerdict, paths: list[str] | None) -> TerminalVerdict:

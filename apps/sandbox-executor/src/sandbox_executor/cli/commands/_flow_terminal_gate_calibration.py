@@ -56,12 +56,12 @@ def carried_report_refusal_cause(
     )
 
 
-def _is_carried_report(path: str) -> bool:
+def is_carried_report(path: str) -> bool:
     return path.startswith(f"{PLANS_DIR}/") and path.endswith(CALIBRATION_REPORT_SUFFIX)
 
 
 def carried_reports_to_judge(diff_paths: Sequence[str], execution_branch: str) -> tuple[str, ...]:
-    carried = tuple(path for path in diff_paths if _is_carried_report(path))
+    carried = tuple(path for path in diff_paths if is_carried_report(path))
     _, plan_id = split_plan_branch(execution_branch)
     own_report_name = f"{plan_id}{CALIBRATION_REPORT_SUFFIX}"
     own = tuple(path for path in carried if plan_id and path.rsplit("/", 1)[-1] == own_report_name)

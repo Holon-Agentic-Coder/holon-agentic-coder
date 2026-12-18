@@ -141,7 +141,12 @@ def test_cli_json_output_matches_reference(
         ledger_name, "cli-json", {"entry_type": "all", "query": "review"}
     )
     assert status == "ok"
-    assert capsys.readouterr().out == json.dumps(expected, indent=2) + "\n"
+    output = capsys.readouterr().out
+    printed = json.loads(output)
+    assert all((row["source"], row["source_branch"]) == ("canonical", "") for row in printed)
+    stored = [{key: value for key, value in row.items() if key not in ("source", "source_branch")} for row in printed]
+    assert json.dumps(stored, indent=2) == json.dumps(expected, indent=2)
+    assert output.endswith("\n")
 
 
 def test_misspelt_filter_raises_type_error_in_both(tmp_path: Path) -> None:

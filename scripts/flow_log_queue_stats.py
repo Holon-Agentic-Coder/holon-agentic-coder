@@ -2,6 +2,7 @@ from __future__ import annotations
 
 # why: standard library only, so the report runs on a bare checkout beside a copied flow log without the engine
 import argparse
+import os
 import re
 import statistics
 import sys
@@ -18,6 +19,7 @@ MACOS_NAME_FRAGMENT = "macos"
 SECONDS_PER_HOUR = 3600
 DEFAULT_WINDOW_HOURS = 24
 NO_SAMPLES_LINE = "no macOS queue samples"
+LOG_SUFFIX = ".log"
 
 
 @dataclass(frozen=True)
@@ -88,18 +90,38 @@ def positive_int(text: str) -> int:
     return value
 
 
-def log_files(path: Path) -> list[Path]:
-    if path.is_dir():
-        return sorted(path.rglob("*.log"))
-    return [path]
+def warn_unreadable(path: Path | str, error: OSError) -> None:
+    print(f"warning: cannot read {path}: {error.strerror or error}", file=sys.stderr)
+
+
+def warn_unlistable(error: OSError) -> None:
+    warn_unreadable(error.filename, error)
+
+
+def directory_log_files(directory: Path) -> list[Path] | None:
+    listings = [(Path(parent), names) for parent, _, names in os.walk(directory, onerror=warn_unlistable)]
+    # why: os.walk yields the top directory first whenever it can be listed, so no listing at all means it could not
+    if not listings:
+        return None
+    return sorted(parent / name for parent, names in listings for name in names if name.endswith(LOG_SUFFIX))
 
 
 def read_lines(path: Path) -> list[str] | None:
     try:
         return path.read_text(encoding="utf-8", errors="replace").splitlines()
     except OSError as error:
-        print(f"warning: cannot read {path}: {error.strerror or error}", file=sys.stderr)
+        warn_unreadable(path, error)
         return None
+
+
+def source_lines(path: Path) -> list[str] | None:
+    # why: os.path.isdir answers False where Path.is_dir raises on a path inside an unsearchable directory
+    if not os.path.isdir(path):
+        return read_lines(path)
+    log_files = directory_log_files(path)
+    if log_files is None:
+        return None
+    return [line for log_file in log_files for line in read_lines(log_file) or []]
 
 
 def scan(lines: Iterable[str]) -> tuple[list[Sample], int]:
@@ -129,16 +151,13 @@ def main(argv: list[str] | None = None) -> int:
     skipped = 0
     sources_read = 0
     for path in args.paths:
-        is_directory = path.is_dir()
-        sources_read += is_directory
-        for log_file in log_files(path):
-            lines = read_lines(log_file)
-            if lines is None:
-                continue
-            sources_read += not is_directory
-            found, unusable = scan(lines)
-            samples.extend(found)
-            skipped += unusable
+        lines = source_lines(path)
+        if lines is None:
+            continue
+        sources_read += 1
+        found, unusable = scan(lines)
+        samples.extend(found)
+        skipped += unusable
     for line in render(summarise(samples, args.window_hours), skipped):
         print(line)
     return 0 if sources_read else 1

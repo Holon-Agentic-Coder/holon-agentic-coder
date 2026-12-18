@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import ast
+import os
 import sys
+from collections.abc import Iterator
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -41,6 +43,15 @@ def write_log(path: Path, lines: list[str]) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     return path
+
+
+@pytest.fixture
+def unlistable_directory(tmp_path: Path) -> Iterator[Path]:
+    directory = tmp_path / "locked"
+    write_log(directory / "flow.log", [settled_line("2026-01-01T01:00:00Z", "macos-tests", 10)])
+    directory.chmod(0o000)
+    yield directory
+    directory.chmod(0o700)
 
 
 def utc(text: str) -> datetime:
@@ -140,12 +151,15 @@ def test_main_reads_only_log_files_of_a_directory_tree(tmp_path: Path, capsys: p
     write_log(tmp_path / "a.log", [settled_line("2026-01-01T01:00:00Z", "macos-tests", 10)])
     write_log(tmp_path / "nested" / "b.log", [settled_line("2026-01-01T02:00:00Z", "macos-tests", 30)])
     write_log(tmp_path / "notes.txt", [settled_line("2026-01-01T03:00:00Z", "macos-tests", 900)])
+    (tmp_path / "archive.log").mkdir()
 
     assert main([str(tmp_path)]) == 0
-    assert capsys.readouterr().out.splitlines() == [
+    captured = capsys.readouterr()
+    assert captured.out.splitlines() == [
         "2026-01-01T00:00:00Z count=2 median=20.0s longest=30s",
         "skipped=0",
     ]
+    assert captured.err == ""
 
 
 def test_main_warns_about_a_missing_path_and_still_reports_the_readable_one(
@@ -168,6 +182,41 @@ def test_main_exits_one_when_no_path_could_be_read(tmp_path: Path, capsys: pytes
     captured = capsys.readouterr()
     assert captured.out.splitlines() == ["no macOS queue samples", "skipped=0"]
     assert str(missing) in captured.err
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root lists a mode-000 directory, so the premise cannot hold")
+def test_main_warns_and_exits_one_when_the_only_directory_cannot_be_listed(
+    unlistable_directory: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert main([str(unlistable_directory)]) == 1
+    captured = capsys.readouterr()
+    assert captured.out.splitlines() == ["no macOS queue samples", "skipped=0"]
+    assert f"warning: cannot read {unlistable_directory}: " in captured.err
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root lists a mode-000 directory, so the premise cannot hold")
+def test_main_warns_about_an_unlistable_subdirectory_and_still_reports_the_rest(
+    unlistable_directory: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    parent = unlistable_directory.parent
+    write_log(parent / "flow.log", [settled_line("2026-01-01T02:00:00Z", "macos-tests", 30)])
+
+    assert main([str(parent)]) == 0
+    captured = capsys.readouterr()
+    assert captured.out.splitlines() == ["2026-01-01T00:00:00Z count=1 median=30.0s longest=30s", "skipped=0"]
+    assert f"warning: cannot read {unlistable_directory}: " in captured.err
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads through a mode-000 directory, so the premise cannot hold")
+def test_main_warns_and_exits_one_for_a_file_inside_an_unsearchable_directory(
+    unlistable_directory: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    log = unlistable_directory / "flow.log"
+
+    assert main([str(log)]) == 1
+    captured = capsys.readouterr()
+    assert captured.out.splitlines() == ["no macOS queue samples", "skipped=0"]
+    assert f"warning: cannot read {log}: " in captured.err
 
 
 def test_main_reports_no_samples_for_non_macos_checks(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:

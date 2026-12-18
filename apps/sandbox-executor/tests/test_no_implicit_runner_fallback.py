@@ -4,10 +4,20 @@ from pathlib import Path
 
 import pytest
 from sandbox_executor import agent_capabilities, agent_defaults
+from sandbox_executor.entrypoint.execution_args import ExecutionArgs
+from sandbox_executor.flow.context import FlowContext
+from sandbox_executor.flow.review.container_agent import container_agent
 from sandbox_executor.launcher import role_dispatch
 
 SRC_ROOT = Path(__file__).resolve().parents[1] / "src" / "sandbox_executor"
 ANTIGRAVITY_DEFAULT_MODEL = "gemini-3.8-flash-medium"
+
+
+def test_no_source_module_names_the_implicit_fallback_runner() -> None:
+    needle = "FALLBACK" + "_AGENT"
+    offenders = [path for path in SRC_ROOT.rglob("*.py") if needle in path.read_text(encoding="utf-8")]
+
+    assert offenders == []
 
 
 def test_the_antigravity_default_model_is_named_only_by_its_runner_spec() -> None:
@@ -63,3 +73,31 @@ def test_dispatch_refuses_the_inherit_placeholder_before_launch(monkeypatch: pyt
 
     with pytest.raises(agent_defaults.UnmappedAgentRunnerError):
         role_dispatch.dispatch_role_agent("planner", "inherit", None, [])
+
+
+def test_from_argv_requires_a_runner() -> None:
+    with pytest.raises(agent_defaults.MissingAgentRunnerError, match="runner"):
+        ExecutionArgs.from_argv(["executor", "plan-branch"])
+
+
+@pytest.mark.parametrize("argv_tail", [[], [""]])
+def test_from_argv_requires_a_model(argv_tail: list[str]) -> None:
+    with pytest.raises(agent_defaults.MissingModelError, match="Model is mandatory"):
+        ExecutionArgs.from_argv(["executor", "plan-branch", "claude-agent", *argv_tail])
+
+
+def test_from_argv_accepts_an_explicit_runner_and_model() -> None:
+    args = ExecutionArgs.from_argv(["executor", "plan-branch", "claude-agent", "claude-opus-5-5"])
+
+    assert (args.agent_name, args.model_name, args.partial_branch) == ("claude-agent", "claude-opus-5-5", None)
+
+
+def test_flow_context_defaults_to_an_unresolved_runner_and_model() -> None:
+    context = FlowContext()
+
+    assert (context.agent, context.model) == ("", "")
+
+
+def test_container_agent_passes_the_runner_or_the_inherit_placeholder() -> None:
+    assert container_agent(FlowContext(agent="claude-agent")) == "claude-agent"
+    assert container_agent(FlowContext()) == "inherit"

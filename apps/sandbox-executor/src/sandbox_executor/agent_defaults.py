@@ -7,7 +7,6 @@ from dataclasses import dataclass
 
 from sandbox_executor import local_llm, local_llm_container
 from sandbox_executor.agent_capabilities import DEFAULT_MODELS as DEFAULT_MODELS
-from sandbox_executor.agent_capabilities import FALLBACK_AGENT as FALLBACK_AGENT
 from sandbox_executor.agent_capabilities import UnmappedAgentRunnerError as UnmappedAgentRunnerError
 from sandbox_executor.agent_capabilities import _all_runner_capabilities
 from sandbox_executor.agent_capabilities import default_model_for as default_model_for

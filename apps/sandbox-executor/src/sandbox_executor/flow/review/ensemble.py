@@ -15,6 +15,7 @@ from sandbox_executor.flow.git_refs import _resolve_branch_ref
 from sandbox_executor.flow.github import pr_links
 from sandbox_executor.flow.github.pr import generate_semantic_pr_metadata
 from sandbox_executor.flow.github.watch_merges import MergeWatchError, repo_from_remote
+from sandbox_executor.flow.review.container_agent import container_agent
 from sandbox_executor.flow.review.delta_review import selective_rereview_plan, take_selective_plan
 from sandbox_executor.flow.review.delta_review_forwarding import discard_forwarded_decision, forward_scoped_decision
 from sandbox_executor.flow.review.delta_review_request import scoped_review_request
@@ -198,7 +199,7 @@ def _build_review_container_args(
     target_ref = target.raw or target.head_branch or "HEAD"
     container_args = [
         target_ref,
-        context.agent or "inherit",
+        container_agent(context),
         context.model or "inherit",
         f"--max-iterations={_ENGINE_PASSES_PER_DISPATCH}",
         f"--iteration={iteration}",

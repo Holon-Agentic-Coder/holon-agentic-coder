@@ -16,6 +16,7 @@ from sandbox_executor.flow.review import carried_findings, ledger_commit, loop_s
 from sandbox_executor.flow.review.approval_fingerprint import approval_fingerprint_of, approval_record
 from sandbox_executor.flow.review.approval_gates import gates_summary
 from sandbox_executor.flow.review.carried_findings import merge_findings
+from sandbox_executor.flow.review.container_agent import container_agent
 from sandbox_executor.flow.review.ids import build_review_id
 from sandbox_executor.flow.review.iteration_history import collect_iteration_history
 from sandbox_executor.flow.review.ledger_commit import _commit_pending_ledger_rows
@@ -287,7 +288,7 @@ def _finalize_loop(rt: _LoopRuntime, state: _ReviewLoopState) -> dict[str, Any]:
     consensus_data = _build_consensus_data(
         state,
         _ConsensusMetadata(
-            rt.context.agent or "inherit",
+            container_agent(rt.context),
             rt.context.model or "inherit",
             rt.ensemble_size,
             base_branch,

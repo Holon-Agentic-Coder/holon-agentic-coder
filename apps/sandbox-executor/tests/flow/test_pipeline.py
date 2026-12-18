@@ -76,6 +76,8 @@ class TestFlowStages:
             intent_branch="I-12345-slug/_",
             plan_branch="I-12345-slug/P-12345-agent-model/_",
             execution_branch="I-12345-slug/P-12345-agent-model/E-12345-action/_",
+            agent="claude-agent",
+            model="claude-opus-5-5",
             dry_run=True,
         )
         plan_res = run_plan_stage(ctx)

@@ -3,8 +3,6 @@ from __future__ import annotations
 from sandbox_executor.agent_id import normalise_agent_id
 from sandbox_executor.runners import RUNNER_SPECS, ModelCapability, runner_spec_for
 
-FALLBACK_AGENT = "antigravity-agent"
-
 DEFAULT_MODELS: dict[str, str] = {agent_id: spec.default_model for agent_id, spec in RUNNER_SPECS.items()}
 
 _LOCAL_MODEL_CAPABILITY = ModelCapability(

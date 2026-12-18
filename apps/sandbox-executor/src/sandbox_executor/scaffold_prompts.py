@@ -1,3 +1,5 @@
+from sandbox_executor.scaffold_recurring_rules import EXECUTOR_RECURRING_RULES, PLANNER_RECURRING_RULES
+
 PLANNER_TEMPLATE = """You are an autonomous planning agent. Your 'free will' applies to how you choose the strategy
 for decomposing an intent, balancing entropy, cost, impact, learning value, and expected value within the project
 unique world ruleset and constraints. You are encouraged to explore low-probability actions where they provide
@@ -57,6 +59,11 @@ The touch set and scope expansion section format is as below.
 ```
 """
 
+PLANNER_TEMPLATE = PLANNER_TEMPLATE.replace(
+    "The touch set and scope expansion section format is as below.",
+    PLANNER_RECURRING_RULES + "The touch set and scope expansion section format is as below.",
+)
+
 EXECUTOR_TEMPLATE = """You are an autonomous execution agent operating directly inside the repository workspace at
 `{repo_dir}`. Your task is to implement the plan `{plan_id}` for intent `{intent_id}` by directly writing, modifying,
 creating, and deleting codebase files.
@@ -90,6 +97,10 @@ creating, and deleting codebase files.
 {intent_json}
 ```
 """
+
+EXECUTOR_TEMPLATE = EXECUTOR_TEMPLATE.replace(
+    "**Plan Content:** {plan_content}", EXECUTOR_RECURRING_RULES + "**Plan Content:** {plan_content}"
+)
 
 REVIEW_LOOP_TEMPLATE = """# Holon Review Loop Agent Instructions
 

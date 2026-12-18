@@ -15,8 +15,8 @@ import sandbox_executor.git as executor_git
 from sandbox_executor.entrypoint import planner_run
 from sandbox_executor.entrypoint.executor import outcome as executor_outcome
 from sandbox_executor.entrypoint.executor import pre_push
-from sandbox_executor.entrypoint.executor.swallowed_failure import log_swallowed_failure
 from sandbox_executor.entrypoint.planner_helpers import PlanContext
+from sandbox_executor.entrypoint.swallowed_failure import log_swallowed_failure
 from sandbox_executor.entrypoint.test_failure_classify import RerunResult
 from sandbox_executor.entrypoint.test_failure_loop import FixRequest, LoopPorts, TestFailureLoop
 from sandbox_executor.entrypoint.test_failure_record import STAGE_3, TestFailureEvidence
@@ -42,7 +42,7 @@ CALL_SITES = (
 BROAD_TYPE_NAMES = frozenset({"Exception", "BaseException"})
 VISIBLE_CALL_MARKERS = ("log", "warn", "print", "report", "error", "write", "debug", "info", "exception")
 HELPER_NAME = "log_swallowed_failure"
-HELPER_LOGGER = "sandbox_executor.entrypoint.executor.swallowed_failure"
+HELPER_LOGGER = "sandbox_executor.entrypoint.swallowed_failure"
 
 SENTINEL = "SENTINEL-CREDENTIAL-SHOULD-NEVER-BE-LOGGED"
 LEDGER_CONFLICT_PATH = "holon-knowledge/ledger/plans.jsonl"
@@ -62,10 +62,10 @@ assert {EXECUTOR_PACKAGE!r} not in sys.modules
 try:
     raise RuntimeError({SENTINEL!r})
 except Exception as e:
-    from sandbox_executor.entrypoint.executor.swallowed_failure import log_swallowed_failure
+    from sandbox_executor.entrypoint.swallowed_failure import log_swallowed_failure
 
     log_swallowed_failure("agent run", e)
-assert {EXECUTOR_PACKAGE!r} in sys.modules
+assert {EXECUTOR_PACKAGE!r} not in sys.modules
 """
 
 SILENT_HANDLER_SOURCES = (

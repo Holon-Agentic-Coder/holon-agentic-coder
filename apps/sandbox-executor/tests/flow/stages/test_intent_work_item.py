@@ -170,6 +170,23 @@ def test_the_intent_ledger_row_persists_only_the_integer_work_item(
     assert OPEN_ISSUE["title"] not in file_contents[row_path].writes[-1]
 
 
+def test_the_intent_ledger_row_records_the_recut_object(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    recut = {"supersedes_intent": "I-1797253000-first-cut", "reason": "The earlier scope left out a needed file."}
+    intent_json_data = {
+        **default_assumptions_fields(),
+        "branch": "I-1797253424",
+        "slug": "hac-flow-github-issues-v2",
+        "goal": "Drive issue #815 from the flow",
+        "work_item": 815,
+        "recut": recut,
+    }
+
+    _run_calls, _start_calls, file_contents = _run_intent_creator(monkeypatch, tmp_path, intent_json_data)
+    row_path = next(key for key in file_contents if "ledger/pending/intents/" in key)
+
+    assert json.loads(file_contents[row_path].writes[-1].strip())["recut"] == recut
+
+
 def test_release_flow_work_item_ignores_intents_without_a_valid_work_item(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

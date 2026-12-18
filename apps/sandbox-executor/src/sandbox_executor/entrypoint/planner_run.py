@@ -30,6 +30,7 @@ from sandbox_executor.entrypoint.planner_helpers import (
     run_cmd,
     split_replan_feedback,
 )
+from sandbox_executor.entrypoint.swallowed_failure import log_swallowed_failure
 from sandbox_executor.formatting import PlanFormatError, format_plan_markdown
 from sandbox_executor.ledger import atomic_ledger_append, read_merged_rows, validate_ledger_file_unique_ids
 from sandbox_executor.ledger.fragments import ledger_commit_paths
@@ -179,9 +180,6 @@ def run_authoring_stage(
                 prompt_file=prompt_file,
             )
         except Exception as e:
-            # why: a module-level import would run the executor package initialiser, which imports this module back
-            from sandbox_executor.entrypoint.executor.swallowed_failure import log_swallowed_failure
-
             log_swallowed_failure("agent run", e)
             agent_error = f"Exception running agent: {e}"
         finally:

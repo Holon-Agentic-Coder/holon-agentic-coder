@@ -281,6 +281,9 @@ def test_worktree_roles_add_only_the_worktree_mounts_and_pin_the_workspace(
     reduced = _remove_argv_pair(reduced, ["-e", "UV_FROZEN=1"])
     if role == "intent-creator":
         reduced = _remove_argv_pair(reduced, ["-v", f"{intent_file}:/tmp/intent.json:ro"])
+        baseline = _remove_argv_pair(baseline, ["-v", "/mock:/mock"])
+        # why: the intent-creator never invokes a runner, so its launch argv carries no runner session mount.
+        assert not any("/mock" in argument for argument in review)
     assert reduced == baseline
     assert not any(a.startswith("HOLON_") for a in review)
     baseline_pins = {"HOLON_TARGET_WORKTREE": "/home/dev/own-checkout", "HOLON_ROLE": "unmounted-role"}

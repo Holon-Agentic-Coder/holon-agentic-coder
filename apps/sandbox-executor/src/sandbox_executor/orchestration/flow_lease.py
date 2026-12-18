@@ -4,7 +4,7 @@ import contextlib
 import os
 import re
 import socket
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Generator
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -167,7 +167,7 @@ def held_flow_lease(
     request: FlowLeaseRequest,
     *,
     alive: Callable[[int], bool] = pid_alive,
-) -> Iterator[SlotLease]:
+) -> Generator[SlotLease]:
     lease = claim_flow_lease(lease_dir, request, alive=alive)
     try:
         yield lease

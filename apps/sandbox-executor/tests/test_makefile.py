@@ -747,3 +747,140 @@ def test_lint_md_fails_on_unformatted_fixture(tmp_path: pathlib.Path) -> None:
     assert result.returncode != 0, f"Expected non-zero exit code, got {result.returncode}"
     assert "Markdown formatting check failed" in result.stdout
     assert invocation_record.read_text(encoding="utf-8").splitlines() == ["--check", str(fixture_dir)], result.stderr
+
+
+def _create_stopped_daemon_docker(bin_dir: pathlib.Path) -> None:
+    _write_exe(bin_dir / "docker", '#!/bin/sh\nif [ "$1" = "info" ]; then exit 1; fi\necho "Docker version 27.0.0"\n')
+
+
+def _create_make_reporting(bin_dir: pathlib.Path, version_line: str) -> pathlib.Path:
+    reporting_make = bin_dir / "reporting-make"
+    _write_exe(
+        reporting_make,
+        f'#!/bin/sh\nif [ "$1" = "--version" ]; then echo "{version_line}"; exit 0; fi\nexec make "$@"\n',
+    )
+    return reporting_make
+
+
+def _healthy_env(tmp_path: pathlib.Path) -> dict[str, str]:
+    return _setup_mock_env(tmp_path, mock_gh=_create_auth_gh, mock_openssl=_create_openssl)
+
+
+HEALTHY_PROBE_REPORTS = (
+    ("Checking GNU Make...", "✅ Found: GNU Make"),
+    ("Checking uv...", "✅ Found: uv 0.12.0"),
+    ("Checking npx (Prettier)...", "✅ Found: npx v11.0.0"),
+    ("Checking GitHub CLI (gh)...", "✅ Found: gh version 2.50.0"),
+    ("Checking OpenSSL...", "✅ Found: OpenSSL 3.0.0"),
+    ("Checking Docker CLI...", "✅ Found: Docker version 27.0.0"),
+    ("Checking Docker Buildx...", "✅ Found: github.com/docker/buildx v0.15.0"),
+    ("Checking Docker daemon status...", "✅ Running"),
+)
+ONE_ADVISORY_WARNING = "but 1 optional/advisory check(s) raised warnings"
+
+
+def test_check_prerequisites_reports_every_tool_found_when_all_are_healthy(tmp_path: pathlib.Path) -> None:
+    result = _run_make(["check-prerequisites", OS_LINUX], env=_healthy_env(tmp_path))
+
+    assert result.returncode == 0, result.stdout
+    probes = _probe_lines(result.stdout)
+    assert len(probes) == len(HEALTHY_PROBE_REPORTS), result.stdout
+    for probe, (label, report) in zip(probes, HEALTHY_PROBE_REPORTS, strict=True):
+        assert probe.startswith(label), probe
+        assert report in probe, probe
+    assert "⚠️" not in result.stdout, result.stdout
+    assert "❌" not in result.stdout, result.stdout
+    assert "All prerequisites are satisfied!" in result.stdout
+
+
+def test_check_docker_reports_cli_buildx_and_running_daemon_when_healthy(tmp_path: pathlib.Path) -> None:
+    result = _run_make(["check-docker", OS_LINUX, "AUTO_INSTALL=false"], env=_healthy_env(tmp_path))
+
+    assert result.returncode == 0, result.stdout
+    for _label, report in HEALTHY_PROBE_REPORTS[-3:]:
+        assert report in result.stdout, result.stdout
+    assert "❌" not in result.stdout, result.stdout
+
+
+@pytest.mark.parametrize(
+    ("detected_os", "install_hint"),
+    [(OS_LINUX, "your distribution's make package"), (OS_DARWIN, "brew install make")],
+)
+def test_check_prerequisites_warns_without_failing_when_make_is_below_the_minimum(
+    tmp_path: pathlib.Path, detected_os: str, install_hint: str
+) -> None:
+    result = _run_make(["check-prerequisites", detected_os, "MIN_MAKE_VERSION=99.0"], env=_healthy_env(tmp_path))
+
+    assert result.returncode == 0, result.stdout
+    assert "Below minimum: found GNU Make version" in result.stdout
+    assert "minimum is 99.0" in result.stdout
+    assert install_hint in result.stdout
+    assert ONE_ADVISORY_WARNING in result.stdout
+    assert "All prerequisites are satisfied!" not in result.stdout
+
+
+def test_check_prerequisites_accepts_the_running_make_at_the_default_minimum(tmp_path: pathlib.Path) -> None:
+    result = _run_make(["check-prerequisites", OS_LINUX], env=_healthy_env(tmp_path))
+
+    makefile_lines = (_get_repo_root() / "Makefile").read_text(encoding="utf-8").splitlines()
+    assert "MIN_MAKE_VERSION ?= 3.81" in makefile_lines
+    assert "✅ Found: GNU Make" in result.stdout, result.stdout
+    assert "Below minimum" not in result.stdout
+    assert "is recommended" not in result.stdout
+
+
+def test_stopped_daemon_fails_check_docker_but_only_warns_in_check_prerequisites(tmp_path: pathlib.Path) -> None:
+    env = _setup_mock_env(
+        tmp_path,
+        mock_gh=_create_auth_gh,
+        mock_openssl=_create_openssl,
+        mock_docker=_create_stopped_daemon_docker,
+    )
+
+    docker_result = _run_make(["check-docker", OS_LINUX, "AUTO_INSTALL=false"], env=env)
+    assert docker_result.returncode == MAKE_RECIPE_FAILURE_EXIT, docker_result.stdout
+    assert "❌ Stopped: Docker daemon is not running" in docker_result.stdout
+    assert "sudo systemctl start docker" in docker_result.stdout
+
+    prerequisites_result = _run_make(["check-prerequisites", OS_LINUX, "AUTO_INSTALL=false"], env=env)
+    assert prerequisites_result.returncode == 0, prerequisites_result.stdout
+    assert "❌ Stopped: Docker daemon is not running" in prerequisites_result.stdout
+    assert ONE_ADVISORY_WARNING in prerequisites_result.stdout
+
+
+# why: runners export CI=true; AUTO_INSTALL turning on there would start a Docker install inside CI.
+def test_ci_keeps_auto_install_off_and_a_missing_docker_advisory(tmp_path: pathlib.Path) -> None:
+    env = _setup_mock_env(tmp_path, mock_gh=_create_auth_gh, mock_openssl=_create_openssl, mock_docker=False)
+    env["CI"] = "true"
+    env.pop("AUTO_INSTALL", None)
+
+    docker_result = _run_make(["check-docker", OS_LINUX], env=env)
+    assert docker_result.returncode == MAKE_RECIPE_FAILURE_EXIT, docker_result.stdout
+    assert "❌ Missing: Docker CLI not found" in docker_result.stdout
+    assert "Installing Docker" not in docker_result.stdout
+
+    prerequisites_result = _run_make(["check-prerequisites", OS_LINUX], env=env)
+    assert prerequisites_result.returncode == 0, prerequisites_result.stdout
+    assert ONE_ADVISORY_WARNING in prerequisites_result.stdout
+
+
+@pytest.mark.parametrize(
+    ("version_line", "expected_warning"),
+    [
+        ("GNU Make 3.80", "Below minimum: found GNU Make version 3.80, minimum is 3.81"),
+        ("GNU Make", "Below minimum: found GNU Make version unreported, minimum is 3.81"),
+        ("bmake 20240101", "Found non-GNU make: bmake 20240101"),
+    ],
+)
+def test_check_prerequisites_warns_once_for_an_old_unversioned_or_non_gnu_make(
+    tmp_path: pathlib.Path, version_line: str, expected_warning: str
+) -> None:
+    env = _healthy_env(tmp_path)
+    reporting_make = _create_make_reporting(tmp_path / "bin", version_line)
+
+    result = _run_make(["check-prerequisites", OS_LINUX, f"MAKE={reporting_make}"], env=env)
+
+    assert result.returncode == 0, result.stdout
+    assert expected_warning in result.stdout, result.stdout
+    assert "your distribution's make package" in result.stdout
+    assert ONE_ADVISORY_WARNING in result.stdout

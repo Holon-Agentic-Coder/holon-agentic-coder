@@ -1,9 +1,14 @@
 from __future__ import annotations
 
 import dataclasses
+import itertools
+import re
+from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
+from sandbox_executor.flow import run_review_loop
 from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.review import iteration_attribution
 from sandbox_executor.flow.review.iteration_attribution import (
@@ -15,7 +20,14 @@ from sandbox_executor.flow.review.iteration_attribution import (
 )
 from sandbox_executor.flow.review.resolver_timing import _log_resolver_pass_timing
 
-_ATTRIBUTION_MARKER = "[Review Loop] Iteration "
+from tests.review_fakes import FakeEnsemble, objecting_reviewer
+from tests.test_review_dispatch import EXEC_TARGET
+from tests.test_review_loop import _ensemble_ctx, _LoopStubs
+
+_ATTRIBUTION = re.compile(
+    r"\[Review Loop\] Iteration (\d+) took (\d+\.\d)s: model API (.+), host CPU (.+), tests (.+), "
+    r"unattributed (\d+\.\d)s$"
+)
 
 
 class _ScriptedClock:
@@ -37,7 +49,11 @@ def _runtime(clock, context: FlowContext | None = None) -> SimpleNamespace:
 
 
 def _attribution_lines(context: FlowContext) -> list[str]:
-    return [line.split("] ", 1)[1] for line in context.logs if _ATTRIBUTION_MARKER in line]
+    return [match.group(0) for match in _attributions(context)]
+
+
+def _attributions(context: FlowContext) -> list[re.Match[str]]:
+    return [match for line in context.logs if (match := _ATTRIBUTION.search(line))]
 
 
 def _has_iteration_record(context: FlowContext) -> bool:
@@ -269,3 +285,80 @@ def test_iteration_scope_reports_credited_ci_wait_under_tests_and_keeps_it_in_th
         "took 600.0s: model API not measured, host CPU not measured, "
         "tests 480.0s (local tests not measured), unattributed 120.0s"
     )
+
+
+def _unresolving_resolver(target, iteration, findings, action_ids, rejected_findings):
+    return {"dispositions": [], "head_sha": target.head_sha, "pushed": False}
+
+
+def _run_loop_on_a_ticking_clock(
+    tmp_path: Path, ensemble: FakeEnsemble, **loop_arguments: Any
+) -> tuple[dict[str, Any], FlowContext]:
+    context = _ensemble_ctx(tmp_path)
+    seconds = itertools.count(step=1.0)
+    with _LoopStubs():
+        review = run_review_loop(
+            context,
+            target=EXEC_TARGET,
+            max_iterations=2,
+            run_ensemble_fn=ensemble,
+            clock=lambda: next(seconds),
+            sleep=lambda _: None,
+            **loop_arguments,
+        )
+    return review, context
+
+
+def _run_two_objected_iterations(tmp_path: Path, ensemble: FakeEnsemble) -> FlowContext:
+    _, context = _run_loop_on_a_ticking_clock(
+        tmp_path, ensemble, ensemble_size=1, run_resolver_fn=_unresolving_resolver
+    )
+    return context
+
+
+def _lines_containing(context: FlowContext, text: str) -> list[str]:
+    return [line for line in context.logs if text in line]
+
+
+def test_review_loop_logs_exactly_one_attribution_line_per_iteration(tmp_path: Path) -> None:
+    ensemble = FakeEnsemble([objecting_reviewer(1)])
+
+    context = _run_two_objected_iterations(tmp_path, ensemble)
+
+    assert len(ensemble.calls) == 2
+    assert [attribution.group(1) for attribution in _attributions(context)] == ["1", "2"]
+    assert len(_lines_containing(context, " took ")) == 2
+
+
+def test_review_loop_measures_the_reviewer_ensemble_and_leaves_an_injected_resolver_unmeasured(tmp_path: Path) -> None:
+    context = _run_two_objected_iterations(tmp_path, FakeEnsemble([objecting_reviewer(1)]))
+
+    first, second = _attributions(context)
+    for attribution in (first, second):
+        wall, model_api, host_cpu, tests, unattributed = attribution.groups()[1:]
+        assert model_api == "1.0s (resolver container not measured)"
+        assert host_cpu == "not measured"
+        assert tests == "not measured"
+        assert float(unattributed) == pytest.approx(float(wall) - 1.0)
+
+
+def test_review_loop_logs_one_attribution_line_for_a_single_approved_iteration(tmp_path: Path) -> None:
+    ensemble = FakeEnsemble()
+
+    review, context = _run_loop_on_a_ticking_clock(tmp_path, ensemble, ensemble_size=3)
+
+    assert review["consensus"]["approved"] is True
+    assert len(ensemble.calls) == 1
+    [attribution] = _attributions(context)
+    assert attribution.group(1) == "1"
+    assert attribution.group(5) == "0.0s (local tests not measured)"
+
+
+def test_review_loop_keeps_its_existing_iteration_lines_next_to_the_attribution_line(tmp_path: Path) -> None:
+    context = _run_two_objected_iterations(tmp_path, FakeEnsemble([objecting_reviewer(1)]))
+
+    for iteration in (1, 2):
+        assert len(_lines_containing(context, f"[Review Loop] Starting review iteration {iteration}/2 ")) == 1
+        assert len(_lines_containing(context, f"[Review Loop] iteration {iteration} review: ok (")) == 1
+        assert len(_lines_containing(context, f"[Review Loop] Iteration {iteration} took ")) == 1
+    assert len(_lines_containing(context, "[Review Loop] Iteration budget (2) exhausted without consensus.")) == 1

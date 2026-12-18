@@ -81,7 +81,7 @@ def test_message_carries_only_slug_and_pull_request_number() -> None:
 
 def test_no_topic_sends_nothing_and_returns_false(caplog: pytest.LogCaptureFixture) -> None:
     post = RecordingPost()
-    with caplog.at_level(logging.DEBUG):
+    with caplog.at_level(logging.DEBUG, logger="sandbox_executor.flow_completion_notice"):
         assert send_completion_notice("slug", 7, environ={ENV_NTFY_SERVER: _SERVER}, post=post) is False
     assert post.calls == []
     assert "no ntfy topic is configured" in caplog.text

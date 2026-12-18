@@ -608,6 +608,10 @@
     "is_marked_open",
     "validate_intent_questions"
   ],
+  "sandbox_executor.flow.ledger_in_flight_rows": [
+    "InFlightLedgerRows",
+    "read_in_flight_ledger_rows"
+  ],
   "sandbox_executor.flow.ledger_interleave": [
     "LEDGER_DIR_PREFIX",
     "interleave_ledger_rows",

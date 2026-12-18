@@ -537,7 +537,8 @@ def test_dry_run_never_dispatches_reviewers(tmp_path):
 def test_entrypoint_exits_one_when_the_consensus_lacks_an_approved_ensemble_verdict(tmp_path, monkeypatch):
     (tmp_path / "holon-knowledge" / "ledger").mkdir(parents=True)
     loop_result = {"target": "I-100-test", "consensus": {"approved": True, "iterations": 1}}
-    monkeypatch.setattr(sys, "argv", ["review_loop", "I-100-test", f"--target-worktree={tmp_path}"])
+    runner_args = ["--agent=claude-agent", "--model=claude-fable-5-2"]
+    monkeypatch.setattr(sys, "argv", ["review_loop", "I-100-test", *runner_args, f"--target-worktree={tmp_path}"])
     monkeypatch.setattr(
         "sandbox_executor.entrypoint.review_loop.check_and_resolve_stage_conflicts", lambda *_a, **_kw: None
     )

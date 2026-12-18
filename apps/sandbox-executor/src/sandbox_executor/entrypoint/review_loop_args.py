@@ -18,12 +18,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--agent",
         default=None,
-        help="Agent runner to execute (default: the fallback runner, antigravity-agent).",
+        help="Agent runner to execute. Mandatory: pass this flag or the positional runner; there is no default.",
     )
     parser.add_argument(
         "--model",
         default=None,
-        help="Model name to pass to agent (default: the runner's default model).",
+        help="Model name to pass to agent. Mandatory: pass this flag or the positional model; there is no default.",
     )
     parser.add_argument(
         "--max-iterations",
@@ -138,3 +138,17 @@ def build_parser() -> argparse.ArgumentParser:
         help="Worktree-relative JSON file of the host's scoped delta-review decision for this pass.",
     )
     return parser
+
+
+def _first_non_blank(*values: str | None) -> str:
+    return next((value.strip() for value in values if value and value.strip()), "")
+
+
+def require_agent_and_model(parser: argparse.ArgumentParser, args: argparse.Namespace) -> tuple[str, str]:
+    agent_name = _first_non_blank(args.agent, args.pos_agent)
+    if not agent_name:
+        parser.error("Agent runner is mandatory: pass --agent or the positional runner; there is no default.")
+    model_name = _first_non_blank(args.model, args.pos_model)
+    if not model_name:
+        parser.error("Model is mandatory: pass --model or the positional model; there is no default.")
+    return agent_name, model_name

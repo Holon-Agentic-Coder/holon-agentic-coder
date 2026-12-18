@@ -7,13 +7,7 @@ from datetime import UTC, datetime
 from enum import StrEnum
 from typing import Any
 
-from sandbox_executor.agent_defaults import (
-    DEFAULT_MODELS,
-    FALLBACK_AGENT,
-    LEGACY_DEFAULT_AGENT,
-    LEGACY_DEFAULT_MODEL,
-    normalise_agent_id,
-)
+from sandbox_executor.agent_defaults import LEGACY_DEFAULT_AGENT, LEGACY_DEFAULT_MODEL
 from sandbox_executor.budgets import format_stage_summary
 from sandbox_executor.flow.constants import CURRENT_CONTEXT_SCHEMA_VERSION
 from sandbox_executor.flow.stage_status import (
@@ -138,9 +132,9 @@ class FlowContext:
     # why: Stage 4 or 5 moves HEAD, so the branch or detached SHA it was on is recorded to return to.
     starting_branch: str | None = None
     starting_detached: bool = False
-    # why: the CLI always passes resolved values (see agent_defaults); these only apply to direct construction.
-    agent: str = FALLBACK_AGENT
-    model: str = DEFAULT_MODELS[normalise_agent_id(FALLBACK_AGENT)]
+    # why: empty means unresolved; role dispatch refuses it instead of inventing a runner.
+    agent: str = ""
+    model: str = ""
     dry_run: bool = False
     auto_calibrate: bool = True
     # why: only an explicit flag spawns this run's sidecar.

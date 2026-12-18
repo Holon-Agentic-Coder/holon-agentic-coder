@@ -307,7 +307,9 @@ def _through_the_post_gate(work: Path, exec_file: Path) -> None:
         iteration=1,
         mergeability_probe=lambda *a, **k: dict(CONFLICTING),
     )
-    ctx = FlowContext(repo_dir=str(work), execution_branch=BRANCH, token_reduce=False)
+    ctx = FlowContext(
+        repo_dir=str(work), execution_branch=BRANCH, agent="claude-agent", model="claude-opus-5-5", token_reduce=False
+    )
     post_error, _ = post_review_consensus(_Recorder(), ctx, str(exec_file), request)
     assert post_error == f"conflict gate: {conflict_gate.MERGED_REASON}"
 
@@ -476,7 +478,9 @@ def _post_through_gate(work: Path, exec_file: Path, consensus_data: dict) -> tup
         iteration=1,
         mergeability_probe=lambda *a, **k: dict(CONFLICTING),
     )
-    ctx = FlowContext(repo_dir=str(work), execution_branch=BRANCH, token_reduce=False)
+    ctx = FlowContext(
+        repo_dir=str(work), execution_branch=BRANCH, agent="claude-agent", model="claude-opus-5-5", token_reduce=False
+    )
     post_error, posting_res = post_review_consensus(post, ctx, str(exec_file), request)
     return post_error, posting_res, post
 

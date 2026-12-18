@@ -375,7 +375,8 @@ def test_a_peak_above_85_percent_of_the_memory_limit_is_flagged(monkeypatch, cap
     assert fields["test_peak_memory_fraction"] == 0.9
     assert fields["test_peak_memory_over_budget"] is True
     err = capsys.readouterr().err
-    assert err.count("Warning: the full test suite peaked at 90% of the container memory limit, above 85%") == 1
+    warning = "Warning: the container peaked at 90% of its memory limit by the end of the full test suite, above 85%"
+    assert err.count(warning) == 1
 
 
 def test_a_peak_within_budget_is_recorded_without_a_warning(monkeypatch, capsys) -> None:

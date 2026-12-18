@@ -11,10 +11,10 @@ _TOKEN_REDUCE_HELP = (
 
 _AGENT_HELP = (
     "Agent runner to execute (e.g. antigravity-agent, pi-agent, claude-agent, codex-agent). "
-    "Default: HOLON_AGENT, then the detected harness agent, then antigravity-agent."
+    "Mandatory: resolved from this flag, then HOLON_AGENT, then the detected harness agent; there is no default."
 )
 
-_MODEL_HELP = "Model name to pass to agent. Default: HOLON_MODEL, then the runner's default model."
+_MODEL_HELP = "Model name to pass to agent. Mandatory: resolved from this flag, then HOLON_MODEL; there is no default."
 
 _SKIP_PREFLIGHT_HELP = (
     "Skip the pre-flight readiness probe (one minimal real model call). HOLON_SKIP_PREFLIGHT=1 does the same."

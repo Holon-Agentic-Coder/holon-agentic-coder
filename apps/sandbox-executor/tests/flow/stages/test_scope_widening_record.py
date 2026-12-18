@@ -5,11 +5,9 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from sandbox_executor.flow import PipelineEngine, StageStatus, admission
-from sandbox_executor.flow import run_intent_stage
+from sandbox_executor.flow import PipelineEngine, StageStatus, admission, run_intent_stage
 from sandbox_executor.flow.admission import check_admission as REAL_CHECK
 from sandbox_executor.flow.stages.touch_set_guard import TOUCH_SET_WIDENING_EXCLUDED
-
 from sandbox_executor.intent_assumption_rules import default_assumptions_fields
 
 from tests.flow.helpers import (
@@ -84,13 +82,17 @@ def test_a_widened_file_inside_the_intent_scope_records_scope_widening_and_widen
         [["src/app.py"], ["src/app.py", "lib/extra.py"]],
         extra_files=("lib/extra.py",),
     )
-    ctx = _dispatch_context(host, agents, intent_data={
-        **default_assumptions_fields(),
-        "slug": "widen-in-scope",
-        "goal": "Change the application",
-        "scope": ["src/app.py", "lib/extra.py"],
-        "labels": ["flow"],
-    })
+    ctx = _dispatch_context(
+        host,
+        agents,
+        intent_data={
+            **default_assumptions_fields(),
+            "slug": "widen-in-scope",
+            "goal": "Change the application",
+            "scope": ["src/app.py", "lib/extra.py"],
+            "labels": ["flow"],
+        },
+    )
     with stage4_halts_at_consensus():
         results = PipelineEngine(ctx).run()
 
@@ -115,20 +117,24 @@ def test_a_widened_file_outside_the_intent_scope_widens_through_a_recorded_expan
         extra_files=("lib/extra.py",),
         expansions=("lib/extra.py",),
     )
-    ctx = _dispatch_context(host, agents, intent_data={
-        **default_assumptions_fields(),
-        "slug": "widen-out-of-scope",
-        "goal": "Change the application",
-        "scope": ["src/app.py"],
-        "labels": ["flow"],
-    })
+    ctx = _dispatch_context(
+        host,
+        agents,
+        intent_data={
+            **default_assumptions_fields(),
+            "slug": "widen-out-of-scope",
+            "goal": "Change the application",
+            "scope": ["src/app.py"],
+            "labels": ["flow"],
+        },
+    )
     with stage4_halts_at_consensus():
         results = PipelineEngine(ctx).run()
 
     assert results["execute"].status == StageStatus.SUCCESS, results["execute"].error
     superseding = [row for row in _superseding_rows(host, agents) if row.get("status") == "failed"]
     assert superseding[0]["scope_widening"][0]["path"] == "lib/extra.py"
-    replan_rows = [row for row in _ledger_rows(host, f"origin/{agents.exec_branches[1]}", "plans.jsonl")]
+    replan_rows = _ledger_rows(host, f"origin/{agents.exec_branches[1]}", "plans.jsonl")
     assert any(item.get("path") == "lib/extra.py" for row in replan_rows for item in row.get("scope_expansion", []))
 
 
@@ -138,14 +144,18 @@ def test_a_changed_file_matched_by_an_excluded_entry_halts_the_widening_with_a_n
 ) -> None:
     host, origin = flow_repos
     agents = WideningRoleAgents(tmp_path, origin, [["src/app.py"]], extra_files=("lib/extra.py",))
-    ctx = _dispatch_context(host, agents, intent_data={
-        **default_assumptions_fields(),
-        "slug": "widen-excluded",
-        "goal": "Change the application",
-        "scope": ["src/app.py"],
-        list_name: ["lib/"],
-        "labels": ["flow"],
-    })
+    ctx = _dispatch_context(
+        host,
+        agents,
+        intent_data={
+            **default_assumptions_fields(),
+            "slug": "widen-excluded",
+            "goal": "Change the application",
+            "scope": ["src/app.py"],
+            list_name: ["lib/"],
+            "labels": ["flow"],
+        },
+    )
     with stage4_halts_at_consensus():
         results = PipelineEngine(ctx).run()
 
@@ -165,19 +175,24 @@ def test_a_resume_of_a_halted_flow_keeps_the_intent_id_and_creates_no_new_intent
 ) -> None:
     host, origin = flow_repos
     agents = WideningRoleAgents(tmp_path, origin, [["src/app.py"]], extra_files=("lib/extra.py",))
-    ctx = _dispatch_context(host, agents, intent_data={
-        **default_assumptions_fields(),
-        "slug": "widen-resume",
-        "goal": "Change the application",
-        "scope": ["src/app.py"],
-        "out_of_scope": ["lib/"],
-        "labels": ["flow"],
-    })
+    ctx = _dispatch_context(
+        host,
+        agents,
+        intent_data={
+            **default_assumptions_fields(),
+            "slug": "widen-resume",
+            "goal": "Change the application",
+            "scope": ["src/app.py"],
+            "out_of_scope": ["lib/"],
+            "labels": ["flow"],
+        },
+    )
     with stage4_halts_at_consensus():
         results = PipelineEngine(ctx).run()
     assert results["execute"].status == StageStatus.FAILED
 
-    halted_branch, halted_rows = ctx.intent_branch, len(_ledger_rows(host, f"origin/{ctx.intent_branch}", "intents.jsonl"))
+    halted_branch = ctx.intent_branch
+    halted_rows = len(_ledger_rows(host, f"origin/{halted_branch}", "intents.jsonl"))
     resumed = run_intent_stage(ctx)
 
     assert resumed.status == StageStatus.SUCCESS, resumed.error

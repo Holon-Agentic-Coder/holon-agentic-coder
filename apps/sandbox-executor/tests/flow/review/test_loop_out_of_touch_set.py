@@ -79,14 +79,13 @@ def _run_loop(
     work: Path,
     monkeypatch: pytest.MonkeyPatch,
     evidences: list[str | None],
-    scope: list[str],
+    intent: dict[str, Any],
     max_iterations: int = 2,
-    extra_intent: dict[str, Any] | None = None,
 ) -> tuple[dict[str, Any], FlowContext, _ScriptedResolver]:
     def real_head(repo_dir: str, review_target: str) -> tuple[ReviewTarget, None]:
         return ReviewTarget(review_target, review_target, _git(work, "rev-parse", "HEAD")), None
 
-    ctx = _ensemble_ctx(work, intent_data={"scope": scope, **(extra_intent or {})})
+    ctx = _ensemble_ctx(work, intent_data=intent)
     resolver = _ScriptedResolver([ctx], work, evidences)
     first_pass = with_clean_peers([objecting_reviewer(1)])
     ensemble = FakeEnsemble(lambda size: first_pass if not ensemble.calls[1:] else with_clean_peers([]))
@@ -117,7 +116,7 @@ def _started_iterations(ctx: FlowContext) -> int:
 def test_an_in_scope_out_of_touch_set_request_widens_and_re_dispatches_in_the_same_iteration(
     work: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    res, ctx, resolver = _run_loop(work, monkeypatch, [NEEDS_TEST_FILE, None], IN_SCOPE, max_iterations=1)
+    res, ctx, resolver = _run_loop(work, monkeypatch, [NEEDS_TEST_FILE, None], {"scope": IN_SCOPE}, max_iterations=1)
 
     assert [call["iteration"] for call in resolver.calls] == [1, 1]
     assert resolver.calls[0]["touch_set"] == ["src/app.py"]
@@ -135,7 +134,9 @@ def test_an_in_scope_out_of_touch_set_request_widens_and_re_dispatches_in_the_sa
 def test_a_request_outside_the_intent_scope_widens_the_plan_touch_set_and_re_dispatches(
     work: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    res, ctx, resolver = _run_loop(work, monkeypatch, [NEEDS_TEST_FILE, None], ["src/app.py"], max_iterations=1)
+    res, ctx, resolver = _run_loop(
+        work, monkeypatch, [NEEDS_TEST_FILE, None], {"scope": ["src/app.py"]}, max_iterations=1
+    )
 
     assert [call["iteration"] for call in resolver.calls] == [1, 1]
     assert resolver.calls[0]["touch_set"] == ["src/app.py"]
@@ -155,8 +156,7 @@ def test_a_finding_requiring_an_excluded_file_halts_naming_the_path_list_and_rea
         work,
         monkeypatch,
         [NEEDS_TEST_FILE],
-        IN_SCOPE,
-        extra_intent={list_name: ["tests/test_app.py"]},
+        {"scope": IN_SCOPE, list_name: ["tests/test_app.py"]},
     )
 
     assert len(resolver.calls) == 1 and _started_iterations(ctx) == 1
@@ -175,7 +175,7 @@ def test_a_path_widened_before_halts_instead_of_widening_again(work: Path, monke
     }
     _seed_plan_rows(work, [PLAN_ROW, widened_before])
 
-    res, ctx, resolver = _run_loop(work, monkeypatch, [NEEDS_TEST_FILE], IN_SCOPE)
+    res, ctx, resolver = _run_loop(work, monkeypatch, [NEEDS_TEST_FILE], {"scope": IN_SCOPE})
 
     assert len(resolver.calls) == 1 and _started_iterations(ctx) == 1
     assert "widening already tried for tests/test_app.py" in res["blocked_on"]["reason"]
@@ -185,7 +185,7 @@ def test_a_path_widened_before_halts_instead_of_widening_again(work: Path, monke
 def test_a_second_request_after_widening_halts_with_one_correction_row(
     work: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    res, ctx, resolver = _run_loop(work, monkeypatch, [NEEDS_TEST_FILE, NEEDS_TEST_FILE], IN_SCOPE)
+    res, ctx, resolver = _run_loop(work, monkeypatch, [NEEDS_TEST_FILE, NEEDS_TEST_FILE], {"scope": IN_SCOPE})
 
     assert [call["iteration"] for call in resolver.calls] == [1, 1] and _started_iterations(ctx) == 1
     assert "already widened in this iteration" in res["blocked_on"]["reason"]
@@ -195,7 +195,7 @@ def test_a_second_request_after_widening_halts_with_one_correction_row(
 def test_a_failed_correction_row_write_halts_naming_the_paths(work: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(loop_resolver_step, "_append_ledger_row", lambda *_args: "push rejected")
 
-    res, ctx, resolver = _run_loop(work, monkeypatch, [NEEDS_TEST_FILE], IN_SCOPE)
+    res, ctx, resolver = _run_loop(work, monkeypatch, [NEEDS_TEST_FILE], {"scope": IN_SCOPE})
 
     assert len(resolver.calls) == 1 and _started_iterations(ctx) == 1
     assert "tests/test_app.py" in res["blocked_on"]["reason"]
@@ -203,7 +203,7 @@ def test_a_failed_correction_row_write_halts_naming_the_paths(work: Path, monkey
 
 
 def test_an_open_disposition_without_the_marker_keeps_re_reviewing(work: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    res, ctx, resolver = _run_loop(work, monkeypatch, ["could not reproduce the failure"], IN_SCOPE)
+    res, ctx, resolver = _run_loop(work, monkeypatch, ["could not reproduce the failure"], {"scope": IN_SCOPE})
 
     assert [call["iteration"] for call in resolver.calls] == [1, 2] and _started_iterations(ctx) == 2
     assert not res.get("blocked_on") and "blocked_on" not in ctx.review_state

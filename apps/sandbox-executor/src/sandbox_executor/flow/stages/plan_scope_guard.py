@@ -11,7 +11,6 @@ from sandbox_executor.intent_payload_rules import scope_path
 from sandbox_executor.touch_set import (
     TouchSet,
     TouchSetEntry,
-    entry_matches,
     normalise_touch_path,
     parse_touch_set_section,
 )

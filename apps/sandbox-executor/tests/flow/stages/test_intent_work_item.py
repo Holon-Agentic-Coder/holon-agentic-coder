@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from sandbox_executor.flow import FlowContext, StageStatus
+from sandbox_executor.flow import FlowContext, StageStatus, run_intent_stage
 from sandbox_executor.flow.github.adapter_runner import GhResult
 from sandbox_executor.flow.github.issues import GitHubIssues
 from sandbox_executor.flow.github.pr_metadata import generate_semantic_pr_metadata
@@ -14,6 +14,7 @@ from sandbox_executor.flow.stages import intent as intent_module
 from sandbox_executor.flow.stages.intent import IntentStage, release_flow_work_item
 from sandbox_executor.intent_assumption_rules import default_assumptions_fields
 
+from tests.flow.helpers import FakeRoleAgents, _append_jsonl, _dispatch_context, _git, _ledger_rows
 from tests.test_intent_creator import _run_intent_creator
 
 OPEN_ISSUE = {"state": "OPEN", "title": "Add work_item support", "body": "Drive issue #815 from the flow."}
@@ -179,3 +180,103 @@ def test_release_flow_work_item_ignores_intents_without_a_valid_work_item(
     context = FlowContext(target_worktree=str(tmp_path), token_reduce=False, intent_data={})
 
     assert release_flow_work_item(context) is False
+
+
+PRIOR_INTENT_ROW = {"branch": "I-100-old", "intent_id": "I-100-old", "work_item": 815, "goal": "an earlier goal"}
+PRIOR_EXECUTION_ROW = {
+    "entry_type": "summary",
+    "execution_id": "E-100",
+    "plan_branch": "I-100-old/P-100/_",
+    "status": "failed",
+}
+
+
+def _quiet_issues(repo_dir: str, proxy_env: Any) -> GitHubIssues:
+    return GitHubIssues(repo_dir, proxy_env, run=_ScriptedGh(GhResult(True, 0, "", "")), which=lambda name: None)
+
+
+def _seed_prior_work_item_rows(origin: Path, host: Path) -> None:
+    seeder = origin.parent / "prior-seeder"
+    subprocess.run(["git", "clone", "-q", str(origin), str(seeder)], check=True, capture_output=True)
+    _append_jsonl(seeder / "holon-knowledge/ledger/intents.jsonl", PRIOR_INTENT_ROW)
+    _append_jsonl(seeder / "holon-knowledge/ledger/executions.jsonl", PRIOR_EXECUTION_ROW)
+    _git(seeder, "add", "-A")
+    _git(seeder, "commit", "-q", "-m", "seed prior work item rows")
+    _git(seeder, "push", "-q", "origin", "main")
+    _git(host, "fetch", "-q", "origin")
+
+
+def _recut_context(host: Path, origin: Path, agents: FakeRoleAgents, **extra: Any) -> FlowContext:
+    return _dispatch_context(
+        host,
+        agents,
+        intent_data={
+            **default_assumptions_fields(),
+            "slug": "recut-work-item",
+            "goal": "Re-cut the work item",
+            "work_item": 815,
+            **extra,
+        },
+    )
+
+
+def test_a_fresh_intent_for_an_unfinished_work_item_is_refused_naming_the_superseded_intent(
+    flow_repos, tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    host, origin = flow_repos
+    _seed_prior_work_item_rows(origin, host)
+    monkeypatch.setattr(intent_module, "GitHubIssues", _quiet_issues)
+    agents = FakeRoleAgents(tmp_path, origin)
+
+    result = run_intent_stage(_recut_context(host, origin, agents))
+
+    assert result.status == StageStatus.FAILED
+    assert "I-100-old" in (result.error or "")
+    assert "intent-creator" not in agents.roles()
+
+
+def test_an_accepted_recut_lands_on_the_new_intents_ledger_row(
+    flow_repos, tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    host, origin = flow_repos
+    _seed_prior_work_item_rows(origin, host)
+    monkeypatch.setattr(intent_module, "GitHubIssues", _quiet_issues)
+    agents = FakeRoleAgents(tmp_path, origin)
+    ctx = _recut_context(
+        host,
+        origin,
+        agents,
+        recut={"supersedes_intent": "I-100-old", "reason": "the earlier intent was wrong"},
+    )
+
+    result = run_intent_stage(ctx)
+
+    assert result.status == StageStatus.SUCCESS, result.error
+    assert agents.intent_payloads[-1]["recut"] == {
+        "supersedes_intent": "I-100-old",
+        "reason": "the earlier intent was wrong",
+    }
+    rows = _ledger_rows(host, f"origin/{ctx.intent_branch}", "intents.jsonl")
+    assert rows[-1]["recut"] == {"supersedes_intent": "I-100-old", "reason": "the earlier intent was wrong"}
+    assert rows[-1]["work_item"] == 815
+
+
+def test_a_resume_of_a_halted_flow_reuses_the_intent_row_without_dispatching_a_new_intent(
+    flow_repos, tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    host, origin = flow_repos
+    monkeypatch.setattr(intent_module, "GitHubIssues", _quiet_issues)
+    agents = FakeRoleAgents(tmp_path, origin)
+    ctx = _recut_context(host, origin, agents)
+
+    first = run_intent_stage(ctx)
+    assert first.status == StageStatus.SUCCESS, first.error
+    halted_branch = ctx.intent_branch
+    rows_before = _ledger_rows(host, f"origin/{halted_branch}", "intents.jsonl")
+
+    second = run_intent_stage(ctx)
+
+    assert second.status == StageStatus.SUCCESS, second.error
+    assert ctx.intent_branch == halted_branch
+    assert agents.roles().count("intent-creator") == 1
+    assert len(_ledger_rows(host, f"origin/{halted_branch}", "intents.jsonl")) == len(rows_before)

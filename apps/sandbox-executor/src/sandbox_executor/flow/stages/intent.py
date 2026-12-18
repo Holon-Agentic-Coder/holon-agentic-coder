@@ -12,6 +12,7 @@ from sandbox_executor.flow.git_refs import (
     _fetch_branch_prefix_error,
     _origin_has_branch,
     _read_ledger_rows,
+    _resolve_branch_ref,
     _track_local_branch,
 )
 from sandbox_executor.flow.github.issues import (
@@ -22,6 +23,7 @@ from sandbox_executor.flow.github.issues import (
 )
 from sandbox_executor.flow.host_remote import fetch_base, push_branch, remote_error
 from sandbox_executor.flow.intent_questions import validate_intent_questions
+from sandbox_executor.flow.recut_guard import recut_refusal
 from sandbox_executor.flow.review.proxy_env import review_proxy_env
 from sandbox_executor.flow.stages.stage_support import consult_knowledge, intent_payload_file, stage_success
 from sandbox_executor.flow.target_sync_hooks import at_stage_boundary
@@ -134,7 +136,9 @@ class IntentStage:
                 intent_branch=self.intent_branch,
             )
         if not _origin_has_branch(repo_dir, self.intent_branch):
-            failure = self.create_branch()
+            failure = self.guard_recut()
+            if failure is None:
+                failure = self.create_branch()
         elif (conflict := _reused_intent_conflict(repo_dir, self.intent_branch, self.branch, self.intent_data)) is None:
             self.context.log(
                 f"Intent branch '{self.intent_branch}' already exists on origin; reusing it without re-dispatching."
@@ -146,6 +150,22 @@ class IntentStage:
             _track_local_branch(self.context, self.intent_branch)
             failure = at_stage_boundary(self.context, FlowStage.INTENT, SyncBoundary.STAGE_END)
         return failure
+
+    def guard_recut(self) -> StageResult | None:
+        repo_dir = self.context.target_worktree
+        base_ref = _resolve_branch_ref(repo_dir, self.target_branch) or f"origin/{self.target_branch}"
+        intent_rows = _read_ledger_rows(repo_dir, base_ref, "intents.jsonl")
+        execution_rows = _read_ledger_rows(repo_dir, base_ref, "executions.jsonl")
+        refusal = recut_refusal(self.intent_data, intent_rows, execution_rows)
+        if refusal is not None:
+            return self.fail(refusal, intent_branch=self.intent_branch)
+        recut = self.intent_data.get("recut")
+        if isinstance(recut, dict):
+            self.intent_data["recut"] = {
+                "supersedes_intent": str(recut.get("supersedes_intent") or ""),
+                "reason": str(recut.get("reason") or "").strip(),
+            }
+        return None
 
     def create_branch(self) -> StageResult | None:
         base_error = remote_error(fetch_base, self.context.target_worktree, self.target_branch)

@@ -76,10 +76,16 @@ def _closes_work_item(links: PullRequestLinks, closed_work_item: int | None) -> 
     return links.closing_issue.casefold() == f"{links.origin_slug}#{closed_work_item}".casefold()
 
 
+def _supersedes_line(number: int, origin_slug: str | None) -> str:
+    if origin_slug is None or "/" not in origin_slug:
+        return f"Supersedes #{number}"
+    return f"Supersedes {short_repo_name(origin_slug.rpartition('/')[2])}#{number}"
+
+
 def link_lines(
     links: PullRequestLinks, existing_lines: Iterable[str], closed_work_item: int | None = None
 ) -> list[str]:
-    candidates = [f"Supersedes #{number}" for number in links.superseded]
+    candidates = [_supersedes_line(number, links.origin_slug) for number in links.superseded]
     # why: the Linked Issue section's 'Closes #<work_item>' already closes the same origin issue
     if links.closing_issue is not None and not _closes_work_item(links, closed_work_item):
         candidates.append(f"Closes {links.closing_issue}")

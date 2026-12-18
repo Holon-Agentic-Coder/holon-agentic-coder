@@ -6,7 +6,7 @@ import os
 import re
 import subprocess
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
@@ -55,6 +55,7 @@ class CalibrateFailure:
     kind: RetryKind
     cause: str
     wait_seconds: float | None = None
+    quota_exhausted: bool = False
 
 
 # why: Stage 5 fails closed rather than writing a stub fallback report that reports success (incident PR #249)
@@ -91,8 +92,8 @@ def classify_calibrate_error(exc: Exception, now: datetime, ceiling: float) -> C
         wait = (reset_at - now).total_seconds() if reset_at else None
         seconds = quota_wait_seconds(ReviewerFailure(FailureCause.QUOTA, cause, reset_at, wait), ceiling)
         if seconds is None:
-            return CalibrateFailure(RetryKind.PERMANENT, cause)
-        return CalibrateFailure(RetryKind.QUOTA, cause, seconds)
+            return CalibrateFailure(RetryKind.PERMANENT, cause, quota_exhausted=True)
+        return CalibrateFailure(RetryKind.QUOTA, cause, wait_seconds=seconds, quota_exhausted=True)
     if detect_api_error(text) or _OVERLOADED_RE.search(text):
         return CalibrateFailure(RetryKind.TRANSIENT, cause)
     return CalibrateFailure(RetryKind.PERMANENT, cause)
@@ -105,6 +106,8 @@ class _RetryState:
     ceiling: float
     causes: list[str] = field(default_factory=list)
     quota_waited: bool = False
+    on_quota_exhausted: Callable[[CalibrateFailure], str | None] | None = None
+    stepped_model: str | None = None
 
     def delay_after(self, failure: CalibrateFailure) -> float | None:
         attempt = len(self.causes)
@@ -121,10 +124,26 @@ class _RetryState:
             return failure.wait_seconds
         return CALIBRATE_RETRY_BACKOFF_SECONDS[min(attempt, len(CALIBRATE_RETRY_BACKOFF_SECONDS)) - 1]
 
+    def _step_down(self, failure: CalibrateFailure) -> str | None:
+        if not failure.quota_exhausted or self.on_quota_exhausted is None:
+            return None
+        if len(self.causes) >= CALIBRATE_MAX_ATTEMPTS or not self.retry_safe():
+            return None
+        return self.on_quota_exhausted(failure)
+
     def record(self, exc: Exception) -> float:
         failure = classify_calibrate_error(exc, datetime.now(UTC), self.ceiling)
         self.causes.append(failure.cause)
         attempt = len(self.causes)
+        replacement = self._step_down(failure)
+        if replacement:
+            self.stepped_model = replacement
+            self.log_fn(
+                f"Calibration attempt {attempt}/{CALIBRATE_MAX_ATTEMPTS} failed (quota): {failure.cause}; "
+                f"stepping down to {replacement} and retrying."
+            )
+            # why: the next rung has its own quota, so there is no reset to wait for
+            return 0.0
         delay = self.delay_after(failure)
         prefix = f"Calibration attempt {attempt}/{CALIBRATE_MAX_ATTEMPTS} failed ({failure.kind}): {failure.cause}"
         if delay is not None:
@@ -141,12 +160,12 @@ def call_with_retries(
     *,
     log_fn: Callable[[str], None],
     retry_safe: Callable[[], bool],
-    env: Mapping[str, str] | None = None,
     before_retry: Callable[[int], None] | None = None,
+    on_quota_exhausted: Callable[[CalibrateFailure], str | None] | None = None,
 ) -> Callable[..., Any]:
 
     def run(**kwargs: Any) -> Any:
-        state = _RetryState(log_fn, retry_safe, wait_ceiling(os.environ if env is None else env))
+        state = _RetryState(log_fn, retry_safe, wait_ceiling(os.environ), on_quota_exhausted=on_quota_exhausted)
         while True:
             try:
                 return calibrate(**kwargs)
@@ -155,6 +174,9 @@ def call_with_retries(
             except Exception as exc:
                 logger.warning("calibrate retry failed (%s)", type(exc).__name__)
                 time.sleep(state.record(exc))
+                if state.stepped_model:
+                    kwargs["evaluating_model"] = state.stepped_model
+                    state.stepped_model = None
                 if before_retry is not None:
                     before_retry(len(state.causes))
 

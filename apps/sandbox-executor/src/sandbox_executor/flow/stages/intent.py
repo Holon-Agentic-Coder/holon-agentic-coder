@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
+from sandbox_executor import flow_authorisation
 from sandbox_executor.flow.context import FlowContext, FlowStage, StageResult
 from sandbox_executor.flow.dispatch import _dispatch_role, _stage_failure
 from sandbox_executor.flow.git_refs import (
@@ -124,7 +125,7 @@ def _recut_guard_refusal(context: FlowContext, intent_data: dict[str, Any], targ
             f"the earlier intents of work item #{intent_data['work_item']} could not be read, so an unfinished "
             f"earlier intent cannot be ruled out: {cause}"
         )
-    return recut_refusal(intent_data, earlier_rows)
+    return recut_refusal(intent_data, earlier_rows, maintainer_authorised=flow_authorisation.maintainer_authorised())
 
 
 @dataclass

@@ -14,6 +14,7 @@ from sandbox_executor.entrypoint.executor.failure_cause import execution_failure
 from sandbox_executor.entrypoint.executor.impacted_tests import touch_set_from_plan
 from sandbox_executor.entrypoint.executor.oom_reason import container_oom_cause
 from sandbox_executor.entrypoint.executor.repair import _configure_executor_identity, _probe_git_repo, _repair_git_repo
+from sandbox_executor.entrypoint.executor.swallowed_failure import log_swallowed_failure
 from sandbox_executor.entrypoint.executor_test_run import FixRunner
 from sandbox_executor.ledger import (
     ActionRecord,
@@ -151,6 +152,7 @@ class WorkChecker:
                 raise RuntimeError(f"tip of {run.plan_branch} is unknown")
             effective = has_effective_diff(run.repo_dir, diff_base, git_runner=_entrypoint_git_runner(run.repo_dir))
         except Exception as e:
+            log_swallowed_failure("execution diff verification", e)
             run.exec_status = EMPTY_DIFF_STATUS
             run.failure_reason = _FAILURE_REASON_DIFF_UNVERIFIED
             run.summary = (

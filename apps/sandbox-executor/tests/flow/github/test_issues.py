@@ -83,6 +83,14 @@ def test_work_item_validation_accepts_only_positive_integers(value: Any, invalid
         assert "work_item" in (error or "")
 
 
+def test_blocked_by_reads_the_dependency_list_through_the_gh_api() -> None:
+    run = _ScriptedGh(GhResult(True, 0, "[]", ""))
+
+    _issues(run).blocked_by(7)
+
+    assert run.calls == [["gh", "api", "repos/{owner}/{repo}/issues/7/dependencies/blocked_by?per_page=100"]]
+
+
 def test_load_open_issue_returns_the_title_and_body_of_an_open_issue() -> None:
     context, failure = load_open_issue(_issues(_ScriptedGh(_view_result())), 815)
 

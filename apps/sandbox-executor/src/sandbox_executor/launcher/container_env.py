@@ -1,6 +1,7 @@
 import os
 import sys
 
+import sandbox_executor.launcher.memory_sizing as memory_sizing
 import sandbox_executor.launcher.mounts as mounts
 from sandbox_executor import budgets, claude_credential, local_llm, local_llm_container
 from sandbox_executor.agent_runner import (
@@ -13,6 +14,7 @@ from sandbox_executor.agent_runner import (
 from sandbox_executor.config_env import RESOLVED_MARKER
 from sandbox_executor.config_env_keys import HOST_ONLY_KEYS
 from sandbox_executor.env_resolve import env_value
+from sandbox_executor.launcher.docker_memory_admission import docker_memory_bytes
 
 ENV_CONTAINER_XDIST_WORKERS = "HOLON_CONTAINER_XDIST_WORKERS"
 
@@ -21,10 +23,18 @@ class InvalidContainerSetting(ValueError):
     pass
 
 
+def _memory_sized_workers() -> str:
+    memory_limit = (env_value(memory_sizing.ENV_CONTAINER_MEMORY_LIMIT) or "").strip()
+    limit_bytes = docker_memory_bytes(memory_limit or memory_sizing.DEFAULT_MEMORY_LIMIT)
+    if limit_bytes is None:
+        return SANDBOX_XDIST_AUTO_WORKERS
+    return str(memory_sizing.xdist_workers_for_limit(limit_bytes, int(SANDBOX_XDIST_AUTO_WORKERS)))
+
+
 def xdist_auto_workers() -> str:
     configured = (env_value(ENV_CONTAINER_XDIST_WORKERS) or "").strip()
     if not configured:
-        return SANDBOX_XDIST_AUTO_WORKERS
+        return _memory_sized_workers()
     if not (configured.isascii() and configured.isdigit() and int(configured) >= 1):
         raise InvalidContainerSetting(
             f"{ENV_CONTAINER_XDIST_WORKERS}={configured!r} is not a positive integer worker count"

@@ -175,7 +175,7 @@ def test_module_imports_only_the_standard_library_and_its_five_neighbours() -> N
     }
     internal = {name for name in imported if name.startswith("sandbox_executor")}
     assert internal == allowed_internal
-    assert imported - internal <= {"__future__", "collections.abc", "datetime", "typing"}
+    assert imported - internal <= {"__future__", "collections.abc", "datetime", "re", "typing"}
 
 
 UNKNOWN_MODEL_SUMMARY = "Plan execution failed with exit code 1 (unknown model)"

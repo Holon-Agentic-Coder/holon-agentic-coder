@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
 from typing import Any, Protocol
@@ -18,8 +19,7 @@ from sandbox_executor.quota_park import (
 )
 
 PAYLOAD_KEY = "model_step_downs"
-STALL_BUDGET_PREFIX = "stall budget of "
-STALL_BUDGET_SUFFIX = " s exceeded"
+STALL_TEXT = re.compile(r"stall budget of \d+(?:\.\d+)? s exceeded")
 
 
 class StepDownTarget(Protocol):
@@ -56,14 +56,7 @@ def step_down_for_quota(
 
 
 def is_stall_text(text: object) -> bool:
-    return isinstance(text, str) and any(
-        _names_exceeded_stall_budget(tail) for tail in text.split(STALL_BUDGET_PREFIX)[1:]
-    )
-
-
-def _names_exceeded_stall_budget(tail: str) -> bool:
-    seconds, separator, _ = tail.partition(STALL_BUDGET_SUFFIX)
-    return bool(separator) and seconds.replace(".", "", 1).isdigit()
+    return isinstance(text, str) and bool(STALL_TEXT.search(text))
 
 
 def step_down_for_stall(

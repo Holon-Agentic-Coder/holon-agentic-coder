@@ -15,8 +15,7 @@ OLD_ROW: dict[str, object] = {"plan_id": "P-1", "intent_branch": "I-1/_", "creat
 MIDDLE_ROW: dict[str, object] = {"plan_id": "P-2", "intent_branch": "I-2/_", "created_at": "2026-01-03T00:00:00Z"}
 NEW_ROW: dict[str, object] = {"plan_id": "P-3", "intent_branch": "I-3/_", "created_at": "2026-01-05T00:00:00Z"}
 LATE_INSTANT = "2026-01-02T00:00:00Z"
-# why: the promoted line is copied verbatim, so a non-canonical spelling here would fail the check on spelling and
-# hide the ordering claim the file exists to prove
+# why: a non-canonical spelling here would fail the check on spelling and hide the ordering claim this file proves
 LATE_ROW: dict[str, object] = {"plan_id": "P-9", "intent_branch": "I-9-late/_", "created_at": LATE_INSTANT}
 UNTIMED_ROW: dict[str, object] = {"plan_id": "P-0", "intent_branch": "I-0-untimed/_"}
 ORDER_VIOLATION = "is earlier than a row before it"
@@ -95,8 +94,7 @@ def test_promotion_of_a_late_older_fragment_keeps_the_normaliser_check_green(
 def test_check_refuses_the_same_late_row_appended_at_the_end(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    # why: promotion is bypassed on purpose here, because appending is the only way to build the disordered ledger the
-    # negative control needs
+    # why: appending bypasses promotion on purpose; it is the only way to build the disordered ledger for this control
     _seed_canonical_ledger(tmp_path, [OLD_ROW, MIDDLE_ROW, NEW_ROW])
     _append_line_to_canonical_ledger(tmp_path, _row_line(LATE_ROW))
     assert _check_promoted_ledger(tmp_path) == 1

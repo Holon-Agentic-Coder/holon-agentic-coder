@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from sandbox_executor.flow import dispatch_retry
 from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.dispatch import _dispatch_role
 from sandbox_executor.flow.dispatch_retry import _dispatch_with_transient_retry
@@ -81,6 +82,15 @@ def _commit_now(repo: Path) -> Callable[[], None]:
 
 def _dispatch_reviewer(context: FlowContext, result_file: Path, **extra: Any) -> int:
     return _dispatch_role(context, "reviewer", ["--review"], result_file=str(result_file), **extra)
+
+
+def _fake_clock(*readings: float) -> Callable[[], float]:
+    remaining = iter(readings)
+    return lambda: next(remaining)
+
+
+def _exit_lines(context: FlowContext) -> list[str]:
+    return [line for line in context.logs if "checking its result file." in line]
 
 
 def test_start_failures_that_changed_nothing_are_retried_to_success(past_repo: Path, tmp_path: Path) -> None:
@@ -259,4 +269,48 @@ def test_worktree_that_is_not_a_repository_is_not_retried(tmp_path: Path) -> Non
     assert exit_code == 125
     assert calls == [125]
     sleep.assert_not_called()
-    assert lines == []
+    assert len(lines) == 1
+    assert "checking its result file." in lines[0]
+
+
+def test_every_try_logs_its_container_exit_code_and_seconds(
+    past_repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dispatcher = _ScriptedDispatcher([(125, None), (0, None)])
+    context = _context(past_repo, dispatcher)
+    monkeypatch.setattr(dispatch_retry, "_clock", _fake_clock(1000.0, 1002.5, 2000.0, 2001.0))
+    with scoped_sleep_patch(_RETRY_MODULE) as sleep:
+        exit_code = _dispatch_reviewer(context, tmp_path / "review.json")
+    assert exit_code == 0
+    assert _slept_seconds(sleep) == [5.0]
+    exit_lines = _exit_lines(context)
+    assert len(exit_lines) == 2
+    assert "reviewer container exited with code 125 after 2.5s; checking its result file." in exit_lines[0]
+    assert "reviewer container exited with code 0 after 1.0s; checking its result file." in exit_lines[1]
+    retry_lines = _transient_lines(context)
+    assert len(retry_lines) == 1
+    assert context.logs.index(retry_lines[0]) == context.logs.index(exit_lines[0]) + 1
+
+
+def test_exit_line_names_the_role_and_a_non_start_failure_exit_code(
+    past_repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dispatcher = _ScriptedDispatcher([(1, None)])
+    context = _context(past_repo, dispatcher)
+    monkeypatch.setattr(dispatch_retry, "_clock", _fake_clock(10.0, 11.5))
+    with scoped_sleep_patch(_RETRY_MODULE) as sleep:
+        exit_code = _dispatch_reviewer(context, tmp_path / "review.json")
+    assert exit_code == 1
+    sleep.assert_not_called()
+    exit_lines = _exit_lines(context)
+    assert len(exit_lines) == 1
+    assert "reviewer container exited with code 1 after 1.5s; checking its result file." in exit_lines[0]
+
+
+def test_exit_line_is_not_a_transient_infrastructure_line(past_repo: Path, tmp_path: Path) -> None:
+    dispatcher = _ScriptedDispatcher([(125, None), (0, None)])
+    context = _context(past_repo, dispatcher)
+    with scoped_sleep_patch(_RETRY_MODULE):
+        _dispatch_reviewer(context, tmp_path / "review.json")
+    assert _exit_lines(context)
+    assert not [line for line in _exit_lines(context) if "transient infrastructure" in line]

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import socket
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from typing import Any, cast
 from urllib.parse import urlsplit
 
@@ -76,6 +76,18 @@ def _first_unreachable(urls: list[str], connect: Callable[..., Any]) -> tuple[st
     return None
 
 
+def _endpoints_serving(host_config: Mapping[str, Any] | None, model: str) -> list[str]:
+    override = local_llm_health.host_base_urls(None)
+    if override:
+        return override
+    serving = local_llm.providers_listing_model(host_config, model)
+    if not serving:
+        return []
+    providers = local_llm.validate_models_config(host_config).get("providers") or {}
+    base_urls = (providers[name].get("baseUrl") for name in serving)
+    return list(dict.fromkeys(url for url in base_urls if url))
+
+
 def unreachable_local_endpoint_hint(agent_id: str, model: str, connect: Callable[..., Any] | None = None) -> str | None:
     if normalise_agent_id(agent_id) != "pi" or not local_llm.local_llm_requested():
         return None
@@ -84,7 +96,7 @@ def unreachable_local_endpoint_hint(agent_id: str, model: str, connect: Callable
     except local_llm.LocalLLMConfigError:
         return None
     # why: resolved per call so a patched socket.create_connection reaches the check; a default binds at import
-    unreachable = _first_unreachable(local_llm_health.host_base_urls(host_config), connect or socket.create_connection)
+    unreachable = _first_unreachable(_endpoints_serving(host_config, model), connect or socket.create_connection)
     if unreachable is None:
         return None
     url, exc = unreachable

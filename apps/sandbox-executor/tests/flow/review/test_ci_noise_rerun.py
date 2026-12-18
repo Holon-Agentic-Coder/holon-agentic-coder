@@ -728,3 +728,40 @@ def test_infra_rerun_stops_immediately_on_inherited_baseline_block_or_second_dis
     assert _reruns_spent(ctx_fail, HEAD, "11") == 1
     last = _last_routing(ctx_fail) or {}
     assert (last.get("classification"), last.get("decision"), last.get("reruns")) == (NOISE_INFRA, RESOLVE, 1)
+
+
+def test_a_timing_only_failure_under_a_reviewer_objection_loses_its_ci_finding(tmp_path: Path) -> None:
+    ctx, ci = _ctx(tmp_path), _Ci(RED)
+    inputs = _inputs(ci, probe_ci=lambda: dict(RED), reviewer_objected=True)
+    first = inspect_ci(inputs, ctx)
+    assert first.ci_finding
+    after = rerun_noise_once(ctx, inputs, first, HEAD, baseline=NEVER_READ)
+    assert after == first._replace(ci_finding=False)
+    assert after.ci_green is False and ci.reruns == []
+    assert _last_routing(ctx) is None and _routing_rows(tmp_path) == []
+    assert any("failed only by the timing gate" in line for line in ctx.logs)
+
+
+def test_a_timing_failure_beside_a_defect_under_a_reviewer_objection_keeps_its_ci_finding(tmp_path: Path) -> None:
+    ctx, ci = _ctx(tmp_path), _Ci(GREEN)
+    inputs = _inputs(
+        ci,
+        probe_ci=lambda: summarise_ci_checks([_failed("timing", "11"), _failed("test", "12")]),
+        reviewer_objected=True,
+        detail_lookup=_by_name,
+    )
+    first = inspect_ci(inputs, ctx)
+    assert first.ci_finding
+    assert rerun_noise_once(ctx, inputs, first, HEAD, baseline=NEVER_READ) is first
+    assert ci.reruns == [] and _last_routing(ctx) is None
+    assert not any("failed only by the timing gate" in line for line in ctx.logs)
+
+
+def test_a_timing_only_failure_without_an_objection_is_still_rerun_once(tmp_path: Path) -> None:
+    ctx, ci = _ctx(tmp_path), _Ci(GREEN)
+    inputs = _inputs(ci)
+    first = inspect_ci(inputs, ctx)
+    after = rerun_noise_once(ctx, inputs, first, HEAD, baseline=NEVER_READ)
+    assert ci.reruns == ["11"]
+    assert after.ci_green is True and not after.ci_finding
+    assert not any("failed only by the timing gate" in line for line in ctx.logs)

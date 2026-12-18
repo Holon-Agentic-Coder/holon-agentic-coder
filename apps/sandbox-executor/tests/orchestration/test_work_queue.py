@@ -6,6 +6,7 @@ from sandbox_executor.orchestration.work_queue import (
     PickResult,
     WorkEntry,
     build_eligibility_context,
+    build_running_context,
     build_work_entries,
     order_entries,
     pick_ready,
@@ -108,10 +109,23 @@ def test_resumable_flows_collect_only_halted_and_not_ready_states() -> None:
             ("flow-1", {"status": "halted"}),
             ("flow-2", {"status": "ready"}),
             ("flow-3", None),
-            ("flow-4", {"status": "not_ready"}),
+            ("flow-4", {"status": "not_ready", "files": ["a.py"]}),
         ]
     )
     assert [flow["entry_id"] for flow in flows] == ["flow-1", "flow-4"]
+    assert flows[1]["files"] == ["a.py"]
+
+
+def test_build_running_context_reads_the_live_running_set_per_pick() -> None:
+    running = {"slot-1": WorkEntry("card-1", "launch_ready", files=("a.py",))}
+    context = build_running_context(running, frozenset({"b.py"}))
+    assert context.running_files == frozenset({"a.py"})
+    assert context.running_flow_count == 1
+    assert context.open_pr_files == frozenset({"b.py"})
+    running["slot-2"] = WorkEntry("card-2", "launch_ready", files=("c.py",))
+    grown = build_running_context(running, None)
+    assert grown.running_files == frozenset({"a.py", "c.py"})
+    assert grown.running_flow_count == 2
 
 
 def test_build_work_entries_classes_cards_and_resume_entries() -> None:

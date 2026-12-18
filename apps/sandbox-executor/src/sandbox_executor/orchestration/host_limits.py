@@ -51,11 +51,13 @@ def aggregate_limits(rows: Iterable[SlotRow]) -> tuple[RunnerClassLimit, ...]:
     for runner_class, class_rows in sorted(per_class.items()):
         cpu_caps = [row.max_cpu_load for row in class_rows if row.max_cpu_load is not None]
         memory_floors = [row.min_free_memory_mb for row in class_rows if row.min_free_memory_mb is not None]
+        # why: the strictest cap per class governs: the lowest CPU ceiling and the HIGHEST free-memory floor, so a
+        # why: weak row can never halve the guard declared by a stricter row of the same runner class
         limits.append(
             RunnerClassLimit(
                 runner_class=runner_class,
                 max_cpu_load=min(cpu_caps) if cpu_caps else None,
-                min_free_memory_mb=min(memory_floors) if memory_floors else None,
+                min_free_memory_mb=max(memory_floors) if memory_floors else None,
             )
         )
     return tuple(limits)

@@ -49,6 +49,16 @@ def test_aggregate_limits_take_the_strictest_cap_per_runner_class() -> None:
     assert limits["hosted"].max_cpu_load is None and limits["hosted"].min_free_memory_mb is None
 
 
+def test_aggregate_memory_floor_takes_the_strictest_row_of_the_class() -> None:
+    rows = [_row("a", min_free_memory_mb=1024.0), _row("b", min_free_memory_mb=4096.0)]
+    limits = {limit.runner_class: limit for limit in aggregate_limits(rows)}
+    assert limits["local"].min_free_memory_mb == 4096.0
+    thin = HostReading(cpu_load=0.0, free_memory_mb=2048.0)
+    assert admissible_runner_classes(rows, thin) == frozenset()
+    roomy = HostReading(cpu_load=0.0, free_memory_mb=4096.0)
+    assert admissible_runner_classes(rows, roomy) == frozenset({"local"})
+
+
 def test_rows_without_limits_never_cap_their_class() -> None:
     rows = [_row("slot-1"), _row("slot-2", runner_class="hosted")]
     reading = HostReading(cpu_load=99.0, free_memory_mb=0.0)

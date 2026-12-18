@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+import sys
 from collections.abc import Callable
 from pathlib import Path
 
@@ -17,6 +18,7 @@ from sandbox_executor.orchestration.slot_orchestrator import (
     OrchestratorSeams,
     SlotOrchestrator,
     SubprocessLauncher,
+    _child_env,
 )
 from sandbox_executor.orchestration.slot_table import SlotRow, SlotTableError
 
@@ -59,8 +61,9 @@ class _FakeLauncher:
         self.exit_codes[row.slot_id] = self._on_launch(row, child_env)
         return LaunchedChild(poll=lambda: self.exit_codes.get(row.slot_id))
 
-    def reap(self) -> None:
+    def reap(self) -> dict[str, int]:
         self.reaped += 1
+        return {slot: code for slot, code in self.exit_codes.items() if code is not None}
 
 
 class _FakeSeams:
@@ -437,9 +440,9 @@ def test_the_default_launcher_retains_its_handle_and_reaps_exited_children(
     row = SlotRow("slot-1", "agent", "model", "local", (), True)
     assert launcher.launch(row, {}).poll() is None
     child.code = 0
-    launcher.reap()
+    assert launcher.reap() == {"slot-1": 0}
     polls_after_reap = child.polls
-    launcher.reap()
+    assert launcher.reap() == {}
     assert child.polls == polls_after_reap
     assert spawned == [["holon", "flow", "slot-1"]]
 
@@ -458,3 +461,92 @@ def test_a_malformed_table_is_refused_before_any_launch(tmp_path: Path) -> None:
     else:
         raise AssertionError("a malformed table must be refused")
     assert fake.launches == []
+
+
+def test_a_real_child_under_the_child_env_sees_declared_names_path_and_home_but_no_secret(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("RUNNER_TOKEN", SECRET_VALUE)
+    monkeypatch.setenv("UNDECLARED_SECRET", "hunter2")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    child_env = _child_env(["RUNNER_TOKEN"])
+    probe = (
+        "import os, sys; sys.stdout.write(os.environ['RUNNER_TOKEN'] + '|' + os.environ['HOME'] + '|'"
+        " + str('UNDECLARED_SECRET' in os.environ) + '|' + str('PATH' in os.environ))"
+    )
+    completed = subprocess.run([sys.executable, "-c", probe], env=child_env, capture_output=True, text=True, check=True)
+    token, home, leaked, has_path = completed.stdout.split("|")
+    assert (token, home, leaked, has_path) == (SECRET_VALUE, str(tmp_path), "False", "True")
+
+
+def test_two_slots_in_one_pass_never_launch_entries_sharing_a_file(tmp_path: Path) -> None:
+    fake = _FakeSeams(cards=[_card("card-1", ["a.py"]), _card("card-2", ["a.py"])])
+    orchestrator = _orchestrator(tmp_path, fake.seams(), [_slot_row("slot-1"), _slot_row("slot-2")])
+    payload = orchestrator.run_pass()
+    assert [launch[0] for launch in fake.launches] == ["slot-1"]
+    assert [slot["state"] for slot in payload["slots"]] == ["running", "open"]
+    assert [(entry["entry_id"], entry["reason"]) for entry in payload["queue"]] == [("card-2", "overlap_running_flow")]
+
+
+def test_two_solo_only_entries_do_not_launch_in_the_same_pass(tmp_path: Path) -> None:
+    def solo(entry_id: str) -> dict[str, object]:
+        return {"entry_id": entry_id, "solo_only": True, "launch_ready": True}
+
+    fake = _FakeSeams(cards=[solo("solo-1"), solo("solo-2")])
+    orchestrator = _orchestrator(tmp_path, fake.seams(), [_slot_row("slot-1"), _slot_row("slot-2")])
+    payload = orchestrator.run_pass()
+    assert [launch[0] for launch in fake.launches] == ["slot-1"]
+    assert [(entry["entry_id"], entry["reason"]) for entry in payload["queue"]] == [("solo-2", "solo_only")]
+
+
+def test_the_reaped_exit_code_reaches_the_flow_exit_classification(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import sandbox_executor.orchestration.slot_orchestrator as orchestrator_module
+
+    fake = _FakeSeams(cards=[_card("card-1")])
+    orchestrator = _orchestrator(tmp_path, fake.seams(), [_slot_row("slot-1")])
+    orchestrator.run_pass()
+    state_dir = tmp_path / "state"
+    state_dir.mkdir(parents=True, exist_ok=True)
+    (state_dir / "state-slot-1.json").write_text(json.dumps({"status": "halted"}), encoding="utf-8")
+    fake.launcher.exit_codes["slot-1"] = 17
+    seen: list[int] = []
+    real_classify = orchestrator_module.classify_flow_exit
+
+    def spy(state: object, exit_code: int) -> object:
+        seen.append(exit_code)
+        return real_classify(state, exit_code)
+
+    monkeypatch.setattr(orchestrator_module, "classify_flow_exit", spy)
+    payload = orchestrator.run_pass()
+    assert 17 in seen
+    assert payload["slots"][0]["entry_id"] == "resume:slot-1"
+
+
+def test_a_refill_launch_clears_the_earlier_idle_cause_for_the_slot(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import sandbox_executor.orchestration.slot_orchestrator as orchestrator_module
+
+    real_claim = orchestrator_module.claim_card_lease
+    calls = {"count": 0}
+
+    def lose_the_second_claim(*args: object, **kwargs: object) -> object:
+        calls["count"] += 1
+        if calls["count"] == 2:
+            return None
+        return real_claim(*args, **kwargs)
+
+    monkeypatch.setattr(orchestrator_module, "claim_card_lease", lose_the_second_claim)
+    fake = _FakeSeams(cards=[_card("card-1"), _card("card-2", ["b.py"])])
+    orchestrator = _orchestrator(tmp_path, fake.seams(), [_slot_row("slot-1")])
+    state_dir = tmp_path / "state"
+    state_dir.mkdir(parents=True, exist_ok=True)
+    (state_dir / "state-slot-1.json").write_text(json.dumps({"status": "ready"}), encoding="utf-8")
+    orchestrator.run_pass()
+    payload = orchestrator.run_pass()
+    assert [launch[0] for launch in fake.launches] == ["slot-1", "slot-1"]
+    assert payload["slots"][0]["entry_id"] == "card-1"
+    ledger = LaunchLedger(state_dir / "launch-ledger.jsonl")
+    assert [row for row in ledger.rows() if row.get("kind") == "idle"] == []

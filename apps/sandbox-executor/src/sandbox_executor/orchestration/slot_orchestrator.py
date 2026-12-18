@@ -34,9 +34,8 @@ from sandbox_executor.orchestration.slot_status import (
 )
 from sandbox_executor.orchestration.slot_table import SlotRow, enabled_rows, load_slot_table
 from sandbox_executor.orchestration.work_queue import (
-    EligibilityContext,
     WorkEntry,
-    build_eligibility_context,
+    build_running_context,
     build_work_entries,
     pick_ready,
 )
@@ -52,10 +51,10 @@ _LAUNCH_OWNER = "slot-orchestrator"
 
 def _child_env(env_var_names: Iterable[str], environ: Mapping[str, str] | None = None) -> dict[str, str]:
     source = os.environ if environ is None else environ
-    # why: the child receives only the declared variables, plus PATH which the launcher itself needs to resolve holon
+    # why: the child receives only the declared variables plus PATH and HOME: the launcher needs PATH to resolve the
+    # why: holon binary, and the flow CLI and the agent runner it spawns read holon configuration anchored at HOME
     resolved = {name: source[name] for name in env_var_names if name in source}
-    if "PATH" in source:
-        resolved["PATH"] = source["PATH"]
+    resolved |= {base: source[base] for base in ("PATH", "HOME") if base in source}
     return resolved
 
 
@@ -68,15 +67,14 @@ def _state_mtime_ns(path: Path) -> int:
 
 @dataclass(frozen=True)
 class LaunchedChild:
-    # why: poll returns None while the child runs and its exit code once it is gone, which is how the orchestrator
-    # why: tells a live flow from one that exited inside the grace window
+    # why: poll reports None while the child runs and its exit code once gone, telling a live flow from an exited one
     poll: Callable[[], int | None]
 
 
 class FlowLauncher(Protocol):
     def launch(self, row: SlotRow, child_env: dict[str, str]) -> LaunchedChild: ...
 
-    def reap(self) -> None: ...
+    def reap(self) -> dict[str, int]: ...
 
 
 class SubprocessLauncher:
@@ -85,26 +83,26 @@ class SubprocessLauncher:
         self._children: dict[str, subprocess.Popen[bytes]] = {}
 
     def launch(self, row: SlotRow, child_env: dict[str, str]) -> LaunchedChild:
-        # why: launching a flow goes through the holon CLI so the orchestrator holds no merge or override authority
-        # why: the flow starts non-blocking so the grace window observes the running flow instead of a finished one
+        # why: the launch is the non-blocking holon flow CLI shape, so no merge or override authority is held
         child = subprocess.Popen(["holon", "flow", row.slot_id], env=child_env)
         self._children[row.slot_id] = child
         return LaunchedChild(poll=child.poll)
 
-    def reap(self) -> None:
-        # why: poll is what reaps an exited child, so dropping the handle here keeps the daemon free of zombies
+    def reap(self) -> dict[str, int]:
+        # why: poll is what reaps an exited child, so dropping the handle keeps the daemon free of zombies
+        reaped: dict[str, int] = {}
         for slot_id, child in list(self._children.items()):
-            if child.poll() is not None:
+            if (code := child.poll()) is not None:
+                reaped[slot_id] = code
                 del self._children[slot_id]
+        return reaped
 
 
 def _launch_survived(exit_code: int | None, flow_state: dict[str, Any] | None, freshly_written: bool) -> bool:
-    # why: a flow still running after the grace window is alive whatever is on disk; a state file written by a running
-    # why: flow is reconciled on the next pass, and failing it now would release the lease under a live flow
+    # why: a flow still running after the grace window is alive; a state file from it is reconciled on the next pass
     if exit_code is None:
         return True
-    # why: a state file written during the grace window is this launch's own terminal state, so a flow that finished
-    # why: its work in time counts as launched rather than as an instant exit that would relaunch it forever
+    # why: a state file written in the grace window is this launch's own, so a flow that finished counts as launched
     return freshly_written and exit_code == 0 and classify_flow_exit(flow_state, exit_code).flow_class == "ready"
 
 
@@ -133,7 +131,7 @@ class _PassState:
 class _FillPlan:
     admissible: frozenset[str]
     quota_cause: str | None
-    context: EligibilityContext
+    open_pr_files: frozenset[str] | None
     remaining: list[WorkEntry]
 
 
@@ -163,11 +161,11 @@ class SlotOrchestrator:
         self._draining: set[str] = set()
 
     def run_pass(self) -> dict[str, object]:
-        self._seams.launcher.reap()
+        exit_codes = self._seams.launcher.reap()
         rows = load_slot_table(self._slot_table_path)
         now = self._seams.now()
         running = self._running_slots()
-        self._apply_exit_actions(running, now)
+        self._apply_exit_actions(running, exit_codes, now)
         self._mark_draining(rows)
         state = _PassState(remaining=self._queued_entries())
         self._fill_open_slots(rows, state, now)
@@ -198,12 +196,12 @@ class SlotOrchestrator:
     def _flow_is_alive(self, slot_id: str) -> bool:
         return read_flow_state(self._state_dir, slot_id) is None
 
-    def _apply_exit_actions(self, running: dict[str, WorkEntry], now: float) -> None:
+    def _apply_exit_actions(self, running: dict[str, WorkEntry], exit_codes: Mapping[str, int], now: float) -> None:
         for slot_id in list(running):
             state = read_flow_state(self._state_dir, slot_id)
             if state is None:
                 continue
-            self._take_exit_action(classify_flow_exit(state, 0), slot_id, now)
+            self._take_exit_action(classify_flow_exit(state, exit_codes.get(slot_id, 0)), slot_id, now)
             release_card_lease(self._lease_dir, slot_id)
             self._running.pop(slot_id, None)
             running.pop(slot_id, None)
@@ -227,11 +225,7 @@ class SlotOrchestrator:
         plan = _FillPlan(
             admissible=admissible_runner_classes(rows, self._seams.host_probe()),
             quota_cause=self._budget.idle_cause,
-            context=build_eligibility_context(
-                running_flow_files=(f for entry in self._running.values() for f in entry.files),
-                running_flow_count=len(self._running),
-                read_open_pr_files=self._seams.read_open_pr_files,
-            ),
+            open_pr_files=self._seams.read_open_pr_files(),
             remaining=state.remaining,
         )
         for row in enabled_rows(rows):
@@ -246,7 +240,7 @@ class SlotOrchestrator:
         if plan.quota_cause is not None:
             state.idle[row.slot_id] = plan.quota_cause
             return
-        result = pick_ready(plan.remaining, plan.context)
+        result = pick_ready(plan.remaining, build_running_context(self._running, plan.open_pr_files))
         state.skipped.extend((skip.entry_id, skip.reason) for skip in result.skipped)
         if result.entry is None:
             if result.skipped:
@@ -262,7 +256,7 @@ class SlotOrchestrator:
     ) -> None:
         if self._launch(row, entry, state, now) is not None:
             return
-        refill = pick_ready(plan.remaining, plan.context)
+        refill = pick_ready(plan.remaining, build_running_context(self._running, plan.open_pr_files))
         if refill.entry is not None:
             plan.remaining.remove(refill.entry)
             self._launch(row, refill.entry, state, now)
@@ -302,12 +296,13 @@ class SlotOrchestrator:
             release_card_lease(self._lease_dir, row.slot_id)
             return None
         self._running[row.slot_id] = entry
+        # why: a refill launch clears the earlier idle cause so the ledger never shows idle time for a running slot
+        state.idle.pop(row.slot_id, None)
         state.launched[row.slot_id] = entry.entry_id
         return entry.entry_id
 
     def _retain_pending(self, state: _PassState) -> None:
-        # why: an acceptance or resume entry exists only here, so it must survive the pass unless it launched; a
-        # why: picked entry already left remaining, and a lost lease must not drop the follow-up work for good
+        # why: these entries exist only here, so they survive the pass unless launched; a lost lease must not drop them
         launched_ids = set(state.launched.values())
         self._pending = [entry for entry in self._pending if entry.entry_id not in launched_ids]
 

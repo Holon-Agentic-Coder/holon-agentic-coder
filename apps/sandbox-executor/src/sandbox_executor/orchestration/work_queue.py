@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 
 PICK_ORDER = ("unmet_acceptance", "resumable_halted", "launch_ready", "earlier_attempt", "untouched")
@@ -81,6 +81,15 @@ def build_eligibility_context(
     )
 
 
+def build_running_context(running: Mapping[str, WorkEntry], open_pr_files: frozenset[str] | None) -> EligibilityContext:
+    # why: the running set grows as slots launch inside one pass, so each pick rebuilds the context from the live set
+    return EligibilityContext(
+        running_files=frozenset(f for entry in running.values() for f in entry.files),
+        running_flow_count=len(running),
+        open_pr_files=open_pr_files,
+    )
+
+
 def pick_ready(entries: Iterable[WorkEntry], context: EligibilityContext) -> PickResult:
     skipped: list[SkippedEntry] = []
     for entry in order_entries(entries):
@@ -147,5 +156,5 @@ def resumable_flows(flow_states: Iterable[tuple[str, dict[str, object] | None]])
     for entry_id, state in flow_states:
         status = state.get("status") if isinstance(state, dict) else None
         if status in RESUMABLE_FLOW_STATUSES:
-            finished.append({"entry_id": entry_id, "files": (state or {}).get("scope", [])})
+            finished.append({"entry_id": entry_id, "files": (state or {}).get("files", [])})
     return tuple(finished)

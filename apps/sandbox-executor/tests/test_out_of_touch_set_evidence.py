@@ -161,13 +161,25 @@ def test_decide_halts_for_an_excluded_path_naming_the_path_list_and_reason(list_
 def test_decide_halts_when_a_directory_or_glob_excluded_entry_matches(excluded_entry: str) -> None:
     decision = decide(
         _request("tests/test_a.py", "docs/guide.md"),
-        ["allowed.py", "docs/"],
+        ["allowed.py", "tests/"],
         TouchSet.from_row(["allowed.py"]),
         frozenset(),
         excluded=(ExcludedEntry(excluded_entry, "out_of_scope"),),
     )
     assert decision.action == "halt"
     assert decision.reason == "docs/guide.md matched the intent's out_of_scope list; excluded by the intent"
+
+
+@pytest.mark.parametrize("list_name", ["out_of_scope", "reserved"])
+def test_decide_widens_for_a_scope_named_path_under_an_excluded_entry(list_name: str) -> None:
+    decision = decide(
+        _request("docs/guide.md"),
+        ["allowed.py", "docs/guide.md"],
+        TouchSet.from_row(["allowed.py"]),
+        frozenset(),
+        excluded=excluded_intent_entries({list_name: ["docs/"]}),
+    )
+    assert decision.action == "widen" and decision.paths_to_add == ("docs/guide.md",)
 
 
 def test_decide_halts_for_an_excluded_path_even_when_the_intent_declares_no_scope() -> None:

@@ -162,7 +162,7 @@ def test_a_request_outside_the_intent_scope_widens_and_re_dispatches_in_the_same
 def test_a_request_for_an_excluded_file_halts_at_once_with_a_resumable_checkpoint(
     list_name: str, work: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    intent = {"scope": IN_SCOPE, list_name: ["tests/test_app.py"]}
+    intent = {"scope": ["src/app.py"], list_name: ["tests/test_app.py"]}
 
     res, ctx, resolver = _run_loop(work, monkeypatch, [NEEDS_TEST_FILE], intent)
 
@@ -176,6 +176,18 @@ def test_a_request_for_an_excluded_file_halts_at_once_with_a_resumable_checkpoin
     assert ctx.review_state["blocked_on"]["paths"] == ["tests/test_app.py"]
     assert ctx.review_state["blocked_on"]["finding_ids"] == [finding_id]
     assert _plan_rows_on_origin(work) == [PLAN_ROW]
+
+
+@pytest.mark.parametrize("list_name", ["out_of_scope", "reserved"])
+def test_a_request_for_a_scope_named_file_under_an_excluded_entry_widens(
+    list_name: str, work: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    intent = {"scope": IN_SCOPE, list_name: ["tests/"]}
+
+    res, _ctx, resolver = _run_loop(work, monkeypatch, [NEEDS_TEST_FILE, None], intent, max_iterations=1)
+
+    assert resolver.calls[1]["touch_set"] == ["src/app.py", "tests/test_app.py"]
+    assert not res.get("blocked_on")
 
 
 def test_a_post_resolver_request_beside_an_unrelated_exclusion_still_widens(

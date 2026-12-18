@@ -113,7 +113,9 @@ def prior_expansion_paths(plan_rows: Iterable[Mapping[str, Any]]) -> frozenset[s
     return frozenset(found)
 
 
-def _intent_scope_entries(intent_scope: Sequence[Any] | None) -> tuple[TouchSetEntry, ...]:
+def intent_scope_entries(intent_scope: Any) -> tuple[TouchSetEntry, ...]:
+    if not isinstance(intent_scope, Sequence) or isinstance(intent_scope, str):
+        return ()
     scoped = (normalise_touch_path(scope_path(raw)) for raw in intent_scope or () if isinstance(raw, str))
     return tuple(TouchSetEntry(path) for path in scoped if path)
 
@@ -144,7 +146,9 @@ def _refusal(
 ) -> str | None:
     if request.rejected_tokens:
         return f"unsafe path(s) {', '.join(request.rejected_tokens)} are not repository-relative files"
-    exclusions = (exclusion_refusal(path, excluded) for path in request.paths)
+    # why: a path the intent scope names is no widening, so it is not checked for exclusion (as Stage 2 does).
+    outside_scope = (path for path in request.paths if not any(entry_matches(entry, path) for entry in scope))
+    exclusions = (exclusion_refusal(path, excluded) for path in outside_scope)
     if (exclusion := next(filter(None, exclusions), None)) is not None:
         return exclusion
     if not scope:
@@ -169,7 +173,7 @@ def decide(
     uncovered = tuple(
         path for path in request.paths if not any(entry_matches(entry, path) for entry in effective_entries)
     )
-    refusal = _refusal(request, _intent_scope_entries(intent_scope), uncovered, prior_expansions, excluded or ())
+    refusal = _refusal(request, intent_scope_entries(intent_scope), uncovered, prior_expansions, excluded or ())
     if refusal is not None:
         return WidenDecision("halt", (), refusal)
     return WidenDecision("widen", uncovered, "the named paths are proven needed by the change evidence")

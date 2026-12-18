@@ -3,13 +3,21 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from sandbox_executor.out_of_touch_set_evidence import ExcludedEntry, excluded_intent_entries, exclusion_refusal
+from sandbox_executor.out_of_touch_set_evidence import (
+    ExcludedEntry,
+    excluded_intent_entries,
+    exclusion_refusal,
+    intent_scope_entries,
+)
 from sandbox_executor.touch_set import TouchSetEntry, entry_matches
 
 
 def _excluded_path_refusals(intent_data: Mapping[str, Any] | None, paths: Sequence[str]) -> dict[str, str]:
     excluded = excluded_intent_entries(intent_data)
-    refusals = ((path, exclusion_refusal(path, excluded)) for path in paths)
+    scope = intent_scope_entries((intent_data or {}).get("scope"))
+    # why: a path the intent scope names is no widening, so it is not checked for exclusion (as in _scope_violations).
+    outside_scope = [path for path in paths if not _matches_any(scope, path)]
+    refusals = ((path, exclusion_refusal(path, excluded)) for path in outside_scope)
     return {path: refusal for path, refusal in refusals if refusal is not None}
 
 

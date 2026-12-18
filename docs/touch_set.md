@@ -209,11 +209,13 @@ either list widens as if both lists were empty.
   `plan_touch_set_out_of_scope`, also when the plan or the intent records a scope expansion for it. A path the intent
   scope itself names is not a widening and is not checked against the excluded lists. An intent without a scope is
   checked for excluded paths only.
-- Stage 3: a changed file outside the touch set that an excluded entry matches fails the stage with
-  `failure_reason: "touch_set_widening_excluded"` on the superseding summary row. The payload lists the files under
-  `touch_set_widening_excluded` and carries no `replan_requested`, so no re-plan follows.
-- Stage 4: a resolver request for an excluded path halts the review loop with
+- Stage 3: a changed file outside the touch set and outside the intent scope that an excluded entry matches fails the
+  stage with `failure_reason: "touch_set_widening_excluded"` on the superseding summary row. The payload lists the files
+  under `touch_set_widening_excluded` and carries no `replan_requested`, so no re-plan follows.
+- Stage 4: a resolver request for an excluded path outside the intent scope halts the review loop with
   `resolver needs out-of-touch-set edit(s) <paths> for finding(s) <ids>: <reason>`.
+
+Stages 3 and 4 skip the excluded lists for a path the intent scope names, as Stage 2 does.
 
 ### Stage 3
 

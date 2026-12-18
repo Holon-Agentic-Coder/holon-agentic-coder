@@ -95,6 +95,11 @@ def _presented_token_matches_file(env: Mapping[str, str], token_file: Path) -> b
     return hmac.compare_digest(presented, expected)
 
 
+def maintainer_authorised(env: Mapping[str, str] | None = None) -> bool:
+    source_env = os.environ if env is None else env
+    return _presented_token_matches_file(source_env, maintainer_token_file(source_env))
+
+
 def authorise(args: argparse.Namespace, env: Mapping[str, str], token_file: Path) -> FlowAuthorisation:
     gated = gated_options(args, env)
     if not gated:

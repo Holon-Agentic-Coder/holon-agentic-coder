@@ -25,6 +25,9 @@ class GitHubRequestBudget:
         elif remaining < self.reserve_calls:
             self.backed_off = True
 
+    def refresh(self) -> None:
+        self._refresh_quota_state()
+
     def fetch(self, key: str) -> Any | None:
         if key in self.cache:
             return self.cache[key]

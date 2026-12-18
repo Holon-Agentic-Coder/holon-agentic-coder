@@ -15,6 +15,7 @@ from sandbox_executor.flow.git_refs import (
     _resolve_branch_ref,
 )
 from sandbox_executor.flow.in_flight import read_plan_touch_set
+from sandbox_executor.flow.stages.plan_scope_exclusion import excluded_entries, exclusion_refusal
 from sandbox_executor.git import run_git
 from sandbox_executor.ledger.order import utc_now_z
 from sandbox_executor.module_budget_guard import (
@@ -27,6 +28,7 @@ from sandbox_executor.plan_paths import bare_branch, is_row_of_plan, split_plan_
 from sandbox_executor.touch_set import TouchSet, out_of_set_files
 
 TOUCH_SET_VIOLATION = "touch_set_violation"
+TOUCH_SET_WIDENING_EXCLUDED = "touch_set_widening_excluded"
 SCOPE_EXPANSION_HEADING = "## Scope Expansion"
 _OBJECT_ID = re.compile(r"^(?:[0-9a-f]{40}|[0-9a-f]{64})\Z")
 
@@ -213,6 +215,28 @@ def _budget_refusal_result(
     return _stage_failure(context, FlowStage.EXECUTE, start_time, f"Execute stage failed: {summary}", **payload)
 
 
+def _widening_record(files: list[str]) -> list[dict[str, str]]:
+    return [{"path": path, "reason": f"the execution changed {path} outside the plan's touch set"} for path in files]
+
+
+def _excluded_widening_refusals(context: FlowContext, files: list[str]) -> list[str]:
+    excluded = excluded_entries(context.intent_data)
+    return [refusal for refusal in (exclusion_refusal(path, excluded) for path in files) if refusal is not None]
+
+
+def _excluded_widening_result(
+    context: FlowContext, start_time: str, summary_row: dict[str, Any], files: list[str], base_payload: dict[str, Any]
+) -> StageResult | None:
+    refusals = _excluded_widening_refusals(context, files)
+    if not refusals:
+        return None
+    summary = "; ".join(refusals)
+    payload = _record_refusal(context, summary_row, base_payload, TOUCH_SET_WIDENING_EXCLUDED, summary)
+    payload.update({TOUCH_SET_WIDENING_EXCLUDED: files, "scope_widening": []})
+    error = f"Execute stage failed: {summary}; the flow halts because the intent excludes the changed file(s)."
+    return _stage_failure(context, FlowStage.EXECUTE, start_time, error, **payload)
+
+
 def touch_set_violation_result(
     context: FlowContext, start_time: str, summary_row: dict[str, Any], changed: list[str], base_payload: dict[str, Any]
 ) -> StageResult | None:
@@ -223,9 +247,15 @@ def touch_set_violation_result(
     files = touch_set_violation(context, changed)
     if not files:
         return None
+    excluded_result = _excluded_widening_result(context, start_time, summary_row, files, base_payload)
+    if excluded_result is not None:
+        return excluded_result
+    widening = _widening_record(files)
     summary = f"the execution changed {len(files)} file(s) outside the plan's touch set: {', '.join(files)}"
-    payload = _record_refusal(context, summary_row, base_payload, TOUCH_SET_VIOLATION, summary)
-    payload.update({TOUCH_SET_VIOLATION: files, "replan_requested": True})
+    payload = _record_refusal(
+        context, {**summary_row, "scope_widening": widening}, base_payload, TOUCH_SET_VIOLATION, summary
+    )
+    payload.update({TOUCH_SET_VIOLATION: files, "scope_widening": widening, "replan_requested": True})
     error = f"Execute stage failed: {summary}; the plan returns to Stage 2 to widen its touch set."
     return _stage_failure(context, FlowStage.EXECUTE, start_time, error, **payload)
 

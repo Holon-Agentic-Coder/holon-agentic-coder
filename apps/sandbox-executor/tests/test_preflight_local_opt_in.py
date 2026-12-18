@@ -1,8 +1,9 @@
+import dataclasses
 import subprocess
 import time
 
 import pytest
-from sandbox_executor import local_llm
+from sandbox_executor import local_llm, preflight_outage
 from sandbox_executor.preflight import PreflightStatus, run_preflight_probe
 from sandbox_executor.preflight_local_opt_in import LOCAL_OPT_IN_HINT_PREFIX, missing_local_opt_in_hint
 from sandbox_executor.preflight_outage import connectivity_reason, wait_out_outage
@@ -96,3 +97,16 @@ def test_outage_wait_never_retries_flagged_result(host_local_home, monkeypatch):
     assert outcome.attempts == 1
     assert outcome.waited_seconds == 0.0
     assert not reprobe_calls
+
+
+def test_never_wait_list_is_what_stops_a_flagged_result_with_connectivity_text(host_local_home, monkeypatch):
+    monkeypatch.setattr(local_llm, "host_models_json", lambda: _HOST_CONFIG)
+    flagged = run_preflight_probe("pi-agent", _HOST_LOCAL_MODEL, runner_fn=_forbidden_runner)
+    with_connectivity_text = dataclasses.replace(flagged, output_excerpt="ECONNREFUSED connection refused")
+    assert connectivity_reason(with_connectivity_text) is None
+
+    without_opt_in_prefix = tuple(
+        prefix for prefix in preflight_outage._NEVER_WAIT_HINT_PREFIXES if prefix != LOCAL_OPT_IN_HINT_PREFIX
+    )
+    monkeypatch.setattr(preflight_outage, "_NEVER_WAIT_HINT_PREFIXES", without_opt_in_prefix)
+    assert connectivity_reason(with_connectivity_text) == "connection refused"

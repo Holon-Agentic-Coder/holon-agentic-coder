@@ -43,6 +43,9 @@ DEFAULT_REASONING_MODE = "off"
 _SYNTHESISED_API_PROTOCOL = "openai-completions"
 _SYNTHESISED_API_KEY = "holon-local"
 _SYNTHESISED_OUTPUT_WINDOW_DIVISOR = 4
+# why: the container user (uid 1000) is not the host owner of the bind-mounted agent directory and must create
+# why: session files in it, so the directory stays 0o777; the generated models.json and settings.json stay 0o644
+# why: because the container only reads them and never needs write access.
 _AGENT_DIR_MODE = 0o777
 _SHARED_JSON_MODE = 0o644
 

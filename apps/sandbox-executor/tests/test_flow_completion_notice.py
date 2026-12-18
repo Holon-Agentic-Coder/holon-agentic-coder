@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import http.client
 import logging
 import os
+import urllib.request
 from pathlib import Path
 
 import pytest
@@ -116,3 +118,14 @@ def test_transport_failure_returns_false_and_logs_without_topic_or_url(caplog: p
 def test_value_error_is_not_raised() -> None:
     post = RecordingPost(error=ValueError("bad url"))
     assert send_completion_notice("slug", 7, environ={ENV_NTFY_TOPIC: _TOPIC}, post=post) is False
+
+
+def test_malformed_http_reply_returns_false(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+    def raise_bad_status(*_args: object, **_kwargs: object) -> None:
+        raise http.client.BadStatusLine("garbage")
+
+    monkeypatch.setattr(urllib.request, "urlopen", raise_bad_status)
+    with caplog.at_level(logging.WARNING):
+        assert send_completion_notice("slug", 7, environ={ENV_NTFY_TOPIC: _TOPIC, ENV_NTFY_SERVER: _SERVER}) is False
+    assert "NoticeTransportError" in caplog.text
+    assert _TOPIC not in caplog.text

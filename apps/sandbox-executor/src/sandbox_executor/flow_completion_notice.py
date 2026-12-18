@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import http.client
 import logging
 import os
 import stat
@@ -67,10 +68,18 @@ def completion_message(slug: str, pr_number: int) -> str:
     return f"{slug} calibrated, PR #{pr_number}"
 
 
+class NoticeTransportError(OSError):
+    pass
+
+
 def _post_with_urllib(url: str, body: bytes) -> None:
     request = urllib.request.Request(url, data=body, method="POST")
-    with urllib.request.urlopen(request, timeout=_POST_TIMEOUT_SECONDS):
-        pass
+    try:
+        with urllib.request.urlopen(request, timeout=_POST_TIMEOUT_SECONDS):
+            pass
+    except http.client.HTTPException as exc:
+        # why: a malformed server reply raises HTTPException, which is not an OSError and would fail a ready flow
+        raise NoticeTransportError(type(exc).__name__) from exc
 
 
 def _ntfy_server(environ: Mapping[str, str]) -> str:

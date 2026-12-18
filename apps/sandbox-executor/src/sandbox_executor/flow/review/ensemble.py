@@ -49,7 +49,7 @@ def _planning_runner(context: FlowContext) -> dict[str, str]:
 
 
 def _origin_slug(context: FlowContext) -> str | None:
-    if getattr(context, "closing_issue", None) is None:
+    if getattr(context, "closing_issue", None) is None and not getattr(context, "superseded_pull_requests", None):
         return None
     try:
         return repo_from_remote(getattr(context, "target_worktree", None))

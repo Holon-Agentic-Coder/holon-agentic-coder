@@ -147,6 +147,39 @@ used). Plan and execution names carry only the runner's ticker and the model cod
 execution rows never record `original_agent` or `original_model`; older rows written by the retired label shortening may
 still carry them, and readers accept them.
 
+Scope widening (`scope_widening`, optional): a list of `{path, reason, stage}` entries, one per path the engine widened
+a flow to, with `stage` naming where the widening was decided: `execute` (a touch-set violation in Stage 3), `plan` (a
+further path on the re-plan that follows a violation), `review` (a Stage 4 out-of-touch-set widening) or `amendment` (an
+`--amend-intent` resume). It is written on the superseding `touch_set_violation` execution summary row (`execute`), on
+the Stage 4 plans correction row (`review`, next to `scope_expansion`) and on the amended intent row (`amendment`). The
+`plan` entries are kept in the Stage 2 payload and, like the `execute` entries, in `scope_expansion` of the checkpointed
+intent; no ledger row carries them. Rows without the field read back as before, and readers that do not know the field
+ignore it. See [touch_set.md](touch_set.md#scope-widening).
+
+Amended intent rows: a `holon flow <intent file> --checkpoint <checkpoint> --amend-intent` resume appends one intent row
+with `status: "amended"`, `amended_at`, the intent file's user-authored fields and the same `branch` value as the
+intent's original row. The engine commits and pushes the row itself (`intent: record amendment row for <branch>`), first
+on the intent branch and then, when the checkpoint has one, on the execution branch, before any stage runs; a failed
+commit or push refuses the resume and names the cause, and the flow worktree is left without an uncommitted ledger
+change. The original row is never rewritten. The row carries `ledger_revision`, the newest revision of the intent's rows
+on that branch plus one (so at least `2`), because readers of the merged ledger identify an intent row by `branch`,
+`ledger_revision` and `entry_type` and would drop a second row that only repeats the `branch`. It carries a
+`scope_widening` entry (`stage: "amendment"`) for each path the amendment adds to `scope` or removes from `out_of_scope`
+or `reserved`. A retry skips a branch whose newest row for the intent already equals the amendment apart from
+`amended_at`, `created_at` and `ledger_revision`. The last matching row wins for the planner (`load_intent_data`) and
+for the plan stage's check of the intent scope against the recorded row, so both read the amended scope. Known limit:
+the executor container (`sandbox_executor/entrypoint/execution_args.py`) reads the first matching intent row, so it
+keeps the original row after an amendment; it uses that row for the execution prompt, the target branch and the
+action-log switches, not for a scope check, and the host guards read the checkpointed intent.
+
+Re-cut (`recut`, optional): a new root intent row carries
+`recut: {"supersedes_intent": "<intent id>", "reason": "<text>"}` when its intent file declares that it replaces an
+unfinished earlier intent of the same `work_item`. Stage 1 refuses a new root intent with a `work_item` when an earlier
+root intent of that work item is unfinished (not recorded in the target branch's `intents.jsonl` and without a
+`/calibrated` branch on `origin`) and shares a scope path, unless `recut` names that intent and gives a non-empty
+reason. The intent creator copies the object onto the row unchanged. Rows without the field read back as before. Child
+intents and a reused intent branch are never checked. See [touch_set.md](touch_set.md#continuing-a-halted-flow).
+
 Child intent rows: when Stage 3 runs a recorded sub-intent list, the flow creates each child through the same Stage 1
 intent creator, so each child appends an ordinary intent row on its own intent branch. Its payload carries `slug`,
 `description`, `goal`, `parent_intent_id`, `target_branch` (the deciding node's branch, equal to `deciding_branch`
@@ -840,6 +873,10 @@ Appended when a plan is proposed by the planner:
   latest `created_at`.
 - `corrects_revision`, `correction_reason`, `corrected_by`: _(Only on a plans correction row)_ the superseded revision,
   why it was wrong and who appended the correction; see the plans correction row above.
+- `scope_expansion`, `scope_widening`, `correction_recorded_by: "stage4-review-loop"`: _(Only on the Stage 4 widening
+  row)_ a superseding row (`ledger_revision + 1`) that adds the widened paths to `touch_set`, a `{path, reason}` entry
+  per path to `scope_expansion` and the same entry with `stage: "review"` to `scope_widening`; see the scope widening
+  paragraph under the stage matrix.
 
 #### Execution Ledger (`executions.jsonl`)
 
@@ -867,7 +904,12 @@ budget:
 - `summary`: Description of execution outcome (only for terminal states).
 - `failure_reason`: _(Optional)_ Machine-readable cause of a guard failure: `empty_diff` when the execution changed
   nothing outside `holon-knowledge/ledger/`, `plans/` and `executions/` relative to its plan branch, or
-  `diff_unverified` when that diff could not be computed (the guard fails closed).
+  `diff_unverified` when that diff could not be computed (the guard fails closed), `touch_set_violation` when the
+  execution changed files outside the plan's touch set, or `touch_set_widening_excluded` when such a file is on the
+  intent's `out_of_scope` or `reserved` list (the flow halts and no re-plan follows).
+- `scope_widening`: _(Optional; only on the superseding `touch_set_violation` row)_ one
+  `{path, reason, stage: "execute"}` entry per file the engine widened the flow to; see the scope widening paragraph
+  under the stage matrix.
 - `execution_file`: _(Deprecated / Omitted for new records)_ Historical relative path to execution markdown file.
 - `agent_output_truncated`: Boolean flag indicating if captured agent logs exceeded byte budget and were truncated.
 - `agent_output_bytes`: Byte length of captured (and potentially truncated/sanitised) agent output payload.

@@ -695,6 +695,14 @@
     "reset_reaper",
     "start_reaper_run"
   ],
+  "sandbox_executor.flow.recut_guard": [
+    "OriginIntentRefs",
+    "has_parent_intent",
+    "newest_intent_row",
+    "origin_intent_refs",
+    "recut_refusal",
+    "unfinished_intent_ids"
+  ],
   "sandbox_executor.flow.resume_guard": [
     "REQUIRED_BRANCH",
     "resume_merge_error"

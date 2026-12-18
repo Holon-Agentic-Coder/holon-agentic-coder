@@ -22,8 +22,10 @@ from sandbox_executor.flow.review.adjudication import (
 from sandbox_executor.flow.review.container_agent import container_agent
 from sandbox_executor.flow.review.ensemble import _ENGINE_PASSES_PER_DISPATCH
 from sandbox_executor.flow.review.records import _bounded_error_context, record_review_action
-from sandbox_executor.flow.review.resolver_failure import _container_dispatch_failure_outcome
-from sandbox_executor.flow.review.resolver_failure import _resolver_run_failure_outcome
+from sandbox_executor.flow.review.resolver_failure import (
+    _container_dispatch_failure_outcome,
+    _resolver_run_failure_outcome,
+)
 from sandbox_executor.flow.review.resolver_normalize import PushHook as PushHook
 from sandbox_executor.flow.review.resolver_normalize import (
     ResolverInput as ResolverInput,

@@ -50,7 +50,7 @@ from sandbox_executor.plan_attempt import settle_failed_plan_attempt, snapshot_p
 from sandbox_executor.plan_paths import is_row_of_plan, recorded_plan_file
 from sandbox_executor.quota_park import RECORD_TIME_FORMAT, ExhaustedRunner, park_plan, read_quota_stop
 from sandbox_executor.quota_step_down import PAYLOAD_KEY as STEP_DOWNS_KEY
-from sandbox_executor.quota_step_down import step_down_for_quota
+from sandbox_executor.quota_step_down import is_stall_text, step_down_for_quota, step_down_for_stall
 
 logger = logging.getLogger(__name__)
 
@@ -146,20 +146,24 @@ class PlanStage:
 
     def dispatch_with_step_down(self) -> StageResult | None:
         while (failure := self.dispatch_planner()) is not None:
-            stop = read_quota_stop(failure.error)
-            if stop is None:
-                return failure
-            exhausted = ExhaustedRunner(self.context.agent, self.context.model)
-            record = step_down_for_quota(self.context, exhausted, stop)
-            if record is None:
-                recorded_at = datetime.now(UTC).strftime(RECORD_TIME_FORMAT)
-                park_plan(failure.payload, exhausted, stop, recorded_at, self.context.log)
+            if (record := self.next_rung(failure)) is None:
                 return failure
             self.model_step_downs.append(record)
             # why: the refreshed snapshot holds the failed attempt's salvage branch, so it is never adopted.
             if (retry_failure := self.resolve_suffix() or self.snapshot_existing_plans()) is not None:
                 return retry_failure
         return None
+
+    def next_rung(self, failure: StageResult) -> dict[str, Any] | None:
+        exhausted = ExhaustedRunner(self.context.agent, self.context.model)
+        stop = read_quota_stop(failure.error)
+        if stop is not None:
+            record = step_down_for_quota(self.context, exhausted, stop)
+            if record is None:
+                recorded_at = datetime.now(UTC).strftime(RECORD_TIME_FORMAT)
+                park_plan(failure.payload, exhausted, stop, recorded_at, self.context.log)
+            return record
+        return step_down_for_stall(self.context, exhausted) if is_stall_text(failure.error) else None
 
     def dispatch_planner(self) -> StageResult | None:
         context = self.context

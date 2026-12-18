@@ -102,14 +102,11 @@ def test_is_valid_model_for_runner_handles_canonical_alias_effort_invalid_and_un
     assert agent_capabilities.is_valid_model_for_runner("unknown-runner", "anything-goes") is True
 
 
-def test_normalise_model_and_effort_alias_default_and_unknown_runner() -> None:
+def test_normalise_model_and_effort_alias_and_unknown_runner() -> None:
     assert agent_capabilities.normalise_model_and_effort("claude-agent", "claude-fable", None) == (
         "claude-fable-5-2",
         None,
     )
-    default_claude = agent_capabilities.default_model_for("claude-agent")
-    assert agent_capabilities.normalise_model_and_effort("claude-agent", None, None)[0] == default_claude
-    assert agent_capabilities.normalise_model_and_effort("claude-agent", "   ", None)[0] == default_claude
     assert agent_capabilities.normalise_model_and_effort("unknown-runner", "custom-model", "high") == (
         "custom-model",
         None,
@@ -121,6 +118,7 @@ def test_agent_defaults_direct_reexport_identity_and_lazy_runner_capabilities(
 ) -> None:
     assert agent_defaults.normalise_agent_id is agent_id.normalise_agent_id
     assert agent_defaults.UnmappedAgentRunnerError is agent_capabilities.UnmappedAgentRunnerError
+    assert agent_defaults.MissingModelError is agent_capabilities.MissingModelError
     assert agent_defaults.DEFAULT_MODELS is agent_capabilities.DEFAULT_MODELS
     assert agent_defaults.default_model_for is agent_capabilities.default_model_for
     assert agent_defaults.get_model_capabilities is agent_capabilities.get_model_capabilities

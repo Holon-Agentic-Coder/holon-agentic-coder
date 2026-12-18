@@ -1,17 +1,23 @@
 from __future__ import annotations
 
-import json
-import re
-import shutil
+import shutil as shutil
 import subprocess
-from collections.abc import Callable
-from dataclasses import dataclass
 from enum import StrEnum
-from typing import Any
 
 from sandbox_executor.entrypoint.execution_workspace import workspace_mounted
 from sandbox_executor.git import changed_paths, run_git
 from sandbox_executor.redaction import redact_agent_secrets
+from sandbox_executor.review_target_pr import _PR_URL as _PR_URL
+from sandbox_executor.review_target_pr import GH_TIMEOUT_SECONDS as GH_TIMEOUT_SECONDS
+from sandbox_executor.review_target_pr import PR_VIEW_FIELDS as PR_VIEW_FIELDS
+from sandbox_executor.review_target_pr import ReviewTarget as ReviewTarget
+from sandbox_executor.review_target_pr import ReviewTargetError as ReviewTargetError
+from sandbox_executor.review_target_pr import RunGh as RunGh
+from sandbox_executor.review_target_pr import _default_run_gh as _default_run_gh
+from sandbox_executor.review_target_pr import _parse_pr_view_payload as _parse_pr_view_payload
+from sandbox_executor.review_target_pr import _pr_number as _pr_number
+from sandbox_executor.review_target_pr import _resolve_pr as _resolve_pr
+from sandbox_executor.review_target_pr import is_pr_reference as is_pr_reference
 
 __all__ = [
     "GH_TIMEOUT_SECONDS",
@@ -26,33 +32,7 @@ __all__ = [
     "verify_review_diff",
 ]
 
-PR_VIEW_FIELDS = "number,headRefName,headRefOid,baseRefName,title,body"
-GH_TIMEOUT_SECONDS = 60
 _PR_FETCH_TIMEOUT_SECONDS = 300
-
-_PR_URL = re.compile(r"^https://github\.com/[^/\s]+/[^/\s]+/pull/(\d+)(?:[/?#].*)?$")
-
-RunGh = Callable[[list[str], str | None], "subprocess.CompletedProcess[str]"]
-
-
-class ReviewTargetError(RuntimeError):
-    def __init__(self, message: str) -> None:
-        super().__init__(redact_agent_secrets(message))
-
-
-@dataclass(frozen=True)
-class ReviewTarget:
-    raw: str
-    head_branch: str
-    head_sha: str
-    pr_number: int | None = None
-    title: str | None = None
-    body: str | None = None
-    base_branch: str | None = None
-
-    @property
-    def is_pr(self) -> bool:
-        return self.pr_number is not None
 
 
 class DiffVerdict(StrEnum):
@@ -65,62 +45,6 @@ _DIFF_VERDICT_BY_HAS_DIFF: dict[bool | None, DiffVerdict] = {
     True: DiffVerdict.VERIFIED,
     False: DiffVerdict.EMPTY,
 }
-
-
-def is_pr_reference(target: str) -> bool:
-    cleaned_target = target.strip()
-    return cleaned_target.isdigit() or bool(_PR_URL.match(cleaned_target))
-
-
-def _default_run_gh(argv: list[str], cwd: str | None) -> subprocess.CompletedProcess[str]:
-    if shutil.which("gh") is None:
-        raise ReviewTargetError("gh is not available on PATH, so the pull request head cannot be resolved")
-    return subprocess.run(argv, cwd=cwd, capture_output=True, text=True, check=False, timeout=GH_TIMEOUT_SECONDS)
-
-
-def _pr_number(target: str) -> int:
-    match = _PR_URL.match(target)
-    return int(match.group(1) if match else target)
-
-
-def _parse_pr_view_payload(target: str, stdout: str) -> dict[str, Any]:
-    try:
-        pr_payload: Any = json.loads(stdout)
-    except json.JSONDecodeError as exc:
-        raise ReviewTargetError(f"gh pr view {target} returned invalid JSON") from exc
-    if not isinstance(pr_payload, dict):
-        raise ReviewTargetError(f"gh pr view {target} returned an unexpected payload")
-    return pr_payload
-
-
-def _resolve_pr(repo_dir: str, target: str, run_gh: RunGh) -> ReviewTarget:
-    argv = ["gh", "pr", "view", target, "--json", PR_VIEW_FIELDS]
-    try:
-        proc = run_gh(argv, repo_dir)
-    except subprocess.TimeoutExpired as exc:
-        raise ReviewTargetError(f"gh pr view {target} timed out after {exc.timeout}s") from exc
-    except OSError as exc:
-        raise ReviewTargetError(f"gh pr view {target} could not run: {exc}") from exc
-    if proc.returncode != 0:
-        stderr = (proc.stderr or "").strip() or f"exit code {proc.returncode}"
-        raise ReviewTargetError(f"gh pr view {target} failed: {stderr}")
-    pr_payload = _parse_pr_view_payload(target, proc.stdout or "")
-    head_branch = str(pr_payload.get("headRefName") or "").strip()
-    head_sha = str(pr_payload.get("headRefOid") or "").strip()
-    if not head_branch or not head_sha:
-        raise ReviewTargetError(f"gh pr view {target} reported no head branch or head SHA")
-    raw_number = pr_payload.get("number")
-    resolved_pr_number = int(str(raw_number)) if str(raw_number or "").isdigit() else _pr_number(target)
-    base_branch = str(pr_payload.get("baseRefName") or "").strip() or None
-    return ReviewTarget(
-        raw=target,
-        head_branch=head_branch,
-        head_sha=head_sha,
-        pr_number=resolved_pr_number,
-        title=pr_payload.get("title"),
-        body=pr_payload.get("body"),
-        base_branch=base_branch,
-    )
 
 
 def _resolve_branch(repo_dir: str, branch: str) -> ReviewTarget:

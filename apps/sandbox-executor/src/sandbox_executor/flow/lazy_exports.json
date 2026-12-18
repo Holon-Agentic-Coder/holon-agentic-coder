@@ -149,6 +149,9 @@
     "reconcile_with_origin",
     "sub_intent_item"
   ],
+  "sandbox_executor.flow.combined_base": [
+    "OriginFetch"
+  ],
   "sandbox_executor.flow.conflict_classes": [
     "ConflictClass",
     "ConflictSides",
@@ -674,6 +677,7 @@
   ],
   "sandbox_executor.flow.pipeline": [
     "PipelineEngine",
+    "STAGE_RUNNER_KEY",
     "run_flow_pipeline"
   ],
   "sandbox_executor.flow.plan_refresh": [

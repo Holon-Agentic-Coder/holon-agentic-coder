@@ -48,6 +48,8 @@ from sandbox_executor.redaction import redact_agent_secrets
 
 logger = logging.getLogger(__name__)
 
+STAGE_RUNNER_KEY = "stage_runner"
+
 
 def _refuse_on_base_ci(stage: FlowStage, context: FlowContext, verdict: BaseCiVerdict) -> StageResult:
     started = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -184,6 +186,7 @@ class PipelineEngine(_ReplanMixin, _StageBudgetMixin):
         return handler(self)
 
     def after_stage(self, stage: FlowStage, result: StageResult) -> None:
+        _stamp_stage_runner(self.context, result)
         if result.budget_seconds is None:
             result.budget_seconds = self.stage_budget_seconds(stage, result)
         if result.elapsed_seconds is None and result.status == StageStatus.SKIPPED:
@@ -307,6 +310,13 @@ class PipelineEngine(_ReplanMixin, _StageBudgetMixin):
 
 def _skipped_by_flag(stage: FlowStage) -> StageResult:
     return StageResult(stage=stage, status=StageStatus.SKIPPED, payload={"skipped_by_flag": True})
+
+
+def _stamp_stage_runner(context: FlowContext, result: StageResult) -> None:
+    if result.status == StageStatus.SKIPPED or STAGE_RUNNER_KEY in result.payload:
+        return
+    # why: a stage that recorded its own runner keeps that record over the context's current values.
+    result.payload = {**result.payload, STAGE_RUNNER_KEY: {"agent": context.agent, "model": context.model}}
 
 
 def _run_child_pipeline(child: FlowContext, from_stage: FlowStage | None) -> dict[str, StageResult]:

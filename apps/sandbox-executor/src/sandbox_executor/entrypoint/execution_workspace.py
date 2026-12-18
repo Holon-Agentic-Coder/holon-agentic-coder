@@ -10,21 +10,18 @@ from sandbox_executor.entrypoint.partial_resume import (
     plan_lineage_refusal,
     resume_from_branch_tip,
 )
-from sandbox_executor.env_resolve import env_value
 from sandbox_executor.git import GitRepository
 from sandbox_executor.ledger.fragments import PENDING_DIR_REL
+from sandbox_executor.workspace_mount import workspace_mounted as workspace_mounted
 
 _PARTIAL_BRANCH_RE = re.compile(r"^[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*/E-\d+-[A-Za-z0-9._-]+/_$")
 _SHA_RE = re.compile(r"^[0-9a-f]{40}(?:[0-9a-f]{24})?$")
 _WALK_IGNORED_DIRS = (".git", ".venv", "node_modules")
 
 
-def workspace_mounted() -> bool:
-    return env_value("HOLON_TARGET_WORKTREE") == SANDBOX_WORKSPACE_MOUNT
-
-
 def start_branch_from_host_fetch(repo: GitRepository, repo_dir: str, base_branch: str, new_branch: str) -> None:
-    if not workspace_mounted():
+    # why: tests mount a scratch repository by patching this module's SANDBOX_WORKSPACE_MOUNT
+    if not workspace_mounted(SANDBOX_WORKSPACE_MOUNT):
         raise RuntimeError("the host worktree is not mounted at the sandbox workspace; this role never clones")
     base_tip = validate_mounted_workspace(repo, repo_dir, base_branch)
     repo.run(["checkout", "-B", new_branch, base_tip])

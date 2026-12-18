@@ -15,6 +15,15 @@ _NODE_MKDIR_TRACE = (
     "    at main (file:///usr/lib/node_modules/pi/dist/cli.js:44:9)\n"
 )
 _MODEL_ERROR_LINE = "Error: model not found: m"
+_DOCKER_SOCKET_DIAL = "dial unix /var/run/docker.sock: connect: permission denied"
+_DOCKER_DAEMON_SOCKET_DENIED = (
+    "docker: permission denied while trying to connect to the Docker daemon socket at unix:///var/run/docker.sock: "
+    f'Head "http://%2Fvar%2Frun%2Fdocker.sock/_ping": {_DOCKER_SOCKET_DIAL}.'
+)
+_DOCKER_API_DENIED = (
+    "permission denied while trying to connect to the docker API at unix:///var/run/docker.sock: "
+    f'Get "http://%2Fvar%2Frun%2Fdocker.sock/v1.47/containers/json": {_DOCKER_SOCKET_DIAL}'
+)
 _MISSING_CREDENTIAL_LINE = "No API key found for anthropic."
 _SECRET = "sk-test-very-secret-value"
 
@@ -53,6 +62,7 @@ def _probe(stderr):
         "Error: EPERM: operation not permitted, open '{path}'",
         "Error: EROFS: read-only file system, mkdir '{path}'",
         "PermissionError: [Errno 13] Permission denied: '{path}'",
+        "Permission denied: '{path}'",
         "OSError: [Errno 30] Read-only file system: '{path}'",
         "mkdir: cannot create directory '{path}': Permission denied",
         f"mkdir: cannot create directory {chr(0x2018)}{{path}}{chr(0x2019)}: Permission denied",
@@ -60,6 +70,8 @@ def _probe(stderr):
         "open {path}: permission denied",
         "/usr/lib/pi/cli.js:44 Error: EACCES: permission denied, mkdir '{path}'",
         "starting pi\nloading settings\nError: EACCES: permission denied, mkdir '{path}'\n    at mkdirSync (node:fs:1)",
+        "npm ERR! code EACCES\nnpm ERR! syscall mkdir\nnpm ERR! path {path}\nnpm ERR! errno -13\n"
+        "npm ERR! Error: EACCES: permission denied, mkdir '{path}'",
     ],
     ids=[
         "node-bare-eacces",
@@ -67,6 +79,7 @@ def _probe(stderr):
         "node-eperm",
         "node-erofs",
         "python-errno-13",
+        "python-phrase-only",
         "python-errno-30",
         "coreutils",
         "coreutils-typographic-quotes",
@@ -74,6 +87,7 @@ def _probe(stderr):
         "go",
         "script-path-before-marker",
         "multi-line",
+        "npm-pathless-line-first",
     ],
 )
 def test_hint_names_the_denied_path(template):
@@ -107,7 +121,11 @@ def test_hint_without_a_path_still_points_at_the_mounts(output):
         '{"error": {"code": 403, "message": "Permission denied on resource project demo"}}',
         '{"error": {"code": 403, "status": "PERMISSION_DENIED"}}',
         "git@github.com: Permission denied (publickey).",
-        "permission denied while trying to connect to the Docker daemon socket at unix:///var/run/docker.sock",
+        _DOCKER_DAEMON_SOCKET_DENIED,
+        _DOCKER_API_DENIED,
+        _DOCKER_SOCKET_DIAL,
+        "POST /v1/messages returned 403: permission denied",
+        "permission denied for request POST /v1/messages",
         "Error: kill EPERM",
         "fetch https://example.com/docs failed: operation not permitted",
         f"{_MODEL_ERROR_LINE}\n{_NODE_MKDIR_TRACE}",
@@ -119,7 +137,11 @@ def test_hint_without_a_path_still_points_at_the_mounts(output):
         "provider-message",
         "provider-status",
         "git-publickey",
-        "docker-socket-url",
+        "docker-daemon-socket",
+        "docker-api",
+        "docker-socket-dial",
+        "request-path-before-phrase",
+        "request-path-after-phrase",
         "kill-eperm",
         "https-url",
         "model-error",

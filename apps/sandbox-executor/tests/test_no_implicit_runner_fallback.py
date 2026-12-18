@@ -42,6 +42,25 @@ def test_default_model_for_refuses_a_runner_without_a_mapped_model(runner: str) 
     assert isinstance(raised.value, ValueError)
 
 
+@pytest.mark.parametrize("agent", [*sorted(agent_capabilities.DEFAULT_MODELS), "unknown-runner"])
+@pytest.mark.parametrize("model", [None, "", "   "])
+def test_normalise_model_and_effort_refuses_a_missing_model(agent: str, model: str | None) -> None:
+    with pytest.raises(agent_capabilities.MissingModelError, match="Model is mandatory"):
+        agent_capabilities.normalise_model_and_effort(agent, model)
+
+
+@pytest.mark.parametrize("model", [None, ""])
+def test_an_empty_model_never_resolves_to_the_antigravity_default(model: str | None) -> None:
+    with pytest.raises(agent_capabilities.MissingModelError):
+        canonical, effort = agent_capabilities.normalise_model_and_effort("antigravity-agent", model)
+        assert (canonical, effort) != (ANTIGRAVITY_DEFAULT_MODEL, None)
+
+
+def test_missing_model_error_is_one_class_across_modules() -> None:
+    assert agent_defaults.MissingModelError is agent_capabilities.MissingModelError
+    assert issubclass(agent_capabilities.MissingModelError, ValueError)
+
+
 def test_resolve_model_without_a_model_for_an_unmapped_runner_raises_missing_model() -> None:
     with pytest.raises(agent_defaults.MissingModelError, match="Model is mandatory") as raised:
         agent_defaults.resolve_model("local-model", None, {}, log=False)

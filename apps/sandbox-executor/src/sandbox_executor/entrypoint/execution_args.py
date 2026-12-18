@@ -4,7 +4,7 @@ import sys
 from dataclasses import dataclass
 from typing import Any, Self
 
-from sandbox_executor.agent_defaults import MissingAgentRunnerError, MissingModelError
+from sandbox_executor.agent_defaults import FALLBACK_AGENT, default_model_for
 from sandbox_executor.ledger import read_merged_rows
 from sandbox_executor.plan_paths import is_row_of_plan
 
@@ -52,10 +52,6 @@ def _parse_review_finding_ids(raw_findings: Any) -> list[str] | None:
     return None
 
 
-def _argv_value(argv: list[str], position: int) -> str:
-    return argv[position] if len(argv) > position else ""
-
-
 @dataclass(frozen=True)
 class ExecutionArgs:
     plan_branch: str
@@ -65,19 +61,10 @@ class ExecutionArgs:
 
     @classmethod
     def from_argv(cls, argv: list[str]) -> Self:
-        agent_name = _argv_value(argv, 2)
-        if not agent_name:
-            raise MissingAgentRunnerError(
-                "Agent runner is mandatory: the execution entrypoint received no runner argument (argv[2])."
-            )
-        model_name = _argv_value(argv, 3)
-        if not model_name:
-            raise MissingModelError(
-                "Model is mandatory: the execution entrypoint received no model argument (argv[3])."
-            )
+        agent_name = argv[2] if len(argv) > 2 else FALLBACK_AGENT
         return cls(
             plan_branch=argv[1],
             agent_name=agent_name,
-            model_name=model_name,
+            model_name=argv[3] if len(argv) > 3 else default_model_for(agent_name),
             partial_branch=argv[4] if len(argv) > 4 and argv[4] else None,
         )

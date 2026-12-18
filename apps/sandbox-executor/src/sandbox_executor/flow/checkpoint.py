@@ -18,6 +18,7 @@ from sandbox_executor.review_convergence import DEFAULT_MAX_REVIEW_ITERATIONS
 
 CURRENT_CHECKPOINT_SCHEMA_VERSION: int = 1
 _PARKED_FIELDS = ("status", "resume_after", "reset_at", "stage")
+_CHECKPOINT_LOG_TAIL_LINES: int = 200
 
 
 MigrationTransform = Callable[[dict[str, Any]], dict[str, Any]]
@@ -88,6 +89,15 @@ def migrate_checkpoint_data(
     return current_data
 
 
+def _persisted_context(context: FlowContext) -> dict[str, Any]:
+    persisted = dict(context.to_dict())
+    # why: only the tail is checkpointed because the full history lives in the flow log file
+    persisted["logs"] = persisted["logs"][-_CHECKPOINT_LOG_TAIL_LINES:]
+    # why: the top-level admission field is the single canonical location because external tooling reads it
+    persisted.pop("admission", None)
+    return persisted
+
+
 def _stage_resolved(result: StageResult) -> bool:
     return result.status == StageStatus.SUCCESS or result.status in REVIEW_BOUNDARY_STATUSES
 
@@ -118,7 +128,7 @@ class FlowCheckpoint:
             "intent_slug": self.intent_slug,
             "current_stage": self.current_stage.value,
             "completed_stages": self.completed_stages,
-            "context": self.context.to_dict(),
+            "context": _persisted_context(self.context),
             "timestamp": self.timestamp,
         }
         if self.context.admission is not None:
@@ -141,9 +151,9 @@ class FlowCheckpoint:
             data = migrate_checkpoint_data(data, target_version=CURRENT_CHECKPOINT_SCHEMA_VERSION)
 
         context = FlowContext.from_dict(data.get("context", {}))
-        if context.admission is None:
-            # why: admission is optional and additive, because older checkpoints have neither
-            context.admission = data.get("admission")
+        # why: the top-level admission is the canonical field, so it wins over a nested legacy copy when both exist
+        if data.get("admission") is not None:
+            context.admission = data["admission"]
         return cls(
             schema_version=data.get("schema_version", CURRENT_CHECKPOINT_SCHEMA_VERSION),
             intent_slug=data.get("intent_slug", "unknown"),

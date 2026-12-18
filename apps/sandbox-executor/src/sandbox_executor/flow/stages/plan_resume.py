@@ -189,8 +189,8 @@ def _scope_mismatch_message(
         f"Plan stage failed: intent JSON scope diverges from the intents.jsonl row recorded on "
         f"{intent_branch}{diff_summary}. Refusing to dispatch the planner because the planner reads the "
         "I-branch ledger scope while plan_scope_guard enforces the refreshed intent JSON scope. "
-        "Cut a fresh Stage 1 intent (re-run from Stage 1 without --from-stage plan or --checkpoint) "
-        "so both see the same scope."
+        "Resume with --checkpoint and --amend-intent so the engine records the amended scope on the intent "
+        "branch and both see the same scope."
     )
 
 

@@ -468,7 +468,8 @@ def test_intent_scope_mismatch_reports_narrowed_and_altered_scopes(flow_repos, t
     assert ctx.intent_branch in message
     assert "src/extra.py" in message
     assert "src/added.py" in message
-    assert "Stage 1" in message
+    assert "--amend-intent" in message
+    assert "fresh Stage 1" not in message
 
 
 def test_from_stage_plan_refuses_narrowed_scope_before_planner_dispatch(flow_repos, tmp_path):
@@ -496,7 +497,7 @@ def test_from_stage_plan_refuses_narrowed_scope_before_planner_dispatch(flow_rep
     assert plan_result.payload["failure_reason"] == _PLAN_SCOPE_MISMATCH
     assert plan_result.payload["intent_scope"] == ["src/app.py"]
     assert plan_result.payload["recorded_intent_scope"] == ["src/app.py", "src/extra.py"]
-    assert "Stage 1" in (plan_result.error or "")
+    assert "--amend-intent" in (plan_result.error or "")
     assert "src/extra.py" in (plan_result.error or "")
     assert ctx.plan_branch is None
     assert "planner" not in agents.roles()

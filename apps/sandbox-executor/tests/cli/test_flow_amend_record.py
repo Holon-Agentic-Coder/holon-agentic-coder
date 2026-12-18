@@ -1,0 +1,278 @@
+from __future__ import annotations
+
+import argparse
+import json
+import subprocess
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import pytest
+from sandbox_executor.cli.commands import _flow_amend_record as amend_record
+from sandbox_executor.cli.commands._flow_amend import apply_intent_amendment
+from sandbox_executor.cli.commands._flow_amend_record import amendment_row, amendment_scope_widening
+from sandbox_executor.exit_errors import CliRefusal
+from sandbox_executor.flow import FlowContext
+from sandbox_executor.intent_refresh import SELF_EXPLAINING_MARKER
+from sandbox_executor.ledger.merged import read_merged_rows_at_ref
+
+_INTENT_PREFIX = "I-1797595029-amend-record"
+_INTENT_BRANCH = f"{_INTENT_PREFIX}/_"
+_EXECUTION_BRANCH = f"{_INTENT_PREFIX}/P-1797595056-CLA-X/E-1797596524-CLA-X/_"
+_LEDGER_REL = "holon-knowledge/ledger/intents.jsonl"
+_BRANCHES = (_INTENT_BRANCH, _EXECUTION_BRANCH)
+
+
+def _git(repo: Path, *args: str) -> str:
+    return subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True, text=True).stdout.strip()
+
+
+def _user_fields() -> dict[str, Any]:
+    return {
+        "slug": "amend-record",
+        "title": "Amend record",
+        "goal": f"Record an amended intent on both branches; {SELF_EXPLAINING_MARKER}.",
+        "target_branch": "main",
+        "scope": ["src/app.py"],
+        "out_of_scope": ["src/frozen.py", "docs/kept.md"],
+        "reserved": ["src/held.py"],
+    }
+
+
+def _checkpoint_intent() -> dict[str, Any]:
+    return {**_user_fields(), "status": "created", "created_at": "2026-12-14T15:53:20Z", "branch": _INTENT_PREFIX}
+
+
+def _widened_fields() -> dict[str, Any]:
+    return {
+        **_user_fields(),
+        "scope": ["src/app.py", "./src/extra.py (new)"],
+        "out_of_scope": ["docs/kept.md"],
+        "reserved": [],
+    }
+
+
+@dataclass(frozen=True)
+class AmendRepos:
+    host: Path
+    origin: Path
+    checkpoint: Path
+    intent_file: Path
+    original_ledger: bytes
+
+    def origin_rows(self, branch: str) -> list[dict[str, Any]]:
+        return read_merged_rows_at_ref(str(self.origin), f"refs/heads/{branch}", "intents.jsonl")
+
+    def origin_ledger(self, branch: str) -> bytes:
+        shown = subprocess.run(
+            ["git", "show", f"refs/heads/{branch}:{_LEDGER_REL}"], cwd=self.origin, check=True, capture_output=True
+        )
+        return shown.stdout
+
+    def origin_branches(self) -> set[str]:
+        return set(_git(self.origin, "for-each-ref", "--format=%(refname:short)", "refs/heads/").splitlines())
+
+    def amend(self, fields: dict[str, Any]) -> argparse.Namespace:
+        self.intent_file.write_text(json.dumps(fields), encoding="utf-8")
+        args = argparse.Namespace(intent_file=str(self.intent_file), amend_intent=True, dry_run=False, from_stage=None)
+        context = FlowContext.from_dict(json.loads(self.checkpoint.read_text(encoding="utf-8"))["context"])
+        apply_intent_amendment(args, context, str(self.checkpoint))
+        return args
+
+
+@pytest.fixture
+def repos(tmp_path: Path) -> AmendRepos:
+    origin, host = tmp_path / "origin.git", tmp_path / "host"
+    subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(origin)], check=True, capture_output=True)
+    subprocess.run(["git", "init", "-q", "-b", "main", str(host)], check=True, capture_output=True)
+    ledger = host / _LEDGER_REL
+    ledger.parent.mkdir(parents=True)
+    ledger.write_text("", encoding="utf-8")
+    (host / "src").mkdir()
+    (host / "src" / "app.py").write_text("print('hi')\n", encoding="utf-8")
+    _git(host, "add", "-A")
+    _git(host, "commit", "-q", "-m", "seed")
+    _git(host, "remote", "add", "origin", str(origin))
+    _git(host, "push", "-q", "origin", "main")
+    _git(host, "checkout", "-q", "-b", _INTENT_BRANCH)
+    original_ledger = (json.dumps(_checkpoint_intent()) + "\n").encode()
+    ledger.write_bytes(original_ledger)
+    _git(host, "commit", "-q", "-am", "intent")
+    _git(host, "checkout", "-q", "-b", _EXECUTION_BRANCH)
+    (host / "src" / "app.py").write_text("print('executed')\n", encoding="utf-8")
+    _git(host, "commit", "-q", "-am", "execute")
+    _git(host, "push", "-q", "origin", *_BRANCHES)
+    context = FlowContext(target_worktree=str(host), intent_data=_checkpoint_intent())
+    context.intent_branch, context.execution_branch = _INTENT_BRANCH, _EXECUTION_BRANCH
+    checkpoint = tmp_path / "checkpoint.json"
+    checkpoint.write_text(json.dumps({"context": context.to_dict(), "current_stage": "review"}), encoding="utf-8")
+    return AmendRepos(host, origin, checkpoint, tmp_path / "intent.json", original_ledger)
+
+
+def test_amendment_row_is_committed_and_pushed_on_both_branches(repos: AmendRepos) -> None:
+    branches_before = repos.origin_branches()
+
+    args = repos.amend(_widened_fields())
+
+    for branch in _BRANCHES:
+        rows = repos.origin_rows(branch)
+        assert len(rows) == 2
+        assert repos.origin_ledger(branch) == repos.original_ledger
+        assert rows[0] == _checkpoint_intent()
+        assert rows[-1]["status"] == "amended"
+        assert rows[-1]["branch"] == _INTENT_PREFIX
+        assert rows[-1]["scope"] == ["src/app.py", "./src/extra.py (new)"]
+        assert rows[-1]["ledger_revision"] == 2
+        assert rows[-1]["amended_at"].endswith("Z")
+    assert _git(repos.host, "status", "--porcelain") == ""
+    assert repos.origin_branches() == branches_before
+    assert _git(repos.host, "rev-parse", "HEAD") == _git(repos.origin, "rev-parse", f"refs/heads/{_EXECUTION_BRANCH}")
+    assert args.from_stage is None
+    saved = json.loads(repos.checkpoint.read_text(encoding="utf-8"))["context"]
+    assert saved["intent_data"]["scope"] == ["src/app.py", "./src/extra.py (new)"]
+    assert saved["intent_branch"] == _INTENT_BRANCH
+    assert saved["intent_data"]["branch"] == _INTENT_PREFIX
+
+
+def test_pushed_row_names_every_widened_path(repos: AmendRepos) -> None:
+    repos.amend(_widened_fields())
+
+    widening = repos.origin_rows(_INTENT_BRANCH)[-1]["scope_widening"]
+
+    assert widening == repos.origin_rows(_EXECUTION_BRANCH)[-1]["scope_widening"]
+    assert {entry["stage"] for entry in widening} == {"amendment"}
+    reasons = {entry["path"]: entry["reason"] for entry in widening}
+    assert set(reasons) == {"src/extra.py", "src/frozen.py", "src/held.py"}
+    assert "adds the path to the intent scope" in reasons["src/extra.py"]
+    assert "out_of_scope" in reasons["src/frozen.py"]
+    assert "reserved" in reasons["src/held.py"]
+
+
+def test_failed_push_refuses_naming_branch_and_cause_and_keeps_the_checkpoint(repos: AmendRepos) -> None:
+    _git(repos.host, "remote", "set-url", "--push", "origin", str(repos.origin.parent / "unreachable.git"))
+    checkpoint_before = repos.checkpoint.read_bytes()
+
+    with pytest.raises(CliRefusal) as refusal:
+        repos.amend(_widened_fields())
+
+    assert _INTENT_BRANCH in refusal.value.message
+    assert "unreachable.git" in refusal.value.message
+    assert "No amendment row was recorded" in refusal.value.message
+    assert repos.checkpoint.read_bytes() == checkpoint_before
+    assert [len(repos.origin_rows(branch)) for branch in _BRANCHES] == [1, 1]
+    assert _git(repos.host, "status", "--porcelain") == ""
+
+
+def test_unreachable_origin_refuses_before_any_row(repos: AmendRepos) -> None:
+    _git(repos.host, "remote", "set-url", "origin", str(repos.origin.parent / "unreachable.git"))
+    checkpoint_before = repos.checkpoint.read_bytes()
+
+    with pytest.raises(CliRefusal) as refusal:
+        repos.amend(_widened_fields())
+
+    assert "could not fetch" in refusal.value.message
+    assert _INTENT_PREFIX in refusal.value.message
+    assert repos.checkpoint.read_bytes() == checkpoint_before
+    assert [len(repos.origin_rows(branch)) for branch in _BRANCHES] == [1, 1]
+
+
+def test_retry_after_a_half_failed_attempt_appends_no_duplicate(
+    repos: AmendRepos, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    append_row = amend_record._append_ledger_row
+    checkpoint_before = repos.checkpoint.read_bytes()
+
+    def refused_on_the_execution_branch(context: Any, branch: str, *rest: Any) -> str | None:
+        if branch == _EXECUTION_BRANCH:
+            return "remote rejected the push"
+        return append_row(context, branch, *rest)
+
+    with monkeypatch.context() as half_failing:
+        half_failing.setattr(amend_record, "_append_ledger_row", refused_on_the_execution_branch)
+        with pytest.raises(CliRefusal) as refusal:
+            repos.amend(_widened_fields())
+
+    assert _EXECUTION_BRANCH in refusal.value.message
+    assert "remote rejected the push" in refusal.value.message
+    assert f"'{_INTENT_BRANCH}' already holds the amendment row" in refusal.value.message
+    assert "run the same command again" in refusal.value.message
+    assert repos.checkpoint.read_bytes() == checkpoint_before
+    assert [len(repos.origin_rows(branch)) for branch in _BRANCHES] == [2, 1]
+
+    repos.amend(_widened_fields())
+
+    assert [len(repos.origin_rows(branch)) for branch in _BRANCHES] == [2, 2]
+    assert repos.origin_rows(_EXECUTION_BRANCH)[-1]["status"] == "amended"
+    assert _git(repos.host, "status", "--porcelain") == ""
+
+
+def test_second_amendment_is_the_newest_row_on_both_branches(repos: AmendRepos) -> None:
+    repos.amend(_widened_fields())
+    repos.amend({**_widened_fields(), "scope": ["src/app.py", "src/extra.py", "src/third.py"]})
+
+    for branch in _BRANCHES:
+        rows = repos.origin_rows(branch)
+        assert [row.get("ledger_revision") for row in rows] == [None, 2, 3]
+        assert rows[-1]["scope"] == ["src/app.py", "src/extra.py", "src/third.py"]
+        assert [entry["path"] for entry in rows[-1]["scope_widening"]] == ["src/third.py"]
+        assert repos.origin_ledger(branch) == repos.original_ledger
+
+
+def test_uncommitted_ledger_change_in_the_flow_worktree_is_refused(repos: AmendRepos) -> None:
+    stray = repos.host / "holon-knowledge" / "ledger" / "pending" / "intents" / "stray.jsonl"
+    stray.parent.mkdir(parents=True)
+    stray.write_text("{}\n", encoding="utf-8")
+    checkpoint_before = repos.checkpoint.read_bytes()
+
+    with pytest.raises(CliRefusal) as refusal:
+        repos.amend(_widened_fields())
+
+    assert "holon-knowledge/ledger/pending/intents" in refusal.value.message
+    assert "uncommitted" in refusal.value.message
+    assert repos.checkpoint.read_bytes() == checkpoint_before
+
+
+def test_goal_amendment_records_no_scope_widening_and_rewinds(repos: AmendRepos) -> None:
+    args = repos.amend({**_user_fields(), "goal": f"A changed goal; {SELF_EXPLAINING_MARKER}."})
+
+    assert args.from_stage == "plan"
+    for branch in _BRANCHES:
+        newest = repos.origin_rows(branch)[-1]
+        assert newest["status"] == "amended"
+        assert "scope_widening" not in newest
+
+
+def test_scope_widening_compares_normalised_paths() -> None:
+    checkpoint_intent = {"scope": ["src/app.py (new)"], "out_of_scope": ["./docs/a.md"], "reserved": ["src/held.py"]}
+    amended = {"scope": ["./src/app.py"], "out_of_scope": ["docs/a.md"], "reserved": ["src/held.py"]}
+
+    assert amendment_scope_widening(checkpoint_intent, amended) == []
+
+
+def test_narrowing_amendment_is_no_widening() -> None:
+    amended = {
+        "scope": [],
+        "out_of_scope": ["src/frozen.py", "docs/kept.md", "src/more.py"],
+        "reserved": ["src/held.py"],
+    }
+
+    assert amendment_scope_widening(_checkpoint_intent(), amended) == []
+
+
+def test_row_branch_falls_back_to_the_bare_intent_prefix() -> None:
+    row = amendment_row(_INTENT_BRANCH, {"scope": ["src/app.py"]}, {"scope": ["src/app.py"]}, "2026-12-18T00:00:00Z")
+
+    assert row == {
+        "scope": ["src/app.py"],
+        "status": "amended",
+        "amended_at": "2026-12-18T00:00:00Z",
+        "branch": _INTENT_PREFIX,
+    }
+
+
+def test_checkpoint_without_an_intent_branch_records_no_row(tmp_path: Path) -> None:
+    context = FlowContext(target_worktree=str(tmp_path / "absent"), intent_data={})
+
+    amend_record.record_amendment_row(context, {"branch": _INTENT_PREFIX, "status": "amended"})
+
+    assert not (tmp_path / "absent").exists()

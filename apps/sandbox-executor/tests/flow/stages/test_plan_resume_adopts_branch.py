@@ -480,7 +480,8 @@ class TestStage2ClearsStaleDownstreamResults:
         summary_output = capsys.readouterr().out
         assert "execute: not run" in summary_output
         assert "overlap refusal" not in summary_output
-        assert "Stage 1" in summary_output
+        assert "--amend-intent" in summary_output
+        assert "fresh Stage 1" not in summary_output
 
     def test_non_scope_stage2_failure_clears_stale_stage3_overlap_refusal(self, flow_repos, tmp_path):
         host, origin = flow_repos

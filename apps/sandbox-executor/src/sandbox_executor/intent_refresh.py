@@ -70,7 +70,7 @@ def listed_expansion_path(item: object) -> str:
     return normalise_touch_path(scope_path(raw)) if isinstance(raw, str) else ""
 
 
-def _with_engine_recorded_expansions(file_value: Any, stored_value: Any) -> Any:
+def with_engine_recorded_expansions(file_value: Any, stored_value: Any) -> Any:
     if not isinstance(file_value, list) or not isinstance(stored_value, list):
         return file_value
     listed_in_file = {listed_expansion_path(item) for item in file_value}
@@ -89,7 +89,7 @@ def _refresh_fields(context: Any, intent_file: dict[str, Any], fields: tuple[str
         stored, refreshed = context.intent_data.get(field), intent_file[field]
         if field == SCOPE_EXPANSION_FIELD:
             # why: the engine records widened files only in the checkpoint, so the intent file never lists them.
-            refreshed = _with_engine_recorded_expansions(refreshed, stored)
+            refreshed = with_engine_recorded_expansions(refreshed, stored)
         if refreshed == stored:
             continue
         # why: stages write keys such as replan_feedback into this dict, so it is updated in place, never replaced.

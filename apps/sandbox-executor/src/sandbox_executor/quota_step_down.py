@@ -18,6 +18,8 @@ from sandbox_executor.quota_park import (
 )
 
 PAYLOAD_KEY = "model_step_downs"
+STALL_BUDGET_PREFIX = "stall budget of "
+STALL_BUDGET_SUFFIX = " s exceeded"
 
 
 class StepDownTarget(Protocol):
@@ -53,6 +55,38 @@ def step_down_for_quota(
     return record
 
 
+def is_stall_text(text: object) -> bool:
+    return isinstance(text, str) and any(
+        _names_exceeded_stall_budget(tail) for tail in text.split(STALL_BUDGET_PREFIX)[1:]
+    )
+
+
+def _names_exceeded_stall_budget(tail: str) -> bool:
+    seconds, separator, _ = tail.partition(STALL_BUDGET_SUFFIX)
+    return bool(separator) and seconds.replace(".", "", 1).isdigit()
+
+
+def step_down_for_stall(
+    context: StepDownTarget, stalled: ExhaustedRunner, *, now: datetime | None = None
+) -> dict[str, Any] | None:
+    if not is_same_runner(stalled.agent, context.agent):
+        return None
+    moment = now or datetime.now(UTC)
+    record_model_cooldown(stalled.agent, stalled.model, "stall", now=moment.timestamp())
+    if active_flow_limits().no_fallback:
+        context.log(
+            f"Stall step-down disabled by --no-fallback: {stalled.agent} / {stalled.model} stalled; "
+            "stopping at the first stall."
+        )
+        return None
+    replacement = next_fallback_model(context.agent, stalled.model, is_available=_out_of_cooldown(context, moment))
+    if replacement is None:
+        return None
+    context.model = replacement
+    context.log(f"Stall step-down: {stalled.agent} / {stalled.model} stalled; continuing on {replacement}.")
+    return {**_step_down_record(stalled, QuotaStop(), replacement, moment), "cause": "stall"}
+
+
 def execution_step_down(context: StepDownTarget, summary_row: Mapping[str, Any] | None) -> dict[str, Any] | None:
     if summary_row is None:
         return None
@@ -63,7 +97,9 @@ def execution_step_down(context: StepDownTarget, summary_row: Mapping[str, Any] 
     if isinstance(summary, str) and UNKNOWN_MODEL_SUMMARY_RE.search(summary):
         return _skip_unknown_model(context, runner, datetime.now(UTC))
     stop = read_quota_stop(summary)
-    return step_down_for_quota(context, runner, stop) if stop is not None else None
+    if stop is not None:
+        return step_down_for_quota(context, runner, stop)
+    return step_down_for_stall(context, runner) if is_stall_text(summary) else None
 
 
 def _skip_unknown_model(context: StepDownTarget, unknown: ExhaustedRunner, moment: datetime) -> dict[str, Any] | None:

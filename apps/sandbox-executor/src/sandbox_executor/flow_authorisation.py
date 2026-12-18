@@ -24,6 +24,8 @@ AGENT_OPTION = "--agent"
 SKIP_PREFLIGHT_OPTION = "--skip-preflight"
 ALLOW_OVERLAP_OPTION = "--allow-overlap"
 
+AUTHORISATION_RECORD_ATTRIBUTE: str = "authorisation_record"
+
 _DEFAULT_TOKEN_FILE = Path("holon") / "maintainer_auth"
 # why: bounds the memory one read takes when the path names something that is not a token file.
 _TOKEN_LINE_BYTE_CAP = 4096
@@ -100,12 +102,21 @@ def authorise(args: argparse.Namespace, env: Mapping[str, str], token_file: Path
     return FlowAuthorisation(gated=gated, allowed=_presented_token_matches_file(env, token_file))
 
 
+def authorisation_record(decision: FlowAuthorisation, token_file: Path) -> dict[str, object]:
+    return {
+        "decision": "allowed" if decision.allowed else "refused",
+        "gated": list(decision.gated),
+        "credential_source": {"env_var": MAINTAINER_AUTH_ENV_VAR, "token_file": str(token_file)},
+    }
+
+
 def authorise_flow_run(args: argparse.Namespace, env: Mapping[str, str] | None = None) -> bool:
     source_env = os.environ if env is None else env
     token_file = maintainer_token_file(source_env)
     decision = authorise(args, source_env, token_file)
     if not decision.gated:
         return True
+    setattr(args, AUTHORISATION_RECORD_ATTRIBUTE, authorisation_record(decision, token_file))
     options = ", ".join(decision.gated)
     logger.debug("Maintainer authorisation %s for %s", "allowed" if decision.allowed else "refused", options)
     if decision.allowed:

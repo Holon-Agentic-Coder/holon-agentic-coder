@@ -2,7 +2,7 @@ import argparse
 import sys
 from typing import Any
 
-from sandbox_executor import config_env, local_llm_health
+from sandbox_executor import config_env, credential_source, local_llm_health
 from sandbox_executor.agent_defaults import (
     MissingAgentRunnerError,
     MissingModelError,
@@ -77,11 +77,13 @@ def run_doctor(args: argparse.Namespace, fetch: local_llm_health.Fetcher | None 
             print_encodable("\n".join([*env_lines, *config_lines]))
         return 1
 
+    sources = credential_source.credential_sources(agent_res.value)
     result = run_preflight_probe(agent_res.value, model_res.value, timeout=resolve_timeout(args.timeout))
     if args.json:
         payload = {
             "agent": {"value": agent_res.value, "source": agent_res.source, "reason": agent_res.reason},
             "model": {"value": model_res.value, "source": model_res.source, "reason": model_res.reason},
+            "credentials": sources,
             "preflight": result.to_dict(),
             "environment": environment,
             "configuration": configuration,
@@ -91,6 +93,7 @@ def run_doctor(args: argparse.Namespace, fetch: local_llm_health.Fetcher | None 
         # why: a strict terminal encoding must not crash the report on configuration text.
         print_encodable(agent_res.describe("Agent runner"))
         print_encodable(model_res.describe("Model"))
+        print_encodable("\n".join(credential_source.credential_source_lines(sources)))
         print_encodable(result.format_report())
         print_encodable("\n".join([*env_lines, *config_lines]))
     return 0 if result.ok and env_code == 0 else 1

@@ -13,7 +13,7 @@ from sandbox_executor.entrypoint.test_failure_classify import NOT_RUN
 from sandbox_executor.flow import process_reaper, run_lock
 from sandbox_executor.flow.admission import AdmissionDecision
 from sandbox_executor.flow.github import token_scopes
-from sandbox_executor.launcher import env_files, mounts
+from sandbox_executor.launcher import coherence, env_files, mounts
 from sandbox_executor.runners import claude_models
 
 from tests import fake_keychain as fake_keychain_helper
@@ -163,6 +163,20 @@ def isolated_claude_home(_private_test_root: Path, monkeypatch):
 @pytest.fixture(autouse=True)
 def offline_npm(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("NPM_CONFIG_OFFLINE", "true")
+
+
+_REAL_COHERENCE_INSTALL_PROBE = coherence._coherence_installed
+
+
+# why: a flow context spawns a sidecar when the host has the coherence image or CLI, so no test may depend on the host.
+@pytest.fixture(autouse=True)
+def no_coherence_installed_on_host(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(coherence, "_coherence_installed", lambda: False)
+
+
+@pytest.fixture
+def real_coherence_install_probe(no_coherence_installed_on_host: None, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(coherence, "_coherence_installed", _REAL_COHERENCE_INSTALL_PROBE)
 
 
 @pytest.fixture(autouse=True)

@@ -5,12 +5,13 @@ from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass, replace
 from typing import Any
 
+from sandbox_executor.flow.stages.plan_scope_exclusion import _scope_violations
 from sandbox_executor.git import is_generated_path, is_metadata_path
 from sandbox_executor.intent_payload_rules import scope_path
+from sandbox_executor.out_of_touch_set_evidence import excluded_intent_entries
 from sandbox_executor.touch_set import (
     TouchSet,
     TouchSetEntry,
-    entry_matches,
     normalise_touch_path,
     parse_touch_set_section,
 )
@@ -185,16 +186,13 @@ def _out_of_scope_touch_set_paths(
 ) -> list[str]:
     intent = intent_data or {}
     scope_entries = _normalised_entries(_coerce_raw_items(intent.get("scope")))
-    if not scope_entries:
+    excluded = excluded_intent_entries(intent)
+    if not scope_entries and not excluded:
         return []
     expansion_entries = _scope_expansion_entries(intent, plan_content, plan_row or {})
-    allowed = (*scope_entries, *expansion_entries)
     # why: directory entries prefix-match post-snapshot files; only an entry covering the directory may accept them
-    return [
-        path
-        for path in _plan_touch_set_paths(plan_content, plan_row or {})
-        if not any(entry_matches(entry, path) for entry in allowed)
-    ]
+    touch_set_paths = _plan_touch_set_paths(plan_content, plan_row or {})
+    return _scope_violations(touch_set_paths, scope_entries, expansion_entries, excluded)
 
 
 def _missing_touch_set_reason(plan_content: str, plan_row: Mapping[str, Any] | None = None) -> str | None:

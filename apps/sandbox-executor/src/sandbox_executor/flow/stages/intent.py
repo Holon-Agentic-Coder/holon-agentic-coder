@@ -9,7 +9,12 @@ from typing import Any
 from sandbox_executor.flow.context import FlowContext, FlowStage, StageResult
 from sandbox_executor.flow.dispatch import _dispatch_role, _stage_failure
 from sandbox_executor.flow.git_refs import (
+    GIT_REMOTE_TIMEOUT_SECONDS,
+    LOCAL_HEAD_REF_PREFIX,
+    ORIGIN_REF_PREFIX,
+    ORIGIN_REMOTE,
     _fetch_branch_prefix_error,
+    _fetch_refspecs_error,
     _origin_has_branch,
     _read_ledger_rows,
     _track_local_branch,
@@ -22,15 +27,28 @@ from sandbox_executor.flow.github.issues import (
 )
 from sandbox_executor.flow.host_remote import fetch_base, push_branch, remote_error
 from sandbox_executor.flow.intent_questions import validate_intent_questions
+from sandbox_executor.flow.recut_guard import (
+    has_parent_intent,
+    newest_intent_row,
+    origin_intent_refs,
+    recut_refusal,
+    unfinished_intent_ids,
+    unsuperseded_intent_rows,
+)
 from sandbox_executor.flow.review.proxy_env import review_proxy_env
 from sandbox_executor.flow.stages.stage_support import consult_knowledge, intent_payload_file, stage_success
 from sandbox_executor.flow.target_sync_hooks import at_stage_boundary
 from sandbox_executor.flow.target_sync_result import SyncBoundary
 from sandbox_executor.flow_guard import SKIP_PUSH_DISPATCH_ERROR
+from sandbox_executor.git import run_git
 from sandbox_executor.naming import MissingTickerError
+from sandbox_executor.redaction import redact_agent_secrets
 from sandbox_executor.ref_names import RefTooLongError, SlugTooLongError, resolve_root_intent_branch, root_intent_slug
 
 logger = logging.getLogger(__name__)
+
+_INTENT_LEDGER = "intents.jsonl"
+_EARLIER_INTENT_READ_FAILURES = (RuntimeError, TimeoutError, OSError, ValueError)
 
 
 def _reused_intent_conflict(repo_dir: str, intent_branch: str, branch: str, intent_data: dict[str, Any]) -> str | None:
@@ -53,6 +71,60 @@ def _reused_intent_conflict(repo_dir: str, intent_branch: str, branch: str, inte
         "description differs from this one); refusing to reuse it. Delete that branch or give this intent a different "
         "branch."
     )
+
+
+class _EarlierIntentReadError(RuntimeError):
+    pass
+
+
+def _origin_branch_names(repo_dir: str) -> list[str]:
+    listing = run_git(
+        ["ls-remote", "--heads", ORIGIN_REMOTE], cwd=repo_dir, check=False, timeout=GIT_REMOTE_TIMEOUT_SECONDS
+    )
+    if listing.returncode != 0:
+        stderr = listing.stderr.strip() if isinstance(listing.stderr, str) else ""
+        cause = stderr or f"git ls-remote exited with code {listing.returncode}"
+        raise _EarlierIntentReadError(f"the origin branches could not be listed: {cause}")
+    refs = (line.partition("\t")[2].strip() for line in listing.stdout.splitlines())
+    return [ref.removeprefix(LOCAL_HEAD_REF_PREFIX) for ref in refs if ref.startswith(LOCAL_HEAD_REF_PREFIX)]
+
+
+def _unfinished_intent_rows(context: FlowContext, intent_id: str, target_branch: str) -> dict[str, dict[str, Any]]:
+    repo_dir = context.target_worktree
+    refs = origin_intent_refs(_origin_branch_names(repo_dir))
+    if not _origin_has_branch(repo_dir, target_branch):
+        raise _EarlierIntentReadError(f"the target branch ref 'origin/{target_branch}' does not resolve to a commit")
+    target_rows = _read_ledger_rows(repo_dir, f"{ORIGIN_REF_PREFIX}{target_branch}", _INTENT_LEDGER)
+    branches = {candidate: f"{candidate}/_" for candidate in unfinished_intent_ids(refs, intent_id, target_rows)}
+    if not branches:
+        return {}
+    refspecs = [f"+{LOCAL_HEAD_REF_PREFIX}{branch}:{ORIGIN_REF_PREFIX}{branch}" for branch in branches.values()]
+    if (fetch_error := _fetch_refspecs_error(repo_dir, refspecs)) is not None:
+        raise _EarlierIntentReadError(f"the unfinished intent branches could not be fetched: {fetch_error}")
+    earlier_rows: dict[str, dict[str, Any]] = {}
+    for candidate, branch in branches.items():
+        if not _origin_has_branch(repo_dir, branch):
+            raise _EarlierIntentReadError(f"the fetched ref 'origin/{branch}' does not resolve to a commit")
+        recorded = _read_ledger_rows(repo_dir, f"{ORIGIN_REF_PREFIX}{branch}", _INTENT_LEDGER)
+        if (row := newest_intent_row(recorded, candidate)) is None:
+            context.log(f"Re-cut guard skipped '{branch}': its ledger records no intent row for '{candidate}'.")
+        else:
+            earlier_rows[candidate] = row
+    return unsuperseded_intent_rows(earlier_rows, target_rows)
+
+
+def _recut_guard_refusal(context: FlowContext, intent_data: dict[str, Any], target_branch: str) -> str | None:
+    if intent_data.get("work_item") is None or has_parent_intent(intent_data):
+        return None
+    try:
+        earlier_rows = _unfinished_intent_rows(context, str(intent_data.get("branch") or ""), target_branch)
+    except _EARLIER_INTENT_READ_FAILURES as exc:
+        cause = redact_agent_secrets(str(exc)) or type(exc).__name__
+        return (
+            f"the earlier intents of work item #{intent_data['work_item']} could not be read, so an unfinished "
+            f"earlier intent cannot be ruled out: {cause}"
+        )
+    return recut_refusal(intent_data, earlier_rows)
 
 
 @dataclass
@@ -151,6 +223,8 @@ class IntentStage:
         base_error = remote_error(fetch_base, self.context.target_worktree, self.target_branch)
         if base_error is not None:
             return self.fail(f"Intent stage failed: {base_error}", intent_branch=self.intent_branch)
+        if (refusal := _recut_guard_refusal(self.context, self.intent_data, self.target_branch)) is not None:
+            return self.fail(f"Intent stage failed: {refusal}", intent_branch=self.intent_branch)
         with intent_payload_file(self.intent_data) as intent_file:
             exit_code = _dispatch_role(self.context, "intent-creator", [], intent_file=intent_file)
         self.dispatched = True

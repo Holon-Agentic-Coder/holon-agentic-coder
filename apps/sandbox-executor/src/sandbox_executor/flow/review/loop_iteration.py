@@ -24,6 +24,7 @@ from sandbox_executor.flow.review.ci_failure_routing import apply_last_classific
 from sandbox_executor.flow.review.ci_inspection import inspect_ci
 from sandbox_executor.flow.review.ci_noise_rerun import rerun_noise_once
 from sandbox_executor.flow.review.ensemble import _dispatch_review_ensemble, _resolve_reviewed_target
+from sandbox_executor.flow.review.iteration_attribution import _attributed_iteration, _reviewer_ensemble_phase
 from sandbox_executor.flow.review.ledger_commit import _advance_past_ledger_commit, _commit_pending_ledger_rows
 from sandbox_executor.flow.review.loop_concurrency import _bound_iteration_ensemble
 from sandbox_executor.flow.review.loop_resolver_step import _run_resolver_step
@@ -174,16 +175,17 @@ def _sync_and_review_iteration(
             state.reviewers = reused
             rt.context.log(f"[Review Loop] DiffGate holds at iteration {state.iteration}; skipping ensemble dispatch.")
         else:
-            size, iter_pr_text = _begin_pass(rt, state)
-            if rt.run_ensemble_fn is not None or harness_detection_disabled():
-                bound_fn = _bound_iteration_ensemble(rt.run_ensemble_fn, run_ensemble, rt.reviewer_concurrency)
-                state.reviewers, state.infra_error = ensemble._ensemble_iteration(
-                    rt.context, state.resolved_target, rt.target_branch, state.iteration, iter_pr_text, bound_fn, size
-                )
-            else:
-                state.reviewers, container_verdict, state.infra_error = _dispatch_review_ensemble(
-                    rt.context, state.resolved_target, state.iteration, size
-                )
+            size, pr_text = _begin_pass(rt, state)
+            with _reviewer_ensemble_phase(rt.context, rt.clock):
+                if rt.run_ensemble_fn is not None or harness_detection_disabled():
+                    bound_fn = _bound_iteration_ensemble(rt.run_ensemble_fn, run_ensemble, rt.reviewer_concurrency)
+                    state.reviewers, state.infra_error = ensemble._ensemble_iteration(
+                        rt.context, state.resolved_target, rt.target_branch, state.iteration, pr_text, bound_fn, size
+                    )
+                else:
+                    state.reviewers, container_verdict, state.infra_error = _dispatch_review_ensemble(
+                        rt.context, state.resolved_target, state.iteration, size
+                    )
     adjudication = _settle_and_adjudicate(rt.context, state)
     state.blockers = review_verdict.consensus_blockers(state.reviewers, container_verdict, adjudication)
     for blocker in state.blockers:
@@ -323,25 +325,25 @@ def _run_iteration_loop(rt: _LoopRuntime, state: loop_state._ReviewLoopState) ->
             f"[Review Loop] Starting review iteration {state.iteration}/{state.last_label} "
             f"for target '{rt.review_target}'."
         )
-        iteration_timer = StageTimer("review", rt.iteration_budget_seconds, clock=rt.clock)
-        adjudication, reviewer_objected, merged_info = _sync_and_review_iteration(rt, state, initial_m)
-        if merged_info[0]:
-            return state.iteration - 1, max(0, state.passes - 1), merged_info[1]
-        if _handle_all_stall_round(rt, state) or adjudication is None:
-            return None
-        ci_finding = _inspect_ci_and_record_gates(rt, state, iteration_timer, reviewer_objected)
-        iteration_breached = _record_iteration_ledger(rt, state, ci_finding, iteration_timer)
-        exit_decision = loop_state._evaluate_iteration_exit(
-            state, iteration_breached, iteration_timer, rt.effective_dry_run
-        )
-        if exit_decision.should_break:
-            rt.context.review_scope_paths = [] if exit_decision.clear_scope_paths else rt.context.review_scope_paths
-            rt.context.log(exit_decision.log_message)
-            break
-        if _begin_turn(rt, state, adjudication, ci_finding):
-            continue
-        if _run_streaming_pass(rt, state, adjudication.actionable):
-            continue
-        if not _run_resolver_step(rt, state, adjudication, ci_finding, approval_fingerprint_of):
-            break
+        with _attributed_iteration(rt, state.iteration) as iteration_timer:
+            adjudication, reviewer_objected, merged_info = _sync_and_review_iteration(rt, state, initial_m)
+            if merged_info[0]:
+                return state.iteration - 1, max(0, state.passes - 1), merged_info[1]
+            if _handle_all_stall_round(rt, state) or adjudication is None:
+                return None
+            ci_finding = _inspect_ci_and_record_gates(rt, state, iteration_timer, reviewer_objected)
+            iteration_breached = _record_iteration_ledger(rt, state, ci_finding, iteration_timer)
+            exit_decision = loop_state._evaluate_iteration_exit(
+                state, iteration_breached, iteration_timer, rt.effective_dry_run
+            )
+            if exit_decision.should_break:
+                rt.context.review_scope_paths = [] if exit_decision.clear_scope_paths else rt.context.review_scope_paths
+                rt.context.log(exit_decision.log_message)
+                break
+            if _begin_turn(rt, state, adjudication, ci_finding):
+                continue
+            if _run_streaming_pass(rt, state, adjudication.actionable):
+                continue
+            if not _run_resolver_step(rt, state, adjudication, ci_finding, approval_fingerprint_of):
+                break
     return None

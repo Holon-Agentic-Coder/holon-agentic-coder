@@ -20,9 +20,9 @@ from sandbox_executor.flow.calibrate_retry import (
 )
 from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.stages.calibrate_step_down import (
-    STEP_DOWNS_KEY,
-    step_down_calibration_model,
-    step_down_payload,
+    _STEP_DOWNS_KEY,
+    _step_down_calibration_model,
+    _step_down_payload,
 )
 from sandbox_executor.flow_limits import FlowLimits, flow_limits_scope
 from sandbox_executor.model_tiers import fallback_ladder
@@ -203,9 +203,9 @@ def test_an_unsafe_retry_never_calls_the_hook(sleeps):
 def test_the_adapter_steps_down_the_ladder_and_records_it(home):
     context = _context()
 
-    assert step_down_calibration_model(context, _quota_failure(QUOTA_WITH_RESET)) == NEXT_RUNG
+    assert _step_down_calibration_model(context, _quota_failure(QUOTA_WITH_RESET)) == NEXT_RUNG
     assert context.model == NEXT_RUNG
-    [record] = vars(context)[STEP_DOWNS_KEY]
+    [record] = vars(context)[_STEP_DOWNS_KEY]
     assert (record["exhausted_model"], record["replacement_model"]) == ("claude-opus-5-5", NEXT_RUNG)
     marker = Path(model_marker_path("claude-agent", "claude-opus-5-5"))
     assert marker.is_relative_to(home)
@@ -216,7 +216,7 @@ def test_the_adapter_stops_at_the_last_rung(home):
     last_rung = fallback_ladder("claude-agent")[-1]
     context = _context(last_rung)
 
-    assert step_down_calibration_model(context, _quota_failure(QUOTA_WITH_RESET)) is None
+    assert _step_down_calibration_model(context, _quota_failure(QUOTA_WITH_RESET)) is None
     assert context.model == last_rung
 
 
@@ -224,28 +224,35 @@ def test_the_adapter_honours_no_fallback(home):
     context = _context()
 
     with flow_limits_scope(FlowLimits(no_fallback=True)):
-        assert step_down_calibration_model(context, _quota_failure(QUOTA_WITH_RESET)) is None
+        assert _step_down_calibration_model(context, _quota_failure(QUOTA_WITH_RESET)) is None
     assert context.model == "claude-opus-5-5"
 
 
 def test_the_adapter_does_not_step_down_an_account_wide_quota(home):
     context = _context()
 
-    assert step_down_calibration_model(context, _quota_failure(ACCOUNT_WIDE_QUOTA)) is None
+    assert _step_down_calibration_model(context, _quota_failure(ACCOUNT_WIDE_QUOTA)) is None
     assert context.model == "claude-opus-5-5"
 
 
 def test_a_quota_without_a_reset_still_steps_down(home):
     context = _context()
 
-    assert step_down_calibration_model(context, _quota_failure(QUOTA_WITHOUT_RESET)) == NEXT_RUNG
-    assert vars(context)[STEP_DOWNS_KEY][0]["reset_at"] is None
+    assert _step_down_calibration_model(context, _quota_failure(QUOTA_WITHOUT_RESET)) == NEXT_RUNG
+    assert vars(context)[_STEP_DOWNS_KEY][0]["reset_at"] is None
 
 
 def test_the_payload_holds_the_step_downs_only_after_one(home):
     context = _context()
-    assert step_down_payload(context) == {}
+    assert _step_down_payload(context) == {}
 
-    step_down_calibration_model(context, _quota_failure(QUOTA_WITH_RESET))
-    assert step_down_payload(context) == {"model_step_downs": vars(context)[STEP_DOWNS_KEY]}
-    assert len(step_down_payload(context)["model_step_downs"]) == 1
+    _step_down_calibration_model(context, _quota_failure(QUOTA_WITH_RESET))
+    assert _step_down_payload(context) == {"model_step_downs": vars(context)[_STEP_DOWNS_KEY]}
+    assert len(_step_down_payload(context)["model_step_downs"]) == 1
+
+
+def test_a_context_without_a_model_is_not_stepped_down(home):
+    context = _context("")
+
+    assert _step_down_calibration_model(context, _quota_failure(QUOTA_WITH_RESET)) is None
+    assert not Path(model_marker_path("claude-agent", "claude-opus-5-5")).parent.exists()

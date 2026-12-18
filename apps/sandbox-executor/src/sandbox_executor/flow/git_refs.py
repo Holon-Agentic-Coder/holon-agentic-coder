@@ -6,7 +6,6 @@ import os
 import re
 from typing import Any
 
-from sandbox_executor.entrypoint.execution_workspace import workspace_mounted
 from sandbox_executor.flow.combined_base import _combined_diff_verdict, _integrated_plan_recorded
 from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.git_refs_branches import (
@@ -31,6 +30,7 @@ from sandbox_executor.ledger import (
 from sandbox_executor.ledger.fragments import ledger_commit_paths
 from sandbox_executor.redaction import redact_agent_secrets
 from sandbox_executor.review_target import ReviewTargetError, is_pr_reference, resolve_review_target
+from sandbox_executor.workspace_mount import workspace_mounted
 
 logger = logging.getLogger(__name__)
 

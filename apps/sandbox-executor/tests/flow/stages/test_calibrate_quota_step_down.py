@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import subprocess
-import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
@@ -9,7 +8,6 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from sandbox_executor.flow import calibrate_retry as calibrate_retry_module
 from sandbox_executor.flow.calibrate_retry import (
     CALIBRATE_MAX_ATTEMPTS,
     CalibrateFailure,
@@ -28,6 +26,8 @@ from sandbox_executor.flow_limits import FlowLimits, flow_limits_scope
 from sandbox_executor.model_tiers import fallback_ladder
 from sandbox_executor.preflight_cooldown import model_marker_path
 
+from tests.flow.sleep_patch import scoped_sleep_patch
+
 NOW = datetime(2026, 11, 23, 8, 0, tzinfo=UTC)
 CEILING = 900.0
 QUOTA_WITH_RESET = "usage limit reached, resets in 2 minutes"
@@ -38,22 +38,10 @@ NEXT_RUNG = "claude-sonnet-4-6"
 SENTINEL = object()
 
 
-class _ScopedTime:
-    def __init__(self, sleeps: list[float]) -> None:
-        self._sleeps = sleeps
-
-    def sleep(self, seconds: float) -> None:
-        self._sleeps.append(seconds)
-
-    def __getattr__(self, name: str) -> Any:
-        return getattr(time, name)
-
-
 @contextmanager
 def _scoped_sleep() -> Iterator[list[float]]:
     sleeps: list[float] = []
-    with pytest.MonkeyPatch.context() as mp:
-        mp.setattr(calibrate_retry_module, "time", _ScopedTime(sleeps))
+    with scoped_sleep_patch("sandbox_executor.flow.calibrate_retry", sleep=sleeps.append):
         yield sleeps
 
 

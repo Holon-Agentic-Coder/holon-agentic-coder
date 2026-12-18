@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import dataclasses
 import functools
-import time
 from typing import Any
 
 from sandbox_executor.agent_defaults import harness_detection_disabled
@@ -25,6 +24,7 @@ from sandbox_executor.flow.review.ci_inspection import inspect_ci
 from sandbox_executor.flow.review.ci_noise_rerun import rerun_noise_once
 from sandbox_executor.flow.review.ensemble import _dispatch_review_ensemble, _resolve_reviewed_target
 from sandbox_executor.flow.review.iteration_attribution import _attributed_iteration, _reviewer_ensemble_phase
+from sandbox_executor.flow.review.iteration_ids import build_iteration_execution_id
 from sandbox_executor.flow.review.ledger_commit import _advance_past_ledger_commit, _commit_pending_ledger_rows
 from sandbox_executor.flow.review.loop_concurrency import _bound_iteration_ensemble
 from sandbox_executor.flow.review.loop_resolver_step import _run_resolver_step
@@ -264,7 +264,7 @@ def _record_iteration_ledger(
         rt.review_target,
         collected.findings_context,
         generate_action_id("ACT-REV"),
-        f"REV-ITR-{state.iteration}-{int(time.time())}",
+        build_iteration_execution_id(state.iteration),
     )
     if rt.effective_dry_run:
         state.suppressed_ledger_records += 1 + len(collected.infra_ids)

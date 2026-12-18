@@ -345,3 +345,28 @@ def test_the_ledger_step_runs_its_whole_worktree_lifecycle_through_the_git_refs_
 
     sweep_then_own_worktree_then_cleanup = ["prune", "list", "add", "remove", "prune"]
     assert worktree_commands == sweep_then_own_worktree_then_cleanup
+
+
+def test_pr_head_review_ref_resolves_through_git_refs_gh_seam(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from sandbox_executor.flow import git_refs
+
+    payload = {"number": 90, "headRefName": "feature", "headRefOid": "abc123", "baseRefName": "main"}
+    calls: list[list[str]] = []
+
+    def _fake_gh(argv: list[str], cwd: str | None) -> subprocess.CompletedProcess[str]:
+        calls.append(argv)
+        return subprocess.CompletedProcess(argv, 0, stdout=json.dumps(payload), stderr="")
+
+    monkeypatch.setattr(git_refs, "_default_run_gh", _fake_gh)
+    assert git_refs._resolve_non_head_review_ref(str(tmp_path), "90", fetch=False) == "abc123"
+    assert calls and calls[0][:4] == ["gh", "pr", "view", "90"]
+
+
+def test_pr_head_review_ref_falls_back_to_head_when_gh_fails(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from sandbox_executor.flow import git_refs
+
+    def _failing_gh(argv: list[str], cwd: str | None) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(argv, 1, stdout="", stderr="no pull requests found")
+
+    monkeypatch.setattr(git_refs, "_default_run_gh", _failing_gh)
+    assert git_refs._resolve_non_head_review_ref(str(tmp_path), "90", fetch=False) == "HEAD"

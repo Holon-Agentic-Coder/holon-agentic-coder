@@ -3,6 +3,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from sandbox_executor.entrypoint import ledger_commit_retry
 from sandbox_executor.entrypoint.executor import (
     _get_repo,
     sync_and_reconcile_pre_push,
@@ -16,6 +17,7 @@ from sandbox_executor.entrypoint.sync_conflict import (
 from sandbox_executor.flow import FlowContext, FlowStage
 from sandbox_executor.flow.stages.review import run_review_stage
 from sandbox_executor.flow.stages.sync_conflict import sync_conflict_result
+from sandbox_executor.git import GitRepository
 from sandbox_executor.ledger import read_merged_rows, read_merged_text
 from sandbox_executor.ledger.order import parse_created_at, utc_now_z
 
@@ -108,6 +110,35 @@ def test_other_sync_failures_still_record_a_failure_and_do_not_publish(repos: tu
     assert row["status"] == "failure"
     assert "conflicted_paths" not in row
     assert row == {**row, **superseding_failure_row(exec_entry, row["summary"]), "created_at": row["created_at"]}
+
+
+def test_a_commit_that_fails_once_still_commits_the_failure_row_and_leaves_a_clean_tree(
+    repos: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    work, _ = repos
+    repo = GitRepository(str(work))
+    real_commit = repo.commit
+    commit_calls: list[str] = []
+
+    def commit_failing_once(message: str, **kwargs: bool) -> subprocess.CompletedProcess[str]:
+        commit_calls.append(message)
+        if len(commit_calls) == 1:
+            return subprocess.CompletedProcess(["git", "commit"], 128, "", "fatal: Unable to create index.lock: EAGAIN")
+        return real_commit(message, **kwargs)
+
+    sleeps: list[float] = []
+    monkeypatch.setattr(repo, "commit", commit_failing_once)
+    monkeypatch.setattr(ledger_commit_retry, "LEDGER_COMMIT_BACKOFF", ledger_commit_retry.Backoff(sleep=sleeps.append))
+    exec_entry = {"execution_id": "E-3", "status": "success", "ledger_revision": 1}
+
+    resumable = record_sync_failure(repo, exec_entry, "E-3", str(work / "holon-knowledge" / "ledger"), "git exit 128")
+
+    assert resumable is False
+    assert len(commit_calls) == 2
+    assert sleeps == [0.5]
+    assert git(work, "status", "--porcelain") == ""
+    assert git(work, "log", "-1", "--format=%s") == "execute: record sync failure for E-3"
+    assert read_merged_rows(str(work / LEDGER))[-1]["status"] == "failure"
 
 
 @pytest.mark.parametrize("status", ["failure", "over_budget", "decomposed"])

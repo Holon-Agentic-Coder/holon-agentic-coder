@@ -3,6 +3,7 @@ import os
 import sys
 from typing import Any
 
+from sandbox_executor.entrypoint.ledger_commit_retry import commit_paths_with_backoff
 from sandbox_executor.git import GitRepository
 from sandbox_executor.ledger import atomic_ledger_append
 from sandbox_executor.ledger.fragments import ledger_commit_paths
@@ -68,6 +69,11 @@ def record_sync_failure(
         commit_msg = f"execute: record sync failure for {exec_id}"
     with atomic_ledger_append(os.path.join(ledger_dir, "executions.jsonl")) as ef:
         ef.write(json.dumps(ledger_row) + "\n")
-    repo.add(ledger_commit_paths(os.path.dirname(os.path.dirname(ledger_dir)), "executions.jsonl"), check=False)
-    repo.commit(commit_msg, check=False)
+    ledger_paths = ledger_commit_paths(os.path.dirname(os.path.dirname(ledger_dir)), "executions.jsonl")
+    if not commit_paths_with_backoff(repo, ledger_paths, commit_msg):
+        print(
+            f"Warning: could not commit the {commit_msg!r} ledger row after retries; the pending executions ledger "
+            "stays uncommitted",
+            file=sys.stderr,
+        )
     return resumable

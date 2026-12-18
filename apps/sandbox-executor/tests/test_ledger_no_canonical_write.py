@@ -3,6 +3,7 @@ from __future__ import annotations
 import ast
 import json
 import sqlite3
+import subprocess
 from pathlib import Path
 
 from sandbox_executor.entrypoint.sync_conflict import record_sync_failure
@@ -52,8 +53,11 @@ class _NoopGitRepo:
     def add(self, paths: object, *, check: bool = True) -> None:
         return None
 
-    def commit(self, message: str, *, check: bool = True) -> None:
-        return None
+    def run(self, args: list[str], *, check: bool = True) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(["git", *args], 1, "", "")
+
+    def commit(self, message: str, *, check: bool = True) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(["git", "commit", "-m", message], 0, "", "")
 
 
 def _drive_every_append_api(root: Path) -> None:

@@ -14,7 +14,7 @@ GATEWAY_LEVERS = (
     "Prefill batch size",
 )
 PREFILL_CACHE_STATES = ("off", "cold", "warm")
-OWNERSHIP_STATEMENT = "never read or written by holon"
+OWNERSHIP_STATEMENT = "never read or written by Holon"
 
 
 def _doctor_environment_section() -> str:

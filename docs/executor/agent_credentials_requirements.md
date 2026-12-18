@@ -477,7 +477,7 @@ effect on the value.
 | Prefill batch size            | `prefillBatchSize`         | The same as the step size: throughput and memory figures only, never the state.                                                                                                                                        |
 
 These are gateway-side settings. They are changed in the gateway's own settings or UI and are never read or written by
-holon. The doctor only reports what the gateway health endpoint exposes: the `prefill_cache` section, its enabled flag,
+Holon. The doctor only reports what the gateway health endpoint exposes: the `prefill_cache` section, its enabled flag,
 its entries and cached tokens, and the memory figures. Names vary by gateway, so the table gives the generic lever and a
 usual label, with vMLX as one example. A cold prefill is much slower than a warm hit, so a value that stays `cold` or
 `off` between flow turns is worth fixing on the gateway.

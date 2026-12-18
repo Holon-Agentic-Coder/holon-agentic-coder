@@ -101,6 +101,7 @@ class FakeGitTree:
     def __init__(self, branch: str = CHECKED_OUT_BRANCH) -> None:
         self.branch = branch
         self.files_by_ref: dict[str, dict[str, str]] = {}
+        self.undecodable_refs: set[str] = set()
         self.calls: list[tuple[list[str], str]] = []
 
     def __call__(self, args: list[str], cwd: str = "", check: bool = False) -> subprocess.CompletedProcess[str]:
@@ -119,6 +120,8 @@ class FakeGitTree:
                 return 0, "".join(f"{path}\n" for path in paths)
             case ["show", ref_and_path]:
                 ref, _, path = ref_and_path.partition(":")
+                if ref in self.undecodable_refs:
+                    raise UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid start byte")
                 text = self.files_by_ref.get(ref, {}).get(path)
                 return (128, "") if text is None else (0, text)
         raise AssertionError(f"git command is not a read of an already fetched ref: {args}")
@@ -405,6 +408,14 @@ def test_an_unfetched_head_is_named_in_one_warning(ledgers: ThreeSourceLedgers) 
     assert in_flight.rows_by_branch == {OTHER_HEAD: HEAD_EXECUTION_ROWS}
     (warning,) = in_flight.warnings
     assert UNFETCHED_HEAD in warning and OTHER_HEAD not in warning and "git fetch" in warning
+
+
+def test_a_head_whose_fragment_is_not_utf8_is_named_in_one_warning(ledgers: ThreeSourceLedgers) -> None:
+    ledgers.git.undecodable_refs.add(OTHER_REF)
+    in_flight = ledgers.in_flight()
+    assert (in_flight.current_branch, in_flight.rows_by_branch) == (CHECKED_OUT_BRANCH, {})
+    (warning,) = in_flight.warnings
+    assert OTHER_HEAD in warning and "not UTF-8 text" in warning
 
 
 def test_without_discovery_only_the_checked_out_branch_is_resolved(ledgers: ThreeSourceLedgers) -> None:

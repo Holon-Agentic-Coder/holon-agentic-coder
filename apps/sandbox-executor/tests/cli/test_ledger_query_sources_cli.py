@@ -19,6 +19,7 @@ from tests.test_ledger_sourced_rows import (
     CHECKED_OUT_BRANCH,
     HEAD_ONLY_NEEDLE,
     OTHER_PULL_REQUEST,
+    OTHER_REF,
     PROMOTABLE_ROW,
     UNFETCHED_HEAD,
     SourceLabel,
@@ -140,6 +141,17 @@ def test_an_unfetched_head_is_reported_and_the_fetched_rows_are_printed(
     assert run.labels() == ledgers.expected_labels
     (warning,) = run.warning_lines()
     assert UNFETCHED_HEAD in warning and "git fetch" in warning
+
+
+def test_a_non_utf8_head_fragment_is_reported_and_canonical_and_pending_rows_are_printed(
+    ledgers: ThreeSourceLedgers, capsys: pytest.CaptureFixture[str]
+) -> None:
+    ledgers.git.undecodable_refs.add(OTHER_REF)
+    run = run_query(capsys, ledgers.worktree, "--json")
+    assert run.exit_code == 0
+    assert run.labels() == on_checked_out_branch(ledgers.expected_labels)
+    (warning,) = run.warning_lines()
+    assert OTHER_HEAD in warning and "not UTF-8 text" in warning
 
 
 def test_filters_and_limit_reach_in_flight_rows(

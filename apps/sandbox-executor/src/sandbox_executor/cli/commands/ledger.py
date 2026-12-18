@@ -136,8 +136,9 @@ def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) ->
         action=argparse.BooleanOptionalAction,
         default=None,
         help=(
-            "Include the rows of the other open flow pull requests (included by default). They are found with "
-            "'gh pr list' and read with 'git show' from already fetched refs; nothing is fetched or checked out, so "
+            "Include the rows of the other open flow pull requests (included by default), except those of the "
+            "checked-out branch's own root intent. They are found with 'gh pr list' and one 'gh pr diff' per such "
+            "pull request, and read with 'git show' from already fetched refs; no ref is fetched or checked out, so "
             "run 'git fetch' first. --no-in-flight shows canonical and pending rows only and makes no gh call."
         ),
     )

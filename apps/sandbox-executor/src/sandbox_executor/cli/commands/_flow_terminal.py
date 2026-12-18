@@ -17,6 +17,7 @@ from sandbox_executor.flow.github.adapter import GitHubAdapter
 from sandbox_executor.flow.limit_wait import BEYOND_WINDOW, LIMIT_WAIT_KEY, limit_parked_exit_code
 from sandbox_executor.flow.review.proxy_env import review_proxy_env
 from sandbox_executor.flow.stage_status import _PIPELINE_STOP_STATUSES
+from sandbox_executor.flow.stages.intent import release_flow_work_item
 from sandbox_executor.flow_limits import LIMIT_PARKED_EXIT_CODE
 from sandbox_executor.redaction import redact_agent_secrets
 
@@ -179,6 +180,9 @@ def apply_terminal_gate(context: FlowContext, pipeline_exit: int, result_dict: d
     if pipeline_exit != 0:
         parked = limit_parked_exit_code(context.stage_results.values()) == LIMIT_PARKED_EXIT_CODE
         _write_state_file(path, _limit_parked_state(context, path) if parked else _halted_state(context, path))
+        # why: a limit-parked flow resumes by itself and keeps its issue; only a halted flow gives it back
+        if not parked:
+            release_flow_work_item(context)
         return pipeline_exit
     seams = _gate_seams(context)
     verdict = evaluate_terminal_gate(seams, context.execution_branch or "", _review_pr_number(context))

@@ -27,6 +27,7 @@ from sandbox_executor.flow.stages.plan_resume import (
     adopt_existing_plan,
     publish_planned_branches,
 )
+from sandbox_executor.flow.stages.plan_scope_exclusion import _excluded_path_refusals, _plan_exclusion_failure_message
 from sandbox_executor.flow.stages.plan_support import (
     dry_run_plan_result,
     plan_metrics,
@@ -34,6 +35,12 @@ from sandbox_executor.flow.stages.plan_support import (
     replan_feedback_env,
 )
 from sandbox_executor.flow.stages.stage_support import consult_knowledge, stage_success
+from sandbox_executor.flow.stages.touch_set_widening import (
+    _PLAN_WIDENING_STAGE,
+    _follows_touch_set_violation,
+    _record_scope_expansion,
+    _widening_entries,
+)
 from sandbox_executor.flow.target_sync_hooks import at_stage_boundary, consume_target_merge_notice
 from sandbox_executor.flow.target_sync_result import SyncBoundary
 from sandbox_executor.flow_guard import SKIP_PUSH_DISPATCH_ERROR
@@ -61,6 +68,7 @@ class PlanStage:
     plan_file: str = ""
     plan_content: str = ""
     model_step_downs: list[dict[str, Any]] = field(default_factory=list)
+    scope_widening: list[dict[str, str]] = field(default_factory=list)
 
     @property
     def no_plan_error(self) -> str:
@@ -221,8 +229,22 @@ class PlanStage:
         base_files = self.base_files()
         if short_paths := plan_scope_guard._short_touch_set_paths(self.plan_content, out_of_scope, base_files):
             return self.fail_malformed_touch_set([], short_paths)
+        return self.widen_or_refuse(out_of_scope)
+
+    def widen_or_refuse(self, out_of_scope: list[str]) -> StageResult | None:
+        intent_data = self.context.intent_data
+        if refusals := _excluded_path_refusals(intent_data, out_of_scope):
+            message = _plan_exclusion_failure_message(self.plan_branch, refusals)
+        elif not _follows_touch_set_violation(intent_data):
+            message = plan_scope_guard._plan_scope_failure_message(self.plan_branch, out_of_scope)
+        else:
+            reason = f"plan {self.plan_branch} lists the file on the re-plan after a touch-set violation"
+            self.scope_widening = _widening_entries(out_of_scope, reason, _PLAN_WIDENING_STAGE)
+            _record_scope_expansion(intent_data, self.scope_widening)
+            self.context.log(f"Stage 2 widened the intent scope expansion with {', '.join(out_of_scope)}.")
+            return None
         return self.fail(
-            plan_scope_guard._plan_scope_failure_message(self.plan_branch, out_of_scope),
+            message,
             plan_branch=self.plan_branch,
             plan_file=self.plan_file,
             failure_reason=plan_scope_guard.PLAN_SCOPE_VIOLATION,
@@ -287,6 +309,8 @@ def run_plan_stage(context: FlowContext) -> StageResult:
     payload = plan_stage_payload(context, stage.plan_branch, stage.plan_file, metrics, consulted_ids)
     if stage.model_step_downs:
         payload[STEP_DOWNS_KEY] = stage.model_step_downs
+    if stage.scope_widening:
+        payload["scope_widening"] = stage.scope_widening
     return stage_success(context, FlowStage.PLAN, "plan", start_time, payload)
 
 

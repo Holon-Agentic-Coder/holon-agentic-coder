@@ -4,12 +4,18 @@ import json
 import logging
 import os
 import re
-from typing import Any
+from collections.abc import Mapping
+from typing import Any, TypeGuard
+
+from sandbox_executor.intent_payload_rules import scope_path
+from sandbox_executor.touch_set import normalise_touch_path
 
 logger = logging.getLogger(__name__)
 
 REFRESHED_INTENT_FIELDS = ("goal", "description", "rationale", "scope", "acceptance_criteria")
-REFRESHED_SCOPE_EXPANSION_FIELDS = ("scope_expansion", "scope_expansions")
+SCOPE_EXPANSION_FIELD = "scope_expansion"
+REFRESHED_SCOPE_EXPANSION_FIELDS = (SCOPE_EXPANSION_FIELD, "scope_expansions")
+ENGINE_RECORDED_STAGE_KEY = "stage"
 SELF_EXPLAINING_SENTENCE = (
     "Code is self-explaining: no docstrings and no comments except '# why:' comments that record a reason the code "
     "cannot show."
@@ -55,14 +61,39 @@ def align_stage_intent_with_intent_data(context: Any) -> None:
         stage_intent[field] = context.intent_data[field]
 
 
+def is_engine_recorded_expansion(item: object) -> TypeGuard[Mapping[str, Any]]:
+    return isinstance(item, Mapping) and ENGINE_RECORDED_STAGE_KEY in item
+
+
+def listed_expansion_path(item: object) -> str:
+    raw = item.get("path") if isinstance(item, Mapping) else item
+    return normalise_touch_path(scope_path(raw)) if isinstance(raw, str) else ""
+
+
+def _with_engine_recorded_expansions(file_value: Any, stored_value: Any) -> Any:
+    if not isinstance(file_value, list) or not isinstance(stored_value, list):
+        return file_value
+    listed_in_file = {listed_expansion_path(item) for item in file_value}
+    engine_recorded = [
+        item
+        for item in stored_value
+        if is_engine_recorded_expansion(item) and listed_expansion_path(item) not in listed_in_file
+    ]
+    return [*file_value, *engine_recorded]
+
+
 def _refresh_fields(context: Any, intent_file: dict[str, Any], fields: tuple[str, ...], intent_path: str) -> list[str]:
     changed: list[str] = []
     # why: a field absent from the intent file keeps its stored text, so an older intent file never erases a field.
     for field in (name for name in fields if name in intent_file):
-        if intent_file[field] == context.intent_data.get(field):
+        stored, refreshed = context.intent_data.get(field), intent_file[field]
+        if field == SCOPE_EXPANSION_FIELD:
+            # why: the engine records widened files only in the checkpoint, so the intent file never lists them.
+            refreshed = _with_engine_recorded_expansions(refreshed, stored)
+        if refreshed == stored:
             continue
         # why: stages write keys such as replan_feedback into this dict, so it is updated in place, never replaced.
-        context.intent_data[field] = intent_file[field]
+        context.intent_data[field] = refreshed
         changed.append(field)
         message = f"Resume refreshed intent {field} from {intent_path}: the checkpoint held an older text."
         logger.info(message)

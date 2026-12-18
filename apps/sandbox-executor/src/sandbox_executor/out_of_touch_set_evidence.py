@@ -128,11 +128,10 @@ def excluded_intent_entries(intent_data: Mapping[str, Any] | None) -> tuple[Excl
     return tuple(entries)
 
 
-def _exclusion_refusal(paths: Sequence[str], excluded: Sequence[ExcludedEntry]) -> str | None:
-    for path in paths:
-        for entry in excluded:
-            if entry_matches(TouchSetEntry(entry.path), path):
-                return f"{path} matched the intent's {entry.listed_in} list; excluded by the intent"
+def exclusion_refusal(path: str, excluded: Sequence[ExcludedEntry]) -> str | None:
+    for entry in excluded:
+        if entry_matches(TouchSetEntry(entry.path), path):
+            return f"{path} matched the intent's {entry.listed_in} list; excluded by the intent"
     return None
 
 
@@ -145,7 +144,8 @@ def _refusal(
 ) -> str | None:
     if request.rejected_tokens:
         return f"unsafe path(s) {', '.join(request.rejected_tokens)} are not repository-relative files"
-    if (exclusion := _exclusion_refusal(request.paths, excluded)) is not None:
+    exclusions = (exclusion_refusal(path, excluded) for path in request.paths)
+    if (exclusion := next(filter(None, exclusions), None)) is not None:
         return exclusion
     if not scope:
         return "the intent declares no scope to widen the touch set from"

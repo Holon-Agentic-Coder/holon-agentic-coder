@@ -14,6 +14,7 @@ import sandbox_executor.launcher.env_files as env_files
 import sandbox_executor.launcher.messages as messages
 import sandbox_executor.launcher.mounts as mount_args
 import sandbox_executor.launcher.proxy_paths as proxy_paths
+import sandbox_executor.launcher.role_session_mounts as role_session_mounts
 import sandbox_executor.launcher.run_tracking as run_tracking
 import sandbox_executor.launcher.sidecar as sidecar
 from sandbox_executor import agent_runner, git_flow, local_llm, local_llm_container
@@ -212,8 +213,7 @@ class ContainerLaunch:
         self._payload_mounts()
         self.docker_cmd.extend(self.workspace_mounts)
 
-        session_mounts = mount_args.get_agent_session_mounts(self.agent_id)
-        self.docker_cmd.extend(session_mounts)
+        self.docker_cmd.extend(role_session_mounts.role_session_mounts(self.role, self.agent_id))
 
         network_isolation_args = mount_args.build_network_isolation_args(token_reduce=self.token_reduce)
         self.docker_cmd.extend(network_isolation_args)

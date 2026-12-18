@@ -7,6 +7,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
+from sandbox_executor.entrypoint.swallowed_failure import log_swallowed_failure
 from sandbox_executor.entrypoint.test_failure_blocker import blocker_from_text
 from sandbox_executor.entrypoint.test_failure_classify import (
     BaseRerun,
@@ -299,9 +300,6 @@ class TestFailureLoop:
         try:
             fix_turn(request)
         except Exception as exc:
-            # why: a module-level import would run the executor package initialiser, which imports this module back
-            from sandbox_executor.entrypoint.swallowed_failure import log_swallowed_failure
-
             log_swallowed_failure("fix turn", exc)
             return self._finish("blocked", case, f"fix turn failed: {exc}")
         measurement, output = self.ports.run_selection()

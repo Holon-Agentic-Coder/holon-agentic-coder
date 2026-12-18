@@ -90,7 +90,9 @@ def test_unrecordable_slug_does_not_record_or_fail(tmp_path: Any) -> None:
     def body() -> int:
         return 7
 
-    with flow_run_log.recording_flow_run(_flow_args(intent_file=intent_file, flow_log_dir=str(log_dir)), ["holon", "flow"]):
+    with flow_run_log.recording_flow_run(
+        _flow_args(intent_file=intent_file, flow_log_dir=str(log_dir)), ["holon", "flow"]
+    ):
         assert body() == 7
     assert not log_dir.exists()
 
@@ -112,9 +114,7 @@ def test_system_exit_code_reaches_end_line(tmp_path: Any) -> None:
     assert rows[0]["halt_kind"] == "limit_parked"
 
 
-def test_logging_inside_wrapped_run_reaches_terminal_and_log(
-    tmp_path: Any, capsys: pytest.CaptureFixture[str]
-) -> None:
+def test_logging_inside_wrapped_run_reaches_terminal_and_log(tmp_path: Any, capsys: pytest.CaptureFixture[str]) -> None:
     configure_cli_logging()
     log_dir = tmp_path / "logs"
     intent_file = _write_json(tmp_path / "intent.json", {"slug": "logged-slug"})

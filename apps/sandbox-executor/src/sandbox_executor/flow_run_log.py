@@ -5,7 +5,7 @@ import contextlib
 import json
 import os
 import sys
-from collections.abc import Iterator
+from collections.abc import Generator
 from typing import Any, TextIO
 
 from sandbox_executor import flow_run_rows
@@ -73,7 +73,7 @@ def resume_kind_for(args: argparse.Namespace) -> str:
 
 
 @contextlib.contextmanager
-def recording_flow_run(args: argparse.Namespace, argv: list[str] | None) -> Iterator[None]:
+def recording_flow_run(args: argparse.Namespace, argv: list[str] | None) -> Generator[None]:
     if getattr(args, "command", None) != "flow":
         yield
         return
@@ -97,11 +97,10 @@ def recording_flow_run(args: argparse.Namespace, argv: list[str] | None) -> Iter
     except SystemExit as stop:
         exit_code = _exit_code_from_system_exit(stop.code)
         raise
-    except Exception:
-        exit_code = _UNEXPECTED_FAILURE_EXIT_CODE
-        raise
     finally:
         # why: recording failures must never fail a flow run or eat its output, so each recording step swallows errors.
+        if sys.exc_info()[0] is not None and not isinstance(sys.exc_info()[1], SystemExit):
+            exit_code = _UNEXPECTED_FAILURE_EXIT_CODE
         sys.stdout, sys.stderr = original_streams
         _append_end_line_and_close(log_file, exit_code)
         _record_flow_run_attempt(slug, log_directory, started_at, exit_code)
@@ -143,12 +142,10 @@ def _read_json(path: Any) -> dict[str, Any] | None:
 
 def _append_launch_block(log_path: str, slug: str, argv: list[str], resume_kind: str) -> None:
     header = f"[{flow_run_rows.utc_clock_stamp()}] {resume_kind} slug={slug} pid={os.getpid()} argv={argv!r}\n"
-    try:
+    with contextlib.suppress(OSError):
         os.makedirs(os.path.dirname(log_path), exist_ok=True)
         with open(log_path, "a", encoding="utf-8") as handle:
             handle.write(header)
-    except OSError:
-        pass
 
 
 def _open_run_log(log_path: str) -> TextIO | None:

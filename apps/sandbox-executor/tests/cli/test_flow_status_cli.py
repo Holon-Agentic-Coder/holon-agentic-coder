@@ -24,7 +24,9 @@ def _append_row(log_dir: Any, slug: str, attempt: int, started_at: str, exit_cod
         handle.write(json.dumps(row) + "\n")
 
 
-def test_list_mode_shows_latest_attempt_per_slug_newest_first(tmp_path: Any, capsys: pytest.CaptureFixture[str]) -> None:
+def test_list_mode_shows_latest_attempt_per_slug_newest_first(
+    tmp_path: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
     _append_row(tmp_path, "older", 1, "2026-01-01T00:00:00Z", 0)
     _append_row(tmp_path, "newer", 1, "2026-02-01T00:00:00Z", 3)
     _append_row(tmp_path, "newer", 2, "2026-02-02T00:00:00Z", 1)
@@ -71,18 +73,14 @@ def test_unknown_slug_exits_with_two(tmp_path: Any, capsys: pytest.CaptureFixtur
     assert "ghost-slug" in capsys.readouterr().out
 
 
-def test_empty_directory_reports_no_runs_and_exits_zero(
-    tmp_path: Any, capsys: pytest.CaptureFixture[str]
-) -> None:
+def test_empty_directory_reports_no_runs_and_exits_zero(tmp_path: Any, capsys: pytest.CaptureFixture[str]) -> None:
     with pytest.raises(SystemExit) as exit_info:
         main(["--flow-log-dir", str(tmp_path), "flow-status"])
     assert exit_info.value.code == 0
     assert "no flow runs recorded" in capsys.readouterr().out
 
 
-def test_missing_directory_reports_no_runs_and_exits_zero(
-    tmp_path: Any, capsys: pytest.CaptureFixture[str]
-) -> None:
+def test_missing_directory_reports_no_runs_and_exits_zero(tmp_path: Any, capsys: pytest.CaptureFixture[str]) -> None:
     missing = tmp_path / "does-not-exist"
     with pytest.raises(SystemExit) as exit_info:
         main(["--flow-log-dir", str(missing), "flow-status"])

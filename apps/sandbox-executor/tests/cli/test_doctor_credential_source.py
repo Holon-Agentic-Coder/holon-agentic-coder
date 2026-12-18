@@ -7,8 +7,8 @@ from pathlib import Path
 
 import pytest
 from sandbox_executor import claude_keychain, cli
-from sandbox_executor.cli import doctor as cli_doctor
 from sandbox_executor.claude_keychain import KeychainLookup, LookupStatus
+from sandbox_executor.cli import doctor as cli_doctor
 from sandbox_executor.credential_source import (
     credential_source_lines,
     credential_sources,

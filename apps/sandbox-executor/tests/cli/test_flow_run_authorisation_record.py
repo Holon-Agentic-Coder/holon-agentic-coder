@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 
 import pytest
-from sandbox_executor import cli, flow_authorisation, flow_run_rows
+from sandbox_executor import flow_authorisation, flow_run_rows
 from sandbox_executor.cli import main
 from sandbox_executor.cli.commands import flow as flow_command
 from sandbox_executor.flow_authorisation import AUTHORISATION_RECORD_ATTRIBUTE, FlowAuthorisation, authorisation_record

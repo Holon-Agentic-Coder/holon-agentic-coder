@@ -4,6 +4,7 @@ import os
 import subprocess
 from collections.abc import Callable
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -13,12 +14,17 @@ from sandbox_executor.flow.review import consolidated_verification
 from sandbox_executor.flow.review.ci_inspection import CiInspectionInputs
 from sandbox_executor.flow.review.consolidated_verification import _ConsolidatedTreeVerdict, _verify_consolidated_tree
 from sandbox_executor.flow.review.git_identity import _review_git_env
+from sandbox_executor.flow.review.loop_state import _ReviewLoopState
 from sandbox_executor.flow.review.resolver import ResolverOutcome
 from sandbox_executor.flow.review.streaming_consolidation import (
     _consolidate_with_verification,
     _ConsolidationRequest,
 )
-from sandbox_executor.flow.review.streaming_dispatch import _StreamingConfig, _StreamingCoordinator
+from sandbox_executor.flow.review.streaming_dispatch import (
+    _run_streaming_pass,
+    _StreamingConfig,
+    _StreamingCoordinator,
+)
 from sandbox_executor.git import run_git
 from sandbox_executor.review_report import FindingRow
 from sandbox_executor.review_target import ReviewTarget
@@ -36,7 +42,7 @@ def _failing_status() -> dict[str, Any]:
     return {"source": "github_cli", "total": 2, "passed": 0, "failed": 2, "pending": 0, "checks": checks}
 
 
-def _ci_inputs() -> CiInspectionInputs:
+def _ci_inputs(probe: Callable[[], dict[str, Any]] = _failing_status) -> CiInspectionInputs:
     policy = CiWaitPolicy(300.0, 5.0, clock=lambda: 0.0, sleep=lambda _seconds: None)
     return CiInspectionInputs(
         repo_dir="/nonexistent",
@@ -45,7 +51,7 @@ def _ci_inputs() -> CiInspectionInputs:
         github=None,
         test_gate=None,
         ci_policy=policy,
-        probe_ci=_failing_status,
+        probe_ci=probe,
         wait_registration=lambda *_args, **_kwargs: None,
         pr_allowed=True,
         ci_registration_timeout=None,
@@ -230,6 +236,57 @@ def test_without_a_verifier_the_outcome_still_falls_back_to_the_resolver_flags(t
     outcome, _settled, _rerun, _resolved, _unseen = coordinator.run(_failing_status())
 
     assert outcome.lint_passed is True and outcome.tests_passed is True and len(pushes) == 1
+
+
+def test_run_streaming_pass_wires_the_consolidated_tree_verifier(
+    tmp_path: Path, recorded_calls: Callable[[dict[str, int]], list[tuple[Any, ...]]]
+) -> None:
+    # why: the only non-mock seam proving _run_streaming_pass passes verify_fn=_verify_consolidated_tree; without
+    # why: the wiring the combined tree would advance unverified and the recorded runner calls would never happen.
+    repo, base_sha = _init_git_repo(tmp_path)
+    calls = recorded_calls({TEST_STEP: 1})
+
+    def resolver_fn(*, findings: list[FindingRow], worktree: str, **_kwargs: Any) -> ResolverOutcome:
+        name = "alpha.py" if HYGIENE in findings[0].summary else "beta.py"
+        (Path(worktree) / name).write_text("VAL = 2\n", encoding="utf-8")
+        return ResolverOutcome(head_sha=base_sha, pushed=False, lint_passed=True, tests_passed=True)
+
+    lint_pending = {"name": "Lint", "bucket": "pending", "state": "PENDING", "link": ""}
+    lint_pass = {"name": "Lint", "bucket": "pass", "state": "SUCCESS", "link": ""}
+    mixed = {**_failing_status(), "total": 3, "pending": 1, "checks": [*_failing_status()["checks"], lint_pending]}
+    settled = {**_failing_status(), "total": 3, "passed": 1, "checks": [*_failing_status()["checks"], lint_pass]}
+
+    state = _ReviewLoopState.create(2, 5, False, review_target="feature/streaming")
+    state.iteration = 2
+    state.resolved_target = ReviewTarget(
+        raw="feature/streaming", head_branch="feature/streaming", head_sha=base_sha, base_branch="main"
+    )
+    state.last_ci_status = mixed
+
+    class _Recorder:
+        def record(self, _iteration: int, _dispositions: Any) -> int:
+            return 0
+
+    class _Gate:
+        def accept_resolver_evidence(self, _sha: str, _rejected: Any) -> None:
+            return None
+
+    rt = SimpleNamespace(
+        context=FlowContext(repo_dir=str(repo), execution_branch="feature/streaming"),
+        repo_dir=str(repo),
+        resolver_enabled=True,
+        effective_dry_run=False,
+        ci_seams=_ci_inputs(lambda: dict(settled)),
+        run_resolver_fn=resolver_fn,
+        test_gate=_Gate(),
+        recorder=_Recorder(),
+    )
+
+    assert _run_streaming_pass(rt, state, []) is True
+
+    assert [" ".join(command) for command, _cwd, _env in calls] == [LINT_STEP, TEST_STEP]
+    assert run_git(["rev-parse", "refs/heads/feature/streaming"], cwd=str(repo)).stdout.strip() == base_sha
+    assert int(state.last_ci_status.get("pending", 0)) == 0
 
 
 def test_verification_runs_after_the_combined_commit_and_before_the_branch_advance(tmp_path: Path) -> None:

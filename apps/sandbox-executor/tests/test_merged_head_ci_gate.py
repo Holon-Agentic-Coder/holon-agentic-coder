@@ -629,8 +629,12 @@ def covering_line(
     )
 
 
+def _messages(ctx: FlowContext) -> list[str]:
+    return [line.split("] ", 1)[-1] for line in ctx.logs]
+
+
 def _covering_lines(ctx: FlowContext) -> list[str]:
-    return [line for line in ctx.logs if line.startswith("Stage 5 approval covering final head")]
+    return [message for message in _messages(ctx) if message.startswith("Stage 5 approval covering final head")]
 
 
 def _record_iteration_and_fingerprint(ctx: FlowContext) -> FlowContext:
@@ -708,7 +712,8 @@ def test_the_head_the_approval_covers_logs_its_iteration_head_and_fingerprint(
     stopped, _ = stage5_merged_head_gate(ctx, _seams(Fakes([check()]), head=head, bookkeeping=bookkeeping))
     assert stopped is None
     assert _covering_lines(ctx) == [covering_line(head)]
-    assert any(line.startswith(f"Stage 5 relies on Stage 4 CI for head {head} (approved {APPROVED}).") for line in ctx.logs)
+    relies = f"Stage 5 relies on Stage 4 CI for head {head} (approved {APPROVED})."
+    assert any(message.startswith(relies) for message in _messages(ctx))
 
 
 def test_a_carried_approval_logs_the_approval_covering_the_merged_head(
@@ -720,7 +725,7 @@ def test_a_carried_approval_logs_the_approval_covering_the_merged_head(
     assert stopped is None and record["state"] == "passed"
     assert _covering_lines(ctx) == [covering_line(MERGED)]
     carried = f"approval carried over from {APPROVED} to {MERGED} (fingerprint {FINGERPRINT}); waiting for CI on {MERGED}."
-    assert f"Merged-head CI gate: {carried}" in ctx.logs
+    assert f"Merged-head CI gate: {carried}" in _messages(ctx)
     assert record["approval_carry_over"] == {
         "approved_head": APPROVED,
         "merged_head": MERGED,

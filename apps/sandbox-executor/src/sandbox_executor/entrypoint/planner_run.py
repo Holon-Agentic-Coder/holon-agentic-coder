@@ -179,6 +179,10 @@ def run_authoring_stage(
                 prompt_file=prompt_file,
             )
         except Exception as e:
+            # why: a module-level import would run the executor package initialiser, which imports this module back
+            from sandbox_executor.entrypoint.executor.swallowed_failure import log_swallowed_failure
+
+            log_swallowed_failure("agent run", e)
             agent_error = f"Exception running agent: {e}"
         finally:
             # why: credentials are removed even when a turn breached its budget

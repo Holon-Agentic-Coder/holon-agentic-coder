@@ -240,3 +240,50 @@ def test_an_open_disposition_without_the_marker_keeps_re_reviewing(work: Path, m
     assert [call["iteration"] for call in resolver.calls] == [1, 2] and _started_iterations(ctx) == 2
     assert not res.get("blocked_on") and "blocked_on" not in ctx.review_state
     assert _plan_rows_on_origin(work) == [PLAN_ROW]
+
+
+def _run_next_review(
+    work: Path, monkeypatch: pytest.MonkeyPatch, ctx: FlowContext, resolver: _ScriptedResolver
+) -> dict[str, Any]:
+    def real_head(repo_dir: str, review_target: str) -> tuple[ReviewTarget, None]:
+        return ReviewTarget(review_target, review_target, _git(work, "rev-parse", "HEAD")), None
+
+    monkeypatch.setattr("sandbox_executor.flow.review.loop_iteration._resolve_reviewed_target", real_head)
+    with _LoopStubs():
+        return run_review_loop(
+            ctx,
+            target=EXEC_TARGET,
+            max_iterations=1,
+            ensemble_size=3,
+            run_ensemble_fn=FakeEnsemble(),
+            run_resolver_fn=resolver,
+            first_iteration=2,
+        )
+
+
+def test_a_block_written_in_a_run_halts_that_run_once_and_is_decided_again_only_by_the_next_run(
+    work: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    redecision = "Deciding the recorded out-of-touch-set block"
+    with monkeypatch.context() as failing_push:
+        failing_push.setattr(loop_resolver_step, "_append_ledger_row", lambda *_args: "push rejected")
+        for module in ("loop_iteration", "loop_finalize"):
+            # why: a local ledger commit would move the work tree head away from the head the block records.
+            failing_push.setattr(
+                f"sandbox_executor.flow.review.{module}._commit_pending_ledger_rows", lambda *_args, **_kwargs: None
+            )
+        res, ctx, resolver = _run_loop(work, failing_push, [NEEDS_TEST_FILE, None], {"scope": ["src/app.py"]})
+
+    assert len(resolver.calls) == 1 and _started_iterations(ctx) == 1
+    assert "push rejected" in res["blocked_on"]["reason"]
+    assert not any(redecision in line for line in ctx.logs)
+    assert _plan_rows_on_origin(work) == [PLAN_ROW]
+
+    ctx.carried_review_findings = list(res["open_findings"])
+    resumed = _run_next_review(work, monkeypatch, ctx, resolver)
+
+    assert sum(redecision in line for line in ctx.logs) == 1
+    assert len(resolver.calls) == 2
+    assert resolver.calls[1]["touch_set"] == ["src/app.py", "tests/test_app.py"]
+    assert [entry["stage"] for entry in _plan_rows_on_origin(work)[-1]["scope_widening"]] == ["review"]
+    assert not resumed.get("blocked_on") and "blocked_on" not in ctx.review_state

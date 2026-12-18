@@ -37,14 +37,16 @@ create.
   omitted, defaults to `main`.
 - **`work_item`** (integer, optional): A positive GitHub issue number in the target repository. When set, the flow
   validates via `gh issue view` that the issue exists and is open (a missing or closed issue fails Stage 1 with an error
-  naming the issue number), copies the issue's title and body into `intent_data['work_item_context']` so the sandboxed
-  role agents need no tracker access, and applies the `in-progress` label. The linked pull request body carries
-  `Closes #N`; decomposed sub-intents carry `Refs #N` on every child except the final one, which carries `Closes #N`.
-  The flow exposes `release_flow_work_item(context)` for its abandon and scrap callers, which removes the `in-progress`
-  label (`gh issue edit --remove-label in-progress`) and never closes the issue: only the maintainer's merge closes it.
-  When GitHub is unreachable the validation only logs a warning and Stage 1 proceeds without the issue context. Intents
-  without `work_item` behave exactly as before. `holon-knowledge/ledger/intents.jsonl` persists only the optional
-  integer `work_item` field; no issue state is mirrored into the ledger.
+  naming the issue number) and copies the issue's title and body into `intent_data['work_item_context']` so the
+  sandboxed role agents need no tracker access; Stage 1 writes no label. The linked pull request body carries
+  `Closes #N`; decomposed sub-intents carry `Refs #N` on every child except the final one, which carries `Closes #N`. A
+  halted flow releases the issue from the terminal path (`apply_terminal_gate` calls `release_flow_work_item(context)`),
+  removing stale column-name status labels and never closing the issue: only the maintainer's merge closes it. A
+  limit-parked flow keeps the issue untouched, and a failed GitHub call never changes the exit code (see
+  [`git_flow.md`](../git_flow.md) for the detail). When GitHub is unreachable the validation only logs a warning and
+  Stage 1 proceeds without the issue context. Intents without `work_item` behave exactly as before.
+  `holon-knowledge/ledger/intents.jsonl` persists only the optional integer `work_item` field; no issue state is
+  mirrored into the ledger.
 
 ### Example (`intent.json`)
 

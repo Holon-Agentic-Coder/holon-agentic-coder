@@ -193,9 +193,9 @@ def test_a_spent_wait_budget_still_attempts_the_rerun(tmp_path: Path) -> None:
     pipeline = _RunInProgressRefusingPipeline([CANCELLED_BESIDE_RUNNING_SIBLING])
     inputs = pipeline.inputs()
     after = rerun_noise_once(ctx, inputs, inspect_ci(inputs, ctx), HEAD, baseline=NEVER_READ)
-    assert pipeline.clock.now == WAIT_BUDGET_SECONDS
-    assert pipeline.dispatches == [("run", RUN)] and pipeline.refused == [RUN]
-    assert pipeline.dispatch_moments == [(8, WAIT_BUDGET_SECONDS)]
+    assert pipeline.clock.now == WAIT_BUDGET_SECONDS + 20.0
+    assert pipeline.dispatches == [("run", RUN)] * 3 and pipeline.refused == [RUN] * 3
+    assert pipeline.dispatch_moments == [(8, 60.0), (8, 65.0), (8, 80.0)]
     [budget_spent] = _logged(ctx, _noise_line(short_sha(HEAD), BUDGET_SPENT))
     [not_dispatched] = _logged(ctx, NOT_DISPATCHED)
     assert budget_spent < not_dispatched

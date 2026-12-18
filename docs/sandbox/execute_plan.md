@@ -197,10 +197,19 @@ After the agent exits and the empty-diff guard passes, and before anything is st
 `uv run task test` in the worktree (`entrypoint/test_measurement.py`) and merges the result into its summary row:
 `test_pass_rate` (`passed / (passed + failed + errored)` from the pytest summary line), `tests_passed`, `tests_failed`,
 `tests_errored`, `test_exit_code`, `test_source: "stage_3"` and, when the tests could not run, `test_run_error`. A
-missing `uv`, a timeout (`HOLON_TEST_MEASUREMENT_TIMEOUT_SECONDS`, default 900 seconds; the process group is killed), a
-missing pytest summary or an empty run records `test_pass_rate: null` and a `test_run_error`, never a pass. Captured
-output is redacted and capped. Runs that are not a successful execution (decomposed, over budget, failed, empty diff)
-are not measured. If the test run changes tracked or untracked files, the executor logs a warning naming them.
+missing `uv`, a timeout (`HOLON_TEST_MEASUREMENT_TIMEOUT_SECONDS`; the process group is killed), a missing pytest
+summary or an empty run records `test_pass_rate: null` and a `test_run_error`, never a pass. Captured output is redacted
+and capped. Runs that are not a successful execution (decomposed, over budget, failed, empty diff) are not measured. If
+the test run changes tracked or untracked files, the executor logs a warning naming them.
+
+Without a valid override the timeout is a 900 second floor scaled to the reference full-suite duration in
+`entrypoint/suite_budget.py`: `max(900, ceil(1301 * 1.25 / 60) * 60)`, which is 1680 seconds today. The first full run
+also records `test_duration_seconds`, `test_timeout_seconds`, `test_duration_fraction_of_timeout` and
+`test_duration_over_budget` and, when the container's cgroup v2 `memory.peak` and `memory.max` are readable,
+`test_peak_memory_fraction` and `test_peak_memory_over_budget`. The executor prints a warning when the run takes more
+than 80% of the timeout or peaks above 85% of the container memory limit. Role containers size the pytest-xdist worker
+count (`PYTEST_XDIST_AUTO_NUM_WORKERS`) to `HOLON_CONTAINER_MEMORY_LIMIT` when `HOLON_CONTAINER_XDIST_WORKERS` is unset
+(`launcher/memory_sizing.py`): 3 workers at the default `3584m`, never more than 4 and never fewer than 1.
 
 ## Empty-Diff Guard
 

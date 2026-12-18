@@ -221,3 +221,62 @@ def test_unreachable_endpoint_hint_redacts_credentials(host_local_home, monkeypa
 def test_unreachable_endpoint_is_not_flagged_when_not_opted_in(host_local_home, monkeypatch):
     monkeypatch.setattr(local_llm, "host_models_json", lambda: _HOST_CONFIG_WITH_BASE_URL)
     assert unreachable_local_endpoint_hint("pi-agent", _HOST_LOCAL_MODEL, connect=_forbidden_connect) is None
+
+
+_SERVING_BASE_URL = "http://127.0.0.1:8081/v1"
+_SERVING_ENDPOINT = ("127.0.0.1", 8081)
+_UNRELATED_BASE_URL = "http://127.0.0.1:8082/v1"
+_OVERRIDE_BASE_URL = "http://127.0.0.1:8090/v1"
+_OVERRIDE_ENDPOINT = ("127.0.0.1", 8090)
+# why: the down provider comes first so the old check of every provider in file order meets it first
+_THREE_PROVIDER_CONFIG = {
+    "providers": {
+        "down": {"baseUrl": _LOCAL_BASE_URL, "models": [{"id": "other-local-7b"}]},
+        "serving": {"baseUrl": _SERVING_BASE_URL, "models": [{"id": _HOST_LOCAL_MODEL}]},
+        "unrelated": {"baseUrl": _UNRELATED_BASE_URL, "models": [{"id": "third-local-13b"}]},
+    }
+}
+
+
+def _recording_connect_refusing(refused: set[tuple[str, int]], connected: list[tuple[str, int]]):
+    def _connect(address, timeout):
+        connected.append(address)
+        if address in refused:
+            raise ConnectionRefusedError(111, "Connection refused")
+        return _ClosableConnection()
+
+    return _connect
+
+
+def test_down_provider_not_serving_the_model_never_refuses(host_local_home, monkeypatch):
+    _opt_in_with_host_config(monkeypatch, _THREE_PROVIDER_CONFIG)
+    connected: list[tuple[str, int]] = []
+    connect = _recording_connect_refusing({_LOCAL_ENDPOINT}, connected)
+    assert unreachable_local_endpoint_hint("pi-agent", _HOST_LOCAL_MODEL, connect=connect) is None
+    assert _LOCAL_ENDPOINT not in connected
+    assert connected == [_SERVING_ENDPOINT]
+
+
+def test_down_serving_provider_refuses_with_its_own_url(host_local_home, monkeypatch):
+    _opt_in_with_host_config(monkeypatch, _THREE_PROVIDER_CONFIG)
+    connect = _recording_connect_refusing({_LOCAL_ENDPOINT, _SERVING_ENDPOINT}, [])
+    hint = unreachable_local_endpoint_hint("pi-agent", _HOST_LOCAL_MODEL, connect=connect)
+    assert hint is not None
+    assert hint.startswith(LOCAL_ENDPOINT_UNREACHABLE_HINT_PREFIX)
+    assert "127.0.0.1:8081" in hint
+    assert "127.0.0.1:9/" not in hint
+    assert "127.0.0.1:8082" not in hint
+
+
+def test_base_url_override_is_the_only_address_checked(host_local_home, monkeypatch):
+    _opt_in_with_host_config(monkeypatch, _THREE_PROVIDER_CONFIG)
+    monkeypatch.setenv("HOLON_LOCAL_BASE_URL", _OVERRIDE_BASE_URL)
+    connected: list[tuple[str, int]] = []
+    connect = _recording_connect_refusing({_LOCAL_ENDPOINT}, connected)
+    assert unreachable_local_endpoint_hint("pi-agent", _HOST_LOCAL_MODEL, connect=connect) is None
+    assert connected == [_OVERRIDE_ENDPOINT]
+
+
+def test_model_listed_by_no_provider_connects_to_nothing(host_local_home, monkeypatch):
+    _opt_in_with_host_config(monkeypatch, _THREE_PROVIDER_CONFIG)
+    assert unreachable_local_endpoint_hint("pi-agent", "unlisted-model", connect=_forbidden_connect) is None

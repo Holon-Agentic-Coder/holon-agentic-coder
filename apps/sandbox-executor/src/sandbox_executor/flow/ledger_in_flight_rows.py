@@ -45,6 +45,15 @@ def _own_fragment_rows(git: GitRunner, repo_dir: str, ref: str, fragment_path: s
     return parse_jsonl_rows(fragment_text or "")
 
 
+def _open_flow_pull_requests(
+    repo_dir: str, own_root: str, run_gh: GhRunner | None
+) -> list[InFlightFlow] | AdmissionUnavailable:
+    try:
+        return open_flow_pull_requests(repo_dir, own_root, run_gh)
+    except UnicodeDecodeError:
+        return AdmissionUnavailable("'gh' returned output that is not UTF-8 text")
+
+
 def _discovery_warning(unavailable: AdmissionUnavailable) -> str:
     return (
         f"in-flight rows could not be read ({unavailable.reason}); only canonical and pending rows are shown, "
@@ -72,7 +81,7 @@ def read_in_flight_ledger_rows(
     current_branch = (_git_text(git, repo_dir, ["symbolic-ref", "--short", "-q", "HEAD"]) or "").strip()
     if not discover:
         return InFlightLedgerRows(current_branch)
-    flows = open_flow_pull_requests(repo_dir, root_intent(current_branch), run_gh)
+    flows = _open_flow_pull_requests(repo_dir, root_intent(current_branch), run_gh)
     if isinstance(flows, AdmissionUnavailable):
         return InFlightLedgerRows(current_branch, warnings=(_discovery_warning(flows),))
     rows_by_branch: dict[str, list[Row]] = {}

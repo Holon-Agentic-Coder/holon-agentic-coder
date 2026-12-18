@@ -24,6 +24,7 @@ from tests.test_ledger_sourced_rows import (
     UNFETCHED_HEAD,
     SourceLabel,
     ThreeSourceLedgers,
+    UndecodableDiffGh,
     build_three_source_ledgers,
 )
 
@@ -152,6 +153,17 @@ def test_a_non_utf8_head_fragment_is_reported_and_canonical_and_pending_rows_are
     assert run.labels() == on_checked_out_branch(ledgers.expected_labels)
     (warning,) = run.warning_lines()
     assert OTHER_HEAD in warning and "not UTF-8 text" in warning
+
+
+def test_a_non_utf8_pull_request_diff_is_reported_and_canonical_and_pending_rows_are_printed(
+    ledgers: ThreeSourceLedgers, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    read_with_fake_runners(monkeypatch, replace(ledgers, gh=UndecodableDiffGh([OTHER_PULL_REQUEST], {})))
+    run = run_query(capsys, ledgers.worktree, "--json")
+    assert run.exit_code == 0
+    assert run.labels() == on_checked_out_branch(ledgers.expected_labels)
+    (warning,) = run.warning_lines()
+    assert "not UTF-8 text" in warning and "only canonical and pending rows are shown" in warning
 
 
 def test_filters_and_limit_reach_in_flight_rows(

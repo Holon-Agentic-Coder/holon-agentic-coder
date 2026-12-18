@@ -130,6 +130,13 @@ class FakeGitTree:
         return {args[0] for args, _cwd in self.calls}
 
 
+class UndecodableDiffGh(FakeGh):
+    def __call__(self, args: list[str], cwd: str) -> subprocess.CompletedProcess[str]:
+        if args[:2] == ["pr", "diff"]:
+            raise UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid start byte")
+        return super().__call__(args, cwd)
+
+
 IN_ALL_THREE = action_row("A-in-all-three", 2)
 PENDING_AND_HEAD = action_row("A-pending-and-head", 5)
 PROMOTABLE_ROW = action_row("A-head-promotable", 8)
@@ -416,6 +423,15 @@ def test_a_head_whose_fragment_is_not_utf8_is_named_in_one_warning(ledgers: Thre
     assert (in_flight.current_branch, in_flight.rows_by_branch) == (CHECKED_OUT_BRANCH, {})
     (warning,) = in_flight.warnings
     assert OTHER_HEAD in warning and "not UTF-8 text" in warning
+
+
+def test_a_pull_request_diff_that_is_not_utf8_is_failed_discovery(ledgers: ThreeSourceLedgers) -> None:
+    gh = UndecodableDiffGh([OTHER_PULL_REQUEST], {})
+    in_flight = replace(ledgers, gh=gh).in_flight()
+    assert (in_flight.current_branch, in_flight.rows_by_branch) == (CHECKED_OUT_BRANCH, {})
+    (warning,) = in_flight.warnings
+    assert "not UTF-8 text" in warning and "only canonical and pending rows are shown" in warning
+    assert ledgers.git.commands() == {"symbolic-ref"}
 
 
 def test_without_discovery_only_the_checked_out_branch_is_resolved(ledgers: ThreeSourceLedgers) -> None:

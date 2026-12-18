@@ -101,6 +101,67 @@ def test_conflicting_pr_syncs_reenters_stages_4_and_5_and_completes(tmp_path, mo
     assert any("completed successfully" in line for line in ctx.logs)
 
 
+def test_reentered_stages_publish_in_flight_checkpoints_before_running(tmp_path, monkeypatch):
+    ctx = _make_context(tmp_path)
+    for stage in (FlowStage.INTENT, FlowStage.PLAN, FlowStage.EXECUTE):
+        ctx.stage_results[stage.value] = StageResult(stage=stage, status=StageStatus.SUCCESS)
+    cp_path = str(tmp_path / "checkpoint.json")
+    verdicts = iter([_DIRTY, _CLEAN])
+    reentered_review: tuple = ()
+    reentered_calibrate: tuple = ()
+    review_calls = 0
+    calibrate_calls = 0
+
+    def fake_review(context: FlowContext) -> StageResult:
+        nonlocal review_calls, reentered_review
+        review_calls += 1
+        if review_calls == 2:
+            cp = load_checkpoint(cp_path)
+            reentered_review = (
+                cp.current_stage,
+                cp.completed_stages,
+                any(line.split("] ", 1)[-1].startswith("End-of-flow sync round 1/3") for line in context.logs),
+            )
+        return _approved_review()
+
+    def fake_calibrate(context: FlowContext) -> StageResult:
+        nonlocal calibrate_calls, reentered_calibrate
+        calibrate_calls += 1
+        if calibrate_calls == 2:
+            cp = load_checkpoint(cp_path)
+            reentered_calibrate = (cp.current_stage, cp.completed_stages)
+        return StageResult(stage=FlowStage.CALIBRATE, status=StageStatus.SUCCESS, payload={"calibrated_head": "abc123"})
+
+    def fake_sync(req: SyncRequest) -> SyncResult:
+        return SyncResult(
+            status="merged",
+            head_before="aaa",
+            head_after="bbb",
+            target_sha="ttt",
+            code_paths=("src/app.py",),
+            changed_paths=("src/app.py",),
+            resolver_tier="tier1",
+        )
+
+    monkeypatch.setattr("sandbox_executor.flow.pipeline.run_review_stage", fake_review)
+    monkeypatch.setattr("sandbox_executor.flow.pipeline.run_calibrate_stage", fake_calibrate)
+    monkeypatch.setattr("sandbox_executor.flow.end_of_flow_sync.check_pr_mergeability", lambda *a, **k: next(verdicts))
+    monkeypatch.setattr("sandbox_executor.flow.end_of_flow_sync._precheck_sync", lambda *a, **k: None)
+    monkeypatch.setattr("sandbox_executor.flow.end_of_flow_sync.sync_with_target", fake_sync)
+    engine = PipelineEngine(ctx, from_stage="review", checkpoint_path=cp_path)
+    engine.run()
+
+    assert review_calls == 2
+    assert calibrate_calls == 2
+    assert reentered_review[0] == FlowStage.REVIEW
+    assert reentered_review[1] == ["intent", "plan", "execute"]
+    assert "review" not in reentered_review[1] and "calibrate" not in reentered_review[1]
+    assert reentered_review[2] is True
+    assert reentered_calibrate[0] == FlowStage.CALIBRATE
+    assert reentered_calibrate[1][-1] == "review"
+    assert load_checkpoint(cp_path).current_stage == FlowStage.COMPLETED
+
+
 def test_conflicting_sync_blocked_never_logs_completed_successfully_and_saves_checkpoint(tmp_path, monkeypatch):
     ctx = _make_context(tmp_path)
     cp_path = str(tmp_path / "checkpoint.json")

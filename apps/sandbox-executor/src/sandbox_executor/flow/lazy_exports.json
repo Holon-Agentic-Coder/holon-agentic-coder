@@ -674,6 +674,7 @@
   ],
   "sandbox_executor.flow.pipeline": [
     "PipelineEngine",
+    "STAGE_RUNNER_KEY",
     "run_flow_pipeline"
   ],
   "sandbox_executor.flow.plan_refresh": [

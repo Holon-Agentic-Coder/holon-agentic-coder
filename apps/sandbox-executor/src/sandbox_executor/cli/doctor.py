@@ -13,9 +13,11 @@ from sandbox_executor.agent_defaults import (
     resolve_model,
 )
 from sandbox_executor.cli.doctor_env import _doctor_section_failed, report_budgets_and_envelope
+from sandbox_executor.env_resolve import env_value
 from sandbox_executor.launcher.messages import print_encodable, redact_cli_error
 from sandbox_executor.naming import MissingTickerError, ticker_for
 from sandbox_executor.preflight import resolve_timeout, run_preflight_probe
+from sandbox_executor.preflight_local_opt_in import missing_local_opt_in_hint
 
 
 def _configuration_section(args: argparse.Namespace) -> tuple[dict[str, Any], list[str]]:
@@ -29,6 +31,12 @@ def _configuration_section(args: argparse.Namespace) -> tuple[dict[str, Any], li
         config_env_report.configuration_payload(config, rows=rows),
         config_env_report.format_config_report(config, rows=rows),
     )
+
+
+def _local_opt_in_finding(args: argparse.Namespace, agent_id: str | None) -> str | None:
+    if not agent_id:
+        return None
+    return missing_local_opt_in_hint(normalise_agent_id(agent_id), args.model or env_value("HOLON_MODEL", ""))
 
 
 def run_doctor(args: argparse.Namespace, fetch: local_llm_health.Fetcher | None = None) -> int:
@@ -58,9 +66,10 @@ def run_doctor(args: argparse.Namespace, fetch: local_llm_health.Fetcher | None 
         ticker_for(agent_res.value)
         model_res = resolve_model(agent_res.value, args.model, log=False, validate=True)
     except (UnmappedAgentRunnerError, MissingAgentRunnerError, MissingModelError, MissingTickerError) as exc:
+        agent_id = getattr(args, "agent", None) or (agent_res.value if "agent_res" in locals() else None)
+        finding = _local_opt_in_finding(args, agent_id)
         if args.json:
             error_payload: dict[str, Any] = {"error": redact_cli_error(exc)}
-            agent_id = getattr(args, "agent", None) or (agent_res.value if "agent_res" in locals() else None)
             if agent_id:
                 norm_a = normalise_agent_id(agent_id)
                 avail = available_models_for(norm_a)
@@ -69,11 +78,15 @@ def run_doctor(args: argparse.Namespace, fetch: local_llm_health.Fetcher | None 
                     error_payload["hint"] = (
                         f"Run 'holon models --agent {norm_a}' to inspect supported models and effort levels."
                     )
+            if finding is not None:
+                error_payload["local_opt_in"] = finding
             error_payload["environment"] = environment
             error_payload["configuration"] = configuration
             print(json.dumps(error_payload, indent=2))
         else:
             print_encodable(f"Error: {redact_cli_error(exc)}", file=sys.stderr)
+            if finding is not None:
+                print_encodable(f"Error: {finding}", file=sys.stderr)
             print_encodable("\n".join([*env_lines, *config_lines]))
         return 1
 

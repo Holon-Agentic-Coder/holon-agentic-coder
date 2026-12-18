@@ -25,7 +25,7 @@ from sandbox_executor.ledger import atomic_ledger_append, read_merged_rows_at_re
 from sandbox_executor.ledger.fragments import ledger_commit_paths
 from sandbox_executor.ledger.lock import LedgerRewriteError
 from sandbox_executor.redaction import redact_agent_secrets
-from sandbox_executor.review_target import ReviewTargetError, is_pr_reference, resolve_review_target
+from sandbox_executor.review_target_pr import ReviewTargetError, _default_run_gh, _resolve_pr, is_pr_reference
 from sandbox_executor.workspace_mount import workspace_mounted
 
 logger = logging.getLogger(__name__)
@@ -73,7 +73,7 @@ def _resolve_branch_ref(repo_dir: str, branch: str, prefer_remote: bool = True) 
 def _resolve_non_head_review_ref(repo_dir: str, target: str, fetch: bool) -> str | None:
     if is_pr_reference(target):
         try:
-            return resolve_review_target(repo_dir, target).head_sha
+            return _resolve_pr(repo_dir, target, _default_run_gh).head_sha
         except ReviewTargetError as exc:
             logger.debug("Could not resolve the PR head for %s: %s", target, exc)
             return "HEAD"

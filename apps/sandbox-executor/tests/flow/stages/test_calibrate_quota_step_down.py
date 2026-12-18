@@ -1,0 +1,251 @@
+from __future__ import annotations
+
+import subprocess
+import time
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+import pytest
+from sandbox_executor.flow import calibrate_retry as calibrate_retry_module
+from sandbox_executor.flow.calibrate_retry import (
+    CALIBRATE_MAX_ATTEMPTS,
+    CalibrateFailure,
+    CalibrationRetriesExhausted,
+    RetryKind,
+    call_with_retries,
+    classify_calibrate_error,
+)
+from sandbox_executor.flow.context import FlowContext
+from sandbox_executor.flow.stages.calibrate_step_down import (
+    STEP_DOWNS_KEY,
+    step_down_calibration_model,
+    step_down_payload,
+)
+from sandbox_executor.flow_limits import FlowLimits, flow_limits_scope
+from sandbox_executor.model_tiers import fallback_ladder
+from sandbox_executor.preflight_cooldown import model_marker_path
+
+NOW = datetime(2026, 11, 23, 8, 0, tzinfo=UTC)
+CEILING = 900.0
+QUOTA_WITH_RESET = "usage limit reached, resets in 2 minutes"
+QUOTA_WITHOUT_RESET = "usage limit reached"
+ACCOUNT_WIDE_QUOTA = "Your credit balance is too low to access the Anthropic API"
+EXECUTION_BRANCH = "I-100-intent/P-200-plan/E-300-exec/_"
+NEXT_RUNG = "claude-sonnet-4-6"
+SENTINEL = object()
+
+
+class _ScopedTime:
+    def __init__(self, sleeps: list[float]) -> None:
+        self._sleeps = sleeps
+
+    def sleep(self, seconds: float) -> None:
+        self._sleeps.append(seconds)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(time, name)
+
+
+@contextmanager
+def _scoped_sleep() -> Iterator[list[float]]:
+    sleeps: list[float] = []
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(calibrate_retry_module, "time", _ScopedTime(sleeps))
+        yield sleeps
+
+
+@pytest.fixture
+def sleeps() -> Iterator[list[float]]:
+    with _scoped_sleep() as recorded:
+        yield recorded
+
+
+class _QuotaThenSuccess:
+    def __init__(self, failures: int, text: str = QUOTA_WITH_RESET) -> None:
+        self.failures = failures
+        self.text = text
+        self.calls: list[dict[str, Any]] = []
+
+    def __call__(self, **kwargs: Any) -> Any:
+        self.calls.append(dict(kwargs))
+        if len(self.calls) <= self.failures:
+            raise RuntimeError(self.text)
+        return SENTINEL
+
+
+class _Hook:
+    def __init__(self, replacement: str | None) -> None:
+        self.replacement = replacement
+        self.failures: list[CalibrateFailure] = []
+
+    def __call__(self, failure: CalibrateFailure) -> str | None:
+        self.failures.append(failure)
+        return self.replacement
+
+
+def _run_with_retries(
+    calibrate: _QuotaThenSuccess,
+    hook: Callable[[CalibrateFailure], str | None] | None,
+    *,
+    retry_safe: Callable[[], bool] = lambda: True,
+) -> tuple[Any, list[str]]:
+    logs: list[str] = []
+    wrapped = call_with_retries(calibrate, log_fn=logs.append, retry_safe=retry_safe, on_quota_exhausted=hook)
+    return wrapped(evaluating_model="claude-opus-5-5", execution_branch=EXECUTION_BRANCH), logs
+
+
+def _context(model: str = "claude-opus-5-5") -> FlowContext:
+    return FlowContext(repo_dir=".", agent="claude-agent", model=model, execution_branch=EXECUTION_BRANCH)
+
+
+def _quota_failure(text: str) -> CalibrateFailure:
+    return CalibrateFailure(RetryKind.PERMANENT, text, quota_exhausted=True)
+
+
+@pytest.fixture
+def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    return tmp_path
+
+
+def test_a_quota_with_a_reset_inside_the_ceiling_is_a_quota_exhaustion():
+    failure = classify_calibrate_error(RuntimeError(QUOTA_WITH_RESET), NOW, CEILING)
+    assert (failure.kind, failure.quota_exhausted) == (RetryKind.QUOTA, True)
+
+
+def test_a_quota_with_a_reset_beyond_the_ceiling_is_a_permanent_quota_exhaustion():
+    failure = classify_calibrate_error(RuntimeError(QUOTA_WITH_RESET), NOW, 60.0)
+    assert (failure.kind, failure.quota_exhausted) == (RetryKind.PERMANENT, True)
+
+
+@pytest.mark.parametrize(
+    "exc",
+    [subprocess.TimeoutExpired(["git", "fetch"], 30), RuntimeError("Not logged in. Please run /login")],
+)
+def test_timeouts_and_auth_failures_are_not_quota_exhaustions(exc):
+    assert classify_calibrate_error(exc, NOW, CEILING).quota_exhausted is False
+
+
+def test_a_stepped_down_hook_reruns_on_the_next_rung_without_waiting(sleeps):
+    calibrate = _QuotaThenSuccess(failures=1)
+    result, logs = _run_with_retries(calibrate, _Hook(NEXT_RUNG))
+
+    assert result is SENTINEL
+    first, second = calibrate.calls
+    assert second["evaluating_model"] == NEXT_RUNG
+    assert second["execution_branch"] == first["execution_branch"] == EXECUTION_BRANCH
+    assert sleeps == [0.0]
+    assert any(f"stepping down to {NEXT_RUNG}" in line for line in logs)
+
+
+def test_a_hook_without_a_replacement_keeps_the_quota_wait(sleeps):
+    calibrate = _QuotaThenSuccess(failures=1)
+    result, _logs = _run_with_retries(calibrate, _Hook(None))
+
+    assert result is SENTINEL
+    assert [call["evaluating_model"] for call in calibrate.calls] == ["claude-opus-5-5", "claude-opus-5-5"]
+    assert len(sleeps) == 1
+    assert sleeps[0] > 0
+
+
+def test_a_hook_without_a_replacement_keeps_the_permanent_raise(sleeps, monkeypatch):
+    monkeypatch.setenv("HOLON_REVIEW_QUOTA_WAIT_SECONDS", "60")
+    calibrate = _QuotaThenSuccess(failures=1)
+
+    with pytest.raises(RuntimeError, match="usage limit reached"):
+        _run_with_retries(calibrate, _Hook(None))
+    assert len(calibrate.calls) == 1
+    assert sleeps == []
+
+
+def test_the_attempt_cap_still_applies_when_every_rung_hits_quota(sleeps):
+    calibrate = _QuotaThenSuccess(failures=CALIBRATE_MAX_ATTEMPTS)
+    hook = _Hook(NEXT_RUNG)
+
+    with pytest.raises(CalibrationRetriesExhausted):
+        _run_with_retries(calibrate, hook)
+    assert len(calibrate.calls) == CALIBRATE_MAX_ATTEMPTS
+    assert len(hook.failures) == CALIBRATE_MAX_ATTEMPTS - 1
+
+
+def _exhausted_run(hook: Callable[[CalibrateFailure], str | None] | None) -> tuple[int, list[float], list[str]]:
+    calibrate, logs = _QuotaThenSuccess(failures=CALIBRATE_MAX_ATTEMPTS), []
+    wrapped = call_with_retries(calibrate, log_fn=logs.append, retry_safe=lambda: True, on_quota_exhausted=hook)
+    with _scoped_sleep() as sleeps, pytest.raises(CalibrationRetriesExhausted):
+        wrapped(evaluating_model="claude-opus-5-5", execution_branch=EXECUTION_BRANCH)
+    return len(calibrate.calls), sleeps, [_retry_decision(line) for line in logs]
+
+
+def _retry_decision(log_line: str) -> str:
+    return log_line.rsplit("; ", 1)[1].split(" in ")[0]
+
+
+def test_without_a_hook_the_quota_is_waited_once_then_raised():
+    plain_calls, plain_sleeps, plain_logs = _exhausted_run(None)
+    declined_calls, declined_sleeps, declined_logs = _exhausted_run(_Hook(None))
+
+    assert plain_calls == declined_calls == 2
+    assert len(plain_sleeps) == len(declined_sleeps) == 1
+    assert plain_logs == declined_logs == ["retrying", "not retrying."]
+
+
+def test_an_unsafe_retry_never_calls_the_hook(sleeps):
+    hook = _Hook(NEXT_RUNG)
+
+    with pytest.raises(RuntimeError, match="usage limit reached"):
+        _run_with_retries(_QuotaThenSuccess(failures=1), hook, retry_safe=lambda: False)
+    assert hook.failures == []
+
+
+def test_the_adapter_steps_down_the_ladder_and_records_it(home):
+    context = _context()
+
+    assert step_down_calibration_model(context, _quota_failure(QUOTA_WITH_RESET)) == NEXT_RUNG
+    assert context.model == NEXT_RUNG
+    [record] = vars(context)[STEP_DOWNS_KEY]
+    assert (record["exhausted_model"], record["replacement_model"]) == ("claude-opus-5-5", NEXT_RUNG)
+    marker = Path(model_marker_path("claude-agent", "claude-opus-5-5"))
+    assert marker.is_relative_to(home)
+    assert marker.exists()
+
+
+def test_the_adapter_stops_at_the_last_rung(home):
+    last_rung = fallback_ladder("claude-agent")[-1]
+    context = _context(last_rung)
+
+    assert step_down_calibration_model(context, _quota_failure(QUOTA_WITH_RESET)) is None
+    assert context.model == last_rung
+
+
+def test_the_adapter_honours_no_fallback(home):
+    context = _context()
+
+    with flow_limits_scope(FlowLimits(no_fallback=True)):
+        assert step_down_calibration_model(context, _quota_failure(QUOTA_WITH_RESET)) is None
+    assert context.model == "claude-opus-5-5"
+
+
+def test_the_adapter_does_not_step_down_an_account_wide_quota(home):
+    context = _context()
+
+    assert step_down_calibration_model(context, _quota_failure(ACCOUNT_WIDE_QUOTA)) is None
+    assert context.model == "claude-opus-5-5"
+
+
+def test_a_quota_without_a_reset_still_steps_down(home):
+    context = _context()
+
+    assert step_down_calibration_model(context, _quota_failure(QUOTA_WITHOUT_RESET)) == NEXT_RUNG
+    assert vars(context)[STEP_DOWNS_KEY][0]["reset_at"] is None
+
+
+def test_the_payload_holds_the_step_downs_only_after_one(home):
+    context = _context()
+    assert step_down_payload(context) == {}
+
+    step_down_calibration_model(context, _quota_failure(QUOTA_WITH_RESET))
+    assert step_down_payload(context) == {"model_step_downs": vars(context)[STEP_DOWNS_KEY]}
+    assert len(step_down_payload(context)["model_step_downs"]) == 1

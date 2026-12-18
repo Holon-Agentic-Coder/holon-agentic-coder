@@ -9,6 +9,7 @@ from typing import Any
 
 from sandbox_executor.agent_defaults import LEGACY_DEFAULT_AGENT, LEGACY_DEFAULT_MODEL
 from sandbox_executor.budgets import format_stage_summary
+from sandbox_executor.ensemble_size import DEFAULT_ENSEMBLE_SIZE
 from sandbox_executor.flow.constants import CURRENT_CONTEXT_SCHEMA_VERSION
 from sandbox_executor.flow.stage_status import (
     REVIEW_BOUNDARY_STATUSES,
@@ -17,7 +18,6 @@ from sandbox_executor.flow.stage_status import (
 )
 from sandbox_executor.redaction import redact_agent_secrets
 from sandbox_executor.review_convergence import DEFAULT_MAX_REVIEW_ITERATIONS
-from sandbox_executor.review_ensemble import DEFAULT_ENSEMBLE_SIZE
 
 logger = logging.getLogger(__name__)
 

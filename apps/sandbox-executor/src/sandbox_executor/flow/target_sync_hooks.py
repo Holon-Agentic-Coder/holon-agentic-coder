@@ -24,7 +24,9 @@ from sandbox_executor.flow.target_sync_result import SyncBoundary, SyncRequest, 
 _PROBE_ATTR = "_last_target_probe"
 _NOTICE_ATTR = "_pending_target_merge_notice"
 _LEDGER_REL = "holon-knowledge/ledger/executions.jsonl"
-_PRE_SYNC_BOUNDARIES = frozenset({SyncBoundary.FLOW_START, SyncBoundary.STAGE_START, SyncBoundary.CALIBRATE})
+_PRE_SYNC_BOUNDARIES = frozenset(
+    {SyncBoundary.FLOW_START, SyncBoundary.STAGE_START, SyncBoundary.STAGE_END, SyncBoundary.CALIBRATE}
+)
 
 
 class TurnBoundarySyncError(RuntimeError):
@@ -121,10 +123,18 @@ def _committed_engine_ledger_rows(context: FlowContext, req: SyncRequest) -> boo
     if req.boundary not in _PRE_SYNC_BOUNDARIES or req.branch != context.execution_branch:
         return False
     # why: container entrypoints import this module and must not load the host review package the ledger commit needs
-    from sandbox_executor.flow.review.ledger_commit import _commit_pending_ledger_rows
+    from sandbox_executor.entrypoint.ledger_commit_retry import retry_with_backoff
+    from sandbox_executor.flow.review.ledger_commit import _commit_pending_ledger_rows, _pending_ledger_paths
 
-    commit = _commit_pending_ledger_rows(context, context.review_iterations_done, "before target sync", push=False)
-    return commit is not None
+    commits: list[bool] = []
+
+    def commit_once() -> bool:
+        commit = _commit_pending_ledger_rows(context, context.review_iterations_done, "before target sync", push=False)
+        commits.append(commit is not None)
+        return commit is not None or not _pending_ledger_paths(req.worktree)
+
+    retry_with_backoff(commit_once)
+    return any(commits)
 
 
 def _reprobed_after_local_commits(

@@ -19,16 +19,21 @@ def _meminfo_lines() -> list[str]:
         return handle.readlines()
 
 
+def _mem_available_mb(lines: Iterable[str]) -> float | None:
+    for line in lines:
+        key, _, value = line.partition(":")
+        if key == "MemAvailable":
+            return int(value.split()[0]) / 1024.0
+    return None
+
+
 def stdlib_host_reading() -> HostReading:
     cpu_load = os.getloadavg()[0]
     try:
-        for line in _meminfo_lines():
-            key, _, value = line.partition(":")
-            if key == "MemAvailable":
-                return HostReading(cpu_load=cpu_load, free_memory_mb=int(value.split()[0]) / 1024.0)
+        free_memory_mb = _mem_available_mb(_meminfo_lines())
     except (OSError, ValueError):
-        pass
-    return HostReading(cpu_load=cpu_load, free_memory_mb=0.0)
+        free_memory_mb = None
+    return HostReading(cpu_load=cpu_load, free_memory_mb=free_memory_mb if free_memory_mb is not None else 0.0)
 
 
 @dataclass(frozen=True)

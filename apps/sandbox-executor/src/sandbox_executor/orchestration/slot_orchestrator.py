@@ -3,7 +3,7 @@ from __future__ import annotations
 import os
 import subprocess
 import time
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -42,6 +42,12 @@ CAUSE_ENTRY_SKIPPED = "entry_skipped"
 CAUSE_SLOT_LEASED = "slot_leased"
 _REASON_WAITING = "waiting"
 _LAUNCH_OWNER = "slot-orchestrator"
+
+
+def _child_env(env_var_names: Iterable[str], environ: Mapping[str, str] | None = None) -> dict[str, str]:
+    source = os.environ if environ is None else environ
+    resolved = {name: source[name] for name in env_var_names if name in source}
+    return {**source, **resolved}
 
 
 def _default_launcher(row: SlotRow, child_env: dict[str, str]) -> int:
@@ -218,10 +224,7 @@ class SlotOrchestrator:
         if lease is None:
             state.idle[row.slot_id] = CAUSE_SLOT_LEASED
             return None
-        child_env = {
-            **os.environ,
-            **{name: os.environ[name] for name in row.env_var_names if name in os.environ},
-        }
+        child_env = _child_env(row.env_var_names)
         exit_code = self._seams.launcher(row, child_env)
         self._seams.sleep(self._grace_seconds)
         alive = exit_code == 0 and self._flow_is_alive(row.slot_id)

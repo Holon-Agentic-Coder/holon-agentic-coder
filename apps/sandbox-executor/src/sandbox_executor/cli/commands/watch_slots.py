@@ -11,8 +11,11 @@ from pathlib import Path
 from sandbox_executor.orchestration import (
     SlotCapacity,
     SlotLaunchOutcome,
+    SlotOrchestrator,
     SlotQueueItem,
+    SlotTableError,
     active_leases,
+    load_slot_table,
     schedule_ready_slots,
 )
 
@@ -29,11 +32,21 @@ def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) ->
         "watch-slots",
         help="Backfill ready flow slots up to a concurrency cap using cross-host file leases (zero LLM tokens).",
     )
-    parser.add_argument("--queue", required=True, help="Path to the slot queue JSON file (list of {slot_id, files}).")
+    parser.add_argument("--queue", default=None, help="Path to the slot queue JSON file (list of {slot_id, files}).")
     parser.add_argument("--cap", type=int, default=3, help="Maximum concurrent flows to keep running (default: 3).")
     parser.add_argument("--lease-dir", default=None, help="Shared lease directory (default: <queue dir>/slot-leases).")
     parser.add_argument("--once", action="store_true", help="Run a single scheduling pass and exit.")
     parser.add_argument("--json", action="store_true", help="Emit the launch outcomes as JSON.")
+    parser.add_argument(
+        "--slot-table", default=None, help="Path to the slot table JSON file driving the deterministic orchestrator."
+    )
+    parser.add_argument(
+        "--state-dir", default=None, help="Orchestrator state directory (default: <slot table dir>/slot-state)."
+    )
+    parser.add_argument(
+        "--grace-seconds", type=float, default=30.0, help="Seconds to confirm a launch is alive before claiming it."
+    )
+    parser.add_argument("--status", action="store_true", help="Print the orchestrator status payload and exit.")
     parser.set_defaults(_run=run)
 
 
@@ -109,7 +122,45 @@ def _watch(
     return outcomes, failed
 
 
+def _report_payload(payload: dict[str, object], as_json: bool) -> None:
+    if as_json:
+        print(json.dumps(payload, indent=2))
+        return
+    for slot in payload["slots"]:
+        entry = slot["entry_id"]
+        print(f"{slot['slot_id']}: {slot['state']}" + (f" ({entry})" if entry else ""))
+    for entry in payload["queue"]:
+        print(f"queued {entry['entry_id']}: {entry['reason']}")
+
+
+def _run_table_mode(args: argparse.Namespace) -> int:
+    table_path = Path(args.slot_table)
+    try:
+        load_slot_table(table_path)
+    except SlotTableError as exc:
+        raise SystemExit(f"watch-slots: {exc}") from exc
+    table_dir = table_path.resolve().parent
+    state_dir = Path(args.state_dir) if args.state_dir else table_dir / "slot-state"
+    lease_dir = Path(args.lease_dir) if args.lease_dir else table_dir / "slot-leases"
+    orchestrator = SlotOrchestrator(
+        slot_table_path=table_path,
+        state_dir=state_dir,
+        lease_dir=lease_dir,
+        grace_seconds=args.grace_seconds,
+    )
+    payload = orchestrator.run_pass()
+    while not args.once and not args.status:
+        time.sleep(_POLL_SECONDS)
+        payload = orchestrator.run_pass()
+    _report_payload(payload, args.json)
+    return 0
+
+
 def run(args: argparse.Namespace) -> int:
+    if args.slot_table:
+        return _run_table_mode(args)
+    if not args.queue:
+        raise SystemExit("watch-slots: one of --queue or --slot-table is required")
     queue_path = Path(args.queue)
     lease_dir = Path(args.lease_dir) if args.lease_dir else queue_path.resolve().parent / "slot-leases"
     queue = _load_queue(queue_path)

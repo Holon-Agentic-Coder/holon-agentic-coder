@@ -121,9 +121,7 @@ def changed_paths(
     git = git_runner or _repo_stdout_runner(repo_dir)
     if head:
         net_changed = set(git(["diff", *_NAME_ONLY_ARGS, f"{base}...{head}", "--"]).split("\0"))
-        own_log = git(
-            ["log", "--first-parent", "--no-merges", *_NAME_ONLY_ARGS, "--format=", f"{base}..{head}", "--"]
-        )
+        own_log = git(["log", "--first-parent", "--no-merges", *_NAME_ONLY_ARGS, "--format=", f"{base}..{head}", "--"])
         first_parent_own_paths = {entry.strip("\n") for entry in own_log.split("\0")}
         raw = list(net_changed & first_parent_own_paths)
     else:

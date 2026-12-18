@@ -243,9 +243,7 @@ def test_a_file_named_like_the_head_ref_does_not_make_the_diff_ambiguous(plan_re
 
 
 @pytest.mark.parametrize("ref", ["--help", "-x", "--git-dir=/tmp"])
-def test_resolve_ref_refuses_option_like_refs_without_running_git(
-    monkeypatch: pytest.MonkeyPatch, ref: str
-) -> None:
+def test_resolve_ref_refuses_option_like_refs_without_running_git(monkeypatch: pytest.MonkeyPatch, ref: str) -> None:
     def forbid_git(*_args: object, **_kwargs: object) -> None:
         raise AssertionError("run_git must not run for option-like refs")
 

@@ -239,7 +239,9 @@ Set by the host for role containers (or by a maintainer for one run), not in lay
 `HOLON_TARGET_BRANCH`, `HOLON_STAGE_BUDGET_SECONDS`, `HOLON_REVIEW_ITERATION`, `HOLON_REVIEW_FINDING_IDS`,
 `HOLON_REVIEW_SEVERITY`, `HOLON_ACTION_ORIGIN`, `HOLON_PR_HEAD_SHA`, `HOLON_REPLAN_FEEDBACK`,
 `HOLON_REPLAN_FEEDBACK_FILE`, `HOLON_ALLOW_MODULE_BUDGET_CHANGE`, `HOLON_REPO_URL`, `HOLON_COHERENCE_WEB_PASSWORD` (the
-launcher derives it from `HOLON_MITM_WEB_PASSWORD` for the proxy sidecar).
+launcher derives it from `HOLON_MITM_WEB_PASSWORD` for the proxy sidecar), `HOLON_MAINTAINER_AUTH` and
+`HOLON_MAINTAINER_AUTH_FILE` (a maintainer sets them to authorise a non-default `--agent`, `--skip-preflight` or
+`--allow-overlap` on `holon flow`; the host never forwards them to a container).
 
 ---
 

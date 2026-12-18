@@ -9,6 +9,8 @@ import pytest
 from sandbox_executor.budgets import MAX_REPLAN_ATTEMPTS
 from sandbox_executor.flow import PipelineEngine, StageStatus, admission
 from sandbox_executor.flow.admission import check_admission as REAL_CHECK
+from sandbox_executor.flow.stages.touch_set_guard import _TOUCH_SET_WIDENING_EXCLUDED
+from sandbox_executor.intent_assumption_rules import default_assumptions_fields
 
 from tests.flow.helpers import (
     OTHER_HEAD,
@@ -131,3 +133,34 @@ def test_persistent_violation_fails_clearly_after_the_replans(flow_repos, tmp_pa
     rows = _ledger_rows(host, f"origin/{ctx.execution_branch}", "executions.jsonl")
     assert rows[-1]["failure_reason"] == "touch_set_violation" and rows[-1]["status"] == "failed"
     assert rows[-1]["ledger_revision"] == 2
+
+
+@pytest.mark.parametrize("list_name", ["out_of_scope", "reserved"])
+def test_a_changed_file_the_intent_excludes_halts_stage_3_without_a_replan(list_name, flow_repos, tmp_path, fake_gh):
+    host, origin = flow_repos
+    agents = TouchSetRoleAgents(tmp_path, origin, [["src/app.py"]], ("lib/extra.py",))
+    intent = {
+        **default_assumptions_fields(),
+        "slug": "excluded-file",
+        "goal": "Change the application",
+        "scope": ["src/app.py"],
+        list_name: ["lib/"],
+        "labels": ["flow"],
+    }
+    ctx = _dispatch_context(host, agents, intent_data=intent)
+    results = PipelineEngine(ctx).run()
+
+    execute = results["execute"]
+    assert execute.status == StageStatus.FAILED
+    assert execute.error == (
+        f"Execute stage failed: lib/extra.py matched the intent's {list_name} list; excluded by the intent; "
+        "the flow halts because the intent excludes the changed file(s)."
+    )
+    assert execute.payload["failure_reason"] == _TOUCH_SET_WIDENING_EXCLUDED
+    assert execute.payload[_TOUCH_SET_WIDENING_EXCLUDED] == ["lib/extra.py"]
+    assert not {"replan_requested", "touch_set_violation", "scope_widening"} & execute.payload.keys()
+    assert ctx.replan_attempts == 0 and agents.roles() == ["intent-creator", "planner", "executor"]
+    assert "scope_expansion" not in ctx.intent_data
+    rows = _ledger_rows(host, f"origin/{ctx.execution_branch}", "executions.jsonl")
+    assert rows[-1]["failure_reason"] == _TOUCH_SET_WIDENING_EXCLUDED and rows[-1]["status"] == "failed"
+    assert "scope_widening" not in rows[-1]

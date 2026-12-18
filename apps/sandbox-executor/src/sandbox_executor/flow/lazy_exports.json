@@ -608,6 +608,10 @@
     "is_marked_open",
     "validate_intent_questions"
   ],
+  "sandbox_executor.flow.ledger_in_flight_rows": [
+    "InFlightLedgerRows",
+    "read_in_flight_ledger_rows"
+  ],
   "sandbox_executor.flow.ledger_interleave": [
     "LEDGER_DIR_PREFIX",
     "interleave_ledger_rows",
@@ -690,6 +694,15 @@
     "reap_flow_run",
     "reset_reaper",
     "start_reaper_run"
+  ],
+  "sandbox_executor.flow.recut_guard": [
+    "OriginIntentRefs",
+    "has_parent_intent",
+    "newest_intent_row",
+    "origin_intent_refs",
+    "recut_refusal",
+    "unfinished_intent_ids",
+    "unsuperseded_intent_rows"
   ],
   "sandbox_executor.flow.resume_guard": [
     "REQUIRED_BRANCH",
@@ -925,6 +938,9 @@
   ],
   "sandbox_executor.flow.review.ids": [
     "build_review_id"
+  ],
+  "sandbox_executor.flow.review.iteration_ids": [
+    "build_iteration_execution_id"
   ],
   "sandbox_executor.flow.review.ledger_commit": [
     "LEDGER_RELS"

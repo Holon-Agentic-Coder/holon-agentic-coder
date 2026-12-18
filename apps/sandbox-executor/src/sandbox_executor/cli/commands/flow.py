@@ -4,7 +4,7 @@ import argparse
 import logging
 import sys
 
-from sandbox_executor import cli
+from sandbox_executor import cli, flow_authorisation
 from sandbox_executor.cli.commands._flow_context import (
     _build_flow_context,
     _check_dry_run_and_preflight,
@@ -102,10 +102,12 @@ def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) ->
         action="store_true",
         help=(
             "Amend the checkpointed intent with the intent file's user-authored fields on a --checkpoint resume: "
-            "updates the checkpoint's intent, appends an append-only amendment row to intents.jsonl (never a dry "
-            "run) and rewinds the resume to the plan stage unless --from-stage plan or execute was passed. "
-            "Requires --checkpoint and an intent file; the immutable lineage fields slug and target_branch never "
-            f"change. {_RUN_ONLY}"
+            "the engine commits and pushes one append-only amendment row to intents.jsonl on the intent branch and "
+            "the execution branch (never on a dry run) and then updates the checkpoint's intent. A failed commit or "
+            "push refuses the resume before any stage runs. An amendment of only scope, out_of_scope, reserved, "
+            "required_files or scope_expansion keeps the resume stage; any other amendment rewinds the resume to "
+            "the plan stage unless --from-stage plan or execute was passed. Requires --checkpoint and an intent "
+            f"file; the immutable lineage fields slug and target_branch never change. {_RUN_ONLY}"
         ),
     )
     parser.add_argument(
@@ -252,6 +254,13 @@ def _validate_flow_args(args: argparse.Namespace) -> bool:
     return True
 
 
+def _authorise_gated_options(args: argparse.Namespace) -> bool:
+    if flow_authorisation.authorise_flow_run(args):
+        return True
+    sys.exit(1)
+    return False
+
+
 def _flow_limits(args: argparse.Namespace) -> FlowLimits:
     return FlowLimits(
         no_fallback=bool(getattr(args, "no_fallback", False)),
@@ -269,7 +278,7 @@ def _flow_exit_code(context: FlowContext) -> int:
 
 def run(args: argparse.Namespace) -> int | None:
     try:
-        if not _validate_flow_args(args):
+        if not (_validate_flow_args(args) and _authorise_gated_options(args)):
             return None
 
         context, intent_data, flow_agent, flow_model = _resolve_checkpoint_and_intent(args)

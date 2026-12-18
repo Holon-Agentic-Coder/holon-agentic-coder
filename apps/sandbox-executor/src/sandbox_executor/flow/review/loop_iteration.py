@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import dataclasses
 import functools
-import time
 from typing import Any
 
 from sandbox_executor.agent_defaults import harness_detection_disabled
@@ -25,9 +24,10 @@ from sandbox_executor.flow.review.ci_inspection import inspect_ci
 from sandbox_executor.flow.review.ci_noise_rerun import rerun_noise_once
 from sandbox_executor.flow.review.ensemble import _dispatch_review_ensemble, _resolve_reviewed_target
 from sandbox_executor.flow.review.iteration_attribution import _attributed_iteration, _reviewer_ensemble_phase
+from sandbox_executor.flow.review.iteration_ids import build_iteration_execution_id
 from sandbox_executor.flow.review.ledger_commit import _advance_past_ledger_commit, _commit_pending_ledger_rows
 from sandbox_executor.flow.review.loop_concurrency import _bound_iteration_ensemble
-from sandbox_executor.flow.review.loop_resolver_step import _run_resolver_step
+from sandbox_executor.flow.review.loop_resolver_step import _carried_pass_after_redecision, _run_resolver_step
 from sandbox_executor.flow.review.loop_runtime import _build_iteration_action_record, _LoopRuntime
 from sandbox_executor.flow.review.rejected_attempt_record import _record_rejected_attempt
 from sandbox_executor.flow.review.stall_guard import _handle_all_stall_round
@@ -124,9 +124,7 @@ def _run_carried_pre_pass(rt: _LoopRuntime, state: loop_state._ReviewLoopState) 
     halt = state.infra_error or rt.effective_dry_run
     if halt or not (state.carried_rows and rt.resolver_enabled and state.resolved_target):
         return
-    carried_pass = carried_findings.CarriedPass(
-        rt.context, state.resolved_target, max(1, state.first_label - 1), rt.run_resolver_fn, rt.recorder
-    )
+    carried_pass = _carried_pass_after_redecision(rt, state, state.resolved_target)
     deps = carried_findings._CarriedPrePassDeps(
         probe_ci=rt.ci_seams.probe_ci,
         sync_target=lambda tgt: _sync_carried_target(rt, tgt, carried_pass.iteration),
@@ -264,7 +262,7 @@ def _record_iteration_ledger(
         rt.review_target,
         collected.findings_context,
         generate_action_id("ACT-REV"),
-        f"REV-ITR-{state.iteration}-{int(time.time())}",
+        build_iteration_execution_id(state.iteration),
     )
     if rt.effective_dry_run:
         state.suppressed_ledger_records += 1 + len(collected.infra_ids)

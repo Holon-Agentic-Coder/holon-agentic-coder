@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
+import hashlib
 import json
 import os
 import subprocess
 import sys
+import time
 from datetime import UTC, datetime
 from typing import Any
 
@@ -94,6 +96,13 @@ def _drop_interrupted_run_rows(repo_dir: str, intents_file_path: str, branch: st
             f.write(committed + "".join(kept))
 
 
+# why: the digits come from the slug, not a random source, because a re-run of one flow must mint the same branch
+def _flow_sequence(epoch: int, slug: str) -> int:
+    slug_hash = int(hashlib.sha256(slug.encode("utf-8")).hexdigest(), 16)
+    digits = str(slug_hash % 10**6).zfill(6)
+    return int(f"{epoch}{digits}")
+
+
 def main() -> None:  # noqa: PLR0915
     intent_json_path = _INTENT_JSON_PATH
     if not os.path.exists(intent_json_path):
@@ -135,9 +144,8 @@ def main() -> None:  # noqa: PLR0915
         slug_clean = slug.replace(" ", "-")
         slug_clean = re.sub(r"-+", "-", slug_clean)
 
-        import time
-
-        branch = resolve_root_intent_branch(intent_data, slug_clean, int(time.time()), "", "")
+        flow_sequence = _flow_sequence(int(time.time()), slug_clean)
+        branch = resolve_root_intent_branch(intent_data, slug_clean, flow_sequence, "", "")
         intent_data["branch"] = branch
 
     intent_branch = f"{branch}/_"

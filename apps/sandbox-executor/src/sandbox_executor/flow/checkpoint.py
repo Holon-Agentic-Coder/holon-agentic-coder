@@ -17,6 +17,13 @@ from sandbox_executor.quota_park import PARKED_QUOTA, PAYLOAD_KEY
 from sandbox_executor.review_convergence import DEFAULT_MAX_REVIEW_ITERATIONS
 
 CURRENT_CHECKPOINT_SCHEMA_VERSION: int = 1
+_ORDERED_FLOW_STAGES: tuple[FlowStage, ...] = (
+    FlowStage.INTENT,
+    FlowStage.PLAN,
+    FlowStage.EXECUTE,
+    FlowStage.REVIEW,
+    FlowStage.CALIBRATE,
+)
 _PARKED_FIELDS = ("status", "resume_after", "reset_at", "stage")
 _CHECKPOINT_LOG_TAIL_LINES: int = 200
 
@@ -181,15 +188,37 @@ class FlowCheckpoint:
         return cls.from_dict(data)
 
 
-def save_checkpoint(context: FlowContext, filepath: str | None = None) -> str:
+def _reject_stage_outside_the_in_flight_order(in_flight_stage: FlowStage | None) -> None:
+    if in_flight_stage is None:
+        return
+    if not isinstance(in_flight_stage, FlowStage) or in_flight_stage not in _ORDERED_FLOW_STAGES:
+        allowed = ", ".join(stage.value for stage in _ORDERED_FLOW_STAGES)
+        raise ValueError(f"in_flight_stage must be one of {allowed}; got {in_flight_stage!r}")
+
+
+def _resolved_stage_states(
+    stage_results: dict[str, StageResult], in_flight_stage: FlowStage | None
+) -> tuple[FlowStage, list[str]]:
+    resolved = [stage_name for stage_name, res in stage_results.items() if _stage_resolved(res)]
+    if in_flight_stage is None:
+        current = FlowStage.COMPLETED if len(resolved) >= len(_ORDERED_FLOW_STAGES) else FlowStage.INTENT
+        for candidate in _ORDERED_FLOW_STAGES:
+            if candidate.value not in resolved:
+                current = candidate
+                break
+        return current, resolved
+    # why: only stages strictly before the in-flight one count, so a stale resolved result is not completed
+    earlier = _ORDERED_FLOW_STAGES[: _ORDERED_FLOW_STAGES.index(in_flight_stage)]
+    return in_flight_stage, [stage.value for stage in earlier if stage.value in resolved]
+
+
+def save_checkpoint(
+    context: FlowContext, filepath: str | None = None, *, in_flight_stage: FlowStage | None = None
+) -> str:
+    _reject_stage_outside_the_in_flight_order(in_flight_stage)
     sync_context_telemetry(context)
     slug, _ = _checkpoint_names(context.intent_data)
-    completed = [stage_name for stage_name, res in context.stage_results.items() if _stage_resolved(res)]
-    current = FlowStage.COMPLETED if len(completed) >= 5 else FlowStage.INTENT
-    for candidate in [FlowStage.INTENT, FlowStage.PLAN, FlowStage.EXECUTE, FlowStage.REVIEW, FlowStage.CALIBRATE]:
-        if candidate.value not in completed:
-            current = candidate
-            break
+    current, completed = _resolved_stage_states(context.stage_results, in_flight_stage)
 
     checkpoint = FlowCheckpoint(
         intent_slug=slug,

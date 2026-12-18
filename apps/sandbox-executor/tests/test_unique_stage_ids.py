@@ -6,7 +6,9 @@ import pytest
 from sandbox_executor.calibration.run import record_calibration_action
 from sandbox_executor.calibration_record import calibration_action_row
 from sandbox_executor.calibration_rows import row_stage
+from sandbox_executor.entrypoint import intent_creator
 from sandbox_executor.flow.review.ids import build_review_id
+from sandbox_executor.flow.review.iteration_ids import build_iteration_execution_id
 from sandbox_executor.ledger import (
     _describe_id_owner,
     _extract_parent_ref,
@@ -19,7 +21,7 @@ from sandbox_executor.ledger import (
     validate_stage_ledger,
 )
 from sandbox_executor.plan_paths import PLAN_FILE_PATTERN, plan_file_rel
-from sandbox_executor.ref_names import ensure_stage_segment_fits
+from sandbox_executor.ref_names import ensure_stage_segment_fits, resolve_root_intent_branch
 
 
 class TestSameSecondIds:
@@ -79,6 +81,44 @@ class TestSameSecondIds:
         first, second = build_review_id("claude-agent"), build_review_id("claude-agent")
         assert first != second
         assert re.search(r"REV-1794446836-[0-9a-f]{8}-claude-agent", first)
+
+    def test_iteration_execution_ids_differ_within_one_second(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr("sandbox_executor.flow.review.iteration_ids.time.time", lambda: 1794446836.0)
+        first, second = build_iteration_execution_id(2), build_iteration_execution_id(2)
+        assert first != second
+        assert re.search(r"^REV-ITR-2-1794446836-[0-9a-f]{8}$", first)
+        assert re.search(r"^REV-ITR-2-1794446836-[0-9a-f]{8}$", second)
+
+    def test_review_loop_writes_hex_qualified_iteration_ids(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from tests.review_fakes import FakeEnsemble, install_fake_reviewers
+        from tests.test_review_loop import _ledger, _loop
+
+        install_fake_reviewers(monkeypatch)
+        monkeypatch.setattr("sandbox_executor.flow.review.iteration_ids.time.time", lambda: 1794446836.0)
+        first_dir, second_dir = tmp_path / "first", tmp_path / "second"
+        first_dir.mkdir()
+        second_dir.mkdir()
+        _loop(first_dir, FakeEnsemble())
+        _loop(second_dir, FakeEnsemble())
+
+        def iteration_ids(ledger_dir: Path, run_name: str) -> list[str]:
+            ids = [
+                str(row["execution_id"])
+                for row in _ledger(ledger_dir)
+                if str(row.get("action_id", "")).startswith("ACT-REV") and "review-loop" in (row.get("labels") or [])
+            ]
+            assert ids, f"no review-loop ACT-REV rows found in the {run_name} run"
+            return ids
+
+        first_ids = iteration_ids(first_dir, "first")
+        second_ids = iteration_ids(second_dir, "second")
+        for execution_id in first_ids:
+            assert re.search(r"^REV-ITR-\d+-\d+-[0-9a-f]{8}$", execution_id), f"first run id {execution_id}"
+        for execution_id in second_ids:
+            assert re.search(r"^REV-ITR-\d+-\d+-[0-9a-f]{8}$", execution_id), f"second run id {execution_id}"
+        assert not set(first_ids) & set(second_ids), "iteration ids collide across the two runs"
 
     def test_old_and_new_review_ids_validate_together(self) -> None:
         records = [
@@ -211,6 +251,99 @@ class TestSameSecondIds:
         )
         assert re.search(rf"^CAL-{re.escape(plan_id)}-\d+-[0-9a-f]{{8}}$", row["execution_id"])
         assert row["target"] == cal_branch
+
+
+def _same_second_root_branch(slug: str) -> str:
+    return resolve_root_intent_branch({}, slug, intent_creator._flow_sequence(1794446836, slug), "", "")
+
+
+def _same_second_flow_ids(slug: str) -> dict[str, str]:
+    root = _same_second_root_branch(slug)
+    plan_id = build_plan_id(1794446836, f"{root}/_", "claude-agent", "claude-sonnet-5-5")
+    plan_branch = f"{root}/{plan_id}/_"
+    exec_id = build_execution_id(1794446836, plan_branch, "claude-agent", "claude-sonnet-5-5")
+    exec_branch = f"{root}/{plan_id}/{exec_id}/_"
+    calibration = calibration_action_row(
+        {
+            "plan_id": plan_id,
+            "plan_branch": plan_branch,
+            "execution_branch": exec_branch,
+            "calibrated_branch": f"{root}/{plan_id}/{exec_id}/calibrated",
+        },
+        f"plans/{root}/{plan_id}_calibration.md",
+        "success",
+        None,
+    )
+    return {
+        "intent_id": root,
+        "plan_id": plan_id,
+        "plan_branch": plan_branch,
+        "execution_branch": exec_branch,
+        "review_iteration_id": build_iteration_execution_id(1),
+        "calibration_id": calibration["execution_id"],
+    }
+
+
+class TestRootIntentIds:
+    def test_same_second_different_slugs_get_distinct_intent_prefixes(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr("sandbox_executor.entrypoint.intent_creator.time.time", lambda: 1794446836.0)
+        epoch = int(intent_creator.time.time())
+        alpha = intent_creator._flow_sequence(epoch, "alpha")
+        beta = intent_creator._flow_sequence(epoch, "beta")
+
+        assert alpha != beta
+        for value in (alpha, beta):
+            assert re.search(r"^1794446836\d{6}$", str(value))
+        alpha_branch = resolve_root_intent_branch({}, "alpha", alpha, "", "")
+        beta_branch = resolve_root_intent_branch({}, "beta", beta, "", "")
+        assert alpha_branch != beta_branch
+        assert alpha_branch.split("-", 2)[:2] != beta_branch.split("-", 2)[:2]
+        for branch in (alpha_branch, beta_branch):
+            assert branch.startswith("I-1794446836")
+
+    def test_same_slug_same_second_is_idempotent(self) -> None:
+        first = intent_creator._flow_sequence(1794446836, "alpha")
+        again = intent_creator._flow_sequence(1794446836, "alpha")
+
+        assert first == again
+        assert _same_second_root_branch("alpha") == _same_second_root_branch("alpha")
+
+    def test_root_intent_ids_stay_distinct_from_plan_execution_review_and_calibration_ids(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr("sandbox_executor.flow.review.iteration_ids.time.time", lambda: 1794446836.0)
+        monkeypatch.setattr("sandbox_executor.calibration_record.time.time", lambda: 1794446836.0)
+        alpha = _same_second_flow_ids("alpha")
+        beta = _same_second_flow_ids("beta")
+
+        # why: the bare plan id is the same in one second by design; it is unique per intent path
+        assert alpha["plan_id"] == beta["plan_id"]
+        for kind in ("intent_id", "plan_branch", "execution_branch", "review_iteration_id", "calibration_id"):
+            assert alpha[kind] != beta[kind]
+        all_ids = [flow[kind] for flow in (alpha, beta) for kind in flow if kind != "plan_id"]
+        assert len(all_ids) == len(set(all_ids))
+        for flow in (alpha, beta):
+            assert re.search(r"^REV-ITR-1-1794446836-[0-9a-f]{8}$", flow["review_iteration_id"])
+            pattern = rf"^CAL-{re.escape(flow['plan_id'])}-1794446836-[0-9a-f]{{8}}$"
+            assert re.search(pattern, flow["calibration_id"])
+        calibration_rows = [
+            {"execution_id": flow["calibration_id"], "plan_branch": flow["plan_branch"]} for flow in (alpha, beta)
+        ]
+        validate_ledger_unique_ids(calibration_rows, id_key="execution_id", parent_key="plan_branch")
+
+    def test_disambiguated_root_branch_keeps_stage_segments_within_the_ref_limit(self) -> None:
+        slug = "hac-root-intent-id-disambiguator"
+        seq = intent_creator._flow_sequence(1794446836, slug)
+        branch = resolve_root_intent_branch({}, slug, seq, "claude-agent", "claude-sonnet-5-5")
+
+        assert len(slug) == 32
+        assert branch == f"I-{seq}-{slug}"
+        intent_branch = f"{branch}/_"
+        plan_id = build_plan_id(1794446836, intent_branch, "claude-agent", "claude-sonnet-5-5")
+        ensure_stage_segment_fits(intent_branch, plan_id)
+        plan_branch = f"{branch}/{plan_id}/_"
+        exec_id = build_execution_id(1794446836, plan_branch, "claude-agent", "claude-sonnet-5-5")
+        ensure_stage_segment_fits(plan_branch, exec_id)
 
 
 class TestUniqueStageIDs:

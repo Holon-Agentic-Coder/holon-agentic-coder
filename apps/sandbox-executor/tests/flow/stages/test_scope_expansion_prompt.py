@@ -55,10 +55,13 @@ def test_fenced_example_section_is_still_refused(template: str) -> None:
     assert _out_of_scope_touch_set_paths(INTENT, _plan_with(TOUCH_SET_SECTION, fenced_section)) == [EXPANDED_PATH]
 
 
-def test_replan_feedback_names_the_heading_and_its_plan_passes_the_guard() -> None:
+def test_replan_feedback_names_the_engine_recorded_expansion_and_its_plan_passes_the_guard() -> None:
     feedback = touch_set_replan_feedback("I-1-x/P-1-a-b/_", [EXPANDED_PATH], 1)
-    replanned = _plan_with(TOUCH_SET_SECTION, _scope_expansion_section(SHIPPED_PLANNER_TEMPLATE, EXPANDED_PATH))
+    recorded = {"path": EXPANDED_PATH, "reason": "execution changed the file", "stage": "execute"}
 
-    assert "widen the '## Touch Set' section" in feedback
-    assert f"'{SCOPE_EXPANSION_HEADING}'" in feedback
-    assert _out_of_scope_touch_set_paths(INTENT, replanned) == []
+    assert "the engine added these files to the intent's scope expansion" in feedback
+    assert "list them in the '## Touch Set' section of the new plan" in feedback
+    assert f"They need no entry under the '{SCOPE_EXPANSION_HEADING}' heading" in feedback
+    assert "A file on the intent's out_of_scope or reserved list is still refused." in feedback
+    assert _out_of_scope_touch_set_paths({**INTENT, "scope_expansion": [recorded]}, _plan_with(TOUCH_SET_SECTION)) == []
+    assert _out_of_scope_touch_set_paths(INTENT, _plan_with(TOUCH_SET_SECTION)) == [EXPANDED_PATH]

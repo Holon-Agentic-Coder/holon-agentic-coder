@@ -18,6 +18,7 @@ from sandbox_executor.config_env_keys import PREFLIGHT_SKIP_ENV_VAR as SKIP_ENV_
 from sandbox_executor.config_env_keys import PREFLIGHT_TIMEOUT_ENV_VAR as TIMEOUT_ENV_VAR
 from sandbox_executor.exit_errors import MissingAntigravitySessionError
 from sandbox_executor.preflight_filesystem_denied import filesystem_denied_hint
+from sandbox_executor.preflight_local_opt_in import missing_local_opt_in_hint, unreachable_local_endpoint_hint
 from sandbox_executor.preflight_output import (
     _EXPECTED_REPLY_RE,
     HINTS,
@@ -114,6 +115,8 @@ def _early_probe_result(agent: str, agent_id: str, model: str, image: str) -> Pr
     if agent_id not in runners or agent_id not in AGENT_IMAGE_MAPPING:
         return _result(PreflightStatus.UNKNOWN, agent, model, image, hint=f"Unsupported agent runner '{agent}'.")
     if agent_id == "pi" and local_llm.local_llm_requested():
+        if unreachable_hint := unreachable_local_endpoint_hint(agent_id, model):
+            return _result(PreflightStatus.UNKNOWN, agent, model, image, hint=unreachable_hint)
         return _result(
             PreflightStatus.OK,
             agent,
@@ -122,6 +125,8 @@ def _early_probe_result(agent: str, agent_id: str, model: str, image: str) -> Pr
             hint="Probe skipped: host-local model mode has no provider quota or login to check.",
             skipped=True,
         )
+    if opt_in_hint := missing_local_opt_in_hint(agent_id, model):
+        return _result(PreflightStatus.UNKNOWN, agent, model, image, hint=opt_in_hint)
     return preflight_cooldown.active_cooldown_result(agent, model, image)
 
 

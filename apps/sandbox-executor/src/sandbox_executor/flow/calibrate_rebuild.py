@@ -42,12 +42,23 @@ def stale_calibrated_refs(repo_dir: str, start_sha: str, local_sha: str, remote_
     return stale[0], stale[1]
 
 
+def _push_arguments(repo_dir: str, calibrated: str, start_sha: str, lease_sha: str) -> list[str]:
+    if is_ancestor(repo_dir, lease_sha, start_sha):
+        return ["push", "--", DEFAULT_REMOTE, f"{start_sha}:refs/heads/{calibrated}"]
+    # why: the lease pins the SHA inspected, so a push that landed since is never overwritten
+    return [
+        "push",
+        f"--force-with-lease=refs/heads/{calibrated}:{lease_sha}",
+        "--",
+        DEFAULT_REMOTE,
+        f"{start_sha}:refs/heads/{calibrated}",
+    ]
+
+
 def _replace_remote_branch(context: FlowContext, calibrated: str, start_sha: str, lease_sha: str) -> None:
     repo_dir = context.target_worktree
-    # why: the lease pins the SHA inspected, so a push that landed since is never overwritten
-    lease = f"--force-with-lease=refs/heads/{calibrated}:{lease_sha}"
     res = run_git(
-        ["push", lease, "--", DEFAULT_REMOTE, f"{start_sha}:refs/heads/{calibrated}"],
+        _push_arguments(repo_dir, calibrated, start_sha, lease_sha),
         cwd=repo_dir,
         check=False,
         timeout=300,

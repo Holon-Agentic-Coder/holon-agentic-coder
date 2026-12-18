@@ -30,6 +30,10 @@ _SHARED_SERVER_CONFIG = {
     }
 }
 
+_HOST_LOCAL_MODEL = "qwen-local-72b"
+_UNRECOGNISED_MODEL = "not-a-model"
+_HOST_LOCAL_CONFIG = {"providers": {"local": {"models": [{"id": _HOST_LOCAL_MODEL, "contextWindow": 32768}]}}}
+
 _USERINFO_HOSTS = ("gpu.example.com:8000/v1", "gpu.example.com:abc/v1", "h\u00f4st.example/v1")
 _USERINFO_SEPS = ("", "/", "?", "#", "@")
 _USERINFO_WITHHELD = ("host withheld", "is not a valid URL")
@@ -156,7 +160,7 @@ class TestDoctor:
         )
         assert code == 0
         payload = json.loads(output)
-        assert set(payload) == {"agent", "model", "preflight", "environment", "configuration"}
+        assert set(payload) == {"agent", "model", "credentials", "preflight", "environment", "configuration"}
         assert set(payload["environment"]) == {"ok", "lines", "warnings"}
         lines = payload["environment"]["lines"]
         assert sum(line.startswith("gateway=http://127.0.0.1:8000/") for line in lines) == 1
@@ -301,6 +305,48 @@ class TestDoctor:
         code, output = self.run_unified_doctor({}, _fetcher(HEALTH_OFF), status=PreflightStatus.EXPIRED_KEY)
         assert code == 1
         assert "budgets turn=" in output
+
+    def run_resolution_error_doctor(self, model: str, as_json: bool) -> tuple[int, str, str]:
+        def _forbidden_probe(*_args, **_kwargs):
+            raise AssertionError("the pre-flight probe must not run for an unresolved model")
+
+        args = argparse.Namespace(agent="pi-agent", model=model, json=as_json, timeout=None)
+        stdout = _strict_utf8_stream()
+        stderr = _strict_utf8_stream()
+        with self._monkeypatch.context() as mp:
+            _set_clean_env(mp, {})
+            mp.setattr(local_llm, "host_models_json", lambda *_args, **_kwargs: _HOST_LOCAL_CONFIG)
+            mp.setattr(cli_doctor, "run_preflight_probe", _forbidden_probe)
+            mp.setattr(sys, "stdout", stdout)
+            mp.setattr(sys, "stderr", stderr)
+            code = cli.run_doctor(args, fetch=_fetcher(HEALTH_OFF))
+        return code, stdout.buffer.getvalue().decode("utf-8"), stderr.buffer.getvalue().decode("utf-8")
+
+    def test_doctor_names_the_missing_local_opt_in_in_text_mode(self):
+        code, _output, errors = self.run_resolution_error_doctor(_HOST_LOCAL_MODEL, as_json=False)
+        assert code == 1
+        error_lines = errors.splitlines()
+        assert len(error_lines) == 2
+        assert _HOST_LOCAL_MODEL in error_lines[0]
+        assert "HOLON_LOCAL_LLM=1" not in error_lines[0]
+        assert error_lines[1].startswith("Error: ")
+        assert "HOLON_LOCAL_LLM=1" in error_lines[1]
+        assert _HOST_LOCAL_MODEL in error_lines[1]
+
+    def test_doctor_names_the_missing_local_opt_in_in_json_mode(self):
+        code, output, _errors = self.run_resolution_error_doctor(_HOST_LOCAL_MODEL, as_json=True)
+        assert code == 1
+        payload = json.loads(output)
+        assert _HOST_LOCAL_MODEL in payload["error"]
+        assert "HOLON_LOCAL_LLM=1" in payload["local_opt_in"]
+        assert _HOST_LOCAL_MODEL in payload["local_opt_in"]
+
+    def test_doctor_has_no_opt_in_finding_for_a_builtin_model(self):
+        code, output, _errors = self.run_resolution_error_doctor(_UNRECOGNISED_MODEL, as_json=True)
+        assert code == 1
+        payload = json.loads(output)
+        assert "error" in payload
+        assert "local_opt_in" not in payload
 
 
 def test_the_doctor_command_dispatches_straight_to_the_doctor_report() -> None:

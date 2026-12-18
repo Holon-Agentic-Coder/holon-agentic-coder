@@ -15,7 +15,7 @@ from sandbox_executor.flow import get_default_checkpoint_path
 from sandbox_executor.launcher.coherence import FlowProxyChoice
 from sandbox_executor.preflight import PreflightResult, PreflightStatus, run_preflight_probe
 
-from tests.leak_assertions import make_probe
+from tests.leak_assertions import assert_no_leak, make_probe
 
 _NO_PROXY = FlowProxyChoice(spawn_sidecar=False, attach_running_proxy=False)
 _CLI_PROBE = "sandbox_executor.cli.preflight.run_preflight_probe"
@@ -289,6 +289,23 @@ def test_probe_discovers_the_keychain_and_drops_a_stale_holon_agent_key(
     assert f"CLAUDE_CODE_OAUTH_TOKEN={value}" in seen["lines"]
     assert not any(line.startswith(("HOLON_AGENT_KEY=", "ANTHROPIC_API_KEY=")) for line in seen["lines"])
     assert value not in " ".join(seen["cmd"])
+
+
+def test_probe_container_withholds_the_maintainer_variables(probe_env, monkeypatch, isolated_env_file_dir):
+    token = make_probe("maintainer")
+    token_file = probe_env / "maintainer_auth"
+    token_file.write_text(f"{token}\n", encoding="utf-8")
+    monkeypatch.setenv("HOLON_MAINTAINER_AUTH", token)
+    monkeypatch.setenv("HOLON_MAINTAINER_AUTH_FILE", str(token_file))
+    monkeypatch.setenv("HOLON_AGENT_LOG_BYTES", "4096")
+    seen = {}
+    assert run_preflight_probe("claude-agent", "claude-opus-5-5", runner_fn=_record_probe(seen)).ok
+    assert "HOLON_AGENT_LOG_BYTES=4096" in seen["lines"]
+    assert not any(line.startswith("HOLON_MAINTAINER_AUTH") for line in seen["lines"])
+    probe_command_line = " ".join(seen["cmd"])
+    assert "HOLON_MAINTAINER_AUTH" not in probe_command_line
+    assert_no_leak(token, probe_command_line, seen["lines"])
+    assert_no_leak(str(token_file), probe_command_line, seen["lines"], length=len(str(token_file)))
 
 
 def test_probe_remaps_a_mis_named_explicit_token_and_drops_the_wrong_variable(

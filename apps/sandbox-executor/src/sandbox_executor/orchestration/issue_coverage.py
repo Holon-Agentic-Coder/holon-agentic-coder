@@ -7,7 +7,7 @@ from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import TypeGuard
 
-from sandbox_executor.redaction import redact_text
+from sandbox_executor.redaction import redact_agent_secrets
 
 ACCEPTANCE_SECTIONS = ("acceptance", "check", "gaps to close", "next step", "done when")
 RESERVED_RECORD_KEYS = frozenset({"excluded", "full_suite", "maintainer_instruction"})
@@ -197,7 +197,8 @@ def fetch_issue_markdown(ref: str, *, run: IssueRunner = subprocess.run) -> str:
     except subprocess.TimeoutExpired as exc:
         raise CoverageRecordError(f"gh issue view {ref} timed out after {GH_TIMEOUT_SECONDS} seconds") from exc
     if completed.returncode != 0:
-        raise CoverageRecordError(f"gh issue view {ref} failed: {redact_text((completed.stderr or '').strip())}")
+        gh_diagnostic = redact_agent_secrets((completed.stderr or "").strip())
+        raise CoverageRecordError(f"gh issue view {ref} failed: {gh_diagnostic}")
     return completed.stdout
 
 

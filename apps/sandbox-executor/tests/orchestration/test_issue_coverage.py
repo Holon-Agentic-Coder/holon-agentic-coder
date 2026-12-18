@@ -1,0 +1,215 @@
+from __future__ import annotations
+
+import json
+import subprocess
+from pathlib import Path
+
+import pytest
+from sandbox_executor.orchestration.issue_coverage import (
+    NO_ACCEPTANCE_SECTION,
+    NO_FULL_SUITE,
+    CoverageRecordError,
+    coverage_errors,
+    fetch_issue_markdown,
+    full_suite_errors,
+    issue_coverage_errors,
+    item_key,
+    load_coverage_record,
+    parse_acceptance_items,
+    ratchet_errors,
+)
+
+FAKE_GH_TOKEN = "ghp_" + "A1b2C3d4E5f6G7h8I9j0"
+
+
+def _passing_full_suite() -> dict[str, object]:
+    return {"base_sha": "abc1234", "exit_code": 0, "failed": 0, "passed": 12}
+
+
+class _FakeRun:
+    def __init__(self, *, returncode: int = 0, stdout: str = "", stderr: str = "", missing: bool = False) -> None:
+        self.calls: list[tuple[list[str], dict[str, object]]] = []
+        self._returncode = returncode
+        self._stdout = stdout
+        self._stderr = stderr
+        self._missing = missing
+
+    def __call__(self, argv: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        self.calls.append((argv, kwargs))
+        if self._missing:
+            raise FileNotFoundError(2, "No such file or directory", "gh")
+        return subprocess.CompletedProcess(argv, self._returncode, stdout=self._stdout, stderr=self._stderr)
+
+
+def test_parse_collects_items_under_every_acceptance_section_heading() -> None:
+    markdown = "\n".join(
+        [
+            "## Acceptance criteria",
+            "- first",
+            "### CHECK",
+            "- second",
+            "## Gaps to close",
+            "- third",
+            "#### Next steps",
+            "- fourth",
+            "## Done When",
+            "- fifth",
+            "- first",
+        ]
+    )
+    assert parse_acceptance_items(markdown) == ["first", "second", "third", "fourth", "fifth", "first"]
+
+
+def test_parse_stops_at_the_next_heading_of_the_same_level() -> None:
+    markdown = "\n".join(
+        [
+            "## Acceptance",
+            "- kept one",
+            "### Detail",
+            "- kept two",
+            "## Notes",
+            "- dropped",
+            "# Top",
+            "- dropped too",
+        ]
+    )
+    assert parse_acceptance_items(markdown) == ["kept one", "kept two"]
+
+
+def test_parse_keeps_checked_and_unchecked_items_and_joins_wrapped_lines() -> None:
+    markdown = "\n".join(
+        [
+            "## Acceptance",
+            "- [ ] a",
+            "- [x] b wraps",
+            "  onto the next line",
+            "- c",
+            "1. d",
+            "",
+            "a closing paragraph",
+        ]
+    )
+    assert parse_acceptance_items(markdown) == ["a", "b wraps onto the next line", "c", "d"]
+
+
+def test_parse_ignores_lists_under_other_headings() -> None:
+    markdown = "\n".join(["- before any heading", "## Context", "- [ ] context item", "## Acceptance", "- real"])
+    assert parse_acceptance_items(markdown) == ["real"]
+
+
+def test_item_key_ignores_checkbox_strikethrough_and_case() -> None:
+    assert item_key("[x] ~~Run  The Suite~~") == item_key("run the suite") == "run the suite"
+
+
+def test_every_item_mapped_or_excluded_passes() -> None:
+    record: dict[str, object] = {
+        "Run the suite": "test_suite_runs",
+        "[x] Docs updated": ["test_docs_one", "test_docs_two"],
+        "excluded": {"Deploy to prod": {"reason": "a later slice"}},
+    }
+    assert coverage_errors(["run the suite", "Docs updated", "Deploy to prod"], record) == []
+
+
+def test_unmapped_item_is_reported_by_text() -> None:
+    errors = coverage_errors(["Covered", "Forgotten item"], {"Covered": "test_covered"})
+    assert len(errors) == 1
+    assert "Forgotten item" in errors[0]
+
+
+def test_excluded_item_needs_a_reason() -> None:
+    excluded = {"No reason": {}, "Empty reason": {"reason": "  "}, "Not a dict": "because"}
+    errors = coverage_errors(list(excluded), {"excluded": excluded, "Empty value": ""})
+    assert len(errors) == 3
+    for item, error in zip(excluded, errors, strict=True):
+        assert item in error
+
+
+def test_reserved_keys_never_cover_an_item() -> None:
+    record: dict[str, object] = {
+        "full_suite": _passing_full_suite(),
+        "excluded": {"other": {"reason": "x"}},
+        "maintainer_instruction": "keep it",
+    }
+    errors = coverage_errors(["full_suite", "excluded", "maintainer_instruction"], record)
+    assert len(errors) == 3
+
+
+def test_full_suite_missing_is_refused() -> None:
+    assert full_suite_errors({}) == [NO_FULL_SUITE]
+
+
+def test_full_suite_failures_and_bad_sha_are_reported_per_field() -> None:
+    errors = full_suite_errors({"full_suite": {"base_sha": "XYZ", "exit_code": 1, "failed": 2, "passed": 0}})
+    assert len(errors) == 4
+    for field, error in zip(("base_sha", "exit_code", "failed", "passed"), errors, strict=True):
+        assert f"full_suite.{field}" in error
+    assert full_suite_errors({"full_suite": _passing_full_suite()}) == []
+
+
+def test_bool_counts_are_not_accepted_as_passed() -> None:
+    full_suite = {**_passing_full_suite(), "passed": True, "exit_code": False}
+    errors = full_suite_errors({"full_suite": full_suite})
+    assert len(errors) == 2
+    assert any("full_suite.passed" in error for error in errors)
+    assert any("full_suite.exit_code" in error for error in errors)
+
+
+def test_ratchet_or_budget_item_needs_a_maintainer_instruction() -> None:
+    items = ["Ratchet lowered", "Module budget unchanged", "Docs updated"]
+    for record in ({}, {"maintainer_instruction": ""}, {"maintainer_instruction": "   "}):
+        errors = ratchet_errors(items, record)
+        assert len(errors) == 2
+        assert "Ratchet lowered" in errors[0]
+        assert "Module budget unchanged" in errors[1]
+        assert all("maintainer instruction" in error for error in errors)
+    assert ratchet_errors(items, {"maintainer_instruction": "lower the ratchet to 3"}) == []
+
+
+def test_fetch_builds_the_gh_command_for_qualified_and_bare_refs() -> None:
+    run = _FakeRun(stdout="## Acceptance\n- a\n")
+    assert fetch_issue_markdown("owner/repo#12", run=run) == "## Acceptance\n- a\n"
+    assert fetch_issue_markdown("#12", run=run) == "## Acceptance\n- a\n"
+    (qualified_argv, kwargs), (bare_argv, _) = run.calls
+    assert qualified_argv == ["gh", "issue", "view", "12", "--repo", "owner/repo", "--json", "body", "--jq", ".body"]
+    assert bare_argv == ["gh", "issue", "view", "12", "--json", "body", "--jq", ".body"]
+    assert kwargs["timeout"] == 30
+    assert kwargs["text"] is True
+    assert kwargs["capture_output"] is True
+
+
+@pytest.mark.parametrize("ref", ["12", "owner#12", "owner/repo#x", "#0", "owner/repo#12; rm"])
+def test_fetch_rejects_a_malformed_ref(ref: str) -> None:
+    run = _FakeRun()
+    with pytest.raises(CoverageRecordError):
+        fetch_issue_markdown(ref, run=run)
+    assert run.calls == []
+
+
+def test_fetch_reports_gh_failure_and_missing_gh() -> None:
+    failing = _FakeRun(returncode=1, stderr=f"HTTP 404 with token {FAKE_GH_TOKEN}\n")
+    with pytest.raises(CoverageRecordError) as failure:
+        fetch_issue_markdown("#7", run=failing)
+    assert "HTTP 404" in str(failure.value)
+    assert FAKE_GH_TOKEN not in str(failure.value)
+    with pytest.raises(CoverageRecordError, match="gh is not installed"):
+        fetch_issue_markdown("#7", run=_FakeRun(missing=True))
+
+
+def test_no_acceptance_section_is_an_error() -> None:
+    errors = issue_coverage_errors("## Context\n- not acceptance\n", {"full_suite": _passing_full_suite()})
+    assert errors == [NO_ACCEPTANCE_SECTION]
+
+
+def test_load_record_rejects_missing_invalid_and_non_object_files(tmp_path: Path) -> None:
+    invalid = tmp_path / "invalid.json"
+    invalid.write_text("{not json", encoding="utf-8")
+    non_object = tmp_path / "list.json"
+    non_object.write_text("[1, 2]", encoding="utf-8")
+    for path in (tmp_path / "missing.json", invalid, non_object):
+        with pytest.raises(CoverageRecordError) as failure:
+            load_coverage_record(path)
+        assert str(path) in str(failure.value)
+    valid = tmp_path / "record.json"
+    record = {"Run the suite": "test_suite", "full_suite": _passing_full_suite()}
+    valid.write_text(json.dumps(record), encoding="utf-8")
+    assert load_coverage_record(valid) == record

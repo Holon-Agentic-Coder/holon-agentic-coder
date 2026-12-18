@@ -400,7 +400,8 @@ Stage 3 never halts for a human. The executor's outcome is judged against the pl
     dispatched. Ledger-only conflicts during these merges keep every row of the checked-out side in place and insert the
     merged side's appended rows at their `created_at` slot; any other conflict fails the stage. The same reconciliation
     runs on a fresh Stage 3 (`--from-stage execute` without the parent checkpoint), and an unexpected exception in the
-    loop fails Stage 3 while keeping the recorded progress.
+    loop fails Stage 3 and keeps the recorded progress, except that when the checkpoint save itself fails the recorded
+    progress is lost.
 
   The `holon flow` summary lists each child's PR (or branch) and whether it was merged into the plan branch, nests a
   child that itself decomposed with its own children below it, and names the combined PR that Stage 4 raises.

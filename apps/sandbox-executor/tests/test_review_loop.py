@@ -9,6 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 from sandbox_executor.entrypoint.review_loop import main as review_loop_main
+from sandbox_executor.entrypoint.review_loop_args import build_parser, require_agent_and_model
 from sandbox_executor.entrypoint.review_loop_prepare import run_cmd
 from sandbox_executor.ledger import read_merged_rows
 
@@ -198,6 +199,8 @@ class TestReviewLoopEntrypoint:
         test_args = [
             "review_loop",
             "I-100-test",
+            "--agent=claude-agent",
+            "--model=claude-fable-5-2",
             f"--target-worktree={tmp_path}",
             "--json",
             "--dry-run",
@@ -228,6 +231,8 @@ class TestReviewLoopEntrypoint:
         test_args = [
             "review_loop",
             "I-100-test",
+            "--agent=claude-agent",
+            "--model=claude-fable-5-2",
             f"--target-worktree={tmp_path}",
             f"--result-file={result_file}",
             "--skip-post",
@@ -261,6 +266,8 @@ class TestReviewLoopEntrypoint:
         test_args = [
             "review_loop",
             "I-100-test",
+            "--agent=claude-agent",
+            "--model=claude-fable-5-2",
             f"--target-worktree={tmp_path}",
             f"--result-file={result_file}",
         ]
@@ -294,6 +301,8 @@ class TestReviewLoopEntrypoint:
         test_args = [
             "review_loop",
             "I-100-test",
+            "--agent=claude-agent",
+            "--model=claude-fable-5-2",
             f"--target-worktree={tmp_path}",
             f"--result-file={tmp_path / 'result.json'}",
         ]
@@ -593,7 +602,8 @@ def _run_entrypoint(repo_dir: Path, target: str, fake_git: FakeGitCommands, *ext
     }
     loop_spy = _CallSpy(return_value=loop_result)
     with pytest.MonkeyPatch.context() as mp, pytest.raises(SystemExit) as exit_info:
-        mp.setattr(sys, "argv", ["review_loop", target, f"--target-worktree={repo_dir}", *extra])
+        runner_args = ["--agent=claude-agent", "--model=claude-fable-5-2"]
+        mp.setattr(sys, "argv", ["review_loop", target, *runner_args, f"--target-worktree={repo_dir}", *extra])
         mp.setattr("sandbox_executor.review_target._default_run_gh", run_gh)
         mp.setattr(f"{ENTRYPOINT}.run_cmd", fake_git)
         mp.setattr(f"{ENTRYPOINT}.check_and_resolve_stage_conflicts", _CallSpy())
@@ -718,6 +728,41 @@ def test_entrypoint_rejects_an_iteration_label_below_one(tmp_path, capsys, monke
 
     assert exc.value.code != 0
     assert "--iteration must be at least 1" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("runner_args", "message"),
+    [
+        ([], "Agent runner is mandatory"),
+        (["--agent=  "], "Agent runner is mandatory"),
+        (["claude-agent"], "Model is mandatory"),
+        (["--agent=claude-agent", "--model=  "], "Model is mandatory"),
+    ],
+)
+def test_entrypoint_rejects_a_missing_runner_or_model(runner_args, message, tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr(sys, "argv", ["review_loop", EXEC_TARGET, *runner_args, f"--target-worktree={tmp_path}"])
+    with pytest.raises(SystemExit) as exc:
+        review_loop_main()
+
+    assert exc.value.code == 2
+    assert message in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "runner_args",
+    [
+        ["claude-agent", "claude-fable-5-2"],
+        ["--agent=claude-agent", "--model=claude-fable-5-2"],
+        ["pi-agent", "other-model", "--agent= claude-agent ", "--model= claude-fable-5-2 "],
+        ["claude-agent", "claude-fable-5-2", "--agent= ", "--model= "],
+    ],
+)
+def test_entrypoint_resolves_the_runner_and_model_from_the_flags_then_the_positionals(runner_args):
+    parser = build_parser()
+
+    resolved = require_agent_and_model(parser, parser.parse_args([EXEC_TARGET, *runner_args]))
+
+    assert resolved == ("claude-agent", "claude-fable-5-2")
 
 
 def test_standalone_review_command_forwards_its_own_limit_and_no_label():

@@ -17,6 +17,8 @@ class TestFlowResumptionAndErrorHandling:
         ctx = FlowContext(
             repo_dir=str(tmp_path),
             intent_data={**default_assumptions_fields(), "slug": "e2e-flow", "goal": "End to end test"},
+            agent="claude-agent",
+            model="claude-opus-5-5",
             auto_calibrate=True,
             dry_run=True,
         )
@@ -90,6 +92,8 @@ class TestFlowResumptionAndErrorHandling:
         ctx = FlowContext(
             repo_dir=str(tmp_path),
             intent_data={**default_assumptions_fields(), "slug": "review-runs-flow", "goal": "Review always runs"},
+            agent="claude-agent",
+            model="claude-opus-5-5",
             auto_calibrate=True,
             dry_run=True,
         )
@@ -178,6 +182,8 @@ class TestFlowResumptionAndErrorHandling:
         ctx = FlowContext(
             repo_dir=str(tmp_path),
             intent_data={**default_assumptions_fields(), "slug": "skip-cal-flow", "goal": "Skip calibrate"},
+            agent="claude-agent",
+            model="claude-opus-5-5",
             skip_calibrate=True,
             auto_calibrate=False,
             dry_run=True,
@@ -213,6 +219,8 @@ class TestFlowResumptionAndErrorHandling:
         ctx = FlowContext(
             repo_dir=str(tmp_path),
             intent_data={**default_assumptions_fields(), "slug": "halt-skip-cal", "goal": "Test halt with skip cal"},
+            agent="claude-agent",
+            model="claude-opus-5-5",
             skip_calibrate=True,
             dry_run=True,
         )
@@ -306,3 +314,43 @@ def test_checkpoint_review_boundary_statuses(tmp_path):
         cp = load_checkpoint(path)
         assert "review" in cp.completed_stages
         assert cp.current_stage == FlowStage.CALIBRATE
+
+
+def _context_with_all_five_stages_resolved(tmp_path) -> FlowContext:
+    ctx = FlowContext(target_worktree=str(tmp_path), intent_data={"slug": "in-flight"})
+    for stage in (FlowStage.INTENT, FlowStage.PLAN, FlowStage.EXECUTE, FlowStage.REVIEW, FlowStage.CALIBRATE):
+        ctx.stage_results[stage.value] = StageResult(stage=stage, status=StageStatus.SUCCESS)
+    return ctx
+
+
+def test_in_flight_stage_marks_only_earlier_resolved_stages_completed(tmp_path):
+    ctx = _context_with_all_five_stages_resolved(tmp_path)
+    path = save_checkpoint(ctx, str(tmp_path / "checkpoint.json"), in_flight_stage=FlowStage.REVIEW)
+
+    cp = load_checkpoint(path)
+    assert cp.current_stage == FlowStage.REVIEW
+    assert cp.completed_stages == ["intent", "plan", "execute"]
+    assert "calibrate" not in cp.completed_stages
+    assert all(result.status == StageStatus.SUCCESS for result in ctx.stage_results.values()), (
+        "in-flight save must not mutate stage_results"
+    )
+    assert len(ctx.stage_results) == 5
+
+
+def test_default_save_checkpoint_of_five_resolved_stages_stays_completed(tmp_path):
+    ctx = _context_with_all_five_stages_resolved(tmp_path)
+    path = save_checkpoint(ctx, str(tmp_path / "checkpoint.json"))
+
+    cp = load_checkpoint(path)
+    assert cp.current_stage == FlowStage.COMPLETED
+    assert cp.completed_stages == ["intent", "plan", "execute", "review", "calibrate"]
+
+
+def test_in_flight_stage_completed_is_rejected_before_anything_is_written(tmp_path):
+    target = tmp_path / "checkpoint.json"
+    ctx = _context_with_all_five_stages_resolved(tmp_path)
+
+    with pytest.raises(ValueError, match="in_flight_stage"):
+        save_checkpoint(ctx, str(target), in_flight_stage=FlowStage.COMPLETED)
+
+    assert not target.exists()

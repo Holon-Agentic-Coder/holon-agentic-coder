@@ -695,6 +695,15 @@
     "reset_reaper",
     "start_reaper_run"
   ],
+  "sandbox_executor.flow.recut_guard": [
+    "OriginIntentRefs",
+    "has_parent_intent",
+    "newest_intent_row",
+    "origin_intent_refs",
+    "recut_refusal",
+    "unfinished_intent_ids",
+    "unsuperseded_intent_rows"
+  ],
   "sandbox_executor.flow.resume_guard": [
     "REQUIRED_BRANCH",
     "resume_merge_error"
@@ -846,6 +855,9 @@
     "withdraw_consensus",
     "withdrawal_marker",
     "withdrawn_consensus_of"
+  ],
+  "sandbox_executor.flow.review.container_agent": [
+    "container_agent"
   ],
   "sandbox_executor.flow.review.delta_review": [
     "ADDRESSED_LIMIT",

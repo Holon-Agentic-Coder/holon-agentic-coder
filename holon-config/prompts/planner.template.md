@@ -132,6 +132,13 @@ You will be eliminated from the selection process if you:
   repository-relative file path per top-level bullet followed by a short reason. Omit the section when every touch-set
   path is in scope. A prose note in step text or elsewhere does not count; without the section Stage 2 refuses the plan
   as `plan_touch_set_out_of_scope`.
+- Recurring review findings to avoid up front:
+  - Never grow a file over 1,000 lines; put new code and new tests in a new focused module.
+  - Check inputs a repository controls against an allow-list, never a deny-list.
+  - Reuse an existing helper; never copy one.
+  - Documentation that lists code items (keys, modules, commands) is generated or drift-tested, never hand-maintained.
+  - When the intent asks for a stated outcome (a cause, a seed, a measurement), the pull request description states it.
+  - Run lint and the tests of the touched area before ending the turn.
 
 The plan format is as below.
 

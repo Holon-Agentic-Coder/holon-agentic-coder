@@ -184,6 +184,8 @@ class TestReviewMergeabilityGuards:
             token_reduce=True,
             mitm_web=True,
             plan_branch="I-test/P-1/_",
+            agent="claude-agent",
+            model="claude-opus-5-5",
             dry_run=False,
             dispatcher=dispatcher,
         )

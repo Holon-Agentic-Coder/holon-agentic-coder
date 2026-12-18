@@ -8,7 +8,12 @@ from typing import Any
 import pytest
 from sandbox_executor.flow import FlowContext
 from sandbox_executor.flow.stages.plan_scope_guard import _out_of_scope_touch_set_paths
-from sandbox_executor.intent_refresh import REFRESHED_INTENT_FIELDS, SELF_EXPLAINING_SENTENCE, refresh_intent_text
+from sandbox_executor.intent_refresh import (
+    REFRESHED_INTENT_FIELDS,
+    SELF_EXPLAINING_SENTENCE,
+    is_engine_recorded_expansion,
+    refresh_intent_text,
+)
 
 IN_SCOPE_PATH = "src/in_scope.py"
 EXPANDED_PATH = "docs/extra.md"
@@ -67,6 +72,37 @@ def test_intent_file_without_scope_expansion_keeps_the_stored_one(tmp_path: Path
     assert changed == []
     assert context.intent_data["scope_expansion"] == [EXPANDED_PATH]
     assert _out_of_scope_touch_set_paths(context.intent_data, PLAN) == []
+
+
+ENGINE_RECORDED = {"path": "lib/extra.py", "reason": "execution changed the file", "stage": "execute"}
+
+
+def test_refresh_keeps_engine_recorded_items_the_intent_file_does_not_list(tmp_path: Path) -> None:
+    listed_twice = {"path": EXPANDED_PATH, "reason": "plan lists the file", "stage": "plan"}
+    context = _context(tmp_path, scope_expansion=["docs/old.md", ENGINE_RECORDED, listed_twice])
+
+    changed = refresh_intent_text(context, str(_intent_file(tmp_path, scope_expansion=[EXPANDED_PATH])))
+
+    assert changed == ["scope_expansion"]
+    assert context.intent_data["scope_expansion"] == [EXPANDED_PATH, ENGINE_RECORDED]
+    assert is_engine_recorded_expansion(ENGINE_RECORDED) and not is_engine_recorded_expansion(EXPANDED_PATH)
+    assert not is_engine_recorded_expansion({"path": EXPANDED_PATH, "reason": "written by the operator"})
+
+
+def test_refresh_reports_no_change_when_only_engine_recorded_items_differ(tmp_path: Path) -> None:
+    context = _context(tmp_path, scope_expansion=[EXPANDED_PATH, ENGINE_RECORDED])
+
+    changed = refresh_intent_text(context, str(_intent_file(tmp_path, scope_expansion=[EXPANDED_PATH])))
+
+    assert changed == []
+    assert context.intent_data["scope_expansion"] == [EXPANDED_PATH, ENGINE_RECORDED]
+
+
+def test_intent_file_without_scope_expansion_keeps_the_engine_recorded_items(tmp_path: Path) -> None:
+    context = _context(tmp_path, scope_expansion=[ENGINE_RECORDED])
+
+    assert refresh_intent_text(context, str(_intent_file(tmp_path))) == []
+    assert context.intent_data["scope_expansion"] == [ENGINE_RECORDED]
 
 
 def test_refreshed_intent_fields_keep_the_original_five_fields() -> None:

@@ -7,7 +7,7 @@ from dataclasses import dataclass
 
 from sandbox_executor import local_llm, local_llm_container
 from sandbox_executor.agent_capabilities import DEFAULT_MODELS as DEFAULT_MODELS
-from sandbox_executor.agent_capabilities import FALLBACK_AGENT as FALLBACK_AGENT
+from sandbox_executor.agent_capabilities import UnmappedAgentRunnerError as UnmappedAgentRunnerError
 from sandbox_executor.agent_capabilities import _all_runner_capabilities
 from sandbox_executor.agent_capabilities import default_model_for as default_model_for
 from sandbox_executor.agent_capabilities import get_available_models_for_runner as get_available_models_for_runner
@@ -107,10 +107,6 @@ HARNESS_MARKERS: tuple[tuple[str, str, str], ...] = tuple(
 NON_MARKER_VARS: frozenset[str] = frozenset().union(*(spec.non_marker_env_vars for spec in RUNNER_SPECS.values()))
 _CREDENTIAL_SUFFIXES: tuple[str, ...] = ("_KEY", "_TOKEN", "_SECRET", "_PASSWORD")
 _FALSY_VALUES = frozenset({"", "0", "false", "no", "off"})
-
-
-class UnmappedAgentRunnerError(ValueError):
-    pass
 
 
 class MissingAgentRunnerError(ValueError):
@@ -284,11 +280,11 @@ def resolve_model(
             agent, env["HOLON_MODEL"].strip(), "env", "HOLON_MODEL", validate=validate
         )
     else:
-        hint = _format_available_models_hint(agent)
+        example = DEFAULT_MODELS.get(normalise_agent_id(agent))
+        example_hint = f" (e.g. {example} for {canonical_agent_name(agent)})" if example else ""
         raise MissingModelError(
             "Model is mandatory: no --model or HOLON_MODEL provided. "
-            f"Provide --model or set HOLON_MODEL (e.g. {default_model_for(agent)} for {canonical_agent_name(agent)})."
-            f"{hint}"
+            f"Provide --model or set HOLON_MODEL{example_hint}.{_format_available_models_hint(agent)}"
         )
     if log:
         logger.info(resolution.describe("Model"))

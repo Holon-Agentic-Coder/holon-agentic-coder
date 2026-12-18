@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 
 import pytest
+from sandbox_executor.budgets import MAX_REPLAN_ATTEMPTS
 from sandbox_executor.entrypoint import planner
 from sandbox_executor.flow.stages.touch_set_guard import touch_set_replan_feedback
 from sandbox_executor.intent_payload_rules import scope_path
@@ -39,6 +40,12 @@ def rows(*paths):
 
 def test_parser_round_trips_one_file():
     assert violated_files_in_feedback(violation_feedback("src/a.py")) == ["src/a.py"]
+
+
+def test_parser_reads_the_files_in_front_of_the_scope_expansion_sentence():
+    feedback = violation_feedback("src/a.py", "docs/guide.md")
+    assert f"Re-plan attempt 1 of {MAX_REPLAN_ATTEMPTS}: the engine added these files to the intent's scope" in feedback
+    assert violated_files_in_feedback(feedback) == ["src/a.py", "docs/guide.md"]
 
 
 def test_parser_round_trips_several_files_in_order():

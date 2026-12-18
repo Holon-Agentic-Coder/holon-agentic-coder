@@ -332,7 +332,8 @@ def test_failing_resolution_exits_one_before_any_git_command(tmp_path, capsys, m
     def _record_loop(*args, **kwargs):
         loop_calls.append((args, kwargs))
 
-    monkeypatch.setattr(sys, "argv", ["review_loop", "90", f"--target-worktree={tmp_path}", "--json"])
+    runner_args = ["--agent=claude-agent", "--model=claude-fable-5-2"]
+    monkeypatch.setattr(sys, "argv", ["review_loop", "90", *runner_args, f"--target-worktree={tmp_path}", "--json"])
     monkeypatch.setattr("sandbox_executor.review_target._default_run_gh", _failing_gh)
     monkeypatch.setattr(f"{ENTRYPOINT}.run_cmd", fake_git)
     monkeypatch.setattr(f"{ENTRYPOINT}.run_review_loop", _record_loop)

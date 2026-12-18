@@ -7,6 +7,7 @@ import json
 import os
 import re
 import sys
+import time
 from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
@@ -14,6 +15,11 @@ from typing import Any
 from sandbox_executor.agent_runner import get_runner
 from sandbox_executor.budgets import load_budgets
 from sandbox_executor.entrypoint.rejected_attempt import load_rejected_attempt, read_saved_patch
+from sandbox_executor.entrypoint.resolver_turn_failure import (
+    exit_description,
+    run_turn_retrying_network_failures,
+    without_benign_warnings,
+)
 from sandbox_executor.entrypoint.review_loop_prompt import (
     FindingDisposition,
     FindingRow,
@@ -37,6 +43,7 @@ from sandbox_executor.resolver_result import RESOLVER_RESULT_MARKER, bounded_out
 from sandbox_executor.turns import TurnResult, run_turn
 
 _USAGE_LIMIT = re.compile(r"session limit|usage limit|rate limit", re.IGNORECASE)
+_clock = time.monotonic
 
 
 class ResolverTurnError(RuntimeError):
@@ -75,7 +82,7 @@ def _classify_resolver_turn_failure(code: int, outcome: Any, output: str) -> tup
         return label, stop, cause
     if _USAGE_LIMIT.search(output):
         return f"exited with code {code} (quota): usage limit reached", QuotaStop(), "quota"
-    return f"exited with code {code}", None, None
+    return exit_description(code), None, None
 
 
 def _run_resolver_agent(
@@ -96,18 +103,26 @@ def _run_resolver_agent(
             f"Runner for agent '{agent_name}' satisfies neither 'build_command' nor 'compose_cmd' contract"
         )
     # why: the HOLON_TURN_*_SECONDS budgets of the executor and planner apply to the resolver too
-    outcome = run_turn(cmd, cwd=repo_dir, turn_budgets=load_budgets(os.environ).turn, watch_tree=repo_dir)
+    turn_budgets = load_budgets(os.environ).turn
+    started = _clock()
+    outcome = run_turn_retrying_network_failures(
+        lambda: run_turn(cmd, cwd=repo_dir, turn_budgets=turn_budgets, watch_tree=repo_dir)
+    )
+    elapsed_seconds = max(0.0, _clock() - started)
     # why: a failed turn decides nothing, so its exit code is checked before any dispositions file it left behind
     code = getattr(outcome, "returncode", getattr(outcome, "exit_code", 0))
     output = f"{getattr(outcome, 'stdout', '') or ''}\n{getattr(outcome, 'stderr', '') or ''}"
     breach = getattr(outcome, "breach", None)
     if breach is not None:  # why: a timed-out turn decides nothing, even when the runner exits 0 on SIGTERM
-        raise ResolverTurnError(f"Resolver agent timed out: {breach}", bounded_output_tail(output))
+        raise ResolverTurnError(
+            f"Resolver agent timed out: {breach} after {elapsed_seconds:.0f}s",
+            bounded_output_tail(without_benign_warnings(output)),
+        )
     if code != 0:
         label, quota_stop, quota_cause = _classify_resolver_turn_failure(code, outcome, output)
         raise ResolverTurnError(
-            f"Resolver agent {label}",
-            bounded_output_tail(output),
+            f"Resolver agent {label} after {elapsed_seconds:.0f}s",
+            bounded_output_tail(without_benign_warnings(output)),
             quota_stop=quota_stop,
             quota_cause=quota_cause,
         )

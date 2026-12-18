@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from sandbox_executor.flow import FlowContext, StageStatus
+from sandbox_executor.flow import FlowContext, StageResult, StageStatus
 from sandbox_executor.flow.github.adapter_runner import GhResult
 from sandbox_executor.flow.github.issues import GitHubIssues
 from sandbox_executor.flow.github.pr_metadata import generate_semantic_pr_metadata
@@ -14,6 +14,7 @@ from sandbox_executor.flow.stages import intent as intent_module
 from sandbox_executor.flow.stages.intent import IntentStage, release_flow_work_item
 from sandbox_executor.intent_assumption_rules import default_assumptions_fields
 
+from tests.flow.helpers import FakeRoleAgents, _dispatch_context, _git
 from tests.test_intent_creator import _run_intent_creator
 
 OPEN_ISSUE = {"state": "OPEN", "title": "Add work_item support", "body": "Drive issue #815 from the flow."}
@@ -179,3 +180,170 @@ def test_release_flow_work_item_ignores_intents_without_a_valid_work_item(
     context = FlowContext(target_worktree=str(tmp_path), token_reduce=False, intent_data={})
 
     assert release_flow_work_item(context) is False
+
+
+_RECUT_REASON = "The earlier scope left out a file the change needs."
+
+
+def _establish(
+    host: Path, agents: FakeRoleAgents, slug: str, **intent_extra: Any
+) -> tuple[IntentStage, StageResult | None]:
+    context = _dispatch_context(host, agents)
+    context.intent_data.update({"slug": slug, "work_item": 815, "scope": ["src/app.py"], **intent_extra})
+    stage = IntentStage(context, "2026-12-18T09:00:00Z", dict(context.intent_data))
+    assert stage.resolve_branch() is None
+    return stage, stage.establish_branch()
+
+
+def _unfinished_first_cut(host: Path, agents: FakeRoleAgents) -> str:
+    first, failure = _establish(host, agents, "first-cut")
+    assert failure is None and agents.roles() == ["intent-creator"]
+    return first.branch
+
+
+def _forbid_the_origin_listing(monkeypatch: pytest.MonkeyPatch) -> None:
+    def _forbidden(repo_dir: str) -> list[str]:
+        raise AssertionError("the origin branches must not be listed")
+
+    monkeypatch.setattr(intent_module, "_origin_branch_names", _forbidden)
+
+
+def test_an_unfinished_earlier_intent_for_the_work_item_refuses_before_any_dispatch(
+    flow_repos: tuple[Path, Path], tmp_path: Path
+) -> None:
+    host, origin = flow_repos
+    agents = FakeRoleAgents(tmp_path, origin)
+    first_id = _unfinished_first_cut(host, agents)
+
+    second, failure = _establish(host, agents, "second-cut", scope=["src/"])
+
+    assert failure is not None and failure.status is StageStatus.FAILED
+    error = failure.error or ""
+    assert f"intent '{first_id}'" in error and "unfinished for the same work item #815" in error
+    assert "Resume the unfinished intent from its checkpoint" in error and '"supersedes_intent"' in error
+    assert agents.roles() == ["intent-creator"]
+    assert second.dispatched is False
+    assert second.branch not in _git(origin, "for-each-ref", "refs/heads")
+
+
+def test_a_deliberate_recut_dispatches_and_hands_the_recut_object_to_the_intent_creator(
+    flow_repos: tuple[Path, Path], tmp_path: Path
+) -> None:
+    host, origin = flow_repos
+    agents = FakeRoleAgents(tmp_path, origin)
+    recut = {"supersedes_intent": _unfinished_first_cut(host, agents), "reason": _RECUT_REASON}
+
+    second, failure = _establish(host, agents, "second-cut", scope=["src/"], recut=recut)
+
+    assert failure is None and second.dispatched is True
+    assert agents.roles() == ["intent-creator", "intent-creator"]
+    assert agents.intent_payloads[-1]["recut"] == recut
+    assert second.intent_data["recut"] == recut
+    assert f"{second.branch}/_" in _git(origin, "for-each-ref", "refs/heads")
+
+
+def test_a_disjoint_slice_of_the_same_work_item_is_dispatched(flow_repos: tuple[Path, Path], tmp_path: Path) -> None:
+    host, origin = flow_repos
+    agents = FakeRoleAgents(tmp_path, origin)
+    _unfinished_first_cut(host, agents)
+
+    _second, failure = _establish(host, agents, "second-slice", scope=["docs/guide.md"])
+
+    assert failure is None and agents.roles() == ["intent-creator", "intent-creator"]
+
+
+def test_an_earlier_intent_with_a_calibrated_ref_is_finished(flow_repos: tuple[Path, Path], tmp_path: Path) -> None:
+    host, origin = flow_repos
+    agents = FakeRoleAgents(tmp_path, origin)
+    first_id = _unfinished_first_cut(host, agents)
+    _git(host, "push", "-q", "origin", f"HEAD:refs/heads/{first_id}/P-1-CLA-X/E-2-CLA-X/calibrated")
+
+    _second, failure = _establish(host, agents, "second-cut")
+
+    assert failure is None and agents.roles() == ["intent-creator", "intent-creator"]
+
+
+def test_an_intent_branch_without_a_row_for_its_own_intent_is_skipped_and_logged(
+    flow_repos: tuple[Path, Path], tmp_path: Path
+) -> None:
+    host, origin = flow_repos
+    agents = FakeRoleAgents(tmp_path, origin)
+    _git(host, "push", "-q", "origin", "origin/main:refs/heads/I-1797000000-stale/_")
+
+    stage, failure = _establish(host, agents, "fresh-cut")
+
+    assert failure is None and agents.roles() == ["intent-creator"]
+    assert any("Re-cut guard skipped 'I-1797000000-stale/_'" in line for line in stage.context.logs)
+
+
+@pytest.mark.parametrize("intent_extra", [{"work_item": None}, {"parent_intent_id": "I-1797000000-parent"}])
+def test_an_intent_without_work_item_and_a_child_intent_never_list_the_origin_branches(
+    flow_repos: tuple[Path, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch, intent_extra: dict[str, Any]
+) -> None:
+    host, origin = flow_repos
+    agents = FakeRoleAgents(tmp_path, origin)
+    _unfinished_first_cut(host, agents)
+    _forbid_the_origin_listing(monkeypatch)
+
+    _second, failure = _establish(host, agents, "second-cut", **intent_extra)
+
+    assert failure is None and agents.roles() == ["intent-creator", "intent-creator"]
+
+
+def test_a_reused_intent_branch_never_lists_the_origin_branches(
+    flow_repos: tuple[Path, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    host, origin = flow_repos
+    agents = FakeRoleAgents(tmp_path, origin)
+    first_id = _unfinished_first_cut(host, agents)
+    _forbid_the_origin_listing(monkeypatch)
+
+    resumed, failure = _establish(host, agents, "first-cut", branch=first_id)
+
+    assert failure is None and resumed.dispatched is False
+    assert resumed.branch == first_id and agents.roles() == ["intent-creator"]
+
+
+def test_a_failing_origin_listing_refuses_with_the_named_cause(
+    flow_repos: tuple[Path, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    host, origin = flow_repos
+    agents = FakeRoleAgents(tmp_path, origin)
+    real_run_git = intent_module.run_git
+
+    def _listing_fails(args: list[str], **kwargs: Any) -> Any:
+        if args[0] == "ls-remote":
+            return subprocess.CompletedProcess(args, 128, "", "fatal: unable to access 'origin'\n")
+        return real_run_git(args, **kwargs)
+
+    monkeypatch.setattr(intent_module, "run_git", _listing_fails)
+
+    stage, failure = _establish(host, agents, "fresh-cut")
+
+    assert failure is not None and failure.status is StageStatus.FAILED
+    error = failure.error or ""
+    assert "the earlier intents of work item #815 could not be read" in error
+    assert "the origin branches could not be listed: fatal: unable to access 'origin'" in error
+    assert agents.roles() == [] and stage.dispatched is False
+
+
+def test_a_failing_fetch_of_the_unfinished_intent_branches_refuses_with_the_named_cause(
+    flow_repos: tuple[Path, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    host, origin = flow_repos
+    agents = FakeRoleAgents(tmp_path, origin)
+    first_id = _unfinished_first_cut(host, agents)
+    fetched: list[list[str]] = []
+
+    def _fetch_fails(repo_dir: str, refspecs: list[str]) -> str:
+        fetched.append(refspecs)
+        return "fatal: the remote end hung up unexpectedly"
+
+    monkeypatch.setattr(intent_module, "_fetch_refspecs_error", _fetch_fails)
+
+    _second, failure = _establish(host, agents, "second-cut")
+
+    assert failure is not None and failure.status is StageStatus.FAILED
+    assert "the unfinished intent branches could not be fetched: fatal: the remote end hung up" in (failure.error or "")
+    assert fetched == [[f"+refs/heads/{first_id}/_:refs/remotes/origin/{first_id}/_"]]
+    assert agents.roles() == ["intent-creator"]

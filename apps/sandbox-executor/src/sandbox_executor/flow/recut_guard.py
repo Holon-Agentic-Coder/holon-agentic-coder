@@ -83,13 +83,32 @@ def _shared_scope_paths(payload: Mapping[str, Any], earlier_row: Mapping[str, An
     return [path for path in _scope_paths(payload) if any(_is_shared(path, other) for other in earlier_paths)]
 
 
-def _is_deliberate_recut(recut: Any, sharing_intent_ids: list[str]) -> bool:
-    if not isinstance(recut, Mapping) or len(sharing_intent_ids) != 1:
-        return False
+def _superseded_intent_id(recut: Any) -> str:
+    if not isinstance(recut, Mapping):
+        return ""
     reason, superseded = recut.get("reason"), recut.get("supersedes_intent")
     if not isinstance(reason, str) or not reason.strip() or not isinstance(superseded, str):
-        return False
-    return superseded.strip().removesuffix(_ROOT_BRANCH_SUFFIX) == sharing_intent_ids[0]
+        return ""
+    return superseded.strip().removesuffix(_ROOT_BRANCH_SUFFIX)
+
+
+def _is_deliberate_recut(recut: Any, sharing_intent_ids: list[str]) -> bool:
+    return len(sharing_intent_ids) == 1 and _superseded_intent_id(recut) == sharing_intent_ids[0]
+
+
+# why: a superseded intent is never merged or calibrated, so without this it would block every later re-cut.
+def unsuperseded_intent_rows(
+    earlier_rows: Mapping[str, Mapping[str, Any]], target_ledger_rows: Iterable[Mapping[str, Any]]
+) -> dict[str, dict[str, Any]]:
+    superseded = {
+        (_superseded_intent_id(row.get("recut")), _issue_number(row.get("work_item")))
+        for row in (*target_ledger_rows, *earlier_rows.values())
+    }
+    return {
+        intent_id: dict(row)
+        for intent_id, row in earlier_rows.items()
+        if (intent_id, _issue_number(row.get("work_item"))) not in superseded
+    }
 
 
 def recut_refusal(payload: Mapping[str, Any], earlier_rows: Mapping[str, Mapping[str, Any]]) -> str | None:

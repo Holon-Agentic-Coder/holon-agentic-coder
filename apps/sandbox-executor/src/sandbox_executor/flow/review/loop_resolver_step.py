@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import dataclasses
 import functools
-from collections.abc import Callable, Mapping
+from collections.abc import Callable
 from typing import Any
 
 from sandbox_executor.flow.git_refs import _append_ledger_row, _read_ledger_rows, _resolve_branch_ref
@@ -20,9 +20,11 @@ from sandbox_executor.flow.review.local_test_finding import local_test_failure_f
 from sandbox_executor.flow.review.loop_runtime import _LoopRuntime
 from sandbox_executor.flow.review.loop_state import _ReviewLoopState, rejected_as, undisposed_findings
 from sandbox_executor.flow.review.out_of_touch_set_widening import (
-    _is_out_of_touch_set_block,
+    _is_block_to_decide_again,
     _mark_out_of_touch_set_block,
     _request_from_block,
+    _unpublished_local_tip_refusal,
+    _unsynced_local_tip_refusal,
 )
 from sandbox_executor.flow.review.pre_resolver_scope_filter import pre_resolver_out_of_scope_request
 from sandbox_executor.flow.review.refused_head_rollback import _roll_back_refused_resolver_head
@@ -251,7 +253,7 @@ def _carried_pass_after_redecision(
 ) -> carried_findings.CarriedPass:
     record = rt.context.review_state.get(carried_findings._BLOCKED_ON_KEY)
     head_sha = target.head_sha
-    if isinstance(record, Mapping) and record.get("head_sha") == head_sha and _is_out_of_touch_set_block(record):
+    if _is_block_to_decide_again(record, rt.context.target_worktree, head_sha):
         rt.context.review_state.pop(carried_findings._BLOCKED_ON_KEY, None)
         rt.context.log(f"[Review Loop] Deciding the recorded out-of-touch-set block for head {head_sha[:8]} again.")
         _widen_or_halt(rt, state, _request_from_block(record), head_sha)
@@ -292,14 +294,13 @@ def _widen_touch_set(
     if row is None or state.resolved_target is None:
         return "touch-set widening unavailable: no plan row on the execution branch to correct"
     exec_branch, finding_ids = str(rt.context.execution_branch), ", ".join(request.finding_ids)
-    error = _append_ledger_row(
-        rt.context, exec_branch, "plans.jsonl", row, f"review: widen touch set for {finding_ids}"
-    )
-    if error:
-        return f"recording the plans correction row failed: {error}"
+    if refusal := _push_correction_row(rt, exec_branch, row, finding_ids):
+        return refusal
     new_head = _pushed_execution_head(rt, exec_branch)
     if not new_head:
         return "the plans correction row was pushed but the execution head could not be read"
+    if unsynced := _unsynced_local_tip_refusal(rt.context.target_worktree, exec_branch, new_head):
+        return unsynced
     rt.test_gate.advance_ledger_head(state.resolved_target.head_sha, new_head)
     state.resolved_target, state.ci_wait = dataclasses.replace(state.resolved_target, head_sha=new_head), None
     rt.context.log(
@@ -311,6 +312,14 @@ def _widen_touch_set(
     if not all(any(entry_matches(entry, path) for entry in entries) for path in decision.paths_to_add):
         return "the widened touch set is not visible at the new execution head"
     return None
+
+
+def _push_correction_row(rt: _LoopRuntime, exec_branch: str, row: dict[str, Any], finding_ids: str) -> str | None:
+    if unpublished := _unpublished_local_tip_refusal(rt.context, exec_branch):
+        return unpublished
+    message = f"review: widen touch set for {finding_ids}"
+    error = _append_ledger_row(rt.context, exec_branch, "plans.jsonl", row, message)
+    return f"recording the plans correction row failed: {error}" if error else None
 
 
 def _pushed_execution_head(rt: _LoopRuntime, exec_branch: str) -> str:

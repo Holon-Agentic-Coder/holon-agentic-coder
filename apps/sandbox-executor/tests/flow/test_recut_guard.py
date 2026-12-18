@@ -9,10 +9,12 @@ from sandbox_executor.flow.recut_guard import (
     origin_intent_refs,
     recut_refusal,
     unfinished_intent_ids,
+    unsuperseded_intent_rows,
 )
 
 EARLIER = "I-1797553808-first-cut"
 OTHER = "I-1797560000-other-cut"
+SUCCESSOR = "I-1797580000-successor-cut"
 OWN = "I-1797595029-second-cut"
 SHARED_PATH = "src/app.py"
 
@@ -76,6 +78,47 @@ def test_a_recut_never_covers_a_second_unfinished_intent() -> None:
     assert refusal is not None
     assert f"intent '{EARLIER}'" in refusal and f"intent '{OTHER}'" in refusal
     assert "supersedes one intent" in refusal
+
+
+def _successor_row(superseded: str = EARLIER, **overrides: Any) -> dict[str, Any]:
+    recut = {"supersedes_intent": superseded, "reason": "The earlier scope was wrong."}
+    return _earlier_row(branch=SUCCESSOR, recut=recut, **overrides)
+
+
+def test_an_intent_superseded_by_a_merged_successor_no_longer_blocks() -> None:
+    remaining = unsuperseded_intent_rows({EARLIER: _earlier_row()}, [{"branch": 7}, _successor_row()])
+
+    assert remaining == {}
+    assert recut_refusal(_payload(), remaining) is None
+
+
+def test_an_intent_superseded_by_an_unfinished_successor_leaves_only_the_successor_blocking() -> None:
+    earlier_rows = {EARLIER: _earlier_row(), SUCCESSOR: _successor_row(f"{EARLIER}/_")}
+
+    remaining = unsuperseded_intent_rows(earlier_rows, [])
+
+    assert remaining == {SUCCESSOR: earlier_rows[SUCCESSOR]}
+    refusal = recut_refusal(_payload(), remaining)
+    assert refusal is not None and f"intent '{SUCCESSOR}'" in refusal and f"intent '{EARLIER}'" not in refusal
+    second_recut = {"supersedes_intent": SUCCESSOR, "reason": "The successor was wrong as well."}
+    assert recut_refusal(_payload(recut=second_recut), remaining) is None
+
+
+@pytest.mark.parametrize(
+    "successor",
+    [
+        _successor_row(OTHER),
+        _successor_row(work_item=1515),
+        _earlier_row(branch=SUCCESSOR, recut={"supersedes_intent": EARLIER, "reason": " "}),
+        _earlier_row(branch=SUCCESSOR, recut=f"supersedes {EARLIER}"),
+        _earlier_row(branch=SUCCESSOR),
+    ],
+)
+def test_a_row_without_a_valid_recut_of_the_same_work_item_supersedes_nothing(successor: dict[str, Any]) -> None:
+    earlier_rows = {EARLIER: _earlier_row(), SUCCESSOR: successor}
+
+    assert unsuperseded_intent_rows(earlier_rows, []) == earlier_rows
+    assert unsuperseded_intent_rows({EARLIER: _earlier_row()}, [successor]) == {EARLIER: _earlier_row()}
 
 
 def test_a_disjoint_scope_is_a_separate_slice() -> None:

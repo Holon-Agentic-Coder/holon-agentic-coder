@@ -701,7 +701,8 @@
     "newest_intent_row",
     "origin_intent_refs",
     "recut_refusal",
-    "unfinished_intent_ids"
+    "unfinished_intent_ids",
+    "unsuperseded_intent_rows"
   ],
   "sandbox_executor.flow.resume_guard": [
     "REQUIRED_BRANCH",

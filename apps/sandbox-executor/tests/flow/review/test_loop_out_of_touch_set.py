@@ -6,18 +6,20 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from sandbox_executor.cli.commands._flow_amend_record import amendment_row, record_amendment_row
 from sandbox_executor.flow import FlowContext, run_review_loop
 from sandbox_executor.flow.git_refs import _read_ledger_rows
 from sandbox_executor.flow.review import loop_resolver_step
 from sandbox_executor.flow.stages.touch_set_guard import _resolve_effective_touch_set
 from sandbox_executor.review_target import ReviewTarget
 
-from tests.flow.helpers import _git
+from tests.flow.helpers import _REAL_RESOLVE_REVIEWED_TARGET, _git
 from tests.review_fakes import FakeEnsemble, objecting_reviewer, with_clean_peers
 from tests.review_flow_repo import flow_worktree_copy
 from tests.review_loop_stubs import EXEC_TARGET, _ensemble_ctx, _LoopStubs
 
 PLANS = "holon-knowledge/ledger/plans.jsonl"
+INTENT_BRANCH = "I-100-intent/_"
 PLAN_ROW = {
     "plan_id": "P-200-plan",
     "intent_branch": "I-100-intent",
@@ -62,7 +64,9 @@ class _ScriptedResolver:
     def __call__(self, target, iteration, findings, action_ids, rejected_findings) -> dict[str, Any]:
         touch_set = _resolve_effective_touch_set(self.ctx_box[0], head_ref=target.head_sha)
         paths = [entry.path for entry in touch_set.entries] if touch_set else []
-        self.calls.append({"iteration": iteration, "ids": [f.id for f in findings], "touch_set": paths})
+        origin_head = _git(self.work, "ls-remote", "origin", f"refs/heads/{EXEC_TARGET}").split()[0]
+        heads = {"local_head": _git(self.work, "rev-parse", "HEAD"), "origin_head": origin_head}
+        self.calls.append({"iteration": iteration, "ids": [f.id for f in findings], "touch_set": paths, **heads})
         evidence = self.evidences[min(len(self.calls), len(self.evidences)) - 1]
         if evidence is not None:
             return {"dispositions": [_disposition(f, "open", evidence) for f in findings], "pushed": False}
@@ -245,10 +249,9 @@ def test_an_open_disposition_without_the_marker_keeps_re_reviewing(work: Path, m
 def _run_next_review(
     work: Path, monkeypatch: pytest.MonkeyPatch, ctx: FlowContext, resolver: _ScriptedResolver
 ) -> dict[str, Any]:
-    def real_head(repo_dir: str, review_target: str) -> tuple[ReviewTarget, None]:
-        return ReviewTarget(review_target, review_target, _git(work, "rev-parse", "HEAD")), None
-
-    monkeypatch.setattr("sandbox_executor.flow.review.loop_iteration._resolve_reviewed_target", real_head)
+    monkeypatch.setattr(
+        "sandbox_executor.flow.review.loop_iteration._resolve_reviewed_target", _REAL_RESOLVE_REVIEWED_TARGET
+    )
     with _LoopStubs():
         return run_review_loop(
             ctx,
@@ -261,23 +264,30 @@ def _run_next_review(
         )
 
 
+def _origin_head(work: Path) -> str:
+    _git(work, "fetch", "-q", "origin")
+    return _git(work, "rev-parse", f"refs/remotes/origin/{EXEC_TARGET}")
+
+
+def _commits_ahead_of_origin(work: Path) -> list[str]:
+    return _git(work, "log", "--format=%s", f"{_origin_head(work)}..HEAD").splitlines()
+
+
 def test_a_block_written_in_a_run_halts_that_run_once_and_is_decided_again_only_by_the_next_run(
     work: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     redecision = "Deciding the recorded out-of-touch-set block"
     with monkeypatch.context() as failing_push:
         failing_push.setattr(loop_resolver_step, "_append_ledger_row", lambda *_args: "push rejected")
-        for module in ("loop_iteration", "loop_finalize"):
-            # why: a local ledger commit would move the work tree head away from the head the block records.
-            failing_push.setattr(
-                f"sandbox_executor.flow.review.{module}._commit_pending_ledger_rows", lambda *_args, **_kwargs: None
-            )
         res, ctx, resolver = _run_loop(work, failing_push, [NEEDS_TEST_FILE, None], {"scope": ["src/app.py"]})
 
     assert len(resolver.calls) == 1 and _started_iterations(ctx) == 1
     assert "push rejected" in res["blocked_on"]["reason"]
     assert not any(redecision in line for line in ctx.logs)
     assert _plan_rows_on_origin(work) == [PLAN_ROW]
+    assert res["blocked_on"]["head_sha"] == _origin_head(work)
+    unpushed = _commits_ahead_of_origin(work)
+    assert len(unpushed) == 1 and "record review ledger rows" in unpushed[0]
 
     ctx.carried_review_findings = list(res["open_findings"])
     resumed = _run_next_review(work, monkeypatch, ctx, resolver)
@@ -286,4 +296,53 @@ def test_a_block_written_in_a_run_halts_that_run_once_and_is_decided_again_only_
     assert len(resolver.calls) == 2
     assert resolver.calls[1]["touch_set"] == ["src/app.py", "tests/test_app.py"]
     assert [entry["stage"] for entry in _plan_rows_on_origin(work)[-1]["scope_widening"]] == ["review"]
+    assert not resumed.get("blocked_on") and "blocked_on" not in ctx.review_state
+    assert not any("has diverged from origin" in line for line in ctx.logs)
+    assert resolver.calls[1]["local_head"] == resolver.calls[1]["origin_head"]
+    assert "tests/test_app.py" in _git(work, "ls-tree", "-r", "--name-only", _origin_head(work))
+    assert all("record review ledger rows" in subject for subject in _commits_ahead_of_origin(work))
+
+
+def test_a_local_tip_holding_an_unpushed_code_commit_halts_the_resumed_widening_without_a_correction_row(
+    work: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with monkeypatch.context() as failing_push:
+        failing_push.setattr(loop_resolver_step, "_append_ledger_row", lambda *_args: "push rejected")
+        res, ctx, resolver = _run_loop(work, failing_push, [NEEDS_TEST_FILE, None], {"scope": ["src/app.py"]})
+    (work / "src" / "app.py").write_text("VALUE = 2\n", encoding="utf-8")
+    _git(work, "commit", "-q", "-am", "unpushed code change")
+
+    ctx.carried_review_findings = list(res["open_findings"])
+    resumed = _run_next_review(work, monkeypatch, ctx, resolver)
+
+    reason = resumed["blocked_on"]["reason"]
+    assert "the local execution branch is ahead of origin and its ledger commits could not be pushed" in reason
+    assert "it holds commits beyond the ledger rows, which are never pushed" in reason
+    assert len(resolver.calls) == 1
+    assert _plan_rows_on_origin(work) == [PLAN_ROW]
+
+
+def test_an_excluded_path_halt_is_decided_again_after_the_amendment_row_moves_the_execution_head(
+    work: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    excluding = {"scope": ["src/app.py"], "out_of_scope": ["tests/"]}
+    res, ctx, resolver = _run_loop(work, monkeypatch, [NEEDS_TEST_FILE, None], excluding)
+    halted_head = res["blocked_on"]["head_sha"]
+    assert "excluded by the intent" in res["blocked_on"]["reason"] and len(resolver.calls) == 1
+    _git(work, "push", "-q", "origin", f"{halted_head}:refs/heads/{INTENT_BRANCH}")
+    ctx.intent_branch = INTENT_BRANCH
+    amended_fields = {"scope": IN_SCOPE, "out_of_scope": []}
+    record_amendment_row(ctx, amendment_row(INTENT_BRANCH, excluding, amended_fields, "2026-12-18T00:00:00Z"))
+    ctx.intent_data = {**excluding, **amended_fields}
+    amended_head = _origin_head(work)
+    assert amended_head != halted_head and _git(work, "rev-parse", "HEAD") == amended_head
+
+    ctx.carried_review_findings = list(res["open_findings"])
+    resumed = _run_next_review(work, monkeypatch, ctx, resolver)
+
+    assert sum("Deciding the recorded out-of-touch-set block" in line for line in ctx.logs) == 1
+    assert len(resolver.calls) == 2
+    assert resolver.calls[1]["touch_set"] == ["src/app.py", "tests/test_app.py"]
+    assert resolver.calls[1]["local_head"] == resolver.calls[1]["origin_head"]
+    assert [item["path"] for item in _plan_rows_on_origin(work)[-1]["scope_expansion"]] == ["tests/test_app.py"]
     assert not resumed.get("blocked_on") and "blocked_on" not in ctx.review_state

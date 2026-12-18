@@ -33,6 +33,7 @@ from sandbox_executor.flow.recut_guard import (
     origin_intent_refs,
     recut_refusal,
     unfinished_intent_ids,
+    unsuperseded_intent_rows,
 )
 from sandbox_executor.flow.review.proxy_env import review_proxy_env
 from sandbox_executor.flow.stages.stage_support import consult_knowledge, intent_payload_file, stage_success
@@ -109,7 +110,7 @@ def _unfinished_intent_rows(context: FlowContext, intent_id: str, target_branch:
             context.log(f"Re-cut guard skipped '{branch}': its ledger records no intent row for '{candidate}'.")
         else:
             earlier_rows[candidate] = row
-    return earlier_rows
+    return unsuperseded_intent_rows(earlier_rows, target_rows)
 
 
 def _recut_guard_refusal(context: FlowContext, intent_data: dict[str, Any], target_branch: str) -> str | None:

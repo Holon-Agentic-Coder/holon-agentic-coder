@@ -7,11 +7,18 @@ from typing import Any
 from sandbox_executor.exit_errors import CliRefusal
 from sandbox_executor.flow.git_refs import (
     DEFAULT_LEDGER_REVISION,
+    LOCAL_HEAD_REF_PREFIX,
     ORIGIN_REF_PREFIX,
     _append_ledger_row,
     _fetch_branch_prefix_error,
     _parse_ledger_revision,
     _read_ledger_rows,
+    fast_forward_local_branch,
+)
+from sandbox_executor.flow.review.ledger_commit import (
+    _push_ledger_only_tip_error,
+    _unpushed_tip_refusal,
+    _verified_rev,
 )
 from sandbox_executor.git import run_git
 from sandbox_executor.intent_payload_rules import scope_path
@@ -33,6 +40,9 @@ _ATTEMPT_KEYS = frozenset({"amended_at", "created_at", "ledger_revision"})
 _ADDED_TO_SCOPE = "the amendment adds the path to the intent scope"
 _REMOVED_FROM_LIST = "the amendment removes the path from the intent {list_name} list"
 _EXCLUDING_LISTS = ("out_of_scope", "reserved")
+# why: the re-cut guard reads the newest intent row, so an amended sub-intent must still name its parent there
+_LINEAGE_KEYS = ("parent_intent_id", "sub_intent_depth", "repairs_base")
+_AHEAD_OF_ORIGIN = "the local branch is ahead of origin and "
 
 
 def _listed_paths(intent: Mapping[str, Any], field: str) -> list[str]:
@@ -66,7 +76,8 @@ def amendment_row(
     recorded_branch = checkpoint_intent.get("branch")
     if not isinstance(recorded_branch, str) or not recorded_branch.strip():
         recorded_branch = intent_branch.removesuffix(_ROOT_BRANCH_SUFFIX)
-    row = {**user_fields, "status": "amended", "amended_at": amended_at, "branch": recorded_branch}
+    lineage = {key: checkpoint_intent[key] for key in _LINEAGE_KEYS if key in checkpoint_intent}
+    row = {**user_fields, **lineage, "status": "amended", "amended_at": amended_at, "branch": recorded_branch}
     if widening := amendment_scope_widening(checkpoint_intent, user_fields):
         row["scope_widening"] = widening
     return row
@@ -78,9 +89,20 @@ def _is_same_amendment(recorded: Mapping[str, Any], row: Mapping[str, Any]) -> b
     }
 
 
+def _unpushable_tip_failure(context: Any, branch: str) -> str | None:
+    try:
+        refusal = _unpushed_tip_refusal(context, branch)
+    except _RECORD_FAILURES as exc:
+        return redact_agent_secrets(str(exc)) or type(exc).__name__
+    return f"{_AHEAD_OF_ORIGIN}{refusal}" if refusal else None
+
+
 def _append_failure(context: Any, branch: str, row: Mapping[str, Any]) -> str | None:
     intent_names = {row["branch"], context.intent_branch}
     try:
+        # why: the row is appended on the origin head, so a local tip holding unpushed ledger commits would diverge.
+        if push_error := _push_ledger_only_tip_error(context, branch):
+            return f"{_AHEAD_OF_ORIGIN}its ledger commits could not be pushed: {push_error}"
         origin_rows = _read_ledger_rows(context.target_worktree, f"{ORIGIN_REF_PREFIX}{branch}", _INTENT_LEDGER)
         recorded = [origin_row for origin_row in origin_rows if origin_row.get("branch") in intent_names]
         if recorded and _is_same_amendment(recorded[-1], row):
@@ -107,6 +129,22 @@ def _record_refusal(branch: str, cause: str, recorded_on: Sequence[str]) -> CliR
         f"Error: could not commit and push the intent amendment row on '{branch}': {cause}. {progress} "
         "The checkpoint is unchanged and no stage ran."
     )
+
+
+def _refuse_unsynced_local_branch(context: Any, branch: str) -> None:
+    repo_dir = context.target_worktree
+    try:
+        local_tip = _verified_rev(repo_dir, f"{LOCAL_HEAD_REF_PREFIX}{branch}")
+        origin_tip = _verified_rev(repo_dir, f"{ORIGIN_REF_PREFIX}{branch}")
+        is_synced = not local_tip or not origin_tip or fast_forward_local_branch(context, branch, origin_tip)
+    except _RECORD_FAILURES:
+        is_synced = False
+    if not is_synced:
+        raise CliRefusal(
+            f"Error: the intent amendment row is committed and pushed on '{branch}', but the local branch could not "
+            "be fast-forwarded to it. Bring the local branch to the origin head and run the same command again. "
+            "The checkpoint is unchanged and no stage ran."
+        )
 
 
 def _fetch_failure(repo_dir: str, intent_prefix: str) -> str | None:
@@ -150,9 +188,15 @@ def record_amendment_row(context: Any, row: Mapping[str, Any]) -> None:
             f"amendment: {fetch_error}. No amendment row was recorded, the checkpoint is unchanged and no stage ran."
         )
     recorded_on: list[str] = []
-    for branch in dict.fromkeys(name for name in (intent_branch, context.execution_branch) if name):
+    branches = list(dict.fromkeys(name for name in (intent_branch, context.execution_branch) if name))
+    # why: every branch is checked before the first push, so a refusal here leaves no branch holding the row.
+    for branch in branches:
+        if (unpushable := _unpushable_tip_failure(context, branch)) is not None:
+            raise _record_refusal(branch, unpushable, recorded_on)
+    for branch in branches:
         if (failure := _append_failure(context, branch, row)) is not None:
             raise _record_refusal(branch, failure, recorded_on)
+        _refuse_unsynced_local_branch(context, branch)
         recorded_on.append(branch)
     _refuse_uncommitted_ledger(repo_dir)
     logger.info("Committed and pushed the intent amendment row on %s.", ", ".join(recorded_on))

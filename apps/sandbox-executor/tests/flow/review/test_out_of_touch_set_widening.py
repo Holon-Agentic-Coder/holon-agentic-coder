@@ -174,6 +174,21 @@ class TestResumedReviewRun:
         assert _plan_rows_on_origin(work) == [PLAN_ROW]
         assert not res.get("blocked_on")
 
+    def test_a_checkpointed_block_behind_a_code_commit_is_dropped_without_a_new_decision(
+        self, work: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        block = _recorded_block(_git(work, "rev-parse", "HEAD"))
+        (work / "src" / "app.py").write_text("VALUE = 2\n", encoding="utf-8")
+        _git(work, "commit", "-q", "-am", "code change")
+        _git(work, "push", "-q", "origin", f"HEAD:refs/heads/{EXEC_TARGET}")
+
+        res, ctx, resolver = _resume_loop(work, monkeypatch, {"scope": ["src/app.py"]}, block)
+
+        assert _redecisions(ctx) == 0
+        assert len(resolver.calls) == 1 and resolver.calls[0]["touch_set"] == ["src/app.py"]
+        assert _plan_rows_on_origin(work) == [PLAN_ROW]
+        assert not res.get("blocked_on")
+
     def test_a_clean_tree_block_still_halts_with_its_recorded_reason(
         self, work: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:

@@ -259,6 +259,29 @@ def test_a_deliberate_recut_dispatches_and_hands_the_recut_object_to_the_intent_
     assert f"{second.branch}/_" in _git(origin, "for-each-ref", "refs/heads")
 
 
+def test_a_second_recut_names_only_the_unfinished_successor_of_the_superseded_intent(
+    flow_repos: tuple[Path, Path], tmp_path: Path
+) -> None:
+    host, origin = flow_repos
+    agents = FakeRoleAgents(tmp_path, origin)
+    first_id = _unfinished_first_cut(host, agents)
+    first_recut = {"supersedes_intent": first_id, "reason": _RECUT_REASON}
+    second, failure = _establish(host, agents, "second-cut", scope=["src/"], recut=first_recut)
+    assert failure is None and second.dispatched is True
+
+    _unnamed, refusal = _establish(host, agents, "third-cut", scope=["src/"])
+
+    error = (refusal.error if refusal is not None else None) or ""
+    assert f"intent '{second.branch}'" in error and f"intent '{first_id}'" not in error
+    assert "supersedes one intent" not in error
+
+    second_recut = {"supersedes_intent": second.branch, "reason": _RECUT_REASON}
+    third, failure = _establish(host, agents, "third-cut", scope=["src/"], recut=second_recut)
+
+    assert failure is None and third.dispatched is True
+    assert agents.roles() == ["intent-creator", "intent-creator", "intent-creator"]
+
+
 def test_a_disjoint_slice_of_the_same_work_item_is_dispatched(flow_repos: tuple[Path, Path], tmp_path: Path) -> None:
     host, origin = flow_repos
     agents = FakeRoleAgents(tmp_path, origin)

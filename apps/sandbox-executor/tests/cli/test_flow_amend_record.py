@@ -206,6 +206,69 @@ def test_retry_after_a_half_failed_attempt_appends_no_duplicate(
     assert _git(repos.host, "status", "--porcelain") == ""
 
 
+def _commit_on_the_execution_branch(host: Path, rel_path: str, message: str) -> str:
+    changed = host / rel_path
+    changed.parent.mkdir(parents=True, exist_ok=True)
+    changed.write_text('{"action_id": "ACT-REVIEW-1"}\n', encoding="utf-8")
+    _git(host, "add", "-A")
+    _git(host, "commit", "-q", "-m", message)
+    return _git(host, "rev-parse", "HEAD")
+
+
+def test_unpushed_ledger_commit_on_the_execution_branch_is_pushed_below_the_amendment_row(repos: AmendRepos) -> None:
+    ledger_commit = _commit_on_the_execution_branch(
+        repos.host, "holon-knowledge/ledger/pending/executions/review.jsonl", "chore(review): record review ledger rows"
+    )
+
+    repos.amend(_widened_fields())
+
+    origin_head = _git(repos.origin, "rev-parse", f"refs/heads/{_EXECUTION_BRANCH}")
+    assert _git(repos.host, "rev-parse", "HEAD") == origin_head
+    assert _git(repos.origin, "rev-parse", f"{origin_head}~1") == ledger_commit
+    assert [row["status"] for row in repos.origin_rows(_EXECUTION_BRANCH)] == ["created", "amended"]
+    assert _git(repos.host, "status", "--porcelain") == ""
+    saved = json.loads(repos.checkpoint.read_text(encoding="utf-8"))["context"]
+    assert saved["intent_data"]["scope"] == ["src/app.py", "./src/extra.py (new)"]
+
+
+def test_unpushed_code_commit_on_the_execution_branch_refuses_before_any_row(repos: AmendRepos) -> None:
+    _commit_on_the_execution_branch(repos.host, "src/unpushed.py", "unpushed code change")
+    checkpoint_before = repos.checkpoint.read_bytes()
+
+    with pytest.raises(CliRefusal) as refusal:
+        repos.amend(_widened_fields())
+
+    assert _EXECUTION_BRANCH in refusal.value.message
+    assert "the local branch is ahead of origin" in refusal.value.message
+    assert "commits beyond the ledger rows, which are never pushed" in refusal.value.message
+    assert "No amendment row was recorded" in refusal.value.message
+    assert repos.checkpoint.read_bytes() == checkpoint_before
+    assert [len(repos.origin_rows(branch)) for branch in _BRANCHES] == [1, 1]
+
+
+def test_local_branch_that_cannot_be_fast_forwarded_refuses_until_it_reaches_origin(
+    repos: AmendRepos, tmp_path: Path
+) -> None:
+    other_worktree = tmp_path / "other"
+    _git(repos.host, "worktree", "add", "-q", str(other_worktree), _INTENT_BRANCH)
+    checkpoint_before = repos.checkpoint.read_bytes()
+
+    with pytest.raises(CliRefusal) as refusal:
+        repos.amend(_widened_fields())
+
+    assert f"committed and pushed on '{_INTENT_BRANCH}'" in refusal.value.message
+    assert "could not be fast-forwarded" in refusal.value.message
+    assert repos.checkpoint.read_bytes() == checkpoint_before
+    assert [len(repos.origin_rows(branch)) for branch in _BRANCHES] == [2, 1]
+
+    _git(other_worktree, "merge", "-q", "--ff-only", f"origin/{_INTENT_BRANCH}")
+    repos.amend(_widened_fields())
+
+    assert [len(repos.origin_rows(branch)) for branch in _BRANCHES] == [2, 2]
+    assert _git(repos.host, "rev-parse", "HEAD") == _git(repos.origin, "rev-parse", f"refs/heads/{_EXECUTION_BRANCH}")
+    assert repos.checkpoint.read_bytes() != checkpoint_before
+
+
 def test_second_amendment_is_the_newest_row_on_both_branches(repos: AmendRepos) -> None:
     repos.amend(_widened_fields())
     repos.amend({**_widened_fields(), "scope": ["src/app.py", "src/extra.py", "src/third.py"]})
@@ -268,6 +331,16 @@ def test_row_branch_falls_back_to_the_bare_intent_prefix() -> None:
         "amended_at": "2026-12-18T00:00:00Z",
         "branch": _INTENT_PREFIX,
     }
+
+
+def test_row_keeps_the_lineage_keys_of_the_checkpoint_intent() -> None:
+    lineage = {"parent_intent_id": "I-1797595029-parent", "sub_intent_depth": 1, "repairs_base": "main"}
+    checkpoint_intent = {"scope": ["src/app.py"], "created_at": "2026-12-14T15:53:20Z", **lineage}
+
+    row = amendment_row(_INTENT_BRANCH, checkpoint_intent, {"scope": ["src/app.py"]}, "2026-12-18T00:00:00Z")
+
+    assert {key: row[key] for key in lineage} == lineage
+    assert "created_at" not in row
 
 
 def test_checkpoint_without_an_intent_branch_records_no_row(tmp_path: Path) -> None:

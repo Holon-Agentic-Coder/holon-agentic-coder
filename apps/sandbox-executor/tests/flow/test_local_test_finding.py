@@ -67,7 +67,9 @@ def test_blocked_finding_surfaces_blocked_on_when_present():
     finding = local_test_failure_finding(1, status)
 
     assert finding is not None
-    expected = "Blocked, not fixable in code: test failure environment (blocked): env broken (blocked_on: holon-agentic-coder#42)."
+    blocked_evidence = "test failure environment (blocked): env broken"
+    blocked_on = "holon-agentic-coder#42"
+    expected = f"Blocked, not fixable in code: {blocked_evidence} (blocked_on: {blocked_on})."
     assert expected in finding.summary
     assert "Report this failure as blocked" in finding.recommendation
 

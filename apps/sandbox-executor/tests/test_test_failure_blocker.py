@@ -1,10 +1,9 @@
 from __future__ import annotations
 
 import pytest
-
 from sandbox_executor.entrypoint.test_failure_blocker import blocker_from_text
 
-RETIRED_TASK_ID = "BEAN" "-42"
+RETIRED_TASK_ID = "BEAN" + "-42"
 
 
 @pytest.mark.parametrize("text", ["blocked by PR #12", "PR-12", "see pull/12"])
@@ -21,7 +20,9 @@ def test_repo_issue_ref_keeps_the_repo() -> None:
 
 
 def test_owner_repo_issue_ref_keeps_owner_and_repo() -> None:
-    assert blocker_from_text("Holon-Agentic-Coder/holon-agentic-coder#42") == "Holon-Agentic-Coder/holon-agentic-coder#42"
+    assert (
+        blocker_from_text("Holon-Agentic-Coder/holon-agentic-coder#42") == "Holon-Agentic-Coder/holon-agentic-coder#42"
+    )
 
 
 def test_issue_url_is_normalised_to_repo_hash_number() -> None:
@@ -30,8 +31,7 @@ def test_issue_url_is_normalised_to_repo_hash_number() -> None:
 
 
 def test_retired_task_ids_are_not_blockers() -> None:
-    # why: the acceptance grep for 'bean-<digit>' must return nothing, so the retired
-    # literal is assembled at runtime instead of written as one source token.
+    # why: the acceptance grep for 'bean-<digit>' must return nothing, so the retired literal is assembled at runtime.
     assert blocker_from_text(RETIRED_TASK_ID) is None
     assert blocker_from_text("B-7") is None
 

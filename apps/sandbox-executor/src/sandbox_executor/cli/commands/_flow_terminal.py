@@ -180,7 +180,7 @@ def apply_terminal_gate(context: FlowContext, pipeline_exit: int, result_dict: d
     if pipeline_exit != 0:
         parked = limit_parked_exit_code(context.stage_results.values()) == LIMIT_PARKED_EXIT_CODE
         _write_state_file(path, _limit_parked_state(context, path) if parked else _halted_state(context, path))
-        # why: a limit-parked flow resumes by itself and keeps its issue; only a halted flow gives it back
+        # why: a limit-parked flow is resumed after the quota reset and keeps its issue; a halted flow gives it back
         if not parked:
             release_flow_work_item(context)
         return pipeline_exit

@@ -293,13 +293,9 @@ An intent JSON may carry an optional **`work_item`**: a positive integer GitHub 
   without the issue context; only missing or closed issues are hard failures.
 - **Decomposition:** sub-intents propagate `work_item`; every non-final child PR references the issue with `Refs #N` and
   only the final child's PR closes it with `Closes #N` (see `sandbox_executor/flow/stages/work_item_children.py`).
-- **Abandon/scrap:** when a flow ends halted (a non-zero pipeline exit that is not a usage-limit park),
-  `apply_terminal_gate` in `sandbox_executor/cli/commands/_flow_terminal.py` calls `release_flow_work_item(context)`
-  after writing the flow state file. The release reads the issue labels and removes every stale column-name status label
-  (for example `in-progress` or `In review`) with `gh issue edit <number> --remove-label <label>`; it never calls
-  `gh issue close`, because only the maintainer's merge closes the issue. A limit-parked flow (exit code 3, it resumes
-  by itself), a dry run and a flow that finished its pipeline (ready or not ready) leave the issue untouched. A failed
-  GitHub call only logs a warning, an intent without `work_item` does nothing, and neither ever changes the exit code.
+- **Abandon/scrap:** a halted flow has `apply_terminal_gate` call `release_flow_work_item(context)`, which removes stale
+  column-name status labels (`gh issue edit <number> --remove-label <label>`), never closes the issue and never changes
+  the exit code. A limit-parked flow (exit code 3; resumed after the quota reset) or a dry run leaves the issue alone.
 - **Ledger:** `holon-knowledge/ledger/intents.jsonl` persists only the optional integer `work_item` field; issue state
   is never mirrored into the ledger and no fourth ledger exists.
 

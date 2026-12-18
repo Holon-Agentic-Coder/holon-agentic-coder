@@ -486,7 +486,8 @@ def test_the_container_entrypoint_defers_ci_settling_only_under_skip_post(tmp_pa
     from sandbox_executor.entrypoint.review_loop import main as review_loop_main
 
     (tmp_path / ".git").mkdir()
-    argv = ["review_loop", EXEC_TARGET, f"--target-worktree={tmp_path}", "--dry-run", *flags]
+    runner_args = ["--agent=claude-agent", "--model=claude-fable-5-2"]
+    argv = ["review_loop", EXEC_TARGET, *runner_args, f"--target-worktree={tmp_path}", "--dry-run", *flags]
     prepared = ReviewTarget(raw=EXEC_TARGET, head_branch=EXEC_TARGET, head_sha="a" * 40)
     loop_kwargs: list[dict[str, Any]] = []
 

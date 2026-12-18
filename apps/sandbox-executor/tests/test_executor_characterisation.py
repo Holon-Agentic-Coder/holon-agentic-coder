@@ -270,7 +270,7 @@ def test_unmounted_workspace_is_an_error_and_exits_1(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     runner = _RunnerFake()
-    monkeypatch.setattr(sys, "argv", ["executor.py", PLAN])
+    monkeypatch.setattr(sys, "argv", ["executor.py", PLAN, "antigravity-agent", "gemini-3.5-flash"])
     monkeypatch.setattr(seams, "get_runner", lambda *_args, **_kwargs: runner)
     monkeypatch.setattr(seams, "workspace_mounted", lambda *_args, **_kwargs: False)
     with pytest.raises(SystemExit) as exc:

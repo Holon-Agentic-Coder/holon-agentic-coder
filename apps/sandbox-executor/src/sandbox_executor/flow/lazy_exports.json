@@ -856,6 +856,9 @@
     "withdrawal_marker",
     "withdrawn_consensus_of"
   ],
+  "sandbox_executor.flow.review.container_agent": [
+    "container_agent"
+  ],
   "sandbox_executor.flow.review.delta_review": [
     "ADDRESSED_LIMIT",
     "SCOPED_CHAIN_LIMIT",

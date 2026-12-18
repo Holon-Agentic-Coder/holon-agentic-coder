@@ -17,6 +17,8 @@ class TestFlowResumptionAndErrorHandling:
         ctx = FlowContext(
             repo_dir=str(tmp_path),
             intent_data={**default_assumptions_fields(), "slug": "e2e-flow", "goal": "End to end test"},
+            agent="claude-agent",
+            model="claude-opus-5-5",
             auto_calibrate=True,
             dry_run=True,
         )
@@ -90,6 +92,8 @@ class TestFlowResumptionAndErrorHandling:
         ctx = FlowContext(
             repo_dir=str(tmp_path),
             intent_data={**default_assumptions_fields(), "slug": "review-runs-flow", "goal": "Review always runs"},
+            agent="claude-agent",
+            model="claude-opus-5-5",
             auto_calibrate=True,
             dry_run=True,
         )
@@ -178,6 +182,8 @@ class TestFlowResumptionAndErrorHandling:
         ctx = FlowContext(
             repo_dir=str(tmp_path),
             intent_data={**default_assumptions_fields(), "slug": "skip-cal-flow", "goal": "Skip calibrate"},
+            agent="claude-agent",
+            model="claude-opus-5-5",
             skip_calibrate=True,
             auto_calibrate=False,
             dry_run=True,
@@ -213,6 +219,8 @@ class TestFlowResumptionAndErrorHandling:
         ctx = FlowContext(
             repo_dir=str(tmp_path),
             intent_data={**default_assumptions_fields(), "slug": "halt-skip-cal", "goal": "Test halt with skip cal"},
+            agent="claude-agent",
+            model="claude-opus-5-5",
             skip_calibrate=True,
             dry_run=True,
         )

@@ -31,7 +31,11 @@ class TestReplanRequestInFlow:
     def test_plan_stage_forwards_only_non_blank_stripped_feedback(self, feedback, expected, monkeypatch, tmp_path):
         monkeypatch.delenv("HOLON_REPLAN_FEEDBACK", raising=False)
         ctx = FlowContext(
-            repo_dir=str(tmp_path), token_reduce=False, intent_data={"slug": "parent", "replan_feedback": feedback}
+            repo_dir=str(tmp_path),
+            agent="claude-agent",
+            model="claude-opus-5-5",
+            token_reduce=False,
+            intent_data={"slug": "parent", "replan_feedback": feedback},
         )
         ctx.intent_branch = "I-1-parent/_"
         seen: list[str | None] = []

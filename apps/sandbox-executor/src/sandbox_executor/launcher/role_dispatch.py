@@ -2,7 +2,7 @@ from typing import Any, TypedDict, Unpack
 
 import sandbox_executor.launcher.containers as containers
 from sandbox_executor import local_llm
-from sandbox_executor.agent_defaults import FALLBACK_AGENT, image_for_agent, normalise_agent_id
+from sandbox_executor.agent_defaults import MissingAgentRunnerError, image_for_agent, normalise_agent_id
 from sandbox_executor.agent_runner import INTENT_CREATOR_ROLE
 
 INTENT_CREATOR_IMAGE: str = "holon/orchestrator"
@@ -39,10 +39,12 @@ def _build_container_kwargs(
         kwargs: dict[str, Any] = {"agent_id": INTENT_CREATOR_AGENT_ID, "intent_file": options.get("intent_file")}
         if token_reduce:
             kwargs["token_reduce"] = True
-    else:
-        kwargs = {"agent_id": normalise_agent_id(runner or FALLBACK_AGENT), "token_reduce": token_reduce}
+    elif runner and runner.strip():
+        kwargs = {"agent_id": normalise_agent_id(runner), "token_reduce": token_reduce}
         if model and local_llm.host_local_pi_requested(kwargs["agent_id"]):
             kwargs["model"] = model
+    else:
+        raise MissingAgentRunnerError(f"Agent runner is mandatory for role '{role}': no runner was resolved.")
     if options.get("mitm_web", False):
         kwargs["mitm_web"] = True
     if options.get("proxy_attach", False):

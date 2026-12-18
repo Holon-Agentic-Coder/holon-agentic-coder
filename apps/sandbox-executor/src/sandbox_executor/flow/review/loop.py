@@ -324,12 +324,12 @@ def _run_engine_review_loop(context: FlowContext, *, github: GitForge | None = N
                 )
                 merged_res["accounting"] = accounting_of(context)
                 return merged_res
+        done = first_label - 1
         err = (
             f"the review iteration budget ({context.max_review_iterations}) is exhausted after "
-            f"{context.review_iterations_done} iteration(s)."
+            f"{done} iteration(s)."
         )
         context.log(f"[Review Loop] Not dispatching: {err}")
-        done = first_label - 1
         consensus = {"approved": False, "score": 0.0, "iterations": done, "passes": 0, "status": "failed"}
         return {"consensus": consensus, "total_iterations": done, "error": err, "accounting": accounting_of(context)}
     loop_res = run_review_loop(

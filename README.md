@@ -740,6 +740,8 @@ flowchart TD
 
 - **Foundations & Core Blueprint:**
   - [`docs/core_concepts.md`](docs/core_concepts.md) — Conceptual definitions and principles.
+  - [`docs/holon_flow_concepts.md`](docs/holon_flow_concepts.md) — First-principles reference for the Holon Flow:
+    phases, branch naming, ledgers, playbook and boundaries.
   - [`docs/architecture.md`](docs/architecture.md) — Full technical architecture design.
   - [`docs/appendix.md`](docs/appendix.md) — Glossary of mathematical symbols and terms.
 - **Operational Rules & Evaluation:**
@@ -931,8 +933,10 @@ calibration or any later step runs.
 ./holon flow intents/my-task.json --token-reduce --mitm-web
 ```
 
-For in-depth architecture details, state diagrams, and lifecycle hooks, see
-[.agents/holon_flow.md](.agents/holon_flow.md) and [apps/sandbox-executor/README.md](apps/sandbox-executor/README.md).
+For the concepts behind the flow (lifecycle phases, branch naming, ledgers and boundaries), see
+[docs/holon_flow_concepts.md](docs/holon_flow_concepts.md). For in-depth architecture details, state diagrams, and
+lifecycle hooks, see [.agents/holon_flow.md](.agents/holon_flow.md) and
+[apps/sandbox-executor/README.md](apps/sandbox-executor/README.md).
 
 > [!NOTE] `--token-reduce` is available on `flow`, `plan`, and `execute` (not on `intent`) and is currently
 > **experimental / not yet functional** (Phase 2 addon is missing, so runs degrade to direct egress). See

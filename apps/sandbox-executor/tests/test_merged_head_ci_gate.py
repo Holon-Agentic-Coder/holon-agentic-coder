@@ -724,8 +724,8 @@ def test_a_carried_approval_logs_the_approval_covering_the_merged_head(
     stopped, record = stage5_merged_head_gate(ctx, _seams(Fakes([check()])))
     assert stopped is None and record["state"] == "passed"
     assert _covering_lines(ctx) == [covering_line(MERGED)]
-    carried = f"approval carried over from {APPROVED} to {MERGED} (fingerprint {FINGERPRINT}); waiting for CI on {MERGED}."
-    assert f"Merged-head CI gate: {carried}" in _messages(ctx)
+    carried = f"approval carried over from {APPROVED} to {MERGED} (fingerprint {FINGERPRINT})"
+    assert f"Merged-head CI gate: {carried}; waiting for CI on {MERGED}." in _messages(ctx)
     assert record["approval_carry_over"] == {
         "approved_head": APPROVED,
         "merged_head": MERGED,

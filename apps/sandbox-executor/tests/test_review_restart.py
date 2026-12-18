@@ -6,8 +6,8 @@ from typing import Any
 
 import pytest
 from sandbox_executor.flow import FlowContext, FlowStage, PipelineEngine, StageResult, StageStatus
-from sandbox_executor.flow.github.ci_wait import CiWaitPolicy
 from sandbox_executor.flow.github.ci_reverify import approved_head_of
+from sandbox_executor.flow.github.ci_wait import CiWaitPolicy
 from sandbox_executor.flow.review.approval_gates import (
     APPROVED_REVIEWERS,
     DiffGate,

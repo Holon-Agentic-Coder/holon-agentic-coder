@@ -16,7 +16,7 @@ from sandbox_executor.agent_defaults import (
 )
 from sandbox_executor.cli.options import add_runner_options
 from sandbox_executor.launcher.messages import redact_cli_error
-from sandbox_executor.orchestration import StaticLaunchReport, run_static_launch_check
+from sandbox_executor.orchestration import StaticLaunchReport, issue_coverage, run_static_launch_check
 
 ORDER = 70
 
@@ -34,6 +34,20 @@ def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) ->
         help="Repository root the intent scope resolves against (default: current directory).",
     )
     parser.add_argument("--json", action="store_true", help="Emit the launch report as JSON.")
+    parser.add_argument(
+        "--issue",
+        default=None,
+        metavar="REF",
+        help="GitHub issue <owner>/<repo>#<N> or #<N> whose acceptance items must be covered; use together with "
+        "--coverage. No LLM is called.",
+    )
+    parser.add_argument(
+        "--coverage",
+        default=None,
+        metavar="RECORD",
+        help="Coverage record JSON mapping each acceptance item to its criterion, with excluded reasons, full_suite "
+        "and maintainer_instruction; use together with --issue. No LLM is called.",
+    )
     add_runner_options(parser)
     parser.set_defaults(_run=run)
 
@@ -68,10 +82,27 @@ def _host_local_model_error(args: argparse.Namespace) -> str | None:
     return None
 
 
+def _issue_coverage_errors(args: argparse.Namespace) -> list[str]:
+    issue = getattr(args, "issue", None)
+    if issue is None:
+        return []
+    coverage = getattr(args, "coverage", None)
+    if coverage is None:
+        return ["launch-check --issue needs --coverage <record>"]
+    try:
+        record = issue_coverage.load_coverage_record(Path(coverage))
+        markdown = issue_coverage.fetch_issue_markdown(issue)
+    except issue_coverage.CoverageRecordError as exc:
+        return [str(exc)]
+    return issue_coverage.issue_coverage_errors(markdown, record)
+
+
 def run(args: argparse.Namespace) -> int:
     report = run_static_launch_check(args.intent_file, _repo_root(args))
     if (local_error := _host_local_model_error(args)) is not None:
         report = dataclasses.replace(report, ok=False, errors=(*report.errors, local_error))
+    if issue_errors := _issue_coverage_errors(args):
+        report = dataclasses.replace(report, ok=False, errors=(*report.errors, *issue_errors))
     if args.json:
         print(json.dumps(report.to_dict(), indent=2))
     else:

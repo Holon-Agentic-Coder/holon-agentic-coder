@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import os
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
@@ -30,6 +31,8 @@ from sandbox_executor.flow.github.ci_wait_timing import _gh_timing_lookup, _slow
 from sandbox_executor.flow.review.consensus_withdrawal import WithdrawalSeams
 from sandbox_executor.flow.review.main_baseline_guard import BaselineSeams
 from sandbox_executor.knowledge import CredentialRedactor
+
+logger = logging.getLogger(__name__)
 
 MAX_REASON_CHARS = 300
 RERUN_START_POLL_SECONDS = 5.0
@@ -240,6 +243,7 @@ def gate_merged_head_ci(
     try:
         return _poll_head(context, repo_dir, head_sha, seams or MergedHeadSeams())
     except Exception as exc:
+        logger.warning("merged head poll failed (%s)", type(exc).__name__)
         return gate_record("unknown", head_sha, [], [], str(exc))
 
 

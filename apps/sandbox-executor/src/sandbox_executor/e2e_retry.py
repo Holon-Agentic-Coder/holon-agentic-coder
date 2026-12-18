@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import time
 from collections.abc import Callable, Mapping
 from typing import Any
@@ -21,6 +22,8 @@ from sandbox_executor.e2e_types import (
     ZeroPRGuardViolationError,
 )
 from sandbox_executor.git import GitRunnerCallable, run_git
+
+logger = logging.getLogger(__name__)
 
 _RETRY_ALLOWED_OPTION_KEYS = frozenset(
     {
@@ -90,6 +93,7 @@ def _execute_guarded_attempt(
             )
             _check_stage_results_succeeded(stage_results)
         except BaseException as exc:
+            logger.warning("end-to-end attempt failed (%s)", type(exc).__name__)
             attempt_exc = exc
         finally:
             try:

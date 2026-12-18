@@ -53,9 +53,9 @@ def test_no_ancestor_edge_for_importer_inside_the_package() -> None:
 
 
 def test_ancestor_edges_ignore_ancestors_that_are_not_modules() -> None:
-    graph = {"pkg": set(), "pkg.sub": set(), "pkg.user": {"pkg.a.b.leaf"}}
+    graph = {"pkg": set(), "pkg.sub": set(), "pkg.user": set(), "alt": set(), "pkg.user2": {"alt.a.b.leaf"}}
     result = with_ancestor_edges(graph)
-    assert result["pkg.user"] == {"pkg.a.b.leaf", "pkg"}
+    assert result["pkg.user2"] == {"alt.a.b.leaf", "alt"}
 
 
 def test_input_graph_is_not_mutated() -> None:

@@ -31,11 +31,11 @@ def first_invalid_jsonl_line(path: Path) -> int | None:
 
 
 def invalid_json_reason(path: Path) -> str | None:
-    if path.suffix == ".jsonl":
-        line = first_invalid_jsonl_line(path)
-        return None if line is None else f"line {line} does not parse as JSON"
-    # why: jq -e . rejects a document holding only false or null, which the json module accepts.
     try:
+        if path.suffix == ".jsonl":
+            line = first_invalid_jsonl_line(path)
+            return None if line is None else f"line {line} does not parse as JSON"
+        # why: jq -e . rejects a document holding only false or null, which the json module accepts.
         json.loads(path.read_text(encoding="utf-8"))
     except (json.JSONDecodeError, UnicodeDecodeError) as error:
         return str(error)

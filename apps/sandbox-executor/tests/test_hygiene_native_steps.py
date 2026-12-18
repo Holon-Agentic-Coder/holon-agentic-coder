@@ -80,6 +80,16 @@ def test_a_malformed_jsonl_line_is_named_with_its_line(tmp_path: Path, capsys: p
     assert "rows.jsonl" in error and "line 2" in error
 
 
+def test_a_non_utf8_jsonl_file_is_reported_like_a_malformed_json_file(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (tmp_path / "rows.jsonl").write_bytes(b'{"a": 1}\n\xff\xfe\n')
+
+    assert check_json_files([str(tmp_path)]) == 1
+    error = capsys.readouterr().err
+    assert "rows.jsonl" in error and "invalid JSON at" in error and "Traceback" not in error
+
+
 def test_the_pruned_directories_are_never_read(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     root = write_tree(
         tmp_path,

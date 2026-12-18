@@ -149,9 +149,7 @@ def test_open_blocker_refuses_with_the_exact_message_and_reads_nothing_further(t
     )
 
 
-def test_the_dependency_read_is_called_once_with_the_issue_number_on_the_issue_instance(
-    tmp_path, monkeypatch
-):
+def test_the_dependency_read_is_called_once_with_the_issue_number_on_the_issue_instance(tmp_path, monkeypatch):
     reads = _stub_issue_reads(monkeypatch, (OPEN_ISSUE, None))
     blocker_reads = _stub_blocker_reads(monkeypatch, [])
     _flow_context._resolve_checkpoint_and_intent(_args(_repo(tmp_path), "--issue", "#7"))

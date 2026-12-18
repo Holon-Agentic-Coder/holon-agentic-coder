@@ -47,6 +47,8 @@ def test_default_model_for_mapped_runner_and_unmapped_runner_error() -> None:
     assert agent_capabilities.default_model_for("claude-agent") == agent_capabilities.DEFAULT_MODELS["claude"]
     with pytest.raises(agent_capabilities.UnmappedAgentRunnerError, match="unknown-runner"):
         agent_capabilities.default_model_for("unknown-runner")
+    with pytest.raises(agent_capabilities.UnmappedAgentRunnerError, match="no default model"):
+        agent_capabilities.default_model_for("")
 
 
 def test_get_model_capabilities_local_known_unknown_and_none(monkeypatch: pytest.MonkeyPatch) -> None:

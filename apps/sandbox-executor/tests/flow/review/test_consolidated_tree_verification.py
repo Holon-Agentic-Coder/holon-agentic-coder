@@ -246,11 +246,6 @@ def test_run_streaming_pass_wires_the_consolidated_tree_verifier(
     repo, base_sha = _init_git_repo(tmp_path)
     calls = recorded_calls({TEST_STEP: 1})
 
-    def resolver_fn(*, findings: list[FindingRow], worktree: str, **_kwargs: Any) -> ResolverOutcome:
-        name = "alpha.py" if HYGIENE in findings[0].summary else "beta.py"
-        (Path(worktree) / name).write_text("VAL = 2\n", encoding="utf-8")
-        return ResolverOutcome(head_sha=base_sha, pushed=False, lint_passed=True, tests_passed=True)
-
     lint_pending = {"name": "Lint", "bucket": "pending", "state": "PENDING", "link": ""}
     lint_pass = {"name": "Lint", "bucket": "pass", "state": "SUCCESS", "link": ""}
     mixed = {**_failing_status(), "total": 3, "pending": 1, "checks": [*_failing_status()["checks"], lint_pending]}
@@ -277,7 +272,7 @@ def test_run_streaming_pass_wires_the_consolidated_tree_verifier(
         resolver_enabled=True,
         effective_dry_run=False,
         ci_seams=_ci_inputs(lambda: dict(settled)),
-        run_resolver_fn=resolver_fn,
+        run_resolver_fn=_resolver_for(base_sha),
         test_gate=_Gate(),
         recorder=_Recorder(),
     )

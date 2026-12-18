@@ -868,6 +868,7 @@ def test_ci_keeps_auto_install_off_and_a_missing_docker_advisory(tmp_path: pathl
     ("version_line", "expected_warning"),
     [
         ("GNU Make 3.80", "Below minimum: found GNU Make version 3.80, minimum is 3.81"),
+        ("GNU Make 3.9", "Below minimum: found GNU Make version 3.9, minimum is 3.81"),
         ("GNU Make", "Below minimum: found GNU Make version unreported, minimum is 3.81"),
         ("bmake 20240101", "Found non-GNU make: bmake 20240101"),
     ],
@@ -884,3 +885,16 @@ def test_check_prerequisites_warns_once_for_an_old_unversioned_or_non_gnu_make(
     assert expected_warning in result.stdout, result.stdout
     assert "your distribution's make package" in result.stdout
     assert ONE_ADVISORY_WARNING in result.stdout
+
+
+@pytest.mark.parametrize("version_line", ["GNU Make 3.81", "GNU Make 3.82", "GNU Make 3.100"])
+def test_check_prerequisites_accepts_make_at_or_above_the_minimum(tmp_path: pathlib.Path, version_line: str) -> None:
+    env = _healthy_env(tmp_path)
+    reporting_make = _create_make_reporting(tmp_path / "bin", version_line)
+
+    result = _run_make(["check-prerequisites", OS_LINUX, f"MAKE={reporting_make}"], env=env)
+
+    assert result.returncode == 0, result.stdout
+    assert f"✅ Found: {version_line}" in result.stdout, result.stdout
+    assert "Below minimum" not in result.stdout
+    assert "All prerequisites are satisfied!" in result.stdout

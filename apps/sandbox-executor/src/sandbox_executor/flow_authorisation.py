@@ -7,7 +7,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
-from sandbox_executor.agent_defaults import resolve_agent_runner
+from sandbox_executor.agent_defaults import MissingAgentRunnerError, UnmappedAgentRunnerError, resolve_agent_runner
 from sandbox_executor.agent_id import normalise_agent_id
 
 logger = logging.getLogger(__name__)
@@ -19,8 +19,6 @@ DEFAULT_TOKEN_PATH = "holon/maintainer_auth"
 GATED_AGENT_OPTION = "--agent"
 GATED_SKIP_PREFLIGHT_OPTION = "--skip-preflight"
 GATED_ALLOW_OVERLAP_OPTION = "--allow-overlap"
-
-_ALL_GATED_OPTIONS: tuple[str, ...] = (GATED_AGENT_OPTION, GATED_SKIP_PREFLIGHT_OPTION, GATED_ALLOW_OVERLAP_OPTION)
 
 
 def _user_config_dir(environ: Mapping[str, str]) -> Path:
@@ -52,7 +50,7 @@ class AuthorisationDecision:
 def default_agent_runner(environ: Mapping[str, str]) -> str | None:
     try:
         return resolve_agent_runner(None, environ, log=False).value
-    except Exception:
+    except (UnmappedAgentRunnerError, MissingAgentRunnerError):
         return None
 
 
@@ -82,7 +80,7 @@ def _environment_token(environ: Mapping[str, str]) -> str:
 def _token_file_first_line(token_path: Path) -> str | None:
     try:
         lines = token_path.read_text(encoding="utf-8").splitlines()
-    except OSError:
+    except (OSError, UnicodeDecodeError):
         return None
     return lines[0] if lines else None
 
@@ -95,20 +93,14 @@ def _tokens_match(environment_token: str, file_token: str | None) -> bool:
 
 
 def _decide(candidates: tuple[str, ...], environ: Mapping[str, str], token_path: Path) -> AuthorisationDecision:
-    try:
-        environment_token = _environment_token(environ)
-        if environment_token and _tokens_match(environment_token, _token_file_first_line(token_path)):
-            return AuthorisationDecision((), candidates)
-        return AuthorisationDecision(candidates, ())
-    except Exception:
-        return AuthorisationDecision(candidates, ())
+    environment_token = _environment_token(environ)
+    if environment_token and _tokens_match(environment_token, _token_file_first_line(token_path)):
+        return AuthorisationDecision((), candidates)
+    return AuthorisationDecision(candidates, ())
 
 
 def authorise_flow_run(args: argparse.Namespace, environ: Mapping[str, str], token_path: Path) -> AuthorisationDecision:
-    try:
-        candidates = _candidate_gated_options(args, environ)
-    except Exception:
-        return AuthorisationDecision(_ALL_GATED_OPTIONS, ())
+    candidates = _candidate_gated_options(args, environ)
     if not candidates:
         return AuthorisationDecision((), ())
     decision = _decide(candidates, environ, token_path)

@@ -9,7 +9,7 @@ from sandbox_executor.flow.context import FlowContext
 
 
 @dataclasses.dataclass(frozen=True)
-class ResolverPassSeconds:
+class _ResolverPassSeconds:
     container: float | None = None
     guards_and_push: float | None = None
 
@@ -48,9 +48,9 @@ def _log_resolver_pass_timing(
         pending.guards_and_push += guards_and_push_seconds
 
 
-def take_resolver_pass_seconds(context: FlowContext) -> ResolverPassSeconds:
+def _take_resolver_pass_seconds(context: FlowContext) -> _ResolverPassSeconds:
     with _PENDING_LOCK:
         pending = _PENDING_BY_FLOW_LOG.pop(id(context.logs), None)
     if pending is None:
-        return ResolverPassSeconds()
-    return ResolverPassSeconds(pending.container, pending.guards_and_push)
+        return _ResolverPassSeconds()
+    return _ResolverPassSeconds(pending.container, pending.guards_and_push)

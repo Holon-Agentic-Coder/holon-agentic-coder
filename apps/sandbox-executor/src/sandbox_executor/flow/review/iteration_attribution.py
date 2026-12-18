@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import contextlib
 import dataclasses
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Generator, Sequence
 from typing import TYPE_CHECKING
 
 from sandbox_executor.budgets import StageTimer
@@ -19,7 +19,7 @@ _LabelledPhase = tuple[str, float | None]
 
 
 @dataclasses.dataclass(frozen=True)
-class IterationPhaseSeconds:
+class _IterationPhaseSeconds:
     reviewer_ensemble: float | None = None
     resolver_container: float | None = None
     resolver_guards_and_push: float | None = None
@@ -32,7 +32,7 @@ class _IterationRecord:
     reviewer_ensemble_seconds: float | None = None
 
 
-class AttributedIterationTimer(StageTimer):
+class _AttributedIterationTimer(StageTimer):
     def __init__(self, stage: str, budget_seconds: float | None, clock: Callable[[], float]) -> None:
         super().__init__(stage, budget_seconds, clock)
         self._iteration_started = self._start
@@ -60,7 +60,7 @@ def _category_text(phases: Sequence[_LabelledPhase]) -> str:
     return f"{measured_total} ({', '.join(unmeasured)})" if unmeasured else measured_total
 
 
-def format_iteration_attribution(iteration: int, wall_seconds: float, phases: IterationPhaseSeconds) -> str:
+def _format_iteration_attribution(iteration: int, wall_seconds: float, phases: _IterationPhaseSeconds) -> str:
     model_api = (("reviewer ensemble", phases.reviewer_ensemble), ("resolver container", phases.resolver_container))
     host_cpu = (("guards and push", phases.resolver_guards_and_push),)
     tests = (("local tests", phases.local_tests), ("CI wait", phases.ci_wait))
@@ -73,7 +73,7 @@ def format_iteration_attribution(iteration: int, wall_seconds: float, phases: It
 
 
 @contextlib.contextmanager
-def reviewer_ensemble_phase(context: FlowContext, clock: Callable[[], float]) -> Iterator[None]:
+def _reviewer_ensemble_phase(context: FlowContext, clock: Callable[[], float]) -> Generator[None]:
     record: _IterationRecord | None = getattr(context, _ITERATION_RECORD_ATTR, None)
     if record is None:
         yield
@@ -86,11 +86,11 @@ def reviewer_ensemble_phase(context: FlowContext, clock: Callable[[], float]) ->
 
 
 def _iteration_phases(
-    context: FlowContext, record: _IterationRecord, timer: AttributedIterationTimer
-) -> IterationPhaseSeconds:
-    resolver_pass = resolver_timing.take_resolver_pass_seconds(context)
+    context: FlowContext, record: _IterationRecord, timer: _AttributedIterationTimer
+) -> _IterationPhaseSeconds:
+    resolver_pass = resolver_timing._take_resolver_pass_seconds(context)
     # why: the test gate exposes no duration for its local test run, so local tests are reported as not measured.
-    return IterationPhaseSeconds(
+    return _IterationPhaseSeconds(
         reviewer_ensemble=record.reviewer_ensemble_seconds,
         resolver_container=resolver_pass.container,
         resolver_guards_and_push=resolver_pass.guards_and_push,
@@ -100,10 +100,10 @@ def _iteration_phases(
 
 
 @contextlib.contextmanager
-def attributed_iteration(rt: _LoopRuntime, iteration: int) -> Iterator[AttributedIterationTimer]:
-    timer = AttributedIterationTimer("review", rt.iteration_budget_seconds, rt.clock)
+def _attributed_iteration(rt: _LoopRuntime, iteration: int) -> Generator[_AttributedIterationTimer]:
+    timer = _AttributedIterationTimer("review", rt.iteration_budget_seconds, rt.clock)
     # why: a carried pre-pass can run a resolver before iteration 1, and its seconds belong to no iteration.
-    resolver_timing.take_resolver_pass_seconds(rt.context)
+    resolver_timing._take_resolver_pass_seconds(rt.context)
     record = _IterationRecord()
     setattr(rt.context, _ITERATION_RECORD_ATTR, record)
     try:
@@ -112,4 +112,4 @@ def attributed_iteration(rt: _LoopRuntime, iteration: int) -> Iterator[Attribute
         delattr(rt.context, _ITERATION_RECORD_ATTR)
         wall_seconds = timer.wall_seconds(rt.clock())
         phases = _iteration_phases(rt.context, record, timer)
-        rt.context.log(format_iteration_attribution(iteration, wall_seconds, phases))
+        rt.context.log(_format_iteration_attribution(iteration, wall_seconds, phases))

@@ -93,6 +93,7 @@ def _submit_self_approval_fallback(call: _GhCall) -> ReviewAttempt:
     try:
         fallback = _ran(call.github.post_review(call.target, _COMMENT_FLAG, call.report_text))
     except Exception as exc:
+        logger.warning("self-approval fallback review failed (%s)", type(exc).__name__)
         return _review_exception(_COMMENT_FLAG, True, exc)
     if fallback.returncode == 0:
         return ReviewAttempt(True, _COMMENT_FLAG, True, True, review_submitted_output(fallback.stdout, fallback=True))
@@ -111,6 +112,7 @@ def _submit_review(call: _GhCall, flag: str) -> ReviewAttempt:
             )
         logger.info("Author self-approval restriction encountered (HTTP 422). Falling back to official review comment.")
     except Exception as exc:
+        logger.warning("review submission failed (%s)", type(exc).__name__)
         return _review_exception(flag, False, exc)
     return _submit_self_approval_fallback(call)
 

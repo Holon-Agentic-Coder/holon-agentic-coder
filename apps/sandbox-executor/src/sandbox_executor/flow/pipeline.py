@@ -108,6 +108,7 @@ class PipelineEngine(_ReplanMixin, _StageBudgetMixin):
             with scope:
                 result = self.execute_stage(stage)
         except Exception as e:
+            logger.warning("stage execution failed (%s)", type(e).__name__)
             result = self.handle_stage_failure(stage, e)
         elapsed = timer.stop()
         budget_seconds = self.stage_budget_seconds(stage, result)

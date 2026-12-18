@@ -18,6 +18,10 @@ class UnmappedAgentRunnerError(ValueError):
     pass
 
 
+class MissingModelError(ValueError):
+    pass
+
+
 def default_model_for(agent: str) -> str:
     runner_id = normalise_agent_id(agent)
     if runner_id not in DEFAULT_MODELS:
@@ -75,7 +79,10 @@ def is_valid_model_for_runner(agent: str, model: str) -> bool:
 
 
 def normalise_model_and_effort(agent: str, model: str | None, effort: str | None = None) -> tuple[str, str | None]:
-    raw_model = (model or "").strip() or default_model_for(agent)
+    stripped = (model or "").strip()
+    if not stripped:
+        raise MissingModelError(f"Model is mandatory: no model was provided for {agent}.")
+    raw_model = stripped
     raw_lower = raw_model.lower()
     canonical = raw_model
     for cap in get_model_capabilities(agent):

@@ -92,6 +92,24 @@ def test_parse_keeps_checked_and_unchecked_items_and_joins_wrapped_lines() -> No
     assert parse_acceptance_items(markdown) == ["a", "b wraps onto the next line", "c", "d"]
 
 
+@pytest.mark.parametrize("fence", ["```", "~~~", "````"])
+def test_parse_skips_fenced_code_blocks_inside_an_acceptance_section(fence: str) -> None:
+    markdown = "\n".join(
+        [
+            "## Acceptance",
+            "- before the fence",
+            f"{fence}sh",
+            "# a shell comment, not a heading",
+            "- a fenced line, not an item",
+            "```" if fence == "````" else "",
+            fence,
+            "- after the fence",
+        ]
+    )
+
+    assert parse_acceptance_items(markdown) == ["before the fence", "after the fence"]
+
+
 def test_parse_ignores_lists_under_other_headings() -> None:
     markdown = "\n".join(["- before any heading", "## Context", "- [ ] context item", "## Acceptance", "- real"])
     assert parse_acceptance_items(markdown) == ["real"]

@@ -18,6 +18,7 @@ NO_FULL_SUITE = "the coverage record carries no passing full-suite run"
 _HEADING_RE = re.compile(r"^(#{1,6})\s+(.*?)\s*#*\s*$")
 _LIST_ITEM_RE = re.compile(r"^\s*(?:[-*]|\d+[.)])\s+(?:\[[ xX]\]\s*)?(?P<text>.*)$")
 _LEADING_MARKER_RE = re.compile(r"^(?:(?:[-*]|\d+[.)])\s+)?(?:\[[ xX]\]\s*)?")
+_FENCE_RE = re.compile(r"^ {0,3}(?P<fence>`{3,}|~{3,})")
 _BASE_SHA_RE = re.compile(r"^[0-9a-f]{7,40}$")
 _ISSUE_REF_RE = re.compile(r"^(?:(?P<repo>[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+))?#(?P<number>[1-9][0-9]*)$")
 _MIN_ACCEPTANCE_HEADING_LEVEL = 2
@@ -75,9 +76,26 @@ class _AcceptanceItemCollector:
             self._current.append(line.strip())
 
 
+def _closes_fence(line: str, fence: str) -> bool:
+    match = _FENCE_RE.match(line)
+    if match is None:
+        return False
+    marker = match.group("fence")
+    return marker[0] == fence[0] and len(marker) >= len(fence) and not line[match.end() :].strip()
+
+
 def parse_acceptance_items(markdown: str) -> list[str]:
     collector = _AcceptanceItemCollector()
+    open_fence: str | None = None
     for line in markdown.splitlines():
+        if open_fence is not None:
+            if _closes_fence(line, open_fence):
+                open_fence = None
+            continue
+        if (fence := _FENCE_RE.match(line)) is not None:
+            collector.flush()
+            open_fence = fence.group("fence")
+            continue
         heading = _heading_level_and_text(line)
         if heading is None:
             collector.on_line(line)

@@ -159,6 +159,27 @@ def test_opted_in_unreachable_endpoint_reports_the_endpoint(host_local_home, mon
     assert result.status is PreflightStatus.UNKNOWN
     assert not result.ok
     assert result.hint.startswith(LOCAL_ENDPOINT_UNREACHABLE_HINT_PREFIX)
+    assert connectivity_reason(result) == "connection refused"
+
+
+@pytest.mark.parametrize(
+    ("error", "reason"),
+    [
+        (TimeoutError("timed out"), "connection timed out"),
+        (UnicodeError("label empty or too long"), "DNS resolution failure"),
+        (OSError(113, "No route to host"), "network unreachable"),
+    ],
+)
+def test_unreachable_endpoint_result_is_waited_out_as_connectivity(host_local_home, monkeypatch, error, reason):
+    _opt_in_with_host_config(monkeypatch, _HOST_CONFIG_WITH_BASE_URL)
+
+    def _failing_connect(address, timeout):
+        raise error
+
+    monkeypatch.setattr(preflight_local_opt_in.socket, "create_connection", _failing_connect)
+    result = run_preflight_probe("pi-agent", _HOST_LOCAL_MODEL, runner_fn=_forbidden_runner)
+    assert result.hint.startswith(LOCAL_ENDPOINT_UNREACHABLE_HINT_PREFIX)
+    assert connectivity_reason(result) == reason
 
 
 def test_opted_in_reachable_endpoint_keeps_skipped_ok_result(host_local_home, monkeypatch):

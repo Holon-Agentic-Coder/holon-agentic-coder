@@ -51,14 +51,27 @@ def _endpoint_address(url: str) -> tuple[str, int] | None:
     return host, _HTTPS_DEFAULT_PORT if secure else _HTTP_DEFAULT_PORT
 
 
-def _first_unreachable(urls: list[str], connect: Callable[..., Any]) -> tuple[str, OSError] | None:
+def _connectivity_phrase(exc: Exception) -> str:
+    # why: the outage wait only recognises connectivity text, so a restarting local server must read as one
+    if isinstance(exc, ConnectionRefusedError):
+        return "connection refused"
+    if isinstance(exc, TimeoutError):
+        return "connection timed out"
+    if isinstance(exc, (socket.gaierror, ValueError)):
+        return "could not resolve host"
+    if isinstance(exc, ConnectionResetError):
+        return "connection reset"
+    return f"network is unreachable: {exc}"
+
+
+def _first_unreachable(urls: list[str], connect: Callable[..., Any]) -> tuple[str, Exception] | None:
     for url in urls:
         address = _endpoint_address(url)
         if address is None:
             continue
         try:
             connect(address, timeout=local_llm_health.HEALTH_TIMEOUT_SECONDS).close()
-        except OSError as exc:
+        except (OSError, ValueError) as exc:
             return url, exc
     return None
 
@@ -77,5 +90,6 @@ def unreachable_local_endpoint_hint(agent_id: str, model: str, connect: Callable
     url, exc = unreachable
     return (
         f"{LOCAL_ENDPOINT_UNREACHABLE_HINT_PREFIX}model {model!r} is served at {local_llm.redact_url(url)} "
-        f"({type(exc).__name__}); start the local model server or correct HOLON_LOCAL_BASE_URL."
+        f"({_connectivity_phrase(exc)}, {type(exc).__name__}); "
+        "start the local model server or correct HOLON_LOCAL_BASE_URL."
     )

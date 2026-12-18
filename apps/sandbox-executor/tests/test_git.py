@@ -253,6 +253,15 @@ def test_resolve_ref_refuses_option_like_refs_without_running_git(monkeypatch: p
     assert branch_exists(".", ref, check_remote=False) is False
 
 
+def test_resolve_ref_still_resolves_refs_with_inner_dash_segments(plan_repo: Path) -> None:
+    _git(plan_repo, "branch", "feature/-odd")
+
+    expected = _git(plan_repo, "rev-parse", "--verify", "feature/-odd")
+
+    assert resolve_ref(str(plan_repo), "feature/-odd") == expected
+    assert branch_exists(str(plan_repo), "feature/-odd", check_remote=False) is True
+
+
 def test_has_effective_diff_ledger_only_is_empty(plan_repo: Path) -> None:
     _write(plan_repo, "holon-knowledge/ledger/executions.jsonl", '{"status": "success"}\n')
     _commit_all(plan_repo)

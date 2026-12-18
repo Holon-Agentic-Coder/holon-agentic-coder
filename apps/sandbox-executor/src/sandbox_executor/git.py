@@ -74,8 +74,8 @@ def resolve_ref(repo_dir: str, ref: str) -> str | None:
         return None
 
     clean_ref = ref.strip()
-    # why: rev-parse --verify cannot take a '--' terminator, so option-like refs must be refused before git runs
-    if any(segment.startswith("-") for segment in clean_ref.split("/")):
+    # why: rev-parse --verify cannot take a '--' terminator, so leading option-like refs are refused here
+    if clean_ref.startswith("-"):
         return None
     res = GitRepository(repo_dir).rev_parse(clean_ref, verify=True, check=False)
     if res.returncode == 0 and res.stdout.strip():
@@ -85,7 +85,8 @@ def resolve_ref(repo_dir: str, ref: str) -> str | None:
 
 def branch_exists(repo_dir: str, branch_name: str, check_remote: bool = True) -> bool:
     clean_name = branch_name.strip()
-    if not clean_name:
+    # why: refs/heads/ prefixes hide a leading dash from resolve_ref's guard, so refuse option-like names here too
+    if not clean_name or clean_name.startswith("-"):
         return False
 
     if resolve_ref(repo_dir, f"refs/heads/{clean_name}") is not None:

@@ -19,7 +19,16 @@ from sandbox_executor.flow.stages.execute_resume_id import _log_adopted_executio
 from sandbox_executor.flow.stages.plan_decision import _over_budget_failure
 from sandbox_executor.flow.stages.sync_conflict import sync_conflict_result
 from sandbox_executor.git import changed_paths, run_git
+from sandbox_executor.launcher.docker_memory_admission import memory_size_label
 from sandbox_executor.redaction import redact_agent_secrets
+
+
+def _oom_failure_reason(oom_kills: dict[str, int], exit_code: int) -> str | None:
+    if not oom_kills:
+        return None
+    name, memory_limit_bytes = next(iter(oom_kills.items()))
+    limit = f"its {memory_size_label(memory_limit_bytes)} memory limit" if memory_limit_bytes else "an unreported limit"
+    return f"executor container {name} was OOM-killed (Docker State.OOMKilled true) at {limit}; exit code {exit_code}"
 
 
 class _OutcomeState(Protocol):

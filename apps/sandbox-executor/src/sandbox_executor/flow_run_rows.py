@@ -28,6 +28,7 @@ class RunAttempt:
     started_at: str
     ended_at: str
     exit_code: int
+    authorisation: dict[str, Any] | None = None
 
 
 def utc_clock_stamp() -> str:
@@ -94,6 +95,8 @@ def _append_row(log_dir: str, attempt: RunAttempt) -> dict[str, Any]:
         "halt_kind": halt_kind_for_exit_code(attempt.exit_code),
         "resume_of": earlier_rows_for_slug or None,
     }
+    if attempt.authorisation is not None:
+        row["authorisation"] = attempt.authorisation
     rows_path = os.path.join(log_dir, RUN_ROWS_FILENAME)
     # why: one write call per row keeps concurrent flows from interleaving half-written rows in runs.jsonl.
     with open(rows_path, "a", encoding="utf-8") as handle:

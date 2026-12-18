@@ -9,6 +9,7 @@ from collections.abc import Generator
 from typing import Any, TextIO
 
 from sandbox_executor import flow_run_rows
+from sandbox_executor.flow_authorisation import AUTHORISATION_RECORD_ATTRIBUTE
 from sandbox_executor.flow_watchdog import common_git_dir
 
 LOG_DIRECTORY_NAME = "holon-flow-logs"
@@ -103,7 +104,9 @@ def recording_flow_run(args: argparse.Namespace, argv: list[str] | None) -> Gene
             exit_code = _UNEXPECTED_FAILURE_EXIT_CODE
         sys.stdout, sys.stderr = original_streams
         _append_end_line_and_close(log_file, exit_code)
-        _record_flow_run_attempt(slug, log_directory, started_at, exit_code)
+        _record_flow_run_attempt(
+            slug, log_directory, started_at, exit_code, getattr(args, AUTHORISATION_RECORD_ATTRIBUTE, None)
+        )
 
 
 def _read_json_field(path: Any, field: str) -> str | None:
@@ -165,7 +168,9 @@ def _append_end_line_and_close(log_file: TextIO | None, exit_code: int) -> None:
         log_file.close()
 
 
-def _record_flow_run_attempt(slug: str, log_directory: str, started_at: str, exit_code: int) -> None:
+def _record_flow_run_attempt(
+    slug: str, log_directory: str, started_at: str, exit_code: int, authorisation: dict[str, Any] | None
+) -> None:
     # why: a flow run must never fail because recording failed, so the row append swallows every error.
     attempt = flow_run_rows.RunAttempt(
         slug=slug,
@@ -173,6 +178,7 @@ def _record_flow_run_attempt(slug: str, log_directory: str, started_at: str, exi
         started_at=started_at,
         ended_at=flow_run_rows.utc_clock_stamp(),
         exit_code=exit_code,
+        authorisation=authorisation,
     )
     with contextlib.suppress(OSError):
         flow_run_rows.append_run_row(log_directory, attempt)

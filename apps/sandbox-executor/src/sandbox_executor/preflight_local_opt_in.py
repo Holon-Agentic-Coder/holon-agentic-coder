@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import socket
 from collections.abc import Callable
-from typing import Any
+from typing import Any, cast
 from urllib.parse import urlsplit
 
 from sandbox_executor import agent_capabilities, local_llm, local_llm_health
@@ -67,7 +67,7 @@ def unreachable_local_endpoint_hint(agent_id: str, model: str, connect: Callable
     if normalise_agent_id(agent_id) != "pi" or not local_llm.local_llm_requested():
         return None
     try:
-        host_config = local_llm.host_models_json()
+        host_config = cast("dict | None", local_llm.host_models_json())
     except local_llm.LocalLLMConfigError:
         return None
     # why: resolved per call so a patched socket.create_connection reaches the check; a default binds at import

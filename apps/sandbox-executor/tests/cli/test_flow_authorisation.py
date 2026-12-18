@@ -13,6 +13,7 @@ import pytest
 from sandbox_executor import cli, flow_authorisation
 from sandbox_executor.cli import main
 from sandbox_executor.cli.commands import flow as flow_command
+from sandbox_executor.cli.logging import PACKAGE_LOGGER_NAME
 from sandbox_executor.flow_authorisation import FlowAuthorisation, authorise, authorise_flow_run
 from sandbox_executor.launcher import container_env
 
@@ -217,7 +218,7 @@ def _reported_decision(
     env: dict, capsys: pytest.CaptureFixture[str], caplog: pytest.LogCaptureFixture
 ) -> tuple[bool, str, str]:
     caplog.clear()
-    with caplog.at_level(logging.DEBUG):
+    with caplog.at_level(logging.DEBUG, logger=PACKAGE_LOGGER_NAME):
         allowed = authorise_flow_run(_flow_args(agent=OTHER_RUNNER, allow_overlap=True), env)
     captured = capsys.readouterr()
     assert captured.out == ""
@@ -446,7 +447,7 @@ def test_flow_never_shows_the_token(
 ) -> None:
     expected, presented_wrong = make_probe("m"), make_probe("w")
     flow.present_token(expected, f"{expected}\n")
-    with caplog.at_level(logging.DEBUG, logger="sandbox_executor"):
+    with caplog.at_level(logging.DEBUG, logger=PACKAGE_LOGGER_NAME):
         assert flow.exit_code("--allow-overlap", "--skip-preflight") == 0
         flow.monkeypatch.setenv(TOKEN_VARIABLE, presented_wrong)
         assert flow.exit_code("--allow-overlap", "--skip-preflight") == 1

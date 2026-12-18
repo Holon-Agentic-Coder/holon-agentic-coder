@@ -36,10 +36,10 @@ improve. See [metrics.md](metrics.md).
 
 ### Git as the universal state machine
 
-Each phase owns a branch. A phase transition is a branch creation or a merge. The state of any flow can therefore be
-read from its refs together with the ledgers, and a failed flow leaves `main` untouched. A checkpoint file,
-`.holon/flow/checkpoint-<slug>.json` in the target worktree, lets a stopped run resume. It is a resume aid, not the
-source of truth. See [git_flow.md](git_flow.md).
+Phases 1, 2, 3 and 5 each create a branch, phase 4 reviews the execution branch through a pull request, and phase 6 is
+the merge of that pull request. The state of any flow can therefore be read from its refs together with the ledgers, and
+a failed flow leaves `main` untouched. A checkpoint file, `.holon/flow/checkpoint-<slug>.json` in the target worktree,
+lets a stopped run resume. It is a resume aid, not the source of truth. See [git_flow.md](git_flow.md).
 
 ## 2. The six lifecycle phases
 
@@ -126,8 +126,9 @@ below its node.
 `ref_names.py` shortens the slug and keeps the timestamps, tickers and model codes.
 
 **Older descriptions.** Older descriptions write the plan segment as `P-{timestamp}-{agent}-{model}` and the execution
-segment as `E-{timestamp}-{action}`. The builders produce `{ticker}-{model code}` for both, and this document follows
-the builders.
+segment as `E-{timestamp}-{action}`. The builders produce `{ticker}-{model code}` for both. Section 2.2 of
+[git_flow.md](git_flow.md) still writes a sub-intent as a nested `I-{timestamp}-{slug}` node, where the builder produces
+`--{index}-{child slug}`. This document follows the builders.
 
 **Worked example.** The four branches of one flow, from root intent to calibration:
 
@@ -205,7 +206,10 @@ holon flow --checkpoint .holon/flow/checkpoint-my-task.json --from-stage review
 
 ### Step by step
 
-Each phase also has its own command. Running them by hand, in order, is equivalent to the unified run.
+Each phase also has its own command. Running them by hand, in order, is equivalent to the unified run. Steps 1 to 3 may
+start from the main checkout, which redirects them to the run's `flow-<slug>` worktree. Steps 4 and 5 refuse a worktree
+that has the default branch checked out and exit with an error: run them in the `flow-<slug>` worktree, or name it with
+`--target-worktree`.
 
 1. Create the root intent branch from an intent file.
 
@@ -225,15 +229,15 @@ Each phase also has its own command. Running them by hand, in order, is equivale
    holon execute I-1797559632-hac-flow-guide-concepts/P-1797559739-CLA-CF5.2/_
    ```
 
-4. Review the execution branch. `--max-iterations` and `--ensemble-size` set the limits of the loop. The target may also
-   be a pull request number.
+4. Review the execution branch, in the `flow-<slug>` worktree or with `--target-worktree`. `--max-iterations` and
+   `--ensemble-size` set the limits of the loop. The target may also be a pull request number.
 
    ```bash
    holon review-loop I-1797559632-hac-flow-guide-concepts/P-1797559739-CLA-CF5.2/E-1797560453-CLA-CF5.2/_
    ```
 
-5. Calibrate the execution branch. `--report-only` writes only the report, and `--no-commit` creates no branch and no
-   commit.
+5. Calibrate the execution branch, in the `flow-<slug>` worktree or with `--target-worktree`. `--report-only` writes
+   only the report, and `--no-commit` creates no branch and no commit.
 
    ```bash
    holon calibrate I-1797559632-hac-flow-guide-concepts/P-1797559739-CLA-CF5.2/E-1797560453-CLA-CF5.2/_
@@ -245,13 +249,14 @@ Each phase also has its own command. Running them by hand, in order, is equivale
 
 A flow runs across three layers. Each layer may do less than the one before it.
 
-- **The main checkout.** The operator runs the commands here. It acts as the control plane: it selects the repository
-  and the base branch. The flow never moves its `HEAD` and never works in a worktree that has the default branch checked
-  out.
-- **The flow worktree.** When the target worktree has the default branch checked out, the run happens in a Git worktree
-  named `flow-<slug>`, on the branch `flow-<slug>`, beside the main checkout. A target worktree on any other branch is
-  used as it is. Every stage of the run shares this one worktree. The host does the fetches, the pushes and the pull
-  request calls from here.
+- **The main checkout.** The operator starts `holon flow`, `holon intent`, `holon plan` and `holon execute` here. It
+  acts as the control plane: it selects the repository and the base branch. The flow never moves its `HEAD` and never
+  works in a worktree that has the default branch checked out.
+- **The flow worktree.** When the target worktree of one of those four commands has the default branch checked out, the
+  run happens in a Git worktree named `flow-<slug>`, on the branch `flow-<slug>`, beside the main checkout. A target
+  worktree on any other branch is used as it is. `holon review-loop` and `holon calibrate` are not redirected: they
+  refuse a default-branch worktree and are run in the flow worktree. Every stage of the run shares this one worktree.
+  The host does the fetches, the pushes and the pull request calls from here.
 - **The containerised sandbox.** Each agent dispatch runs in a fresh container that bind-mounts the flow worktree. The
   agent works in place and only commits. The repository config, the hooks and the admin files of other worktrees are
   read-only inside the container, and the container does not push.

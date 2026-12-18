@@ -159,6 +159,46 @@ def test_out_of_scope_paths_in_plan_row_touch_set_are_caught_even_when_omitted_f
     assert _out_of_scope_touch_set_paths(intent, "# Plan without touch set\n", plan_row) == ["src/hub.py"]
 
 
+@pytest.mark.parametrize("list_name", ["out_of_scope", "reserved"])
+def test_a_touch_set_path_matched_by_an_excluded_entry_is_refused_with_a_named_reason(list_name: str):
+    intent = {"scope": ["src/app.py"], list_name: ["src/hub.py"]}
+    plan = _plan_with_touch_set("src/app.py", "src/hub.py")
+    assert _out_of_scope_touch_set_paths(intent, plan) == [
+        f"src/hub.py matched the intent's {list_name} list; excluded by the intent"
+    ]
+
+
+def test_an_excluded_directory_entry_refuses_every_file_under_it():
+    intent = {"scope": ["src/app.py"], "reserved": ["lib/"]}
+    plan = _plan_with_touch_set("src/app.py", "lib/helper.py", "lib/extra.py")
+    assert _out_of_scope_touch_set_paths(intent, plan) == [
+        "lib/helper.py matched the intent's reserved list; excluded by the intent",
+        "lib/extra.py matched the intent's reserved list; excluded by the intent",
+    ]
+
+
+def test_an_excluded_path_is_refused_even_when_a_scope_expansion_records_it():
+    intent = {"scope": ["src/app.py"], "out_of_scope": ["src/hub.py"]}
+    plan = _plan_with_touch_set(
+        "src/app.py",
+        "src/hub.py",
+        extra_section="## Scope Expansion\n\n- `src/hub.py` — a recorded expansion cannot override the exclusion\n",
+    )
+    assert _out_of_scope_touch_set_paths(intent, plan) == [
+        "src/hub.py matched the intent's out_of_scope list; excluded by the intent"
+    ]
+
+
+def test_a_recorded_scope_expansion_still_accepts_a_path_outside_the_intent_scope():
+    intent = {"scope": ["src/app.py"], "out_of_scope": ["vendor/"]}
+    plan = _plan_with_touch_set(
+        "src/app.py",
+        "lib/helper.py",
+        extra_section="## Scope Expansion\n\n- `lib/helper.py` — proven needed by the change\n",
+    )
+    assert _out_of_scope_touch_set_paths(intent, plan) == []
+
+
 def test_plan_scope_failure_message_names_branch_and_paths():
     msg = _plan_scope_failure_message("I-1/P-1/_", ["src/hub.py", "src/other.py"])
     assert "I-1/P-1/_" in msg

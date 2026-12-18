@@ -17,6 +17,7 @@ from sandbox_executor.flow import (
     sync_row,
 )
 from sandbox_executor.flow.end_of_flow_sync import MAX_END_OF_FLOW_REENTRIES, MAX_UNKNOWN_MERGEABILITY_PROBES
+from sandbox_executor.flow.github.ci_reverify import approved_head_of
 from sandbox_executor.flow.github.mergeability_policy import gh_view_verdict
 
 _CLEAN = {"mergeable": "MERGEABLE", "merge_state_status": "CLEAN", "is_dirty": False}
@@ -498,3 +499,100 @@ def test_probe_mergeability_forwards_review_proxy_env(tmp_path, monkeypatch):
     assert probe_recorder.calls == [
         ((ctx.target_worktree, str(ctx.execution_branch), "main"), {"proxy_env": expected_proxy})
     ]
+
+
+def _recording_stage_driver(tmp_path, results_by_stage):
+    ctx = _make_context(tmp_path)
+    observed_keys: dict[str, list[set[str]]] = {}
+
+    def run_stage(stage: FlowStage) -> StageResult:
+        observed_keys.setdefault(stage.value, []).append(set(ctx.stage_results))
+        return results_by_stage[stage.value](ctx)
+
+    def record(stage: FlowStage, result: StageResult) -> None:
+        ctx.stage_results[stage.value] = result
+
+    return ctx, run_stage, record, observed_keys
+
+
+def _merged_seams(verdicts):
+    return EndOfFlowSeams(
+        mergeability_probe=lambda *_: next(verdicts),
+        sync_runner=lambda _: SyncResult(status="merged", head_before="a", head_after="b", target_sha="t"),
+    )
+
+
+def test_reentry_starts_stage_4_without_stale_stage_results(tmp_path):
+    earlier_review = _approved_review()
+    earlier_calibrate = StageResult(stage=FlowStage.CALIBRATE, status=StageStatus.SUCCESS)
+    results = {
+        FlowStage.REVIEW.value: lambda _: _approved_review(),
+        FlowStage.CALIBRATE.value: lambda _: StageResult(stage=FlowStage.CALIBRATE, status=StageStatus.SUCCESS),
+    }
+    ctx, run_stage, record, observed_keys = _recording_stage_driver(tmp_path, results)
+    ctx.stage_results["review"] = earlier_review
+    ctx.stage_results["calibrate"] = earlier_calibrate
+
+    res = finish_flow(ctx, run_stage, record, seams=_merged_seams(iter([_DIRTY, _CLEAN])))
+
+    assert res.clean is True
+    assert list(observed_keys) == ["review", "calibrate"]
+    assert observed_keys["review"] == [set()]
+    assert observed_keys["calibrate"] == [{"review"}]
+    assert ctx.stage_results["review"] is not earlier_review
+    assert ctx.stage_results["calibrate"] is not earlier_calibrate
+
+
+def test_reentry_calibrate_reads_the_new_approved_head(tmp_path):
+    earlier_review = _approved_review()
+    earlier_review.payload["consensus"]["target_commit"] = "old-head"
+    new_review = StageResult(
+        stage=FlowStage.REVIEW,
+        status=StageStatus.APPROVED,
+        payload={"consensus": {"approved": True, "target_commit": "new-head"}, "approved": True},
+    )
+    heads_seen: list[str | None] = []
+
+    def fake_calibrate(context: FlowContext) -> StageResult:
+        heads_seen.append(approved_head_of(context))
+        return StageResult(stage=FlowStage.CALIBRATE, status=StageStatus.SUCCESS)
+
+    results = {FlowStage.REVIEW.value: lambda _: new_review, FlowStage.CALIBRATE.value: fake_calibrate}
+    ctx, run_stage, record, _ = _recording_stage_driver(tmp_path, results)
+    ctx.stage_results["review"] = earlier_review
+
+    res = finish_flow(ctx, run_stage, record, seams=_merged_seams(iter([_DIRTY, _CLEAN])))
+
+    assert res.clean is True
+    assert heads_seen == ["new-head"]
+
+
+def test_reentry_with_unapproved_review_keeps_the_earlier_calibrate_result(tmp_path):
+    earlier_calibrate = StageResult(stage=FlowStage.CALIBRATE, status=StageStatus.SUCCESS)
+    failed_review = StageResult(stage=FlowStage.REVIEW, status=StageStatus.FAILED, error="re-entered review broke")
+    results = {FlowStage.REVIEW.value: lambda _: failed_review}
+    ctx, run_stage, record, observed_keys = _recording_stage_driver(tmp_path, results)
+    ctx.stage_results["review"] = _approved_review()
+    ctx.stage_results["calibrate"] = earlier_calibrate
+
+    res = finish_flow(ctx, run_stage, record, seams=_merged_seams(iter([_DIRTY])))
+
+    assert res.blocked is True
+    assert list(observed_keys) == ["review"]
+    assert ctx.stage_results["review"] is failed_review
+    assert ctx.stage_results["calibrate"] is earlier_calibrate
+
+
+def test_reentry_with_calibration_skipped_keeps_the_earlier_calibrate_result(tmp_path):
+    earlier_calibrate = StageResult(stage=FlowStage.CALIBRATE, status=StageStatus.SUCCESS)
+    results = {FlowStage.REVIEW.value: lambda _: _approved_review()}
+    ctx, run_stage, record, observed_keys = _recording_stage_driver(tmp_path, results)
+    ctx.stage_results["review"] = _approved_review()
+    ctx.stage_results["calibrate"] = earlier_calibrate
+    ctx.skip_calibrate = True
+
+    res = finish_flow(ctx, run_stage, record, seams=_merged_seams(iter([_DIRTY, _CLEAN])))
+
+    assert res.clean is True
+    assert list(observed_keys) == ["review"]
+    assert ctx.stage_results["calibrate"] is earlier_calibrate

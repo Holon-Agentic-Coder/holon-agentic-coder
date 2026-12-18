@@ -163,20 +163,30 @@ def _save_in_flight_checkpoint(context: FlowContext, stage: FlowStage) -> None:
 
 
 def _reenter_review_and_calibrate(context: FlowContext, run_stage: _RunStage, record: _RecordStage) -> str | None:
-    restart_review_passes(context)
-    _save_in_flight_checkpoint(context, FlowStage.REVIEW)
-    review = run_stage(FlowStage.REVIEW)
-    record(FlowStage.REVIEW, review)
-    if review.status != StageStatus.APPROVED:
-        return review.error or f"re-entered Stage 4 ended with status '{review.status.value}'"
-    if not context.skip_calibrate and context.auto_calibrate:
-        _save_in_flight_checkpoint(context, FlowStage.CALIBRATE)
-        calibrate = calibrate_with_review_restart(context, run_stage, record)
-        if calibrate.status == StageStatus.FAILED:
-            return calibrate.error or "re-entered Stage 5 calibration failed"
-        if not approval_stands(context, review):
-            return "Stage 4 approval was withdrawn during re-entered Stage 5 calibration"
-    return None
+    earlier_results = {
+        key: context.stage_results.pop(key)
+        for key in (FlowStage.REVIEW.value, FlowStage.CALIBRATE.value)
+        if key in context.stage_results
+    }
+    try:
+        restart_review_passes(context)
+        _save_in_flight_checkpoint(context, FlowStage.REVIEW)
+        review = run_stage(FlowStage.REVIEW)
+        record(FlowStage.REVIEW, review)
+        if review.status != StageStatus.APPROVED:
+            return review.error or f"re-entered Stage 4 ended with status '{review.status.value}'"
+        if not context.skip_calibrate and context.auto_calibrate:
+            _save_in_flight_checkpoint(context, FlowStage.CALIBRATE)
+            calibrate = calibrate_with_review_restart(context, run_stage, record)
+            if calibrate.status == StageStatus.FAILED:
+                return calibrate.error or "re-entered Stage 5 calibration failed"
+            if not approval_stands(context, review):
+                return "Stage 4 approval was withdrawn during re-entered Stage 5 calibration"
+        return None
+    finally:
+        # why: setdefault keeps the results record() stored while an early exit restores the earlier ones.
+        for key, result in earlier_results.items():
+            context.stage_results.setdefault(key, result)
 
 
 def finish_flow(

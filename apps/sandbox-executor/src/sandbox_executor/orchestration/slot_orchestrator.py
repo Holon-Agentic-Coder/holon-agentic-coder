@@ -6,6 +6,7 @@ import time
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any, Protocol
 
 from sandbox_executor.orchestration.flow_exit import (
     FlowExitClassification,
@@ -58,39 +59,65 @@ def _child_env(env_var_names: Iterable[str], environ: Mapping[str, str] | None =
     return resolved
 
 
-def _state_stamp(path: Path) -> tuple[bool, float]:
+def _state_mtime_ns(path: Path) -> int:
     try:
-        stat = path.stat()
+        return path.stat().st_mtime_ns
     except OSError:
-        return (False, 0.0)
-    return (True, stat.st_mtime)
+        return 0
 
 
-def _default_launcher(row: SlotRow, child_env: dict[str, str]) -> int:
-    # why: launching a flow goes through the holon CLI so the orchestrator holds no merge or override authority
-    # why: the flow starts non-blocking so the grace window observes the running flow instead of a finished terminal
-    # why: state file, which would record every completed launch as failed and relaunch it forever
-    subprocess.Popen(["holon", "flow", row.slot_id], env=child_env)
-    return 0
+@dataclass(frozen=True)
+class LaunchedChild:
+    # why: poll returns None while the child runs and its exit code once it is gone, which is how the orchestrator
+    # why: tells a live flow from one that exited inside the grace window
+    poll: Callable[[], int | None]
 
 
-def _no_pr_files_available() -> frozenset[str] | None:
-    return None
+class FlowLauncher(Protocol):
+    def launch(self, row: SlotRow, child_env: dict[str, str]) -> LaunchedChild: ...
+
+    def reap(self) -> None: ...
 
 
-def _no_cards() -> tuple[dict[str, object], ...]:
-    return ()
+class SubprocessLauncher:
+    # why: the child handle is retained so the orchestrator can poll it instead of leaking a defunct process
+    def __init__(self) -> None:
+        self._children: dict[str, subprocess.Popen[bytes]] = {}
+
+    def launch(self, row: SlotRow, child_env: dict[str, str]) -> LaunchedChild:
+        # why: launching a flow goes through the holon CLI so the orchestrator holds no merge or override authority
+        # why: the flow starts non-blocking so the grace window observes the running flow instead of a finished one
+        child = subprocess.Popen(["holon", "flow", row.slot_id], env=child_env)
+        self._children[row.slot_id] = child
+        return LaunchedChild(poll=child.poll)
+
+    def reap(self) -> None:
+        # why: poll is what reaps an exited child, so dropping the handle here keeps the daemon free of zombies
+        for slot_id, child in list(self._children.items()):
+            if child.poll() is not None:
+                del self._children[slot_id]
+
+
+def _launch_survived(exit_code: int | None, flow_state: dict[str, Any] | None, freshly_written: bool) -> bool:
+    # why: a flow still running after the grace window is alive whatever is on disk; a state file written by a running
+    # why: flow is reconciled on the next pass, and failing it now would release the lease under a live flow
+    if exit_code is None:
+        return True
+    # why: a state file written during the grace window is this launch's own terminal state, so a flow that finished
+    # why: its work in time counts as launched rather than as an instant exit that would relaunch it forever
+    return freshly_written and exit_code == 0 and classify_flow_exit(flow_state, exit_code).flow_class == "ready"
 
 
 @dataclass(frozen=True)
 class OrchestratorSeams:
-    launcher: Callable[[SlotRow, dict[str, str]], int] = _default_launcher
+    launcher: FlowLauncher = field(default_factory=SubprocessLauncher)
     now: Callable[[], float] = time.time
     sleep: Callable[[float], None] = time.sleep
     host_probe: Callable[[], HostReading] = stdlib_host_reading
-    read_open_pr_files: Callable[[], frozenset[str] | None] = _no_pr_files_available
-    read_intent_cards: Callable[[], Iterable[dict[str, object]]] = _no_cards
-    read_finished_flows: Callable[[], Iterable[dict[str, object]]] = _no_cards
+    # why: an uninjected reader reports nothing rather than guessing data, so an empty run never fabricates work
+    read_open_pr_files: Callable[[], frozenset[str] | None] = lambda: None
+    read_intent_cards: Callable[[], Iterable[dict[str, object]]] = lambda: ()
+    read_finished_flows: Callable[[], Iterable[dict[str, object]]] = lambda: ()
     budget: GitHubRequestBudget | None = None
 
 
@@ -136,6 +163,7 @@ class SlotOrchestrator:
         self._draining: set[str] = set()
 
     def run_pass(self) -> dict[str, object]:
+        self._seams.launcher.reap()
         rows = load_slot_table(self._slot_table_path)
         now = self._seams.now()
         running = self._running_slots()
@@ -249,14 +277,14 @@ class SlotOrchestrator:
             return None
         child_env = _child_env(row.env_var_names)
         state_path = flow_state_path(self._state_dir, row.slot_id)
-        stamp_before = _state_stamp(state_path)
-        exit_code = self._seams.launcher(row, child_env)
+        stamp_before = _state_mtime_ns(state_path)
+        child = self._seams.launcher.launch(row, child_env)
         self._seams.sleep(self._grace_seconds)
+        exit_code = child.poll()
         flow_state = read_flow_state(self._state_dir, row.slot_id)
-        # why: a state file unchanged since before the launch is a stale terminal state from an earlier run of this
-        # why: slot, so the new flow simply has not written its own state yet and the slot still counts as alive
-        untouched = flow_state is not None and _state_stamp(state_path) == stamp_before
-        alive = exit_code == 0 and (flow_state is None or untouched)
+        # why: an unchanged stamp means a stale terminal state from an earlier run of this slot, not the new flow's own
+        freshly_written = flow_state is not None and _state_mtime_ns(state_path) != stamp_before
+        alive = _launch_survived(exit_code, flow_state, freshly_written)
         self._ledger.record_launch(
             LaunchRecord(
                 slot_id=row.slot_id,

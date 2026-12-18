@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+import subprocess
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -11,12 +13,15 @@ from sandbox_executor.orchestration.slot_orchestrator import (
     CAUSE_ENTRY_SKIPPED,
     CAUSE_HOST_LIMIT,
     CAUSE_QUEUE_EMPTY,
+    LaunchedChild,
     OrchestratorSeams,
     SlotOrchestrator,
+    SubprocessLauncher,
 )
-from sandbox_executor.orchestration.slot_table import SlotTableError
+from sandbox_executor.orchestration.slot_table import SlotRow, SlotTableError
 
 SECRET_VALUE = "ghp_super_secret_value"
+_LAUNCH_HOOK = Callable[[SlotRow, dict[str, str]], "int | None"]
 
 
 def _write_table(tmp_path: Path, rows: list[dict[str, object]]) -> Path:
@@ -42,20 +47,42 @@ def _card(entry_id: str, files: list[str] | None = None) -> dict[str, object]:
     return {"entry_id": entry_id, "files": files or [], "launch_ready": True}
 
 
+class _FakeLauncher:
+    # why: the hook returns None for a child still running and an exit code for one that already exited, which is
+    # why: exactly what the real launcher's retained handle reports after the grace window
+    def __init__(self, on_launch: _LAUNCH_HOOK) -> None:
+        self.reaped = 0
+        self.exit_codes: dict[str, int | None] = {}
+        self._on_launch = on_launch
+
+    def launch(self, row: SlotRow, child_env: dict[str, str]) -> LaunchedChild:
+        self.exit_codes[row.slot_id] = self._on_launch(row, child_env)
+        return LaunchedChild(poll=lambda: self.exit_codes.get(row.slot_id))
+
+    def reap(self) -> None:
+        self.reaped += 1
+
+
 class _FakeSeams:
-    def __init__(self, *, cards: list[dict[str, object]] | None = None, budget: GitHubRequestBudget | None = None):
+    def __init__(
+        self, *, cards: list[dict[str, object]] | None = None, budget: GitHubRequestBudget | None = None
+    ) -> None:
         self.launches: list[tuple[str, dict[str, str]]] = []
         self.slept: list[float] = []
+        self.launcher = _FakeLauncher(self._record_launch)
         self._cards = cards if cards is not None else []
         self._budget = budget
 
-    def launcher(self, row, child_env) -> int:
+    def _record_launch(self, row: SlotRow, child_env: dict[str, str]) -> int | None:
         self.launches.append((row.slot_id, child_env))
-        return 0
+        return None
 
-    def seams(self, **overrides) -> OrchestratorSeams:
-        base = {
-            "launcher": self.launcher,
+    def seams(self, **overrides: object) -> OrchestratorSeams:
+        launcher = overrides.pop("launcher", None) or self.launcher
+        if callable(launcher):
+            launcher = _FakeLauncher(launcher)
+        base: dict[str, object] = {
+            "launcher": launcher,
             "now": lambda: 1_000.0,
             "sleep": self.slept.append,
             "host_probe": lambda: HostReading(cpu_load=0.5, free_memory_mb=8_192.0),
@@ -141,10 +168,10 @@ def test_a_ready_flow_queues_an_acceptance_entry_that_refills_the_open_slot(tmp_
     fake = _FakeSeams(cards=[_card("card-1")])
     state_dir = tmp_path / "state"
 
-    def relaunching_launcher(row, child_env) -> int:
+    def relaunching_launcher(row, child_env) -> int | None:
         fake.launches.append((row.slot_id, child_env))
         (state_dir / f"state-{row.slot_id}.json").unlink(missing_ok=True)
-        return 0
+        return None
 
     orchestrator = _orchestrator(tmp_path, fake.seams(launcher=relaunching_launcher), [_slot_row("slot-1")])
     orchestrator.run_pass()
@@ -174,15 +201,15 @@ def test_a_launch_that_exits_at_once_is_recorded_failed_and_refilled_in_the_same
     fake = _FakeSeams(cards=[_card("card-doomed", ["a.py"]), _card("card-next", ["b.py"])])
     state_dir = tmp_path / "state"
 
-    def dying_first_launcher(row, child_env) -> int:
+    def dying_first_launcher(row, child_env) -> int | None:
         fake.launches.append((row.slot_id, child_env))
         state_path = state_dir / f"state-{row.slot_id}.json"
         if len(fake.launches) == 1:
             state_dir.mkdir(parents=True, exist_ok=True)
             state_path.write_text(json.dumps({"status": "halted"}), encoding="utf-8")
-        else:
-            state_path.unlink(missing_ok=True)
-        return 0
+            return 0
+        state_path.unlink(missing_ok=True)
+        return None
 
     seams = fake.seams(launcher=dying_first_launcher)
     orchestrator = _orchestrator(tmp_path, seams, [_slot_row("slot-1")])
@@ -341,6 +368,80 @@ def test_launch_rows_carry_the_declared_slot_agent_model_and_files(tmp_path: Pat
     assert row["agent"] == "pi-agent/test"
     assert row["model"] == "m1"
     assert row["files"] == ["a.py"]
+
+
+def test_a_child_that_exits_inside_the_grace_window_without_a_state_file_fails_the_launch(
+    tmp_path: Path,
+) -> None:
+    fake = _FakeSeams(cards=[_card("card-doomed", ["a.py"]), _card("card-next", ["b.py"])])
+    state_dir = tmp_path / "state"
+
+    def vanishing_first_launcher(row, child_env) -> int | None:
+        fake.launches.append((row.slot_id, child_env))
+        return None if len(fake.launches) > 1 else 1
+
+    orchestrator = _orchestrator(tmp_path, fake.seams(launcher=vanishing_first_launcher), [_slot_row("slot-1")])
+    payload = orchestrator.run_pass()
+    ledger = LaunchLedger(state_dir / "launch-ledger.jsonl")
+    assert [row["outcome"] for row in ledger.rows() if row.get("kind") == "launch"] == ["failed", "launched"]
+    assert payload["slots"][0]["entry_id"] == "card-next"
+
+
+def test_a_flow_that_completes_inside_the_grace_window_is_recorded_launched(tmp_path: Path) -> None:
+    fake = _FakeSeams(cards=[_card("card-1")])
+    state_dir = tmp_path / "state"
+
+    def completing_launcher(row, child_env) -> int | None:
+        fake.launches.append((row.slot_id, child_env))
+        state_dir.mkdir(parents=True, exist_ok=True)
+        (state_dir / f"state-{row.slot_id}.json").write_text(json.dumps({"status": "ready"}), encoding="utf-8")
+        return 0
+
+    orchestrator = _orchestrator(tmp_path, fake.seams(launcher=completing_launcher), [_slot_row("slot-1")])
+    payload = orchestrator.run_pass()
+    ledger = LaunchLedger(state_dir / "launch-ledger.jsonl")
+    assert [row["outcome"] for row in ledger.rows() if row.get("kind") == "launch"] == ["launched"]
+    assert (payload["slots"][0]["state"], payload["slots"][0]["entry_id"]) == ("running", "card-1")
+
+
+def test_every_pass_reaps_the_launched_children(tmp_path: Path) -> None:
+    fake = _FakeSeams(cards=[_card("card-1")])
+    orchestrator = _orchestrator(tmp_path, fake.seams(), [_slot_row("slot-1")])
+    orchestrator.run_pass()
+    orchestrator.run_pass()
+    assert fake.launcher.reaped == 2
+
+
+def test_the_default_launcher_retains_its_handle_and_reaps_exited_children(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    spawned: list[list[str]] = []
+
+    class _Child:
+        def __init__(self) -> None:
+            self.polls = 0
+            self.code: int | None = None
+
+        def poll(self) -> int | None:
+            self.polls += 1
+            return self.code
+
+    child = _Child()
+
+    def fake_popen(argv: list[str], env: dict[str, str]) -> _Child:
+        spawned.append(argv)
+        return child
+
+    monkeypatch.setattr(subprocess, "Popen", fake_popen)
+    launcher = SubprocessLauncher()
+    row = SlotRow("slot-1", "agent", "model", "local", (), True)
+    assert launcher.launch(row, {}).poll() is None
+    child.code = 0
+    launcher.reap()
+    polls_after_reap = child.polls
+    launcher.reap()
+    assert child.polls == polls_after_reap
+    assert spawned == [["holon", "flow", "slot-1"]]
 
 
 def test_a_malformed_table_is_refused_before_any_launch(tmp_path: Path) -> None:

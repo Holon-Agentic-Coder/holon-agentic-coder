@@ -9,7 +9,6 @@ import tempfile
 from collections.abc import Callable
 from typing import Any
 
-from sandbox_executor.agent_defaults import FALLBACK_AGENT
 from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.dispatch import _dispatch_role
 from sandbox_executor.flow.git_refs import _resolve_branch_ref
@@ -199,7 +198,7 @@ def _build_review_container_args(
     target_ref = target.raw or target.head_branch or "HEAD"
     container_args = [
         target_ref,
-        context.agent or FALLBACK_AGENT,
+        context.agent or "inherit",
         context.model or "inherit",
         f"--max-iterations={_ENGINE_PASSES_PER_DISPATCH}",
         f"--iteration={iteration}",

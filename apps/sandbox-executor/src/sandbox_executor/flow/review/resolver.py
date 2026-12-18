@@ -11,7 +11,6 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from sandbox_executor.agent_defaults import FALLBACK_AGENT
 from sandbox_executor.flow import host_remote
 from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.dispatch import _dispatch_role
@@ -173,7 +172,7 @@ def _dispatch_review_resolver(
     target_ref = target.raw or target.head_branch or "HEAD"
     container_args = [
         target_ref,
-        context.agent or FALLBACK_AGENT,
+        context.agent or "inherit",
         context.model or "inherit",
         "--resolve",
         f"--max-iterations={_ENGINE_PASSES_PER_DISPATCH}",

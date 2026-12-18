@@ -281,11 +281,11 @@ def resolve_model(
             agent, env["HOLON_MODEL"].strip(), "env", "HOLON_MODEL", validate=validate
         )
     else:
-        hint = _format_available_models_hint(agent)
+        example = DEFAULT_MODELS.get(normalise_agent_id(agent))
+        example_hint = f" (e.g. {example} for {canonical_agent_name(agent)})" if example else ""
         raise MissingModelError(
             "Model is mandatory: no --model or HOLON_MODEL provided. "
-            f"Provide --model or set HOLON_MODEL (e.g. {default_model_for(agent)} for {canonical_agent_name(agent)})."
-            f"{hint}"
+            f"Provide --model or set HOLON_MODEL{example_hint}.{_format_available_models_hint(agent)}"
         )
     if log:
         logger.info(resolution.describe("Model"))

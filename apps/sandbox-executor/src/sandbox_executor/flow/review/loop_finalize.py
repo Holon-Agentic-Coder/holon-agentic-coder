@@ -6,7 +6,6 @@ import logging
 import os
 from typing import Any
 
-from sandbox_executor.agent_defaults import FALLBACK_AGENT
 from sandbox_executor.entrypoint.execution_workspace import workspace_mounted
 from sandbox_executor.flow.calibrate_rerun import review_calibration_freshness
 from sandbox_executor.flow.git_refs import _resolve_review_commit
@@ -288,7 +287,7 @@ def _finalize_loop(rt: _LoopRuntime, state: _ReviewLoopState) -> dict[str, Any]:
     consensus_data = _build_consensus_data(
         state,
         _ConsensusMetadata(
-            rt.context.agent or FALLBACK_AGENT,
+            rt.context.agent or "inherit",
             rt.context.model or "inherit",
             rt.ensemble_size,
             base_branch,

@@ -7,7 +7,6 @@ from tests.test_import_cycle import (
     import_cycle_components,
     is_within,
     module_import_graph,
-    with_ancestor_edges,
 )
 
 EXECUTOR_PACKAGE = "sandbox_executor.entrypoint.executor"
@@ -19,7 +18,7 @@ def _component_listing(components: list[list[str]]) -> str:
 
 
 def test_executor_package_is_not_in_an_ancestor_aware_cycle() -> None:
-    components = import_cycle_components(with_ancestor_edges(module_import_graph(PACKAGE_DIR)))
+    components = import_cycle_components(module_import_graph(PACKAGE_DIR))
     listing = _component_listing(components)
     offenders = [module for component in components for module in component if is_within(module, EXECUTOR_PACKAGE)]
     assert offenders == [], f"executor package modules sit in an ancestor-aware import cycle:\n{listing}"

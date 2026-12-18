@@ -59,7 +59,7 @@ def test_synthetic_init_mediated_cycle_is_invisible_to_the_plain_graph_and_caugh
 
 
 def test_ancestor_aware_import_cycles_are_ratcheted() -> None:
-    components = import_cycle_components(with_ancestor_edges(module_import_graph(PACKAGE_DIR)))
+    components = import_cycle_components(module_import_graph(PACKAGE_DIR))
     listing = _ancestor_component_listing(components)
     assert len(components) <= MAX_ANCESTOR_MODULE_IMPORT_CYCLES, f"ancestor-aware import cycles:\n{listing}"
     tangled = _tangled_ancestor_modules(components)

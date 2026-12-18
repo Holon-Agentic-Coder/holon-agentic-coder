@@ -1,9 +1,12 @@
 from __future__ import annotations
 
+import logging
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
 from sandbox_executor.cli.commands import _flow_terminal as terminal
+from sandbox_executor.cli.logging import PACKAGE_LOGGER_NAME, configure_cli_logging
 from sandbox_executor.flow.context import FlowStage, StageResult, StageStatus
 from sandbox_executor.flow.limit_wait import BEYOND_WINDOW, LIMIT_WAIT_KEY
 from sandbox_executor.flow_completion_notice import ENV_NTFY_SERVER, ENV_NTFY_TOPIC, ENV_NTFY_TOPIC_FILE
@@ -39,6 +42,17 @@ def _record_notices(monkeypatch: pytest.MonkeyPatch, sent: bool = True) -> Recor
 def _clear_ntfy_topic(monkeypatch: pytest.MonkeyPatch) -> None:
     for name in (ENV_NTFY_TOPIC, ENV_NTFY_TOPIC_FILE, ENV_NTFY_SERVER):
         monkeypatch.delenv(name, raising=False)
+
+
+@pytest.fixture
+def cli_stderr_logging(caplog: pytest.LogCaptureFixture) -> Iterator[None]:
+    package_logger = logging.getLogger(PACKAGE_LOGGER_NAME)
+    handlers_before = list(package_logger.handlers)
+    caplog.set_level(logging.INFO, logger=PACKAGE_LOGGER_NAME)
+    configure_cli_logging()
+    yield
+    for handler in set(package_logger.handlers) - set(handlers_before):
+        package_logger.removeHandler(handler)
 
 
 def _ready_run(monkeypatch: pytest.MonkeyPatch, worktree: Path) -> int:
@@ -92,6 +106,7 @@ def test_notice_failure_leaves_exit_status_zero(monkeypatch: pytest.MonkeyPatch,
     assert state["status"] == "ready"
 
 
+@pytest.mark.usefixtures("cli_stderr_logging")
 def test_missing_topic_leaves_output_and_exit_status_unchanged(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

@@ -88,7 +88,8 @@ def send_completion_notice(
     environ = os.environ if environ is None else environ
     topic = resolve_ntfy_topic(environ)
     if topic is None:
-        logger.info("no ntfy topic is configured; the completion notice is skipped")
+        # why: the holon CLI prints INFO to stderr, and an unconfigured topic must leave the flow output unchanged
+        logger.debug("no ntfy topic is configured; the completion notice is skipped")
         return False
     url = f"{_ntfy_server(environ).rstrip('/')}/{topic}"
     try:

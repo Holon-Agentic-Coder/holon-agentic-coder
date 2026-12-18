@@ -10,6 +10,7 @@ MF_OPTION_CLUSTER := $(filter-out -%,$(MF_OPTION_CLUSTER))
 DRY_RUN := $(if $(findstring n,$(MF_OPTION_CLUSTER)),1,)
 
 CI ?= false
+MIN_MAKE_VERSION ?= 3.81
 
 ifeq ($(CI),true)
 AUTO_INSTALL ?= false
@@ -268,13 +269,40 @@ check-prerequisites:
 	@if [ -n "$(DRY_RUN)" ]; then exit 0; fi; \
 	ERRORS=0; \
 	WARNINGS=0; \
+	dotted_version_at_least() { \
+		found_rest="$$1"; minimum_rest="$$2"; \
+		while [ -n "$$found_rest" ] || [ -n "$$minimum_rest" ]; do \
+			found_part="$${found_rest%%.*}"; minimum_part="$${minimum_rest%%.*}"; \
+			case "$$found_rest" in *.*) found_rest="$${found_rest#*.}" ;; *) found_rest="" ;; esac; \
+			case "$$minimum_rest" in *.*) minimum_rest="$${minimum_rest#*.}" ;; *) minimum_rest="" ;; esac; \
+			if [ "$${found_part:-0}" -gt "$${minimum_part:-0}" ] 2>/dev/null; then return 0; fi; \
+			if ! [ "$${found_part:-0}" -eq "$${minimum_part:-0}" ] 2>/dev/null; then return 1; fi; \
+		done; \
+		return 0; \
+	}; \
+	if [ "$(DETECTED_OS)" = "Darwin" ]; then \
+		MAKE_INSTALL_HINT="Install a newer GNU Make via: brew install make (Homebrew installs it as gmake)"; \
+	else \
+		MAKE_INSTALL_HINT="Install a newer GNU Make from your distribution's make package, for example: sudo apt install make"; \
+	fi; \
 	printf "%-32s " "Checking GNU Make..."; \
 	MAKE_OUT="$$($(MAKE) --version 2>/dev/null | head -n 1 || true)"; \
-	if echo "$$MAKE_OUT" | grep -q "GNU Make"; then \
+	MAKE_VER=""; \
+	for make_out_word in $$MAKE_OUT; do \
+		case "$$make_out_word" in \
+			[0-9]*) MAKE_VER="$${make_out_word%%[!0-9.]*}"; break ;; \
+		esac; \
+	done; \
+	if ! echo "$$MAKE_OUT" | grep -q "GNU Make"; then \
+		echo "$(COLOR_YELLOW)⚠️  Found non-GNU make: $$MAKE_OUT$(COLOR_RESET)"; \
+		echo "   GNU Make >= $(MIN_MAKE_VERSION) is recommended."; \
+		echo "   $$MAKE_INSTALL_HINT"; \
+		WARNINGS=$$((WARNINGS + 1)); \
+	elif [ -n "$$MAKE_VER" ] && dotted_version_at_least "$$MAKE_VER" "$(MIN_MAKE_VERSION)"; then \
 		echo "$(COLOR_GREEN)✅ Found: $$MAKE_OUT$(COLOR_RESET)"; \
 	else \
-		echo "$(COLOR_YELLOW)⚠️  Found non-GNU make: $$MAKE_OUT$(COLOR_RESET)"; \
-		echo "   GNU Make >= 3.81 is recommended."; \
+		echo "$(COLOR_YELLOW)⚠️  Below minimum: found GNU Make version $${MAKE_VER:-unreported}, minimum is $(MIN_MAKE_VERSION)$(COLOR_RESET)"; \
+		echo "   $$MAKE_INSTALL_HINT"; \
 		WARNINGS=$$((WARNINGS + 1)); \
 	fi; \
 	\

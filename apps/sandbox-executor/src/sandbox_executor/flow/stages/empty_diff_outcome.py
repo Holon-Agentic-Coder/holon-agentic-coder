@@ -132,8 +132,8 @@ def _halted_needs_recut_result(
     reason = redact_agent_secrets(halt["halt_reason"])[:_MAX_HALT_REASON_CHARS]
     error = (
         "Execute stage halted: the executor deliberately halted on a plan discard criterion with no code "
-        f"changes: '{reason}'; a re-cut of the intent or plan is required before Stage 3 can run again; "
-        "no PR will be created or updated."
+        f"changes: '{reason}'; amend the intent or plan and resume the flow from its checkpoint with --amend-intent "
+        "before Stage 3 can run again; no PR will be created or updated."
     )
     context.log(error)
     result = StageResult(

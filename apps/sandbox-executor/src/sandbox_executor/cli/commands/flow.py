@@ -18,6 +18,7 @@ from sandbox_executor.cli.commands._flow_report import _report_review_outcome as
 from sandbox_executor.cli.commands._flow_terminal import apply_terminal_gate
 from sandbox_executor.cli.commands._flow_worktree import (
     TARGET_WORKTREE_HELP,
+    _extract_flow_slug,
     ensure_flow_worktree,
     redirect_default_branch_target,
 )
@@ -40,6 +41,7 @@ from sandbox_executor.flow_limits import (
     flow_limits_scope,
     limit_wait_max_seconds_from_env,
 )
+from sandbox_executor.orchestration.flow_lease import FlowLeaseRefused, flow_lease_scope
 from sandbox_executor.review_convergence import DEFAULT_MAX_REVIEW_ITERATIONS
 from sandbox_executor.review_ensemble import ENSEMBLE_SIZE_HELP
 
@@ -223,6 +225,18 @@ def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) ->
         ),
     )
     parser.add_argument(
+        "--lease-dir",
+        default=None,
+        metavar="PATH",
+        help="Directory of the host-wide flow lease registry (default: ~/.holon/flow-leases).",
+    )
+    parser.add_argument(
+        "--max-concurrent-flows",
+        type=int,
+        default=None,
+        help="Most flows of this runtime at once on the host (default 8 hosted, 1 local); over the cap exits 1.",
+    )
+    parser.add_argument(
         "--token-reduce",
         action="store_true",
         help=_TOKEN_REDUCE_HELP,
@@ -251,6 +265,10 @@ def _validate_flow_args(args: argparse.Namespace) -> bool:
         print("Error: --max-transient-retries must be at least 0.", file=sys.stderr)
         sys.exit(1)
         return False
+    if getattr(args, "max_concurrent_flows", None) is not None and args.max_concurrent_flows < 1:
+        print("Error: --max-concurrent-flows must be at least 1.", file=sys.stderr)
+        sys.exit(1)
+        return False
     return True
 
 
@@ -276,6 +294,20 @@ def _flow_exit_code(context: FlowContext) -> int:
     return 1 if any(res.status in _PIPELINE_STOP_STATUSES for res in results) else 0
 
 
+def _run_pipeline_and_report(args: argparse.Namespace, context: FlowContext) -> int:
+    with flow_limits_scope(_flow_limits(args)):
+        result_dict = cli.run_flow_pipeline(
+            context=context,
+            from_stage=args.from_stage,
+            checkpoint_path=args.checkpoint,
+        )
+    pipeline_exit = _flow_exit_code(context)
+    dry_run = bool(getattr(args, "dry_run", False) or context.dry_run)
+    exit_code = pipeline_exit if dry_run else apply_terminal_gate(context, pipeline_exit, result_dict)
+    _report_flow_summary(context, result_dict, bool(args.json))
+    return exit_code
+
+
 def run(args: argparse.Namespace) -> int | None:
     try:
         if not (_validate_flow_args(args) and _authorise_gated_options(args)):
@@ -288,18 +320,14 @@ def run(args: argparse.Namespace) -> int | None:
         redirect_default_branch_target(args, context, intent_data)
 
         context = _build_flow_context(args, context, intent_data, flow_agent, flow_model)
-        with flow_limits_scope(_flow_limits(args)):
-            result_dict = cli.run_flow_pipeline(
-                context=context,
-                from_stage=args.from_stage,
-                checkpoint_path=args.checkpoint,
-            )
-        pipeline_exit = _flow_exit_code(context)
-        dry_run = bool(getattr(args, "dry_run", False) or context.dry_run)
-        exit_code = pipeline_exit if dry_run else apply_terminal_gate(context, pipeline_exit, result_dict)
-        _report_flow_summary(context, result_dict, bool(args.json))
-
-        sys.exit(exit_code)
+        slug = _extract_flow_slug(args, context, intent_data)
+        cap = getattr(args, "max_concurrent_flows", None)
+        dry_run = bool(getattr(args, "dry_run", False))
+        with flow_lease_scope(getattr(args, "lease_dir", None), slug, cap, dry_run=dry_run):
+            sys.exit(_run_pipeline_and_report(args, context))
+    except FlowLeaseRefused as refused:
+        print(f"Error: {refused}", file=sys.stderr)
+        sys.exit(1)
     except Exception as e:
         print(f"Error during flow execution: {cli.redact_cli_error(e)}", file=sys.stderr)
         sys.exit(1)

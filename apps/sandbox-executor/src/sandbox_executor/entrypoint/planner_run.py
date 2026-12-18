@@ -30,6 +30,7 @@ from sandbox_executor.entrypoint.planner_helpers import (
     run_cmd,
     split_replan_feedback,
 )
+from sandbox_executor.entrypoint.planner_stall_detail import record_stall_detail
 from sandbox_executor.entrypoint.swallowed_failure import log_swallowed_failure
 from sandbox_executor.formatting import PlanFormatError, format_plan_markdown
 from sandbox_executor.ledger import atomic_ledger_append, read_merged_rows, validate_ledger_file_unique_ids
@@ -224,6 +225,7 @@ def _fail_on_outcome_errors(
             "reprompt": "the re-prompt for missing content did not finish",
         }.get(outcome.follow_up or "", "no stage time was left to resume")
         _record_plan_budget_failure(outcome.budget_failure, ctx, stage_timer, reason=reason, run_cmd_fn=run_cmd_fn)
+        record_stall_detail(ctx.repo_dir, outcome.budget_failure, reason)
         print(f"Error: {outcome.budget_failure.describe()}; {reason}; the plan is not usable.", file=sys.stderr)
         print(stage_timer.summary("failed"))
         sys.exit(1)

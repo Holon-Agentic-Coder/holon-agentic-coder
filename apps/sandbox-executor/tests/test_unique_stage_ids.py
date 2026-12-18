@@ -95,6 +95,7 @@ class TestSameSecondIds:
         from tests.test_review_loop import _ledger, _loop
 
         install_fake_reviewers(monkeypatch)
+        monkeypatch.setattr("sandbox_executor.flow.review.iteration_ids.time.time", lambda: 1794446836.0)
         first_dir, second_dir = tmp_path / "first", tmp_path / "second"
         first_dir.mkdir()
         second_dir.mkdir()

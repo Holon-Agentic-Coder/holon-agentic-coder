@@ -177,6 +177,84 @@ def _commit_all(repo: Path, msg: str = "exec") -> None:
     _git(repo, "commit", "-qm", msg)
 
 
+def test_changed_paths_with_head_ends_both_git_calls_with_a_terminator() -> None:
+    recorded: list[list[str]] = []
+
+    def recorder(args: list[str]) -> str:
+        recorded.append(args)
+        return ""
+
+    changed_paths(".", "plan", "exec", git_runner=recorder)
+
+    assert recorded == [
+        ["diff", "--name-only", "--no-renames", "-z", "plan...exec", "--"],
+        ["log", "--first-parent", "--no-merges", "--name-only", "--no-renames", "-z", "--format=", "plan..exec", "--"],
+    ]
+
+
+def test_changed_paths_working_tree_arguments_are_unchanged() -> None:
+    recorded: list[list[str]] = []
+
+    def recorder(args: list[str]) -> str:
+        recorded.append(args)
+        return ""
+
+    changed_paths(".", "base", git_runner=recorder)
+
+    assert recorded == [
+        ["diff", "--name-only", "--no-renames", "-z", "base", "--"],
+        ["ls-files", "--others", "--exclude-standard", "-z"],
+    ]
+
+
+def test_net_changed_paths_ends_the_diff_with_a_terminator() -> None:
+    recorded: list[list[str]] = []
+
+    def recorder(args: list[str]) -> str:
+        recorded.append(args)
+        return ""
+
+    net_changed_paths(".", "plan", "exec", git_runner=recorder)
+
+    assert recorded == [["diff", "--name-only", "--no-renames", "-z", "plan", "exec", "--"]]
+
+
+def test_get_diff_numstat_ends_the_diff_with_a_terminator(monkeypatch: pytest.MonkeyPatch) -> None:
+    recorded: list[list[str]] = []
+
+    def recorder(*args: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+        recorded.append(list(args[0]))
+        return subprocess.CompletedProcess(args[0], 0, stdout="", stderr="")
+
+    monkeypatch.setattr("sandbox_executor.git_repository.run_git", recorder)
+    get_diff_numstat(".", "base", "head")
+
+    assert recorded == [["diff", "--numstat", "base", "head", "--"]]
+
+
+def test_a_file_named_like_the_head_ref_does_not_make_the_diff_ambiguous(plan_repo: Path) -> None:
+    net_without_file = net_changed_paths(str(plan_repo), "plan", "exec")
+    changed_without_file = changed_paths(str(plan_repo), "plan", "exec")
+
+    _write(plan_repo, "exec", "")
+
+    assert net_changed_paths(str(plan_repo), "plan", "exec") == net_without_file
+    assert changed_paths(str(plan_repo), "plan", "exec") == changed_without_file
+
+
+@pytest.mark.parametrize("ref", ["--help", "-x", "--git-dir=/tmp"])
+def test_resolve_ref_refuses_option_like_refs_without_running_git(
+    monkeypatch: pytest.MonkeyPatch, ref: str
+) -> None:
+    def forbid_git(*_args: object, **_kwargs: object) -> None:
+        raise AssertionError("run_git must not run for option-like refs")
+
+    monkeypatch.setattr("sandbox_executor.git_repository.run_git", forbid_git)
+
+    assert resolve_ref(".", ref) is None
+    assert branch_exists(".", ref, check_remote=False) is False
+
+
 def test_has_effective_diff_ledger_only_is_empty(plan_repo: Path) -> None:
     _write(plan_repo, "holon-knowledge/ledger/executions.jsonl", '{"status": "success"}\n')
     _commit_all(plan_repo)

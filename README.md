@@ -740,14 +740,14 @@ flowchart TD
 
 - **Foundations & Core Blueprint:**
   - [`docs/core_concepts.md`](docs/core_concepts.md) — Conceptual definitions and principles.
+  - [`docs/holon_flow_concepts.md`](docs/holon_flow_concepts.md) — First-principles reference for the Holon Flow.
   - [`docs/architecture.md`](docs/architecture.md) — Full technical architecture design.
   - [`docs/appendix.md`](docs/appendix.md) — Glossary of mathematical symbols and terms.
 - **Operational Rules & Evaluation:**
   - [`docs/git_flow.md`](docs/git_flow.md) — Git-native branch, rebase, and merge invariants.
   - [`docs/planning_and_evaluation.md`](docs/planning_and_evaluation.md) — Planning lifecycle, variants, and convergence
     policies.
-  - [`docs/metrics.md`](docs/metrics.md) — Detailed formulation of estimators ($P(success)$, $\Delta S$, $EV$, and
-    calibration).
+  - [`docs/metrics.md`](docs/metrics.md) — Estimator formulas ($P(success)$, $\Delta S$, $EV$, and calibration).
   - [`docs/safety.md`](docs/safety.md) — Resource limits, budgets, sandboxing, and trust ladders.
   - [`docs/environment_variables.md`](docs/environment_variables.md) — Every `HOLON_*` environment variable: purpose,
     values, defaults, where it is read and whether it reaches the containers.
@@ -931,7 +931,7 @@ calibration or any later step runs.
 ./holon flow intents/my-task.json --token-reduce --mitm-web
 ```
 
-For in-depth architecture details, state diagrams, and lifecycle hooks, see
+For concepts, see [docs/holon_flow_concepts.md](docs/holon_flow_concepts.md); for architecture and lifecycle hooks, see
 [.agents/holon_flow.md](.agents/holon_flow.md) and [apps/sandbox-executor/README.md](apps/sandbox-executor/README.md).
 
 > [!NOTE] `--token-reduce` is available on `flow`, `plan`, and `execute` (not on `intent`) and is currently

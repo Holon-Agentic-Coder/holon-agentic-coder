@@ -10,7 +10,6 @@ import sys
 from collections.abc import Callable
 from typing import Any
 
-from sandbox_executor.agent_defaults import FALLBACK_AGENT, default_model_for
 from sandbox_executor.agent_runner import get_workspace_dir
 from sandbox_executor.entrypoint import review_loop_commit as _commit
 from sandbox_executor.entrypoint import review_loop_prepare as _prepare
@@ -18,7 +17,7 @@ from sandbox_executor.entrypoint import review_loop_prompt as _prompt
 from sandbox_executor.entrypoint import review_loop_resolver as _resolver
 from sandbox_executor.entrypoint import review_loop_verify as _verify
 from sandbox_executor.entrypoint.rejected_attempt import previous_failure_section
-from sandbox_executor.entrypoint.review_loop_args import build_parser
+from sandbox_executor.entrypoint.review_loop_args import build_parser, require_agent_and_model
 from sandbox_executor.entrypoint.review_loop_commit import (
     CommitCallbacks,
     CommitOptions,
@@ -275,8 +274,7 @@ def main() -> None:
         parser.error(f"--reviewer-concurrency must be at least 1, got {args.reviewer_concurrency}.")
 
     # why: the host CLI always passes resolved values, so there is no harness detection inside the container
-    agent_name = args.agent or args.pos_agent or FALLBACK_AGENT
-    model_name = args.model or args.pos_model or default_model_for(agent_name)
+    agent_name, model_name = require_agent_and_model(parser, args)
     repo_dir = args.target_worktree or get_workspace_dir()
     os.makedirs(repo_dir, exist_ok=True)
 

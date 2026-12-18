@@ -11,7 +11,6 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from sandbox_executor.agent_defaults import FALLBACK_AGENT
 from sandbox_executor.flow import host_remote
 from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.dispatch import _dispatch_role
@@ -20,6 +19,7 @@ from sandbox_executor.flow.review import ledger_commit
 from sandbox_executor.flow.review.adjudication import (
     _lookup_introducing_action_id as _lookup_introducing_action_id,
 )
+from sandbox_executor.flow.review.container_agent import container_agent
 from sandbox_executor.flow.review.ensemble import _ENGINE_PASSES_PER_DISPATCH
 from sandbox_executor.flow.review.records import _bounded_error_context, record_review_action
 from sandbox_executor.flow.review.resolver_normalize import PushHook as PushHook
@@ -173,7 +173,7 @@ def _dispatch_review_resolver(
     target_ref = target.raw or target.head_branch or "HEAD"
     container_args = [
         target_ref,
-        context.agent or FALLBACK_AGENT,
+        container_agent(context),
         context.model or "inherit",
         "--resolve",
         f"--max-iterations={_ENGINE_PASSES_PER_DISPATCH}",

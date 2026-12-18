@@ -4,7 +4,7 @@ import sys
 from dataclasses import dataclass
 from typing import Any, Self
 
-from sandbox_executor.agent_defaults import FALLBACK_AGENT, default_model_for
+from sandbox_executor.agent_defaults import MissingAgentRunnerError, MissingModelError
 from sandbox_executor.ledger import read_merged_rows
 from sandbox_executor.plan_paths import is_row_of_plan
 
@@ -61,10 +61,15 @@ class ExecutionArgs:
 
     @classmethod
     def from_argv(cls, argv: list[str]) -> Self:
-        agent_name = argv[2] if len(argv) > 2 else FALLBACK_AGENT
+        agent_name = argv[2] if len(argv) > 2 else ""
+        model_name = argv[3] if len(argv) > 3 else ""
+        if not agent_name:
+            raise MissingAgentRunnerError("Agent runner is mandatory: no runner argument was provided.")
+        if not model_name:
+            raise MissingModelError("Model is mandatory: no model argument was provided.")
         return cls(
             plan_branch=argv[1],
             agent_name=agent_name,
-            model_name=argv[3] if len(argv) > 3 else default_model_for(agent_name),
+            model_name=model_name,
             partial_branch=argv[4] if len(argv) > 4 and argv[4] else None,
         )

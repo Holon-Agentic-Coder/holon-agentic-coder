@@ -709,6 +709,8 @@ class TestFlowRoleDispatch:
         ctx = FlowContext(
             repo_dir=str(tmp_path),
             intent_data={**default_assumptions_fields(), "slug": "dry", "goal": "Dry run"},
+            agent="claude-agent",
+            model="claude-opus-5-5",
             dry_run=True,
             skip_push=True,
             dispatcher=dispatcher,

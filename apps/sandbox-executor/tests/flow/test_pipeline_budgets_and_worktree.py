@@ -55,6 +55,8 @@ class TestStageBudgets:
         ctx = FlowContext(
             repo_dir=str(tmp_path),
             intent_data={**default_assumptions_fields(), "slug": "budget", "goal": "Budgets"},
+            agent="claude-agent",
+            model="claude-opus-5-5",
             auto_calibrate=True,
             dry_run=True,
         )

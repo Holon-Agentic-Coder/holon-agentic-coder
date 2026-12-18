@@ -43,6 +43,7 @@ from sandbox_executor.flow.stage5 import Stage5Steps, run_stage5
 from sandbox_executor.flow.stage5_ci_budget import _EXCLUDED_TOTAL_KEY, _outside_stage_budget
 from sandbox_executor.flow.stages.branch_checkout import _checkout_execution_branch
 from sandbox_executor.flow.stages.calibrate_fastpath import _fastpath_stage_payload, _log_calibration_complete
+from sandbox_executor.flow.stages.calibrate_step_down import step_down_calibration_model, step_down_payload
 from sandbox_executor.flow.stages.swallowed_stage_failure import _log_swallowed_stage_failure
 from sandbox_executor.git import run_git
 from sandbox_executor.knowledge import promote_pending_candidates, reconcile_records
@@ -291,6 +292,7 @@ def _finish_calibration(
             "pr_merged": bool(follow_up),
             "calibration_follow_up": follow_up,
             **_fastpath_stage_payload(outcome),
+            **step_down_payload(context),
         },
     )
     context.stage_results["calibrate"] = result
@@ -327,6 +329,7 @@ def _calibrate_execution_branch(context: FlowContext, merged_head_ci: dict[str, 
         log_fn=context.log,
         retry_safe=_retry_safe(context, _calibration_report_rel(str(context.execution_branch)), retry_tip),
         before_retry=make_calibrate_retry_sync(context, on_head_updated=_on_head_updated),
+        on_quota_exhausted=partial(step_down_calibration_model, context),
     )
     steps = dataclasses.replace(steps, calibrate=retry)
     try:

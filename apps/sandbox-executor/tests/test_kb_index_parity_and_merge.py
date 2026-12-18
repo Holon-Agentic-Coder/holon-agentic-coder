@@ -2,11 +2,14 @@ from __future__ import annotations
 
 import itertools
 import json
+import os
+import subprocess
 from pathlib import Path
 from typing import Any
 
 import pytest
 from sandbox_executor.knowledge.wisdom import load_index
+from sandbox_executor.knowledge.wisdom_store import persist_kb_fact
 
 RETIRED_INDEX_ROWS_FIXTURE = Path(__file__).parent / "fixtures" / "kb_index_retired_rows.json"
 RETIRED_FAILURE_MODE_ROW_COUNT = 2552
@@ -74,6 +77,17 @@ RETIRED_OUT_OF_ORDER_NEIGHBOURS = [
     ("KB-failure-d3f4f75e", "KB-failure-3c89972e"),
     ("KB-failure-4570d9b3", "KB-failure-aa8b9cc8"),
 ]
+
+MERGE_TEST_IDENTITY = ("-c", "user.name=Holon Merge Test", "-c", "user.email=merge-test@holon.invalid")
+CONFLICT_MARKERS = ("<" * 7, "=" * 7, ">" * 7)
+BASE_FAILURE_MODE_ID = "KB-failure-base0001"
+FAILURE_MODE_ID_BY_BRANCH = {"left": "KB-failure-left0001", "right": "KB-failure-right001"}
+PATTERN_ID_BY_BRANCH = {"left": "KB-pattern-left0001", "right": "KB-pattern-right001"}
+CREATED_TS_BY_BRANCH = {
+    "main": "2026-01-01T00:00:00+00:00",
+    "right": "2026-01-02T00:00:00+00:00",
+    "left": "2026-01-03T00:00:00+00:00",
+}
 
 
 @pytest.fixture(scope="module")
@@ -176,3 +190,96 @@ def test_retired_failure_mode_order_departs_from_created_ts_then_id_only_at_the_
     ]
 
     assert out_of_order_neighbours == RETIRED_OUT_OF_ORDER_NEIGHBOURS
+
+
+def _isolated_git_environment() -> dict[str, str]:
+    # why: the suite exports a shared GIT_CONFIG_GLOBAL and a git hook exports GIT_DIR of the real checkout
+    ambient = {name: value for name, value in os.environ.items() if not name.startswith("GIT_")}
+    return ambient | {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1", "GIT_TERMINAL_PROMPT": "0"}
+
+
+def _git(repository: Path, *arguments: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["git", *MERGE_TEST_IDENTITY, *arguments],
+        cwd=repository,
+        env=_isolated_git_environment(),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def _git_output(repository: Path, *arguments: str) -> str:
+    completed = _git(repository, *arguments)
+    assert completed.returncode == 0, f"git {' '.join(arguments)} failed:\n{completed.stdout}{completed.stderr}"
+    return completed.stdout
+
+
+def _persist_and_commit(repository: Path, branch: str, kb_type_by_id: dict[str, str]) -> None:
+    for kb_id, kb_type in kb_type_by_id.items():
+        fact = {"kb_id": kb_id, "kb_type": kb_type, "created_ts": CREATED_TS_BY_BRANCH[branch], "tags": [branch]}
+        persist_kb_fact(fact, kb_dir=str(repository / "holon-knowledge" / "kb"))
+    _git_output(repository, "add", "holon-knowledge")
+    _git_output(repository, "commit", "-q", "-m", f"{branch} knowledge entries")
+
+
+def _diverged_repository(parent: Path) -> Path:
+    repository = parent / "repository"
+    repository.mkdir()
+    _git_output(repository, "init", "-q", "-b", "main")
+    _persist_and_commit(repository, "main", {BASE_FAILURE_MODE_ID: "failure_mode"})
+    for branch in ("left", "right"):
+        _git_output(repository, "checkout", "-q", "-b", branch, "main")
+        branch_entries = {FAILURE_MODE_ID_BY_BRANCH[branch]: "failure_mode", PATTERN_ID_BY_BRANCH[branch]: "pattern"}
+        _persist_and_commit(repository, branch, branch_entries)
+    return repository
+
+
+def _is_json_without_conflict_markers(entry_file: Path) -> bool:
+    text = entry_file.read_text(encoding="utf-8")
+    json.loads(text)
+    return not any(line.startswith(CONFLICT_MARKERS) for line in text.splitlines())
+
+
+@pytest.mark.parametrize(("receiving_branch", "merged_branch"), [("left", "right"), ("right", "left")])
+def test_branches_persisting_different_kb_entries_merge_cleanly_in_either_order(
+    receiving_branch: str, merged_branch: str, tmp_path: Path
+) -> None:
+    repository = _diverged_repository(tmp_path)
+    kb_dir = repository / "holon-knowledge" / "kb"
+    _git_output(repository, "checkout", "-q", receiving_branch)
+    assert not (kb_dir / "failure_modes" / f"{FAILURE_MODE_ID_BY_BRANCH[merged_branch]}.json").exists()
+
+    merge = _git(repository, "merge", "--no-ff", "--no-edit", merged_branch)
+
+    assert merge.returncode == 0, f"{merge.stdout}{merge.stderr}"
+    assert _git_output(repository, "ls-files", "--unmerged") == ""
+    assert _git_output(repository, "status", "--porcelain") == ""
+    merge_commit_and_parents = _git_output(repository, "rev-list", "--parents", "-n", "1", "HEAD").split()
+    assert len(merge_commit_and_parents) == 3
+    entry_files = sorted(kb_dir.rglob("*.json"))
+    assert len(entry_files) == 5
+    assert all(_is_json_without_conflict_markers(entry_file) for entry_file in entry_files)
+    assert [row["kb_id"] for row in load_index(str(kb_dir / "failure_modes"))] == [
+        BASE_FAILURE_MODE_ID,
+        FAILURE_MODE_ID_BY_BRANCH["right"],
+        FAILURE_MODE_ID_BY_BRANCH["left"],
+    ]
+    assert [row["kb_id"] for row in load_index(str(kb_dir / "patterns"))] == [
+        PATTERN_ID_BY_BRANCH["right"],
+        PATTERN_ID_BY_BRANCH["left"],
+    ]
+
+
+def test_merge_repository_git_reads_identity_from_the_command_line_only(tmp_path: Path) -> None:
+    _git_output(tmp_path, "init", "-q", "-b", "main")
+
+    scoped_settings = [
+        line.split("\t", 1) for line in _git_output(tmp_path, "config", "--list", "--show-scope").splitlines()
+    ]
+
+    assert {scope for scope, _ in scoped_settings}.isdisjoint({"global", "system"})
+    assert {(scope, setting) for scope, setting in scoped_settings if setting.startswith("user.")} == {
+        ("command", "user.name=Holon Merge Test"),
+        ("command", "user.email=merge-test@holon.invalid"),
+    }

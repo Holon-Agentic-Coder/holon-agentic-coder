@@ -161,6 +161,19 @@ def _commit_probe(check: _FinalHeadCheck, sha: str) -> Probe:
     return probe
 
 
+def _holding_registered_status(probe: Probe, registered_status: dict[str, Any]) -> Probe:
+    latest = registered_status
+
+    def holding_probe() -> dict[str, Any]:
+        nonlocal latest
+        status = probe()
+        if core_ci_registered(status):
+            latest = status
+        return latest
+
+    return holding_probe
+
+
 def _select_probe(check: _FinalHeadCheck) -> tuple[Probe, str | None]:
     seams = check.seams
     default_pushed, default_pr = _git_gh_head(check)
@@ -257,7 +270,9 @@ def _settled_status(check: _FinalHeadCheck) -> tuple[dict[str, Any], dict[str, A
         probe, ci_status = _lagged_status(check, probe, policy)
     if not core_ci_registered(ci_status) or ci_status.get("pending", 0) <= 0:
         return ci_status, None
-    ci_status, waited = wait_for_pending_ci(check.context, probe, ci_status, policy, stop_on_failure=True)
+    ci_status, waited = wait_for_pending_ci(
+        check.context, _holding_registered_status(probe, ci_status), ci_status, policy, stop_on_failure=True
+    )
     return ci_status, waited.as_record()
 
 

@@ -81,9 +81,31 @@ def test_link_lines_skip_identical_existing_lines():
 
 def test_link_lines_skip_the_closed_work_item_of_the_origin():
     links = pull_request_links(f"{ORIGIN}#42", [5], ORIGIN)
-    assert link_lines(links, [], 42) == ["Supersedes #5"]
-    assert link_lines(links, [], 7) == ["Supersedes #5", f"Closes {ORIGIN}#42"]
+    assert link_lines(links, [], 42) == ["Supersedes hac#5"]
+    assert link_lines(links, [], 7) == ["Supersedes hac#5", f"Closes {ORIGIN}#42"]
     assert link_lines(pull_request_links(f"{ORIGIN}#42", []), [], 42) == [f"Closes {ORIGIN}#42"]
+
+
+@pytest.mark.parametrize(
+    ("origin", "short"),
+    [
+        ("Holon-Agentic-Coder/holon-agentic-coder", "hac"),
+        ("Holon-Agentic-Coder/holon-coherence", "coh"),
+        ("octo/widgets", "widgets"),
+    ],
+)
+def test_link_lines_name_the_origin_short_repo(origin, short):
+    links = pull_request_links(None, [12, 5, 5, 0], origin)
+    assert link_lines(links, []) == [f"Supersedes {short}#5", f"Supersedes {short}#12"]
+
+
+def test_link_lines_without_origin_keep_the_bare_form():
+    assert link_lines(pull_request_links(None, [5], None), []) == ["Supersedes #5"]
+
+
+def test_link_lines_skip_an_existing_short_line():
+    links = pull_request_links(None, [5, 12], ORIGIN)
+    assert link_lines(links, ["Supersedes hac#5"]) == ["Supersedes hac#12"]
 
 
 def test_link_lines_skip_the_closed_work_item_whatever_the_slug_casing():

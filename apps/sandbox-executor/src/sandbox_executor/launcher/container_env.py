@@ -11,6 +11,7 @@ from sandbox_executor.agent_runner import (
     SANDBOX_XDIST_AUTO_WORKERS_ENV,
 )
 from sandbox_executor.config_env import RESOLVED_MARKER
+from sandbox_executor.config_env_keys import HOST_ONLY_KEYS
 from sandbox_executor.env_resolve import env_value
 
 ENV_CONTAINER_XDIST_WORKERS = "HOLON_CONTAINER_XDIST_WORKERS"
@@ -78,7 +79,8 @@ def forwarded_env(role: str, agent_id: str, pin_workspace: bool) -> dict[str, st
 def _host_env() -> dict[str, str]:
     env_to_forward = {}
     for key, value in os.environ.items():
-        if (key.startswith("HOLON_") and key not in RETIRED_ENV_VARS) or key == "GITHUB_TOKEN":
+        is_forwarded_holon_key = key.startswith("HOLON_") and key not in RETIRED_ENV_VARS and key not in HOST_ONLY_KEYS
+        if is_forwarded_holon_key or key == "GITHUB_TOKEN":
             env_to_forward[key] = value
     return env_to_forward
 

@@ -2,11 +2,15 @@ from __future__ import annotations
 
 import argparse
 import logging
+import os
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 from sandbox_executor import flow_authorisation
 from sandbox_executor.flow_authorisation import FlowAuthorisation, authorise, authorise_flow_run
+from sandbox_executor.launcher import container_env
 
 from tests.leak_assertions import assert_no_fragment, make_probe
 
@@ -41,6 +45,12 @@ REFUSAL_CASES = [
     pytest.param(" {token}", "{token}\n", id="leading-space-in-the-token-is-not-normalised"),
     pytest.param("{token}", "another-line\n{token}\n", id="equal-to-the-second-line-only"),
 ]
+
+
+@pytest.fixture(autouse=True)
+def no_ambient_maintainer_authorisation(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv(TOKEN_VARIABLE, raising=False)
+    monkeypatch.delenv(TOKEN_FILE_VARIABLE, raising=False)
 
 
 def _flow_args(**options: object) -> argparse.Namespace:
@@ -260,3 +270,47 @@ def test_namespace_without_the_gated_attributes_is_ungated(tmp_path: Path, capsy
     assert authorise(argparse.Namespace(), env, tmp_path / "missing") == FlowAuthorisation(gated=(), allowed=True)
     assert authorise_flow_run(argparse.Namespace(), env) is True
     assert capsys.readouterr().err == ""
+
+
+_CHILD_AUTHORISES_AN_OVERLAP = (
+    "import argparse, os; "
+    "from sandbox_executor import flow_authorisation; "
+    "token_file = flow_authorisation.maintainer_token_file(os.environ); "
+    "print(flow_authorisation.authorise(argparse.Namespace(allow_overlap=True), os.environ, token_file))"
+)
+
+
+def _child_decision_under(forwarded: dict[str, str]) -> str:
+    base_env = {key: value for key, value in os.environ.items() if not key.startswith("HOLON_")}
+    # why: an ambient PYTHONPATH may put an installed copy of the package ahead of the one under test.
+    import_path_under_test = {"PYTHONPATH": os.pathsep.join(entry for entry in sys.path if entry)}
+    child = subprocess.run(
+        [sys.executable, "-c", _CHILD_AUTHORISES_AN_OVERLAP],
+        env={**base_env, **forwarded, **import_path_under_test},
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    return child.stdout + child.stderr
+
+
+def test_role_container_environment_withholds_the_maintainer_variables(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    token = make_probe("m")
+    token_file = _write_token_file(tmp_path, f"{token}\n")
+    monkeypatch.setenv(TOKEN_VARIABLE, token)
+    monkeypatch.setenv(TOKEN_FILE_VARIABLE, str(token_file))
+    monkeypatch.setenv("HOLON_AGENT_LOG_BYTES", "4096")
+    monkeypatch.setattr(container_env.mounts, "find_github_token", lambda: None)
+    assert authorise(_flow_args(allow_overlap=True), os.environ, token_file).allowed is True
+
+    forwarded = container_env.forwarded_env("executor", DEFAULT_RUNNER, pin_workspace=False)
+
+    assert TOKEN_VARIABLE not in forwarded and TOKEN_FILE_VARIABLE not in forwarded
+    assert forwarded["HOLON_AGENT_LOG_BYTES"] == "4096"
+    assert str(token_file) not in forwarded.values()
+    assert_no_fragment(" ".join(forwarded.values()), token)
+    child_output = _child_decision_under(forwarded)
+    assert "FlowAuthorisation(gated=('--allow-overlap',), allowed=False)" in child_output
+    assert_no_fragment(child_output, token)

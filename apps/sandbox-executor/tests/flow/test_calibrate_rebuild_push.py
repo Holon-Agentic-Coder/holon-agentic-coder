@@ -15,9 +15,7 @@ START_SHA = "b" * 40
 REFSPEC = f"{START_SHA}:refs/heads/{CALIBRATED}"
 
 
-def recorded_run_git(
-    ancestor_code: int, push_code: int = 0, push_stderr: str = ""
-) -> tuple[list[list[str]], object]:
+def recorded_run_git(ancestor_code: int, push_code: int = 0, push_stderr: str = "") -> tuple[list[list[str]], object]:
     calls: list[list[str]] = []
 
     def run(args, **_kwargs):

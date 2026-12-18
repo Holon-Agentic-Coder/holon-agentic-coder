@@ -13,7 +13,7 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 RESOLVER_COVERS = frozenset({"lint-md", "uv-task-lint"})
 NATIVE_LINT_CHAIN = "uv run task check && uv run task lint-json && uv run task lint-yaml && uv run task lint-shell"
 NOT_RUN_BY_RESOLVER = {
-    "lint-json": "needs jq, which the review-loop image does not ship",
+    "lint-json": "pre-push runs only 'uv run task lint' plus the markdown gate; the stdlib script runs in CI",
     "lint-yaml": "validates YAML with Prettier across the whole tree; the resolver edits code and Markdown",
     "lint-shell": "needs shellcheck, which the review-loop image does not ship",
 }

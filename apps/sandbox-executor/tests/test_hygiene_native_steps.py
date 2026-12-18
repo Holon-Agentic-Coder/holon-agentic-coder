@@ -56,6 +56,7 @@ def test_pyproject_offers_the_native_lint_tasks_beside_the_unchanged_check() -> 
     assert tasks["check"] == "task lint && task lint-docs"
     assert tasks["lint-docs"] == 'python scripts/pinned_prettier.py --check "**/*.md"'
     assert "scripts/check_json_files.py" in tasks["lint-json"]
+    assert all(f'"{name}"' in tasks["lint-yaml"] for name in SKIPPED_DIRECTORY_NAMES)
 
 
 def test_a_tree_of_valid_documents_passes(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:

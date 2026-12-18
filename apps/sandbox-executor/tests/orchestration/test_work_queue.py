@@ -141,6 +141,7 @@ def test_the_pull_request_reader_is_called_once_when_the_context_is_built() -> N
         running_flow_files=["pkg/a.py"], running_flow_count=1, read_open_pr_files=read_pr_files
     )
     assert context.open_pr_files == frozenset()
-    pick_ready([_card("head")], context)
-    pick_ready([_card("head")], context)
+    entries = build_work_entries([_card("head", files=["pkg/a.py"])], [])
+    pick_ready(entries, context)
+    pick_ready(entries, context)
     assert len(calls) == 1

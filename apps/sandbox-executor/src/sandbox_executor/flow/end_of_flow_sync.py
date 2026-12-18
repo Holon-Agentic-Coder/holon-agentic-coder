@@ -8,6 +8,7 @@ from typing import Any
 
 from sandbox_executor.flow import target_sync_hooks as _hooks
 from sandbox_executor.flow.base_files import base_branch_name
+from sandbox_executor.flow.checkpoint import save_checkpoint
 from sandbox_executor.flow.conflict_resolver_role import _ConflictCodeResolver
 from sandbox_executor.flow.context import FlowContext, FlowStage, StageResult, StageStatus
 from sandbox_executor.flow.git_refs import _resolve_branch_ref, _track_local_branch
@@ -155,13 +156,21 @@ def _run_flow_end_sync(
     return result
 
 
+def _save_in_flight_checkpoint(context: FlowContext, stage: FlowStage) -> None:
+    if not context.checkpoint_path:
+        return
+    save_checkpoint(context, context.checkpoint_path, in_flight_stage=stage)
+
+
 def _reenter_review_and_calibrate(context: FlowContext, run_stage: _RunStage, record: _RecordStage) -> str | None:
     restart_review_passes(context)
+    _save_in_flight_checkpoint(context, FlowStage.REVIEW)
     review = run_stage(FlowStage.REVIEW)
     record(FlowStage.REVIEW, review)
     if review.status != StageStatus.APPROVED:
         return review.error or f"re-entered Stage 4 ended with status '{review.status.value}'"
     if not context.skip_calibrate and context.auto_calibrate:
+        _save_in_flight_checkpoint(context, FlowStage.CALIBRATE)
         calibrate = calibrate_with_review_restart(context, run_stage, record)
         if calibrate.status == StageStatus.FAILED:
             return calibrate.error or "re-entered Stage 5 calibration failed"

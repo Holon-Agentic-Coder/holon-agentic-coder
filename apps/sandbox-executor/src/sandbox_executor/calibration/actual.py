@@ -14,7 +14,7 @@ from sandbox_executor.calibration.physics import load_metrics_physics
 from sandbox_executor.calibration.predicted import PredictedMetrics, metric_for_plan
 from sandbox_executor.calibration_diff import parse_patch_numstat
 from sandbox_executor.calibration_ev import DualEVMetrics, evaluate_dual_ev_outcomes
-from sandbox_executor.calibration_outcome import is_converged_record
+from sandbox_executor.calibration_outcome import is_converged_record, record_exit_code
 from sandbox_executor.proportional_metric import (
     delivered_delta,
     metric_report_payload,
@@ -86,7 +86,7 @@ def _extract_run_outcome(actual: ActualMetrics, meta: dict[str, Any], evidence: 
     meta.update(record)
     # why: an integrated decomposed parent succeeded, yet its superseding row carries no exit_code
     converged = is_converged_record(record)
-    actual.exit_code = 0 if converged else int(record.get("exit_code", 1))
+    actual.exit_code = 0 if converged else record_exit_code(record)
     actual.p_success = 1.0 if converged and actual.exit_code == 0 else 0.0
 
 

@@ -12,6 +12,7 @@ from sandbox_executor.flow.github.adapter import GitHubAdapter
 from sandbox_executor.flow.github.pr import create_or_update_pr
 from sandbox_executor.flow.github.pr_links import pull_request_links
 from sandbox_executor.flow.github.pr_metadata import generate_semantic_pr_metadata
+from sandbox_executor.flow.github.watch_merges import MergeWatchError
 from sandbox_executor.flow.review import ensemble
 
 
@@ -267,7 +268,35 @@ def test_rewrite_from_one_context_renders_the_same_body(octo_origin):
     first_title, first_body = ensemble._semantic_pr_text(context)
     second_title, second_body = ensemble._semantic_pr_text(context)
     assert (first_title, first_body) == (second_title, second_body)
-    assert first_body.splitlines()[-3:] == ["Supersedes #5", "Supersedes #12", f"Closes {HAC_ISSUE}"]
+    assert first_body.splitlines()[-3:] == ["Supersedes widgets#5", "Supersedes widgets#12", f"Closes {HAC_ISSUE}"]
+
+
+def superseding_context(superseded: list[int]) -> FlowContext:
+    context = FlowContext(token_reduce=False, intent_data=LINK_INTENT)
+    context.superseded_pull_requests = superseded
+    context.stage_results["plan"] = StageResult(stage=FlowStage.PLAN, payload=LINK_PLAN)
+    return context
+
+
+def test_supersedes_without_issue_uses_the_origin_short_name(octo_origin):
+    body = ensemble._semantic_pr_text(superseding_context([9, 3]))[1]
+    assert body.splitlines()[-2:] == ["Supersedes widgets#3", "Supersedes widgets#9"]
+
+
+def test_each_supersedes_line_appears_once_and_is_unchanged_on_rewrite(octo_origin):
+    context = superseding_context([9, 3])
+    body = ensemble._semantic_pr_text(context)[1]
+    assert ensemble._semantic_pr_text(context)[1] == body
+    assert re.findall(r"^Supersedes \S+#(\d+)$", body, re.M) == ["3", "9"]
+
+
+def test_supersedes_falls_back_to_the_bare_form_without_an_origin(monkeypatch):
+    def missing_origin(_worktree=None):
+        raise MergeWatchError("no origin")
+
+    monkeypatch.setattr(ensemble, "repo_from_remote", missing_origin)
+    body = ensemble._semantic_pr_text(superseding_context([9]))[1]
+    assert body.splitlines()[-1] == "Supersedes #9"
 
 
 def test_supersedes_lines_are_sorted_deduplicated_and_positive_before_the_closing_line():
@@ -341,3 +370,20 @@ def test_a_failing_body_edit_returns_a_failure_without_raising():
     assert result["success"] is False
     assert calls[-1][:3] == ["gh", "pr", "edit"]
     assert calls[-1][calls[-1].index("--body") + 1].splitlines()[-1] == f"Closes {HAC_ISSUE}"
+
+
+def test_the_pull_request_edit_carries_the_short_supersedes_line_once():
+    calls: list[list[str]] = []
+    scripted = [(0, json.dumps({"number": 5, "state": "OPEN"}), ""), (0, "", "")]
+
+    def run(argv: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[str]:
+        calls.append(list(argv))
+        return subprocess.CompletedProcess(argv, *(scripted.pop(0) if scripted else (0, "", "")))
+
+    links = pull_request_links(None, [5], "Holon-Agentic-Coder/holon-agentic-coder")
+    title, body = generate_semantic_pr_metadata(LINK_INTENT, LINK_PLAN, links=links)
+    adapter = GitHubAdapter("/repo", run=run, which=lambda _: "/x/gh")
+    result = create_or_update_pr("/repo", "feat", "main", title, body, github=adapter)
+    assert result["success"] is True
+    edit = [call for call in calls if call[:3] == ["gh", "pr", "edit"]][-1]
+    assert edit[edit.index("--body") + 1].splitlines().count("Supersedes hac#5") == 1

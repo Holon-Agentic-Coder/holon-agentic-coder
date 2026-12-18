@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -56,6 +57,11 @@ class _ExitCodeOnlyFailure:
     exit_code = 1
     stdout = "fetch failed: EAI_AGAIN"
     stderr = ""
+
+
+def _fake_clock(*readings: float) -> Callable[[], float]:
+    remaining = iter(readings)
+    return lambda: next(remaining)
 
 
 def test_resolver_network_retries_is_one() -> None:
@@ -203,3 +209,29 @@ def test_resolver_agent_fails_after_the_retry_budget(tmp_path: Path, monkeypatch
         _run_resolver_agent(str(tmp_path), "fake-agent", "test-model", "prompt", dispositions_path)
     assert "exited with code 1" in str(caught.value)
     assert fake.calls == 2
+
+
+def test_failed_turn_message_reports_the_turn_duration(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _patch_fake_turn(tmp_path, monkeypatch, [TurnResult(returncode=-6, stderr="core dumped")])
+    monkeypatch.setattr(review_loop_resolver, "_clock", _fake_clock(100.0, 154.0))
+    with pytest.raises(ResolverTurnError) as caught:
+        _run_resolver_agent(str(tmp_path), "fake-agent", "test-model", "prompt", str(tmp_path / "iter-1" / "d.json"))
+    assert str(caught.value) == "Resolver agent exited with code -6 (SIGABRT) after 54s"
+
+
+def test_timed_out_turn_message_reports_the_turn_duration(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    breach = TurnResult(returncode=-15, breach=RuntimeError("turn budget breached"))
+    _patch_fake_turn(tmp_path, monkeypatch, [breach])
+    monkeypatch.setattr(review_loop_resolver, "_clock", _fake_clock(100.0, 154.0))
+    with pytest.raises(ResolverTurnError) as caught:
+        _run_resolver_agent(str(tmp_path), "fake-agent", "test-model", "prompt", str(tmp_path / "iter-1" / "d.json"))
+    assert str(caught.value).startswith("Resolver agent timed out:")
+    assert str(caught.value).endswith(" after 54s")
+
+
+def test_clock_running_backwards_reports_zero_seconds(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _patch_fake_turn(tmp_path, monkeypatch, [TurnResult(returncode=-6, stderr="core dumped")])
+    monkeypatch.setattr(review_loop_resolver, "_clock", _fake_clock(100.0, 90.0))
+    with pytest.raises(ResolverTurnError) as caught:
+        _run_resolver_agent(str(tmp_path), "fake-agent", "test-model", "prompt", str(tmp_path / "iter-1" / "d.json"))
+    assert str(caught.value).endswith(" after 0s")

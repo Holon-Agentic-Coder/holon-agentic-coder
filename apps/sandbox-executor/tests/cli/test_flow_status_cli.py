@@ -66,6 +66,18 @@ def test_tail_mode_default_prints_whole_short_log(tmp_path: Any, capsys: pytest.
     assert capsys.readouterr().out.splitlines() == ["only line"]
 
 
+def test_tail_rejects_zero_and_negative_values(tmp_path: Any, capsys: pytest.CaptureFixture[str]) -> None:
+    log_path = tmp_path / "bounded-slug.log"
+    with open(log_path, "w", encoding="utf-8") as handle:
+        handle.write("line 0\n")
+    _append_row(tmp_path, "bounded-slug", 1, "2026-01-01T00:00:00Z", 0)
+    for tail in ("0", "-3"):
+        with pytest.raises(SystemExit) as exit_info:
+            main(["--flow-log-dir", str(tmp_path), "flow-status", "bounded-slug", "--tail", tail])
+        assert exit_info.value.code == 2
+    assert "positive integer" in capsys.readouterr().err
+
+
 def test_unknown_slug_exits_with_two(tmp_path: Any, capsys: pytest.CaptureFixture[str]) -> None:
     with pytest.raises(SystemExit) as exit_info:
         main(["--flow-log-dir", str(tmp_path), "flow-status", "ghost-slug"])

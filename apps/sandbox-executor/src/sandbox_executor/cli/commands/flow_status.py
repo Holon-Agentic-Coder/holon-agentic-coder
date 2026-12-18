@@ -10,6 +10,14 @@ ORDER = 155
 _NO_FLOW_RUNS_MESSAGE = "no flow runs recorded."
 
 
+def _positive_int(value: str) -> int:
+    # why: a zero or negative --tail would silently print an empty tail, so the parser rejects it up front.
+    number = int(value)
+    if number < 1:
+        raise argparse.ArgumentTypeError(f"--tail must be a positive integer, got {number}")
+    return number
+
+
 def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
     parser = subparsers.add_parser(
         "flow-status",
@@ -23,7 +31,7 @@ def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) ->
     )
     parser.add_argument(
         "--tail",
-        type=int,
+        type=_positive_int,
         default=40,
         help="Number of log lines to print for a slug (default: 40).",
     )

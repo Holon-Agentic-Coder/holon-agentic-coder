@@ -6,6 +6,7 @@ import logging
 import os
 import subprocess
 import sys
+import threading
 from io import StringIO
 from typing import Any
 
@@ -153,6 +154,31 @@ def test_attempt_numbering_halt_kinds_and_malformed_line_skipping(tmp_path: Any)
         handle.write("{malformed\n")
     rows = flow_run_rows.read_run_rows(log_dir)
     assert [row["slug"] for row in rows] == ["counted", "counted", "other"]
+
+
+def test_concurrent_appends_keep_attempt_numbers_unique(tmp_path: Any) -> None:
+    log_dir = str(tmp_path)
+    barrier = threading.Barrier(8)
+    attempts: list[dict[str, Any]] = []
+    attempts_lock = threading.Lock()
+
+    def append() -> None:
+        barrier.wait(timeout=10)
+        row = flow_run_rows.append_run_row(
+            log_dir,
+            flow_run_rows.RunAttempt(slug="raced", pid=1, started_at="s", ended_at="e", exit_code=0),
+        )
+        with attempts_lock:
+            attempts.append(row)
+
+    threads = [threading.Thread(target=append) for _ in range(8)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=30)
+    numbers = sorted(int(row["attempt"]) for row in attempts)
+    assert numbers == list(range(1, 9))
+    assert len({row["attempt"] for row in attempts}) == 8
 
 
 def test_explicit_flow_log_dir_wins_over_worktree(tmp_path: Any) -> None:

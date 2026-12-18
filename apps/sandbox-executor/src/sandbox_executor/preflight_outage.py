@@ -6,6 +6,7 @@ from dataclasses import dataclass
 
 from sandbox_executor.preflight import PreflightResult, PreflightStatus
 from sandbox_executor.preflight_cooldown import COOLDOWN_HINT_PREFIX, sync_cooldown_for_result
+from sandbox_executor.preflight_local_opt_in import LOCAL_OPT_IN_HINT_PREFIX
 from sandbox_executor.preflight_model_error import is_model_error
 from sandbox_executor.preflight_output import matching_statuses
 
@@ -17,7 +18,12 @@ OUTAGE_GIVE_UP_SECONDS = 3600.0
 
 _NO_OUTPUT_REASON = "probe finished with no output"
 _NO_OUTPUT_TIMEOUT_HINT = "did not finish within"
-_NEVER_WAIT_HINT_PREFIXES = ("'docker' CLI command not found", "Unsupported agent runner", COOLDOWN_HINT_PREFIX)
+_NEVER_WAIT_HINT_PREFIXES = (
+    "'docker' CLI command not found",
+    "Unsupported agent runner",
+    COOLDOWN_HINT_PREFIX,
+    LOCAL_OPT_IN_HINT_PREFIX,
+)
 
 _CONNECTIVITY_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     (

@@ -14,8 +14,12 @@ This directory contains the CI/CD workflows for the `holon-agentic-coder` projec
   - Running static linting with `uv run ruff check .`.
   - Checking formatting with `uv run ruff format --check .`.
   - Installing Prettier (`prettier@3.10.2`) unconditionally in `Install Prettier` directly after `Set up Node.js` and
-    checking markdown formatting through `scripts/pinned_prettier.py` (run by `make lint-md` and
-    `uv run task lint-docs`), which executes only an installed Prettier matching that pin and never calls `npx`.
+    checking markdown formatting through `scripts/pinned_prettier.py` (run by
+    `python3 scripts/pinned_prettier.py --check "**/*.md"` on a bookkeeping-only push and by `uv run task lint-docs` in
+    the full run), which executes only an installed Prettier matching that pin and never calls `npx`.
+  - Running the whole lint chain natively in `Run native lint` through
+    `uv run task check && uv run task lint-json && uv run task lint-yaml && uv run task lint-shell`, so the workflow
+    invokes no `make` target.
   - Validating repository cleanup via `uv run task clean`.
 - `test-unit.yml`: Runs on pushes to `main` and on pull requests into any base branch across both `ubuntu-latest` and
   `macos-latest`. It executes unit tests
@@ -309,9 +313,9 @@ Rules that run the full job:
 
 The steps that only record a time ("Record job start time", "CI Timing Gate (Start)") still run. The hygiene job also
 keeps "Set up Node.js" and the unconditional "Install Prettier" step (`prettier@3.10.2`) directly after it, then runs
-`make lint-json` (jq over every JSON and JSONL file) and `make lint-md` (Prettier over every markdown file), so the
-pushed plans, reports and ledger rows are still checked. The timing checks are skipped: a job of a few seconds says
-nothing about a slow-down.
+`python3 scripts/check_json_files.py` (the standard `json` module over every JSON and JSONL file) and
+`python3 scripts/pinned_prettier.py --check "**/*.md"` (Prettier over every markdown file), so the pushed plans, reports
+and ledger rows are still checked. The timing checks are skipped: a job of a few seconds says nothing about a slow-down.
 
 ### Forcing a full run
 

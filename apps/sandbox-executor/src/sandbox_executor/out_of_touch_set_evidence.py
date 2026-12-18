@@ -15,6 +15,7 @@ from sandbox_executor.review_report_dispositions import (
 from sandbox_executor.touch_set import TouchSet, TouchSetEntry, entry_matches, normalise_touch_path
 
 CORRECTION_RECORDED_BY = "stage4-review-loop"
+EXCLUDED_LIST_NAMES = ("out_of_scope", "reserved")
 _MARKER_LINE_RE = OUT_OF_TOUCH_SET_MARKER_RE
 _TOKEN_SEPARATOR_RE = re.compile(r"[,;\s]+")
 _TOKEN_WRAPPERS = "`'\"()[]<>{}"
@@ -38,6 +39,22 @@ class WidenDecision:
     action: Literal["widen", "halt"]
     paths_to_add: tuple[str, ...]
     reason: str
+
+
+@dataclass(frozen=True)
+class ExcludedEntry:
+    path: str
+    listed_in: str
+
+
+def excluded_intent_entries(intent_data: Mapping[str, Any] | None) -> tuple[ExcludedEntry, ...]:
+    entries: list[ExcludedEntry] = []
+    for list_name in EXCLUDED_LIST_NAMES:
+        raw_list = (intent_data or {}).get(list_name)
+        for raw in raw_list if isinstance(raw_list, list) else ():
+            if isinstance(raw, str) and (clean := normalise_touch_path(scope_path(raw))):
+                entries.append(ExcludedEntry(clean, list_name))
+    return tuple(entries)
 
 
 def _bare_token(token: str) -> str:
@@ -110,19 +127,28 @@ def _intent_scope_entries(intent_scope: Sequence[Any] | None) -> tuple[TouchSetE
     return tuple(TouchSetEntry(path) for path in scoped if path)
 
 
+def _exclusion_refusal(paths: Sequence[str], excluded: Sequence[ExcludedEntry]) -> str | None:
+    for path in paths:
+        for entry in excluded:
+            if entry_matches(TouchSetEntry(entry.path), path):
+                return f"{path} matched the intent's {entry.listed_in} list; excluded by the intent"
+    return None
+
+
 def _refusal(
     request: OutOfTouchSetRequest,
     scope: Sequence[TouchSetEntry],
     uncovered: Sequence[str],
     prior_expansions: frozenset[str],
+    excluded: Sequence[ExcludedEntry],
 ) -> str | None:
     if request.rejected_tokens:
         return f"unsafe path(s) {', '.join(request.rejected_tokens)} are not repository-relative files"
     if not scope:
         return "the intent declares no scope to widen the touch set from"
-    outside = [path for path in request.paths if not any(entry_matches(entry, path) for entry in scope)]
-    if outside:
-        return f"{', '.join(outside)} outside the intent scope"
+    exclusion = _exclusion_refusal(request.paths, excluded)
+    if exclusion is not None:
+        return exclusion
     if not uncovered:
         return "every named path is already in the effective touch set, so widening cannot help"
     tried = [path for path in uncovered if path in prior_expansions]
@@ -136,15 +162,17 @@ def decide(
     intent_scope: Sequence[Any] | None,
     effective: TouchSet | None,
     prior_expansions: frozenset[str],
+    *,
+    excluded: Sequence[ExcludedEntry] | None = None,
 ) -> WidenDecision:
     effective_entries = effective.entries if effective is not None else ()
     uncovered = tuple(
         path for path in request.paths if not any(entry_matches(entry, path) for entry in effective_entries)
     )
-    refusal = _refusal(request, _intent_scope_entries(intent_scope), uncovered, prior_expansions)
+    refusal = _refusal(request, _intent_scope_entries(intent_scope), uncovered, prior_expansions, excluded or ())
     if refusal is not None:
         return WidenDecision("halt", (), refusal)
-    return WidenDecision("widen", uncovered, "every named path is inside the intent scope")
+    return WidenDecision("widen", uncovered, "the named paths are proven needed by the change evidence")
 
 
 def _ledger_revision(row: Mapping[str, Any]) -> int:

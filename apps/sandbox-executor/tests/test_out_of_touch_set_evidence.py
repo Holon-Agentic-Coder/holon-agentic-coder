@@ -5,10 +5,12 @@ from typing import Any
 import pytest
 from sandbox_executor.out_of_touch_set_evidence import (
     CORRECTION_RECORDED_BY,
+    ExcludedEntry,
     OutOfTouchSetRequest,
     WidenDecision,
     collect_requests,
     decide,
+    excluded_intent_entries,
     halt_reason,
     named_paths,
     prior_expansion_paths,
@@ -113,10 +115,59 @@ def test_decide_widens_when_every_path_is_in_the_intent_scope(scope: list[str]) 
     assert decision.paths_to_add == ("tests/test_a.py",)
 
 
+def test_decide_widens_to_a_path_outside_the_intent_scope_by_default() -> None:
+    decision = decide(_request("tests/test_a.py"), ["allowed.py"], TouchSet.from_row(["allowed.py"]), frozenset())
+    assert decision.action == "widen" and decision.paths_to_add == ("tests/test_a.py",)
+
+
+def test_excluded_intent_entries_normalise_both_lists_and_ignore_non_strings() -> None:
+    intent_data = {
+        "out_of_scope": ["./holon-config/", "secrets/"],
+        "reserved": ["holon-config/world/ruleset.md"],
+        "scope": ["src/app.py"],
+    }
+    assert excluded_intent_entries(intent_data) == (
+        ExcludedEntry("holon-config/", "out_of_scope"),
+        ExcludedEntry("secrets/", "out_of_scope"),
+        ExcludedEntry("holon-config/world/ruleset.md", "reserved"),
+    )
+    assert excluded_intent_entries(None) == ()
+
+
+@pytest.mark.parametrize(
+    ("list_name",),
+    [("out_of_scope",), ("reserved",)],
+)
+def test_decide_halts_for_an_excluded_path_naming_the_path_list_and_reason(list_name: str) -> None:
+    excluded = (ExcludedEntry("docs/", list_name),)
+    decision = decide(
+        _request("docs/guide.md"),
+        ["allowed.py"],
+        TouchSet.from_row(["allowed.py"]),
+        frozenset(),
+        excluded=excluded,
+    )
+    assert decision.action == "halt" and decision.paths_to_add == ()
+    assert "docs/guide.md" in decision.reason
+    assert list_name in decision.reason
+    assert "excluded by the intent" in decision.reason
+
+
+def test_decide_widens_when_a_path_is_outside_scope_and_not_excluded() -> None:
+    excluded = (ExcludedEntry("docs/", "out_of_scope"),)
+    decision = decide(
+        _request("tests/test_a.py"),
+        ["allowed.py"],
+        TouchSet.from_row(["allowed.py"]),
+        frozenset(),
+        excluded=excluded,
+    )
+    assert decision.action == "widen" and decision.paths_to_add == ("tests/test_a.py",)
+
+
 @pytest.mark.parametrize(
     ("request_", "scope", "prior", "reason_part"),
     [
-        (_request("tests/test_a.py"), ["allowed.py"], frozenset(), "outside the intent scope"),
         (_request("tests/test_a.py"), [], frozenset(), "no scope"),
         (_request("allowed.py"), ["allowed.py"], frozenset(), "already in the effective touch set"),
         (_request("tests/test_a.py"), ["allowed.py", "tests/"], frozenset({"tests/test_a.py"}), "already tried"),

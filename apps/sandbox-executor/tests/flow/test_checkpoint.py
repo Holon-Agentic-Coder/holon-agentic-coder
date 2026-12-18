@@ -244,6 +244,7 @@ def test_checkpoint_round_trips_the_admission_record(tmp_path, record):
     data = json.loads(Path(path).read_text(encoding="utf-8"))
     operator_facing_admission = data["admission"]
     assert operator_facing_admission == record.to_dict()
+    assert "admission" not in data["context"]
     assert AdmissionRecord.from_dict(load_checkpoint(path).context.admission) == record
 
 
@@ -264,7 +265,7 @@ def test_checkpoint_without_admission_still_loads(tmp_path):
     context = FlowContext(target_worktree=str(tmp_path), intent_data={"slug": "old"})
     path = save_checkpoint(context)
     data = json.loads(Path(path).read_text(encoding="utf-8"))
-    data["context"].pop("admission")
+    data["context"].pop("admission", None)
     assert "admission" not in data
     with open(path, "w", encoding="utf-8") as handle:
         json.dump(data, handle)

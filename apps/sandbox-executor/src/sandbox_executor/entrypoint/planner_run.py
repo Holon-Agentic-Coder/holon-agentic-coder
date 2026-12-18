@@ -180,7 +180,7 @@ def run_authoring_stage(
             )
         except Exception as e:
             # why: a module-level import would run the executor package initialiser, which imports this module back
-            from sandbox_executor.entrypoint.executor.swallowed_failure import log_swallowed_failure
+            from sandbox_executor.entrypoint.swallowed_failure import log_swallowed_failure
 
             log_swallowed_failure("agent run", e)
             agent_error = f"Exception running agent: {e}"

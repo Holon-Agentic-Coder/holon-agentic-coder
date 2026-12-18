@@ -6,6 +6,7 @@ from typing import Any
 
 import pytest
 from sandbox_executor.flow import FlowContext, run_review_loop
+from sandbox_executor.flow.git_refs import _read_ledger_rows
 from sandbox_executor.flow.review.pre_resolver_scope_filter import (
     pre_resolver_out_of_scope_request,
     render_touch_set_prompt_section,
@@ -82,12 +83,12 @@ def _run_loop(
     monkeypatch: pytest.MonkeyPatch,
     reviewer: ReviewerResult,
     scope: list[str],
-    max_iterations: int = 1,
+    excluded: dict[str, list[str]] | None = None,
 ) -> tuple[dict[str, Any], FlowContext, _RecordingResolver]:
     def real_head(repo_dir: str, review_target: str) -> tuple[ReviewTarget, None]:
         return ReviewTarget(review_target, review_target, _git(work, "rev-parse", "HEAD")), None
 
-    ctx = _ensemble_ctx(work, intent_data={"scope": scope})
+    ctx = _ensemble_ctx(work, intent_data={"scope": scope, **(excluded or {})})
     resolver = _RecordingResolver()
     first_pass = with_clean_peers([reviewer])
     ensemble = FakeEnsemble(lambda size: first_pass if not ensemble.calls[1:] else with_clean_peers([]))
@@ -97,7 +98,7 @@ def _run_loop(
         res = run_review_loop(
             ctx,
             target=EXEC_TARGET,
-            max_iterations=max_iterations,
+            max_iterations=1,
             ensemble_size=3,
             run_ensemble_fn=ensemble,
             run_resolver_fn=resolver,
@@ -127,6 +128,20 @@ class TestPromptSectionRendering:
         assert "(new)" not in section
         assert "non-blocking deferred notes" in section
         assert "genuine correctness bugs" in section
+
+    def test_the_boundary_sentence_no_longer_limits_widening_to_intent_scope_paths(self):
+        section = render_touch_set_prompt_section(TOUCH_SET, ["tests/test_app.py"])
+
+        assert section is not None
+        assert "may be widened to cover" not in section
+        assert "Review may only change files" not in section
+        assert "widened to a file outside this list only when" in section
+
+    def test_excluded_intent_entries_are_not_put_into_the_section(self):
+        section = render_touch_set_prompt_section(TOUCH_SET, ["tests/test_app.py"])
+
+        assert section is not None
+        assert "out_of_scope" not in section and "reserved" not in section
 
     def test_the_section_lists_intent_scope_paths_without_a_touch_set(self):
         section = render_touch_set_prompt_section(None, ["src/app.py", "docs/readme.md"])
@@ -209,16 +224,32 @@ class TestEnsembleBoundarySection:
 
 
 class TestPreResolverShortCircuit:
-    def test_an_out_of_scope_blocking_finding_halts_with_zero_resolver_calls(
+    def test_an_out_of_scope_blocking_finding_no_longer_halts_before_the_resolver(
         self, work: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         res, ctx, resolver = _run_loop(work, monkeypatch, _objection_at("docs/other.md"), ["src/app.py"])
 
+        assert len(resolver.calls) == 1
+        assert not res.get("blocked_on")
+        assert "blocked_on" not in ctx.review_state
+        assert _read_ledger_rows(str(work), f"refs/remotes/origin/{EXEC_TARGET}", "plans.jsonl") == [PLAN_ROW]
+
+    @pytest.mark.parametrize(
+        ("list_name", "entry"),
+        [("out_of_scope", "docs/other.md"), ("reserved", "docs/other.md"), ("out_of_scope", "docs/")],
+    )
+    def test_a_blocking_finding_at_an_excluded_path_halts_with_zero_resolver_calls(
+        self, list_name: str, entry: str, work: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        res, ctx, resolver = _run_loop(
+            work, monkeypatch, _objection_at("docs/other.md"), ["src/app.py"], {list_name: [entry]}
+        )
+
         assert resolver.calls == []
         blocked = res["blocked_on"]
-        assert blocked["finding_ids"]
+        assert blocked["finding_ids"] and blocked["paths"] == ["docs/other.md"]
         assert "docs/other.md" in blocked["reason"]
-        assert "outside the intent scope" in blocked["reason"]
+        assert list_name in blocked["reason"] and "excluded by the intent" in blocked["reason"]
         assert ctx.review_state["blocked_on"]["reason"] == blocked["reason"]
 
     def test_an_in_scope_blocking_finding_dispatches_the_resolver_unchanged(

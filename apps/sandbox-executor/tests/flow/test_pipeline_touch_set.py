@@ -122,8 +122,21 @@ class TestTouchSetViolationReturnsToStage2SharingReplanCounter:
         assert ctx.replan_attempts == 1
         assert feedback[0] is None
         assert "I-1-parent/P-1-a-b/_" in feedback[1] and "lib/extra.py" in feedback[1]
-        assert "widen the '## Touch Set' section" in feedback[1]
+        assert "list them in the '## Touch Set' section of the new plan" in feedback[1]
+        assert len(feedback) == 2
         assert "replan_feedback" not in ctx.intent_data
+
+    def test_excluded_halt_runs_no_replan(self, monkeypatch: pytest.MonkeyPatch):
+        excluded_halt = StageResult(
+            stage=FlowStage.EXECUTE,
+            status=StageStatus.FAILED,
+            error="Execute stage failed: lib/extra.py matched the intent's reserved list; excluded by the intent",
+            payload={"touch_set_widening_excluded": ["lib/extra.py"], "failure_reason": "touch_set_widening_excluded"},
+        )
+        ctx, results, feedback = self._run(monkeypatch, [excluded_halt])
+        assert results["execute"] is excluded_halt
+        assert ctx.replan_attempts == 0
+        assert feedback == [None]
 
     def test_exhausted_violation_names_the_files(self, monkeypatch: pytest.MonkeyPatch):
         _ctx, results, feedback = self._run(monkeypatch, [self._violation() for _ in range(MAX_REPLAN_ATTEMPTS + 1)])

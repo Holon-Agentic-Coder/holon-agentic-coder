@@ -1,0 +1,202 @@
+from __future__ import annotations
+
+import logging
+from collections.abc import Mapping, Sequence
+from typing import Any
+
+from sandbox_executor.exit_errors import CliRefusal
+from sandbox_executor.flow.git_refs import (
+    DEFAULT_LEDGER_REVISION,
+    LOCAL_HEAD_REF_PREFIX,
+    ORIGIN_REF_PREFIX,
+    _append_ledger_row,
+    _fetch_branch_prefix_error,
+    _parse_ledger_revision,
+    _read_ledger_rows,
+    fast_forward_local_branch,
+)
+from sandbox_executor.flow.review.ledger_commit import (
+    _push_ledger_only_tip_error,
+    _unpushed_tip_refusal,
+    _verified_rev,
+)
+from sandbox_executor.git import run_git
+from sandbox_executor.intent_payload_rules import scope_path
+from sandbox_executor.ledger import LedgerRewriteError
+from sandbox_executor.ledger.fragments import LEDGER_DIR_REL, pending_rel_dir
+from sandbox_executor.redaction import redact_agent_secrets
+from sandbox_executor.touch_set import normalise_touch_path
+
+logger = logging.getLogger(__name__)
+
+SCOPE_ONLY_FIELDS = frozenset({"scope", "out_of_scope", "reserved", "required_files", "scope_expansion"})
+AMENDMENT_WIDENING_STAGE = "amendment"
+_INTENT_LEDGER = "intents.jsonl"
+_INTENT_LEDGER_PATHS = (f"{LEDGER_DIR_REL}/{_INTENT_LEDGER}", pending_rel_dir(_INTENT_LEDGER))
+_ROOT_BRANCH_SUFFIX = "/_"
+_RECORD_FAILURES = (LedgerRewriteError, RuntimeError, TimeoutError, OSError, ValueError)
+# why: these keys differ between two attempts to record one amendment, so they never make a retry a new amendment
+_ATTEMPT_KEYS = frozenset({"amended_at", "created_at", "ledger_revision"})
+_ADDED_TO_SCOPE = "the amendment adds the path to the intent scope"
+_REMOVED_FROM_LIST = "the amendment removes the path from the intent {list_name} list"
+_EXCLUDING_LISTS = ("out_of_scope", "reserved")
+# why: the re-cut guard reads the newest intent row, so an amended sub-intent must still name its parent there
+_LINEAGE_KEYS = ("parent_intent_id", "sub_intent_depth", "repairs_base")
+_AHEAD_OF_ORIGIN = "the local branch is ahead of origin and "
+
+
+def _listed_paths(intent: Mapping[str, Any], field: str) -> list[str]:
+    raw_list = intent.get(field)
+    if not isinstance(raw_list, list):
+        return []
+    cleaned = (normalise_touch_path(scope_path(raw)) for raw in raw_list if isinstance(raw, str))
+    return list(dict.fromkeys(path for path in cleaned if path))
+
+
+def _widening_entries(paths: Sequence[str], reason: str) -> list[dict[str, str]]:
+    return [{"path": path, "reason": reason, "stage": AMENDMENT_WIDENING_STAGE} for path in paths]
+
+
+def amendment_scope_widening(checkpoint_intent: Mapping[str, Any], amended: Mapping[str, Any]) -> list[dict[str, str]]:
+    entries: list[dict[str, str]] = []
+    if "scope" in amended:
+        before = _listed_paths(checkpoint_intent, "scope")
+        added = [path for path in _listed_paths(amended, "scope") if path not in before]
+        entries += _widening_entries(added, _ADDED_TO_SCOPE)
+    for list_name in (name for name in _EXCLUDING_LISTS if name in amended):
+        after = _listed_paths(amended, list_name)
+        removed = [path for path in _listed_paths(checkpoint_intent, list_name) if path not in after]
+        entries += _widening_entries(removed, _REMOVED_FROM_LIST.format(list_name=list_name))
+    return entries
+
+
+def amendment_row(
+    intent_branch: str, checkpoint_intent: Mapping[str, Any], user_fields: Mapping[str, Any], amended_at: str
+) -> dict[str, Any]:
+    recorded_branch = checkpoint_intent.get("branch")
+    if not isinstance(recorded_branch, str) or not recorded_branch.strip():
+        recorded_branch = intent_branch.removesuffix(_ROOT_BRANCH_SUFFIX)
+    lineage = {key: checkpoint_intent[key] for key in _LINEAGE_KEYS if key in checkpoint_intent}
+    row = {**user_fields, **lineage, "status": "amended", "amended_at": amended_at, "branch": recorded_branch}
+    if widening := amendment_scope_widening(checkpoint_intent, user_fields):
+        row["scope_widening"] = widening
+    return row
+
+
+def _is_same_amendment(recorded: Mapping[str, Any], row: Mapping[str, Any]) -> bool:
+    return {key: value for key, value in recorded.items() if key not in _ATTEMPT_KEYS} == {
+        key: value for key, value in row.items() if key not in _ATTEMPT_KEYS
+    }
+
+
+def _unpushable_tip_failure(context: Any, branch: str) -> str | None:
+    try:
+        refusal = _unpushed_tip_refusal(context, branch)
+    except _RECORD_FAILURES as exc:
+        return redact_agent_secrets(str(exc)) or type(exc).__name__
+    return f"{_AHEAD_OF_ORIGIN}{refusal}" if refusal else None
+
+
+def _append_failure(context: Any, branch: str, row: Mapping[str, Any]) -> str | None:
+    intent_names = {row["branch"], context.intent_branch}
+    try:
+        # why: the row is appended on the origin head, so a local tip holding unpushed ledger commits would diverge.
+        if push_error := _push_ledger_only_tip_error(context, branch):
+            return f"{_AHEAD_OF_ORIGIN}its ledger commits could not be pushed: {push_error}"
+        origin_rows = _read_ledger_rows(context.target_worktree, f"{ORIGIN_REF_PREFIX}{branch}", _INTENT_LEDGER)
+        recorded = [origin_row for origin_row in origin_rows if origin_row.get("branch") in intent_names]
+        if recorded and _is_same_amendment(recorded[-1], row):
+            logger.info("Branch '%s' already holds the intent amendment row; nothing appended.", branch)
+            return None
+        newest_revision = max(map(_parse_ledger_revision, recorded), default=DEFAULT_LEDGER_REVISION)
+        # why: the merged ledger reader drops a row whose branch and revision equal an earlier row's.
+        numbered = {**row, "ledger_revision": newest_revision + 1}
+        message = f"intent: record amendment row for {row['branch']}"
+        return _append_ledger_row(context, branch, _INTENT_LEDGER, numbered, message)
+    except _RECORD_FAILURES as exc:
+        return redact_agent_secrets(str(exc)) or type(exc).__name__
+
+
+def _record_refusal(branch: str, cause: str, recorded_on: Sequence[str]) -> CliRefusal:
+    if recorded_on:
+        progress = (
+            f"'{recorded_on[0]}' already holds the amendment row; run the same command again to record it on the "
+            "remaining branch."
+        )
+    else:
+        progress = "No amendment row was recorded."
+    return CliRefusal(
+        f"Error: could not commit and push the intent amendment row on '{branch}': {cause}. {progress} "
+        "The checkpoint is unchanged and no stage ran."
+    )
+
+
+def _refuse_unsynced_local_branch(context: Any, branch: str) -> None:
+    repo_dir = context.target_worktree
+    try:
+        local_tip = _verified_rev(repo_dir, f"{LOCAL_HEAD_REF_PREFIX}{branch}")
+        origin_tip = _verified_rev(repo_dir, f"{ORIGIN_REF_PREFIX}{branch}")
+        is_synced = not local_tip or not origin_tip or fast_forward_local_branch(context, branch, origin_tip)
+    except _RECORD_FAILURES:
+        is_synced = False
+    if not is_synced:
+        raise CliRefusal(
+            f"Error: the intent amendment row is committed and pushed on '{branch}', but the local branch could not "
+            "be fast-forwarded to it. Bring the local branch to the origin head and run the same command again. "
+            "The checkpoint is unchanged and no stage ran."
+        )
+
+
+def _fetch_failure(repo_dir: str, intent_prefix: str) -> str | None:
+    try:
+        return _fetch_branch_prefix_error(repo_dir, intent_prefix)
+    except _RECORD_FAILURES as exc:
+        return redact_agent_secrets(str(exc)) or type(exc).__name__
+
+
+def _uncommitted_ledger_paths(repo_dir: str) -> list[str]:
+    status = run_git(["status", "--porcelain", "--", *_INTENT_LEDGER_PATHS], cwd=repo_dir).stdout
+    return [line[3:].strip() for line in status.splitlines() if line.strip()]
+
+
+def _refuse_uncommitted_ledger(repo_dir: str) -> None:
+    try:
+        uncommitted = _uncommitted_ledger_paths(repo_dir)
+    except _RECORD_FAILURES as exc:
+        raise CliRefusal(
+            f"Error: could not check the intent ledger in '{repo_dir}' for uncommitted changes after recording the "
+            f"intent amendment: {redact_agent_secrets(str(exc))}. The checkpoint is unchanged and no stage ran."
+        ) from exc
+    if uncommitted:
+        raise CliRefusal(
+            f"Error: the flow worktree '{repo_dir}' holds an uncommitted intent ledger change in "
+            f"{', '.join(uncommitted)}. The amendment row is committed and pushed; commit or discard the change and "
+            "run the same command again. The checkpoint is unchanged and no stage ran."
+        )
+
+
+def record_amendment_row(context: Any, row: Mapping[str, Any]) -> None:
+    intent_branch = context.intent_branch
+    if not intent_branch:
+        logger.info("Recorded no intent amendment row: the checkpoint names no intent branch yet.")
+        return
+    repo_dir = context.target_worktree or "."
+    intent_prefix = intent_branch.removesuffix(_ROOT_BRANCH_SUFFIX)
+    if (fetch_error := _fetch_failure(repo_dir, intent_prefix)) is not None:
+        raise CliRefusal(
+            f"Error: could not fetch the origin branches under '{intent_prefix}' before recording the intent "
+            f"amendment: {fetch_error}. No amendment row was recorded, the checkpoint is unchanged and no stage ran."
+        )
+    recorded_on: list[str] = []
+    branches = list(dict.fromkeys(name for name in (intent_branch, context.execution_branch) if name))
+    # why: every branch is checked before the first push, so a refusal here leaves no branch holding the row.
+    for branch in branches:
+        if (unpushable := _unpushable_tip_failure(context, branch)) is not None:
+            raise _record_refusal(branch, unpushable, recorded_on)
+    for branch in branches:
+        if (failure := _append_failure(context, branch, row)) is not None:
+            raise _record_refusal(branch, failure, recorded_on)
+        _refuse_unsynced_local_branch(context, branch)
+        recorded_on.append(branch)
+    _refuse_uncommitted_ledger(repo_dir)
+    logger.info("Committed and pushed the intent amendment row on %s.", ", ".join(recorded_on))

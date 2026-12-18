@@ -191,3 +191,142 @@ human), the Stage 3 payload carries `touch_set_violation` (the files), `replan_r
 touch set to the listed files or decompose the plan. This shares the `MAX_REPLAN_ATTEMPTS` counter with the over-budget
 re-plan; once spent, Stage 3 fails with a message naming the files. The next Stage 3 runs admission again before
 dispatching. A plan admitted by `--allow-overlap` without a touch set has nothing to enforce.
+
+## Scope widening
+
+A flow whose intent scope misses a file the change proves it needs continues on its existing intent branch, plan,
+execution branch and pull request. The engine widens to the file and records it; it never asks for a new intent. Three
+guards apply one rule, and each of them checks the excluded lists before it widens.
+
+### Excluded paths halt
+
+An intent excludes a path by listing it under `out_of_scope` or `reserved`. An entry is a file, a directory ending in
+`/` or a pattern, matched like a touch-set entry. No stage widens to an excluded path. Each guard halts with the same
+reason wording: `<path> matched the intent's <out_of_scope or reserved> list; excluded by the intent`. An intent without
+either list widens as if both lists were empty.
+
+- Stage 2: a `## Touch Set` path outside the intent scope that an excluded entry matches fails the plan stage with
+  `plan_touch_set_out_of_scope`, also when the plan or the intent records a scope expansion for it. A path the intent
+  scope itself names is not a widening and is not checked against the excluded lists. An intent without a scope is
+  checked for excluded paths only.
+- Stage 3: a changed file outside the touch set and outside the intent scope that an excluded entry matches fails the
+  stage with `failure_reason: "touch_set_widening_excluded"` on the superseding summary row. The payload lists the files
+  under `touch_set_widening_excluded` and carries no `replan_requested`, so no re-plan follows.
+- Stage 4: a resolver request for an excluded path outside the intent scope halts the review loop with
+  `resolver needs out-of-touch-set edit(s) <paths> for finding(s) <ids>: <reason>`.
+
+Stages 3 and 4 skip the excluded lists for a path the intent scope names, as Stage 2 does.
+
+### Stage 3
+
+When no excluded entry matches a file of a touch-set violation, the superseding summary row and the Stage 3 payload
+carry a `scope_widening` list with one `{path, reason, stage: "execute"}` entry per file, and the engine adds the same
+entries to `scope_expansion` of the checkpointed intent. The stage still fails with `touch_set_violation` and
+`replan_requested: true`. The re-plan feedback tells the planner that the engine added the files to the intent's scope
+expansion, that the new plan lists them in `## Touch Set`, and that they need no entry under `## Scope Expansion`.
+
+### Stage 2
+
+A first plan keeps its rule: a `## Touch Set` path outside the intent scope needs a recorded scope expansion, on the
+plan (`## Scope Expansion`) or on the intent (`scope_expansion`). On a re-plan that follows a touch-set violation (the
+checkpointed intent holds an engine-recorded `scope_expansion` entry of stage `execute`) the plan stage accepts the
+violation files and every further non-excluded path outside the intent scope. Each further path is recorded as a
+`{path, reason, stage: "plan"}` entry in the `scope_widening` list of the plan stage payload and in `scope_expansion` of
+the checkpointed intent.
+
+A `scope_expansion` entry the engine records is a mapping with a `stage` key. The resume refresh and `--amend-intent`
+keep such entries when the intent file does not list them.
+
+### Stage 4
+
+The resolver asks for a file outside the boundary by marking a disposition with `requires out-of-touch-set edit:` and
+the paths. The decision before the resolver runs and the decision after it use the same rule:
+
+- an unsafe path (absolute, a pattern or one leaving the repository) halts;
+- a path an excluded entry matches halts with the excluded-path reason;
+- an intent that declares no scope, a request whose paths are all inside the effective touch set, and a path the loop
+  already widened to once each halt as before;
+- any other path widens, also when it lies outside the intent scope.
+
+A widening appends a plans correction row (see [Ledger rows](#ledger-rows)) that adds the paths to `touch_set`, to
+`scope_expansion` and to a `scope_widening` list with `stage: "review"` and a reason naming the finding, and the
+resolver is dispatched again. Within one run a block halts once.
+
+The correction row is committed on the `origin` head of the execution branch. Ledger commits the local execution branch
+holds ahead of `origin` (a failed Stage 4 leaves its ledger rows local) are pushed first, so the local branch
+fast-forwards to the row. A local branch that holds any other unpushed commit, or that cannot be fast-forwarded to the
+pushed row, halts the loop with a reason that names it.
+
+A halt writes a `blocked_on` record with `kind: "out-of-touch-set"`, the paths and the finding ids into the checkpoint.
+A resumed review run that resolves the head the record names, or a head that only ledger commits separate from it (an
+intent amendment row, a pushed ledger commit), decides the block again under the rule above instead of halting at once
+with the recorded reason, so a block recorded under the earlier rule (no widening outside the intent scope) widens on
+resume, and a block on an excluded path widens after the amendment that lifts the exclusion. A record whose head a code
+commit has left behind is dropped. A record written before the `kind` mark existed is recognised by its non-empty
+`paths` list.
+
+### Continuing a halted flow
+
+- A flow halted on a path that is not excluded continues with a plain resume
+  (`holon flow <intent file> --checkpoint <checkpoint>`): Stage 3 re-plans with the widened scope, and Stage 4 decides
+  the recorded block again.
+- A flow halted on an excluded path, or on a difference between the intent file's scope and the recorded intent row,
+  continues with `holon flow <intent file> --checkpoint <checkpoint> --amend-intent` after the intent file is edited
+  (the path added to `scope`, or removed from `out_of_scope` or `reserved`). The engine commits and pushes an amendment
+  row on the intent branch and, when the checkpoint has one, on the execution branch (see [Ledger rows](#ledger-rows)),
+  and the plan stage then reads the amended scope. An amendment that changes only `scope`, `out_of_scope`, `reserved`,
+  `required_files` or `scope_expansion` keeps the requested or checkpointed resume stage, so a flow halted in Stage 4
+  resumes in Stage 4 with the same intent id, plan and execution; any other amendment rewinds to planning. A failed
+  commit or push of the amendment row refuses the resume before any stage runs and names the cause.
+- A new intent for a work item that already has an unfinished intent sharing a scope path is refused in Stage 1. The
+  refusal names the unfinished intent and advises the resume above. A deliberate re-cut carries a `recut` object in the
+  intent file (see [Ledger rows](#ledger-rows)). An intent of the same work item with a disjoint scope is a separate
+  slice and is not refused. An intent that an accepted re-cut superseded no longer blocks, so a later re-cut names only
+  the unfinished successor.
+
+### Ledger rows
+
+The field lists are in [ledger_schema.md](ledger_schema.md); this section describes the rows the widening writes.
+
+Scope widening (`scope_widening`, optional) is a list of `{path, reason, stage}` entries, one per path the engine
+widened a flow to, with `stage` naming where the widening was decided: `execute` (a touch-set violation in Stage 3),
+`plan` (a further path on the re-plan that follows a violation), `review` (a Stage 4 out-of-touch-set widening) or
+`amendment` (an `--amend-intent` resume). It is written on the superseding `touch_set_violation` execution summary row
+(`execute`), on the Stage 4 plans correction row (`review`, next to `scope_expansion`) and on the amended intent row
+(`amendment`). The `plan` entries are kept in the Stage 2 payload and, like the `execute` entries, in `scope_expansion`
+of the checkpointed intent; no ledger row carries them. Rows without the field read back as before, and readers that do
+not know the field ignore it. The Stage 4 plans correction row is a superseding plan row (`ledger_revision + 1`,
+`correction_recorded_by: "stage4-review-loop"`) that adds the widened paths to `touch_set`, a `{path, reason}` entry per
+path to `scope_expansion` and the same entry with `stage: "review"` to `scope_widening`.
+
+Amended intent rows: a `holon flow <intent file> --checkpoint <checkpoint> --amend-intent` resume appends one intent row
+with `status: "amended"`, `amended_at`, the intent file's user-authored fields and the same `branch` value as the
+intent's original row. It also repeats `parent_intent_id`, `sub_intent_depth` and `repairs_base` of the checkpointed
+intent, so the newest row of an amended sub-intent still names its parent. The engine commits and pushes the row itself
+(`intent: record amendment row for <branch>`), first on the intent branch and then, when the checkpoint has one, on the
+execution branch, before any stage runs; a failed commit or push refuses the resume and names the cause, and the flow
+worktree is left without an uncommitted ledger change. Before the row is appended on a branch, ledger commits the local
+branch holds ahead of `origin` are pushed, so the row lands above them and the local branch fast-forwards to it. A local
+branch that holds any other unpushed commit refuses the resume before a row is pushed on either branch, and a local
+branch that cannot be fast-forwarded to the pushed row refuses it after the push; running the same command again records
+no second row. The original row is never rewritten. The row carries `ledger_revision`, the newest revision of the
+intent's rows on that branch plus one (so at least `2`), because readers of the merged ledger identify an intent row by
+`branch`, `ledger_revision` and `entry_type` and would drop a second row that only repeats the `branch`. It carries a
+`scope_widening` entry (`stage: "amendment"`) for each path the amendment adds to `scope` or removes from `out_of_scope`
+or `reserved`. A retry skips a branch whose newest row for the intent already equals the amendment apart from
+`amended_at`, `created_at` and `ledger_revision`. The last matching row wins for the planner (`load_intent_data`) and
+for the plan stage's check of the intent scope against the recorded row, so both read the amended scope. Known limit:
+the executor container (`sandbox_executor/entrypoint/execution_args.py`) reads the first matching intent row, so it
+keeps the original row after an amendment; it uses that row for the execution prompt, the target branch and the
+action-log switches, not for a scope check, and the host guards read the checkpointed intent.
+
+Re-cut (`recut`, optional): a new root intent row carries
+`recut: {"supersedes_intent": "<intent id>", "reason": "<text>"}` when its intent file declares that it replaces an
+unfinished earlier intent of the same `work_item`. Stage 1 refuses a new root intent with a `work_item` when an earlier
+root intent of that work item is unfinished (not recorded in the target branch's `intents.jsonl` and without a
+`/calibrated` branch on `origin`) and shares a scope path, unless `recut` names that intent and gives a non-empty
+reason. The intent creator copies the object onto the row unchanged. Rows without the field read back as before. Child
+intents and a reused intent branch are never checked. An unfinished intent is superseded, and no longer blocks, once a
+`recut` with a non-empty reason names it on a row of the same `work_item` that the guard reads: a row of the target
+branch's `intents.jsonl` (the successor is merged) or the newest row of another unfinished intent (the successor is
+unfinished and blocks in its place). A second re-cut therefore names only the unfinished successor.

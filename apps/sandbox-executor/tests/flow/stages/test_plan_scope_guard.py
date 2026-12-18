@@ -7,6 +7,7 @@ import pytest
 import sandbox_executor.flow.admission as admission
 from sandbox_executor.flow import FlowStage, PipelineEngine, StageStatus, run_intent_stage, run_plan_stage
 from sandbox_executor.flow.stages.plan_resume import _intent_scope_mismatch
+from sandbox_executor.flow.stages.plan_scope_exclusion import _excluded_path_refusals
 from sandbox_executor.flow.stages.plan_scope_guard import (
     _PLAN_SCOPE_MISMATCH,
     PLAN_SCOPE_VIOLATION,
@@ -159,6 +160,38 @@ def test_out_of_scope_paths_in_plan_row_touch_set_are_caught_even_when_omitted_f
     assert _out_of_scope_touch_set_paths(intent, "# Plan without touch set\n", plan_row) == ["src/hub.py"]
 
 
+@pytest.mark.parametrize("list_name", ["out_of_scope", "reserved"])
+def test_an_excluded_touch_set_path_is_refused_even_when_listed_as_a_scope_expansion(list_name: str):
+    intent = {"scope": ["src/app.py"], list_name: ["lib/"], "scope_expansion": ["lib/helper.py"]}
+    plan = _plan_with_touch_set(
+        "src/app.py",
+        "lib/helper.py",
+        "docs/guide.md",
+        extra_section="## Scope Expansion\n\n- `lib/helper.py` — the fix needs it\n- `docs/guide.md` — the guide\n",
+    )
+    assert _out_of_scope_touch_set_paths(intent, plan) == ["lib/helper.py"]
+
+
+def test_an_excluded_touch_set_path_is_refused_on_a_re_plan_that_follows_a_touch_set_violation():
+    recorded = [
+        {"path": path, "reason": "execution changed the file outside the plan touch set", "stage": "execute"}
+        for path in ("lib/helper.py", "docs/guide.md")
+    ]
+    intent = {"scope": ["src/app.py"], "reserved": ["lib/helper.py"], "scope_expansion": recorded}
+    plan = _plan_with_touch_set("src/app.py", "lib/helper.py", "docs/guide.md")
+    assert _out_of_scope_touch_set_paths(intent, plan) == ["lib/helper.py"]
+
+
+def test_a_path_the_intent_scope_names_is_not_checked_for_exclusion():
+    intent = {"scope": ["src/app.py"], "out_of_scope": ["src/"]}
+    assert _out_of_scope_touch_set_paths(intent, _plan_with_touch_set("src/app.py")) == []
+
+
+def test_an_intent_without_scope_still_refuses_an_excluded_touch_set_path():
+    plan = _plan_with_touch_set("src/app.py", "lib/helper.py")
+    assert _out_of_scope_touch_set_paths({"reserved": ["lib/"]}, plan) == ["lib/helper.py"]
+
+
 def test_plan_scope_failure_message_names_branch_and_paths():
     msg = _plan_scope_failure_message("I-1/P-1/_", ["src/hub.py", "src/other.py"])
     assert "I-1/P-1/_" in msg
@@ -263,6 +296,39 @@ def test_run_plan_stage_fails_when_plan_row_touch_set_exceeds_intent_scope(flow_
     assert result.payload["failure_reason"] == PLAN_SCOPE_VIOLATION
     assert result.payload["out_of_scope_touch_set"] == ["src/rogue.py"]
     assert ctx.plan_branch is None
+
+
+@pytest.mark.parametrize("recorded_expansion", [[], ["src/rogue.py"]], ids=["first-plan", "listed-expansion"])
+def test_run_plan_stage_refuses_an_excluded_touch_set_path_with_the_exclusion_reason(
+    flow_repos, tmp_path, recorded_expansion: list[str]
+):
+    host, origin = flow_repos
+    agents = ScopedPlanRoleAgents(
+        tmp_path,
+        origin,
+        plan_row_extra={"touch_set": [{"path": "src/app.py"}, {"path": "src/rogue.py"}]},
+    )
+    ctx = _dispatch_context(
+        host,
+        agents,
+        intent_data={
+            **default_assumptions_fields(),
+            "slug": "scope-guard-excluded",
+            "goal": "Update app only",
+            "scope": ["src/app.py"],
+            "reserved": ["src/rogue.py"],
+            "scope_expansion": recorded_expansion,
+            "labels": ["flow"],
+        },
+    )
+    assert run_intent_stage(ctx).status == StageStatus.SUCCESS
+    result = run_plan_stage(ctx)
+
+    assert result.status == StageStatus.FAILED
+    assert result.payload["failure_reason"] == PLAN_SCOPE_VIOLATION
+    assert result.payload["out_of_scope_touch_set"] == ["src/rogue.py"]
+    assert "src/rogue.py matched the intent's reserved list; excluded by the intent" in str(result.error)
+    assert "scope_widening" not in result.payload and ctx.intent_data["scope_expansion"] == recorded_expansion
 
 
 def test_missing_touch_set_reason_detects_missing_and_fenced_only_sections():
@@ -403,7 +469,8 @@ def test_intent_scope_mismatch_reports_narrowed_and_altered_scopes(flow_repos, t
     assert ctx.intent_branch in message
     assert "src/extra.py" in message
     assert "src/added.py" in message
-    assert "Stage 1" in message
+    assert "--amend-intent" in message
+    assert "fresh Stage 1" not in message
 
 
 def test_from_stage_plan_refuses_narrowed_scope_before_planner_dispatch(flow_repos, tmp_path):
@@ -431,7 +498,7 @@ def test_from_stage_plan_refuses_narrowed_scope_before_planner_dispatch(flow_rep
     assert plan_result.payload["failure_reason"] == _PLAN_SCOPE_MISMATCH
     assert plan_result.payload["intent_scope"] == ["src/app.py"]
     assert plan_result.payload["recorded_intent_scope"] == ["src/app.py", "src/extra.py"]
-    assert "Stage 1" in (plan_result.error or "")
+    assert "--amend-intent" in (plan_result.error or "")
     assert "src/extra.py" in (plan_result.error or "")
     assert ctx.plan_branch is None
     assert "planner" not in agents.roles()
@@ -541,3 +608,9 @@ def test_run_plan_stage_refuses_directory_entry_without_recorded_expansion(flow_
     assert result.payload["failure_reason"] == PLAN_SCOPE_VIOLATION
     assert result.payload["out_of_scope_touch_set"] == ["src/pkg/"]
     assert ctx.plan_branch is None
+
+
+def test_excluded_path_refusals_skip_a_path_the_intent_scope_names() -> None:
+    intent = {"scope": ["lib/extra.py"], "out_of_scope": ["lib/"], "reserved": ["lib/other.py"]}
+    refusals = _excluded_path_refusals(intent, ["lib/extra.py", "lib/other.py"])
+    assert refusals == {"lib/other.py": "lib/other.py matched the intent's out_of_scope list; excluded by the intent"}

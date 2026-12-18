@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import pytest
 from sandbox_executor.flow import FlowContext
 from sandbox_executor.flow.github.ci_final_head import FinalHeadSeams, check_final_head_ci
 from sandbox_executor.flow.github.ci_policy import summarise_ci_checks

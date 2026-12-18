@@ -27,6 +27,7 @@ from sandbox_executor.flow.review.ci_failure_routing import (
 )
 from sandbox_executor.flow.review.ci_inspection import CiInspection, CiInspectionInputs, inspect_ci
 from sandbox_executor.flow.review.ci_noise_dispatch_retry import _dispatch_with_retries
+from sandbox_executor.flow.review.ci_noise_objection import _without_timing_finding
 from sandbox_executor.flow.review.ci_noise_registration import _rerun_registered
 from sandbox_executor.flow.review.ci_noise_run_wait import _await_cancelled_runs_end
 from sandbox_executor.flow.review.ci_timing_finding import MAX_JOBS_DESCRIBED
@@ -322,7 +323,11 @@ def rerun_noise_once(
         return ci
     baseline = baseline or BaselineSeams(proxy_env=inputs.proxy_env)
     if inputs.reviewer_objected:
+        lookup = inputs.detail_lookup or gh_detail_lookup(inputs.repo_dir, inputs.proxy_env)
+        timing_dropped = _without_timing_finding(context, ci, head, _classes_by_run(runs, lookup))
         retire_baseline_block(context)
+        if timing_dropped is not ci:
+            return timing_dropped
         return _without_inherited_finding(context, ci, head, runs, baseline)
     ci = _await_cancelled_runs_end(context, inputs, ci, head)
     runs = _failed_runs_from_status(ci.ci_status) if _eligible(inputs, ci, head) else []

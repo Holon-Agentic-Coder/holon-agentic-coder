@@ -146,7 +146,7 @@ def test_a_defect_is_never_rerun(tmp_path: Path) -> None:
 def test_a_reviewer_objection_local_test_failure_or_dry_run_never_reruns(tmp_path: Path) -> None:
     ctx, ci = _ctx(tmp_path), _Ci(GREEN)
     for flags in ({"reviewer_objected": True}, {"test_gate": _TestGate(True)}, {"effective_dry_run": True}):
-        inputs = _inputs(ci, **flags)
+        inputs = _inputs(ci, ["Run tests"], **flags)
         first = inspect_ci(inputs, ctx)
         assert rerun_noise_once(ctx, inputs, first, HEAD) is first
     assert rerun_noise_once(ctx, _inputs(ci), inspect_ci(_inputs(ci), ctx), None).ci_green is False

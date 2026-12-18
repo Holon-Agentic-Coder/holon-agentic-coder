@@ -8,6 +8,7 @@ from sandbox_executor.attribution_check import attribution_allows_publish, attri
 from sandbox_executor.entrypoint.conflict_resolver import run_agent_turn
 from sandbox_executor.entrypoint.executor.commands import _entrypoint_git_runner, _get_repo
 from sandbox_executor.entrypoint.executor.repair import _configure_executor_identity
+from sandbox_executor.entrypoint.executor.swallowed_failure import log_swallowed_failure
 from sandbox_executor.entrypoint.sync_conflict import (
     SyncConflictMessage,
     record_sync_failure,
@@ -99,6 +100,7 @@ def _reconcile_conflicted_merge(repo: GitRepository, repo_dir: str, target_ref: 
     except LedgerRewriteError:
         raise
     except Exception as exc:
+        log_swallowed_failure("ledger reconciliation merge", exc)
         message = f"Exception during ledger reconciliation merge: {redact_agent_secrets(str(exc))}"
     finally:
         if not reconciled:

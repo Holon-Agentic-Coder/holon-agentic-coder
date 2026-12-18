@@ -2,6 +2,7 @@ import builtins
 import io
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -132,6 +133,29 @@ class TestIntentCreator:
         assert written_data["branch"].startswith("I-")
         assert "test-slug" in written_data["branch"]
         assert written_data["status"] == "proposed"
+
+    def test_intent_creator_generate_branch_carries_a_flow_sequence(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        intent_json_data = {
+            **default_assumptions_fields(),
+            "description": "Test description",
+            "goal": "Test goal",
+            "slug": "test-slug",
+        }
+        _calls, _starts, unpatched_files = _run_intent_creator(monkeypatch, tmp_path / "unpatched", intent_json_data)
+        monkeypatch.setattr("sandbox_executor.entrypoint.intent_creator.time.time", lambda: 1794446836.0)
+        _calls, _starts, patched_files = _run_intent_creator(monkeypatch, tmp_path / "patched", intent_json_data)
+
+        unpatched_row, patched_row = (
+            json.loads(files[next(k for k in files if "ledger/pending/intents/" in k)].writes[-1].strip())
+            for files in (unpatched_files, patched_files)
+        )
+        assert re.fullmatch(r"I-1794446836\d{6}-test-slug", patched_row["branch"])
+        assert list(patched_row.keys()) == list(unpatched_row.keys())
+        assert {key: type(value) for key, value in patched_row.items()} == {
+            key: type(value) for key, value in unpatched_row.items()
+        }
 
     def test_intent_creator_with_target_branch(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         intent_json_data = {

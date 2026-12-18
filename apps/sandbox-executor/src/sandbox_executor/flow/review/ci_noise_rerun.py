@@ -26,6 +26,7 @@ from sandbox_executor.flow.review.ci_failure_routing import (
     route_failure,
 )
 from sandbox_executor.flow.review.ci_inspection import CiInspection, CiInspectionInputs, inspect_ci
+from sandbox_executor.flow.review.ci_noise_dispatch_retry import _dispatch_with_retries
 from sandbox_executor.flow.review.ci_noise_registration import _rerun_registered
 from sandbox_executor.flow.review.ci_noise_run_wait import _await_cancelled_runs_end
 from sandbox_executor.flow.review.ci_timing_finding import MAX_JOBS_DESCRIBED
@@ -136,7 +137,7 @@ def _dispatch_all(inputs: CiInspectionInputs, runs: Sequence[FailedRun]) -> tupl
     dispatched: list[str] = []
     for run_id in dict.fromkeys(run.run_id for run in runs if run.run_id):
         whole = all(run.conclusion in CANCELLED_CONCLUSIONS for run in runs if run.run_id == run_id)
-        if not _dispatch(inputs, run_id, whole):
+        if not _dispatch_with_retries(_dispatch, inputs, run_id, whole):
             return False, dispatched
         dispatched.append(run_id)
     return True, dispatched

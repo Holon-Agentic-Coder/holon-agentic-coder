@@ -465,6 +465,23 @@ a bad port, an empty host, or no `scheme://`) is not probed either; the section 
 `HOLON_LOCAL_BASE_URL` or the host `models.json` provider whose `baseUrl` it is, never the value, and the command does
 not fail on it.
 
+The `prefill_cache` value is moved by settings on the gateway. The table lists each lever with its usual label and its
+effect on the value.
+
+| Lever                         | Usual label (vMLX example) | Effect on `prefill_cache`                                                                                                                                                                                              |
+| ----------------------------- | -------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Prefix cache enable switch    | Enable Prefix Cache        | The value is `off` while the switch is disabled; enabling it is what leaves `off`, and a freshly enabled cache reads `cold` until it holds entries.                                                                    |
+| Disk block cache budget (SSD) | disk block cache budget    | Together with the keep-warm window it decides whether cached entries survive between flow turns: a cache whose entries were evicted or never filled reads `cold`, one whose entries are retained and hit reads `warm`. |
+| Keep-warm TTL window          | keep-warm TTL              | The same survival rule from the time side: entries that expire before the next turn leave the cache `cold`, entries kept past it leave it `warm`.                                                                      |
+| Prefill step size             | `prefillStepSize`          | Changes prefill throughput and the reported memory figures, never the `off`, `cold` or `warm` state.                                                                                                                   |
+| Prefill batch size            | `prefillBatchSize`         | The same as the step size: throughput and memory figures only, never the state.                                                                                                                                        |
+
+These are gateway-side settings. They are changed in the gateway's own settings or UI and are never read or written by
+holon. The doctor only reports what the gateway health endpoint exposes: the `prefill_cache` section, its enabled flag,
+its entries and cached tokens, and the memory figures. Names vary by gateway, so the table gives the generic lever and a
+usual label, with vMLX as one example. A cold prefill is much slower than a warm hit, so a value that stays `cold` or
+`off` between flow turns is worth fixing on the gateway.
+
 The section also reports the GitHub token the flow hands to the sandbox (`GITHUB_TOKEN`, then `GH_TOKEN`, then
 `gh auth token`), never its value:
 

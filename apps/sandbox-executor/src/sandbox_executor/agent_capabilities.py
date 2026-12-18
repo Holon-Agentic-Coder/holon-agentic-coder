@@ -22,14 +22,6 @@ class MissingModelError(ValueError):
     pass
 
 
-def default_model_for(agent: str) -> str:
-    runner_id = normalise_agent_id(agent)
-    if runner_id not in DEFAULT_MODELS:
-        supported = ", ".join(f"{mapped_id}-agent" for mapped_id in sorted(DEFAULT_MODELS))
-        raise UnmappedAgentRunnerError(f"Agent runner '{agent}' has no default model. Supported runners: {supported}.")
-    return DEFAULT_MODELS[runner_id]
-
-
 def _all_runner_capabilities() -> tuple[ModelCapability, ...]:
     return (
         *(capability for spec in RUNNER_SPECS.values() for capability in spec.discovered_models()),

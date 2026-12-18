@@ -1,0 +1,115 @@
+from __future__ import annotations
+
+import contextlib
+import dataclasses
+from collections.abc import Callable, Iterator, Sequence
+from typing import TYPE_CHECKING
+
+from sandbox_executor.budgets import StageTimer
+from sandbox_executor.flow.review import resolver_timing
+
+if TYPE_CHECKING:
+    from sandbox_executor.flow.context import FlowContext
+    from sandbox_executor.flow.review.loop_runtime import _LoopRuntime
+
+_ITERATION_RECORD_ATTR = "_review_iteration_attribution"
+_NOT_MEASURED = "not measured"
+
+_LabelledPhase = tuple[str, float | None]
+
+
+@dataclasses.dataclass(frozen=True)
+class IterationPhaseSeconds:
+    reviewer_ensemble: float | None = None
+    resolver_container: float | None = None
+    resolver_guards_and_push: float | None = None
+    local_tests: float | None = None
+    ci_wait: float | None = None
+
+
+@dataclasses.dataclass
+class _IterationRecord:
+    reviewer_ensemble_seconds: float | None = None
+
+
+class AttributedIterationTimer(StageTimer):
+    def __init__(self, stage: str, budget_seconds: float | None, clock: Callable[[], float]) -> None:
+        super().__init__(stage, budget_seconds, clock)
+        self._iteration_started = self._start
+        self.ci_wait_seconds: float | None = None
+
+    def credit(self, seconds: float) -> None:
+        # why: every credit on the iteration timer is CI waiting excluded from the iteration budget.
+        self.ci_wait_seconds = (self.ci_wait_seconds or 0.0) + max(0.0, seconds)
+        super().credit(seconds)
+
+    def wall_seconds(self, ended: float) -> float:
+        return max(0.0, ended - self._iteration_started)
+
+
+def _measured_seconds(phases: Sequence[_LabelledPhase]) -> list[float]:
+    return [seconds for _, seconds in phases if seconds is not None]
+
+
+def _category_text(phases: Sequence[_LabelledPhase]) -> str:
+    measured = _measured_seconds(phases)
+    if not measured:
+        return _NOT_MEASURED
+    measured_total = f"{sum(measured):.1f}s"
+    unmeasured = [f"{label} {_NOT_MEASURED}" for label, seconds in phases if seconds is None]
+    return f"{measured_total} ({', '.join(unmeasured)})" if unmeasured else measured_total
+
+
+def format_iteration_attribution(iteration: int, wall_seconds: float, phases: IterationPhaseSeconds) -> str:
+    model_api = (("reviewer ensemble", phases.reviewer_ensemble), ("resolver container", phases.resolver_container))
+    host_cpu = (("guards and push", phases.resolver_guards_and_push),)
+    tests = (("local tests", phases.local_tests), ("CI wait", phases.ci_wait))
+    unattributed = max(0.0, wall_seconds - sum(_measured_seconds((*model_api, *host_cpu, *tests))))
+    return (
+        f"[Review Loop] Iteration {iteration} took {wall_seconds:.1f}s: "
+        f"model API {_category_text(model_api)}, host CPU {_category_text(host_cpu)}, "
+        f"tests {_category_text(tests)}, unattributed {unattributed:.1f}s"
+    )
+
+
+@contextlib.contextmanager
+def reviewer_ensemble_phase(context: FlowContext, clock: Callable[[], float]) -> Iterator[None]:
+    record: _IterationRecord | None = getattr(context, _ITERATION_RECORD_ATTR, None)
+    if record is None:
+        yield
+        return
+    started = clock()
+    try:
+        yield
+    finally:
+        record.reviewer_ensemble_seconds = (record.reviewer_ensemble_seconds or 0.0) + max(0.0, clock() - started)
+
+
+def _iteration_phases(
+    context: FlowContext, record: _IterationRecord, timer: AttributedIterationTimer
+) -> IterationPhaseSeconds:
+    resolver_pass = resolver_timing.take_resolver_pass_seconds(context)
+    # why: the test gate exposes no duration for its local test run, so local tests are reported as not measured.
+    return IterationPhaseSeconds(
+        reviewer_ensemble=record.reviewer_ensemble_seconds,
+        resolver_container=resolver_pass.container,
+        resolver_guards_and_push=resolver_pass.guards_and_push,
+        local_tests=None,
+        ci_wait=timer.ci_wait_seconds,
+    )
+
+
+@contextlib.contextmanager
+def attributed_iteration(rt: _LoopRuntime, iteration: int) -> Iterator[AttributedIterationTimer]:
+    timer = AttributedIterationTimer("review", rt.iteration_budget_seconds, rt.clock)
+    # why: a carried pre-pass can run a resolver before iteration 1, and its seconds belong to no iteration.
+    resolver_timing.take_resolver_pass_seconds(rt.context)
+    record = _IterationRecord()
+    setattr(rt.context, _ITERATION_RECORD_ATTR, record)
+    try:
+        yield timer
+    finally:
+        delattr(rt.context, _ITERATION_RECORD_ATTR)
+        wall_seconds = timer.wall_seconds(rt.clock())
+        phases = _iteration_phases(rt.context, record, timer)
+        rt.context.log(format_iteration_attribution(iteration, wall_seconds, phases))

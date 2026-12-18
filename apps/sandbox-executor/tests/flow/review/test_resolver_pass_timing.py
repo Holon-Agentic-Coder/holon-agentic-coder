@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import dataclasses
 import json
 import subprocess
 from collections.abc import Callable
@@ -8,7 +9,11 @@ from pathlib import Path
 import pytest
 from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.review.resolver import ResolverInput, ResolverOutcome, _dispatch_review_resolver
-from sandbox_executor.flow.review.resolver_timing import _log_resolver_pass_timing
+from sandbox_executor.flow.review.resolver_timing import (
+    ResolverPassSeconds,
+    _log_resolver_pass_timing,
+    take_resolver_pass_seconds,
+)
 from sandbox_executor.resolver_result import RESOLVER_RESULT_MARKER
 from sandbox_executor.review_report import FindingRow
 from sandbox_executor.review_target import ReviewTarget
@@ -125,3 +130,70 @@ def test_raising_dispatch_logs_no_timing_line(tmp_path: Path, monkeypatch: pytes
     assert not any("Resolver pass for iteration" in line for line in context.logs)
     assert outcome.pushed is False
     assert outcome.error == "Resolver container dispatch failed: boom"
+    assert take_resolver_pass_seconds(context) == ResolverPassSeconds(None, None)
+
+
+def test_logged_pass_exposes_its_container_and_guards_and_push_seconds() -> None:
+    context = FlowContext()
+
+    _log_resolver_pass_timing(context, 3, 100.0, 712.3, clock=lambda: 716.4)
+
+    taken = take_resolver_pass_seconds(context)
+    assert taken.container == pytest.approx(612.3)
+    assert taken.guards_and_push == pytest.approx(4.1)
+    [line] = _timing_lines(context, 3)
+    assert line.endswith("Resolver pass for iteration 3 took 616.4s: container 612.3s, guards and push 4.1s.")
+
+
+def test_two_logged_passes_add_up_and_taking_clears_them() -> None:
+    context = FlowContext()
+
+    _log_resolver_pass_timing(context, 2, 100.0, 110.0, clock=lambda: 112.0)
+    _log_resolver_pass_timing(context, 2, 200.0, 230.0, clock=lambda: 235.0)
+
+    taken = take_resolver_pass_seconds(context)
+    assert taken.container == pytest.approx(40.0)
+    assert taken.guards_and_push == pytest.approx(7.0)
+    assert take_resolver_pass_seconds(context) == ResolverPassSeconds(None, None)
+
+
+def test_context_without_a_logged_pass_reports_nothing_measured() -> None:
+    assert take_resolver_pass_seconds(FlowContext()) == ResolverPassSeconds(None, None)
+
+
+def test_clock_running_backwards_exposes_measured_zero_seconds() -> None:
+    context = FlowContext()
+
+    _log_resolver_pass_timing(context, 1, 50.0, 40.0, clock=lambda: 30.0)
+
+    assert take_resolver_pass_seconds(context) == ResolverPassSeconds(0.0, 0.0)
+
+
+def test_pass_logged_on_a_streaming_worker_copy_reaches_the_loop_context() -> None:
+    context = FlowContext()
+    worker_context = dataclasses.replace(context, skip_push=True)
+
+    _log_resolver_pass_timing(worker_context, 4, 10.0, 25.0, clock=lambda: 26.0)
+    _log_resolver_pass_timing(context, 4, 30.0, 35.0, clock=lambda: 37.0)
+
+    taken = take_resolver_pass_seconds(context)
+    assert taken.container == pytest.approx(20.0)
+    assert taken.guards_and_push == pytest.approx(3.0)
+    assert take_resolver_pass_seconds(worker_context) == ResolverPassSeconds(None, None)
+
+
+def test_passes_of_unrelated_flows_stay_apart() -> None:
+    context, other_context = FlowContext(), FlowContext()
+
+    _log_resolver_pass_timing(context, 1, 0.0, 5.0, clock=lambda: 6.0)
+
+    assert take_resolver_pass_seconds(other_context) == ResolverPassSeconds(None, None)
+    assert take_resolver_pass_seconds(context) == ResolverPassSeconds(5.0, 1.0)
+
+
+def test_dispatched_pass_exposes_its_seconds(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    context, _ = _run_pass(tmp_path, monkeypatch, 2, lambda head_sha: _finishing_dispatch(head_sha, 0))
+
+    taken = take_resolver_pass_seconds(context)
+    assert taken.container is not None and taken.container >= 0.0
+    assert taken.guards_and_push is not None and taken.guards_and_push >= 0.0

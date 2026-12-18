@@ -7,6 +7,7 @@ from sandbox_executor.calibration.run import record_calibration_action
 from sandbox_executor.calibration_record import calibration_action_row
 from sandbox_executor.calibration_rows import row_stage
 from sandbox_executor.flow.review.ids import build_review_id
+from sandbox_executor.flow.review.iteration_ids import build_iteration_execution_id
 from sandbox_executor.ledger import (
     _describe_id_owner,
     _extract_parent_ref,
@@ -79,6 +80,44 @@ class TestSameSecondIds:
         first, second = build_review_id("claude-agent"), build_review_id("claude-agent")
         assert first != second
         assert re.search(r"REV-1794446836-[0-9a-f]{8}-claude-agent", first)
+
+    def test_iteration_execution_ids_differ_within_one_second(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr("sandbox_executor.flow.review.iteration_ids.time.time", lambda: 1794446836.0)
+        first, second = build_iteration_execution_id(2), build_iteration_execution_id(2)
+        assert first != second
+        assert re.search(r"^REV-ITR-2-1794446836-[0-9a-f]{8}$", first)
+        assert re.search(r"^REV-ITR-2-1794446836-[0-9a-f]{8}$", second)
+
+    def test_review_loop_writes_hex_qualified_iteration_ids(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from tests.review_fakes import FakeEnsemble, install_fake_reviewers
+        from tests.test_review_loop import _ledger, _loop
+
+        install_fake_reviewers(monkeypatch)
+        monkeypatch.setattr("sandbox_executor.flow.review.iteration_ids.time.time", lambda: 1794446836.0)
+        first_dir, second_dir = tmp_path / "first", tmp_path / "second"
+        first_dir.mkdir()
+        second_dir.mkdir()
+        _loop(first_dir, FakeEnsemble())
+        _loop(second_dir, FakeEnsemble())
+
+        def iteration_ids(ledger_dir: Path, run_name: str) -> list[str]:
+            ids = [
+                str(row["execution_id"])
+                for row in _ledger(ledger_dir)
+                if str(row.get("action_id", "")).startswith("ACT-REV") and "review-loop" in (row.get("labels") or [])
+            ]
+            assert ids, f"no review-loop ACT-REV rows found in the {run_name} run"
+            return ids
+
+        first_ids = iteration_ids(first_dir, "first")
+        second_ids = iteration_ids(second_dir, "second")
+        for execution_id in first_ids:
+            assert re.search(r"^REV-ITR-\d+-\d+-[0-9a-f]{8}$", execution_id), f"first run id {execution_id}"
+        for execution_id in second_ids:
+            assert re.search(r"^REV-ITR-\d+-\d+-[0-9a-f]{8}$", execution_id), f"second run id {execution_id}"
+        assert not set(first_ids) & set(second_ids), "iteration ids collide across the two runs"
 
     def test_old_and_new_review_ids_validate_together(self) -> None:
         records = [

@@ -332,7 +332,7 @@ REVIEWER_ROW_KEYS = [
 
 
 EXECUTION_ID_PATTERNS = {
-    "ACT-REV": r"^REV-ITR-\d+-\d+$",
+    "ACT-REV": r"^REV-ITR-\d+-\d+(-[0-9a-f]{8})?$",
     "ACT-FIND": r"^REV-FIND-\d+-\d+$",
     "ACT-RES": r"^REV-RES-\d+-\d+$",
     "ACT-POST": r"^REV-POST-\d+$",

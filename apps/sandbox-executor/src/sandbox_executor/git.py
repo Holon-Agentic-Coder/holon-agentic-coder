@@ -62,7 +62,7 @@ _NAME_ONLY_ARGS: tuple[str, ...] = ("--name-only", "--no-renames", "-z")
 
 
 def get_diff_numstat(repo_dir: str, base_ref: str, head_ref: str) -> list[tuple[int, int, str]]:
-    res = GitRepository(repo_dir).diff("--numstat", base_ref, head_ref, check=False)
+    res = GitRepository(repo_dir).diff("--numstat", base_ref, head_ref, "--", check=False)
     if res.returncode != 0:
         logger.debug(f"get_diff_numstat failed between {base_ref} and {head_ref}: {res.stderr}")
         return []
@@ -74,6 +74,9 @@ def resolve_ref(repo_dir: str, ref: str) -> str | None:
         return None
 
     clean_ref = ref.strip()
+    # why: rev-parse --verify cannot take a '--' terminator, so leading option-like refs are refused here
+    if clean_ref.startswith("-"):
+        return None
     res = GitRepository(repo_dir).rev_parse(clean_ref, verify=True, check=False)
     if res.returncode == 0 and res.stdout.strip():
         return res.stdout.strip()
@@ -82,7 +85,8 @@ def resolve_ref(repo_dir: str, ref: str) -> str | None:
 
 def branch_exists(repo_dir: str, branch_name: str, check_remote: bool = True) -> bool:
     clean_name = branch_name.strip()
-    if not clean_name:
+    # why: refs/heads/ prefixes hide a leading dash from resolve_ref's guard, so refuse option-like names here too
+    if not clean_name or clean_name.startswith("-"):
         return False
 
     if resolve_ref(repo_dir, f"refs/heads/{clean_name}") is not None:
@@ -117,8 +121,8 @@ def changed_paths(
 ) -> list[str]:
     git = git_runner or _repo_stdout_runner(repo_dir)
     if head:
-        net_changed = set(git(["diff", *_NAME_ONLY_ARGS, f"{base}...{head}"]).split("\0"))
-        own_log = git(["log", "--first-parent", "--no-merges", *_NAME_ONLY_ARGS, "--format=", f"{base}..{head}"])
+        net_changed = set(git(["diff", *_NAME_ONLY_ARGS, f"{base}...{head}", "--"]).split("\0"))
+        own_log = git(["log", "--first-parent", "--no-merges", *_NAME_ONLY_ARGS, "--format=", f"{base}..{head}", "--"])
         first_parent_own_paths = {entry.strip("\n") for entry in own_log.split("\0")}
         raw = list(net_changed & first_parent_own_paths)
     else:
@@ -136,7 +140,7 @@ def net_changed_paths(
     git_runner: GitRunner | None = None,
 ) -> list[str]:
     git = git_runner or _repo_stdout_runner(repo_dir)
-    raw = git(["diff", *_NAME_ONLY_ARGS, base, head]).split("\0")
+    raw = git(["diff", *_NAME_ONLY_ARGS, base, head, "--"]).split("\0")
     return sorted({p for p in raw if p and not _is_excluded(p, exclude)})
 
 

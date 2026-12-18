@@ -22,8 +22,8 @@ from sandbox_executor.flow.review.adjudication import (
 from sandbox_executor.flow.review.container_agent import container_agent
 from sandbox_executor.flow.review.ensemble import _ENGINE_PASSES_PER_DISPATCH
 from sandbox_executor.flow.review.records import _bounded_error_context, record_review_action
-from sandbox_executor.flow.review.resolver_failure import container_dispatch_failure_outcome
-from sandbox_executor.flow.review.resolver_failure import resolver_run_failure_outcome
+from sandbox_executor.flow.review.resolver_failure import _container_dispatch_failure_outcome
+from sandbox_executor.flow.review.resolver_failure import _resolver_run_failure_outcome
 from sandbox_executor.flow.review.resolver_normalize import PushHook as PushHook
 from sandbox_executor.flow.review.resolver_normalize import (
     ResolverInput as ResolverInput,
@@ -220,7 +220,7 @@ def _dispatch_review_resolver(
         )
     except Exception as exc:
         _log_swallowed_review_failure("resolver container dispatch", exc)
-        return container_dispatch_failure_outcome(target.head_sha, exc)
+        return _container_dispatch_failure_outcome(target.head_sha, exc)
     finally:
         with contextlib.suppress(OSError):
             os.remove(result_file)
@@ -334,7 +334,7 @@ def _run_resolver_pass(
         raw = run_resolver_fn(list(resolved_input.findings), iteration)
     except Exception as exc:
         _log_swallowed_review_failure("resolver run", exc)
-        return resolver_run_failure_outcome(target.head_sha, exc)
+        return _resolver_run_failure_outcome(target.head_sha, exc)
     outcome = _normalize_resolver_result(raw, target.head_sha, iteration, resolved_input)
     return _enforce_resolver_touch_set(context, target, outcome)
 

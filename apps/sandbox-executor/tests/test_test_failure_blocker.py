@@ -6,9 +6,22 @@ from sandbox_executor.entrypoint.test_failure_blocker import blocker_from_text
 RETIRED_TASK_ID = "BEAN" + "-42"
 
 
-@pytest.mark.parametrize("text", ["blocked by PR #12", "PR-12", "see pull/12"])
+@pytest.mark.parametrize(
+    "text",
+    [
+        "blocked by PR #12",
+        "PR-12",
+        "see pull/12",
+        "https://github.com/holon-agentic-coder/holon-agentic-coder/pull/12",
+        "https://example.org/o/r/pull/12",
+    ],
+)
 def test_pull_request_refs_keep_their_normalised_form(text: str) -> None:
     assert blocker_from_text(text) == "PR#12"
+
+
+def test_url_pull_ref_after_a_separator_is_a_pr_and_not_an_issue() -> None:
+    assert blocker_from_text("see https://github.com/o/r/pull/12") == "PR#12"
 
 
 def test_bare_issue_ref_is_returned_as_hash_number() -> None:

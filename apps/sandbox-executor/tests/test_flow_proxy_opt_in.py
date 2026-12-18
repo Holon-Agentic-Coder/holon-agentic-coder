@@ -63,7 +63,7 @@ def _clean_proxy_env(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture
-def recorder(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Recorder]:
+def recorder(monkeypatch: pytest.MonkeyPatch, real_coherence_install_probe: None) -> Iterator[_Recorder]:
     rec = _Recorder()
     monkeypatch.setattr(proxy_image.subprocess, "run", rec)
     monkeypatch.setattr(sidecar.subprocess, "run", rec)
@@ -106,24 +106,22 @@ def _flow_routing(token_reduce: bool = False, mitm_web: bool = False) -> list[tu
 
 
 @pytest.mark.parametrize("image", _COHERENCE_IMAGES)
-def test_a_present_coherence_image_does_not_enable_token_reduction_on_the_flow_path(monkeypatch, recorder, image):
+def test_a_present_coherence_image_enables_a_sidecar_spawn_on_the_flow_path(monkeypatch, recorder, image):
     _no_proxy_running(monkeypatch)
     recorder.present_image = image
     monkeypatch.setattr(coherence.shutil, "which", lambda cmd: "/usr/bin/docker" if cmd == "docker" else None)
 
-    assert _flow_routing() == [(False, False)] * 3
-    assert recorder.calls == []
-    assert coherence._coherence_image_present() is True
+    assert _flow_routing() == [(True, False)] * 3
     assert recorder.calls[0][:3] == ["docker", "image", "inspect"]
+    assert not recorder.started_a_container()
 
 
-def test_the_coherence_cli_on_path_does_not_enable_token_reduction_on_the_flow_path(monkeypatch, recorder):
+def test_the_coherence_cli_on_path_enables_a_sidecar_spawn_on_the_flow_path(monkeypatch, recorder):
     _no_proxy_running(monkeypatch)
-    monkeypatch.setattr(shutil, "which", lambda cmd: f"/usr/local/bin/{cmd}")
+    monkeypatch.setattr(shutil, "which", lambda cmd: f"/usr/local/bin/{cmd}" if cmd == "holon-coherence" else None)
 
-    assert _flow_routing() == [(False, False)] * 3
+    assert _flow_routing() == [(True, False)] * 3
     assert recorder.calls == []
-    assert coherence.detect_holon_coherence() is True
 
 
 @pytest.mark.parametrize("opt_out", _OPT_OUT_VALUES)
@@ -207,7 +205,9 @@ def test_role_dispatch_forwards_proxy_attach_only_when_set(monkeypatch):
     ("port_open", "installed", "explicit"),
     list(itertools.product((False, True), [(None, None), (None, "holon-coherence"), *_IMAGE_ONLY], (False, True))),
 )
-def test_flow_path_detection_never_starts_a_sidecar_container(monkeypatch, recorder, port_open, installed, explicit):
+def test_flow_path_resolution_probes_but_never_starts_a_container(
+    monkeypatch, recorder, port_open, installed, explicit
+):
     image, binary = installed
     (_user_proxy_running if port_open else _no_proxy_running)(monkeypatch)
     recorder.present_image = image
@@ -215,12 +215,16 @@ def test_flow_path_detection_never_starts_a_sidecar_container(monkeypatch, recor
     monkeypatch.setattr(proxy_attach, "_attach_external_proxy", lambda: ([], {}))
 
     choice = resolve_flow_proxy_choice(explicit)
-    assert choice == FlowProxyChoice(spawn_sidecar=explicit, attach_running_proxy=port_open and not explicit)
+    auto_spawn = not port_open and installed != (None, None)
+    assert choice == FlowProxyChoice(
+        spawn_sidecar=explicit or auto_spawn, attach_running_proxy=port_open and not explicit
+    )
     FlowContext(intent_data=_INTENT)
     if choice.attach_running_proxy:
         assert sidecar.get_token_reduction_mounts_and_envs(proxy_attach=True) == ([], {})
 
-    assert recorder.calls == []
+    assert all(call[:3] == ["docker", "image", "inspect"] for call in recorder.calls)
+    assert bool(recorder.calls) == (not port_open)
     assert not recorder.started_a_container()
     proxy_paths._run_docker("network", "create", "holon-net-control")
     assert recorder.started_a_container()

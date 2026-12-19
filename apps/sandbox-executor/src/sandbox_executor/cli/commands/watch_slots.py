@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import socket
 import subprocess
 import time
 from collections.abc import Sequence
@@ -19,6 +20,7 @@ from sandbox_executor.orchestration import (
     load_slot_table,
     schedule_ready_slots,
 )
+from sandbox_executor.orchestration.flow_lease import default_lease_dir, live_flow_count
 from sandbox_executor.orchestration.slot_gate import (
     SlotGateError,
     close_all_slots,
@@ -47,6 +49,12 @@ def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) ->
     parser.add_argument("--queue", default=None, help="Path to the slot queue JSON file (list of {slot_id, files}).")
     parser.add_argument("--cap", type=int, default=3, help="Maximum concurrent flows to keep running (default: 3).")
     parser.add_argument("--lease-dir", default=None, help="Shared lease directory (default: <queue dir>/slot-leases).")
+    parser.add_argument(
+        "--flow-lease-dir",
+        default=None,
+        help="Host-wide flow lease registry that holon flow writes (default: --lease-dir when given, "
+        "else ~/.holon/flow-leases).",
+    )
     parser.add_argument("--once", action="store_true", help="Run a single scheduling pass and exit.")
     parser.add_argument("--json", action="store_true", help="Emit the launch outcomes as JSON.")
     parser.add_argument(
@@ -113,8 +121,23 @@ def _launch_slot(item: SlotQueueItem) -> int:
     return int(subprocess.run(["holon", "flow", item.slot_id], check=False).returncode)
 
 
-def _schedule_pass(queue: Sequence[SlotQueueItem], lease_dir: Path, cap: int) -> list[SlotLaunchOutcome]:
-    active = len(active_leases(lease_dir))
+def _flow_registry_dir(args: argparse.Namespace) -> Path:
+    if args.flow_lease_dir:
+        return Path(args.flow_lease_dir)
+    if args.lease_dir:
+        return Path(args.lease_dir)
+    return default_lease_dir()
+
+
+def _active_count(lease_dir: Path, flow_lease_dir: Path) -> int:
+    # why: a launched flow holds both a queue lease and its own flow lease, so the larger count never double counts
+    return max(len(active_leases(lease_dir)), live_flow_count(flow_lease_dir, host=socket.gethostname()))
+
+
+def _schedule_pass(
+    queue: Sequence[SlotQueueItem], lease_dir: Path, cap: int, flow_lease_dir: Path | None = None
+) -> list[SlotLaunchOutcome]:
+    active = _active_count(lease_dir, flow_lease_dir or lease_dir)
     return schedule_ready_slots(
         queue,
         capacity=SlotCapacity(cap=cap, active_count=active),
@@ -132,7 +155,11 @@ def _report(outcomes: Sequence[SlotLaunchOutcome], as_json: bool) -> None:
 
 
 def _watch(
-    queue: Sequence[SlotQueueItem], lease_dir: Path, cap: int, first_pass: list[SlotLaunchOutcome]
+    queue: Sequence[SlotQueueItem],
+    lease_dir: Path,
+    cap: int,
+    first_pass: list[SlotLaunchOutcome],
+    flow_lease_dir: Path | None = None,
 ) -> tuple[list[SlotLaunchOutcome], set[str]]:
     # why: outcomes accumulate across passes so a failure seen on an intermediate pass stays in the report
     outcomes = list(first_pass)
@@ -143,7 +170,7 @@ def _watch(
     while pending := [item for item in queue if item.slot_id not in launched and item.slot_id not in failed]:
         time.sleep(_POLL_SECONDS)
         # why: only launched/failed rows are appended so a permanently blocked slot does not grow the report every poll
-        new_outcomes = [o for o in _schedule_pass(pending, lease_dir, cap) if o.status in _NOTABLE_STATUSES]
+        new_outcomes = [o for o in _schedule_pass(pending, lease_dir, cap, flow_lease_dir) if o.status in _NOTABLE_STATUSES]
         outcomes.extend(new_outcomes)
         launched.update(o.slot_id for o in new_outcomes if o.status == "launched")
         failed.update(o.slot_id for o in new_outcomes if o.status == "failed")
@@ -258,10 +285,11 @@ def run(args: argparse.Namespace) -> int:
         raise SystemExit("watch-slots: one of --queue or --slot-table is required")
     queue_path = Path(args.queue)
     lease_dir = Path(args.lease_dir) if args.lease_dir else queue_path.resolve().parent / "slot-leases"
+    flow_lease_dir = _flow_registry_dir(args)
     queue = _load_queue(queue_path)
-    outcomes = _schedule_pass(queue, lease_dir, args.cap)
+    outcomes = _schedule_pass(queue, lease_dir, args.cap, flow_lease_dir)
     failed: set[str] = set()
     if not args.once:
-        outcomes, failed = _watch(queue, lease_dir, args.cap, outcomes)
+        outcomes, failed = _watch(queue, lease_dir, args.cap, outcomes, flow_lease_dir)
     _report(outcomes, args.json)
     return 0 if not failed and all(outcome.status in _TERMINAL_STATUSES for outcome in outcomes) else 1

@@ -31,6 +31,7 @@ from sandbox_executor.orchestration.slot_launch_survival import launch_survived
 from sandbox_executor.orchestration.slot_launcher import FlowLauncher as FlowLauncher
 from sandbox_executor.orchestration.slot_launcher import LaunchedChild as LaunchedChild
 from sandbox_executor.orchestration.slot_launcher import SubprocessLauncher as SubprocessLauncher
+from sandbox_executor.orchestration.slot_stage_budgets import SlotStageBudgets
 from sandbox_executor.orchestration.slot_status import (
     STATE_CLOSED,
     STATE_DRAINING,
@@ -128,6 +129,7 @@ class SlotOrchestrator:
         self._card_moves = SlotCardMoves(
             mover=seams.card_mover if seams is not None else None, budget=self._budget, ledger=self._ledger
         )
+        self._stage_budgets = SlotStageBudgets(self._state_dir, self._ledger, self._card_moves)
         self._pending: list[WorkEntry] = []
         self._running: dict[str, WorkEntry] = {}
         self._draining: set[str] = set()
@@ -146,7 +148,8 @@ class SlotOrchestrator:
         return build_status_payload(slots=self._status_slots(rows), queue=self._status_queue(state))
 
     def _queued_entries(self) -> list[WorkEntry]:
-        return [*build_work_entries(self._seams.read_intent_cards(), self._seams.read_finished_flows()), *self._pending]
+        entries = build_work_entries(self._seams.read_intent_cards(), self._seams.read_finished_flows())
+        return self._stage_budgets.unparked([*entries, *self._pending])
 
     def _running_slots(self) -> dict[str, WorkEntry]:
         running = dict(self._running)
@@ -176,7 +179,8 @@ class SlotOrchestrator:
             state = read_flow_state(self._state_dir, slot_id)
             if state is None:
                 continue
-            self._take_exit_action(classify_flow_exit(state, exit_codes.get(slot_id, 0)), slot_id, now)
+            if not self._stage_budgets.settle_exit(slot_id, running.get(slot_id), state, now):
+                self._take_exit_action(classify_flow_exit(state, exit_codes.get(slot_id, 0)), slot_id, now)
             release_card_lease(self._lease_dir, slot_id)
             self._running.pop(slot_id, None)
             running.pop(slot_id, None)
@@ -269,6 +273,7 @@ class SlotOrchestrator:
             release_card_lease(self._lease_dir, row.slot_id)
             return None
         self._card_moves.record(EVENT_LAUNCH, entry.entry_id, row.slot_id, now)
+        self._stage_budgets.launched(row.slot_id, now)
         self._running[row.slot_id] = entry
         # why: a refill launch clears the earlier idle cause so the ledger never shows idle time for a running slot
         state.idle.pop(row.slot_id, None)

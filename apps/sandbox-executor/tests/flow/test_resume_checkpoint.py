@@ -259,7 +259,7 @@ def test_a_stored_skip_calibrate_is_dropped_and_logged_when_the_resume_does_not_
     assert any(dropped in line for line in context.logs)
     assert "dropped the stored dry_run" not in caplog.text
     assert (context.skip_calibrate, context.auto_calibrate) == (False, True)
-    assert load_checkpoint(args.checkpoint).context.skip_calibrate is False
+    assert load_checkpoint(args.checkpoint).context.skip_calibrate is True
 
 
 def test_a_legacy_checkpoint_skip_review_never_skips_review_on_resume(worktree, intent_file):
@@ -306,12 +306,14 @@ def test_a_stored_allow_overlap_is_dropped_and_logged_once_when_the_resume_does_
 
     assert [role for role, _agent, _model in seen] == ["review", "calibrate"]
     assert context.allow_overlap is False
-    assert load_checkpoint(args.checkpoint).context.allow_overlap is False
+    assert load_checkpoint(args.checkpoint).context.allow_overlap is True
     assert caplog.text.count(ALLOW_OVERLAP_DROP_MESSAGE) == 1
     assert sum(1 for line in context.logs if ALLOW_OVERLAP_DROP_MESSAGE in line) == 1
 
 
-def test_a_second_resume_of_a_dropped_allow_overlap_logs_no_further_drop_message(worktree, intent_file, caplog):
+def test_a_second_dry_run_resume_logs_the_allow_overlap_drop_again_because_the_checkpoint_is_kept(
+    worktree, intent_file, caplog
+):
     _save_runner_checkpoint(worktree, allow_overlap=True)
     args = _dry_review_resume_args(intent_file, worktree)
 
@@ -321,8 +323,8 @@ def test_a_second_resume_of_a_dropped_allow_overlap_logs_no_further_drop_message
 
     assert first.allow_overlap is False
     assert second.allow_overlap is False
-    assert load_checkpoint(args.checkpoint).context.allow_overlap is False
-    assert caplog.text.count(ALLOW_OVERLAP_DROP_MESSAGE) == 1
+    assert load_checkpoint(args.checkpoint).context.allow_overlap is True
+    assert caplog.text.count(ALLOW_OVERLAP_DROP_MESSAGE) == 2
 
 
 @pytest.mark.parametrize("stored", [True, False])
@@ -340,13 +342,13 @@ def test_a_resume_that_passes_allow_overlap_again_keeps_it_true_and_logs_no_drop
 
     assert [role for role, _agent, _model in seen] == ["review", "calibrate"]
     assert context.allow_overlap is True
-    assert load_checkpoint(args.checkpoint).context.allow_overlap is True
+    assert load_checkpoint(args.checkpoint).context.allow_overlap is stored
     assert ALLOW_OVERLAP_DROP_MESSAGE not in caplog.text
     assert not any(ALLOW_OVERLAP_DROP_MESSAGE in line for line in context.logs)
 
 
 @pytest.mark.parametrize("model_from", ["flag", "env"])
-def test_agent_on_resume_overrides_the_checkpoint_runner_in_the_resumed_context_and_checkpoint(
+def test_agent_on_resume_overrides_the_checkpoint_runner_in_the_resumed_context_but_not_the_checkpoint(
     worktree, intent_file, monkeypatch, caplog, model_from
 ):
     _save_runner_checkpoint(worktree, agent="antigravity-agent", model=DEFAULT_MODELS["antigravity"])
@@ -366,7 +368,7 @@ def test_agent_on_resume_overrides_the_checkpoint_runner_in_the_resumed_context_
     model_source = "flag (--model)" if model_from == "flag" else "env (HOLON_MODEL)"
     assert f"Model {claude_model} from {model_source} overrides" in caplog.text
     saved = load_checkpoint(args.checkpoint).context
-    assert (saved.agent, saved.model) == ("claude-agent", claude_model)
+    assert (saved.agent, saved.model) == ("antigravity-agent", DEFAULT_MODELS["antigravity"])
 
 
 def test_a_resume_without_agent_or_model_keeps_the_checkpoint_runner(worktree, intent_file, monkeypatch):

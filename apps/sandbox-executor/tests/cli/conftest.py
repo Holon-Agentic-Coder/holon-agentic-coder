@@ -19,3 +19,15 @@ def stub_carried_report_reader(monkeypatch: pytest.MonkeyPatch) -> None:
         "read_carried_report_at_head",
         lambda repo_dir, head_sha, report_path: f"- **Evaluated Commit SHA:** {head_sha}\n",
     )
+
+
+@pytest.fixture(autouse=True)
+def stub_launch_admission(monkeypatch: pytest.MonkeyPatch) -> None:
+    # why: faked launches have no origin to fetch, so the real admission check would reach the network
+    monkeypatch.setattr(flow_command, "refuse_overlapping_launch", lambda args, context: None)
+
+
+@pytest.fixture(autouse=True)
+def stub_runner_image_refresh(monkeypatch: pytest.MonkeyPatch) -> None:
+    # why: faked launches run without --skip-preflight, so the real refresh would inspect docker and could rebuild
+    monkeypatch.setattr(flow_command, "refresh_stale_runner_image", lambda args, context, agent: None)

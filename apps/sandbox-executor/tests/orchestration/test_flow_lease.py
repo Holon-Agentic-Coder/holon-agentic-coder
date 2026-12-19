@@ -301,15 +301,14 @@ def test_an_explicit_env_mapping_is_read_instead_of_the_process_environment() ->
 
 @pytest.mark.parametrize("raw", ["abc", "0", "-2", ""])
 @pytest.mark.parametrize(
-    ("runtime", "name", "default"),
-    [(RUNTIME_LOCAL, LOCAL_FLOW_CAP_ENV, 1), (RUNTIME_HOSTED, HOSTED_FLOW_CAP_ENV, 8)],
+    ("runtime", "name"), [(RUNTIME_LOCAL, LOCAL_FLOW_CAP_ENV), (RUNTIME_HOSTED, HOSTED_FLOW_CAP_ENV)]
 )
 def test_invalid_or_below_one_variable_falls_back_to_the_default_with_a_warning(
-    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, raw: str, runtime: str, name: str, default: int
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, raw: str, runtime: str, name: str
 ) -> None:
     monkeypatch.setenv(name, raw)
     caplog.set_level(logging.WARNING, logger=flow_lease.__name__)
-    assert resolve_flow_cap(runtime, None) == default
+    assert resolve_flow_cap(runtime, None) == default_cap(runtime)
     (record,) = [record for record in caplog.records if record.name == flow_lease.__name__]
     assert record.levelno == logging.WARNING
     assert name in record.getMessage()

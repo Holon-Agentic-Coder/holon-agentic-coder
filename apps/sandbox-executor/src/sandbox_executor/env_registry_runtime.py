@@ -65,7 +65,7 @@ RUNTIME_ENVIRONMENT_VARIABLES: tuple[EnvironmentVariable, ...] = (
     EnvironmentVariable(
         name="HOLON_HOSTED_FLOW_CAP",
         area=Area.RUNNER_AND_AGENT,
-        purpose="Most hosted-model `holon flow` runs allowed at once on this host; `--max-concurrent-flows` overrides it.",
+        purpose="Most hosted-model `holon flow` runs at once on this host; `--max-concurrent-flows` overrides it.",
         value_type="positive integer",
         default="`8`",
         when_unset="`8`",
@@ -132,7 +132,7 @@ RUNTIME_ENVIRONMENT_VARIABLES: tuple[EnvironmentVariable, ...] = (
     EnvironmentVariable(
         name="HOLON_LOCAL_FLOW_CAP",
         area=Area.RUNNER_AND_AGENT,
-        purpose="Most local-model `holon flow` runs allowed at once on this host; `--max-concurrent-flows` overrides it.",
+        purpose="Most local-model `holon flow` runs at once on this host; `--max-concurrent-flows` overrides it.",
         value_type="positive integer",
         default="`1`",
         when_unset="`1`",

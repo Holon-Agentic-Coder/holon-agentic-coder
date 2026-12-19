@@ -164,9 +164,7 @@ def _slots_in(repo: Path) -> list[str]:
     return sorted(os.listdir(root)) if root.exists() else []
 
 
-def test_verify_resolution_holds_slot_for_tests_and_releases_it(
-    repo: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_verify_resolution_holds_slot_for_tests_and_releases_it(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("HOLON_TEST_SLOTS", "2")
     slots_by_step: dict[str, list[str]] = {}
 

@@ -168,9 +168,7 @@ def _slots_in(repo: Path) -> list[str]:
     return sorted(os.listdir(root)) if root.exists() else []
 
 
-def test_verify_tests_holds_and_releases_slot_for_full_suite(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_verify_tests_holds_and_releases_slot_for_full_suite(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     repo = _repo_with_impacted_test(tmp_path)
     subprocess.run(["git", "init", "-q", str(repo)], check=True)
     monkeypatch.setenv("HOLON_TEST_SLOTS", "2")
@@ -193,9 +191,7 @@ def test_verify_tests_holds_and_releases_slot_for_full_suite(
     assert _slots_in(repo) == []
 
 
-def test_verify_tests_releases_slot_when_full_suite_raises(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_verify_tests_releases_slot_when_full_suite_raises(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     repo = _repo_with_impacted_test(tmp_path)
     subprocess.run(["git", "init", "-q", str(repo)], check=True)
     monkeypatch.setenv("HOLON_TEST_SLOTS", "2")
@@ -219,9 +215,7 @@ def test_verify_tests_releases_slot_when_full_suite_raises(
     assert _slots_in(repo) == []
 
 
-def test_verify_tests_takes_no_slot_for_targeted_impacted_run(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_verify_tests_takes_no_slot_for_targeted_impacted_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     repo = _repo_with_impacted_test(tmp_path)
     subprocess.run(["git", "init", "-q", str(repo)], check=True)
     monkeypatch.setenv("HOLON_TEST_SLOTS", "2")

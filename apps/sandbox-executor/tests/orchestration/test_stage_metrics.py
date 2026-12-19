@@ -4,8 +4,10 @@ from pathlib import Path
 from typing import Any
 
 from sandbox_executor.orchestration.stage_metrics import (
+    CLEAN_EXIT_CLASSES,
     NOT_MEASURED,
     STAGE_ATTEMPT_ROW,
+    STAGE_ATTEMPT_SCHEMA,
     StageAttempt,
     StageMetricsLog,
     card_totals,
@@ -26,6 +28,11 @@ PINNED_FIELDS = [
     "cached_tokens",
     "tool_calls",
     "tool_failures",
+    "working_seconds",
+    "ci_wait_seconds",
+    "human_wait_seconds",
+    "idle_seconds",
+    "idle_cause",
 ]
 
 
@@ -39,6 +46,11 @@ def _attempt(**overrides: Any) -> StageAttempt:
         "started_at": 100.0,
         "ended_at": 105.0,
         "exit_class": "ok",
+        "working_seconds": None,
+        "ci_wait_seconds": None,
+        "human_wait_seconds": None,
+        "idle_seconds": None,
+        "idle_cause": None,
     }
     fields.update(overrides)
     return StageAttempt(**fields)
@@ -48,6 +60,51 @@ def test_a_row_carries_exactly_the_documented_fields() -> None:
     row = _attempt().to_row()
     assert sorted(row.keys()) == sorted(PINNED_FIELDS)
     assert row["kind"] == STAGE_ATTEMPT_ROW
+
+
+def test_an_unreported_wall_time_split_is_recorded_as_not_measured_never_zero() -> None:
+    row = _attempt().to_row()
+    for field in ("working_seconds", "ci_wait_seconds", "human_wait_seconds", "idle_seconds", "idle_cause"):
+        assert row[field] == NOT_MEASURED
+        assert row[field] != 0
+
+
+def test_a_reported_wall_time_split_is_kept_exactly_including_a_reported_zero() -> None:
+    row = _attempt(
+        working_seconds=0.0,
+        ci_wait_seconds=0.0,
+        human_wait_seconds=0.0,
+        idle_seconds=0.0,
+        idle_cause="waiting for review",
+    ).to_row()
+    assert row["working_seconds"] == 0.0
+    assert row["ci_wait_seconds"] == 0.0
+    assert row["human_wait_seconds"] == 0.0
+    assert row["idle_seconds"] == 0.0
+    assert row["idle_cause"] == "waiting for review"
+
+
+def test_the_row_schema_lists_exactly_the_row_fields_in_insertion_order() -> None:
+    assert list(STAGE_ATTEMPT_SCHEMA.keys()) == list(_attempt().to_row().keys())
+
+
+def test_clean_exit_classes_cover_ok_and_ready_but_not_halted_or_parked() -> None:
+    assert CLEAN_EXIT_CLASSES == frozenset({"ok", "ready"})
+    assert "halted" not in CLEAN_EXIT_CLASSES
+    assert "parked" not in CLEAN_EXIT_CLASSES
+
+
+def test_a_recorded_log_reads_back_with_the_documented_field_names(tmp_path: Path) -> None:
+    log_path = tmp_path / "stages.jsonl"
+    StageMetricsLog(log_path).record(
+        _attempt(working_seconds=1.5, idle_cause="waiting for a human")
+    )
+    rows = StageMetricsLog(log_path).rows()
+    assert rows
+    field_names: set[str] = set()
+    for row in rows:
+        field_names.update(row.keys())
+    assert field_names == set(STAGE_ATTEMPT_SCHEMA.keys())
 
 
 def test_a_counter_the_runner_did_not_report_is_recorded_as_not_measured_never_zero() -> None:

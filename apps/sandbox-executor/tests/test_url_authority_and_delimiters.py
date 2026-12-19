@@ -161,6 +161,7 @@ def _delimiter_texts(
 
 ENV_FILE_PLACEHOLDER = "<env-file>"
 PI_AGENT_DIR_PLACEHOLDER = "<pi-agent-dir>"
+HOME_PLACEHOLDER = "<home>"
 _PI_AGENT_MOUNT_SUFFIX = f":{local_llm.CONTAINER_AGENT_DIR}:rw"
 # why: `mkdtemp` names the dir with this prefix plus exactly 8 random `[a-z0-9_]` characters
 _PI_AGENT_DIR_NAME = re.compile(r"holon-pi-agent-[a-z0-9_]{8}")
@@ -181,6 +182,9 @@ def _fixture_paths(argv: list[str], home: str) -> dict[str, str]:
 
 def _without_fixture_paths(texts: list[str], argv: list[str], home: str | None = None) -> list[str]:
     paths = _fixture_paths(argv, home or os.path.expanduser("~"))
+    if home is not None:
+        # why: the home directory name is drawn at random by mkdtemp and is not part of the output under test
+        paths[home] = HOME_PLACEHOLDER
     masked = []
     for text in texts:
         for path in sorted(paths, key=len, reverse=True):
@@ -378,6 +382,21 @@ def test_home_path_sharing_a_credential_run_is_not_a_leak(monkeypatch, tmp_path)
     assert _leaks(out, _COLLIDING_CREDENTIAL), "the unmasked echo must share a run"
     assert not _leaks(_without_fixture_paths(out, docker.argv, str(home)), _COLLIDING_CREDENTIAL)
     assert _forwarded_run_failures(env, docker, _COLLIDING_CREDENTIAL, str(home)) == []
+
+
+@pytest.mark.parametrize(
+    "home",
+    [
+        "/dev/shm/holon-test-home-zzab6273",
+        "/tmp/pytest-of-holon/pytest-2/popen-gw3/test_x0/holon-test-home-3q4273ab",
+    ],
+    ids=["ci-shm-cross-slash-run", "pytest-worker-run-inside-name"],
+)
+def test_home_directory_name_sharing_a_credential_run_is_not_a_leak(home):
+    credential = "4273/VFFQJGVZGGQF"
+    text = f"{home}/.config/holon/maintainer_auth (missing)"
+    assert _leaks([text], credential), "the unmasked doctor line must share a run with the credential"
+    assert not _leaks(_without_fixture_paths([text], [], home), credential), "masking the home must remove the leak"
 
 
 @pytest.mark.parametrize(

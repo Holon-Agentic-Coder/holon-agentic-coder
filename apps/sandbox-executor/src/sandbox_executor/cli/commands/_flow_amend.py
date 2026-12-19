@@ -17,6 +17,7 @@ from sandbox_executor.intent_refresh import (
     with_engine_recorded_expansions,
 )
 from sandbox_executor.ledger.order import utc_now_z
+from sandbox_executor.review_accounting import restart_review_passes
 
 logger = logging.getLogger(__name__)
 
@@ -158,6 +159,14 @@ def _choose_resume_stage(args: argparse.Namespace, intent_file: str, changed_fie
     logger.info("Amended the checkpointed intent from '%s' and rewound the resume to planning.", intent_file)
 
 
+def _restart_for_amended_intent(context: Any) -> None:
+    context.amendment_superseded_execution = context.execution_branch
+    restart_review_passes(context)
+    context.log(
+        f"Amended intent: reset the Stage 4 review iteration budget to {context.max_review_iterations} iteration(s)."
+    )
+
+
 def apply_intent_amendment(args: argparse.Namespace, context: Any, checkpoint_path: str) -> None:
     intent_file = getattr(args, "intent_file", None)
     if not intent_file:
@@ -178,11 +187,13 @@ def apply_intent_amendment(args: argparse.Namespace, context: Any, checkpoint_pa
     # why: the current invocation decides the skip; a stale checkpointed dry_run must not drop the amendment row
     if bool(getattr(args, "dry_run", False)):
         context.intent_data = amended_intent
+        _restart_for_amended_intent(context)
         logger.info("Skipped the intent amendment ledger row and checkpoint save for a dry run.")
     else:
         row = amendment_row(context.intent_branch, checkpoint_intent, _user_authored_fields(payload), utc_now_z())
         # why: the row is committed and pushed first, so a refusal leaves the checkpoint as it was.
         record_amendment_row(context, row)
         context.intent_data = amended_intent
+        _restart_for_amended_intent(context)
         save_checkpoint(context, checkpoint_path)
     _choose_resume_stage(args, intent_file, changed_fields)

@@ -3,7 +3,6 @@
   "exclude": [],
   "overrides": {
     "apps/sandbox-executor/src/sandbox_executor/agent_defaults.py": 494,
-    "apps/sandbox-executor/src/sandbox_executor/agent_runner.py": 782,
     "apps/sandbox-executor/src/sandbox_executor/calibration.py": 1608,
     "apps/sandbox-executor/src/sandbox_executor/e2e_harness.py": 501,
     "apps/sandbox-executor/src/sandbox_executor/entrypoint/executor/run.py": 418,
@@ -21,7 +20,6 @@
     "apps/sandbox-executor/src/sandbox_executor/preflight.py": 548,
     "apps/sandbox-executor/src/sandbox_executor/redaction.py": 654,
     "apps/sandbox-executor/src/sandbox_executor/review_ensemble.py": 991,
-    "apps/sandbox-executor/src/sandbox_executor/review_report.py": 803,
     "apps/sandbox-executor/src/sandbox_executor/scaffold.py": 669,
     "apps/sandbox-executor/src/sandbox_executor/turns.py": 892,
     "scripts/ci_timing_gate.py": 453,

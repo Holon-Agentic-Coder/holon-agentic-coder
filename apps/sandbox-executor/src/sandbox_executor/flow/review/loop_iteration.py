@@ -22,6 +22,7 @@ from sandbox_executor.flow.review.approval_gates import (
 from sandbox_executor.flow.review.ci_failure_routing import apply_last_classification, baseline_block_of
 from sandbox_executor.flow.review.ci_inspection import inspect_ci
 from sandbox_executor.flow.review.ci_noise_rerun import rerun_noise_once
+from sandbox_executor.flow.review.ci_unchanged_guard import _evaluate_iteration_exit
 from sandbox_executor.flow.review.ensemble import _dispatch_review_ensemble, _resolve_reviewed_target
 from sandbox_executor.flow.review.iteration_attribution import _attributed_iteration, _reviewer_ensemble_phase
 from sandbox_executor.flow.review.iteration_ids import build_iteration_execution_id
@@ -329,9 +330,7 @@ def _run_iteration_loop(rt: _LoopRuntime, state: loop_state._ReviewLoopState) ->
                 return None
             ci_finding = _inspect_ci_and_record_gates(rt, state, iteration_timer, reviewer_objected)
             iteration_breached = _record_iteration_ledger(rt, state, ci_finding, iteration_timer)
-            exit_decision = loop_state._evaluate_iteration_exit(
-                state, iteration_breached, iteration_timer, rt.effective_dry_run
-            )
+            exit_decision = _evaluate_iteration_exit(rt, state, iteration_breached, iteration_timer)
             if exit_decision.should_break:
                 rt.context.review_scope_paths = [] if exit_decision.clear_scope_paths else rt.context.review_scope_paths
                 rt.context.log(exit_decision.log_message)

@@ -18,7 +18,8 @@ MIGRATED_MODULES = (
 )
 
 DIRECT_ENV_READ_ALLOWLIST: dict[str, int] = {
-    "agent_runner.py": 17,
+    "agent_runner.py": 2,
+    "agent_runner_base.py": 2,
     "calibration/generate.py": 1,
     "cli/commands/review.py": 2,
     "config_env_report.py": 1,

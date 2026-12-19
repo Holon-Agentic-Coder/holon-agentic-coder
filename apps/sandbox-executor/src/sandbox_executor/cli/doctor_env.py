@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from typing import TextIO, cast
 
 from sandbox_executor import local_llm, local_llm_container, local_llm_health
+from sandbox_executor.agent_runner_base import ENV_CLAUDE_CODE_MODE, claude_code_mode_enabled
 from sandbox_executor.launcher.messages import redact_cli_error
 
 
@@ -22,9 +23,16 @@ def _doctor_section_failed(section: str, exc: BaseException) -> str:
     return f"WARNING: doctor {section} check failed unexpectedly ({type(exc).__name__}); details withheld"
 
 
+def _claude_code_mode_line(env: Mapping[str, str]) -> str:
+    state = "on" if claude_code_mode_enabled() else "off"
+    source = "env" if ENV_CLAUDE_CODE_MODE in env else "default"
+    return f"claude_code_mode={state} source={source}"
+
+
 def report_budgets_and_envelope(fetch: local_llm_health.Fetcher | None = None, out: TextIO | None = None) -> int:
     env = os.environ
     out = out or sys.stdout
+    print(_claude_code_mode_line(env), file=out)
     code = 0
     try:
         _report_budgets(env, out)

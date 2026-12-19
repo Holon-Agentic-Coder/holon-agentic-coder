@@ -20,6 +20,7 @@ from sandbox_executor.flow.github.issues import GitHubIssues, load_open_issue
 from sandbox_executor.flow.github.pr_links import IssueReference, qualify_issue_reference
 from sandbox_executor.flow.github.watch_merges import MergeWatchError, repo_from_remote
 from sandbox_executor.intent_assumption_rules import default_assumptions_fields
+from sandbox_executor.issue_blockers import blockers_refusal, load_open_blockers
 from sandbox_executor.issue_intent import IssueIntentError, intent_from_issue
 from sandbox_executor.launcher import coherence
 from sandbox_executor.review_ensemble import DEFAULT_ENSEMBLE_SIZE
@@ -127,7 +128,8 @@ def _qualified_issue(args: argparse.Namespace) -> str:
 
 def _intent_from_issue(args: argparse.Namespace) -> dict[str, Any]:
     qualified = _qualified_issue(args)
-    context, failure = load_open_issue(GitHubIssues(args.target_worktree), args.issue.number)
+    issues = GitHubIssues(args.target_worktree)
+    context, failure = load_open_issue(issues, args.issue.number)
     if failure is not None:
         raise CliRefusal(f"Error: --issue {failure}")
     if context is None:
@@ -135,6 +137,9 @@ def _intent_from_issue(args: argparse.Namespace) -> dict[str, Any]:
             f"Error: --issue {qualified} could not be read from the target repository; "
             "pass an intent file or retry when GitHub is reachable."
         )
+    refusal = blockers_refusal(qualified, load_open_blockers(issues, args.issue.number))
+    if refusal is not None:
+        raise CliRefusal(refusal)
     try:
         intent = intent_from_issue(context)
     except IssueIntentError as exc:

@@ -62,6 +62,9 @@ class GitHubIssues:
     def labels(self, number: int) -> GhResult:
         return self._spawn(["issue", "view", str(number), "--json", "labels"])
 
+    def blocked_by(self, number: int) -> GhResult:
+        return self._spawn(["api", f"repos/{{owner}}/{{repo}}/issues/{number}/dependencies/blocked_by?per_page=100"])
+
     def remove_label(self, number: int, label: str) -> GhResult:
         return self._spawn(["issue", "edit", str(number), "--remove-label", label])
 

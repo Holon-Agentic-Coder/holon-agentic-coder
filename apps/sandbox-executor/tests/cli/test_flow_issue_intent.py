@@ -12,6 +12,7 @@ from sandbox_executor.cli import build_parser
 from sandbox_executor.cli.commands import _flow_context
 from sandbox_executor.exit_errors import CliRefusal
 from sandbox_executor.flow import FlowContext, FlowStage
+from sandbox_executor.flow.github.issues import GitHubIssues
 from sandbox_executor.flow.intent_questions import validate_intent_questions
 from sandbox_executor.flow.stages.intent import IntentStage
 from sandbox_executor.intent_assumption_rules import default_assumptions_fields
@@ -26,10 +27,22 @@ class IssueReads:
     def __init__(self, result: tuple[dict | None, str | None]) -> None:
         self.result = result
         self.numbers: list[int] = []
+        self.issues: list[GitHubIssues] = []
 
-    def __call__(self, issues, number: int):
+    def __call__(self, issues: GitHubIssues, number: int):
         self.numbers.append(number)
+        self.issues.append(issues)
         return self.result
+
+
+class BlockerReads:
+    def __init__(self, blockers: list[str]) -> None:
+        self.blockers = blockers
+        self.calls: list[tuple[GitHubIssues, int]] = []
+
+    def __call__(self, issues: GitHubIssues, number: int):
+        self.calls.append((issues, number))
+        return self.blockers
 
 
 @pytest.fixture(autouse=True)
@@ -38,10 +51,25 @@ def _runner(monkeypatch):
     monkeypatch.setattr(cli, "resolve_runner_and_model", lambda *_args: (resolved, resolved))
 
 
+@pytest.fixture(autouse=True)
+def _blocker_reads(monkeypatch) -> BlockerReads:
+    return _stub_blocker_reads(monkeypatch, [])
+
+
 def _stub_issue_reads(monkeypatch, result: tuple[dict | None, str | None]) -> IssueReads:
     reads = IssueReads(result)
     monkeypatch.setattr(_flow_context, "load_open_issue", reads)
     return reads
+
+
+def _stub_blocker_reads(monkeypatch, blockers: list[str]) -> BlockerReads:
+    reads = BlockerReads(blockers)
+    monkeypatch.setattr(_flow_context, "load_open_blockers", reads)
+    return reads
+
+
+def _never_seed(*_args, **_kwargs):
+    raise AssertionError("the intent was seeded despite an open blocker")
 
 
 def _repo(tmp_path: Path) -> str:
@@ -76,7 +104,7 @@ def test_issue_without_intent_file_seeds_a_stage1_valid_intent(tmp_path, monkeyp
     assert IntentStage(stage_context, "2026-12-18T00:00:00Z", dict(intent_data)).validation_error() is None
 
 
-def test_explicit_intent_file_wins_over_issue(tmp_path, monkeypatch):
+def test_explicit_intent_file_wins_over_issue(tmp_path, monkeypatch, _blocker_reads: BlockerReads):
     reads = _stub_issue_reads(monkeypatch, (OPEN_ISSUE, None))
     intent_file = tmp_path / "intent.json"
     intent_file.write_text(json.dumps({"slug": "s", "goal": "from file"}), encoding="utf-8")
@@ -84,26 +112,48 @@ def test_explicit_intent_file_wins_over_issue(tmp_path, monkeypatch):
     _, intent_data, *_ = _flow_context._resolve_checkpoint_and_intent(args)
     assert intent_data == {"slug": "s", "goal": "from file"}
     assert reads.numbers == []
+    assert _blocker_reads.calls == []
 
 
-def test_no_intent_file_and_no_issue_keeps_an_empty_intent(tmp_path, monkeypatch):
+def test_no_intent_file_and_no_issue_keeps_an_empty_intent(tmp_path, monkeypatch, _blocker_reads: BlockerReads):
     reads = _stub_issue_reads(monkeypatch, (OPEN_ISSUE, None))
     _, intent_data, *_ = _flow_context._resolve_checkpoint_and_intent(_args(_repo(tmp_path)))
     assert intent_data == {}
     assert reads.numbers == []
+    assert _blocker_reads.calls == []
 
 
-def test_closed_issue_is_refused_with_the_failure(tmp_path, monkeypatch):
+def test_closed_issue_is_refused_with_the_failure(tmp_path, monkeypatch, _blocker_reads: BlockerReads):
     failure = "GitHub issue #7 is closed; reopen it or remove 'work_item' from the intent."
     _stub_issue_reads(monkeypatch, (None, failure))
     assert _refusal(_args(_repo(tmp_path), "--issue", "#7")) == f"Error: --issue {failure}"
+    assert _blocker_reads.calls == []
 
 
-def test_unreadable_issue_is_refused_naming_the_issue(tmp_path, monkeypatch):
+def test_unreadable_issue_is_refused_naming_the_issue(tmp_path, monkeypatch, _blocker_reads: BlockerReads):
     _stub_issue_reads(monkeypatch, (None, None))
     message = _refusal(_args(_repo(tmp_path), "--issue", "#7"))
     assert message.startswith("Error: --issue Owner/target#7 could not be read from the target repository")
     assert "pass an intent file or retry when GitHub is reachable" in message
+    assert _blocker_reads.calls == []
+
+
+def test_open_blocker_refuses_with_the_exact_message_and_reads_nothing_further(tmp_path, monkeypatch):
+    _stub_issue_reads(monkeypatch, (OPEN_ISSUE, None))
+    _stub_blocker_reads(monkeypatch, ["Other/repo#12"])
+    monkeypatch.setattr(_flow_context, "intent_from_issue", _never_seed)
+    message = _refusal(_args(_repo(tmp_path), "--issue", "#7"))
+    assert message == (
+        "Error: --issue Owner/target#7 is blocked by open Other/repo#12; "
+        "finish or close them first, or pass an intent file."
+    )
+
+
+def test_the_dependency_read_is_called_once_with_the_issue_number_on_the_issue_instance(tmp_path, monkeypatch):
+    reads = _stub_issue_reads(monkeypatch, (OPEN_ISSUE, None))
+    blocker_reads = _stub_blocker_reads(monkeypatch, [])
+    _flow_context._resolve_checkpoint_and_intent(_args(_repo(tmp_path), "--issue", "#7"))
+    assert blocker_reads.calls == [(reads.issues[0], 7)]
 
 
 def test_issue_without_unticked_acceptance_checkbox_is_refused(tmp_path, monkeypatch):
@@ -125,7 +175,7 @@ def test_issue_repository_matches_origin_case_insensitively(tmp_path, monkeypatc
     assert reads.numbers == [7]
 
 
-def test_checkpoint_resume_never_reads_the_issue(tmp_path, monkeypatch):
+def test_checkpoint_resume_never_reads_the_issue(tmp_path, monkeypatch, _blocker_reads: BlockerReads):
     reads = _stub_issue_reads(monkeypatch, (OPEN_ISSUE, None))
     resumed = SimpleNamespace(intent_data={"goal": "resumed"})
     checkpoint = SimpleNamespace(context=resumed, current_stage=FlowStage.REVIEW)
@@ -138,3 +188,4 @@ def test_checkpoint_resume_never_reads_the_issue(tmp_path, monkeypatch):
     assert context is resumed
     assert intent_data == {}
     assert reads.numbers == []
+    assert _blocker_reads.calls == []

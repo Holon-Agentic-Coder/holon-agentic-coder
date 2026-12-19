@@ -77,6 +77,9 @@ def _run_list(args: argparse.Namespace) -> int:
 def _slug_log_path(log_directory: str | None, slug: str) -> str | None:
     if log_directory is None:
         return None
+    # why: a slug carrying a separator would join into a path outside the log directory, so only flat slugs tail
+    if os.sep in slug or (os.altsep is not None and os.altsep in slug):
+        return None
     path = os.path.join(log_directory, f"{slug}.log")
     return path if os.path.exists(path) else None
 

@@ -104,6 +104,20 @@ def test_attach_of_an_unknown_slug_exits_two(tmp_path: Path, capsys: pytest.Capt
     assert capsys.readouterr().out.strip() == "unknown flow slug: ghost"
 
 
+def test_attach_refuses_a_slug_that_would_escape_the_log_directory(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    escape_slug = f"../{tmp_path.name}-outside"
+    outside = tmp_path.parent / f"{tmp_path.name}-outside.log"
+    outside.write_text("secret line\n", encoding="utf-8")
+    try:
+        argv = ["--flow-log-dir", str(tmp_path), "flow-runs", "attach", escape_slug, "--lease-dir", str(tmp_path)]
+        assert _main(argv) == 2
+        assert capsys.readouterr().out.strip() == f"unknown flow slug: {escape_slug}"
+    finally:
+        outside.unlink(missing_ok=True)
+
+
 def test_stop_exits_zero_when_the_flow_was_signalled(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -129,6 +143,14 @@ def test_stop_exits_two_for_an_unknown_slug(
     _stub_stop_outcome(monkeypatch, flow_supervision.STOP_UNKNOWN)
     assert _main(["flow-runs", "stop", "ghost", "--lease-dir", str(tmp_path)]) == 2
     assert capsys.readouterr().out.strip() == "ghost: unknown"
+
+
+def test_stop_exits_two_for_a_denied_signal(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _stub_stop_outcome(monkeypatch, flow_supervision.STOP_DENIED)
+    assert _main(["flow-runs", "stop", "locked", "--lease-dir", str(tmp_path)]) == 2
+    assert capsys.readouterr().out.strip() == "locked: denied"
 
 
 def test_a_lease_claimed_by_one_invocation_is_listed_by_a_separate_main_call(

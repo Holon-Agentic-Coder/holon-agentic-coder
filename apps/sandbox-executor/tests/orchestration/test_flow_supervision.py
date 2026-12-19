@@ -118,16 +118,16 @@ def test_stop_reports_not_running_when_the_pid_vanishes_before_the_signal(tmp_pa
     assert [lease.slot_id for lease in active_leases(tmp_path)] == ["flow-raced"]
 
 
-def test_stop_reports_not_running_when_the_signal_is_denied(tmp_path: Path) -> None:
+def test_stop_reports_denied_when_the_signal_is_refused(tmp_path: Path) -> None:
     _seed_lease(tmp_path, "flow-locked", owner_text(717, "hosted", LOCAL_HOST))
 
-    def denied(pid: int, sig: int) -> None:
+    def locked_out(pid: int, sig: int) -> None:
         raise PermissionError(pid)
 
     outcome = flow_supervision.stop_supervised_flow(
-        tmp_path, "locked", host=LOCAL_HOST, alive=lambda pid: True, send_signal=denied
+        tmp_path, "locked", host=LOCAL_HOST, alive=lambda pid: True, send_signal=locked_out
     )
-    assert outcome == flow_supervision.StopOutcome(slug="locked", pid=717, outcome=flow_supervision.STOP_NOT_RUNNING)
+    assert outcome == flow_supervision.StopOutcome(slug="locked", pid=717, outcome=flow_supervision.STOP_DENIED)
 
 
 def test_stop_reports_unknown_for_an_absent_slug(tmp_path: Path) -> None:

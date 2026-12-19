@@ -14,7 +14,8 @@ STOP_SIGNALLED = "signalled"
 STOP_NOT_RUNNING = "not_running"
 STOP_OTHER_HOST = "other_host"
 STOP_UNKNOWN = "unknown"
-STOP_EXIT_CODES = {STOP_SIGNALLED: 0, STOP_NOT_RUNNING: 1, STOP_OTHER_HOST: 1, STOP_UNKNOWN: 2}
+STOP_DENIED = "denied"
+STOP_EXIT_CODES = {STOP_SIGNALLED: 0, STOP_NOT_RUNNING: 1, STOP_OTHER_HOST: 1, STOP_UNKNOWN: 2, STOP_DENIED: 2}
 
 
 @dataclass(frozen=True)
@@ -109,8 +110,13 @@ def stop_supervised_flow(
         return StopOutcome(slug=slug, pid=pid, outcome=STOP_NOT_RUNNING)
     # why: the pid can die between the liveness probe and the signal, so the lost race reports not_running instead of
     # why: letting os.kill raise into a CLI that only catches HolonExitError
+    outcome = STOP_SIGNALLED
     try:
         send_signal(pid, signal.SIGTERM)
-    except (ProcessLookupError, PermissionError):
-        return StopOutcome(slug=slug, pid=pid, outcome=STOP_NOT_RUNNING)
+    except ProcessLookupError:
+        outcome = STOP_NOT_RUNNING
+    except PermissionError:
+        # why: a denied signal leaves a live flow running under another owner, so it must never read as not_running
+        outcome = STOP_DENIED
+    return StopOutcome(slug=slug, pid=pid, outcome=outcome)
     return StopOutcome(slug=slug, pid=pid, outcome=STOP_SIGNALLED)

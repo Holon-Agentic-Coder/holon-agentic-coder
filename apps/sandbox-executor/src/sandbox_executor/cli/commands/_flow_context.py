@@ -22,6 +22,7 @@ from sandbox_executor.flow.github.watch_merges import MergeWatchError, repo_from
 from sandbox_executor.intent_assumption_rules import default_assumptions_fields
 from sandbox_executor.issue_blockers import blockers_refusal, load_open_blockers
 from sandbox_executor.issue_intent import IssueIntentError, intent_from_issue
+from sandbox_executor.issue_scope import infer_scope, scope_fields, tracked_paths
 from sandbox_executor.launcher import coherence
 from sandbox_executor.review_ensemble import DEFAULT_ENSEMBLE_SIZE
 
@@ -145,7 +146,9 @@ def _intent_from_issue(args: argparse.Namespace) -> dict[str, Any]:
     except IssueIntentError as exc:
         raise CliRefusal(f"Error: --issue {exc}") from None
     # why: Stage 1 refuses an intent without assumptions; inferring them from the issue is a later slice
-    return {**intent, **default_assumptions_fields()}
+    body = str(context.get("body") or "")
+    inferred_scope = scope_fields(infer_scope(body, tracked_paths(args.target_worktree)))
+    return {**intent, **inferred_scope, **default_assumptions_fields()}
 
 
 def _update_flow_context(

@@ -19,6 +19,7 @@ SLOTS_ENV = "HOLON_TEST_SLOTS"
 WAIT_ENV = "HOLON_TEST_SLOT_WAIT_SECONDS"
 DEFAULT_SLOTS = 2
 DEFAULT_WAIT_SECONDS = 3600.0
+DEFAULT_RUN_TIMEOUT_SECONDS = 1800.0
 POLL_SECONDS = 2.0
 LEASE_GRACE_SECONDS = 60.0
 SLOT_DIR_NAME = "holon-test-slots"
@@ -264,7 +265,9 @@ def _release(slot: str, token: str) -> None:
 # why: every failure runs the suite without a slot; an unmeasured run costs more than an over-subscribed host
 @contextlib.contextmanager
 def full_suite_slot(
-    workspace: str, run_timeout_seconds: float, settings: SlotSettings | None = None
+    workspace: str,
+    run_timeout_seconds: float = DEFAULT_RUN_TIMEOUT_SECONDS,
+    settings: SlotSettings | None = None,
 ) -> Generator[str | None]:
     chosen = settings or SlotSettings.from_environment()
     if chosen.count <= 0:

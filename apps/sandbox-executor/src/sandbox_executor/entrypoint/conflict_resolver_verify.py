@@ -10,6 +10,7 @@ from sandbox_executor.entrypoint.review_verification import missing_tool_result
 from sandbox_executor.entrypoint.uv_lock import LockfileMismatchError, check_lockfile, frozen_env
 from sandbox_executor.redaction import redact_command
 from sandbox_executor.resolver_result import bounded_output_tail
+from sandbox_executor.test_slots import full_suite_slot
 
 RESOLVED = "resolved"
 CANNOT_DECIDE = "cannot_decide"
@@ -63,7 +64,8 @@ def verify_resolution(repo_dir: str, decision_file: str) -> Verdict:
     if lint.returncode != 0:
         tail = bounded_output_tail("\n".join(part for part in (lint.stderr, lint.stdout) if part))
         return Verdict(LINT_FAILED, reason="uv run task lint failed", lint_exit=lint.returncode, output_tail=tail)
-    test = run_cmd(["uv", "run", "task", "test"], cwd=repo_dir, env=with_short_summary(frozen_env(cwd=repo_dir)))
+    with full_suite_slot(repo_dir):
+        test = run_cmd(["uv", "run", "task", "test"], cwd=repo_dir, env=with_short_summary(frozen_env(cwd=repo_dir)))
     if test.returncode != 0:
         output = "\n".join(part for part in (test.stderr, test.stdout) if part)
         return Verdict(

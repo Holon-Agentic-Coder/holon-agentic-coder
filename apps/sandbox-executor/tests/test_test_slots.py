@@ -7,7 +7,8 @@ from pathlib import Path
 
 import pytest
 from sandbox_executor.entrypoint.test_measurement import run_test_task
-from sandbox_executor.entrypoint.test_slots import SLOT_DIR_NAME, SlotSettings, _discard, _holder, full_suite_slot
+from sandbox_executor.flow.review import consolidated_verification
+from sandbox_executor.test_slots import SLOT_DIR_NAME, SlotSettings, _discard, _holder, full_suite_slot
 
 HOST = "host-a"
 
@@ -263,3 +264,57 @@ def test_run_test_task_holds_a_slot_in_a_real_git_repository(
     assert os.listdir(_slot_root(tmp_path)) == []
     assert (measurement.passed, measurement.rate) == (3, 1.0)
     assert "step end: tests:slot-wait (slot-0, " in capsys.readouterr().err
+
+
+def _active_slots(repo: Path) -> list[str]:
+    root = _slot_root(repo)
+    return sorted(os.listdir(root)) if root.exists() else []
+
+
+def test_consolidated_verification_holds_and_releases_a_slot_for_tests_only(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    monkeypatch.setenv("HOLON_TEST_SLOTS", "2")
+    slots_by_command: dict[tuple[str, ...], list[str]] = {}
+
+    def fake_runner(args: tuple[str, ...], cwd: str, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
+        slots_by_command[tuple(args)] = _active_slots(Path(cwd))
+        return subprocess.CompletedProcess(list(args), 0, stdout="", stderr="")
+
+    monkeypatch.setattr(consolidated_verification, "_runner", fake_runner)
+    verdict = consolidated_verification._verify_consolidated_tree(str(tmp_path))
+
+    assert verdict.lint_passed and verdict.tests_passed
+    assert slots_by_command[consolidated_verification._LINT_COMMAND] == []
+    assert slots_by_command[consolidated_verification._TEST_COMMAND] == ["slot-0"]
+    assert _active_slots(tmp_path) == []
+
+
+def test_consolidated_verification_releases_slot_on_error_and_skips_on_lint_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    monkeypatch.setenv("HOLON_TEST_SLOTS", "2")
+
+    def failing_lint(args: tuple[str, ...], cwd: str, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(list(args), 1, stdout="", stderr="lint error")
+
+    monkeypatch.setattr(consolidated_verification, "_runner", failing_lint)
+    verdict = consolidated_verification._verify_consolidated_tree(str(tmp_path))
+    assert not verdict.lint_passed
+    assert not _slot_root(tmp_path).exists()
+
+    slots_during_test: list[list[str]] = []
+
+    def exploding_tests(args: tuple[str, ...], cwd: str, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
+        if tuple(args) == consolidated_verification._TEST_COMMAND:
+            slots_during_test.append(_active_slots(Path(cwd)))
+            raise RuntimeError("boom")
+        return subprocess.CompletedProcess(list(args), 0, stdout="", stderr="")
+
+    monkeypatch.setattr(consolidated_verification, "_runner", exploding_tests)
+    with pytest.raises(RuntimeError, match="boom"):
+        consolidated_verification._verify_consolidated_tree(str(tmp_path))
+    assert slots_during_test == [["slot-0"]]
+    assert _active_slots(tmp_path) == []

@@ -9,6 +9,7 @@ from dataclasses import dataclass
 
 from sandbox_executor.redaction import redact_command
 from sandbox_executor.resolver_result import bounded_output_tail
+from sandbox_executor.test_slots import full_suite_slot
 
 _LINT_COMMAND = ("uv", "run", "task", "lint")
 _TEST_COMMAND = ("uv", "run", "task", "test")
@@ -95,7 +96,8 @@ def _verify_consolidated_tree(worktree: str) -> _ConsolidatedTreeVerdict:
     lint = _runner(_LINT_COMMAND, cwd=worktree, env=_frozen_env(worktree))
     if lint.returncode != 0:
         return _failed_verdict(" ".join(_LINT_COMMAND), _command_output(lint))
-    tests = _runner(_TEST_COMMAND, cwd=worktree, env=_short_summary_env(_frozen_env(worktree)))
+    with full_suite_slot(worktree):
+        tests = _runner(_TEST_COMMAND, cwd=worktree, env=_short_summary_env(_frozen_env(worktree)))
     if tests.returncode != 0:
         return _failed_verdict(" ".join(_TEST_COMMAND), _command_output(tests))
     return _passed_verdict()

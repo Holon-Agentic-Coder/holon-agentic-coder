@@ -771,6 +771,8 @@ class TestFlowDispatchMergeInteractions:
         monkeypatch.setattr(
             "sandbox_executor.launcher.coherence.resolve_flow_proxy_choice", lambda *_a, **_k: _NO_PROXY
         )
+        # why: the intent has no scope, which the pre-Stage-1 admission check would refuse before the dispatch
+        monkeypatch.setattr("sandbox_executor.cli.commands.flow.refuse_overlapping_launch", lambda args, context: None)
         monkeypatch.setattr(sys, "argv", ["holon", "flow", str(intent_file), "--target-worktree", str(host)])
         with pytest.raises(SystemExit):
             cli_main()

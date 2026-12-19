@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import pytest
+from sandbox_executor.orchestration.slot_drafting import DRAFTING_PICK_CLASS
 from sandbox_executor.orchestration.work_queue import (
     PICK_ORDER,
     EligibilityContext,
@@ -20,8 +22,40 @@ def _card(entry_id: str, **overrides: object) -> dict[str, object]:
     return card
 
 
-def test_pick_order_constant_lists_the_five_classes_in_code_order() -> None:
-    assert PICK_ORDER == ("unmet_acceptance", "resumable_halted", "launch_ready", "earlier_attempt", "untouched")
+def test_pick_order_constant_lists_the_six_classes_in_code_order() -> None:
+    assert PICK_ORDER == (
+        "unmet_acceptance",
+        "resumable_halted",
+        "launch_ready",
+        "earlier_attempt",
+        "untouched",
+        "drafting",
+    )
+    assert PICK_ORDER[-1] == DRAFTING_PICK_CLASS
+
+
+def test_a_card_that_needs_a_draft_classifies_as_drafting() -> None:
+    (entry,) = build_work_entries([{"entry_id": "d", "needs_draft": True}], [])
+    assert entry.pick_class == "drafting"
+
+
+def test_drafting_entries_rank_after_untouched() -> None:
+    entries = [WorkEntry("a", "drafting"), WorkEntry("z", "untouched")]
+    assert [entry.entry_id for entry in order_entries(entries)] == ["z", "a"]
+
+
+def test_a_launch_ready_card_that_needs_a_draft_stays_launch_ready() -> None:
+    (entry,) = build_work_entries([_card("ready", needs_draft=True)], [])
+    assert entry.pick_class == "launch_ready"
+
+
+@pytest.mark.parametrize(
+    ("overrides", "expected_class"),
+    [({"acceptance_unmet": True}, "unmet_acceptance"), ({"attempt_count": 1}, "earlier_attempt")],
+)
+def test_an_earlier_class_wins_over_needs_draft(overrides: dict[str, object], expected_class: str) -> None:
+    (entry,) = build_work_entries([_card("d", launch_ready=False, needs_draft=True, **overrides)], [])
+    assert entry.pick_class == expected_class
 
 
 def test_order_entries_puts_every_class_boundary_in_pick_order() -> None:

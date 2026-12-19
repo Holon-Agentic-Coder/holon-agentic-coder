@@ -5,14 +5,13 @@ import json
 import os
 import sys
 
+from sandbox_executor.cli.commands._flow_launch_admission import draft_touch_set
 from sandbox_executor.cli.commands.intent_check import _repository_root_of
 from sandbox_executor.cli.options import add_target_worktree_option
 from sandbox_executor.flow.admission import format_blocker_provenance, format_refusal
 from sandbox_executor.flow.admission_decision import AdmissionDecision, decide_admission
 from sandbox_executor.flow.context import FlowContext
-from sandbox_executor.intent_payload_rules import scope_shape_violations
-from sandbox_executor.intent_scope_check import DraftIntent, load_intent
-from sandbox_executor.touch_set import TouchSet
+from sandbox_executor.intent_scope_check import load_intent
 
 ORDER = 12
 _INVALID_INPUT_EXIT_CODE = 2
@@ -34,22 +33,6 @@ def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) ->
     parser.set_defaults(_run=run)
 
 
-def _draft_touch_set(draft: DraftIntent, intent_file: str, root: str) -> TouchSet:
-    paths = [entry.path for entry in draft.scope]
-    if not paths:
-        raise ValueError(f"intent file {intent_file} has an empty scope")
-    violations = scope_shape_violations(paths, root)
-    if violations:
-        raise ValueError("; ".join(violations))
-    touch_set = TouchSet.from_row(paths)
-    if touch_set is None:
-        raise ValueError(f"the scope of intent file {intent_file} is not a list of file paths")
-    rejected = [path for path, entry in zip(paths, touch_set.entries, strict=True) if not entry.path]
-    if rejected:
-        raise ValueError(f"scope entry '{rejected[0]}' is not a file path")
-    return touch_set
-
-
 def _rendered(decision: AdmissionDecision) -> list[str]:
     if decision.admitted:
         return [_ADMITTED_LINE, *(f"  {line}" for line in decision.deferred_overlap_lines())]
@@ -60,7 +43,7 @@ def run(args: argparse.Namespace) -> int:
     try:
         root = _repository_root_of(args.target_worktree or os.getcwd())
         draft = load_intent(args.intent_file)
-        own = _draft_touch_set(draft, args.intent_file, root)
+        own = draft_touch_set(draft, args.intent_file, root)
     except (ValueError, OSError, TimeoutError) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return _INVALID_INPUT_EXIT_CODE

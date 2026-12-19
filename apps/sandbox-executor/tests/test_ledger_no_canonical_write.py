@@ -50,8 +50,8 @@ def _action(action_id: str) -> ActionRecord:
 
 
 class _NoopGitRepo:
-    def add(self, paths: object, *, check: bool = True) -> None:
-        return None
+    def add(self, paths: object, *, check: bool = True) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(["git", "add"], 0, "", "")
 
     def run(self, args: list[str], *, check: bool = True) -> subprocess.CompletedProcess[str]:
         return subprocess.CompletedProcess(["git", *args], 1, "", "")

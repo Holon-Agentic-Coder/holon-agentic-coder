@@ -100,3 +100,27 @@ def test_the_message_and_paths_are_passed_through(repo: GitRepository) -> None:
     root = Path(repo.repo_dir)
     assert git(root, "log", "-1", "--format=%s") == MESSAGE
     assert sorted(git(root, "show", "--name-only", "--format=", "HEAD").splitlines()) == sorted(paths)
+
+
+def test_an_add_that_fails_once_is_retried_and_commits_the_rows(
+    repo: GitRepository, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    paths = _write_rows(repo)
+    adds: list[list[str]] = []
+    real_add = repo.add
+
+    def flaky_add(add_paths: list[str], **kwargs: bool) -> subprocess.CompletedProcess[str]:
+        adds.append(list(add_paths))
+        if len(adds) == 1:
+            return subprocess.CompletedProcess(["git", "add"], 128, "", "fatal: Unable to create index.lock: EAGAIN")
+        return real_add(add_paths, **kwargs)
+
+    monkeypatch.setattr(repo, "add", flaky_add)
+    sleeps: list[float] = []
+
+    assert commit_paths_with_backoff(repo, paths, MESSAGE, _recording_backoff(sleeps)) is True
+
+    assert len(adds) == 2
+    assert sleeps == [0.5]
+    assert git(Path(repo.repo_dir), "log", "-1", "--format=%s") == MESSAGE
+    assert repo.is_clean()

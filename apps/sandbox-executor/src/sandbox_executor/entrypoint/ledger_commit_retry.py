@@ -35,7 +35,8 @@ def commit_paths_with_backoff(
     repo: GitRepository, paths: Sequence[str], message: str, backoff: Backoff | None = None
 ) -> bool:
     def commit_once() -> bool:
-        repo.add(list(paths), check=False)
+        if repo.add(list(paths), check=False).returncode != 0:
+            return False
         if _nothing_staged(repo, paths):
             return True
         return repo.commit(message, check=False).returncode == 0

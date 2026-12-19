@@ -124,7 +124,13 @@ def _committed_engine_ledger_rows(context: FlowContext, req: SyncRequest) -> boo
         return False
     # why: container entrypoints import this module and must not load the host review package the ledger commit needs
     from sandbox_executor.entrypoint.ledger_commit_retry import retry_with_backoff
-    from sandbox_executor.flow.review.ledger_commit import _commit_pending_ledger_rows, _pending_ledger_paths
+    from sandbox_executor.flow.review.ledger_commit import (
+        _SUPPRESS_COMMIT_ATTR,
+        _checked_out_branch,
+        _commit_pending_ledger_rows,
+        _ledger_branch,
+        _pending_ledger_paths,
+    )
 
     commits: list[bool] = []
 
@@ -133,7 +139,16 @@ def _committed_engine_ledger_rows(context: FlowContext, req: SyncRequest) -> boo
         commits.append(commit is not None)
         return commit is not None or not _pending_ledger_paths(req.worktree)
 
-    retry_with_backoff(commit_once)
+    # why: a suppressed commit, a missing ledger branch or HEAD off the branch fails the same way on every attempt
+    committable = (
+        not getattr(context, _SUPPRESS_COMMIT_ATTR, False)
+        and _ledger_branch(context) == req.branch
+        and _checked_out_branch(req.worktree) == req.branch
+    )
+    if committable:
+        retry_with_backoff(commit_once)
+    else:
+        commit_once()
     return any(commits)
 
 

@@ -227,6 +227,21 @@ def test_a_transient_commit_failure_in_the_sync_hook_is_retried_and_the_sync_mer
     _assert_staged_row_committed_and_merged(work, head_before)
 
 
+def test_a_suppressed_ledger_commit_is_not_retried_in_the_sync_hook(
+    tmp_path_factory: pytest.TempPathFactory, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    work = _engine_work(tmp_path_factory, tmp_path)
+    context = _context(work)
+    setattr(context, ledger_commit._SUPPRESS_COMMIT_ATTR, True)
+    _record_routing_row(work)
+    sleeps: list[float] = []
+    monkeypatch.setattr(ledger_commit_retry, "LEDGER_COMMIT_BACKOFF", ledger_commit_retry.Backoff(sleep=sleeps.append))
+
+    at_stage_boundary(context, FlowStage.EXECUTE, SyncBoundary.STAGE_END)
+
+    assert sleeps == []
+
+
 def test_a_non_engine_tracked_edit_still_blocks_and_only_the_ledger_is_committed(
     tmp_path_factory: pytest.TempPathFactory, tmp_path: Path
 ) -> None:

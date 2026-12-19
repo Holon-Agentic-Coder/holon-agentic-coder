@@ -45,6 +45,14 @@ def stub_launch_admission(monkeypatch):
     monkeypatch.setattr(flow_command, "refuse_overlapping_launch", lambda args, context: None)
 
 
+@pytest.fixture(autouse=True)
+def stub_runner_image_refresh(monkeypatch):
+    # why: these launches remove HOLON_SKIP_PREFLIGHT, so the real refresh would inspect docker images and could rebuild
+    from sandbox_executor.cli.commands import flow as flow_command
+
+    monkeypatch.setattr(flow_command, "refresh_stale_runner_image", lambda args, context, agent: None)
+
+
 class _CallRecorder:
     def __init__(self, return_value=None, side_effect=None):
         self.return_value = return_value

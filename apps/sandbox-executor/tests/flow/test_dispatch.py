@@ -773,6 +773,8 @@ class TestFlowDispatchMergeInteractions:
         )
         # why: the intent has no scope, which the pre-Stage-1 admission check would refuse before the dispatch
         monkeypatch.setattr("sandbox_executor.cli.commands.flow.refuse_overlapping_launch", lambda args, context: None)
+        # why: the test removes HOLON_SKIP_PREFLIGHT, so the real runner image refresh would inspect docker
+        monkeypatch.setattr("sandbox_executor.cli.commands.flow.refresh_stale_runner_image", lambda *_a, **_k: None)
         monkeypatch.setattr(sys, "argv", ["holon", "flow", str(intent_file), "--target-worktree", str(host)])
         with pytest.raises(SystemExit):
             cli_main()

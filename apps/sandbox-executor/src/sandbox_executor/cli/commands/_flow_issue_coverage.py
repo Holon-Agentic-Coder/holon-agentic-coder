@@ -19,6 +19,8 @@ def refuse_uncovered_issue(args: argparse.Namespace, context: Any | None) -> Non
     if context is not None:
         return
     qualified = _closing_issue(args, args.target_worktree)
+    if qualified is None:
+        return
     try:
         record = issue_coverage.load_coverage_record(Path(coverage))
         markdown = issue_coverage.fetch_issue_markdown(qualified)

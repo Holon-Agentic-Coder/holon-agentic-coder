@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import json
+import subprocess
 from pathlib import Path
 
 import pytest
+from sandbox_executor.entrypoint import ledger_commit_retry
 from sandbox_executor.flow import (
     FlowContext,
     FlowStage,
@@ -15,6 +17,7 @@ from sandbox_executor.flow import (
 )
 from sandbox_executor.flow.calibrate_sync import restore_starting_branch
 from sandbox_executor.flow.calibrate_target_sync import sync_before_calibration
+from sandbox_executor.flow.review import ledger_commit
 from sandbox_executor.flow.review_restart import calibrate_with_review_restart
 from sandbox_executor.flow.target_sync_result import SyncBoundary
 from sandbox_executor.ledger.fragments import is_ledger_commit_path
@@ -147,6 +150,96 @@ def test_resume_with_only_an_uncommitted_engine_ledger_row_passes_the_flow_start
     _git(work, "merge-base", "--is-ancestor", "origin/main", "HEAD")
     assert _status(work) == []
     assert _origin_flow_head(tmp_path) == _head(work)
+
+
+def _stage_routing_row(work: Path) -> None:
+    _record_routing_row(work)
+    _git(work, "add", "--", FRAGMENT)
+
+
+def _assert_only_ledger_commits_since(work: Path, since: str) -> None:
+    for sha in _git(work, "rev-list", "--first-parent", "--no-merges", f"{since}..HEAD").splitlines():
+        assert all(is_ledger_commit_path(path) for path in _commit_paths(work, sha))
+
+
+def _assert_staged_row_committed_and_merged(work: Path, head_before: str) -> None:
+    (ledger_sha,) = _commits_with_subject(work, head_before, LEDGER_COMMIT_SUBJECT)
+    assert _commit_paths(work, ledger_sha) == [FRAGMENT]
+    assert ROUTING_ROW.strip() in _git(work, "show", f"HEAD:{FRAGMENT}")
+    _git(work, "merge-base", "--is-ancestor", "origin/main", "HEAD")
+    _assert_only_ledger_commits_since(work, head_before)
+    assert _status(work) == []
+
+
+def test_stage_end_sync_commits_a_staged_pending_executions_file_and_merges_the_target(
+    tmp_path_factory: pytest.TempPathFactory, tmp_path: Path
+) -> None:
+    work = _engine_work(tmp_path_factory, tmp_path)
+    context = _context(work)
+    head_before = _head(work)
+    _stage_routing_row(work)
+
+    failure = at_stage_boundary(context, FlowStage.EXECUTE, SyncBoundary.STAGE_END)
+
+    assert failure is None
+    _assert_staged_row_committed_and_merged(work, head_before)
+
+
+def test_execute_flow_start_resume_with_a_staged_pending_executions_file_reaches_review(
+    tmp_path_factory: pytest.TempPathFactory, tmp_path: Path
+) -> None:
+    work = _engine_work(tmp_path_factory, tmp_path)
+    context = _context(work)
+    head_before = _head(work)
+    _stage_routing_row(work)
+
+    assert at_flow_start(context, FlowStage.EXECUTE) is None
+    assert at_stage_boundary(context, FlowStage.REVIEW, SyncBoundary.STAGE_START) is None
+
+    _assert_staged_row_committed_and_merged(work, head_before)
+
+
+def test_a_transient_commit_failure_in_the_sync_hook_is_retried_and_the_sync_merges(
+    tmp_path_factory: pytest.TempPathFactory, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    work = _engine_work(tmp_path_factory, tmp_path)
+    context = _context(work)
+    head_before = _head(work)
+    _stage_routing_row(work)
+    real_commit_rows = ledger_commit._commit_ledger_rows
+    attempts: list[str] = []
+
+    def commit_rows_failing_once(*args: object, **kwargs: object) -> object:
+        attempts.append(str(args[1]))
+        if len(attempts) == 1:
+            raise subprocess.CalledProcessError(128, ["git", "commit"], stderr="EAGAIN")
+        return real_commit_rows(*args, **kwargs)
+
+    sleeps: list[float] = []
+    monkeypatch.setattr(ledger_commit, "_commit_ledger_rows", commit_rows_failing_once)
+    monkeypatch.setattr(ledger_commit_retry, "LEDGER_COMMIT_BACKOFF", ledger_commit_retry.Backoff(sleep=sleeps.append))
+
+    failure = at_stage_boundary(context, FlowStage.EXECUTE, SyncBoundary.STAGE_END)
+
+    assert failure is None
+    assert len(attempts) == 2
+    assert sleeps == [0.5]
+    _assert_staged_row_committed_and_merged(work, head_before)
+
+
+def test_a_suppressed_ledger_commit_is_not_retried_in_the_sync_hook(
+    tmp_path_factory: pytest.TempPathFactory, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    work = _engine_work(tmp_path_factory, tmp_path)
+    context = _context(work)
+    setattr(context, ledger_commit._SUPPRESS_COMMIT_ATTR, True)
+    _record_routing_row(work)
+    sleeps: list[float] = []
+    monkeypatch.setattr(ledger_commit_retry, "LEDGER_COMMIT_BACKOFF", ledger_commit_retry.Backoff(sleep=sleeps.append))
+
+    at_stage_boundary(context, FlowStage.EXECUTE, SyncBoundary.STAGE_END)
+
+    assert sleeps == []
 
 
 def test_a_non_engine_tracked_edit_still_blocks_and_only_the_ledger_is_committed(

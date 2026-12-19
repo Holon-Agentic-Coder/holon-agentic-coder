@@ -3,7 +3,7 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 
-PICK_ORDER = ("unmet_acceptance", "resumable_halted", "launch_ready", "earlier_attempt", "untouched")
+PICK_ORDER = ("unmet_acceptance", "resumable_halted", "launch_ready", "earlier_attempt", "untouched", "drafting")
 
 RESUMABLE_FLOW_STATUSES = frozenset({"halted", "not_ready"})
 
@@ -106,7 +106,9 @@ def _classify_card(card: dict[str, object]) -> str:
     attempts = card.get("attempt_count", 0)
     if isinstance(attempts, int) and attempts > 0:
         return "earlier_attempt"
-    return "launch_ready" if card.get("launch_ready") else "untouched"
+    if card.get("launch_ready"):
+        return "launch_ready"
+    return "drafting" if card.get("needs_draft") else "untouched"
 
 
 def build_work_entries(

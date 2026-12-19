@@ -11,6 +11,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import cast
 
+from sandbox_executor.cli.commands.watch_slots_card_mover import GhProjectCardMover
 from sandbox_executor.cli.options import add_target_worktree_option
 from sandbox_executor.orchestration import (
     GitHubRequestBudget,
@@ -222,10 +223,10 @@ def _superseded_settlement(args: argparse.Namespace, state_dir: Path) -> Superse
     worktree = Path(args.target_worktree)
     ledger = LaunchLedger(state_dir / "launch-ledger.jsonl")
     budget = GitHubRequestBudget(read_json=lambda key: None, remaining_calls=lambda: 10_000)
-    sources = superseded_sources(
-        functools.partial(run_gh, worktree=worktree), functools.partial(run_git, worktree=worktree)
-    )
-    return SupersededSettlement(sources, ledger, SlotCardMoves(mover=None, budget=budget, ledger=ledger))
+    gh = functools.partial(run_gh, worktree=worktree)
+    sources = superseded_sources(gh, functools.partial(run_git, worktree=worktree))
+    card_moves = SlotCardMoves(mover=GhProjectCardMover(gh), budget=budget, ledger=ledger)
+    return SupersededSettlement(sources, ledger, card_moves)
 
 
 def _settled_table_pass(orchestrator: SlotOrchestrator, settlement: SupersededSettlement | None) -> dict[str, object]:

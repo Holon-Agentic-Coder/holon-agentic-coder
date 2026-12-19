@@ -71,9 +71,7 @@ def list_supervised_flows(
 ) -> tuple[SupervisedFlow, ...]:
     supervised = [
         flow
-        for flow in (
-            _supervised_flow(lease.owner, lease.slot_id, host, alive) for lease in active_leases(lease_dir)
-        )
+        for flow in (_supervised_flow(lease.owner, lease.slot_id, host, alive) for lease in active_leases(lease_dir))
         if flow is not None
     ]
     return tuple(sorted(supervised, key=lambda flow: flow.slot_id))
@@ -88,7 +86,9 @@ def _lease_for_slug(lease_dir: str | Path, slug: str) -> tuple[int, str, str] | 
     return None
 
 
-def _stop_outcome(parsed: tuple[int, str, str] | None, slug: str, host: str, alive: Callable[[int], bool]) -> StopOutcome:
+def _stop_outcome(
+    parsed: tuple[int, str, str] | None, slug: str, host: str, alive: Callable[[int], bool]
+) -> StopOutcome:
     if parsed is None:
         return StopOutcome(slug=slug, pid=0, outcome=STOP_OUTCOME_UNKNOWN)
     pid, _runtime, lease_host = parsed

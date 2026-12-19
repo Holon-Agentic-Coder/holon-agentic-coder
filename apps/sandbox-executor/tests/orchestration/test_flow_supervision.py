@@ -140,7 +140,9 @@ def test_stop_reports_absent_slug_unknown(tmp_path: Path) -> None:
 
 def test_stop_never_deletes_the_lease(tmp_path: Path) -> None:
     _claim_lease(tmp_path, "keeper", 4321)
-    flow_supervision.stop_supervised_flow(tmp_path, "keeper", host="h1", alive=_always_alive, send_signal=lambda *_: None)
+    flow_supervision.stop_supervised_flow(
+        tmp_path, "keeper", host="h1", alive=_always_alive, send_signal=lambda *_: None
+    )
     assert [lease.slot_id for lease in active_leases(tmp_path)] == ["flow-keeper"]
     _claim_lease(tmp_path, "far", 4321, host="other-host")
     flow_supervision.stop_supervised_flow(

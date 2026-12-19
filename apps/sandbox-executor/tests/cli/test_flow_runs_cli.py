@@ -4,8 +4,9 @@ import json
 import os
 import signal
 import socket
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 import pytest
 from sandbox_executor.cli import main
@@ -28,13 +29,16 @@ def _write_log(log_dir: Path, slug: str, lines: list[str]) -> None:
         handle.write("\n".join(lines) + "\n")
 
 
-def _patch_stop_sender(monkeypatch: pytest.MonkeyPatch, recorded: list[tuple[int, int]], alive: Callable[[int], bool]) -> None:
+def _patch_stop_sender(
+    monkeypatch: pytest.MonkeyPatch, recorded: list[tuple[int, int]], alive: Callable[[int], bool]
+) -> None:
     real_stop = flow_supervision.stop_supervised_flow
 
-    def stop_without_real_signal(
-        lease_dir: Any, slug: str, *, host: str
-    ) -> flow_supervision.StopOutcome:
-        return real_stop(lease_dir, slug, host=host, alive=alive, send_signal=lambda pid, sig: recorded.append((pid, sig)))
+    def stop_without_real_signal(lease_dir: Any, slug: str, *, host: str) -> flow_supervision.StopOutcome:
+        def record(pid: int, sig: int) -> None:
+            recorded.append((pid, sig))
+
+        return real_stop(lease_dir, slug, host=host, alive=alive, send_signal=record)
 
     monkeypatch.setattr(flow_supervision, "stop_supervised_flow", stop_without_real_signal)
 
@@ -103,7 +107,9 @@ def test_attach_prints_requested_tail_of_slug_log(tmp_path: Path, capsys: pytest
 def test_attach_known_log_without_lease_still_prints_tail(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     _write_log(tmp_path, "orphan", ["only line"])
     with pytest.raises(SystemExit) as exit_info:
-        main(["--flow-log-dir", str(tmp_path), "flow-runs", "attach", "orphan", "--lease-dir", str(tmp_path / "leases")])
+        main(
+            ["--flow-log-dir", str(tmp_path), "flow-runs", "attach", "orphan", "--lease-dir", str(tmp_path / "leases")]
+        )
     assert exit_info.value.code == 0
     assert capsys.readouterr().out.splitlines() == ["only line"]
 
@@ -125,7 +131,9 @@ def test_attach_unknown_slug_exits_with_two(tmp_path: Path, capsys: pytest.Captu
     assert capsys.readouterr().out.strip() == "unknown flow slug: ghost"
 
 
-def test_stop_signals_live_same_host_flow_and_exits_zero(tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch) -> None:
+def test_stop_signals_live_same_host_flow_and_exits_zero(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
     _seed_lease(tmp_path, "runner", 4321)
     recorded: list[tuple[int, int]] = []
     _patch_stop_sender(monkeypatch, recorded, lambda _pid: True)
@@ -136,7 +144,9 @@ def test_stop_signals_live_same_host_flow_and_exits_zero(tmp_path: Path, capsys:
     assert recorded == [(4321, signal.SIGTERM)]
 
 
-def test_stop_dead_flow_exits_with_one(tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch) -> None:
+def test_stop_dead_flow_exits_with_one(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
     _seed_lease(tmp_path, "dead", 4321)
     recorded: list[tuple[int, int]] = []
     _patch_stop_sender(monkeypatch, recorded, lambda _pid: False)
@@ -147,7 +157,9 @@ def test_stop_dead_flow_exits_with_one(tmp_path: Path, capsys: pytest.CaptureFix
     assert recorded == []
 
 
-def test_stop_other_host_flow_exits_with_one(tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch) -> None:
+def test_stop_other_host_flow_exits_with_one(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
     _seed_lease(tmp_path, "far", 4321, host="other-host")
     recorded: list[tuple[int, int]] = []
     _patch_stop_sender(monkeypatch, recorded, lambda _pid: True)
@@ -158,7 +170,9 @@ def test_stop_other_host_flow_exits_with_one(tmp_path: Path, capsys: pytest.Capt
     assert recorded == []
 
 
-def test_stop_unknown_slug_exits_with_two(tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch) -> None:
+def test_stop_unknown_slug_exits_with_two(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
     recorded: list[tuple[int, int]] = []
     _patch_stop_sender(monkeypatch, recorded, lambda _pid: True)
     with pytest.raises(SystemExit) as exit_info:

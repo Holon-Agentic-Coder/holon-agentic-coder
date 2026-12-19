@@ -3,7 +3,7 @@ from __future__ import annotations
 import re
 from collections.abc import Collection, Iterator, Sequence
 from dataclasses import dataclass
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 from sandbox_executor.git_repository import run_git
@@ -90,5 +90,7 @@ def scope_fields(files: Sequence[InferredFile]) -> dict[str, Any]:
 
 
 def tracked_paths(worktree: str | None) -> list[str]:
+    if worktree is None or not Path(worktree).is_dir():
+        return []
     result = run_git(["ls-files", "-z"], cwd=worktree, check=False)
     return [path for path in result.stdout.split("\0") if path]

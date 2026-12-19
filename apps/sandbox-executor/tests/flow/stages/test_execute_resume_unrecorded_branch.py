@@ -261,3 +261,20 @@ def test_resume_republishes_and_adopts_local_completed_branch_without_dispatch(
     assert result.payload["execution_branch"] == EXEC_BRANCH
     assert ctx.execution_branch == EXEC_BRANCH
     assert git(work, "ls-remote", "--heads", "origin", EXEC_BRANCH) != ""
+
+
+def test_local_only_unrecorded_branch_is_pushed_adopted_and_continued(
+    work: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tip = code_commit(work)
+    ctx, seen = context(work), []
+    stage = resume(monkeypatch, ctx, executor(work, "E-200-CLA-CO5.5", seen))
+    assert git(work, "ls-remote", "--heads", "origin", EXEC_BRANCH) != ""
+    adopted = [row for row in rows(work) if row.get("execution_id") == EXEC_ID][-1]
+    assert adopted["status"] == "failure" and adopted["partial_head"] == tip
+    assert adopted["adopted_unrecorded"] is True and adopted["failure_reason"] == "interrupted"
+    assert seen[0][:4] == [PLAN, "claude-agent", "claude-opus-5-5", EXEC_BRANCH]
+    assert any("adopted unrecorded execution branch" in line for line in ctx.logs)
+    assert any(f"continuing partial work from {EXEC_BRANCH}" in line for line in ctx.logs)
+    assert stage.state.exec_id == "E-200-CLA-CO5.5"
+    assert git(work, "merge-base", "--is-ancestor", tip, "HEAD") == ""

@@ -12,6 +12,7 @@ from sandbox_executor.cli.commands._flow_context import (
     _resolve_checkpoint_and_intent,
 )
 from sandbox_executor.cli.commands._flow_context import _update_flow_context as _update_flow_context
+from sandbox_executor.cli.commands._flow_issue_coverage import refuse_uncovered_issue
 from sandbox_executor.cli.commands._flow_report import _calibrated_head_line as _calibrated_head_line
 from sandbox_executor.cli.commands._flow_report import _report_flow_summary
 from sandbox_executor.cli.commands._flow_report import _report_review_outcome as _report_review_outcome
@@ -190,6 +191,16 @@ def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) ->
         ),
     )
     parser.add_argument(
+        "--coverage",
+        default=None,
+        metavar="RECORD",
+        help=(
+            "Coverage record JSON mapping each acceptance item of the --issue to its criterion, with excluded "
+            "reasons, full_suite and maintainer_instruction; checked before a new launch, never on a resume. "
+            "No LLM is called."
+        ),
+    )
+    parser.add_argument(
         "--max-review-iterations",
         type=int,
         default=DEFAULT_MAX_REVIEW_ITERATIONS,
@@ -314,6 +325,7 @@ def run(args: argparse.Namespace) -> int | None:
             return None
 
         context, intent_data, flow_agent, flow_model = _resolve_checkpoint_and_intent(args)
+        refuse_uncovered_issue(args, context)
         _check_skip_push(args, context)
         ensure_flow_worktree(args, context, intent_data)
         _check_dry_run_and_preflight(args, context, flow_agent, flow_model)

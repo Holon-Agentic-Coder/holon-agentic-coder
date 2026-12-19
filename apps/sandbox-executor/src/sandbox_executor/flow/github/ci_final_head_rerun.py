@@ -50,11 +50,15 @@ def _approved_side_code(repo_dir: str, env: Mapping[str, str], approved: str, he
     return [path for path in approved_side if not path.startswith(BOOKKEEPING_PATH_PREFIXES)]
 
 
+def _net_range(approved: str, head: str, approved_side_code: list[str]) -> str:
+    # why: three-dot hides approved-side changes; a rewrite that dropped approved code keeps the two-dot tree diff
+    return f"{approved}..{head}" if approved_side_code else f"{approved}...{head}"
+
+
 def _net_changed_paths(
     repo_dir: str, env: Mapping[str, str], approved: str, head: str, approved_side_code: list[str]
 ) -> list[str] | None:
-    # why: three-dot hides approved-side changes; a rewrite that dropped approved code keeps the two-dot tree diff
-    revision_range = f"{approved}..{head}" if approved_side_code else f"{approved}...{head}"
+    revision_range = _net_range(approved, head, approved_side_code)
     return _git_lines(repo_dir, env, ["diff", "--name-only", revision_range, "--"])
 
 
@@ -63,9 +67,12 @@ def _git_changed_paths(repo_dir: str, proxy_env: Mapping[str, str]) -> Callable[
 
     def changed(approved: str, head: str) -> list[str] | None:
         dropped = _approved_side_code(repo_dir, env, approved, head)
-        paths = None if dropped is None else _net_changed_paths(repo_dir, env, approved, head, dropped)
+        if dropped is None:
+            logger.warning("Final-head diff %s...%s failed", head, approved)
+            return None
+        paths = _net_changed_paths(repo_dir, env, approved, head, dropped)
         if paths is None:
-            logger.warning("Final-head diff %s...%s failed", approved, head)
+            logger.warning("Final-head diff %s failed", _net_range(approved, head, dropped))
         return paths
 
     return changed

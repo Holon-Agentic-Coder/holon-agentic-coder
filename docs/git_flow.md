@@ -613,14 +613,16 @@ between the approved head and the measured head is a bookkeeping record (`plans/
 nothing changed, Stage 5 reruns the failed jobs up to three times in sequence. Each attempt starts only when the
 previous one is still a timing-gate-only failure on unchanged code, and the first green result ends the loop. Any
 changed code, test or workflow path, an unreadable diff, any other failing check or any pending check means no rerun.
-The changed paths are read with a three-dot diff (`approved...measured`) from the merge base of the two heads, so a file
-that only the target branch changed is never attributed to the pull request branch, whether the approved head is behind
-or beside the measured head. When the approved head carries non-bookkeeping changes the measured head lacks (a rewrite
-that dropped approved code), the listing falls back to the two-dot tree diff and adds those paths, so the check fails
-closed; the review restart's bookkeeping-only check reads the same listing. The record `final_head_ci.timing_rerun`
-keeps `attempted`, `run_ids` (of the first attempt), `outcome` (of the last attempt), `attempts` and `outcomes` (one
-state per attempt), and `reason` when a rerun could not be dispatched. Consensus is withdrawn only when the last attempt
-still fails.
+The changed paths are read with a three-dot diff (`approved...measured`) from the merge base of the two heads only when
+the approved side of that merge base holds nothing but bookkeeping changes: the approved head is an ancestor of the
+measured head, or it diverged by bookkeeping records alone. Only then is a file that only the target branch changed left
+unattributed to the pull request branch. Otherwise, when the approved head carries non-bookkeeping changes the measured
+head lacks (a rebase onto the target branch, an approved head on the target side, or a rewrite that dropped approved
+code), the listing falls back to the two-dot tree diff, which can list target-only files, and adds those approved-side
+paths, so the check fails closed; the review restart's bookkeeping-only check reads the same listing. The record
+`final_head_ci.timing_rerun` keeps `attempted`, `run_ids` (of the first attempt), `outcome` (of the last attempt),
+`attempts` and `outcomes` (one state per attempt), and `reason` when a rerun could not be dispatched. Consensus is
+withdrawn only when the last attempt still fails.
 
 The rule applies to every check whose failed steps are all timing-gate steps: a step whose name starts with
 `CI Timing Gate` or a step named exactly `Timing gate`. That covers the `unit` jobs on `ubuntu-latest` and

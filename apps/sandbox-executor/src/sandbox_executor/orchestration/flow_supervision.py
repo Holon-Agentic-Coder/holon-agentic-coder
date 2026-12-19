@@ -110,5 +110,9 @@ def stop_supervised_flow(
     parsed = _lease_for_slug(lease_dir, slug)
     outcome = _stop_outcome(parsed, slug, host, alive)
     if outcome.outcome == STOP_OUTCOME_SIGNALLED:
-        send_signal(outcome.pid, signal.SIGTERM)
+        try:
+            send_signal(outcome.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            # why: the flow can exit between the alive probe and the signal, which is the same not-running outcome
+            return StopOutcome(slug=slug, pid=outcome.pid, outcome=STOP_OUTCOME_NOT_RUNNING)
     return outcome

@@ -131,6 +131,17 @@ def test_attach_unknown_slug_exits_with_two(tmp_path: Path, capsys: pytest.Captu
     assert capsys.readouterr().out.strip() == "unknown flow slug: ghost"
 
 
+def test_attach_leased_slug_without_resolvable_log_directory_exits_zero(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    _seed_lease(tmp_path / "leases", "leased-no-log", 4321)
+    with pytest.raises(SystemExit) as exit_info:
+        main(["flow-runs", "attach", "leased-no-log", "--lease-dir", str(tmp_path / "leases")])
+    assert exit_info.value.code == 0
+    assert capsys.readouterr().out == ""
+
+
 def test_stop_signals_live_same_host_flow_and_exits_zero(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:

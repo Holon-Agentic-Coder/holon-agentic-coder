@@ -40,8 +40,9 @@ def _slug_is_leased(args: argparse.Namespace) -> bool:
 
 
 def _known_flow(args: argparse.Namespace, log_directory: str | None) -> bool:
+    # why: an unresolvable log directory only rules out log evidence, so a leased slug is still a known flow
     if log_directory is None:
-        return False
+        return _slug_is_leased(args)
     return os.path.exists(_log_path(log_directory, args.slug)) or _slug_is_leased(args)
 
 

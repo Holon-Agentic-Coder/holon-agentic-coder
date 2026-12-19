@@ -119,6 +119,18 @@ def test_stop_refuses_another_hosts_flow(tmp_path: Path) -> None:
     assert recorded == []
 
 
+def test_stop_maps_process_lookup_error_to_not_running(tmp_path: Path) -> None:
+    _claim_lease(tmp_path, "racer", 4321)
+
+    def vanish_before_signal(_pid: int, _sig: int) -> None:
+        raise ProcessLookupError
+
+    outcome = flow_supervision.stop_supervised_flow(
+        tmp_path, "racer", host="h1", alive=_always_alive, send_signal=vanish_before_signal
+    )
+    assert outcome == flow_supervision.StopOutcome("racer", 4321, flow_supervision.STOP_OUTCOME_NOT_RUNNING)
+
+
 def test_stop_reports_dead_pid_not_running(tmp_path: Path) -> None:
     _claim_lease(tmp_path, "dead", 4321)
     recorded: list[tuple[int, int]] = []

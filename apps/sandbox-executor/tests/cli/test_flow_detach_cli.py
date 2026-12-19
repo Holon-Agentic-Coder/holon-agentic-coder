@@ -59,10 +59,10 @@ def test_detach_prints_pid_and_log_path_and_does_not_run_the_flow(
 ) -> None:
     intent_file = _write_intent(tmp_path, "detached-flow")
     logs = str(tmp_path / "logs")
-    spawned: list[tuple[list[str], str, str]] = []
+    spawned: list[tuple[list[str], str]] = []
 
-    def record_spawn(command: list[str], cwd: str, log_path: str) -> int:
-        spawned.append((command, cwd, log_path))
+    def record_spawn(command: list[str], cwd: str) -> int:
+        spawned.append((command, cwd))
         return 4242
 
     monkeypatch.setattr(flow_command, "run", _fail_if_called)
@@ -78,7 +78,7 @@ def test_detach_prints_pid_and_log_path_and_does_not_run_the_flow(
     output = capsys.readouterr().out
     assert "pid=4242" in output
     assert log_path in output
-    [(command, cwd, recorded_log_path)] = spawned
+    [(command, cwd)] = spawned
     assert command == [
         sys.executable,
         "-m",
@@ -91,7 +91,6 @@ def test_detach_prints_pid_and_log_path_and_does_not_run_the_flow(
         "2",
     ]
     assert cwd == str(tmp_path)
-    assert recorded_log_path == log_path
     assert os.path.isdir(logs)
 
 
@@ -106,7 +105,7 @@ def test_detach_refuses_when_the_slug_cannot_be_resolved(tmp_path: Any, capsys: 
     args = build_parser().parse_args(argv)
     spawned: list[list[str]] = []
 
-    def record_spawn(command: list[str], cwd: str, log_path: str) -> int:
+    def record_spawn(command: list[str], cwd: str) -> int:
         spawned.append(command)
         return 1
 
@@ -124,18 +123,29 @@ def _wait_for_log_text(log_path: Any, expected: str) -> str:
     return text
 
 
-def test_spawn_detached_flow_runs_the_command_with_output_appended_to_the_log(tmp_path: Any) -> None:
-    log_path = tmp_path / "run.log"
-    log_path.write_text("earlier line\n", encoding="utf-8")
-    pid = flow_detach.spawn_detached_flow(
-        [sys.executable, "-c", 'print("hello")'], cwd=str(tmp_path), log_path=str(log_path)
+def test_spawn_detached_flow_logs_each_recorded_line_once(tmp_path: Any) -> None:
+    intent_file = _write_intent(tmp_path, "once-flow")
+    logs = tmp_path / "logs"
+    child_script = (
+        "import argparse, sys\n"
+        "from sandbox_executor.flow_run_log import recording_flow_run\n"
+        f"args = argparse.Namespace(command='flow', intent_file={intent_file!r}, flow_log_dir={str(logs)!r})\n"
+        "with recording_flow_run(args, sys.argv):\n"
+        "    print('hello-out')\n"
+        "    print('hello-err', file=sys.stderr)\n"
     )
+    pid = flow_detach.spawn_detached_flow([sys.executable, "-c", child_script], cwd=str(tmp_path))
     assert isinstance(pid, int)
     assert pid > 0
     assert pid != os.getpid()
-    text = _wait_for_log_text(log_path, "hello")
-    assert "hello" in text
-    assert text.splitlines()[0] == "earlier line"
+    log_path = logs / "once-flow.log"
+    deadline = time.monotonic() + CHILD_OUTPUT_DEADLINE_SECONDS
+    while not log_path.exists() and time.monotonic() < deadline:
+        time.sleep(0.05)
+    text = _wait_for_log_text(log_path, "END exit_code=")
+    lines = text.splitlines()
+    assert lines.count("hello-out") == 1
+    assert lines.count("hello-err") == 1
 
 
 def test_spawn_detached_flow_starts_a_new_session_with_no_stdin(tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -148,11 +158,12 @@ def test_spawn_detached_flow_starts_a_new_session_with_no_stdin(tmp_path: Any, m
             popen_calls.append(kwargs)
 
     monkeypatch.setattr(flow_detach.subprocess, "Popen", FakePopen)
-    pid = flow_detach.spawn_detached_flow(["x"], cwd=str(tmp_path), log_path=str(tmp_path / "l.log"))
+    pid = flow_detach.spawn_detached_flow(["x"], cwd=str(tmp_path))
     assert pid == 77
     [kwargs] = popen_calls
     assert kwargs["start_new_session"] is True
     assert kwargs["stdin"] is subprocess.DEVNULL
-    assert kwargs["stderr"] is subprocess.STDOUT
+    assert kwargs["stdout"] is subprocess.DEVNULL
+    assert kwargs["stderr"] is subprocess.DEVNULL
     assert kwargs["close_fds"] is True
     assert kwargs["cwd"] == str(tmp_path)

@@ -46,7 +46,7 @@ def test_list_prints_one_line_per_supervised_flow(tmp_path: Path, capsys: pytest
     printed = capsys.readouterr().out.splitlines()
     assert printed == [
         f"alpha  pid={os.getpid()}  runtime=local  host={HERE}  alive=true",
-        f"remote  pid=424242  runtime=hosted  host=other-box  alive=true",
+        "remote  pid=424242  runtime=hosted  host=other-box  alive=true",
     ]
 
 
@@ -76,14 +76,22 @@ def test_an_empty_registry_reports_no_supervised_flows_and_exits_zero(
 def test_attach_prints_the_last_n_lines_of_the_slug_log(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     log_path = tmp_path / "tailed.log"
     log_path.write_text("".join(f"line {index}\n" for index in range(10)), encoding="utf-8")
-    argv = ["--flow-log-dir", str(tmp_path), "flow-runs", "attach", "tailed", "--tail", "3", "--lease-dir", str(tmp_path)]
+    argv = [
+        "--flow-log-dir",
+        str(tmp_path),
+        "flow-runs",
+        "attach",
+        "tailed",
+        "--tail",
+        "3",
+        "--lease-dir",
+        str(tmp_path),
+    ]
     assert _main(argv) == 0
     assert capsys.readouterr().out.splitlines() == ["line 7", "line 8", "line 9"]
 
 
-def test_attach_of_a_leased_flow_without_a_log_exits_zero(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
+def test_attach_of_a_leased_flow_without_a_log_exits_zero(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     _seed_lease(tmp_path, "flow-quiet", os.getpid())
     argv = ["--flow-log-dir", str(tmp_path / "logs"), "flow-runs", "attach", "quiet", "--lease-dir", str(tmp_path)]
     assert _main(argv) == 0

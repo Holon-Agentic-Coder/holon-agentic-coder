@@ -72,10 +72,7 @@ def _run_list(args: argparse.Namespace) -> int:
         print(json.dumps([flow.to_dict() for flow in flows]))
         return 0
     for flow in flows:
-        print(
-            f"{flow.slug}  pid={flow.pid}  runtime={flow.runtime}  host={flow.host}  "
-            f"alive={_alive_text(flow.alive)}"
-        )
+        print(f"{flow.slug}  pid={flow.pid}  runtime={flow.runtime}  host={flow.host}  alive={_alive_text(flow.alive)}")
     return 0
 
 

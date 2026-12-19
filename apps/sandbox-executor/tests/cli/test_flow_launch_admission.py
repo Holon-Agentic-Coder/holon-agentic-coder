@@ -246,3 +246,25 @@ def test_allow_overlap_admits_without_waiting(tmp_path: Path, monkeypatch: pytes
     assert launch_admission.refuse_overlapping_launch(args, None, sleep=sleep) is None
     assert len(calls) == 1
     assert sleep.calls == []
+
+
+def test_flow_run_decides_admission_before_the_runner_image_and_preflight(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    order: list[str] = []
+    intent_file = _write_intent(tmp_path, _SCOPE)
+    intent_data = json.loads(Path(intent_file).read_text(encoding="utf-8"))
+    monkeypatch.setattr(
+        flow_command, "_resolve_checkpoint_and_intent", lambda args: (None, intent_data, "agent", "model")
+    )
+    monkeypatch.setattr(flow_command, "_check_skip_push", lambda args, context: None)
+    monkeypatch.setattr(flow_command, "ensure_flow_worktree", lambda args, context, intent_data: None)
+    monkeypatch.setattr(flow_command, "redirect_default_branch_target", lambda args, context, intent_data: None)
+    monkeypatch.setattr(flow_command, "refuse_overlapping_launch", lambda args, context: order.append("admission"))
+    monkeypatch.setattr(flow_command, "refresh_stale_runner_image", lambda args, context, agent: order.append("image"))
+    monkeypatch.setattr(flow_command, "_check_dry_run_and_preflight", lambda *args: order.append("preflight"))
+    monkeypatch.setattr(cli, "run_flow_pipeline", lambda *args, **kwargs: {})
+    args = build_parser().parse_args(["flow", intent_file, "--target-worktree", str(tmp_path)])
+    with pytest.raises(SystemExit):
+        flow_command.run(args)
+    assert order[:3] == ["admission", "image", "preflight"]

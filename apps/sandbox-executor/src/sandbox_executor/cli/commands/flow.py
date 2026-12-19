@@ -18,6 +18,7 @@ from sandbox_executor.cli.commands._flow_launch_options import add_launch_gate_o
 from sandbox_executor.cli.commands._flow_report import _calibrated_head_line as _calibrated_head_line
 from sandbox_executor.cli.commands._flow_report import _report_flow_summary
 from sandbox_executor.cli.commands._flow_report import _report_review_outcome as _report_review_outcome
+from sandbox_executor.cli.commands._flow_runner_image import refresh_stale_runner_image
 from sandbox_executor.cli.commands._flow_terminal import apply_terminal_gate
 from sandbox_executor.cli.commands._flow_worktree import (
     TARGET_WORKTREE_HELP,
@@ -301,8 +302,9 @@ def run(args: argparse.Namespace) -> int | None:
         refuse_uncovered_issue(args, context)
         _check_skip_push(args, context)
         ensure_flow_worktree(args, context, intent_data)
-        _check_dry_run_and_preflight(args, context, flow_agent, flow_model)
         refuse_overlapping_launch(args, context)
+        refresh_stale_runner_image(args, context, flow_agent)
+        _check_dry_run_and_preflight(args, context, flow_agent, flow_model)
         redirect_default_branch_target(args, context, intent_data)
 
         context = _build_flow_context(args, context, intent_data, flow_agent, flow_model)

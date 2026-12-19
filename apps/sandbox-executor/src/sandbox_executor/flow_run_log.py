@@ -6,7 +6,7 @@ import json
 import os
 import sys
 from collections.abc import Generator
-from typing import Any, TextIO
+from typing import Any, TextIO, cast
 
 from sandbox_executor import flow_run_rows
 from sandbox_executor.flow_authorisation import AUTHORISATION_RECORD_ATTRIBUTE
@@ -75,7 +75,8 @@ def resume_kind_for(args: argparse.Namespace) -> str:
 
 @contextlib.contextmanager
 def recording_flow_run(args: argparse.Namespace, argv: list[str] | None) -> Generator[None]:
-    if getattr(args, "command", None) != "flow":
+    # why: a detaching parent only spawns the child, which records the real run, so recording it adds a phantom attempt
+    if getattr(args, "command", None) != "flow" or getattr(args, "detach", False):
         yield
         return
     slug = resolve_flow_run_slug(args)
@@ -92,8 +93,7 @@ def recording_flow_run(args: argparse.Namespace, argv: list[str] | None) -> Gene
     try:
         log_file = _open_run_log(log_path)
         if log_file is not None:
-            sys.stdout = _TeeStream(original_streams[0], log_file)  # type: ignore[assignment]
-            sys.stderr = _TeeStream(original_streams[1], log_file)  # type: ignore[assignment]
+            sys.stdout, sys.stderr = (_tee_unless_logged(stream, log_file) for stream in original_streams)
         yield
     except SystemExit as stop:
         exit_code = _exit_code_from_system_exit(stop.code)
@@ -103,10 +103,39 @@ def recording_flow_run(args: argparse.Namespace, argv: list[str] | None) -> Gene
         if sys.exc_info()[0] is not None and not isinstance(sys.exc_info()[1], SystemExit):
             exit_code = _UNEXPECTED_FAILURE_EXIT_CODE
         sys.stdout, sys.stderr = original_streams
+        _flush_streams(original_streams)
         _append_end_line_and_close(log_file, exit_code)
         _record_flow_run_attempt(
             slug, log_directory, started_at, exit_code, getattr(args, AUTHORISATION_RECORD_ATTRIBUTE, None)
         )
+
+
+def _tee_unless_logged(stream: TextIO, log_file: TextIO) -> TextIO:
+    # why: a detached child's fd 1/2 already append to the slug log, so teeing them too would log every line twice
+    if _writes_to_same_file(stream, log_file):
+        _line_buffer(stream)
+        return stream
+    return cast(TextIO, _TeeStream(stream, log_file))
+
+
+def _line_buffer(stream: TextIO) -> None:
+    # why: a file-backed stdout is block-buffered, so flow lines would lag and land after grandchild output
+    with contextlib.suppress(AttributeError, OSError, ValueError):
+        cast(Any, stream).reconfigure(line_buffering=True)
+
+
+def _writes_to_same_file(stream: TextIO, log_file: TextIO) -> bool:
+    try:
+        return os.path.samestat(os.fstat(stream.fileno()), os.fstat(log_file.fileno()))
+    except (AttributeError, OSError, ValueError):
+        return False
+
+
+def _flush_streams(streams: tuple[TextIO, ...]) -> None:
+    # why: untee'd streams buffer straight into the log, so they must land before the END line
+    for stream in streams:
+        with contextlib.suppress(OSError, ValueError):
+            stream.flush()
 
 
 def _read_json_field(path: Any, field: str) -> str | None:

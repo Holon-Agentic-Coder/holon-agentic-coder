@@ -22,6 +22,7 @@ from sandbox_executor.budgets import (
 from sandbox_executor.flow.calibrate_rerun import rerun_calibration
 from sandbox_executor.flow.calibrate_sync import restore_starting_branch
 from sandbox_executor.flow.checkpoint import save_checkpoint
+from sandbox_executor.flow.checkpoint_guard import kept_dry_run_checkpoint, skipped_by_flag
 from sandbox_executor.flow.child_progress import has_recorded_decomposition
 from sandbox_executor.flow.context import FlowContext, FlowStage, StageResult, StageStatus
 from sandbox_executor.flow.dispatch import _stage_failure
@@ -177,7 +178,7 @@ class PipelineEngine(_ReplanMixin, _StageBudgetMixin):
 
     def _run_calibrate_stage(self) -> StageResult:
         if self.context.skip_calibrate:
-            return _skipped_by_flag(FlowStage.CALIBRATE)
+            return skipped_by_flag(FlowStage.CALIBRATE)
         return run_calibrate_stage(self.context)
 
     def execute_stage(self, stage: FlowStage) -> StageResult:
@@ -206,7 +207,8 @@ class PipelineEngine(_ReplanMixin, _StageBudgetMixin):
         return res
 
     def save_checkpoint(self) -> str:
-        return save_checkpoint(self.context, self.checkpoint_path)
+        path = self.checkpoint_path
+        return kept_dry_run_checkpoint(self.context, path) or save_checkpoint(self.context, path)
 
     def run(self) -> dict[str, StageResult]:
         try:
@@ -305,11 +307,7 @@ class PipelineEngine(_ReplanMixin, _StageBudgetMixin):
 
     def _skip_calibration(self) -> None:
         self.context.log("Stage 5 (CALIBRATE) skipped due to --skip-calibrate flag.")
-        self._record_stage(FlowStage.CALIBRATE, _skipped_by_flag(FlowStage.CALIBRATE))
-
-
-def _skipped_by_flag(stage: FlowStage) -> StageResult:
-    return StageResult(stage=stage, status=StageStatus.SKIPPED, payload={"skipped_by_flag": True})
+        self._record_stage(FlowStage.CALIBRATE, skipped_by_flag(FlowStage.CALIBRATE))
 
 
 def _stamp_stage_runner(context: FlowContext, result: StageResult) -> None:

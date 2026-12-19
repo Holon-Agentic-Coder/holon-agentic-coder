@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -10,6 +11,7 @@ import pytest
 from sandbox_executor.agent_runner import CONFLICT_RESOLVER_ROLE, HOST_WORKTREE_ROLES
 from sandbox_executor.entrypoint import conflict_resolver, conflict_resolver_verify
 from sandbox_executor.entrypoint.conflict_resolver import DECISION_PATH, TEMPLATE_PATH, ResolverInput
+from sandbox_executor.test_slots import SLOT_DIR_NAME
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 DISPATCHER = Path(__file__).resolve().parent.parent / "entrypoint" / "role_dispatcher.sh"
@@ -155,3 +157,56 @@ def test_role_mounts_the_host_worktree_and_the_dispatcher_routes_it():
     assert CONFLICT_RESOLVER_ROLE in HOST_WORKTREE_ROLES
     script = DISPATCHER.read_text(encoding="utf-8")
     assert "conflict-resolver)\n        exec python3 -m sandbox_executor.entrypoint.conflict_resolver" in script
+
+
+def _slots_in(repo: Path) -> list[str]:
+    root = repo / ".git" / SLOT_DIR_NAME
+    return sorted(os.listdir(root)) if root.exists() else []
+
+
+def test_verify_resolution_holds_slot_for_tests_and_releases_it(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HOLON_TEST_SLOTS", "2")
+    slots_by_step: dict[str, list[str]] = {}
+
+    def fake_run_cmd(args: list[str], cwd: str, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
+        slots_by_step[args[-1]] = _slots_in(Path(cwd))
+        return subprocess.CompletedProcess(args, 0, "", "")
+
+    monkeypatch.setattr(conflict_resolver_verify, "run_cmd", fake_run_cmd)
+    verdict = conflict_resolver_verify.verify_resolution(str(repo), str(repo / DECISION_PATH))
+
+    assert verdict.verdict == "resolved"
+    assert slots_by_step == {"lint": [], "test": ["slot-0"]}
+    assert _slots_in(repo) == []
+
+
+def test_verify_resolution_releases_slot_on_error_and_skips_on_lint_failure(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HOLON_TEST_SLOTS", "2")
+
+    def failing_lint(args: list[str], cwd: str, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(args, 1, "lint error", "")
+
+    monkeypatch.setattr(conflict_resolver_verify, "run_cmd", failing_lint)
+    verdict = conflict_resolver_verify.verify_resolution(str(repo), str(repo / DECISION_PATH))
+    assert verdict.verdict == "lint_failed"
+    assert not (repo / ".git" / SLOT_DIR_NAME).exists()
+
+    slots_during_test: list[list[str]] = []
+
+    def exploding_test(
+        args: list[str], cwd: str, env: dict[str, str] | None = None
+    ) -> subprocess.CompletedProcess[str]:
+        if args[-1] == "test":
+            slots_during_test.append(_slots_in(Path(cwd)))
+            raise RuntimeError("boom")
+        return subprocess.CompletedProcess(args, 0, "", "")
+
+    monkeypatch.setattr(conflict_resolver_verify, "run_cmd", exploding_test)
+    with pytest.raises(RuntimeError, match="boom"):
+        conflict_resolver_verify.verify_resolution(str(repo), str(repo / DECISION_PATH))
+    assert slots_during_test == [["slot-0"]]
+    assert _slots_in(repo) == []

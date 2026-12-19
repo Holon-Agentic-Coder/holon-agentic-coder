@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import logging
 from collections.abc import Callable
@@ -27,6 +28,7 @@ from sandbox_executor.entrypoint.review_markdown_gate import MarkdownGateOutcome
 from sandbox_executor.entrypoint.review_verification import verification_error
 from sandbox_executor.entrypoint.uv_lock import LockfileMismatchError, frozen_env
 from sandbox_executor.env_resolve import env_value, is_truthy
+from sandbox_executor.test_slots import full_suite_slot
 
 logger = logging.getLogger("holon.entrypoint.review_loop")
 
@@ -81,6 +83,10 @@ def _pre_push_test_command(repo_dir: str, run_cmd: RunCmd, remote_ci_enabled: bo
     return FULL_SUITE_COMMAND if selection.runs_full_suite else targeted_impacted_command(selection.files)
 
 
+def _slot_for(repo_dir: str, test_command: tuple[str, ...]) -> contextlib.AbstractContextManager[str | None]:
+    return full_suite_slot(repo_dir) if test_command == FULL_SUITE_COMMAND else contextlib.nullcontext()
+
+
 def _verify_tests(
     repo_dir: str,
     iteration: int | None,
@@ -107,7 +113,8 @@ def _verify_tests(
             return True, False, verification_error("test", scan_res, _bounded_error_context)
         return True, True, None
     test_command = _pre_push_test_command(repo_dir, run_cmd, remote_ci_enabled)
-    test_res = run_cmd(list(test_command), cwd=repo_dir, env=test_env, check=False)
+    with _slot_for(repo_dir, test_command):
+        test_res = run_cmd(list(test_command), cwd=repo_dir, env=test_env, check=False)
     verdict = resolver_test_verdict(repo_dir, test_res) if test_res.returncode != 0 else None
     if verdict is not None and not verdict.cleared:
         error = verification_error("test", test_res, _bounded_error_context, workspace=repo_dir, iteration=iteration)

@@ -1,15 +1,17 @@
 from __future__ import annotations
 
 import contextlib
+import logging
 import os
 import re
 import socket
 import time
-from collections.abc import Callable, Generator
+from collections.abc import Callable, Generator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
 from sandbox_executor import local_llm
+from sandbox_executor.env_resolve import env_value
 from sandbox_executor.orchestration.slot_keeper import (
     SlotLease,
     SlotQueueItem,
@@ -21,10 +23,14 @@ from sandbox_executor.orchestration.slot_keeper import (
     release_card_lease,
 )
 
+logger = logging.getLogger(__name__)
+
 RUNTIME_HOSTED = "hosted"
 RUNTIME_LOCAL = "local"
 DEFAULT_HOSTED_FLOW_CAP = 8
 DEFAULT_LOCAL_FLOW_CAP = 1
+LOCAL_FLOW_CAP_ENV = "HOLON_LOCAL_FLOW_CAP"
+HOSTED_FLOW_CAP_ENV = "HOLON_HOSTED_FLOW_CAP"
 # why: a backstop only; liveness is the owner pid, so a running flow keeps its lease however long it takes
 FLOW_LEASE_TTL_SECONDS = 604800
 _OWNER_PATTERN = re.compile(r"holon-flow pid=([1-9][0-9]*) runtime=(hosted|local) host=(\S+)")
@@ -41,6 +47,28 @@ def runtime_for_launch() -> str:
 
 def default_cap(runtime: str) -> int:
     return DEFAULT_LOCAL_FLOW_CAP if runtime == RUNTIME_LOCAL else DEFAULT_HOSTED_FLOW_CAP
+
+
+def _flow_cap_env_name(runtime: str) -> str:
+    return LOCAL_FLOW_CAP_ENV if runtime == RUNTIME_LOCAL else HOSTED_FLOW_CAP_ENV
+
+
+def resolve_flow_cap(runtime: str, flag_cap: int | None, env: Mapping[str, str] | None = None) -> int:
+    if flag_cap is not None:
+        return flag_cap
+    name = _flow_cap_env_name(runtime)
+    default = default_cap(runtime)
+    raw = env_value(name, env=env)
+    if raw is None:
+        return default
+    try:
+        cap = int(raw.strip())
+    except ValueError:
+        cap = 0
+    if cap < 1:
+        logger.warning("%s=%r is not a positive integer flow cap; keeping %d.", name, raw, default)
+        return default
+    return cap
 
 
 def flow_slot_id(slug: str) -> str:
@@ -238,6 +266,6 @@ def flow_lease_scope(
         return contextlib.nullcontext()
     runtime = runtime_for_launch()
     directory = Path(lease_dir) if lease_dir is not None else default_lease_dir()
-    resolved_cap = cap if cap is not None else default_cap(runtime)
+    resolved_cap = resolve_flow_cap(runtime, cap)
     request = FlowLeaseRequest(slug, runtime, resolved_cap, socket.gethostname(), os.getpid())
     return held_flow_lease(directory, request)

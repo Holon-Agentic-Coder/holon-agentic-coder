@@ -133,6 +133,17 @@ def _format_ci_finding_label(finding_ids: Sequence[str]) -> str:
     return f"findings {', '.join(finding_ids)}"
 
 
+def _all_carried_ci_rows(rows: Sequence[FindingRow]) -> bool:
+    return bool(rows) and all(row.id.startswith("FIND-CI-") for row in rows)
+
+
+def _carried_ci_flake_clears(rows: Sequence[FindingRow], status: Any, rejected: Sequence[FindingDisposition]) -> bool:
+    # why: streaming_dispatch imports this module at load time, so the predicate is imported lazily to avoid a cycle.
+    from sandbox_executor.flow.review.streaming_dispatch import carried_ci_flake_cleared_on_newer_head
+
+    return carried_ci_flake_cleared_on_newer_head(rows, status, rejected)
+
+
 def _active_blocked_on(context: FlowContext, head_sha: str) -> dict[str, Any] | None:
     record = context.review_state.get(_BLOCKED_ON_KEY)
     if not isinstance(record, Mapping):
@@ -157,9 +168,11 @@ def _clear_stale_ci_finding(
     run: CarriedPass, carried: Sequence[FindingRow], deps: _CarriedPrePassDeps
 ) -> tuple[bool, str, bool]:
     head_sha = run.target.head_sha
-    if deps.probe_ci is None or not (carried and all(row.id.startswith("FIND-CI-") for row in carried)):
+    if deps.probe_ci is None or not _all_carried_ci_rows(carried):
         return False, head_sha, False
-    if _ci_status_is_green(deps.probe_ci()):
+    status = deps.probe_ci()
+    flake = _carried_ci_flake_clears(carried, status, run.recorder.all_dispositions)
+    if _ci_status_is_green(status) or flake:
         return True, head_sha, False
     if deps.sync_target is None:
         return False, head_sha, False
@@ -269,12 +282,7 @@ def _finish_clean_carried_pass(
     pending: tuple[FindingDisposition, ...],
     deps: _CarriedPrePassDeps,
 ) -> _CarriedPrePassResult:
-    if (
-        remaining
-        and all(row.id.startswith("FIND-CI-") for row in remaining)
-        and deps.probe_ci is not None
-        and _ci_status_is_green(deps.probe_ci())
-    ):
+    if _all_carried_ci_rows(remaining) and deps.probe_ci is not None and _ci_status_is_green(deps.probe_ci()):
         return _clear_stale_ci_result(run, remaining, "after resolver pass", outcome, pending)
     pending = _stamp_clean_tree_applied(run, outcome, pending, deps)
     run.context.review_state.pop(_BLOCKED_ON_KEY, None)
@@ -288,12 +296,7 @@ def _run_pre_iteration_carried_pass(
     run: CarriedPass,
     deps: _CarriedPrePassDeps,
 ) -> _CarriedPrePassResult:
-    if (
-        carried
-        and all(row.id.startswith("FIND-CI-") for row in carried)
-        and deps.probe_ci is not None
-        and _ci_status_is_green(deps.probe_ci())
-    ):
+    if _all_carried_ci_rows(carried) and deps.probe_ci is not None and _ci_status_is_green(deps.probe_ci()):
         return _clear_stale_ci_result(run, carried, "before resolver pass")
     existing = _active_blocked_on(run.context, run.target.head_sha)
     if existing is not None:
@@ -313,13 +316,7 @@ def _run_pre_iteration_carried_pass(
     return _CarriedPrePassResult(outcome, remaining, (), run.target.head_sha, False, outcome.error, None)
 
 
-def _clear_stale_ci_in_loop(context: FlowContext, state: Any, ci_finding: bool) -> bool:
-    if (
-        ci_finding
-        or not (state.carried_rows and all(row.id.startswith("FIND-CI-") for row in state.carried_rows))
-        or not _ci_status_is_green(state.last_ci_status)
-    ):
-        return not ci_finding and settle_on_green_ci(context, state)
+def _drop_cleared_ci_rows(context: FlowContext, state: Any) -> None:
     finding_ids = [row.id for row in state.carried_rows]
     cleared_ids = set(finding_ids)
     context.review_state.pop(_BLOCKED_ON_KEY, None)
@@ -329,6 +326,23 @@ def _clear_stale_ci_in_loop(context: FlowContext, state: Any, ci_finding: bool) 
     head_sha = state.reviewed_head_sha or ""
     context.log(
         f"[Review Loop] Cleared stale CI carried {_format_ci_finding_label(finding_ids)} in loop "
-        f"(CI is green on {head_sha[:8] or 'current head'})."
+        f"on head {head_sha[:8] or 'current head'}."
     )
+
+
+def _clear_stale_ci_in_loop(context: FlowContext, state: Any, ci_finding: bool) -> bool:
+    if ci_finding or not _all_carried_ci_rows(state.carried_rows):
+        return not ci_finding and settle_on_green_ci(context, state)
+    flake_cleared = _carried_ci_flake_clears(
+        state.carried_rows, state.last_ci_status, (*state.all_dispositions, *state.rejected_history.values())
+    )
+    if not (_ci_status_is_green(state.last_ci_status) or flake_cleared):
+        return settle_on_green_ci(context, state)
+    if flake_cleared:
+        context.log(
+            f"[Review Loop] Recorded a non-blocking flaky observation for carried CI findings "
+            f"{_format_ci_finding_label([row.id for row in state.carried_rows])} on head "
+            f"{(state.reviewed_head_sha or '')[:8] or 'current head'}: the resolver could not reproduce it."
+        )
+    _drop_cleared_ci_rows(context, state)
     return True

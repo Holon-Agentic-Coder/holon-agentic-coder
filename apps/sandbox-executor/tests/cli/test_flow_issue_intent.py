@@ -50,10 +50,17 @@ class BlockerReads:
 class OverlapChecks:
     def __init__(self) -> None:
         self.refusal: str | None = None
-        self.calls: list[tuple[str, dict[str, Any], str | None]] = []
+        self.calls: list[tuple[str, dict[str, Any], str | None, bool, Any]] = []
 
-    def __call__(self, qualified: str, intent: dict[str, Any], target_worktree: str | None) -> str | None:
-        self.calls.append((qualified, intent, target_worktree))
+    def __call__(
+        self,
+        qualified: str,
+        intent: dict[str, Any],
+        target_worktree: str | None,
+        allow_overlap: bool = False,
+        supersedes: Any = (),
+    ) -> str | None:
+        self.calls.append((qualified, intent, target_worktree, allow_overlap, supersedes))
         return self.refusal
 
 
@@ -244,7 +251,7 @@ def test_overlap_check_receives_the_qualified_issue_the_seeded_intent_and_the_wo
     _stub_issue_reads(monkeypatch, ({**OPEN_ISSUE, "body": f"{ISSUE_BODY}\nFix src/widget.py and helper.py"}, None))
     target = _repo_with_tracked_files(tmp_path)
     _flow_context._resolve_checkpoint_and_intent(_args(target, "--issue", "#7"))
-    qualified, seeded, worktree = _overlap_checks.calls[0]
+    qualified, seeded, worktree, _allow_overlap, _supersedes = _overlap_checks.calls[0]
     assert qualified == "Owner/target#7"
     assert seeded["scope"] == ["src/widget.py", "src/util/helper.py"]
     assert seeded["scope_reasons"] == {
@@ -253,6 +260,34 @@ def test_overlap_check_receives_the_qualified_issue_the_seeded_intent_and_the_wo
     }
     assert {key: seeded[key] for key in default_assumptions_fields()} == default_assumptions_fields()
     assert worktree == target
+
+
+def test_the_overlap_check_receives_allow_overlap_so_the_rerun_remedy_admits(
+    tmp_path, monkeypatch, _overlap_checks: OverlapChecks
+):
+    _stub_issue_reads(monkeypatch, ({**OPEN_ISSUE, "body": f"{ISSUE_BODY}\nFix src/widget.py"}, None))
+    target = _repo_with_tracked_files(tmp_path)
+    _flow_context._resolve_checkpoint_and_intent(_args(target, "--issue", "#7", "--allow-overlap"))
+    assert _overlap_checks.calls[0][3] is True
+
+
+def test_the_overlap_check_receives_the_superseded_pull_request_numbers(
+    tmp_path, monkeypatch, _overlap_checks: OverlapChecks
+):
+    _stub_issue_reads(monkeypatch, ({**OPEN_ISSUE, "body": f"{ISSUE_BODY}\nFix src/widget.py"}, None))
+    target = _repo_with_tracked_files(tmp_path)
+    args = _args(target, "--issue", "#7", "--supersedes", "21", "--supersedes", "22")
+    _flow_context._resolve_checkpoint_and_intent(args)
+    assert _overlap_checks.calls[0][4] == [21, 22]
+
+
+def test_the_overlap_check_defaults_omits_both_overrides(tmp_path, monkeypatch, _overlap_checks: OverlapChecks):
+    _stub_issue_reads(monkeypatch, ({**OPEN_ISSUE, "body": f"{ISSUE_BODY}\nFix src/widget.py"}, None))
+    target = _repo_with_tracked_files(tmp_path)
+    _flow_context._resolve_checkpoint_and_intent(_args(target, "--issue", "#7"))
+    _qualified, _seeded, _worktree, allow_overlap, supersedes = _overlap_checks.calls[0]
+    assert allow_overlap is False
+    assert tuple(supersedes) == ()
 
 
 def test_open_blocker_is_refused_before_the_overlap_check_is_made(

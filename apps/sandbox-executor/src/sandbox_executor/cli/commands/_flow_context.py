@@ -150,7 +150,13 @@ def _intent_from_issue(args: argparse.Namespace) -> dict[str, Any]:
     body = str(context.get("body") or "")
     inferred_scope = scope_fields(infer_scope(body, tracked_paths(args.target_worktree)))
     seeded = {**intent, **inferred_scope, **default_assumptions_fields()}
-    overlap = overlap_refusal(qualified, seeded, args.target_worktree)
+    overlap = overlap_refusal(
+        qualified,
+        seeded,
+        args.target_worktree,
+        allow_overlap=bool(getattr(args, "allow_overlap", False)),
+        supersedes=getattr(args, "supersedes", None) or (),
+    )
     if overlap is not None:
         raise CliRefusal(overlap)
     return seeded

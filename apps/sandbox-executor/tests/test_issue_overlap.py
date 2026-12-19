@@ -108,6 +108,46 @@ def test_a_refusal_with_only_a_reason_names_the_reason(monkeypatch: pytest.Monke
     )
 
 
+def test_the_check_context_carries_allow_overlap(monkeypatch: pytest.MonkeyPatch) -> None:
+    recorder = _stub_decision(monkeypatch, AdmissionDecision(admitted=True))
+
+    issue_overlap.overlap_refusal(QUALIFIED, {"scope": SCOPE}, "/tmp/repo", allow_overlap=True)
+
+    context, _own = recorder.calls[0]
+    assert context.allow_overlap is True
+
+
+def test_the_check_context_omits_allow_overlap_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
+    recorder = _stub_decision(monkeypatch, AdmissionDecision(admitted=True))
+
+    issue_overlap.overlap_refusal(QUALIFIED, {"scope": SCOPE}, "/tmp/repo")
+
+    context, _own = recorder.calls[0]
+    assert context.allow_overlap is False
+
+
+def test_the_check_context_supersedes_the_named_pull_requests(monkeypatch: pytest.MonkeyPatch) -> None:
+    recorder = _stub_decision(monkeypatch, AdmissionDecision(admitted=True))
+
+    issue_overlap.overlap_refusal(QUALIFIED, {"scope": SCOPE}, "/tmp/repo", supersedes=(22, 21, 21))
+
+    context, _own = recorder.calls[0]
+    assert context.superseded_pull_requests == [21, 22]
+
+
+def test_allow_overlap_admits_a_seed_time_refusal(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    from sandbox_executor.flow import admission_decision
+    from sandbox_executor.flow.in_flight import AdmissionUnavailable
+
+    # why: the fetch failure is the smallest real refusal decide_admission can produce without a live remote
+    monkeypatch.setattr(
+        admission_decision, "fetch_origin", lambda _worktree, _run_gh: AdmissionUnavailable("the remote is offline")
+    )
+
+    assert issue_overlap.overlap_refusal(QUALIFIED, {"scope": SCOPE}, str(tmp_path)) is not None
+    assert issue_overlap.overlap_refusal(QUALIFIED, {"scope": SCOPE}, str(tmp_path), allow_overlap=True) is None
+
+
 def test_the_context_is_a_dry_run_whose_own_touch_set_lists_the_scope_paths(monkeypatch: pytest.MonkeyPatch) -> None:
     recorder = _stub_decision(monkeypatch, AdmissionDecision(admitted=True))
     intent = {"goal": "scoped", "scope": SCOPE}

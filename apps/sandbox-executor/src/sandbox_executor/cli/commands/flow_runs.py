@@ -43,18 +43,16 @@ def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) ->
     list_parser = commands.add_parser("list", help="List supervised flows recorded in the lease registry.")
     list_parser.add_argument("--json", action="store_true", help="Print the flows as a JSON array.")
     _register_shared_options(list_parser)
-    list_parser.set_defaults(_run=_run_list)
     attach_parser = commands.add_parser("attach", help="Print the tail of a flow's per-slug log.")
     attach_parser.add_argument("slug", help="Slug of the flow to tail.")
     attach_parser.add_argument(
         "--tail", type=_positive_tail_count, default=_DEFAULT_TAIL_LINES, help="Lines to print (default: 40)."
     )
     _register_shared_options(attach_parser)
-    attach_parser.set_defaults(_run=_run_attach)
     stop_parser = commands.add_parser("stop", help="Send SIGTERM to a supervised flow, leaving its lease in place.")
     stop_parser.add_argument("slug", help="Slug of the flow to stop.")
     _register_shared_options(stop_parser)
-    stop_parser.set_defaults(_run=_run_stop)
+    # why: only the parent parser carries _run, so run() is the single dispatch point for the subcommands.
     parser.set_defaults(_run=run)
 
 

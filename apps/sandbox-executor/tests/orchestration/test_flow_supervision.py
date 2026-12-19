@@ -105,6 +105,31 @@ def test_stop_reports_not_running_for_a_dead_pid(tmp_path: Path) -> None:
     assert [lease.slot_id for lease in active_leases(tmp_path)] == ["flow-dead"]
 
 
+def test_stop_reports_not_running_when_the_pid_vanishes_before_the_signal(tmp_path: Path) -> None:
+    _seed_lease(tmp_path, "flow-raced", owner_text(707, "hosted", LOCAL_HOST))
+
+    def vanish(pid: int, sig: int) -> None:
+        raise ProcessLookupError(pid)
+
+    outcome = flow_supervision.stop_supervised_flow(
+        tmp_path, "raced", host=LOCAL_HOST, alive=lambda pid: True, send_signal=vanish
+    )
+    assert outcome == flow_supervision.StopOutcome(slug="raced", pid=707, outcome=flow_supervision.STOP_NOT_RUNNING)
+    assert [lease.slot_id for lease in active_leases(tmp_path)] == ["flow-raced"]
+
+
+def test_stop_reports_not_running_when_the_signal_is_denied(tmp_path: Path) -> None:
+    _seed_lease(tmp_path, "flow-locked", owner_text(717, "hosted", LOCAL_HOST))
+
+    def denied(pid: int, sig: int) -> None:
+        raise PermissionError(pid)
+
+    outcome = flow_supervision.stop_supervised_flow(
+        tmp_path, "locked", host=LOCAL_HOST, alive=lambda pid: True, send_signal=denied
+    )
+    assert outcome == flow_supervision.StopOutcome(slug="locked", pid=717, outcome=flow_supervision.STOP_NOT_RUNNING)
+
+
 def test_stop_reports_unknown_for_an_absent_slug(tmp_path: Path) -> None:
     outcome = flow_supervision.stop_supervised_flow(tmp_path, "ghost", host=LOCAL_HOST)
     assert outcome.outcome == flow_supervision.STOP_UNKNOWN

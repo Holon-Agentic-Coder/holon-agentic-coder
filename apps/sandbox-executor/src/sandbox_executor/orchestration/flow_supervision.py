@@ -107,5 +107,10 @@ def stop_supervised_flow(
         return StopOutcome(slug=slug, pid=pid, outcome=STOP_OTHER_HOST)
     if not alive(pid):
         return StopOutcome(slug=slug, pid=pid, outcome=STOP_NOT_RUNNING)
-    send_signal(pid, signal.SIGTERM)
+    # why: the pid can die between the liveness probe and the signal, so the lost race reports not_running instead of
+    # why: letting os.kill raise into a CLI that only catches HolonExitError
+    try:
+        send_signal(pid, signal.SIGTERM)
+    except (ProcessLookupError, PermissionError):
+        return StopOutcome(slug=slug, pid=pid, outcome=STOP_NOT_RUNNING)
     return StopOutcome(slug=slug, pid=pid, outcome=STOP_SIGNALLED)

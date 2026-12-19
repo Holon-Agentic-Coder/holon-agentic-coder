@@ -25,7 +25,7 @@ SCRIPTS_DIR = Path(__file__).resolve().parents[3] / "scripts"
 
 # why: unlike the raw counts, the frozen (path, rule codes) multiset rejects one-in-one-out swaps
 BASELINE_SNAPSHOT: tuple[tuple[str, tuple[str, ...]], ...] = (
-    ("sandbox_executor/agent_runner.py", ("PLR0913",)),
+    ("sandbox_executor/agent_runner_base.py", ("PLR0913",)),
     ("sandbox_executor/budgets.py", ("PLR0913",)),
     ("sandbox_executor/entrypoint/intent_creator.py", ("PLR0915",)),
     ("sandbox_executor/flow/github/ci.py", ("PLR0913",)),

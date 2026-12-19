@@ -45,7 +45,7 @@ BASELINE_SNAPSHOT: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("sandbox_executor/review_ensemble.py", ("PLR0913",)),
     ("sandbox_executor/review_ensemble.py", ("PLR0913",)),
     ("sandbox_executor/review_ensemble.py", ("PLR0913",)),
-    ("sandbox_executor/review_ensemble.py", ("PLR0913",)),
+    ("sandbox_executor/review_ensemble_support.py", ("PLR0913",)),
     ("sandbox_executor/review_ensemble_types.py", ("PLR0913",)),
     ("sandbox_executor/turns.py", ("PLR0913",)),
     ("sandbox_executor/turns.py", ("PLR0913",)),

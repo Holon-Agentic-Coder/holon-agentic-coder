@@ -179,6 +179,7 @@ def _pr_runtime(tmp_path: Path) -> types.SimpleNamespace:
         pr_text=("title", "body"),
         proxy_env={},
         github=None,
+        context=types.SimpleNamespace(closing_issue=None, target_worktree=None),
     )
 
 

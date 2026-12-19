@@ -55,10 +55,14 @@ def _hand_down_target_merge_notice(parent: FlowContext, child: FlowContext) -> N
         setattr(child, _NOTICE_ATTR, notice)
 
 
+def _is_execute_pre_dispatch(stage: FlowStage, boundary: SyncBoundary | None) -> bool:
+    return stage is FlowStage.EXECUTE and boundary in (SyncBoundary.FLOW_START, SyncBoundary.STAGE_START)
+
+
 def _branch_candidates(
     context: FlowContext, stage: FlowStage, boundary: SyncBoundary | None = None
 ) -> tuple[str | None, ...]:
-    if stage is FlowStage.EXECUTE and boundary in (SyncBoundary.FLOW_START, SyncBoundary.STAGE_START):
+    if _is_execute_pre_dispatch(stage, boundary):
         # why: pre-dispatch Stage 3 sync must refresh plan_branch rather than a prior failed execution_branch
         return (context.plan_branch, context.execution_branch, context.intent_branch)
     candidates: dict[FlowStage, tuple[str | None, ...]] = {
@@ -181,7 +185,7 @@ def _sync_after_salvage(context: FlowContext, stage: FlowStage, req: SyncRequest
 
 
 def _salvaged_execution_leftovers(context: FlowContext, stage: FlowStage, boundary: SyncBoundary) -> str | None:
-    if stage is not FlowStage.EXECUTE or boundary not in (SyncBoundary.FLOW_START, SyncBoundary.STAGE_START):
+    if not _is_execute_pre_dispatch(stage, boundary):
         return None
     # why: container entrypoints import this module and must not load the host stage package the salvage needs
     from sandbox_executor.flow.execute_resume_salvage import _salvage_execution_leftovers
@@ -194,8 +198,10 @@ def _checkout_after_salvage(
 ) -> tuple[str, bool, str | None]:
     if (salvage_error := _salvaged_execution_leftovers(context, stage, boundary)) is not None:
         return "", False, salvage_error
-    pre_dispatch = stage is FlowStage.EXECUTE and boundary in (SyncBoundary.FLOW_START, SyncBoundary.STAGE_START)
-    if pre_dispatch and (ledger_error := _commit_own_pending_ledger_rows(context)) is not None:
+    if (
+        _is_execute_pre_dispatch(stage, boundary)
+        and (ledger_error := _commit_own_pending_ledger_rows(context)) is not None
+    ):
         return "", False, ledger_error
     return _checkout_active_branch(context, branch, branch_ref)
 

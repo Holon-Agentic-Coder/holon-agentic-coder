@@ -18,6 +18,7 @@ from sandbox_executor.flow.limit_wait import BEYOND_WINDOW, LIMIT_WAIT_KEY, limi
 from sandbox_executor.flow.review.proxy_env import review_proxy_env
 from sandbox_executor.flow.stage_status import _PIPELINE_STOP_STATUSES
 from sandbox_executor.flow.stages.intent import release_flow_work_item
+from sandbox_executor.flow_completion_notice import send_completion_notice
 from sandbox_executor.flow_limits import LIMIT_PARKED_EXIT_CODE
 from sandbox_executor.redaction import redact_agent_secrets
 
@@ -174,6 +175,17 @@ def _gate_seams(context: FlowContext) -> GateSeams:
     return GateSeams(adapter=GitHubAdapter(context.target_worktree, review_proxy_env(context)))
 
 
+def _notice_pr_number(verdict: TerminalVerdict) -> int | None:
+    text = str(verdict.pr_number).strip()
+    return int(text) if text.isdecimal() and int(text) > 0 else None
+
+
+def _notify_calibrated(context: FlowContext, verdict: TerminalVerdict) -> None:
+    pr_number = _notice_pr_number(verdict)
+    if pr_number is not None:
+        send_completion_notice(_flow_slug(context), pr_number)
+
+
 def apply_terminal_gate(context: FlowContext, pipeline_exit: int, result_dict: dict[str, Any]) -> int:
     path = state_file_path(context.target_worktree, _flow_slug(context))
     result_dict["state_file"] = path
@@ -197,4 +209,5 @@ def apply_terminal_gate(context: FlowContext, pipeline_exit: int, result_dict: d
             file=sys.stderr,
         )
         _write_state_file(path, {**_verdict_state(context, verdict, path), "comment_error": comment_error})
+    _notify_calibrated(context, verdict)
     return 0

@@ -44,7 +44,35 @@ def test_an_unfinished_intent_sharing_a_scope_path_refuses_and_advises_a_resume(
 def test_a_recut_naming_the_unfinished_intent_with_a_reason_is_accepted(superseded: str) -> None:
     recut = {"supersedes_intent": superseded, "reason": "The earlier scope left out a needed file."}
 
-    assert recut_refusal(_payload(recut=recut), {EARLIER: _earlier_row()}) is None
+    assert recut_refusal(_payload(recut=recut), {EARLIER: _earlier_row()}, maintainer_authorised=True) is None
+
+
+def test_an_authorised_recut_is_accepted() -> None:
+    recut = {"supersedes_intent": EARLIER, "reason": "The earlier scope left out a needed file."}
+
+    assert recut_refusal(_payload(recut=recut), {EARLIER: _earlier_row()}, maintainer_authorised=True) is None
+
+
+def test_an_unauthorised_recut_is_refused_naming_the_token() -> None:
+    recut = {"supersedes_intent": EARLIER, "reason": "The earlier scope left out a needed file."}
+
+    refusal = recut_refusal(_payload(recut=recut), {EARLIER: _earlier_row()})
+    plain_refusal = recut_refusal(_payload(), {EARLIER: _earlier_row()})
+
+    assert refusal is not None and "HOLON_MAINTAINER_AUTH" in refusal
+    assert "names the unfinished intent" in refusal
+    assert plain_refusal is not None and "HOLON_MAINTAINER_AUTH" not in plain_refusal
+
+
+def test_the_refusal_leads_with_the_amend_and_resume_instruction() -> None:
+    refusal = recut_refusal(_payload(), {EARLIER: _earlier_row()})
+
+    assert refusal is not None
+    assert refusal.startswith(
+        "Amend the intent and resume the unfinished flow from its checkpoint: "
+        "holon flow <intent file> --checkpoint <checkpoint> --amend-intent"
+    )
+    assert "A fresh intent for unfinished work is refused" in refusal
 
 
 @pytest.mark.parametrize(
@@ -73,7 +101,7 @@ def test_a_recut_never_covers_a_second_unfinished_intent() -> None:
     recut = {"supersedes_intent": EARLIER, "reason": "The earlier scope was wrong."}
     earlier_rows = {EARLIER: _earlier_row(), OTHER: _earlier_row(branch=OTHER, scope=["src/"])}
 
-    refusal = recut_refusal(_payload(recut=recut), earlier_rows)
+    refusal = recut_refusal(_payload(recut=recut), earlier_rows, maintainer_authorised=True)
 
     assert refusal is not None
     assert f"intent '{EARLIER}'" in refusal and f"intent '{OTHER}'" in refusal
@@ -101,7 +129,7 @@ def test_an_intent_superseded_by_an_unfinished_successor_leaves_only_the_success
     refusal = recut_refusal(_payload(), remaining)
     assert refusal is not None and f"intent '{SUCCESSOR}'" in refusal and f"intent '{EARLIER}'" not in refusal
     second_recut = {"supersedes_intent": SUCCESSOR, "reason": "The successor was wrong as well."}
-    assert recut_refusal(_payload(recut=second_recut), remaining) is None
+    assert recut_refusal(_payload(recut=second_recut), remaining, maintainer_authorised=True) is None
 
 
 @pytest.mark.parametrize(

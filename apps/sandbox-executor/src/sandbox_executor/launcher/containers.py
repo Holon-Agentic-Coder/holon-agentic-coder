@@ -11,9 +11,11 @@ from typing import TypedDict, Unpack, cast
 import sandbox_executor.launcher.container_env as container_env
 import sandbox_executor.launcher.cpu_limit as cpu_limit
 import sandbox_executor.launcher.env_files as env_files
+import sandbox_executor.launcher.memory_sizing as memory_sizing
 import sandbox_executor.launcher.messages as messages
 import sandbox_executor.launcher.mounts as mount_args
 import sandbox_executor.launcher.proxy_paths as proxy_paths
+import sandbox_executor.launcher.role_session_mounts as role_session_mounts
 import sandbox_executor.launcher.run_tracking as run_tracking
 import sandbox_executor.launcher.sidecar as sidecar
 from sandbox_executor import agent_runner, git_flow, local_llm, local_llm_container
@@ -27,10 +29,8 @@ _INTENT_CONTAINER_PATH = "/tmp/intent.json"
 _REPLAN_FEEDBACK_CONTAINER_PATH = "/tmp/replan_feedback.txt"
 _RESULT_CONTAINER_PATH = "/tmp/review_result.json"
 _LOCAL_LLM_WARNING_ROLES = ("planner", "executor")
-# why: 12g per container over-committed the 31.4 GiB Docker VM and OOM-killed seven executors on 2026-12-05; 8 x 3.5 GiB
-# why: role containers + 8 x 256 MiB sidecars = 30 GiB fits only because pytest-xdist is capped at 4 workers (1.9 GiB).
-DEFAULT_MEMORY_LIMIT = "3584m"
-ENV_CONTAINER_MEMORY_LIMIT = "HOLON_CONTAINER_MEMORY_LIMIT"
+DEFAULT_MEMORY_LIMIT = memory_sizing.DEFAULT_MEMORY_LIMIT
+ENV_CONTAINER_MEMORY_LIMIT = memory_sizing.ENV_CONTAINER_MEMORY_LIMIT
 _DOCKER_MEMORY_SIZE = re.compile(r"[1-9][0-9]*[bkmg]?", re.IGNORECASE)
 DEFAULT_CPU_LIMIT = cpu_limit.DEFAULT_CPU_LIMIT
 ENV_CONTAINER_CPU_LIMIT = cpu_limit.ENV_CONTAINER_CPU_LIMIT
@@ -212,8 +212,7 @@ class ContainerLaunch:
         self._payload_mounts()
         self.docker_cmd.extend(self.workspace_mounts)
 
-        session_mounts = mount_args.get_agent_session_mounts(self.agent_id)
-        self.docker_cmd.extend(session_mounts)
+        self.docker_cmd.extend(role_session_mounts.role_session_mounts(self.role, self.agent_id))
 
         network_isolation_args = mount_args.build_network_isolation_args(token_reduce=self.token_reduce)
         self.docker_cmd.extend(network_isolation_args)

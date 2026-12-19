@@ -12,6 +12,14 @@ from typing import Any
 
 from sandbox_executor.budgets import StageTimer, load_budgets
 from sandbox_executor.entrypoint.conflict_resolver import run_agent_turn
+from sandbox_executor.entrypoint.suite_budget import (
+    PEAK_MEMORY_BUDGET_FRACTION,
+    SUITE_DURATION_BUDGET_FRACTION,
+    duration_over_budget,
+    peak_memory_fraction,
+    peak_memory_over_budget,
+    suite_budget_fields,
+)
 from sandbox_executor.entrypoint.test_failure_classify import (
     BaseSnapshot,
     ShortSummaryRunner,
@@ -184,6 +192,24 @@ def _pre_existing_failures(workspace: str, target_ref: str, outcome: LoopOutcome
     return list(failing_ids[:_MAX_PRE_EXISTING_FAILURES])
 
 
+def _suite_budget_record(first_run_seconds: float) -> dict[str, Any]:
+    timeout = configured_timeout()
+    peak = peak_memory_fraction()
+    if duration_over_budget(first_run_seconds, timeout):
+        print(
+            f"Warning: the full test suite took {first_run_seconds:.0f} s, "
+            f"above {SUITE_DURATION_BUDGET_FRACTION:.0%} of its {timeout:.0f} s timeout",
+            file=sys.stderr,
+        )
+    if peak is not None and peak_memory_over_budget(peak):
+        print(
+            f"Warning: the container peaked at {peak:.0%} of its memory limit by the end of the full test suite, "
+            f"above {PEAK_MEMORY_BUDGET_FRACTION:.0%}",
+            file=sys.stderr,
+        )
+    return suite_budget_fields(first_run_seconds, timeout, peak)
+
+
 def loop_fields(outcome: LoopOutcome, pre_existing: list[str] | None = None) -> dict[str, Any]:
     return {
         "test_failure_classification": outcome.classification,
@@ -234,6 +260,8 @@ def measure_executor_tests(
     summary_runner = ShortSummaryRunner()
     measurement = run_test_task(workspace, runner=summary_runner)
     first_run_seconds = time.monotonic() - started
+    # why: the container peak is a lifetime high-water mark, so it is read before the failure loop reruns tests
+    budget = _suite_budget_record(first_run_seconds)
     stray = sorted(_changed_paths(repo) - before)
     first = (measurement, summary_runner.last_output or measurement.output_excerpt)
     factory = failure_loop or functools.partial(default_failure_loop, fixer=fixer, first_run_seconds=first_run_seconds)
@@ -245,4 +273,4 @@ def measure_executor_tests(
         logged_paths = "; ".join(stray[:_MAX_LOGGED_STRAY_PATHS])
         print(f"Warning: the test run changed {len(stray)} path(s) in the worktree: {logged_paths}")
     extra = loop_fields(outcome, marked) if outcome is not None else {}
-    return {**measurement_fields(measurement), **extra}
+    return {**measurement_fields(measurement), **extra, **budget}

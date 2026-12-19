@@ -32,6 +32,7 @@ from sandbox_executor.flow.review.loop_runtime import _build_iteration_action_re
 from sandbox_executor.flow.review.rejected_attempt_record import _record_rejected_attempt
 from sandbox_executor.flow.review.stall_guard import _handle_all_stall_round
 from sandbox_executor.flow.review.streaming_dispatch import _run_streaming_pass
+from sandbox_executor.flow.review.swallowed_review_failure import _log_swallowed_review_failure
 from sandbox_executor.flow.review.sync_points import sync_after_resolver_turn, sync_iteration_mergeability
 from sandbox_executor.flow.review.verdict import decide_returned_consensus
 from sandbox_executor.ledger import generate_action_id, parse_commit_trailers
@@ -82,6 +83,7 @@ def _attempt_pr_create(rt: _LoopRuntime) -> dict[str, Any]:
             github=rt.github,
         )
     except Exception as exc:
+        _log_swallowed_review_failure("pull request creation", exc)
         return raised_pr_result(exc)
 
 

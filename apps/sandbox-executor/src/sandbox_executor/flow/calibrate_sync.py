@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import subprocess
+import sys
 
 from sandbox_executor.flow.base_files import base_branch_name
 from sandbox_executor.flow.calibrate_fetch_retry import _fetch_execution_branch_with_retry
@@ -23,6 +24,17 @@ from sandbox_executor.plan_paths import calibration_report_for_branch, legacy_ca
 from sandbox_executor.ref_names import calibration_branch
 
 _MERGED_FOLLOW_UP_ATTR = "_stage5_merged_follow_up"
+
+
+class StartingBranchRestoreError(RuntimeError):
+    def __init__(self, branch: str, detail: str, dirty_paths: list[str]) -> None:
+        self.branch = branch
+        self.detail = detail
+        self.dirty_paths = list(dirty_paths)
+        uncommitted = f"; uncommitted paths: {', '.join(dirty_paths)}" if dirty_paths else ""
+        super().__init__(
+            f"could not restore starting branch '{branch}': {detail or 'git checkout exited non-zero'}{uncommitted}"
+        )
 
 
 def _rev(repo_dir: str, ref: str, run=None) -> str:
@@ -188,8 +200,12 @@ def restore_starting_branch(context: FlowContext, *, commit_ledger_rows: bool = 
     res = run_git(args, cwd=repo_dir, check=False)
     if res.returncode != 0:
         detail = res.stderr.strip() if isinstance(res.stderr, str) else ""
-        context.log(f"Warning: could not restore starting branch '{target}': {detail}")
-        return
+        failure = StartingBranchRestoreError(target, detail, _dirty_paths(repo_dir))
+        # why: both callers invoke this from a finally block, so raising while another exception unwinds would mask it
+        if sys.exception() is not None:
+            context.log(f"ERROR: could not restore the starting branch ({failure})")
+            return
+        raise failure
     context.log(f"Stage 5: restored the worktree to '{target[:12] if context.starting_detached else target}'.")
 
 

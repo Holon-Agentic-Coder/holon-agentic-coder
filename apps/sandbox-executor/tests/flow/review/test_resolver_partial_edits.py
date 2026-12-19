@@ -18,6 +18,7 @@ from tests.review_flow_repo import LEDGER, append_row, flow_worktree_copy
 from tests.review_loop_stubs import EXEC_TARGET
 
 FAILURE = "resolver container exited 125: unexpected EOF"
+KILLED_TURN = "Resolver container exited with code -6 and produced no resolver result"
 BINARY = "assets/blob.bin"
 DELETED = "docs/gone.md"
 PENDING_ROW = "holon-knowledge/ledger/pending/executions/E-review.jsonl"
@@ -101,6 +102,34 @@ def test_partial_edits_are_saved_as_one_patch_and_restored_to_head(work):
     assert saved_lines[0].endswith(f"to {len(RESOLVER_PATHS)} file(s) at {patch}; restored them to HEAD.")
     _git(work, "apply", str(patch))
     assert _snapshot(work) == edited
+
+
+def test_a_killed_turn_patch_survives_git_clean_and_hard_reset(work):
+    _edit_like_a_resolver(work)
+    edited = _snapshot(work)
+
+    outcome, _ = _preserve(work, ResolverOutcome(head_sha="", pushed=False, error=KILLED_TURN))
+
+    _git(work, "clean", "-fdx")
+    _git(work, "reset", "--hard", "HEAD")
+
+    [patch] = _patches(work)
+    assert patch.parent == _partial_dir(work)
+    assert outcome.error is not None and outcome.error.endswith(KILLED_TURN)
+    assert _status(work) == ""
+    _git(work, "apply", str(patch))
+    assert _snapshot(work) == edited
+
+
+def test_the_patch_path_is_logged_and_named_in_the_error_before_the_stage_returns(work):
+    _edit_like_a_resolver(work)
+
+    outcome, context = _preserve(work, ResolverOutcome(head_sha="", pushed=False, error=KILLED_TURN))
+
+    [patch] = _patches(work)
+    assert outcome.error is not None and str(patch) in outcome.error
+    saved_lines = [line for line in context.logs if "Saved partial resolver edits" in line]
+    assert len(saved_lines) == 1 and str(patch) in saved_lines[0]
 
 
 def test_a_linked_worktree_keeps_the_patch_in_its_own_git_dir(work, tmp_path):
@@ -188,19 +217,21 @@ def test_an_unwritable_patch_directory_leaves_the_worktree_as_it_was(work):
     assert any("Could not save partial resolver edits" in line for line in context.logs)
 
 
-def _fake_resolver_pass(work: Path, head: str) -> Any:
+def _fake_resolver_pass(work: Path, head: str, error: str = FAILURE) -> Any:
     def _pass(*_args: Any) -> ResolverOutcome:
         _edit_like_a_resolver(work)
-        return ResolverOutcome(head_sha=head, pushed=False, error=FAILURE)
+        return ResolverOutcome(head_sha=head, pushed=False, error=error)
 
     return _pass
 
 
-def _drive_resolver_step(work: Path, monkeypatch: pytest.MonkeyPatch, dry_run: bool) -> tuple[Any, Any]:
+def _drive_resolver_step(
+    work: Path, monkeypatch: pytest.MonkeyPatch, dry_run: bool, error: str = FAILURE
+) -> tuple[Any, Any]:
     head = _git(work, "rev-parse", "HEAD")
     context = FlowContext(repo_dir=str(work), execution_branch=EXEC_TARGET)
     monkeypatch.setattr(loop_resolver_step, "_collect_resolver_findings", lambda *_args: [_finding_row()])
-    monkeypatch.setattr(loop_resolver_step, "_invoke_resolver_pass", _fake_resolver_pass(work, head))
+    monkeypatch.setattr(loop_resolver_step, "_invoke_resolver_pass", _fake_resolver_pass(work, head, error))
     monkeypatch.setattr(loop_resolver_step, "_record_rejected_attempt", lambda *_args: None)
     rt: Any = SimpleNamespace(
         resolver_enabled=True,
@@ -226,6 +257,18 @@ def test_a_failed_loop_resolver_pass_names_the_patch_in_the_halt(work, monkeypat
     assert state.resolver_error.startswith(f"partial resolver edits to {len(RESOLVER_PATHS)} file(s) saved at {patch}")
     assert any("resolver failed: partial resolver edits" in line and str(patch) in line for line in context.logs)
     assert _status(work) == ""
+
+
+def test_a_pass_killed_in_the_loop_step_keeps_the_edits_after_git_clean(work, monkeypatch):
+    state, _ = _drive_resolver_step(work, monkeypatch, dry_run=False, error=KILLED_TURN)
+
+    _git(work, "clean", "-fdx")
+
+    [patch] = _patches(work)
+    assert _status(work) == ""
+    assert patch.is_file() and patch.stat().st_size > 0
+    assert state.resolver_error is not None and str(patch) in state.resolver_error
+    assert state.resolver_error.endswith(KILLED_TURN)
 
 
 def _carried_pass(work: Path, monkeypatch: pytest.MonkeyPatch, dry_run: bool) -> CarriedPass:

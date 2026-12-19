@@ -7,9 +7,9 @@ from dataclasses import dataclass
 
 from sandbox_executor import local_llm, local_llm_container
 from sandbox_executor.agent_capabilities import DEFAULT_MODELS as DEFAULT_MODELS
+from sandbox_executor.agent_capabilities import MissingModelError as MissingModelError
 from sandbox_executor.agent_capabilities import UnmappedAgentRunnerError as UnmappedAgentRunnerError
 from sandbox_executor.agent_capabilities import _all_runner_capabilities
-from sandbox_executor.agent_capabilities import default_model_for as default_model_for
 from sandbox_executor.agent_capabilities import get_available_models_for_runner as get_available_models_for_runner
 from sandbox_executor.agent_capabilities import get_model_capabilities as get_model_capabilities
 from sandbox_executor.agent_capabilities import is_valid_model_for_runner as is_valid_model_for_runner
@@ -110,10 +110,6 @@ _FALSY_VALUES = frozenset({"", "0", "false", "no", "off"})
 
 
 class MissingAgentRunnerError(ValueError):
-    pass
-
-
-class MissingModelError(ValueError):
     pass
 
 

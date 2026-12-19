@@ -2,30 +2,16 @@ from __future__ import annotations
 
 from copy import deepcopy
 
-from tests.test_import_cycle import PACKAGE_DIR, import_cycle_components, is_within, module_import_graph
+from tests.test_import_cycle import (
+    PACKAGE_DIR,
+    import_cycle_components,
+    is_within,
+    module_import_graph,
+    with_ancestor_edges,
+)
 
-MAX_ANCESTOR_MODULE_IMPORT_CYCLES = 2
+MAX_ANCESTOR_MODULE_IMPORT_CYCLES = 0
 ANCESTOR_CYCLE_FREE_PACKAGES = ("sandbox_executor.launcher",)
-
-
-def _module_parts_prefixes(module: str) -> list[str]:
-    parts = module.split(".")
-    return [".".join(parts[:index]) for index in range(1, len(parts))]
-
-
-def _ancestor_edges_from(name: str, target: str, graph: dict[str, set[str]]) -> set[str]:
-    return {
-        ancestor
-        for ancestor in _module_parts_prefixes(target)
-        if ancestor in graph and ancestor != name and not is_within(name, ancestor)
-    }
-
-
-def with_ancestor_edges(graph: dict[str, set[str]]) -> dict[str, set[str]]:
-    return {
-        name: set(targets) | {ancestor for target in targets for ancestor in _ancestor_edges_from(name, target, graph)}
-        for name, targets in graph.items()
-    }
 
 
 def _ancestor_component_listing(components: list[list[str]]) -> str:
@@ -73,7 +59,7 @@ def test_synthetic_init_mediated_cycle_is_invisible_to_the_plain_graph_and_caugh
 
 
 def test_ancestor_aware_import_cycles_are_ratcheted() -> None:
-    components = import_cycle_components(with_ancestor_edges(module_import_graph(PACKAGE_DIR)))
+    components = import_cycle_components(module_import_graph(PACKAGE_DIR))
     listing = _ancestor_component_listing(components)
     assert len(components) <= MAX_ANCESTOR_MODULE_IMPORT_CYCLES, f"ancestor-aware import cycles:\n{listing}"
     tangled = _tangled_ancestor_modules(components)

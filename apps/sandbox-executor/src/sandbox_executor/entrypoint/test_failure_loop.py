@@ -27,7 +27,7 @@ from sandbox_executor.entrypoint.test_failure_record import (
 from sandbox_executor.entrypoint.test_measurement import TestMeasurement, run_test_task
 from sandbox_executor.model_tiers import next_tier
 
-# why: each full selection can take up to the 900 s test timeout, so the loop must stay inside the stage budget.
+# why: each full selection can take up to the configured test timeout, so the loop must stay inside the stage budget.
 MAX_FLAKY_RERUNS = 2
 MAX_FIX_TURNS = 4
 MAX_DIAGNOSES = MAX_FIX_TURNS + 2

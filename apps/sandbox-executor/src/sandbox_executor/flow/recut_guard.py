@@ -5,6 +5,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
+from sandbox_executor.config_env_keys import MAINTAINER_AUTH_ENV_VAR
 from sandbox_executor.intent_payload_rules import scope_path
 from sandbox_executor.touch_set import TouchSetEntry, entry_matches, normalise_touch_path
 
@@ -13,6 +14,10 @@ _CALIBRATED_BRANCH_RE = re.compile(r"^(I-[^/]+)/(?:.+/)?calibrated$")
 _ISSUE_NUMBER_RE = re.compile(r"^#?(\d+)$")
 _ROOT_BRANCH_SUFFIX = "/_"
 _NO_PARENT_VALUES = ("", "NONE")
+_AMEND_AND_RESUME = (
+    "Amend the intent and resume the unfinished flow from its checkpoint: "
+    "holon flow <intent file> --checkpoint <checkpoint> --amend-intent."
+)
 _SEVERAL_UNFINISHED = (
     " A re-cut supersedes one intent, so every other unfinished intent named here must be resumed or finished first."
 )
@@ -111,7 +116,30 @@ def unsuperseded_intent_rows(
     }
 
 
-def recut_refusal(payload: Mapping[str, Any], earlier_rows: Mapping[str, Mapping[str, Any]]) -> str | None:
+def _refusal_text(work_item: int, sharing: Mapping[str, list[str]], deliberate: bool) -> str:
+    unfinished = "; ".join(
+        f"intent '{intent_id}' shares the scope path(s) {', '.join(shared)}" for intent_id, shared in sharing.items()
+    )
+    recut_object = f'{{"supersedes_intent": "{next(iter(sharing))}", "reason": "<why the earlier intent was wrong>"}}'
+    several = _SEVERAL_UNFINISHED if len(sharing) > 1 else ""
+    unauthorised = (
+        " The intent file's 'recut' object names the unfinished intent, but the override needs the maintainer "
+        f"authorisation token: set {MAINTAINER_AUTH_ENV_VAR} to the first line of the maintainer token file."
+        if deliberate
+        else ""
+    )
+    return (
+        f"{_AMEND_AND_RESUME} A fresh intent for unfinished work is refused: an earlier intent is unfinished for the "
+        f"same work item #{work_item}: {unfinished}. Resume the unfinished intent from its checkpoint (holon flow "
+        "<intent file> --checkpoint <checkpoint>, with --amend-intent when its scope must change) instead of cutting "
+        "a new intent. A deliberate override must carry a 'recut' object in the intent file: "
+        f"{recut_object}, and it also needs the maintainer authorisation token.{several}{unauthorised}"
+    )
+
+
+def recut_refusal(
+    payload: Mapping[str, Any], earlier_rows: Mapping[str, Mapping[str, Any]], *, maintainer_authorised: bool = False
+) -> str | None:
     work_item = _issue_number(payload.get("work_item"))
     if work_item is None:
         return None
@@ -122,16 +150,9 @@ def recut_refusal(payload: Mapping[str, Any], earlier_rows: Mapping[str, Mapping
         and not has_parent_intent(row)
         and (shared := _shared_scope_paths(payload, row))
     }
-    if not sharing or _is_deliberate_recut(payload.get("recut"), list(sharing)):
+    if not sharing:
         return None
-    unfinished = "; ".join(
-        f"intent '{intent_id}' shares the scope path(s) {', '.join(shared)}" for intent_id, shared in sharing.items()
-    )
-    recut_object = f'{{"supersedes_intent": "{next(iter(sharing))}", "reason": "<why the earlier intent was wrong>"}}'
-    several = _SEVERAL_UNFINISHED if len(sharing) > 1 else ""
-    return (
-        f"an earlier intent is unfinished for the same work item #{work_item}: {unfinished}. Resume the unfinished "
-        "intent from its checkpoint (holon flow <intent file> --checkpoint <checkpoint>, with --amend-intent when its "
-        "scope must change) instead of cutting a new intent. A deliberate re-cut must carry a 'recut' object in the "
-        f"intent file: {recut_object}.{several}"
-    )
+    deliberate = _is_deliberate_recut(payload.get("recut"), list(sharing))
+    if deliberate and maintainer_authorised:
+        return None
+    return _refusal_text(work_item, sharing, deliberate)

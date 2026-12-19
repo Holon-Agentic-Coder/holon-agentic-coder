@@ -96,5 +96,6 @@ def unconverged_review_message(
     return (
         f"Autonomous review stopped at the review iteration cap ({consensus.get('iterations')} of "
         f"{consensus.get('max_review_iterations')}) without converging; re-scope: {findings}. "
-        f"Reviewers: {summaries}. The coordinator re-cuts the PR or resumes with a higher --max-review-iterations."
+        f"Reviewers: {summaries}. Amend the intent and resume the flow from its checkpoint with --amend-intent, "
+        "or resume with a higher --max-review-iterations."
     )

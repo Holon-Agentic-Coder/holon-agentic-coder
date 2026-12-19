@@ -104,6 +104,7 @@
   ],
   "sandbox_executor.flow.calibrate_sync": [
     "CalibrationSyncError",
+    "StartingBranchRestoreError",
     "discard_empty_calibrated_branch",
     "prepare_calibrated_branch",
     "publish_calibration",
@@ -148,6 +149,9 @@
     "next_child_action",
     "reconcile_with_origin",
     "sub_intent_item"
+  ],
+  "sandbox_executor.flow.combined_base": [
+    "OriginFetch"
   ],
   "sandbox_executor.flow.conflict_classes": [
     "ConflictClass",
@@ -674,6 +678,7 @@
   ],
   "sandbox_executor.flow.pipeline": [
     "PipelineEngine",
+    "STAGE_RUNNER_KEY",
     "run_flow_pipeline"
   ],
   "sandbox_executor.flow.plan_refresh": [
@@ -1227,6 +1232,9 @@
   "sandbox_executor.flow.stages.review_outcome": [
     "ReviewOutcomeContext",
     "build_review_stage_outcome"
+  ],
+  "sandbox_executor.flow.stages.review_step_down": [
+    "next_review_step_down"
   ],
   "sandbox_executor.flow.stages.stage_support": [
     "consult_knowledge",

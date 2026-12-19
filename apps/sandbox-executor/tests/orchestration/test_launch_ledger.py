@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from sandbox_executor.orchestration.launch_ledger import LaunchLedger, LaunchRecord
+from sandbox_executor.orchestration.launch_ledger import CardMoveRecord, LaunchLedger, LaunchRecord
 
 SECRET_VALUE = "ghp_super_secret_value"
 
@@ -83,3 +83,26 @@ def test_ledger_is_append_only_across_restarts(tmp_path: Path) -> None:
     restarted.record_launch(_launch("slot-1", "e9", "launched", 2.0))
     assert [row["kind"] for row in restarted.rows()] == ["idle", "launch"]
     assert json.loads(path.read_text(encoding="utf-8").splitlines()[0])["cause"] == "cap_full"
+
+
+def test_card_move_rows_filter_by_kind_without_disturbing_other_readers(tmp_path: Path) -> None:
+    ledger = LaunchLedger(tmp_path / "launches.jsonl")
+    ledger.record_launch(_launch("slot-1", "e1", "launched", 1.0))
+    ledger.record_idle(slot_id="slot-1", cause="cap_full", timestamp=2.0)
+    ledger.record_park_notification(slot_id="slot-1", entry_id="e1", timestamp=3.0)
+    ledger.record_card_move(
+        CardMoveRecord(slot_id="slot-2", card_id="c1", column="In progress", moved=True, cause=None, timestamp=4.0)
+    )
+    ledger.record_card_move(
+        CardMoveRecord(
+            slot_id="slot-3", card_id="c2", column="Ready", moved=False, cause="github_backoff", timestamp=5.0
+        )
+    )
+    rows = ledger.card_move_rows()
+    assert [(row["card_id"], row["column"], row["moved"]) for row in rows] == [
+        ("c1", "In progress", True),
+        ("c2", "Ready", False),
+    ]
+    assert [row["kind"] for row in rows] == ["card_move", "card_move"]
+    assert ledger.launched_entry_ids() == {"e1"}
+    assert ledger.park_notified_slot_ids() == {"slot-1"}

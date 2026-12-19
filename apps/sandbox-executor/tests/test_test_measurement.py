@@ -1,7 +1,12 @@
 import subprocess
 
 import pytest
-from sandbox_executor.entrypoint.test_measurement import parse_pytest_counts, run_test_task
+from sandbox_executor.entrypoint.test_measurement import (
+    TEST_TIMEOUT_ENV,
+    configured_timeout,
+    parse_pytest_counts,
+    run_test_task,
+)
 
 from tests.leak_assertions import assert_no_leak, make_gh_probe
 
@@ -73,3 +78,19 @@ def test_null_rate_never_pairs_with_clean_exit_and_no_error() -> None:
     for out, code in (("", 0), ("no tests ran in 0.1s", 5), ("3 passed in 1s", 0), ("1 failed in 1s", 1)):
         m = run_test_task("/w", _runner(out, returncode=code))
         assert (m.rate is None) == bool(m.run_error)
+
+
+def test_default_timeout_is_the_scaled_floor(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv(TEST_TIMEOUT_ENV, raising=False)
+    assert configured_timeout() == 1680.0
+
+
+def test_valid_timeout_override_wins(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(TEST_TIMEOUT_ENV, "120")
+    assert configured_timeout() == 120.0
+
+
+@pytest.mark.parametrize("raw", ["lots", "0", "-5", ""])
+def test_invalid_timeout_falls_back_to_the_scaled_floor(monkeypatch: pytest.MonkeyPatch, raw: str) -> None:
+    monkeypatch.setenv(TEST_TIMEOUT_ENV, raw)
+    assert configured_timeout() == 1680.0

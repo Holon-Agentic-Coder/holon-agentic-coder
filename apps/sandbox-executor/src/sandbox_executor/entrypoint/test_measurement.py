@@ -8,6 +8,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 
 from sandbox_executor.entrypoint.review_verification import MISSING_TOOL_EXIT_CODE, missing_tool_result
+from sandbox_executor.entrypoint.suite_budget import scaled_suite_timeout
 from sandbox_executor.entrypoint.test_slots import full_suite_slot
 from sandbox_executor.entrypoint.uv_lock import frozen_env
 from sandbox_executor.env_resolve import env_value
@@ -74,8 +75,8 @@ def configured_timeout() -> float:
     try:
         value = float(env_value(TEST_TIMEOUT_ENV, ""))
     except ValueError:
-        return DEFAULT_TEST_TIMEOUT_SECONDS
-    return value if value > 0 else DEFAULT_TEST_TIMEOUT_SECONDS
+        return scaled_suite_timeout(DEFAULT_TEST_TIMEOUT_SECONDS)
+    return value if value > 0 else scaled_suite_timeout(DEFAULT_TEST_TIMEOUT_SECONDS)
 
 
 def run_in_process_group(

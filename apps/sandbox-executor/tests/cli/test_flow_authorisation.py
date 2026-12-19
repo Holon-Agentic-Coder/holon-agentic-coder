@@ -521,3 +521,33 @@ def test_parser_still_rejects_the_removed_skip_review_flag(
     stderr = capsys.readouterr().err
     assert "unrecognized arguments: --skip-review" in stderr
     assert _authorisation_lines(stderr) == []
+
+
+def test_maintainer_authorised_accepts_the_matching_token(tmp_path: Path) -> None:
+    token = make_probe("m")
+    token_file = _write_token_file(tmp_path, f"{token}\nan ignored second line\n")
+    assert flow_authorisation.maintainer_authorised(_host_env(token_file, token)) is True
+
+
+def test_maintainer_authorised_refuses_a_mismatched_token(tmp_path: Path) -> None:
+    token_file = _write_token_file(tmp_path, f"{make_probe('m')}\n")
+    assert flow_authorisation.maintainer_authorised(_host_env(token_file, make_probe("x"))) is False
+
+
+def test_maintainer_authorised_refuses_when_the_token_file_is_missing(tmp_path: Path) -> None:
+    assert flow_authorisation.maintainer_authorised(_host_env(tmp_path / "missing", make_probe("m"))) is False
+
+
+def test_maintainer_authorised_refuses_when_the_variable_is_unset(tmp_path: Path) -> None:
+    token_file = _write_token_file(tmp_path, f"{make_probe('m')}\n")
+    assert flow_authorisation.maintainer_authorised(_host_env(token_file)) is False
+
+
+def test_maintainer_authorised_reads_the_process_environment_by_default(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    token = make_probe("m")
+    monkeypatch.setenv(TOKEN_FILE_VARIABLE, str(_write_token_file(tmp_path, f"{token}\n")))
+    assert flow_authorisation.maintainer_authorised() is False
+    monkeypatch.setenv(TOKEN_VARIABLE, token)
+    assert flow_authorisation.maintainer_authorised() is True

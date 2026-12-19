@@ -325,6 +325,37 @@ def test_the_work_item_issue_in_the_origin_is_not_written_twice():
     assert generate_semantic_pr_metadata(LINK_INTENT, LINK_PLAN, links=links)[1] == NO_LINK_BODY
 
 
+CHILD_ISSUE = "Holon-Agentic-Coder/holon-agentic-coder#99"
+
+
+def test_a_child_launch_closes_the_launched_issue_and_only_refs_the_parent_work_item():
+    links = pull_request_links(CHILD_ISSUE, [], "Holon-Agentic-Coder/holon-agentic-coder")
+    body = generate_semantic_pr_metadata(LINK_INTENT, LINK_PLAN, links=links)[1]
+    lines = body.splitlines()
+    assert "Refs #42" in lines
+    assert lines[-1] == f"Closes {CHILD_ISSUE}"
+    assert "Closes #42" not in lines
+
+
+def test_a_legacy_single_card_intent_keeps_its_closing_line():
+    links = pull_request_links(HAC_ISSUE, [], "Holon-Agentic-Coder/holon-agentic-coder")
+    assert generate_semantic_pr_metadata(LINK_INTENT, LINK_PLAN, links=links)[1] == NO_LINK_BODY
+    assert generate_semantic_pr_metadata(LINK_INTENT, LINK_PLAN)[1] == NO_LINK_BODY
+
+
+def test_an_unknown_origin_keeps_the_work_item_closing_line():
+    links = pull_request_links("octo/widgets#7", [], None)
+    body = generate_semantic_pr_metadata(LINK_INTENT, LINK_PLAN, links=links)[1]
+    assert body == f"{NO_LINK_BODY}\nCloses octo/widgets#7"
+
+
+def test_a_case_different_origin_slug_is_the_same_issue():
+    links = pull_request_links(
+        "HOLON-AGENTIC-CODER/holon-agentic-coder#42", [], "Holon-Agentic-Coder/holon-agentic-coder"
+    )
+    assert generate_semantic_pr_metadata(LINK_INTENT, LINK_PLAN, links=links)[1] == NO_LINK_BODY
+
+
 def test_a_referenced_work_item_still_gets_the_closing_line():
     intent = {**LINK_INTENT, "work_item_close": False}
     links = pull_request_links(HAC_ISSUE, [], "Holon-Agentic-Coder/holon-agentic-coder")

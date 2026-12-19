@@ -30,16 +30,29 @@ def test_the_antigravity_default_model_is_named_only_by_its_runner_spec() -> Non
     assert naming_modules == {"runners/antigravity.py"}
 
 
-def test_default_model_for_returns_the_mapped_model() -> None:
-    assert agent_capabilities.default_model_for("claude-agent") == agent_capabilities.DEFAULT_MODELS["claude"]
+def test_no_source_module_defines_a_default_model_lookup() -> None:
+    needle = "def default_model" + "_for"
+    offenders = [path for path in SRC_ROOT.rglob("*.py") if needle in path.read_text(encoding="utf-8")]
+
+    assert offenders == []
 
 
-@pytest.mark.parametrize("runner", ["unknown-runner", ""])
-def test_default_model_for_refuses_a_runner_without_a_mapped_model(runner: str) -> None:
-    with pytest.raises(agent_capabilities.UnmappedAgentRunnerError, match="has no default model") as raised:
-        agent_capabilities.default_model_for(runner)
+@pytest.mark.parametrize("agent", [*sorted(agent_capabilities.DEFAULT_MODELS), "unknown-runner"])
+@pytest.mark.parametrize("model", [None, "", "   "])
+def test_normalise_model_and_effort_refuses_a_missing_model(agent: str, model: str | None) -> None:
+    with pytest.raises(agent_capabilities.MissingModelError, match="Model is mandatory"):
+        agent_capabilities.normalise_model_and_effort(agent, model)
 
-    assert isinstance(raised.value, ValueError)
+
+@pytest.mark.parametrize("model", [None, ""])
+def test_an_empty_model_never_resolves_to_the_antigravity_default(model: str | None) -> None:
+    with pytest.raises(agent_capabilities.MissingModelError):
+        agent_capabilities.normalise_model_and_effort("antigravity-agent", model)
+
+
+def test_missing_model_error_is_one_class_across_modules() -> None:
+    assert agent_defaults.MissingModelError is agent_capabilities.MissingModelError
+    assert issubclass(agent_capabilities.MissingModelError, ValueError)
 
 
 def test_resolve_model_without_a_model_for_an_unmapped_runner_raises_missing_model() -> None:

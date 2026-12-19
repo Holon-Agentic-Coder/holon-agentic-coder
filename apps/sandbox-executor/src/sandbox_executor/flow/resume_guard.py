@@ -89,8 +89,9 @@ def _discard_halt_resume_error(
     execution = str(payload.get("execution_id") or "unknown")
     return (
         f"Cannot resume at stage '{FlowStage.EXECUTE.value}': execution '{execution}' halted-needs-recut after "
-        "the executor deliberately halted on the plan's discard criterion; a re-cut of the intent or plan is "
-        "required before Stage 3 can run again on the same intent and plan. The checkpoint was left unchanged."
+        "the executor deliberately halted on the plan's discard criterion; amend the intent or plan and resume the "
+        "flow from its checkpoint with --amend-intent before Stage 3 can run again; the same intent and plan will "
+        "not run Stage 3 again. The checkpoint was left unchanged."
     )
 
 

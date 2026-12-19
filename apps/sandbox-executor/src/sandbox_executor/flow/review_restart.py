@@ -10,10 +10,10 @@ from sandbox_executor.flow.dispatch import _stage_failure
 from sandbox_executor.flow.github.approval_invalidation import gh_comment_poster
 from sandbox_executor.flow.github.ci_final_head import _bookkeeping_only, _git_changed_paths
 from sandbox_executor.flow.github.ci_head_checks import FAILED, PASSED
-from sandbox_executor.flow.github.ci_reverify import _same_commit, approved_head_of
+from sandbox_executor.flow.github.ci_reverify import _consensus_of, _same_commit, approved_head_of
 from sandbox_executor.flow.github.pr_head import pr_head_sha
 from sandbox_executor.flow.review.approval_carry_over import merged_head_coverage
-from sandbox_executor.flow.review.approval_coverage import CHANGED
+from sandbox_executor.flow.review.approval_coverage import CHANGED, SAME_FINGERPRINT
 from sandbox_executor.flow.review.consensus_withdrawal import (
     WithdrawalSeams,
     withdraw_consensus,
@@ -45,6 +45,7 @@ _ALREADY_PUSHED = "the calibration commits are already pushed"
 _NOT_PUSHED = "no calibration commit was pushed to the execution branch"
 _NO_COMMIT_ON_HEAD = "No calibration commit was pushed for this head."
 _COMMITS_ON_HEAD = "This head carries the pushed calibration commits."
+_NONE_RECORDED = "none recorded"
 
 
 def _execution_head(context: FlowContext, seams: MergedHeadSeams) -> str | None:
@@ -127,6 +128,19 @@ def _defer_head_ci(context: FlowContext, approved: str, head: str, annotation: d
     return record
 
 
+def _recorded_or_none(value: Any) -> str:
+    return _NONE_RECORDED if value is None or value == "" else str(value)
+
+
+def _log_covering_approval(context: FlowContext, head: str, approved: str) -> None:
+    consensus = _consensus_of(context)
+    iteration, fingerprint = (_recorded_or_none(consensus.get(key)) for key in ("iterations", "approval_fingerprint"))
+    context.log(
+        f"Stage 5 approval covering final head {head}: iteration {iteration}, approved head {approved}, "
+        f"fingerprint {fingerprint}"
+    )
+
+
 def _gate_head(
     context: FlowContext, seams: MergedHeadSeams, defer_ci_wait: bool
 ) -> tuple[StageResult | None, dict[str, Any]]:
@@ -144,8 +158,11 @@ def _gate_head(
         context.log(
             f"Stage 5 relies on Stage 4 CI for head {head} (approved {approved}). {format_merged_head_ci(record)}"
         )
+        _log_covering_approval(context, head, approved)
         return None, record
     coverage, annotation = merged_head_coverage(context, approved, head)
+    if coverage == SAME_FINGERPRINT:
+        _log_covering_approval(context, head, approved)
     # why: a PR-own change that differs from the approved one sends Stage 4 to review it again.
     if coverage == CHANGED:
         return _decide(context, start, annotation, seams)

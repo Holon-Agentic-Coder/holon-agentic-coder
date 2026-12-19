@@ -48,6 +48,13 @@ def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) ->
         help="Coverage record JSON mapping each acceptance item to its criterion, with excluded reasons, full_suite "
         "and maintainer_instruction; use together with --issue. No LLM is called.",
     )
+    parser.add_argument(
+        "--full-suite",
+        choices=("required", "deferred"),
+        default="required",
+        help="Whether --coverage must carry a passing full-suite run (default: required); deferred skips the passing "
+        "full-suite run requirement and leaves it to Stage 3.",
+    )
     add_runner_options(parser)
     parser.set_defaults(_run=run)
 
@@ -82,6 +89,10 @@ def _host_local_model_error(args: argparse.Namespace) -> str | None:
     return None
 
 
+def _full_suite_deferred(args: argparse.Namespace) -> bool:
+    return getattr(args, "full_suite", "required") == "deferred"
+
+
 def _issue_coverage_errors(args: argparse.Namespace) -> list[str]:
     issue = getattr(args, "issue", None)
     if issue is None:
@@ -94,7 +105,13 @@ def _issue_coverage_errors(args: argparse.Namespace) -> list[str]:
         markdown = issue_coverage.fetch_issue_markdown(issue)
     except issue_coverage.CoverageRecordError as exc:
         return [str(exc)]
-    return issue_coverage.issue_coverage_errors(markdown, record)
+    return issue_coverage.issue_coverage_errors(markdown, record, defer_full_suite=_full_suite_deferred(args))
+
+
+def _with_full_suite_deferral(report: StaticLaunchReport, args: argparse.Namespace) -> StaticLaunchReport:
+    if getattr(args, "issue", None) is None or not _full_suite_deferred(args):
+        return report
+    return dataclasses.replace(report, warnings=(*report.warnings, issue_coverage.FULL_SUITE_DEFERRED))
 
 
 def run(args: argparse.Namespace) -> int:
@@ -103,6 +120,7 @@ def run(args: argparse.Namespace) -> int:
         report = dataclasses.replace(report, ok=False, errors=(*report.errors, local_error))
     if issue_errors := _issue_coverage_errors(args):
         report = dataclasses.replace(report, ok=False, errors=(*report.errors, *issue_errors))
+    report = _with_full_suite_deferral(report, args)
     if args.json:
         print(json.dumps(report.to_dict(), indent=2))
     else:

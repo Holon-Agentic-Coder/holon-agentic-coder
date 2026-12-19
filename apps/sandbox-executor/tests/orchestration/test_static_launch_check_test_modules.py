@@ -4,9 +4,9 @@ import json
 from pathlib import Path
 
 import pytest
-
 from sandbox_executor.orchestration import StaticLaunchReport, run_static_launch_check
 from sandbox_executor.orchestration.static_launch_check import TEST_MODULE_MAX_LINES, is_test_module
+
 from scripts.check_module_budgets import TEST_MODULE_MAX_LINES as CI_TEST_MODULE_MAX_LINES
 
 BUDGET_FILE = "holon-config/hygiene/module_budgets.json"

@@ -8,10 +8,7 @@ from typing import Any
 
 from sandbox_executor.git_repository import run_git
 
-GLOB_CHARACTERS = frozenset("*?[]{}")
 _PATH_TOKEN_RE = re.compile(r"[A-Za-z0-9_./-]*[A-Za-z0-9_-]\.[A-Za-z0-9_-]+")
-_WRAPPINGS = ("`", "\"'", "[]")
-_TRAILING_PUNCTUATION = ".,:;!?"
 
 
 @dataclass(frozen=True)
@@ -20,28 +17,10 @@ class InferredFile:
     reason: str
 
 
-def _strip_wrapping(token: str) -> str:
-    stripped = token
-    while True:
-        before = stripped
-        for wrapper in _WRAPPINGS:
-            stripped = stripped.strip(wrapper)
-        stripped = stripped.rstrip(_TRAILING_PUNCTUATION)
-        stripped = stripped.removeprefix("./")
-        if stripped == before:
-            return stripped
-
-
-def _is_candidate(token: str) -> bool:
-    return bool(token) and not token.endswith("/") and not GLOB_CHARACTERS & set(token)
-
-
 def _candidate_tokens(body: str) -> Iterator[str]:
     for line in body.splitlines():
         for token in _PATH_TOKEN_RE.findall(line):
-            candidate = _strip_wrapping(token)
-            if _is_candidate(candidate):
-                yield candidate
+            yield token.removeprefix("./")
 
 
 def _basename_index(paths: Collection[str]) -> dict[str, list[str]]:

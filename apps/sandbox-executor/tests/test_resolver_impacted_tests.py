@@ -1,12 +1,15 @@
 from __future__ import annotations
 
+import os
 import subprocess
 from pathlib import Path
 from typing import Any
 
+import pytest
 from sandbox_executor.entrypoint import review_loop_verify
 from sandbox_executor.entrypoint.resolver_test_failure import ResolverTestVerdict
 from sandbox_executor.entrypoint.review_loop_prompt import FindingRow, _build_resolver_prompt
+from sandbox_executor.test_slots import SLOT_DIR_NAME
 
 CHANGED_STATUS = " M pkg/widget.py\0"
 FULL_SUITE = ["uv", "run", "task", "test"]
@@ -158,3 +161,78 @@ def test_targeted_failure_routes_through_resolver_test_verdict(tmp_path: Path, m
     assert tests_ok is False
     assert "pre-existing on the base" in (message or "")
     assert IMPACTED_RUN in runner.uv_runs()
+
+
+def _slots_in(repo: Path) -> list[str]:
+    root = repo / ".git" / SLOT_DIR_NAME
+    return sorted(os.listdir(root)) if root.exists() else []
+
+
+def test_verify_tests_holds_and_releases_slot_for_full_suite(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    repo = _repo_with_impacted_test(tmp_path)
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    monkeypatch.setenv("HOLON_TEST_SLOTS", "2")
+    slots_during_uv: list[list[str]] = []
+
+    def run_cmd(args: list[str], **_: Any) -> subprocess.CompletedProcess[str]:
+        if args[:2] == ["git", "status"]:
+            return subprocess.CompletedProcess(args, 0, stdout=CHANGED_STATUS, stderr="")
+        if args[0] == "uv":
+            slots_during_uv.append(_slots_in(repo))
+        return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+
+    callbacks = review_loop_verify.VerifyCallbacks(
+        run_cmd=run_cmd, check_lockfile=lambda _repo: None, run_markdown_gate=lambda *a, **k: None
+    )
+    outcome = review_loop_verify._verify_tests(str(repo), 1, callbacks=callbacks, remote_ci_enabled=False)
+
+    assert outcome == (True, True, None)
+    assert slots_during_uv == [["slot-0"]]
+    assert _slots_in(repo) == []
+
+
+def test_verify_tests_releases_slot_when_full_suite_raises(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    repo = _repo_with_impacted_test(tmp_path)
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    monkeypatch.setenv("HOLON_TEST_SLOTS", "2")
+    slots_during_uv: list[list[str]] = []
+
+    def run_cmd(args: list[str], **_: Any) -> subprocess.CompletedProcess[str]:
+        if args[:2] == ["git", "status"]:
+            return subprocess.CompletedProcess(args, 0, stdout=CHANGED_STATUS, stderr="")
+        if args[0] == "uv":
+            slots_during_uv.append(_slots_in(repo))
+            raise RuntimeError("boom")
+        return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+
+    callbacks = review_loop_verify.VerifyCallbacks(
+        run_cmd=run_cmd, check_lockfile=lambda _repo: None, run_markdown_gate=lambda *a, **k: None
+    )
+    with pytest.raises(RuntimeError, match="boom"):
+        review_loop_verify._verify_tests(str(repo), 1, callbacks=callbacks, remote_ci_enabled=False)
+
+    assert slots_during_uv == [["slot-0"]]
+    assert _slots_in(repo) == []
+
+
+def test_verify_tests_takes_no_slot_for_targeted_impacted_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    repo = _repo_with_impacted_test(tmp_path)
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    monkeypatch.setenv("HOLON_TEST_SLOTS", "2")
+    slots_during_uv: list[list[str]] = []
+
+    def run_cmd(args: list[str], **_: Any) -> subprocess.CompletedProcess[str]:
+        if args[:2] == ["git", "status"]:
+            return subprocess.CompletedProcess(args, 0, stdout=CHANGED_STATUS, stderr="")
+        if args[0] == "uv":
+            slots_during_uv.append(_slots_in(repo))
+        return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+
+    callbacks = review_loop_verify.VerifyCallbacks(
+        run_cmd=run_cmd, check_lockfile=lambda _repo: None, run_markdown_gate=lambda *a, **k: None
+    )
+    outcome = review_loop_verify._verify_tests(str(repo), 1, callbacks=callbacks, remote_ci_enabled=True)
+
+    assert outcome == (True, True, None)
+    assert slots_during_uv == [[]]
+    assert not (repo / ".git" / SLOT_DIR_NAME).exists()

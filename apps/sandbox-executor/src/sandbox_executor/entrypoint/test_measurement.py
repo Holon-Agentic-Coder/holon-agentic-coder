@@ -9,10 +9,10 @@ from dataclasses import dataclass
 
 from sandbox_executor.entrypoint.review_verification import MISSING_TOOL_EXIT_CODE, missing_tool_result
 from sandbox_executor.entrypoint.suite_budget import scaled_suite_timeout
-from sandbox_executor.entrypoint.test_slots import full_suite_slot
 from sandbox_executor.entrypoint.uv_lock import frozen_env
 from sandbox_executor.env_resolve import env_value
 from sandbox_executor.redaction import redact_agent_secrets
+from sandbox_executor.test_slots import full_suite_slot
 
 TEST_COMMAND = ["uv", "run", "task", "test"]
 TEST_TIMEOUT_ENV = "HOLON_TEST_MEASUREMENT_TIMEOUT_SECONDS"

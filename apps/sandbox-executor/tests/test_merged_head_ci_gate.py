@@ -20,6 +20,8 @@ from sandbox_executor.flow.review.merged_head_gate import MergedHeadSeams, forma
 from sandbox_executor.flow.review_restart import stage5_merged_head_gate
 from sandbox_executor.ledger import read_merged_rows
 
+from tests.worktree_fixtures import init_feature_worktree
+
 BRANCH = "I-1-x/P-1-A/E-1-A/_"
 APPROVED = "a" * 40
 MERGED = "b" * 40
@@ -609,3 +611,144 @@ def test_genuine_second_cancellation_after_rerun_starts_fails_closed(tmp_path: P
     assert record["state"] == "failed_closed"
     assert "cancelled twice" in record["reason"]
     assert fakes.reruns == ["12"]
+
+
+RECORDED_ITERATION = 2
+NONE_RECORDED = "none recorded"
+LEDGER_KB_AND_CALIBRATION_PATHS = (
+    "holon-knowledge/ledger/executions.jsonl",
+    "holon-knowledge/kb/failure_modes/KB-failure-x.json",
+    "plans/I-x/P-x_calibration.md",
+)
+
+
+def covering_line(
+    head: str, approved: str = APPROVED, iteration: object = RECORDED_ITERATION, fingerprint: str = FINGERPRINT
+) -> str:
+    return (
+        f"Stage 5 approval covering final head {head}: iteration {iteration}, approved head {approved}, "
+        f"fingerprint {fingerprint}"
+    )
+
+
+def _messages(ctx: FlowContext) -> list[str]:
+    return [line.split("] ", 1)[-1] for line in ctx.logs]
+
+
+def _covering_lines(ctx: FlowContext) -> list[str]:
+    return [message for message in _messages(ctx) if message.startswith("Stage 5 approval covering final head")]
+
+
+def _record_iteration_and_fingerprint(ctx: FlowContext) -> FlowContext:
+    consensus = ctx.stage_results["review"].payload["consensus"]
+    consensus.update(iterations=RECORDED_ITERATION, approval_fingerprint=FINGERPRINT)
+    return ctx
+
+
+def _assert_the_approval_is_kept(ctx: FlowContext, stopped: StageResult | None, record: dict, fakes: Fakes) -> None:
+    assert stopped is None
+    assert record["state"] == "stage4"
+    assert fakes.probed == []
+    consensus = ctx.stage_results["review"].payload["consensus"]
+    assert consensus["approved"] is True and "withdrawn" not in consensus
+    assert "review_restart" not in ctx.stage_results["review"].payload
+
+
+def test_a_head_moved_only_by_ledger_kb_and_calibration_files_keeps_the_approval(tmp_path: Path) -> None:
+    ctx = _record_iteration_and_fingerprint(_approved_ctx(tmp_path))
+    asked: list[tuple[str, str]] = []
+
+    def ledger_kb_and_calibration_move(approved: str, head: str) -> bool:
+        asked.append((approved, head))
+        return (approved, head) == (APPROVED, MERGED)
+
+    posted: list[str] = []
+    fakes = Fakes([check("unit", "failure")])
+    seams = fakes.seams(
+        head_reader=lambda: MERGED,
+        bookkeeping_move=ledger_kb_and_calibration_move,
+        withdrawal=_withdrawal_seams(posted),
+    )
+    stopped, record = stage5_merged_head_gate(ctx, seams)
+    _assert_the_approval_is_kept(ctx, stopped, record, fakes)
+    assert asked == [(APPROVED, MERGED)]
+    assert posted == []
+
+
+def _commit(repo: Path, paths: tuple[str, ...], message: str) -> str:
+    for path in paths:
+        (repo / path).parent.mkdir(parents=True, exist_ok=True)
+        (repo / path).write_text(message + "\n")
+    git = ["git", "-C", str(repo), "-c", "user.email=t@holon.test", "-c", "user.name=T", "-c", "commit.gpgsign=false"]
+    subprocess.run([*git, "add", "-A"], check=True, capture_output=True)
+    subprocess.run([*git, "commit", "-q", "-m", message], check=True, capture_output=True)
+    head = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], check=True, capture_output=True, text=True)
+    return head.stdout.strip()
+
+
+def test_git_classifies_ledger_kb_and_calibration_commits_as_bookkeeping_and_keeps_the_approval(
+    tmp_path: Path,
+) -> None:
+    repo = Path(init_feature_worktree(tmp_path / "repo"))
+    approved = _commit(repo, ("src/app.py",), "approved change")
+    head = _commit(repo, LEDGER_KB_AND_CALIBRATION_PATHS, "ledger, kb and calibration")
+    ctx = _ctx(repo)
+    ctx.stage_results["review"] = approved_review(target_commit=approved)
+    _record_iteration_and_fingerprint(ctx)
+    posted: list[str] = []
+    fakes = Fakes([check("unit", "failure")])
+    seams = fakes.seams(head_reader=lambda: head, withdrawal=_withdrawal_seams(posted))
+    stopped, record = stage5_merged_head_gate(ctx, seams)
+    _assert_the_approval_is_kept(ctx, stopped, record, fakes)
+    assert posted == []
+    assert _covering_lines(ctx) == [covering_line(head, approved=approved)]
+
+
+@pytest.mark.parametrize(("head", "bookkeeping"), [(APPROVED, False), (MERGED, True)])
+def test_the_head_the_approval_covers_logs_its_iteration_head_and_fingerprint(
+    tmp_path: Path, head: str, bookkeeping: bool
+) -> None:
+    ctx = _record_iteration_and_fingerprint(_approved_ctx(tmp_path))
+    stopped, _ = stage5_merged_head_gate(ctx, _seams(Fakes([check()]), head=head, bookkeeping=bookkeeping))
+    assert stopped is None
+    assert _covering_lines(ctx) == [covering_line(head)]
+    relies = f"Stage 5 relies on Stage 4 CI for head {head} (approved {APPROVED})."
+    assert any(message.startswith(relies) for message in _messages(ctx))
+
+
+def test_a_carried_approval_logs_the_approval_covering_the_merged_head(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ctx, _ = _fingerprinted_ctx(tmp_path, FINGERPRINT, monkeypatch)
+    ctx.stage_results["review"].payload["consensus"]["iterations"] = RECORDED_ITERATION
+    stopped, record = stage5_merged_head_gate(ctx, _seams(Fakes([check()])))
+    assert stopped is None and record["state"] == "passed"
+    assert _covering_lines(ctx) == [covering_line(MERGED)]
+    carried = f"approval carried over from {APPROVED} to {MERGED} (fingerprint {FINGERPRINT})"
+    assert f"Merged-head CI gate: {carried}; waiting for CI on {MERGED}." in _messages(ctx)
+    assert record["approval_carry_over"] == {
+        "approved_head": APPROVED,
+        "merged_head": MERGED,
+        "approval_fingerprint": FINGERPRINT,
+    }
+
+
+def test_a_consensus_without_iteration_or_fingerprint_logs_none_recorded(tmp_path: Path) -> None:
+    ctx = _approved_ctx(tmp_path)
+    stage5_merged_head_gate(ctx, _seams(Fakes([check()]), head=APPROVED))
+    assert _covering_lines(ctx) == [covering_line(APPROVED, iteration=NONE_RECORDED, fingerprint=NONE_RECORDED)]
+
+
+@pytest.mark.parametrize(
+    ("merged_fingerprint", "recorded"),
+    [(OTHER_FINGERPRINT, True), (OTHER_FINGERPRINT, False), (None, True)],
+    ids=["changed-change", "legacy-approval", "unreadable-merged-fingerprint"],
+)
+def test_a_head_the_approval_does_not_cover_logs_no_covering_approval(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, merged_fingerprint: str | None, recorded: bool
+) -> None:
+    ctx, _ = _fingerprinted_ctx(tmp_path, merged_fingerprint, monkeypatch)
+    if not recorded:
+        del ctx.stage_results["review"].payload["consensus"]["approval_fingerprint"]
+    stage5_merged_head_gate(ctx, _seams(Fakes([check()]), withdrawal=_withdrawal_seams([])))
+    assert _covering_lines(ctx) == []

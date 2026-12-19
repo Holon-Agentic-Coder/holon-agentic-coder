@@ -113,8 +113,15 @@ def recording_flow_run(args: argparse.Namespace, argv: list[str] | None) -> Gene
 def _tee_unless_logged(stream: TextIO, log_file: TextIO) -> TextIO:
     # why: a detached child's fd 1/2 already append to the slug log, so teeing them too would log every line twice
     if _writes_to_same_file(stream, log_file):
+        _line_buffer(stream)
         return stream
     return cast(TextIO, _TeeStream(stream, log_file))
+
+
+def _line_buffer(stream: TextIO) -> None:
+    # why: a file-backed stdout is block-buffered, so flow lines would lag and land after grandchild output
+    with contextlib.suppress(AttributeError, OSError, ValueError):
+        cast(Any, stream).reconfigure(line_buffering=True)
 
 
 def _writes_to_same_file(stream: TextIO, log_file: TextIO) -> bool:

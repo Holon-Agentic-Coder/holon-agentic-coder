@@ -128,6 +128,8 @@ def _wait_for_log_text(log_path: Any, expected: str) -> str:
 def _spawn_into_log(tmp_path: Any, monkeypatch: pytest.MonkeyPatch, slug: str, child_body: str) -> Any:
     # why: an inherited PYTHONPATH may name another checkout, so the child must import the code under test
     monkeypatch.setenv("PYTHONPATH", str(Path(flow_detach.__file__).parents[3]))
+    # why: an ambient PYTHONUNBUFFERED would hide block-buffered child output in the log
+    monkeypatch.delenv("PYTHONUNBUFFERED", raising=False)
     intent_file = _write_intent(tmp_path, slug)
     logs = tmp_path / "logs"
     logs.mkdir()

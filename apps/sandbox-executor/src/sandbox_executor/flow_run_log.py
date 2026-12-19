@@ -75,7 +75,8 @@ def resume_kind_for(args: argparse.Namespace) -> str:
 
 @contextlib.contextmanager
 def recording_flow_run(args: argparse.Namespace, argv: list[str] | None) -> Generator[None]:
-    if getattr(args, "command", None) != "flow":
+    # why: a detaching parent only spawns the child, which records the real run, so recording it adds a phantom attempt
+    if getattr(args, "command", None) != "flow" or getattr(args, "detach", False):
         yield
         return
     slug = resolve_flow_run_slug(args)

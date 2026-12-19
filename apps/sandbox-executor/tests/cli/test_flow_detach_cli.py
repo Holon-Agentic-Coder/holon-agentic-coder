@@ -91,7 +91,7 @@ def test_detach_prints_pid_and_log_path_and_does_not_run_the_flow(
         "2",
     ]
     assert cwd == str(tmp_path)
-    assert os.path.isdir(logs)
+    assert os.listdir(logs) == []
 
 
 def test_detached_command_drops_only_the_detach_flag() -> None:

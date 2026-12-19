@@ -18,16 +18,20 @@ from sandbox_executor.orchestration.superseded_prs import OpenPullRequest
 
 GhRunner = Callable[[Sequence[str]], subprocess.CompletedProcess[str]]
 
-OPEN_PULL_REQUEST_FIELDS = "number,headRefName,body,comments,files,isDraft"
+OPEN_PULL_REQUEST_FIELDS = "number,headRefName,body,comments,files,isDraft,isCrossRepository"
+REPLACEMENT_FIELDS = "state,url,mergeCommit,comments"
 CLOSING_REFERENCE = re.compile(r"\b(?:Closes|Refs) #(?P<number>[1-9]\d*)")
 STATE_BY_GH = {"MERGED": REPLACEMENT_MERGED, "CLOSED": REPLACEMENT_CLOSED_UNMERGED, "OPEN": REPLACEMENT_OPEN}
 # why: the branch name comes from a pull request, so it must never start with '-' and be read as a git option
 SAFE_BRANCH = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]*")
+# why: mirrors superseded_pr_settlement.closed_by_marker, which a test pins against this pattern
+CLOSED_BY_MARKER = re.compile(r"<!-- holon-pr-closed-superseded-by:#(?P<number>[1-9]\d*) -->")
 
 
 @dataclass(frozen=True)
 class HeadedPullRequest(OpenPullRequest):
     head_ref_name: str = ""
+    is_cross_repository: bool = False
 
 
 @dataclass(frozen=True)
@@ -35,6 +39,7 @@ class ReplacementSnapshot:
     state: str
     url: str
     merge_commit: str
+    closed_by: int | None = None
 
 
 @dataclass(frozen=True)
@@ -65,13 +70,14 @@ def read_open_pull_requests(gh: GhRunner) -> tuple[OpenPullRequest, ...] | None:
 
 
 def read_replacement(gh: GhRunner, number: int) -> ReplacementSnapshot | None:
-    payload = _json_output(gh(["pr", "view", str(number), "--json", "state,url,mergeCommit"]))
+    payload = _json_output(gh(["pr", "view", str(number), "--json", REPLACEMENT_FIELDS]))
     if not isinstance(payload, dict) or payload.get("state") not in STATE_BY_GH:
         return None
     return ReplacementSnapshot(
         state=STATE_BY_GH[payload["state"]],
         url=str(payload.get("url") or ""),
         merge_commit=str((payload.get("mergeCommit") or {}).get("oid") or ""),
+        closed_by=_closed_by(_comment_bodies(payload)),
     )
 
 
@@ -99,11 +105,23 @@ def _pull_request_from_row(row: Mapping[str, Any]) -> HeadedPullRequest:
         number=number,
         card_id=card_id_from_body(number, body),
         body=body,
-        comments=tuple(str(comment.get("body") or "") for comment in row.get("comments") or ()),
+        comments=_comment_bodies(row),
         files=tuple(str(changed["path"]) for changed in row.get("files") or ()),
         is_draft=bool(row.get("isDraft", False)),
         head_ref_name=str(row.get("headRefName") or ""),
+        is_cross_repository=bool(row.get("isCrossRepository", False)),
     )
+
+
+def _comment_bodies(payload: Mapping[str, Any]) -> tuple[str, ...]:
+    return tuple(str(comment.get("body") or "") for comment in payload.get("comments") or ())
+
+
+def _closed_by(comments: tuple[str, ...]) -> int | None:
+    for comment in comments:
+        if match := CLOSED_BY_MARKER.search(comment):
+            return int(match["number"])
+    return None
 
 
 def _require_success(completed: subprocess.CompletedProcess[str], action: str) -> subprocess.CompletedProcess[str]:

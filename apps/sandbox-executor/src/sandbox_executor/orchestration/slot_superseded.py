@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import partial
 
 from sandbox_executor.orchestration.card_moves import EVENT_PARK
@@ -78,10 +78,11 @@ def settle_superseded_pass(
         now=now,
     )
     results: list[ClosingResult] = []
-    for replacement in root_replacements(records):
-        snapshot = sources.read_replacement(replacement)
-        if snapshot is not None:
-            results.extend(_settle_one(context, replacement, snapshot))
+    for root in root_replacements(records):
+        resolved = _follow_closed_replacements(sources, root)
+        if resolved is not None:
+            replacement, snapshot, closed = resolved
+            results.extend(_settle_one(_relinked(context, closed, replacement), replacement, snapshot))
     return tuple(results)
 
 
@@ -99,8 +100,34 @@ def _head_branches(open_pull_requests: tuple[OpenPullRequest, ...]) -> dict[int,
     return {
         request.number: request.head_ref_name
         for request in open_pull_requests
-        if isinstance(request, HeadedPullRequest) and request.head_ref_name
+        # why: a fork's head branch lives in another repository, so a same-named origin branch must never be pruned
+        if isinstance(request, HeadedPullRequest) and request.head_ref_name and not request.is_cross_repository
     }
+
+
+def _follow_closed_replacements(
+    sources: SupersededSources, replacement: int
+) -> tuple[int, ReplacementSnapshot, frozenset[int]] | None:
+    # why: a replacement closed against a later one (its chain's own close failed mid-pass) is not closed unmerged
+    closed: set[int] = set()
+    snapshot = sources.read_replacement(replacement)
+    while snapshot is not None and snapshot.state == REPLACEMENT_CLOSED_UNMERGED and snapshot.closed_by is not None:
+        if snapshot.closed_by in closed or snapshot.closed_by == replacement:
+            break
+        closed.add(replacement)
+        replacement = snapshot.closed_by
+        snapshot = sources.read_replacement(replacement)
+    return None if snapshot is None else (replacement, snapshot, frozenset(closed))
+
+
+def _relinked(context: _PassContext, closed: frozenset[int], replacement: int) -> _PassContext:
+    if not closed:
+        return context
+    records = tuple(
+        replace(record, replacement=replacement) if record.replacement in closed else record
+        for record in context.records
+    )
+    return replace(context, records=records)
 
 
 def _already_parked(context: _PassContext, replacement: int, snapshot: ReplacementSnapshot) -> bool:

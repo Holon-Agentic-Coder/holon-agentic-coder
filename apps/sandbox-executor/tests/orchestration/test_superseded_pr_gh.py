@@ -18,6 +18,7 @@ from sandbox_executor.orchestration.superseded_pr_settlement import (
     REPLACEMENT_CLOSED_UNMERGED,
     REPLACEMENT_MERGED,
     REPLACEMENT_OPEN,
+    closed_by_marker,
 )
 
 LIST_ARGV = [
@@ -28,7 +29,7 @@ LIST_ARGV = [
     "--limit",
     "200",
     "--json",
-    "number,headRefName,body,comments,files,isDraft",
+    "number,headRefName,body,comments,files,isDraft,isCrossRepository",
 ]
 
 
@@ -71,7 +72,14 @@ def test_open_pull_requests_map_to_headed_pull_requests() -> None:
                 "files": [{"path": "a.py"}, {"path": "b/c.py"}],
                 "isDraft": True,
             },
-            {"number": 6, "headRefName": "six", "body": "Refs #34 then Closes #12", "comments": [], "files": []},
+            {
+                "number": 6,
+                "headRefName": "six",
+                "body": "Refs #34 then Closes #12",
+                "comments": [],
+                "files": [],
+                "isCrossRepository": True,
+            },
             {"number": 7, "headRefName": "seven", "body": None, "comments": [], "files": [], "isDraft": False},
         ],
     )
@@ -87,7 +95,13 @@ def test_open_pull_requests_map_to_headed_pull_requests() -> None:
             is_draft=True,
             head_ref_name="feature/five",
         ),
-        HeadedPullRequest(number=6, card_id="34", body="Refs #34 then Closes #12", head_ref_name="six"),
+        HeadedPullRequest(
+            number=6,
+            card_id="34",
+            body="Refs #34 then Closes #12",
+            head_ref_name="six",
+            is_cross_repository=True,
+        ),
         HeadedPullRequest(number=7, card_id="pr-7", head_ref_name="seven"),
     )
 
@@ -112,7 +126,16 @@ def test_replacement_states_map_to_settlement_states(gh_state: str, state: str) 
     gh = ScriptedRunner()
     gh.respond_json(["pr", "view", "9"], {"state": gh_state, "url": "https://x/pull/9", "mergeCommit": {"oid": "f00"}})
     assert read_replacement(gh, 9) == ReplacementSnapshot(state=state, url="https://x/pull/9", merge_commit="f00")
-    assert gh.calls == [["pr", "view", "9", "--json", "state,url,mergeCommit"]]
+    assert gh.calls == [["pr", "view", "9", "--json", "state,url,mergeCommit,comments"]]
+
+
+def test_a_replacement_closed_against_a_later_one_names_it() -> None:
+    gh = ScriptedRunner()
+    comments = [{"body": "unrelated"}, {"body": f"{closed_by_marker(4)}\nClosed because superseded"}]
+    gh.respond_json(["pr", "view"], {"state": "CLOSED", "url": "u", "mergeCommit": None, "comments": comments})
+    snapshot = read_replacement(gh, 3)
+    assert snapshot is not None
+    assert snapshot.closed_by == 4
 
 
 def test_a_replacement_without_merge_commit_has_an_empty_one() -> None:

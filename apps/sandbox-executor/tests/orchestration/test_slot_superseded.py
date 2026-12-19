@@ -15,6 +15,7 @@ from sandbox_executor.orchestration.slot_superseded import (
 )
 from sandbox_executor.orchestration.superseded_pr_settlement import (
     CLOSED,
+    CLOSED_PRUNE_FAILED,
     PARKED,
     WAITING,
     ClosingResult,
@@ -36,7 +37,9 @@ def superseded_by(replacement: int) -> str:
     return f"<!-- holon-pr-superseded-by:#{replacement} -->"
 
 
-def open_row(number: int, branch: str, body: str = "", comments: tuple[str, ...] = ()) -> dict[str, object]:
+def open_row(
+    number: int, branch: str, body: str = "", comments: tuple[str, ...] = (), cross_repository: bool = False
+) -> dict[str, object]:
     return {
         "number": number,
         "headRefName": branch,
@@ -44,11 +47,17 @@ def open_row(number: int, branch: str, body: str = "", comments: tuple[str, ...]
         "comments": [{"body": text} for text in comments],
         "files": [],
         "isDraft": False,
+        "isCrossRepository": cross_repository,
     }
 
 
-def view(state: str, number: int, oid: str = "") -> dict[str, object]:
-    return {"state": state, "url": f"https://github.test/pull/{number}", "mergeCommit": {"oid": oid} if oid else None}
+def view(state: str, number: int, oid: str = "", comments: tuple[str, ...] = ()) -> dict[str, object]:
+    return {
+        "state": state,
+        "url": f"https://github.test/pull/{number}",
+        "mergeCommit": {"oid": oid} if oid else None,
+        "comments": [{"body": text} for text in comments],
+    }
 
 
 @pytest.fixture
@@ -118,7 +127,7 @@ def test_a_merged_replacement_closes_its_whole_chain_once(
     assert [call[2] for call in comments] == ["1", "3"]
     assert all(closed_by_marker(4) in call[4] and "c0ffee" in call[4] for call in comments)
     assert gh.calls_starting_with("pr", "close") == [["pr", "close", "1"], ["pr", "close", "3"]]
-    assert gh.calls_starting_with("pr", "view") == [["pr", "view", "4", "--json", "state,url,mergeCommit"]]
+    assert gh.calls_starting_with("pr", "view") == [["pr", "view", "4", "--json", "state,url,mergeCommit,comments"]]
     assert git.calls_starting_with("push") == [
         ["push", "origin", "--delete", "feature/one"],
         ["push", "origin", "--delete", "feature/three"],
@@ -129,6 +138,38 @@ def test_a_merged_replacement_closes_its_whole_chain_once(
     ]
     assert "8" not in touched_numbers(gh)
     assert notify_rows(ledger) == []
+
+
+def test_a_failed_close_is_settled_against_the_merged_replacement_on_the_next_pass(
+    ledger: LaunchLedger, card_moves: SlotCardMoves, mover: RecordingMover, git: ScriptedRunner
+) -> None:
+    gh = chain_gh((superseded_by(3),), (superseded_by(4),))
+    gh.respond(["pr", "close", "1"], returncode=1, stderr="transient")
+    settle_superseded_pass(superseded_sources(gh, git), ledger, card_moves, 100.0)
+    rerun = ScriptedRunner()
+    rerun.respond_json(
+        ["pr", "list"], [open_row(1, "feature/one", "Closes #11", (superseded_by(3), closed_by_marker(4)))]
+    )
+    rerun.respond_json(["pr", "view", "3"], view("CLOSED", 3, comments=(closed_by_marker(4),)))
+    rerun.respond_json(["pr", "view", "4"], view("MERGED", 4, "c0ffee"))
+    results = settle_superseded_pass(superseded_sources(rerun, git), ledger, card_moves, 200.0)
+    assert results == (ClosingResult(number=1, outcome=CLOSED),)
+    assert rerun.calls_starting_with("pr", "comment") == []
+    assert rerun.calls_starting_with("pr", "close") == [["pr", "close", "1"]]
+    assert notify_rows(ledger) == []
+    assert mover.moves == []
+
+
+def test_a_cross_repository_pull_request_never_deletes_an_origin_branch(
+    ledger: LaunchLedger, card_moves: SlotCardMoves, git: ScriptedRunner
+) -> None:
+    gh = ScriptedRunner()
+    gh.respond_json(["pr", "list"], [open_row(1, "main", "Closes #77", (superseded_by(2),), cross_repository=True)])
+    gh.respond_json(["pr", "view", "2"], view("MERGED", 2, "c0ffee"))
+    results = settle_superseded_pass(superseded_sources(gh, git), ledger, card_moves, 100.0)
+    assert results == (ClosingResult(number=1, outcome=CLOSED_PRUNE_FAILED),)
+    assert gh.calls_starting_with("pr", "close") == [["pr", "close", "1"]]
+    assert git.calls == []
 
 
 def test_a_rerun_after_the_final_comment_posts_no_second_comment(

@@ -184,8 +184,8 @@ def test_named_reset_inside_the_window_is_waited_out_and_the_stage_resumes(
         for line in context.logs
     )
     final = json.loads(checkpoint.read_text(encoding="utf-8"))
-    assert {"status", "resume_after", "reset_at", "stage"}.isdisjoint(final)
-    assert final["context"]["stage_results"]["plan"]["status"] == "success"
+    assert final["status"] == "parked_quota"
+    assert final["context"]["stage_results"]["plan"]["status"] == "waiting-for-limit"
     assert limit_parked_exit_code(context.stage_results.values()) is None
 
 

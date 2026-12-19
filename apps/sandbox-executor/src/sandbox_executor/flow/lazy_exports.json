@@ -130,6 +130,10 @@
   "sandbox_executor.flow.checkpoint_discovery": [
     "get_default_checkpoint_path"
   ],
+  "sandbox_executor.flow.checkpoint_guard": [
+    "kept_dry_run_checkpoint",
+    "skipped_by_flag"
+  ],
   "sandbox_executor.flow.checkpoint_store": [
     "CheckpointStore",
     "FileCheckpointStore"

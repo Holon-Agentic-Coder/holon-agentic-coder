@@ -151,13 +151,34 @@ def test_card_totals_ignore_other_cards_and_other_row_kinds() -> None:
 def test_card_totals_count_unmeasured_attempts_and_leave_their_tokens_out_of_the_sum() -> None:
     rows = [
         _attempt(stage="launch", started_at=0.0, ended_at=3.0, tokens_in=80, tokens_out=40).to_row(),
-        _attempt(stage="resume", started_at=4.0, ended_at=9.0, tokens_in=NOT_MEASURED, tokens_out=30).to_row(),
+        {**_attempt(stage="resume", started_at=4.0, ended_at=9.0, tokens_out=30).to_row(), "tokens_in": NOT_MEASURED},
     ]
     totals = card_totals(rows, "card-x")
     assert totals["tokens_in"] == 80
     assert totals["tokens_out"] == 70
     assert totals["unmeasured_attempts"] == 1
     assert totals["seconds"] == 8.0
+
+
+def test_rows_skip_lines_with_invalid_utf8_and_keep_valid_ones(tmp_path: Path) -> None:
+    path = tmp_path / "stages.jsonl"
+    path.write_bytes(b'{"kind": "stage_attempt", "card_id": "card-x"}\n\xff\xfe broken utf8\n')
+    rows = StageMetricsLog(path).rows()
+    assert [row["card_id"] for row in rows] == ["card-x"]
+    totals = card_totals(rows, "card-x")
+    assert totals["attempts"] == 1
+
+
+def test_card_totals_skip_rows_without_usable_timestamps_in_the_seconds_sum() -> None:
+    rows = [
+        _attempt(started_at=0.0, ended_at=10.0).to_row(),
+        {"kind": STAGE_ATTEMPT_ROW, "card_id": "card-x", "tokens_in": 5},
+        {"kind": STAGE_ATTEMPT_ROW, "card_id": "card-x", "started_at": "oops", "ended_at": 3.0},
+    ]
+    totals = card_totals(rows, "card-x")
+    assert totals["attempts"] == 3
+    assert totals["seconds"] == 10.0
+    assert totals["tokens_in"] == 5
 
 
 def test_an_empty_log_gives_zero_totals() -> None:

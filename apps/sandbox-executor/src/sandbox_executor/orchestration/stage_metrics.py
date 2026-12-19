@@ -60,9 +60,11 @@ class StageMetricsLog:
 
     def rows(self) -> list[dict[str, Any]]:
         try:
-            lines = self._path.read_text(encoding="utf-8").splitlines()
+            data = self._path.read_bytes()
         except OSError:
             return []
+        # why: invalid UTF-8 must not abort the read, so decode tolerantly and let the malformed-line skip drop it
+        lines = data.decode("utf-8", errors="replace").splitlines()
         rows = []
         for line in lines:
             if not line.strip():
@@ -84,6 +86,15 @@ def _int_counter_sum(attempt_rows: list[dict[str, Any]], field: str) -> int:
     return sum(int(row[field]) for row in attempt_rows if isinstance(row.get(field), int))
 
 
+def _seconds_value(row: dict[str, Any]) -> float:
+    # why: a partial row without usable timestamps contributes nothing to the seconds sum
+    # why: instead of raising KeyError/ValueError like direct indexing would
+    try:
+        return float(row["ended_at"]) - float(row["started_at"])
+    except (KeyError, TypeError, ValueError):
+        return 0.0
+
+
 def _is_unmeasured_attempt(row: dict[str, Any]) -> bool:
     return row.get("tokens_in") == NOT_MEASURED or row.get("tokens_out") == NOT_MEASURED
 
@@ -92,7 +103,7 @@ def card_totals(rows: list[dict[str, Any]], card_id: str) -> dict[str, object]:
     attempt_rows = _selected_attempt_rows(rows, card_id)
     return {
         "attempts": len(attempt_rows),
-        "seconds": sum(float(row["ended_at"]) - float(row["started_at"]) for row in attempt_rows),
+        "seconds": sum(_seconds_value(row) for row in attempt_rows),
         "tokens_in": _int_counter_sum(attempt_rows, "tokens_in"),
         "tokens_out": _int_counter_sum(attempt_rows, "tokens_out"),
         "cached_tokens": _int_counter_sum(attempt_rows, "cached_tokens"),

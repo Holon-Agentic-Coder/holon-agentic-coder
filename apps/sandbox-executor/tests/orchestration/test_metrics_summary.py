@@ -48,8 +48,12 @@ def test_orchestrator_tokens_is_the_integer_zero_never_an_estimate() -> None:
 def test_every_group_sums_its_attempts_across_slots_agents_and_cards() -> None:
     rows = [
         _row(slot_id="slot-1", tokens_in=100, tokens_out=50, started_at=0.0, ended_at=10.0),
-        _row(slot_id="slot-2", agent="claude", model="opus", tokens_in=200, tokens_out=75, started_at=20.0, ended_at=25.0),
-        _row(slot_id="slot-1", agent="codex", model="gpt-5", tokens_in=25, tokens_out=25, started_at=30.0, ended_at=32.0),
+        _row(
+            slot_id="slot-2", agent="claude", model="opus", tokens_in=200, tokens_out=75, started_at=20.0, ended_at=25.0
+        ),
+        _row(
+            slot_id="slot-1", agent="codex", model="gpt-5", tokens_in=25, tokens_out=25, started_at=30.0, ended_at=32.0
+        ),
     ]
     payload = summarise(rows)
     slot_totals = payload["per_slot"]["slot-1"]

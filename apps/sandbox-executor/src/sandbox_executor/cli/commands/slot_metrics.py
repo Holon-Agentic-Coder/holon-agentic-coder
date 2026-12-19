@@ -9,16 +9,19 @@ from sandbox_executor.orchestration.stage_metrics import STAGE_ATTEMPT_SCHEMA, S
 
 ORDER = 72
 _MISSING_LOG_MESSAGE = "slot-metrics: --log is required"
-_HELP = "Summarize the per-stage metrics log per slot, per agent and model and per card for a time window (zero LLM tokens)."
+_HELP = (
+    "Summarize the per-stage metrics log per slot, per agent and model and per card for a time window "
+    "(zero LLM tokens)."
+)
 
 
 def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
     parser = subparsers.add_parser("slot-metrics", help=_HELP, description=_HELP)
     parser.add_argument("--log", default=None, help="Path to the stage metrics log (JSON lines).")
-    parser.add_argument("--since", type=float, default=None, help="Only attempts started at or after this epoch second.")
     parser.add_argument(
-        "--until", type=float, default=None, help="Only attempts ended at or before this epoch second."
+        "--since", type=float, default=None, help="Only attempts started at or after this epoch second."
     )
+    parser.add_argument("--until", type=float, default=None, help="Only attempts ended at or before this epoch second.")
     parser.add_argument("--json", action="store_true", help="Print the summary payload as JSON.")
     parser.add_argument("--schema", action="store_true", help="Print the stage-attempt row schema as JSON and exit.")
     parser.set_defaults(_run=run)
@@ -26,7 +29,7 @@ def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) ->
 
 def _group_lines(label: str, groups: dict[str, dict[str, object]]) -> list[str]:
     return [
-        f"{label} {name}: attempts {totals['attempts']}, seconds {round(totals['seconds'], 3)}, "
+        f"{label} {name}: attempts {totals['attempts']}, seconds {round(cast('float', totals['seconds']), 3)}, "
         f"tokens in {totals['tokens_in']} out {totals['tokens_out']}, "
         f"clean-finish {totals['clean_finish_rate']}, review iterations {totals['review_iterations']}"
         for name, totals in groups.items()

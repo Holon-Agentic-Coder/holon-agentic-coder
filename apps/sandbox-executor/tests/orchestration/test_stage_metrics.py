@@ -89,16 +89,14 @@ def test_the_row_schema_lists_exactly_the_row_fields_in_insertion_order() -> Non
 
 
 def test_clean_exit_classes_cover_ok_and_ready_but_not_halted_or_parked() -> None:
-    assert CLEAN_EXIT_CLASSES == frozenset({"ok", "ready"})
+    assert frozenset({"ok", "ready"}) == CLEAN_EXIT_CLASSES
     assert "halted" not in CLEAN_EXIT_CLASSES
     assert "parked" not in CLEAN_EXIT_CLASSES
 
 
 def test_a_recorded_log_reads_back_with_the_documented_field_names(tmp_path: Path) -> None:
     log_path = tmp_path / "stages.jsonl"
-    StageMetricsLog(log_path).record(
-        _attempt(working_seconds=1.5, idle_cause="waiting for a human")
-    )
+    StageMetricsLog(log_path).record(_attempt(working_seconds=1.5, idle_cause="waiting for a human"))
     rows = StageMetricsLog(log_path).rows()
     assert rows
     field_names: set[str] = set()

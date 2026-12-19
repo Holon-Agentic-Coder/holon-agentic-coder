@@ -72,9 +72,7 @@ def test_the_text_output_prints_one_line_per_group_and_the_orchestrator_token_li
     assert output.strip().endswith("orchestrator tokens: 0")
 
 
-def test_the_json_output_parses_and_equals_the_summary(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
+def test_the_json_output_parses_and_equals_the_summary(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     log_path = _log_path(tmp_path)
     assert slot_metrics.run(_namespace("--log", log_path, "--json")) == 0
     payload = json.loads(capsys.readouterr().out)
@@ -99,9 +97,7 @@ def test_a_missing_log_file_reads_as_an_empty_summary(tmp_path: Path, capsys: py
     assert json.loads(capsys.readouterr().out) == summarise([])
 
 
-def test_since_and_until_narrow_the_reported_groups(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
+def test_since_and_until_narrow_the_reported_groups(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     log_path = _log_path(tmp_path)
     assert slot_metrics.run(_namespace("--log", log_path, "--since", "3.0", "--json")) == 0
     payload = json.loads(capsys.readouterr().out)

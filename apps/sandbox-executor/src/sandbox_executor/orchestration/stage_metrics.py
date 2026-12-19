@@ -7,8 +7,7 @@ from typing import Any
 
 NOT_MEASURED = "not_measured"
 STAGE_ATTEMPT_ROW = "stage_attempt"
-# why: the attempt exit-class vocabulary spans the runner's 'ok' and the flow exit classifier's 'ready',
-# so both count as a clean finish
+# why: the attempt exit-class vocabulary spans the runner's 'ok' and the flow exit classifier's 'ready', both clean
 CLEAN_EXIT_CLASSES = frozenset({"ok", "ready"})
 
 

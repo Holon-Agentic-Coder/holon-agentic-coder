@@ -5,6 +5,9 @@ import json
 from dataclasses import dataclass
 from pathlib import Path
 
+from sandbox_executor.intent_scope_graph import load_module_budgets
+
+DEFAULT_MODULE_MAX_LINES = 350
 MAX_SLUG_LENGTH = 32
 _MINIMUM_GOAL_LENGTH = 8
 _LINE_BUDGET_HEADROOM_RATIO = 0.9
@@ -114,6 +117,13 @@ def _normalise_path(entry: str) -> str:
     return Path(entry).as_posix()
 
 
+def _line_limit_from_budgets(entry: str, budgets: tuple[int, dict[str, int]] | None) -> int:
+    if budgets is None:
+        return DEFAULT_MODULE_MAX_LINES
+    default_max_lines, overrides = budgets
+    return overrides.get(_normalise_path(entry), default_max_lines)
+
+
 def _overlapping_files(scope: list[str], open_pr_files: list[str] | None) -> tuple[str, ...]:
     if not open_pr_files:
         return ()
@@ -126,7 +136,7 @@ def run_static_launch_check(
     repo_dir: str | Path,
     *,
     open_pr_files: list[str] | None = None,
-    max_module_lines: int = 350,
+    max_module_lines: int | None = None,
 ) -> StaticLaunchReport:
     intent_file = Path(intent_path)
     repository = Path(repo_dir)
@@ -142,8 +152,10 @@ def run_static_launch_check(
     if overlap:
         errors.append(f"scope files overlap open PRs: {', '.join(overlap)}")
     warnings: list[str] = []
-    for _entry, source_path in _scoped_python_files(scope, repository):
-        file_errors, file_warnings = _check_python_file(source_path, max_module_lines)
+    budgets = load_module_budgets(str(repository)) if max_module_lines is None else None
+    for entry, source_path in _scoped_python_files(scope, repository):
+        limit = max_module_lines if max_module_lines is not None else _line_limit_from_budgets(entry, budgets)
+        file_errors, file_warnings = _check_python_file(source_path, limit)
         errors.extend(file_errors)
         warnings.extend(file_warnings)
     return StaticLaunchReport(str(intent_file), not errors, tuple(errors), tuple(warnings), overlap)

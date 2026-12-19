@@ -10,9 +10,15 @@ from sandbox_executor.flow.stages.review import _describe_consensus_failure
 from sandbox_executor.flow.stages.review_outcome import ReviewOutcomeContext
 from sandbox_executor.review_accounting import accounting_of, count_accounting, settle_review_loop
 from sandbox_executor.review_convergence import (
+    CI_UNCHANGED_CAUSE,
+    CI_UNCHANGED_HALT_ITERATIONS,
     DEFAULT_MAX_REVIEW_ITERATIONS,
+    CiUnchangedStreak,
+    ci_unchanged_halt_message,
+    ci_unchanged_halted,
     convergence_signal,
     iteration_cap_reached,
+    next_ci_unchanged_streak,
     unconverged_review_message,
 )
 from sandbox_executor.review_report import FindingDisposition, finding_signature
@@ -294,3 +300,58 @@ def test_review_churn_section_states_iterations_against_the_cap():
 
     assert "- **Review iterations:** `3` of cap `25`; converged: `yes`" in lines
     assert not any("Review iterations" in line for line in review_churn_report_lines({}))
+
+
+def test_the_ci_unchanged_halt_constants():
+    assert CI_UNCHANGED_HALT_ITERATIONS == 3
+    assert CI_UNCHANGED_CAUSE == "ci-unchanged-no-findings"
+
+
+def test_identical_failing_checks_on_the_same_head_count_up():
+    streak = None
+    counts = []
+    for _ in range(3):
+        streak = next_ci_unchanged_streak(streak, ["unit-tests", "lint"], "head-a", True)
+        counts.append(streak.count if streak else 0)
+    assert counts == [1, 2, 3]
+    assert streak == CiUnchangedStreak(("lint", "unit-tests"), "head-a", 3)
+
+
+def test_failing_check_names_compare_order_insensitively():
+    first = next_ci_unchanged_streak(None, ["b", "a"], "head-a", True)
+    assert next_ci_unchanged_streak(first, ["a", "b"], "head-a", True) == CiUnchangedStreak(("a", "b"), "head-a", 2)
+
+
+@pytest.mark.parametrize(
+    ("failing_checks", "head"),
+    [(["a", "c"], "head-a"), (["a"], "head-a"), (["a", "b"], "head-b")],
+    ids=["changed-set", "shrunk-set", "new-head"],
+)
+def test_a_changed_failing_set_or_head_restarts_the_count(failing_checks, head):
+    previous = CiUnchangedStreak(("a", "b"), "head-a", 2)
+    assert next_ci_unchanged_streak(previous, failing_checks, head, True) == CiUnchangedStreak(
+        tuple(sorted(failing_checks)), head, 1
+    )
+
+
+@pytest.mark.parametrize(
+    ("failing_checks", "head", "approved_without_findings"),
+    [(["a"], "head-a", False), ([], "head-a", True), (["a"], "", True)],
+    ids=["finding-or-objection", "green-ci", "no-head"],
+)
+def test_the_streak_resets_without_red_ci_a_head_or_a_clean_approval(failing_checks, head, approved_without_findings):
+    previous = CiUnchangedStreak(("a",), "head-a", 2)
+    assert next_ci_unchanged_streak(previous, failing_checks, head, approved_without_findings) is None
+
+
+def test_the_halt_fires_at_the_third_unchanged_iteration():
+    assert ci_unchanged_halted(None) is False
+    assert ci_unchanged_halted(CiUnchangedStreak(("a",), "head-a", 2)) is False
+    assert ci_unchanged_halted(CiUnchangedStreak(("a",), "head-a", 3)) is True
+
+
+def test_the_halt_message_names_the_cause_the_checks_and_the_count():
+    message = ci_unchanged_halt_message(CiUnchangedStreak(("lint", "unit-tests"), "head-a", 3))
+    assert message.startswith(f"{CI_UNCHANGED_CAUSE}: CI checks lint, unit-tests failed unchanged")
+    assert "for 3 consecutive iterations" in message
+    assert "outside review" in message

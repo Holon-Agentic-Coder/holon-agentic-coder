@@ -1,0 +1,174 @@
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+from sandbox_executor.orchestration.stage_metrics import (
+    NOT_MEASURED,
+    STAGE_ATTEMPT_ROW,
+    StageAttempt,
+    StageMetricsLog,
+    card_totals,
+)
+
+PINNED_FIELDS = [
+    "kind",
+    "slot_id",
+    "card_id",
+    "stage",
+    "agent",
+    "model",
+    "started_at",
+    "ended_at",
+    "exit_class",
+    "tokens_in",
+    "tokens_out",
+    "cached_tokens",
+    "tool_calls",
+    "tool_failures",
+]
+
+
+def _attempt(**overrides: Any) -> StageAttempt:
+    fields: dict[str, Any] = {
+        "slot_id": "slot-1",
+        "card_id": "card-x",
+        "stage": "launch",
+        "agent": "codex",
+        "model": "gpt-5",
+        "started_at": 100.0,
+        "ended_at": 105.0,
+        "exit_class": "ok",
+    }
+    fields.update(overrides)
+    return StageAttempt(**fields)
+
+
+def test_a_row_carries_exactly_the_documented_fields() -> None:
+    row = _attempt().to_row()
+    assert sorted(row.keys()) == sorted(PINNED_FIELDS)
+    assert row["kind"] == STAGE_ATTEMPT_ROW
+
+
+def test_a_counter_the_runner_did_not_report_is_recorded_as_not_measured_never_zero() -> None:
+    row = _attempt().to_row()
+    for field in ("tokens_in", "tokens_out", "cached_tokens", "tool_calls", "tool_failures"):
+        assert row[field] == NOT_MEASURED
+        assert row[field] != 0
+
+
+def test_a_reported_zero_is_kept_as_zero() -> None:
+    row = _attempt(tokens_in=0, tokens_out=0, cached_tokens=0, tool_calls=0, tool_failures=0).to_row()
+    assert row["tokens_in"] == 0
+    assert row["tokens_out"] == 0
+    assert row["cached_tokens"] == 0
+    assert row["tool_calls"] == 0
+    assert row["tool_failures"] == 0
+
+
+def test_rows_are_appended_in_order_and_survive_a_new_log_object(tmp_path: Path) -> None:
+    log = StageMetricsLog(tmp_path / "stages.jsonl")
+    log.record(_attempt(slot_id="slot-1", stage="launch", started_at=1.0, ended_at=2.0))
+    log.record(_attempt(slot_id="slot-2", stage="resume", started_at=3.0, ended_at=4.0))
+    log.record(_attempt(slot_id="slot-1", stage="recut", started_at=5.0, ended_at=6.0))
+    reopened = StageMetricsLog(tmp_path / "stages.jsonl")
+    rows = reopened.rows()
+    assert [row["stage"] for row in rows] == ["launch", "resume", "recut"]
+
+
+def test_malformed_and_missing_files_read_as_no_rows(tmp_path: Path) -> None:
+    path = tmp_path / "stages.jsonl"
+    path.write_text("\nnot json\n[1, 2]\n42\n", encoding="utf-8")
+    assert StageMetricsLog(path).rows() == []
+    assert StageMetricsLog(tmp_path / "absent.jsonl").rows() == []
+
+
+def test_card_totals_sum_every_attempt_of_one_card_across_slots_and_agents() -> None:
+    rows = [
+        _attempt(
+            slot_id="slot-1",
+            agent="codex",
+            stage="launch",
+            started_at=0.0,
+            ended_at=10.0,
+            tokens_in=100,
+            tokens_out=50,
+            cached_tokens=10,
+            tool_calls=4,
+            tool_failures=1,
+        ).to_row(),
+        _attempt(
+            slot_id="slot-2",
+            agent="claude",
+            stage="resume",
+            started_at=20.0,
+            ended_at=25.0,
+            tokens_in=200,
+            tokens_out=75,
+            cached_tokens=5,
+            tool_calls=2,
+            tool_failures=0,
+        ).to_row(),
+        _attempt(
+            slot_id="slot-1",
+            agent="codex",
+            stage="recut",
+            started_at=30.0,
+            ended_at=32.0,
+            tokens_in=25,
+            tokens_out=25,
+            cached_tokens=0,
+            tool_calls=1,
+            tool_failures=0,
+        ).to_row(),
+    ]
+    totals = card_totals(rows, "card-x")
+    assert totals == {
+        "attempts": 3,
+        "seconds": 17.0,
+        "tokens_in": 325,
+        "tokens_out": 150,
+        "cached_tokens": 15,
+        "tool_calls": 7,
+        "tool_failures": 1,
+        "unmeasured_attempts": 0,
+    }
+
+
+def test_card_totals_ignore_other_cards_and_other_row_kinds() -> None:
+    rows = [
+        _attempt(tokens_in=10, tokens_out=5).to_row(),
+        {**_attempt(card_id="card-y", tokens_in=999, tokens_out=999).to_row()},
+        {"kind": "launch", "slot_id": "slot-1", "entry_id": "e1"},
+    ]
+    totals = card_totals(rows, "card-x")
+    assert totals["attempts"] == 1
+    assert totals["tokens_in"] == 10
+    assert totals["tokens_out"] == 5
+    assert totals["seconds"] == 5.0
+
+
+def test_card_totals_count_unmeasured_attempts_and_leave_their_tokens_out_of_the_sum() -> None:
+    rows = [
+        _attempt(stage="launch", started_at=0.0, ended_at=3.0, tokens_in=80, tokens_out=40).to_row(),
+        _attempt(stage="resume", started_at=4.0, ended_at=9.0, tokens_in=NOT_MEASURED, tokens_out=30).to_row(),
+    ]
+    totals = card_totals(rows, "card-x")
+    assert totals["tokens_in"] == 80
+    assert totals["tokens_out"] == 70
+    assert totals["unmeasured_attempts"] == 1
+    assert totals["seconds"] == 8.0
+
+
+def test_an_empty_log_gives_zero_totals() -> None:
+    totals = card_totals([], "card-x")
+    assert totals == {
+        "attempts": 0,
+        "seconds": 0,
+        "tokens_in": 0,
+        "tokens_out": 0,
+        "cached_tokens": 0,
+        "tool_calls": 0,
+        "tool_failures": 0,
+        "unmeasured_attempts": 0,
+    }

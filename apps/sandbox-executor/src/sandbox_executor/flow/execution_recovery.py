@@ -136,10 +136,17 @@ def _republish_source(repo_dir: str, branch: str) -> tuple[str, str] | None:
     return (sha, recovery_ref) if sha else None
 
 
+def _produced_before_amendment(context: FlowContext, branch: str) -> bool:
+    superseded = context.amendment_superseded_execution
+    return superseded is not None and _execution_seq(branch) <= _execution_seq(superseded)
+
+
 def _reusable_execution(context: FlowContext, plan_prefix: str, existing: set[str]) -> tuple[str, str, str] | None:
     branch, repo_dir = context.execution_branch, context.target_worktree
     # why: a branch already on origin keeps the resume-from-partial path, and a branch with no row must never reach it
     if not branch or not branch.startswith(f"{plan_prefix}/E-") or branch in existing:
+        return None
+    if _produced_before_amendment(context, branch):
         return None
     if _origin_has_branch(repo_dir, branch):
         return None
@@ -244,6 +251,12 @@ def _log_skipped_candidates(
 
 
 def _inspect_newest_candidate(context: FlowContext, branch: str, existing: set[str]) -> tuple[str | None, str | None]:
+    if _produced_before_amendment(context, branch):
+        context.log(
+            f"Stage 3 resume: not adopting candidate execution branch {branch} "
+            "(the intent was amended after it completed)."
+        )
+        return None, None
     repo_dir = context.target_worktree
     if branch in existing or _origin_has_branch(repo_dir, branch):
         present, status = _summary_status(repo_dir, f"refs/remotes/origin/{branch}", branch)

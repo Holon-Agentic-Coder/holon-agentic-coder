@@ -30,16 +30,11 @@ def test_the_antigravity_default_model_is_named_only_by_its_runner_spec() -> Non
     assert naming_modules == {"runners/antigravity.py"}
 
 
-def test_default_model_for_returns_the_mapped_model() -> None:
-    assert agent_capabilities.default_model_for("claude-agent") == agent_capabilities.DEFAULT_MODELS["claude"]
+def test_no_source_module_defines_a_default_model_lookup() -> None:
+    needle = "def default_model" + "_for"
+    offenders = [path for path in SRC_ROOT.rglob("*.py") if needle in path.read_text(encoding="utf-8")]
 
-
-@pytest.mark.parametrize("runner", ["unknown-runner", ""])
-def test_default_model_for_refuses_a_runner_without_a_mapped_model(runner: str) -> None:
-    with pytest.raises(agent_capabilities.UnmappedAgentRunnerError, match="has no default model") as raised:
-        agent_capabilities.default_model_for(runner)
-
-    assert isinstance(raised.value, ValueError)
+    assert offenders == []
 
 
 @pytest.mark.parametrize("agent", [*sorted(agent_capabilities.DEFAULT_MODELS), "unknown-runner"])

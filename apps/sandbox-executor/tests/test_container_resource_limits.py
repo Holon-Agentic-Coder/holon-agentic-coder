@@ -280,9 +280,9 @@ def test_every_role_container_env_caps_xdist_workers(
 
     assert exit_code == 0
     [docker_argv] = recorded_docker_runs["runs"]
-    assert "PYTEST_XDIST_AUTO_NUM_WORKERS=4" in docker_argv
+    assert "PYTEST_XDIST_AUTO_NUM_WORKERS=3" in docker_argv
     unpinned_env = container_env.forwarded_env(role, agent_id, pin_workspace=False)
-    assert unpinned_env["PYTEST_XDIST_AUTO_NUM_WORKERS"] == "4"
+    assert unpinned_env["PYTEST_XDIST_AUTO_NUM_WORKERS"] == "3"
     assert "UV_FROZEN" not in unpinned_env
 
 
@@ -294,7 +294,19 @@ def test_xdist_workers_override_is_forwarded(
     assert _launch_executor() == 0
     [docker_argv] = recorded_docker_runs["runs"]
     assert "PYTEST_XDIST_AUTO_NUM_WORKERS=2" in docker_argv
-    assert "PYTEST_XDIST_AUTO_NUM_WORKERS=4" not in docker_argv
+    assert "PYTEST_XDIST_AUTO_NUM_WORKERS=3" not in docker_argv
+
+
+@pytest.mark.parametrize(("memory_limit", "workers"), [("6g", "4"), ("2g", "1")])
+def test_unset_xdist_workers_follow_the_memory_limit(
+    recorded_docker_runs: dict[str, Any], monkeypatch: pytest.MonkeyPatch, memory_limit: str, workers: str
+) -> None:
+    monkeypatch.setenv("HOLON_CONTAINER_MEMORY_LIMIT", memory_limit)
+
+    assert _launch_executor() == 0
+    [docker_argv] = recorded_docker_runs["runs"]
+    assert f"--memory={memory_limit}" in docker_argv
+    assert f"PYTEST_XDIST_AUTO_NUM_WORKERS={workers}" in docker_argv
 
 
 @pytest.mark.parametrize("configured", ["0", "-3", "two", "2.5"])
@@ -313,12 +325,17 @@ def test_invalid_xdist_workers_refuses_launch_before_docker_run(
     assert repr(configured) in stderr
 
 
-def test_forwarded_xdist_cap_limits_a_real_pytest_auto_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("HOLON_CONTAINER_XDIST_WORKERS", "2")
+@pytest.mark.parametrize(("configured_workers", "workers"), [("2", 2), ("", 3)])
+def test_forwarded_xdist_cap_limits_a_real_pytest_auto_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, configured_workers: str, workers: int
+) -> None:
+    monkeypatch.setenv("HOLON_CONTAINER_XDIST_WORKERS", configured_workers)
+    monkeypatch.delenv("HOLON_CONTAINER_MEMORY_LIMIT", raising=False)
     monkeypatch.setattr(container_env.mounts, "find_github_token", lambda: None)
     forwarded = container_env.forwarded_env("executor", "codex", pin_workspace=False)
-    test_module = tmp_path / "test_two.py"
-    test_module.write_text("def test_one():\n    pass\n\n\ndef test_two():\n    pass\n", encoding="utf-8")
+    test_module = tmp_path / "test_three.py"
+    test_bodies = (f"def test_{name}():\n    pass\n" for name in ("one", "two", "three"))
+    test_module.write_text("\n\n".join(test_bodies), encoding="utf-8")
     child_env = {key: value for key, value in os.environ.items() if not key.startswith(_XDIST_IDENTITY_PREFIXES)}
     child_env["PYTEST_XDIST_AUTO_NUM_WORKERS"] = forwarded["PYTEST_XDIST_AUTO_NUM_WORKERS"]
 
@@ -333,5 +350,5 @@ def test_forwarded_xdist_cap_limits_a_real_pytest_auto_run(tmp_path: Path, monke
     )
 
     assert completed.returncode == 0, completed.stdout + completed.stderr
-    assert "2 workers" in completed.stdout
-    assert "2 passed" in completed.stdout
+    assert f"{workers} workers" in completed.stdout
+    assert "3 passed" in completed.stdout

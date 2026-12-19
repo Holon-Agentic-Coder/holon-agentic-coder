@@ -3,11 +3,14 @@ from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
 from sandbox_executor.entrypoint import executor_test_run
 from sandbox_executor.entrypoint.executor_test_run import measure_executor_tests, measurement_fields
 from sandbox_executor.entrypoint.test_failure_classify import Diagnosis, FailureClass, RerunResult
 from sandbox_executor.entrypoint.test_failure_loop import LoopOutcome
-from sandbox_executor.entrypoint.test_measurement import run_test_task
+from sandbox_executor.entrypoint.test_measurement import TEST_TIMEOUT_ENV, run_test_task
+
+PEAK_KEYS = {"test_peak_memory_fraction", "test_peak_memory_over_budget"}
 
 
 @dataclass(frozen=True)
@@ -38,6 +41,24 @@ def _fake(monkeypatch, stdout: str, returncode: int, raises: BaseException | Non
         return run_test_task(workspace, run, timeout=1)
 
     monkeypatch.setattr(executor_test_run, "run_test_task", fake)
+
+
+@pytest.fixture(autouse=True)
+def unread_cgroup_peak(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(executor_test_run, "peak_memory_fraction", lambda: None)
+    monkeypatch.delenv(TEST_TIMEOUT_ENV, raising=False)
+
+
+class _Clock:
+    def __init__(self, *readings: float) -> None:
+        self.readings = list(readings)
+
+    def monotonic(self) -> float:
+        return self.readings.pop(0) if self.readings else 0.0
+
+
+def _first_run_lasting(monkeypatch: pytest.MonkeyPatch, seconds: float) -> None:
+    monkeypatch.setattr(executor_test_run, "time", _Clock(0.0, seconds))
 
 
 class _UnchangedLoop:
@@ -323,3 +344,45 @@ def test_pre_existing_marker_is_capped_at_fifty_ids(tmp_path: Path) -> None:
     marked = executor_test_run._pre_existing_failures(str(repo), "main", outcome)
 
     assert marked == list(test_ids[:50])
+
+
+def test_a_first_run_above_80_percent_of_the_timeout_is_flagged(monkeypatch, capsys) -> None:
+    _fake(monkeypatch, "5 passed in 1s", 0)
+    _first_run_lasting(monkeypatch, 1400.0)
+    fields = measure_executor_tests("/w", _repo(), "success")
+    assert fields["test_duration_seconds"] == 1400.0
+    assert fields["test_timeout_seconds"] == 1680.0
+    assert fields["test_duration_fraction_of_timeout"] == round(1400.0 / 1680.0, 4)
+    assert fields["test_duration_over_budget"] is True
+    assert not PEAK_KEYS & fields.keys()
+    err = capsys.readouterr().err
+    assert err.count("Warning: the full test suite took 1400 s, above 80% of its 1680 s timeout") == 1
+
+
+def test_a_first_run_within_budget_is_not_flagged(monkeypatch, capsys) -> None:
+    _fake(monkeypatch, "5 passed in 1s", 0)
+    _first_run_lasting(monkeypatch, 900.0)
+    fields = measure_executor_tests("/w", _repo(), "success")
+    assert fields["test_duration_over_budget"] is False
+    assert "Warning: the full test suite" not in capsys.readouterr().err
+
+
+def test_a_peak_above_85_percent_of_the_memory_limit_is_flagged(monkeypatch, capsys) -> None:
+    _fake(monkeypatch, "5 passed in 1s", 0)
+    _first_run_lasting(monkeypatch, 900.0)
+    monkeypatch.setattr(executor_test_run, "peak_memory_fraction", lambda: 0.9)
+    fields = measure_executor_tests("/w", _repo(), "success")
+    assert fields["test_peak_memory_fraction"] == 0.9
+    assert fields["test_peak_memory_over_budget"] is True
+    err = capsys.readouterr().err
+    warning = "Warning: the container peaked at 90% of its memory limit by the end of the full test suite, above 85%"
+    assert err.count(warning) == 1
+
+
+def test_a_peak_within_budget_is_recorded_without_a_warning(monkeypatch, capsys) -> None:
+    _fake(monkeypatch, "5 passed in 1s", 0)
+    _first_run_lasting(monkeypatch, 900.0)
+    monkeypatch.setattr(executor_test_run, "peak_memory_fraction", lambda: 0.8)
+    fields = measure_executor_tests("/w", _repo(), "success")
+    assert fields["test_peak_memory_over_budget"] is False
+    assert "peaked at" not in capsys.readouterr().err

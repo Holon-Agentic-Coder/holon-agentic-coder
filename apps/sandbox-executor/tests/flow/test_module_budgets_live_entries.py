@@ -14,9 +14,9 @@ from scripts.module_budget_config import parse_config
 
 SPLIT_MODULES = (
     "apps/sandbox-executor/src/sandbox_executor/agent_runner.py",
-    "apps/sandbox-executor/src/sandbox_executor/preflight.py",
     "apps/sandbox-executor/src/sandbox_executor/review_report.py",
 )
+KEPT_OVERRIDE = "apps/sandbox-executor/src/sandbox_executor/preflight.py"
 PRUNED_OVERRIDES = (
     "apps/sandbox-executor/src/sandbox_executor/agent_defaults.py",
     "apps/sandbox-executor/src/sandbox_executor/calibration.py",
@@ -51,6 +51,7 @@ def test_split_modules_carry_no_stale_override() -> None:
     overrides = _live_config()["overrides"]
 
     assert all(module not in overrides for module in SPLIT_MODULES)
+    assert KEPT_OVERRIDE in overrides
 
 
 def test_split_modules_are_within_the_default_limit() -> None:

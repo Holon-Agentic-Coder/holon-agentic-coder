@@ -291,13 +291,14 @@ def _handle_probe_timeout(
             target.agent,
             target.model,
             target.image,
+            exit_code=None,
             output=partial,
             hint=(f"Expected OK reply was received, but container exit timed out after {target.limit:g}s (slow exit)."),
         )
 
     classified = classify_probe_output(None, partial)
     if classified in _DECISIVE_TIMEOUT_STATUSES:
-        return _result(classified, target.agent, target.model, target.image, output=partial)
+        return _result(classified, target.agent, target.model, target.image, exit_code=None, output=partial)
 
     if partial.strip():
         return _result(
@@ -305,6 +306,7 @@ def _handle_probe_timeout(
             target.agent,
             target.model,
             target.image,
+            exit_code=None,
             output=partial,
             hint=(
                 f"The probe timed out after {target.limit:g}s after capturing output. "
@@ -317,6 +319,7 @@ def _handle_probe_timeout(
         target.agent,
         target.model,
         target.image,
+        exit_code=None,
         output=partial,
         hint=(
             f"The probe did not finish within {target.limit:g}s; the runner may be waiting on an interactive login. "

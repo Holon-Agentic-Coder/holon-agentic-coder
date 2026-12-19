@@ -5,7 +5,7 @@ import re
 import subprocess
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
-from typing import TypeGuard
+from typing import NamedTuple, TypeGuard
 
 from sandbox_executor.redaction import redact_agent_secrets
 
@@ -14,21 +14,31 @@ RESERVED_RECORD_KEYS = frozenset({"excluded", "full_suite", "maintainer_instruct
 GH_TIMEOUT_SECONDS = 30
 NO_ACCEPTANCE_SECTION = "the issue has no acceptance section"
 NO_FULL_SUITE = "the coverage record carries no passing full-suite run"
+FULL_SUITE_DEFERRED = "full suite deferred to Stage 3"
 
 _HEADING_RE = re.compile(r"^(#{1,6})\s+(.*?)\s*#*\s*$")
-_LIST_ITEM_RE = re.compile(r"^\s*(?:[-*]|\d+[.)])\s+(?:\[[ xX]\]\s*)?(?P<text>.*)$")
+_LIST_ITEM_RE = re.compile(r"^\s*(?:[-*]|\d+[.)])\s+(?:\[(?P<mark>[ xX])\]\s*)?(?P<text>.*)$")
 _LEADING_MARKER_RE = re.compile(r"^(?:(?:[-*]|\d+[.)])\s+)?(?:\[[ xX]\]\s*)?")
 _FENCE_RE = re.compile(r"^ {0,3}(?P<fence>`{3,}|~{3,})")
 _BASE_SHA_RE = re.compile(r"^[0-9a-f]{7,40}$")
 _ISSUE_REF_RE = re.compile(r"^(?:(?P<repo>[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+))?#(?P<number>[1-9][0-9]*)$")
 _MIN_ACCEPTANCE_HEADING_LEVEL = 2
 _MAX_ACCEPTANCE_HEADING_LEVEL = 4
+_TICKED_MARKS = ("x", "X")
+# why: gh joins the body and comments with NUL so each document is parsed with fresh section and fence state
+ISSUE_DOCUMENT_SEPARATOR = "\x00"
+_ISSUE_MARKDOWN_JQ = '[.body] + [.comments[].body] | join("\\u0000")'
 
 IssueRunner = Callable[..., subprocess.CompletedProcess[str]]
 
 
 class CoverageRecordError(ValueError):
     pass
+
+
+class _AcceptanceItem(NamedTuple):
+    text: str
+    ticked: bool
 
 
 def _heading_level_and_text(line: str) -> tuple[int, str] | None:
@@ -45,15 +55,16 @@ def _is_acceptance_heading(level: int, text: str) -> bool:
 
 class _AcceptanceItemCollector:
     def __init__(self) -> None:
-        self.items: list[str] = []
+        self.items: list[_AcceptanceItem] = []
         self._section_level: int | None = None
         self._current: list[str] | None = None
+        self._current_ticked = False
 
     def flush(self) -> None:
         if self._current is not None:
             text = " ".join(" ".join(self._current).split())
             if text:
-                self.items.append(text)
+                self.items.append(_AcceptanceItem(text, self._current_ticked))
         self._current = None
 
     def on_heading(self, level: int, text: str) -> None:
@@ -70,6 +81,7 @@ class _AcceptanceItemCollector:
         if (item := _LIST_ITEM_RE.match(line)) is not None:
             self.flush()
             self._current = [item.group("text")]
+            self._current_ticked = item.group("mark") in _TICKED_MARKS
         elif not line.strip():
             self.flush()
         elif self._current is not None:
@@ -84,7 +96,7 @@ def _closes_fence(line: str, fence: str) -> bool:
     return marker[0] == fence[0] and len(marker) >= len(fence) and not line[match.end() :].strip()
 
 
-def parse_acceptance_items(markdown: str) -> list[str]:
+def _collect_document_items(markdown: str) -> list[_AcceptanceItem]:
     collector = _AcceptanceItemCollector()
     open_fence: str | None = None
     for line in markdown.splitlines():
@@ -103,6 +115,14 @@ def parse_acceptance_items(markdown: str) -> list[str]:
             collector.on_heading(*heading)
     collector.flush()
     return collector.items
+
+
+def _collect_acceptance_items(markdown: str) -> list[_AcceptanceItem]:
+    return [item for document in markdown.split(ISSUE_DOCUMENT_SEPARATOR) for item in _collect_document_items(document)]
+
+
+def parse_acceptance_items(markdown: str, *, include_ticked: bool = True) -> list[str]:
+    return [item.text for item in _collect_acceptance_items(markdown) if include_ticked or not item.ticked]
 
 
 def item_key(text: str) -> str:
@@ -202,7 +222,7 @@ def _gh_issue_view_argv(ref: str) -> list[str]:
     argv = ["gh", "issue", "view", match.group("number")]
     if (repo := match.group("repo")) is not None:
         argv.extend(["--repo", repo])
-    argv.extend(["--json", "body", "--jq", ".body"])
+    argv.extend(["--json", "body,comments", "--jq", _ISSUE_MARKDOWN_JQ])
     return argv
 
 
@@ -220,8 +240,12 @@ def fetch_issue_markdown(ref: str, *, run: IssueRunner = subprocess.run) -> str:
     return completed.stdout
 
 
-def issue_coverage_errors(issue_markdown: str, record: Mapping[str, object]) -> list[str]:
-    items = parse_acceptance_items(issue_markdown)
+def issue_coverage_errors(
+    issue_markdown: str, record: Mapping[str, object], *, defer_full_suite: bool = False
+) -> list[str]:
+    suite_errors = [] if defer_full_suite else full_suite_errors(record)
+    items = _collect_acceptance_items(issue_markdown)
     if not items:
-        return [NO_ACCEPTANCE_SECTION, *full_suite_errors(record)]
-    return [*coverage_errors(items, record), *full_suite_errors(record), *ratchet_errors(items, record)]
+        return [NO_ACCEPTANCE_SECTION, *suite_errors]
+    open_items = [item.text for item in items if not item.ticked]
+    return [*coverage_errors(open_items, record), *suite_errors, *ratchet_errors(open_items, record)]

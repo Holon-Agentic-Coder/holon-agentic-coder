@@ -138,9 +138,7 @@ def test_spawn_detached_flow_runs_the_command_with_output_appended_to_the_log(tm
     assert text.splitlines()[0] == "earlier line"
 
 
-def test_spawn_detached_flow_starts_a_new_session_with_no_stdin(
-    tmp_path: Any, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_spawn_detached_flow_starts_a_new_session_with_no_stdin(tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> None:
     popen_calls: list[dict[str, Any]] = []
 
     class FakePopen:

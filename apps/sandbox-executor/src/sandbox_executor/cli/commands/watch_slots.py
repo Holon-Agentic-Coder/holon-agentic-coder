@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import functools
 import json
 import re
 import socket
@@ -10,7 +11,10 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import cast
 
+from sandbox_executor.cli.options import add_target_worktree_option
 from sandbox_executor.orchestration import (
+    GitHubRequestBudget,
+    LaunchLedger,
     SlotCapacity,
     SlotLaunchOutcome,
     SlotOrchestrator,
@@ -21,6 +25,7 @@ from sandbox_executor.orchestration import (
     schedule_ready_slots,
 )
 from sandbox_executor.orchestration.flow_lease import default_lease_dir, live_flow_count
+from sandbox_executor.orchestration.slot_card_moves import SlotCardMoves
 from sandbox_executor.orchestration.slot_gate import (
     SlotGateError,
     close_all_slots,
@@ -30,7 +35,9 @@ from sandbox_executor.orchestration.slot_gate import (
     reopen_all_slots,
     reopen_slots,
 )
+from sandbox_executor.orchestration.slot_superseded import SupersededSettlement, superseded_sources
 from sandbox_executor.orchestration.slot_table import SlotRow
+from sandbox_executor.orchestration.superseded_pr_gh import run_gh, run_git
 
 ORDER = 71
 _POLL_SECONDS = 5.0
@@ -82,6 +89,15 @@ def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) ->
         default=None,
         metavar="SLOT",
         help="Re-open a slot id from the slot table, or 'all', for new work (repeatable).",
+    )
+    parser.add_argument(
+        "--settle-superseded",
+        action="store_true",
+        help="Close superseded pull requests once their replacement merges and park the card when the replacement "
+        "closes unmerged.",
+    )
+    add_target_worktree_option(
+        parser, default=".", help="Git worktree the gh and git settlement commands run in (default: current directory)."
     )
     parser.set_defaults(_run=run)
 
@@ -200,6 +216,24 @@ def _table_pass(orchestrator: SlotOrchestrator) -> dict[str, object]:
         raise SystemExit(f"watch-slots: {exc}") from exc
 
 
+def _superseded_settlement(args: argparse.Namespace, state_dir: Path) -> SupersededSettlement | None:
+    if not args.settle_superseded:
+        return None
+    worktree = Path(args.target_worktree)
+    ledger = LaunchLedger(state_dir / "launch-ledger.jsonl")
+    budget = GitHubRequestBudget(read_json=lambda key: None, remaining_calls=lambda: 10_000)
+    sources = superseded_sources(
+        functools.partial(run_gh, worktree=worktree), functools.partial(run_git, worktree=worktree)
+    )
+    return SupersededSettlement(sources, ledger, SlotCardMoves(mover=None, budget=budget, ledger=ledger))
+
+
+def _settled_table_pass(orchestrator: SlotOrchestrator, settlement: SupersededSettlement | None) -> dict[str, object]:
+    if settlement is not None:
+        settlement.run(time.time())
+    return _table_pass(orchestrator)
+
+
 def _load_table(table_path: Path) -> tuple[SlotRow, ...]:
     try:
         return load_slot_table(table_path)
@@ -269,10 +303,11 @@ def _run_table_mode(args: argparse.Namespace) -> int:
     )
     # why: card, finished-flow and PR readers are injectable OrchestratorSeams and table mode has no built-in data
     # why: source, so without injected seams it only reports empty slots and can never pick or launch real work
-    payload = _table_pass(orchestrator)
+    settlement = _superseded_settlement(args, state_dir)
+    payload = _settled_table_pass(orchestrator, settlement)
     while not args.once and not args.status:
         time.sleep(_POLL_SECONDS)
-        payload = _table_pass(orchestrator)
+        payload = _settled_table_pass(orchestrator, settlement)
     _report_payload(payload, args.json)
     return 0
 

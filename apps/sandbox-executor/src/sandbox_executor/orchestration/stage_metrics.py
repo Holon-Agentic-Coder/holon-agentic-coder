@@ -7,11 +7,36 @@ from typing import Any
 
 NOT_MEASURED = "not_measured"
 STAGE_ATTEMPT_ROW = "stage_attempt"
+# why: the attempt exit-class vocabulary spans the runner's 'ok' and the flow exit classifier's 'ready', both clean
+CLEAN_EXIT_CLASSES = frozenset({"ok", "ready"})
 
 
-def _counter_value(counter: int | None) -> int | str:
-    # why: an unreported counter must stay distinguishable from a reported zero, so it never collapses to 0
-    return NOT_MEASURED if counter is None else counter
+def _unreported_or_value(value: int | float | str | None) -> int | float | str:
+    # why: an unreported value must stay distinguishable from a reported zero, so it never collapses to 0
+    return NOT_MEASURED if value is None else value
+
+
+STAGE_ATTEMPT_SCHEMA: dict[str, str] = {
+    "kind": "string",
+    "slot_id": "string",
+    "card_id": "string",
+    "stage": "string",
+    "agent": "string",
+    "model": "string",
+    "started_at": "epoch seconds (float)",
+    "ended_at": "epoch seconds (float)",
+    "exit_class": "string",
+    "tokens_in": "int or not_measured",
+    "tokens_out": "int or not_measured",
+    "cached_tokens": "int or not_measured",
+    "tool_calls": "int or not_measured",
+    "tool_failures": "int or not_measured",
+    "working_seconds": "float seconds or not_measured",
+    "ci_wait_seconds": "float seconds or not_measured",
+    "human_wait_seconds": "float seconds or not_measured",
+    "idle_seconds": "float seconds or not_measured",
+    "idle_cause": "string or not_measured",
+}
 
 
 @dataclass(frozen=True)
@@ -29,6 +54,11 @@ class StageAttempt:
     cached_tokens: int | None = None
     tool_calls: int | None = None
     tool_failures: int | None = None
+    working_seconds: float | None = None
+    ci_wait_seconds: float | None = None
+    human_wait_seconds: float | None = None
+    idle_seconds: float | None = None
+    idle_cause: str | None = None
 
     def to_row(self) -> dict[str, object]:
         return {
@@ -41,11 +71,16 @@ class StageAttempt:
             "started_at": self.started_at,
             "ended_at": self.ended_at,
             "exit_class": self.exit_class,
-            "tokens_in": _counter_value(self.tokens_in),
-            "tokens_out": _counter_value(self.tokens_out),
-            "cached_tokens": _counter_value(self.cached_tokens),
-            "tool_calls": _counter_value(self.tool_calls),
-            "tool_failures": _counter_value(self.tool_failures),
+            "tokens_in": _unreported_or_value(self.tokens_in),
+            "tokens_out": _unreported_or_value(self.tokens_out),
+            "cached_tokens": _unreported_or_value(self.cached_tokens),
+            "tool_calls": _unreported_or_value(self.tool_calls),
+            "tool_failures": _unreported_or_value(self.tool_failures),
+            "working_seconds": _unreported_or_value(self.working_seconds),
+            "ci_wait_seconds": _unreported_or_value(self.ci_wait_seconds),
+            "human_wait_seconds": _unreported_or_value(self.human_wait_seconds),
+            "idle_seconds": _unreported_or_value(self.idle_seconds),
+            "idle_cause": _unreported_or_value(self.idle_cause),
         }
 
 

@@ -9,7 +9,7 @@ import pytest
 from sandbox_executor import local_llm
 from sandbox_executor.cli.commands import flow as flow_command
 from sandbox_executor.flow.context import FlowContext, FlowStage, StageResult, StageStatus
-from sandbox_executor.orchestration.flow_lease import owner_text, parse_owner
+from sandbox_executor.orchestration.flow_lease import HOSTED_FLOW_CAP_ENV, LOCAL_FLOW_CAP_ENV, owner_text, parse_owner
 from sandbox_executor.orchestration.slot_keeper import SlotLease, SlotQueueItem, active_leases, claim_card_lease
 
 from tests.cli.test_flow_limit_wait_cli import _failed_plan, _parse, _run_flow, _StubbedPipeline
@@ -29,6 +29,8 @@ class _LeaseRecordingPipeline(_StubbedPipeline):
 @pytest.fixture(autouse=True)
 def hosted_runtime_and_demo_slug(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv(local_llm.ENV_LOCAL_MODE, raising=False)
+    monkeypatch.delenv(HOSTED_FLOW_CAP_ENV, raising=False)
+    monkeypatch.delenv(LOCAL_FLOW_CAP_ENV, raising=False)
     monkeypatch.setattr(flow_command, "_extract_flow_slug", lambda *_args: "demo")
 
 

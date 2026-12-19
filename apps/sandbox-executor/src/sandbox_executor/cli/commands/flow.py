@@ -13,6 +13,7 @@ from sandbox_executor.cli.commands._flow_context import (
 )
 from sandbox_executor.cli.commands._flow_context import _update_flow_context as _update_flow_context
 from sandbox_executor.cli.commands._flow_issue_coverage import refuse_uncovered_issue
+from sandbox_executor.cli.commands._flow_launch_admission import refuse_overlapping_launch
 from sandbox_executor.cli.commands._flow_report import _calibrated_head_line as _calibrated_head_line
 from sandbox_executor.cli.commands._flow_report import _report_flow_summary
 from sandbox_executor.cli.commands._flow_report import _report_review_outcome as _report_review_outcome
@@ -329,6 +330,7 @@ def run(args: argparse.Namespace) -> int | None:
         _check_skip_push(args, context)
         ensure_flow_worktree(args, context, intent_data)
         _check_dry_run_and_preflight(args, context, flow_agent, flow_model)
+        refuse_overlapping_launch(args, context)
         redirect_default_branch_target(args, context, intent_data)
 
         context = _build_flow_context(args, context, intent_data, flow_agent, flow_model)

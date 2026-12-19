@@ -3,9 +3,9 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from sandbox_executor.orchestration.card_moves import (
+    CardMover,
     CardMoveRequest,
     CardMoveResult,
-    CardMover,
     move_card_for_event,
 )
 from sandbox_executor.orchestration.github_budget import GitHubRequestBudget

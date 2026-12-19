@@ -170,7 +170,8 @@ def _watch(
     while pending := [item for item in queue if item.slot_id not in launched and item.slot_id not in failed]:
         time.sleep(_POLL_SECONDS)
         # why: only launched/failed rows are appended so a permanently blocked slot does not grow the report every poll
-        new_outcomes = [o for o in _schedule_pass(pending, lease_dir, cap, flow_lease_dir) if o.status in _NOTABLE_STATUSES]
+        pass_outcomes = _schedule_pass(pending, lease_dir, cap, flow_lease_dir)
+        new_outcomes = [o for o in pass_outcomes if o.status in _NOTABLE_STATUSES]
         outcomes.extend(new_outcomes)
         launched.update(o.slot_id for o in new_outcomes if o.status == "launched")
         failed.update(o.slot_id for o in new_outcomes if o.status == "failed")

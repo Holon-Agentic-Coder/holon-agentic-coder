@@ -9,7 +9,6 @@ import pytest
 from sandbox_executor.cli.commands import watch_slots
 from sandbox_executor.orchestration.flow_lease import live_flow_count, owner_text
 from sandbox_executor.orchestration.slot_keeper import SlotQueueItem, claim_card_lease
-
 from tests.orchestration.test_watch_slots_table_mode import _run_cli
 
 FOREIGN_HOST = "another-host.example"

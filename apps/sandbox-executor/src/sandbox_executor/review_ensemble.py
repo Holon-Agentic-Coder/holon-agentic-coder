@@ -134,9 +134,8 @@ def run_reviewer(  # noqa: PLR0913
         outcome = _supervise_reviewer_turn(
             request, report_rel, agent, model, template, turn_runner, runner_factory, budgets, timer
         )
-        # why: an unexpected error turning or judging one reviewer fails only that reviewer, never the ensemble,
-        # why: and the failure is recorded with the turn's elapsed time.
-        result = _result_from_outcome(outcome, request.repo_dir, report_rel, index, agent, model)
+        # why: an unexpected error turning or judging one reviewer fails only that reviewer, never the ensemble.
+        result = _judged_report(outcome, request.repo_dir, report_rel, index, agent, model)
     except (Exception, SystemExit) as error:
         elapsed = round(time.monotonic() - started, 3)
         reason = f"reviewer turn or judging raised {type(error).__name__}: {error}"
@@ -184,6 +183,13 @@ def _supervise_reviewer_turn(  # noqa: PLR0913
     finally:
         if runner is not None and hasattr(runner, "cleanup_ephemeral_credentials"):
             runner.cleanup_ephemeral_credentials()
+
+
+def _judged_report(  # noqa: PLR0913
+    outcome: AuthoringOutcome, repo_dir: str, report_rel: str, index: int, agent: str, model: str
+) -> ReviewerResult:
+    # why: judging errors are caught by run_reviewer's guard, so the failure is recorded with the turn's elapsed time.
+    return _result_from_outcome(outcome, repo_dir, report_rel, index, agent, model)
 
 
 def _result_from_outcome(  # noqa: PLR0913

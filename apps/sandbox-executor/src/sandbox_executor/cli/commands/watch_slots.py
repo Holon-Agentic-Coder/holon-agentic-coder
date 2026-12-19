@@ -19,6 +19,16 @@ from sandbox_executor.orchestration import (
     load_slot_table,
     schedule_ready_slots,
 )
+from sandbox_executor.orchestration.slot_gate import (
+    SlotGateError,
+    close_all_slots,
+    close_slots,
+    closed_slot_ids,
+    is_all_closed,
+    reopen_all_slots,
+    reopen_slots,
+)
+from sandbox_executor.orchestration.slot_table import SlotRow
 
 ORDER = 71
 _POLL_SECONDS = 5.0
@@ -26,6 +36,7 @@ _TERMINAL_STATUSES = frozenset({"launched", "skipped_leased", "skipped_cap", "sk
 _NOTABLE_STATUSES = frozenset({"launched", "failed"})
 # why: slot_ids become lease file names on shared hosts, so queue rows may only carry plain tokens
 _SAFE_SLOT_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+_ALL_SLOTS = "all"
 
 
 def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
@@ -48,6 +59,22 @@ def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) ->
         "--grace-seconds", type=float, default=30.0, help="Seconds to confirm a launch is alive before claiming it."
     )
     parser.add_argument("--status", action="store_true", help="Print the orchestrator status payload and exit.")
+    parser.add_argument(
+        "--close",
+        dest="close_slots",
+        action="append",
+        default=None,
+        metavar="SLOT",
+        help="Stop a slot id from the slot table, or 'all', from accepting new work (repeatable).",
+    )
+    parser.add_argument(
+        "--open",
+        dest="open_slots",
+        action="append",
+        default=None,
+        metavar="SLOT",
+        help="Re-open a slot id from the slot table, or 'all', for new work (repeatable).",
+    )
     parser.set_defaults(_run=run)
 
 
@@ -132,25 +159,79 @@ def _report_payload(payload: dict[str, object], as_json: bool) -> None:
         print(f"{slot['slot_id']}: {slot['state']}" + (f" ({entry})" if entry else ""))
     for entry in cast("list[dict[str, object]]", payload["queue"]):
         print(f"queued {entry['entry_id']}: {entry['reason']}")
+    if payload.get("all_idle") is True:
+        print("all slots idle")
 
 
 def _table_pass(orchestrator: SlotOrchestrator) -> dict[str, object]:
     try:
         return orchestrator.run_pass()
-    except SlotTableError as exc:
+    except (SlotTableError, SlotGateError) as exc:
         # why: the table is re-read every pass, so a table corrupted after startup must exit with the clean
         # why: watch-slots message of the initial load instead of a raw traceback
         raise SystemExit(f"watch-slots: {exc}") from exc
 
 
-def _run_table_mode(args: argparse.Namespace) -> int:
-    table_path = Path(args.slot_table)
+def _load_table(table_path: Path) -> tuple[SlotRow, ...]:
     try:
-        load_slot_table(table_path)
+        return load_slot_table(table_path)
     except SlotTableError as exc:
         raise SystemExit(f"watch-slots: {exc}") from exc
+
+
+def _table_state_dir(args: argparse.Namespace, table_path: Path) -> Path:
+    return Path(args.state_dir) if args.state_dir else table_path.resolve().parent / "slot-state"
+
+
+def _require_known_slots(rows: Sequence[SlotRow], slot_ids: Sequence[str]) -> None:
+    known = {row.slot_id for row in rows} | {_ALL_SLOTS}
+    for slot_id in slot_ids:
+        if slot_id not in known:
+            raise SystemExit(f"watch-slots: unknown slot {slot_id}")
+
+
+def _apply_closes(state_dir: Path, slot_ids: Sequence[str]) -> None:
+    if _ALL_SLOTS in slot_ids:
+        close_all_slots(state_dir)
+    if named := [slot_id for slot_id in slot_ids if slot_id != _ALL_SLOTS]:
+        close_slots(state_dir, named)
+
+
+def _apply_opens(state_dir: Path, slot_ids: Sequence[str]) -> None:
+    if _ALL_SLOTS in slot_ids:
+        reopen_all_slots(state_dir)
+    if named := [slot_id for slot_id in slot_ids if slot_id != _ALL_SLOTS]:
+        reopen_slots(state_dir, named)
+
+
+def _gate_state_line(state_dir: Path) -> str:
+    if is_all_closed(state_dir):
+        return "all slots closed"
+    if closed := closed_slot_ids(state_dir):
+        return f"closed: {', '.join(sorted(closed))}"
+    return "all slots open"
+
+
+def _run_gate_mode(args: argparse.Namespace, rows: Sequence[SlotRow], state_dir: Path) -> int:
+    closes = args.close_slots or []
+    opens = args.open_slots or []
+    _require_known_slots(rows, [*closes, *opens])
+    try:
+        _apply_closes(state_dir, closes)
+        _apply_opens(state_dir, opens)
+        print(_gate_state_line(state_dir))
+    except SlotGateError as exc:
+        raise SystemExit(f"watch-slots: {exc}") from exc
+    return 0
+
+
+def _run_table_mode(args: argparse.Namespace) -> int:
+    table_path = Path(args.slot_table)
+    rows = _load_table(table_path)
+    state_dir = _table_state_dir(args, table_path)
+    if args.close_slots or args.open_slots:
+        return _run_gate_mode(args, rows, state_dir)
     table_dir = table_path.resolve().parent
-    state_dir = Path(args.state_dir) if args.state_dir else table_dir / "slot-state"
     lease_dir = Path(args.lease_dir) if args.lease_dir else table_dir / "slot-leases"
     orchestrator = SlotOrchestrator(
         slot_table_path=table_path,
@@ -169,6 +250,8 @@ def _run_table_mode(args: argparse.Namespace) -> int:
 
 
 def run(args: argparse.Namespace) -> int:
+    if (args.close_slots or args.open_slots) and not args.slot_table:
+        raise SystemExit("watch-slots: --close and --open require --slot-table")
     if args.slot_table:
         return _run_table_mode(args)
     if not args.queue:

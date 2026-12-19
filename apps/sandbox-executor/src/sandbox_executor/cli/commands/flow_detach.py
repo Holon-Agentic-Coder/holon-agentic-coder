@@ -39,18 +39,19 @@ def detached_command(argv: list[str]) -> list[str]:
     return [sys.executable, "-m", CLI_PACKAGE, *(arg for arg in argv if arg != DETACH_OPTION)]
 
 
-def spawn_detached_flow(command: list[str], cwd: str) -> int:
-    child = subprocess.Popen(
-        command,
-        cwd=cwd,
-        stdin=subprocess.DEVNULL,
-        # why: the child's recording_flow_run already tees into <slug>.log, so a raw copy would log every line twice
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        # why: a new session leaves the terminal's process group, so a terminal SIGHUP keeps the flow alive
-        start_new_session=True,
-        close_fds=True,
-    )
+def spawn_detached_flow(command: list[str], cwd: str, log_path: str) -> int:
+    # why: refusals, tracebacks and grandchild fd output bypass the recording tee, so the raw fds must append to the log
+    with open(log_path, "ab") as log:
+        child = subprocess.Popen(
+            command,
+            cwd=cwd,
+            stdin=subprocess.DEVNULL,
+            stdout=log,
+            stderr=subprocess.STDOUT,
+            # why: a new session leaves the terminal's process group, so a terminal SIGHUP keeps the flow alive
+            start_new_session=True,
+            close_fds=True,
+        )
     return child.pid
 
 
@@ -67,6 +68,6 @@ def run(
     os.makedirs(directory, exist_ok=True)
     log_path = os.path.join(directory, f"{slug}.log")
     command = detached_command(argv if argv is not None else sys.argv[1:])
-    pid = spawn(command, cwd=os.getcwd())
+    pid = spawn(command, cwd=os.getcwd(), log_path=log_path)
     print(f"detached flow {slug}: pid={pid} log={log_path}", flush=True)
     return 0

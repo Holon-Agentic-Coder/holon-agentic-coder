@@ -20,6 +20,9 @@ from sandbox_executor.orchestration.issue_coverage import (
 )
 
 FAKE_GH_TOKEN = "ghp_" + "A1b2C3d4E5f6G7h8I9j0"
+GH_JSON_TAIL = ["--json", "body,comments", "--jq", '[.body] + [.comments[].body] | join("\\n\\n")']
+TICKED_MARKDOWN = "## Acceptance\n- [x] a\n- [X] b\n- [x] ~~c~~ superseded by d\n- [ ] e\n"
+MIXED_MARKDOWN = "## Acceptance\n- plain\n1. numbered\n- [ ] empty\n- [x] ticked\n"
 
 
 def _passing_full_suite() -> dict[str, object]:
@@ -188,8 +191,8 @@ def test_fetch_builds_the_gh_command_for_qualified_and_bare_refs() -> None:
     assert fetch_issue_markdown("owner/repo#12", run=run) == "## Acceptance\n- a\n"
     assert fetch_issue_markdown("#12", run=run) == "## Acceptance\n- a\n"
     (qualified_argv, kwargs), (bare_argv, _) = run.calls
-    assert qualified_argv == ["gh", "issue", "view", "12", "--repo", "owner/repo", "--json", "body", "--jq", ".body"]
-    assert bare_argv == ["gh", "issue", "view", "12", "--json", "body", "--jq", ".body"]
+    assert qualified_argv == ["gh", "issue", "view", "12", "--repo", "owner/repo", *GH_JSON_TAIL]
+    assert bare_argv == ["gh", "issue", "view", "12", *GH_JSON_TAIL]
     assert kwargs["timeout"] == 30
     assert kwargs["text"] is True
     assert kwargs["capture_output"] is True
@@ -231,3 +234,67 @@ def test_load_record_rejects_missing_invalid_and_non_object_files(tmp_path: Path
     record = {"Run the suite": "test_suite", "full_suite": _passing_full_suite()}
     valid.write_text(json.dumps(record), encoding="utf-8")
     assert load_coverage_record(valid) == record
+
+
+def test_parse_without_ticked_items_skips_ticked_and_struck_through_items() -> None:
+    assert parse_acceptance_items(TICKED_MARKDOWN, include_ticked=False) == ["e"]
+
+
+def test_parse_without_ticked_items_keeps_items_with_no_checkbox_or_an_empty_one() -> None:
+    assert parse_acceptance_items(MIXED_MARKDOWN, include_ticked=False) == ["plain", "numbered", "empty"]
+
+
+def test_parse_default_still_returns_ticked_items() -> None:
+    assert parse_acceptance_items(MIXED_MARKDOWN) == ["plain", "numbered", "empty", "ticked"]
+    assert parse_acceptance_items(TICKED_MARKDOWN) == ["a", "b", "~~c~~ superseded by d", "e"]
+
+
+def test_ticked_item_missing_from_the_record_is_not_reported() -> None:
+    record = {"empty": "test_empty", "plain": "test_plain", "numbered": "test_numbered"}
+    assert issue_coverage_errors(MIXED_MARKDOWN, {**record, "full_suite": _passing_full_suite()}) == []
+
+
+def test_unticked_item_missing_from_the_record_is_still_reported_by_name() -> None:
+    record = {"ticked": "test_ticked", "plain": "test_plain", "numbered": "test_numbered"}
+    errors = issue_coverage_errors(MIXED_MARKDOWN, {**record, "full_suite": _passing_full_suite()})
+    assert len(errors) == 1
+    assert "empty" in errors[0]
+
+
+def test_an_issue_with_only_ticked_items_has_no_coverage_errors_and_no_missing_section_error() -> None:
+    markdown = "## Acceptance\n- [x] a\n- [X] ~~b~~ superseded by c\n"
+    assert issue_coverage_errors(markdown, {"full_suite": _passing_full_suite()}) == []
+
+
+def test_ratchet_check_ignores_a_ticked_ratchet_item() -> None:
+    markdown = "## Acceptance\n- [x] keep the ratchet baseline\n- [ ] covered\n"
+    assert issue_coverage_errors(markdown, {"covered": "test_covered", "full_suite": _passing_full_suite()}) == []
+
+
+def test_deferred_full_suite_skips_the_missing_and_the_failing_run() -> None:
+    failing = {"base_sha": "abc1234", "exit_code": 1, "failed": 2, "passed": 12}
+    for record in ({"e": "test_e"}, {"e": "test_e", "full_suite": failing}):
+        assert issue_coverage_errors(TICKED_MARKDOWN, record, defer_full_suite=True) == []
+
+
+def test_full_suite_is_still_required_by_default_through_issue_coverage_errors() -> None:
+    failing: dict[str, object] = {"e": "test_e", "full_suite": {"base_sha": "abc1234", "exit_code": 1, "failed": 2}}
+    assert issue_coverage_errors(TICKED_MARKDOWN, {"e": "test_e"}) == [NO_FULL_SUITE]
+    assert issue_coverage_errors(TICKED_MARKDOWN, failing) == full_suite_errors(failing)
+    assert len(full_suite_errors(failing)) == 3
+
+
+def test_fetch_returns_the_body_followed_by_the_comment_bodies() -> None:
+    joined = "body text\n\nfirst comment\n\nsecond comment\n"
+    run = _FakeRun(stdout=joined)
+    assert fetch_issue_markdown("owner/repo#12", run=run) == joined
+    assert [argv for argv, _ in run.calls] == [["gh", "issue", "view", "12", "--repo", "owner/repo", *GH_JSON_TAIL]]
+
+
+def test_ticked_items_in_a_comment_are_ignored_and_an_unticked_item_in_a_comment_is_checked() -> None:
+    body = "## Acceptance\n- [ ] body item\n"
+    comment = "## Acceptance\n- [x] ~~old~~ superseded by new\n- [ ] comment item\n"
+    record = {"body item": "test_body", "full_suite": _passing_full_suite()}
+    errors = issue_coverage_errors(f"{body}\n{comment}", record)
+    assert len(errors) == 1
+    assert "comment item" in errors[0]

@@ -8,6 +8,7 @@ from typing import Any
 LAUNCH_ROW = "launch"
 IDLE_ROW = "idle"
 NOTIFY_ROW = "notify"
+CARD_MOVE_ROW = "card_move"
 LAUNCHED_OUTCOME = "launched"
 FAILED_OUTCOME = "failed"
 
@@ -73,6 +74,24 @@ class LaunchLedger:
 
     def record_park_notification(self, *, slot_id: str, entry_id: str, timestamp: float) -> None:
         self._append({"kind": NOTIFY_ROW, "slot_id": slot_id, "entry_id": entry_id, "timestamp": timestamp})
+
+    def record_card_move(
+        self, *, slot_id: str, card_id: str, column: str, moved: bool, cause: str | None, timestamp: float
+    ) -> None:
+        self._append(
+            {
+                "kind": CARD_MOVE_ROW,
+                "slot_id": slot_id,
+                "card_id": card_id,
+                "column": column,
+                "moved": moved,
+                "cause": cause,
+                "timestamp": timestamp,
+            }
+        )
+
+    def card_move_rows(self) -> list[dict[str, Any]]:
+        return [row for row in self.rows() if row.get("kind") == CARD_MOVE_ROW]
 
     def launched_entry_ids(self) -> set[str]:
         return {

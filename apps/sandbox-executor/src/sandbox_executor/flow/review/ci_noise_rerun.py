@@ -52,6 +52,10 @@ class _Routing:
     lookup: DetailLookup
 
 
+def _detail_lookup_of(inputs: CiInspectionInputs) -> DetailLookup:
+    return inputs.detail_lookup or gh_detail_lookup(inputs.repo_dir, inputs.proxy_env)
+
+
 def _classes_by_run(runs: Sequence[FailedRun], lookup: DetailLookup) -> list[ClassifiedRun]:
     # why: fail safe as classify_ci_failure is: too many or unidentified runs are never assumed noise
     if len(runs) > MAX_JOBS_DESCRIBED or any(run.run_id is None for run in runs):
@@ -323,18 +327,15 @@ def rerun_noise_once(
         return ci
     baseline = baseline or BaselineSeams(proxy_env=inputs.proxy_env)
     if inputs.reviewer_objected:
-        lookup = inputs.detail_lookup or gh_detail_lookup(inputs.repo_dir, inputs.proxy_env)
-        timing_dropped = _without_timing_finding(context, ci, head, _classes_by_run(runs, lookup))
+        dropped = _without_timing_finding(context, ci, head, _classes_by_run(runs, _detail_lookup_of(inputs)))
         retire_baseline_block(context)
-        if timing_dropped is not ci:
-            return timing_dropped
-        return _without_inherited_finding(context, ci, head, runs, baseline)
+        return dropped if dropped is not ci else _without_inherited_finding(context, ci, head, runs, baseline)
     ci = _await_cancelled_runs_end(context, inputs, ci, head)
     runs = _failed_runs_from_status(ci.ci_status) if _eligible(inputs, ci, head) else []
     if not runs:
         retire_baseline_block(context)
         return ci
-    lookup = inputs.detail_lookup or gh_detail_lookup(inputs.repo_dir, inputs.proxy_env)
+    lookup = _detail_lookup_of(inputs)
     classes = _off_slice_classes(context, head, _classes_by_run(runs, lookup), baseline)
     noise = _noise_runs(classes)
     if noise and len(noise) < len(classes) and _rerun_noise_beside_defects(context, inputs, head, noise):

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import argparse
 import json
 import subprocess
 import sys
@@ -10,7 +11,7 @@ import pytest
 from sandbox_executor.cli.commands import launch_check
 from sandbox_executor.cli.main import build_parser
 from sandbox_executor.orchestration import StaticLaunchReport, issue_coverage
-from sandbox_executor.orchestration.issue_coverage import NO_FULL_SUITE
+from sandbox_executor.orchestration.issue_coverage import FULL_SUITE_DEFERRED, NO_FULL_SUITE
 
 ISSUE_MARKDOWN = "## Acceptance\n- [ ] Run the suite\n- [x] Docs updated\n"
 PASSING_FULL_SUITE = {"base_sha": "abc1234", "exit_code": 0, "failed": 0, "passed": 12}
@@ -50,10 +51,14 @@ def issue_fetch(monkeypatch: pytest.MonkeyPatch) -> _IssueFetchStub:
 
 
 def _run_cli(argv: list[str], capsys: pytest.CaptureFixture[str]) -> tuple[int, dict[str, object]]:
-    parser = build_parser()
-    args = parser.parse_args(["launch-check", "intent.json", "--json", *argv])
+    rc, out = _run_cli_human(["--json", *argv], capsys)
+    return rc, json.loads(out)
+
+
+def _run_cli_human(argv: list[str], capsys: pytest.CaptureFixture[str]) -> tuple[int, str]:
+    args = build_parser().parse_args(["launch-check", "intent.json", *argv])
     rc = args._run(args)
-    return rc, json.loads(capsys.readouterr().out)
+    return rc, capsys.readouterr().out
 
 
 def _write_record(tmp_path: Path, record: Mapping[str, object]) -> str:
@@ -78,14 +83,76 @@ def test_issue_and_complete_record_exit_zero(
 def test_uncovered_item_exits_one_and_is_named_in_the_json_errors(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    record = {"Run the suite": "test_suite", "full_suite": PASSING_FULL_SUITE}
+    record = {"Docs updated": "test_docs", "full_suite": PASSING_FULL_SUITE}
     rc, payload = _run_cli(["--issue", "#12", "--coverage", _write_record(tmp_path, record)], capsys)
     assert rc == 1
     assert payload["ok"] is False
     errors = payload["errors"]
     assert isinstance(errors, list)
-    assert [error for error in errors if "Docs updated" in error] == errors
     assert len(errors) == 1
+    assert "Run the suite" in errors[0]
+
+
+@pytest.mark.usefixtures("static_report", "issue_fetch")
+def test_ticked_item_missing_from_the_record_exits_zero(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    record = {"Run the suite": "test_suite", "full_suite": PASSING_FULL_SUITE}
+    rc, payload = _run_cli(["--issue", "#12", "--coverage", _write_record(tmp_path, record)], capsys)
+    assert rc == 0
+    assert payload["ok"] is True
+    assert payload["errors"] == []
+
+
+@pytest.mark.usefixtures("static_report", "issue_fetch")
+def test_deferred_full_suite_exits_zero_and_reports_the_deferral_warning(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    argv = ["--issue", "#12", "--coverage", _write_record(tmp_path, {"Run the suite": "test_suite"})]
+    rc, payload = _run_cli([*argv, "--full-suite", "deferred"], capsys)
+    assert rc == 0
+    assert payload["ok"] is True
+    assert payload["errors"] == []
+    assert payload["warnings"] == [FULL_SUITE_DEFERRED]
+    rc, out = _run_cli_human([*argv, "--full-suite", "deferred"], capsys)
+    assert rc == 0
+    assert out.splitlines()[0] == "launch-check intent.json: ok"
+    assert "  warning: full suite deferred to Stage 3" in out.splitlines()
+
+
+@pytest.mark.usefixtures("static_report", "issue_fetch")
+def test_deferred_full_suite_still_refuses_an_uncovered_unticked_item(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    record_path = _write_record(tmp_path, {"Docs updated": "test_docs"})
+    rc, payload = _run_cli(["--issue", "#12", "--coverage", record_path, "--full-suite", "deferred"], capsys)
+    assert rc == 1
+    errors = payload["errors"]
+    assert isinstance(errors, list)
+    assert len(errors) == 1
+    assert "Run the suite" in errors[0]
+    assert FULL_SUITE_DEFERRED in payload["warnings"]
+
+
+def test_full_suite_option_defaults_to_required_and_rejects_other_values() -> None:
+    parser = build_parser()
+    assert parser.parse_args(["launch-check", "intent.json"]).full_suite == "required"
+    with pytest.raises(SystemExit) as exit_info:
+        parser.parse_args(["launch-check", "intent.json", "--full-suite", "skip"])
+    assert exit_info.value.code == 2
+
+
+@pytest.mark.usefixtures("static_report", "issue_fetch")
+def test_namespace_without_the_option_keeps_the_required_behaviour(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    record_path = _write_record(tmp_path, {"Run the suite": "test_suite", "Docs updated": "test_docs"})
+    namespace = argparse.Namespace(
+        intent_file="intent.json", target_worktree=None, json=True, issue="#12", coverage=record_path
+    )
+    rc = launch_check.run(namespace)
+    payload = json.loads(capsys.readouterr().out)
+    assert rc == 1
+    assert payload["errors"] == [NO_FULL_SUITE]
+    assert payload["warnings"] == []
 
 
 @pytest.mark.usefixtures("static_report", "issue_fetch")

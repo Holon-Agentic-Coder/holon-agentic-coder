@@ -102,3 +102,13 @@ def test_an_explicit_resume_lets_the_card_be_picked_again(tmp_path: Path) -> Non
     payload = finished.orchestrator.run_pass()
     assert len(_card_launches(tmp_path)) == 2
     assert payload["slots"][0]["entry_id"] == "card-1"
+
+
+def test_a_resumed_card_that_goes_over_its_limit_is_parked(tmp_path: Path) -> None:
+    finished = _start_and_finish(tmp_path, "halted", 600)
+    assert finished.payload["slots"][0]["entry_id"] == "resume:slot-1"
+    _write_flow_state(tmp_path, "halted", 600)
+    payload = finished.orchestrator.run_pass()
+    assert ("card-1", COLUMN_READY) in finished.mover.calls
+    assert _notify_ids(tmp_path) == ["budget:card-1"]
+    assert not _payload_entry_ids(payload) & {"card-1", "resume:slot-1", "acceptance:slot-1"}

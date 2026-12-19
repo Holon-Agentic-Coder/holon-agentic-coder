@@ -82,6 +82,8 @@ def test_an_entry_with_a_bad_limit_is_skipped(tmp_path: Path) -> None:
             {"stage": "flow", "max_seconds": "60"},
             {"stage": "flow", "max_tokens": True},
             {"stage": 3, "max_seconds": 60},
+            {"stage": "flow", "max_tokens": float("inf")},
+            {"stage": "flow", "max_seconds": float("nan")},
             {"stage": "flow", "max_tokens": 1000, "max_seconds": 60},
         ]
     )
@@ -184,15 +186,30 @@ def test_settle_exit_measures_from_the_launch(tmp_path: Path) -> None:
     assert row["ended_at"] - row["started_at"] == pytest.approx(30.0)
 
 
+def test_a_resumed_attempt_counts_toward_the_card_that_halted(tmp_path: Path) -> None:
+    rig = BudgetRig(tmp_path)
+    rig.write_budgets([{"stage": "flow", "max_seconds": 60}])
+    card_entry = WorkEntry(entry_id="card-1", pick_class="ready")
+    rig.budgets.launched("slot-1", _NOW - 40.0)
+    assert rig.budgets.settle_exit("slot-1", card_entry, {"status": "halted"}, _NOW) is False
+    resume_entry = WorkEntry(entry_id="resume:slot-1", pick_class="resumable_halted")
+    rig.budgets.launched("slot-2", _NOW - 40.0)
+    assert rig.budgets.settle_exit("slot-2", resume_entry, {"status": "halted"}, _NOW) is True
+    assert [row["card_id"] for row in rig.metrics_rows()] == ["card-1", "card-1"]
+
+
 def test_unparked_drops_only_parked_cards(tmp_path: Path) -> None:
     rig = BudgetRig(tmp_path)
     rig.write_budgets([{"stage": "flow", "max_seconds": 60}])
-    rig.settle(90.0)
+    card_entry = WorkEntry(entry_id="card-1", pick_class="ready")
+    rig.budgets.launched("slot-1", _NOW - 90.0)
+    rig.budgets.settle_exit("slot-1", card_entry, {"status": "halted"}, _NOW)
     entries = [
-        WorkEntry(entry_id="card-1", pick_class="ready"),
+        card_entry,
         WorkEntry(entry_id="card-2", pick_class="ready"),
-        WorkEntry(entry_id="resume:card-1", pick_class="resumable_halted"),
+        WorkEntry(entry_id="resume:slot-1", pick_class="resumable_halted"),
         WorkEntry(entry_id="acceptance:slot-1", pick_class="unmet_acceptance"),
+        WorkEntry(entry_id="resume:slot-2", pick_class="resumable_halted"),
     ]
     kept = [entry.entry_id for entry in rig.budgets.unparked(entries)]
-    assert kept == ["card-2", "acceptance:slot-1"]
+    assert kept == ["card-2", "resume:slot-2"]

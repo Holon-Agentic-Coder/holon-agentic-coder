@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import math
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -19,7 +20,7 @@ METRICS_FILE = "stage-metrics.jsonl"
 PARK_FILE = "stage-budget-parks.jsonl"
 DEFAULT_STAGE = "flow"
 BUDGET_NOTIFY_PREFIX = "budget:"
-_RESUME_PREFIX = "resume:"
+_SLOT_ENTRY_PREFIXES = ("resume:", "acceptance:")
 _UNKNOWN_EXIT_CLASS = "unknown"
 
 
@@ -29,12 +30,10 @@ class AttemptWindow:
     ended_at: float
 
 
-def _is_number(value: object) -> bool:
-    return isinstance(value, int | float) and not isinstance(value, bool)
-
-
 def _limit_is_valid(value: object) -> bool:
-    return value is None or _is_number(value)
+    if value is None:
+        return True
+    return isinstance(value, int | float) and not isinstance(value, bool) and math.isfinite(value)
 
 
 def _budget_from_entry(entry: object) -> StageBudget | None:
@@ -73,11 +72,6 @@ def _iso_utc(epoch: float) -> str:
     return datetime.fromtimestamp(epoch, UTC).isoformat()
 
 
-def _card_id_of(entry_id: str) -> str | None:
-    # why: a finished flow's resume entry carries the card id behind the prefix, so a parked card cannot resume that way
-    return card_id_for_entry(entry_id.removeprefix(_RESUME_PREFIX))
-
-
 class SlotStageBudgets:
     def __init__(self, state_dir: str | Path, ledger: LaunchLedger, card_moves: SlotCardMoves) -> None:
         self._state_dir = Path(state_dir)
@@ -86,6 +80,7 @@ class SlotStageBudgets:
         self._metrics = StageMetricsLog(self._state_dir / METRICS_FILE)
         self._park_log = BudgetParkLog(self._state_dir / PARK_FILE)
         self._launch_times: dict[str, float] = {}
+        self._entry_cards: dict[str, str] = {}
 
     def budgets(self) -> tuple[StageBudget, ...]:
         parsed = (_budget_from_entry(entry) for entry in _read_budget_entries(self._state_dir / BUDGETS_FILE))
@@ -132,10 +127,15 @@ class SlotStageBudgets:
     def launched(self, slot_id: str, now: float) -> None:
         self._launch_times[slot_id] = now
 
+    def _card_id_of(self, entry_id: str) -> str | None:
+        return card_id_for_entry(entry_id) or self._entry_cards.get(entry_id)
+
     def settle_exit(self, slot_id: str, entry: WorkEntry | None, flow_state: Mapping[str, Any], now: float) -> bool:
-        card_id = card_id_for_entry(entry.entry_id) if entry is not None else None
+        card_id = self._card_id_of(entry.entry_id) if entry is not None else None
         if card_id is None:
             return False
+        # why: the orchestrator requeues a halted flow as resume:<slot> or acceptance:<slot>, which names no card
+        self._entry_cards.update({prefix + slot_id: card_id for prefix in _SLOT_ENTRY_PREFIXES})
         started_at = self._launch_times.pop(slot_id, now)
         return self.settle(slot_id, card_id, flow_state, AttemptWindow(started_at, now), now)
 
@@ -143,7 +143,7 @@ class SlotStageBudgets:
         parked: dict[str, bool] = {}
         kept = []
         for entry in entries:
-            card_id = _card_id_of(entry.entry_id)
+            card_id = self._card_id_of(entry.entry_id)
             if card_id is not None and card_id not in parked:
                 parked[card_id] = self.is_parked(card_id)
             if card_id is None or not parked[card_id]:

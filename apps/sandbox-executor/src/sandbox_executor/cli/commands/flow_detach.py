@@ -31,7 +31,7 @@ def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) ->
 
 def _run_or_detach(foreground_run: FlowRun, args: argparse.Namespace) -> int | None:
     if getattr(args, "detach", False):
-        return run(args)
+        return run(args, spawn=spawn_detached_flow)
     return foreground_run(args)
 
 

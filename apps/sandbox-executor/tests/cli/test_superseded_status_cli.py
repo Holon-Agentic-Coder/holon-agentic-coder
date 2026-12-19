@@ -97,7 +97,7 @@ def test_nothing_superseded_prints_nothing_and_returns_zero(
 def test_an_unreadable_listing_exits_with_the_message(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     _install(monkeypatch, ScriptedGh(None, {}))
 
-    with pytest.raises(SystemExit, match="^superseded-status: cannot list open pull requests$"):
+    with pytest.raises(SystemExit, match=r"^superseded-status: cannot list open pull requests$"):
         _run(tmp_path)
 
 

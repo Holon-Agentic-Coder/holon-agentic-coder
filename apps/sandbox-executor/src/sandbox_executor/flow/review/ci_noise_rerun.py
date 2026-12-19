@@ -327,7 +327,10 @@ def rerun_noise_once(
         return ci
     baseline = baseline or BaselineSeams(proxy_env=inputs.proxy_env)
     if inputs.reviewer_objected:
-        dropped = _without_timing_finding(context, ci, head, _classes_by_run(runs, _detail_lookup_of(inputs)))
+        classes = _classes_by_run(runs, _detail_lookup_of(inputs))
+        dropped = _without_timing_finding(
+            context, ci, head, classes, rerun=lambda: _rerun_noise_beside_defects(context, inputs, head, classes)
+        )
         retire_baseline_block(context)
         return dropped if dropped is not ci else _without_inherited_finding(context, ci, head, runs, baseline)
     ci = _await_cancelled_runs_end(context, inputs, ci, head)

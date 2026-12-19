@@ -261,3 +261,45 @@ def test_resume_republishes_and_adopts_local_completed_branch_without_dispatch(
     assert result.payload["execution_branch"] == EXEC_BRANCH
     assert ctx.execution_branch == EXEC_BRANCH
     assert git(work, "ls-remote", "--heads", "origin", EXEC_BRANCH) != ""
+
+
+def test_local_only_unrecorded_branch_is_pushed_adopted_and_continued(
+    work: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tip = code_commit(work)
+    ctx, seen = context(work), []
+    stage = resume(monkeypatch, ctx, executor(work, "E-200-CLA-CO5.5", seen))
+    assert git(work, "ls-remote", "--heads", "origin", EXEC_BRANCH) != ""
+    adopted = [row for row in rows(work) if row.get("execution_id") == EXEC_ID][-1]
+    assert adopted["status"] == "failure" and adopted["partial_head"] == tip
+    assert adopted["adopted_unrecorded"] is True and adopted["failure_reason"] == "interrupted"
+    assert seen[0][:4] == [PLAN, "claude-agent", "claude-opus-5-5", EXEC_BRANCH]
+    assert any("adopted unrecorded execution branch" in line for line in ctx.logs)
+    assert any(f"continuing partial work from {EXEC_BRANCH}" in line for line in ctx.logs)
+    assert stage.state.exec_id == "E-200-CLA-CO5.5"
+    assert git(work, "merge-base", "--is-ancestor", tip, "HEAD") == ""
+
+
+def test_local_only_unrecorded_branch_after_failed_push_is_adopted_on_next_resume(
+    work: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tip = code_commit(work)
+    origin_url = git(work, "remote", "get-url", "origin")
+    ctx = context(work)
+    stage = ExecuteStage(ctx, resume_partial=True)
+    stage.state.target_branch = "main"
+    assert stage.preflight() is None and stage.resume_point() is None
+    git(work, "remote", "set-url", "origin", str(tmp_path / "missing.git"))
+    result = stage.salvage_partial()
+    assert result is not None and result.status == StageStatus.FAILED
+    assert git(work, "for-each-ref", f"refs/remotes/origin/{EXEC_BRANCH}") == ""
+    assert git(work, "rev-parse", f"refs/heads/{EXEC_BRANCH}") == tip
+    git(work, "remote", "set-url", "origin", origin_url)
+    seen: list[list[str]] = []
+    next_stage = resume(monkeypatch, context(work), executor(work, "E-200-CLA-CO5.5", seen))
+    assert git(work, "ls-remote", "--heads", "origin", EXEC_BRANCH) != ""
+    adopted = [row for row in rows(work) if row.get("execution_id") == EXEC_ID][-1]
+    assert adopted["partial_head"] == tip and adopted["adopted_unrecorded"] is True
+    assert seen[0][:4] == [PLAN, "claude-agent", "claude-opus-5-5", EXEC_BRANCH]
+    assert next_stage.state.exec_id == "E-200-CLA-CO5.5"
+    assert git(work, "merge-base", "--is-ancestor", tip, "HEAD") == ""

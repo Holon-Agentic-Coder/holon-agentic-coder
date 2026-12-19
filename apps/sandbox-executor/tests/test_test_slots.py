@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 from sandbox_executor.entrypoint.test_measurement import run_test_task
-from sandbox_executor.entrypoint.test_slots import SLOT_DIR_NAME, SlotSettings, _discard, _holder, full_suite_slot
+from sandbox_executor.test_slots import SLOT_DIR_NAME, SlotSettings, _discard, _holder, full_suite_slot
 
 HOST = "host-a"
 

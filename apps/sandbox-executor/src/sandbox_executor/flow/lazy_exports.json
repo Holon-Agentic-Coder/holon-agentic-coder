@@ -1018,6 +1018,11 @@
     "log_skipped_post",
     "post_review_consensus"
   ],
+  "sandbox_executor.flow.review.pr_closing_guard": [
+    "foreign_closing_issues",
+    "guard_closing_issue",
+    "refusal_message"
+  ],
   "sandbox_executor.flow.review.pre_resolver_scope_filter": [
     "BLOCKING_SEVERITIES",
     "BOUNDARY_HEADING",

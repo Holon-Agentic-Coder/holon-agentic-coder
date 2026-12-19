@@ -29,6 +29,7 @@ from sandbox_executor.flow.review.ledger_commit import _advance_past_ledger_comm
 from sandbox_executor.flow.review.loop_concurrency import _bound_iteration_ensemble
 from sandbox_executor.flow.review.loop_resolver_step import _carried_pass_after_redecision, _run_resolver_step
 from sandbox_executor.flow.review.loop_runtime import _build_iteration_action_record, _LoopRuntime
+from sandbox_executor.flow.review.pr_closing_guard import guard_closing_issue
 from sandbox_executor.flow.review.rejected_attempt_record import _record_rejected_attempt
 from sandbox_executor.flow.review.stall_guard import _handle_all_stall_round
 from sandbox_executor.flow.review.streaming_dispatch import _run_streaming_pass
@@ -74,13 +75,8 @@ def _mergeability_is_merged(rt: _LoopRuntime, mergeability: dict[str, Any]) -> t
 
 def _attempt_pr_create(rt: _LoopRuntime) -> dict[str, Any]:
     try:
-        return create_or_update_pr(
-            rt.repo_dir,
-            rt.review_target,
-            rt.target_branch,
-            *rt.pr_text,
-            rt.proxy_env,
-            github=rt.github,
+        return guard_closing_issue(create_or_update_pr, rt.context)(
+            rt.repo_dir, rt.review_target, rt.target_branch, *rt.pr_text, rt.proxy_env, github=rt.github
         )
     except Exception as exc:
         _log_swallowed_review_failure("pull request creation", exc)

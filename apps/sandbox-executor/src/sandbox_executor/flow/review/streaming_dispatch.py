@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import re
 import shutil
 import tempfile
 import threading
@@ -13,7 +12,6 @@ from typing import Any
 from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.github.ci_failure_detail import gh_detail_lookup
 from sandbox_executor.flow.github.ci_head_checks import CANCELLED_CONCLUSIONS
-from sandbox_executor.flow.github.ci_policy import _is_passed, _is_pending
 from sandbox_executor.flow.github.ci_wait import _notify_transitions, pending_check_names, wait_for_pending_ci
 from sandbox_executor.flow.review import adjudication, carried_findings, fixed_run_failures
 from sandbox_executor.flow.review.ci_failure_routing import DEFECT, NOISE_CLASSES
@@ -55,13 +53,10 @@ from sandbox_executor.flow.review.streaming_consolidation import (
 )
 from sandbox_executor.git import run_git
 from sandbox_executor.redaction import redact_agent_secrets
-from sandbox_executor.resolver_evidence import REJECTED
-from sandbox_executor.review_report import FindingDisposition, FindingRow, finding_signature
+from sandbox_executor.review_report import FindingDisposition, FindingRow
 from sandbox_executor.review_target import ReviewTarget
 
 _FAILED_BUCKETS = ("fail", "cancel")
-_CARRIED_CI_RUN_ID = re.compile(r"FIND-CI-.+-RUN\Z")
-_CI_CHECK_IN_SUMMARY = re.compile(r"([\w./-]+) \(run ")
 
 
 @dataclass(frozen=True)
@@ -272,44 +267,24 @@ class _StreamingCoordinator:
         return outcome, settled, tuple(sorted(self._rerun_ids)), resolved, unseen
 
 
-def _passing_ci_check_names(ci_status: Mapping[str, Any]) -> set[str]:
-    entries = [entry for entry in ci_status.get("checks") or () if isinstance(entry, Mapping)]
-    return {str(entry.get("name") or "") for entry in entries if not _is_pending(entry) and _is_passed(entry)}
-
-
-def carried_ci_flake_cleared_on_newer_head(
-    rows: Sequence[FindingRow], ci_status: Mapping[str, Any], rejected: Sequence[FindingDisposition]
-) -> bool:
-    if not (rows and all(_CARRIED_CI_RUN_ID.match(row.id) for row in rows)):
-        return False
-    names = [name for row in rows for name in _CI_CHECK_IN_SUMMARY.findall(row.summary)]
-    if not names or not _passing_ci_check_names(ci_status).issuperset(names):
-        return False
-    by_signature = {finding_signature(d.severity, d.path, d.line, d.summary): d for d in rejected}
-    return all(
-        (disposition := by_signature.get(finding_signature(row.severity, row.path, row.line, row.summary))) is not None
-        and disposition.disposition == REJECTED
-        and "could not reproduce" in (disposition.evidence or "").lower()
-        for row in rows
-    )
-
-
 def _drop_streamed_ci_flake_observations(context: FlowContext, state: _ReviewLoopState, head_sha: str) -> None:
     rejected = (*state.all_dispositions, *state.rejected_history.values())
     flaked = [
         row
         for row in state.carried_rows
-        if carried_ci_flake_cleared_on_newer_head((row,), state.last_ci_status, rejected)
+        if carried_findings._carried_ci_flake_cleared_on_newer_head((row,), state.last_ci_status, rejected)
     ]
     if not flaked:
         return
     flaked_ids = {row.id for row in flaked}
     state.carried_rows = [row for row in state.carried_rows if row.id not in flaked_ids]
-    checks = ", ".join(dict.fromkeys(name for row in flaked for name in _CI_CHECK_IN_SUMMARY.findall(row.summary)))
+    checks = ", ".join(
+        dict.fromkeys(name for row in flaked for name in carried_findings._CI_CHECK_IN_SUMMARY.findall(row.summary))
+    )
     context.log(
         f"[Review Loop] Cleared carried CI flake findings {', '.join(sorted(flaked_ids))} as a non-blocking "
-        f"observation: checks {checks} passed on {head_sha[:8] or 'current head'} and the resolver could not "
-        "reproduce the failure."
+        f"flaky observation: checks {checks} passed on {head_sha[:8] or 'current head'} and the resolver could "
+        "not reproduce the failure."
     )
 
 

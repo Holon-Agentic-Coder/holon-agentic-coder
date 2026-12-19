@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import pytest
-
 from sandbox_executor.orchestration.slot_drafting import DRAFTING_PICK_CLASS
 from sandbox_executor.orchestration.work_queue import (
     PICK_ORDER,

@@ -8,6 +8,8 @@ from pathlib import Path
 import pytest
 from sandbox_executor.cli import build_parser
 from sandbox_executor.cli.commands import watch_slots
+from sandbox_executor.cli.commands.watch_slots_card_mover import GhProjectCardMover
+from sandbox_executor.orchestration.card_moves import CardMoveError
 from tests.orchestration.test_watch_slots_table_mode import _run_cli, _write_table
 
 
@@ -117,3 +119,28 @@ def test_watching_with_the_flag_settles_before_every_pass(tmp_path: Path, monkey
         _run_cli(["watch-slots", "--slot-table", str(table), "--settle-superseded", "--target-worktree", "repo"])
     assert recorder.events == ["settle", "pass", "settle", "pass"]
     assert set(recorder.worktrees) == {Path("repo")}
+
+
+def test_the_settlement_built_for_the_flag_moves_cards_through_the_worktree_gh(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    recorder = Recorder()
+    install(monkeypatch, recorder)
+    args = build_parser().parse_args(
+        ["watch-slots", "--slot-table", "slots.json", "--settle-superseded", "--target-worktree", str(tmp_path)]
+    )
+    settlement = watch_slots._superseded_settlement(args, tmp_path)
+    assert settlement is not None
+    mover = settlement.card_moves.mover
+    assert isinstance(mover, GhProjectCardMover)
+    with pytest.raises(CardMoveError):
+        mover.move("17", "Ready")
+    assert recorder.worktrees == [tmp_path]
+
+
+def test_without_the_flag_no_settlement_or_mover_is_built(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    recorder = Recorder()
+    install(monkeypatch, recorder)
+    args = build_parser().parse_args(["watch-slots", "--slot-table", "slots.json"])
+    assert watch_slots._superseded_settlement(args, tmp_path) is None
+    assert recorder.worktrees == []

@@ -14,6 +14,7 @@ from sandbox_executor.cli.commands._flow_context import (
 from sandbox_executor.cli.commands._flow_context import _update_flow_context as _update_flow_context
 from sandbox_executor.cli.commands._flow_issue_coverage import refuse_uncovered_issue
 from sandbox_executor.cli.commands._flow_launch_admission import refuse_overlapping_launch
+from sandbox_executor.cli.commands._flow_launch_options import add_launch_gate_options
 from sandbox_executor.cli.commands._flow_report import _calibrated_head_line as _calibrated_head_line
 from sandbox_executor.cli.commands._flow_report import _report_flow_summary
 from sandbox_executor.cli.commands._flow_report import _report_review_outcome as _report_review_outcome
@@ -54,16 +55,6 @@ ORDER = 60
 _RUN_ONLY = "Applies to this run only; a resume does not inherit it from the checkpoint."
 
 _FROM_STAGE_CHOICES = [s.value for s in FlowStage if s != FlowStage.COMPLETED]
-
-
-def _pull_request_number(value: str) -> int:
-    try:
-        number = int(value)
-    except ValueError:
-        raise argparse.ArgumentTypeError(f"expected a positive pull request number, got {value!r}") from None
-    if number < 1:
-        raise argparse.ArgumentTypeError(f"expected a positive pull request number, got {value!r}")
-    return number
 
 
 def _issue_reference(value: str) -> IssueReference:
@@ -159,26 +150,7 @@ def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) ->
         action="store_true",
         help=f"Skip Stage 5 (post-execution calibration report generation). {_RUN_ONLY}",
     )
-    parser.add_argument(
-        "--allow-overlap",
-        action="store_true",
-        help=(
-            "Admit Stage 3 even when the plan's touch set overlaps a flow in flight (an open flow pull request or a "
-            "local flow at execute or review); the override is recorded in executions.jsonl on the plan branch."
-        ),
-    )
-    parser.add_argument(
-        "--supersedes",
-        action="append",
-        type=_pull_request_number,
-        metavar="PR_NUMBER",
-        default=None,
-        help=(
-            "Name an open flow pull request this re-cut supersedes; Stage 3 admission ignores only that pull "
-            "request's overlap and logs the exemption. May be repeated; a resume adds the numbers to the "
-            "checkpointed ones. Nothing is written to the ledgers."
-        ),
-    )
+    add_launch_gate_options(parser)
     parser.add_argument(
         "--issue",
         type=_issue_reference,

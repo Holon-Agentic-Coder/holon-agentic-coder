@@ -110,7 +110,13 @@ def test_open_pr_files_exclude_only_superseded_pull_requests() -> None:
                 is_draft=True,
             ),
             OpenPullRequest(number=7, card_id="card-7", files=("new.txt",)),
-            OpenPullRequest(number=8, card_id="card-8", comments=(ON_HOLD_MARKER,), files=("parked.txt",), is_draft=True),
+            OpenPullRequest(
+                number=8,
+                card_id="card-8",
+                comments=(ON_HOLD_MARKER,),
+                files=("parked.txt",),
+                is_draft=True,
+            ),
         ]
     )
     assert files == frozenset({"new.txt", "parked.txt"})

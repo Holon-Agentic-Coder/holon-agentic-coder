@@ -4,8 +4,7 @@ import re
 from collections.abc import Iterable
 from dataclasses import dataclass
 
-# why: this pattern deliberately mirrors the flow engine's superseded-by marker text; importing the flow package
-# here is banned, so the literal is duplicated and pinned by the test file
+# why: importing the flow engine is banned here, so its superseded-by marker text is duplicated and test-pinned
 SUPERSEDED_BY_MARKER = re.compile(r"<!-- holon-pr-superseded-by:#(?P<number>[1-9]\d*) -->")
 SUPERSEDES_LINE = re.compile(r"^Supersedes (?:[A-Za-z0-9_.-]+)?#(?P<number>[1-9]\d*)$", re.MULTILINE)
 
@@ -45,12 +44,7 @@ def superseded_records(pull_requests: Iterable[OpenPullRequest]) -> tuple[Supers
 def open_pr_files_excluding_superseded(pull_requests: Iterable[OpenPullRequest]) -> frozenset[str]:
     requests = tuple(pull_requests)
     superseded_numbers = {record.superseded for record in superseded_records(requests)}
-    return frozenset(
-        path
-        for request in requests
-        if request.number not in superseded_numbers
-        for path in request.files
-    )
+    return frozenset(path for request in requests if request.number not in superseded_numbers for path in request.files)
 
 
 def _marker_pairs(requests: tuple[OpenPullRequest, ...]) -> set[tuple[int, int]]:

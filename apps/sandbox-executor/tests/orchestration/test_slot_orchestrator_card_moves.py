@@ -168,9 +168,26 @@ def test_a_park_moves_the_card_once_across_passes(tmp_path: Path) -> None:
     orchestrator.run_pass()
     rig.write_flow_state(tmp_path, "parked")
     orchestrator.run_pass()
+    # why: with the state file gone the relaunched flow counts as running, so later passes cannot park it again
+    (tmp_path / "state" / "state-slot-1.json").unlink()
     orchestrator.run_pass()
     assert mover.calls.count(("card-1", COLUMN_READY)) == 1
     assert len([row for row in _ledger(tmp_path).card_move_rows() if row["column"] == COLUMN_READY]) == 1
+
+
+def test_a_relaunched_flow_that_parks_again_moves_its_card_back_to_ready(tmp_path: Path) -> None:
+    mover = StubMover()
+    rig = CardMoveRig([_card("card-1")], mover=mover)
+    orchestrator = rig.start(tmp_path)
+    orchestrator.run_pass()
+    rig.write_flow_state(tmp_path, "parked")
+    orchestrator.run_pass()
+    orchestrator.run_pass()
+    park_rows = [row for row in _ledger(tmp_path).card_move_rows() if row["column"] == COLUMN_READY]
+    assert len(park_rows) == 2
+    assert all(row["moved"] is True for row in park_rows)
+    notify_rows = [row for row in _ledger(tmp_path).rows() if row.get("kind") == "notify"]
+    assert len(notify_rows) == 1
 
 
 def test_a_ready_flow_requests_acceptance_and_moves_no_card(tmp_path: Path) -> None:

@@ -5,7 +5,7 @@ import time
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Protocol
 
 from sandbox_executor.orchestration.card_moves import EVENT_LAUNCH, EVENT_PARK, CardMover
 from sandbox_executor.orchestration.flow_exit import (
@@ -28,6 +28,7 @@ from sandbox_executor.orchestration.slot_gate import closed_slot_ids, is_all_clo
 from sandbox_executor.orchestration.slot_keeper import SlotQueueItem, claim_card_lease, release_card_lease
 from sandbox_executor.orchestration.slot_launch_env import child_env as _child_env
 from sandbox_executor.orchestration.slot_launch_env import state_mtime_ns as _state_mtime_ns
+from sandbox_executor.orchestration.slot_launch_survival import launch_survived
 from sandbox_executor.orchestration.slot_status import (
     STATE_CLOSED,
     STATE_DRAINING,
@@ -85,14 +86,6 @@ class SubprocessLauncher:
                 reaped[slot_id] = code
                 del self._children[slot_id]
         return reaped
-
-
-def _launch_survived(exit_code: int | None, flow_state: dict[str, Any] | None, freshly_written: bool) -> bool:
-    # why: a flow still running after the grace window is alive; a state file from it is reconciled on the next pass
-    if exit_code is None:
-        return True
-    # why: a state file written in the grace window is this launch's own, so a flow that finished counts as launched
-    return freshly_written and exit_code == 0 and classify_flow_exit(flow_state, exit_code).flow_class == "ready"
 
 
 @dataclass(frozen=True)
@@ -205,13 +198,16 @@ class SlotOrchestrator:
             self._pending.append(WorkEntry(entry_id=f"acceptance:{slot_id}", pick_class="unmet_acceptance"))
         elif action == "requeue_resume":
             self._pending.append(WorkEntry(entry_id=f"resume:{slot_id}", pick_class="resumable_halted"))
-        elif slot_id not in self._ledger.park_notified_slot_ids():
-            self._ledger.record_park_notification(slot_id=slot_id, entry_id=f"park:{slot_id}", timestamp=now)
+        else:
+            if slot_id not in self._ledger.park_notified_slot_ids():
+                self._ledger.record_park_notification(slot_id=slot_id, entry_id=f"park:{slot_id}", timestamp=now)
             running_entry = self._running.get(slot_id)
+            # why: notify rows never clear, so a relaunched slot parks again; the card move dedupes on the launch
             # why: the fallback park id names a slot, not a card, so card_id_for_entry gives it no card by construction
-            self._card_moves.record(
-                EVENT_PARK, running_entry.entry_id if running_entry else f"park:{slot_id}", slot_id, now
-            )
+            if not self._card_moves.park_recorded_since_launch(slot_id):
+                self._card_moves.record(
+                    EVENT_PARK, running_entry.entry_id if running_entry else f"park:{slot_id}", slot_id, now
+                )
 
     def _mark_draining(self, rows: tuple[SlotRow, ...]) -> None:
         enabled = {row.slot_id for row in enabled_rows(rows)}
@@ -276,7 +272,7 @@ class SlotOrchestrator:
         flow_state = read_flow_state(self._state_dir, row.slot_id)
         # why: an unchanged stamp means a stale terminal state from an earlier run of this slot, not the new flow's own
         freshly_written = flow_state is not None and _state_mtime_ns(state_path) != stamp_before
-        alive = _launch_survived(exit_code, flow_state, freshly_written)
+        alive = launch_survived(exit_code, flow_state, freshly_written)
         self._ledger.record_launch(
             LaunchRecord(
                 slot_id=row.slot_id,

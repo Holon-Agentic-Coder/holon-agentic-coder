@@ -8,7 +8,7 @@ from sandbox_executor.quota_park import ExhaustedRunner, review_quota_stop
 from sandbox_executor.quota_step_down import step_down_for_quota, step_down_for_stall
 
 
-def _next_review_step_down(context: FlowContext, loop_res: dict[str, Any]) -> dict[str, Any] | None:
+def next_review_step_down(context: FlowContext, loop_res: dict[str, Any]) -> dict[str, Any] | None:
     if _quota_retry_allowed(context, loop_res) and (record := _review_step_down(context, loop_res)):
         return record
     return _stall_step_down(context, loop_res)

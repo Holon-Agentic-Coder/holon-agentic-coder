@@ -1232,6 +1232,9 @@
     "ReviewOutcomeContext",
     "build_review_stage_outcome"
   ],
+  "sandbox_executor.flow.stages.review_step_down": [
+    "next_review_step_down"
+  ],
   "sandbox_executor.flow.stages.stage_support": [
     "consult_knowledge",
     "intent_payload_file",

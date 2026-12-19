@@ -14,7 +14,7 @@ from sandbox_executor.entrypoint.planner_stall_detail import record_stall_detail
 from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.review.stall_guard import _STALL_STOP_KEY, _stall_failure_message, _stall_retry_refusal
 from sandbox_executor.flow.stages import review as review_stage
-from sandbox_executor.flow.stages.review_step_down import _next_review_step_down
+from sandbox_executor.flow.stages.review_step_down import next_review_step_down
 from sandbox_executor.flow_limits import FlowLimits, flow_limits_scope
 from sandbox_executor.model_tiers import fallback_ladder
 from sandbox_executor.plan_attempt import PLAN_FAILURE_DETAIL_REL, read_failure_detail
@@ -169,7 +169,7 @@ def _record_stall_stop(context: FlowContext) -> None:
 def test_a_stall_ended_review_round_steps_down_and_clears_the_stop(tmp_path: Path) -> None:
     context = _review_context(tmp_path)
     _record_stall_stop(context)
-    record = _next_review_step_down(context, {"error": STALL_MESSAGE, "reviewers": []})
+    record = next_review_step_down(context, {"error": STALL_MESSAGE, "reviewers": []})
 
     assert record is not None and record["cause"] == "stall"
     assert context.model == "claude-sonnet-4-6"
@@ -189,7 +189,7 @@ def test_a_review_round_without_a_matching_stall_does_not_step_down(
         _record_stall_stop(context)
     state_before = dict(context.review_state)
 
-    assert _next_review_step_down(context, {"error": error, "reviewers": []}) is None
+    assert next_review_step_down(context, {"error": error, "reviewers": []}) is None
     assert context.model == "claude-opus-5-5"
     assert context.review_state == state_before
 
@@ -202,7 +202,7 @@ def test_a_quota_review_round_still_returns_the_quota_record(tmp_path: Path) -> 
         "status": "FAILED",
         "failure_reason": "the reviewer exited with code 3 (quota (resets 2099-12-01T05:58Z))",
     }
-    record = _next_review_step_down(context, {"consensus": {"approved": False}, "reviewers": [reviewer]})
+    record = next_review_step_down(context, {"consensus": {"approved": False}, "reviewers": [reviewer]})
 
     assert record is not None and "cause" not in record
     assert record["replacement_model"] == "claude-sonnet-4-6"

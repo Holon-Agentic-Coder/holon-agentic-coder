@@ -22,9 +22,9 @@ from sandbox_executor.flow.review.stall_guard import _ensemble_failure_summary
 from sandbox_executor.flow.review.verdict import _ci_at_verdict_line, not_approved_verdicts, render_final_verdicts
 from sandbox_executor.flow.stages.branch_checkout import _checkout_execution_branch
 from sandbox_executor.flow.stages.review_outcome import ReviewOutcomeContext, build_review_stage_outcome
-from sandbox_executor.flow.stages.review_step_down import _next_review_step_down
 from sandbox_executor.flow.stages.review_step_down import _quota_retry_allowed as _quota_retry_allowed
 from sandbox_executor.flow.stages.review_step_down import _review_step_down as _review_step_down
+from sandbox_executor.flow.stages.review_step_down import next_review_step_down
 from sandbox_executor.flow.target_sync_hooks import at_stage_boundary
 from sandbox_executor.flow.target_sync_result import SyncBoundary
 from sandbox_executor.flow.test_evidence import _test_results_package
@@ -322,7 +322,7 @@ def _review_loop_with_step_down(context: FlowContext) -> tuple[dict[str, Any], l
     github = GitHubAdapter(context.target_worktree, review_proxy_env(context))
     loop_res = _run_engine_review_loop(context, github=github)
     step_downs: list[dict[str, Any]] = []
-    while step_down := _next_review_step_down(context, loop_res):
+    while step_down := next_review_step_down(context, loop_res):
         step_downs.append(step_down)
         loop_res = _run_engine_review_loop(context, github=github)
     hold_superseded_prs(context, loop_res.get("pr"), github=github)

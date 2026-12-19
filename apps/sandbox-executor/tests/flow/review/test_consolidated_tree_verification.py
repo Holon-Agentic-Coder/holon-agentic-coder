@@ -133,6 +133,13 @@ def _verdict(lint_passed: bool, tests_passed: bool, step: str = "", tail: str = 
     return _ConsolidatedTreeVerdict(lint_passed, tests_passed, step, tail)
 
 
+@pytest.fixture(autouse=True)
+def no_ambient_pytest_addopts(monkeypatch: pytest.MonkeyPatch) -> None:
+    # why: the Stage 3 test runner exports PYTEST_ADDOPTS=-rfE and the consolidated tree verifier copies the
+    # why: process environment into its lint step environment, so an ambient value would leak into every child.
+    monkeypatch.delenv("PYTEST_ADDOPTS", raising=False)
+
+
 def test_lint_runs_first_and_a_failing_lint_never_pays_for_the_suite(
     tmp_path: Path, recorded_calls: Callable[[dict[str, int]], list[tuple[Any, ...]]]
 ) -> None:
@@ -161,6 +168,38 @@ def test_a_passing_tree_runs_lint_then_the_test_command_in_that_worktree(
     assert "-rfE" not in calls[0][2].get("PYTEST_ADDOPTS", "")
     assert verdict.lint_passed is True and verdict.tests_passed is True
     assert verdict.step == "" and verdict.output_tail == ""
+
+
+def test_an_ambient_failure_summary_flag_is_kept_and_not_duplicated_for_the_test_step(
+    tmp_path: Path,
+    recorded_calls: Callable[[dict[str, int]], list[tuple[Any, ...]]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("PYTEST_ADDOPTS", "-rfE")
+    (tmp_path / "uv.lock").write_text("version = 1\n", encoding="utf-8")
+    calls = recorded_calls({})
+
+    verdict = _verify_consolidated_tree(str(tmp_path))
+
+    assert calls[0][2]["PYTEST_ADDOPTS"] == "-rfE"
+    assert calls[1][2]["PYTEST_ADDOPTS"] == "-rfE"
+    assert verdict.lint_passed is True and verdict.tests_passed is True
+
+
+def test_an_ambient_option_without_the_summary_flag_gets_the_flag_appended_for_the_test_step_only(
+    tmp_path: Path,
+    recorded_calls: Callable[[dict[str, int]], list[tuple[Any, ...]]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("PYTEST_ADDOPTS", "-q")
+    (tmp_path / "uv.lock").write_text("version = 1\n", encoding="utf-8")
+    calls = recorded_calls({})
+
+    verdict = _verify_consolidated_tree(str(tmp_path))
+
+    assert calls[0][2]["PYTEST_ADDOPTS"] == "-q"
+    assert calls[1][2]["PYTEST_ADDOPTS"] == "-q -rfE"
+    assert verdict.lint_passed is True and verdict.tests_passed is True
 
 
 def test_a_failing_suite_is_reported_as_the_failing_step_with_its_bounded_tail(

@@ -6,7 +6,7 @@ import os
 import shutil
 import threading
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import Any
@@ -19,31 +19,34 @@ from sandbox_executor.review_ensemble_parallel import (
     dispatch_reviewers_concurrent,
     validate_reviewer_concurrency,
 )
-from sandbox_executor.review_ensemble_prompt import REVIEW_REPORT_SPEC as REVIEW_REPORT_SPEC
-from sandbox_executor.review_ensemble_prompt import build_reviewer_prompt as build_reviewer_prompt
-from sandbox_executor.review_ensemble_prompt import load_review_template
+from sandbox_executor.review_ensemble_prompt import REVIEW_REPORT_SPEC, build_reviewer_prompt, load_review_template
 from sandbox_executor.review_ensemble_serialization import deserialize_review_outcome as deserialize_review_outcome
 from sandbox_executor.review_ensemble_serialization import deserialize_reviewer_result as deserialize_reviewer_result
 from sandbox_executor.review_ensemble_serialization import serialize_review_outcome as serialize_review_outcome
 from sandbox_executor.review_ensemble_serialization import serialize_reviewer_result as serialize_reviewer_result
 from sandbox_executor.review_ensemble_support import (
+    ENSEMBLE_SIZE_HELP,
     REPORT_NAME,
+    REVIEW_STAGE,
+    _clear_iteration,
+    _command_builder,
     _contained_path,
     _iteration_dir_rel,
-    _pass_key,
+    _kept_from_partial_pass,
+    _log_turn_completion,
     _read_report,
     _record,
-    _restored,
+    _shared_seams,
     _turn_failure,
     _write_turn_inputs,
+    build_review_request,
 )
 from sandbox_executor.review_ensemble_support import REVIEW_ROOT_REL as REVIEW_ROOT_REL
 from sandbox_executor.review_ensemble_support import _any_reviewer_objects as _any_reviewer_objects
 from sandbox_executor.review_ensemble_support import decide_consensus as decide_consensus
 from sandbox_executor.review_ensemble_support import format_agent_cmd_for_display as format_agent_cmd_for_display
 from sandbox_executor.review_ensemble_support import reviewer_report_rel as reviewer_report_rel
-from sandbox_executor.review_ensemble_trailer import parse_review_trailer as parse_review_trailer
-from sandbox_executor.review_ensemble_trailer import render_review_trailer as render_review_trailer
+from sandbox_executor.review_ensemble_trailer import parse_review_trailer, render_review_trailer
 from sandbox_executor.review_ensemble_types import MAX_REASON_CHARS as MAX_REASON_CHARS
 from sandbox_executor.review_ensemble_types import SEVERITIES as SEVERITIES
 from sandbox_executor.review_ensemble_types import TRAILER_CLOSE as TRAILER_CLOSE
@@ -56,11 +59,9 @@ from sandbox_executor.review_ensemble_types import ReviewerStatus as ReviewerSta
 from sandbox_executor.review_ensemble_types import ReviewerVerdict as ReviewerVerdict
 from sandbox_executor.review_ensemble_types import ReviewFinding as ReviewFinding
 from sandbox_executor.review_ensemble_types import TrailerError as TrailerError
-from sandbox_executor.review_failure import OnceSleeper, log_failed_turn, retry_wait
-from sandbox_executor.review_request import ReviewRequest, build_scoped_diff, format_scoped_body
-from sandbox_executor.review_target import ReviewTarget
+from sandbox_executor.review_failure import OnceSleeper, retry_wait
+from sandbox_executor.review_request import ReviewRequest
 from sandbox_executor.review_transient_retry import retry_transient_reviewer
-from sandbox_executor.reviewer_result_store import saved_pass
 from sandbox_executor.turns import AuthoringOutcome, TurnRunner, run_turn, supervise_authoring_turn
 
 __all__ = [
@@ -92,30 +93,6 @@ __all__ = [
 ]
 
 logger = logging.getLogger(__name__)
-
-ENSEMBLE_SIZE_HELP = (
-    "Number of independent reviewer agent turns per iteration; approval needs every reviewer to approve with zero "
-    "findings (default: 3)"
-)
-# why: one ensemble is one review iteration, so all of its reviewers share a single stage timer.
-REVIEW_STAGE = "review"
-
-
-def build_review_request(  # noqa: PLR0913
-    target: ReviewTarget,
-    base_ref: str,
-    iteration: int,
-    pr_title: str,
-    pr_body: str,
-    repo_dir: str,
-    *,
-    review_paths: Sequence[str] | None = None,
-) -> ReviewRequest:
-    if not target.head_sha:
-        raise RuntimeError(f"'{target.head_branch}' has no resolved head commit to review")
-    diff_text, scoped = build_scoped_diff(repo_dir, base_ref, target.head_sha, review_paths=review_paths)
-    body = format_scoped_body(target.body or pr_body, scoped)
-    return ReviewRequest(repo_dir, target.head_sha, base_ref, target.title or pr_title, body, diff_text, iteration)
 
 
 def _remove_scratch(repo_dir: str, rel: str) -> None:
@@ -157,8 +134,9 @@ def run_reviewer(  # noqa: PLR0913
         outcome = _supervise_reviewer_turn(
             request, report_rel, agent, model, template, turn_runner, runner_factory, budgets, timer
         )
-        # why: an unexpected error turning or judging one reviewer fails only that reviewer, never the ensemble.
-        result = _judged_report(outcome, request.repo_dir, report_rel, index, agent, model)
+        # why: an unexpected error turning or judging one reviewer fails only that reviewer, never the ensemble,
+        # why: and the failure is recorded with the turn's elapsed time.
+        result = _result_from_outcome(outcome, request.repo_dir, report_rel, index, agent, model)
     except (Exception, SystemExit) as error:
         elapsed = round(time.monotonic() - started, 3)
         reason = f"reviewer turn or judging raised {type(error).__name__}: {error}"
@@ -206,41 +184,6 @@ def _supervise_reviewer_turn(  # noqa: PLR0913
     finally:
         if runner is not None and hasattr(runner, "cleanup_ephemeral_credentials"):
             runner.cleanup_ephemeral_credentials()
-
-
-def _command_builder(runner: AgentRunner, model: str, prompt_file: str, intent_file: str) -> Callable[[str], list[str]]:
-    def build_cmd(prompt_text: str) -> list[str]:
-        cmd = runner.build_cmd(model, prompt_file, intent_file, prompt_text)
-        formatted = format_agent_cmd_for_display(cmd)
-        logger.info("Running command: %s", formatted)
-        print(f"Running command: {formatted}")
-        return cmd
-
-    return build_cmd
-
-
-def _log_turn_completion(outcome: AuthoringOutcome) -> None:
-    if not outcome.turns:
-        return
-    result = outcome.last
-    report = outcome.report
-    if report is not None and report.usable:
-        if result.returncode != 0 or result.truncated:
-            logger.info(
-                "Info: reviewer agent exited with code %d (stop reason: %s) after writing a valid review report; "
-                "treating the exit status as informational.",
-                result.returncode,
-                result.stop_reason or "unknown",
-            )
-    elif result.returncode != 0:
-        log_failed_turn(logger, result)
-
-
-def _judged_report(  # noqa: PLR0913
-    outcome: AuthoringOutcome, repo_dir: str, report_rel: str, index: int, agent: str, model: str
-) -> ReviewerResult:
-    # why: judging errors are caught by run_reviewer's guard, so the failure is recorded with the turn's elapsed time.
-    return _result_from_outcome(outcome, repo_dir, report_rel, index, agent, model)
 
 
 def _result_from_outcome(  # noqa: PLR0913
@@ -336,12 +279,12 @@ def run_ensemble(
     concurrency = validate_reviewer_concurrency(concurrency)
     # why: the sleep seam rides in **seams so the signature keeps its ruff argument budget for `concurrency`.
     sleep = seams.pop("sleep", time.sleep)
-    seams = _shared_seams(request, seams)
+    seams = _shared_seams(seams, functools.partial(load_review_template, request.repo_dir))
     iteration_rel = _iteration_dir_rel(request.iteration)
-    clear_error = _clear_iteration(request.repo_dir, iteration_rel)
+    clear_error = _clear_iteration(request.repo_dir, iteration_rel, _remove_scratch)
     if clear_error is not None:
         return [_undispatched(request, index, agent, model, clear_error) for index in range(1, size + 1)]
-    kept = _kept_from_partial_pass(request, size)
+    kept = _kept_from_partial_pass(request, size, _announce)
     results: list[ReviewerResult] = []
     slots = _ReviewerSlots(request, agent, model, seams, OnceSleeper(sleep))
     if concurrency > 1:
@@ -368,52 +311,6 @@ def run_ensemble(
             _record(request, results, slots.dispatch(index))
     _remove_leftovers(request.repo_dir, results, iteration_rel)
     return results
-
-
-# why: a full pass on the unchanged head was not cut short, so it is reviewed again as before; only COMPLETED
-# why: verdicts are reused, so a FAILED or missing slot is dispatched again and the consensus stays fail-closed.
-def _kept_from_partial_pass(request: ReviewRequest, size: int) -> dict[int, ReviewerResult]:
-    saved = saved_pass(request.repo_dir, request.iteration, _pass_key(request))
-    if saved is None:
-        return {}
-    pass_number, reviewers = saved
-    kept: dict[int, ReviewerResult] = {}
-    for index in range(1, size + 1):
-        result = _restored(index, reviewers[index]) if index in reviewers else None
-        if result is not None:
-            kept[index] = replace(result, report_path=reviewer_report_rel(request.iteration, index))
-    if len(kept) == size:
-        return {}
-    for index, result in kept.items():
-        _announce(
-            f"Reviewer {index} ({result.agent}) {result.verdict} kept from iteration {pass_number} "
-            f"on unchanged head {request.head_sha}; not dispatched again."
-        )
-    return kept
-
-
-def _shared_seams(request: ReviewRequest, seams: Mapping[str, Any]) -> dict[str, Any]:
-    shared = dict(seams)
-    budgets = shared.get("budgets") or load_budgets(os.environ)
-    shared["budgets"] = budgets
-    if shared.get("stage_timer") is None:
-        shared["stage_timer"] = StageTimer(REVIEW_STAGE, budgets.stage_seconds(REVIEW_STAGE))
-    if shared.get("template_text") is None:
-        shared["template_text"] = load_review_template(request.repo_dir)
-    return shared
-
-
-def _clear_iteration(repo_dir: str, iteration_rel: str) -> str | None:
-    try:
-        _remove_scratch(repo_dir, iteration_rel)
-    except (OSError, ValueError) as error:
-        logger.error(
-            "Could not clear %s before the ensemble (%s); no reviewer is dispatched.",
-            iteration_rel,
-            type(error).__name__,
-        )
-        return f"isolation from an earlier run could not be guaranteed: {error}"
-    return None
 
 
 def _undispatched(request: ReviewRequest, index: int, agent: str, model: str, reason: str) -> ReviewerResult:

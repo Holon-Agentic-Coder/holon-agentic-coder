@@ -2,22 +2,114 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 from typing import Any
 
+from sandbox_executor.agent_runner import AgentRunner
+from sandbox_executor.budgets import StageTimer, load_budgets
 from sandbox_executor.redaction import redact_command_args
 from sandbox_executor.review_ensemble_serialization import deserialize_reviewer_result, serialize_reviewer_result
 from sandbox_executor.review_ensemble_types import ConsensusVerdict, ReviewerResult, ReviewerStatus, ReviewerVerdict
-from sandbox_executor.review_failure import missing_report_reason
-from sandbox_executor.review_request import ReviewRequest
-from sandbox_executor.reviewer_result_store import PassKey, persist_reviewer_result
+from sandbox_executor.review_failure import log_failed_turn, missing_report_reason
+from sandbox_executor.review_request import ReviewRequest, build_scoped_diff, format_scoped_body
+from sandbox_executor.review_target_pr import ReviewTarget
+from sandbox_executor.reviewer_result_store import PassKey, persist_reviewer_result, saved_pass
 from sandbox_executor.turns import AuthoringOutcome
 
+logger = logging.getLogger(__name__)
+
+ENSEMBLE_SIZE_HELP = (
+    "Number of independent reviewer agent turns per iteration; approval needs every reviewer to approve with zero "
+    "findings (default: 3)"
+)
 REVIEW_ROOT_REL = "tmp/review"
 REPORT_NAME = "report.md"
+# why: one ensemble is one review iteration, so all of its reviewers share a single stage timer.
+REVIEW_STAGE = "review"
 _AGENT_ARG_DISPLAY_LEN = 100
+
+
+def build_review_request(  # noqa: PLR0913
+    target: ReviewTarget,
+    base_ref: str,
+    iteration: int,
+    pr_title: str,
+    pr_body: str,
+    repo_dir: str,
+    *,
+    review_paths: Sequence[str] | None = None,
+) -> ReviewRequest:
+    if not target.head_sha:
+        raise RuntimeError(f"'{target.head_branch}' has no resolved head commit to review")
+    diff_text, scoped = build_scoped_diff(repo_dir, base_ref, target.head_sha, review_paths=review_paths)
+    body = format_scoped_body(target.body or pr_body, scoped)
+    return ReviewRequest(repo_dir, target.head_sha, base_ref, target.title or pr_title, body, diff_text, iteration)
+
+
+def _shared_seams(seams: Mapping[str, Any], load_template: Callable[[], str]) -> dict[str, Any]:
+    shared = dict(seams)
+    budgets = shared.get("budgets") or load_budgets(os.environ)
+    shared["budgets"] = budgets
+    if shared.get("stage_timer") is None:
+        shared["stage_timer"] = StageTimer(REVIEW_STAGE, budgets.stage_seconds(REVIEW_STAGE))
+    if shared.get("template_text") is None:
+        shared["template_text"] = load_template()
+    return shared
+
+
+def _command_builder(runner: AgentRunner, model: str, prompt_file: str, intent_file: str) -> Callable[[str], list[str]]:
+    def build_cmd(prompt_text: str) -> list[str]:
+        cmd = runner.build_cmd(model, prompt_file, intent_file, prompt_text)
+        formatted = format_agent_cmd_for_display(cmd)
+        logger.info("Running command: %s", formatted)
+        print(f"Running command: {formatted}")
+        return cmd
+
+    return build_cmd
+
+
+def _log_turn_completion(outcome: AuthoringOutcome) -> None:
+    if not outcome.turns:
+        return
+    result = outcome.last
+    report = outcome.report
+    if report is not None and report.usable:
+        if result.returncode != 0 or result.truncated:
+            logger.info(
+                "Info: reviewer agent exited with code %d (stop reason: %s) after writing a valid review report; "
+                "treating the exit status as informational.",
+                result.returncode,
+                result.stop_reason or "unknown",
+            )
+    elif result.returncode != 0:
+        log_failed_turn(logger, result)
+
+
+# why: a full pass on the unchanged head was not cut short, so it is reviewed again as before; only COMPLETED
+# why: verdicts are reused, so a FAILED or missing slot is dispatched again and the consensus stays fail-closed.
+def _kept_from_partial_pass(
+    request: ReviewRequest, size: int, announce: Callable[[str], None]
+) -> dict[int, ReviewerResult]:
+    saved = saved_pass(request.repo_dir, request.iteration, _pass_key(request))
+    if saved is None:
+        return {}
+    pass_number, reviewers = saved
+    kept: dict[int, ReviewerResult] = {}
+    for index in range(1, size + 1):
+        result = _restored(index, reviewers[index]) if index in reviewers else None
+        if result is not None:
+            kept[index] = replace(result, report_path=reviewer_report_rel(request.iteration, index))
+    if len(kept) == size:
+        return {}
+    for index, result in kept.items():
+        announce(
+            f"Reviewer {index} ({result.agent}) {result.verdict} kept from iteration {pass_number} "
+            f"on unchanged head {request.head_sha}; not dispatched again."
+        )
+    return kept
 
 
 def format_agent_cmd_for_display(cmd: Sequence[str]) -> str:
@@ -62,6 +154,19 @@ def _contained_path(repo_dir: str, rel: str) -> str:
     if not path.startswith(root + os.sep):
         raise ValueError(f"review scratch path {rel!r} escapes {REVIEW_ROOT_REL}/")
     return path
+
+
+def _clear_iteration(repo_dir: str, iteration_rel: str, remove: Callable[[str, str], None]) -> str | None:
+    try:
+        remove(repo_dir, iteration_rel)
+    except (OSError, ValueError) as error:
+        logger.error(
+            "Could not clear %s before the ensemble (%s); no reviewer is dispatched.",
+            iteration_rel,
+            type(error).__name__,
+        )
+        return f"isolation from an earlier run could not be guaranteed: {error}"
+    return None
 
 
 def _write_turn_inputs(scratch: str, prompt: str, request: ReviewRequest) -> tuple[str, str]:

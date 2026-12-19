@@ -23,6 +23,7 @@ from sandbox_executor.flow.review.ci_noise_rerun import defect_check_names, reru
 from sandbox_executor.flow.review.ci_outcome import describe_ci_outcome
 from sandbox_executor.flow.review.main_baseline_guard import BaselineSeams
 from sandbox_executor.ledger import read_merged_rows
+
 from tests.flow.helpers import _git
 
 HEAD = "a" * 40
@@ -732,7 +733,9 @@ def test_infra_rerun_stops_immediately_on_inherited_baseline_block_or_second_dis
     assert (last.get("classification"), last.get("decision"), last.get("reruns")) == (NOISE_INFRA, RESOLVE, 1)
 
 
-def test_a_timing_only_failure_under_a_reviewer_objection_is_rerun_once_and_loses_its_ci_finding(tmp_path: Path) -> None:
+def test_a_timing_only_failure_under_a_reviewer_objection_is_rerun_once_and_loses_its_ci_finding(
+    tmp_path: Path,
+) -> None:
     ctx, ci = _ctx(tmp_path), _Ci(RED)
     inputs = _inputs(ci, probe_ci=lambda: dict(RED), reviewer_objected=True)
     first = inspect_ci(inputs, ctx)
@@ -744,7 +747,7 @@ def test_a_timing_only_failure_under_a_reviewer_objection_is_rerun_once_and_lose
     assert any("failed only by the timing gate" in line for line in ctx.logs)
 
 
-def test_a_second_timing_only_failure_under_an_objection_stays_spent_and_still_drops_its_finding(tmp_path: Path) -> None:
+def test_a_second_timing_failure_under_an_objection_stays_spent_and_still_drops_its_finding(tmp_path: Path) -> None:
     ctx, ci = _ctx(tmp_path), _Ci(RED)
     inputs = _inputs(ci, probe_ci=lambda: dict(RED), reviewer_objected=True)
     first = inspect_ci(inputs, ctx)
@@ -754,7 +757,7 @@ def test_a_second_timing_only_failure_under_an_objection_stays_spent_and_still_d
     assert after == first._replace(ci_finding=False)
 
 
-def test_a_timing_only_failure_under_an_objection_whose_dispatch_fails_still_loses_its_ci_finding(tmp_path: Path) -> None:
+def test_a_timing_failure_under_an_objection_whose_dispatch_fails_still_loses_its_ci_finding(tmp_path: Path) -> None:
     ctx, ci = _ctx(tmp_path), _Ci(RED, ok=False)
     inputs = _inputs(ci, probe_ci=lambda: dict(RED), reviewer_objected=True)
     first = inspect_ci(inputs, ctx)

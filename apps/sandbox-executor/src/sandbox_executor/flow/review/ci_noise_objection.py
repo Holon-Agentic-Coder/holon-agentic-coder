@@ -17,8 +17,7 @@ def _without_timing_finding(
 ) -> CiInspection:
     if not classes or any(cls != NOISE_TIMING for _run, cls in classes):
         return ci
-    # why: the resolver commit on the objected head supersedes the rerun, so a spent budget or failed dispatch
-    # only means no rerun; the finding is dropped either way
+    # why: the resolver commit on the objected head supersedes the rerun, so its result is ignored
     rerun()
     names = ", ".join(dict.fromkeys(run.name for run, _cls in classes if run.name))
     context.log(

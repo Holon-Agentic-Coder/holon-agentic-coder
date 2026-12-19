@@ -8,6 +8,8 @@ from pathlib import Path
 from sandbox_executor.intent_scope_graph import load_module_budgets
 
 DEFAULT_MODULE_MAX_LINES = 350
+# why: mirrors the test module limit of scripts/check_module_budgets.py so launch-check admits what CI admits
+TEST_MODULE_MAX_LINES = 900
 MAX_SLUG_LENGTH = 32
 _MINIMUM_GOAL_LENGTH = 8
 _LINE_BUDGET_HEADROOM_RATIO = 0.9
@@ -117,11 +119,16 @@ def _normalise_path(entry: str) -> str:
     return Path(entry).as_posix()
 
 
+def is_test_module(entry: str) -> bool:
+    path = _normalise_path(entry)
+    parts = path.split("/")
+    return path.endswith(".py") and len(parts) >= 4 and parts[0] == "apps" and parts[2] == "tests"
+
+
 def _line_limit_from_budgets(entry: str, budgets: tuple[int, dict[str, int]] | None) -> int:
-    if budgets is None:
-        return DEFAULT_MODULE_MAX_LINES
-    default_max_lines, overrides = budgets
-    return overrides.get(_normalise_path(entry), default_max_lines)
+    source_default, overrides = budgets if budgets is not None else (DEFAULT_MODULE_MAX_LINES, {})
+    fallback = TEST_MODULE_MAX_LINES if is_test_module(entry) else source_default
+    return overrides.get(_normalise_path(entry), fallback)
 
 
 def _overlapping_files(scope: list[str], open_pr_files: list[str] | None) -> tuple[str, ...]:

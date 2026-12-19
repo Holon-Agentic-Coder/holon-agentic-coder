@@ -8,7 +8,8 @@ import pytest
 PACKAGE_DIR = Path(__file__).resolve().parents[1] / "src" / "sandbox_executor"
 
 MODULE_BROAD_EXCEPT_BASELINES: dict[str, int] = {
-    "agent_runner.py": 6,
+    "agent_runner_base.py": 4,
+    "agent_runner_cleanup.py": 2,
     "calibration/branches.py": 2,
     "calibration/generate.py": 3,
     "calibration/refs.py": 11,

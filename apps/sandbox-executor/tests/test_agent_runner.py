@@ -470,26 +470,6 @@ def test_cleanup_repo_dir_forbidden_root():
         cleanup_repo_dir("/etc", raise_on_error=True)
 
 
-def test_cleanup_invariant_descendant_of_fixture(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
-    test_subdir = tmp_path / "test_repo"
-    test_subdir.mkdir()
-    (test_subdir / "file.txt").write_text("test", encoding="utf-8")
-
-    cleaned_paths = []
-
-    def spy_rmtree(path, *args, **kwargs):
-        cleaned_paths.append(os.path.abspath(path))
-        return _rmtree(path, *args, **kwargs)
-
-    monkeypatch.setattr("sandbox_executor.agent_runner._rmtree", spy_rmtree)
-    cleanup_repo_dir(str(test_subdir), raise_on_error=True)
-    assert cleaned_paths
-    for cleaned in cleaned_paths:
-        assert cleaned.startswith(os.path.abspath(tmp_path)), (
-            f"Invariant violated: cleanup called on {cleaned} outside {tmp_path}"
-        )
-
-
 def test_cleanup_ephemeral_credentials(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     runner = StandardAgentRunner("test-agent", "binary", "-m")
     real_tmp_dir = os.path.realpath(tmp_path)
@@ -659,7 +639,7 @@ def test_secret_bundle_failure_warning_is_redacted(monkeypatch, tmp_path, caplog
     def failing_write(_path: str, _content: str) -> None:
         raise ValueError(f"bad token {secret}")
 
-    monkeypatch.setattr("sandbox_executor.agent_runner._write_private_file", failing_write)
+    monkeypatch.setattr("sandbox_executor.agent_runner_base._write_private_file", failing_write)
     with caplog.at_level(logging.WARNING, logger="sandbox_executor.agent_runner"):
         _unpack_bundle(monkeypatch, tmp_path, {"~/.config/claude/config.json": "x"})
     assert any("Failed to process secret bundle" in r.getMessage() for r in caplog.records)

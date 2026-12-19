@@ -132,7 +132,14 @@ def _key_change_lines(goal: Any, raw_title: str) -> list[str]:
     return ["## Key Changes", *bullets, ""]
 
 
-def _issue_link_line(intent_data: dict[str, Any]) -> str | None:
+def _closes_another_issue(links: PullRequestLinks | None, work_item: int) -> bool:
+    if links is None or links.closing_issue is None or links.origin_slug is None:
+        return False
+    # why: GitHub owner and repository names are case-insensitive
+    return links.closing_issue.casefold() != f"{links.origin_slug}#{work_item}".casefold()
+
+
+def _issue_link_line(intent_data: dict[str, Any], links: PullRequestLinks | None = None) -> str | None:
     # why: entrypoints that import PR metadata must never load the host flow.stages package, so the child marker key
     # why: is resolved at call time rather than at import time
     from sandbox_executor.flow.stages.work_item_children import WORK_ITEM_CLOSE_FIELD
@@ -143,19 +150,21 @@ def _issue_link_line(intent_data: dict[str, Any]) -> str | None:
         return None
     if work_item is None:
         return None
+    if _closes_another_issue(links, work_item):
+        return f"Refs #{work_item}"
     keyword = "Closes" if intent_data.get(WORK_ITEM_CLOSE_FIELD, True) else "Refs"
     return f"{keyword} #{work_item}"
 
 
-def _closed_work_item(intent_data: dict[str, Any]) -> int | None:
-    link = _issue_link_line(intent_data)
+def _closed_work_item(intent_data: dict[str, Any], links: PullRequestLinks | None = None) -> int | None:
+    link = _issue_link_line(intent_data, links)
     if link is None or not link.startswith("Closes #"):
         return None
     return int(link.removeprefix("Closes #"))
 
 
-def _issue_link_lines(intent_data: dict[str, Any]) -> list[str]:
-    link = _issue_link_line(intent_data)
+def _issue_link_lines(intent_data: dict[str, Any], links: PullRequestLinks | None = None) -> list[str]:
+    link = _issue_link_line(intent_data, links)
     if link is None:
         return []
     return ["## Linked Issue", "", link, ""]
@@ -256,7 +265,7 @@ def generate_semantic_pr_metadata(
     goal = intent_data.get("goal")
     body_lines = [
         *_summary_lines(intent_data.get("description"), goal),
-        *_issue_link_lines(intent_data),
+        *_issue_link_lines(intent_data, links),
         *_key_change_lines(goal, raw_title),
         *_scope_file_lines(intent_data),
         *_reference_lines(intent_data.get("references")),
@@ -265,4 +274,4 @@ def generate_semantic_pr_metadata(
     body = "\n".join(body_lines)
     if links is None:
         return title, body
-    return title, "\n".join([*body_lines, *link_lines(links, body.splitlines(), _closed_work_item(intent_data))])
+    return title, "\n".join([*body_lines, *link_lines(links, body.splitlines(), _closed_work_item(intent_data, links))])

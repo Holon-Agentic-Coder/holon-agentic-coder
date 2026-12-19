@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import time
 from collections.abc import Callable, Iterable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from sandbox_executor.orchestration.card_moves import EVENT_LAUNCH, EVENT_PARK, CardMover
@@ -22,6 +22,7 @@ from sandbox_executor.orchestration.launch_ledger import (
     LaunchRecord,
 )
 from sandbox_executor.orchestration.slot_card_moves import SlotCardMoves
+from sandbox_executor.orchestration.slot_drafting import DRAFTING_PICK_CLASS, DraftDispatcher
 from sandbox_executor.orchestration.slot_gate import closed_slot_ids, is_all_closed, open_rows
 from sandbox_executor.orchestration.slot_keeper import SlotQueueItem, claim_card_lease, release_card_lease
 from sandbox_executor.orchestration.slot_launch_env import child_env as _child_env
@@ -52,6 +53,8 @@ CAUSE_HOST_LIMIT = "host_limit"
 CAUSE_QUEUE_EMPTY = "queue_empty"
 CAUSE_ENTRY_SKIPPED = "entry_skipped"
 CAUSE_SLOT_LEASED = "slot_leased"
+CAUSE_NO_DRAFTER = "no_drafter"
+CAUSE_DRAFT_FAILED = "draft_failed"
 _REASON_WAITING = "waiting"
 _LAUNCH_OWNER = "slot-orchestrator"
 
@@ -68,6 +71,21 @@ class OrchestratorSeams:
     read_finished_flows: Callable[[], Iterable[dict[str, object]]] = lambda: ()
     budget: GitHubRequestBudget | None = None
     card_mover: CardMover | None = None
+    drafter: DraftDispatcher | None = None
+
+
+def _launch_record(row: SlotRow, entry: WorkEntry, outcome: str, now: float) -> LaunchRecord:
+    return LaunchRecord(
+        slot_id=row.slot_id,
+        entry_id=entry.entry_id,
+        entry_class=entry.pick_class,
+        outcome=outcome,
+        timestamp=now,
+        env_var_names=row.env_var_names,
+        files=entry.files,
+        agent=row.agent,
+        model=row.model,
+    )
 
 
 @dataclass
@@ -133,6 +151,9 @@ class SlotOrchestrator:
     def _running_slots(self) -> dict[str, WorkEntry]:
         running = dict(self._running)
         for row in self._ledger.rows():
+            # why: a draft row records a finished job with no flow child, so it never marks a slot running
+            if row.get("entry_class") == DRAFTING_PICK_CLASS:
+                continue
             if row.get("kind") == LAUNCH_ROW and row.get("outcome") == LAUNCHED_OUTCOME:
                 slot_id = str(row["slot_id"])
                 if self._flow_is_alive(slot_id):
@@ -224,6 +245,8 @@ class SlotOrchestrator:
             self._launch(row, refill.entry, state, now)
 
     def _launch(self, row: SlotRow, entry: WorkEntry, state: _PassState, now: float) -> str | None:
+        if entry.pick_class == DRAFTING_PICK_CLASS:
+            return self._draft(row, entry, state, now)
         if not self._ledger.entry_needs_relaunch(entry.entry_id, still_alive=self._flow_is_alive(row.slot_id)):
             state.idle[row.slot_id] = CAUSE_SLOT_LEASED
             return None
@@ -241,19 +264,7 @@ class SlotOrchestrator:
         # why: an unchanged stamp means a stale terminal state from an earlier run of this slot, not the new flow's own
         freshly_written = flow_state is not None and _state_mtime_ns(state_path) != stamp_before
         alive = launch_survived(exit_code, flow_state, freshly_written)
-        self._ledger.record_launch(
-            LaunchRecord(
-                slot_id=row.slot_id,
-                entry_id=entry.entry_id,
-                entry_class=entry.pick_class,
-                outcome=LAUNCHED_OUTCOME if alive else FAILED_OUTCOME,
-                timestamp=now,
-                env_var_names=row.env_var_names,
-                files=entry.files,
-                agent=row.agent,
-                model=row.model,
-            )
-        )
+        self._ledger.record_launch(_launch_record(row, entry, LAUNCHED_OUTCOME if alive else FAILED_OUTCOME, now))
         if not alive:
             release_card_lease(self._lease_dir, row.slot_id)
             return None
@@ -263,6 +274,23 @@ class SlotOrchestrator:
         state.idle.pop(row.slot_id, None)
         state.launched[row.slot_id] = entry.entry_id
         return entry.entry_id
+
+    def _draft(self, row: SlotRow, entry: WorkEntry, state: _PassState, now: float) -> str | None:
+        if self._seams.drafter is None:
+            state.idle[row.slot_id] = CAUSE_NO_DRAFTER
+            state.remaining.append(entry)
+            return None
+        written = self._seams.drafter.draft(row, entry)
+        # why: the card's own entry id stays free so the ledger never mistakes its later flow launch for a duplicate
+        draft_entry = replace(entry, entry_id=f"draft:{entry.entry_id}")
+        self._ledger.record_launch(
+            _launch_record(row, draft_entry, LAUNCHED_OUTCOME if written else FAILED_OUTCOME, now)
+        )
+        if not written:
+            state.idle[row.slot_id] = CAUSE_DRAFT_FAILED
+            return None
+        state.idle.pop(row.slot_id, None)
+        return draft_entry.entry_id
 
     def _retain_pending(self, state: _PassState) -> None:
         # why: these entries exist only here, so they survive the pass unless launched; a lost lease must not drop them

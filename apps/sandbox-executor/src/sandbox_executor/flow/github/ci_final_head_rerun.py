@@ -31,7 +31,7 @@ def _git_changed_paths(repo_dir: str, proxy_env: Mapping[str, str]) -> Callable[
     def changed(approved: str, head: str) -> list[str] | None:
         try:
             proc = subprocess.run(
-                ["git", "diff", "--name-only", f"{approved}..{head}", "--"],
+                ["git", "diff", "--name-only", f"{approved}...{head}", "--"],
                 cwd=repo_dir,
                 capture_output=True,
                 text=True,
@@ -40,7 +40,7 @@ def _git_changed_paths(repo_dir: str, proxy_env: Mapping[str, str]) -> Callable[
                 env=env,
             )
         except Exception as exc:
-            logger.warning("Final-head diff %s..%s failed (%s)", approved, head, type(exc).__name__)
+            logger.warning("Final-head diff %s...%s failed (%s)", approved, head, type(exc).__name__)
             return None
         if proc.returncode != 0:
             return None
@@ -81,11 +81,11 @@ def _pr_own_changed_paths(repo_dir: str, proxy_env: Mapping[str, str]) -> Callab
     env = {**os.environ, **proxy_env, "DOCKER_CLI_HINTS": "false"}
 
     def changed(approved: str, head: str) -> list[str] | None:
-        revision_range = f"{approved}..{head}"
-        net = _git_lines(repo_dir, env, ["diff", "--name-only", revision_range, "--"])
+        since_merge_base = f"{approved}...{head}"
+        net = _git_lines(repo_dir, env, ["diff", "--name-only", since_merge_base, "--"])
         if net is None:
             return None
-        own_or_resolved = _own_and_resolved_paths(repo_dir, env, revision_range)
+        own_or_resolved = _own_and_resolved_paths(repo_dir, env, f"{approved}..{head}")
         if own_or_resolved is None:
             return None
         return sorted(set(net) & own_or_resolved)

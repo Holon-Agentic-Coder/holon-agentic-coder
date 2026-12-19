@@ -12,14 +12,13 @@ import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
-from enum import StrEnum
 from typing import Any
 
 from sandbox_executor.agent_runner import AgentRunner, StandardAgentRunner, get_runner
 from sandbox_executor.artefacts import ArtefactSection, ArtefactSpec
 from sandbox_executor.budgets import Budgets, StageTimer, load_budgets
 from sandbox_executor.ensemble_size import DEFAULT_ENSEMBLE_SIZE as DEFAULT_ENSEMBLE_SIZE
-from sandbox_executor.redaction import redact_agent_secrets, redact_command_args
+from sandbox_executor.redaction import redact_command_args
 from sandbox_executor.review_ensemble_parallel import (
     DEFAULT_REVIEWER_CONCURRENCY,
     dispatch_reviewers_concurrent,
@@ -27,6 +26,19 @@ from sandbox_executor.review_ensemble_parallel import (
     shared_prompt_prefix,
     validate_reviewer_concurrency,
 )
+from sandbox_executor.review_ensemble_types import MAX_REASON_CHARS as MAX_REASON_CHARS
+from sandbox_executor.review_ensemble_types import SEVERITIES as SEVERITIES
+from sandbox_executor.review_ensemble_types import TRAILER_CLOSE as TRAILER_CLOSE
+from sandbox_executor.review_ensemble_types import TRAILER_OPEN as TRAILER_OPEN
+from sandbox_executor.review_ensemble_types import ConsensusVerdict as ConsensusVerdict
+from sandbox_executor.review_ensemble_types import ParsedTrailer as ParsedTrailer
+from sandbox_executor.review_ensemble_types import ReviewCounts as ReviewCounts
+from sandbox_executor.review_ensemble_types import ReviewerResult as ReviewerResult
+from sandbox_executor.review_ensemble_types import ReviewerStatus as ReviewerStatus
+from sandbox_executor.review_ensemble_types import ReviewerVerdict as ReviewerVerdict
+from sandbox_executor.review_ensemble_types import ReviewFinding as ReviewFinding
+from sandbox_executor.review_ensemble_types import TrailerError as TrailerError
+from sandbox_executor.review_ensemble_types import _bounded_reason as _bounded_reason
 from sandbox_executor.review_failure import OnceSleeper, log_failed_turn, missing_report_reason, retry_wait
 from sandbox_executor.review_request import ReviewRequest, build_scoped_diff, format_scoped_body
 from sandbox_executor.review_target import ReviewTarget
@@ -71,13 +83,9 @@ ENSEMBLE_SIZE_HELP = (
 )
 # why: one ensemble is one review iteration, so all of its reviewers share a single stage timer.
 REVIEW_STAGE = "review"
-SEVERITIES = ("critical", "important", "nit")
-TRAILER_OPEN = "<!-- holon-review-trailer -->"
-TRAILER_CLOSE = "<!-- /holon-review-trailer -->"
 TEMPLATE_REL = "holon-config/prompts/review_loop.template.md"
 REVIEW_ROOT_REL = "tmp/review"
 REPORT_NAME = "report.md"
-MAX_REASON_CHARS = 500
 _AGENT_ARG_DISPLAY_LEN = 100
 
 
@@ -106,53 +114,6 @@ REVIEW_REPORT_SPEC = ArtefactSpec(
 )
 
 
-class ReviewerVerdict(StrEnum):
-    APPROVED = "APPROVED"
-    CHANGES_REQUESTED = "CHANGES_REQUESTED"
-
-
-class ReviewerStatus(StrEnum):
-    COMPLETED = "COMPLETED"
-    FAILED = "FAILED"
-
-
-class ConsensusVerdict(StrEnum):
-    APPROVED = "APPROVED"
-    CHANGES_REQUESTED = "CHANGES_REQUESTED"
-    PENDING_CI = "PENDING_CI"
-    FAILED = "FAILED"
-
-
-class TrailerError(ValueError):
-    pass
-
-
-@dataclass(frozen=True)
-class ReviewFinding:
-    severity: str
-    path: str
-    line: int | None
-    summary: str
-
-
-@dataclass(frozen=True)
-class ReviewCounts:
-    critical: int = 0
-    important: int = 0
-    nit: int = 0
-
-    @property
-    def total(self) -> int:
-        return self.critical + self.important + self.nit
-
-
-@dataclass(frozen=True)
-class ParsedTrailer:
-    verdict: ReviewerVerdict
-    counts: ReviewCounts
-    findings: tuple[ReviewFinding, ...] = ()
-
-
 def build_review_request(  # noqa: PLR0913
     target: ReviewTarget,
     base_ref: str,
@@ -168,62 +129,6 @@ def build_review_request(  # noqa: PLR0913
     diff_text, scoped = build_scoped_diff(repo_dir, base_ref, target.head_sha, review_paths=review_paths)
     body = format_scoped_body(target.body or pr_body, scoped)
     return ReviewRequest(repo_dir, target.head_sha, base_ref, target.title or pr_title, body, diff_text, iteration)
-
-
-@dataclass(frozen=True)
-class ReviewerResult:
-    index: int
-    agent: str
-    model: str
-    status: ReviewerStatus
-    verdict: ReviewerVerdict | None
-    counts: ReviewCounts
-    findings: tuple[ReviewFinding, ...]
-    # why: the report file is removed once the ensemble moves on, so report_text keeps the report in memory.
-    report_path: str
-    report_text: str | None = None
-    failure_reason: str | None = None
-    retry_after_seconds: float | None = None
-    elapsed_seconds: float | None = None
-
-    @property
-    def reason(self) -> str | None:
-        return self.failure_reason
-
-    @classmethod
-    def completed(  # noqa: PLR0913
-        cls, index: int, agent: str, model: str, report_path: str, report_text: str, parsed: ParsedTrailer
-    ) -> ReviewerResult:
-        return cls(
-            index,
-            agent,
-            model,
-            ReviewerStatus.COMPLETED,
-            parsed.verdict,
-            parsed.counts,
-            parsed.findings,
-            report_path,
-            report_text,
-        )
-
-    @classmethod
-    def failed(cls, index: int, agent: str, model: str, report_path: str, reason: str) -> ReviewerResult:
-        return cls(
-            index,
-            agent,
-            model,
-            ReviewerStatus.FAILED,
-            None,
-            ReviewCounts(),
-            (),
-            report_path,
-            failure_reason=_bounded_reason(reason),
-        )
-
-
-def _bounded_reason(reason: str) -> str:
-    text = redact_agent_secrets(reason) or "unknown failure"
-    return text if len(text) <= MAX_REASON_CHARS else text[: MAX_REASON_CHARS - 3] + "..."
 
 
 def render_review_trailer(parsed: ParsedTrailer) -> str:

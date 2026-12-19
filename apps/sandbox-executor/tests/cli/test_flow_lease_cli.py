@@ -9,7 +9,7 @@ import pytest
 from sandbox_executor import local_llm
 from sandbox_executor.cli.commands import flow as flow_command
 from sandbox_executor.flow.context import FlowContext, FlowStage, StageResult, StageStatus
-from sandbox_executor.orchestration.flow_lease import owner_text, parse_owner
+from sandbox_executor.orchestration.flow_lease import HOSTED_FLOW_CAP_ENV, LOCAL_FLOW_CAP_ENV, owner_text, parse_owner
 from sandbox_executor.orchestration.slot_keeper import SlotLease, SlotQueueItem, active_leases, claim_card_lease
 
 from tests.cli.test_flow_limit_wait_cli import _failed_plan, _parse, _run_flow, _StubbedPipeline
@@ -29,6 +29,8 @@ class _LeaseRecordingPipeline(_StubbedPipeline):
 @pytest.fixture(autouse=True)
 def hosted_runtime_and_demo_slug(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv(local_llm.ENV_LOCAL_MODE, raising=False)
+    monkeypatch.delenv(HOSTED_FLOW_CAP_ENV, raising=False)
+    monkeypatch.delenv(LOCAL_FLOW_CAP_ENV, raising=False)
     monkeypatch.setattr(flow_command, "_extract_flow_slug", lambda *_args: "demo")
 
 
@@ -84,6 +86,29 @@ def test_max_concurrent_flows_overrides_the_default_cap(monkeypatch: pytest.Monk
     assert _run_flow(monkeypatch, args, admitted) == 0
     assert len(admitted.leases_seen[0]) == 9
     assert len(active_leases(tmp_path)) == 8
+
+
+def test_variable_raises_the_hosted_cap_without_the_flag(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setenv("HOLON_HOSTED_FLOW_CAP", "9")
+    for index in range(8):
+        _seed_live_hosted_lease(tmp_path, f"flow-other-{index}")
+    admitted = _LeaseRecordingPipeline(tmp_path, _succeeded_plan())
+    assert _run_flow(monkeypatch, _parse("--lease-dir", str(tmp_path)), admitted) == 0
+    assert len(admitted.leases_seen[0]) == 9
+    assert len(active_leases(tmp_path)) == 8
+
+
+def test_flag_overrides_the_variable_for_that_run(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("HOLON_HOSTED_FLOW_CAP", "9")
+    for index in range(8):
+        _seed_live_hosted_lease(tmp_path, f"flow-other-{index}")
+    refused = _LeaseRecordingPipeline(tmp_path, _succeeded_plan())
+    args = _parse("--lease-dir", str(tmp_path), "--max-concurrent-flows", "8")
+    assert _run_flow(monkeypatch, args, refused) == 1
+    assert "flow cap reached" in capsys.readouterr().err
+    assert refused.leases_seen == []
 
 
 def test_max_concurrent_flows_below_one_exits_1(

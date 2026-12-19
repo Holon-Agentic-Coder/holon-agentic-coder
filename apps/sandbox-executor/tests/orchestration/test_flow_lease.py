@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import ast
+import logging
 import os
 import sys
 import time
@@ -12,6 +13,8 @@ from sandbox_executor.orchestration import flow_lease, slot_keeper
 from sandbox_executor.orchestration.flow_lease import (
     DEFAULT_HOSTED_FLOW_CAP,
     DEFAULT_LOCAL_FLOW_CAP,
+    HOSTED_FLOW_CAP_ENV,
+    LOCAL_FLOW_CAP_ENV,
     RUNTIME_HOSTED,
     RUNTIME_LOCAL,
     FlowLeaseRefused,
@@ -23,6 +26,7 @@ from sandbox_executor.orchestration.flow_lease import (
     owner_text,
     parse_owner,
     pid_alive,
+    resolve_flow_cap,
     runtime_for_launch,
     sweep_dead_leases,
 )
@@ -30,7 +34,17 @@ from sandbox_executor.orchestration.slot_keeper import SlotQueueItem, active_lea
 
 _START = time.time()
 _REAL_RUNTIME_LEASES = flow_lease._runtime_leases
-_ALLOWED_PROJECT_IMPORTS = {"sandbox_executor.local_llm", "sandbox_executor.orchestration.slot_keeper"}
+_ALLOWED_PROJECT_IMPORTS = {
+    "sandbox_executor.env_resolve",
+    "sandbox_executor.local_llm",
+    "sandbox_executor.orchestration.slot_keeper",
+}
+
+
+@pytest.fixture(autouse=True)
+def _no_flow_cap_variables(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv(LOCAL_FLOW_CAP_ENV, raising=False)
+    monkeypatch.delenv(HOSTED_FLOW_CAP_ENV, raising=False)
 
 
 def _request(
@@ -253,3 +267,49 @@ def test_no_llm_module_is_imported() -> None:
     imported = _imported_modules(tree)
     assert imported
     assert [name for name in sorted(imported) if not _is_allowed_import(name)] == []
+
+
+def test_unset_variables_keep_the_defaults() -> None:
+    assert resolve_flow_cap(RUNTIME_LOCAL, None) == 1
+    assert resolve_flow_cap(RUNTIME_HOSTED, None) == 8
+
+
+def test_local_variable_sets_the_local_cap_only(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(LOCAL_FLOW_CAP_ENV, " 3 ")
+    assert resolve_flow_cap(RUNTIME_LOCAL, None) == 3
+    assert resolve_flow_cap(RUNTIME_HOSTED, None) == 8
+
+
+def test_hosted_variable_sets_the_hosted_cap_only(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(HOSTED_FLOW_CAP_ENV, "12")
+    assert resolve_flow_cap(RUNTIME_HOSTED, None) == 12
+    assert resolve_flow_cap(RUNTIME_LOCAL, None) == 1
+
+
+def test_flag_beats_the_variable_for_both_runtimes(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(LOCAL_FLOW_CAP_ENV, "3")
+    monkeypatch.setenv(HOSTED_FLOW_CAP_ENV, "12")
+    assert resolve_flow_cap(RUNTIME_LOCAL, 2) == 2
+    assert resolve_flow_cap(RUNTIME_HOSTED, 5) == 5
+
+
+def test_an_explicit_env_mapping_is_read_instead_of_the_process_environment() -> None:
+    env = {LOCAL_FLOW_CAP_ENV: "4", HOSTED_FLOW_CAP_ENV: "10"}
+    assert resolve_flow_cap(RUNTIME_LOCAL, None, env=env) == 4
+    assert resolve_flow_cap(RUNTIME_HOSTED, None, env=env) == 10
+
+
+@pytest.mark.parametrize("raw", ["abc", "0", "-2", ""])
+@pytest.mark.parametrize(
+    ("runtime", "name"), [(RUNTIME_LOCAL, LOCAL_FLOW_CAP_ENV), (RUNTIME_HOSTED, HOSTED_FLOW_CAP_ENV)]
+)
+def test_invalid_or_below_one_variable_falls_back_to_the_default_with_a_warning(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, raw: str, runtime: str, name: str
+) -> None:
+    monkeypatch.setenv(name, raw)
+    caplog.set_level(logging.WARNING, logger=flow_lease.__name__)
+    assert resolve_flow_cap(runtime, None) == default_cap(runtime)
+    (record,) = [record for record in caplog.records if record.name == flow_lease.__name__]
+    assert record.levelno == logging.WARNING
+    assert name in record.getMessage()
+    assert repr(raw) in record.getMessage()

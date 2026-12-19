@@ -13,6 +13,8 @@ from sandbox_executor.launcher.antigravity_mounts import antigravity_session_mou
 from sandbox_executor.launcher.pi_mounts import get_pi_mounts as get_pi_mounts
 from sandbox_executor.runners import runner_spec_for
 
+# why: --add-host only overrides name resolution inside the container; a direct request to 169.254.169.254 is not
+# why: blocked, and a per-container network-level block needs a host firewall rule a plain docker run cannot set.
 BLOCKED_METADATA_HOSTS: list[str] = [
     "169.254.169.254",
     "metadata.google.internal",

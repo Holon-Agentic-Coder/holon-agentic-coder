@@ -140,6 +140,24 @@ def sweep_dead_leases(
     return released
 
 
+def _is_live_flow_lease(lease: SlotLease, host: str, alive: Callable[[int], bool]) -> bool:
+    parsed = parse_owner(lease.owner)
+    if parsed is None:
+        return False
+    pid, _runtime, lease_host = parsed
+    return lease_host != host or alive(pid)
+
+
+def live_flow_count(
+    lease_dir: str | Path,
+    *,
+    host: str,
+    alive: Callable[[int], bool] = pid_alive,
+    now: float | None = None,
+) -> int:
+    return sum(1 for lease in active_leases(lease_dir, now=now) if _is_live_flow_lease(lease, host, alive))
+
+
 def _runtime_leases(lease_dir: str | Path, runtime: str, now: float | None) -> list[SlotLease]:
     directory = Path(lease_dir)
     if not directory.is_dir():

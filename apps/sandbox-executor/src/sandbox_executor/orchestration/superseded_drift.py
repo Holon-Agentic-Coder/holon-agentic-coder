@@ -39,9 +39,7 @@ class DriftReport:
 def superseded_drift(records: Iterable[SupersedeRecord], replacement_state: Callable[[int], str | None]) -> DriftReport:
     supersede_records = tuple(records)
     states = {number: replacement_state(number) for number in sorted({r.replacement for r in supersede_records})}
-    settled = {
-        number: state for number, state in states.items() if state is not None and state in SETTLED_REPLACEMENT_STATES
-    }
+    settled = {number: state for number, state in states.items() if state in SETTLED_REPLACEMENT_STATES}
     drift = (
         SupersededDrift(record.card_id, record.superseded, record.replacement, settled[record.replacement])
         for record in supersede_records

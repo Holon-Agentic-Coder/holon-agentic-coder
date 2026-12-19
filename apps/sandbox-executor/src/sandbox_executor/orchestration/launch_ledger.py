@@ -42,6 +42,27 @@ class LaunchRecord:
         }
 
 
+@dataclass(frozen=True)
+class CardMoveRecord:
+    slot_id: str
+    card_id: str
+    column: str
+    moved: bool
+    cause: str | None
+    timestamp: float
+
+    def to_row(self) -> dict[str, object]:
+        return {
+            "kind": CARD_MOVE_ROW,
+            "slot_id": self.slot_id,
+            "card_id": self.card_id,
+            "column": self.column,
+            "moved": self.moved,
+            "cause": self.cause,
+            "timestamp": self.timestamp,
+        }
+
+
 class LaunchLedger:
     def __init__(self, path: str | Path) -> None:
         self._path = Path(path)
@@ -75,20 +96,8 @@ class LaunchLedger:
     def record_park_notification(self, *, slot_id: str, entry_id: str, timestamp: float) -> None:
         self._append({"kind": NOTIFY_ROW, "slot_id": slot_id, "entry_id": entry_id, "timestamp": timestamp})
 
-    def record_card_move(
-        self, *, slot_id: str, card_id: str, column: str, moved: bool, cause: str | None, timestamp: float
-    ) -> None:
-        self._append(
-            {
-                "kind": CARD_MOVE_ROW,
-                "slot_id": slot_id,
-                "card_id": card_id,
-                "column": column,
-                "moved": moved,
-                "cause": cause,
-                "timestamp": timestamp,
-            }
-        )
+    def record_card_move(self, record: CardMoveRecord) -> None:
+        self._append(record.to_row())
 
     def card_move_rows(self) -> list[dict[str, Any]]:
         return [row for row in self.rows() if row.get("kind") == CARD_MOVE_ROW]

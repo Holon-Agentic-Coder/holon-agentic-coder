@@ -3,6 +3,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
+from sandbox_executor.flow.review.pr_closing_guard import refusal_message
 from sandbox_executor.review_pr_open import failure_text, open_review_pr, raised_pr_result
 
 from tests.review_fakes import FakeEnsemble, install_fake_reviewers
@@ -170,3 +171,40 @@ def test_resume_of_stage_four_retries_the_create_and_runs_the_reviewer_once(tmp_
     assert resumed["total_iterations"] == 1
     assert _pr_opens(working.github)
     assert len(ensemble.calls) == 1
+
+
+def test_body_closing_the_parent_work_item_is_refused_before_any_reviewer(tmp_path, monkeypatch):
+    from sandbox_executor.flow import run_review_loop
+
+    ensemble = install_fake_reviewers(monkeypatch)
+    body = "## Summary\n\nChild slice.\n\n## Linked Issue\n\nCloses #1635\n"
+    monkeypatch.setattr(
+        "sandbox_executor.flow.review.ensemble._semantic_pr_text", lambda _context: ("feat(hac): child slice", body)
+    )
+    monkeypatch.setattr("sandbox_executor.flow.review.pr_closing_guard.repo_from_remote", lambda *_a: "octo/hac")
+    creates: list[tuple] = []
+
+    def recording_create(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        creates.append((args, kwargs))
+        return _create_result(True, pr_number=9)
+
+    monkeypatch.setattr("sandbox_executor.flow.review.loop_iteration.create_or_update_pr", recording_create)
+    stubs = _LoopStubs()
+    ctx = _ensemble_ctx(tmp_path)
+    ctx.closing_issue = "octo/hac#1640"
+    ctx.intent_data["work_item"] = 1635
+    with stubs:
+        res = run_review_loop(ctx, target=EXEC_TARGET, max_iterations=2)
+
+    assert res["consensus"]["approved"] is False
+    assert res["total_iterations"] == 0
+    assert res["error"] == f"PR create failed for '{EXEC_TARGET}': " + refusal_message(
+        "octo/hac#1640", ["octo/hac#1635"]
+    )
+    assert "octo/hac#1640" in res["error"]
+    assert "octo/hac#1635" in res["error"]
+    assert creates == []
+    assert _pr_opens(stubs.github) == []
+    assert ensemble.calls == []
+    assert not any("Starting review iteration" in line for line in ctx.logs)
+    assert not any("transient infrastructure failure" in line for line in ctx.logs)

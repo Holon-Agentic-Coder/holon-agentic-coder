@@ -19,6 +19,7 @@ from sandbox_executor.flow.target_sync_branch import (
     _restore_checked_out_branch,
     _rev_sha,
 )
+from sandbox_executor.flow.target_sync_own_ledger import _commit_own_pending_ledger_rows
 from sandbox_executor.flow.target_sync_result import SyncBoundary, SyncRequest, SyncResult
 
 _PROBE_ATTR = "_last_target_probe"
@@ -193,6 +194,9 @@ def _checkout_after_salvage(
 ) -> tuple[str, bool, str | None]:
     if (salvage_error := _salvaged_execution_leftovers(context, stage, boundary)) is not None:
         return "", False, salvage_error
+    pre_dispatch = stage is FlowStage.EXECUTE and boundary in (SyncBoundary.FLOW_START, SyncBoundary.STAGE_START)
+    if pre_dispatch and (ledger_error := _commit_own_pending_ledger_rows(context)) is not None:
+        return "", False, ledger_error
     return _checkout_active_branch(context, branch, branch_ref)
 
 

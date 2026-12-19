@@ -20,6 +20,8 @@ from sandbox_executor.flow.review.merged_head_gate import MergedHeadSeams, forma
 from sandbox_executor.flow.review_restart import stage5_merged_head_gate
 from sandbox_executor.ledger import read_merged_rows
 
+from tests.worktree_fixtures import init_feature_worktree
+
 BRANCH = "I-1-x/P-1-A/E-1-A/_"
 APPROVED = "a" * 40
 MERGED = "b" * 40
@@ -687,8 +689,6 @@ def _commit(repo: Path, paths: tuple[str, ...], message: str) -> str:
 def test_git_classifies_ledger_kb_and_calibration_commits_as_bookkeeping_and_keeps_the_approval(
     tmp_path: Path,
 ) -> None:
-    from tests.worktree_fixtures import init_feature_worktree
-
     repo = Path(init_feature_worktree(tmp_path / "repo"))
     approved = _commit(repo, ("src/app.py",), "approved change")
     head = _commit(repo, LEDGER_KB_AND_CALIBRATION_PATHS, "ledger, kb and calibration")

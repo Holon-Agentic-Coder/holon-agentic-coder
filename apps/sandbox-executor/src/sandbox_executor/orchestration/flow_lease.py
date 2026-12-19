@@ -4,6 +4,7 @@ import contextlib
 import os
 import re
 import socket
+import time
 from collections.abc import Callable, Generator
 from dataclasses import dataclass
 from pathlib import Path
@@ -12,6 +13,9 @@ from sandbox_executor import local_llm
 from sandbox_executor.orchestration.slot_keeper import (
     SlotLease,
     SlotQueueItem,
+    _lease_path,
+    _read_lease,
+    _read_lease_with_stamp,
     active_leases,
     claim_card_lease,
     release_card_lease,
@@ -104,6 +108,22 @@ def _holder_text(lease: SlotLease) -> str:
     return f"{lease.slot_id} (pid {pid} on {host})"
 
 
+def _release_if_unchanged(lease_dir: str | Path, lease: SlotLease) -> bool:
+    # why: a concurrent launch may have replaced the dead lease with a live one, which must never be unlinked
+    path = _lease_path(Path(lease_dir), lease.slot_id)
+    current, stamp = _read_lease_with_stamp(path)
+    if current != lease or stamp is None:
+        return False
+    try:
+        latest = path.stat()
+    except OSError:
+        return False
+    if (latest.st_ino, latest.st_mtime_ns) != stamp:
+        return False
+    path.unlink(missing_ok=True)
+    return True
+
+
 def sweep_dead_leases(
     lease_dir: str | Path,
     *,
@@ -115,14 +135,28 @@ def sweep_dead_leases(
         parsed = parse_owner(lease.owner)
         if parsed is None or parsed[2] != host or alive(parsed[0]):
             continue
-        if release_card_lease(lease_dir, lease.slot_id):
+        if _release_if_unchanged(lease_dir, lease):
             released.append(lease.slot_id)
     return released
 
 
 def _runtime_leases(lease_dir: str | Path, runtime: str, now: float | None) -> list[SlotLease]:
-    leases = [lease for lease in active_leases(lease_dir, now=now) if _lease_runtime(lease) == runtime]
-    return sorted(leases, key=lambda lease: (lease.acquired_at, lease.slot_id))
+    directory = Path(lease_dir)
+    if not directory.is_dir():
+        return []
+    moment = time.time() if now is None else now
+    ranked: list[tuple[int, str, SlotLease]] = []
+    for path in directory.glob("*.lease.json"):
+        try:
+            published = path.stat().st_ctime_ns
+        except OSError:
+            continue
+        lease = _read_lease(path)
+        if lease is not None and not lease.is_expired(moment) and _lease_runtime(lease) == runtime:
+            ranked.append((published, lease.slot_id, lease))
+    # why: acquired_at is stamped before the lease is published, so only the publish time orders racing claimants
+    # why: a claimant's ctime settles before its recount, so a later publisher always ranks behind an earlier one
+    return [lease for _published, _slot_id, lease in sorted(ranked, key=lambda entry: entry[:2])]
 
 
 def _cap_refusal(request: FlowLeaseRequest, holders: list[SlotLease]) -> FlowLeaseRefused:

@@ -165,22 +165,58 @@ def _blind_first_count(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_claim_over_the_cap_after_a_race_leaves_exactly_cap_leases(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    rival = _request("rival", cap=1, pid=11)
-    claim_flow_lease(tmp_path / "late", rival, alive=_always_alive, now=_START + 100)
+    # why: slugs sort in publish order so a coarse ctime tie still breaks toward the earlier publisher
+    first = _request("a-first", cap=1, pid=11)
+    claim_flow_lease(tmp_path / "late", first, alive=_always_alive, now=_START + 100)
     _blind_first_count(monkeypatch)
-    with pytest.raises(FlowLeaseRefused, match="flow-rival"):
-        claim_flow_lease(tmp_path / "late", _request("ours", cap=1, pid=22), alive=_always_alive, now=_START + 200)
-    assert _slot_ids(tmp_path / "late") == ["flow-rival"]
+    with pytest.raises(FlowLeaseRefused, match="flow-a-first"):
+        claim_flow_lease(tmp_path / "late", _request("b-second", cap=1, pid=22), alive=_always_alive, now=_START + 200)
+    assert _slot_ids(tmp_path / "late") == ["flow-a-first"]
 
-    claim_card_lease(tmp_path / "early", SlotQueueItem(rival.slot_id), rival.owner, now=_START + 300)
+
+def test_race_recount_ranks_by_publish_order_not_acquired_at(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    first = _request("a-first", cap=1, pid=11)
+    claim_card_lease(tmp_path, SlotQueueItem(first.slot_id), first.owner, now=_START + 300)
     _blind_first_count(monkeypatch)
-    ours = claim_flow_lease(tmp_path / "early", _request("ours", cap=1, pid=22), alive=_always_alive, now=_START + 50)
-    assert _slot_ids(tmp_path / "early") == [ours.slot_id, rival.slot_id]
-    slot_keeper.release_card_lease(tmp_path / "early", rival.slot_id)
-    _blind_first_count(monkeypatch)
-    with pytest.raises(FlowLeaseRefused, match="flow-ours"):
-        claim_flow_lease(tmp_path / "early", rival, alive=_always_alive, now=_START + 300)
-    assert _slot_ids(tmp_path / "early") == [ours.slot_id]
+    with pytest.raises(FlowLeaseRefused, match="flow-a-first"):
+        claim_flow_lease(tmp_path, _request("b-second", cap=1, pid=22), alive=_always_alive, now=_START + 50)
+    assert _slot_ids(tmp_path) == ["flow-a-first"]
+
+
+def test_sweep_keeps_a_lease_replaced_after_the_listing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    claim_flow_lease(tmp_path, _request("demo", pid=777), alive=_always_alive)
+    stale = active_leases(tmp_path)
+    slot_keeper.release_card_lease(tmp_path, "flow-demo")
+    claim_flow_lease(tmp_path, _request("demo", pid=888), alive=_always_alive)
+    monkeypatch.setattr(flow_lease, "active_leases", lambda _lease_dir: stale)
+    assert sweep_dead_leases(tmp_path, host="h1", alive=lambda pid: pid != 777) == []
+    (lease,) = slot_keeper.active_leases(tmp_path)
+    assert parse_owner(lease.owner) == (888, RUNTIME_HOSTED, "h1")
+
+
+def test_sweep_keeps_a_lease_replaced_between_the_read_and_the_release(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    request = _request("demo", pid=777)
+    claim_card_lease(tmp_path, SlotQueueItem(request.slot_id), request.owner, now=_START)
+    real_read = slot_keeper._read_lease_with_stamp
+
+    def read_then_replace(path: Path) -> tuple[slot_keeper.SlotLease | None, tuple[int, int] | None]:
+        observed = real_read(path)
+        # why: renaming keeps the old inode allocated so the replacement can never reuse its number
+        path.rename(path.with_name("displaced.json"))
+        claim_card_lease(tmp_path, SlotQueueItem(request.slot_id), request.owner, now=_START)
+        return observed
+
+    monkeypatch.setattr(flow_lease, "_read_lease_with_stamp", read_then_replace)
+    assert sweep_dead_leases(tmp_path, host="h1", alive=_never_alive) == []
+    assert _slot_ids(tmp_path) == ["flow-demo"]
+
+
+def test_sweep_releases_an_unchanged_dead_lease(tmp_path: Path) -> None:
+    claim_flow_lease(tmp_path, _request("demo", pid=777), alive=_always_alive)
+    assert sweep_dead_leases(tmp_path, host="h1", alive=_never_alive) == ["flow-demo"]
+    assert active_leases(tmp_path) == []
 
 
 def test_default_caps_are_8_hosted_and_1_local() -> None:

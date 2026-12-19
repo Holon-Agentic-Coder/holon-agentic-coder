@@ -55,6 +55,24 @@ class _DecisionRecord:
         return self.decision
 
 
+class _SequencedDecisions:
+    def __init__(self, *decisions: AdmissionDecision) -> None:
+        self.decisions = list(decisions)
+        self.calls: list[FlowContext] = []
+
+    def __call__(self, context: FlowContext, run_gh: Any, run_git: Any, *, own: TouchSet | None = None) -> Any:
+        self.calls.append(context)
+        return self.decisions[len(self.calls) - 1]
+
+
+class _SleepRecord:
+    def __init__(self) -> None:
+        self.calls: list[float] = []
+
+    def __call__(self, seconds: float) -> None:
+        self.calls.append(seconds)
+
+
 class _UnreadableArgs:
     def __getattr__(self, name: str) -> Any:
         raise AssertionError(f"args.{name} was read on a resume")
@@ -64,6 +82,12 @@ def _record_decision(monkeypatch: pytest.MonkeyPatch, decision: AdmissionDecisio
     record = _DecisionRecord(decision)
     monkeypatch.setattr(launch_admission, "decide_admission", record)
     return record
+
+
+def _sequence_decisions(monkeypatch: pytest.MonkeyPatch, *decisions: AdmissionDecision) -> _SequencedDecisions:
+    sequence = _SequencedDecisions(*decisions)
+    monkeypatch.setattr(launch_admission, "decide_admission", sequence)
+    return sequence
 
 
 def _write_intent(tmp_path: Path, scope: list[str]) -> str:
@@ -79,6 +103,7 @@ def _args(tmp_path: Path, **overrides: Any) -> argparse.Namespace:
         "dry_run": False,
         "allow_overlap": False,
         "supersedes": None,
+        "no_wait_on_overlap": True,
     }
     values.update(overrides)
     return argparse.Namespace(**values)
@@ -160,9 +185,64 @@ def test_flow_run_checks_admission_before_stage_one(tmp_path: Path, monkeypatch:
     monkeypatch.setattr(flow_command, "refuse_overlapping_launch", launch_admission.refuse_overlapping_launch)
     monkeypatch.setattr(cli, "run_flow_pipeline", lambda *args, **kwargs: pipeline_calls.append(args))
     _record_decision(monkeypatch, _REFUSED)
-    args = build_parser().parse_args(["flow", intent_file, "--target-worktree", str(tmp_path)])
+    args = build_parser().parse_args(["flow", intent_file, "--target-worktree", str(tmp_path), "--no-wait-on-overlap"])
     with pytest.raises(CliRefusal) as refused:
         flow_command.run(args)
     assert refused.value.exit_code == 1
     assert _FIRST_LABEL in refused.value.message
     assert pipeline_calls == []
+
+
+def test_overlap_waits_by_default_until_the_holder_merges(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    sequence = _sequence_decisions(monkeypatch, _REFUSED, _REFUSED, _ADMITTED)
+    sleep = _SleepRecord()
+    args = _args(tmp_path, no_wait_on_overlap=False)
+    assert launch_admission.refuse_overlapping_launch(args, None, sleep=sleep) is None
+    assert sleep.calls == [60, 60]
+    assert len(sequence.calls) == 3
+    assert len({id(context) for context in sequence.calls}) == 3
+
+
+def test_poll_interval_comes_from_the_option(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _sequence_decisions(monkeypatch, _REFUSED, _ADMITTED)
+    sleep = _SleepRecord()
+    args = _args(tmp_path, no_wait_on_overlap=False, overlap_poll_seconds=5)
+    launch_admission.refuse_overlapping_launch(args, None, sleep=sleep)
+    assert sleep.calls == [5]
+
+
+def test_no_wait_option_refuses_at_once_naming_each_blocker(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    sequence = _sequence_decisions(monkeypatch, _REFUSED, _ADMITTED)
+    sleep = _SleepRecord()
+    with pytest.raises(CliRefusal) as refused:
+        launch_admission.refuse_overlapping_launch(_args(tmp_path, no_wait_on_overlap=True), None, sleep=sleep)
+    assert sleep.calls == []
+    assert len(sequence.calls) == 1
+    assert _FIRST_LABEL in refused.value.message
+    assert _SECOND_LABEL in refused.value.message
+
+
+def test_the_wait_notice_names_each_blocker(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _sequence_decisions(monkeypatch, _REFUSED, _ADMITTED)
+    launch_admission.refuse_overlapping_launch(_args(tmp_path, no_wait_on_overlap=False), None, sleep=_SleepRecord())
+    notice = capsys.readouterr().err
+    assert _FIRST_LABEL in notice
+    assert _SECOND_LABEL in notice
+    assert "polling every 60 s" in notice
+
+
+def test_allow_overlap_admits_without_waiting(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[FlowContext] = []
+
+    def admit_only_an_override(context: FlowContext, run_gh: Any, run_git: Any, *, own: Any = None) -> Any:
+        calls.append(context)
+        return _ADMITTED if context.allow_overlap else _REFUSED
+
+    monkeypatch.setattr(launch_admission, "decide_admission", admit_only_an_override)
+    sleep = _SleepRecord()
+    args = _args(tmp_path, no_wait_on_overlap=False, allow_overlap=True)
+    assert launch_admission.refuse_overlapping_launch(args, None, sleep=sleep) is None
+    assert len(calls) == 1
+    assert sleep.calls == []

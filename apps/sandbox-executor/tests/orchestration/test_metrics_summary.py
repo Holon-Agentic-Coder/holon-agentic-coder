@@ -119,7 +119,12 @@ def test_not_measured_tokens_are_counted_as_unmeasured_and_left_out_of_the_sums(
 def test_not_measured_wall_time_is_left_out_of_the_wall_time_sums() -> None:
     rows = [
         _row(working_seconds=4.0, ci_wait_seconds=1.0, human_wait_seconds=None, idle_seconds=0.5, idle_cause=None),
-        _row(working_seconds=2.0, ci_wait_seconds=NOT_MEASURED, human_wait_seconds=1.5, idle_seconds=0.5),  # type: ignore[arg-type]
+        _row(
+            working_seconds=2.0,
+            ci_wait_seconds=NOT_MEASURED,
+            human_wait_seconds=1.5,
+            idle_seconds=0.5,
+        ),  # type: ignore[arg-type]
     ]
     totals = summarise(rows)["per_slot"]["slot-1"]
     assert isinstance(totals, dict)

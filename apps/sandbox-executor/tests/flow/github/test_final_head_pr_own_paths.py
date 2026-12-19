@@ -6,7 +6,11 @@ from pathlib import Path
 
 import pytest
 from sandbox_executor.flow.github.ci_final_head import check_final_head_ci
-from sandbox_executor.flow.github.ci_final_head_rerun import _git_changed_paths, _pr_own_changed_paths
+from sandbox_executor.flow.github.ci_final_head_rerun import (
+    _bookkeeping_only,
+    _git_changed_paths,
+    _pr_own_changed_paths,
+)
 
 from tests.test_final_head_timing_rerun import BRANCH, GATE, RerunFakes, _check, _ctx, _status
 
@@ -38,6 +42,10 @@ def _commit(repo: Path, files: dict[str, str], message: str) -> None:
 
 def _head(repo: Path) -> str:
     return _git(repo, "rev-parse", "HEAD").stdout.strip()
+
+
+def _main_tip(repo: Path) -> str:
+    return _git(repo, "rev-parse", "main").stdout.strip()
 
 
 def _change_main_and_return_to_pr(repo: Path, files: dict[str, str]) -> None:
@@ -119,6 +127,43 @@ def test_a_conflict_resolution_alone_is_listed_through_the_combined_diff(tmp_pat
 def test_an_unknown_revision_fails_closed(pr_repo: tuple[Path, str]) -> None:
     repo, _approved = pr_repo
     assert _own_paths(repo, "0" * 40) is None
+
+
+def _beside_approved_head(repo: Path, files: dict[str, str]) -> str:
+    _git(repo, "checkout", "-q", "-b", "approved")
+    _commit(repo, files, "approved side")
+    approved = _head(repo)
+    _git(repo, "checkout", "-q", "pr")
+    return approved
+
+
+def test_a_beside_approved_head_with_only_bookkeeping_lists_only_the_branch_changes(pr_repo: tuple[Path, str]) -> None:
+    repo, _approved = pr_repo
+    approved = _beside_approved_head(repo, {"plans/approved.md": "note\n"})
+    _commit(repo, {"executions/E-1.md": "note\n"}, "bookkeeping")
+    assert _git_changed_paths(str(repo), {})(approved, _head(repo)) == ["executions/E-1.md"]
+    assert _pr_own_changed_paths(str(repo), {})(approved, _head(repo)) == ["executions/E-1.md"]
+
+
+def test_a_rewrite_that_dropped_approved_code_is_not_bookkeeping_only(pr_repo: tuple[Path, str]) -> None:
+    repo, _approved = pr_repo
+    approved = _beside_approved_head(repo, {"src/fix.py": "fix\n"})
+    _commit(repo, {"plans/x.md": "note\n"}, "bookkeeping")
+    paths = _git_changed_paths(str(repo), {})(approved, _head(repo))
+    assert paths == ["plans/x.md", "src/fix.py"]
+    assert not _bookkeeping_only(paths)
+    assert not _bookkeeping_only(_pr_own_changed_paths(str(repo), {})(approved, _head(repo)))
+
+
+def test_a_target_side_approved_head_with_code_keeps_the_tree_diff(pr_repo: tuple[Path, str]) -> None:
+    repo, _approved = pr_repo
+    paths = _git_changed_paths(str(repo), {})(_main_tip(repo), _head(repo))
+    assert paths == ["docs/guide.md", "src/feature.py", "src/main_only.py"]
+
+
+def test_an_unknown_revision_fails_closed_for_the_plain_listing(pr_repo: tuple[Path, str]) -> None:
+    repo, _approved = pr_repo
+    assert _git_changed_paths(str(repo), {})("0" * 40, _head(repo)) is None
 
 
 def _timing_gate_check(repo: Path, approved: str) -> tuple[RerunFakes, dict]:

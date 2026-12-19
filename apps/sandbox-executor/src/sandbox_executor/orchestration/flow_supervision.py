@@ -84,6 +84,10 @@ def _flow_lease(lease_dir: str | Path, slug: str) -> SlotLease | None:
     return None
 
 
+def flow_lease_exists(lease_dir: str | Path, slug: str) -> bool:
+    return _flow_lease(lease_dir, slug) is not None
+
+
 def stop_supervised_flow(
     lease_dir: str | Path,
     slug: str,

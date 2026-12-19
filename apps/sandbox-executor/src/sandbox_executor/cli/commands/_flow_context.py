@@ -22,6 +22,7 @@ from sandbox_executor.flow.github.watch_merges import MergeWatchError, repo_from
 from sandbox_executor.intent_assumption_rules import default_assumptions_fields
 from sandbox_executor.issue_blockers import blockers_refusal, load_open_blockers
 from sandbox_executor.issue_intent import IssueIntentError, intent_from_issue
+from sandbox_executor.issue_overlap import overlap_refusal
 from sandbox_executor.issue_scope import infer_scope, scope_fields, tracked_paths
 from sandbox_executor.launcher import coherence
 from sandbox_executor.review_ensemble import DEFAULT_ENSEMBLE_SIZE
@@ -148,7 +149,17 @@ def _intent_from_issue(args: argparse.Namespace) -> dict[str, Any]:
     # why: Stage 1 refuses an intent without assumptions; inferring them from the issue is a later slice
     body = str(context.get("body") or "")
     inferred_scope = scope_fields(infer_scope(body, tracked_paths(args.target_worktree)))
-    return {**intent, **inferred_scope, **default_assumptions_fields()}
+    seeded = {**intent, **inferred_scope, **default_assumptions_fields()}
+    overlap = overlap_refusal(
+        qualified,
+        seeded,
+        args.target_worktree,
+        allow_overlap=bool(getattr(args, "allow_overlap", False)),
+        supersedes=getattr(args, "supersedes", None) or (),
+    )
+    if overlap is not None:
+        raise CliRefusal(overlap)
+    return seeded
 
 
 def _update_flow_context(

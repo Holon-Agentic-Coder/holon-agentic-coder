@@ -5,6 +5,7 @@ import json
 import subprocess
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 from sandbox_executor import cli
@@ -21,6 +22,7 @@ from sandbox_executor.intent_payload_rules import check_intent_payload
 TARGET_ORIGIN = "git@github.com:Owner/target.git"
 ISSUE_BODY = "\n".join(["## Acceptance", "- [ ] first box", "- [x] done box", "- [ ] second box"])
 OPEN_ISSUE = {"number": 7, "title": "  Seed the intent from the issue  ", "body": ISSUE_BODY}
+QUALIFIED_REASON = "the remote could not be fetched: offline"
 
 
 class IssueReads:
@@ -45,6 +47,23 @@ class BlockerReads:
         return self.blockers
 
 
+class OverlapChecks:
+    def __init__(self) -> None:
+        self.refusal: str | None = None
+        self.calls: list[tuple[str, dict[str, Any], str | None, bool, Any]] = []
+
+    def __call__(
+        self,
+        qualified: str,
+        intent: dict[str, Any],
+        target_worktree: str | None,
+        allow_overlap: bool = False,
+        supersedes: Any = (),
+    ) -> str | None:
+        self.calls.append((qualified, intent, target_worktree, allow_overlap, supersedes))
+        return self.refusal
+
+
 @pytest.fixture(autouse=True)
 def _runner(monkeypatch):
     resolved = SimpleNamespace(value="agent")
@@ -54,6 +73,13 @@ def _runner(monkeypatch):
 @pytest.fixture(autouse=True)
 def _blocker_reads(monkeypatch) -> BlockerReads:
     return _stub_blocker_reads(monkeypatch, [])
+
+
+@pytest.fixture(autouse=True)
+def _overlap_checks(monkeypatch) -> OverlapChecks:
+    checks = OverlapChecks()
+    monkeypatch.setattr(_flow_context, "overlap_refusal", checks)
+    return checks
 
 
 def _stub_issue_reads(monkeypatch, result: tuple[dict | None, str | None]) -> IssueReads:
@@ -210,6 +236,105 @@ def test_issue_repository_matches_origin_case_insensitively(tmp_path, monkeypatc
     reads = _stub_issue_reads(monkeypatch, (OPEN_ISSUE, None))
     _flow_context._resolve_checkpoint_and_intent(_args(_repo(tmp_path), "--issue", "owner/TARGET#7"))
     assert reads.numbers == [7]
+
+
+def test_overlapping_scope_is_refused_with_the_overlap_message(tmp_path, monkeypatch, _overlap_checks: OverlapChecks):
+    _stub_issue_reads(monkeypatch, ({**OPEN_ISSUE, "body": f"{ISSUE_BODY}\nFix src/widget.py"}, None))
+    _overlap_checks.refusal = f"Error: --issue Owner/target#7 cannot start: Stage 3 refused: {QUALIFIED_REASON}"
+    message = _refusal(_args(_repo_with_tracked_files(tmp_path), "--issue", "#7"))
+    assert message == _overlap_checks.refusal
+
+
+def test_overlap_check_receives_the_qualified_issue_the_seeded_intent_and_the_worktree(
+    tmp_path, monkeypatch, _overlap_checks: OverlapChecks
+):
+    _stub_issue_reads(monkeypatch, ({**OPEN_ISSUE, "body": f"{ISSUE_BODY}\nFix src/widget.py and helper.py"}, None))
+    target = _repo_with_tracked_files(tmp_path)
+    _flow_context._resolve_checkpoint_and_intent(_args(target, "--issue", "#7"))
+    qualified, seeded, worktree, _allow_overlap, _supersedes = _overlap_checks.calls[0]
+    assert qualified == "Owner/target#7"
+    assert seeded["scope"] == ["src/widget.py", "src/util/helper.py"]
+    assert seeded["scope_reasons"] == {
+        "src/widget.py": "named in the issue text as src/widget.py",
+        "src/util/helper.py": "named in the issue text as helper.py, the only tracked file with that name",
+    }
+    assert {key: seeded[key] for key in default_assumptions_fields()} == default_assumptions_fields()
+    assert worktree == target
+
+
+def test_the_overlap_check_receives_allow_overlap_so_the_rerun_remedy_admits(
+    tmp_path, monkeypatch, _overlap_checks: OverlapChecks
+):
+    _stub_issue_reads(monkeypatch, ({**OPEN_ISSUE, "body": f"{ISSUE_BODY}\nFix src/widget.py"}, None))
+    target = _repo_with_tracked_files(tmp_path)
+    _flow_context._resolve_checkpoint_and_intent(_args(target, "--issue", "#7", "--allow-overlap"))
+    assert _overlap_checks.calls[0][3] is True
+
+
+def test_the_overlap_check_receives_the_superseded_pull_request_numbers(
+    tmp_path, monkeypatch, _overlap_checks: OverlapChecks
+):
+    _stub_issue_reads(monkeypatch, ({**OPEN_ISSUE, "body": f"{ISSUE_BODY}\nFix src/widget.py"}, None))
+    target = _repo_with_tracked_files(tmp_path)
+    args = _args(target, "--issue", "#7", "--supersedes", "21", "--supersedes", "22")
+    _flow_context._resolve_checkpoint_and_intent(args)
+    assert _overlap_checks.calls[0][4] == [21, 22]
+
+
+def test_the_overlap_check_defaults_omits_both_overrides(tmp_path, monkeypatch, _overlap_checks: OverlapChecks):
+    _stub_issue_reads(monkeypatch, ({**OPEN_ISSUE, "body": f"{ISSUE_BODY}\nFix src/widget.py"}, None))
+    target = _repo_with_tracked_files(tmp_path)
+    _flow_context._resolve_checkpoint_and_intent(_args(target, "--issue", "#7"))
+    _qualified, _seeded, _worktree, allow_overlap, supersedes = _overlap_checks.calls[0]
+    assert allow_overlap is False
+    assert tuple(supersedes) == ()
+
+
+def test_open_blocker_is_refused_before_the_overlap_check_is_made(
+    tmp_path, monkeypatch, _blocker_reads: BlockerReads, _overlap_checks: OverlapChecks
+):
+    _stub_issue_reads(monkeypatch, (OPEN_ISSUE, None))
+    _stub_blocker_reads(monkeypatch, ["Other/repo#12"])
+    monkeypatch.setattr(_flow_context, "intent_from_issue", _never_seed)
+    message = _refusal(_args(_repo(tmp_path), "--issue", "#7"))
+    assert message == (
+        "Error: --issue Owner/target#7 is blocked by open Other/repo#12; "
+        "finish or close them first, or pass an intent file."
+    )
+    assert _overlap_checks.calls == []
+
+
+def test_explicit_intent_file_never_calls_the_overlap_check(
+    tmp_path, monkeypatch, _blocker_reads: BlockerReads, _overlap_checks: OverlapChecks
+):
+    reads = _stub_issue_reads(monkeypatch, (OPEN_ISSUE, None))
+    intent_file = tmp_path / "intent.json"
+    intent_file.write_text(json.dumps({"slug": "s", "goal": "from file"}), encoding="utf-8")
+    args = _args(_repo(tmp_path), str(intent_file), "--issue", "#7")
+    _, intent_data, *_ = _flow_context._resolve_checkpoint_and_intent(args)
+    assert intent_data == {"slug": "s", "goal": "from file"}
+    assert reads.numbers == []
+    assert _blocker_reads.calls == []
+    assert _overlap_checks.calls == []
+
+
+def test_checkpoint_resume_never_calls_the_overlap_check(
+    tmp_path, monkeypatch, _blocker_reads: BlockerReads, _overlap_checks: OverlapChecks
+):
+    reads = _stub_issue_reads(monkeypatch, (OPEN_ISSUE, None))
+    resumed = SimpleNamespace(intent_data={"goal": "resumed"})
+    checkpoint = SimpleNamespace(context=resumed, current_stage=FlowStage.REVIEW)
+    monkeypatch.setattr(_flow_context, "_load_resume_checkpoint", lambda _path: checkpoint)
+    monkeypatch.setattr(_flow_context, "apply_intent_amendment", lambda *_args: None)
+    monkeypatch.setattr(_flow_context, "resolve_resumed_runner", lambda *_args: ("agent", "model"))
+    monkeypatch.setattr(_flow_context, "apply_run_switches", lambda *_args: None)
+    args = _args(_repo(tmp_path), "--checkpoint", str(tmp_path / "checkpoint.json"), "--issue", "#7")
+    context, intent_data, *_ = _flow_context._resolve_checkpoint_and_intent(args)
+    assert context is resumed
+    assert intent_data == {}
+    assert reads.numbers == []
+    assert _blocker_reads.calls == []
+    assert _overlap_checks.calls == []
 
 
 def test_checkpoint_resume_never_reads_the_issue(tmp_path, monkeypatch, _blocker_reads: BlockerReads):

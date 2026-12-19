@@ -175,7 +175,7 @@ def test_stage4_host_integrity_failed_ci_blocks_approval(tmp_path: Path, monkeyp
         Path(result_file).write_text(json.dumps(payload), encoding="utf-8")
         return 0
 
-    ctx = _make_context(tmp_path, dispatcher=fake_dispatcher)
+    ctx = _make_context(tmp_path, dispatcher=fake_dispatcher, max_review_iterations=2)
     failing_checks = [
         {"name": "lint", "bucket": "fail", "state": "FAILURE"},
         {"name": "unit", "bucket": "fail", "state": "FAILURE"},

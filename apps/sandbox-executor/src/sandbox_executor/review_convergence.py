@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 import dataclasses
-from collections.abc import Hashable, Iterable, Mapping
+from collections.abc import Hashable, Iterable, Mapping, Sequence
 from typing import Any
 
 from sandbox_executor.review_report_dispositions import finding_signature
 
 DEFAULT_MAX_REVIEW_ITERATIONS = 25
+CI_UNCHANGED_HALT_ITERATIONS = 3
+CI_UNCHANGED_CAUSE = "ci-unchanged-no-findings"
 RE_SCOPE_FINDINGS_LIMIT = 5
 
 
@@ -98,4 +100,34 @@ def unconverged_review_message(
         f"{consensus.get('max_review_iterations')}) without converging; re-scope: {findings}. "
         f"Reviewers: {summaries}. Amend the intent and resume the flow from its checkpoint with --amend-intent, "
         "or resume with a higher --max-review-iterations."
+    )
+
+
+@dataclasses.dataclass(frozen=True)
+class CiUnchangedStreak:
+    checks: tuple[str, ...]
+    head: str
+    count: int
+
+
+def next_ci_unchanged_streak(
+    previous: CiUnchangedStreak | None, failing_checks: Sequence[str], head: str, approved_without_findings: bool
+) -> CiUnchangedStreak | None:
+    checks = tuple(sorted(failing_checks))
+    if not (checks and head and approved_without_findings):
+        return None
+    if previous is None or previous.checks != checks or previous.head != head:
+        return CiUnchangedStreak(checks, head, 1)
+    return dataclasses.replace(previous, count=previous.count + 1)
+
+
+def ci_unchanged_halted(streak: CiUnchangedStreak | None) -> bool:
+    return streak is not None and streak.count >= CI_UNCHANGED_HALT_ITERATIONS
+
+
+def ci_unchanged_halt_message(streak: CiUnchangedStreak) -> str:
+    return (
+        f"{CI_UNCHANGED_CAUSE}: CI checks {', '.join(streak.checks)} failed unchanged on the same head for "
+        f"{streak.count} consecutive iterations while every reviewer approved with no findings; "
+        "the blocker is outside review, fix it on the branch or amend the intent and resume"
     )

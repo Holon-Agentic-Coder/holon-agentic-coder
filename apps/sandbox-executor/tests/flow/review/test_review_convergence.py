@@ -199,6 +199,8 @@ def test_re_scope_names_at_most_five_findings_including_a_fix_applied_at_the_cap
     )
     assert "important src/fixed.py problem 9" in message
     assert message.count("important src/") == 5
+    assert "--amend-intent" in message and "--max-review-iterations" in message
+    assert "re-cut" not in message
 
 
 def _raised(*findings: dict[str, Any]) -> dict[str, Any]:

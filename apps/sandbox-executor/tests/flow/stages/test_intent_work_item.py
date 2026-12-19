@@ -218,6 +218,16 @@ def _unfinished_first_cut(host: Path, agents: FakeRoleAgents) -> str:
     return first.branch
 
 
+@pytest.fixture
+def maintainer_token(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> str:
+    token = "maintainer-token-for-the-recut-tests"
+    token_file = tmp_path / "maintainer_auth"
+    token_file.write_text(f"{token}\n", encoding="utf-8")
+    monkeypatch.setenv("HOLON_MAINTAINER_AUTH_FILE", str(token_file))
+    monkeypatch.setenv("HOLON_MAINTAINER_AUTH", token)
+    return token
+
+
 def _forbid_the_origin_listing(monkeypatch: pytest.MonkeyPatch) -> None:
     def _forbidden(repo_dir: str) -> list[str]:
         raise AssertionError("the origin branches must not be listed")
@@ -237,6 +247,7 @@ def test_an_unfinished_earlier_intent_for_the_work_item_refuses_before_any_dispa
     assert failure is not None and failure.status is StageStatus.FAILED
     error = failure.error or ""
     assert f"intent '{first_id}'" in error and "unfinished for the same work item #815" in error
+    assert error.startswith("Intent stage failed: Amend the intent and resume the unfinished flow from its checkpoint")
     assert "Resume the unfinished intent from its checkpoint" in error and '"supersedes_intent"' in error
     assert agents.roles() == ["intent-creator"]
     assert second.dispatched is False
@@ -244,7 +255,7 @@ def test_an_unfinished_earlier_intent_for_the_work_item_refuses_before_any_dispa
 
 
 def test_a_deliberate_recut_dispatches_and_hands_the_recut_object_to_the_intent_creator(
-    flow_repos: tuple[Path, Path], tmp_path: Path
+    flow_repos: tuple[Path, Path], tmp_path: Path, maintainer_token: str
 ) -> None:
     host, origin = flow_repos
     agents = FakeRoleAgents(tmp_path, origin)
@@ -260,7 +271,7 @@ def test_a_deliberate_recut_dispatches_and_hands_the_recut_object_to_the_intent_
 
 
 def test_a_second_recut_names_only_the_unfinished_successor_of_the_superseded_intent(
-    flow_repos: tuple[Path, Path], tmp_path: Path
+    flow_repos: tuple[Path, Path], tmp_path: Path, maintainer_token: str
 ) -> None:
     host, origin = flow_repos
     agents = FakeRoleAgents(tmp_path, origin)
@@ -280,6 +291,42 @@ def test_a_second_recut_names_only_the_unfinished_successor_of_the_superseded_in
 
     assert failure is None and third.dispatched is True
     assert agents.roles() == ["intent-creator", "intent-creator", "intent-creator"]
+
+
+def test_a_deliberate_recut_without_the_maintainer_token_is_refused_and_dispatches_nothing(
+    flow_repos: tuple[Path, Path], tmp_path: Path, maintainer_token: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    host, origin = flow_repos
+    agents = FakeRoleAgents(tmp_path, origin)
+    recut = {"supersedes_intent": _unfinished_first_cut(host, agents), "reason": _RECUT_REASON}
+    monkeypatch.delenv("HOLON_MAINTAINER_AUTH")
+
+    second, failure = _establish(host, agents, "second-cut", scope=["src/"], recut=recut)
+
+    assert failure is not None and failure.status is StageStatus.FAILED
+    error = failure.error or ""
+    assert error.startswith("Intent stage failed: Amend the intent") and "HOLON_MAINTAINER_AUTH" in error
+    assert maintainer_token not in error and maintainer_token not in "\n".join(second.context.logs)
+    assert agents.roles() == ["intent-creator"]
+    assert second.dispatched is False
+    assert second.branch not in _git(origin, "for-each-ref", "refs/heads")
+
+
+def test_an_accepted_recut_writes_its_reason_into_the_intent_ledger_row(
+    flow_repos: tuple[Path, Path], tmp_path: Path, maintainer_token: str
+) -> None:
+    host, origin = flow_repos
+    agents = FakeRoleAgents(tmp_path, origin)
+    first_id = _unfinished_first_cut(host, agents)
+    recut = {"supersedes_intent": first_id, "reason": _RECUT_REASON}
+
+    second, failure = _establish(host, agents, "second-cut", scope=["src/"], recut=recut)
+
+    assert failure is None
+    ledger = _git(origin, "show", f"{second.branch}/_:holon-knowledge/ledger/intents.jsonl")
+    row = json.loads(ledger.strip().splitlines()[-1])
+    assert row["recut"]["reason"] == _RECUT_REASON
+    assert row["recut"]["supersedes_intent"] == first_id
 
 
 def test_a_disjoint_slice_of_the_same_work_item_is_dispatched(flow_repos: tuple[Path, Path], tmp_path: Path) -> None:

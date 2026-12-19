@@ -107,6 +107,7 @@ def test_deliberate_discard_halt_classifies_and_quotes_the_redacted_reason(
     assert result.status is StageStatus.HALTED_NEEDS_RECUT
     assert result.error is not None
     assert "discard criterion 'the touch set grew beyond scope' was met" in result.error
+    assert "--amend-intent" in result.error and "re-cut" not in result.error
     assert context.stage_results["execute"] is result
     assert result.payload["failure_reason"] == "discard_halt"
     assert result.payload["halt_reason"] == "The plan's discard criterion 'the touch set grew beyond scope' was met."
@@ -306,7 +307,7 @@ def test_resume_refuses_an_unchanged_halted_checkpoint(tmp_path: Path) -> None:
 
     assert error is not None
     assert EXEC_ID in error
-    assert "re-cut" in error
+    assert "--amend-intent" in error and "re-cut" not in error
     assert "checkpoint was left unchanged" in error
 
 
@@ -324,7 +325,7 @@ def test_resume_refuses_a_legacy_halted_payload_without_ids(tmp_path: Path) -> N
 
     error = _resume_context_error(_resume_context(tmp_path), FlowStage.EXECUTE, checkpoint)
 
-    assert error is not None and "re-cut" in error
+    assert error is not None and "--amend-intent" in error and "re-cut" not in error
 
 
 def test_a_legacy_failed_checkpoint_resumes_exactly_as_today(tmp_path: Path) -> None:
@@ -347,7 +348,8 @@ def test_flow_summary_quotes_the_halt_reason_and_exits_one(
         status=StageStatus.HALTED_NEEDS_RECUT,
         error=(
             "Execute stage halted: the executor deliberately halted on a plan discard criterion with no code "
-            f"changes: '{reason}'; a re-cut of the intent or plan is required."
+            f"changes: '{reason}'; amend the intent or plan and resume the flow from its checkpoint with "
+            "--amend-intent before Stage 3 can run again; no PR will be created or updated."
         ),
     )
     monkeypatch.setattr(flow_command, "_resolve_checkpoint_and_intent", lambda _args: (context, {}, "agent", "model"))

@@ -14,6 +14,8 @@ from sandbox_executor.env_registry_model import (
 )
 
 CONTAINER_LAUNCH_REFUSED = "the launch fails before `docker run`, naming the variable and the value"
+NTFY_POST_FAILS = "the post fails and one warning names the error class"
+NTFY_NOTICE_MODULE = "`flow_completion_notice.py`"
 
 RUNTIME_ENVIRONMENT_VARIABLES: tuple[EnvironmentVariable, ...] = (
     EnvironmentVariable(
@@ -159,6 +161,42 @@ RUNTIME_ENVIRONMENT_VARIABLES: tuple[EnvironmentVariable, ...] = (
         when_invalid="model validation or the pre-flight probe fails the run",
         read_side="host",
         since=AGENTS_DOC,
+    ),
+    EnvironmentVariable(
+        name="HOLON_NTFY_SERVER",
+        area=Area.RUNNER_AND_AGENT,
+        purpose="ntfy server that receives the flow completion notice.",
+        value_type="URL",
+        default="`https://ntfy.sh`",
+        when_unset="`https://ntfy.sh`",
+        when_invalid=NTFY_POST_FAILS,
+        read_side="host",
+        forwarding="not forwarded",
+        since=NTFY_NOTICE_MODULE,
+    ),
+    EnvironmentVariable(
+        name="HOLON_NTFY_TOPIC",
+        area=Area.RUNNER_AND_AGENT,
+        purpose="ntfy topic of the notice sent when a flow's pull request is ready.",
+        value_type="string",
+        default="unset",
+        when_unset="the notification is skipped",
+        when_invalid=NTFY_POST_FAILS,
+        read_side="host",
+        forwarding="not forwarded",
+        since=NTFY_NOTICE_MODULE,
+    ),
+    EnvironmentVariable(
+        name="HOLON_NTFY_TOPIC_FILE",
+        area=Area.RUNNER_AND_AGENT,
+        purpose="Owner-only file whose first line is the ntfy topic; read when `HOLON_NTFY_TOPIC` is unset.",
+        value_type="file path",
+        default="unset",
+        when_unset="the notification is skipped",
+        when_invalid="a missing, empty, unreadable or group- or world-accessible file counts as unset",
+        read_side="host",
+        forwarding="not forwarded",
+        since=NTFY_NOTICE_MODULE,
     ),
     EnvironmentVariable(
         name="HOLON_PREFLIGHT_TIMEOUT",

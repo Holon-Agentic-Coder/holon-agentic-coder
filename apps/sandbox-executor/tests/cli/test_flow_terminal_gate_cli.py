@@ -11,6 +11,7 @@ from sandbox_executor.cli.commands._flow_terminal import apply_terminal_gate
 from sandbox_executor.flow.context import FlowContext, FlowStage, StageResult, StageStatus
 from sandbox_executor.flow.github.adapter import GitHubAdapter
 from sandbox_executor.flow.limit_wait import BEYOND_WINDOW, LIMIT_WAIT_KEY
+from sandbox_executor.flow_completion_notice import ENV_NTFY_SERVER, ENV_NTFY_TOPIC, ENV_NTFY_TOPIC_FILE
 
 from tests.cli.test_flow_terminal_gate import FakeGh, _view_payload
 
@@ -32,6 +33,12 @@ _STATE_KEYS = {
     "slug",
     "cause",
 }
+
+
+@pytest.fixture(autouse=True)
+def _no_ntfy_topic(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in (ENV_NTFY_TOPIC, ENV_NTFY_TOPIC_FILE, ENV_NTFY_SERVER):
+        monkeypatch.delenv(name, raising=False)
 
 
 def _parse(*argv: str) -> argparse.Namespace:

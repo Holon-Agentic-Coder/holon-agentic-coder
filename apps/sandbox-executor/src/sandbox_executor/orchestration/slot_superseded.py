@@ -78,11 +78,8 @@ def settle_superseded_pass(
         now=now,
     )
     results: list[ClosingResult] = []
-    for root in root_replacements(records):
-        resolved = _follow_closed_replacements(sources, root)
-        if resolved is not None:
-            replacement, snapshot, closed = resolved
-            results.extend(_settle_one(_relinked(context, closed, replacement), replacement, snapshot))
+    for replacement, (snapshot, closed) in _final_replacements(sources, records).items():
+        results.extend(_settle_one(_relinked(context, closed, replacement), replacement, snapshot))
     return tuple(results)
 
 
@@ -118,6 +115,20 @@ def _follow_closed_replacements(
         replacement = snapshot.closed_by
         snapshot = sources.read_replacement(replacement)
     return None if snapshot is None else (replacement, snapshot, frozenset(closed))
+
+
+def _final_replacements(
+    sources: SupersededSources, records: tuple[SupersedeRecord, ...]
+) -> dict[int, tuple[ReplacementSnapshot, frozenset[int]]]:
+    # why: roots whose chains end at one replacement must settle it once, or its open pull requests are closed twice
+    finals: dict[int, tuple[ReplacementSnapshot, frozenset[int]]] = {}
+    for root in root_replacements(records):
+        resolved = _follow_closed_replacements(sources, root)
+        if resolved is not None:
+            replacement, snapshot, closed = resolved
+            known = finals.get(replacement)
+            finals[replacement] = (snapshot, closed if known is None else known[1] | closed)
+    return finals
 
 
 def _relinked(context: _PassContext, closed: frozenset[int], replacement: int) -> _PassContext:

@@ -160,6 +160,29 @@ def test_a_failed_close_is_settled_against_the_merged_replacement_on_the_next_pa
     assert mover.moves == []
 
 
+def test_two_roots_ending_at_one_replacement_settle_it_once(
+    ledger: LaunchLedger, card_moves: SlotCardMoves, git: ScriptedRunner
+) -> None:
+    gh = ScriptedRunner()
+    gh.respond_json(
+        ["pr", "list"],
+        [
+            open_row(1, "feature/one", "Closes #11", (superseded_by(3),)),
+            open_row(5, "feature/five", "Closes #11", (superseded_by(4),)),
+        ],
+    )
+    gh.respond_json(["pr", "view", "3"], view("CLOSED", 3, comments=(closed_by_marker(4),)))
+    gh.respond_json(["pr", "view", "4"], view("MERGED", 4, "c0ffee"))
+    results = settle_superseded_pass(superseded_sources(gh, git), ledger, card_moves, 100.0)
+    assert sorted(result.number for result in results) == [1, 5]
+    assert sorted(call[2] for call in gh.calls_starting_with("pr", "comment")) == ["1", "5"]
+    assert sorted(gh.calls_starting_with("pr", "close")) == [["pr", "close", "1"], ["pr", "close", "5"]]
+    assert sorted(git.calls_starting_with("push")) == [
+        ["push", "origin", "--delete", "feature/five"],
+        ["push", "origin", "--delete", "feature/one"],
+    ]
+
+
 def test_a_cross_repository_pull_request_never_deletes_an_origin_branch(
     ledger: LaunchLedger, card_moves: SlotCardMoves, git: ScriptedRunner
 ) -> None:

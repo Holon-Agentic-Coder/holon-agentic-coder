@@ -40,6 +40,10 @@ def _head(repo: Path) -> str:
     return _git(repo, "rev-parse", "HEAD").stdout.strip()
 
 
+def _main_tip(repo: Path) -> str:
+    return _git(repo, "rev-parse", "main").stdout.strip()
+
+
 def _change_main_and_return_to_pr(repo: Path, files: dict[str, str]) -> None:
     _git(repo, "checkout", "-q", "main")
     _commit(repo, files, "main moves on")
@@ -119,6 +123,24 @@ def test_a_conflict_resolution_alone_is_listed_through_the_combined_diff(tmp_pat
 def test_an_unknown_revision_fails_closed(pr_repo: tuple[Path, str]) -> None:
     repo, _approved = pr_repo
     assert _own_paths(repo, "0" * 40) is None
+
+
+def test_a_target_side_approved_head_lists_only_the_branch_changes(pr_repo: tuple[Path, str]) -> None:
+    repo, _approved = pr_repo
+    paths = _git_changed_paths(str(repo), {})(_main_tip(repo), _head(repo))
+    assert paths == ["src/feature.py"]
+    assert "src/main_only.py" not in paths
+    assert "docs/guide.md" not in paths
+
+
+def test_pr_own_paths_beside_the_target_list_only_the_branch_changes(pr_repo: tuple[Path, str]) -> None:
+    repo, _approved = pr_repo
+    assert _pr_own_changed_paths(str(repo), {})(_main_tip(repo), _head(repo)) == ["src/feature.py"]
+
+
+def test_an_unknown_revision_fails_closed_for_the_plain_listing(pr_repo: tuple[Path, str]) -> None:
+    repo, _approved = pr_repo
+    assert _git_changed_paths(str(repo), {})("0" * 40, _head(repo)) is None
 
 
 def _timing_gate_check(repo: Path, approved: str) -> tuple[RerunFakes, dict]:

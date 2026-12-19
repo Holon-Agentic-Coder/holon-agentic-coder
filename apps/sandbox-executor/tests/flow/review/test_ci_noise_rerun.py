@@ -7,6 +7,7 @@ from typing import Any
 from sandbox_executor.flow import FlowContext
 from sandbox_executor.flow.github.ci_policy import local_tests_ci_status, summarise_ci_checks
 from sandbox_executor.flow.github.ci_wait import CiWaitPolicy, CiWaitResult
+from sandbox_executor.flow.review.approval_fingerprint import is_bookkeeping_only_move
 from sandbox_executor.flow.review.ci_failure_routing import (
     DEFECT,
     NOISE_CANCELLED,
@@ -22,6 +23,8 @@ from sandbox_executor.flow.review.ci_noise_rerun import defect_check_names, reru
 from sandbox_executor.flow.review.ci_outcome import describe_ci_outcome
 from sandbox_executor.flow.review.main_baseline_guard import BaselineSeams
 from sandbox_executor.ledger import read_merged_rows
+
+from tests.flow.helpers import _git
 
 HEAD = "a" * 40
 LINK = "https://github.com/o/r/actions/runs/11/job/5"
@@ -730,15 +733,66 @@ def test_infra_rerun_stops_immediately_on_inherited_baseline_block_or_second_dis
     assert (last.get("classification"), last.get("decision"), last.get("reruns")) == (NOISE_INFRA, RESOLVE, 1)
 
 
-def test_a_timing_only_failure_under_a_reviewer_objection_loses_its_ci_finding(tmp_path: Path) -> None:
+def test_a_timing_only_failure_under_a_reviewer_objection_is_rerun_once_and_loses_its_ci_finding(
+    tmp_path: Path,
+) -> None:
     ctx, ci = _ctx(tmp_path), _Ci(RED)
     inputs = _inputs(ci, probe_ci=lambda: dict(RED), reviewer_objected=True)
     first = inspect_ci(inputs, ctx)
     assert first.ci_finding
     after = rerun_noise_once(ctx, inputs, first, HEAD, baseline=NEVER_READ)
     assert after == first._replace(ci_finding=False)
-    assert after.ci_green is False and ci.reruns == []
-    assert _last_routing(ctx) is None and _routing_rows(tmp_path) == []
+    assert ci.reruns == ["11"] and _reruns_spent(ctx, HEAD, "11") == 1
+    assert [(r["classification"], r["decision"]) for r in _routing_rows(tmp_path)] == [(NOISE_TIMING, RERUN)]
+    assert any("failed only by the timing gate" in line for line in ctx.logs)
+
+
+def test_a_second_timing_failure_under_an_objection_stays_spent_and_still_drops_its_finding(tmp_path: Path) -> None:
+    ctx, ci = _ctx(tmp_path), _Ci(RED)
+    inputs = _inputs(ci, probe_ci=lambda: dict(RED), reviewer_objected=True)
+    first = inspect_ci(inputs, ctx)
+    rerun_noise_once(ctx, inputs, first, HEAD, baseline=NEVER_READ)
+    after = rerun_noise_once(ctx, inputs, first, HEAD, baseline=NEVER_READ)
+    assert ci.reruns == ["11"] and _reruns_spent(ctx, HEAD, "11") == 1
+    assert after == first._replace(ci_finding=False)
+
+
+def test_a_timing_failure_under_an_objection_whose_dispatch_fails_still_loses_its_ci_finding(tmp_path: Path) -> None:
+    ctx, ci = _ctx(tmp_path), _Ci(RED, ok=False)
+    inputs = _inputs(ci, probe_ci=lambda: dict(RED), reviewer_objected=True)
+    first = inspect_ci(inputs, ctx)
+    after = rerun_noise_once(ctx, inputs, first, HEAD, baseline=NEVER_READ)
+    assert after == first._replace(ci_finding=False)
+    assert _reruns_spent(ctx, HEAD, "11") == 0 and _routing_rows(tmp_path) == []
+    assert any("failed only by the timing gate" in line for line in ctx.logs)
+
+
+def _two_commit_repo_with_a_bookkeeping_head(repo: Path) -> tuple[str, str]:
+    _git(repo, "init", "-q", "-b", "main")
+    (repo / "apps").mkdir()
+    (repo / "apps" / "x.py").write_text("x = 1\n", encoding="utf-8")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "source")
+    approved = _git(repo, "rev-parse", "HEAD")
+    (repo / "executions").mkdir()
+    (repo / "executions" / "E-1.md").write_text("# record\n", encoding="utf-8")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "bookkeeping")
+    return approved, _git(repo, "rev-parse", "HEAD")
+
+
+def test_a_timing_only_failure_on_a_not_approved_bookkeeping_head_is_rerun_once(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _approved, head = _two_commit_repo_with_a_bookkeeping_head(repo)
+    assert is_bookkeeping_only_move(str(repo), _approved, head) is True
+    ctx, ci = _ctx(tmp_path), _Ci(RED)
+    inputs = _inputs(ci, probe_ci=lambda: dict(RED), reviewer_objected=True)
+    first = inspect_ci(inputs, ctx)
+    assert first.ci_finding
+    after = rerun_noise_once(ctx, inputs, first, head, baseline=NEVER_READ)
+    assert after == first._replace(ci_finding=False)
+    assert ci.reruns == ["11"] and _reruns_spent(ctx, head, "11") == 1
     assert any("failed only by the timing gate" in line for line in ctx.logs)
 
 

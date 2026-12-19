@@ -78,6 +78,17 @@ def _repo(tmp_path: Path) -> str:
     return str(tmp_path)
 
 
+def _repo_with_tracked_files(tmp_path: Path) -> str:
+    target = _repo(tmp_path)
+    for name in ("src/widget.py", "src/util/helper.py"):
+        fixture = Path(target, name)
+        fixture.parent.mkdir(parents=True, exist_ok=True)
+        fixture.write_text("\n", encoding="utf-8")
+    # why: git ls-files reads the index, so the fixture files are staged rather than committed
+    subprocess.run(["git", "-C", target, "add", "src/widget.py", "src/util/helper.py"], check=True)
+    return target
+
+
 def _args(target_worktree: str, *extra: str) -> argparse.Namespace:
     return build_parser().parse_args(["flow", "--target-worktree", target_worktree, *extra])
 
@@ -102,6 +113,32 @@ def test_issue_without_intent_file_seeds_a_stage1_valid_intent(tmp_path, monkeyp
     assert validate_intent_questions(intent_data) == (True, [])
     stage_context = FlowContext(target_worktree=target, intent_data=intent_data)
     assert IntentStage(stage_context, "2026-12-18T00:00:00Z", dict(intent_data)).validation_error() is None
+
+
+def test_issue_naming_two_tracked_files_seeds_the_inferred_scope_and_passes_the_payload_checks(tmp_path, monkeypatch):
+    _stub_issue_reads(
+        monkeypatch,
+        ({**OPEN_ISSUE, "body": f"{ISSUE_BODY}\nFix src/widget.py and helper.py"}, None),
+    )
+    target = _repo_with_tracked_files(tmp_path)
+    _, intent_data, *_ = _flow_context._resolve_checkpoint_and_intent(_args(target, "--issue", "#7"))
+    assert intent_data["scope"] == ["src/widget.py", "src/util/helper.py"]
+    assert intent_data["scope_reasons"] == {
+        "src/widget.py": "named in the issue text as src/widget.py",
+        "src/util/helper.py": "named in the issue text as helper.py, the only tracked file with that name",
+    }
+    assert check_intent_payload(intent_data).violations == []
+    assert validate_intent_questions(intent_data) == (True, [])
+    stage_context = FlowContext(target_worktree=target, intent_data=intent_data)
+    assert IntentStage(stage_context, "2026-12-18T00:00:00Z", dict(intent_data)).validation_error() is None
+
+
+def test_issue_naming_no_tracked_file_seeds_neither_scope_key(tmp_path, monkeypatch):
+    _stub_issue_reads(monkeypatch, (OPEN_ISSUE, None))
+    target = _repo_with_tracked_files(tmp_path)
+    _, intent_data, *_ = _flow_context._resolve_checkpoint_and_intent(_args(target, "--issue", "#7"))
+    assert "scope" not in intent_data
+    assert "scope_reasons" not in intent_data
 
 
 def test_explicit_intent_file_wins_over_issue(tmp_path, monkeypatch, _blocker_reads: BlockerReads):

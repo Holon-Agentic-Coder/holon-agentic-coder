@@ -1,0 +1,151 @@
+from __future__ import annotations
+
+import json
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+from sandbox_executor.orchestration.card_moves import EVENT_PARK
+from sandbox_executor.orchestration.launch_ledger import LaunchLedger
+from sandbox_executor.orchestration.slot_card_moves import SlotCardMoves, card_id_for_entry
+from sandbox_executor.orchestration.stage_budgets import BudgetParkLog, StageBudget, park_if_exceeded
+from sandbox_executor.orchestration.stage_metrics import StageAttempt, StageMetricsLog
+from sandbox_executor.orchestration.work_queue import WorkEntry
+
+BUDGETS_FILE = "stage-budgets.json"
+METRICS_FILE = "stage-metrics.jsonl"
+PARK_FILE = "stage-budget-parks.jsonl"
+DEFAULT_STAGE = "flow"
+BUDGET_NOTIFY_PREFIX = "budget:"
+_RESUME_PREFIX = "resume:"
+_UNKNOWN_EXIT_CLASS = "unknown"
+
+
+@dataclass(frozen=True)
+class AttemptWindow:
+    started_at: float
+    ended_at: float
+
+
+def _is_number(value: object) -> bool:
+    return isinstance(value, int | float) and not isinstance(value, bool)
+
+
+def _limit_is_valid(value: object) -> bool:
+    return value is None or _is_number(value)
+
+
+def _budget_from_entry(entry: object) -> StageBudget | None:
+    if not isinstance(entry, dict) or not isinstance(entry.get("stage"), str):
+        return None
+    max_tokens = entry.get("max_tokens")
+    max_seconds = entry.get("max_seconds")
+    if not (_limit_is_valid(max_tokens) and _limit_is_valid(max_seconds)):
+        return None
+    return StageBudget(
+        stage=entry["stage"],
+        max_tokens=None if max_tokens is None else int(max_tokens),
+        max_seconds=None if max_seconds is None else float(max_seconds),
+    )
+
+
+def _read_budget_entries(path: Path) -> list[object]:
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        return []
+    return payload if isinstance(payload, list) else []
+
+
+def _int_or_none(flow_state: Mapping[str, Any], key: str) -> int | None:
+    value = flow_state.get(key)
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+def _str_or(flow_state: Mapping[str, Any], key: str, default: str) -> str:
+    value = flow_state.get(key)
+    return value if isinstance(value, str) else default
+
+
+def _iso_utc(epoch: float) -> str:
+    return datetime.fromtimestamp(epoch, UTC).isoformat()
+
+
+def _card_id_of(entry_id: str) -> str | None:
+    # why: a finished flow's resume entry carries the card id behind the prefix, so a parked card cannot resume that way
+    return card_id_for_entry(entry_id.removeprefix(_RESUME_PREFIX))
+
+
+class SlotStageBudgets:
+    def __init__(self, state_dir: str | Path, ledger: LaunchLedger, card_moves: SlotCardMoves) -> None:
+        self._state_dir = Path(state_dir)
+        self._ledger = ledger
+        self._card_moves = card_moves
+        self._metrics = StageMetricsLog(self._state_dir / METRICS_FILE)
+        self._park_log = BudgetParkLog(self._state_dir / PARK_FILE)
+        self._launch_times: dict[str, float] = {}
+
+    def budgets(self) -> tuple[StageBudget, ...]:
+        parsed = (_budget_from_entry(entry) for entry in _read_budget_entries(self._state_dir / BUDGETS_FILE))
+        return tuple(budget for budget in parsed if budget is not None)
+
+    def record_attempt(
+        self, slot_id: str, card_id: str, flow_state: Mapping[str, Any], started_at: float, ended_at: float
+    ) -> None:
+        self._metrics.record(
+            StageAttempt(
+                slot_id=slot_id,
+                card_id=card_id,
+                stage=_str_or(flow_state, "stage", DEFAULT_STAGE),
+                agent="",
+                model="",
+                started_at=started_at,
+                ended_at=ended_at,
+                exit_class=_str_or(flow_state, "status", _UNKNOWN_EXIT_CLASS),
+                tokens_in=_int_or_none(flow_state, "tokens_in"),
+                tokens_out=_int_or_none(flow_state, "tokens_out"),
+            )
+        )
+
+    def settle(
+        self, slot_id: str, card_id: str, flow_state: Mapping[str, Any], window: AttemptWindow, now: float
+    ) -> bool:
+        self.record_attempt(slot_id, card_id, flow_state, window.started_at, window.ended_at)
+        budgets = self.budgets()
+        if budgets and park_if_exceeded(self._metrics.rows(), card_id, budgets, self._park_log, _iso_utc(now)):
+            self._report_park(slot_id, card_id, now)
+        return self.is_parked(card_id)
+
+    def _report_park(self, slot_id: str, card_id: str, now: float) -> None:
+        self._card_moves.record(EVENT_PARK, card_id, slot_id, now)
+        notify_id = BUDGET_NOTIFY_PREFIX + card_id
+        self._ledger.record_park_notification(slot_id=notify_id, entry_id=notify_id, timestamp=now)
+
+    def is_parked(self, card_id: str) -> bool:
+        return self._park_log.is_parked(card_id)
+
+    def resume(self, card_id: str, command: str, now: float) -> bool:
+        return self._park_log.resume(card_id, command, _iso_utc(now))
+
+    def launched(self, slot_id: str, now: float) -> None:
+        self._launch_times[slot_id] = now
+
+    def settle_exit(self, slot_id: str, entry: WorkEntry | None, flow_state: Mapping[str, Any], now: float) -> bool:
+        card_id = card_id_for_entry(entry.entry_id) if entry is not None else None
+        if card_id is None:
+            return False
+        started_at = self._launch_times.pop(slot_id, now)
+        return self.settle(slot_id, card_id, flow_state, AttemptWindow(started_at, now), now)
+
+    def unparked(self, entries: Iterable[WorkEntry]) -> list[WorkEntry]:
+        parked: dict[str, bool] = {}
+        kept = []
+        for entry in entries:
+            card_id = _card_id_of(entry.entry_id)
+            if card_id is not None and card_id not in parked:
+                parked[card_id] = self.is_parked(card_id)
+            if card_id is None or not parked[card_id]:
+                kept.append(entry)
+        return kept

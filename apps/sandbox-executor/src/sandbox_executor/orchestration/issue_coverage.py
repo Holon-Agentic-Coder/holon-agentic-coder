@@ -25,7 +25,9 @@ _ISSUE_REF_RE = re.compile(r"^(?:(?P<repo>[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+))?#(?P
 _MIN_ACCEPTANCE_HEADING_LEVEL = 2
 _MAX_ACCEPTANCE_HEADING_LEVEL = 4
 _TICKED_MARKS = ("x", "X")
-_ISSUE_MARKDOWN_JQ = '[.body] + [.comments[].body] | join("\\n\\n")'
+# why: gh joins the body and comments with NUL so each document is parsed with fresh section and fence state
+ISSUE_DOCUMENT_SEPARATOR = "\x00"
+_ISSUE_MARKDOWN_JQ = '[.body] + [.comments[].body] | join("\\u0000")'
 
 IssueRunner = Callable[..., subprocess.CompletedProcess[str]]
 
@@ -94,7 +96,7 @@ def _closes_fence(line: str, fence: str) -> bool:
     return marker[0] == fence[0] and len(marker) >= len(fence) and not line[match.end() :].strip()
 
 
-def _collect_acceptance_items(markdown: str) -> list[_AcceptanceItem]:
+def _collect_document_items(markdown: str) -> list[_AcceptanceItem]:
     collector = _AcceptanceItemCollector()
     open_fence: str | None = None
     for line in markdown.splitlines():
@@ -113,6 +115,10 @@ def _collect_acceptance_items(markdown: str) -> list[_AcceptanceItem]:
             collector.on_heading(*heading)
     collector.flush()
     return collector.items
+
+
+def _collect_acceptance_items(markdown: str) -> list[_AcceptanceItem]:
+    return [item for document in markdown.split(ISSUE_DOCUMENT_SEPARATOR) for item in _collect_document_items(document)]
 
 
 def parse_acceptance_items(markdown: str, *, include_ticked: bool = True) -> list[str]:

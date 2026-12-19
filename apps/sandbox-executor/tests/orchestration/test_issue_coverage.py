@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 from sandbox_executor.orchestration.issue_coverage import (
+    ISSUE_DOCUMENT_SEPARATOR,
     NO_ACCEPTANCE_SECTION,
     NO_FULL_SUITE,
     CoverageRecordError,
@@ -20,7 +21,7 @@ from sandbox_executor.orchestration.issue_coverage import (
 )
 
 FAKE_GH_TOKEN = "ghp_" + "A1b2C3d4E5f6G7h8I9j0"
-GH_JSON_TAIL = ["--json", "body,comments", "--jq", '[.body] + [.comments[].body] | join("\\n\\n")']
+GH_JSON_TAIL = ["--json", "body,comments", "--jq", '[.body] + [.comments[].body] | join("\\u0000")']
 TICKED_MARKDOWN = "## Acceptance\n- [x] a\n- [X] b\n- [x] ~~c~~ superseded by d\n- [ ] e\n"
 MIXED_MARKDOWN = "## Acceptance\n- plain\n1. numbered\n- [ ] empty\n- [x] ticked\n"
 
@@ -285,7 +286,7 @@ def test_full_suite_is_still_required_by_default_through_issue_coverage_errors()
 
 
 def test_fetch_returns_the_body_followed_by_the_comment_bodies() -> None:
-    joined = "body text\n\nfirst comment\n\nsecond comment\n"
+    joined = ISSUE_DOCUMENT_SEPARATOR.join(["body text", "first comment", "second comment\n"])
     run = _FakeRun(stdout=joined)
     assert fetch_issue_markdown("owner/repo#12", run=run) == joined
     assert [argv for argv, _ in run.calls] == [["gh", "issue", "view", "12", "--repo", "owner/repo", *GH_JSON_TAIL]]
@@ -295,6 +296,19 @@ def test_ticked_items_in_a_comment_are_ignored_and_an_unticked_item_in_a_comment
     body = "## Acceptance\n- [ ] body item\n"
     comment = "## Acceptance\n- [x] ~~old~~ superseded by new\n- [ ] comment item\n"
     record = {"body item": "test_body", "full_suite": _passing_full_suite()}
-    errors = issue_coverage_errors(f"{body}\n{comment}", record)
+    errors = issue_coverage_errors(f"{body}{ISSUE_DOCUMENT_SEPARATOR}{comment}", record)
     assert len(errors) == 1
     assert "comment item" in errors[0]
+
+
+def test_a_heading_less_comment_after_a_trailing_acceptance_section_adds_no_items() -> None:
+    body = "## Acceptance\n- [ ] body item\n"
+    comment = "Thanks, some notes:\n- unrelated bullet\n- another bullet\n"
+    record = {"body item": "test_body", "full_suite": _passing_full_suite()}
+    assert issue_coverage_errors(f"{body}{ISSUE_DOCUMENT_SEPARATOR}{comment}", record) == []
+
+
+def test_an_unclosed_fence_in_the_body_does_not_swallow_a_comment_acceptance_section() -> None:
+    body = "## Context\n```\nunclosed fence\n"
+    comment = "## Acceptance\n- comment item\n"
+    assert parse_acceptance_items(f"{body}{ISSUE_DOCUMENT_SEPARATOR}{comment}") == ["comment item"]

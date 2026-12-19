@@ -69,8 +69,7 @@ def refuse_overlapping_launch(
     root = getattr(args, "target_worktree", None) or os.getcwd()
     draft, own = _launch_draft_and_touch_set(intent_file, root)
     decision = decide_admission(_launch_admission_context(args, root, draft), None, None, own=own)
-    # why: no deadline: the launcher's wait ended only when the holder merged or the operator interrupted, and a
-    # timed-out wait would only relaunch into the same refusal
+    # why: no deadline, as in the launcher; a timed-out wait would only relaunch into the same refusal
     while not decision.admitted:
         if getattr(args, "no_wait_on_overlap", False):
             raise CliRefusal("\n".join(_refusal_lines(decision)))

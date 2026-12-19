@@ -29,6 +29,5 @@ def stub_launch_admission(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture(autouse=True)
 def stub_runner_image_refresh(monkeypatch: pytest.MonkeyPatch) -> None:
-    # why: faked launches run without --skip-preflight, so the real refresh would inspect docker images and could start
-    # a rebuild
+    # why: faked launches run without --skip-preflight, so the real refresh would inspect docker and could rebuild
     monkeypatch.setattr(flow_command, "refresh_stale_runner_image", lambda args, context, agent: None)

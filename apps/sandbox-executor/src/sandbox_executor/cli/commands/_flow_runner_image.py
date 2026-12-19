@@ -25,8 +25,7 @@ def _image_refresh_skipped(args: argparse.Namespace, context: Any | None) -> boo
     return (
         bool(dry_run)
         or bool(getattr(args, "skip_preflight", False))
-        # why: HOLON_SKIP_PREFLIGHT is the documented equal of --skip-preflight and the way past a stale-image
-        # refusal, so it must not trigger a rebuild
+        # why: HOLON_SKIP_PREFLIGHT equals --skip-preflight, the way past a stale image, so it must not rebuild
         or preflight_skipped_by_env()
         or not flow_dispatches_agent(getattr(args, "from_stage", None))
     )
@@ -37,8 +36,7 @@ def rebuild_runner_images() -> int:
     if not script.is_file():
         logger.warning("Cannot rebuild the runner images: %s does not exist", script)
         return -1
-    # why: concurrent flows may each bake once; the second bake is served by the buildx cache, and a rebuild lock is
-    # a later slice
+    # why: concurrent flows may each bake once; the buildx cache serves the second bake until a rebuild lock lands
     try:
         completed = subprocess.run(["bash", str(script)], check=False, timeout=_BUILD_TIMEOUT_SECONDS)
     except subprocess.TimeoutExpired:

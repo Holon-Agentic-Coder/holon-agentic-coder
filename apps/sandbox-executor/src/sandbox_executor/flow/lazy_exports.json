@@ -104,6 +104,7 @@
   ],
   "sandbox_executor.flow.calibrate_sync": [
     "CalibrationSyncError",
+    "StartingBranchRestoreError",
     "discard_empty_calibrated_branch",
     "prepare_calibrated_branch",
     "publish_calibration",

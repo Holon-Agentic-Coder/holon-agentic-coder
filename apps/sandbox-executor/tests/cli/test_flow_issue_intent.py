@@ -23,6 +23,12 @@ TARGET_ORIGIN = "git@github.com:Owner/target.git"
 ISSUE_BODY = "\n".join(["## Acceptance", "- [ ] first box", "- [x] done box", "- [ ] second box"])
 OPEN_ISSUE = {"number": 7, "title": "  Seed the intent from the issue  ", "body": ISSUE_BODY}
 QUALIFIED_REASON = "the remote could not be fetched: offline"
+FILE_ENTRY_MARK = " is a file this change belongs in: "
+TWO_FILE_STATEMENTS = [
+    "src/widget.py is a file this change belongs in: named in the issue text as src/widget.py",
+    "src/util/helper.py is a file this change belongs in: "
+    "named in the issue text as helper.py, the only tracked file with that name",
+]
 
 
 class IssueReads:
@@ -125,6 +131,22 @@ def _refusal(args: argparse.Namespace) -> str:
     return refused.value.message
 
 
+def _file_statements(intent: dict[str, Any]) -> list[str]:
+    return [entry["statement"] for entry in intent["assumptions"] if FILE_ENTRY_MARK in entry["statement"]]
+
+
+def _assert_inferred_assumptions(intent: dict[str, Any]) -> None:
+    statements = [entry["statement"] for entry in intent["assumptions"]]
+    assert intent["assumptions"][0]["id"] == "A1"
+    assert statements[0] == default_assumptions_fields()["assumptions"][0]["statement"]
+    expected_acceptance = [
+        f"Acceptance item {number} can be met by changes inside the inferred scope"
+        for number in range(1, len(intent["acceptance_criteria"]) + 1)
+    ]
+    assert statements[1 + len(_file_statements(intent)) :] == expected_acceptance
+    assert all(entry["when"].strip() for entry in intent["assumption_validation"])
+
+
 def test_issue_without_intent_file_seeds_a_stage1_valid_intent(tmp_path, monkeypatch):
     reads = _stub_issue_reads(monkeypatch, (OPEN_ISSUE, None))
     target = _repo(tmp_path)
@@ -134,7 +156,9 @@ def test_issue_without_intent_file_seeds_a_stage1_valid_intent(tmp_path, monkeyp
     assert intent_data["work_item"] == 7
     assert intent_data["goal"] == "Seed the intent from the issue"
     assert intent_data["acceptance_criteria"] == ["first box", "second box"]
-    assert {key: intent_data[key] for key in default_assumptions_fields()} == default_assumptions_fields()
+    _assert_inferred_assumptions(intent_data)
+    assert _file_statements(intent_data) == []
+    assert [entry["id"] for entry in intent_data["assumptions"]] == ["A1", "A2", "A3"]
     assert check_intent_payload(intent_data).violations == []
     assert validate_intent_questions(intent_data) == (True, [])
     stage_context = FlowContext(target_worktree=target, intent_data=intent_data)
@@ -153,6 +177,9 @@ def test_issue_naming_two_tracked_files_seeds_the_inferred_scope_and_passes_the_
         "src/widget.py": "named in the issue text as src/widget.py",
         "src/util/helper.py": "named in the issue text as helper.py, the only tracked file with that name",
     }
+    _assert_inferred_assumptions(intent_data)
+    assert _file_statements(intent_data) == TWO_FILE_STATEMENTS
+    assert [entry["statement"] for entry in intent_data["assumptions"][1:3]] == TWO_FILE_STATEMENTS
     assert check_intent_payload(intent_data).violations == []
     assert validate_intent_questions(intent_data) == (True, [])
     stage_context = FlowContext(target_worktree=target, intent_data=intent_data)
@@ -258,7 +285,9 @@ def test_overlap_check_receives_the_qualified_issue_the_seeded_intent_and_the_wo
         "src/widget.py": "named in the issue text as src/widget.py",
         "src/util/helper.py": "named in the issue text as helper.py, the only tracked file with that name",
     }
-    assert {key: seeded[key] for key in default_assumptions_fields()} == default_assumptions_fields()
+    _assert_inferred_assumptions(seeded)
+    assert len(_file_statements(seeded)) == len(seeded["scope"])
+    assert _file_statements(seeded) == TWO_FILE_STATEMENTS
     assert worktree == target
 
 

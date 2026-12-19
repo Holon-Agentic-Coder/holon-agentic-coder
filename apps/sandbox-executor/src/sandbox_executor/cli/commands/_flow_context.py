@@ -19,7 +19,7 @@ from sandbox_executor.flow import FlowContext, FlowStage
 from sandbox_executor.flow.github.issues import GitHubIssues, load_open_issue
 from sandbox_executor.flow.github.pr_links import IssueReference, qualify_issue_reference
 from sandbox_executor.flow.github.watch_merges import MergeWatchError, repo_from_remote
-from sandbox_executor.intent_assumption_rules import default_assumptions_fields
+from sandbox_executor.issue_assumptions import issue_assumption_fields
 from sandbox_executor.issue_blockers import blockers_refusal, load_open_blockers
 from sandbox_executor.issue_intent import IssueIntentError, intent_from_issue
 from sandbox_executor.issue_overlap import overlap_refusal
@@ -146,10 +146,10 @@ def _intent_from_issue(args: argparse.Namespace) -> dict[str, Any]:
         intent = intent_from_issue(context)
     except IssueIntentError as exc:
         raise CliRefusal(f"Error: --issue {exc}") from None
-    # why: Stage 1 refuses an intent without assumptions; inferring them from the issue is a later slice
     body = str(context.get("body") or "")
-    inferred_scope = scope_fields(infer_scope(body, tracked_paths(args.target_worktree)))
-    seeded = {**intent, **inferred_scope, **default_assumptions_fields()}
+    inferred_files = infer_scope(body, tracked_paths(args.target_worktree))
+    inferred_scope = scope_fields(inferred_files)
+    seeded = {**intent, **inferred_scope, **issue_assumption_fields(inferred_files, intent["acceptance_criteria"])}
     overlap = overlap_refusal(
         qualified,
         seeded,

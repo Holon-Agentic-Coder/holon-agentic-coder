@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import os
 import subprocess
 import time
 from collections.abc import Callable, Iterable, Mapping
@@ -23,8 +22,12 @@ from sandbox_executor.orchestration.launch_ledger import (
     LaunchLedger,
     LaunchRecord,
 )
+from sandbox_executor.orchestration.slot_gate import closed_slot_ids, is_all_closed, open_rows
 from sandbox_executor.orchestration.slot_keeper import SlotQueueItem, claim_card_lease, release_card_lease
+from sandbox_executor.orchestration.slot_launch_env import child_env as _child_env
+from sandbox_executor.orchestration.slot_launch_env import state_mtime_ns as _state_mtime_ns
 from sandbox_executor.orchestration.slot_status import (
+    STATE_CLOSED,
     STATE_DRAINING,
     STATE_OPEN,
     STATE_RUNNING,
@@ -47,22 +50,6 @@ CAUSE_ENTRY_SKIPPED = "entry_skipped"
 CAUSE_SLOT_LEASED = "slot_leased"
 _REASON_WAITING = "waiting"
 _LAUNCH_OWNER = "slot-orchestrator"
-
-
-def _child_env(env_var_names: Iterable[str], environ: Mapping[str, str] | None = None) -> dict[str, str]:
-    source = os.environ if environ is None else environ
-    # why: the child receives only the declared variables plus PATH and HOME: the launcher needs PATH to resolve the
-    # why: holon binary, and the flow CLI and the agent runner it spawns read holon configuration anchored at HOME
-    resolved = {name: source[name] for name in env_var_names if name in source}
-    resolved |= {base: source[base] for base in ("PATH", "HOME") if base in source}
-    return resolved
-
-
-def _state_mtime_ns(path: Path) -> int:
-    try:
-        return path.stat().st_mtime_ns
-    except OSError:
-        return 0
 
 
 @dataclass(frozen=True)
@@ -228,7 +215,7 @@ class SlotOrchestrator:
             open_pr_files=self._seams.read_open_pr_files(),
             remaining=state.remaining,
         )
-        for row in enabled_rows(rows):
+        for row in open_rows(rows, self._state_dir):
             if row.slot_id in self._running:
                 continue
             self._slot_pass(row, plan, state, now)
@@ -311,10 +298,11 @@ class SlotOrchestrator:
             self._ledger.record_idle(slot_id=slot_id, cause=cause, timestamp=now)
 
     def _status_slots(self, rows: tuple[SlotRow, ...]) -> tuple[SlotStateRow, ...]:
+        closed = self._closed_slot_ids(enabled_rows(rows))
         table_rows = [
             SlotStateRow(
                 slot_id=row.slot_id,
-                state=self._slot_state(row.slot_id),
+                state=self._slot_state(row.slot_id, closed),
                 entry_id=self._running[row.slot_id].entry_id if row.slot_id in self._running else "",
                 runner_class=row.runner_class,
             )
@@ -326,10 +314,15 @@ class SlotOrchestrator:
         ]
         return tuple(table_rows) + tuple(draining_rows)
 
-    def _slot_state(self, slot_id: str) -> str:
+    def _closed_slot_ids(self, table_rows: tuple[SlotRow, ...]) -> frozenset[str]:
+        if is_all_closed(self._state_dir):
+            return frozenset(row.slot_id for row in table_rows)
+        return closed_slot_ids(self._state_dir)
+
+    def _slot_state(self, slot_id: str, closed: frozenset[str]) -> str:
         if slot_id in self._running:
-            return STATE_DRAINING if slot_id in self._draining else STATE_RUNNING
-        return STATE_OPEN
+            return STATE_DRAINING if slot_id in self._draining or slot_id in closed else STATE_RUNNING
+        return STATE_CLOSED if slot_id in closed else STATE_OPEN
 
     def _status_queue(self, state: _PassState) -> tuple[WaitingEntry, ...]:
         skipped = dict(state.skipped)

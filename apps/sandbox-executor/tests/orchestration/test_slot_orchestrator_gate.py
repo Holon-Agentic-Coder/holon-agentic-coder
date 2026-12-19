@@ -3,8 +3,10 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+from sandbox_executor.orchestration.card_moves import COLUMN_IN_PROGRESS, COLUMN_READY
 from sandbox_executor.orchestration.flow_exit import flow_state_path
 from sandbox_executor.orchestration.host_limits import HostReading
+from sandbox_executor.orchestration.launch_ledger import LaunchLedger
 from sandbox_executor.orchestration.slot_gate import close_all_slots, close_slots, reopen_slots
 from sandbox_executor.orchestration.slot_keeper import active_leases
 from sandbox_executor.orchestration.slot_orchestrator import LaunchedChild, OrchestratorSeams, SlotOrchestrator
@@ -39,14 +41,30 @@ class _StubLauncher:
         return {}
 
 
+class _RecordingCardMover:
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, str]] = []
+
+    def move(self, card_id: str, column: str) -> None:
+        self.calls.append((card_id, column))
+
+
 class _Harness:
-    def __init__(self, tmp_path: Path, slot_ids: list[str], cards: list[dict[str, object]]) -> None:
+    def __init__(
+        self,
+        tmp_path: Path,
+        slot_ids: list[str],
+        cards: list[dict[str, object]],
+        *,
+        card_mover: _RecordingCardMover | None = None,
+    ) -> None:
         self.tmp_path = tmp_path
         self.state_dir = tmp_path / "state"
         self.lease_dir = tmp_path / "leases"
         self.table = _write_table(tmp_path, slot_ids)
         self.launcher = _StubLauncher(self.state_dir)
         self.cards = cards
+        self.card_mover = card_mover
 
     def orchestrator(self) -> SlotOrchestrator:
         seams = OrchestratorSeams(
@@ -56,6 +74,7 @@ class _Harness:
             host_probe=lambda: HostReading(cpu_load=0.5, free_memory_mb=8_192.0),
             read_open_pr_files=lambda: frozenset(),
             read_intent_cards=lambda: tuple(self.cards),
+            card_mover=self.card_mover,
         )
         return SlotOrchestrator(
             slot_table_path=self.table, state_dir=self.state_dir, lease_dir=self.lease_dir, seams=seams
@@ -68,6 +87,10 @@ class _Harness:
 
 def _states(payload: dict[str, object]) -> dict[str, str]:
     return {str(slot["slot_id"]): str(slot["state"]) for slot in payload["slots"]}
+
+
+def _card_move_rows(harness: _Harness) -> list[dict[str, object]]:
+    return LaunchLedger(harness.state_dir / "launch-ledger.jsonl").card_move_rows()
 
 
 def test_a_closed_slot_is_not_launched_while_another_slot_is(tmp_path: Path) -> None:
@@ -137,6 +160,65 @@ def test_all_idle_is_true_only_when_nothing_runs_or_drains(tmp_path: Path) -> No
     idle = orchestrator.run_pass()
     assert _states(idle) == {"slot-1": "closed", "slot-2": "closed"}
     assert idle["all_idle"] is True
+
+
+def test_a_parked_flow_in_a_closed_slot_still_moves_its_card_back_to_ready(tmp_path: Path) -> None:
+    mover = _RecordingCardMover()
+    harness = _Harness(tmp_path, ["slot-1"], [_card("card-1")], card_mover=mover)
+    orchestrator = harness.orchestrator()
+    orchestrator.run_pass()
+    close_slots(harness.state_dir, ["slot-1"])
+    harness.finish_flow("slot-1", "parked")
+    payload = orchestrator.run_pass()
+    assert mover.calls == [("card-1", COLUMN_IN_PROGRESS), ("card-1", COLUMN_READY)]
+    assert _states(payload) == {"slot-1": "closed"}
+    assert harness.launcher.launched == ["slot-1"]
+    park_rows = [row for row in _card_move_rows(harness) if row["column"] == COLUMN_READY]
+    assert len(park_rows) == 1
+    assert park_rows[0]["moved"] is True
+
+
+def test_a_parked_flow_with_every_slot_closed_still_moves_its_card_back_to_ready(tmp_path: Path) -> None:
+    mover = _RecordingCardMover()
+    harness = _Harness(tmp_path, ["slot-1", "slot-2"], [_card("card-1"), _card("card-2")], card_mover=mover)
+    orchestrator = harness.orchestrator()
+    # why: slot-2 is closed before the first pass so only card-1 launches and card-2 stays queued
+    close_slots(harness.state_dir, ["slot-2"])
+    orchestrator.run_pass()
+    close_all_slots(harness.state_dir)
+    harness.finish_flow("slot-1", "parked")
+    payload = orchestrator.run_pass()
+    assert mover.calls == [("card-1", COLUMN_IN_PROGRESS), ("card-1", COLUMN_READY)]
+    assert _states(payload) == {"slot-1": "closed", "slot-2": "closed"}
+    assert harness.launcher.launched == ["slot-1"]
+    assert {"entry_id": "card-2", "pick_class": "launch_ready", "reason": "waiting"} in payload["queue"]
+    park_rows = [row for row in _card_move_rows(harness) if row["column"] == COLUMN_READY]
+    assert len(park_rows) == 1
+    assert park_rows[0]["moved"] is True
+
+
+def test_a_closed_slot_does_not_move_a_card_for_a_pick_that_never_launches(tmp_path: Path) -> None:
+    mover = _RecordingCardMover()
+    harness = _Harness(tmp_path, ["slot-1"], [_card("card-1")], card_mover=mover)
+    close_slots(harness.state_dir, ["slot-1"])
+    payload = harness.orchestrator().run_pass()
+    assert mover.calls == []
+    assert _card_move_rows(harness) == []
+    assert _states(payload) == {"slot-1": "closed"}
+    assert harness.launcher.launched == []
+
+
+def test_a_ready_flow_in_a_closed_slot_gets_its_acceptance_request_and_no_card_move(tmp_path: Path) -> None:
+    mover = _RecordingCardMover()
+    harness = _Harness(tmp_path, ["slot-1"], [_card("card-1")], card_mover=mover)
+    orchestrator = harness.orchestrator()
+    orchestrator.run_pass()
+    close_slots(harness.state_dir, ["slot-1"])
+    harness.finish_flow("slot-1", "ready")
+    payload = orchestrator.run_pass()
+    assert {"entry_id": "acceptance:slot-1", "pick_class": "unmet_acceptance", "reason": "waiting"} in payload["queue"]
+    assert ("card-1", COLUMN_READY) not in mover.calls
+    assert [row for row in _card_move_rows(harness) if row["column"] == COLUMN_READY] == []
 
 
 def test_all_idle_is_true_for_open_slots_with_no_work(tmp_path: Path) -> None:

@@ -3,7 +3,9 @@ from __future__ import annotations
 import argparse
 import dataclasses
 import json
+from collections.abc import Mapping
 from pathlib import Path
+from typing import Any
 
 from sandbox_executor import local_llm
 from sandbox_executor.agent_defaults import (
@@ -13,6 +15,13 @@ from sandbox_executor.agent_defaults import (
     normalise_agent_id,
     resolve_agent_runner,
     resolve_model,
+)
+from sandbox_executor.cli.commands._launch_check_gates import (
+    BLOCKED,
+    OK,
+    STATIC_CHECK_GATES,
+    LaunchGate,
+    evaluate_launch_gates,
 )
 from sandbox_executor.cli.options import add_runner_options
 from sandbox_executor.launcher.messages import redact_cli_error
@@ -25,7 +34,7 @@ def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) ->
     parser = subparsers.add_parser(
         "launch-check",
         help="Validate an intent file deterministically with zero LLM calls (schema, scope AST sanity, "
-        "line-budget headroom, and open-PR file overlap).",
+        "line-budget headroom, open-PR file overlap, and the gates holon flow refuses or waits on).",
     )
     parser.add_argument("intent_file", help="Path to the intent JSON file to validate.")
     parser.add_argument(
@@ -63,13 +72,39 @@ def _repo_root(args: argparse.Namespace) -> Path:
     return Path(args.target_worktree) if args.target_worktree else Path.cwd()
 
 
-def _print_human_report(report: StaticLaunchReport) -> None:
+def _print_human_report(report: StaticLaunchReport, gates: tuple[LaunchGate, ...]) -> None:
     verdict = "ok" if report.ok else "blocked"
     print(f"launch-check {report.intent_path}: {verdict}")
     for error in report.errors:
         print(f"  error: {error}")
     for warning in report.warnings:
         print(f"  warning: {warning}")
+    for gate in gates:
+        if gate.status != OK:
+            print(f"  gate {gate.name}: {gate.status}: {gate.detail}")
+
+
+def _read_intent(path: str) -> Mapping[str, Any] | None:
+    try:
+        intent = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        return None
+    return intent if isinstance(intent, dict) else None
+
+
+def _launch_gates(args: argparse.Namespace, static_report: StaticLaunchReport) -> tuple[LaunchGate, ...]:
+    intent = _read_intent(args.intent_file)
+    if intent is None:
+        return ()
+    return evaluate_launch_gates(intent, static_report, str(_repo_root(args)), getattr(args, "agent", None))
+
+
+def _with_blocked_gates(report: StaticLaunchReport, gates: tuple[LaunchGate, ...]) -> StaticLaunchReport:
+    blocked = [gate for gate in gates if gate.status == BLOCKED and gate.name not in STATIC_CHECK_GATES]
+    if not blocked:
+        return report
+    gate_errors = tuple(f"gate {gate.name} blocked: {gate.detail}" for gate in blocked)
+    return dataclasses.replace(report, ok=False, errors=(*report.errors, *gate_errors))
 
 
 def _host_local_model_error(args: argparse.Namespace) -> str | None:
@@ -114,15 +149,25 @@ def _with_full_suite_deferral(report: StaticLaunchReport, args: argparse.Namespa
     return dataclasses.replace(report, warnings=(*report.warnings, issue_coverage.FULL_SUITE_DEFERRED))
 
 
+def _json_payload(report: StaticLaunchReport, gates: tuple[LaunchGate, ...]) -> dict[str, object]:
+    # why: an unreadable intent yields no gates, and its payload keeps the exact pre-gate key list callers pin
+    if not gates:
+        return report.to_dict()
+    return {**report.to_dict(), "gates": [gate.to_dict() for gate in gates]}
+
+
 def run(args: argparse.Namespace) -> int:
-    report = run_static_launch_check(args.intent_file, _repo_root(args))
+    static_report = run_static_launch_check(args.intent_file, _repo_root(args))
+    report = static_report
     if (local_error := _host_local_model_error(args)) is not None:
         report = dataclasses.replace(report, ok=False, errors=(*report.errors, local_error))
     if issue_errors := _issue_coverage_errors(args):
         report = dataclasses.replace(report, ok=False, errors=(*report.errors, *issue_errors))
     report = _with_full_suite_deferral(report, args)
+    gates = _launch_gates(args, static_report)
+    report = _with_blocked_gates(report, gates)
     if args.json:
-        print(json.dumps(report.to_dict(), indent=2))
+        print(json.dumps(_json_payload(report, gates), indent=2))
     else:
-        _print_human_report(report)
+        _print_human_report(report, gates)
     return 0 if report.ok else 1

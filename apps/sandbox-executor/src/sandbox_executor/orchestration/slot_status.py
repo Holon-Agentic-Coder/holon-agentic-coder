@@ -6,6 +6,7 @@ from dataclasses import asdict, dataclass
 STATE_OPEN = "open"
 STATE_RUNNING = "running"
 STATE_DRAINING = "draining"
+STATE_CLOSED = "closed"
 
 
 @dataclass(frozen=True)
@@ -24,7 +25,9 @@ class WaitingEntry:
 
 
 def build_status_payload(*, slots: Iterable[SlotStateRow], queue: Iterable[WaitingEntry]) -> dict[str, object]:
+    slot_rows = tuple(slots)
     return {
-        "slots": [asdict(row) for row in slots],
+        "slots": [asdict(row) for row in slot_rows],
         "queue": [asdict(entry) for entry in queue],
+        "all_idle": not any(row.state in (STATE_RUNNING, STATE_DRAINING) for row in slot_rows),
     }

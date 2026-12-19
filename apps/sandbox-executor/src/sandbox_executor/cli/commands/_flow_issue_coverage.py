@@ -11,7 +11,7 @@ from sandbox_executor.orchestration import issue_coverage
 
 def refuse_uncovered_issue(args: argparse.Namespace, context: Any | None) -> None:
     coverage = getattr(args, "coverage", None)
-    if not coverage:
+    if coverage is None:
         return
     if getattr(args, "issue", None) is None:
         raise CliRefusal("Error: --coverage needs --issue.")
@@ -19,8 +19,9 @@ def refuse_uncovered_issue(args: argparse.Namespace, context: Any | None) -> Non
     if context is not None:
         return
     qualified = _closing_issue(args, args.target_worktree)
-    if qualified is None:
-        return
+    # why: _closing_issue returns None only when args.issue is None, which was already refused above
+    if qualified is None:  # pragma: no cover - defensive
+        raise CliRefusal("Error: --coverage names no issue to check coverage against.")
     try:
         record = issue_coverage.load_coverage_record(Path(coverage))
         markdown = issue_coverage.fetch_issue_markdown(qualified)

@@ -91,6 +91,13 @@ def test_without_coverage_returns_and_reads_nothing(tmp_path, _stub_fetch: Fetch
     assert _stub_fetch.refs == []
 
 
+def test_an_empty_coverage_value_is_refused_rather_than_skipped(tmp_path) -> None:
+    args = _args(tmp_path, ["--issue", "Owner/target#5", "--coverage", ""])
+    with pytest.raises(CliRefusal) as refused:
+        refuse_uncovered_issue(args, None)
+    assert refused.value.message.startswith("Error: --coverage")
+
+
 def test_coverage_without_issue_is_refused(tmp_path) -> None:
     args = _args(tmp_path, ["--coverage", "record.json"])
     with pytest.raises(CliRefusal) as refused:

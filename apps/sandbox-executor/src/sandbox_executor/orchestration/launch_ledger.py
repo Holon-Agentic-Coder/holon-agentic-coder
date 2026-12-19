@@ -8,6 +8,7 @@ from typing import Any
 LAUNCH_ROW = "launch"
 IDLE_ROW = "idle"
 NOTIFY_ROW = "notify"
+CARD_MOVE_ROW = "card_move"
 LAUNCHED_OUTCOME = "launched"
 FAILED_OUTCOME = "failed"
 
@@ -38,6 +39,27 @@ class LaunchRecord:
             "files": list(self.files),
             "agent": self.agent,
             "model": self.model,
+        }
+
+
+@dataclass(frozen=True)
+class CardMoveRecord:
+    slot_id: str
+    card_id: str
+    column: str
+    moved: bool
+    cause: str | None
+    timestamp: float
+
+    def to_row(self) -> dict[str, object]:
+        return {
+            "kind": CARD_MOVE_ROW,
+            "slot_id": self.slot_id,
+            "card_id": self.card_id,
+            "column": self.column,
+            "moved": self.moved,
+            "cause": self.cause,
+            "timestamp": self.timestamp,
         }
 
 
@@ -73,6 +95,12 @@ class LaunchLedger:
 
     def record_park_notification(self, *, slot_id: str, entry_id: str, timestamp: float) -> None:
         self._append({"kind": NOTIFY_ROW, "slot_id": slot_id, "entry_id": entry_id, "timestamp": timestamp})
+
+    def record_card_move(self, record: CardMoveRecord) -> None:
+        self._append(record.to_row())
+
+    def card_move_rows(self) -> list[dict[str, Any]]:
+        return [row for row in self.rows() if row.get("kind") == CARD_MOVE_ROW]
 
     def launched_entry_ids(self) -> set[str]:
         return {

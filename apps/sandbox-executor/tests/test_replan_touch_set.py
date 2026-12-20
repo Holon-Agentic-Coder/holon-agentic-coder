@@ -152,7 +152,9 @@ def test_field_is_unchanged_when_the_section_already_lists_the_file(tmp_path, ca
 @pytest.mark.parametrize("covering_entry", ["src/", "src/*.py", "**/b.py"])
 def test_field_adds_nothing_when_a_broad_entry_covers_the_file(tmp_path, capsys, covering_entry):
     plan = plan_with_touch_set(tmp_path, covering_entry)
-    row = planner._touch_set_field(plan, {"scope": ["src/b.py"]}, replan_feedback=violation_feedback("src/b.py"))
+    row = planner._touch_set_field(
+        plan, {"scope": ["src/b.py", covering_entry]}, replan_feedback=violation_feedback("src/b.py")
+    )
     assert row == rows(covering_entry)
     assert NOTE_PREFIX not in capsys.readouterr().err
 

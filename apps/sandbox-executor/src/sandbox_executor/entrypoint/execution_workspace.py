@@ -12,6 +12,7 @@ from sandbox_executor.entrypoint.partial_resume import (
 )
 from sandbox_executor.git import GitRepository
 from sandbox_executor.ledger.fragments import PENDING_DIR_REL
+from sandbox_executor.ref_names import from_branch_ref
 from sandbox_executor.workspace_mount import workspace_mounted as workspace_mounted
 
 _PARTIAL_BRANCH_RE = re.compile(r"^[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*/E-\d+-[A-Za-z0-9._-]+/_$")
@@ -144,7 +145,7 @@ def resolve_partial_head(
         return ResumeStart(None, refusal)
     from sandbox_executor.flow.partial_head import failed_partial_head
 
-    exec_id = partial_branch.removesuffix("/_").rsplit("/", 1)[-1]
+    exec_id = from_branch_ref(partial_branch).rsplit("/", 1)[-1]
     branch_ref = f"refs/remotes/origin/{partial_branch}"
     sha = failed_partial_head(repo.repo_dir, branch_ref, exec_id)
     if not sha or not _SHA_RE.match(sha):

@@ -20,7 +20,7 @@ class SharedStateSnapshot:
     env: dict[str, str]
     git_config_path: str | None
     git_config_text: str | None
-    attributes: dict[tuple[object, str], object]
+    attributes: tuple[tuple[object, str, object], ...]
 
 
 def parse_random_seed(raw: str | None) -> int | str | None:
@@ -65,7 +65,7 @@ def capture_shared_state(tracked_attributes: Sequence[tuple[object, str]] = ()) 
         env={key: value for key, value in os.environ.items() if key not in IGNORED_ENV_KEYS},
         git_config_path=git_config_path,
         git_config_text=_read_optional_text(git_config_path),
-        attributes={(target, name): getattr(target, name, _MISSING) for target, name in tracked_attributes},
+        attributes=tuple((target, name, getattr(target, name, _MISSING)) for target, name in tracked_attributes),
     )
 
 
@@ -82,16 +82,17 @@ def _find_env_leaks(before: dict[str, str], after: dict[str, str]) -> list[str]:
 
 
 def _find_attribute_leaks(
-    before: dict[tuple[object, str], object],
-    after: dict[tuple[object, str], object],
+    before: tuple[tuple[object, str, object], ...],
+    after: tuple[tuple[object, str, object], ...],
 ) -> list[str]:
     leaks: list[str] = []
-    for key, before_value in before.items():
-        after_value = after.get(key, _MISSING)
+    after_by_id = {(id(target), name): value for target, name, value in after}
+    for target, name, before_value in before:
+        after_value = after_by_id.get((id(target), name), _MISSING)
         if before_value is _MISSING and after_value is _MISSING:
             continue
         if before_value is _MISSING or after_value is _MISSING or before_value != after_value:
-            leaks.append(f"attribute modified: {_attribute_label(*key)}")
+            leaks.append(f"attribute modified: {_attribute_label(target, name)}")
     return leaks
 
 
@@ -121,7 +122,7 @@ def restore_shared_state(snapshot: SharedStateSnapshot) -> None:
         and _read_optional_text(snapshot.git_config_path) != snapshot.git_config_text
     ):
         Path(snapshot.git_config_path).write_text(snapshot.git_config_text, encoding="utf-8")
-    for (target, name), value in snapshot.attributes.items():
+    for target, name, value in snapshot.attributes:
         if value is _MISSING:
             if hasattr(target, name):
                 delattr(target, name)

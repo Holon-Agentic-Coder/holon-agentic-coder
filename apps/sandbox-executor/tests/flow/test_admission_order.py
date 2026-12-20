@@ -78,9 +78,16 @@ def _local_blockers(recorded: dict) -> list[tuple[str, str]]:
     return [(entry["kind"], entry["plan_branch"]) for entry in recorded["blocked_by"]]
 
 
+def _assert_admitted_after_wait(recorded: dict, waited_since: str) -> None:
+    assert set(recorded) == {"state", "waited_since", "waited_until"}
+    assert recorded["state"] == "admitted"
+    assert recorded["waited_since"] == waited_since
+    assert isinstance(recorded["waited_until"], str) and recorded["waited_until"]
+
+
 def test_newer_flow_retrying_while_older_waiter_is_parked_is_admitted(two_waiters):
     _older, newer = two_waiters
-    assert _retry_as_resumed_flow(newer, MERGED) == {"state": "admitted", "waited_since": "2026-11-20T01:01:00.000Z"}
+    _assert_admitted_after_wait(_retry_as_resumed_flow(newer, MERGED), "2026-11-20T01:01:00.000Z")
 
 
 def test_newer_flow_retrying_first_defers_to_live_older_waiter(two_waiters):
@@ -93,10 +100,7 @@ def test_newer_flow_retrying_first_defers_to_live_older_waiter(two_waiters):
         assert newer_state["state"] == "blocked" and _local_blockers(newer_state) == [("local_flow", OLDER_PLAN)]
         assert newer_state["blocked_since"] == first_refusal_time
         assert Path(newer_state["blocked_by"][0]["worktree"]).resolve() == Path(older.target_worktree).resolve()
-        assert _retry_as_resumed_flow(older, MERGED) == {
-            "state": "admitted",
-            "waited_since": "2026-11-20T01:00:00.000Z",
-        }
+        _assert_admitted_after_wait(_retry_as_resumed_flow(older, MERGED), "2026-11-20T01:00:00.000Z")
         again = _retry_as_resumed_flow(newer, MERGED)
         assert again["state"] == "blocked" and _local_blockers(again) == [("local_flow", OLDER_PLAN)]
     finally:
@@ -108,10 +112,7 @@ def test_older_flow_retrying_first_is_admitted_and_blocks_the_newer(two_waiters)
     older_lock = acquire_flow_run_lock(older.target_worktree, "older", "live-older")
     assert older_lock is not None
     try:
-        assert _retry_as_resumed_flow(older, MERGED) == {
-            "state": "admitted",
-            "waited_since": "2026-11-20T01:00:00.000Z",
-        }
+        _assert_admitted_after_wait(_retry_as_resumed_flow(older, MERGED), "2026-11-20T01:00:00.000Z")
         newer_state = _retry_as_resumed_flow(newer, MERGED)
         assert newer_state["state"] == "blocked" and _local_blockers(newer_state) == [("local_flow", OLDER_PLAN)]
     finally:

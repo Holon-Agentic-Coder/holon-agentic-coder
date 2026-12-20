@@ -694,7 +694,10 @@ def _blocked() -> admission_state.AdmissionRecord:
 
 def test_an_admission_after_a_refusal_keeps_the_wait_and_owes_a_refresh():
     record = admission_state.admitted_record(None, _blocked())
-    assert record.to_dict() == {"state": "admitted", "waited_since": BLOCKED_AT}
+    data = record.to_dict()
+    assert set(data) == {"state", "waited_since", "waited_until"}
+    assert data["state"] == "admitted" and data["waited_since"] == BLOCKED_AT
+    assert isinstance(data["waited_until"], str) and data["waited_until"]
     assert record.refresh_due(PLAN)
 
 
@@ -707,7 +710,8 @@ def test_a_first_check_admission_records_no_wait_and_owes_no_refresh():
 def test_an_admitted_resume_keeps_the_wait_and_the_refresh():
     waited = admission_state.admitted_record(None, _blocked())
     resumed = admission_state.admitted_record(None, admission_state.AdmissionRecord.from_dict(waited.to_dict()))
-    assert resumed.waited_since == BLOCKED_AT and resumed.refresh_due(PLAN)
+    assert resumed.waited_since == BLOCKED_AT and resumed.waited_until == waited.waited_until
+    assert resumed.refresh_due(PLAN)
     refreshed = admission_state.AdmissionRecord.from_dict(
         replace(resumed, refreshed_to="abc123", refreshed_branch=PLAN).to_dict()
     )
@@ -718,6 +722,7 @@ def test_an_admitted_resume_keeps_the_wait_and_the_refresh():
         "override": True,
         "override_conflicts": [],
         "waited_since": BLOCKED_AT,
+        "waited_until": waited.waited_until,
         "refreshed_to": "abc123",
         "refreshed_branch": PLAN,
     }

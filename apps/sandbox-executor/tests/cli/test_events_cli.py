@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+import tempfile
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -40,8 +42,17 @@ def test_events_cli_discovered_and_parses_subcommands() -> None:
     assert health_args.events_action == "health"
 
 
-def test_events_cli_subcommands_against_hermetic_daemon(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    read_sock, ctl_sock = tmp_path / "r.sock", tmp_path / "c.sock"
+@pytest.fixture
+def sock_dir() -> Iterator[Path]:
+    base = tempfile.gettempdir()
+    if len(base) > 70 and Path("/tmp").is_dir():
+        base = "/tmp"
+    with tempfile.TemporaryDirectory(dir=base, prefix="eh") as short_dir:
+        yield Path(short_dir)
+
+
+def test_events_cli_subcommands_against_hermetic_daemon(sock_dir: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    read_sock, ctl_sock = sock_dir / "r.sock", sock_dir / "c.sock"
     cfg = EventHubConfig(
         repo="org/repo",
         read_socket=str(read_sock),
@@ -139,9 +150,9 @@ def test_events_cli_subcommands_against_hermetic_daemon(tmp_path: Path, capsys: 
         daemon.stop()
 
 
-def test_events_cli_returns_nonzero_on_connection_error(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+def test_events_cli_returns_nonzero_on_connection_error(sock_dir: Path, capsys: pytest.CaptureFixture[str]) -> None:
     parser = build_parser()
-    missing_sock = str(tmp_path / "missing.sock")
+    missing_sock = str(sock_dir / "missing.sock")
     code = events_cmd.run(parser.parse_args(["events", "health", "--socket", missing_sock]))
     assert code == 1
     assert "Error:" in capsys.readouterr().err

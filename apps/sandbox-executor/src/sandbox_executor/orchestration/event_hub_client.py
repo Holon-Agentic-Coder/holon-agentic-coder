@@ -24,8 +24,7 @@ _CONTROL_PATHS = frozenset({"/watch", "/unwatch", "/refresh", "/shutdown"})
 
 class EventHubClientError(RuntimeError):
     def __init__(self, message: str, status: int | None = None) -> None:
-        self.status = status
-        self.message = message
+        self.status, self.message = status, message
         super().__init__(message)
 
 
@@ -216,9 +215,9 @@ class _HubHandler(BaseHTTPRequestHandler):
             pr = body.get("pr") if _is_int(body.get("pr")) else None
             self._send_json(200, daemon.refresh(repo=repo if isinstance(repo, str) else None, pr_number=pr))
         elif path == "/shutdown":
+            self._send_json(200, {"shutting_down": True})
             # why: stopping the control server synchronously inside its request handler would deadlock shutdown().
             threading.Thread(target=daemon.stop, daemon=True).start()
-            self._send_json(200, {"shutting_down": True})
         else:
             self._send_json(404, {"error": "not found"})
 

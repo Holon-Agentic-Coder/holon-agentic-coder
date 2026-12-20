@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import json
 import signal
+import tempfile
 import threading
 import time
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -111,8 +113,17 @@ def test_event_hub_cli_dispatch_and_error_handling(
     assert "socket unreachable" in capsys.readouterr().err
 
 
-def test_event_hub_cli_start_and_stop_hermetic(tmp_path: Path) -> None:
-    read_sock, ctl_sock = tmp_path / "r.sock", tmp_path / "c.sock"
+@pytest.fixture
+def sock_dir() -> Iterator[Path]:
+    base = tempfile.gettempdir()
+    if len(base) > 70 and Path("/tmp").is_dir():
+        base = "/tmp"
+    with tempfile.TemporaryDirectory(dir=base, prefix="eh") as short_dir:
+        yield Path(short_dir)
+
+
+def test_event_hub_cli_start_and_stop_hermetic(sock_dir: Path) -> None:
+    read_sock, ctl_sock = sock_dir / "r.sock", sock_dir / "c.sock"
     parser = build_parser()
     start_args = parser.parse_args(
         [

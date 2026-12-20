@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 import queue
 import stat
+import tempfile
 import threading
 import time
 from collections.abc import Iterator
@@ -105,9 +106,18 @@ def _wait_until(predicate: Any, timeout: float = 2.0) -> bool:
     return False
 
 
-def test_daemon_sockets_permissions_and_read_only_enforcement(tmp_path: Path) -> None:
-    read_sock = tmp_path / "r.sock"
-    ctl_sock = tmp_path / "c.sock"
+@pytest.fixture
+def sock_dir() -> Iterator[Path]:
+    base = tempfile.gettempdir()
+    if len(base) > 70 and Path("/tmp").is_dir():
+        base = "/tmp"
+    with tempfile.TemporaryDirectory(dir=base, prefix="eh") as short_dir:
+        yield Path(short_dir)
+
+
+def test_daemon_sockets_permissions_and_read_only_enforcement(sock_dir: Path) -> None:
+    read_sock = sock_dir / "r.sock"
+    ctl_sock = sock_dir / "c.sock"
     read_sock.write_text("stale")
     ctl_sock.write_text("stale")
 
@@ -152,8 +162,8 @@ def test_daemon_sockets_permissions_and_read_only_enforcement(tmp_path: Path) ->
         assert not ctl_sock.exists()
 
 
-def test_watch_unwatch_board_refresh_wait_and_sse_stream(tmp_path: Path) -> None:
-    read_sock, ctl_sock = tmp_path / "r.sock", tmp_path / "c.sock"
+def test_watch_unwatch_board_refresh_wait_and_sse_stream(sock_dir: Path) -> None:
+    read_sock, ctl_sock = sock_dir / "r.sock", sock_dir / "c.sock"
     rest = _FakeRestClient()
     streams: dict[int, _FakePrStream] = {}
     webhook_holder: list[_FakeWebhookForwarder] = []
@@ -229,8 +239,8 @@ def test_watch_unwatch_board_refresh_wait_and_sse_stream(tmp_path: Path) -> None
         assert webhook_holder[0].stopped is True
 
 
-def test_auto_unwatch_on_pr_merge_and_control_shutdown(tmp_path: Path) -> None:
-    read_sock, ctl_sock = tmp_path / "r.sock", tmp_path / "c.sock"
+def test_auto_unwatch_on_pr_merge_and_control_shutdown(sock_dir: Path) -> None:
+    read_sock, ctl_sock = sock_dir / "r.sock", sock_dir / "c.sock"
     rest = _FakeRestClient()
     stream = _FakePrStream()
     cfg = EventHubConfig(
@@ -257,8 +267,8 @@ def test_auto_unwatch_on_pr_merge_and_control_shutdown(tmp_path: Path) -> None:
         daemon.stop()
 
 
-def test_sweep_filters_by_repo_and_continues_on_delete_error(tmp_path: Path) -> None:
-    read_sock, ctl_sock = tmp_path / "r.sock", tmp_path / "c.sock"
+def test_sweep_filters_by_repo_and_continues_on_delete_error(sock_dir: Path) -> None:
+    read_sock, ctl_sock = sock_dir / "r.sock", sock_dir / "c.sock"
     sub_mgr = _FakeSubManager(
         [
             PrSubscription("sub-fail", "https://github.com/org/repo/pull/1", ()),
@@ -284,8 +294,8 @@ def test_sweep_filters_by_repo_and_continues_on_delete_error(tmp_path: Path) -> 
         daemon.stop()
 
 
-def test_control_invalid_repo_returns_400_and_idle_sse_survives_timeout(tmp_path: Path) -> None:
-    read_sock, ctl_sock = tmp_path / "r.sock", tmp_path / "c.sock"
+def test_control_invalid_repo_returns_400_and_idle_sse_survives_timeout(sock_dir: Path) -> None:
+    read_sock, ctl_sock = sock_dir / "r.sock", sock_dir / "c.sock"
     cfg = EventHubConfig(
         repo="org/repo",
         read_socket=str(read_sock),
@@ -320,8 +330,8 @@ def test_control_invalid_repo_returns_400_and_idle_sse_survives_timeout(tmp_path
         daemon.stop()
 
 
-def test_lifecycle_races_stop_during_sweep_and_unwatch_during_refresh(tmp_path: Path) -> None:
-    read_sock, ctl_sock = tmp_path / "r.sock", tmp_path / "c.sock"
+def test_lifecycle_races_stop_during_sweep_and_unwatch_during_refresh(sock_dir: Path) -> None:
+    read_sock, ctl_sock = sock_dir / "r.sock", sock_dir / "c.sock"
     webhook_started: list[bool] = []
     sweep_entered = threading.Event()
     sweep_release = threading.Event()

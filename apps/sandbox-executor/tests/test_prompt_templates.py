@@ -440,3 +440,17 @@ def test_templates_state_the_self_explaining_code_invariant(render: Callable[[],
 def test_review_loop_template_reports_added_docstrings_and_comments_as_important() -> None:
     text = normalised(MARKDOWN_TEMPLATE)
     assert "report any added docstring or explanatory comment as an important finding" in text
+
+
+@pytest.mark.parametrize("template_text", [PLANNER_TEMPLATE, rendered_planner()], ids=["scaffold", "shipped"])
+def test_planner_templates_forbid_broad_touch_set_entries(template_text: str) -> None:
+    text = normalised(template_text)
+    assert (
+        "never collapse concrete module or file paths into trailing-`/` directory entries "
+        "or wildcard globs (`*`, `**`, `?`) whenever concrete paths exist"
+    ) in text
+    assert (
+        "when the intent `scope` lists concrete files, every `## touch set` entry must be a concrete file path" in text
+    )
+    assert "{repository_relative_path_or_glob}" not in template_text
+    assert "- `tests/`" not in template_text

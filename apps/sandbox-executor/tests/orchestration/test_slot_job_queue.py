@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import json
+import uuid
 from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import cast
 
 import pytest
+from sandbox_executor.orchestration import slot_job_queue
 from sandbox_executor.orchestration.slot_job_queue import (
     MALFORMED_RESULT,
     CommandJobQueue,
@@ -126,9 +128,56 @@ def test_wait_round_trips_the_result_file(tmp_path: Path) -> None:
     ],
 )
 def test_a_malformed_result_file_is_a_failed_job(tmp_path: Path, content: str) -> None:
-    queue = _queue(tmp_path, _Spawner(_writes_result(content)))
+    queue = _queue(tmp_path, _Spawner(_writes_result(content, exit_code=0)))
     job_id = queue.submit(_JOB)
     assert queue.wait(job_id, 10.0) == JobResult(ok=False, detail=MALFORMED_RESULT)
+
+
+def test_a_partly_written_result_is_awaited_while_the_child_runs(tmp_path: Path) -> None:
+    full = json.dumps({"ok": True, "detail": "done", "written_paths": []})
+    polls: list[int] = []
+
+    def behaviour(argv: Sequence[str]) -> int | None:
+        polls.append(1)
+        if len(polls) < 3:
+            Path(argv[-1]).write_text(full[: len(full) // 2], encoding="utf-8")
+            return None
+        Path(argv[-1]).write_text(full, encoding="utf-8")
+        return 0
+
+    queue = _queue(tmp_path, _Spawner(behaviour))
+    job_id = queue.submit(_JOB)
+    assert queue.wait(job_id, 10.0) == JobResult(ok=True, detail="done")
+
+
+def test_a_valid_result_from_a_live_child_is_returned_and_the_child_reaped(tmp_path: Path) -> None:
+    spawner = _Spawner(_writes_result(json.dumps({"ok": True, "detail": "", "written_paths": []})))
+    queue = _queue(tmp_path, spawner)
+    job_id = queue.submit(_JOB)
+    assert queue.wait(job_id, 10.0) == JobResult(ok=True)
+    assert spawner.children[0].waited
+
+
+def test_a_stale_result_from_an_earlier_run_is_never_read(tmp_path: Path) -> None:
+    stale = json.dumps({"ok": True, "detail": "stale", "written_paths": []})
+    earlier = _queue(tmp_path, _Spawner())
+    earlier_id = earlier.submit(_JOB)
+    earlier.result_path(earlier_id).write_text(stale, encoding="utf-8")
+    later = _queue(tmp_path, _Spawner())
+    later_id = later.submit(_JOB)
+    assert later_id != earlier_id
+    assert later.wait(later_id, 2.0) is None
+
+
+def test_submit_clears_a_pre_existing_result_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(slot_job_queue.uuid, "uuid4", lambda: uuid.UUID(int=0))
+    stale = json.dumps({"ok": True, "detail": "stale", "written_paths": []})
+    earlier = _queue(tmp_path, _Spawner())
+    earlier.result_path(earlier.submit(_JOB)).write_text(stale, encoding="utf-8")
+    later = _queue(tmp_path, _Spawner())
+    job_id = later.submit(_JOB)
+    assert not later.result_path(job_id).exists()
+    assert later.wait(job_id, 2.0) is None
 
 
 def test_a_child_exiting_without_a_result_is_a_failed_job(tmp_path: Path) -> None:

@@ -89,8 +89,10 @@ def _print_status(payload: dict[str, Any], as_json: bool) -> None:
     if as_json:
         print(json.dumps(payload, indent=2))
         return
-    webhook = payload.get("webhook") if isinstance(payload.get("webhook"), dict) else {}
-    watched = payload.get("watched_prs") if isinstance(payload.get("watched_prs"), list) else []
+    raw_webhook = payload.get("webhook")
+    webhook = raw_webhook if isinstance(raw_webhook, dict) else {}
+    raw_watched = payload.get("watched_prs")
+    watched = raw_watched if isinstance(raw_watched, list) else []
     print(
         f"ok={payload.get('ok')} watched_prs={len(watched)} "
         f"buffered_events={payload.get('buffered_events', 0)} webhook_mode={webhook.get('mode', 'unknown')}"

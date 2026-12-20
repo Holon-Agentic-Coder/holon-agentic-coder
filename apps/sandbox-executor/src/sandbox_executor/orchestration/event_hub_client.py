@@ -9,7 +9,7 @@ import threading
 from collections.abc import Iterator, Mapping
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 from urllib.parse import parse_qs, urlencode, urlparse
 
 from sandbox_executor.orchestration.event_hub_store import WaitQuery
@@ -77,7 +77,8 @@ class UnixHubServer(socketserver.ThreadingUnixStreamServer):
 
 
 class _HubHandler(BaseHTTPRequestHandler):
-    server: UnixHubServer
+    def _hub(self) -> UnixHubServer:
+        return cast(UnixHubServer, self.server)
 
     def log_message(self, format: str, *args: Any) -> None:
         del format, args
@@ -100,15 +101,15 @@ class _HubHandler(BaseHTTPRequestHandler):
     do_PUT = do_DELETE = do_PATCH = _reject
 
     def do_GET(self) -> None:
-        if not self.server.read_only:
+        if not self._hub().read_only:
             self._reject()
             return
         parsed = urlparse(self.path)
-        path, params, store = parsed.path, parse_qs(parsed.query), self.server.daemon.store
+        path, params, store = parsed.path, parse_qs(parsed.query), self._hub().daemon.store
         if path in _CONTROL_PATHS:
             self._send_json(403, {"error": "control route forbidden on read-only socket"})
         elif path == "/health":
-            self._send_json(200, self.server.daemon.health())
+            self._send_json(200, self._hub().daemon.health())
         elif path == "/open-prs":
             repo = _q(params, "repo")
             snap = store.get_open_prs(repo)
@@ -128,7 +129,7 @@ class _HubHandler(BaseHTTPRequestHandler):
     def _handle_pr_or_wait(self, pr_part: str, params: Mapping[str, list[str]], *, is_wait: bool) -> None:
         try:
             if not is_wait:
-                snap = self.server.daemon.store.get_pr_snapshot(int(pr_part), repo=_q(params, "repo"))
+                snap = self._hub().daemon.store.get_pr_snapshot(int(pr_part), repo=_q(params, "repo"))
                 self._send_json(200, snap.to_dict()) if snap else self._send_json(404, {"error": "pr not found"})
                 return
             raw_pr, raw_since, raw_timeout = _q(params, "pr"), _q(params, "since"), _q(params, "timeout")
@@ -141,7 +142,7 @@ class _HubHandler(BaseHTTPRequestHandler):
                 since_seq=int(raw_since) if raw_since is not None else None,
                 repo=_q(params, "repo"),
             )
-            self._send_json(200, self.server.daemon.store.wait_for_condition(query))
+            self._send_json(200, self._hub().daemon.store.wait_for_condition(query))
         except ValueError as exc:
             self._send_json(400, {"error": str(exc)})
 
@@ -152,7 +153,7 @@ class _HubHandler(BaseHTTPRequestHandler):
         except ValueError:
             self._send_json(400, {"error": "invalid stream parameters"})
             return
-        repo, store = _q(params, "repo"), self.server.daemon.store
+        repo, store = _q(params, "repo"), self._hub().daemon.store
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.send_header("Cache-Control", "no-cache")
@@ -170,7 +171,7 @@ class _HubHandler(BaseHTTPRequestHandler):
             logger.debug("event_hub_sse_disconnected")
 
     def do_POST(self) -> None:
-        if self.server.read_only:
+        if self._hub().read_only:
             self._reject()
             return
         try:
@@ -185,7 +186,7 @@ class _HubHandler(BaseHTTPRequestHandler):
         self._dispatch_control(urlparse(self.path).path, body)
 
     def _dispatch_control(self, path: str, body: dict[str, Any]) -> None:
-        daemon, repo = self.server.daemon, body.get("repo")
+        daemon, repo = self._hub().daemon, body.get("repo")
         if path in ("/watch", "/unwatch"):
             pr = body.get("pr")
             if not isinstance(repo, str) or not _is_int(pr):

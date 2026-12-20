@@ -9,7 +9,7 @@ import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import Any
+from typing import Any, cast
 
 from sandbox_executor.flow.github.rest_client import RestClientError, _sanitize_error_text
 from sandbox_executor.orchestration.event_hub_store import utc_now_iso
@@ -67,9 +67,10 @@ def _first_str(*values: Any) -> str | None:
 def _extract_webhook_event(event_type: str, payload: Mapping[str, Any], default_repo: str) -> WebhookEvent:
     repo_obj = payload.get("repository")
     repo_name = _first_str(repo_obj.get("full_name")) if isinstance(repo_obj, Mapping) else None
-    issue_obj = payload.get("issue") if isinstance(payload.get("issue"), Mapping) else {}
-    pr_obj = payload.get("pull_request") if isinstance(payload.get("pull_request"), Mapping) else {}
-    item_obj = payload.get("projects_v2_item") if isinstance(payload.get("projects_v2_item"), Mapping) else {}
+    raw_issue, raw_pr, raw_item = payload.get("issue"), payload.get("pull_request"), payload.get("projects_v2_item")
+    issue_obj: Mapping[str, Any] = raw_issue if isinstance(raw_issue, Mapping) else {}
+    pr_obj: Mapping[str, Any] = raw_pr if isinstance(raw_pr, Mapping) else {}
+    item_obj: Mapping[str, Any] = raw_item if isinstance(raw_item, Mapping) else {}
     raw_item_id = item_obj.get("node_id") or item_obj.get("id")
     is_valid_id = isinstance(raw_item_id, (str, int)) and not isinstance(raw_item_id, bool)
     project_item_id = str(raw_item_id) if is_valid_id else None
@@ -107,7 +108,8 @@ class _LoopbackWebhookServer(ThreadingHTTPServer):
 
 
 class _WebhookHandler(BaseHTTPRequestHandler):
-    server: _LoopbackWebhookServer
+    def _forwarder(self) -> WebhookForwarder:
+        return cast(_LoopbackWebhookServer, self.server).forwarder
 
     def log_message(self, format: str, *args: Any) -> None:
         del format, args
@@ -135,7 +137,7 @@ class _WebhookHandler(BaseHTTPRequestHandler):
         except ValueError:
             self._send_json(400, {"error": "invalid content-length"})
             return
-        max_bytes = self.server.forwarder.max_body_bytes
+        max_bytes = self._forwarder().max_body_bytes
         if length < 0 or length > max_bytes:
             self._send_json(413, {"error": "payload too large"})
             return
@@ -151,7 +153,7 @@ class _WebhookHandler(BaseHTTPRequestHandler):
             self._send_json(400, {"error": "expected json object"})
             return
         event_type = self.headers.get("X-GitHub-Event", "").strip()
-        self.server.forwarder.handle_delivery(event_type, decoded)
+        self._forwarder().handle_delivery(event_type, decoded)
         self._send_json(202, {"accepted": True})
 
 

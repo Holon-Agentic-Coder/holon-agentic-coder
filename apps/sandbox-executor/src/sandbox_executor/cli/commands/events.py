@@ -83,7 +83,8 @@ def _run_action(args: argparse.Namespace, client: EventHubClient) -> int:
         return 0
     if action == "open-prs":
         payload = client.list_open_prs(repo=args.repo)
-        prs = payload.get("prs") if isinstance(payload.get("prs"), list) else []
+        raw_prs = payload.get("prs")
+        prs = raw_prs if isinstance(raw_prs, list) else []
         _emit_payload(payload, args.json, f"repo={payload.get('repo')} open_prs={len(prs)}")
         return 0
     if action == "health":

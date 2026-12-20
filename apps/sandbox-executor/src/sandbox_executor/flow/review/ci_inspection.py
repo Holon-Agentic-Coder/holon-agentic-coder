@@ -12,6 +12,7 @@ from sandbox_executor.flow.github.ci_wait import CiWaitPolicy, CiWaitResult, set
 from sandbox_executor.flow.review.ci_evidence import _apply_guarded_test_evidence
 from sandbox_executor.flow.review.ci_outcome import gate_ci_flags
 from sandbox_executor.flow.review.delta_review import current_decision
+from sandbox_executor.flow.telemetry import record_step_timing
 from sandbox_executor.review_accounting import count_accounting
 
 
@@ -148,10 +149,35 @@ def _settled_ci_status(
         ci_status = initial_status
     spent = False if reset_ci_wait else bool(inputs.ci_wait)
     ci_status, waited = settle_pending_ci(context, inputs.probe_ci, ci_status, inputs.ci_policy, spent)
+    if waited is not None:
+        _record_ci_wait_timing(context, waited)
     if inputs.iteration_timer is not None:
         # why: the CI wait has its own budget, so it is not charged to the iteration
         inputs.iteration_timer.credit(waited.waited_seconds if waited else 0.0)
     return ci_status, waited
+
+
+def _prior_ci_wait_seconds(context: FlowContext) -> float:
+    prior = context.step_timings.get("review_ci_wait")
+    if not isinstance(prior, dict):
+        return 0.0
+    value = prior.get("wall_seconds")
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return float(value)
+    return 0.0
+
+
+def _record_ci_wait_timing(context: FlowContext, waited: CiWaitResult) -> None:
+    total_seconds = _prior_ci_wait_seconds(context) + float(waited.waited_seconds)
+    # why: existing inspection tests stub waited with a SimpleNamespace lacking pending_checks
+    pending_checks = list(getattr(waited, "pending_checks", ()) or ())
+    record_step_timing(
+        context,
+        "review_ci_wait",
+        total_seconds,
+        stage="review",
+        metadata={"exhausted": waited.exhausted, "pending_checks": pending_checks},
+    )
 
 
 def _await_ci_registration(inputs: CiInspectionInputs, context: FlowContext) -> None:

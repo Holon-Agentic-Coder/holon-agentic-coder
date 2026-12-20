@@ -31,7 +31,7 @@ from sandbox_executor.orchestration.slot_launcher import FlowLauncher as FlowLau
 from sandbox_executor.orchestration.slot_launcher import LaunchedChild as LaunchedChild
 from sandbox_executor.orchestration.slot_launcher import SubprocessLauncher as SubprocessLauncher
 from sandbox_executor.orchestration.slot_stage_budgets import SlotStageBudgets
-from sandbox_executor.orchestration.slot_stage_runner import SlotStageRunner, stage_wiring
+from sandbox_executor.orchestration.slot_stage_runner import SlotStageRunner, acceptance_verified, stage_wiring
 from sandbox_executor.orchestration.slot_stage_runner import launch_record as _launch_record
 from sandbox_executor.orchestration.slot_status import (
     STATE_CLOSED,
@@ -174,17 +174,21 @@ class SlotOrchestrator:
                 continue
             if not self._stage_budgets.settle_exit(slot_id, running.get(slot_id), state, now):
                 classification = classify_flow_exit(state, exit_codes.get(slot_id, 0))
+                record = None
                 if self._exit_hooks is not None and slot_id in rows:
-                    self._exit_hooks.flow_exited(rows[slot_id], classification, running.get(slot_id), state)
-                self._take_exit_action(classification, slot_id, now)
+                    record = self._exit_hooks.flow_exited(rows[slot_id], classification, running.get(slot_id), state)
+                self._take_exit_action(classification, slot_id, now, verified=acceptance_verified(record))
             release_card_lease(self._lease_dir, slot_id)
             self._running.pop(slot_id, None)
             running.pop(slot_id, None)
 
-    def _take_exit_action(self, classification: FlowExitClassification, slot_id: str, now: float) -> None:
+    def _take_exit_action(
+        self, classification: FlowExitClassification, slot_id: str, now: float, *, verified: bool = False
+    ) -> None:
         action = classification.action
         if action == "request_acceptance_check":
-            self._pending.append(WorkEntry(entry_id=f"acceptance:{slot_id}", pick_class="unmet_acceptance"))
+            if not verified:
+                self._pending.append(WorkEntry(entry_id=f"acceptance:{slot_id}", pick_class="unmet_acceptance"))
         elif action == "requeue_resume":
             self._pending.append(WorkEntry(entry_id=f"resume:{slot_id}", pick_class="resumable_halted"))
         else:

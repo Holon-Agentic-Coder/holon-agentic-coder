@@ -140,13 +140,23 @@ def test_a_draft_writing_a_stray_path_is_a_failed_draft(tmp_path: Path) -> None:
     assert [row["cause"] for row in harness.ledger_rows("idle")] == ["draft_failed"]
 
 
-def test_a_ready_exit_dispatches_the_verify_job_and_still_queues_acceptance(tmp_path: Path) -> None:
+def test_a_ready_exit_verified_by_a_job_leaves_no_acceptance_entry(tmp_path: Path) -> None:
     harness = _Harness(tmp_path, [_flow_card()])
     payload = harness.exit_flow(harness.orchestrator(), "ready")
     assert [(job.kind, job.card_id, job.agent, job.model) for job in harness.queue.jobs] == [
         (JOB_VERIFY_ACCEPTANCE, "card-1", "agent-1", "model-1")
     ]
     assert [(row["stage"], row["outcome"]) for row in harness.stage_rows()] == [("verify", "advanced")]
+    assert (payload["slots"][0]["state"], payload["slots"][0]["entry_id"]) == ("open", "")
+    assert payload["queue"] == []
+    assert harness.launcher.launched == [_SLOT]
+
+
+def test_a_ready_exit_whose_verify_job_fails_still_queues_acceptance(tmp_path: Path) -> None:
+    harness = _Harness(tmp_path, [_flow_card()])
+    harness.queue.result = JobResult(ok=False, detail="no")
+    payload = harness.exit_flow(harness.orchestrator(), "ready")
+    assert [(row["stage"], row["outcome"]) for row in harness.stage_rows()] == [("verify", "stopped")]
     assert payload["slots"][0]["entry_id"] == "acceptance:slot-1"
 
 

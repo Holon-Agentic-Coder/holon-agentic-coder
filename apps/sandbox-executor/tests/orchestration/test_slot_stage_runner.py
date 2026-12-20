@@ -23,7 +23,13 @@ from sandbox_executor.orchestration.slot_model_jobs import (
     ModelJob,
     ModelJobDispatcher,
 )
-from sandbox_executor.orchestration.slot_stage_runner import STAGE_LOG_FILE, SlotStageRunner, StageDrafter, StageLog
+from sandbox_executor.orchestration.slot_stage_runner import (
+    STAGE_LOG_FILE,
+    SlotStageRunner,
+    StageDrafter,
+    StageLog,
+    acceptance_verified,
+)
 from sandbox_executor.orchestration.slot_table import SlotRow
 from sandbox_executor.orchestration.work_queue import WorkEntry
 
@@ -166,3 +172,16 @@ def test_stage_drafter_reports_written_only_for_an_advanced_draft_and_logs_once(
     assert drafter.draft(_ROW, _DRAFTING) is written
     (row,) = log.rows()
     assert (row["stage"], row["timestamp"]) == (STAGE_DRAFT, 5.0)
+
+
+@pytest.mark.parametrize(
+    ("record", "verified"),
+    [
+        (StageRecord("s1", "card-1", STAGE_VERIFY, "agent-s1", "model-s1", OUTCOME_ADVANCED), True),
+        (StageRecord("s1", "card-1", STAGE_VERIFY, "agent-s1", "model-s1", OUTCOME_STOPPED, "unmet"), False),
+        (StageRecord("s1", "card-1", STAGE_DRAFT, "agent-s1", "model-s1", OUTCOME_ADVANCED), False),
+        (None, False),
+    ],
+)
+def test_acceptance_verified_only_for_an_advanced_verify_record(record: StageRecord | None, verified: bool) -> None:
+    assert acceptance_verified(record) is verified

@@ -15,6 +15,7 @@ from sandbox_executor.flow.ledger_warning import _warn_ledger_failure
 from sandbox_executor.flow.review import carried_findings, ledger_commit, loop_state, records
 from sandbox_executor.flow.review.approval_fingerprint import approval_fingerprint_of, approval_record
 from sandbox_executor.flow.review.approval_gates import gates_summary
+from sandbox_executor.flow.review.budget_window import counted_iterations_of, is_budget_exhausted
 from sandbox_executor.flow.review.carried_findings import merge_findings
 from sandbox_executor.flow.review.container_agent import container_agent
 from sandbox_executor.flow.review.ids import build_review_id
@@ -98,6 +99,7 @@ def _build_loop_result(state: _ReviewLoopState, inputs: _LoopResultInputs) -> di
         **{key: inputs.consensus_data[key] for key in _CONSENSUS_PASSTHROUGH_KEYS},
         "tests_failed": state.tests_failed,
         "total_iterations": state.iteration,
+        "counted_iterations": state.iteration if inputs.counted_iterations is None else inputs.counted_iterations,
         "max_iterations": state.last_label,
         "posting": inputs.posting_res,
         "pr": state.pr_res,
@@ -248,7 +250,7 @@ def _log_exhausted_budget(rt: _LoopRuntime, state: _ReviewLoopState) -> None:
         not state.consensus_reached
         and state.pr_refusal_error is None
         and state.infra_error is None
-        and state.iteration >= state.last_label
+        and is_budget_exhausted(state, rt.counted_passes)
     ):
         rt.context.log(f"[Review Loop] Iteration budget ({state.budget}) exhausted without consensus.")
 
@@ -325,5 +327,6 @@ def _finalize_loop(rt: _LoopRuntime, state: _ReviewLoopState) -> dict[str, Any]:
             calibration_freshness,
             rt.effective_dry_run,
             remaining_findings,
+            counted_iterations_of(state, rt.counted_passes),
         ),
     )

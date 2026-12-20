@@ -1079,6 +1079,9 @@
     "_invoke_resolver_pass",
     "_lookup_introducing_action_id"
   ],
+  "sandbox_executor.flow.review.scope_gate": [
+    "scope_gate_blockers"
+  ],
   "sandbox_executor.flow.review.selective_rereview": [
     "DEFAULT_SELECTIVE_DELTA_LINES",
     "SelectiveDeltaScope",

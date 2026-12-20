@@ -177,9 +177,7 @@ def test_touch_set_field_accepts_concrete_files_for_file_scoped_intent(tmp_path,
     plan = tmp_path / "P-1.md"
     plan.write_text("## Touch Set\n\n- `src/a.py`\n- `src/b.py`\n", encoding="utf-8")
     intent = {"scope": ["src/a.py", "src/b.py (new)"]}
-    assert planner._touch_set_field(str(plan), intent) == {
-        "touch_set": [{"path": "src/a.py"}, {"path": "src/b.py"}]
-    }
+    assert planner._touch_set_field(str(plan), intent) == {"touch_set": [{"path": "src/a.py"}, {"path": "src/b.py"}]}
     assert capsys.readouterr().err == ""
 
 
@@ -201,9 +199,7 @@ def test_touch_set_field_treats_literal_bracket_path_as_concrete_file(tmp_path, 
     intent = {"scope": ["app/[id]/page.tsx"]}
     concrete_plan = tmp_path / "P-concrete.md"
     concrete_plan.write_text("## Touch Set\n\n- `app/[id]/page.tsx`\n", encoding="utf-8")
-    assert planner._touch_set_field(str(concrete_plan), intent) == {
-        "touch_set": [{"path": "app/[id]/page.tsx"}]
-    }
+    assert planner._touch_set_field(str(concrete_plan), intent) == {"touch_set": [{"path": "app/[id]/page.tsx"}]}
     assert capsys.readouterr().err == ""
 
     collapsed_plan = tmp_path / "P-collapsed.md"
@@ -231,8 +227,7 @@ def test_commit_plan_and_ledger_fails_attempt_on_broad_touch_set_for_file_scoped
         "| ev_pred | 39.6 |\n\n"
         "## Touch Set\n\n"
         "- `src/`\n\n"
-        "## Step 1: Work\n\n"
-        + ("Detail line.\n" * 40),
+        "## Step 1: Work\n\n" + ("Detail line.\n" * 40),
         encoding="utf-8",
     )
     report = validate_artefact(str(plan_file), PLAN_SPEC)

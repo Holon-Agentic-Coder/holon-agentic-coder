@@ -27,7 +27,8 @@ def is_file_scoped_intent(intent_data: Mapping | None) -> bool:
 
 def reject_broad_entries_for_file_scope(touch_set: TouchSet, intent_data: Mapping | None) -> None:
     if (broad := broad_entries(touch_set)) and is_file_scoped_intent(intent_data):
+        joined = ", ".join(broad)
         raise ValueError(
-            f"the plan's touch set collapses a file-scoped intent into folder or wildcard entries ({', '.join(broad)}); "
+            f"the plan's touch set collapses a file-scoped intent into folder or wildcard entries ({joined}); "
             "list concrete file paths instead"
         )

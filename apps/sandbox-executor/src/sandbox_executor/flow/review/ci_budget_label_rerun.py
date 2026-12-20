@@ -1,0 +1,148 @@
+from __future__ import annotations
+
+import logging
+from collections.abc import Callable, Mapping, Sequence
+from typing import Any
+
+from sandbox_executor.flow.context import FlowContext
+from sandbox_executor.flow.github.adapter import parse_gh_json
+from sandbox_executor.flow.github.ci import resolve_ci_registration_timeout
+from sandbox_executor.flow.github.ci_failure_detail import DetailLookup, short_sha
+from sandbox_executor.flow.github.ci_wait import CiWaitResult
+from sandbox_executor.flow.review.ci_failure_routing import FailedRun, _routing_state
+from sandbox_executor.flow.review.ci_inspection import CiInspection, CiInspectionInputs, inspect_ci
+from sandbox_executor.flow.review.ci_noise_registration import _rerun_registered
+from sandbox_executor.review_accounting import count_accounting
+
+logger = logging.getLogger(__name__)
+
+BUDGET_CHANGE_LABEL = "module-budget-change"
+MODULE_BUDGET_STEP = "Check module budgets"
+HYGIENE_WORKFLOW = "test-hygiene.yml"
+BUDGET_LABEL_RERUNS_KEY = "budget_label_reruns"
+REGISTRATION_POLL_SECONDS = 5.0
+
+
+def _gh_caller(inputs: CiInspectionInputs) -> Callable[[list[str]], Any] | None:
+    if not getattr(inputs.github, "available", False):
+        return None
+    gh = getattr(inputs.github, "gh", None)
+    return gh if callable(gh) else None
+
+
+def _is_only_budget_step_failure(runs: Sequence[FailedRun], lookup: DetailLookup) -> FailedRun | None:
+    if len(runs) != 1 or not runs[0].run_id:
+        return None
+    run = runs[0]
+    detail = lookup({"name": run.name, "link": f"/actions/runs/{run.run_id}"})
+    if not detail:
+        return None
+    steps = [str(step) for step in detail.get("failed_steps") or []]
+    return run if steps == [MODULE_BUDGET_STEP] else None
+
+
+def _budget_rerun_spent(context: FlowContext, head: str) -> bool:
+    spent = _routing_state(context).get(BUDGET_LABEL_RERUNS_KEY)
+    count = spent.get(head) if isinstance(spent, Mapping) else None
+    return isinstance(count, int) and count >= 1
+
+
+def _note_budget_rerun(context: FlowContext, head: str) -> None:
+    state = _routing_state(context)
+    reruns = state.get(BUDGET_LABEL_RERUNS_KEY)
+    if not isinstance(reruns, dict):
+        reruns = state[BUDGET_LABEL_RERUNS_KEY] = {}
+    prior = reruns.get(head)
+    count = (prior if isinstance(prior, int) else 0) + 1
+    reruns[head] = count
+    count_accounting(context, "pipeline_reruns", event=f"budget-label-rerun:{head}:{count}")
+
+
+def _pr_has_budget_label(inputs: CiInspectionInputs) -> bool:
+    gh = _gh_caller(inputs)
+    if not inputs.review_target or gh is None:
+        return False
+    try:
+        result = gh(["pr", "view", inputs.review_target, "--json", "labels"])
+    except Exception as exc:
+        logger.warning("PR label lookup failed (%s)", type(exc).__name__)
+        return False
+    if getattr(result, "returncode", 1) != 0:
+        return False
+    data = parse_gh_json(getattr(result, "stdout", None))
+    labels = data.get("labels") if isinstance(data, Mapping) else None
+    if not isinstance(labels, list):
+        return False
+    return any(isinstance(item, Mapping) and item.get("name") == BUDGET_CHANGE_LABEL for item in labels)
+
+
+def _dispatch_fresh_hygiene(context: FlowContext, inputs: CiInspectionInputs) -> bool:
+    ref = context.execution_branch or inputs.review_target
+    gh = _gh_caller(inputs)
+    if not ref or gh is None:
+        return False
+    try:
+        result = gh(["workflow", "run", HYGIENE_WORKFLOW, "--ref", ref])
+    except Exception as exc:
+        logger.warning("Fresh hygiene workflow dispatch failed (%s)", type(exc).__name__)
+        return False
+    if getattr(result, "returncode", 1) != 0:
+        logger.warning("Fresh hygiene workflow dispatch failed (exit %s)", getattr(result, "returncode", 1))
+        return False
+    return True
+
+
+def _wait_for_hygiene_registration(inputs: CiInspectionInputs, names: set[str]) -> tuple[bool, dict[str, Any]]:
+    start = inputs.clock()
+    deadline = start + resolve_ci_registration_timeout(inputs.ci_registration_timeout)
+    registered, status = False, inputs.probe_ci()
+    while not (registered := _rerun_registered(status, names)):
+        remaining = deadline - inputs.clock()
+        if remaining <= 0:
+            break
+        inputs.sleep(max(0.0, min(REGISTRATION_POLL_SECONDS, remaining)))
+        status = inputs.probe_ci()
+    if inputs.iteration_timer is not None:
+        # why: the CI wait has its own budget, so it is not charged to the iteration
+        inputs.iteration_timer.credit(max(0.0, inputs.clock() - start))
+    return registered, status
+
+
+def rerun_budget_label_hygiene(
+    context: FlowContext,
+    inputs: CiInspectionInputs,
+    head: str,
+    runs: Sequence[FailedRun],
+    lookup: DetailLookup,
+) -> CiInspection | None:
+    if inputs.reviewer_objected or not head or _budget_rerun_spent(context, head):
+        return None
+    run = _is_only_budget_step_failure(runs, lookup)
+    if run is None or not _pr_has_budget_label(inputs):
+        return None
+    if not _dispatch_fresh_hygiene(context, inputs):
+        context.log(
+            f"[Review Loop] Fresh hygiene run on {short_sha(head)} for {BUDGET_CHANGE_LABEL} "
+            "could not be dispatched; routing normally."
+        )
+        return None
+    _note_budget_rerun(context, head)
+    context.log(
+        f"[Review Loop] PR carries {BUDGET_CHANGE_LABEL} on {short_sha(head)}: "
+        "requested one fresh hygiene run and waiting for registration and settlement."
+    )
+    names = {run.name}
+    registered, observed = _wait_for_hygiene_registration(inputs, names)
+    after = inspect_ci(inputs, context, initial_status=observed if registered else None, reset_ci_wait=True)
+    if not registered and after.ci_green is True and not _rerun_registered(after.ci_status, names):
+        timeout = resolve_ci_registration_timeout(inputs.ci_registration_timeout)
+        context.log(
+            f"[Review Loop] Fresh hygiene run on {short_sha(head)} did not register within {timeout:g}s; "
+            "not approving on pre-rerun checks."
+        )
+        return after._replace(
+            ci_green=None,
+            ci_finding=False,
+            ci_wait=CiWaitResult(True, timeout, timeout, (run.name,)),
+        )
+    return after

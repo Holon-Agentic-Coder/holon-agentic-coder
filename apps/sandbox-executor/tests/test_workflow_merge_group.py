@@ -112,7 +112,6 @@ def test_hygiene_label_triggers_and_attempt_concurrency_guard() -> None:
     pr_types = triggers["pull_request"].get("types", [])
     assert "labeled" in pr_types
     assert "unlabeled" in pr_types
-    assert (
-        "cancel-in-progress: ${{ github.event_name == 'pull_request' && github.run_attempt == '1' }}"
-        in _collapsed("test-hygiene.yml")
+    assert "cancel-in-progress: ${{ github.event_name == 'pull_request' && github.run_attempt == '1' }}" in _collapsed(
+        "test-hygiene.yml"
     )

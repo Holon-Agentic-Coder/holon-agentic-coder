@@ -2,14 +2,24 @@ from __future__ import annotations
 
 import http.client
 import json
+import logging
 import socket
+import socketserver
+import threading
 from collections.abc import Iterator, Mapping
+from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlencode
+from urllib.parse import parse_qs, urlencode, urlparse
+
+from sandbox_executor.orchestration.event_hub_store import WaitQuery
+
+logger = logging.getLogger(__name__)
 
 DEFAULT_READ_SOCKET = "~/.holon/event-hub.sock"
 DEFAULT_CTL_SOCKET = "~/.holon/event-hub-ctl.sock"
+
+_CONTROL_PATHS = frozenset({"/watch", "/unwatch", "/refresh", "/shutdown"})
 
 
 class EventHubClientError(RuntimeError):
@@ -49,6 +59,156 @@ def _parse_error_message(raw_body: bytes, status: int) -> str:
     return f"event hub request failed with HTTP {status}"
 
 
+def _is_int(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _q(params: Mapping[str, list[str]], key: str) -> str | None:
+    raw = params.get(key, [None])[0]
+    return raw if raw not in (None, "") else None
+
+
+class UnixHubServer(socketserver.ThreadingUnixStreamServer):
+    daemon_threads, allow_reuse_address = True, True
+
+    def __init__(self, socket_path: str, daemon: Any, *, read_only: bool) -> None:
+        self.daemon, self.read_only = daemon, read_only
+        super().__init__(socket_path, _HubHandler)
+
+
+class _HubHandler(BaseHTTPRequestHandler):
+    server: UnixHubServer
+
+    def log_message(self, format: str, *args: Any) -> None:
+        del format, args
+        logger.debug("event_hub_http method=%s path=%s", self.command, self.path)
+
+    def _send_json(self, status: int, payload: Mapping[str, Any]) -> None:
+        body = json.dumps(payload).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _reject(self) -> None:
+        raw_len = self.headers.get("Content-Length")
+        if raw_len and raw_len.isdigit() and int(raw_len) > 0:
+            self.rfile.read(min(int(raw_len), 65_536))
+        self._send_json(405, {"error": "method not allowed"})
+
+    do_PUT = do_DELETE = do_PATCH = _reject
+
+    def do_GET(self) -> None:
+        if not self.server.read_only:
+            self._reject()
+            return
+        parsed = urlparse(self.path)
+        path, params, store = parsed.path, parse_qs(parsed.query), self.server.daemon.store
+        if path in _CONTROL_PATHS:
+            self._send_json(403, {"error": "control route forbidden on read-only socket"})
+        elif path == "/health":
+            self._send_json(200, self.server.daemon.health())
+        elif path == "/open-prs":
+            repo = _q(params, "repo")
+            snap = store.get_open_prs(repo)
+            self._send_json(200, snap.to_dict() if snap else {"repo": repo, "prs": [], "files_by_pr": {}})
+        elif path == "/board":
+            snap = store.get_board_snapshot(_q(params, "repo"))
+            self._send_json(200, snap.to_dict()) if snap else self._send_json(404, {"error": "not found"})
+        elif path.startswith("/pr/"):
+            self._handle_pr_or_wait(path[4:], params, is_wait=False)
+        elif path == "/events/wait":
+            self._handle_pr_or_wait("", params, is_wait=True)
+        elif path == "/events/stream":
+            self._stream_events(params)
+        else:
+            self._send_json(404, {"error": "not found"})
+
+    def _handle_pr_or_wait(self, pr_part: str, params: Mapping[str, list[str]], *, is_wait: bool) -> None:
+        try:
+            if not is_wait:
+                snap = self.server.daemon.store.get_pr_snapshot(int(pr_part), repo=_q(params, "repo"))
+                self._send_json(200, snap.to_dict()) if snap else self._send_json(404, {"error": "pr not found"})
+                return
+            raw_pr, raw_since, raw_timeout = _q(params, "pr"), _q(params, "since"), _q(params, "timeout")
+            if raw_pr is None:
+                raise ValueError("pr query parameter is required")
+            query = WaitQuery(
+                pr_number=int(raw_pr),
+                condition=_q(params, "until") or "ci-settled",
+                timeout=float(raw_timeout) if raw_timeout is not None else 600.0,
+                since_seq=int(raw_since) if raw_since is not None else None,
+                repo=_q(params, "repo"),
+            )
+            self._send_json(200, self.server.daemon.store.wait_for_condition(query))
+        except ValueError as exc:
+            self._send_json(400, {"error": str(exc)})
+
+    def _stream_events(self, params: Mapping[str, list[str]]) -> None:
+        try:
+            raw_since, raw_pr = _q(params, "since"), _q(params, "pr")
+            cursor, pr_num = int(raw_since) if raw_since else 0, int(raw_pr) if raw_pr else None
+        except ValueError:
+            self._send_json(400, {"error": "invalid stream parameters"})
+            return
+        repo, store = _q(params, "repo"), self.server.daemon.store
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Cache-Control", "no-cache")
+        self.end_headers()
+        try:
+            while not store.is_closed():
+                events = store.wait_for(
+                    lambda c=cursor: store.events_since(c, repo=repo, pr_number=pr_num) or None, 0.5
+                )
+                for ev in events or ():
+                    self.wfile.write(f"id: {ev.seq}\ndata: {json.dumps(ev.to_dict())}\n\n".encode())
+                    self.wfile.flush()
+                    cursor = ev.seq
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            logger.debug("event_hub_sse_disconnected")
+
+    def do_POST(self) -> None:
+        if self.server.read_only:
+            self._reject()
+            return
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+            body = json.loads((self.rfile.read(length) if length > 0 else b"{}").decode("utf-8"))
+        except (ValueError, UnicodeDecodeError):
+            self._send_json(400, {"error": "invalid json request"})
+            return
+        if not isinstance(body, dict):
+            self._send_json(400, {"error": "expected json object"})
+            return
+        self._dispatch_control(urlparse(self.path).path, body)
+
+    def _dispatch_control(self, path: str, body: dict[str, Any]) -> None:
+        daemon, repo = self.server.daemon, body.get("repo")
+        if path in ("/watch", "/unwatch"):
+            pr = body.get("pr")
+            if not isinstance(repo, str) or not _is_int(pr):
+                self._send_json(400, {"error": "repo (str) and pr (int) are required"})
+                return
+            self._send_json(200, daemon.watch(repo, pr) if path == "/watch" else daemon.unwatch(repo, pr))
+        elif path == "/board":
+            snap = body.get("snapshot")
+            if not isinstance(repo, str) or not isinstance(snap, Mapping):
+                self._send_json(400, {"error": "repo (str) and snapshot (object) are required"})
+                return
+            self._send_json(200, daemon.update_board(repo, snap))
+        elif path == "/refresh":
+            pr = body.get("pr") if _is_int(body.get("pr")) else None
+            self._send_json(200, daemon.refresh(repo=repo if isinstance(repo, str) else None, pr_number=pr))
+        elif path == "/shutdown":
+            # why: stopping the control server synchronously inside its request handler would deadlock shutdown().
+            threading.Thread(target=daemon.stop, daemon=True).start()
+            self._send_json(200, {"shutting_down": True})
+        else:
+            self._send_json(404, {"error": "not found"})
+
+
 class EventHubClient:
     def __init__(
         self,
@@ -56,9 +216,7 @@ class EventHubClient:
         ctl_socket: str = DEFAULT_CTL_SOCKET,
         timeout: float = 30.0,
     ) -> None:
-        self._read_socket = read_socket
-        self._ctl_socket = ctl_socket
-        self._timeout = timeout
+        self._read_socket, self._ctl_socket, self._timeout = read_socket, ctl_socket, timeout
 
     def _request_json(
         self,
@@ -70,13 +228,12 @@ class EventHubClient:
     ) -> dict[str, Any]:
         conn = _UnixHTTPConnection(socket_path, timeout=timeout if timeout is not None else self._timeout)
         headers: dict[str, str] = {"Accept": "application/json"}
-        encoded_body: bytes | None = None
+        encoded: bytes | None = None
         if body is not None:
-            encoded_body = json.dumps(dict(body)).encode("utf-8")
-            headers["Content-Type"] = "application/json"
-            headers["Content-Length"] = str(len(encoded_body))
+            encoded = json.dumps(dict(body)).encode("utf-8")
+            headers["Content-Type"], headers["Content-Length"] = "application/json", str(len(encoded))
         try:
-            conn.request(method, path, body=encoded_body, headers=headers)
+            conn.request(method, path, body=encoded, headers=headers)
             resp = conn.getresponse()
             raw = resp.read()
         except (OSError, http.client.HTTPException) as exc:
@@ -94,8 +251,7 @@ class EventHubClient:
         return decoded
 
     def get_pr(self, pr_number: int, repo: str | None = None) -> dict[str, Any]:
-        query = _build_query({"repo": repo})
-        return self._request_json(self._read_socket, "GET", f"/pr/{pr_number}{query}")
+        return self._request_json(self._read_socket, "GET", f"/pr/{pr_number}{_build_query({'repo': repo})}")
 
     def wait_pr(
         self,
@@ -106,8 +262,9 @@ class EventHubClient:
         repo: str | None = None,
     ) -> dict[str, Any]:
         query = _build_query({"pr": pr_number, "until": until, "timeout": timeout, "since": since, "repo": repo})
-        http_timeout = max(self._timeout, timeout + 5.0)
-        return self._request_json(self._read_socket, "GET", f"/events/wait{query}", timeout=http_timeout)
+        return self._request_json(
+            self._read_socket, "GET", f"/events/wait{query}", timeout=max(self._timeout, timeout + 5.0)
+        )
 
     def stream_events(
         self,
@@ -125,15 +282,13 @@ class EventHubClient:
             except (OSError, http.client.HTTPException) as exc:
                 raise EventHubClientError(f"event hub stream error: {exc}") from exc
             if resp.status != 200:
-                raw = resp.read()
-                raise EventHubClientError(_parse_error_message(raw, resp.status), status=resp.status)
+                raise EventHubClientError(_parse_error_message(resp.read(), resp.status), status=resp.status)
             yield from self._iter_sse_frames(resp, max_events)
         finally:
             conn.close()
 
     def _iter_sse_frames(self, resp: http.client.HTTPResponse, max_events: int | None) -> Iterator[dict[str, Any]]:
-        count = 0
-        data_lines: list[str] = []
+        count, data_lines = 0, []
         while max_events is None or count < max_events:
             try:
                 raw_line = resp.readline()
@@ -157,12 +312,10 @@ class EventHubClient:
                     count += 1
 
     def list_open_prs(self, repo: str | None = None) -> dict[str, Any]:
-        query = _build_query({"repo": repo})
-        return self._request_json(self._read_socket, "GET", f"/open-prs{query}")
+        return self._request_json(self._read_socket, "GET", f"/open-prs{_build_query({'repo': repo})}")
 
     def get_board(self, repo: str | None = None) -> dict[str, Any]:
-        query = _build_query({"repo": repo})
-        return self._request_json(self._read_socket, "GET", f"/board{query}")
+        return self._request_json(self._read_socket, "GET", f"/board{_build_query({'repo': repo})}")
 
     def get_health(self) -> dict[str, Any]:
         return self._request_json(self._read_socket, "GET", "/health")

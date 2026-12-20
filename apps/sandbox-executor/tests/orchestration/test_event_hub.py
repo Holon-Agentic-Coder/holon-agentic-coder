@@ -1,0 +1,254 @@
+from __future__ import annotations
+
+import os
+import queue
+import stat
+import threading
+import time
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any
+
+import pytest
+from sandbox_executor.flow.github.pr_events import PrEvent, PrSubscription
+from sandbox_executor.flow.github.rest_client import RestResponse
+from sandbox_executor.orchestration.event_hub import EventHubConfig, EventHubDaemon
+from sandbox_executor.orchestration.event_hub_client import EventHubClient, EventHubClientError
+from sandbox_executor.orchestration.event_hub_webhook import WebhookEvent
+
+
+class _FakeRestClient:
+    def __init__(self) -> None:
+        self.prs: dict[int, dict[str, Any]] = {
+            42: {"number": 42, "state": "open", "head": {"sha": "abc123"}},
+        }
+        self.checks: dict[str, list[dict[str, Any]]] = {
+            "abc123": [{"name": "ci", "status": "in_progress"}],
+        }
+        self.reviews: dict[int, list[dict[str, Any]]] = {42: []}
+        self.files: dict[int, list[dict[str, Any]]] = {42: [{"filename": "src/a.py"}]}
+
+    def get_pr(self, number: int) -> RestResponse:
+        return RestResponse(200, self.prs.get(number, {"number": number, "state": "open"}), "etag-1", False)
+
+    def list_open_prs(self) -> RestResponse:
+        open_list = [p for p in self.prs.values() if p.get("state") == "open"]
+        return RestResponse(200, open_list, "etag-2", False)
+
+    def get_pr_files(self, number: int) -> RestResponse:
+        return RestResponse(200, self.files.get(number, []), "etag-3", False)
+
+    def get_check_runs(self, ref: str) -> RestResponse:
+        return RestResponse(200, {"check_runs": self.checks.get(ref, [])}, "etag-4", False)
+
+    def get_pr_reviews(self, number: int) -> RestResponse:
+        return RestResponse(200, self.reviews.get(number, []), "etag-5", False)
+
+
+class _FakeSubManager:
+    def __init__(self, subs: list[PrSubscription] | None = None) -> None:
+        self._subs = list(subs or [])
+        self.deleted: list[str] = []
+
+    def list_subscriptions(self) -> list[PrSubscription]:
+        return list(self._subs)
+
+    def delete_subscription(self, sub_id: str) -> None:
+        self.deleted.append(sub_id)
+
+
+class _FakePrStream:
+    def __init__(self) -> None:
+        self._queue: queue.Queue[PrEvent | None] = queue.Queue()
+        self.closed = False
+
+    def push(self, event: PrEvent) -> None:
+        self._queue.put(event)
+
+    def iter_events(self) -> Iterator[PrEvent]:
+        while not self.closed:
+            item = self._queue.get()
+            if item is None:
+                return
+            yield item
+
+    def close(self) -> None:
+        self.closed = True
+        self._queue.put(None)
+
+
+class _FakeWebhookForwarder:
+    def __init__(self, on_event: Any) -> None:
+        self.on_event = on_event
+        self.started = False
+        self.stopped = False
+
+    def start(self) -> None:
+        self.started = True
+
+    def stop(self) -> None:
+        self.stopped = True
+
+    def status(self) -> dict[str, Any]:
+        return {"mode": "push", "last_event_at": None, "fallback_interval": 60.0, "reason": None}
+
+
+def _wait_until(predicate: Any, timeout: float = 2.0) -> bool:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if predicate():
+            return True
+        time.sleep(0.02)
+    return False
+
+
+def test_daemon_sockets_permissions_and_read_only_enforcement(tmp_path: Path) -> None:
+    read_sock = tmp_path / "r.sock"
+    ctl_sock = tmp_path / "c.sock"
+    read_sock.write_text("stale")
+    ctl_sock.write_text("stale")
+
+    sub_mgr = _FakeSubManager([PrSubscription("sub-stale", "https://github.com/org/repo/pull/1", ())])
+    cfg = EventHubConfig(
+        repo="org/repo",
+        read_socket=str(read_sock),
+        ctl_socket=str(ctl_sock),
+        enable_webhook=False,
+        sweep_stale_subscriptions=True,
+        rest_client_factory=lambda _o, _n: _FakeRestClient(),
+        subscription_manager_factory=lambda _o, _n: sub_mgr,
+    )
+    daemon = EventHubDaemon(cfg)
+    daemon.start()
+    try:
+        assert read_sock.exists()
+        assert ctl_sock.exists()
+        assert stat.S_IMODE(os.stat(ctl_sock).st_mode) == 0o600
+        assert sub_mgr.deleted == ["sub-stale"]
+
+        client = EventHubClient(read_socket=str(read_sock), ctl_socket=str(ctl_sock))
+        health = client.get_health()
+        assert health["ok"] is True
+        assert health["webhook"]["mode"] == "disabled"
+
+        with pytest.raises(EventHubClientError) as exc_post:
+            client._request_json(str(read_sock), "POST", "/watch", body={"repo": "org/repo", "pr": 1})
+        assert exc_post.value.status == 405
+
+        for forbidden_path in ("/watch", "/unwatch", "/refresh", "/shutdown"):
+            with pytest.raises(EventHubClientError) as exc_forbid:
+                client._request_json(str(read_sock), "GET", forbidden_path)
+            assert exc_forbid.value.status == 403
+
+        with pytest.raises(EventHubClientError) as exc_ctl_get:
+            client._request_json(str(ctl_sock), "GET", "/health")
+        assert exc_ctl_get.value.status == 405
+    finally:
+        daemon.stop()
+        assert not read_sock.exists()
+        assert not ctl_sock.exists()
+
+
+def test_watch_unwatch_board_refresh_wait_and_sse_stream(tmp_path: Path) -> None:
+    read_sock, ctl_sock = tmp_path / "r.sock", tmp_path / "c.sock"
+    rest = _FakeRestClient()
+    streams: dict[int, _FakePrStream] = {}
+    webhook_holder: list[_FakeWebhookForwarder] = []
+
+    def _stream_factory(_o: str, _n: str, pr: int, _c: Any, _iv: float) -> _FakePrStream:
+        stream = _FakePrStream()
+        streams[pr] = stream
+        return stream
+
+    def _webhook_factory(_repo: str, on_event: Any, _on_fb: Any, _iv: float) -> _FakeWebhookForwarder:
+        fwd = _FakeWebhookForwarder(on_event)
+        webhook_holder.append(fwd)
+        return fwd
+
+    cfg = EventHubConfig(
+        repo="org/repo",
+        read_socket=str(read_sock),
+        ctl_socket=str(ctl_sock),
+        enable_webhook=True,
+        sweep_stale_subscriptions=False,
+        rest_client_factory=lambda _o, _n: rest,
+        pr_stream_factory=_stream_factory,
+        webhook_forwarder_factory=_webhook_factory,
+    )
+    daemon = EventHubDaemon(cfg)
+    daemon.start()
+    client = EventHubClient(read_socket=str(read_sock), ctl_socket=str(ctl_sock))
+    try:
+        assert webhook_holder and webhook_holder[0].started is True
+        first_watch = client.watch("org/repo", 42)
+        second_watch = client.watch("org/repo", 42)
+        assert first_watch["already_watching"] is False
+        assert second_watch["already_watching"] is True
+
+        pr_snap = client.get_pr(42, repo="org/repo")
+        assert pr_snap["pr"]["number"] == 42
+        assert pr_snap["files"][0]["filename"] == "src/a.py"
+
+        assert client.refresh(repo="org/repo")["refreshed"] is True
+        open_prs = client.list_open_prs(repo="org/repo")
+        assert len(open_prs["prs"]) == 1
+        assert open_prs["files_by_pr"]["42"][0]["filename"] == "src/a.py"
+
+        assert client.update_board("org/repo", {"columns": ["Ready"]})["updated"] is True
+        assert client.get_board("org/repo")["snapshot"]["columns"] == ["Ready"]
+
+        def _settle_ci() -> None:
+            time.sleep(0.05)
+            rest.checks["abc123"] = [{"name": "ci", "status": "completed", "conclusion": "success"}]
+            streams[42].push(
+                PrEvent(
+                    event_type="com.github.pull_request.check_suite.status.changed.v1",
+                    event_id="ev-1",
+                    pr_number=42,
+                    conclusion="success",
+                )
+            )
+
+        t = threading.Thread(target=_settle_ci)
+        t.start()
+        waited = client.wait_pr(42, until="ci-settled", timeout=2.0, repo="org/repo")
+        t.join(timeout=2.0)
+        assert waited["matched"] is True
+
+        webhook_holder[0].on_event(WebhookEvent("issues", "opened", "org/repo", 7, None, "2026-12-20T00:00:00+00:00"))
+        streamed = list(client.stream_events(since=0, max_events=2))
+        assert len(streamed) == 2
+
+        assert client.unwatch("org/repo", 42)["unwatched"] is True
+        assert streams[42].closed is True
+    finally:
+        daemon.stop()
+        assert webhook_holder[0].stopped is True
+
+
+def test_auto_unwatch_on_pr_merge_and_control_shutdown(tmp_path: Path) -> None:
+    read_sock, ctl_sock = tmp_path / "r.sock", tmp_path / "c.sock"
+    rest = _FakeRestClient()
+    stream = _FakePrStream()
+    cfg = EventHubConfig(
+        repo="org/repo",
+        read_socket=str(read_sock),
+        ctl_socket=str(ctl_sock),
+        enable_webhook=False,
+        sweep_stale_subscriptions=False,
+        rest_client_factory=lambda _o, _n: rest,
+        pr_stream_factory=lambda _o, _n, _pr, _c, _iv: stream,
+    )
+    daemon = EventHubDaemon(cfg)
+    daemon.start()
+    client = EventHubClient(read_socket=str(read_sock), ctl_socket=str(ctl_sock))
+    try:
+        client.watch("org/repo", 42)
+        rest.prs[42] = {"number": 42, "state": "closed", "merged": True, "head": {"sha": "abc123"}}
+        stream.push(PrEvent("com.github.pull_request.state.changed.v1", "ev-close", 42))
+        assert _wait_until(lambda: stream.closed and client.get_health()["watched_prs"] == [])
+
+        assert client.shutdown()["shutting_down"] is True
+        assert _wait_until(lambda: not read_sock.exists() and not ctl_sock.exists())
+    finally:
+        daemon.stop()

@@ -6,7 +6,6 @@ from typing import Any, cast
 from urllib.parse import urlsplit
 
 from sandbox_executor import agent_capabilities, local_llm, local_llm_health
-from sandbox_executor.agent_id import normalise_agent_id
 from sandbox_executor.env_resolve import env_value
 
 LOCAL_OPT_IN_HINT_PREFIX = "Host-local model mode requires an explicit opt-in: "
@@ -20,11 +19,11 @@ def _listed_in_env_models(model: str) -> bool:
 
 
 def missing_local_opt_in_hint(agent_id: str, model: str) -> str | None:
-    if normalise_agent_id(agent_id) != "pi":
+    if not agent_capabilities.supports_local_llm(agent_id):
         return None
     if local_llm.local_llm_requested():
         return None
-    if agent_capabilities.is_valid_model_for_runner("pi", model):
+    if agent_capabilities.is_valid_model_for_runner(agent_id, model):
         return None
     try:
         config = local_llm.host_models_json()
@@ -89,7 +88,7 @@ def _endpoints_serving(host_config: Mapping[str, Any] | None, model: str) -> lis
 
 
 def unreachable_local_endpoint_hint(agent_id: str, model: str, connect: Callable[..., Any] | None = None) -> str | None:
-    if normalise_agent_id(agent_id) != "pi" or not local_llm.local_llm_requested():
+    if not agent_capabilities.supports_local_llm(agent_id) or not local_llm.local_llm_requested():
         return None
     try:
         host_config = cast("dict | None", local_llm.host_models_json())

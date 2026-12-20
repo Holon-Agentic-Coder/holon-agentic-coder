@@ -12,7 +12,7 @@ from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from typing import Any
 
-from sandbox_executor import local_llm
+from sandbox_executor import agent_capabilities, local_llm
 from sandbox_executor.agent_defaults import AGENT_IMAGE_MAPPING, normalise_agent_id, normalise_model_and_effort
 from sandbox_executor.preflight_quota_scope import QuotaScope, classify_quota_scope
 from sandbox_executor.preflight_result import PreflightResult, PreflightStatus, redact_output
@@ -293,7 +293,7 @@ def active_cooldown_result(
 ) -> PreflightResult | None:
     agent_id = normalise_agent_id(agent)
     # why: host-local pi mode has no cloud provider quota to enforce; keep parity with preflight._early_probe_result.
-    if agent_id == "pi" and local_llm.local_llm_requested():
+    if agent_capabilities.supports_local_llm(agent_id) and local_llm.local_llm_requested():
         return None
     marker = read_active_marker(marker_path(agent), now=now) or read_active_marker(
         model_marker_path(agent, model), now=now

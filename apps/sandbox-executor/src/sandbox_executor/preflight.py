@@ -10,6 +10,7 @@ import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 
+import sandbox_executor.agent_capabilities as agent_capabilities
 from sandbox_executor import claude_token_migration, local_llm, preflight_cooldown, preflight_image_commit
 from sandbox_executor.agent_defaults import AGENT_IMAGE_MAPPING, normalise_agent_id
 from sandbox_executor.claude_credential import resolve_claude_credential_with_lookup
@@ -68,20 +69,16 @@ def resolve_timeout(explicit: float | None = None, environ: Mapping[str, str] | 
     return value if value > 0 else DEFAULT_TIMEOUT_SECONDS
 
 
-def _import_legacy_claude_token(agent_id: str) -> None:
-    if agent_id == "claude":
-        claude_token_migration.migrate_legacy_token_file()
-
-
 def _missing_credential_output(agent: str, agent_id: str, session_mounts: list[str]) -> str | None:
     if session_mounts:
         return None
-    if agent_id == "claude":
+    if agent_capabilities.credential_kind(agent_id) == "claude":
         resolved, lookup = resolve_claude_credential_with_lookup()
         return None if resolved else claude_token_migration.claude_missing_credential_message(lookup)
     if os.getenv("HOLON_AGENT_KEY"):
         return None
-    if agent_id == "codex" and os.getenv("HOLON_AGENT_OSS_MODE", "").lower() in _OSS_MODE_TRUTHY_VALUES:
+    oss_enabled = os.getenv("HOLON_AGENT_OSS_MODE", "").lower() in _OSS_MODE_TRUTHY_VALUES
+    if agent_capabilities.supports_oss_mode(agent_id) and oss_enabled:
         return None
     return f"No HOLON_AGENT_KEY is set and no session credentials for '{agent}' were found to mount."
 
@@ -114,7 +111,7 @@ def _early_probe_result(agent: str, agent_id: str, model: str, image: str) -> Pr
 
     if agent_id not in runners or agent_id not in AGENT_IMAGE_MAPPING:
         return _result(PreflightStatus.UNKNOWN, agent, model, image, hint=f"Unsupported agent runner '{agent}'.")
-    if agent_id == "pi" and local_llm.local_llm_requested():
+    if agent_capabilities.supports_local_llm(agent_id) and local_llm.local_llm_requested():
         if unreachable_hint := unreachable_local_endpoint_hint(agent_id, model):
             return _result(PreflightStatus.UNKNOWN, agent, model, image, hint=unreachable_hint)
         return _result(
@@ -177,7 +174,7 @@ def run_preflight_probe(
         session_mounts = mounts.get_agent_session_mounts(agent)
     except MissingAntigravitySessionError as missing_session:
         return _result(PreflightStatus.NOT_LOGGED_IN, agent, model, image, output=missing_session.message)
-    _import_legacy_claude_token(agent_id)
+    agent_capabilities.migrate_legacy_token(agent_id)
     missing_credential = _missing_credential_output(agent, agent_id, session_mounts)
     if missing_credential is not None:
         return _result(
@@ -186,7 +183,7 @@ def run_preflight_probe(
             model,
             image,
             output=missing_credential,
-            hint=claude_token_migration.claude_not_logged_in_hint() if agent_id == "claude" else None,
+            hint=agent_capabilities.not_logged_in_hint(agent_id),
         )
 
     container_name = _new_probe_container_name()

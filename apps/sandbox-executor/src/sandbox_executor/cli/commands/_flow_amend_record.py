@@ -25,6 +25,7 @@ from sandbox_executor.intent_payload_rules import scope_path
 from sandbox_executor.ledger import LedgerRewriteError
 from sandbox_executor.ledger.fragments import LEDGER_DIR_REL, pending_rel_dir
 from sandbox_executor.redaction import redact_agent_secrets
+from sandbox_executor.ref_names import INTENT_SUFFIX, from_branch_ref
 from sandbox_executor.touch_set import normalise_touch_path
 
 logger = logging.getLogger(__name__)
@@ -33,7 +34,7 @@ SCOPE_ONLY_FIELDS = frozenset({"scope", "out_of_scope", "reserved", "required_fi
 AMENDMENT_WIDENING_STAGE = "amendment"
 _INTENT_LEDGER = "intents.jsonl"
 _INTENT_LEDGER_PATHS = (f"{LEDGER_DIR_REL}/{_INTENT_LEDGER}", pending_rel_dir(_INTENT_LEDGER))
-_ROOT_BRANCH_SUFFIX = "/_"
+_ROOT_BRANCH_SUFFIX = INTENT_SUFFIX
 _RECORD_FAILURES = (LedgerRewriteError, RuntimeError, TimeoutError, OSError, ValueError)
 # why: these keys differ between two attempts to record one amendment, so they never make a retry a new amendment
 _ATTEMPT_KEYS = frozenset({"amended_at", "created_at", "ledger_revision"})
@@ -75,7 +76,7 @@ def amendment_row(
 ) -> dict[str, Any]:
     recorded_branch = checkpoint_intent.get("branch")
     if not isinstance(recorded_branch, str) or not recorded_branch.strip():
-        recorded_branch = intent_branch.removesuffix(_ROOT_BRANCH_SUFFIX)
+        recorded_branch = from_branch_ref(intent_branch)
     lineage = {key: checkpoint_intent[key] for key in _LINEAGE_KEYS if key in checkpoint_intent}
     row = {**user_fields, **lineage, "status": "amended", "amended_at": amended_at, "branch": recorded_branch}
     if widening := amendment_scope_widening(checkpoint_intent, user_fields):
@@ -181,7 +182,7 @@ def record_amendment_row(context: Any, row: Mapping[str, Any]) -> None:
         logger.info("Recorded no intent amendment row: the checkpoint names no intent branch yet.")
         return
     repo_dir = context.target_worktree or "."
-    intent_prefix = intent_branch.removesuffix(_ROOT_BRANCH_SUFFIX)
+    intent_prefix = from_branch_ref(intent_branch)
     if (fetch_error := _fetch_failure(repo_dir, intent_prefix)) is not None:
         raise CliRefusal(
             f"Error: could not fetch the origin branches under '{intent_prefix}' before recording the intent "

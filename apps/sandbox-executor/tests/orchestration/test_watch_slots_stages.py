@@ -221,3 +221,12 @@ def test_a_real_worker_diagnoses_an_unknown_exit(tmp_path: Path, monkeypatch: py
     slot.exit_flow("exploded")
     assert slot.jobs_run() == [[JOB_DIAGNOSE_HALT, "agent-1", "model-1"]]
     assert slot.stages() == [("diagnose", "advanced")]
+
+
+def test_the_stage_seams_ignore_the_card_options(tmp_path: Path) -> None:
+    args = _parse("--job-command", "python w.py", "--intent-dir", str(tmp_path), "--card-project", "owner/2")
+    seams = stage_seams(args, tmp_path)
+    assert seams is not None
+    assert isinstance(seams.stage_runner, SlotStageRunner)
+    assert (seams.readiness, seams.post_merge, seams.flow_state_dir) == (None, None, None)
+    assert seams.read_intent_cards() == ()

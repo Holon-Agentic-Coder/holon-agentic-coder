@@ -4,19 +4,32 @@ import json
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol, runtime_checkable
 
+from sandbox_executor.orchestration.card_moves import EVENT_PARK
 from sandbox_executor.orchestration.flow_exit import FlowExitClassification
-from sandbox_executor.orchestration.launch_ledger import LaunchLedger, LaunchRecord
+from sandbox_executor.orchestration.launch_ledger import FAILED_OUTCOME, LaunchLedger, LaunchRecord
+from sandbox_executor.orchestration.slot_card_moves import SlotCardMoves, card_id_for_entry
 from sandbox_executor.orchestration.slot_drafting import DraftDispatcher
-from sandbox_executor.orchestration.slot_lifecycle import OUTCOME_ADVANCED, STAGE_VERIFY, SlotLifecycle, StageRecord
+from sandbox_executor.orchestration.slot_lifecycle import (
+    OUTCOME_ADVANCED,
+    OUTCOME_STOPPED,
+    REASON_LAUNCH_REFUSED,
+    STAGE_LAUNCH,
+    STAGE_READINESS,
+    STAGE_VERIFY,
+    SlotLifecycle,
+    StageRecord,
+)
 from sandbox_executor.orchestration.slot_model_jobs import ModelJobDispatcher
+from sandbox_executor.orchestration.slot_redraft import IntentReadiness
 from sandbox_executor.orchestration.slot_table import SlotRow
 from sandbox_executor.orchestration.work_queue import WorkEntry
 
 STAGE_LOG_FILE = "stage-log.jsonl"
 _ACCEPTANCE_ACTION = "request_acceptance_check"
 _UNRECOGNISED_FLOW_CLASS = "unknown"
+READINESS_RECHECK_SECONDS = 600.0
 
 
 @dataclass(frozen=True)
@@ -98,6 +111,11 @@ class StageExitHooks:
         self.log.append(record, self.now())
         return record
 
+    def verified_exit(
+        self, row: SlotRow, classification: FlowExitClassification, entry: WorkEntry | None, state: dict[str, Any]
+    ) -> bool:
+        return acceptance_verified(self.flow_exited(row, classification, entry, state))
+
     def flow_exited(
         self, row: SlotRow, classification: FlowExitClassification, entry: WorkEntry | None, state: dict[str, Any]
     ) -> StageRecord | None:
@@ -134,3 +152,60 @@ def launch_record(row: SlotRow, entry: WorkEntry, outcome: str, now: float) -> L
         agent=row.agent,
         model=row.model,
     )
+
+
+def _card_record(row: SlotRow, entry: WorkEntry, stage: str, refusal: str | None) -> StageRecord:
+    outcome = OUTCOME_ADVANCED if refusal is None else OUTCOME_STOPPED
+    return StageRecord(row.slot_id, entry.entry_id, stage, row.agent, row.model, outcome, refusal or "")
+
+
+@runtime_checkable
+class IntentWrittenAt(Protocol):
+    def intent_written_at(self, entry: WorkEntry) -> float: ...
+
+
+def _intent_unchanged_since(readiness: IntentReadiness, entry: WorkEntry, since: float) -> bool:
+    return isinstance(readiness, IntentWrittenAt) and readiness.intent_written_at(entry) < since
+
+
+@dataclass(frozen=True)
+class CardStages:
+    log: StageLog
+    ledger: LaunchLedger
+    card_moves: SlotCardMoves
+
+    def readiness_refused(self, row: SlotRow, entry: WorkEntry, readiness: IntentReadiness | None, now: float) -> bool:
+        if readiness is None or card_id_for_entry(entry.entry_id) is None:
+            return False
+        return self.readiness_refusal(row, entry, readiness, now) is not None
+
+    def readiness_refusal(self, row: SlotRow, entry: WorkEntry, readiness: IntentReadiness, now: float) -> str | None:
+        last = self._last_refusal(entry.entry_id)
+        # why: an unchanged intent is refused again until the backoff lapses, since external gates (base CI) may clear
+        if last is not None and self._refusal_still_fresh(readiness, entry, float(last["timestamp"]), now):
+            return str(last["detail"])
+        refusal = readiness.refusal(entry)
+        self.log.append(_card_record(row, entry, STAGE_READINESS, refusal), now)
+        if refusal is not None:
+            self.ledger.record_launch(launch_record(row, entry, FAILED_OUTCOME, now))
+            self.card_moves.record(EVENT_PARK, entry.entry_id, row.slot_id, now)
+        return refusal
+
+    @staticmethod
+    def _refusal_still_fresh(readiness: IntentReadiness, entry: WorkEntry, refused_at: float, now: float) -> bool:
+        return now - refused_at < READINESS_RECHECK_SECONDS and _intent_unchanged_since(readiness, entry, refused_at)
+
+    def _last_refusal(self, entry_id: str) -> dict[str, Any] | None:
+        readiness_rows = [
+            row for row in self.log.rows() if row.get("stage") == STAGE_READINESS and row.get("card_id") == entry_id
+        ]
+        if not readiness_rows or readiness_rows[-1].get("outcome") != OUTCOME_STOPPED:
+            return None
+        return readiness_rows[-1]
+
+    def launch_recorded(self, row: SlotRow, entry: WorkEntry, alive: bool, now: float) -> None:
+        self.log.append(_card_record(row, entry, STAGE_LAUNCH, None if alive else REASON_LAUNCH_REFUSED), now)
+
+
+def card_stages_for(state_dir: Path, ledger: LaunchLedger, card_moves: SlotCardMoves) -> CardStages:
+    return CardStages(StageLog(state_dir / STAGE_LOG_FILE), ledger, card_moves)

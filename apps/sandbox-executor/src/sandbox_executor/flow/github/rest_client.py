@@ -57,11 +57,7 @@ class _CacheEntry:
 def _split_headers_and_body(raw_output: str) -> tuple[str, str] | None:
     crlf_index = raw_output.find("\r\n\r\n")
     lf_index = raw_output.find("\n\n")
-    candidates = [
-        (idx, length)
-        for idx, length in ((crlf_index, 4), (lf_index, 2))
-        if idx != -1
-    ]
+    candidates = [(idx, length) for idx, length in ((crlf_index, 4), (lf_index, 2)) if idx != -1]
     if candidates:
         split_at, sep_len = min(candidates, key=lambda item: item[0])
         return raw_output[:split_at], raw_output[split_at + sep_len :]
@@ -176,7 +172,11 @@ class RestClient:
             status = _extract_status_or_none(result.stdout or "")
             category = "http_error" if status is not None else "command_error"
             logger.warning("rest_request_error endpoint=%s status=%s category=%s", endpoint, status, category)
-            detail = (result.stderr or "").splitlines()[0] if (result.stderr or "").strip() else f"exit code {result.returncode}"
+            detail = (
+                (result.stderr or "").splitlines()[0]
+                if (result.stderr or "").strip()
+                else f"exit code {result.returncode}"
+            )
             prefix = f"gh api failed with HTTP {status}" if status is not None else "gh api failed"
             raise RestClientError(endpoint, status, f"{prefix}: {detail}")
 

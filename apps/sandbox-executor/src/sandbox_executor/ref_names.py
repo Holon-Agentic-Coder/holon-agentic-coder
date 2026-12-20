@@ -26,6 +26,7 @@ def to_branch_ref(entity_id: str) -> str:
         raise ValueError("entity_id must be non-empty")
     return f"{bare}{INTENT_SUFFIX}"
 
+
 _TIMESTAMP_LENGTH = 10
 _TICKER_LENGTH = 3
 _RESERVED_CODE_LENGTH = 12

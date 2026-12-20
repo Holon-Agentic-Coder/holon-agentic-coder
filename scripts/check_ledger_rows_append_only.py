@@ -4,6 +4,7 @@ import argparse
 import json
 import subprocess
 import sys
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -130,6 +131,56 @@ def _removed_file_problem(path: str, base_data: bytes, head: dict[str, bytes]) -
     return f"{path}: {'fragment removed' if role == 'fragment' else 'deleted'}"
 
 
+def _intent_signature(raw: bytes) -> str | None:
+    try:
+        payload = json.loads(raw)
+    except ValueError:
+        return None
+    if not isinstance(payload, dict):
+        return None
+    payload.pop("created_at", None)
+    return json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+
+
+def _is_intent_ledger(path: str) -> bool:
+    return classify(path) in {("canonical", "intents"), ("fragment", "intents")}
+
+
+def _signature_index(raw_rows: Sequence[bytes]) -> dict[str, set[bytes]]:
+    index: dict[str, set[bytes]] = {}
+    for row in raw_rows:
+        signature = _intent_signature(row)
+        if signature is not None:
+            index.setdefault(signature, set()).add(row)
+    return index
+
+
+def _has_other_raw_row(row: bytes, earlier: set[bytes], canonical: Sequence[bytes] | set[bytes]) -> bool:
+    return any(other != row for other in earlier) or any(other != row for other in canonical)
+
+
+def duplicate_intent_rows(
+    path: str,
+    base_rows: list[bytes],
+    head_rows: list[bytes],
+    canonical_head_rows: Sequence[bytes] = (),
+) -> list[str]:
+    base_set = set(base_rows)
+    is_fragment = classify(path) == ("fragment", "intents")
+    canonical_by_sig = _signature_index(canonical_head_rows) if is_fragment else {}
+    seen_in_head: dict[str, set[bytes]] = {}
+    problems: list[str] = []
+    for number, row in enumerate(head_rows, start=1):
+        signature = _intent_signature(row)
+        if signature is None:
+            continue
+        earlier = seen_in_head.setdefault(signature, set())
+        if row not in base_set and _has_other_raw_row(row, earlier, canonical_by_sig.get(signature, ())):
+            problems.append(f"{path}:{number}: duplicate intent row differing only in created_at")
+        earlier.add(row)
+    return cap_problems(path, problems)
+
+
 def check_append_only(repo: Path, base: str, head: str) -> tuple[list[str], int]:
     # why: rows that landed on the base branch after the branch point are not this pull request's edits.
     start = _git(repo, "merge-base", base, head).decode("ascii").strip()
@@ -143,9 +194,12 @@ def check_append_only(repo: Path, base: str, head: str) -> tuple[list[str], int]
             problems += [removed] if removed else []
             continue
         problems += compare_rows(path, rows(base_blobs[path]), rows(head_blobs[path]))
+    canonical_intent_rows = rows(head_blobs.get(canonical_path("intents"), b""))
     for path, blob in head_blobs.items():
         if _is_canonical_ledger(path):
             problems += out_of_order_rows(path, rows(blob))
+        if _is_intent_ledger(path):
+            problems += duplicate_intent_rows(path, rows(base_blobs.get(path, b"")), rows(blob), canonical_intent_rows)
     return problems, len(base_paths)
 
 

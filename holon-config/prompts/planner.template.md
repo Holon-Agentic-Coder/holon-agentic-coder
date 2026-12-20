@@ -123,10 +123,12 @@ You will be eliminated from the selection process if you:
   budget configuration is frozen: never list it in the touch set and never plan to change it, unless the intent carries
   `module_budget_change` quoting the maintainer's instruction.
 - The plan lists its touch set at module granularity and prefers adding focused modules over growing existing files past
-  ~400 lines. The touch set goes in a `## Touch Set` section placed after `## Plan Description & Strategy`: one
-  backticked repository-relative path or glob per top-level bullet (a trailing `/` means a whole directory, `*` stays
-  within one path segment and `**` spans directories), with an optional `symbols: a, b` suffix for very large modules.
-  Leave out `plans/`, `executions/` and `holon-knowledge/`; write `- none` when the plan changes no other file.
+  ~400 lines. The touch set goes in a `## Touch Set` section placed after `## Plan Description & Strategy`: list one
+  backticked concrete repository-relative file path per top-level bullet (with an optional `symbols: a, b` suffix for
+  very large modules); never collapse concrete module or file paths into trailing-`/` directory entries or wildcard
+  globs (`*`, `**`, `?`) whenever concrete paths exist, and when the intent `scope` lists concrete files, every
+  `## Touch Set` entry must be a concrete file path (not a directory or glob). Leave out `plans/`, `executions/` and
+  `holon-knowledge/`; write `- none` when the plan changes no other file.
 - Include the usual companions of a touched module in `## Touch Set` when the change needs them: package `__init__.py`
   re-exports, the app `README.md` section if documented, and sibling test companions (`conftest.py` and `helpers.py`).
 - A `## Touch Set` path not covered by `intent.scope` must also be listed under a level-2 heading written exactly
@@ -200,7 +202,7 @@ step, aggregation method, and any strong assumptions made against the world rule
 
 ## Touch Set
 
-- `{repository_relative_path_or_glob}`
+- `{repository_relative_file_path}`
 
 ## Scope Expansion
 

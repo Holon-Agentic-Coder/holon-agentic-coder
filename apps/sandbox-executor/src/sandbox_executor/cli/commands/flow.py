@@ -27,6 +27,7 @@ from sandbox_executor.cli.commands._flow_worktree import (
     ensure_flow_worktree,
     redirect_default_branch_target,
 )
+from sandbox_executor.cli.commands._issue_intent_cli import report_issue_stage1_slug
 from sandbox_executor.cli.options import (
     _AGENT_HELP,
     _MODEL_HELP,
@@ -298,6 +299,7 @@ def _run_pipeline_and_report(args: argparse.Namespace, context: FlowContext) -> 
     pipeline_exit = _flow_exit_code(context)
     dry_run = bool(getattr(args, "dry_run", False) or context.dry_run)
     exit_code = pipeline_exit if dry_run else apply_terminal_gate(context, pipeline_exit, result_dict)
+    report_issue_stage1_slug(args, context, result_dict)
     _report_flow_summary(context, result_dict, bool(args.json))
     return exit_code
 

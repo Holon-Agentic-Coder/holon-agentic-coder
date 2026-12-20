@@ -118,9 +118,7 @@ def card_seams(args: argparse.Namespace, state_dir: Path, stage: OrchestratorSea
     budget = stage.budget or GitHubRequestBudget(read_json=lambda key: None, remaining_calls=remaining)
     card_moves = SlotCardMoves(mover=mover, budget=budget, ledger=LaunchLedger(state_dir / "launch-ledger.jsonl"))
     only_cards = frozenset(args.cards) if args.cards else None
-    feed = ProjectCardFeed(
-        gh, project, repo, intent_dir, intent_files_in, only_cards=only_cards, report=_write_report
-    )
+    feed = ProjectCardFeed(gh, project, repo, intent_dir, intent_files_in, only_cards=only_cards, report=_write_report)
     return dataclasses.replace(
         stage,
         read_intent_cards=feed.read_intent_cards,

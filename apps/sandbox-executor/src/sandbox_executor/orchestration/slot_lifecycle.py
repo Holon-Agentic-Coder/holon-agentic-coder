@@ -22,6 +22,7 @@ STAGE_LAUNCH = "launch"
 STAGE_VERIFY = "verify"
 STAGE_POST_MERGE = "post_merge"
 STAGE_ORDER = (STAGE_PICK, STAGE_DRAFT, STAGE_READINESS, STAGE_LAUNCH, STAGE_VERIFY, STAGE_POST_MERGE)
+STAGE_DIAGNOSE = "diagnose"
 
 OUTCOME_ADVANCED = "advanced"
 OUTCOME_SKIPPED = "skipped"
@@ -89,6 +90,13 @@ def _stop(row: SlotRow, state: LifecycleState, stage: str, reason: str) -> Stage
     return replace(state, stopped_reason=reason), _record(row, state, stage, OUTCOME_STOPPED, reason)
 
 
+def _job_record(row: SlotRow, card_id: str, stage: str, result: JobResult) -> StageRecord:
+    state = LifecycleState(entry=WorkEntry(entry_id=card_id, pick_class=""))
+    if not result.ok:
+        return _record(row, state, stage, OUTCOME_STOPPED, result.detail)
+    return _record(row, state, stage, OUTCOME_ADVANCED)
+
+
 def _paths_outside(written_paths: tuple[str, ...], allowed: tuple[str, ...]) -> tuple[str, ...]:
     return tuple(path for path in written_paths if path not in allowed)
 
@@ -126,6 +134,17 @@ class SlotLifecycle:
     def diagnose_halt(self, row: SlotRow, card_id: str, halt_text: str) -> JobResult:
         return self.jobs.dispatch(row, JOB_DIAGNOSE_HALT, card_id, {"halt_text": halt_text})
 
+    def diagnose(self, row: SlotRow, card_id: str, halt_text: str) -> StageRecord:
+        return _job_record(row, card_id, STAGE_DIAGNOSE, self.diagnose_halt(row, card_id, halt_text))
+
+    def draft_entry(self, row: SlotRow, entry: WorkEntry) -> StageRecord:
+        _, record = self._draft(row, LifecycleState(entry=entry, completed=(STAGE_PICK,)))
+        return record
+
+    def verify_acceptance(self, row: SlotRow, card_id: str) -> StageRecord:
+        result = self.jobs.dispatch(row, JOB_VERIFY_ACCEPTANCE, card_id, {"card_id": card_id})
+        return _job_record(row, card_id, STAGE_VERIFY, result)
+
     def _pick(self, row: SlotRow, state: LifecycleState) -> StageOutcome:
         entry = self.actions.pick(row)
         if entry is None:
@@ -161,10 +180,10 @@ class SlotLifecycle:
         entry = _entry(state)
         if not self.actions.flow_finished(entry):
             return state, _record(row, state, STAGE_VERIFY, OUTCOME_WAITING)
-        result = self.jobs.dispatch(row, JOB_VERIFY_ACCEPTANCE, entry.entry_id, {"card_id": entry.entry_id})
-        if not result.ok:
-            return _stop(row, state, STAGE_VERIFY, result.detail)
-        return _advance(row, state, STAGE_VERIFY)
+        record = self.verify_acceptance(row, entry.entry_id)
+        if record.outcome == OUTCOME_STOPPED:
+            return replace(state, stopped_reason=record.detail), record
+        return replace(state, completed=(*state.completed, STAGE_VERIFY)), record
 
     def _post_merge(self, row: SlotRow, state: LifecycleState) -> StageOutcome:
         if not self.actions.post_merge(row, _entry(state)):

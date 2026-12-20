@@ -6,9 +6,8 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
-from sandbox_executor.ledger.merged import parse_jsonl_rows
 from sandbox_executor.orchestration.flow_exit import FlowExitClassification
-from sandbox_executor.orchestration.launch_ledger import LaunchRecord
+from sandbox_executor.orchestration.launch_ledger import LaunchLedger, LaunchRecord
 from sandbox_executor.orchestration.slot_drafting import DraftDispatcher
 from sandbox_executor.orchestration.slot_lifecycle import OUTCOME_ADVANCED, SlotLifecycle, StageRecord
 from sandbox_executor.orchestration.slot_model_jobs import ModelJobDispatcher
@@ -67,11 +66,8 @@ class StageLog:
             handle.write(json.dumps({**asdict(record), "timestamp": timestamp}, sort_keys=True) + "\n")
 
     def rows(self) -> list[dict[str, Any]]:
-        try:
-            text = self._path.read_text(encoding="utf-8")
-        except OSError:
-            return []
-        return parse_jsonl_rows(text)
+        # why: ledger.merged.parse_jsonl_rows pulls runner modules into the LLM-free orchestration import graph
+        return LaunchLedger(self._path).rows()
 
 
 @dataclass(frozen=True)

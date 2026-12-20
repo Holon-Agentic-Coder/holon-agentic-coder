@@ -65,12 +65,17 @@ def _is_substantive_value(raw: str) -> bool:
 
 def _extract_inline_value(line: str, end_pos: int) -> str:
     tail = line[end_pos:].lstrip(" \t*_`'\"")
-    separated = _INLINE_SEPARATOR_RE.sub("", tail, count=1)
-    return separated.lstrip(" \t*_`'\"")
+    sep_match = _INLINE_SEPARATOR_RE.match(tail)
+    if sep_match is None:
+        return ""
+    return tail[sep_match.end() :].lstrip(" \t*_`'\"")
 
 
 def _line_has_inline_outcome(line: str, pattern: re.Pattern[str]) -> bool:
-    return any(_is_substantive_value(_extract_inline_value(line, match.end())) for match in pattern.finditer(line))
+    return any(
+        not _is_negated(line, match.start()) and _is_substantive_value(_extract_inline_value(line, match.end()))
+        for match in pattern.finditer(line)
+    )
 
 
 def _table_row_has_outcome(line: str, pattern: re.Pattern[str]) -> bool:
@@ -83,11 +88,22 @@ def _table_row_has_outcome(line: str, pattern: re.Pattern[str]) -> bool:
     return False
 
 
-def _section_has_substantive_body(lines: list[str], start_index: int) -> bool:
+def _section_has_substantive_body(lines: list[str], start_index: int, pattern: re.Pattern[str]) -> bool:
     for follow in lines[start_index + 1 :]:
-        if _HEADING_RE.match(follow):
+        stripped = follow.strip()
+        if not stripped:
+            continue
+        if _HEADING_RE.match(stripped):
             break
-        if _is_substantive_value(follow):
+        if stripped.startswith("|") and stripped.endswith("|"):
+            if _table_row_has_outcome(stripped, pattern):
+                return True
+            continue
+        if pattern.search(stripped):
+            if _line_has_inline_outcome(stripped, pattern):
+                return True
+            continue
+        if _is_substantive_value(stripped):
             return True
     return False
 
@@ -105,7 +121,7 @@ def outcome_present(text: str, outcome: str) -> bool:
         if heading_match:
             heading_text = heading_match.group(1)
             if pattern.search(heading_text) and (
-                _line_has_inline_outcome(heading_text, pattern) or _section_has_substantive_body(lines, index)
+                _line_has_inline_outcome(heading_text, pattern) or _section_has_substantive_body(lines, index, pattern)
             ):
                 return True
             continue
@@ -155,6 +171,8 @@ def intent_outcome_failure(
 ) -> StageResult | None:
     goal = str((context.intent_data or {}).get("goal") or "")
     if not requested_outcomes(goal) or summary_row is None:
+        return None
+    if str(summary_row.get("status") or base_payload.get("status") or "") != "success":
         return None
     exec_id = str(base_payload.get("execution_id") or "")
     record = empty_diff_outcome._committed_execution_record(context, exec_branch, exec_id)

@@ -45,11 +45,15 @@ def _base_payload(**overrides: Any) -> dict[str, Any]:
     return payload
 
 
-def _summary_row(summary: str = "Implemented fix.", pr_description: str | None = None) -> dict[str, Any]:
+def _summary_row(
+    summary: str = "Implemented fix.",
+    pr_description: str | None = None,
+    status: str | None = "success",
+) -> dict[str, Any]:
     row: dict[str, Any] = {
         "execution_id": EXEC_ID,
         "execution_branch": EXEC_BRANCH,
-        "status": "success",
+        "status": status,
         "summary": summary,
         "ledger_revision": 1,
     }
@@ -370,3 +374,56 @@ def test_missing_stated_outcomes_returns_sorted_surfaces() -> None:
         "confirmed cause": ["PR description", "execution record"],
         "reproducing seed": ["PR description", "execution record"],
     }
+
+
+@pytest.mark.parametrize(
+    ("text", "outcome"),
+    [
+        ("Identify the root cause of the worker stall.", "confirmed cause"),
+        ("Find and document the confirmed cause of the failure.", "confirmed cause"),
+        ("Capture a reproducing seed for the fuzzer failure.", "reproducing seed"),
+        ("No confirmed cause: still investigating.", "confirmed cause"),
+        ("Did not find a root cause: logs were truncated.", "confirmed cause"),
+        ("No root cause was identified during this run.", "confirmed cause"),
+    ],
+)
+def test_echoed_goal_prose_and_negated_inline_mentions_are_rejected(text: str, outcome: str) -> None:
+    assert outcome_present(text, outcome) is False
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "## Confirmed Cause\n\nConfirmed cause: TBD\n",
+        "## Confirmed Cause\n\nConfirmed cause:\n",
+        "## Confirmed Cause\n\n| Confirmed cause | none |\n",
+        "## Confirmed Cause\n\n| Field | Value |\n| --- | --- |\n| Confirmed cause | TBD |\n",
+    ],
+)
+def test_heading_with_repeated_blank_or_placeholder_label_is_rejected(text: str) -> None:
+    assert outcome_present(text, "confirmed cause") is False
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "## Confirmed Cause\n\nConfirmed cause: stale lock file.\n",
+        "## Confirmed Cause\n\n| Confirmed cause | stale lock file |\n",
+    ],
+)
+def test_heading_with_substantive_repeated_label_or_table_row_passes(text: str) -> None:
+    assert outcome_present(text, "confirmed cause") is True
+
+
+@pytest.mark.parametrize("status", ["failed", "partial", None])
+def test_non_success_status_skips_outcome_guard(tmp_path: Path, patch_git_and_ledger: Any, status: str | None) -> None:
+    git_calls, appended_rows = patch_git_and_ledger("# Execution Record\n\nIncomplete run.\n")
+    context = _flow_context(tmp_path, "Document the confirmed cause of the crash.")
+    summary_row = _summary_row("Container failed before diagnosing.", status=status)
+    base_payload = _base_payload(status=status)
+
+    result = intent_outcome_failure(context, START_TIME, EXEC_BRANCH, summary_row, base_payload)
+
+    assert result is None
+    assert git_calls == []
+    assert appended_rows == []

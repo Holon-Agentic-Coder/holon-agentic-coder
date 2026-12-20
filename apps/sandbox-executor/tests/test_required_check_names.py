@@ -244,7 +244,10 @@ def test_the_derived_unit_and_build_names_match_the_required_ones() -> None:
     }
     assert names["make.yml"] == {"build (ubuntu-latest)", "build (macos-latest)", MACOS_GATE}
     assert names["docker-build.yml"] == {"build"}
-    assert names["test-stress.yml"] == {"Workspace survival (ubuntu-latest)"}
+    assert names["test-stress.yml"] == {
+        "Workspace survival (ubuntu-latest)",
+        "Hermetic canary guard (ubuntu-latest)",
+    }
 
 
 def test_each_required_context_comes_from_exactly_one_gating_workflow() -> None:

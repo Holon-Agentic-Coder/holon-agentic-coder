@@ -60,21 +60,30 @@ class Wiring:
     os_input: str = "${{ matrix.os }}"
 
 
-WIRING = {
-    "test-unit.yml": Wiring(
-        "unit",
-        "unit",
-        True,
-        shown_name="unit (${{ matrix.os }}${{ matrix.shards > 1 && format(', {0}', matrix.gate-leg) || '' }})",
-        os_input="${{ matrix.gate-leg }}",
+WIRING: dict[str, tuple[Wiring, ...]] = {
+    "test-unit.yml": (
+        Wiring(
+            "unit",
+            "unit",
+            True,
+            shown_name="unit (${{ matrix.os }}${{ matrix.shards > 1 && format(', {0}', matrix.gate-leg) || '' }})",
+            os_input="${{ matrix.gate-leg }}",
+        ),
     ),
-    "test-stress.yml": Wiring("workspace-survival", "Workspace survival", True),
-    "test-integration.yml": Wiring("integration", "integration", True),
-    "test-hygiene.yml": Wiring("hygiene", "hygiene", True),
-    "make.yml": Wiring("build", "build", True),
-    "docker-build.yml": Wiring("build", "build", False),
+    "test-stress.yml": (
+        Wiring("workspace-survival", "Workspace survival", True),
+        Wiring("hermetic-canary-guard", "Hermetic canary guard", True),
+    ),
+    "test-integration.yml": (Wiring("integration", "integration", True),),
+    "test-hygiene.yml": (Wiring("hygiene", "hygiene", True),),
+    "make.yml": (Wiring("build", "build", True),),
+    "docker-build.yml": (Wiring("build", "build", False),),
 }
 EACH_WORKFLOW = pytest.mark.parametrize("workflow", sorted(WIRING))
+EACH_JOB = pytest.mark.parametrize(
+    ("workflow", "wiring"),
+    [(workflow, wiring) for workflow in sorted(WIRING) for wiring in WIRING[workflow]],
+)
 # why: ledger-only pull requests, which the gate skips, are the ones the ledger invariants check must check.
 # why: a bookkeeping-only push is still made of commits whose messages the commit trailer check must read.
 # why: the self-doc AST check is fast and runs independently on self-doc pull requests.
@@ -143,7 +152,11 @@ def workflow_text(workflow: str) -> str:
 
 
 def steps_of(workflow: str, job_key: str = "") -> list[Step]:
-    return split_steps(workflow_text(workflow), job_key or WIRING[workflow].job_key)
+    if not job_key:
+        wirings = WIRING[workflow]
+        assert len(wirings) == 1, f"{workflow} has multiple jobs; pass job_key"
+        job_key = wirings[0].job_key
+    return split_steps(workflow_text(workflow), job_key)
 
 
 def gate_index(steps: list[Step]) -> int:
@@ -237,20 +250,27 @@ def gate_jobs_of(workflow: str) -> list[str]:
 @EACH_WORKFLOW
 def test_job_keeps_its_key_and_its_name(workflow: str) -> None:
     text = workflow_text(workflow)
-    wiring = WIRING[workflow]
+    wirings = WIRING[workflow]
     jobs = text.partition("\njobs:\n")[2]
     gated = workflow in MACOS_GATED
 
-    assert re.findall(r"^  ([\w-]+):$", jobs, flags=re.MULTILINE) == [wiring.job_key, *gate_jobs_of(workflow)]
+    assert re.findall(r"^  ([\w-]+):$", jobs, flags=re.MULTILINE) == [
+        *(w.job_key for w in wirings),
+        *gate_jobs_of(workflow),
+    ]
     shown_names = re.findall(r"^    name: (.+)$", jobs, flags=re.MULTILINE)
-    assert shown_names == expected_shown_names(wiring) + ([GATE_JOB_NAME] if gated else [])
-    assert ("runs-on: ${{ matrix.os }}" in jobs) is (wiring.matrix and not gated)
-    assert (REDIRECTED_RUNS_ON in job_lines(text, wiring.job_key)) is gated
+    assert shown_names == [name for w in wirings for name in expected_shown_names(w)] + (
+        [GATE_JOB_NAME] if gated else []
+    )
+    for wiring in wirings:
+        lines = job_lines(text, wiring.job_key)
+        assert ("    runs-on: ${{ matrix.os }}" in lines) is (wiring.matrix and not gated)
+        assert (REDIRECTED_RUNS_ON in lines) is gated
 
 
-@EACH_WORKFLOW
-def test_gate_is_the_first_step_after_the_checkout(workflow: str) -> None:
-    steps = steps_of(workflow)
+@EACH_JOB
+def test_gate_is_the_first_step_after_the_checkout(workflow: str, wiring: Wiring) -> None:
+    steps = steps_of(workflow, wiring.job_key)
     index = gate_index(steps)
     gate = steps[index]
 
@@ -262,20 +282,19 @@ def test_gate_is_the_first_step_after_the_checkout(workflow: str) -> None:
     assert all(step.name in BEFORE_THE_GATE for step in steps[:index])
 
 
-@EACH_WORKFLOW
-def test_gate_is_told_the_job_name_and_the_runner_label(workflow: str) -> None:
-    steps = steps_of(workflow)
+@EACH_JOB
+def test_gate_is_told_the_job_name_and_the_runner_label(workflow: str, wiring: Wiring) -> None:
+    steps = steps_of(workflow, wiring.job_key)
     gate = steps[gate_index(steps)]
-    wiring = WIRING[workflow]
 
     assert re.findall(r"^          job-name: (.+)$", gate.text, flags=re.MULTILINE) == [wiring.job_name]
     assert (f"          os: {wiring.os_input}" in gate.text.splitlines()) is wiring.matrix
     assert ("          os:" in gate.text) is wiring.matrix
 
 
-@EACH_WORKFLOW
-def test_every_step_after_the_gate_is_guarded_or_on_the_allow_list(workflow: str) -> None:
-    steps = steps_of(workflow)
+@EACH_JOB
+def test_every_step_after_the_gate_is_guarded_or_on_the_allow_list(workflow: str, wiring: Wiring) -> None:
+    steps = steps_of(workflow, wiring.job_key)
     allowed = UNGUARDED | UNGUARDED_IN.get(workflow, set())
     later = steps[gate_index(steps) + 1 :]
 
@@ -285,9 +304,9 @@ def test_every_step_after_the_gate_is_guarded_or_on_the_allow_list(workflow: str
     assert len(later) - len(unguarded) >= 3, "the job has guarded steps besides the marker step"
 
 
-@EACH_WORKFLOW
-def test_marker_step_is_the_last_step_and_never_runs_on_a_skip(workflow: str) -> None:
-    steps = steps_of(workflow)
+@EACH_JOB
+def test_marker_step_is_the_last_step_and_never_runs_on_a_skip(workflow: str, wiring: Wiring) -> None:
+    steps = steps_of(workflow, wiring.job_key)
 
     assert [step.name for step in steps].count(FULL_RUN_STEP) == 1
     assert steps[-1].name == FULL_RUN_STEP
@@ -296,9 +315,9 @@ def test_marker_step_is_the_last_step_and_never_runs_on_a_skip(workflow: str) ->
     assert "continue-on-error" not in workflow_text(workflow)
 
 
-@EACH_WORKFLOW
-def test_job_may_read_the_runs_and_jobs_of_the_repository(workflow: str) -> None:
-    job = workflow_text(workflow).partition("\njobs:\n")[2].partition("\n    steps:\n")[0]
+@EACH_JOB
+def test_job_may_read_the_runs_and_jobs_of_the_repository(workflow: str, wiring: Wiring) -> None:
+    job = "\n".join(job_lines(workflow_text(workflow), wiring.job_key)).partition("\n    steps:\n")[0] + "\n"
 
     assert "\n    permissions:\n      contents: read\n      actions: read\n" in job
 
@@ -329,9 +348,10 @@ def test_hygiene_checks_json_and_markdown_on_a_skip() -> None:
 
 
 def test_skip_only_steps_exist_in_the_hygiene_workflow_only() -> None:
-    for workflow in WIRING:
-        skip_only = [step.name for step in steps_of(workflow) if SKIP_ONLY in step.text]
-        assert skip_only == ([JSON_STEP, MARKDOWN_STEP] if workflow == "test-hygiene.yml" else [])
+    for workflow, wirings in WIRING.items():
+        for wiring in wirings:
+            skip_only = [step.name for step in steps_of(workflow, wiring.job_key) if SKIP_ONLY in step.text]
+            assert skip_only == ([JSON_STEP, MARKDOWN_STEP] if workflow == "test-hygiene.yml" else [])
 
 
 def test_every_label_a_workflow_reads_is_result_affecting() -> None:
@@ -379,6 +399,10 @@ def test_readme_documents_the_gate_the_roots_and_every_rule_it_prints() -> None:
 
 
 MAIN_PUSH_WORKFLOWS = pytest.mark.parametrize("workflow", GATED_WORKFLOWS)
+MAIN_PUSH_JOBS = pytest.mark.parametrize(
+    ("workflow", "wiring"),
+    [(workflow, wiring) for workflow in GATED_WORKFLOWS for wiring in WIRING[workflow]],
+)
 UPLOAD_STEP = "Upload timing record"
 UPLOAD_CONDITION = "github.event_name == 'push' && github.ref == 'refs/heads/main'"
 UPLOAD_CONDITIONS = {
@@ -409,10 +433,10 @@ def test_main_push_workflow_runs_in_full_once_a_day(workflow: str) -> None:
     assert fields[2:] == ["*", "*", "*"]
 
 
-@MAIN_PUSH_WORKFLOWS
-def test_main_push_job_may_read_pull_requests_and_write_nothing(workflow: str) -> None:
+@MAIN_PUSH_JOBS
+def test_main_push_job_may_read_pull_requests_and_write_nothing(workflow: str, wiring: Wiring) -> None:
     text = workflow_text(workflow)
-    job = text.partition("\njobs:\n")[2].partition("\n    steps:\n")[0]
+    job = "\n".join(job_lines(text, wiring.job_key)).partition("\n    steps:\n")[0]
     block = job.partition("\n    permissions:\n")[2].partition("\n    strategy:\n")[0]
 
     assert block.splitlines() == ["      contents: read", "      actions: read", "      pull-requests: read"]
@@ -420,9 +444,9 @@ def test_main_push_job_may_read_pull_requests_and_write_nothing(workflow: str) -
     assert "write-all" not in text
 
 
-@MAIN_PUSH_WORKFLOWS
-def test_a_skipped_main_push_cannot_fail_the_timing_upload(workflow: str) -> None:
-    upload = {step.name: step for step in steps_of(workflow)}[UPLOAD_STEP]
+@MAIN_PUSH_JOBS
+def test_a_skipped_main_push_cannot_fail_the_timing_upload(workflow: str, wiring: Wiring) -> None:
+    upload = {step.name: step for step in steps_of(workflow, wiring.job_key)}[UPLOAD_STEP]
 
     assert upload.condition == UPLOAD_CONDITIONS[workflow]
     assert _step_value(upload.text, "if-no-files-found") == SKIP_AWARE_UPLOADS[workflow]
@@ -502,7 +526,7 @@ def test_macos_gate_job_asks_the_bookkeeping_gate_once_per_macos_leg(workflow: s
 
 @MACOS_GATED_WORKFLOWS
 def test_matrix_job_needs_the_gate_and_sends_a_skipped_macos_leg_to_ubuntu(workflow: str) -> None:
-    lines = job_lines(workflow_text(workflow), WIRING[workflow].job_key)
+    lines = job_lines(workflow_text(workflow), WIRING[workflow][0].job_key)
     decision = {step.name: step for step in steps_of(workflow)}[MACOS_GATE_STEP]
 
     assert "    needs: gate" in lines

@@ -246,6 +246,33 @@ def test_read_open_pull_requests_uses_event_hub_and_files_by_pr_without_gh_calls
     )
 
 
+def test_read_open_pull_requests_ignores_non_sequence_and_non_mapping_comments() -> None:
+    gh = _RecordingGh([])
+    client = _FakeEventHubClient(
+        open_prs_response={
+            "repo": "org/repo",
+            "prs": [
+                {"number": 7, "head": {"ref": "rest/seven"}, "body": "Closes #70", "comments": 3, "draft": False},
+                {
+                    "number": 8,
+                    "headRefName": "mixed/eight",
+                    "body": "Refs #80",
+                    "comments": ["not-a-mapping", None, {"body": "kept"}, 42],
+                },
+            ],
+            "files_by_pr": {},
+        }
+    )
+
+    result = read_open_pull_requests(gh, event_client=client, repo="org/repo")
+
+    assert gh.calls == []
+    assert result == (
+        HeadedPullRequest(number=7, card_id="70", body="Closes #70", comments=(), head_ref_name="rest/seven"),
+        HeadedPullRequest(number=8, card_id="80", body="Refs #80", comments=("kept",), head_ref_name="mixed/eight"),
+    )
+
+
 @pytest.mark.parametrize(
     "client",
     [

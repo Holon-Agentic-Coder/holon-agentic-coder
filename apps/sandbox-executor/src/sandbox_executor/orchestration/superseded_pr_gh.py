@@ -262,7 +262,10 @@ def _replacement_from_event_hub(
 
 
 def _comment_bodies(payload: Mapping[str, Any]) -> tuple[str, ...]:
-    return tuple(str(comment.get("body") or "") for comment in payload.get("comments") or ())
+    raw_comments = payload.get("comments")
+    if not isinstance(raw_comments, Sequence) or isinstance(raw_comments, str | bytes):
+        return ()
+    return tuple(str(comment.get("body") or "") for comment in raw_comments if isinstance(comment, Mapping))
 
 
 def _closed_by(comments: tuple[str, ...]) -> int | None:

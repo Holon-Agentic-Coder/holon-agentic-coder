@@ -254,17 +254,19 @@ class EventHubDaemon:
             servers, threads, paths = list(self._servers), list(self._server_threads), list(self._paths)
             self._watchers.clear()
             self._webhook, self._servers, self._server_threads, self._paths = None, [], [], []
-        self._stop_event.set()
         self.store.mark_closed()
-        if webhook is not None:
-            webhook.stop()
-        for stream, thread in watchers:
-            _close_watcher(stream, thread)
-        for srv in servers:
-            srv.shutdown()
-            srv.server_close()
-        for thread in threads:
-            if thread.is_alive():
-                thread.join(timeout=3.0)
-        for path in paths:
-            path.unlink(missing_ok=True)
+        try:
+            if webhook is not None:
+                webhook.stop()
+            for stream, thread in watchers:
+                _close_watcher(stream, thread)
+            for srv in servers:
+                srv.shutdown()
+                srv.server_close()
+            for thread in threads:
+                if thread.is_alive():
+                    thread.join(timeout=3.0)
+            for path in paths:
+                path.unlink(missing_ok=True)
+        finally:
+            self._stop_event.set()

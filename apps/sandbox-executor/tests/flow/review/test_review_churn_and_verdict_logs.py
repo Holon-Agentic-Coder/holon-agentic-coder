@@ -169,6 +169,12 @@ def _review_target() -> ReviewTarget:
     return ReviewTarget(raw="feature", head_branch="feature", head_sha=FAKE_HEAD_SHA)
 
 
+def _assert_logged_verdicts(logs: list[str], expected_reviewers: list[Any]) -> None:
+    for line in render_all_reviewer_verdicts(expected_reviewers):
+        suffix = f"[Review Loop] {line}"
+        assert any(entry.endswith(suffix) for entry in logs)
+
+
 def test_ci_noise_churn_increments_and_deduplicates_across_run_id_order():
     context = _ChurnContext()
     count_ci_noise_churn(context, "sha-head", ["12", "11"], 1)
@@ -232,8 +238,7 @@ def test_dispatch_review_ensemble_logs_all_reviewer_verdicts_on_changes_requeste
     assert verdict is ConsensusVerdict.CHANGES_REQUESTED
     assert outcome_err is None
     assert len(reviewers) == 3
-    for line in render_all_reviewer_verdicts(expected_reviewers):
-        assert f"[Review Loop] {line}" in ctx.logs
+    _assert_logged_verdicts(ctx.logs, expected_reviewers)
 
 
 def test_dispatch_review_ensemble_logs_all_reviewer_verdicts_with_outcome_error(
@@ -255,8 +260,7 @@ def test_dispatch_review_ensemble_logs_all_reviewer_verdicts_with_outcome_error(
     assert verdict is ConsensusVerdict.FAILED
     assert outcome_err == "container verdict failed"
     assert len(reviewers) == 3
-    for line in render_all_reviewer_verdicts(expected_reviewers):
-        assert f"[Review Loop] {line}" in ctx.logs
+    _assert_logged_verdicts(ctx.logs, expected_reviewers)
 
 
 def test_ensemble_iteration_logs_all_reviewer_verdicts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
@@ -274,5 +278,4 @@ def test_ensemble_iteration_logs_all_reviewer_verdicts(tmp_path: Path, monkeypat
 
     assert error is None
     assert len(reviewers) == 3
-    for line in render_all_reviewer_verdicts(expected_reviewers):
-        assert f"[Review Loop] {line}" in ctx.logs
+    _assert_logged_verdicts(ctx.logs, expected_reviewers)

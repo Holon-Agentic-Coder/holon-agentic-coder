@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from sandbox_executor.flow.github.pr_events import PrEvent, PrSubscription
+from sandbox_executor.flow.github.pr_events import PrEvent, PrEventsError, PrSubscription
 from sandbox_executor.flow.github.rest_client import RestResponse
 from sandbox_executor.orchestration.event_hub import EventHubConfig, EventHubDaemon
 from sandbox_executor.orchestration.event_hub_client import EventHubClient, EventHubClientError
@@ -46,14 +46,17 @@ class _FakeRestClient:
 
 
 class _FakeSubManager:
-    def __init__(self, subs: list[PrSubscription] | None = None) -> None:
+    def __init__(self, subs: list[PrSubscription] | None = None, fail_ids: set[str] | None = None) -> None:
         self._subs = list(subs or [])
+        self._fail_ids = set(fail_ids or ())
         self.deleted: list[str] = []
 
     def list_subscriptions(self) -> list[PrSubscription]:
         return list(self._subs)
 
     def delete_subscription(self, sub_id: str) -> None:
+        if sub_id in self._fail_ids:
+            raise PrEventsError(f"delete failed for {sub_id}")
         self.deleted.append(sub_id)
 
 
@@ -252,3 +255,141 @@ def test_auto_unwatch_on_pr_merge_and_control_shutdown(tmp_path: Path) -> None:
         assert _wait_until(lambda: not read_sock.exists() and not ctl_sock.exists())
     finally:
         daemon.stop()
+
+
+def test_sweep_filters_by_repo_and_continues_on_delete_error(tmp_path: Path) -> None:
+    read_sock, ctl_sock = tmp_path / "r.sock", tmp_path / "c.sock"
+    sub_mgr = _FakeSubManager(
+        [
+            PrSubscription("sub-fail", "https://github.com/org/repo/pull/1", ()),
+            PrSubscription("sub-other-repo", "https://github.com/org/other/pull/2", ()),
+            PrSubscription("sub-ok", "https://github.com/org/repo/pull/3", ()),
+        ],
+        fail_ids={"sub-fail"},
+    )
+    cfg = EventHubConfig(
+        repo="org/repo",
+        read_socket=str(read_sock),
+        ctl_socket=str(ctl_sock),
+        enable_webhook=False,
+        sweep_stale_subscriptions=True,
+        rest_client_factory=lambda _o, _n: _FakeRestClient(),
+        subscription_manager_factory=lambda _o, _n: sub_mgr,
+    )
+    daemon = EventHubDaemon(cfg)
+    daemon.start()
+    try:
+        assert sub_mgr.deleted == ["sub-ok"]
+    finally:
+        daemon.stop()
+
+
+def test_control_invalid_repo_returns_400_and_idle_sse_survives_timeout(tmp_path: Path) -> None:
+    read_sock, ctl_sock = tmp_path / "r.sock", tmp_path / "c.sock"
+    cfg = EventHubConfig(
+        repo="org/repo",
+        read_socket=str(read_sock),
+        ctl_socket=str(ctl_sock),
+        enable_webhook=False,
+        sweep_stale_subscriptions=False,
+        rest_client_factory=lambda _o, _n: _FakeRestClient(),
+    )
+    daemon = EventHubDaemon(cfg)
+    daemon.start()
+    client = EventHubClient(read_socket=str(read_sock), ctl_socket=str(ctl_sock), timeout=0.2)
+    try:
+        with pytest.raises(EventHubClientError) as exc_watch:
+            client.watch("invalid-repo", 1)
+        assert exc_watch.value.status == 400
+
+        with pytest.raises(EventHubClientError) as exc_refresh:
+            client.refresh(repo="invalid-repo")
+        assert exc_refresh.value.status == 400
+
+        def _publish_after_idle() -> None:
+            time.sleep(0.65)
+            daemon.update_board("org/repo", {"columns": ["Done"]})
+
+        t = threading.Thread(target=_publish_after_idle, daemon=True)
+        t.start()
+        events = list(client.stream_events(since=0, max_events=1))
+        t.join(timeout=2.0)
+        assert len(events) == 1
+        assert events[0]["event_type"] == "board.updated"
+    finally:
+        daemon.stop()
+
+
+def test_lifecycle_races_stop_during_sweep_and_unwatch_during_refresh(tmp_path: Path) -> None:
+    read_sock, ctl_sock = tmp_path / "r.sock", tmp_path / "c.sock"
+    webhook_started: list[bool] = []
+    sweep_entered = threading.Event()
+    sweep_release = threading.Event()
+
+    class _BlockingSubManager:
+        def list_subscriptions(self) -> list[PrSubscription]:
+            sweep_entered.set()
+            sweep_release.wait(timeout=2.0)
+            return []
+
+        def delete_subscription(self, sub_id: str) -> None:
+            del sub_id
+
+    def _webhook_factory(_repo: str, on_event: Any, _on_fb: Any, _iv: float) -> _FakeWebhookForwarder:
+        fwd = _FakeWebhookForwarder(on_event)
+        webhook_started.append(True)
+        return fwd
+
+    cfg = EventHubConfig(
+        repo="org/repo",
+        read_socket=str(read_sock),
+        ctl_socket=str(ctl_sock),
+        enable_webhook=True,
+        sweep_stale_subscriptions=True,
+        rest_client_factory=lambda _o, _n: _FakeRestClient(),
+        subscription_manager_factory=lambda _o, _n: _BlockingSubManager(),
+        webhook_forwarder_factory=_webhook_factory,
+    )
+    daemon = EventHubDaemon(cfg)
+    start_thread = threading.Thread(target=daemon.start, daemon=True)
+    start_thread.start()
+    assert sweep_entered.wait(timeout=2.0)
+    daemon.stop()
+    sweep_release.set()
+    start_thread.join(timeout=2.0)
+    assert webhook_started == []
+
+    refresh_entered = threading.Event()
+    refresh_release = threading.Event()
+    stream = _FakePrStream()
+
+    class _SlowRest(_FakeRestClient):
+        def get_pr(self, number: int) -> RestResponse:
+            refresh_entered.set()
+            refresh_release.wait(timeout=2.0)
+            return super().get_pr(number)
+
+    cfg2 = EventHubConfig(
+        repo="org/repo",
+        read_socket=str(read_sock),
+        ctl_socket=str(ctl_sock),
+        enable_webhook=False,
+        sweep_stale_subscriptions=False,
+        rest_client_factory=lambda _o, _n: _SlowRest(),
+        pr_stream_factory=lambda _o, _n, _pr, _c, _iv: stream,
+    )
+    daemon2 = EventHubDaemon(cfg2)
+    daemon2.start()
+    try:
+        watch_res: list[dict[str, Any]] = []
+        wt = threading.Thread(target=lambda: watch_res.append(daemon2.watch("org/repo", 42)), daemon=True)
+        wt.start()
+        assert refresh_entered.wait(timeout=2.0)
+        assert daemon2.unwatch("org/repo", 42)["unwatched"] is True
+        refresh_release.set()
+        wt.join(timeout=2.0)
+        assert watch_res[0]["watching"] is False
+        assert stream.closed is True
+        assert daemon2.health()["watched_prs"] == []
+    finally:
+        daemon2.stop()

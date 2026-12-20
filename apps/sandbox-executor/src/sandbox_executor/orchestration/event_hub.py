@@ -110,25 +110,44 @@ class EventHubDaemon:
             self._paths, self._servers, self._server_threads, self._started = paths, servers, threads, True
         self._post_start()
 
+    def _sweep_stale_subscriptions(self) -> None:
+        try:
+            owner, name = _split_repo(self._config.repo)
+            factory = self._config.subscription_manager_factory
+            mgr = factory(owner, name) if factory else PrSubscriptionManager(owner, name)
+            prefix = f"https://github.com/{owner}/{name}/pull/"
+            subs = mgr.list_subscriptions()
+        except (PrEventsError, ValueError):
+            logger.warning("event_hub_sweep_error repo=%s", self._config.repo)
+            return
+        for sub in subs:
+            if not sub.resource_url.startswith(prefix):
+                continue
+            try:
+                mgr.delete_subscription(sub.id)
+            except PrEventsError:
+                logger.warning("event_hub_sweep_delete_error repo=%s sub_id=%s", self._config.repo, sub.id)
+
     def _post_start(self) -> None:
         if self._config.sweep_stale_subscriptions:
-            try:
-                owner, name = _split_repo(self._config.repo)
-                factory = self._config.subscription_manager_factory
-                mgr = factory(owner, name) if factory else PrSubscriptionManager(owner, name)
-                for sub in mgr.list_subscriptions():
-                    mgr.delete_subscription(sub.id)
-            except (PrEventsError, ValueError):
-                logger.warning("event_hub_sweep_error repo=%s", self._config.repo)
-        if self._config.enable_webhook:
-            factory, interval = self._config.webhook_forwarder_factory, self._config.webhook_fallback_interval
-            cfg = WebhookForwarderConfig(fallback_interval=interval)
-            self._webhook = (
+            self._sweep_stale_subscriptions()
+        if not self._config.enable_webhook:
+            return
+        factory, interval = self._config.webhook_forwarder_factory, self._config.webhook_fallback_interval
+        cfg = WebhookForwarderConfig(fallback_interval=interval)
+        with self._lock:
+            if not self._started or self._stop_event.is_set():
+                return
+            webhook = (
                 factory(self._config.repo, self._on_webhook_event, self._refresh_open_prs, interval)
                 if factory
                 else WebhookForwarder(self._config.repo, self._on_webhook_event, self._refresh_open_prs, cfg)
             )
-            self._webhook.start()
+            self._webhook = webhook
+            webhook.start()
+
+    def request_stop(self) -> None:
+        self._stop_event.set()
 
     def wait_until_stopped(self) -> None:
         self._stop_event.wait()
@@ -213,11 +232,15 @@ class EventHubDaemon:
             except PrEventsError:
                 logger.warning("event_hub_stream_close_error repo=%s pr=%s", repo, pr_number)
             with self._lock:
-                self._watchers.pop((repo, pr_number), None)
+                entry = self._watchers.get((repo, pr_number))
+                if entry is not None and entry[0] is stream:
+                    self._watchers.pop((repo, pr_number), None)
 
     def watch(self, repo: str, pr_number: int) -> dict[str, Any]:
         key = (repo, pr_number)
         with self._lock:
+            if not self._started or self._stop_event.is_set():
+                return {"watching": False, "repo": repo, "pr": pr_number, "already_watching": False}
             if key in self._watchers:
                 return {"watching": True, "repo": repo, "pr": pr_number, "already_watching": True}
             owner, name = _split_repo(repo)
@@ -233,7 +256,18 @@ class EventHubDaemon:
             self._refresh_pr(repo, pr_number)
         except RestClientError as exc:
             logger.warning("event_hub_initial_refresh_error repo=%s pr=%s status=%s", repo, pr_number, exc.status)
-        thread.start()
+        with self._lock:
+            active = self._started and not self._stop_event.is_set() and self._watchers.get(key) == (stream, thread)
+            if active:
+                thread.start()
+            elif self._watchers.get(key) == (stream, thread):
+                self._watchers.pop(key, None)
+        if not active:
+            try:
+                stream.close()
+            except PrEventsError:
+                logger.warning("event_hub_stream_close_error repo=%s pr=%s", repo, pr_number)
+            return {"watching": False, "repo": repo, "pr": pr_number, "already_watching": False}
         return {"watching": True, "repo": repo, "pr": pr_number, "already_watching": False}
 
     def unwatch(self, repo: str, pr_number: int) -> dict[str, Any]:

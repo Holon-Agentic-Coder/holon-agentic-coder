@@ -67,7 +67,7 @@ def _run_start(args: argparse.Namespace) -> int:
     previous: dict[int, Any] = {}
 
     def _handle_signal(_signum: int, _frame: Any) -> None:
-        daemon.stop()
+        daemon.request_stop()
 
     in_main = threading.current_thread() is threading.main_thread()
     if in_main:

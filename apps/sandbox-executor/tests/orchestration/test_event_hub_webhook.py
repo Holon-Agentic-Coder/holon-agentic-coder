@@ -4,6 +4,7 @@ import http.client
 import io
 import json
 import logging
+import subprocess
 import threading
 import time
 from typing import Any
@@ -249,3 +250,30 @@ def test_unexpected_exit_after_push_transitions_to_fallback() -> None:
         assert "webhook disconnected" in (fwd.status()["reason"] or "")
     finally:
         fwd.stop()
+
+
+def test_spawn_uses_devnull_stdout_and_drains_stderr_without_blocking() -> None:
+    spawn_kwargs: list[dict[str, Any]] = []
+    proc = _FakeProcess(exit_code=None, stderr_text="\n".join(f"noise line {i}" for i in range(100)) + "\n")
+
+    def _fake_popen(argv: list[str], **kwargs: Any) -> _FakeProcess:
+        del argv
+        spawn_kwargs.append(kwargs)
+        return proc
+
+    cfg = WebhookForwarderConfig(
+        popen=_fake_popen,
+        which=lambda _: "/usr/bin/gh",
+        startup_timeout=0.05,
+        fallback_interval=0.1,
+    )
+    fwd = WebhookForwarder("org/repo", on_event=lambda _: None, config=cfg)
+    fwd.start()
+    try:
+        assert _wait_until(lambda: fwd.status()["mode"] == "push")
+        assert spawn_kwargs[0]["stdout"] is subprocess.DEVNULL
+        assert spawn_kwargs[0]["stderr"] is subprocess.PIPE
+        assert _wait_until(lambda: len(fwd._stderr_lines) == 32)
+    finally:
+        fwd.stop()
+        assert proc.stderr.closed is True

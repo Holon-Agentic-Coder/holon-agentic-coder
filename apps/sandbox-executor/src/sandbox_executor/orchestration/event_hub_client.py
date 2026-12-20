@@ -33,13 +33,14 @@ class _UnixHTTPConnection(http.client.HTTPConnection):
     def __init__(self, socket_path: str, timeout: float | None = None) -> None:
         super().__init__("localhost", timeout=timeout)
         self._socket_path = str(Path(socket_path).expanduser())
+        self.stream_sock: socket.socket | None = None
 
     def connect(self) -> None:
         sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         if self.timeout is not None:
             sock.settimeout(self.timeout)
         sock.connect(self._socket_path)
-        self.sock = sock
+        self.sock = self.stream_sock = sock
 
 
 def _build_query(params: Mapping[str, Any]) -> str:
@@ -168,7 +169,11 @@ class _HubHandler(BaseHTTPRequestHandler):
                 events = store.wait_for(
                     lambda c=cursor: store.events_since(c, repo=repo, pr_number=pr_num) or None, 0.5
                 )
-                for ev in events or ():
+                if not events:
+                    self.wfile.write(b": keepalive\n\n")
+                    self.wfile.flush()
+                    continue
+                for ev in events:
                     self.wfile.write(f"id: {ev.seq}\ndata: {json.dumps(ev.to_dict())}\n\n".encode())
                     self.wfile.flush()
                     cursor = ev.seq
@@ -188,7 +193,10 @@ class _HubHandler(BaseHTTPRequestHandler):
         if not isinstance(body, dict):
             self._send_json(400, {"error": "expected json object"})
             return
-        self._dispatch_control(urlparse(self.path).path, body)
+        try:
+            self._dispatch_control(urlparse(self.path).path, body)
+        except ValueError as exc:
+            self._send_json(400, {"error": str(exc)})
 
     def _dispatch_control(self, path: str, body: dict[str, Any]) -> None:
         daemon, repo = self._hub().daemon, body.get("repo")
@@ -217,10 +225,7 @@ class _HubHandler(BaseHTTPRequestHandler):
 
 class EventHubClient:
     def __init__(
-        self,
-        read_socket: str = DEFAULT_READ_SOCKET,
-        ctl_socket: str = DEFAULT_CTL_SOCKET,
-        timeout: float = 30.0,
+        self, read_socket: str = DEFAULT_READ_SOCKET, ctl_socket: str = DEFAULT_CTL_SOCKET, timeout: float = 30.0
     ) -> None:
         self._read_socket, self._ctl_socket, self._timeout = read_socket, ctl_socket, timeout
 
@@ -289,6 +294,8 @@ class EventHubClient:
                 raise EventHubClientError(f"event hub stream error: {exc}") from exc
             if resp.status != 200:
                 raise EventHubClientError(_parse_error_message(resp.read(), resp.status), status=resp.status)
+            if conn.stream_sock is not None:
+                conn.stream_sock.settimeout(None)
             yield from self._iter_sse_frames(resp, max_events)
         finally:
             conn.close()
@@ -336,12 +343,8 @@ class EventHubClient:
         return self._request_json(self._ctl_socket, "POST", "/board", body={"repo": repo, "snapshot": dict(snapshot)})
 
     def refresh(self, repo: str | None = None, pr_number: int | None = None) -> dict[str, Any]:
-        payload: dict[str, Any] = {}
-        if repo is not None:
-            payload["repo"] = repo
-        if pr_number is not None:
-            payload["pr"] = pr_number
-        return self._request_json(self._ctl_socket, "POST", "/refresh", body=payload)
+        body = {k: v for k, v in (("repo", repo), ("pr", pr_number)) if v is not None}
+        return self._request_json(self._ctl_socket, "POST", "/refresh", body=body)
 
     def shutdown(self) -> dict[str, Any]:
         return self._request_json(self._ctl_socket, "POST", "/shutdown", body={})

@@ -6,7 +6,9 @@ import shutil
 import subprocess
 import threading
 import time
+from collections import deque
 from collections.abc import Callable, Mapping
+from contextlib import suppress
 from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, cast
@@ -31,11 +33,7 @@ class WebhookEvent:
     occurred_at: str
 
     def to_summary(self) -> dict[str, Any]:
-        return {
-            "action": self.action,
-            "number": self.number,
-            "project_item_id": self.project_item_id,
-        }
+        return {"action": self.action, "number": self.number, "project_item_id": self.project_item_id}
 
 
 @dataclass(frozen=True)
@@ -51,17 +49,11 @@ class WebhookForwarderConfig:
 
 
 def _first_int(*values: Any) -> int | None:
-    for value in values:
-        if isinstance(value, int) and not isinstance(value, bool):
-            return value
-    return None
+    return next((v for v in values if isinstance(v, int) and not isinstance(v, bool)), None)
 
 
 def _first_str(*values: Any) -> str | None:
-    for value in values:
-        if isinstance(value, str) and value:
-            return value
-    return None
+    return next((v for v in values if isinstance(v, str) and v), None)
 
 
 def _extract_webhook_event(event_type: str, payload: Mapping[str, Any], default_repo: str) -> WebhookEvent:
@@ -84,23 +76,29 @@ def _extract_webhook_event(event_type: str, payload: Mapping[str, Any], default_
     )
 
 
-def _read_stderr_reason(process: Any, fallback: str) -> str:
+def _drain_stderr(stream: Any, lines: deque[str]) -> None:
+    with suppress(OSError, ValueError):
+        for line in stream:
+            text = line.decode("utf-8", errors="replace") if isinstance(line, bytes) else str(line)
+            if stripped := text.strip():
+                lines.append(stripped)
+
+
+def _read_stderr_reason(process: Any, drained: deque[str], fallback: str) -> str:
+    if drained:
+        return _sanitize_error_text(drained[0])
     stderr_stream = getattr(process, "stderr", None)
-    if stderr_stream is None:
-        return _sanitize_error_text(fallback)
-    try:
-        raw = stderr_stream.read()
-    except (OSError, ValueError):
-        return _sanitize_error_text(fallback)
-    if isinstance(raw, bytes):
-        raw = raw.decode("utf-8", errors="replace")
-    lines = [line.strip() for line in str(raw).splitlines() if line.strip()]
-    return _sanitize_error_text(lines[0] if lines else fallback)
+    if stderr_stream is not None:
+        with suppress(OSError, ValueError):
+            raw = stderr_stream.read()
+            text = raw.decode("utf-8", errors="replace") if isinstance(raw, bytes) else str(raw)
+            if lines := [line.strip() for line in text.splitlines() if line.strip()]:
+                return _sanitize_error_text(lines[0])
+    return _sanitize_error_text(fallback)
 
 
 class _LoopbackWebhookServer(ThreadingHTTPServer):
-    daemon_threads = True
-    allow_reuse_address = True
+    daemon_threads = allow_reuse_address = True
 
     def __init__(self, forwarder: WebhookForwarder) -> None:
         self.forwarder = forwarder
@@ -126,10 +124,7 @@ class _WebhookHandler(BaseHTTPRequestHandler):
     def _reject_method(self) -> None:
         self._send_json(405, {"error": "method not allowed"})
 
-    do_GET = _reject_method
-    do_PUT = _reject_method
-    do_DELETE = _reject_method
-    do_PATCH = _reject_method
+    do_GET = do_PUT = do_DELETE = do_PATCH = _reject_method
 
     def do_POST(self) -> None:
         try:
@@ -165,19 +160,16 @@ class WebhookForwarder:
         on_fallback: Callable[[str], None] | None = None,
         config: WebhookForwarderConfig | None = None,
     ) -> None:
-        self._repo = repo
-        self._on_event = on_event
-        self._on_fallback = on_fallback
+        self._repo, self._on_event, self._on_fallback = repo, on_event, on_fallback
         self._config = config or WebhookForwarderConfig()
-        self._lock = threading.Lock()
-        self._stop_event = threading.Event()
-        self._mode = "stopped"
-        self._reason: str | None = None
-        self._last_event_at: str | None = None
+        self._lock, self._stop_event = threading.Lock(), threading.Event()
+        self._mode, self._reason, self._last_event_at = "stopped", None, None
         self._server: _LoopbackWebhookServer | None = None
         self._server_thread: threading.Thread | None = None
         self._supervisor_thread: threading.Thread | None = None
         self._process: Any | None = None
+        self._stderr_lines: deque[str] = deque(maxlen=32)
+        self._stderr_thread: threading.Thread | None = None
 
     @property
     def max_body_bytes(self) -> int:
@@ -239,18 +231,40 @@ class WebhookForwarder:
             f"--url={target_url}",
         ]
         try:
-            return cfg.popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, cwd=cfg.cwd, env=cfg.env)
+            return cfg.popen(
+                argv, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, cwd=cfg.cwd, env=cfg.env
+            )
         except OSError as exc:
             logger.warning("webhook_forward_error category=os_error")
             self._set_state("fallback", f"gh webhook forward spawn failed: {exc}")
             return None
+
+    def _start_stderr_drain(self, process: Any) -> None:
+        stderr_stream = getattr(process, "stderr", None)
+        lines: deque[str] = deque(maxlen=32)
+        thread = (
+            threading.Thread(target=_drain_stderr, args=(stderr_stream, lines), daemon=True)
+            if stderr_stream is not None
+            else None
+        )
+        with self._lock:
+            self._stderr_lines, self._stderr_thread = lines, thread
+        if thread is not None:
+            thread.start()
+
+    def _collect_stderr_reason(self, process: Any, fallback: str) -> str:
+        with self._lock:
+            thread, lines = self._stderr_thread, self._stderr_lines
+        if thread is not None and thread.is_alive():
+            thread.join(timeout=0.5)
+        return _read_stderr_reason(process, lines, fallback)
 
     def _await_startup(self, process: Any) -> bool:
         deadline = self._config.clock() + max(0.0, self._config.startup_timeout)
         while not self._stop_event.is_set():
             code = process.poll()
             if code is not None:
-                reason = _read_stderr_reason(process, f"gh webhook forward exited with code {code}")
+                reason = self._collect_stderr_reason(process, f"gh webhook forward exited with code {code}")
                 self._set_state("fallback", reason)
                 return False
             if self._config.clock() >= deadline:
@@ -277,6 +291,7 @@ class WebhookForwarder:
             return
         with self._lock:
             self._process = process
+        self._start_stderr_drain(process)
         if not self._await_startup(process):
             self._terminate_process()
             if not self._stop_event.is_set():
@@ -286,7 +301,7 @@ class WebhookForwarder:
         while not self._stop_event.is_set():
             code = process.poll()
             if code is not None:
-                reason = _read_stderr_reason(process, f"gh webhook forward exited with code {code}")
+                reason = self._collect_stderr_reason(process, f"gh webhook forward exited with code {code}")
                 self._terminate_process()
                 self._set_state("fallback", reason)
                 self._run_fallback_loop()
@@ -296,6 +311,7 @@ class WebhookForwarder:
     def _terminate_process(self) -> None:
         with self._lock:
             process, self._process = self._process, None
+            stderr_thread, self._stderr_thread = self._stderr_thread, None
         if process is None:
             return
         try:
@@ -308,6 +324,12 @@ class WebhookForwarder:
                 process.wait(timeout=3.0)
         except (OSError, subprocess.TimeoutExpired):
             logger.warning("webhook_forward_error category=teardown_error")
+        stderr_stream = getattr(process, "stderr", None)
+        if stderr_stream is not None:
+            with suppress(OSError, ValueError):
+                stderr_stream.close()
+        if stderr_thread is not None and stderr_thread.is_alive():
+            stderr_thread.join(timeout=1.0)
 
     def stop(self) -> None:
         self._stop_event.set()
@@ -319,8 +341,7 @@ class WebhookForwarder:
         if server is not None:
             server.shutdown()
             server.server_close()
-        if server_thread is not None and server_thread.is_alive():
-            server_thread.join(timeout=3.0)
-        if supervisor_thread is not None and supervisor_thread.is_alive():
-            supervisor_thread.join(timeout=3.0)
+        for thread in (server_thread, supervisor_thread):
+            if thread is not None and thread.is_alive():
+                thread.join(timeout=3.0)
         self._set_state("stopped", None)

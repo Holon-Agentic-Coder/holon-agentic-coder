@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import signal
 import threading
 import time
 from pathlib import Path
@@ -150,3 +151,45 @@ def test_event_hub_daemon_config_defaults() -> None:
     cfg = EventHubConfig(repo="org/repo")
     daemon = EventHubDaemon(cfg)
     assert daemon.store.latest_seq() == 0
+
+
+def test_event_hub_signal_handler_uses_request_stop(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    events: list[str] = []
+    handlers: dict[int, Any] = {}
+
+    class _FakeDaemon:
+        def __init__(self, _cfg: EventHubConfig) -> None:
+            pass
+
+        def start(self) -> None:
+            events.append("start")
+
+        def wait_until_stopped(self) -> None:
+            events.append("wait")
+            handlers[signal.SIGTERM](signal.SIGTERM, None)
+
+        def request_stop(self) -> None:
+            events.append("request_stop")
+
+        def stop(self) -> None:
+            events.append("stop")
+
+    monkeypatch.setattr(event_hub_cmd, "EventHubDaemon", _FakeDaemon)
+    monkeypatch.setattr(signal, "getsignal", lambda _sig: signal.SIG_DFL)
+    monkeypatch.setattr(signal, "signal", lambda sig, fn: handlers.__setitem__(sig, fn))
+
+    parser = build_parser()
+    args = parser.parse_args(
+        [
+            "event-hub",
+            "start",
+            "--repo",
+            "org/repo",
+            "--read-socket",
+            str(tmp_path / "r.sock"),
+            "--ctl-socket",
+            str(tmp_path / "c.sock"),
+        ]
+    )
+    assert event_hub_cmd.run(args) == 0
+    assert events == ["start", "wait", "request_stop", "stop"]

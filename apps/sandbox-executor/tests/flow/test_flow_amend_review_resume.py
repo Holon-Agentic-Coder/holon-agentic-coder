@@ -223,6 +223,7 @@ def _stub_review_boundaries(monkeypatch: pytest.MonkeyPatch, harness: ReviewResu
         "sandbox_executor.flow.review.loop_iteration.run_ensemble",
         lambda request, *, size=3, **kwargs: _approved_reviewers(size),
     )
+
     def fake_inspect_ci(inputs: Any, context: FlowContext) -> CiInspection:
         if inputs.effective_dry_run:
             return real_inspect_ci(inputs, context)
@@ -356,4 +357,3 @@ def test_dry_run_scope_only_review_resume_keeps_execution_branch(
     assert context.review_iterations_done < _SPENT_ITERATIONS
     assert review_resume_harness.amendment_rows == []
     assert checkpoint_file.read_bytes() == before_bytes
-

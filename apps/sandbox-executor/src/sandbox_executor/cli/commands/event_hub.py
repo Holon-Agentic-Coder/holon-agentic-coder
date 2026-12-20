@@ -99,27 +99,29 @@ def _print_status(payload: dict[str, Any], as_json: bool) -> None:
     )
 
 
-def run(args: argparse.Namespace) -> int:
+def _run_client_action(args: argparse.Namespace) -> int:
     action = args.event_hub_action
-    if action == "start":
+    if action == "stop":
+        print(json.dumps(EventHubClient(ctl_socket=args.ctl_socket).shutdown()))
+        return 0
+    if action == "watch":
+        print(json.dumps(EventHubClient(ctl_socket=args.ctl_socket).watch(args.repo, args.pr)))
+        return 0
+    if action == "unwatch":
+        print(json.dumps(EventHubClient(ctl_socket=args.ctl_socket).unwatch(args.repo, args.pr)))
+        return 0
+    if action == "status":
+        _print_status(EventHubClient(read_socket=args.read_socket).get_health(), args.json)
+        return 0
+    print(f"Error: unknown action {action}", file=sys.stderr)
+    return 2
+
+
+def run(args: argparse.Namespace) -> int:
+    if args.event_hub_action == "start":
         return _run_start(args)
     try:
-        if action == "stop":
-            result = EventHubClient(ctl_socket=args.ctl_socket).shutdown()
-            print(json.dumps(result))
-        elif action == "watch":
-            result = EventHubClient(ctl_socket=args.ctl_socket).watch(args.repo, args.pr)
-            print(json.dumps(result))
-        elif action == "unwatch":
-            result = EventHubClient(ctl_socket=args.ctl_socket).unwatch(args.repo, args.pr)
-            print(json.dumps(result))
-        elif action == "status":
-            payload = EventHubClient(read_socket=args.read_socket).get_health()
-            _print_status(payload, args.json)
-        else:
-            print(f"Error: unknown action {action}", file=sys.stderr)
-            return 2
+        return _run_client_action(args)
     except EventHubClientError as exc:
         print(f"Error: {exc.message}", file=sys.stderr)
         return 1
-    return 0

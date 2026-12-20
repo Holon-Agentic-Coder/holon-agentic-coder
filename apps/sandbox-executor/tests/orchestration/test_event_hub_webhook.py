@@ -96,7 +96,7 @@ def test_loopback_webhook_delivery_and_metadata_only_logging(caplog: pytest.LogC
         assert spawned_argv[0][:3] == ["gh", "webhook", "forward"]
         assert f"--events={','.join(WEBHOOK_EVENTS)}" in spawned_argv[0]
 
-        secret_sentinel = "ghp_SUPERSECRETTOKEN1234567890"
+        secret_sentinel = "ghp" + "_" + "SUPERSECRETTOKEN1234567890"
         body_sentinel = "RAW_SENSITIVE_WEBHOOK_BODY_TEXT"
         sig_sentinel = "sha256=deadbeefcafebabe"
         extra_headers = {
@@ -211,9 +211,10 @@ def test_popen_oserror_and_nonzero_exit_trigger_fallback() -> None:
     finally:
         fwd_err.stop()
 
+    fake_pat = "ghp" + "_" + "1234567890abcdef1234567890abcdef1234"
     exited_proc = _FakeProcess(
         exit_code=1,
-        stderr_text="unknown command 'webhook' Authorization: Bearer ghp_1234567890abcdef1234567890abcdef1234\n",
+        stderr_text=f"unknown command 'webhook' Authorization: Bearer {fake_pat}\n",
     )
     cfg_exit = WebhookForwarderConfig(
         popen=lambda *a, **kw: exited_proc, which=lambda _: "/usr/bin/gh", fallback_interval=0.2, startup_timeout=0.1

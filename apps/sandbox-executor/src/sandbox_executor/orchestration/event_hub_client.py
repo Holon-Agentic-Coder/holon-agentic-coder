@@ -100,31 +100,36 @@ class _HubHandler(BaseHTTPRequestHandler):
 
     do_PUT = do_DELETE = do_PATCH = _reject
 
+    def _get_open_prs(self, params: Mapping[str, list[str]]) -> None:
+        repo = _q(params, "repo")
+        snap = self._hub().daemon.store.get_open_prs(repo)
+        self._send_json(200, snap.to_dict() if snap else {"repo": repo, "prs": [], "files_by_pr": {}})
+
+    def _get_board(self, params: Mapping[str, list[str]]) -> None:
+        snap = self._hub().daemon.store.get_board_snapshot(_q(params, "repo"))
+        self._send_json(200, snap.to_dict()) if snap else self._send_json(404, {"error": "not found"})
+
     def do_GET(self) -> None:
         if not self._hub().read_only:
             self._reject()
             return
         parsed = urlparse(self.path)
-        path, params, store = parsed.path, parse_qs(parsed.query), self._hub().daemon.store
+        path, params = parsed.path, parse_qs(parsed.query)
         if path in _CONTROL_PATHS:
             self._send_json(403, {"error": "control route forbidden on read-only socket"})
-        elif path == "/health":
-            self._send_json(200, self._hub().daemon.health())
-        elif path == "/open-prs":
-            repo = _q(params, "repo")
-            snap = store.get_open_prs(repo)
-            self._send_json(200, snap.to_dict() if snap else {"repo": repo, "prs": [], "files_by_pr": {}})
-        elif path == "/board":
-            snap = store.get_board_snapshot(_q(params, "repo"))
-            self._send_json(200, snap.to_dict()) if snap else self._send_json(404, {"error": "not found"})
-        elif path.startswith("/pr/"):
+            return
+        if path.startswith("/pr/"):
             self._handle_pr_or_wait(path[4:], params, is_wait=False)
-        elif path == "/events/wait":
-            self._handle_pr_or_wait("", params, is_wait=True)
-        elif path == "/events/stream":
-            self._stream_events(params)
-        else:
-            self._send_json(404, {"error": "not found"})
+            return
+        routes = {
+            "/health": lambda p: self._send_json(200, self._hub().daemon.health()),
+            "/open-prs": self._get_open_prs,
+            "/board": self._get_board,
+            "/events/wait": lambda p: self._handle_pr_or_wait("", p, is_wait=True),
+            "/events/stream": self._stream_events,
+        }
+        handler = routes.get(path)
+        handler(params) if handler is not None else self._send_json(404, {"error": "not found"})
 
     def _handle_pr_or_wait(self, pr_part: str, params: Mapping[str, list[str]], *, is_wait: bool) -> None:
         try:

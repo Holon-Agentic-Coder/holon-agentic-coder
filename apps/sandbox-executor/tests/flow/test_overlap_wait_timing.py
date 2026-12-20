@@ -43,6 +43,12 @@ def _context(tmp_path: Path) -> tuple[FlowContext, Path]:
     return context, checkpoint_path
 
 
+def _reload(checkpoint_path: Path) -> FlowContext:
+    context = load_checkpoint(str(checkpoint_path)).context
+    context.checkpoint_path = str(checkpoint_path)
+    return context
+
+
 def test_admission_record_serializes_and_round_trips_waited_until():
     without_wait = AdmissionRecord(ADMISSION_ADMITTED)
     assert "waited_until" not in without_wait.to_dict()
@@ -94,7 +100,7 @@ def test_repeated_refusals_and_admission_record_one_overlap_wait_in_checkpoint(t
     assert not record_admission(context, first_refusal).admitted
     assert not record_admission(context, second_refusal).admitted
 
-    reloaded_blocked = load_checkpoint(str(checkpoint_path)).context
+    reloaded_blocked = _reload(checkpoint_path)
     assert reloaded_blocked.admission is not None
     assert reloaded_blocked.admission["state"] == "blocked"
     assert reloaded_blocked.admission["blocked_since"] == FIRST_REFUSAL
@@ -103,7 +109,7 @@ def test_repeated_refusals_and_admission_record_one_overlap_wait_in_checkpoint(t
 
     assert record_admission(reloaded_blocked, AdmissionDecision(True)).admitted
 
-    reloaded_admitted = load_checkpoint(str(checkpoint_path)).context
+    reloaded_admitted = _reload(checkpoint_path)
     assert reloaded_admitted.admission == {
         "state": ADMISSION_ADMITTED,
         "waited_since": FIRST_REFUSAL,
@@ -125,16 +131,17 @@ def test_already_admitted_resume_preserves_overlap_wait_without_duplicate_log(tm
     record_admission(context, AdmissionDecision(False, blocked_by=_blocked_entry(7)))
     record_admission(context, AdmissionDecision(True))
 
-    resumed = load_checkpoint(str(checkpoint_path)).context
+    resumed = _reload(checkpoint_path)
     resumed.logs.clear()
     assert record_admission(resumed, AdmissionDecision(True)).admitted
 
-    assert resumed.admission == {
+    reloaded = _reload(checkpoint_path)
+    assert reloaded.admission == {
         "state": ADMISSION_ADMITTED,
         "waited_since": FIRST_REFUSAL,
         "waited_until": ADMITTED_AT,
     }
-    assert resumed.step_timings["overlap_wait"] == {
+    assert reloaded.step_timings["overlap_wait"] == {
         "stage": FlowStage.EXECUTE.value,
         "wall_seconds": 750.5,
         "metadata": {"start_time": FIRST_REFUSAL, "end_time": ADMITTED_AT},
@@ -162,5 +169,5 @@ def test_clock_skew_clamps_overlap_wait_wall_seconds_to_zero(tmp_path, monkeypat
     record_admission(context, AdmissionDecision(False, blocked_by=_blocked_entry(7)))
     assert record_admission(context, AdmissionDecision(True)).admitted
 
-    reloaded = load_checkpoint(str(checkpoint_path)).context
+    reloaded = _reload(checkpoint_path)
     assert reloaded.step_timings["overlap_wait"]["wall_seconds"] == 0.0

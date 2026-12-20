@@ -1,0 +1,324 @@
+from __future__ import annotations
+
+import json
+import logging
+import shutil
+import subprocess
+import threading
+import time
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import Any
+
+from sandbox_executor.flow.github.rest_client import RestClientError, _sanitize_error_text
+from sandbox_executor.orchestration.event_hub_store import utc_now_iso
+
+logger = logging.getLogger(__name__)
+
+WEBHOOK_EVENTS: tuple[str, ...] = ("issues", "projects_v2_item", "pull_request", "push")
+
+PopenCallable = Callable[..., Any]
+
+
+@dataclass(frozen=True)
+class WebhookEvent:
+    event_type: str
+    action: str | None
+    repo: str
+    number: int | None
+    project_item_id: str | None
+    occurred_at: str
+
+    def to_summary(self) -> dict[str, Any]:
+        return {
+            "action": self.action,
+            "number": self.number,
+            "project_item_id": self.project_item_id,
+        }
+
+
+@dataclass(frozen=True)
+class WebhookForwarderConfig:
+    popen: PopenCallable = subprocess.Popen
+    which: Callable[[str], str | None] | None = shutil.which
+    fallback_interval: float = 60.0
+    startup_timeout: float = 0.5
+    max_body_bytes: int = 1_048_576
+    clock: Callable[[], float] = time.monotonic
+    cwd: str | None = None
+    env: Mapping[str, str] | None = None
+
+
+def _first_int(*values: Any) -> int | None:
+    for value in values:
+        if isinstance(value, int) and not isinstance(value, bool):
+            return value
+    return None
+
+
+def _first_str(*values: Any) -> str | None:
+    for value in values:
+        if isinstance(value, str) and value:
+            return value
+    return None
+
+
+def _extract_webhook_event(event_type: str, payload: Mapping[str, Any], default_repo: str) -> WebhookEvent:
+    repo_obj = payload.get("repository")
+    repo_name = _first_str(repo_obj.get("full_name")) if isinstance(repo_obj, Mapping) else None
+    issue_obj = payload.get("issue") if isinstance(payload.get("issue"), Mapping) else {}
+    pr_obj = payload.get("pull_request") if isinstance(payload.get("pull_request"), Mapping) else {}
+    item_obj = payload.get("projects_v2_item") if isinstance(payload.get("projects_v2_item"), Mapping) else {}
+    raw_item_id = item_obj.get("node_id") or item_obj.get("id")
+    is_valid_id = isinstance(raw_item_id, (str, int)) and not isinstance(raw_item_id, bool)
+    project_item_id = str(raw_item_id) if is_valid_id else None
+    return WebhookEvent(
+        event_type=event_type or "unknown",
+        action=_first_str(payload.get("action")),
+        repo=repo_name or default_repo,
+        number=_first_int(pr_obj.get("number"), issue_obj.get("number"), payload.get("number")),
+        project_item_id=project_item_id,
+        occurred_at=utc_now_iso(),
+    )
+
+
+def _read_stderr_reason(process: Any, fallback: str) -> str:
+    stderr_stream = getattr(process, "stderr", None)
+    if stderr_stream is None:
+        return _sanitize_error_text(fallback)
+    try:
+        raw = stderr_stream.read()
+    except (OSError, ValueError):
+        return _sanitize_error_text(fallback)
+    if isinstance(raw, bytes):
+        raw = raw.decode("utf-8", errors="replace")
+    lines = [line.strip() for line in str(raw).splitlines() if line.strip()]
+    return _sanitize_error_text(lines[0] if lines else fallback)
+
+
+class _LoopbackWebhookServer(ThreadingHTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
+    def __init__(self, forwarder: WebhookForwarder) -> None:
+        self.forwarder = forwarder
+        super().__init__(("127.0.0.1", 0), _WebhookHandler)
+
+
+class _WebhookHandler(BaseHTTPRequestHandler):
+    server: _LoopbackWebhookServer
+
+    def log_message(self, format: str, *args: Any) -> None:
+        del format, args
+        logger.debug("webhook_http method=%s path=%s", self.command, self.path)
+
+    def _send_json(self, status: int, payload: Mapping[str, Any]) -> None:
+        body = json.dumps(payload).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _reject_method(self) -> None:
+        self._send_json(405, {"error": "method not allowed"})
+
+    do_GET = _reject_method
+    do_PUT = _reject_method
+    do_DELETE = _reject_method
+    do_PATCH = _reject_method
+
+    def do_POST(self) -> None:
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            self._send_json(400, {"error": "invalid content-length"})
+            return
+        max_bytes = self.server.forwarder.max_body_bytes
+        if length < 0 or length > max_bytes:
+            self._send_json(413, {"error": "payload too large"})
+            return
+        raw = self.rfile.read(length) if length else b"{}"
+        try:
+            decoded = json.loads(raw.decode("utf-8"))
+        except (ValueError, UnicodeDecodeError):
+            logger.warning("webhook_payload_rejected category=invalid_json")
+            self._send_json(400, {"error": "invalid json"})
+            return
+        if not isinstance(decoded, Mapping):
+            logger.warning("webhook_payload_rejected category=non_object_json")
+            self._send_json(400, {"error": "expected json object"})
+            return
+        event_type = self.headers.get("X-GitHub-Event", "").strip()
+        self.server.forwarder.handle_delivery(event_type, decoded)
+        self._send_json(202, {"accepted": True})
+
+
+class WebhookForwarder:
+    def __init__(
+        self,
+        repo: str,
+        on_event: Callable[[WebhookEvent], None],
+        on_fallback: Callable[[str], None] | None = None,
+        config: WebhookForwarderConfig | None = None,
+    ) -> None:
+        self._repo = repo
+        self._on_event = on_event
+        self._on_fallback = on_fallback
+        self._config = config or WebhookForwarderConfig()
+        self._lock = threading.Lock()
+        self._stop_event = threading.Event()
+        self._mode = "stopped"
+        self._reason: str | None = None
+        self._last_event_at: str | None = None
+        self._server: _LoopbackWebhookServer | None = None
+        self._server_thread: threading.Thread | None = None
+        self._supervisor_thread: threading.Thread | None = None
+        self._process: Any | None = None
+
+    @property
+    def max_body_bytes(self) -> int:
+        return self._config.max_body_bytes
+
+    @property
+    def url(self) -> str | None:
+        server = self._server
+        return f"http://127.0.0.1:{server.server_port}/webhook" if server is not None else None
+
+    def _set_state(self, mode: str, reason: str | None = None) -> None:
+        with self._lock:
+            self._mode = mode
+            self._reason = _sanitize_error_text(reason) if reason else None
+
+    def status(self) -> dict[str, Any]:
+        with self._lock:
+            return {
+                "mode": self._mode,
+                "last_event_at": self._last_event_at,
+                "fallback_interval": self._config.fallback_interval,
+                "reason": self._reason,
+            }
+
+    def handle_delivery(self, event_type: str, payload: Mapping[str, Any]) -> None:
+        event = _extract_webhook_event(event_type, payload, self._repo)
+        with self._lock:
+            self._last_event_at = event.occurred_at
+        logger.debug("webhook_event_received type=%s action=%s repo=%s", event.event_type, event.action, event.repo)
+        self._on_event(event)
+
+    def start(self) -> None:
+        with self._lock:
+            if self._server is not None:
+                return
+            self._stop_event.clear()
+            self._mode = "starting"
+            self._reason = None
+            server = _LoopbackWebhookServer(self)
+            self._server = server
+            self._server_thread = threading.Thread(
+                target=server.serve_forever, kwargs={"poll_interval": 0.1}, daemon=True
+            )
+            self._supervisor_thread = threading.Thread(target=self._supervise, daemon=True)
+            self._server_thread.start()
+            self._supervisor_thread.start()
+
+    def _spawn_forwarder(self, target_url: str) -> Any | None:
+        cfg = self._config
+        if cfg.which is not None and cfg.which("gh") is None:
+            self._set_state("fallback", "gh CLI not found")
+            return None
+        argv = [
+            "gh",
+            "webhook",
+            "forward",
+            f"--repo={self._repo}",
+            f"--events={','.join(WEBHOOK_EVENTS)}",
+            f"--url={target_url}",
+        ]
+        try:
+            return cfg.popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, cwd=cfg.cwd, env=cfg.env)
+        except OSError as exc:
+            logger.warning("webhook_forward_error category=os_error")
+            self._set_state("fallback", f"gh webhook forward spawn failed: {exc}")
+            return None
+
+    def _await_startup(self, process: Any) -> bool:
+        deadline = self._config.clock() + max(0.0, self._config.startup_timeout)
+        while not self._stop_event.is_set():
+            code = process.poll()
+            if code is not None:
+                reason = _read_stderr_reason(process, f"gh webhook forward exited with code {code}")
+                self._set_state("fallback", reason)
+                return False
+            if self._config.clock() >= deadline:
+                return True
+            self._stop_event.wait(min(0.05, max(0.0, deadline - self._config.clock())))
+        return False
+
+    def _run_fallback_loop(self) -> None:
+        while not self._stop_event.is_set():
+            if self._on_fallback is not None:
+                try:
+                    self._on_fallback(self._repo)
+                except (RestClientError, OSError, ValueError):
+                    logger.warning("webhook_fallback_error repo=%s category=callback_failed", self._repo)
+            self._stop_event.wait(self._config.fallback_interval)
+
+    def _supervise(self) -> None:
+        target_url = self.url
+        if target_url is None:
+            return
+        process = self._spawn_forwarder(target_url)
+        if process is None:
+            self._run_fallback_loop()
+            return
+        with self._lock:
+            self._process = process
+        if not self._await_startup(process):
+            self._terminate_process()
+            if not self._stop_event.is_set():
+                self._run_fallback_loop()
+            return
+        self._set_state("push", None)
+        while not self._stop_event.is_set():
+            code = process.poll()
+            if code is not None:
+                reason = _read_stderr_reason(process, f"gh webhook forward exited with code {code}")
+                self._terminate_process()
+                self._set_state("fallback", reason)
+                self._run_fallback_loop()
+                return
+            self._stop_event.wait(0.1)
+
+    def _terminate_process(self) -> None:
+        with self._lock:
+            process, self._process = self._process, None
+        if process is None:
+            return
+        try:
+            if process.poll() is None:
+                process.terminate()
+            try:
+                process.wait(timeout=3.0)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait(timeout=3.0)
+        except (OSError, subprocess.TimeoutExpired):
+            logger.warning("webhook_forward_error category=teardown_error")
+
+    def stop(self) -> None:
+        self._stop_event.set()
+        self._terminate_process()
+        with self._lock:
+            server, self._server = self._server, None
+            server_thread, self._server_thread = self._server_thread, None
+            supervisor_thread, self._supervisor_thread = self._supervisor_thread, None
+        if server is not None:
+            server.shutdown()
+            server.server_close()
+        if server_thread is not None and server_thread.is_alive():
+            server_thread.join(timeout=3.0)
+        if supervisor_thread is not None and supervisor_thread.is_alive():
+            supervisor_thread.join(timeout=3.0)
+        self._set_state("stopped", None)

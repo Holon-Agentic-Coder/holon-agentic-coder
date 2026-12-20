@@ -38,6 +38,7 @@ STAGE_ATTEMPT_SCHEMA: dict[str, str] = {
     "human_wait_seconds": "float seconds or not_measured",
     "idle_seconds": "float seconds or not_measured",
     "idle_cause": "string or not_measured",
+    TOKEN_DELTA_FIELD: "optional bool, present and true only on a per-stage token delta row",
 }
 
 

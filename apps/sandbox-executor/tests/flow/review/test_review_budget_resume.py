@@ -8,7 +8,7 @@ from sandbox_executor.flow import FlowContext, StageStatus, load_checkpoint, run
 from sandbox_executor.flow.github.ci_policy import summarise_ci_checks
 from sandbox_executor.flow.review import ci_noise_rerun, loop_resolver_step, records
 from sandbox_executor.flow.review.approval_gates import APPROVED_REVIEWERS, DiffGate, record_diff_gate
-from sandbox_executor.flow.review.budget_window import record_engine_loop_iterations
+from sandbox_executor.flow.review.budget_window import _record_engine_loop_iterations
 from sandbox_executor.review_accounting import (
     accounting_of,
     count_accounting,
@@ -190,7 +190,7 @@ def test_ci_label_hygiene_failure_after_unanimous_approval_does_not_increment_it
             sleep=lambda _seconds: None,
         )
 
-    record_engine_loop_iterations(ctx, res)
+    _record_engine_loop_iterations(ctx, res)
 
     assert ensemble.calls == []
     assert res["counted_iterations"] == 1

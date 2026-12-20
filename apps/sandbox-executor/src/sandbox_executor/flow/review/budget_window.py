@@ -45,7 +45,7 @@ def _approved_head_for_resume(context: FlowContext) -> bool:
     return bool(gate.reviewed_head)
 
 
-def prepare_approved_resume_window(context: FlowContext) -> bool:
+def _prepare_approved_resume_window(context: FlowContext) -> bool:
     if not _approved_head_for_resume(context):
         return False
     start_review_window(context, reason="approved_head_resume")
@@ -56,7 +56,7 @@ def prepare_approved_resume_window(context: FlowContext) -> bool:
     return True
 
 
-def record_engine_loop_iterations(context: FlowContext, loop_res: Mapping[str, Any]) -> None:
+def _record_engine_loop_iterations(context: FlowContext, loop_res: Mapping[str, Any]) -> None:
     raw_counted = loop_res.get("counted_iterations")
     counted = int(loop_res.get("total_iterations") or 0) if raw_counted is None else int(raw_counted)
     context.review_iterations_done = max(context.review_iterations_done, counted)
@@ -66,14 +66,19 @@ def record_engine_loop_iterations(context: FlowContext, loop_res: Mapping[str, A
         context.log(f"[Review Loop] Review iteration windows: {summary}.")
 
 
-def can_continue_review_loop(counted_passes: int, state: _ReviewLoopState) -> bool:
-    # why: cap loop passes at state.last_label + state.budget so unchanged CI loops still halt cleanly.
-    return counted_passes < state.budget and state.iteration < state.last_label + state.budget
+def _counted_passes_of(rt: Any, state: _ReviewLoopState) -> int:
+    value = getattr(rt, "counted_passes", None)
+    first_label = int(getattr(state, "first_label", 1))
+    return max(0, state.iteration - first_label + 1) if value is None else int(value)
 
 
-def counted_iterations_of(state: _ReviewLoopState, counted_passes: int) -> int:
-    return state.first_label - 1 + counted_passes
+def _can_continue_review_loop(counted_passes: int, state: _ReviewLoopState) -> bool:
+    return counted_passes < state.budget and state.iteration < state.last_label
 
 
-def is_budget_exhausted(state: _ReviewLoopState, counted_passes: int) -> bool:
-    return counted_passes >= state.budget or state.iteration >= state.last_label + state.budget
+def _counted_iterations_of(state: _ReviewLoopState, counted_passes: int) -> int:
+    return int(getattr(state, "first_label", 1)) - 1 + counted_passes
+
+
+def _is_budget_exhausted(state: _ReviewLoopState, counted_passes: int) -> bool:
+    return counted_passes >= state.budget or state.iteration >= state.last_label

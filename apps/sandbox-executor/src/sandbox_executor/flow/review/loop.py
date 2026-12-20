@@ -16,8 +16,7 @@ from sandbox_executor.flow.github.adapter import GitHubAdapter, parse_gh_json
 from sandbox_executor.flow.github.ci_wait import CiWaitResult, is_pending_only, settle_pending_ci
 from sandbox_executor.flow.github.forge import GitForge
 from sandbox_executor.flow.github.pr_head import PR_HEAD_TIMEOUT_SECONDS
-from sandbox_executor.flow.review import carried_findings, ledger_commit
-from sandbox_executor.flow.review.budget_window import prepare_approved_resume_window, record_engine_loop_iterations
+from sandbox_executor.flow.review import budget_window, carried_findings, ledger_commit
 from sandbox_executor.flow.review.ci_inspection import CiInspectionInputs
 from sandbox_executor.flow.review.head_test_evidence import _CI_WAIT_EXHAUSTED_KEY
 from sandbox_executor.flow.review.local_tests import _ReviewTestGate
@@ -311,7 +310,7 @@ def _review_window(context: FlowContext) -> tuple[int, int]:
 
 
 def _run_engine_review_loop(context: FlowContext, *, github: GitForge | None = None) -> dict[str, Any]:
-    prepare_approved_resume_window(context)
+    budget_window._prepare_approved_resume_window(context)
     first_label, remaining = _review_window(context)
     if remaining <= 0:
         if not context.dry_run:
@@ -340,7 +339,7 @@ def _run_engine_review_loop(context: FlowContext, *, github: GitForge | None = N
         first_iteration=first_label,
         github=github,
     )
-    record_engine_loop_iterations(context, loop_res)
+    budget_window._record_engine_loop_iterations(context, loop_res)
     if "open_findings" in loop_res:
         context.carried_review_findings = list(loop_res["open_findings"])
     loop_res["accounting"] = accounting_of(context)

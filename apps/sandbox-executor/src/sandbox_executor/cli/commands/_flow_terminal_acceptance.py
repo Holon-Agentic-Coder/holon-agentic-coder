@@ -10,7 +10,9 @@ from sandbox_executor.flow.github.adapter import GitHubAdapter, parse_gh_json
 _RESOLUTION_MARKER_PREFIX = "<!-- holon-acceptance-sync:"
 _CHECKBOX_RE = re.compile(r"^(\s*[-*]\s+\[)([ xX])(\]\s+)(.+)$")
 _FENCE_RE = re.compile(r"^\s*(?:```|~~~)")
-_PATH_TOKEN_RE = re.compile(r"(?:[A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+|[A-Za-z0-9_.-]+\.(?:py|md|json|toml|yaml|yml|sh))")
+_URL_RE = re.compile(r"https?://[^\s)\]>\"'`]+")
+_BACKTICK_PATH_RE = re.compile(r"(?:[A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+|[A-Za-z0-9_.-]+\.(?:py|md|json|toml|yaml|yml|sh))")
+_FILE_PATH_RE = re.compile(r"(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+\.(?:py|md|json|toml|yaml|yml|sh)\b")
 _BACKTICK_TOKEN_RE = re.compile(r"`([^`\n]+)`")
 _SYMBOL_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_.]*$")
 _CLOSING_ISSUE_NUM_RE = re.compile(r"#?(\d+)\s*$")
@@ -69,18 +71,25 @@ def _collect_issue_boxes(issue_data: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def _extract_path_tokens(text: str) -> list[str]:
-    tokens = [raw.rstrip(".") for raw in _PATH_TOKEN_RE.findall(text)]
-    return list(dict.fromkeys(tok for tok in tokens if tok and not tok.startswith(("http://", "https://"))))
+    cleaned = _URL_RE.sub(" ", text)
+    tokens = [
+        tok
+        for raw in _BACKTICK_TOKEN_RE.findall(cleaned)
+        if (tok := raw.strip().rstrip(".")) and _BACKTICK_PATH_RE.fullmatch(tok)
+    ]
+    unquoted = _BACKTICK_TOKEN_RE.sub(" ", cleaned)
+    tokens.extend(raw.rstrip(".") for raw in _FILE_PATH_RE.findall(unquoted))
+    return list(dict.fromkeys(tok for tok in tokens if tok))
 
 
 def _extract_symbol_tokens(text: str, path_tokens: list[str]) -> list[str]:
     path_set = set(path_tokens)
     tokens = [
         tok
-        for raw in _BACKTICK_TOKEN_RE.findall(text)
+        for raw in _BACKTICK_TOKEN_RE.findall(_URL_RE.sub(" ", text))
         if (tok := raw.strip()) not in path_set
         and "/" not in tok
-        and not _PATH_TOKEN_RE.fullmatch(tok)
+        and not _BACKTICK_PATH_RE.fullmatch(tok)
         and _SYMBOL_RE.fullmatch(tok)
     ]
     return list(dict.fromkeys(tokens))
@@ -125,12 +134,11 @@ def _evaluate_box(
         return (False, f"missing changed path: {missing}") if missing else (True, "changed_path_matched")
     if _has_test_ci_keyword(text):
         return (ci_green, "ci_green" if ci_green else "ci_not_green")
-    if (
-        (symbols := _extract_symbol_tokens(text, path_tokens))
-        and diff_text is not None
-        and (missing_sym := _missing_symbol(symbols, diff_text, changed_paths))
-    ):
-        return False, f"missing symbol in diff: {missing_sym}"
+    if symbols := _extract_symbol_tokens(text, path_tokens):
+        if diff_text is None:
+            return False, "pr_diff_unavailable"
+        if missing_sym := _missing_symbol(symbols, diff_text, changed_paths):
+            return False, f"missing symbol in diff: {missing_sym}"
     return (True, "diff_and_ci_green") if (changed_paths and ci_green) else (False, "empty_diff_or_ci_not_green")
 
 
@@ -247,7 +255,15 @@ def verify_and_sync_acceptance(
         return {"checked": False, "all_met": True, "boxes": []}
     issue_data = _fetch_issue_data(adapter, issue_number)
     if issue_data is None:
-        return {"checked": False, "all_met": True, "boxes": []}
+        return {
+            "checked": True,
+            "all_met": False,
+            "issue_number": issue_number,
+            "head_sha": verdict.head_sha,
+            "boxes": [],
+            "unmet_boxes": [f"failed to fetch linked issue #{issue_number} for acceptance verification"],
+            "error": "issue_fetch_failed",
+        }
     if not (raw_boxes := _collect_issue_boxes(issue_data)):
         return _acceptance_result(issue_number, verdict.head_sha, [])
     changed_paths = _fetch_changed_paths(adapter, verdict.pr_number)

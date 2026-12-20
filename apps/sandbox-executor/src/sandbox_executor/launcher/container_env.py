@@ -64,6 +64,9 @@ def forwarded_env(role: str, agent_id: str, pin_workspace: bool) -> dict[str, st
     gh_token = mounts.find_github_token()
     env_to_forward = _host_env()
     env_to_forward[RESOLVED_MARKER] = "1"
+    # why: any host-side HOLON_EVENT_HUB_SOCKET path is unreachable inside the container and must be overridden
+    # why: to the fixed read-only bind mount path.
+    env_to_forward[mounts.ENV_EVENT_HUB_SOCKET] = mounts.CONTAINER_EVENT_HUB_SOCKET
 
     if gh_token:
         env_to_forward["GITHUB_TOKEN"] = gh_token

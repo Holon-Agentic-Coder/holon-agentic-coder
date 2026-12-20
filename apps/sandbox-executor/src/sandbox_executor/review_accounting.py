@@ -1,7 +1,7 @@
 # why: imports nothing from the flow package, so the calibration report and CLI read accounting without loading it.
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 COUNTER_KEYS = ("full_reviews", "scoped_reviews", "pipeline_runs", "pipeline_reruns", "approval_carry_overs")
@@ -12,6 +12,8 @@ PARTIAL = "partial"
 PARTIAL_NOTE = "partial: counting began after a resume"
 SEEN_EVENTS_LIMIT = 200
 GENERATION = "generation"
+ITERATION_WINDOWS = "iteration_windows"
+ITERATION_WINDOW_COUNTS = ("window", "iterations", "cap")
 REVIEW_LOOP = "review_loop"
 REVIEW_LOOP_COUNTS = ("iterations", "cap")
 
@@ -163,8 +165,50 @@ def review_generation(context: Any) -> int:
     return int_or_zero(_accounting_state(context).get(GENERATION))
 
 
+def iteration_windows_of(context: Any) -> list[dict[str, Any]]:
+    record = _raw_record(context)
+    raw = record.get(ITERATION_WINDOWS) if isinstance(record, Mapping) else None
+    if not isinstance(raw, list):
+        return []
+    windows: list[dict[str, Any]] = []
+    for item in raw:
+        if not isinstance(item, Mapping) or not isinstance(item.get("reason"), str):
+            continue
+        counts = _valid_counts(item, ITERATION_WINDOW_COUNTS)
+        if counts is not None and counts["window"] >= 1:
+            windows.append({**counts, "reason": item["reason"]})
+    return windows
+
+
+def start_review_window(context: Any, *, reason: str = "approved_head_resume") -> dict[str, Any]:
+    state = _accounting_state(context)
+    windows = state.get(ITERATION_WINDOWS)
+    if not isinstance(windows, list):
+        windows = state[ITERATION_WINDOWS] = []
+    entry = {
+        "window": len(windows) + 1,
+        "iterations": max(0, int_or_zero(getattr(context, "review_iterations_done", 0))),
+        "cap": max(0, int_or_zero(getattr(context, "max_review_iterations", 0))),
+        "reason": reason,
+    }
+    windows.append(entry)
+    context.review_iterations_done = 0
+    return entry
+
+
+def format_iteration_windows(windows: Sequence[Mapping[str, Any]], current_done: int, cap: int) -> str:
+    parts = [
+        f"window {int_or_zero(w.get('window'))}: {max(0, int_or_zero(w.get('iterations')))}/{max(0, int_or_zero(w.get('cap')))}"
+        for w in windows
+    ]
+    parts.append(f"window {len(windows) + 1}: {max(0, int_or_zero(current_done))}/{max(0, int_or_zero(cap))}")
+    return "; ".join(parts)
+
+
 def restart_review_passes(context: Any) -> None:
     # why: touch the record before the counter resets, so a legacy checkpoint is still marked partial.
     state = _accounting_state(context)
     state[GENERATION] = int_or_zero(state.get(GENERATION)) + 1
+    if int_or_zero(getattr(context, "review_iterations_done", 0)) > 0:
+        start_review_window(context, reason="restart")
     context.review_iterations_done, context.carried_review_findings = 0, []

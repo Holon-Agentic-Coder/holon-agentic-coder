@@ -12,7 +12,7 @@ from sandbox_executor.flow.stages.touch_set_guard import (
     touch_set_replan_exhausted,
     touch_set_replan_feedback,
 )
-from sandbox_executor.flow.stages.touch_set_widening import try_preserve_passing_widening
+from sandbox_executor.flow.stages.touch_set_widening import _try_preserve_passing_widening
 from sandbox_executor.flow.target_sync_hooks import at_turn_boundary
 
 
@@ -73,7 +73,7 @@ class _ReplanMixin:
         if not exec_branch:
             return None
         declared = _resolve_effective_touch_set(self.context)
-        preserved, _widened, _decision = try_preserve_passing_widening(
+        preserved, _widened, _decision = _try_preserve_passing_widening(
             self.context, declared, list(files), result.payload, execution_branch=exec_branch
         )
         if not preserved:

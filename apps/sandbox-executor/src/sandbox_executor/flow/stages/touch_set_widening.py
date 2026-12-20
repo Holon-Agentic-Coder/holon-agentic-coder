@@ -34,7 +34,7 @@ from sandbox_executor.touch_set_companions import is_companion_of_touch_set
 _EXECUTE_WIDENING_STAGE = "execute"
 _PLAN_WIDENING_STAGE = "plan"
 
-MAX_BOUNDED_COMPANION_FILES = 5
+_MAX_BOUNDED_COMPANION_FILES = 5
 _EXPANSION_FLAG_KEYS = ("touch_set_expansion_requested", "expansion_requested")
 _EXPANSION_PATH_KEYS = ("touch_set_expansion", "requested_touch_set_expansion")
 _GLOB_CHARS = ("*", "?", "[")
@@ -68,26 +68,25 @@ def _follows_touch_set_violation(intent_data: Mapping[str, Any] | None) -> bool:
     )
 
 
-def is_passing_execution(record: Mapping[str, Any] | None) -> bool:
+def _is_passing_execution(record: Mapping[str, Any] | None) -> bool:
     return record is not None and recorded_test_pass_rate(record.get("test_pass_rate")) == 1.0
 
 
-def explicit_expansion_requested(record: Mapping[str, Any] | None, files: Sequence[str]) -> bool:
+def _requested_expansion_paths(raw: Any) -> set[str]:
+    if not isinstance(raw, Sequence) or isinstance(raw, str | bytes):
+        return set()
+    return {path for item in raw if isinstance(item, str) and (path := normalise_touch_path(item))}
+
+
+def _explicit_expansion_requested(record: Mapping[str, Any] | None, files: Sequence[str]) -> bool:
     if not record or not files:
         return False
     if any(record.get(key) is True for key in _EXPANSION_FLAG_KEYS):
         return True
-    required = {normalise_touch_path(path) for path in files if normalise_touch_path(path)}
+    required = {path for raw in files if (path := normalise_touch_path(raw))}
     if not required:
         return False
-    for key in _EXPANSION_PATH_KEYS:
-        raw = record.get(key)
-        if not isinstance(raw, Sequence) or isinstance(raw, str | bytes):
-            continue
-        requested = {normalise_touch_path(item) for item in raw if isinstance(item, str) and normalise_touch_path(item)}
-        if requested and required.issubset(requested):
-            return True
-    return False
+    return any(required.issubset(_requested_expansion_paths(record.get(key))) for key in _EXPANSION_PATH_KEYS)
 
 
 def _is_literal_touch_entry(entry: TouchSetEntry) -> bool:
@@ -138,8 +137,8 @@ def _is_bounded_companion(declared: TouchSet, path: str) -> bool:
     return False
 
 
-def are_bounded_companions(
-    declared: TouchSet, files: Sequence[str], *, max_files: int = MAX_BOUNDED_COMPANION_FILES
+def _are_bounded_companions(
+    declared: TouchSet, files: Sequence[str], *, max_files: int = _MAX_BOUNDED_COMPANION_FILES
 ) -> bool:
     normalised = [normalise_touch_path(path) for path in files]
     if not normalised or any(not path for path in normalised) or len(normalised) > max_files:
@@ -149,7 +148,7 @@ def are_bounded_companions(
     return all(_is_bounded_companion(declared, path) for path in normalised)
 
 
-def widen_touch_set(declared: TouchSet, files: Sequence[str]) -> TouchSet:
+def _widen_touch_set(declared: TouchSet, files: Sequence[str]) -> TouchSet:
     entries = list(declared.entries)
     for raw in files:
         path = normalise_touch_path(raw)
@@ -158,7 +157,7 @@ def widen_touch_set(declared: TouchSet, files: Sequence[str]) -> TouchSet:
     return TouchSet(tuple(entries))
 
 
-def readmit_widened_touch_set(context: FlowContext, widened: TouchSet) -> AdmissionDecision:
+def _readmit_widened_touch_set(context: FlowContext, widened: TouchSet) -> AdmissionDecision:
     if context.dry_run:
         return decide_admission(context, None, None, None, own=widened)
     try:
@@ -207,7 +206,7 @@ def _persist_widened_plan_touch_set(
         context.log(f"Warning: could not persist widened touch set on '{plan_branch}': {write_error}")
 
 
-def try_preserve_passing_widening(
+def _try_preserve_passing_widening(
     context: FlowContext,
     declared: TouchSet | None,
     files: Sequence[str],
@@ -215,14 +214,14 @@ def try_preserve_passing_widening(
     *,
     execution_branch: str | None = None,
 ) -> tuple[bool, TouchSet | None, AdmissionDecision | None]:
-    if declared is None or not files or not is_passing_execution(source):
+    if declared is None or not files or not _is_passing_execution(source):
         return False, None, None
     if budget_config_changes(files) or _excluded_path_refusals(context.intent_data, files):
         return False, None, None
-    if not (are_bounded_companions(declared, files) or explicit_expansion_requested(source, files)):
+    if not (_are_bounded_companions(declared, files) or _explicit_expansion_requested(source, files)):
         return False, None, None
-    widened = widen_touch_set(declared, files)
-    decision = readmit_widened_touch_set(context, widened)
+    widened = _widen_touch_set(declared, files)
+    decision = _readmit_widened_touch_set(context, widened)
     if not decision.admitted:
         return False, widened, decision
     branch_label = execution_branch or str(context.execution_branch or "execution")

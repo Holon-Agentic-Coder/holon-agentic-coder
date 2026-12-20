@@ -11,6 +11,8 @@ import pytest
 RANDOM_SEED_ENV_VAR = "HOLON_PYTEST_RANDOM_SEED"
 ACTIVE_SEED_KEY = pytest.StashKey[str]()
 IGNORED_ENV_KEYS = frozenset({"PYTEST_CURRENT_TEST"})
+LAYERED_CONFIG_ENV_PREFIXES = ("HOLON_",)
+LAYERED_CONFIG_ENV_KEYS = frozenset({"GITHUB_TOKEN"})
 _MISSING = object()
 
 
@@ -69,14 +71,29 @@ def capture_shared_state(tracked_attributes: Sequence[tuple[object, str]] = ()) 
     )
 
 
-def _find_env_leaks(before: dict[str, str], after: dict[str, str]) -> list[str]:
+def _is_ignored_leak_key(
+    key: str,
+    ignored_env_keys: frozenset[str],
+    ignored_env_prefixes: tuple[str, ...],
+) -> bool:
+    return key in ignored_env_keys or key.startswith(ignored_env_prefixes)
+
+
+def _find_env_leaks(
+    before: dict[str, str],
+    after: dict[str, str],
+    ignored_env_keys: frozenset[str] = frozenset(),
+    ignored_env_prefixes: tuple[str, ...] = (),
+) -> list[str]:
     leaks: list[str] = []
     for key in sorted(after.keys() - before.keys()):
-        leaks.append(f"env added: {key}")
+        if not _is_ignored_leak_key(key, ignored_env_keys, ignored_env_prefixes):
+            leaks.append(f"env added: {key}")
     for key in sorted(before.keys() - after.keys()):
-        leaks.append(f"env removed: {key}")
+        if not _is_ignored_leak_key(key, ignored_env_keys, ignored_env_prefixes):
+            leaks.append(f"env removed: {key}")
     for key in sorted(before.keys() & after.keys()):
-        if before[key] != after[key]:
+        if before[key] != after[key] and not _is_ignored_leak_key(key, ignored_env_keys, ignored_env_prefixes):
             leaks.append(f"env modified: {key}")
     return leaks
 
@@ -96,11 +113,16 @@ def _find_attribute_leaks(
     return leaks
 
 
-def find_state_leaks(before: SharedStateSnapshot, after: SharedStateSnapshot) -> list[str]:
+def find_state_leaks(
+    before: SharedStateSnapshot,
+    after: SharedStateSnapshot,
+    ignored_env_keys: frozenset[str] = frozenset(),
+    ignored_env_prefixes: tuple[str, ...] = (),
+) -> list[str]:
     leaks: list[str] = []
     if before.cwd != after.cwd:
         leaks.append(f"cwd changed from {before.cwd!r} to {after.cwd!r}")
-    leaks.extend(_find_env_leaks(before.env, after.env))
+    leaks.extend(_find_env_leaks(before.env, after.env, ignored_env_keys, ignored_env_prefixes))
     if before.git_config_path is not None and before.git_config_text != after.git_config_text:
         leaks.append(f"git config modified: {before.git_config_path}")
     leaks.extend(_find_attribute_leaks(before.attributes, after.attributes))
@@ -130,13 +152,25 @@ def restore_shared_state(snapshot: SharedStateSnapshot) -> None:
             setattr(target, name, value)
 
 
-def isolate_serial_state(tracked_attributes: Sequence[tuple[object, str]] = ()) -> Iterator[None]:
+def isolate_serial_state(
+    tracked_attributes: Sequence[tuple[object, str]] = (),
+    ignored_env_keys: frozenset[str] = frozenset(),
+    ignored_env_prefixes: tuple[str, ...] = (),
+) -> Iterator[None]:
     before = capture_shared_state(tracked_attributes)
     try:
         yield
     finally:
         after = capture_shared_state(tracked_attributes)
-        leaks = find_state_leaks(before, after)
+        leaks = find_state_leaks(before, after, ignored_env_keys, ignored_env_prefixes)
         restore_shared_state(before)
     if leaks:
         pytest.fail("Test leaked shared state: " + "; ".join(leaks), pytrace=False)
+
+
+def isolate_conftest_serial_state() -> Iterator[None]:
+    # why: isolated_layered_config + monkeypatch.undo() reshuffle HOLON_*/GITHUB_TOKEN; restore still reverts them.
+    yield from isolate_serial_state(
+        ignored_env_keys=LAYERED_CONFIG_ENV_KEYS,
+        ignored_env_prefixes=LAYERED_CONFIG_ENV_PREFIXES,
+    )

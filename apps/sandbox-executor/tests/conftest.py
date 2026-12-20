@@ -86,7 +86,7 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
 # why: leading _00_ orders this autouse fixture before monkeypatch so teardown checks run after monkeypatch.undo().
 @pytest.fixture(autouse=True)
 def _00_serial_state_isolation() -> Iterator[None]:
-    yield from serial_order_isolation.isolate_serial_state()
+    yield from serial_order_isolation.isolate_conftest_serial_state()
 
 
 @pytest.fixture(autouse=True)

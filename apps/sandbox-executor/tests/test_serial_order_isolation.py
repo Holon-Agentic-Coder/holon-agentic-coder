@@ -20,9 +20,7 @@ _COLLECTED_TEST_RE = re.compile(r"test_order\.py::(test_[a-z])\s+PASSED")
 def _child_pytest_env(extra: dict[str, str] | None = None) -> dict[str, str]:
     env = {key: value for key, value in os.environ.items() if key != serial_order_isolation.RANDOM_SEED_ENV_VAR}
     existing_pythonpath = env.get("PYTHONPATH", "")
-    env["PYTHONPATH"] = (
-        f"{PACKAGE_ROOT}{os.pathsep}{existing_pythonpath}" if existing_pythonpath else str(PACKAGE_ROOT)
-    )
+    env["PYTHONPATH"] = f"{PACKAGE_ROOT}{os.pathsep}{existing_pythonpath}" if existing_pythonpath else str(PACKAGE_ROOT)
     if extra:
         env.update(extra)
     return env
@@ -149,12 +147,8 @@ def test_child_pytest_respects_random_seed_and_detects_state_leak(tmp_path: Path
     default_order = _COLLECTED_TEST_RE.findall(default_run.stdout)
     assert default_order == test_names
 
-    seed_a_first = _run_child_pytest(
-        tmp_path, "test_order.py", {serial_order_isolation.RANDOM_SEED_ENV_VAR: "12345"}
-    )
-    seed_a_second = _run_child_pytest(
-        tmp_path, "test_order.py", {serial_order_isolation.RANDOM_SEED_ENV_VAR: "12345"}
-    )
+    seed_a_first = _run_child_pytest(tmp_path, "test_order.py", {serial_order_isolation.RANDOM_SEED_ENV_VAR: "12345"})
+    seed_a_second = _run_child_pytest(tmp_path, "test_order.py", {serial_order_isolation.RANDOM_SEED_ENV_VAR: "12345"})
     seed_b = _run_child_pytest(tmp_path, "test_order.py", {serial_order_isolation.RANDOM_SEED_ENV_VAR: "99999"})
     assert seed_a_first.returncode == 0
     assert seed_a_second.returncode == 0

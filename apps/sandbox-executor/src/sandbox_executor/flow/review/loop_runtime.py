@@ -61,6 +61,7 @@ class _LoopResultInputs(NamedTuple):
     calibration_freshness: Any
     effective_dry_run: bool
     remaining_findings: list[FindingRow]
+    counted_iterations: int | None = None
 
 
 @dataclasses.dataclass
@@ -87,6 +88,7 @@ class _LoopRuntime:
     skip_post: bool
     auto_pr: bool
     reviewer_concurrency: int = DEFAULT_REVIEWER_CONCURRENCY
+    counted_passes: int = 0
 
 
 def _iteration_convergence(state: _ReviewLoopState) -> dict[str, Any]:

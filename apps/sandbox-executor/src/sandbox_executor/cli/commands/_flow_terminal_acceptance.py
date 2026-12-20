@@ -86,14 +86,32 @@ def _extract_symbol_tokens(text: str, path_tokens: list[str]) -> list[str]:
     return list(dict.fromkeys(tokens))
 
 
+def _has_test_ci_keyword(text: str) -> bool:
+    return bool({word.lower() for word in _WORD_RE.findall(text)} & _TEST_CI_KEYWORDS)
+
+
 def _needs_full_diff(raw_boxes: list[dict[str, Any]]) -> bool:
-    return any(
-        not box["checked"]
-        and not (paths := _extract_path_tokens(text := str(box["text"])))
-        and not ({w.lower() for w in _WORD_RE.findall(text)} & _TEST_CI_KEYWORDS)
-        and _extract_symbol_tokens(text, paths)
-        for box in raw_boxes
-    )
+    for box in raw_boxes:
+        if box["checked"]:
+            continue
+        text = str(box["text"])
+        paths = _extract_path_tokens(text)
+        if not paths and not _has_test_ci_keyword(text) and _extract_symbol_tokens(text, paths):
+            return True
+    return False
+
+
+def _missing_changed_path(path_tokens: list[str], changed_paths: list[str]) -> str | None:
+    for tok in path_tokens:
+        clean = tok.lstrip("./")
+        if not any(p == clean or p.endswith(f"/{clean}") for p in changed_paths):
+            return tok
+    return None
+
+
+def _missing_symbol(symbols: list[str], diff_text: str, changed_paths: list[str]) -> str | None:
+    haystack = f"{diff_text}\n" + "\n".join(changed_paths)
+    return next((sym for sym in symbols if sym not in haystack), None)
 
 
 def _evaluate_box(
@@ -103,18 +121,16 @@ def _evaluate_box(
         return True, "already_checked"
     text = str(box["text"])
     if path_tokens := _extract_path_tokens(text):
-        missing = [
-            tok
-            for tok in path_tokens
-            if not any(p == (c := tok.lstrip("./")) or p.endswith(f"/{c}") for p in changed_paths)
-        ]
-        return (False, f"missing changed path: {missing[0]}") if missing else (True, "changed_path_matched")
-    if {word.lower() for word in _WORD_RE.findall(text)} & _TEST_CI_KEYWORDS:
+        missing = _missing_changed_path(path_tokens, changed_paths)
+        return (False, f"missing changed path: {missing}") if missing else (True, "changed_path_matched")
+    if _has_test_ci_keyword(text):
         return (ci_green, "ci_green" if ci_green else "ci_not_green")
-    if (symbols := _extract_symbol_tokens(text, path_tokens)) and diff_text is not None:
-        haystack = f"{diff_text}\n" + "\n".join(changed_paths)
-        if missing_sym := [sym for sym in symbols if sym not in haystack]:
-            return False, f"missing symbol in diff: {missing_sym[0]}"
+    if (
+        (symbols := _extract_symbol_tokens(text, path_tokens))
+        and diff_text is not None
+        and (missing_sym := _missing_symbol(symbols, diff_text, changed_paths))
+    ):
+        return False, f"missing symbol in diff: {missing_sym}"
     return (True, "diff_and_ci_green") if (changed_paths and ci_green) else (False, "empty_diff_or_ci_not_green")
 
 
@@ -130,6 +146,14 @@ def _patch_comment(adapter: GitHubAdapter, comment_id: str, body: str) -> None:
     adapter.gh(["api", "-X", "PATCH", f"repos/{{owner}}/{{repo}}/issues/comments/{comment_id}", "-f", f"body={body}"])
 
 
+def _newly_met_comment_indices(evaluated: list[dict[str, Any]]) -> dict[str, set[int]]:
+    updates: dict[str, set[int]] = {}
+    for box in evaluated:
+        if box["source"] == "comment" and box["comment_id"] and not box["was_checked"] and box["met"]:
+            updates.setdefault(box["comment_id"], set()).add(box["line_index"])
+    return updates
+
+
 def _sync_issue_ticks(
     adapter: GitHubAdapter, issue_number: int, issue_data: dict[str, Any], evaluated: list[dict[str, Any]]
 ) -> None:
@@ -137,10 +161,7 @@ def _sync_issue_ticks(
     if body_idx:
         updated = _tick_markdown_lines(str(issue_data.get("body") or ""), body_idx)
         adapter.gh(["issue", "edit", str(issue_number), "--body", updated])
-    comment_updates: dict[str, set[int]] = {}
-    for box in evaluated:
-        if box["source"] == "comment" and box["comment_id"] and not box["was_checked"] and box["met"]:
-            comment_updates.setdefault(box["comment_id"], set()).add(box["line_index"])
+    comment_updates = _newly_met_comment_indices(evaluated)
     for comment in issue_data.get("comments") or []:
         cid = _comment_numeric_id(comment) if isinstance(comment, dict) else None
         if cid and cid in comment_updates:
@@ -188,29 +209,50 @@ def _acceptance_result(issue_number: int, head_sha: str, evaluated: list[dict[st
     return {**meta, "boxes": boxes, "unmet_boxes": unmet}
 
 
+def _fetch_issue_data(adapter: GitHubAdapter, issue_number: int) -> dict[str, Any] | None:
+    proc = adapter.gh(["issue", "view", str(issue_number), "--json", "body,comments"])
+    data = parse_gh_json(proc.stdout) if proc.returncode == 0 else None
+    return data if isinstance(data, dict) else None
+
+
+def _fetch_changed_paths(adapter: GitHubAdapter, pr_number: str) -> list[str]:
+    proc = adapter.gh(["pr", "diff", str(pr_number), "--name-only"])
+    if proc.returncode != 0:
+        return []
+    return [s.strip() for s in str(proc.stdout or "").splitlines() if s.strip()]
+
+
+def _fetch_diff_text(adapter: GitHubAdapter, pr_number: str, raw_boxes: list[dict[str, Any]]) -> str | None:
+    if not _needs_full_diff(raw_boxes):
+        return None
+    proc = adapter.gh(["pr", "diff", str(pr_number)])
+    return str(proc.stdout or "") if proc.returncode == 0 else None
+
+
+def _evaluate_all_boxes(
+    raw_boxes: list[dict[str, Any]], changed_paths: list[str], ci_green: bool, diff_text: str | None
+) -> list[dict[str, Any]]:
+    results: list[dict[str, Any]] = []
+    for box in raw_boxes:
+        met, reason = _evaluate_box(box, changed_paths, ci_green, diff_text)
+        results.append({**box, "was_checked": box["checked"], "met": met, "reason": reason})
+    return results
+
+
 def verify_and_sync_acceptance(
     adapter: GitHubAdapter, context: FlowContext, verdict: TerminalVerdict
 ) -> dict[str, Any]:
     issue_number = _resolve_issue_number(context)
     if context.dry_run or not verdict.ready or issue_number is None:
         return {"checked": False, "all_met": True, "boxes": []}
-    issue_proc = adapter.gh(["issue", "view", str(issue_number), "--json", "body,comments"])
-    issue_data = parse_gh_json(issue_proc.stdout) if issue_proc.returncode == 0 else None
-    if not isinstance(issue_data, dict):
+    issue_data = _fetch_issue_data(adapter, issue_number)
+    if issue_data is None:
         return {"checked": False, "all_met": True, "boxes": []}
     if not (raw_boxes := _collect_issue_boxes(issue_data)):
         return _acceptance_result(issue_number, verdict.head_sha, [])
-    paths_proc = adapter.gh(["pr", "diff", str(verdict.pr_number), "--name-only"])
-    raw_paths = str(paths_proc.stdout or "").splitlines() if paths_proc.returncode == 0 else []
-    changed_paths = [s.strip() for s in raw_paths if s.strip()]
-    diff_proc = adapter.gh(["pr", "diff", str(verdict.pr_number)]) if _needs_full_diff(raw_boxes) else None
-    diff_text = str(diff_proc.stdout or "") if (diff_proc is not None and diff_proc.returncode == 0) else None
-    ci_green = _is_ci_green(verdict)
-    evaluated = [
-        {**box, "was_checked": box["checked"], "met": met, "reason": reason}
-        for box in raw_boxes
-        for met, reason in [_evaluate_box(box, changed_paths, ci_green, diff_text)]
-    ]
+    changed_paths = _fetch_changed_paths(adapter, verdict.pr_number)
+    diff_text = _fetch_diff_text(adapter, verdict.pr_number, raw_boxes)
+    evaluated = _evaluate_all_boxes(raw_boxes, changed_paths, _is_ci_green(verdict), diff_text)
     _sync_issue_ticks(adapter, issue_number, issue_data, evaluated)
     _sync_resolution_comment(adapter, issue_number, issue_data, verdict, evaluated)
     if any(not item["met"] for item in evaluated):

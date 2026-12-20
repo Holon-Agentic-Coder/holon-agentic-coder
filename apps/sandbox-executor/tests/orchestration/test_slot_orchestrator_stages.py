@@ -384,7 +384,7 @@ def test_a_refused_card_with_an_unchanged_intent_is_not_rechecked_or_moved_again
     assert readiness.asked == ["card-1"]
     assert mover.calls == [("card-1", COLUMN_READY)]
     assert len(harness.ledger_rows("launch")) == 1
-    assert [row["cause"] for row in harness.ledger_rows("idle")] == ["readiness_refused", "readiness_refused"]
+    assert [row["cause"] for row in harness.ledger_rows("idle")] == ["readiness_refused", "all_cards_parked"]
 
 
 def test_a_refused_card_whose_intent_changed_is_rechecked(tmp_path: Path) -> None:

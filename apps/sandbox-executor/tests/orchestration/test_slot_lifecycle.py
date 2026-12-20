@@ -11,6 +11,7 @@ from sandbox_executor.orchestration.slot_lifecycle import (
     OUTCOME_WAITING,
     REASON_LAUNCH_REFUSED,
     REASON_POST_MERGE_FAILED,
+    STAGE_DIAGNOSE,
     STAGE_DRAFT,
     STAGE_LAUNCH,
     STAGE_ORDER,
@@ -273,3 +274,39 @@ def test_draft_job_timeout_stops_lifecycle_with_timed_out() -> None:
         REASON_TIMED_OUT,
     )
     assert state.stopped_reason == REASON_TIMED_OUT
+
+
+def test_draft_entry_runs_one_read_only_draft_job_on_the_slot_model() -> None:
+    queue = _Queue(JobResult(ok=True, written_paths=_INTENT_FILES))
+    record = _lifecycle(_Actions(None), queue).draft_entry(_row("slot-e", "codex", "gpt"), _card())
+    assert record == StageRecord("slot-e", "card-1", STAGE_DRAFT, "codex", "gpt", OUTCOME_ADVANCED)
+    assert [(job.kind, job.payload) for job in queue.jobs] == [
+        (JOB_DRAFT_INTENT, {"target_access": "read_only", "writable_paths": _INTENT_FILES})
+    ]
+
+
+def test_draft_entry_stops_on_a_stray_written_path() -> None:
+    queue = _Queue(JobResult(ok=True, written_paths=("src/app.py",)))
+    record = _lifecycle(_Actions(None), queue).draft_entry(_row(), _card())
+    assert (record.stage, record.outcome) == (STAGE_DRAFT, OUTCOME_STOPPED)
+    assert "src/app.py" in record.detail
+
+
+@pytest.mark.parametrize(
+    ("result", "outcome", "detail"),
+    [(JobResult(ok=True), OUTCOME_ADVANCED, ""), (None, OUTCOME_STOPPED, REASON_TIMED_OUT)],
+)
+def test_verify_acceptance_dispatches_verify_job_for_the_card(
+    result: JobResult | None, outcome: str, detail: str
+) -> None:
+    queue = _Queue(result)
+    record = _lifecycle(_Actions(None), queue).verify_acceptance(_row("slot-f", "gemini", "pro"), "card-7")
+    assert record == StageRecord("slot-f", "card-7", STAGE_VERIFY, "gemini", "pro", outcome, detail)
+    assert [(job.kind, job.payload) for job in queue.jobs] == [(JOB_VERIFY_ACCEPTANCE, {"card_id": "card-7"})]
+
+
+def test_diagnose_records_a_diagnose_stage_on_the_slot_model() -> None:
+    queue = _Queue(JobResult(ok=True))
+    record = _lifecycle(_Actions(None), queue).diagnose(_row("slot-g", "codex", "gpt"), "card-8", "boom")
+    assert record == StageRecord("slot-g", "card-8", STAGE_DIAGNOSE, "codex", "gpt", OUTCOME_ADVANCED)
+    assert queue.jobs == [ModelJob(JOB_DIAGNOSE_HALT, "card-8", "slot-g", "codex", "gpt", {"halt_text": "boom"})]

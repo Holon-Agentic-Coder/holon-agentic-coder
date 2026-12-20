@@ -169,8 +169,11 @@ def test_flow_run_resumes_issue_only_checkpoint_without_intent_file(
 
     monkeypatch.setattr(cli, "run_flow_pipeline", fake_pipeline)
     monkeypatch.setattr(flow_authorisation, "authorise_flow_run", lambda _args: True)
-    monkeypatch.setattr(flow, "refresh_stale_runner_image", lambda *_args: None)
-    monkeypatch.setattr(flow, "apply_terminal_gate", lambda _ctx, exit_code, _res: exit_code)
+    monkeypatch.setattr("sandbox_executor.cli.commands.flow.refresh_stale_runner_image", lambda *_args: None)
+    monkeypatch.setattr(
+        "sandbox_executor.cli.commands.flow.apply_terminal_gate",
+        lambda _ctx, exit_code, _res: exit_code,
+    )
 
     lease_dir = tmp_path / "leases"
     args = build_parser().parse_args(

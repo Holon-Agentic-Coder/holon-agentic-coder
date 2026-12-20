@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass, replace
+from pathlib import Path
 from typing import Protocol
 
 from sandbox_executor.orchestration.slot_drafting import DRAFTING_PICK_CLASS
@@ -97,14 +98,28 @@ def _job_record(row: SlotRow, card_id: str, stage: str, result: JobResult) -> St
     return _record(row, state, stage, OUTCOME_ADVANCED)
 
 
-def _paths_outside(written_paths: tuple[str, ...], allowed: tuple[str, ...]) -> tuple[str, ...]:
-    return tuple(path for path in written_paths if path not in allowed)
+def _normalise_path(raw: str, base: Path) -> Path:
+    candidate = Path(raw)
+    if candidate.is_absolute():
+        return candidate.resolve(strict=False)
+    return (base / candidate).resolve(strict=False)
+
+
+def _paths_outside(
+    written_paths: tuple[str, ...], allowed: tuple[str, ...], root: Path | str | None = None
+) -> tuple[str, ...]:
+    base = Path.cwd() if root is None else Path(root)
+    allowed_resolved = {_normalise_path(path, base) for path in allowed}
+    return tuple(path for path in written_paths if _normalise_path(path, base) not in allowed_resolved)
 
 
 class SlotLifecycle:
-    def __init__(self, actions: LifecycleActions, jobs: ModelJobDispatcher) -> None:
+    def __init__(
+        self, actions: LifecycleActions, jobs: ModelJobDispatcher, *, root: Path | str | None = None
+    ) -> None:
         self.actions = actions
         self.jobs = jobs
+        self._root = root
         self._stages: dict[str, Callable[[SlotRow, LifecycleState], StageOutcome]] = {
             STAGE_PICK: self._pick,
             STAGE_DRAFT: self._draft,
@@ -160,7 +175,7 @@ class SlotLifecycle:
         result = self.jobs.dispatch(row, JOB_DRAFT_INTENT, entry.entry_id, payload)
         if not result.ok:
             return _stop(row, state, STAGE_DRAFT, result.detail)
-        stray = _paths_outside(result.written_paths, allowed)
+        stray = _paths_outside(result.written_paths, allowed, root=self._root)
         if stray:
             return _stop(row, state, STAGE_DRAFT, "draft wrote outside intent files: " + ", ".join(stray))
         return _advance(row, state, STAGE_DRAFT)

@@ -271,9 +271,10 @@ def record_turn_observability(
     cfg: Any, result: Any, raw_stdout: str, started_utc: str, *, cmd: Sequence[str] | None = None
 ) -> dict[str, Any]:
     record = build_turn_record(cfg, result, raw_stdout, started_utc, cmd=cmd)
-    target = Path(
-        getattr(cfg, "observability_log_path", None) or default_observability_log_path(getattr(cfg, "cwd", None))
-    )
+    raw = getattr(cfg, "observability_log_path", None) or os.environ.get("HOLON_OBSERVABILITY_LOG")
+    target = Path(raw) if raw else (default_observability_log_path(cwd) if (cwd := getattr(cfg, "cwd", None)) else None)
+    if target is None:
+        return record
     try:
         target.parent.mkdir(parents=True, exist_ok=True)
         with target.open("a", encoding="utf-8") as handle:

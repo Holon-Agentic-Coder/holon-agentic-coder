@@ -13,6 +13,7 @@ from sandbox_executor.flow.git_refs import (
     _track_local_branch,
 )
 from sandbox_executor.flow.plan_refresh import refresh_payload
+from sandbox_executor.flow.stage_token_usage import record_runner_usage
 from sandbox_executor.flow.stages.decomposition import _run_decomposed_plan
 from sandbox_executor.flow.stages.empty_diff_outcome import empty_diff_failure
 from sandbox_executor.flow.stages.execute_resume_id import _log_adopted_execution
@@ -100,6 +101,7 @@ class _ExecuteOutcomeMixin:
         state.tested_head = tip.stdout.strip() if tip.returncode == 0 else ""
         rows = _read_ledger_rows(state.repo_dir, exec_ref, "executions.jsonl")
         state.summary_row = summary_row = _latest_execution_summary(rows, exec_id, exec_ref)
+        record_runner_usage(context, "execute", exec_id, summary_row)
         state.container_status = str(summary_row.get("status")) if summary_row else None
         state.base_payload = {
             "execution_id": exec_id,

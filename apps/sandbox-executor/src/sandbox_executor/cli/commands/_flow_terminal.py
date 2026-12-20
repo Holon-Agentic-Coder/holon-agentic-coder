@@ -12,6 +12,7 @@ from sandbox_executor.cli.commands._flow_terminal_gate import (
     evaluate_terminal_gate,
     terminal_gate_report_line,
 )
+from sandbox_executor.cli.commands._flow_terminal_tokens import stage_token_totals
 from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.github.adapter import GitHubAdapter
 from sandbox_executor.flow.limit_wait import BEYOND_WINDOW, LIMIT_WAIT_KEY, limit_parked_exit_code
@@ -92,6 +93,7 @@ def _halted_state(context: FlowContext, path: str) -> dict[str, Any]:
         "ci": None,
         "calibration": None,
         "next_action": f"resolve the halt, then resume holon flow; state file at {path}",
+        "stage_token_totals": stage_token_totals(context),
         "step_timings": context.step_timings,
         "slug": _flow_slug(context),
         "cause": _halt_cause(context),
@@ -137,6 +139,7 @@ def _verdict_state(context: FlowContext, verdict: TerminalVerdict, path: str) ->
         "ci": verdict.ci,
         "calibration": verdict.calibration,
         "next_action": next_action,
+        "stage_token_totals": stage_token_totals(context),
         "step_timings": context.step_timings,
         "slug": _flow_slug(context),
         "cause": verdict.cause,

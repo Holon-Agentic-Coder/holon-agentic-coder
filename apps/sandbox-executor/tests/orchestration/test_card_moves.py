@@ -6,12 +6,15 @@ from typing import Any
 import pytest
 from sandbox_executor.orchestration.card_moves import (
     CAUSE_MOVE_FAILED,
+    COLUMN_DONE,
     COLUMN_IN_PROGRESS,
     COLUMN_READY,
     EVENT_LAUNCH,
     EVENT_PARK,
+    EVENT_POST_MERGE,
     CardMoveError,
     CardMoveRequest,
+    column_for_event,
     move_card_for_event,
 )
 from sandbox_executor.orchestration.github_budget import (
@@ -165,3 +168,17 @@ def test_every_move_is_recorded_in_the_launch_ledger(tmp_path: Path) -> None:
             "timestamp": 42.5,
         }
     ]
+
+
+def test_post_merge_maps_to_the_done_column() -> None:
+    assert column_for_event(EVENT_POST_MERGE) == COLUMN_DONE == "Done"
+
+
+def test_post_merge_moves_the_card_to_done_and_records_the_move(tmp_path: Path) -> None:
+    mover = RecordingMover()
+    ledger = LaunchLedger(tmp_path / "launches.jsonl")
+    request = CardMoveRequest(event=EVENT_POST_MERGE, card_id="card-1", slot_id="slot-1", timestamp=10.0)
+    move_card_for_event(request=request, mover=mover, budget=_budget_with_remaining(500), ledger=ledger)
+    assert mover.calls == [("card-1", COLUMN_DONE)]
+    (row,) = ledger.card_move_rows()
+    assert (row["card_id"], row["column"], row["moved"]) == ("card-1", COLUMN_DONE, True)

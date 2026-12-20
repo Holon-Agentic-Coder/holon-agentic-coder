@@ -29,6 +29,7 @@ _STATE_KEYS = {
     "ci",
     "calibration",
     "next_action",
+    "stage_token_totals",
     "step_timings",
     "slug",
     "cause",
@@ -199,6 +200,29 @@ def test_a_halted_run_writes_the_state_file_without_calling_github(
     assert "executor halted" in state["cause"]
     assert state["calibration_ev"] is None
     assert gh.calls == []
+
+
+def test_a_halted_state_records_the_per_stage_token_totals(monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> None:
+    context = _context(tmp_path)
+    context.token_usage["execute:E-1"] = {"input_tokens": 300, "output_tokens": 45}
+    context.stage_results["execute"] = StageResult(
+        stage=FlowStage.EXECUTE, status=StageStatus.FAILED, payload={}, error="the executor halted"
+    )
+    assert _run(monkeypatch, _parse(), context, FakeGh()) == 1
+    assert _state(tmp_path)["stage_token_totals"] == {"execute": {"tokens_in": 300, "tokens_out": 45}}
+
+
+def test_a_parked_state_keeps_the_per_stage_token_totals(tmp_path: Any) -> None:
+    context = _context(tmp_path)
+    context.token_usage["execute:E-1"] = {"input_tokens": 300, "output_tokens": 45}
+    marker = {"status": BEYOND_WINDOW, "resume_after": "2025-01-01T00:00:00+00:00", "max_wait_seconds": 3600}
+    context.stage_results["review"] = StageResult(
+        stage=FlowStage.REVIEW, status=StageStatus.FAILED, payload={LIMIT_WAIT_KEY: marker}, error="out of quota"
+    )
+    assert terminal.apply_terminal_gate(context, 3, {}) == 3
+    state = _state(tmp_path)
+    assert state["status"] == "parked"
+    assert state["stage_token_totals"] == {"execute": {"tokens_in": 300, "tokens_out": 45}}
 
 
 def test_a_failed_ready_comment_warns_and_records_the_error_in_the_state_file(

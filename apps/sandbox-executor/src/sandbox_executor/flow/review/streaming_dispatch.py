@@ -267,6 +267,31 @@ class _StreamingCoordinator:
         return outcome, settled, tuple(sorted(self._rerun_ids)), resolved, unseen
 
 
+def _drop_streamed_ci_flake_observations(context: FlowContext, state: _ReviewLoopState, head_sha: str) -> None:
+    rejected = (*state.all_dispositions, *state.rejected_history.values())
+    flaked = [
+        row
+        for row in state.carried_rows
+        if carried_findings._carried_ci_flake_cleared_on_newer_head((row,), state.last_ci_status, rejected)
+    ]
+    if not flaked:
+        return
+    flaked_ids = {row.id for row in flaked}
+    # why: the streaming-continue path never rewrites iter_findings, so a leftover row would resurrect the flaked
+    # why: finding in the next iteration's blocker merge and force CHANGES_REQUESTED after the clear
+    state.carried_rows = [row for row in state.carried_rows if row.id not in flaked_ids]
+    state.iter_findings = [row for row in state.iter_findings if row.id not in flaked_ids]
+    state.pending_dispositions = tuple(d for d in state.pending_dispositions if d.id not in flaked_ids)
+    checks = ", ".join(
+        dict.fromkeys(name for row in flaked for name in carried_findings._CI_CHECK_IN_SUMMARY.findall(row.summary))
+    )
+    context.log(
+        f"[Review Loop] Cleared carried CI flake findings {', '.join(sorted(flaked_ids))} as a non-blocking "
+        f"flaky observation: checks {checks} passed on {head_sha[:8] or 'current head'} and the resolver could "
+        "not reproduce the failure."
+    )
+
+
 def _run_streaming_pass(rt: _LoopRuntime, state: _ReviewLoopState, actionable: Sequence[FindingRow]) -> bool:
     ci, target = state.last_ci_status, state.resolved_target
     if not rt.resolver_enabled or rt.effective_dry_run or target is None:
@@ -299,4 +324,5 @@ def _run_streaming_pass(rt: _LoopRuntime, state: _ReviewLoopState, actionable: S
     state.suppressed_ledger_records += rt.recorder.record(state.iteration, dispositions)
     if to_resolve:
         state.carried_rows = undisposed_findings(to_resolve, state.all_dispositions)
+    _drop_streamed_ci_flake_observations(rt.context, state, current_sha)
     return True

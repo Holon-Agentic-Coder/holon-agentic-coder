@@ -2,12 +2,19 @@ from __future__ import annotations
 
 import argparse
 import json
+import subprocess
+from collections.abc import Sequence
 from pathlib import Path
 
 import pytest
 from sandbox_executor.cli import build_parser
 from sandbox_executor.cli.commands.watch_slots_card_mover import GhProjectCardMover
-from sandbox_executor.cli.commands.watch_slots_cards import card_seams, flow_state_dir, table_seams
+from sandbox_executor.cli.commands.watch_slots_cards import (
+    card_seams,
+    flow_state_dir,
+    graphql_calls_remaining,
+    table_seams,
+)
 from sandbox_executor.cli.commands.watch_slots_stages import stage_seams
 from sandbox_executor.orchestration.slot_card_launcher import CardFlowLauncher
 from sandbox_executor.orchestration.slot_post_merge import PostMergeRunner
@@ -109,3 +116,15 @@ def test_the_table_seams_without_card_options_are_the_stage_seams(tmp_path: Path
     assert staged is not None
     assert isinstance(staged.stage_runner, SlotStageRunner)
     assert (staged.readiness, staged.post_merge, staged.flow_state_dir) == (None, None, None)
+
+
+@pytest.mark.parametrize(("returncode", "stdout", "remaining"), [(0, "4321\n", 4321), (1, "", 0), (0, "null\n", 0)])
+def test_the_card_budget_reads_the_graphql_quota_from_gh(returncode: int, stdout: str, remaining: int) -> None:
+    calls: list[Sequence[str]] = []
+
+    def gh(args: Sequence[str]) -> subprocess.CompletedProcess[str]:
+        calls.append(args)
+        return subprocess.CompletedProcess(list(args), returncode, stdout=stdout, stderr="")
+
+    assert graphql_calls_remaining(gh) == remaining
+    assert calls == [["api", "rate_limit", "--jq", ".resources.graphql.remaining"]]

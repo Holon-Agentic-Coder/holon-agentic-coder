@@ -46,6 +46,8 @@ if args[:2] == ["project", "item-list"]:
     body = "## Acceptance\\n- [ ] the slot takes the card to merge\\n"
     content = {"type": "Issue", "number": 4242, "repository": "owner/repo", "body": body, "title": "Real run"}
     answer({"items": [{"id": "item-1", "status": state["status"], "labels": [], "content": content}]})
+if args[:2] == ["api", "rate_limit"]:
+    answer(5000)
 if args[:2] == ["repo", "view"]:
     answer({"owner": {"login": "owner"}, "name": "repo"})
 if args[:2] == ["api", "graphql"] and field("query").startswith("mutation"):

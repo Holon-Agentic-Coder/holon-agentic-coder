@@ -29,6 +29,7 @@ from sandbox_executor.orchestration.work_queue import WorkEntry
 STAGE_LOG_FILE = "stage-log.jsonl"
 _ACCEPTANCE_ACTION = "request_acceptance_check"
 _UNRECOGNISED_FLOW_CLASS = "unknown"
+READINESS_RECHECK_SECONDS = 600.0
 
 
 @dataclass(frozen=True)
@@ -180,8 +181,8 @@ class CardStages:
 
     def readiness_refusal(self, row: SlotRow, entry: WorkEntry, readiness: IntentReadiness, now: float) -> str | None:
         last = self._last_refusal(entry.entry_id)
-        # why: an intent unchanged since its last refusal would be refused again, so skip the recheck and park move
-        if last is not None and _intent_unchanged_since(readiness, entry, float(last["timestamp"])):
+        # why: an unchanged intent is refused again until the backoff lapses, since external gates (base CI) may clear
+        if last is not None and self._refusal_still_fresh(readiness, entry, float(last["timestamp"]), now):
             return str(last["detail"])
         refusal = readiness.refusal(entry)
         self.log.append(_card_record(row, entry, STAGE_READINESS, refusal), now)
@@ -189,6 +190,10 @@ class CardStages:
             self.ledger.record_launch(launch_record(row, entry, FAILED_OUTCOME, now))
             self.card_moves.record(EVENT_PARK, entry.entry_id, row.slot_id, now)
         return refusal
+
+    @staticmethod
+    def _refusal_still_fresh(readiness: IntentReadiness, entry: WorkEntry, refused_at: float, now: float) -> bool:
+        return now - refused_at < READINESS_RECHECK_SECONDS and _intent_unchanged_since(readiness, entry, refused_at)
 
     def _last_refusal(self, entry_id: str) -> dict[str, Any] | None:
         readiness_rows = [

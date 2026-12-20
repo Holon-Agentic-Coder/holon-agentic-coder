@@ -18,13 +18,14 @@ from sandbox_executor.orchestration.slot_orchestrator import OrchestratorSeams
 from sandbox_executor.orchestration.slot_post_merge import PostMergeRunner
 from sandbox_executor.orchestration.slot_readiness_check import HolonLaunchCheck, run_command
 from sandbox_executor.orchestration.slot_stage_runner import STAGE_LOG_FILE, StageLog
-from sandbox_executor.orchestration.superseded_pr_gh import run_gh
+from sandbox_executor.orchestration.superseded_pr_gh import GhRunner, run_gh
 
 MISSING_JOB_COMMAND = "watch-slots: --card-project requires --job-command"
 MISSING_CARD_REPO = "watch-slots: --card-project requires --card-repo"
 _CARD_PROJECT = re.compile(r"(?P<owner>[A-Za-z0-9][A-Za-z0-9-]*)/(?P<number>[1-9]\d*)")
 _CARD_REPO = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9_.-]+")
 _FLOW_STATE_SUBDIR = Path(".holon") / "flow"
+_GRAPHQL_REMAINING = ["api", "rate_limit", "--jq", ".resources.graphql.remaining"]
 
 
 def add_card_options(parser: argparse.ArgumentParser) -> None:
@@ -66,6 +67,14 @@ def flow_state_dir(args: argparse.Namespace) -> Path:
     return Path(args.target_worktree).resolve() / _FLOW_STATE_SUBDIR
 
 
+def graphql_calls_remaining(gh: GhRunner) -> int:
+    completed = gh(_GRAPHQL_REMAINING)
+    # why: an unreadable quota counts as exhausted so card moves defer rather than spend blind
+    if completed.returncode != 0 or not completed.stdout.strip().isdigit():
+        return 0
+    return int(completed.stdout.strip())
+
+
 def card_seams(args: argparse.Namespace, state_dir: Path, stage: OrchestratorSeams | None) -> OrchestratorSeams | None:
     if not args.card_project:
         return stage
@@ -78,7 +87,8 @@ def card_seams(args: argparse.Namespace, state_dir: Path, stage: OrchestratorSea
     gh = functools.partial(run_gh, worktree=worktree)
     mover = GhProjectCardMover(gh, project[1])
     # why: one budget instance spans the orchestrator's card moves and the post-merge Done moves
-    budget = stage.budget or GitHubRequestBudget(read_json=lambda key: None, remaining_calls=lambda: 10_000)
+    remaining = functools.partial(graphql_calls_remaining, gh)
+    budget = stage.budget or GitHubRequestBudget(read_json=lambda key: None, remaining_calls=remaining)
     card_moves = SlotCardMoves(mover=mover, budget=budget, ledger=LaunchLedger(state_dir / "launch-ledger.jsonl"))
     feed = ProjectCardFeed(gh, project, repo, intent_dir, intent_files_in)
     return dataclasses.replace(

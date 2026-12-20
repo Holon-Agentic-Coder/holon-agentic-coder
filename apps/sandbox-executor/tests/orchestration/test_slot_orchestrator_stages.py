@@ -19,7 +19,12 @@ from sandbox_executor.orchestration.slot_model_jobs import (
     ModelJobDispatcher,
 )
 from sandbox_executor.orchestration.slot_orchestrator import LaunchedChild, OrchestratorSeams, SlotOrchestrator
-from sandbox_executor.orchestration.slot_stage_runner import STAGE_LOG_FILE, SlotStageRunner, StageLog
+from sandbox_executor.orchestration.slot_stage_runner import (
+    READINESS_RECHECK_SECONDS,
+    STAGE_LOG_FILE,
+    SlotStageRunner,
+    StageLog,
+)
 from sandbox_executor.orchestration.slot_table import SlotRow
 from sandbox_executor.orchestration.work_queue import WorkEntry
 
@@ -388,6 +393,21 @@ def test_a_refused_card_whose_intent_changed_is_rechecked(tmp_path: Path) -> Non
     orchestrator = harness.orchestrator(readiness=readiness, launcher=_CardLauncher(harness.state_dir))
     orchestrator.run_pass()
     readiness.refusal_text, readiness.written_at = None, 1_000.0
+    payload = orchestrator.run_pass()
+    assert readiness.asked == ["card-1", "card-1"]
+    assert payload["slots"][0]["state"] == "running"
+
+
+def test_a_refused_card_is_rechecked_after_the_backoff_with_an_unchanged_intent(tmp_path: Path) -> None:
+    harness = _Harness(tmp_path, [_flow_card()])
+    clock = [1_000.0]
+    readiness = _StampedReadiness("base CI blocked", written_at=500.0)
+    orchestrator = harness.orchestrator(
+        readiness=readiness, launcher=_CardLauncher(harness.state_dir), now=lambda: clock[0]
+    )
+    orchestrator.run_pass()
+    readiness.refusal_text = None
+    clock[0] += READINESS_RECHECK_SECONDS
     payload = orchestrator.run_pass()
     assert readiness.asked == ["card-1", "card-1"]
     assert payload["slots"][0]["state"] == "running"

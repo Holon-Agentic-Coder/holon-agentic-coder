@@ -23,6 +23,14 @@ BLOCKED_METADATA_HOSTS: list[str] = [
 SINKHOLE_IP: str = "127.0.0.1"
 
 
+# why: role containers omit --read-only because runtime writes and baked caches live directly under /home/holon/:
+# why: (1) entrypoint/role_dispatcher.sh writes the merged CA bundle to /home/holon/.holon-ca-bundle.crt, a single
+# why: file directly in /home/holon/ that Docker --tmpfs cannot mount; (2) role containers run git config --global,
+# why: writing /home/holon/.gitconfig directly in /home/holon/; (3) agent_runner.py sets
+# why: SANDBOX_UV_PROJECT_ENVIRONMENT=/home/holon/.cache/holon-venv, written at runtime under /home/holon/.cache;
+# why: (4) Dockerfile pre-warms the offline prettier cache at /home/holon/.npm/_npx (read by calibration_format.py),
+# why: which shadowing /home/holon/.npm with --tmpfs would wipe; (5) agent CLIs (claude, opencode, pi, codex) live
+# why: under /home/holon/.local and write state/config directly under /home/holon/ without scoped tmpfs specs.
 def build_network_isolation_args(
     token_reduce: bool = False,
     network_mode: str | None = None,

@@ -40,3 +40,10 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
         run:
           uv run --no-project python -m scripts.check_ledger_rows_append_only --base "${BASE_SHA}" --head "${HEAD_SHA}"
+
+      - name: Check no failure modes added in flow PRs
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
+        run:
+          uv run --no-project python -m scripts.check_no_flow_failure_modes --base "${BASE_SHA}" --head "${HEAD_SHA}"

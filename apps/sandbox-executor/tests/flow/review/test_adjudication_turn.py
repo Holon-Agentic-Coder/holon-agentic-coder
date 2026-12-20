@@ -43,6 +43,8 @@ _TURN_LINE = "Adjudication turn after iteration 2: reviewer(s) 1 raised only fin
 _KEEP_LINE = "re-running only them, keeping the approvals of reviewer(s) 2, 3."
 _CLOSED_LINE = "closed the finding(s); consensus is recomputed with the kept approvals of reviewer(s) 2, 3."
 _DROPPED_LINE = "Adjudication turn dropped: the reviewed diff moved; the full ensemble runs."
+_PRIOR_HEADING = "### Previous Finding Dispositions (For Context — Still Raise If The Code Still Shows Them)"
+_REJECTED_NIT_HEADING = "### Adjudicated Rejected Nit Findings (Already Adjudicated — Do Not Re-Raise)"
 
 Round = Callable[[], list[ReviewerResult]]
 
@@ -291,3 +293,178 @@ def test_pending_turn_survives_a_checkpoint_round_trip(tmp_path):
     for key in ("adjudication_turn", "adjudicated_findings"):
         assert restored.review_state[key] == rt.context.review_state[key]
     assert restored.review_state["adjudication_turn"]["challenged"] == [1]
+
+
+def _finding_reviewer(index: int, *findings: ReviewFinding) -> ReviewerResult:
+    counts = ReviewCounts(
+        critical=sum(1 for f in findings if f.severity == "critical"),
+        important=sum(1 for f in findings if f.severity == "important"),
+        nit=sum(1 for f in findings if f.severity == "nit"),
+    )
+    parsed = ParsedTrailer(ReviewerVerdict.CHANGES_REQUESTED, counts, tuple(findings))
+    return ReviewerResult.completed(index, "fake-agent", "fake-model", reviewer_report_rel(1, index), "report", parsed)
+
+
+def test_begin_pass_surfaces_prior_important_critical_and_applied_dispositions(tmp_path):
+    _work, rt, state = _turn_fixture(tmp_path)
+    state.rejected_history.clear()
+    state.all_dispositions = [
+        FindingDisposition(
+            "R1-F1",
+            "important",
+            "src/auth.py",
+            42,
+            "Check token expiry.",
+            disposition="rejected",
+            rejection_reason="already validated in middleware",
+        ),
+        FindingDisposition(
+            "R1-F2",
+            "critical",
+            "src/db.py",
+            None,
+            "Guard transaction rollback.",
+            disposition="rejected",
+            rejection_reason="handled by context manager",
+        ),
+        FindingDisposition(
+            "R1-F3",
+            "important",
+            "src/api.py",
+            10,
+            "Return 404 on missing item.",
+            disposition="applied",
+        ),
+    ]
+
+    _size, pr_text = _begin_pass(rt, state)
+
+    assert pr_text[0] == "Title"
+    assert _PRIOR_HEADING in pr_text[1]
+    assert (
+        "- `R1-F1` (important, `src/auth.py:42`): Check token expiry. — rejected: `already validated in middleware`"
+        in pr_text[1]
+    )
+    assert (
+        "- `R1-F2` (critical, `src/db.py`): Guard transaction rollback. — rejected: `handled by context manager`"
+        in pr_text[1]
+    )
+    assert "- `R1-F3` (important, `src/api.py:10`): Return 404 on missing item. — applied" in pr_text[1]
+
+
+def test_begin_pass_does_not_duplicate_rejected_nits_in_prior_dispositions(tmp_path):
+    _work, rt, state = _turn_fixture(tmp_path)
+    rejected_nit = FindingDisposition(
+        "R1-F1", "nit", _NIT.path, _NIT.line, _NIT.summary, disposition="rejected", rejection_reason=_REASON
+    )
+    important_rejected = FindingDisposition(
+        "R1-F2",
+        "important",
+        "src/auth.py",
+        12,
+        "Check scope.",
+        disposition="rejected",
+        rejection_reason="enforced upstream",
+    )
+
+    state.all_dispositions = [rejected_nit]
+    _size, pr_text_only_nit = _begin_pass(rt, state)
+    assert _REJECTED_NIT_HEADING in pr_text_only_nit[1]
+    assert _PRIOR_HEADING not in pr_text_only_nit[1]
+
+    state.all_dispositions = [rejected_nit, important_rejected]
+    _size, pr_text = _begin_pass(rt, state)
+    before, after = pr_text[1].split(_PRIOR_HEADING, 1)
+    assert _REJECTED_NIT_HEADING in before
+    assert _NIT.summary in before
+    assert pr_text[1].count(_NIT.summary) == 1
+    assert _NIT.summary not in after
+    assert "Check scope." in after
+    assert "Check scope." not in before
+
+
+def test_begin_pass_leaves_pr_text_byte_identical_when_all_dispositions_empty(tmp_path):
+    _work, rt, state = _turn_fixture(tmp_path)
+    state.rejected_history.clear()
+    state.all_dispositions = []
+    rt.pr_text = ("Title", "  Body with surrounding whitespace.\n\n")
+
+    _size, pr_text = _begin_pass(rt, state)
+
+    assert pr_text == rt.pr_text
+
+
+def test_begin_pass_omits_backticks_for_blank_or_none_rejection_reason(tmp_path):
+    _work, rt, state = _turn_fixture(tmp_path)
+    state.rejected_history.clear()
+    state.all_dispositions = [
+        FindingDisposition("R1-F1", "important", "src/a.py", 1, "First.", disposition="rejected", rejection_reason=None),
+        FindingDisposition("R1-F2", "important", "src/b.py", 2, "Second.", disposition="rejected", rejection_reason=""),
+        FindingDisposition("R1-F3", "critical", "src/c.py", 3, "Third.", disposition="rejected", rejection_reason="   "),
+    ]
+
+    _size, pr_text = _begin_pass(rt, state)
+    lines = pr_text[1].splitlines()
+
+    assert ": ``" not in pr_text[1]
+    assert "- `R1-F1` (important, `src/a.py:1`): First. — rejected" in lines
+    assert "- `R1-F2` (important, `src/b.py:2`): Second. — rejected" in lines
+    assert "- `R1-F3` (critical, `src/c.py:3`): Third. — rejected" in lines
+
+
+def test_begin_pass_keeps_only_latest_disposition_for_same_signature(tmp_path):
+    _work, rt, state = _turn_fixture(tmp_path)
+    state.rejected_history.clear()
+    state.all_dispositions = [
+        FindingDisposition(
+            "R1-F1",
+            "important",
+            "src/a.py",
+            9,
+            "Validate input.",
+            disposition="rejected",
+            rejection_reason="initial reason",
+        ),
+        FindingDisposition("R2-F4", "important", "src/a.py", 9, "Validate input.", disposition="applied"),
+    ]
+
+    _size, pr_text = _begin_pass(rt, state)
+
+    assert "R1-F1" not in pr_text[1]
+    assert "initial reason" not in pr_text[1]
+    assert "- `R2-F4` (important, `src/a.py:9`): Validate input. — applied" in pr_text[1]
+
+
+def test_important_and_critical_rejected_findings_are_never_suppressed(tmp_path):
+    _work, rt, state = _turn_fixture(tmp_path)
+    state.rejected_history.clear()
+    important_finding = ReviewFinding("important", "src/auth.py", 15, "Enforce permission check.")
+    critical_finding = ReviewFinding("critical", "src/db.py", 88, "Prevent SQL injection.")
+    dispositions = [
+        FindingDisposition(
+            "R1-F1",
+            "important",
+            important_finding.path,
+            important_finding.line,
+            important_finding.summary,
+            disposition="rejected",
+            rejection_reason="claimed safe",
+        ),
+        FindingDisposition(
+            "R1-F2",
+            "critical",
+            critical_finding.path,
+            critical_finding.line,
+            critical_finding.summary,
+            disposition="rejected",
+            rejection_reason="claimed safe",
+        ),
+    ]
+    state.all_dispositions.extend(dispositions)
+    record_nit_rejections(state.rejected_history, dispositions)
+    reviewers = [_finding_reviewer(1, important_finding, critical_finding), clean_reviewer(2), clean_reviewer(3)]
+
+    adjudication = _filter_adjudicated_findings(reviewers, state.rejected_history)
+
+    assert adjudication.suppressed == ()
+    assert {row.summary for row in adjudication.actionable} == {important_finding.summary, critical_finding.summary}

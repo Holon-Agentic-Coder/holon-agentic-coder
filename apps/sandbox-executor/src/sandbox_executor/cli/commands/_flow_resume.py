@@ -8,6 +8,7 @@ from typing import Any
 
 from sandbox_executor import cli
 from sandbox_executor.agent_defaults import Resolution
+from sandbox_executor.cli.commands._flow_resume_guard import choose_resume_stage, seed_last_reviewed_head
 from sandbox_executor.cli.commands._flow_worktree import _extract_flow_slug
 from sandbox_executor.exit_errors import CliRefusal
 from sandbox_executor.flow.checkpoint_discovery import _find_intent_checkpoint
@@ -66,6 +67,8 @@ def apply_run_switches(context: Any, args: argparse.Namespace) -> None:
             context.log(message)
         setattr(context, name, given)
     context.auto_calibrate = not context.skip_calibrate
+    seed_last_reviewed_head(context)
+    choose_resume_stage(args, context)
 
 
 def apply_proxy_switches(

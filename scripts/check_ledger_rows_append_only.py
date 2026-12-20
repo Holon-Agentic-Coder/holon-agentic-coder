@@ -168,7 +168,7 @@ def duplicate_intent_rows(
     base_set = set(base_rows)
     is_fragment = classify(path) == ("fragment", "intents")
     canonical_by_sig = _signature_index(canonical_head_rows) if is_fragment else {}
-    seen_in_head: dict[str, set[bytes]] = {}
+    seen_in_head = _signature_index(base_rows)
     problems: list[str] = []
     for number, row in enumerate(head_rows, start=1):
         signature = _intent_signature(row)

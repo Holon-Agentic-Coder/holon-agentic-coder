@@ -244,6 +244,19 @@ def test_canonical_intent_duplicate_differing_only_in_created_at_fails(base: tup
     ]
 
 
+def test_canonical_intent_duplicate_inserted_before_base_row_fails(base: tuple[Path, str]) -> None:
+    repo, _ = base
+    earlier_dup = _intent_row("2026-12-17T09:00:00Z")
+    base_row = _intent_row("2026-12-17T10:00:00Z")
+    intents_path = f"{LEDGER}/intents.jsonl"
+    seeded = _commit(repo, {intents_path: BASE_FILES[intents_path] + base_row})
+    head = _commit(repo, {intents_path: BASE_FILES[intents_path] + earlier_dup + base_row})
+
+    assert check_append_only(repo, seeded, head)[0] == [
+        f"{intents_path}:3: duplicate intent row differing only in created_at"
+    ]
+
+
 def test_new_intent_fragment_with_created_at_only_duplicate_fails_on_row_2(base: tuple[Path, str]) -> None:
     files = {INTENT_FRAGMENT: _intent_row("2026-12-17T10:00:00Z") + _intent_row("2026-12-17T11:00:00Z")}
 

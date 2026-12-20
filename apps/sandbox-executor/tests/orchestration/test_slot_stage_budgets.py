@@ -238,3 +238,10 @@ def test_a_state_without_stage_totals_writes_only_the_flow_row(tmp_path: Path) -
     rig.write_budgets([{"stage": "execute", "max_tokens": 100}])
     assert rig.settle(30.0, {"status": "halted", "tokens_in": 500, "tokens_out": 500}) is False
     assert [row["stage"] for row in rig.metrics_rows()] == ["flow"]
+
+
+def test_a_legacy_stage_row_counts_toward_its_stage_and_is_not_doubled(tmp_path: Path) -> None:
+    rig = BudgetRig(tmp_path)
+    legacy = {"stage": "execute", "tokens_in": 60, "tokens_out": 20, **_stage_token_state(60, 20)}
+    rig.settle(30.0, legacy)
+    assert [(row["stage"], row["tokens_in"]) for row in rig.metrics_rows()] == [("execute", 60)]

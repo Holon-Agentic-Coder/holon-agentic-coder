@@ -97,7 +97,6 @@ class SlotStageBudgets:
     def record_attempt(
         self, slot_id: str, card_id: str, flow_state: Mapping[str, Any], started_at: float, ended_at: float
     ) -> None:
-        prior_rows = self._metrics.rows()
         flow_attempt = StageAttempt(
             slot_id=slot_id,
             card_id=card_id,
@@ -111,7 +110,7 @@ class SlotStageBudgets:
             tokens_out=_int_or_none(flow_state, "tokens_out"),
         )
         self._metrics.record(flow_attempt)
-        for stage, tokens in stage_token_deltas(flow_state, prior_rows, card_id).items():
+        for stage, tokens in stage_token_deltas(flow_state, self._metrics.rows(), card_id).items():
             self._metrics.record(_stage_token_attempt(flow_attempt, stage, tokens))
 
     def settle(

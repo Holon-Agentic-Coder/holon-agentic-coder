@@ -163,7 +163,7 @@ def sync_iteration_mergeability(
         context,
         resolved_target,
         _TurnSyncTarget(target_branch, f"before iteration {iteration}"),
-        boundary=SyncBoundary.PUSH,
+        boundary=SyncBoundary.STAGE_START,
     )
     if sync_error is None and updated and updated.head_sha and updated.head_sha != before_sha:
         mergeability = mergeability_probe()

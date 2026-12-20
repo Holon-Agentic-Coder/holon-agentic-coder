@@ -17,7 +17,7 @@ from sandbox_executor.launcher import coherence, env_files, mounts
 from sandbox_executor.runners import claude_models
 
 from tests import fake_keychain as fake_keychain_helper
-from tests import fast_tmp_dirs, network_guard
+from tests import fast_tmp_dirs, network_guard, serial_order_isolation
 from tests.credential_env import CREDENTIAL_ENV_NAMES
 from tests.gh_write_guard import guarded_popen
 from tests.hermetic_fixtures import (
@@ -77,6 +77,16 @@ def pytest_configure(config: pytest.Config) -> None:
     session_patch.setattr(claude_models, "resolve_claude_credential", lambda: None)
     config.add_cleanup(session_patch.undo)
     claude_models.served_models.cache_clear()
+
+
+def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
+    serial_order_isolation.shuffle_collected_items(config, items)
+
+
+# why: leading _00_ orders this autouse fixture before monkeypatch so teardown checks run after monkeypatch.undo().
+@pytest.fixture(autouse=True)
+def _00_serial_state_isolation() -> Iterator[None]:
+    yield from serial_order_isolation.isolate_serial_state()
 
 
 @pytest.fixture(autouse=True)

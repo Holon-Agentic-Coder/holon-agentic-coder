@@ -1,14 +1,23 @@
 from __future__ import annotations
 
+import json
 import subprocess
 from pathlib import Path
 
 import pytest
 
-from scripts.check_ledger_rows_append_only import check_append_only, compare_rows, main, out_of_order_rows, rows
+from scripts.check_ledger_rows_append_only import (
+    check_append_only,
+    compare_rows,
+    duplicate_intent_rows,
+    main,
+    out_of_order_rows,
+    rows,
+)
 
 LEDGER = "holon-knowledge/ledger"
 FRAGMENT = f"{LEDGER}/pending/plans/I-1795000001-alpha.jsonl"
+INTENT_FRAGMENT = f"{LEDGER}/pending/intents/I-1795000009-dup.jsonl"
 BASE_FILES = {
     f"{LEDGER}/executions.jsonl": '{"id": "E-1"}\n{"id": "E-2"}\n',
     f"{LEDGER}/intents.jsonl": '{"id": "I-1"}\n{"id": "I-2"}\n',
@@ -213,5 +222,104 @@ def test_out_of_order_rows_caps_the_report_of_a_reversed_ledger() -> None:
     problems = out_of_order_rows("x.jsonl", head_rows)
 
     assert problems[:2] == ["x.jsonl:2: out of created_at order", "x.jsonl:3: out of created_at order"]
+    assert problems[-1] == "x.jsonl: ... and 10 more"
+    assert len(problems) == 21
+
+
+def _intent_row(created_at: str, **extra: object) -> str:
+    return json.dumps({"id": "I-9", "goal": "ship", "created_at": created_at, **extra}) + "\n"
+
+
+def test_canonical_intent_duplicate_differing_only_in_created_at_fails(base: tuple[Path, str]) -> None:
+    repo, _ = base
+    row_a = _intent_row("2026-12-17T10:00:00Z")
+    row_b = _intent_row("2026-12-17T11:00:00Z")
+    intents_path = f"{LEDGER}/intents.jsonl"
+    base_content = BASE_FILES[intents_path] + row_a
+    seeded = _commit(repo, {intents_path: base_content})
+    head = _commit(repo, {intents_path: base_content + row_b})
+
+    assert check_append_only(repo, seeded, head)[0] == [
+        f"{intents_path}:4: duplicate intent row differing only in created_at"
+    ]
+
+
+def test_new_intent_fragment_with_created_at_only_duplicate_fails_on_row_2(base: tuple[Path, str]) -> None:
+    files = {INTENT_FRAGMENT: _intent_row("2026-12-17T10:00:00Z") + _intent_row("2026-12-17T11:00:00Z")}
+
+    assert _problems(base, files) == [f"{INTENT_FRAGMENT}:2: duplicate intent row differing only in created_at"]
+
+
+def test_intent_fragment_duplicating_canonical_row_only_in_created_at_fails(base: tuple[Path, str]) -> None:
+    repo, _ = base
+    intents_path = f"{LEDGER}/intents.jsonl"
+    seeded = _commit(repo, {intents_path: BASE_FILES[intents_path] + _intent_row("2026-12-17T10:00:00Z")})
+    head = _commit(repo, {INTENT_FRAGMENT: _intent_row("2026-12-17T11:00:00Z")})
+
+    assert check_append_only(repo, seeded, head)[0] == [
+        f"{INTENT_FRAGMENT}:1: duplicate intent row differing only in created_at"
+    ]
+
+
+@pytest.mark.parametrize(
+    "amendment",
+    [
+        {"ledger_revision": 2},
+        {"amended_at": "2026-12-17T11:00:00Z"},
+        {"goal": "refined"},
+        {"status": "approved"},
+    ],
+)
+def test_genuinely_amended_intent_row_passes(base: tuple[Path, str], amendment: dict[str, object]) -> None:
+    repo, _ = base
+    intents_path = f"{LEDGER}/intents.jsonl"
+    base_content = BASE_FILES[intents_path] + _intent_row("2026-12-17T10:00:00Z")
+    seeded = _commit(repo, {intents_path: base_content})
+    head = _commit(repo, {intents_path: base_content + _intent_row("2026-12-17T11:00:00Z", **amendment)})
+
+    assert check_append_only(repo, seeded, head)[0] == []
+
+
+def test_untouched_preexisting_duplicate_intent_fragment_passes(base: tuple[Path, str]) -> None:
+    repo, _ = base
+    seeded = _commit(
+        repo, {INTENT_FRAGMENT: _intent_row("2026-12-17T10:00:00Z") + _intent_row("2026-12-17T11:00:00Z")}
+    )
+    head = _commit(repo, {"README.md": "unrelated\n"})
+
+    assert check_append_only(repo, seeded, head)[0] == []
+
+
+def test_verbatim_intent_fragment_promotion_passes(base: tuple[Path, str]) -> None:
+    repo, _ = base
+    row = _intent_row("2026-12-17T10:00:00Z")
+    seeded = _commit(repo, {INTENT_FRAGMENT: row})
+    head = _commit(repo, {INTENT_FRAGMENT: None, f"{LEDGER}/intents.jsonl": BASE_FILES[f"{LEDGER}/intents.jsonl"] + row})
+
+    assert check_append_only(repo, seeded, head)[0] == []
+
+
+@pytest.mark.parametrize("ledger_file", ["plans.jsonl", "executions.jsonl"])
+def test_plans_and_executions_created_at_only_duplicates_pass(base: tuple[Path, str], ledger_file: str) -> None:
+    path = f"{LEDGER}/{ledger_file}"
+    row_a = '{"id": "X-9", "created_at": "2026-12-17T10:00:00Z"}\n'
+    row_b = '{"id": "X-9", "created_at": "2026-12-17T11:00:00Z"}\n'
+
+    assert _problems(base, {path: BASE_FILES[path] + row_a + row_b}) == []
+
+
+def test_duplicate_intent_rows_caps_output() -> None:
+    base_row = _intent_row("2026-12-17T09:00:00Z").strip().encode()
+    dups = [
+        _intent_row(f"2026-12-17T10:{n // 60:02}:{n % 60:02}Z").strip().encode()
+        for n in range(30)
+    ]
+
+    problems = duplicate_intent_rows("x.jsonl", [base_row], [base_row, *dups])
+
+    assert problems[:2] == [
+        "x.jsonl:2: duplicate intent row differing only in created_at",
+        "x.jsonl:3: duplicate intent row differing only in created_at",
+    ]
     assert problems[-1] == "x.jsonl: ... and 10 more"
     assert len(problems) == 21

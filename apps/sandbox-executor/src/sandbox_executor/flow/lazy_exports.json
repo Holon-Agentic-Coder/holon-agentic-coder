@@ -885,6 +885,15 @@
   "sandbox_executor.flow.review.container_agent": [
     "container_agent"
   ],
+  "sandbox_executor.flow.review.decomposed_parent_scope": [
+    "BOOKKEEPING_PREFIXES",
+    "ChildApprovalRecord",
+    "ParentReviewDecision",
+    "classify_parent_review_scope",
+    "compute_integration_delta",
+    "extract_child_approvals",
+    "is_parent_bookkeeping_path"
+  ],
   "sandbox_executor.flow.review.delta_review": [
     "ADDRESSED_LIMIT",
     "SCOPED_CHAIN_LIMIT",
@@ -1079,6 +1088,9 @@
     "_invoke_resolver_pass",
     "_lookup_introducing_action_id"
   ],
+  "sandbox_executor.flow.review.scope_gate": [
+    "scope_gate_blockers"
+  ],
   "sandbox_executor.flow.review.selective_rereview": [
     "DEFAULT_SELECTIVE_DELTA_LINES",
     "SelectiveDeltaScope",
@@ -1223,6 +1235,13 @@
     "_reused_intent_conflict",
     "release_flow_work_item",
     "run_intent_stage"
+  ],
+  "sandbox_executor.flow.stages.intent_outcome_guard": [
+    "MISSING_STATED_OUTCOME",
+    "intent_outcome_failure",
+    "missing_stated_outcomes",
+    "outcome_present",
+    "requested_outcomes"
   ],
   "sandbox_executor.flow.stages.plan": [
     "PlanStage",

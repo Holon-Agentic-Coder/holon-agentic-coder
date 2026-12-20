@@ -7,6 +7,8 @@ from typing import Any
 
 NOT_MEASURED = "not_measured"
 STAGE_ATTEMPT_ROW = "stage_attempt"
+# why: a per-stage token delta row carries spend for a settled attempt, so it must never count as an attempt itself
+TOKEN_DELTA_FIELD = "token_delta"
 # why: the attempt exit-class vocabulary spans the runner's 'ok' and the flow exit classifier's 'ready', both clean
 CLEAN_EXIT_CLASSES = frozenset({"ok", "ready"})
 
@@ -59,9 +61,10 @@ class StageAttempt:
     human_wait_seconds: float | None = None
     idle_seconds: float | None = None
     idle_cause: str | None = None
+    token_delta: bool = False
 
     def to_row(self) -> dict[str, object]:
-        return {
+        row: dict[str, object] = {
             "kind": STAGE_ATTEMPT_ROW,
             "slot_id": self.slot_id,
             "card_id": self.card_id,
@@ -82,6 +85,9 @@ class StageAttempt:
             "idle_seconds": _unreported_or_value(self.idle_seconds),
             "idle_cause": _unreported_or_value(self.idle_cause),
         }
+        if self.token_delta:
+            row[TOKEN_DELTA_FIELD] = True
+        return row
 
 
 class StageMetricsLog:

@@ -7,6 +7,7 @@ import pytest
 from sandbox_executor.orchestration.card_moves import COLUMN_READY
 from sandbox_executor.orchestration.github_budget import GitHubRequestBudget
 from sandbox_executor.orchestration.launch_ledger import LaunchLedger
+from sandbox_executor.orchestration.metrics_summary import summarise
 from sandbox_executor.orchestration.slot_card_moves import SlotCardMoves
 from sandbox_executor.orchestration.slot_stage_budgets import (
     BUDGETS_FILE,
@@ -245,3 +246,20 @@ def test_a_legacy_stage_row_counts_toward_its_stage_and_is_not_doubled(tmp_path:
     legacy = {"stage": "execute", "tokens_in": 60, "tokens_out": 20, **_stage_token_state(60, 20)}
     rig.settle(30.0, legacy)
     assert [(row["stage"], row["tokens_in"]) for row in rig.metrics_rows()] == [("execute", 60)]
+
+
+def test_one_settle_with_stage_totals_summarises_as_one_attempt(tmp_path: Path) -> None:
+    rig = BudgetRig(tmp_path)
+    state = {
+        "status": "ready",
+        "stage_token_totals": {
+            "execute": {"tokens_in": 9, "tokens_out": 1},
+            "review": {"tokens_in": 4, "tokens_out": 2},
+        },
+    }
+    rig.settle(30.0, state)
+    totals = summarise(rig.metrics_rows())["per_card"]["card-1"]
+    assert isinstance(totals, dict)
+    assert totals["attempts"] == 1
+    assert totals["review_iterations"] == 0
+    assert totals["clean_finish_rate"] == 1.0

@@ -72,7 +72,12 @@ def _str_or(flow_state: Mapping[str, Any], key: str, default: str) -> str:
 def _stage_token_attempt(flow_attempt: StageAttempt, stage: str, tokens: tuple[int, int]) -> StageAttempt:
     tokens_in, tokens_out = tokens
     return replace(
-        flow_attempt, stage=stage, started_at=flow_attempt.ended_at, tokens_in=tokens_in, tokens_out=tokens_out
+        flow_attempt,
+        stage=stage,
+        started_at=flow_attempt.ended_at,
+        tokens_in=tokens_in,
+        tokens_out=tokens_out,
+        token_delta=True,
     )
 
 

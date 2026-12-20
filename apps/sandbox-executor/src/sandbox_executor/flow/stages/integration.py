@@ -14,7 +14,15 @@ from sandbox_executor.flow.git_refs import (
 from sandbox_executor.flow.github.merge import merge_into_branch
 from sandbox_executor.ledger.order import utc_now_z
 
-CHILD_ROW_KEYS = ("slug", "intent_branch", "execution_branch", "pr_number", "pr_url", "merge_commit")
+CHILD_ROW_KEYS = (
+    "slug",
+    "intent_branch",
+    "execution_branch",
+    "pr_number",
+    "pr_url",
+    "merge_commit",
+    "approval_fingerprint",
+)
 
 
 def _superseding_row(summary_row: dict[str, Any], payload: dict[str, Any]) -> dict[str, Any]:

@@ -206,6 +206,10 @@ class CardStages:
     def _refusal_still_fresh(readiness: IntentReadiness, entry: WorkEntry, refused_at: float, now: float) -> bool:
         return now - refused_at < READINESS_RECHECK_SECONDS and _intent_unchanged_since(readiness, entry, refused_at)
 
+    def last_refusal_detail(self, entry_id: str) -> str:
+        last = self._last_refusal(entry_id)
+        return str(last["detail"]) if last is not None else ""
+
     def _last_refusal(self, entry_id: str) -> dict[str, Any] | None:
         readiness_rows = [
             row for row in self.log.rows() if row.get("stage") == STAGE_READINESS and row.get("card_id") == entry_id

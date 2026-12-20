@@ -22,13 +22,18 @@ Testing is managed using `pytest`. The test suite includes both unit tests and d
 
 To run all tests (unit and integration tests), run the following command from the workspace root:
 
-````bash
+```bash
 uv run pytest
+```
 
-> [!NOTE]
-> **Why `PYTHONPATH` is not necessary:**
-> Because this repository is configured as a `uv` workspace, `uv` automatically resolves local package dependencies.
-> Specifically, the root `pyproject.toml` lists `"apps/sandbox-executor"` as a workspace member and sets its source path:
+Expect a full serial local run of `uv run pytest` to take about 25 minutes when the `stress`-marked nested hermetic
+canary (`test_sandbox_hermetic_guard`) is included, because it re-runs the unit suite in a child process. For a fast
+local run without the nested canary, pass `-m "not stress"` or use `uv run task test` (see below).
+
+> [!NOTE] **Why `PYTHONPATH` is not necessary:** Because this repository is configured as a `uv` workspace, `uv`
+> automatically resolves local package dependencies. Specifically, the root `pyproject.toml` lists
+> `"apps/sandbox-executor"` as a workspace member and sets its source path:
+>
 > ```toml
 > [workspace]
 > members = ["apps/sandbox-executor"]
@@ -36,29 +41,35 @@ uv run pytest
 > [tool.uv.sources]
 > sandbox-executor = { path = "apps/sandbox-executor" }
 > ```
-> This configuration allows `uv run` to resolve module imports directly from the active source files (`apps/sandbox-executor/src`) without needing any manual `PYTHONPATH` overrides.
-
-
+>
+> This configuration allows `uv run` to resolve module imports directly from the active source files
+> (`apps/sandbox-executor/src`) without needing any manual `PYTHONPATH` overrides.
 
 ### Running Specific Tests
 
-You can filter tests by their pytest markers (such as `integration_test`) or by target files:
+You can filter tests by their pytest markers (such as `integration_test` or `stress`) or by target files:
 
 - **Run only integration tests:**
   ```bash
   uv run pytest -m integration_test
-````
-
+  ```
+- **Skip the nested hermetic canary (`test_sandbox_hermetic_guard`):**
+  ```bash
+  uv run pytest -m "not stress"
+  ```
 - **Run only unit tests (excluding integration tests):**
   ```bash
   uv run pytest -m "not integration_test"
   ```
+  Note that this still includes `stress`-marked tests such as `test_sandbox_hermetic_guard`.
 - **Run the unit selection the way CI does (in parallel, with pytest-xdist):**
   ```bash
   uv run task test
   ```
-  This runs `pytest -n auto --dist worksteal -m "not integration_test and not stress"`. To debug serially, use
-  `uv run task test -n 0`, or disable xdist with `uv run pytest -p no:xdist -m "not integration_test and not stress"`.
+  This runs `pytest -n auto --dist worksteal -m "not integration_test and not stress"`, which skips both Docker-based
+  integration tests and the `stress`-marked nested hermetic canary (`test_sandbox_hermetic_guard`). To debug serially,
+  use `uv run task test -n 0`, or disable xdist with
+  `uv run pytest -p no:xdist -m "not integration_test and not stress"`.
 - **Repeated runs:** by default, run the affected tests first with `uv run pytest <paths>`, then the full suite once
   with `uv run task test`. Repeat runs only when the intent requires measuring performance or timing behaviour
   (test-suite speed, a timing-sensitive or flaky test, a stated performance target). Take N from the intent, or state N

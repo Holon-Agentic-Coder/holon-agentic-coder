@@ -30,10 +30,9 @@ Expect a full serial local run of `uv run pytest` to take about 25 minutes when 
 canary (`test_sandbox_hermetic_guard`) is included, because it re-runs the unit suite in a child process. For a fast
 local run without the nested canary, pass `-m "not stress"` or use `uv run task test` (see below).
 
-> [!NOTE]
-> **Why `PYTHONPATH` is not necessary:**
-> Because this repository is configured as a `uv` workspace, `uv` automatically resolves local package dependencies.
-> Specifically, the root `pyproject.toml` lists `"apps/sandbox-executor"` as a workspace member and sets its source path:
+> [!NOTE] **Why `PYTHONPATH` is not necessary:** Because this repository is configured as a `uv` workspace, `uv`
+> automatically resolves local package dependencies. Specifically, the root `pyproject.toml` lists
+> `"apps/sandbox-executor"` as a workspace member and sets its source path:
 >
 > ```toml
 > [workspace]

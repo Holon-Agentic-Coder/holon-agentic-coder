@@ -18,7 +18,7 @@ from sandbox_executor.flow.github.adapter import GitHubAdapter
 EXECUTION_BRANCH = "I-1797805994-hac-terminal-move-in-review/P-1/E-1/_"
 CALIBRATION_PATH = "plans/I-1797805994-hac-terminal-move-in-review/P-1/P-1_calibration.md"
 PASSING_CHECKS = json.dumps([{"name": "tests", "bucket": "pass", "state": "SUCCESS"}])
-FAKE_TOKEN = "ghp_1234567890abcdef1234567890abcdef1234"
+FAKE_TOKEN = "ghp_" + "a" * 36
 BOARD_PAYLOAD = {
     "data": {
         "repository": {
@@ -131,9 +131,7 @@ class CardMoveFakeGh:
         return [" ".join(call[1:3]) for call in self.calls]
 
 
-def _make_context(
-    tmp_path: Path, *, work_item: int | None = 1843, closing_issue: str | None = None
-) -> FlowContext:
+def _make_context(tmp_path: Path, *, work_item: int | None = 1843, closing_issue: str | None = None) -> FlowContext:
     intent: dict[str, Any] = {"slug": "demo-card-move"}
     if work_item is not None:
         intent["work_item"] = work_item
@@ -175,9 +173,7 @@ def test_all_boxes_met_reports_ready_and_moves_card_to_in_review(
     assert state["card_move"] == {"moved": True, "issue_number": 1843, "column": "In review"}
 
 
-def test_unmet_acceptance_box_returns_one_without_moving_card(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_unmet_acceptance_box_returns_one_without_moving_card(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     gh = CardMoveFakeGh(issue_body="- [ ] Add `src/missing.py`\n")
     _wire_gate(monkeypatch, gh)
     result: dict[str, Any] = {}
@@ -191,9 +187,7 @@ def test_unmet_acceptance_box_returns_one_without_moving_card(
     assert "card_move" not in state
 
 
-def test_not_ready_verdict_returns_one_without_moving_card(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_not_ready_verdict_returns_one_without_moving_card(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     gh = CardMoveFakeGh(mergeable="CONFLICTING", merge_state="DIRTY")
     _wire_gate(monkeypatch, gh)
     result: dict[str, Any] = {}
@@ -207,9 +201,7 @@ def test_not_ready_verdict_returns_one_without_moving_card(
     assert "card_move" not in state
 
 
-def test_no_linked_issue_skips_card_move_without_crashing(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_no_linked_issue_skips_card_move_without_crashing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     gh = CardMoveFakeGh()
     adapter = GitHubAdapter(repo_dir="/repo", run=gh, which=lambda _: "/usr/bin/gh")
     ctx = _make_context(tmp_path, work_item=None)
@@ -225,9 +217,7 @@ def test_no_linked_issue_skips_card_move_without_crashing(
     assert "card_move" not in state
 
 
-def test_github_unavailable_records_reason_without_crashing(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_github_unavailable_records_reason_without_crashing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     gh = CardMoveFakeGh()
     adapter = GitHubAdapter(repo_dir="/repo", run=gh, which=lambda _: None)
     ctx = _make_context(tmp_path)
@@ -299,9 +289,7 @@ def test_os_and_subprocess_errors_return_redacted_error_dict(tmp_path: Path, exc
     assert FAKE_TOKEN not in outcome["error"]
 
 
-def test_comment_error_is_preserved_alongside_card_move(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_comment_error_is_preserved_alongside_card_move(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     gh = CardMoveFakeGh(pr_comment_fail=True)
     _wire_gate(monkeypatch, gh)
     result: dict[str, Any] = {}

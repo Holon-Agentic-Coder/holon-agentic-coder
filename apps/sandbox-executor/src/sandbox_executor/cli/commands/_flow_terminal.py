@@ -207,9 +207,7 @@ def _unmet_acceptance_state(base_state: dict[str, Any], acceptance: dict[str, An
     }
 
 
-def _record_card_move(
-    adapter: GitHubAdapter, context: FlowContext, path: str, state: dict[str, Any]
-) -> dict[str, Any]:
+def _record_card_move(adapter: GitHubAdapter, context: FlowContext, path: str, state: dict[str, Any]) -> dict[str, Any]:
     card_move = move_card_to_in_review(adapter, context)
     if card_move.get("error"):
         print(

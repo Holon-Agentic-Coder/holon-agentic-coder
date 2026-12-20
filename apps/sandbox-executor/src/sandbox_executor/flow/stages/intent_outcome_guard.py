@@ -23,11 +23,9 @@ _NEGATION_RE = re.compile(
 )
 _HEADING_RE = re.compile(r"^\s*#{1,6}\s+(.*)$")
 _LIST_MARKER_RE = re.compile(r"^\s*[-*+]\s+")
-_INLINE_SEPARATOR_RE = re.compile(r"^(?:[:=\-—–]|\b(?:is|was)\b)\s*", re.IGNORECASE)
+_INLINE_SEPARATOR_RE = re.compile(r"^(?:[:=\-\u2013\u2014]|\b(?:is|was)\b)\s*", re.IGNORECASE)
 _EDGE_STRIP_CHARS = " \t\r\n*_`'\"[]()<>.,;:!?"
-_PLACEHOLDER_VALUES = frozenset(
-    {"", "tbd", "todo", "n/a", "na", "none", "null", "unknown", "-", "?", "pending"}
-)
+_PLACEHOLDER_VALUES = frozenset({"", "tbd", "todo", "n/a", "na", "none", "null", "unknown", "-", "?", "pending"})
 
 
 def _alias_pattern(aliases: tuple[str, ...]) -> re.Pattern[str]:
@@ -72,10 +70,7 @@ def _extract_inline_value(line: str, end_pos: int) -> str:
 
 
 def _line_has_inline_outcome(line: str, pattern: re.Pattern[str]) -> bool:
-    for match in pattern.finditer(line):
-        if _is_substantive_value(_extract_inline_value(line, match.end())):
-            return True
-    return False
+    return any(_is_substantive_value(_extract_inline_value(line, match.end())) for match in pattern.finditer(line))
 
 
 def _table_row_has_outcome(line: str, pattern: re.Pattern[str]) -> bool:

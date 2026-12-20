@@ -243,9 +243,7 @@ def test_both_requested_with_only_one_satisfied_names_only_missing_outcome(
     result = intent_outcome_failure(context, START_TIME, EXEC_BRANCH, summary_row, _base_payload())
 
     assert result is not None
-    assert result.payload["missing_stated_outcomes"] == {
-        "reproducing seed": ["PR description", "execution record"]
-    }
+    assert result.payload["missing_stated_outcomes"] == {"reproducing seed": ["PR description", "execution record"]}
     assert result.error is not None
     assert "reproducing seed" in result.error
     assert "confirmed cause" not in result.error

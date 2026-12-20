@@ -4,7 +4,7 @@ import json
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol, runtime_checkable
 
 from sandbox_executor.orchestration.card_moves import EVENT_PARK
 from sandbox_executor.orchestration.flow_exit import FlowExitClassification
@@ -158,6 +158,15 @@ def _card_record(row: SlotRow, entry: WorkEntry, stage: str, refusal: str | None
     return StageRecord(row.slot_id, entry.entry_id, stage, row.agent, row.model, outcome, refusal or "")
 
 
+@runtime_checkable
+class IntentWrittenAt(Protocol):
+    def intent_written_at(self, entry: WorkEntry) -> float: ...
+
+
+def _intent_unchanged_since(readiness: IntentReadiness, entry: WorkEntry, since: float) -> bool:
+    return isinstance(readiness, IntentWrittenAt) and readiness.intent_written_at(entry) < since
+
+
 @dataclass(frozen=True)
 class CardStages:
     log: StageLog
@@ -170,12 +179,24 @@ class CardStages:
         return self.readiness_refusal(row, entry, readiness, now) is not None
 
     def readiness_refusal(self, row: SlotRow, entry: WorkEntry, readiness: IntentReadiness, now: float) -> str | None:
+        last = self._last_refusal(entry.entry_id)
+        # why: an intent unchanged since its last refusal would be refused again, so skip the recheck and park move
+        if last is not None and _intent_unchanged_since(readiness, entry, float(last["timestamp"])):
+            return str(last["detail"])
         refusal = readiness.refusal(entry)
         self.log.append(_card_record(row, entry, STAGE_READINESS, refusal), now)
         if refusal is not None:
             self.ledger.record_launch(launch_record(row, entry, FAILED_OUTCOME, now))
             self.card_moves.record(EVENT_PARK, entry.entry_id, row.slot_id, now)
         return refusal
+
+    def _last_refusal(self, entry_id: str) -> dict[str, Any] | None:
+        readiness_rows = [
+            row for row in self.log.rows() if row.get("stage") == STAGE_READINESS and row.get("card_id") == entry_id
+        ]
+        if not readiness_rows or readiness_rows[-1].get("outcome") != OUTCOME_STOPPED:
+            return None
+        return readiness_rows[-1]
 
     def launch_recorded(self, row: SlotRow, entry: WorkEntry, alive: bool, now: float) -> None:
         self.log.append(_card_record(row, entry, STAGE_LAUNCH, None if alive else REASON_LAUNCH_REFUSED), now)

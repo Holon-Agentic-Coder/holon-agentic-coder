@@ -20,6 +20,8 @@ from sandbox_executor.orchestration.superseded_pr_gh import GhRunner
 
 AWAITING_FILE = "post-merge-awaiting.json"
 REASON_NOT_MERGED = "pull request not merged"
+REASON_NO_PR_REFERENCE = "no pull request reference"
+REASON_MOVE_FAILED = "card move failed"
 MERGED_STATE = "MERGED"
 _PR_REFERENCE = re.compile(r"[1-9]\d*|https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/pull/[1-9]\d*")
 
@@ -60,10 +62,13 @@ class PostMergeRunner:
         self._awaiting_path = Path(state_dir) / AWAITING_FILE
 
     def after_verified(self, row: SlotRow, card_id: str, pr_ref: str) -> bool:
-        return self._check(AwaitedMerge(card_id, row.slot_id, row.agent, row.model, pr_ref))
+        awaited = AwaitedMerge(card_id, row.slot_id, row.agent, row.model, pr_ref)
+        return self._referenced(awaited) and self._check(awaited)
 
     def await_merge(self, row: SlotRow, card_id: str, pr_ref: str) -> bool:
         awaited = AwaitedMerge(card_id, row.slot_id, row.agent, row.model, pr_ref)
+        if not self._referenced(awaited):
+            return False
         self._store({**self._awaiting(), card_id: awaited})
         return self._settle(awaited)
 
@@ -78,12 +83,21 @@ class PostMergeRunner:
         self._store(remaining)
         return True
 
+    def _referenced(self, awaited: AwaitedMerge) -> bool:
+        if awaited.pr_ref:
+            return True
+        self._log.append(self._record(awaited, OUTCOME_STOPPED, REASON_NO_PR_REFERENCE), self._now())
+        return False
+
     def _check(self, awaited: AwaitedMerge) -> bool:
         now = self._now()
         if not self._merged(awaited.pr_ref):
             self._log.append(self._record(awaited, OUTCOME_STOPPED, REASON_NOT_MERGED), now)
             return False
-        self._card_moves.record(EVENT_POST_MERGE, awaited.card_id, awaited.slot_id, now)
+        moved = self._card_moves.record(EVENT_POST_MERGE, awaited.card_id, awaited.slot_id, now)
+        if moved is not None and not moved.moved:
+            self._log.append(self._record(awaited, OUTCOME_STOPPED, moved.cause or REASON_MOVE_FAILED), now)
+            return False
         self._log.append(self._record(awaited, OUTCOME_ADVANCED), now)
         return True
 

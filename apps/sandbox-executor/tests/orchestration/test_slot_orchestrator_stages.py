@@ -345,3 +345,49 @@ def test_unset_card_seams_write_no_stage_log(tmp_path: Path) -> None:
     harness.orchestrator().run_pass()
     assert harness.launcher.launched == [_SLOT]
     assert not (harness.state_dir / STAGE_LOG_FILE).exists()
+
+
+def test_a_fresh_orchestrator_credits_the_exit_to_the_newest_card_on_the_slot(tmp_path: Path) -> None:
+    harness = _Harness(tmp_path, [_flow_card()])
+    orchestrator = harness.orchestrator(launcher=_CardLauncher(harness.state_dir))
+    orchestrator.run_pass()
+    harness.cards[:] = [{"entry_id": "card-2", "files": [], "launch_ready": True}]
+    flow_state_path(harness.state_dir, _SLOT).write_text(json.dumps({"status": "ready"}), encoding="utf-8")
+    orchestrator.run_pass()
+    harness.cards.clear()
+    flow_state_path(harness.state_dir, _SLOT).write_text(json.dumps({"status": "ready"}), encoding="utf-8")
+    harness.orchestrator(launcher=_CardLauncher(harness.state_dir)).run_pass()
+    assert [job.card_id for job in harness.queue.jobs] == ["card-1", "card-2"]
+
+
+class _StampedReadiness(_Readiness):
+    def __init__(self, refusal: str | None, written_at: float) -> None:
+        super().__init__(refusal)
+        self.written_at = written_at
+
+    def intent_written_at(self, entry: WorkEntry) -> float:
+        return self.written_at
+
+
+def test_a_refused_card_with_an_unchanged_intent_is_not_rechecked_or_moved_again(tmp_path: Path) -> None:
+    harness = _Harness(tmp_path, [_flow_card()])
+    mover = _RecordingMover()
+    readiness = _StampedReadiness("scope file missing", written_at=500.0)
+    orchestrator = harness.orchestrator(readiness=readiness, card_mover=mover)
+    orchestrator.run_pass()
+    orchestrator.run_pass()
+    assert readiness.asked == ["card-1"]
+    assert mover.calls == [("card-1", COLUMN_READY)]
+    assert len(harness.ledger_rows("launch")) == 1
+    assert [row["cause"] for row in harness.ledger_rows("idle")] == ["readiness_refused", "readiness_refused"]
+
+
+def test_a_refused_card_whose_intent_changed_is_rechecked(tmp_path: Path) -> None:
+    harness = _Harness(tmp_path, [_flow_card()])
+    readiness = _StampedReadiness("scope file missing", written_at=500.0)
+    orchestrator = harness.orchestrator(readiness=readiness, launcher=_CardLauncher(harness.state_dir))
+    orchestrator.run_pass()
+    readiness.refusal_text, readiness.written_at = None, 1_000.0
+    payload = orchestrator.run_pass()
+    assert readiness.asked == ["card-1", "card-1"]
+    assert payload["slots"][0]["state"] == "running"

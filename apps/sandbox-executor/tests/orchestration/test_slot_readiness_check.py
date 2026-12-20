@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 from collections.abc import Sequence
+from pathlib import Path
 
 from sandbox_executor.orchestration.slot_readiness_check import HolonLaunchCheck
 from sandbox_executor.orchestration.work_queue import WorkEntry
@@ -85,3 +87,14 @@ def test_a_launch_check_that_cannot_start_is_a_refusal() -> None:
     refusal = HolonLaunchCheck(missing, "/work/tree", _intent_files, repo="owner/repo").refusal(_ENTRY)
     assert refusal is not None
     assert refusal.startswith("launch-check could not start")
+
+
+def test_the_intent_written_at_stamp_is_the_newest_intent_file(tmp_path: Path) -> None:
+    intent, coverage = tmp_path / "intent.json", tmp_path / "coverage.json"
+    intent.write_text("{}", encoding="utf-8")
+    coverage.write_text("{}", encoding="utf-8")
+    os.utime(intent, (100.0, 100.0))
+    os.utime(coverage, (200.0, 200.0))
+    check = HolonLaunchCheck(_Run(""), "/work/tree", lambda entry: (str(intent), str(coverage)), repo="owner/repo")
+    assert check.intent_written_at(_ENTRY) == 200.0
+    assert _check(_Run("")).intent_written_at(_ENTRY) == 0.0

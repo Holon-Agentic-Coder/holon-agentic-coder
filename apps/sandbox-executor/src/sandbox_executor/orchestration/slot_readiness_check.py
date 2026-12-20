@@ -66,6 +66,15 @@ class HolonLaunchCheck:
             "--json",
         ]
 
+    def intent_written_at(self, entry: WorkEntry) -> float:
+        stamps = []
+        for path in self._intent_files(entry):
+            try:
+                stamps.append(Path(path).stat().st_mtime)
+            except OSError:
+                continue
+        return max(stamps, default=0.0)
+
     def refusal(self, entry: WorkEntry) -> str | None:
         try:
             completed = self._run(self.argv(entry))

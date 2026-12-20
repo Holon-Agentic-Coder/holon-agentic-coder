@@ -77,7 +77,8 @@ def card_seams(args: argparse.Namespace, state_dir: Path, stage: OrchestratorSea
     intent_files = functools.partial(intent_files_in, intent_dir)
     gh = functools.partial(run_gh, worktree=worktree)
     mover = GhProjectCardMover(gh, project[1])
-    budget = GitHubRequestBudget(read_json=lambda key: None, remaining_calls=lambda: 10_000)
+    # why: one budget instance spans the orchestrator's card moves and the post-merge Done moves
+    budget = stage.budget or GitHubRequestBudget(read_json=lambda key: None, remaining_calls=lambda: 10_000)
     card_moves = SlotCardMoves(mover=mover, budget=budget, ledger=LaunchLedger(state_dir / "launch-ledger.jsonl"))
     feed = ProjectCardFeed(gh, project, repo, intent_dir, intent_files_in)
     return dataclasses.replace(
@@ -89,6 +90,7 @@ def card_seams(args: argparse.Namespace, state_dir: Path, stage: OrchestratorSea
         launcher=CardFlowLauncher(worktree, intent_files, repo, state_dir),
         post_merge=PostMergeRunner(gh, card_moves, StageLog(state_dir / STAGE_LOG_FILE), time.time, state_dir),
         card_mover=mover,
+        budget=budget,
         flow_state_dir=flow_state_dir(args),
     )
 

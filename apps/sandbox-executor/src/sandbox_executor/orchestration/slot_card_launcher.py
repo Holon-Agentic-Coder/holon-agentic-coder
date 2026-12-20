@@ -4,7 +4,7 @@ import json
 import subprocess
 from collections.abc import Callable, Sequence
 from pathlib import Path
-from typing import Any, Protocol, runtime_checkable
+from typing import Any, Protocol, TypeGuard, runtime_checkable
 
 from sandbox_executor.orchestration.flow_exit import flow_state_path, read_flow_state
 from sandbox_executor.orchestration.slot_card_moves import card_id_for_entry
@@ -26,14 +26,14 @@ class CardLauncher(Protocol):
     def launch_card(self, row: SlotRow, entry: WorkEntry, child_env: dict[str, str]) -> LaunchedChild | None: ...
 
 
-def launches_card(launcher: FlowLauncher, entry: WorkEntry) -> bool:
+def launches_card(launcher: FlowLauncher, entry: WorkEntry) -> TypeGuard[CardLauncher]:
     return isinstance(launcher, CardLauncher) and card_id_for_entry(entry.entry_id) is not None
 
 
 def start_child(
     launcher: FlowLauncher, row: SlotRow, entry: WorkEntry, child_env: dict[str, str]
 ) -> LaunchedChild | None:
-    if isinstance(launcher, CardLauncher) and card_id_for_entry(entry.entry_id) is not None:
+    if launches_card(launcher, entry):
         return launcher.launch_card(row, entry, child_env)
     return launcher.launch(row, child_env)
 

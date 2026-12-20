@@ -103,3 +103,27 @@ def test_the_runner_only_reads_pull_requests(tmp_path: Path) -> None:
 def test_a_corrupt_awaiting_file_awaits_nothing(tmp_path: Path) -> None:
     (tmp_path / AWAITING_FILE).write_text("not json", encoding="utf-8")
     assert _runner(tmp_path, _Gh("MERGED"), _Moves(), _Log()).check_awaiting() == ()
+
+
+class _FailingMoves(_Moves):
+    def record(self, event: str, entry_id: str, slot_id: str, timestamp: float) -> CardMoveResult | None:
+        super().record(event, entry_id, slot_id, timestamp)
+        return CardMoveResult(card_id=entry_id, column="Done", moved=False, cause="budget exhausted")
+
+
+def test_an_empty_pull_request_reference_is_never_awaited(tmp_path: Path) -> None:
+    gh, moves, log = _Gh("MERGED"), _Moves(), _Log()
+    runner = _runner(tmp_path, gh, moves, log)
+    assert runner.await_merge(_ROW, "42", "") is False
+    assert not (tmp_path / AWAITING_FILE).exists()
+    assert runner.check_awaiting() == ()
+    assert [(record.outcome, record.detail) for record, _ in log.records] == [("stopped", "no pull request reference")]
+    assert gh.calls == []
+
+
+def test_a_failed_done_move_keeps_the_card_awaiting(tmp_path: Path) -> None:
+    gh, moves, log = _Gh("MERGED"), _FailingMoves(), _Log()
+    runner = _runner(tmp_path, gh, moves, log)
+    assert runner.await_merge(_ROW, "42", "17") is False
+    assert "42" in json.loads((tmp_path / AWAITING_FILE).read_text(encoding="utf-8"))
+    assert [(record.outcome, record.detail) for record, _ in log.records] == [("stopped", "budget exhausted")]

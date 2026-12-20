@@ -5,6 +5,7 @@ import time
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from pathlib import Path
+from typing import Any
 
 from sandbox_executor.orchestration.card_moves import EVENT_LAUNCH, EVENT_PARK, CardMover
 from sandbox_executor.orchestration.flow_exit import FlowExitClassification, classify_flow_exit, read_flow_state
@@ -156,23 +157,25 @@ class SlotOrchestrator:
     def _running_slots(self) -> dict[str, WorkEntry]:
         running = dict(self._running)
         held = {lease.slot_id for lease in active_leases(self._lease_dir, now=self._seams.now())}
+        newest: dict[str, dict[str, Any]] = {}
         for row in self._ledger.rows():
             # why: a draft row records a finished job with no flow child, so it never marks a slot running
             if row.get("entry_class") == DRAFTING_PICK_CLASS:
                 continue
             if row.get("kind") == LAUNCH_ROW and row.get("outcome") == LAUNCHED_OUTCOME:
-                slot_id = str(row["slot_id"])
-                if self._flow_is_alive(slot_id) or exit_unsettled(
-                    held, self._flow_state_dir, slot_id, float(row["timestamp"])
-                ):
-                    running.setdefault(
-                        slot_id,
-                        WorkEntry(
-                            entry_id=str(row["entry_id"]),
-                            pick_class=str(row.get("entry_class", "")),
-                            files=tuple(str(entry) for entry in row.get("files", [])),
-                        ),
-                    )
+                newest[str(row["slot_id"])] = row
+        for slot_id, row in newest.items():
+            if self._flow_is_alive(slot_id) or exit_unsettled(
+                held, self._flow_state_dir, slot_id, float(row["timestamp"])
+            ):
+                running.setdefault(
+                    slot_id,
+                    WorkEntry(
+                        entry_id=str(row["entry_id"]),
+                        pick_class=str(row.get("entry_class", "")),
+                        files=tuple(str(entry) for entry in row.get("files", [])),
+                    ),
+                )
         self._running.update({slot: entry for slot, entry in running.items() if slot not in self._running})
         return running
 

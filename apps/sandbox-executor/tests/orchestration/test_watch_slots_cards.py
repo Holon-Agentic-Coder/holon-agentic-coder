@@ -90,6 +90,8 @@ def test_a_card_project_merges_the_card_seams_over_the_stage_seams(tmp_path: Pat
     assert isinstance(seams.post_merge, PostMergeRunner)
     assert isinstance(seams.card_mover, GhProjectCardMover)
     assert seams.card_mover.project_number == 2
+    assert seams.budget is not None
+    assert seams.post_merge._card_moves.budget is seams.budget
     assert seams.flow_state_dir == tmp_path.resolve() / ".holon" / "flow"
     assert seams.read_finished_flows() == ()
 

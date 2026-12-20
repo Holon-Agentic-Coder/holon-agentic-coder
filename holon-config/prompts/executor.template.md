@@ -49,6 +49,10 @@ codebase files.
     - When the intent asks for a stated outcome (a cause, a seed, a measurement), the pull request description states
       it.
     - Run lint and the tests of the touched area before ending the turn.
+12. **Read-only Event Hub CLI**: when the host Event Hub daemon is running, its read-only socket is mounted at
+    `/run/holon/event-hub.sock` and exported via `HOLON_EVENT_HUB_SOCKET` with zero `GH_TOKEN`. Query cached PR state
+    and events with `holon events pr <N> --json`, `holon events wait <N> --until ci-settled`, `holon events stream <N>`,
+    `holon events open-prs`, and `holon events health`.
 
 **Write Protocol (incremental execution notes):**
 

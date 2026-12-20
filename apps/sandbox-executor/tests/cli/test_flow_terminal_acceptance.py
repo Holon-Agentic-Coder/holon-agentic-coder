@@ -147,6 +147,11 @@ def _wire_gate(monkeypatch: pytest.MonkeyPatch, gh: RecordingGh) -> list[tuple[s
     )
     monkeypatch.setattr(terminal_mod, "_gate_seams", lambda _ctx: seams)
     monkeypatch.setattr(terminal_mod, "send_completion_notice", lambda slug, pr: notices.append((slug, pr)))
+    monkeypatch.setattr(
+        terminal_mod,
+        "move_card_to_in_review",
+        lambda _adapter, _ctx: {"moved": False, "reason": "no_linked_issue"},
+    )
     return notices
 
 

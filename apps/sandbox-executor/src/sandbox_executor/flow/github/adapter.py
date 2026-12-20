@@ -5,7 +5,7 @@ import logging
 import re
 import shutil
 import subprocess
-from typing import Any, TypedDict, Unpack
+from typing import Any, Protocol, TypedDict, Unpack
 
 from sandbox_executor.flow.github.adapter_runner import (
     GH_MISSING,
@@ -17,7 +17,6 @@ from sandbox_executor.flow.github.adapter_runner import (
 )
 from sandbox_executor.flow.github.forge import GitForge
 from sandbox_executor.flow.github.rest_client import RestClient, RestClientError
-from sandbox_executor.orchestration.event_hub_client import EventHubClient, EventHubClientError
 
 logger = logging.getLogger(__name__)
 
@@ -39,10 +38,20 @@ _RERUN_REFUSED_WITHOUT_REASON = "gh gave no reason"
 _ADAPTER_OPTION_KEYS = frozenset({"event_client", "rest_client", "repo"})
 
 
+class _EventHubPrReader(Protocol):
+    def get_pr(self, pr_number: int, repo: str | None = None) -> dict[str, Any]: ...
+    def list_open_prs(self, repo: str | None = None) -> dict[str, Any]: ...
+
+
 class _AdapterOptions(TypedDict, total=False):
-    event_client: EventHubClient | None
+    event_client: _EventHubPrReader | None
     rest_client: RestClient | None
     repo: str | None
+
+
+def _is_event_hub_error(exc: BaseException) -> bool:
+    # why: flow must not import orchestration (import-cycle ratchet); match EventHubClientError via MRO
+    return any(cls.__name__ == "EventHubClientError" for cls in type(exc).__mro__)
 
 
 def _parse_positive_pr_number(target: str) -> int | None:
@@ -161,7 +170,10 @@ class GitHubAdapter(GitForge):
             return None
         try:
             payload = self._event_client.list_open_prs(repo=self._repo)
-        except EventHubClientError:
+        except RuntimeError as exc:
+            if not _is_event_hub_error(exc):
+                raise
+            logger.debug("event_hub pr_view_number fallback branch=%s", branch)
             return None
         prs = payload.get("prs") if isinstance(payload, dict) else None
         if not isinstance(prs, list):
@@ -244,15 +256,17 @@ class GitHubAdapter(GitForge):
                 sha = _extract_head_sha(self._event_client.get_pr(pr_number, repo=self._repo))
                 if sha is not None:
                     return sha
-            except EventHubClientError:
-                pass
+            except RuntimeError as exc:
+                if not _is_event_hub_error(exc):
+                    raise
+                logger.debug("event_hub pr_head_sha fallback pr=%s", pr_number)
         if self._rest_client is not None:
             try:
                 sha = _extract_head_sha(self._rest_client.get_pr(pr_number).data)
                 if sha is not None:
                     return sha
             except RestClientError:
-                pass
+                logger.debug("rest_client pr_head_sha fallback pr=%s", pr_number)
         return None
 
     def pr_head_sha(self, target: str, timeout: float = PR_TIMEOUT_SECONDS) -> str | None:

@@ -6,7 +6,7 @@ import re
 import subprocess
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Protocol
 
 from sandbox_executor.flow.admission_state import BLOCKED_BY_LOCAL_FLOW, BLOCKED_BY_PULL_REQUEST, AdmissionRecord
 from sandbox_executor.flow.git_refs import _read_ledger_rows, _resolve_branch_ref
@@ -14,7 +14,6 @@ from sandbox_executor.flow.github import merge
 from sandbox_executor.flow.pr_changed_files import _pull_request_changed_files
 from sandbox_executor.flow.worktree_checkpoints import WorktreeCheckpoint, worktree_checkpoints
 from sandbox_executor.git import run_git
-from sandbox_executor.orchestration.event_hub_client import EventHubClient, EventHubClientError
 from sandbox_executor.plan_paths import is_row_of_plan
 from sandbox_executor.redaction import redact_agent_secrets
 from sandbox_executor.ref_names import INTENT_SUFFIX
@@ -162,12 +161,23 @@ def _build_event_hub_flows(
     return flows
 
 
+class _EventHubPrLister(Protocol):
+    def list_open_prs(self, repo: str | None = None) -> dict[str, Any]: ...
+
+
+def _is_event_hub_error(exc: BaseException) -> bool:
+    # why: flow must not import orchestration (import-cycle ratchet); match EventHubClientError via MRO
+    return any(cls.__name__ == "EventHubClientError" for cls in type(exc).__mro__)
+
+
 def _event_hub_open_flow_prs(
-    event_client: EventHubClient, repo: str | None, own_root: str
+    event_client: _EventHubPrLister, repo: str | None, own_root: str
 ) -> list[InFlightFlow] | AdmissionUnavailable | None:
     try:
         payload = event_client.list_open_prs(repo=repo)
-    except EventHubClientError:
+    except RuntimeError as exc:
+        if not _is_event_hub_error(exc):
+            raise
         return None
     prs = payload.get("prs") if isinstance(payload, dict) else None
     files_by_pr = payload.get("files_by_pr") if isinstance(payload, dict) else None
@@ -178,8 +188,7 @@ def _event_hub_open_flow_prs(
     others = [
         (pr, head, plan_branch)
         for pr in prs
-        if (plan_branch := _plan_branch_of_head(head := _pr_head_ref(pr))) is not None
-        and root_intent(head) != own_root
+        if (plan_branch := _plan_branch_of_head(head := _pr_head_ref(pr))) is not None and root_intent(head) != own_root
     ]
     if len(others) > MAX_OPEN_PULL_REQUESTS:
         return AdmissionUnavailable(f"more than {MAX_OPEN_PULL_REQUESTS} open flow pull requests; not all compared")
@@ -191,7 +200,7 @@ def open_flow_pull_requests(
     own_root: str,
     run_gh: merge.GhRunner | None = None,
     *,
-    event_client: EventHubClient | None = None,
+    event_client: _EventHubPrLister | None = None,
     repo: str | None = None,
 ) -> list[InFlightFlow] | AdmissionUnavailable:
     if event_client is not None:

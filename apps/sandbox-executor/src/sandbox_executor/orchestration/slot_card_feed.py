@@ -108,7 +108,7 @@ def _event_hub_open_pr_files(event_client: EventHubClient, repo: str) -> frozens
     return frozenset(paths)
 
 
-def _event_hub_board_items(event_client: EventHubClient, repo: str) -> list[object] | None:
+def _event_hub_board_items(event_client: EventHubClient, repo: str) -> list[Any] | None:
     try:
         payload = event_client.get_board(repo=repo)
     except EventHubClientError:

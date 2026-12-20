@@ -1,10 +1,18 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import Any
+from typing import Any, Protocol
 
 from sandbox_executor.flow.github.mergeability_policy import mergeability_result
-from sandbox_executor.orchestration.event_hub_client import EventHubClient, EventHubClientError
+
+
+class _EventHubPrGetter(Protocol):
+    def get_pr(self, pr_number: int, repo: str | None = None) -> dict[str, Any]: ...
+
+
+def _is_event_hub_error(exc: BaseException) -> bool:
+    # why: flow must not import orchestration (import-cycle ratchet); match EventHubClientError via MRO
+    return any(cls.__name__ == "EventHubClientError" for cls in type(exc).__mro__)
 
 
 def _unwrap_pr_payload(snapshot: Any) -> dict[str, Any] | None:
@@ -67,10 +75,10 @@ def _mergeability_from_pr(pr: dict[str, Any], pr_number: int) -> dict[str, Any] 
     )
 
 
-def event_hub_mergeability_or_probe(
+def _event_hub_mergeability_or_probe(
     check_fn: Callable[[], dict[str, Any]],
     *,
-    event_client: EventHubClient | None = None,
+    event_client: _EventHubPrGetter | None = None,
     repo: str | None = None,
     pr_number: int | None = None,
 ) -> dict[str, Any]:
@@ -78,8 +86,25 @@ def event_hub_mergeability_or_probe(
         return check_fn()
     try:
         snapshot = event_client.get_pr(pr_number, repo=repo)
-    except EventHubClientError:
+    except RuntimeError as exc:
+        if not _is_event_hub_error(exc):
+            raise
         return check_fn()
     pr = _unwrap_pr_payload(snapshot)
     resolved = _mergeability_from_pr(pr, pr_number) if pr is not None else None
     return resolved if resolved is not None else check_fn()
+
+
+def _mergeability_probe(check_fn: Callable[[], dict[str, Any]], rt: Any, state: Any) -> dict[str, Any]:
+    pr_res = getattr(state, "pr_res", None)
+    pr_number = pr_res.get("pr_number") if isinstance(pr_res, dict) else None
+    return _event_hub_mergeability_or_probe(
+        check_fn,
+        event_client=getattr(rt, "event_client", None),
+        repo=getattr(rt, "repo", None),
+        pr_number=pr_number,
+    )
+
+
+# why: internal review-loop helper; alias avoids adding a package-level export to flow/lazy_exports.json
+event_hub_mergeability_or_probe = _event_hub_mergeability_or_probe

@@ -29,7 +29,7 @@ from sandbox_executor.flow.review.iteration_attribution import _attributed_itera
 from sandbox_executor.flow.review.iteration_ids import build_iteration_execution_id
 from sandbox_executor.flow.review.ledger_commit import _advance_past_ledger_commit, _commit_pending_ledger_rows
 from sandbox_executor.flow.review.loop_concurrency import _bound_iteration_ensemble
-from sandbox_executor.flow.review.loop_iteration_events import event_hub_mergeability_or_probe
+from sandbox_executor.flow.review.loop_iteration_events import _mergeability_probe
 from sandbox_executor.flow.review.loop_resolver_step import _carried_pass_after_redecision, _run_resolver_step
 from sandbox_executor.flow.review.loop_runtime import _build_iteration_action_record, _LoopRuntime
 from sandbox_executor.flow.review.pr_closing_guard import guard_closing_issue
@@ -148,8 +148,7 @@ def _sync_mergeability_guarded(
     base = functools.partial(
         check_pr_mergeability, rt.repo_dir, rt.review_target, rt.target_branch, rt.proxy_env, github=rt.github
     )
-    ec, rp, pn = getattr(rt, "event_client", None), getattr(rt, "repo", None), (state.pr_res or {}).get("pr_number")
-    mp = functools.partial(event_hub_mergeability_or_probe, base, event_client=ec, repo=rp, pr_number=pn)
+    mp = functools.partial(_mergeability_probe, base, rt, state)
     cached = [mp() if initial is None else initial]
     if (merged_info := _mergeability_is_merged(rt, cached[0]))[0]:
         return merged_info

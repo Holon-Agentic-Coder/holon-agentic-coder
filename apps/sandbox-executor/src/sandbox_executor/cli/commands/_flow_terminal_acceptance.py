@@ -156,7 +156,7 @@ def _sync_resolution_comment(
 ) -> None:
     marker = f"{_RESOLUTION_MARKER_PREFIX}pr-{verdict.pr_number} -->"
     heading = "All acceptance criteria met" if all(b["met"] for b in evaluated) else "Acceptance criteria partially met"
-    rows = [f"- {'met' if b['met'] else 'unmet'}: {b['text']} ({b['reason']})" for b in evaluated]
+    rows = [f"- met: {b['text']}" if b["met"] else f"- unmet: {b['text']} ({b['reason']})" for b in evaluated]
     header = f"**{heading}** — verified against PR #{verdict.pr_number} at head `{verdict.head_sha}`."
     body = "\n".join([header, "", *rows, "", marker])
     for comment in issue_data.get("comments") or []:

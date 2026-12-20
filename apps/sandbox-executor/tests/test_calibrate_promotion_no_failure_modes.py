@@ -114,6 +114,29 @@ def test_check_no_flow_failure_modes_passes_when_no_failure_modes_added(
     assert captured.err == ""
 
 
+def test_check_no_flow_failure_modes_ignores_failure_mode_deleted_on_diverged_base(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _init_repo(tmp_path, with_preexisting_failure_mode=True)
+    _write_rel(tmp_path, WISDOM_REL, '{"wisdom_id": "W-1"}\n')
+    _git(tmp_path, "add", WISDOM_REL)
+    _git(tmp_path, "commit", "-q", "-m", "pr adds wisdom")
+    head_sha = _git(tmp_path, "rev-parse", "HEAD")
+
+    _git(tmp_path, "checkout", "-q", "main")
+    _git(tmp_path, "rm", "-q", PREEXISTING_FAILURE_MODE_REL)
+    _git(tmp_path, "commit", "-q", "-m", "main deletes preexisting failure mode")
+    diverged_base_sha = _git(tmp_path, "rev-parse", "HEAD")
+
+    assert check_no_added_failure_modes(diverged_base_sha, head_sha, repo=tmp_path) == []
+
+    exit_code = main(["--repo", str(tmp_path), "--base", diverged_base_sha, "--head", head_sha])
+    captured = capsys.readouterr()
+
+    assert exit_code == 0
+    assert captured.err == ""
+
+
 def test_check_no_flow_failure_modes_exits_2_on_invalid_git_ref(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

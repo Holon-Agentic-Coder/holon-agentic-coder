@@ -15,7 +15,7 @@ class GitDiffError(RuntimeError):
 
 def check_no_added_failure_modes(base: str, head: str, repo: Path = REPO_ROOT) -> list[str]:
     done = subprocess.run(
-        ["git", "-C", str(repo), "diff", "--name-only", "--diff-filter=A", f"{base}..{head}", "--", FAILURE_MODES_DIR],
+        ["git", "-C", str(repo), "diff", "--name-only", "--diff-filter=A", f"{base}...{head}", "--", FAILURE_MODES_DIR],
         capture_output=True,
         text=True,
         check=False,

@@ -19,6 +19,7 @@ from sandbox_executor.flow.review.approval_gates import (
     record_iteration_gates,
     reusable_approved_reviewers,
 )
+from sandbox_executor.flow.review.budget_window import _can_continue_review_loop, _record_reused_pass_count
 from sandbox_executor.flow.review.ci_failure_routing import apply_last_classification, baseline_block_of
 from sandbox_executor.flow.review.ci_inspection import inspect_ci
 from sandbox_executor.flow.review.ci_noise_rerun import rerun_noise_once
@@ -172,6 +173,7 @@ def _sync_and_review_iteration(
             state.reviewers = reused
             rt.context.log(f"[Review Loop] DiffGate holds at iteration {state.iteration}; skipping ensemble dispatch.")
         else:
+            rt.counted_passes += 1
             size, pr_text = _begin_pass(rt, state)
             with _reviewer_ensemble_phase(rt.context, rt.clock):
                 if rt.run_ensemble_fn is not None or harness_detection_disabled():
@@ -313,7 +315,7 @@ def _prepare_iteration_head(
 def _run_iteration_loop(rt: _LoopRuntime, state: loop_state._ReviewLoopState) -> tuple[int, int, int | None] | None:
     if state.pr_refusal_error:
         rt.context.log("[Review Loop] Halting review loop without consensus: the empty-diff guard refused the PR.")
-    while not state.halted_before_loop and state.iteration < state.last_label:
+    while not state.halted_before_loop and _can_continue_review_loop(rt.counted_passes, state):
         initial_m, merged_info = _prepare_iteration_head(rt, state)
         if merged_info[0]:
             return state.iteration, max(0, state.passes), merged_info[1]
@@ -323,12 +325,14 @@ def _run_iteration_loop(rt: _LoopRuntime, state: loop_state._ReviewLoopState) ->
             f"for target '{rt.review_target}'."
         )
         with _attributed_iteration(rt, state.iteration) as iteration_timer:
+            prior_counted = rt.counted_passes
             adjudication, reviewer_objected, merged_info = _sync_and_review_iteration(rt, state, initial_m)
             if merged_info[0]:
                 return state.iteration - 1, max(0, state.passes - 1), merged_info[1]
             if _handle_all_stall_round(rt, state) or adjudication is None:
                 return None
             ci_finding = _inspect_ci_and_record_gates(rt, state, iteration_timer, reviewer_objected)
+            _record_reused_pass_count(rt, state, prior_counted)
             iteration_breached = _record_iteration_ledger(rt, state, ci_finding, iteration_timer)
             exit_decision = _evaluate_iteration_exit(rt, state, iteration_breached, iteration_timer)
             if exit_decision.should_break:

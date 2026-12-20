@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from sandbox_executor.git import is_generated_path, is_metadata_path
+from sandbox_executor.touch_set_companions import is_companion_of_touch_set
 
 _HEADING_RE = re.compile(r"^##\s+touch\s+set\s*$", re.IGNORECASE)
 _NEXT_SECTION_RE = re.compile(r"^#{1,2}\s")
@@ -243,4 +244,9 @@ def score_touch_set(touch_set: TouchSet, changed_paths: list[str]) -> TouchSetSc
 
 
 def out_of_set_files(touch_set: TouchSet, changed_paths: list[str]) -> list[str]:
-    return [p for p in code_paths(changed_paths) if not any(entry_matches(entry, p) for entry in touch_set.entries)]
+    return [
+        p
+        for p in code_paths(changed_paths)
+        if not any(entry_matches(entry, p) for entry in touch_set.entries)
+        and not is_companion_of_touch_set(touch_set, p)
+    ]

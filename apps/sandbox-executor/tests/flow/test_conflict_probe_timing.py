@@ -184,7 +184,10 @@ def test_check_and_resolve_stage_conflicts_logs_end_on_unexpected_exception(
 
     monkeypatch.setattr(conflicts_mod, "detect_stage_conflicts", fail_detect)
 
-    with caplog.at_level(logging.INFO, logger=conflicts_mod.logger.name), pytest.raises(RuntimeError, match="probe crash"):
+    with (
+        caplog.at_level(logging.INFO, logger=conflicts_mod.logger.name),
+        pytest.raises(RuntimeError, match="probe crash"),
+    ):
         check_and_resolve_stage_conflicts(
             str(tmp_path),
             target_branch="main",

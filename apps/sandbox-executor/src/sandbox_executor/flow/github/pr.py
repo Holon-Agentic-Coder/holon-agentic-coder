@@ -5,7 +5,7 @@ import logging
 import re
 import time
 from collections.abc import Callable
-from typing import Any
+from typing import Any, TypedDict, Unpack
 
 from sandbox_executor.flow.github.adapter import GitHubAdapter
 from sandbox_executor.flow.github.forge import GitForge
@@ -41,16 +41,24 @@ def _emit_probe_log(message: str, log: Callable[[str], None] | None) -> None:
         log(message)
 
 
-# why: preserving existing check_pr_mergeability parameters requires a 6th parameter for log injection.
-def check_pr_mergeability(  # noqa: PLR0913
+class _MergeabilityOptions(TypedDict, total=False):
+    log: Callable[[str], None] | None
+
+
+def check_pr_mergeability(
     repo_dir: str,
     branch: str,
     target_branch: str = "main",
     proxy_env: dict[str, str] | None = None,
     *,
     github: GitForge | None = None,
-    log: Callable[[str], None] | None = None,
+    **options: Unpack[_MergeabilityOptions],
 ) -> dict[str, Any]:
+    unknown = set(options) - {"log"}
+    if unknown:
+        unexpected = ", ".join(sorted(unknown))
+        raise TypeError(f"check_pr_mergeability() got unexpected keyword argument(s): {unexpected}")
+    log = options.get("log")
     clean_branch = branch.strip() if branch else ""
     branch_label = clean_branch or "HEAD"
     started_at = time.monotonic()
@@ -70,8 +78,7 @@ def check_pr_mergeability(  # noqa: PLR0913
     finally:
         elapsed = time.monotonic() - started_at
         end_message = (
-            f"conflict probe end: branch={branch_label} target={target_branch} "
-            f"outcome={outcome} elapsed={elapsed:.2f}s"
+            f"conflict probe end: branch={branch_label} target={target_branch} outcome={outcome} elapsed={elapsed:.2f}s"
         )
         _emit_probe_log(end_message, log)
 

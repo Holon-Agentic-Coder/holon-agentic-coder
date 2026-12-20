@@ -156,8 +156,7 @@ def check_and_resolve_stage_conflicts(
     finally:
         elapsed = time.monotonic() - started_at
         end_message = (
-            f"conflict probe end: stage={stage_label} branch={branch_label} "
-            f"status={status} elapsed={elapsed:.2f}s"
+            f"conflict probe end: stage={stage_label} branch={branch_label} status={status} elapsed={elapsed:.2f}s"
         )
         _emit_probe_log(end_message, log)
 

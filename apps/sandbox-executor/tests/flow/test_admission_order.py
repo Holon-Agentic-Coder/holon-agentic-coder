@@ -80,7 +80,11 @@ def _local_blockers(recorded: dict) -> list[tuple[str, str]]:
 
 def test_newer_flow_retrying_while_older_waiter_is_parked_is_admitted(two_waiters):
     _older, newer = two_waiters
-    assert _retry_as_resumed_flow(newer, MERGED) == {"state": "admitted", "waited_since": "2026-11-20T01:01:00.000Z"}
+    assert _retry_as_resumed_flow(newer, MERGED) == {
+        "state": "admitted",
+        "waited_since": "2026-11-20T01:01:00.000Z",
+        "waited_until": "2026-11-20T01:02:00.000Z",
+    }
 
 
 def test_newer_flow_retrying_first_defers_to_live_older_waiter(two_waiters):
@@ -96,6 +100,7 @@ def test_newer_flow_retrying_first_defers_to_live_older_waiter(two_waiters):
         assert _retry_as_resumed_flow(older, MERGED) == {
             "state": "admitted",
             "waited_since": "2026-11-20T01:00:00.000Z",
+            "waited_until": "2026-11-20T01:03:00.000Z",
         }
         again = _retry_as_resumed_flow(newer, MERGED)
         assert again["state"] == "blocked" and _local_blockers(again) == [("local_flow", OLDER_PLAN)]
@@ -111,6 +116,7 @@ def test_older_flow_retrying_first_is_admitted_and_blocks_the_newer(two_waiters)
         assert _retry_as_resumed_flow(older, MERGED) == {
             "state": "admitted",
             "waited_since": "2026-11-20T01:00:00.000Z",
+            "waited_until": "2026-11-20T01:02:00.000Z",
         }
         newer_state = _retry_as_resumed_flow(newer, MERGED)
         assert newer_state["state"] == "blocked" and _local_blockers(newer_state) == [("local_flow", OLDER_PLAN)]

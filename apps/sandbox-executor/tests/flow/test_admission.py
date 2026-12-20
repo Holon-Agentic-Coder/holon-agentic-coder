@@ -684,6 +684,7 @@ def test_a_pull_request_renaming_a_file_out_of_a_folder_entry_overlaps(own_plan_
 
 
 BLOCKED_AT = "2026-11-20T01:00:00.000Z"
+ADMITTED_AT = "2026-11-20T01:05:00.000Z"
 PLAN = "I-1-x/P-2-claude-agent-claude-opus-5-5/_"
 
 
@@ -693,8 +694,8 @@ def _blocked() -> admission_state.AdmissionRecord:
 
 
 def test_an_admission_after_a_refusal_keeps_the_wait_and_owes_a_refresh():
-    record = admission_state.admitted_record(None, _blocked())
-    assert record.to_dict() == {"state": "admitted", "waited_since": BLOCKED_AT}
+    record = admission_state.admitted_record(None, _blocked(), now=ADMITTED_AT)
+    assert record.to_dict() == {"state": "admitted", "waited_since": BLOCKED_AT, "waited_until": ADMITTED_AT}
     assert record.refresh_due(PLAN)
 
 
@@ -705,9 +706,9 @@ def test_a_first_check_admission_records_no_wait_and_owes_no_refresh():
 
 
 def test_an_admitted_resume_keeps_the_wait_and_the_refresh():
-    waited = admission_state.admitted_record(None, _blocked())
+    waited = admission_state.admitted_record(None, _blocked(), now=ADMITTED_AT)
     resumed = admission_state.admitted_record(None, admission_state.AdmissionRecord.from_dict(waited.to_dict()))
-    assert resumed.waited_since == BLOCKED_AT and resumed.refresh_due(PLAN)
+    assert resumed.waited_since == BLOCKED_AT and resumed.waited_until == ADMITTED_AT and resumed.refresh_due(PLAN)
     refreshed = admission_state.AdmissionRecord.from_dict(
         replace(resumed, refreshed_to="abc123", refreshed_branch=PLAN).to_dict()
     )
@@ -718,6 +719,7 @@ def test_an_admitted_resume_keeps_the_wait_and_the_refresh():
         "override": True,
         "override_conflicts": [],
         "waited_since": BLOCKED_AT,
+        "waited_until": ADMITTED_AT,
         "refreshed_to": "abc123",
         "refreshed_branch": PLAN,
     }

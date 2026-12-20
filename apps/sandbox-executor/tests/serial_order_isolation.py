@@ -18,7 +18,7 @@ _MISSING = object()
 
 @dataclass(frozen=True)
 class SharedStateSnapshot:
-    cwd: str
+    cwd: str | None
     env: dict[str, str]
     git_config_path: str | None
     git_config_text: str | None
@@ -60,10 +60,17 @@ def _attribute_label(target: object, name: str) -> str:
     return f"{owner}.{name}"
 
 
+def _safe_getcwd() -> str | None:
+    try:
+        return os.getcwd()
+    except FileNotFoundError:
+        return None
+
+
 def capture_shared_state(tracked_attributes: Sequence[tuple[object, str]] = ()) -> SharedStateSnapshot:
     git_config_path = os.environ.get("GIT_CONFIG_GLOBAL")
     return SharedStateSnapshot(
-        cwd=os.getcwd(),
+        cwd=_safe_getcwd(),
         env={key: value for key, value in os.environ.items() if key not in IGNORED_ENV_KEYS},
         git_config_path=git_config_path,
         git_config_text=_read_optional_text(git_config_path),
@@ -130,7 +137,7 @@ def find_state_leaks(
 
 
 def restore_shared_state(snapshot: SharedStateSnapshot) -> None:
-    if os.getcwd() != snapshot.cwd and os.path.isdir(snapshot.cwd):
+    if snapshot.cwd is not None and _safe_getcwd() != snapshot.cwd and os.path.isdir(snapshot.cwd):
         os.chdir(snapshot.cwd)
     for key in list(os.environ):
         if key not in IGNORED_ENV_KEYS and key not in snapshot.env:
@@ -158,12 +165,15 @@ def isolate_serial_state(
     ignored_env_prefixes: tuple[str, ...] = (),
 ) -> Iterator[None]:
     before = capture_shared_state(tracked_attributes)
+    leaks: list[str] = []
     try:
         yield
     finally:
-        after = capture_shared_state(tracked_attributes)
-        leaks = find_state_leaks(before, after, ignored_env_keys, ignored_env_prefixes)
-        restore_shared_state(before)
+        try:
+            after = capture_shared_state(tracked_attributes)
+            leaks = find_state_leaks(before, after, ignored_env_keys, ignored_env_prefixes)
+        finally:
+            restore_shared_state(before)
     if leaks:
         pytest.fail("Test leaked shared state: " + "; ".join(leaks), pytrace=False)
 

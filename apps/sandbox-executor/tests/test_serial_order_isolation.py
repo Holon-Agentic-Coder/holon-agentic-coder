@@ -115,6 +115,24 @@ def test_monkeypatch_mutations_do_not_trigger_state_leak_errors(
     assert Path(os.getcwd()) == tmp_path
 
 
+def test_isolate_serial_state_restores_deleted_cwd_and_env(tmp_path: Path) -> None:
+    original_cwd = os.getcwd()
+    ephemeral_dir = tmp_path / "ephemeral_cwd"
+    ephemeral_dir.mkdir()
+
+    gen = serial_order_isolation.isolate_serial_state()
+    next(gen)
+    os.chdir(ephemeral_dir)
+    ephemeral_dir.rmdir()
+    os.environ["SERIAL_ORDER_DELETED_CWD_LEAK"] = "leaked"
+
+    with pytest.raises(pytest.fail.Exception, match=r"cwd changed.*SERIAL_ORDER_DELETED_CWD_LEAK"):
+        next(gen)
+
+    assert os.getcwd() == original_cwd
+    assert "SERIAL_ORDER_DELETED_CWD_LEAK" not in os.environ
+
+
 def test_child_pytest_respects_random_seed_and_detects_state_leak(tmp_path: Path) -> None:
     _write_child_conftest(tmp_path)
     (tmp_path / "test_leak.py").write_text(

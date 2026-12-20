@@ -114,9 +114,7 @@ def _paths_outside(
 
 
 class SlotLifecycle:
-    def __init__(
-        self, actions: LifecycleActions, jobs: ModelJobDispatcher, *, root: Path | str | None = None
-    ) -> None:
+    def __init__(self, actions: LifecycleActions, jobs: ModelJobDispatcher, *, root: Path | str | None = None) -> None:
         self.actions = actions
         self.jobs = jobs
         self._root = root

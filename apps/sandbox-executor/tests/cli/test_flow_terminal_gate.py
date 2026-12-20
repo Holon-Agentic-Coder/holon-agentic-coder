@@ -38,12 +38,14 @@ class FakeGh:
         diff: tuple[int, str] | None = None,
         checks: list[tuple[int, str]] | tuple[int, str] | None = None,
         comment: tuple[int, str] | None = None,
+        issue_view: tuple[int, str] | None = None,
     ) -> None:
         self.calls: list[list[str]] = []
         self.view = view if view is not None else (0, _view_payload())
         self.diff = diff if diff is not None else (0, f"{CALIBRATION_PATH}\nplans/x.md\n")
         self.checks: list[tuple[int, str]] = checks if isinstance(checks, list) else [checks or (0, PASSING_CHECKS)]
         self.comment = comment if comment is not None else (0, "")
+        self.issue_view = issue_view if issue_view is not None else (0, json.dumps({"body": "", "comments": []}))
 
     def __call__(self, cmd: list[str], **_kwargs: Any) -> SimpleNamespace:
         self.calls.append(list(cmd))
@@ -53,6 +55,7 @@ class FakeGh:
             "pr diff": self.diff,
             "pr checks": self.checks,
             "pr comment": self.comment,
+            "issue view": self.issue_view,
         }
         if subcommand not in outcomes:
             raise AssertionError(f"unexpected gh argv {cmd}")

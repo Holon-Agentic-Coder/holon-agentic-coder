@@ -416,10 +416,11 @@ def test_fastpath_produces_byte_identical_report_and_ledger_rows(
     assert _calibrated_subjects(full_repo) == [
         "chore(calibration): add calibration report for P-2-y",
         "chore(calibration): record stage 5 reconciliation",
-        "chore(calibration): record stage 5 promoted knowledge and wisdom",
     ]
     assert _knowledge_files(fast_repo) == []
-    assert _knowledge_files(full_repo) == ["holon-knowledge/kb/failure_modes/KB-failure-stage5fp.json"]
+    assert _knowledge_files(full_repo) == []
+    assert fast_res.payload["promoted_candidates"] == []
+    assert len(full_res.payload["promoted_candidates"]) == 1
 
 
 @pytest.mark.parametrize("case", ["multi_iteration", "recovered"])

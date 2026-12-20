@@ -204,7 +204,6 @@ def test_cli_produces_the_same_commits_and_ledger_rows_as_the_flow_stage(
     expected = [
         "chore(calibration): add calibration report for P-2-y",
         "chore(calibration): record stage 5 reconciliation",
-        "chore(calibration): record stage 5 promoted knowledge and wisdom",
     ]
     assert calibrated_subjects(flow_repo) == calibrated_subjects(cli_calibrated) == expected
     assert reconciliation_rows(flow_repo) == reconciliation_rows(cli_calibrated)
@@ -220,7 +219,7 @@ def test_cli_produces_the_same_commits_and_ledger_rows_as_the_flow_stage(
     assert [r.get("event_type") for r in ledger_rows(flow_repo)] == [
         r.get("event_type") for r in ledger_rows(cli_calibrated)
     ]
-    assert knowledge_files(flow_repo) == knowledge_files(cli_calibrated) != []
+    assert knowledge_files(flow_repo) == knowledge_files(cli_calibrated) == []
 
 
 def test_report_only_skips_reconciliation_and_promotion_and_says_so(repo: SimpleNamespace, capsys) -> None:
@@ -253,7 +252,7 @@ def test_second_run_appends_no_duplicate_rows_and_promotes_nothing(cli_calibrate
     assert calibrated_subjects(cli_calibrated)[len(first_subjects) :] == [
         "chore(calibration): add calibration report for P-2-y"
     ]
-    assert knowledge_files(cli_calibrated) == ["holon-knowledge/kb/failure_modes/KB-failure-stage5fp.json"]
+    assert knowledge_files(cli_calibrated) == []
 
 
 def test_no_commit_leaves_head_refs_and_ledger_unchanged(repo: SimpleNamespace, capsys) -> None:

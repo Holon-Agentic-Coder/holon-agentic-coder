@@ -111,9 +111,12 @@ def test_stage5_logs_only_the_candidates_this_run_promoted(tmp_path: Path, monke
     assert _logged(ctx, f"Stage 5 promoted {m} new knowledge/wisdom candidate(s) this run.")
     assert not any(f"promoted {total}" in msg for msg in ctx.logs)
     assert len(res.payload["promoted_candidates"]) == m
-    fact_files = [p for p in _promoted_commit_files(tmp_path) if Path(p).name.startswith("KB-")]
-    assert sorted(fact_files) == sorted(
-        f"holon-knowledge/kb/failure_modes/KB-failure-{fp[:8]}.json" for fp in NEW_FINGERPRINTS
+    assert _git(tmp_path, "log", "--format=%s", CALIBRATED_BRANCH).count(PROMOTED_COMMIT) == 0
+    committed_failure_modes = _git(
+        tmp_path, "ls-tree", "-r", "--name-only", CALIBRATED_BRANCH, "holon-knowledge/kb/failure_modes"
+    ).splitlines()
+    assert sorted(committed_failure_modes) == sorted(
+        f"holon-knowledge/kb/failure_modes/KB-failure-{fp[:8]}.json" for fp in OLD_FINGERPRINTS
     )
 
 
@@ -121,14 +124,14 @@ def test_stage5_second_run_promotes_and_commits_nothing(tmp_path: Path, monkeypa
     _setup_repo(tmp_path)
     _seed_index(tmp_path, NEW_FINGERPRINTS)
     _run_stage(monkeypatch, tmp_path, run_number=1)
-    assert _git(tmp_path, "log", "--format=%s", CALIBRATED_BRANCH).count(PROMOTED_COMMIT) == 1
+    assert _git(tmp_path, "log", "--format=%s", CALIBRATED_BRANCH).count(PROMOTED_COMMIT) == 0
 
     ctx, res = _run_stage(monkeypatch, tmp_path, run_number=2)
 
     assert res.status == StageStatus.SUCCESS
     assert _logged(ctx, "Stage 5 promoted no new knowledge/wisdom candidates this run.")
     assert res.payload["promoted_candidates"] == []
-    assert _git(tmp_path, "log", "--format=%s", CALIBRATED_BRANCH).count(PROMOTED_COMMIT) == 1
+    assert _git(tmp_path, "log", "--format=%s", CALIBRATED_BRANCH).count(PROMOTED_COMMIT) == 0
     assert not any("zero modifications to commit" in msg for msg in ctx.logs)
 
 
@@ -136,9 +139,9 @@ def test_stage5_commits_straggler_artifacts_when_nothing_is_new(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _setup_repo(tmp_path)
-    straggler = tmp_path / "holon-knowledge" / "kb" / "failure_modes" / "KB-failure-straggle.json"
+    straggler = tmp_path / "holon-knowledge" / "wisdom" / "straggler.json"
     straggler.parent.mkdir(parents=True)
-    straggler.write_text('{"kb_id": "KB-failure-straggle"}\n', encoding="utf-8")
+    straggler.write_text('{"wisdom_id": "W-straggle"}\n', encoding="utf-8")
     (tmp_path / "holon-knowledge" / ".index").mkdir(parents=True)
     (tmp_path / "holon-knowledge" / ".index" / "action_index.db").touch()
 
@@ -147,4 +150,4 @@ def test_stage5_commits_straggler_artifacts_when_nothing_is_new(
 
     assert res.status == StageStatus.SUCCESS
     assert _logged(ctx, "Stage 5 promoted no new knowledge/wisdom candidates this run.")
-    assert _promoted_commit_files(tmp_path) == ["holon-knowledge/kb/failure_modes/KB-failure-straggle.json"]
+    assert _promoted_commit_files(tmp_path) == ["holon-knowledge/wisdom/straggler.json"]

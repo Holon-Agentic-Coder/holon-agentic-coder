@@ -10,7 +10,7 @@ from sandbox_executor.flow.github.ci import resolve_ci_registration_timeout
 from sandbox_executor.flow.github.ci_failure_detail import DetailLookup, gh_detail_lookup, short_sha
 from sandbox_executor.flow.github.ci_head_checks import CANCELLED_CONCLUSIONS
 from sandbox_executor.flow.github.ci_wait import CiWaitResult
-from sandbox_executor.flow.review.ci_budget_label_rerun import rerun_budget_label_hygiene
+from sandbox_executor.flow.review.ci_budget_label_rerun import _rerun_budget_label_hygiene
 from sandbox_executor.flow.review.ci_failure_routing import (
     CLASS_LABELS,
     DEFECT,
@@ -322,7 +322,7 @@ def rerun_noise_once(
     baseline: BaselineSeams | None = None,
 ) -> CiInspection:
     _clear_noise_rerun(context)
-    runs = _failed_runs_from_status(ci.ci_status) if head and _eligible(inputs, ci, head) else []
+    runs = _failed_runs_from_status(ci.ci_status) if _eligible(inputs, ci, head) else []
     if not head or not runs:
         retire_baseline_block(context)
         return ci
@@ -340,7 +340,7 @@ def rerun_noise_once(
         retire_baseline_block(context)
         return ci
     lookup = _detail_lookup_of(inputs)
-    if (recovered := rerun_budget_label_hygiene(context, inputs, head, runs, lookup)) is not None:
+    if (recovered := _rerun_budget_label_hygiene(context, inputs, head, runs, lookup)) is not None:
         return recovered
     classes = _off_slice_classes(context, head, _classes_by_run(runs, lookup), baseline)
     noise = _noise_runs(classes)

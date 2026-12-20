@@ -12,10 +12,16 @@ from sandbox_executor.flow import FlowContext
 from sandbox_executor.flow.github.ci_policy import local_tests_ci_status
 from sandbox_executor.flow.github.ci_wait import CiWaitPolicy
 from sandbox_executor.flow.review.ci_budget_label_rerun import (
-    BUDGET_CHANGE_LABEL,
-    BUDGET_LABEL_RERUNS_KEY,
-    HYGIENE_WORKFLOW,
-    MODULE_BUDGET_STEP,
+    _BUDGET_CHANGE_LABEL as BUDGET_CHANGE_LABEL,
+)
+from sandbox_executor.flow.review.ci_budget_label_rerun import (
+    _BUDGET_LABEL_RERUNS_KEY as BUDGET_LABEL_RERUNS_KEY,
+)
+from sandbox_executor.flow.review.ci_budget_label_rerun import (
+    _HYGIENE_WORKFLOW as HYGIENE_WORKFLOW,
+)
+from sandbox_executor.flow.review.ci_budget_label_rerun import (
+    _MODULE_BUDGET_STEP as MODULE_BUDGET_STEP,
 )
 from sandbox_executor.flow.review.ci_failure_routing import DEFECT, RESOLVE, _last_routing
 from sandbox_executor.flow.review.ci_inspection import CiInspectionInputs, inspect_ci

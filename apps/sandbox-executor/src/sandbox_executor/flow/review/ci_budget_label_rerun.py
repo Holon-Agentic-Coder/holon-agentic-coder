@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import subprocess
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
@@ -17,11 +18,12 @@ from sandbox_executor.review_accounting import count_accounting
 
 logger = logging.getLogger(__name__)
 
-BUDGET_CHANGE_LABEL = "module-budget-change"
-MODULE_BUDGET_STEP = "Check module budgets"
-HYGIENE_WORKFLOW = "test-hygiene.yml"
-BUDGET_LABEL_RERUNS_KEY = "budget_label_reruns"
-REGISTRATION_POLL_SECONDS = 5.0
+_BUDGET_CHANGE_LABEL = "module-budget-change"
+_MODULE_BUDGET_STEP = "Check module budgets"
+_HYGIENE_WORKFLOW = "test-hygiene.yml"
+_BUDGET_LABEL_RERUNS_KEY = "budget_label_reruns"
+_REGISTRATION_POLL_SECONDS = 5.0
+_GH_ERRORS = (OSError, RuntimeError, ValueError, subprocess.SubprocessError)
 
 
 def _gh_caller(inputs: CiInspectionInputs) -> Callable[[list[str]], Any] | None:
@@ -41,20 +43,20 @@ def _is_only_budget_step_failure(runs: Sequence[FailedRun], lookup: DetailLookup
     if not detail:
         return None
     steps = [str(step) for step in detail.get("failed_steps") or []]
-    return run if steps == [MODULE_BUDGET_STEP] else None
+    return run if steps == [_MODULE_BUDGET_STEP] else None
 
 
 def _budget_rerun_spent(context: FlowContext, head: str) -> bool:
-    spent = _routing_state(context).get(BUDGET_LABEL_RERUNS_KEY)
+    spent = _routing_state(context).get(_BUDGET_LABEL_RERUNS_KEY)
     count = spent.get(head) if isinstance(spent, Mapping) else None
     return isinstance(count, int) and count >= 1
 
 
 def _note_budget_rerun(context: FlowContext, head: str) -> None:
     state = _routing_state(context)
-    reruns = state.get(BUDGET_LABEL_RERUNS_KEY)
+    reruns = state.get(_BUDGET_LABEL_RERUNS_KEY)
     if not isinstance(reruns, dict):
-        reruns = state[BUDGET_LABEL_RERUNS_KEY] = {}
+        reruns = state[_BUDGET_LABEL_RERUNS_KEY] = {}
     prior = reruns.get(head)
     count = (prior if isinstance(prior, int) else 0) + 1
     reruns[head] = count
@@ -67,7 +69,7 @@ def _pr_has_budget_label(inputs: CiInspectionInputs) -> bool:
         return False
     try:
         result = gh(["pr", "view", inputs.review_target, "--json", "labels"])
-    except Exception as exc:
+    except _GH_ERRORS as exc:
         logger.warning("PR label lookup failed (%s)", type(exc).__name__)
         return False
     if getattr(result, "returncode", 1) != 0:
@@ -76,7 +78,7 @@ def _pr_has_budget_label(inputs: CiInspectionInputs) -> bool:
     labels = data.get("labels") if isinstance(data, Mapping) else None
     if not isinstance(labels, list):
         return False
-    return any(isinstance(item, Mapping) and item.get("name") == BUDGET_CHANGE_LABEL for item in labels)
+    return any(isinstance(item, Mapping) and item.get("name") == _BUDGET_CHANGE_LABEL for item in labels)
 
 
 def _dispatch_fresh_hygiene(context: FlowContext, inputs: CiInspectionInputs) -> bool:
@@ -85,8 +87,8 @@ def _dispatch_fresh_hygiene(context: FlowContext, inputs: CiInspectionInputs) ->
     if not ref or gh is None:
         return False
     try:
-        result = gh(["workflow", "run", HYGIENE_WORKFLOW, "--ref", ref])
-    except Exception as exc:
+        result = gh(["workflow", "run", _HYGIENE_WORKFLOW, "--ref", ref])
+    except _GH_ERRORS as exc:
         logger.warning("Fresh hygiene workflow dispatch failed (%s)", type(exc).__name__)
         return False
     if getattr(result, "returncode", 1) != 0:
@@ -103,7 +105,7 @@ def _wait_for_hygiene_registration(inputs: CiInspectionInputs, names: set[str]) 
         remaining = deadline - inputs.clock()
         if remaining <= 0:
             break
-        inputs.sleep(max(0.0, min(REGISTRATION_POLL_SECONDS, remaining)))
+        inputs.sleep(max(0.0, min(_REGISTRATION_POLL_SECONDS, remaining)))
         status = inputs.probe_ci()
     if inputs.iteration_timer is not None:
         # why: the CI wait has its own budget, so it is not charged to the iteration
@@ -111,7 +113,7 @@ def _wait_for_hygiene_registration(inputs: CiInspectionInputs, names: set[str]) 
     return registered, status
 
 
-def rerun_budget_label_hygiene(
+def _rerun_budget_label_hygiene(
     context: FlowContext,
     inputs: CiInspectionInputs,
     head: str,
@@ -125,13 +127,13 @@ def rerun_budget_label_hygiene(
         return None
     if not _dispatch_fresh_hygiene(context, inputs):
         context.log(
-            f"[Review Loop] Fresh hygiene run on {short_sha(head)} for {BUDGET_CHANGE_LABEL} "
+            f"[Review Loop] Fresh hygiene run on {short_sha(head)} for {_BUDGET_CHANGE_LABEL} "
             "could not be dispatched; routing normally."
         )
         return None
     _note_budget_rerun(context, head)
     context.log(
-        f"[Review Loop] PR carries {BUDGET_CHANGE_LABEL} on {short_sha(head)}: "
+        f"[Review Loop] PR carries {_BUDGET_CHANGE_LABEL} on {short_sha(head)}: "
         "requested one fresh hygiene run and waiting for registration and settlement."
     )
     names = {run.name}

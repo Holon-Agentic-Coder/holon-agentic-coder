@@ -39,7 +39,9 @@ def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) ->
         "--issue",
         default=None,
         metavar="REF",
-        help="GitHub issue <owner>/<repo>#<N>, <repo>#<N>, or #<N> to derive an intent from when intent_file is omitted.",
+        help=(
+            "GitHub issue <owner>/<repo>#<N>, <repo>#<N>, or #<N> to derive an intent from when intent_file is omitted."
+        ),
     )
     add_target_worktree_option(parser, default=None)
     parser.add_argument("--json", action="store_true", help="Print the admission decision payload as JSON.")

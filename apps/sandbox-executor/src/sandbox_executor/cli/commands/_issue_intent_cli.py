@@ -4,7 +4,7 @@ import argparse
 import contextlib
 import json
 import tempfile
-from collections.abc import Iterator, Mapping
+from collections.abc import Generator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -66,7 +66,7 @@ def resolve_issue_intent(issue_ref: str, repo_root: str | Path) -> ResolvedIssue
 
 
 @contextlib.contextmanager
-def temporary_intent_file(intent: Mapping[str, Any]) -> Iterator[Path]:
+def temporary_intent_file(intent: Mapping[str, Any]) -> Generator[Path]:
     with tempfile.TemporaryDirectory(prefix="holon-issue-intent-") as tmp_dir:
         intent_path = Path(tmp_dir) / "intent.json"
         intent_path.write_text(json.dumps(dict(intent), indent=2), encoding="utf-8")

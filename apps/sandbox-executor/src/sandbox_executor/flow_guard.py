@@ -1,12 +1,9 @@
 from __future__ import annotations
 
-from collections.abc import Callable
-from typing import TYPE_CHECKING
+from collections.abc import Callable, Mapping
+from typing import Any, Protocol
 
 from sandbox_executor.git_flow import default_branch_worktree_problem
-
-if TYPE_CHECKING:
-    from sandbox_executor.flow import FlowContext
 
 SKIP_PUSH_DISPATCH_ERROR: str = (
     "holon flow dispatches containerised role agents that fetch from origin, reviews the origin execution branch and "
@@ -27,12 +24,42 @@ _CALIBRATE_REFUSAL_ADVICE = (
 )
 
 
-def _recorded_status(context: FlowContext, stage_name: str) -> str:
+class _StageStatusProtocol(Protocol):
+    @property
+    def value(self) -> str: ...
+
+
+class _StageResultProtocol(Protocol):
+    @property
+    def status(self) -> _StageStatusProtocol: ...
+
+    @property
+    def payload(self) -> Mapping[str, Any]: ...
+
+
+class FlowGuardContext(Protocol):
+    @property
+    def stage_results(self) -> Mapping[str, _StageResultProtocol]: ...
+
+    @property
+    def dry_run(self) -> bool: ...
+
+    @property
+    def skip_push(self) -> bool: ...
+
+    @property
+    def intent_data(self) -> Any: ...
+
+    @property
+    def target_worktree(self) -> str: ...
+
+
+def _recorded_status(context: FlowGuardContext, stage_name: str) -> str:
     result = context.stage_results.get(stage_name)
     return str(result.status.value) if result is not None else _NOT_RECORDED
 
 
-def _unmet_review_prerequisite(context: FlowContext) -> str | None:
+def _unmet_review_prerequisite(context: FlowGuardContext) -> str | None:
     review = context.stage_results.get(_REVIEW_STAGE)
     consensus = (review.payload.get("consensus") if review is not None else None) or {}
     records = [consensus.get(marker) for marker in _STAGE4_RERUN_MARKERS]
@@ -48,7 +75,7 @@ def _unmet_review_prerequisite(context: FlowContext) -> str | None:
     return None
 
 
-def calibrate_prerequisite_error(context: FlowContext, start_stage: str | None) -> str | None:
+def calibrate_prerequisite_error(context: FlowGuardContext, start_stage: str | None) -> str | None:
     if start_stage != _CALIBRATE_STAGE or context.dry_run:
         return None
     unmet: list[str] = []
@@ -63,7 +90,7 @@ def calibrate_prerequisite_error(context: FlowContext, start_stage: str | None) 
     return f"Cannot start at stage '{_CALIBRATE_STAGE}': {'; '.join(unmet)}. {_CALIBRATE_REFUSAL_ADVICE}"
 
 
-def _worktree_error(context: FlowContext, worktree_validator: Callable[[str], str | None] | None) -> str | None:
+def _worktree_error(context: FlowGuardContext, worktree_validator: Callable[[str], str | None] | None) -> str | None:
     if worktree_validator is None:
         return None
     base_branch = context.intent_data.get("target_branch") if isinstance(context.intent_data, dict) else None
@@ -73,7 +100,7 @@ def _worktree_error(context: FlowContext, worktree_validator: Callable[[str], st
 
 
 def pre_run_guard_error(
-    context: FlowContext,
+    context: FlowGuardContext,
     worktree_validator: Callable[[str], str | None] | None = None,
     start_stage: str | None = None,
 ) -> str | None:

@@ -172,11 +172,8 @@ class RestClient:
             status = _extract_status_or_none(result.stdout or "")
             category = "http_error" if status is not None else "command_error"
             logger.warning("rest_request_error endpoint=%s status=%s category=%s", endpoint, status, category)
-            detail = (
-                (result.stderr or "").splitlines()[0]
-                if (result.stderr or "").strip()
-                else f"exit code {result.returncode}"
-            )
+            stderr = (result.stderr or "").strip()
+            detail = stderr.splitlines()[0] if stderr else f"exit code {result.returncode}"
             prefix = f"gh api failed with HTTP {status}" if status is not None else "gh api failed"
             raise RestClientError(endpoint, status, f"{prefix}: {detail}")
 

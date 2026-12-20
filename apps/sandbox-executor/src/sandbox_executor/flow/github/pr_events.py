@@ -148,8 +148,7 @@ def _parse_pr_event(line: str, default_pr_number: int) -> PrEvent | None:
     if event_type is None or event_id is None:
         logger.warning("pr_event_skipped pr=%s category=missing_metadata", default_pr_number)
         return None
-    raw_data = payload.get("data")
-    data: Mapping[str, Any] = raw_data if isinstance(raw_data, Mapping) else {}
+    data: Mapping[str, Any] = payload["data"] if isinstance(payload.get("data"), Mapping) else {}
     return PrEvent(
         event_type=event_type,
         event_id=event_id,
@@ -170,8 +169,7 @@ class PrSubscriptionManager:
     def __init__(
         self, owner: str, repo: str, run: RunCallable = subprocess.run, config: SubscriptionRunnerConfig | None = None
     ) -> None:
-        self._owner, self._repo, self._run = owner, repo, run
-        self._config = config or SubscriptionRunnerConfig()
+        self._owner, self._repo, self._run, self._config = owner, repo, run, config or SubscriptionRunnerConfig()
 
     def pr_resource_url(self, pr_number: int) -> str:
         return f"https://github.com/{self._owner}/{self._repo}/pull/{pr_number}"
@@ -193,8 +191,8 @@ class PrSubscriptionManager:
             raise PrEventsError(f"gh event subscription {action} failed: {exc}") from exc
         if result.returncode != 0:
             logger.warning("pr_sub_error action=%s category=command_error status=%s", action, result.returncode)
-            stderr = result.stderr or ""
-            detail = stderr.splitlines()[0] if stderr.strip() else f"exit {result.returncode}"
+            stderr = (result.stderr or "").strip()
+            detail = stderr.splitlines()[0] if stderr else f"exit {result.returncode}"
             raise PrEventsError(f"gh event subscription {action} failed: {detail}")
         return result.stdout or ""
 
@@ -272,7 +270,11 @@ class PrEventStream:
         try:
             if process.poll() is None:
                 process.terminate()
-            process.wait(timeout=5.0)
+            try:
+                process.wait(timeout=5.0)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait(timeout=5.0)
         except (OSError, subprocess.TimeoutExpired):
             logger.warning("pr_stream_error pr=%s category=teardown_error", self._pr_number)
 
@@ -294,24 +296,28 @@ class PrEventStream:
 
     def _iter_connection(self, subscription_id: str) -> Iterator[PrEvent]:
         self._process = self._spawn_listener(subscription_id)
-        if not self._wait_for_attach(self._process):
-            return
-        if not self._baseline_done:
-            self._baseline_done = True
-            if self._check_pr_closed():
-                self.close()
+        try:
+            if not self._wait_for_attach(self._process):
                 return
-        for line in getattr(self._process, "stdout", None) or ():
-            if self._closed:
-                return
-            event = _parse_pr_event(line, self._pr_number)
-            if event is None:
-                continue
-            logger.debug("pr_event_received pr=%s type=%s id=%s", event.pr_number, event.event_type, event.event_id)
-            yield event
-            if event.event_type == _STATE_CHANGED_EVENT and self._check_pr_closed():
-                self.close()
-                return
+            if not self._baseline_done:
+                closed = self._check_pr_closed()
+                self._baseline_done = True
+                if closed:
+                    self.close()
+                    return
+            for line in getattr(self._process, "stdout", None) or ():
+                if self._closed:
+                    return
+                event = _parse_pr_event(line, self._pr_number)
+                if event is None:
+                    continue
+                logger.debug("pr_event_received pr=%s type=%s id=%s", event.pr_number, event.event_type, event.event_id)
+                yield event
+                if event.event_type == _STATE_CHANGED_EVENT and self._check_pr_closed():
+                    self.close()
+                    return
+        finally:
+            self._terminate_process()
 
     def close(self) -> None:
         self._closed = True
@@ -331,7 +337,6 @@ class PrEventStream:
             for event in self._iter_connection(sub.id):
                 received = True
                 yield event
-            self._terminate_process()
             if self._closed or self._maybe_run_fallback():
                 self.close()
                 return

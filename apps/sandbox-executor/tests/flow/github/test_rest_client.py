@@ -177,3 +177,10 @@ def test_successful_response_never_logs_raw_payload_or_tokens(caplog: pytest.Log
     assert RAW_BODY_MARKER not in caplog.text
     assert SENTINEL_TOKEN not in caplog.text
     assert AUTH_HEADER not in caplog.text
+
+
+def test_nonzero_exit_with_leading_blank_stderr_line_extracts_first_non_empty_line():
+    client, _ = _make_client([subprocess.CompletedProcess([], 1, "", "\n\nreal error detail\nignored")])
+    with pytest.raises(RestClientError) as exc_info:
+        client.get_pr(11)
+    assert "real error detail" in exc_info.value.message

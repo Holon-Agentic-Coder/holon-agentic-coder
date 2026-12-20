@@ -16,7 +16,7 @@ from sandbox_executor.flow.github.pr_events import (
     PrSubscriptionManager,
     SubscriptionRunnerConfig,
 )
-from sandbox_executor.flow.github.rest_client import RestClient, RestClientConfig, RestResponse
+from sandbox_executor.flow.github.rest_client import RestClient, RestClientConfig, RestClientError, RestResponse
 
 SENTINEL_TOKEN = "ghp_TESTSENTINEL999999"
 AUTH_HEADER = f"Authorization: Bearer {SENTINEL_TOKEN}"
@@ -26,9 +26,18 @@ NOW_TS = 1_700_000_000.0
 
 
 class FakePopen:
-    def __init__(self, stderr_lines: list[str], stdout_lines: list[str], timeline: list[str] | None = None) -> None:
+    def __init__(
+        self,
+        stderr_lines: list[str],
+        stdout_lines: list[str],
+        timeline: list[str] | None = None,
+        *,
+        timeout_on_first_wait: bool = False,
+    ) -> None:
         self._stderr_lines, self._stdout_lines, self._timeline = stderr_lines, stdout_lines, timeline
-        self.terminated = self.waited = False
+        self._timeout_on_first_wait = timeout_on_first_wait
+        self.terminated = self.killed = self.waited = False
+        self.wait_calls = 0
         self._returncode: int | None = None
 
     @property
@@ -49,15 +58,23 @@ class FakePopen:
         return self._returncode
 
     def terminate(self) -> None:
-        self.terminated, self._returncode = True, 0
+        self.terminated = True
+        if not self._timeout_on_first_wait:
+            self._returncode = 0
+
+    def kill(self) -> None:
+        self.killed, self._returncode = True, -9
 
     def wait(self, timeout: float | None = None) -> int:
+        self.wait_calls += 1
+        if self._timeout_on_first_wait and self.wait_calls == 1:
+            raise subprocess.TimeoutExpired(["gh"], timeout or 5.0)
         self.waited, self._returncode = True, 0
         return 0
 
 
 class StubRestClient(RestClient):
-    def __init__(self, responses: list[RestResponse], timeline: list[str] | None = None) -> None:
+    def __init__(self, responses: list[RestResponse | BaseException], timeline: list[str] | None = None) -> None:
         super().__init__("octo", "demo", config=RestClientConfig(which=lambda _n: "/usr/bin/gh"))
         self._responses, self._timeline = list(responses), timeline
         self.get_pr_calls: list[int] = []
@@ -66,7 +83,10 @@ class StubRestClient(RestClient):
         self.get_pr_calls.append(number)
         if self._timeline is not None:
             self._timeline.append(f"rest:get_pr:{number}")
-        return self._responses.pop(0) if len(self._responses) > 1 else self._responses[0]
+        item = self._responses.pop(0) if len(self._responses) > 1 else self._responses[0]
+        if isinstance(item, BaseException):
+            raise item
+        return item
 
 
 def _sub_payload(
@@ -346,3 +366,43 @@ def test_stream_deletes_subscription_once_when_fallback_detects_closed_pr():
     assert events == []
     delete_calls = [c for c in run_calls if c[:4] == ["gh", "event", "subscription", "delete"]]
     assert delete_calls == [["gh", "event", "subscription", "delete", "sub-fb"]]
+
+
+def test_subscription_manager_leading_blank_stderr_line_preserves_detail():
+    run_stub, _ = _make_run_stub([subprocess.CompletedProcess([], 1, "", "\n\nreal sub error\nmore")])
+    mgr = PrSubscriptionManager(
+        "octo", "demo", run=run_stub, config=SubscriptionRunnerConfig(which=lambda _n: "/usr/bin/gh")
+    )
+    with pytest.raises(PrEventsError, match="real sub error"):
+        mgr.list_subscriptions()
+
+
+def test_stream_terminates_process_and_keeps_baseline_pending_on_rest_error():
+    proc = FakePopen(["Attached\n"], [])
+    run_stub, _ = _make_run_stub([subprocess.CompletedProcess([], 0, json.dumps([_sub_payload("sub-err")]), "")])
+    rest = StubRestClient([RestClientError("repos/octo/demo/pulls/42", 500, "boom")])
+    stream = PrEventStream("octo", "demo", 42, rest, config=_stream_cfg(lambda _a, **_k: proc, run_stub))
+
+    with pytest.raises(RestClientError):
+        list(stream.iter_events())
+
+    assert proc.terminated is True
+    assert proc.waited is True
+    assert stream._baseline_done is False
+
+
+def test_stream_terminates_process_on_early_break_and_escalates_kill_on_timeout():
+    evt = json.dumps({"type": "com.github.pull_request.comment.created.v1", "id": "evt-1"}) + "\n"
+    proc = FakePopen(["Attached\n"], [evt, evt], timeout_on_first_wait=True)
+    run_stub, _ = _make_run_stub([subprocess.CompletedProcess([], 0, json.dumps([_sub_payload("sub-brk")]), "")])
+    rest = StubRestClient([RestResponse(200, {"state": "open"}, '"e1"', False)])
+    stream = PrEventStream("octo", "demo", 42, rest, config=_stream_cfg(lambda _a, **_k: proc, run_stub))
+
+    gen = stream.iter_events()
+    first = next(gen)
+    gen.close()
+
+    assert first.event_id == "evt-1"
+    assert proc.terminated is True
+    assert proc.killed is True
+    assert proc.wait_calls == 2

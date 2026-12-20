@@ -10,6 +10,10 @@ from sandbox_executor.redaction import redact_agent_secrets
 
 logger = logging.getLogger(__name__)
 
+_CANDIDATE_DIRS = ("holon-knowledge/kb", "holon-knowledge/wisdom")
+# why: per-flow failure modes are promoted on main only (hac#889), never committed in flow PRs.
+_EXCLUDED_FAILURE_MODES_PATHSPEC = ":(exclude)holon-knowledge/kb/failure_modes"
+
 
 def _commit_stage5_promoted_artifacts(context: FlowContext, repo_dir: str, promoted_count: int = 0) -> None:
     branch = context.calibrated_branch
@@ -23,12 +27,12 @@ def _commit_stage5_promoted_artifacts(context: FlowContext, repo_dir: str, promo
                 f"HEAD is not the calibrated branch '{branch}'."
             )
             return
-        candidate_dirs = ["holon-knowledge/kb", "holon-knowledge/wisdom"]
-        existing_paths = [p for p in candidate_dirs if os.path.exists(os.path.join(repo_dir, p))]
+        existing_paths = [p for p in _CANDIDATE_DIRS if os.path.exists(os.path.join(repo_dir, p))]
         if not existing_paths:
             return
-        run_git(["add", *existing_paths], cwd=repo_dir, check=False)
-        status_res = run_git(["status", "--porcelain", "--", *existing_paths], cwd=repo_dir, check=False)
+        commit_pathspecs = [*existing_paths, _EXCLUDED_FAILURE_MODES_PATHSPEC]
+        run_git(["add", "--", *commit_pathspecs], cwd=repo_dir, check=False)
+        status_res = run_git(["status", "--porcelain", "--", *commit_pathspecs], cwd=repo_dir, check=False)
         if status_res.returncode != 0:
             return
         if not status_res.stdout.strip():
@@ -42,7 +46,7 @@ def _commit_stage5_promoted_artifacts(context: FlowContext, repo_dir: str, promo
                 "-m",
                 "chore(calibration): record stage 5 promoted knowledge and wisdom",
                 "--",
-                *existing_paths,
+                *commit_pathspecs,
             ],
             cwd=repo_dir,
             env=calibration_commit_env(),

@@ -3,7 +3,7 @@ from __future__ import annotations
 import os
 from collections.abc import Mapping
 
-from sandbox_executor import claude_keychain
+from sandbox_executor import claude_keychain, claude_token_migration
 from sandbox_executor.claude_credential import CLAUDE_CREDENTIAL_ENV_NAMES, resolve_claude_credential
 from sandbox_executor.runners.claude_models import discover_claude_models
 from sandbox_executor.runners.spec import (
@@ -62,4 +62,7 @@ SPEC = RunnerSpec(
     harness_marker_priority=20,
     session_mount_specs=(SessionMountSpec(".config/claude", _CONTAINER_SESSION_PATH),),
     quota_fallback_ladder=("claude-fable-5-2", "claude-opus-5-5", "claude-sonnet-4-6", "claude-haiku-4-5"),
+    credential_kind="claude",
+    legacy_token_migrator=claude_token_migration.migrate_legacy_token_file,
+    not_logged_in_hint_provider=claude_token_migration.claude_not_logged_in_hint,
 )

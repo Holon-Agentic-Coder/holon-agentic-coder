@@ -18,7 +18,7 @@ import sandbox_executor.launcher.proxy_paths as proxy_paths
 import sandbox_executor.launcher.role_session_mounts as role_session_mounts
 import sandbox_executor.launcher.run_tracking as run_tracking
 import sandbox_executor.launcher.sidecar as sidecar
-from sandbox_executor import agent_runner, git_flow, local_llm, local_llm_container
+from sandbox_executor import agent_capabilities, agent_runner, git_flow, local_llm, local_llm_container
 from sandbox_executor.agent_runner import HOST_WORKTREE_ROLES, SANDBOX_WORKSPACE_MOUNT
 from sandbox_executor.budgets import ENV_REPLAN_FEEDBACK, ENV_REPLAN_FEEDBACK_FILE
 from sandbox_executor.env_resolve import env_value
@@ -255,13 +255,13 @@ class ContainerLaunch:
             self.docker_cmd.extend(["-e", f"{key}={value}"])
 
     def _local_model(self, tr_envs: dict[str, str]) -> None:
-        norm_agent_id = local_llm.normalize_agent_id(self.agent_id)
-        if local_llm.local_llm_requested() and norm_agent_id != "pi" and self.role in _LOCAL_LLM_WARNING_ROLES:
+        supports_local = agent_capabilities.supports_local_llm(self.agent_id)
+        if local_llm.local_llm_requested() and not supports_local and self.role in _LOCAL_LLM_WARNING_ROLES:
             print(
                 f"Warning: host-local model mode applies to the pi runner only; ignoring it for '{self.agent_id}'.",
                 file=sys.stderr,
             )
-        if local_llm.local_llm_requested() and norm_agent_id == "pi":
+        if local_llm.local_llm_requested() and supports_local:
             agent_dir, local_config = self._prepare_local_agent_dir()
             self.docker_cmd.extend(local_llm_container.container_mount_args(agent_dir))
             for key, value in local_llm_container.container_env(agent_dir).items():

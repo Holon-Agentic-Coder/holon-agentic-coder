@@ -7,12 +7,11 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-from sandbox_executor import local_llm
+from sandbox_executor import agent_capabilities, local_llm
 from sandbox_executor.agent_defaults import (
     MissingAgentRunnerError,
     MissingModelError,
     UnmappedAgentRunnerError,
-    normalise_agent_id,
     resolve_agent_runner,
     resolve_model,
 )
@@ -114,7 +113,7 @@ def _host_local_model_error(args: argparse.Namespace) -> str | None:
         agent = resolve_agent_runner(getattr(args, "agent", None), log=False).value
     except (MissingAgentRunnerError, UnmappedAgentRunnerError):
         return None
-    if normalise_agent_id(agent) != "pi":
+    if not agent_capabilities.supports_local_llm(agent):
         return None
     # why: the intent file names no runner, so host-local selection is checked against the CLI or env runner and model.
     try:

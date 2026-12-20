@@ -4,18 +4,17 @@ import os
 from collections.abc import Mapping
 from typing import cast
 
-from sandbox_executor import claude_credential, local_llm
+from sandbox_executor import agent_capabilities, claude_credential
 from sandbox_executor.config_env_keys import MAINTAINER_AUTH_ENV_VAR
 from sandbox_executor.env_resolve import env_value
 from sandbox_executor.flow_authorisation import maintainer_token_file
 
-CLAUDE_AGENT = "claude"
 HOLON_AGENT_KEY_ENV_VAR = "HOLON_AGENT_KEY"
 NO_CREDENTIAL_SOURCE = "none"
 
 
 def runner_credential_source(agent: str, env: Mapping[str, str] | None = None) -> str:
-    if local_llm.normalize_agent_id(agent) == CLAUDE_AGENT:
+    if agent_capabilities.credential_kind(agent) == "claude":
         resolved, _lookup = claude_credential.resolve_claude_credential_with_lookup(env)
         return resolved[0] if resolved else NO_CREDENTIAL_SOURCE
     if (env_value(HOLON_AGENT_KEY_ENV_VAR, "", env=env) or "").strip():

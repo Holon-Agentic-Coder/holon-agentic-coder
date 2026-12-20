@@ -86,3 +86,34 @@ def normalise_model_and_effort(agent: str, model: str | None, effort: str | None
     if spec is None:
         return canonical, None
     return spec.normalize_model(canonical, effort)
+
+
+def credential_kind(agent: str) -> str:
+    spec = runner_spec_for(agent)
+    return spec.credential_kind if spec is not None else "generic"
+
+
+def accepts_generic_agent_key(agent: str) -> bool:
+    spec = runner_spec_for(agent)
+    return spec.accepts_generic_agent_key if spec is not None else True
+
+
+def supports_local_llm(agent: str) -> bool:
+    spec = runner_spec_for(agent)
+    return spec.supports_local_gateway if spec is not None else False
+
+
+def supports_oss_mode(agent: str) -> bool:
+    spec = runner_spec_for(agent)
+    return spec.supports_oss_mode if spec is not None else False
+
+
+def migrate_legacy_token(agent: str) -> None:
+    spec = runner_spec_for(agent)
+    if spec is not None:
+        spec.migrate_legacy_token()
+
+
+def not_logged_in_hint(agent: str) -> str | None:
+    spec = runner_spec_for(agent)
+    return spec.not_logged_in_hint() if spec is not None else None

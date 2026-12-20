@@ -69,6 +69,10 @@ class RunnerSpec:
     session_mount_specs: tuple[SessionMountSpec, ...] = ()
     session_mounts_builder: Callable[[str], list[str]] | None = field(default=None, repr=False, compare=False)
     quota_fallback_ladder: tuple[str, ...] = ()
+    credential_kind: str = "generic"
+    supports_oss_mode: bool = False
+    legacy_token_migrator: Callable[[], object] | None = field(default=None, repr=False, compare=False)
+    not_logged_in_hint_provider: Callable[[], str] | None = field(default=None, repr=False, compare=False)
 
     def check_credentials(self) -> str | None:
         if any(os.getenv(name) for name in self.api_key_env_vars):
@@ -96,6 +100,15 @@ class RunnerSpec:
         if self.model_normalizer is not None:
             return self.model_normalizer(canonical, effort)
         return canonical, None
+
+    def migrate_legacy_token(self) -> None:
+        if self.legacy_token_migrator is not None:
+            self.legacy_token_migrator()
+
+    def not_logged_in_hint(self) -> str | None:
+        if self.not_logged_in_hint_provider is not None:
+            return self.not_logged_in_hint_provider()
+        return None
 
 
 def generic_missing_message(agent_id: str) -> str:

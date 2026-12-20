@@ -3,7 +3,7 @@ import sys
 
 import sandbox_executor.launcher.memory_sizing as memory_sizing
 import sandbox_executor.launcher.mounts as mounts
-from sandbox_executor import budgets, claude_credential, local_llm, local_llm_container
+from sandbox_executor import agent_capabilities, budgets, claude_credential, local_llm, local_llm_container
 from sandbox_executor.agent_runner import (
     RETIRED_ENV_VARS,
     SANDBOX_UV_ENV,
@@ -49,7 +49,7 @@ def _apply_workspace_pin(env: dict[str, str], pin_workspace: bool) -> None:
 
 
 def _default_local_pi_provider(env: dict[str, str], norm_agent_id: str) -> None:
-    if local_llm.local_llm_requested() and norm_agent_id == "pi":
+    if local_llm.local_llm_requested() and agent_capabilities.supports_local_llm(norm_agent_id):
         local_provider_name = env.get(local_llm.ENV_LOCAL_PROVIDER, "").strip()
         if "HOLON_AGENT_PROVIDER" not in env and local_provider_name:
             env["HOLON_AGENT_PROVIDER"] = local_provider_name

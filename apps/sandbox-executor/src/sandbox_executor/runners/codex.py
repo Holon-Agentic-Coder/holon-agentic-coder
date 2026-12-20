@@ -48,4 +48,5 @@ SPEC = RunnerSpec(
     harness_marker_priority=30,
     non_marker_env_vars=frozenset({"CODEX_API_KEY", "CODEX_HOME"}),
     session_mount_specs=(SessionMountSpec(".codex", _CONTAINER_SESSION_PATH, writable_tmpfs_subdirs=("log", "cache")),),
+    supports_oss_mode=True,
 )

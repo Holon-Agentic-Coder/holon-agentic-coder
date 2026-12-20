@@ -8,7 +8,7 @@ import sys
 from collections.abc import Mapping
 from typing import Any
 
-from sandbox_executor import local_llm
+from sandbox_executor import agent_capabilities, local_llm
 from sandbox_executor.agent_runner_cleanup import _make_private_dirs, _rmtree, _write_private_file
 from sandbox_executor.env_resolve import env_value
 from sandbox_executor.exit_errors import CliRefusal
@@ -147,7 +147,7 @@ class StandardAgentRunner(AgentRunner):
         if target_agent and target_agent.lower() != self.agent_id:
             return
         api_key = bundle.get("api_key") or bundle.get("token")
-        if api_key and self.agent_id != "claude":
+        if api_key and agent_capabilities.accepts_generic_agent_key(self.agent_id):
             os.environ["HOLON_AGENT_KEY"] = api_key
         self._write_ephemeral_config_files(bundle.get("config_files", {}))
 
@@ -212,7 +212,7 @@ class StandardAgentRunner(AgentRunner):
     # why: keeps the in-container provider coherent with the host-local model provider.
     def _resolved_provider_overrides(self) -> dict[str, str]:
         if (
-            local_llm.normalize_agent_id(self.agent_id) != "pi"
+            not agent_capabilities.supports_local_llm(self.agent_id)
             or not local_llm.local_llm_requested()
             or env_value("HOLON_AGENT_PROVIDER")
         ):

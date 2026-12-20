@@ -63,7 +63,7 @@ jobs:
           PYTHONDONTWRITEBYTECODE: "1"
         run: |
           uv sync --locked
-          time uv run pytest -n auto --dist worksteal -v -l -rP --tb=short -m stress --junitxml=stress-report.xml
+          time uv run pytest -v -l -rP --tb=short -m stress apps/sandbox-executor/tests/test_workspace_survival_stress.py --junitxml=stress-report.xml
 
       - name: Assert the stress suite really ran
         if: steps.bookkeeping.outputs.skip != 'true'
@@ -78,20 +78,15 @@ jobs:
               for key in totals:
                   totals[key] += int(suite.get(key, 0))
           names = {case.get("name") for case in root.iter("testcase")}
-          # Both stress tests must run: the workspace-survival test and the hermetic canary guard.
           expected = {
               "test_suite_run_from_live_executor_workspace_preserves_workspace_and_history",
-              "test_canary_workspace_survives_entrypoint_tests",
           }
 
           print(f"stress report: {totals}, tests: {sorted(names)}")
           if totals["tests"] < len(expected) or expected - names:
               sys.exit(f"a stress test was not collected: missing {sorted(expected - names)}")
           if totals["skipped"]:
-              sys.exit(
-                  "a stress test was skipped: its workspace-survival or hermetic guarantee "
-                  "was not proven"
-              )
+              sys.exit("a stress test was skipped: its workspace-survival guarantee was not proven")
           if totals["failures"] or totals["errors"]:
               sys.exit("a stress test failed or errored")
           PY
@@ -115,6 +110,102 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # why: v4
         with:
           name: ci-timing-test-stress-workspace-survival-${{ matrix.os }}
+          path: ci-timing/record.json
+          retention-days: 30
+          if-no-files-found: ${{ steps.bookkeeping.outputs.skip != 'true' && 'error' || 'ignore' }}
+
+      - name: Full run completed
+        if: steps.bookkeeping.outputs.skip != 'true'
+        run: echo "Every step of the full run passed."
+
+  hermetic-canary-guard:
+    name: Hermetic canary guard
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest]
+
+    steps:
+      - name: Record job start time
+        run: echo "CI_TIMING_START=$(date +%s)" >> "$GITHUB_ENV"
+
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # why: v7
+        with:
+          submodules: true
+
+      - name: Bookkeeping gate
+        id: bookkeeping
+        uses: ./.github/actions/bookkeeping-gate
+        with:
+          job-name: Hermetic canary guard
+          os: ${{ matrix.os }}
+
+      - name: Install uv
+        if: steps.bookkeeping.outputs.skip != 'true'
+        uses: astral-sh/setup-uv@d31148d669074a8d0a63714ba94f3201e7020bc3 # why: v8.3.0
+        with:
+          python-version: "3.13"
+          enable-cache: true
+
+      - name: Run hermetic-canary-guard stress suite
+        if: steps.bookkeeping.outputs.skip != 'true'
+        env:
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: |
+          uv sync --locked
+          time uv run pytest -v -l -rP --tb=short -m stress apps/sandbox-executor/tests/test_sandbox_hermetic_guard.py --junitxml=stress-report.xml
+
+      - name: Assert the stress suite really ran
+        if: steps.bookkeeping.outputs.skip != 'true'
+        run: |
+          uv run python - <<'PY'
+          import sys
+          import xml.etree.ElementTree as ET
+
+          root = ET.parse("stress-report.xml").getroot()
+          totals = {k: 0 for k in ("tests", "skipped", "failures", "errors")}
+          for suite in root.iter("testsuite"):
+              for key in totals:
+                  totals[key] += int(suite.get(key, 0))
+          names = {case.get("name") for case in root.iter("testcase")}
+          expected = {
+              "test_canary_workspace_survives_entrypoint_tests",
+          }
+
+          print(f"stress report: {totals}, tests: {sorted(names)}")
+          if totals["tests"] < len(expected) or expected - names:
+              sys.exit(f"a stress test was not collected: missing {sorted(expected - names)}")
+          if totals["skipped"]:
+              sys.exit("a stress test was skipped: its hermetic guarantee was not proven")
+          if totals["failures"] or totals["errors"]:
+              sys.exit("a stress test failed or errored")
+          PY
+
+      - name: Timing gate
+        if: steps.bookkeeping.outputs.skip != 'true'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          TIMING_MODE: ${{ github.event_name == 'pull_request' && 'compare' || 'record' }}
+          TIMING_OVERRIDE: ${{ contains(github.event.pull_request.labels.*.name, 'timing-regression-accepted') }}
+        run: |
+          python3 scripts/ci_timing_gate.py "$TIMING_MODE" \
+            --workflow test-stress --job hermetic-canary-guard --os "${{ matrix.os }}" --start "$CI_TIMING_START" \
+            --runs 5 --tolerance 0.5 --min-delta 120 --ceiling 900 \
+            --ceiling-advisory true \
+            --junit stress-report.xml --repo "$GITHUB_REPOSITORY" --output ci-timing/record.json \
+            --override-label-present "$TIMING_OVERRIDE"
+
+      - name: Upload timing record
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # why: v4
+        with:
+          name: ci-timing-test-stress-hermetic-canary-guard-${{ matrix.os }}
           path: ci-timing/record.json
           retention-days: 30
           if-no-files-found: ${{ steps.bookkeeping.outputs.skip != 'true' && 'error' || 'ignore' }}

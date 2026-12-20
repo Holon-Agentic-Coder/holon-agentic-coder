@@ -127,6 +127,8 @@ You will be eliminated from the selection process if you:
   backticked repository-relative path or glob per top-level bullet (a trailing `/` means a whole directory, `*` stays
   within one path segment and `**` spans directories), with an optional `symbols: a, b` suffix for very large modules.
   Leave out `plans/`, `executions/` and `holon-knowledge/`; write `- none` when the plan changes no other file.
+- Include the usual companions of a touched module in `## Touch Set` when the change needs them: package `__init__.py`
+  re-exports, the app `README.md` section if documented, and sibling test companions (`conftest.py` and `helpers.py`).
 - A `## Touch Set` path not covered by `intent.scope` must also be listed under a level-2 heading written exactly
   `## Scope Expansion`, placed directly after `## Touch Set` and outside any code fence: one backticked
   repository-relative file path per top-level bullet followed by a short reason. Omit the section when every touch-set

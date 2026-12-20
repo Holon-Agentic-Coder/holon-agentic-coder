@@ -28,3 +28,10 @@ def test_token_reduce_drops_the_network_mode_but_keeps_the_sinkholes() -> None:
     pairs = _add_host_pairs(args)
     for host in BLOCKED_METADATA_HOSTS:
         assert pairs[host] == SINKHOLE_IP
+
+
+def test_root_filesystem_stays_writable_until_home_writes_are_relocated() -> None:
+    args = build_network_isolation_args()
+    assert "--read-only" not in args
+    assert "--cap-drop=ALL" in args
+    assert "--security-opt=no-new-privileges" in args

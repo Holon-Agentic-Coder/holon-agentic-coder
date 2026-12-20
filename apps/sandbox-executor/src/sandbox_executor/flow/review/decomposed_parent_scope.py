@@ -30,7 +30,7 @@ class ParentReviewDecision:
     reason: str
 
 
-def is_bookkeeping_path(path: str) -> bool:
+def is_parent_bookkeeping_path(path: str) -> bool:
     normalized = path.replace("\\", "/")
     while normalized.startswith("./"):
         normalized = normalized[2:]
@@ -111,7 +111,7 @@ def _collect_approved_child_states(
         commit_sha = _verify_ref(repo_dir, raw_commit, f"child_merge_commit[{index}]")
         parent_sha = _verify_ref(repo_dir, f"{commit_sha}^1", f"child_merge_commit[{index}]^1")
         child_paths = [
-            path for path in _diff_name_only(repo_dir, parent_sha, commit_sha) if not is_bookkeeping_path(path)
+            path for path in _diff_name_only(repo_dir, parent_sha, commit_sha) if not is_parent_bookkeeping_path(path)
         ]
         child_states = _tree_states_for_paths(repo_dir, commit_sha, child_paths)
         for path, state in child_states.items():
@@ -129,8 +129,8 @@ def compute_integration_delta(
     resolved_head = _verify_ref(repo_dir, parent_head, "parent_head")
     approved_states = _collect_approved_child_states(repo_dir, child_merge_commits)
     parent_changed = _diff_name_only(repo_dir, resolved_base, resolved_head)
-    integration_delta_paths = tuple(path for path in parent_changed if is_bookkeeping_path(path))
-    non_bookkeeping = [path for path in parent_changed if not is_bookkeeping_path(path)]
+    integration_delta_paths = tuple(path for path in parent_changed if is_parent_bookkeeping_path(path))
+    non_bookkeeping = [path for path in parent_changed if not is_parent_bookkeeping_path(path)]
     parent_states = _tree_states_for_paths(repo_dir, resolved_head, non_bookkeeping)
     unapproved = tuple(
         path

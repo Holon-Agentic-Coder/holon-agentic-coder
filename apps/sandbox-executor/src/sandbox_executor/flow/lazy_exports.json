@@ -885,6 +885,15 @@
   "sandbox_executor.flow.review.container_agent": [
     "container_agent"
   ],
+  "sandbox_executor.flow.review.decomposed_parent_scope": [
+    "BOOKKEEPING_PREFIXES",
+    "ChildApprovalRecord",
+    "ParentReviewDecision",
+    "classify_parent_review_scope",
+    "compute_integration_delta",
+    "extract_child_approvals",
+    "is_parent_bookkeeping_path"
+  ],
   "sandbox_executor.flow.review.delta_review": [
     "ADDRESSED_LIMIT",
     "SCOPED_CHAIN_LIMIT",

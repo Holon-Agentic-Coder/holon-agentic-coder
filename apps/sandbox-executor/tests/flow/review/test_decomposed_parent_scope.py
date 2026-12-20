@@ -6,7 +6,7 @@ from pathlib import Path
 from sandbox_executor.flow.review.decomposed_parent_scope import (
     ChildApprovalRecord,
     classify_parent_review_scope,
-    is_bookkeeping_path,
+    is_parent_bookkeeping_path,
 )
 from sandbox_executor.flow.stages.integration import CHILD_ROW_KEYS, _superseding_row
 from sandbox_executor.git import run_git
@@ -275,8 +275,8 @@ def test_child_file_deletion_stays_scoped_and_worktree_stays_untouched(tmp_path:
     assert status_after == status_before
 
 
-def test_is_bookkeeping_path_normalizes_separators_and_dot_prefix() -> None:
-    assert is_bookkeeping_path("plans/P-1.md") is True
-    assert is_bookkeeping_path("./executions/E-1.md") is True
-    assert is_bookkeeping_path(".\\holon-knowledge\\ledger\\executions.jsonl") is True
-    assert is_bookkeeping_path("src/plans/not_bookkeeping.py") is False
+def test_is_parent_bookkeeping_path_normalizes_separators_and_dot_prefix() -> None:
+    assert is_parent_bookkeeping_path("plans/P-1.md") is True
+    assert is_parent_bookkeeping_path("./executions/E-1.md") is True
+    assert is_parent_bookkeeping_path(".\\holon-knowledge\\ledger\\executions.jsonl") is True
+    assert is_parent_bookkeeping_path("src/plans/not_bookkeeping.py") is False

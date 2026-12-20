@@ -6,6 +6,7 @@ import re
 import sys
 from typing import Any
 
+from sandbox_executor.cli.commands._flow_terminal_acceptance import verify_and_sync_acceptance
 from sandbox_executor.cli.commands._flow_terminal_gate import (
     GateSeams,
     TerminalVerdict,
@@ -189,6 +190,22 @@ def _notify_calibrated(context: FlowContext, verdict: TerminalVerdict) -> None:
         send_completion_notice(_flow_slug(context), pr_number)
 
 
+def _report_unmet_acceptance(unmet_boxes: list[str]) -> None:
+    print("Unmet acceptance criteria (follow-up slice required):", file=sys.stderr)
+    for box in unmet_boxes:
+        print(f"  - {box}", file=sys.stderr)
+
+
+def _unmet_acceptance_state(base_state: dict[str, Any], acceptance: dict[str, Any]) -> dict[str, Any]:
+    return {
+        **base_state,
+        "status": "not_ready",
+        "acceptance_verification": acceptance,
+        "cause": "unmet acceptance criteria on linked issue",
+        "next_action": "address the unmet acceptance criteria in a follow-up slice and rerun holon flow",
+    }
+
+
 def apply_terminal_gate(context: FlowContext, pipeline_exit: int, result_dict: dict[str, Any]) -> int:
     path = state_file_path(context.target_worktree, _flow_slug(context))
     result_dict["state_file"] = path
@@ -201,16 +218,25 @@ def apply_terminal_gate(context: FlowContext, pipeline_exit: int, result_dict: d
         return pipeline_exit
     seams = _gate_seams(context)
     verdict = evaluate_terminal_gate(seams, context.execution_branch or "", _review_pr_number(context))
-    _write_state_file(path, _verdict_state(context, verdict, path))
+    state = _verdict_state(context, verdict, path)
+    _write_state_file(path, state)
     print(terminal_gate_report_line(verdict), file=sys.stderr)
     if not verdict.ready:
         return 1
+    acceptance = verify_and_sync_acceptance(seams.adapter, context, verdict)
+    if acceptance.get("checked"):
+        if not acceptance.get("all_met", True):
+            _write_state_file(path, _unmet_acceptance_state(state, acceptance))
+            _report_unmet_acceptance(list(acceptance.get("unmet_boxes") or []))
+            return 1
+        state = {**state, "acceptance_verification": acceptance}
+        _write_state_file(path, state)
     comment_error = _post_ready_comment(seams.adapter, verdict.pr_number, verdict)
     if comment_error is not None:
         print(
             f"WARNING: Failed to post the Ready to merge comment on PR {verdict.pr_number}: {comment_error}",
             file=sys.stderr,
         )
-        _write_state_file(path, {**_verdict_state(context, verdict, path), "comment_error": comment_error})
+        _write_state_file(path, {**state, "comment_error": comment_error})
     _notify_calibrated(context, verdict)
     return 0

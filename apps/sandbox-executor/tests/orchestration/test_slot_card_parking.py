@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 from typing import Any
 
+import pytest
 from sandbox_executor.orchestration.flow_exit import flow_state_path
 from sandbox_executor.orchestration.host_limits import HostReading
 from sandbox_executor.orchestration.launch_ledger import LaunchLedger
@@ -44,23 +45,29 @@ class _StubLauncher:
 
 
 class _StubDrafter:
-    def __init__(self, ok: bool = False) -> None:
+    def __init__(self, ok: bool = False, error: BaseException | None = None) -> None:
         self.ok = ok
+        self.error = error
         self.calls: list[tuple[str, str]] = []
 
     def draft(self, row: SlotRow, entry: WorkEntry) -> bool:
         self.calls.append((row.slot_id, entry.entry_id))
+        if self.error is not None:
+            raise self.error
         return self.ok
 
 
 class _StampedReadiness:
-    def __init__(self, refusal_text: str | None, written_at: float = 500.0) -> None:
+    def __init__(self, refusal_text: str | None, written_at: float = 500.0, error: BaseException | None = None) -> None:
         self.refusal_text = refusal_text
         self.written_at = written_at
+        self.error = error
         self.asked: list[str] = []
 
     def refusal(self, entry: WorkEntry) -> str | None:
         self.asked.append(entry.entry_id)
+        if self.error is not None:
+            raise self.error
         return self.refusal_text
 
     def intent_written_at(self, entry: WorkEntry) -> float:
@@ -286,3 +293,40 @@ def test_parking_state_persists_across_fresh_orchestrator_instances(tmp_path: Pa
     persisted = SlotCardParking(harness.state_dir).state_for("card-1")
     assert persisted is not None
     assert persisted.attempts == 2
+
+
+def test_readiness_exception_releases_claim_and_allows_retry(tmp_path: Path) -> None:
+    harness = _Harness(tmp_path, [_ready_card()], slots=("slot-1",))
+    readiness = _StampedReadiness(None, error=RuntimeError("boom"))
+    orchestrator = harness.orchestrator(readiness=readiness)
+
+    with pytest.raises(RuntimeError, match="boom"):
+        orchestrator.run_pass()
+    assert SlotCardParking(harness.state_dir).state_for("card-1") is None
+
+    readiness.error = None
+    payload = orchestrator.run_pass()
+    assert _slot_state(payload) == "running"
+
+
+def test_draft_exception_releases_claim_and_allows_retry(tmp_path: Path) -> None:
+    harness = _Harness(tmp_path, [_draft_card()], slots=("slot-1",))
+    drafter = _StubDrafter(ok=True, error=RuntimeError("draft boom"))
+    orchestrator = harness.orchestrator(drafter=drafter)
+
+    with pytest.raises(RuntimeError, match="draft boom"):
+        orchestrator.run_pass()
+    assert SlotCardParking(harness.state_dir).state_for("card-1") is None
+
+    drafter.error = None
+    orchestrator.run_pass()
+    assert drafter.calls == [("slot-1", "card-1"), ("slot-1", "card-1")]
+
+
+def test_check_readiness_skips_parking_writes_when_readiness_none_or_non_card(tmp_path: Path) -> None:
+    harness = _Harness(tmp_path, [_ready_card()], slots=("slot-1",))
+    orchestrator = harness.orchestrator(readiness=None)
+
+    payload = orchestrator.run_pass()
+    assert _slot_state(payload) == "running"
+    assert not (harness.state_dir / CARD_PARKING_FILE).exists()

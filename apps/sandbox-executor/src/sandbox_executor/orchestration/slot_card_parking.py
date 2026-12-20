@@ -4,7 +4,8 @@ import hashlib
 import json
 import os
 import tempfile
-from collections.abc import Iterable, Mapping
+from collections.abc import Generator, Iterable, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
@@ -299,6 +300,17 @@ class SlotCardParking:
         unparked, parked = self.filter_unparked(entries, cards_by_id, readiness, now)
         return unparked, cards_by_id, bool(parked)
 
+    @contextmanager
+    def claimed_attempt(self, entry_id: str, slot_id: str, fingerprint: str, now: float) -> Generator[bool]:
+        if not self.claim_attempt(entry_id, slot_id, fingerprint, now):
+            yield False
+            return
+        try:
+            yield True
+        except BaseException:
+            self.release_attempt(entry_id, slot_id)
+            raise
+
     def check_readiness(
         self,
         attempt: CardAttempt,
@@ -306,13 +318,16 @@ class SlotCardParking:
         readiness: IntentReadiness | None,
         cause: str = "readiness_refused",
     ) -> str | None:
+        if readiness is None or card_id_for_entry(attempt.entry.entry_id) is None:
+            return None
         fingerprint = card_input_fingerprint(attempt.entry, attempt.card_payload, readiness)
-        if not self.claim_attempt(attempt.entry.entry_id, attempt.row.slot_id, fingerprint, attempt.now):
-            return CAUSE_ALL_CARDS_PARKED
-        if card_stages.readiness_refused(attempt.row, attempt.entry, readiness, attempt.now):
-            detail = card_stages.last_refusal_detail(attempt.entry.entry_id)
-            failure = CardFailure(cause, detail, fingerprint, attempt.row)
-            self.record_failure(attempt.entry.entry_id, failure, attempt.now)
-            return cause
-        self.record_success(attempt.entry.entry_id)
-        return None
+        with self.claimed_attempt(attempt.entry.entry_id, attempt.row.slot_id, fingerprint, attempt.now) as claimed:
+            if not claimed:
+                return CAUSE_ALL_CARDS_PARKED
+            if card_stages.readiness_refused(attempt.row, attempt.entry, readiness, attempt.now):
+                detail = card_stages.last_refusal_detail(attempt.entry.entry_id)
+                failure = CardFailure(cause, detail, fingerprint, attempt.row)
+                self.record_failure(attempt.entry.entry_id, failure, attempt.now)
+                return cause
+            self.record_success(attempt.entry.entry_id)
+            return None

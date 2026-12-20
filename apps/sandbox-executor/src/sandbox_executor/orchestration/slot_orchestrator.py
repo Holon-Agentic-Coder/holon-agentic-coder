@@ -321,22 +321,23 @@ class SlotOrchestrator:
             state.remaining.append(entry)
             return None
         fp = card_input_fingerprint(entry, state.cards_by_id.get(entry.entry_id), self._seams.readiness)
-        if not self._card_parking.claim_attempt(entry.entry_id, row.slot_id, fp, now):
-            state.idle[row.slot_id] = CAUSE_ALL_CARDS_PARKED
-            return None
-        written = self._drafter.draft(row, entry)
-        # why: the card's own entry id stays free so the ledger never mistakes its later flow launch for a duplicate
-        draft_entry = replace(entry, entry_id=f"draft:{entry.entry_id}")
-        self._ledger.record_launch(
-            _launch_record(row, draft_entry, LAUNCHED_OUTCOME if written else FAILED_OUTCOME, now)
-        )
-        if not written:
-            self._card_parking.record_failure(entry.entry_id, CardFailure(CAUSE_DRAFT_FAILED, "", fp, row), now)
-            state.idle[row.slot_id] = CAUSE_DRAFT_FAILED
-            return None
-        self._card_parking.record_success(entry.entry_id)
-        state.idle.pop(row.slot_id, None)
-        return draft_entry.entry_id
+        with self._card_parking.claimed_attempt(entry.entry_id, row.slot_id, fp, now) as claimed:
+            if not claimed:
+                state.idle[row.slot_id] = CAUSE_ALL_CARDS_PARKED
+                return None
+            written = self._drafter.draft(row, entry)
+            # why: the card entry id stays free so the ledger never mistakes its later launch for a duplicate
+            draft_entry = replace(entry, entry_id=f"draft:{entry.entry_id}")
+            self._ledger.record_launch(
+                _launch_record(row, draft_entry, LAUNCHED_OUTCOME if written else FAILED_OUTCOME, now)
+            )
+            if not written:
+                self._card_parking.record_failure(entry.entry_id, CardFailure(CAUSE_DRAFT_FAILED, "", fp, row), now)
+                state.idle[row.slot_id] = CAUSE_DRAFT_FAILED
+                return None
+            self._card_parking.record_success(entry.entry_id)
+            state.idle.pop(row.slot_id, None)
+            return draft_entry.entry_id
 
     def _retain_pending(self, state: _PassState) -> None:
         # why: these entries exist only here, so they survive the pass unless launched; a lost lease must not drop them

@@ -20,9 +20,9 @@ logger = logging.getLogger(__name__)
 
 _BUDGET_CHANGE_LABEL = "module-budget-change"
 _MODULE_BUDGET_STEP = "Check module budgets"
-_HYGIENE_WORKFLOW = "test-hygiene.yml"
 _BUDGET_LABEL_RERUNS_KEY = "budget_label_reruns"
 _REGISTRATION_POLL_SECONDS = 5.0
+_REOPEN_ATTEMPTS = 2
 _GH_ERRORS = (OSError, RuntimeError, ValueError, subprocess.SubprocessError)
 
 
@@ -81,20 +81,37 @@ def _pr_has_budget_label(inputs: CiInspectionInputs) -> bool:
     return any(isinstance(item, Mapping) and item.get("name") == _BUDGET_CHANGE_LABEL for item in labels)
 
 
-def _dispatch_fresh_hygiene(context: FlowContext, inputs: CiInspectionInputs) -> bool:
-    ref = context.execution_branch or inputs.review_target
+def _reopen_pr(gh: Callable[[list[str]], Any], target: str) -> bool:
+    for attempt in range(1, _REOPEN_ATTEMPTS + 1):
+        try:
+            reopened = gh(["pr", "reopen", target])
+        except _GH_ERRORS as exc:
+            logger.warning("Fresh hygiene PR reopen attempt %d failed (%s)", attempt, type(exc).__name__)
+            continue
+        if getattr(reopened, "returncode", 1) == 0:
+            return True
+        logger.warning(
+            "Fresh hygiene PR reopen attempt %d failed (exit %s)",
+            attempt,
+            getattr(reopened, "returncode", 1),
+        )
+    return False
+
+
+def _dispatch_fresh_hygiene(inputs: CiInspectionInputs) -> bool:
     gh = _gh_caller(inputs)
-    if not ref or gh is None:
+    if not inputs.review_target or gh is None:
         return False
+    # why: close+reopen fires pull_request.reopened with current labels without mutating the admin-applied label actor
     try:
-        result = gh(["workflow", "run", _HYGIENE_WORKFLOW, "--ref", ref])
+        closed = gh(["pr", "close", inputs.review_target])
     except _GH_ERRORS as exc:
-        logger.warning("Fresh hygiene workflow dispatch failed (%s)", type(exc).__name__)
+        logger.warning("Fresh hygiene PR close failed (%s)", type(exc).__name__)
         return False
-    if getattr(result, "returncode", 1) != 0:
-        logger.warning("Fresh hygiene workflow dispatch failed (exit %s)", getattr(result, "returncode", 1))
+    if getattr(closed, "returncode", 1) != 0:
+        logger.warning("Fresh hygiene PR close failed (exit %s)", getattr(closed, "returncode", 1))
         return False
-    return True
+    return _reopen_pr(gh, inputs.review_target)
 
 
 def _wait_for_hygiene_registration(inputs: CiInspectionInputs, names: set[str]) -> tuple[bool, dict[str, Any]]:
@@ -125,7 +142,7 @@ def _rerun_budget_label_hygiene(
     run = _is_only_budget_step_failure(runs, lookup)
     if run is None or not _pr_has_budget_label(inputs):
         return None
-    if not _dispatch_fresh_hygiene(context, inputs):
+    if not _dispatch_fresh_hygiene(inputs):
         context.log(
             f"[Review Loop] Fresh hygiene run on {short_sha(head)} for {_BUDGET_CHANGE_LABEL} "
             "could not be dispatched; routing normally."

@@ -250,14 +250,8 @@ def _inspect_rerun(
             f"[Review Loop] CI noise rerun on {short_sha(head)} did not register within {timeout:g}s; "
             "not approving on pre-rerun checks."
         )
-        return (
-            after._replace(
-                ci_green=None,
-                ci_finding=False,
-                ci_wait=CiWaitResult(True, timeout, timeout, tuple(sorted(names))),
-            ),
-            None,
-        )
+        wait = CiWaitResult(True, timeout, timeout, tuple(sorted(names)))
+        return after._replace(ci_green=None, ci_finding=False, ci_wait=wait), None
     if after.ci_green is not False:
         return after, None
     _clear_noise_rerun(context)
@@ -313,6 +307,25 @@ def _route(context: FlowContext, inputs: CiInspectionInputs, ci: CiInspection, r
         routing = next_routing
 
 
+def _route_approved(
+    context: FlowContext, inputs: CiInspectionInputs, ci: CiInspection, head: str, baseline: BaselineSeams
+) -> CiInspection:
+    runs = _failed_runs_from_status(ci.ci_status) if _eligible(inputs, ci, head) else []
+    if not runs:
+        retire_baseline_block(context)
+        return ci
+    lookup = _detail_lookup_of(inputs)
+    if (recovered := _rerun_budget_label_hygiene(context, inputs, head, runs, lookup)) is not None:
+        if recovered.ci_green is not False:
+            return recovered
+        ci, runs = recovered, _failed_runs_from_status(recovered.ci_status) or runs
+    classes = _off_slice_classes(context, head, _classes_by_run(runs, lookup), baseline)
+    noise = _noise_runs(classes)
+    if noise and len(noise) < len(classes) and _rerun_noise_beside_defects(context, inputs, head, noise):
+        classes = [entry for entry in classes if entry not in noise]
+    return _route(context, inputs, ci, _build_routing(head, classes, baseline, lookup))
+
+
 def rerun_noise_once(
     context: FlowContext,
     inputs: CiInspectionInputs,
@@ -334,16 +347,4 @@ def rerun_noise_once(
         )
         retire_baseline_block(context)
         return dropped if dropped is not ci else _without_inherited_finding(context, ci, head, runs, baseline)
-    ci = _await_cancelled_runs_end(context, inputs, ci, head)
-    runs = _failed_runs_from_status(ci.ci_status) if _eligible(inputs, ci, head) else []
-    if not runs:
-        retire_baseline_block(context)
-        return ci
-    lookup = _detail_lookup_of(inputs)
-    if (recovered := _rerun_budget_label_hygiene(context, inputs, head, runs, lookup)) is not None:
-        return recovered
-    classes = _off_slice_classes(context, head, _classes_by_run(runs, lookup), baseline)
-    noise = _noise_runs(classes)
-    if noise and len(noise) < len(classes) and _rerun_noise_beside_defects(context, inputs, head, noise):
-        classes = [entry for entry in classes if entry not in noise]
-    return _route(context, inputs, ci, _build_routing(head, classes, baseline, lookup))
+    return _route_approved(context, inputs, _await_cancelled_runs_end(context, inputs, ci, head), head, baseline)

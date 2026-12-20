@@ -18,14 +18,12 @@ from sandbox_executor.flow.review.ci_budget_label_rerun import (
     _BUDGET_LABEL_RERUNS_KEY as BUDGET_LABEL_RERUNS_KEY,
 )
 from sandbox_executor.flow.review.ci_budget_label_rerun import (
-    _HYGIENE_WORKFLOW as HYGIENE_WORKFLOW,
-)
-from sandbox_executor.flow.review.ci_budget_label_rerun import (
     _MODULE_BUDGET_STEP as MODULE_BUDGET_STEP,
 )
 from sandbox_executor.flow.review.ci_failure_routing import DEFECT, RESOLVE, _last_routing
 from sandbox_executor.flow.review.ci_inspection import CiInspectionInputs, inspect_ci
 from sandbox_executor.flow.review.ci_noise_rerun import rerun_noise_once
+from sandbox_executor.flow.review.main_baseline_guard import BASELINE_STATE_KEY, BaselineSeams
 
 HEAD = "b" * 40
 LINK = "https://github.com/o/r/actions/runs/91/job/1"
@@ -84,31 +82,38 @@ class _GhStub:
         self,
         labels: list[str] | None = None,
         *,
-        view_rc: int = 0,
-        dispatch_rc: int = 0,
-        view_raises: Exception | None = None,
-        dispatch_raises: Exception | None = None,
+        view: int | Exception = 0,
+        close: int | Exception = 0,
+        reopen: int | Exception | list[int] = 0,
     ) -> None:
         self.available = True
         self.labels = labels if labels is not None else [BUDGET_CHANGE_LABEL]
-        self.view_rc = view_rc
-        self.dispatch_rc = dispatch_rc
-        self.view_raises = view_raises
-        self.dispatch_raises = dispatch_raises
+        self.view = view
+        self.close = close
+        self.reopen = list(reopen) if isinstance(reopen, list) else reopen
         self.calls: list[list[str]] = []
 
     def gh(self, args: list[str], cwd: str | None = None) -> subprocess.CompletedProcess[str]:
         del cwd
         self.calls.append(list(args))
         if args[:2] == ["pr", "view"]:
-            if self.view_raises is not None:
-                raise self.view_raises
+            if isinstance(self.view, Exception):
+                raise self.view
             payload = json.dumps({"labels": [{"name": name} for name in self.labels]})
-            return subprocess.CompletedProcess(["gh", *args], self.view_rc, payload if self.view_rc == 0 else "", "")
-        if args[:2] == ["workflow", "run"]:
-            if self.dispatch_raises is not None:
-                raise self.dispatch_raises
-            return subprocess.CompletedProcess(["gh", *args], self.dispatch_rc, "", "")
+            return subprocess.CompletedProcess(["gh", *args], self.view, payload if self.view == 0 else "", "")
+        if args[:2] == ["pr", "close"]:
+            if isinstance(self.close, Exception):
+                raise self.close
+            return subprocess.CompletedProcess(["gh", *args], self.close, "", "")
+        if args[:2] == ["pr", "reopen"]:
+            if isinstance(self.reopen, Exception):
+                raise self.reopen
+            rc = (
+                self.reopen.pop(0)
+                if isinstance(self.reopen, list) and len(self.reopen) > 1
+                else (self.reopen[0] if isinstance(self.reopen, list) else self.reopen)
+            )
+            return subprocess.CompletedProcess(["gh", *args], rc, "", "")
         return subprocess.CompletedProcess(["gh", *args], 1, "", "unexpected gh call")
 
 
@@ -150,6 +155,7 @@ def _inputs(
 
 def test_approved_head_with_budget_label_dispatches_fresh_hygiene_and_waits(tmp_path: Path) -> None:
     ctx = _ctx(tmp_path)
+    ctx.execution_branch = ""
     gh = _GhStub([BUDGET_CHANGE_LABEL])
     credited: list[float] = []
     probes = iter([RED, RED, PENDING, GREEN])
@@ -160,11 +166,28 @@ def test_approved_head_with_budget_label_dispatches_fresh_hygiene_and_waits(tmp_
     assert after.ci_finding is False
     assert gh.calls == [
         ["pr", "view", "123", "--json", "labels"],
-        ["workflow", "run", HYGIENE_WORKFLOW, "--ref", BRANCH],
+        ["pr", "close", "123"],
+        ["pr", "reopen", "123"],
     ]
     assert ctx.review_state["ci_routing"][BUDGET_LABEL_RERUNS_KEY][HEAD] == 1
     assert 5.0 in credited
     assert any(BUDGET_CHANGE_LABEL in line and "fresh hygiene run" in line for line in ctx.logs)
+
+
+def test_reopen_retry_recovers_after_transient_reopen_failure(tmp_path: Path) -> None:
+    ctx = _ctx(tmp_path)
+    gh = _GhStub([BUDGET_CHANGE_LABEL], reopen=[1, 0])
+    probes = iter([RED, PENDING, GREEN])
+    inputs = _inputs(gh, lambda: dict(next(probes, GREEN)))
+    first = inspect_ci(inputs, ctx)
+    after = rerun_noise_once(ctx, inputs, first, HEAD)
+    assert after.ci_green is True
+    assert gh.calls == [
+        ["pr", "view", "123", "--json", "labels"],
+        ["pr", "close", "123"],
+        ["pr", "reopen", "123"],
+        ["pr", "reopen", "123"],
+    ]
 
 
 @pytest.mark.parametrize("labels", [[], ["other-label"]])
@@ -191,24 +214,57 @@ def test_unapproved_head_never_queries_or_dispatches_budget_label_rerun(tmp_path
     assert gh.calls == []
 
 
-def test_second_pass_on_same_head_does_not_rerun_again(tmp_path: Path) -> None:
+def test_red_settlement_records_routing_and_second_pass_does_not_rerun_again(tmp_path: Path) -> None:
     ctx = _ctx(tmp_path)
     gh = _GhStub([BUDGET_CHANGE_LABEL])
     inputs = _inputs(gh, lambda: dict(RED))
     first = inspect_ci(inputs, ctx)
     after = rerun_noise_once(ctx, inputs, first, HEAD)
     assert after.ci_green is False
+    assert after.ci_finding is True
     assert gh.calls == [
         ["pr", "view", "123", "--json", "labels"],
-        ["workflow", "run", HYGIENE_WORKFLOW, "--ref", BRANCH],
+        ["pr", "close", "123"],
+        ["pr", "reopen", "123"],
     ]
+    assert (_last_routing(ctx) or {}).get("classification") == DEFECT
+    assert (_last_routing(ctx) or {}).get("decision") == RESOLVE
     second = rerun_noise_once(ctx, inputs, after, HEAD)
     assert second is after
     assert gh.calls == [
         ["pr", "view", "123", "--json", "labels"],
-        ["workflow", "run", HYGIENE_WORKFLOW, "--ref", BRANCH],
+        ["pr", "close", "123"],
+        ["pr", "reopen", "123"],
     ]
-    assert (_last_routing(ctx) or {}).get("decision") == RESOLVE
+
+
+def test_red_settlement_checks_baseline_block_on_same_pass(tmp_path: Path) -> None:
+    ctx = _ctx(tmp_path)
+    gh = _GhStub([BUDGET_CHANGE_LABEL])
+    inputs = _inputs(gh, lambda: dict(RED))
+    base_sha = "a" * 40
+    baseline = BaselineSeams(
+        proxy_env={},
+        target_head=lambda: base_sha,
+        probe=lambda _sha: [
+            {
+                "name": "hygiene (ubuntu-latest)",
+                "status": "completed",
+                "conclusion": "failure",
+                "head_sha": base_sha,
+                "check_suite_id": 1,
+                "suite_status": "completed",
+                "run_id": "80",
+            }
+        ],
+        failing_paths=lambda _run_id: ("unrelated/file.py",),
+        changed_paths=lambda _repo, _base: ("apps/sandbox-executor/src/other.py",),
+    )
+    first = inspect_ci(inputs, ctx)
+    after = rerun_noise_once(ctx, inputs, first, HEAD, baseline=baseline)
+    assert after.ci_green is False
+    assert after.ci_finding is False
+    assert ctx.review_state.get(BASELINE_STATE_KEY) is not None
 
 
 @pytest.mark.parametrize("steps", [["Lint with Ruff"], [MODULE_BUDGET_STEP, "Lint with Ruff"]])
@@ -226,10 +282,12 @@ def test_older_checkpoint_without_budget_rerun_key_and_gh_errors_fail_closed(tmp
     ctx = _ctx(tmp_path)
     ctx.review_state["ci_routing"] = {"reruns": {}}
     for gh in (
-        _GhStub(view_rc=1),
-        _GhStub(view_raises=RuntimeError("boom")),
-        _GhStub(dispatch_rc=1),
-        _GhStub(dispatch_raises=RuntimeError("boom")),
+        _GhStub(view=1),
+        _GhStub(view=RuntimeError("boom")),
+        _GhStub(close=1),
+        _GhStub(close=RuntimeError("boom")),
+        _GhStub(reopen=[1, 1]),
+        _GhStub(reopen=RuntimeError("boom")),
     ):
         inputs = _inputs(gh, lambda: dict(RED))
         first = inspect_ci(inputs, ctx)

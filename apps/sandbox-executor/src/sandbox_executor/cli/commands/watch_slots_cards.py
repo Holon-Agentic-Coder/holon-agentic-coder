@@ -1,0 +1,97 @@
+from __future__ import annotations
+
+import argparse
+import dataclasses
+import functools
+import re
+import time
+from pathlib import Path
+
+from sandbox_executor.cli.commands.watch_slots_card_mover import GhProjectCardMover
+from sandbox_executor.cli.commands.watch_slots_stages import intent_files_in, stage_seams
+from sandbox_executor.orchestration.github_budget import GitHubRequestBudget
+from sandbox_executor.orchestration.launch_ledger import LaunchLedger
+from sandbox_executor.orchestration.slot_card_feed import ProjectCardFeed
+from sandbox_executor.orchestration.slot_card_launcher import CardFlowLauncher
+from sandbox_executor.orchestration.slot_card_moves import SlotCardMoves
+from sandbox_executor.orchestration.slot_orchestrator import OrchestratorSeams
+from sandbox_executor.orchestration.slot_post_merge import PostMergeRunner
+from sandbox_executor.orchestration.slot_readiness_check import HolonLaunchCheck, run_command
+from sandbox_executor.orchestration.slot_stage_runner import STAGE_LOG_FILE, StageLog
+from sandbox_executor.orchestration.superseded_pr_gh import run_gh
+
+MISSING_JOB_COMMAND = "watch-slots: --card-project requires --job-command"
+MISSING_CARD_REPO = "watch-slots: --card-project requires --card-repo"
+_CARD_PROJECT = re.compile(r"(?P<owner>[A-Za-z0-9][A-Za-z0-9-]*)/(?P<number>[1-9]\d*)")
+_CARD_REPO = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9_.-]+")
+_FLOW_STATE_SUBDIR = Path(".holon") / "flow"
+
+
+def add_card_options(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--card-project",
+        default=None,
+        metavar="OWNER/NUMBER",
+        help="GitHub Project whose Ready cards table mode picks, drafts, launches and follows to merge "
+        "(needs --job-command and --card-repo).",
+    )
+    parser.add_argument(
+        "--card-repo", default=None, metavar="OWNER/NAME", help="Repository whose issues are the Project cards."
+    )
+    parser.add_argument(
+        "--flow-state-dir",
+        default=None,
+        help="Directory holon flow writes its state files into (default: <target-worktree>/.holon/flow).",
+    )
+
+
+def card_project(args: argparse.Namespace) -> tuple[str, int]:
+    match = _CARD_PROJECT.fullmatch(args.card_project)
+    if match is None:
+        raise SystemExit(f"watch-slots: --card-project must be OWNER/NUMBER, got {args.card_project!r}")
+    return match["owner"], int(match["number"])
+
+
+def card_repo(args: argparse.Namespace) -> str:
+    if not args.card_repo:
+        raise SystemExit(MISSING_CARD_REPO)
+    if not _CARD_REPO.fullmatch(args.card_repo):
+        raise SystemExit(f"watch-slots: --card-repo must be OWNER/NAME, got {args.card_repo!r}")
+    return args.card_repo
+
+
+def flow_state_dir(args: argparse.Namespace) -> Path:
+    if args.flow_state_dir:
+        return Path(args.flow_state_dir)
+    return Path(args.target_worktree).resolve() / _FLOW_STATE_SUBDIR
+
+
+def card_seams(args: argparse.Namespace, state_dir: Path, stage: OrchestratorSeams | None) -> OrchestratorSeams | None:
+    if not args.card_project:
+        return stage
+    if not args.job_command or stage is None:
+        raise SystemExit(MISSING_JOB_COMMAND)
+    project, repo = card_project(args), card_repo(args)
+    worktree = Path(args.target_worktree).resolve()
+    intent_dir = Path(args.intent_dir)
+    intent_files = functools.partial(intent_files_in, intent_dir)
+    gh = functools.partial(run_gh, worktree=worktree)
+    mover = GhProjectCardMover(gh, project[1])
+    budget = GitHubRequestBudget(read_json=lambda key: None, remaining_calls=lambda: 10_000)
+    card_moves = SlotCardMoves(mover=mover, budget=budget, ledger=LaunchLedger(state_dir / "launch-ledger.jsonl"))
+    feed = ProjectCardFeed(gh, project, repo, intent_dir, intent_files_in)
+    return dataclasses.replace(
+        stage,
+        read_intent_cards=feed.read_intent_cards,
+        read_open_pr_files=feed.read_open_pr_files,
+        read_finished_flows=feed.read_finished_flows,
+        readiness=HolonLaunchCheck(run_command, worktree, intent_files, repo=repo),
+        launcher=CardFlowLauncher(worktree, intent_files, repo, state_dir),
+        post_merge=PostMergeRunner(gh, card_moves, StageLog(state_dir / STAGE_LOG_FILE), time.time, state_dir),
+        card_mover=mover,
+        flow_state_dir=flow_state_dir(args),
+    )
+
+
+def table_seams(args: argparse.Namespace, state_dir: Path) -> OrchestratorSeams | None:
+    return card_seams(args, state_dir, stage_seams(args, state_dir))

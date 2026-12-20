@@ -12,7 +12,8 @@ from pathlib import Path
 from typing import cast
 
 from sandbox_executor.cli.commands.watch_slots_card_mover import GhProjectCardMover
-from sandbox_executor.cli.commands.watch_slots_stages import add_stage_options, require_intent_dir, stage_seams
+from sandbox_executor.cli.commands.watch_slots_cards import add_card_options, table_seams
+from sandbox_executor.cli.commands.watch_slots_stages import add_stage_options, require_intent_dir
 from sandbox_executor.cli.options import add_target_worktree_option
 from sandbox_executor.orchestration import (
     GitHubRequestBudget,
@@ -102,6 +103,7 @@ def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) ->
         parser, default=".", help="Git worktree the gh and git settlement commands run in (default: current directory)."
     )
     add_stage_options(parser)
+    add_card_options(parser)
     parser.set_defaults(_run=run)
 
 
@@ -298,7 +300,7 @@ def _run_table_mode(args: argparse.Namespace) -> int:
         return _run_gate_mode(args, rows, state_dir)
     table_dir = table_path.resolve().parent
     lease_dir = Path(args.lease_dir) if args.lease_dir else table_dir / "slot-leases"
-    seams = stage_seams(args, state_dir)
+    seams = table_seams(args, state_dir)
     orchestrator = SlotOrchestrator(
         slot_table_path=table_path,
         state_dir=state_dir,
@@ -306,8 +308,6 @@ def _run_table_mode(args: argparse.Namespace) -> int:
         grace_seconds=args.grace_seconds,
         **({} if seams is None else {"seams": seams}),
     )
-    # why: card, finished-flow and PR readers are injectable OrchestratorSeams and table mode has no built-in data
-    # why: source, so without injected seams it only reports empty slots and can never pick or launch real work
     settlement = _superseded_settlement(args, state_dir)
     payload = _settled_table_pass(orchestrator, settlement)
     while not args.once and not args.status:

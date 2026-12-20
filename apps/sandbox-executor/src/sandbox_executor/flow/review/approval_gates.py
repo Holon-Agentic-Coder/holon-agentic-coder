@@ -10,6 +10,7 @@ from sandbox_executor.flow.review import records
 from sandbox_executor.flow.review.acceptance_gate import acceptance_gate_blockers
 from sandbox_executor.flow.review.approval_coverage import approval_covers
 from sandbox_executor.flow.review.approval_fingerprint import approval_fingerprint_of, fingerprints_match
+from sandbox_executor.flow.review.scope_gate import scope_gate_blockers
 from sandbox_executor.flow.review.verdict import decide_returned_consensus
 from sandbox_executor.review_ensemble import ConsensusVerdict, ReviewerResult, ReviewerStatus, ReviewerVerdict
 
@@ -194,7 +195,10 @@ def _iteration_blockers(facts: IterationGates, context: FlowContext) -> list[str
     acceptance = acceptance_gate_blockers(context, context.target_worktree)
     for blocker in acceptance:
         context.log(f"[Review Loop] Acceptance gate blocker: {blocker}")
-    return list(dict.fromkeys([*facts.blockers, *acceptance]))
+    scope = scope_gate_blockers(context, context.target_worktree, facts.head, base_branch=facts.base_branch)
+    for blocker in scope:
+        context.log(f"[Review Loop] Scope gate blocker: {blocker}")
+    return list(dict.fromkeys([*facts.blockers, *acceptance, *scope]))
 
 
 def record_iteration_gates(context: FlowContext, facts: IterationGates, verdict: ConsensusVerdict | None) -> None:

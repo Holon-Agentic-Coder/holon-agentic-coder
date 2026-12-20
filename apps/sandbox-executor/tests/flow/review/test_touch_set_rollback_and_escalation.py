@@ -161,6 +161,23 @@ def test_pre_push_test_failure_keeps_existing_rejected_attempt_row_format(tmp_pa
     assert "+x = 2" in (tmp_path / row["rejected_patch"]).read_text(encoding="utf-8")
 
 
+def test_silent_pre_push_test_failure_is_not_mislabelled_as_scope_guard_refusal(tmp_path: Path) -> None:
+    ledger = tmp_path / "executions.jsonl"
+    context = FlowContext(repo_dir=str(tmp_path), execution_branch=EXEC_TARGET)
+    outcome = ResolverOutcome(
+        tests_passed=False,
+        error="pre-push tests failed",
+        rejected_patch=os.path.join(REJECTED_DIR, "iter-2.patch"),
+    )
+
+    _record_rejected_attempt(context, str(ledger), EXEC_TARGET, 2, outcome)
+
+    rows = [json.loads(line) for line in ledger.read_text(encoding="utf-8").splitlines()]
+    assert len(rows) == 1
+    assert rows[0]["action"] == "Review Loop iteration 2 resolver change rejected: pre-push tests failed"
+    assert rows[0]["error_context"] is None
+
+
 def test_act_on_out_of_touch_set_halts_when_requested_path_is_excluded_by_intent(
     tmp_path: Path, tmp_path_factory: pytest.TempPathFactory
 ) -> None:

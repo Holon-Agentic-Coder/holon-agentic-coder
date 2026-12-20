@@ -12,7 +12,7 @@ from sandbox_executor.ledger.order import utc_now_z
 
 
 def _rejection_details(outcome: ResolverOutcome) -> tuple[str, str | None]:
-    if outcome.test_summary or outcome.failed_tests:
+    if not outcome.tests_passed or outcome.test_summary or outcome.failed_tests:
         return "pre-push tests failed", _bounded_error_context(outcome.test_summary) if outcome.test_summary else None
     if outcome.rejected_patch and outcome.error:
         return "scope guard refused push", _bounded_error_context(outcome.error)

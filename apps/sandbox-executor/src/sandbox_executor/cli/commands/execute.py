@@ -10,6 +10,7 @@ from sandbox_executor.cli.commands._role import prepare_role_execution
 from sandbox_executor.cli.options import add_role_options
 from sandbox_executor.entrypoint.executor import OVER_BUDGET_EXIT_CODE
 from sandbox_executor.flow import _read_ledger_rows
+from sandbox_executor.ref_names import from_branch_ref
 
 ORDER = 30
 _DEFAULT_TARGET_BRANCH = "main"
@@ -37,7 +38,7 @@ def execution_worktree(plan_branch: str, target_worktree: str | None) -> str:
 def _intent_row(worktree: str, plan_branch: str) -> dict:
     intent = plan_branch.split("/", 1)[0]
     rows = _read_ledger_rows(worktree, f"origin/{plan_branch}", "intents.jsonl")
-    return next((row for row in reversed(rows) if str(row.get("branch") or "").removesuffix("/_") == intent), {})
+    return next((row for row in reversed(rows) if from_branch_ref(str(row.get("branch") or "")) == intent), {})
 
 
 def target_branch(worktree: str, plan_branch: str) -> str:

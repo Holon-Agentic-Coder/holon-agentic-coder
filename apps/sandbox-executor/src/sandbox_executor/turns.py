@@ -11,6 +11,7 @@ from typing import Any
 from sandbox_executor import turn_process_table, turn_streams, turn_supervision
 from sandbox_executor.artefacts import ArtefactReport, ArtefactSpec, build_reprompt, validate_artefact
 from sandbox_executor.budgets import BudgetBreach, Clock, Sleeper, StageTimer, TurnBudgets
+from sandbox_executor.flow_observability import record_turn_observability, utc_now_iso
 from sandbox_executor.ledger import ActionRecord, append_action_record, generate_action_id
 from sandbox_executor.turn_telemetry import (
     TokenUsage,
@@ -161,6 +162,7 @@ def run_turn(
     request = _resolve_turn_request(cmd, config, kwargs)
     cfg = request.config
     start = cfg.clock()
+    started_utc = utc_now_iso()
     try:
         proc = turn_supervision._spawn_turn_process(request)
     except OSError as exc:
@@ -177,10 +179,9 @@ def run_turn(
     background_commands = (
         turn_supervision._report_background_commands(cfg.child_lister, proc.pid) if breach is None else ()
     )
-    stdout, stderr, stop_reason, token_usage, stats = turn_streams._decoded_turn_output(
-        *turn_streams._drain_readers(proc, readers, cfg)
-    )
-    return TurnResult(
+    raw_stdout, raw_stderr = turn_streams._drain_readers(proc, readers, cfg)
+    stdout, stderr, stop_reason, token_usage, stats = turn_streams._decoded_turn_output(raw_stdout, raw_stderr)
+    result = TurnResult(
         returncode=proc.returncode if proc.returncode is not None else -1,
         stdout=stdout,
         stderr=stderr,
@@ -191,6 +192,8 @@ def run_turn(
         token_usage=token_usage,
         tool_call_stats=stats,
     )
+    record_turn_observability(cfg, result, raw_stdout, started_utc, cmd=request.cmd)
+    return result
 
 
 @dataclass

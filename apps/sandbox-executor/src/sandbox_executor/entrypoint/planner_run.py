@@ -325,7 +325,11 @@ def commit_plan_and_ledger(
     plan_entry.update(_plan_decision_fields(plan_entry, ctx.plan_md_path, intent_data))
     # why: the row is written after the re-plan notice left the call chain, so the feedback is read as main reads it
     replan_feedback, _merge_notice = split_replan_feedback(read_replan_feedback(os.environ))
-    plan_entry.update(_touch_set_field(ctx.plan_md_path, intent_data, replan_feedback=replan_feedback))
+    try:
+        plan_entry.update(_touch_set_field(ctx.plan_md_path, intent_data, replan_feedback=replan_feedback))
+    except ValueError as e:
+        restore_files(ledger_before, plans_ledger_files(plans_ledger_path))
+        _fail_plan_attempt(ctx.repo_dir, ctx.plan_md_rel, str(e))
 
     with atomic_ledger_append(plans_ledger_path) as lf:
         lf.write(json.dumps(plan_entry) + "\n")

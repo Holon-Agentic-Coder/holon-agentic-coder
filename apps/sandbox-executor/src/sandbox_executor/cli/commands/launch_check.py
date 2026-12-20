@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import dataclasses
 import json
+import sys
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
@@ -15,6 +16,7 @@ from sandbox_executor.agent_defaults import (
     resolve_agent_runner,
     resolve_model,
 )
+from sandbox_executor.cli.commands._issue_intent_cli import resolve_issue_intent, temporary_intent_file
 from sandbox_executor.cli.commands._launch_check_gates import (
     BLOCKED,
     OK,
@@ -35,7 +37,12 @@ def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) ->
         help="Validate an intent file deterministically with zero LLM calls (schema, scope AST sanity, "
         "line-budget headroom, open-PR file overlap, and the gates holon flow refuses or waits on).",
     )
-    parser.add_argument("intent_file", help="Path to the intent JSON file to validate.")
+    parser.add_argument(
+        "intent_file",
+        nargs="?",
+        default=None,
+        help="Path to the intent JSON file to validate (optional when --issue is given).",
+    )
     parser.add_argument(
         "--target-worktree",
         default=None,
@@ -46,8 +53,8 @@ def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) ->
         "--issue",
         default=None,
         metavar="REF",
-        help="GitHub issue <owner>/<repo>#<N> or #<N> whose acceptance items must be covered; use together with "
-        "--coverage. No LLM is called.",
+        help="GitHub issue <owner>/<repo>#<N>, <repo>#<N>, or #<N>. Without intent_file, derives and inspects the "
+        "issue intent; with intent_file, checks acceptance-item coverage together with --coverage. No LLM is called.",
     )
     parser.add_argument(
         "--coverage",
@@ -91,11 +98,20 @@ def _read_intent(path: str) -> Mapping[str, Any] | None:
     return intent if isinstance(intent, dict) else None
 
 
-def _launch_gates(args: argparse.Namespace, static_report: StaticLaunchReport) -> tuple[LaunchGate, ...]:
-    intent = _read_intent(args.intent_file)
-    if intent is None:
+def _invalid_input(message: str) -> int:
+    print(f"Error: {message}", file=sys.stderr)
+    return 2
+
+
+def _launch_gates(
+    args: argparse.Namespace,
+    static_report: StaticLaunchReport,
+    intent: Mapping[str, Any] | None = None,
+) -> tuple[LaunchGate, ...]:
+    resolved_intent = intent if intent is not None else (_read_intent(args.intent_file) if args.intent_file else None)
+    if resolved_intent is None:
         return ()
-    return evaluate_launch_gates(intent, static_report, str(_repo_root(args)), getattr(args, "agent", None))
+    return evaluate_launch_gates(resolved_intent, static_report, str(_repo_root(args)), getattr(args, "agent", None))
 
 
 def _with_blocked_gates(report: StaticLaunchReport, gates: tuple[LaunchGate, ...]) -> StaticLaunchReport:
@@ -155,15 +171,35 @@ def _json_payload(report: StaticLaunchReport, gates: tuple[LaunchGate, ...]) -> 
     return {**report.to_dict(), "gates": [gate.to_dict() for gate in gates]}
 
 
+def _static_report_and_intent(
+    args: argparse.Namespace,
+    repo_root: Path,
+) -> tuple[StaticLaunchReport, Mapping[str, Any] | None, bool]:
+    if args.intent_file:
+        static_report = run_static_launch_check(args.intent_file, repo_root)
+        return static_report, _read_intent(args.intent_file), getattr(args, "issue", None) is not None
+    resolved = resolve_issue_intent(args.issue, repo_root)
+    with temporary_intent_file(resolved.intent) as temp_path:
+        raw_report = run_static_launch_check(temp_path, repo_root)
+    static_report = dataclasses.replace(raw_report, intent_path=resolved.qualified_ref)
+    return static_report, resolved.intent, getattr(args, "coverage", None) is not None
+
+
 def run(args: argparse.Namespace) -> int:
-    static_report = run_static_launch_check(args.intent_file, _repo_root(args))
+    if not getattr(args, "intent_file", None) and not getattr(args, "issue", None):
+        return _invalid_input("provide an intent_file or --issue <ref>")
+    try:
+        static_report, intent, check_coverage = _static_report_and_intent(args, _repo_root(args))
+    except (ValueError, OSError, TimeoutError) as exc:
+        return _invalid_input(str(exc))
     report = static_report
     if (local_error := _host_local_model_error(args)) is not None:
         report = dataclasses.replace(report, ok=False, errors=(*report.errors, local_error))
-    if issue_errors := _issue_coverage_errors(args):
+    if check_coverage and (issue_errors := _issue_coverage_errors(args)):
         report = dataclasses.replace(report, ok=False, errors=(*report.errors, *issue_errors))
-    report = _with_full_suite_deferral(report, args)
-    gates = _launch_gates(args, static_report)
+    if check_coverage:
+        report = _with_full_suite_deferral(report, args)
+    gates = _launch_gates(args, static_report, intent=intent)
     report = _with_blocked_gates(report, gates)
     if args.json:
         print(json.dumps(_json_payload(report, gates), indent=2))

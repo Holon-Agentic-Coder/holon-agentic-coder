@@ -4,6 +4,7 @@ import json
 import logging
 import re
 import time
+from collections.abc import Callable
 from typing import Any
 
 from sandbox_executor.flow.github.adapter import GitHubAdapter
@@ -34,23 +35,42 @@ def _resolve_commit_ref(repo_dir: str, ref: str) -> tuple[str | None, str]:
     return (stdout or ref), stderr
 
 
-def check_pr_mergeability(
+def _emit_probe_log(message: str, log: Callable[[str], None] | None) -> None:
+    logger.info("%s", message)
+    if log is not None:
+        log(message)
+
+
+def check_pr_mergeability(  # noqa: PLR0913
     repo_dir: str,
     branch: str,
     target_branch: str = "main",
     proxy_env: dict[str, str] | None = None,
     *,
     github: GitForge | None = None,
+    log: Callable[[str], None] | None = None,
 ) -> dict[str, Any]:
+    # why: existing callers bind all five parameters, so log is added as keyword-only for compatibility.
     clean_branch = branch.strip() if branch else ""
-    github = github or GitHubAdapter(repo_dir, proxy_env)
-
-    if clean_branch and github.available:
-        gh_result = _gh_mergeability(github, clean_branch)
-        if gh_result is not None:
-            return gh_result
-
-    return _local_mergeability(repo_dir, clean_branch, target_branch)
+    branch_label = clean_branch or "HEAD"
+    started_at = time.monotonic()
+    _emit_probe_log(f"conflict probe start: branch={branch_label} target={target_branch}", log)
+    outcome = "error"
+    try:
+        github = github or GitHubAdapter(repo_dir, proxy_env)
+        result: dict[str, Any] | None = None
+        if clean_branch and github.available:
+            result = _gh_mergeability(github, clean_branch)
+        if result is None:
+            result = _local_mergeability(repo_dir, clean_branch, target_branch)
+        outcome = str(result.get("mergeable") or "UNKNOWN")
+        return result
+    finally:
+        elapsed = time.monotonic() - started_at
+        _emit_probe_log(
+            f"conflict probe end: branch={branch_label} target={target_branch} outcome={outcome} elapsed={elapsed:.2f}s",
+            log,
+        )
 
 
 def _gh_mergeability(github: GitForge, clean_branch: str) -> dict[str, Any] | None:

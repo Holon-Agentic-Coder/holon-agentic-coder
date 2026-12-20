@@ -69,7 +69,7 @@ def flow_state_dir(args: argparse.Namespace) -> Path:
 
 def graphql_calls_remaining(gh: GhRunner) -> int:
     completed = gh(_GRAPHQL_REMAINING)
-    # why: an unreadable quota counts as exhausted so card moves defer rather than spend blind
+    # why: an unreadable quota counts as exhausted, idling every open slot and deferring card moves
     if completed.returncode != 0 or not completed.stdout.strip().isdigit():
         return 0
     return int(completed.stdout.strip())

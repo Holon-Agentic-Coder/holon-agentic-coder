@@ -22,7 +22,7 @@ from sandbox_executor.orchestration.launch_ledger import (
 )
 from sandbox_executor.orchestration.slot_card_moves import SlotCardMoves
 from sandbox_executor.orchestration.slot_drafting import DRAFTING_PICK_CLASS, DraftDispatcher
-from sandbox_executor.orchestration.slot_gate import closed_slot_ids, is_all_closed, open_rows
+from sandbox_executor.orchestration.slot_gate import open_rows
 from sandbox_executor.orchestration.slot_keeper import SlotQueueItem, claim_card_lease, release_card_lease
 from sandbox_executor.orchestration.slot_launch_env import child_env as _child_env
 from sandbox_executor.orchestration.slot_launch_env import state_mtime_ns as _state_mtime_ns
@@ -33,16 +33,9 @@ from sandbox_executor.orchestration.slot_launcher import SubprocessLauncher as S
 from sandbox_executor.orchestration.slot_stage_budgets import SlotStageBudgets
 from sandbox_executor.orchestration.slot_stage_runner import SlotStageRunner, acceptance_verified, stage_wiring
 from sandbox_executor.orchestration.slot_stage_runner import launch_record as _launch_record
-from sandbox_executor.orchestration.slot_status import (
-    STATE_CLOSED,
-    STATE_DRAINING,
-    STATE_OPEN,
-    STATE_RUNNING,
-    SlotStateRow,
-    WaitingEntry,
-    build_status_payload,
-)
-from sandbox_executor.orchestration.slot_table import SlotRow, enabled_rows, load_slot_table
+from sandbox_executor.orchestration.slot_status import build_status_payload
+from sandbox_executor.orchestration.slot_status_view import draining_slots, status_queue, status_slots
+from sandbox_executor.orchestration.slot_table import SlotRow, load_slot_table
 from sandbox_executor.orchestration.work_queue import (
     WorkEntry,
     build_running_context,
@@ -57,7 +50,6 @@ CAUSE_ENTRY_SKIPPED = "entry_skipped"
 CAUSE_SLOT_LEASED = "slot_leased"
 CAUSE_NO_DRAFTER = "no_drafter"
 CAUSE_DRAFT_FAILED = "draft_failed"
-_REASON_WAITING = "waiting"
 _LAUNCH_OWNER = "slot-orchestrator"
 
 
@@ -131,12 +123,15 @@ class SlotOrchestrator:
         now = self._seams.now()
         running = self._running_slots()
         self._apply_exit_actions(running, exit_codes, {row.slot_id: row for row in rows}, now)
-        self._mark_draining(rows)
+        self._draining = draining_slots(rows, self._running)
         state = _PassState(remaining=self._queued_entries())
         self._fill_open_slots(rows, state, now)
         self._retain_pending(state)
         self._record_idle(state, now)
-        return build_status_payload(slots=self._status_slots(rows), queue=self._status_queue(state))
+        return build_status_payload(
+            slots=status_slots(rows, self._running, self._draining, self._state_dir),
+            queue=status_queue(state.remaining, state.skipped),
+        )
 
     def _queued_entries(self) -> list[WorkEntry]:
         entries = build_work_entries(self._seams.read_intent_cards(), self._seams.read_finished_flows())
@@ -201,11 +196,6 @@ class SlotOrchestrator:
                 self._card_moves.record(
                     EVENT_PARK, running_entry.entry_id if running_entry else f"park:{slot_id}", slot_id, now
                 )
-
-    def _mark_draining(self, rows: tuple[SlotRow, ...]) -> None:
-        enabled = {row.slot_id for row in enabled_rows(rows)}
-        # why: a removed or disabled slot keeps its flow running until it ends on its own; the slot only closes then
-        self._draining = {slot_id for slot_id in self._running if slot_id not in enabled}
 
     def _fill_open_slots(self, rows: tuple[SlotRow, ...], state: _PassState, now: float) -> None:
         self._budget.refresh()
@@ -305,42 +295,3 @@ class SlotOrchestrator:
     def _record_idle(self, state: _PassState, now: float) -> None:
         for slot_id, cause in state.idle.items():
             self._ledger.record_idle(slot_id=slot_id, cause=cause, timestamp=now)
-
-    def _status_slots(self, rows: tuple[SlotRow, ...]) -> tuple[SlotStateRow, ...]:
-        closed = self._closed_slot_ids(enabled_rows(rows))
-        table_rows = [
-            SlotStateRow(
-                slot_id=row.slot_id,
-                state=self._slot_state(row.slot_id, closed),
-                entry_id=self._running[row.slot_id].entry_id if row.slot_id in self._running else "",
-                runner_class=row.runner_class,
-            )
-            for row in enabled_rows(rows)
-        ]
-        draining_rows = [
-            SlotStateRow(slot_id=slot_id, state=STATE_DRAINING, entry_id=self._running[slot_id].entry_id)
-            for slot_id in sorted(self._draining)
-        ]
-        return tuple(table_rows) + tuple(draining_rows)
-
-    def _closed_slot_ids(self, table_rows: tuple[SlotRow, ...]) -> frozenset[str]:
-        if is_all_closed(self._state_dir):
-            return frozenset(row.slot_id for row in table_rows)
-        return closed_slot_ids(self._state_dir)
-
-    def _slot_state(self, slot_id: str, closed: frozenset[str]) -> str:
-        if slot_id in self._running:
-            return STATE_DRAINING if slot_id in self._draining or slot_id in closed else STATE_RUNNING
-        return STATE_CLOSED if slot_id in closed else STATE_OPEN
-
-    def _status_queue(self, state: _PassState) -> tuple[WaitingEntry, ...]:
-        skipped = dict(state.skipped)
-        rows = [
-            WaitingEntry(
-                entry_id=entry.entry_id,
-                pick_class=entry.pick_class,
-                reason=skipped.get(entry.entry_id, _REASON_WAITING),
-            )
-            for entry in state.remaining
-        ]
-        return tuple(rows)

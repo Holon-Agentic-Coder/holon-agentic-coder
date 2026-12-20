@@ -161,6 +161,20 @@ def test_a_target_side_approved_head_with_code_keeps_the_tree_diff(pr_repo: tupl
     assert paths == ["docs/guide.md", "src/feature.py", "src/main_only.py"]
 
 
+def test_an_approved_side_with_code_and_bookkeeping_after_merging_main_uses_three_dot(
+    pr_repo: tuple[Path, str],
+) -> None:
+    repo, _approved = pr_repo
+    approved = _beside_approved_head(repo, {"src/fix.py": "fix\n", "plans/approved.md": "note\n"})
+    _merge_main(repo)
+    assert _git_changed_paths(str(repo), {})(approved, _head(repo)) == [
+        "docs/guide.md",
+        "src/fix.py",
+        "src/main_only.py",
+    ]
+    assert _pr_own_changed_paths(str(repo), {})(approved, _head(repo)) == ["src/fix.py"]
+
+
 def test_an_unknown_revision_fails_closed_for_the_plain_listing(pr_repo: tuple[Path, str]) -> None:
     repo, _approved = pr_repo
     assert _git_changed_paths(str(repo), {})("0" * 40, _head(repo)) is None

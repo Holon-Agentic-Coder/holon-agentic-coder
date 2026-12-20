@@ -7,6 +7,7 @@ import pytest
 from sandbox_executor.orchestration.card_moves import COLUMN_READY
 from sandbox_executor.orchestration.github_budget import GitHubRequestBudget
 from sandbox_executor.orchestration.launch_ledger import LaunchLedger
+from sandbox_executor.orchestration.metrics_summary import summarise
 from sandbox_executor.orchestration.slot_card_moves import SlotCardMoves
 from sandbox_executor.orchestration.slot_stage_budgets import (
     BUDGETS_FILE,
@@ -213,3 +214,52 @@ def test_unparked_drops_only_parked_cards(tmp_path: Path) -> None:
     ]
     kept = [entry.entry_id for entry in rig.budgets.unparked(entries)]
     assert kept == ["card-2", "resume:slot-2"]
+
+
+def _stage_token_state(tokens_in: int, tokens_out: int) -> dict[str, object]:
+    return {"status": "halted", "stage_token_totals": {"execute": {"tokens_in": tokens_in, "tokens_out": tokens_out}}}
+
+
+def test_per_stage_totals_become_zero_duration_stage_rows_that_park_once(tmp_path: Path) -> None:
+    rig = BudgetRig(tmp_path)
+    rig.write_budgets([{"stage": "execute", "max_tokens": 100}])
+    assert rig.settle(30.0, _stage_token_state(60, 20)) is False
+    assert rig.settle(30.0, _stage_token_state(110, 40)) is True
+    assert rig.settle(30.0, _stage_token_state(110, 40)) is True
+    execute_rows = [row for row in rig.metrics_rows() if row["stage"] == "execute"]
+    assert [(row["tokens_in"], row["tokens_out"]) for row in execute_rows] == [(60, 20), (50, 20)]
+    assert all(row["started_at"] == row["ended_at"] == _NOW for row in execute_rows)
+    assert [row["stage"] for row in rig.metrics_rows()].count("flow") == 3
+    assert len(rig.park_rows()) == 1 and len(rig.notify_rows()) == 1
+    assert rig.mover.calls == [("card-1", COLUMN_READY)]
+
+
+def test_a_state_without_stage_totals_writes_only_the_flow_row(tmp_path: Path) -> None:
+    rig = BudgetRig(tmp_path)
+    rig.write_budgets([{"stage": "execute", "max_tokens": 100}])
+    assert rig.settle(30.0, {"status": "halted", "tokens_in": 500, "tokens_out": 500}) is False
+    assert [row["stage"] for row in rig.metrics_rows()] == ["flow"]
+
+
+def test_a_legacy_stage_row_counts_toward_its_stage_and_is_not_doubled(tmp_path: Path) -> None:
+    rig = BudgetRig(tmp_path)
+    legacy = {"stage": "execute", "tokens_in": 60, "tokens_out": 20, **_stage_token_state(60, 20)}
+    rig.settle(30.0, legacy)
+    assert [(row["stage"], row["tokens_in"]) for row in rig.metrics_rows()] == [("execute", 60)]
+
+
+def test_one_settle_with_stage_totals_summarises_as_one_attempt(tmp_path: Path) -> None:
+    rig = BudgetRig(tmp_path)
+    state = {
+        "status": "ready",
+        "stage_token_totals": {
+            "execute": {"tokens_in": 9, "tokens_out": 1},
+            "review": {"tokens_in": 4, "tokens_out": 2},
+        },
+    }
+    rig.settle(30.0, state)
+    totals = summarise(rig.metrics_rows())["per_card"]["card-1"]
+    assert isinstance(totals, dict)
+    assert totals["attempts"] == 1
+    assert totals["review_iterations"] == 0
+    assert totals["clean_finish_rate"] == 1.0

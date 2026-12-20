@@ -171,3 +171,16 @@ def test_a_row_without_usable_timestamps_adds_zero_seconds_but_still_counts() ->
     assert isinstance(totals, dict)
     assert totals["attempts"] == 2
     assert totals["seconds"] == 10.0
+
+
+def test_token_delta_rows_add_tokens_but_never_count_as_attempts() -> None:
+    rows = [
+        _row(stage="flow", exit_class="ok", tokens_in=0, tokens_out=0),
+        _row(stage="review", exit_class="halted", tokens_in=40, tokens_out=5, token_delta=True),
+    ]
+    totals = summarise(rows)["per_card"]["card-x"]
+    assert isinstance(totals, dict)
+    assert totals["attempts"] == 1
+    assert totals["clean_finish_rate"] == 1.0
+    assert totals["review_iterations"] == 0
+    assert totals["tokens_in"] == 40

@@ -8,6 +8,7 @@ from sandbox_executor.orchestration.stage_metrics import (
     NOT_MEASURED,
     STAGE_ATTEMPT_ROW,
     STAGE_ATTEMPT_SCHEMA,
+    TOKEN_DELTA_FIELD,
     StageAttempt,
     StageMetricsLog,
     card_totals,
@@ -85,7 +86,11 @@ def test_a_reported_wall_time_split_is_kept_exactly_including_a_reported_zero() 
 
 
 def test_the_row_schema_lists_exactly_the_row_fields_in_insertion_order() -> None:
-    assert list(STAGE_ATTEMPT_SCHEMA.keys()) == list(_attempt().to_row().keys())
+    assert list(STAGE_ATTEMPT_SCHEMA.keys()) == list(_attempt(token_delta=True).to_row().keys())
+
+
+def test_an_attempt_row_omits_only_the_optional_token_delta_field() -> None:
+    assert set(STAGE_ATTEMPT_SCHEMA) - set(_attempt().to_row()) == {TOKEN_DELTA_FIELD}
 
 
 def test_clean_exit_classes_cover_ok_and_ready_but_not_halted_or_parked() -> None:
@@ -102,7 +107,7 @@ def test_a_recorded_log_reads_back_with_the_documented_field_names(tmp_path: Pat
     field_names: set[str] = set()
     for row in rows:
         field_names.update(row.keys())
-    assert field_names == set(STAGE_ATTEMPT_SCHEMA.keys())
+    assert field_names == set(STAGE_ATTEMPT_SCHEMA.keys()) - {TOKEN_DELTA_FIELD}
 
 
 def test_a_counter_the_runner_did_not_report_is_recorded_as_not_measured_never_zero() -> None:

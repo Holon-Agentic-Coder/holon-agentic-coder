@@ -1149,6 +1149,10 @@
     "REVIEW_BOUNDARY_STATUSES",
     "SUMMARY_STATUS_WORDS"
   ],
+  "sandbox_executor.flow.stage_token_usage": [
+    "record_runner_usage",
+    "usage_of_summary_row"
+  ],
   "sandbox_executor.flow.stages.calibrate": [
     "_commit_stage5_promoted_artifacts",
     "_commit_stage5_reconciliation",

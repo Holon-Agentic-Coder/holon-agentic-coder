@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import math
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -11,6 +11,7 @@ from typing import Any
 from sandbox_executor.orchestration.card_moves import EVENT_PARK
 from sandbox_executor.orchestration.launch_ledger import LaunchLedger
 from sandbox_executor.orchestration.slot_card_moves import SlotCardMoves, card_id_for_entry
+from sandbox_executor.orchestration.slot_stage_deltas import stage_token_deltas
 from sandbox_executor.orchestration.stage_budgets import BudgetParkLog, StageBudget, park_if_exceeded
 from sandbox_executor.orchestration.stage_metrics import StageAttempt, StageMetricsLog
 from sandbox_executor.orchestration.work_queue import WorkEntry
@@ -68,6 +69,18 @@ def _str_or(flow_state: Mapping[str, Any], key: str, default: str) -> str:
     return value if isinstance(value, str) else default
 
 
+def _stage_token_attempt(flow_attempt: StageAttempt, stage: str, tokens: tuple[int, int]) -> StageAttempt:
+    tokens_in, tokens_out = tokens
+    return replace(
+        flow_attempt,
+        stage=stage,
+        started_at=flow_attempt.ended_at,
+        tokens_in=tokens_in,
+        tokens_out=tokens_out,
+        token_delta=True,
+    )
+
+
 def _iso_utc(epoch: float) -> str:
     return datetime.fromtimestamp(epoch, UTC).isoformat()
 
@@ -89,20 +102,21 @@ class SlotStageBudgets:
     def record_attempt(
         self, slot_id: str, card_id: str, flow_state: Mapping[str, Any], started_at: float, ended_at: float
     ) -> None:
-        self._metrics.record(
-            StageAttempt(
-                slot_id=slot_id,
-                card_id=card_id,
-                stage=_str_or(flow_state, "stage", DEFAULT_STAGE),
-                agent="",
-                model="",
-                started_at=started_at,
-                ended_at=ended_at,
-                exit_class=_str_or(flow_state, "status", _UNKNOWN_EXIT_CLASS),
-                tokens_in=_int_or_none(flow_state, "tokens_in"),
-                tokens_out=_int_or_none(flow_state, "tokens_out"),
-            )
+        flow_attempt = StageAttempt(
+            slot_id=slot_id,
+            card_id=card_id,
+            stage=_str_or(flow_state, "stage", DEFAULT_STAGE),
+            agent="",
+            model="",
+            started_at=started_at,
+            ended_at=ended_at,
+            exit_class=_str_or(flow_state, "status", _UNKNOWN_EXIT_CLASS),
+            tokens_in=_int_or_none(flow_state, "tokens_in"),
+            tokens_out=_int_or_none(flow_state, "tokens_out"),
         )
+        self._metrics.record(flow_attempt)
+        for stage, tokens in stage_token_deltas(flow_state, self._metrics.rows(), card_id).items():
+            self._metrics.record(_stage_token_attempt(flow_attempt, stage, tokens))
 
     def settle(
         self, slot_id: str, card_id: str, flow_state: Mapping[str, Any], window: AttemptWindow, now: float

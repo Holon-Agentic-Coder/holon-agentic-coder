@@ -159,9 +159,14 @@ def test_only_an_explicit_conflict_or_dirty_state_counts(probe, expected):
     assert conflict_gate._is_conflicting(probe) is expected
 
 
+def _noop_turn_sync(_context: FlowContext, resolved_target: Any, *_args: Any, **_kwargs: Any) -> tuple[Any, None]:
+    return resolved_target, None
+
+
 def test_loop_never_posts_an_approval_when_the_head_turns_conflicting_before_the_post(tmp_path, monkeypatch):
     merge = _RecordingSync(CODE_CONFLICT)
     monkeypatch.setattr(sync_points, "sync_review_head", merge)
+    monkeypatch.setattr(sync_points, "_apply_turn_sync", _noop_turn_sync)
     stubs = _LoopStubs()
     stubs.github.views = [view_for(_CLEAN_MERGE)]
     stubs.github.standing_view = view_for(CONFLICTING)
@@ -187,6 +192,7 @@ def test_loop_never_posts_an_approval_when_the_head_turns_conflicting_before_the
 def test_a_clean_head_posts_the_approval_unchanged(tmp_path, monkeypatch):
     merge = _RecordingSync(CODE_CONFLICT)
     monkeypatch.setattr(sync_points, "sync_review_head", merge)
+    monkeypatch.setattr(sync_points, "_apply_turn_sync", _noop_turn_sync)
     ctx = _ensemble_ctx(tmp_path)
     with _LoopStubs() as stubs:
         res = run_review_loop(
@@ -597,6 +603,7 @@ def test_a_carried_approval_ends_the_loop_approved_without_another_reviewer_disp
         SyncResult("merged", "a" * 40, merged_head, "c" * 40, resolutions=((LEDGER, "ledger", "mechanical"),))
     )
     monkeypatch.setattr(sync_points, "sync_review_head", merge)
+    monkeypatch.setattr(sync_points, "_apply_turn_sync", _noop_turn_sync)
 
     def same_change(*_args, **_kwargs):
         return "pf2:" + "c" * 40

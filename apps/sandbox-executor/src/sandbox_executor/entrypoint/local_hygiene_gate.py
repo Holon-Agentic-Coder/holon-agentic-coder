@@ -14,7 +14,7 @@ LARGE_FILE_LINE_THRESHOLD = 1000
 
 _DOCKERFILE_REL = Path("apps/sandbox-executor/Dockerfile")
 _CI_HYGIENE_REL = Path(".github/workflows/test-hygiene.yml")
-_GLOBAL_PRETTIER_PIN = re.compile(r"npm\s+install\s+-g(?:\s+\S+)*\s+prettier@(?P<version>\d+\.\d+\.\d+)")
+_GLOBAL_PRETTIER_PIN = re.compile(r"npm[ \t]+install[ \t]+-g(?:[ \t]+\S+)*?[ \t]+prettier@(?P<version>\d+\.\d+\.\d+)")
 
 
 @dataclass(frozen=True)

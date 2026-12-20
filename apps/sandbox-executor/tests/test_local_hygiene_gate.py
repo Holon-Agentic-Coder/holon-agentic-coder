@@ -56,9 +56,7 @@ def test_ruff_format_failure_reports_changed_python_file(tmp_path: Path) -> None
     assert any("ruff format --check" in err and "mod.py" in err for err in outcome.errors)
 
 
-def test_markdown_prettier_failure_reuses_review_markdown_gate(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_markdown_prettier_failure_reuses_review_markdown_gate(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     md_file = tmp_path / "docs" / "guide.md"
     md_file.parent.mkdir(parents=True)
     md_file.write_text("#   Messy\n", encoding="utf-8")
@@ -79,9 +77,7 @@ def test_markdown_prettier_failure_reuses_review_markdown_gate(
     assert all("--write" not in cmd for cmd in calls)
 
 
-def test_json_validation_failure_with_jq_and_fallback(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_json_validation_failure_with_jq_and_fallback(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     (tmp_path / "broken.json").write_text("{not valid json}\n", encoding="utf-8")
     monkeypatch.setattr(shutil, "which", lambda name: "/usr/bin/jq" if name == "jq" else None)
     jq_calls: list[list[str]] = []
@@ -115,9 +111,7 @@ def test_json_validation_failure_with_jq_and_fallback(
     assert any("broken.json" in err for err in missing_outcome.errors)
 
 
-def test_jsonl_validation_failure_reports_bad_line(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_jsonl_validation_failure_reports_bad_line(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     (tmp_path / "events.jsonl").write_text('{"ok": true}\n{"bad": }\n', encoding="utf-8")
     monkeypatch.setattr(shutil, "which", lambda name: "/usr/bin/jq" if name == "jq" else None)
 
@@ -175,8 +169,7 @@ def test_prettier_version_parity_mismatch_returns_both_versions(tmp_path: Path) 
     dockerfile = tmp_path / "apps" / "sandbox-executor" / "Dockerfile"
     dockerfile.parent.mkdir(parents=True)
     dockerfile.write_text(
-        "RUN npm install -g --no-audit --no-fund prettier@3.10.2\n"
-        "RUN npx --yes prettier@3.8.4 --version\n",
+        "RUN npm install -g --no-audit --no-fund prettier@3.10.2\nRUN npx --yes prettier@3.8.4 --version\n",
         encoding="utf-8",
     )
     ci_workflow = tmp_path / ".github" / "workflows" / "test-hygiene.yml"

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import json
+from pathlib import Path
 from typing import Any, cast
 
 from sandbox_executor.flow_observability import (
@@ -10,6 +11,12 @@ from sandbox_executor.flow_observability import (
     TURN_OBSERVABILITY_SCHEMA,
     read_observability_rows,
     summarise_flow_observability,
+)
+from sandbox_executor.flow_observability_overhead import (
+    DEFAULT_OVERHEAD_LOG_RELPATH,
+    OVERHEAD_OBSERVABILITY_SCHEMA,
+    merge_overhead_into_summary,
+    read_overhead_rows,
 )
 
 ORDER = 73
@@ -26,8 +33,21 @@ def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) ->
         default=None,
         help=f"Path to the turn observability log (JSON lines; defaults to {DEFAULT_LOG_RELPATH}).",
     )
+    parser.add_argument(
+        "--overhead-log",
+        default=None,
+        help=(
+            "Path to the outside-agent overhead log (JSON lines; defaults to sibling overhead.jsonl "
+            f"next to --log, or {DEFAULT_OVERHEAD_LOG_RELPATH})."
+        ),
+    )
     parser.add_argument("--json", action="store_true", help="Print the summary payload as JSON.")
     parser.add_argument("--schema", action="store_true", help="Print the turn observability schema as JSON and exit.")
+    parser.add_argument(
+        "--overhead-schema",
+        action="store_true",
+        help="Print the outside-agent overhead observability schema as JSON and exit.",
+    )
     parser.set_defaults(_run=run)
 
 
@@ -47,6 +67,15 @@ def _format_bucket(name: str, entry: dict[str, Any]) -> str:
     return f"{name} {NOT_MEASURED}"
 
 
+def _overhead_line(overhead: dict[str, Any]) -> str:
+    buckets = cast("dict[str, dict[str, Any]]", overhead["buckets"])
+    bucket_text = ", ".join(_format_bucket(name, entry) for name, entry in buckets.items())
+    return (
+        f"  outside_agent: total {_format_seconds(overhead['outside_agent_seconds'])}, "
+        f"largest {overhead['largest_overhead_bucket']}, {bucket_text}"
+    )
+
+
 def _stage_lines(stage: str, totals: dict[str, Any]) -> list[str]:
     header = (
         f"stage {stage}: turns {totals['turns']}, wall {_format_seconds(totals['wall_seconds'])}, "
@@ -54,7 +83,10 @@ def _stage_lines(stage: str, totals: dict[str, Any]) -> list[str]:
     )
     buckets = cast("dict[str, dict[str, Any]]", totals["buckets"])
     bucket_text = ", ".join(_format_bucket(name, entry) for name, entry in buckets.items())
-    return [header, f"  buckets: {bucket_text}"]
+    lines = [header, f"  buckets: {bucket_text}"]
+    if isinstance(overhead := totals.get("outside_agent"), dict):
+        lines.append(_overhead_line(overhead))
+    return lines
 
 
 def _text_lines(payload: dict[str, Any]) -> list[str]:
@@ -76,8 +108,15 @@ def run(args: argparse.Namespace) -> int:
     if args.schema:
         print(json.dumps(TURN_OBSERVABILITY_SCHEMA, indent=2))
         return 0
+    if args.overhead_schema:
+        print(json.dumps(OVERHEAD_OBSERVABILITY_SCHEMA, indent=2))
+        return 0
     log_path = args.log if args.log is not None else str(DEFAULT_LOG_RELPATH)
-    payload = summarise_flow_observability(read_observability_rows(log_path))
+    overhead_path = (
+        Path(args.overhead_log) if args.overhead_log is not None else Path(log_path).with_name("overhead.jsonl")
+    )
+    summary = summarise_flow_observability(read_observability_rows(log_path))
+    payload = merge_overhead_into_summary(summary, read_overhead_rows(overhead_path))
     if args.json:
         print(json.dumps(payload, sort_keys=True))
     else:

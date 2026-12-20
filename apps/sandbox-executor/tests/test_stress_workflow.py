@@ -65,7 +65,8 @@ jobs:
               sys.exit("failed")
       - name: Timing gate
         run: |
-          python3 scripts/ci_timing_gate.py "$TIMING_MODE" --workflow test-stress --job workspace-survival --ceiling 900 --ceiling-advisory true
+          python3 scripts/ci_timing_gate.py "$TIMING_MODE" \
+            --workflow test-stress --job workspace-survival --ceiling 900 --ceiling-advisory true
       - name: Upload timing record
         with:
           name: ci-timing-test-stress-workspace-survival-${{ matrix.os }}
@@ -81,7 +82,9 @@ def _validate_job_header(lines: list[str], spec: StressJobSpec) -> None:
     assert f"    name: {spec.display_name}" in lines
     assert "    runs-on: ${{ matrix.os }}" in lines
     assert "        os: [ubuntu-latest]" in lines
-    assert not any(line.startswith("    needs:") for line in lines), f"{spec.job_key} must run in parallel without needs"
+    assert not any(line.startswith("    needs:") for line in lines), (
+        f"{spec.job_key} must run in parallel without needs"
+    )
 
 
 def _validate_pytest_and_guard(steps_by_name: dict[str, Step], spec: StressJobSpec, other: StressJobSpec) -> None:

@@ -9,6 +9,7 @@ from functools import partial
 from pathlib import Path
 from typing import Any
 
+from sandbox_executor.orchestration.event_hub_client import EventHubClient, EventHubClientError
 from sandbox_executor.orchestration.superseded_pr_settlement import (
     REPLACEMENT_CLOSED_UNMERGED,
     REPLACEMENT_MERGED,
@@ -62,14 +63,33 @@ def card_id_from_body(number: int, body: str) -> str:
     return reference["number"] if reference else f"pr-{number}"
 
 
-def read_open_pull_requests(gh: GhRunner) -> tuple[OpenPullRequest, ...] | None:
+def read_open_pull_requests(
+    gh: GhRunner,
+    *,
+    event_client: EventHubClient | None = None,
+    repo: str | None = None,
+) -> tuple[OpenPullRequest, ...] | None:
+    if event_client is not None:
+        cached = _open_prs_from_event_hub(event_client, repo)
+        if cached is not None:
+            return cached
     payload = _json_output(gh(["pr", "list", "--state", "open", "--limit", "200", "--json", OPEN_PULL_REQUEST_FIELDS]))
     if not isinstance(payload, list):
         return None
     return tuple(_pull_request_from_row(row) for row in payload)
 
 
-def read_replacement(gh: GhRunner, number: int) -> ReplacementSnapshot | None:
+def read_replacement(
+    gh: GhRunner,
+    number: int,
+    *,
+    event_client: EventHubClient | None = None,
+    repo: str | None = None,
+) -> ReplacementSnapshot | None:
+    if event_client is not None:
+        cached = _replacement_from_event_hub(event_client, number, repo)
+        if cached is not None:
+            return cached
     payload = _json_output(gh(["pr", "view", str(number), "--json", REPLACEMENT_FIELDS]))
     if not isinstance(payload, dict) or payload.get("state") not in STATE_BY_GH:
         return None
@@ -110,6 +130,134 @@ def _pull_request_from_row(row: Mapping[str, Any]) -> HeadedPullRequest:
         is_draft=bool(row.get("isDraft", False)),
         head_ref_name=str(row.get("headRefName") or ""),
         is_cross_repository=bool(row.get("isCrossRepository", False)),
+    )
+
+
+def _extract_file_paths(raw_files: Any) -> tuple[str, ...]:
+    if not isinstance(raw_files, Sequence) or isinstance(raw_files, str | bytes):
+        return ()
+    paths: list[str] = []
+    for item in raw_files:
+        if isinstance(item, str) and item:
+            paths.append(item)
+        elif isinstance(item, Mapping):
+            path = str(item.get("path") or item.get("filename") or "")
+            if path:
+                paths.append(path)
+    return tuple(paths)
+
+
+def _head_ref_name(row: Mapping[str, Any]) -> str:
+    if "headRefName" in row:
+        return str(row.get("headRefName") or "")
+    head = row.get("head")
+    return str(head.get("ref") or "") if isinstance(head, Mapping) else ""
+
+
+def _is_cross_repository(row: Mapping[str, Any]) -> bool:
+    if "isCrossRepository" in row:
+        return bool(row.get("isCrossRepository"))
+    head = row.get("head")
+    base = row.get("base")
+    if not isinstance(head, Mapping) or not isinstance(base, Mapping):
+        return False
+    head_repo, base_repo = head.get("repo"), base.get("repo")
+    if not isinstance(head_repo, Mapping) or not isinstance(base_repo, Mapping):
+        return False
+    head_name, base_name = head_repo.get("full_name"), base_repo.get("full_name")
+    return bool(head_name and base_name and head_name != base_name)
+
+
+def _headed_pr_from_event_row(row: Any, files_by_pr: Mapping[str, Any]) -> HeadedPullRequest | None:
+    if not isinstance(row, Mapping):
+        return None
+    number = row.get("number")
+    if not isinstance(number, int) or isinstance(number, bool):
+        return None
+    body = str(row.get("body") or "")
+    raw_files = files_by_pr.get(str(number))
+    if raw_files is None:
+        raw_files = row.get("files") or ()
+    is_draft = bool(row.get("isDraft") if "isDraft" in row else row.get("draft", False))
+    return HeadedPullRequest(
+        number=number,
+        card_id=card_id_from_body(number, body),
+        body=body,
+        comments=_comment_bodies(row),
+        files=_extract_file_paths(raw_files),
+        is_draft=is_draft,
+        head_ref_name=_head_ref_name(row),
+        is_cross_repository=_is_cross_repository(row),
+    )
+
+
+def _open_prs_from_event_hub(event_client: EventHubClient, repo: str | None) -> tuple[OpenPullRequest, ...] | None:
+    try:
+        payload = event_client.list_open_prs(repo=repo)
+    except EventHubClientError:
+        return None
+    if not isinstance(payload, Mapping):
+        return None
+    rows = payload.get("prs")
+    if not isinstance(rows, list):
+        return None
+    raw_files = payload.get("files_by_pr")
+    files_by_pr = raw_files if isinstance(raw_files, Mapping) else {}
+    mapped: list[OpenPullRequest] = []
+    for row in rows:
+        pr = _headed_pr_from_event_row(row, files_by_pr)
+        if pr is None:
+            return None
+        mapped.append(pr)
+    return tuple(mapped)
+
+
+def _resolve_replacement_state(pr_data: Mapping[str, Any]) -> str | None:
+    raw_state = pr_data.get("state")
+    if isinstance(raw_state, str) and raw_state in STATE_BY_GH:
+        return STATE_BY_GH[raw_state]
+    lowered = str(raw_state or "").lower()
+    if lowered == "open":
+        return REPLACEMENT_OPEN
+    if lowered == "merged":
+        return REPLACEMENT_MERGED
+    if lowered == "closed":
+        return (
+            REPLACEMENT_MERGED
+            if bool(pr_data.get("merged") or pr_data.get("merged_at"))
+            else REPLACEMENT_CLOSED_UNMERGED
+        )
+    return None
+
+
+def _replacement_from_event_hub(
+    event_client: EventHubClient,
+    number: int,
+    repo: str | None,
+) -> ReplacementSnapshot | None:
+    try:
+        snapshot = event_client.get_pr(number, repo=repo)
+    except EventHubClientError:
+        return None
+    if not isinstance(snapshot, Mapping):
+        return None
+    raw_pr = snapshot.get("pr")
+    pr_data = raw_pr if isinstance(raw_pr, Mapping) else snapshot
+    state = _resolve_replacement_state(pr_data)
+    if state is None:
+        return None
+    comments = pr_data.get("comments") if "comments" in pr_data else snapshot.get("comments")
+    if not isinstance(comments, list | tuple):
+        return None
+    merge_commit_obj = pr_data.get("mergeCommit")
+    merge_commit_oid = merge_commit_obj.get("oid") if isinstance(merge_commit_obj, Mapping) else None
+    merge_commit = str(merge_commit_oid or pr_data.get("merge_commit_sha") or "")
+    url = str(pr_data.get("url") or pr_data.get("html_url") or "")
+    return ReplacementSnapshot(
+        state=state,
+        url=url,
+        merge_commit=merge_commit,
+        closed_by=_closed_by(_comment_bodies({"comments": comments})),
     )
 
 

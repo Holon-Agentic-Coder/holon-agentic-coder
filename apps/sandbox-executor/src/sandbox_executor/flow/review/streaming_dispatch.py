@@ -277,7 +277,11 @@ def _drop_streamed_ci_flake_observations(context: FlowContext, state: _ReviewLoo
     if not flaked:
         return
     flaked_ids = {row.id for row in flaked}
+    # why: the streaming-continue path never rewrites iter_findings, so a leftover row would resurrect the flaked
+    # why: finding in the next iteration's blocker merge and force CHANGES_REQUESTED after the clear
     state.carried_rows = [row for row in state.carried_rows if row.id not in flaked_ids]
+    state.iter_findings = [row for row in state.iter_findings if row.id not in flaked_ids]
+    state.pending_dispositions = tuple(d for d in state.pending_dispositions if d.id not in flaked_ids)
     checks = ", ".join(
         dict.fromkeys(name for row in flaked for name in carried_findings._CI_CHECK_IN_SUMMARY.findall(row.summary))
     )

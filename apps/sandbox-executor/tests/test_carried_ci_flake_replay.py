@@ -54,6 +54,20 @@ UNREPRODUCED_REJECTION = FindingDisposition(
 )
 
 
+SPACED_FLAKE_ROW = replace(
+    FLAKE_ROW,
+    summary=(
+        "The CI run of the previously fixed head also failed these checks: "
+        "Test - Hygiene (run 111; failed steps: Run lint-md); "
+        "unit (ubuntu-latest) (run 222; failed steps: Run tests)."
+    ),
+)
+
+SPACED_REJECTION = replace(UNREPRODUCED_REJECTION, summary=SPACED_FLAKE_ROW.summary)
+
+PENDING_FLAKE_DISPOSITION = replace(UNREPRODUCED_REJECTION, disposition="applied", rejection_reason=None)
+
+
 def _ci_status(pytest_bucket: str) -> dict[str, Any]:
     checks = [
         {"name": "pytest", "bucket": pytest_bucket, "state": "SUCCESS" if pytest_bucket == "pass" else "FAILURE"},
@@ -80,6 +94,47 @@ def _flake_loop_state(ci_status: dict[str, Any]) -> _ReviewLoopState:
     state.last_ci_status = dict(ci_status)
     state.resolved_target = ReviewTarget(raw=EXEC_TARGET, head_branch=EXEC_TARGET, head_sha=HEAD_B)
     return state
+
+
+def test_spaced_and_parenthesised_check_names_are_extracted_from_the_summary() -> None:
+    assert carried_findings._CI_CHECK_IN_SUMMARY.findall(SPACED_FLAKE_ROW.summary) == [
+        "Test - Hygiene",
+        "unit (ubuntu-latest)",
+    ]
+
+
+def test_flake_clears_when_the_spaced_check_names_all_pass(tmp_path: Path) -> None:
+    ctx = _make_context(tmp_path, intent_data={"slug": "ci-flake-spaced"})
+    state = _flake_loop_state(
+        {
+            "checks": [
+                {"name": name, "bucket": "pass", "state": "SUCCESS"}
+                for name in (
+                    "Test - Hygiene",
+                    "unit (ubuntu-latest)",
+                )
+            ]
+        }
+    )
+    state.carried_rows = [SPACED_FLAKE_ROW]
+    state.iter_findings = [SPACED_FLAKE_ROW]
+    state.all_dispositions = [SPACED_REJECTION]
+
+    assert carried_findings._clear_stale_ci_in_loop(ctx, state, False) is True
+    assert state.carried_rows == []
+    assert state.iter_findings == []
+
+
+def test_flake_does_not_clear_when_only_a_fragment_of_a_spaced_name_passes(tmp_path: Path) -> None:
+    ctx = _make_context(tmp_path, intent_data={"slug": "ci-flake-fragment"})
+    state = _flake_loop_state({"checks": [{"name": "Hygiene", "bucket": "pass", "state": "SUCCESS"}]})
+    state.carried_rows = [SPACED_FLAKE_ROW]
+    state.iter_findings = [SPACED_FLAKE_ROW]
+    state.all_dispositions = [SPACED_REJECTION]
+
+    assert carried_findings._clear_stale_ci_in_loop(ctx, state, False) is False
+    assert state.carried_rows == [SPACED_FLAKE_ROW]
+    assert state.iter_findings == [SPACED_FLAKE_ROW]
 
 
 def test_pr_1566_replay_clears_the_carried_flake_in_loop_and_proceeds_to_rereview(tmp_path: Path) -> None:
@@ -157,6 +212,7 @@ def test_pre_pass_replaces_the_clean_tree_halt_with_a_flaky_observation(tmp_path
     assert pre.resolver_error is None
     assert "blocked_on" not in run.context.review_state
     assert any("Cleared stale CI carried finding FIND-CI-001-RUN" in line for line in run.context.logs)
+    assert any("non-blocking flaky observation" in line and "CI is green" not in line for line in run.context.logs)
 
 
 def test_pre_pass_still_halts_on_a_clean_tree_when_the_same_check_still_fails(tmp_path: Path) -> None:
@@ -194,6 +250,8 @@ def test_streaming_pass_drops_the_carried_flake_and_logs_a_flaky_observation(tmp
     state.resolved_target = _target(base_sha)
     state.last_ci_status = initial
     state.carried_rows = [FLAKE_ROW]
+    state.iter_findings = [FLAKE_ROW]
+    state.pending_dispositions = (PENDING_FLAKE_DISPOSITION,)
     state.all_dispositions = [replace(UNREPRODUCED_REJECTION, rejection_reason=None)]
 
     class _Recorder:
@@ -217,6 +275,8 @@ def test_streaming_pass_drops_the_carried_flake_and_logs_a_flaky_observation(tmp
 
     assert _run_streaming_pass(rt, state, []) is True
     assert state.carried_rows == []
+    assert state.iter_findings == []
+    assert state.pending_dispositions == ()
     assert "FIND-CI-001-RUN" in dispatched
     assert any(
         "Cleared carried CI flake findings FIND-CI-001-RUN" in line and "pytest" in line and base_sha[:8] in line

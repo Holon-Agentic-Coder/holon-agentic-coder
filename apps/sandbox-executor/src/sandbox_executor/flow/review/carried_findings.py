@@ -4,16 +4,12 @@ import logging
 import re
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
-from typing import Any
+from typing import Any, NamedTuple
 
 from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.github.ci_policy import _is_passed, _is_pending
 from sandbox_executor.flow.review import delta_review
-from sandbox_executor.flow.review.carried_settlement import (
-    await_green_ci,
-    forget_awaiting_green_ci,
-    settle_on_green_ci,
-)
+from sandbox_executor.flow.review.carried_settlement import await_green_ci, forget_awaiting_green_ci, settle_on_green_ci
 from sandbox_executor.flow.review.carried_settlement import ci_status_is_green as _ci_status_is_green
 from sandbox_executor.flow.review.resolver import (
     DispositionRecorder,
@@ -37,18 +33,17 @@ _DECIDED = frozenset({"applied", REJECTED})
 _BLOCKED_ON_KEY = "blocked_on"
 _CLEAN_TREE_REASON = "pre-iteration carried-finding resolver produced no code diff (nothing to commit)"
 _CARRIED_CI_RUN_ID = re.compile(r"FIND-CI-.+-RUN\Z")
-_CI_CHECK_IN_SUMMARY = re.compile(r"([\w./-]+) \(run ")
+_FLAKY_NOTE = "as a non-blocking flaky observation (the resolver could not reproduce)"
+# why: check names carry spaces and parentheses, so extraction anchors on the summary's own check listing
+_CI_CHECK_IN_SUMMARY = re.compile(r"(?:failed these checks: |\)\s*;\s*)(.+?) \(run ")
 
 
 def serialize_open(findings: Iterable[FindingRow], action_ids: Mapping[str, str]) -> list[dict[str, Any]]:
-    return [
-        serialize_finding_for_resolver(
-            row,
-            introduced_by_action_id=action_ids.get(row.id)
-            or action_ids.get(str(finding_signature(row.severity, row.path, row.line, row.summary))),
-        )
-        for row in findings
-    ]
+    def intro(row: FindingRow) -> str | None:
+        signature = str(finding_signature(row.severity, row.path, row.line, row.summary))
+        return action_ids.get(row.id) or action_ids.get(signature)
+
+    return [serialize_finding_for_resolver(row, introduced_by_action_id=intro(row)) for row in findings]
 
 
 def _row_from(entry: Any) -> FindingRow | None:
@@ -76,8 +71,7 @@ def deserialize_carried(raw: Any) -> tuple[list[FindingRow], dict[str, str]]:
             logger.warning("Skipping a malformed carried review finding: %r", entry)
             continue
         rows.append(row)
-        intro = str(entry.get("introduced_by_action_id") or "").strip()
-        if intro:
+        if intro := str(entry.get("introduced_by_action_id") or "").strip():
             action_ids[row.id] = intro
             action_ids.setdefault(str(finding_signature(row.severity, row.path, row.line, row.summary)), intro)
     return rows, action_ids
@@ -131,10 +125,14 @@ class _CarriedPrePassResult:
     blocked_on: dict[str, Any] | None
 
 
+class _ClearNote(NamedTuple):
+    phase: str
+    head: str = ""
+    flake: bool = False
+
+
 def _format_ci_finding_label(finding_ids: Sequence[str]) -> str:
-    if len(finding_ids) == 1:
-        return f"finding {finding_ids[0]}"
-    return f"findings {', '.join(finding_ids)}"
+    return f"{'finding' if len(finding_ids) == 1 else 'findings'} {', '.join(finding_ids)}"
 
 
 def _all_carried_ci_rows(rows: Sequence[FindingRow]) -> bool:
@@ -149,10 +147,10 @@ def _passing_ci_check_names(ci_status: Any) -> set[str]:
 def _carried_ci_flake_cleared_on_newer_head(
     rows: Sequence[FindingRow], ci_status: Any, rejected: Sequence[FindingDisposition]
 ) -> bool:
-    if not all(_CARRIED_CI_RUN_ID.match(row.id) for row in rows):
+    names = [name.strip() for row in rows for name in _CI_CHECK_IN_SUMMARY.findall(row.summary)]
+    if not all(_CARRIED_CI_RUN_ID.match(row.id) for row in rows) or not names:
         return False
-    names = [name for row in rows for name in _CI_CHECK_IN_SUMMARY.findall(row.summary)]
-    if not names or not _passing_ci_check_names(ci_status).issuperset(names):
+    if not _passing_ci_check_names(ci_status).issuperset(names):
         return False
     by_signature = {finding_signature(d.severity, d.path, d.line, d.summary): d for d in rejected}
     return all(
@@ -165,9 +163,7 @@ def _carried_ci_flake_cleared_on_newer_head(
 
 def _active_blocked_on(context: FlowContext, head_sha: str) -> dict[str, Any] | None:
     record = context.review_state.get(_BLOCKED_ON_KEY)
-    if not isinstance(record, Mapping):
-        return None
-    if record.get("head_sha") == head_sha:
+    if isinstance(record, Mapping) and record.get("head_sha") == head_sha:
         return dict(record)
     context.review_state.pop(_BLOCKED_ON_KEY, None)
     return None
@@ -181,28 +177,30 @@ def _set_blocked_on(context: FlowContext, head_sha: str, carried: Sequence[Findi
 
 def _clear_stale_ci_finding(
     run: CarriedPass, carried: Sequence[FindingRow], deps: _CarriedPrePassDeps
-) -> tuple[bool, str, bool]:
+) -> tuple[bool, str, bool, bool]:
     head_sha = run.target.head_sha
     if deps.probe_ci is None or not _all_carried_ci_rows(carried):
-        return False, head_sha, False
+        return False, head_sha, False, False
     status = deps.probe_ci()
     flake = _carried_ci_flake_cleared_on_newer_head(carried, status, run.recorder.all_dispositions)
     if _ci_status_is_green(status) or flake:
-        return True, head_sha, False
+        return True, head_sha, False, flake
     if deps.sync_target is None:
-        return False, head_sha, False
+        return False, head_sha, False, False
     synced, sync_err = deps.sync_target(run.target)
     if sync_err is not None or synced is None or not synced.head_sha or synced.head_sha == head_sha:
-        return False, head_sha, False
-    return _ci_status_is_green(deps.probe_ci()), synced.head_sha, True
+        return False, head_sha, False, False
+    return _ci_status_is_green(deps.probe_ci()), synced.head_sha, True, False
 
 
 def _handle_clean_tree_outcome(
     carried: Sequence[FindingRow], run: CarriedPass, outcome: ResolverOutcome, deps: _CarriedPrePassDeps
 ) -> _CarriedPrePassResult:
-    cleared, updated_head_sha, head_changed = _clear_stale_ci_finding(run, carried, deps)
+    cleared, updated_head_sha, head_changed, flake = _clear_stale_ci_finding(run, carried, deps)
     if cleared:
-        return _clear_stale_ci_result(run, carried, "after clean-tree resolver pass", outcome, updated_head_sha)
+        return _clear_stale_ci_result(
+            run, carried, _ClearNote("after clean-tree resolver pass", updated_head_sha, flake), outcome
+        )
     record = _set_blocked_on(run.context, updated_head_sha, carried, _CLEAN_TREE_REASON)
     ids = ", ".join(record["finding_ids"])
     run.context.log(f"[Review Loop] Halting once on blocked_on ({ids}): {_CLEAN_TREE_REASON}.")
@@ -225,9 +223,7 @@ def resolve_carried_first(
                 f"[Review Loop] Carried-finding resolver pass failed, no review iteration starts: {outcome.error}"
             )
         return outcome, list(carried), ()
-    decided = [
-        d for d in outcome.dispositions if d.disposition == REJECTED or (outcome.pushed and d.disposition in _DECIDED)
-    ]
+    decided = [d for d in outcome.dispositions if d.disposition in (_DECIDED if outcome.pushed else {REJECTED})]
     # why: the loop records an unpushed fix later, as it does for its own, so it does not block approval
     pending = () if outcome.pushed else tuple(d for d in outcome.dispositions if d.disposition == "applied")
     run.recorder.record(run.iteration, decided)
@@ -243,18 +239,20 @@ def _resolved_head(outcome: ResolverOutcome | None, fallback_sha: str) -> tuple[
 def _clear_stale_ci_result(
     run: CarriedPass,
     carried: Sequence[FindingRow],
-    phase: str,
+    note: _ClearNote,
     outcome: ResolverOutcome | None = None,
-    head: str = "",
 ) -> _CarriedPrePassResult:
     run.context.review_state.pop(_BLOCKED_ON_KEY, None)
-    if head:
-        updated_sha, head_changed = head, head != run.target.head_sha
+    if note.head:
+        updated_sha, head_changed = note.head, note.head != run.target.head_sha
     else:
         updated_sha, head_changed = _resolved_head(outcome, run.target.head_sha)
+    # why: a flake clear can happen while overall CI is red, so the log must not claim the CI is green
+    head_note = updated_sha[:8] or "current head"
+    reason = f"on head {head_note} {_FLAKY_NOTE}" if note.flake else f"(CI is green on {head_note})"
     run.context.log(
-        f"[Review Loop] Cleared stale CI carried {_format_ci_finding_label([row.id for row in carried])} {phase} "
-        f"(CI is green on {updated_sha[:8] or 'current head'})."
+        f"[Review Loop] Cleared stale CI carried {_format_ci_finding_label([row.id for row in carried])} "
+        f"{note.phase} {reason}."
     )
     return _CarriedPrePassResult(outcome, [], (), updated_sha, head_changed, None, None)
 
@@ -292,7 +290,7 @@ def _finish_clean_carried_pass(
     deps: _CarriedPrePassDeps,
 ) -> _CarriedPrePassResult:
     if _all_carried_ci_rows(remaining) and deps.probe_ci is not None and _ci_status_is_green(deps.probe_ci()):
-        result = _clear_stale_ci_result(run, remaining, "after resolver pass", outcome)
+        result = _clear_stale_ci_result(run, remaining, _ClearNote("after resolver pass"), outcome)
         cleared = {row.id for row in remaining}
         return replace(result, pending_dispositions=tuple(d for d in pending if d.id not in cleared))
     pending = _stamp_clean_tree_applied(run, outcome, pending, deps)
@@ -308,7 +306,7 @@ def _run_pre_iteration_carried_pass(
     deps: _CarriedPrePassDeps,
 ) -> _CarriedPrePassResult:
     if _all_carried_ci_rows(carried) and deps.probe_ci is not None and _ci_status_is_green(deps.probe_ci()):
-        return _clear_stale_ci_result(run, carried, "before resolver pass")
+        return _clear_stale_ci_result(run, carried, _ClearNote("before resolver pass"))
     existing = _active_blocked_on(run.context, run.target.head_sha)
     if existing is not None:
         run.context.log(
@@ -341,7 +339,7 @@ def _clear_stale_ci_in_loop(context: FlowContext, state: Any, ci_finding: bool) 
     state.pending_dispositions = tuple(d for d in state.pending_dispositions if d.id not in cleared_ids)
     state.iter_findings = [row for row in state.iter_findings if row.id not in cleared_ids]
     head_sha = state.reviewed_head_sha or ""
-    note = " as a non-blocking flaky observation (the resolver could not reproduce)" if flake_cleared else ""
+    note = f" {_FLAKY_NOTE}" if flake_cleared else ""
     context.log(
         f"[Review Loop] Cleared stale CI carried {_format_ci_finding_label(finding_ids)} in loop "
         f"on head {head_sha[:8] or 'current head'}{note}."

@@ -20,6 +20,7 @@ from sandbox_executor.calibration.self_explaining_counts import measure_self_exp
 from sandbox_executor.calibration_evaluated_sha import LEDGER_EXECUTIONS_REL, evaluated_code_commit
 from sandbox_executor.calibration_execution_owner import unique_plan_branch_of_execution
 from sandbox_executor.calibration_touch_set import touch_set_metrics
+from sandbox_executor.ref_names import from_branch_ref
 
 logger = logging.getLogger(__name__)
 
@@ -97,7 +98,7 @@ def _warn_pr_head_divergence(evaluated_commit_sha: str | None) -> None:
 
 
 def _calibrated_branch_name(execution_branch: str) -> str:
-    raw_branch = execution_branch.removesuffix("/_").rstrip("/")
+    raw_branch = from_branch_ref(execution_branch)
     for prefix in ("refs/remotes/origin/", "origin/", "refs/heads/"):
         if raw_branch.startswith(prefix):
             raw_branch = raw_branch[len(prefix) :]

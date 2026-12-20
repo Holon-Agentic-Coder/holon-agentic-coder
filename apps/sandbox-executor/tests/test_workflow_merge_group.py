@@ -104,3 +104,15 @@ def test_hygiene_grants_the_module_budget_change_on_merge_group() -> None:
     assert hygiene.count(MERGE_GROUP_EXPORT) == 1
     assert hygiene.count(MAKE_LINT_GRANT) == 1
     assert hygiene.count(LABEL_EXPRESSION) == 2
+
+
+def test_hygiene_label_triggers_and_attempt_concurrency_guard() -> None:
+    text = _text("test-hygiene.yml")
+    triggers = parse_triggers(text)
+    pr_types = triggers["pull_request"].get("types", [])
+    assert "labeled" in pr_types
+    assert "unlabeled" in pr_types
+    assert (
+        "cancel-in-progress: ${{ github.event_name == 'pull_request' && github.run_attempt == '1' }}"
+        in _collapsed("test-hygiene.yml")
+    )

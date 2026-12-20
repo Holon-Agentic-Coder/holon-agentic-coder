@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 from sandbox_executor.flow.calibrate_promotion import _commit_stage5_promoted_artifacts
 from sandbox_executor.flow.context import FlowContext
+
 from scripts.check_no_flow_failure_modes import check_no_added_failure_modes, main
 
 CALIBRATED_BRANCH = "I-1-x/P-2-y/E-3-z/calibrated"

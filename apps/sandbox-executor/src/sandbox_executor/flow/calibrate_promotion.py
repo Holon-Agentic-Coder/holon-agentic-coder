@@ -26,6 +26,29 @@ def _staged_commit_pathspecs(repo_dir: str, existing_paths: list[str]) -> list[s
     return [*matched_dirs, _EXCLUDED_FAILURE_MODES_PATHSPEC] if matched_dirs else []
 
 
+def _run_promoted_commit(context: FlowContext, repo_dir: str, commit_pathspecs: list[str]) -> None:
+    commit_res = run_git(
+        [
+            "commit",
+            "-m",
+            "chore(calibration): record stage 5 promoted knowledge and wisdom",
+            "--",
+            *commit_pathspecs,
+        ],
+        cwd=repo_dir,
+        env=calibration_commit_env(),
+        check=False,
+    )
+    if commit_res.returncode == 0:
+        return
+    combined_output = (commit_res.stdout + " " + commit_res.stderr).lower()
+    if "nothing to commit" not in combined_output:
+        detail = redact_agent_secrets(commit_res.stderr.strip())
+        msg = f"Warning: committing Stage 5 promoted knowledge/wisdom artifacts failed: {detail}"
+        logger.warning(msg)
+        context.log(msg)
+
+
 def _commit_stage5_promoted_artifacts(context: FlowContext, repo_dir: str, promoted_count: int = 0) -> None:
     branch = context.calibrated_branch
     if not branch:
@@ -54,25 +77,7 @@ def _commit_stage5_promoted_artifacts(context: FlowContext, repo_dir: str, promo
         commit_pathspecs = _staged_commit_pathspecs(repo_dir, existing_paths)
         if not commit_pathspecs:
             return
-        commit_res = run_git(
-            [
-                "commit",
-                "-m",
-                "chore(calibration): record stage 5 promoted knowledge and wisdom",
-                "--",
-                *commit_pathspecs,
-            ],
-            cwd=repo_dir,
-            env=calibration_commit_env(),
-            check=False,
-        )
-        if commit_res.returncode != 0:
-            combined_output = (commit_res.stdout + " " + commit_res.stderr).lower()
-            if "nothing to commit" not in combined_output:
-                detail = redact_agent_secrets(commit_res.stderr.strip())
-                msg = f"Warning: committing Stage 5 promoted knowledge/wisdom artifacts failed: {detail}"
-                logger.warning(msg)
-                context.log(msg)
+        _run_promoted_commit(context, repo_dir, commit_pathspecs)
     except Exception as e:
         msg = f"Warning: committing Stage 5 promoted knowledge/wisdom artifacts failed: {redact_agent_secrets(str(e))}"
         logger.warning(msg)

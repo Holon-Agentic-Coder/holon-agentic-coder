@@ -1,15 +1,17 @@
 from __future__ import annotations
 
+import logging
 import os
 import re
 import subprocess
-import sys
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 
 from sandbox_executor.redaction import redact_command
 from sandbox_executor.resolver_result import bounded_output_tail
 from sandbox_executor.test_slots import full_suite_slot
+
+logger = logging.getLogger(__name__)
 
 _LINT_COMMAND = ("uv", "run", "task", "lint")
 _TEST_COMMAND = ("uv", "run", "task", "test")
@@ -78,7 +80,7 @@ def _missing_tool_result(args: Sequence[str], exc: OSError) -> subprocess.Comple
 
 
 def _run_in_tree(args: Sequence[str], cwd: str, env: Mapping[str, str]) -> subprocess.CompletedProcess[str]:
-    print(f"Running: {redact_command(list(args))}", file=sys.stderr)
+    logger.info("Running: %s", redact_command(list(args)))
     try:
         return subprocess.run(list(args), cwd=cwd, env=dict(env), capture_output=True, text=True, check=False)
     except OSError as exc:

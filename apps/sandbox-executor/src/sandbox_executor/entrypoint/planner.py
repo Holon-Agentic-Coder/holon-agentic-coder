@@ -73,6 +73,7 @@ from sandbox_executor.plan_attempt import clear_failure_detail
 from sandbox_executor.plan_ev_sync import check_plan_ev
 from sandbox_executor.plan_paths import plan_file_rel
 from sandbox_executor.redaction import redact_agent_secrets
+from sandbox_executor.ref_names import from_branch_ref, to_branch_ref
 from sandbox_executor.turns import run_turn
 
 # why: the plan validator's parser, so plans.jsonl and holon flow never read different numbers from one plan
@@ -97,7 +98,7 @@ def main() -> None:
     runner = get_runner(agent_name)
     runner.validate()
 
-    intent_branch_prefix = intent_branch[:-2] if intent_branch.endswith("/_") else intent_branch
+    intent_branch_prefix = from_branch_ref(intent_branch)
     repo_dir = get_workspace_dir()
     clear_failure_detail(repo_dir)
 
@@ -109,7 +110,7 @@ def main() -> None:
     except ValueError as exc:
         print(f"Error: {exc}", file=sys.stderr)
         sys.exit(1)
-    plan_branch = f"{intent_branch_prefix}/{plan_id}/_"
+    plan_branch = to_branch_ref(f"{intent_branch_prefix}/{plan_id}")
 
     # why: the host already fetched the intent branch into the mounted worktree
     try:

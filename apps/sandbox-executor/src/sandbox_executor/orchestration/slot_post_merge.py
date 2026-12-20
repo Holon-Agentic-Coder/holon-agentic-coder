@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from sandbox_executor.orchestration.card_moves import EVENT_POST_MERGE, CardMoveResult
+from sandbox_executor.orchestration.event_hub_client import EventHubClient, EventHubClientError
 from sandbox_executor.orchestration.slot_card_feed import gh_payload
 from sandbox_executor.orchestration.slot_lifecycle import (
     OUTCOME_ADVANCED,
@@ -23,7 +24,32 @@ REASON_NOT_MERGED = "pull request not merged"
 REASON_NO_PR_REFERENCE = "no pull request reference"
 REASON_MOVE_FAILED = "card move failed"
 MERGED_STATE = "MERGED"
-_PR_REFERENCE = re.compile(r"[1-9]\d*|https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/pull/[1-9]\d*")
+_PR_REFERENCE = re.compile(
+    r"(?P<plain>[1-9]\d*)|https://github\.com/(?P<repo>[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/pull/(?P<url_num>[1-9]\d*)"
+)
+
+
+def _parse_pr_reference(pr_ref: str) -> tuple[int, str | None] | None:
+    match = _PR_REFERENCE.fullmatch(pr_ref)
+    if match is None:
+        return None
+    if match["plain"] is not None:
+        return int(match["plain"]), None
+    return int(match["url_num"]), match["repo"]
+
+
+def _is_snapshot_merged(snapshot: Mapping[str, Any]) -> bool | None:
+    raw_pr = snapshot.get("pr")
+    pr_data = raw_pr if isinstance(raw_pr, Mapping) else snapshot
+    if (
+        str(pr_data.get("state") or "").upper() == MERGED_STATE
+        or bool(pr_data.get("merged"))
+        or bool(pr_data.get("merged_at"))
+    ):
+        return True
+    if "state" in pr_data or "merged" in pr_data or "merged_at" in pr_data:
+        return False
+    return None
 
 
 def pr_reference(flow_state: Mapping[str, Any]) -> str:
@@ -51,15 +77,24 @@ class AwaitedMerge:
     pr_ref: str
 
 
+@dataclass
 class PostMergeRunner:
-    def __init__(
-        self, gh: GhRunner, card_moves: CardMoveRecorder, log: StageRecordLog, now: Callable[[], float], state_dir: Path
-    ) -> None:
-        self._gh = gh
-        self._card_moves = card_moves
-        self._log = log
-        self._now = now
-        self._awaiting_path = Path(state_dir) / AWAITING_FILE
+    gh: GhRunner
+    card_moves: CardMoveRecorder
+    log: StageRecordLog
+    now: Callable[[], float]
+    state_dir: Path
+    event_client: EventHubClient | None = None
+    repo: str | None = None
+
+    def __post_init__(self) -> None:
+        self._gh = self.gh
+        self._card_moves = self.card_moves
+        self._log = self.log
+        self._now = self.now
+        self._awaiting_path = Path(self.state_dir) / AWAITING_FILE
+        self._event_client = self.event_client
+        self._repo = self.repo
 
     def after_verified(self, row: SlotRow, card_id: str, pr_ref: str) -> bool:
         awaited = AwaitedMerge(card_id, row.slot_id, row.agent, row.model, pr_ref)
@@ -102,8 +137,19 @@ class PostMergeRunner:
         return True
 
     def _merged(self, pr_ref: str) -> bool:
-        if not _PR_REFERENCE.fullmatch(pr_ref):
+        parsed = _parse_pr_reference(pr_ref)
+        if parsed is None:
             return False
+        pr_number, url_repo = parsed
+        if self._event_client is not None:
+            try:
+                snapshot = self._event_client.get_pr(pr_number, repo=url_repo or self._repo)
+            except EventHubClientError:
+                snapshot = None
+            if isinstance(snapshot, Mapping):
+                merged = _is_snapshot_merged(snapshot)
+                if merged is not None:
+                    return merged
         payload = gh_payload(self._gh, ["pr", "view", pr_ref, "--json", "state"])
         return isinstance(payload, dict) and payload.get("state") == MERGED_STATE
 

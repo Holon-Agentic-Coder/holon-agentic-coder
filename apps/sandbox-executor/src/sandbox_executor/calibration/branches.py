@@ -7,6 +7,7 @@ import re
 from sandbox_executor.calibration.refs import resolve_commit_sha
 from sandbox_executor.calibration_evaluated_sha import evaluated_code_commit
 from sandbox_executor.plan_paths import split_plan_branch
+from sandbox_executor.ref_names import from_branch_ref, to_branch_ref
 
 logger = logging.getLogger(__name__)
 
@@ -87,7 +88,7 @@ def _is_bare_commit_sha(ref: str) -> bool:
 
 
 def extract_branch_components(branch_str: str) -> dict[str, str]:
-    clean = branch_str.strip().rstrip("/_").rstrip("/")
+    clean = from_branch_ref(branch_str)
     parts = clean.split("/")
 
     components = {
@@ -103,7 +104,7 @@ def extract_branch_components(branch_str: str) -> dict[str, str]:
     for part in parts:
         if part.startswith("I-"):
             components["intent_id"] = part
-            components["intent_branch"] = f"{part}/_"
+            components["intent_branch"] = to_branch_ref(part)
         elif part.startswith("E-"):
             components["execution_id"] = part
 
@@ -114,6 +115,6 @@ def extract_branch_components(branch_str: str) -> dict[str, str]:
     components["plan_id"] = plan_id
     if parent and plan_id:
         components["plan_parent"] = parent
-        components["plan_branch"] = f"{parent}/{plan_id}/_"
+        components["plan_branch"] = to_branch_ref(f"{parent}/{plan_id}")
 
     return components

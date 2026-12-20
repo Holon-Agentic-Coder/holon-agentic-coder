@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import logging
+import time
+from collections.abc import Callable
 from typing import Any
 
 from sandbox_executor.flow.git_refs import _resolve_branch_ref
@@ -66,10 +68,25 @@ def _probe_branch_ref(repo_dir: str, branch: str) -> str:
     return _resolve_branch_ref(repo_dir, branch, prefer_remote=False) or branch
 
 
-def _probe_upstream_conflicts(repo_dir: str, branch: str, target_branch: str) -> list[str]:
+def _emit_probe_log(message: str, log: Callable[[str], None] | None) -> None:
+    logger.info("%s", message)
+    if log is not None:
+        log(message)
+
+
+def _probe_upstream_conflicts(
+    repo_dir: str,
+    branch: str,
+    target_branch: str,
+    *,
+    log: Callable[[str], None] | None = None,
+) -> list[str]:
     # why: the container never fetches, so the probe is non-fatal and any failure yields no paths
     try:
-        merge_diag = check_pr_mergeability(repo_dir, branch=branch, target_branch=target_branch)
+        if log is not None:
+            merge_diag = check_pr_mergeability(repo_dir, branch=branch, target_branch=target_branch, log=log)
+        else:
+            merge_diag = check_pr_mergeability(repo_dir, branch=branch, target_branch=target_branch)
         upstream_conflicting = bool(merge_diag.get("is_dirty")) or merge_diag.get("mergeable") == "CONFLICTING"
         if not upstream_conflicting:
             return []
@@ -81,7 +98,13 @@ def _probe_upstream_conflicts(repo_dir: str, branch: str, target_branch: str) ->
         return []
 
 
-def detect_stage_conflicts(repo_dir: str, target_branch: str, branch: str | None) -> ConflictDetection:
+def detect_stage_conflicts(
+    repo_dir: str,
+    target_branch: str,
+    branch: str | None,
+    *,
+    log: Callable[[str], None] | None = None,
+) -> ConflictDetection:
     conflicting_files = _parse_porcelain_unmerged(
         _stdout_text(run_git(["status", "--porcelain"], cwd=repo_dir, check=False))
     )
@@ -89,7 +112,7 @@ def detect_stage_conflicts(repo_dir: str, target_branch: str, branch: str | None
     probed_files: list[str] = []
     # why: a None branch skips the probe because Stage 1's branch does not exist yet
     if not conflicting_files and probe_branch:
-        probed_files = _probe_upstream_conflicts(repo_dir, probe_branch, target_branch)
+        probed_files = _probe_upstream_conflicts(repo_dir, probe_branch, target_branch, log=log)
         _append_new(conflicting_files, probed_files)
     _append_new(conflicting_files, _ledgers_with_conflict_markers(repo_dir))
     return ConflictDetection(conflicting_files, frozenset(probed_files), probe_branch)
@@ -100,23 +123,43 @@ def check_and_resolve_stage_conflicts(
     target_branch: str = "main",
     stage_name: str = "",
     branch: str | None = "HEAD",
+    *,
+    log: Callable[[str], None] | None = None,
 ) -> dict[str, Any]:
-    detection = detect_stage_conflicts(repo_dir, target_branch, branch)
-    classified = classify_conflicts(detection, repo_dir)
-    resolved, unresolved = resolve_classified_conflicts(repo_dir, classified)
-    if unresolved:
-        raise ConflictResolutionError(_unresolved_message(classified, unresolved, stage_name))
+    stage_label = stage_name or "unknown"
+    branch_label = (branch or "").strip() or "none"
+    started_at = time.monotonic()
+    _emit_probe_log(
+        f"conflict probe start: stage={stage_label} branch={branch_label} target={target_branch}",
+        log,
+    )
+    status = "error"
+    try:
+        detection = detect_stage_conflicts(repo_dir, target_branch, branch, log=log)
+        classified = classify_conflicts(detection, repo_dir)
+        resolved, unresolved = resolve_classified_conflicts(repo_dir, classified)
+        if unresolved:
+            status = "unresolved"
+            raise ConflictResolutionError(_unresolved_message(classified, unresolved, stage_name))
 
-    kinds = dict(classified)
-    return {
-        "status": "resolved" if resolved else "clean",
-        "conflicts_detected": bool(detection.conflicting_files),
-        "resolved": not unresolved,
-        "conflicting_files": detection.conflicting_files,
-        "resolved_ledgers": [path for path in resolved if kinds[path] is ConflictKind.LEDGER],
-        "resolved_paths": [{"path": path, "class": kinds[path].value} for path in resolved],
-        "stage": stage_name,
-    }
+        status = "resolved" if resolved else "clean"
+        kinds = dict(classified)
+        return {
+            "status": status,
+            "conflicts_detected": bool(detection.conflicting_files),
+            "resolved": not unresolved,
+            "conflicting_files": detection.conflicting_files,
+            "resolved_ledgers": [path for path in resolved if kinds[path] is ConflictKind.LEDGER],
+            "resolved_paths": [{"path": path, "class": kinds[path].value} for path in resolved],
+            "stage": stage_name,
+        }
+    finally:
+        elapsed = time.monotonic() - started_at
+        end_message = (
+            f"conflict probe end: stage={stage_label} branch={branch_label} "
+            f"status={status} elapsed={elapsed:.2f}s"
+        )
+        _emit_probe_log(end_message, log)
 
 
 def _unresolved_message(classified: list[tuple[str, ConflictKind]], unresolved: list[str], stage_name: str) -> str:

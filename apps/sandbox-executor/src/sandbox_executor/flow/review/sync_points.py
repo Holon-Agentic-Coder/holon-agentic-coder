@@ -116,24 +116,37 @@ def sync_review_head(
     return result
 
 
+@dataclasses.dataclass(frozen=True)
+class _TurnSyncTarget:
+    target_branch: str
+    label: str
+
+
 def _apply_turn_sync(
-    context: FlowContext, resolved_target: ReviewTarget | None, target_branch: str, label: str, *, push: bool = True
+    context: FlowContext,
+    resolved_target: ReviewTarget | None,
+    sync_target: _TurnSyncTarget,
+    *,
+    boundary: SyncBoundary = SyncBoundary.TURN,
+    push: bool = True,
 ) -> tuple[ReviewTarget | None, str | None]:
     branch = (resolved_target.head_branch if resolved_target else None) or context.execution_branch or ""
     if context.dry_run or not branch:
         return resolved_target, None
     result = sync_review_head(
-        context, branch, target_branch, SyncBoundary.TURN, **({"push": False} if not push else {})
+        context, branch, sync_target.target_branch, boundary, **({"push": False} if not push else {})
     )
     if result.status == "blocked":
-        reason = format_conflict_block_reason(result, target_branch)
-        context.log(f"[Review Loop] Target sync {label} blocked: {reason}.")
+        reason = format_conflict_block_reason(result, sync_target.target_branch)
+        context.log(f"[Review Loop] Target sync {sync_target.label} blocked: {reason}.")
         return resolved_target, f"target sync blocked: {reason}"
     if result.status == "merged":
         record_rereview_scope(context, compute_rereview_scope(result))
         if resolved_target is not None and result.head_after:
             resolved_target = dataclasses.replace(resolved_target, head_sha=result.head_after)
-        context.log(f"[Review Loop] Target sync {label} merged '{target_branch}' into '{branch}'.")
+        context.log(
+            f"[Review Loop] Target sync {sync_target.label} merged '{sync_target.target_branch}' into '{branch}'."
+        )
     return resolved_target, None
 
 
@@ -146,7 +159,12 @@ def sync_iteration_mergeability(
 ) -> tuple[ReviewTarget | None, dict[str, Any], bool, str | None]:
     mergeability = mergeability_probe()
     before_sha = resolved_target.head_sha if resolved_target is not None else ""
-    updated, sync_error = _apply_turn_sync(context, resolved_target, target_branch, f"before iteration {iteration}")
+    updated, sync_error = _apply_turn_sync(
+        context,
+        resolved_target,
+        _TurnSyncTarget(target_branch, f"before iteration {iteration}"),
+        boundary=SyncBoundary.PUSH,
+    )
     if sync_error is None and updated and updated.head_sha and updated.head_sha != before_sha:
         mergeability = mergeability_probe()
     return updated, mergeability, bool(mergeability.get("is_dirty")), sync_error
@@ -163,7 +181,10 @@ def sync_after_resolver_turn(
     branch = (resolved_target.head_branch if resolved_target else None) or context.execution_branch or ""
     effective_push = (not ledger_commit._can_batch_branch_push(context, branch)) if push is None else push
     return _apply_turn_sync(
-        context, resolved_target, target_branch, f"after resolver iteration {iteration}", push=effective_push
+        context,
+        resolved_target,
+        _TurnSyncTarget(target_branch, f"after resolver iteration {iteration}"),
+        push=effective_push,
     )
 
 

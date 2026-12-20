@@ -4,20 +4,20 @@ from collections.abc import Iterable, Mapping
 from typing import Any
 
 
-def _is_integer_count(value: object) -> bool:
-    return isinstance(value, int) and not isinstance(value, bool)
+def _integer_count(value: object) -> int | None:
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
 
 
 def _recorded_count(rows: list[Mapping[str, Any]], card_id: str, stage: str, field: str) -> int:
     values = (row.get(field) for row in rows if row.get("card_id") == card_id and row.get("stage") == stage)
-    return sum(value for value in values if _is_integer_count(value))
+    return sum(_integer_count(value) or 0 for value in values)
 
 
 def _stage_totals(entry: object) -> tuple[int, int] | None:
     if not isinstance(entry, Mapping):
         return None
-    tokens_in, tokens_out = entry.get("tokens_in"), entry.get("tokens_out")
-    if not (_is_integer_count(tokens_in) and _is_integer_count(tokens_out)):
+    tokens_in, tokens_out = _integer_count(entry.get("tokens_in")), _integer_count(entry.get("tokens_out"))
+    if tokens_in is None or tokens_out is None:
         return None
     return tokens_in, tokens_out
 

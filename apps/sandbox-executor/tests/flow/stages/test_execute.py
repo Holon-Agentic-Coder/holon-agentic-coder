@@ -471,19 +471,20 @@ class TestStage3ExitsAfterDispatch:
         assert any(f"Stage 3 completed: Execution branch '{EXEC_BRANCH}' changes 1 path(s)." in x for x in ctx.logs)
 
 
-class TestStage3RunnerTokenUsage:
-    USAGE = {"input_tokens": 120, "output_tokens": 30, "cached_tokens": 50}
+RUNNER_USAGE = {"input_tokens": 120, "output_tokens": 30, "cached_tokens": 50}
 
+
+class TestStage3RunnerTokenUsage:
     def test_the_summary_row_usage_lands_under_the_execution_scope_once(self, tmp_path):
         ctx = stage3_context(tmp_path)
-        rows = {"return_value": [summary_row(**self.USAGE)]}
+        rows = {"return_value": [summary_row(**RUNNER_USAGE)]}
         run_stage3(ctx, _read_ledger_rows=rows)
         run_stage3(ctx, _read_ledger_rows=rows)
-        assert ctx.token_usage == {f"execute:{EXEC_ID}": self.USAGE}
+        assert ctx.token_usage == {f"execute:{EXEC_ID}": RUNNER_USAGE}
 
     def test_a_later_attempt_with_a_new_execution_id_adds_a_second_scope(self, tmp_path):
         ctx = stage3_context(tmp_path)
-        run_stage3(ctx, _read_ledger_rows={"return_value": [summary_row(**self.USAGE)]})
+        run_stage3(ctx, _read_ledger_rows={"return_value": [summary_row(**RUNNER_USAGE)]})
         later_id = "E-4-claude-agent-claude-opus-5-5"
         later_row = {**summary_row(input_tokens=7, output_tokens=2), "execution_id": later_id}
         run_stage3(
@@ -492,7 +493,7 @@ class TestStage3RunnerTokenUsage:
             _read_ledger_rows={"return_value": [later_row]},
         )
         assert ctx.token_usage == {
-            f"execute:{EXEC_ID}": self.USAGE,
+            f"execute:{EXEC_ID}": RUNNER_USAGE,
             f"execute:{later_id}": {"input_tokens": 7, "output_tokens": 2},
         }
 

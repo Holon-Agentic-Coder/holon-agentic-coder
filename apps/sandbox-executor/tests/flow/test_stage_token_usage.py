@@ -12,7 +12,14 @@ def test_no_row_has_no_usage() -> None:
 
 
 def test_integer_runner_counts_are_kept_and_other_fields_dropped() -> None:
-    row = {"status": "success", "entropy": 3.0, "input_tokens": 10, "output_tokens": 4, "cached_tokens": 2, "tokens": 16}
+    row = {
+        "status": "success",
+        "entropy": 3.0,
+        "input_tokens": 10,
+        "output_tokens": 4,
+        "cached_tokens": 2,
+        "tokens": 16,
+    }
     assert usage_of_summary_row(row) == {"input_tokens": 10, "output_tokens": 4, "cached_tokens": 2}
 
 

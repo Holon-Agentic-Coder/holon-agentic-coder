@@ -11,7 +11,13 @@ def _state(**stage_totals: Any) -> dict[str, Any]:
 
 
 def _row(stage: str, tokens_in: Any, tokens_out: Any, card_id: str = "card-1") -> dict[str, Any]:
-    return {"kind": "stage_attempt", "card_id": card_id, "stage": stage, "tokens_in": tokens_in, "tokens_out": tokens_out}
+    return {
+        "kind": "stage_attempt",
+        "card_id": card_id,
+        "stage": stage,
+        "tokens_in": tokens_in,
+        "tokens_out": tokens_out,
+    }
 
 
 def test_a_first_state_yields_its_totals() -> None:

@@ -7,6 +7,7 @@ from sandbox_executor.orchestration.stage_metrics import (
     CLEAN_EXIT_CLASSES,
     NOT_MEASURED,
     STAGE_ATTEMPT_ROW,
+    TOKEN_DELTA_FIELD,
 )
 
 _WALL_TIME_FIELDS = ("working_seconds", "ci_wait_seconds", "human_wait_seconds", "idle_seconds")
@@ -58,20 +59,27 @@ def _is_unmeasured_attempt(row: dict[str, Any]) -> bool:
 
 
 def _clean_finish_rate(attempt_rows: list[dict[str, Any]]) -> float:
+    if not attempt_rows:
+        return 0.0
     clean = sum(1 for row in attempt_rows if row.get("exit_class") in CLEAN_EXIT_CLASSES)
     return round(clean / len(attempt_rows), 4)
 
 
+def _settled_attempts(attempt_rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [row for row in attempt_rows if row.get(TOKEN_DELTA_FIELD) is not True]
+
+
 def _group_totals(attempt_rows: list[dict[str, Any]]) -> dict[str, object]:
+    settled = _settled_attempts(attempt_rows)
     return {
-        "attempts": len(attempt_rows),
+        "attempts": len(settled),
         "seconds": sum(_row_seconds(row) for row in attempt_rows),
         "tokens_in": _int_counter_sum(attempt_rows, "tokens_in"),
         "tokens_out": _int_counter_sum(attempt_rows, "tokens_out"),
         "cached_tokens": _int_counter_sum(attempt_rows, "cached_tokens"),
         "unmeasured_attempts": sum(1 for row in attempt_rows if _is_unmeasured_attempt(row)),
-        "clean_finish_rate": _clean_finish_rate(attempt_rows),
-        "review_iterations": sum(1 for row in attempt_rows if row.get("stage") == "review"),
+        "clean_finish_rate": _clean_finish_rate(settled),
+        "review_iterations": sum(1 for row in settled if row.get("stage") == "review"),
         **{field: _numeric_sum(attempt_rows, field) for field in _WALL_TIME_FIELDS},
     }
 

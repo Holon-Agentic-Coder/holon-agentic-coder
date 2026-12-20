@@ -462,6 +462,17 @@
     "create_or_update_pr",
     "format_review_git_trailers"
   ],
+  "sandbox_executor.flow.github.pr_events": [
+    "EventStreamConfig",
+    "PR_EVENT_TYPES",
+    "PrEvent",
+    "PrEventStream",
+    "PrEventsError",
+    "PrSubscription",
+    "PrSubscriptionManager",
+    "SubscriptionRunnerConfig",
+    "default_is_attached"
+  ],
   "sandbox_executor.flow.github.pr_halt": [
     "hold_halted_pr",
     "hold_superseded_prs",
@@ -497,6 +508,12 @@
   "sandbox_executor.flow.github.pr_metadata": [
     "CONVENTIONAL_PREFIXES",
     "generate_semantic_pr_metadata"
+  ],
+  "sandbox_executor.flow.github.rest_client": [
+    "RestClient",
+    "RestClientConfig",
+    "RestClientError",
+    "RestResponse"
   ],
   "sandbox_executor.flow.github.review_policy": [
     "CommentAttempt",
@@ -1148,6 +1165,10 @@
   "sandbox_executor.flow.stage_status": [
     "REVIEW_BOUNDARY_STATUSES",
     "SUMMARY_STATUS_WORDS"
+  ],
+  "sandbox_executor.flow.stage_token_usage": [
+    "record_runner_usage",
+    "usage_of_summary_row"
   ],
   "sandbox_executor.flow.stages.calibrate": [
     "_commit_stage5_promoted_artifacts",

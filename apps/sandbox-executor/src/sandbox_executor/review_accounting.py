@@ -196,12 +196,16 @@ def start_review_window(context: Any, *, reason: str = "approved_head_resume") -
     return entry
 
 
+def _window_label(index: int, done: int, cap: int) -> str:
+    return f"window {index}: {max(0, done)}/{max(0, cap)}"
+
+
 def format_iteration_windows(windows: Sequence[Mapping[str, Any]], current_done: int, cap: int) -> str:
     parts = [
-        f"window {int_or_zero(w.get('window'))}: {max(0, int_or_zero(w.get('iterations')))}/{max(0, int_or_zero(w.get('cap')))}"
+        _window_label(int_or_zero(w.get("window")), int_or_zero(w.get("iterations")), int_or_zero(w.get("cap")))
         for w in windows
     ]
-    parts.append(f"window {len(windows) + 1}: {max(0, int_or_zero(current_done))}/{max(0, int_or_zero(cap))}")
+    parts.append(_window_label(len(windows) + 1, int_or_zero(current_done), int_or_zero(cap)))
     return "; ".join(parts)
 
 

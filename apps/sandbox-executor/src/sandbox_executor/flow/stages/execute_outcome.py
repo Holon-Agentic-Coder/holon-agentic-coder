@@ -17,6 +17,7 @@ from sandbox_executor.flow.stage_token_usage import record_runner_usage
 from sandbox_executor.flow.stages.decomposition import _run_decomposed_plan
 from sandbox_executor.flow.stages.empty_diff_outcome import empty_diff_failure
 from sandbox_executor.flow.stages.execute_resume_id import _log_adopted_execution
+from sandbox_executor.flow.stages.intent_outcome_guard import intent_outcome_failure
 from sandbox_executor.flow.stages.plan_decision import _over_budget_failure
 from sandbox_executor.flow.stages.sync_conflict import sync_conflict_result
 from sandbox_executor.git import changed_paths, run_git
@@ -163,4 +164,6 @@ class _ExecuteOutcomeMixin:
             return empty_diff_failure(
                 context, state.start_time, state.exec_branch, state.summary_row, state.base_payload
             )
-        return None
+        return intent_outcome_failure(
+            context, state.start_time, state.exec_branch, state.summary_row, state.base_payload
+        )

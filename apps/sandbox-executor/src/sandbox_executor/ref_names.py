@@ -15,6 +15,18 @@ MAX_BRANCH_LENGTH = MAX_REF_LENGTH - len(REF_PREFIX)
 DIGEST_LENGTH = 6
 MAX_SLUG_LENGTH = 32
 
+
+def from_branch_ref(branch_ref: str) -> str:
+    return branch_ref.strip().rstrip("/").removesuffix(INTENT_SUFFIX).rstrip("/")
+
+
+def to_branch_ref(entity_id: str) -> str:
+    bare = from_branch_ref(entity_id)
+    if not bare:
+        raise ValueError("entity_id must be non-empty")
+    return f"{bare}{INTENT_SUFFIX}"
+
+
 _TIMESTAMP_LENGTH = 10
 _TICKER_LENGTH = 3
 _RESERVED_CODE_LENGTH = 12
@@ -107,7 +119,7 @@ _MIN_SEGMENT_LENGTH = stage_segment_length(_RESERVED_CODE_LENGTH)
 
 
 def ensure_stage_segment_fits(parent: str, segment: str, extra: int = 0) -> None:
-    bare = f"{parent.removesuffix(INTENT_SUFFIX).rstrip('/')}/{segment}"
+    bare = f"{from_branch_ref(parent)}/{segment}"
     length = measured_length(bare, extra)
     if length > MAX_REF_LENGTH:
         raise RefTooLongError(MAX_REF_LENGTH, length, "parent")
@@ -124,7 +136,7 @@ def _fit_intent_parts(parts: list[Part]) -> FitResult:
 def fit_child_intent_branch(parent: str, index: int, slug: str) -> FitResult:
     return _fit_intent_parts(
         [
-            Part("parent", parent.removesuffix(INTENT_SUFFIX)),
+            Part("parent", from_branch_ref(parent)),
             Part("index", f"--{index}-"),
             Part("child slug", slug, shortenable=True),
         ]
@@ -146,7 +158,7 @@ def resolve_root_intent_branch(intent_data: dict[str, Any], slug: str, seq: int,
         ticker_for(agent)
     recorded = intent_data.get("branch")
     if recorded:
-        branch = str(recorded).removesuffix(INTENT_SUFFIX)
+        branch = from_branch_ref(str(recorded))
         intent_data["slug"] = slug
     else:
         fitted = _fit_intent_parts([Part("prefix", f"I-{seq}-"), Part("slug", slug, shortenable=True)])
@@ -159,7 +171,7 @@ def resolve_root_intent_branch(intent_data: dict[str, Any], slug: str, seq: int,
 
 
 def calibration_branch(execution_branch: str) -> str:
-    return execution_branch.strip().removesuffix(INTENT_SUFFIX).rstrip("/") + CALIBRATION_SUFFIX
+    return f"{from_branch_ref(execution_branch)}{CALIBRATION_SUFFIX}"
 
 
 class SlugTooLongError(ValueError):

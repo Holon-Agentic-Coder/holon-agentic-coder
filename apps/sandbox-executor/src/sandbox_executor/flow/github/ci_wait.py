@@ -32,6 +32,7 @@ class CiWaitPolicy:
     check_timing: _TimingLookup | None = None
     queued_allowance_seconds: float = 0.0
     on_transition: Callable[[list[dict[str, Any]]], None] | None = None
+    event_waiter: Callable[[float], bool] | None = None
 
 
 @dataclass(frozen=True)
@@ -117,6 +118,20 @@ def _should_continue_waiting(ci_status: dict[str, Any], stop_on_failure: bool) -
     return ci_status.get("pending", 0) > 0 and not (stop_on_failure and ci_status.get("failed", 0) > 0)
 
 
+def _wait_for_next_probe(policy: CiWaitPolicy, interval: float, remaining: float) -> float:
+    slept = min(interval, remaining)
+    if policy.event_waiter is None:
+        policy.sleep(slept)
+        return slept
+    before = policy.clock()
+    try:
+        policy.event_waiter(remaining)
+    except (OSError, RuntimeError):
+        policy.sleep(slept)
+        return slept
+    return max(0.0, policy.clock() - before)
+
+
 def _log_transitions(context: FlowContext, before: dict[str, Any], after: dict[str, Any]) -> None:
     pending_before, pending_after = pending_check_names(before), pending_check_names(after)
     remaining = int(after.get("pending", 0) or 0)
@@ -184,9 +199,8 @@ def wait_for_pending_ci(
         if remaining <= 0:
             exhausted = True
             break
-        slept = min(interval, remaining)
-        policy.sleep(slept)
-        queued_credit = _credit_queued(queued_credit, slept, ci_status, policy.queued_allowance_seconds)
+        waited_step = _wait_for_next_probe(policy, interval, remaining)
+        queued_credit = _credit_queued(queued_credit, waited_step, ci_status, policy.queued_allowance_seconds)
         interval = next_poll_interval(interval, policy.ceiling)
         previous, ci_status = ci_status, probe()
         _log_transitions(context, previous, ci_status)

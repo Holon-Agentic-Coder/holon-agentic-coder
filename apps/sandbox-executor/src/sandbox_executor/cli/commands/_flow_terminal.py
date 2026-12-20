@@ -7,6 +7,7 @@ import sys
 from typing import Any
 
 from sandbox_executor.cli.commands._flow_terminal_acceptance import verify_and_sync_acceptance
+from sandbox_executor.cli.commands._flow_terminal_card_move import move_card_to_in_review
 from sandbox_executor.cli.commands._flow_terminal_gate import (
     GateSeams,
     TerminalVerdict,
@@ -206,6 +207,21 @@ def _unmet_acceptance_state(base_state: dict[str, Any], acceptance: dict[str, An
     }
 
 
+def _record_card_move(adapter: GitHubAdapter, context: FlowContext, path: str, state: dict[str, Any]) -> dict[str, Any]:
+    card_move = move_card_to_in_review(adapter, context)
+    if card_move.get("error"):
+        print(
+            f"WARNING: Failed to move issue #{card_move.get('issue_number')} card to In review: {card_move['error']}",
+            file=sys.stderr,
+        )
+    # why: flows without a linked issue omit card_move from state just like acceptance_verification
+    if card_move.get("reason") == "no_linked_issue":
+        return state
+    updated = {**state, "card_move": card_move}
+    _write_state_file(path, updated)
+    return updated
+
+
 def apply_terminal_gate(context: FlowContext, pipeline_exit: int, result_dict: dict[str, Any]) -> int:
     path = state_file_path(context.target_worktree, _flow_slug(context))
     result_dict["state_file"] = path
@@ -237,6 +253,8 @@ def apply_terminal_gate(context: FlowContext, pipeline_exit: int, result_dict: d
             f"WARNING: Failed to post the Ready to merge comment on PR {verdict.pr_number}: {comment_error}",
             file=sys.stderr,
         )
-        _write_state_file(path, {**state, "comment_error": comment_error})
+        state = {**state, "comment_error": comment_error}
+        _write_state_file(path, state)
+    state = _record_card_move(seams.adapter, context, path, state)
     _notify_calibrated(context, verdict)
     return 0

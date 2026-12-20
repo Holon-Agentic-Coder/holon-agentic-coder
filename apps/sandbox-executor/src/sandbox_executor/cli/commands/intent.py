@@ -12,6 +12,7 @@ from sandbox_executor.cli.options import (
     add_target_worktree_option,
     add_token_reduction_options,
 )
+from sandbox_executor.ref_names import from_branch_ref
 
 ORDER = 10
 _DEFAULT_TARGET_BRANCH = "main"
@@ -42,7 +43,7 @@ def _flow_slug(payload: dict[str, Any]) -> str:
     sanitised_slug = _SLUG_NON_ALNUM_RE.sub("-", slug).strip("-").lower()
     if sanitised_slug:
         return sanitised_slug
-    branch = str(payload.get("branch") or _FALLBACK_BRANCH_NAME).removesuffix("/_")
+    branch = from_branch_ref(str(payload.get("branch") or _FALLBACK_BRANCH_NAME))
     return _LEADING_INTENT_PREFIX_RE.sub("", branch)
 
 

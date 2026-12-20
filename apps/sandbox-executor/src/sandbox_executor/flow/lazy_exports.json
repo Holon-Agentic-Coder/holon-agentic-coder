@@ -1312,6 +1312,10 @@
     "WORK_ITEM_CLOSE_FIELD",
     "propagate_work_item"
   ],
+  "sandbox_executor.flow.structured_log": [
+    "emit_flow_event",
+    "log_flow_event"
+  ],
   "sandbox_executor.flow.target_probe": [
     "TargetProbe",
     "TargetProbeError",

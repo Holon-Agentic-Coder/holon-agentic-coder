@@ -19,7 +19,6 @@ from sandbox_executor.orchestration.launch_ledger import (
     LAUNCH_ROW,
     LAUNCHED_OUTCOME,
     LaunchLedger,
-    LaunchRecord,
 )
 from sandbox_executor.orchestration.slot_card_moves import SlotCardMoves
 from sandbox_executor.orchestration.slot_drafting import DRAFTING_PICK_CLASS, DraftDispatcher
@@ -32,6 +31,8 @@ from sandbox_executor.orchestration.slot_launcher import FlowLauncher as FlowLau
 from sandbox_executor.orchestration.slot_launcher import LaunchedChild as LaunchedChild
 from sandbox_executor.orchestration.slot_launcher import SubprocessLauncher as SubprocessLauncher
 from sandbox_executor.orchestration.slot_stage_budgets import SlotStageBudgets
+from sandbox_executor.orchestration.slot_stage_runner import SlotStageRunner, stage_wiring
+from sandbox_executor.orchestration.slot_stage_runner import launch_record as _launch_record
 from sandbox_executor.orchestration.slot_status import (
     STATE_CLOSED,
     STATE_DRAINING,
@@ -73,20 +74,7 @@ class OrchestratorSeams:
     budget: GitHubRequestBudget | None = None
     card_mover: CardMover | None = None
     drafter: DraftDispatcher | None = None
-
-
-def _launch_record(row: SlotRow, entry: WorkEntry, outcome: str, now: float) -> LaunchRecord:
-    return LaunchRecord(
-        slot_id=row.slot_id,
-        entry_id=entry.entry_id,
-        entry_class=entry.pick_class,
-        outcome=outcome,
-        timestamp=now,
-        env_var_names=row.env_var_names,
-        files=entry.files,
-        agent=row.agent,
-        model=row.model,
-    )
+    stage_runner: SlotStageRunner | None = None
 
 
 @dataclass
@@ -121,6 +109,9 @@ class SlotOrchestrator:
         self._grace_seconds = grace_seconds
         self._seams = seams if seams is not None else OrchestratorSeams()
         self._ledger = LaunchLedger(self._state_dir / "launch-ledger.jsonl")
+        self._drafter, self._exit_hooks = stage_wiring(
+            self._seams.drafter, self._seams.stage_runner, self._state_dir, self._seams.now
+        )
         self._budget = (
             seams.budget
             if seams is not None and seams.budget is not None
@@ -139,7 +130,7 @@ class SlotOrchestrator:
         rows = load_slot_table(self._slot_table_path)
         now = self._seams.now()
         running = self._running_slots()
-        self._apply_exit_actions(running, exit_codes, now)
+        self._apply_exit_actions(running, exit_codes, {row.slot_id: row for row in rows}, now)
         self._mark_draining(rows)
         state = _PassState(remaining=self._queued_entries())
         self._fill_open_slots(rows, state, now)
@@ -174,13 +165,18 @@ class SlotOrchestrator:
     def _flow_is_alive(self, slot_id: str) -> bool:
         return read_flow_state(self._state_dir, slot_id) is None
 
-    def _apply_exit_actions(self, running: dict[str, WorkEntry], exit_codes: Mapping[str, int], now: float) -> None:
+    def _apply_exit_actions(
+        self, running: dict[str, WorkEntry], exit_codes: Mapping[str, int], rows: Mapping[str, SlotRow], now: float
+    ) -> None:
         for slot_id in list(running):
             state = read_flow_state(self._state_dir, slot_id)
             if state is None:
                 continue
             if not self._stage_budgets.settle_exit(slot_id, running.get(slot_id), state, now):
-                self._take_exit_action(classify_flow_exit(state, exit_codes.get(slot_id, 0)), slot_id, now)
+                classification = classify_flow_exit(state, exit_codes.get(slot_id, 0))
+                if self._exit_hooks is not None and slot_id in rows:
+                    self._exit_hooks.flow_exited(rows[slot_id], classification, running.get(slot_id), state)
+                self._take_exit_action(classification, slot_id, now)
             release_card_lease(self._lease_dir, slot_id)
             self._running.pop(slot_id, None)
             running.pop(slot_id, None)
@@ -281,11 +277,11 @@ class SlotOrchestrator:
         return entry.entry_id
 
     def _draft(self, row: SlotRow, entry: WorkEntry, state: _PassState, now: float) -> str | None:
-        if self._seams.drafter is None:
+        if self._drafter is None:
             state.idle[row.slot_id] = CAUSE_NO_DRAFTER
             state.remaining.append(entry)
             return None
-        written = self._seams.drafter.draft(row, entry)
+        written = self._drafter.draft(row, entry)
         # why: the card's own entry id stays free so the ledger never mistakes its later flow launch for a duplicate
         draft_entry = replace(entry, entry_id=f"draft:{entry.entry_id}")
         self._ledger.record_launch(

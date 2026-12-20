@@ -175,6 +175,11 @@ def test_a_flow_that_finished_its_pipeline_keeps_its_issue_untouched(
         terminal, "GitHubAdapter", lambda repo, proxy_env=None: GitHubAdapter(repo, proxy_env, run=pull_request_gh)
     )
     monkeypatch.setattr(terminal, "review_proxy_env", lambda _context: {})
+    monkeypatch.setattr(
+        terminal,
+        "move_card_to_in_review",
+        lambda _adapter, _ctx: {"moved": False, "reason": "no_linked_issue"},
+    )
 
     code = terminal.apply_terminal_gate(_context(tmp_path, work_item=_WORK_ITEM), 0, {})
 

@@ -136,7 +136,6 @@ def test_emit_flow_event_delegates_to_flow_context_log(tmp_path: Path, caplog: p
 
 def test_consolidated_verification_logs_instead_of_printing(
     tmp_path: Path,
-    caplog: pytest.LogCaptureFixture,
     capsys: pytest.CaptureFixture[str],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -144,20 +143,34 @@ def test_consolidated_verification_logs_instead_of_printing(
         return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
 
     monkeypatch.setattr(consolidated_verification.subprocess, "run", fake_run)
-    with caplog.at_level(logging.INFO, logger=consolidated_verification.logger.name):
+    stream = io.StringIO()
+    handler = logging.StreamHandler(stream)
+    handler.setFormatter(logging.Formatter("%(message)s"))
+    target_logger = consolidated_verification.logger
+    original_level = target_logger.level
+    original_propagate = target_logger.propagate
+    target_logger.setLevel(logging.INFO)
+    target_logger.propagate = False
+    target_logger.addHandler(handler)
+    try:
         result = consolidated_verification._run_in_tree(
             ("uv", "run", "task", "lint", "--token=ghp_1234567890abcdef"),
             cwd=str(tmp_path),
             env={},
         )
+    finally:
+        target_logger.removeHandler(handler)
+        target_logger.setLevel(original_level)
+        target_logger.propagate = original_propagate
 
     captured = capsys.readouterr()
+    messages = stream.getvalue().splitlines()
     assert result.returncode == 0
     assert captured.out == ""
     assert captured.err == ""
-    assert len(caplog.messages) == 1
-    assert caplog.messages[0].startswith("Running: uv run task lint")
-    assert "ghp_1234567890abcdef" not in caplog.messages[0]
+    assert len(messages) == 1
+    assert messages[0].startswith("Running: uv run task lint")
+    assert "ghp_1234567890abcdef" not in messages[0]
 
 
 def test_fixture_flow_log_parity_between_context_logs_and_logger_stream(tmp_path: Path) -> None:

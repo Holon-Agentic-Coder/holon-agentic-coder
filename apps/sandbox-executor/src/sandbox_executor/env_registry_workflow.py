@@ -310,4 +310,21 @@ WORKFLOW_ENVIRONMENT_VARIABLES: tuple[EnvironmentVariable, ...] = (
         secret=True,
         internal=True,
     ),
+    EnvironmentVariable(
+        name="HOLON_PYTEST_RANDOM_SEED",
+        area=Area.CI_ONLY,
+        purpose=(
+            "Deterministic seed used by `pytest_collection_modifyitems` to shuffle unit test collection order "
+            "during scheduled serial runs."
+        ),
+        value_type="integer or non-empty string",
+        default="unset",
+        when_unset="collection order is left unchanged",
+        when_invalid="blank or whitespace-only values leave collection order unchanged",
+        read_side="ci",
+        since="`.github/workflows/test-unit.yml`",
+        forwarding="not forwarded",
+        secret=False,
+        internal=True,
+    ),
 )

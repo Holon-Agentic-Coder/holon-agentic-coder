@@ -4,6 +4,7 @@ import argparse
 import dataclasses
 import functools
 import re
+import sys
 import time
 from pathlib import Path
 
@@ -22,10 +23,25 @@ from sandbox_executor.orchestration.superseded_pr_gh import GhRunner, run_gh
 
 MISSING_JOB_COMMAND = "watch-slots: --card-project requires --job-command"
 MISSING_CARD_REPO = "watch-slots: --card-project requires --card-repo"
+MISSING_CARD_PROJECT = "watch-slots: --card requires --card-project"
 _CARD_PROJECT = re.compile(r"(?P<owner>[A-Za-z0-9][A-Za-z0-9-]*)/(?P<number>[1-9]\d*)")
 _CARD_REPO = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9_.-]+")
 _FLOW_STATE_SUBDIR = Path(".holon") / "flow"
 _GRAPHQL_REMAINING = ["api", "rate_limit", "--jq", ".resources.graphql.remaining"]
+
+
+def _positive_card_number(value: str) -> int:
+    try:
+        number = int(value)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError("must be a positive integer") from error
+    if number <= 0:
+        raise argparse.ArgumentTypeError("must be a positive integer")
+    return number
+
+
+def _write_report(line: str) -> None:
+    print(line, file=sys.stderr)
 
 
 def add_card_options(parser: argparse.ArgumentParser) -> None:
@@ -38,6 +54,15 @@ def add_card_options(parser: argparse.ArgumentParser) -> None:
     )
     parser.add_argument(
         "--card-repo", default=None, metavar="OWNER/NAME", help="Repository whose issues are the Project cards."
+    )
+    parser.add_argument(
+        "--card",
+        action="append",
+        dest="cards",
+        default=None,
+        metavar="N",
+        type=_positive_card_number,
+        help="Restrict the card feed to the named cards in --card-repo (repeatable).",
     )
     parser.add_argument(
         "--flow-state-dir",
@@ -76,6 +101,8 @@ def graphql_calls_remaining(gh: GhRunner) -> int:
 
 
 def card_seams(args: argparse.Namespace, state_dir: Path, stage: OrchestratorSeams | None) -> OrchestratorSeams | None:
+    if args.cards and not args.card_project:
+        raise SystemExit(MISSING_CARD_PROJECT)
     if not args.card_project:
         return stage
     if not args.job_command or stage is None:
@@ -90,7 +117,8 @@ def card_seams(args: argparse.Namespace, state_dir: Path, stage: OrchestratorSea
     remaining = functools.partial(graphql_calls_remaining, gh)
     budget = stage.budget or GitHubRequestBudget(read_json=lambda key: None, remaining_calls=remaining)
     card_moves = SlotCardMoves(mover=mover, budget=budget, ledger=LaunchLedger(state_dir / "launch-ledger.jsonl"))
-    feed = ProjectCardFeed(gh, project, repo, intent_dir, intent_files_in)
+    only_cards = frozenset(args.cards) if args.cards else None
+    feed = ProjectCardFeed(gh, project, repo, intent_dir, intent_files_in, only_cards=only_cards, report=_write_report)
     return dataclasses.replace(
         stage,
         read_intent_cards=feed.read_intent_cards,

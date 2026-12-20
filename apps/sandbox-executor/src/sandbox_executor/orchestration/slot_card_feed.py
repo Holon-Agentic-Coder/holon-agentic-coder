@@ -4,6 +4,7 @@ import json
 import re
 import subprocess
 from collections.abc import Callable, Sequence
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -64,33 +65,52 @@ def _labels(item: dict[str, Any]) -> frozenset[str]:
     return frozenset(label for label in labels if isinstance(label, str)) if isinstance(labels, list) else frozenset()
 
 
+def _discard_report(line: str) -> None:
+    return None
+
+
+def _skip_reason(item: dict[str, Any]) -> str | None:
+    status = item.get("status")
+    if status != READY_STATUS:
+        return f"status is {status}, not Ready"
+    content = item["content"]
+    if content.get("state", "OPEN") not in ("OPEN", "open"):
+        return "not an open issue"
+    body = content.get("body") if isinstance(content.get("body"), str) else ""
+    if is_parent_card(body):
+        return "parent card"
+    refs = blocked_refs(body)
+    if refs:
+        return f"blocked by {', '.join(refs)}"
+    return None
+
+
+@dataclass
 class ProjectCardFeed:
-    def __init__(
-        self,
-        gh: GhRunner,
-        project: tuple[str, int],
-        repo: str,
-        intent_dir: Path,
-        intent_files: IntentFilesIn,
-    ) -> None:
-        self._gh = gh
-        self._project_owner, self._project_number = project
-        self._repo = repo
-        self._intent_dir = intent_dir
-        self._intent_files = intent_files
+    gh: GhRunner
+    project: tuple[str, int]
+    repo: str
+    intent_dir: Path
+    intent_files: IntentFilesIn
+    only_cards: frozenset[int] | None = None
+    report: Callable[[str], None] = _discard_report
+    _reported: set[str] = field(default_factory=set, init=False, repr=False)
 
     def read_intent_cards(self) -> tuple[dict[str, object], ...]:
-        args = ["project", "item-list", str(self._project_number), "--owner", self._project_owner]
-        payload = gh_payload(self._gh, [*args, "--format", "json", "--limit", ITEM_LIMIT])
+        project_owner, project_number = self.project
+        args = ["project", "item-list", str(project_number), "--owner", project_owner]
+        payload = gh_payload(self.gh, [*args, "--format", "json", "--limit", ITEM_LIMIT])
         items = payload.get("items") if isinstance(payload, dict) else None
         if not isinstance(items, list):
             return ()
+        if self.only_cards is not None:
+            return self._read_only_cards(items, self.only_cards)
         cards = (self._card_from_item(item) for item in items if self._ready_issue(item))
         return tuple(card for card in cards if card is not None)
 
     def read_open_pr_files(self) -> frozenset[str] | None:
-        args = ["pr", "list", "--repo", self._repo, "--state", "open", "--limit", ITEM_LIMIT, "--json", "files"]
-        payload = gh_payload(self._gh, args)
+        args = ["pr", "list", "--repo", self.repo, "--state", "open", "--limit", ITEM_LIMIT, "--json", "files"]
+        payload = gh_payload(self.gh, args)
         if not isinstance(payload, list):
             return None
         return frozenset(
@@ -104,13 +124,51 @@ class ProjectCardFeed:
     def read_finished_flows(self) -> tuple[dict[str, object], ...]:
         return ()
 
+    def _read_only_cards(self, items: list[object], only_cards: frozenset[int]) -> tuple[dict[str, object], ...]:
+        by_number = self._named_repo_issues(items, only_cards)
+        cards: list[dict[str, object]] = []
+        for number in sorted(only_cards):
+            item = by_number.get(number)
+            if item is None:
+                self._report_once(number, "not on the project")
+                continue
+            reason = _skip_reason(item)
+            if reason is not None:
+                self._report_once(number, reason)
+                continue
+            card = self._card_from_item(item)
+            if card is not None:
+                cards.append(card)
+        return tuple(cards)
+
+    def _named_repo_issues(self, items: list[object], only_cards: frozenset[int]) -> dict[int, dict[str, Any]]:
+        by_number: dict[int, dict[str, Any]] = {}
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            content = item.get("content")
+            if not isinstance(content, dict) or content.get("type") != "Issue":
+                continue
+            number = content.get("number")
+            if content.get("repository") != self.repo or not isinstance(number, int) or isinstance(number, bool):
+                continue
+            if number in only_cards:
+                by_number[number] = item
+        return by_number
+
+    def _report_once(self, number: int, reason: str) -> None:
+        line = f"watch-slots: --card {number} not picked: {reason}"
+        if line not in self._reported:
+            self._reported.add(line)
+            self.report(line)
+
     def _ready_issue(self, item: object) -> bool:
         if not isinstance(item, dict) or item.get("status") != READY_STATUS:
             return False
         content = item.get("content")
         if not isinstance(content, dict) or content.get("type") != "Issue":
             return False
-        if content.get("repository") != self._repo or not isinstance(content.get("number"), int):
+        if content.get("repository") != self.repo or not isinstance(content.get("number"), int):
             return False
         return content.get("state", "OPEN") in ("OPEN", "open")
 
@@ -120,7 +178,7 @@ class ProjectCardFeed:
         if is_parent_card(body):
             return None
         entry_id = str(content["number"])
-        intent_path, coverage_path = self._intent_files(self._intent_dir, WorkEntry(entry_id=entry_id, pick_class=""))
+        intent_path, coverage_path = self.intent_files(self.intent_dir, WorkEntry(entry_id=entry_id, pick_class=""))
         launch_ready = Path(intent_path).is_file() and Path(coverage_path).is_file()
         return {
             "entry_id": entry_id,

@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 from sandbox_executor.cli import build_parser
+from sandbox_executor.cli.commands import watch_slots_cards
 from sandbox_executor.cli.commands.watch_slots_card_mover import GhProjectCardMover
 from sandbox_executor.cli.commands.watch_slots_cards import (
     card_seams,
@@ -128,3 +129,63 @@ def test_the_card_budget_reads_the_graphql_quota_from_gh(returncode: int, stdout
 
     assert graphql_calls_remaining(gh) == remaining
     assert calls == [["api", "rate_limit", "--jq", ".resources.graphql.remaining"]]
+
+
+def test_the_parser_collects_repeated_card_options_and_defaults_to_none(tmp_path: Path) -> None:
+    assert _parse(tmp_path).cards is None
+    args = _parse(tmp_path, "--card", "12", "--card", "34")
+    assert args.cards == [12, 34]
+
+
+@pytest.mark.parametrize("raw_value", ["0", "-3", "x"])
+def test_the_parser_rejects_non_positive_card_numbers(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], raw_value: str
+) -> None:
+    with pytest.raises(SystemExit):
+        _parse(tmp_path, "--card", raw_value)
+    assert "must be a positive integer" in capsys.readouterr().err
+
+
+def test_card_without_card_project_exits_with_one_line(tmp_path: Path) -> None:
+    args = _staged(tmp_path, "--card", "12")
+    with pytest.raises(SystemExit) as raised:
+        card_seams(args, tmp_path, stage_seams(args, tmp_path))
+    assert str(raised.value) == "watch-slots: --card requires --card-project"
+
+
+def test_card_seams_with_card_filters_the_feed_and_reports_to_stderr(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    payload = {
+        "items": [
+            {
+                "id": "item-10",
+                "status": "Ready",
+                "labels": [],
+                "content": {"type": "Issue", "number": 10, "repository": "owner/repo", "body": ""},
+            },
+            {
+                "id": "item-12",
+                "status": "Ready",
+                "labels": [],
+                "content": {"type": "Issue", "number": 12, "repository": "owner/repo", "body": ""},
+            },
+            {
+                "id": "item-15",
+                "status": "Todo",
+                "labels": [],
+                "content": {"type": "Issue", "number": 15, "repository": "owner/repo", "body": ""},
+            },
+        ]
+    }
+
+    def stub_run_gh(args: Sequence[str], *, worktree: Path) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(list(args), 0, stdout=json.dumps(payload), stderr="")
+
+    monkeypatch.setattr(watch_slots_cards, "run_gh", stub_run_gh)
+    args = _staged(tmp_path, *_CARD_OPTIONS, "--card", "12", "--card", "15")
+    seams = card_seams(args, tmp_path / "state", stage_seams(args, tmp_path / "state"))
+    assert seams is not None
+    cards = seams.read_intent_cards()
+    assert [card["entry_id"] for card in cards] == ["12"]
+    assert capsys.readouterr().err.strip() == "watch-slots: --card 15 not picked: status is Todo, not Ready"

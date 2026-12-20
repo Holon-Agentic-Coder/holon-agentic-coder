@@ -1,0 +1,61 @@
+from __future__ import annotations
+
+import json
+from collections.abc import Mapping
+from pathlib import Path
+from typing import Any
+
+from sandbox_executor.orchestration.card_moves import EVENT_PARK
+from sandbox_executor.orchestration.flow_exit import FlowExitClassification, flow_state_path, read_flow_state
+from sandbox_executor.orchestration.launch_ledger import LaunchLedger
+from sandbox_executor.orchestration.slot_card_moves import SlotCardMoves
+from sandbox_executor.orchestration.work_queue import WorkEntry
+
+_HALT_CAUSE_KEYS = ("halt_cause", "error", "reason", "detail")
+
+
+def halt_cause_from_state(state: Mapping[str, Any], classification: FlowExitClassification) -> str:
+    for key in _HALT_CAUSE_KEYS:
+        raw = state.get(key)
+        if isinstance(raw, str):
+            collapsed = " ".join(raw.split())
+            if collapsed:
+                return collapsed
+    return f"{classification.flow_class} (exit_code={classification.exit_code})"
+
+
+def resolve_exit_state(
+    flow_state_dir: Path, slot_id: str, exit_codes: Mapping[str, int]
+) -> dict[str, Any] | None:
+    existing = read_flow_state(flow_state_dir, slot_id)
+    if existing is not None:
+        return existing
+    if slot_id not in exit_codes:
+        return None
+    exit_code = exit_codes[slot_id]
+    synthetic: dict[str, Any] = {
+        "status": "parked",
+        "stage": "flow",
+        "exit_code": exit_code,
+        "halt_cause": f"process exited with code {exit_code} without flow-state",
+    }
+    path = flow_state_path(flow_state_dir, slot_id)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    # why: persisting synthetic state stops _running_slots from treating the settled slot as alive on later passes
+    path.write_text(json.dumps(synthetic, sort_keys=True), encoding="utf-8")
+    return synthetic
+
+
+def park_halted_card(
+    ledger: LaunchLedger, card_moves: SlotCardMoves, slot_id: str, entry: WorkEntry | None, now: float
+) -> None:
+    if slot_id not in ledger.park_notified_slot_ids():
+        ledger.record_park_notification(slot_id=slot_id, entry_id=f"park:{slot_id}", timestamp=now)
+    # why: notify rows never clear, so a relaunched slot parks again; the card move dedupes on the launch
+    if not card_moves.park_recorded_since_launch(slot_id):
+        card_moves.record(EVENT_PARK, entry.entry_id if entry else f"park:{slot_id}", slot_id, now)
+
+
+def record_busy_slots(ledger: LaunchLedger, running: Mapping[str, WorkEntry], now: float) -> None:
+    for slot_id, entry in running.items():
+        ledger.record_busy(slot_id=slot_id, entry_id=entry.entry_id, timestamp=now)

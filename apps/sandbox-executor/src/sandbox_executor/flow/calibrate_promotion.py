@@ -15,6 +15,17 @@ _CANDIDATE_DIRS = ("holon-knowledge/kb", "holon-knowledge/wisdom")
 _EXCLUDED_FAILURE_MODES_PATHSPEC = ":(exclude)holon-knowledge/kb/failure_modes"
 
 
+def _staged_commit_pathspecs(repo_dir: str, existing_paths: list[str]) -> list[str]:
+    pathspecs = [*existing_paths, _EXCLUDED_FAILURE_MODES_PATHSPEC]
+    staged = run_git(["diff", "--cached", "--name-only", "--", *pathspecs], cwd=repo_dir, check=False)
+    if staged.returncode != 0:
+        return []
+    staged_files = [line.strip() for line in staged.stdout.splitlines() if line.strip()]
+    # why: git commit rejects a directory pathspec when all files inside it were excluded and untracked.
+    matched_dirs = [path for path in existing_paths if any(f.startswith(f"{path}/") for f in staged_files)]
+    return [*matched_dirs, _EXCLUDED_FAILURE_MODES_PATHSPEC] if matched_dirs else []
+
+
 def _commit_stage5_promoted_artifacts(context: FlowContext, repo_dir: str, promoted_count: int = 0) -> None:
     branch = context.calibrated_branch
     if not branch:
@@ -30,15 +41,18 @@ def _commit_stage5_promoted_artifacts(context: FlowContext, repo_dir: str, promo
         existing_paths = [p for p in _CANDIDATE_DIRS if os.path.exists(os.path.join(repo_dir, p))]
         if not existing_paths:
             return
-        commit_pathspecs = [*existing_paths, _EXCLUDED_FAILURE_MODES_PATHSPEC]
-        run_git(["add", "--", *commit_pathspecs], cwd=repo_dir, check=False)
-        status_res = run_git(["status", "--porcelain", "--", *commit_pathspecs], cwd=repo_dir, check=False)
+        stage_pathspecs = [*existing_paths, _EXCLUDED_FAILURE_MODES_PATHSPEC]
+        run_git(["add", "--", *stage_pathspecs], cwd=repo_dir, check=False)
+        status_res = run_git(["status", "--porcelain", "--", *stage_pathspecs], cwd=repo_dir, check=False)
         if status_res.returncode != 0:
             return
         if not status_res.stdout.strip():
             # why: this also runs after calibrations that promoted nothing, to commit an earlier failed flow's files
             if promoted_count > 0:
                 context.log("Stage 5 promoted knowledge/wisdom artifacts unchanged: zero modifications to commit.")
+            return
+        commit_pathspecs = _staged_commit_pathspecs(repo_dir, existing_paths)
+        if not commit_pathspecs:
             return
         commit_res = run_git(
             [

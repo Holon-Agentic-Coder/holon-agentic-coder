@@ -213,3 +213,28 @@ def test_unparked_drops_only_parked_cards(tmp_path: Path) -> None:
     ]
     kept = [entry.entry_id for entry in rig.budgets.unparked(entries)]
     assert kept == ["card-2", "resume:slot-2"]
+
+
+def _stage_token_state(tokens_in: int, tokens_out: int) -> dict[str, object]:
+    return {"status": "halted", "stage_token_totals": {"execute": {"tokens_in": tokens_in, "tokens_out": tokens_out}}}
+
+
+def test_per_stage_totals_become_zero_duration_stage_rows_that_park_once(tmp_path: Path) -> None:
+    rig = BudgetRig(tmp_path)
+    rig.write_budgets([{"stage": "execute", "max_tokens": 100}])
+    assert rig.settle(30.0, _stage_token_state(60, 20)) is False
+    assert rig.settle(30.0, _stage_token_state(110, 40)) is True
+    assert rig.settle(30.0, _stage_token_state(110, 40)) is True
+    execute_rows = [row for row in rig.metrics_rows() if row["stage"] == "execute"]
+    assert [(row["tokens_in"], row["tokens_out"]) for row in execute_rows] == [(60, 20), (50, 20)]
+    assert all(row["started_at"] == row["ended_at"] == _NOW for row in execute_rows)
+    assert [row["stage"] for row in rig.metrics_rows()].count("flow") == 3
+    assert len(rig.park_rows()) == 1 and len(rig.notify_rows()) == 1
+    assert rig.mover.calls == [("card-1", COLUMN_READY)]
+
+
+def test_a_state_without_stage_totals_writes_only_the_flow_row(tmp_path: Path) -> None:
+    rig = BudgetRig(tmp_path)
+    rig.write_budgets([{"stage": "execute", "max_tokens": 100}])
+    assert rig.settle(30.0, {"status": "halted", "tokens_in": 500, "tokens_out": 500}) is False
+    assert [row["stage"] for row in rig.metrics_rows()] == ["flow"]

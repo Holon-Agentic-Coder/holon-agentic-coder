@@ -61,4 +61,4 @@ def _roll_back_refused_resolver_head(
         return outcome
     note = f"refused resolver commit(s) {reviewed[:12]}..{refused[:12]} rolled back, patch saved at {patch_path}"
     context.log(f"[Review Loop] Scope guard: {note}.")
-    return dataclasses.replace(outcome, error=f"{outcome.error}; {note}")
+    return dataclasses.replace(outcome, error=f"{outcome.error}; {note}", rejected_patch=patch_path)

@@ -398,9 +398,13 @@ def test_begin_pass_omits_backticks_for_blank_or_none_rejection_reason(tmp_path)
     _work, rt, state = _turn_fixture(tmp_path)
     state.rejected_history.clear()
     state.all_dispositions = [
-        FindingDisposition("R1-F1", "important", "src/a.py", 1, "First.", disposition="rejected", rejection_reason=None),
+        FindingDisposition(
+            "R1-F1", "important", "src/a.py", 1, "First.", disposition="rejected", rejection_reason=None
+        ),
         FindingDisposition("R1-F2", "important", "src/b.py", 2, "Second.", disposition="rejected", rejection_reason=""),
-        FindingDisposition("R1-F3", "critical", "src/c.py", 3, "Third.", disposition="rejected", rejection_reason="   "),
+        FindingDisposition(
+            "R1-F3", "critical", "src/c.py", 3, "Third.", disposition="rejected", rejection_reason="   "
+        ),
     ]
 
     _size, pr_text = _begin_pass(rt, state)
@@ -436,7 +440,7 @@ def test_begin_pass_keeps_only_latest_disposition_for_same_signature(tmp_path):
 
 
 def test_important_and_critical_rejected_findings_are_never_suppressed(tmp_path):
-    _work, rt, state = _turn_fixture(tmp_path)
+    _work, _rt, state = _turn_fixture(tmp_path)
     state.rejected_history.clear()
     important_finding = ReviewFinding("important", "src/auth.py", 15, "Enforce permission check.")
     critical_finding = ReviewFinding("critical", "src/db.py", 88, "Prevent SQL injection.")

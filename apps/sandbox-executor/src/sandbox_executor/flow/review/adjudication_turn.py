@@ -19,7 +19,9 @@ if TYPE_CHECKING:
 _TURN_KEY = "adjudication_turn"
 _ADJUDICATED_KEY = "adjudicated_findings"
 _REASON_CHARS = 140
-_PRIOR_DISPOSITIONS_HEADING = "### Previous Finding Dispositions (For Context — Still Raise If The Code Still Shows Them)"
+_PRIOR_DISPOSITIONS_HEADING = (
+    "### Previous Finding Dispositions (For Context — Still Raise If The Code Still Shows Them)"
+)
 _CONTAINER_BLOCKERS = frozenset(
     f"reviewer container reported ensemble verdict {verdict}"
     for verdict in (ConsensusVerdict.CHANGES_REQUESTED, ConsensusVerdict.PENDING_CI)

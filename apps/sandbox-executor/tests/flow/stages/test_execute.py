@@ -471,6 +471,32 @@ class TestStage3ExitsAfterDispatch:
         assert any(f"Stage 3 completed: Execution branch '{EXEC_BRANCH}' changes 1 path(s)." in x for x in ctx.logs)
 
 
+class TestStage3RunnerTokenUsage:
+    USAGE = {"input_tokens": 120, "output_tokens": 30, "cached_tokens": 50}
+
+    def test_the_summary_row_usage_lands_under_the_execution_scope_once(self, tmp_path):
+        ctx = stage3_context(tmp_path)
+        rows = {"return_value": [summary_row(**self.USAGE)]}
+        run_stage3(ctx, _read_ledger_rows=rows)
+        run_stage3(ctx, _read_ledger_rows=rows)
+        assert ctx.token_usage == {f"execute:{EXEC_ID}": self.USAGE}
+
+    def test_a_later_attempt_with_a_new_execution_id_adds_a_second_scope(self, tmp_path):
+        ctx = stage3_context(tmp_path)
+        run_stage3(ctx, _read_ledger_rows={"return_value": [summary_row(**self.USAGE)]})
+        later_id = "E-4-claude-agent-claude-opus-5-5"
+        later_row = {**summary_row(input_tokens=7, output_tokens=2), "execution_id": later_id}
+        run_stage3(
+            ctx,
+            _discover_child_branch={"return_value": (f"{PLAN.removesuffix('/_')}/{later_id}/_", None)},
+            _read_ledger_rows={"return_value": [later_row]},
+        )
+        assert ctx.token_usage == {
+            f"execute:{EXEC_ID}": self.USAGE,
+            f"execute:{later_id}": {"input_tokens": 7, "output_tokens": 2},
+        }
+
+
 class TestStage3EmptyDiffGuard:
     def test_without_a_summary_row_no_row_is_recorded(self, tmp_path):
         result, mocks = run_stage3(

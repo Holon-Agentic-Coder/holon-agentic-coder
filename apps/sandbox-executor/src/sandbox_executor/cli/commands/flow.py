@@ -18,6 +18,7 @@ from sandbox_executor.cli.commands._flow_launch_options import add_launch_gate_o
 from sandbox_executor.cli.commands._flow_report import _calibrated_head_line as _calibrated_head_line
 from sandbox_executor.cli.commands._flow_report import _report_flow_summary
 from sandbox_executor.cli.commands._flow_report import _report_review_outcome as _report_review_outcome
+from sandbox_executor.cli.commands._flow_resume_guard import PrMergeStopped, pr_watch_scope
 from sandbox_executor.cli.commands._flow_runner_image import refresh_stale_runner_image
 from sandbox_executor.cli.commands._flow_terminal import apply_terminal_gate
 from sandbox_executor.cli.commands._flow_worktree import (
@@ -280,12 +281,20 @@ def _flow_exit_code(context: FlowContext) -> int:
 
 
 def _run_pipeline_and_report(args: argparse.Namespace, context: FlowContext) -> int:
-    with flow_limits_scope(_flow_limits(args)):
-        result_dict = cli.run_flow_pipeline(
-            context=context,
-            from_stage=args.from_stage,
-            checkpoint_path=args.checkpoint,
-        )
+    try:
+        with flow_limits_scope(_flow_limits(args)), pr_watch_scope(args, context):
+            result_dict = cli.run_flow_pipeline(
+                context=context,
+                from_stage=args.from_stage,
+                checkpoint_path=args.checkpoint,
+            )
+    except PrMergeStopped as stopped:
+        message = str(stopped)
+        logger.info("%s", message)
+        if callable(getattr(context, "log", None)):
+            context.log(message)
+        print(message, file=sys.stderr)
+        return 0
     pipeline_exit = _flow_exit_code(context)
     dry_run = bool(getattr(args, "dry_run", False) or context.dry_run)
     exit_code = pipeline_exit if dry_run else apply_terminal_gate(context, pipeline_exit, result_dict)

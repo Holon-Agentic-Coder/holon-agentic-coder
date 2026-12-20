@@ -37,36 +37,39 @@ def _git(repo: Path, *args: str) -> str:
     return proc.stdout.strip()
 
 
+def _commit_file(repo: Path, name: str, content: str, msg: str, push: str | None = None) -> str:
+    (repo / name).write_text(content, encoding="utf-8")
+    _git(repo, "add", name)
+    _git(repo, "commit", "-m", msg)
+    if push:
+        _git(repo, "push", "-u", "origin", push)
+    return _git(repo, "rev-parse", "HEAD")
+
+
 def _init_feature_repo(tmp_path: Path) -> tuple[Path, str]:
     origin = tmp_path / "origin.git"
     repo = tmp_path / "repo"
     subprocess.run(["git", "init", "--bare", "-b", "main", str(origin)], capture_output=True, text=True, check=True)
     subprocess.run(["git", "clone", str(origin), str(repo)], capture_output=True, text=True, check=True)
-    (repo / "base.txt").write_text("base\n", encoding="utf-8")
-    _git(repo, "add", "base.txt")
-    _git(repo, "commit", "-m", "initial")
-    _git(repo, "push", "-u", "origin", "main")
+    _commit_file(repo, "base.txt", "base\n", "initial", push="main")
     _git(repo, "checkout", "-b", "feature")
-    (repo / "feature.py").write_text("VALUE = 1\n", encoding="utf-8")
-    _git(repo, "add", "feature.py")
-    _git(repo, "commit", "-m", "add feature")
-    _git(repo, "push", "-u", "origin", "feature")
-    return repo, _git(repo, "rev-parse", "HEAD")
+    return repo, _commit_file(repo, "feature.py", "VALUE = 1\n", "add feature", push="feature")
 
 
 def _resume_args(**overrides: Any) -> argparse.Namespace:
-    defaults: dict[str, Any] = {
-        "checkpoint": "checkpoint.json",
-        "from_stage": FlowStage.REVIEW.value,
-        "dry_run": False,
-        "skip_push": False,
-        "skip_calibrate": False,
-        "allow_overlap": False,
-        "intent_file": None,
-        "json": False,
-    }
-    defaults.update(overrides)
-    return argparse.Namespace(**defaults)
+    return argparse.Namespace(
+        **{
+            "checkpoint": "checkpoint.json",
+            "from_stage": FlowStage.REVIEW.value,
+            "dry_run": False,
+            "skip_push": False,
+            "skip_calibrate": False,
+            "allow_overlap": False,
+            "intent_file": None,
+            "json": False,
+            **overrides,
+        }
+    )
 
 
 def _approved_context(repo: Path, approved_head: str, fingerprint: str | None) -> FlowContext:
@@ -99,10 +102,7 @@ def test_merge_of_main_only_head_switches_review_resume_to_calibrate(
     context = _approved_context(repo, approved_head, fingerprint)
 
     _git(repo, "checkout", "main")
-    (repo / "unrelated.txt").write_text("main advance\n", encoding="utf-8")
-    _git(repo, "add", "unrelated.txt")
-    _git(repo, "commit", "-m", "advance main")
-    _git(repo, "push", "origin", "main")
+    _commit_file(repo, "unrelated.txt", "main advance\n", "advance main", push="main")
 
     _git(repo, "checkout", "feature")
     _git(repo, "merge", "--no-ff", "origin/main", "-m", "merge main")
@@ -114,12 +114,9 @@ def test_merge_of_main_only_head_switches_review_resume_to_calibrate(
     apply_run_switches(context, args)
 
     assert args.from_stage == FlowStage.CALIBRATE.value
-    assert args.from_stage != FlowStage.REVIEW.value
     stderr = capsys.readouterr().err
-    assert FlowStage.CALIBRATE.value in stderr
-    assert merged_head[:12] in stderr
-    assert SAME_FINGERPRINT in stderr
-    assert fingerprint in stderr
+    for token in (FlowStage.CALIBRATE.value, merged_head[:12], SAME_FINGERPRINT, fingerprint):
+        assert token in stderr
     assert any(SAME_FINGERPRINT in line for line in context.logs)
 
 
@@ -129,11 +126,7 @@ def test_changed_fingerprint_keeps_review_stage(tmp_path: Path) -> None:
     assert fingerprint is not None
     context = _approved_context(repo, approved_head, fingerprint)
 
-    (repo / "feature.py").write_text("VALUE = 2\n", encoding="utf-8")
-    _git(repo, "add", "feature.py")
-    _git(repo, "commit", "-m", "change feature")
-    _git(repo, "push", "origin", "feature")
-
+    _commit_file(repo, "feature.py", "VALUE = 2\n", "change feature", push="feature")
     args = _resume_args()
     apply_run_switches(context, args)
     assert args.from_stage == FlowStage.REVIEW.value
@@ -145,21 +138,13 @@ def test_choose_resume_stage_fails_open_and_ignores_fresh_or_dry_run() -> None:
     def _covered(_ctx: Any, _repo: str, _head: str) -> ApprovalCoverage:
         return ApprovalCoverage(True, SAME_FINGERPRINT, "pf2:abc")
 
-    fresh_args = _resume_args(checkpoint=None)
-    assert choose_resume_stage(fresh_args, context, head_reader=lambda _r, _b: "abc1234", coverage_fn=_covered) == (
-        FlowStage.REVIEW.value,
-        None,
-    )
-
-    dry_args = _resume_args(dry_run=True)
-    assert choose_resume_stage(dry_args, context, head_reader=lambda _r, _b: "abc1234", coverage_fn=_covered) == (
-        FlowStage.REVIEW.value,
-        None,
-    )
-
     def _boom(*_args: Any) -> Any:
         raise RuntimeError("boom")
 
+    for overrides in ({"checkpoint": None}, {"dry_run": True}):
+        assert choose_resume_stage(
+            _resume_args(**overrides), context, head_reader=lambda _r, _b: "abc1234", coverage_fn=_covered
+        ) == (FlowStage.REVIEW.value, None)
     args = _resume_args()
     assert choose_resume_stage(args, context, head_reader=_boom, coverage_fn=_covered) == (FlowStage.REVIEW.value, None)
     assert choose_resume_stage(args, context, head_reader=lambda _r, _b: "abc1234", coverage_fn=_boom) == (
@@ -180,15 +165,13 @@ def test_choose_resume_stage_fails_open_and_ignores_fresh_or_dry_run() -> None:
         (0, "not-json", None),
     ],
 )
-def test_pr_merge_or_queued_state_parsing_and_fail_open(
-    returncode: int,
-    stdout: str,
-    expected: str | None,
-) -> None:
-    def _runner(*_a: Any, **_kw: Any) -> SimpleNamespace:
-        return SimpleNamespace(returncode=returncode, stdout=stdout)
-
-    assert pr_merge_or_queued_state(".", "feature", gh_runner=_runner) == expected
+def test_pr_merge_or_queued_state_parsing_and_fail_open(returncode: int, stdout: str, expected: str | None) -> None:
+    assert (
+        pr_merge_or_queued_state(
+            ".", "feature", gh_runner=lambda *_a, **_kw: SimpleNamespace(returncode=returncode, stdout=stdout)
+        )
+        == expected
+    )
 
     def _raising_runner(*_a: Any, **_kw: Any) -> Any:
         raise OSError("gh failed")
@@ -228,77 +211,95 @@ def test_watch_pr_mid_run_merged_reaps_and_stops_cleanly(tmp_path: Path) -> None
     stopped_event = threading.Event()
     polls = iter([None, "merged"])
 
-    def _state_reader(_repo: str, _branch: str) -> str | None:
-        return next(polls, "merged")
-
     def _on_stop(res: PrMergeStopResult) -> None:
         events.append(f"on_stop:{res.state}")
         stopped_event.set()
 
     hooks = PrWatchHooks(
-        state_reader=_state_reader,
+        state_reader=lambda _repo, _branch: next(polls, "merged"),
         reap_fn=lambda: events.append("reap"),
         wait_fn=lambda: events.append("wait"),
         on_stop=_on_stop,
     )
-
     with (
         pytest.raises(PrMergeStopped) as exc_info,
         watch_pr_while_running(str(tmp_path), "feature-mid", poll_seconds=0.02, hooks=hooks),
     ):
         assert stopped_event.wait(timeout=5.0)
-
     assert exc_info.value.result == PrMergeStopResult(state="merged", branch="feature-mid", reaped=True)
     assert events == ["reap", "wait", "on_stop:merged"]
     assert sentinel.read_text(encoding="utf-8") == "untouched\n"
     assert not any(t.name == "holon-pr-watch-feature-mid" and t.is_alive() for t in threading.enumerate())
 
 
-def test_run_pipeline_and_report_returns_zero_on_pr_merge_stopped(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-    capsys: pytest.CaptureFixture[str],
+def test_watch_pr_mid_run_body_exception_waits_for_slow_reap_and_stops_cleanly(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    context = FlowContext(
-        intent_data={"slug": "resume-guard"},
-        target_worktree=str(tmp_path),
-        execution_branch="feature",
+    monkeypatch.setattr("sandbox_executor.cli.commands._flow_resume_guard._JOIN_TIMEOUT_SECONDS", 0.02)
+    events: list[str] = []
+    reap_started = threading.Event()
+    release_reap = threading.Event()
+    polls = iter([None, "merged"])
+
+    def _reap() -> None:
+        events.append("reap_start")
+        reap_started.set()
+        release_reap.wait(timeout=5.0)
+        events.append("reap_done")
+
+    hooks = PrWatchHooks(
+        state_reader=lambda _repo, _branch: next(polls, "merged"),
+        reap_fn=_reap,
+        wait_fn=lambda: events.append("wait_done"),
+        on_stop=lambda res: events.append(f"on_stop:{res.state}"),
     )
-    args = _resume_args()
-    pipeline_called = False
+    timer = threading.Timer(0.1, release_reap.set)
+    try:
+        with (
+            pytest.raises(PrMergeStopped) as exc_info,
+            watch_pr_while_running(str(tmp_path), "feature-exc", poll_seconds=0.01, hooks=hooks),
+        ):
+            assert reap_started.wait(timeout=5.0)
+            timer.start()
+            raise RuntimeError("subprocess killed by mid-run reap")
+    finally:
+        release_reap.set()
+        timer.cancel()
 
-    def _fail_if_called(**_kwargs: Any) -> dict[str, Any]:
-        nonlocal pipeline_called
-        pipeline_called = True
-        return {}
+    assert exc_info.value.result == PrMergeStopResult(state="merged", branch="feature-exc", reaped=True)
+    assert events == ["reap_start", "reap_done", "wait_done", "on_stop:merged"]
+    assert not any(t.name == "holon-pr-watch-feature-exc" and t.is_alive() for t in threading.enumerate())
 
-    monkeypatch.setattr(flow_cmd.cli, "run_flow_pipeline", _fail_if_called)
+
+def test_watch_pr_body_exception_without_stop_propagates(tmp_path: Path) -> None:
+    hooks = PrWatchHooks(state_reader=lambda _repo, _branch: None)
+    with (
+        pytest.raises(ValueError, match="real failure"),
+        watch_pr_while_running(str(tmp_path), "feature-err", poll_seconds=0.05, hooks=hooks),
+    ):
+        raise ValueError("real failure")
+
+
+def test_run_pipeline_and_report_returns_zero_on_pr_merge_stopped(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    context = FlowContext(intent_data={"slug": "guard"}, target_worktree=str(tmp_path), execution_branch="feature")
+    calls: list[str] = []
+    monkeypatch.setattr(flow_cmd.cli, "run_flow_pipeline", lambda **_kw: calls.append("pipeline") or {})
     monkeypatch.setattr(
         "sandbox_executor.cli.commands._flow_resume_guard.pr_merge_or_queued_state",
         lambda _repo, _branch, **_kw: "merged",
     )
-    reaped = False
+    monkeypatch.setattr("sandbox_executor.cli.commands._flow_resume_guard.reap_flow_run", lambda: calls.append("reap"))
 
-    def _fake_reap() -> None:
-        nonlocal reaped
-        reaped = True
-
-    monkeypatch.setattr("sandbox_executor.cli.commands._flow_resume_guard.reap_flow_run", _fake_reap)
-
-    exit_code = flow_cmd._run_pipeline_and_report(args, context)
-
-    assert exit_code == 0
-    assert reaped is True
-    assert pipeline_called is False
+    assert flow_cmd._run_pipeline_and_report(_resume_args(), context) == 0
+    assert calls == ["reap"]
     assert "merged" in capsys.readouterr().err
 
 
 def test_seed_last_reviewed_head_recovers_from_diff_gate_for_delta_mode(tmp_path: Path) -> None:
     repo, base_head = _init_feature_repo(tmp_path)
-    (repo / "feature.py").write_text("VALUE = 2\n", encoding="utf-8")
-    _git(repo, "add", "feature.py")
-    _git(repo, "commit", "-m", "small follow-up")
-    new_head = _git(repo, "rev-parse", "HEAD")
+    new_head = _commit_file(repo, "feature.py", "VALUE = 2\n", "small follow-up")
 
     context = FlowContext(
         intent_data={"slug": "delta-seed", "target_branch": "main"},
@@ -311,18 +312,17 @@ def test_seed_last_reviewed_head_recovers_from_diff_gate_for_delta_mode(tmp_path
     decision = decide_review_mode(context, str(repo), new_head)
     assert decision.mode == "scoped"
     assert decision.reason != "last reviewed head unknown"
-    assert context.review_state["delta"]["last_reviewed_head"] == base_head
-    assert context.review_state["delta"]["anchor_head"] == base_head
-    assert context.review_state["delta"]["scoped_chain"] == 0
-    assert context.review_state["delta"]["last_critical"] is False
+    assert context.review_state["delta"] == {
+        "last_reviewed_head": base_head,
+        "anchor_head": base_head,
+        "scoped_chain": 0,
+        "last_critical": False,
+    }
 
 
 def test_seed_last_reviewed_head_consensus_unapproved_and_last_critical_preserved(tmp_path: Path) -> None:
     repo, base_head = _init_feature_repo(tmp_path)
-    (repo / "feature.py").write_text("VALUE = 3\n", encoding="utf-8")
-    _git(repo, "add", "feature.py")
-    _git(repo, "commit", "-m", "follow-up")
-    new_head = _git(repo, "rev-parse", "HEAD")
+    new_head = _commit_file(repo, "feature.py", "VALUE = 3\n", "follow-up")
 
     consensus_ctx = _approved_context(repo, base_head, None)
     assert seed_last_reviewed_head(consensus_ctx) == base_head

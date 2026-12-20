@@ -7,7 +7,7 @@ import subprocess
 import sys
 import threading
 from collections.abc import Callable, Generator, Mapping
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass
 from typing import Any
 
@@ -232,61 +232,96 @@ class _PrStopCoordinator:
         self._hooks = hooks
         self._reap_fn = hooks.reap_fn or reap_flow_run
         self._lock = threading.Lock()
+        self._done = threading.Event()
+        self._pending: PrMergeStopResult | None = None
         self.result: PrMergeStopResult | None = None
+
+    @property
+    def triggered(self) -> bool:
+        with self._lock:
+            return self._pending is not None
+
+    def wait_if_triggered(self) -> PrMergeStopResult | None:
+        if not self.triggered:
+            return None
+        self._done.wait()
+        return self.result
 
     def trigger(self, state: str) -> PrMergeStopResult:
         with self._lock:
-            if self.result is not None:
-                return self.result
-            self.result = PrMergeStopResult(state=state, branch=self._branch, reaped=True)
-            result = self.result
-        self._reap_fn()
-        if self._hooks.wait_fn is not None:
-            self._hooks.wait_fn()
-        if self._hooks.on_stop is not None:
-            self._hooks.on_stop(result)
-        return result
+            if self._pending is not None:
+                existing = self._pending
+                already_started = True
+            else:
+                existing = PrMergeStopResult(state=state, branch=self._branch, reaped=True)
+                self._pending = existing
+                already_started = False
+        if already_started:
+            self._done.wait()
+            return self.result or existing
+        try:
+            self._reap_fn()
+            if self._hooks.wait_fn is not None:
+                self._hooks.wait_fn()
+            with self._lock:
+                self.result = existing
+            if self._hooks.on_stop is not None:
+                self._hooks.on_stop(existing)
+            return existing
+        finally:
+            with self._lock:
+                if self.result is None:
+                    self.result = existing
+            self._done.set()
 
 
-@contextmanager
+class _PrWatchContext:
+    def __init__(self, repo_dir: str, branch: str, poll_seconds: float, hooks: PrWatchHooks | None) -> None:
+        self._repo_dir = repo_dir
+        self._branch = branch
+        self._poll_seconds = poll_seconds
+        active = hooks or PrWatchHooks()
+        self._state_reader = active.state_reader or pr_merge_or_queued_state
+        self._coordinator = _PrStopCoordinator(branch, active)
+        self._stop_event = threading.Event()
+        self._watcher: threading.Thread | None = None
+
+    def _poll_loop(self) -> None:
+        while not self._stop_event.wait(self._poll_seconds):
+            state = _safe_pr_state(self._state_reader, self._repo_dir, self._branch)
+            if state in _STOP_STATES:
+                self._coordinator.trigger(state)
+                self._stop_event.set()
+                return
+
+    def __enter__(self) -> threading.Event:
+        initial_state = _safe_pr_state(self._state_reader, self._repo_dir, self._branch)
+        if initial_state in _STOP_STATES:
+            raise PrMergeStopped(self._coordinator.trigger(initial_state))
+        self._watcher = threading.Thread(target=self._poll_loop, name=f"holon-pr-watch-{self._branch}", daemon=True)
+        self._watcher.start()
+        return self._stop_event
+
+    def __exit__(self, exc_type: type[BaseException] | None, exc_val: BaseException | None, _exc_tb: Any) -> None:
+        self._stop_event.set()
+        if self._watcher is not None:
+            self._watcher.join(timeout=_JOIN_TIMEOUT_SECONDS)
+            if self._coordinator.wait_if_triggered() is not None:
+                self._watcher.join(timeout=_JOIN_TIMEOUT_SECONDS)
+        if exc_type is not None and not issubclass(exc_type, Exception):
+            return
+        if self._coordinator.result is not None:
+            raise PrMergeStopped(self._coordinator.result) from exc_val
+
+
 def watch_pr_while_running(
     repo_dir: str,
     branch: str,
     *,
     poll_seconds: float = 60.0,
     hooks: PrWatchHooks | None = None,
-) -> Generator[threading.Event]:
-    active = hooks or PrWatchHooks()
-    state_reader = active.state_reader or pr_merge_or_queued_state
-    coordinator = _PrStopCoordinator(branch, active)
-
-    initial_state = _safe_pr_state(state_reader, repo_dir, branch)
-    if initial_state in _STOP_STATES:
-        raise PrMergeStopped(coordinator.trigger(initial_state))
-
-    stop_event = threading.Event()
-
-    def _poll_loop() -> None:
-        while not stop_event.wait(poll_seconds):
-            state = _safe_pr_state(state_reader, repo_dir, branch)
-            if state in _STOP_STATES:
-                coordinator.trigger(state)
-                stop_event.set()
-                return
-
-    watcher = threading.Thread(target=_poll_loop, name=f"holon-pr-watch-{branch}", daemon=True)
-    watcher.start()
-    body_failed = False
-    try:
-        yield stop_event
-    except BaseException:
-        body_failed = True
-        raise
-    finally:
-        stop_event.set()
-        watcher.join(timeout=_JOIN_TIMEOUT_SECONDS)
-    if coordinator.result is not None and not body_failed:
-        raise PrMergeStopped(coordinator.result)
+) -> AbstractContextManager[threading.Event]:
+    return _PrWatchContext(repo_dir, branch, poll_seconds, hooks)
 
 
 @contextmanager

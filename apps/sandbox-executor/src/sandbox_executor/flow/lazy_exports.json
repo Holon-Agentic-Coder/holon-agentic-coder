@@ -1224,6 +1224,13 @@
     "release_flow_work_item",
     "run_intent_stage"
   ],
+  "sandbox_executor.flow.stages.intent_outcome_guard": [
+    "MISSING_STATED_OUTCOME",
+    "intent_outcome_failure",
+    "missing_stated_outcomes",
+    "outcome_present",
+    "requested_outcomes"
+  ],
   "sandbox_executor.flow.stages.plan": [
     "PlanStage",
     "_format_entropy",

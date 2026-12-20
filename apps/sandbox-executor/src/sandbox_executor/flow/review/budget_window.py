@@ -73,7 +73,12 @@ def _counted_passes_of(rt: Any, state: _ReviewLoopState) -> int:
 
 
 def _can_continue_review_loop(counted_passes: int, state: _ReviewLoopState) -> bool:
-    return counted_passes < state.budget and state.iteration < state.last_label
+    return counted_passes < state.budget and state.iteration < state.last_label + state.budget
+
+
+def _record_reused_pass_count(rt: Any, state: _ReviewLoopState, prior_counted: int) -> None:
+    if rt.counted_passes == prior_counted and state.blockers:
+        rt.counted_passes += 1
 
 
 def _counted_iterations_of(state: _ReviewLoopState, counted_passes: int) -> int:
@@ -81,4 +86,4 @@ def _counted_iterations_of(state: _ReviewLoopState, counted_passes: int) -> int:
 
 
 def _is_budget_exhausted(state: _ReviewLoopState, counted_passes: int) -> bool:
-    return counted_passes >= state.budget or state.iteration >= state.last_label
+    return counted_passes >= state.budget or state.iteration >= state.last_label + state.budget

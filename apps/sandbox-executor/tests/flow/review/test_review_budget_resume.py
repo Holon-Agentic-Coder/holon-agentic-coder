@@ -8,7 +8,12 @@ from sandbox_executor.flow import FlowContext, StageStatus, load_checkpoint, run
 from sandbox_executor.flow.github.ci_policy import summarise_ci_checks
 from sandbox_executor.flow.review import ci_noise_rerun, loop_resolver_step, records
 from sandbox_executor.flow.review.approval_gates import APPROVED_REVIEWERS, DiffGate, record_diff_gate
-from sandbox_executor.flow.review.budget_window import _record_engine_loop_iterations
+from sandbox_executor.flow.review.budget_window import (
+    _can_continue_review_loop,
+    _is_budget_exhausted,
+    _record_engine_loop_iterations,
+)
+from sandbox_executor.flow.review.loop_state import _ReviewLoopState
 from sandbox_executor.review_accounting import (
     accounting_of,
     count_accounting,
@@ -18,6 +23,7 @@ from sandbox_executor.review_accounting import (
     start_review_window,
 )
 
+from tests.flow.github.fake_github import ci_checks_payload
 from tests.review_fakes import FAKE_HEAD_SHA, FakeEnsemble, clean_reviewer, install_fake_reviewers
 from tests.review_loop_stubs import EXEC_TARGET, _ensemble_ctx, _LoopStubs
 
@@ -221,3 +227,61 @@ def test_review_accounting_window_helpers_preserve_accounting_keys():
         "window 1: 7/25; window 2: 25/25; window 3: 1/25"
     )
     assert set((accounting_of(ctx) or {}).keys()) == keys_before
+
+
+def test_small_budget_uncounted_ci_pass_does_not_prematurely_exhaust_loop(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    from sandbox_executor.flow import run_review_loop
+
+    state = _ReviewLoopState.create(first_iteration=2, max_iterations=1, tests_failed=False)
+    state.iteration = state.last_label
+    assert _can_continue_review_loop(0, state) is True
+    assert _is_budget_exhausted(state, 0) is False
+    state.iteration = state.last_label + state.budget
+    assert _can_continue_review_loop(0, state) is False
+    assert _is_budget_exhausted(state, 0) is True
+
+    ctx = _ensemble_ctx(tmp_path, max_review_iterations=2, review_iterations_done=1)
+    record_diff_gate(ctx, DiffGate(approved=True, reviewed_head=FAKE_HEAD_SHA, iteration=1))
+    ctx.review_state[APPROVED_REVIEWERS] = [records._reviewer_summary(clean_reviewer(i)) for i in range(1, 4)]
+
+    ensemble = FakeEnsemble()
+    install_fake_reviewers(monkeypatch, ensemble)
+    monkeypatch.setattr(ci_noise_rerun, "gh_detail_lookup", _hygiene_step_failures)
+    monkeypatch.setattr(loop_resolver_step, "gh_timing_seams", lambda r, p: (_hygiene_step_failures(r, p), list))
+
+    with _LoopStubs(ci=_LABEL_HYGIENE_FAILURE) as stubs:
+
+        def _resolver_fix_and_green(target, iteration, findings, action_ids, rejected_findings):
+            stubs.github.checks = ci_checks_payload(passed=1)
+            dispositions = [
+                {
+                    "id": finding.id,
+                    "severity": finding.severity,
+                    "path": finding.path,
+                    "line": finding.line,
+                    "summary": finding.summary,
+                    "disposition": "applied",
+                }
+                for finding in findings
+            ]
+            return {"dispositions": dispositions, "head_sha": "fixed-ci-head-sha", "pushed": True}
+
+        res = run_review_loop(
+            ctx,
+            target=EXEC_TARGET,
+            max_iterations=1,
+            ensemble_size=3,
+            first_iteration=2,
+            run_ensemble_fn=ensemble,
+            run_resolver_fn=_resolver_fix_and_green,
+            clock=lambda: 0.0,
+            sleep=lambda _seconds: None,
+        )
+
+    assert res["approved"] is True
+    assert len(ensemble.calls) == 1
+    assert res["counted_iterations"] == 2
+    assert res["total_iterations"] == 3
+    assert "exhausted without consensus" not in "\n".join(ctx.logs)

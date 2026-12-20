@@ -38,6 +38,11 @@ def test_test_companions_excluded_from_out_of_set_files() -> None:
         "apps/sandbox-executor/tests/conftest.py",
     ]
     assert out_of_set_files(touch_set, non_companions) == non_companions
+    top_level_touch_set = TouchSet((TouchSetEntry("apps/sandbox-executor/tests/test_top.py"),))
+    assert companion_paths_for("apps/sandbox-executor/tests/test_top.py") == ()
+    assert out_of_set_files(top_level_touch_set, ["apps/sandbox-executor/tests/conftest.py"]) == [
+        "apps/sandbox-executor/tests/conftest.py"
+    ]
 
 
 def test_unrelated_and_ratchet_files_remain_out_of_set() -> None:

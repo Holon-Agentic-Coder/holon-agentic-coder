@@ -46,6 +46,10 @@ def _test_companions(parts: tuple[str, ...]) -> list[str]:
     parents = parts[:-1]
     if "tests" not in parents or not parts[-1].endswith(".py"):
         return []
+    tests_idx = len(parents) - 1 - parents[::-1].index("tests")
+    # why: root tests/conftest.py is suite-wide and must be listed explicitly rather than allowed implicitly
+    if len(parents) - 1 <= tests_idx:
+        return []
     directory = "/".join(parents)
     return [f"{directory}/{name}" for name in _TEST_COMPANION_NAMES]
 

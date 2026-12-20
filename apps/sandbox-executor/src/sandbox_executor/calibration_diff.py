@@ -7,6 +7,7 @@ from typing import Any
 from sandbox_executor.git import is_metadata_path, parse_numstat, run_git
 from sandbox_executor.git_revisions import qualify_branch_revision, revision_args
 from sandbox_executor.ledger import read_merged_rows_at_ref
+from sandbox_executor.ref_names import from_branch_ref
 
 logger = logging.getLogger(__name__)
 
@@ -22,12 +23,12 @@ DIFF_BASE_FIRST_PARENT = "first_parent_fallback"
 
 # why: a decomposed child intent targets its parent's plan branch, so its patch is measured against that branch.
 def intent_target_branch(intent_branch: str, head_rev: str, target_worktree: str) -> str:
-    intent = intent_branch.removesuffix("/_").strip()
+    intent = from_branch_ref(intent_branch)
     if not intent:
         return DEFAULT_TARGET_BRANCH
     target = ""
     for row in read_merged_rows_at_ref(target_worktree, head_rev, "intents.jsonl", git=run_git):
-        if str(row.get("branch") or "").removesuffix("/_") == intent:
+        if from_branch_ref(str(row.get("branch") or "")) == intent:
             target = str(row.get("target_branch") or "") or target
     return target or DEFAULT_TARGET_BRANCH
 

@@ -11,6 +11,7 @@ from datetime import UTC, datetime
 from typing import NoReturn
 
 from sandbox_executor.decomposition_rule import should_decompose
+from sandbox_executor.entrypoint.planner_touch_set_guard import reject_broad_entries_for_file_scope
 from sandbox_executor.ledger.order import utc_now_z
 from sandbox_executor.module_budget_guard import module_budget_change_authorised, refusal_message, without_budget_config
 from sandbox_executor.plan_attempt import discard_untracked_plan_file, write_failure_detail
@@ -207,6 +208,7 @@ def _touch_set_field(plan_md_path: str, intent_data: Mapping | None = None, *, r
         if removed:
             print(f"Warning: dropped from the touch set. {refusal_message(removed)}", file=sys.stderr)
     touch_set = _with_violated_scope_files(touch_set, intent_data, replan_feedback)
+    reject_broad_entries_for_file_scope(touch_set, intent_data)
     if broad := broad_entries(touch_set):
         print(
             f"Warning: the touch set has folder or wildcard entries ({', '.join(broad)}); they match every existing "

@@ -24,9 +24,7 @@ def halt_cause_from_state(state: Mapping[str, Any], classification: FlowExitClas
     return f"{classification.flow_class} (exit_code={classification.exit_code})"
 
 
-def resolve_exit_state(
-    flow_state_dir: Path, slot_id: str, exit_codes: Mapping[str, int]
-) -> dict[str, Any] | None:
+def resolve_exit_state(flow_state_dir: Path, slot_id: str, exit_codes: Mapping[str, int]) -> dict[str, Any] | None:
     existing = read_flow_state(flow_state_dir, slot_id)
     if existing is not None:
         return existing

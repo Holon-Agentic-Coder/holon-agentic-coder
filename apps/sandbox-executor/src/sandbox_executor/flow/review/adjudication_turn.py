@@ -8,7 +8,7 @@ from sandbox_executor.flow.review import adjudication as review_adjudication
 from sandbox_executor.flow.review import delta_review, records
 from sandbox_executor.flow.review.approval_fingerprint import approval_fingerprint_of, fingerprints_match
 from sandbox_executor.flow.review.approval_gates import _is_clean_approved_reviewer
-from sandbox_executor.flow.review.carried_findings import FindingRow, finding_signature
+from sandbox_executor.flow.review.carried_findings import FindingDisposition, FindingRow, finding_signature
 from sandbox_executor.flow.review.verdict import ConsensusVerdict, ReviewerResult, role_objections
 
 if TYPE_CHECKING:
@@ -19,6 +19,7 @@ if TYPE_CHECKING:
 _TURN_KEY = "adjudication_turn"
 _ADJUDICATED_KEY = "adjudicated_findings"
 _REASON_CHARS = 140
+_PRIOR_DISPOSITIONS_HEADING = "### Previous Finding Dispositions (For Context — Still Raise If The Code Still Shows Them)"
 _CONTAINER_BLOCKERS = frozenset(
     f"reviewer container reported ensemble verdict {verdict}"
     for verdict in (ConsensusVerdict.CHANGES_REQUESTED, ConsensusVerdict.PENDING_CI)
@@ -33,6 +34,52 @@ def _signatures_of(reviewer: ReviewerResult) -> list[_Signature]:
 
 def _row_signature(row: FindingRow) -> _Signature:
     return finding_signature(row.severity, row.path, row.line, row.summary)
+
+
+def _disposition_signature(item: FindingDisposition) -> _Signature:
+    return finding_signature(item.severity, item.path, item.line, item.summary)
+
+
+def _context_dispositions(
+    dispositions: Sequence[FindingDisposition],
+    rejected_nits: Sequence[FindingDisposition],
+) -> list[FindingDisposition]:
+    rejected_nit_sigs = {
+        _disposition_signature(item)
+        for item in rejected_nits
+        if item.severity == review_adjudication.SUPPRESSIBLE_SEVERITY
+    }
+    latest: dict[_Signature, FindingDisposition] = {}
+    for item in dispositions:
+        latest[_disposition_signature(item)] = item
+    return [
+        item
+        for sig, item in latest.items()
+        if not (
+            item.severity == review_adjudication.SUPPRESSIBLE_SEVERITY
+            and item.disposition == "rejected"
+            and sig in rejected_nit_sigs
+        )
+    ]
+
+
+def _format_disposition(item: FindingDisposition) -> str:
+    loc = item.path if item.line is None else f"{item.path}:{item.line}"
+    base = f"- `{item.id}` ({item.severity}, `{loc}`): {item.summary} — {item.disposition}"
+    reason = (item.rejection_reason or "").strip()
+    return f"{base}: `{reason}`" if reason else base
+
+
+def _augment_with_prior_dispositions(
+    pr_text: tuple[str, str],
+    dispositions: Sequence[FindingDisposition],
+    rejected_nits: Sequence[FindingDisposition],
+) -> tuple[str, str]:
+    items = _context_dispositions(dispositions, rejected_nits)
+    if not items:
+        return pr_text
+    lines = [pr_text[1] or "", "", _PRIOR_DISPOSITIONS_HEADING, "", *(_format_disposition(item) for item in items)]
+    return pr_text[0], "\n".join(lines).strip()
 
 
 def _challenged_indices(
@@ -168,7 +215,9 @@ def _dispatch_turn(rt: _LoopRuntime, turn: dict[str, Any], head: str) -> int:
 
 
 def _begin_pass(rt: _LoopRuntime, state: _ReviewLoopState) -> tuple[int, tuple[str, str]]:
-    pr_text = review_adjudication._augment_pr_text_with_rejected(rt.pr_text, tuple(state.rejected_history.values()))
+    rejected_nits = tuple(state.rejected_history.values())
+    pr_text = review_adjudication._augment_pr_text_with_rejected(rt.pr_text, rejected_nits)
+    pr_text = _augment_with_prior_dispositions(pr_text, state.all_dispositions, rejected_nits)
     head = state.reviewed_head_sha or ""
     size = rt.ensemble_size
     turn = _pending_turn(rt.context)

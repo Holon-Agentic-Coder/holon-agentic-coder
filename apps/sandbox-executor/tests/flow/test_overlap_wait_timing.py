@@ -79,7 +79,8 @@ def test_repeated_refusals_preserve_first_blocked_since_and_admit_records_one_wa
         "metadata": {"start_time": t1, "end_time": t3},
     }
     assert len(_wait_ended_logs(context)) == 1
-    assert _wait_ended_logs(context)[0].endswith(f"Stage 3 admission: overlap wait ended ({t1} -> {t3}, elapsed=750.50s)")
+    expected_log = f"Stage 3 admission: overlap wait ended ({t1} -> {t3}, elapsed=750.50s)"
+    assert _wait_ended_logs(context)[0].endswith(expected_log)
 
 
 def test_re_admission_after_admitted_preserves_wait_timing_without_relogging(tmp_path, monkeypatch):

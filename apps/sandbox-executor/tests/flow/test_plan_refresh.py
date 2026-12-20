@@ -222,7 +222,9 @@ def test_ac1_a_flow_admitted_after_a_wait_gets_main_merged_before_dispatch(
     fast_forwarded_local_plan_tip = git(host, "rev-parse", f"refs/heads/{PLAN}")
     assert fast_forwarded_local_plan_tip == refreshed_plan_tip
 
-    assert saved_admission(host) == {**REFRESHED, "refreshed_to": main_sha}
+    saved = saved_admission(host)
+    assert isinstance(saved.pop("waited_until"), str)
+    assert saved == {**REFRESHED, "refreshed_to": main_sha}
     assert result.payload["plan_refreshed_to"] == main_sha
     [recorded] = refresh_rows(host)
     assert recorded["refreshed_to"] == main_sha and recorded["merge_commit"] == merge
@@ -280,7 +282,9 @@ def test_ac4_a_non_ledger_conflict_stops_stage_3_before_dispatch_and_stays_resum
     assert len(git(host, "worktree", "list").splitlines()) == 1
     assert subprocess.run(["git", "rev-parse", "-q", "--verify", "MERGE_HEAD"], cwd=host).returncode != 0
     refresh_still_due = {"state": "admitted", "waited_since": WAITED_SINCE}
-    assert saved_admission(host) == refresh_still_due
+    saved = saved_admission(host)
+    assert isinstance(saved.pop("waited_until"), str)
+    assert saved == refresh_still_due
 
     resolve_conflict_by_merging_main_into_plan(host)
     resumed = load_checkpoint(get_default_checkpoint_path(str(host), "x")).context

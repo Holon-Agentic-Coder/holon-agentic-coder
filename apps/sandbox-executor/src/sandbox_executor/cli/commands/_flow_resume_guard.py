@@ -130,7 +130,8 @@ def _resolve_execution_head(
     if head_reader is not None:
         try:
             return _non_empty_str(head_reader(repo_dir, branch))
-        except Exception:
+        except (OSError, subprocess.SubprocessError, RuntimeError, ValueError) as exc:
+            logger.debug("Resume head lookup failed for %s (%s): %s", branch, type(exc).__name__, exc)
             return None
     return _git_rev_parse(repo_dir, f"refs/remotes/origin/{branch}") or _git_rev_parse(repo_dir, "HEAD")
 
@@ -162,7 +163,8 @@ def choose_resume_stage(
         return current_stage, None
     try:
         coverage = (coverage_fn or approval_covers)(context, repo_dir, head)
-    except Exception:
+    except (OSError, subprocess.SubprocessError, RuntimeError, ValueError, KeyError, TypeError) as exc:
+        logger.debug("Resume approval coverage check failed for %s (%s): %s", head[:12], type(exc).__name__, exc)
         return current_stage, None
     how = getattr(coverage, "how", None)
     if getattr(coverage, "covers", False) is not True or how not in _COVERED_METHODS:
@@ -210,7 +212,8 @@ def pr_merge_or_queued_state(
         if getattr(proc, "returncode", 1) != 0:
             return None
         payload = json.loads(str(getattr(proc, "stdout", "") or ""))
-    except Exception:
+    except (OSError, subprocess.SubprocessError, json.JSONDecodeError, ValueError, TypeError) as exc:
+        logger.debug("PR merge/queue lookup failed for %s (%s): %s", branch, type(exc).__name__, exc)
         return None
     return _parse_pr_state(payload)
 
@@ -218,7 +221,8 @@ def pr_merge_or_queued_state(
 def _safe_pr_state(state_reader: Callable[[str, str], str | None], repo_dir: str, branch: str) -> str | None:
     try:
         return state_reader(repo_dir, branch)
-    except Exception:
+    except (OSError, subprocess.SubprocessError, RuntimeError, ValueError, TypeError) as exc:
+        logger.debug("PR watcher poll failed for %s (%s): %s", branch, type(exc).__name__, exc)
         return None
 
 

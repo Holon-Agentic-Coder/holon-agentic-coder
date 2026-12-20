@@ -9,7 +9,7 @@ from typing import Any
 from sandbox_executor.orchestration.flow_exit import FlowExitClassification
 from sandbox_executor.orchestration.launch_ledger import LaunchLedger, LaunchRecord
 from sandbox_executor.orchestration.slot_drafting import DraftDispatcher
-from sandbox_executor.orchestration.slot_lifecycle import OUTCOME_ADVANCED, SlotLifecycle, StageRecord
+from sandbox_executor.orchestration.slot_lifecycle import OUTCOME_ADVANCED, STAGE_VERIFY, SlotLifecycle, StageRecord
 from sandbox_executor.orchestration.slot_model_jobs import ModelJobDispatcher
 from sandbox_executor.orchestration.slot_table import SlotRow
 from sandbox_executor.orchestration.work_queue import WorkEntry
@@ -107,6 +107,10 @@ class StageExitHooks:
             halt_text = json.dumps(state, sort_keys=True)
             return self.halt_unrecognised(row, entry.entry_id if entry else f"park:{row.slot_id}", halt_text)
         return None
+
+
+def acceptance_verified(record: StageRecord | None) -> bool:
+    return record is not None and record.stage == STAGE_VERIFY and record.outcome == OUTCOME_ADVANCED
 
 
 def stage_wiring(

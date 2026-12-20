@@ -1,18 +1,12 @@
 from __future__ import annotations
 
 import ast
+import itertools
 from pathlib import Path
 from typing import Any
 
 import pytest
-
-from sandbox_executor import (
-    agent_defaults,
-    agent_runner,
-    local_llm,
-    preflight,
-    preflight_cooldown,
-)
+from sandbox_executor import agent_defaults, agent_runner, local_llm, preflight, preflight_cooldown
 from sandbox_executor.agent_runner_base import StandardAgentRunner
 from sandbox_executor.launcher import container_env, containers
 from sandbox_executor.preflight_result import PreflightStatus
@@ -50,7 +44,8 @@ def _has_runner_id_literal(node: ast.AST, runner_ids: frozenset[str]) -> bool:
         return node.value in runner_ids
     if isinstance(node, (ast.Tuple, ast.List, ast.Set)):
         return any(
-            isinstance(elt, ast.Constant) and isinstance(elt.value, str) and elt.value in runner_ids for elt in node.elts
+            isinstance(elt, ast.Constant) and isinstance(elt.value, str) and elt.value in runner_ids
+            for elt in node.elts
         )
     return False
 
@@ -62,7 +57,7 @@ def _find_switches_in_source(source: str, label: str, runner_ids: frozenset[str]
         if not isinstance(node, ast.Compare):
             continue
         sides = [node.left, *node.comparators]
-        for left, right in zip(sides, sides[1:], strict=False):
+        for left, right in itertools.pairwise(sides):
             matched = (_is_agent_id_expr(left) and _has_runner_id_literal(right, runner_ids)) or (
                 _is_agent_id_expr(right) and _has_runner_id_literal(left, runner_ids)
             )
@@ -96,7 +91,7 @@ def test_no_literal_runner_id_switches_outside_runners() -> None:
         ('if self.agent_id != "claude": pass', 1),
         ('if agent_id in ("claude", "codex"): pass', 1),
         ('if agent_capabilities.credential_kind(agent_id) == "claude": pass', 0),
-        ('if agent_capabilities.supports_local_llm(agent_id): pass', 0),
+        ("if agent_capabilities.supports_local_llm(agent_id): pass", 0),
     ],
 )
 def test_ast_detector_matches_switches_and_ignores_capabilities(snippet: str, expected_count: int) -> None:

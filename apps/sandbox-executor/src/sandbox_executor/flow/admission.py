@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from typing import Any
+
 from sandbox_executor.flow import admission_state
 from sandbox_executor.flow.admission_decision import AdmissionConflict, AdmissionDecision, decide_admission
 from sandbox_executor.flow.admission_lock import AdmissionLockError, admission_lock
@@ -12,20 +14,66 @@ from sandbox_executor.flow.git_refs import _append_ledger_row
 from sandbox_executor.flow.github.merge import GhRunner
 from sandbox_executor.flow.in_flight import GitRunner
 from sandbox_executor.flow.in_flight_liveness import ProcessCommands
-from sandbox_executor.ledger.order import utc_now_z
+from sandbox_executor.flow.telemetry import record_step_timing
+from sandbox_executor.ledger.order import parse_created_at, utc_now_z
+
+_OVERLAP_WAIT_STEP = "overlap_wait"
+
+
+def _overlap_wait_seconds(waited_since: str | None, waited_until: str | None) -> float | None:
+    started = parse_created_at(waited_since)
+    ended = parse_created_at(waited_until)
+    if started is None or ended is None:
+        return None
+    return max(0.0, (ended - started).total_seconds())
+
+
+def _record_overlap_wait(context: FlowContext, record: AdmissionRecord) -> tuple[bool, Any] | None:
+    wall_seconds = _overlap_wait_seconds(record.waited_since, record.waited_until)
+    if wall_seconds is None:
+        return None
+    had_previous = _OVERLAP_WAIT_STEP in context.step_timings
+    previous_value = context.step_timings.get(_OVERLAP_WAIT_STEP)
+    record_step_timing(
+        context,
+        _OVERLAP_WAIT_STEP,
+        wall_seconds,
+        stage=FlowStage.EXECUTE.value,
+        metadata={"start_time": record.waited_since, "end_time": record.waited_until},
+    )
+    context.log(
+        "Stage 3 admission: overlap wait ended "
+        f"({record.waited_since} -> {record.waited_until}, elapsed={wall_seconds:.2f}s)"
+    )
+    return had_previous, previous_value
+
+
+def _restore_overlap_wait(context: FlowContext, snapshot: tuple[bool, Any] | None) -> None:
+    if snapshot is None:
+        return
+    had_previous, previous_value = snapshot
+    if had_previous:
+        context.step_timings[_OVERLAP_WAIT_STEP] = previous_value
+    else:
+        context.step_timings.pop(_OVERLAP_WAIT_STEP, None)
 
 
 def record_admission(context: FlowContext, decision: AdmissionDecision) -> AdmissionDecision:
     previous = AdmissionRecord.from_dict(context.admission)
+    timing_snapshot: tuple[bool, Any] | None = None
     if decision.admitted:
+        ended_wait = previous is not None and previous.blocked and bool(previous.blocked_since)
         overridden = [conflict.to_dict() for conflict in decision.conflicts] if decision.overridden else None
-        record = admitted_record(overridden, previous)
+        record = admitted_record(overridden, previous, now=admission_state.utc_now() if ended_wait else None)
+        if ended_wait:
+            timing_snapshot = _record_overlap_wait(context, record)
     elif decision.blocked_by:
         record = blocked_record(previous, decision.blocked_by, admission_state.utc_now())
     else:
         return decision
     if (error := save_admission(context, record.to_dict())) is None:
         return decision
+    _restore_overlap_wait(context, timing_snapshot)
     # why: an admission other worktrees' discovery cannot read would let an overlapping flow through
     return AdmissionDecision(False, reason=f"the admission state could not be recorded: {error}")
 

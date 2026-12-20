@@ -14,6 +14,7 @@ from sandbox_executor.orchestration.slot_lifecycle import OUTCOME_STOPPED, Stage
 from sandbox_executor.orchestration.slot_redraft import IntentReadiness
 from sandbox_executor.orchestration.slot_stage_runner import (
     READINESS_RECHECK_SECONDS,
+    CardStages,
     IntentWrittenAt,
     StageLog,
 )
@@ -44,6 +45,14 @@ class CardFailure:
     detail: str
     fingerprint: str
     row: SlotRow | None = None
+
+
+@dataclass(frozen=True)
+class CardAttempt:
+    row: SlotRow
+    entry: WorkEntry
+    card_payload: Mapping[str, object] | None
+    now: float
 
 
 def _state_to_dict(state: CardParkingState) -> dict[str, Any]:
@@ -278,3 +287,32 @@ class SlotCardParking:
         if entry_id in records:
             records.pop(entry_id, None)
             self._save(records)
+
+    def prepare_pass(
+        self,
+        entries: Iterable[WorkEntry],
+        raw_cards: Iterable[Mapping[str, object]],
+        readiness: IntentReadiness | None,
+        now: float,
+    ) -> tuple[list[WorkEntry], dict[str, Mapping[str, object]], bool]:
+        cards_by_id = {str(card["entry_id"]): card for card in raw_cards if "entry_id" in card}
+        unparked, parked = self.filter_unparked(entries, cards_by_id, readiness, now)
+        return unparked, cards_by_id, bool(parked)
+
+    def check_readiness(
+        self,
+        attempt: CardAttempt,
+        card_stages: CardStages,
+        readiness: IntentReadiness | None,
+        cause: str = "readiness_refused",
+    ) -> str | None:
+        fingerprint = card_input_fingerprint(attempt.entry, attempt.card_payload, readiness)
+        if not self.claim_attempt(attempt.entry.entry_id, attempt.row.slot_id, fingerprint, attempt.now):
+            return CAUSE_ALL_CARDS_PARKED
+        if card_stages.readiness_refused(attempt.row, attempt.entry, readiness, attempt.now):
+            detail = card_stages.last_refusal_detail(attempt.entry.entry_id)
+            failure = CardFailure(cause, detail, fingerprint, attempt.row)
+            self.record_failure(attempt.entry.entry_id, failure, attempt.now)
+            return cause
+        self.record_success(attempt.entry.entry_id)
+        return None

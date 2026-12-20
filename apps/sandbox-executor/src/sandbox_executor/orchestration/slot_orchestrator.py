@@ -24,6 +24,13 @@ from sandbox_executor.orchestration.slot_card_launcher import (
     survived_launch,
 )
 from sandbox_executor.orchestration.slot_card_moves import SlotCardMoves
+from sandbox_executor.orchestration.slot_card_parking import CAUSE_ALL_CARDS_PARKED as CAUSE_ALL_CARDS_PARKED
+from sandbox_executor.orchestration.slot_card_parking import (
+    CardAttempt,
+    CardFailure,
+    SlotCardParking,
+    card_input_fingerprint,
+)
 from sandbox_executor.orchestration.slot_drafting import DRAFTING_PICK_CLASS, DraftDispatcher
 from sandbox_executor.orchestration.slot_exit_settlement import (
     park_halted_card,
@@ -93,6 +100,8 @@ class _PassState:
     launched: dict[str, str] = field(default_factory=dict)
     skipped: list[tuple[str, str]] = field(default_factory=list)
     remaining: list[WorkEntry] = field(default_factory=list)
+    cards_by_id: dict[str, Mapping[str, object]] = field(default_factory=dict)
+    parked_any: bool = False
 
 
 @dataclass(frozen=True)
@@ -101,6 +110,7 @@ class _FillPlan:
     quota_cause: str | None
     open_pr_files: frozenset[str] | None
     remaining: list[WorkEntry]
+    parked_any: bool = False
 
 
 class SlotOrchestrator:
@@ -133,6 +143,7 @@ class SlotOrchestrator:
         )
         self._stage_budgets = SlotStageBudgets(self._state_dir, self._ledger, self._card_moves)
         self._card_stages = card_stages_for(self._state_dir, self._ledger, self._card_moves)
+        self._card_parking = SlotCardParking(self._state_dir, stage_log=self._card_stages.log)
         self._pending: list[WorkEntry] = []
         self._running: dict[str, WorkEntry] = {}
         self._draining: set[str] = set()
@@ -146,7 +157,11 @@ class SlotOrchestrator:
         running = self._running_slots()
         self._apply_exit_actions(running, exit_codes, {row.slot_id: row for row in rows}, now)
         self._draining = draining_slots(rows, self._running)
-        state = _PassState(remaining=self._queued_entries())
+        raw_cards = tuple(self._seams.read_intent_cards())
+        unparked, cards_by_id, parked_any = self._card_parking.prepare_pass(
+            self._queued_entries(raw_cards), raw_cards, self._seams.readiness, now
+        )
+        state = _PassState(remaining=unparked, cards_by_id=cards_by_id, parked_any=parked_any)
         self._fill_open_slots(rows, state, now)
         self._retain_pending(state)
         self._record_idle(state, now)
@@ -156,8 +171,8 @@ class SlotOrchestrator:
             queue=status_queue(state.remaining, state.skipped),
         )
 
-    def _queued_entries(self) -> list[WorkEntry]:
-        entries = build_work_entries(self._seams.read_intent_cards(), self._seams.read_finished_flows())
+    def _queued_entries(self, raw_cards: Iterable[dict[str, object]]) -> list[WorkEntry]:
+        entries = build_work_entries(raw_cards, self._seams.read_finished_flows())
         return self._stage_budgets.unparked([*entries, *self._pending])
 
     def _running_slots(self) -> dict[str, WorkEntry]:
@@ -232,6 +247,7 @@ class SlotOrchestrator:
             quota_cause=self._budget.idle_cause,
             open_pr_files=self._seams.read_open_pr_files(),
             remaining=state.remaining,
+            parked_any=state.parked_any,
         )
         for row in open_rows(rows, self._state_dir):
             if row.slot_id in self._running:
@@ -251,7 +267,7 @@ class SlotOrchestrator:
             if result.skipped:
                 state.idle[row.slot_id] = CAUSE_ENTRY_SKIPPED
             elif not plan.remaining:
-                state.idle[row.slot_id] = CAUSE_QUEUE_EMPTY
+                state.idle[row.slot_id] = CAUSE_ALL_CARDS_PARKED if plan.parked_any else CAUSE_QUEUE_EMPTY
             return
         plan.remaining.remove(result.entry)
         self._launch_and_refill(row, result.entry, plan, state, now)
@@ -272,8 +288,9 @@ class SlotOrchestrator:
         if not self._ledger.entry_needs_relaunch(entry.entry_id, still_alive=self._flow_is_alive(row.slot_id)):
             state.idle[row.slot_id] = CAUSE_SLOT_LEASED
             return None
-        if self._card_stages.readiness_refused(row, entry, self._seams.readiness, now):
-            state.idle[row.slot_id] = CAUSE_READINESS_REFUSED
+        attempt = CardAttempt(row, entry, state.cards_by_id.get(entry.entry_id), now)
+        if idle_cause := self._card_parking.check_readiness(attempt, self._card_stages, self._seams.readiness):
+            state.idle[row.slot_id] = idle_cause
             return None
         lease = claim_card_lease(self._lease_dir, SlotQueueItem(row.slot_id, entry.files), _LAUNCH_OWNER, now=now)
         if lease is None:
@@ -303,6 +320,10 @@ class SlotOrchestrator:
             state.idle[row.slot_id] = CAUSE_NO_DRAFTER
             state.remaining.append(entry)
             return None
+        fp = card_input_fingerprint(entry, state.cards_by_id.get(entry.entry_id), self._seams.readiness)
+        if not self._card_parking.claim_attempt(entry.entry_id, row.slot_id, fp, now):
+            state.idle[row.slot_id] = CAUSE_ALL_CARDS_PARKED
+            return None
         written = self._drafter.draft(row, entry)
         # why: the card's own entry id stays free so the ledger never mistakes its later flow launch for a duplicate
         draft_entry = replace(entry, entry_id=f"draft:{entry.entry_id}")
@@ -310,8 +331,10 @@ class SlotOrchestrator:
             _launch_record(row, draft_entry, LAUNCHED_OUTCOME if written else FAILED_OUTCOME, now)
         )
         if not written:
+            self._card_parking.record_failure(entry.entry_id, CardFailure(CAUSE_DRAFT_FAILED, "", fp, row), now)
             state.idle[row.slot_id] = CAUSE_DRAFT_FAILED
             return None
+        self._card_parking.record_success(entry.entry_id)
         state.idle.pop(row.slot_id, None)
         return draft_entry.entry_id
 

@@ -84,6 +84,19 @@ def _extract_file_paths(entries: object) -> list[str]:
     return paths
 
 
+def _pr_file_entries(pull_request: dict[str, Any], files_by_pr: dict[str, Any] | None) -> list[Any] | None:
+    if files_by_pr is not None:
+        number = pull_request.get("number")
+        if isinstance(number, int) and not isinstance(number, bool):
+            raw = files_by_pr.get(str(number))
+            if raw is None and number in files_by_pr:
+                raw = files_by_pr.get(number)
+            if isinstance(raw, list):
+                return raw
+    inline = pull_request.get("files")
+    return inline if isinstance(inline, list) else None
+
+
 def _event_hub_open_pr_files(event_client: EventHubClient, repo: str) -> frozenset[str] | None:
     try:
         payload = event_client.list_open_prs(repo=repo)
@@ -102,9 +115,14 @@ def _event_hub_open_pr_files(event_client: EventHubClient, repo: str) -> frozens
         for entries in files_by_pr.values():
             paths.extend(_extract_file_paths(entries))
     if has_prs:
+        by_pr = files_by_pr if has_files_by_pr else None
         for pull_request in prs:
-            if isinstance(pull_request, dict):
-                paths.extend(_extract_file_paths(pull_request.get("files")))
+            if not isinstance(pull_request, dict):
+                return None
+            entries = _pr_file_entries(pull_request, by_pr)
+            if entries is None:
+                return None
+            paths.extend(_extract_file_paths(entries))
     return frozenset(paths)
 
 

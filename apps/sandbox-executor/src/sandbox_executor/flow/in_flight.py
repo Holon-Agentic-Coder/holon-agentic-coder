@@ -115,14 +115,6 @@ def _pr_head_ref(pr: dict[str, Any]) -> str:
     return ref if isinstance(ref, str) else ""
 
 
-def _pr_base_ref(pr: dict[str, Any]) -> str:
-    base = pr.get("base")
-    if isinstance(base, dict) and isinstance(base.get("ref"), str):
-        return base["ref"]
-    ref = pr.get("baseRefName")
-    return ref if isinstance(ref, str) else ""
-
-
 def _pr_number(pr: dict[str, Any]) -> int | None:
     num = pr.get("number")
     return num if isinstance(num, int) and not isinstance(num, bool) and num > 0 else None

@@ -104,6 +104,23 @@ def test_slot_card_feed_open_pr_files_hit_and_fallback(tmp_path: Path) -> None:
     assert bad_feed.read_open_pr_files() == frozenset({"fallback.py"})
     assert len(gh.calls) == 2
 
+    partial_hub = _FakeEventHubClient(
+        open_prs={
+            "files_by_pr": {"10": [{"filename": "a.py"}]},
+            "prs": [{"number": 10}, {"number": 11}],
+        }
+    )
+    partial_feed = ProjectCardFeed(gh, ("org", 1), "org/repo", tmp_path, _intent_files, event_client=partial_hub)
+    assert partial_feed.read_open_pr_files() == frozenset({"fallback.py"})
+    assert len(gh.calls) == 3
+
+    empty_files_hub = _FakeEventHubClient(open_prs={"files_by_pr": {}, "prs": [{"number": 10}]})
+    empty_files_feed = ProjectCardFeed(
+        gh, ("org", 1), "org/repo", tmp_path, _intent_files, event_client=empty_files_hub
+    )
+    assert empty_files_feed.read_open_pr_files() == frozenset({"fallback.py"})
+    assert len(gh.calls) == 4
+
 
 def test_slot_card_feed_intent_cards_hit_and_fallback(tmp_path: Path) -> None:
     gh = _RecordingFeedGh({"items": [_ready_board_item(99)]})
@@ -218,7 +235,8 @@ def test_adapter_pr_head_sha_hierarchy_and_unknown_option() -> None:
 
     gh_calls.clear()
     assert adapter.pr_head_sha("feature-branch") == "sha-gh"
-    assert len(gh_calls) == 1
+    assert adapter.pr_head_sha("²") == "sha-gh"
+    assert len(gh_calls) == 2
 
 
 def test_adapter_pr_view_number_event_hub_hit_and_fallback() -> None:

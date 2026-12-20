@@ -56,7 +56,7 @@ def _is_event_hub_error(exc: BaseException) -> bool:
 
 def _parse_positive_pr_number(target: str) -> int | None:
     clean = target.strip()
-    if clean.isdigit():
+    if clean.isascii() and clean.isdigit():
         num = int(clean)
         return num if num > 0 else None
     return None

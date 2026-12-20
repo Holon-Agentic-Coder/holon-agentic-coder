@@ -362,6 +362,20 @@ Every ledger event MUST contain:
 
 ## Identity and naming fields
 
+### Canonical ID vs. branch-ref rule
+
+Defined in [`docs/git_flow.md` section 2](git_flow.md#2-branch-naming-convention):
+
+- **Bare ID fields** (`intent_id`, `plan_id`, `execution_id`, `parent_intent_id`, `parent_plan_id`,
+  `parent_execution_id`) are always bare identifiers and never end in `/_`.
+- **`..._branch` fields** (`intent_branch`, `plan_branch`, `execution_branch`, `parent_intent_branch`,
+  `deciding_branch`) are full git branch refs ending in `/_` (`target_branch` is `main` for root intents or the deciding
+  node's `.../_` ref for sub-intents).
+- **The `/_` leaf suffix appears only on git branch refs**, never on bare IDs.
+- **Legacy fields (historic rows are never rewritten):**
+  - `branch` on `intents.jsonl` rows: historically stored as a bare ID or deprecated alias for the intent branch ref.
+  - Ref-shaped `parent_intent_id` on older sub-intent rows: historically ended in `/_` before bare-ID normalisation.
+
 ### Required identifiers in relevant events
 
 - `intent_id` (string)  
@@ -370,6 +384,8 @@ Every ledger event MUST contain:
   Example: `"I-1771890100-project-init"`
 - `plan_id` (string)  
   Example: `"P-1771890203-ANA-G3.6F"`
+- `execution_id` (string)  
+  Example: `"E-1771890204-ANA-G3.6F"`
 - `variant_id` (string)  
   Example: `"v3"`
 - `sandbox_id` (string)  

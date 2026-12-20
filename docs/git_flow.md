@@ -67,6 +67,21 @@ Any branch in the hierarchy that can have child branches (including root intents
 must finish with the `/_` suffix. This serves as a terminal leaf node for that specific directory level, preventing
 branch/sub-branch naming collisions in Git and enabling the creation of a clean, filesystem-like hierarchy.
 
+**Canonical ID vs. branch-ref rule:**
+
+- **ID fields are always bare** — `intent_id`, `plan_id`, `execution_id`, `parent_intent_id`, `parent_plan_id`, and
+  `parent_execution_id` never end in `/_`.
+- **`..._branch` fields are full git branch refs** — `intent_branch`, `plan_branch`, `execution_branch`,
+  `parent_intent_branch`, and `deciding_branch` always end in `/_` (and `target_branch` is a git branch ref: `main` for
+  root intents or the deciding node's `.../_` ref for sub-intents).
+- **The `/_` leaf suffix appears only on git branch refs**, never on bare IDs. Code converts between bare IDs and branch
+  refs solely through `to_branch_ref` and `from_branch_ref` in `sandbox_executor/ref_names.py`.
+- **Legacy fields (read-only compatibility; historic rows are never rewritten):**
+  - `branch` on `intents.jsonl` rows: historically stored as a bare intent ID or deprecated alias for the intent branch
+    ref (`intent_branch`).
+  - Ref-shaped `parent_intent_id` on older sub-intent rows: historically carried a trailing `/_` branch-ref suffix
+    before bare-ID normalisation.
+
 ### 2.1 Root Intent Branch
 
 ```

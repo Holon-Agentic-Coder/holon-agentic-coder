@@ -1,21 +1,24 @@
 import os
 import stat
 
+from sandbox_executor.env_resolve import env_value
 from sandbox_executor.github_token import (
     CommandRunner as CommandRunner,
 )
+from sandbox_executor.env_resolve import env_value
 from sandbox_executor.github_token import (
     _run_gh as _run_gh,
 )
+from sandbox_executor.env_resolve import env_value
 from sandbox_executor.github_token import (
     resolve_github_token as resolve_github_token,
 )
 from sandbox_executor.launcher.antigravity_mounts import antigravity_session_mounts as antigravity_session_mounts
 from sandbox_executor.launcher.pi_mounts import get_pi_mounts as get_pi_mounts
-from sandbox_executor.orchestration.event_hub_client import DEFAULT_READ_SOCKET
 from sandbox_executor.runners import runner_spec_for
 
 ENV_EVENT_HUB_SOCKET = "HOLON_EVENT_HUB_SOCKET"
+DEFAULT_EVENT_HUB_READ_SOCKET = "~/.holon/event-hub.sock"
 CONTAINER_EVENT_HUB_SOCKET = "/run/holon/event-hub.sock"
 
 # why: --add-host only overrides name resolution inside the container; a direct request to 169.254.169.254 is not
@@ -64,8 +67,8 @@ def get_agent_session_mounts(agent_id: str) -> list[str]:
 
 
 def event_hub_socket_mounts() -> list[str]:
-    configured = (os.environ.get(ENV_EVENT_HUB_SOCKET) or "").strip()
-    host_socket = os.path.expanduser(configured or DEFAULT_READ_SOCKET)
+    configured = (env_value(ENV_EVENT_HUB_SOCKET) or "").strip()
+    host_socket = os.path.expanduser(configured or DEFAULT_EVENT_HUB_READ_SOCKET)
     try:
         st = os.stat(host_socket)
     except OSError:

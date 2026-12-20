@@ -2,10 +2,10 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import sys
 from typing import Any
 
+from sandbox_executor.env_resolve import env_value
 from sandbox_executor.orchestration.event_hub_client import (
     DEFAULT_READ_SOCKET,
     EventHubClient,
@@ -17,7 +17,7 @@ ENV_EVENT_HUB_SOCKET = "HOLON_EVENT_HUB_SOCKET"
 
 
 def _default_read_socket() -> str:
-    return (os.environ.get(ENV_EVENT_HUB_SOCKET) or "").strip() or DEFAULT_READ_SOCKET
+    return (env_value(ENV_EVENT_HUB_SOCKET) or "").strip() or DEFAULT_READ_SOCKET
 
 
 def _add_common_read_options(parser: argparse.ArgumentParser) -> None:

@@ -353,3 +353,118 @@ def test_run_turn_records_observability_jsonl_without_changing_turn_result(tmp_p
     assert row["model"] == "claude-sonnet-4-6"
     assert row["wall_seconds"] == 2.5
     assert row["tool_calls"] == [{"kind": "read", "duration_seconds": 0.2, "command": "", "files": ["x.py"]}]
+
+
+def test_extract_files_and_claude_content_guard_scalars_strings_and_mappings() -> None:
+    lines = [
+        json.dumps({"type": "tool_call", "tool_name": "edit_file", "changes": 3, "duration_seconds": 0.1}),
+        json.dumps({"type": "tool_call", "tool_name": "read_file", "files": "src/single.py", "duration_seconds": 0.1}),
+        json.dumps(
+            {
+                "type": "tool_call",
+                "tool_name": "edit_file",
+                "changes": {"path": "src/mapped.py"},
+                "duration_seconds": 0.1,
+            }
+        ),
+        json.dumps({"type": "assistant", "message": {"content": 123}}),
+        json.dumps({"type": "user", "message": {"content": "plain string content"}}),
+    ]
+    record = build_turn_record(
+        SimpleNamespace(stage="execute"),
+        TurnResult(returncode=0, elapsed_seconds=1.0),
+        "\n".join(lines),
+        "2026-12-20T17:03:00+00:00",
+        cmd=["claude", "-p"],
+    )
+    assert [tc["files"] for tc in record["tool_calls"]] == [[], ["src/single.py"], ["src/mapped.py"]]
+
+
+def test_claude_zero_duration_is_preserved_and_not_dropped_to_not_measured() -> None:
+    lines = [
+        json.dumps(
+            {
+                "type": "assistant",
+                "message": {
+                    "model": "claude-sonnet-4-6",
+                    "content": [{"type": "tool_use", "id": "t1", "name": "read_file", "input": {"path": "a.py"}}],
+                },
+            }
+        ),
+        json.dumps(
+            {
+                "type": "user",
+                "message": {"content": [{"type": "tool_result", "tool_use_id": "t1", "duration_seconds": 0.0}]},
+            }
+        ),
+        json.dumps({"type": "result", "duration_api_ms": 1000}),
+    ]
+    record = build_turn_record(
+        SimpleNamespace(stage="execute"),
+        TurnResult(returncode=0, elapsed_seconds=1.5),
+        "\n".join(lines),
+        "2026-12-20T17:04:00+00:00",
+        cmd=["claude", "-p"],
+    )
+    assert record["tool_calls"][0]["duration_seconds"] == 0.0
+    assert record["idle_seconds"] == 0.5
+
+
+def test_agy_step_index_zero_deduplicates_updates_and_does_not_collide_with_step_one() -> None:
+    lines = [
+        json.dumps(
+            {
+                "event": "step_update",
+                "step_update": {"step_index": 0, "step_type": "tool_call", "tool_name": "grep", "state": "RUNNING"},
+            }
+        ),
+        json.dumps(
+            {
+                "event": "step_update",
+                "step_update": {
+                    "step_index": 0,
+                    "step_type": "tool_call",
+                    "tool_name": "grep",
+                    "duration_seconds": 0.4,
+                    "state": "DONE",
+                },
+            }
+        ),
+        json.dumps(
+            {
+                "event": "step_update",
+                "step_update": {
+                    "step_index": 1,
+                    "step_type": "tool_call",
+                    "tool_name": "read_file",
+                    "path": "a.py",
+                    "duration_seconds": 0.2,
+                },
+            }
+        ),
+        json.dumps(
+            {
+                "event": "step_update",
+                "step_update": {
+                    "step_index": False,
+                    "step_id": "s-bool",
+                    "step_type": "tool_call",
+                    "tool_name": "read_file",
+                    "path": "b.py",
+                    "duration_seconds": 0.1,
+                },
+            }
+        ),
+    ]
+    record = build_turn_record(
+        SimpleNamespace(stage="plan"),
+        TurnResult(returncode=0, elapsed_seconds=1.0),
+        "\n".join(lines),
+        "2026-12-20T17:05:00+00:00",
+        cmd=["agy"],
+    )
+    assert len(record["tool_calls"]) == 3
+    assert record["tool_calls"][0]["kind"] == "search"
+    assert record["tool_calls"][0]["duration_seconds"] == 0.4
+    assert record["tool_calls"][1]["files"] == ["a.py"]
+    assert record["tool_calls"][2]["files"] == ["b.py"]

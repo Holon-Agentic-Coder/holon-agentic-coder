@@ -11,31 +11,24 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-logger = logging.getLogger(__name__)
-
-NOT_MEASURED = "not_measured"
-TOOL_KINDS = ("read", "search", "edit", "shell", "test_run")
-TEST_SCOPES = ("targeted", "full_suite")
-DEFAULT_LOG_RELPATH = Path(".holon") / "observability" / "turns.jsonl"
+NOT_MEASURED, DEFAULT_LOG_RELPATH = "not_measured", Path(".holon") / "observability" / "turns.jsonl"
+TOOL_KINDS, TEST_SCOPES = ("read", "search", "edit", "shell", "test_run"), ("targeted", "full_suite")
 _BUCKETS = ("model_wait", "read", "search", "edit", "shell", "test_run", "idle")
 _RUNNERS = frozenset({"claude", "codex", "agy", "gemini", "opencode", "aider", "cursor", "antigravity"})
 _READ_TOOLS = frozenset({"read", "read_file", "view_file", "cat", "head", "tail", "open_file"})
 _SEARCH_TOOLS = frozenset({"grep", "glob", "find", "search", "ripgrep", "rg", "list_dir", "grep_search"})
 _EDIT_TOOLS = frozenset({"edit", "write", "edit_file", "write_file", "apply_patch", "patch", "file_change"})
 _EDIT_EXTRA = frozenset({"str_replace_editor", "replace_file_content", "multi_replace_file_content"})
-_CLAUDE_CALLS = frozenset({"tool_use", "mcp_tool_use", "server_tool_use"})
-_CLAUDE_RESULTS = frozenset({"tool_result", "mcp_tool_result"})
+_CLAUDE_RES = {"tool_result", "mcp_tool_result"}
 _CODEX_TOOLS = frozenset({"command_execution", "mcp_tool_call", "function_call", "tool_call", "file_change"})
 _AGY_TOOLS = frozenset({"tool", "tool_call", "tool_use", "function_call", "mcp_tool_use", "command_execution"})
-_STATUS_OK = frozenset({"DONE", "COMPLETED", "PASSED", "OK", "SUCCESS"})
-_STATUS_BAD = frozenset({"ERROR", "FAILED", "FAILURE"})
+_STATUS_OK, _STATUS_BAD = {"DONE", "COMPLETED", "PASSED", "OK", "SUCCESS"}, {"ERROR", "FAILED", "FAILURE"}
 _TEST_CMD_RE = re.compile(
     r"(?:^|[;&|]\s*|\s)(?:uv\s+run\s+(?:task\s+test|pytest)|pytest|python3?\s+-m\s+pytest"
     r"|jest|vitest|cargo\s+test|go\s+test|npm\s+test|make\s+test)\b"
 )
 _TARGETED_RE = re.compile(r"(?:\btest_[\w./-]+\.py\b|::|\btests/[\w./-]+\.py\b|\s-k\s|\s--filter(?:=|\s)|\s-m\s)")
-_WAIT_S = ("model_wait_seconds", "model_duration_seconds")
-_WAIT_MS = ("duration_api_ms", "api_duration_ms", "model_wait_ms")
+_WAIT_KEYS = ("model_wait_seconds", "model_duration_seconds", "duration_api_ms", "api_duration_ms", "model_wait_ms")
 _TOOL_ROW = {"kind": list(TOOL_KINDS), "duration_seconds": "float|not_measured", "command": "str", "files": ["str"]}
 _TEST_ROW = {"command": "str", "duration_seconds": "float|not_measured", "passed": "bool|not_measured"}
 TURN_OBSERVABILITY_SCHEMA: dict[str, Any] = {
@@ -104,10 +97,15 @@ def _duration(m: Mapping[str, Any]) -> float | None:
     return round(vals[1] - vals[0], 6) if len(vals) == 2 and vals[1] >= vals[0] else None
 
 
+def _seq(val: Any) -> Sequence[Any]:
+    return val if isinstance(val, Sequence) and not isinstance(val, (str, bytes, bytearray)) else ()
+
+
 def _extract_files(m: Mapping[str, Any]) -> list[str]:
     items = [m.get(k) for k in ("path", "file_path", "target_file", "filename")]
-    raw = m.get("files") or m.get("paths") or m.get("changes") or ()
-    items.extend(x.get("path") if isinstance(x, Mapping) else x for x in raw)
+    raw = m.get("files") or m.get("paths") or m.get("changes")
+    seq = (raw,) if isinstance(raw, (str, Mapping)) else _seq(raw)
+    items.extend(x.get("path") if isinstance(x, Mapping) else x for x in seq)
     return list(dict.fromkeys(c for c in items if isinstance(c, str) and c.strip()))
 
 
@@ -167,7 +165,7 @@ def _infer_runner_and_model(cmd: Sequence[str] | None, events: Sequence[Mapping[
 
 def _model_wait(events: Sequence[Mapping[str, Any]]) -> float | str:
     measured: list[float] = []
-    pairs = [*((k, 1.0) for k in _WAIT_S), *((k, 0.001) for k in _WAIT_MS)]
+    pairs = [(k, 0.001 if k.endswith("_ms") else 1.0) for k in _WAIT_KEYS]
     for ev in events:
         if (hit := next((v * s for k, s in pairs if (v := _as_float(ev.get(k))) is not None), None)) is not None:
             measured.append(hit)
@@ -196,17 +194,23 @@ def _normalize_tool(raw: Mapping[str, Any], extra: Mapping[str, Any] | None = No
 def _collect_claude(ev: Mapping[str, Any], calls: dict[str, dict[str, Any]], out: list[dict[str, Any]]) -> None:
     if (etype := ev.get("type")) not in {"assistant", "user"}:
         return
-    for raw_blk in _map(ev.get("message")).get("content") or ():
+    for raw_blk in _seq(_map(ev.get("message")).get("content")):
         blk, btype = _map(raw_blk), _map(raw_blk).get("type")
-        if etype == "assistant" and btype in _CLAUDE_CALLS:
+        if etype == "assistant" and btype in {"tool_use", "mcp_tool_use", "server_tool_use"}:
             if (cid := str(blk.get("id") or f"anon-{len(out)}")) not in calls:
                 calls[cid] = _normalize_tool(blk, {"started_at": ev.get("timestamp")})
                 out.append(calls[cid])
-        elif etype == "user" and btype in _CLAUDE_RESULTS and (e := calls.get(str(blk.get("tool_use_id") or ""))):
-            if (d := _duration(blk) or _duration(ev)) is not None:
+        elif etype == "user" and btype in _CLAUDE_RES and (e := calls.get(str(blk.get("tool_use_id") or ""))):
+            if (d := b_dur if (b_dur := _duration(blk)) is not None else _duration(ev)) is not None:
                 e["duration_seconds"] = d
             if (p := _passed(blk)) != NOT_MEASURED:
                 e["_passed"] = p
+
+
+def _agy_key(step: Mapping[str, Any], fallback: int) -> str:
+    if not isinstance(idx := step.get("step_index"), bool) and isinstance(idx, int):
+        return str(idx)
+    return str(next((v for k in ("step_id", "call_id") if (v := step.get(k)) is not None and v != ""), fallback))
 
 
 def _collect_stream_tools(events: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
@@ -221,8 +225,7 @@ def _collect_stream_tools(events: Sequence[Mapping[str, Any]]) -> list[dict[str,
         if ev.get("event") == "step_update":
             step = _map(ev.get("step_update"))
             if step.get("step_type") in _AGY_TOOLS or step.get("tool_name") or step.get("tool_info"):
-                k = str(step.get("step_index") or step.get("step_id") or step.get("call_id") or len(agy_calls))
-                agy_calls[k] = _normalize_tool(step)
+                agy_calls[_agy_key(step, len(agy_calls))] = _normalize_tool(step)
             continue
         _collect_claude(ev, claude_calls, ordered)
     return [*ordered, *agy_calls.values()]
@@ -246,11 +249,10 @@ def build_turn_record(
     events = _parse_jsonl((raw_stdout or "").splitlines())
     (runner, model), model_wait = _infer_runner_and_model(cmd, events), _model_wait(events)
     tool_calls, edits, test_runs = _split_tool_items(_collect_stream_tools(events))
-    wall = round(max(0.0, float(getattr(result, "elapsed_seconds", 0.0))), 6)
-    usage = getattr(result, "token_usage", None)
+    wall, u = round(max(0.0, float(getattr(result, "elapsed_seconds", 0.0))), 6), getattr(result, "token_usage", None)
     ok = isinstance(model_wait, float) and all(isinstance(tc["duration_seconds"], float) for tc in tool_calls)
     tool_sum = sum(float(tc["duration_seconds"]) for tc in tool_calls) if ok else 0.0
-    in_tok, out_tok = _as_int(getattr(usage, "input_tokens", None)), _as_int(getattr(usage, "output_tokens", None))
+    in_tok, out_tok = _as_int(getattr(u, "input_tokens", None)), _as_int(getattr(u, "output_tokens", None))
     return {
         "timestamp_utc": started_utc,
         "stage": getattr(cfg, "stage", "turn") or "turn",
@@ -272,15 +274,14 @@ def record_turn_observability(
 ) -> dict[str, Any]:
     record = build_turn_record(cfg, result, raw_stdout, started_utc, cmd=cmd)
     raw, cwd = getattr(cfg, "observability_log_path", None), getattr(cfg, "cwd", None)
-    target = Path(raw) if raw else (default_observability_log_path(cwd) if cwd else None)
-    if target is None:
+    if (target := Path(raw) if raw else (default_observability_log_path(cwd) if cwd else None)) is None:
         return record
     try:
         target.parent.mkdir(parents=True, exist_ok=True)
         with target.open("a", encoding="utf-8") as fh:
             fh.write(json.dumps(record, separators=(",", ":")) + "\n")
     except OSError as exc:
-        logger.debug("Unable to write turn observability record to %s: %s", target, exc)
+        logging.getLogger(__name__).debug("Unable to write turn observability record to %s: %s", target, exc)
     return record
 
 
@@ -295,9 +296,8 @@ def _collect_stage_samples(stage_rows: Sequence[Mapping[str, Any]]) -> dict[str,
             if (val := _as_float(row.get(key))) is not None:
                 samples[b].append(val)
         for tc in row.get("tool_calls") or ():
-            if (k := _map(tc).get("kind")) in samples and (
-                d := _as_float(_map(tc).get("duration_seconds"))
-            ) is not None:
+            m = _map(tc)
+            if (k := m.get("kind")) in samples and (d := _as_float(m.get("duration_seconds"))) is not None:
                 samples[str(k)].append(d)
     return samples
 

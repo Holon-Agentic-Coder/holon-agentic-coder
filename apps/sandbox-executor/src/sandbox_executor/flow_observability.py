@@ -27,9 +27,11 @@ _CLAUDE_CALLS = frozenset({"tool_use", "mcp_tool_use", "server_tool_use"})
 _CLAUDE_RESULTS = frozenset({"tool_result", "mcp_tool_result"})
 _CODEX_TOOLS = frozenset({"command_execution", "mcp_tool_call", "function_call", "tool_call", "file_change"})
 _AGY_TOOLS = frozenset({"tool", "tool_call", "tool_use", "function_call", "mcp_tool_use", "command_execution"})
+_STATUS_OK = frozenset({"DONE", "COMPLETED", "PASSED", "OK", "SUCCESS"})
+_STATUS_BAD = frozenset({"ERROR", "FAILED", "FAILURE"})
 _TEST_CMD_RE = re.compile(
-    r"(?:^|[;&|]\s*|\s)(?:uv\s+run\s+(?:task\s+test|pytest)|pytest|python3?\s+-m\s+(?:pytest|unittest)"
-    r"|unittest|jest|vitest|cargo\s+test|go\s+test|npm\s+test|make\s+test)\b"
+    r"(?:^|[;&|]\s*|\s)(?:uv\s+run\s+(?:task\s+test|pytest)|pytest|python3?\s+-m\s+pytest"
+    r"|jest|vitest|cargo\s+test|go\s+test|npm\s+test|make\s+test)\b"
 )
 _TARGETED_RE = re.compile(r"(?:\btest_[\w./-]+\.py\b|::|\btests/[\w./-]+\.py\b|\s-k\s|\s--filter(?:=|\s)|\s-m\s)")
 _WAIT_S = ("model_wait_seconds", "model_duration_seconds")
@@ -92,22 +94,20 @@ def _duration(m: Mapping[str, Any]) -> float | None:
     for key, scale in (("duration_seconds", 1.0), ("elapsed_seconds", 1.0), ("duration_ms", 0.001)):
         if (val := _as_float(m.get(key))) is not None:
             return round(val * scale, 6)
-    bounds: list[float] = []
+    vals: list[float] = []
     for raw in (m.get("started_at") or m.get("start_time"), m.get("ended_at") or m.get("end_time")):
         if (num := _as_float(raw)) is not None:
-            bounds.append(num)
+            vals.append(num)
         elif isinstance(raw, str) and raw.strip():
             with contextlib.suppress(ValueError):
-                bounds.append(datetime.fromisoformat(raw.strip().replace("Z", "+00:00")).timestamp())
-    return round(bounds[1] - bounds[0], 6) if len(bounds) == 2 and bounds[1] >= bounds[0] else None
+                vals.append(datetime.fromisoformat(raw.strip().replace("Z", "+00:00")).timestamp())
+    return round(vals[1] - vals[0], 6) if len(vals) == 2 and vals[1] >= vals[0] else None
 
 
 def _extract_files(m: Mapping[str, Any]) -> list[str]:
     items = [m.get(k) for k in ("path", "file_path", "target_file", "filename")]
-    items.extend(
-        x.get("path") if isinstance(x, Mapping) else x
-        for x in (m.get("files") or m.get("paths") or m.get("changes") or ())
-    )
+    raw = m.get("files") or m.get("paths") or m.get("changes") or ()
+    items.extend(x.get("path") if isinstance(x, Mapping) else x for x in raw)
     return list(dict.fromkeys(c for c in items if isinstance(c, str) and c.strip()))
 
 
@@ -130,32 +130,20 @@ def _passed(m: Mapping[str, Any]) -> bool | str:
     if isinstance(is_error := m.get("is_error"), bool):
         return not is_error
     label = str(m.get("state") or m.get("status") or "").upper()
-    if label in {"DONE", "COMPLETED", "PASSED", "OK", "SUCCESS"}:
-        return True
-    return False if label in {"ERROR", "FAILED", "FAILURE"} else NOT_MEASURED
+    return True if label in _STATUS_OK else (False if label in _STATUS_BAD else NOT_MEASURED)
 
 
 def _parse_jsonl(lines: Iterable[str]) -> list[dict[str, Any]]:
-    parsed: list[dict[str, Any]] = []
+    out: list[dict[str, Any]] = []
     for line in lines:
         if (s := line.strip()).startswith("{"):
             with contextlib.suppress(json.JSONDecodeError):
                 if isinstance(obj := json.loads(s), dict):
-                    parsed.append(obj)
-    return parsed
+                    out.append(obj)
+    return out
 
 
-def _infer_runner_and_model(cmd: Sequence[str] | None, events: Sequence[Mapping[str, Any]]) -> tuple[str, str]:
-    runner, model = NOT_MEASURED, NOT_MEASURED
-    for ev in events:
-        if runner == NOT_MEASURED and isinstance(v := ev.get("runner") or ev.get("provider"), str) and v:
-            runner = v
-        if (
-            model == NOT_MEASURED
-            and isinstance(m := ev.get("model") or _map(ev.get("message")).get("model"), str)
-            and m
-        ):
-            model = m
+def _infer_from_cmd(cmd: Sequence[str] | None, runner: str, model: str) -> tuple[str, str]:
     for idx, tok in enumerate(tokens := list(cmd or ())):
         if runner == NOT_MEASURED and (base := os.path.basename(tok).lower()) in _RUNNERS:
             runner = base
@@ -166,12 +154,22 @@ def _infer_runner_and_model(cmd: Sequence[str] | None, events: Sequence[Mapping[
     return runner, model
 
 
+def _infer_runner_and_model(cmd: Sequence[str] | None, events: Sequence[Mapping[str, Any]]) -> tuple[str, str]:
+    runner, model = NOT_MEASURED, NOT_MEASURED
+    for ev in events:
+        if runner == NOT_MEASURED and isinstance(v := ev.get("runner") or ev.get("provider"), str) and v:
+            runner = v
+        cand = ev.get("model") or _map(ev.get("message")).get("model")
+        if model == NOT_MEASURED and isinstance(cand, str) and cand:
+            model = cand
+    return _infer_from_cmd(cmd, runner, model)
+
+
 def _model_wait(events: Sequence[Mapping[str, Any]]) -> float | str:
     measured: list[float] = []
     pairs = [*((k, 1.0) for k in _WAIT_S), *((k, 0.001) for k in _WAIT_MS)]
     for ev in events:
-        hit = next((v * s for k, s in pairs if (v := _as_float(ev.get(k))) is not None), None)
-        if hit is not None:
+        if (hit := next((v * s for k, s in pairs if (v := _as_float(ev.get(k))) is not None), None)) is not None:
             measured.append(hit)
             continue
         step = _map(ev.get("step_update"))
@@ -196,56 +194,58 @@ def _normalize_tool(raw: Mapping[str, Any], extra: Mapping[str, Any] | None = No
 
 
 def _collect_claude(ev: Mapping[str, Any], calls: dict[str, dict[str, Any]], out: list[dict[str, Any]]) -> None:
-    etype = ev.get("type")
-    for blk in (b for b in (_map(ev.get("message")).get("content") or ()) if isinstance(b, Mapping)):
-        if etype == "assistant" and blk.get("type") in _CLAUDE_CALLS:
+    if (etype := ev.get("type")) not in {"assistant", "user"}:
+        return
+    for raw_blk in _map(ev.get("message")).get("content") or ():
+        blk, btype = _map(raw_blk), _map(raw_blk).get("type")
+        if etype == "assistant" and btype in _CLAUDE_CALLS:
             if (cid := str(blk.get("id") or f"anon-{len(out)}")) not in calls:
                 calls[cid] = _normalize_tool(blk, {"started_at": ev.get("timestamp")})
                 out.append(calls[cid])
-        elif (
-            etype == "user"
-            and blk.get("type") in _CLAUDE_RESULTS
-            and (e := calls.get(str(blk.get("tool_use_id") or "")))
-        ):
-            if (dur := _duration(blk) or _duration(ev)) is not None:
-                e["duration_seconds"] = dur
-            if (passed := _passed(blk)) != NOT_MEASURED:
-                e["_passed"] = passed
+        elif etype == "user" and btype in _CLAUDE_RESULTS and (e := calls.get(str(blk.get("tool_use_id") or ""))):
+            if (d := _duration(blk) or _duration(ev)) is not None:
+                e["duration_seconds"] = d
+            if (p := _passed(blk)) != NOT_MEASURED:
+                e["_passed"] = p
 
 
 def _collect_stream_tools(events: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
-    claude_calls: dict[str, dict[str, Any]] = {}
-    agy_calls: dict[str, dict[str, Any]] = {}
-    ordered: list[dict[str, Any]] = []
+    claude_calls, agy_calls, ordered = {}, {}, []
     for ev in events:
-        et = ev.get("type")
-        if et == "tool_call" or ev.get("event") == "tool_call":
+        if ev.get("type") == "tool_call" or ev.get("event") == "tool_call":
             ordered.append(_normalize_tool(ev))
-        elif et == "item.completed" and (it := _map(ev.get("item"))).get("type") in _CODEX_TOOLS:
+            continue
+        if ev.get("type") == "item.completed" and (it := _map(ev.get("item"))).get("type") in _CODEX_TOOLS:
             ordered.append(_normalize_tool(it))
-        elif ev.get("event") == "step_update" and (step := _map(ev.get("step_update"))):
+            continue
+        if ev.get("event") == "step_update":
+            step = _map(ev.get("step_update"))
             if step.get("step_type") in _AGY_TOOLS or step.get("tool_name") or step.get("tool_info"):
-                key = str(step.get("step_index") or step.get("step_id") or step.get("call_id") or len(agy_calls))
-                agy_calls[key] = _normalize_tool(step)
-        else:
-            _collect_claude(ev, claude_calls, ordered)
+                k = str(step.get("step_index") or step.get("step_id") or step.get("call_id") or len(agy_calls))
+                agy_calls[k] = _normalize_tool(step)
+            continue
+        _collect_claude(ev, claude_calls, ordered)
     return [*ordered, *agy_calls.values()]
 
 
-def build_turn_record(
-    cfg: Any, result: Any, raw_stdout: str, started_utc: str, *, cmd: Sequence[str] | None = None
-) -> dict[str, Any]:
-    events = _parse_jsonl((raw_stdout or "").splitlines())
-    runner, model = _infer_runner_and_model(cmd, events)
-    model_wait = _model_wait(events)
+def _split_tool_items(items: Sequence[Mapping[str, Any]]) -> tuple[list[dict[str, Any]], ...]:
     tool_calls, edits, test_runs = [], [], []
-    for it in _collect_stream_tools(events):
+    for it in items:
         tool_calls.append({k: it[k] for k in ("kind", "duration_seconds", "command", "files")})
         if it["kind"] == "edit":
             edits.extend({"path": p, "lines_changed": it["_lines"]} for p in (it["files"] or [NOT_MEASURED]))
         elif it["kind"] == "test_run":
             c, d, p = str(it["command"]), it["duration_seconds"], it["_passed"]
             test_runs.append({"command": c, "duration_seconds": d, "passed": p, "scope": classify_test_scope(c)})
+    return tool_calls, edits, test_runs
+
+
+def build_turn_record(
+    cfg: Any, result: Any, raw_stdout: str, started_utc: str, *, cmd: Sequence[str] | None = None
+) -> dict[str, Any]:
+    events = _parse_jsonl((raw_stdout or "").splitlines())
+    (runner, model), model_wait = _infer_runner_and_model(cmd, events), _model_wait(events)
+    tool_calls, edits, test_runs = _split_tool_items(_collect_stream_tools(events))
     wall = round(max(0.0, float(getattr(result, "elapsed_seconds", 0.0))), 6)
     usage = getattr(result, "token_usage", None)
     ok = isinstance(model_wait, float) and all(isinstance(tc["duration_seconds"], float) for tc in tool_calls)
@@ -271,46 +271,45 @@ def record_turn_observability(
     cfg: Any, result: Any, raw_stdout: str, started_utc: str, *, cmd: Sequence[str] | None = None
 ) -> dict[str, Any]:
     record = build_turn_record(cfg, result, raw_stdout, started_utc, cmd=cmd)
-    raw = getattr(cfg, "observability_log_path", None) or os.environ.get("HOLON_OBSERVABILITY_LOG")
-    target = Path(raw) if raw else (default_observability_log_path(cwd) if (cwd := getattr(cfg, "cwd", None)) else None)
+    raw, cwd = getattr(cfg, "observability_log_path", None), getattr(cfg, "cwd", None)
+    target = Path(raw) if raw else (default_observability_log_path(cwd) if cwd else None)
     if target is None:
         return record
     try:
         target.parent.mkdir(parents=True, exist_ok=True)
-        with target.open("a", encoding="utf-8") as handle:
-            handle.write(json.dumps(record, separators=(",", ":")) + "\n")
+        with target.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(record, separators=(",", ":")) + "\n")
     except OSError as exc:
         logger.debug("Unable to write turn observability record to %s: %s", target, exc)
     return record
 
 
 def read_observability_rows(log_path: str | Path) -> list[dict[str, Any]]:
-    path = Path(log_path)
-    return _parse_jsonl(path.read_text(encoding="utf-8").splitlines()) if path.is_file() else []
+    return _parse_jsonl(p.read_text(encoding="utf-8").splitlines()) if (p := Path(log_path)).is_file() else []
 
 
-def _summarise_stage(stage_rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
-    wall = round(sum(v for r in stage_rows if (v := _as_float(r.get("wall_seconds"))) is not None), 6)
+def _collect_stage_samples(stage_rows: Sequence[Mapping[str, Any]]) -> dict[str, list[float]]:
     samples: dict[str, list[float]] = {b: [] for b in _BUCKETS}
     for row in stage_rows:
         for b, key in (("model_wait", "model_wait_seconds"), ("idle", "idle_seconds")):
             if (val := _as_float(row.get(key))) is not None:
                 samples[b].append(val)
         for tc in row.get("tool_calls") or ():
-            tc_m = _map(tc)
-            if (k := tc_m.get("kind")) in samples and (d := _as_float(tc_m.get("duration_seconds"))) is not None:
+            if (k := _map(tc).get("kind")) in samples and (
+                d := _as_float(_map(tc).get("duration_seconds"))
+            ) is not None:
                 samples[str(k)].append(d)
-    totals = {b: round(sum(vs), 6) for b, vs in samples.items() if vs}
-    buckets = {
-        b: (
-            {"seconds": totals[b], "percent": round(totals[b] / wall * 100.0, 2) if wall > 0 else NOT_MEASURED}
-            if b in totals
-            else {"seconds": NOT_MEASURED, "percent": NOT_MEASURED}
-        )
-        for b in _BUCKETS
-    }
+    return samples
+
+
+def _summarise_stage(stage_rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    wall = round(sum(v for r in stage_rows if (v := _as_float(r.get("wall_seconds"))) is not None), 6)
+    totals = {b: round(sum(vs), 6) for b, vs in _collect_stage_samples(stage_rows).items() if vs}
     t_in = [v for r in stage_rows if (v := _as_int(r.get("tokens_in"))) is not None]
     t_out = [v for r in stage_rows if (v := _as_int(r.get("tokens_out"))) is not None]
+    buckets: dict[str, Any] = {b: {"seconds": NOT_MEASURED, "percent": NOT_MEASURED} for b in _BUCKETS}
+    for b, secs in totals.items():
+        buckets[b] = {"seconds": secs, "percent": round(secs / wall * 100.0, 2) if wall > 0 else NOT_MEASURED}
     return {
         "turns": len(stage_rows),
         "wall_seconds": wall,
@@ -321,13 +320,15 @@ def _summarise_stage(stage_rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     }
 
 
+def _row_has_edit(row: Mapping[str, Any]) -> bool:
+    return bool(row.get("edits")) or any(_map(tc).get("kind") == "edit" for tc in (row.get("tool_calls") or ()))
+
+
 def _summarise_cycles(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
-    durations, first_green = [], None
-    elapsed, c_wall, active, saw_edit = 0.0, 0.0, False, False
+    durations, first_green, elapsed, c_wall, active, saw_edit = [], None, 0.0, 0.0, False, False
     for row in rows:
-        wall = _as_float(row.get("wall_seconds")) or 0.0
+        wall, has_edit = _as_float(row.get("wall_seconds")) or 0.0, _row_has_edit(row)
         elapsed += wall
-        has_edit = bool(row.get("edits")) or any(_map(tc).get("kind") == "edit" for tc in (row.get("tool_calls") or ()))
         trs = [tr for tr in (row.get("test_runs") or ()) if isinstance(tr, Mapping)]
         active, c_wall, saw_edit = (True, wall, has_edit) if not active else (True, c_wall + wall, saw_edit or has_edit)
         if saw_edit and trs:
@@ -343,8 +344,7 @@ def _summarise_cycles(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
 
 
 def summarise_flow_observability(rows: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
-    row_list = list(rows)
     grouped: dict[str, list[Mapping[str, Any]]] = {}
-    for row in row_list:
+    for row in (row_list := list(rows)):
         grouped.setdefault(str(row.get("stage") or "turn"), []).append(row)
     return {"stages": {s: _summarise_stage(r) for s, r in grouped.items()}, "cycles": _summarise_cycles(row_list)}

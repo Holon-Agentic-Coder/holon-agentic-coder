@@ -8,8 +8,9 @@ from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.github.adapter import parse_gh_json
 from sandbox_executor.flow.github.ci import resolve_ci_registration_timeout
 from sandbox_executor.flow.github.ci_failure_detail import DetailLookup, short_sha
+from sandbox_executor.flow.github.ci_head_checks import CANCELLED_CONCLUSIONS
 from sandbox_executor.flow.github.ci_wait import CiWaitResult
-from sandbox_executor.flow.review.ci_failure_routing import FailedRun, _routing_state
+from sandbox_executor.flow.review.ci_failure_routing import INFRA_CONCLUSIONS, FailedRun, _routing_state
 from sandbox_executor.flow.review.ci_inspection import CiInspection, CiInspectionInputs, inspect_ci
 from sandbox_executor.flow.review.ci_noise_registration import _rerun_registered
 from sandbox_executor.review_accounting import count_accounting
@@ -34,6 +35,8 @@ def _is_only_budget_step_failure(runs: Sequence[FailedRun], lookup: DetailLookup
     if len(runs) != 1 or not runs[0].run_id:
         return None
     run = runs[0]
+    if run.conclusion in CANCELLED_CONCLUSIONS or run.conclusion in INFRA_CONCLUSIONS:
+        return None
     detail = lookup({"name": run.name, "link": f"/actions/runs/{run.run_id}"})
     if not detail:
         return None

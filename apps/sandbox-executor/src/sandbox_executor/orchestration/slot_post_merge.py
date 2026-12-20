@@ -2,10 +2,10 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Protocol
+from typing import Any, Protocol
 
 from sandbox_executor.orchestration.card_moves import EVENT_POST_MERGE, CardMoveResult
 from sandbox_executor.orchestration.slot_card_feed import gh_payload
@@ -22,6 +22,14 @@ AWAITING_FILE = "post-merge-awaiting.json"
 REASON_NOT_MERGED = "pull request not merged"
 MERGED_STATE = "MERGED"
 _PR_REFERENCE = re.compile(r"[1-9]\d*|https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/pull/[1-9]\d*")
+
+
+def pr_reference(flow_state: Mapping[str, Any]) -> str:
+    for key in ("pr_number", "pr_url"):
+        value = flow_state.get(key)
+        if isinstance(value, int | str) and not isinstance(value, bool) and str(value).strip():
+            return str(value).strip()
+    return ""
 
 
 class CardMoveRecorder(Protocol):

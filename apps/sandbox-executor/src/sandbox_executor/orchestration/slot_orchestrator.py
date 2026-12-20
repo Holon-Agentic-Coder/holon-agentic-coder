@@ -1,17 +1,13 @@
 from __future__ import annotations
 
+import functools
 import time
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from sandbox_executor.orchestration.card_moves import EVENT_LAUNCH, EVENT_PARK, CardMover
-from sandbox_executor.orchestration.flow_exit import (
-    FlowExitClassification,
-    classify_flow_exit,
-    flow_state_path,
-    read_flow_state,
-)
+from sandbox_executor.orchestration.flow_exit import FlowExitClassification, classify_flow_exit, read_flow_state
 from sandbox_executor.orchestration.github_budget import GitHubRequestBudget
 from sandbox_executor.orchestration.host_limits import HostReading, admissible_runner_classes, stdlib_host_reading
 from sandbox_executor.orchestration.launch_ledger import (
@@ -20,18 +16,29 @@ from sandbox_executor.orchestration.launch_ledger import (
     LAUNCHED_OUTCOME,
     LaunchLedger,
 )
+from sandbox_executor.orchestration.slot_card_launcher import (
+    exit_unsettled,
+    launches_card,
+    start_child,
+    survived_launch,
+)
 from sandbox_executor.orchestration.slot_card_moves import SlotCardMoves
 from sandbox_executor.orchestration.slot_drafting import DRAFTING_PICK_CLASS, DraftDispatcher
 from sandbox_executor.orchestration.slot_gate import open_rows
-from sandbox_executor.orchestration.slot_keeper import SlotQueueItem, claim_card_lease, release_card_lease
+from sandbox_executor.orchestration.slot_keeper import (
+    SlotQueueItem,
+    active_leases,
+    claim_card_lease,
+    release_card_lease,
+)
 from sandbox_executor.orchestration.slot_launch_env import child_env as _child_env
-from sandbox_executor.orchestration.slot_launch_env import state_mtime_ns as _state_mtime_ns
-from sandbox_executor.orchestration.slot_launch_survival import launch_survived
 from sandbox_executor.orchestration.slot_launcher import FlowLauncher as FlowLauncher
 from sandbox_executor.orchestration.slot_launcher import LaunchedChild as LaunchedChild
 from sandbox_executor.orchestration.slot_launcher import SubprocessLauncher as SubprocessLauncher
+from sandbox_executor.orchestration.slot_post_merge import PostMergeRunner, pr_reference
+from sandbox_executor.orchestration.slot_redraft import IntentReadiness
 from sandbox_executor.orchestration.slot_stage_budgets import SlotStageBudgets
-from sandbox_executor.orchestration.slot_stage_runner import SlotStageRunner, acceptance_verified, stage_wiring
+from sandbox_executor.orchestration.slot_stage_runner import SlotStageRunner, card_stages_for, stage_wiring
 from sandbox_executor.orchestration.slot_stage_runner import launch_record as _launch_record
 from sandbox_executor.orchestration.slot_status import build_status_payload
 from sandbox_executor.orchestration.slot_status_view import draining_slots, status_queue, status_slots
@@ -50,6 +57,7 @@ CAUSE_ENTRY_SKIPPED = "entry_skipped"
 CAUSE_SLOT_LEASED = "slot_leased"
 CAUSE_NO_DRAFTER = "no_drafter"
 CAUSE_DRAFT_FAILED = "draft_failed"
+CAUSE_READINESS_REFUSED = "readiness_refused"
 _LAUNCH_OWNER = "slot-orchestrator"
 
 
@@ -67,6 +75,10 @@ class OrchestratorSeams:
     card_mover: CardMover | None = None
     drafter: DraftDispatcher | None = None
     stage_runner: SlotStageRunner | None = None
+    readiness: IntentReadiness | None = None
+    post_merge: PostMergeRunner | None = None
+    # why: a ruff PLR0913 cap of 5 constructor parameters puts the flow state directory beside the other seams
+    flow_state_dir: Path | None = None
 
 
 @dataclass
@@ -100,6 +112,7 @@ class SlotOrchestrator:
         self._lease_dir = Path(lease_dir)
         self._grace_seconds = grace_seconds
         self._seams = seams if seams is not None else OrchestratorSeams()
+        self._flow_state_dir = self._seams.flow_state_dir or self._state_dir
         self._ledger = LaunchLedger(self._state_dir / "launch-ledger.jsonl")
         self._drafter, self._exit_hooks = stage_wiring(
             self._seams.drafter, self._seams.stage_runner, self._state_dir, self._seams.now
@@ -113,12 +126,15 @@ class SlotOrchestrator:
             mover=seams.card_mover if seams is not None else None, budget=self._budget, ledger=self._ledger
         )
         self._stage_budgets = SlotStageBudgets(self._state_dir, self._ledger, self._card_moves)
+        self._card_stages = card_stages_for(self._state_dir, self._ledger, self._card_moves)
         self._pending: list[WorkEntry] = []
         self._running: dict[str, WorkEntry] = {}
         self._draining: set[str] = set()
 
     def run_pass(self) -> dict[str, object]:
         exit_codes = self._seams.launcher.reap()
+        if self._seams.post_merge is not None:
+            self._seams.post_merge.check_awaiting()
         rows = load_slot_table(self._slot_table_path)
         now = self._seams.now()
         running = self._running_slots()
@@ -139,13 +155,16 @@ class SlotOrchestrator:
 
     def _running_slots(self) -> dict[str, WorkEntry]:
         running = dict(self._running)
+        held = {lease.slot_id for lease in active_leases(self._lease_dir, now=self._seams.now())}
         for row in self._ledger.rows():
             # why: a draft row records a finished job with no flow child, so it never marks a slot running
             if row.get("entry_class") == DRAFTING_PICK_CLASS:
                 continue
             if row.get("kind") == LAUNCH_ROW and row.get("outcome") == LAUNCHED_OUTCOME:
                 slot_id = str(row["slot_id"])
-                if self._flow_is_alive(slot_id):
+                if self._flow_is_alive(slot_id) or exit_unsettled(
+                    held, self._flow_state_dir, slot_id, float(row["timestamp"])
+                ):
                     running.setdefault(
                         slot_id,
                         WorkEntry(
@@ -158,24 +177,32 @@ class SlotOrchestrator:
         return running
 
     def _flow_is_alive(self, slot_id: str) -> bool:
-        return read_flow_state(self._state_dir, slot_id) is None
+        return read_flow_state(self._flow_state_dir, slot_id) is None
 
     def _apply_exit_actions(
         self, running: dict[str, WorkEntry], exit_codes: Mapping[str, int], rows: Mapping[str, SlotRow], now: float
     ) -> None:
         for slot_id in list(running):
-            state = read_flow_state(self._state_dir, slot_id)
+            state = read_flow_state(self._flow_state_dir, slot_id)
             if state is None:
                 continue
             if not self._stage_budgets.settle_exit(slot_id, running.get(slot_id), state, now):
                 classification = classify_flow_exit(state, exit_codes.get(slot_id, 0))
-                record = None
-                if self._exit_hooks is not None and slot_id in rows:
-                    record = self._exit_hooks.flow_exited(rows[slot_id], classification, running.get(slot_id), state)
-                self._take_exit_action(classification, slot_id, now, verified=acceptance_verified(record))
+                verified = self._flow_exited(rows.get(slot_id), running.get(slot_id), classification, state)
+                self._take_exit_action(classification, slot_id, now, verified=verified)
             release_card_lease(self._lease_dir, slot_id)
             self._running.pop(slot_id, None)
             running.pop(slot_id, None)
+
+    def _flow_exited(
+        self, row: SlotRow | None, entry: WorkEntry | None, classification: FlowExitClassification, state: dict
+    ) -> bool:
+        if self._exit_hooks is None or row is None:
+            return False
+        verified = self._exit_hooks.verified_exit(row, classification, entry, state)
+        if verified and entry is not None and self._seams.post_merge is not None:
+            self._seams.post_merge.await_merge(row, entry.entry_id, pr_reference(state))
+        return verified
 
     def _take_exit_action(
         self, classification: FlowExitClassification, slot_id: str, now: float, *, verified: bool = False
@@ -244,21 +271,18 @@ class SlotOrchestrator:
         if not self._ledger.entry_needs_relaunch(entry.entry_id, still_alive=self._flow_is_alive(row.slot_id)):
             state.idle[row.slot_id] = CAUSE_SLOT_LEASED
             return None
+        if self._card_stages.readiness_refused(row, entry, self._seams.readiness, now):
+            state.idle[row.slot_id] = CAUSE_READINESS_REFUSED
+            return None
         lease = claim_card_lease(self._lease_dir, SlotQueueItem(row.slot_id, entry.files), _LAUNCH_OWNER, now=now)
         if lease is None:
             state.idle[row.slot_id] = CAUSE_SLOT_LEASED
             return None
-        child_env = _child_env(row.env_var_names)
-        state_path = flow_state_path(self._state_dir, row.slot_id)
-        stamp_before = _state_mtime_ns(state_path)
-        child = self._seams.launcher.launch(row, child_env)
-        self._seams.sleep(self._grace_seconds)
-        exit_code = child.poll()
-        flow_state = read_flow_state(self._state_dir, row.slot_id)
-        # why: an unchanged stamp means a stale terminal state from an earlier run of this slot, not the new flow's own
-        freshly_written = flow_state is not None and _state_mtime_ns(state_path) != stamp_before
-        alive = launch_survived(exit_code, flow_state, freshly_written)
+        start = functools.partial(start_child, self._seams.launcher, row, entry, _child_env(row.env_var_names))
+        alive = survived_launch(start, self._flow_state_dir, row.slot_id, self._grace_wait)
         self._ledger.record_launch(_launch_record(row, entry, LAUNCHED_OUTCOME if alive else FAILED_OUTCOME, now))
+        if launches_card(self._seams.launcher, entry):
+            self._card_stages.launch_recorded(row, entry, alive, now)
         if not alive:
             release_card_lease(self._lease_dir, row.slot_id)
             return None
@@ -269,6 +293,9 @@ class SlotOrchestrator:
         state.idle.pop(row.slot_id, None)
         state.launched[row.slot_id] = entry.entry_id
         return entry.entry_id
+
+    def _grace_wait(self) -> None:
+        self._seams.sleep(self._grace_seconds)
 
     def _draft(self, row: SlotRow, entry: WorkEntry, state: _PassState, now: float) -> str | None:
         if self._drafter is None:

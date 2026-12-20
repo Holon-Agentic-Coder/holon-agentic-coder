@@ -282,9 +282,7 @@ def test_genuinely_amended_intent_row_passes(base: tuple[Path, str], amendment: 
 
 def test_untouched_preexisting_duplicate_intent_fragment_passes(base: tuple[Path, str]) -> None:
     repo, _ = base
-    seeded = _commit(
-        repo, {INTENT_FRAGMENT: _intent_row("2026-12-17T10:00:00Z") + _intent_row("2026-12-17T11:00:00Z")}
-    )
+    seeded = _commit(repo, {INTENT_FRAGMENT: _intent_row("2026-12-17T10:00:00Z") + _intent_row("2026-12-17T11:00:00Z")})
     head = _commit(repo, {"README.md": "unrelated\n"})
 
     assert check_append_only(repo, seeded, head)[0] == []
@@ -292,9 +290,10 @@ def test_untouched_preexisting_duplicate_intent_fragment_passes(base: tuple[Path
 
 def test_verbatim_intent_fragment_promotion_passes(base: tuple[Path, str]) -> None:
     repo, _ = base
+    intents_path = f"{LEDGER}/intents.jsonl"
     row = _intent_row("2026-12-17T10:00:00Z")
     seeded = _commit(repo, {INTENT_FRAGMENT: row})
-    head = _commit(repo, {INTENT_FRAGMENT: None, f"{LEDGER}/intents.jsonl": BASE_FILES[f"{LEDGER}/intents.jsonl"] + row})
+    head = _commit(repo, {INTENT_FRAGMENT: None, intents_path: BASE_FILES[intents_path] + row})
 
     assert check_append_only(repo, seeded, head)[0] == []
 
@@ -310,10 +309,7 @@ def test_plans_and_executions_created_at_only_duplicates_pass(base: tuple[Path, 
 
 def test_duplicate_intent_rows_caps_output() -> None:
     base_row = _intent_row("2026-12-17T09:00:00Z").strip().encode()
-    dups = [
-        _intent_row(f"2026-12-17T10:{n // 60:02}:{n % 60:02}Z").strip().encode()
-        for n in range(30)
-    ]
+    dups = [_intent_row(f"2026-12-17T10:{n // 60:02}:{n % 60:02}Z").strip().encode() for n in range(30)]
 
     problems = duplicate_intent_rows("x.jsonl", [base_row], [base_row, *dups])
 

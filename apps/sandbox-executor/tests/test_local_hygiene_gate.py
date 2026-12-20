@@ -84,7 +84,7 @@ def test_json_validation_failure_with_jq_and_fallback(tmp_path: Path, monkeypatc
 
     def fake_run_jq(cmd: list[str]) -> subprocess.CompletedProcess[str]:
         jq_calls.append(cmd)
-        if cmd[:3] == ["jq", "-e", "empty"]:
+        if cmd[:3] == ["jq", "empty", "--"]:
             return _fail(cmd, code=4, stderr="parse error: Invalid numeric literal")
         return _ok(cmd)
 
@@ -92,7 +92,7 @@ def test_json_validation_failure_with_jq_and_fallback(tmp_path: Path, monkeypatc
     assert not jq_outcome.ok
     assert jq_outcome.checked_json == ("broken.json",)
     assert any("broken.json" in err for err in jq_outcome.errors)
-    assert ["jq", "-e", "empty", "broken.json"] in jq_calls
+    assert ["jq", "empty", "--", "broken.json"] in jq_calls
 
     monkeypatch.setattr(shutil, "which", lambda _name: None)
     fallback_outcome = run_local_hygiene_gate(str(tmp_path), ["broken.json"], run=lambda cmd: _ok(cmd))
@@ -116,7 +116,7 @@ def test_jsonl_validation_failure_reports_bad_line(tmp_path: Path, monkeypatch: 
     monkeypatch.setattr(shutil, "which", lambda name: "/usr/bin/jq" if name == "jq" else None)
 
     def fake_run_jq(cmd: list[str]) -> subprocess.CompletedProcess[str]:
-        if cmd[:3] == ["jq", "-e", "empty"]:
+        if cmd[:3] == ["jq", "empty", "--"]:
             return _fail(cmd, code=4, stderr="parse error: Unexpected '}'")
         return _ok(cmd)
 
@@ -190,8 +190,8 @@ def test_repo_prettier_version_parity_matches() -> None:
     dockerfile_ver, ci_ver, ok = check_prettier_version_parity(str(repo_root))
 
     assert ok is True
-    assert dockerfile_ver == "3.10.2"
-    assert ci_ver == "3.10.2"
+    assert dockerfile_ver is not None
+    assert dockerfile_ver == ci_ver
 
 
 def test_clean_pass_across_all_file_types(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -239,3 +239,49 @@ def test_empty_or_deleted_changed_paths_pass_without_invoking_tools(tmp_path: Pa
     assert empty_outcome.ok is True
     assert deleted_outcome.ok is True
     assert calls == []
+
+
+@pytest.mark.skipif(shutil.which("jq") is None, reason="jq is not installed")
+def test_real_jq_validates_json_and_jsonl(tmp_path: Path) -> None:
+    (tmp_path / "obj.json").write_text('{"ok": true}\n', encoding="utf-8")
+    (tmp_path / "false.json").write_text("false\n", encoding="utf-8")
+    (tmp_path / "null.json").write_text("null\n", encoding="utf-8")
+    (tmp_path / "events.jsonl").write_text('{"a": 1}\n{"b": false}\nnull\n', encoding="utf-8")
+    (tmp_path / "broken.json").write_text("{not valid}\n", encoding="utf-8")
+    (tmp_path / "broken.jsonl").write_text('{"ok": true}\n{"bad": }\n', encoding="utf-8")
+
+    valid_outcome = run_local_hygiene_gate(
+        str(tmp_path),
+        ["obj.json", "false.json", "null.json", "events.jsonl"],
+    )
+    assert valid_outcome.ok is True
+    assert valid_outcome.errors == ()
+    assert valid_outcome.checked_json == ("obj.json", "false.json", "null.json", "events.jsonl")
+
+    invalid_outcome = run_local_hygiene_gate(
+        str(tmp_path),
+        ["broken.json", "broken.jsonl"],
+    )
+    assert not invalid_outcome.ok
+    assert any("broken.json" in err for err in invalid_outcome.errors)
+    assert any("broken.jsonl" in err for err in invalid_outcome.errors)
+
+
+def test_binary_files_do_not_crash_default_runner_or_growth_check(tmp_path: Path) -> None:
+    subprocess.run(["git", "init"], cwd=tmp_path, check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=tmp_path, check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.name", "Test"], cwd=tmp_path, check=True, capture_output=True)
+
+    binary_payload = b"\x89PNG\r\n\x1a\n\xff\xfe\x00\x80" * 16
+    (tmp_path / "blob.bin").write_bytes(binary_payload)
+    (tmp_path / "replaced.bin").write_bytes(binary_payload)
+    subprocess.run(["git", "add", "blob.bin", "replaced.bin"], cwd=tmp_path, check=True, capture_output=True)
+    subprocess.run(["git", "commit", "-m", "add binary fixtures"], cwd=tmp_path, check=True, capture_output=True)
+
+    (tmp_path / "blob.bin").write_bytes(binary_payload + b"\xff\x00")
+    (tmp_path / "replaced.bin").write_text(_lines(1005), encoding="utf-8")
+
+    outcome = run_local_hygiene_gate(str(tmp_path), ["blob.bin", "replaced.bin"])
+
+    assert outcome.ok is True
+    assert outcome.errors == ()

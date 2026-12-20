@@ -30,7 +30,15 @@ class LocalHygieneGateOutcome:
 def _default_run(repo_dir: str) -> RunCommand:
     def _run(args: list[str]) -> subprocess.CompletedProcess[str]:
         try:
-            return subprocess.run(args, cwd=repo_dir, capture_output=True, text=True, check=False)
+            return subprocess.run(
+                args,
+                cwd=repo_dir,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                check=False,
+            )
         except OSError as exc:
             return missing_tool_result(args, exc)
 
@@ -117,7 +125,7 @@ def _validate_json_with_stdlib(repo_dir: str, rel_path: str) -> str | None:
 def _check_single_json_file(repo_dir: str, rel_path: str, has_jq: bool, run: RunCommand) -> str | None:
     if not has_jq:
         return _validate_json_with_stdlib(repo_dir, rel_path)
-    result = run(["jq", "-e", "empty", rel_path])
+    result = run(["jq", "empty", "--", rel_path])
     if result.returncode == 0:
         return None
     if result.returncode == MISSING_TOOL_EXIT_CODE:
@@ -141,17 +149,19 @@ def _check_json_files(repo_dir: str, json_files: list[str], run: RunCommand) -> 
 def _check_large_file_growth(repo_dir: str, existing_files: list[str], base_ref: str, run: RunCommand) -> list[str]:
     errors: list[str] = []
     for rel_path in existing_files:
+        try:
+            current_text = (Path(repo_dir) / rel_path).read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            continue
+        current_lines = len(current_text.splitlines())
+        if current_lines <= LARGE_FILE_LINE_THRESHOLD:
+            continue
         base = run(["git", "show", f"{base_ref}:{rel_path}"])
         if base.returncode != 0:
             continue
         base_lines = len(base.stdout.splitlines())
         if base_lines <= LARGE_FILE_LINE_THRESHOLD:
             continue
-        try:
-            current_text = (Path(repo_dir) / rel_path).read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError):
-            continue
-        current_lines = len(current_text.splitlines())
         if current_lines > base_lines:
             errors.append(
                 f"Large file growth blocked for {rel_path}: grew from {base_lines} to {current_lines} lines "

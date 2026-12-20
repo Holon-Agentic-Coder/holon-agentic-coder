@@ -27,12 +27,12 @@ from sandbox_executor.orchestration.superseded_pr_settlement import (
 )
 
 _ROW = SlotRow(slot_id="slot-1", agent="agent-1", model="model-1", runner_class="local", env_var_names=(), enabled=True)
+_PR_URL = "https://github.com/org/repo/pull/9"
 
 
 class _FakeClock:
     def __init__(self) -> None:
-        self.now = 0.0
-        self.sleeps: list[float] = []
+        self.now, self.sleeps = 0.0, []
 
     def clock(self) -> float:
         return self.now
@@ -52,9 +52,7 @@ class _RecordingContext:
 
 class _RecordingGh:
     def __init__(self, payload: Any, returncode: int = 0) -> None:
-        self._payload = payload
-        self._returncode = returncode
-        self.calls: list[list[str]] = []
+        self._payload, self._returncode, self.calls = payload, returncode, []
 
     def __call__(self, args: Sequence[str]) -> subprocess.CompletedProcess[str]:
         self.calls.append(list(args))
@@ -88,10 +86,8 @@ class _FakeEventHubClient(EventHubClient):
         open_prs_error: Exception | None = None,
     ) -> None:
         super().__init__()
-        self._pr_response = pr_response
-        self._pr_error = pr_error
-        self._open_prs_response = open_prs_response
-        self._open_prs_error = open_prs_error
+        self._pr_response, self._pr_error = pr_response, pr_error
+        self._open_prs_response, self._open_prs_error = open_prs_response, open_prs_error
         self.get_pr_calls: list[tuple[int, str | None]] = []
         self.list_open_prs_calls: list[str | None] = []
 
@@ -133,8 +129,12 @@ def test_ci_wait_uses_event_waiter_without_calling_sleep(waiter_return: bool) ->
         return waiter_return
 
     statuses = [_ci_status(pending=0, passed=1)]
-    policy = CiWaitPolicy(budget_seconds=60.0, poll_interval=5.0, clock=clock.clock, sleep=clock.sleep, event_waiter=waiter)
-    final_status, result = wait_for_pending_ci(cast(Any, _RecordingContext()), statuses.pop, _ci_status(pending=1), policy)
+    policy = CiWaitPolicy(
+        budget_seconds=60.0, poll_interval=5.0, clock=clock.clock, sleep=clock.sleep, event_waiter=waiter
+    )
+    final_status, result = wait_for_pending_ci(
+        cast(Any, _RecordingContext()), statuses.pop, _ci_status(pending=1), policy
+    )
 
     assert final_status["all_passed"] is True
     assert result.exhausted is False
@@ -143,7 +143,9 @@ def test_ci_wait_uses_event_waiter_without_calling_sleep(waiter_return: bool) ->
     assert clock.sleeps == []
 
 
-@pytest.mark.parametrize("error", [OSError("missing socket"), RuntimeError("disconnected"), EventHubClientError("down")])
+@pytest.mark.parametrize(
+    "error", [OSError("missing socket"), RuntimeError("disconnected"), EventHubClientError("down")]
+)
 def test_ci_wait_falls_back_to_sleep_on_event_waiter_error(error: Exception) -> None:
     clock = _FakeClock()
     waiter_calls: list[float] = []
@@ -154,13 +156,11 @@ def test_ci_wait_falls_back_to_sleep_on_event_waiter_error(error: Exception) -> 
 
     statuses = [_ci_status(pending=0, passed=1)]
     policy = CiWaitPolicy(
-        budget_seconds=60.0,
-        poll_interval=5.0,
-        clock=clock.clock,
-        sleep=clock.sleep,
-        event_waiter=failing_waiter,
+        budget_seconds=60.0, poll_interval=5.0, clock=clock.clock, sleep=clock.sleep, event_waiter=failing_waiter
     )
-    final_status, result = wait_for_pending_ci(cast(Any, _RecordingContext()), statuses.pop, _ci_status(pending=1), policy)
+    final_status, result = wait_for_pending_ci(
+        cast(Any, _RecordingContext()), statuses.pop, _ci_status(pending=1), policy
+    )
 
     assert final_status["all_passed"] is True
     assert result.exhausted is False
@@ -179,11 +179,7 @@ def test_ci_wait_falls_back_to_sleep_on_event_waiter_error(error: Exception) -> 
     ],
 )
 def test_post_merge_runner_reads_event_hub_without_gh_calls(
-    tmp_path: Path,
-    pr_ref: str,
-    snapshot: dict[str, Any],
-    expected_repo: str,
-    expected_merged: bool,
+    tmp_path: Path, pr_ref: str, snapshot: dict[str, Any], expected_repo: str, expected_merged: bool
 ) -> None:
     gh, moves, log = _RecordingGh({"state": "OPEN"}), _RecordingMoves(), _RecordingLog()
     client = _FakeEventHubClient(pr_response=snapshot)
@@ -192,10 +188,7 @@ def test_post_merge_runner_reads_event_hub_without_gh_calls(
     assert runner.after_verified(_ROW, "42", pr_ref) is expected_merged
     assert client.get_pr_calls == [(17, expected_repo)]
     assert gh.calls == []
-    if expected_merged:
-        assert moves.calls == [(EVENT_POST_MERGE, "42", "slot-1", 50.0)]
-    else:
-        assert moves.calls == []
+    assert moves.calls == ([(EVENT_POST_MERGE, "42", "slot-1", 50.0)] if expected_merged else [])
 
 
 def test_post_merge_runner_falls_back_to_gh_on_event_hub_error(tmp_path: Path) -> None:
@@ -218,7 +211,7 @@ def test_read_open_pull_requests_uses_event_hub_and_files_by_pr_without_gh_calls
                     "number": 5,
                     "headRefName": "feature/five",
                     "body": "Closes #12",
-                    "comments": [{"body": "hello"}],
+                    "comments": [{"body": "hi"}],
                     "isDraft": True,
                 },
                 {
@@ -229,10 +222,7 @@ def test_read_open_pull_requests_uses_event_hub_and_files_by_pr_without_gh_calls
                     "draft": False,
                 },
             ],
-            "files_by_pr": {
-                "5": [{"path": "a.py"}, {"filename": "b/c.py"}],
-                "6": ["d.py"],
-            },
+            "files_by_pr": {"5": [{"path": "a.py"}, {"filename": "b/c.py"}], "6": ["d.py"]},
         }
     )
 
@@ -245,18 +235,13 @@ def test_read_open_pull_requests_uses_event_hub_and_files_by_pr_without_gh_calls
             number=5,
             card_id="12",
             body="Closes #12",
-            comments=("hello",),
+            comments=("hi",),
             files=("a.py", "b/c.py"),
             is_draft=True,
             head_ref_name="feature/five",
         ),
         HeadedPullRequest(
-            number=6,
-            card_id="34",
-            body="Refs #34",
-            files=("d.py",),
-            head_ref_name="fork/six",
-            is_cross_repository=True,
+            number=6, card_id="34", body="Refs #34", files=("d.py",), head_ref_name="fork/six", is_cross_repository=True
         ),
     )
 
@@ -283,53 +268,40 @@ def test_read_open_pull_requests_falls_back_to_gh_on_error_or_invalid_rows(clien
     ("snapshot", "expected"),
     [
         (
-            {
-                "pr": {
-                    "state": "MERGED",
-                    "url": "https://github.com/org/repo/pull/9",
-                    "mergeCommit": {"oid": "abc123"},
-                    "comments": [],
-                }
-            },
-            ReplacementSnapshot(state=REPLACEMENT_MERGED, url="https://github.com/org/repo/pull/9", merge_commit="abc123"),
+            {"pr": {"state": "MERGED", "url": _PR_URL, "mergeCommit": {"oid": "abc123"}, "comments": []}},
+            ReplacementSnapshot(state=REPLACEMENT_MERGED, url=_PR_URL, merge_commit="abc123"),
         ),
         (
             {
                 "pr": {
                     "state": "closed",
                     "merged": True,
-                    "html_url": "https://github.com/org/repo/pull/9",
+                    "html_url": _PR_URL,
                     "merge_commit_sha": "def456",
                     "comments": [],
                 }
             },
-            ReplacementSnapshot(state=REPLACEMENT_MERGED, url="https://github.com/org/repo/pull/9", merge_commit="def456"),
+            ReplacementSnapshot(state=REPLACEMENT_MERGED, url=_PR_URL, merge_commit="def456"),
         ),
         (
             {
                 "pr": {
                     "state": "closed",
                     "merged": False,
-                    "html_url": "https://github.com/org/repo/pull/9",
+                    "html_url": _PR_URL,
                     "comments": [{"body": f"{closed_by_marker(12)}\nsuperseded"}],
                 }
             },
-            ReplacementSnapshot(
-                state=REPLACEMENT_CLOSED_UNMERGED,
-                url="https://github.com/org/repo/pull/9",
-                merge_commit="",
-                closed_by=12,
-            ),
+            ReplacementSnapshot(state=REPLACEMENT_CLOSED_UNMERGED, url=_PR_URL, merge_commit="", closed_by=12),
         ),
         (
-            {"pr": {"state": "open", "html_url": "https://github.com/org/repo/pull/9", "comments": []}},
-            ReplacementSnapshot(state=REPLACEMENT_OPEN, url="https://github.com/org/repo/pull/9", merge_commit=""),
+            {"pr": {"state": "open", "html_url": _PR_URL, "comments": []}},
+            ReplacementSnapshot(state=REPLACEMENT_OPEN, url=_PR_URL, merge_commit=""),
         ),
     ],
 )
 def test_read_replacement_uses_event_hub_when_comments_present(
-    snapshot: dict[str, Any],
-    expected: ReplacementSnapshot,
+    snapshot: dict[str, Any], expected: ReplacementSnapshot
 ) -> None:
     gh = _RecordingGh({})
     client = _FakeEventHubClient(pr_response=snapshot)
@@ -345,28 +317,16 @@ def test_read_replacement_uses_event_hub_when_comments_present(
     "client",
     [
         _FakeEventHubClient(pr_error=EventHubClientError("unavailable")),
-        _FakeEventHubClient(pr_response={"pr": {"state": "closed", "html_url": "https://github.com/org/repo/pull/9"}}),
-        _FakeEventHubClient(
-            pr_response={"pr": {"state": "closed", "html_url": "https://github.com/org/repo/pull/9", "comments": None}}
-        ),
+        _FakeEventHubClient(pr_response={"pr": {"state": "closed", "html_url": _PR_URL}}),
+        _FakeEventHubClient(pr_response={"pr": {"state": "closed", "html_url": _PR_URL, "comments": None}}),
     ],
 )
 def test_read_replacement_falls_back_to_gh_on_error_or_missing_comments(client: _FakeEventHubClient) -> None:
     gh = _RecordingGh(
-        {
-            "state": "CLOSED",
-            "url": "https://github.com/org/repo/pull/9",
-            "mergeCommit": None,
-            "comments": [{"body": closed_by_marker(15)}],
-        }
+        {"state": "CLOSED", "url": _PR_URL, "mergeCommit": None, "comments": [{"body": closed_by_marker(15)}]}
     )
 
     result = read_replacement(gh, 9, event_client=client, repo="org/repo")
 
-    assert result == ReplacementSnapshot(
-        state=REPLACEMENT_CLOSED_UNMERGED,
-        url="https://github.com/org/repo/pull/9",
-        merge_commit="",
-        closed_by=15,
-    )
+    assert result == ReplacementSnapshot(state=REPLACEMENT_CLOSED_UNMERGED, url=_PR_URL, merge_commit="", closed_by=15)
     assert gh.calls == [["pr", "view", "9", "--json", "state,url,mergeCommit,comments"]]

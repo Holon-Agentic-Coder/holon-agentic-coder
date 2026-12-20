@@ -136,3 +136,95 @@ def test_open_pull_request_files_are_none_on_failure(tmp_path: Path) -> None:
 
 def test_finished_flows_are_read_from_flow_state_not_the_feed(tmp_path: Path) -> None:
     assert _feed(tmp_path, _Gh()).read_finished_flows() == ()
+
+
+def test_only_cards_returns_named_ready_cards_without_reading_other_cards(tmp_path: Path) -> None:
+    looked_up: list[str] = []
+
+    def recording_intent_files(intent_dir: Path, entry: WorkEntry) -> tuple[str, str]:
+        looked_up.append(entry.entry_id)
+        return _intent_files(intent_dir, entry)
+
+    reports: list[str] = []
+    gh = _items_gh(_item(10), _item(20), _item(30), _item(40))
+    feed = ProjectCardFeed(
+        gh,
+        ("owner", 2),
+        _REPO,
+        tmp_path,
+        recording_intent_files,
+        only_cards=frozenset({20, 40}),
+        report=reports.append,
+    )
+    cards = feed.read_intent_cards()
+    assert cards == (
+        {
+            "entry_id": "20",
+            "files": [],
+            "launch_ready": False,
+            "needs_draft": True,
+            "acceptance_unmet": False,
+            "blocked_by": [],
+            "attempt_count": 0,
+        },
+        {
+            "entry_id": "40",
+            "files": [],
+            "launch_ready": False,
+            "needs_draft": True,
+            "acceptance_unmet": False,
+            "blocked_by": [],
+            "attempt_count": 0,
+        },
+    )
+    assert looked_up == ["20", "40"]
+    assert reports == []
+
+
+def test_only_cards_reports_each_unpicked_reason_once_across_passes(tmp_path: Path) -> None:
+    looked_up: list[str] = []
+
+    def recording_intent_files(intent_dir: Path, entry: WorkEntry) -> tuple[str, str]:
+        looked_up.append(entry.entry_id)
+        return _intent_files(intent_dir, entry)
+
+    parent_body = "## Acceptance\n- [ ] part one (slice: #91)\n"
+    blocked_body = "## Blocked\n- #21\n- other/repo#22\n"
+    gh = _items_gh(
+        _item(1, status="Todo"),
+        _item(3, state="CLOSED"),
+        _item(4, repository="other/repo"),
+        _item(5, body=parent_body),
+        _item(6, body=blocked_body),
+        _item(99),
+    )
+    reports: list[str] = []
+    feed = ProjectCardFeed(
+        gh,
+        ("owner", 2),
+        _REPO,
+        tmp_path,
+        recording_intent_files,
+        only_cards=frozenset({1, 2, 3, 4, 5, 6}),
+        report=reports.append,
+    )
+    assert feed.read_intent_cards() == ()
+    assert feed.read_intent_cards() == ()
+    assert looked_up == []
+    assert reports == [
+        "watch-slots: --card 1 not picked: status is Todo, not Ready",
+        "watch-slots: --card 2 not picked: not on the project",
+        "watch-slots: --card 3 not picked: not an open issue",
+        "watch-slots: --card 4 not picked: not on the project",
+        "watch-slots: --card 5 not picked: parent card",
+        "watch-slots: --card 6 not picked: blocked by #21, other/repo#22",
+    ]
+
+
+def test_unfiltered_feed_retains_blocked_cards_and_emits_no_reports(tmp_path: Path) -> None:
+    reports: list[str] = []
+    gh = _items_gh(_item(10), _item(11, body="## Blocked\n- #21\n"))
+    feed = ProjectCardFeed(gh, ("owner", 2), _REPO, tmp_path, _intent_files, only_cards=None, report=reports.append)
+    cards = feed.read_intent_cards()
+    assert [(card["entry_id"], card["blocked_by"]) for card in cards] == [("10", []), ("11", ["#21"])]
+    assert reports == []

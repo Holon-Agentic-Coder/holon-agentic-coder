@@ -16,6 +16,7 @@ from sandbox_executor.cli.commands._flow_resume import (
 )
 from sandbox_executor.exit_errors import CliRefusal
 from sandbox_executor.flow import FlowContext, FlowStage
+from sandbox_executor.flow.checkpoint_discovery import _checkpoint_names
 from sandbox_executor.flow.github.issues import GitHubIssues, load_open_issue
 from sandbox_executor.flow.github.pr_links import IssueReference, qualify_issue_reference
 from sandbox_executor.flow.github.watch_merges import MergeWatchError, repo_from_remote
@@ -25,9 +26,32 @@ from sandbox_executor.issue_intent import IssueIntentError, intent_from_issue
 from sandbox_executor.issue_overlap import overlap_refusal
 from sandbox_executor.issue_scope import infer_scope, scope_fields, tracked_paths
 from sandbox_executor.launcher import coherence
+from sandbox_executor.ref_names import root_intent_slug
 from sandbox_executor.review_ensemble import DEFAULT_ENSEMBLE_SIZE
 
 logger = logging.getLogger(__name__)
+
+_PLACEHOLDER_SLUGS = ("unknown", "default")
+
+
+def _seed_issue_slug(intent: dict[str, Any], issue_number: int) -> str:
+    return root_intent_slug(intent, intent["goal"] or "task") or f"issue-{issue_number}"
+
+
+def _restore_checkpoint_slug(checkpoint: Any, context: Any) -> None:
+    intent_data = getattr(context, "intent_data", None)
+    if not isinstance(intent_data, dict) or intent_data.get("slug"):
+        return
+    checkpoint_slug = getattr(checkpoint, "intent_slug", None)
+    if isinstance(checkpoint_slug, str):
+        stripped = checkpoint_slug.strip()
+        if stripped and stripped not in _PLACEHOLDER_SLUGS:
+            intent_data["slug"] = stripped
+            return
+    if intent_data.get("branch"):
+        derived_slug, _ = _checkpoint_names(intent_data)
+        if derived_slug and derived_slug != "default":
+            intent_data["slug"] = derived_slug
 
 
 def _load_resume_checkpoint(checkpoint_path: str) -> Any:
@@ -48,6 +72,7 @@ def _resolve_checkpoint_and_intent(
     if args.checkpoint:
         checkpoint = _load_resume_checkpoint(args.checkpoint)
         context = checkpoint.context
+        _restore_checkpoint_slug(checkpoint, context)
         apply_intent_amendment(args, context, args.checkpoint)
         if not args.from_stage and checkpoint.current_stage != FlowStage.COMPLETED:
             args.from_stage = checkpoint.current_stage.value
@@ -149,7 +174,12 @@ def _intent_from_issue(args: argparse.Namespace) -> dict[str, Any]:
     body = str(context.get("body") or "")
     inferred_files = infer_scope(body, tracked_paths(args.target_worktree))
     inferred_scope = scope_fields(inferred_files)
-    seeded = {**intent, **inferred_scope, **issue_assumption_fields(inferred_files, intent["acceptance_criteria"])}
+    seeded = {
+        **intent,
+        "slug": _seed_issue_slug(intent, args.issue.number),
+        **inferred_scope,
+        **issue_assumption_fields(inferred_files, intent["acceptance_criteria"]),
+    }
     overlap = overlap_refusal(
         qualified,
         seeded,

@@ -7,7 +7,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
-from sandbox_executor.orchestration.card_moves import EVENT_LAUNCH, EVENT_PARK, CardMover
+from sandbox_executor.orchestration.card_moves import EVENT_LAUNCH, CardMover
 from sandbox_executor.orchestration.flow_exit import FlowExitClassification, classify_flow_exit, read_flow_state
 from sandbox_executor.orchestration.github_budget import GitHubRequestBudget
 from sandbox_executor.orchestration.host_limits import HostReading, admissible_runner_classes, stdlib_host_reading
@@ -25,6 +25,11 @@ from sandbox_executor.orchestration.slot_card_launcher import (
 )
 from sandbox_executor.orchestration.slot_card_moves import SlotCardMoves
 from sandbox_executor.orchestration.slot_drafting import DRAFTING_PICK_CLASS, DraftDispatcher
+from sandbox_executor.orchestration.slot_exit_settlement import (
+    park_halted_card,
+    record_busy_slots,
+    resolve_exit_state,
+)
 from sandbox_executor.orchestration.slot_gate import open_rows
 from sandbox_executor.orchestration.slot_keeper import (
     SlotQueueItem,
@@ -145,6 +150,7 @@ class SlotOrchestrator:
         self._fill_open_slots(rows, state, now)
         self._retain_pending(state)
         self._record_idle(state, now)
+        record_busy_slots(self._ledger, self._running, now)
         return build_status_payload(
             slots=status_slots(rows, self._running, self._draining, self._state_dir),
             queue=status_queue(state.remaining, state.skipped),
@@ -186,7 +192,7 @@ class SlotOrchestrator:
         self, running: dict[str, WorkEntry], exit_codes: Mapping[str, int], rows: Mapping[str, SlotRow], now: float
     ) -> None:
         for slot_id in list(running):
-            state = read_flow_state(self._flow_state_dir, slot_id)
+            state = resolve_exit_state(self._flow_state_dir, slot_id, exit_codes)
             if state is None:
                 continue
             if not self._stage_budgets.settle_exit(slot_id, running.get(slot_id), state, now):
@@ -217,15 +223,7 @@ class SlotOrchestrator:
         elif action == "requeue_resume":
             self._pending.append(WorkEntry(entry_id=f"resume:{slot_id}", pick_class="resumable_halted"))
         else:
-            if slot_id not in self._ledger.park_notified_slot_ids():
-                self._ledger.record_park_notification(slot_id=slot_id, entry_id=f"park:{slot_id}", timestamp=now)
-            running_entry = self._running.get(slot_id)
-            # why: notify rows never clear, so a relaunched slot parks again; the card move dedupes on the launch
-            # why: the fallback park id names a slot, not a card, so card_id_for_entry gives it no card by construction
-            if not self._card_moves.park_recorded_since_launch(slot_id):
-                self._card_moves.record(
-                    EVENT_PARK, running_entry.entry_id if running_entry else f"park:{slot_id}", slot_id, now
-                )
+            park_halted_card(self._ledger, self._card_moves, slot_id, self._running.get(slot_id), now)
 
     def _fill_open_slots(self, rows: tuple[SlotRow, ...], state: _PassState, now: float) -> None:
         self._budget.refresh()

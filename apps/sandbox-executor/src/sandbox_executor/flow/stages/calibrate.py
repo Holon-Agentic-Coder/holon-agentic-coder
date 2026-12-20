@@ -251,7 +251,6 @@ def _finish_calibration(
 ) -> StageResult:
     report_dict = outcome.report_dict
     promoted_candidates = outcome.promoted_candidates
-    end_time = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
     pushed, stale_warning = False, None
     # why: run_stage5 raises on every calibration failure, so reaching here means the report was generated.
     publish_attempted = not context.dry_run and bool(context.calibrated_branch)
@@ -272,6 +271,7 @@ def _finish_calibration(
     _log_calibration_complete(context, calibrated_head)
     # why: deliberate: a pending or unmeasured verdict stays SUCCESS and is logged in ci_verdict
     blocked = reverified["verdict"] == RED
+    end_time = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
     result = StageResult(
         stage=FlowStage.CALIBRATE,
         status=StageStatus.FAILED if blocked else StageStatus.SUCCESS,

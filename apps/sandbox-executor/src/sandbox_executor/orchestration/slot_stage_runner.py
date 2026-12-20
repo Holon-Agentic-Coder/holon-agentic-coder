@@ -11,6 +11,7 @@ from sandbox_executor.orchestration.flow_exit import FlowExitClassification
 from sandbox_executor.orchestration.launch_ledger import FAILED_OUTCOME, LaunchLedger, LaunchRecord
 from sandbox_executor.orchestration.slot_card_moves import SlotCardMoves, card_id_for_entry
 from sandbox_executor.orchestration.slot_drafting import DraftDispatcher
+from sandbox_executor.orchestration.slot_exit_settlement import halt_cause_from_state
 from sandbox_executor.orchestration.slot_lifecycle import (
     OUTCOME_ADVANCED,
     OUTCOME_STOPPED,
@@ -124,7 +125,17 @@ class StageExitHooks:
         if classification.flow_class == _UNRECOGNISED_FLOW_CLASS:
             halt_text = json.dumps(state, sort_keys=True)
             return self.halt_unrecognised(row, entry.entry_id if entry else f"park:{row.slot_id}", halt_text)
-        return None
+        record = StageRecord(
+            slot_id=row.slot_id,
+            card_id=entry.entry_id if entry else f"park:{row.slot_id}",
+            stage=str(state.get("stage") or "flow"),
+            agent=row.agent,
+            model=row.model,
+            outcome=OUTCOME_ADVANCED if classification.flow_class == "ready" else OUTCOME_STOPPED,
+            detail=halt_cause_from_state(state, classification),
+        )
+        self.log.append(record, self.now())
+        return record
 
 
 def acceptance_verified(record: StageRecord | None) -> bool:

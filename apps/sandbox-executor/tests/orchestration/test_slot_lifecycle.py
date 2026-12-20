@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 from sandbox_executor.orchestration.slot_drafting import DRAFTING_PICK_CLASS
 from sandbox_executor.orchestration.slot_lifecycle import (
@@ -37,6 +39,7 @@ from sandbox_executor.orchestration.work_queue import WorkEntry
 
 _INTENT_FILES = ("intents/x.md", "intents/x.coverage.md")
 _READY_PICK_CLASS = "ready"
+_Paths = tuple[str, ...]
 
 
 class _Actions:
@@ -53,6 +56,7 @@ class _Actions:
         self.launches = launches
         self.finished = finished
         self.merges = merges
+        self.allowed = _INTENT_FILES
         self.calls: list[str] = []
 
     def pick(self, row: SlotRow) -> WorkEntry | None:
@@ -61,7 +65,7 @@ class _Actions:
 
     def intent_files(self, entry: WorkEntry) -> tuple[str, ...]:
         self.calls.append("intent_files")
-        return _INTENT_FILES
+        return self.allowed
 
     def readiness_refusal(self, entry: WorkEntry) -> str | None:
         self.calls.append("readiness_refusal")
@@ -101,8 +105,8 @@ def _card(pick_class: str = DRAFTING_PICK_CLASS) -> WorkEntry:
     return WorkEntry("card-1", pick_class)
 
 
-def _lifecycle(actions: _Actions, queue: _Queue) -> SlotLifecycle:
-    return SlotLifecycle(actions, ModelJobDispatcher(queue))
+def _lifecycle(actions: _Actions, queue: _Queue, root: Path | str | None = None) -> SlotLifecycle:
+    return SlotLifecycle(actions, ModelJobDispatcher(queue), root=root)
 
 
 def _stages_and_outcomes(records: tuple[StageRecord, ...]) -> list[tuple[str, str]]:
@@ -310,3 +314,36 @@ def test_diagnose_records_a_diagnose_stage_on_the_slot_model() -> None:
     record = _lifecycle(_Actions(None), queue).diagnose(_row("slot-g", "codex", "gpt"), "card-8", "boom")
     assert record == StageRecord("slot-g", "card-8", STAGE_DIAGNOSE, "codex", "gpt", OUTCOME_ADVANCED)
     assert queue.jobs == [ModelJob(JOB_DIAGNOSE_HALT, "card-8", "slot-g", "codex", "gpt", {"halt_text": "boom"})]
+
+
+def _draft(written: _Paths, allowed: _Paths = _INTENT_FILES, root: Path | str | None = None) -> StageRecord:
+    actions = _Actions(None)
+    actions.allowed = allowed
+    return _lifecycle(actions, _Queue(JobResult(ok=True, written_paths=written)), root).draft_entry(_row(), _card())
+
+
+@pytest.mark.parametrize("case", ["abs_written", "dot_written", "abs_allowed"])
+def test_draft_accepts_normalised_paths(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str) -> None:
+    monkeypatch.chdir(tmp_path)
+    abs_paths = tuple(str(tmp_path / p) for p in _INTENT_FILES)
+    written = abs_paths if case == "abs_written" else tuple(f"./{p}" for p in _INTENT_FILES)
+    written, allowed = (_INTENT_FILES, abs_paths) if case == "abs_allowed" else (written, _INTENT_FILES)
+    record = _draft(written, allowed)
+    assert (record.stage, record.outcome) == (STAGE_DRAFT, OUTCOME_ADVANCED)
+
+
+@pytest.mark.parametrize("raw", ["src/app.py", "ABS:src/app.py", "intents/../src/app.py"])
+def test_draft_rejects_unlisted_paths(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, raw: str) -> None:
+    monkeypatch.chdir(tmp_path)
+    record = _draft((offending := str(tmp_path / raw[4:]) if raw.startswith("ABS:") else raw,))
+    assert (record.outcome, offending in record.detail) == (OUTCOME_STOPPED, True)
+
+
+@pytest.mark.parametrize("as_str", [False, True])
+def test_draft_resolves_against_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, as_str: bool) -> None:
+    monkeypatch.chdir(tmp_path)
+    repo_root = tmp_path / "repo"
+    root: Path | str = str(repo_root) if as_str else repo_root
+    ok = _draft(tuple(str(repo_root / p) for p in _INTENT_FILES), root=root)
+    bad = _draft((bad_path := str(tmp_path / _INTENT_FILES[0]),), root=root)
+    assert (ok.outcome, bad.outcome, bad_path in bad.detail) == (OUTCOME_ADVANCED, OUTCOME_STOPPED, True)

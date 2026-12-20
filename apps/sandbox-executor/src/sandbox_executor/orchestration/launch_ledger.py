@@ -7,6 +7,7 @@ from typing import Any
 
 LAUNCH_ROW = "launch"
 IDLE_ROW = "idle"
+BUSY_ROW = "busy"
 NOTIFY_ROW = "notify"
 CARD_MOVE_ROW = "card_move"
 LAUNCHED_OUTCOME = "launched"
@@ -92,6 +93,9 @@ class LaunchLedger:
 
     def record_idle(self, *, slot_id: str, cause: str, timestamp: float) -> None:
         self._append({"kind": IDLE_ROW, "slot_id": slot_id, "cause": cause, "timestamp": timestamp})
+
+    def record_busy(self, *, slot_id: str, entry_id: str, timestamp: float) -> None:
+        self._append({"kind": BUSY_ROW, "slot_id": slot_id, "entry_id": entry_id, "timestamp": timestamp})
 
     def record_park_notification(self, *, slot_id: str, entry_id: str, timestamp: float) -> None:
         self._append({"kind": NOTIFY_ROW, "slot_id": slot_id, "entry_id": entry_id, "timestamp": timestamp})

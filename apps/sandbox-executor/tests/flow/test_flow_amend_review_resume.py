@@ -9,10 +9,14 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from sandbox_executor import review_accounting
 from sandbox_executor.cli import main
 from sandbox_executor.flow import FlowContext, FlowStage, StageResult, StageStatus
+from sandbox_executor.flow.checkpoint import load_checkpoint
 from sandbox_executor.flow.end_of_flow_sync import EndOfFlowSyncResult
 from sandbox_executor.flow.pipeline import PipelineEngine
+from sandbox_executor.flow.review.ci_inspection import CiInspection
+from sandbox_executor.flow.review.ci_inspection import inspect_ci as real_inspect_ci
 from sandbox_executor.intent_refresh import SELF_EXPLAINING_MARKER
 from sandbox_executor.review_ensemble_types import (
     ConsensusVerdict,
@@ -170,7 +174,7 @@ def _stub_pipeline_boundaries(monkeypatch: pytest.MonkeyPatch, harness: ReviewRe
         **kwargs: Any,
     ) -> None:
         harness.captured_runs.append({"context": context, "from_stage": from_stage, "checkpoint_path": checkpoint_path})
-        original_init(self, context, from_stage=from_stage, checkpoint_path=checkpoint_path, *args, **kwargs)
+        original_init(self, context, from_stage, checkpoint_path, *args, **kwargs)
 
     def unexpected_stage(name: str) -> StageResult:
         harness.skipped_stage_calls.append(name)
@@ -217,8 +221,30 @@ def _stub_review_boundaries(monkeypatch: pytest.MonkeyPatch, harness: ReviewResu
     )
     monkeypatch.setattr(
         "sandbox_executor.flow.review.loop_iteration.run_ensemble",
-        lambda request, *args, **kwargs: _approved_reviewers(request.ensemble_size),
+        lambda request, *, size=3, **kwargs: _approved_reviewers(size),
     )
+    def fake_inspect_ci(inputs: Any, context: FlowContext) -> CiInspection:
+        if inputs.effective_dry_run:
+            return real_inspect_ci(inputs, context)
+        return CiInspection(
+            ci_status={
+                "source": "github_cli",
+                "all_passed": True,
+                "measured": True,
+                "total": 1,
+                "passed": 1,
+                "failed": 0,
+                "pending": 0,
+            },
+            ci_wait=None,
+            tests_failed=False,
+            tests_not_measured=False,
+            ci_green=True,
+            ci_finding=False,
+            decides=True,
+        )
+
+    monkeypatch.setattr("sandbox_executor.flow.review.loop_iteration.inspect_ci", fake_inspect_ci)
 
 
 def _run_flow_cli(monkeypatch: pytest.MonkeyPatch, argv: list[str]) -> int:
@@ -250,3 +276,84 @@ def review_resume_harness(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Re
     _stub_pipeline_boundaries(monkeypatch, harness)
     _stub_review_boundaries(monkeypatch, harness)
     return harness
+
+
+def test_scope_only_amendment_at_review_resumes_existing_branch_and_updates_pr(
+    monkeypatch: pytest.MonkeyPatch, review_resume_harness: ReviewResumeHarness
+) -> None:
+    exit_code = _run_flow_cli(
+        monkeypatch,
+        [
+            "holon",
+            "flow",
+            review_resume_harness.amended_intent_file,
+            "--checkpoint",
+            review_resume_harness.checkpoint_path,
+            "--amend-intent",
+        ],
+    )
+
+    assert exit_code == 0
+    assert len(review_resume_harness.captured_runs) == 1
+    run = review_resume_harness.captured_runs[0]
+    context: FlowContext = run["context"]
+    assert run["from_stage"] == "review"
+    assert review_resume_harness.skipped_stage_calls == []
+    assert context.execution_branch == _EXEC_BRANCH
+
+    review_result = context.stage_results["review"]
+    assert review_result.status == StageStatus.APPROVED
+    pr_payload = review_result.payload["pr"]
+    assert pr_payload["pr_number"] == _EXISTING_PR
+    assert pr_payload["action"] == "edit"
+    assert pr_payload["success"] is True
+
+    open_calls = [args for name, args in review_resume_harness.github.calls if name == "open_or_update"]
+    assert len(open_calls) == 1
+    assert open_calls[0][0] == _EXEC_BRANCH
+
+    saved = load_checkpoint(review_resume_harness.checkpoint_path).context
+    assert saved.execution_branch == _EXEC_BRANCH
+    assert review_accounting.review_generation(saved) == 3
+    assert any(_BUDGET_RESET_LOG in line for line in saved.logs)
+    assert 0 < saved.review_iterations_done < _SPENT_ITERATIONS
+
+    assert len(review_resume_harness.amendment_rows) == 1
+    row = review_resume_harness.amendment_rows[0]
+    assert row["status"] == "amended"
+    widened_paths = {entry["path"] for entry in row["scope_widening"]}
+    assert widened_paths == {"src/extra.py", "src/frozen.py"}
+
+
+def test_dry_run_scope_only_review_resume_keeps_execution_branch(
+    monkeypatch: pytest.MonkeyPatch, review_resume_harness: ReviewResumeHarness
+) -> None:
+    checkpoint_file = Path(review_resume_harness.checkpoint_path)
+    before_bytes = checkpoint_file.read_bytes()
+
+    exit_code = _run_flow_cli(
+        monkeypatch,
+        [
+            "holon",
+            "flow",
+            review_resume_harness.amended_intent_file,
+            "--checkpoint",
+            review_resume_harness.checkpoint_path,
+            "--amend-intent",
+            "--dry-run",
+        ],
+    )
+
+    assert exit_code == 0
+    assert len(review_resume_harness.captured_runs) == 1
+    run = review_resume_harness.captured_runs[0]
+    context: FlowContext = run["context"]
+    assert run["from_stage"] == "review"
+    assert review_resume_harness.skipped_stage_calls == []
+    assert context.execution_branch == _EXEC_BRANCH
+    assert review_accounting.review_generation(context) == 3
+    assert any(_BUDGET_RESET_LOG in line for line in context.logs)
+    assert context.review_iterations_done < _SPENT_ITERATIONS
+    assert review_resume_harness.amendment_rows == []
+    assert checkpoint_file.read_bytes() == before_bytes
+

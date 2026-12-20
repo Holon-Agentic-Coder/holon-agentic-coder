@@ -131,6 +131,19 @@ jobs:
             ${{ steps.bookkeeping.outputs.skip != 'true' && steps.macos_gate.outputs.skip != 'true' && 'error' ||
             'ignore' }}
 
+      - name: Run serial random-order unit tests (schedule)
+        if: steps.bookkeeping.outputs.skip != 'true' && steps.macos_gate.outputs.skip != 'true'
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          RUNNER_OS_LABEL: ${{ matrix.os }}
+          RANDOM_SEED: ${{ github.run_id }}
+        run: |
+          # why: test_ci_bookkeeping_wiring.py requires the exact gate guard on if:, so the schedule and ubuntu-latest filter runs in the shell.
+          if [ "$EVENT_NAME" = "schedule" ] && [ "$RUNNER_OS_LABEL" = "ubuntu-latest" ]; then
+            echo "Running serial random-order unit tests with HOLON_PYTEST_RANDOM_SEED=$RANDOM_SEED"
+            HOLON_PYTEST_RANDOM_SEED="$RANDOM_SEED" uv run pytest -v -l --tb=short -m "not integration_test and not stress"
+          fi
+
       - name: Full run completed
         if: steps.bookkeeping.outputs.skip != 'true' && steps.macos_gate.outputs.skip != 'true'
         run: echo "Every step of the full run passed."

@@ -32,6 +32,16 @@ def test_a_sub_intent_widens_to_a_root_scope_file() -> None:
     assert decision.paths_to_add == ("apps/x/b.py",)
 
 
+@pytest.mark.parametrize("marked", ["new: apps/x/c.py", "apps/x/c.py (new)"])
+def test_a_sub_intent_widens_to_a_new_marked_root_scope_file(marked: str) -> None:
+    intent = {"root_scope": ["apps/x/a.py", marked]}
+
+    decision = review_widen_decision(intent, _request("apps/x/c.py"), EFFECTIVE, frozenset())
+
+    assert decision.action == "widen"
+    assert decision.paths_to_add == ("apps/x/c.py",)
+
+
 def test_a_sub_intent_is_refused_a_file_outside_the_root_scope() -> None:
     decision = review_widen_decision(SUB_INTENT, _request("apps/y/other.py"), EFFECTIVE, frozenset())
 

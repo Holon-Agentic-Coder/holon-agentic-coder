@@ -9,16 +9,14 @@ from sandbox_executor.out_of_touch_set_evidence import (
     WidenDecision,
     decide,
     excluded_intent_entries,
+    intent_scope_entries,
 )
-from sandbox_executor.touch_set import TouchSet
+from sandbox_executor.touch_set import TouchSet, entry_matches
 
 
 def _paths_outside_root_scope(root_scope: list[Any], paths: Sequence[str]) -> list[str]:
-    # why: lazy import keeps entrypoint.review_loop from loading flow.stages at import time.
-    from sandbox_executor.flow.stages.root_scope_widening import outside_root_scope_files, root_scope_touch_set
-
-    declared = root_scope_touch_set(root_scope)
-    return list(paths) if declared is None else outside_root_scope_files(declared, paths)
+    declared = intent_scope_entries(root_scope)
+    return [path for path in paths if not any(entry_matches(entry, path) for entry in declared)]
 
 
 def _root_scope_refusal(intent_data: Mapping[str, Any], decision: WidenDecision) -> WidenDecision | None:

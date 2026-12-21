@@ -1,4 +1,5 @@
 import os
+import stat
 
 from sandbox_executor.github_token import (
     CommandRunner as CommandRunner,
@@ -11,7 +12,11 @@ from sandbox_executor.github_token import (
 )
 from sandbox_executor.launcher.antigravity_mounts import antigravity_session_mounts as antigravity_session_mounts
 from sandbox_executor.launcher.pi_mounts import get_pi_mounts as get_pi_mounts
+from sandbox_executor.orchestration.event_hub_client import DEFAULT_READ_SOCKET
 from sandbox_executor.runners import runner_spec_for
+
+ENV_EVENT_HUB_SOCKET = "HOLON_EVENT_HUB_SOCKET"
+CONTAINER_EVENT_HUB_SOCKET = "/run/holon/event-hub.sock"
 
 # why: --add-host only overrides name resolution inside the container; a direct request to 169.254.169.254 is not
 # why: blocked, and a per-container network-level block needs a host firewall rule a plain docker run cannot set.
@@ -56,3 +61,16 @@ def find_github_token() -> str | None:
 def get_agent_session_mounts(agent_id: str) -> list[str]:
     spec = runner_spec_for(agent_id)
     return [] if spec is None else spec.build_session_mounts(os.path.expanduser("~"))
+
+
+def event_hub_socket_mounts() -> list[str]:
+    raw_path = (os.environ.get(ENV_EVENT_HUB_SOCKET) or "").strip() or DEFAULT_READ_SOCKET
+    resolved = os.path.abspath(os.path.expanduser(raw_path))
+    try:
+        st = os.stat(resolved)
+    except OSError:
+        # why: skip mounting when absent so docker run never auto-creates a host directory at the socket path.
+        return []
+    if not (stat.S_ISSOCK(st.st_mode) or stat.S_ISREG(st.st_mode)):
+        return []
+    return ["-v", f"{resolved}:{CONTAINER_EVENT_HUB_SOCKET}:ro"]

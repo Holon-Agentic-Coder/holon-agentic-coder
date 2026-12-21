@@ -82,6 +82,8 @@ def forwarded_env(role: str, agent_id: str, pin_workspace: bool) -> dict[str, st
         env_to_forward["HOLON_AGENT"] = norm_agent_id
     # why: host already ran the readiness probe, so nested container invocations must not repeat it.
     env_to_forward["HOLON_SKIP_PREFLIGHT"] = "1"
+    # why: always point container CLIs at the fixed read-only mount target regardless of host socket path.
+    env_to_forward[mounts.ENV_EVENT_HUB_SOCKET] = mounts.CONTAINER_EVENT_HUB_SOCKET
     _default_local_pi_provider(env_to_forward, norm_agent_id)
     return env_to_forward
 

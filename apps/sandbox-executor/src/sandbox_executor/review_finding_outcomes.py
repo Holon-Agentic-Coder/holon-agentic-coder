@@ -18,10 +18,11 @@ def is_disposed(disposition: FindingDisposition) -> bool:
 
 
 def with_commit(dispositions: Iterable[FindingDisposition], head_sha: str | None) -> tuple[FindingDisposition, ...]:
-    return tuple(
+    stamped = tuple(
         replace(d, commit_sha=d.commit_sha or head_sha or None) if d.disposition == "applied" else d
         for d in dispositions
     )
+    return stamped
 
 
 def undisposed_findings(findings: Sequence[FindingRow], dispositions: Iterable[FindingDisposition]) -> list[FindingRow]:

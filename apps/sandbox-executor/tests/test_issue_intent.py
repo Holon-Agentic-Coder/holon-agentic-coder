@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import pytest
+from sandbox_executor.intent_refresh import SELF_EXPLAINING_SENTENCE, goal_states_self_explaining_code
 from sandbox_executor.issue_intent import IssueIntentError, acceptance_items, intent_from_issue
 
 
@@ -72,7 +73,24 @@ def test_intent_from_issue_returns_exactly_the_three_keys():
     issue = {"number": 7, "title": "  Seed the intent  ", "body": body}
     intent = intent_from_issue(issue)
     assert set(intent) == {"work_item", "goal", "acceptance_criteria"}
-    assert intent == {"work_item": 7, "goal": "Seed the intent", "acceptance_criteria": ["a", "c"]}
+    seeded_goal = f"Seed the intent {SELF_EXPLAINING_SENTENCE}"
+    assert intent == {"work_item": 7, "goal": seeded_goal, "acceptance_criteria": ["a", "c"]}
+
+
+def test_the_seeded_goal_states_self_explaining_code_for_a_plain_title():
+    issue = {"number": 7, "title": "Seed the intent", "body": _body("## Acceptance", "- [ ] a")}
+    goal = intent_from_issue(issue)["goal"]
+    assert goal == f"Seed the intent {SELF_EXPLAINING_SENTENCE}"
+    assert goal_states_self_explaining_code(goal)
+
+
+def test_a_title_already_stating_self_explaining_code_is_not_seeded_twice():
+    title = f"Do it. {SELF_EXPLAINING_SENTENCE}"
+    issue = {"number": 7, "title": title, "body": _body("## Acceptance", "- [ ] a")}
+    intent = intent_from_issue(issue)
+    assert intent["goal"] == title
+    assert intent["goal"].lower().count("code is self-explaining") == 1
+    assert goal_states_self_explaining_code(intent["goal"])
 
 
 @pytest.mark.parametrize("title", ["", "   ", None])

@@ -14,6 +14,7 @@ from sandbox_executor.cli.commands import _flow_context, _flow_worktree, flow
 from sandbox_executor.flow import FlowContext, FlowStage, StageResult, StageStatus
 from sandbox_executor.flow.checkpoint import FlowCheckpoint, save_checkpoint
 from sandbox_executor.flow.stages.intent import IntentStage
+from sandbox_executor.intent_refresh import SELF_EXPLAINING_SENTENCE, goal_states_self_explaining_code
 from sandbox_executor.ref_names import MAX_SLUG_LENGTH, root_intent_slug
 
 TARGET_ORIGIN = "git@github.com:Owner/target.git"
@@ -21,6 +22,10 @@ ISSUE_BODY = "## Acceptance\n- [ ] first box\n- [ ] second box"
 NORMAL_TITLE = "Fix issue-only worktree resume"
 LONG_TITLE = "Ensure issue only launches redirect into a dedicated slugged worktree instead of main"
 PUNCTUATION_TITLE = "!!! --- ???"
+
+
+def _seeded_goal(title: str) -> str:
+    return f"{title} {SELF_EXPLAINING_SENTENCE}"
 
 
 def _git(cwd: Path, *args: str) -> None:
@@ -73,11 +78,11 @@ def _flow_args(target_worktree: str, *extra: str) -> argparse.Namespace:
 
 
 @pytest.mark.parametrize(
-    ("issue_number", "title", "expected_slug"),
+    ("issue_number", "title"),
     [
-        (42, NORMAL_TITLE, root_intent_slug({"goal": NORMAL_TITLE}, NORMAL_TITLE)),
-        (42, LONG_TITLE, root_intent_slug({"goal": LONG_TITLE}, LONG_TITLE)),
-        (42, PUNCTUATION_TITLE, "issue-42"),
+        (42, NORMAL_TITLE),
+        (42, LONG_TITLE),
+        (42, PUNCTUATION_TITLE),
     ],
 )
 def test_issue_only_launch_seeds_slug_matching_stage1_resolve_branch(
@@ -85,7 +90,6 @@ def test_issue_only_launch_seeds_slug_matching_stage1_resolve_branch(
     monkeypatch: pytest.MonkeyPatch,
     issue_number: int,
     title: str,
-    expected_slug: str,
 ) -> None:
     _stub_issue_launch(monkeypatch, issue_number, title)
     repo = _init_repo_with_origin(tmp_path)
@@ -93,6 +97,10 @@ def test_issue_only_launch_seeds_slug_matching_stage1_resolve_branch(
         _flow_args(str(repo), "--issue", f"#{issue_number}")
     )
     assert context is None
+    seeded_goal = _seeded_goal(title)
+    assert intent_data["goal"] == seeded_goal
+    assert goal_states_self_explaining_code(intent_data["goal"])
+    expected_slug = root_intent_slug({"goal": seeded_goal}, seeded_goal)
     assert intent_data["slug"] == expected_slug
     assert len(intent_data["slug"]) <= MAX_SLUG_LENGTH
 
@@ -116,7 +124,7 @@ def test_issue_only_launch_redirects_default_branch_target_to_flow_slug_worktree
     monkeypatch.setattr(_flow_context, "_origin_slug", lambda _target: "Owner/target")
     args = _flow_args(str(repo), "--issue", "#42")
     _, intent_data, *_ = _flow_context._resolve_checkpoint_and_intent(args)
-    expected_slug = root_intent_slug({"goal": NORMAL_TITLE}, NORMAL_TITLE)
+    expected_slug = root_intent_slug({"goal": _seeded_goal(NORMAL_TITLE)}, _seeded_goal(NORMAL_TITLE))
     assert intent_data["slug"] == expected_slug
 
     _flow_worktree.redirect_default_branch_target(args, None, intent_data)

@@ -47,11 +47,13 @@ class LaunchGate:
 
 
 def _default_overlap(intent: Mapping[str, Any], repo_root: str) -> str | None:
-    return issue_overlap.overlap_refusal("launch-check", intent, repo_root)
+    refusal = issue_overlap.overlap_refusal("launch-check", intent, repo_root)
+    return refusal
 
 
 def _default_base_ci(repo_root: str, intent: Mapping[str, Any]) -> BaseCiVerdict:
-    return evaluate_base_ci(repo_root, intent, ci_head_checks, BaseCiSeams(), wait=False)
+    verdict = evaluate_base_ci(repo_root, intent, ci_head_checks, BaseCiSeams(), wait=False)
+    return verdict
 
 
 @dataclass(frozen=True)

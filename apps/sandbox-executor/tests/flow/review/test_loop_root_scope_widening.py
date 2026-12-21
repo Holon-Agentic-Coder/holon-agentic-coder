@@ -79,9 +79,7 @@ def test_the_review_loop_widens_a_root_scope_only_sub_intent(work: Path, monkeyp
     assert not res.get("blocked_on")
 
 
-def test_the_review_loop_halts_a_sub_intent_outside_its_root_scope(
-    work: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_the_review_loop_halts_a_sub_intent_outside_its_root_scope(work: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     res, _ctx, resolver = _run_loop(work, monkeypatch, [NEEDS_TEST_FILE], {"root_scope": ["src/app.py"]})
 
     assert len(resolver.calls) == 1

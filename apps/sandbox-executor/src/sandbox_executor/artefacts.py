@@ -117,7 +117,8 @@ def parse_section_metrics(
 
 
 def plan_metrics(content: str) -> dict[str, float]:
-    return parse_section_metrics(content, PLAN_SPEC.metrics_section, PLAN_SPEC.metric_suffixes)
+    section = PLAN_SPEC.metrics_section
+    return parse_section_metrics(content, section, PLAN_SPEC.metric_suffixes)
 
 
 def validate_artefact(path: str, spec: ArtefactSpec) -> ArtefactReport:

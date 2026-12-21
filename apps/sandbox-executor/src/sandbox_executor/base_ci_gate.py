@@ -76,7 +76,8 @@ def _git_stdout(repo_dir: str, args: list[str]) -> str | None:
 
 
 def git_origin_url(repo_dir: str) -> str | None:
-    return _git_stdout(repo_dir, ["remote", "get-url", "origin"])
+    origin_args = ["remote", "get-url", "origin"]
+    return _git_stdout(repo_dir, origin_args)
 
 
 def fetch_origin_base(repo_dir: str, branch: str) -> bool:
@@ -88,11 +89,13 @@ def fetch_origin_base(repo_dir: str, branch: str) -> bool:
 
 
 def origin_base_head_sha(repo_dir: str, branch: str) -> str | None:
-    return _git_stdout(repo_dir, ["rev-parse", "--verify", "--quiet", f"refs/remotes/origin/{branch}^{{commit}}"])
+    commit_ref = f"refs/remotes/origin/{branch}^{{commit}}"
+    return _git_stdout(repo_dir, ["rev-parse", "--verify", "--quiet", commit_ref])
 
 
 def starting_base_head_sha(repo_dir: str, branch: str) -> str | None:
-    return _git_stdout(repo_dir, ["merge-base", "HEAD", f"refs/remotes/origin/{branch}"])
+    origin_branch_ref = f"refs/remotes/origin/{branch}"
+    return _git_stdout(repo_dir, ["merge-base", "HEAD", origin_branch_ref])
 
 
 def pending_wait_seconds(env: Mapping[str, str] | None = None) -> int:

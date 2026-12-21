@@ -11,12 +11,11 @@ from datetime import UTC, datetime
 from typing import Any, ClassVar
 
 from sandbox_executor.base_ci_gate import BaseCiVerdict, check_base_ci, guard_stage_runner
-from sandbox_executor.budget_limits import UNLIMITED, unlimited_stage_warning
+from sandbox_executor.budget_limits import UNLIMITED, minutes_text, unlimited_stage_warning
 from sandbox_executor.budgets import (
     Budgets,
     StageTimer,
     active_stage_timer,
-    format_minutes,
     load_budgets,
 )
 from sandbox_executor.flow.calibrate_rerun import rerun_calibration
@@ -133,13 +132,13 @@ class PipelineEngine(_ReplanMixin, _StageBudgetMixin):
                 }
                 self.context.log(
                     f"WARNING: Stage '{stage.value}' ran {elapsed / 60.0:.1f} min against its "
-                    f"{format_minutes(budget_seconds)} min budget; keeping its '{result.status.value}' result."
+                    f"{minutes_text(budget_seconds)} min budget; keeping its '{result.status.value}' result."
                 )
                 return result
             result.status = StageStatus.FAILED
             result.error = (
                 f"Stage '{stage.value}' exceeded its stage budget: {elapsed / 60.0:.1f} min elapsed against "
-                f"{format_minutes(budget_seconds)} min."
+                f"{minutes_text(budget_seconds)} min."
             )
             result.payload = {
                 **result.payload,

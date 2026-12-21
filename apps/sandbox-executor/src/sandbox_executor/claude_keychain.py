@@ -106,11 +106,13 @@ def store_token(token: str) -> bool:
 
 
 def store_name() -> str:
-    return _STORE_NAMES.get(current_platform(), "the OS secret store")
+    platform = current_platform()
+    return _STORE_NAMES.get(platform, "the OS secret store")
 
 
 def store_command() -> str:
-    return STORE_COMMANDS.get(current_platform(), "")
+    platform = current_platform()
+    return STORE_COMMANDS.get(platform, "")
 
 
 def store_commands_text() -> str:

@@ -44,10 +44,6 @@ class DraftTarget:
     issues: GitHubIssues
 
 
-def _one_line(text: str) -> str:
-    return " ".join(text.split())
-
-
 def _draft_paths(job: Mapping[str, Any]) -> tuple[str, str]:
     payload = job.get("payload")
     paths = payload.get("writable_paths") if isinstance(payload, dict) else None
@@ -80,10 +76,6 @@ def card_slug(number: int, title: str) -> str:
     return "-".join([f"card-{number}", *words])[:_SLUG_MAX_LENGTH].rstrip("-")
 
 
-def _draft_goal(title: str, criteria: Sequence[str]) -> str:
-    return " ".join([title, SELF_EXPLAINING_SENTENCE, "Acceptance criteria: " + "; ".join(criteria)])
-
-
 def _intent_document(context: Mapping[str, Any], number: int, worktree: str) -> dict[str, Any]:
     try:
         intent = intent_from_issue(context)
@@ -102,7 +94,7 @@ def _intent_document(context: Mapping[str, Any], number: int, worktree: str) -> 
         "description": title,
         "required_files": [file.path for file in files],
         "out_of_scope": [],
-        "goal": _draft_goal(title, criteria),
+        "goal": " ".join([title, SELF_EXPLAINING_SENTENCE, "Acceptance criteria: " + "; ".join(criteria)]),
     }
 
 
@@ -141,7 +133,7 @@ def run_job(job: Mapping[str, Any], target: DraftTarget) -> WorkerResult:
     try:
         return handler(job, target)
     except JobRefusal as exc:
-        return WorkerResult(False, _one_line(str(exc)))
+        return WorkerResult(False, " ".join(str(exc).split()))
 
 
 def _read_job(path: str) -> Mapping[str, Any]:
@@ -168,7 +160,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         result = run_job(_read_job(args.job_file), target)
     except JobRefusal as exc:
-        result = WorkerResult(False, _one_line(str(exc)))
+        result = WorkerResult(False, " ".join(str(exc).split()))
     Path(args.result_file).write_text(json.dumps(asdict(result)), encoding="utf-8")
     return 0
 

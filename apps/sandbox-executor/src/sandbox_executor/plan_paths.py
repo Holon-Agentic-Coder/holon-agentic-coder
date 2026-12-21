@@ -32,7 +32,9 @@ def bare_branch(branch: str) -> str:
 
 
 def is_plan_segment(segment: str) -> bool:
-    return segment.startswith("P-") and not _CHILD_INTENT_MARKER.search(segment)
+    if not segment.startswith("P-"):
+        return False
+    return not _CHILD_INTENT_MARKER.search(segment)
 
 
 def split_plan_branch(branch: str) -> tuple[str, str]:

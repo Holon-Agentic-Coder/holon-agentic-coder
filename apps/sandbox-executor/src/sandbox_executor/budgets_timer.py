@@ -29,9 +29,6 @@ class StageTimer:
         self._start = clock()
         self._stopped_at: float | None = None
 
-    def now(self) -> float:
-        return self._clock()
-
     def elapsed(self) -> float:
         end = self._stopped_at if self._stopped_at is not None else self._clock()
         return max(0.0, end - self._start)
@@ -74,17 +71,14 @@ class StageTimer:
         )
 
     def summary(self, status: str) -> str:
-        return format_stage_summary(self.stage, status, self.elapsed(), self.budget_seconds)
+        elapsed_seconds = self.elapsed()
+        return format_stage_summary(self.stage, status, elapsed_seconds, self.budget_seconds)
 
     def ledger_fields(self) -> dict[str, object]:
         fields: dict[str, object] = {"budget_seconds": self.budget_seconds}
         if self.unlimited:
             fields["budget"] = UNLIMITED
         return fields
-
-
-def format_minutes(seconds: float) -> str:
-    return minutes_text(seconds)
 
 
 def format_stage_summary(stage: str, status: str, elapsed_s: float, budget_s: float | None) -> str:

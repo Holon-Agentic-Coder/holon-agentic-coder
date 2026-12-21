@@ -146,7 +146,9 @@ def _parse_hunks(body: list[str]) -> tuple[Hunk, ...]:
 
 
 def _is_mode_only(header: list[str], hunks: tuple[Hunk, ...]) -> bool:
-    return not hunks and any(line.startswith(_MODE_MARKERS) for line in header)
+    if hunks:
+        return False
+    return any(line.startswith(_MODE_MARKERS) for line in header)
 
 
 def _parse_section(section: list[str]) -> FilePatch | PatchRefusal | None:

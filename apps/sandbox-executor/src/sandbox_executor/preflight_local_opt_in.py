@@ -14,10 +14,6 @@ _HTTPS_DEFAULT_PORT = 443
 _HTTP_DEFAULT_PORT = 80
 
 
-def _listed_in_env_models(model: str) -> bool:
-    return any(entry.strip() == model.strip() for entry in env_value(local_llm.ENV_LOCAL_MODELS, "").split(","))
-
-
 def missing_local_opt_in_hint(agent_id: str, model: str) -> str | None:
     if not agent_capabilities.supports_local_llm(agent_id):
         return None
@@ -30,7 +26,10 @@ def missing_local_opt_in_hint(agent_id: str, model: str) -> str | None:
     except local_llm.LocalLLMConfigError:
         # why: a broken host config keeps the legacy probe behaviour instead of failing the launch on a hint
         return None
-    if model.strip() not in local_llm.model_ids(config) and not _listed_in_env_models(model):
+    listed_in_env = any(
+        entry.strip() == model.strip() for entry in env_value(local_llm.ENV_LOCAL_MODELS, "").split(",")
+    )
+    if model.strip() not in local_llm.model_ids(config) and not listed_in_env:
         return None
     return (
         f"{LOCAL_OPT_IN_HINT_PREFIX}model '{model}' is host-local and no provider quota can be checked; "

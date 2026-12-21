@@ -148,15 +148,18 @@ def count_accounting(context: Any, key: str, reason: str | None = None, event: s
 
 
 def count_target_merge_churn(context: Any, target_sha: str, head_after: str = "") -> None:
-    count_accounting(context, NON_DEFECT_CHURN, "target_merge", event=f"target_merge:{head_after or target_sha}")
+    event = f"target_merge:{head_after or target_sha}"
+    count_accounting(context, NON_DEFECT_CHURN, "target_merge", event=event)
 
 
 def count_rejected_rereview_churn(context: Any, head: str, iteration: int) -> None:
-    count_accounting(context, NON_DEFECT_CHURN, "bookkeeping", event=f"rejected_rereview:{head}:{iteration}")
+    event = f"rejected_rereview:{head}:{iteration}"
+    count_accounting(context, NON_DEFECT_CHURN, "bookkeeping", event=event)
 
 
 def count_ci_noise_churn(context: Any, head: str, run_ids: Sequence[str], attempt: int) -> None:
-    count_accounting(context, NON_DEFECT_CHURN, "ci_noise", event=f"noise:{head}:{','.join(sorted(run_ids))}:{attempt}")
+    event = f"noise:{head}:{','.join(sorted(run_ids))}:{attempt}"
+    count_accounting(context, NON_DEFECT_CHURN, "ci_noise", event=event)
 
 
 def count_carry_over(context: Any, approved_head: str, merged_head: str) -> None:
@@ -166,7 +169,8 @@ def count_carry_over(context: Any, approved_head: str, merged_head: str) -> None
 
 
 def review_generation(context: Any) -> int:
-    return int_or_zero(_accounting_state(context).get(GENERATION))
+    state = _accounting_state(context)
+    return int_or_zero(state.get(GENERATION))
 
 
 def iteration_windows_of(context: Any) -> list[dict[str, Any]]:

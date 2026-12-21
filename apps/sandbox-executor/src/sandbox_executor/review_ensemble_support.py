@@ -10,9 +10,10 @@ from typing import Any
 
 from sandbox_executor.agent_runner import AgentRunner
 from sandbox_executor.budgets import StageTimer, load_budgets
+from sandbox_executor.folded_helpers import _any_reviewer_objects
 from sandbox_executor.redaction import redact_command_args
 from sandbox_executor.review_ensemble_serialization import deserialize_reviewer_result, serialize_reviewer_result
-from sandbox_executor.review_ensemble_types import ConsensusVerdict, ReviewerResult, ReviewerStatus, ReviewerVerdict
+from sandbox_executor.review_ensemble_types import ConsensusVerdict, ReviewerResult, ReviewerStatus
 from sandbox_executor.review_failure import log_failed_turn, missing_report_reason
 from sandbox_executor.review_request import ReviewRequest, build_scoped_diff, format_scoped_body
 from sandbox_executor.review_target_pr import ReviewTarget
@@ -251,9 +252,3 @@ def _ensemble_failed(results: Sequence[ReviewerResult], configured_size: int) ->
     if configured_size < 1 or not results or len(results) != configured_size:
         return True
     return any(result.status is not ReviewerStatus.COMPLETED for result in results)
-
-
-def _any_reviewer_objects(results: Sequence[ReviewerResult]) -> bool:
-    return any(
-        result.verdict is not ReviewerVerdict.APPROVED or result.counts.total or result.findings for result in results
-    )

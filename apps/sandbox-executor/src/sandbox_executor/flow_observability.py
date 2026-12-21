@@ -7,7 +7,7 @@ import os
 import re
 import statistics
 from collections.abc import Iterable, Mapping, Sequence
-from datetime import UTC, datetime
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -49,10 +49,6 @@ TURN_OBSERVABILITY_SCHEMA: dict[str, Any] = {
         "wall_seconds": "Engine wall-clock seconds",
     },
 }
-
-
-def utc_now_iso() -> str:
-    return datetime.now(UTC).isoformat()
 
 
 def default_observability_log_path(cwd: str | Path | None) -> Path:
@@ -321,7 +317,8 @@ def _summarise_stage(stage_rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
 
 
 def _row_has_edit(row: Mapping[str, Any]) -> bool:
-    return bool(row.get("edits")) or any(_map(tc).get("kind") == "edit" for tc in (row.get("tool_calls") or ()))
+    tool_edits = any(_map(tc).get("kind") == "edit" for tc in (row.get("tool_calls") or ()))
+    return bool(row.get("edits")) or tool_edits
 
 
 def _summarise_cycles(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:

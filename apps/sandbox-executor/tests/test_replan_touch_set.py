@@ -5,7 +5,8 @@ import json
 import pytest
 from sandbox_executor.budgets import MAX_REPLAN_ATTEMPTS
 from sandbox_executor.entrypoint import planner
-from sandbox_executor.flow.stages.touch_set_guard import touch_set_replan_feedback
+from sandbox_executor.flow import FlowContext
+from sandbox_executor.flow.stages.touch_set_guard import _resolve_effective_touch_set, touch_set_replan_feedback
 from sandbox_executor.intent_payload_rules import scope_path
 from sandbox_executor.module_budget_guard import MODULE_BUDGET_CONFIG
 from sandbox_executor.replan_touch_set import scope_files_to_keep, violated_files_in_feedback
@@ -309,3 +310,24 @@ def test_entropy_replan_records_only_the_section(recorded_plan_row):
     row, stderr = recorded_plan_row({"HOLON_REPLAN_FEEDBACK": ENTROPY_FEEDBACK, "HOLON_REPLAN_FEEDBACK_FILE": ""})
     assert row["touch_set"] == [{"path": "src/a.py"}]
     assert NOTE_PREFIX not in stderr
+
+
+def test_the_guard_upper_bound_prefers_the_root_scope_of_a_child_intent():
+    context = FlowContext(
+        token_reduce=False,
+        intent_data={"slug": "child", "scope": ["src/child.py"], "root_scope": ["src/root.py", "src/child.py"]},
+    )
+
+    resolved = _resolve_effective_touch_set(context)
+
+    assert resolved is not None
+    assert [entry.path for entry in resolved.entries] == ["src/root.py", "src/child.py"]
+
+
+def test_the_guard_upper_bound_falls_back_to_the_child_scope_without_a_root_scope():
+    context = FlowContext(token_reduce=False, intent_data={"slug": "child", "scope": ["src/child.py"]})
+
+    resolved = _resolve_effective_touch_set(context)
+
+    assert resolved is not None
+    assert [entry.path for entry in resolved.entries] == ["src/child.py"]

@@ -473,6 +473,36 @@ def test_guard_falls_back_to_replan_when_persisting_widened_plan_fails(monkeypat
     assert any("could not persist widened touch set" in line for line in ctx.logs)
 
 
+def test_guard_preserves_passing_execution_for_files_inside_the_root_scope(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    (tmp_path / ".git").mkdir()
+    ctx = _context(root_scope=[DECLARED_FILE, UNRELATED_FILE])
+    ctx.target_worktree = str(tmp_path)
+    refusals = _stub_guard_writes(monkeypatch)
+    monkeypatch.setattr(
+        touch_set_guard,
+        "_resolve_plan_touch_set",
+        lambda _context, _repo_dir, _plan_branch, _head_ref: TouchSet((TouchSetEntry(DECLARED_FILE),)),
+    )
+    monkeypatch.setattr(
+        touch_set_widening,
+        "readmit_widened_touch_set",
+        lambda _ctx, _widened: AdmissionDecision(admitted=True),
+    )
+    base_payload: dict[str, Any] = {"execution_branch": EXEC_BRANCH, "status": "success"}
+    summary_row = {"execution_id": "E-1", "test_pass_rate": 1.0}
+
+    result = touch_set_violation_result(ctx, START_TIME, summary_row, [UNRELATED_FILE], base_payload)
+
+    assert result is None
+    assert refusals == []
+    assert base_payload["touch_set_widened"] is True
+    assert base_payload["widened_touch_set_paths"] == [UNRELATED_FILE]
+    assert base_payload["execution_branch_preserved"] is True
+    assert [entry["path"] for entry in ctx.intent_data["scope_expansion"]] == [UNRELATED_FILE]
+
+
 def test_guard_resolves_effective_touch_set_once(monkeypatch: pytest.MonkeyPatch):
     ctx = _context()
     _stub_guard_writes(monkeypatch)

@@ -242,5 +242,4 @@ def save_admission(context: FlowContext, admission: dict[str, Any] | None) -> st
 
 
 def load_checkpoint(filepath: str) -> FlowCheckpoint:
-    checkpoint = FlowCheckpoint.load(filepath)
-    return checkpoint
+    return FlowCheckpoint.load(filepath)

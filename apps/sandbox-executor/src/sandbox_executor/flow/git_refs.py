@@ -39,8 +39,7 @@ LEDGER_DIR_PREFIX = "holon-knowledge/ledger/"
 
 
 def _fetch_branch_prefix_error(repo_dir: str, prefix: str) -> str | None:
-    refspec = f"+{LOCAL_HEAD_REF_PREFIX}{prefix}/*:{ORIGIN_REF_PREFIX}{prefix}/*"
-    return _fetch_refspecs_error(repo_dir, [refspec])
+    return _fetch_refspecs_error(repo_dir, [f"+{LOCAL_HEAD_REF_PREFIX}{prefix}/*:{ORIGIN_REF_PREFIX}{prefix}/*"])
 
 
 def _fetch_refspecs_error(repo_dir: str, refspecs: list[str], remote: str = ORIGIN_REMOTE) -> str | None:
@@ -219,8 +218,7 @@ def _git_show_text(repo_dir: str, ref: str, path: str) -> str | None:
 
 
 def _read_ledger_rows(repo_dir: str, ref: str, ledger_name: str) -> list[dict[str, Any]]:
-    rows = read_merged_rows_at_ref(repo_dir, ref, ledger_name, git=run_git)
-    return rows
+    return read_merged_rows_at_ref(repo_dir, ref, ledger_name, git=run_git)
 
 
 def _append_superseding_execution_row(
@@ -233,8 +231,7 @@ def _append_superseding_execution_row(
 
 
 def _append_ledger_row(context: FlowContext, branch: str, ledger: str, row: dict[str, Any], msg: str) -> str | None:
-    target = (branch, f"{ORIGIN_REF_PREFIX}{branch}")
-    return _append_ledger_row_at(context, target, ledger, row, msg)
+    return _append_ledger_row_at(context, (branch, f"{ORIGIN_REF_PREFIX}{branch}"), ledger, row, msg)
 
 
 def _append_ledger_row_at(

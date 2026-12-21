@@ -9,6 +9,7 @@ from sandbox_executor.flow.admission_state import (
     BlockedBy,
 )
 from sandbox_executor.flow.in_flight import BlockedWaiter, InFlightFlow
+from sandbox_executor.flow.shallow_wrapper_helpers import lineage_root
 from sandbox_executor.ledger.order import utc_now_z
 from sandbox_executor.touch_set_overlap import TouchSetOnBase, declared_overlap
 
@@ -19,13 +20,13 @@ def waiter_key(waiter: BlockedWaiter) -> tuple[str, str]:
 
 
 def blocker_is_clear(entry: BlockedBy, open_numbers: set[int], busy: set[str], own_plan_branch: str) -> bool:
-    own_root = own_plan_branch.split("/", 1)[0].split("--", 1)[0]
+    own_root = lineage_root(own_plan_branch)
     # why: discovery never lists flows of this lineage, so a blocker among them can never be seen to clear
     if entry.kind == BLOCKED_BY_PULL_REQUEST:
-        blocker_root = (entry.branch or "").split("/", 1)[0].split("--", 1)[0]
+        blocker_root = lineage_root(entry.branch or "")
         return blocker_root != own_root and entry.number not in open_numbers
     plan_branch = entry.plan_branch or ""
-    plan_root = plan_branch.split("/", 1)[0].split("--", 1)[0]
+    plan_root = lineage_root(plan_branch)
     if plan_branch != own_plan_branch and plan_root == own_root:
         return False
     return plan_branch not in busy

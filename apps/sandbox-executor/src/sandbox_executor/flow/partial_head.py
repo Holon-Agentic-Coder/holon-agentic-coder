@@ -3,6 +3,7 @@ from __future__ import annotations
 import re
 
 from sandbox_executor.flow.git_refs import _latest_execution_summary, _read_ledger_rows
+from sandbox_executor.flow.shallow_wrapper_helpers import execution_id_of
 from sandbox_executor.git import EMPTY_DIFF_STATUS
 
 # why: the executor entrypoint historically writes "failure" while guard rows write "failed"; both mean failure.
@@ -32,7 +33,7 @@ def _has_summary_row(repo_dir: str, ref: str, execution_id: str) -> bool:
 
 def _newest_partial_head(repo_dir: str, branches: set[str]) -> tuple[str, str] | None:
     for branch in sorted(branches, key=_execution_seq, reverse=True):
-        execution_id = branch.removesuffix("/_").rsplit("/", 1)[-1]
+        execution_id = execution_id_of(branch)
         head = failed_partial_head(repo_dir, f"refs/remotes/origin/{branch}", execution_id)
         if head:
             return branch, head

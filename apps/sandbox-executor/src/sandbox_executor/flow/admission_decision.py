@@ -30,6 +30,7 @@ from sandbox_executor.flow.in_flight_liveness import (
     host_process_commands,
     remote_branches,
 )
+from sandbox_executor.flow.shallow_wrapper_helpers import lineage_root
 from sandbox_executor.flow.whole_tree_ratchets import WholeTreeRatchets, load_whole_tree_ratchets
 from sandbox_executor.flow.worktree_checkpoints import WorktreeCheckpoint
 from sandbox_executor.git_paths import GENERATED_PATHS
@@ -185,7 +186,7 @@ def _flows_and_waiters_in_flight(
     process_commands: ProcessCommands | None,
 ) -> tuple[list[KeptFlow], list[BlockedWaiter]] | AdmissionUnavailable:
     repo_dir = context.target_worktree
-    checkpoints = other_checkpoints(repo_dir, own_branch.split("/", 1)[0].split("--", 1)[0], run_git)
+    checkpoints = other_checkpoints(repo_dir, lineage_root(own_branch), run_git)
     if isinstance(checkpoints, AdmissionUnavailable):
         return checkpoints
     candidates = discover_in_flight_flows(repo_dir, own_branch, run_gh, checkpoints=checkpoints)

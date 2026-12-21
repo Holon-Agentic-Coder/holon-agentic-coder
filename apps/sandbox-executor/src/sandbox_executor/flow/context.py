@@ -99,8 +99,7 @@ class StageResult:
 
 
 def _checkpoint_dict_field(data: dict[str, Any], key: str) -> dict[str, Any]:
-    field = data.get(key)
-    return dict(field or {})
+    return dict(data.get(key) or {})
 
 
 def _checkpoint_text_field(data: dict[str, Any], key: str) -> str | None:

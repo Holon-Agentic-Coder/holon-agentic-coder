@@ -303,8 +303,7 @@ class PipelineEngine(_ReplanMixin, _StageBudgetMixin):
 
     def _skip_calibration(self) -> None:
         self.context.log("Stage 5 (CALIBRATE) skipped due to --skip-calibrate flag.")
-        skipped = StageResult(stage=FlowStage.CALIBRATE, status=StageStatus.SKIPPED, payload={"skipped_by_flag": True})
-        self._record_stage(FlowStage.CALIBRATE, skipped)
+        self._record_stage(FlowStage.CALIBRATE, self._run_calibrate_stage())
 
 
 def _stamp_stage_runner(context: FlowContext, result: StageResult) -> None:
@@ -315,8 +314,7 @@ def _stamp_stage_runner(context: FlowContext, result: StageResult) -> None:
 
 
 def _run_child_pipeline(child: FlowContext, from_stage: FlowStage | None) -> dict[str, StageResult]:
-    engine = PipelineEngine(child, from_stage=from_stage)
-    return engine.run()
+    return PipelineEngine(child, from_stage=from_stage).run()
 
 
 # why: avoids a children -> pipeline import cycle while preserving patch.object(PipelineEngine, "run", ...).

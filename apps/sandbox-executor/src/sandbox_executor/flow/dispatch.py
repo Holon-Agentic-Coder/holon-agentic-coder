@@ -52,8 +52,7 @@ def _dispatch_role(
     kwargs.update({key: value for key, value in extra.items() if value is not None})
 
     def dispatch() -> int:
-        dispatched = dispatcher(role, context.agent, context.model, positional_args, **kwargs)
-        return int(dispatched)
+        return int(dispatcher(role, context.agent, context.model, positional_args, **kwargs))
 
     with module_budget_flag(context.intent_data):
         if result_file is None:

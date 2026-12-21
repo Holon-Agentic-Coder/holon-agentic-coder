@@ -44,8 +44,7 @@ class RunLockHolder:
             return None
 
     def to_json(self) -> str:
-        fields = asdict(self)
-        return json.dumps(fields, sort_keys=True)
+        return json.dumps(asdict(self), sort_keys=True)
 
     def describe(self) -> str:
         return f"pid {self.pid} on {self.host} since {self.started_at}"

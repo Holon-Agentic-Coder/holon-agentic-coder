@@ -155,6 +155,10 @@ def count_rejected_rereview_churn(context: Any, head: str, iteration: int) -> No
     count_accounting(context, NON_DEFECT_CHURN, "bookkeeping", event=f"rejected_rereview:{head}:{iteration}")
 
 
+def count_ci_noise_churn(context: Any, head: str, run_ids: Sequence[str], attempt: int) -> None:
+    count_accounting(context, NON_DEFECT_CHURN, "ci_noise", event=f"noise:{head}:{','.join(sorted(run_ids))}:{attempt}")
+
+
 def count_carry_over(context: Any, approved_head: str, merged_head: str) -> None:
     event = f"carry:{approved_head}:{merged_head}"
     if count_accounting(context, "approval_carry_overs", event=event):

@@ -66,14 +66,11 @@ def _run_start(args: argparse.Namespace) -> int:
     daemon = EventHubDaemon(config)
     previous: dict[int, Any] = {}
 
-    def _handle_signal(_signum: int, _frame: Any) -> None:
-        daemon.request_stop()
-
     in_main = threading.current_thread() is threading.main_thread()
     if in_main:
         for sig in (signal.SIGINT, signal.SIGTERM):
             previous[sig] = signal.getsignal(sig)
-            signal.signal(sig, _handle_signal)
+            signal.signal(sig, lambda _signum, _frame: daemon.request_stop())
     try:
         daemon.start()
         daemon.wait_until_stopped()

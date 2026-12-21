@@ -42,7 +42,8 @@ def _intent_row(worktree: str, plan_branch: str) -> dict:
 
 
 def target_branch(worktree: str, plan_branch: str) -> str:
-    return str(_intent_row(worktree, plan_branch).get("target_branch") or _DEFAULT_TARGET_BRANCH)
+    row = _intent_row(worktree, plan_branch)
+    return str(row.get("target_branch") or _DEFAULT_TARGET_BRANCH)
 
 
 def _push_branch_preserving_failure_exit(worktree: str, dispatch_exit_code: int) -> int:

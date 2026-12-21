@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from typing import Any
 
@@ -56,7 +56,8 @@ def _pr_target(execution_branch: str, review_pr_number: int | None) -> str:
 
 
 def _with_failure(verdict: TerminalVerdict, reason: str, cause: str) -> TerminalVerdict:
-    return replace(verdict, ready=False, reason=reason, cause=cause)
+    failed = replace(verdict, ready=False)
+    return replace(failed, reason=reason, cause=cause)
 
 
 def _view_pull_request(adapter: GitHubAdapter, target: str) -> dict[str, Any] | None:
@@ -99,10 +100,6 @@ def _diff_paths(adapter: GitHubAdapter, target: str) -> list[str] | None:
     if proc.returncode != 0:
         return None
     return [line.strip() for line in str(proc.stdout or "").splitlines() if line.strip()]
-
-
-def _carries_calibration_report(paths: Sequence[str]) -> bool:
-    return any(is_carried_report(path) for path in paths)
 
 
 def _calibration_failure(observed: TerminalVerdict, paths: list[str] | None) -> TerminalVerdict:
@@ -163,7 +160,7 @@ def evaluate_terminal_gate(seams: GateSeams, execution_branch: str, review_pr_nu
     if failure := _view_failure(view):
         return _with_failure(observed, *failure)
     paths = _diff_paths(seams.adapter, target)
-    observed = replace(observed, calibration=paths is not None and _carries_calibration_report(paths))
+    observed = replace(observed, calibration=paths is not None and any(is_carried_report(path) for path in paths))
     if not observed.calibration:
         return _calibration_failure(observed, paths)
     base_branch = str(view.get("baseRefName") or "")

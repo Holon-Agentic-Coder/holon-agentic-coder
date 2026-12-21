@@ -25,7 +25,8 @@ class GatedPullRequest:
 
 
 def read_carried_report_at_head(repo_dir: str, head_sha: str, report_path: str) -> str | None:
-    return read_git_file(head_sha, report_path, target_worktree=repo_dir)
+    report_text = read_git_file(head_sha, report_path, target_worktree=repo_dir)
+    return report_text
 
 
 def _recorded_evaluated_sha(report_text: str) -> str | None:
@@ -57,7 +58,8 @@ def carried_report_refusal_cause(
 
 
 def is_carried_report(path: str) -> bool:
-    return path.startswith(f"{PLANS_DIR}/") and path.endswith(CALIBRATION_REPORT_SUFFIX)
+    in_plans = path.startswith(f"{PLANS_DIR}/")
+    return in_plans and path.endswith(CALIBRATION_REPORT_SUFFIX)
 
 
 def carried_reports_to_judge(diff_paths: Sequence[str], execution_branch: str) -> tuple[str, ...]:
@@ -78,11 +80,14 @@ def stale_carried_report_cause(
     read = read_report or read_carried_report_at_head
     rule = head_move_rule or head_move_since_calibration
 
-    def head_move(evaluated_sha: str, head_sha: str) -> HeadMoveCheck:
-        return rule(pull_request.repo_dir, evaluated_sha, head_sha, pull_request.base_branch or None)
-
     for report_path in carried_reports_to_judge(pull_request.diff_paths, pull_request.execution_branch):
         report_text = read(pull_request.repo_dir, pull_request.head_sha, report_path)
-        if cause := carried_report_refusal_cause(report_text, pull_request.head_sha, head_move):
+        if cause := carried_report_refusal_cause(
+            report_text,
+            pull_request.head_sha,
+            lambda evaluated_sha, head_sha: rule(
+                pull_request.repo_dir, evaluated_sha, head_sha, pull_request.base_branch or None
+            ),
+        ):
             return f"{report_path}: {cause}"
     return None

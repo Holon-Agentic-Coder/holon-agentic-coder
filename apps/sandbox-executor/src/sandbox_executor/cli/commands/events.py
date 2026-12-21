@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from typing import Any
 
@@ -12,10 +13,19 @@ from sandbox_executor.orchestration.event_hub_client import (
 )
 
 ORDER = 80
+ENV_EVENT_HUB_SOCKET = "HOLON_EVENT_HUB_SOCKET"
+
+
+def _default_read_socket() -> str:
+    return (os.environ.get(ENV_EVENT_HUB_SOCKET) or "").strip() or DEFAULT_READ_SOCKET
 
 
 def _add_common_read_options(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("--socket", default=DEFAULT_READ_SOCKET, help="Read-only Event Hub Unix socket path.")
+    parser.add_argument(
+        "--socket",
+        default=None,
+        help=f"Read-only Event Hub Unix socket path (defaults to {ENV_EVENT_HUB_SOCKET} or {DEFAULT_READ_SOCKET}).",
+    )
     parser.add_argument("--json", action="store_true", help="Print output as JSON.")
 
 
@@ -100,7 +110,8 @@ def _run_action(args: argparse.Namespace, client: EventHubClient) -> int:
 
 
 def run(args: argparse.Namespace) -> int:
-    client = EventHubClient(read_socket=args.socket)
+    socket_path = args.socket or _default_read_socket()
+    client = EventHubClient(read_socket=socket_path)
     try:
         return _run_action(args, client)
     except EventHubClientError as exc:

@@ -7,8 +7,8 @@ import sys
 import types
 from typing import Any
 
+import sandbox_executor.flow.git_refs_child_branches as git_refs_child_branches
 from sandbox_executor import git_ref_helpers
-from sandbox_executor.flow import git_refs_child_branches
 from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.git_refs_branches import EXECUTOR_GIT_ENV as EXECUTOR_GIT_ENV
 from sandbox_executor.flow.git_refs_branches import _matches_dispatch_suffix as _matches_dispatch_suffix

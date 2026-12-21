@@ -348,3 +348,69 @@ def test_issue_view_failure_fails_closed_without_mutations(tmp_path: Path, monke
     assert state["acceptance_verification"]["checked"] is True
     assert state["acceptance_verification"]["all_met"] is False
     assert state["acceptance_verification"]["error"] == "issue_fetch_failed"
+
+
+def test_trailing_slash_directory_tokens_match_or_fail_cleanly(tmp_path: Path) -> None:
+    verdict = TerminalVerdict(
+        ready=True, pr_number="42", head_sha="9999aaaa", ci={"failed": 0, "pending": 0, "total": 1}
+    )
+    ctx = _make_context(tmp_path)
+    issue_body = "- [ ] Add command under `cli/commands/`\n- [ ] Touch package under `apps/sandbox-executor/`\n"
+
+    gh_pass = RecordingGh(
+        diff_paths=["apps/sandbox-executor/src/sandbox_executor/cli/commands/flow.py"],
+        issue_body=issue_body,
+    )
+    res_pass = verify_and_sync_acceptance(GitHubAdapter(repo_dir="/repo", run=gh_pass), ctx, verdict)
+    assert res_pass["all_met"] is True
+    assert [b["met"] for b in res_pass["boxes"]] == [True, True]
+
+    gh_fail = RecordingGh(
+        diff_paths=["apps/sandbox-executor/src/sandbox_executor/cli/commands_extra/flow.py"],
+        issue_body="- [ ] Add command under `cli/commands/`\n",
+    )
+    res_fail = verify_and_sync_acceptance(GitHubAdapter(repo_dir="/repo", run=gh_fail), ctx, verdict)
+    assert res_fail["all_met"] is False
+    assert res_fail["boxes"][0]["reason"] == "missing changed path: cli/commands/"
+
+
+def test_reused_and_imported_paths_check_pr_diff_without_relaxing_exact_paths(tmp_path: Path) -> None:
+    verdict = TerminalVerdict(
+        ready=True, pr_number="42", head_sha="9999bbbb", ci={"failed": 0, "pending": 0, "total": 1}
+    )
+    ctx = _make_context(tmp_path)
+    reuse_body = (
+        "- [ ] Gate reuses entrypoint/review_markdown_gate.py for validation\n"
+        "- [ ] Flow imports `entrypoint/review_markdown_gate.py`\n"
+    )
+
+    gh_pass = RecordingGh(diff_paths=["src/feature.py"], issue_body=reuse_body)
+    gh_pass.diff_text = "+from entrypoint.review_markdown_gate import validate_markdown\n"
+    res_pass = verify_and_sync_acceptance(GitHubAdapter(repo_dir="/repo", run=gh_pass), ctx, verdict)
+    assert res_pass["all_met"] is True
+    assert [b["met"] for b in res_pass["boxes"]] == [True, True]
+    assert ["gh", "pr", "diff", "42"] in gh_pass.calls
+
+    gh_missing = RecordingGh(diff_paths=["src/feature.py"], issue_body=reuse_body)
+    gh_missing.diff_text = "+def unrelated_helper():\n+    return True\n"
+    res_missing = verify_and_sync_acceptance(GitHubAdapter(repo_dir="/repo", run=gh_missing), ctx, verdict)
+    assert res_missing["all_met"] is False
+    assert [b["reason"] for b in res_missing["boxes"]] == [
+        "missing changed path: entrypoint/review_markdown_gate.py",
+        "missing changed path: entrypoint/review_markdown_gate.py",
+    ]
+
+    gh_unavailable = RecordingGh(diff_paths=["src/feature.py"], issue_body=reuse_body)
+    gh_unavailable.diff_fail = True
+    res_unavailable = verify_and_sync_acceptance(GitHubAdapter(repo_dir="/repo", run=gh_unavailable), ctx, verdict)
+    assert res_unavailable["all_met"] is False
+    assert [b["reason"] for b in res_unavailable["boxes"]] == ["pr_diff_unavailable", "pr_diff_unavailable"]
+
+    gh_strict = RecordingGh(
+        diff_paths=["src/feature.py"],
+        issue_body="- [ ] Update `entrypoint/review_markdown_gate.py`\n",
+    )
+    gh_strict.diff_text = "+from entrypoint.review_markdown_gate import validate_markdown\n"
+    res_strict = verify_and_sync_acceptance(GitHubAdapter(repo_dir="/repo", run=gh_strict), ctx, verdict)
+    assert res_strict["all_met"] is False
+    assert res_strict["boxes"][0]["reason"] == "missing changed path: entrypoint/review_markdown_gate.py"

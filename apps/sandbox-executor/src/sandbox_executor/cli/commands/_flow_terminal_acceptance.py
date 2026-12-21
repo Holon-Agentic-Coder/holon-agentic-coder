@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+from pathlib import PurePosixPath
 from typing import Any
 
 from sandbox_executor.cli.commands._flow_terminal_gate import TerminalVerdict
@@ -14,6 +15,7 @@ _URL_RE = re.compile(r"https?://[^\s)\]>\"'`]+")
 _BACKTICK_PATH_RE = re.compile(r"(?:[A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+|[A-Za-z0-9_.-]+\.(?:py|md|json|toml|yaml|yml|sh))")
 _FILE_PATH_RE = re.compile(r"(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+\.(?:py|md|json|toml|yaml|yml|sh)\b")
 _BACKTICK_TOKEN_RE = re.compile(r"`([^`\n]+)`")
+_REUSE_IMPORT_PATH_RE = re.compile(r"\b(?:reuses?|imports?)\s+`?([A-Za-z0-9_./-]+)`?", re.IGNORECASE)
 _SYMBOL_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_.]*$")
 _CLOSING_ISSUE_NUM_RE = re.compile(r"#?(\d+)\s*$")
 _ISSUE_COMMENT_URL_RE = re.compile(r"issuecomment-(\d+)")
@@ -99,22 +101,56 @@ def _has_test_ci_keyword(text: str) -> bool:
     return bool({word.lower() for word in _WORD_RE.findall(text)} & _TEST_CI_KEYWORDS)
 
 
+def _extract_reused_path_tokens(text: str, path_tokens: list[str]) -> set[str]:
+    path_set = set(path_tokens)
+    cleaned = _URL_RE.sub(" ", text)
+    return {tok for raw in _REUSE_IMPORT_PATH_RE.findall(cleaned) if (tok := raw.rstrip(".")) in path_set}
+
+
 def _needs_full_diff(raw_boxes: list[dict[str, Any]]) -> bool:
     for box in raw_boxes:
         if box["checked"]:
             continue
         text = str(box["text"])
         paths = _extract_path_tokens(text)
+        if paths and _extract_reused_path_tokens(text, paths):
+            return True
         if not paths and not _has_test_ci_keyword(text) and _extract_symbol_tokens(text, paths):
             return True
     return False
 
 
-def _missing_changed_path(path_tokens: list[str], changed_paths: list[str]) -> str | None:
+def _path_matches_changed(tok: str, changed_paths: list[str]) -> bool:
+    clean = tok.lstrip("./")
+    if tok.endswith("/"):
+        dir_base = clean.rstrip("/")
+        if not dir_base:
+            return False
+        dir_prefix = f"{dir_base}/"
+        return any(p.startswith(dir_prefix) or f"/{dir_prefix}" in p for p in changed_paths)
+    return any(p == clean or p.endswith(f"/{clean}") for p in changed_paths)
+
+
+def _reused_path_in_diff(tok: str, diff_text: str | None) -> bool:
+    if not diff_text:
+        return False
+    clean = tok.lstrip("./")
+    stem = PurePosixPath(clean).stem
+    return clean in diff_text or (bool(stem) and stem != "__init__" and stem in diff_text)
+
+
+def _missing_changed_path(
+    path_tokens: list[str],
+    changed_paths: list[str],
+    reused_paths: set[str] | frozenset[str] = frozenset(),
+    diff_text: str | None = None,
+) -> str | None:
     for tok in path_tokens:
-        clean = tok.lstrip("./")
-        if not any(p == clean or p.endswith(f"/{clean}") for p in changed_paths):
-            return tok
+        if _path_matches_changed(tok, changed_paths):
+            continue
+        if tok in reused_paths and _reused_path_in_diff(tok, diff_text):
+            continue
+        return tok
     return None
 
 
@@ -130,8 +166,14 @@ def _evaluate_box(
         return True, "already_checked"
     text = str(box["text"])
     if path_tokens := _extract_path_tokens(text):
-        missing = _missing_changed_path(path_tokens, changed_paths)
-        return (False, f"missing changed path: {missing}") if missing else (True, "changed_path_matched")
+        reused_paths = _extract_reused_path_tokens(text, path_tokens)
+        missing = _missing_changed_path(path_tokens, changed_paths, reused_paths, diff_text)
+        reason = (
+            "pr_diff_unavailable"
+            if missing and missing in reused_paths and diff_text is None
+            else f"missing changed path: {missing}"
+        )
+        return (False, reason) if missing else (True, "changed_path_matched")
     if _has_test_ci_keyword(text):
         return (ci_green, "ci_green" if ci_green else "ci_not_green")
     if symbols := _extract_symbol_tokens(text, path_tokens):

@@ -6,7 +6,7 @@ import json
 import logging
 import os
 import tempfile
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from typing import Any
 
 from sandbox_executor.flow.context import FlowContext
@@ -20,8 +20,9 @@ from sandbox_executor.flow.review.delta_review import selective_rereview_plan, t
 from sandbox_executor.flow.review.delta_review_forwarding import discard_forwarded_decision, forward_scoped_decision
 from sandbox_executor.flow.review.delta_review_request import scoped_review_request
 from sandbox_executor.flow.review.pre_resolver_scope_filter import render_touch_set_prompt_section
-from sandbox_executor.flow.review.records import _attach_transported_detail, render_reviewer_summary_line
+from sandbox_executor.flow.review.records import _attach_transported_detail
 from sandbox_executor.flow.review.selective_rereview import SelectiveRereviewPlan, merge_selective_results
+from sandbox_executor.flow.review.verdict import render_all_reviewer_verdicts
 from sandbox_executor.quota_park import read_quota_stop
 from sandbox_executor.redaction import redact_agent_secrets
 from sandbox_executor.review_ensemble import (
@@ -140,6 +141,11 @@ def _dispatch_ensemble(
         return [], f"The reviewer ensemble could not run: {redact_agent_secrets(str(exc))}"
 
 
+def _log_reviewer_verdicts(context: FlowContext, reviewers: Sequence[ReviewerResult]) -> None:
+    for line in render_all_reviewer_verdicts(reviewers):
+        context.log(f"[Review Loop] {line}")
+
+
 def _ensemble_iteration(  # noqa: PLR0913
     context: FlowContext,
     target: ReviewTarget,
@@ -168,8 +174,7 @@ def _ensemble_iteration(  # noqa: PLR0913
         results = merge_selective_results(plan.kept_reviewers, results, ensemble_size)
     if error is not None:
         return [], error
-    for result in results:
-        context.log(f"[Review Loop] {render_reviewer_summary_line(result)}")
+    _log_reviewer_verdicts(context, results)
     return list(results), None
 
 
@@ -253,8 +258,7 @@ def _dispatch_review_ensemble(
             err = outcome_err or f"Reviewer ensemble container dispatch exited with code {exit_code}"
             return [], None, err
 
-        for r in reviewers:
-            context.log(f"[Review Loop] {render_reviewer_summary_line(r)}")
+        _log_reviewer_verdicts(context, reviewers)
 
         return reviewers, verdict, outcome_err
     except Exception as exc:

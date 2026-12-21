@@ -13,7 +13,7 @@ from sandbox_executor.flow.review.approval_gates import RED, PipelineGate, pipel
 from sandbox_executor.flow.review.ci_timing_finding import MAX_JOBS_DESCRIBED
 from sandbox_executor.ledger import generate_action_id
 from sandbox_executor.ledger.order import utc_now_z
-from sandbox_executor.review_accounting import count_accounting
+from sandbox_executor.review_accounting import count_accounting, count_ci_noise_churn
 
 NOISE_TIMING, NOISE_INFRA, NOISE_CANCELLED, DEFECT = "noise_timing", "noise_infra", "noise_cancelled", "defect"
 _NOISE_OFF_SLICE = "noise_off_slice"
@@ -181,9 +181,7 @@ def record_routing(
     last = {"head_sha": head, "classification": cls, "decision": decision, "run_ids": run_ids, "reruns": spent}
     _routing_state(context)["last"] = last
     if decision == RERUN and cls in NOISE_CLASSES:
-        count_accounting(
-            context, "non_defect_churn", "ci_noise", event=f"noise:{head}:{','.join(sorted(run_ids))}:{spent}"
-        )
+        count_ci_noise_churn(context, head, run_ids, spent)
     apply_last_classification(context, head)
     ledger_path = os.path.join(context.target_worktree, "holon-knowledge", "ledger", "executions.jsonl")
     row = record_review_action(context, ledger_path, _routing_row(context, last))

@@ -98,6 +98,11 @@ class StageResult:
         )
 
 
+def _checkpoint_dict_field(data: dict[str, Any], key: str) -> dict[str, Any]:
+    field = data.get(key)
+    return dict(field or {})
+
+
 def _checkpoint_text_field(data: dict[str, Any], key: str) -> str | None:
     value = data.get(key)
     return value if isinstance(value, str) and value else None
@@ -268,8 +273,8 @@ class FlowContext:
             carried_review_findings=list(data.get("carried_review_findings") or []),
             review_scope_paths=list(data.get("review_scope_paths") or []),
             review_state=dict(data.get("review_state") or {}),
-            step_timings=dict(data.get("step_timings") or {}),
-            token_usage=dict(data.get("token_usage") or {}),
+            step_timings=_checkpoint_dict_field(data, "step_timings"),
+            token_usage=_checkpoint_dict_field(data, "token_usage"),
             stage_results=parsed_results,
             logs=data.get("logs", []),
         )

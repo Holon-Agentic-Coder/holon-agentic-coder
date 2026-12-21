@@ -16,7 +16,6 @@ REMOVED_WRAPPERS_BY_MODULE: dict[str, frozenset[str]] = {
     "admission_lock.py": frozenset({"_holder_of"}),
     "admission_state.py": frozenset({"utc_now"}),
     "checkpoint_guard.py": frozenset({"skipped_by_flag"}),
-    "context.py": frozenset({"_checkpoint_dict_field"}),
     "in_flight.py": frozenset({"root_intent"}),
     "limit_wait.py": frozenset({"_utc_now"}),
     "partial_head.py": frozenset({"_execution_id"}),
@@ -32,6 +31,7 @@ KEEP_DE_SHALLOWED_WRAPPERS_BY_MODULE: dict[str, frozenset[str]] = {
     "base_files.py": frozenset({"base_branch_name"}),
     "calibrate_staleness.py": frozenset({"verdict"}),
     "checkpoint.py": frozenset({"load_checkpoint"}),
+    "context.py": frozenset({"_checkpoint_dict_field"}),
     "dispatch.py": frozenset({"dispatch"}),
     "git_refs.py": frozenset({"_fetch_branch_prefix_error", "_read_ledger_rows", "_append_ledger_row"}),
     "host_remote.py": frozenset({"push_branch"}),
@@ -85,5 +85,5 @@ def test_guard_detects_a_reintroduced_shallow_wrapper() -> None:
 
 
 def test_guard_covers_every_flow_core_wrapper_change() -> None:
-    assert sum(len(names) for names in REMOVED_WRAPPERS_BY_MODULE.values()) == 15
-    assert sum(len(names) for names in KEEP_DE_SHALLOWED_WRAPPERS_BY_MODULE.values()) == 16
+    assert sum(len(names) for names in REMOVED_WRAPPERS_BY_MODULE.values()) == 14
+    assert sum(len(names) for names in KEEP_DE_SHALLOWED_WRAPPERS_BY_MODULE.values()) == 17

@@ -77,7 +77,7 @@ def test_verify_before_push_reports_a_tool_that_cannot_be_started(tmp_path: Path
     def raise_permission_error(*_args, **_kwargs):
         raise PermissionError(13, "Permission denied")
 
-    monkeypatch.setattr("sandbox_executor.entrypoint.review_loop.subprocess.run", raise_permission_error)
+    monkeypatch.setattr(subprocess, "run", raise_permission_error)
     lint_ok, tests_ok, error = _verify_before_push(str(tmp_path))
 
     assert (lint_ok, tests_ok) == (False, False)

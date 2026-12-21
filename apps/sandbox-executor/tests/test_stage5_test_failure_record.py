@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from sandbox_executor.entrypoint.test_failure_record import LEDGER_RELPATH, STAGE_5, failing_ids_from_output
+from sandbox_executor.entrypoint.test_failure_record import LEDGER_RELPATH, STAGE_5, recorded_failure_ids
 from sandbox_executor.failure_classification import UNDIAGNOSED_CLASSIFICATION
 from sandbox_executor.flow.context import FlowContext, FlowStage, StageResult, StageStatus
 from sandbox_executor.flow.github import ci_reverify
@@ -151,7 +151,7 @@ def test_log_prefix_is_stripped_before_parsing() -> None:
     cleaned = _check_log_text(CAPTURED_LOG)
 
     assert cleaned.splitlines()[0] == PYTEST_LINES[0]
-    assert failing_ids_from_output(cleaned) == (ALPHA, BETA)
+    assert recorded_failure_ids(cleaned) == (ALPHA, BETA)
     assert _check_log_text("\n".join(PYTEST_LINES)) == "\n".join(PYTEST_LINES)
 
 

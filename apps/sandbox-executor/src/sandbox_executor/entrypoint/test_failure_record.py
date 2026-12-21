@@ -53,8 +53,9 @@ class TestFailureEvidence:
     outcome: str = "failure"
 
 
-def failing_ids_from_output(output: str) -> tuple[str, ...]:
-    return tuple(sorted(set(failed_test_ids(output))))[:MAX_RECORDED_IDS]
+def recorded_failure_ids(output: str) -> tuple[str, ...]:
+    unique_ids = sorted(set(failed_test_ids(output)))
+    return tuple(unique_ids[:MAX_RECORDED_IDS])
 
 
 def _traceback_section(lines: list[str], test_id: str) -> list[str]:

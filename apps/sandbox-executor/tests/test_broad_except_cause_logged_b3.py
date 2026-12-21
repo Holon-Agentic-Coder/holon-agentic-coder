@@ -6,7 +6,7 @@ import os
 import subprocess
 import sys
 import types
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -16,7 +16,6 @@ from sandbox_executor.entrypoint import planner_run
 from sandbox_executor.entrypoint.executor import outcome as executor_outcome
 from sandbox_executor.entrypoint.executor import pre_push
 from sandbox_executor.entrypoint.planner_helpers import PlanContext
-from sandbox_executor.entrypoint.swallowed_failure import log_swallowed_failure
 from sandbox_executor.entrypoint.test_failure_classify import RerunResult
 from sandbox_executor.entrypoint.test_failure_loop import FixRequest, LoopPorts, TestFailureLoop
 from sandbox_executor.entrypoint.test_failure_record import STAGE_3, TestFailureEvidence
@@ -41,8 +40,10 @@ CALL_SITES = (
 
 BROAD_TYPE_NAMES = frozenset({"Exception", "BaseException"})
 VISIBLE_CALL_MARKERS = ("log", "warn", "print", "report", "error", "write", "debug", "info", "exception")
-HELPER_NAME = "log_swallowed_failure"
-HELPER_LOGGER = "sandbox_executor.entrypoint.swallowed_failure"
+HELPER_NAME = "warning"
+SCOPED_LOGGER_NAMES = frozenset(
+    f"sandbox_executor.{module.removesuffix('.py').replace('/', '.')}" for module in SCOPED_MODULES
+)
 
 SENTINEL = "SENTINEL-CREDENTIAL-SHOULD-NEVER-BE-LOGGED"
 LEDGER_CONFLICT_PATH = "holon-knowledge/ledger/plans.jsonl"
@@ -53,6 +54,7 @@ FAILING_TEST_ID = "tests/test_a.py::test_alpha"
 
 EXECUTOR_PACKAGE = "sandbox_executor.entrypoint.executor"
 COLD_PLANNER_HANDLER_PROBE = f"""
+import logging
 import sys
 
 from sandbox_executor.entrypoint import planner_run
@@ -62,9 +64,7 @@ assert {EXECUTOR_PACKAGE!r} not in sys.modules
 try:
     raise RuntimeError({SENTINEL!r})
 except Exception as e:
-    from sandbox_executor.entrypoint.swallowed_failure import log_swallowed_failure
-
-    log_swallowed_failure("agent run", e)
+    logging.getLogger("sandbox_executor.entrypoint.planner_run").warning("agent run failed (%s)", type(e).__name__)
 assert {EXECUTOR_PACKAGE!r} not in sys.modules
 """
 
@@ -204,18 +204,20 @@ def test_handler_logs_its_operation_and_bound_exception_first(module: str, funct
     assert call.keywords == []
     operation_argument, exception_argument = call.args
     assert isinstance(operation_argument, ast.Constant)
-    assert operation_argument.value == operation
-    assert isinstance(exception_argument, ast.Name)
-    assert handler.name is not None
-    assert exception_argument.id == handler.name
+    assert operation_argument.value == f"{operation} failed (%s)"
+    assert isinstance(exception_argument, ast.Attribute)
+    assert exception_argument.attr == "__name__"
+    assert _called_name(exception_argument.value) == "type"
+    assert isinstance(exception_argument.value.args[0], ast.Name)
+    assert exception_argument.value.args[0].id == handler.name
 
 
 def _capture_helper_warnings(caplog: pytest.LogCaptureFixture) -> None:
-    caplog.set_level(logging.WARNING, logger=HELPER_LOGGER)
+    caplog.set_level(logging.WARNING)
 
 
 def _helper_records(caplog: pytest.LogCaptureFixture) -> list[logging.LogRecord]:
-    return [record for record in caplog.records if record.name == HELPER_LOGGER]
+    return [record for record in caplog.records if record.name in SCOPED_LOGGER_NAMES]
 
 
 def _assert_class_only_warning(caplog: pytest.LogCaptureFixture, operation: str, exc_name: str) -> None:
@@ -224,7 +226,7 @@ def _assert_class_only_warning(caplog: pytest.LogCaptureFixture, operation: str,
     record = records[0]
     assert record.levelno == logging.WARNING
     assert record.getMessage() == f"{operation} failed ({exc_name})"
-    assert record.args == (operation, exc_name)
+    assert record.args == (exc_name,)
     assert record.exc_info is None
     assert record.stack_info is None
     assert SENTINEL not in caplog.text
@@ -232,22 +234,6 @@ def _assert_class_only_warning(caplog: pytest.LogCaptureFixture, operation: str,
 
 class _ProviderOutputLeakedError(Exception):
     pass
-
-
-def test_helper_logs_the_class_name_and_never_the_message(caplog: pytest.LogCaptureFixture) -> None:
-    _capture_helper_warnings(caplog)
-    returned = log_swallowed_failure("probe operation", RuntimeError(SENTINEL))
-    assert returned is None
-    _assert_class_only_warning(caplog, "probe operation", "RuntimeError")
-
-
-def test_helper_logs_a_subclass_under_its_own_name(caplog: pytest.LogCaptureFixture) -> None:
-    _capture_helper_warnings(caplog)
-    try:
-        raise _ProviderOutputLeakedError(SENTINEL, {"token": SENTINEL})
-    except _ProviderOutputLeakedError as exc:
-        log_swallowed_failure("probe operation", exc)
-    _assert_class_only_warning(caplog, "probe operation", "_ProviderOutputLeakedError")
 
 
 def _successful_execution_run(repo_dir: Path) -> types.SimpleNamespace:
@@ -448,7 +434,7 @@ def _raising_fix_turn(request: FixRequest) -> bool:
     raise RuntimeError(SENTINEL)
 
 
-def _fix_loop_with_raising_fix_turn() -> TestFailureLoop:
+def _fix_loop_with_raising_fix_turn(fix_turn: Callable[[FixRequest], bool]) -> TestFailureLoop:
     recorded: list[TestFailureEvidence] = []
 
     def record_in_memory(evidence: TestFailureEvidence) -> dict[str, Any]:
@@ -463,7 +449,7 @@ def _fix_loop_with_raising_fix_turn() -> TestFailureLoop:
             record=record_in_memory,
             stage=STAGE_3,
             head_sha=lambda: "abc123",
-            fix_turn=_raising_fix_turn,
+            fix_turn=fix_turn,
             ladder=("haiku-x", "sonnet-x"),
             start_tier="haiku-x",
             remaining_seconds=lambda: 1000.0,
@@ -474,8 +460,22 @@ def _fix_loop_with_raising_fix_turn() -> TestFailureLoop:
 def test_fix_turn_failure_logs_the_class_and_keeps_the_blocked_reason(caplog: pytest.LogCaptureFixture) -> None:
     _capture_helper_warnings(caplog)
 
-    outcome = _fix_loop_with_raising_fix_turn().run(*_introduced_failure())
+    outcome = _fix_loop_with_raising_fix_turn(_raising_fix_turn).run(*_introduced_failure())
 
     assert outcome.status == "blocked"
     assert outcome.blocked_reason == f"fix turn failed: {SENTINEL}"
     _assert_class_only_warning(caplog, "fix turn", "RuntimeError")
+
+
+def test_fix_turn_failure_logs_a_provider_leak_subclass_under_its_own_name(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    _capture_helper_warnings(caplog)
+
+    def leaking_fix_turn(request: FixRequest) -> bool:
+        raise _ProviderOutputLeakedError(SENTINEL, {"token": SENTINEL})
+
+    outcome = _fix_loop_with_raising_fix_turn(leaking_fix_turn).run(*_introduced_failure())
+
+    assert outcome.status == "blocked"
+    _assert_class_only_warning(caplog, "fix turn", "_ProviderOutputLeakedError")

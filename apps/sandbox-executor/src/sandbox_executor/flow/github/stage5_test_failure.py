@@ -10,8 +10,8 @@ from sandbox_executor.entrypoint.test_failure_record import (
     STAGE_5,
     TestFailureEvidence,
     excerpts_by_test,
-    failing_ids_from_output,
     record_test_failure,
+    recorded_failure_ids,
 )
 from sandbox_executor.failure_classification import UNDIAGNOSED_CLASSIFICATION
 from sandbox_executor.flow.context import FlowContext
@@ -56,7 +56,7 @@ def _commit_and_push_ledger(context: FlowContext, branch: str) -> str | None:
 
 def record_stage5_test_failure(context: FlowContext, final_head: str, output: str) -> dict[str, Any] | None:
     text = check_log_text(output)
-    ids = failing_ids_from_output(text)
+    ids = recorded_failure_ids(text)
     if not ids:
         return None
     branch = context.execution_branch or context.intent_branch or ""

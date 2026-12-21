@@ -151,7 +151,7 @@ def _setup_resolver_mode(
     )
     monkeypatch.setattr(
         review_loop_ep,
-        "_run_git_cmd",
+        "run_cmd",
         lambda *_a, **_kw: subprocess.CompletedProcess([], 0, stdout="feature\n"),
     )
     return args, result_file

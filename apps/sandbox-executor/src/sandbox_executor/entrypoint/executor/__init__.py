@@ -51,7 +51,6 @@ from sandbox_executor.entrypoint.execution_workspace import resolve_partial_head
 from sandbox_executor.entrypoint.execution_workspace import validate_mounted_workspace as validate_mounted_workspace
 from sandbox_executor.entrypoint.execution_workspace import workspace_mounted as workspace_mounted
 from sandbox_executor.entrypoint.executor.commands import _entrypoint_git_runner as _entrypoint_git_runner
-from sandbox_executor.entrypoint.executor.commands import _get_repo as _get_repo
 from sandbox_executor.entrypoint.executor.commands import _safe_float as _safe_float
 from sandbox_executor.entrypoint.executor.commands import _sanitize_string as _sanitize_string
 from sandbox_executor.entrypoint.executor.commands import is_action_logging_enabled as is_action_logging_enabled

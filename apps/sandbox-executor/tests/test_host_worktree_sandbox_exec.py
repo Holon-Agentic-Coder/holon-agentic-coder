@@ -13,6 +13,7 @@ from sandbox_executor.agent_runner import SANDBOX_WORKSPACE_MOUNT
 from sandbox_executor.entrypoint.execution_workspace import validate_mounted_workspace
 from sandbox_executor.entrypoint.executor import pre_push as executor_pre_push
 from sandbox_executor.entrypoint.executor import seams
+from sandbox_executor.git import GitRepository
 from sandbox_executor.launcher import mounts as mounts_module
 
 from tests.env_file_capture import DockerEnvFileRecorder
@@ -375,8 +376,6 @@ def _install_executor_spy(monkeypatch: pytest.MonkeyPatch, calls: list[list[str]
 def test_b_executor_starts_from_the_host_fetched_plan_tip_without_cloning_or_fetching(
     repo: Path, flow_worktree: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from sandbox_executor.entrypoint import executor
-
     tip = _push_over_budget_plan(repo)
     git_flow_worktrees.fetch_origin_branch(str(flow_worktree), _PLAN)
     monkeypatch.setenv("HOLON_TARGET_WORKTREE", SANDBOX_WORKSPACE_MOUNT)
@@ -384,7 +383,8 @@ def test_b_executor_starts_from_the_host_fetched_plan_tip_without_cloning_or_fet
 
     with monkeypatch.context() as mp:
         _install_executor_spy(mp, calls)
-        assert validate_mounted_workspace(executor._get_repo(str(flow_worktree)), str(flow_worktree), _PLAN) == tip
+        repo_at_worktree = GitRepository(str(flow_worktree), runner=seams.run_cmd)
+        assert validate_mounted_workspace(repo_at_worktree, str(flow_worktree), _PLAN) == tip
 
     verbs = {c[1] for c in calls if c[0] == "git"}
     assert verbs.isdisjoint({"clone", "fetch", "reset", "clean", "checkout", "pull"}), calls
@@ -393,25 +393,23 @@ def test_b_executor_starts_from_the_host_fetched_plan_tip_without_cloning_or_fet
 
 
 def test_b_executor_refuses_a_plan_branch_the_host_has_not_fetched(repo: Path, flow_worktree: Path) -> None:
-    from sandbox_executor.entrypoint import executor
-
     _push_over_budget_plan(repo)
 
     with pytest.raises(RuntimeError, match="the host fetches it before dispatch"):
-        validate_mounted_workspace(executor._get_repo(str(flow_worktree)), str(flow_worktree), _PLAN)
+        repo_at_worktree = GitRepository(str(flow_worktree), runner=seams.run_cmd)
+        validate_mounted_workspace(repo_at_worktree, str(flow_worktree), _PLAN)
 
 
 def test_d_executor_refuses_a_dirty_mounted_worktree_and_leaves_its_edits_on_the_host(
     repo: Path, flow_worktree: Path
 ) -> None:
-    from sandbox_executor.entrypoint import executor
-
     _push_over_budget_plan(repo)
     git_flow_worktrees.fetch_origin_branch(str(flow_worktree), _PLAN)
     (flow_worktree / "README.md").write_text("edit left by a crashed run\n", encoding="utf-8")
 
     with pytest.raises(RuntimeError, match="uncommitted changes, which are kept on the host"):
-        validate_mounted_workspace(executor._get_repo(str(flow_worktree)), str(flow_worktree), _PLAN)
+        repo_at_worktree = GitRepository(str(flow_worktree), runner=seams.run_cmd)
+        validate_mounted_workspace(repo_at_worktree, str(flow_worktree), _PLAN)
 
     assert (flow_worktree / "README.md").read_text(encoding="utf-8") == "edit left by a crashed run\n"
 
@@ -505,12 +503,11 @@ def test_g_holon_execute_reuses_an_existing_flow_worktree(repo: Path, flow_workt
 
 
 def test_d_executor_ignores_a_dirty_engine_owned_ledger(repo: Path, flow_worktree: Path) -> None:
-    from sandbox_executor.entrypoint import executor
-
     tip = _push_over_budget_plan(repo)
     git_flow_worktrees.fetch_origin_branch(str(flow_worktree), _PLAN)
     ledger = flow_worktree / "holon-knowledge" / "ledger" / "executions.jsonl"
     ledger.parent.mkdir(parents=True, exist_ok=True)
     ledger.write_text('{"dirty": true}\n', encoding="utf-8")
 
-    assert validate_mounted_workspace(executor._get_repo(str(flow_worktree)), str(flow_worktree), _PLAN) == tip
+    repo_at_worktree = GitRepository(str(flow_worktree), runner=seams.run_cmd)
+    assert validate_mounted_workspace(repo_at_worktree, str(flow_worktree), _PLAN) == tip

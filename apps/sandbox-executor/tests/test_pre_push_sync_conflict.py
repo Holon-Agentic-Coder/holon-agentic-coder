@@ -4,10 +4,7 @@ from pathlib import Path
 
 import pytest
 from sandbox_executor.entrypoint import ledger_commit_retry
-from sandbox_executor.entrypoint.executor import (
-    _get_repo,
-    sync_and_reconcile_pre_push,
-)
+from sandbox_executor.entrypoint.executor import seams, sync_and_reconcile_pre_push
 from sandbox_executor.entrypoint.sync_conflict import (
     SYNC_CONFLICT_STATUS,
     record_sync_failure,
@@ -90,7 +87,8 @@ def test_non_ledger_conflict_keeps_the_branch_and_records_a_sync_conflict_row(re
 
     ledger_dir = work / "holon-knowledge" / "ledger"
     exec_entry = {"execution_id": "E-3", "status": "success", "ledger_revision": 1}
-    assert record_sync_failure(_get_repo(str(work)), exec_entry, "E-3", str(ledger_dir), message) is True
+    repo_at_work = GitRepository(str(work), runner=seams.run_cmd)
+    assert record_sync_failure(repo_at_work, exec_entry, "E-3", str(ledger_dir), message) is True
     row = read_merged_rows(str(work / LEDGER))[-1]
     assert row["status"] == SYNC_CONFLICT_STATUS
     assert row["conflicted_paths"] == ["code.py"]
@@ -102,8 +100,9 @@ def test_non_ledger_conflict_keeps_the_branch_and_records_a_sync_conflict_row(re
 def test_other_sync_failures_still_record_a_failure_and_do_not_publish(repos: tuple[Path, Path]) -> None:
     work, _ = repos
     exec_entry = {"execution_id": "E-3", "status": "success", "ledger_revision": 1}
+    repo_at_work = GitRepository(str(work), runner=seams.run_cmd)
     published = record_sync_failure(
-        _get_repo(str(work)), exec_entry, "E-3", str(work / "holon-knowledge" / "ledger"), "Failed to reconcile ledger"
+        repo_at_work, exec_entry, "E-3", str(work / "holon-knowledge" / "ledger"), "Failed to reconcile ledger"
     )
     assert published is False
     row = read_merged_rows(str(work / LEDGER))[-1]
@@ -152,7 +151,8 @@ def test_conflict_after_a_non_success_execution_keeps_a_failure_and_does_not_pub
     exec_entry = {"execution_id": "E-3", "status": status, "ledger_revision": 1}
 
     ledger_dir = str(work / "holon-knowledge" / "ledger")
-    published = record_sync_failure(_get_repo(str(work)), exec_entry, "E-3", ledger_dir, message)
+    repo_at_work = GitRepository(str(work), runner=seams.run_cmd)
+    published = record_sync_failure(repo_at_work, exec_entry, "E-3", ledger_dir, message)
 
     assert published is False
     row = read_merged_rows(str(work / LEDGER))[-1]

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import subprocess
 import sys
@@ -31,7 +32,6 @@ from sandbox_executor.entrypoint.planner_helpers import (
     split_replan_feedback,
 )
 from sandbox_executor.entrypoint.planner_stall_detail import record_stall_detail
-from sandbox_executor.entrypoint.swallowed_failure import log_swallowed_failure
 from sandbox_executor.formatting import PlanFormatError, format_plan_markdown
 from sandbox_executor.ledger import atomic_ledger_append, read_merged_rows, validate_ledger_file_unique_ids
 from sandbox_executor.ledger.fragments import ledger_commit_paths
@@ -68,10 +68,12 @@ def load_intent_data(repo_dir: str, intent_branch_prefix: str) -> dict:
     intents_file_path = os.path.join(repo_dir, "holon-knowledge/ledger/intents.jsonl")
     intent_data = None
 
-    def warn(line_no: int, e: Exception) -> None:
-        print(f"Warning: skipping unreadable row in {intents_file_path} at line {line_no}: {e}")
-
-    for data in read_merged_rows(intents_file_path, on_bad_line=warn):
+    for data in read_merged_rows(
+        intents_file_path,
+        on_bad_line=lambda line_no, e: print(
+            f"Warning: skipping unreadable row in {intents_file_path} at line {line_no}: {e}"
+        ),
+    ):
         if data.get("branch") == intent_branch_prefix or data.get("intent_id") == intent_branch_prefix:
             intent_data = data
 
@@ -181,7 +183,7 @@ def run_authoring_stage(
                 prompt_file=prompt_file,
             )
         except Exception as e:
-            log_swallowed_failure("agent run", e)
+            logging.getLogger(__name__).warning("agent run failed (%s)", type(e).__name__)
             agent_error = f"Exception running agent: {e}"
         finally:
             # why: credentials are removed even when a turn breached its budget

@@ -149,9 +149,7 @@ class _ResolverStepDownTarget:
     model: str
     execute_turn: Callable[..., _ResolverTurnAttempt]
     no_fallback: bool = False
-
-    def log(self, message: str) -> None:
-        print(message, file=sys.stderr)
+    log: Callable[..., None] = lambda message, **_: print(message, file=sys.stderr)
 
 
 @dataclasses.dataclass(frozen=True)

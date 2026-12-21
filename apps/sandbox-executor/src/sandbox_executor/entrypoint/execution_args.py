@@ -14,19 +14,23 @@ _FINDING_ID_SPLIT_RE = re.compile(r"[,;\s]+")
 
 
 def _read_plan_row(repo_dir: str, plan_branch_prefix: str) -> dict[str, Any] | None:
-    def warn(line_no: int, exc: Exception) -> None:
-        print(f"Warning: skipping line {line_no} in plans.jsonl: {exc}", file=sys.stderr)
-
-    rows = read_merged_rows(os.path.join(repo_dir, _PLANS_LEDGER_RELPATH), on_bad_line=warn)
+    rows = read_merged_rows(
+        os.path.join(repo_dir, _PLANS_LEDGER_RELPATH),
+        on_bad_line=lambda line_no, exc: print(
+            f"Warning: skipping line {line_no} in plans.jsonl: {exc}", file=sys.stderr
+        ),
+    )
     return next((row for row in reversed(rows) if is_row_of_plan(row, plan_branch_prefix)), None)
 
 
 def _read_intent_row(repo_dir: str, target_intent_branch: str) -> dict[str, Any] | None:
-    def warn(_line_no: int, exc: Exception) -> None:
-        print(f"Warning: skipping unparseable line in intents.jsonl: {exc}", file=sys.stderr)
-
     normalized_target_branch = target_intent_branch.rstrip("/_")
-    for row in read_merged_rows(os.path.join(repo_dir, _INTENTS_LEDGER_RELPATH), on_bad_line=warn):
+    for row in read_merged_rows(
+        os.path.join(repo_dir, _INTENTS_LEDGER_RELPATH),
+        on_bad_line=lambda _line_no, exc: print(
+            f"Warning: skipping unparseable line in intents.jsonl: {exc}", file=sys.stderr
+        ),
+    ):
         branch = row.get("branch")
         if isinstance(branch, str) and normalized_target_branch == branch.rstrip("/_"):
             return row

@@ -7,7 +7,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
-from sandbox_executor.entrypoint.review_failure_detail import failed_test_ids
+from sandbox_executor.entrypoint.review_failure_detail import failed_test_ids as failed_test_ids
 from sandbox_executor.ledger.rows import try_append_action_record
 from sandbox_executor.redaction import redact_agent_secrets
 
@@ -51,10 +51,6 @@ class TestFailureEvidence:
     model_tier: str | None = None
     base_check: str = "not_run"
     outcome: str = "failure"
-
-
-def failing_ids_from_output(output: str) -> tuple[str, ...]:
-    return tuple(sorted(set(failed_test_ids(output))))[:MAX_RECORDED_IDS]
 
 
 def _traceback_section(lines: list[str], test_id: str) -> list[str]:

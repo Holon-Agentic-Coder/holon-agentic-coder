@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import math
 import os
 import uuid
@@ -7,7 +8,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
-from sandbox_executor.entrypoint.swallowed_failure import log_swallowed_failure
+from sandbox_executor.entrypoint.review_failure_detail import failed_test_ids
 from sandbox_executor.entrypoint.test_failure_blocker import blocker_from_text
 from sandbox_executor.entrypoint.test_failure_classify import (
     BaseRerun,
@@ -18,10 +19,10 @@ from sandbox_executor.entrypoint.test_failure_classify import (
     diagnose,
 )
 from sandbox_executor.entrypoint.test_failure_record import (
+    MAX_RECORDED_IDS,
     TestFailureEvidence,
     environment_summary,
     excerpts_by_test,
-    failing_ids_from_output,
     failure_signature,
 )
 from sandbox_executor.entrypoint.test_measurement import TestMeasurement, run_test_task
@@ -161,7 +162,7 @@ def fix_prompt(request: FixRequest) -> str:
 
 
 def _case_of(measurement: TestMeasurement, output: str) -> _Case:
-    ids = failing_ids_from_output(output)
+    ids = tuple(sorted(set(failed_test_ids(output))))[:MAX_RECORDED_IDS]
     excerpts = excerpts_by_test(output, ids)
     return _Case(measurement, ids, excerpts, failure_signature(ids, excerpts))
 
@@ -300,7 +301,7 @@ class TestFailureLoop:
         try:
             fix_turn(request)
         except Exception as exc:
-            log_swallowed_failure("fix turn", exc)
+            logging.getLogger(__name__).warning("fix turn failed (%s)", type(exc).__name__)
             return self._finish("blocked", case, f"fix turn failed: {exc}")
         measurement, output = self.ports.run_selection()
         if measurement_passed(measurement):

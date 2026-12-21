@@ -18,6 +18,7 @@ from sandbox_executor.flow.git_refs import (
     _resolve_branch_ref,
 )
 from sandbox_executor.flow.stages.plan_scope_exclusion import _excluded_path_refusals
+from sandbox_executor.flow.stages.root_scope_widening import decide_root_scope_admission
 from sandbox_executor.flow.test_evidence import recorded_test_pass_rate
 from sandbox_executor.intent_refresh import (
     ENGINE_RECORDED_STAGE_KEY,
@@ -238,24 +239,17 @@ def _persist_widened_plan_touch_set(
     return None
 
 
-def try_preserve_passing_widening(
+def _widened_execution_label(context: FlowContext, source: Mapping[str, Any], execution_branch: str | None) -> str:
+    return execution_branch or str(source.get("execution_branch") or context.execution_branch or "execution")
+
+
+def _persist_widened_execution(
     context: FlowContext,
-    declared: TouchSet | None,
+    widened: TouchSet,
     files: Sequence[str],
-    source: Mapping[str, Any],
-    execution_branch: str | None = None,
+    decision: AdmissionDecision,
+    exec_label: str,
 ) -> tuple[bool, TouchSet | None, AdmissionDecision | None]:
-    if declared is None or not files or not is_passing_execution(source):
-        return False, None, None
-    if budget_config_changes(list(files)) or _excluded_path_refusals(context.intent_data, files):
-        return False, None, None
-    if not (are_bounded_companions(declared, files) or explicit_expansion_requested(source, files)):
-        return False, None, None
-    widened = widen_touch_set(declared, files)
-    decision = readmit_widened_touch_set(context, widened)
-    if not decision.admitted:
-        return False, widened, decision
-    exec_label = execution_branch or str(source.get("execution_branch") or context.execution_branch or "execution")
     widening = _widening_entries(
         files,
         f"execution {exec_label} widened the touch set on a passing run",
@@ -271,3 +265,68 @@ def try_preserve_passing_widening(
         f"preserving passing execution branch '{exec_label}'."
     )
     return True, widened, decision
+
+
+def _readmit_and_preserve(
+    context: FlowContext,
+    widened: TouchSet,
+    files: Sequence[str],
+    exec_label: str,
+) -> tuple[bool, TouchSet | None, AdmissionDecision | None]:
+    decision = readmit_widened_touch_set(context, widened)
+    if not decision.admitted:
+        return False, widened, decision
+    return _persist_widened_execution(context, widened, files, decision, exec_label)
+
+
+def _preserve_widened_touch_set(
+    context: FlowContext,
+    declared: TouchSet,
+    files: Sequence[str],
+    source: Mapping[str, Any],
+    execution_branch: str | None,
+) -> tuple[bool, TouchSet | None, AdmissionDecision | None]:
+    widened = widen_touch_set(declared, files)
+    exec_label = _widened_execution_label(context, source, execution_branch)
+    return _readmit_and_preserve(context, widened, files, exec_label)
+
+
+def _try_root_scope_preservation(
+    context: FlowContext,
+    declared: TouchSet,
+    files: Sequence[str],
+    source: Mapping[str, Any],
+    execution_branch: str | None,
+) -> tuple[bool, TouchSet | None, AdmissionDecision | None]:
+    root_scope = (context.intent_data or {}).get("root_scope")
+    decision = decide_root_scope_admission(root_scope, files, is_passing_execution(source))
+    if not decision.admitted:
+        if root_scope:
+            context.log(f"Stage 3: widened touch set refusal ({decision.refusal}); falling back to Stage 2 re-plan.")
+        return False, None, None
+    widened = widen_touch_set(declared, files)
+    exec_label = _widened_execution_label(context, source, execution_branch)
+    admission = readmit_widened_touch_set(context, widened)
+    if not admission.admitted:
+        context.log(
+            f"Stage 3: widened touch set refusal (admission refused: {admission.reason}); "
+            "falling back to Stage 2 re-plan."
+        )
+        return False, widened, admission
+    return _persist_widened_execution(context, widened, files, admission, exec_label)
+
+
+def try_preserve_passing_widening(
+    context: FlowContext,
+    declared: TouchSet | None,
+    files: Sequence[str],
+    source: Mapping[str, Any],
+    execution_branch: str | None = None,
+) -> tuple[bool, TouchSet | None, AdmissionDecision | None]:
+    if declared is None or not files or not is_passing_execution(source):
+        return False, None, None
+    if budget_config_changes(list(files)) or _excluded_path_refusals(context.intent_data, files):
+        return False, None, None
+    if not (are_bounded_companions(declared, files) or explicit_expansion_requested(source, files)):
+        return _try_root_scope_preservation(context, declared, files, source, execution_branch)
+    return _preserve_widened_touch_set(context, declared, files, source, execution_branch)

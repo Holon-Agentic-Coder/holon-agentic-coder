@@ -114,6 +114,16 @@ def _resolve_plan_touch_set(
     return read_plan_touch_set(repo_dir, plan_branch)
 
 
+def _intent_declared_touch_set(intent_data: dict[str, Any] | None) -> TouchSet | None:
+    for key in ("root_scope", "scope"):
+        value = (intent_data or {}).get(key)
+        if isinstance(value, list) and value:
+            resolved = TouchSet.from_row(value)
+            if resolved is not None:
+                return resolved
+    return None
+
+
 def _resolve_effective_touch_set(context: FlowContext, *, head_ref: str | None = None) -> TouchSet | None:
     repo_dir = context.target_worktree
     plan_branch = _effective_plan_branch(context)
@@ -121,10 +131,7 @@ def _resolve_effective_touch_set(context: FlowContext, *, head_ref: str | None =
         resolved = _resolve_plan_touch_set(context, repo_dir, plan_branch, head_ref)
         if resolved is not None:
             return resolved
-    scope = (context.intent_data or {}).get("scope")
-    if isinstance(scope, list) and scope:
-        return TouchSet.from_row(scope)
-    return None
+    return _intent_declared_touch_set(context.intent_data)
 
 
 def touch_set_violation(context: FlowContext, changed: list[str], *, head_ref: str | None = None) -> list[str]:

@@ -36,6 +36,7 @@ _RUNTIME_METADATA_KEYS = frozenset(
         "parent_intent_id",
         "sub_intent_depth",
         "repairs_base",
+        "root_scope",
     }
 )
 # why: the resume refresh path already adopts these fields, so they are never silently ignored
@@ -196,4 +197,5 @@ def apply_intent_amendment(args: argparse.Namespace, context: Any, checkpoint_pa
         context.intent_data = amended_intent
         _restart_for_amended_intent(context)
         save_checkpoint(context, checkpoint_path)
+    context.intent_amended = True
     _choose_resume_stage(args, intent_file, changed_fields)

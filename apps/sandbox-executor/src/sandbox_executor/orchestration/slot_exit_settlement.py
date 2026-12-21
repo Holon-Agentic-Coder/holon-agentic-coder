@@ -12,6 +12,8 @@ from sandbox_executor.orchestration.slot_card_moves import SlotCardMoves
 from sandbox_executor.orchestration.work_queue import WorkEntry
 
 _HALT_CAUSE_KEYS = ("halt_cause", "error", "reason", "detail")
+ALREADY_APPLIED_CAUSE = "already_applied"
+_NO_CHANGES_MARKER = "produced no changes"
 
 
 def halt_cause_from_state(state: Mapping[str, Any], classification: FlowExitClassification) -> str:
@@ -20,6 +22,8 @@ def halt_cause_from_state(state: Mapping[str, Any], classification: FlowExitClas
         if isinstance(raw, str):
             collapsed = " ".join(raw.split())
             if collapsed:
+                if _NO_CHANGES_MARKER in collapsed.lower():
+                    return ALREADY_APPLIED_CAUSE
                 return collapsed
     return f"{classification.flow_class} (exit_code={classification.exit_code})"
 

@@ -1308,6 +1308,15 @@
     "touch_set_violation",
     "touch_set_violation_result"
   ],
+  "sandbox_executor.flow.stages.touch_set_widening": [
+    "MAX_BOUNDED_COMPANION_FILES",
+    "are_bounded_companions",
+    "explicit_expansion_requested",
+    "is_passing_execution",
+    "readmit_widened_touch_set",
+    "try_preserve_passing_widening",
+    "widen_touch_set"
+  ],
   "sandbox_executor.flow.stages.work_item_children": [
     "WORK_ITEM_CLOSE_FIELD",
     "propagate_work_item"

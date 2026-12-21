@@ -5,6 +5,7 @@ import json
 from dataclasses import dataclass
 from pathlib import Path
 
+from sandbox_executor.intent_scope_check import ScopeEntry
 from sandbox_executor.intent_scope_graph import load_module_budgets
 
 DEFAULT_MODULE_MAX_LINES = 350
@@ -131,6 +132,27 @@ def _line_limit_from_budgets(entry: str, budgets: tuple[int, dict[str, int]] | N
     return overrides.get(_normalise_path(entry), fallback)
 
 
+def already_applied_new_files(scope: list[str], repo_dir: str | Path) -> tuple[str, ...]:
+    repository = Path(repo_dir)
+    return tuple(
+        sorted(
+            entry.path
+            for entry in map(ScopeEntry.parse, scope)
+            if entry.marked_new and (repository / entry.path).is_file()
+        )
+    )
+
+
+def _already_applied_error(scope: list[str], repo_dir: Path) -> str | None:
+    entries = [ScopeEntry.parse(entry) for entry in scope]
+    if not entries or not all(entry.marked_new for entry in entries):
+        return None
+    existing_new = frozenset(already_applied_new_files(scope, repo_dir))
+    if any(entry.path not in existing_new for entry in entries):
+        return None
+    return f"already_applied: {', '.join(sorted(entry.path for entry in entries))}"
+
+
 def _overlapping_files(scope: list[str], open_pr_files: list[str] | None) -> tuple[str, ...]:
     if not open_pr_files:
         return ()
@@ -158,6 +180,9 @@ def run_static_launch_check(
     errors = _validate_intent_schema(intent)
     if overlap:
         errors.append(f"scope files overlap open PRs: {', '.join(overlap)}")
+    refusal = _already_applied_error(scope, repository)
+    if refusal is not None:
+        errors.append(refusal)
     warnings: list[str] = []
     budgets = load_module_budgets(str(repository)) if max_module_lines is None else None
     for entry, source_path in _scoped_python_files(scope, repository):

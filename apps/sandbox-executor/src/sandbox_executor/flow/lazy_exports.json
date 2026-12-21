@@ -1285,6 +1285,16 @@
   "sandbox_executor.flow.stages.review_step_down": [
     "next_review_step_down"
   ],
+  "sandbox_executor.flow.stages.root_scope_widening": [
+    "BUDGET_CONFIG_CHANGE",
+    "EXECUTION_NOT_PASSING",
+    "FILES_OUTSIDE_ROOT_SCOPE",
+    "NO_ROOT_SCOPE",
+    "RootScopeAdmission",
+    "decide_root_scope_admission",
+    "outside_root_scope_files",
+    "root_scope_touch_set"
+  ],
   "sandbox_executor.flow.stages.stage_support": [
     "consult_knowledge",
     "intent_payload_file",

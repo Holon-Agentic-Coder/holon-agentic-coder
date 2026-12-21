@@ -147,8 +147,7 @@ def _already_applied_error(scope: list[str], repo_dir: Path) -> str | None:
     entries = [ScopeEntry.parse(entry) for entry in scope]
     if not entries or not all(entry.marked_new for entry in entries):
         return None
-    existing_new = frozenset(already_applied_new_files(scope, repo_dir))
-    if any(entry.path not in existing_new for entry in entries):
+    if any(not (repo_dir / entry.path).is_file() for entry in entries):
         return None
     return f"already_applied: {', '.join(sorted(entry.path for entry in entries))}"
 

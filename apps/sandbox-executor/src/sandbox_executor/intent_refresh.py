@@ -62,7 +62,9 @@ def align_stage_intent_with_intent_data(context: Any) -> None:
 
 
 def is_engine_recorded_expansion(item: object) -> TypeGuard[Mapping[str, Any]]:
-    return isinstance(item, Mapping) and ENGINE_RECORDED_STAGE_KEY in item
+    if not isinstance(item, Mapping):
+        return False
+    return ENGINE_RECORDED_STAGE_KEY in item
 
 
 def listed_expansion_path(item: object) -> str:

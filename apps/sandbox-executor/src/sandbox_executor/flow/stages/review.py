@@ -5,7 +5,7 @@ import os
 from datetime import UTC, datetime
 from typing import Any
 
-from sandbox_executor.budgets import format_minutes
+from sandbox_executor.budget_limits import minutes_text
 from sandbox_executor.calibration import is_metadata_path
 from sandbox_executor.flow.context import FlowContext, FlowStage, StageResult, StageStatus
 from sandbox_executor.flow.dispatch import _stage_failure, _test_evidence
@@ -155,7 +155,7 @@ def _halted_review_message(
     if loop_breach:
         return (
             f"Autonomous review stopped: iteration {loop_breach.get('iteration')} exceeded the review iteration "
-            f"budget of {format_minutes(loop_breach.get('budget_seconds', 0))} min."
+            f"budget of {minutes_text(loop_breach.get('budget_seconds', 0))} min."
         )
     if ci_checks.get("measured") is False and not context.dry_run:
         return TESTS_NOT_MEASURED_ERROR

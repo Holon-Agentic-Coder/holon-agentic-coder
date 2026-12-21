@@ -57,17 +57,16 @@ def _counts_as_failure(record: dict[str, Any]) -> bool:
     return status == "failed" or _is_sync_conflict(record) or record_exit_code(record) != 0
 
 
-def is_delivered_record(record: dict[str, Any]) -> bool:
-    return is_converged_record(record) and record_exit_code(record) == 0
-
-
 # why: Stage 4 resolves a resumable ``sync_conflict`` and approves the head, so any later delivered plan row clears it.
 def _is_superseded_failure(
     record: dict[str, Any], later_records: list[dict[str, Any]], later_plan_rows: list[dict[str, Any]]
 ) -> bool:
-    if any(is_delivered_record(later) for later in later_records):
+    if any(is_converged_record(later) and record_exit_code(later) == 0 for later in later_records):
         return True
-    return _is_sync_conflict(record) and any(is_delivered_record(later) for later in later_plan_rows)
+    conflict_open = _is_sync_conflict(record)
+    return conflict_open and any(
+        is_converged_record(later) and record_exit_code(later) == 0 for later in later_plan_rows
+    )
 
 
 def _rows_after(record: dict[str, Any], ordered_rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -89,8 +88,11 @@ def latest_row_per_execution(ordered_records: list[dict[str, Any]]) -> list[dict
 def has_delivered(ordered_records: list[dict[str, Any]], plan_rows: list[dict[str, Any]] | None = None) -> bool:
     ordered_plan_rows = sorted(plan_rows or [], key=summary_row_order_key)
     return any(
-        is_delivered_record(record)
-        or (_is_sync_conflict(record) and any(is_delivered_record(r) for r in _rows_after(record, ordered_plan_rows)))
+        (is_converged_record(record) and record_exit_code(record) == 0)
+        or (
+            _is_sync_conflict(record)
+            and any(is_converged_record(r) and record_exit_code(r) == 0 for r in _rows_after(record, ordered_plan_rows))
+        )
         for record in ordered_records
     )
 

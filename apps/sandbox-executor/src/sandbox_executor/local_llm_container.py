@@ -273,8 +273,9 @@ def build_envelope_config(
 
 
 def host_local_models_config() -> dict:
+    host_config = cast("dict | None", local_llm.host_models_json())
     # why: doctor, flow and launcher must judge the providers the container will see, not the raw host file.
-    return build_envelope_config(cast("dict | None", local_llm.host_models_json()), host_local_allow_list())[0]
+    return build_envelope_config(host_config, host_local_allow_list())[0]
 
 
 def listable_host_local_model_ids(agent_id: str) -> list[str]:

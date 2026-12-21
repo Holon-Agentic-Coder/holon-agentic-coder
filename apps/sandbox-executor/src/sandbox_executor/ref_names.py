@@ -17,7 +17,8 @@ MAX_SLUG_LENGTH = 32
 
 
 def from_branch_ref(branch_ref: str) -> str:
-    return branch_ref.strip().rstrip("/").removesuffix(INTENT_SUFFIX).rstrip("/")
+    trimmed = branch_ref.strip().rstrip("/")
+    return trimmed.removesuffix(INTENT_SUFFIX).rstrip("/")
 
 
 def to_branch_ref(entity_id: str) -> str:

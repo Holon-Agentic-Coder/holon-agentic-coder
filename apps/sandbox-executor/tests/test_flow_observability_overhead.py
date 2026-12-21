@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import copy
 import json
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -80,7 +81,12 @@ def test_classify_overhead_bucket_maps_known_and_rejects_unknown(step_name: str,
 
 
 def test_build_overhead_record_validates_rounds_and_uses_clock_stub(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(flow_observability_overhead, "utc_now_iso", lambda: "2026-12-20T18:00:00+00:00")
+    class _FrozenDatetime(datetime):
+        @classmethod
+        def now(cls, tz: Any = None) -> datetime:
+            return cls(2026, 12, 20, 18, 0, 0, tzinfo=tz)
+
+    monkeypatch.setattr(flow_observability_overhead, "datetime", _FrozenDatetime)
     record = build_overhead_record("  execute ", "git_sync_push", 1.23456789, detail="push branch")
     assert record == {
         "timestamp_utc": "2026-12-20T18:00:00+00:00",

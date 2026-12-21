@@ -271,11 +271,13 @@ def _provider_without_model(providers: Mapping[str, Any]) -> str:
 
 
 def model_ids(config: Mapping[str, Any] | None) -> list[str]:
-    return list(dict.fromkeys(model_id for ids in listed_model_ids(config).values() for model_id in ids))
+    listed = listed_model_ids(config)
+    return list(dict.fromkeys(model_id for ids in listed.values() for model_id in ids))
 
 
 def host_local_pi_requested(agent_id: str) -> bool:
-    return normalize_agent_id(agent_id) == "pi" and local_llm_requested()
+    normalised = normalize_agent_id(agent_id)
+    return normalised == "pi" and local_llm_requested()
 
 
 def select_local_provider(config: Mapping[str, Any] | None, model: str | None) -> str:

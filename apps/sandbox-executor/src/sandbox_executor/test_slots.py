@@ -68,7 +68,9 @@ class SlotSettings:
 
     @classmethod
     def from_environment(cls) -> SlotSettings:
-        return cls(count=_configured_count(), wait_seconds=_configured_wait_seconds())
+        count = _configured_count()
+        wait_seconds = _configured_wait_seconds()
+        return cls(count=count, wait_seconds=wait_seconds)
 
 
 @dataclass(frozen=True)

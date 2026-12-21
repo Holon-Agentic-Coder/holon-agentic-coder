@@ -106,10 +106,11 @@ def branch_exists(repo_dir: str, branch_name: str, check_remote: bool = True) ->
 
 
 def _repo_stdout_runner(repo_dir: str) -> GitRunner:
-    def _run(args: list[str]) -> str:
-        return GitRepository(repo_dir).run(args).stdout
+    def repo_stdout(args: list[str]) -> str:
+        result = GitRepository(repo_dir).run(args)
+        return result.stdout
 
-    return _run
+    return repo_stdout
 
 
 def changed_paths(

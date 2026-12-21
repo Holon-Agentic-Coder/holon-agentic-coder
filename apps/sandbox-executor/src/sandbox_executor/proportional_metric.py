@@ -67,7 +67,8 @@ def metric_from_payload(payload: Mapping[str, Any] | None) -> ProportionalMetric
 
 
 def planned_delta(metric: ProportionalMetric) -> float:
-    return abs(metric.target_after - metric.before)
+    delta = metric.target_after - metric.before
+    return abs(delta)
 
 
 def delivered_delta(after: float | None, metric: ProportionalMetric) -> float:
@@ -80,7 +81,8 @@ def delivered_delta(after: float | None, metric: ProportionalMetric) -> float:
 
 
 def proportional_impact(delta: float, ev_per_unit: float) -> float:
-    return round(delta * ev_per_unit, 2)
+    impact = delta * ev_per_unit
+    return round(impact, 2)
 
 
 def proportional_plan_impact(payload: Mapping[str, Any] | None) -> float | None:

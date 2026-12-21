@@ -29,7 +29,6 @@ from sandbox_executor.budgets_timer import Clock as Clock
 from sandbox_executor.budgets_timer import Sleeper as Sleeper
 from sandbox_executor.budgets_timer import StageTimer as StageTimer
 from sandbox_executor.budgets_timer import active_stage_timer as active_stage_timer
-from sandbox_executor.budgets_timer import format_minutes as format_minutes
 from sandbox_executor.budgets_timer import format_stage_summary as format_stage_summary
 
 # why: stage_budget_handdown_env hands nothing down for a non-finite code-built timer; load_budgets never yields one.
@@ -206,6 +205,8 @@ def load_budgets(env: Mapping[str, str]) -> Budgets:
 
 
 def resolve_review_ci_wait_seconds(env: Mapping[str, str]) -> float:
+    if not str(env.get(ENV_REVIEW_CI_WAIT) or "").strip():
+        return DEFAULT_REVIEW_CI_WAIT_SECONDS
     return _read_positive(env, ENV_REVIEW_CI_WAIT, DEFAULT_REVIEW_CI_WAIT_SECONDS)
 
 

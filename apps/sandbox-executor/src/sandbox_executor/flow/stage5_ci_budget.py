@@ -17,11 +17,11 @@ def _outside_stage_budget[T](
     timer = _ACTIVE_STAGE_TIMER.get()
     if timer is None:
         return wait()
-    started = timer.now()
+    elapsed_before = timer.elapsed()
     try:
         return wait()
     finally:
-        waited = max(0.0, timer.now() - started)
+        waited = max(0.0, timer.elapsed() - elapsed_before)
         timer.credit(waited)
         vars(context)[_EXCLUDED_TOTAL_KEY] = vars(context).get(_EXCLUDED_TOTAL_KEY, 0.0) + waited
         if waited > 0:

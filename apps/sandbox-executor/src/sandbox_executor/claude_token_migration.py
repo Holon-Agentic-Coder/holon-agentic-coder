@@ -15,7 +15,8 @@ _STALE_REFERENCE_NOTE = "Remove any HOLON_AGENT_OAUTH_TOKEN_FILE line that named
 
 
 def legacy_token_file_path() -> str:
-    return os.path.join(os.path.expanduser("~"), ".holon", "secrets", "claude-oauth-token")
+    home = os.path.expanduser("~")
+    return os.path.join(home, ".holon", "secrets", "claude-oauth-token")
 
 
 def is_legacy_token_file(path: str) -> bool:

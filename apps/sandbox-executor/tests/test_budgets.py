@@ -1,6 +1,7 @@
 import math
 
 import pytest
+from sandbox_executor.budget_limits import minutes_text
 from sandbox_executor.budgets import (
     _ACTIVE_STAGE_TIMER,
     DEFAULT_ENTROPY_BUDGET,
@@ -14,7 +15,6 @@ from sandbox_executor.budgets import (
     StageBudgets,
     StageTimer,
     active_stage_timer,
-    format_minutes,
     format_stage_summary,
     load_budgets,
     resolve_entropy_budget,
@@ -123,9 +123,9 @@ class TestBudgets:
         assert format_stage_summary("review", "failed", 0, 450) == "review: failed (0.0 min / 7.5 min)"
 
     def test_format_minutes_never_rounds_a_sub_minute_budget_to_zero(self):
-        assert format_minutes(2100) == "35"
-        assert format_minutes(450) == "7.5"
-        assert format_minutes(20) == "0.3"
+        assert minutes_text(2100) == "35"
+        assert minutes_text(450) == "7.5"
+        assert minutes_text(20) == "0.3"
 
     def test_stage_timer_arithmetic(self):
         clock = FakeClock()

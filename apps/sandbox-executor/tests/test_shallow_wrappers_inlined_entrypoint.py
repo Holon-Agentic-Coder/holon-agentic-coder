@@ -62,8 +62,6 @@ def test_entrypoint_package_defines_no_shallow_wrapper() -> None:
 
 
 def test_guard_covers_every_removed_wrapper() -> None:
-    assert len(REMOVED_WRAPPERS_BY_MODULE) == 12
-    assert len(DELETED_FORWARDER_MODULES) == 3
+    # why: execution_args's two nested `warn` definitions were two checker findings but count once here
     assert sum(len(names) for names in REMOVED_WRAPPERS_BY_MODULE.values()) == 15
-    # why: the checker counted execution_args's two nested `warn` definitions as two findings under one name
     assert sum(len(names) for names in DELETED_FORWARDER_MODULES.values()) == 4

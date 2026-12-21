@@ -7,12 +7,11 @@ from typing import Any
 from sandbox_executor.calibration.run import calibration_commit_env
 from sandbox_executor.entrypoint.test_failure_record import (
     LEDGER_RELPATH,
-    MAX_RECORDED_IDS,
     STAGE_5,
     TestFailureEvidence,
     excerpts_by_test,
-    failed_test_ids,
     record_test_failure,
+    recorded_failure_ids,
 )
 from sandbox_executor.failure_classification import UNDIAGNOSED_CLASSIFICATION
 from sandbox_executor.flow.context import FlowContext
@@ -57,7 +56,7 @@ def _commit_and_push_ledger(context: FlowContext, branch: str) -> str | None:
 
 def record_stage5_test_failure(context: FlowContext, final_head: str, output: str) -> dict[str, Any] | None:
     text = check_log_text(output)
-    ids = tuple(sorted(set(failed_test_ids(text))))[:MAX_RECORDED_IDS]
+    ids = recorded_failure_ids(text)
     if not ids:
         return None
     branch = context.execution_branch or context.intent_branch or ""

@@ -8,7 +8,6 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
-from sandbox_executor.entrypoint.review_failure_detail import failed_test_ids
 from sandbox_executor.entrypoint.test_failure_blocker import blocker_from_text
 from sandbox_executor.entrypoint.test_failure_classify import (
     BaseRerun,
@@ -19,11 +18,11 @@ from sandbox_executor.entrypoint.test_failure_classify import (
     diagnose,
 )
 from sandbox_executor.entrypoint.test_failure_record import (
-    MAX_RECORDED_IDS,
     TestFailureEvidence,
     environment_summary,
     excerpts_by_test,
     failure_signature,
+    recorded_failure_ids,
 )
 from sandbox_executor.entrypoint.test_measurement import TestMeasurement, run_test_task
 from sandbox_executor.model_tiers import next_tier
@@ -162,7 +161,7 @@ def fix_prompt(request: FixRequest) -> str:
 
 
 def _case_of(measurement: TestMeasurement, output: str) -> _Case:
-    ids = tuple(sorted(set(failed_test_ids(output))))[:MAX_RECORDED_IDS]
+    ids = recorded_failure_ids(output)
     excerpts = excerpts_by_test(output, ids)
     return _Case(measurement, ids, excerpts, failure_signature(ids, excerpts))
 

@@ -395,8 +395,9 @@ def test_b_executor_starts_from_the_host_fetched_plan_tip_without_cloning_or_fet
 def test_b_executor_refuses_a_plan_branch_the_host_has_not_fetched(repo: Path, flow_worktree: Path) -> None:
     _push_over_budget_plan(repo)
 
+    repo_at_worktree = GitRepository(str(flow_worktree), runner=seams.run_cmd)
+
     with pytest.raises(RuntimeError, match="the host fetches it before dispatch"):
-        repo_at_worktree = GitRepository(str(flow_worktree), runner=seams.run_cmd)
         validate_mounted_workspace(repo_at_worktree, str(flow_worktree), _PLAN)
 
 
@@ -407,8 +408,9 @@ def test_d_executor_refuses_a_dirty_mounted_worktree_and_leaves_its_edits_on_the
     git_flow_worktrees.fetch_origin_branch(str(flow_worktree), _PLAN)
     (flow_worktree / "README.md").write_text("edit left by a crashed run\n", encoding="utf-8")
 
+    repo_at_worktree = GitRepository(str(flow_worktree), runner=seams.run_cmd)
+
     with pytest.raises(RuntimeError, match="uncommitted changes, which are kept on the host"):
-        repo_at_worktree = GitRepository(str(flow_worktree), runner=seams.run_cmd)
         validate_mounted_workspace(repo_at_worktree, str(flow_worktree), _PLAN)
 
     assert (flow_worktree / "README.md").read_text(encoding="utf-8") == "edit left by a crashed run\n"

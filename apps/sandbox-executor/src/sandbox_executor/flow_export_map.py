@@ -20,6 +20,7 @@ EXTRA_EXPORTS: dict[str, str] = {
     "sandbox_executor.flow.calibrate_sync": "CalibrationSyncError",
     "sandbox_executor.flow.checkpoint": "MigrationTransform _migrate_v0_to_v1",
     "sandbox_executor.flow.child_progress": "_child_intent_branch _sub_intent_depth",
+    "sandbox_executor.flow.combined_base": "OriginFetch",
     "sandbox_executor.flow.conflict_resolver_tiers": "next_tier tier_ladder",
     "sandbox_executor.flow.context": "StageStatus _SUMMARY_STATUS_WORDS _support_legacy_repo_dir",
     "sandbox_executor.flow.dispatch": (

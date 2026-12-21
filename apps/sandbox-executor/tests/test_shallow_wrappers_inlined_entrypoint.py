@@ -25,7 +25,10 @@ REMOVED_WRAPPERS_BY_MODULE: dict[str, frozenset[str]] = {
     f"{ENTRYPOINT_PACKAGE}/review_loop.py": frozenset({"_run_git_cmd"}),
     f"{ENTRYPOINT_PACKAGE}/review_loop_args.py": frozenset({"_first_non_blank"}),
     f"{ENTRYPOINT_PACKAGE}/review_loop_resolver.py": frozenset({"log"}),
-    f"{ENTRYPOINT_PACKAGE}/test_failure_record.py": frozenset({"failing_ids_from_output"}),
+}
+
+RENAMED_HELPERS_BY_MODULE: dict[str, tuple[str, str]] = {
+    f"{ENTRYPOINT_PACKAGE}/test_failure_record.py": ("failing_ids_from_output", "recorded_failure_ids"),
 }
 
 DELETED_FORWARDER_MODULES: dict[str, frozenset[str]] = {
@@ -49,6 +52,14 @@ def test_inlined_wrapper_is_not_redefined(module_path: str) -> None:
     assert defined_function_names(module_file).isdisjoint(REMOVED_WRAPPERS_BY_MODULE[module_path])
 
 
+@pytest.mark.parametrize("module_path", sorted(RENAMED_HELPERS_BY_MODULE))
+def test_renamed_helper_is_kept_under_new_name(module_path: str) -> None:
+    old_name, new_name = RENAMED_HELPERS_BY_MODULE[module_path]
+    names = defined_function_names(REPO_ROOT / module_path)
+    assert old_name not in names
+    assert new_name in names
+
+
 @pytest.mark.parametrize("module_path", sorted(DELETED_FORWARDER_MODULES))
 def test_deleted_forwarder_module_stays_deleted(module_path: str) -> None:
     assert not (REPO_ROOT / module_path).exists()
@@ -63,5 +74,6 @@ def test_entrypoint_package_defines_no_shallow_wrapper() -> None:
 
 def test_guard_covers_every_removed_wrapper() -> None:
     # why: execution_args's two nested `warn` definitions were two checker findings but count once here
-    assert sum(len(names) for names in REMOVED_WRAPPERS_BY_MODULE.values()) == 15
+    assert sum(len(names) for names in REMOVED_WRAPPERS_BY_MODULE.values()) == 14
+    assert len(RENAMED_HELPERS_BY_MODULE) == 1
     assert sum(len(names) for names in DELETED_FORWARDER_MODULES.values()) == 4

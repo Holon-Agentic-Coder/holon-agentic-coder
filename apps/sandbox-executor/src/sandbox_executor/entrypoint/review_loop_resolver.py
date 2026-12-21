@@ -3,7 +3,6 @@ from __future__ import annotations
 import argparse
 import contextlib
 import dataclasses
-import functools
 import json
 import os
 import re
@@ -151,7 +150,10 @@ class _ResolverStepDownTarget:
     execute_turn: Callable[..., _ResolverTurnAttempt]
     no_fallback: bool = False
     log: Callable[..., None] = dataclasses.field(
-        default_factory=lambda: functools.partial(print, file=sys.stderr), init=False, repr=False, compare=False
+        default_factory=lambda: lambda message: print(message, file=sys.stderr),
+        init=False,
+        repr=False,
+        compare=False,
     )
 
 

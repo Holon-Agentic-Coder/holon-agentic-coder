@@ -8,7 +8,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from sandbox_executor.base_ci_gate import REPAIRS_BASE_FIELD, child_repairs_base
-from sandbox_executor.flow.checkpoint import load_checkpoint, save_checkpoint
+from sandbox_executor.flow.checkpoint import save_checkpoint
 from sandbox_executor.flow.checkpoint_discovery import get_default_checkpoint_path
 from sandbox_executor.flow.child_progress import (
     FAILED,
@@ -29,6 +29,7 @@ from sandbox_executor.flow.dispatch import _stage_failure
 from sandbox_executor.flow.git_refs import _fetch_refspecs_error
 from sandbox_executor.flow.github.merge import merge_child_pr
 from sandbox_executor.flow.stage_status import REVIEW_BOUNDARY_STATUSES
+from sandbox_executor.flow.stages.child_resume_state import _load_child_checkpoint
 from sandbox_executor.flow.stages.integration import integrate_children
 from sandbox_executor.flow.stages.swallowed_stage_failure import _log_swallowed_stage_failure
 from sandbox_executor.flow.stages.work_item_children import propagate_work_item
@@ -82,6 +83,7 @@ def _child_context(context: FlowContext, intent_data: dict[str, Any]) -> FlowCon
         allow_overlap=context.allow_overlap,
         superseded_pull_requests=list(context.superseded_pull_requests),
         dispatcher=context.dispatcher,
+        intent_amended=context.intent_amended,
     )
     _hand_down_target_merge_notice(context, child)
     return child
@@ -115,6 +117,10 @@ def _build_child_intent(context: FlowContext, payload: dict[str, Any], entry: di
             value = context.intent_data.get(field_name)
         child_data[field_name] = copy.deepcopy(default_value if value is None else value)
     propagate_work_item(context.intent_data, child_data, payload, entry)
+    # why: a deeper child inherits the root scope from its parent's root_scope; only the root intent carries scope
+    root_scope = context.intent_data.get("root_scope") or context.intent_data.get("scope")
+    if isinstance(root_scope, list) and root_scope:
+        child_data["root_scope"] = list(root_scope)
     return child_data
 
 
@@ -152,27 +158,6 @@ def _child_summary(entry: dict[str, Any], child: FlowContext, results: dict[str,
         summary["plan_branch"] = child_execute.payload.get("plan_branch")
         summary["children"] = list(child_execute.payload.get("children") or [])
     return summary
-
-
-def _load_child_checkpoint(context: FlowContext, child: FlowContext, entry: dict[str, Any]) -> tuple[Any, str | None]:
-    path = get_default_checkpoint_path(context.target_worktree, str(entry["intent_branch"]).removesuffix("/_"))
-    if not os.path.exists(path):
-        # why: re-running a child with an execution branch or PR would dispatch its executor again
-        if entry.get("execution_branch") or entry.get("pr_number"):
-            return (
-                None,
-                f"it has an execution branch or PR on origin but no checkpoint at {path}; refusing to re-run it",
-            )
-        return None, None
-    try:
-        checkpoint = load_checkpoint(path)
-    except (OSError, ValueError) as exc:
-        return None, f"could not be resumed: its checkpoint {path} could not be read: {exc}"
-    saved = checkpoint.context
-    child.stage_results = dict(saved.stage_results)
-    child.intent_branch, child.plan_branch = saved.intent_branch, saved.plan_branch
-    child.execution_branch, child.replan_attempts = saved.execution_branch, saved.replan_attempts
-    return checkpoint.current_stage, None
 
 
 def _merge_readiness_error(results: dict[str, StageResult]) -> str | None:

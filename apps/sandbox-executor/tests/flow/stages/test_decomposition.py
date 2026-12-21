@@ -487,6 +487,7 @@ class TestEntropyBudgetHandoffInFlow:
             "token_usage": {},  # why: a child intent aggregates its own token usage.
             "checkpoint_path": None,  # why: a child intent checkpoints at its own default path.
             "merged_head_restart_allowed": True,  # why: a child intent's Stage 5 has its own restart budget.
+            "intent_amended": False,
             "closing_issue": None,  # why: only the parent pull request closes the issue.
         }
         defaults = FlowContext(token_reduce=False)

@@ -167,6 +167,8 @@ class FlowContext:
     token_usage: dict[str, Any] = field(default_factory=dict)
     # why: never checkpointed; False once merged-head CI restarts of Stage 4 hit their cap.
     merged_head_restart_allowed: bool = field(default=True, repr=False, compare=False)
+    # why: never checkpointed; the amendment is applied before the pipeline resumes in the same process
+    intent_amended: bool = field(default=False, repr=False, compare=False)
     # why: never checkpointed; None means launcher.role_dispatch.dispatch_role_agent.
     dispatcher: Callable[..., int] | None = field(default=None, repr=False, compare=False)
     # why: never checkpointed.

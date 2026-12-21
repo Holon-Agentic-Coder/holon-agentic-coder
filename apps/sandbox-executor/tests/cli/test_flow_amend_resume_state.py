@@ -131,6 +131,49 @@ def test_unamended_resume_keeps_counting_review_iterations(
 
 
 @pytest.mark.usefixtures("resume_workspace")
+def test_amended_resume_marks_the_context_as_amended_without_checkpointing_it(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    checkpoint_path = _spent_review_checkpoint(tmp_path)
+    intent_file = _write_json(tmp_path / "intent.json", _amended_intent())
+    captured: list[dict[str, object]] = []
+    _stub_pipeline(monkeypatch, captured)
+
+    code = _run_flow(monkeypatch, ["holon", "flow", intent_file, "--checkpoint", checkpoint_path, "--amend-intent"])
+
+    assert code == 0
+    assert captured[0]["context"].intent_amended is True
+    assert "intent_amended" not in load_checkpoint(checkpoint_path).context.to_dict()
+
+
+@pytest.mark.usefixtures("resume_workspace")
+def test_amended_dry_run_marks_the_context_as_amended(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    context = _resume(monkeypatch, tmp_path, _amended_intent(), "--amend-intent", "--dry-run")
+
+    assert context.intent_amended is True
+
+
+@pytest.mark.usefixtures("resume_workspace")
+def test_unamended_resume_leaves_the_amendment_flag_unset(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    context = _resume(monkeypatch, tmp_path, _checkpoint_intent())
+
+    assert context.intent_amended is False
+
+
+@pytest.mark.usefixtures("resume_workspace")
+def test_a_refused_amendment_leaves_the_amendment_flag_unset(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    checkpoint_path = _spent_review_checkpoint(tmp_path)
+    intent_file = _write_json(tmp_path / "intent.json", {**_user_fields(), "title": "Amended title"})
+    captured: list[dict[str, object]] = []
+    _stub_pipeline(monkeypatch, captured)
+
+    code = _run_flow(monkeypatch, ["holon", "flow", intent_file, "--checkpoint", checkpoint_path])
+
+    assert code == 1
+    assert captured == []
+
+
+@pytest.mark.usefixtures("resume_workspace")
 def test_max_review_iterations_on_resume_raises_the_remaining_review_budget(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

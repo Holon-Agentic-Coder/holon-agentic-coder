@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from sandbox_executor import intent_refresh
 from sandbox_executor.flow.github.issues import GitHubIssues
 from sandbox_executor.git_repository import run_git
 from sandbox_executor.slot_job_worker import SELF_EXPLAINING_SENTENCE, DraftTarget, WorkerResult, main, run_job
@@ -81,11 +82,13 @@ def test_a_draft_job_writes_the_intent_then_the_coverage_record(tmp_path: Path, 
     assert re.fullmatch(r"[a-z0-9-]+", intent["slug"])
     assert intent["slug"].startswith("card-4242")
     assert intent["target_branch"] == "main"
-    assert intent["description"] == _TITLE
+    assert intent["description"] == f"{_TITLE} {intent_refresh.SELF_EXPLAINING_SENTENCE}"
     assert intent["required_files"] == intent["scope"] == [_TRACKED_FILE]
     assert intent["out_of_scope"] == []
     assert intent["acceptance_criteria"] == [_SHORT_CRITERION, _LONG_CRITERION]
     assert SELF_EXPLAINING_SENTENCE in intent["goal"]
+    assert intent_refresh.SELF_EXPLAINING_SENTENCE in intent["goal"]
+    assert intent_refresh.goal_states_self_explaining_code(intent["goal"])
     assert _SHORT_CRITERION in intent["goal"] and _LONG_CRITERION in intent["goal"]
     assert "maintainer_instruction" not in intent
     assert {"assumptions", "assumption_validation", "assumption_risk"} <= intent.keys()

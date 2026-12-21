@@ -18,6 +18,7 @@ from sandbox_executor.flow.intent_questions import validate_intent_questions
 from sandbox_executor.flow.stages.intent import IntentStage
 from sandbox_executor.intent_assumption_rules import default_assumptions_fields
 from sandbox_executor.intent_payload_rules import check_intent_payload
+from sandbox_executor.intent_refresh import SELF_EXPLAINING_SENTENCE, goal_states_self_explaining_code
 
 TARGET_ORIGIN = "git@github.com:Owner/target.git"
 ISSUE_BODY = "\n".join(["## Acceptance", "- [ ] first box", "- [x] done box", "- [ ] second box"])
@@ -154,7 +155,9 @@ def test_issue_without_intent_file_seeds_a_stage1_valid_intent(tmp_path, monkeyp
     assert context is None
     assert reads.numbers == [7]
     assert intent_data["work_item"] == 7
-    assert intent_data["goal"] == "Seed the intent from the issue"
+    seeded_goal = f"Seed the intent from the issue {SELF_EXPLAINING_SENTENCE}"
+    assert intent_data["goal"] == seeded_goal
+    assert goal_states_self_explaining_code(intent_data["goal"])
     assert intent_data["acceptance_criteria"] == ["first box", "second box"]
     _assert_inferred_assumptions(intent_data)
     assert _file_statements(intent_data) == []

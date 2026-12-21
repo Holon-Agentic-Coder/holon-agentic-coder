@@ -117,7 +117,8 @@ def _build_child_intent(context: FlowContext, payload: dict[str, Any], entry: di
             value = context.intent_data.get(field_name)
         child_data[field_name] = copy.deepcopy(default_value if value is None else value)
     propagate_work_item(context.intent_data, child_data, payload, entry)
-    root_scope = context.intent_data.get("scope")
+    # why: a deeper child inherits the root scope from its parent's root_scope; only the root intent carries scope
+    root_scope = context.intent_data.get("root_scope") or context.intent_data.get("scope")
     if isinstance(root_scope, list) and root_scope:
         child_data["root_scope"] = list(root_scope)
     return child_data

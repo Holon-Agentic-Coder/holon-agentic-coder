@@ -65,6 +65,16 @@ def test_an_amended_root_scope_reaches_a_child_rebuilt_after_the_amendment():
     assert after["root_scope"] == ["apps/a.py", "tests/test_a.py"]
 
 
+def test_a_depth_two_grandchild_inherits_the_root_scope():
+    child = _rebuild({"scope": ROOT_SCOPE})
+    grandchild_payload = {"plan_branch": "I-1-parent--1-child/P-2-g/_", "sub_intents": [{"goal": "Go deeper"}]}
+    grandchild_entry = {"index": 1, "slug": "grandchild", "intent_branch": "I-1-parent--1-child--1-grandchild/_"}
+
+    grandchild = _build_child_intent(_parent(child), grandchild_payload, grandchild_entry)
+
+    assert grandchild["root_scope"] == ROOT_SCOPE
+
+
 def test_the_child_scope_field_stays_untouched_by_the_root_scope_key():
     child = _rebuild({"scope": ROOT_SCOPE})
 

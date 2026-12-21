@@ -117,8 +117,10 @@ def repository_default_branch(worktree: str) -> str:
 
 
 def is_default_branch_worktree(worktree: str, target_branch: str | None) -> bool:
-    checkout = checked_out_branch(worktree)
-    return is_working_tree(worktree) and checkout == normalise_base_branch(target_branch)
+    # why: check the working tree first so checked_out_branch is never consulted for a non-worktree path.
+    if not is_working_tree(worktree):
+        return False
+    return checked_out_branch(worktree) == normalise_base_branch(target_branch)
 
 
 def worktree_toplevel(worktree: str) -> str:

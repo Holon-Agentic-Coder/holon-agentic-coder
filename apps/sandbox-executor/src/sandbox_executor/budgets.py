@@ -205,8 +205,6 @@ def load_budgets(env: Mapping[str, str]) -> Budgets:
 
 
 def resolve_review_ci_wait_seconds(env: Mapping[str, str]) -> float:
-    if not str(env.get(ENV_REVIEW_CI_WAIT) or "").strip():
-        return DEFAULT_REVIEW_CI_WAIT_SECONDS
     return _read_positive(env, ENV_REVIEW_CI_WAIT, DEFAULT_REVIEW_CI_WAIT_SECONDS)
 
 

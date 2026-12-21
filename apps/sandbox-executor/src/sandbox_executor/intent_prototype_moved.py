@@ -56,7 +56,7 @@ def _defined_names(module: ast.Module | None) -> set[str]:
 def moved_names(patched: PatchedFile) -> set[str]:
     before = _defined_names(parse_source(patched.before))
     after = _defined_names(parse_source(patched.after))
-    return {name for name in before - after if not name.startswith("__") and not name.endswith("__")}
+    return {name for name in before - after if not (name.startswith("__") and name.endswith("__"))}
 
 
 def re_exported_names(patched: PatchedFile) -> set[str]:

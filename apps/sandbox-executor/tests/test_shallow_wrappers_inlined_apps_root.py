@@ -68,6 +68,11 @@ REMOVED_WRAPPERS_BY_MODULE: dict[str, frozenset[str]] = {
     f"{SRC_PACKAGE}/touch_set_companions.py": frozenset({"_is_literal_path"}),
 }
 
+# why: resolve_review_ci_wait_seconds is a public env seam with call sites outside this batch, so it stays a forwarder.
+EXISTING_WRAPPERS_ALLOWED_BY_MODULE: dict[str, frozenset[str]] = {
+    "budgets.py": frozenset({"resolve_review_ci_wait_seconds"}),
+}
+
 
 def defined_function_names(module_file: Path) -> set[str]:
     tree = ast.parse(module_file.read_text(encoding="utf-8"), filename=str(module_file))
@@ -86,7 +91,8 @@ def test_scoped_root_module_defines_no_shallow_wrapper(module_name: str) -> None
     module_file = REPO_ROOT / SRC_PACKAGE / module_name
     assert module_file.is_file()
     _, findings = check_shallow_wrappers.scan_file(module_file, check_shallow_wrappers.DEFAULT_SCAN_ROOT)
-    assert findings == []
+    allowed = EXISTING_WRAPPERS_ALLOWED_BY_MODULE.get(module_name, frozenset())
+    assert {finding.name for finding in findings} == allowed
 
 
 def test_guard_covers_every_scoped_module_and_removed_wrapper() -> None:

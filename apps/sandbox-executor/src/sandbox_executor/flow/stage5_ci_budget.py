@@ -17,6 +17,7 @@ def _outside_stage_budget[T](
     timer = _ACTIVE_STAGE_TIMER.get()
     if timer is None:
         return wait()
+    # why: elapsed() freezes at stop(), so post-stop waits are never credited to an ended budget.
     elapsed_before = timer.elapsed()
     try:
         return wait()

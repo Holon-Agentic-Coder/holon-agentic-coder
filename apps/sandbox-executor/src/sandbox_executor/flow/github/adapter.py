@@ -5,7 +5,7 @@ import logging
 import re
 import shutil
 import subprocess
-from typing import Any
+from typing import Any, Protocol, TypedDict, Unpack
 
 from sandbox_executor.flow.github.adapter_runner import (
     GH_MISSING,
@@ -16,6 +16,7 @@ from sandbox_executor.flow.github.adapter_runner import (
     spawn_gh,
 )
 from sandbox_executor.flow.github.forge import GitForge
+from sandbox_executor.flow.github.rest_client import RestClient, RestClientError
 
 logger = logging.getLogger(__name__)
 
@@ -34,6 +35,62 @@ _PR_HEAD_SHA_FIELD = "headRefOid"
 _PULL_NUMBER_PATTERN = re.compile(r"/pull/(\d+)")
 _MISSING_GH_EXIT_CODE = 127
 _RERUN_REFUSED_WITHOUT_REASON = "gh gave no reason"
+_ADAPTER_OPTION_KEYS = frozenset({"event_client", "rest_client", "repo"})
+
+
+class _EventHubPrReader(Protocol):
+    def get_pr(self, pr_number: int, repo: str | None = None) -> dict[str, Any]: ...
+    def list_open_prs(self, repo: str | None = None) -> dict[str, Any]: ...
+
+
+class _AdapterOptions(TypedDict, total=False):
+    event_client: _EventHubPrReader | None
+    rest_client: RestClient | None
+    repo: str | None
+
+
+def _is_event_hub_error(exc: BaseException) -> bool:
+    # why: flow must not import orchestration (import-cycle ratchet); match EventHubClientError via MRO
+    return any(cls.__name__ == "EventHubClientError" for cls in type(exc).__mro__)
+
+
+def _parse_positive_pr_number(target: str) -> int | None:
+    clean = target.strip()
+    if clean.isascii() and clean.isdigit():
+        num = int(clean)
+        return num if num > 0 else None
+    return None
+
+
+def _extract_head_sha(data: Any) -> str | None:
+    if not isinstance(data, dict):
+        return None
+    pr = data["pr"] if isinstance(data.get("pr"), dict) else data
+    head = pr.get("head")
+    raw = head.get("sha") if isinstance(head, dict) else None
+    if not isinstance(raw, str) or not raw:
+        raw = pr.get(_PR_HEAD_SHA_FIELD)
+    return raw if isinstance(raw, str) and raw else None
+
+
+def _extract_pr_head_branch(pr: dict[str, Any]) -> str:
+    head = pr.get("head")
+    if isinstance(head, dict) and isinstance(head.get("ref"), str):
+        return head["ref"]
+    ref = pr.get("headRefName")
+    return ref if isinstance(ref, str) else ""
+
+
+def _synthetic_pr_view_result(pr: dict[str, Any]) -> GhResult | None:
+    number = pr.get("number")
+    if not isinstance(number, int) or isinstance(number, bool) or number <= 0:
+        return None
+    payload = {
+        "number": number,
+        "title": str(pr.get("title") or ""),
+        "state": str(pr.get("state") or "OPEN").upper(),
+    }
+    return GhResult(True, 0, json.dumps(payload), "", error="")
 
 
 def parse_gh_json(stdout: str | None) -> Any:
@@ -75,11 +132,18 @@ class GitHubAdapter(GitForge):
         *,
         run: RunFn | None = None,
         which: WhichFn | None = None,
+        **options: Unpack[_AdapterOptions],
     ) -> None:
+        unexpected = set(options) - _ADAPTER_OPTION_KEYS
+        if unexpected:
+            raise TypeError(f"GitHubAdapter() got unexpected keyword argument(s): {', '.join(sorted(unexpected))}")
         self.repo_dir = repo_dir
         self._proxy_env = proxy_env
         self._run = run
         self._which = which
+        self._event_client = options.get("event_client")
+        self._rest_client = options.get("rest_client")
+        self._repo = options.get("repo")
 
     @property
     def proxy_env(self) -> dict[str, str] | None:
@@ -101,7 +165,28 @@ class GitHubAdapter(GitForge):
             return GhResult(False, _MISSING_GH_EXIT_CODE, "", GH_MISSING, error=GH_MISSING)
         return spawn_gh(self._runner(), args, self.repo_dir, timeout, gh_env(self.proxy_env))
 
+    def _pr_view_from_event_hub(self, branch: str) -> GhResult | None:
+        if self._event_client is None:
+            return None
+        try:
+            payload = self._event_client.list_open_prs(repo=self._repo)
+        except RuntimeError as exc:
+            if not _is_event_hub_error(exc):
+                raise
+            logger.debug("event_hub pr_view_number fallback branch=%s", branch)
+            return None
+        prs = payload.get("prs") if isinstance(payload, dict) else None
+        if not isinstance(prs, list):
+            return None
+        for pr in prs:
+            if isinstance(pr, dict) and _extract_pr_head_branch(pr) == branch and not _is_inactive_pr_state(pr):
+                return _synthetic_pr_view_result(pr)
+        return None
+
     def pr_view_number(self, branch: str) -> GhResult:
+        hub_result = self._pr_view_from_event_hub(branch)
+        if hub_result is not None:
+            return hub_result
         result = self._gh(["pr", "view", branch, "--json", _PR_VIEW_FIELDS], PR_TIMEOUT_SECONDS)
         if result.ok and result.stdout.strip():
             data = parse_gh_json(result.stdout)
@@ -165,9 +250,33 @@ class GitHubAdapter(GitForge):
         result = spawn_gh(self._runner(), args, cwd or self.repo_dir, MERGE_TIMEOUT_SECONDS, env)
         return subprocess.CompletedProcess(["gh", *args], result.returncode, result.stdout, result.stderr)
 
+    def _pr_head_sha_from_clients(self, pr_number: int) -> str | None:
+        if self._event_client is not None:
+            try:
+                sha = _extract_head_sha(self._event_client.get_pr(pr_number, repo=self._repo))
+                if sha is not None:
+                    return sha
+            except RuntimeError as exc:
+                if not _is_event_hub_error(exc):
+                    raise
+                logger.debug("event_hub pr_head_sha fallback pr=%s", pr_number)
+        if self._rest_client is not None:
+            try:
+                sha = _extract_head_sha(self._rest_client.get_pr(pr_number).data)
+                if sha is not None:
+                    return sha
+            except RestClientError:
+                logger.debug("rest_client pr_head_sha fallback pr=%s", pr_number)
+        return None
+
     def pr_head_sha(self, target: str, timeout: float = PR_TIMEOUT_SECONDS) -> str | None:
         if not target:
             return None
+        num = _parse_positive_pr_number(target)
+        if num is not None:
+            sha = self._pr_head_sha_from_clients(num)
+            if sha is not None:
+                return sha
         result = self._gh(["pr", "view", target, "--json", _PR_HEAD_SHA_FIELD], timeout)
         data = parse_gh_json(result.stdout) if result.ok else None
         return (str(data.get(_PR_HEAD_SHA_FIELD) or "") or None) if isinstance(data, dict) else None

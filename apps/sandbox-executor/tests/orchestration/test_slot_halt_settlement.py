@@ -14,7 +14,7 @@ from sandbox_executor.orchestration.launch_ledger import (
     LaunchLedger,
     LaunchRecord,
 )
-from sandbox_executor.orchestration.slot_exit_settlement import halt_cause_from_state
+from sandbox_executor.orchestration.slot_exit_settlement import ALREADY_APPLIED_CAUSE, halt_cause_from_state
 from sandbox_executor.orchestration.slot_keeper import active_leases
 from sandbox_executor.orchestration.slot_lifecycle import OUTCOME_STOPPED
 from sandbox_executor.orchestration.slot_model_jobs import JobResult, ModelJob, ModelJobDispatcher
@@ -238,4 +238,28 @@ def test_halt_cause_from_state_collapses_whitespace_and_falls_back() -> None:
     assert halt_cause_from_state({"halt_cause": "first\n  line", "error": "ignored"}, classification) == "first line"
     assert halt_cause_from_state({"error": "  boom  "}, classification) == "boom"
     assert halt_cause_from_state({"detail": "from detail"}, classification) == "from detail"
+    assert halt_cause_from_state({}, classification) == "parked (exit_code=2)"
+
+
+def test_halt_cause_from_state_names_a_no_changes_halt_already_applied() -> None:
+    classification = FlowExitClassification(
+        flow_class="parked", action="park_and_notify_once", status="parked", exit_code=0
+    )
+    halt_text = "Execution produced no changes outside holon-knowledge/ledger/, plans/ and executions/ relative to main"
+    assert halt_cause_from_state({"halt_cause": halt_text}, classification) == ALREADY_APPLIED_CAUSE
+    assert (
+        halt_cause_from_state({"halt_cause": "EXECUTION   PRODUCED\nNO CHANGES outside ledger/"}, classification)
+        == ALREADY_APPLIED_CAUSE
+    )
+
+
+def test_halt_cause_from_state_leaves_every_other_cause_unchanged() -> None:
+    classification = FlowExitClassification(
+        flow_class="parked", action="park_and_notify_once", status="parked", exit_code=2
+    )
+    assert halt_cause_from_state({"halt_cause": "runner died", "error": "ignored"}, classification) == "runner died"
+    assert halt_cause_from_state({"error": "timeout waiting for stage"}, classification) == "timeout waiting for stage"
+    assert halt_cause_from_state({"reason": "budget exhausted"}, classification) == "budget exhausted"
+    assert halt_cause_from_state({"detail": "killed by signal"}, classification) == "killed by signal"
+    assert halt_cause_from_state({"halt_cause": "first\n  line", "error": "ignored"}, classification) == "first line"
     assert halt_cause_from_state({}, classification) == "parked (exit_code=2)"

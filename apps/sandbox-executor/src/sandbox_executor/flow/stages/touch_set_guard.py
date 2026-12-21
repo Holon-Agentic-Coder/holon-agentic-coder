@@ -20,6 +20,7 @@ from sandbox_executor.flow.stages.touch_set_widening import (
     _EXECUTE_WIDENING_STAGE,
     _record_scope_expansion,
     _widening_entries,
+    try_preserve_passing_widening,
 )
 from sandbox_executor.git import run_git
 from sandbox_executor.ledger.order import utc_now_z
@@ -247,6 +248,25 @@ def touch_set_violation_result(
     if excluded_result is not None:
         return excluded_result
     execution = base_payload["execution_branch"]
+    declared = _resolve_effective_touch_set(context)
+    preserved, _widened, decision = try_preserve_passing_widening(
+        context, declared, files, summary_row, execution_branch=str(execution or "")
+    )
+    if preserved:
+        widening = _widening_entries(
+            files, f"execution {execution} widened the touch set on a passing run", _EXECUTE_WIDENING_STAGE
+        )
+        base_payload.update(
+            {
+                "touch_set_widened": True,
+                "widened_touch_set_paths": list(files),
+                "scope_widening": widening,
+                "execution_branch_preserved": True,
+            }
+        )
+        return None
+    if decision is not None and not decision.admitted:
+        context.log("Stage 3: widened touch set admission refused; falling back to Stage 2 re-plan.")
     widening = _widening_entries(
         files, f"execution {execution} changed the file outside the plan touch set", _EXECUTE_WIDENING_STAGE
     )

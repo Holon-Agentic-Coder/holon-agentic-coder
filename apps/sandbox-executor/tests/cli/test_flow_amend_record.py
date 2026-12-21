@@ -343,6 +343,34 @@ def test_row_keeps_the_lineage_keys_of_the_checkpoint_intent() -> None:
     assert "created_at" not in row
 
 
+def test_a_scope_only_amendment_marks_the_context_and_stays_out_of_the_checkpoint(tmp_path: Path) -> None:
+    context = FlowContext(target_worktree=str(tmp_path / "absent"), intent_data=_checkpoint_intent())
+    context.intent_branch = _INTENT_BRANCH
+    checkpoint = tmp_path / "checkpoint.json"
+    checkpoint.write_text(json.dumps({"context": context.to_dict(), "current_stage": "review"}), encoding="utf-8")
+    intent_file = tmp_path / "intent.json"
+    intent_file.write_text(json.dumps({**_user_fields(), "scope": ["src/app.py", "src/extra.py"]}), encoding="utf-8")
+    args = argparse.Namespace(intent_file=str(intent_file), amend_intent=True, dry_run=True, from_stage=None)
+
+    apply_intent_amendment(args, context, str(checkpoint))
+
+    assert context.intent_amended is True
+    assert "intent_amended" not in context.to_dict()
+
+
+def test_a_refused_amendment_leaves_the_amendment_flag_unset(tmp_path: Path) -> None:
+    context = FlowContext(target_worktree=str(tmp_path / "absent"), intent_data=_checkpoint_intent())
+    context.intent_branch = _INTENT_BRANCH
+    intent_file = tmp_path / "intent.json"
+    intent_file.write_text(json.dumps({**_user_fields(), "title": "Amended title"}), encoding="utf-8")
+    args = argparse.Namespace(intent_file=str(intent_file), amend_intent=False, dry_run=False, from_stage=None)
+
+    with pytest.raises(CliRefusal):
+        apply_intent_amendment(args, context, str(tmp_path / "checkpoint.json"))
+
+    assert context.intent_amended is False
+
+
 def test_checkpoint_without_an_intent_branch_records_no_row(tmp_path: Path) -> None:
     context = FlowContext(target_worktree=str(tmp_path / "absent"), intent_data={})
 

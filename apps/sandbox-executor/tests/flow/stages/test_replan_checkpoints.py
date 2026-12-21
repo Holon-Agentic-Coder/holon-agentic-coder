@@ -129,6 +129,17 @@ class TestReplanLoopCheckpoints:
         assert ctx.replan_attempts == 1
         assert "replan_feedback" not in ctx.intent_data
 
+    def test_the_replan_loop_never_checkpoints_the_amendment_flag(self, monkeypatch: pytest.MonkeyPatch):
+        ctx = FlowContext(token_reduce=False, intent_data={"slug": "parent"}, skip_calibrate=True)
+        ctx.intent_amended = True
+        ok = StageResult(stage=FlowStage.PLAN, status=StageStatus.SUCCESS)
+        other = StageResult(stage=FlowStage.EXECUTE, status=StageStatus.FAILED, error="Execute stage failed: push")
+
+        _results, saved = self._engine_run(monkeypatch, ctx, [ok, ok], [self._over_budget(), other])
+
+        assert ctx.intent_amended is True
+        assert all("intent_amended" not in snapshot for snapshot in saved)
+
     def test_a_replan_stage_that_does_not_succeed_ends_the_run_without_executing(self, monkeypatch: pytest.MonkeyPatch):
         ctx = FlowContext(token_reduce=False, intent_data={"slug": "parent"}, skip_calibrate=True)
         ok = StageResult(stage=FlowStage.PLAN, status=StageStatus.SUCCESS)

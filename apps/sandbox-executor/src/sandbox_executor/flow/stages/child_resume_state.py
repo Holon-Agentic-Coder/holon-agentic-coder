@@ -6,6 +6,21 @@ from typing import Any
 from sandbox_executor.flow.checkpoint import load_checkpoint
 from sandbox_executor.flow.checkpoint_discovery import get_default_checkpoint_path
 from sandbox_executor.flow.context import FlowContext
+from sandbox_executor.flow.stages.touch_set_widening import _record_scope_expansion, _stored_expansions
+
+
+def _resumed_replan_attempts(saved_attempts: int, intent_amended: bool) -> int:
+    return 0 if intent_amended else saved_attempts
+
+
+def _carry_recorded_scope_expansion(
+    saved_intent: dict[str, Any], rebuilt_intent: dict[str, Any], *, amended: bool
+) -> None:
+    if not amended:
+        return
+    recorded = _stored_expansions(saved_intent)
+    if recorded:
+        _record_scope_expansion(rebuilt_intent, recorded)
 
 
 def _load_child_checkpoint(context: FlowContext, child: FlowContext, entry: dict[str, Any]) -> tuple[Any, str | None]:
@@ -25,5 +40,7 @@ def _load_child_checkpoint(context: FlowContext, child: FlowContext, entry: dict
     saved = checkpoint.context
     child.stage_results = dict(saved.stage_results)
     child.intent_branch, child.plan_branch = saved.intent_branch, saved.plan_branch
-    child.execution_branch, child.replan_attempts = saved.execution_branch, saved.replan_attempts
+    child.execution_branch = saved.execution_branch
+    child.replan_attempts = _resumed_replan_attempts(saved.replan_attempts, context.intent_amended)
+    _carry_recorded_scope_expansion(saved.intent_data, child.intent_data, amended=context.intent_amended)
     return checkpoint.current_stage, None

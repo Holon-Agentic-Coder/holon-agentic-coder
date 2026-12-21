@@ -113,6 +113,7 @@ def test_identical_intent_file_resumes_without_amendment(
     assert len(captured) == 1
     assert captured[0]["from_stage"] == "execute"
     assert captured[0]["context"].intent_data["goal"] == _user_fields()["goal"]
+    assert captured[0]["context"].intent_amended is False
     assert not (worktree / "holon-knowledge").exists()
 
 

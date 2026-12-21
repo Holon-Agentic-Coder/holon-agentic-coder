@@ -80,6 +80,10 @@ consensus model and post one short consensus review built only from what the rev
 4. **Test command**: run tests only via `uv run pytest`. Run tests and lint in the foreground and wait for the result in
    the same turn; never background a command (`&`, `nohup` or a background tool option) and end the turn: a backgrounded
    command cannot report back in the container, and the turn supervisor stops the agent as stalled.
+5. **Read-only Event Hub CLI**: inside role containers, `HOLON_EVENT_HUB_SOCKET` points to the read-only Event Hub
+   socket (`/run/holon/event-hub.sock`), enabling `holon events pr <N> --json`,
+   `holon events wait <N> --until ci-settled`, `holon events stream <N>`, `holon events open-prs`, and
+   `holon events health` to query cached PR state and open PRs without `GH_TOKEN`.
 
 Review commits carry these RFC 2822 trailers:
 

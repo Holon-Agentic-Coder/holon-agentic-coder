@@ -172,6 +172,15 @@ def test_declared_paths_tolerates_an_unreadable_touch_set(tmp_path, monkeypatch)
     assert declared_paths(ctx) == ["a.py"]
 
 
+def test_declared_paths_read_the_root_scope_of_a_sub_intent(tmp_path, monkeypatch):
+    monkeypatch.setattr(token_scope_guard, "read_plan_touch_set", lambda *_args: None)
+    sub_intent = stage3_context(tmp_path, intent_data={"slug": "x", "root_scope": [".github/workflows/ci.yml"]})
+    both = stage3_context(tmp_path, intent_data={"slug": "x", "scope": ["a.py"], "root_scope": ["r.py"]})
+
+    assert declared_paths(sub_intent) == [".github/workflows/ci.yml"]
+    assert declared_paths(both) == ["a.py"]
+
+
 def test_a_rejected_push_names_the_recovery_ref_in_the_stage_error(tmp_path, monkeypatch):
     kept = RecoveredExecution(EXEC_BRANCH, f"refs/holon/recovery/{EXEC_ID}", "a" * 40, None)
     ctx = stage3_context(tmp_path)

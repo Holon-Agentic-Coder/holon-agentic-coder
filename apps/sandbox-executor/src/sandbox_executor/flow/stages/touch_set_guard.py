@@ -241,14 +241,14 @@ def touch_set_violation_result(
     refused = _budget_refusal_result(context, start_time, summary_row, changed, base_payload)
     if refused is not None:
         return refused
-    files = touch_set_violation(context, changed)
+    declared = _resolve_effective_touch_set(context)
+    files = out_of_set_files(declared, changed) if declared is not None else []
     if not files:
         return None
     excluded_result = _excluded_widening_result(context, start_time, summary_row, files, base_payload)
     if excluded_result is not None:
         return excluded_result
     execution = base_payload["execution_branch"]
-    declared = _resolve_effective_touch_set(context)
     preserved, _widened, decision = try_preserve_passing_widening(
         context, declared, files, summary_row, execution_branch=str(execution or "")
     )

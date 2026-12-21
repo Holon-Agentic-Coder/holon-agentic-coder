@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -343,3 +344,156 @@ def test_guard_still_refuses_budget_config_changes_even_when_passing(monkeypatch
     assert result.status == StageStatus.FAILED
     assert result.payload["failure_reason"] == MODULE_BUDGET_CHANGE_REFUSED
     assert "replan_requested" not in result.payload
+
+
+def test_pipeline_preserves_passing_execution_returned_on_replan_iteration(monkeypatch: pytest.MonkeyPatch):
+    ctx = _context()
+    readmitted: list[TouchSet] = []
+    monkeypatch.setattr(
+        touch_set_widening,
+        "readmit_widened_touch_set",
+        lambda _ctx, widened: readmitted.append(widened) or AdmissionDecision(admitted=True),
+    )
+    replan_exec_branch = "I-1-keep/P-2-a-b/E-2-a-b/_"
+    execute_results = [
+        _violation_result([SIBLING_COMPANION], test_pass_rate=0.5),
+        _violation_result([SIBLING_COMPANION], test_pass_rate=1.0, execution_branch=replan_exec_branch),
+    ]
+
+    results, counts = _run_pipeline_with_execute_results(monkeypatch, ctx, execute_results)
+
+    execute = results["execute"]
+    assert execute.status == StageStatus.SUCCESS
+    assert counts == {"plan": 2, "execute": 2}
+    assert ctx.replan_attempts == 1
+    assert ctx.execution_branch == replan_exec_branch
+    assert execute.payload["execution_branch_preserved"] is True
+    assert len(readmitted) == 1
+
+
+def test_pipeline_preserves_passing_execution_on_final_replan_attempt(monkeypatch: pytest.MonkeyPatch):
+    ctx = _context()
+    monkeypatch.setattr(
+        touch_set_widening,
+        "readmit_widened_touch_set",
+        lambda _ctx, _widened: AdmissionDecision(admitted=True),
+    )
+    final_branch = "I-1-keep/P-final/E-final/_"
+    execute_results = [
+        _violation_result([SIBLING_COMPANION], test_pass_rate=0.5) for _ in range(MAX_REPLAN_ATTEMPTS)
+    ] + [_violation_result([SIBLING_COMPANION], test_pass_rate=1.0, execution_branch=final_branch)]
+
+    results, counts = _run_pipeline_with_execute_results(monkeypatch, ctx, execute_results)
+
+    assert results["execute"].status == StageStatus.SUCCESS
+    assert counts == {"plan": 1 + MAX_REPLAN_ATTEMPTS, "execute": 1 + MAX_REPLAN_ATTEMPTS}
+    assert ctx.replan_attempts == MAX_REPLAN_ATTEMPTS
+    assert ctx.execution_branch == final_branch
+
+
+def test_persist_widened_plan_touch_set_merges_scope_widening_and_resolves_parent_branch(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    (tmp_path / ".git").mkdir()
+    ctx = _context()
+    ctx.target_worktree = str(tmp_path)
+    ctx.plan_branch = None
+    ctx.execution_branch = EXEC_BRANCH
+    prior = {"path": SIBLING_COMPANION, "reason": "prior widening", "recorded_by_stage": "execute"}
+    written: list[tuple[str, dict[str, Any]]] = []
+
+    monkeypatch.setattr(touch_set_widening, "_has_origin_remote", lambda _repo: True)
+    monkeypatch.setattr(
+        touch_set_widening,
+        "_latest_plan_row",
+        lambda _repo, branch: {
+            "plan_id": "P-1",
+            "plan_branch": branch,
+            "ledger_revision": 2,
+            "scope_widening": [prior],
+        },
+    )
+
+    def fake_append(_ctx: FlowContext, branch: str, _file: str, row: dict[str, Any], _msg: str) -> str | None:
+        written.append((branch, row))
+        return None
+
+    monkeypatch.setattr(touch_set_widening, "_append_ledger_row", fake_append)
+    widened = TouchSet(
+        (TouchSetEntry(DECLARED_FILE), TouchSetEntry(SIBLING_COMPANION), TouchSetEntry(TEST_MIRROR_COMPANION))
+    )
+    new_entries = [
+        {"path": SIBLING_COMPANION, "reason": "duplicate", "recorded_by_stage": "execute"},
+        {"path": TEST_MIRROR_COMPANION, "reason": "new widening", "recorded_by_stage": "execute"},
+    ]
+
+    error = touch_set_widening._persist_widened_plan_touch_set(ctx, widened, new_entries)
+
+    assert error is None
+    assert len(written) == 1
+    branch, row = written[0]
+    assert branch == PLAN_BRANCH
+    assert row["ledger_revision"] == 3
+    assert [entry["path"] for entry in row["scope_widening"]] == [SIBLING_COMPANION, TEST_MIRROR_COMPANION]
+    assert row["scope_widening"][0]["reason"] == "prior widening"
+
+
+def test_guard_falls_back_to_replan_when_persisting_widened_plan_fails(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+    (tmp_path / ".git").mkdir()
+    ctx = _context()
+    ctx.target_worktree = str(tmp_path)
+    refusals = _stub_guard_writes(monkeypatch)
+    monkeypatch.setattr(
+        touch_set_widening,
+        "readmit_widened_touch_set",
+        lambda _ctx, _widened: AdmissionDecision(admitted=True),
+    )
+    monkeypatch.setattr(touch_set_widening, "_has_origin_remote", lambda _repo: True)
+    monkeypatch.setattr(
+        touch_set_widening,
+        "_latest_plan_row",
+        lambda _repo, branch: {"plan_id": "P-1", "plan_branch": branch, "ledger_revision": 1},
+    )
+    monkeypatch.setattr(
+        touch_set_widening,
+        "_append_ledger_row",
+        lambda *_args, **_kwargs: "push rejected: non-fast-forward",
+    )
+    base_payload: dict[str, Any] = {"execution_branch": EXEC_BRANCH, "status": "success"}
+    summary_row = {"execution_id": "E-1", "test_pass_rate": 1.0}
+
+    result = touch_set_violation_result(ctx, START_TIME, summary_row, [DECLARED_FILE, SIBLING_COMPANION], base_payload)
+
+    assert result is not None
+    assert result.status == StageStatus.FAILED
+    assert result.payload["replan_requested"] is True
+    assert result.payload[TOUCH_SET_VIOLATION] == [SIBLING_COMPANION]
+    assert "execution_branch_preserved" not in base_payload
+    assert len(refusals) == 1
+    assert any("could not persist widened touch set" in line for line in ctx.logs)
+
+
+def test_guard_resolves_effective_touch_set_once(monkeypatch: pytest.MonkeyPatch):
+    ctx = _context()
+    _stub_guard_writes(monkeypatch)
+    monkeypatch.setattr(
+        touch_set_widening,
+        "readmit_widened_touch_set",
+        lambda _ctx, _widened: AdmissionDecision(admitted=True),
+    )
+    calls = 0
+    original = touch_set_guard._resolve_effective_touch_set
+
+    def counting_resolve(context: FlowContext, *, head_ref: str | None = None) -> TouchSet | None:
+        nonlocal calls
+        calls += 1
+        return original(context, head_ref=head_ref)
+
+    monkeypatch.setattr(touch_set_guard, "_resolve_effective_touch_set", counting_resolve)
+    base_payload: dict[str, Any] = {"execution_branch": EXEC_BRANCH, "status": "success"}
+    summary_row = {"execution_id": "E-1", "test_pass_rate": 1.0}
+
+    result = touch_set_violation_result(ctx, START_TIME, summary_row, [DECLARED_FILE, SIBLING_COMPANION], base_payload)
+
+    assert result is None
+    assert calls == 1

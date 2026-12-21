@@ -11,6 +11,7 @@ from sandbox_executor.flow.admission_lock import AdmissionLockError, admission_l
 from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.git_refs import (
     _append_ledger_row,
+    _execution_parent_plan_branch,
     _has_origin_remote,
     _parse_ledger_revision,
     _read_ledger_rows,
@@ -54,14 +55,19 @@ def _stored_expansions(intent_data: Mapping[str, Any] | None) -> list[Any]:
     return [] if stored is None else [stored]
 
 
-def _record_scope_expansion(intent_data: dict[str, Any], entries: Sequence[Mapping[str, str]]) -> None:
-    expansions = _stored_expansions(intent_data)
-    listed = {listed_expansion_path(item) for item in expansions}
+def _merge_widening_entries(existing: Any, entries: Sequence[Mapping[str, str]]) -> list[Any]:
+    merged: list[Any] = list(existing) if isinstance(existing, list) else ([] if existing is None else [existing])
+    listed = {listed_expansion_path(item) for item in merged}
     for entry in entries:
-        if listed_expansion_path(entry) not in listed:
-            listed.add(listed_expansion_path(entry))
-            expansions.append(dict(entry))
-    intent_data[SCOPE_EXPANSION_FIELD] = expansions
+        path = listed_expansion_path(entry)
+        if path not in listed:
+            listed.add(path)
+            merged.append(dict(entry))
+    return merged
+
+
+def _record_scope_expansion(intent_data: dict[str, Any], entries: Sequence[Mapping[str, str]]) -> None:
+    intent_data[SCOPE_EXPANSION_FIELD] = _merge_widening_entries(intent_data.get(SCOPE_EXPANSION_FIELD), entries)
 
 
 def _follows_touch_set_violation(intent_data: Mapping[str, Any] | None) -> bool:
@@ -195,10 +201,16 @@ def _latest_plan_row(repo_dir: str, plan_branch: str) -> dict[str, Any] | None:
 
 
 def _persist_widened_plan_touch_set(
-    context: FlowContext, widened: TouchSet, widening: Sequence[Mapping[str, str]]
-) -> None:
-    _record_scope_expansion(context.intent_data, widening)
-    plan_branch = str(context.plan_branch or "")
+    context: FlowContext,
+    widened: TouchSet,
+    widening: Sequence[Mapping[str, str]],
+    *,
+    execution_branch: str | None = None,
+) -> str | None:
+    exec_branch = execution_branch or str(context.execution_branch or "")
+    plan_branch = (
+        str(context.plan_branch or "") or (_execution_parent_plan_branch(exec_branch) if exec_branch else None) or ""
+    )
     repo_dir = context.target_worktree
     if (
         context.dry_run
@@ -207,14 +219,14 @@ def _persist_widened_plan_touch_set(
         or not os.path.exists(os.path.join(repo_dir, ".git"))
         or not _has_origin_remote(repo_dir)
     ):
-        return
+        return None
     latest = _latest_plan_row(repo_dir, plan_branch)
     if latest is None:
-        return
+        return None
     superseding = {
         **latest,
         "touch_set": widened.to_row(),
-        "scope_widening": [dict(entry) for entry in widening],
+        "scope_widening": _merge_widening_entries(latest.get("scope_widening"), widening),
         "created_at": utc_now_z(),
         "ledger_revision": max(2, _parse_ledger_revision(latest) + 1),
     }
@@ -222,7 +234,8 @@ def _persist_widened_plan_touch_set(
     message = f"execute: widen touch set of {plan_id} for preserved passing execution"
     write_error = _append_ledger_row(context, plan_branch, "plans.jsonl", superseding, message)
     if write_error is not None:
-        context.log(f"Warning: could not persist widened touch set on '{plan_branch}': {write_error}")
+        return f"could not persist widened touch set on '{plan_branch}': {write_error}"
+    return None
 
 
 def try_preserve_passing_widening(
@@ -248,7 +261,11 @@ def try_preserve_passing_widening(
         f"execution {exec_label} widened the touch set on a passing run",
         _EXECUTE_WIDENING_STAGE,
     )
-    _persist_widened_plan_touch_set(context, widened, widening)
+    persist_error = _persist_widened_plan_touch_set(context, widened, widening, execution_branch=exec_label)
+    if persist_error is not None:
+        context.log(f"Stage 3: {persist_error}; falling back to Stage 2 re-plan.")
+        return False, widened, decision
+    _record_scope_expansion(context.intent_data, widening)
     context.log(
         f"Stage 3: widened touch set by {len(files)} file(s) ({', '.join(files)}) and re-admitted; "
         f"preserving passing execution branch '{exec_label}'."

@@ -106,9 +106,11 @@ class _ReplanMixin:
         return preserved_result
 
     def _replan_after_over_budget(self: _ReplanHost, result: StageResult) -> StageResult:
-        if (preserved := self._preserve_passing_execution(result)) is not None:
-            return preserved
-        while _replan_requested(result) and self.context.replan_attempts < MAX_REPLAN_ATTEMPTS:
+        while _replan_requested(result):
+            if (preserved := self._preserve_passing_execution(result)) is not None:
+                return preserved
+            if self.context.replan_attempts >= MAX_REPLAN_ATTEMPTS:
+                break
             self.context.replan_attempts += 1
             feedback = self._replan_feedback(result)
             self.context.plan_branch = None

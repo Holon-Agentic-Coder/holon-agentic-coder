@@ -98,7 +98,8 @@ def _extract_symbol_tokens(text: str, path_tokens: list[str]) -> list[str]:
 
 
 def _has_test_ci_keyword(text: str) -> bool:
-    return bool({word.lower() for word in _WORD_RE.findall(text)} & _TEST_CI_KEYWORDS)
+    keywords = {word.lower() for word in _WORD_RE.findall(text)}
+    return bool(keywords & _TEST_CI_KEYWORDS)
 
 
 def _extract_reused_path_tokens(text: str, path_tokens: list[str]) -> set[str]:
@@ -193,7 +194,8 @@ def _tick_markdown_lines(markdown: str, line_indices: set[int]) -> str:
 
 
 def _patch_comment(adapter: GitHubAdapter, comment_id: str, body: str) -> None:
-    adapter.gh(["api", "-X", "PATCH", f"repos/{{owner}}/{{repo}}/issues/comments/{comment_id}", "-f", f"body={body}"])
+    comment_ref = f"repos/{{owner}}/{{repo}}/issues/comments/{comment_id}"
+    adapter.gh(["api", "-X", "PATCH", comment_ref, "-f", f"body={body}"])
 
 
 def _newly_met_comment_indices(evaluated: list[dict[str, Any]]) -> dict[str, set[int]]:

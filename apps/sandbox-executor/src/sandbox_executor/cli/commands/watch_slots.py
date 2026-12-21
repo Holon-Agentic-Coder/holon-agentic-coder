@@ -12,8 +12,8 @@ from pathlib import Path
 from typing import cast
 
 from sandbox_executor.cli.commands.watch_slots_card_mover import GhProjectCardMover
-from sandbox_executor.cli.commands.watch_slots_cards import add_card_options, table_seams
-from sandbox_executor.cli.commands.watch_slots_stages import add_stage_options, require_intent_dir
+from sandbox_executor.cli.commands.watch_slots_cards import add_card_options, card_seams
+from sandbox_executor.cli.commands.watch_slots_stages import add_stage_options, require_intent_dir, stage_seams
 from sandbox_executor.cli.options import add_target_worktree_option
 from sandbox_executor.orchestration import (
     GitHubRequestBudget,
@@ -108,7 +108,8 @@ def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) ->
 
 
 def _bad_queue(queue_path: Path, message: str) -> SystemExit:
-    return SystemExit(f"watch-slots: invalid queue {queue_path}: {message}")
+    detail = f"watch-slots: invalid queue {queue_path}: {message}"
+    return SystemExit(detail)
 
 
 def _queue_item(queue_path: Path, index: int, row: object) -> SlotQueueItem:
@@ -139,7 +140,8 @@ def _load_queue(queue_path: Path) -> list[SlotQueueItem]:
 
 def _launch_slot(item: SlotQueueItem) -> int:
     # why: launching a flow goes through the holon CLI so slot scheduling stays a 0-LLM host-side decision
-    return int(subprocess.run(["holon", "flow", item.slot_id], check=False).returncode)
+    completed = subprocess.run(["holon", "flow", item.slot_id], check=False)
+    return int(completed.returncode)
 
 
 def _flow_registry_dir(args: argparse.Namespace) -> Path:
@@ -150,15 +152,11 @@ def _flow_registry_dir(args: argparse.Namespace) -> Path:
     return default_lease_dir()
 
 
-def _active_count(lease_dir: Path, flow_lease_dir: Path) -> int:
-    # why: a launched flow holds both a queue lease and its own flow lease, so the larger count never double counts
-    return max(len(active_leases(lease_dir)), live_flow_count(flow_lease_dir, host=socket.gethostname()))
-
-
 def _schedule_pass(
     queue: Sequence[SlotQueueItem], lease_dir: Path, cap: int, flow_lease_dir: Path | None = None
 ) -> list[SlotLaunchOutcome]:
-    active = _active_count(lease_dir, flow_lease_dir or lease_dir)
+    # why: a launched flow holds both a queue lease and its own flow lease, so the larger count never double counts
+    active = max(len(active_leases(lease_dir)), live_flow_count(flow_lease_dir or lease_dir, host=socket.gethostname()))
     return schedule_ready_slots(
         queue,
         capacity=SlotCapacity(cap=cap, active_count=active),
@@ -300,7 +298,7 @@ def _run_table_mode(args: argparse.Namespace) -> int:
         return _run_gate_mode(args, rows, state_dir)
     table_dir = table_path.resolve().parent
     lease_dir = Path(args.lease_dir) if args.lease_dir else table_dir / "slot-leases"
-    seams = table_seams(args, state_dir)
+    seams = card_seams(args, state_dir, stage_seams(args, state_dir))
     orchestrator = SlotOrchestrator(
         slot_table_path=table_path,
         state_dir=state_dir,

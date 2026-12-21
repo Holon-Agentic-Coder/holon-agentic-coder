@@ -54,7 +54,8 @@ def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) ->
 
 
 def _emit_payload(payload: dict[str, Any], as_json: bool, summary_line: str) -> None:
-    print(json.dumps(payload, indent=2) if as_json else summary_line)
+    rendered = json.dumps(payload, indent=2) if as_json else summary_line
+    print(rendered)
 
 
 def _run_action(args: argparse.Namespace, client: EventHubClient) -> int:

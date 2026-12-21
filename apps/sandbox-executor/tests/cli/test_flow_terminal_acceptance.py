@@ -9,8 +9,7 @@ import pytest
 from sandbox_executor.cli.commands import _flow_terminal as terminal_mod
 from sandbox_executor.cli.commands._flow_terminal import apply_terminal_gate
 from sandbox_executor.cli.commands._flow_terminal_acceptance import verify_and_sync_acceptance
-from sandbox_executor.cli.commands._flow_terminal_gate import GateSeams, TerminalVerdict
-from sandbox_executor.flow.calibrate_staleness import HeadMoveCheck
+from sandbox_executor.cli.commands._flow_terminal_gate import TerminalVerdict
 from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.github.adapter import GitHubAdapter
 
@@ -140,12 +139,8 @@ def _make_context(
 
 def _wire_gate(monkeypatch: pytest.MonkeyPatch, gh: RecordingGh) -> list[tuple[str, int]]:
     notices: list[tuple[str, int]] = []
-    seams = GateSeams(
-        adapter=GitHubAdapter(repo_dir="/repo", run=gh),
-        read_carried_report=lambda _repo, sha, _path: f"- **Evaluated Commit SHA:** {sha}\n",
-        head_move_rule=lambda _repo, ev, head, _base: HeadMoveCheck(False, ev, head),
-    )
-    monkeypatch.setattr(terminal_mod, "_gate_seams", lambda _ctx: seams)
+    adapter = GitHubAdapter(repo_dir="/repo", run=gh)
+    monkeypatch.setattr(terminal_mod, "GitHubAdapter", lambda _repo, _proxy: adapter)
     monkeypatch.setattr(terminal_mod, "send_completion_notice", lambda slug, pr: notices.append((slug, pr)))
     monkeypatch.setattr(
         terminal_mod,

@@ -14,7 +14,6 @@ from sandbox_executor.cli.commands.watch_slots_cards import (
     card_seams,
     flow_state_dir,
     graphql_calls_remaining,
-    table_seams,
 )
 from sandbox_executor.cli.commands.watch_slots_stages import stage_seams
 from sandbox_executor.orchestration.slot_card_launcher import CardFlowLauncher
@@ -112,11 +111,13 @@ def test_no_card_project_returns_the_stage_seams_unchanged(tmp_path: Path) -> No
 
 
 def test_the_table_seams_without_card_options_are_the_stage_seams(tmp_path: Path) -> None:
-    assert table_seams(_parse(tmp_path), tmp_path) is None
-    staged = table_seams(_staged(tmp_path), tmp_path)
-    assert staged is not None
-    assert isinstance(staged.stage_runner, SlotStageRunner)
-    assert (staged.readiness, staged.post_merge, staged.flow_state_dir) == (None, None, None)
+    plain = _parse(tmp_path)
+    assert card_seams(plain, tmp_path, stage_seams(plain, tmp_path)) is None
+    staged = _staged(tmp_path)
+    table = card_seams(staged, tmp_path, stage_seams(staged, tmp_path))
+    assert table is not None
+    assert isinstance(table.stage_runner, SlotStageRunner)
+    assert (table.readiness, table.post_merge, table.flow_state_dir) == (None, None, None)
 
 
 @pytest.mark.parametrize(("returncode", "stdout", "remaining"), [(0, "4321\n", 4321), (1, "", 0), (0, "null\n", 0)])

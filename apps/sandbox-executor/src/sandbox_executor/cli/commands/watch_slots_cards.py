@@ -9,7 +9,7 @@ import time
 from pathlib import Path
 
 from sandbox_executor.cli.commands.watch_slots_card_mover import GhProjectCardMover
-from sandbox_executor.cli.commands.watch_slots_stages import intent_files_in, stage_seams
+from sandbox_executor.cli.commands.watch_slots_stages import intent_files_in
 from sandbox_executor.orchestration.github_budget import GitHubRequestBudget
 from sandbox_executor.orchestration.launch_ledger import LaunchLedger
 from sandbox_executor.orchestration.slot_card_feed import ProjectCardFeed
@@ -38,10 +38,6 @@ def _positive_card_number(value: str) -> int:
     if number <= 0:
         raise argparse.ArgumentTypeError("must be a positive integer")
     return number
-
-
-def _write_report(line: str) -> None:
-    print(line, file=sys.stderr)
 
 
 def add_card_options(parser: argparse.ArgumentParser) -> None:
@@ -118,7 +114,15 @@ def card_seams(args: argparse.Namespace, state_dir: Path, stage: OrchestratorSea
     budget = stage.budget or GitHubRequestBudget(read_json=lambda key: None, remaining_calls=remaining)
     card_moves = SlotCardMoves(mover=mover, budget=budget, ledger=LaunchLedger(state_dir / "launch-ledger.jsonl"))
     only_cards = frozenset(args.cards) if args.cards else None
-    feed = ProjectCardFeed(gh, project, repo, intent_dir, intent_files_in, only_cards=only_cards, report=_write_report)
+    feed = ProjectCardFeed(
+        gh,
+        project,
+        repo,
+        intent_dir,
+        intent_files_in,
+        only_cards=only_cards,
+        report=lambda line: print(line, file=sys.stderr),
+    )
     return dataclasses.replace(
         stage,
         read_intent_cards=feed.read_intent_cards,
@@ -131,7 +135,3 @@ def card_seams(args: argparse.Namespace, state_dir: Path, stage: OrchestratorSea
         budget=budget,
         flow_state_dir=flow_state_dir(args),
     )
-
-
-def table_seams(args: argparse.Namespace, state_dir: Path) -> OrchestratorSeams | None:
-    return card_seams(args, state_dir, stage_seams(args, state_dir))

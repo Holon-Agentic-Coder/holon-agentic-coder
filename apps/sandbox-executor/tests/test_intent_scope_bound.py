@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from sandbox_executor.intent_scope_bound import intent_scope_bound
+from sandbox_executor.intent_scope_bound import inherited_root_scope, intent_scope_bound
 
 
 def test_scope_only_returns_scope() -> None:
@@ -35,3 +35,11 @@ def test_returned_bound_is_a_copy() -> None:
     assert bound is not None
     bound.append("x.py")
     assert intent_data["root_scope"] == ["r.py"]
+
+
+def test_inherited_root_scope_applies_only_without_a_scope() -> None:
+    assert inherited_root_scope({"root_scope": ["r.py"]}) == ["r.py"]
+    assert inherited_root_scope({"scope": [], "root_scope": ["r.py"]}) == ["r.py"]
+    assert inherited_root_scope({"scope": ["a.py"], "root_scope": ["r.py"]}) is None
+    assert inherited_root_scope({"scope": ["a.py"]}) is None
+    assert inherited_root_scope(None) is None

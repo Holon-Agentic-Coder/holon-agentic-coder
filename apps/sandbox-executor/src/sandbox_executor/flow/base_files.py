@@ -7,7 +7,8 @@ from sandbox_executor.touch_set import normalise_touch_path
 
 
 def base_branch_name(context: FlowContext) -> str:
-    return str(context.intent_data.get("target_branch") or "main")
+    target_branch = context.intent_data.get("target_branch")
+    return str(target_branch or "main")
 
 
 def _resolve_base_ref(repo_dir: str, branch: str, git: GitRunner) -> str | None:

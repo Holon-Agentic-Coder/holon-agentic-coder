@@ -65,7 +65,8 @@ class PullRequestRef:
 
 
 def host_git(args: list[str], cwd: str) -> subprocess.CompletedProcess[str]:
-    return run_git(args, cwd=cwd, check=False)
+    completed = run_git(args, cwd=cwd, check=False)
+    return completed
 
 
 def read_plan_touch_set(repo_dir: str, plan_branch: str) -> TouchSet | None:
@@ -79,10 +80,6 @@ def read_plan_touch_set(repo_dir: str, plan_branch: str) -> TouchSet | None:
 def _plan_branch_of_head(head: str) -> str | None:
     match = _EXECUTION_HEAD_RE.match(head)
     return match.group("plan") + INTENT_SUFFIX if match else None
-
-
-def root_intent(branch: str) -> str:
-    return branch.split("/", 1)[0].split("--", 1)[0]
 
 
 def command_failure(command: str, result: subprocess.CompletedProcess[str]) -> AdmissionUnavailable:
@@ -176,7 +173,8 @@ def _event_hub_open_flow_prs(
     others = [
         (pr, head, plan_branch)
         for pr in prs
-        if (plan_branch := _plan_branch_of_head(head := _pr_head_ref(pr))) is not None and root_intent(head) != own_root
+        if (plan_branch := _plan_branch_of_head(head := _pr_head_ref(pr))) is not None
+        and head.split("/", 1)[0].split("--", 1)[0] != own_root
     ]
     if len(others) > MAX_OPEN_PULL_REQUESTS:
         return AdmissionUnavailable(f"more than {MAX_OPEN_PULL_REQUESTS} open flow pull requests; not all compared")
@@ -207,7 +205,7 @@ def open_flow_pull_requests(
         (pr, head, plan_branch)
         for pr in listed
         if (plan_branch := _plan_branch_of_head(head := str(pr.get("headRefName") or ""))) is not None
-        and root_intent(head) != own_root
+        and head.split("/", 1)[0].split("--", 1)[0] != own_root
     ]
     if len(others) > MAX_OPEN_PULL_REQUESTS:
         return AdmissionUnavailable(f"more than {MAX_OPEN_PULL_REQUESTS} open flow pull requests; not all compared")
@@ -267,7 +265,7 @@ def other_checkpoints(
         for worktree in worktrees
         for checkpoint in worktree_checkpoints(worktree)
         if checkpoint.in_flight_stage
-        and root_intent(checkpoint.plan_branch) != own_root
+        and checkpoint.plan_branch.split("/", 1)[0].split("--", 1)[0] != own_root
         and _plan_branch_still_exists(repo_dir, checkpoint.plan_branch)
     ]
 
@@ -305,7 +303,7 @@ def discover_in_flight_flows(
     run_git: GitRunner | None = None,
     checkpoints: list[WorktreeCheckpoint] | None = None,
 ) -> list[InFlightFlow] | AdmissionUnavailable:
-    own_root = root_intent(own_branch)
+    own_root = own_branch.split("/", 1)[0].split("--", 1)[0]
     pull_requests = open_flow_pull_requests(repo_dir, own_root, run_gh)
     if isinstance(pull_requests, AdmissionUnavailable):
         return pull_requests

@@ -3,7 +3,6 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 from typing import Any
 
-from sandbox_executor.flow import admission_state
 from sandbox_executor.flow.admission_state import AdmissionRecord
 from sandbox_executor.flow.base_files import base_branch_name
 from sandbox_executor.flow.checkpoint import save_admission
@@ -13,6 +12,7 @@ from sandbox_executor.flow.git_refs import _append_ledger_row, _read_ledger_rows
 from sandbox_executor.flow.github.merge import _fetched_tips, merge_branch_detailed
 from sandbox_executor.flow.target_sync_branch import _best_branch_ref, _can_sync_worktree
 from sandbox_executor.git import run_git
+from sandbox_executor.ledger.order import utc_now_z
 from sandbox_executor.plan_paths import REFRESH_MERGE_PREFIX
 
 PLAN_REFRESH_KIND = "plan_refresh"
@@ -84,7 +84,7 @@ def _refresh_row(context: FlowContext, refresh: PlanRefresh, waited_since: str |
         "merge_commit": refresh.merge_commit,
         "waited_since": waited_since,
         "recorded_by": "flow",
-        "created_at": admission_state.utc_now(),
+        "created_at": utc_now_z(),
     }
 
 

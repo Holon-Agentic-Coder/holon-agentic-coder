@@ -10,7 +10,7 @@ from sandbox_executor.flow.git_refs import (
     _resolve_branch_ref,
 )
 from sandbox_executor.flow.host_remote import new_local_child_branches
-from sandbox_executor.flow.partial_head import _execution_id, _execution_seq, _has_summary_row, _newest_partial_head
+from sandbox_executor.flow.partial_head import _execution_seq, _has_summary_row, _newest_partial_head
 from sandbox_executor.git import changed_paths, run_git
 from sandbox_executor.redaction import redact_agent_secrets
 
@@ -74,7 +74,7 @@ def _find_unrecorded_branch(
     plan_ref = _resolve_branch_ref(repo_dir, plan_branch) if plan_branch and branch else None
     if branch is None or plan_ref is None:
         return None
-    exec_id = _execution_id(branch)
+    exec_id = branch.removesuffix("/_").rsplit("/", 1)[-1]
     refs = (f"{ORIGIN_REF_PREFIX}{branch}", f"{LOCAL_HEAD_REF_PREFIX}{branch}")
     origin, local = (
         _git_stdout(repo_dir, ["rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"]) or None for ref in refs

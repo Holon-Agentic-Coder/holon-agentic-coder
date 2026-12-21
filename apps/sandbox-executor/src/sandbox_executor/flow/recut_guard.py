@@ -80,7 +80,8 @@ def _scope_paths(intent: Mapping[str, Any]) -> list[str]:
 
 
 def _is_shared(path: str, other: str) -> bool:
-    return path == other or entry_matches(TouchSetEntry(path), other) or entry_matches(TouchSetEntry(other), path)
+    matching = path == other or entry_matches(TouchSetEntry(path), other)
+    return matching or entry_matches(TouchSetEntry(other), path)
 
 
 def _shared_scope_paths(payload: Mapping[str, Any], earlier_row: Mapping[str, Any]) -> list[str]:

@@ -9,7 +9,7 @@ import threading
 from pathlib import Path
 
 import pytest
-from sandbox_executor.flow import FlowContext, FlowStage, StageResult, StageStatus, admission_state
+from sandbox_executor.flow import FlowContext, FlowStage, StageResult, StageStatus
 from sandbox_executor.flow.admission import AdmissionDecision, check_admission, format_refusal
 from sandbox_executor.flow.admission_lock import (
     ADMISSION_LOCK_NAME,
@@ -355,7 +355,8 @@ def test_two_parked_flows_resuming_at_once_admit_exactly_one_with_named_live_blo
     second = tmp_path / "second"
     _git(host, "worktree", "add", "-q", "--detach", str(second), "main")
     readings = iter(f"2026-11-20T01:{minute:02d}:00.000Z" for minute in range(20))
-    monkeypatch.setattr(admission_state, "utc_now", lambda: next(readings))
+    monkeypatch.setattr("sandbox_executor.flow.admission.utc_now_z", lambda: next(readings))
+    monkeypatch.setattr("sandbox_executor.flow.admission_order.utc_now_z", lambda: next(readings))
 
     older = _stage3_context(host, OWN_PLAN, "older")
     newer = _stage3_context(second, OTHER_PLAN, "newer")

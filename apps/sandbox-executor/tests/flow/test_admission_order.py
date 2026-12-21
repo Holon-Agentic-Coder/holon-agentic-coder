@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 
 import pytest
-from sandbox_executor.flow import FlowContext, FlowStage, StageResult, StageStatus, admission_state
+from sandbox_executor.flow import FlowContext, FlowStage, StageResult, StageStatus
 from sandbox_executor.flow.admission import check_admission
 from sandbox_executor.flow.admission_order import blocker_is_clear, older_ready_waiter
 from sandbox_executor.flow.admission_state import AdmissionRecord, BlockedBy
@@ -58,7 +58,8 @@ def two_waiters(flow_repos, tmp_path, monkeypatch):
     second_worktree = tmp_path / "second"
     _git(host, "worktree", "add", "-q", "--detach", str(second_worktree), "main")
     readings = iter(f"2026-11-20T01:{minute:02d}:00.000Z" for minute in range(60))
-    monkeypatch.setattr(admission_state, "utc_now", lambda: next(readings))
+    monkeypatch.setattr("sandbox_executor.flow.admission.utc_now_z", lambda: next(readings))
+    monkeypatch.setattr("sandbox_executor.flow.admission_order.utc_now_z", lambda: next(readings))
     older, newer = (
         _saved_stage3_flow(host, OLDER_PLAN, "older"),
         _saved_stage3_flow(second_worktree, NEWER_PLAN, "newer"),

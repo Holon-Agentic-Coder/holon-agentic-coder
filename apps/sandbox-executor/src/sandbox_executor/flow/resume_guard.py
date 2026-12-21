@@ -9,8 +9,8 @@ from sandbox_executor.flow.checkpoint_discovery import _checkpoint_names, get_de
 from sandbox_executor.flow.context import FlowContext, FlowStage
 from sandbox_executor.flow.stage_status import (
     StageStatus,
+    _branch_leaf_id,
     _context_intent_id,
-    _context_plan_id,
     _stage_payload_id,
 )
 from sandbox_executor.flow.target_sync_merge import merge_in_progress
@@ -124,7 +124,7 @@ def _recut_changes_ids(context: FlowContext, payload: dict[str, Any]) -> bool:
     recorded_plan = _stage_payload_id(payload, "plan_id")
     if recorded_intent is None or recorded_plan is None:
         return False
-    return recorded_intent != _context_intent_id(context) or recorded_plan != _context_plan_id(context)
+    return recorded_intent != _context_intent_id(context) or recorded_plan != _branch_leaf_id(context.plan_branch)
 
 
 def _missing_branch_error(context: FlowContext, start_stage: FlowStage, checkpoint_path: str | None) -> str | None:

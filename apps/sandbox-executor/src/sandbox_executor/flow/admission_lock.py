@@ -66,10 +66,6 @@ def _try_flock(descriptor: int) -> bool:
     return True
 
 
-def _holder_of(descriptor: int) -> RunLockHolder | None:
-    return RunLockHolder.from_text(_read_lock_text(descriptor))
-
-
 def _describe_holder(holder: RunLockHolder | None) -> str:
     return holder.describe() if holder is not None else "an unrecorded holder"
 
@@ -109,7 +105,7 @@ def _takeover_guard(path: str) -> Generator[None]:
 
 
 def _recover_dead_holder(descriptor: int, path: str, report: Reporter) -> bool:
-    dead = _holder_of(descriptor)
+    dead = RunLockHolder.from_text(_read_lock_text(descriptor))
     # why: the kernel keeps the flock while a forked child holds the inherited descriptor, so a dead pid alone does
     # why: not free the lock; a live, remote, unreadable or empty holder is never broken
     if dead is None or not dead.is_dead_here():
@@ -122,7 +118,7 @@ def _recover_dead_holder(descriptor: int, path: str, report: Reporter) -> bool:
             # why: the holder released meanwhile; the probe must not keep an unrecorded lock, so the caller retries
             fcntl.flock(descriptor, fcntl.LOCK_UN)
             return True
-        if _holder_of(descriptor) != dead:
+        if RunLockHolder.from_text(_read_lock_text(descriptor)) != dead:
             return False
         try:
             os.unlink(path)
@@ -193,14 +189,14 @@ class _LockWait:
             self.descriptor = -1
 
     def _report_progress(self, elapsed: float) -> None:
-        holder = _describe_holder(_holder_of(self.descriptor))
+        holder = _describe_holder(RunLockHolder.from_text(_read_lock_text(self.descriptor)))
         self.report(
             f"Stage 3 admission: waiting for the admission lock held by {holder}; "
             f"{elapsed:.0f} s of {self.timeout_seconds:g} s."
         )
 
     def _contention(self) -> AdmissionLockError:
-        holder = _describe_holder(_holder_of(self.descriptor))
+        holder = _describe_holder(RunLockHolder.from_text(_read_lock_text(self.descriptor)))
         return AdmissionLockError(
             f"another flow held the admission lock {self.path} for more than {self.timeout_seconds:g} s "
             f"(holder: {holder})",

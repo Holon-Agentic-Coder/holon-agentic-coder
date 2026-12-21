@@ -12,7 +12,7 @@ from sandbox_executor.entrypoint.execution_args import ExecutionArgs
 from sandbox_executor.entrypoint.executor import run as executor_run
 from sandbox_executor.entrypoint.executor import sub_intents
 from sandbox_executor.entrypoint.planner_helpers import PlanContext
-from sandbox_executor.flow import admission, admission_state
+from sandbox_executor.flow import admission
 from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.review import (
     approval_carry_over,
@@ -277,10 +277,6 @@ def test_sub_intent_recorder_restamps_z(tmp_path: Path, monkeypatch: pytest.Monk
     recorder = sub_intents.SubIntentRecorder(stub_run)
     assert recorder.record_decision() is False
     _assert_z_stamp(stub_run.timestamp_str)
-
-
-def test_admission_state_utc_now_stamps_z() -> None:
-    _assert_z_stamp(admission_state.utc_now())
 
 
 def test_admission_override_row_stamps_z(monkeypatch: pytest.MonkeyPatch) -> None:

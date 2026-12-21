@@ -17,7 +17,8 @@ def _rev_sha(worktree: str, ref: str) -> str:
 
 
 def _can_sync_worktree(worktree: str, target_branch: str) -> bool:
-    return bool(worktree and os.path.isdir(worktree) and _rev_sha(worktree, f"origin/{target_branch}"))
+    worktree_syncable = worktree and os.path.isdir(worktree)
+    return bool(worktree_syncable and _rev_sha(worktree, f"origin/{target_branch}"))
 
 
 def _best_branch_ref(worktree: str, branch: str) -> str | None:

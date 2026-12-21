@@ -41,8 +41,7 @@
     "BLOCKED_BY_PULL_REQUEST",
     "BlockedBy",
     "admitted_record",
-    "blocked_record",
-    "utc_now"
+    "blocked_record"
   ],
   "sandbox_executor.flow.base_files": [
     "base_branch_name",
@@ -131,8 +130,7 @@
     "get_default_checkpoint_path"
   ],
   "sandbox_executor.flow.checkpoint_guard": [
-    "kept_dry_run_checkpoint",
-    "skipped_by_flag"
+    "kept_dry_run_checkpoint"
   ],
   "sandbox_executor.flow.checkpoint_store": [
     "CheckpointStore",
@@ -609,8 +607,7 @@
     "open_flow_pull_requests",
     "other_checkpoints",
     "pull_request_of_branch",
-    "read_plan_touch_set",
-    "root_intent"
+    "read_plan_touch_set"
   ],
   "sandbox_executor.flow.in_flight_liveness": [
     "BlockerProvenance",

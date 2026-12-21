@@ -91,7 +91,8 @@ def head_move_since_calibration(
 ) -> HeadMoveCheck:
 
     def verdict(moved: bool, reason: str) -> HeadMoveCheck:
-        return HeadMoveCheck(moved, evaluated_sha, current_head, reason)
+        check = HeadMoveCheck(moved, evaluated_sha, current_head, reason)
+        return check
 
     if not evaluated_sha or not current_head:
         return verdict(False, "the evaluated SHA or the current head is unknown")

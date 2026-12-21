@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import os
-from collections.abc import Iterable
 from dataclasses import dataclass, field, replace
 from typing import Any
 
@@ -20,7 +19,6 @@ from sandbox_executor.flow.in_flight import (
     local_blocked_waiters,
     other_checkpoints,
     read_plan_touch_set,
-    root_intent,
 )
 from sandbox_executor.flow.in_flight_liveness import (
     FOUND_LOCALLY,
@@ -45,10 +43,6 @@ _LOW_RISK_CLASS = "low-risk"
 _STRICT_CLASS = "strict"
 
 
-def _is_low_risk_path(path: str) -> bool:
-    return path.endswith(_LOW_RISK_SUFFIX) or path in GENERATED_PATHS
-
-
 @dataclass(frozen=True)
 class AdmissionConflict:
     label: str
@@ -61,7 +55,8 @@ class AdmissionConflict:
 
     @property
     def overlap_class(self) -> str:
-        if self.ratchet_files or self.guarded_files or not all(_is_low_risk_path(path) for path in self.files):
+        low_risk_files = all(path.endswith(_LOW_RISK_SUFFIX) or path in GENERATED_PATHS for path in self.files)
+        if self.ratchet_files or self.guarded_files or not low_risk_files:
             return _STRICT_CLASS
         return _LOW_RISK_CLASS
 
@@ -135,10 +130,6 @@ def _conflict(
     )
 
 
-def _all_low_risk(conflicts: Iterable[AdmissionConflict]) -> bool:
-    return all(conflict.overlap_class == _LOW_RISK_CLASS for conflict in conflicts)
-
-
 def refusal(
     context: FlowContext,
     reason: str | None = None,
@@ -194,7 +185,7 @@ def _flows_and_waiters_in_flight(
     process_commands: ProcessCommands | None,
 ) -> tuple[list[KeptFlow], list[BlockedWaiter]] | AdmissionUnavailable:
     repo_dir = context.target_worktree
-    checkpoints = other_checkpoints(repo_dir, root_intent(own_branch), run_git)
+    checkpoints = other_checkpoints(repo_dir, own_branch.split("/", 1)[0].split("--", 1)[0], run_git)
     if isinstance(checkpoints, AdmissionUnavailable):
         return checkpoints
     candidates = discover_in_flight_flows(repo_dir, own_branch, run_gh, checkpoints=checkpoints)
@@ -265,7 +256,7 @@ def _overlap_decision(
         return refusal(context, reason=f"the whole-tree ratchets config could not be loaded: {ratchets.reason}")
     pairs = _conflict_pairs(own, flows, base_files, ratchets)
     # why: low-risk blockers must not hide a strict older waiter, so the waiter pass also runs behind them
-    if _all_low_risk(conflict for _flow, conflict in pairs):
+    if all(conflict.overlap_class == _LOW_RISK_CLASS for _flow, conflict in pairs):
         plan_branch = str(context.plan_branch or "")
         older = older_waiter_flows(
             context.admission, plan_branch, TouchSetOnBase(own, base_files, ratchets), flows, waiters
@@ -291,7 +282,7 @@ def _decision_for(
     context: FlowContext, pairs: list[tuple[InFlightFlow, AdmissionConflict]], conflicts: tuple[AdmissionConflict, ...]
 ) -> AdmissionDecision:
     # why: a deferred overlap needs no --allow-overlap override, so no override row is written for it
-    if _all_low_risk(conflicts):
+    if all(conflict.overlap_class == _LOW_RISK_CLASS for conflict in conflicts):
         return AdmissionDecision(admitted=True, deferred_overlaps=conflicts)
     blocked_by = tuple(BlockedBy(f.kind, c.paths, f.number, f.head, f.plan_branch, f.worktree) for f, c in pairs)
     return refusal(context, conflicts=conflicts, blocked_by=blocked_by)

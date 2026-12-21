@@ -27,7 +27,7 @@ TABLE_BEFORE_DERIVATION: dict[str, str] = {
     "sandbox_executor.flow.admission_lock": "AdmissionLockError admission_lock_path",
     "sandbox_executor.flow.admission_order": "blocker_is_clear older_ready_waiter older_waiter_flows waiter_key",
     "sandbox_executor.flow.admission_record": "override_already_recorded",
-    "sandbox_executor.flow.admission_state": "AdmissionRecord BlockedBy admitted_record blocked_record utc_now",
+    "sandbox_executor.flow.admission_state": "AdmissionRecord BlockedBy admitted_record blocked_record",
     "sandbox_executor.flow.base_files": "base_branch_name list_base_files",
     "sandbox_executor.flow.calibrate_rebuild": (
         "holds_only_calibration_commits is_ancestor is_calibration_commit is_calibration_path "
@@ -138,7 +138,7 @@ TABLE_BEFORE_DERIVATION: dict[str, str] = {
     "sandbox_executor.flow.in_flight": (
         "AdmissionUnavailable BlockedWaiter InFlightFlow PullRequestRef command_failure discover_in_flight_flows "
         "host_git local_blocked_waiters local_in_flight_flows open_flow_pull_requests other_checkpoints "
-        "pull_request_of_branch read_plan_touch_set root_intent"
+        "pull_request_of_branch read_plan_touch_set"
     ),
     "sandbox_executor.flow.in_flight_liveness": (
         "BlockerProvenance RunnerEvidence fetch_origin flows_in_flight host_process_commands names_worktree "

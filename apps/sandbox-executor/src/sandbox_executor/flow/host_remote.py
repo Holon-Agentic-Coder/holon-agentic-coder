@@ -185,7 +185,8 @@ def _retry_transient_push(run: Callable[..., Any], args: list[str], cwd: str, lo
 def push_branch(
     repo_dir: str, branch: str, remote: str = DEFAULT_REMOTE, log: Callable[[str], None] | None = None
 ) -> None:
-    push_commit(repo_dir, f"refs/heads/{branch}", branch, remote, log)
+    head_ref = f"refs/heads/{branch}"
+    push_commit(repo_dir, head_ref, branch, remote, log)
 
 
 def remote_error(operation: Callable[..., Any], *args: Any) -> str | None:

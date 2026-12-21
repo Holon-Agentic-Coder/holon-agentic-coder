@@ -7,6 +7,7 @@ import shutil
 import subprocess
 from typing import Any, Protocol, TypedDict, Unpack
 
+from sandbox_executor.event_hub_error_match import is_event_hub_error
 from sandbox_executor.flow.github.adapter_runner import (
     GH_MISSING,
     GhResult,
@@ -47,11 +48,6 @@ class _AdapterOptions(TypedDict, total=False):
     event_client: _EventHubPrReader | None
     rest_client: RestClient | None
     repo: str | None
-
-
-def _is_event_hub_error(exc: BaseException) -> bool:
-    # why: flow must not import orchestration (import-cycle ratchet); match EventHubClientError via MRO
-    return any(cls.__name__ == "EventHubClientError" for cls in type(exc).__mro__)
 
 
 def _parse_positive_pr_number(target: str) -> int | None:
@@ -171,7 +167,7 @@ class GitHubAdapter(GitForge):
         try:
             payload = self._event_client.list_open_prs(repo=self._repo)
         except RuntimeError as exc:
-            if not _is_event_hub_error(exc):
+            if not is_event_hub_error(exc):
                 raise
             logger.debug("event_hub pr_view_number fallback branch=%s", branch)
             return None
@@ -257,7 +253,7 @@ class GitHubAdapter(GitForge):
                 if sha is not None:
                     return sha
             except RuntimeError as exc:
-                if not _is_event_hub_error(exc):
+                if not is_event_hub_error(exc):
                     raise
                 logger.debug("event_hub pr_head_sha fallback pr=%s", pr_number)
         if self._rest_client is not None:

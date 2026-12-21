@@ -8,6 +8,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, Protocol
 
+from sandbox_executor.event_hub_error_match import is_event_hub_error
 from sandbox_executor.flow.admission_state import BLOCKED_BY_LOCAL_FLOW, BLOCKED_BY_PULL_REQUEST, AdmissionRecord
 from sandbox_executor.flow.git_refs import _read_ledger_rows, _resolve_branch_ref
 from sandbox_executor.flow.github import merge
@@ -157,18 +158,13 @@ class _EventHubPrLister(Protocol):
     def list_open_prs(self, repo: str | None = None) -> dict[str, Any]: ...
 
 
-def _is_event_hub_error(exc: BaseException) -> bool:
-    # why: flow must not import orchestration (import-cycle ratchet); match EventHubClientError via MRO
-    return any(cls.__name__ == "EventHubClientError" for cls in type(exc).__mro__)
-
-
 def _event_hub_open_flow_prs(
     event_client: _EventHubPrLister, repo: str | None, own_root: str
 ) -> list[InFlightFlow] | AdmissionUnavailable | None:
     try:
         payload = event_client.list_open_prs(repo=repo)
     except RuntimeError as exc:
-        if not _is_event_hub_error(exc):
+        if not is_event_hub_error(exc):
             raise
         return None
     prs = payload.get("prs") if isinstance(payload, dict) else None

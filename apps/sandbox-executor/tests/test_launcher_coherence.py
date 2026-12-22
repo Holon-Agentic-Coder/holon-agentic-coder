@@ -41,9 +41,7 @@ def _clean_sidecar_state():
     yield from clean_sidecar_state()
 
 
-@pytest.fixture
-def host_paths(tmp_path, monkeypatch):
-    return isolate_host_paths(tmp_path, monkeypatch)
+host_paths = pytest.fixture(isolate_host_paths)
 
 
 def test_host_proxy_env_alone_never_rewrites_sandbox_networking(monkeypatch):

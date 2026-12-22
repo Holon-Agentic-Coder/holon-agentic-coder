@@ -10,13 +10,7 @@ from sandbox_executor.entrypoint.local_hygiene_gate import (
 )
 from sandbox_executor.entrypoint.review_verification import MISSING_TOOL_EXIT_CODE
 
-
-def _ok(cmd: list[str], stdout: str = "") -> subprocess.CompletedProcess[str]:
-    return subprocess.CompletedProcess(cmd, 0, stdout=stdout, stderr="")
-
-
-def _fail(cmd: list[str], code: int = 1, stdout: str = "", stderr: str = "") -> subprocess.CompletedProcess[str]:
-    return subprocess.CompletedProcess(cmd, code, stdout=stdout, stderr=stderr)
+from tests.shallow_wrapper_helpers import ProcessResult
 
 
 def _lines(count: int) -> str:
@@ -27,11 +21,11 @@ def test_ruff_check_failure_reports_changed_python_file(tmp_path: Path) -> None:
     (tmp_path / "mod.py").write_text("import os\n", encoding="utf-8")
     calls: list[list[str]] = []
 
-    def fake_run(cmd: list[str]) -> subprocess.CompletedProcess[str]:
+    def fake_run(cmd: list[str]) -> ProcessResult:
         calls.append(cmd)
         if "check" in cmd and "format" not in cmd:
-            return _fail(cmd, stdout="mod.py:1:8: F401 `os` imported but unused")
-        return _ok(cmd)
+            return ProcessResult(1, stdout="mod.py:1:8: F401 `os` imported but unused")
+        return ProcessResult()
 
     outcome = run_local_hygiene_gate(str(tmp_path), ["mod.py"], run=fake_run)
 
@@ -44,10 +38,10 @@ def test_ruff_check_failure_reports_changed_python_file(tmp_path: Path) -> None:
 def test_ruff_format_failure_reports_changed_python_file(tmp_path: Path) -> None:
     (tmp_path / "mod.py").write_text("x=1\n", encoding="utf-8")
 
-    def fake_run(cmd: list[str]) -> subprocess.CompletedProcess[str]:
+    def fake_run(cmd: list[str]) -> ProcessResult:
         if "format" in cmd and "--check" in cmd:
-            return _fail(cmd, stdout="Would reformat: mod.py")
-        return _ok(cmd)
+            return ProcessResult(1, stdout="Would reformat: mod.py")
+        return ProcessResult()
 
     outcome = run_local_hygiene_gate(str(tmp_path), ["mod.py"], run=fake_run)
 
@@ -63,11 +57,11 @@ def test_markdown_prettier_failure_reuses_review_markdown_gate(tmp_path: Path, m
     monkeypatch.setattr(review_markdown_gate, "_prettier_command", lambda _repo: ["prettier"])
     calls: list[list[str]] = []
 
-    def fake_run(cmd: list[str]) -> subprocess.CompletedProcess[str]:
+    def fake_run(cmd: list[str]) -> ProcessResult:
         calls.append(cmd)
         if cmd[:2] == ["prettier", "--check"]:
-            return _fail(cmd, stderr="[warn] docs/guide.md\n[warn] Code style issues found.")
-        return _ok(cmd)
+            return ProcessResult(1, stderr="[warn] docs/guide.md\n[warn] Code style issues found.")
+        return ProcessResult()
 
     outcome = run_local_hygiene_gate(str(tmp_path), ["docs/guide.md"], run=fake_run)
 
@@ -82,11 +76,11 @@ def test_json_validation_failure_with_jq_and_fallback(tmp_path: Path, monkeypatc
     monkeypatch.setattr(shutil, "which", lambda name: "/usr/bin/jq" if name == "jq" else None)
     jq_calls: list[list[str]] = []
 
-    def fake_run_jq(cmd: list[str]) -> subprocess.CompletedProcess[str]:
+    def fake_run_jq(cmd: list[str]) -> ProcessResult:
         jq_calls.append(cmd)
         if cmd[:3] == ["jq", "empty", "--"]:
-            return _fail(cmd, code=4, stderr="parse error: Invalid numeric literal")
-        return _ok(cmd)
+            return ProcessResult(4, stderr="parse error: Invalid numeric literal")
+        return ProcessResult()
 
     jq_outcome = run_local_hygiene_gate(str(tmp_path), ["broken.json"], run=fake_run_jq)
     assert not jq_outcome.ok
@@ -95,16 +89,16 @@ def test_json_validation_failure_with_jq_and_fallback(tmp_path: Path, monkeypatc
     assert ["jq", "empty", "--", "broken.json"] in jq_calls
 
     monkeypatch.setattr(shutil, "which", lambda _name: None)
-    fallback_outcome = run_local_hygiene_gate(str(tmp_path), ["broken.json"], run=lambda cmd: _ok(cmd))
+    fallback_outcome = run_local_hygiene_gate(str(tmp_path), ["broken.json"], run=lambda cmd: ProcessResult())
     assert not fallback_outcome.ok
     assert any("broken.json" in err for err in fallback_outcome.errors)
 
     monkeypatch.setattr(shutil, "which", lambda name: "/usr/bin/jq" if name == "jq" else None)
 
-    def missing_jq_run(cmd: list[str]) -> subprocess.CompletedProcess[str]:
+    def missing_jq_run(cmd: list[str]) -> ProcessResult:
         if cmd[0] == "jq":
-            return _fail(cmd, code=MISSING_TOOL_EXIT_CODE, stderr="jq not found")
-        return _ok(cmd)
+            return ProcessResult(MISSING_TOOL_EXIT_CODE, stderr="jq not found")
+        return ProcessResult()
 
     missing_outcome = run_local_hygiene_gate(str(tmp_path), ["broken.json"], run=missing_jq_run)
     assert not missing_outcome.ok
@@ -115,17 +109,17 @@ def test_jsonl_validation_failure_reports_bad_line(tmp_path: Path, monkeypatch: 
     (tmp_path / "events.jsonl").write_text('{"ok": true}\n{"bad": }\n', encoding="utf-8")
     monkeypatch.setattr(shutil, "which", lambda name: "/usr/bin/jq" if name == "jq" else None)
 
-    def fake_run_jq(cmd: list[str]) -> subprocess.CompletedProcess[str]:
+    def fake_run_jq(cmd: list[str]) -> ProcessResult:
         if cmd[:3] == ["jq", "empty", "--"]:
-            return _fail(cmd, code=4, stderr="parse error: Unexpected '}'")
-        return _ok(cmd)
+            return ProcessResult(4, stderr="parse error: Unexpected '}'")
+        return ProcessResult()
 
     jq_outcome = run_local_hygiene_gate(str(tmp_path), ["events.jsonl"], run=fake_run_jq)
     assert not jq_outcome.ok
     assert any("events.jsonl" in err for err in jq_outcome.errors)
 
     monkeypatch.setattr(shutil, "which", lambda _name: None)
-    fallback_outcome = run_local_hygiene_gate(str(tmp_path), ["events.jsonl"], run=lambda cmd: _ok(cmd))
+    fallback_outcome = run_local_hygiene_gate(str(tmp_path), ["events.jsonl"], run=lambda cmd: ProcessResult())
     assert not fallback_outcome.ok
     assert any("events.jsonl:2" in err for err in fallback_outcome.errors)
 
@@ -144,13 +138,13 @@ def test_large_file_growth_over_1000_lines_fails_naming_file(tmp_path: Path) -> 
         "HEAD:at_limit.txt": _lines(1000),
     }
 
-    def fake_run(cmd: list[str]) -> subprocess.CompletedProcess[str]:
+    def fake_run(cmd: list[str]) -> ProcessResult:
         if cmd[:2] == ["git", "show"]:
             spec = cmd[2]
             if spec in base_contents:
-                return _ok(cmd, stdout=base_contents[spec])
-            return _fail(cmd, code=128, stderr="path does not exist")
-        return _ok(cmd)
+                return ProcessResult(stdout=base_contents[spec])
+            return ProcessResult(128, stderr="path does not exist")
+        return ProcessResult()
 
     outcome = run_local_hygiene_gate(
         str(tmp_path),
@@ -206,9 +200,9 @@ def test_clean_pass_across_all_file_types(tmp_path: Path, monkeypatch: pytest.Mo
     monkeypatch.setattr(local_hygiene_gate.shutil, "which", lambda name: f"/usr/bin/{name}")
     calls: list[list[str]] = []
 
-    def fake_run(cmd: list[str]) -> subprocess.CompletedProcess[str]:
+    def fake_run(cmd: list[str]) -> ProcessResult:
         calls.append(cmd)
-        return _ok(cmd)
+        return ProcessResult()
 
     outcome = run_local_hygiene_gate(
         str(tmp_path),
@@ -229,9 +223,9 @@ def test_clean_pass_across_all_file_types(tmp_path: Path, monkeypatch: pytest.Mo
 def test_empty_or_deleted_changed_paths_pass_without_invoking_tools(tmp_path: Path) -> None:
     calls: list[list[str]] = []
 
-    def fake_run(cmd: list[str]) -> subprocess.CompletedProcess[str]:
+    def fake_run(cmd: list[str]) -> ProcessResult:
         calls.append(cmd)
-        return _ok(cmd)
+        return ProcessResult()
 
     empty_outcome = run_local_hygiene_gate(str(tmp_path), [], run=fake_run)
     deleted_outcome = run_local_hygiene_gate(str(tmp_path), ["deleted.py", "gone.md", "removed.json"], run=fake_run)

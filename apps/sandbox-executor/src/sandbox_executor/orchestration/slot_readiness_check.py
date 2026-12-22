@@ -14,10 +14,6 @@ IntentFiles = Callable[[WorkEntry], tuple[str, str]]
 GATE_OK = "ok"
 
 
-def run_command(argv: Sequence[str]) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(list(argv), capture_output=True, text=True, check=False)
-
-
 def _report(stdout: str) -> dict[str, Any] | None:
     try:
         report = json.loads(stdout)

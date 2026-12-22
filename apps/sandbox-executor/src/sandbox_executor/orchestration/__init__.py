@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from sandbox_executor.orchestration.flow_exit import (
     FlowExitClassification,
-    classify_finished_flow,
     classify_flow_exit,
     flow_state_path,
     read_flow_state,
@@ -47,7 +46,6 @@ from sandbox_executor.orchestration.slot_table import (
     SlotRow,
     SlotTableError,
     draining_slot_ids,
-    enabled_rows,
     load_slot_table,
     parse_slot_rows,
 )
@@ -120,11 +118,9 @@ __all__ = [
     "build_token_efficiency_report",
     "build_work_entries",
     "claim_card_lease",
-    "classify_finished_flow",
     "classify_flow_exit",
     "classify_transient_failure",
     "draining_slot_ids",
-    "enabled_rows",
     "flow_state_path",
     "load_slot_table",
     "parse_slot_rows",

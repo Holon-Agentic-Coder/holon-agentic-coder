@@ -2,9 +2,9 @@ from __future__ import annotations
 
 import json
 import subprocess
-from collections.abc import Callable, Sequence
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any, Protocol, TypeGuard, runtime_checkable
+from typing import Any, Protocol, runtime_checkable
 
 from sandbox_executor.orchestration.flow_exit import flow_state_path, read_flow_state
 from sandbox_executor.orchestration.slot_card_moves import card_id_for_entry
@@ -26,14 +26,10 @@ class CardLauncher(Protocol):
     def launch_card(self, row: SlotRow, entry: WorkEntry, child_env: dict[str, str]) -> LaunchedChild | None: ...
 
 
-def launches_card(launcher: FlowLauncher, entry: WorkEntry) -> TypeGuard[CardLauncher]:
-    return isinstance(launcher, CardLauncher) and card_id_for_entry(entry.entry_id) is not None
-
-
 def start_child(
     launcher: FlowLauncher, row: SlotRow, entry: WorkEntry, child_env: dict[str, str]
 ) -> LaunchedChild | None:
-    if launches_card(launcher, entry):
+    if isinstance(launcher, CardLauncher) and card_id_for_entry(entry.entry_id) is not None:
         return launcher.launch_card(row, entry, child_env)
     return launcher.launch(row, child_env)
 
@@ -61,10 +57,6 @@ def exit_unsettled(held_slots: set[str], flow_state_dir: Path, slot_id: str, lau
     return slot_id in held_slots and state_written_at >= launched_at
 
 
-def _spawn_flow(argv: Sequence[str], env: dict[str, str]) -> subprocess.Popen[bytes]:
-    return subprocess.Popen(list(argv), env=env)
-
-
 def _read_intent(path: str) -> dict[str, Any] | None:
     try:
         intent = json.loads(Path(path).read_text(encoding="utf-8"))
@@ -80,7 +72,7 @@ class CardFlowLauncher(SubprocessLauncher):
         intent_files: IntentFiles,
         repo: str,
         state_dir: str | Path,
-        spawn: Spawn = _spawn_flow,
+        spawn: Spawn = subprocess.Popen,
     ) -> None:
         super().__init__()
         self._target_worktree = str(target_worktree)
@@ -98,7 +90,7 @@ class CardFlowLauncher(SubprocessLauncher):
         if launch_copy is None:
             return None
         try:
-            child = self._spawn(self.flow_argv(row, entry, launch_copy, coverage_path), child_env)
+            child = self._spawn(self.flow_argv(row, entry, launch_copy, coverage_path), env=child_env)
         except OSError:
             return None
         self._children[row.slot_id] = child

@@ -5,7 +5,6 @@ from pathlib import Path
 
 import pytest
 from sandbox_executor.orchestration.flow_exit import (
-    classify_finished_flow,
     classify_flow_exit,
     flow_state_path,
     read_flow_state,
@@ -38,7 +37,7 @@ def test_known_and_unknown_statuses_map_to_their_fixed_action(
 
 
 def test_absent_state_file_is_the_park_and_notify_class() -> None:
-    classification = classify_finished_flow(Path("<unused>"), "slot-1", 1)
+    classification = classify_flow_exit(read_flow_state(Path("<unused>"), "slot-1"), 1)
     assert classification.flow_class == "unknown"
     assert classification.action == "park_and_notify_once"
     assert classification.status == ""
@@ -48,7 +47,7 @@ def test_non_object_state_content_is_the_park_and_notify_class(tmp_path: Path) -
     state_dir = tmp_path / "state"
     state_dir.mkdir()
     flow_state_path(state_dir, "slot-1").write_text('["not", "an", "object"]', encoding="utf-8")
-    classification = classify_finished_flow(state_dir, "slot-1", 0)
+    classification = classify_flow_exit(read_flow_state(state_dir, "slot-1"), 0)
     assert classification.flow_class == "unknown"
     assert classification.action == "park_and_notify_once"
 
@@ -79,6 +78,6 @@ def test_state_file_path_sanitises_the_slot_id_like_the_engine(tmp_path: Path) -
 
 def test_classification_reads_no_log_text_anywhere(tmp_path: Path) -> None:
     _write_state(tmp_path / "state", "slot-1", {"status": "halted", "cause": "the review stage halted"})
-    classification = classify_finished_flow(tmp_path / "state", "slot-1", 0)
+    classification = classify_flow_exit(read_flow_state(tmp_path / "state", "slot-1"), 0)
     assert classification.action == "requeue_resume"
     assert not hasattr(classification, "cause")

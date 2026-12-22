@@ -30,13 +30,13 @@ from sandbox_executor.orchestration import (
 from sandbox_executor.orchestration.flow_lease import default_lease_dir, live_flow_count
 from sandbox_executor.orchestration.slot_card_moves import SlotCardMoves
 from sandbox_executor.orchestration.slot_gate import (
+    SlotGate,
     SlotGateError,
     close_all_slots,
     close_slots,
-    closed_slot_ids,
-    is_all_closed,
-    reopen_all_slots,
+    read_gate,
     reopen_slots,
+    write_gate,
 )
 from sandbox_executor.orchestration.slot_superseded import settle_superseded_pass, superseded_sources
 from sandbox_executor.orchestration.slot_table import SlotRow
@@ -269,16 +269,17 @@ def _apply_closes(state_dir: Path, slot_ids: Sequence[str]) -> None:
 
 def _apply_opens(state_dir: Path, slot_ids: Sequence[str]) -> None:
     if _ALL_SLOTS in slot_ids:
-        reopen_all_slots(state_dir)
+        write_gate(state_dir, SlotGate(closed=frozenset(), all_closed=False))
     if named := [slot_id for slot_id in slot_ids if slot_id != _ALL_SLOTS]:
         reopen_slots(state_dir, named)
 
 
 def _gate_state_line(state_dir: Path) -> str:
-    if is_all_closed(state_dir):
+    gate = read_gate(state_dir)
+    if gate.all_closed:
         return "all slots closed"
-    if closed := closed_slot_ids(state_dir):
-        return f"closed: {', '.join(sorted(closed))}"
+    if gate.closed:
+        return f"closed: {', '.join(sorted(gate.closed))}"
     return "all slots open"
 
 

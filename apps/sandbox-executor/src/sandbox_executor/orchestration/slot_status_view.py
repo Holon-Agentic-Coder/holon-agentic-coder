@@ -3,8 +3,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 from pathlib import Path
 
-from sandbox_executor.orchestration.slot_gate import closed_slot_ids as gate_closed_slot_ids
-from sandbox_executor.orchestration.slot_gate import is_all_closed
+from sandbox_executor.orchestration.slot_gate import read_gate
 from sandbox_executor.orchestration.slot_status import (
     STATE_CLOSED,
     STATE_DRAINING,
@@ -13,14 +12,14 @@ from sandbox_executor.orchestration.slot_status import (
     SlotStateRow,
     WaitingEntry,
 )
-from sandbox_executor.orchestration.slot_table import SlotRow, enabled_rows
+from sandbox_executor.orchestration.slot_table import SlotRow
 from sandbox_executor.orchestration.work_queue import WorkEntry
 
 REASON_WAITING = "waiting"
 
 
 def draining_slots(rows: tuple[SlotRow, ...], running: Mapping[str, WorkEntry]) -> set[str]:
-    enabled = {row.slot_id for row in enabled_rows(rows)}
+    enabled = {row.slot_id for row in rows if row.enabled}
     # why: a removed or disabled slot keeps its flow running until it ends on its own; the slot only closes then
     return {slot_id for slot_id in running if slot_id not in enabled}
 
@@ -28,7 +27,8 @@ def draining_slots(rows: tuple[SlotRow, ...], running: Mapping[str, WorkEntry]) 
 def status_slots(
     rows: tuple[SlotRow, ...], running: Mapping[str, WorkEntry], draining: set[str], state_dir: Path
 ) -> tuple[SlotStateRow, ...]:
-    closed = closed_slot_ids(enabled_rows(rows), state_dir)
+    enabled_rows = tuple(row for row in rows if row.enabled)
+    closed = closed_slot_ids(enabled_rows, state_dir)
     table_rows = [
         SlotStateRow(
             slot_id=row.slot_id,
@@ -36,7 +36,7 @@ def status_slots(
             entry_id=running[row.slot_id].entry_id if row.slot_id in running else "",
             runner_class=row.runner_class,
         )
-        for row in enabled_rows(rows)
+        for row in enabled_rows
     ]
     draining_rows = [
         SlotStateRow(slot_id=slot_id, state=STATE_DRAINING, entry_id=running[slot_id].entry_id)
@@ -46,9 +46,10 @@ def status_slots(
 
 
 def closed_slot_ids(table_rows: tuple[SlotRow, ...], state_dir: Path) -> frozenset[str]:
-    if is_all_closed(state_dir):
+    gate = read_gate(state_dir)
+    if gate.all_closed:
         return frozenset(row.slot_id for row in table_rows)
-    return gate_closed_slot_ids(state_dir)
+    return gate.closed
 
 
 def slot_state(slot_id: str, running: Mapping[str, WorkEntry], draining: set[str], closed: frozenset[str]) -> str:

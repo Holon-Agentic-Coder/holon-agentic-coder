@@ -18,12 +18,12 @@ from sandbox_executor.orchestration.launch_ledger import (
     LaunchLedger,
 )
 from sandbox_executor.orchestration.slot_card_launcher import (
+    CardLauncher,
     exit_unsettled,
-    launches_card,
     start_child,
     survived_launch,
 )
-from sandbox_executor.orchestration.slot_card_moves import SlotCardMoves
+from sandbox_executor.orchestration.slot_card_moves import SlotCardMoves, card_id_for_entry
 from sandbox_executor.orchestration.slot_card_parking import CAUSE_ALL_CARDS_PARKED as CAUSE_ALL_CARDS_PARKED
 from sandbox_executor.orchestration.slot_card_parking import (
     CardAttempt,
@@ -51,7 +51,13 @@ from sandbox_executor.orchestration.slot_launcher import SubprocessLauncher as S
 from sandbox_executor.orchestration.slot_post_merge import PostMergeRunner, pr_reference
 from sandbox_executor.orchestration.slot_redraft import IntentReadiness
 from sandbox_executor.orchestration.slot_stage_budgets import SlotStageBudgets
-from sandbox_executor.orchestration.slot_stage_runner import SlotStageRunner, card_stages_for, stage_wiring
+from sandbox_executor.orchestration.slot_stage_runner import (
+    STAGE_LOG_FILE,
+    CardStages,
+    SlotStageRunner,
+    StageLog,
+    stage_wiring,
+)
 from sandbox_executor.orchestration.slot_stage_runner import launch_record as _launch_record
 from sandbox_executor.orchestration.slot_status import build_status_payload
 from sandbox_executor.orchestration.slot_status_view import draining_slots, status_queue, status_slots
@@ -133,16 +139,12 @@ class SlotOrchestrator:
         self._drafter, self._exit_hooks = stage_wiring(
             self._seams.drafter, self._seams.stage_runner, self._state_dir, self._seams.now
         )
-        self._budget = (
-            seams.budget
-            if seams is not None and seams.budget is not None
-            else GitHubRequestBudget(read_json=lambda key: None, remaining_calls=lambda: 10_000)
+        self._budget = self._seams.budget or GitHubRequestBudget(
+            read_json=lambda key: None, remaining_calls=lambda: 10_000
         )
-        self._card_moves = SlotCardMoves(
-            mover=seams.card_mover if seams is not None else None, budget=self._budget, ledger=self._ledger
-        )
+        self._card_moves = SlotCardMoves(mover=self._seams.card_mover, budget=self._budget, ledger=self._ledger)
         self._stage_budgets = SlotStageBudgets(self._state_dir, self._ledger, self._card_moves)
-        self._card_stages = card_stages_for(self._state_dir, self._ledger, self._card_moves)
+        self._card_stages = CardStages(StageLog(self._state_dir / STAGE_LOG_FILE), self._ledger, self._card_moves)
         self._card_parking = SlotCardParking(self._state_dir, stage_log=self._card_stages.log)
         self._pending: list[WorkEntry] = []
         self._running: dict[str, WorkEntry] = {}
@@ -301,7 +303,7 @@ class SlotOrchestrator:
             start, self._flow_state_dir, row.slot_id, functools.partial(self._seams.sleep, self._grace_seconds)
         )
         self._ledger.record_launch(_launch_record(row, entry, LAUNCHED_OUTCOME if alive else FAILED_OUTCOME, now))
-        if launches_card(self._seams.launcher, entry):
+        if isinstance(self._seams.launcher, CardLauncher) and card_id_for_entry(entry.entry_id) is not None:
             self._card_stages.launch_recorded(row, entry, alive, now)
         if not alive:
             release_card_lease(self._lease_dir, row.slot_id)

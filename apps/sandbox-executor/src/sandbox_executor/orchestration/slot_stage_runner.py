@@ -217,7 +217,3 @@ class CardStages:
 
     def launch_recorded(self, row: SlotRow, entry: WorkEntry, alive: bool, now: float) -> None:
         self.log.append(_card_record(row, entry, STAGE_LAUNCH, None if alive else REASON_LAUNCH_REFUSED), now)
-
-
-def card_stages_for(state_dir: Path, ledger: LaunchLedger, card_moves: SlotCardMoves) -> CardStages:
-    return CardStages(StageLog(state_dir / STAGE_LOG_FILE), ledger, card_moves)

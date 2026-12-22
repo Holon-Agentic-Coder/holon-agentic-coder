@@ -24,7 +24,6 @@ from tests.test_plan_artifact_format import (
     RUFF_PYPROJECT,
     passes_ruff_format_check,
     python_fence,
-    python_fence_body,
 )
 from tests.test_planner import INTENT, VALID_PLAN, _PlannerHarness, write_file
 
@@ -48,12 +47,6 @@ class _RuffConfiguredHarness(_PlannerHarness):
         super()._seed_workspace()
         (pathlib.Path(self.repo_dir) / "pyproject.toml").write_text(RUFF_PYPROJECT, encoding="utf-8")
 
-    def plan_row(self) -> dict:
-        return self.ledger_lines("plans.jsonl")[0]
-
-    def committed_plan(self) -> str:
-        return (pathlib.Path(self.repo_dir) / self.plan_row()["plan_file"]).read_text(encoding="utf-8")
-
 
 @pytest.fixture
 def harness() -> Iterator[_RuffConfiguredHarness]:
@@ -67,17 +60,21 @@ def test_committed_plan_passes_ruff_format_check(harness: _RuffConfiguredHarness
 
     assert harness.exit_code == 0, harness.stderr
     assert harness.committed()
-    committed_plan = harness.committed_plan()
-    assert passes_ruff_format_check(harness.plan_row()["plan_file"], pathlib.Path(harness.repo_dir))
+    row, committed_plan = harness.committed_plan()
+    assert passes_ruff_format_check(row["plan_file"], pathlib.Path(harness.repo_dir))
     assert OVERLONG_STATEMENT not in committed_plan
-    assert python_fence_body(committed_plan) != python_fence_body(PLAN_WITH_OVERLONG_FENCE)
+    committed_body, written_body = (
+        markdown.split("```python\n", 1)[1].split("```", 1)[0]
+        for markdown in (committed_plan, PLAN_WITH_OVERLONG_FENCE)
+    )
+    assert committed_body != written_body
 
 
 def test_plan_row_fields_are_read_from_the_formatted_plan(harness: _RuffConfiguredHarness) -> None:
     harness.run()
 
     assert harness.exit_code == 0, harness.stderr
-    row, committed_plan = harness.plan_row(), harness.committed_plan()
+    row, committed_plan = harness.committed_plan()
     assert committed_plan != PLAN_WITH_OVERLONG_FENCE
     declared_touch_set = parse_touch_set_section(committed_plan)
     assert declared_touch_set is not None
@@ -151,8 +148,9 @@ def test_missing_ruff_does_not_abort_the_planner(tmp_path: pathlib.Path) -> None
         assert harness.exit_code == 0, harness.stderr
         assert harness.committed()
         assert harness.stderr.count(RUFF_NOT_FOUND_REASON) == 1
-        assert harness.committed_plan() == PLAN_WITH_OVERLONG_FENCE
-        assert harness.plan_row()["decomposition_decision"] == DECISION_DECOMPOSED
+        row, committed_plan = harness.committed_plan()
+        assert committed_plan == PLAN_WITH_OVERLONG_FENCE
+        assert row["decomposition_decision"] == DECISION_DECOMPOSED
     finally:
         harness.cleanup()
 
@@ -166,13 +164,10 @@ def test_misaligned_table_and_list_is_formatted_and_committed_prettier_clean(
     aligned_list = "- Add the validator module\n  - Verify formatting\n"
     messy_plan = VALID_PLAN + "\n## Extra Table\n\n" + misaligned_table + "\n## Notes\n\n" + misaligned_list
 
-    def normalize(text: str) -> str:
-        return text.replace(misaligned_table, aligned_table).replace(misaligned_list, aligned_list)
-
     def fake_prettier(mode: str, plan_rel: str, repo_dir: str) -> subprocess.CompletedProcess[str]:
         target = pathlib.Path(repo_dir) / plan_rel
         text = target.read_text(encoding="utf-8")
-        formatted = normalize(text)
+        formatted = text.replace(misaligned_table, aligned_table).replace(misaligned_list, aligned_list)
         argv = [*calibration_format.CI_MATCHING_PRETTIER, mode, plan_rel]
         if mode == "--write":
             target.write_text(formatted, encoding="utf-8")
@@ -191,8 +186,7 @@ def test_misaligned_table_and_list_is_formatted_and_committed_prettier_clean(
     try:
         assert planner_harness.exit_code == 0, planner_harness.stderr
         assert planner_harness.committed()
-        row = planner_harness.ledger_lines("plans.jsonl")[0]
-        plan_content = (pathlib.Path(planner_harness.repo_dir) / row["plan_file"]).read_text(encoding="utf-8")
+        row, plan_content = planner_harness.committed_plan()
         assert aligned_table in plan_content
         assert aligned_list in plan_content
         assert fake_prettier("--check", row["plan_file"], planner_harness.repo_dir).returncode == 0

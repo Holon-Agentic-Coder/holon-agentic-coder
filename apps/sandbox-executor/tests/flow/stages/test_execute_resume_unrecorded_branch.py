@@ -9,6 +9,7 @@ from sandbox_executor.flow import FlowContext, StageResult, StageStatus, failed_
 from sandbox_executor.flow.partial_salvage import salvage_for_resume
 from sandbox_executor.flow.stages.execute import ExecuteStage
 from sandbox_executor.flow.unrecorded_branch_adoption import _find_unrecorded_branch
+from sandbox_executor.ledger import read_merged_rows_at_ref
 
 from tests.repo_templates import copy_template, shared_template
 from tests.test_partial_salvage import (
@@ -16,12 +17,11 @@ from tests.test_partial_salvage import (
     EXEC_ID,
     LEDGER,
     PLAN,
+    PLAN_PREFIX,
     _build_work,
     commit_all,
     context,
     git,
-    prefix,
-    rows,
 )
 
 EXECUTE = "sandbox_executor.flow.stages.execute"
@@ -29,7 +29,7 @@ NOTES = f"executions/{EXEC_ID}.md"
 
 
 def branch_of(exec_id: str) -> str:
-    return f"{prefix()}/{exec_id}/_"
+    return f"{PLAN_PREFIX}/{exec_id}/_"
 
 
 @pytest.fixture
@@ -88,7 +88,8 @@ def test_unrecorded_branch_on_origin_is_adopted_and_continued(work: Path, monkey
     git(work, "push", "-q", "origin", EXEC_BRANCH)
     ctx, seen = context(work), []
     stage = resume(monkeypatch, ctx, executor(work, "E-200-CLA-CO5.5", seen))
-    adopted = [row for row in rows(work) if row.get("execution_id") == EXEC_ID][-1]
+    published_rows = read_merged_rows_at_ref(str(work), f"origin/{EXEC_BRANCH}", "executions.jsonl")
+    adopted = [row for row in published_rows if row.get("execution_id") == EXEC_ID][-1]
     assert adopted["status"] == "failure" and adopted["partial_head"] == tip
     assert adopted["adopted_unrecorded"] is True and adopted["failure_reason"] == "interrupted"
     assert seen[0][:4] == [PLAN, "claude-agent", "claude-opus-5-5", EXEC_BRANCH]
@@ -111,7 +112,10 @@ def test_dirty_unrecorded_branch_is_committed_as_partial_work_first(
     assert sorted(git(work, "show", "--name-only", "--format=", salvage).splitlines()) == [NOTES, "tests/conftest.py"]
     assert seen[0][-1] == ""
     assert failed_partial_head(str(work), f"refs/remotes/origin/{EXEC_BRANCH}", EXEC_ID) == salvage
-    assert rows(work)[-1]["adopted_unrecorded"] is True
+    assert (
+        read_merged_rows_at_ref(str(work), f"origin/{EXEC_BRANCH}", "executions.jsonl")[-1]["adopted_unrecorded"]
+        is True
+    )
 
 
 def test_second_resume_adopts_the_minted_branch_and_reads_the_executors_id(
@@ -120,7 +124,7 @@ def test_second_resume_adopts_the_minted_branch_and_reads_the_executors_id(
     code_commit(work)
     git(work, "push", "-q", "origin", EXEC_BRANCH)
     ctx = context(work)
-    assert salvage_for_resume(ctx, prefix(), {EXEC_BRANCH})[1] is None
+    assert salvage_for_resume(ctx, PLAN_PREFIX, {EXEC_BRANCH})[1] is None
     minted = branch_of("E-200-CLA-CO5.5")
     git(work, "checkout", "-q", "-b", minted)
     tip = code_commit(work, "more.py", notes=False)
@@ -160,13 +164,14 @@ def test_recorded_or_workless_branches_behave_as_before(
     setup(work)
     if args == 4:
         git(work, "push", "-q", "origin", EXEC_BRANCH)
-    before = rows(work) if git(work, "ls-remote", "origin", EXEC_BRANCH) else None
+    published = git(work, "ls-remote", "origin", EXEC_BRANCH) != ""
+    before = read_merged_rows_at_ref(str(work), f"origin/{EXEC_BRANCH}", "executions.jsonl") if published else None
     ctx = context(work)
     stage = resume(monkeypatch, ctx, executor(work, "E-200-CLA-CO5.5", []), until_dispatch=True)
     assert len(stage.state.executor_args) == args
     assert not any("adopted unrecorded" in line for line in ctx.logs)
     if before is not None:
-        assert rows(work) == before
+        assert read_merged_rows_at_ref(str(work), f"origin/{EXEC_BRANCH}", "executions.jsonl") == before
     if args == 3:
         assert any("no failed execution branch carries partial work" in line for line in ctx.logs)
 
@@ -194,13 +199,13 @@ def test_diverged_local_and_origin_are_left_alone(work: Path) -> None:
     git(work, "reset", "-q", "--hard", "HEAD~1")
     code_commit(work, "other.py")
     ctx = context(work)
-    found = _find_unrecorded_branch(str(work), PLAN, prefix(), {EXEC_BRANCH}, ctx.log)
+    found = _find_unrecorded_branch(str(work), PLAN, PLAN_PREFIX, {EXEC_BRANCH}, ctx.log)
     assert found is None and any("diverged" in line for line in ctx.logs)
 
 
 def test_local_only_branch_is_found(work: Path) -> None:
     tip = code_commit(work)
-    found = _find_unrecorded_branch(str(work), PLAN, prefix(), set())
+    found = _find_unrecorded_branch(str(work), PLAN, PLAN_PREFIX, set())
     assert found is not None and (found.branch, found.tip) == (EXEC_BRANCH, tip)
     assert found.checked_out and found.commits_past_plan == 1
 
@@ -266,7 +271,8 @@ def test_local_only_unrecorded_branch_is_pushed_adopted_and_continued(
     ctx, seen = context(work), []
     stage = resume(monkeypatch, ctx, executor(work, "E-200-CLA-CO5.5", seen))
     assert git(work, "ls-remote", "--heads", "origin", EXEC_BRANCH) != ""
-    adopted = [row for row in rows(work) if row.get("execution_id") == EXEC_ID][-1]
+    published_rows = read_merged_rows_at_ref(str(work), f"origin/{EXEC_BRANCH}", "executions.jsonl")
+    adopted = [row for row in published_rows if row.get("execution_id") == EXEC_ID][-1]
     assert adopted["status"] == "failure" and adopted["partial_head"] == tip
     assert adopted["adopted_unrecorded"] is True and adopted["failure_reason"] == "interrupted"
     assert seen[0][:4] == [PLAN, "claude-agent", "claude-opus-5-5", EXEC_BRANCH]
@@ -294,7 +300,8 @@ def test_local_only_unrecorded_branch_after_failed_push_is_adopted_on_next_resum
     seen: list[list[str]] = []
     next_stage = resume(monkeypatch, context(work), executor(work, "E-200-CLA-CO5.5", seen))
     assert git(work, "ls-remote", "--heads", "origin", EXEC_BRANCH) != ""
-    adopted = [row for row in rows(work) if row.get("execution_id") == EXEC_ID][-1]
+    published_rows = read_merged_rows_at_ref(str(work), f"origin/{EXEC_BRANCH}", "executions.jsonl")
+    adopted = [row for row in published_rows if row.get("execution_id") == EXEC_ID][-1]
     assert adopted["partial_head"] == tip and adopted["adopted_unrecorded"] is True
     assert seen[0][:4] == [PLAN, "claude-agent", "claude-opus-5-5", EXEC_BRANCH]
     assert next_stage.state.exec_id == "E-200-CLA-CO5.5"

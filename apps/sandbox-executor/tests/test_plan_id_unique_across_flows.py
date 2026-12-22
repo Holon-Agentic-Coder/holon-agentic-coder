@@ -1,6 +1,7 @@
 import json
 import re
 import subprocess
+from functools import partial
 from pathlib import Path
 
 import pytest
@@ -24,8 +25,7 @@ def _repo(tmp_path: Path) -> GitRepository:
     return GitRepository(str(tmp_path))
 
 
-def _mint(repo: GitRepository, tmp_path: Path, prefix: str) -> str:
-    return mint_plan_id(repo, str(tmp_path), prefix, SEQ, AGENT_MODEL)
+_mint = partial(mint_plan_id, plan_seq=SEQ, agent_model=AGENT_MODEL)
 
 
 def _claimed(tmp_path: Path, plan_id: str) -> bool:
@@ -46,7 +46,7 @@ def _assert_parser_compatible(prefix: str, plan_id: str) -> None:
 def test_same_second_mints_for_different_intent_slugs_return_different_plan_ids(tmp_path):
     repo = _repo(tmp_path)
 
-    first, second = _mint(repo, tmp_path, "I-1-alpha"), _mint(repo, tmp_path, "I-2-beta")
+    first, second = _mint(repo, str(tmp_path), "I-1-alpha"), _mint(repo, str(tmp_path), "I-2-beta")
 
     assert (first, second) == (BASE, f"{BASE}-2")
     assert _claimed(tmp_path, first) and _claimed(tmp_path, second)
@@ -60,7 +60,7 @@ def test_a_plan_id_in_another_flows_ledger_row_is_never_minted_again(tmp_path):
     ledger.parent.mkdir(parents=True)
     ledger.write_text(json.dumps({"plan_id": BASE, "intent_branch": "I-9-other/_"}) + "\n")
 
-    assert _mint(repo, tmp_path, "I-1-alpha") == f"{BASE}-2"
+    assert _mint(repo, str(tmp_path), "I-1-alpha") == f"{BASE}-2"
 
 
 def test_a_plan_id_in_another_flows_pending_fragment_is_never_minted_again(tmp_path):
@@ -69,7 +69,7 @@ def test_a_plan_id_in_another_flows_pending_fragment_is_never_minted_again(tmp_p
     pending.mkdir(parents=True)
     (pending / "I-9-other.jsonl").write_text(json.dumps({"plan_id": BASE, "intent_branch": "I-9-other/_"}) + "\n")
 
-    assert _mint(repo, tmp_path, "I-1-alpha") == f"{BASE}-2"
+    assert _mint(repo, str(tmp_path), "I-1-alpha") == f"{BASE}-2"
 
 
 @pytest.mark.parametrize(
@@ -84,7 +84,7 @@ def test_a_plan_id_on_another_flows_branch_is_never_minted_again(tmp_path, ref):
     repo = _repo(tmp_path)
     checked_git(tmp_path, "update-ref", ref, "HEAD")
 
-    assert _mint(repo, tmp_path, "I-1-alpha") == f"{BASE}-2"
+    assert _mint(repo, str(tmp_path), "I-1-alpha") == f"{BASE}-2"
 
 
 def test_a_plan_file_of_another_flow_is_never_minted_again(tmp_path):
@@ -94,14 +94,14 @@ def test_a_plan_file_of_another_flow_is_never_minted_again(tmp_path):
     plan_file.write_text("# plan\n")
     (plan_file.parent / f"{BASE}-2_calibration.md").write_text("# calibration\n")
 
-    assert _mint(repo, tmp_path, "I-1-alpha") == f"{BASE}-2"
+    assert _mint(repo, str(tmp_path), "I-1-alpha") == f"{BASE}-2"
 
 
 def test_a_lost_claim_re_mints_the_next_same_second_variant(tmp_path):
     repo = _repo(tmp_path)
     checked_git(tmp_path, "update-ref", PLAN_ID_CLAIM_ROOT + BASE, "HEAD")
 
-    assert _mint(repo, tmp_path, "I-1-alpha") == f"{BASE}-2"
+    assert _mint(repo, str(tmp_path), "I-1-alpha") == f"{BASE}-2"
     assert _claimed(tmp_path, f"{BASE}-2")
 
 
@@ -111,11 +111,11 @@ def test_exhausted_same_second_variants_raise_a_collision(tmp_path):
         checked_git(tmp_path, "update-ref", f"refs/remotes/origin/I-9-other/{plan_id}/_", "HEAD")
 
     with pytest.raises(StageIdCollisionError):
-        _mint(repo, tmp_path, "I-1-alpha")
+        _mint(repo, str(tmp_path), "I-1-alpha")
 
 
 def test_an_over_long_intent_prefix_still_raises_ref_too_long(tmp_path):
     repo = _repo(tmp_path)
 
     with pytest.raises(RefTooLongError):
-        _mint(repo, tmp_path, "I-1-" + "x" * 300)
+        _mint(repo, str(tmp_path), "I-1-" + "x" * 300)
